@@ -5,8 +5,12 @@
   const CACHE_MAX_ENTRIES = 32;
   const CACHE_MAX_BYTES = 4 * 1024 * 1024;
   const SSE_BUF_MAX = 512 * 1024;
+  const MAX_KNOWN_SWARMS = 512;
+  const PORT_PING_INTERVAL_MS = 15000;
+  const PORT_DEAD_TIMEOUT_MS = 35000;
+  const CACHE_IDLE_GRACE_MS = 60000;
 
-  const ports = new Map(); // MessagePort -> { id, token, filter, paused, subscribe }
+  const ports = new Map(); // MessagePort -> { id, token, filter, paused, subscribe, knownSwarms, lastSeenAt }
   const cache = new Map(); // url -> { etag, uncompressedBytes, bytes, data }
   const inFlight = new Map(); // url -> Promise<result>
   let cacheBytes = 0;
@@ -15,19 +19,17 @@
   let sseReader = null;
   let sseRetryTimer = null;
   let sseFilterTimer = null;
+  let livenessTimer = null;
+  let cacheIdleTimer = null;
   let sseRetryMs = 1500;
   let sseStatus = 'polling';
   let sseFilter = { query: '', key: '*' };
   let sseToken = '';
+  let sseAuthBlocked = false;
+  let sseAuthBlockedToken = '';
 
   const safeTry = (fn) => { try { fn(); } catch (_) {} };
   const safeCancel = (r) => safeTry(() => r?.cancel?.()?.catch?.(() => {}));
-
-  function detachString(s) {
-    if (!s) return '';
-    if (s.length > 4096) return JSON.parse(JSON.stringify(s));
-    return s.split('').join('');
-  }
 
   function readHeader(headers, name) {
     if (!headers) return '';
@@ -114,7 +116,23 @@
     return cache.delete(url);
   }
 
+  function clearCacheIdleTimer() {
+    if (cacheIdleTimer) {
+      clearTimeout(cacheIdleTimer);
+      cacheIdleTimer = null;
+    }
+  }
+
+  function scheduleCacheIdleWipe() {
+    if (cacheIdleTimer || !cache.size) return;
+    cacheIdleTimer = setTimeout(() => {
+      cacheIdleTimer = null;
+      if (!hasAnyLivePort()) cacheClear();
+    }, CACHE_IDLE_GRACE_MS);
+  }
+
   function cacheClear() {
+    clearCacheIdleTimer();
     cache.clear();
     cacheBytes = 0;
   }
@@ -152,19 +170,42 @@
   }
 
   function normalizePortFilter(raw) {
-    if (!raw || raw.key === '*') return { swarmIds: [], ws: '', includeNew: true, key: '*' };
+    if (!raw || raw.key === '*') {
+      return { swarmIds: [], swarmSet: null, ws: '', runIds: [], runIdSet: null, includeNew: true, key: '*' };
+    }
     const rawIds = Array.isArray(raw.swarmIds) ? raw.swarmIds : [];
     const ids = Array.from(new Set(rawIds.map((v) => String(v || '').trim()).filter(Boolean))).sort();
-    if (ids.length > 64) return { swarmIds: [], ws: '', includeNew: true, key: '*' };
+    if (ids.length > 64) {
+      return { swarmIds: [], swarmSet: null, ws: '', runIds: [], runIdSet: null, includeNew: true, key: '*' };
+    }
     const ws = String(raw.ws || '').trim();
-    if (!ids.length && !ws) return { swarmIds: [], ws: '', includeNew: true, key: '*' };
+    const rawRun = raw.runIds !== undefined ? raw.runIds : (raw.runId !== undefined ? raw.runId : raw.run_id);
+    const rawRunList = Array.isArray(rawRun) ? rawRun : String(rawRun || '').split(',');
+    const runIds = Array.from(new Set(rawRunList.map((v) => String(v || '').trim()).filter(Boolean))).sort();
+    if (runIds.length > 64) {
+      return { swarmIds: [], swarmSet: null, ws: '', runIds: [], runIdSet: null, includeNew: true, key: '*' };
+    }
+    if (!ids.length && !ws && !runIds.length) {
+      return { swarmIds: [], swarmSet: null, ws: '', runIds: [], runIdSet: null, includeNew: true, key: '*' };
+    }
     const includeNew = Boolean(raw.includeNew);
     const parts = [];
     if (ids.length) parts.push(`swarm_id=${ids.map(encodeURIComponent).join(',')}`);
     if (ws) parts.push(`ws=${ws === '*' ? '*' : encodeURIComponent(ws)}`);
+    if (runIds.length) {
+      parts.push(`run_id=${runIds.includes('*') ? '*' : runIds.map(encodeURIComponent).join(',')}`);
+    }
     if (ids.length && includeNew) parts.push('include_new=1');
     const query = parts.join('&');
-    return { swarmIds: ids, ws, includeNew, key: query || '*' };
+    return {
+      swarmIds: ids,
+      swarmSet: new Set(ids),
+      ws,
+      runIds,
+      runIdSet: new Set(runIds),
+      includeNew,
+      key: query || '*',
+    };
   }
 
   function activeSubscriberPorts() {
@@ -196,25 +237,32 @@
     if (!activeList.length) return { query: '', key: '*' };
     const idSet = new Set();
     const wsSet = new Set();
+    const runSet = new Set();
     let includeNew = false;
     for (let i = 0; i < activeList.length; i += 1) {
       const f = activeList[i][1].filter;
-      if (!f || f.key === '*' || (!f.swarmIds.length && !f.ws)) {
+      if (!f || f.key === '*' || (!f.swarmIds.length && !f.ws && !(f.runIds && f.runIds.length))) {
         return { query: '', key: '*' };
       }
       for (let j = 0; j < f.swarmIds.length; j += 1) idSet.add(f.swarmIds[j]);
       if (idSet.size > 64) return { query: '', key: '*' };
       if (f.ws) wsSet.add(f.ws);
+      if (Array.isArray(f.runIds)) {
+        for (let j = 0; j < f.runIds.length; j += 1) runSet.add(f.runIds[j]);
+        if (runSet.size > 64) return { query: '', key: '*' };
+      }
       if (f.includeNew) includeNew = true;
     }
     const ids = Array.from(idSet).sort();
+    const runs = Array.from(runSet).sort();
     let ws = '';
     if (wsSet.has('*') || wsSet.size > 1) ws = '*';
     else if (wsSet.size === 1) ws = Array.from(wsSet)[0];
-    if (!ids.length && !ws) return { query: '', key: '*' };
+    if (!ids.length && !ws && !runs.length) return { query: '', key: '*' };
     const parts = [];
     if (ids.length) parts.push(`swarm_id=${ids.map(encodeURIComponent).join(',')}`);
     if (ws) parts.push(`ws=${ws === '*' ? '*' : encodeURIComponent(ws)}`);
+    if (runs.length) parts.push(`run_id=${runs.includes('*') ? '*' : runs.map(encodeURIComponent).join(',')}`);
     if (ids.length && includeNew) parts.push('include_new=1');
     const query = parts.join('&');
     return { query, key: query || '*' };
@@ -233,10 +281,38 @@
     if (!info || !info.subscribe || info.paused) return false;
     if (eventName === 'prefs') return true;
     const f = info.filter;
-    if (!f || f.key === '*' || f.includeNew) return true;
+    if (!f || f.key === '*') return true;
+    if (eventName === 'run') {
+      const rid = String(payload?.run_id || payload?.runId || '');
+      if (!f.runIdSet || !f.runIdSet.size) return false;
+      if (f.runIdSet.has('*')) return true;
+      return Boolean(rid && f.runIdSet.has(rid));
+    }
     const sid = String(payload?.swarm_id || payload?.swarmId || '');
-    if (!sid || sid === '_workspace' || sid.startsWith('workspace:')) return true;
-    return f.swarmIds.includes(sid);
+    if (eventName === 'blackboard') {
+      return Boolean(sid && f.swarmSet && f.swarmSet.has(sid));
+    }
+    if (!sid) return true;
+    if (sid === '_workspace') {
+      return Boolean(f.ws || f.swarmSet?.has(sid));
+    }
+    if (sid.startsWith('workspace:')) {
+      if (f.ws === '*') return true;
+      const targetWs = sid.slice(10);
+      return Boolean((f.ws && targetWs === f.ws) || f.swarmSet?.has(sid));
+    }
+    if (f.swarmSet?.has(sid)) return true;
+    if (f.includeNew) {
+      if (!info.knownSwarms) info.knownSwarms = new Set();
+      if (info.knownSwarms.has(sid)) return false;
+      if (info.knownSwarms.size >= MAX_KNOWN_SWARMS) {
+        f.includeNew = false;
+        return false;
+      }
+      info.knownSwarms.add(sid);
+      return true;
+    }
+    return Boolean(f.ws && f.ws === sid);
   }
 
   function broadcastEvent(eventName, payload) {
@@ -271,20 +347,20 @@
   }
 
   function scheduleSseReconnect(overrideMs = null) {
-    if (sseRetryTimer || !activeSubscriberPorts().length) return;
+    if (sseRetryTimer || sseAuthBlocked || !activeSubscriberPorts().length) return;
     broadcastStatus('polling');
     const hasOverride = typeof overrideMs === 'number' && overrideMs >= 0;
     const delay = hasOverride ? overrideMs : sseRetryMs;
     sseRetryMs = hasOverride ? 1500 : Math.min(12000, Math.floor(sseRetryMs * 1.6));
     sseRetryTimer = setTimeout(() => {
       sseRetryTimer = null;
-      if (activeSubscriberPorts().length) connectSse();
+      if (!sseAuthBlocked && activeSubscriberPorts().length) connectSse();
     }, delay);
   }
 
   async function connectSse() {
     const active = activeSubscriberPorts();
-    if (!active.length || sseAc) return;
+    if (!active.length || sseAc || sseAuthBlocked) return;
     if (typeof AbortController === 'undefined' || typeof fetch !== 'function') {
       broadcastStatus('polling');
       return;
@@ -301,6 +377,9 @@
       const resp = await fetch(url, { method: 'GET', headers, signal: ac.signal });
       if (sseAc !== ac || !activeSubscriberPorts().length) return;
       if (resp.status === 401) {
+        sseAuthBlocked = true;
+        sseAuthBlockedToken = sseToken;
+        broadcastStatus('polling');
         for (const [port, info] of Array.from(ports.entries())) {
           if (info && !info.paused) postToPort(port, { type: 'auth_expired' });
         }
@@ -308,12 +387,16 @@
       }
       const ct = String(readHeader(resp.headers, 'content-type') || '').toLowerCase();
       if (!resp.ok || !ct.includes('text/event-stream') || !resp.body?.getReader) return;
+      sseAuthBlocked = false;
+      sseAuthBlockedToken = '';
       sseRetryMs = 1500;
       broadcastStatus('sse');
       localReader = sseReader = resp.body.getReader();
-      const decoder = new TextDecoder();
+      const decoder = typeof TextDecoder === 'function' ? new TextDecoder() : null;
       let decodeStream = true;
       const decodeChunk = (v) => {
+        if (typeof v === 'string') return v;
+        if (!decoder) return String(v || '');
         if (!decodeStream) return decoder.decode(v);
         try { return decoder.decode(v, { stream: true }); }
         catch (_) { decodeStream = false; return decoder.decode(v); }
@@ -326,11 +409,10 @@
         buf += decodeChunk(value);
         if (buf.length > SSE_BUF_MAX) {
           const lastSep = buf.lastIndexOf('\n\n');
-          buf = detachString(lastSep >= 0 ? buf.slice(lastSep + 2) : buf.slice(-65536));
+          buf = lastSep >= 0 ? buf.slice(lastSep + 2) : buf.slice(-65536);
         }
         const frames = buf.split(/\r?\n\r?\n/);
-        const tail = frames.pop() || '';
-        buf = detachString(tail);
+        buf = frames.pop() || '';
         for (let i = 0; i < frames.length; i += 1) {
           const frame = frames[i];
           if (!frame) continue;
@@ -362,11 +444,12 @@
       }
     } catch (_) {
     } finally {
+      const wasCurrent = sseAc === ac;
       if (sseReader === localReader) sseReader = null;
       safeCancel(localReader);
-      if (sseAc === ac) sseAc = null;
-      if (activeSubscriberPorts().length) scheduleSseReconnect(customReconnectMs);
-      else sseStatus = 'polling';
+      if (wasCurrent) sseAc = null;
+      if (wasCurrent && !sseAuthBlocked && activeSubscriberPorts().length) scheduleSseReconnect(customReconnectMs);
+      else if (wasCurrent || !activeSubscriberPorts().length) sseStatus = 'polling';
     }
   }
 
@@ -375,9 +458,10 @@
       clearSseTimers();
       abortSse();
       sseStatus = 'polling';
-      cacheClear();
+      scheduleCacheIdleWipe();
       return;
     }
+    clearCacheIdleTimer();
     const active = activeSubscriberPorts();
     if (!active.length) {
       clearSseTimers();
@@ -385,6 +469,7 @@
       sseStatus = 'polling';
       return;
     }
+    if (sseAuthBlocked) return;
     const nextFilter = computeUnionFilter(active);
     if (!sseAc && !sseRetryTimer) {
       sseFilter = nextFilter;
@@ -396,7 +481,7 @@
       const swap = () => {
         sseFilterTimer = null;
         const curActive = activeSubscriberPorts();
-        if (!curActive.length) return;
+        if (!curActive.length || sseAuthBlocked) return;
         const desired = computeUnionFilter(curActive);
         if (desired.key === sseFilter.key && sseAc) return;
         sseFilter = desired;
@@ -463,21 +548,42 @@
               uncompressedBytes: 0, bytes: 0, data: null,
             };
           }
-          const data = await resp.json().catch(() => ({}));
+          const clone = typeof resp.clone === 'function' ? resp.clone() : null;
+          let data = {};
+          let parseError = '';
+          try {
+            data = await resp.json();
+          } catch (jsonErr) {
+            let rawText = '';
+            const textSrc = clone && typeof clone.text === 'function'
+              ? clone
+              : (!clone && typeof resp.text === 'function' ? resp : null);
+            if (textSrc) {
+              try { rawText = String(await textSrc.text() || '').trim().slice(0, 512); } catch (_) {}
+            }
+            parseError = rawText || String(jsonErr?.message || `Invalid JSON response (HTTP ${resp.status})`);
+            data = { error: parseError };
+          }
           const respEtag = readHeader(resp.headers, 'ETag');
           const uncompHdr = Number(readHeader(resp.headers, 'X-Uncompressed-Bytes')) || 0;
           const bytes = estimatePayloadBytes(data, resp.headers);
           const uncompressedBytes = uncompHdr > 0 ? uncompHdr : Math.round(bytes / 3);
-          if (resp.ok && useEtag) {
+          const effectiveOk = Boolean(resp.ok) && !parseError;
+          if (effectiveOk) {
+            sseAuthBlocked = false;
+            sseAuthBlockedToken = '';
+          }
+          if (effectiveOk && useEtag) {
             if (respEtag && hasAnyLivePort()) {
+              clearCacheIdleTimer();
               cachePut(url, { etag: respEtag, uncompressedBytes, bytes, data });
             } else if (!respEtag) {
               cacheDelete(url);
             }
           }
           return {
-            ok: Boolean(resp.ok), status: resp.status, etag: respEtag,
-            uncompressedBytes, bytes, data,
+            ok: effectiveOk, status: resp.status, etag: respEtag,
+            uncompressedBytes, bytes, data, ...(parseError ? { error: parseError } : {}),
           };
         })().finally(() => {
           if (inFlight.get(url) === flight) inFlight.delete(url);
@@ -494,26 +600,81 @@
     }
   }
 
+  function stopLivenessSweep() {
+    if (livenessTimer) {
+      clearInterval(livenessTimer);
+      livenessTimer = null;
+    }
+  }
+
+  function sweepDeadPorts(now = Date.now()) {
+    if (!ports.size) {
+      stopLivenessSweep();
+      return 0;
+    }
+    let evicted = 0;
+    for (const [port, info] of Array.from(ports.entries())) {
+      const last = info ? Number(info.lastSeenAt || 0) : 0;
+      if (last > 0 && (now - last) > PORT_DEAD_TIMEOUT_MS) {
+        ports.delete(port);
+        safeTry(() => port.close?.());
+        evicted += 1;
+      } else {
+        postToPort(port, { type: 'ping', ts: now });
+      }
+    }
+    if (evicted > 0) reconcileSse(true);
+    if (!ports.size) stopLivenessSweep();
+    return evicted;
+  }
+
+  function ensureLivenessSweep() {
+    if (livenessTimer || !ports.size || typeof setInterval !== 'function') return;
+    livenessTimer = setInterval(() => {
+      sweepDeadPorts(Date.now());
+    }, PORT_PING_INTERVAL_MS);
+  }
+
   function removePort(port) {
     if (!ports.delete(port)) return;
     safeTry(() => port.close?.());
+    if (!ports.size) stopLivenessSweep();
     reconcileSse(true);
+  }
+
+  function applyPortToken(info, rawToken) {
+    if (!rawToken) return;
+    const tok = String(rawToken);
+    info.token = tok;
+    sseToken = tok;
+    if (sseAuthBlocked && tok !== sseAuthBlockedToken) {
+      sseAuthBlocked = false;
+      sseAuthBlockedToken = '';
+    }
   }
 
   function handlePortMessage(port, msg) {
     if (!msg || typeof msg !== 'object') return;
     let info = ports.get(port);
     if (!info) {
-      info = { id: '', token: '', filter: { swarmIds: [], ws: '', includeNew: true, key: '*' }, paused: false, subscribe: false };
+      info = {
+        id: '',
+        token: '',
+        filter: { swarmIds: [], swarmSet: null, ws: '', runIds: [], runIdSet: null, includeNew: true, key: '*' },
+        paused: false,
+        subscribe: false,
+        knownSwarms: null,
+        lastSeenAt: Date.now(),
+      };
       ports.set(port, info);
+      ensureLivenessSweep();
+    } else {
+      info.lastSeenAt = Date.now();
     }
     switch (msg.type) {
       case 'hello':
         if (msg.clientId) info.id = String(msg.clientId);
-        if (msg.token) {
-          info.token = String(msg.token);
-          sseToken = info.token;
-        }
+        applyPortToken(info, msg.token);
         if (msg.filter !== undefined) info.filter = normalizePortFilter(msg.filter);
         if (msg.paused !== undefined) info.paused = Boolean(msg.paused);
         if (msg.subscribe !== undefined) info.subscribe = Boolean(msg.subscribe);
@@ -521,10 +682,7 @@
         reconcileSse(false);
         break;
       case 'subscribe':
-        if (msg.token) {
-          info.token = String(msg.token);
-          sseToken = info.token;
-        }
+        applyPortToken(info, msg.token);
         info.subscribe = true;
         if (msg.filter !== undefined) info.filter = normalizePortFilter(msg.filter);
         if (msg.paused !== undefined) info.paused = Boolean(msg.paused);
@@ -537,10 +695,7 @@
         reconcileSse(true);
         break;
       case 'resume':
-        if (msg.token) {
-          info.token = String(msg.token);
-          sseToken = info.token;
-        }
+        applyPortToken(info, msg.token);
         info.paused = false;
         if (msg.filter !== undefined) info.filter = normalizePortFilter(msg.filter);
         if (msg.subscribe !== undefined) info.subscribe = Boolean(msg.subscribe);
@@ -548,6 +703,9 @@
         reconcileSse(true);
         break;
       case 'nudge':
+        applyPortToken(info, msg.token);
+        sseAuthBlocked = false;
+        sseAuthBlockedToken = '';
         if (activeSubscriberPorts().length && !sseAc) {
           sseRetryMs = 1500;
           if (sseRetryTimer) { clearTimeout(sseRetryTimer); sseRetryTimer = null; }
@@ -555,6 +713,7 @@
         }
         break;
       case 'fetch':
+        if (!info.paused) clearCacheIdleTimer();
         void handleCachedFetch(port, msg);
         break;
       case 'clear_cache':
@@ -564,7 +723,9 @@
         removePort(port);
         break;
       case 'ping':
-        postToPort(port, { type: 'pong' });
+        postToPort(port, { type: 'pong', ts: msg.ts });
+        break;
+      case 'pong':
         break;
       default:
         break;
@@ -577,10 +738,13 @@
     ports.set(port, {
       id: '',
       token: '',
-      filter: { swarmIds: [], ws: '', includeNew: true, key: '*' },
+      filter: { swarmIds: [], swarmSet: null, ws: '', runIds: [], runIdSet: null, includeNew: true, key: '*' },
       paused: false,
       subscribe: false,
+      knownSwarms: null,
+      lastSeenAt: Date.now(),
     });
+    ensureLivenessSweep();
     port.onmessage = (e) => handlePortMessage(port, e?.data);
     port.onmessageerror = () => removePort(port);
     if (typeof port.start === 'function') port.start();
@@ -591,6 +755,7 @@
   // Test/diagnostic inspection handle (harmless in SharedWorkerGlobalScope).
   scope.__nectereSharedWorker = {
     onConnect,
+    sweepDeadPorts,
     getStats: () => ({
       ports: ports.size,
       activeSubscribers: activeSubscriberPorts().length,
@@ -599,6 +764,8 @@
       cacheMaxBytes: CACHE_MAX_BYTES,
       sseStatus,
       sseFilterKey: sseFilter.key,
+      sseAuthBlocked,
+      cacheIdlePending: Boolean(cacheIdleTimer),
     }),
     clearCache: cacheClear,
   };

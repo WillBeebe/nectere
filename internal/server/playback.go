@@ -12,7 +12,7 @@ func (s *Server) handlePlayback(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	if id == "" {
-		writeJSON(w, http.StatusOK, map[string]any{"runs": m.PlaybackRuns()})
+		writeJSONCompressed(w, r, http.StatusOK, map[string]any{"runs": m.PlaybackRuns()}, true)
 		return
 	}
 	run, ok := m.PlaybackRun(id)
@@ -20,5 +20,5 @@ func (s *Server) handlePlayback(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "run not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"run": run})
+	writeJSONCompressed(w, r, http.StatusOK, map[string]any{"run": run}, true)
 }

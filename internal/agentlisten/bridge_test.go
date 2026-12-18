@@ -341,3 +341,98 @@ func TestUnresponsiveRecorder(t *testing.T) {
 		t.Fatalf("unexpected data before greeting: %v", err)
 	}
 }
+
+func TestReadCallRefreshesIdleDeadline(t *testing.T) {
+	prev := idleTimeout
+	idleTimeout = 80 * time.Millisecond
+	t.Cleanup(func() { idleTimeout = prev })
+
+	path := socketPath(t)
+	var mu sync.Mutex
+	count := 0
+	l, err := Listen(path, func(farirecord.Frame) {
+		mu.Lock()
+		count++
+		mu.Unlock()
+	})
+	check(t, err)
+	defer l.Close()
+
+	send := open(t.Context(), path, "ada_agent", "a")
+	if send == nil {
+		t.Fatal("failed to open")
+	}
+	f := part()
+	for i := range 5 {
+		if i > 0 {
+			time.Sleep(40 * time.Millisecond)
+		}
+		if !send(f) {
+			t.Fatalf("frame %d rejected before idle timeout despite activity", i)
+		}
+	}
+	// Exceed idleTimeout with no frames; server must close the idle call.
+	time.Sleep(150 * time.Millisecond)
+	if send(f) {
+		t.Fatal("idle call stayed open past idleTimeout")
+	}
+	l.Close()
+	if count != 5 {
+		t.Fatalf("expected 5 frames, got %d", count)
+	}
+}
+
+func TestOpenCancelDoesNotStallOnUnresponsiveRecorder(t *testing.T) {
+	path := socketPath(t)
+	l, err := net.Listen("unix", path)
+	check(t, err)
+	defer l.Close()
+	check(t, os.Chmod(path, 0600))
+
+	gotFrame := make(chan struct{})
+	srvDone := make(chan struct{})
+	go func() {
+		defer close(srvDone)
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _ = io.WriteString(c, greeting)
+		buf := make([]byte, 4096)
+		if _, err := c.Read(buf); err == nil {
+			close(gotFrame)
+			// Intentionally withhold ack and wait until peer closes.
+			_, _ = io.Copy(io.Discard, c)
+		}
+	}()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	send := open(ctx, path, "ada_agent", "a")
+	if send == nil {
+		t.Fatal("failed to open")
+	}
+	res := make(chan bool, 1)
+	go func() {
+		res <- send(part())
+	}()
+	select {
+	case <-gotFrame:
+	case <-time.After(time.Second):
+		t.Fatal("server never received frame")
+	}
+	start := time.Now()
+	cancel()
+	select {
+	case ok := <-res:
+		if ok {
+			t.Fatal("canceled send succeeded without ack")
+		}
+		if elapsed := time.Since(start); elapsed >= timeout/2 {
+			t.Fatalf("cancel stalled for %v (timeout=%v)", elapsed, timeout)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("send did not return after cancel")
+	}
+	<-srvDone
+}

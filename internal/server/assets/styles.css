@@ -127,6 +127,7 @@ body {
   height: 0;
   overflow: hidden;
 }
+.svg-sprite, .svg-sprite * { animation: none !important; }
 .sr-only {
   position: absolute;
   width: 1px;
@@ -445,12 +446,14 @@ textarea, .crumb-btn, .inline-banner, .token-chip, .path-chip, .pill, .board-ref
 .tone-sealed { color: var(--sealed-fg); }
 .tone-superseded { color: var(--superseded-fg); }
 
-.glyph-spinner-arc {
-  transform-box: fill-box;
+.glyph-spinner-arc { opacity: 0.9; }
+.glyph-spinner-static { opacity: 0; }
+svg.glyph.is-spinning {
   transform-origin: center;
   animation: arc-spin 1.1s linear infinite;
 }
-.glyph-spinner-static { opacity: 0; }
+.dag-svg .glyph-spinner-arc { animation: dock-pulse 1.5s ease-in-out infinite; }
+.dag-svg .glyph-spinner-static { opacity: 1; }
 @keyframes arc-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 
 @keyframes live-pulse {
@@ -489,6 +492,10 @@ textarea, .crumb-btn, .inline-banner, .token-chip, .path-chip, .pill, .board-ref
   box-shadow: 0 1px 2px color-mix(in srgb, #000 14%, transparent);
 }
 .tab-panel, .subtab-panel { display: none; }
+/* Restrict .tab-panel to style containment so fixed mobile #sw-inspector-panel stays
+   viewport-anchored and overhanging .popover menus inside #tab-swarm are not clipped. */
+.tab-panel { contain: style; }
+.plan-dialog, #swarm-details-drawer, #sw-inspector-panel { contain: layout style paint; }
 
 .freshness-btn {
   padding: 0 calc(10px * var(--ui-scale));
@@ -799,37 +806,47 @@ input::placeholder, textarea::placeholder, .peers-input::placeholder { color: va
 }
 .mesh-slot-crown[data-progress-style="equalizer"] .mesh-slot-pip {
   height: calc(7px * var(--ui-scale));
-  background: transparent;
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  gap: 1px;
-  overflow: visible;
-}
-.mesh-slot-crown[data-progress-style="equalizer"] .mesh-slot-pip > span {
-  display: block;
-  width: 100%;
-  height: 1.5px;
   border-radius: 1px;
-  background: color-mix(in srgb, var(--ink-fg) 11%, transparent);
+  background: linear-gradient(
+    to top,
+    color-mix(in srgb, var(--ink-fg) 11%, transparent) 0 1.5px, transparent 1.5px 2.5px,
+    color-mix(in srgb, var(--ink-fg) 11%, transparent) 2.5px 4px, transparent 4px 5px,
+    color-mix(in srgb, var(--ink-fg) 11%, transparent) 5px 6.5px, transparent 6.5px
+  );
 }
-.mesh-slot-crown[data-progress-style="equalizer"] .mesh-slot-pip.is-busy > span { background: var(--mesh-crown-hue); }
-.mesh-slot-crown[data-progress-style="equalizer"] .mesh-slot-pip.is-warn > .ms-eq-1,
-.mesh-slot-crown[data-progress-style="equalizer"] .mesh-slot-pip.is-warn > .ms-eq-2 { background: var(--stripe-warn); }
-.mesh-slot-crown[data-progress-style="equalizer"] .mesh-slot-pip.is-down > span { background: var(--stripe-err); opacity: 0.75; }
+.mesh-slot-crown[data-progress-style="equalizer"] .mesh-slot-pip.is-busy {
+  background: linear-gradient(
+    to top,
+    var(--mesh-crown-hue) 0 1.5px, transparent 1.5px 2.5px,
+    var(--mesh-crown-hue) 2.5px 4px, transparent 4px 5px,
+    var(--mesh-crown-hue) 5px 6.5px, transparent 6.5px
+  );
+}
+.mesh-slot-crown[data-progress-style="equalizer"] .mesh-slot-pip.is-warn {
+  background: linear-gradient(
+    to top,
+    var(--stripe-warn) 0 1.5px, transparent 1.5px 2.5px,
+    var(--stripe-warn) 2.5px 4px, transparent 4px 5px,
+    color-mix(in srgb, var(--ink-fg) 11%, transparent) 5px 6.5px, transparent 6.5px
+  );
+}
+.mesh-slot-crown[data-progress-style="equalizer"] .mesh-slot-pip.is-down {
+  background: linear-gradient(
+    to top,
+    var(--stripe-err) 0 1.5px, transparent 1.5px 2.5px,
+    var(--stripe-err) 2.5px 4px, transparent 4px 5px,
+    var(--stripe-err) 5px 6.5px, transparent 6.5px
+  );
+  opacity: 0.75;
+}
 .mesh-slot-crown[data-progress-style="charge"] .mesh-slot-pip.is-busy {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 1px;
-  padding: 0.5px;
-  background: color-mix(in srgb, var(--mesh-crown-hue) 22%, transparent);
+  background: linear-gradient(
+    90deg,
+    var(--mesh-crown-hue) 0 calc(50% - 0.5px),
+    color-mix(in srgb, var(--mesh-crown-hue) 22%, transparent) calc(50% - 0.5px) calc(50% + 0.5px),
+    var(--mesh-crown-hue) calc(50% + 0.5px) 100%
+  );
   border: 1px solid color-mix(in srgb, var(--mesh-crown-hue) 62%, transparent);
-}
-.mesh-slot-crown[data-progress-style="charge"] .ms-chg {
-  display: block;
-  height: 100%;
-  border-radius: 1px;
-  background: var(--mesh-crown-hue);
 }
 .mesh-card-body {
   position: relative;
@@ -2359,13 +2376,13 @@ html[data-plasma-boost="1"] .g-node.is-dense .node-accent {
   fill: #ffffff;
   stroke: #93c5fd;
   stroke-width: 0.65;
-  animation: dock-ball-bounce 1.55s ease-in-out infinite;
+  animation: dock-pulse 1.55s ease-in-out infinite;
 }
 .node-crown-orb {
   fill: #38bdf8;
   stroke: #ffffff;
   stroke-width: 0.75;
-  animation: dock-ball-bounce 1.45s ease-in-out infinite;
+  animation: dock-pulse 1.45s ease-in-out infinite;
 }
 .node-crown-charge {
   animation: dock-charge-pulse 1.5s ease-in-out infinite;
@@ -2957,7 +2974,7 @@ html[data-plasma-boost="1"] .dock-task-model-badge.is-gyro[data-model-tone] {
   fill: #ffffff;
   stroke: #38bdf8;
   stroke-width: 0.75;
-  animation: dock-ball-bounce 1.55s ease-in-out infinite;
+  animation: dock-pulse 1.55s ease-in-out infinite;
 }
 .dock-prog-bar[data-skin="pulse"] .dock-prog-seg:is(.is-running, .is-waiting, [data-bucket="running"], [data-bucket="waiting"]) {
   fill: #4f8cff;
@@ -2994,7 +3011,6 @@ html[data-plasma-boost="1"] .dock-task-model-badge.is-gyro[data-model-tone] {
 .dock-prog-sheen {
   animation: dock-sheen 1.8s ease-in-out infinite;
 }
-@keyframes dock-ball-bounce { 0%, 100% { transform: translateX(0); } 50% { transform: translateX(var(--dock-ball-dx, 10px)); } }
 @keyframes dock-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
 @keyframes dock-eq-pulse { 0%, 100% { opacity: 0.4; } 50% { opacity: 1; } }
 @keyframes dock-charge-pulse { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
@@ -4454,8 +4470,14 @@ html[data-plasma-boost="1"] .el-badge[data-model-tone]:not(.is-gyro) {
   contain-intrinsic-size: auto 48px;
 }
 
+dialog:not([open]) *, dialog:not([open]) *::before, dialog:not([open]) *::after,
+.hidden *, .hidden *::before, .hidden *::after,
+.subtab-panel:not(.active) *, .subtab-panel:not(.active) *::before, .subtab-panel:not(.active) *::after {
+  animation: none !important;
+}
+
 html:is([data-ui-paused="1"], [data-host-occluded="1"]) :is(
-  .status-dot.ok, .dock-prog-ball, .dock-prog-seg, .dock-prog-eq-bar, .dock-prog-charge-fill, .dock-prog-sheen,
+  .status-dot.ok, svg.glyph.is-spinning, .dock-prog-ball, .dock-prog-seg, .dock-prog-eq-bar, .dock-prog-charge-fill, .dock-prog-sheen,
   .node-crown-spark, .node-crown-orb, .node-crown-charge, .node-crown-eq-tier,
   .ws-arc-flow, .ps-ball, .ps-orb, .board-step-seg.is-work,
   .ps-eq-p2, .ps-eq-p3, .ps-chg-1, .ps-chg-2, .ps-chg-3
@@ -4466,9 +4488,45 @@ html:is([data-ui-paused="1"], [data-host-occluded="1"]) .board-step-seg.is-work:
 html:is([data-ui-paused="1"], [data-host-occluded="1"]) .glyph-spinner-arc { animation: none !important; opacity: 0.9; }
 html:is([data-ui-paused="1"], [data-host-occluded="1"]) .glyph-spinner-static { opacity: 1; }
 html:is([data-ui-paused="1"], [data-host-occluded="1"]) .g-edge.is-feeding path { animation: none !important; stroke-dasharray: 4 3; }
+html:is([data-ui-paused="1"], [data-host-occluded="1"]) .g-node.state-echo .node-echo { animation: none !important; opacity: 0 !important; }
+
+html[data-low-power="1"] :is(
+  .status-dot.ok, svg.glyph.is-spinning, .glyph-spinner-arc,
+  .dock-prog-ball, .dock-prog-seg, .dock-prog-eq-bar, .dock-prog-charge-fill, .dock-prog-sheen,
+  .node-crown-spark, .node-crown-orb, .node-crown-charge, .node-crown-eq-tier,
+  .ws-arc-flow, .ps-ball, .ps-orb, .board-step-seg.is-work,
+  .ps-eq-p2, .ps-eq-p3, .ps-chg-1, .ps-chg-2, .ps-chg-3
+),
+html[data-low-power="1"] .board-step-seg.is-work::before {
+  animation: none !important;
+}
+html[data-low-power="1"] .glyph-spinner-static { opacity: 1; }
+html[data-low-power="1"] .g-edge.is-feeding path { animation: none !important; stroke-dasharray: 4 3; }
+html[data-low-power="1"] .g-node.state-echo .node-echo { animation: none !important; opacity: 0 !important; }
+html[data-low-power="1"] :is(
+  .node-model-pill, .dock-task-model-badge, .el-badge,
+  .g-node .node-bg, .g-node .node-accent, .g-edge, .graph-bg-swatch
+),
+html[data-low-power="1"][data-plasma-boost="1"] :is(
+  .node-model-pill[data-model-tone], .dock-task-model-badge[data-model-tone],
+  .el-badge[data-model-tone], .g-node.is-dense .node-accent
+) {
+  filter: none !important;
+}
+html[data-low-power="1"] :is(
+  .status-dot.ok, .mesh-slot-pip.is-busy, .board-step-bar, .board-step-seg,
+  .ps-pip, .ps-eq-p3, .el-badge, .graph-bg-swatch, .graph-glass-pill,
+  .popover, .inspector-surface, .toast, .modal-dialog
+),
+html[data-low-power="1"] .ps-ball::after,
+html[data-low-power="1"] .ps-orb::after {
+  box-shadow: none !important;
+}
+html[data-low-power="1"] .prefs-slider::-webkit-slider-thumb { box-shadow: none !important; }
+html[data-low-power="1"] .prefs-slider::-moz-range-thumb { box-shadow: none !important; }
 
 @media (prefers-reduced-motion: reduce) {
-  .status-dot.ok, .dock-prog-ball, .dock-prog-seg, .dock-prog-eq-bar, .dock-prog-charge-fill, .dock-prog-sheen,
+  .status-dot.ok, svg.glyph.is-spinning, .dock-prog-ball, .dock-prog-seg, .dock-prog-eq-bar, .dock-prog-charge-fill, .dock-prog-sheen,
   .node-crown-spark, .node-crown-orb, .node-crown-charge, .node-crown-eq-tier,
   .ws-arc-flow, .ps-ball, .ps-orb, .board-step-seg.is-work, .board-step-seg.is-work::before,
   .ps-eq-p2, .ps-eq-p3, .ps-chg-1, .ps-chg-2, .ps-chg-3 {

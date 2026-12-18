@@ -74,5 +74,12 @@ board.push({seq:5, timestamp:time(6), meta:{fari_op:'unknown secret'}},
 const tail = build({created_at:time(0), board_seq:10}, board);
 assert(tail.partial && tail.events.length === 2 && !JSON.stringify(tail).includes('secret'), 'only known public operations');
 assert(build({created_at:time(0), board_seq:5}, board.slice(0, 4)).partial, 'truncated board marked partial');
+
+const manyTasks = {};
+for (let i = 0; i < 2200; i++) {
+  manyTasks['m' + i] = { status: 'accepted', created_at: time(i), phase_entered_at: time(i + 1) };
+}
+const large = build({ status: 'completed', created_at: time(0), updated_at: time(3000), tasks: manyTasks });
+assert(large.nodes.length === 2200 && large.events.length === 4400 && large.end === start + 3000, 'bounded epoch memo handles >2048 unique timestamps');
 `)
 }

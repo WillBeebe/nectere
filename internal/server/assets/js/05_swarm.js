@@ -83,6 +83,7 @@
   const domKeyCache = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
   const pendingMembersCache = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
   const usagePayloadSigCache = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
+  const viewSnapshotCache = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
 
   function lruMapSet(map, key, val, max) {
     map.delete(key);
@@ -213,20 +214,23 @@
   function view() {
     if (hasStore()) {
       const st = N.store.getState();
-      const sw = N.selectors.selectActiveSwarm(st);
-      const swSlice = N.selectors.selectSwarmsSlice(st);
-      const sel = N.selectors.selectSelection(st);
-      const board = N.selectors.selectActiveBoard(st);
-      const bb = N.selectors.selectActiveBlackboard(st);
-      const usage = N.selectors.selectActiveUsage(st);
-      const proofs = N.selectors.selectActiveProofs(st);
-      const ui = N.selectors.selectUI(st);
-      const ws = N.selectors.selectWorkspace(st);
-      const health = N.selectors.selectHealth(st);
-      const rootId = N.selectors.selectRootSwarmId(st);
+      const selRef = N.selectors;
+      const cached = viewSnapshotCache && st && typeof st === 'object' ? viewSnapshotCache.get(st) : null;
+      if (cached && cached.sel === selRef) return cached.val;
+      const sw = selRef.selectActiveSwarm(st);
+      const swSlice = selRef.selectSwarmsSlice(st);
+      const sel = selRef.selectSelection(st);
+      const board = selRef.selectActiveBoard(st);
+      const bb = selRef.selectActiveBlackboard(st);
+      const usage = selRef.selectActiveUsage(st);
+      const proofs = selRef.selectActiveProofs(st);
+      const ui = selRef.selectUI(st);
+      const ws = selRef.selectWorkspace(st);
+      const health = selRef.selectHealth(st);
+      const rootId = selRef.selectRootSwarmId(st);
       const treeRec = rootId ? st.treeByRoot?.[rootId] : null;
       const sid = sw?.swarm_id || sel.selectedSwarmId || null;
-      return {
+      const snap = {
         st,
         swarms: swSlice.list || [],
         swarmsLoaded: Boolean(swSlice.loaded),
@@ -307,6 +311,8 @@
         subSwarmExpanded: ui.subSwarmExpanded || {},
         foldedDoneExpanded: ui.foldedDoneExpanded || {},
       };
+      if (viewSnapshotCache && st && typeof st === 'object') viewSnapshotCache.set(st, { sel: selRef, val: snap });
+      return snap;
     }
     ensureUiState();
     return C.S;
@@ -360,10 +366,21 @@
       return renderTokenPopover(qs('btn-sw-tokens'), qs('sw-tokens-popover'), null, 'Agent');
     }
     if (v.activeSwarm?.swarm_id !== id || !data) return;
-    const changed = usagePayloadSig(v.swarmUsage) !== usagePayloadSig(data) || v.swarmUsageSwarmId !== id;
     if (hasStore()) {
-      if (!changed) return;
       const prevEntry = getEntry(v.swarmUsageCache, id);
+      const sameActiveRef = v.swarmUsageSwarmId === id && v.swarmUsage === data;
+      const sameCachedRef = Boolean(prevEntry && prevEntry.data === data);
+      // Skip redundant USAGE_LOADED when USAGE_CACHE_SET already stored this payload.
+      if (sameActiveRef || sameCachedRef) {
+        if (!isStoreSubscribed() && !sameActiveRef) {
+          renderTokenPopover(qs('btn-sw-tokens'), qs('sw-tokens-popover'), data, 'Agent');
+        }
+        return;
+      }
+      const nextSig = usagePayloadSig(data);
+      const sameActiveSig = v.swarmUsageSwarmId === id && usagePayloadSig(v.swarmUsage) === nextSig;
+      const sameCachedSig = Boolean(prevEntry?.data && usagePayloadSig(prevEntry.data) === nextSig);
+      if (sameActiveSig || sameCachedSig) return;
       dispatch(N.actions.usageLoaded(id, data, {
         key: prevEntry?.key || `${id}:${v.activeSwarm?.status || 'active'}:tree`,
         watermark: prevEntry?.watermark || '',
@@ -377,6 +394,8 @@
       }
       return;
     }
+    if (C.S.swarmUsageSwarmId === id && C.S.swarmUsage === data) return;
+    const changed = usagePayloadSig(v.swarmUsage) !== usagePayloadSig(data) || v.swarmUsageSwarmId !== id;
     Object.assign(C.S, { swarmUsage: data, swarmUsageSwarmId: id });
     if (!changed) return;
     renderTokenPopover(qs('btn-sw-tokens'), qs('sw-tokens-popover'), data, 'Agent');
@@ -1145,6 +1164,7 @@
   }
 
   function isBoardPanelReachable() {
+    if (Boolean(N.runPlayback?.isListening?.())) return true;
     const boardEl = qs('subtab-board');
     if (!boardEl) return false;
     const dlg = qs('plan-detail');
@@ -1358,8 +1378,9 @@
       return true;
     };
     try {
-      const v0 = view();
-      if (!(opts.fastSwitch && v0.swarmsLoaded && (Date.now() - v0.lastSyncAt) < 5000)) {
+      let curV = view();
+      const syncV = () => (curV = view());
+      if (!(opts.fastSwitch && curV.swarmsLoaded && (Date.now() - curV.lastSyncAt) < 5000)) {
         const listResp = await N.api.fetch('/api/swarms', { ...fetchOpts, etag: true });
         if (isAborted()) return;
         if (!listResp?._notModified) {
@@ -1372,16 +1393,18 @@
           }
           markSynced();
         }
+        syncV();
       }
       const convId = N.api.currentConvId();
       let matchedConv = false;
       let forceFullDetail = false;
-      const curBeforeConv = view();
+      const curBeforeConv = curV;
       const convFresh = !opts.fastSwitch && !(lastConvCheckAt > 0 && (Date.now() - lastConvCheckAt) < 15000);
       if (!convId) {
         if (curBeforeConv.chatSwarmId) {
           if (hasStore()) dispatch(N.actions.chatSwarmResolved(null, { follow: false }));
           else C.S.chatSwarmId = null;
+          syncV();
         }
       } else if (curBeforeConv.autoFollowConv || convFresh) {
         try {
@@ -1397,15 +1420,15 @@
           if (isAborted()) return;
           lastConvCheckAt = Date.now();
           const convNotMod = Boolean(byConvRaw && byConvRaw._notModified === true);
-          const curAfterConv = view();
+          const curAfterConv = syncV();
           if (convNotMod && curBeforeConv.chatSwarmId && curAfterConv.autoFollowConv && curAfterConv.activeSwarm?.swarm_id === curBeforeConv.chatSwarmId) {
             const cachedBb = byConvRaw.data?.blackboard_count ?? byConvRaw.data?.swarm?.blackboard_count ?? curAfterConv.bbCount;
             if (Number.isFinite(cachedBb)) hasBlackboardCount = true;
-            if (curAfterConv.consecutiveErrors > 0) markSynced();
+            if (curAfterConv.consecutiveErrors > 0) { markSynced(); syncV(); }
             matchedConv = true;
           } else if (convNotMod && curBeforeConv.chatSwarmId && !curAfterConv.autoFollowConv
             && (!byConvRaw.data?.swarm?.swarm_id || byConvRaw.data.swarm.swarm_id === curBeforeConv.chatSwarmId)) {
-            if (curAfterConv.consecutiveErrors > 0) markSynced();
+            if (curAfterConv.consecutiveErrors > 0) { markSynced(); syncV(); }
           } else {
             const byConv = convNotMod ? (byConvRaw.data || null) : byConvRaw;
             if (byConv?.delta === true) {
@@ -1415,6 +1438,7 @@
               } else {
                 forceFullDetail = true;
               }
+              syncV();
             } else if (byConv) {
               attachOutcome(byConv);
               const convSwId = byConv?.swarm?.swarm_id || null;
@@ -1444,6 +1468,7 @@
                   matchedConv = true;
                 }
               }
+              syncV();
             }
           }
         } catch (err) {
@@ -1453,11 +1478,12 @@
             if (hasStore()) dispatch(N.actions.chatSwarmResolved(null, { follow: false }));
             else C.S.chatSwarmId = null;
             lastConvCheckAt = Date.now();
+            syncV();
           }
         }
       }
       if (!matchedConv) {
-        const curSw = view();
+        const curSw = curV;
         const firstActiveId = (list = curSw.swarms) => (list.find((s) => s.status === 'active') || list[0])?.swarm_id || null;
         let targetId = curSw.selectedSwarmId;
         if (!targetId && curSw.swarms.length) {
@@ -1480,7 +1506,7 @@
             if (hasStore()) dispatch(N.actions.swarmSelected(null, { autoFollowConv: true }));
             else Object.assign(C.S, { selectedSwarmId: null, pendingDeepLinkTask: '', autoFollowConv: true });
             const missingId = targetId;
-            const afterErr = view();
+            const afterErr = syncV();
             const fb = afterErr.chatSwarmId || firstActiveId(afterErr.swarms);
             if (fb && fb !== missingId) {
               if (hasStore()) dispatch(N.actions.swarmSelected(fb, { autoFollowConv: true }));
@@ -1491,12 +1517,12 @@
             N.ui?.showToast?.(`Swarm "${missingId}" not found.`, { variant: 'warn', durationMs: 4000 });
           }
           if (isAborted()) return;
-          const latestSelId = view().selectedSwarmId;
+          const curBeforeSet = syncV();
+          const latestSelId = curBeforeSet.selectedSwarmId;
           if (latestSelId && latestSelId !== targetId) return;
           const notModified = Boolean(d && d._notModified === true);
-          const curBeforeSet = view();
           if (notModified && curBeforeSet.activeSwarm?.swarm_id === targetId && (curBeforeSet.boardLoaded || !isBoardPanelReachable())) {
-            N.runPlayback?.sync(curBeforeSet);
+            if (N.runPlayback?.isListening?.()) N.runPlayback.sync?.(curBeforeSet);
             if (curBeforeSet.consecutiveErrors > 0) markSynced();
             return;
           }
@@ -1506,14 +1532,15 @@
             if (!applied && sinceSeq > 0) {
               const fullRaw = await N.api.fetch(`/api/swarms/${encodeURIComponent(targetId)}?view=ui`, uiFetchOpts);
               if (isAborted()) return;
-              const latestAfterFb = view().selectedSwarmId;
+              const curAfterFb = syncV();
+              const latestAfterFb = curAfterFb.selectedSwarmId;
               if (latestAfterFb && latestAfterFb !== targetId) return;
               const fullNotMod = Boolean(fullRaw && fullRaw._notModified === true);
               const fullResp = fullNotMod ? (fullRaw.data || null) : fullRaw;
-              if (fullResp && !fullResp.delta && (!fullNotMod || view().activeSwarm?.swarm_id !== targetId)) {
+              if (fullResp && !fullResp.delta && (!fullNotMod || curAfterFb.activeSwarm?.swarm_id !== targetId)) {
                 attachOutcome(fullResp);
                 setActive(fullResp?.swarm, fullResp?.ready_tasks, fullResp?.blackboard_count ?? fullResp?.swarm?.blackboard_count, fullResp?.effective_stats, fullResp?.orphan_hints);
-              } else if (fullNotMod && view().consecutiveErrors > 0) {
+              } else if (fullNotMod && curAfterFb.consecutiveErrors > 0) {
                 markSynced();
               }
             }
@@ -1526,16 +1553,18 @@
           } else if (notModified && curBeforeSet.activeSwarm?.swarm_id === targetId && curBeforeSet.consecutiveErrors > 0) {
             markSynced();
           }
+          syncV();
         } else {
           if (hasStore()) dispatch(N.actions.activeSwarmCleared());
           else {
             C.S.activeSwarm = null;
             C.S.activeSwarmReady = [];
           }
+          syncV();
         }
       }
       if (isAborted()) return;
-      const v1 = view();
+      const v1 = curV;
       if (hasStore() && v1.activeSwarm) {
         const pendingIds = (v1.activeSwarm.attention || []).filter(isActionableAttn)
           .map((a) => C.attentionKey(v1.activeSwarm.swarm_id, a));
@@ -1547,15 +1576,17 @@
             dispatch(N.actions.workspaceActiveReportSet(rep));
           }
         }
+        syncV();
       }
       if (!isStoreSubscribed()) {
         hide('swarm-detached-bar', !(v1.chatSwarmId && v1.selectedSwarmId && v1.selectedSwarmId !== v1.chatSwarmId));
       }
       if (isBoardPanelReachable()) {
         if (!(await syncBoardForActiveSwarm(v1.activeSwarm, fetchOpts, seq)) || isAborted()) return;
+        syncV();
       }
       N.syncSseSwarmId?.();
-      const v2 = view();
+      const v2 = curV;
       N.runPlayback?.sync(v2);
       if (!hasStore() && v2.activeSwarm && v2.swarmUsageSwarmId !== v2.activeSwarm.swarm_id) {
         const cached = N.api?.lruGetUsage?.(C.S.swarmUsageCache, v2.activeSwarm.swarm_id);
@@ -1637,6 +1668,8 @@
     inspectedDetailBytes = 0;
     renderedBranchExpanded.clear();
     C.clearGraphModelCache?.();
+    C.clearSwarmSwitcherList?.();
+    C.clearEventSelectorCaches?.();
     C.resetDetailWindows?.();
     C.swarmGraph?.releaseTransient?.();
     N.wsGraph?.clear?.(qs('workspace-graph-box'));
@@ -1731,7 +1764,7 @@
   }
 
   Object.assign(C, {
-    memberNeedsHydration, onColdCachePrune, syncBoardForActiveSwarm,
+    memberNeedsHydration, onColdCachePrune, isBoardPanelReachable, syncBoardForActiveSwarm,
     WS_GRAPH_DEBOUNCE_MS, BOARD_RETAIN_CAP, childFetchInFlight, renderedBranchExpanded, domKeyCache, isGhostStatus, apiSkipTask, apiCancelTask, apiHoldTask, apiResumeTask, apiArchiveSwarm, hasStore, storeState, dispatch, isStoreSubscribed, hasFlag, getEntry, sortedKeys, sameDomKey, subscribeKeyed, ensureUiState, view, toggleSet, insertBeforeFirstChild, handoff, optTag, kvDivs, isSubTabVisible, accordVoterCount, accordWinner, accordOutcomeHash, isSealedAccordPrivacy, normalizeWsKey, computeSwarmLineage, taskUpstreamDeps, usagePayloadSig, applySwarmUsage, selectSwarm, ensureGraph, getActiveOrphanHints, effectiveTaskBucket, describeTaskLineage, computeEffectiveProgress, taskGlyphHtml, taskPillClass, selectAndFocusSwarmTask, selectAndFocusSwarmAccord, pendingMembersSet, updateSwarmTabTitle, refreshSwarmUsage, findTreeNode, buildTreePath, resolveRootOrigin, refreshSwarmBlackboard, refreshSwarmView, getSwarmScaleCount, adaptiveRefreshDelayMs, cacheInspectedDetail, preserveInspectedDetail, bindVisibilityRefresh, isCancelStackExpanded, toggleCancelStackExpanded, applySwarmSummaryPatch, applySurgeryResponse,
   });
 })(window);

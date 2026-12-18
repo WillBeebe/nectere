@@ -5,10 +5,21 @@
   // Lazily initialized procedural celestial badge renderer (Floating Living
   // Orrery) for Astra, Sol, Terra, and Luna. Zero allocations or atlas work
   // occur until the first celestial badge is drawn.
-  const TW = 256;
-  const TH = 128;
+  const DEFAULT_TW = 256;
+  const DEFAULT_TH = 128;
   const SR = 96;
-  const FRAME_HZ = 20;
+  const FRAME_HZ = 10;
+
+  function getCelestialConfig() {
+    const lowPower = Boolean(N._graphInternals?.isLowPowerMode?.());
+    return {
+      lowPower,
+      tw: lowPower ? 128 : DEFAULT_TW,
+      th: lowPower ? 64 : DEFAULT_TH,
+      oct: lowPower ? 2 : 4,
+      frameHz: lowPower ? 0 : FRAME_HZ,
+    };
+  }
   const TWO_PI = Math.PI * 2;
   const INV_TWO_PI = 1 / TWO_PI;
   const INV_PI = 1 / Math.PI;
@@ -182,19 +193,158 @@
     [47, 7, 6, 4, 0.65],     // Horn of Africa
   ];
 
-  function buildTerraAtlas() {
+  function computeTerraRow(stAtlas, y, oct, step) {
+    const { tw, th, maskData, shelf, albedo, clouds } = stAtlas;
+    const lat = 90 - ((y + 0.5) / th) * 180;
+    const latR = lat * Math.PI / 180;
+    const cosLat = Math.cos(latR), sinLat = Math.sin(latR);
+    const absLat = Math.abs(lat);
+    const cloudOct = Math.max(2, oct - 1);
+    const maxDy = step > 1 ? Math.min(step, th - y) : 1;
+    for (let x = 0; x < tw; x += step) {
+      const lon = ((x + 0.5) / tw) * 360 - 180;
+      const lonR = lon * Math.PI / 180;
+      const sx = cosLat * Math.cos(lonR);
+      const sy = sinLat;
+      const sz = cosLat * Math.sin(lonR);
+
+      const idx = y * tw + x;
+      const n = fbm3(sx * 4.5 + 3.1, sy * 4.5 - 1.7, sz * 4.5 + 2.3, oct);
+      const rawLand = maskData[idx * 4] / 255;
+      // Subtle coastline micro-detail
+      const isLand = (rawLand > 0.42 || (rawLand > 0.15 && n > 0.54)) ? 1 : 0;
+
+      let r, g, b;
+      if (!isLand) {
+        const sh = clamp(shelf[idx] * 2.4, 0, 1);
+        const bath = (n - 0.5) * 18;
+        // Deep abyssal -> coastal turquoise
+        r = lerp(8, 22, sh) + bath * 0.25;
+        g = lerp(34, 122, sh) + bath * 0.6;
+        b = lerp(78, 168, sh) + bath * 0.85;
+        // Polar sea ice
+        if (absLat > 78 + (n - 0.5) * 8) {
+          r = 212; g = 228; b = 242;
+        }
+      } else {
+        // Base vegetation gradient by latitude
+        const trop = smoothstep(26, 4, absLat);
+        const boreal = smoothstep(50, 68, absLat);
+        r = lerp(52, 26, trop); g = lerp(118, 96, trop); b = lerp(56, 46, trop);
+        r = lerp(r, 64, boreal); g = lerp(g, 92, boreal); b = lerp(b, 68, boreal);
+
+        // Real desert overlay
+        let arid = 0;
+        for (let di = 0; di < DESERTS.length; di++) {
+          const d = DESERTS[di];
+          const dl = (lon - d[0]) / d[2];
+          const da = (lat - d[1]) / d[3];
+          const w = Math.exp(-(dl * dl + da * da) * 1.45) * d[4];
+          if (w > arid) arid = w;
+        }
+        arid = clamp(arid + (n - 0.5) * 0.28 * arid, 0, 1);
+        r = lerp(r, 208, arid);
+        g = lerp(g, 174, arid);
+        b = lerp(b, 114, arid);
+
+        // Mountains (Himalayas, Andes, Rockies)
+        const him = Math.exp(-(((lon - 87) / 14) ** 2 + ((lat - 31) / 5) ** 2) * 1.6);
+        const andes = Math.exp(-(((lon + 70) / 3.8) ** 2 + ((lat + 18) / 22) ** 2) * 1.6);
+        const mtn = clamp(Math.max(him, andes * 0.72) + (n - 0.5) * 0.22, 0, 1);
+        if (mtn > 0.35) {
+          const mt = smoothstep(0.35, 0.85, mtn);
+          r = lerp(r, 158, mt); g = lerp(g, 148, mt); b = lerp(b, 138, mt);
+          if (mtn > 0.72) {
+            const sn = smoothstep(0.72, 0.95, mtn);
+            r = lerp(r, 238, sn); g = lerp(g, 244, sn); b = lerp(b, 250, sn);
+          }
+        }
+
+        // Greenland & Antarctica & polar ice
+        const isGreenland = lon > -68 && lon < -18 && lat > 61 && lat < 83;
+        const iceLat = (lat < -63) || (isGreenland && n > 0.34) || (absLat > 73 + (n - 0.5) * 7);
+        if (iceLat) {
+          r = 228 + (n - 0.5) * 18;
+          g = 238 + (n - 0.5) * 16;
+          b = 248 + (n - 0.5) * 12;
+        } else {
+          const detail = (n - 0.5) * 28;
+          r += detail; g += detail * 1.05; b += detail * 0.7;
+        }
+      }
+
+      // Swirled cloud field (ITCZ equatorial band + mid-lat storms, drier subtropics ±25°)
+      const swirl = fbm3(sx * 2.2 - 4.1, sy * 3.1 + 1.2, sz * 2.2 + 5.7, cloudOct);
+      const wAng = (swirl - 0.5) * 1.5;
+      const wx = sx * Math.cos(wAng) - sz * Math.sin(wAng);
+      const wz = sx * Math.sin(wAng) + sz * Math.cos(wAng);
+      const cn = fbm3(wx * 5.2 + 1.3, sy * 7.4 - 2.4, wz * 5.2 - 3.8, oct);
+      const itcz = Math.exp(-Math.pow((lat - 3) / 10, 2)) * 0.16;
+      const midLat = Math.exp(-Math.pow((absLat - 48) / 15, 2)) * 0.14;
+      const subtropDry = Math.exp(-Math.pow((absLat - 25) / 8, 2)) * 0.14;
+      const cVal = smoothstep(0.50, 0.73, cn + itcz + midLat - subtropDry);
+
+      const rb = clamp(r, 0, 255);
+      const gb = clamp(g, 0, 255);
+      const bb = clamp(b, 0, 255);
+      const lb = isLand ? 255 : 0;
+      const cb = clamp(Math.round(cVal * 255), 0, 255);
+
+      const maxDx = step > 1 ? Math.min(step, tw - x) : 1;
+      for (let dy = 0; dy < maxDy; dy++) {
+        const rowOff = (y + dy) * tw;
+        for (let dx = 0; dx < maxDx; dx++) {
+          const di = rowOff + x + dx;
+          albedo[di * 4] = rb;
+          albedo[di * 4 + 1] = gb;
+          albedo[di * 4 + 2] = bb;
+          albedo[di * 4 + 3] = lb;
+          clouds[di] = cb;
+        }
+      }
+    }
+  }
+
+  function stampTerraCities(stAtlas) {
+    const { tw, th, albedo, lights } = stAtlas;
+    const cityScale = tw / 256;
+    for (const [clon, clat, cint, rawSpread] of CITY_HUBS) {
+      const cspread = rawSpread * cityScale;
+      const cy = Math.round(((90 - clat) / 180) * th);
+      const cx = Math.round(((clon + 180) / 360) * tw);
+      const rad = Math.ceil(cspread * 1.25);
+      for (let dy = -rad; dy <= rad; dy++) {
+        const py = cy + dy;
+        if (py < 0 || py >= th) continue;
+        for (let dx = -rad; dx <= rad; dx++) {
+          const px = (cx + dx + tw) % tw;
+          const idx = py * tw + px;
+          if (!albedo[idx * 4 + 3]) continue;
+          const d2 = (dx * dx + dy * dy) / (cspread * cspread * 0.65);
+          if (d2 > 3.5) continue;
+          const jitter = 0.55 + 0.45 * hash3(px, py, 91);
+          const v = Math.exp(-d2) * cint * jitter * 255;
+          if (v > lights[idx]) lights[idx] = clamp(Math.round(v), 0, 255);
+        }
+      }
+    }
+  }
+
+  function buildTerraAtlas(cfg) {
+    const tw = cfg?.tw || DEFAULT_TW;
+    const th = cfg?.th || DEFAULT_TH;
     const maskCv = document.createElement('canvas');
-    maskCv.width = TW; maskCv.height = TH;
+    maskCv.width = tw; maskCv.height = th;
     const mctx = maskCv.getContext('2d');
     mctx.fillStyle = '#000';
-    mctx.fillRect(0, 0, TW, TH);
+    mctx.fillRect(0, 0, tw, th);
 
     // Draw shallow coastal shelf blur first on blue channel
     const drawPoly = (poly) => {
       mctx.beginPath();
       for (let i = 0; i < poly.length; i++) {
-        const x = ((poly[i][0] + 180) / 360) * TW;
-        const y = ((90 - poly[i][1]) / 180) * TH;
+        const x = ((poly[i][0] + 180) / 360) * tw;
+        const y = ((90 - poly[i][1]) / 180) * th;
         if (i === 0) mctx.moveTo(x, y);
         else mctx.lineTo(x, y);
       }
@@ -205,153 +355,47 @@
     for (const p of CONTINENTS) drawPoly(p);
     mctx.fillStyle = '#000';
     for (const p of INLAND_SEAS) drawPoly(p);
-    const maskData = mctx.getImageData(0, 0, TW, TH).data;
+    const maskData = mctx.getImageData(0, 0, tw, th).data;
     maskCv.width = 0;
     maskCv.height = 0;
 
-    // Shelf proximity blur (simple 3-pass separable box)
-    const shelf = new Float32Array(TW * TH);
-    for (let i = 0; i < TW * TH; i++) shelf[i] = maskData[i * 4] / 255;
-    const tmp = new Float32Array(TW * TH);
-    for (let pass = 0; pass < 3; pass++) {
-      for (let y = 0; y < TH; y++) {
-        for (let x = 0; x < TW; x++) {
-          let sum = 0;
-          for (let dx = -2; dx <= 2; dx++) sum += shelf[y * TW + ((x + dx + TW) % TW)];
-          tmp[y * TW + x] = sum / 5;
+    // Shelf proximity blur (O(1) sliding window separable box, 2 passes)
+    const shelf = new Float32Array(tw * th);
+    for (let i = 0; i < tw * th; i++) shelf[i] = maskData[i * 4] / 255;
+    const tmp = new Float32Array(tw * th);
+    const passes = cfg?.lowPower ? 2 : 3;
+    for (let pass = 0; pass < passes; pass++) {
+      for (let y = 0; y < th; y++) {
+        const row = y * tw;
+        let sum = shelf[row + ((tw - 2) % tw)] + shelf[row + ((tw - 1) % tw)] + shelf[row] + shelf[row + (1 % tw)] + shelf[row + (2 % tw)];
+        for (let x = 0; x < tw; x++) {
+          tmp[row + x] = sum * 0.2;
+          sum += shelf[row + ((x + 3) % tw)] - shelf[row + ((x - 2 + tw) % tw)];
         }
       }
-      for (let y = 0; y < TH; y++) {
-        for (let x = 0; x < TW; x++) {
-          let sum = 0;
-          for (let dy = -2; dy <= 2; dy++) sum += tmp[clamp(y + dy, 0, TH - 1) * TW + x];
-          shelf[y * TW + x] = sum / 5;
-        }
-      }
-    }
-
-    const albedo = new Uint8Array(TW * TH * 4); // R,G,B, isLand(0..255)
-    const clouds = new Uint8Array(TW * TH);
-    const lights = new Uint8Array(TW * TH);
-
-    for (let y = 0; y < TH; y++) {
-      const lat = 90 - ((y + 0.5) / TH) * 180;
-      const latR = lat * Math.PI / 180;
-      const cosLat = Math.cos(latR), sinLat = Math.sin(latR);
-      const absLat = Math.abs(lat);
-      for (let x = 0; x < TW; x++) {
-        const lon = ((x + 0.5) / TW) * 360 - 180;
-        const lonR = lon * Math.PI / 180;
-        const sx = cosLat * Math.cos(lonR);
-        const sy = sinLat;
-        const sz = cosLat * Math.sin(lonR);
-
-        const idx = y * TW + x;
-        const n = fbm3(sx * 4.5 + 3.1, sy * 4.5 - 1.7, sz * 4.5 + 2.3, 4);
-        const rawLand = maskData[idx * 4] / 255;
-        // Subtle coastline micro-detail
-        const isLand = (rawLand > 0.42 || (rawLand > 0.15 && n > 0.54)) ? 1 : 0;
-
-        let r, g, b;
-        if (!isLand) {
-          const sh = clamp(shelf[idx] * 2.4, 0, 1);
-          const bath = (n - 0.5) * 18;
-          // Deep abyssal -> coastal turquoise
-          r = lerp(8, 22, sh) + bath * 0.25;
-          g = lerp(34, 122, sh) + bath * 0.6;
-          b = lerp(78, 168, sh) + bath * 0.85;
-          // Polar sea ice
-          if (absLat > 78 + (n - 0.5) * 8) {
-            r = 212; g = 228; b = 242;
-          }
-        } else {
-          // Base vegetation gradient by latitude
-          const trop = smoothstep(26, 4, absLat);
-          const boreal = smoothstep(50, 68, absLat);
-          r = lerp(52, 26, trop); g = lerp(118, 96, trop); b = lerp(56, 46, trop);
-          r = lerp(r, 64, boreal); g = lerp(g, 92, boreal); b = lerp(b, 68, boreal);
-
-          // Real desert overlay
-          let arid = 0;
-          for (let di = 0; di < DESERTS.length; di++) {
-            const d = DESERTS[di];
-            const dl = (lon - d[0]) / d[2];
-            const da = (lat - d[1]) / d[3];
-            const w = Math.exp(-(dl * dl + da * da) * 1.45) * d[4];
-            if (w > arid) arid = w;
-          }
-          arid = clamp(arid + (n - 0.5) * 0.28 * arid, 0, 1);
-          r = lerp(r, 208, arid);
-          g = lerp(g, 174, arid);
-          b = lerp(b, 114, arid);
-
-          // Mountains (Himalayas, Andes, Rockies)
-          const him = Math.exp(-(((lon - 87) / 14) ** 2 + ((lat - 31) / 5) ** 2) * 1.6);
-          const andes = Math.exp(-(((lon + 70) / 3.8) ** 2 + ((lat + 18) / 22) ** 2) * 1.6);
-          const mtn = clamp(Math.max(him, andes * 0.72) + (n - 0.5) * 0.22, 0, 1);
-          if (mtn > 0.35) {
-            const mt = smoothstep(0.35, 0.85, mtn);
-            r = lerp(r, 158, mt); g = lerp(g, 148, mt); b = lerp(b, 138, mt);
-            if (mtn > 0.72) {
-              const sn = smoothstep(0.72, 0.95, mtn);
-              r = lerp(r, 238, sn); g = lerp(g, 244, sn); b = lerp(b, 250, sn);
-            }
-          }
-
-          // Greenland & Antarctica & polar ice
-          const isGreenland = lon > -68 && lon < -18 && lat > 61 && lat < 83;
-          const iceLat = (lat < -63) || (isGreenland && n > 0.34) || (absLat > 73 + (n - 0.5) * 7);
-          if (iceLat) {
-            r = 228 + (n - 0.5) * 18;
-            g = 238 + (n - 0.5) * 16;
-            b = 248 + (n - 0.5) * 12;
-          } else {
-            const detail = (n - 0.5) * 28;
-            r += detail; g += detail * 1.05; b += detail * 0.7;
-          }
-        }
-        albedo[idx * 4] = clamp(r, 0, 255);
-        albedo[idx * 4 + 1] = clamp(g, 0, 255);
-        albedo[idx * 4 + 2] = clamp(b, 0, 255);
-        albedo[idx * 4 + 3] = isLand ? 255 : 0;
-
-        // Swirled cloud field (ITCZ equatorial band + mid-lat storms, drier subtropics ±25°)
-        const swirl = fbm3(sx * 2.2 - 4.1, sy * 3.1 + 1.2, sz * 2.2 + 5.7, 3);
-        const wAng = (swirl - 0.5) * 1.5;
-        const wx = sx * Math.cos(wAng) - sz * Math.sin(wAng);
-        const wz = sx * Math.sin(wAng) + sz * Math.cos(wAng);
-        const cn = fbm3(wx * 5.2 + 1.3, sy * 7.4 - 2.4, wz * 5.2 - 3.8, 4);
-        const itcz = Math.exp(-Math.pow((lat - 3) / 10, 2)) * 0.16;
-        const midLat = Math.exp(-Math.pow((absLat - 48) / 15, 2)) * 0.14;
-        const subtropDry = Math.exp(-Math.pow((absLat - 25) / 8, 2)) * 0.14;
-        const cVal = smoothstep(0.50, 0.73, cn + itcz + midLat - subtropDry);
-        clouds[idx] = clamp(Math.round(cVal * 255), 0, 255);
-      }
-    }
-
-    // Stamp real nightside city lights (only on land)
-    const cityScale = TW / 256;
-    for (const [clon, clat, cint, rawSpread] of CITY_HUBS) {
-      const cspread = rawSpread * cityScale;
-      const cy = Math.round(((90 - clat) / 180) * TH);
-      const cx = Math.round(((clon + 180) / 360) * TW);
-      const rad = Math.ceil(cspread * 1.25);
-      for (let dy = -rad; dy <= rad; dy++) {
-        const py = cy + dy;
-        if (py < 0 || py >= TH) continue;
-        for (let dx = -rad; dx <= rad; dx++) {
-          const px = (cx + dx + TW) % TW;
-          const idx = py * TW + px;
-          if (!albedo[idx * 4 + 3]) continue;
-          const d2 = (dx * dx + dy * dy) / (cspread * cspread * 0.65);
-          if (d2 > 3.5) continue;
-          const jitter = 0.55 + 0.45 * hash3(px, py, 91);
-          const v = Math.exp(-d2) * cint * jitter * 255;
-          if (v > lights[idx]) lights[idx] = clamp(Math.round(v), 0, 255);
+      for (let x = 0; x < tw; x++) {
+        let sum = tmp[x] * 2 + tmp[x] + tmp[Math.min(1, th - 1) * tw + x] + tmp[Math.min(2, th - 1) * tw + x];
+        for (let y = 0; y < th; y++) {
+          shelf[y * tw + x] = sum * 0.2;
+          sum += tmp[Math.min(y + 3, th - 1) * tw + x] - tmp[Math.max(y - 2, 0) * tw + x];
         }
       }
     }
-    return { albedo, clouds, lights };
+
+    const albedo = new Uint8Array(tw * th * 4); // R,G,B, isLand(0..255)
+    const clouds = new Uint8Array(tw * th);
+    const lights = new Uint8Array(tw * th);
+    const atlas = { tw, th, albedo, clouds, lights, maskData, shelf, refined: Boolean(cfg?.lowPower), nextRow: 0 };
+
+    // Fast coarse synchronous pass so frame 1 renders an immediate textured Earth
+    const initOct = 2;
+    for (let y = 0; y < th; y += 2) computeTerraRow(atlas, y, initOct, 2);
+    stampTerraCities(atlas);
+    if (cfg?.lowPower) {
+      atlas.maskData = null;
+      atlas.shelf = null;
+    }
+    return atlas;
   }
 
   const LUNAR_MARIA = [
@@ -393,145 +437,174 @@
     [-59.5, -24.5, 3.5, 0.70, 0.20, 0, false], // Gassendi/Mersenius
   ];
 
-  function buildLunaAtlas() {
-    const albedo = new Uint8Array(TW * TH);
-    const height = new Int8Array(TW * TH);
+  function computeLunaRow(stAtlas, y, oct, step) {
+    const { tw, th, albedo, height } = stAtlas;
+    const lat = 90 - ((y + 0.5) / th) * 180;
+    const latR = lat * DEG;
+    const cosLat = Math.cos(latR), sinLat = Math.sin(latR);
+    const maxDy = step > 1 ? Math.min(step, th - y) : 1;
+    for (let x = 0; x < tw; x += step) {
+      const lon = ((x + 0.5) / tw) * 360 - 180;
+      const lonR = lon * DEG;
+      const sx = cosLat * Math.cos(lonR);
+      const sy = sinLat;
+      const sz = cosLat * Math.sin(lonR);
 
-    for (let y = 0; y < TH; y += 1) {
-      const lat = 90 - ((y + 0.5) / TH) * 180;
-      const latR = lat * DEG;
-      const cosLat = Math.cos(latR), sinLat = Math.sin(latR);
-      for (let x = 0; x < TW; x += 1) {
-        const lon = ((x + 0.5) / TW) * 360 - 180;
-        const lonR = lon * DEG;
-        const sx = cosLat * Math.cos(lonR);
-        const sy = sinLat;
-        const sz = cosLat * Math.sin(lonR);
-        const idx = y * TW + x;
+      const n0 = fbm3(sx * 2.8 - 1.5, sy * 2.8 + 4.2, sz * 2.8 - 2.3, oct);
+      const n1 = fbm3(sx * 5.6 + 7.2, sy * 5.6 - 3.4, sz * 5.6 + 1.1, oct);
+      const n2 = fbm3(sx * 16.0 - 2.1, sy * 16.0 + 6.3, sz * 16.0 - 4.7, Math.max(2, oct - 1));
 
-        const n0 = fbm3(sx * 2.8 - 1.5, sy * 2.8 + 4.2, sz * 2.8 - 2.3, 3);
-        const n1 = fbm3(sx * 5.6 + 7.2, sy * 5.6 - 3.4, sz * 5.6 + 1.1, 4);
-        const n2 = fbm3(sx * 16.0 - 2.1, sy * 16.0 + 6.3, sz * 16.0 - 4.7, 3);
+      let alb = 178 + (n0 - 0.5) * 24 + (n1 - 0.5) * 38 + (n2 - 0.5) * 28;
+      let h = (n0 - 0.5) * 36 + (n1 - 0.5) * 68 + (n2 - 0.5) * 48;
 
-        let alb = 178 + (n0 - 0.5) * 24 + (n1 - 0.5) * 38 + (n2 - 0.5) * 28;
-        let h = (n0 - 0.5) * 36 + (n1 - 0.5) * 68 + (n2 - 0.5) * 48;
+      let mareMask = 0;
+      for (let i = 0; i < LUNAR_MARIA.length; i += 1) {
+        const [mlon, mlat, rx, ry, dep, ang] = LUNAR_MARIA[i];
+        let dl = lon - mlon;
+        if (dl > 180) dl -= 360;
+        if (dl < -180) dl += 360;
+        const da = lat - mlat;
+        const ca = Math.cos(ang), sa = Math.sin(ang);
+        const u = (dl * ca - da * sa) / rx;
+        const v = (dl * sa + da * ca) / ry;
+        const warp = (n0 - 0.5) * 0.50 + (n1 - 0.5) * 0.44 + (n2 - 0.5) * 0.16;
+        const dist = Math.sqrt(u * u + v * v) + warp;
+        const w = smoothstep(1.14, 0.44, dist) * dep;
+        if (w > mareMask) mareMask = w;
+      }
+      if (mareMask > 0) {
+        alb = lerp(alb, 82 + (n0 - 0.5) * 22 + (n1 - 0.5) * 28 + (n2 - 0.5) * 18, mareMask);
+        h = lerp(h, -42 + (n2 - 0.5) * 12, mareMask);
+      }
 
-        let mareMask = 0;
-        for (let i = 0; i < LUNAR_MARIA.length; i += 1) {
-          const [mlon, mlat, rx, ry, dep, ang] = LUNAR_MARIA[i];
-          let dl = lon - mlon;
-          if (dl > 180) dl -= 360;
-          if (dl < -180) dl += 360;
-          const da = lat - mlat;
-          const ca = Math.cos(ang), sa = Math.sin(ang);
-          const u = (dl * ca - da * sa) / rx;
-          const v = (dl * sa + da * ca) / ry;
-          const warp = (n0 - 0.5) * 0.50 + (n1 - 0.5) * 0.44 + (n2 - 0.5) * 0.16;
-          const dist = Math.sqrt(u * u + v * v) + warp;
-          const w = smoothstep(1.14, 0.44, dist) * dep;
-          if (w > mareMask) mareMask = w;
-        }
-        if (mareMask > 0) {
-          alb = lerp(alb, 82 + (n0 - 0.5) * 22 + (n1 - 0.5) * 28 + (n2 - 0.5) * 18, mareMask);
-          h = lerp(h, -42 + (n2 - 0.5) * 12, mareMask);
-        }
-
-        for (let i = 0; i < LUNAR_CRATERS.length; i += 1) {
-          const [clon, clat, cr, dep, ej, rays, darkFloor] = LUNAR_CRATERS[i];
-          let dl = (lon - clon) * Math.max(0.35, cosLat);
-          if (dl > 180) dl -= 360;
-          if (dl < -180) dl += 360;
-          const da = lat - clat;
-          const rn = Math.sqrt(dl * dl + da * da) / cr;
-          if (rn < 1.35) {
-            if (rn < 0.78) {
-              const bowl = 1 - (rn / 0.78) * (rn / 0.78);
-              h -= bowl * 62 * dep;
-              if (darkFloor) alb = lerp(alb, 68, 0.82);
-              else alb += ej * 30 * (1 - bowl * 0.3);
-            } else {
-              const rim = 1 - Math.abs(rn - 0.96) / 0.36;
-              h += Math.max(0, rim) * 56 * dep;
-              alb += Math.max(0, rim) * (24 + ej * 28);
-            }
-          }
-          if (ej > 0.35 && rn < 10.5) {
-            const ang = Math.atan2(da, dl);
-            const halo = Math.exp(-rn * 0.65) * ej * 52;
-            let ray = 0;
-            if (rays > 0 && rn > 1.0) {
-              const streak = Math.pow(0.5 + 0.5 * Math.cos(ang * rays + clon * 0.37), 6);
-              const streak2 = Math.pow(0.5 + 0.5 * Math.cos(ang * (rays + 4) - clat * 0.21), 8);
-              ray = (streak * 0.7 + streak2 * 0.45) * Math.exp(-(rn - 1) * 0.22) * ej * 58;
-            }
-            alb += halo + ray;
+      for (let i = 0; i < LUNAR_CRATERS.length; i += 1) {
+        const [clon, clat, cr, dep, ej, rays, darkFloor] = LUNAR_CRATERS[i];
+        let dl = (lon - clon) * Math.max(0.35, cosLat);
+        if (dl > 180) dl -= 360;
+        if (dl < -180) dl += 360;
+        const da = lat - clat;
+        const rn = Math.sqrt(dl * dl + da * da) / cr;
+        if (rn < 1.35) {
+          if (rn < 0.78) {
+            const bowl = 1 - (rn / 0.78) * (rn / 0.78);
+            h -= bowl * 62 * dep;
+            if (darkFloor) alb = lerp(alb, 68, 0.82);
+            else alb += ej * 30 * (1 - bowl * 0.3);
+          } else {
+            const rim = 1 - Math.abs(rn - 0.96) / 0.36;
+            h += Math.max(0, rim) * 56 * dep;
+            alb += Math.max(0, rim) * (24 + ej * 28);
           }
         }
-
-        const pit = vnoise3(sx * 28, sy * 28, sz * 28);
-        if (pit < 0.24 && mareMask < 0.65) {
-          h -= (0.24 - pit) * 140;
-          alb -= (0.24 - pit) * 32;
+        if (ej > 0.35 && rn < 10.5) {
+          const ang = Math.atan2(da, dl);
+          const halo = Math.exp(-rn * 0.65) * ej * 52;
+          let ray = 0;
+          if (rays > 0 && rn > 1.0) {
+            const streak = Math.pow(0.5 + 0.5 * Math.cos(ang * rays + clon * 0.37), 6);
+            const streak2 = Math.pow(0.5 + 0.5 * Math.cos(ang * (rays + 4) - clat * 0.21), 8);
+            ray = (streak * 0.7 + streak2 * 0.45) * Math.exp(-(rn - 1) * 0.22) * ej * 58;
+          }
+          alb += halo + ray;
         }
+      }
 
-        albedo[idx] = clamp(Math.round(alb), 28, 252);
-        height[idx] = clamp(Math.round(h), -127, 127);
+      const pit = vnoise3(sx * 28, sy * 28, sz * 28);
+      if (pit < 0.24 && mareMask < 0.65) {
+        h -= (0.24 - pit) * 140;
+        alb -= (0.24 - pit) * 32;
+      }
+
+      const ab = clamp(Math.round(alb), 28, 252);
+      const hb = clamp(Math.round(h), -127, 127);
+      const maxDx = step > 1 ? Math.min(step, tw - x) : 1;
+      for (let dy = 0; dy < maxDy; dy++) {
+        const rowOff = (y + dy) * tw;
+        for (let dx = 0; dx < maxDx; dx++) {
+          const di = rowOff + x + dx;
+          albedo[di] = ab;
+          height[di] = hb;
+        }
       }
     }
-    return { albedo, height };
   }
 
-  function buildSolAtlas() {
-    const gran1 = new Uint8Array(TW * TH);
-    const gran2 = new Uint8Array(TW * TH);
-    const spots = new Uint8Array(TW * TH);
-    spots.fill(128);
+  function buildLunaAtlas(cfg) {
+    const tw = cfg?.tw || DEFAULT_TW;
+    const th = cfg?.th || DEFAULT_TH;
+    const albedo = new Uint8Array(tw * th);
+    const height = new Int8Array(tw * th);
+    const atlas = { tw, th, albedo, height, refined: Boolean(cfg?.lowPower), nextRow: 0 };
+    for (let y = 0; y < th; y += 2) computeLunaRow(atlas, y, 2, 2);
+    return atlas;
+  }
 
-    const active = [
-      [-42, 16, 3.2], [-35, 15, 2.0],
-      [ 38,-18, 3.6], [ 45,-17, 2.1],
-      [118, 19, 2.9], [124, 18, 1.8],
-      [-125,-15, 3.1], [-119,-14, 1.9],
-      [ 6,  14, 2.0],
-    ];
+  const SOL_ACTIVE_REGIONS = [
+    [-42, 16, 3.2], [-35, 15, 2.0],
+    [ 38,-18, 3.6], [ 45,-17, 2.1],
+    [118, 19, 2.9], [124, 18, 1.8],
+    [-125,-15, 3.1], [-119,-14, 1.9],
+    [ 6,  14, 2.0],
+  ];
 
-    for (let y = 0; y < TH; y += 1) {
-      const lat = 90 - ((y + 0.5) / TH) * 180;
-      const latR = lat * DEG;
-      const cosLat = Math.cos(latR), sinLat = Math.sin(latR);
-      for (let x = 0; x < TW; x += 1) {
-        const lon = ((x + 0.5) / TW) * 360 - 180;
-        const lonR = lon * DEG;
-        const sx = cosLat * Math.cos(lonR);
-        const sy = sinLat;
-        const sz = cosLat * Math.sin(lonR);
-        const idx = y * TW + x;
-        const g1 = 1 - Math.abs(vnoise3(sx * 11, sy * 11, sz * 11) * 2 - 1);
-        const g2 = fbm3(sx * 7.5 + 3.2, sy * 7.5 - 1.9, sz * 7.5 + 4.4, 3);
-        gran1[idx] = clamp(Math.round((g1 * 0.55 + g2 * 0.45) * 255), 0, 255);
-        gran2[idx] = clamp(Math.round(fbm3(sx * 15 - 5.1, sy * 15 + 2.8, sz * 15 - 1.3, 3) * 255), 0, 255);
+  function computeSolRow(stAtlas, y, oct, step) {
+    const { tw, th, gran1, gran2, spots } = stAtlas;
+    const lat = 90 - ((y + 0.5) / th) * 180;
+    const latR = lat * DEG;
+    const cosLat = Math.cos(latR), sinLat = Math.sin(latR);
+    const maxDy = step > 1 ? Math.min(step, th - y) : 1;
+    for (let x = 0; x < tw; x += step) {
+      const lon = ((x + 0.5) / tw) * 360 - 180;
+      const lonR = lon * DEG;
+      const sx = cosLat * Math.cos(lonR);
+      const sy = sinLat;
+      const sz = cosLat * Math.sin(lonR);
+      const g1 = 1 - Math.abs(vnoise3(sx * 11, sy * 11, sz * 11) * 2 - 1);
+      const g2 = fbm3(sx * 7.5 + 3.2, sy * 7.5 - 1.9, sz * 7.5 + 4.4, oct);
+      const gr1 = clamp(Math.round((g1 * 0.55 + g2 * 0.45) * 255), 0, 255);
+      const gr2 = clamp(Math.round(fbm3(sx * 15 - 5.1, sy * 15 + 2.8, sz * 15 - 1.3, oct) * 255), 0, 255);
 
-        let sv = 128;
-        for (let i = 0; i < active.length; i += 1) {
-          const [slon, slat, sr] = active[i];
-          let dl = lon - slon;
-          if (dl > 180) dl -= 360;
-          if (dl < -180) dl += 360;
-          const da = lat - slat;
-          const d = Math.sqrt(dl * dl + da * da) / sr + (g2 - 0.5) * 0.48;
-          if (d < 2.6) {
-            if (d < 0.55) sv = Math.min(sv, 24);
-            else if (d < 1.18) sv = Math.min(sv, lerp(38, 128, (d - 0.55) / 0.63));
-            else {
-              const fac = Math.exp(-Math.pow(d - 1.5, 2) * 3.8) * Math.max(0, g1 * 0.9 - 0.15);
-              sv = Math.max(sv, 128 + fac * 48);
-            }
+      let sv = 128;
+      for (let i = 0; i < SOL_ACTIVE_REGIONS.length; i += 1) {
+        const [slon, slat, sr] = SOL_ACTIVE_REGIONS[i];
+        let dl = lon - slon;
+        if (dl > 180) dl -= 360;
+        if (dl < -180) dl += 360;
+        const da = lat - slat;
+        const d = Math.sqrt(dl * dl + da * da) / sr + (g2 - 0.5) * 0.48;
+        if (d < 2.6) {
+          if (d < 0.55) sv = Math.min(sv, 24);
+          else if (d < 1.18) sv = Math.min(sv, lerp(38, 128, (d - 0.55) / 0.63));
+          else {
+            const fac = Math.exp(-Math.pow(d - 1.5, 2) * 3.8) * Math.max(0, g1 * 0.9 - 0.15);
+            sv = Math.max(sv, 128 + fac * 48);
           }
         }
-        spots[idx] = clamp(Math.round(sv), 0, 255);
+      }
+      const spb = clamp(Math.round(sv), 0, 255);
+      const maxDx = step > 1 ? Math.min(step, tw - x) : 1;
+      for (let dy = 0; dy < maxDy; dy++) {
+        const rowOff = (y + dy) * tw;
+        for (let dx = 0; dx < maxDx; dx++) {
+          const di = rowOff + x + dx;
+          gran1[di] = gr1;
+          gran2[di] = gr2;
+          spots[di] = spb;
+        }
       }
     }
-    return { gran1, gran2, spots };
+  }
+
+  function buildSolAtlas(cfg) {
+    const tw = cfg?.tw || DEFAULT_TW;
+    const th = cfg?.th || DEFAULT_TH;
+    const gran1 = new Uint8Array(tw * th);
+    const gran2 = new Uint8Array(tw * th);
+    const spots = new Uint8Array(tw * th);
+    spots.fill(128);
+    const atlas = { tw, th, gran1, gran2, spots, refined: Boolean(cfg?.lowPower), nextRow: 0 };
+    for (let y = 0; y < th; y += 2) computeSolRow(atlas, y, 2, 2);
+    return atlas;
   }
 
   // Real Pleiades (M45) 7 sisters normalized coords [x, y, magSize, color]
@@ -618,7 +691,19 @@
         initFailed = true;
         return null;
       }
-      cache = { lut: null, terra: null, luna: null, sol: null, terraBuf: null, lunaBuf: null, solBuf: null };
+      const cfg = getCelestialConfig();
+      cache = {
+        lowPower: cfg.lowPower,
+        lut: null,
+        terra: null,
+        luna: null,
+        sol: null,
+        terraBuf: null,
+        lunaBuf: null,
+        solBuf: null,
+        pendingTimers: new Set(),
+        pendingIdles: new Set(),
+      };
       return cache;
     } catch (_) {
       initFailed = true;
@@ -626,16 +711,66 @@
     }
   }
 
-  function ensureBody(st, key, buildAtlas, bufKey) {
-    if (!st[key]) st[key] = buildAtlas();
+  function scheduleAtlasRefinement(st, key, bufKey, rowFn, postFn) {
+    const atlas = st && st[key];
+    if (!atlas || atlas.refined || st.lowPower) return;
+    const stepRows = () => {
+      if (cache !== st || st[key] !== atlas || atlas.refined) return;
+      const endRow = Math.min(atlas.th, atlas.nextRow + 16);
+      for (let y = atlas.nextRow; y < endRow; y += 1) rowFn(atlas, y, 4, 1);
+      atlas.nextRow = endRow;
+      if (atlas.nextRow >= atlas.th) {
+        atlas.refined = true;
+        if (postFn) postFn(atlas);
+        atlas.maskData = null;
+        atlas.shelf = null;
+        if (st[bufKey]) st[bufKey].stamp = -1;
+        return;
+      }
+      queueNext();
+    };
+    const queueNext = () => {
+      if (cache !== st || st[key] !== atlas || atlas.refined) return;
+      if (typeof root.requestIdleCallback === 'function') {
+        const id = root.requestIdleCallback(() => {
+          st.pendingIdles.delete(id);
+          stepRows();
+        }, { timeout: 120 });
+        st.pendingIdles.add(id);
+      } else if (typeof root.setTimeout === 'function') {
+        const id = root.setTimeout(() => {
+          st.pendingTimers.delete(id);
+          stepRows();
+        }, 0);
+        st.pendingTimers.add(id);
+      }
+    };
+    if (!atlas._scheduled) {
+      atlas._scheduled = true;
+      queueNext();
+    }
+  }
+
+  function ensureBody(st, key, buildAtlas, bufKey, rowFn, postFn) {
+    const cfg = getCelestialConfig();
+    if (!st[key]) st[key] = buildAtlas(cfg);
     if (!st[bufKey]) st[bufKey] = makeSphereBuf();
     if (!st[key] || !st[bufKey]) return null;
     if (!st.lut) st.lut = buildSphereLUT();
+    if (!cfg.lowPower && rowFn) scheduleAtlasRefinement(st, key, bufKey, rowFn, postFn);
     return st[bufKey];
   }
 
   function releaseCelestial() {
     if (cache) {
+      if (cache.pendingTimers) {
+        for (const id of cache.pendingTimers) { try { root.clearTimeout?.(id); } catch (_) {} }
+        cache.pendingTimers.clear();
+      }
+      if (cache.pendingIdles) {
+        for (const id of cache.pendingIdles) { try { root.cancelIdleCallback?.(id); } catch (_) {} }
+        cache.pendingIdles.clear();
+      }
       zeroCanvas(cache.terraBuf?.cv);
       zeroCanvas(cache.lunaBuf?.cv);
       zeroCanvas(cache.solBuf?.cv);
@@ -691,16 +826,16 @@
   const TERRA_HALF = norm3(TERRA_SUN[0], TERRA_SUN[1], TERRA_SUN[2] + 1);
 
   function renderTerraBuf(st, t, frameKey) {
-    const buf = ensureBody(st, 'terra', buildTerraAtlas, 'terraBuf');
+    const buf = ensureBody(st, 'terra', buildTerraAtlas, 'terraBuf', computeTerraRow, stampTerraCities);
     if (!buf) return null;
     if (buf.stamp === frameKey) return buf.cv;
     buf.stamp = frameKey;
     const d = buf.img.data;
-    const { albedo, clouds, lights } = st.terra;
+    const { tw, th, albedo, clouds, lights } = st.terra;
     const { count, pix, nx, ny, nz } = st.lut;
     // West-to-east spin starting centered over the Atlantic/Americas/Europe/Africa.
     const rot = (-18 - t * 11) * DEG;
-    const cloudShift = Math.round(t * 2.2) % TW;
+    const cloudShift = Math.round(t * 2.2 * (tw / 256)) % tw;
     const [lx, ly, lz] = TERRA_SUN;
     const [hx, hy, hz] = TERRA_HALF;
 
@@ -710,9 +845,9 @@
       const ty = x0 * TERRA_SIN_T + y0 * TERRA_COS_T;
       const lon = Math.atan2(tx, z0) + rot;
       const lat = Math.asin(clamp(ty, -1, 1));
-      const ux = clamp((((lon * INV_TWO_PI + 10.5) % 1) * TW) | 0, 0, TW - 1);
-      const vy = clamp(((0.5 - lat * INV_PI) * TH) | 0, 0, TH - 1);
-      const aIdx = vy * TW + ux;
+      const ux = clamp((((lon * INV_TWO_PI + 10.5) % 1) * tw) | 0, 0, tw - 1);
+      const vy = clamp(((0.5 - lat * INV_PI) * th) | 0, 0, th - 1);
+      const aIdx = vy * tw + ux;
 
       const r = albedo[aIdx * 4];
       const g = albedo[aIdx * 4 + 1];
@@ -723,8 +858,8 @@
       const diff = clamp(ndl * 1.15 + 0.06, 0, 1.12);
       const night = smoothstep(0.14, -0.20, ndl);
 
-      const cu = ((ux - cloudShift) % TW + TW) % TW;
-      const cA = clouds[vy * TW + cu] / 255;
+      const cu = ((ux - cloudShift) % tw + tw) % tw;
+      const cA = clouds[vy * tw + cu] / 255;
 
       let spec = 0;
       if (!isLand && cA < 0.6 && ndl > 0.02) {
@@ -773,12 +908,12 @@
   const LUNA_SUN = norm3(Math.sin(142 * DEG), 0.18, -Math.cos(142 * DEG));
 
   function renderLunaBuf(st, t, frameKey) {
-    const buf = ensureBody(st, 'luna', buildLunaAtlas, 'lunaBuf');
+    const buf = ensureBody(st, 'luna', buildLunaAtlas, 'lunaBuf', computeLunaRow);
     if (!buf) return null;
     if (buf.stamp === frameKey) return buf.cv;
     buf.stamp = frameKey;
     const d = buf.img.data;
-    const { albedo, height } = st.luna;
+    const { tw, th, albedo, height } = st.luna;
     const { count, pix, nx, ny, nz } = st.lut;
 
     // Authentic tidal optical libration (±7.9° lon, ±6.7° lat).
@@ -796,15 +931,15 @@
 
       const lon = Math.atan2(tx, tz) + libLon;
       const lat = Math.asin(clamp(ty, -1, 1));
-      const ux = clamp((((lon * INV_TWO_PI + 10.5) % 1) * TW) | 0, 0, TW - 1);
-      const vy = clamp(((0.5 - lat * INV_PI) * TH) | 0, 0, TH - 1);
-      const aIdx = vy * TW + ux;
+      const ux = clamp((((lon * INV_TWO_PI + 10.5) % 1) * tw) | 0, 0, tw - 1);
+      const vy = clamp(((0.5 - lat * INV_PI) * th) | 0, 0, th - 1);
+      const aIdx = vy * tw + ux;
 
       const alb = albedo[aIdx];
-      const hL = height[vy * TW + ((ux - 1 + TW) % TW)];
-      const hR = height[vy * TW + ((ux + 1) % TW)];
-      const hU = height[clamp(vy - 1, 0, TH - 1) * TW + ux];
-      const hD = height[clamp(vy + 1, 0, TH - 1) * TW + ux];
+      const hL = height[vy * tw + ((ux - 1 + tw) % tw)];
+      const hR = height[vy * tw + ((ux + 1) % tw)];
+      const hU = height[clamp(vy - 1, 0, th - 1) * tw + ux];
+      const hD = height[clamp(vy + 1, 0, th - 1) * tw + ux];
       const bump = ((hR - hL) * lx + (hU - hD) * ly) * 0.0085;
 
       const ndl = x0 * lx + y0 * ly + z0 * lz;
@@ -830,12 +965,12 @@
   const SOL_SIN_T = Math.sin(SOL_TILT);
 
   function renderSolBuf(st, t, frameKey) {
-    const buf = ensureBody(st, 'sol', buildSolAtlas, 'solBuf');
+    const buf = ensureBody(st, 'sol', buildSolAtlas, 'solBuf', computeSolRow);
     if (!buf) return null;
     if (buf.stamp === frameKey) return buf.cv;
     buf.stamp = frameKey;
     const d = buf.img.data;
-    const { gran1, gran2, spots } = st.sol;
+    const { tw, th, gran1, gran2, spots } = st.sol;
     const { count, pix, nx, ny, nz } = st.lut;
 
     for (let i = 0; i < count; i += 1) {
@@ -845,12 +980,12 @@
       const lat = Math.asin(clamp(ty, -1, 1));
       const omega = 0.22 * (1 - 0.27 * ty * ty);
       const lon = Math.atan2(tx, z0) - t * omega;
-      const u1 = clamp((((lon * INV_TWO_PI + 10.5) % 1) * TW) | 0, 0, TW - 1);
-      const u2 = clamp((((lon * INV_TWO_PI + 10.5 - t * 0.015) % 1) * TW) | 0, 0, TW - 1);
-      const vy = clamp(((0.5 - lat * INV_PI) * TH) | 0, 0, TH - 1);
+      const u1 = clamp((((lon * INV_TWO_PI + 10.5) % 1) * tw) | 0, 0, tw - 1);
+      const u2 = clamp((((lon * INV_TWO_PI + 10.5 - t * 0.015) % 1) * tw) | 0, 0, tw - 1);
+      const vy = clamp(((0.5 - lat * INV_PI) * th) | 0, 0, th - 1);
 
-      const g = (gran1[vy * TW + u1] * 0.62 + gran2[vy * TW + u2] * 0.38) / 255;
-      const sp = spots[vy * TW + u1] / 255;
+      const g = (gran1[vy * tw + u1] * 0.62 + gran2[vy * tw + u2] * 0.38) / 255;
+      const sp = spots[vy * tw + u1] / 255;
       const mu = z0;
       const limb = 0.28 + 0.72 * Math.pow(mu, 0.62);
       const temp = clamp(limb * (0.78 + g * 0.38) + (sp - 0.5) * 0.58, 0.08, 1.32);
@@ -1158,20 +1293,29 @@
   function drawCelestial(ctx, s, bodyKey, sharedT, orbitT, isLight, bright) {
     const pal = BODY_COLORS[bodyKey];
     if (!pal || !ctx || typeof ctx.createRadialGradient !== 'function') return false;
-    const st = ensureCache();
+    let st = ensureCache();
     if (!st) return false;
+
+    const cfg = getCelestialConfig();
+    if (Boolean(st.lowPower) !== cfg.lowPower) {
+      releaseCelestial();
+      st = ensureCache();
+      if (!st) return false;
+    }
 
     const b = clamp(Number(bright) > 0 ? Number(bright) : 1, 0.2, 2.0);
     const bKey = Math.round(b * 20);
     const lBit = isLight ? 1 : 0;
-    const sKey = Math.max(12, Math.round(s));
+    const sKey = Math.max(12, Math.round(s / 4) * 4);
     const c1 = liftRgbInto(tmpC1, pal[0], b);
     const c2 = liftRgbInto(tmpC2, pal[1], b);
     const cx = s * 0.5, cy = s * 0.5;
     const isTiny = s <= 22;
-    const tSphere = Number.isFinite(sharedT) ? sharedT : 0;
-    const tOrb = Number.isFinite(orbitT) ? orbitT : tSphere;
-    const frameKey = Math.floor(tSphere * FRAME_HZ);
+    const rawSphere = Number.isFinite(sharedT) ? sharedT : 0;
+    const rawOrb = Number.isFinite(orbitT) ? orbitT : rawSphere;
+    const tSphere = cfg.lowPower ? 0 : rawSphere;
+    const tOrb = cfg.lowPower ? 0 : rawOrb;
+    const frameKey = cfg.frameHz > 0 ? Math.floor(tSphere * cfg.frameHz) : 0;
 
     // Floating void housing (whisper hairline, locked to exact 0.93s elemental footprint).
     const pad = s * 0.035;

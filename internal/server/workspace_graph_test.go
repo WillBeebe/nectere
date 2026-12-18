@@ -1729,8 +1729,45 @@ assert(focused === 'sw-0', 'canvas click hitTest focuses sw-0, got ' + focused);
 box.dispatch({ type: 'dblclick', clientX: sx, clientY: sy, target: box, stopPropagation() {} });
 assert(dived === 'sw-0', 'canvas dblclick hitTest dives into sw-0, got ' + dived);
 const cvRef = mc.canvasScene;
+// 6) SSE metric-only update reuses Canvas2D scene & <canvas> and SVG nodes when topology is unchanged.
+const swarms20Updated = swarms20.map((sw, idx) => ({
+  ...sw,
+  effective_pct: idx === 0 ? 75 : 50,
+  done_tasks: idx === 0 ? 1 : 0,
+  total_tokens: 12345 + idx,
+  active_agents: 2,
+}));
+const prevCanvasEl = cvRef.canvas;
+const mc2 = N.wsGraph.render(box, {
+  ws_key: 'ws-canvas', repo_name: 'demo', dirty_unmerged: true, head_sha: 'deadbeef2',
+  swarms: swarms20Updated, links: links60, solos: [], remotes: [], overlaps: [],
+}, { layout: 'portals' });
+assert(mc2.canvasScene === cvRef && mc2.canvasScene.canvas === prevCanvasEl,
+  'SSE metric update must reuse Canvas2D scene and <canvas> element');
+assert(mc2.hudStatsEl && mc2.hudStatsEl.children.some((c) => c.textContent === 'Dirty unmerged'),
+  'reused Canvas2D HUD must patch Dirty unmerged chip in place');
 N.wsGraph.clear(box);
 assert(cvRef.getStats().backingW === 0 && cvRef.getStats().active === false, 'clear() destroys Canvas2D scene');
+
+allowCanvas2D = false;
+const mSvg1 = N.wsGraph.render(box, sparseData, { layout: 'portals' });
+const svgRef = mSvg1.svgEl;
+const updatedSparse = {
+  ...sparseData,
+  dirty_unmerged: true,
+  swarms: sparseData.swarms.map((sw, idx) => idx === 0 ? {
+    ...sw,
+    effective_pct: 90,
+    done_tasks: 2,
+    total_tokens: 9800,
+    nodes: (sw.nodes || []).map((n) => ({ ...n, status: 'completed' })),
+  } : sw),
+};
+const mSvg2 = N.wsGraph.render(box, updatedSparse, { layout: 'portals' });
+assert(mSvg2.svgEl === svgRef, 'SSE metric update must reuse SVG root element when topology is unchanged');
+const metaTexts = svgRef.queryAll((n) => n.classList.contains('ws-portal-meta')).map((n) => n.textContent);
+assert(metaTexts.some((t) => t.includes('90%')), 'in-place SVG portal meta must update percentage, got ' + JSON.stringify(metaTexts));
+N.wsGraph.clear(box);
 `
 	assets := append(appJSFamilyModules("format"), "assets/js/04_graph_canvas.js")
 	assets = append(assets, appJSFamilyModules("workspace_graph")...)

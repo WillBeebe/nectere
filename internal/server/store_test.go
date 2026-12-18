@@ -722,3 +722,186 @@ assert(zeroC.board === 0 && zeroC.members === 0 && zeroC.proofs === 0 && zeroC.b
 `
 	runJSHarness(t, "store_delta_cold_prune_byte_caps", appJSFamilyModules("store"), false, "", body)
 }
+
+func TestStore_SingleDeltaIncrementalBytesOmittedFieldsSecondaryCapsAndUiPrune(t *testing.T) {
+	body := `
+const N = window.__nectere;
+const { createStore, actions, selectors } = N;
+
+// 1. Single applySwarmDelta (no double clone), incremental approxBytesMap (no 4096-node walk),
+//    and preserving omitted/undefined outcome, routing, ready_tasks, effective_stats, orphan_hints (Contract #6).
+const s = createStore();
+let deepNestedWalks = 0;
+const tasks = {};
+for (let i = 0; i < 16; i += 1) {
+  tasks['t-' + i] = { name: 't-' + i, status: 'active' };
+}
+Object.defineProperty(tasks['t-1'], 'deepProbe', {
+  enumerable: true,
+  get() { deepNestedWalks += 1; return { payload: 'x' }; },
+});
+// Positive control: full _estimateObjectBytes walk hits deepProbe.
+N._estimateObjectBytes({ tasks });
+assert(deepNestedWalks > 0, 'positive control: full walk visits t-1 deepProbe');
+const baseMembers = { coordinator: { name: 'coordinator', state: 'working' }, w1: { name: 'w1', state: 'working' } };
+const initialSw = {
+  swarm_id: 'sw-inc',
+  title: 'Initial',
+  status: 'active',
+  board_seq: 10,
+  outcome: { version: 1, view_token: 'vt-keep' },
+  routing: { decisions: [{ id: 'r-keep' }] },
+  effective_stats: { total_tasks: 64, accepted: 5 },
+  orphan_hints: [{ task_name: 't-orphan' }],
+  members: baseMembers,
+  task_order: Object.keys(tasks),
+  tasks,
+  accord_order: [],
+  accords: {},
+};
+N.setApproxBytes(initialSw, 200000);
+
+s.dispatch(actions.swarmsLoaded([{ swarm_id: 'sw-inc', title: 'Initial', status: 'active', board_seq: 10, member_count: 2 }]));
+s.dispatch(actions.swarmSelected('sw-inc'));
+s.dispatch(actions.swarmDetailLoaded(initialSw, ['t-0'], {
+  effectiveStats: initialSw.effective_stats,
+  orphanHints: initialSw.orphan_hints,
+}));
+deepNestedWalks = 0;
+
+// Spy on _estimateObjectBytes by verifying an untouched nested task property is never walked on delta,
+// and verifying incremental approxBytes grows/shrinks accurately.
+const bigPayload = 'Z'.repeat(2000); // ~4016 bytes UTF-16
+s.dispatch(actions.swarmDeltaApplied('sw-inc', {
+  delta: true,
+  swarm_id: 'sw-inc',
+  from_seq: 10,
+  board_seq: 11,
+  patch: { title: 'Updated' },
+  tasks_upsert: { 't-0': { name: 't-0', status: 'accepted', report_summary: bigPayload } },
+  members_upsert: { w2: { name: 'w2', state: 'idle' } },
+  members_delete: ['w1'],
+  // Explicitly omit/undefined all 5 Contract #6 fields:
+  outcome: undefined,
+  routing: undefined,
+  ready_tasks: undefined,
+  effective_stats: undefined,
+  orphan_hints: undefined,
+}));
+assert(deepNestedWalks === 0, 'SWARM_DELTA_APPLIED must not walk untouched tasks via estimateObjectBytes, walks=' + deepNestedWalks);
+const st1 = s.getState();
+const sw1 = st1.active.swarm;
+const bytesAfterUp = N.getApproxBytes(sw1);
+assert(bytesAfterUp > 203000 && bytesAfterUp < 220000, 'incremental approxBytes reflected delta growth: ' + bytesAfterUp);
+assert(sw1.outcome?.view_token === 'vt-keep', 'omitted/undefined outcome preserved');
+assert(sw1.routing?.decisions?.[0]?.id === 'r-keep', 'omitted/undefined routing preserved');
+assert(st1.active.readyTasks.join(',') === 't-0', 'omitted/undefined ready_tasks preserved');
+assert(st1.active.effectiveStats?.accepted === 5 && sw1.effective_stats?.accepted === 5, 'omitted/undefined effective_stats preserved');
+assert(st1.active.orphanHints.length === 1 && sw1.orphan_hints?.length === 1, 'omitted/undefined orphan_hints preserved');
+assert(st1.swarms.summaryById['sw-inc'].member_count === 2 && st1.swarms.summaryById['sw-inc'].working_members === 1,
+  'swarmsReducer computed member summary delta without double applySwarmDelta: ' + JSON.stringify(st1.swarms.summaryById['sw-inc']));
+
+// Board-only delta (board_seq=11 -> 12) must not re-scan members or re-sort tasksMap in selectors.
+let memberPropGets = 0;
+const spyMembers = { ...sw1.members };
+Object.defineProperty(spyMembers, 'w_probe', {
+  enumerable: true,
+  get() { memberPropGets += 1; return { name: 'w_probe', state: 'working' }; },
+});
+const tasksRef = sw1.tasks;
+const swProbe = { ...sw1, board_seq: 12, members: spyMembers, tasks: tasksRef };
+s.dispatch(actions.swarmDetailLoaded(swProbe, ['t-0']));
+selectors.selectSwarmMembersSig(s.getState());
+selectors.selectSwarmChromeSig(s.getState());
+selectors.selectSwarmOverviewSig(s.getState());
+selectors.selectSortedMemberNames(s.getState());
+memberPropGets = 0;
+// Unrelated dispatches + board_seq-only delta must not re-scan unchanged sw.members!
+s.dispatch(actions.healthLoaded({ ls_connected: true, model_count: 9 }));
+s.dispatch(actions.usageLoaded('sw-inc', { total: { input_tokens: 42 } }));
+s.dispatch(actions.uiUpdated({ memberFilterText: 'abc', boardFilterText: 'xyz' }));
+s.dispatch(actions.swarmDeltaApplied('sw-inc', { delta: true, swarm_id: 'sw-inc', from_seq: 12, board_seq: 13 }));
+assert(s.getState().active.swarm.tasks === tasksRef && s.getState().active.swarm.members === spyMembers,
+  'board-only delta kept tasks and members references intact');
+selectors.selectSwarmMembersSig(s.getState());
+selectors.selectSwarmChromeSig(s.getState());
+selectors.selectSwarmOverviewSig(s.getState());
+selectors.selectSortedMemberNames(s.getState());
+assert(memberPropGets === 0, 'unrelated/board-only dispatches must not re-scan members, gets=' + memberPropGets);
+
+// 2. usageBySwarm (1 MiB) and treeByRoot (1 MiB) byte caps + single oversized secondary entry guard
+//    while keeping active selected swarm usable!
+const sCaps = createStore();
+const u1 = { total: { input_tokens: 1 } };
+N.setApproxBytes(u1, 600 * 1024);
+sCaps.dispatch(actions.usageLoaded('u1', u1));
+const u2 = { total: { input_tokens: 2 } };
+N.setApproxBytes(u2, 600 * 1024);
+sCaps.dispatch(actions.usageLoaded('u2', u2)); // 1.2 MiB > 1 MiB -> evicts u1
+assert(!sCaps.getState().usageBySwarm.byId['u1'] && Boolean(sCaps.getState().usageBySwarm.byId['u2']),
+  'usageBySwarm 1 MiB byte cap evicted u1');
+
+const uHuge = { total: { input_tokens: 999 } };
+N.setApproxBytes(uHuge, 2 * 1024 * 1024); // > 1 MiB single entry -> rejected!
+sCaps.dispatch(actions.usageLoaded('u-huge', uHuge));
+assert(!sCaps.getState().usageBySwarm.byId['u-huge'] && Boolean(sCaps.getState().usageBySwarm.byId['u2']),
+  'usageBySwarm rejects single >1 MiB oversized entry without evicting u2');
+
+const t1 = { summary: { swarm_id: 'r1' }, children: [] };
+N.setApproxBytes(t1, 600 * 1024);
+sCaps.dispatch(actions.treeLoaded('r1', t1));
+const t2 = { summary: { swarm_id: 'r2' }, children: [] };
+N.setApproxBytes(t2, 600 * 1024);
+sCaps.dispatch(actions.treeLoaded('r2', t2));
+assert(!sCaps.getState().treeByRoot['r1'] && Boolean(sCaps.getState().treeByRoot['r2']),
+  'treeByRoot 1 MiB byte cap evicted r1');
+
+const tHuge = { summary: { swarm_id: 'r-huge' }, children: [] };
+N.setApproxBytes(tHuge, 2 * 1024 * 1024);
+sCaps.dispatch(actions.treeLoaded('r-huge', tHuge));
+assert(!sCaps.getState().treeByRoot['r-huge'] && Boolean(sCaps.getState().treeByRoot['r2']),
+  'treeByRoot rejects single >1 MiB oversized entry without evicting r2');
+
+// Child secondary cache rejects single >4 MiB entry, while active selected swarm (>4 MiB) stays usable.
+const bigChild = { swarm: { swarm_id: 'ch-huge' } };
+N.setApproxBytes(bigChild.swarm, 5 * 1024 * 1024);
+sCaps.dispatch(actions.childSwarmCached('ch-huge', bigChild));
+assert(!sCaps.getState().swarms.childById['ch-huge'], 'childById rejects >4 MiB oversized secondary entry');
+
+const hugeActive = { swarm_id: 'sw-huge-active', status: 'active', board_seq: 1, members: {}, tasks: {} };
+N.setApproxBytes(hugeActive, 5 * 1024 * 1024);
+sCaps.dispatch(actions.swarmSelected('sw-huge-active'));
+sCaps.dispatch(actions.swarmDetailLoaded(hugeActive, []));
+assert(sCaps.getState().active.swarm?.swarm_id === 'sw-huge-active' && Boolean(sCaps.getState().active.byId['sw-huge-active']),
+  'active selected swarm remains usable even >4 MiB');
+
+// 3. Prune ui.attentionDrafts, ui.collapsedTreeNodes, ui.foldedDoneExpanded on swarm removal and cold prune.
+const sUi = createStore();
+sUi.dispatch(actions.swarmsLoaded([{ swarm_id: 'sw-keep' }, { swarm_id: 'sw-gone' }]));
+sUi.dispatch(actions.swarmSelected('sw-keep'));
+sUi.dispatch(actions.attentionDraftSet(JSON.stringify(['sw-keep', 'a1', '1']), { step: 0, answers: [] }));
+sUi.dispatch(actions.attentionDraftSet(JSON.stringify(['sw-gone', 'a2', '1']), { step: 0, answers: [] }));
+sUi.dispatch(actions.treeNodeCollapsedSet(['sw-keep', 'sw-gone']));
+sUi.dispatch(actions.foldedDoneSet(['sw-keep:t1', 'sw-gone:t2', 'topTask']));
+// Swarm removal via SWARMS_LOADED removes sw-gone UI state while preserving sw-keep.
+sUi.dispatch(actions.swarmsLoaded([{ swarm_id: 'sw-keep' }]));
+let uiSt = sUi.getState().ui;
+assert(Boolean(uiSt.attentionDrafts[JSON.stringify(['sw-keep', 'a1', '1'])]) && !uiSt.attentionDrafts[JSON.stringify(['sw-gone', 'a2', '1'])],
+  'SWARMS_LOADED pruned removed swarm attentionDrafts');
+assert(uiSt.collapsedTreeNodes.join(',') === 'sw-keep', 'SWARMS_LOADED pruned removed swarm collapsedTreeNodes');
+assert(uiSt.foldedDoneExpanded.join(',') === 'sw-keep:t1,topTask', 'SWARMS_LOADED pruned removed swarm foldedDoneExpanded');
+
+// Add cold swarm sw-other while sw-keep is selected, then coldCachesPruned keeps only sw-keep.
+sUi.dispatch(actions.swarmsLoaded([{ swarm_id: 'sw-keep' }, { swarm_id: 'sw-other' }]));
+sUi.dispatch(actions.attentionDraftSet(JSON.stringify(['sw-other', 'a3', '1']), { step: 0, answers: [] }));
+sUi.dispatch(actions.treeNodeCollapsedSet(['sw-keep', 'sw-other']));
+sUi.dispatch(actions.foldedDoneSet(['sw-keep:t1', 'sw-other:t2']));
+sUi.dispatch(actions.coldCachesPruned());
+uiSt = sUi.getState().ui;
+assert(!uiSt.attentionDrafts[JSON.stringify(['sw-other', 'a3', '1'])] && Boolean(uiSt.attentionDrafts[JSON.stringify(['sw-keep', 'a1', '1'])]),
+  'COLD_CACHES_PRUNED pruned non-selected attentionDrafts');
+assert(uiSt.collapsedTreeNodes.join(',') === 'sw-keep', 'COLD_CACHES_PRUNED pruned non-selected collapsedTreeNodes');
+assert(uiSt.foldedDoneExpanded.join(',') === 'sw-keep:t1', 'COLD_CACHES_PRUNED pruned non-selected foldedDoneExpanded');
+`
+	runJSHarness(t, "store_single_delta_caps_and_ui_prune", appJSFamilyModules("store"), false, "", body)
+}

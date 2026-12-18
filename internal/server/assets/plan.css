@@ -211,8 +211,8 @@
 .replay-scale, .replay-row { display: grid; grid-template-columns: var(--rp-label) minmax(0, 1fr); padding-inline: 12px 17px; }
 .replay-scale { min-height: 38px; align-items: center; font-size: var(--text-xs); background: var(--surface-secondary); }
 #replay-seek { width: calc(100% + 14px); margin-inline: -7px !important; }
-#replay-lanes { --rp-progress: 0%; position: relative; min-height: 0; overflow: auto; scrollbar-width: thin; overscroll-behavior: contain; }
-.replay-row { --rp-color: var(--ink-muted); border-top: 1px solid var(--line); }
+#replay-lanes { --rp-view-h: 0px; position: relative; min-height: 0; overflow: auto; scrollbar-width: thin; overscroll-behavior: contain; contain: layout style paint; }
+.replay-row { --rp-color: var(--ink-muted); border-top: 1px solid var(--line); contain: layout style paint; }
 #replay [data-kind=running] { --rp-color: var(--info-fg); }
 #replay [data-kind=completed] { --rp-color: var(--ok-fg); }
 #replay [data-kind=failed], #replay [data-kind=cancelled] { --rp-color: var(--err-fg); }
@@ -228,21 +228,31 @@
   position: relative;
   background: repeating-linear-gradient(90deg, var(--line) 0 1px, transparent 1px 25%);
 }
-.rp-rail::before, .rp-rail::after { content: ''; position: absolute; pointer-events: none; }
-.rp-rail::before { inset: 50% 0 auto; height: 1px; background: var(--line); }
-.rp-rail::after {
-  top: -1px; bottom: 0; left: var(--rp-progress); width: 2px; z-index: 2;
-  background: var(--accent-primary); box-shadow: 0 0 9px var(--accent-primary);
+.rp-rail::before { content: ''; position: absolute; pointer-events: none; inset: 50% 0 auto; height: 1px; background: var(--line); }
+.rp-overlay {
+  position: sticky; top: 0; height: 0; z-index: 2; pointer-events: none;
+  display: grid; grid-template-columns: var(--rp-label) minmax(0, 1fr); padding-inline: 12px 17px;
+}
+.rp-track { position: relative; height: 0; overflow: visible; }
+.rp-future-veil, .rp-playhead {
+  position: absolute; top: 0; left: 0; width: 100%; height: var(--rp-view-h, 0px);
+  pointer-events: none; will-change: transform;
+}
+.rp-future-veil {
+  background: color-mix(in srgb, var(--surface-bg) 68%, transparent);
+  transform-origin: right center;
+}
+.rp-playhead::before {
+  content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 2px;
+  background: var(--accent-primary);
 }
 .rp-bar {
-  --left: 0%; --right: 0%;
-  position: absolute; inset: calc(50% - 4px) 0 auto; height: 8px; pointer-events: none;
-  clip-path: inset(0 var(--right) 0 var(--left) round 4px);
-  background: linear-gradient(90deg, var(--rp-color) var(--rp-progress), color-mix(in srgb, var(--rp-color) 23%, transparent) var(--rp-progress));
+  position: absolute; top: calc(50% - 4px); height: 8px; border-radius: 4px; pointer-events: none;
+  background: var(--rp-color); opacity: 0.88;
 }
-.rp-bar[data-kind=waiting] { height: 2px; top: calc(50% - 1px); }
+.rp-bar[data-kind=waiting] { height: 2px; top: calc(50% - 1px); opacity: 0.6; }
 .rp-dot {
-  position: absolute; top: 50%; padding: 0; margin: 0; background: transparent;
+  position: absolute; top: 50%; z-index: 1; padding: 0; margin: 0; background: transparent;
   display: grid; place-items: center; transform: translate(-50%, -50%);
   width: 18px; height: 26px; border: 0; cursor: pointer;
 }
@@ -269,7 +279,7 @@
   .replay-volume { width: 100%; justify-content: flex-end; }
   .replay-toolbar input { flex: 1; }
   #replay-play { min-width: 60px; padding-inline: 8px; }
-  .replay-scale, .replay-row { padding-inline: 8px 12px; }
+  .replay-scale, .replay-row, .rp-overlay { padding-inline: 8px 12px; }
 }
 
 /* Keep private playback separate from public activity. */
@@ -302,11 +312,12 @@
 .tape-readout { display: grid; grid-template-columns: 1fr auto; gap: 6px; font-size: var(--text-sm); }
 #tape-now { font-weight: 550; overflow-wrap: anywhere; }
 #tape-seek { width: 100%; grid-column: 1/-1; }
-#tape-events { max-height: 29vh; overflow: auto; overscroll-behavior: contain; }
+#tape-events { max-height: 29vh; overflow: auto; overscroll-behavior: contain; contain: layout style paint; }
+.tape-spacer { width: 100%; pointer-events: none; }
 .tape-event {
   display: grid; grid-template-columns: 100px 1fr 90px; gap: 8px; border: 0; border-bottom: 1px solid var(--line);
   width: 100%; padding: 10px; background: var(--surface-bg); text-align: left; color: var(--ink-fg);
-  font-size: var(--text-sm); cursor: pointer; border-radius: 0;
+  font-size: var(--text-sm); cursor: pointer; border-radius: 0; contain: layout style paint;
 }
 .tape-event span:first-child, .tape-event span:last-child, #tape-count { font-variant-numeric: tabular-nums; color: var(--ink-muted); }
 .tape-event span:nth-child(2) { overflow-wrap: anywhere; }

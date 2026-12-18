@@ -95,10 +95,19 @@
         </details>`).join('') +
         (rem > 0 ? `<button type="button" class="btn-secondary btn-sm" data-profiles-more="1">Show more (${rem} remaining)</button>` : '');
     }
-    inputs.oninput = filter;
+    let filterTimer = null;
+    inputs.oninput = () => {
+      if (filterTimer) clearTimeout(filterTimer);
+      filterTimer = setTimeout(() => {
+        filterTimer = null;
+        if (panel && panel.isConnected === false) return;
+        filter();
+      }, 120);
+    };
     list.onclick = e => {
       const moreBtn = e.target.closest('[data-profiles-more]');
       if (moreBtn && moreBtn.dataset && 'profilesMore' in moreBtn.dataset) {
+        if (filterTimer) { clearTimeout(filterTimer); filterTimer = null; }
         limit += OUTCOME_LIST_CAP;
         filter();
         return;

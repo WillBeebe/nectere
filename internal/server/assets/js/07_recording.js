@@ -3,94 +3,272 @@
   const N = root.__nectere = root.__nectere || {};
   const audio = N.listenAudio;
   const adaID = 'ada-agents';
-  const el = name => document.getElementById('tape-' + name);
+  let els = Object.create(null);
+  let uiCache = Object.create(null);
+  const el = name => els[name] || (els[name] = document.getElementById('tape-' + name));
   const isSpeech = f => f && !f.op.startsWith('recording_');
   const empty = new Uint16Array(0);
   const tokens = f => f?.tokens || empty;
-  const request = (id, action, key, after, policy) => N.api.fetch('/api/playback/recordings/' + encodeURIComponent(id), {
-    method: 'POST', cache: 'no-store', redirect:'error', body: JSON.stringify({action, key, after, policy}),
-  });
+  const isLittleEndian = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+  const utf8Decoder = typeof TextDecoder === 'function' ? new TextDecoder('utf-8') : null;
+  const timeFmt = typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function'
+    ? new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' })
+    : null;
+  const isOccluded = () => Boolean(document.hidden || N.api?.isHostOccluded?.());
+
+  function makeController() {
+    if (typeof AbortController === 'function') return new AbortController();
+    const listeners = [];
+    const signal = {
+      aborted: false,
+      addEventListener(type, fn) { if (type === 'abort' && typeof fn === 'function') listeners.push(fn); },
+      removeEventListener(type, fn) {
+        const i = listeners.indexOf(fn);
+        if (i >= 0) listeners.splice(i, 1);
+      },
+    };
+    return {
+      signal,
+      abort() {
+        if (signal.aborted) return;
+        signal.aborted = true;
+        for (const fn of listeners.slice()) fn();
+      },
+    };
+  }
+
+  function formatRowTime(ms) {
+    if (!Number.isFinite(ms)) return '';
+    if (timeFmt) {
+      try { return timeFmt.format(ms); } catch (_) {}
+    }
+    return new Date(ms).toLocaleTimeString();
+  }
+
+  function decodeNFRM(buffer) {
+    if (!(buffer instanceof ArrayBuffer) || buffer.byteLength < 8) {
+      throw new Error('Invalid binary recording response.');
+    }
+    const bytes = new Uint8Array(buffer);
+    if (bytes[0] !== 0x4e || bytes[1] !== 0x46 || bytes[2] !== 0x52 || bytes[3] !== 0x4d) {
+      throw new Error('Invalid binary recording header.');
+    }
+    const view = new DataView(buffer);
+    const metaLen = view.getUint32(4, true);
+    if (8 + metaLen > buffer.byteLength) {
+      throw new Error('Truncated binary recording metadata.');
+    }
+    const metaBytes = new Uint8Array(buffer, 8, metaLen);
+    const metaJson = utf8Decoder
+      ? utf8Decoder.decode(metaBytes)
+      : String.fromCharCode.apply(null, metaBytes);
+    const meta = JSON.parse(metaJson);
+    let off = 8 + metaLen;
+    const list = meta.frames || [];
+    for (let i = 0; i < list.length; i++) {
+      const f = list[i];
+      const tc = f.token_count | 0;
+      const byteLen = tc * 2;
+      if (tc < 0 || off + byteLen > buffer.byteLength) {
+        throw new Error('Truncated binary recording tokens.');
+      }
+      if (tc === 0) {
+        f.tokens = empty;
+      } else if (isLittleEndian) {
+        // buffer.slice produces a fresh 0-aligned ArrayBuffer even when off is odd.
+        f.tokens = new Uint16Array(buffer.slice(off, off + byteLen));
+      } else {
+        const arr = new Uint16Array(tc);
+        for (let j = 0; j < tc; j++) arr[j] = view.getUint16(off + j * 2, true);
+        f.tokens = arr;
+      }
+      off += byteLen;
+    }
+    return meta;
+  }
+
+  function request(id, action, key, after, policy, signal) {
+    const opts = {
+      method: 'POST', cache: 'no-store', redirect: 'error',
+      body: JSON.stringify({ action, key, after, policy }),
+    };
+    if (signal) opts.signal = signal;
+    return N.api.fetch('/api/playback/recordings/' + encodeURIComponent(id), opts);
+  }
+
+  async function requestRead(id, key, after, opts = {}) {
+    const url = '/api/playback/recordings/' + encodeURIComponent(id);
+    const useBin = opts.binary !== false && typeof N.api.fetchBinary === 'function';
+    const payload = { action: 'read', key, after };
+    if (useBin) {
+      payload.format = 'bin';
+      payload.lite = opts.lite !== false;
+      if (opts.waitMs > 0) payload.wait_ms = opts.waitMs;
+    } else if (opts.lite === false) {
+      payload.lite = false;
+    }
+    if (opts.limit != null) payload.limit = opts.limit;
+    const reqOpts = {
+      method: 'POST', cache: 'no-store', redirect: 'error',
+      body: JSON.stringify(payload),
+    };
+    if (opts.signal) reqOpts.signal = opts.signal;
+    if (useBin && opts.waitMs > 0) reqOpts.timeoutMs = opts.waitMs + 15000;
+    if (useBin) {
+      const res = await N.api.fetchBinary(url, reqOpts);
+      if (res && res.buffer instanceof ArrayBuffer) return decodeNFRM(res.buffer);
+      if (res && res.data) return res.data;
+      return res;
+    }
+    return N.api.fetch(url, reqOpts);
+  }
+
   // Only the standalone loopback dashboard can unwrap a recording. No
   // preference, URL or browser storage is used to persist the owner's key.
   function available() {
     return root.top === root && !root.sidecar?.isHosted &&
       ['127.0.0.1', 'localhost', '[::1]'].includes(root.location?.hostname);
   }
+
   let sid, key, epoch = 0, checkID, nextCheck = 0, status, scopes, policy;
   const calls = new Map(), callFor = new WeakMap();
+  const BODY_CACHE_MAX = 32;
+  const bodyCache = new Map();
   let session = 0, sources = [], hostError = false;
   let clock, audible, base = 0, startMs = Infinity, endMs = 0, cursor = 0, pending = [], head = 0;
-  let frames = [], rows = [], current = -1, offset = 0, playing = false, live = false, busy = false;
-  let animation, timer, pace = 1, ending = false;
+  let frames = [], rows = [], rowsTimeMonotonic = true, rowsByTime = null;
+  let current = -1, offset = 0, playing = false, live = false;
+  let pollBusy = false, actionBusy = false, pollErrors = 0, pollBackoffMs = 0;
+  let lastPollHadFrames = false, lastPollFastEmpty = false;
+  let pollCtrl = null, actionCtrl = null, bodyCtrl = null;
+  let animation = null, timer = null, pace = 1, ending = false;
   let segmentStart = 0, nextRow = 0, waiting = false;
+  let adaBtn, recordLiveBtn, eventsObserver = null;
+
+  const VIRTUAL_THRESHOLD = 48;
+  const MAX_VIRTUAL_WINDOW = 48;
+  let tapeRowH = 42, tapeRowHMeasured = false, tapeViewportH = 0, tapeScrollTop = 0;
+  let renderedStart = 0, renderedEnd = 0, renderedLen = 0, renderedVirtual = false;
+  let topSpacer = null, botSpacer = null, botSpacerAttached = false;
+  const mountedButtons = new Map();
+  const buttonPool = [];
+
+  let prevClockText, prevPosVal, prevPosMax;
+  let prevSeekMax, prevSeekVal, prevSeekDis, prevCountText, prevSymKey;
+
   const spoken = () => audio.mode?.() === 'spoken';
   const timed = () => sid === adaID && !spoken() && el('timing').value === 'recorded';
   const phrase = f => f && isSpeech(f) ? N.handoffs.frame(f, frames, el('read-text').checked === true,
     el('mix').value === 'conversation') : '';
   const selected = () => rows[current]?.frame;
-  const show = (name, visible) => { el(name).hidden = !visible; };
-  const notice = msg => { el('warning').textContent = msg; };
+
+  function setText(name, val) {
+    const v = val == null ? '' : String(val);
+    if (uiCache['t:' + name] === v) return;
+    uiCache['t:' + name] = v;
+    el(name).textContent = v;
+  }
+  function show(name, visible) {
+    const b = !!visible;
+    if (uiCache['h:' + name] === b) return;
+    uiCache['h:' + name] = b;
+    el(name).hidden = !b;
+  }
+  function setDisabled(name, dis) {
+    const b = !!dis;
+    if (uiCache['d:' + name] === b) return;
+    uiCache['d:' + name] = b;
+    el(name).disabled = b;
+  }
+  function setAttr(name, attr, val) {
+    const k = 'a:' + name + ':' + attr, v = String(val);
+    if (uiCache[k] === v) return;
+    uiCache[k] = v;
+    el(name).setAttribute(attr, v);
+  }
+  const notice = msg => { setText('warning', msg); };
 
   function badge(id, st) {
     if (id === adaID) {
-      const button = document.getElementById('listen-ada');
-      button.dataset.active = String(!!st?.active);
-      button.title = st?.active ? 'Recording Ada agents. Open private playback' : 'Listen to or replay private Ada agent exchanges';
-      button.setAttribute('aria-label', st?.active ? 'Ada agents recording' : 'Ada agents');
+      const button = adaBtn || (adaBtn = document.getElementById('listen-ada'));
+      if (!button) return;
+      const activeStr = String(!!st?.active);
+      if (button.dataset.active !== activeStr) button.dataset.active = activeStr;
+      const title = st?.active ? 'Recording Ada agents. Open private playback' : 'Listen to or replay private Ada agent exchanges';
+      if (button.title !== title) button.title = title;
+      const aria = st?.active ? 'Ada agents recording' : 'Ada agents';
+      if (uiCache.adaAria !== aria) {
+        uiCache.adaAria = aria;
+        button.setAttribute('aria-label', aria);
+      }
       return;
     }
     if (id !== checkID) return;
-    const b = document.getElementById('record-live');
-    if (b) b.hidden = !st?.active;
+    const b = recordLiveBtn || (recordLiveBtn = document.getElementById('record-live'));
+    if (b) {
+      const hide = !st?.active;
+      if (b.hidden !== hide) b.hidden = hide;
+    }
   }
   function observe(id) {
-    if (!available() || sid) return;
+    if (!available() || sid || isOccluded()) return;
     if (checkID === id && Date.now() < nextCheck) return;
     if (id !== checkID) {
       checkID = id;
       badge(id);
     }
-    nextCheck = Date.now() + 15000;
+    nextCheck = Date.now() + 60000;
     const version = epoch;
     for (const target of [adaID, id]) {
       if (target) request(target, 'status').then(r => {
-        if (!sid && epoch === version) badge(target, r.status);
+        if (!sid && epoch === version && !isOccluded()) badge(target, r.status);
       }).catch(() => {});
     }
   }
   function update() {
     const allowed = !!scopes, unlocked = !!key;
     const active = !!status?.active, exists = !!status?.exists;
-    el('status').textContent = !status ? 'Checking local policy…' : active ? '● Recording Fari'
+    setText('status', !status ? 'Checking local policy…' : active ? '● Recording Fari'
       : status.full ? 'Recording full' : status.failed ? 'Incomplete recording' : exists ? 'Recording stopped'
-      : allowed ? 'Ready to record' : 'Recording is off';
-    el('scope').textContent = status ? (allowed ? 'Local policy allows ' + scopes + '.' : 'Capture is disabled.')
-      + (exists ? ' ' + status.count + ' records.' : '') : '';
+      : allowed ? 'Ready to record' : 'Recording is off');
+    setText('scope', status ? (allowed ? 'Local policy allows ' + scopes + '.' : 'Capture is disabled.')
+      + (exists ? ' ' + status.count + ' records.' : '') : '');
     show('setup', !!status && !allowed && !active);
     show('key', !!status && (allowed || exists) && !unlocked);
     show('record', allowed && unlocked && !active && !hostError && !status?.failed && !status?.full);
-    el('sources').textContent = hostError ? 'Check the private ada-agents.hosts.json file before recording.'
-      : sources.map(s => s.label + (active ? s.ready ? ' connected' : ' connecting…' : ' configured')).join(' · ');
-    el('sources').dataset.offline = String(hostError || (active && sources.some(s => !s.ready)));
-    el('record').textContent = exists ? 'Resume recording & listen' : 'Record & listen';
+    setText('sources', hostError ? 'Check the private ada-agents.hosts.json file before recording.'
+      : sources.map(s => s.label + (active ? s.ready ? ' connected' : ' connecting…' : ' configured')).join(' · '));
+    const offlineStr = String(hostError || (active && sources.some(s => !s.ready)));
+    if (uiCache.sourcesOffline !== offlineStr) {
+      uiCache.sourcesOffline = offlineStr;
+      el('sources').dataset.offline = offlineStr;
+    }
+    setText('record', exists ? 'Resume recording & listen' : 'Record & listen');
     show('stop', active);
     show('lock', unlocked);
     show('delete', exists && unlocked && !active);
     show('player', exists && unlocked);
     show('filters', sid === adaID);
     show('timeline', timed() && rows.length > 0);
-    el('timing').disabled = spoken();
-    el('timing').title = spoken() ? 'Spoken handoffs play continuously.' : '';
-    el('speed').disabled = timed() && live;
+    setDisabled('timing', spoken());
+    const timingTitle = spoken() ? 'Spoken handoffs play continuously.' : '';
+    if (uiCache.timingTitle !== timingTitle) {
+      uiCache.timingTitle = timingTitle;
+      el('timing').title = timingTitle;
+    }
+    setDisabled('speed', timed() && live);
     show('live', active || live);
-    for (const name of ['record', 'key', 'delete', 'verify', 'refresh']) el(name).disabled = busy;
-    el('play').textContent = playing ? 'Pause' : ending ? 'Replay' : 'Play';
-    el('play').disabled = !rows.length;
-    el('live').setAttribute('aria-pressed', String(live));
-    el('live').textContent = live ? 'Live' : 'Listen live';
-    el('prev').disabled = current <= 0;
-    el('next').disabled = current >= rows.length - 1;
-    el('verify').disabled = busy || !frames.length;
+    setDisabled('record', actionBusy);
+    setDisabled('key', actionBusy);
+    setDisabled('delete', actionBusy);
+    setDisabled('refresh', actionBusy);
+    setText('play', playing ? 'Pause' : ending ? 'Replay' : 'Play');
+    setDisabled('play', !rows.length);
+    setAttr('live', 'aria-pressed', String(live));
+    setText('live', live ? 'Live' : 'Listen live');
+    setDisabled('prev', current <= 0);
+    setDisabled('next', current >= rows.length - 1);
+    setDisabled('verify', actionBusy || !frames.length);
   }
 
   function snapshot(data) {
@@ -104,24 +282,37 @@
   };
   // Same call can be observed from the public stream and inside a gateway.
   // Number them separately without exposing an ID in the DOM.
-  function indexCall(f) {
+  function indexCall(f, dirtyCalls, newOptions) {
     if (f.op === 'recording_start') session++;
     if (!f.call || (f.op !== 'ada_agent' && f.op !== 'ada_stream')) return;
-    const id = JSON.stringify([session, f.op, f.origin, f.call]);
+    const id = session + '\0' + f.op + '\0' + (f.origin || '') + '\0' + f.call;
     let c = calls.get(id);
     if (!c) {
       const option = document.createElement('option');
       option.value = String(calls.size + 1);
-      el('call').append(option);
+      if (newOptions) newOptions.push(option);
+      else el('call').append(option);
       const source = f.op === 'ada_stream' ? 'Client stream' : f.origin || 'Local gateway';
-      c = {option, label:'Call ' + option.value + ' · ' + source, start:f.at};
+      c = { option, label: 'Call ' + option.value + ' · ' + source, start: f.at, worker: undefined, complete: false, endAt: f.at, text: '' };
       calls.set(id, c);
     }
     if (f.kind === 'refer' && f.agent_swarm) c.worker = adaNames[f.from];
     if (f.kind === 'refer' && f.to === 'ada') c.complete = true;
-    c.option.textContent = c.label + (c.worker ? ' · ' + c.worker : '') +
-      (c.complete ? ' · Reply in ' + time(f.at-c.start) : ' · No final reply');
+    c.endAt = f.at;
+    if (dirtyCalls) {
+      dirtyCalls.add(c);
+    } else {
+      flushCallOption(c);
+    }
     callFor.set(f, c);
+  }
+  function flushCallOption(c) {
+    const dur = c.complete ? ' · Reply in ' + time(c.endAt - c.start) : ' · No final reply';
+    const nextText = c.label + (c.worker ? ' · ' + c.worker : '') + dur;
+    if (c.text !== nextText) {
+      c.text = nextText;
+      c.option.textContent = nextText;
+    }
   }
   function visible(f) {
     const number = el('call').value;
@@ -145,42 +336,275 @@
     return (f.from || 'Nectere') + ' → ' + (f.to || 'controller') + ' · '
       + (f.op === 'nex_fari' ? 'Private ' + f.kind : f.op.replace(/_/g, ' ')) + (f.kind === 'sent' ? ' · sent' : '');
   }
-  function draw(list) {
-    const fragment = document.createDocumentFragment();
-    for (const f of list) {
-      if (!visible(f)) continue;
-      const button = document.createElement('button');
+
+  function buildRowButton(row) {
+    const f = row.frame;
+    if (!f._timeStr) f._timeStr = formatRowTime(f.at);
+    let button = buttonPool.pop();
+    if (!button) {
+      button = document.createElement('button');
       button.type = 'button';
-      button.dataset.index = rows.length;
       button.className = 'tape-event';
       const stamp = document.createElement('span');
-      stamp.textContent = new Date(f.at).toLocaleTimeString();
       const caption = document.createElement('span');
-      // Number each call locally. Keep its actual ID behind Reveal.
-      const call = callFor.get(f);
-      if (call) {
-        if (call !== callFor.get(rows.at(-1)?.frame)) button.dataset.callStart = '';
+      const count = document.createElement('span');
+      button.append(stamp, caption, count);
+      button._parts = { stamp, caption, count, callLabel: null, textNode: null };
+    }
+    const parts = button._parts;
+    button.dataset.index = row.index;
+    if (row.callStart) button.dataset.callStart = '';
+    else if (button.dataset.callStart !== undefined) delete button.dataset.callStart;
+    if (row.index === current) button.setAttribute('aria-current', 'true');
+    else button.removeAttribute('aria-current');
+    if (parts.stamp.textContent !== f._timeStr) parts.stamp.textContent = f._timeStr;
+    // Number each call locally. Keep its actual ID behind Reveal.
+    const call = callFor.get(f);
+    const desc = describe(f);
+    if (call) {
+      if (!parts.callLabel) {
         const label = document.createElement('small');
         label.className = 'tape-call';
-        label.textContent = call.label;
-        caption.append(label);
+        parts.callLabel = label;
       }
-      caption.append(describe(f));
-      const count = document.createElement('span');
-      count.textContent = tokens(f).length ? tokens(f).length + ' tokens' : '#' + f.sequence;
-      button.append(stamp, caption, count);
-      fragment.append(button);
-      rows.push({frame:f, button, index:rows.length});
+      if (parts.callLabel.textContent !== call.label) parts.callLabel.textContent = call.label;
+      parts.caption.replaceChildren(parts.callLabel, desc);
+    } else {
+      parts.caption.textContent = desc;
+    }
+    const tlen = tokens(f).length;
+    const countStr = tlen ? tlen + ' tokens' : '#' + f.sequence;
+    if (parts.count.textContent !== countStr) parts.count.textContent = countStr;
+    return button;
+  }
+
+  function getSpacer(isTop) {
+    let sp = isTop ? topSpacer : botSpacer;
+    if (!sp) {
+      sp = document.createElement('div');
+      sp.className = 'tape-spacer';
+      sp.setAttribute('aria-hidden', 'true');
+      if (isTop) topSpacer = sp;
+      else botSpacer = sp;
+    }
+    return sp;
+  }
+
+  function renderWindow(force = false) {
+    const box = el('events');
+    if (!rows.length) {
+      mountedButtons.clear();
+      renderedStart = renderedEnd = renderedLen = 0;
+      renderedVirtual = false;
+      botSpacerAttached = false;
+      box.replaceChildren();
+      return;
+    }
+    if (rows.length <= VIRTUAL_THRESHOLD) {
+      const nodes = [];
+      mountedButtons.clear();
+      for (let i = 0; i < rows.length; i++) {
+        const btn = buildRowButton(rows[i]);
+        mountedButtons.set(i, btn);
+        nodes.push(btn);
+      }
+      renderedStart = 0;
+      renderedEnd = rows.length;
+      renderedLen = rows.length;
+      renderedVirtual = false;
+      botSpacerAttached = false;
+      box.replaceChildren(...nodes);
+      return;
+    }
+    const vh = tapeViewportH || (box.clientHeight > 0 ? (tapeViewportH = box.clientHeight) : 260);
+    const scrollTop = tapeScrollTop;
+    const visStart = Math.max(0, Math.floor(scrollTop / tapeRowH));
+    const visCount = Math.max(1, Math.min(32, Math.ceil(vh / tapeRowH)));
+    const visEnd = Math.min(rows.length, visStart + visCount);
+    if (!force && renderedVirtual && visStart >= renderedStart && visEnd <= renderedEnd) {
+      if (renderedLen !== rows.length) {
+        renderedLen = rows.length;
+        const botH = (rows.length - renderedEnd) * tapeRowH;
+        if (botH > 0) {
+          const sp = getSpacer(false);
+          if (sp.style) sp.style.height = botH + 'px';
+          if (!botSpacerAttached) { box.append(sp); botSpacerAttached = true; }
+        }
+      }
+      return;
+    }
+    const overscan = Math.min(10, Math.floor((MAX_VIRTUAL_WINDOW - visCount) / 2));
+    let start = Math.max(0, visStart - overscan);
+    let end = Math.min(rows.length, visEnd + overscan);
+    if (end - start > MAX_VIRTUAL_WINDOW) end = start + MAX_VIRTUAL_WINDOW;
+    if (end === rows.length) start = Math.max(0, end - Math.min(MAX_VIRTUAL_WINDOW, visCount + overscan * 2));
+
+    const prevMounted = new Map(mountedButtons);
+    mountedButtons.clear();
+    if (force) {
+      for (const btn of prevMounted.values()) {
+        if (buttonPool.length < MAX_VIRTUAL_WINDOW && btn._parts) buttonPool.push(btn);
+      }
+      prevMounted.clear();
+    } else {
+      for (const [idx, btn] of prevMounted) {
+        if (idx < start || idx >= end) {
+          if (buttonPool.length < MAX_VIRTUAL_WINDOW && btn._parts) buttonPool.push(btn);
+          prevMounted.delete(idx);
+        }
+      }
+    }
+
+    const nodes = [];
+    const topH = start * tapeRowH;
+    if (topH > 0) {
+      const sp = getSpacer(true);
+      if (sp.style) sp.style.height = topH + 'px';
+      nodes.push(sp);
+    }
+    let firstBtn = null;
+    for (let i = start; i < end; i++) {
+      let btn = prevMounted.get(i);
+      if (btn) {
+        prevMounted.delete(i);
+        if (i === current) btn.setAttribute('aria-current', 'true');
+        else btn.removeAttribute('aria-current');
+      } else {
+        btn = buildRowButton(rows[i]);
+      }
+      if (!firstBtn) firstBtn = btn;
+      mountedButtons.set(i, btn);
+      nodes.push(btn);
+    }
+    for (const btn of prevMounted.values()) {
+      if (buttonPool.length < MAX_VIRTUAL_WINDOW && btn._parts) buttonPool.push(btn);
+    }
+    const botH = (rows.length - end) * tapeRowH;
+    if (botH > 0) {
+      const sp = getSpacer(false);
+      if (sp.style) sp.style.height = botH + 'px';
+      nodes.push(sp);
+      botSpacerAttached = true;
+    } else {
+      botSpacerAttached = false;
+    }
+    renderedStart = start;
+    renderedEnd = end;
+    renderedLen = rows.length;
+    renderedVirtual = true;
+    box.replaceChildren(...nodes);
+  }
+
+  function ensureRowVisible(index) {
+    const box = el('events');
+    if (!box || index < 0 || index >= rows.length) return;
+    const vh = tapeViewportH || (box.clientHeight > 0 ? (tapeViewportH = box.clientHeight) : (rows.length > VIRTUAL_THRESHOLD ? 260 : 0));
+    if (!vh) return;
+    const top = index * tapeRowH;
+    const bottom = top + tapeRowH;
+    const curTop = tapeScrollTop;
+    if (top < curTop) {
+      tapeScrollTop = top;
+      box.scrollTop = top;
+      if (rows.length > VIRTUAL_THRESHOLD) renderWindow(false);
+    } else if (bottom > curTop + vh) {
+      const nextTop = Math.max(0, bottom - vh);
+      tapeScrollTop = nextTop;
+      box.scrollTop = nextTop;
+      if (rows.length > VIRTUAL_THRESHOLD) renderWindow(false);
+    }
+  }
+
+  function draw(list) {
+    const before = rows.length;
+    for (const f of list) {
+      if (!visible(f)) continue;
+      const prevFrame = rows.length ? rows[rows.length - 1].frame : null;
+      if (prevFrame && f.at < prevFrame.at) rowsTimeMonotonic = false;
+      rowsByTime = null;
+      const call = callFor.get(f);
+      const callStart = Boolean(call && call !== callFor.get(prevFrame));
+      rows.push({ frame: f, index: rows.length, callStart });
       measure(f);
     }
-    el('events').append(fragment);
+    if (rows.length === before) return;
+    if (rows.length <= VIRTUAL_THRESHOLD && !renderedVirtual) {
+      const nodes = [];
+      for (let i = before; i < rows.length; i++) {
+        const btn = buildRowButton(rows[i]);
+        mountedButtons.set(i, btn);
+        nodes.push(btn);
+      }
+      renderedStart = 0;
+      renderedEnd = rows.length;
+      renderedLen = rows.length;
+      el('events').append(...nodes);
+    } else {
+      renderWindow(!renderedVirtual);
+    }
+  }
+
+  function cacheBody(f, full) {
+    if (!f || !full) return;
+    f.payload = full.payload;
+    f.config = full.config;
+    f.state = full.state;
+    if (full.reply_to && !f.reply_to) f.reply_to = full.reply_to;
+    f.bodyLoaded = true;
+    bodyCache.delete(f.sequence);
+    bodyCache.set(f.sequence, f);
+    while (bodyCache.size > BODY_CACHE_MAX) {
+      const oldestSeq = bodyCache.keys().next().value;
+      const oldF = bodyCache.get(oldestSeq);
+      bodyCache.delete(oldestSeq);
+      if (oldF && oldF !== f && oldF.has_body) {
+        delete oldF.payload;
+        delete oldF.config;
+        delete oldF.state;
+        oldF.bodyLoaded = false;
+      }
+    }
+  }
+
+  async function fetchFrameBody(f, version, signal) {
+    if (!f || !f.has_body || f.bodyLoaded) return f;
+    const cached = bodyCache.get(f.sequence);
+    if (cached === f && f.bodyLoaded) {
+      bodyCache.delete(f.sequence);
+      bodyCache.set(f.sequence, f);
+      return f;
+    }
+    const page = await requestRead(sid, key, f.sequence - 1, { limit: 1, lite: false, binary: false, signal });
+    if (version !== epoch || signal?.aborted) return null;
+    const full = page?.frames?.[0];
+    if (full && full.sequence === f.sequence) {
+      cacheBody(f, full);
+    } else {
+      f.bodyLoaded = true;
+    }
+    return f;
   }
 
   function inspect() {
     const f = selected(), open = el('content').open;
+    if (open && f && f.has_body && !f.bodyLoaded && key && sid && !isOccluded()) {
+      bodyCtrl?.abort();
+      bodyCtrl = makeController();
+      const version = epoch, sig = bodyCtrl.signal;
+      fetchFrameBody(f, version, sig).then(loaded => {
+        if (!loaded || version !== epoch || sig.aborted || selected() !== f || !el('content').open) return;
+        inspect();
+      }).catch(e => {
+        if (version !== epoch || e?.name === 'AbortError' || sig.aborted) return;
+        if (e?.status === 403 || e?.status === 401) {
+          if (key) clearPrivate();
+          notice(e.message || 'Could not open this recording.');
+        }
+      });
+    }
     // Keep sensitive data out of the DOM until the operator reveals it.
     el('data').textContent = open && f ? [
-      f.payload || f.config || f.state || '',
+      (f.has_body && !f.bodyLoaded) ? 'Loading…' : (f.payload || f.config || f.state || ''),
       f.call && 'Call ' + f.call, f.agent_swarm && 'Agent swarm ' + f.agent_swarm,
       callFor.has(f) && 'Fari ' + f.kind, f.id && 'Receipt ' + f.id,
       f.reply_to && 'Reply to ' + f.reply_to,
@@ -192,40 +616,54 @@
   function progress() {
     const seq = tokens(selected()), count = seq.length;
     const slide = el('seek');
-    slide.max = count || 1;
-    slide.value = offset;
-    slide.disabled = !count || spoken();
-    el('count').textContent = count ? (spoken() ? '' : offset + ' / ') + count + ' tokens' : '';
+    const maxVal = count || 1;
+    if (prevSeekMax !== maxVal) { prevSeekMax = maxVal; slide.max = maxVal; }
+    if (prevSeekVal !== offset) { prevSeekVal = offset; slide.value = offset; }
+    const dis = !count || spoken();
+    if (prevSeekDis !== dis) { prevSeekDis = dis; slide.disabled = dis; }
+    const countText = count ? (spoken() ? '' : offset + ' / ') + count + ' tokens' : '';
+    if (prevCountText !== countText) { prevCountText = countText; el('count').textContent = countText; }
     const strip = el('symbols');
-    if (!el('content').open || !count) {
-      strip.replaceChildren();
+    const isOpen = !!el('content').open;
+    if (!isOpen || !count) {
+      if (prevSymKey !== '') {
+        prevSymKey = '';
+        strip.replaceChildren();
+      }
       return;
     }
+    const isSpoken = spoken();
+    const here = Math.min(offset, count - 1), start = Math.max(0, here - 3);
+    const symKey = (isSpoken ? 's:' : 'm:') + current + ':' + here + ':' + count;
+    if (prevSymKey === symKey) return;
+    prevSymKey = symKey;
     const spell = a => Array.from(a, t => '<' + t + '>').join('');
-    if (spoken()) {
+    if (isSpoken) {
       strip.textContent = spell(seq.slice(0, 10)) + (count > 10 ? '…' : '');
       return;
     }
-    const here = Math.min(offset, count - 1), start = Math.max(0, here - 3);
     const mark = document.createElement('mark');
     mark.textContent = '<' + seq[here] + '>';
     strip.replaceChildren(spell(seq.slice(start, here)), mark, spell(seq.slice(here+1, here+6)));
   }
 
   function focus(index, at = 0) {
-    rows[current]?.button.removeAttribute('aria-current');
+    if (current >= 0) mountedButtons.get(current)?.removeAttribute('aria-current');
     current = index;
     nextRow = index + 1;
     offset = at;
     ending = false;
     const row = rows[index];
     if (row) {
-      row.button.setAttribute('aria-current', 'true');
-      row.button.scrollIntoView({block:'nearest'});
+      ensureRowVisible(index);
+      if (rows.length > VIRTUAL_THRESHOLD && (index < renderedStart || index >= renderedEnd || !renderedVirtual)) {
+        renderWindow(true);
+      }
+      mountedButtons.get(index)?.setAttribute('aria-current', 'true');
     }
     const call = callFor.get(row?.frame);
-    el('now').textContent = row ? (call ? call.label + ' · ' : '') + describe(row.frame)
-      : live ? 'Waiting for new Fari…' : 'No deliveries yet';
+    setText('now', row ? (call ? call.label + ' · ' : '') + describe(row.frame)
+      : live ? 'Waiting for new Fari…' : 'No deliveries yet');
     if (row) cursor = row.frame.at + at * audio.tokenMs(1, tokens(row.frame).length);
     showTime();
     inspect();
@@ -235,6 +673,7 @@
     clock = audible = null; pending = []; head = 0;
     playing = live = false;
     root.cancelAnimationFrame(animation);
+    animation = null;
     if (!natural || audio.mode?.() !== 'symphony') audio.stop();
     update();
   }
@@ -246,16 +685,19 @@
   function showTime() {
     const range = el('position');
     if (!rows.length) {
-      range.value = 0;
-      range.max = 1;
-      el('clock').textContent = '';
+      if (prevPosVal !== 0) { prevPosVal = 0; range.value = 0; }
+      if (prevPosMax !== 1) { prevPosMax = 1; range.max = 1; }
+      if (prevClockText !== '') { prevClockText = ''; el('clock').textContent = ''; }
       return;
     }
     if (!timed()) return;
     const duration = endMs-startMs, at = Math.min(duration, Math.max(0,cursor-startMs));
-    range.max = Math.ceil(duration) || 1;
-    range.value = Math.round(at);
-    el('clock').textContent = time(at) + ' / ' + time(duration);
+    const maxVal = Math.ceil(duration) || 1;
+    const val = Math.round(at);
+    if (prevPosMax !== maxVal) { prevPosMax = maxVal; range.max = maxVal; }
+    if (prevPosVal !== val) { prevPosVal = val; range.value = val; }
+    const clockText = time(at) + ' / ' + time(duration);
+    if (prevClockText !== clockText) { prevClockText = clockText; el('clock').textContent = clockText; }
   }
   // Keep authenticated chain order in the list. Different machines can
   // deliver earlier observations later, so sort a separate playback copy.
@@ -275,8 +717,20 @@
       clock = audio.timeline(entries, pace, from);
       if (!clock) { pause(); notice('Audio is unavailable in this browser.'); return; }
     }
-    pending = pending.slice(head).concat(entries).sort((a,b) => a.at-b.at);
-    head = 0;
+    let needSort = false;
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      if (pending.length > head && e.at < pending[pending.length - 1].at) needSort = true;
+      pending.push(e);
+    }
+    if (head >= 64) {
+      pending.splice(0, head);
+      head = 0;
+    }
+    if (needSort) {
+      if (head > 0) { pending.splice(0, head); head = 0; }
+      pending.sort((a,b) => a.at-b.at);
+    }
   }
   function locate(row, at) {
     const n = tokens(row?.frame).length;
@@ -286,41 +740,124 @@
     cursor = row.frame.at + at;
     showTime();
   }
+  function scheduleTick() {
+    if (!playing || waiting || isOccluded()) return;
+    if (timed()) {
+      if (clock && (clock.position() < clock.duration() || head < pending.length)) {
+        animation = root.requestAnimationFrame(tick);
+      }
+      return;
+    }
+    if (audio.pending() > 0.01 || nextRow < rows.length) {
+      animation = root.requestAnimationFrame(tick);
+    }
+  }
   function tickTimed() {
     if (clock) {
       const now = clock.position();
-      while (pending[head]?.at <= now) audible = pending[head++];
+      while (head < pending.length && pending[head].at <= now) audible = pending[head++];
+      if (head >= 64) { pending.splice(0, head); head = 0; }
       if (audible) locate(audible.row, now-audible.at);
     }
-    if ((!live || !status.active) && (!clock || clock.position() >= clock.duration())) {
+    if ((!live || !status?.active) && (!clock || clock.position() >= clock.duration())) {
       ending = true;
       pause(true);
-    } else animation = root.requestAnimationFrame(tick);
+    } else if (live && status?.active && (!clock || clock.position() >= clock.duration())) {
+      waiting = true;
+      root.cancelAnimationFrame(animation);
+      animation = null;
+    } else {
+      animation = root.requestAnimationFrame(tick);
+    }
   }
   function beginTimed() {
     audible = null;
     if (live) el('speed').value = '1';
     pace = Number(el('speed').value);
     if (!live) enqueue(rows);
-    if (playing) animation = root.requestAnimationFrame(tick);
+    waiting = live && (!clock || clock.position() >= clock.duration());
+    if (playing && !waiting) scheduleTick();
   }
   function redraw(keep) {
     pause();
     const previous = keep && selected();
     rows = [];
+    rowsTimeMonotonic = true;
+    rowsByTime = null;
+    mountedButtons.clear();
+    tapeScrollTop = 0;
+    renderedStart = renderedEnd = renderedLen = 0;
+    renderedVirtual = false;
+    botSpacerAttached = false;
     startMs = Infinity; endMs = 0;
     el('events').replaceChildren();
+    if (el('events').scrollTop !== undefined) el('events').scrollTop = 0;
     draw(frames);
     focus(rows.length ? Math.max(0, rows.findIndex(r => r.frame === previous)) : -1);
     if (!keep && timed()) { cursor = startMs; showTime(); }
+  }
+  function needsSpokenBody(f) {
+    if (!f) return false;
+    if (f.has_body && !f.bodyLoaded) return true;
+    if (f.kind === 'end' && (f.op === 'ada_agent' || f.op === 'nex_fari')) {
+      for (let i = f.sequence - 2; i >= 0 && i >= f.sequence - 65; --i) {
+        const p = frames[i];
+        if (!p || p.op === 'recording_start' || p.op === 'recording_stop') break;
+        if (p.op === f.op && p.kind === 'part' && p.has_body && !p.bodyLoaded) return true;
+      }
+    }
+    return false;
+  }
+  async function ensureSpokenBodies(f, version, signal) {
+    if (f.has_body && !f.bodyLoaded) await fetchFrameBody(f, version, signal);
+    if (version !== epoch || signal?.aborted) return;
+    if (f.kind === 'end' && (f.op === 'ada_agent' || f.op === 'nex_fari')) {
+      let ref = f.reply_to;
+      for (let i = f.sequence - 2; i >= 0 && i >= f.sequence - 65; --i) {
+        const p = frames[i];
+        if (!p || p.op === 'recording_start' || p.op === 'recording_stop') break;
+        if (ref && p.id && p.id !== ref) continue;
+        if (p.op === f.op && p.kind === 'part' && p.has_body && !p.bodyLoaded) {
+          await fetchFrameBody(p, version, signal);
+          if (version !== epoch || signal?.aborted) return;
+        }
+        if (ref && p.id === ref) ref = p.reply_to;
+        if (ref === '') break;
+      }
+    }
   }
   function speak(skip = false, sentence) {
     const f = selected();
     waiting = skip;
     pace = Number(el('speed').value);
     segmentStart = offset;
+    if (skip) {
+      animation = null;
+      return;
+    }
     if (spoken()) {
-      if (!skip) audio.narrate(sentence ?? phrase(f), pace);
+      if (sentence === undefined && el('read-text').checked === true && f && needsSpokenBody(f)) {
+        waiting = true;
+        animation = null;
+        bodyCtrl?.abort();
+        bodyCtrl = makeController();
+        const version = epoch, sig = bodyCtrl.signal;
+        ensureSpokenBodies(f, version, sig).then(() => {
+          if (version !== epoch || sig.aborted || !playing || isOccluded() || selected() !== f || !spoken()) return;
+          waiting = false;
+          const text = phrase(f);
+          if (text) audio.narrate(text, pace);
+          animation = root.requestAnimationFrame(tick);
+        }).catch(e => {
+          if (version !== epoch || e?.name === 'AbortError' || sig.aborted) return;
+          if (e?.status === 403 || e?.status === 401) {
+            if (key) clearPrivate();
+            notice(e.message || 'Could not open this recording.');
+          }
+        });
+        return;
+      }
+      audio.narrate(sentence ?? phrase(f), pace);
     } else {
       audio.speak(tokens(f).subarray(offset), pace, f?.from);
     }
@@ -337,13 +874,14 @@
     if (spoken() && !waiting) offset = 0;
     progress();
     if (!playing) return;
-    root.cancelAnimationFrame(animation);
+    if (animation != null) root.cancelAnimationFrame(animation);
+    animation = null;
     if (clock) { clock = null; pending = []; head = 0; audible = null; waiting = live; }
     if (timed()) return beginTimed();
     speak(waiting);
   }
   function tick() {
-    if (!playing) return;
+    if (!playing || isOccluded()) return;
     if (timed()) return tickTimed();
     const remaining = audio.pending();
     const length = tokens(selected()).length;
@@ -359,21 +897,29 @@
     }
     // Keep fast bursts in order. The selected receipt follows the audible
     // frame even if the next message arrived before this one finished.
+    const needText = spoken() && el('read-text').checked === true;
     while (nextRow < rows.length) {
       const i = nextRow++;
-      const sentence = spoken() ? phrase(rows[i].frame) : undefined;
-      if (spoken() ? sentence : tokens(rows[i].frame).length) {
+      const f = rows[i].frame;
+      if (needText && needsSpokenBody(f)) {
+        focus(i);
+        speak(false);
+        return;
+      }
+      const sentence = spoken() ? phrase(f) : undefined;
+      if (spoken() ? sentence : tokens(f).length) {
         focus(i);
         speak(false, sentence);
         return;
       }
     }
-    if (!live || !status.active) {
+    if (!live || !status?.active) {
       ending = true;
       pause(true);
     } else {
       waiting = true;
-      animation = root.requestAnimationFrame(tick);
+      root.cancelAnimationFrame(animation);
+      animation = null;
     }
   }
   async function play(follow) {
@@ -381,7 +927,7 @@
     pause();
     const version = epoch;
     const ok = await audio.enable();
-    if (version !== epoch || !key || document.hidden) return;
+    if (version !== epoch || !key || isOccluded()) return;
     if (!ok) {notice('Audio is unavailable in this browser.'); return;}
     audio.setVolume(Number(el('volume').value) / 100);
     if (follow && el('call').value) { el('call').value = ''; redraw(false); }
@@ -394,27 +940,61 @@
     update();
   }
 
+  function abortPoll() {
+    clearTimeout(timer);
+    timer = null;
+    if (pollCtrl) {
+      pollCtrl.abort();
+      pollCtrl = null;
+    }
+    pollBusy = false;
+  }
+  function abortAll() {
+    abortPoll();
+    if (actionCtrl) {
+      actionCtrl.abort();
+      actionCtrl = null;
+    }
+    if (bodyCtrl) {
+      bodyCtrl.abort();
+      bodyCtrl = null;
+    }
+    actionBusy = false;
+  }
+
   function clearProof() {
     N.evidence.render(el('evidence'), null);
     show('evidence', false);
   }
   function clearPrivate() {
     epoch++;
-    clearTimeout(timer);
+    abortAll();
     pause();
-    busy = false;
     key = null;
+    pollErrors = 0;
+    pollBackoffMs = 0;
+    lastPollHadFrames = false;
+    lastPollFastEmpty = false;
+    bodyCache.clear();
     el('file').value = '';
     el('content').open = false;
     el('read-text').checked = false;
     el('states').checked = false;
+    mountedButtons.clear();
+    buttonPool.length = 0;
+    tapeScrollTop = 0;
+    renderedStart = renderedEnd = renderedLen = 0;
+    renderedVirtual = false;
+    botSpacerAttached = false;
     el('events').replaceChildren();
-    frames = []; rows = []; calls.clear();
+    el('events').scrollTop = 0;
+    frames = []; rows = []; rowsTimeMonotonic = true; rowsByTime = null; calls.clear();
     const all = document.createElement('option');
     all.value = ''; all.textContent = 'All calls';
     el('call').replaceChildren(all);
     el('call').value = '';
     startMs = Infinity; endMs = session = cursor = base = 0; audible = null;
+    prevSymKey = undefined;
     clearProof();
     focus(-1);
   }
@@ -425,34 +1005,70 @@
     nextCheck = 0;
     status = scopes = policy = null;
     sources = []; hostError = false;
-    el('sources').textContent = '';
+    setText('sources', '');
     notice('');
   }
 
   function schedule() {
     clearTimeout(timer);
-    if (sid && status?.active && !document.hidden) timer = setTimeout(() => refresh(), key ? (live ? 150 : 550) : 2500);
+    timer = null;
+    if (!sid || !status?.active || isOccluded()) return;
+    let delay;
+    if (!key) {
+      delay = 2500;
+    } else if (pollErrors > 0) {
+      delay = pollBackoffMs;
+    } else if (live && typeof N.api.fetchBinary === 'function') {
+      delay = lastPollHadFrames ? 50 : (lastPollFastEmpty ? 150 : 50);
+    } else {
+      delay = live ? 150 : 550;
+    }
+    timer = setTimeout(() => pollRefresh(), delay);
   }
-  async function load(version) {
-    let more, retries = 0;
+
+  async function load(version, signal, isPoll = false) {
+    let more, retries = 0, pages = 0;
+    let anyIncoming = false;
+    const pollStarted = isPoll ? Date.now() : 0;
     do {
-      const page = await request(sid, 'read', key, frames.length);
-      if (version !== epoch) return;
+      const waitMs = (isPoll && live && status?.active && frames.length > 0 && typeof N.api.fetchBinary === 'function') ? 10000 : 0;
+      const page = await requestRead(sid, key, frames.length, { signal, waitMs: pages === 0 ? waitMs : 0 });
+      if (version !== epoch || signal?.aborted) return;
       snapshot(page);
       const incoming = page.frames || [];
-      for (const f of incoming) {
-        if (f.sequence !== frames.length + 1 || (frames.length && frames.at(-1).hash !== f.previous)) {
-          throw new Error('The recording changed. Lock and reopen it.');
-        }
-        f.tokens = new Uint16Array(f.tokens || []);
-        frames.push(f);
-        indexCall(f);
+      if (incoming.length) {
+        retries = 0;
+        anyIncoming = true;
       }
+      const dirtyCalls = new Set();
+      const newOptions = [];
+      for (let i = 0; i < incoming.length; i++) {
+        const f = incoming[i];
+        if (f.sequence !== frames.length + 1 || (frames.length && frames.at(-1).hash !== f.previous)) {
+          throw Object.assign(new Error('The recording changed. Lock and reopen it.'), { _fatal: true });
+        }
+        if (!(f.tokens instanceof Uint16Array)) f.tokens = new Uint16Array(f.tokens || []);
+        f.bodyLoaded = !f.has_body || f.payload !== undefined || f.config !== undefined || f.state !== undefined;
+        frames.push(f);
+        indexCall(f, dirtyCalls, newOptions);
+      }
+      if (newOptions.length) el('call').append(...newOptions);
+      for (const c of dirtyCalls) flushCallOption(c);
       if (incoming.length) {
         clearProof();
         const before = rows.length;
         draw(incoming);
-        if (live && timed()) enqueue(rows.slice(before));
+        const added = rows.length > before;
+        if (added && live && timed()) {
+          enqueue(rows.slice(before));
+          if (playing && waiting && clock && clock.position() < clock.duration()) {
+            waiting = false;
+            scheduleTick();
+          }
+        } else if (added && playing && !timed() && waiting && nextRow < rows.length) {
+          waiting = false;
+          scheduleTick();
+        }
         showTime();
         if (!playing && current < 0 && rows.length) {
           focus(0);
@@ -462,45 +1078,98 @@
       // Stop drains the writer. The final delivery and stop record can
       // land between this page read and the subsequent status snapshot.
       more = page.more || status.count > frames.length;
-      if (more && !incoming.length && ++retries > 1)
-        throw new Error('Recording history changed. Reopen it with your key.');
+      if (more && !incoming.length && ++retries > 1) {
+        throw Object.assign(new Error('Recording history changed. Reopen it with your key.'), { _fatal: true });
+      }
+      if (more && (++pages & 3) === 0) {
+        await new Promise(r => setTimeout(r, 0));
+        if (version !== epoch || signal?.aborted || isOccluded()) return;
+      }
     } while (more);
+    if (isPoll) {
+      lastPollHadFrames = anyIncoming;
+      lastPollFastEmpty = !anyIncoming && (Date.now() - pollStarted < 500);
+    }
   }
-  // All asynchronous work is bound to this selection and unlock attempt.
+
+  async function doRefresh(v, signal, isPoll = false) {
+    if (key && status?.active) {
+      await load(v, signal, isPoll);
+      if (v !== epoch || signal?.aborted || status.active) return;
+    }
+    const data = await request(sid, 'status', undefined, undefined, undefined, signal);
+    if (v !== epoch || signal?.aborted) return;
+    if (sid === adaID && !status) el('ada').open = !data.private && !data.status.exists;
+    sources = data.sources || [];
+    hostError = !!data.host_error;
+    status = data.status;
+    policy = data.policy;
+    scopes = sid === adaID ? (data.private ? 'all new agent calls on connected gateways, including private model instructions' : '')
+      : [data.instructions && 'instructions', data.private && 'local private exchanges'].filter(Boolean).join(' and ');
+    badge(sid, status);
+    if (key && status.exists) await load(v, signal, isPoll);
+  }
+
+  // Background poll never blocks explicit user actions and aborts immediately on preempt.
+  async function pollRefresh() {
+    if (pollBusy || actionBusy || !sid || isOccluded()) return;
+    const version = epoch;
+    const ctrl = pollCtrl = makeController();
+    pollBusy = true;
+    try {
+      await doRefresh(version, ctrl.signal, true);
+      if (version === epoch && !ctrl.signal.aborted) {
+        pollErrors = 0;
+        pollBackoffMs = 0;
+      }
+    } catch (e) {
+      if (version !== epoch || e?.name === 'AbortError' || ctrl.signal.aborted) return;
+      const isTransient = e && !e._fatal && (e.status >= 500 || e.status === 0 || e.name === 'TimeoutError' || e.name === 'TypeError');
+      if (isTransient) {
+        pollErrors++;
+        pollBackoffMs = Math.min(10000, 300 * (1 << Math.min(5, pollErrors - 1)));
+        notice(e.message || 'Retrying recording check…');
+      } else {
+        pollErrors = 0;
+        pollBackoffMs = 0;
+        if (key) clearPrivate();
+        notice(e.message || 'Could not open this recording.');
+      }
+    } finally {
+      if (pollCtrl === ctrl) pollCtrl = null;
+      if (version === epoch) {
+        pollBusy = false;
+        update();
+        schedule();
+      }
+    }
+  }
+
+  // All asynchronous explicit actions are bound to this selection and unlock attempt.
   // A stale response may never put a private transcript back after locking.
   async function run(fn) {
-    if (busy || !sid) return;
+    if (actionBusy || !sid) return;
+    abortPoll();
     const version = epoch;
-    busy = true;
+    const ctrl = actionCtrl = makeController();
+    actionBusy = true;
+    pollErrors = 0;
+    pollBackoffMs = 0;
     update();
     notice('');
-    try { await fn(version); }
+    try { await fn(version, ctrl.signal); }
     catch (e) {
-      if (version !== epoch) return;
+      if (version !== epoch || e?.name === 'AbortError' || ctrl.signal.aborted) return;
       if (key) clearPrivate();
       notice(e.message || 'Could not open this recording.');
     } finally {
-      if (version === epoch) {busy = false; update(); schedule();}
+      if (actionCtrl === ctrl) actionCtrl = null;
+      if (version === epoch) { actionBusy = false; update(); schedule(); }
     }
   }
-  async function refresh() {
-    return run(async v => {
-      if (key && status?.active) {
-        await load(v);
-        if (v !== epoch || status.active) return;
-      }
-      const data = await request(sid, 'status');
-      if (v !== epoch) return;
-      if (sid === adaID && !status) el('ada').open = !data.private && !data.status.exists;
-      sources = data.sources || [];
-      hostError = !!data.host_error;
-      status = data.status;
-      policy = data.policy;
-      scopes = sid === adaID ? (data.private ? 'all new agent calls on connected gateways, including private model instructions' : '')
-        : [data.instructions && 'instructions', data.private && 'local private exchanges'].filter(Boolean).join(' and ');
-      badge(sid, status);
-      if (key && status.exists) await load(v);
-    });
+
+  function refresh() {
+    return run((v, sig) => doRefresh(v, sig, false));
   }
   function open(id) {
     close();
@@ -512,38 +1181,39 @@
     show('ada', ada);
     el('ada').open = false;
     const target = /^[A-Za-z0-9_.-]+$/.test(id) ? id : 'SWARM_ID';
-    el('command').textContent = 'dag-ctl recording ' + (ada ? '--ada-agents --private' : '--swarm ' + target + ' --instructions')
-      + ' --key-out "$HOME/nectere-' + target + '.key"';
+    setText('command', 'dag-ctl recording ' + (ada ? '--ada-agents --private' : '--swarm ' + target + ' --instructions')
+      + ' --key-out "$HOME/nectere-' + target + '.key"');
     refresh();
   }
   async function chooseKey(file) {
-    if (!file || !sid || !status || key || document.hidden) return;
-    // A poll can start while the OS file picker is open. Its response
-    // belongs to the locked view and must not consume the unlock action.
-    if (busy) { epoch++; busy = false; }
-    await run(async v => {
+    if (!file || !sid || !status || key || isOccluded()) return;
+    // A poll or prior check can be in flight while the OS file picker is open.
+    if (pollBusy || actionBusy) { abortAll(); epoch++; actionBusy = pollBusy = false; }
+    await run(async (v, sig) => {
       if (file.size < 44 || file.size > 46) throw new Error('Select the key created by dag-ctl recording.');
       const raw = (await file.text()).trim();
-      if (v !== epoch) return;
+      if (v !== epoch || sig?.aborted) return;
       if (!/^[A-Za-z0-9+/]{43}=$/.test(raw)) throw new Error('Invalid recording key file.');
       key = raw;
       el('ada').open = false;
-      if (status.exists) await load(v);
+      if (status.exists) await load(v, sig, false);
     });
   }
   function record() {
     if (!key || !scopes) return;
-    run(async v => {
+    run(async (v, sig) => {
       const unlocking = audio.enable();
-      const data = await request(sid, 'start', key, undefined, policy);
-      if (v !== epoch) return;
+      const data = await request(sid, 'start', key, undefined, policy, sig);
+      if (v !== epoch || sig?.aborted) return;
       snapshot(data);
-      if (await unlocking && v === epoch && !document.hidden) await play(true);
-      if (v === epoch) await load(v);
+      if (await unlocking && v === epoch && !sig?.aborted && !isOccluded()) await play(true);
+      if (v === epoch && !sig?.aborted) await load(v, sig, false);
     });
   }
   async function stop() {
-    const version = epoch;
+    abortAll();
+    const version = ++epoch;
+    actionBusy = pollBusy = false;
     try {
       const data = await request(sid, 'stop');
       if (version !== epoch) return;
@@ -551,18 +1221,15 @@
       badge(sid, status);
       if (live) ending = true;
       pause();
-      // A read started before Stop can return an old status or miss the
-      // final frames. Fence it, then fetch the sealed tail.
-      if (busy) { epoch++; busy = false; }
       await refresh();
     } catch (_) {if (version === epoch) notice('Stop failed. Refresh to check capture status.');}
   }
   function verify() {
-    run(async v => {
-      const proof = await request(sid, 'verify', key);
-      if (epoch !== v) return;
-      if (frames.length < proof.count) await load(v);
-      if (epoch !== v) return;
+    run(async (v, sig) => {
+      const proof = await request(sid, 'verify', key, undefined, undefined, sig);
+      if (epoch !== v || sig?.aborted) return;
+      if (frames.length < proof.count) await load(v, sig, false);
+      if (epoch !== v || sig?.aborted) return;
       const valid = proof.count > 0 && frames[proof.count - 1]?.hash === proof.root;
       const checkpoints = frames.slice(0, proof.count).map(f => ({
         sequence:f.sequence, hash:f.hash, at:f.at, build:f.build, config:f.policy
@@ -572,7 +1239,60 @@
         partial:proof.status.failed || proof.status.full,checkpoints});
     });
   }
+
+  function findRowAtMs(ms) {
+    if (!rows.length) return null;
+    let list = rows;
+    if (!rowsTimeMonotonic) {
+      if (!rowsByTime) rowsByTime = rows.slice().sort((a, b) => (a.frame.at - b.frame.at) || (a.index - b.index));
+      list = rowsByTime;
+    }
+    let lo = 0, hi = list.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (list[mid].frame.at <= ms) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo > 0 ? list[lo - 1] : null;
+  }
+
   function bind() {
+    els = Object.create(null);
+    uiCache = Object.create(null);
+    adaBtn = recordLiveBtn = null;
+    prevClockText = prevPosVal = prevPosMax = undefined;
+    prevSeekMax = prevSeekVal = prevSeekDis = prevCountText = prevSymKey = undefined;
+    if (eventsObserver) { eventsObserver.disconnect(); eventsObserver = null; }
+    const evBox = el('events');
+    if (evBox) {
+      tapeScrollTop = Number(evBox.scrollTop) || 0;
+      evBox.onscroll = () => {
+        tapeScrollTop = Number(evBox.scrollTop) || 0;
+        if (rows.length > VIRTUAL_THRESHOLD) renderWindow(false);
+      };
+      if (typeof ResizeObserver === 'function' && evBox.nodeType) {
+        eventsObserver = new ResizeObserver(entries => {
+          if (!tapeRowHMeasured) {
+            const first = mountedButtons.values().next().value;
+            if (first && first.offsetHeight > 0) {
+              tapeRowH = first.offsetHeight;
+              tapeRowHMeasured = true;
+            }
+          }
+          const h = entries[0]?.contentRect?.height || evBox.clientHeight || 0;
+          if (h > 0 && h !== tapeViewportH) {
+            tapeViewportH = h;
+            if (rows.length > VIRTUAL_THRESHOLD) renderWindow(true);
+          }
+        });
+        eventsObserver.observe(evBox);
+      }
+      evBox.onclick = e => {
+        const i = e.target.closest('button')?.dataset.index;
+        if (i != null) {pause(); focus(Number(i));}
+      };
+    }
+
     el('read-text').onchange = () => {
       // A permission change interrupts the current phrase immediately.
       if (!sid || !spoken()) return;
@@ -592,6 +1312,7 @@
         body:'This permanently erases the encrypted history for ' + (sid === adaID ? 'Ada agents' : 'this swarm') + '. The policy and key file will remain.',
         onConfirm:async dialog => {
           if (version === epoch && key) {
+            abortPoll();
             await request(sid, 'delete', key);
             if (version === epoch) {clearPrivate();refresh();}
           }
@@ -600,10 +1321,6 @@
       });
     };
     el('verify').onclick = verify;
-    el('events').onclick = e => {
-      const i = e.target.closest('button')?.dataset.index;
-      if (i != null) {pause(); focus(Number(i));}
-    };
     el('content').ontoggle = inspect;
     el('call').onchange = () => redraw(false);
     el('states').onchange = el('mix').onchange = () => redraw(true);
@@ -612,8 +1329,7 @@
       if (!rows.length) return;
       pause(); ending = false;
       const ms = startMs + Number(e.target.value);
-      let row;
-      for (const r of rows) if (r.frame.at <= ms && (!row || row.frame.at <= r.frame.at)) row = r;
+      const row = findRowAtMs(ms);
       if (row) locate(row, ms-row.frame.at);
     };
     el('speed').onchange = () => { if (playing) {audio.stop();soundChanged();} };
@@ -626,7 +1342,16 @@
     function lock() { if (sid) {clearPrivate();notice('Playback locked. Choose your key to reopen.');} }
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) lock();
-      else if (sid) refresh();
+      else if (sid && !isOccluded()) refresh();
+    });
+    root.addEventListener('nectere:host-visibility', () => {
+      if (document.hidden) { lock(); return; }
+      if (isOccluded()) {
+        abortPoll();
+        pause();
+      } else if (sid) {
+        refresh();
+      }
     });
     root.addEventListener('pagehide', lock);
   }

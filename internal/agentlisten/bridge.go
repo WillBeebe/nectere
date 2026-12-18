@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -34,6 +35,8 @@ const (
 	// their JSON-escaped UTF-8 payload.
 	MaxFrameBytes = 64 << 10
 )
+
+var idleTimeout = 5 * time.Minute
 
 var errPrivate = errors.New("agent recording requires a private local socket")
 var errFrame = errors.New("invalid agent recording observation")
@@ -214,7 +217,7 @@ func DecodeAgentFrame(raw []byte) (farirecord.Frame, error) {
 }
 
 func readCall(c *net.UnixConn, receive func(farirecord.Frame) bool) {
-	if c.SetDeadline(time.Now().Add(5*time.Minute)) != nil {
+	if c.SetWriteDeadline(time.Now().Add(idleTimeout)) != nil {
 		return
 	}
 	if _, err := io.WriteString(c, greeting); err != nil {
@@ -223,7 +226,10 @@ func readCall(c *net.UnixConn, receive func(farirecord.Frame) bool) {
 	scan := bufio.NewScanner(io.LimitReader(c, 8<<20))
 	scan.Buffer(make([]byte, 4096), MaxFrameBytes)
 	var call, op, end string
-	for scan.Scan() {
+	for {
+		if c.SetReadDeadline(time.Now().Add(idleTimeout)) != nil || !scan.Scan() {
+			return
+		}
 		f, err := decodeFrame(scan.Bytes())
 		if err != nil || call != "" && (call != f.Call || op != f.Op) {
 			return
@@ -247,6 +253,9 @@ func readCall(c *net.UnixConn, receive func(farirecord.Frame) bool) {
 		}
 		call, op = f.Call, f.Op
 		if !receive(f) {
+			return
+		}
+		if c.SetWriteDeadline(time.Now().Add(idleTimeout)) != nil {
 			return
 		}
 		if _, err = c.Write([]byte{ack}); err != nil || op == "ada_stream" && f.Kind == "refer" {
@@ -289,31 +298,39 @@ func open(ctx context.Context, path, op, callID string) func(farirecord.Frame) b
 		return nil
 	}
 	c := conn.(*net.UnixConn)
+	var closed atomic.Bool
+	closeConn := func() {
+		if closed.CompareAndSwap(false, true) {
+			_ = c.Close()
+		}
+	}
+	// Cancel deadlines and close without acquiring mu so an in-flight ReadFull
+	// or Encode unblocks immediately instead of stalling up to timeout.
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = c.SetDeadline(time.Unix(0, 0))
+		closeConn()
+	})
 	var hello [len(greeting)]byte
 	if !sameUser(c) || !os.SameFile(socket, owned(path, os.ModeSocket|0600)) || c.SetDeadline(d.Deadline) != nil {
-		c.Close()
+		stopCancel()
+		closeConn()
 		return nil
 	}
 	if _, err = io.ReadFull(c, hello[:]); err != nil || string(hello[:]) != greeting || ctx.Err() != nil {
-		c.Close()
+		stopCancel()
+		closeConn()
 		return nil
 	}
-	// Let an already-started observation reach the recorder before a final
-	// hangup. An unresponsive recorder costs at most one bounded wait.
 	var mu sync.Mutex
-	context.AfterFunc(ctx, func() {
-		mu.Lock()
-		defer mu.Unlock()
-		c.Close()
-	})
 	return func(f farirecord.Frame) bool {
 		mu.Lock()
 		defer mu.Unlock()
 		if callID == "" {
 			callID = f.Call
 		}
-		if ctx.Err() != nil || f.Op != op || f.Call != callID || !valid(f) || c.SetDeadline(time.Now().Add(timeout)) != nil {
-			c.Close()
+		if closed.Load() || ctx.Err() != nil || f.Op != op || f.Call != callID || !valid(f) || c.SetDeadline(time.Now().Add(timeout)) != nil || closed.Load() || ctx.Err() != nil {
+			stopCancel()
+			closeConn()
 			return false
 		}
 		if err := json.NewEncoder(c).Encode(f); err == nil {
@@ -322,7 +339,8 @@ func open(ctx context.Context, path, op, callID string) func(farirecord.Frame) b
 				return true
 			}
 		}
-		c.Close()
+		stopCancel()
+		closeConn()
 		return false
 	}
 }

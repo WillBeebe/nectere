@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -1098,25 +1099,31 @@ func TestSwarmSnapshotCache_ByteCapVariantDedupSingleflightAndStats(t *testing.T
 func TestSwarmSnapshotCache_BaselineRingAndUIDelta(t *testing.T) {
 	t.Parallel()
 	c := newSwarmSnapshotCache(16)
-	for seq := uint64(1); seq <= 10; seq++ {
+	totalSeq := uint64(defaultSwarmDeltaRingSize + 2)
+	for seq := uint64(1); seq <= totalSeq; seq++ {
 		s := makeRichSyntheticSnapshot()
 		s.BoardSeq = seq
 		c.putUIBaseline(projectSwarmForUI(s), 0, 1024)
 	}
-	if st := c.Stats(); st.DeltaEntries != defaultSwarmDeltaRingSize {
+	st := c.Stats()
+	if st.DeltaEntries != defaultSwarmDeltaRingSize {
 		t.Fatalf("DeltaEntries = %d, want %d", st.DeltaEntries, defaultSwarmDeltaRingSize)
 	}
-	if c.getUIBaseline("swm-synth-1", 1, 0) != nil || c.getUIBaseline("swm-synth-1", 2, 0) != nil {
-		t.Fatal("oldest 2 baselines should have been evicted from 8-entry ring")
+	if st.Entries != defaultSwarmDeltaRingSize || st.Bytes != int64(defaultSwarmDeltaRingSize)*1024 || st.DeltaBytes != st.Bytes || st.PayloadEntries != 0 {
+		t.Fatalf("Stats accounting mismatch: %+v", st)
 	}
-	prev := c.getUIBaseline("swm-synth-1", 9, 0)
+	if c.getUIBaseline("swm-synth-1", 1, 0) != nil || c.getUIBaseline("swm-synth-1", 2, 0) != nil {
+		t.Fatalf("oldest 2 baselines should have been evicted from %d-entry ring", defaultSwarmDeltaRingSize)
+	}
+	prevSeq := totalSeq - 1
+	prev := c.getUIBaseline("swm-synth-1", prevSeq, 0)
 	if prev == nil {
-		t.Fatal("expected baseline for seq 9")
+		t.Fatalf("expected baseline for seq %d", prevSeq)
 	}
 
-	// Build a modified seq 10 snapshot.
+	// Build a modified snapshot at totalSeq.
 	curSnap := makeRichSyntheticSnapshot()
-	curSnap.BoardSeq = 10
+	curSnap.BoardSeq = totalSeq
 	curSnap.Status = swarm.SwarmStatusCompleted
 	curSnap.Tasks["t-clean"].Status = swarm.TaskStatusAccepted
 	delete(curSnap.Tasks, "t-attest-only")
@@ -1125,7 +1132,7 @@ func TestSwarmSnapshotCache_BaselineRingAndUIDelta(t *testing.T) {
 	cur := projectSwarmForUI(curSnap)
 
 	delta, ok := buildSwarmUIDelta(prev, cur)
-	if !ok || delta == nil || !delta.Delta || delta.FromSeq != 9 || delta.BoardSeq != 10 {
+	if !ok || delta == nil || !delta.Delta || delta.FromSeq != int64(prevSeq) || delta.BoardSeq != int64(totalSeq) {
 		t.Fatalf("unexpected delta: ok=%v delta=%+v", ok, delta)
 	}
 	if delta.Patch["status"] != swarm.SwarmStatusCompleted {
@@ -1396,5 +1403,344 @@ func BenchmarkGetSwarm_1000Members(b *testing.B) {
 			}
 		}
 		b.ReportMetric(float64(recUI.Body.Len()), "resp-bytes")
+	})
+}
+
+func TestSwarmSnapshotCache_DeltaCachingOmitUnchangedAndClearEmpty(t *testing.T) {
+	if defaultSwarmDeltaRingSize != 64 {
+		t.Fatalf("defaultSwarmDeltaRingSize = %d, want 64", defaultSwarmDeltaRingSize)
+	}
+	h := newServerTestHarness(t, true)
+	snap := mustInitSwarm(t, h.Swarms, swarm.InitSwarmRequest{
+		Title: "Delta Opt", GoalPurpose: "verify delta", CoordinatorConvID: "coord-1",
+	})
+	_, err := h.Swarms.CreateTask(swarm.CreateTaskRequest{
+		SwarmID: snap.SwarmID, CallerConvID: "coord-1", Name: "t1", Purpose: "p1", AcceptanceCriteria: "ok",
+	})
+	srvMust(t, err)
+
+	doGet := func(path string, hdrs map[string]string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("X-Sidecar-Token", h.Token)
+		for k, v := range hdrs {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		h.Handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Prime full UI snapshot + baseline meta (ready_tasks=["t1"]).
+	fullRec := doGet("/api/swarms/"+snap.SwarmID+"?view=ui", nil)
+	if fullRec.Code != http.StatusOK {
+		t.Fatalf("full UI status=%d body=%s", fullRec.Code, fullRec.Body.String())
+	}
+	curSnap, _ := h.Swarms.GetSwarmReadOnly(snap.SwarmID)
+	seq1 := curSnap.BoardSeq
+
+	// Post chat (board_seq advances; outcome/routing/ready_tasks/effective_stats/orphan_hints unchanged).
+	_, err = h.Swarms.PostBoard(swarm.PostBoardRequest{
+		SwarmID: snap.SwarmID, CallerConvID: "coord-1", Text: "hello",
+	})
+	srvMust(t, err)
+
+	deltaPath := fmt.Sprintf("/api/swarms/%s?view=ui&since_seq=%d", snap.SwarmID, seq1)
+	d1 := doGet(deltaPath, map[string]string{"Accept-Encoding": "gzip"})
+	if d1.Code != http.StatusOK {
+		t.Fatalf("delta status=%d body=%s", d1.Code, d1.Body.String())
+	}
+	deltaETag := d1.Header().Get("ETag")
+	if deltaETag == "" {
+		t.Fatal("missing delta ETag")
+	}
+	body := d1.Body.Bytes()
+	if d1.Header().Get("Content-Encoding") == "gzip" {
+		body = gunzipBytes(t, body)
+	}
+	var env map[string]json.RawMessage
+	srvMust(t, json.Unmarshal(body, &env))
+	for _, omitted := range []string{"outcome", "routing", "ready_tasks", "effective_stats", "orphan_hints"} {
+		if _, present := env[omitted]; present {
+			t.Fatalf("expected unchanged %q to be omitted from delta, got %s", omitted, string(body))
+		}
+	}
+
+	// Evict all payload entries -> Stats().Entries must still include delta baselines when Bytes > 0.
+	if st := h.Srv.snapshotCache.Stats(); st.PayloadEntries == 0 {
+		t.Fatalf("expected delta payload cached, got %+v", st)
+	}
+
+	// Matching If-None-Match returns 304 without gzipping (and even if baseline ring were cleared).
+	d304 := doGet(deltaPath, map[string]string{"If-None-Match": deltaETag, "Accept-Encoding": "gzip"})
+	if d304.Code != http.StatusNotModified || d304.Body.Len() != 0 {
+		t.Fatalf("expected 304 for matching delta ETag, got %d len=%d", d304.Code, d304.Body.Len())
+	}
+
+	// Verify singleflight deduplicates concurrent delta builds on the same key.
+	curSnap2, _ := h.Swarms.GetSwarmReadOnly(snap.SwarmID)
+	seq2 := curSnap2.BoardSeq
+	sfCache := newSwarmSnapshotCache(16)
+	sfKey := makeSwarmSnapshotCacheKey(curSnap2, swarmViewUI, true, 0, 0)
+	sfKey.sinceSeq = seq1
+	var builds atomic.Int32
+	gate := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = sfCache.getOrBuild(sfKey, func() (*cachedSwarmPayload, error) {
+				builds.Add(1)
+				<-gate
+				return &cachedSwarmPayload{raw: []byte(`{"delta":true}`), etag: sfKey.etag()}, nil
+			})
+		}()
+	}
+	time.Sleep(15 * time.Millisecond)
+	close(gate)
+	wg.Wait()
+	if builds.Load() != 1 {
+		t.Fatalf("expected 1 singleflight build for delta key, got %d", builds.Load())
+	}
+
+	// Hold task t1 so ready_tasks transitions from ["t1"] -> [] (must emit explicit []).
+	_, err = h.Swarms.HoldTask(swarm.HoldTaskRequest{
+		SwarmID: snap.SwarmID, CallerConvID: "coord-1", TaskName: "t1", Reason: "pause",
+	})
+	srvMust(t, err)
+	d2 := doGet(fmt.Sprintf("/api/swarms/%s?view=ui&since_seq=%d", snap.SwarmID, seq2), nil)
+	if d2.Code != http.StatusOK {
+		t.Fatalf("delta2 status=%d body=%s", d2.Code, d2.Body.String())
+	}
+	var env2 map[string]json.RawMessage
+	srvMust(t, json.Unmarshal(d2.Body.Bytes(), &env2))
+	rtRaw, hasRT := env2["ready_tasks"]
+	if !hasRT || string(rtRaw) != "[]" {
+		t.Fatalf("expected explicit ready_tasks=[] on transition to empty, got has=%v raw=%s full=%s", hasRT, rtRaw, d2.Body.String())
+	}
+	if _, hasES := env2["effective_stats"]; !hasES {
+		t.Fatalf("expected effective_stats on hold transition, got %s", d2.Body.String())
+	}
+
+	// evictSwarmBefore leaves only delta baselines -> Entries matches DeltaEntries (> 0).
+	curSnap3, _ := h.Swarms.GetSwarmReadOnly(snap.SwarmID)
+	h.Srv.snapshotCache.evictSwarmBefore(snap.SwarmID, curSnap3.BoardSeq+10)
+	if st := h.Srv.snapshotCache.Stats(); st.PayloadEntries != 0 || st.DeltaEntries == 0 || st.Entries != st.DeltaEntries || st.Bytes != st.DeltaBytes {
+		t.Fatalf("expected consistent baseline-only stats after evictSwarmBefore, got %+v", st)
+	}
+}
+
+func TestServer_DecodeMaxBytes413AndHealthStatsCache(t *testing.T) {
+	h := newServerTestHarness(t, true)
+	oversize := bytes.Repeat([]byte("a"), maxJSONBodyBytes+16)
+	req := httptest.NewRequest(http.MethodPost, "/api/swarms/nonexistent/archive", bytes.NewReader(oversize))
+	rec := httptest.NewRecorder()
+	var dst map[string]any
+	if h.Srv.decodeBody(rec, req, &dst, "") {
+		t.Fatal("expected decodeBody to reject oversize payload")
+	}
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status=%d, want 413 (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	// Health store_stats cache populates and serves within 5s TTL.
+	if pipelineSigCacheTTL != 5*time.Second || healthStoreStatsTTL != 5*time.Second {
+		t.Fatalf("unexpected TTLs: pipeline=%v health=%v", pipelineSigCacheTTL, healthStoreStatsTTL)
+	}
+	_ = h.Srv.cachedAggregateStoreStats(h.Swarms)
+	h.Srv.healthStatsMu.Lock()
+	h.Srv.healthStoreStats.CombinedCacheBytes = 999
+	h.Srv.healthStatsAt = time.Now()
+	h.Srv.healthStatsMu.Unlock()
+	if got := h.Srv.cachedAggregateStoreStats(h.Swarms); got.CombinedCacheBytes != 999 {
+		t.Fatalf("expected cached AggregateStoreStats within TTL, got %+v", got)
+	}
+	h.Srv.healthStatsMu.Lock()
+	h.Srv.healthStatsAt = time.Now().Add(-healthStoreStatsTTL - time.Second)
+	h.Srv.healthStatsMu.Unlock()
+	if got := h.Srv.cachedAggregateStoreStats(h.Swarms); got.CombinedCacheBytes != 0 {
+		t.Fatalf("expected refreshed AggregateStoreStats after TTL, got %+v", got)
+	}
+}
+
+func TestSwarmSnapshotCache_ListCoalesceAndBBVersion(t *testing.T) {
+	h := newServerTestHarness(t, true)
+	snap := mustInitSwarm(t, h.Swarms, swarm.InitSwarmRequest{
+		Title: "Coalesce", GoalPurpose: "verify list cache", CoordinatorConvID: "coord-c",
+	})
+	_, p1, err := h.Srv.getCachedSwarmList(h.Swarms)
+	srvMust(t, err)
+
+	// Pure board_seq tick within coalesce window keeps cached payload pointer (no rebuild, no deadlock).
+	_, err = h.Swarms.PostBoard(swarm.PostBoardRequest{
+		SwarmID: snap.SwarmID, CallerConvID: "coord-c", Text: "tick", Silent: true,
+	})
+	srvMust(t, err)
+	_, p2, err := h.Srv.getCachedSwarmList(h.Swarms)
+	srvMust(t, err)
+	if p1 != p2 {
+		t.Fatal("expected board_seq-only tick within 200ms to reuse cached swarm list payload")
+	}
+
+	// Advancing builtAt past swarmListCoalesceWindow triggers rebuild on next read.
+	h.Srv.swarmListCache.mu.Lock()
+	h.Srv.swarmListCache.builtAt = time.Now().Add(-swarmListCoalesceWindow - time.Millisecond)
+	h.Srv.swarmListCache.mu.Unlock()
+	_, p3, err := h.Srv.getCachedSwarmList(h.Swarms)
+	srvMust(t, err)
+	if p3 == p2 {
+		t.Fatal("expected cached swarm list rebuild after coalesce window elapsed")
+	}
+
+	// Bumping bbVersion forces immediate rebuild on next read without waiting for 500ms TTL.
+	h.Srv.bbVersion.Add(1)
+	_, p4, err := h.Srv.getCachedSwarmList(h.Swarms)
+	srvMust(t, err)
+	if p4 == p3 {
+		t.Fatal("expected bbVersion bump to force swarm list rebuild")
+	}
+
+	// Structural change (new task) triggers immediate rebuild even inside coalesce window.
+	_, err = h.Swarms.CreateTask(swarm.CreateTaskRequest{
+		SwarmID: snap.SwarmID, CallerConvID: "coord-c", Name: "t-new", Purpose: "p", AcceptanceCriteria: "ok",
+	})
+	srvMust(t, err)
+	items, p5, err := h.Srv.getCachedSwarmList(h.Swarms)
+	srvMust(t, err)
+	if p5 == p4 || len(items) != 1 || items[0].TaskCount != 1 {
+		t.Fatalf("expected immediate rebuild on task count change, got same=%v items=%+v", p5 == p4, items)
+	}
+}
+
+func TestSwarmSnapshotCache_ListCoalesceConcurrentNoLostInvalidation(t *testing.T) {
+	// 1. Deterministic TOCTOU repro: mutate while getCachedSwarmList is unlocked
+	// between ListSwarmSummaries() and committing the rebuilt cache entry.
+	t.Run("deterministic_mid_rebuild_mutations", func(t *testing.T) {
+		h := newServerTestHarness(t, true)
+		snap := mustInitSwarm(t, h.Swarms, swarm.InitSwarmRequest{
+			Title: "TOCTOU", GoalPurpose: "no lost invalidation", CoordinatorConvID: "coord-race",
+		})
+		// Ensure boardSeq > 1 so subsequent SetChangeListener calls hit the coalesced path.
+		_, err := h.Swarms.PostBoard(swarm.PostBoardRequest{
+			SwarmID: snap.SwarmID, CallerConvID: "coord-race", Text: "seed", Silent: true,
+		})
+		srvMust(t, err)
+		items, p0, err := h.Srv.getCachedSwarmList(h.Swarms)
+		srvMust(t, err)
+		if len(items) != 1 || items[0].TaskCount != 0 || items[0].Status != swarm.SwarmStatusActive {
+			t.Fatalf("unexpected initial list: %+v", items)
+		}
+
+		// Backdate builtAt after a chat tick so rebuild starts while valid==true.
+		triggerRebuildWithMidMutation := func(mutate func()) {
+			_, pErr := h.Swarms.PostBoard(swarm.PostBoardRequest{
+				SwarmID: snap.SwarmID, CallerConvID: "coord-race", Text: "tick", Silent: true,
+			})
+			srvMust(t, pErr)
+			var once sync.Once
+			h.Srv.swarmListCache.mu.Lock()
+			h.Srv.swarmListCache.builtAt = time.Now().Add(-swarmListCoalesceWindow - time.Millisecond)
+			h.Srv.swarmListCache.beforeCommit = func() {
+				once.Do(mutate)
+			}
+			h.Srv.swarmListCache.mu.Unlock()
+
+			_, _, gErr := h.Srv.getCachedSwarmList(h.Swarms)
+			srvMust(t, gErr)
+
+			h.Srv.swarmListCache.mu.Lock()
+			h.Srv.swarmListCache.beforeCommit = nil
+			stillDirty := h.Srv.swarmListCache.dirty
+			h.Srv.swarmListCache.mu.Unlock()
+			if !stillDirty {
+				t.Fatal("stale rebuild wiped dirty flag after concurrent coalesced invalidation")
+			}
+		}
+
+		// CreateTask firing mid-rebuild must not be masked by the stale commit.
+		triggerRebuildWithMidMutation(func() {
+			_, cErr := h.Swarms.CreateTask(swarm.CreateTaskRequest{
+				SwarmID: snap.SwarmID, CallerConvID: "coord-race", Name: "t-mid", Purpose: "p", AcceptanceCriteria: "ok",
+			})
+			srvMust(t, cErr)
+		})
+		afterTask, p1, err := h.Srv.getCachedSwarmList(h.Swarms)
+		srvMust(t, err)
+		if len(afterTask) != 1 || afterTask[0].TaskCount != 1 || p1.etag == p0.etag {
+			t.Fatalf("lost CreateTask invalidation: items=%+v sameETag=%v", afterTask, p1.etag == p0.etag)
+		}
+
+		// FinishSwarmWithForce (as invoked via MCP, firing only SetChangeListener) mid-rebuild
+		// must not be masked by the stale commit.
+		triggerRebuildWithMidMutation(func() {
+			_, fErr := h.Swarms.FinishSwarmWithForce(context.Background(), snap.SwarmID, "coord-race", swarm.SwarmStatusCompleted, false, true, true)
+			srvMust(t, fErr)
+		})
+		afterFinish, p2, err := h.Srv.getCachedSwarmList(h.Swarms)
+		srvMust(t, err)
+		if len(afterFinish) != 1 || afterFinish[0].Status != swarm.SwarmStatusCompleted || p2.etag == p1.etag {
+			t.Fatalf("lost FinishSwarm invalidation: items=%+v sameETag=%v", afterFinish, p2.etag == p1.etag)
+		}
+	})
+
+	// 2. Multi-goroutine stress under -race mixing concurrent rebuilds, expiry,
+	// CreateTask, PostBoard, and FinishSwarmWithForce.
+	t.Run("concurrent_stress", func(t *testing.T) {
+		h := newServerTestHarness(t, true)
+		snap := mustInitSwarm(t, h.Swarms, swarm.InitSwarmRequest{
+			Title: "Stress", GoalPurpose: "concurrent list rebuilds", CoordinatorConvID: "coord-s",
+		})
+		_, _, err := h.Srv.getCachedSwarmList(h.Swarms)
+		srvMust(t, err)
+
+		var stop atomic.Bool
+		var wg sync.WaitGroup
+		for r := 0; r < 4; r++ {
+			wg.Add(1)
+			go func(id int) {
+				defer wg.Done()
+				for i := 0; !stop.Load(); i++ {
+					if i%3 == 0 {
+						h.Srv.swarmListCache.mu.Lock()
+						h.Srv.swarmListCache.builtAt = time.Now().Add(-swarmListCoalesceWindow - time.Millisecond)
+						h.Srv.swarmListCache.bbCheckedAt = time.Now().Add(-swarmListBBCheckTTL - time.Millisecond)
+						h.Srv.swarmListCache.mu.Unlock()
+					}
+					if _, _, gErr := h.Srv.getCachedSwarmList(h.Swarms); gErr != nil {
+						t.Errorf("reader %d getCachedSwarmList: %v", id, gErr)
+						return
+					}
+				}
+			}(r)
+		}
+
+		const numTasks = 16
+		for i := 1; i <= numTasks; i++ {
+			_, err = h.Swarms.CreateTask(swarm.CreateTaskRequest{
+				SwarmID: snap.SwarmID, CallerConvID: "coord-s",
+				Name: fmt.Sprintf("t-%d", i), Purpose: "p", AcceptanceCriteria: "ok",
+			})
+			srvMust(t, err)
+			items, _, gErr := h.Srv.getCachedSwarmList(h.Swarms)
+			srvMust(t, gErr)
+			if len(items) != 1 || items[0].TaskCount != i {
+				t.Fatalf("after CreateTask #%d, got TaskCount=%+v", i, items)
+			}
+			_, err = h.Swarms.PostBoard(swarm.PostBoardRequest{
+				SwarmID: snap.SwarmID, CallerConvID: "coord-s", Text: "msg", Silent: true,
+			})
+			srvMust(t, err)
+		}
+
+		_, err = h.Swarms.FinishSwarmWithForce(context.Background(), snap.SwarmID, "coord-s", swarm.SwarmStatusCompleted, false, true, true)
+		srvMust(t, err)
+		stop.Store(true)
+		wg.Wait()
+
+		finalItems, _, err := h.Srv.getCachedSwarmList(h.Swarms)
+		srvMust(t, err)
+		if len(finalItems) != 1 || finalItems[0].TaskCount != numTasks || finalItems[0].Status != swarm.SwarmStatusCompleted {
+			t.Fatalf("post-finish state masked: %+v", finalItems)
+		}
 	})
 }

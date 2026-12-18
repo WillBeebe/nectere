@@ -13,12 +13,19 @@
   let wsGraphTimer = null;
 
   const STEP_BAR_CAP = 64;
+  const LIST_VIEW_CAP = 100;
+  const LIST_VIEW_STEP = 100;
   const CHILD_CACHE_FALLBACK_MAX = 16;
   const MEMBER_GYRO_BADGE_CAP = 24;
   const STEP_PRIORITY = ['failed', 'blocked', 'running', 'waiting', 'pending', 'ok'];
   const swarmsByIdCache = new WeakMap();
   const usageIndexCache = new WeakMap();
+  const filteredItemsCache = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
+  const childCacheSigWeak = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
+  const listViewLimitState = new Map();
+  const boundListViewEls = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
   let modelTelCache = { modelsRef: null, len: -1, pack: '', map: new Map() };
+  let modelsSigCache = { ref: null, len: -1, sig: '' };
   let graphModelCache = null;
   let wsGraphChunkLoading = false;
   let lastOverviewViewKind = '';
@@ -26,6 +33,7 @@
   function clearGraphModelCache() {
     graphModelCache = null;
     lastOverviewViewKind = '';
+    listViewLimitState.clear();
   }
 
   function getSwarmsByIdMap(swarms) {
@@ -93,6 +101,36 @@
   }
 
   function filteredSwarmItems(sw) {
+    if (sw && typeof sw === 'object' && filteredItemsCache) {
+      const tOrder = sw.task_order;
+      const aOrder = sw.accord_order;
+      const tKeys = sw.tasks && typeof sw.tasks === 'object' ? Object.keys(sw.tasks).length : 0;
+      const aKeys = sw.accords && typeof sw.accords === 'object' ? Object.keys(sw.accords).length : 0;
+      const linFn = N.graph?.computeTaskRecoveryLineage;
+      const hit = filteredItemsCache.get(sw);
+      if (
+        hit
+        && hit.tasksRef === sw.tasks && hit.accordsRef === sw.accords
+        && hit.tOrder === tOrder && hit.aOrder === aOrder
+        && hit.tOrderLen === (tOrder?.length || 0) && hit.aOrderLen === (aOrder?.length || 0)
+        && hit.tKeys === tKeys && hit.aKeys === aKeys
+        && hit.attentionRef === sw.attention && hit.boardSeq === (sw.board_seq || 0)
+        && hit.updatedAt === (sw.updated_at || '') && hit.status === (sw.status || '')
+        && hit.linFn === linFn
+      ) return hit.val;
+      const pendingSet = pendingMembersSet(sw);
+      const lineage = computeSwarmLineage(sw);
+      const tasks = (tOrder || []).map((n) => sw.tasks?.[n]).filter(Boolean);
+      const accords = (aOrder || []).map((id) => sw.accords?.[id]).filter(Boolean);
+      const val = { tasks, accords, allTasks: tasks, allAccords: accords, pendingSet, lineage };
+      filteredItemsCache.set(sw, {
+        tasksRef: sw.tasks, accordsRef: sw.accords, tOrder, aOrder,
+        tOrderLen: tOrder?.length || 0, aOrderLen: aOrder?.length || 0,
+        tKeys, aKeys, attentionRef: sw.attention, boardSeq: sw.board_seq || 0,
+        updatedAt: sw.updated_at || '', status: sw.status || '', linFn, val,
+      });
+      return val;
+    }
     const pendingSet = pendingMembersSet(sw);
     const lineage = computeSwarmLineage(sw);
     const tasks = (sw.task_order || []).map((n) => sw.tasks?.[n]).filter(Boolean);
@@ -376,7 +414,7 @@
     const layout = v.wsGraphLayout === 'metro' ? 'metro' : 'portals';
     const focusId = v.wsGraphFocus || '';
     const prevKey = box.dataset?.wsRenderedKey || '';
-    const nextKey = `${data.ws_key || ''}|${layout}|${v.wsGraphAt || 0}|${(data.swarms || []).length}`;
+    const nextKey = `${data.ws_key || ''}|${layout}|${(data.swarms || []).length}`;
     const preserveView = prevKey === nextKey && Boolean(v.wsGraphAt);
     if (box.dataset) box.dataset.wsRenderedKey = nextKey;
     return N.wsGraph.render(box, data, {
@@ -763,7 +801,8 @@
           graphModelCache = null;
         }
         lastOverviewViewKind = 'ws-graph';
-        if (!(N.api?.isHostOccluded?.() || N.visibility?.isHostOccluded?.() || N.visibility?.isHidden?.())) renderWorkspaceGraphCanvas(v);
+        const occ = C.isOverviewOccluded ? C.isOverviewOccluded() : (N.api?.isHostOccluded?.() || N.visibility?.isHostOccluded?.() || N.visibility?.isHidden?.());
+        if (!occ) renderWorkspaceGraphCanvas(v);
       } else {
         N.wsGraph?.clear?.(qs('workspace-graph-box'));
         lastOverviewViewKind = 'swarm-graph';
@@ -1219,6 +1258,35 @@
     return dock;
   }
 
+  function computeChildCacheSig(cache) {
+    if (!cache || typeof cache !== 'object') return '';
+    const isMap = cache instanceof Map;
+    if (!isMap && childCacheSigWeak) {
+      const hit = childCacheSigWeak.get(cache);
+      if (hit !== undefined) return hit;
+    }
+    const childEntries = isMap
+      ? Array.from(cache.entries()).sort((a, b) => a[0].localeCompare(b[0]))
+      : Object.entries(cache).sort((a, b) => a[0].localeCompare(b[0]));
+    const sig = childEntries.map(([cid, ce]) => {
+      const csw = ce?.swarm;
+      return `${cid}:${ce?.loading ? 1 : 0}:${csw?.board_seq || 0}:${csw?.updated_at || ''}:${csw?.status || ''}:${Object.keys(csw?.tasks || {}).length}`;
+    }).join(',');
+    if (!isMap && childCacheSigWeak) childCacheSigWeak.set(cache, sig);
+    return sig;
+  }
+
+  function applyCachedGraphModel(selKey, immediate, svgMounted) {
+    if (graphModelCache.selKey === selKey && graphModelCache.hasUpdated && svgMounted) return;
+    graphModelCache.selKey = selKey;
+    if (graphModelCache.hasUpdated && svgMounted && typeof ensureGraph().setSelectedKey === 'function') {
+      ensureGraph().setSelectedKey(selKey);
+      return;
+    }
+    graphModelCache.hasUpdated = true;
+    ensureGraph().update({ ...graphModelCache.model, selectedKey: selKey }, { immediate });
+  }
+
   function renderSwarmGraph(sw, tasks, accords, pendingSet, immediate, lineageArg) {
     ensureUiState();
     const v = view();
@@ -1229,8 +1297,52 @@
     const orientation = ensureGraph()?.getOrientation?.() || N.ui?.getGraphOrientation?.() || 'TD';
     const iconPack = N.ui?.getModelIconPack?.() || 'elements';
     const uiScale = N.ui?.getUIScale?.() || 'auto';
-    const usageSig = usagePayloadSig ? usagePayloadSig(v.swarmUsage) : '';
-    const readyKey = Array.isArray(v.activeSwarmReady) ? v.activeSwarmReady.join(',') : '';
+    const boardSeq = sw.board_seq || 0;
+    const updatedAt = sw.updated_at || '';
+    const status = sw.status || '';
+    const title = sw.title || '';
+    const goal = sw.goal_purpose || '';
+    const readyLen = Array.isArray(v.activeSwarmReady) ? v.activeSwarmReady.length : 0;
+    const modelsLen = Array.isArray(v.models) ? v.models.length : 0;
+    const treeKeyRaw = v.swarmTreeKey || '';
+    const svgEl = qs('swarm-svg');
+    const svgMounted = !svgEl || typeof svgEl.children?.length !== 'number' || svgEl.children.length > 0;
+    const gc = graphModelCache;
+    let usageSig = null;
+    let childSig = null;
+    let subExpSig = null;
+    let foldExpSig = null;
+    const getUsageSig = () => (usageSig === null ? (usageSig = usagePayloadSig ? usagePayloadSig(v.swarmUsage) : '') : usageSig);
+    const getChildSig = () => (childSig === null ? (childSig = computeChildCacheSig(v.childSwarmCache)) : childSig);
+    const getSubExpSig = () => {
+      if (subExpSig !== null) return subExpSig;
+      const subExpEntries = v.subSwarmExpanded instanceof Map
+        ? Array.from(v.subSwarmExpanded.entries()).sort((a, b) => a[0].localeCompare(b[0]))
+        : Object.entries(v.subSwarmExpanded || {}).sort((a, b) => a[0].localeCompare(b[0]));
+      return (subExpSig = subExpEntries.map(([k, val]) => `${k}=${val ? 1 : 0}`).join(','));
+    };
+    const getFoldExpSig = () => (foldExpSig === null ? (foldExpSig = C.sortedKeys?.(v.foldedDoneExpanded)?.join(',') || '') : foldExpSig);
+    if (
+      gc && gc.graphId === graphId
+      && gc.swRef === sw && gc.boardSeq === boardSeq && gc.updatedAt === updatedAt
+      && gc.status === status && gc.title === title && gc.goal === goal
+      && gc.tasksRef === sw.tasks && gc.tasksLen === tasks.length
+      && gc.accordsRef === sw.accords && gc.accordsLen === accords.length
+      && gc.membersRef === sw.members && gc.attentionRef === sw.attention
+      && gc.readyRef === v.activeSwarmReady && gc.readyLen === readyLen
+      && gc.progressStyle === progressStyle && gc.scope === scope && gc.orientation === orientation
+      && gc.iconPack === iconPack && gc.uiScale === uiScale
+      && gc.treeRef === v.swarmTree && gc.treeKeyRaw === treeKeyRaw
+      && gc.swarmsRef === v.swarms && gc.modelsRef === v.models && gc.modelsLen === modelsLen
+      && (gc.usageRef === v.swarmUsage || getUsageSig() === gc.usageSig)
+      && (!(v.childSwarmCache instanceof Map) ? gc.childRef === v.childSwarmCache : getChildSig() === gc.childSig)
+      && (!(v.subSwarmExpanded instanceof Map) ? gc.subExpRef === v.subSwarmExpanded : getSubExpSig() === gc.subExpSig)
+      && (!(v.foldedDoneExpanded instanceof Set) ? gc.foldExpRef === v.foldedDoneExpanded : getFoldExpSig() === gc.foldExpSig)
+    ) {
+      applyCachedGraphModel(selKey, immediate, svgMounted);
+      return;
+    }
+    const readyKey = readyLen ? v.activeSwarmReady.join(',') : '';
     const attnKey = (sw.attention || []).filter((a) => a && a.pending).map((a) => `${a.id}:${a.member_name || ''}`).join(',');
     const parentTreeNode = v.swarmTree ? findTreeNode(v.swarmTree, sw.swarm_id) : null;
     const treeChildrenByTask = new Map();
@@ -1245,20 +1357,18 @@
         arr.push(cid);
       }
     }
-    const childEntries = v.childSwarmCache instanceof Map
-      ? Array.from(v.childSwarmCache.entries()).sort((a, b) => a[0].localeCompare(b[0]))
-      : Object.entries(v.childSwarmCache || {}).sort((a, b) => a[0].localeCompare(b[0]));
-    const childSig = childEntries.map(([cid, ce]) => {
-      const csw = ce?.swarm;
-      return `${cid}:${ce?.loading ? 1 : 0}:${csw?.board_seq || 0}:${csw?.updated_at || ''}:${csw?.status || ''}:${Object.keys(csw?.tasks || {}).length}`;
-    }).join(',');
-    const subExpEntries = v.subSwarmExpanded instanceof Map
-      ? Array.from(v.subSwarmExpanded.entries()).sort((a, b) => a[0].localeCompare(b[0]))
-      : Object.entries(v.subSwarmExpanded || {}).sort((a, b) => a[0].localeCompare(b[0]));
-    const subExpSig = subExpEntries.map(([k, val]) => `${k}=${val ? 1 : 0}`).join(',');
-    const foldExpSig = C.sortedKeys?.(v.foldedDoneExpanded)?.join(',') || '';
-    const treeKey = v.swarmTreeKey || (v.swarmTree ? `${v.swarmTreeRootId || ''}:${(parentTreeNode?.children || []).length}` : '');
-    const modelsSig = (v.models || []).map((m) => `${m?.model_enum || ''}:${m?.bucket_id || ''}:${m?.label || ''}`).join(',');
+    const finalChildSig = getChildSig();
+    const finalSubExpSig = getSubExpSig();
+    const finalFoldExpSig = getFoldExpSig();
+    const finalUsageSig = getUsageSig();
+    const treeKey = treeKeyRaw || (v.swarmTree ? `${v.swarmTreeRootId || ''}:${(parentTreeNode?.children || []).length}` : '');
+    let modelsSig;
+    if (modelsSigCache.ref === v.models && modelsSigCache.len === modelsLen) {
+      modelsSig = modelsSigCache.sig;
+    } else {
+      modelsSig = (v.models || []).map((m) => `${m?.model_enum || ''}:${m?.bucket_id || ''}:${m?.label || ''}`).join(',');
+      modelsSigCache = { ref: v.models, len: modelsLen, sig: modelsSig };
+    }
     const liveHash = buildGraphLiveHash(sw, tasks, accords, v.activeSwarmReady);
     const coordConv = String(sw.coordinator_conversation_id || '').trim();
     const coordMember = Object.values(sw.members || {}).find((m) => m?.role === 'coordinator') || null;
@@ -1266,24 +1376,25 @@
     const coordSig = `${coordConv}:${coordMember?.name || ''}:${coordMember?.state || ''}:${coordMember?.model_enum || ''}:${coordMember?.model_label || ''}:${sw.lineage?.depth || 0}:${sw.lineage?.parent_swarm_id || ''}:${sw.lineage?.root_swarm_id || ''}:${sw.lineage?.parent_member || ''}`;
     const originSig = origin ? `${origin.swarmId}:${origin.convId}:${origin.title}:${origin.status}` : '';
     const graphKey = [
-      sw.swarm_id, sw.board_seq || 0, sw.updated_at || '', sw.status || '', sw.title || '', sw.goal_purpose || '',
+      sw.swarm_id, boardSeq, updatedAt, status, title, goal,
       coordSig, originSig, progressStyle, scope, orientation, iconPack, uiScale,
-      usageSig, readyKey, attnKey, treeKey, childSig, subExpSig, foldExpSig, tasks.length, accords.length,
+      finalUsageSig, readyKey, attnKey, treeKey, finalChildSig, finalSubExpSig, finalFoldExpSig, tasks.length, accords.length,
       modelsSig, liveHash,
     ].join('#');
-    const svgEl = qs('swarm-svg');
-    const svgMounted = !svgEl || typeof svgEl.children?.length !== 'number' || svgEl.children.length > 0;
-    if (graphModelCache && graphModelCache.graphKey === graphKey && graphModelCache.graphId === graphId) {
-      if (graphModelCache.selKey === selKey && graphModelCache.hasUpdated && svgMounted) {
-        return;
-      }
-      graphModelCache.selKey = selKey;
-      if (graphModelCache.hasUpdated && svgMounted && typeof ensureGraph().setSelectedKey === 'function') {
-        ensureGraph().setSelectedKey(selKey);
-        return;
-      }
-      graphModelCache.hasUpdated = true;
-      ensureGraph().update({ ...graphModelCache.model, selectedKey: selKey }, { immediate });
+    const cacheMeta = {
+      swRef: sw, boardSeq, updatedAt, status, title, goal,
+      tasksRef: sw.tasks, tasksLen: tasks.length, accordsRef: sw.accords, accordsLen: accords.length,
+      membersRef: sw.members, attentionRef: sw.attention, readyRef: v.activeSwarmReady, readyLen,
+      progressStyle, scope, orientation, iconPack, uiScale,
+      treeRef: v.swarmTree, treeKeyRaw, swarmsRef: v.swarms, modelsRef: v.models, modelsLen,
+      usageRef: v.swarmUsage, usageSig: finalUsageSig,
+      childRef: v.childSwarmCache, childSig: finalChildSig,
+      subExpRef: v.subSwarmExpanded, subExpSig: finalSubExpSig,
+      foldExpRef: v.foldedDoneExpanded, foldExpSig: finalFoldExpSig,
+    };
+    if (gc && gc.graphKey === graphKey && gc.graphId === graphId) {
+      Object.assign(gc, cacheMeta);
+      applyCachedGraphModel(selKey, immediate, svgMounted);
       return;
     }
 
@@ -1459,7 +1570,7 @@
       pushEdge(originNode.key, anchorKey, 'origin', '');
     }
     const model = { graphId, nodes, edges, legend, emptyText: 'No steps to display.' };
-    graphModelCache = { graphKey, graphId, selKey, hasUpdated: true, model };
+    graphModelCache = { graphKey, graphId, selKey, hasUpdated: true, model, ...cacheMeta };
     ensureGraph().update({ ...model, selectedKey: selKey }, { immediate });
   }
 
@@ -1470,9 +1581,23 @@
     if (!box || !sw) return;
     const { tasks, accords, pendingSet, lineage } = filteredSwarmItems(sw);
     if (!tasks.length && !accords.length) {
-      box.innerHTML = emptyHint('No tasks or Accords declared yet.');
+      if (!sameDomKey(box, 'ovlist', `${sw.swarm_id}|empty`)) box.innerHTML = emptyHint('No tasks or Accords declared yet.');
       return;
     }
+    const sid = sw.swarm_id || '';
+    let lim = listViewLimitState.get(sid);
+    if (!lim) {
+      if (listViewLimitState.size >= 8) listViewLimitState.delete(listViewLimitState.keys().next().value);
+      lim = { tasks: LIST_VIEW_CAP, accords: LIST_VIEW_CAP };
+      listViewLimitState.set(sid, lim);
+    }
+    const shownTasks = tasks.length > lim.tasks ? tasks.slice(0, lim.tasks) : tasks;
+    const shownAccords = accords.length > lim.accords ? accords.slice(0, lim.accords) : accords;
+    const selKey = v.selectedSwarmItem ? `${v.selectedSwarmItem.kind}:${v.selectedSwarmItem.id}` : '';
+    const listSig = `${sid}|${sw.board_seq || 0}|${sw.updated_at || ''}|${selKey}|${shownTasks.length}/${tasks.length}|${shownAccords.length}/${accords.length}|`
+      + shownTasks.map((t) => `${t.name}:${t.status || ''}:${t.assignee || ''}:${t.generation || 1}:${(t.reviews || []).length}`).join(',') + '|'
+      + shownAccords.map((a) => `${a.gate_id}:${a.phase || ''}:${(a.ballots || []).length}`).join(',');
+    if (sameDomKey(box, 'ovlist', listSig)) return;
     const listRow = (kind, id, glyph, titleHtml, sub, pillCls, pillTxt, extra = '', pillTitle = '') => {
       const sel = v.selectedSwarmItem?.kind === kind && v.selectedSwarmItem.id === id;
       return flatRow({
@@ -1481,7 +1606,8 @@
         leadHtml: glyph, titleHtml, sub, right: tag('div', 'flat-row-right', pill(pillCls, pillTxt, pillTitle)),
       });
     };
-    const taskHtml = tasks.map((t) => {
+    const remTasks = tasks.length - shownTasks.length;
+    const taskHtml = shownTasks.map((t) => {
       const { bucket, sup, byp, supTargets, bypTask, bypGate, bypRec, isGhost, stWord } = describeTaskLineage(t, Boolean(t.assignee && pendingSet.has(t.assignee)), lineage, { trimSup: 22 });
       const tHost = compactHostTag(t.assignee ? sw.members?.[t.assignee] : null);
       const hostHtml = tHost ? ` ${pill('pill-host mono', tHost, 'Remote host (Comlink)')}` : '';
@@ -1500,17 +1626,33 @@
         'task', t.name, taskGlyphHtml(bucket, 13), `<span title="${esc(t.name)}">${esc(humanizeTaskTitle(t.name) || t.name)}</span>${hostHtml}`, sub,
         taskPillClass(bucket), stWord, rowExtra, pTip
       );
-    }).join('');
-    const accHtml = accords.map((a) => {
+    }).join('') + (remTasks > 0 ? `<button type="button" class="btn-link list-more-inline" data-list-more="tasks">+${remTasks} more</button>` : '');
+    const remAccords = accords.length - shownAccords.length;
+    const accHtml = shownAccords.map((a) => {
       const [isS, b, win] = [isSealedAccordPrivacy(a.privacy), accordBucket(a), accordWinner(a)];
       const sub = `${win ? `Winner: ${win}` : `${accordVoterCount(a)}/${(a.voters || []).length} voted`}`
         + `${isS ? (win ? ' · Sealed' : ' · Sealed Paillier') : ''}`;
       return listRow('accord', a.gate_id, glyphHtml(glyphIdForBucket(b, { sealed: isS }), toneForBucket(b, { sealed: isS, accord: true }), 13),
         esc(a.gate_id), sub, pillClassForBucket(b, { sealed: isS, accord: true }), formatStatusLabel(a.phase || 'open'));
-    }).join('');
+    }).join('') + (remAccords > 0 ? `<button type="button" class="btn-link list-more-inline" data-list-more="accords">+${remAccords} more</button>` : '');
     box.innerHTML = (tasks.length && accords.length)
       ? `<div class="list-group-label">Tasks</div>${taskHtml}<div class="list-group-label">Accords</div>${accHtml}`
       : taskHtml + accHtml;
+    if (boundListViewEls && !boundListViewEls.has(box)) {
+      boundListViewEls.add(box);
+      box.addEventListener?.('click', (e) => {
+        const moreBtn = e?.target?.closest?.('[data-list-more]');
+        if (!moreBtn) return;
+        const kind = moreBtn.dataset?.listMore || moreBtn.getAttribute?.('data-list-more');
+        const curSw = view().activeSwarm || sw;
+        const curSid = curSw?.swarm_id || '';
+        const entry = listViewLimitState.get(curSid) || { tasks: LIST_VIEW_CAP, accords: LIST_VIEW_CAP };
+        if (kind === 'tasks') entry.tasks += LIST_VIEW_STEP;
+        else if (kind === 'accords') entry.accords += LIST_VIEW_STEP;
+        listViewLimitState.set(curSid, entry);
+        if (curSw) renderSwarmList(curSw);
+      });
+    }
     bindActivatedRows(box, 'data-pick-kind', (row) => {
       const nextSel = { kind: row.dataset.pickKind, id: row.dataset.pickId };
       if (hasStore()) {

@@ -49,10 +49,14 @@
   };
 
   window.addEventListener('message', (event) => {
+    if (window.parent && window.parent !== window && event.source !== window.parent) return;
     const { type, payload } = event.data || {};
     if (type === 'theme-change') {
-      for (const [k, v] of Object.entries(payload.cssVariables)) {
-        document.documentElement.style.setProperty(k, v);
+      const vars = payload?.cssVariables;
+      if (vars && typeof vars === 'object') {
+        for (const [k, v] of Object.entries(vars)) {
+          document.documentElement.style.setProperty(k, v);
+        }
       }
     } else if (type === 'workspace-change') {
       const next = Array.isArray(payload?.workspaceUris) ? [...payload.workspaceUris] : [];
@@ -187,7 +191,12 @@
   const DEFAULT_SECURE_FETCH_TIMEOUT_MS = 15000;
   function secureFetch(url, options = {}) {
     const headers = new Headers(options.headers || {});
-    if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+    const method = String(options.method || 'GET').toUpperCase();
+    const hasBody = options.body !== undefined && options.body !== null;
+    const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
+    if (hasBody && method !== 'GET' && method !== 'HEAD' && !isFormData && !headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
     if (token) headers.set('X-Sidecar-Token', token);
     const { timeoutMs, ...fetchOpts } = options;
     if (fetchOpts.signal || timeoutMs === 0 || typeof AbortController === 'undefined') {
@@ -220,7 +229,15 @@
     onHostVisibilityChange: (listener) => subscribeSet(hostVisibilityListeners, listener),
     async getWorkspaceUris() {
       if (!isHosted && !hasInitialWorkspace) return [];
-      await initialWorkspacePromise;
+      if (!hasInitialWorkspace) {
+        await Promise.race([
+          initialWorkspacePromise,
+          new Promise((resolve) => {
+            const t = setTimeout(resolve, 1500);
+            initialWorkspacePromise.then(() => clearTimeout(t));
+          }),
+        ]);
+      }
       return [...currentWorkspaceUris];
     },
     onWorkspaceChange(listener) {

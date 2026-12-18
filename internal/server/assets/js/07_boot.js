@@ -175,22 +175,55 @@
       else root.localStorage?.removeItem(MESH_KNOWN_KEY);
     } catch (_) {}
   }
+  const membersRemoteCache = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
+  function hasRemoteComlinkMember(membersObj) {
+    if (!membersObj || typeof membersObj !== 'object') return false;
+    if (membersRemoteCache && membersRemoteCache.has(membersObj)) return membersRemoteCache.get(membersObj);
+    let found = false;
+    for (const k in membersObj) {
+      if (!Object.prototype.hasOwnProperty.call(membersObj, k)) continue;
+      const m = membersObj[k];
+      if (m && (m.transport === 'comlink' || String(m.comlink_peer || '').trim())) {
+        found = true;
+        break;
+      }
+    }
+    if (membersRemoteCache) membersRemoteCache.set(membersObj, found);
+    return found;
+  }
+  let lastMeshReasonTuple = null;
+  let lastMeshReasonVal = '';
   function meshDiscoveryReason(stArg) {
     const st = stArg || (N.store ? N.store.getState() : null);
     const health = st ? st.health?.data : S.health;
-    // Additive health signal: honored when a server reports it; never required.
-    if (health && (health.federation_configured === true || health.comlink_configured === true)) return 'configured';
     const mesh = st ? (st.mesh || {}) : getMesh();
-    if (mesh.snap && mesh.snap.configured) return 'configured';
-    if (String(mesh.error || '').trim()) return 'error';
-    if (meshKnownHint) return 'configured';
-    const policy = String((st ? st.prefs?.meshPlacementPolicy : (N.ui?.getMeshPlacementPolicy?.() || S.uiPrefs?.meshPlacementPolicy)) || '')
-      .trim().toLowerCase();
-    if (MESH_REQUIRED_POLICIES.has(policy)) return 'placement';
+    const rawPolicy = st ? st.prefs?.meshPlacementPolicy : (N.ui?.getMeshPlacementPolicy?.() || S.uiPrefs?.meshPlacementPolicy);
     const sw = st ? N.selectors?.selectActiveSwarm?.(st) : S.activeSwarm;
-    const members = sw && typeof sw === 'object' ? Object.values(sw.members || {}) : [];
-    if (members.some((m) => m && (m.transport === 'comlink' || String(m.comlink_peer || '').trim()))) return 'remote_work';
-    return '';
+    const membersObj = sw && typeof sw === 'object' ? (sw.members || null) : null;
+    if (
+      lastMeshReasonTuple &&
+      lastMeshReasonTuple[0] === health &&
+      lastMeshReasonTuple[1] === mesh &&
+      lastMeshReasonTuple[2] === rawPolicy &&
+      lastMeshReasonTuple[3] === meshKnownHint &&
+      lastMeshReasonTuple[4] === membersObj
+    ) {
+      return lastMeshReasonVal;
+    }
+    let reason = '';
+    // Additive health signal: honored when a server reports it; never required.
+    if (health && (health.federation_configured === true || health.comlink_configured === true)) reason = 'configured';
+    else if (mesh.snap && mesh.snap.configured) reason = 'configured';
+    else if (String(mesh.error || '').trim()) reason = 'error';
+    else if (meshKnownHint) reason = 'configured';
+    else {
+      const policy = String(rawPolicy || '').trim().toLowerCase();
+      if (MESH_REQUIRED_POLICIES.has(policy)) reason = 'placement';
+      else if (hasRemoteComlinkMember(membersObj)) reason = 'remote_work';
+    }
+    lastMeshReasonTuple = [health, mesh, rawPolicy, meshKnownHint, membersObj];
+    lastMeshReasonVal = reason;
+    return reason;
   }
   function maybeRefreshFederationPeers(force = false) {
     const reason = meshDiscoveryReason();
@@ -360,16 +393,7 @@
       const d = await N.api.getPrefs();
       if (N.store && N.actions?.prefsLoaded) {
         if (N.store.getState().prefs.epoch !== epoch) return;
-        const prevTex = N.store.getState().prefs.graphBgTexture;
         N.store.dispatch(N.actions.prefsLoaded(d || {}, { expectedEpoch: epoch }));
-        const curPrefs = N.store.getState().prefs;
-        N.ui?.applyUIScaleDOM?.(curPrefs.uiScale);
-        N.ui?.syncUIScaleButtons?.(curPrefs.uiScale);
-        N.ui?.syncGraphBgTextureUI?.(curPrefs.graphBgTexture);
-        const uiHandledTex = Boolean(N.ui?.setGraphBgTexture) && curPrefs.graphBgTexture !== prevTex;
-        if (!uiHandledTex && N.graph?.setGraphBgTexture && N.graph?.getGraphBgTexture?.() !== curPrefs.graphBgTexture) {
-          N.graph.setGraphBgTexture(curPrefs.graphBgTexture, { persist: false, fromServer: true, broadcast: false });
-        }
         return;
       }
       if ((N.ui.getPrefsEpoch?.() || 0) !== epoch) return;
@@ -411,16 +435,60 @@
     if (forceUsage) N.swarm.refreshUsage(true);
     eventStream.nudge();
   }
+  let streamTornDown = false;
+  let elapsedTimerId = null;
+  let pollIntervalId = null;
+  let healthIntervalId = null;
+  let swPopObserver = null;
+  let graphResizeObserver = null;
+  let deferredModalRefresh = false;
+
+  function clearElapsedTimer() {
+    if (elapsedTimerId) {
+      clearTimeout(elapsedTimerId);
+      elapsedTimerId = null;
+    }
+  }
+
+  const isPlanDetailModalOpen = () => Boolean((N.graph?.isPlanDetailOpen || N._graphInternals?.isPlanDetailOpen)?.());
+
   function tickElapsedLabels() {
-    if (isUiOccluded()) return;
+    if (isUiOccluded() || isPlanDetailModalOpen()) return 15000;
+    const now = Date.now();
+    let nextDelayMs = 15000;
     document.querySelectorAll('[data-elapsed-since]').forEach((el) => {
-      const since = el.dataset.elapsedSince;
-      if (!since || el.dataset.elapsedEnd || el.classList.contains('hidden')) return;
+      const since = el.dataset?.elapsedSince;
+      if (!since || el.dataset?.elapsedEnd || el.classList?.contains?.('hidden')) return;
+      if (typeof el.closest === 'function' && el.closest('.hidden, [hidden]')) return;
+      const startMs = Date.parse(since);
+      if (Number.isFinite(startMs) && (now - startMs) < 60000) nextDelayMs = 1000;
       const next = elapsedBetween(since, '');
       if (next && el.textContent !== next) el.textContent = next;
     });
     const h = getHealth();
     if (h.streamMode !== 'sse' && h.lastSyncAt) N.ui.updateFreshnessUI();
+    return nextDelayMs;
+  }
+
+  function scheduleElapsedTick(delayMs) {
+    clearElapsedTimer();
+    if (streamTornDown || isUiOccluded() || N.graph?.isPlanDetailOpen?.()) return;
+    const wait = Number.isFinite(delayMs) && delayMs >= 0 ? delayMs : 15000;
+    elapsedTimerId = setTimeout(() => {
+      elapsedTimerId = null;
+      if (streamTornDown || isUiOccluded() || N.graph?.isPlanDetailOpen?.()) return;
+      const nextDelay = tickElapsedLabels();
+      scheduleElapsedTick(nextDelay);
+    }, wait);
+  }
+
+  function flushModalClose() {
+    if (streamTornDown || isUiOccluded() || N.graph?.isPlanDetailOpen?.()) return;
+    scheduleElapsedTick(0);
+    if (deferredModalRefresh) {
+      deferredModalRefresh = false;
+      N.swarm.refresh({ background: true });
+    }
   }
 
   Object.assign(N, {
@@ -485,16 +553,19 @@
     }
   });
   const swPop = qs('swarm-switcher-popover');
-  if (typeof MutationObserver !== 'undefined' && swPop) {
+  const bindSwPopObserver = () => {
+    if (swPopObserver || typeof MutationObserver === 'undefined' || !swPop) return;
     let prev = swPop.classList.contains('hidden');
-    new MutationObserver(() => {
+    swPopObserver = new MutationObserver(() => {
       const now = swPop.classList.contains('hidden');
       if (now !== prev) {
         prev = now;
         syncSseSwarmId();
       }
-    }).observe(swPop, { attributes: true, attributeFilter: ['class'] });
-  }
+    });
+    swPopObserver.observe(swPop, { attributes: true, attributeFilter: ['class'] });
+  };
+  bindSwPopObserver();
   N.ui.bindEscapeHandler(() => (N.swarm.closeInspector() || N.swarm.closeDetails()));
   qs('plan-detail')?.addEventListener('close', () => {
     if (!qs('plan-detail')?.open) {
@@ -507,6 +578,7 @@
       if (activeSid && N.store && N.actions?.proofsCleared) {
         N.store.dispatch(N.actions.proofsCleared(activeSid));
       }
+      flushModalClose();
     }
   });
   qs('sw-outcome')?.addEventListener('close', () => {
@@ -524,7 +596,11 @@
           routeEl.classList.add('hidden');
         }
       }
+      flushModalClose();
     }
+  });
+  (N.graph?.subscribeDetail || N._graphInternals?.subscribeDetail)?.((open) => {
+    if (!open) flushModalClose();
   });
   qs('sw-outcome-toggle')?.addEventListener('click', () => {
     if (N.chunks && !N.chunks.isLoaded('panels')) {
@@ -598,21 +674,28 @@
       reflowAll();
     });
   };
-  if (typeof ResizeObserver !== 'undefined') {
-    const ro = new ResizeObserver((entries) => {
+  const bindGraphResizeObserver = () => {
+    if (graphResizeObserver || typeof ResizeObserver === 'undefined') return;
+    const ovGraph = qs('sw-ov-graph-view');
+    if (!ovGraph) return;
+    graphResizeObserver = new ResizeObserver((entries) => {
       if (!entries.some((e) => e.contentRect.width > 10 && e.contentRect.height > 10)) return;
       scheduleReflow();
     });
-    const ovGraph = qs('sw-ov-graph-view');
-    if (ovGraph) ro.observe(ovGraph);
-  }
+    graphResizeObserver.observe(ovGraph);
+  };
+  bindGraphResizeObserver();
   window.addEventListener('resize', scheduleReflow);
 
-  const sseTimers = { swarm: null, unrelated: null, peers: null };
-  const clearSseTimers = () => Object.keys(sseTimers).forEach((k) => {
-    if (sseTimers[k]) clearTimeout(sseTimers[k]);
-    sseTimers[k] = null;
-  });
+  const sseTimers = { swarm: null, unrelated: null, peers: null, blackboard: null };
+  const pendingBbBySwarm = new Map();
+  const clearSseTimers = () => {
+    Object.keys(sseTimers).forEach((k) => {
+      if (sseTimers[k]) clearTimeout(sseTimers[k]);
+      sseTimers[k] = null;
+    });
+    pendingBbBySwarm.clear();
+  };
   const scheduleSse = (key, delayMs, fn) => {
     if (sseTimers[key]) return;
     sseTimers[key] = setTimeout(() => {
@@ -625,6 +708,72 @@
     if (!node || typeof node !== 'object') return;
     if (node.summary?.swarm_id) out.add(String(node.summary.swarm_id));
     for (const ch of (node.children || [])) collectTreeSwarmIds(ch, out);
+  }
+  const treeIdSetCache = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
+  function getTreeSwarmIdSet(tree) {
+    if (!tree || typeof tree !== 'object') return null;
+    if (treeIdSetCache && treeIdSetCache.has(tree)) return treeIdSetCache.get(tree);
+    const out = new Set();
+    collectTreeSwarmIds(tree, out);
+    if (treeIdSetCache) treeIdSetCache.set(tree, out);
+    return out;
+  }
+  function flushBlackboardSse() {
+    sseTimers.blackboard = null;
+    if (isUiOccluded() || !pendingBbBySwarm.size) {
+      pendingBbBySwarm.clear();
+      return;
+    }
+    const batches = Array.from(pendingBbBySwarm.entries());
+    pendingBbBySwarm.clear();
+    if (N.store && N.actions?.blackboardSseEvent) {
+      for (let i = 0; i < batches.length; i += 1) {
+        const [sid, batch] = batches[i];
+        const stBefore = N.store.getState();
+        const isLoaded = Boolean(stBefore.blackboardBySwarm?.[sid]?.loaded);
+        if (isLoaded && batch.entries.length) {
+          for (let j = 0; j < batch.entries.length; j += 1) {
+            const isLast = j === batch.entries.length - 1;
+            N.store.dispatch(N.actions.blackboardSseEvent({
+              swarm_id: sid,
+              entry: batch.entries[j],
+              ...(isLast && batch.count !== undefined ? { blackboard_count: batch.count } : {}),
+            }));
+          }
+        } else {
+          N.store.dispatch(N.actions.blackboardSseEvent({
+            swarm_id: sid,
+            ...(batch.count !== undefined ? { blackboard_count: batch.count } : {}),
+            ...(batch.entries.length ? { entry: batch.entries[batch.entries.length - 1] } : {}),
+          }));
+        }
+      }
+      const stNow = N.store.getState();
+      const activeId = N.selectors?.selectActiveSwarmId?.(stNow);
+      const activeBatch = activeId ? batches.find(([id]) => id === activeId) : null;
+      if (activeBatch) {
+        const badge = qs('subtab-blackboard-badge');
+        const counts = N.selectors?.selectSubtabCounts?.(stNow, activeId);
+        if (badge && counts) badge.textContent = String(counts.blackboard);
+        if (qs('subtab-blackboard')?.classList.contains('active')) {
+          if (stNow.blackboardBySwarm?.[activeId]?.loaded) N.swarm.renderSubTab?.('blackboard');
+          else N.swarm.refreshBlackboard?.(true);
+        }
+      }
+      return;
+    }
+    const activeSid = S.activeSwarm?.swarm_id;
+    const activeBatch = activeSid ? batches.find(([id]) => id === activeSid) : null;
+    if (activeBatch) {
+      const [, batch] = activeBatch;
+      if (batch.entries.length && S.bbSwarmId === activeSid) {
+        const dropIds = new Set(batch.entries.map((e) => e?.id).filter(Boolean));
+        S.bbEntries = [...(S.bbEntries || []).filter((e) => !dropIds.has(e?.id)), ...batch.entries];
+      }
+      const badge = qs('subtab-blackboard-badge');
+      if (badge && batch.count !== undefined) badge.textContent = String(batch.count);
+      N.swarm.refreshBlackboard?.(true);
+    }
   }
   function getSseStreamFilter() {
     const runId = N.runPlayback?.liveRunId();
@@ -673,16 +822,7 @@
       if (eventName === 'run') return N.runPlayback?.refresh(payload.run_id);
       if (eventName === 'prefs') {
         if (N.store && N.actions?.prefsSseEvent) {
-          const prevTex = N.store.getState().prefs.graphBgTexture;
           N.store.dispatch(N.actions.prefsSseEvent(payload || {}));
-          const curPrefs = N.store.getState().prefs;
-          N.ui?.applyUIScaleDOM?.(curPrefs.uiScale);
-          N.ui?.syncUIScaleButtons?.(curPrefs.uiScale);
-          N.ui?.syncGraphBgTextureUI?.(curPrefs.graphBgTexture);
-          const uiHandledTex = Boolean(N.ui?.setGraphBgTexture) && curPrefs.graphBgTexture !== prevTex;
-          if (!uiHandledTex && N.graph?.setGraphBgTexture && N.graph?.getGraphBgTexture?.() !== curPrefs.graphBgTexture) {
-            N.graph.setGraphBgTexture(curPrefs.graphBgTexture, { persist: false, fromServer: true, broadcast: false });
-          }
         } else {
           const rawPack = payload?.model_icon_pack ?? payload?.modelIconPack;
           if (rawPack && N.ui?.setModelIconPack) N.ui.setModelIconPack(rawPack, { persist: false, fromServer: true });
@@ -715,27 +855,22 @@
       }
       if (eventName === 'blackboard') {
         const sid = String(payload?.swarm_id || payload?.swarmId || '').trim();
-        if (N.store && N.actions?.blackboardSseEvent) {
-          N.store.dispatch(N.actions.blackboardSseEvent(payload || {}));
-          const stNow = N.store.getState();
-          const activeId = N.selectors?.selectActiveSwarmId?.(stNow);
-          if (sid && sid === activeId) {
-            const badge = qs('subtab-blackboard-badge');
-            const counts = N.selectors?.selectSubtabCounts?.(stNow, sid);
-            if (badge && counts) badge.textContent = String(counts.blackboard);
-            if (qs('subtab-blackboard')?.classList.contains('active')) {
-              if (stNow.blackboardBySwarm?.[sid]?.loaded) N.swarm.renderSubTab?.('blackboard');
-              else N.swarm.refreshBlackboard?.(true);
-            }
-          }
-        } else if (sid && sid === S.activeSwarm?.swarm_id) {
-          if (payload?.entry && typeof payload.entry === 'object' && S.bbSwarmId === sid) {
-            S.bbEntries = [...(S.bbEntries || []).filter((e) => e?.id !== payload.entry.id), payload.entry];
-          }
-          const badge = qs('subtab-blackboard-badge');
-          const cnt = payload?.blackboard_count ?? payload?.count;
-          if (badge && cnt !== undefined) badge.textContent = String(cnt);
-          N.swarm.refreshBlackboard?.(true);
+        if (!sid) return;
+        let batch = pendingBbBySwarm.get(sid);
+        if (!batch) {
+          batch = { count: undefined, entries: [] };
+          pendingBbBySwarm.set(sid, batch);
+        }
+        const rawCount = payload?.blackboard_count ?? payload?.count ?? payload?.blackboardCount ?? payload?.total;
+        if (rawCount !== undefined && rawCount !== null && Number.isFinite(Number(rawCount))) {
+          batch.count = Math.max(0, Number(rawCount));
+        }
+        if (payload?.entry && typeof payload.entry === 'object') {
+          if (batch.entries.length >= 64) batch.entries.shift();
+          batch.entries.push(payload.entry);
+        }
+        if (!sseTimers.blackboard) {
+          sseTimers.blackboard = setTimeout(flushBlackboardSse, 100);
         }
         return;
       }
@@ -748,12 +883,12 @@
         const chatId = stNow ? stNow.selection.chatSwarmId : S.chatSwarmId;
         const tree = stNow ? N.selectors?.selectActiveTree?.(stNow) : S.swarmTree;
         const swarmsList = stNow ? stNow.swarms.list : S.swarms;
+        const summaryById = stNow ? stNow.swarms.summaryById : null;
         const lin = sw?.lineage;
-        const treeIds = new Set();
-        if (tree) collectTreeSwarmIds(tree, treeIds);
+        const treeIds = getTreeSwarmIdSet(tree);
         const inLin = Boolean(sid && ((lin && [lin.root_swarm_id, lin.parent_swarm_id, ...(lin.child_swarm_ids || [])].includes(sid))
-          || treeIds.has(sid)));
-        const isKnown = Boolean(sid && swarmsList.some((s) => s.swarm_id === sid));
+          || (treeIds && treeIds.has(sid))));
+        const isKnown = Boolean(sid && (summaryById ? summaryById[sid] : swarmsList?.some?.((s) => s.swarm_id === sid)));
         const isRel = !sid || !selectedId || [selectedId, sw?.swarm_id || '', chatId || ''].includes(sid)
           || inLin || !isKnown;
         if (isRel) {
@@ -791,30 +926,85 @@
     if (coldShedTimer) return;
     coldShedTimer = setTimeout(runColdCacheShed, COLD_SHED_DELAY_MS);
   };
+  let pollTicks = 0;
+  function startBootTimers() {
+    if (!pollIntervalId) {
+      pollIntervalId = setInterval(() => {
+        if (isUiOccluded()) return;
+        if (isPlanDetailModalOpen()) {
+          deferredModalRefresh = true;
+          return;
+        }
+        pollTicks += 1;
+        const h = getHealth();
+        if ((h.streamMode === 'sse' && pollTicks % 7 !== 0) || (h.consecutiveErrors >= 2 && pollTicks % 3 !== 0)) return;
+        deferredModalRefresh = false;
+        N.swarm.refresh({ background: true });
+      }, 1500);
+    }
+    if (!healthIntervalId) {
+      healthIntervalId = setInterval(() => {
+        if (!isUiOccluded()) refreshHealth(false);
+      }, 15000);
+    }
+    if (!elapsedTimerId) scheduleElapsedTick(1000);
+  }
+  function stopBootTimersAndObservers() {
+    clearElapsedTimer();
+    if (pollIntervalId) {
+      clearInterval(pollIntervalId);
+      pollIntervalId = null;
+    }
+    if (healthIntervalId) {
+      clearInterval(healthIntervalId);
+      healthIntervalId = null;
+    }
+    if (reflowRafId) {
+      cancelAnimationFrame(reflowRafId);
+      reflowRafId = null;
+    }
+    if (swPopObserver) {
+      try { swPopObserver.disconnect(); } catch (_) {}
+      swPopObserver = null;
+    }
+    if (graphResizeObserver) {
+      try { graphResizeObserver.disconnect(); } catch (_) {}
+      graphResizeObserver = null;
+    }
+  }
   const handleVisibilityChange = () => {
     const occluded = isUiOccluded();
     if (occluded === wasOccluded) return;
     wasOccluded = occluded;
     if (occluded) {
       clearSseTimers();
+      clearElapsedTimer();
       eventStream.pause();
       scheduleColdCacheShed();
       return;
     }
     cancelColdCacheShed();
+    deferredModalRefresh = false;
     eventStream.resume();
+    scheduleElapsedTick(0);
     syncNow();
   };
   const teardownStream = () => {
+    streamTornDown = true;
     cancelColdCacheShed();
     clearSseTimers();
+    stopBootTimersAndObservers();
     eventStream.stop();
   };
   ['pagehide', 'beforeunload'].forEach((ev) => window.addEventListener(ev, teardownStream));
   window.addEventListener('pageshow', (e) => {
     if (!e.persisted || isUiOccluded()) return;
+    streamTornDown = false;
     cancelColdCacheShed();
     wasOccluded = false;
+    bindSwPopObserver();
+    bindGraphResizeObserver();
+    startBootTimers();
     eventStream.start();
     syncNow();
   });
@@ -833,14 +1023,5 @@
     if (detailTitles[deepLinkSubTab]) switchSubTab(deepLinkSubTab);
     eventStream.start();
   });
-  let pollTicks = 0;
-  setInterval(() => {
-    if (isUiOccluded()) return;
-    pollTicks += 1;
-    const h = getHealth();
-    if ((h.streamMode === 'sse' && pollTicks % 7 !== 0) || (h.consecutiveErrors >= 2 && pollTicks % 3 !== 0)) return;
-    N.swarm.refresh({ background: true });
-  }, 1500);
-  setInterval(() => { if (!isUiOccluded()) refreshHealth(false); }, 15000);
-  setInterval(tickElapsedLabels, 1000);
+  startBootTimers();
 })(window);

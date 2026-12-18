@@ -172,7 +172,9 @@
       return makeNoopScene();
     }
 
+    const MAX_CANVAS_PIXELS = 1400000;
     const maxDpr = Math.max(1, Math.min(2, Number(cfg.maxDpr) || 1.5));
+    const pixelCap = Math.max(10000, Math.min(MAX_CANVAS_PIXELS, Number(cfg.maxPixels) || MAX_CANVAS_PIXELS));
     canvas.className = cfg.className || 'dag-canvas-layer';
     canvas.setAttribute?.('aria-hidden', 'true');
     if (canvas.style) {
@@ -205,6 +207,11 @@
     let cssW = 0;
     let cssH = 0;
     let dpr = 1;
+    let dprX = 1;
+    let dprY = 1;
+    let drawRaf = 0;
+    let pendingVp = null;
+    let keyToIndex = new Map();
 
     let nodeRects = EMPTY_F32;
     let nodeFlags = EMPTY_U8;
@@ -245,6 +252,7 @@
       overflowNodes = [];
       seenStamp = EMPTY_U32;
       visIndices = [];
+      keyToIndex = new Map();
       nodeCount = 0;
       edgeCount = 0;
       gridCols = 0;
@@ -329,6 +337,41 @@
       }
     }
 
+    function packNodeVisual(nd, outIdx, bucketByKey) {
+      const bucket = String(nd.bucket || nd.status || 'pending').trim().toLowerCase();
+      const sc = STATUS_CODE[bucket] ?? 0;
+      const kindCode = nd.shape === 'cluster' ? 1 : nd.shape === 'hex' ? 2 : (sceneKind === 'workspace' ? 3 : 0);
+      const denseBit = nd.dense ? 64 : 0;
+      const ghostBit = (sc === 6 || sc === 7) ? 128 : 0;
+      nodeFlags[outIdx] = (sc & 7) | ((kindCode & 3) << 4) | denseBit | ghostBit;
+      nodeProg[outIdx] = Math.max(0, Math.min(100, Math.round(Number(nd.progress) || 0)));
+      nodeKeys[outIdx] = String(nd.key);
+      nodeTitles[outIdx] = String(nd.title || nd.label || nd.id || nd.key);
+      nodeSubs[outIdx] = String(nd.subtitle || nd.meta || '');
+      nodeColors[outIdx] = nd.color || '';
+      bucketByKey.set(nd.key, sc);
+    }
+
+    function computeEdgeFlag(e, bucketByKey) {
+      let ec = 0;
+      let dashed = 0;
+      if (sceneKind === 'workspace') {
+        if (e.kind === 'overlap') { ec = 3; dashed = 16; }
+        else if (e.kind === 'lineage') { ec = 4; }
+        else { ec = 1; dashed = 16; }
+      } else {
+        const sb = bucketByKey.get(e.from) ?? 0;
+        const db = bucketByKey.get(e.to) ?? 0;
+        if (db === 2 && (sb === 1 || sb === 2 || sb === 3)) ec = 1;
+        else if (db === 5) ec = 2;
+        else if (db === 4) ec = 3;
+        else if (e.kind === 'superseded' || e.isRecovery) { ec = 4; dashed = 16; }
+        else if (db >= 6 || sb >= 6) { ec = 5; dashed = 16; }
+        if (e.kind === 'dispatch' || e.kind === 'origin') dashed = 16;
+      }
+      return (ec & 7) | dashed | 32;
+    }
+
     function setScene(scene) {
       if (destroyed) return;
       if (!scene || !Array.isArray(scene.nodes) || !scene.nodes.length || !scene.pos) {
@@ -365,6 +408,7 @@
       nodeColors = new Array(n);
 
       const bucketByKey = new Map();
+      keyToIndex = new Map();
       let minX = Infinity;
       let minY = Infinity;
       let maxX = -Infinity;
@@ -389,18 +433,8 @@
         if (x + w > maxX) maxX = x + w;
         if (y + h > maxY) maxY = y + h;
 
-        const bucket = String(nd.bucket || nd.status || 'pending').trim().toLowerCase();
-        const sc = STATUS_CODE[bucket] ?? 0;
-        const kindCode = nd.shape === 'cluster' ? 1 : nd.shape === 'hex' ? 2 : (sceneKind === 'workspace' ? 3 : 0);
-        const denseBit = nd.dense ? 64 : 0;
-        const ghostBit = (sc === 6 || sc === 7) ? 128 : 0;
-        nodeFlags[packed] = (sc & 7) | ((kindCode & 3) << 4) | denseBit | ghostBit;
-        nodeProg[packed] = Math.max(0, Math.min(100, Math.round(Number(nd.progress) || 0)));
-        nodeKeys[packed] = String(nd.key);
-        nodeTitles[packed] = String(nd.title || nd.label || nd.id || nd.key);
-        nodeSubs[packed] = String(nd.subtitle || nd.meta || '');
-        nodeColors[packed] = nd.color || '';
-        bucketByKey.set(nd.key, sc);
+        packNodeVisual(nd, packed, bucketByKey);
+        keyToIndex.set(nodeKeys[packed], packed);
         packed += 1;
       }
       nodeCount = packed;
@@ -454,23 +488,7 @@
         edgeBounds[bo + 2] = Math.max(x1, cx1, cx2, x2) + 8;
         edgeBounds[bo + 3] = Math.max(y1, cy1, cy2, y2) + 8;
 
-        let ec = 0;
-        let dashed = 0;
-        if (sceneKind === 'workspace') {
-          if (e.kind === 'overlap') { ec = 3; dashed = 16; }
-          else if (e.kind === 'lineage') { ec = 4; }
-          else { ec = 1; dashed = 16; }
-        } else {
-          const sb = bucketByKey.get(e.from) ?? 0;
-          const db = bucketByKey.get(e.to) ?? 0;
-          if (db === 2 && (sb === 1 || sb === 2 || sb === 3)) ec = 1;
-          else if (db === 5) ec = 2;
-          else if (db === 4) ec = 3;
-          else if (e.kind === 'superseded' || e.isRecovery) { ec = 4; dashed = 16; }
-          else if (db >= 6 || sb >= 6) { ec = 5; dashed = 16; }
-          if (e.kind === 'dispatch' || e.kind === 'origin') dashed = 16;
-        }
-        edgeFlags[ePacked] = (ec & 7) | dashed | 32;
+        edgeFlags[ePacked] = computeEdgeFlag(e, bucketByKey);
         ePacked += 1;
       }
       edgeCount = ePacked;
@@ -479,22 +497,85 @@
       active = packed > 0;
     }
 
+    function updateVisuals(scene) {
+      if (destroyed) return false;
+      if (!scene || !Array.isArray(scene.nodes) || !scene.nodes.length) {
+        clear();
+        return false;
+      }
+      const nodes = scene.nodes;
+      const edges = Array.isArray(scene.edges) ? scene.edges : [];
+      if (!active || !nodeCount || nodes.length < nodeCount) {
+        setScene(scene);
+        return true;
+      }
+      let nextKind = scene.kind === 'workspace' ? 'workspace' : 'dag';
+      if (nextKind !== sceneKind) {
+        setScene(scene);
+        return true;
+      }
+      if (scene.theme !== undefined) isLight = scene.theme === 'light';
+      if (scene.livingGridOn !== undefined) livingGridOn = Boolean(scene.livingGridOn);
+      if (scene.palette !== undefined) palette = scene.palette || null;
+      if (scene.selectedKey !== undefined) selectedKey = String(scene.selectedKey || '');
+      if (scene.hoveredKey !== undefined) hoveredKey = String(scene.hoveredKey || '');
+
+      const bucketByKey = new Map();
+      let matched = 0;
+      for (let i = 0; i < nodes.length; i += 1) {
+        const nd = nodes[i];
+        if (!nd) continue;
+        const idx = keyToIndex.get(String(nd.key));
+        if (idx === undefined) {
+          setScene(scene);
+          return true;
+        }
+        packNodeVisual(nd, idx, bucketByKey);
+        matched += 1;
+      }
+      if (matched !== nodeCount) {
+        setScene(scene);
+        return true;
+      }
+      if (edges.length <= edgeCount) {
+        let ei = 0;
+        for (let i = 0; i < edges.length && ei < edgeCount; i += 1) {
+          const e = edges[i];
+          if (!e) continue;
+          edgeFlags[ei] = computeEdgeFlag(e, bucketByKey);
+          ei += 1;
+        }
+      }
+      return true;
+    }
+
     function resize(nextW, nextH, dprArg) {
       if (destroyed) return;
       const w = Math.max(0, Math.floor(Number(nextW) || 0));
       const h = Math.max(0, Math.floor(Number(nextH) || 0));
       const rawDpr = Number(dprArg) || (typeof root !== 'undefined' ? root.devicePixelRatio : 1) || 1;
-      const nextDpr = Math.min(Math.max(rawDpr, 1), maxDpr);
+      const effMaxDpr = (typeof G.isLowPowerMode === 'function' && G.isLowPowerMode()) ? 1 : maxDpr;
+      let nextDpr = Math.min(Math.max(rawDpr, 1), effMaxDpr);
       if (w < 1 || h < 1) {
         zeroCanvas(canvas);
         cssW = 0;
         cssH = 0;
         dpr = nextDpr;
+        dprX = nextDpr;
+        dprY = nextDpr;
         if (canvas.style) canvas.style.display = 'none';
         return;
       }
-      const pw = Math.max(1, Math.round(w * nextDpr));
-      const ph = Math.max(1, Math.round(h * nextDpr));
+      if (w * h * nextDpr * nextDpr > pixelCap) {
+        nextDpr = Math.min(nextDpr, Math.max(0.25, Math.sqrt(pixelCap / (w * h))));
+      }
+      let pw = Math.max(1, Math.round(w * nextDpr));
+      let ph = Math.max(1, Math.round(h * nextDpr));
+      if (pw * ph > pixelCap) {
+        const shrink = Math.sqrt(pixelCap / (pw * ph));
+        pw = Math.max(1, Math.floor(pw * shrink));
+        ph = Math.max(1, Math.floor(ph * shrink));
+      }
       if (canvas.width !== pw) canvas.width = pw;
       if (canvas.height !== ph) canvas.height = ph;
       if (canvas.style && (w !== cssW || h !== cssH)) {
@@ -503,7 +584,9 @@
       }
       cssW = w;
       cssH = h;
-      dpr = nextDpr;
+      dprX = pw / w;
+      dprY = ph / h;
+      dpr = Math.min(dprX, dprY);
     }
 
     function hitTest(worldX, worldY) {
@@ -556,10 +639,10 @@
       const ty = typeof vp.ty === 'number' ? vp.ty : ((Number(vp.offsetTop) || 0) - (Number(vp.scrollTop) || 0));
       if (canvas.style && canvas.style.display !== '') canvas.style.display = '';
 
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.setTransform(dprX, 0, 0, dprY, 0, 0);
       ctx.clearRect(0, 0, w, h);
       ctx.save();
-      ctx.setTransform(dpr * k, 0, 0, dpr * k, dpr * tx, dpr * ty);
+      ctx.setTransform(dprX * k, 0, 0, dprY * k, dprX * tx, dprY * ty);
 
       const vx0 = -tx / k - 32;
       const vy0 = -ty / k - 32;
@@ -760,7 +843,34 @@
       draws += 1;
     }
 
+    function cancelPendingDraw() {
+      if (drawRaf && typeof root.cancelAnimationFrame === 'function') {
+        root.cancelAnimationFrame(drawRaf);
+      }
+      drawRaf = 0;
+      pendingVp = null;
+    }
+
+    function requestDraw(vp) {
+      if (destroyed || !active || !vp) return;
+      pendingVp = vp;
+      if (drawRaf) return;
+      if (typeof root.requestAnimationFrame === 'function') {
+        drawRaf = root.requestAnimationFrame(() => {
+          drawRaf = 0;
+          const next = pendingVp;
+          pendingVp = null;
+          if (!destroyed && active && next) render(next);
+        });
+      } else {
+        const next = pendingVp;
+        pendingVp = null;
+        render(next);
+      }
+    }
+
     function clear() {
+      cancelPendingDraw();
       zeroCanvas(canvas);
       if (canvas.style) canvas.style.display = 'none';
       cssW = 0;
@@ -781,7 +891,9 @@
       isSupported: true,
       canvas,
       setScene,
+      updateVisuals,
       render,
+      requestDraw,
       hitTest,
       resize,
       release: clear,
@@ -836,15 +948,33 @@
     return out;
   }
 
+  function dockStructKey(d) {
+    if (!d) return '';
+    const branches = d.branches || [];
+    let bPart = '';
+    for (let i = 0; i < branches.length; i += 1) {
+      const b = branches[i];
+      let sub = '';
+      if (b.expanded && Array.isArray(b.tasks)) {
+        for (let j = 0; j < b.tasks.length; j += 1) {
+          const td = b.tasks[j]?.dock;
+          if (td) sub += `${j}:${dockStructKey(td)},`;
+        }
+      }
+      const oSub = (b.expanded && b.orphanDock) ? `o:${dockStructKey(b.orphanDock)}` : '';
+      bPart += `${i ? ',' : ''}${b.swarmId}:${b.expanded ? 1 : 0}:${b.loading ? 1 : 0}:${(b.tasks || []).length}:${(b.descendantCount || 0) > 1 ? 1 : 0}:${(b.taskCount || b.subtreeTaskCount || 0) > 0 ? 1 : 0}:${(b.orphanTasks || []).length}${sub ? `{${sub}}` : ''}${oSub}`;
+    }
+    const pk = dockPagesKey(d);
+    return `${d.foldedExpanded ? 1 : 0}:${(d.foldedDone || []).length}:${bPart}${pk ? `|p:${pk}` : ''}`;
+  }
+
   function computeDockLayoutSig(nodes) {
     let out = '';
     for (let i = 0; i < nodes.length; i += 1) {
       const n = nodes[i];
       const d = n.dock;
       if (!d) continue;
-      const ds = d.sig || `${d.foldedExpanded ? 1 : 0}:${(d.foldedDone || []).length}:${(d.branches || []).map((b) => `${b.swarmId}:${b.expanded ? 1 : 0}:${b.loading ? 1 : 0}:${(b.tasks || []).length}:${b.descendantCount || 0}`).join(',')}`;
-      const pk = dockPagesKey(d);
-      out += (out ? ';' : '') + `${n.key}=${ds}${pk ? `|p:${pk}` : ''}`;
+      out += (out ? ';' : '') + `${n.key}=${dockStructKey(d)}`;
     }
     return out;
   }
@@ -903,7 +1033,7 @@
         if (key === st.hoveredNodeKey && node?.convId && !node.alwaysShowHop) continue;
         const box = st.pos.get(key);
         if (!box) continue;
-        const sz = Math.max(12, Math.round(ob.size * k));
+        const sz = Math.max(12, Math.round((ob.size * k) / 4) * 4);
         const x = st.offL + (box.x + (refs.overlayX || 0)) * k - sl;
         const y = st.offT + (box.y + (refs.overlayY || 0)) * k - sr;
         if (x + sz < 0 || y + sz < 0 || x > vw || y > vh) continue;
@@ -971,7 +1101,9 @@
     return {
       ensureSupported: () => Boolean(ensure()?.isSupported),
       setScene(payload) { ensure()?.setScene({ kind: 'dag', theme: isLight() ? 'light' : 'dark', ...payload }); },
+      updateVisuals(payload) { return ensure()?.updateVisuals?.({ kind: 'dag', theme: isLight() ? 'light' : 'dark', ...payload }) ?? false; },
       render(vp) { scene?.isSupported && scene.render({ scrollLeft: viewport.scrollLeft || 0, scrollTop: viewport.scrollTop || 0, theme: isLight() ? 'light' : 'dark', ...vp }); },
+      requestDraw(vp) { scene?.isSupported && (scene.requestDraw ? scene.requestDraw({ scrollLeft: viewport.scrollLeft || 0, scrollTop: viewport.scrollTop || 0, theme: isLight() ? 'light' : 'dark', ...vp }) : scene.render({ scrollLeft: viewport.scrollLeft || 0, scrollTop: viewport.scrollTop || 0, theme: isLight() ? 'light' : 'dark', ...vp })); },
       hitTest(clientX, clientY, offL, offT, k) {
         if (!scene?.isSupported) return null;
         const r = viewport.getBoundingClientRect();
@@ -1063,6 +1195,7 @@
     readInitialBgTheme,
     makeNoopLivingGrid,
     computeDockLayoutSig,
+    dockStructKey,
     edgeEndpointSig,
     buildAdjacencyMaps,
     buildLayerIndex,

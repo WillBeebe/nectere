@@ -3,12 +3,15 @@ package server
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -219,7 +222,7 @@ func TestLivePlaybackStyles(t *testing.T) {
 		return w
 	}
 	before := get()
-	if !bytes.Equal(before.Body.Bytes(), srv.staticAssets["assets/styles.css"].raw) || !strings.Contains(before.Body.String(), "#replay-lanes") {
+	if !bytes.Equal(minifyCSS(before.Body.Bytes()), srv.staticAssets["assets/styles.css"].rawBytes()) || !strings.Contains(before.Body.String(), "#replay-lanes") {
 		t.Fatal("live and embedded dashboard styles differ")
 	}
 	mustWriteTestFile(t, filepath.Join(dir, "plan.css"), []byte("#replay { color: blue; }"))
@@ -452,12 +455,19 @@ func TestAppJSChunkManifest_PartitionsAppJSModulesAndBuildsStaticAssets(t *testi
 		}
 	}
 
-	// Verify buildStaticAssets builds all lazy chunks and shared-worker.js with ETags.
-	assets := buildStaticAssets(buildAppJSBundle())
-	for _, key := range append(slices.Clone(wantChunks), "app.js", "assets/shared-worker.js", "assets/styles.css") {
+	// Verify buildStaticAssets builds all lazy chunks and shared-worker.js with
+	// ETags, skips eager monolithic app.js, and stores gz-only when compressed.
+	assets := buildStaticAssets()
+	if _, hasApp := assets["app.js"]; hasApp {
+		t.Fatal("buildStaticAssets must not eagerly cache monolithic app.js")
+	}
+	for _, key := range append(slices.Clone(wantChunks), "assets/shared-worker.js", "assets/styles.css") {
 		a, ok := assets[key]
-		if !ok || len(a.raw) == 0 || a.etag == "" || a.contentType == "" {
-			t.Fatalf("staticAssets[%q] incomplete: ok=%v len=%d etag=%q ct=%q", key, ok, len(a.raw), a.etag, a.contentType)
+		if !ok || len(a.rawBytes()) == 0 || a.etag == "" || a.contentType == "" {
+			t.Fatalf("staticAssets[%q] incomplete: ok=%v len=%d etag=%q ct=%q", key, ok, len(a.rawBytes()), a.etag, a.contentType)
+		}
+		if len(a.gz) > 0 && len(a.raw) != 0 {
+			t.Fatalf("staticAssets[%q] stores both raw (%d) and gz (%d)", key, len(a.raw), len(a.gz))
 		}
 	}
 	if staticAssetsTotalBytes(assets) <= 0 {
@@ -583,4 +593,177 @@ func TestLiveAssets_ChunksAndStylesPlanCSSReload(t *testing.T) {
 	if sw304 := reqChunk(swHandler, "/shared-worker.js", false, sw1.Header().Get("ETag")); sw304.Code != http.StatusNotModified {
 		t.Fatalf("expected 304 for shared-worker.js, got %d", sw304.Code)
 	}
+}
+
+func TestStaticAssets_MinifiersAndRoutes(t *testing.T) {
+	cssIn := `/* header */
+.card {
+  width: calc(100% - 12px);
+  margin: calc(1rem + 2px);
+  content: "/* keep */ a; b";
+  color: red;
+}
+@media screen and (min-width: 600px) {
+  div :hover > span { display: block; }
+}
+.x { border: 1px/*sep*/solid #000; }
+`
+	cssOut := string(minifyCSS([]byte(cssIn)))
+	for _, want := range []string{
+		"calc(100% - 12px)",
+		"calc(1rem + 2px)",
+		`"/* keep */ a; b"`,
+		"and (min-width:600px)",
+		"div :hover>span{display:block}",
+		"color:red}",
+		"1px solid #000}",
+	} {
+		if !strings.Contains(cssOut, want) {
+			t.Fatalf("minifyCSS missing %q in %q", want, cssOut)
+		}
+	}
+	if strings.Contains(cssOut, "header") || strings.Contains(cssOut, "sep") || strings.Contains(cssOut, ";}") {
+		t.Fatalf("minifyCSS retained comment or trailing semicolon: %q", cssOut)
+	}
+
+	jsCases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"url_strings", "  const u = 'https://example.com/a//b'; // strip\n  const v = \"http://x/*y*/\";  \n\n", "const u = 'https://example.com/a//b';\nconst v = \"http://x/*y*/\";\n"},
+		{"regex_and_class", "const r = /https?:\\/\\/[a-z/]+/gi; // c\n", "const r = /https?:\\/\\/[a-z/]+/gi;\n"},
+		{"regex_after_kw_and_if", "function f(s) {\n  if (s) /a\\/b/.test(s)\n  return /c\\/d/.test(s)\n}\n", "function f(s) {\nif (s) /a\\/b/.test(s)\nreturn /c\\/d/.test(s)\n}\n"},
+		{"division_not_regex", "const d = a / b / c;\nconst e = obj.return / 2;\nconst f = (a + b) / 2;\nx /= /a/.source.length;\n", "const d = a / b / c;\nconst e = obj.return / 2;\nconst f = (a + b) / 2;\nx /= /a/.source.length;\n"},
+		{"nested_template", "const t = `https://a ${ /* c */ `nested ${x + 1}` } // keep`;\n", "const t = `https://a ${ `nested ${x + 1}` } // keep`;\n"},
+		{"nested_template_tight", "const t = `a ${/*c*/`b`}`;\n", "const t = `a ${`b`}`;\n"},
+		{"escaped_quotes", "const q = 'it\\'s // ok';\nconst w = \"say \\\"hi\\\"\";\nconst b = `\\`${1}\\``;\n", "const q = 'it\\'s // ok';\nconst w = \"say \\\"hi\\\"\";\nconst b = `\\`${1}\\``;\n"},
+		{"asi_newlines", "function g() {\n  return\n  1\n}\nconst a = 1\nconst b = 2\nreturn/*\n*/3\n", "function g() {\nreturn\n1\n}\nconst a = 1\nconst b = 2\nreturn\n3\n"},
+		{"comment_token_merge", "const x = return/*c*/1;\nconst y = a/*c*/b;\nconst z = a+/*c*/+b;\nconst m = a-/*c*/-b;\nfoo(/*c*/);\n", "const x = return 1;\nconst y = a b;\nconst z = a+ +b;\nconst m = a- -b;\nfoo();\n"},
+	}
+	for _, tc := range jsCases {
+		if got := string(minifyJS([]byte(tc.in))); got != tc.want {
+			t.Errorf("minifyJS(%s):\n got: %q\nwant: %q", tc.name, got, tc.want)
+		}
+	}
+
+	// On-demand /app.js, gz-only inflation fallback, and /fari-audio-worklet.js route.
+	t.Setenv("NECTERE_LIVE_ASSETS", "0")
+	srv := New(Config{PluginRoot: t.TempDir()})
+	defer srv.Close()
+	if _, has := srv.staticAssets["app.js"]; has {
+		t.Fatal("srv.staticAssets should not contain app.js")
+	}
+
+	get := func(path, ae, inm string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		if ae != "" {
+			req.Header.Set("Accept-Encoding", ae)
+		}
+		if inm != "" {
+			req.Header.Set("If-None-Match", inm)
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	appGz := get("/app.js", "gzip", "")
+	if appGz.Code != http.StatusOK || appGz.Header().Get("Content-Encoding") != "gzip" || appGz.Header().Get("ETag") == "" {
+		t.Fatalf("/app.js gzip failed: code=%d enc=%q etag=%q", appGz.Code, appGz.Header().Get("Content-Encoding"), appGz.Header().Get("ETag"))
+	}
+	appPlain := get("/app.js", "", "")
+	if appPlain.Code != http.StatusOK || appPlain.Header().Get("Content-Encoding") != "" {
+		t.Fatalf("/app.js plain failed: code=%d enc=%q", appPlain.Code, appPlain.Header().Get("Content-Encoding"))
+	}
+	if !bytes.Equal(gunzipBody(t, appGz.Body.Bytes()), appPlain.Body.Bytes()) {
+		t.Fatal("/app.js gzip and plain responses differ")
+	}
+	if app304 := get("/app.js", "gzip", appGz.Header().Get("ETag")); app304.Code != http.StatusNotModified {
+		t.Fatalf("/app.js 304 expected, got %d", app304.Code)
+	}
+
+	// Inflate gz-only cached chunk when client lacks Accept-Encoding: gzip.
+	coreAsset := srv.staticAssets["app-core.js"]
+	if len(coreAsset.gz) == 0 || len(coreAsset.raw) != 0 {
+		t.Fatalf("expected app-core.js stored gz-only, got raw=%d gz=%d", len(coreAsset.raw), len(coreAsset.gz))
+	}
+	corePlain := get("/app-core.js", "", "")
+	if corePlain.Code != http.StatusOK || corePlain.Header().Get("Content-Encoding") != "" {
+		t.Fatalf("/app-core.js plain failed: code=%d enc=%q", corePlain.Code, corePlain.Header().Get("Content-Encoding"))
+	}
+	if !bytes.Equal(corePlain.Body.Bytes(), gunzipBody(t, coreAsset.gz)) {
+		t.Fatal("/app-core.js inflated plain body mismatch")
+	}
+
+	// Measure static_assets_bytes against raw+gz unminified baseline.
+	t.Logf("staticAssetsTotalBytes(minified gz-only, no app.js)=%d", staticAssetsTotalBytes(srv.staticAssets))
+
+	// /fari-audio-worklet.js route serves cleanly from embedded (404 if absent) and liveAssetsDir.
+	wEmb := get("/fari-audio-worklet.js", "", "")
+	if _, err := fs.Stat(embeddedAssets, "assets/fari-audio-worklet.js"); err == nil {
+		if wEmb.Code != http.StatusOK {
+			t.Fatalf("embedded /fari-audio-worklet.js status=%d, want 200", wEmb.Code)
+		}
+	} else if wEmb.Code != http.StatusNotFound {
+		t.Fatalf("absent embedded /fari-audio-worklet.js status=%d, want 404", wEmb.Code)
+	}
+
+	liveDir := stageLiveAssetsDir(t)
+	workletSrc := []byte("class FariWorklet extends AudioWorkletProcessor { process() { return true; } }\n")
+	mustWriteTestFile(t, filepath.Join(liveDir, "fari-audio-worklet.js"), workletSrc)
+	t.Setenv("NECTERE_LIVE_ASSETS", "")
+	t.Setenv("NECTERE_LIVE_ASSETS_DIR", liveDir)
+	wLive := get("/fari-audio-worklet.js", "", "")
+	if wLive.Code != http.StatusOK || wLive.Header().Get("Content-Type") != "application/javascript; charset=utf-8" || !bytes.Equal(wLive.Body.Bytes(), workletSrc) {
+		t.Fatalf("live /fari-audio-worklet.js mismatch: code=%d ct=%q body=%q", wLive.Code, wLive.Header().Get("Content-Type"), wLive.Body.String())
+	}
+}
+
+func TestStaticAssets_MinifiedJSParse(t *testing.T) {
+	jsBin, jsName := findJSRuntime()
+	if jsBin == "" {
+		t.Skip("no local JS runtime (node or gjs) found on PATH")
+	}
+	assets := buildStaticAssets()
+	targets := make([]struct {
+		name string
+		src  []byte
+	}, 0, len(appJSChunkManifest)+3)
+	for _, chunk := range appJSChunkManifest {
+		targets = append(targets, struct {
+			name string
+			src  []byte
+		}{chunk.name, assets[chunk.name].rawBytes()})
+	}
+	for _, name := range []string{"assets/preload.js", "assets/shared-worker.js", "assets/fari-audio-worklet.js"} {
+		if a, ok := assets[name]; ok {
+			targets = append(targets, struct {
+				name string
+				src  []byte
+			}{name, a.rawBytes()})
+		}
+	}
+	targets = append(targets, struct {
+		name string
+		src  []byte
+	}{"app.js", minifyJS(buildAppJSBundle())})
+
+	var script bytes.Buffer
+	for _, tgt := range targets {
+		enc, err := json.Marshal(string(tgt.src))
+		if err != nil {
+			t.Fatalf("marshal %s: %v", tgt.name, err)
+		}
+		fmt.Fprintf(&script, "try { new Function(%s); } catch (e) { throw new Error(%q + ': ' + e.message); }\n", enc, tgt.name)
+	}
+	scriptPath := filepath.Join(t.TempDir(), "parse_check.js")
+	mustWriteTestFile(t, scriptPath, script.Bytes())
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, jsBin, scriptPath).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s minified JS parse check failed: %v\n%s", jsName, err, string(out))
+	}
+	t.Logf("verified %d minified JS bundles parse cleanly via %s", len(targets), jsName)
 }

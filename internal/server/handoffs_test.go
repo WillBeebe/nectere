@@ -72,5 +72,22 @@ assert(frame(remote,[],true).includes('Review this change.') && !frame(remote,[]
 assert(frame({...remote,payload:'{bad'},[],true) === frame(remote), 'invalid payload falls back to the operation');
 assert(frame({...remote,op:'board_post'},[],true) === frame(post), 'do not narrate mismatched payloads');
 assert(!frame({op:'recording_state',state:'private'}) && !frame({op:'unknown',payload:'private'},[],true), 'silent state and unknown frames');
+
+// Verify WeakMap payload parse caching avoids double JSON.parse in chunks() + message()
+// and TextDecoder is lazily instantiated once.
+let parseCalls = 0, decoderCount = 0;
+const origParse = JSON.parse;
+const OrigTD = globalThis.TextDecoder;
+JSON.parse = (s) => { parseCalls++; return origParse(s); };
+globalThis.TextDecoder = class extends OrigTD { constructor(...args) { super(...args); decoderCount++; } };
+const p1 = {op:'nex_fari',sequence:1,kind:'part',id:'m1',from:'a',to:'b',call:'c',payload:JSON.stringify({text:'Hello '}),tokens:text('Hello ')};
+const p2 = {op:'nex_fari',sequence:2,kind:'end',id:'m2',from:'a',to:'b',call:'c',payload:JSON.stringify({reply_to:'m1',text:'world.'}),tokens:text('world.')};
+assert(frame(p2, [p1, p2], true).includes('Hello world.'), 'multipart nex_fari decoded');
+assert(parseCalls === 2, 'each frame payload parsed once across chunks+message, got ' + parseCalls);
+frame(p2, [p1, p2], true);
+assert(parseCalls === 2, 'repeated frame lookup hits WeakMap cache');
+assert(decoderCount <= 1, 'TextDecoder reused across calls, got ' + decoderCount);
+JSON.parse = origParse;
+globalThis.TextDecoder = OrigTD;
 `)
 }

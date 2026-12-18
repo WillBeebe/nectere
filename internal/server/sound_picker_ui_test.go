@@ -64,5 +64,39 @@ globalThis.localStorage={getItem(){throw Error('blocked')},setItem(){throw Error
 assert(init()==='classic','blocked storage defaults to Classic');
 change(picker,'symphony');
 assert(pref.value==='symphony' && changes.at(-1)==='symphony','styles work without storage');
+
+// Coalesced rAF word scroll (no sync reflow on word boundary; cancelled on clear/hide).
+let rafId = 0, rafCbs = new Map(), cancelled = [], scrolls = 0, layoutReads = 0;
+globalThis.requestAnimationFrame = fn => { const id = ++rafId; rafCbs.set(id, fn); return id; };
+globalThis.cancelAnimationFrame = id => { cancelled.push(id); rafCbs.delete(id); };
+globalThis.document.hidden = false;
+globalThis.document.createElement = tag => ({
+  tagName: tag, textContent: '', isConnected: true,
+  scrollIntoView() { scrolls++; },
+});
+const box = get('board-caption');
+box.replaceChildren = (...kids) => { box._kids = kids; };
+Object.defineProperty(box, 'scrollHeight', { get() { layoutReads++; return 200; }, configurable: true });
+Object.defineProperty(box, 'clientHeight', { get() { layoutReads++; return 50; }, configurable: true });
+get('replay').open = false;
+const {word} = window.__nectere.soundPicker;
+caption('alpha beta gamma');
+word(0, 5);
+word(6, 4);
+word(11, 5);
+assert(layoutReads === 0 && scrolls === 0 && rafCbs.size === 1, 'word boundaries coalesce into one rAF with zero sync layout read');
+const [[, runRaf]] = rafCbs.entries();
+rafCbs.clear();
+runRaf();
+assert(scrolls === 1 && layoutReads === 2, 'single rAF triggers one scroll check');
+word(0, 5);
+assert(rafCbs.size === 1, 'scheduled second scroll rAF');
+caption('');
+assert(rafCbs.size === 0 && cancelled.length >= 1, 'caption clear cancels pending scroll rAF');
+caption('delta epsilon');
+word(0, 5);
+globalThis.document.hidden = true;
+caption('delta epsilon');
+assert(rafCbs.size === 0 && scrolls === 1, 'hide cancels pending scroll rAF');
 `)
 }

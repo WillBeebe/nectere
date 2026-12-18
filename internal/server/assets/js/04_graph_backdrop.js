@@ -4,8 +4,8 @@
   const {
     HAS_CANVAS, LA_CHANNEL_NAME, LA_STORAGE_KEY,
     LA_TEX_CHANNEL_NAME, LA_TEX_STORAGE_KEY, LA_THEME_ALIASES, getPlasmaBrightnessFactor,
-    gyroSchedule, isLightMode, isPlanDetailOpen, isUiPaused,
-    normalizeGraphBgTexture, normalizeGraphBgTheme, prefersReducedMotion,
+    gyroSchedule, isLightMode, isLowPowerMode, isPlanDetailOpen, isUiPaused,
+    normalizeGraphBgTexture, normalizeGraphBgTheme, prefersReducedMotion, setLowPowerMode,
     subscribeDetail, visibilityApi, getLivingAsciiAtlas, resolveElementSpectrum, resolveThemeRgb,
     syncTextureButtons, syncBackdropSettingsButtons, bindBackdropPrefControls,
     startBackdropTiltSensor, sampleBackdropNodes, BACKDROP_NODE_PRIO, BACKDROP_MAX_SYNC_NODES,
@@ -19,14 +19,16 @@
     }
   `;
 
-  const LA_FRAG_SRC = `
+  const LA_HP_HEADER_GLSL = `
     #ifdef GL_FRAGMENT_PRECISION_HIGH
     #define HP highp
     #else
     #define HP mediump
     #endif
     precision mediump float;
-    uniform sampler2D uAtlas;
+  `;
+
+  const LA_FIELD_UNIFORMS_GLSL = `
     uniform HP vec2 uRes;
     uniform HP vec2 uOrigin;
     uniform vec2 uWind;
@@ -35,9 +37,7 @@
     uniform HP float uTime;
     uniform float uLight;
     uniform float uCalm;
-    uniform float uBrightness;
     uniform vec3 uBaseBg;
-    uniform vec3 uAccent;
     uniform vec3 uOkHue;
     uniform vec3 uPriCol;
     uniform vec3 uSecCol;
@@ -48,7 +48,9 @@
     uniform vec4 uSlosh;
     uniform vec4 uSloshMeta;
     uniform HP vec4 uNodes[12];
+  `;
 
+  const LA_NOISE_GLSL = `
     const float PI = 3.14159265359;
     const float TAU = 6.28318530718;
 
@@ -69,7 +71,6 @@
       );
     }
 
-    // 3-octave macro fbm + 2-octave detail fbm: ~45% lighter GPU ALU, velvety on 5x7 glyphs
     float fbm(vec2 p) {
       float s = 0.0;
       float a = 0.5;
@@ -86,28 +87,9 @@
       s += 0.25 * vnoise(p * 2.02 + vec2(17.1, 31.7));
       return s / 0.75;
     }
+  `;
 
-    float luma(vec3 c) {
-      return dot(c, vec3(0.2126, 0.7152, 0.0722));
-    }
-
-    void main() {
-      HP vec2 fragTopPx = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
-      float z = clamp(uZoom, 0.65, 2.0);
-      float dotPx = max(1.0, floor(uDpr * (1.28 * z) + 0.42));
-      vec2 cellPx = vec2(5.0, 7.0) * dotPx;
-
-      HP vec2 originPx = uOrigin * uDpr;
-      HP vec2 relPx = fragTopPx - originPx;
-      HP vec2 cellId = floor(relPx / cellPx);
-      vec2 localTop = fract(relPx / cellPx);
-      vec2 local = vec2(localTop.x, 1.0 - localTop.y);
-
-      HP vec2 cellCenterPx = (cellId + 0.5) * cellPx + originPx;
-      HP vec2 screenCss = cellCenterPx / max(uDpr, 0.05);
-      HP vec2 worldCss = (screenCss - uOrigin) / z;
-      vec2 screenNorm = (fragTopPx / max(uRes, vec2(1.0))) - 0.5;
-
+  const LA_FIELD_BODY_GLSL = `
       HP vec2 q = worldCss / 460.0 - uSlosh.zw * 0.16;
       vec2 perpW = vec2(-uWind.y, uWind.x);
       HP vec2 rq = vec2(dot(q, uWind), dot(q, perpW));
@@ -125,7 +107,6 @@
       float windAng = atan(uWind.y, uWind.x);
       float heading = windAng + bend;
 
-      // Viscous Mercury downhill flow alignment + soft cushion rebound wave
       float sloshMag = length(uSlosh.xy);
       float downProj = dot(screenNorm, uSlosh.xy * vec2(1.45, 1.65));
       float reboundRipple = sin(downProj * 8.5 - uSloshMeta.z * 3.4) * (uSloshMeta.x * 0.075 + uSloshMeta.y * 0.155);
@@ -201,7 +182,6 @@
         }
       }
 
-      // Anisotropic fibrous ridges & tufts (billowing meadow clumps rather than uniform noise)
       vec2 dir = vec2(cos(heading), sin(heading));
       vec2 nrm = vec2(-dir.y, dir.x);
       vec2 advQ = q - uWind * (0.095 * gust + 0.042 * wave) - dir * (0.055 * gust);
@@ -210,7 +190,6 @@
       float tuftMicro = fbm2(fiberUv + vec2(sub * 0.85, -t * 0.52));
       float terrain = smoothstep(0.16, 0.88, mix(clumpMacro, tuftMicro, 0.54));
 
-      // Drifting sun pools + anisotropic school-of-fish glint
       float sunAz = 2.25 + 0.68 * sin(t * 1.1) + 0.16 * sin(t * 2.2 + 1.3);
       float sunEl = 0.78 + 0.22 * sin(t * 1.1 + 2.1);
       vec3 sunDir = normalize(vec3(cos(sunAz), sin(sunAz), sunEl));
@@ -220,14 +199,12 @@
       float th = dot(T, H);
       float glint = pow(sqrt(max(0.0, 1.0 - th * th)), 20.0) * (0.32 + 0.68 * sunPool) * (0.32 + 0.68 * gust);
 
-      // Architectural 20px graph grid harmonic
       vec2 gMod = abs(mod(worldCss + 10.0, 20.0) - 10.0);
       float onLine = 1.0 - smoothstep(0.9, 3.4, min(gMod.x, gMod.y));
       float onCross = (1.0 - smoothstep(1.2, 4.0, gMod.x)) * (1.0 - smoothstep(1.2, 4.0, gMod.y));
       float gridCalm = 1.0 - 0.68 * clamp(gust + mInf + pulseBoost, 0.0, 1.0);
       float gridSignal = (onLine * 0.10 + onCross * 0.18) * gridCalm;
 
-      // Combined field intensity [0..1] with soft molten mercury pooling + rebound swells
       float fieldV = clamp(
         terrain * (0.48 + 0.52 * sunPool)
         + gust * 0.22
@@ -242,11 +219,8 @@
         0.0, 1.0
       );
 
-      // Quantize strand heading into 8 stroke angles (flip Y for bottom-up atlas theta)
       float theta = mod(atan(-dir.y, dir.x), PI);
       float bin = mod(floor(theta / (PI / 8.0) + 0.5), 8.0);
-
-      // Coherence: directional strokes on billowing waves, density ramp in deep calm hollows / grid knots
       float conf = clamp(0.32 + 0.45 * terrain + 0.35 * gust + 0.30 * mInf + 0.25 * pulseBoost - onCross * gridCalm * 0.42, 0.0, 1.0);
       float idx;
       if (conf > 0.34 && fieldV > 0.08) {
@@ -256,45 +230,63 @@
         idx = clamp(floor(pow(fieldV, 1.15) * 10.0), 0.0, 9.0);
       }
 
-      // Single atlas lookup: R = crisp 5x7 stroke mask, G = exact pixel coverage fraction
-      vec2 atl = texture2D(uAtlas, vec2((idx + local.x) / 42.0, local.y)).rg;
-      float m = atl.r;
-      float f = max(atl.g, 0.02);
-
-      // Elemental plasma spectrum grading (exact ELEMENT_PLASMA primary, secondary & hot-core lines)
-      float br = clamp(uBrightness, 0.2, 2.0);
-      float brHi = max(0.0, br - 1.0);
       vec3 hollowCol;
       vec3 midCol;
       vec3 crestCol;
       vec3 glintCol;
-      float sceneMix;
       if (uLight < 0.5) {
         hollowCol = mix(uBaseBg, uPriCol * 0.20, 0.46);
         midCol = mix(uBaseBg, mix(uPriCol, uSecCol, 0.14), 0.56);
         crestCol = mix(uPriCol, uSecCol, 0.26 + 0.18 * sunPool);
         glintCol = mix(uSecCol, uCoreCol, 0.58);
-        sceneMix = br <= 1.0 ? (0.76 * br) : mix(0.76, 1.0, brHi);
       } else {
         hollowCol = mix(uBaseBg, uPriCol, 0.06);
         midCol = mix(uPriCol * 0.78, uSecCol * 0.72, 0.16);
         crestCol = mix(uPriCol * 0.62, uSecCol * 0.58, 0.28);
         glintCol = mix(uPriCol, uSecCol, 0.52);
-        sceneMix = clamp(0.45 * br, 0.09, 0.92);
       }
 
-      // Blend hollow -> mid -> crest -> anisotropic plasma glint
       vec3 c = mix(hollowCol, midCol, smoothstep(0.05, 0.54, fieldV));
       c = mix(c, crestCol, smoothstep(0.46, 0.92, fieldV));
       c = mix(c, glintCol, clamp(glint * 0.74 + pulseBoost * 0.32 + mInf * 0.22 + mercuryCrest * 0.42, 0.0, 0.82));
-
-      // Subtle live DAG node energy harmony around active/alert cards
       if (nodeTintW > 0.02) {
         vec3 nCol = nodeTint / max(nodeTintW, 0.001);
         c = mix(c, mix(c, nCol, 0.58), clamp(nodeTintW * 0.28, 0.0, 0.28));
       }
+  `;
 
-      // Authentic living-ascii per-cell ink vs backdrop glow solve (equalized across angles via coverage f)
+  const LA_FRAG_SRC = LA_HP_HEADER_GLSL + `
+    uniform sampler2D uAtlas;
+    uniform float uBrightness;
+    uniform vec3 uAccent;
+  ` + LA_FIELD_UNIFORMS_GLSL + LA_NOISE_GLSL + `
+    float luma(vec3 c) {
+      return dot(c, vec3(0.2126, 0.7152, 0.0722));
+    }
+
+    void main() {
+      HP vec2 fragTopPx = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
+      float z = clamp(uZoom, 0.65, 2.0);
+      float dotPx = max(1.0, floor(uDpr * (1.28 * z) + 0.42));
+      vec2 cellPx = vec2(5.0, 7.0) * dotPx;
+      HP vec2 originPx = uOrigin * uDpr;
+      HP vec2 relPx = fragTopPx - originPx;
+      HP vec2 cellId = floor(relPx / cellPx);
+      vec2 localTop = fract(relPx / cellPx);
+      vec2 local = vec2(localTop.x, 1.0 - localTop.y);
+      HP vec2 cellCenterPx = (cellId + 0.5) * cellPx + originPx;
+      HP vec2 screenCss = cellCenterPx / max(uDpr, 0.05);
+      HP vec2 worldCss = (screenCss - uOrigin) / z;
+      vec2 screenNorm = (fragTopPx / max(uRes, vec2(1.0))) - 0.5;
+  ` + LA_FIELD_BODY_GLSL + `
+      vec2 atl = texture2D(uAtlas, vec2((idx + local.x) / 42.0, local.y)).rg;
+      float m = atl.r;
+      float f = max(atl.g, 0.02);
+      float br = clamp(uBrightness, 0.2, 2.0);
+      float brHi = max(0.0, br - 1.0);
+      float sceneMix = uLight < 0.5
+        ? (br <= 1.0 ? (0.76 * br) : mix(0.76, 1.0, brHi))
+        : clamp(0.45 * br, 0.09, 0.92);
       vec3 col;
       if (uLight < 0.5) {
         float l = max(luma(c), 0.001);
@@ -318,8 +310,112 @@
         vec3 rawCell = m > 0.5 ? strokeInk : paperTint;
         col = mix(uBaseBg, rawCell, sceneMix);
       }
+      vec2 vg = (fragTopPx / max(uRes, vec2(1.0)) - 0.5) * vec2(1.12, 0.92);
+      float vig = pow(clamp(dot(vg, vg) * 2.1, 0.0, 1.0), 1.6);
+      col = mix(col, uBaseBg, vig * (uLight < 0.5 ? 0.42 : 0.26));
+      gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+    }
+  `;
 
-      // Soft architectural vignette around the graph viewport frame
+  // Pass 1 (2-pass cell-resolution shader): evaluates fbm + 12 uNodes once per 5x7 cell into a tiny cols x rows FBO.
+  const LA_FIELD_FRAG_SRC = LA_HP_HEADER_GLSL + `
+    uniform HP vec2 uCellGrid;
+    uniform HP vec2 uCellBase;
+  ` + LA_FIELD_UNIFORMS_GLSL + LA_NOISE_GLSL + `
+    void main() {
+      float z = clamp(uZoom, 0.65, 2.0);
+      float dotPx = max(1.0, floor(uDpr * (1.28 * z) + 0.42));
+      vec2 cellPx = vec2(5.0, 7.0) * dotPx;
+      HP vec2 originPx = uOrigin * uDpr;
+      HP vec2 localCellTop = vec2(floor(gl_FragCoord.x), uCellGrid.y - 1.0 - floor(gl_FragCoord.y));
+      HP vec2 cellId = uCellBase + localCellTop;
+      HP vec2 cellCenterPx = (cellId + 0.5) * cellPx + originPx;
+      HP vec2 screenCss = cellCenterPx / max(uDpr, 0.05);
+      HP vec2 worldCss = (screenCss - uOrigin) / z;
+      vec2 screenNorm = (cellCenterPx / max(uRes, vec2(1.0))) - 0.5;
+  ` + LA_FIELD_BODY_GLSL + `
+      gl_FragColor = vec4(clamp(c, 0.0, 1.0), idx / 255.0);
+    }
+  `;
+
+  // Pass 2 (2-pass cell-resolution shader): samples cell texture + 5x7 glyph atlas (2 texture fetches/px).
+  const LA_BLIT_FRAG_SRC = `
+    #ifdef GL_FRAGMENT_PRECISION_HIGH
+    #define HP highp
+    #else
+    #define HP mediump
+    #endif
+    precision mediump float;
+    uniform sampler2D uAtlas;
+    uniform sampler2D uCellTex;
+    uniform HP vec2 uRes;
+    uniform HP vec2 uOrigin;
+    uniform float uDpr;
+    uniform float uZoom;
+    uniform float uLight;
+    uniform float uBrightness;
+    uniform vec3 uBaseBg;
+    uniform vec3 uCoreCol;
+    uniform HP vec2 uCellGrid;
+    uniform HP vec2 uCellBase;
+
+    float luma(vec3 c) {
+      return dot(c, vec3(0.2126, 0.7152, 0.0722));
+    }
+
+    void main() {
+      HP vec2 fragTopPx = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
+      float z = clamp(uZoom, 0.65, 2.0);
+      float dotPx = max(1.0, floor(uDpr * (1.28 * z) + 0.42));
+      vec2 cellPx = vec2(5.0, 7.0) * dotPx;
+
+      HP vec2 originPx = uOrigin * uDpr;
+      HP vec2 relPx = fragTopPx - originPx;
+      HP vec2 cellId = floor(relPx / cellPx);
+      vec2 localTop = fract(relPx / cellPx);
+      vec2 local = vec2(localTop.x, 1.0 - localTop.y);
+
+      HP vec2 localCell = clamp(cellId - uCellBase, vec2(0.0), uCellGrid - 1.0);
+      vec2 cellUv = vec2((localCell.x + 0.5) / uCellGrid.x, 1.0 - (localCell.y + 0.5) / uCellGrid.y);
+      vec4 cell = texture2D(uCellTex, cellUv);
+      vec3 c = cell.rgb;
+      float idx = floor(cell.a * 255.0 + 0.5);
+
+      vec2 atl = texture2D(uAtlas, vec2((idx + local.x) / 42.0, local.y)).rg;
+      float m = atl.r;
+      float f = max(atl.g, 0.02);
+
+      float br = clamp(uBrightness, 0.2, 2.0);
+      float brHi = max(0.0, br - 1.0);
+      float sceneMix = uLight < 0.5
+        ? (br <= 1.0 ? (0.76 * br) : mix(0.76, 1.0, brHi))
+        : clamp(0.45 * br, 0.09, 0.92);
+
+      vec3 col;
+      if (uLight < 0.5) {
+        float l = max(luma(c), 0.001);
+        float mx = max(c.r, max(c.g, c.b));
+        vec3 hue = c / max(mx, 0.001);
+        float target = l * (0.76 + 0.22 * smoothstep(0.14, 0.74, l));
+        float boost = mix(2.05, 1.32, smoothstep(0.18, 0.72, l));
+        float gv = min(min(0.96, mx * boost), target / max(f * max(luma(hue), 0.02), 0.02));
+        vec3 ink = hue * gv;
+        float shoulder = smoothstep(0.72, 1.0, gv);
+        ink = mix(ink, mix(vec3(luma(ink)), uCoreCol, 0.45), 0.28 * shoulder);
+        float lg = luma(ink);
+        float b = f < 0.99 ? clamp((target - f * lg) / ((1.0 - f) * l), 0.0, 1.15) : 0.0;
+        vec3 litInk = ink * mix(1.0, 1.48, brHi);
+        litInk = mix(litInk, mix(vec3(luma(litInk)), uCoreCol, 0.55), 0.22 * brHi * shoulder);
+        vec3 rawCell = m > 0.5 ? litInk : mix(uBaseBg, c * b * mix(1.0, 1.42, brHi), mix(0.60, 0.88, brHi));
+        col = mix(uBaseBg, rawCell, sceneMix);
+      } else {
+        float approxV = idx < 9.5 ? (idx / 9.0) : (0.17 + floor((idx - 10.0) / 8.0) * 0.23);
+        vec3 paperTint = mix(uBaseBg, c, 0.16 * (1.0 - f * 0.45) * mix(1.0, 1.25, brHi));
+        vec3 strokeInk = mix(uBaseBg, c, clamp((0.46 + 0.54 * approxV) * mix(1.0, 1.25, brHi), 0.0, 1.0));
+        vec3 rawCell = m > 0.5 ? strokeInk : paperTint;
+        col = mix(uBaseBg, rawCell, sceneMix);
+      }
+
       vec2 vg = (fragTopPx / max(uRes, vec2(1.0)) - 0.5) * vec2(1.12, 0.92);
       float vig = pow(clamp(dot(vg, vg) * 2.1, 0.0, 1.0), 1.6);
       col = mix(col, uBaseBg, vig * (uLight < 0.5 ? 0.42 : 0.26));
@@ -328,7 +424,10 @@
     }
   `;
 
-  function createLivingAsciiGrid(viewport, svg) {
+  const SOFTWARE_GL_RE = /swiftshader|llvmpipe|software|basic render|lavapipe|softpipe/i;
+  const perfNow = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now());
+
+  function createLivingAsciiGrid(viewport, svg, createOpts = {}) {
     const noop = {
       syncGraph() {}, syncViewport() {}, onPointerMove() {}, onPointerLeave() {},
       emitPulse() {}, injectSlosh() {}, setGravityTarget() {}, recalibrateTilt() {},
@@ -427,14 +526,29 @@
     let surfaceInViewport = true;
     const HIDDEN_RELEASE_MS = 4000;
     const OCCLUDED_RELEASE_MS = 2000;
+    const MODAL_RELEASE_MS = 300;
+    const IDLE_SETTLE_MS = 8000;
     let simTime = 4.2;
     let lastTs = 0;
     let lastDrawTs = 0;
+    let lastActivityTs = perfNow();
     let drawCount = 0;
     let lastTargetFps = 20;
     let drawDirty = true;
     let originDirty = true;
     let nodesDirty = true;
+    let boxDirty = true;
+    let cachedSvgBaseDirty = true;
+    let cachedBox = { w: 0, h: 0, cw: -1, ch: -1 };
+    let softwareGlDetected = false;
+    let pixelCapScale = 1;
+    let drawMsEma = 0;
+    let drawSampleCount = 0;
+    let governorTier = 0;
+    let governorPaused = false;
+    let idlePaused = false;
+    let fromTimer = false;
+    let imgCache = null;
     let cssW = 0;
     let cssH = 0;
     let surfLeft = 0;
@@ -443,6 +557,11 @@
     let svgBaseY = 52;
     let hasSvgBase = false;
     let dpr = 0.72;
+    const markActivity = () => {
+      lastActivityTs = perfNow();
+      idlePaused = false;
+      if (governorTier >= 2) drawDirty = true;
+    };
 
     // Glyph-native backing-store pixel caps (5x7 pixel-art glyphs look razor sharp at 1 dot = 1 backing px)
     const MAX_BACKDROP_PIXELS_DESKTOP = 400000;
@@ -566,15 +685,19 @@
       });
     }
 
-    function destroyGlHandles(ctx, tex, buf, prog) {
+    function destroyGlHandles(ctx, st) {
       if (!ctx) return;
       if (canvas) canvas._laReleased = true;
       needsCanvasSwap = true;
       releasingGl = true;
       try {
-        if (tex) ctx.deleteTexture?.(tex);
-        if (buf) ctx.deleteBuffer?.(buf);
-        if (prog) ctx.deleteProgram?.(prog);
+        if (st?.tex) ctx.deleteTexture?.(st.tex);
+        if (st?.cellTex) ctx.deleteTexture?.(st.cellTex);
+        if (st?.fbo) ctx.deleteFramebuffer?.(st.fbo);
+        if (st?.buf) ctx.deleteBuffer?.(st.buf);
+        if (st?.prog) ctx.deleteProgram?.(st.prog);
+        if (st?.fieldProg) ctx.deleteProgram?.(st.fieldProg);
+        if (st?.blitProg) ctx.deleteProgram?.(st.blitProg);
         ctx.getExtension?.('WEBGL_lose_context')?.loseContext?.();
       } catch (_) {
       } finally {
@@ -588,27 +711,49 @@
       gl = null;
       glState = null;
       uploadedTexture = '';
-      destroyGlHandles(curGl, curState?.tex, curState?.buf, curState?.prog);
+      destroyGlHandles(curGl, curState);
     }
 
     function initWebGL() {
+      if (softwareGlDetected) return false;
       let ctx = null;
       let prog = null;
+      let fieldProg = null;
+      let blitProg = null;
       let buf = null;
       let tex = null;
+      let cellTex = null;
+      let fbo = null;
       try {
         if (!canvas) return false;
         const opts = { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'low-power', preserveDrawingBuffer: false };
         ctx = canvas.getContext('webgl', opts) || canvas.getContext('experimental-webgl', opts);
         if (!ctx) return false;
-        prog = createGlProgram(ctx, LA_VERT_SRC, LA_FRAG_SRC);
-        if (!prog) throw new Error('gl program');
+
+        let isSoftwareGl = false;
+        try {
+          const dbg = typeof ctx.getExtension === 'function' ? ctx.getExtension('WEBGL_debug_renderer_info') : null;
+          const rendererEnum = dbg && dbg.UNMASKED_RENDERER_WEBGL ? dbg.UNMASKED_RENDERER_WEBGL : 0x9246;
+          const rawRenderer = (dbg && typeof ctx.getParameter === 'function')
+            ? String(ctx.getParameter(rendererEnum) || '')
+            : (typeof ctx.getParameter === 'function' && typeof ctx.RENDERER === 'number'
+              ? String(ctx.getParameter(ctx.RENDERER) || '')
+              : '');
+          if (SOFTWARE_GL_RE.test(rawRenderer)) isSoftwareGl = true;
+        } catch (_) {}
+        if (isSoftwareGl) {
+          softwareGlDetected = true;
+          setLowPowerMode?.(true);
+          releasingGl = true;
+          try { ctx.getExtension?.('WEBGL_lose_context')?.loseContext?.(); } catch (_) {}
+          releasingGl = false;
+          needsCanvasSwap = true;
+          return false;
+        }
+
         buf = ctx.createBuffer();
         ctx.bindBuffer(ctx.ARRAY_BUFFER, buf);
         ctx.bufferData(ctx.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), ctx.STATIC_DRAW);
-        const aPos = ctx.getAttribLocation(prog, 'aPos');
-        ctx.enableVertexAttribArray(aPos);
-        ctx.vertexAttribPointer(aPos, 2, ctx.FLOAT, false, 0, 0);
 
         tex = ctx.createTexture();
         ctx.activeTexture(ctx.TEXTURE0);
@@ -622,10 +767,83 @@
         ctx.texImage2D(ctx.TEXTURE_2D, 0, ctx.RGBA, atlas.width, atlas.height, 0, ctx.RGBA, ctx.UNSIGNED_BYTE, atlas.data);
         uploadedTexture = atlas.texture;
 
+        // Try 2-pass cell-resolution FBO pipeline (falls back to single-pass if FBO unsupported/mocked).
+        const canFbo = Boolean(
+          typeof ctx.createFramebuffer === 'function'
+          && typeof ctx.bindFramebuffer === 'function'
+          && typeof ctx.framebufferTexture2D === 'function'
+          && typeof ctx.checkFramebufferStatus === 'function'
+          && typeof ctx.deleteFramebuffer === 'function'
+          && ctx.FRAMEBUFFER && ctx.COLOR_ATTACHMENT0 && ctx.FRAMEBUFFER_COMPLETE
+        );
+        let twoPass = false;
+        if (canFbo) {
+          fieldProg = createGlProgram(ctx, LA_VERT_SRC, LA_FIELD_FRAG_SRC);
+          blitProg = createGlProgram(ctx, LA_VERT_SRC, LA_BLIT_FRAG_SRC);
+          if (fieldProg && blitProg) {
+            fbo = ctx.createFramebuffer();
+            cellTex = ctx.createTexture();
+            ctx.activeTexture(ctx.TEXTURE1 || ctx.TEXTURE0);
+            ctx.bindTexture(ctx.TEXTURE_2D, cellTex);
+            ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_MIN_FILTER, ctx.NEAREST);
+            ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_MAG_FILTER, ctx.NEAREST);
+            ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_WRAP_S, ctx.CLAMP_TO_EDGE);
+            ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_WRAP_T, ctx.CLAMP_TO_EDGE);
+            ctx.texImage2D(ctx.TEXTURE_2D, 0, ctx.RGBA, 1, 1, 0, ctx.RGBA, ctx.UNSIGNED_BYTE, null);
+            ctx.bindFramebuffer(ctx.FRAMEBUFFER, fbo);
+            ctx.framebufferTexture2D(ctx.FRAMEBUFFER, ctx.COLOR_ATTACHMENT0, ctx.TEXTURE_2D, cellTex, 0);
+            twoPass = ctx.checkFramebufferStatus(ctx.FRAMEBUFFER) === ctx.FRAMEBUFFER_COMPLETE;
+            ctx.bindFramebuffer(ctx.FRAMEBUFFER, null);
+            ctx.activeTexture(ctx.TEXTURE0);
+          }
+          if (!twoPass) {
+            if (cellTex) ctx.deleteTexture?.(cellTex);
+            if (fbo) ctx.deleteFramebuffer?.(fbo);
+            if (fieldProg) ctx.deleteProgram?.(fieldProg);
+            if (blitProg) ctx.deleteProgram?.(blitProg);
+            cellTex = null; fbo = null; fieldProg = null; blitProg = null;
+          }
+        }
+
+        if (twoPass) {
+          const aPosF = ctx.getAttribLocation(fieldProg, 'aPos');
+          const aPosB = ctx.getAttribLocation(blitProg, 'aPos');
+          ctx.enableVertexAttribArray(aPosF);
+          ctx.vertexAttribPointer(aPosF, 2, ctx.FLOAT, false, 0, 0);
+          if (aPosB !== aPosF && aPosB >= 0) {
+            ctx.enableVertexAttribArray(aPosB);
+            ctx.vertexAttribPointer(aPosB, 2, ctx.FLOAT, false, 0, 0);
+          }
+          const uf = (name) => ctx.getUniformLocation(fieldProg, name);
+          const ub = (name) => ctx.getUniformLocation(blitProg, name);
+          gl = ctx;
+          glState = {
+            twoPass: true, fieldProg, blitProg, fbo, cellTex, buf, tex,
+            cellCols: 0, cellRows: 0, aPosF, aPosB,
+            ufRes: uf('uRes'), ufOrigin: uf('uOrigin'), ufWind: uf('uWind'),
+            ufDpr: uf('uDpr'), ufZoom: uf('uZoom'), ufTime: uf('uTime'),
+            ufLight: uf('uLight'), ufCalm: uf('uCalm'), ufBaseBg: uf('uBaseBg'),
+            ufOkHue: uf('uOkHue'), ufPriCol: uf('uPriCol'), ufSecCol: uf('uSecCol'), ufCoreCol: uf('uCoreCol'),
+            ufMouse: uf('uMouse'), ufMouseEnergy: uf('uMouseEnergy'), ufPulse: uf('uPulse'),
+            ufSlosh: uf('uSlosh'), ufSloshMeta: uf('uSloshMeta'), ufNodes: uf('uNodes'),
+            ufCellGrid: uf('uCellGrid'), ufCellBase: uf('uCellBase'),
+            ubAtlas: ub('uAtlas'), ubCellTex: ub('uCellTex'), ubRes: ub('uRes'), ubOrigin: ub('uOrigin'),
+            ubDpr: ub('uDpr'), ubZoom: ub('uZoom'), ubLight: ub('uLight'), ubBrightness: ub('uBrightness'),
+            ubBaseBg: ub('uBaseBg'), ubCoreCol: ub('uCoreCol'), ubCellGrid: ub('uCellGrid'), ubCellBase: ub('uCellBase'),
+          };
+          return true;
+        }
+
+        prog = createGlProgram(ctx, LA_VERT_SRC, LA_FRAG_SRC);
+        if (!prog) throw new Error('gl program');
+        const aPos = ctx.getAttribLocation(prog, 'aPos');
+        ctx.enableVertexAttribArray(aPos);
+        ctx.vertexAttribPointer(aPos, 2, ctx.FLOAT, false, 0, 0);
+
         const u = (name) => ctx.getUniformLocation(prog, name);
         gl = ctx;
         glState = {
-          prog, buf, tex, aPos,
+          twoPass: false, prog, buf, tex, aPos,
           uAtlas: u('uAtlas'), uRes: u('uRes'), uOrigin: u('uOrigin'), uWind: u('uWind'),
           uDpr: u('uDpr'), uZoom: u('uZoom'), uTime: u('uTime'),
           uLight: u('uLight'), uCalm: u('uCalm'), uBrightness: u('uBrightness'), uBaseBg: u('uBaseBg'), uAccent: u('uAccent'),
@@ -635,7 +853,7 @@
         };
         return true;
       } catch (_) {
-        destroyGlHandles(ctx, tex, buf, prog);
+        destroyGlHandles(ctx, { tex, cellTex, fbo, buf, prog, fieldProg, blitProg });
         gl = null;
         glState = null;
         uploadedTexture = '';
@@ -686,6 +904,34 @@
       return hasRenderer;
     }
 
+    function softReleaseBackingStore() {
+      if (hiddenReleaseTimer && typeof root.clearTimeout === 'function') root.clearTimeout(hiddenReleaseTimer);
+      hiddenReleaseTimer = 0;
+      imgCache = null;
+      clearStrokeBins();
+      if (gl && glState?.twoPass && glState.cellTex) {
+        try {
+          gl.activeTexture(gl.TEXTURE1 || gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, glState.cellTex);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+          gl.activeTexture(gl.TEXTURE0);
+          glState.cellCols = 0;
+          glState.cellRows = 0;
+        } catch (_) {}
+      }
+      if (canvas && (canvas.width !== 0 || canvas.height !== 0)) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+      if (canvas) canvas.style.display = 'none';
+      cssW = 0;
+      cssH = 0;
+      boxDirty = true;
+      cachedBox.cw = -1;
+      cachedBox.ch = -1;
+      drawDirty = true;
+    }
+
     function releaseBackingStore() {
       if (hiddenReleaseTimer && typeof root.clearTimeout === 'function') root.clearTimeout(hiddenReleaseTimer);
       hiddenReleaseTimer = 0;
@@ -696,6 +942,7 @@
       rendererTried = false;
       if (hadCtx) needsCanvasSwap = true;
       activeAtlas = null;
+      imgCache = null;
       clearStrokeBins();
       if (canvas && (canvas.width !== 0 || canvas.height !== 0)) {
         canvas.width = 0;
@@ -703,6 +950,9 @@
       }
       cssW = 0;
       cssH = 0;
+      boxDirty = true;
+      cachedBox.cw = -1;
+      cachedBox.ch = -1;
     }
 
     function releaseNow() {
@@ -713,9 +963,10 @@
     }
 
     function backdropPixelBudget(w, h) {
-      return (isCoarsePointer() || Math.max(w, h) <= 920)
+      const base = (isCoarsePointer() || Math.max(w, h) <= 920 || softwareGlDetected || isLowPowerMode?.())
         ? MAX_BACKDROP_PIXELS_MOBILE
         : MAX_BACKDROP_PIXELS_DESKTOP;
+      return Math.max(40000, Math.round(base * pixelCapScale));
     }
 
     function computeRenderScale(w, h) {
@@ -724,15 +975,15 @@
       return Math.min(NATIVE_GLYPH_SCALE, budgetScale);
     }
 
-    function measureOriginBase() {
-      const sr = surface.getBoundingClientRect();
-      surfLeft = sr.left || 0;
-      surfTop = sr.top || 0;
+    function measureOriginBase(force = false) {
+      if (!force && !cachedSvgBaseDirty && hasSvgBase) return;
+      if (boxDirty || cachedBox.cw < 0) measureSurfaceBox(true);
       if (svg && typeof svg.getBoundingClientRect === 'function' && !svg.classList.contains('hidden')) {
         const vr = svg.getBoundingClientRect();
         svgBaseX = (vr.left - surfLeft) + (viewport.scrollLeft || 0);
         svgBaseY = (vr.top - surfTop) + (viewport.scrollTop || 0);
         hasSvgBase = true;
+        cachedSvgBaseDirty = false;
       } else {
         svgBaseX = 0;
         svgBaseY = 52;
@@ -743,7 +994,7 @@
     function syncOriginAndNodes() {
       if (!originDirty && !nodesDirty) return;
       if (originDirty) {
-        if (!hasSvgBase) measureOriginBase();
+        if (!hasSvgBase || cachedSvgBaseDirty) measureOriginBase(false);
         originX = svgBaseX - (viewport.scrollLeft || 0);
         originY = svgBaseY - (viewport.scrollTop || 0);
         originDirty = false;
@@ -793,22 +1044,30 @@
       }
     }
 
-    function measureSurfaceBox() {
+    function measureSurfaceBox(force = false) {
+      const cw = surface.clientWidth || 0;
+      const ch = surface.clientHeight || 0;
+      if (!force && !boxDirty && cw === cachedBox.cw && ch === cachedBox.ch && cachedBox.w >= 8 && cachedBox.h >= 8) {
+        return { w: cachedBox.w, h: cachedBox.h };
+      }
       const r = surface.getBoundingClientRect();
       surfLeft = r.left || 0;
       surfTop = r.top || 0;
-      return {
-        w: Math.floor(r.width || surface.clientWidth || 0),
-        h: Math.floor(r.height || surface.clientHeight || 0),
-      };
+      const w = Math.floor(r.width || cw || 0);
+      const h = Math.floor(r.height || ch || 0);
+      cachedBox = { w, h, cw, ch };
+      if (w >= 8 && h >= 8) boxDirty = false;
+      return { w, h };
     }
 
     function isSurfaceDomVisible(remeasure = false) {
-      if (destroyed || theme === 'off' || !surfaceInViewport || isUiPaused() || surface.isConnected === false || !canvas?.isConnected) return false;
-      if (isPlanDetailOpen() && (typeof surface.closest !== 'function' || !surface.closest('#plan-detail, #sw-outcome, #confirm-dialog, dialog[open]'))) return false;
+      if (destroyed || theme === 'off' || !surfaceInViewport || isUiPaused() || surface.isConnected === false || viewport.isConnected === false || !canvas?.isConnected) return false;
+      if (viewport.hidden || surface.hidden || viewport.classList?.contains?.('hidden') || surface.classList?.contains?.('hidden')) return false;
+      if (isPlanDetailOpen() && (typeof surface.closest !== 'function' || !surface.closest('#plan-detail, #sw-outcome, #confirm-dialog, #replay, dialog[open]'))) return false;
       if (typeof surface.closest === 'function' && surface.closest('.tab-panel:not(.active), .subtab-panel:not(.active), .hidden, [hidden]')) return false;
+      if (typeof viewport.closest === 'function' && viewport.closest('.tab-panel:not(.active), .subtab-panel:not(.active), .hidden, [hidden]')) return false;
       if (remeasure || cssW < 8 || cssH < 8) {
-        const box = measureSurfaceBox();
+        const box = measureSurfaceBox(false);
         return box.w >= 8 && box.h >= 8;
       }
       return true;
@@ -820,7 +1079,7 @@
         releaseBackingStore();
         return;
       }
-      const { w, h } = measureSurfaceBox();
+      const { w, h } = measureSurfaceBox(false);
       if (w < 8 || h < 8) {
         releaseBackingStore();
         return;
@@ -834,6 +1093,7 @@
         applyThemeVisuals(false);
         tryStartMobileTiltSensor();
       }
+      if (canvas && canvas.style.display === 'none') canvas.style.display = '';
       const budget = backdropPixelBudget(w, h);
       const nextScale = computeRenderScale(w, h);
       let pw = Math.max(1, Math.round(w * nextScale));
@@ -849,6 +1109,8 @@
         canvas.width = pw;
         canvas.height = ph;
         if (gl) gl.viewport(0, 0, pw, ph);
+        cachedSvgBaseDirty = true;
+        markActivity();
       }
       hasSvgBase = false;
       originDirty = true;
@@ -870,32 +1132,99 @@
       const bg = themeCache.baseBg;
       const ac = themeCache.accent;
       const ok = themeCache.okHue;
-      gl.useProgram(glState.prog);
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, glState.tex);
-      gl.uniform1i(glState.uAtlas, 0);
-      gl.uniform2f(glState.uRes, canvas.width, canvas.height);
-      gl.uniform2f(glState.uOrigin, originX, originY);
-      gl.uniform2f(glState.uWind, Math.cos(curWindAng), Math.sin(curWindAng));
-      gl.uniform1f(glState.uDpr, dpr);
-      gl.uniform1f(glState.uZoom, zoom);
-      gl.uniform1f(glState.uTime, simTime);
-      gl.uniform1f(glState.uLight, themeCache.light ? 1.0 : 0.0);
-      gl.uniform1f(glState.uCalm, calmCur);
-      gl.uniform1f(glState.uBrightness, curBright);
-      gl.uniform3f(glState.uBaseBg, bg[0], bg[1], bg[2]);
-      gl.uniform3f(glState.uAccent, ac[0], ac[1], ac[2]);
-      gl.uniform3f(glState.uOkHue, ok[0], ok[1], ok[2]);
-      gl.uniform3f(glState.uPriCol, curPri[0], curPri[1], curPri[2]);
-      gl.uniform3f(glState.uSecCol, curSec[0], curSec[1], curSec[2]);
-      gl.uniform3f(glState.uCoreCol, curCore[0], curCore[1], curCore[2]);
-      gl.uniform4f(glState.uMouse, mouseX, mouseY, mouseVx, mouseVy);
-      gl.uniform1f(glState.uMouseEnergy, mouseEnergy);
-      gl.uniform4f(glState.uPulse, pulseX, pulseY, pulseR, pulseStrength);
-      gl.uniform4f(glState.uSlosh, sloshX, sloshY, sloshAdvX, sloshAdvY);
-      gl.uniform4f(glState.uSloshMeta, sloshSpeed, sloshSplash, sloshWavePhase, Math.min(1, sloshSpeed * 0.45 + sloshSplash));
-      gl.uniform4fv(glState.uNodes, nodeUniform);
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      if (glState.twoPass && glState.fbo && glState.cellTex) {
+        const z = Math.max(0.65, Math.min(2.0, zoom));
+        const dotPx = Math.max(1, Math.floor(dpr * (1.28 * z) + 0.42));
+        const cellW = 5 * dotPx;
+        const cellH = 7 * dotPx;
+        const cellCols = Math.max(1, Math.ceil(canvas.width / cellW) + 2);
+        const cellRows = Math.max(1, Math.ceil(canvas.height / cellH) + 2);
+        const cellBaseX = Math.floor((-originX * dpr) / cellW);
+        const cellBaseY = Math.floor((-originY * dpr) / cellH);
+        if (glState.cellCols !== cellCols || glState.cellRows !== cellRows) {
+          glState.cellCols = cellCols;
+          glState.cellRows = cellRows;
+          gl.activeTexture(gl.TEXTURE1 || gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, glState.cellTex);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, cellCols, cellRows, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        }
+        // Pass 1: evaluate field math + 12 nodes once per cell into FBO.
+        gl.bindFramebuffer(gl.FRAMEBUFFER, glState.fbo);
+        gl.viewport(0, 0, cellCols, cellRows);
+        gl.useProgram(glState.fieldProg);
+        gl.uniform2f(glState.ufRes, canvas.width, canvas.height);
+        gl.uniform2f(glState.ufOrigin, originX, originY);
+        gl.uniform2f(glState.ufWind, Math.cos(curWindAng), Math.sin(curWindAng));
+        gl.uniform1f(glState.ufDpr, dpr);
+        gl.uniform1f(glState.ufZoom, zoom);
+        gl.uniform1f(glState.ufTime, simTime);
+        gl.uniform1f(glState.ufLight, themeCache.light ? 1.0 : 0.0);
+        gl.uniform1f(glState.ufCalm, calmCur);
+        gl.uniform3f(glState.ufBaseBg, bg[0], bg[1], bg[2]);
+        gl.uniform3f(glState.ufOkHue, ok[0], ok[1], ok[2]);
+        gl.uniform3f(glState.ufPriCol, curPri[0], curPri[1], curPri[2]);
+        gl.uniform3f(glState.ufSecCol, curSec[0], curSec[1], curSec[2]);
+        gl.uniform3f(glState.ufCoreCol, curCore[0], curCore[1], curCore[2]);
+        gl.uniform4f(glState.ufMouse, mouseX, mouseY, mouseVx, mouseVy);
+        gl.uniform1f(glState.ufMouseEnergy, mouseEnergy);
+        gl.uniform4f(glState.ufPulse, pulseX, pulseY, pulseR, pulseStrength);
+        gl.uniform4f(glState.ufSlosh, sloshX, sloshY, sloshAdvX, sloshAdvY);
+        gl.uniform4f(glState.ufSloshMeta, sloshSpeed, sloshSplash, sloshWavePhase, Math.min(1, sloshSpeed * 0.45 + sloshSplash));
+        gl.uniform4fv(glState.ufNodes, nodeUniform);
+        gl.uniform2f(glState.ufCellGrid, cellCols, cellRows);
+        gl.uniform2f(glState.ufCellBase, cellBaseX, cellBaseY);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+        // Pass 2: sample cell texture + 5x7 glyph atlas to full backing canvas.
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, canvas.width, canvas.height);
+        gl.useProgram(glState.blitProg);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, glState.tex);
+        gl.uniform1i(glState.ubAtlas, 0);
+        gl.activeTexture(gl.TEXTURE1 || gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, glState.cellTex);
+        gl.uniform1i(glState.ubCellTex, 1);
+        gl.uniform2f(glState.ubRes, canvas.width, canvas.height);
+        gl.uniform2f(glState.ubOrigin, originX, originY);
+        gl.uniform1f(glState.ubDpr, dpr);
+        gl.uniform1f(glState.ubZoom, zoom);
+        gl.uniform1f(glState.ubLight, themeCache.light ? 1.0 : 0.0);
+        gl.uniform1f(glState.ubBrightness, curBright);
+        gl.uniform3f(glState.ubBaseBg, bg[0], bg[1], bg[2]);
+        gl.uniform3f(glState.ubCoreCol, curCore[0], curCore[1], curCore[2]);
+        gl.uniform2f(glState.ubCellGrid, cellCols, cellRows);
+        gl.uniform2f(glState.ubCellBase, cellBaseX, cellBaseY);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        gl.activeTexture(gl.TEXTURE0);
+      } else {
+        gl.useProgram(glState.prog);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, glState.tex);
+        gl.uniform1i(glState.uAtlas, 0);
+        gl.uniform2f(glState.uRes, canvas.width, canvas.height);
+        gl.uniform2f(glState.uOrigin, originX, originY);
+        gl.uniform2f(glState.uWind, Math.cos(curWindAng), Math.sin(curWindAng));
+        gl.uniform1f(glState.uDpr, dpr);
+        gl.uniform1f(glState.uZoom, zoom);
+        gl.uniform1f(glState.uTime, simTime);
+        gl.uniform1f(glState.uLight, themeCache.light ? 1.0 : 0.0);
+        gl.uniform1f(glState.uCalm, calmCur);
+        gl.uniform1f(glState.uBrightness, curBright);
+        gl.uniform3f(glState.uBaseBg, bg[0], bg[1], bg[2]);
+        gl.uniform3f(glState.uAccent, ac[0], ac[1], ac[2]);
+        gl.uniform3f(glState.uOkHue, ok[0], ok[1], ok[2]);
+        gl.uniform3f(glState.uPriCol, curPri[0], curPri[1], curPri[2]);
+        gl.uniform3f(glState.uSecCol, curSec[0], curSec[1], curSec[2]);
+        gl.uniform3f(glState.uCoreCol, curCore[0], curCore[1], curCore[2]);
+        gl.uniform4f(glState.uMouse, mouseX, mouseY, mouseVx, mouseVy);
+        gl.uniform1f(glState.uMouseEnergy, mouseEnergy);
+        gl.uniform4f(glState.uPulse, pulseX, pulseY, pulseR, pulseStrength);
+        gl.uniform4f(glState.uSlosh, sloshX, sloshY, sloshAdvX, sloshAdvY);
+        gl.uniform4f(glState.uSloshMeta, sloshSpeed, sloshSplash, sloshWavePhase, Math.min(1, sloshSpeed * 0.45 + sloshSplash));
+        gl.uniform4fv(glState.uNodes, nodeUniform);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      }
       drawCount += 1;
       drawDirty = false;
     }
@@ -903,21 +1232,45 @@
     function drawCanvas2D() {
       if (!ctx2d || cssW < 8 || cssH < 8 || theme === 'off' || canvas.width < 1 || canvas.height < 1) return;
       syncOriginAndNodes();
-      drawBackdropCanvas2D(ctx2d, {
+      const stateArg = {
         baseBg: themeCache.baseBg, light: themeCache.light,
-        cssW, cssH, dpr, zoom, curWindAng, simTime, curBright, curPri, curSec,
-        lut2d, strokeBins, originX, originY,
+        cssW, cssH, backingW: canvas.width, backingH: canvas.height,
+        dpr, zoom, curWindAng, simTime, curBright, curPri, curSec,
+        lut2d, strokeBins, imgCache, originX, originY,
         sloshX, sloshY, sloshAdvX, sloshAdvY, sloshWavePhase, sloshSpeed, sloshSplash,
         mouseX, mouseY, mouseEnergy, texture, activeAtlas: ensureAtlas(),
-      });
+      };
+      drawBackdropCanvas2D(ctx2d, stateArg);
+      imgCache = stateArg.imgCache || imgCache;
       drawCount += 1;
       drawDirty = false;
     }
 
+    function recordDrawTimingAndGovern(drawMs) {
+      drawSampleCount += 1;
+      drawMsEma = drawSampleCount === 1 ? drawMs : (drawMsEma * 0.75 + drawMs * 0.25);
+      if (drawSampleCount < 2) return;
+      if (drawMsEma > 25 && governorTier < 2) {
+        governorTier = 2;
+        pixelCapScale = Math.min(pixelCapScale, 0.25);
+        governorPaused = true;
+        setLowPowerMode?.(true);
+        stopLoop();
+        resize();
+      } else if (drawMsEma > 12 && governorTier < 1) {
+        governorTier = 1;
+        pixelCapScale = Math.min(pixelCapScale, 0.5);
+        setLowPowerMode?.(true);
+        resize();
+      }
+    }
+
     function drawFrame() {
       if (destroyed || theme === 'off' || !hasRenderer || cssW < 8 || cssH < 8) return;
+      const t0 = perfNow();
       if (gl) drawWebGL();
       else if (ctx2d) drawCanvas2D();
+      recordDrawTimingAndGovern(Math.max(0, perfNow() - t0));
     }
 
     function stopLoop() {
@@ -927,18 +1280,22 @@
       rafTimer = 0;
     }
 
-    function pauseBackdrop(releaseDelayMs) {
+    function pauseBackdrop(releaseDelayMs, softOnly = false) {
       stopLoop();
       stopTiltSensor();
       if (hiddenReleaseTimer && typeof root.clearTimeout === 'function') root.clearTimeout(hiddenReleaseTimer);
       hiddenReleaseTimer = 0;
       clearStrokeBins();
       if (releaseDelayMs === 0) {
-        releaseBackingStore();
+        if (softOnly) softReleaseBackingStore();
+        else releaseBackingStore();
       } else if (releaseDelayMs > 0 && typeof root.setTimeout === 'function') {
         hiddenReleaseTimer = root.setTimeout(() => {
           hiddenReleaseTimer = 0;
-          if (!destroyed && !isSurfaceVisible()) releaseBackingStore();
+          if (!destroyed && !isSurfaceVisible()) {
+            if (softOnly) softReleaseBackingStore();
+            else releaseBackingStore();
+          }
         }, releaseDelayMs);
       }
     }
@@ -946,7 +1303,9 @@
     function resumeBackdrop(hydrate) {
       if (hiddenReleaseTimer && typeof root.clearTimeout === 'function') root.clearTimeout(hiddenReleaseTimer);
       hiddenReleaseTimer = 0;
-      if (destroyed || theme === 'off' || isUiPaused() || !ensureRenderer()) return;
+      if (destroyed || theme === 'off' || isUiPaused() || !isSurfaceDomVisible(true)) return;
+      if (!ensureRenderer()) return;
+      markActivity();
       applyThemeVisuals(false);
       refreshTheme();
       resize();
@@ -988,24 +1347,52 @@
       sloshWavePhase = (sloshWavePhase + dt * (0.85 + sloshSpeed * 1.15)) % 628.3185;
     }
 
-    function targetFrameIntervalMs() {
+    function isInteractiveNow() {
       const colDelta = Math.abs(tgtPri[0] - curPri[0]) + Math.abs(tgtPri[1] - curPri[1])
         + Math.abs(tgtPri[2] - curPri[2]) + Math.abs(tgtBright - curBright);
-      const interactive = sloshSpeed > 0.06 || sloshSplash > 0.06 || mouseEnergy > 0.08
+      return sloshSpeed > 0.06 || sloshSplash > 0.06 || mouseEnergy > 0.08
         || pulseStrength > 0.04 || colDelta > 0.015;
-      if (!gl) return interactive ? 60 : 100;
+    }
+
+    function targetFrameIntervalMs() {
+      const interactive = isInteractiveNow();
+      const lowPower = softwareGlDetected || Boolean(isLowPowerMode?.());
+      if (!gl) {
+        if (lowPower) return 500; // <= 2 Hz in low-power/software-GPU 2D mode
+        return interactive ? 60 : 100;
+      }
+      if (lowPower || governorTier >= 1) {
+        return interactive ? 100 : 125; // <= 10 Hz cap in low-power / governor tier 1
+      }
       if (interactive) return 33; // 30 FPS silky viscous response during flick / slosh / pulse / crossfade
       if (calmCur > 0.65) return 80; // 12.5 FPS ultra-light calm drift
       return 55; // ~18 FPS relaxing Viscous Mercury ambient cadence
     }
 
+    function shouldStayStatic(ts, interactive) {
+      if (governorPaused && !drawDirty) return true;
+      if ((softwareGlDetected || (isLowPowerMode?.() && !gl)) && !drawDirty && !interactive) return true;
+      if (!drawDirty && !interactive && calmTarget >= 0.35 && (ts - lastActivityTs) >= IDLE_SETTLE_MS) {
+        idlePaused = true;
+        return true;
+      }
+      return false;
+    }
+
     function tick(now) {
       rafId = 0;
+      const wasFromTimer = fromTimer;
+      fromTimer = false;
       if (!isSurfaceVisible()) return;
-      const ts = typeof now === 'number' ? now : (typeof performance !== 'undefined' ? performance.now() : Date.now());
+      const ts = typeof now === 'number' ? now : perfNow();
+      const interactive = isInteractiveNow();
+      if (shouldStayStatic(ts, interactive)) {
+        lastTargetFps = 0;
+        return;
+      }
       const minInterval = targetFrameIntervalMs();
       lastTargetFps = Math.round(1000 / minInterval);
-      if (!drawDirty && lastDrawTs && (ts - lastDrawTs) < minInterval) {
+      if (!drawDirty && !wasFromTimer && lastDrawTs && (ts - lastDrawTs) < minInterval - 4) {
         scheduleNext(minInterval - (ts - lastDrawTs));
         return;
       }
@@ -1032,19 +1419,28 @@
         pulseStrength = 0;
       }
       stepViscousPhysics(dt);
+      const t0 = perfNow();
       if (gl) drawWebGL();
       else if (ctx2d) drawCanvas2D();
-      scheduleNext(minInterval > 20 ? minInterval - 2 : minInterval);
+      recordDrawTimingAndGovern(Math.max(0, perfNow() - t0));
+      if (!shouldStayStatic(ts, isInteractiveNow())) {
+        scheduleNext(minInterval);
+      } else {
+        lastTargetFps = 0;
+      }
     }
 
     function scheduleNext(delayMs) {
       if (prefersReducedMotion() || !isSurfaceVisible() || typeof root.requestAnimationFrame !== 'function') return;
       const wait = Math.max(0, Math.round(delayMs));
-      if (wait > 0 && typeof root.setTimeout === 'function') {
+      if (wait > 16 && typeof root.setTimeout === 'function') {
         if (rafTimer) return;
         rafTimer = root.setTimeout(() => {
           rafTimer = 0;
-          if (!rafId && isSurfaceVisible() && !prefersReducedMotion()) rafId = root.requestAnimationFrame(tick);
+          if (!rafId && isSurfaceVisible() && !prefersReducedMotion()) {
+            fromTimer = true;
+            rafId = root.requestAnimationFrame(tick);
+          }
         }, wait);
       } else if (!rafId) {
         rafId = root.requestAnimationFrame(tick);
@@ -1058,14 +1454,14 @@
         if (typeof root.clearTimeout === 'function') root.clearTimeout(rafTimer);
         rafTimer = 0;
       }
-      if (prefersReducedMotion()) {
+      if (prefersReducedMotion() || governorPaused) {
         for (let i = 0; i < 3; i++) { curPri[i] = tgtPri[i]; curSec[i] = tgtSec[i]; curCore[i] = tgtCore[i]; }
         curBright = tgtBright;
-        drawFrame();
+        if (drawDirty) drawFrame();
         return;
       }
       if (typeof root.requestAnimationFrame !== 'function') return;
-      lastTs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      lastTs = perfNow();
       rafId = root.requestAnimationFrame(tick);
     }
 
@@ -1120,6 +1516,7 @@
       syncTextureButtons(next);
       activeAtlas = null;
       clearStrokeBins();
+      markActivity();
       if (theme !== 'off' && hasRenderer) {
         uploadAtlas();
         drawDirty = true;
@@ -1143,6 +1540,7 @@
       const wasOff = theme === 'off';
       if (!opts.fromServer) userSetEpoch += 1;
       theme = next;
+      markActivity();
       try { root.localStorage?.setItem(LA_STORAGE_KEY, next); } catch (_) {}
       if (theme !== 'off') {
         ensureRenderer();
@@ -1176,6 +1574,7 @@
       const next = Number.isFinite(n) && n > 0 ? Math.max(0.2, Math.min(2.0, n / 100)) : 1;
       tgtBright = next;
       if (opts.instant || prefersReducedMotion()) curBright = next;
+      markActivity();
       if (theme !== 'off') {
         drawDirty = true;
         if (prefersReducedMotion() || typeof root.requestAnimationFrame !== 'function') drawFrame();
@@ -1238,7 +1637,7 @@
     }
     function onCtxRestored(e) {
       const target = e?.currentTarget || e?.target;
-      if (destroyed || (target && target !== canvas) || theme === 'off' || isUiPaused()) return;
+      if (destroyed || softwareGlDetected || (target && target !== canvas) || theme === 'off' || isUiPaused()) return;
       ctx2d = null;
       uploadedTexture = '';
       ensureAtlas();
@@ -1254,8 +1653,14 @@
     let ro = null;
     if (typeof root.ResizeObserver === 'function') {
       ro = new root.ResizeObserver(() => {
+        boxDirty = true;
+        cachedSvgBaseDirty = true;
+        if (!isSurfaceDomVisible(true)) {
+          if (hasRenderer || (canvas && (canvas.width || canvas.height))) pauseBackdrop(0);
+          return;
+        }
         resize();
-        schedule();
+        if (isSurfaceVisible()) schedule();
       });
       ro.observe(surface);
     }
@@ -1290,7 +1695,7 @@
       else resumeBackdrop(true);
     });
     const unsubDetail = subscribeDetail((open) => {
-      if (open) pauseBackdrop(OCCLUDED_RELEASE_MS);
+      if (open) pauseBackdrop(MODAL_RELEASE_MS, true);
       else resumeBackdrop(false);
     });
     const onFocus = () => { if (!isUiPaused()) hydrateFromServerPrefs(false); };
@@ -1304,6 +1709,7 @@
     if (typeof root.MutationObserver === 'function' && typeof surface.closest === 'function') {
       const targets = new Set();
       for (const el of [
+        viewport,
         surface,
         surface.closest('.tab-panel'),
         surface.closest('.subtab-panel'),
@@ -1315,7 +1721,12 @@
       }
       if (targets.size > 0) {
         visDomMo = new root.MutationObserver(() => {
-          if (surface.closest('.tab-panel:not(.active), .subtab-panel:not(.active), .hidden, [hidden]')) {
+          if (
+            surface.closest('.tab-panel:not(.active), .subtab-panel:not(.active), .hidden, [hidden]')
+            || (typeof viewport.closest === 'function' && viewport.closest('.tab-panel:not(.active), .subtab-panel:not(.active), .hidden, [hidden]'))
+            || viewport.hidden || surface.hidden
+            || viewport.classList?.contains?.('hidden') || surface.classList?.contains?.('hidden')
+          ) {
             pauseBackdrop(0);
           } else {
             resumeBackdrop(false);
@@ -1347,9 +1758,11 @@
         activeGraphData = { nodes: sampled, pos: pos || null };
         calmTarget = hasRunning ? 0.08 : (allDone ? 0.82 : 0.35);
         hasSvgBase = false;
+        cachedSvgBaseDirty = true;
         originDirty = true;
         nodesDirty = true;
         drawDirty = true;
+        markActivity();
         if (theme !== 'off') {
           if (!hasRenderer || cssW < 8 || cssH < 8) resize();
           if (prefersReducedMotion() || typeof root.requestAnimationFrame !== 'function') {
@@ -1366,10 +1779,13 @@
           if (clamped !== zoom) {
             zoom = clamped;
             hasSvgBase = false;
+            cachedSvgBaseDirty = true;
           }
         }
         originDirty = true;
         nodesDirty = true;
+        drawDirty = true;
+        markActivity();
         if (theme !== 'off') {
           if (prefersReducedMotion()) {
             syncOriginAndNodes();
@@ -1392,12 +1808,16 @@
           sloshTargetX = Math.max(-0.85, Math.min(0.85, leanX));
           sloshTargetY = Math.max(-0.85, Math.min(0.85, leanY));
         }
+        drawDirty = true;
+        markActivity();
         schedule();
       },
       setGravityTarget(gx, gy) {
         if (theme === 'off' || !hasRenderer || prefersReducedMotion()) return;
         sloshTargetX = Math.max(-1, Math.min(1, Number(gx) || 0));
         sloshTargetY = Math.max(-1, Math.min(1, Number(gy) || 0));
+        drawDirty = true;
+        markActivity();
         schedule();
       },
       recalibrateTilt() {
@@ -1419,6 +1839,8 @@
         mouseX = nx;
         mouseY = ny;
         mouseEnergy = Math.min(1.0, mouseEnergy + 0.36);
+        drawDirty = true;
+        markActivity();
         schedule();
       },
       onPointerLeave() {
@@ -1437,6 +1859,7 @@
         pulseStrength = Math.min(1.0, Math.max(0.2, strength));
         sloshSplash = Math.min(1, sloshSplash + strength * 0.14);
         drawDirty = true;
+        markActivity();
         schedule();
       },
       resize,
@@ -1457,6 +1880,12 @@
         sloshSplash: Number(sloshSplash.toFixed(3)),
         sensorMode,
         webgl: Boolean(gl),
+        twoPass: Boolean(glState?.twoPass),
+        softwareGl: softwareGlDetected,
+        lowPower: Boolean(softwareGlDetected || isLowPowerMode?.()),
+        governorTier,
+        idlePaused,
+        drawMsEma: Number(drawMsEma.toFixed(2)),
         sampledNodes: activeGraphData.nodes.length,
         paused: isUiPaused(),
       }),
@@ -1485,6 +1914,7 @@
         }
         activeGraphData = { nodes: [], pos: null };
         rankedScratch.length = 0;
+        imgCache = null;
         clearStrokeBins();
         if (surface._laProbe) { surface._laProbe.remove?.(); delete surface._laProbe; }
         unmountCanvas(canvas);
@@ -1492,7 +1922,7 @@
         if (N.livingGrid === api) N.livingGrid = null;
       },
     };
-    N.livingGrid = api;
+    if (createOpts?.isPrimary !== false) N.livingGrid = api;
     return api;
   }
   G.createLivingAsciiGrid = createLivingAsciiGrid;

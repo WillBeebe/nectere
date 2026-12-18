@@ -287,8 +287,17 @@
     return btn;
   }
 
-  function buildProgressCrown(x, y, width, height, swarm, clipId) {
-    const g = svgNode('g', { class: 'ws-portal-crown' });
+  const CROWN_ORDER = [
+    { key: 'done', color: '#34d399' },
+    { key: 'active', color: '#60a5fa' },
+    { key: 'waiting', color: '#fbbf24' },
+    { key: 'waiting_hold', color: '#eab308' },
+    { key: 'blocked', color: '#f59e0b' },
+    { key: 'failed', color: '#f87171' },
+    { key: 'pending', color: 'rgba(148, 163, 184, 0.34)' },
+  ];
+
+  function computeCrownCounts(swarm) {
     const nodes = swarm.nodes || [];
     const counts = { done: 0, active: 0, waiting: 0, waiting_hold: 0, blocked: 0, failed: 0, pending: 0 };
     if (nodes.length > 0) {
@@ -307,37 +316,17 @@
       counts.done = pct;
       counts.pending = 100 - pct;
     }
+    return counts;
+  }
 
+  function renderCrownSlices(segWrap, x, y, width, height, swarm) {
+    const counts = computeCrownCounts(swarm);
     const total = counts.done + counts.active + counts.waiting + counts.waiting_hold + counts.blocked + counts.failed + counts.pending;
-    g.appendChild(svgNode('rect', {
-      x,
-      y,
-      width,
-      height,
-      rx: Math.max(2, height / 2),
-      fill: 'rgba(148, 163, 184, 0.16)',
-    }));
-    if (total <= 0) return g;
-
-    const defs = svgNode('defs');
-    const cp = svgNode('clipPath', { id: clipId });
-    cp.appendChild(svgNode('rect', { x, y, width, height, rx: Math.max(2, height / 2) }));
-    defs.appendChild(cp);
-    g.appendChild(defs);
-
-    const segWrap = svgNode('g', { 'clip-path': `url(#${clipId})` });
-    const order = [
-      { key: 'done', color: '#34d399' },
-      { key: 'active', color: '#60a5fa' },
-      { key: 'waiting', color: '#fbbf24' },
-      { key: 'waiting_hold', color: '#eab308' },
-      { key: 'blocked', color: '#f59e0b' },
-      { key: 'failed', color: '#f87171' },
-      { key: 'pending', color: 'rgba(148, 163, 184, 0.34)' },
-    ];
+    clearChildren(segWrap);
+    if (total <= 0) return;
     let cursor = x;
     const gap = 1.5;
-    const activeSlices = order.filter((o) => counts[o.key] > 0);
+    const activeSlices = CROWN_ORDER.filter((o) => counts[o.key] > 0);
     activeSlices.forEach((slice, idx) => {
       const ratio = counts[slice.key] / total;
       const isLast = idx === activeSlices.length - 1;
@@ -352,8 +341,35 @@
       }));
       cursor += rawW;
     });
+  }
+
+  function buildProgressCrown(x, y, width, height, swarm, clipId) {
+    const g = svgNode('g', { class: 'ws-portal-crown' });
+    g.appendChild(svgNode('rect', {
+      x,
+      y,
+      width,
+      height,
+      rx: Math.max(2, height / 2),
+      fill: 'rgba(148, 163, 184, 0.16)',
+    }));
+    const defs = svgNode('defs');
+    const cp = svgNode('clipPath', { id: clipId });
+    cp.appendChild(svgNode('rect', { x, y, width, height, rx: Math.max(2, height / 2) }));
+    defs.appendChild(cp);
+    g.appendChild(defs);
+
+    const segWrap = svgNode('g', { 'clip-path': `url(#${clipId})` });
+    renderCrownSlices(segWrap, x, y, width, height, swarm);
     g.appendChild(segWrap);
+    g._wsCrownMeta = { segWrap, x, y, width, height, sig: '' };
     return g;
+  }
+
+  function updateProgressCrown(g, swarm) {
+    const m = g?._wsCrownMeta;
+    if (!m || !swarm) return;
+    renderCrownSlices(m.segWrap, m.x, m.y, m.width, m.height, swarm);
   }
 
   function normalizeWorkspaceGraph(raw) {
@@ -731,6 +747,7 @@
     });
 
     const edgesLayer = svgNode('g', { class: 'ws-mini-edges' });
+    const edgeRefs = [];
     for (const edge of swarm.edges) {
       const src = nodeRects.get(edge.from);
       const dst = nodeRects.get(edge.to);
@@ -747,25 +764,28 @@
         const loopX = Math.max(src.x + src.w, dst.x + dst.w) + 14;
         d = `M ${x1.toFixed(1)},${y1.toFixed(1)} C ${loopX.toFixed(1)},${y1.toFixed(1)} ${loopX.toFixed(1)},${y2.toFixed(1)} ${(dst.x + dst.w).toFixed(1)},${y2.toFixed(1)}`;
       }
-      edgesLayer.appendChild(svgNode('path', {
+      const pathEl = svgNode('path', {
         d,
         fill: 'none',
         stroke: src.status.color,
         'stroke-opacity': 0.55,
         'stroke-width': 1.6,
         class: 'ws-intra-edge',
-      }));
+      });
+      edgesLayer.appendChild(pathEl);
+      edgeRefs.push({ from: edge.from, el: pathEl });
     }
     g.appendChild(edgesLayer);
 
     const cardsLayer = svgNode('g', { class: 'ws-mini-cards' });
     const labelLimit = Math.max(12, Math.floor((colW - 26) / 6.8));
+    const cardRefs = new Map();
     for (const waveNum of waves) {
       for (const node of (byWave.get(waveNum) || [])) {
         const box = nodeRects.get(node.name);
         if (!box) continue;
         const card = svgNode('g', { class: 'ws-task-card', 'data-ws-task': node.name });
-        card.appendChild(svgNode('rect', {
+        const bgEl = svgNode('rect', {
           x: box.x,
           y: box.y,
           width: box.w,
@@ -776,36 +796,65 @@
           'stroke-opacity': 0.45,
           'stroke-width': 1.2,
           class: 'ws-task-card-bg',
-        }));
-        card.appendChild(svgNode('rect', {
+        });
+        card.appendChild(bgEl);
+        const accentEl = svgNode('rect', {
           x: box.x,
           y: box.y + 4,
           width: 4,
           height: box.h - 8,
           rx: 2,
           fill: box.status.color,
-        }));
-        card.appendChild(svgNode('text', {
+        });
+        card.appendChild(accentEl);
+        const titleEl = svgNode('text', {
           x: box.x + 12,
           y: box.y + 18,
           class: 'ws-task-title',
           'font-size': 12,
           'font-weight': 600,
-        }, trimText(node.label || node.name, labelLimit)));
+        }, trimText(node.label || node.name, labelLimit));
+        card.appendChild(titleEl);
         const meta = node.assignee ? `@${node.assignee}` : box.status.label;
-        card.appendChild(svgNode('text', {
+        const metaEl = svgNode('text', {
           x: box.x + 12,
           y: box.y + 35,
           fill: box.status.text,
           'font-size': 12,
-        }, trimText(meta, labelLimit)));
+        }, trimText(meta, labelLimit));
+        card.appendChild(metaEl);
         cardsLayer.appendChild(card);
+        cardRefs.set(node.name, { bgEl, accentEl, titleEl, metaEl, labelLimit });
       }
     }
     g.appendChild(cardsLayer);
 
     const height = headerH + maxRows * cardH + Math.max(0, maxRows - 1) * rowGap;
+    g._wsMiniRefs = { edgeRefs, cardRefs };
     return { group: g, height };
+  }
+
+  function updateNestedMiniDag(g, swarm) {
+    const refs = g?._wsMiniRefs;
+    if (!refs || !swarm) return;
+    const byName = new Map();
+    for (const n of (swarm.nodes || [])) {
+      const st = resolveStatusStyle(n.status);
+      byName.set(n.name, { node: n, st });
+      const card = refs.cardRefs.get(n.name);
+      if (!card) continue;
+      card.bgEl.setAttribute('stroke', st.color);
+      card.accentEl.setAttribute('fill', st.color);
+      const nextTitle = trimText(n.label || n.name, card.labelLimit);
+      if (card.titleEl.textContent !== nextTitle) card.titleEl.textContent = nextTitle;
+      const meta = trimText(n.assignee ? `@${n.assignee}` : st.label, card.labelLimit);
+      if (card.metaEl.textContent !== meta) card.metaEl.textContent = meta;
+      card.metaEl.setAttribute('fill', st.text);
+    }
+    for (const er of refs.edgeRefs) {
+      const src = byName.get(er.from);
+      if (src) er.el.setAttribute('stroke', src.st.color);
+    }
   }
 
   function buildPeerDock(model, startX, startY, maxWidth, anchors, mountUid) {
@@ -1142,8 +1191,8 @@
     MINI_DAG_TASK_CAP,
     safeNum, clamp, trimText, formatTok, formatPct,
     svgNode, htmlNode, clearChildren,
-    resolveStatusStyle, buildOrbGroup, buildDiveButton, buildProgressCrown,
+    resolveStatusStyle, buildOrbGroup, buildDiveButton, buildProgressCrown, updateProgressCrown,
     normalizeWorkspaceGraph, computeFocusState,
-    measureMiniDagHeight, renderNestedMiniDag, buildPeerDock, buildCrossLinkArc, appendArrowMarkers,
+    measureMiniDagHeight, renderNestedMiniDag, updateNestedMiniDag, buildPeerDock, buildCrossLinkArc, appendArrowMarkers,
   };
 })(typeof window !== 'undefined' ? window : globalThis);
