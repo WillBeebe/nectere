@@ -228,14 +228,22 @@ func (w *telemetryAsyncWorker) dispatch(ev telemetryAsyncEvent) {
 // cycle accumulators and dispatches SQLite writes asynchronously off locks.
 // Pointer-containing fields precede scalar fields for GC efficiency.
 type quotaTelemetryTracker struct {
-	buckets      map[string]*telemetryBucketState
-	roleBurnPrev map[string]roleWTUSnapshot
-	worker       *telemetryAsyncWorker
-	store        atomic.Pointer[decisions.Store]
-	mu           sync.Mutex
-	workerMu     sync.Mutex
-	dropped      atomic.Uint64
-	closed       atomic.Bool
+	buckets         map[string]*telemetryBucketState
+	roleBurnPrev    map[string]roleWTUSnapshot
+	worker          *telemetryAsyncWorker
+	store           atomic.Pointer[decisions.Store]
+	onResetAt       func(bucketID string, resetAt time.Time)
+	onResetDetected func(bucketID string, summary decisions.QuotaCycleSummary)
+	mu              sync.Mutex
+	workerMu        sync.Mutex
+	dropped         atomic.Uint64
+	closed          atomic.Bool
+}
+
+// Pointer-containing fields precede scalar fields for GC efficiency.
+type quotaResetAtEvent struct {
+	resetAt  time.Time
+	bucketID string
 }
 
 func newQuotaTelemetryTracker() *quotaTelemetryTracker {
@@ -281,11 +289,46 @@ func (t *quotaTelemetryTracker) flush(ctx context.Context) error {
 	return w.flush(ctx)
 }
 
+func (t *quotaTelemetryTracker) setQuotaResetCallbacks(
+	onResetAt func(bucketID string, resetAt time.Time),
+	onResetDetected func(bucketID string, summary decisions.QuotaCycleSummary),
+) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.onResetAt = onResetAt
+	t.onResetDetected = onResetDetected
+	t.mu.Unlock()
+}
+
+func (t *quotaTelemetryTracker) knownResetTimes(now time.Time) map[string]time.Time {
+	if t == nil {
+		return nil
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	t.mu.Lock()
+	out := make(map[string]time.Time, len(t.buckets))
+	for bid, b := range t.buckets {
+		if b != nil && !b.prevResetAt.IsZero() && b.prevResetAt.After(now) {
+			out[bid] = b.prevResetAt.UTC()
+		}
+	}
+	t.mu.Unlock()
+	return out
+}
+
 func (t *quotaTelemetryTracker) close() {
 	if t == nil {
 		return
 	}
 	t.closed.Store(true)
+	t.mu.Lock()
+	t.onResetAt = nil
+	t.onResetDetected = nil
+	t.mu.Unlock()
 	t.workerMu.Lock()
 	w := t.worker
 	t.worker = nil
@@ -371,7 +414,10 @@ func (t *quotaTelemetryTracker) observe(now time.Time, agg aggregatedBuckets) {
 		now = time.Now()
 	}
 	softFloor := SoftQuotaFloorPct()
-	var cycles []*decisions.QuotaCycleSummary
+	var (
+		cycles        []*decisions.QuotaCycleSummary
+		resetAtEvents []quotaResetAtEvent
+	)
 
 	t.mu.Lock()
 	if t.buckets == nil {
@@ -399,6 +445,13 @@ func (t *quotaTelemetryTracker) observe(now time.Time, agg aggregatedBuckets) {
 		}
 		if !bv.quotaKnown {
 			continue
+		}
+
+		if !bv.resetAt.IsZero() && bv.resetAt.After(now) && !bv.resetAt.Equal(b.prevResetAt) {
+			resetAtEvents = append(resetAtEvents, quotaResetAtEvent{
+				resetAt:  bv.resetAt.UTC(),
+				bucketID: bid,
+			})
 		}
 
 		remPct := bv.quotaPct
@@ -489,6 +542,8 @@ func (t *quotaTelemetryTracker) observe(now time.Time, agg aggregatedBuckets) {
 		b.prevFrozen = frozen
 		b.prevResetAt = bv.resetAt
 	}
+	onResetAt := t.onResetAt
+	onResetDetected := t.onResetDetected
 	t.mu.Unlock()
 
 	for _, cs := range cycles {
@@ -496,6 +551,21 @@ func (t *quotaTelemetryTracker) observe(now time.Time, agg aggregatedBuckets) {
 			kind:  telemetryEvCycle,
 			cycle: cs,
 		})
+	}
+	// Deliver reset callbacks strictly outside t.mu. Invoke onResetDetected
+	// before onResetAt so a jump finishing the previous cycle coalesces cleanly
+	// before the next cycle's future resetAt is armed.
+	if onResetDetected != nil {
+		for _, cs := range cycles {
+			if cs != nil {
+				onResetDetected(cs.BucketID, *cs)
+			}
+		}
+	}
+	if onResetAt != nil {
+		for _, ev := range resetAtEvents {
+			onResetAt(ev.bucketID, ev.resetAt)
+		}
 	}
 }
 
@@ -575,6 +645,37 @@ func (c *BucketQuotaController) SetTelemetryStore(s *decisions.Store) {
 		return
 	}
 	c.ensureTelemetry().setStore(s)
+}
+
+// SetQuotaResetCallbacks registers callbacks invoked off-lock whenever a
+// bucket's observed resetAt changes to a new future time or a >=15% quota
+// reset jump emits a QuotaCycleSummary. Passing nil clears the callbacks.
+func (c *BucketQuotaController) SetQuotaResetCallbacks(
+	onResetAt func(bucketID string, resetAt time.Time),
+	onResetDetected func(bucketID string, summary decisions.QuotaCycleSummary),
+) {
+	if c == nil {
+		return
+	}
+	c.ensureTelemetry().setQuotaResetCallbacks(onResetAt, onResetDetected)
+}
+
+// KnownQuotaResetTimes returns a snapshot of currently known future resetAt
+// timestamps by bucket ID.
+func (c *BucketQuotaController) KnownQuotaResetTimes(now time.Time) map[string]time.Time {
+	if c == nil {
+		return nil
+	}
+	if now.IsZero() {
+		now = c.now()
+	}
+	c.telemetryMu.Lock()
+	t := c.telemetry
+	c.telemetryMu.Unlock()
+	if t == nil {
+		return nil
+	}
+	return t.knownResetTimes(now)
 }
 
 // FlushTelemetry blocks until all previously enqueued async telemetry writes

@@ -44,6 +44,8 @@ Subcommands:
       Inspect, sync, verify, or replay the hash-pinned Fari 2 experiment schedule.
   telemetry [routing|overshoots|cycles|burn|fari-candidates] [flags] [--json]
       Query quota routing events, overshoots, cycle summaries, burn ticks, and Fari candidates.
+  bandit [status|retrain [--reason R]] [--json]
+      Inspect or retrain the contextual bandit (LinUCB/Thompson) from jev_experiment_trials.
 `
 
 const expScheduleUsageText = `Usage: dag-ctl exp schedule <subcommand> [flags]
@@ -435,6 +437,8 @@ func runExp(args []string, stdout io.Writer, deps jevDeps) error {
 		return runExpSchedule(rest, stdout, deps)
 	case "telemetry":
 		return runExpTelemetry(rest, stdout, deps)
+	case "bandit":
+		return runExpBandit(rest, stdout, deps)
 	default:
 		fmt.Fprint(stdout, expUsageText)
 		return fmt.Errorf("unknown exp subcommand %q", sub)

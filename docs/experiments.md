@@ -21,6 +21,9 @@ State is stored lazily in the Jev shadow SQLite database (`jev_shadow.db`, confi
 | `jev_quota_cycle_summaries` | End-of-cycle quota reset summaries (`expired_unused_pct`, `reset_to_pct`, `minutes_at_or_below_soft`, `minutes_frozen`, `peak_5m_burn_pct`, `peak_1h_burn_pct`, `time_to_first_floor_hr`, `pace_area_error`, `sample_count`) |
 | `jev_quota_burn_ticks` | Periodic quota burn attribution (`remaining_pct`, `total_delta_pct`, `total_delta_wtu_est`, `nectere_worker_wtu_delta`, `nectere_verifier_wtu_delta`, `nectere_coordinator_wtu_delta`, `unattributed_external_delta`) |
 | `jev_fari_candidates` | Pure `go/ast`-scored Fari 2 migration candidates (`file_path`, `func_name`, `line`, `branch_count`, `param_count`, `score`, `reasons_json`) keyed by `(swarm_id, task_name, file_path, func_name)` |
+| `jev_scheduled_wakes` | Durable scheduled swarm wakes (`once_at`, 5-field UTC `cron`, `on_quota_reset` with exact `BucketQuotaController` `resetAt` + `>=15%` jump fallback, action kind, `next_fire_at_ns`, `fire_count`, `last_status`) |
+| `jev_scheduled_wake_fires` | Atomic per-`(schedule_id, fire_key)` dedup ledger (`bucket_id:resetAtNs`) so wildcard `*` quota-reset wakes fire once per `(schedule_id, bucket_id, resetAtNs)` without blocking simultaneous resets on other buckets |
+| `jev_bandit_snapshots` | SHA-256 verified (`nectere.bandit.weights.v1\x00`) contextual bandit snapshots (`algorithm`, `runtime_epoch`, `total_trials`, `experiment_count`, `weights_sha256`, `weights_json`, `reason`, `trained_at_ns`) |
 
 ---
 
@@ -192,6 +195,12 @@ All write endpoints use strict JSON decoding (`DisallowUnknownFields`, 1 MiB bod
 | `GET /api/telemetry/quota/burn` | `?bucket_id=&since_ns=&limit=100` | `{"ticks": [...]}` |
 | `POST /api/telemetry/quota/burn` | `{"bucket_id","remaining_pct","total_delta_pct","total_delta_wtu_est"}` | `{"tick": {...}}` |
 | `GET /api/telemetry/fari/candidates` | `?min_score=60&limit=50` | `{"candidates": [...]}` |
+| `GET /api/swarms/{id}/schedules` | Optional `?all=true` or `?enabled_only=true\|false` | `{"schedules": [...]}` |
+| `POST /api/swarms/{id}/schedules` | `{"trigger_kind","trigger_expr","bucket_id","action_kind","member_name","always_wake","apply_eval","min_fari_candidates","prompt"}` | `201 Created` `{"schedule": ...}` (`400` on invalid) |
+| `DELETE /api/swarms/{id}/schedules/{sched_id}` | — | `{"deleted": true}` (`404` if missing or wrong swarm) |
+| `POST /api/swarms/{id}/schedules/{sched_id}/fire` | Optional `{}` | `{"status": "..."}` (`404` if missing) |
+| `GET /api/telemetry/experiments/bandit` | Optional `?limit=20` | `{"model": ..., "snapshot": ..., "snapshots": [...], "loaded": bool}` |
+| `POST /api/telemetry/experiments/bandit/retrain` | Optional `{"reason": "..."}` | `{"model": ..., "snapshot": ..., "snapshots": [...], "loaded": bool}` |
 
 ---
 
@@ -240,6 +249,19 @@ dag-ctl exp telemetry overshoots [--bucket B] [--origin O] [--since-ns N] [--lim
 dag-ctl exp telemetry cycles [--bucket B] [--since-ns N] [--limit 100] [--json]
 dag-ctl exp telemetry burn [--bucket B] [--since-ns N] [--limit 100] [--json]
 dag-ctl exp telemetry fari-candidates [--min-score 60] [--limit 50] [--json]
+
+# Manage durable scheduled swarm wakes (once_at, 5-field UTC cron, on_quota_reset)
+dag-ctl swarm wake-schedule list <swarm_id> [--all] [--json]
+dag-ctl swarm wake-schedule add <swarm_id> --trigger on_quota_reset --bucket "*" \
+  --action evaluate_retrain_and_wake --member coordinator --apply-eval --min-fari-candidates 3 [--always-wake] [--json]
+dag-ctl swarm wake-schedule add <swarm_id> --trigger once_at --at 2026-12-20T15:00:00Z --prompt "checkpoint" [--json]
+dag-ctl swarm wake-schedule add <swarm_id> --trigger cron --cron "0 */4 * * *" --action evaluate_and_retrain [--json]
+dag-ctl swarm wake-schedule delete <swarm_id> <schedule_id> [--json]
+dag-ctl swarm wake-schedule fire <swarm_id> <schedule_id> [--json]
+
+# Inspect or retrain the in-memory contextual bandit
+dag-ctl exp bandit [status] [--limit 20] [--json]
+dag-ctl exp bandit retrain [--reason "manual_retrain"] [--json]
 ```
 
 ---
@@ -262,3 +284,34 @@ scripts/exp_fleet_rollout.sh \
   --graduated-id my-exp \
   --epoch-reason "graduate my-exp"
 ```
+
+---
+
+## 8. Scheduled Swarm Wakes & In-Memory Contextual Bandit
+
+### Durable Scheduled Swarm Wakes (`internal/decisions/scheduled_wakes.go`, `internal/swarm/scheduled_wakes.go`)
+
+Swarm coordinators and operators can schedule durable, restart-safe wakes persisted in `jev_scheduled_wakes` and armed via exact `time.AfterFunc` timers (backed by a 60s safety sweep) inside `scheduledWakeManager`:
+
+- **Trigger kinds:**
+  - `once_at`: fires once at an RFC3339 timestamp (`trigger_expr`) and automatically sets `enabled = 0` upon atomic claim.
+  - `cron`: pure-Go stdlib 5-field UTC cron (`min hour dom month dow`, supporting `*`, `*/n`, `a`, `a-b`, `a-b/n`, comma lists, and `dow 7 == 0`) that advances `next_fire_at_ns` on every claim.
+  - `on_quota_reset`: armed directly from `BucketQuotaController` future `resetAt` callbacks (`SetQuotaResetCallbacks`, invoked off-lock) with a `>=15%` remaining-quota jump fallback (`OnResetDetected`). A 15-minute reset-history coalesce window and `jev_scheduled_wake_fires` (`PRIMARY KEY (schedule_id, fire_key)`) ensure exact timers and jump polls never double-fire the same cycle while wildcard `bucket_id = "*"` fires independently for simultaneous resets across distinct buckets.
+- **Action kinds:**
+  - `wake_member`: delivers an urgent wake to `member_name` (default `coordinator`) on `swarm_id` off-lock; automatically disables the schedule if the target swarm is missing or terminal.
+  - `evaluate_and_retrain`: zero-LLM-token in-process pass that runs `Store.EvaluateAllExperiments` (applying transitions via `ApplyEvaluationAction` and refreshing the experiment cache when `apply_eval = true`), retrains the contextual bandit via `Store.RetrainBanditFromStore`, and atomically swaps `Manager.banditModel`.
+  - `evaluate_retrain_and_wake`: executes `evaluate_and_retrain` first and wakes `member_name` with the compact summary **only when** `always_wake = true`, any experiment emitted a non-`hold` action, or `jev_fari_candidates` has `>= min_fari_candidates` entries scoring `>= 60`.
+- **Restart & empty-table hygiene:** `Manager.SetJevRunner` loads only existing persisted rows (never auto-creating default schedules) and atomically deduplicates concurrent or post-restart fires via `Store.ClaimDueWake`.
+
+### In-Memory Pure-Go Contextual Bandit (`internal/decisions/experiment_bandit.go`)
+
+`BanditModel` implements a pure-Go stdlib contextual bandit (`LinUCB` default, optional deterministic `Thompson Sampling` via `math/rand/v2`) over a fixed `d = 21` one-hot context vector (`1` bias + `4` `cost_tier` + `4` `role` + `4` `bucket_headroom_bin` `[0-15, 15-40, 40-75, 75-100]` + `4` `hours_to_reset_bin` `[0-1h, 1-3h, 3-8h, 8-20h]` + `4` `ctx_bin` `[0-16k, 16-48k, 48-96k, 96k+]`) using exact full `21x21` symmetrized Sherman-Morrison ridge updates (`lambda = 1.0`, `ucbAlpha = 0.8`, SPD floor `1e-9`):
+
+- **Reward formula (clamped `[-2, 1]`):** `r = acceptedFloat - 0.25*wtuNorm - 0.10*durNorm - 0.50*errFloat`, where `wtuNorm = min(2.0, wtuEst / 1_000_000)` (falling back to `min(2.0, costUSD / 0.50)` when `wtuEst == 0 && costValid`) and `durNorm = min(2.0, durationMs / 120_000)`.
+- **SHA-256 SQLite snapshots (`jev_bandit_snapshots`):** `RetrainBanditFromStore` refits cleanly from up to 50,000 newest `jev_experiment_trials`, signs canonical `weights_json` with domain-separated SHA-256 (`nectere.bandit.weights.v1\x00`), and persists a snapshot row. `LoadLatestBanditSnapshot` verifies both the digest and row metadata parity (`ErrBanditSnapshotTampered` on mismatch).
+- **Outer `mSPRT` + `experiment_schedule.fari` guardrails:** The contextual bandit operates strictly **inside** the sequential `mSPRT` and hash-pinned Fari 2 schedule lifecycle boundary. `Manager.SelectBanditArm` reads the experiment's live state from the lock-free cache and enforces unconditional outer overrides:
+  - `killed` or `rolled_back` -> always returns `control` (`reason="guardrail_blocked"`).
+  - `graduated` -> always returns `treatment` (`reason="graduated"`).
+  - Any state other than `running` (`draft`, `paused`, `baking`, `awaiting_graduation_approval`) -> returns `control` (`reason="inactive"`).
+  - Either arm with `< 5` observed trials -> balanced round-robin exploration (`reason="cold_start"`).
+  - Only active `running` experiments past cold-start use LinUCB / Thompson arm scores.

@@ -177,9 +177,16 @@ func TestTaskReservationsFenceLateReleaseAndInstall(t *testing.T) {
 }
 
 func TestSoftQuotaFloorPctAndAdmissionThreshold(t *testing.T) {
-	if DefaultSoftQuotaFloorPct != 4.0 || EnvSoftQuotaFloorPct != "NECTERE_SOFT_QUOTA_FLOOR_PCT" {
-		t.Fatalf("unexpected defaults: floor=%v env=%q", DefaultSoftQuotaFloorPct, EnvSoftQuotaFloorPct)
+	if DefaultSoftQuotaFloorPct != 4.0 || Default3PSoftQuotaFloorPct != 4.0 || DefaultNon3PSoftQuotaFloorPct != 0.0 ||
+		Default3PHardQuotaFloorPct != 2.0 || DefaultNon3PHardQuotaFloorPct != 0.0 ||
+		EnvSoftQuotaFloorPct != "NECTERE_SOFT_QUOTA_FLOOR_PCT" {
+		t.Fatalf("unexpected defaults: soft=%v 3pSoft=%v non3pSoft=%v 3pHard=%v non3pHard=%v env=%q",
+			DefaultSoftQuotaFloorPct, Default3PSoftQuotaFloorPct, DefaultNon3PSoftQuotaFloorPct,
+			Default3PHardQuotaFloorPct, DefaultNon3PHardQuotaFloorPct, EnvSoftQuotaFloorPct)
 	}
+	t.Setenv(Env3PHardFloorPct, "")
+	t.Setenv(EnvGeminiHardFloorPct, "")
+	t.Setenv(EnvNon3PHardFloorPct, "")
 	for _, tc := range []struct {
 		env  string
 		want float64
@@ -200,62 +207,120 @@ func TestSoftQuotaFloorPctAndAdmissionThreshold(t *testing.T) {
 		}
 	}
 	t.Setenv(EnvSoftQuotaFloorPct, "")
+	if got := SoftQuotaFloorPctForFamily("anthropic"); got != 4.0 {
+		t.Fatalf("SoftQuotaFloorPctForFamily(anthropic) = %v, want 4.0", got)
+	}
+	if got := SoftQuotaFloorPctForFamily("google"); got != 0.0 {
+		t.Fatalf("SoftQuotaFloorPctForFamily(google) = %v, want 0.0", got)
+	}
+	if got := HardFloorPctForFamily("anthropic"); got != 2.0 {
+		t.Fatalf("HardFloorPctForFamily(anthropic) = %v, want 2.0", got)
+	}
+	if got := HardFloorPctForFamily("google"); got != 0.0 {
+		t.Fatalf("HardFloorPctForFamily(google) = %v, want 0.0", got)
+	}
+	t.Setenv(EnvGeminiHardFloorPct, "1.5")
+	if got := HardFloorPctForFamily("google"); got != 1.5 {
+		t.Fatalf("HardFloorPctForFamily(google) with env = %v, want 1.5", got)
+	}
+	t.Setenv(EnvGeminiHardFloorPct, "")
+	t.Setenv(EnvNon3PHardFloorPct, "1.25")
+	if got := HardFloorPctForFamily("google"); got != 1.25 {
+		t.Fatalf("HardFloorPctForFamily(google) with non3p env = %v, want 1.25", got)
+	}
+	t.Setenv(EnvNon3PHardFloorPct, "")
+	t.Setenv(Env3PHardFloorPct, "3.5")
+	if got := HardFloorPctForFamily("anthropic"); got != 3.5 {
+		t.Fatalf("HardFloorPctForFamily(anthropic) with env = %v, want 3.5", got)
+	}
+	t.Setenv(Env3PHardFloorPct, "")
 
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
 	fam := NewFamilyAdmission(32)
 	fam.SetClockForTests(func() time.Time { return now })
-	fam.UpdateObservations([]FamilyObservation{{Family: "google", QuotaKnown: true, QuotaPct: 10}})
-	if got := fam.Window("google"); got != 16 {
-		t.Fatalf("family window shrunk at 10%% above 4%% floor: got %d, want 16", got)
+	// Google defaults to 0% soft/hard floor: 0.1% stays open and unshrunk; 0.0% freezes.
+	for _, pct := range []float64{10, 4.0, 3.5, 0.1} {
+		fam.UpdateObservations([]FamilyObservation{{Family: "google", QuotaKnown: true, QuotaPct: pct}})
+		if got := fam.Window("google"); got != 16 || fam.IsFrozen("google") {
+			t.Fatalf("google at %.1f%% unexpectedly shrunk/froze: win=%d frozen=%v", pct, got, fam.IsFrozen("google"))
+		}
 	}
-	fam.UpdateObservations([]FamilyObservation{{Family: "google", QuotaKnown: true, QuotaPct: 4.0}})
-	if got := fam.Window("google"); got != 16 {
-		t.Fatalf("family window shrunk at exact 4%% floor: got %d, want 16", got)
+	fam.UpdateObservations([]FamilyObservation{{Family: "google", QuotaKnown: true, QuotaPct: 0.0}})
+	if !fam.IsFrozen("google") {
+		t.Fatal("google at 0.0% must freeze")
 	}
-	fam.UpdateObservations([]FamilyObservation{{Family: "google", QuotaKnown: true, QuotaPct: 3.5}})
-	if got := fam.Window("google"); got >= 16 {
-		t.Fatalf("family window did not shrink at 3.5%% below 4%% floor: got %d", got)
+
+	// Anthropic preserves 4% soft floor and 2% hard floor.
+	fam.UpdateObservations([]FamilyObservation{{Family: "anthropic", QuotaKnown: true, QuotaPct: 10}})
+	if got := fam.Window("anthropic"); got != 16 || fam.IsFrozen("anthropic") {
+		t.Fatalf("anthropic window shrunk/froze at 10%%: win=%d frozen=%v", got, fam.IsFrozen("anthropic"))
+	}
+	fam.UpdateObservations([]FamilyObservation{{Family: "anthropic", QuotaKnown: true, QuotaPct: 4.0}})
+	if got := fam.Window("anthropic"); got != 16 || fam.IsFrozen("anthropic") {
+		t.Fatalf("anthropic window shrunk/froze at exact 4%% floor: win=%d frozen=%v", got, fam.IsFrozen("anthropic"))
+	}
+	fam.UpdateObservations([]FamilyObservation{{Family: "anthropic", QuotaKnown: true, QuotaPct: 3.5}})
+	if got := fam.Window("anthropic"); got >= 16 || fam.IsFrozen("anthropic") {
+		t.Fatalf("anthropic window did not shrink (or froze early) at 3.5%%: win=%d frozen=%v", got, fam.IsFrozen("anthropic"))
+	}
+	fam.UpdateObservations([]FamilyObservation{{Family: "anthropic", QuotaKnown: true, QuotaPct: 2.0}})
+	if !fam.IsFrozen("anthropic") {
+		t.Fatal("anthropic at 2.0% must freeze")
 	}
 
 	b := NewBucketAdmission(32, nil, nil)
 	b.SetClockForTests(func() time.Time { return now })
 	models := []lsclient.ModelInfo{{ModelEnum: "M1", Label: "M1", QuotaKnown: true}}
-	obs := func(pct float64) BucketObservations {
+	obsFam := func(bid, family string, pct float64) BucketObservations {
 		return BucketObservations{
 			ByBucket: map[string]BucketObservation{
-				"b1": {Meta: BucketMeta{BucketID: "b1", Family: "google", Unit: "calls"}, AnyEnabled: true, QuotaKnown: true, QuotaPct: pct},
+				bid: {Meta: BucketMeta{BucketID: bid, Family: family, Unit: "calls"}, AnyEnabled: true, QuotaKnown: true, QuotaPct: pct},
 			},
 		}
 	}
-	b.UpdateObservations(models, obs(10.0), now)
-	if st, _ := b.Status("b1"); st.Window != 16 || b.IsBucketDegradedQuota("b1") {
-		t.Fatalf("bucket unexpectedly degraded/shrunk at 10%%: st=%+v degraded=%v", st, b.IsBucketDegradedQuota("b1"))
+	// Google bucket: 0.1% is not degraded and does not shrink; 0.0% is degraded.
+	for _, pct := range []float64{10.0, 4.0, 3.5, 0.1} {
+		b.UpdateObservations(models, obsFam("b1", "google", pct), now)
+		if st, _ := b.Status("b1"); st.Window != 16 || b.IsBucketDegradedQuota("b1") {
+			t.Fatalf("google bucket unexpectedly degraded/shrunk at %.1f%%: st=%+v degraded=%v", pct, st, b.IsBucketDegradedQuota("b1"))
+		}
 	}
-	b.UpdateObservations(models, obs(4.0), now)
+	b.UpdateObservations(models, obsFam("b1", "google", 0.0), now)
 	if !b.IsBucketDegradedQuota("b1") {
-		t.Fatal("expected bucket degraded at exact 4.0% soft floor")
-	}
-	if st, _ := b.Status("b1"); st.Window != 16 {
-		t.Fatalf("bucket window shrunk at exact 4.0%%: got %d, want 16", st.Window)
-	}
-	b.UpdateObservations(models, obs(3.5), now)
-	if st, _ := b.Status("b1"); st.Window >= 16 || !b.IsBucketDegradedQuota("b1") {
-		t.Fatalf("expected bucket degraded and window shrunk at 3.5%%: st=%+v", st)
+		t.Fatal("expected google bucket degraded at 0.0%")
 	}
 
+	// Anthropic bucket preserves 4.0% soft floor.
+	b.UpdateObservations(models, obsFam("b-anth", "anthropic", 10.0), now)
+	if st, _ := b.Status("b-anth"); st.Window != 16 || b.IsBucketDegradedQuota("b-anth") {
+		t.Fatalf("anthropic bucket unexpectedly degraded/shrunk at 10%%: st=%+v degraded=%v", st, b.IsBucketDegradedQuota("b-anth"))
+	}
+	b.UpdateObservations(models, obsFam("b-anth", "anthropic", 4.0), now)
+	if !b.IsBucketDegradedQuota("b-anth") {
+		t.Fatal("expected anthropic bucket degraded at exact 4.0% soft floor")
+	}
+	if st, _ := b.Status("b-anth"); st.Window != 16 {
+		t.Fatalf("anthropic bucket window shrunk at exact 4.0%%: got %d, want 16", st.Window)
+	}
+	b.UpdateObservations(models, obsFam("b-anth", "anthropic", 3.5), now)
+	if st, _ := b.Status("b-anth"); st.Window >= 16 || !b.IsBucketDegradedQuota("b-anth") {
+		t.Fatalf("expected anthropic bucket degraded and window shrunk at 3.5%%: st=%+v", st)
+	}
+
+	// Explicit NECTERE_SOFT_QUOTA_FLOOR_PCT overrides all families including Google.
 	t.Setenv(EnvSoftQuotaFloorPct, "12")
 	now = now.Add(5 * time.Second)
 	b2 := NewBucketAdmission(32, nil, nil)
 	b2.SetClockForTests(func() time.Time { return now })
-	b2.UpdateObservations(models, obs(10.0), now)
+	b2.UpdateObservations(models, obsFam("b1", "google", 10.0), now)
 	if st, _ := b2.Status("b1"); st.Window >= 16 || !b2.IsBucketDegradedQuota("b1") {
-		t.Fatalf("expected env override 12%% to degrade/shrink bucket at 10%%: st=%+v", st)
+		t.Fatalf("expected env override 12%% to degrade/shrink google bucket at 10%%: st=%+v", st)
 	}
 	fam2 := NewFamilyAdmission(32)
 	fam2.SetClockForTests(func() time.Time { return now })
 	fam2.UpdateObservations([]FamilyObservation{{Family: "google", QuotaKnown: true, QuotaPct: 10}})
 	if got := fam2.Window("google"); got >= 16 {
-		t.Fatalf("expected env override 12%% to shrink family window at 10%%: got %d", got)
+		t.Fatalf("expected env override 12%% to shrink google family window at 10%%: got %d", got)
 	}
 }
 

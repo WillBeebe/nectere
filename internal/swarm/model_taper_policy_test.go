@@ -472,7 +472,7 @@ func TestSelectNextAndPrevThinkingRung_IntraCheckpointAndGuards(t *testing.T) {
 	}
 
 	// 4. BucketQuotaController frozen / 2x429 / verifier reserve checks.
-	frozenAlpha := makeCatalogWith(now, map[string]float64{synthBucketAlpha: 1.0})
+	frozenAlpha := makeCatalogWith(now, map[string]float64{synthBucketAlpha: 0.0})
 	bcFrozenAlpha := newBucketCtrlAt(now, frozenAlpha)
 	if _, ok := SelectNextThinkingRung(TaperRungRequest{
 		CurrentEnum: synthCodeAlphaXHigh, Role: RoleWorker, Models: frozenAlpha, Buckets: bcFrozenAlpha, Now: now,
@@ -595,7 +595,7 @@ func TestSelectNextAndPrevModelTierRung_NextFamilyAndGuards(t *testing.T) {
 	}
 
 	// When flash-next is frozen in read-write mode, pro-next must NOT mix into alpha or beta!
-	frozenFlashNext := makeCatalogWith(now, map[string]float64{synthBucketFlashNext: 1.0})
+	frozenFlashNext := makeCatalogWith(now, map[string]float64{synthBucketFlashNext: 0.0})
 	bcFrozenFN := newBucketCtrlAt(now, frozenFlashNext)
 	if decMix, ok := SelectNextModelTierRung(TaperRungRequest{
 		CurrentEnum: synthCodeProNext, Role: RoleWorker, Models: frozenFlashNext, Buckets: bcFrozenFN, Now: now,
@@ -664,13 +664,27 @@ func TestSelectNextAndPrevModelTierRung_NextFamilyAndGuards(t *testing.T) {
 	})
 	wantTrue(t, ok && decNovaFB.Enum == synthCodeLite, "degraded Nova-Lite falls back to default lite, got ok=%v dec=%+v", ok, decNovaFB)
 
-	// 5. Lite quota floor (5%), Next congestion, and MaxCostTierRank enforcement.
-	lowLite := makeCatalogWith(now, map[string]float64{synthBucketLite: 4.0})
+	// 5. Lite quota floor (0% default; explicit 5% env override), Next congestion, and MaxCostTierRank enforcement.
+	emptyLite := makeCatalogWith(now, map[string]float64{synthBucketLite: 0.0})
 	if _, ok := SelectNextModelTierRung(TaperRungRequest{
-		CurrentEnum: synthCodeFlashNext, Role: RoleWorker, Models: lowLite, ReadOnly: true, Now: now,
+		CurrentEnum: synthCodeFlashNext, Role: RoleWorker, Models: emptyLite, ReadOnly: true, Now: now,
 	}); ok {
-		t.Fatal("lite at 4% <= 5% lite floor must return ok=false")
+		t.Fatal("lite at 0% <= 0% default lite floor must return ok=false")
 	}
+	lowLite := makeCatalogWith(now, map[string]float64{synthBucketLite: 4.0})
+	if decLow, ok := SelectNextModelTierRung(TaperRungRequest{
+		CurrentEnum: synthCodeFlashNext, Role: RoleWorker, Models: lowLite, ReadOnly: true, Now: now,
+	}); !ok || decLow.Enum != synthCodeLite {
+		t.Fatalf("lite at 4%% must remain eligible under 0%% default lite floor, got ok=%v dec=%+v", ok, decLow)
+	}
+	t.Run("explicit_lite_floor_override", func(t *testing.T) {
+		t.Setenv(EnvLiteQuotaFloorPct, "5")
+		if _, ok := SelectNextModelTierRung(TaperRungRequest{
+			CurrentEnum: synthCodeFlashNext, Role: RoleWorker, Models: lowLite, ReadOnly: true, Now: now,
+		}); ok {
+			t.Fatal("lite at 4% <= 5% lite floor override must return ok=false")
+		}
+	})
 
 	congNext := mkCong(false, poolRow{enum: synthCodeFlashNext, pool: "alpha-l", bucket: "degraded", deg: 0.70})
 	if _, ok := SelectNextModelTierRung(TaperRungRequest{

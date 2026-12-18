@@ -324,8 +324,14 @@ func TestPublicDefaultProfile_EndToEndCascadeAndAnnealing(t *testing.T) {
 	mustCascade(t, "pub_critical", cat, cascAuto(CostTierCritical, 0, now), "pro-max", "primary")
 
 	lowPro := slices.Clone(cat)
-	setBucketQuota(lowPro, "google-pro", 3, now.Add(8*time.Hour))
-	mustCascade(t, "pub_crit_offload", lowPro, cascAuto(CostTierCritical, 0, now), "flash", "orchestrator_offload")
+	setBucketQuota(lowPro, "google-pro", 0, now.Add(8*time.Hour))
+	mustCascade(t, "pub_crit_zero_op_a", lowPro, cascAuto(CostTierCritical, 0, now), "flash", "op_a")
+
+	t.Setenv(EnvCriticalOffloadPct, "3")
+	lowPro3 := slices.Clone(cat)
+	setBucketQuota(lowPro3, "google-pro", 3, now.Add(8*time.Hour))
+	mustCascade(t, "pub_crit_offload", lowPro3, cascAuto(CostTierCritical, 0, now), "flash", "orchestrator_offload")
+	t.Setenv(EnvCriticalOffloadPct, "")
 
 	exh3P := slices.Clone(cat)
 	setBucketQuota(exh3P, "anthropic-3p", 1.0, now.Add(8*time.Hour))
@@ -541,10 +547,10 @@ func TestCascadeOpAAnd3PWorkerOverflowOnly(t *testing.T) {
 		quotas                             map[string]float64
 		noAnth                             bool
 	}{
-		{"flash_next_frozen_to_alpha_med", RoleWorker, CostTierStandard, synthCodeAlphaMed, "op_a", map[string]float64{synthBucketFlashNext: 1}, false},
-		{"call_frozen_to_beta_low", RoleWorker, CostTierStandard, synthCodeBetaLow, "op_a", map[string]float64{synthBucketFlashNext: 1, synthBucketAlpha: 1}, false},
-		{"all_google_frozen_3p_35_blocked", RoleWorker, CostTierStandard, "", "", map[string]float64{synthBucketFlashNext: 1, synthBucketAlpha: 1, synthBucketBetaWTU: 1, synthBucket3P: 35}, true},
-		{"all_google_frozen_3p_60_overflow", RoleWorker, CostTierStandard, synthCodeOpusLow, "op_a", map[string]float64{synthBucketFlashNext: 1, synthBucketAlpha: 1, synthBucketBetaWTU: 1, synthBucket3P: 60}, false},
+		{"flash_next_frozen_to_alpha_med", RoleWorker, CostTierStandard, synthCodeAlphaMed, "op_a", map[string]float64{synthBucketFlashNext: 0}, false},
+		{"call_frozen_to_beta_low", RoleWorker, CostTierStandard, synthCodeBetaLow, "op_a", map[string]float64{synthBucketFlashNext: 0, synthBucketAlpha: 0}, false},
+		{"all_google_frozen_3p_35_blocked", RoleWorker, CostTierStandard, "", "", map[string]float64{synthBucketFlashNext: 0, synthBucketAlpha: 0, synthBucketBetaWTU: 0, synthBucket3P: 35}, true},
+		{"all_google_frozen_3p_60_overflow", RoleWorker, CostTierStandard, synthCodeOpusLow, "op_a", map[string]float64{synthBucketFlashNext: 0, synthBucketAlpha: 0, synthBucketBetaWTU: 0, synthBucket3P: 60}, false},
 		{"orchestrator_default_orch", "orchestrator", "", synthCodeProOrch, "primary", nil, false},
 	} {
 		dec := mustCascade(t, tc.name, makeCatalogWith(now, tc.quotas), CascadeRequest{Requested: "auto", IsAuto: true, Role: tc.role, CostTier: tc.tier, Now: now}, tc.wantEnum, tc.wantOp)
@@ -558,7 +564,7 @@ func TestCascadeOpAAnd3PWorkerOverflowOnly(t *testing.T) {
 			shared[i].BucketID = synthBucketFlashNext
 		}
 	}
-	setBucketQuota(shared, synthBucketFlashNext, 1.0, now.Add(10*time.Hour))
+	setBucketQuota(shared, synthBucketFlashNext, 0.0, now.Add(10*time.Hour))
 	mustCascade(t, "1_rung_per_bucket", shared, cascAuto(CostTierStandard, 0, now), synthCodeBetaLow, "op_a")
 
 	healthy := makeFullCascadeTestCatalog(now)
@@ -601,12 +607,14 @@ func TestCascade3PExhaustedGoogleFallbackAndStrictCrossFamily(t *testing.T) {
 
 func TestCascadeOpBWTUSoftThrottleAndNoUpweight(t *testing.T) {
 	withSyntheticMultiBucketProfile(t)
+	t.Setenv(EnvWTUSoftOffloadPct, "10")
+	t.Setenv(EnvWTUOpBFloorPct, "35")
 	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
 	if d := mustCascade(t, "beta_soft_offload", makeCatalogWith(now, map[string]float64{synthBucketBetaWTU: 10}), cascSpill("beta-xhigh", RoleWorker, now), "", "wtu_soft_offload"); !d.Cascaded || (d.Resolved.Enum != synthCodeFlashNext && d.Resolved.Enum != synthCodeAlphaXHigh) {
 		t.Fatalf("beta_soft_offload unexpected: %+v", d)
 	}
-	mustCascade(t, "beta_soft_offload_pro_next", makeCatalogWith(now, map[string]float64{synthBucketBetaWTU: 10, synthBucketAlpha: 1, synthBucketFlashNext: 1}), cascSpill("beta-xhigh", RoleWorker, now), synthCodeProNext, "wtu_soft_offload")
-	mustCascade(t, "beta_op_b", makeCatalogWith(now, map[string]float64{synthBucketBetaWTU: 10, synthBucketAlpha: 1, synthBucketFlashNext: 1, synthBucketProNext: 1}), cascSpill("beta-xhigh", RoleWorker, now), synthCodeBetaHigh, "op_b")
+	mustCascade(t, "beta_soft_offload_pro_next", makeCatalogWith(now, map[string]float64{synthBucketBetaWTU: 10, synthBucketAlpha: 0, synthBucketFlashNext: 0}), cascSpill("beta-xhigh", RoleWorker, now), synthCodeProNext, "wtu_soft_offload")
+	mustCascade(t, "beta_op_b", makeCatalogWith(now, map[string]float64{synthBucketBetaWTU: 10, synthBucketAlpha: 0, synthBucketFlashNext: 0, synthBucketProNext: 0}), cascSpill("beta-xhigh", RoleWorker, now), synthCodeBetaHigh, "op_b")
 	if d := mustCascade(t, "call_no_op_b", makeCatalogWith(now, map[string]float64{synthBucketAlpha: 10, synthBucketFlashNext: 10, synthBucketBetaWTU: 10}), cascSpill("alpha-high", RoleWorker, now), "", ""); d.Operator == "op_b" {
 		t.Fatalf("call bucket triggered op_b: %+v", d)
 	}
@@ -683,12 +691,17 @@ func TestCascadeOpCCongestionAndOverlapRejection(t *testing.T) {
 		{"stale_fails_open", "", "", "op_c", nil, CascadeRequest{Requested: "beta-xhigh", Role: RoleWorker, AllowSpillover: true, Congestion: staleCong, Now: now}},
 		{"opus_upweight_3p_60", synthCodePeer2High, "op_c", "", map[string]float64{synthBucket3P: 60}, CascadeRequest{Requested: "opus-high", Role: RoleVerifier, AllowSpillover: true, Congestion: congOpus, Now: now}},
 		{"opus_no_upweight_3p_38", synthCodeOpusHigh, "", "op_c", map[string]float64{synthBucket3P: 38}, CascadeRequest{Requested: "opus-high", Role: RoleVerifier, AllowSpillover: true, Congestion: congOpus, Now: now}},
-		{"opus_no_upweight_op_b_3p_30", synthCodeOpusMed, "op_b", "op_c", map[string]float64{synthBucket3P: 30}, CascadeRequest{Requested: "opus-high", Role: RoleVerifier, AllowSpillover: true, Congestion: congOpus, Now: now}},
+		{"opus_no_upweight_default_3p_30", synthCodeOpusHigh, "primary", "op_c", map[string]float64{synthBucket3P: 30}, CascadeRequest{Requested: "opus-high", Role: RoleVerifier, AllowSpillover: true, Congestion: congOpus, Now: now}},
 	} {
 		if d := mustCascade(t, tc.name, makeCatalogWith(now, tc.quotas), tc.req, tc.enum, tc.wantOp); tc.notOp != "" && d.Operator == tc.notOp {
 			t.Fatalf("%s: unexpected operator %q", tc.name, d.Operator)
 		}
 	}
+	t.Setenv(EnvWTUOpBFloorPct, "35")
+	if d := mustCascade(t, "opus_no_upweight_op_b_3p_30", makeCatalogWith(now, map[string]float64{synthBucket3P: 30}), CascadeRequest{Requested: "opus-high", Role: RoleVerifier, AllowSpillover: true, Congestion: congOpus, Now: now}, synthCodeOpusMed, "op_b"); d.Operator == "op_c" {
+		t.Fatalf("opus_no_upweight_op_b_3p_30: unexpected operator %q", d.Operator)
+	}
+	t.Setenv(EnvWTUOpBFloorPct, "")
 }
 
 func TestCascadeHeadroomTTRScoring(t *testing.T) {
@@ -705,12 +718,14 @@ func TestCascadeHeadroomTTRScoring(t *testing.T) {
 		{"next_reclaims_at_12_vs_20", CostTierStandard, synthCodeFlashNext, "primary", map[string]float64{synthBucketFlashNext: 12, synthBucketAlpha: 20, synthBucketBetaWTU: 20}, nil},
 		{"next_paces_beta_at_12_vs_60", CostTierStandard, synthCodeBetaLow, "score", map[string]float64{synthBucketFlashNext: 12, synthBucketAlpha: 20, synthBucketBetaWTU: 60}, nil},
 		{"drain_18_promotes_alpha_med", CostTierStandard, synthCodeAlphaMed, "score", map[string]float64{synthBucketFlashNext: 18, synthBucketAlpha: 100}, nil},
-		{"crit_3_offloads_flash_next", CostTierCritical, synthCodeFlashNext, "orchestrator_offload", map[string]float64{synthBucketProNext: 3, synthBucketAlpha: 90, synthBucketFlashNext: 100}, nil},
-		{"crit_3_skewed_offloads_alpha_xhigh", CostTierCritical, synthCodeAlphaXHigh, "orchestrator_offload", map[string]float64{synthBucketProNext: 3, synthBucketAlpha: 100, synthBucketFlashNext: 25}, nil},
 		{"crit_6_ft_disabled_promotes_beta_xhigh", CostTierCritical, synthCodeBetaXHigh, "score", map[string]float64{synthBucketProNext: 6, synthBucketAlpha: 90, synthBucketFlashNext: 100}, []string{synthCodeProOrch, synthCodeAlphaXHigh, synthCodeFlashNext}},
 	} {
 		mustCascade(t, tc.name, makeCatalogWith(now, tc.quotas, tc.disabled...), cascAuto(tc.tier, 0, now), tc.enum, tc.op)
 	}
+	t.Setenv(EnvCriticalOffloadPct, "3")
+	mustCascade(t, "crit_3_offloads_flash_next", makeCatalogWith(now, map[string]float64{synthBucketProNext: 3, synthBucketAlpha: 90, synthBucketFlashNext: 100}), cascAuto(CostTierCritical, 0, now), synthCodeFlashNext, "orchestrator_offload")
+	mustCascade(t, "crit_3_skewed_offloads_alpha_xhigh", makeCatalogWith(now, map[string]float64{synthBucketProNext: 3, synthBucketAlpha: 100, synthBucketFlashNext: 25}), cascAuto(CostTierCritical, 0, now), synthCodeAlphaXHigh, "orchestrator_offload")
+	t.Setenv(EnvCriticalOffloadPct, "")
 }
 
 func TestCascadeMidLeaseStickinessAndBypass(t *testing.T) {
@@ -724,7 +739,7 @@ func TestCascadeMidLeaseStickinessAndBypass(t *testing.T) {
 	}{
 		{"cooldown_lt_90s", synthCodeFlashNext, "sticky_keep", map[string]float64{synthBucketFlashNext: 18, synthBucketAlpha: 100}, cascWarm("auto", synthCodeFlashNext, 30*time.Second, 0, now), false},
 		{"switch_cap_blocks", synthCodeFlashNext, "sticky_keep", map[string]float64{synthBucketFlashNext: 18, synthBucketAlpha: 100}, cascWarm("auto", synthCodeFlashNext, 5*time.Minute, MaxHorizontalSwitchesPerLease, now), false},
-		{"hard_freeze_bypasses", synthCodeAlphaMed, "op_a", map[string]float64{synthBucketFlashNext: 1.5, synthBucketAlpha: 100}, cascWarm("auto", synthCodeFlashNext, 5*time.Second, MaxHorizontalSwitchesPerLease, now), false},
+		{"hard_freeze_bypasses", synthCodeAlphaMed, "op_a", map[string]float64{synthBucketFlashNext: 0.0, synthBucketAlpha: 100}, cascWarm("auto", synthCodeFlashNext, 5*time.Second, MaxHorizontalSwitchesPerLease, now), false},
 		{"warm_3p_25_keeps", synthCodeOpusHigh, "sticky_keep", map[string]float64{synthBucket3P: 25}, cascWarm("opus-high", synthCodeOpusHigh, 0, 0, now), false},
 		{"warm_3p_1_bypasses", "", "3p_google_fallback", map[string]float64{synthBucket3P: 1}, cascWarm("opus-high", synthCodeOpusHigh, 5*time.Second, MaxHorizontalSwitchesPerLease, now), true},
 	} {
@@ -755,8 +770,8 @@ func TestEscalationSelectNextVerticalRungAndMaxRankCap(t *testing.T) {
 		{"r1_to_r2_flash_next", synthCodeLite, RoleWorker, synthCodeFlashNext, "google", 2, false, true, false, false, nil, nil, nil},
 		{"max_rank_2_cap", synthCodeFlashNext, RoleWorker, "", "", 2, false, false, false, false, nil, nil, nil},
 		{"skip_disabled_alpha_high", synthCodeFlashNext, RoleWorker, synthCodeBetaHigh, "google", 3, false, true, false, false, nil, []string{synthCodeAlphaHigh}, nil},
-		{"worker_no_3p_at_30", synthCodeFlashNext, RoleWorker, "", "", 3, false, false, false, false, nil, nil, map[string]float64{synthBucketAlpha: 1, synthBucketBetaWTU: 1, synthBucket3P: 30}},
-		{"worker_3p_overflow_at_60", synthCodeFlashNext, RoleWorker, synthCodeOpusMed, "anthropic", 3, false, true, false, false, nil, nil, map[string]float64{synthBucketAlpha: 1, synthBucketBetaWTU: 1, synthBucket3P: 60}},
+		{"worker_no_3p_at_30", synthCodeFlashNext, RoleWorker, "", "", 3, false, false, false, false, nil, nil, map[string]float64{synthBucketAlpha: 0, synthBucketBetaWTU: 0, synthBucket3P: 30}},
+		{"worker_3p_overflow_at_60", synthCodeFlashNext, RoleWorker, synthCodeOpusMed, "anthropic", 3, false, true, false, false, nil, nil, map[string]float64{synthBucketAlpha: 0, synthBucketBetaWTU: 0, synthBucket3P: 60}},
 		{"exhausted_ver_google_fallback", synthCodeOpusHigh, RoleVerifier, "", "google", 0, false, true, true, true, []string{"alpha"}, nil, map[string]float64{synthBucket3P: 1}},
 		{"strict_cross_family_refuses", synthCodeOpusHigh, RoleVerifier, "", "", 0, true, false, false, false, nil, nil, map[string]float64{synthBucket3P: 1}},
 	} {
@@ -777,7 +792,7 @@ func TestEnrichedModelInfoJSONAndMetadataForAPI(t *testing.T) {
 	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
 	models := []lsclient.ModelInfo{
 		{Label: "Claude Opus (High)", ModelEnum: synthCodeOpusHigh, QuotaKnown: true, QuotaPct: 25, ResetTime: now.Add(6 * time.Hour).Format(time.RFC3339)},
-		{Label: "Gemini Beta (XHigh)", ModelEnum: synthCodeBetaXHigh, BucketID: synthBucketBetaWTU, QuotaKnown: true, QuotaPct: 1.5, ResetTime: now.Add(2 * time.Hour).Format(time.RFC3339)},
+		{Label: "Gemini Beta (XHigh)", ModelEnum: synthCodeBetaXHigh, BucketID: synthBucketBetaWTU, QuotaKnown: true, QuotaPct: 0.0, ResetTime: now.Add(2 * time.Hour).Format(time.RFC3339)},
 	}
 	bc := newBucketCtrlAt(now, models)
 	enriched := ModelMetadataForAPI(models, bc, mkCong(false, poolRow{synthCodeBetaXHigh, "pool-c", "degraded", 1, false, nil}))
@@ -848,7 +863,7 @@ func TestCascadeExpiredResetClearsFreezeThrottleAndReserve(t *testing.T) {
 	cong := mkCong(false, poolRow{synthCodeAlphaHigh, "pool-a", "degraded", 1, false, w("pool-a")}, poolRow{synthCodeProNext, "pool-c", "fast", 0, false, w("pool-c")})
 	mustCascade(t, "expired_opc", models, CascadeRequest{Requested: "alpha-high", Role: RoleWorker, AllowSpillover: true, Congestion: cong, Now: now}, synthCodeProNext, "op_c")
 	for _, b := range []string{synthBucketAlpha, synthBucketFlashNext, synthBucketBetaWTU} {
-		setBucketQuota(models, b, 1, future)
+		setBucketQuota(models, b, 0, future)
 	}
 	setBucketQuota(models, synthBucket3P, 1, past)
 	mustCascade(t, "expired_3p_overflow", models, cascAuto(CostTierStandard, 0, now), synthCodeOpusLow, "op_a")
@@ -874,7 +889,7 @@ func TestFlashTrustPeerLoadSpreadAndCriticalOffload(t *testing.T) {
 	mustCascade(t, "gver_alpha_high_spread", ftSkew, cascSpill("alpha-high", RoleVerifier, now), synthCodeFlashNext, "score")
 	mustCascade(t, "gver_alpha_xhigh_spread", ftSkew, cascSpill("alpha-xhigh", RoleVerifier, now), synthCodeFlashNext, "score")
 
-	alphaXModels := makeCatalogWith(now, map[string]float64{synthBucketFlashNext: 1, synthBucketProNext: 1}, synthCodeAlphaHigh, synthCodeAlphaMed, synthCodeAlphaLow)
+	alphaXModels := makeCatalogWith(now, map[string]float64{synthBucketFlashNext: 0, synthBucketProNext: 0}, synthCodeAlphaHigh, synthCodeAlphaMed, synthCodeAlphaLow)
 	mustCascade(t, "gver_flash_next_frozen_alpha_xhigh", alphaXModels, cascSpill("flash-next", RoleVerifier, now), synthCodeAlphaXHigh, "op_a")
 	mustCascade(t, "wide_flash_next_frozen_alpha_xhigh", alphaXModels, cascAuto(CostTierComplex, 8, now), synthCodeAlphaXHigh, "")
 
@@ -891,6 +906,7 @@ func TestFlashTrustPeerLoadSpreadAndCriticalOffload(t *testing.T) {
 		poolRow{synthCodeFlashNext, "pool-fn", "fast", 0, false, w1("pool-fn", 1)},
 	)
 
+	t.Setenv(EnvCriticalOffloadPct, "3")
 	for _, tc := range []struct {
 		name, enum, op string
 		quotas         map[string]float64
@@ -907,10 +923,11 @@ func TestFlashTrustPeerLoadSpreadAndCriticalOffload(t *testing.T) {
 		{"crit_3_cong_orch", synthCodeFlashNext, "orchestrator_offload", map[string]float64{synthBucketProNext: 3}, CascadeRequest{Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierCritical, Congestion: congOrch, Now: now}},
 		{"crit_3_cong_alpha_x", synthCodeFlashNext, "orchestrator_offload", map[string]float64{synthBucketProNext: 3}, CascadeRequest{Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierCritical, Congestion: congAlphaX, Now: now}},
 		{"crit_70_cong_opc_flash_next", synthCodeFlashNext, "op_c", map[string]float64{synthBucketProNext: 70}, CascadeRequest{Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierCritical, Congestion: congOrch, Now: now}},
-		{"crit_1_5_freeze_flash_next", synthCodeFlashNext, "op_a", map[string]float64{synthBucketProNext: 1.5}, cascAuto(CostTierCritical, 0, now)},
+		{"crit_0_freeze_flash_next", synthCodeFlashNext, "op_a", map[string]float64{synthBucketProNext: 0}, cascAuto(CostTierCritical, 0, now)},
 	} {
 		mustCascade(t, tc.name, makeCatalogWith(now, tc.quotas), tc.req, tc.enum, tc.op)
 	}
+	t.Setenv(EnvCriticalOffloadPct, "")
 }
 
 func TestFlashTrustAlphaXHighWorkerSpreadsToFlashNextBeforeBetaWTU(t *testing.T) {
@@ -923,9 +940,9 @@ func TestFlashTrustAlphaXHighWorkerSpreadsToFlashNextBeforeBetaWTU(t *testing.T)
 		{"alpha_xhigh_90_promotes_flash_next_when_next_full", synthCodeFlashNext, "score", map[string]float64{synthBucketAlpha: 90, synthBucketFlashNext: 100, synthBucketProNext: 70, synthBucketBetaWTU: 100}},
 		{"alpha_xhigh_90_holds_when_next_ahead", synthCodeAlphaXHigh, "primary", map[string]float64{synthBucketAlpha: 90, synthBucketFlashNext: 50, synthBucketProNext: 50, synthBucketBetaWTU: 90}},
 		{"alpha_xhigh_80_spread_flash_next", synthCodeFlashNext, "score", map[string]float64{synthBucketAlpha: 80, synthBucketFlashNext: 100, synthBucketBetaWTU: 100}},
-		{"alpha_xhigh_1_op_a_pro_next_first", synthCodeProNext, "op_a", map[string]float64{synthBucketAlpha: 1, synthBucketProNext: 80, synthBucketFlashNext: 100, synthBucketBetaWTU: 100}},
-		{"alpha_xhigh_pro_frozen_op_a_flash_next", synthCodeFlashNext, "op_a", map[string]float64{synthBucketAlpha: 1, synthBucketProNext: 1, synthBucketFlashNext: 100, synthBucketBetaWTU: 100}},
-		{"all_call_frozen_beta_xhigh", synthCodeBetaXHigh, "op_a", map[string]float64{synthBucketAlpha: 1, synthBucketProNext: 1, synthBucketFlashNext: 1, synthBucketBetaWTU: 100}},
+		{"alpha_xhigh_0_op_a_pro_next_first", synthCodeProNext, "op_a", map[string]float64{synthBucketAlpha: 0, synthBucketProNext: 80, synthBucketFlashNext: 100, synthBucketBetaWTU: 100}},
+		{"alpha_xhigh_pro_frozen_op_a_flash_next", synthCodeFlashNext, "op_a", map[string]float64{synthBucketAlpha: 0, synthBucketProNext: 0, synthBucketFlashNext: 100, synthBucketBetaWTU: 100}},
+		{"all_call_frozen_beta_xhigh", synthCodeBetaXHigh, "op_a", map[string]float64{synthBucketAlpha: 0, synthBucketProNext: 0, synthBucketFlashNext: 0, synthBucketBetaWTU: 100}},
 	} {
 		mustCascade(t, tc.name, makeCatalogWith(now, tc.quotas), cascSpill("alpha-xhigh", RoleWorker, now), tc.enum, tc.op)
 	}
@@ -943,7 +960,8 @@ func TestWTUSoftOffload_QuotaAndContextGate(t *testing.T) {
 			t.Fatalf("WTUSoftOffloadPct(%q) = %v, want %v", tc.env, got, tc.want)
 		}
 	}
-	t.Setenv(EnvWTUSoftOffloadPct, "")
+	t.Setenv(EnvWTUSoftOffloadPct, "10")
+	t.Setenv(EnvWTUOpBFloorPct, "35")
 	for _, tc := range []struct {
 		name, enum, op string
 		quotas         map[string]float64
@@ -956,12 +974,12 @@ func TestWTUSoftOffload_QuotaAndContextGate(t *testing.T) {
 		{"quota_15_low_primary_no_offload", synthCodeBetaLow, "primary", map[string]float64{synthBucketBetaWTU: 15, synthBucketProNext: 5, synthBucketFlashNext: 5, synthBucketAlpha: 5}, CascadeRequest{Requested: "beta-low", Role: RoleWorker, AllowSpillover: true, EstCtxTokens: 40000, Now: now}},
 		{"quota_10_offload_flash_next", synthCodeFlashNext, "wtu_soft_offload", map[string]float64{synthBucketBetaWTU: 10, synthBucketAlpha: 85, synthBucketFlashNext: 90}, cascSpill("beta-xhigh", RoleWorker, now)},
 		{"quota_10_skewed_alpha_xhigh", synthCodeAlphaXHigh, "wtu_soft_offload", map[string]float64{synthBucketBetaWTU: 10, synthBucketProNext: 20, synthBucketAlpha: 95, synthBucketFlashNext: 40}, cascSpill("beta-xhigh", RoleWorker, now)},
-		{"quota_10_call_frozen_op_b", synthCodeBetaHigh, "op_b", map[string]float64{synthBucketBetaWTU: 10, synthBucketProNext: 1, synthBucketAlpha: 1, synthBucketFlashNext: 1}, cascSpill("beta-xhigh", RoleWorker, now)},
-		{"quota_5_call_frozen_op_b", synthCodeBetaHigh, "op_b", map[string]float64{synthBucketBetaWTU: 5, synthBucketProNext: 1, synthBucketAlpha: 1, synthBucketFlashNext: 1}, cascSpill("beta-xhigh", RoleWorker, now)},
+		{"quota_10_call_frozen_op_b", synthCodeBetaHigh, "op_b", map[string]float64{synthBucketBetaWTU: 10, synthBucketProNext: 0, synthBucketAlpha: 0, synthBucketFlashNext: 0}, cascSpill("beta-xhigh", RoleWorker, now)},
+		{"quota_5_call_frozen_op_b", synthCodeBetaHigh, "op_b", map[string]float64{synthBucketBetaWTU: 5, synthBucketProNext: 0, synthBucketAlpha: 0, synthBucketFlashNext: 0}, cascSpill("beta-xhigh", RoleWorker, now)},
 		{"ctx_80k_offload_flash_next", synthCodeFlashNext, "wtu_soft_offload", map[string]float64{synthBucketBetaWTU: 95, synthBucketAlpha: 90, synthBucketFlashNext: 95}, CascadeRequest{Requested: "beta-xhigh", Role: RoleWorker, AllowSpillover: true, EstCtxTokens: DefaultWTUOffloadCtxTokens, Now: now}},
 		{"warm_cooldown_holds", synthCodeBetaXHigh, "sticky_keep", map[string]float64{synthBucketBetaWTU: 8, synthBucketAlpha: 90, synthBucketFlashNext: 95}, cascWarm("beta-xhigh", synthCodeBetaXHigh, 30*time.Second, 0, now)},
 		{"warm_post_cooldown_offloads", synthCodeFlashNext, "wtu_soft_offload", map[string]float64{synthBucketBetaWTU: 8, synthBucketAlpha: 90, synthBucketFlashNext: 95}, cascWarm("beta-xhigh", synthCodeBetaXHigh, 120*time.Second, 0, now)},
-		{"hard_freeze_bypasses_next_first", synthCodeProNext, "op_a", map[string]float64{synthBucketBetaWTU: 1.5, synthBucketProNext: 70, synthBucketAlpha: 90, synthBucketFlashNext: 95}, cascWarm("beta-xhigh", synthCodeBetaXHigh, 10*time.Second, 0, now)},
+		{"hard_freeze_bypasses_next_first", synthCodeProNext, "op_a", map[string]float64{synthBucketBetaWTU: 0, synthBucketProNext: 70, synthBucketAlpha: 90, synthBucketFlashNext: 95}, cascWarm("beta-xhigh", synthCodeBetaXHigh, 10*time.Second, 0, now)},
 	} {
 		mustCascade(t, tc.name, makeCatalogWith(now, tc.quotas), tc.req, tc.enum, tc.op)
 	}
@@ -1046,6 +1064,8 @@ func TestAsymmetricResetWindow_FlashNextNotStarved(t *testing.T) {
 	setBucketQuota(models, synthBucketAlpha, 76, now.Add(9*time.Hour))
 	setBucketQuota(models, synthBucketBetaWTU, 10, now.Add(5*time.Hour))
 	setBucketQuota(models, synthBucketProNext, 3, now.Add(5*time.Hour))
+	t.Setenv(EnvWTUSoftOffloadPct, "10")
+	t.Setenv(EnvCriticalOffloadPct, "3")
 	for _, tc := range []struct {
 		name, enum, op string
 		req            CascadeRequest
@@ -1059,6 +1079,8 @@ func TestAsymmetricResetWindow_FlashNextNotStarved(t *testing.T) {
 	} {
 		mustCascade(t, tc.name, models, tc.req, tc.enum, tc.op)
 	}
+	t.Setenv(EnvWTUSoftOffloadPct, "")
+	t.Setenv(EnvCriticalOffloadPct, "")
 	if al, en, _, _, _, ok := SelectNextAnnealRung(AnnealingRequest{CurrentEnum: synthCodeBetaXHigh, Role: RoleWorker, WarmLease: true, Models: models, Buckets: newBucketCtrlAt(now, models)}); !ok || en != synthCodeFlashNext || al != "flash-next" {
 		t.Fatalf("anneal beta-xhigh: al=%q en=%q ok=%v", al, en, ok)
 	}
@@ -1172,7 +1194,7 @@ func TestNextFirstBurndownExhaustsNextWithSecondaryResidual(t *testing.T) {
 			rem[decV.BucketID] = max(0.0, rem[decV.BucketID]-debit)
 		}
 
-		if !hitBothNext && pctOf(synthBucketProNext) <= 2.5 && pctOf(synthBucketFlashNext) <= 2.5 {
+		if !hitBothNext && pctOf(synthBucketProNext) <= 0.5 && pctOf(synthBucketFlashNext) <= 0.5 {
 			hitBothNext = true
 			alphaAtExh = pctOf(synthBucketAlpha)
 			betaAtExh = pctOf(synthBucketBetaWTU)
@@ -1180,22 +1202,25 @@ func TestNextFirstBurndownExhaustsNextWithSecondaryResidual(t *testing.T) {
 	}
 
 	if !hitBothNext {
-		t.Fatalf("expected BOTH Pro Next (%.1f%%) and Flash Next (%.1f%%) to exhaust <=2.5%%; alpha=%.1f%% beta=%.1f%%",
+		t.Fatalf("expected BOTH Pro Next (%.1f%%) and Flash Next (%.1f%%) to exhaust <=0.5%%; alpha=%.1f%% beta=%.1f%%",
 			pctOf(synthBucketProNext), pctOf(synthBucketFlashNext), pctOf(synthBucketAlpha), pctOf(synthBucketBetaWTU))
 	}
-	if alphaAtExh < 1.5 || alphaAtExh > 6.0 {
-		t.Fatalf("expected Alpha residual in [1.5%%, 6%%] (~2-4%%) when Next exhausted, got %.1f%% (beta=%.1f%%)", alphaAtExh, betaAtExh)
+	// With 0% Gemini hard floor and 0% default critical/WTU offloads, Next buckets drain all the way to <=0.5% first,
+	// leaving healthy positive secondary headroom on Alpha (~7-8%) and Beta (~11-12%) before secondary takes over.
+	if alphaAtExh < 1.0 || alphaAtExh > 10.0 {
+		t.Fatalf("expected Alpha residual in [1%%, 10%%] when Next exhausted, got %.1f%% (beta=%.1f%%)", alphaAtExh, betaAtExh)
 	}
-	if betaAtExh < 1.5 || betaAtExh > 10.0 {
-		t.Fatalf("expected Beta residual in [1.5%%, 10%%] when Next exhausted, got %.1f%% (alpha=%.1f%%)", betaAtExh, alphaAtExh)
+	if betaAtExh < 1.0 || betaAtExh > 15.0 {
+		t.Fatalf("expected Beta residual in [1%%, 15%%] when Next exhausted, got %.1f%% (alpha=%.1f%%)", betaAtExh, alphaAtExh)
 	}
 	t.Logf("20h burndown residuals at Next exhaustion: alpha=%.2f%% beta=%.2f%%", alphaAtExh, betaAtExh)
 }
 
 func TestQuotaDrainRouting_EnvExpiringAndStaggeredGuard1(t *testing.T) {
 	withSyntheticMultiBucketProfile(t)
-	if DefaultSoftQuotaFloorPct != 4.0 || DefaultWTUOpBFloorPct != 35.0 || Default3PVerifierFloorPct != 15.0 || DefaultCriticalOrchestratorOffloadPct != 3.0 ||
-		DefaultNextLeadMarginPct != 2.0 || DefaultSecondaryScoreFloorPct != 2.0 || DefaultWTUSoftOffloadPct != 10.0 ||
+	if DefaultSoftQuotaFloorPct != 4.0 || Default3PSoftQuotaFloorPct != 4.0 || DefaultNon3PSoftQuotaFloorPct != 0.0 ||
+		DefaultWTUOpBFloorPct != 0.0 || Default3PVerifierFloorPct != 15.0 || DefaultCriticalOrchestratorOffloadPct != 0.0 ||
+		DefaultNextLeadMarginPct != 2.0 || DefaultSecondaryScoreFloorPct != 0.0 || DefaultWTUSoftOffloadPct != 0.0 ||
 		DefaultProToFlashNextPenalty != 0.55 || DefaultFlashNextToProPenalty != 0.35 ||
 		DefaultExpiringUrgencyHours != 6.0 || DefaultExpiringPrimaryProtectHours != 3.0 {
 		t.Fatal("unexpected quota-drain default constant values")
@@ -1229,8 +1254,8 @@ func TestQuotaDrainRouting_EnvExpiringAndStaggeredGuard1(t *testing.T) {
 
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
 
-	// Pro Next with <3h TTR drains cleanly through 12.7%/10%/8%/5%/3.5% and offloads at <=3%.
-	for _, pct := range []float64{12.7, 10.0, 8.0, 5.0, 3.5} {
+	// Under default 0% critical offload, expiring Pro Next (<3h TTR) drains cleanly through 12.7%/3.0%/0.5%.
+	for _, pct := range []float64{12.7, 10.0, 8.0, 5.0, 3.5, 3.0, 0.5} {
 		m := makeFullCascadeTestCatalog(now)
 		setBucketQuota(m, synthBucketProNext, pct, now.Add(108*time.Minute)) // 1.8h
 		setBucketQuota(m, synthBucketFlashNext, 94.8, now.Add(14*time.Hour))
@@ -1238,6 +1263,8 @@ func TestQuotaDrainRouting_EnvExpiringAndStaggeredGuard1(t *testing.T) {
 		mustCascade(t, "expiring_pro_next_critical", m, cascAuto(CostTierCritical, 0, now), synthCodeProNext, "primary")
 		mustCascade(t, "expiring_pro_next_complex_deep", m, cascAuto(CostTierComplex, 2, now), synthCodeProNext, "primary")
 	}
+	// With explicit NECTERE_CRITICAL_OFFLOAD_PCT=3, expiring Pro Next offloads at <=3%.
+	t.Setenv(EnvCriticalOffloadPct, "3")
 	for _, pct := range []float64{3.0, 2.5} {
 		m := makeFullCascadeTestCatalog(now)
 		setBucketQuota(m, synthBucketProNext, pct, now.Add(108*time.Minute))
@@ -1248,6 +1275,7 @@ func TestQuotaDrainRouting_EnvExpiringAndStaggeredGuard1(t *testing.T) {
 		}
 		mustCascade(t, "expiring_pro_next_deep_offload", m, cascAuto(CostTierComplex, 2, now), synthCodeFlashNext, "orchestrator_offload")
 	}
+	t.Setenv(EnvCriticalOffloadPct, "")
 	// Non-expiring Pro Next (>3h TTR) is still paced via Step-7 scoring, and degraded expiring Pro Next is not pinned.
 	nonExp := makeFullCascadeTestCatalog(now)
 	setBucketQuota(nonExp, synthBucketProNext, 8.0, now.Add(5*time.Hour))
@@ -1296,7 +1324,9 @@ func TestQuotaDrainRouting_EnvExpiringAndStaggeredGuard1(t *testing.T) {
 
 	atSoftFloor := slices.Clone(stagger)
 	setBucketQuota(atSoftFloor, synthBucketAlpha, 4.0, now.Add(30*time.Minute))
+	t.Setenv(EnvSoftQuotaFloorPct, "4")
 	mustCascade(t, "stagger_at_soft_floor_blocked", atSoftFloor, cascAuto(CostTierStandard, 0, now), synthCodeFlashNext, "primary")
+	t.Setenv(EnvSoftQuotaFloorPct, "")
 
 	slowPace := slices.Clone(stagger)
 	setBucketQuota(slowPace, synthBucketAlpha, 50.3, now.Add(330*time.Minute)) // 5.5h: pace 8.78 < 6.77*1.5
@@ -1309,16 +1339,16 @@ func TestQuotaDrainRouting_EnvExpiringAndStaggeredGuard1(t *testing.T) {
 
 	nwdModels := makeCatalogWith(now, map[string]float64{synthBucketProNext: 10, synthBucketFlashNext: 100, synthBucketAlpha: 10, synthBucketBetaWTU: 10})
 	nwdReq := CascadeRequest{Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierComplex, WorkerWidth: 2, NoWidthDowngrade: true, Now: now}
-	mustCascade(t, "guard3_holds_above_4pct", nwdModels, nwdReq, synthCodeProNext, "primary")
+	mustCascade(t, "guard3_holds_above_floor", nwdModels, nwdReq, synthCodeProNext, "primary")
 	t.Setenv(EnvSoftQuotaFloorPct, "12")
 	mustCascade(t, "guard3_env_override_allows_demote", nwdModels, nwdReq, synthCodeFlashNext, "score")
 	t.Setenv(EnvSoftQuotaFloorPct, "")
 
-	// Tightened reserveRamp: expiring (<=3h) uses rampWidth=1.0 (full weight at 3%), non-expiring uses rampWidth=3.0.
+	// Tightened reserveRamp: expiring (<=3h) uses rampWidth=1.0 (full weight at 1% above 0% Gemini floor), non-expiring uses rampWidth=3.0.
 	mExp := makeFullCascadeTestCatalog(now)
-	setBucketQuota(mExp, synthBucketProNext, 3.0, now.Add(3*time.Hour))
+	setBucketQuota(mExp, synthBucketProNext, 1.0, now.Add(3*time.Hour))
 	mNonExp := makeFullCascadeTestCatalog(now)
-	setBucketQuota(mNonExp, synthBucketProNext, 3.0, now.Add(3*time.Hour+time.Minute))
+	setBucketQuota(mNonExp, synthBucketProNext, 1.0, now.Add(3*time.Hour+time.Minute))
 	evalExp := buildCascadeEvalContext(mExp, nil, CongestionSnapshot{}, now)
 	evalNonExp := buildCascadeEvalContext(mNonExp, nil, CongestionSnapshot{}, now)
 	pmExp, _ := evalExp.modelByEnum(synthCodeProNext)
@@ -1326,6 +1356,6 @@ func TestQuotaDrainRouting_EnvExpiringAndStaggeredGuard1(t *testing.T) {
 	sExp := scoreCascadeCandidate(evalExp, pmExp, 0, CascadeRequest{Now: now}, 0, synthBucketProNext)
 	sNonExp := scoreCascadeCandidate(evalNonExp, pmNonExp, 0, CascadeRequest{Now: now}, 0, synthBucketProNext)
 	if sExp <= sNonExp*2.5 {
-		t.Fatalf("expected expiring rampWidth=1.0 score (%v) >> non-expiring rampWidth=3.0 score (%v) at 3%%", sExp, sNonExp)
+		t.Fatalf("expected expiring rampWidth=1.0 score (%v) >> non-expiring rampWidth=3.0 score (%v) at 1%%", sExp, sNonExp)
 	}
 }

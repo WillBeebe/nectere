@@ -9,6 +9,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm/placement"
+	"github.com/WillBeebe/nectere/internal/swarm/resources"
 )
 
 // ============================================================================
@@ -187,6 +188,31 @@ func (e *cascadeEvalContext) is3PExhausted() bool {
 	return true
 }
 
+const single429FastFreezeQuotaPct = 1.0
+
+// isBucketRateLimited429 reports whether a bucket's recent 429 burst should
+// fast-freeze the bucket: 2+ recent 429s always trigger, and a single 429
+// fast-freezes when remaining quota is known, unexpired, and <= 1.0%.
+func isBucketRateLimited429(bv *cascadeBucketView) bool {
+	return bv != nil && (bv.recent429s >= 2 || (bv.recent429s >= 1 && !bv.expired && bv.quotaKnown && bv.quotaPct <= single429FastFreezeQuotaPct))
+}
+
+func (e *cascadeEvalContext) familyOfModel(m lsclient.ModelInfo) string {
+	if e != nil {
+		if bv := e.bucketOfModel(m); bv != nil && strings.TrimSpace(bv.meta.Family) != "" {
+			return bv.meta.Family
+		}
+		if e.prof != nil {
+			return e.prof.autoEnrollModel(m).family
+		}
+	}
+	return inferModelFamily(m.Label, m.ModelEnum, "")
+}
+
+func (e *cascadeEvalContext) hardFloorForModel(m lsclient.ModelInfo) float64 {
+	return HardQuotaFloorPctForFamily(e.familyOfModel(m))
+}
+
 func (e *cascadeEvalContext) isBucketFrozenForFloor(bv *cascadeBucketView, floorPct float64) bool {
 	return bv != nil && (bv.disabledAll || bv.frozen || (!bv.expired && bv.quotaKnown && bv.quotaPct <= floorPct))
 }
@@ -199,10 +225,10 @@ func (e *cascadeEvalContext) isModelAvailableForQuotaClass(m lsclient.ModelInfo,
 	if bv == nil {
 		return true
 	}
-	if e.isBucketFrozenForFloor(bv, floorPct) || bv.recent429s >= 2 {
+	if e.isBucketFrozenForFloor(bv, floorPct) || isBucketRateLimited429(bv) {
 		return false
 	}
-	if requireAboveSoft && !bv.expired && bv.quotaKnown && bv.quotaPct <= SoftQuotaFloorPct() {
+	if requireAboveSoft && !bv.expired && bv.quotaKnown && bv.quotaPct <= resources.SoftQuotaFloorPctForFamily(bv.meta.Family) {
 		return false
 	}
 	if !UsesVerifierReserve(quotaClass, role) && (bv.verifierReserveActive || (overflowOnly && !bv.expired && bv.quotaKnown && bv.quotaPct <= VerifierReservePct())) {
@@ -369,7 +395,7 @@ func GoogleFallbackFor3P(rank int, avoidCheckpoints []string, models []lsclient.
 		return lsclient.ResolvedModel{}, "", false
 	}
 	eval := buildCascadeEvalContext(models, bc, cong, time.Time{})
-	softFloor := SoftQuotaFloorPct()
+	softFloor := resources.SoftQuotaFloorPctForFamily("google")
 	var resolvedModels []lsclient.ModelInfo
 	buildFallbackCands := func(enums []string) []placement.FallbackCandidate {
 		out := make([]placement.FallbackCandidate, len(enums))
@@ -386,7 +412,7 @@ func GoogleFallbackFor3P(rank int, avoidCheckpoints []string, models []lsclient.
 			var recent429s int
 			var quotaPct float64
 			if bv != nil {
-				frozen = bv.frozen || bv.disabledAll
+				frozen = bv.frozen || bv.disabledAll || isBucketRateLimited429(bv)
 				recent429s = bv.recent429s
 				quotaKnown = bv.quotaKnown
 				quotaPct = bv.quotaPct
@@ -435,6 +461,7 @@ type cascadeProfile struct {
 	isTrivial     bool
 	isAnthropic   bool
 	scoreEligible bool
+	hardFloorSet  bool
 }
 
 func prependRung(prof *compiledProfile, primEnum string, rungs []cascadeRung) []cascadeRung {
@@ -526,7 +553,7 @@ func resolveCascadeProfile(req CascadeRequest, eval *cascadeEvalContext, isAuto 
 			opA = append(opA, extra...)
 			opC = append(slices.Clone(opC), extra...)
 		}
-		return cascadeProfile{name: "trivial", primaryEnum: primEnum, primaryAlias: primAlias, hardFloorPct: floorPct, opARungs: opA, opCRungs: opC, isTrivial: true}
+		return cascadeProfile{name: "trivial", primaryEnum: primEnum, primaryAlias: primAlias, hardFloorPct: floorPct, hardFloorSet: true, opARungs: opA, opCRungs: opC, isTrivial: true}
 	}
 
 	profileName := "complex-deep"
@@ -563,14 +590,24 @@ func resolveCascadeProfile(req CascadeRequest, eval *cascadeEvalContext, isAuto 
 		primAlias := prof.canonicalAliasForEnum(prim)
 		return cascadeProfile{
 			name: profileName, primaryEnum: prim, primaryAlias: primAlias,
-			hardFloorPct: DefaultHardQuotaFloorPct, opARungs: []cascadeRung{{enum: prim, alias: primAlias}},
+			hardFloorPct: HardQuotaFloorPctForFamily("anthropic"), hardFloorSet: true,
+			opARungs: []cascadeRung{{enum: prim, alias: primAlias}},
 			opCRungs: peers, isAnthropic: true,
+		}
+	}
+	primFam := reqFam
+	if primFam == "" || primFam == "other" {
+		if pm, ok := eval.modelByEnum(prim); ok {
+			primFam = eval.familyOfModel(pm)
+		} else if e, ok := prof.lookup(prim); ok {
+			primFam = e.family
 		}
 	}
 	opA := prependRung(prof, prim, prof.makeRungs(spec.OpA))
 	return cascadeProfile{
 		name: profileName, primaryEnum: prim, primaryAlias: prof.canonicalAliasForEnum(prim),
-		hardFloorPct: DefaultHardQuotaFloorPct, opARungs: opA, opCRungs: prof.makeRungs(spec.OpC),
+		hardFloorPct: HardQuotaFloorPctForFamily(primFam), hardFloorSet: true,
+		opARungs: opA, opCRungs: prof.makeRungs(spec.OpC),
 		scoreEligible: spec.ScoreEligible,
 	}
 }
@@ -601,6 +638,8 @@ func scoreCascadeCandidate(e *cascadeEvalContext, m lsclient.ModelInfo, rungIdx 
 	in := placement.CascadeScoreInput{
 		Now:               e.now,
 		LeadMarginPct:     NextLeadMarginPct(),
+		HardFloorPct:      e.hardFloorForModel(m),
+		HardFloorSet:      true,
 		RungIdx:           rungIdx,
 		PrimIsNext:        prof.isNextModelBucket(primBid),
 		PrimIsProNext:     prof.isProNextBucket(primBid),
@@ -645,8 +684,9 @@ func applyMidLeaseStickiness(e *cascadeEvalContext, req CascadeRequest, profile 
 		return dec
 	}
 	curBV := e.bucketOfModel(curModel)
-	floorPct := DefaultHardQuotaFloorPct
-	if profile.hardFloorPct > 0 {
+	curFam := e.familyOfModel(curModel)
+	floorPct := HardQuotaFloorPctForFamily(curFam)
+	if profile.hardFloorSet && (profile.isTrivial || placement.Is3PQuotaFamily(curFam) == profile.isAnthropic) {
 		floorPct = profile.hardFloorPct
 	}
 	in := placement.StickinessInput{
@@ -654,10 +694,12 @@ func applyMidLeaseStickiness(e *cascadeEvalContext, req CascadeRequest, profile 
 		UsesVerifierReserve: UsesVerifierReserve(req.QuotaClass, req.Role),
 		CurAlias:            curAlias,
 		CurDisabled:         curModel.Disabled,
-		CurHardUnavailable:  curBV != nil && (e.isBucketFrozenForFloor(curBV, floorPct) || curBV.recent429s >= 2),
+		CurHardUnavailable:  curBV != nil && (e.isBucketFrozenForFloor(curBV, floorPct) || isBucketRateLimited429(curBV)),
 		HorizontalSwitches:  req.HorizontalSwitches,
 		LastSwitchAt:        req.LastSwitchAt,
 		Now:                 e.now,
+		HardFloorPct:        floorPct,
+		HardFloorSet:        true,
 	}
 	if curBV != nil {
 		in.CurHasBucket = true
@@ -711,14 +753,14 @@ func tryResolve3P(eval *cascadeEvalContext, req CascadeRequest, profile cascadeP
 		}
 		return stickDecision(eval, req, profile, fbModel, alias, op, true, true, fmt.Sprintf("%s %s (%s)", note, fbModel.Label, alias)), true
 	}
-	if eval.is3PExhausted() || (primBV != nil && (primBV.frozen || primBV.disabledAll || primBV.recent429s >= 2)) {
+	if eval.is3PExhausted() || (primBV != nil && (primBV.frozen || primBV.disabledAll || isBucketRateLimited429(primBV))) {
 		if UsesVerifierReserve(req.QuotaClass, req.Role) && req.RequireStrictCrossFamily {
 			return CascadeDecision{}, false, ErrStrictCrossFamilyExhausted
 		}
 		note := "3P exhausted/disabled -> automatic equivalent-rank Google fallback"
-		if primBV != nil && primBV.recent429s >= 2 && !eval.is3PExhausted() && !primBV.frozen && !primBV.disabledAll {
+		if primBV != nil && isBucketRateLimited429(primBV) && !eval.is3PExhausted() && !primBV.frozen && !primBV.disabledAll {
 			note = fmt.Sprintf("3P rate-limited (recent_429s=%d) -> automatic equivalent-rank Google fallback", primBV.recent429s)
-		} else if primBV != nil && !primBV.disabledAll && !primBV.expired && primBV.quotaKnown && primBV.quotaPct > DefaultHardQuotaFloorPct {
+		} else if primBV != nil && !primBV.disabledAll && !primBV.expired && primBV.quotaKnown && primBV.quotaPct > HardQuotaFloorPctForFamily(primBV.meta.Family) {
 			note = fmt.Sprintf("%s at %.1f%% <= %.1f%% 3P verifier floor -> automatic equivalent-rank Google fallback", primBV.meta.BucketID, primBV.quotaPct, primBV.freezeFloorPct)
 		}
 		if dec, ok := fb3P("3p_google_fallback", note); ok {
@@ -764,7 +806,7 @@ func tryResolve3P(eval *cascadeEvalContext, req CascadeRequest, profile cascadeP
 }
 
 func tryResolveOpD(eval *cascadeEvalContext, req CascadeRequest, profile cascadeProfile, primModel lsclient.ModelInfo, primBV *cascadeBucketView) (CascadeDecision, bool) {
-	if !primModel.Disabled || (primBV != nil && (eval.isBucketFrozenForFloor(primBV, profile.hardFloorPct) || primBV.recent429s >= 2)) {
+	if !primModel.Disabled || (primBV != nil && (eval.isBucketFrozenForFloor(primBV, profile.hardFloorPct) || isBucketRateLimited429(primBV))) {
 		return CascadeDecision{}, false
 	}
 	prof := eval.prof
@@ -794,7 +836,7 @@ func tryResolveOpD(eval *cascadeEvalContext, req CascadeRequest, profile cascade
 				}
 			}
 			for _, fbEnum := range fallbacks {
-				if fb, ok := eval.modelByEnum(fbEnum); ok && !fb.Disabled && eval.isModelAvailableForQuotaClass(fb, req.QuotaClass, req.Role, DefaultHardQuotaFloorPct, false, !ver) {
+				if fb, ok := eval.modelByEnum(fbEnum); ok && !fb.Disabled && eval.isModelAvailableForQuotaClass(fb, req.QuotaClass, req.Role, eval.hardFloorForModel(fb), false, !ver) {
 					alias := prof.canonicalAliasForModel(fb)
 					return stickDecision(eval, req, profile, fb, alias, "op_d", true, false,
 						fmt.Sprintf("Op D full primary-3P outage fallback -> %s (%s)", fb.Label, alias)), true
@@ -813,7 +855,7 @@ func tryResolveOpA(eval *cascadeEvalContext, req CascadeRequest, profile cascade
 	reason := "quota/availability spillover"
 	if primFound && primModel.Disabled {
 		reason = fmt.Sprintf("%s disabled", primModel.Label)
-	} else if primBV != nil && primBV.recent429s >= 2 {
+	} else if isBucketRateLimited429(primBV) {
 		reason = fmt.Sprintf("%s hit %d recent 429s", primBV.meta.BucketID, primBV.recent429s)
 	} else if primBV != nil && primBV.quotaKnown {
 		reason = fmt.Sprintf("%s at %.1f%% <= %.0f%% floor", primBV.meta.BucketID, primBV.quotaPct, profile.hardFloorPct)
@@ -832,7 +874,7 @@ func tryResolveOpA(eval *cascadeEvalContext, req CascadeRequest, profile cascade
 			}
 			visited[bv.meta.BucketID] = true
 		}
-		if eval.isModelAvailableForQuotaClass(m, req.QuotaClass, req.Role, DefaultHardQuotaFloorPct, false, rung.overflowOnly) {
+		if eval.isModelAvailableForQuotaClass(m, req.QuotaClass, req.Role, eval.hardFloorForModel(m), false, rung.overflowOnly) {
 			return stickDecision(eval, req, profile, m, rung.alias, "op_a", true, false,
 				fmt.Sprintf("Op A cross-bucket spillover (%s) -> %s (%s)", reason, m.Label, rung.alias)), true
 		}
@@ -903,7 +945,7 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 			return dec, nil
 		}
 	}
-	primHardUnavailable := !primFound || primModel.Disabled || (primBV != nil && (eval.isBucketFrozenForFloor(primBV, profile.hardFloorPct) || primBV.recent429s >= 2))
+	primHardUnavailable := !primFound || primModel.Disabled || (primBV != nil && (eval.isBucketFrozenForFloor(primBV, profile.hardFloorPct) || isBucketRateLimited429(primBV)))
 	if primHardUnavailable && !profile.isAnthropic {
 		if dec, ok := tryResolveOpA(eval, req, profile, primModel, primFound, primBV); ok {
 			return dec, nil
@@ -941,7 +983,7 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 			}
 		}
 		wtuOpBFloor := WTUOpBFloorPct()
-		if !primBV.expired && strings.EqualFold(primBV.meta.Unit, "WTU") && primBV.quotaKnown && primBV.quotaPct > DefaultHardQuotaFloorPct && primBV.quotaPct <= wtuOpBFloor {
+		if !primBV.expired && strings.EqualFold(primBV.meta.Unit, "WTU") && primBV.quotaKnown && primBV.quotaPct > HardQuotaFloorPctForFamily(primBV.meta.Family) && primBV.quotaPct <= wtuOpBFloor {
 			primWeight := prof.modelWTUWeight(primModel.Label, primModel.ModelEnum, "")
 			enumU := strings.ToUpper(strings.TrimSpace(primModel.ModelEnum))
 			if e, ok := prof.lookupModelInfo(primModel); ok {
@@ -962,7 +1004,7 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 		for _, rung := range profile.opCRungs {
 			cand, ok := eval.modelByEnum(rung.enum)
 			if !ok || strings.EqualFold(rung.enum, primModel.ModelEnum) ||
-				!eval.isModelAvailableForQuotaClass(cand, req.QuotaClass, req.Role, DefaultHardQuotaFloorPct, true, rung.overflowOnly) {
+				!eval.isModelAvailableForQuotaClass(cand, req.QuotaClass, req.Role, eval.hardFloorForModel(cand), true, rung.overflowOnly) {
 				continue
 			}
 			candBV := eval.bucketOfModel(cand)
@@ -994,7 +1036,7 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 		primIsProNext := prof.isProNextBucket(primBV.meta.BucketID)
 		primRank := prof.inferCostRank(primModel.Label, primModel.ModelEnum, profile.primaryAlias)
 		leadMargin := NextLeadMarginPct()
-		softFloor := SoftQuotaFloorPct()
+		softFloor := resources.SoftQuotaFloorPctForFamily(primBV.meta.Family)
 		for idx := 1; idx < len(profile.opARungs); idx++ {
 			rung := profile.opARungs[idx]
 			cand, ok := eval.modelByEnum(rung.enum)
@@ -1011,11 +1053,11 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 			}
 			candIsNext := prof.isNextModelBucket(candBV.meta.BucketID)
 			candIsSec := prof.isSecondaryGoogleBucket(candBV.meta.BucketID)
-			candFloor, candRequireSoft := DefaultHardQuotaFloorPct, true
+			candFloor, candRequireSoft := HardQuotaFloorPctForFamily(candBV.meta.Family), true
 			if candIsNext {
 				candRequireSoft = false
 			} else if candIsSec {
-				candFloor, candRequireSoft = DefaultSecondaryScoreFloorPct, false
+				candFloor, candRequireSoft = max(HardQuotaFloorPctForFamily(candBV.meta.Family), DefaultSecondaryScoreFloorPct), false
 			}
 			if !eval.isModelAvailableForQuotaClass(cand, req.QuotaClass, req.Role, candFloor, candRequireSoft, false) {
 				continue
