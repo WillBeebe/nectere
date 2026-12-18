@@ -114,7 +114,10 @@ func TestRunWorktreeHygienePass_ModesShardsAndActiveProtection(t *testing.T) {
 	_, statErr := os.Stat(mOrphan.Path)
 	drReq(t, statErr == nil, "shadow mode must not delete mOrphan")
 
-	commonDir := filepath.Join(repo, ".git")
+	// Git reports the physical path even when the temp directory is a
+	// symlink (for example /var on macOS).
+	commonDir, err := filepath.EvalSymlinks(filepath.Join(repo, ".git"))
+	drReq(t, err == nil, "resolve common Git directory: %v", err)
 	shard, ok, err := activeconv.ReadWorktreeHygieneShard(pluginData, commonDir)
 	drReq(t, err == nil && ok && shard.ManagedClean == 1 && shard.UnmanagedClean == 1 && shard.Fingerprint != "",
 		"unexpected shard: %+v ok=%v err=%v", shard, ok, err)

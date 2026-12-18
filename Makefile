@@ -20,7 +20,7 @@ define bundle-guides
 endef
 DIST_TARBALL := $(DIST_DIR)/nectere-$(TARGET_OS)-$(TARGET_ARCH).tar.gz
 DIST_PLATFORMS := darwin-arm64 darwin-amd64 linux-amd64 linux-arm64
-DIST_ARCHIVES := $(foreach platform,$(DIST_PLATFORMS),nectere-$(platform).tar.gz codex-nectere-$(platform).tar.gz cursor-nectere-$(platform).tar.gz claude-nectere-$(platform).tar.gz claude-nectere-$(platform).mcpb opencode-nectere-$(platform).tar.gz)
+DIST_ARCHIVES := $(foreach platform,$(DIST_PLATFORMS),nectere-$(platform).tar.gz codex-nectere-$(platform).tar.gz cursor-nectere-$(platform).tar.gz claude-nectere-$(platform).tar.gz claude-nectere-$(platform).mcpb opencode-nectere-$(platform).tar.gz agent-plugins-nectere-$(platform).tar.gz)
 
 .PHONY: all build build-tui build-relay test test-race itest-offline itest-live tidy install dist dist-all dist-relay dist-checksums verify-dist-platform dist-darwin-arm64 dist-darwin clean
 
@@ -143,7 +143,7 @@ dist-darwin:
 dist-all:
 	rm -f "$(DIST_DIR)/SHA256SUMS"
 	set -e; for platform in $(DIST_PLATFORMS); do \
-		$(MAKE) dist dist-codex dist-cursor dist-claude dist-claude-mcpb dist-opencode TARGET_OS=$${platform%-*} TARGET_ARCH=$${platform#*-}; \
+		$(MAKE) dist dist-codex dist-cursor dist-claude dist-claude-mcpb dist-opencode dist-agent-plugins TARGET_OS=$${platform%-*} TARGET_ARCH=$${platform#*-}; \
 		$(MAKE) verify-dist-platform TARGET_OS=$${platform%-*} TARGET_ARCH=$${platform#*-}; \
 	done
 	$(MAKE) dist-checksums
@@ -454,6 +454,33 @@ install-claude:
 	rm -rf $(CLAUDE_PLUGIN_LINK)
 	cp -RP $(CLAUDE_DIST_STAGE) $(CLAUDE_PLUGIN_LINK)
 	@echo "Installed Claude plugin bundle: $(CLAUDE_PLUGIN_LINK)"
+
+AGENT_PLUGINS_STAGE := $(DIST_DIR)/staging/agent-plugins-nectere
+AGENT_PLUGINS_TARBALL := $(DIST_DIR)/agent-plugins-nectere-$(TARGET_OS)-$(TARGET_ARCH).tar.gz
+
+.PHONY: agent-plugins agent-plugins-check dist-agent-plugins
+agent-plugins:
+	GOCACHE=$(GOCACHE) go run ./cmd/plugin-gen --target=agent-plugins --out=agent-plugins
+
+agent-plugins-check:
+	GOCACHE=$(GOCACHE) go run ./cmd/plugin-gen --target=agent-plugins --out=agent-plugins --check
+
+dist-agent-plugins: dist-common-bins
+	rm -rf $(AGENT_PLUGINS_STAGE) $(AGENT_PLUGINS_TARBALL)
+	mkdir -p $(AGENT_PLUGINS_STAGE)/bin
+	GOCACHE=$(GOCACHE) go run ./cmd/plugin-gen --target=agent-plugins --out=$(AGENT_PLUGINS_STAGE)
+	set -e; for cmd in $(DIST_COMMON_CMDS); do \
+		cp "$(DIST_COMMON_BIN_STAGE)/$$cmd" "$(AGENT_PLUGINS_STAGE)/bin/$$cmd"; \
+	done
+	chmod +x $(AGENT_PLUGINS_STAGE)/bin/*
+	cp .runtime_version README.md $(AGENT_PLUGINS_STAGE)/
+	mkdir -p $(AGENT_PLUGINS_STAGE)/docs
+	cp -R $(BUNDLE_DOCS) docs/AGENT_PLUGINS.md $(AGENT_PLUGINS_STAGE)/docs/
+	$(call bundle-guides,$(AGENT_PLUGINS_STAGE))
+	mkdir -p $(AGENT_PLUGINS_STAGE)/fides && cp -R fides/testdata $(AGENT_PLUGINS_STAGE)/fides/
+	GOCACHE=$(GOCACHE) go run ./cmd/nectere-ext stage --root . --out $(AGENT_PLUGINS_STAGE) --target $(TARGET_OS)/$(TARGET_ARCH)
+	COPYFILE_DISABLE=1 tar -czf $(AGENT_PLUGINS_TARBALL) -C $(DIST_DIR)/staging agent-plugins-nectere
+	@echo "Packaged $(TARGET_OS)/$(TARGET_ARCH) Agent Plugins bundle: $(AGENT_PLUGINS_TARBALL)"
 
 OPENCODE_CONFIG_BASE := $(if $(OPENCODE_CONFIG_DIR),$(OPENCODE_CONFIG_DIR),$(HOME)/.config/opencode)
 OPENCODE_PLUGIN_LINK ?= $(OPENCODE_CONFIG_BASE)/plugins/opencode-nectere

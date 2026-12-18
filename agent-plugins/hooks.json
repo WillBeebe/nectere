@@ -1,0 +1,50 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/hooks.schema.json",
+  "hooks": {
+    "PostToolUse": [
+      {
+        "args": [
+          "--format=agent-plugins",
+          "post-tool-use"
+        ],
+        "command": "./bin/nectere-hook"
+      }
+    ],
+    "PreToolUse": [
+      {
+        "args": [
+          "--format=agent-plugins",
+          "pre-tool-use"
+        ],
+        "command": "./bin/nectere-hook"
+      }
+    ],
+    "SessionStart": [
+      {
+        "args": [
+          "--format=agent-plugins",
+          "session-start"
+        ],
+        "command": "./bin/nectere-hook"
+      }
+    ],
+    "Stop": [
+      {
+        "args": [
+          "--format=agent-plugins",
+          "stop"
+        ],
+        "command": "./bin/nectere-hook"
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "args": [
+          "--format=agent-plugins",
+          "user-prompt-submit"
+        ],
+        "command": "./bin/nectere-hook"
+      }
+    ]
+  }
+}

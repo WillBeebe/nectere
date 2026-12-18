@@ -1,0 +1,12 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+  "author": {
+    "name": "Will Beebe"
+  },
+  "description": "Coordinate and review multi-agent swarms.",
+  "displayName": "Nectere",
+  "homepage": "https://nectere.fyi",
+  "name": "nectere",
+  "repository": "https://github.com/WillBeebe/nectere",
+  "version": "1.21.0"
+}

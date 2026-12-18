@@ -1,0 +1,15 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json",
+  "mcpServers": {
+    "nectere": {
+      "args": [],
+      "command": "./bin/nectere-mcp",
+      "env": {
+        "NECTERE_AUTO_DAEMON": "1",
+        "NECTERE_DATA_DIR": "${PLUGIN_DATA}",
+        "NECTERE_HOST": "agent-plugins"
+      },
+      "type": "stdio"
+    }
+  }
+}

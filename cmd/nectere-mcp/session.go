@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
@@ -40,6 +41,16 @@ func resolveBridgeSessionID() string {
 		if id := mcp.NormalizeBridgeSessionID(os.Getenv(key)); id != "" {
 			return id
 		}
+	}
+	// Portable clients do not expose a standard session ID to MCP servers.
+	// Give each bridge process its own identity instead of sharing one across
+	// every portable client session on this machine.
+	if strings.EqualFold(strings.TrimSpace(os.Getenv(envNectereHost)), "agent-plugins") {
+		var id [16]byte
+		if _, err := rand.Read(id[:]); err != nil {
+			return ""
+		}
+		return "mcp-bridge-agent-plugins-" + hex.EncodeToString(id[:])
 	}
 	return defaultBridgeSessionID(strings.ToLower(strings.TrimSpace(os.Getenv(envNectereHost))))
 }

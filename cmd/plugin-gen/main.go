@@ -30,10 +30,11 @@ import (
 )
 
 const (
-	TargetAntigravity = "antigravity"
-	TargetCodex       = "codex"
-	TargetCursor      = "cursor"
-	TargetOverlay     = "overlay"
+	TargetAntigravity  = "antigravity"
+	TargetCodex        = "codex"
+	TargetCursor       = "cursor"
+	TargetOverlay      = "overlay"
+	TargetAgentPlugins = "agent-plugins"
 )
 
 // Config holds the inputs for a single plugin-gen run.
@@ -125,7 +126,7 @@ func main() {
 
 func parseFlags() Config {
 	var cfg Config
-	flag.StringVar(&cfg.Target, "target", TargetAntigravity, "generation target: antigravity|codex|cursor|overlay")
+	flag.StringVar(&cfg.Target, "target", TargetAntigravity, "generation target: antigravity|codex|cursor|overlay|agent-plugins")
 	flag.StringVar(&cfg.ProfilePath, "profile", "", "optional path to ModelProfile JSON file (defaults to embedded public profile)")
 	flag.StringVar(&cfg.RepoRoot, "repo", ".", "path to nectere repository root")
 	flag.StringVar(&cfg.OutDir, "out", "", "output directory (required unless --target=codex or --target=cursor)")
@@ -183,11 +184,11 @@ func run(cfg Config) error {
 
 func validateTarget(target string) error {
 	switch strings.ToLower(strings.TrimSpace(target)) {
-	case TargetAntigravity, TargetCodex, TargetCursor, TargetOverlay:
+	case TargetAntigravity, TargetCodex, TargetCursor, TargetOverlay, TargetAgentPlugins:
 		return nil
 	default:
-		return fmt.Errorf("unsupported target %q (want one of: %s, %s, %s, %s)",
-			target, TargetAntigravity, TargetCodex, TargetCursor, TargetOverlay)
+		return fmt.Errorf("unsupported target %q (want one of: %s, %s, %s, %s, %s)",
+			target, TargetAntigravity, TargetCodex, TargetCursor, TargetOverlay, TargetAgentPlugins)
 	}
 }
 
@@ -245,6 +246,8 @@ func Generate(cfg Config) (map[string][]byte, error) {
 		return generateCodex(repoRoot, version, meta, agents, profile)
 	case TargetCursor:
 		return generateCursor(repoRoot, version, meta, agents, profile)
+	case TargetAgentPlugins:
+		return generateAgentPlugins(repoRoot, version, meta)
 	default:
 		return nil, fmt.Errorf("unsupported target %q", target)
 	}

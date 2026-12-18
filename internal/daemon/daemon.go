@@ -27,12 +27,13 @@ import (
 )
 
 const (
-	HostAuto        = "auto"
-	HostAntigravity = activeconv.AntigravityHostID
-	HostCodex       = "codex"
-	HostCursor      = "cursor"
-	HostClaude      = "claude"
-	HostOpenCode    = "opencode"
+	HostAuto         = "auto"
+	HostAntigravity  = activeconv.AntigravityHostID
+	HostCodex        = "codex"
+	HostCursor       = "cursor"
+	HostClaude       = "claude"
+	HostOpenCode     = "opencode"
+	HostAgentPlugins = "agent-plugins"
 
 	DefaultStartupTimeout = 15 * time.Second
 	DefaultStopTimeout    = 5 * time.Second
@@ -126,6 +127,8 @@ func normalizeBuiltinHost(s string) (string, bool) {
 		return HostClaude, true
 	case HostOpenCode, "opencode-cli":
 		return HostOpenCode, true
+	case HostAgentPlugins:
+		return HostAgentPlugins, true
 	default:
 		return s, false
 	}
@@ -441,6 +444,14 @@ func defaultCursorDataDir(home string) string {
 func defaultHostDataDir(host, aliasDataDir string) string {
 	home, _ := os.UserHomeDir()
 	switch host {
+	case HostAgentPlugins:
+		if d := strings.TrimSpace(os.Getenv("PLUGIN_DATA")); d != "" {
+			return filepath.Clean(d)
+		}
+		if home != "" {
+			return filepath.Join(home, ".local", "share", "nectere", "agent-plugins")
+		}
+		return filepath.Join(os.TempDir(), "nectere-agent-plugins")
 	case HostCodex:
 		if codexHome := strings.TrimSpace(os.Getenv("CODEX_HOME")); codexHome != "" {
 			return filepath.Join(filepath.Clean(codexHome), "plugin_data", "codex-nectere")
@@ -958,7 +969,7 @@ func stripEnvKeys(env []string, keys map[string]struct{}) []string {
 func buildDaemonEnv(cfg resolvedConfig) []string {
 	base := os.Environ()
 	switch cfg.host {
-	case HostCodex, HostCursor, HostClaude, HostOpenCode:
+	case HostCodex, HostCursor, HostClaude, HostOpenCode, HostAgentPlugins:
 		base = activeconv.SanitizedSubprocessEnv(base, nil)
 		base = stripEnvKeys(base, map[string]struct{}{
 			"CLAUDECODE":             {},

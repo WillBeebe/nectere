@@ -62,9 +62,9 @@ jobs:
       # Generating stale files during packaging would stamp later Go binaries as modified.
       - name: Check generated plugins before packaging
         run: go test -count=1 -run '^TestCheckedIn.*BundleInSync$' ./cmd/{codex,cursor,claude,opencode}-gen
-      - name: Build and verify all six plugin bundles
+      - name: Build and verify plugin bundles
         run: |
-          make dist dist-codex dist-cursor dist-claude dist-claude-mcpb dist-opencode
+          make dist dist-codex dist-cursor dist-claude dist-claude-mcpb dist-opencode dist-agent-plugins
           make verify-dist-platform
       - name: Smoke-test the packaged Linux binaries
         if: matrix.os == 'linux' && matrix.arch == 'amd64'
@@ -98,6 +98,7 @@ jobs:
             dist/claude-nectere-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
             dist/claude-nectere-${{ matrix.os }}-${{ matrix.arch }}.mcpb
             dist/opencode-nectere-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
+            dist/agent-plugins-nectere-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
           compression-level: 0
           overwrite: true
@@ -114,7 +115,7 @@ jobs:
           pattern: release-*-*
           path: dist
           merge-multiple: true
-      - name: Generate checksums for all twenty-four archives
+      - name: Generate checksums for all archives
         run: make dist-checksums
       - uses: actions/upload-artifact@v7
         with:

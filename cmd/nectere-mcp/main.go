@@ -157,6 +157,8 @@ func newMCPBridge() *mcpBridge {
 	tr.IdleConnTimeout = 90 * time.Second
 	discover := mcp.DiscoverRuntime
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(envNectereHost))) {
+	case daemon.HostAgentPlugins:
+		discover = activeconv.DiscoverAgentPluginsRuntime
 	case daemon.HostCodex, "openai-codex":
 		discover = activeconv.DiscoverCodexRuntime
 	case daemon.HostClaude, "claude-code", "claude-cli":

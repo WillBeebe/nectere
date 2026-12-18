@@ -14,12 +14,13 @@ import (
 )
 
 const (
-	hookFormatAuto        = "auto"
-	hookFormatAntigravity = activeconv.AntigravityHostID
-	hookFormatCodex       = "codex"
-	hookFormatCursor      = "cursor"
-	hookFormatClaude      = "claude"
-	hookFormatOpenCode    = "opencode"
+	hookFormatAuto         = "auto"
+	hookFormatAntigravity  = activeconv.AntigravityHostID
+	hookFormatCodex        = "codex"
+	hookFormatCursor       = "cursor"
+	hookFormatClaude       = "claude"
+	hookFormatOpenCode     = "opencode"
+	hookFormatAgentPlugins = "agent-plugins"
 )
 
 type codexHookInput struct {

@@ -79,7 +79,7 @@ For a specific commit on `main` or a pull request, download `release-<os>-<arch>
 
 Enable **Nectere** (`nectere`) in Antigravity under **Customizations → Installed → Plugins**, then type `/nectere` in chat or open **Nectere** in the Sidebar / AuxPane toolbar.
 
-### Build & Install from Source (All 5 Harnesses)
+### Build & Install from Source
 
 ```bash
 git clone https://github.com/WillBeebe/nectere.git
@@ -101,9 +101,14 @@ make install-codex         # see docs/CODEX_DRIVER.md
 
 # OpenCode CLI / Desktop / Web
 make install-opencode      # see docs/OPENCODE_DRIVER.md
+
+# Portable Agent Plugins 1.1 bundle
+make dist-agent-plugins    # see docs/AGENT_PLUGINS.md
 ```
 
 Each install target builds zero-CGo Go binaries without clobbering existing host configuration. Verify any local daemon with `bin/dag-ctl daemon status --host <host> --json`, or package host-specific release archives with `make dist-cursor`, `make dist-claude`, `make dist-claude-mcpb`, `make dist-codex`, and `make dist-opencode`.
+
+The [portable plugin](docs/AGENT_PLUGINS.md) is distributed as a separate archive from this repository.
 
 For a quick check while editing swarm policy, run `make test-swarm-fast`. It exercises eight packages without starting a swarm. Use `go test -short -count=1 ./internal/swarm` for the manager and integration tests. The [consolidation plan](docs/plans/nectere-consolidation.md) explains the full cryptography, race and scale checks.
 

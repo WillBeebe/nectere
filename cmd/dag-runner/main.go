@@ -186,7 +186,7 @@ func parseRunnerFlags(args []string) (runnerOptions, bool, error) {
 	}
 	norm := harness.NormalizeHost(opts.Host)
 	switch norm {
-	case harness.HostAuto, harness.HostAntigravity, harness.HostCodex, harness.HostCursor, harness.HostClaude, harness.HostOpenCode:
+	case harness.HostAuto, harness.HostAntigravity, harness.HostCodex, harness.HostCursor, harness.HostClaude, harness.HostOpenCode, "agent-plugins":
 		opts.Host = norm
 		return opts, false, nil
 	default:
@@ -546,11 +546,19 @@ func main() {
 	mcpURL := fmt.Sprintf("http://127.0.0.1:%d/mcp", actualPort)
 
 	var swarmMgrRef atomic.Pointer[swarm.Manager]
-	driverCfg := buildDriverConfig(host, pluginRoot, dataDir, pluginDataDir, agentsDir, mcpURL, token, hmacKey, &swarmMgrRef)
+	driverHost := host
+	if host == "agent-plugins" {
+		// The portable format describes a plugin, not a worker runtime.
+		// Select a native driver explicitly when local workers are needed.
+		if configured := strings.TrimSpace(os.Getenv("NECTERE_WORKER_HOST")); configured != "" {
+			driverHost = harness.NormalizeHost(configured)
+		}
+	}
+	driverCfg := buildDriverConfig(driverHost, pluginRoot, dataDir, pluginDataDir, agentsDir, mcpURL, token, hmacKey, &swarmMgrRef)
 	drvCtx, drvCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	drv := openRuntimeDriver(drvCtx, driverCfg)
 	drvCancel()
-	if drvMeta := drv.DriverMeta(); strings.TrimSpace(drvMeta.Name) != "" {
+	if drvMeta := drv.DriverMeta(); host != "agent-plugins" && strings.TrimSpace(drvMeta.Name) != "" {
 		host = drvMeta.Name
 	}
 
@@ -1044,6 +1052,12 @@ func (d *offlineDriver) DriverMeta() harness.Meta {
 	streamHTTP := false
 	threadFork := true
 	switch d.host {
+	case "agent-plugins":
+		display = "Agent Plugins (offline)"
+		auxPane = false
+		proactiveQuota = false
+		crossFamily = false
+		threadFork = false
 	case harness.HostCodex:
 		display = "OpenAI Codex (offline)"
 		auxPane = false

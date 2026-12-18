@@ -39,6 +39,8 @@ func normalizeBuiltinHookFormat(s string) (string, bool) {
 		return hookFormatAntigravity, true
 	case hookFormatCodex, "openai-codex":
 		return hookFormatCodex, true
+	case hookFormatAgentPlugins:
+		return hookFormatAgentPlugins, true
 	case hookFormatCursor, "cursor-cli", "cursor-agent":
 		return hookFormatCursor, true
 	case hookFormatClaude, "claude-code", "claude-cli":
@@ -170,6 +172,7 @@ type hookInput struct {
 	additionalEdits      []string      // local size checks only, never forwarded to the sidecar
 	codex                bool
 	claude               bool
+	agentPlugins         bool
 }
 
 func main() {
@@ -180,6 +183,24 @@ func main() {
 		return
 	}
 	raw, err := io.ReadAll(io.LimitReader(os.Stdin, 4<<20))
+	if format == hookFormatAgentPlugins {
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "read portable hook input:", err)
+			os.Exit(1)
+		}
+		out, err := handleAgentPluginsHook(rawEvent, raw)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "portable hook:", err)
+			os.Exit(1)
+		}
+		if out != nil {
+			if err := json.NewEncoder(os.Stdout).Encode(out); err != nil {
+				fmt.Fprintln(os.Stderr, "write portable hook result:", err)
+				os.Exit(1)
+			}
+		}
+		return
+	}
 	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
 		fmt.Println("{}")
 		return
@@ -324,6 +345,9 @@ func handlePreToolUse(in hookInput) map[string]any {
 }
 
 func (in hookInput) discoverRuntime() (*activeconv.RuntimeInfo, string, error) {
+	if in.agentPlugins {
+		return activeconv.DiscoverAgentPluginsRuntime()
+	}
 	if in.codex {
 		return activeconv.DiscoverCodexRuntime()
 	}
