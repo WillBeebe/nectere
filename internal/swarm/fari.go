@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -45,6 +47,7 @@ type FariThread struct {
 	Decision string `json:"decision,omitempty"`
 	Root     string `json:"root,omitempty"`
 	Count    int    `json:"count"`
+	Acked    int    `json:"acked,omitempty"` // inbox only: frames the caller confirmed with after_seq
 }
 
 type FariResponse struct {
@@ -64,21 +67,37 @@ type conversation struct {
 	grants   [2]string
 	stream   [2]*fari.Stream
 	wire     *link.Mesh
+	log      *fariThreadLog // set only for a durable thread
 	ids      []string
 	root     string
 	inFlight int
-	mu       sync.Mutex // leaf lock; drop before acquiring ls.mu to publish
+	mu       sync.Mutex      // leaf lock; drop before acquiring ls.mu to publish
+	acked    [2]atomic.Int64 // per side, the highest after_seq that member has read from
 	closed   atomic.Bool
 }
 
 func (c *conversation) close() {
 	c.closed.Store(true)
 	c.mu.Lock()
-	wire := c.wire
-	c.wire = nil
+	wire, stored := c.wire, c.log
+	c.wire, c.log = nil, nil
 	c.mu.Unlock()
 	if wire != nil {
 		wire.Close()
+	}
+	if stored != nil {
+		stored.release()
+	}
+}
+
+// forgetLog keeps the conversation in memory and stops storing its turns.
+func (c *conversation) forgetLog() {
+	c.mu.Lock()
+	stored := c.log
+	c.log = nil
+	c.mu.Unlock()
+	if stored != nil {
+		stored.retire()
 	}
 }
 
@@ -209,6 +228,11 @@ func (ls *liveSwarm) closeFariLocked(draft string) {
 			thread.close()
 		}
 	}
+	// An ended swarm keeps nothing, including threads this run never loaded.
+	// A daemon that is only stopping leaves an active swarm's threads in place.
+	if draft == "" && !ls.active.Load() && ls.dir != "" {
+		_ = removeFariThreads(ls.swarmID, filepath.Join(ls.dir, fariThreadDir), "swarm ended")
+	}
 }
 
 func (ls *liveSwarm) fariInboxLocked(caller *MemberRecord, session RemoteFariSession, bridge fariSessionBridge) *FariResponse {
@@ -225,7 +249,7 @@ func (ls *liveSwarm) fariInboxLocked(caller *MemberRecord, session RemoteFariSes
 		if other, ok := ls.fariParticipantLocked(bridge, peer); !ok || peer.PublicID != scope.Writers[1-i] || c.grants[1-i] != other.SessionID {
 			continue
 		}
-		t := FariThread{Peer: peer.Name, Decision: scope.Decision, Root: c.root, Count: len(c.ids)}
+		t := FariThread{Peer: peer.Name, Decision: scope.Decision, Root: c.root, Count: len(c.ids), Acked: int(c.acked[i].Load())}
 		if scope.Draft != "" {
 			if ls.scriptum == nil || ls.scriptum.draftID != scope.Draft {
 				continue
@@ -260,6 +284,9 @@ func (m *Manager) fari(ctx context.Context, swarmID, callerConvID string, req Fa
 	}
 	ls, caller, err := m.resolveSwarmAndMember(swarmID, callerConvID)
 	if err != nil {
+		return nil, err
+	}
+	if err := m.syncFariThreads(ls); err != nil {
 		return nil, err
 	}
 	bridge := m.fariSessionBridge()
@@ -339,9 +366,19 @@ func (m *Manager) fari(ctx context.Context, swarmID, callerConvID string, req Fa
 		if limit == 0 {
 			limit = DefaultFariReadLimit
 		}
+		// after_seq is also a cumulative acknowledgement: the caller holds
+		// every frame up to it. The cursor never moves back.
+		var cursor *fariThreadLog
+		if int64(start) > c.acked[side].Load() {
+			c.acked[side].Store(int64(start))
+			cursor = c.log
+		}
 		ids := slices.Clone(c.ids[start:min(start+limit, len(c.ids))])
 		stream := c.stream[side]
 		ls.mu.Unlock()
+		if cursor != nil {
+			cursor.saveAcked(&c.acked)
+		}
 		page, err := res.readPage(ctx, stream, ids)
 		if err != nil || session.SessionID == "" && recipient.SessionID == "" {
 			return page, err
@@ -394,6 +431,11 @@ func (m *Manager) fari(ctx context.Context, swarmID, callerConvID string, req Fa
 	if c == nil {
 		ls.fariSeq++
 		c = &conversation{id: ls.fariSeq, names: names, grants: grants}
+		// Only a thread between two local members is stored. A remote grant
+		// and a Scriptum draft both end with the daemon that issued them.
+		if ls.fariAEAD != nil && grants == [2]string{} && scope.Draft == "" {
+			c.log = m.newFariThreadLog(ls, ls.fariAEAD, scope, names)
+		}
 		if ls.fari == nil {
 			ls.fari = make(map[fariScope]*conversation)
 		}
@@ -538,17 +580,28 @@ func (c *conversation) deliver(ctx context.Context, bundle string, pubs [2]nex.P
 			c.closed.Store(true)
 			return fari.Frame{}, err
 		}
-		var streams [2]*fari.Stream
-		for i := range streams {
-			streams[i], err = fari.NewV1(call, bundle, pubs[0], pubs[1])
-			if err != nil {
-				wire.Close()
-				c.closed.Store(true)
-				return fari.Frame{}, err
+		// A restored conversation already has its replicas. They stay pinned
+		// to the stored call and only need a fresh handset to carry packets.
+		if c.stream[0] == nil {
+			var streams [2]*fari.Stream
+			for i := range streams {
+				streams[i], err = fari.NewV1(call, bundle, pubs[0], pubs[1])
+				if err != nil {
+					wire.Close()
+					c.closed.Store(true)
+					return fari.Frame{}, err
+				}
 			}
+			if c.log != nil {
+				if err := c.log.begin(call, bundle); err != nil {
+					wire.Close()
+					c.closed.Store(true)
+					return fari.Frame{}, err
+				}
+			}
+			c.stream = streams
 		}
 		c.wire = wire
-		c.stream = streams
 	}
 	if err := ctx.Err(); err != nil {
 		return fari.Frame{}, err
@@ -560,6 +613,13 @@ func (c *conversation) deliver(ctx context.Context, bundle string, pubs [2]nex.P
 	wire, err := c.wire.Send(ctx, side, 1-side, raw)
 	if err == nil {
 		frame, err = c.stream[1-side].Open(pubs[side].ID(), wire)
+	}
+	if err == nil && c.log != nil && frame.Root == c.stream[side].Root() {
+		// The turn is published only after its packet is on disk. A failed
+		// write is as uncertain as a failed delivery.
+		if err = c.log.append(pubs[side].ID(), wire); err != nil {
+			log.Printf("[swarm] fari: store thread turn: %v", err)
+		}
 	}
 	if err != nil || frame.Root != c.stream[side].Root() {
 		c.closed.Store(true)

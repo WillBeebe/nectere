@@ -125,6 +125,10 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now ada-fari-receiver.service ada-fari-sender.service
 ```
 
+The units are paired with `PartOf=`. Stopping or restarting either
+handset does the same to the other, and a crash of one restarts both.
+A new circuit always starts from two fresh processes.
+
 Mount only the socket directory read-only into Ada at `/run/ada-fari`.
 Use `/run/ada-fari/inbox.sock` in Ada's configuration with a single exact
 principal. To retire the route, remove both Ada settings through the normal
@@ -416,6 +420,7 @@ does not reverse inference charges or erase messages already delivered.
   its own local socket, and Nectere connects to its own loopback daemon.
 * Closing either gateway retires its circuit. A disconnected exchange
   requires a restart. Use a service supervisor for long-running deployments.
+  The [example services](../deploy/fari-gateway/) restart the pair together.
 
 ## Verify without a paid request
 

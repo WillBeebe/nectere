@@ -2,6 +2,7 @@ package swarm
 
 import (
 	"context"
+	"crypto/cipher"
 	"errors"
 	"fmt"
 	"io"
@@ -114,6 +115,7 @@ type liveSwarm struct {
 	scriptum   *scriptumSession            // one optional in-memory edit session, guarded by mu
 	codex      *codexSession               // independent signed swarm memory, guarded by mu
 	fari       map[fariScope]*conversation // private pair streams, guarded by mu
+	fariAEAD   cipher.AEAD                 // seals stored threads; nil unless durable threads are on, guarded by mu
 	localCoord localCoordination           // shared in-memory Comlink call for local signed operations
 	fariState  *fariProjection             // optional, detached replay projection guarded by mu
 
@@ -137,6 +139,7 @@ type liveSwarm struct {
 	verifierPlaceMu      sync.Mutex // serializes verifier placement selection strictly outside mu; never nested across swarms
 	bbMu                 sync.Mutex
 	v3Mu                 sync.Mutex
+	fariSyncMu           sync.Mutex // serializes restoring or removing stored threads strictly outside mu
 	witnessRR            uint64
 	fariSeq              uint64
 	cachedEffSeq         uint64
@@ -150,6 +153,7 @@ type liveSwarm struct {
 	active               atomic.Bool
 	dirty                atomic.Bool
 	idxDirty             atomic.Bool
+	fariSynced           atomic.Int32 // durable thread setting last applied to this swarm
 	boardLoaded          bool
 	cachedEffValid       bool
 	cachedHasOwnedPaths  bool
@@ -286,6 +290,7 @@ type Manager struct {
 	lastSyncedSwarmCount int
 	brainDirDenied       atomic.Bool
 	closing              atomic.Bool
+	fariDurable          atomic.Bool
 	flushStopped         bool
 	archiveClosed        bool
 	fariPoolClosed       bool
@@ -600,6 +605,10 @@ func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBac
 	if err := modelguide.Err(); err != nil {
 		return nil, fmt.Errorf("model guides: %w", err)
 	}
+	fariDurable, err := fariDurableFromEnv()
+	if err != nil {
+		return nil, err
+	}
 	policy, releasePolicy, err := obligations.Activate(dataDir)
 	if err != nil {
 		return nil, err
@@ -699,6 +708,7 @@ func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBac
 	m.dynamicModel = newDynamicModelController(m)
 	m.contextCompact = newContextCompactController(m)
 	m.maxLocalActive.Store(int64(maxLocal))
+	m.fariDurable.Store(fariDurable)
 	m.bucketCtrl.SetModelProfile(driverModelProfile(ls))
 	m.congestion.Store(DefaultCongestionLoader())
 	m.effects = newEffectManagerState(m)
