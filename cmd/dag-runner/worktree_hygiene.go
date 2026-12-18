@@ -71,14 +71,14 @@ func hygieneBaseDirs(pluginDataDir string) []string {
 }
 
 func runWorktreeHygienePass(ctx context.Context, pluginDataDir string, wtMgr *worktree.Manager, swarmMgr *swarm.Manager, surface string) *worktree.HygieneReport {
-	mode := activeconv.ParseAdvisoryMode(activeconv.EnvAdvWorktree, activeconv.AdvisoryShadow)
+	mode := activeconv.ParseAdvisoryMode(activeconv.EnvAdvWorktree, activeconv.DefaultWorktreeCleanupMode)
 	if mode == activeconv.AdvisoryOff {
 		return nil
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	passCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	passCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
 	baseDirs := hygieneBaseDirs(pluginDataDir)

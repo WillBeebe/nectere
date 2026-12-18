@@ -18,7 +18,10 @@ import (
 	"time"
 )
 
-const testVerifierTieringLaunchSec uint64 = 1797552000 // 2026-12-18T00:00:00Z
+const (
+	testVerifierTieringLaunchSec uint64 = 1797552000 // 2026-12-18T00:00:00Z
+	testWave2LaunchSec           uint64 = 1797580800 // 2026-12-18T08:00:00Z
+)
 
 func TestExperimentScheduleFiles_NoSQLiteImportAndStructLayout(t *testing.T) {
 	fset := token.NewFileSet()
@@ -133,14 +136,17 @@ func TestEvaluateExperimentSchedule_LiveAndPreWindow(t *testing.T) {
 		"exp-wtu-ver-rotate-2": {
 			flagKey: "wtu_verifier_rotate_2", layer: "verifier_lifecycle", layerMode: LayerModeOrthogonal,
 			primaryMetric: "wtu_consumed_est", bucketStart: 0, bucketEnd: 100,
+			windowStart: testWave2LaunchSec,
 		},
 		"exp-3p-pace-envelope": {
 			flagKey: "3p_pace_envelope", layer: "quota_pacing", layerMode: LayerModeOrthogonal,
 			primaryMetric: "wtu_consumed_est", bucketStart: 0, bucketEnd: 100,
+			windowStart: testWave2LaunchSec,
 		},
 		"exp-gemini-call-balance": {
 			flagKey: "gemini_call_balance", layer: "cascade_scoring", layerMode: LayerModeOrthogonal,
 			primaryMetric: "trimmed_mean_cost_usd", bucketStart: 0, bucketEnd: 100,
+			windowStart: testWave2LaunchSec,
 		},
 		"exp-dual-google-verify-std": {
 			flagKey: "dual_google_verify_std", layer: "verification", layerMode: LayerModeExclusive,
@@ -149,14 +155,16 @@ func TestEvaluateExperimentSchedule_LiveAndPreWindow(t *testing.T) {
 		"exp-free-flash-precheck": {
 			flagKey: "flash_precheck_witness", layer: "verify_staging", layerMode: LayerModeOrthogonal,
 			primaryMetric: "wtu_consumed_est", bucketStart: 0, bucketEnd: 100,
+			windowStart: testWave2LaunchSec,
 		},
 		"exp-fari-candidate-emit": {
 			flagKey: "fari_candidate_telemetry", layer: "code_hygiene", layerMode: LayerModeOrthogonal,
 			primaryMetric: "trimmed_mean_cost_usd", bucketStart: 0, bucketEnd: 100,
+			windowStart: testWave2LaunchSec,
 		},
 	}
 
-	checkAt := func(t *testing.T, ts time.Time, expectLive bool) {
+	checkAt := func(t *testing.T, ts time.Time, wantLiveCount int) {
 		t.Helper()
 		entries, err := EvaluateExperimentSchedule(ts)
 		if err != nil {
@@ -165,6 +173,7 @@ func TestEvaluateExperimentSchedule_LiveAndPreWindow(t *testing.T) {
 		if len(entries) != 7 {
 			t.Fatalf("got %d entries, want 7", len(entries))
 		}
+		nowSec := uint64(max(0, ts.UTC().Unix()))
 		liveCount := 0
 		for _, e := range entries {
 			w, ok := wantMeta[e.ExperimentID]
@@ -172,7 +181,7 @@ func TestEvaluateExperimentSchedule_LiveAndPreWindow(t *testing.T) {
 				t.Fatalf("unexpected experiment_id %q", e.ExperimentID)
 			}
 			wantState := ExperimentStateDraft
-			if expectLive && w.liveAtLaunch {
+			if w.windowStart > 0 && nowSec >= w.windowStart {
 				wantState = ExperimentStateRunning
 				liveCount++
 			}
@@ -194,26 +203,28 @@ func TestEvaluateExperimentSchedule_LiveAndPreWindow(t *testing.T) {
 				t.Errorf("%s expected non-empty reason and description: %+v", e.ExperimentID, e)
 			}
 		}
-		wantLiveCount := 0
-		if expectLive {
-			wantLiveCount = 1
-		}
 		if liveCount != wantLiveCount {
 			t.Fatalf("liveCount=%d, want %d", liveCount, wantLiveCount)
 		}
 	}
 
 	t.Run("pre_window_draft", func(t *testing.T) {
-		checkAt(t, time.Unix(int64(testVerifierTieringLaunchSec-1), 0).UTC(), false)
+		checkAt(t, time.Unix(int64(testVerifierTieringLaunchSec-1), 0).UTC(), 0)
 	})
 	t.Run("pre_epoch_negative_time", func(t *testing.T) {
-		checkAt(t, time.Unix(-100, 0).UTC(), false)
+		checkAt(t, time.Unix(-100, 0).UTC(), 0)
 	})
 	t.Run("exact_launch_boundary", func(t *testing.T) {
-		checkAt(t, time.Unix(int64(testVerifierTieringLaunchSec), 0).UTC(), true)
+		checkAt(t, time.Unix(int64(testVerifierTieringLaunchSec), 0).UTC(), 1)
+	})
+	t.Run("before_wave2_boundary", func(t *testing.T) {
+		checkAt(t, time.Unix(int64(testWave2LaunchSec-1), 0).UTC(), 1)
+	})
+	t.Run("exact_wave2_boundary", func(t *testing.T) {
+		checkAt(t, time.Unix(int64(testWave2LaunchSec), 0).UTC(), 6)
 	})
 	t.Run("post_window_live", func(t *testing.T) {
-		checkAt(t, time.Unix(int64(testVerifierTieringLaunchSec+86400), 0).UTC(), true)
+		checkAt(t, time.Unix(int64(testVerifierTieringLaunchSec+86400), 0).UTC(), 6)
 	})
 }
 
@@ -714,4 +725,69 @@ func TestExperimentScheduleKeepsRunningRampUntilForcedOrWindowChanges(t *testing
 	}
 	syncAt(launch.Add(-time.Hour), false, 50, ExperimentStateDraft)
 	syncAt(launch, false, 50, ExperimentStateRunning)
+}
+
+func TestSyncExperimentScheduleFromFari_PreservesManualRunningWhenWindowUnchanged(t *testing.T) {
+	ctx := context.Background()
+	st := openTestExperimentStore(t)
+	wave1Now := time.Unix(int64(testVerifierTieringLaunchSec+100), 0).UTC()
+
+	if _, err := st.SyncExperimentScheduleFromFari(ctx, wave1Now, false); err != nil {
+		t.Fatalf("initial sync: %v", err)
+	}
+	// Manually resume a draft experiment before wave 2 starts.
+	if _, err := st.SetExperimentState(ctx, "exp-3p-pace-envelope", ExperimentStateRunning); err != nil {
+		t.Fatalf("resume exp-3p-pace-envelope: %v", err)
+	}
+
+	// Non-forced same-SHA sync while the entry's window is unchanged preserves running.
+	resSame, err := st.SyncExperimentScheduleFromFari(ctx, wave1Now.Add(time.Minute), false)
+	if err != nil {
+		t.Fatalf("same-SHA sync: %v", err)
+	}
+	if resSame.AppliedCount != 0 || resSame.SkippedCount != 1 || resSame.HistoryAppended {
+		t.Fatalf("expected 0 applied, 1 skipped, no history append; got %+v", resSame)
+	}
+	if got, err := st.GetExperiment(ctx, "exp-3p-pace-envelope"); err != nil || got.State != ExperimentStateRunning {
+		t.Fatalf("exp-3p-pace-envelope got %+v err=%v, want preserved running", got, err)
+	}
+
+	// Explicit force=true reconciles back to draft even on the same SHA.
+	resForce, err := st.SyncExperimentScheduleFromFari(ctx, wave1Now.Add(2*time.Minute), true)
+	if err != nil {
+		t.Fatalf("forced sync: %v", err)
+	}
+	if resForce.AppliedCount != 1 || resForce.SkippedCount != 0 || !resForce.HistoryAppended {
+		t.Fatalf("expected 1 forced update, got %+v", resForce)
+	}
+	if got, err := st.GetExperiment(ctx, "exp-3p-pace-envelope"); err != nil || got.State != ExperimentStateDraft {
+		t.Fatalf("exp-3p-pace-envelope after force: %+v err=%v, want draft", got, err)
+	}
+
+	// Re-resume, then advance to a new compiled schedule SHA -> reconciles back to draft.
+	if _, err := st.SetExperimentState(ctx, "exp-3p-pace-envelope", ExperimentStateRunning); err != nil {
+		t.Fatalf("re-resume exp-3p-pace-envelope: %v", err)
+	}
+	if _, err := st.writeDB.ExecContext(ctx, `UPDATE jev_experiment_schedule_history SET schedule_sha256 = ?`, strings.Repeat("c", 64)); err != nil {
+		t.Fatalf("rewrite schedule_sha256: %v", err)
+	}
+	resNewSHA, err := st.SyncExperimentScheduleFromFari(ctx, wave1Now.Add(3*time.Minute), false)
+	if err != nil {
+		t.Fatalf("new-SHA sync: %v", err)
+	}
+	if resNewSHA.AppliedCount != 1 || resNewSHA.SkippedCount != 0 || !resNewSHA.HistoryAppended {
+		t.Fatalf("expected 1 applied on new SHA, got %+v", resNewSHA)
+	}
+
+	// At wave 2 launch, all 5 orthogonal experiments activate while exp-dual-google-verify-std stays draft.
+	resWave2, err := st.SyncExperimentScheduleFromFari(ctx, time.Unix(int64(testWave2LaunchSec), 0).UTC(), false)
+	if err != nil {
+		t.Fatalf("wave2 sync: %v", err)
+	}
+	if resWave2.AppliedCount != 5 || !resWave2.HistoryAppended {
+		t.Fatalf("expected 5 wave2 activations, got %+v", resWave2)
+	}
+	if got, err := st.GetExperiment(ctx, "exp-dual-google-verify-std"); err != nil || got.State != ExperimentStateDraft {
+		t.Fatalf("exp-dual-google-verify-std after wave2: %+v err=%v, want draft", got, err)
+	}
 }

@@ -331,6 +331,36 @@ func LeaveNoTraceAdvice() string {
 	return "Leave no trace. Before you report, remove what you created outside your owned paths: temp dirs, scratch worktrees or clones, build outputs and background processes. If something has to stay, name it and say why in your report. Run builds and tests through `nex_verify_run` when you can; it shares results and cleans up after itself. Never delete anything you did not create."
 }
 
+// MergedWorktreeAdvice is the default-on coordinator closeout rule for linked
+// scratch worktrees, mirroring FileLengthAdvice and LeaveNoTraceAdvice.
+// Returns "" when NECTERE_HYGIENE_ADVISORIES=0 or NECTERE_ADV_WORKTREE=off.
+func MergedWorktreeAdvice(linkedPaths ...string) string {
+	if strings.TrimSpace(os.Getenv(EnvHygieneAdvisories)) == "0" ||
+		ParseAdvisoryMode(EnvAdvWorktree, DefaultWorktreeCleanupMode) == AdvisoryOff {
+		return ""
+	}
+	var paths []string
+	for _, raw := range linkedPaths {
+		p := strings.TrimSpace(strings.NewReplacer("\r", "", "\n", "").Replace(raw))
+		if p == "" {
+			continue
+		}
+		clean := filepath.Clean(p)
+		if !slices.Contains(paths, clean) {
+			paths = append(paths, clean)
+		}
+	}
+	target := ""
+	if len(paths) > 0 {
+		quoted := make([]string, len(paths))
+		for i, p := range paths {
+			quoted[i] = "`" + p + "`"
+		}
+		target = " (" + strings.Join(quoted, ", ") + ")"
+	}
+	return fmt.Sprintf("Worktree cleanup: after landing changes from a linked scratch worktree you created%s — via merge, or rebase verified patch-identical with `git cherry` — confirm it is clean and immediately remove it (`git worktree remove <path> && git worktree prune`) and delete the merged local branch. Do not leave merged scratch worktrees behind or wait to be asked. Leave dirty, unmerged, or peer-owned worktrees untouched.", target)
+}
+
 // FormatBytes renders n with a binary unit (B, KiB, MiB, GiB, TiB).
 func FormatBytes(n int64) string {
 	if n < 1024 {
