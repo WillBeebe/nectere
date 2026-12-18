@@ -470,9 +470,9 @@ func upsertExperimentInTx(ctx context.Context, tx *sql.Tx, spec ExperimentSpec) 
 //
 // When force is false:
 //   - killed, rolled_back, and graduated experiments are never silently revived.
-//   - running, baking, awaiting_graduation_approval, and paused experiments are preserved
-//     while the latest history row already records the current schedule SHA.
-//   - the running percentage and slice survive an unchanged scheduled window.
+//   - running, baking, awaiting_graduation_approval, and paused experiments are
+//     preserved while the latest history row already records the current schedule
+//     SHA (and, for running experiments, the entry's scheduled window is unchanged).
 func (s *Store) SyncExperimentScheduleFromFari(ctx context.Context, now time.Time, force bool) (ExperimentScheduleSyncResult, error) {
 	if s == nil || s.closed.Load() || s.writeDB == nil {
 		return ExperimentScheduleSyncResult{}, errNilStore
@@ -614,13 +614,15 @@ func (s *Store) SyncExperimentScheduleFromFari(ctx context.Context, now time.Tim
 					skipped = append(skipped, entry.ExperimentID)
 					continue
 				}
-				// The schedule specifies initial traffic. Respect subsequent ramp
-				// decisions until the source or this entry's launch window changes.
-				if existing.State == ExperimentStateRunning && entry.State == ExperimentStateRunning && slices.Contains(previous, entry) {
+				// Preserve running manual resumes and ramp percentages until force=true,
+				// the compiled schedule SHA changes, or this entry's scheduled window changes.
+				entryUnchanged := slices.Contains(previous, entry)
+				if existing.State == ExperimentStateRunning && entry.State == ExperimentStateRunning && entryUnchanged {
 					entry.TreatmentPct = existing.TreatmentPct
 					entry.BucketStart, entry.BucketEnd = existing.BucketStart, existing.BucketEnd
 				}
-				if isProtectedManualScheduleState(existing.State) && hasHistory && lastScheduleSHA == sha {
+				if isProtectedManualScheduleState(existing.State) && hasHistory && lastScheduleSHA == sha &&
+					(existing.State != ExperimentStateRunning || entryUnchanged) {
 					skipped = append(skipped, entry.ExperimentID)
 					continue
 				}
