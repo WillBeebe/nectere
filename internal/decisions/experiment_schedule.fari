@@ -1,0 +1,153 @@
+fari 2
+# Cryptographically hash-pinned experiment schedule for Nectere.
+# Only exp-3p-verifier-tiering is live (running at 50% for now_sec >= 1797552000,
+# i.e. 2026-12-18T00:00:00Z). All other 6 experiments remain staged in draft at 50%.
+#
+# Exclusive layer note: exp-3p-verifier-tiering currently occupies [0, 100) in the
+# exclusive "verification" layer. Narrow exp-3p-verifier-tiering to [0, 50) before
+# enabling exp-dual-google-verify-std ([50, 100)) concurrently.
+
+decision state_for
+    input experiment_id ""
+    input now_sec 0
+    match experiment_id | now_sec
+        "exp-3p-verifier-tiering"    | >= 1797552000 -> grant "running" because "live window active since 2026-12-18T00:00:00Z"
+        "exp-3p-verifier-tiering"    | _             -> grant "draft" because "before scheduled start window"
+        "exp-wtu-ver-rotate-2"       | _             -> grant "draft" because "staged draft awaiting verifier rotation launch"
+        "exp-3p-pace-envelope"       | _             -> grant "draft" because "staged draft awaiting quota pacing launch"
+        "exp-gemini-call-balance"    | _             -> grant "draft" because "staged draft awaiting cascade call balance launch"
+        "exp-dual-google-verify-std" | _             -> grant "draft" because "staged draft exclusive with exp-3p-verifier-tiering"
+        "exp-free-flash-precheck"    | _             -> grant "draft" because "staged draft awaiting flash precheck witness launch"
+        "exp-fari-candidate-emit"    | _             -> grant "draft" because "staged draft awaiting fari candidate telemetry launch"
+        _                            | _             -> deny because "unknown experiment_id"
+    end
+end
+
+decision pct_for
+    input experiment_id ""
+    input now_sec 0
+    match experiment_id | now_sec
+        "exp-3p-verifier-tiering"    | _ -> grant "50" because "50% treatment allocation"
+        "exp-wtu-ver-rotate-2"       | _ -> grant "50" because "50% staged treatment allocation"
+        "exp-3p-pace-envelope"       | _ -> grant "50" because "50% staged treatment allocation"
+        "exp-gemini-call-balance"    | _ -> grant "50" because "50% staged treatment allocation"
+        "exp-dual-google-verify-std" | _ -> grant "50" because "50% staged treatment allocation"
+        "exp-free-flash-precheck"    | _ -> grant "50" because "50% staged treatment allocation"
+        "exp-fari-candidate-emit"    | _ -> grant "50" because "50% staged treatment allocation"
+        _                            | _ -> deny because "unknown experiment_id"
+    end
+end
+
+decision window_start
+    input experiment_id ""
+    match experiment_id
+        "exp-3p-verifier-tiering"    -> grant "1797552000" because "2026-12-18T00:00:00Z launch window"
+        "exp-wtu-ver-rotate-2"       -> grant "0" because "unscheduled draft"
+        "exp-3p-pace-envelope"       -> grant "0" because "unscheduled draft"
+        "exp-gemini-call-balance"    -> grant "0" because "unscheduled draft"
+        "exp-dual-google-verify-std" -> grant "0" because "unscheduled draft"
+        "exp-free-flash-precheck"    -> grant "0" because "unscheduled draft"
+        "exp-fari-candidate-emit"    -> grant "0" because "unscheduled draft"
+        _                            -> deny because "unknown experiment_id"
+    end
+end
+
+decision window_end
+    input experiment_id ""
+    match experiment_id
+        "exp-3p-verifier-tiering"    -> grant "0" because "open-ended launch window"
+        "exp-wtu-ver-rotate-2"       -> grant "0" because "open-ended window"
+        "exp-3p-pace-envelope"       -> grant "0" because "open-ended window"
+        "exp-gemini-call-balance"    -> grant "0" because "open-ended window"
+        "exp-dual-google-verify-std" -> grant "0" because "open-ended window"
+        "exp-free-flash-precheck"    -> grant "0" because "open-ended window"
+        "exp-fari-candidate-emit"    -> grant "0" because "open-ended window"
+        _                            -> deny because "unknown experiment_id"
+    end
+end
+
+decision flag_key_for
+    input experiment_id ""
+    match experiment_id
+        "exp-3p-verifier-tiering"    -> grant "3p_verifier_tiering" because "flag key"
+        "exp-wtu-ver-rotate-2"       -> grant "wtu_verifier_rotate_2" because "flag key"
+        "exp-3p-pace-envelope"       -> grant "3p_pace_envelope" because "flag key"
+        "exp-gemini-call-balance"    -> grant "gemini_call_balance" because "flag key"
+        "exp-dual-google-verify-std" -> grant "dual_google_verify_std" because "flag key"
+        "exp-free-flash-precheck"    -> grant "flash_precheck_witness" because "flag key"
+        "exp-fari-candidate-emit"    -> grant "fari_candidate_telemetry" because "flag key"
+        _                            -> deny because "unknown experiment_id"
+    end
+end
+
+decision layer_for
+    input experiment_id ""
+    match experiment_id
+        "exp-3p-verifier-tiering"    -> grant "verification" because "verification layer"
+        "exp-wtu-ver-rotate-2"       -> grant "verifier_lifecycle" because "verifier lifecycle layer"
+        "exp-3p-pace-envelope"       -> grant "quota_pacing" because "quota pacing layer"
+        "exp-gemini-call-balance"    -> grant "cascade_scoring" because "cascade scoring layer"
+        "exp-dual-google-verify-std" -> grant "verification" because "verification layer"
+        "exp-free-flash-precheck"    -> grant "verify_staging" because "verify staging layer"
+        "exp-fari-candidate-emit"    -> grant "code_hygiene" because "code hygiene layer"
+        _                            -> deny because "unknown experiment_id"
+    end
+end
+
+decision layer_mode_for
+    input experiment_id ""
+    match experiment_id
+        "exp-3p-verifier-tiering"    -> grant "exclusive" because "exclusive verification layer"
+        "exp-wtu-ver-rotate-2"       -> grant "orthogonal" because "orthogonal layer"
+        "exp-3p-pace-envelope"       -> grant "orthogonal" because "orthogonal layer"
+        "exp-gemini-call-balance"    -> grant "orthogonal" because "orthogonal layer"
+        "exp-dual-google-verify-std" -> grant "exclusive" because "exclusive verification layer"
+        "exp-free-flash-precheck"    -> grant "orthogonal" because "orthogonal layer"
+        "exp-fari-candidate-emit"    -> grant "orthogonal" because "orthogonal layer"
+        _                            -> deny because "unknown experiment_id"
+    end
+end
+
+decision bucket_start_for
+    input experiment_id ""
+    match experiment_id
+        # Narrow exp-3p-verifier-tiering from [0, 100) to [0, 50) before enabling
+        # exp-dual-google-verify-std concurrently in the exclusive verification layer.
+        "exp-3p-verifier-tiering"    -> grant "0" because "full exclusive slice [0, 100) while sole running verification experiment"
+        "exp-wtu-ver-rotate-2"       -> grant "0" because "full orthogonal slice"
+        "exp-3p-pace-envelope"       -> grant "0" because "full orthogonal slice"
+        "exp-gemini-call-balance"    -> grant "0" because "full orthogonal slice"
+        "exp-dual-google-verify-std" -> grant "50" because "upper half [50, 100) exclusive with exp-3p-verifier-tiering"
+        "exp-free-flash-precheck"    -> grant "0" because "full orthogonal slice"
+        "exp-fari-candidate-emit"    -> grant "0" because "full orthogonal slice"
+        _                            -> deny because "unknown experiment_id"
+    end
+end
+
+decision bucket_end_for
+    input experiment_id ""
+    match experiment_id
+        "exp-3p-verifier-tiering"    -> grant "100" because "narrow to 50 before enabling exp-dual-google-verify-std concurrently"
+        "exp-wtu-ver-rotate-2"       -> grant "100" because "full orthogonal slice"
+        "exp-3p-pace-envelope"       -> grant "100" because "full orthogonal slice"
+        "exp-gemini-call-balance"    -> grant "100" because "full orthogonal slice"
+        "exp-dual-google-verify-std" -> grant "100" because "upper half [50, 100)"
+        "exp-free-flash-precheck"    -> grant "100" because "full orthogonal slice"
+        "exp-fari-candidate-emit"    -> grant "100" because "full orthogonal slice"
+        _                            -> deny because "unknown experiment_id"
+    end
+end
+
+decision primary_metric_for
+    input experiment_id ""
+    match experiment_id
+        "exp-3p-verifier-tiering"    -> grant "wtu_consumed_est" because "primary metric"
+        "exp-wtu-ver-rotate-2"       -> grant "wtu_consumed_est" because "primary metric"
+        "exp-3p-pace-envelope"       -> grant "wtu_consumed_est" because "primary metric"
+        "exp-gemini-call-balance"    -> grant "trimmed_mean_cost_usd" because "primary metric"
+        "exp-dual-google-verify-std" -> grant "wtu_consumed_est" because "primary metric"
+        "exp-free-flash-precheck"    -> grant "wtu_consumed_est" because "primary metric"
+        "exp-fari-candidate-emit"    -> grant "trimmed_mean_cost_usd" because "primary metric"
+        _                            -> deny because "unknown experiment_id"
+    end
+end

@@ -58,27 +58,55 @@ func EffectiveExpiringFloorPct(baseFloorPct, hardFloorPct float64, resetAt, now 
 	return hard + (base-hard)*frac
 }
 
+// TargetPaceRemainingPct computes the soft pace-envelope remaining quota floor
+// (in [floorPct, 100]) for a bucket with hoursLeft remaining in a window of
+// windowHours (defaulting to DefaultUrgencyHorizonHours when <= 0), minus
+// slackPct (>= 0).
+func TargetPaceRemainingPct(floorPct, hoursLeft, windowHours, slackPct float64) float64 {
+	if math.IsNaN(floorPct) || math.IsInf(floorPct, 0) {
+		floorPct = 0
+	}
+	floor := max(0.0, min(100.0, floorPct))
+	if math.IsNaN(windowHours) || math.IsInf(windowHours, 0) || windowHours <= 0 {
+		windowHours = DefaultUrgencyHorizonHours
+	}
+	if math.IsNaN(hoursLeft) || math.IsInf(hoursLeft, 0) {
+		hoursLeft = 0
+	}
+	clampedHours := max(0.0, min(windowHours, hoursLeft))
+	if math.IsNaN(slackPct) || math.IsInf(slackPct, 0) || slackPct < 0 {
+		slackPct = 0
+	}
+	target := floor + (100.0-floor)*(clampedHours/windowHours) - slackPct
+	return max(floor, target)
+}
+
 // CascadeScoreInput holds detached bucket, role, context, and congestion facts
 // for pure Headroom x TTR cascade scoring.
+// Pointer-containing fields precede scalar fields for GC efficiency.
 type CascadeScoreInput struct {
-	HasBucket         bool
-	IsWTU             bool
-	QuotaKnown        bool
-	QuotaPct          float64
-	ResetAt           time.Time
-	Now               time.Time
-	LeadMarginPct     float64
-	RungIdx           int
-	PrimIsNext        bool
-	CandIsNext        bool
-	CandIsSecondary   bool
-	PrimIsProNext     bool
-	PrimIsFlashNext   bool
-	CandIsProNext     bool
-	CandIsFlashNext   bool
-	WorkerWidth       int
-	EstCtxTokens      int
-	CongestionPenalty float64
+	ResetAt            time.Time
+	Now                time.Time
+	QuotaPct           float64
+	LeadMarginPct      float64
+	CongestionPenalty  float64
+	PrimCallsRem       float64
+	CandCallsRem       float64
+	PrimQuotaPct       float64
+	RungIdx            int
+	WorkerWidth        int
+	EstCtxTokens       int
+	HasBucket          bool
+	IsWTU              bool
+	QuotaKnown         bool
+	PrimIsNext         bool
+	CandIsNext         bool
+	CandIsSecondary    bool
+	PrimIsProNext      bool
+	PrimIsFlashNext    bool
+	CandIsProNext      bool
+	CandIsFlashNext    bool
+	CallBalanceEnabled bool
 }
 
 // ScoreCascadeCandidate computes the Headroom x TTR score for a cascade candidate.
@@ -104,13 +132,27 @@ func ScoreCascadeCandidate(in CascadeScoreInput) float64 {
 	}
 	tierFitPenalty := 0.0
 	if in.RungIdx > 0 {
+		nextToSecPen := DefaultNextToSecondaryPenalty
+		proToFlashPen := DefaultProToFlashNextPenalty
+		if in.CallBalanceEnabled && !in.IsWTU {
+			if in.QuotaPct > 60.0 && in.PrimQuotaPct > 0 && in.PrimQuotaPct < 40.0 {
+				nextToSecPen = 0.0
+				proToFlashPen = 0.0
+			} else if !math.IsNaN(in.CandCallsRem) && !math.IsInf(in.CandCallsRem, 0) &&
+				!math.IsNaN(in.PrimCallsRem) && !math.IsInf(in.PrimCallsRem, 0) &&
+				in.CandCallsRem > in.PrimCallsRem && in.PrimCallsRem > 0 {
+				scale := in.PrimCallsRem / in.CandCallsRem
+				nextToSecPen *= scale
+				proToFlashPen *= scale
+			}
+		}
 		switch {
 		case in.PrimIsNext && !in.CandIsNext:
-			tierFitPenalty = DefaultNextToSecondaryPenalty + float64(in.RungIdx-1)*0.25
+			tierFitPenalty = nextToSecPen + float64(in.RungIdx-1)*0.25
 		case !in.PrimIsNext && in.CandIsNext:
 			tierFitPenalty = -DefaultSecondaryToNextBonus + float64(in.RungIdx-1)*0.10
 		case in.PrimIsProNext && in.CandIsFlashNext:
-			tierFitPenalty = DefaultProToFlashNextPenalty
+			tierFitPenalty = proToFlashPen
 		case in.PrimIsFlashNext && in.CandIsProNext:
 			tierFitPenalty = DefaultFlashNextToProPenalty
 		default:

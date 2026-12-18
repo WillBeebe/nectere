@@ -81,6 +81,7 @@ type ExperimentPValues struct {
 	Gen1AcceptRate float64 `json:"gen1_accept_rate"`
 	CostUSD        float64 `json:"cost_usd"`
 	DurationMs     float64 `json:"duration_ms"`
+	WTUConsumedEst float64 `json:"wtu_consumed_est"`
 }
 
 // ExperimentEvaluation describes the recommended lifecycle action and supporting
@@ -107,6 +108,7 @@ type ExperimentEvaluation struct {
 	Gen1AcceptDeltaPP   float64           `json:"gen1_accept_delta_pp"`
 	ErrorDeltaPP        float64           `json:"error_delta_pp"`
 	CostSavedPct        float64           `json:"cost_saved_pct"`
+	WTUSavedPct         float64           `json:"wtu_saved_pct,omitempty"`
 	DurationSavedPct    float64           `json:"duration_saved_pct"`
 	P95DurationDeltaPct float64           `json:"p95_duration_delta_pct"`
 	BakeElapsedHours    float64           `json:"bake_elapsed_hours,omitempty"`
@@ -457,6 +459,11 @@ func checkPrimaryMetricWin(eval ExperimentEvaluation, cfg ExperimentConfig) (boo
 		if eval.PValues.DurationMs < cfg.MSPRTAlpha && eval.DurationSavedPct > 0 {
 			return true, fmt.Sprintf("primary_win: duration_saved=%.2f%% (p=%.4f)", eval.DurationSavedPct, eval.PValues.DurationMs)
 		}
+	case "wtu_consumed_est", "mean_wtu_consumed":
+		if ctrl.WTUValidN >= cfg.MinTrialsPerArm && treat.WTUValidN >= cfg.MinTrialsPerArm &&
+			eval.PValues.WTUConsumedEst < cfg.MSPRTAlpha && eval.WTUSavedPct+evalFloatEps >= cfg.MinWinCostSavedPct {
+			return true, fmt.Sprintf("primary_win: wtu_saved=%.2f%% (p=%.4f)", eval.WTUSavedPct, eval.PValues.WTUConsumedEst)
+		}
 	}
 	return false, ""
 }
@@ -501,7 +508,7 @@ func (s *Store) EvaluateExperiment(ctx context.Context, experimentID string, now
 		ObservedUpdatedAtNs: exp.UpdatedAtNs,
 		ExperimentEpoch:     exp.RuntimeEpoch,
 		CurrentEpoch:        curEpoch.Epoch,
-		PValues:             ExperimentPValues{AcceptRate: 1, Gen1AcceptRate: 1, CostUSD: 1, DurationMs: 1},
+		PValues:             ExperimentPValues{AcceptRate: 1, Gen1AcceptRate: 1, CostUSD: 1, DurationMs: 1, WTUConsumedEst: 1},
 		SRM:                 SRMResult{Alpha: cfg.SRMAlpha, PValue: 1, ControlN: stats.Control.N, TreatmentN: stats.Treatment.N, TreatmentPct: exp.TreatmentPct},
 		FromPct:             exp.TreatmentPct,
 		ToPct:               exp.TreatmentPct,
@@ -534,6 +541,12 @@ func (s *Store) EvaluateExperiment(ctx context.Context, experimentID string, now
 		stats.Treatment.N, stats.Treatment.MeanDurationMs, stats.Treatment.DurationStdDevMs*stats.Treatment.DurationStdDevMs,
 		durTau*durTau,
 	)
+	wtuTau := cfg.MSPRTTau * metricPriorScale(stats.Control.MeanWTUConsumed, stats.Control.WTUStdDev, stats.Treatment.WTUStdDev)
+	eval.PValues.WTUConsumedEst = MSPRTContinuous(
+		stats.Control.WTUValidN, stats.Control.MeanWTUConsumed, stats.Control.WTUStdDev*stats.Control.WTUStdDev,
+		stats.Treatment.WTUValidN, stats.Treatment.MeanWTUConsumed, stats.Treatment.WTUStdDev*stats.Treatment.WTUStdDev,
+		wtuTau*wtuTau,
+	)
 	if stats.Control.N > 0 && stats.Treatment.N > 0 {
 		eval.AcceptDeltaPP = stats.Treatment.AcceptRate - stats.Control.AcceptRate
 		eval.Gen1AcceptDeltaPP = stats.Treatment.Gen1AcceptRate - stats.Control.Gen1AcceptRate
@@ -547,6 +560,9 @@ func (s *Store) EvaluateExperiment(ctx context.Context, experimentID string, now
 	}
 	if stats.Control.CostValidN > 0 && stats.Treatment.CostValidN > 0 && stats.Control.TrimmedMeanCostUSD > 0 {
 		eval.CostSavedPct = 100.0 * (stats.Control.TrimmedMeanCostUSD - stats.Treatment.TrimmedMeanCostUSD) / stats.Control.TrimmedMeanCostUSD
+	}
+	if stats.Control.WTUValidN > 0 && stats.Treatment.WTUValidN > 0 && stats.Control.MeanWTUConsumed > 0 {
+		eval.WTUSavedPct = 100.0 * (stats.Control.MeanWTUConsumed - stats.Treatment.MeanWTUConsumed) / stats.Control.MeanWTUConsumed
 	}
 
 	// 3. Hard guardrails (checked BEFORE cooldown).

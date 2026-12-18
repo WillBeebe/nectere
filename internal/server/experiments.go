@@ -17,11 +17,45 @@ import (
 )
 
 const (
-	maxExperimentBodyBytes      = 1 << 20 // 1 MiB
-	defaultExperimentTransLimit = 50
-	maxExperimentTransLimit     = 500
-	experimentAuditTimeout      = 5 * time.Second
+	maxExperimentBodyBytes        = 1 << 20 // 1 MiB
+	defaultExperimentTransLimit   = 50
+	maxExperimentTransLimit       = 500
+	defaultScheduleHistoryLimit   = 50
+	defaultTelemetryQueryLimit    = 100
+	maxTelemetryQueryLimit        = 1000
+	defaultFariCandidateMinScore  = 60
+	defaultFariCandidateListLimit = 50
+	experimentAuditTimeout        = 5 * time.Second
 )
+
+// Optional interfaces satisfied by *swarm.Manager once runtime hooks are wired.
+// Defined locally so internal/server compiles independently of swarm hook tasks.
+type (
+	experimentCacheRefresher interface {
+		RefreshExperimentCache(context.Context)
+	}
+	experimentCacheRefresherErr interface {
+		RefreshExperimentCache(context.Context) error
+	}
+	quotaBurnSampler interface {
+		SampleQuotaBurnAttribution(ctx context.Context, bucketID string, remainingPct, totalDeltaPct, totalDeltaWTUEst float64) (decisions.QuotaBurnTick, error)
+	}
+)
+
+func (s *Server) refreshSwarmExperimentCache(ctx context.Context) {
+	if s == nil || s.cfg.Swarms == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	switch r := any(s.cfg.Swarms).(type) {
+	case experimentCacheRefresher:
+		r.RefreshExperimentCache(ctx)
+	case experimentCacheRefresherErr:
+		_ = r.RefreshExperimentCache(ctx)
+	}
+}
 
 type experimentUpsertReq struct {
 	ExperimentID  string                      `json:"experiment_id"`
@@ -65,6 +99,16 @@ type experimentSetStateReq struct {
 	State  string `json:"state"`
 	Reason string `json:"reason"`
 	Actor  string `json:"actor"`
+}
+
+type experimentScheduleSyncReq struct {
+	Force bool `json:"force"`
+}
+
+type experimentScheduleReplayReq struct {
+	ExperimentID   string `json:"experiment_id"`
+	ScheduleSHA256 string `json:"schedule_sha256"`
+	NowSec         uint64 `json:"now_sec"`
 }
 
 // experimentEvaluateItem pairs an evaluation result with optional applied mutation metadata.
@@ -265,6 +309,7 @@ func (s *Server) handleTelemetryExperimentsUpsert(w http.ResponseWriter, r *http
 		writeExperimentStoreErr(w, "experiments_upsert", err)
 		return
 	}
+	s.refreshSwarmExperimentCache(r.Context())
 	writeJSON(w, http.StatusCreated, map[string]any{"experiment": saved})
 }
 
@@ -337,6 +382,7 @@ func (s *Server) handleTelemetryExperimentEpochsBump(w http.ResponseWriter, r *h
 		writeExperimentStoreErr(w, "experiments_epoch_bump", err)
 		return
 	}
+	s.refreshSwarmExperimentCache(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{"epoch": ep})
 }
 
@@ -396,11 +442,12 @@ func (s *Server) handleTelemetryExperimentGet(w http.ResponseWriter, r *http.Req
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"experiment":    exp,
-		"stats":         stats,
-		"evaluation":    eval,
-		"transitions":   nonNilSlice(transitions),
-		"current_epoch": curEpoch,
+		"experiment":           exp,
+		"stats":                stats,
+		"evaluation":           eval,
+		"transitions":          nonNilSlice(transitions),
+		"current_epoch":        curEpoch,
+		"fari_schedule_sha256": decisions.ExperimentScheduleSHA256(),
 	})
 }
 
@@ -482,6 +529,7 @@ func (s *Server) handleTelemetryExperimentSetPct(w http.ResponseWriter, r *http.
 			return
 		}
 	}
+	s.refreshSwarmExperimentCache(ctx)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"experiment": after,
 		"transition": tr,
@@ -556,6 +604,7 @@ func (s *Server) handleTelemetryExperimentSetState(w http.ResponseWriter, r *htt
 			return
 		}
 	}
+	s.refreshSwarmExperimentCache(ctx)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"experiment": after,
 		"transition": tr,
@@ -640,6 +689,9 @@ func (s *Server) handleTelemetryExperimentsEvaluate(w http.ResponseWriter, r *ht
 		results = append(results, item)
 	}
 
+	if req.Apply {
+		s.refreshSwarmExperimentCache(ctx)
+	}
 	curEpoch, err := st.CurrentRuntimeEpoch(ctx)
 	if err != nil {
 		writeExperimentStoreErr(w, "experiments_eval_epoch", err)
@@ -650,4 +702,124 @@ func (s *Server) handleTelemetryExperimentsEvaluate(w http.ResponseWriter, r *ht
 		"current_epoch": curEpoch,
 		"results":       results,
 	})
+}
+
+func (s *Server) handleTelemetryExperimentScheduleGet(w http.ResponseWriter, r *http.Request) {
+	now := time.Now().UTC()
+	entries, err := decisions.EvaluateExperimentSchedule(now)
+	if err != nil {
+		writeExperimentStoreErr(w, "experiments_schedule_get", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"schedule_sha256": decisions.ExperimentScheduleSHA256(),
+		"now_utc":         now.Format(time.RFC3339),
+		"experiments":     nonNilSlice(entries),
+	})
+}
+
+func (s *Server) handleTelemetryExperimentScheduleSync(w http.ResponseWriter, r *http.Request) {
+	var req experimentScheduleSyncReq
+	if err := decodeExperimentJSONBody(r, &req, true); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	s.expMu.Lock()
+	defer s.expMu.Unlock()
+
+	st, owned, err := s.resolveExperimentStore(true)
+	if err != nil {
+		writeExperimentStoreErr(w, "experiments_schedule_sync_open", err)
+		return
+	}
+	if owned != nil {
+		defer func() { _ = owned.Close() }()
+	}
+	if st == nil {
+		writeErr(w, http.StatusServiceUnavailable, "experiment store unavailable")
+		return
+	}
+	res, err := st.SyncExperimentScheduleFromFari(r.Context(), time.Now().UTC(), req.Force)
+	if err != nil {
+		writeExperimentStoreErr(w, "experiments_schedule_sync", err)
+		return
+	}
+	s.refreshSwarmExperimentCache(r.Context())
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleTelemetryExperimentScheduleHistory(w http.ResponseWriter, r *http.Request) {
+	limit := defaultScheduleHistoryLimit
+	if rawLimit := strings.TrimSpace(r.URL.Query().Get("limit")); rawLimit != "" {
+		n, err := strconv.Atoi(rawLimit)
+		if err != nil || n < 0 {
+			writeErr(w, http.StatusBadRequest, "limit must be a non-negative integer")
+			return
+		}
+		if n > 0 {
+			limit = min(n, maxExperimentTransLimit)
+		}
+	}
+	st, owned, err := s.resolveExperimentStore(false)
+	if err != nil {
+		writeExperimentStoreErr(w, "experiments_schedule_history_open", err)
+		return
+	}
+	if owned != nil {
+		defer func() { _ = owned.Close() }()
+	}
+	if st == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"history":  []decisions.ExperimentScheduleHistoryEntry{},
+			"verified": true,
+			"count":    0,
+			"error":    "",
+		})
+		return
+	}
+	ctx := r.Context()
+	history, err := st.ListExperimentScheduleHistory(ctx, limit)
+	if err != nil {
+		writeExperimentStoreErr(w, "experiments_schedule_history_list", err)
+		return
+	}
+	verified, count, verifyErr := st.VerifyExperimentScheduleHistory(ctx)
+	errStr := ""
+	if verifyErr != nil {
+		errStr = verifyErr.Error()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"history":  nonNilSlice(history),
+		"verified": verified,
+		"count":    count,
+		"error":    errStr,
+	})
+}
+
+func (s *Server) handleTelemetryExperimentScheduleReplay(w http.ResponseWriter, r *http.Request) {
+	var req experimentScheduleReplayReq
+	if err := decodeExperimentJSONBody(r, &req, false); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	expID := strings.TrimSpace(req.ExperimentID)
+	if expID == "" {
+		writeErr(w, http.StatusBadRequest, "experiment_id is required")
+		return
+	}
+	status, entry, err := decisions.ReplayExperimentSchedule(expID, req.NowSec, req.ScheduleSHA256)
+	resp := map[string]any{
+		"status":                  status,
+		"entry":                   entry,
+		"current_schedule_sha256": decisions.ExperimentScheduleSHA256(),
+	}
+	if err != nil {
+		if !errors.Is(err, decisions.ErrExperimentNotFound) {
+			writeExperimentStoreErr(w, "experiments_schedule_replay", err)
+			return
+		}
+		resp["error"] = err.Error()
+	}
+	writeJSON(w, http.StatusOK, resp)
 }

@@ -347,6 +347,125 @@ func TestEvaluateExperiment_GuardrailsCooldownSRMAndPrimaryMetrics(t *testing.T)
 	}
 }
 
+func TestEvaluateExperiment_WTUConsumedEstPrimaryMetric(t *testing.T) {
+	ctx := context.Background()
+	st := openTestExperimentStore(t)
+	t0 := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+
+	seedWTU := func(expID, arm string, n int, bucket string, wtuFn func(int) float64, flashCaught bool, avoided float64) {
+		t.Helper()
+		for i := range n {
+			if err := st.RecordExperimentTrial(ctx, ExperimentTrial{
+				TrialID:             fmt.Sprintf("%s:%s:%d", expID, arm, i),
+				ExperimentID:        expID,
+				Arm:                 arm,
+				SwarmID:             "swm-wtu",
+				TaskName:            fmt.Sprintf("%s-%d", arm, i),
+				RuntimeEpoch:        1,
+				Accepted:            true,
+				Gen1Accepted:        true,
+				CostUSD:             0.10,
+				CostValid:           true,
+				DurationMs:          1000,
+				BucketID:            bucket,
+				WTUConsumedEst:      wtuFn(i),
+				QuotaPctAtClaim:     70.0,
+				FlashPrecheckCaught: flashCaught,
+				WTUAvoidedEst:       avoided,
+				CreatedAtNs:         t0.UnixNano() + int64(i),
+			}); err != nil {
+				t.Fatalf("seed wtu %s/%s/%d: %v", expID, arm, i, err)
+			}
+		}
+	}
+	jitter := func(base, delta float64) func(int) float64 {
+		return func(i int) float64 {
+			if i%2 == 0 {
+				return base - delta
+			}
+			return base + delta
+		}
+	}
+
+	// 1. Clear WTU reduction (1.0 -> 0.6 WTU, 40% saved) promotes from 50 -> 75.
+	if _, err := st.UpsertExperiment(ctx, ExperimentSpec{
+		ID: "e-wtu-win", FlagKey: "3p_verifier_tiering", State: ExperimentStateRunning,
+		TreatmentPct: 50, PrimaryMetric: "wtu_consumed_est",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	seedWTU("e-wtu-win", ArmControl, 40, "anthropic_opus", jitter(1.0, 0.05), false, 0)
+	seedWTU("e-wtu-win", ArmTreatment, 40, "anthropic_opus", jitter(0.6, 0.05), false, 0.4)
+	evWin, err := st.EvaluateExperiment(ctx, "e-wtu-win", t0.Add(time.Hour))
+	if err != nil {
+		t.Fatalf("EvaluateExperiment wtu win: %v", err)
+	}
+	if evWin.Action != ExperimentActionRampUp || evWin.ToPct != 75 || !strings.Contains(evWin.Reason, "wtu_saved") ||
+		evWin.PValues.WTUConsumedEst >= 0.05 || evWin.WTUSavedPct < 39.0 {
+		t.Fatalf("unexpected wtu win eval: %+v", evWin)
+	}
+
+	// 2. Zero-WTU treatment (e.g. dual-Google / flash precheck avoiding 3P completely) promotes with 100% WTU saved.
+	if _, err := st.UpsertExperiment(ctx, ExperimentSpec{
+		ID: "e-wtu-zero", FlagKey: "flash_precheck_witness", State: ExperimentStateRunning,
+		TreatmentPct: 50, PrimaryMetric: "wtu_consumed_est",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	seedWTU("e-wtu-zero", ArmControl, 40, "anthropic_opus", jitter(1.0, 0.05), false, 0)
+	seedWTU("e-wtu-zero", ArmTreatment, 40, "google_flash", func(int) float64 { return 0.0 }, true, 1.0)
+	evZero, err := st.EvaluateExperiment(ctx, "e-wtu-zero", t0.Add(time.Hour))
+	if err != nil || evZero.Action != ExperimentActionRampUp || evZero.ToPct != 75 || evZero.WTUSavedPct < 99.9 {
+		t.Fatalf("unexpected zero-wtu win eval: %+v err=%v", evZero, err)
+	}
+
+	// 3. Lower is better: treatment consuming MORE WTU (1.0 -> 1.5) must NOT promote.
+	if _, err := st.UpsertExperiment(ctx, ExperimentSpec{
+		ID: "e-wtu-regress", FlagKey: "f-wtu-reg", State: ExperimentStateRunning,
+		TreatmentPct: 50, PrimaryMetric: "wtu_consumed_est",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	seedWTU("e-wtu-regress", ArmControl, 40, "anthropic_opus", jitter(1.0, 0.05), false, 0)
+	seedWTU("e-wtu-regress", ArmTreatment, 40, "anthropic_opus", jitter(1.5, 0.05), false, 0)
+	evReg, err := st.EvaluateExperiment(ctx, "e-wtu-regress", t0.Add(time.Hour))
+	if err != nil || evReg.Action != ExperimentActionHold || evReg.Reason != "inconclusive" || evReg.WTUSavedPct >= 0 {
+		t.Fatalf("wtu regression should hold inconclusive: %+v err=%v", evReg, err)
+	}
+
+	// 4. Savings below MinWinCostSavedPct (1% < 2%) holds inconclusive even if p < alpha.
+	if _, err := st.UpsertExperiment(ctx, ExperimentSpec{
+		ID: "e-wtu-tiny", FlagKey: "f-wtu-tiny", State: ExperimentStateRunning,
+		TreatmentPct: 50, PrimaryMetric: "wtu_consumed_est",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	seedWTU("e-wtu-tiny", ArmControl, 40, "anthropic_opus", jitter(1.0, 0.001), false, 0)
+	seedWTU("e-wtu-tiny", ArmTreatment, 40, "anthropic_opus", jitter(0.99, 0.001), false, 0)
+	evTiny, err := st.EvaluateExperiment(ctx, "e-wtu-tiny", t0.Add(time.Hour))
+	if err != nil || evTiny.Action != ExperimentActionHold || evTiny.Reason != "inconclusive" {
+		t.Fatalf("tiny wtu saving below MinWinCostSavedPct should hold: %+v err=%v", evTiny, err)
+	}
+
+	// 5. Missing WTU observations (WTUValidN < MinTrialsPerArm) never falsely promote.
+	if _, err := st.UpsertExperiment(ctx, ExperimentSpec{
+		ID: "e-wtu-unmeasured", FlagKey: "f-wtu-none", State: ExperimentStateRunning,
+		TreatmentPct: 50, PrimaryMetric: "wtu_consumed_est",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	seedUniformTrials(t, st, "e-wtu-unmeasured", ArmControl, 30, 0, t0.UnixNano(), 1,
+		func(int) bool { return true }, func(int) bool { return true }, func(int) int { return 0 },
+		func(int) float64 { return 1.0 }, func(int) int64 { return 1000 })
+	seedUniformTrials(t, st, "e-wtu-unmeasured", ArmTreatment, 30, 0, t0.UnixNano(), 1,
+		func(int) bool { return true }, func(int) bool { return true }, func(int) int { return 0 },
+		func(int) float64 { return 0.5 }, func(int) int64 { return 1000 })
+	evNone, err := st.EvaluateExperiment(ctx, "e-wtu-unmeasured", t0.Add(time.Hour))
+	if err != nil || evNone.Action != ExperimentActionHold || evNone.Reason != "inconclusive" || evNone.PValues.WTUConsumedEst != 1.0 {
+		t.Fatalf("unmeasured wtu should hold with p=1: %+v err=%v", evNone, err)
+	}
+}
+
 func TestEvaluateExperiment_FullLifecycleBakeEpochDriftAndAuditLog(t *testing.T) {
 	ctx := context.Background()
 	st := openTestExperimentStore(t)

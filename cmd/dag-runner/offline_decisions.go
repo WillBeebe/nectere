@@ -38,6 +38,20 @@ func wireJevShadowRunner(dataDir string, swarmMgr *swarm.Manager, engineMgr *eng
 		swarmMgr.SetJevRunner(jevRunner)
 		swarmMgr.SetDecisionsRunner(jevRunner)
 	}
+	if jevRunner != nil && jevRunner.Store() != nil {
+		syncCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if _, err := jevRunner.Store().SyncExperimentScheduleFromFari(syncCtx, time.Now().UTC(), false); err != nil {
+			log.Printf("[dag-runner] warning: fari experiment schedule sync failed: %v", err)
+		} else if swarmMgr != nil {
+			switch r := any(swarmMgr).(type) {
+			case interface{ RefreshExperimentCache(context.Context) }:
+				r.RefreshExperimentCache(syncCtx)
+			case interface{ RefreshExperimentCache(context.Context) error }:
+				_ = r.RefreshExperimentCache(syncCtx)
+			}
+		}
+		cancel()
+	}
 	if engineMgr != nil {
 		engineMgr.SetJevRunner(jevRunner)
 	}

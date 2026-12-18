@@ -21,7 +21,17 @@ type CascadeRequest struct {
 	QuotaClass               string
 	CostTier                 string
 	ModelProfile             string
+	AvoidCheckpoints         []string
+	CurrentEnum              string
+	CurrentLabel             string
+	Buckets                  *BucketQuotaController
+	Congestion               CongestionSnapshot
+	LastSwitchAt             time.Time
+	Now                      time.Time
+	Rolling30mBurnPctPerHr   float64
 	WorkerWidth              int
+	HorizontalSwitches       int
+	EstCtxTokens             int
 	NoWidthDowngrade         bool
 	AllowSpillover           bool
 	StrictPin                bool // take the pinned fast-path even for logical lite aliases (when AllowSpillover is false)
@@ -30,28 +40,27 @@ type CascadeRequest struct {
 	RequireStrictCrossFamily bool
 	IsAuto                   bool
 	WarmLease                bool
-	AvoidCheckpoints         []string
-	CurrentEnum              string
-	CurrentLabel             string
-	LastSwitchAt             time.Time
-	HorizontalSwitches       int
-	EstCtxTokens             int
-	Buckets                  *BucketQuotaController
-	Congestion               CongestionSnapshot
-	Now                      time.Time
+	PaceEnvelopeEnabled      bool
+	CallBalanceEnabled       bool
 }
 
 type CascadeDecision struct {
-	Resolved       lsclient.ResolvedModel
-	Alias          string
-	BucketID       string
-	Family         string
-	Checkpoint     string
-	Operator       string
-	Cascaded       bool
-	FallbackFrom3P bool
-	Warning        string
-	Note           string
+	Resolved        lsclient.ResolvedModel
+	Alias           string
+	BucketID        string
+	Family          string
+	Checkpoint      string
+	Operator        string
+	Warning         string
+	Note            string
+	TelemetryReason string
+	BucketPct       float64
+	HoursToReset    float64
+	TargetPacePct   float64
+	WTUWeight       float64
+	WTUAvoidedEst   float64
+	Cascaded        bool
+	FallbackFrom3P  bool
 }
 
 type cascadeBucketView struct {
@@ -258,11 +267,39 @@ func decisionFromModel(e *cascadeEvalContext, m lsclient.ModelInfo, alias, opera
 	if bid == "" {
 		bid = staticOrUnmappedBucketID(prof, m.ModelEnum, m.Label, enrolled.family)
 	}
+	wtuWeight := prof.modelWTUWeight(m.Label, m.ModelEnum, alias)
+	bucketPct := -1.0
+	var hoursToReset, targetPacePct float64
+	if e != nil {
+		if bv := e.buckets[bid]; bv != nil {
+			if bv.quotaKnown {
+				bucketPct = bv.quotaPct
+			}
+			if !bv.expired && !bv.resetAt.IsZero() {
+				hoursToReset = max(0.0, bv.resetAt.Sub(e.now).Hours())
+				hoursLeft := placement.ClampUrgencyHorizonHours(bv.resetAt, e.now)
+				targetPacePct = placement.TargetPaceRemainingPct(bv.freezeFloorPct, hoursLeft, DefaultUrgencyHorizonHours, 10.0)
+			}
+		}
+	} else if m.QuotaKnown {
+		bucketPct = m.QuotaPct
+	}
 	return CascadeDecision{
-		Resolved: lsclient.ResolvedModel{Enum: m.ModelEnum, Label: m.Label, Warning: warning},
-		Alias:    alias, BucketID: bid, Family: enrolled.family,
-		Checkpoint: prof.inferCheckpoint(m.Label, m.ModelEnum, alias),
-		Operator:   operator, Cascaded: cascaded, FallbackFrom3P: fallbackFrom3P, Warning: warning, Note: note,
+		Resolved:        lsclient.ResolvedModel{Enum: m.ModelEnum, Label: m.Label, Warning: warning},
+		Alias:           alias,
+		BucketID:        bid,
+		Family:          enrolled.family,
+		Checkpoint:      prof.inferCheckpoint(m.Label, m.ModelEnum, alias),
+		Operator:        operator,
+		Warning:         warning,
+		Note:            note,
+		TelemetryReason: operator,
+		BucketPct:       bucketPct,
+		HoursToReset:    hoursToReset,
+		TargetPacePct:   targetPacePct,
+		WTUWeight:       wtuWeight,
+		Cascaded:        cascaded,
+		FallbackFrom3P:  fallbackFrom3P,
 	}
 }
 
@@ -584,6 +621,18 @@ func scoreCascadeCandidate(e *cascadeEvalContext, m lsclient.ModelInfo, rungIdx 
 		in.CandIsProNext = prof.isProNextBucket(candBid)
 		in.CandIsFlashNext = prof.isFlashNextBucket(candBid)
 	}
+	if req.CallBalanceEnabled {
+		in.CallBalanceEnabled = true
+		if primBV := e.buckets[primBid]; primBV != nil && primBV.quotaKnown {
+			in.PrimQuotaPct = primBV.quotaPct
+			if !strings.EqualFold(primBV.meta.Unit, "WTU") {
+				in.PrimCallsRem = primBV.meta.Capacity * primBV.quotaPct / 100.0
+			}
+		}
+		if bv != nil && bv.quotaKnown && !in.IsWTU {
+			in.CandCallsRem = bv.meta.Capacity * bv.quotaPct / 100.0
+		}
+	}
 	return placement.ScoreCascadeCandidate(in)
 }
 
@@ -651,7 +700,7 @@ func tryResolve3P(eval *cascadeEvalContext, req CascadeRequest, profile cascadeP
 		return CascadeDecision{}, false, nil
 	}
 	primRank := eval.prof.inferCostRank(primModel.Label, profile.primaryEnum, profile.primaryAlias)
-	fb3P := func(note string) (CascadeDecision, bool) {
+	fb3P := func(op, note string) (CascadeDecision, bool) {
 		res, alias, ok := GoogleFallbackFor3P(primRank, req.AvoidCheckpoints, eval.models, req.Buckets, req.Congestion)
 		if !ok {
 			return CascadeDecision{}, false
@@ -660,7 +709,7 @@ func tryResolve3P(eval *cascadeEvalContext, req CascadeRequest, profile cascadeP
 		if !found {
 			fbModel = lsclient.ModelInfo{ModelEnum: res.Enum, Label: res.Label}
 		}
-		return stickDecision(eval, req, profile, fbModel, alias, "3p_google_fallback", true, true, fmt.Sprintf("%s %s (%s)", note, fbModel.Label, alias)), true
+		return stickDecision(eval, req, profile, fbModel, alias, op, true, true, fmt.Sprintf("%s %s (%s)", note, fbModel.Label, alias)), true
 	}
 	if eval.is3PExhausted() || (primBV != nil && (primBV.frozen || primBV.disabledAll || primBV.recent429s >= 2)) {
 		if UsesVerifierReserve(req.QuotaClass, req.Role) && req.RequireStrictCrossFamily {
@@ -672,14 +721,43 @@ func tryResolve3P(eval *cascadeEvalContext, req CascadeRequest, profile cascadeP
 		} else if primBV != nil && !primBV.disabledAll && !primBV.expired && primBV.quotaKnown && primBV.quotaPct > DefaultHardQuotaFloorPct {
 			note = fmt.Sprintf("%s at %.1f%% <= %.1f%% 3P verifier floor -> automatic equivalent-rank Google fallback", primBV.meta.BucketID, primBV.quotaPct, primBV.freezeFloorPct)
 		}
-		if dec, ok := fb3P(note); ok {
+		if dec, ok := fb3P("3p_google_fallback", note); ok {
 			return dec, true, nil
 		}
 		return CascadeDecision{}, false, fmt.Errorf("3P quota exhausted and no healthy Google fallback model available")
 	}
 	if !UsesVerifierReserve(req.QuotaClass, req.Role) && primBV != nil && primBV.verifierReserveActive {
-		if dec, ok := fb3P(fmt.Sprintf("%s at %.1f%% <= %.0f%% verifier reserve -> Google fallback", primBV.meta.BucketID, primBV.quotaPct, primBV.verifierReservePct)); ok {
+		if dec, ok := fb3P("3p_google_fallback", fmt.Sprintf("%s at %.1f%% <= %.0f%% verifier reserve -> Google fallback", primBV.meta.BucketID, primBV.quotaPct, primBV.verifierReservePct)); ok {
 			return dec, true, nil
+		}
+	}
+	if req.PaceEnvelopeEnabled && !req.RequireStrictCrossFamily &&
+		!strings.EqualFold(strings.TrimSpace(req.CostTier), CostTierCritical) &&
+		primBV != nil && primBV.quotaKnown && !primBV.expired && !primBV.resetAt.IsZero() {
+		hoursLeft := placement.ClampUrgencyHorizonHours(primBV.resetAt, eval.now)
+		targetPace := placement.TargetPaceRemainingPct(primBV.freezeFloorPct, hoursLeft, DefaultUrgencyHorizonHours, 10.0)
+		sustainablePace := primBV.quotaPct / hoursLeft
+		behindPace := primBV.quotaPct < targetPace
+		burnSpike := req.Rolling30mBurnPctPerHr > 0 && req.Rolling30mBurnPctPerHr > 2.5*sustainablePace
+		if behindPace || burnSpike {
+			paceNote := fmt.Sprintf("%s at %.1f%% < %.1f%% target pace (%.1fh to reset) -> Google fallback",
+				primBV.meta.BucketID, primBV.quotaPct, targetPace, hoursLeft)
+			if !behindPace && burnSpike {
+				paceNote = fmt.Sprintf("%s burn %.1f%%/h > 2.5x sustainable %.1f%%/h -> Google fallback",
+					primBV.meta.BucketID, req.Rolling30mBurnPctPerHr, sustainablePace)
+			}
+			if dec, ok := fb3P("pace_shed", paceNote); ok {
+				if dec.Operator == "pace_shed" {
+					dec.TelemetryReason = "pace_shed"
+					if dec.TargetPacePct == 0 {
+						dec.TargetPacePct = targetPace
+					}
+					if dec.HoursToReset == 0 {
+						dec.HoursToReset = hoursLeft
+					}
+				}
+				return dec, true, nil
+			}
 		}
 	}
 	return CascadeDecision{}, false, nil
@@ -775,7 +853,12 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 	isAuto, effectiveTier := placement.ParseAutoRequest(requestedTrim, req.CostTier, req.IsAuto)
 	quota := resolveMemberQuota(req.QuotaClass, req.Role)
 	if quota.ZeroTokenExec && isAuto {
-		return CascadeDecision{Operator: "zero_token", Note: "quota_class=zero_token: executable agent bypasses LLM model cascade"}, nil
+		return CascadeDecision{
+			Operator:        "zero_token",
+			TelemetryReason: "zero_token",
+			BucketPct:       -1,
+			Note:            "quota_class=zero_token: executable agent bypasses LLM model cascade",
+		}, nil
 	}
 	if IsClaudeModelCatalog(models, effProfile) {
 		return resolveClaudeCascade(models, req)

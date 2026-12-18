@@ -13,8 +13,14 @@ State is stored lazily in the Jev shadow SQLite database (`jev_shadow.db`, confi
 | `jev_experiments` | Experiment metadata, flag key, layer/slice configuration, `treatment_pct`, lifecycle `state`, `primary_metric`, `config_json`, `runtime_epoch`, and transition timestamps |
 | `jev_experiment_assignments` | Sticky `(experiment_id, unit_key)` unit assignments with `flag_key`, `layer`, `arm`, `bucket`, and `runtime_epoch` |
 | `jev_runtime_epochs` | Monotonic runtime epoch ledger (`epoch`, `runtime_version`, `git_sha`, `reason`, `graduated_experiment_id`, `actor`, `created_at_ns`; seeded lazily with epoch `1` / `initial`) |
-| `jev_experiment_trials` | Unified per-trial outcome, quality, cost, token, duration, and `arm_vector_json` ledger indexed by `(experiment_id, arm, created_at_ns)` and `(swarm_id, task_name)` |
+| `jev_experiment_trials` | Unified per-trial outcome, quality, cost, token, duration, `arm_vector_json`, `bucket_id`, `wtu_consumed_est`, `quota_pct_at_claim`, `bucket_429_count`, `fari_schedule_sha256`, `flash_precheck_caught`, and `wtu_avoided_est` ledger indexed by `(experiment_id, arm, created_at_ns)` and `(swarm_id, task_name)` |
 | `jev_experiment_transitions` | Append-only audit log of manual and automated state/percentage transitions with serialized `evaluation_json` snapshots |
+| `jev_experiment_schedule_history` | Append-only, SHA-256 hash-chained Fari 2 schedule sync audit trail (`seq`, `schedule_sha256`, `prev_entry_sha256`, `entry_sha256`, `runtime_epoch`, `applied_count`, `snapshot_json`, `actor`, `applied_at_ns`) |
+| `jev_routing_events` | Quota pacing, verifier tiering, dual-Google routing, cascade call-balance, and flash pre-check routing telemetry (`bucket_id`, `bucket_pct`, `hours_to_reset`, `target_pace_pct`, `wtu_weight`, `wtu_avoided_est`, `reason`, `experiment_id`, `arm`) |
+| `jev_quota_overshoots` | Bucket freeze-floor overshoot telemetry (`bucket_id`, `family`, `bucket_pct`, `freeze_floor_pct`, `origin`, `stale_poll_age_sec`, `wtu_est`) |
+| `jev_quota_cycle_summaries` | End-of-cycle quota reset summaries (`expired_unused_pct`, `reset_to_pct`, `minutes_at_or_below_soft`, `minutes_frozen`, `peak_5m_burn_pct`, `peak_1h_burn_pct`, `time_to_first_floor_hr`, `pace_area_error`, `sample_count`) |
+| `jev_quota_burn_ticks` | Periodic quota burn attribution (`remaining_pct`, `total_delta_pct`, `total_delta_wtu_est`, `nectere_worker_wtu_delta`, `nectere_verifier_wtu_delta`, `nectere_coordinator_wtu_delta`, `unattributed_external_delta`) |
+| `jev_fari_candidates` | Pure `go/ast`-scored Fari 2 migration candidates (`file_path`, `func_name`, `line`, `branch_count`, `param_count`, `score`, `reasons_json`) keyed by `(swarm_id, task_name, file_path, func_name)` |
 
 ---
 
@@ -95,10 +101,11 @@ Exported helpers:
 
 - **SRM (`CheckSRM`):** Exact 1-df chi-square test via `math.Erfc(math.Sqrt(chi2 / 2))` (skipped at `0%`/`100%` and during `baking` / `awaiting_graduation_approval`).
 - **Always-Valid mSPRT (`MSPRTContinuous`, `MSPRTProportion`):** Johari et al. (2017) normal-mixture sequential probability ratio test returning `p = min(1, 1 / Lambda)`. Safely returns `1.0` when `n1 < 2`, `n2 < 2`, or pooled variance `<= 0`.
-- **Trial Aggregation (`AggregateExperimentStats`):** Computes per-arm `N`, `Accepted`, `Gen1Accepted`, `AcceptRate`, `Gen1AcceptRate`, `ErrorTasks`, `ErrorRate`, `CostValidN`, `MeanCostUSD`, `MedianCostUSD`, 10% symmetric `TrimmedMeanCostUSD` (when `CostValidN >= 10`, else mean), `CostStdDevUSD`, `MeanDurationMs`, `DurationStdDevMs`, `P95DurationMs`, `AvgPeakCtxTokens`, `TotalDissent`, `TotalRework`, `TotalEscalations`, `EpochCounts`, and `MultiEpoch`.
+- **Trial Aggregation (`AggregateExperimentStats`):** Computes per-arm `N`, `Accepted`, `Gen1Accepted`, `AcceptRate`, `Gen1AcceptRate`, `ErrorTasks`, `ErrorRate`, `CostValidN`, `MeanCostUSD`, `MedianCostUSD`, 10% symmetric `TrimmedMeanCostUSD` (when `CostValidN >= 10`, else mean), `CostStdDevUSD`, `MeanDurationMs`, `DurationStdDevMs`, `P95DurationMs`, `AvgPeakCtxTokens`, `BucketCounts`, `WTUValidN`, `MeanWTUConsumed`, `TotalWTUConsumed`, `WTUStdDev`, `TotalBucket429s`, `FlashPrecheckCaught`, `TotalWTUAvoidedEst`, `TotalDissent`, `TotalRework`, `TotalEscalations`, `EpochCounts`, and `MultiEpoch`.
+- **Supported `primary_metric` values:** `trimmed_mean_cost_usd` (default), `wtu_consumed_est` (lower is better via `MSPRTContinuous` + `MinWinCostSavedPct`), `accept_rate`, `gen1_accept_rate`, and `duration_ms`.
 - **Evaluation Precedence (`EvaluateExperiment`):**
   1. Non-active states (`draft`, `paused`, `graduated`, `rolled_back`, `killed`) -> `hold`.
-  2. Compute full `stats`, `srm`, mSPRT p-values (`accept_rate`, `gen1_accept_rate`, `cost_usd`, `duration_ms`), and `epoch_drift_warning` (`currentEpoch > exp.RuntimeEpoch || stats.MultiEpoch`).
+  2. Compute full `stats`, `srm`, mSPRT p-values (`accept_rate`, `gen1_accept_rate`, `cost_usd`, `duration_ms`, `wtu_consumed_est`), and `epoch_drift_warning` (`currentEpoch > exp.RuntimeEpoch || stats.MultiEpoch`).
   3. **Hard guardrails** (checked **before** cooldown once both arms `>= max(10, MinTrialsPerArm/2)`, or during baking vs. pre-bake control) -> immediate `kill` (`to_pct=0`, `to_state=killed`).
   4. **Baking / awaiting_graduation_approval** (at `100%`): evaluates trials since `bake_started_at_ns`; checks hard guardrails; once elapsed `>= BakeHours` and `bakeStats.Treatment.N >= BakeMinTrials`, emits `await_graduation_approval` (when `RequireApprovalForGraduate=true`) or `graduate`.
   5. **Cooldown hysteresis** (for `ramp_up`, `ramp_down`, `start_bake`; never blocks `kill`): returns `hold` (`cooldown_active`) if `now - last_transition_at < CooldownSec`.
@@ -110,7 +117,58 @@ Exported helpers:
 
 ---
 
-## 4. REST API Contract (`/api/telemetry/experiments*`)
+## 4. Cryptographically Hash-Pinned Fari 2 Experiment Schedule
+
+Experiment schedules are declared declaratively in Fari 2 (`internal/decisions/experiment_schedule.fari`) and compiled into deterministic pure-Go evaluators (`internal/decisions/experiment_schedule_gen.go`) via manifest `internal/decisions/experiment_schedule.fari.gen.json`.
+
+### Compiling & Verifying with `farigen`
+
+```bash
+# Compile experiment_schedule.fari -> experiment_schedule_gen.go
+go run ./internal/faribuild/cmd/farigen \
+  -faric /path/to/faric \
+  -manifest internal/decisions/experiment_schedule.fari.gen.json -v
+
+# Verify generated Go matches the .fari source and embedded SHA-256 digest
+go run ./internal/faribuild/cmd/farigen -auto -check \
+  -manifest internal/decisions/experiment_schedule.fari.gen.json -v
+```
+
+### Active & Staged Experiments (Only #1 Is Live)
+
+Currently **only `exp-3p-verifier-tiering` is live (`running` at `50%`)**; the remaining 6 experiments are staged in `draft` at `50%`:
+
+| Experiment ID | Flag Key | Layer (Mode) | Slice | Primary Metric | Scheduled State |
+|---|---|---|---|---|---|
+| `exp-3p-verifier-tiering` | `3p_verifier_tiering` | `verification` (`exclusive`) | `[0, 100)`* | `wtu_consumed_est` | **`running` (`50%`)** when `now_sec >= 1797552000` (2026-12-18T00:00:00Z), else `draft` |
+| `exp-wtu-ver-rotate-2` | `wtu_verifier_rotate_2` | `verifier_lifecycle` (`orthogonal`) | `[0, 100)` | `wtu_consumed_est` | `draft` (`50%`) |
+| `exp-3p-pace-envelope` | `3p_pace_envelope` | `quota_pacing` (`orthogonal`) | `[0, 100)` | `wtu_consumed_est` | `draft` (`50%`) |
+| `exp-gemini-call-balance` | `gemini_call_balance` | `cascade_scoring` (`orthogonal`) | `[0, 100)` | `trimmed_mean_cost_usd` | `draft` (`50%`) |
+| `exp-dual-google-verify-std` | `dual_google_verify_std` | `verification` (`exclusive`) | `[50, 100)` | `wtu_consumed_est` | `draft` (`50%`, exclusive with #1) |
+| `exp-free-flash-precheck` | `flash_precheck_witness` | `verify_staging` (`orthogonal`) | `[0, 100)` | `wtu_consumed_est` | `draft` (`50%`) |
+| `exp-fari-candidate-emit` | `fari_candidate_telemetry` | `code_hygiene` (`orthogonal`) | `[0, 100)` | `trimmed_mean_cost_usd` | `draft` (`50%`) |
+
+*\*Exclusive-layer note: narrow `exp-3p-verifier-tiering` to `[0, 50)` before enabling `exp-dual-google-verify-std` (`[50, 100)`) concurrently.*
+
+### Hash-Chained Sync, Verification & Deterministic Replay
+
+- **Daemon Startup Auto-Sync (`cmd/dag-runner/offline_decisions.go`):** Right after `swarmMgr.SetJevRunner(jevRunner)`, `dag-runner` runs `SyncExperimentScheduleFromFari(ctx, time.Now().UTC(), false)` with a 5s timeout (non-fatal warning log on failure).
+- **Protected State Semantics (`force=false`):** `killed`, `rolled_back`, and `graduated` experiments are never silently revived; `paused`, `baking`, and `awaiting_graduation_approval` states are preserved while the latest history row already matches the current `schedule_sha256`.
+- **Cryptographic Hash Chain (`jev_experiment_schedule_history`):** Every material sync (or `force=true`) appends a row whose `entry_sha256` links to `prev_entry_sha256` (starting at `"genesis"`):
+
+```text
+entry_sha256 = sha256(
+  "nectere.exp.schedule.v1\x00" + prev_entry_sha256 + "\x00" +
+  schedule_sha256 + "\x00" + snapshot_json + "\x00" +
+  strconv.FormatInt(applied_at_ns, 10) + "\x00" + strconv.FormatInt(runtime_epoch, 10)
+)
+```
+
+- **Verification & Replay:** `VerifyExperimentScheduleHistory` walks all rows in `seq ASC` order to detect chain breaks or row tampering. `ReplayExperimentSchedule(experimentID, nowSec, wantSHA256)` deterministically replays historical decisions without SQLite, returning `"match"`, `"different_source"`, `"unavailable"`, or `"unknown"`.
+
+---
+
+## 5. REST API Contract (`/api/telemetry/experiments*`, `/api/telemetry/quota*`, `/api/telemetry/fari*`)
 
 All write endpoints use strict JSON decoding (`DisallowUnknownFields`, 1 MiB body limit) and return standard HTTP error codes (`400` invalid input, `404` missing experiment, `409` exclusive bucket overlap or layer-mode conflict).
 
@@ -118,16 +176,26 @@ All write endpoints use strict JSON decoding (`DisallowUnknownFields`, 1 MiB bod
 |---|---|---|
 | `GET /api/telemetry/experiments` | Optional `?state=&layer=&flag_key=` | `{"experiments": [...], "current_epoch": {...}}` |
 | `POST /api/telemetry/experiments` | Experiment upsert JSON payload | `201 Created` `{"experiment": ...}` (`400` / `409` on error) |
+| `GET /api/telemetry/experiments/schedule` | — | `{"schedule_sha256", "now_utc", "experiments"}` |
+| `POST /api/telemetry/experiments/schedule/sync` | Optional `{"force": false}` | `ExperimentScheduleSyncResult` JSON (`schedule_sha256`, `applied`, `skipped`, `history_seq`, ...) |
+| `GET /api/telemetry/experiments/schedule/history` | Optional `?limit=50` | `{"history": [...], "verified": bool, "count": int, "error": "..."}` |
+| `POST /api/telemetry/experiments/schedule/replay` | `{"experiment_id", "now_sec", "schedule_sha256"}` | `{"status", "entry", "current_schedule_sha256"}` |
 | `GET /api/telemetry/experiments/epochs` | — | `{"current_epoch": {...}, "epochs": [...]}` |
 | `POST /api/telemetry/experiments/epochs/bump` | `{"reason","runtime_version","git_sha","graduated_experiment_id","actor"}` | `{"epoch": ...}` |
 | `POST /api/telemetry/experiments/evaluate` | `{"experiment_id":"","apply":false,"actor":""}` | `{"dry_run":bool,"current_epoch":...,"results":[...]}` |
-| `GET /api/telemetry/experiments/{id}` | — | `{"experiment":...,"stats":...,"evaluation":...,"transitions":[...],"current_epoch":...}` (`404` if missing) |
+| `GET /api/telemetry/experiments/{id}` | — | `{"experiment":...,"stats":...,"evaluation":...,"transitions":[...],"current_epoch":...,"fari_schedule_sha256":...}` (`404` if missing) |
 | `POST /api/telemetry/experiments/{id}/pct` | `{"treatment_pct":int,"bucket_start":*int,"bucket_end":*int,"reason":"","actor":""}` | `{"experiment":...,"transition":...}` |
 | `POST /api/telemetry/experiments/{id}/state` | `{"state":"","reason":"","actor":""}` | `{"experiment":...,"transition":...}` |
+| `GET /api/telemetry/quota/routing` | `?bucket_id=&reason=&experiment_id=&since_ns=&limit=100` | `{"summary": {...}, "events": [...]}` |
+| `GET /api/telemetry/quota/overshoots` | `?bucket_id=&origin=&since_ns=&limit=100` | `{"summary": {...}, "overshoots": [...]}` |
+| `GET /api/telemetry/quota/cycles` | `?bucket_id=&since_ns=&limit=100` | `{"cycles": [...]}` |
+| `GET /api/telemetry/quota/burn` | `?bucket_id=&since_ns=&limit=100` | `{"ticks": [...]}` |
+| `POST /api/telemetry/quota/burn` | `{"bucket_id","remaining_pct","total_delta_pct","total_delta_wtu_est"}` | `{"tick": {...}}` |
+| `GET /api/telemetry/fari/candidates` | `?min_score=60&limit=50` | `{"candidates": [...]}` |
 
 ---
 
-## 5. CLI Reference (`dag-ctl exp`)
+## 6. CLI Reference (`dag-ctl exp`)
 
 ```bash
 # List experiments and current runtime epoch
@@ -158,11 +226,25 @@ dag-ctl exp evaluate [--id ID] [--apply] [--json]
 # Inspect or bump the monotonic runtime epoch
 dag-ctl exp epoch [--json]
 dag-ctl exp epoch bump --reason "..." [--runtime-version ...] [--git-sha ...] [--graduated-id ...] [--json]
+
+# Inspect, sync, verify, or deterministically replay the Fari 2 schedule
+dag-ctl exp schedule show [--json]
+dag-ctl exp schedule sync [--force] [--json]
+dag-ctl exp schedule history [--limit 50] [--json]
+dag-ctl exp schedule verify [--json]
+dag-ctl exp schedule replay --id exp-3p-verifier-tiering [--at-sec 1797552000] [--sha <sha256>] [--json]
+
+# Inspect quota telemetry & Fari migration candidates
+dag-ctl exp telemetry routing [--bucket B] [--reason R] [--experiment ID] [--since-ns N] [--limit 100] [--json]
+dag-ctl exp telemetry overshoots [--bucket B] [--origin O] [--since-ns N] [--limit 100] [--json]
+dag-ctl exp telemetry cycles [--bucket B] [--since-ns N] [--limit 100] [--json]
+dag-ctl exp telemetry burn [--bucket B] [--since-ns N] [--limit 100] [--json]
+dag-ctl exp telemetry fari-candidates [--min-score 60] [--limit 50] [--json]
 ```
 
 ---
 
-## 6. Experimenter Agent, Pipeline & Canary Fleet Rollout
+## 7. Experimenter Agent, Pipeline & Canary Fleet Rollout
 
 - **Agent profile:** `agents/experimenter/agent.md` (`experimenter`, `default_role: operator`, `quota_class: standard`) automates periodic `dag-ctl exp evaluate --json` inspection, safe `--apply` execution, mandatory human approval gating before graduation, bounded `/nectere` graduation coding swarms, runtime epoch bumps, and canary rolling hot-swaps.
 - **Pipeline:** `pipelines/experimenter_loop.yaml` wires `evaluate_and_apply` -> `graduation_approval_gate` -> `graduation_coding_swarm` -> `epoch_bump_and_canary_rollout` using condition-gated DAG transitions.

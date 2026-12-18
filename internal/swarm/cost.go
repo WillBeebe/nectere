@@ -634,11 +634,30 @@ func (c *FamilyQuotaController) UpdateFromModelsSeq(seq uint64, models []lsclien
 	return c.admission().UpdateObservationsSeq(seq, facts, c.admission().Now())
 }
 
-type BucketQuotaController struct{ *resources.BucketAdmission }
+type BucketQuotaController struct {
+	*resources.BucketAdmission
+	telemetry   *quotaTelemetryTracker
+	telemetryMu sync.Mutex
+}
 
 func NewBucketQuotaController(maxLocal int) *BucketQuotaController {
 	prof := currentCompiledProfile()
-	return &BucketQuotaController{resources.NewBucketAdmission(maxLocal, prof.bucketHints, prof.enumBucketHints)}
+	return &BucketQuotaController{
+		BucketAdmission: resources.NewBucketAdmission(maxLocal, prof.bucketHints, prof.enumBucketHints),
+		telemetry:       newQuotaTelemetryTracker(),
+	}
+}
+
+func (c *BucketQuotaController) ensureTelemetry() *quotaTelemetryTracker {
+	if c == nil {
+		return nil
+	}
+	c.telemetryMu.Lock()
+	defer c.telemetryMu.Unlock()
+	if c.telemetry == nil {
+		c.telemetry = newQuotaTelemetryTracker()
+	}
+	return c.telemetry
 }
 func (c *BucketQuotaController) admission() *resources.BucketAdmission {
 	if c == nil {
@@ -794,7 +813,13 @@ func (c *BucketQuotaController) UpdateFromModelsSeq(seq uint64, models []lsclien
 	for id, b := range agg.byBucket {
 		facts.ByBucket[id] = resources.BucketObservation{Meta: b.meta, AnyEnabled: b.anyEnabled, DisabledAll: b.disabledAll, QuotaKnown: b.quotaKnown, Expired: b.expired, Frozen: b.frozen, QuotaPct: b.quotaPct, VerifierReservePct: b.verifierReservePct, ResetAt: b.resetAt}
 	}
-	return c.admission().UpdateObservationsSeq(seq, models, facts, now)
+	updated := c.admission().UpdateObservationsSeq(seq, models, facts, now)
+	if updated {
+		if t := c.ensureTelemetry(); t != nil {
+			t.observe(now, agg)
+		}
+	}
+	return updated
 }
 
 func staticOrUnmappedBucketID(prof *compiledProfile, enum, label, fam string) string {

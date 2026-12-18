@@ -229,9 +229,13 @@ func (m *Manager) collectWatchdogSnapshotWithWaitingTimeout(stallTimeout, active
 				if now.Sub(repAt) < stallTimeout {
 					continue
 				}
+				swarmID := ls.aggregate.SwarmID()
 				var unreviewed []stalledWitnessInfo
 				for _, wn := range t.RequiredWitnesses {
 					if slices.ContainsFunc(t.Reviews, func(r ReviewRecord) bool { return r.Witness == wn }) {
+						continue
+					}
+					if m.IsPrecheckWitnessDeferred(swarmID, t.Name, t.Generation, wn, now) {
 						continue
 					}
 					wm := ls.aggregate.Member(wn)

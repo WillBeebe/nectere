@@ -417,3 +417,241 @@ func TestTelemetryExperiments_StoreResolution503AndAuditCancelSafety(t *testing.
 		t.Fatalf("ErrExperimentStateConflict got %d, want 409", recConflict.Code)
 	}
 }
+
+func TestTelemetryScheduleAndQuota_AuthEmptyValidationAndFlow(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	h := newServerTestHarness(t, true, func(c *Config) {
+		c.Token = "sched-quota-tok"
+		c.DataDir = dataDir
+	})
+
+	// 1. Auth required on all 10 new routes.
+	newRoutes := [][2]string{
+		{http.MethodGet, "/api/telemetry/experiments/schedule"},
+		{http.MethodPost, "/api/telemetry/experiments/schedule/sync"},
+		{http.MethodGet, "/api/telemetry/experiments/schedule/history"},
+		{http.MethodPost, "/api/telemetry/experiments/schedule/replay"},
+		{http.MethodGet, "/api/telemetry/quota/routing"},
+		{http.MethodGet, "/api/telemetry/quota/overshoots"},
+		{http.MethodGet, "/api/telemetry/quota/cycles"},
+		{http.MethodGet, "/api/telemetry/quota/burn"},
+		{http.MethodPost, "/api/telemetry/quota/burn"},
+		{http.MethodGet, "/api/telemetry/fari/candidates"},
+	}
+	for _, rt := range newRoutes {
+		req := httptest.NewRequest(rt[0], rt[1], bytes.NewReader([]byte(`{}`)))
+		rec := httptest.NewRecorder()
+		h.Handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("unauth %s %s got %d, want 401", rt[0], rt[1], rec.Code)
+		}
+	}
+
+	// 2. Read-only schedule & telemetry routes return 200 empty without creating jev_shadow.db.
+	var schedResp struct {
+		ScheduleSHA256 string                               `json:"schedule_sha256"`
+		NowUTC         string                               `json:"now_utc"`
+		Experiments    []decisions.ScheduledExperimentEntry `json:"experiments"`
+	}
+	if code := h.recJSON(t, http.MethodGet, "/api/telemetry/experiments/schedule", nil, &schedResp); code != http.StatusOK ||
+		schedResp.ScheduleSHA256 != decisions.ExperimentScheduleSHA256() || len(schedResp.Experiments) != 7 {
+		t.Fatalf("GET schedule code=%d resp=%+v", code, schedResp)
+	}
+	var liveCount int
+	for _, e := range schedResp.Experiments {
+		if e.State == decisions.ExperimentStateRunning {
+			liveCount++
+			if e.ExperimentID != "exp-3p-verifier-tiering" || e.TreatmentPct != 50 {
+				t.Fatalf("unexpected live experiment in schedule: %+v", e)
+			}
+		} else if e.State != decisions.ExperimentStateDraft {
+			t.Fatalf("non-live scheduled experiment should be draft: %+v", e)
+		}
+	}
+	if liveCount != 1 {
+		t.Fatalf("expected exactly 1 live experiment in schedule, got %d", liveCount)
+	}
+
+	for _, emptyGet := range []string{
+		"/api/telemetry/experiments/schedule/history",
+		"/api/telemetry/quota/routing",
+		"/api/telemetry/quota/overshoots",
+		"/api/telemetry/quota/cycles",
+		"/api/telemetry/quota/burn",
+		"/api/telemetry/fari/candidates",
+	} {
+		if rec := h.doRec(http.MethodGet, emptyGet, nil); rec.Code != http.StatusOK {
+			t.Fatalf("empty GET %s got %d, want 200 (body=%s)", emptyGet, rec.Code, rec.Body.String())
+		}
+	}
+	if _, statErr := os.Stat(decisions.ResolveShadowDBPath(dataDir)); !os.IsNotExist(statErr) {
+		t.Fatalf("read-only schedule/telemetry GETs must not create jev_shadow.db, statErr=%v", statErr)
+	}
+
+	// 3. Strict JSON & query validation.
+	for _, bad := range [][2]string{
+		{"/api/telemetry/experiments/schedule/sync", `{"bogus":true}`},
+		{"/api/telemetry/experiments/schedule/replay", `{}`},
+		{"/api/telemetry/experiments/schedule/replay", `{"experiment_id":"exp-3p-verifier-tiering","extra":1}`},
+		{"/api/telemetry/quota/burn", `{}`},
+		{"/api/telemetry/quota/burn", `{"bucket_id":"b1","extra":1}`},
+	} {
+		req := httptest.NewRequest(http.MethodPost, bad[0], strings.NewReader(bad[1]))
+		req.Header.Set("X-Sidecar-Token", "sched-quota-tok")
+		rec := httptest.NewRecorder()
+		h.Handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("bad POST %s %s got %d, want 400 (body=%s)", bad[0], bad[1], rec.Code, rec.Body.String())
+		}
+	}
+	for _, badGet := range []string{
+		"/api/telemetry/experiments/schedule/history?limit=-1",
+		"/api/telemetry/quota/routing?since_ns=-5",
+		"/api/telemetry/quota/overshoots?limit=abc",
+		"/api/telemetry/fari/candidates?min_score=101",
+	} {
+		if rec := h.doRec(http.MethodGet, badGet, nil); rec.Code != http.StatusBadRequest {
+			t.Fatalf("bad GET %s got %d, want 400", badGet, rec.Code)
+		}
+	}
+
+	// 4. Sync Fari schedule -> populates 7 experiments + appends hash-chained history.
+	var syncResp decisions.ExperimentScheduleSyncResult
+	if code := h.recJSON(t, http.MethodPost, "/api/telemetry/experiments/schedule/sync", map[string]any{"force": false}, &syncResp); code != http.StatusOK ||
+		syncResp.AppliedCount != 7 || !syncResp.HistoryAppended || syncResp.HistorySeq != 1 {
+		t.Fatalf("POST schedule sync code=%d resp=%+v", code, syncResp)
+	}
+	var histResp struct {
+		History  []decisions.ExperimentScheduleHistoryEntry `json:"history"`
+		Verified bool                                       `json:"verified"`
+		Count    int                                        `json:"count"`
+		Error    string                                     `json:"error"`
+	}
+	if code := h.recJSON(t, http.MethodGet, "/api/telemetry/experiments/schedule/history?limit=10", nil, &histResp); code != http.StatusOK ||
+		!histResp.Verified || histResp.Count != 1 || len(histResp.History) != 1 || histResp.Error != "" {
+		t.Fatalf("GET schedule history code=%d resp=%+v", code, histResp)
+	}
+
+	// 5. Deterministic replay: match, different_source, unavailable, unknown.
+	var replayResp struct {
+		Status             string                             `json:"status"`
+		CurrentScheduleSHA string                             `json:"current_schedule_sha256"`
+		Error              string                             `json:"error"`
+		Entry              decisions.ScheduledExperimentEntry `json:"entry"`
+	}
+	if code := h.recJSON(t, http.MethodPost, "/api/telemetry/experiments/schedule/replay", map[string]any{
+		"experiment_id":   "exp-3p-verifier-tiering",
+		"now_sec":         1797552000,
+		"schedule_sha256": decisions.ExperimentScheduleSHA256(),
+	}, &replayResp); code != http.StatusOK || replayResp.Status != decisions.ScheduleReplayMatch || replayResp.Entry.State != decisions.ExperimentStateRunning {
+		t.Fatalf("replay match code=%d resp=%+v", code, replayResp)
+	}
+	if code := h.recJSON(t, http.MethodPost, "/api/telemetry/experiments/schedule/replay", map[string]any{
+		"experiment_id":   "exp-3p-verifier-tiering",
+		"now_sec":         0,
+		"schedule_sha256": "deadbeef",
+	}, &replayResp); code != http.StatusOK || replayResp.Status != decisions.ScheduleReplayDifferentSource {
+		t.Fatalf("replay different_source code=%d resp=%+v", code, replayResp)
+	}
+	if code := h.recJSON(t, http.MethodPost, "/api/telemetry/experiments/schedule/replay", map[string]any{
+		"experiment_id":   "missing-exp",
+		"now_sec":         1797552000,
+		"schedule_sha256": decisions.ExperimentScheduleSHA256(),
+	}, &replayResp); code != http.StatusOK || replayResp.Status != decisions.ScheduleReplayUnknown || replayResp.Error == "" {
+		t.Fatalf("replay unknown code=%d resp=%+v", code, replayResp)
+	}
+
+	// 6. Quota telemetry & Fari candidates + POST /quota/burn + WTU stats on GET /experiments/{id}.
+	st, err := decisions.OpenStore(dataDir)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	if err := st.RecordRoutingEvent(ctx, decisions.RoutingEvent{
+		SwarmID: "s1", TaskName: "t1", RequestedModel: "opus-high", ChosenModel: "opus-low",
+		BucketID: "anthropic_opus", BucketPct: 65, Reason: "verifier_tiering",
+		ExperimentID: "exp-3p-verifier-tiering", Arm: decisions.ArmTreatment, WTUAvoidedEst: 0.6, CreatedAtNs: 5000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordQuotaOvershoot(ctx, decisions.QuotaOvershoot{
+		BucketID: "anthropic_opus", Family: "anthropic", BucketPct: 8, FreezeFloorPct: 10,
+		Origin: "stale_quota_poll", StalePollAgeSec: 650, WTUEst: 0.4, CreatedAtNs: 5000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordQuotaCycleSummary(ctx, decisions.QuotaCycleSummary{
+		BucketID: "anthropic_opus", Family: "anthropic", CycleStartNs: 1000, CycleEndNs: 5000,
+		ExpiredUnusedPct: 11.5, ResetToPct: 100, SampleCount: 40, CreatedAtNs: 5000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordFariCandidate(ctx, decisions.FariCandidate{
+		SwarmID: "s1", TaskName: "t1", FilePath: "internal/swarm/policy.go", FuncName: "pickTier",
+		Line: 18, BranchCount: 6, ParamCount: 2, Score: 86, Reasons: []string{"pure_no_io_or_concurrency"}, CreatedAtNs: 5000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordExperimentTrial(ctx, decisions.ExperimentTrial{
+		ExperimentID: "exp-3p-verifier-tiering", Arm: decisions.ArmTreatment, SwarmID: "s1", TaskName: "t1",
+		Accepted: true, Gen1Accepted: true, BucketID: "anthropic_opus", WTUConsumedEst: 0.4,
+		FlashPrecheckCaught: true, WTUAvoidedEst: 0.6, FariScheduleSHA256: decisions.ExperimentScheduleSHA256(), CreatedAtNs: 5000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+
+	var burnPostResp struct {
+		Tick decisions.QuotaBurnTick `json:"tick"`
+	}
+	if code := h.recJSON(t, http.MethodPost, "/api/telemetry/quota/burn", map[string]any{
+		"bucket_id": "anthropic_opus", "remaining_pct": 62.5, "total_delta_pct": -2.5, "total_delta_wtu_est": 1.2,
+	}, &burnPostResp); code != http.StatusOK || burnPostResp.Tick.BucketID != "anthropic_opus" || burnPostResp.Tick.TotalDeltaWTUEst != 1.2 {
+		t.Fatalf("POST quota burn code=%d resp=%+v", code, burnPostResp)
+	}
+
+	var routingResp struct {
+		Summary decisions.RoutingEventSummary `json:"summary"`
+		Events  []decisions.RoutingEvent      `json:"events"`
+	}
+	if code := h.recJSON(t, http.MethodGet, "/api/telemetry/quota/routing?bucket_id=anthropic_opus&reason=verifier_tiering", nil, &routingResp); code != http.StatusOK ||
+		routingResp.Summary.Total != 1 || len(routingResp.Events) != 1 {
+		t.Fatalf("GET quota routing code=%d resp=%+v", code, routingResp)
+	}
+	var ovResp struct {
+		Summary    decisions.QuotaOvershootSummary `json:"summary"`
+		Overshoots []decisions.QuotaOvershoot      `json:"overshoots"`
+	}
+	if code := h.recJSON(t, http.MethodGet, "/api/telemetry/quota/overshoots?origin=stale_quota_poll", nil, &ovResp); code != http.StatusOK ||
+		ovResp.Summary.Total != 1 || len(ovResp.Overshoots) != 1 {
+		t.Fatalf("GET quota overshoots code=%d resp=%+v", code, ovResp)
+	}
+	var cycResp struct {
+		Cycles []decisions.QuotaCycleSummary `json:"cycles"`
+	}
+	if code := h.recJSON(t, http.MethodGet, "/api/telemetry/quota/cycles?bucket_id=anthropic_opus", nil, &cycResp); code != http.StatusOK || len(cycResp.Cycles) != 1 {
+		t.Fatalf("GET quota cycles code=%d resp=%+v", code, cycResp)
+	}
+	var burnResp struct {
+		Ticks []decisions.QuotaBurnTick `json:"ticks"`
+	}
+	if code := h.recJSON(t, http.MethodGet, "/api/telemetry/quota/burn?bucket_id=anthropic_opus", nil, &burnResp); code != http.StatusOK || len(burnResp.Ticks) != 1 {
+		t.Fatalf("GET quota burn code=%d resp=%+v", code, burnResp)
+	}
+	var candResp struct {
+		Candidates []decisions.FariCandidate `json:"candidates"`
+	}
+	if code := h.recJSON(t, http.MethodGet, "/api/telemetry/fari/candidates?min_score=80", nil, &candResp); code != http.StatusOK ||
+		len(candResp.Candidates) != 1 || candResp.Candidates[0].Score != 86 {
+		t.Fatalf("GET fari candidates code=%d resp=%+v", code, candResp)
+	}
+	var detailResp struct {
+		Stats              decisions.ExperimentStats `json:"stats"`
+		FariScheduleSHA256 string                    `json:"fari_schedule_sha256"`
+	}
+	if code := h.recJSON(t, http.MethodGet, "/api/telemetry/experiments/exp-3p-verifier-tiering", nil, &detailResp); code != http.StatusOK ||
+		detailResp.FariScheduleSHA256 != decisions.ExperimentScheduleSHA256() ||
+		detailResp.Stats.Treatment.WTUValidN != 1 || detailResp.Stats.Treatment.FlashPrecheckCaught != 1 {
+		t.Fatalf("GET experiment detail WTU stats code=%d resp=%+v", code, detailResp)
+	}
+}
