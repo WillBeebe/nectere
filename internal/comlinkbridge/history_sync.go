@@ -22,17 +22,6 @@ import (
 )
 
 const (
-	// EnvHistoryEnabled enables or disables shared run history sync over Comlink.
-	// Defaults to enabled whenever Comlink is configured with a registry or history/workspace peers.
-	EnvHistoryEnabled = "NECTERE_COMLINK_HISTORY_ENABLED"
-	// EnvHistoryRole selects "leaf" (default) or "registry" (durable central store).
-	EnvHistoryRole = "NECTERE_COMLINK_HISTORY_ROLE"
-	// EnvHistoryRegistry optionally pins a central registry peer ("<peer128>[=<pubhex>]").
-	EnvHistoryRegistry = "NECTERE_COMLINK_HISTORY_REGISTRY"
-	// EnvHistoryPeers optionally overrides the allowed peer list for run history sync
-	// (defaults to historyRegistry ∪ workspacePeers ∪ allowedOperators).
-	EnvHistoryPeers = "NECTERE_COMLINK_HISTORY_PEERS"
-
 	ComlinkCapRunHistory         = "comlink/run-history-v1"
 	ComlinkCapRunHistoryRegistry = "comlink/run-history-registry-v1"
 
@@ -61,76 +50,6 @@ func IsHistoryOp(op string) bool {
 	default:
 		return false
 	}
-}
-
-// RunHistoryConfig captures parsed shared run history settings.
-type RunHistoryConfig struct {
-	Export            HistoryExportPolicy
-	Enabled           bool
-	Role              string
-	RegistryPeer      string
-	RegistryPin       string
-	ExplicitPeers     map[string]string
-	HasExplicitPeers  bool
-	HasExplicitConfig bool
-}
-
-func isEnvExplicitlyFalse(raw string) bool {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "0", "false", "no", "off":
-		return true
-	default:
-		return false
-	}
-}
-
-// RunHistoryConfigFromEnv reads optional NECTERE_COMLINK_HISTORY_* settings.
-func RunHistoryConfigFromEnv() (RunHistoryConfig, error) {
-	cfg := RunHistoryConfig{
-		Enabled:       true,
-		Role:          HistoryRoleLeaf,
-		ExplicitPeers: make(map[string]string),
-	}
-	if raw := strings.TrimSpace(os.Getenv(EnvHistoryEnabled)); raw != "" {
-		cfg.Enabled = !isEnvExplicitlyFalse(raw)
-	}
-	if raw := strings.ToLower(strings.TrimSpace(os.Getenv(EnvHistoryRole))); raw != "" {
-		switch raw {
-		case HistoryRoleLeaf, HistoryRoleRegistry:
-			cfg.Role = raw
-			if raw == HistoryRoleRegistry {
-				cfg.HasExplicitConfig = true
-			}
-		default:
-			return cfg, fmt.Errorf("invalid %s %q (want %q or %q)", EnvHistoryRole, raw, HistoryRoleLeaf, HistoryRoleRegistry)
-		}
-	}
-	if raw := strings.TrimSpace(os.Getenv(EnvHistoryRegistry)); raw != "" {
-		parsed, err := parsePeerAllowlist(raw, EnvHistoryRegistry)
-		if err != nil {
-			return cfg, err
-		}
-		if len(parsed) > 1 {
-			return cfg, fmt.Errorf("invalid %s: expected at most one peer", EnvHistoryRegistry)
-		}
-		for peerNum, pin := range parsed {
-			cfg.RegistryPeer = peerNum
-			cfg.RegistryPin = pin
-			cfg.HasExplicitConfig = true
-		}
-	}
-	if raw := strings.TrimSpace(os.Getenv(EnvHistoryPeers)); raw != "" {
-		parsed, err := parsePeerAllowlist(raw, EnvHistoryPeers)
-		if err != nil {
-			return cfg, err
-		}
-		cfg.ExplicitPeers = parsed
-		cfg.HasExplicitPeers = true
-		cfg.HasExplicitConfig = true
-	}
-	policy, err := historyExportPolicyFromEnv()
-	cfg.Export = policy
-	return cfg, err
 }
 
 // HistorySyncStatus describes the current state of shared run history sync for UI chrome.
@@ -284,7 +203,7 @@ func (st *peerHistoryState) snapshotConfig() RunHistoryConfig {
 	defer st.mu.Unlock()
 	st.ensureEnvLoadedLocked()
 	cp := st.cfg
-	cp.Export = cp.Export.clone()
+	cp.Export = cp.Export.Clone()
 	if len(st.cfg.ExplicitPeers) > 0 {
 		cp.ExplicitPeers = maps.Clone(st.cfg.ExplicitPeers)
 	}
@@ -294,7 +213,7 @@ func (st *peerHistoryState) snapshotConfig() RunHistoryConfig {
 // SetRunHistoryConfig configures explicit history sync settings on f (used by
 // dag-runner and tests; overrides NECTERE_COMLINK_HISTORY_* env vars).
 func (f *PeerSessions) SetRunHistoryConfig(cfg RunHistoryConfig) {
-	cfg.Export = cfg.Export.clone()
+	cfg.Export = cfg.Export.Clone()
 	st := getPeerHistoryState(f, true)
 	if st == nil {
 		return
@@ -414,7 +333,7 @@ func (f *PeerSessions) historyAllowEntry(peerNum string) (string, bool) {
 	f.mu.Lock()
 	wsPin, hasWS := f.workspacePeers[peerNum]
 	f.mu.Unlock()
-	pin, source := cfg.peerRule(peerNum, wsPin, hasWS, f.operatorAllowEntry)
+	pin, source := cfg.PeerRule(peerNum, wsPin, hasWS, f.operatorAllowEntry)
 	return pin, source != ""
 }
 
@@ -486,7 +405,7 @@ func (f *PeerSessions) onlineHistoryPeers() []historyPeerInfo {
 
 	out := make([]historyPeerInfo, 0, len(cands))
 	for _, c := range cands {
-		pin, source := cfg.peerRule(c.peerNum, c.wsPin, c.hasWS, f.operatorAllowEntry)
+		pin, source := cfg.PeerRule(c.peerNum, c.wsPin, c.hasWS, f.operatorAllowEntry)
 		if source == "" || (pin != "" && c.pubID != pin) {
 			continue
 		}
@@ -691,7 +610,7 @@ type RunHistoryService struct {
 
 // NewRunHistoryService creates a shared run history coordinator backed by store.
 func NewRunHistoryService(store *RunHistoryStore, cfg RunHistoryConfig, hostLabel, hostKind string, local RunHistoryLocalProvider, onChange func(swarmID string)) *RunHistoryService {
-	cfg.Export = cfg.Export.clone()
+	cfg.Export = cfg.Export.Clone()
 	cfg.ExplicitPeers = maps.Clone(cfg.ExplicitPeers)
 	if cfg.Role == "" {
 		cfg.Role = HistoryRoleLeaf
@@ -729,7 +648,7 @@ func NewRunHistoryService(store *RunHistoryStore, cfg RunHistoryConfig, hostLabe
 
 func (s *RunHistoryService) Config() RunHistoryConfig {
 	cp := s.cfg
-	cp.Export = cp.Export.clone()
+	cp.Export = cp.Export.Clone()
 	cp.ExplicitPeers = maps.Clone(s.cfg.ExplicitPeers)
 	return cp
 }
@@ -1458,7 +1377,7 @@ func (s *RunHistoryService) handleSnapshotReq(ctx context.Context, meta InboundM
 		}
 	} else if s.cfg.Role == HistoryRoleRegistry && s.store != nil && s.mayRelayHistory(meta.PeerNumber) {
 		run, hasRun, _ := s.store.GetRun(sid)
-		hasRun = hasRun && s.cfg.Export.relayOrigin(meta.PeerNumber, run.OriginPeer)
+		hasRun = hasRun && s.cfg.Export.RelayOrigin(meta.PeerNumber, run.OriginPeer)
 		var cached HistorySnapshotRecord
 		var hasCached bool
 		if hasRun {

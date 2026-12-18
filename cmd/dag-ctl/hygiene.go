@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/comlinkbridge"
+	"github.com/WillBeebe/nectere/internal/comlinkconfig"
 	"github.com/WillBeebe/nectere/internal/hygiene"
 )
 
@@ -125,7 +125,7 @@ func runHygiene(ctx context.Context, args []string, out io.Writer) error {
 }
 
 func printHistoryAccess(out io.Writer, peer, origin string, asJSON bool) error {
-	p, err := comlinkbridge.PreviewHistoryAccess(peer, origin)
+	p, err := comlinkconfig.PreviewHistoryAccess(peer, origin)
 	if err != nil {
 		return err
 	}
@@ -138,7 +138,7 @@ func printHistoryAccess(out io.Writer, peer, origin string, asJSON bool) error {
 		p.Role, p.ComlinkConfigured, p.HistoryEnabled, p.MeshConfigured)
 	fmt.Fprintf(out, "Export filters   detail=%s   relay=%s\n", p.DetailPolicy, p.RelayPolicy)
 	fmt.Fprintln(out, "Access requires a verified Comlink v2 circuit and matching pins. No live checks performed.")
-	if p.Role == comlinkbridge.HistoryRoleRegistry {
+	if p.Role == comlinkconfig.HistoryRoleRegistry {
 		if p.Origin == "" {
 			fmt.Fprintln(out, "Relay columns check the recipient only. Use --origin to check both peers.")
 		} else {

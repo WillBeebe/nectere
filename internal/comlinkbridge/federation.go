@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/comlinkconfig"
 	"github.com/WillBeebe/nectere/internal/compute"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm"
@@ -45,8 +46,8 @@ const (
 	maxSyncedCommitEntries = 4096
 	maxBundleCacheEntries  = 32
 
-	EnvAllowedParents                = "NECTERE_COMLINK_ALLOWED_PARENTS"
-	EnvAllowedWorkers                = "NECTERE_COMLINK_ALLOWED_WORKERS"
+	EnvAllowedParents                = comlinkconfig.EnvAllowedParents
+	EnvAllowedWorkers                = comlinkconfig.EnvAllowedWorkers
 	FederationStateFilename          = "comlink_federation.json"
 	FederationDaemonKeyFilename      = "comlink_daemon.key"
 	DefaultHelloTimeout              = 2 * time.Second
@@ -199,7 +200,7 @@ var (
 	// ErrWorkspacePeerNotAllowed is returned when a peer is absent from NECTERE_COMLINK_WORKSPACE_PEERS.
 	ErrWorkspacePeerNotAllowed = errors.New("comlinkbridge: peer not in NECTERE_COMLINK_WORKSPACE_PEERS allowlist")
 	// ErrPeerKeyPinMismatch is returned when a peer's Ed25519 daemon key fails its allowlist pin.
-	ErrPeerKeyPinMismatch = errors.New("comlinkbridge: peer Ed25519 key does not match allowlist pin")
+	ErrPeerKeyPinMismatch = comlinkconfig.ErrPeerKeyPinMismatch
 	// ErrUnauthorizedStream is returned when an inbound message targets an unauthorized (swarm, member) stream.
 	ErrUnauthorizedStream = errors.New("comlinkbridge: inbound message targets unauthorized stream")
 	// ErrOutboundQueueFull is returned when a reconnecting/handshaking circuit's bounded outbound queue is full.
@@ -677,41 +678,13 @@ type FederationOptions struct {
 // comma-separated "<peerBase36>" or "<peerBase36>=<rootPubID>" entries.
 // Empty input returns an empty map (fail-closed default).
 func ParseAllowedParents(raw string) (map[string]string, error) {
-	return parsePeerAllowlist(raw, EnvAllowedParents)
+	return comlinkconfig.ParsePeerAllowlist(raw, EnvAllowedParents)
 }
 
 // ParseAllowedWorkers parses NECTERE_COMLINK_ALLOWED_WORKERS:
 // comma-separated "<peerBase36>" or "<peerBase36>=<pubID>" entries for outbound compute workers.
 func ParseAllowedWorkers(raw string) (map[string]string, error) {
-	return parsePeerAllowlist(raw, EnvAllowedWorkers)
-}
-
-func parsePeerAllowlist(raw, envName string) (map[string]string, error) {
-	out := make(map[string]string)
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return out, nil
-	}
-	for _, part := range strings.Split(raw, ",") {
-		entry := strings.TrimSpace(part)
-		if entry == "" {
-			continue
-		}
-		peerNum := entry
-		pubPin := ""
-		if idx := strings.IndexByte(entry, '='); idx >= 0 {
-			peerNum = strings.TrimSpace(entry[:idx])
-			pubPin = strings.ToLower(strings.TrimSpace(entry[idx+1:]))
-			if !sha256HexRegex.MatchString(pubPin) {
-				return nil, fmt.Errorf("invalid Ed25519 key pin %q for peer %q in %s (want 64 lowercase hex)", pubPin, peerNum, envName)
-			}
-		}
-		if !numberBase36Regex.MatchString(peerNum) {
-			return nil, fmt.Errorf("invalid Comlink peer number %q in %s (want 128-char base36)", peerNum, envName)
-		}
-		out[peerNum] = pubPin
-	}
-	return out, nil
+	return comlinkconfig.ParsePeerAllowlist(raw, EnvAllowedWorkers)
 }
 
 // ParseAllowedRootPubs parses NECTERE_COMLINK_ALLOWED_ROOT_PUBS:

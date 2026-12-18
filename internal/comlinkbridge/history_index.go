@@ -111,7 +111,7 @@ func (s *RunHistoryService) buildHistoryWalk(ps *PeerSessions, peer string, w *h
 	}
 	if w.relay && s.cfg.Role == HistoryRoleRegistry && s.store != nil {
 		stored, err := s.store.listRelayedRuns(peer, func(r HistoryRunRecord) bool {
-			return !local[r.SwarmID] && (w.includeArchived || !r.Archived) && s.cfg.Export.relayOrigin(peer, r.OriginPeer)
+			return !local[r.SwarmID] && (w.includeArchived || !r.Archived) && s.cfg.Export.RelayOrigin(peer, r.OriginPeer)
 		})
 		if err != nil {
 			return err

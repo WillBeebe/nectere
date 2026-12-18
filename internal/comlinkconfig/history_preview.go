@@ -1,4 +1,4 @@
-package comlinkbridge
+package comlinkconfig
 
 import (
 	"fmt"
@@ -74,7 +74,7 @@ func PreviewHistoryAccess(peer, origin string) (HistoryAccessPreview, error) {
 	lists := make(map[string]map[string]string)
 	pins := make(map[string]string)
 	for _, key := range []string{EnvWorkspacePeers, EnvAllowedParents, EnvAllowedWorkers} {
-		list, err := parsePeerAllowlist(os.Getenv(key), key)
+		list, err := ParsePeerAllowlist(os.Getenv(key), key)
 		if err != nil {
 			return result, fmt.Errorf("invalid %s", key)
 		}
@@ -102,10 +102,10 @@ func PreviewHistoryAccess(peer, origin string) (HistoryAccessPreview, error) {
 		pin, ok := operators[id]
 		return pin, ok
 	}
-	bridge, configured := ConfigFromEnv()
+	_, configured := ConnectionFromEnv()
 	result = HistoryAccessPreview{
 		Role: cfg.Role, ComlinkConfigured: configured, HistoryEnabled: cfg.Enabled,
-		MeshConfigured: cfg.HasMeshPeers(bridge), Origin: maskedHistoryPeer(origin),
+		MeshConfigured: cfg.HasMeshPeers(""), Origin: maskedHistoryPeer(origin),
 		DetailPolicy: historyPolicyMode(cfg.Export.DetailPeers),
 		RelayPolicy:  historyPolicyMode(cfg.Export.RelayPeers),
 		Peers:        []HistoryPeerAccess{},
@@ -124,11 +124,11 @@ func PreviewHistoryAccess(peer, origin string) (HistoryAccessPreview, error) {
 	}
 	for _, id := range slices.Sorted(maps.Keys(candidates)) {
 		wsPin, hasWS := workspace[id]
-		pin, source := cfg.peerRule(id, wsPin, hasWS, operator)
+		pin, source := cfg.PeerRule(id, wsPin, hasWS, operator)
 		summary := configured && result.MeshConfigured && source != ""
-		detail := summary && cfg.Export.detail(id)
-		relay := summary && cfg.Role == HistoryRoleRegistry && cfg.Export.relay(id) &&
-			(origin == "" || cfg.Export.relayOrigin(id, origin))
+		detail := summary && cfg.Export.Detail(id)
+		relay := summary && cfg.Role == HistoryRoleRegistry && cfg.Export.Relay(id) &&
+			(origin == "" || cfg.Export.RelayOrigin(id, origin))
 		if source == "" {
 			source = "none"
 		}

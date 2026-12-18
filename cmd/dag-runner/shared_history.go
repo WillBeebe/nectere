@@ -229,7 +229,7 @@ func initSharedRunHistory(dataDir, hostLabel, hostKind string, swarmMgr *swarm.M
 	_, dbExistsErr := os.Stat(dbPath)
 	dbExists := dbExistsErr == nil
 
-	if !cbEnabled || !cfg.HasMeshPeers(cbCfg) {
+	if !cbEnabled || !cfg.HasMeshPeers(cbCfg.WorkspacePeers) {
 		if !dbExists {
 			return nil
 		}

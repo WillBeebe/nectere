@@ -23,9 +23,6 @@ const (
 	// summaries and lazily cached UI graph snapshots inside the daemon dataDir.
 	RunHistoryDBFilename = "run_history.db"
 
-	HistoryRoleLeaf     = "leaf"
-	HistoryRoleRegistry = "registry"
-
 	DefaultLeafHistorySnapshotMaxBytes     int64 = 64 << 20  // 64 MiB LRU cache on leaf nodes
 	DefaultRegistryHistorySnapshotMaxBytes int64 = 512 << 20 // 512 MiB durable cache on registry nodes
 	DefaultLeafHistoryMaxRuns                    = 5000

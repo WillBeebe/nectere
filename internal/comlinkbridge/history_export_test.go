@@ -9,13 +9,13 @@ func TestRunHistoryExportPolicy(t *testing.T) {
 	a, b := testPeerNum("expa", "a"), testPeerNum("expb", "b")
 	t.Setenv(EnvHistoryDetailPeers, a)
 	t.Setenv(EnvHistoryRelayPeers, "")
-	p, err := historyExportPolicyFromEnv()
+	cfg, err := RunHistoryConfigFromEnv()
 	if err != nil {
 		t.Fatal(err)
 	}
 	s, ps, _ := testIndexSource(t, 1)
-	s.cfg.Export = p.clone()
-	p.DetailPeers[b] = true
+	s.cfg.Export = cfg.Export.Clone()
+	cfg.Export.DetailPeers[b] = true
 	if s.mayShareHistorySnapshots(b) || !s.mayShareHistorySnapshots(a) || s.mayRelayHistory(a) {
 		t.Fatal("unexpected grants")
 	}

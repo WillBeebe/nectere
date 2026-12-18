@@ -10,20 +10,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/comlinkconfig"
 	"github.com/WillBeebe/nectere/internal/swarm"
 )
 
 const (
 	// EnvAllowedOperators configures the fail-closed comma-separated list of peer numbers
 	// (optionally pinned with @<ed25519_pub_hex>) permitted to issue remote swarm control ops.
-	EnvAllowedOperators = "NECTERE_COMLINK_ALLOWED_OPERATORS"
+	EnvAllowedOperators = comlinkconfig.EnvAllowedOperators
 	// EnvOperatorsInheritParents optionally inherits NECTERE_COMLINK_ALLOWED_PARENTS entries
 	// into the operator allowlist when explicitly set to "1"/"true"/"yes"/"on".
-	EnvOperatorsInheritParents = "NECTERE_COMLINK_OPERATORS_INHERIT_PARENTS"
+	EnvOperatorsInheritParents = comlinkconfig.EnvOperatorsInheritParents
 
 	// Remote swarm control-plane Comlink op names encoded inside remoteOpMessage.
 	OpSwarmList        = "swarm_list"
@@ -77,55 +77,25 @@ func IsRemoteControlOp(op string) bool {
 // ParseAllowedOperators parses a NECTERE_COMLINK_ALLOWED_OPERATORS specification using
 // the same fail-closed syntax as NECTERE_COMLINK_ALLOWED_PARENTS (<peer128>[=<pubhex>],...).
 func ParseAllowedOperators(raw string) (map[string]string, error) {
-	return parsePeerAllowlist(raw, EnvAllowedOperators)
+	return comlinkconfig.ParseAllowedOperators(raw)
 }
 
 // OperatorsInheritParentsFromEnv reports whether NECTERE_COMLINK_OPERATORS_INHERIT_PARENTS
 // explicitly opts into inheriting parent peers as operators. Defaults to false.
 func OperatorsInheritParentsFromEnv() bool {
-	return parseEnvFlag(os.Getenv(EnvOperatorsInheritParents))
-}
-
-func parseEnvFlag(raw string) bool {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "1", "true", "yes", "on":
-		return true
-	default:
-		return false
-	}
+	return comlinkconfig.OperatorsInheritParentsFromEnv()
 }
 
 // ParseAllowedOperatorsFromEnv reads both NECTERE_COMLINK_ALLOWED_OPERATORS and
 // NECTERE_COMLINK_OPERATORS_INHERIT_PARENTS from the environment.
 func ParseAllowedOperatorsFromEnv() (map[string]string, bool, error) {
-	allowed, err := ParseAllowedOperators(os.Getenv(EnvAllowedOperators))
-	if err != nil {
-		return nil, false, err
-	}
-	return allowed, OperatorsInheritParentsFromEnv(), nil
+	return comlinkconfig.ParseAllowedOperatorsFromEnv()
 }
 
 // MergeOperatorAllowlists merges explicit operator allowlist entries with parent peers
 // when inheritParents is true, failing closed on conflicting Ed25519 key pins.
 func MergeOperatorAllowlists(explicit, parents map[string]string, inheritParents bool) (map[string]string, error) {
-	out := make(map[string]string, len(explicit)+len(parents))
-	if inheritParents {
-		for peerNum, pin := range parents {
-			out[peerNum] = pin
-		}
-	}
-	for peerNum, pin := range explicit {
-		if existingPin, ok := out[peerNum]; ok && existingPin != "" && pin != "" && existingPin != pin {
-			return nil, fmt.Errorf("%w: conflicting key pins for peer %.16s across %s and %s",
-				ErrPeerKeyPinMismatch, peerNum, EnvAllowedOperators, EnvAllowedParents)
-		}
-		if pin != "" {
-			out[peerNum] = pin
-		} else if _, ok := out[peerNum]; !ok {
-			out[peerNum] = ""
-		}
-	}
-	return out, nil
+	return comlinkconfig.MergeOperatorAllowlists(explicit, parents, inheritParents)
 }
 
 // RemoteSessionClaims carries signed capability claims scoping a remote member/operator session.
