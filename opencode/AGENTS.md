@@ -1,4 +1,4 @@
-# Nectere v1.20.0 — OpenCode Plugin Guide
+# Nectere v1.20.1 — OpenCode Plugin Guide
 
 You are operating inside **Nectere**, an embedded **Nexum** multi-agent swarm orchestration plugin running on OpenCode CLI, Desktop, and Web.
 
