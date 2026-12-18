@@ -535,7 +535,8 @@ func runJSHarness(t *testing.T, name string, assets []string, checkFullBundle bo
 	defer cancel()
 	var script bytes.Buffer
 	script.WriteString(jsPromiseHarness)
-	script.WriteString("globalThis.window = globalThis;\nfunction assert(cond, msg) { if (!cond) { throw new Error('ASSERTION FAILED: ' + msg); } }\n" + prelude)
+	// Pin deterministic desktop-class hardware so Node 22+ runners with <=4 vCPUs do not trip detectHardwareLowPower().
+	script.WriteString("globalThis.window = globalThis;\nObject.defineProperty(globalThis, 'navigator', { value: { hardwareConcurrency: 8, deviceMemory: 8 }, configurable: true, writable: true });\nfunction assert(cond, msg) { if (!cond) { throw new Error('ASSERTION FAILED: ' + msg); } }\n" + prelude)
 	for _, asset := range assets {
 		if strings.HasPrefix(asset, "js:") {
 			script.WriteString(strings.TrimPrefix(asset, "js:") + "\n")

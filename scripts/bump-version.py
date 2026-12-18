@@ -24,6 +24,7 @@ SIDECAR_MANIFEST_FILE = "sidecars/dag_runner/sidecar.json"
 # Each entry maps relative path -> check_marketplace_plugins flag.
 TRACKED_JSON_MANIFESTS: tuple[tuple[str, bool], ...] = (
     ("plugin.json", False),
+    ("agent-plugins/plugin.json", False),
     (".claude-plugin/marketplace.json", True),
     ("claude/.claude-plugin/plugin.json", False),
     ("claude/mcpb/manifest.json", False),

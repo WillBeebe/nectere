@@ -607,7 +607,7 @@ overlay-dev: build
 bump-version:
 	@test -n "$(VERSION)" || { echo "ERROR: VERSION is required (e.g. make bump-version VERSION=1.4.0)" >&2; exit 1; }
 	python3 scripts/bump-version.py --version "$(VERSION)"$(if $(OVERLAY_DIR), --overlay-dir "$(OVERLAY_DIR)")
-	$(MAKE) codex-agents cursor-agents claude-agents opencode-agents
+	$(MAKE) codex-agents cursor-agents claude-agents opencode-agents agent-plugins
 	python3 scripts/bump-version.py --check$(if $(OVERLAY_DIR), --overlay-dir "$(OVERLAY_DIR)")
 
 version-check:
