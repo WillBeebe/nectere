@@ -2,6 +2,8 @@
 Description=Ada Fari Comlink handset
 Wants=ada-fari-receiver.service
 After=ada-fari-receiver.service
+# Both handsets share one circuit. Stop, restart and recover them together.
+PartOf=ada-fari-receiver.service
 
 [Service]
 User=65532
