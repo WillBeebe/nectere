@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -544,7 +543,11 @@ func TestMultiSlotConcurrentExecutionAndWorkspaceIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	wsRoot := filepath.Join(t.TempDir(), "workspaces")
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsRoot := filepath.Join(parent, "workspaces")
 	startedCh := make(chan string, 4)
 	releaseCh := make(chan struct{})
 
@@ -555,7 +558,6 @@ func TestMultiSlotConcurrentExecutionAndWorkspaceIsolation(t *testing.T) {
 	onSettleQuotes := make([]Quote, 0, 2)
 
 	var auth *Authority
-	var err error
 	auth, err = NewMultiProfileAuthority(ctx, ledger, env.pub, AuthorityOptions{
 		Profiles:      []Profile{pA, pB},
 		MaxConcurrent: 2,
@@ -653,7 +655,7 @@ func TestMultiSlotConcurrentExecutionAndWorkspaceIsolation(t *testing.T) {
 		t.Fatalf("expected 2 distinct job workspaces, got %+v", specsCopy)
 	}
 	for _, s := range specsCopy {
-		if !pathWithin(wsRoot, s.Workspace) && !strings.HasPrefix(s.Workspace, wsRoot) {
+		if filepath.Dir(s.Workspace) != wsRoot {
 			t.Fatalf("job workspace %q not inside WorkspaceRoot %q", s.Workspace, wsRoot)
 		}
 		info, err := os.Stat(s.Workspace)
