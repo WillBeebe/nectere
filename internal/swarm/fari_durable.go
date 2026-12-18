@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/WillBeebe/nectere/fari"
@@ -30,6 +31,7 @@ const EnvFariDurable = "NECTERE_FARI_DURABLE"
 const (
 	fariThreadDir      = "fari-threads"
 	fariThreadExt      = ".fari"
+	fariCursorExt      = ".ack"
 	fariThreadRejected = ".rejected"
 	fariThreadVersion  = 1
 	fariThreadDomain   = "nectere/fari-thread/v1"
@@ -80,6 +82,12 @@ type fariThreadHeader struct {
 type fariThreadPacket struct {
 	Sender string `json:"sender"`
 	Packet []byte `json:"packet"`
+}
+
+// fariThreadCursor is the small file beside a thread that holds, per side,
+// how many frames that member has confirmed reading.
+type fariThreadCursor struct {
+	Acked [2]int `json:"acked"`
 }
 
 func fariThreadKey(scope fariScope) string {
@@ -135,7 +143,7 @@ func syncFariDir(path string) error {
 }
 
 // fariThreadLog appends one thread's signed packets to its own encrypted
-// file. The conversation lock guards it.
+// file. The conversation lock guards it, except for the cursor state.
 type fariThreadLog struct {
 	path string
 	key  string
@@ -145,6 +153,9 @@ type fariThreadLog struct {
 	head fariThreadHeader
 	open []byte // preamble and sealed header, written with the first packet
 	n    uint64 // records in the file, counting the header
+
+	ackMu   sync.Mutex // orders cursor writes; may be taken under ls.mu, never the reverse
+	retired bool       // the conversation closed or stopped storing its turns
 }
 
 func (m *Manager) newFariThreadLog(ls *liveSwarm, aead cipher.AEAD, scope fariScope, names [2]string) *fariThreadLog {
@@ -194,6 +205,7 @@ func (l *fariThreadLog) append(sender string, packet []byte) error {
 		// A leftover at this path belongs to a call that already ended.
 		flags |= os.O_CREATE | os.O_TRUNC
 		record = append(l.open, record...)
+		_ = os.Remove(l.cursorPath())
 	}
 	f, err := os.OpenFile(l.path, flags, 0o600)
 	if err != nil {
@@ -218,11 +230,61 @@ func (l *fariThreadLog) append(sender string, packet []byte) error {
 // release runs once the conversation has dropped the log. A closed call keeps
 // nothing on disk unless the daemon is stopping and will reopen the thread.
 func (l *fariThreadLog) release() {
+	l.ackMu.Lock()
+	defer l.ackMu.Unlock()
+	l.retired = true
 	if l.keep != nil && l.keep.Load() {
 		return
 	}
-	if err := os.Remove(l.path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		log.Printf("[swarm] fari: remove stored thread %s: %v", filepath.Base(l.path), err)
+	// The cursor goes first. A crash in between restores the thread unread.
+	for _, path := range []string{l.cursorPath(), l.path} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Printf("[swarm] fari: remove stored thread %s: %v", filepath.Base(path), err)
+		}
+	}
+}
+
+// retire stops cursor writes without touching the files.
+func (l *fariThreadLog) retire() {
+	l.ackMu.Lock()
+	l.retired = true
+	l.ackMu.Unlock()
+}
+
+func (l *fariThreadLog) cursorPath() string {
+	return strings.TrimSuffix(l.path, fariThreadExt) + fariCursorExt
+}
+
+// saveAcked replaces the cursor file without syncing it. A cursor that falls
+// back after a power loss only shows a reader frames it has already seen.
+func (l *fariThreadLog) saveAcked(acked *[2]atomic.Int64) {
+	l.ackMu.Lock()
+	defer l.ackMu.Unlock()
+	if l.retired {
+		return
+	}
+	cursor := fariThreadCursor{Acked: [2]int{int(acked[0].Load()), int(acked[1].Load())}}
+	if err := writeSealedVaultJSON(l.aead, nil, []byte(l.aad+":acked"), l.cursorPath(), cursor); err != nil {
+		log.Printf("[swarm] fari: store read cursor of thread %s: %v", filepath.Base(l.path), err)
+	}
+}
+
+// loadAcked restores the cursors of a verified thread. They only advise a
+// reader where to resume, so an unreadable file resets them to zero instead
+// of rejecting the thread.
+func (l *fariThreadLog) loadAcked(acked *[2]atomic.Int64, count int) {
+	var cursor fariThreadCursor
+	found, err := readSealedVaultJSON(l.aead, nil, []byte(l.aad+":acked"), l.cursorPath(), &cursor)
+	if err != nil {
+		log.Printf("[swarm] fari: read cursor of stored thread %s was unreadable and is reset: %v", filepath.Base(l.path), err)
+		_ = os.Remove(l.cursorPath())
+		return
+	}
+	if !found {
+		return
+	}
+	for i, n := range cursor.Acked {
+		acked[i].Store(int64(max(0, min(n, count))))
 	}
 }
 
@@ -352,6 +414,7 @@ func (m *Manager) loadFariThread(ls *liveSwarm, bridge fariSessionBridge, aead c
 	}
 	c.log = m.newFariThreadLog(ls, aead, scope, head.Names)
 	c.log.aad, c.log.head, c.log.n = r.aad, head, r.n
+	c.log.loadAcked(&c.acked, len(c.ids))
 	return scope, c, nil
 }
 
@@ -375,6 +438,10 @@ func (m *Manager) restoreFariThreads(ls *liveSwarm, aead cipher.AEAD, dir string
 		scope, c, err := m.loadFariThread(ls, bridge, aead, path)
 		if err == nil {
 			err = ls.adoptFariThread(bridge, scope, c)
+		}
+		if err != nil {
+			// A cursor means nothing without its thread.
+			_ = os.Remove(strings.TrimSuffix(path, fariThreadExt) + fariCursorExt)
 		}
 		switch {
 		case err == nil:

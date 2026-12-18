@@ -102,7 +102,8 @@ func fariDrillThread(t *testing.T, mgr *Manager, d *fariDrill, a, b string) (*co
 }
 
 // runFariDrill has two workers exchange say, which and clarify, then leaves a
-// multipart message open. acked runs after each turn returns to its sender.
+// multipart message open and a read cursor on each side. acked runs after
+// each turn returns to its sender.
 // A third worker stays idle for tests that need a second thread.
 func runFariDrill(t *testing.T, mgr *Manager, acked func(FariFrame)) *fariDrill {
 	t.Helper()
@@ -138,11 +139,15 @@ func runFariDrill(t *testing.T, mgr *Manager, acked func(FariFrame)) *fariDrill 
 	asked := send("two", "one", "which", "Do you mean 250 ms per attempt or for all attempts?", said.ID)
 	send("one", "two", "clarify", "250 ms per attempt.", asked.ID)
 	send("two", "one", "part", "The budget also ", "")
+	// Each worker confirms part of the thread. after_seq acknowledges the
+	// frames before it, so the inboxes below carry a cursor of 2 and 3.
+	fariDrillCall(t, mgr, d, "one", FariRequest{Action: "read", Peer: "two", AfterSeq: 2})
+	fariDrillCall(t, mgr, d, "two", FariRequest{Action: "read", Peer: "one", AfterSeq: 3})
 	for name, peer := range map[string]string{"one": "two", "two": "one"} {
 		d.Inbox[name] = fariDrillCall(t, mgr, d, name, FariRequest{Action: "inbox"})
 		d.Read[name] = fariDrillCall(t, mgr, d, name, FariRequest{Action: "read", Peer: peer})
 	}
-	want := FariThread{Peer: "two", Root: d.Frames[3].Root, Count: 4}
+	want := FariThread{Peer: "two", Root: d.Frames[3].Root, Count: 4, Acked: 2}
 	if in := d.Inbox["one"]; len(in.Threads) != 1 || in.Threads[0] != want || len(d.Read["two"].Frames) != 4 || d.Read["two"].Root != want.Root {
 		t.Fatalf("drill did not publish four turns: inbox=%+v read=%+v", in, d.Read["two"])
 	}

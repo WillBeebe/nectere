@@ -27,6 +27,10 @@ func fariDrillSend(t *testing.T, mgr *Manager, d *fariDrill, from, to, kind, tex
 	return fariDrillCall(t, mgr, d, from, FariRequest{Action: "send", Peer: to, Kind: kind, Text: text, ReplyTo: reply})
 }
 
+func fariCursorPath(thread string) string {
+	return strings.TrimSuffix(thread, fariThreadExt) + fariCursorExt
+}
+
 func fariDrillJSON(t *testing.T, v any) string {
 	t.Helper()
 	raw, err := json.Marshal(v)
@@ -37,19 +41,21 @@ func fariDrillJSON(t *testing.T, v any) string {
 }
 
 // assertFariThreadStored checks what a stopped daemon left behind: one private
-// sealed file for the thread and no key beside it.
+// sealed file for the thread, its read cursor and no key beside them.
 func assertFariThreadStored(t *testing.T, dir, path string, d *fariDrill) {
 	t.Helper()
 	store, err := os.Stat(filepath.Dir(path))
 	if err != nil || store.Mode().Perm() != 0o700 {
 		t.Fatalf("thread store: %v, err=%v", store, err)
 	}
-	file, err := os.Stat(path)
-	if err != nil || file.Mode().Perm() != 0o600 {
-		t.Fatalf("thread file: %v, err=%v", file, err)
+	for _, name := range []string{path, fariCursorPath(path)} {
+		file, err := os.Stat(name)
+		if err != nil || file.Mode().Perm() != 0o600 {
+			t.Fatalf("%s: %v, err=%v", filepath.Base(name), file, err)
+		}
 	}
-	if entries, err := os.ReadDir(filepath.Dir(path)); err != nil || len(entries) != 1 {
-		t.Fatalf("expected only the thread file in its store, got %d entries, err=%v", len(entries), err)
+	if entries, err := os.ReadDir(filepath.Dir(path)); err != nil || len(entries) != 2 {
+		t.Fatalf("expected only the thread and its cursor in the store, got %d entries, err=%v", len(entries), err)
 	}
 	assertNoFariPlaintext(t, dir, d)
 	key, err := nexumledger.ReadVaultKey(filepath.Join(dir, "vault.key"))
@@ -85,7 +91,8 @@ func TestFariRestartRestoresDurableThreads(t *testing.T) {
 			_, path := fariDrillThread(t, mgr, d, "one", "two")
 			assertFariThreadStored(t, dir, path, d)
 
-			// Both workers see the same root, count, frame IDs and tokens.
+			// Both workers see the same root, count, frame IDs, tokens and
+			// read cursor.
 			for name, peer := range map[string]string{"one": "two", "two": "one"} {
 				if got, want := fariDrillJSON(t, fariDrillCall(t, mgr, d, name, FariRequest{Action: "inbox"})), fariDrillJSON(t, d.Inbox[name]); got != want {
 					t.Fatalf("%s inbox after restart: %s, want %s", name, got, want)
@@ -93,6 +100,12 @@ func TestFariRestartRestoresDurableThreads(t *testing.T) {
 				if got, want := fariDrillJSON(t, fariDrillCall(t, mgr, d, name, FariRequest{Action: "read", Peer: peer})), fariDrillJSON(t, d.Read[name]); got != want {
 					t.Fatalf("%s read after restart: %s, want %s", name, got, want)
 				}
+			}
+			// A client resumes from its acknowledged cursor and gets the rest.
+			acked := d.Inbox["one"].Threads[0].Acked
+			rest := fariDrillCall(t, mgr, d, "one", FariRequest{Action: "read", Peer: "two", AfterSeq: acked})
+			if acked != 2 || d.Inbox["two"].Threads[0].Acked != 3 || len(rest.Frames) != 2 || rest.Frames[0].ID != d.Frames[2].ID {
+				t.Fatalf("resume from cursor %d returned %+v", acked, rest.Frames)
 			}
 
 			// The replicas stay pinned to the stored call. The handset that
@@ -132,12 +145,17 @@ func TestFariRestartRestoresDurableThreads(t *testing.T) {
 				t.Fatal("sending after a restore replaced the restored replicas")
 			}
 
-			// Turns added to a restored thread survive the next restart too.
+			// Turns added to a restored thread survive the next restart too,
+			// and so does a cursor moved after the restore.
+			fariDrillCall(t, mgr, d, "one", FariRequest{Action: "read", Peer: "two", AfterSeq: 7})
 			mgr = daemon.restart(true)
 			read := fariDrillCall(t, mgr, d, "one", FariRequest{Action: "read", Peer: "two"})
 			if read.Count != 7 || read.Root != asked.Root || len(read.Frames) != 7 ||
 				read.Frames[4].ID != end.Frames[0].ID || read.Frames[6].ID != asked.Frames[0].ID {
 				t.Fatalf("second restart lost turns: %+v", read)
+			}
+			if in := fariDrillCall(t, mgr, d, "one", FariRequest{Action: "inbox"}); in.Threads[0].Acked != 7 {
+				t.Fatalf("second restart lost the cursor: %+v", in.Threads)
 			}
 		})
 	}
@@ -150,6 +168,7 @@ func storedFariDrill(t *testing.T) (daemon *fariDaemon, d *fariDrill, path, othe
 	daemon = startFariDaemon(t, t.TempDir(), true)
 	d = runFariDrill(t, daemon.mgr, nil)
 	fariDrillSend(t, daemon.mgr, d, "one", "three", "say", "A second thread.", "")
+	fariDrillCall(t, daemon.mgr, d, "three", FariRequest{Action: "read", Peer: "one", AfterSeq: 1})
 	_, path = fariDrillThread(t, daemon.mgr, d, "one", "two")
 	_, other = fariDrillThread(t, daemon.mgr, d, "one", "three")
 	daemon.stop()
@@ -514,9 +533,15 @@ func TestFariDurableSkipsRemoteAndDraftThreads(t *testing.T) {
 		t.Fatalf("draft thread: %+v, err=%v", draft, err)
 	}
 
+	var stored []string
 	entries, err := os.ReadDir(filepath.Dir(path))
-	if err != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(path) {
-		t.Fatalf("expected only the local thread on disk, got %v, err=%v", entries, err)
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), fariThreadExt) {
+			stored = append(stored, entry.Name())
+		}
+	}
+	if err != nil || !slices.Equal(stored, []string{filepath.Base(path)}) {
+		t.Fatalf("expected only the local thread on disk, got %v, err=%v", stored, err)
 	}
 	mgr = daemon.restart(true)
 	in := fariDrillCall(t, mgr, d, "one", FariRequest{Action: "inbox"})
@@ -547,6 +572,7 @@ func TestFariDurableRemovesClosedThreads(t *testing.T) {
 			t.Fatalf("expected failed delivery, got %v", err)
 		}
 		gone(t, path)
+		gone(t, fariCursorPath(path))
 		// The next call starts a new ledger and a new file under the same name.
 		fresh := fariDrillCall(t, daemon.mgr, d, "one", send)
 		read := fariDrillCall(t, daemon.restart(true), d, "two", FariRequest{Action: "read", Peer: "one"})
@@ -629,6 +655,7 @@ func TestFariDurableOffRemovesStoredThreads(t *testing.T) {
 		if end.Count != 5 {
 			t.Fatalf("live thread did not continue: %+v", end)
 		}
+		fariDrillCall(t, mgr, d, "one", FariRequest{Action: "read", Peer: "two", AfterSeq: 5})
 		if _, err := os.Stat(filepath.Dir(path)); !os.IsNotExist(err) {
 			t.Fatalf("thread store survived turning durability off: %v", err)
 		}

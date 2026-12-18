@@ -47,6 +47,7 @@ type FariThread struct {
 	Decision string `json:"decision,omitempty"`
 	Root     string `json:"root,omitempty"`
 	Count    int    `json:"count"`
+	Acked    int    `json:"acked,omitempty"` // inbox only: frames the caller confirmed with after_seq
 }
 
 type FariResponse struct {
@@ -70,7 +71,8 @@ type conversation struct {
 	ids      []string
 	root     string
 	inFlight int
-	mu       sync.Mutex // leaf lock; drop before acquiring ls.mu to publish
+	mu       sync.Mutex      // leaf lock; drop before acquiring ls.mu to publish
+	acked    [2]atomic.Int64 // per side, the highest after_seq that member has read from
 	closed   atomic.Bool
 }
 
@@ -91,8 +93,12 @@ func (c *conversation) close() {
 // forgetLog keeps the conversation in memory and stops storing its turns.
 func (c *conversation) forgetLog() {
 	c.mu.Lock()
+	stored := c.log
 	c.log = nil
 	c.mu.Unlock()
+	if stored != nil {
+		stored.retire()
+	}
 }
 
 const (
@@ -243,7 +249,7 @@ func (ls *liveSwarm) fariInboxLocked(caller *MemberRecord, session RemoteFariSes
 		if other, ok := ls.fariParticipantLocked(bridge, peer); !ok || peer.PublicID != scope.Writers[1-i] || c.grants[1-i] != other.SessionID {
 			continue
 		}
-		t := FariThread{Peer: peer.Name, Decision: scope.Decision, Root: c.root, Count: len(c.ids)}
+		t := FariThread{Peer: peer.Name, Decision: scope.Decision, Root: c.root, Count: len(c.ids), Acked: int(c.acked[i].Load())}
 		if scope.Draft != "" {
 			if ls.scriptum == nil || ls.scriptum.draftID != scope.Draft {
 				continue
@@ -360,9 +366,19 @@ func (m *Manager) fari(ctx context.Context, swarmID, callerConvID string, req Fa
 		if limit == 0 {
 			limit = DefaultFariReadLimit
 		}
+		// after_seq is also a cumulative acknowledgement: the caller holds
+		// every frame up to it. The cursor never moves back.
+		var cursor *fariThreadLog
+		if int64(start) > c.acked[side].Load() {
+			c.acked[side].Store(int64(start))
+			cursor = c.log
+		}
 		ids := slices.Clone(c.ids[start:min(start+limit, len(c.ids))])
 		stream := c.stream[side]
 		ls.mu.Unlock()
+		if cursor != nil {
+			cursor.saveAcked(&c.acked)
+		}
 		page, err := res.readPage(ctx, stream, ids)
 		if err != nil || session.SessionID == "" && recipient.SessionID == "" {
 			return page, err
