@@ -159,6 +159,30 @@ func TestFariRestartRestoresDurableThreads(t *testing.T) {
 			}
 		})
 	}
+	t.Run("default unset", func(t *testing.T) {
+		t.Setenv(EnvFariDurable, "0")
+		if err := os.Unsetenv(EnvFariDurable); err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		mgr, err := NewManager(nil, dir, dir, nil)
+		if err != nil {
+			t.Fatalf("NewManager: %v", err)
+		}
+		d := runFariDrill(t, mgr, nil)
+		mgr.Close()
+		reopened, err := NewManager(nil, dir, dir, nil)
+		if err != nil {
+			t.Fatalf("reopen NewManager: %v", err)
+		}
+		defer reopened.Close()
+		if got, want := fariDrillJSON(t, fariDrillCall(t, reopened, d, "one", FariRequest{Action: "inbox"})), fariDrillJSON(t, d.Inbox["one"]); got != want {
+			t.Fatalf("inbox with %s unset: %s, want %s", EnvFariDurable, got, want)
+		}
+		if got, want := fariDrillJSON(t, fariDrillCall(t, reopened, d, "two", FariRequest{Action: "read", Peer: "one"})), fariDrillJSON(t, d.Read["two"]); got != want {
+			t.Fatalf("read with %s unset: %s, want %s", EnvFariDurable, got, want)
+		}
+	})
 }
 
 // storedFariDrill leaves two stored threads behind a stopped daemon: the
@@ -746,7 +770,21 @@ func TestFariDurableOffRemovesStoredThreads(t *testing.T) {
 }
 
 func TestFariDurableSetting(t *testing.T) {
-	for value, want := range map[string]bool{"": false, "0": false, "1": true, " 1 ": true} {
+	t.Setenv(EnvFariDurable, "0")
+	if err := os.Unsetenv(EnvFariDurable); err != nil {
+		t.Fatal(err)
+	}
+	unsetDir := t.TempDir()
+	unsetMgr, err := NewManager(nil, unsetDir, unsetDir, nil)
+	if err != nil {
+		t.Fatalf("%s unset: %v", EnvFariDurable, err)
+	}
+	unsetOn := unsetMgr.fariDurable.Load()
+	unsetMgr.Close()
+	if !unsetOn {
+		t.Fatalf("%s unset should default to enabled", EnvFariDurable)
+	}
+	for value, want := range map[string]bool{"": true, "0": false, " 0 ": false, "1": true, " 1 ": true} {
 		t.Setenv(EnvFariDurable, value)
 		dir := t.TempDir()
 		mgr, err := NewManager(nil, dir, dir, nil)

@@ -312,7 +312,7 @@ func assertFariThreadGone(t *testing.T, mgr *Manager, dir string, d *fariDrill) 
 	}
 }
 
-func TestFariRestartLosesThreadsByDefault(t *testing.T) {
+func TestFariRestartLosesThreadsWhenDisabled(t *testing.T) {
 	if !link.Available {
 		t.Skip("Fari delivery needs the in-memory Comlink handset")
 	}

@@ -67,7 +67,7 @@ type conversation struct {
 	grants   [2]string
 	stream   [2]*fari.Stream
 	wire     *link.Mesh
-	log      *fariThreadLog // set only for an opted-in durable thread
+	log      *fariThreadLog // set only for a durable thread
 	ids      []string
 	root     string
 	inFlight int

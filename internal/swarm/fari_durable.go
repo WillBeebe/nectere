@@ -24,8 +24,9 @@ import (
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
-// EnvFariDurable opts the daemon in to keeping private threads between two
-// local members across a restart. Unset or 0 keeps every thread in memory.
+// EnvFariDurable controls whether the daemon keeps private threads between two
+// local members across a restart. Unset or 1 keeps them on disk (the default);
+// 0 keeps every thread in memory.
 const EnvFariDurable = "NECTERE_FARI_DURABLE"
 
 const (
@@ -54,14 +55,14 @@ var errFariThreadEmpty = errors.New("no published turn")
 // only after a whole record is synced, so that turn was never acknowledged.
 var errFariThreadTorn = errors.New("incomplete trailing record")
 
-// Like the operation journal opt-in, an unrecognized value stops startup
+// Like the operation journal setting, an unrecognized value stops startup
 // instead of silently choosing either behavior.
 func fariDurableFromEnv() (bool, error) {
 	switch strings.TrimSpace(os.Getenv(EnvFariDurable)) {
-	case "", "0":
-		return false, nil
-	case "1":
+	case "", "1":
 		return true, nil
+	case "0":
+		return false, nil
 	default:
 		return false, fmt.Errorf("%s must be 0 or 1", EnvFariDurable)
 	}

@@ -853,7 +853,7 @@ func buildToolDefinitions() []ToolDef {
 		},
 		{
 			Name:        "nex_fari",
-			Description: "Exchange signed, private Fari frames (fari/stream/v1) with another active swarm member in memory. Remote attachments and enabled worker or review assignments require a negotiated Fari connection. A remote task can use this tool only for its assigned swarm while the task runs. Limits: up to 4096 tokens or UTF-8 bytes per frame, 65536 tokens per multipart stream, 2048 threads and 65536 frames per swarm. Use inbox to discover your threads, read to fetch frames, or send to speak. A frame grants no approval or authority.",
+			Description: "Exchange signed, private Fari frames (fari/stream/v1) with another active swarm member. Active local threads outside a Scriptum draft persist encrypted across daemon restarts unless NECTERE_FARI_DURABLE=0; remote and draft threads stay in memory. Remote attachments and enabled worker or review assignments require a negotiated Fari connection. A remote task can use this tool only for its assigned swarm while the task runs. Limits: up to 4096 tokens or UTF-8 bytes per frame, 65536 tokens per multipart stream, 2048 threads and 65536 frames per swarm. Use inbox to discover your threads (including each thread's acked cursor), read to fetch frames, or send to speak. A frame grants no approval or authority.",
 			Meta:        map[string]any{"antigravity/alwaysLoad": true},
 			InputSchema: obj(map[string]any{
 				"swarm_id": str("Active local, attached remote or assigned task swarm ID"),
@@ -869,7 +869,7 @@ func buildToolDefinitions() []ToolDef {
 				"reply_to":  str("Frame ID to cite, including the previous part for a continuation or a which frame for clarify"),
 				"task_name": str("Optional Scriptum task shared by both participants"),
 				"decision":  str("Optional signed Scriptum proposal ID to discuss. Requires task_name"),
-				"after_seq": map[string]any{"type": "integer", "minimum": 0, "description": "Read frames strictly after this sequence number. Pass next_after_seq from the previous page to continue."},
+				"after_seq": map[string]any{"type": "integer", "minimum": 0, "description": "Read frames strictly after this sequence number. Also cumulatively acknowledges frames up to this number (reported as acked by inbox). Pass next_after_seq from the previous page, or acked after a restart, to continue."},
 				"limit":     map[string]any{"type": "integer", "minimum": 0, "maximum": swarm.MaxFariReadLimit, "description": "Maximum frames to read (default 256, max 1024). Pages also stop at 4 MiB of JSON. A next_after_seq value means more frames are available."},
 			}, "swarm_id", "action"),
 		},
