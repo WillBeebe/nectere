@@ -911,6 +911,7 @@ type EnrichedModelInfo struct {
 	ResetAt               time.Time `json:"reset_at,omitempty"`
 	Family                string    `json:"family,omitempty"`
 	Checkpoint            string    `json:"checkpoint,omitempty"`
+	Icon                  string    `json:"icon,omitempty"`
 	CostRank              int       `json:"cost_rank,omitempty"`
 	RoleTag               string    `json:"role_tag,omitempty"`
 	Frozen                bool      `json:"frozen,omitempty"`
@@ -958,9 +959,24 @@ func ModelMetadataForAPI(models []lsclient.ModelInfo, bc *BucketQuotaController,
 		out = append(out, EnrichedModelInfo{
 			ModelInfo: m, BucketID: bid, Unit: unit, Capacity: capacity, ResetAt: resetAt,
 			Family: enrolled.family, Checkpoint: prof.inferCheckpoint(m.Label, m.ModelEnum, ""),
+			Icon:     prof.inferIcon(m.Label, m.ModelEnum, enrolled.icon),
 			CostRank: enrolled.rank, RoleTag: ModelRoleTag(m), Frozen: frozen, VerifierReserveActive: reserveActive,
 			ServingPool: p.ServingPool, CongestionBucket: p.Bucket, DegradedArmShare: p.DegradedArmShare, CongestionStale: snap.Stale,
 		})
+	}
+	return out
+}
+
+// ModelIconAliases returns a copy of the active profile's model-token to
+// canonical UI icon-key map (populated by optional overlay profiles).
+func ModelIconAliases() map[string]string {
+	src := currentCompiledProfile().iconAliases
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(src))
+	for k, v := range src {
+		out[k] = v
 	}
 	return out
 }

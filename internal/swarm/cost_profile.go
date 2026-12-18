@@ -25,6 +25,7 @@ type modelCatalogEntry struct {
 	label      string
 	family     string
 	checkpoint string
+	icon       string
 	rank       int
 	bucketID   string
 	wtuWeight  float64
@@ -44,6 +45,8 @@ type compiledProfile struct {
 	catalogByQuery           map[string]modelCatalogEntry
 	entryByUpperEnum         map[string]modelCatalogEntry
 	canonicalAliasByEnum     map[string]string
+	iconAliases              map[string]string
+	iconAliasKeys            []string
 	enumBucketHints          map[string]string
 	bucketHints              map[string]BucketMeta
 	bucketSpecByLow          map[string]modelprofile.BucketSpec
@@ -126,13 +129,14 @@ func profilesEqual(a, b modelprofile.Profile) bool {
 		!slices.Equal(a.DefaultEscalationLadder, b.DefaultEscalationLadder) ||
 		!slices.Equal(a.LiteMatchers, b.LiteMatchers) ||
 		!slices.Equal(a.NextGenLiteMatchers, b.NextGenLiteMatchers) ||
-		!stringMapsEqual(a.TierDefaults, b.TierDefaults) {
+		!stringMapsEqual(a.TierDefaults, b.TierDefaults) ||
+		!stringMapsEqual(a.IconAliases, b.IconAliases) {
 		return false
 	}
 	for i := range a.Models {
 		ma, mb := a.Models[i], b.Models[i]
 		if ma.Code != mb.Code || ma.Alias != mb.Alias || ma.Label != mb.Label ||
-			ma.Family != mb.Family || ma.Checkpoint != mb.Checkpoint ||
+			ma.Family != mb.Family || ma.Checkpoint != mb.Checkpoint || ma.Icon != mb.Icon ||
 			ma.Rank != mb.Rank || ma.BucketID != mb.BucketID || ma.WTUWeight != mb.WTUWeight ||
 			!slices.Equal(ma.Aliases, mb.Aliases) ||
 			!slices.Equal(ma.OpA, mb.OpA) || !slices.Equal(ma.OpB, mb.OpB) ||
@@ -179,6 +183,7 @@ func compileProfile(p modelprofile.Profile) *compiledProfile {
 		catalogByQuery:           make(map[string]modelCatalogEntry, len(p.Models)*4),
 		entryByUpperEnum:         make(map[string]modelCatalogEntry, len(p.Models)),
 		canonicalAliasByEnum:     make(map[string]string, len(p.Models)),
+		iconAliases:              make(map[string]string, len(p.IconAliases)),
 		enumBucketHints:          make(map[string]string, len(p.Models)),
 		bucketHints:              make(map[string]BucketMeta, len(p.Buckets)),
 		bucketSpecByLow:          make(map[string]modelprofile.BucketSpec, len(p.Buckets)),
@@ -253,6 +258,21 @@ func compileProfile(p modelprofile.Profile) *compiledProfile {
 		addNonOpenAI(ng)
 	}
 
+	for k, v := range p.IconAliases {
+		ck := strings.ToLower(strings.TrimSpace(k))
+		cv := strings.ToLower(strings.TrimSpace(v))
+		if ck != "" && cv != "" {
+			cp.iconAliases[ck] = cv
+		}
+	}
+	if len(cp.iconAliases) > 0 {
+		cp.iconAliasKeys = make([]string, 0, len(cp.iconAliases))
+		for k := range cp.iconAliases {
+			cp.iconAliasKeys = append(cp.iconAliasKeys, k)
+		}
+		slices.Sort(cp.iconAliasKeys)
+	}
+
 	// Pass 1: register model specs and primary indices.
 	for _, s := range p.Models {
 		enum := specEnum(s)
@@ -273,6 +293,7 @@ func compileProfile(p modelprofile.Profile) *compiledProfile {
 			label:      label,
 			family:     fam,
 			checkpoint: ckpt,
+			icon:       strings.ToLower(strings.TrimSpace(s.Icon)),
 			rank:       s.Rank,
 			bucketID:   strings.TrimSpace(s.BucketID),
 			wtuWeight:  weight,
@@ -1117,6 +1138,26 @@ var publicRankRules = []struct {
 	{2, []string{"flash-next", "flash next", "opus-low", "opus (low)"}},
 }
 
+func (cp *compiledProfile) inferIcon(label, enum, explicit string) string {
+	if v := strings.ToLower(strings.TrimSpace(explicit)); v != "" {
+		return v
+	}
+	if len(cp.iconAliasKeys) == 0 {
+		return ""
+	}
+	combined := strings.TrimSpace(label + " " + enum)
+	if combined == "" {
+		return ""
+	}
+	tok := tokenizeModelText(combined)
+	for _, k := range cp.iconAliasKeys {
+		if tok[k] {
+			return cp.iconAliases[k]
+		}
+	}
+	return ""
+}
+
 // InferModelCostRank maps a member's model enum, label, or alias to a 1..4 cost rank.
 // Unspecified models default to rank 3.
 func InferModelCostRank(label, enum, requested string) int {
@@ -1142,6 +1183,7 @@ func (cp *compiledProfile) autoEnrollModel(m lsclient.ModelInfo) modelCatalogEnt
 				label:      nonEmpty(label, e.label),
 				family:     e.family,
 				checkpoint: e.checkpoint,
+				icon:       e.icon,
 				rank:       e.rank,
 				bucketID:   e.bucketID,
 				wtuWeight:  e.wtuWeight,

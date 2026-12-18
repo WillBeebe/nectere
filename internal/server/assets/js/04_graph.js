@@ -192,8 +192,7 @@
       { rFrac: 0.38, count: 3, tiltX: 0.86, tiltZ: -0.46, speed: 4.4,  prec: 0.28,  lum: 1.0,  outer: true },
     ],
     'flash-lite': [
-      { rFrac: 0.27, count: 2, tiltX: 1.02, tiltZ: 0.40,  speed: -3.0, prec: -0.20, lum: 0.68, outer: false },
-      { rFrac: 0.38, count: 2, tiltX: 0.86, tiltZ: -0.46, speed: 4.1,  prec: 0.25,  lum: 1.0,  outer: true },
+      { rFrac: 0.34, count: 1, tiltX: 0.90, tiltZ: -0.48, speed: 3.6, prec: 0.18, lum: 0.95, outer: true },
     ],
     '3p': [
       { rFrac: 0.365, count: 3, tiltX: 0.90, tiltZ: -0.52,               speed: 1.75,  prec: 0.14,  lum: 1.0, outer: true },
@@ -292,18 +291,21 @@
   const GYRO_SPEC_MAX = 64;
   const gyroSpecCache = new Map();
   function resolveGyroSpec(elKey) {
-    const key = String(elKey || '').toLowerCase();
-    if (gyroSpecCache.has(key)) return gyroSpecCache.get(key);
+    const raw = String(elKey || '').toLowerCase();
+    if (gyroSpecCache.has(raw)) return gyroSpecCache.get(raw);
+    const isNext = raw.endsWith(':next');
+    const key = isNext ? raw.slice(0, -5) : raw;
     const plasma = N.fmt?.ELEMENT_PLASMA?.[key] || N.fmt?.ELEMENT_PLASMA?.ti
       || { z: 10, shells: [2, 8], colors: ['#ff5722', '#ff9800', '#fff3c4'] };
     const [c1Hex, c2Hex, coreHex] = plasma.colors;
     const spec = {
-      key, z: plasma.z || 10, coreType: plasma.core || 'nucleus', celestial: Boolean(plasma.celestial),
+      key, rawKey: raw, isNext, z: plasma.z || 10, coreType: plasma.core || 'nucleus',
+      celestial: Boolean(plasma.celestial), cathedral: Boolean(plasma.cathedral),
       c1: hexRgb(c1Hex), c2: hexRgb(c2Hex), core: hexRgb(coreHex), coreHex,
       planes: GYRO_PLANES_PRESET[key] || buildGyroPlanes(plasma.shells),
     };
     if (gyroSpecCache.size >= GYRO_SPEC_MAX) gyroSpecCache.delete(gyroSpecCache.keys().next().value);
-    gyroSpecCache.set(key, spec);
+    gyroSpecCache.set(raw, spec);
     return spec;
   }
 
@@ -323,6 +325,9 @@
   }
 
   function drawGyroCore(ctx, spec, cx, cy, s, c1, c2, core, coreHex, t) {
+    if (spec.coreType === 'bolt' && N._graphCathedral?.drawBolt?.(ctx, cx, cy, s, c1, c2, core, coreHex, spec.key === 'flash-lite')) {
+      return;
+    }
     G.drawGyroCore?.(ctx, spec, cx, cy, s, c1, c2, core, coreHex, t);
   }
 
@@ -336,7 +341,7 @@
   const releaseCelestial = () => { (N.celestial?.release || N._graphCelestial?.release)?.(); };
   function maybeLoadCelestialChunk(elKey) {
     if (celestialChunkRequested || hasCelestialRenderer() || typeof N.chunks?.load !== 'function') return;
-    const key = String(elKey || '').toLowerCase();
+    const key = String(elKey || '').toLowerCase().replace(/:next$/, '');
     if (!key) return;
     const plasma = N.fmt?.ELEMENT_PLASMA?.[key];
     if (!plasma?.celestial && key !== 'astra' && key !== 'sol' && key !== 'terra' && key !== 'luna') return;
@@ -392,14 +397,16 @@
       gyroRoundRect(octx, pad, pad, s - pad * 2, s - pad * 2, rad);
       octx.fillStyle = isLight ? '#0f131d' : '#090c14';
       octx.fill();
+      const isLite = spec.key === 'flash-lite';
+      const glowMul = isLite ? 0.65 : 1;
       const bgGrad = octx.createRadialGradient(cx, cy, s * 0.04, cx, cy, s * 0.54);
-      bgGrad.addColorStop(0, rgbA(c1, 0.17 * b));
-      bgGrad.addColorStop(0.68, rgbA(c2, 0.05 * b));
+      bgGrad.addColorStop(0, rgbA(c1, 0.17 * glowMul * b));
+      bgGrad.addColorStop(0.68, rgbA(c2, 0.05 * glowMul * b));
       bgGrad.addColorStop(1, rgbA(c1, 0));
       octx.fillStyle = bgGrad;
       octx.fill();
-      octx.lineWidth = Math.max(1.15, s * 0.025) * (1 + hi * 0.14);
-      octx.strokeStyle = rgbA(c1, 0.68 * b);
+      octx.lineWidth = Math.max(isLite ? 1.0 : 1.15, s * (isLite ? 0.018 : 0.025)) * (1 + hi * 0.14);
+      octx.strokeStyle = rgbA(c1, (isLite ? 0.44 : 0.68) * b);
       octx.stroke();
       return off;
     });
@@ -556,10 +563,26 @@
   const gyroPtPool = [];
   function drawGyroElement(ctx, s, spec, t, isLight, brightArg, sharedT) {
     const b = Math.max(0.2, Math.min(2.0, Number(brightArg) > 0 ? Number(brightArg) : getPlasmaBrightnessFactor()));
+    const st = sharedT !== undefined ? sharedT : t;
+    if (spec.cathedral) {
+      if (N._graphCathedral?.draw?.(ctx, s, spec.key, st, isLight, b)) {
+        if (spec.isNext) N._graphCathedral.drawCornerFold(ctx, s, liftPlasmaRgb(spec.c1, b));
+        return;
+      }
+    }
+    if (spec.key === 'pro-next') {
+      if (N._graphCathedral?.drawQuasar?.(ctx, s, st, isLight, b)) {
+        if (spec.isNext) N._graphCathedral.drawCornerFold(ctx, s, [251, 191, 36]);
+        return;
+      }
+    }
     if (spec.celestial) {
-      const st = sharedT !== undefined ? sharedT : t;
-      if (N._graphCelestial?.draw?.(ctx, s, spec.key, st, t, isLight, b)) return;
-      if (!N._graphCelestial?.draw && N.celestial?.draw?.(ctx, spec.key, s, st, isLight, b)) return;
+      const drew = Boolean(N._graphCelestial?.draw?.(ctx, s, spec.key, st, t, isLight, b))
+        || Boolean(!N._graphCelestial?.draw && N.celestial?.draw?.(ctx, spec.key, s, st, isLight, b));
+      if (drew) {
+        if (spec.isNext) N._graphCathedral?.drawCornerFold?.(ctx, s, liftPlasmaRgb(spec.c1, b));
+        return;
+      }
       maybeLoadCelestialChunk(spec.key);
     }
     const hi = Math.max(0, b - 1);
@@ -571,12 +594,14 @@
     const cx = s * 0.5;
     const cy = s * 0.5;
 
+    const isLite = spec.key === 'flash-lite';
     const plate = getGyroPlateSprite(spec, s, isLight, bKey, c1, c2, b, hi);
     if (plate && typeof ctx.drawImage === 'function') {
       ctx.drawImage(plate, 0, 0, s, s);
     } else {
       const pad = s * 0.035;
       const rad = s * 0.20;
+      const glowMul = isLite ? 0.65 : 1;
       ctx.save();
       gyroRoundRect(ctx, pad, pad, s - pad * 2, s - pad * 2, rad);
       ctx.fillStyle = isLight ? '#0f131d' : '#090c14';
@@ -585,21 +610,21 @@
         const sc = (s * 0.54) / GYRO_GRAD_REF;
         ctx.save();
         ctx.transform(sc, 0, 0, sc, cx, cy);
-        ctx.fillStyle = getGyroCtxGrad(ctx, `pbg|${spec.key}|${bKey}`, buildPlateBgGrad, c1, c2, b);
+        ctx.fillStyle = getGyroCtxGrad(ctx, `pbg|${spec.key}|${bKey}`, buildPlateBgGrad, c1, c2, glowMul * b);
         ctx.fill();
         ctx.restore();
       } else {
         ctx.fillStyle = getGyroCtxGrad(ctx, `pbg|${spec.key}|${bKey}|${Math.round(s)}`, () => {
           const bgGrad = ctx.createRadialGradient(cx, cy, s * 0.04, cx, cy, s * 0.54);
-          bgGrad.addColorStop(0, rgbA(c1, 0.17 * b));
-          bgGrad.addColorStop(0.68, rgbA(c2, 0.05 * b));
+          bgGrad.addColorStop(0, rgbA(c1, 0.17 * glowMul * b));
+          bgGrad.addColorStop(0.68, rgbA(c2, 0.05 * glowMul * b));
           bgGrad.addColorStop(1, rgbA(c1, 0));
           return bgGrad;
         });
         ctx.fill();
       }
-      ctx.lineWidth = Math.max(1.15, s * 0.025) * (1 + hi * 0.14);
-      ctx.strokeStyle = rgbA(c1, 0.68 * b);
+      ctx.lineWidth = Math.max(isLite ? 1.0 : 1.15, s * (isLite ? 0.018 : 0.025)) * (1 + hi * 0.14);
+      ctx.strokeStyle = rgbA(c1, (isLite ? 0.44 : 0.68) * b);
       ctx.stroke();
       ctx.restore();
     }
@@ -609,6 +634,7 @@
     const ringSteps = isSmall ? 18 : 44;
     const stepAng = (Math.PI * 2) / ringSteps;
     const pAlphaMul = Math.min(1.45, b);
+    const ringAlphaMul = isLite ? 0.75 : 1;
 
     // 1. Batched back-half orbital rings + collect particles in reusable pool
     let ptCount = 0;
@@ -626,7 +652,7 @@
 
       if (!isSmall || pl.lum >= 0.45) {
         const lw = Math.max(0.55, s * (pl.outer ? 0.012 : (isDense ? 0.006 : 0.008)));
-        strokeGyroRingHalf(ctx, cx, cy, r, cosX, sinX, cosZ, sinZ, ringSteps, stepAng, false, rgbA(col, (pl.outer ? 0.16 : 0.07) * pl.lum * b), lw * 0.85);
+        strokeGyroRingHalf(ctx, cx, cy, r, cosX, sinX, cosZ, sinZ, ringSteps, stepAng, false, rgbA(col, (pl.outer ? 0.16 : 0.07) * pl.lum * b * ringAlphaMul), lw * 0.85);
       }
 
       const outerDotFrac = pl.count <= 2 ? 0.036 : 0.026;
@@ -722,13 +748,14 @@
       const cosZ = Math.cos(tz);
       const sinZ = Math.sin(tz);
       const lw = Math.max(0.55, s * (pl.outer ? 0.012 : (isDense ? 0.006 : 0.008)));
-      strokeGyroRingHalf(ctx, cx, cy, r, cosX, sinX, cosZ, sinZ, ringSteps, stepAng, true, rgbA(col, (pl.outer ? 0.34 : 0.15) * pl.lum * b), lw * 1.1);
+      strokeGyroRingHalf(ctx, cx, cy, r, cosX, sinX, cosZ, sinZ, ringSteps, stepAng, true, rgbA(col, (pl.outer ? 0.34 : 0.15) * pl.lum * b * ringAlphaMul), lw * 1.1);
     }
     drawGyroTrails(ctx, ptCount, b, true);
     ctx.restore();
 
     // 5. Front orbital dots
     drawGyroDots(ctx, ptCount, core, coreHex, pAlphaMul, haloBoost, true);
+    if (spec.isNext) N._graphCathedral?.drawCornerFold?.(ctx, s, c1);
   }
 
   const HAS_CANVAS = (() => {
@@ -1048,7 +1075,7 @@
   function renderStaticHtmlGyroFallback(cv, elKey, size) {
     if (!cv) return null;
     const s = Math.max(16, Number(size) || Number(cv.getAttribute?.('data-gyro-size')) || 24);
-    const key = String(elKey || cv.getAttribute?.('data-gyro-el') || 'ti').toLowerCase();
+    const rawKey = String(elKey || cv.getAttribute?.('data-gyro-el') || 'ti').toLowerCase();
     const seed = cv.getAttribute?.('data-gyro-seed') || '';
     try { cv.width = 0; cv.height = 0; } catch (_) {}
     const parent = cv.parentNode;
@@ -1057,12 +1084,13 @@
       parent.classList.add('is-gyro-static');
     }
     if (typeof document !== 'undefined' && typeof document.createElementNS === 'function' && parent && typeof parent.insertBefore === 'function') {
-      const spec = resolveGyroSpec(key);
+      const spec = resolveGyroSpec(rawKey);
+      const key = spec.key;
       const c1 = rgbA(spec.c1, 0.78);
       const c2 = rgbA(spec.c2, 0.72);
       const attrs = {
         class: 'gyro-static-svg', viewBox: '0 0 24 24', width: s, height: s,
-        'data-gyro-el': key, 'data-gyro-size': String(s), 'data-gyro-static': 'true', 'aria-hidden': 'true',
+        'data-gyro-el': rawKey, 'data-gyro-size': String(s), 'data-gyro-static': 'true', 'aria-hidden': 'true',
       };
       if (seed) attrs['data-gyro-seed'] = seed;
       const svg = svgEl('svg', attrs);
@@ -1073,7 +1101,55 @@
         svg.style.borderRadius = '5px';
         svg.style.pointerEvents = 'none';
       }
-      if (spec.celestial) {
+      if (spec.cathedral) {
+        const bg = isLightMode() ? '#120e1a' : '#08060d';
+        const rim = rgbA(spec.c1, 0.34);
+        const core = spec.coreHex || '#fef3c7';
+        const shapes = [['rect', { x: 0.8, y: 0.8, width: 22.4, height: 22.4, rx: 4.8, fill: bg, stroke: rim, 'stroke-width': 0.9 }]];
+        if (key === 'octagram' || key === 'star-rose') {
+          shapes.push(
+            ['polygon', { points: '12,3.4 14.3,9.7 20.6,12 14.3,14.3 12,20.6 9.7,14.3 3.4,12 9.7,9.7', fill: c1, stroke: '#120b18', 'stroke-width': 0.7 }],
+            ['polygon', { points: '6.0,6.0 12,8.4 18.0,6.0 15.6,12 18.0,18.0 12,15.6 6.0,18.0 8.4,12', fill: c2, opacity: 0.86, stroke: '#120b18', 'stroke-width': 0.65 }],
+            ['circle', { cx: 12, cy: 12, r: 2.3, fill: core }],
+          );
+        } else if (key === 'opus' || key === 'rose') {
+          shapes.push(
+            ['circle', { cx: 12, cy: 12, r: 8.2, fill: c1, stroke: c2, 'stroke-width': 0.8 }],
+            ['circle', { cx: 12, cy: 12, r: 5.2, fill: c2, stroke: '#140b0e', 'stroke-width': 0.75 }],
+            ['path', { d: 'M12,3.8 V20.2 M3.8,12 H20.2 M6.2,6.2 L17.8,17.8 M17.8,6.2 L6.2,17.8', stroke: '#140b0e', 'stroke-width': 0.65 }],
+            ['circle', { cx: 12, cy: 12, r: 2.2, fill: core }],
+          );
+        } else if (key === 'lancet') {
+          shapes.push(
+            ['path', { d: 'M6.2,19.8 V11.4 Q6.2,5.6 12,3.2 Q17.8,5.6 17.8,11.4 V19.8 Z', fill: c1, stroke: '#140a16', 'stroke-width': 0.75 }],
+            ['path', { d: 'M12,3.2 V19.8 M6.2,13.6 H17.8', stroke: '#140a16', 'stroke-width': 0.7 }],
+            ['polygon', { points: '12,11.0 14.2,13.6 12,16.2 9.8,13.6', fill: '#fbbf24' }],
+            ['circle', { cx: 12, cy: 8.1, r: 1.9, fill: core }],
+          );
+        } else if (key === 'sonnet' || key === 'trefoil') {
+          shapes.push(
+            ['circle', { cx: 12, cy: 8.0, r: 4.3, fill: c1, stroke: '#140b0e', 'stroke-width': 0.7 }],
+            ['circle', { cx: 8.5, cy: 14.2, r: 4.3, fill: c2, stroke: '#140b0e', 'stroke-width': 0.7 }],
+            ['circle', { cx: 15.5, cy: 14.2, r: 4.3, fill: c1, stroke: '#140b0e', 'stroke-width': 0.7 }],
+            ['circle', { cx: 12, cy: 12.1, r: 2.2, fill: core }],
+          );
+        } else {
+          shapes.push(
+            ['circle', { cx: 12, cy: 12, r: 7.0, fill: c1, stroke: c2, 'stroke-width': 0.8 }],
+            ['path', { d: 'M5.2,11.6 Q12,9.2 18.8,12.0', fill: 'none', stroke: '#0c1816', 'stroke-width': 0.7 }],
+            ['path', { d: 'M5.6,14.8 Q12,12.8 18.4,15.2', fill: 'none', stroke: '#0c1816', 'stroke-width': 0.7 }],
+            ['circle', { cx: 14.2, cy: 9.2, r: 1.6, fill: '#fbbf24' }],
+          );
+        }
+        addSpecs(svg, shapes);
+      } else if (key === 'pro-next') {
+        addSpecs(svg, [
+          ['rect', { x: 0.8, y: 0.8, width: 22.4, height: 22.4, rx: 4.8, fill: isLightMode() ? '#0f111b' : '#06070e', stroke: 'rgba(245,178,52,0.34)', 'stroke-width': 0.9 }],
+          ['line', { x1: 7.0, y1: 3.3, x2: 17.0, y2: 20.7, stroke: 'rgba(125,211,252,0.78)', 'stroke-width': 1.4, 'stroke-linecap': 'round' }],
+          ['ellipse', { cx: 12, cy: 12, rx: 8.6, ry: 2.6, fill: 'none', stroke: '#fbbf24', 'stroke-width': 1.45, transform: 'rotate(-30 12 12)' }],
+          ['circle', { cx: 12, cy: 12, r: 3.5, fill: '#04050a', stroke: '#fef08a', 'stroke-width': 0.95 }],
+        ]);
+      } else if (spec.celestial) {
         const bg = isLightMode() ? '#0d1220' : '#060911';
         const rim = rgbA(spec.c1, 0.30);
         const core = spec.coreHex || '#e0f2fe';
@@ -1116,6 +1192,17 @@
           ['ellipse', { cx: 12, cy: 12, rx: 8, ry: 3.4, fill: 'none', stroke: c1, 'stroke-width': 0.9, transform: 'rotate(32 12 12)' }],
           ['circle', { cx: 12, cy: 12, r: 2.5, fill: spec.coreHex || '#fff3c4' }],
         ]);
+      }
+      if (spec.isNext) {
+        const foldCol = key === 'pro-next' ? 'rgba(251,191,36,0.94)' : rgbA(spec.c1, 0.94);
+        const foldShapes = [
+          ['path', { d: 'M15.04,0.8 H18.4 A4.8,4.8 0 0,1 23.2,5.6 V8.96 Z', fill: foldCol, 'data-next-fold': 'true' }],
+          ['line', { x1: 15.04, y1: 0.8, x2: 23.2, y2: 8.96, stroke: '#fffbeb', 'stroke-width': 0.6 }],
+        ];
+        if (s >= 24) {
+          foldShapes.push(['path', { d: 'M19.7,3.25 H21.8 M20.75,2.2 V4.3', stroke: '#090c14', 'stroke-width': 0.85, 'stroke-linecap': 'round' }]);
+        }
+        addSpecs(svg, foldShapes);
       }
       parent.insertBefore(svg, cv);
       if (typeof cv.remove === 'function') cv.remove();
@@ -1581,7 +1668,7 @@
           if (ex) ex.priority = -1000;
           continue;
         }
-        if (!ex || ex.spec.key !== String(elKey || '').toLowerCase() || ex.size !== size) {
+        if (!ex || ex.spec.rawKey !== String(elKey || '').toLowerCase() || ex.size !== size) {
           if (cv.closest?.('foreignObject')) continue;
           const ok = registerGyroCanvas(cv, elKey, size, '', {
             onEvict: (evCv) => renderStaticHtmlGyroFallback(evCv, elKey, size),
@@ -1693,7 +1780,8 @@
     if (kind !== 'pill' && wantOverlay) {
       const wantSize = opts.size > 0 ? opts.size : 24;
       const foSize = (maxH && maxH < wantSize) ? maxH : wantSize;
-      const gyroKey = (badge.key === 'flash-next' && badge.tone === 'lite') ? 'flash-lite' : (badge.key || 'ti');
+      const gyroKey = (N.fmt?.resolveGyroKey ? N.fmt.resolveGyroKey(badge)
+        : ((badge.key === 'flash-next' && badge.tone === 'lite') ? 'flash-lite' : (badge.key || ''))) || 'ti';
       const seed = opts.seed || badge.seed || host.closest?.('[data-key]')?.getAttribute?.('data-key') || '';
       if (kind === 'celestial' || resolveGyroSpec(gyroKey).celestial) maybeLoadCelestialChunk(gyroKey);
       host.classList?.add('is-gyro');
@@ -1711,7 +1799,8 @@
     } else if (wantGyro) {
       const wantSize = opts.size > 0 ? opts.size : 24;
       const foSize = (maxH && maxH < wantSize) ? maxH : wantSize;
-      const gyroKey = (badge.key === 'flash-next' && badge.tone === 'lite') ? 'flash-lite' : (badge.key || 'ti');
+      const gyroKey = (N.fmt?.resolveGyroKey ? N.fmt.resolveGyroKey(badge)
+        : ((badge.key === 'flash-next' && badge.tone === 'lite') ? 'flash-lite' : (badge.key || ''))) || 'ti';
       const fo = svgEl('foreignObject', { class: 'gyro-fo', x: 0, y: 0, width: foSize, height: foSize });
       const cv = document.createElement('canvas');
       cv.className = 'gyro-atom-canvas';
@@ -1741,22 +1830,62 @@
     }
     if (kind !== 'pill' && !gyroRegistered) {
     if (kind === 'pro-next') {
-      add('polygon', { class: `${pfx}bg`, points: OCT_PTS });
-      if (isPhys) [-35, 35].forEach((a) => ell(8.4, 3.6, a));
-      else add('polygon', { class: `${pfx}sheen`, points: OCT_SHEEN, 'stroke-width': 0.75, opacity: 0.42 });
-      add('path', { class: `${pfx}glyph`, d: novaPath(12, 12, isPhys ? 4.4 : 6.0, 0.27) });
+      if (isPhys) {
+        add('rect', { class: `${pfx}bg`, x: 0.6, y: 0.6, width: 22.8, height: 22.8, rx: 5 });
+        add('line', { class: `${pfx}orbit`, x1: 7.0, y1: 3.3, x2: 17.0, y2: 20.7, 'stroke-width': 1.35, 'stroke-linecap': 'round', opacity: 0.82 });
+        ell(8.6, 2.6, -30);
+        orbit(3.5, 1.0, 0.92);
+        add('circle', { class: `${pfx}core`, cx: 12, cy: 12, r: 2.4, fill: '#04050a' });
+      } else {
+        add('polygon', { class: `${pfx}bg`, points: OCT_PTS });
+        add('polygon', { class: `${pfx}sheen`, points: OCT_SHEEN, 'stroke-width': 0.75, opacity: 0.42 });
+        add('path', { class: `${pfx}glyph`, d: novaPath(12, 12, 6.0, 0.27) });
+      }
     } else if (kind === 'flash-next') {
       [rawW, rawH] = [isPhys ? 28 : 29, 22];
       const polyPts = isPhys ? '5.5,1.1 26.9,1.1 22.5,20.9 1.1,20.9' : '5.8,1.1 27.9,1.1 23.2,20.9 1.1,20.9';
       add('polygon', { class: `${pfx}bg`, points: polyPts });
       if (isPhys) {
-        add('circle', { class: `${pfx}orbit`, cx: 14, cy: 11, r: 7.2, 'stroke-width': 0.85, 'stroke-dasharray': '2.4 2', opacity: 0.68 });
-        add('path', { class: `${pfx}glyph`, d: boltPath(9.6, 4.0, 9.0, 14.0) });
+        const isLite = badge.tone === 'lite';
+        add('circle', { class: `${pfx}orbit`, cx: 14, cy: 11, r: isLite ? 6.4 : 7.2, 'stroke-width': isLite ? 0.75 : 0.85, 'stroke-dasharray': isLite ? 'none' : '2.4 2', opacity: isLite ? 0.56 : 0.68 });
+        if (isLite) {
+          add('path', { class: `${pfx}glyph`, d: boltPath(10.8, 5.8, 6.6, 10.4) });
+          dot(18.6, 6.8, 1.15);
+        } else {
+          add('path', { class: `${pfx}glyph`, d: boltPath(9.6, 4.0, 9.0, 14.0) });
+        }
       } else {
         [[5.0, 8.0, 9.4, 0.62], [3.8, 12.5, 8.4, 0.45]].forEach(([x1, y, x2, op]) => add('line', {
           class: `${pfx}orbit`, x1, y1: y, x2, y2: y, 'stroke-width': 1.35, 'stroke-linecap': 'round', opacity: op,
         }));
         add('path', { class: `${pfx}glyph`, d: boltPath(10.6, 3.6, 10.2, 14.8) });
+      }
+    } else if (kind === 'cathedral') {
+      add('rect', { class: `${pfx}bg`, x: 0.6, y: 0.6, width: 22.8, height: 22.8, rx: 5 });
+      if (!isPhys) add('rect', { class: `${pfx}sheen`, x: 2.2, y: 2.2, width: 19.6, height: 19.6, rx: 3.5, opacity: 0.24 });
+      if (badge.key === 'octagram') {
+        add('polygon', { class: `${pfx}glyph`, points: '12,3.4 14.3,9.7 20.6,12 14.3,14.3 12,20.6 9.7,14.3 3.4,12 9.7,9.7' });
+        add('polygon', { class: `${pfx}orbit`, points: '6.0,6.0 12,8.4 18.0,6.0 15.6,12 18.0,18.0 12,15.6 6.0,18.0 8.4,12', fill: 'none', 'stroke-width': 1.0, opacity: 0.85 });
+        dot(12, 12, 2.2);
+      } else if (badge.key === 'opus') {
+        orbit(8.0, 1.0, 0.88);
+        orbit(4.9, 0.9, 0.78);
+        add('path', { class: `${pfx}orbit`, d: 'M12,4.0 V20.0 M4.0,12 H20.0 M6.3,6.3 L17.7,17.7 M17.7,6.3 L6.3,17.7', 'stroke-width': 0.85, opacity: 0.78 });
+        dot(12, 12, 2.3);
+      } else if (badge.key === 'lancet') {
+        add('path', { class: `${pfx}orbit`, d: 'M6.2,19.8 V11.4 Q6.2,5.6 12,3.2 Q17.8,5.6 17.8,11.4 V19.8 Z', fill: 'none', 'stroke-width': 1.1, opacity: 0.9 });
+        add('path', { class: `${pfx}orbit`, d: 'M12,3.2 V19.8 M6.2,13.6 H17.8', 'stroke-width': 0.85, opacity: 0.75 });
+        add('polygon', { class: `${pfx}glyph`, points: '12,11.0 14.2,13.6 12,16.2 9.8,13.6' });
+        dot(12, 8.1, 1.85);
+      } else if (badge.key === 'sonnet') {
+        add('circle', { class: `${pfx}orbit`, cx: 12, cy: 8.1, r: 4.1, fill: 'none', 'stroke-width': 1.05, opacity: 0.88 });
+        add('circle', { class: `${pfx}orbit`, cx: 8.6, cy: 14.1, r: 4.1, fill: 'none', 'stroke-width': 1.05, opacity: 0.88 });
+        add('circle', { class: `${pfx}orbit`, cx: 15.4, cy: 14.1, r: 4.1, fill: 'none', 'stroke-width': 1.05, opacity: 0.88 });
+        dot(12, 12.0, 2.2);
+      } else {
+        orbit(6.8, 1.05, 0.88);
+        add('path', { class: `${pfx}orbit`, d: 'M5.4,11.6 Q12,9.2 18.6,12.0 M5.8,14.8 Q12,12.8 18.2,15.2', fill: 'none', 'stroke-width': 0.85, opacity: 0.78 });
+        dot(14.2, 9.2, 1.65);
       }
     } else if (kind === 'celestial') {
       add('rect', { class: `${pfx}bg`, x: 0.6, y: 0.6, width: 22.8, height: 22.8, rx: 5 });
@@ -1819,6 +1948,21 @@
       const numPath = bitmapNumPath(badge.atomicNum, 3.3, 3.1, 0.8);
       if (numPath) add('path', { class: `${pfx}num`, d: numPath });
       drawSym(badge.symbol || 'E', 13.6, 17.8);
+    }
+    if (badge.isNext) {
+      if (kind === 'flash-next') {
+        const xr = isPhys ? 26.9 : 27.9;
+        add('polygon', { class: `${pfx}next-fold`, points: `${(xr - 7.0).toFixed(1)},1.1 ${xr},1.1 ${(xr - 1.5).toFixed(1)},7.8`, fill: 'var(--model-accent, #fbbf24)', 'data-next-fold': 'true' });
+        add('line', { x1: (xr - 7.0).toFixed(1), y1: 1.1, x2: (xr - 1.5).toFixed(1), y2: 7.8, stroke: '#fffbeb', 'stroke-width': 0.65 });
+      } else if (kind === 'pro-next' && !isPhys) {
+        add('polygon', { class: `${pfx}next-fold`, points: '14.2,1.1 17,1.1 22.9,7 22.9,9.8', fill: 'var(--model-accent, #fbbf24)', 'data-next-fold': 'true' });
+        add('line', { x1: 14.2, y1: 1.1, x2: 22.9, y2: 9.8, stroke: '#fffbeb', 'stroke-width': 0.65 });
+      } else {
+        const xr = rawW - 0.6;
+        add('path', { class: `${pfx}next-fold`, d: `M${(xr - 7.8).toFixed(1)},0.6 H${(xr - 5).toFixed(1)} A5,5 0 0,1 ${xr.toFixed(1)},5.6 V8.4 Z`, fill: 'var(--model-accent, #fbbf24)', 'data-next-fold': 'true' });
+        add('line', { x1: (xr - 7.8).toFixed(1), y1: 0.6, x2: xr.toFixed(1), y2: 8.4, stroke: '#fffbeb', 'stroke-width': 0.6 });
+        if (!useVec) add('path', { d: `M${(xr - 3.3).toFixed(1)},3.0 H${(xr - 1.3).toFixed(1)} M${(xr - 2.3).toFixed(1)},2.0 V4.0`, stroke: '#090c14', 'stroke-width': 0.85, 'stroke-linecap': 'round' });
+      }
     }
     }
     if (maxH && rawH > maxH) {

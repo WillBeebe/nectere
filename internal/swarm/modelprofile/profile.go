@@ -47,6 +47,7 @@ type ModelSpec struct {
 	Label           string   `json:"label"`
 	Family          string   `json:"family"`
 	Checkpoint      string   `json:"checkpoint,omitempty"`
+	Icon            string   `json:"icon,omitempty"`
 	Rank            int      `json:"rank"`
 	BucketID        string   `json:"bucket_id,omitempty"`
 	OpA             []string `json:"op_a,omitempty"`
@@ -129,6 +130,7 @@ type Profile struct {
 	DecisionsStubbyTarget   string                        `json:"decisions_stubby_target,omitempty"`
 	DecisionsLocalProxyURL  string                        `json:"decisions_local_proxy_url,omitempty"`
 	AgentModelOverrides     map[string]string             `json:"agent_model_overrides,omitempty"`
+	IconAliases             map[string]string             `json:"icon_aliases,omitempty"`
 }
 
 type profileSource int
@@ -360,6 +362,7 @@ func (p Profile) Clone() Profile {
 	out.PromptMixins = slices.Clone(p.PromptMixins)
 	out.ExtraBuiltinTools = slices.Clone(p.ExtraBuiltinTools)
 	out.AgentModelOverrides = cloneStringMap(p.AgentModelOverrides)
+	out.IconAliases = cloneStringMap(p.IconAliases)
 
 	if len(p.Models) > 0 {
 		out.Models = make([]ModelSpec, len(p.Models))
@@ -515,6 +518,7 @@ func normalizeProfile(p Profile) Profile {
 	out.HostDataDirs = trimStringMap(out.HostDataDirs)
 	out.TierDefaults = trimStringMap(out.TierDefaults)
 	out.AgentModelOverrides = trimStringMap(out.AgentModelOverrides)
+	out.IconAliases = normalizeLowerStringMap(out.IconAliases)
 	out.DefaultEscalationLadder = trimStringSlice(out.DefaultEscalationLadder)
 	out.LiteMatchers = trimStringSlice(out.LiteMatchers)
 	out.NextGenLiteMatchers = trimStringSlice(out.NextGenLiteMatchers)
@@ -528,6 +532,7 @@ func normalizeProfile(p Profile) Profile {
 		m.Label = strings.TrimSpace(m.Label)
 		m.Family = strings.TrimSpace(m.Family)
 		m.Checkpoint = strings.TrimSpace(m.Checkpoint)
+		m.Icon = strings.ToLower(strings.TrimSpace(m.Icon))
 		m.BucketID = strings.TrimSpace(m.BucketID)
 		m.Aliases = trimStringSlice(m.Aliases)
 		m.OpA = trimStringSlice(m.OpA)
@@ -590,6 +595,25 @@ func trimStringMap(src map[string]string) map[string]string {
 			continue
 		}
 		out[ck] = strings.TrimSpace(v)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func normalizeLowerStringMap(src map[string]string) map[string]string {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(src))
+	for k, v := range src {
+		ck := strings.ToLower(strings.TrimSpace(k))
+		cv := strings.ToLower(strings.TrimSpace(v))
+		if ck == "" || cv == "" {
+			continue
+		}
+		out[ck] = cv
 	}
 	if len(out) == 0 {
 		return nil

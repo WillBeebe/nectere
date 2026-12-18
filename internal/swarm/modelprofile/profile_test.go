@@ -148,6 +148,7 @@ func TestLoadFileAndRoundTripAllFields(t *testing.T) {
 				Label:           "Tier 1 Lite",
 				Family:          "google",
 				Checkpoint:      "lite-v1",
+				Icon:            "  Lancet ",
 				Rank:            1,
 				BucketID:        "bucket-lite",
 				OpA:             []string{"T1", "T2"},
@@ -171,6 +172,7 @@ func TestLoadFileAndRoundTripAllFields(t *testing.T) {
 		MCPServerName:       "custom_nectere",
 		MCPSchemaDir:        "~/.custom/mcp/custom_nectere",
 		AgentModelOverrides: map[string]string{"nexum-worker": "tier3-pro", "nexum-verifier": "tier2-std"},
+		IconAliases:         map[string]string{" SynthAlpha ": " Lancet ", "synthomega": "OCTAGRAM", " ": "opus", "empty": "  "},
 	}
 
 	raw, err := json.MarshalIndent(want, "", "  ")
@@ -198,7 +200,15 @@ func TestLoadFileAndRoundTripAllFields(t *testing.T) {
 	if got.AgentModelOverrides["nexum-worker"] != "tier3-pro" {
 		t.Fatalf("AgentModelOverrides = %v", got.AgentModelOverrides)
 	}
-	if m, ok := got.FindModel("fast-lite"); !ok || m.Code != "T1" || m.WTUWeight != 1.5 || !slices.Equal(m.OpA, want.Models[0].OpA) || !slices.Equal(m.OpD, want.Models[0].OpD) {
+	if len(got.IconAliases) != 2 || got.IconAliases["synthalpha"] != "lancet" || got.IconAliases["synthomega"] != "octagram" {
+		t.Fatalf("IconAliases = %v, want normalized 2 entries", got.IconAliases)
+	}
+	cloned := got.Clone()
+	cloned.IconAliases["synthalpha"] = "mutated"
+	if got.IconAliases["synthalpha"] != "lancet" {
+		t.Fatalf("Clone did not isolate IconAliases: %v", got.IconAliases)
+	}
+	if m, ok := got.FindModel("fast-lite"); !ok || m.Code != "T1" || m.Icon != "lancet" || m.WTUWeight != 1.5 || !slices.Equal(m.OpA, want.Models[0].OpA) || !slices.Equal(m.OpD, want.Models[0].OpD) {
 		t.Fatalf("FindModel(fast-lite) = %+v, %v", m, ok)
 	}
 	if cp, ok := got.CascadeProfiles["standard"]; !ok || !cp.ScoreEligible || cp.DefaultPrimary != "T2" {

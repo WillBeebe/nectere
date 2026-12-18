@@ -371,7 +371,9 @@
   }
   async function loadModels() {
     try {
-      const models = (await N.api.fetch('/api/models')).models || [];
+      const resp = await N.api.fetch('/api/models');
+      N.fmt?.setModelIconAliases?.(resp?.icon_aliases);
+      const models = resp?.models || [];
       if (N.store && N.actions?.modelsLoaded) {
         N.store.dispatch(N.actions.modelsLoaded(models));
       } else {

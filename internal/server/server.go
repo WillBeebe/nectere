@@ -1035,7 +1035,11 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	writeJSONCompressed(w, r, http.StatusOK, map[string]any{"models": enriched}, true)
+	payload := map[string]any{"models": enriched}
+	if aliases := swarm.ModelIconAliases(); len(aliases) > 0 {
+		payload["icon_aliases"] = aliases
+	}
+	writeJSONCompressed(w, r, http.StatusOK, payload, true)
 }
 
 func (s *Server) registryAgents() []swarm.AgentDescriptor {

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
 )
 
 type hostCostMockLS struct {
@@ -153,6 +154,50 @@ func TestClaudeModelIDCatalogRankCheckpointRoleTag(t *testing.T) {
 	}
 	if enriched[3].RoleTag != "critical · claude opus" || enriched[3].CostRank != 4 {
 		t.Fatalf("enriched opus-high metadata = %+v", enriched[3])
+	}
+}
+
+func TestModelMetadataForAPI_IconAndAliases(t *testing.T) {
+	prof := modelprofile.PublicDefault()
+	prof.IconAliases = map[string]string{
+		"synthalpha": "lancet",
+		"synthomega": "octagram",
+	}
+	prof.Models = append(prof.Models, modelprofile.ModelSpec{
+		Code:   "MODEL_SYNTH_EXPLICIT",
+		Alias:  "synth-explicit",
+		Label:  "Custom Explicit (High)",
+		Family: "anthropic",
+		Icon:   "lancet",
+		Rank:   3,
+	})
+	t.Cleanup(modelprofile.SetActiveForTest(prof))
+
+	aliases := ModelIconAliases()
+	if len(aliases) != 2 || aliases["synthalpha"] != "lancet" || aliases["synthomega"] != "octagram" {
+		t.Fatalf("ModelIconAliases = %v", aliases)
+	}
+	aliases["synthalpha"] = "mutated"
+	if ModelIconAliases()["synthalpha"] != "lancet" {
+		t.Fatal("ModelIconAliases must return a copy")
+	}
+
+	got := ModelMetadataForAPI([]lsclient.ModelInfo{
+		{ModelEnum: "MODEL_SYNTH_EXPLICIT", Label: "Custom Explicit (High)"},
+		{ModelEnum: "claude-synthomega-1", Label: "Claude SynthOmega 1.0"},
+		{ModelEnum: "claude-sonnet-4-5", Label: "Claude Sonnet 4.5"},
+	}, nil, CongestionSnapshot{})
+	if len(got) != 3 {
+		t.Fatalf("len(got) = %d, want 3", len(got))
+	}
+	if got[0].Icon != "lancet" {
+		t.Fatalf("explicit icon = %q, want lancet", got[0].Icon)
+	}
+	if got[1].Icon != "octagram" {
+		t.Fatalf("alias-inferred icon = %q, want octagram", got[1].Icon)
+	}
+	if got[2].Icon != "" {
+		t.Fatalf("unaliased icon = %q, want empty", got[2].Icon)
 	}
 }
 

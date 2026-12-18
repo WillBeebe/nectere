@@ -198,7 +198,7 @@
     const gyroCap = Number.isFinite(opts?.gyroCap) ? opts.gyroCap : MEMBER_GYRO_BADGE_CAP;
     const allowCanvas = opts?.allowCanvas !== false && (rowIndex < 0 || rowIndex < gyroCap);
     if (pack === 'physics' && badge.kind !== 'pill' && badge.key && allowCanvas) {
-      const gyroKey = (badge.key === 'flash-next' && tone === 'lite') ? 'flash-lite' : badge.key;
+      const gyroKey = N.fmt?.resolveGyroKey ? N.fmt.resolveGyroKey(badge) : ((badge.key === 'flash-next' && tone === 'lite') ? 'flash-lite' : badge.key);
       const seed = String(member?.name || member?.conversation_id || '').trim();
       return `<span class="el-badge is-gyro" data-model-tone="${esc(tone)}" title="${esc(tip)}" aria-hidden="true">`
         + `<canvas class="gyro-atom-canvas" data-gyro-el="${esc(gyroKey)}" data-gyro-size="24"${seed ? ` data-gyro-seed="${esc(seed)}"` : ''} width="0" height="0"></canvas></span>`;
@@ -1366,7 +1366,7 @@
     if (modelsSigCache.ref === v.models && modelsSigCache.len === modelsLen) {
       modelsSig = modelsSigCache.sig;
     } else {
-      modelsSig = (v.models || []).map((m) => `${m?.model_enum || ''}:${m?.bucket_id || ''}:${m?.label || ''}`).join(',');
+      modelsSig = (v.models || []).map((m) => `${m?.model_enum || ''}:${m?.bucket_id || ''}:${m?.label || ''}:${m?.icon || ''}`).join(',');
       modelsSigCache = { ref: v.models, len: modelsLen, sig: modelsSig };
     }
     const liveHash = buildGraphLiveHash(sw, tasks, accords, v.activeSwarmReady);

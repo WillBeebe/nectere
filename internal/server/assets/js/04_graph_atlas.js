@@ -898,17 +898,29 @@
         ctx.fill();
       }
     } else if (spec.coreType === 'bolt') {
-      fillRadialHalo(ctx, cx, cy, s * 0.36, [[0, rgbA(core, 0.9)], [0.42, rgbA(c2, 0.52)], [0.75, rgbA(c1, 0.2)], [1, rgbA(c1, 0)]], `bh|${cKey}`);
-      const [w, h] = [s * 0.36, s * 0.56];
+      const isLite = spec.key === 'flash-lite';
+      if (N._graphCathedral?.drawBolt?.(ctx, cx, cy, s, c1, c2, core, coreHex, isLite)) {
+        ctx.restore();
+        return;
+      }
+      const sc = isLite ? 0.70 : 1.02;
+      const ga = isLite ? 0.68 : 1;
+      fillRadialHalo(ctx, cx, cy, s * 0.34 * sc, [[0, rgbA(core, 0.88 * ga)], [0.42, rgbA(c2, 0.50 * ga)], [0.75, rgbA(c1, 0.18 * ga)], [1, rgbA(c1, 0)]], `bh|${cKey}|${isLite ? 'l' : 'f'}`);
+      const [w, h] = [s * (isLite ? 0.27 : 0.36) * sc, s * 0.56 * sc];
       const [x0, y0] = [cx - w * 0.5, cy - h * 0.5];
       ctx.beginPath();
-      ctx.moveTo(x0 + 0.58 * w, y0); ctx.lineTo(x0, y0 + 0.56 * h); ctx.lineTo(x0 + 0.45 * w, y0 + 0.56 * h);
-      ctx.lineTo(x0 + 0.36 * w, y0 + h); ctx.lineTo(x0 + w, y0 + 0.42 * h); ctx.lineTo(x0 + 0.54 * w, y0 + 0.42 * h);
+      if (isLite) {
+        ctx.moveTo(x0 + 0.62 * w, y0); ctx.lineTo(x0 + 0.04 * w, y0 + 0.52 * h); ctx.lineTo(x0 + 0.44 * w, y0 + 0.52 * h);
+        ctx.lineTo(x0 + 0.28 * w, y0 + h); ctx.lineTo(x0 + 0.96 * w, y0 + 0.44 * h); ctx.lineTo(x0 + 0.54 * w, y0 + 0.44 * h);
+      } else {
+        ctx.moveTo(x0 + 0.58 * w, y0); ctx.lineTo(x0, y0 + 0.56 * h); ctx.lineTo(x0 + 0.45 * w, y0 + 0.56 * h);
+        ctx.lineTo(x0 + 0.36 * w, y0 + h); ctx.lineTo(x0 + w, y0 + 0.42 * h); ctx.lineTo(x0 + 0.54 * w, y0 + 0.42 * h);
+      }
       ctx.closePath();
       if (canScale && typeof G.getGyroCtxGrad === 'function' && h > 0) {
-        const sc = h / GYRO_GRAD_REF;
+        const bSc = h / GYRO_GRAD_REF;
         ctx.save();
-        ctx.transform(sc, 0, 0, sc, cx, cy);
+        ctx.transform(bSc, 0, 0, bSc, cx, cy);
         ctx.fillStyle = G.getGyroCtxGrad(ctx, `bb|${cKey}`, buildBoltBodyGrad, coreHex, c2, c1);
         ctx.fill();
         ctx.restore();
@@ -918,7 +930,7 @@
         ctx.fillStyle = grad;
         ctx.fill();
       }
-      ctx.lineWidth = Math.max(0.5, s * 0.018); ctx.strokeStyle = rgbA(core, 0.82); ctx.stroke();
+      ctx.lineWidth = Math.max(0.5, s * 0.018); ctx.strokeStyle = rgbA(core, 0.84); ctx.stroke();
     } else if (spec.coreType === 'starburst') {
       const r = s * 0.2;
       fillRadialHalo(ctx, cx, cy, r * 2.0, [[0, rgbA(core, 0.88)], [0.38, rgbA(c2, 0.5)], [0.74, rgbA(c1, 0.2)], [1, rgbA(c1, 0)]], `sh|${cKey}`);

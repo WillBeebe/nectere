@@ -87,12 +87,17 @@
     xe: Object.freeze({ z: 54, shells: [2, 8, 18, 18, 8],  colors: ['#818cf8', '#38bdf8', '#eef2ff'] }),
     'pro-next':   Object.freeze({ z: 4, shells: [4], core: 'nova',      colors: ['#f59e0b', '#fde047', '#fffbeb'] }),
     'flash-next': Object.freeze({ z: 5, shells: [5], core: 'bolt',      colors: ['#fb923c', '#fde047', '#fffbeb'] }),
-    'flash-lite': Object.freeze({ z: 4, shells: [4], core: 'bolt',      colors: ['#14b8a6', '#5eead4', '#f0fdfa'] }),
+    'flash-lite': Object.freeze({ z: 1, shells: [1], core: 'bolt',      colors: ['#14b8a6', '#5eead4', '#f0fdfa'] }),
     '3p':         Object.freeze({ z: 6, shells: [6], core: 'starburst', colors: ['#e07a5f', '#f4a261', '#fff5eb'] }),
     astra:        Object.freeze({ z: 0, shells: [7], celestial: true,   colors: ['#38bdf8', '#818cf8', '#e0f2fe'] }),
     sol:          Object.freeze({ z: 0, shells: [4], celestial: true,   colors: ['#fbbf24', '#f97316', '#fef9c3'] }),
     terra:        Object.freeze({ z: 0, shells: [1], celestial: true,   colors: ['#3b82f6', '#2dd4bf', '#e0f2fe'] }),
     luna:         Object.freeze({ z: 0, shells: [1], celestial: true,   colors: ['#94a3b8', '#7dd3fc', '#f8fafc'] }),
+    octagram:     Object.freeze({ z: 0, shells: [8], cathedral: true,   colors: ['#a855f7', '#facc15', '#fef3c7'] }),
+    opus:         Object.freeze({ z: 0, shells: [12], cathedral: true,  colors: ['#f97316', '#fbbf24', '#fef3c7'] }),
+    lancet:       Object.freeze({ z: 0, shells: [6], cathedral: true,   colors: ['#f472b6', '#c084fc', '#fdf2f8'] }),
+    sonnet:       Object.freeze({ z: 0, shells: [3], cathedral: true,   colors: ['#fb923c', '#fdba74', '#fff7ed'] }),
+    haiku:        Object.freeze({ z: 0, shells: [3], cathedral: true,   colors: ['#2dd4bf', '#a7f3d0', '#ccfbf1'] }),
   });
   const ELEMENT_MODEL_MAP = Object.freeze(Object.assign(
     Object.fromEntries(
@@ -110,7 +115,12 @@
       astra:        Object.freeze({ key: 'astra',      tone: 'astra', symbol: '✧', atomicNum: '' }),
       sol:          Object.freeze({ key: 'sol',        tone: 'sol',   symbol: '☉', atomicNum: '' }),
       terra:        Object.freeze({ key: 'terra',      tone: 'terra', symbol: '⊕', atomicNum: '' }),
-      luna:         Object.freeze({ key: 'luna',       tone: 'luna',  symbol: '☾', atomicNum: '' }),
+      luna:         Object.freeze({ key: 'luna',       tone: 'luna',     symbol: '☾',  atomicNum: '' }),
+      octagram:     Object.freeze({ key: 'octagram',   tone: 'octagram', symbol: 'Oc', atomicNum: '' }),
+      opus:         Object.freeze({ key: 'opus',       tone: 'opus',     symbol: 'Op', atomicNum: '' }),
+      lancet:       Object.freeze({ key: 'lancet',     tone: 'lancet',   symbol: 'La', atomicNum: '' }),
+      sonnet:       Object.freeze({ key: 'sonnet',     tone: 'sonnet',   symbol: 'So', atomicNum: '' }),
+      haiku:        Object.freeze({ key: 'haiku',      tone: 'haiku',    symbol: 'Ha', atomicNum: '' }),
     }
   ));
   const TIER_TOKEN_RE = /^(?:low|medium|med|high|xhigh|max|highest)$/i;
@@ -144,6 +154,17 @@
     [/\bterra\b/, 'terra'],
     [/\bluna\b/, 'luna'],
   ];
+  const CATHEDRAL_MATCH_RULES = [
+    [/\bopus\b/, 'opus'],
+    [/\bsonnet\b/, 'sonnet'],
+    [/\bhaiku\b/, 'haiku'],
+  ];
+  const ICON_KEY_CANONICAL = Object.freeze({
+    'star-rose': 'octagram',
+    rose: 'opus',
+    trefoil: 'sonnet',
+    oculus: 'haiku',
+  });
   const TIER_MATCH_RULES = [
     [/\b(?:flash\s*)?lite\b|\btrivial\b/, 'flash-lite'],
     [/\bpro\s*(?:max|next|high|ultra)?\b|\bcritical\b/, 'pro-next'],
@@ -168,6 +189,32 @@
   };
 
   const normTokens = (s) => String(s || '').toLowerCase().replace(/[_-]+/g, ' ').trim();
+  const canonicalIconKey = (raw) => {
+    const k = String(raw || '').trim().toLowerCase();
+    if (!k) return '';
+    const mapped = ICON_KEY_CANONICAL[k] || k;
+    return ELEMENT_MODEL_MAP[mapped] ? mapped : '';
+  };
+  let modelIconAliases = Object.create(null);
+  function getModelIconAliases() { return Object.assign({}, modelIconAliases); }
+  function setModelIconAliases(map) {
+    const next = Object.create(null);
+    if (map && typeof map === 'object') {
+      for (const [k, v] of Object.entries(map)) {
+        const alias = normTokens(k).replace(/[^a-z0-9]+/g, '');
+        const target = canonicalIconKey(v);
+        if (alias && target) next[alias] = target;
+      }
+    }
+    modelIconAliases = next;
+    return getModelIconAliases();
+  }
+  function resolveGyroKey(badge) {
+    if (!badge || typeof badge !== 'object') return '';
+    const base = (badge.key === 'flash-next' && badge.tone === 'lite') ? 'flash-lite' : String(badge.key || '').trim();
+    if (!base) return '';
+    return badge.isNext ? `${base}:next` : base;
+  }
   const isDefaultModelText = (s) => /^(?:|default(?: model)?|agent default|unknown)$/i.test(String(s || '').trim());
   const threePill = (hay) => {
     const s = String(hay || '');
@@ -177,7 +224,7 @@
     return { key: '3p', tone: '3p', symbol: '3P', atomicNum: '' };
   };
   const stemOfLabel = (norm) => norm.replace(/\s*\([^)]*\)\s*/g, ' ')
-    .replace(/\b(?:low|medium|med|high|xhigh|max|highest|gemini|claude|anthropic|openai|google|model)\b/g, ' ')
+    .replace(/\b(?:low|medium|med|high|xhigh|max|highest|next|gemini|claude|anthropic|openai|google|model)\b/g, ' ')
     .replace(/\b\d+(?:\.\d+)?\b/g, ' ').replace(/\s+/g, ' ').trim();
   function deriveModelSymbol(stem) {
     const parts = String(stem || '').trim().split(/\s+/).filter(Boolean);
@@ -203,15 +250,20 @@
         .find((s) => !isDefaultModelText(s) && !/^model_/i.test(s));
       const rawEnum = enumHint || candidates.map((c) => String(c || '').trim()).find((s) => /^model_/i.test(s)) || '';
       const fullLabel = hit || (rawEnum ? (humanizeModelEnum(rawEnum) || rawEnum) : '');
-      return { fullLabel, enumHint };
+      const iconHint = String(meta?.icon || modelDisplay.icon || '').trim();
+      return { fullLabel, enumHint, iconHint };
     }
     const raw = String(modelDisplay || '').trim();
-    if (isDefaultModelText(raw)) return { fullLabel: '', enumHint: '' };
+    if (isDefaultModelText(raw)) return { fullLabel: '', enumHint: '', iconHint: '' };
     const isEnum = /^model_/i.test(raw);
     const meta = resolveModelMeta(modelList, isEnum ? raw : '', isEnum ? '' : raw);
     const enumHint = isEnum ? raw : String(meta?.model_enum || '').trim();
     const fallback = isEnum ? (humanizeModelEnum(raw) || raw) : raw;
-    return { fullLabel: (meta?.label && !isDefaultModelText(meta.label)) ? meta.label : fallback, enumHint };
+    return {
+      fullLabel: (meta?.label && !isDefaultModelText(meta.label)) ? meta.label : fallback,
+      enumHint,
+      iconHint: String(meta?.icon || '').trim(),
+    };
   }
   function compactModelTag(model, models) {
     const modelList = modelListOf(models);
@@ -223,12 +275,20 @@
     const short = shortModelLabel(raw).replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
     return (!short || short.toLowerCase() === 'default') ? '' : (short.length > 7 ? trim(short, 7) : short);
   }
-  function matchElementModelEntry(fullLabel, enumHint) {
+  function matchElementModelEntry(fullLabel, enumHint, iconHint) {
+    const explicit = canonicalIconKey(iconHint);
+    if (explicit) return ELEMENT_MODEL_MAP[explicit];
     const norm = normTokens(fullLabel);
     const hay = `${norm} ${normTokens(enumHint)}`.trim();
     if (!hay) return null;
+    const words = hay.split(/[^a-z0-9]+/).filter(Boolean);
+    for (let i = 0; i < words.length; i += 1) {
+      const mapped = modelIconAliases[words[i]];
+      if (mapped && ELEMENT_MODEL_MAP[mapped]) return ELEMENT_MODEL_MAP[mapped];
+    }
     for (const [re, id] of CELESTIAL_MATCH_RULES) if (re.test(hay)) return ELEMENT_MODEL_MAP[id];
-    if (/\b(?:claude|opus|sonnet|haiku|anthropic|openai|gpt|codex|llama|mistral|qwen|deepseek|grok|3p)\b|\b(?:o1|o3|o4)(?:-|\b)/.test(hay)) {
+    for (const [re, id] of CATHEDRAL_MATCH_RULES) if (re.test(hay)) return ELEMENT_MODEL_MAP[id];
+    if (/\b(?:claude|anthropic|openai|gpt|codex|llama|mistral|qwen|deepseek|grok|3p)\b|\b(?:o1|o3|o4)(?:-|\b)/.test(hay)) {
       return threePill(hay);
     }
     for (const [re, id] of TIER_MATCH_RULES) if (re.test(hay)) return ELEMENT_MODEL_MAP[id];
@@ -242,18 +302,21 @@
     const rawPack = String(pack || N.ui?.getModelIconPack?.() || 'elements').trim().toLowerCase();
     const resolvedPack = (rawPack === 'elements' || rawPack === 'physics' || rawPack === 'text') ? rawPack : 'elements';
     const modelList = modelListOf(models);
-    const { fullLabel, enumHint } = resolveModelInput(modelDisplay, modelList);
+    const { fullLabel, enumHint, iconHint } = resolveModelInput(modelDisplay, modelList);
     const spec = fullLabel
-      ? (matchElementModelEntry(fullLabel, enumHint) || threePill(fullLabel))
+      ? (matchElementModelEntry(fullLabel, enumHint, iconHint) || threePill(fullLabel))
       : { key: '', tone: '', symbol: '', atomicNum: '' };
     const key = spec.key ?? (fullLabel ? '3p' : '');
     const tone = spec.tone ?? (fullLabel ? '3p' : '');
+    const hay = `${normTokens(fullLabel)} ${normTokens(enumHint)}`.trim();
+    const isNext = Boolean(key && resolvedPack !== 'text' && /\bnext\b/.test(hay));
     const text = fullLabel ? (compactModelTag(fullLabel, modelList) || trim(shortModelLabel(fullLabel), 7)) : '';
     const kind = (resolvedPack === 'text' || !key) ? 'pill'
       : ELEMENT_PLASMA[key]?.celestial ? 'celestial'
+      : ELEMENT_PLASMA[key]?.cathedral ? 'cathedral'
       : (key === 'pro-next' || key === 'flash-next' || key === '3p') ? key : 'element';
-    return { sig: `${resolvedPack}:${key}:${tone}:${text}`, pack: resolvedPack, kind, key, tone,
-      symbol: spec.symbol || '', atomicNum: spec.atomicNum ?? '', text, fullLabel };
+    return { sig: `${resolvedPack}:${key}:${tone}:${text}${isNext ? ':next' : ''}`, pack: resolvedPack, kind, key, tone,
+      isNext, symbol: spec.symbol || '', atomicNum: spec.atomicNum ?? '', text, fullLabel };
   }
 
   function shortBucketLabel(bucketId) {
@@ -528,7 +591,7 @@
 
   N.fmt = { qs, trim, esc, sentenceCase, isActionableAttentionKind, isActionableAttention, formatStatusLabel, formatActionLabel, isGhostTaskStatus, formatShortTime, formatDateTime,
     formatDurationMs, elapsedBetween, formatRelativeAge, formatTokens, shortModelLabel, ELEMENT_MODEL_MAP,
-    ELEMENT_PLASMA, compactModelTag, resolveModelBadge, shortBucketLabel, formatModelMetaCompact, formatModelOptionLabel,
+    ELEMENT_PLASMA, compactModelTag, resolveModelBadge, resolveGyroKey, setModelIconAliases, getModelIconAliases, shortBucketLabel, formatModelMetaCompact, formatModelOptionLabel,
     formatModelTooltip, findModelInfo, resolveModelMeta, shortWorkspaceName, redactPaths, highlightMentions,
     hasBlockingDissent, taskBucket, accordBucket, glyphIdForBucket, toneForBucket,
     pillClassForBucket, glyphHtml, renderTokenPopover };

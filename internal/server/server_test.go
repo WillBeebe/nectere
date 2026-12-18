@@ -1617,13 +1617,41 @@ func TestModelFormatting_GenericAndDataDriven(t *testing.T) {
 	body := `
 const fmt = window.__nectere.fmt;
 const bLite = fmt.resolveModelBadge('Gemini Flash Lite', [], 'elements');
-assert(bLite.kind === 'flash-next' && bLite.tone === 'lite' && bLite.text === 'lite', 'flash-lite badge');
+assert(bLite.kind === 'flash-next' && bLite.tone === 'lite' && bLite.text === 'lite' && bLite.isNext === false, 'flash-lite badge');
+assert(fmt.resolveGyroKey(bLite) === 'flash-lite', 'flash-lite gyro key');
+assert(fmt.ELEMENT_PLASMA['flash-lite'].z === 1 && fmt.ELEMENT_PLASMA['flash-lite'].shells.length === 1, 'flash-lite single orbiter');
 const bFlash = fmt.resolveModelBadge('Gemini Flash Next', [], 'elements');
-assert(bFlash.kind === 'flash-next' && bFlash.tone === 'flash' && bFlash.text === 'flash', 'flash-next badge');
+assert(bFlash.kind === 'flash-next' && bFlash.tone === 'flash' && bFlash.text === 'flash' && bFlash.isNext === true, 'flash-next badge');
+assert(fmt.resolveGyroKey(bFlash) === 'flash-next:next', 'flash-next gyro key');
+const bFlashText = fmt.resolveModelBadge('Gemini Flash Next', [], 'text');
+assert(bFlashText.kind === 'pill' && bFlashText.isNext === false, 'text pack suppresses isNext');
+const bProNext = fmt.resolveModelBadge('Gemini Pro Next', [], 'elements');
+assert(bProNext.kind === 'pro-next' && bProNext.tone === 'pro' && bProNext.isNext === true, 'pro-next badge');
+assert(fmt.resolveGyroKey(bProNext) === 'pro-next:next', 'pro-next gyro key');
 const bPro = fmt.resolveModelBadge('Gemini Pro Max', [], 'elements');
-assert(bPro.kind === 'pro-next' && bPro.tone === 'pro' && bPro.text === 'pro-max', 'pro-max badge');
+assert(bPro.kind === 'pro-next' && bPro.tone === 'pro' && bPro.text === 'pro-max' && bPro.isNext === false, 'pro-max badge');
+const bArNext = fmt.resolveModelBadge('Gemini Ar Next', [], 'physics');
+assert(bArNext.key === 'ar' && bArNext.isNext === true && fmt.resolveGyroKey(bArNext) === 'ar:next', 'element next gyro key');
+const bArgonBase = fmt.resolveModelBadge('Gemini Argon', [], 'elements');
+const bArgonNext = fmt.resolveModelBadge('Gemini Argon Next', [], 'elements');
+assert(bArgonNext.key === bArgonBase.key && bArgonNext.symbol === bArgonBase.symbol && bArgonNext.isNext === true, 'named element next preserves stem');
+assert(fmt.resolveGyroKey(bArgonNext) === bArgonBase.key + ':next', 'named element next gyro key');
 const bOpus = fmt.resolveModelBadge('Claude Opus (High)', [], 'elements');
-assert(bOpus.kind === '3p' && bOpus.tone === '3p' && bOpus.symbol === 'Op', 'opus 3p badge');
+assert(bOpus.kind === 'cathedral' && bOpus.key === 'opus' && bOpus.tone === 'opus' && bOpus.symbol === 'Op' && bOpus.isNext === false, 'opus cathedral badge');
+const bSonnet = fmt.resolveModelBadge('Claude Sonnet (Medium)', [], 'elements');
+assert(bSonnet.kind === 'cathedral' && bSonnet.key === 'sonnet' && bSonnet.tone === 'sonnet' && bSonnet.symbol === 'So', 'sonnet cathedral badge');
+const bHaiku = fmt.resolveModelBadge('Claude Haiku', [], 'elements');
+assert(bHaiku.kind === 'cathedral' && bHaiku.key === 'haiku' && bHaiku.tone === 'haiku' && bHaiku.symbol === 'Ha', 'haiku cathedral badge');
+fmt.setModelIconAliases({ synthalpha: 'lancet', synthomega: 'octagram' });
+const bAliasA = fmt.resolveModelBadge('Claude SynthAlpha 5.2 (High)', [], 'physics');
+const bAliasB = fmt.resolveModelBadge('Claude SynthOmega (Max)', [], 'physics');
+const bAliasNoSub = fmt.resolveModelBadge('Claude Unsynthalpha (Low)', [], 'physics');
+assert(bAliasA.kind === 'cathedral' && bAliasA.key === 'lancet' && bAliasA.tone === 'lancet', 'overlay alias maps to lancet');
+assert(bAliasB.kind === 'cathedral' && bAliasB.key === 'octagram' && bAliasB.tone === 'octagram', 'overlay alias maps to octagram');
+assert(bAliasNoSub.kind === '3p', 'overlay alias requires whole-word match');
+const bMetaIcon = fmt.resolveModelBadge({ model_enum: 'MODEL_SYNTH_OVERRIDE', model_label: 'Custom Synth' }, [{ model_enum: 'MODEL_SYNTH_OVERRIDE', label: 'Custom Synth', icon: 'star-rose' }], 'physics');
+assert(bMetaIcon.kind === 'cathedral' && bMetaIcon.key === 'octagram', 'meta.icon canonicalizes star-rose to octagram');
+fmt.setModelIconAliases({});
 const bAstra = fmt.resolveModelBadge('gpt-6.3-astra', [], 'physics');
 assert(bAstra.kind === 'celestial' && bAstra.key === 'astra' && bAstra.tone === 'astra' && bAstra.text === 'astra' && bAstra.symbol === '✧', 'astra celestial badge');
 const bSol = fmt.resolveModelBadge('OpenAI GPT-6.2 Sol (High)', [], 'elements');
@@ -1670,6 +1698,65 @@ assert(N._graphCelestial.isInitialized() === false, 'static elements pack must n
 assert(N._graphCelestial.draw({}, 24, 'terra', 0, 0, false, 1) === false, 'draw returns false cleanly without 2d canvas imageData');
 `
 	runJSHarness(t, "celestial_badges_lazy_fallback",
+		appJSFamilyModules("store", "format", "api", "ui", "graph", "swarm"),
+		false, graphDOMShim, body)
+}
+
+func TestCathedralAndTierBadges_RenderAndStaticFallback(t *testing.T) {
+	body := `
+const N = window.__nectere;
+const cat = N._graphCathedral;
+assert(cat && typeof cat.draw === 'function' && typeof cat.drawQuasar === 'function' && typeof cat.drawBolt === 'function' && typeof cat.drawCornerFold === 'function', 'cathedral renderer exported');
+assert(cat.draw({}, 24, 'opus', 0, false, 1) === false, 'cathedral draw returns false cleanly without radial gradient');
+assert(cat.drawQuasar({}, 24, 0, false, 1) === false, 'quasar draw returns false cleanly without radial gradient');
+assert(cat.drawBolt({}, 12, 12, 24, [20, 184, 166], [94, 234, 212], [240, 253, 250], '#f0fdfa', true) === false, 'bolt draw returns false cleanly without radial gradient');
+assert(cat.drawCornerFold({}, 24, [251, 191, 36]) === false, 'corner fold returns false cleanly without beginPath');
+
+N.fmt.setModelIconAliases({ synthalpha: 'lancet', synthomega: 'octagram' });
+try {
+  for (const [label, wantKey] of [
+    ['Claude SynthOmega', 'octagram'],
+    ['Claude Opus 5.5', 'opus'],
+    ['Claude SynthAlpha 5.2', 'lancet'],
+    ['Claude Sonnet 4.5', 'sonnet'],
+    ['Claude Haiku 4.5', 'haiku'],
+  ]) {
+    const badge = N.fmt.resolveModelBadge(label, [], 'elements');
+    assert(badge.kind === 'cathedral' && badge.key === wantKey, label + ' resolves to ' + wantKey);
+    const host = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    const dims = N.graph.populateModelBadge(host, badge, { variant: 'node', allowGyro: false });
+    assert(dims.w === 24 && dims.h === 24, wantKey + ' static badge is 24x24');
+    assert(host.getAttribute('data-model-tone') === wantKey, wantKey + ' sets tone');
+    assert((host.children || []).length >= 4, wantKey + ' renders bespoke SVG glyph');
+  }
+
+  const proNext = N.fmt.resolveModelBadge('Gemini Pro Next', [], 'physics');
+  const proHost = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+  const proDims = N.graph.populateModelBadge(proHost, proNext, { variant: 'node', allowGyro: false });
+  assert(proDims.w === 24 && proDims.h === 24, 'pro-next static physics badge is 24x24');
+  assert((proHost.children || []).some((el) => el.getAttribute && el.getAttribute('data-next-fold') === 'true'), 'pro-next static badge includes corner fold');
+
+  const proMax = N.fmt.resolveModelBadge('Gemini Pro Max', [], 'physics');
+  const proMaxHost = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+  N.graph.populateModelBadge(proMaxHost, proMax, { variant: 'node', allowGyro: false });
+  assert(!(proMaxHost.children || []).some((el) => el.getAttribute && el.getAttribute('data-next-fold') === 'true'), 'pro-max omits corner fold');
+
+  const lite = N.fmt.resolveModelBadge('Gemini Flash Lite', [], 'physics');
+  assert(N.fmt.resolveGyroKey(lite) === 'flash-lite', 'flash-lite gyroKey omits :next');
+  const liteHost = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+  N.graph.populateModelBadge(liteHost, lite, { variant: 'node', allowGyro: false });
+  assert(!(liteHost.children || []).some((el) => el.getAttribute && el.getAttribute('data-next-fold') === 'true'), 'flash-lite omits corner fold');
+
+  const flashNext = N.fmt.resolveModelBadge('Gemini Flash Next', [], 'physics');
+  assert(N.fmt.resolveGyroKey(flashNext) === 'flash-next:next', 'flash-next gyroKey includes :next');
+  const flashHost = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+  N.graph.populateModelBadge(flashHost, flashNext, { variant: 'node', allowGyro: false });
+  assert((flashHost.children || []).some((el) => el.getAttribute && el.getAttribute('data-next-fold') === 'true'), 'flash-next includes corner fold');
+} finally {
+  N.fmt.setModelIconAliases({});
+}
+`
+	runJSHarness(t, "cathedral_and_tier_badges",
 		appJSFamilyModules("store", "format", "api", "ui", "graph", "swarm"),
 		false, graphDOMShim, body)
 }
