@@ -93,6 +93,8 @@ The citation shares a signed commitment with reviewers, including the signer, de
 - The public API supports caller-owned Comlink connections. The MCP path uses the authenticated local caller, a remote attachment or an active assignment.
 - By default the daemon does not retain private turns after shutdown. An operator can explicitly enable [encrypted recording](#record-exact-fari-deliveries) for future local turns in one swarm. This does not grant other members inbox access.
 
+Before a demo that stops or kills the daemon, run `make restart-drill`. It runs the restart, recovery and replay tests for Fari, the swarm engine and the Comlink bridge. The [Fari drill](../internal/swarm/fari_restart_test.go) puts a private thread through a clean shutdown and a `SIGKILL`.
+
 ## Inspect a model pin
 
 A member’s dashboard details can show the [enrollment policy](../internal/swarm/member_pin_policy.fari) that selected its pin. The saved decision holds the source SHA-256, seven Boolean facts, the matched rule, ruling and reason. It omits prompts, raw model names and quota text. Older members and members that bypassed the policy may have no record.
