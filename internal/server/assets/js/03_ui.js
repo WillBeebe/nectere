@@ -739,7 +739,7 @@
     for (const p of staticPopovers) {
       if (!qs(p.panel)?.classList.contains('hidden')) return true;
     }
-    return Boolean(document.querySelector('.legend-popover:not(.hidden)'));
+    return Boolean(document.querySelector('.legend-popover:not(.hidden), .details-popover[open]'));
   }
 
   function clearPopoverContent(panelId) {
@@ -771,6 +771,9 @@
     document.querySelectorAll('.legend-popover').forEach((el) => {
       if (el.id !== exceptPanelId) el.classList.add('hidden');
     });
+    document.querySelectorAll('.details-popover[open]').forEach((el) => {
+      if (el.id !== exceptPanelId) el.open = false;
+    });
   }
 
   function bindPopovers(onBeforeOpen) {
@@ -796,7 +799,7 @@
       });
     }
     document.addEventListener('click', (e) => {
-      if (!e.target.closest('.popover-anchor') && !e.target.closest('.graph-controls') && !e.target.closest('.legend-popover')) {
+      if (!e.target.closest('.popover-anchor, .graph-controls, .legend-popover, .details-popover')) {
         closeAllPopovers();
       }
     });
