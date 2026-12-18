@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/internal/comlinkbridge"
 	"github.com/WillBeebe/nectere/internal/hygiene"
 )
 
@@ -42,11 +43,27 @@ func runHygiene(ctx context.Context, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("hygiene "+sub, flag.ContinueOnError)
 	fs.SetOutput(out)
 	jsonOut := fs.Bool("json", false, "print JSON")
+	var history bool
+	var peer, origin string
+	if sub == "doctor" {
+		fs.BoolVar(&history, "history", false, "preview shared history access from the local environment")
+		fs.StringVar(&peer, "peer", "", "limit the history preview to this Comlink peer number")
+		fs.StringVar(&origin, "origin", "", "check relay access for this Comlink origin number")
+	}
 	classes := fs.String("class", "", "comma-separated classes (go_cache,go_tmp,member_tmp)")
 	dryRun := fs.Bool("dry-run", false, "report what would be removed without deleting")
 	since := fs.Duration("since", 7*24*time.Hour, "report window")
 	if err := fs.Parse(rest); err != nil {
 		return err
+	}
+	if history {
+		if fs.NArg() != 0 {
+			return fmt.Errorf("usage: dag-ctl hygiene doctor --history [--peer NUMBER] [--origin NUMBER] [--json]")
+		}
+		return printHistoryAccess(out, peer, origin, *jsonOut)
+	}
+	if peer != "" || origin != "" {
+		return fmt.Errorf("--peer and --origin require --history")
 	}
 	base := hygieneBaseDir()
 	switch sub {
@@ -105,6 +122,40 @@ func runHygiene(ctx context.Context, args []string, out io.Writer) error {
 	default:
 		return fmt.Errorf("unknown hygiene subcommand %q", sub)
 	}
+}
+
+func printHistoryAccess(out io.Writer, peer, origin string, asJSON bool) error {
+	p, err := comlinkbridge.PreviewHistoryAccess(peer, origin)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		return enc.Encode(p)
+	}
+	fmt.Fprintf(out, "Local policy   role=%s   comlink_configured=%t   history_enabled=%t   mesh_configured=%t\n",
+		p.Role, p.ComlinkConfigured, p.HistoryEnabled, p.MeshConfigured)
+	fmt.Fprintf(out, "Export filters   detail=%s   relay=%s\n", p.DetailPolicy, p.RelayPolicy)
+	fmt.Fprintln(out, "Access requires a verified Comlink v2 circuit and matching pins. No live checks performed.")
+	if p.Role == comlinkbridge.HistoryRoleRegistry {
+		if p.Origin == "" {
+			fmt.Fprintln(out, "Relay columns check the recipient only. Use --origin to check both peers.")
+		} else {
+			fmt.Fprintf(out, "Relay columns include the origin check for %s.\n", p.Origin)
+		}
+	}
+	if len(p.Peers) == 0 {
+		fmt.Fprintln(out, "No history peers configured.")
+		return nil
+	}
+	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "PEER\tSOURCE\tPINNED\tSUMMARY\tDETAIL\tRELAY SUMMARY\tRELAY DETAIL")
+	for _, row := range p.Peers {
+		fmt.Fprintf(tw, "%s\t%s\t%t\t%t\t%t\t%t\t%t\n",
+			row.Peer, row.Source, row.Pinned, row.Summary, row.Detail, row.RelaySummary, row.RelayDetail)
+	}
+	return tw.Flush()
 }
 
 func splitCSV(s string) []string {

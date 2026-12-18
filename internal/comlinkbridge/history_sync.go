@@ -2,8 +2,6 @@ package comlinkbridge
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -67,6 +65,7 @@ func IsHistoryOp(op string) bool {
 
 // RunHistoryConfig captures parsed shared run history settings.
 type RunHistoryConfig struct {
+	Export            HistoryExportPolicy
 	Enabled           bool
 	Role              string
 	RegistryPeer      string
@@ -129,11 +128,14 @@ func RunHistoryConfigFromEnv() (RunHistoryConfig, error) {
 		cfg.HasExplicitPeers = true
 		cfg.HasExplicitConfig = true
 	}
-	return cfg, nil
+	policy, err := historyExportPolicyFromEnv()
+	cfg.Export = policy
+	return cfg, err
 }
 
 // HistorySyncStatus describes the current state of shared run history sync for UI chrome.
 type HistorySyncStatus struct {
+	Truncated      bool      `json:"truncated,omitempty"`
 	Configured     bool      `json:"configured"`
 	Role           string    `json:"role,omitempty"`
 	Syncing        bool      `json:"syncing"`
@@ -167,6 +169,7 @@ type historyPushSpillBody struct {
 }
 
 type historySyncReqWire struct {
+	PageDigest      string `json:"page_digest,omitempty"`
 	RequestID       string `json:"request_id"`
 	KnownDigest     string `json:"known_digest,omitempty"`
 	Limit           int    `json:"limit,omitempty"`
@@ -175,6 +178,7 @@ type historySyncReqWire struct {
 }
 
 type historySyncRespWire struct {
+	Truncated   bool                   `json:"truncated,omitempty"`
 	RequestID   string                 `json:"request_id"`
 	Role        string                 `json:"role,omitempty"`
 	Digest      string                 `json:"digest,omitempty"`
@@ -280,6 +284,7 @@ func (st *peerHistoryState) snapshotConfig() RunHistoryConfig {
 	defer st.mu.Unlock()
 	st.ensureEnvLoadedLocked()
 	cp := st.cfg
+	cp.Export = cp.Export.clone()
 	if len(st.cfg.ExplicitPeers) > 0 {
 		cp.ExplicitPeers = maps.Clone(st.cfg.ExplicitPeers)
 	}
@@ -289,6 +294,7 @@ func (st *peerHistoryState) snapshotConfig() RunHistoryConfig {
 // SetRunHistoryConfig configures explicit history sync settings on f (used by
 // dag-runner and tests; overrides NECTERE_COMLINK_HISTORY_* env vars).
 func (f *PeerSessions) SetRunHistoryConfig(cfg RunHistoryConfig) {
+	cfg.Export = cfg.Export.clone()
 	st := getPeerHistoryState(f, true)
 	if st == nil {
 		return
@@ -405,27 +411,11 @@ func (f *PeerSessions) historyAllowEntry(peerNum string) (string, bool) {
 	}
 	st := getPeerHistoryState(f, true)
 	cfg := st.snapshotConfig()
-	if !cfg.Enabled {
-		return "", false
-	}
-	if cfg.RegistryPeer != "" && cfg.RegistryPeer == peerNum {
-		return cfg.RegistryPin, true
-	}
-	if cfg.HasExplicitPeers {
-		pin, ok := cfg.ExplicitPeers[peerNum]
-		return pin, ok
-	}
-	opPin, hasOp := f.operatorAllowEntry(peerNum)
 	f.mu.Lock()
 	wsPin, hasWS := f.workspacePeers[peerNum]
 	f.mu.Unlock()
-	if hasWS {
-		return wsPin, true
-	}
-	if hasOp {
-		return opPin, true
-	}
-	return "", false
+	pin, source := cfg.peerRule(peerNum, wsPin, hasWS, f.operatorAllowEntry)
+	return pin, source != ""
 }
 
 func peerSupportsHistoryLocked(c *hostCircuit) bool {
@@ -454,18 +444,6 @@ func (f *PeerSessions) daemonHistoryIdentity() (nex.Identity, string, string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.daemonID, f.selfNumber, f.hostLabel
-}
-
-func (f *PeerSessions) peerHistoryHostLabel(peerNum string) string {
-	if f == nil || peerNum == "" {
-		return ""
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if c := f.circuits[peerNum]; c != nil {
-		return strings.TrimSpace(c.capacity.HostLabel)
-	}
-	return ""
 }
 
 func (f *PeerSessions) onlineHistoryPeers() []historyPeerInfo {
@@ -508,20 +486,8 @@ func (f *PeerSessions) onlineHistoryPeers() []historyPeerInfo {
 
 	out := make([]historyPeerInfo, 0, len(cands))
 	for _, c := range cands {
-		allowed := false
-		pin := ""
-		if cfg.RegistryPeer != "" && c.peerNum == cfg.RegistryPeer {
-			allowed = true
-			pin = cfg.RegistryPin
-		} else if cfg.HasExplicitPeers {
-			pin, allowed = cfg.ExplicitPeers[c.peerNum]
-		} else if c.hasWS {
-			allowed = true
-			pin = c.wsPin
-		} else {
-			pin, allowed = f.operatorAllowEntry(c.peerNum)
-		}
-		if !allowed || (pin != "" && c.pubID != pin) {
+		pin, source := cfg.peerRule(c.peerNum, c.wsPin, c.hasWS, f.operatorAllowEntry)
+		if source == "" || (pin != "" && c.pubID != pin) {
 			continue
 		}
 		out = append(out, historyPeerInfo{
@@ -689,6 +655,7 @@ type historySnapFlight struct {
 // publishing of local runs, lazy summary index synchronization, and on-demand
 // UI graph snapshot fetching over Comlink.
 type RunHistoryService struct {
+	index     historyIndex
 	store     *RunHistoryStore
 	cfg       RunHistoryConfig
 	hostLabel string
@@ -704,10 +671,10 @@ type RunHistoryService struct {
 	lastRefreshTryAt  time.Time
 	lastErr           string
 	peerDigests       map[string]string
+	peerTruncated     map[string]bool
 	peerKnownRegistry map[string]bool
 	dirtySummary      map[string]time.Time
-	lastSnapPushedAt  map[string]time.Time
-	lastSnapPushedSHA map[string]string
+	pushedSnapshots   map[historyPushKey]historyPushState
 	flights           map[string]*historySnapFlight
 
 	summaryDebounce  time.Duration
@@ -724,6 +691,8 @@ type RunHistoryService struct {
 
 // NewRunHistoryService creates a shared run history coordinator backed by store.
 func NewRunHistoryService(store *RunHistoryStore, cfg RunHistoryConfig, hostLabel, hostKind string, local RunHistoryLocalProvider, onChange func(swarmID string)) *RunHistoryService {
+	cfg.Export = cfg.Export.clone()
+	cfg.ExplicitPeers = maps.Clone(cfg.ExplicitPeers)
 	if cfg.Role == "" {
 		cfg.Role = HistoryRoleLeaf
 	}
@@ -739,10 +708,10 @@ func NewRunHistoryService(store *RunHistoryStore, cfg RunHistoryConfig, hostLabe
 		local:             local,
 		onChange:          onChange,
 		peerDigests:       make(map[string]string),
+		peerTruncated:     make(map[string]bool),
 		peerKnownRegistry: make(map[string]bool),
 		dirtySummary:      make(map[string]time.Time),
-		lastSnapPushedAt:  make(map[string]time.Time),
-		lastSnapPushedSHA: make(map[string]string),
+		pushedSnapshots:   make(map[historyPushKey]historyPushState),
 		flights:           make(map[string]*historySnapFlight),
 		summaryDebounce:   defaultHistorySummaryDebounce,
 		snapshotThrottle:  defaultHistorySnapshotThrottle,
@@ -760,6 +729,7 @@ func NewRunHistoryService(store *RunHistoryStore, cfg RunHistoryConfig, hostLabe
 
 func (s *RunHistoryService) Config() RunHistoryConfig {
 	cp := s.cfg
+	cp.Export = cp.Export.clone()
 	cp.ExplicitPeers = maps.Clone(s.cfg.ExplicitPeers)
 	return cp
 }
@@ -942,11 +912,7 @@ func (s *RunHistoryService) flushDirtyIfDue(resetTimer func(time.Duration)) {
 	s.pushLocalSwarms(ctx, due)
 }
 
-func (s *RunHistoryService) prepareLocalRun(ps *PeerSessions, rec HistoryRunRecord) (HistoryRunRecord, bool) {
-	id, selfNum, label := ps.daemonHistoryIdentity()
-	if rec.SwarmID == "" || len(rec.SummaryJSON) == 0 {
-		return HistoryRunRecord{}, false
-	}
+func (s *RunHistoryService) setLocalRunOrigin(rec *HistoryRunRecord, selfNum, label string) {
 	if rec.OriginPeer == "" {
 		rec.OriginPeer = selfNum
 	}
@@ -958,6 +924,14 @@ func (s *RunHistoryService) prepareLocalRun(ps *PeerSessions, rec HistoryRunReco
 	}
 	rec.SnapshotCached = true
 	rec.RemoteSnapshotAvailable = true
+}
+
+func (s *RunHistoryService) prepareLocalRun(ps *PeerSessions, rec HistoryRunRecord) (HistoryRunRecord, bool) {
+	id, selfNum, label := ps.daemonHistoryIdentity()
+	if rec.SwarmID == "" || len(rec.SummaryJSON) == 0 {
+		return HistoryRunRecord{}, false
+	}
+	s.setLocalRunOrigin(&rec, selfNum, label)
 	if err := SignHistoryRun(id, &rec); err != nil {
 		return HistoryRunRecord{}, false
 	}
@@ -1048,42 +1022,61 @@ func (s *RunHistoryService) pushLocalSwarms(ctx context.Context, swarmIDs []stri
 	if !pushSnapshots {
 		return
 	}
-	now := time.Now()
 	for _, rec := range runs {
+		s.pushSnapshot(ctx, ps, targets, rec)
+	}
+}
+
+type historyPushKey struct{ peer, swarm string }
+type historyPushState struct {
+	at  time.Time
+	sha string
+}
+
+// Throttling and deduplication apply only to the registry that received a
+// successful send. A late or temporarily offline registry needs its own copy.
+func (s *RunHistoryService) pushSnapshot(ctx context.Context, ps *PeerSessions, peers []historyPeerInfo, rec HistoryRunRecord) {
+	terminal := isTerminalSwarmStatus(rec.Status)
+	var signed HistorySnapshotRecord
+	for _, peer := range peers {
+		if !s.mayShareHistorySnapshots(peer.PeerNumber) {
+			continue
+		}
+		key := historyPushKey{peer.PeerNumber, rec.SwarmID}
 		s.mu.Lock()
-		lastAt := s.lastSnapPushedAt[rec.SwarmID]
-		lastSHA := s.lastSnapPushedSHA[rec.SwarmID]
+		prev := s.pushedSnapshots[key]
 		s.mu.Unlock()
-		if !isTerminalSwarmStatus(rec.Status) && !lastAt.IsZero() && now.Sub(lastAt) < s.snapshotThrottle {
+		if !terminal && time.Since(prev.at) < s.snapshotThrottle {
 			continue
 		}
-		snap, ok := s.local.BuildLocalSnapshot(rec.SwarmID)
-		if !ok {
-			continue
-		}
-		signedSnap, ok := s.prepareLocalSnapshot(ps, snap)
-		if !ok {
-			continue
-		}
-		if signedSnap.SHA256 == lastSHA && isTerminalSwarmStatus(rec.Status) {
-			continue
-		}
-		pushedAny := false
-		for _, peer := range targets {
-			if err := s.sendPushPayload(ctx, ps, peer.PeerNumber, nil, &signedSnap); err == nil {
-				pushedAny = true
+		if signed.SHA256 == "" {
+			snap, ok := s.local.BuildLocalSnapshot(rec.SwarmID)
+			if !ok {
+				return
+			}
+			signed, ok = s.prepareLocalSnapshot(ps, snap)
+			if !ok {
+				return
 			}
 		}
-		if pushedAny {
+		if terminal && signed.SHA256 == prev.sha {
+			continue
+		}
+		if err := s.sendPushPayload(ctx, ps, peer.PeerNumber, nil, &signed); err == nil {
 			s.mu.Lock()
-			s.lastSnapPushedAt[rec.SwarmID] = now
-			s.lastSnapPushedSHA[rec.SwarmID] = signedSnap.SHA256
+			s.pushedSnapshots[key] = historyPushState{time.Now(), signed.SHA256}
 			s.mu.Unlock()
 		}
 	}
 }
 
 func (s *RunHistoryService) sendPushBatches(ctx context.Context, ps *PeerSessions, peerNum string, runs []HistoryRunRecord) error {
+	if !s.mayShareHistorySnapshots(peerNum) {
+		runs = append([]HistoryRunRecord(nil), runs...)
+		for i := range runs {
+			hideHistorySnapshot(&runs[i])
+		}
+	}
 	for start := 0; start < len(runs); start += defaultHistoryPushBatchSize {
 		end := min(start+defaultHistoryPushBatchSize, len(runs))
 		if err := s.sendPushPayload(ctx, ps, peerNum, runs[start:end], nil); err != nil {
@@ -1252,27 +1245,7 @@ func (s *RunHistoryService) backfillPeer(ctx context.Context, ps *PeerSessions, 
 		if ctx.Err() != nil {
 			return
 		}
-		r := signed[i]
-		snap, ok := s.local.BuildLocalSnapshot(r.SwarmID)
-		if !ok {
-			continue
-		}
-		signedSnap, ok := s.prepareLocalSnapshot(ps, snap)
-		if !ok {
-			continue
-		}
-		s.mu.Lock()
-		lastSHA := s.lastSnapPushedSHA[r.SwarmID]
-		s.mu.Unlock()
-		if signedSnap.SHA256 == lastSHA && isTerminalSwarmStatus(r.Status) {
-			continue
-		}
-		if err := s.sendPushPayload(ctx, ps, peerNum, nil, &signedSnap); err == nil {
-			s.mu.Lock()
-			s.lastSnapPushedAt[r.SwarmID] = time.Now()
-			s.lastSnapPushedSHA[r.SwarmID] = signedSnap.SHA256
-			s.mu.Unlock()
-		}
+		s.pushSnapshot(ctx, ps, []historyPeerInfo{{PeerNumber: peerNum}}, signed[i])
 	}
 }
 
@@ -1376,9 +1349,7 @@ func (s *RunHistoryService) handlePush(ctx context.Context, meta InboundMessageC
 			log.Printf("[comlinkbridge/history] rejected run %q from %.16s: %v", rec.SwarmID, meta.PeerNumber, err)
 			continue
 		}
-		if rec.OriginHost == "" && rec.OriginPeer == meta.PeerNumber {
-			rec.OriginHost = ps.peerHistoryHostLabel(meta.PeerNumber)
-		}
+		// Leave origin-signed fields unchanged, including an empty host.
 		rec.SyncedAt = now
 		rec.HistorySource = source
 		if changed, err := s.store.UpsertRun(rec); err == nil && changed {
@@ -1416,57 +1387,6 @@ func (s *RunHistoryService) handlePush(ctx context.Context, meta InboundMessageC
 	}
 }
 
-func computeRunsDigest(runs []HistoryRunRecord) string {
-	h := sha256.New()
-	ordered := make([]HistoryRunRecord, len(runs))
-	copy(ordered, runs)
-	sort.Slice(ordered, func(i, j int) bool { return ordered[i].SwarmID < ordered[j].SwarmID })
-	for _, r := range ordered {
-		fmt.Fprintf(h, "%s|%s|%d|%s|%s|%t|%t|%s|%d|%s|%t\n",
-			r.SwarmID, r.OriginPeer, r.BoardSeq, formatHistoryTime(r.UpdatedAt),
-			r.Status, r.Archived, r.Paused, r.SummarySHA256,
-			r.SnapshotBoardSeq, r.SnapshotSHA256, r.SnapshotCached || r.RemoteSnapshotAvailable)
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}
-
-func (s *RunHistoryService) collectServeableRuns(ps *PeerSessions, excludePeer string, includeArchived bool) []HistoryRunRecord {
-	byID := make(map[string]HistoryRunRecord)
-	if s.cfg.Role == HistoryRoleRegistry && s.store != nil {
-		stored, _, err := s.store.ListRuns(excludePeer, defaultHistorySyncMaxRuns, 0)
-		if err == nil {
-			for _, r := range stored {
-				if !includeArchived && r.Archived {
-					continue
-				}
-				r.RemoteSnapshotAvailable = r.SnapshotCached || r.RemoteSnapshotAvailable
-				byID[r.SwarmID] = r
-			}
-		}
-	}
-	if s.local != nil {
-		for _, r := range s.local.ListLocal() {
-			if !includeArchived && r.Archived {
-				continue
-			}
-			if sr, ok := s.prepareLocalRun(ps, r); ok {
-				byID[sr.SwarmID] = sr
-			}
-		}
-	}
-	out := make([]HistoryRunRecord, 0, len(byID))
-	for _, r := range byID {
-		out = append(out, r)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if !out[i].UpdatedAt.Equal(out[j].UpdatedAt) {
-			return out[i].UpdatedAt.After(out[j].UpdatedAt)
-		}
-		return out[i].SwarmID > out[j].SwarmID
-	})
-	return out
-}
-
 func (s *RunHistoryService) handleSyncReq(ctx context.Context, meta InboundMessageContext, rawPayload json.RawMessage) {
 	ps := s.currentPS()
 	if ps == nil {
@@ -1476,28 +1396,7 @@ func (s *RunHistoryService) handleSyncReq(ctx context.Context, meta InboundMessa
 	if err := json.Unmarshal(rawPayload, &req); err != nil || req.RequestID == "" {
 		return
 	}
-	limit := req.Limit
-	if limit <= 0 || limit > defaultHistorySyncPageSize {
-		limit = defaultHistorySyncPageSize
-	}
-	offset := max(req.Offset, 0)
-	runs := s.collectServeableRuns(ps, meta.PeerNumber, true)
-	digest := computeRunsDigest(runs)
-	resp := historySyncRespWire{
-		RequestID: req.RequestID,
-		Role:      s.cfg.Role,
-		Digest:    digest,
-		Total:     len(runs),
-		Offset:    offset,
-	}
-	if req.KnownDigest != "" && req.KnownDigest == digest && offset == 0 {
-		resp.NotModified = true
-	} else {
-		start := min(offset, len(runs))
-		end := min(start+limit, len(runs))
-		resp.Runs = runs[start:end]
-		resp.HasMore = end < len(runs)
-	}
+	resp := s.historyPage(ps, meta, req)
 	rawResp, err := json.Marshal(resp)
 	if err != nil {
 		return
@@ -1549,20 +1448,28 @@ func (s *RunHistoryService) handleSnapshotReq(ctx context.Context, meta InboundM
 		SwarmID:   sid,
 	}
 	var snap *HistorySnapshotRecord
-	if s.local != nil && s.local.IsLocal(sid) {
+	if !s.mayShareHistorySnapshots(meta.PeerNumber) {
+		// Use the same reply as a missing run. Never load or proxy its body.
+	} else if s.local != nil && s.local.IsLocal(sid) {
 		if built, ok := s.local.BuildLocalSnapshot(sid); ok {
 			if signed, ok := s.prepareLocalSnapshot(ps, built); ok {
 				snap = &signed
 			}
 		}
-	} else if s.cfg.Role == HistoryRoleRegistry && s.store != nil {
+	} else if s.cfg.Role == HistoryRoleRegistry && s.store != nil && s.mayRelayHistory(meta.PeerNumber) {
 		run, hasRun, _ := s.store.GetRun(sid)
-		cached, hasCached, _ := s.store.GetSnapshot(sid)
+		hasRun = hasRun && s.cfg.Export.relayOrigin(meta.PeerNumber, run.OriginPeer)
+		var cached HistorySnapshotRecord
+		var hasCached bool
+		if hasRun {
+			cached, hasCached, _ = s.store.GetSnapshot(sid)
+			hasCached = hasCached && cached.OriginPeer == run.OriginPeer
+		}
 		if hasCached {
 			cp := cached
 			snap = &cp
 		}
-		needProxy := !req.NoProxy && hasRun && run.OriginPeer != "" && run.OriginPeer != meta.PeerNumber &&
+		needProxy := !req.NoProxy && hasRun &&
 			(!hasCached || req.WantFresh || (req.MinBoardSeq > 0 && cached.BoardSeq < req.MinBoardSeq) || (run.Status == swarm.SwarmStatusActive && run.BoardSeq > cached.BoardSeq))
 		if needProxy {
 			knownSHA := ""
@@ -1572,7 +1479,7 @@ func (s *RunHistoryService) handleSnapshotReq(ctx context.Context, meta InboundM
 			fetched, notMod, fErr := s.fetchSnapshotFromPeer(ctx, ps, run.OriginPeer, sid, max(req.MinBoardSeq, run.BoardSeq), knownSHA, true, true)
 			if fErr == nil && notMod && hasCached {
 				s.store.TouchSnapshotSynced(sid, time.Now().UTC())
-			} else if fErr == nil && fetched != nil {
+			} else if fErr == nil && fetched != nil && fetched.OriginPeer == run.OriginPeer {
 				fetched.SyncedAt = time.Now().UTC()
 				fetched.Source = "peer"
 				_, _ = s.store.UpsertSnapshot(*fetched)
@@ -1623,117 +1530,6 @@ func (s *RunHistoryService) handleSnapshotReq(ctx context.Context, meta InboundM
 		}
 	}
 	_ = ps.sendHistoryFrame(ctx, meta.PeerNumber, op)
-}
-
-func (s *RunHistoryService) syncFromPeer(ctx context.Context, ps *PeerSessions, peerNum string) (bool, error) {
-	s.mu.Lock()
-	knownDigest := s.peerDigests[peerNum]
-	s.mu.Unlock()
-
-	_, selfNum, _ := ps.daemonHistoryIdentity()
-	ps.mu.Lock()
-	var senderPubID string
-	if c := ps.circuits[peerNum]; c != nil {
-		senderPubID = c.peerPubID
-	}
-	ps.mu.Unlock()
-	meta := InboundMessageContext{PeerNumber: peerNum, PeerPubID: senderPubID}
-
-	offset := 0
-	changedAny := false
-	var finalDigest string
-	now := time.Now().UTC()
-	for offset < defaultHistorySyncMaxRuns {
-		reqID := "hist-sync-" + generateRandomHex(12)
-		reqBytes, err := json.Marshal(historySyncReqWire{
-			RequestID:       reqID,
-			KnownDigest:     knownDigest,
-			Limit:           defaultHistorySyncPageSize,
-			Offset:          offset,
-			IncludeArchived: true,
-		})
-		if err != nil {
-			return changedAny, err
-		}
-		respOp, err := ps.callHistoryRPC(ctx, peerNum, reqID, OpHistorySyncResp, remoteOpMessage{
-			NectereOp:    OpHistorySyncReq,
-			ProtoVersion: ComlinkProtoV2,
-			MsgID:        reqID,
-			Payload:      reqBytes,
-		})
-		if err != nil {
-			return changedAny, err
-		}
-		var resp historySyncRespWire
-		if err := json.Unmarshal(respOp.Payload, &resp); err != nil {
-			return changedAny, err
-		}
-		if resp.Error != "" {
-			return changedAny, errors.New(resp.Error)
-		}
-		if resp.Role == HistoryRoleRegistry {
-			s.mu.Lock()
-			s.peerKnownRegistry[peerNum] = true
-			s.mu.Unlock()
-		}
-		if resp.NotModified {
-			s.mu.Lock()
-			s.lastSyncedAt = now
-			s.mu.Unlock()
-			return false, nil
-		}
-		runs := resp.Runs
-		if resp.Spill != nil {
-			body, _, err := ps.reassembleSpilledPayload(ctx, peerNum, "run_history", nil, resp.Spill)
-			if err != nil {
-				return changedAny, err
-			}
-			if err := json.Unmarshal(body, &runs); err != nil {
-				return changedAny, err
-			}
-		}
-		source := "peer"
-		if resp.Role == HistoryRoleRegistry {
-			source = "registry"
-		}
-		for _, rec := range runs {
-			if rec.OriginPeer == "" {
-				rec.OriginPeer = peerNum
-			}
-			if selfNum != "" && rec.OriginPeer == selfNum {
-				continue
-			}
-			if s.local != nil && s.local.IsLocal(rec.SwarmID) {
-				continue
-			}
-			if err := s.verifyInboundRun(ps, meta, rec); err != nil {
-				log.Printf("[comlinkbridge/history] rejected synced run %q from %.16s: %v", rec.SwarmID, peerNum, err)
-				continue
-			}
-			if rec.OriginHost == "" && rec.OriginPeer == peerNum {
-				rec.OriginHost = ps.peerHistoryHostLabel(peerNum)
-			}
-			rec.SyncedAt = now
-			rec.HistorySource = source
-			if changed, err := s.store.UpsertRun(rec); err == nil && changed {
-				changedAny = true
-			}
-		}
-		finalDigest = resp.Digest
-		if !resp.HasMore || len(runs) == 0 {
-			break
-		}
-		offset += len(runs)
-		knownDigest = ""
-	}
-	s.mu.Lock()
-	if finalDigest != "" {
-		s.peerDigests[peerNum] = finalDigest
-	}
-	s.lastSyncedAt = now
-	s.lastErr = ""
-	s.mu.Unlock()
-	return changedAny, nil
 }
 
 func (s *RunHistoryService) fetchSnapshotFromPeer(ctx context.Context, ps *PeerSessions, peerNum, swarmID string, minSeq uint64, knownSHA string, wantFresh, noProxy bool) (*HistorySnapshotRecord, bool, error) {
@@ -1798,9 +1594,6 @@ func (s *RunHistoryService) fetchSnapshotFromPeer(ctx context.Context, ps *PeerS
 	ps.mu.Unlock()
 	if err := s.verifyInboundSnapshot(ps, InboundMessageContext{PeerNumber: peerNum, PeerPubID: senderPubID}, *snap, swarmID); err != nil {
 		return nil, false, err
-	}
-	if snap.OriginHost == "" && snap.OriginPeer == peerNum {
-		snap.OriginHost = ps.peerHistoryHostLabel(peerNum)
 	}
 	return snap, false, nil
 }
@@ -2055,6 +1848,7 @@ func (s *RunHistoryService) Status() HistorySyncStatus {
 	s.mu.Lock()
 	st := HistorySyncStatus{
 		Configured: s.cfg.Enabled,
+		Truncated:  len(s.peerTruncated) > 0,
 		Role:       s.cfg.Role,
 		Syncing:    s.syncing,
 		SyncedAt:   s.lastSyncedAt,
