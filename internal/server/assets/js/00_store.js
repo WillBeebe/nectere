@@ -55,7 +55,7 @@
   const DEFAULT_PLASMA_BRIGHTNESS = 100;
   const VALID_BOARD_KINDS = new Set(['all', 'commitment', 'chat']);
   const VALID_BB_KINDS = new Set(['', 'contract', 'hazard', 'finding', 'interface_reservation']);
-  const VALID_SWITCHER_FILTERS = new Set(['all', 'issues', 'done', 'archived']);
+  const VALID_SWITCHER_FILTERS = new Set(['all', 'local', 'issues', 'done', 'archived']);
   const VALID_GRAPH_SCOPES = new Set(['swarm', 'workspace']);
   const VALID_WS_GRAPH_LAYOUTS = new Set(['portals', 'metro']);
   const WS_GRAPH_LAYOUT_STORAGE_KEY = 'nectere.wsGraphLayout';
