@@ -81,4 +81,4 @@ The requests used four pairs of templates. A regex identified two legal five-dig
 
 ## Run archive
 
-The [14B full](trial_14_full.json), [14B native](trial_14_native.json), [14B graph](trial_14_graph.json), [8B full](trial_8_full.json) and [8B graph](trial_8_graph.json) records include every scored choice. See [reproduction instructions](METHODS.md) for the code, environment and control checks. The weights and isolated runtime remain on Elora under `/home/wbeebe/cogitamus-recall.uK6MmofV/`. Accepted runs are in `verified/`. The experiment used no paid cloud GPU time.
+The [14B full](trial_14_full.json), [14B native](trial_14_native.json), [14B graph](trial_14_graph.json), [8B full](trial_8_full.json) and [8B graph](trial_8_graph.json) records include every scored choice. See [reproduction instructions](METHODS.md) for the code, environment and control checks. The weights and isolated runtime remain on Elora under `$HOME/cogitamus-recall.uK6MmofV/`. Accepted runs are in `verified/`. The experiment used no paid cloud GPU time.

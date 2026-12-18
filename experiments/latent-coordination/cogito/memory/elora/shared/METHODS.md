@@ -36,7 +36,7 @@ python3 -Bu follow.py
 python3 -B score.py
 ```
 
-We retained the accepted run in `/home/wbeebe/cogitamus-recall.uK6MmofV/verified/shared.25RLZkzU/validated/` on Elora. The parent holds exploratory outputs and binaries. Initial memory pressure from another GPU job prevented allocation. We waited for capacity and used the regular split KV layout. A later exploratory unified KV layout ran out of VRAM and contributed no scores. A pilot writer label reversed the most recent and superseded room. We corrected the reference, independently checked 200 labels against the literal requests, and reran the complete comparison in the fresh directory. Both scoring hosts use only the accepted files.
+We retained the accepted run in `$HOME/cogitamus-recall.uK6MmofV/verified/shared.25RLZkzU/validated/` on Elora. The parent holds exploratory outputs and binaries. Initial memory pressure from another GPU job prevented allocation. We waited for capacity and used the regular split KV layout. A later exploratory unified KV layout ran out of VRAM and contributed no scores. A pilot writer label reversed the most recent and superseded room. We corrected the reference, independently checked 200 labels against the literal requests, and reran the complete comparison in the fresh directory. Both scoring hosts use only the accepted files.
 
 ## What is concurrent
 
