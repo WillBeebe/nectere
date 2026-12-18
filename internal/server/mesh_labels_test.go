@@ -1,6 +1,7 @@
 package server
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/WillBeebe/nectere/internal/mcp"
@@ -90,14 +91,24 @@ func TestOptionC_EmbeddedUIContracts(t *testing.T) {
 		`data-pref-ui-scale="125"`,
 		`data-pref-ui-scale="150"`,
 	)
-	assertContainsAll(t, "styles.css", stylesCSS,
-		"--ui-scale: 1;",
-		"@media (min-width: 1100px)",
-		"--ui-scale: clamp(1, calc(1 + (100vw - 1080px) / 4048px), 1.42);",
-		`html[data-ui-scale="100"] { --ui-scale: 1; }`,
-		`html[data-ui-scale="125"] { --ui-scale: 1.25; }`,
-		`html[data-ui-scale="150"] { --ui-scale: 1.5; }`,
-		`@media (max-width: 520px) { :root, html[data-ui-scale] { --ui-scale: 1; } }`,
+	importRepl := []string{": ", ":", ", ", ",", " { ", "{", " {", "{", "{ ", "{", "; }", "}", " }", "}"}
+	normCSS := func(s string) string {
+		for i := 0; i+1 < len(importRepl); i += 2 {
+			for strings.Contains(s, importRepl[i]) {
+				s = strings.ReplaceAll(s, importRepl[i], importRepl[i+1])
+			}
+		}
+		return s
+	}
+	normStyles := normCSS(stylesCSS)
+	assertContainsAll(t, "styles.css", normStyles,
+		normCSS("--ui-scale: 1"),
+		normCSS("@media (min-width: 1100px)"),
+		normCSS("--ui-scale: clamp(1, calc(1 + (100vw - 1080px) / 4048px), 1.42)"),
+		normCSS(`html[data-ui-scale="100"] { --ui-scale: 1; }`),
+		normCSS(`html[data-ui-scale="125"] { --ui-scale: 1.25; }`),
+		normCSS(`html[data-ui-scale="150"] { --ui-scale: 1.5; }`),
+		normCSS(`@media (max-width: 520px) { :root, html[data-ui-scale] { --ui-scale: 1; } }`),
 	)
 }
 

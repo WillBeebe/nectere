@@ -21,9 +21,29 @@
     cancelled: ['cancelled', 'Cancelled'],
   };
 
+  const latePhases = new Set(['accepted', 'reported', 'reviewed', 'rejected']);
+  const terminalStatuses = new Set(['completed', 'cancelled', 'pruned']);
+  const receiptHexRe = /^[a-f0-9]{64}$/;
+  const epochMemo = new Map();
+  const EPOCH_MEMO_MAX = 2048;
+
   function epoch(value) {
-    const at = typeof value === 'string' ? Date.parse(value) : value;
-    return Number.isFinite(at) && at > 0 ? at : 0; // Discard Go's zero time.
+    if (typeof value === 'number') return Number.isFinite(value) && value > 0 ? value : 0;
+    if (typeof value !== 'string' || !value) return 0;
+    if (value.charCodeAt(0) === 48 && value.startsWith('0001-01-01')) return 0; // Discard Go's zero time.
+    const cached = epochMemo.get(value);
+    if (cached !== undefined) return cached;
+    const at = Date.parse(value);
+    const res = Number.isFinite(at) && at > 0 ? at : 0;
+    if (epochMemo.size >= EPOCH_MEMO_MAX) {
+      let n = 0;
+      for (const k of epochMemo.keys()) {
+        epochMemo.delete(k);
+        if (++n >= 512) break;
+      }
+    }
+    epochMemo.set(value, res);
+    return res;
   }
 
   // Only read public delivery metadata. Board posts omit the operation and
@@ -44,7 +64,7 @@
       // A shared receipt can span the edge of a rolling board window. Its
       // identity should survive the oldest row disappearing from that window.
       const receipt = meta.fari_root || meta.fari_id;
-      const ref = typeof receipt === 'string' && /^[a-f0-9]{64}$/.test(receipt)
+      const ref = typeof receipt === 'string' && receiptHexRe.test(receipt)
         ? receipt.slice(0, 12) + receipt.slice(-12)
         : Number.isSafeInteger(e.seq) ? e.seq : at + ':' + index;
       if (seen.has(receipt || ref)) continue;
@@ -77,7 +97,7 @@
       const ready = epoch(t.first_ready_at);
       const claimed = epoch(t.claimed_at);
       const reported = epoch(t.reported_at);
-      if (t.generation > 1 || (!claimed && ['accepted', 'reported', 'reviewed', 'rejected'].includes(t.status))) partial = true;
+      if (t.generation > 1 || (!claimed && latePhases.has(t.status))) partial = true;
       const add = (at, phase, key = phase, label = phases[phase][1]) => {
         events.push({ at, id, key: id + ':' + key + ':' + at, kind: phases[phase][0], label });
       };
@@ -135,7 +155,7 @@
     const last = events[events.length - 1]?.at || 0;
     const created = epoch(sw?.created_at);
     const start = created && first ? Math.min(created, first) : created || first;
-    const terminal = ['completed', 'cancelled', 'pruned'].includes(sw?.status);
+    const terminal = terminalStatuses.has(sw?.status);
     const finished = epoch(sw?.pruned_at) || epoch(sw?.updated_at);
     const end = terminal ? Math.max(start, last, finished) : 0;
     if (!created || start < created || (terminal && (!finished || last > finished))) partial = true;

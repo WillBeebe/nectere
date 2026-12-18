@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -318,5 +320,110 @@ func TestEventHub_PublishBlackboardCapsBodyTo512Bytes(t *testing.T) {
 	b3 := e3["body"].(string)
 	if len(b3) != maxSSEBlackboardBodyBytes || e3["truncated"] != true {
 		t.Fatalf("map entry len=%d truncated=%v, want len=%d truncated=true", len(b3), e3["truncated"], maxSSEBlackboardBodyBytes)
+	}
+}
+
+type countingMarshaler struct {
+	calls *atomic.Int64
+}
+
+func (c countingMarshaler) MarshalJSON() ([]byte, error) {
+	c.calls.Add(1)
+	return []byte(`{"ok":true}`), nil
+}
+
+func TestEventHub_PublishBlackboardImmediateAndSkipsUnmatched(t *testing.T) {
+	hub := newEventHub()
+	defer hub.Close()
+
+	var marshals atomic.Int64
+	cm := countingMarshaler{calls: &marshals}
+
+	hub.PublishBlackboard("sw-1", 1, cm)
+	if marshals.Load() != 0 || hub.nextBBSeq.Load() != 0 {
+		t.Fatalf("expected 0 marshals and seq 0 with no subs, got marshals=%d seq=%d", marshals.Load(), hub.nextBBSeq.Load())
+	}
+
+	subOther, ok := hub.subscribeWithFilter(parseSSEFilter(url.Values{"swarm_id": {"sw-other"}}))
+	if !ok {
+		t.Fatal("subscribe failed")
+	}
+	defer hub.unsubscribe(subOther)
+
+	hub.PublishBlackboard("sw-1", 1, cm)
+	if marshals.Load() != 0 || hub.nextBBSeq.Load() != 0 {
+		t.Fatalf("expected 0 marshals for unmatched filter, got marshals=%d seq=%d", marshals.Load(), hub.nextBBSeq.Load())
+	}
+
+	subMatch, ok := hub.subscribeWithFilter(parseSSEFilter(url.Values{"swarm_id": {"sw-1"}}))
+	if !ok {
+		t.Fatal("subscribe match failed")
+	}
+	defer hub.unsubscribe(subMatch)
+
+	hub.PublishBlackboard("sw-1", 2, cm)
+	if marshals.Load() != 1 || hub.nextBBSeq.Load() != 1 {
+		t.Fatalf("expected 1 marshal and seq 1, got marshals=%d seq=%d", marshals.Load(), hub.nextBBSeq.Load())
+	}
+	select {
+	case <-subMatch.urgent:
+	default:
+		t.Fatal("expected urgent signal on matching subscriber")
+	}
+	select {
+	case <-subMatch.signal:
+		t.Fatal("PublishBlackboard should deliver on urgent, not coalesced signal")
+	default:
+	}
+	evs := hub.drain(subMatch)
+	if len(evs) != 1 || !evs[0].Immediate {
+		t.Fatalf("unexpected drained events: %+v", evs)
+	}
+}
+
+func TestEventHub_CachedKnownSwarms(t *testing.T) {
+	hub := newEventHub()
+	defer hub.Close()
+
+	var loads atomic.Int64
+	load := func() []string {
+		loads.Add(1)
+		return []string{"sw-a"}
+	}
+
+	s1, ok := hub.cachedKnownSwarms(load)
+	if !ok || loads.Load() != 1 {
+		t.Fatalf("initial load failed: ok=%v loads=%d", ok, loads.Load())
+	}
+	if _, has := s1["sw-a"]; !has {
+		t.Fatalf("missing sw-a: %+v", s1)
+	}
+	s1["sw-mutated"] = struct{}{}
+
+	s2, ok := hub.cachedKnownSwarms(load)
+	if !ok || loads.Load() != 1 {
+		t.Fatalf("expected cached hit without reload: ok=%v loads=%d", ok, loads.Load())
+	}
+	if _, has := s2["sw-mutated"]; has {
+		t.Fatal("caller mutation leaked into cached knownSwarms")
+	}
+
+	hub.PublishSwarm("sw-b", 1)
+	hub.PublishSwarm("_workspace", 1)
+	s3, ok := hub.cachedKnownSwarms(load)
+	if !ok || loads.Load() != 1 {
+		t.Fatalf("expected cached hit after PublishSwarm: ok=%v loads=%d", ok, loads.Load())
+	}
+	if _, has := s3["sw-b"]; !has {
+		t.Fatalf("expected sw-b in cached knownSwarms: %+v", s3)
+	}
+	if _, has := s3["_workspace"]; has {
+		t.Fatal("_workspace should not be added to knownSwarms")
+	}
+
+	hub.invalidateKnownSwarms()
+	_, ok = hub.cachedKnownSwarms(load)
+	if !ok || loads.Load() != 2 {
+		t.Fatalf("expected reload after invalidate: ok=%v loads=%d", ok, loads.Load())
 	}
 }

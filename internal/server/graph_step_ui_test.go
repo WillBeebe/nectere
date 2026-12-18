@@ -89,8 +89,8 @@ const mkBtn = id => {
 };
 const coordBtn = mkBtn('btn-swarm-peek-coord');
 const originBtn = mkBtn('btn-swarm-peek-origin');
-const outcomeDlg = { id: 'sw-outcome', open: true, close() { this.open = false; }, classList: { toggle() {}, add() {}, remove() {}, contains: () => false } };
-const detailDlg = { id: 'plan-detail', open: true, close() { this.open = false; }, classList: { toggle() {}, add() {}, remove() {}, contains: () => false } };
+const outcomeDlg = { id: 'sw-outcome', open: false, close() { this.open = false; }, classList: { toggle() {}, add() {}, remove() {}, contains: () => false } };
+const detailDlg = { id: 'plan-detail', open: false, close() { this.open = false; }, classList: { toggle() {}, add() {}, remove() {}, contains: () => false } };
 Object.assign(byIdMap, {
   'swarm-svg': svgEl, 'swarm-graph-box': vpEl, 'swarm-graph-empty': emptyEl,
   'btn-swarm-peek-coord': coordBtn, 'btn-swarm-peek-origin': originBtn,
@@ -238,6 +238,8 @@ assert(svgEl.querySelector('[data-node-key="coordinator:sw-done"]'), 'coordinato
 
 // 6. Clearing active swarm still closes open sw-outcome and plan-detail dialogs (and N.planChat is removed).
 assert(N.planChat === undefined, 'planChat module removed');
+outcomeDlg.open = true;
+detailDlg.open = true;
 N.state.activeSwarm = null;
 N.state.selectedSwarmId = '';
 N.state.swarms = [];

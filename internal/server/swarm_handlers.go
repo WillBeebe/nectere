@@ -17,16 +17,25 @@ import (
 )
 
 const (
-	defaultBlackboardLimit = 200
-	maxBlackboardLimit     = 1000
+	defaultBlackboardLimit  = 200
+	maxBlackboardLimit      = 1000
+	swarmListBBCheckTTL     = 500 * time.Millisecond
+	swarmListCoalesceWindow = 200 * time.Millisecond
 )
 
 type cachedSwarmList struct {
-	mu      sync.Mutex
-	gen     uint64
-	valid   bool
-	items   []swarmListSummary
-	payload *cachedSwarmPayload
+	mu           sync.Mutex
+	gen          uint64
+	coalesceSeq  uint64
+	valid        bool
+	dirty        bool
+	dirtySwarms  map[string]struct{}
+	builtAt      time.Time
+	bbCheckedAt  time.Time
+	bbVersion    uint64
+	items        []swarmListSummary
+	payload      *cachedSwarmPayload
+	beforeCommit func() // test-only hook invoked unlocked immediately before committing a rebuilt list
 }
 
 type verifySwarmReq struct {
@@ -136,13 +145,13 @@ func (s *Server) handleOutcomePatch(w http.ResponseWriter, r *http.Request) {
 
 type swarmListSummary struct {
 	swarm.SwarmSummary
-	EffectiveTaskCount int      `json:"effective_task_count"`
-	SkippedTasks       int      `json:"skipped_tasks"`
-	ActiveTasks        int      `json:"active_tasks"`
-	BlockedTasks       int      `json:"blocked_tasks"`
-	FailedTasks        int      `json:"failed_tasks"`
-	IssueCount         int      `json:"issue_count"`
-	BlackboardCount    int      `json:"blackboard_count"`
+	EffectiveTaskCount      int      `json:"effective_task_count"`
+	SkippedTasks            int      `json:"skipped_tasks"`
+	ActiveTasks             int      `json:"active_tasks"`
+	BlockedTasks            int      `json:"blocked_tasks"`
+	FailedTasks             int      `json:"failed_tasks"`
+	IssueCount              int      `json:"issue_count"`
+	BlackboardCount         int      `json:"blackboard_count"`
 	Archived                bool     `json:"archived"`
 	Paused                  bool     `json:"paused"`
 	TaskBuckets             []string `json:"task_buckets,omitempty"`
@@ -265,22 +274,63 @@ func (s *Server) requireSwarmReadOnly(w http.ResponseWriter, id string) (*swarm.
 	return swarms, snap, true
 }
 
+func (s *Server) invalidateSwarmListCacheLocked() {
+	s.swarmListCache.gen++
+	s.swarmListCache.valid = false
+	s.swarmListCache.dirty = false
+	clear(s.swarmListCache.dirtySwarms)
+	s.swarmListCache.items = nil
+	s.swarmListCache.payload = nil
+}
+
 func (s *Server) invalidateSwarmListCache() {
 	if s == nil {
 		return
 	}
 	s.swarmListCache.mu.Lock()
-	s.swarmListCache.gen++
-	s.swarmListCache.valid = false
-	s.swarmListCache.items = nil
-	s.swarmListCache.payload = nil
+	s.invalidateSwarmListCacheLocked()
 	s.swarmListCache.mu.Unlock()
+}
+
+// invalidateSwarmListCacheCoalesced drops the cached swarm list immediately
+// when a new swarm appears (or boardSeq <= 1), while coalescing rapid ticks on
+// already-cached swarms into swarmListCoalesceWindow. Never calls back into
+// s.cfg.Swarms because SetChangeListener may run while Manager.mu is held;
+// getCachedSwarmList verifies dirty swarms' structural fields outside Manager.mu.
+func (s *Server) invalidateSwarmListCacheCoalesced(swarmID string, boardSeq uint64) {
+	if s == nil {
+		return
+	}
+	s.swarmListCache.mu.Lock()
+	defer s.swarmListCache.mu.Unlock()
+	if !s.swarmListCache.valid || swarmID == "" || boardSeq <= 1 {
+		s.invalidateSwarmListCacheLocked()
+		return
+	}
+	found := false
+	for i := range s.swarmListCache.items {
+		if !s.swarmListCache.items[i].IsRemote && s.swarmListCache.items[i].SwarmID == swarmID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		s.invalidateSwarmListCacheLocked()
+		return
+	}
+	s.swarmListCache.dirty = true
+	s.swarmListCache.coalesceSeq++
+	if s.swarmListCache.dirtySwarms == nil {
+		s.swarmListCache.dirtySwarms = make(map[string]struct{}, 4)
+	}
+	s.swarmListCache.dirtySwarms[swarmID] = struct{}{}
 }
 
 func (s *Server) invalidateSwarmSnapshotCache(swarmID string) {
 	if s == nil {
 		return
 	}
+	s.bbVersion.Add(1)
 	if s.snapshotCache != nil {
 		s.snapshotCache.invalidate(swarmID)
 	}
@@ -291,10 +341,14 @@ func (s *Server) clearSwarmSnapshotCache() {
 	if s == nil {
 		return
 	}
+	s.bbVersion.Add(1)
 	if s.snapshotCache != nil {
 		s.snapshotCache.clear()
 	}
 	s.invalidateSwarmListCache()
+	if s.events != nil {
+		s.events.invalidateKnownSwarms()
+	}
 }
 
 func parseSinceSeq(q url.Values) (uint64, bool) {
@@ -318,38 +372,46 @@ func parseOptNonNegInt(raw string) (int, bool) {
 	return n, err == nil && n >= 0
 }
 
-func (s *Server) serveSwarmUIDelta(w http.ResponseWriter, r *http.Request, m *swarm.Manager, snap *swarm.SwarmSnapshot, cache *swarmSnapshotCache, sinceSeq, invEpoch uint64, bbCount int) bool {
+func (s *Server) serveSwarmUIDelta(w http.ResponseWriter, r *http.Request, m *swarm.Manager, snap *swarm.SwarmSnapshot, cache *swarmSnapshotCache, baseKey swarmSnapshotCacheKey, sinceSeq uint64, operator bool, bbCount int) bool {
 	if cache == nil || snap == nil || sinceSeq == 0 {
 		return false
 	}
-	prev := cache.getUIBaseline(snap.SwarmID, sinceSeq, invEpoch)
-	if prev == nil {
-		return false
-	}
-	delta, cur, ok := buildSwarmUIDeltaEnvelope(m, snap, prev, r, bbCount)
-	if !ok || delta == nil {
-		return false
-	}
-	if delta.ReadyTasks == nil {
-		delta.ReadyTasks = []string{}
-	} else if rt, isSlice := delta.ReadyTasks.([]string); isSlice && rt == nil {
-		delta.ReadyTasks = []string{}
-	}
-	cache.putUIBaseline(cur, invEpoch, 0)
-	raw, err := json.Marshal(delta)
-	if err != nil {
-		return false
-	}
-	etag := computeETag(raw)
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "private, max-age=0, must-revalidate")
-	w.Header().Set("ETag", etag)
-	w.Header().Set("Vary", "Accept-Encoding")
-	if matchesETag(r, etag) {
+	deltaKey := baseKey
+	deltaKey.sinceSeq = sinceSeq
+	deltaETag := deltaKey.etag()
+	if matchesETag(r, deltaETag) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "private, max-age=0, must-revalidate")
+		w.Header().Set("ETag", deltaETag)
+		w.Header().Set("Vary", "Accept-Encoding")
 		w.WriteHeader(http.StatusNotModified)
 		return true
 	}
-	writeEncodedJSONBytes(w, r, http.StatusOK, raw, func() []byte { return gzipJSONBytes(raw) })
+	invEpoch := baseKey.invalidationEpoch
+	entry, err := cache.getOrBuild(deltaKey, func() (*cachedSwarmPayload, error) {
+		prev := cache.getUIBaselineEntry(snap.SwarmID, sinceSeq, invEpoch)
+		if prev == nil {
+			return nil, errDeltaBaselineMissing
+		}
+		delta, cur, curMeta, ok := buildSwarmUIDeltaEnvelope(m, snap, prev, r, operator, bbCount)
+		if !ok || delta == nil {
+			return nil, errDeltaBaselineMissing
+		}
+		cache.putUIBaselineWithMeta(cur, curMeta, invEpoch, 0)
+		raw, mErr := json.Marshal(delta)
+		if mErr != nil {
+			return nil, mErr
+		}
+		return &cachedSwarmPayload{raw: raw, etag: deltaETag}, nil
+	})
+	if err != nil || entry == nil {
+		return false
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "private, max-age=0, must-revalidate")
+	w.Header().Set("ETag", deltaETag)
+	w.Header().Set("Vary", "Accept-Encoding")
+	writeEncodedJSONBytes(w, r, http.StatusOK, entry.raw, entry.gzipBytes)
 	return true
 }
 
@@ -391,7 +453,7 @@ func (s *Server) handleGetSwarm(w http.ResponseWriter, r *http.Request) {
 	}
 	if view == swarmViewUI {
 		if sinceSeq, hasSince := parseSinceSeq(q); hasSince {
-			if s.serveSwarmUIDelta(w, r, m, snap, cache, sinceSeq, invEpoch, bbCount) {
+			if s.serveSwarmUIDelta(w, r, m, snap, cache, key, sinceSeq, operator, bbCount) {
 				return
 			}
 		}
@@ -405,9 +467,7 @@ func (s *Server) handleGetSwarm(w http.ResponseWriter, r *http.Request) {
 			return nil, err
 		}
 		if cache != nil && view == swarmViewUI {
-			if proj, ok := response["swarm"].(*uiSwarmSnapshot); ok && proj != nil {
-				cache.putUIBaseline(proj, invEpoch, int64(len(raw)))
-			}
+			cacheUIBaselineFromResponse(cache, response, operator, invEpoch, int64(len(raw)))
 		}
 		return &cachedSwarmPayload{raw: raw, etag: etag}, nil
 	}
@@ -722,27 +782,77 @@ func (s *Server) buildLocalSwarmList(m *swarm.Manager, hasHistory bool) []swarmL
 
 func (s *Server) getCachedSwarmList(m *swarm.Manager) ([]swarmListSummary, *cachedSwarmPayload, error) {
 	sh := s.getSharedHistory()
+	now := time.Now()
+	curBBVer := s.bbVersion.Load()
 	s.swarmListCache.mu.Lock()
 	startGen := s.swarmListCache.gen
+	startCoalesceSeq := s.swarmListCache.coalesceSeq
+	beforeCommit := s.swarmListCache.beforeCommit
 	valid := s.swarmListCache.valid && s.swarmListCache.payload != nil
+	var dirtyIDs []string
+	if valid && s.swarmListCache.dirty {
+		if now.Sub(s.swarmListCache.builtAt) >= swarmListCoalesceWindow {
+			valid = false
+		} else if len(s.swarmListCache.dirtySwarms) > 0 {
+			dirtyIDs = make([]string, 0, len(s.swarmListCache.dirtySwarms))
+			for id := range s.swarmListCache.dirtySwarms {
+				dirtyIDs = append(dirtyIDs, id)
+			}
+		}
+	}
+	cachedBBVer := s.swarmListCache.bbVersion
+	bbCheckedAt := s.swarmListCache.bbCheckedAt
 	items := s.swarmListCache.items
 	payload := s.swarmListCache.payload
 	s.swarmListCache.mu.Unlock()
-	if valid {
-		stale := false
-		for i := range items {
-			if !items[i].IsRemote && items[i].Status == swarm.SwarmStatusActive && !items[i].Archived {
-				if s.swarmBlackboardCount(m, items[i].SwarmID) != items[i].BlackboardCount {
-					stale = true
+	if valid && len(dirtyIDs) > 0 {
+		for _, id := range dirtyIDs {
+			snap, ok := m.GetSwarmReadOnly(id)
+			if !ok || snap == nil {
+				valid = false
+				break
+			}
+			for i := range items {
+				if items[i].SwarmID == id {
+					if items[i].IsRemote || snap.Status != items[i].Status || snap.Archived != items[i].Archived ||
+						snap.Paused != items[i].Paused || len(snap.Members) != items[i].MemberCount ||
+						len(snap.Tasks) != items[i].TaskCount {
+						valid = false
+					}
 					break
+				}
+			}
+			if !valid {
+				break
+			}
+		}
+	}
+	if valid {
+		if curBBVer == cachedBBVer && now.Sub(bbCheckedAt) < swarmListBBCheckTTL {
+			return items, payload, nil
+		}
+		stale := curBBVer != cachedBBVer
+		if !stale {
+			for i := range items {
+				if !items[i].IsRemote && items[i].Status == swarm.SwarmStatusActive && !items[i].Archived {
+					if s.swarmBlackboardCount(m, items[i].SwarmID) != items[i].BlackboardCount {
+						stale = true
+						break
+					}
 				}
 			}
 		}
 		if !stale {
+			s.swarmListCache.mu.Lock()
+			if s.swarmListCache.gen == startGen && s.swarmListCache.coalesceSeq == startCoalesceSeq && s.swarmListCache.valid {
+				s.swarmListCache.bbCheckedAt = now
+			}
+			s.swarmListCache.mu.Unlock()
 			return items, payload, nil
 		}
 	}
 
+	buildBBVer := s.bbVersion.Load()
 	out := s.buildLocalSwarmList(m, sh != nil)
 	resp := map[string]any{"swarms": out}
 	if host := s.localHostLabel(); host != "" {
@@ -773,9 +883,19 @@ func (s *Server) getCachedSwarmList(m *swarm.Manager) ([]swarmListSummary, *cach
 	}
 	payload = &cachedSwarmPayload{raw: rawBytes, etag: computeETag(rawBytes)}
 
+	if beforeCommit != nil {
+		beforeCommit()
+	}
+	builtAt := time.Now()
 	s.swarmListCache.mu.Lock()
-	if s.swarmListCache.gen == startGen {
+	if s.swarmListCache.gen == startGen && s.swarmListCache.coalesceSeq == startCoalesceSeq {
+		s.swarmListCache.gen++
 		s.swarmListCache.valid = true
+		s.swarmListCache.dirty = false
+		clear(s.swarmListCache.dirtySwarms)
+		s.swarmListCache.builtAt = builtAt
+		s.swarmListCache.bbCheckedAt = builtAt
+		s.swarmListCache.bbVersion = buildBBVer
 		s.swarmListCache.items = out
 		s.swarmListCache.payload = payload
 	}
@@ -962,7 +1082,10 @@ func (s *Server) handleSwarmByConversation(w http.ResponseWriter, r *http.Reques
 	}
 	if view == swarmViewUI {
 		if sinceSeq, hasSince := parseSinceSeq(q); hasSince {
-			if s.serveSwarmUIDelta(w, r, m, snap, cache, sinceSeq, invEpoch, bbCount) {
+			deltaBase := key
+			deltaBase.view = swarmViewUI
+			deltaBase.operator = operator
+			if s.serveSwarmUIDelta(w, r, m, snap, cache, deltaBase, sinceSeq, operator, bbCount) {
 				return
 			}
 		}
@@ -978,9 +1101,7 @@ func (s *Server) handleSwarmByConversation(w http.ResponseWriter, r *http.Reques
 			return nil, err
 		}
 		if cache != nil && view == swarmViewUI {
-			if proj, ok := response["swarm"].(*uiSwarmSnapshot); ok && proj != nil {
-				cache.putUIBaseline(proj, invEpoch, int64(len(raw)))
-			}
+			cacheUIBaselineFromResponse(cache, response, operator, invEpoch, int64(len(raw)))
 		}
 		return &cachedSwarmPayload{raw: raw, etag: etag}, nil
 	}
@@ -1072,6 +1193,7 @@ func (s *Server) onMCPToolSuccess(name string, boundArgs map[string]any, res mcp
 	var bbEntry *swarm.BlackboardEntry
 	var hasBBEntry bool
 	if normTool == "nex_blackboard_put" {
+		s.bbVersion.Add(1)
 		bbEntry, hasBBEntry = extractBlackboardEntry(res.StructuredContent)
 	}
 	if normTool == "nex_blackboard_put" || normTool == "nex_external_effect" || normTool == "nex_proof_export" {

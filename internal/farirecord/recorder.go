@@ -4,8 +4,10 @@ package farirecord
 
 import (
 	"bytes"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"os"
@@ -62,37 +64,97 @@ var (
 )
 
 const (
-	maxSessions = 8
-	maxFrames   = 32768
-	maxBytes    = 32 << 20
-	maxPending  = 4 << 20
-	pageFrames  = 128
-	pageBytes   = 1 << 20
+	maxSessions      = 8
+	maxFrames        = 32768
+	maxBytes         = 32 << 20
+	maxPending       = 4 << 20
+	pageFrames       = 128
+	pageBytes        = 1 << 20
+	writeBatchFrames = 16
 )
 
+type idLock struct {
+	control sync.Mutex   // serialize Start, StopWithReason, and Delete for one id
+	disk    sync.RWMutex // RLock for readers/status/verify snapshots; Lock for writer commits and start/delete mutations
+	refs    int          // guarded by Recorder.mu
+}
+
+type watcher struct {
+	ch      chan struct{}
+	waiters int // guarded by Recorder.mu
+}
+
+// Lock ordering: life -> idLock.control -> idLock.disk -> mu.
+// Never acquire two different idLocks concurrently.
 type Recorder struct {
 	dir      string
-	control  sync.Mutex // serialize user operations, including Stop and Close
+	life     sync.RWMutex // RLock during Start; Lock in Close to wait for in-flight starts
+	mu       sync.Mutex   // queue, sessions, closed, starting, locks, watchers only; never held across disk or encoding
 	closed   bool
-	disk     sync.Mutex // serialize reads with the writer's commit
-	mu       sync.Mutex // queue operations only, never held across disk or encoding work
+	starting int
 	next     uint64
 	sessions map[string]*session
+	locks    map[string]*idLock
+	watchers map[string]*watcher
 	allow    func(string, bool) bool
 }
 
 type session struct {
-	terminal *Frame
-	id       uint64
-	q        chan Frame
-	done     chan struct{}
-	pending  int
-	stopped  bool
-	failed   bool
+	terminal  *Frame
+	id        uint64
+	q         chan Frame
+	done      chan struct{}
+	pending   int
+	committed int
+	stopped   bool
+	failed    bool
 }
 
 func New(dir string) *Recorder {
-	return &Recorder{dir: dir, sessions: make(map[string]*session)}
+	return &Recorder{
+		dir:      dir,
+		sessions: make(map[string]*session),
+		locks:    make(map[string]*idLock),
+		watchers: make(map[string]*watcher),
+	}
+}
+
+func (r *Recorder) acquire(id string) *idLock {
+	r.mu.Lock()
+	if r.locks == nil {
+		r.locks = make(map[string]*idLock)
+	}
+	lk := r.locks[id]
+	if lk == nil {
+		lk = &idLock{}
+		r.locks[id] = lk
+	}
+	lk.refs++
+	r.mu.Unlock()
+	return lk
+}
+
+func (r *Recorder) release(id string, lk *idLock) {
+	r.mu.Lock()
+	lk.refs--
+	if lk.refs == 0 && r.locks[id] == lk {
+		delete(r.locks, id)
+	}
+	r.mu.Unlock()
+}
+
+func (r *Recorder) notifyLocked(id string) {
+	if w := r.watchers[id]; w != nil {
+		close(w.ch)
+		delete(r.watchers, id)
+	}
+}
+
+func (r *Recorder) notifyAllLocked() {
+	for id, w := range r.watchers {
+		close(w.ch)
+		delete(r.watchers, id)
+	}
 }
 
 func keyCipher(key []byte) (cipher.AEAD, error) {
@@ -123,39 +185,87 @@ func (r *Recorder) StartWithContext(id string, key, salt []byte, context Frame) 
 }
 
 func (r *Recorder) start(id string, key, salt []byte, context *Frame) error {
-	r.control.Lock()
-	defer r.control.Unlock()
-	if r.closed || id == "" || len(salt) != 16 {
+	if id == "" || len(salt) != 16 {
+		return ErrUnavailable
+	}
+	r.life.RLock()
+	defer r.life.RUnlock()
+	r.mu.Lock()
+	closed := r.closed
+	r.mu.Unlock()
+	if closed {
 		return ErrUnavailable
 	}
 	a, err := keyCipher(key)
 	if err != nil {
 		return err
 	}
+	lk := r.acquire(id)
+	defer r.release(id, lk)
+	lk.control.Lock()
+	defer lk.control.Unlock()
 	r.mu.Lock()
-	s, busy := r.sessions[id], len(r.sessions) >= maxSessions
-	r.mu.Unlock()
-	if s != nil {
+	if r.closed {
+		r.mu.Unlock()
+		return ErrUnavailable
+	}
+	if r.sessions[id] != nil {
+		r.mu.Unlock()
 		return ErrActive
 	}
-	if busy {
+	if len(r.sessions)+r.starting >= maxSessions {
+		r.mu.Unlock()
 		return ErrFull
 	}
-	log, err := r.startLog(id, a, salt, context)
+	r.starting++
+	r.mu.Unlock()
+	reserved := true
+	defer func() {
+		if reserved {
+			r.mu.Lock()
+			r.starting--
+			r.mu.Unlock()
+		}
+	}()
+	log, err := r.startLogLocked(id, lk, a, salt, context)
 	if err != nil {
 		return err
 	}
-	s = &session{q: make(chan Frame, 512), done: make(chan struct{})}
+	s := &session{q: make(chan Frame, 512), done: make(chan struct{}), committed: int(log.header.Count)}
 	if context != nil {
 		s.terminal = &Frame{Op: "recording_stop"}
 	}
 	r.mu.Lock()
+	r.starting--
+	reserved = false
+	if r.closed {
+		r.mu.Unlock()
+		if s.terminal != nil {
+			s.terminal.At, s.terminal.Kind = time.Now().UnixMilli(), "shutdown"
+		}
+		finalizeLogLocked(log, a, 0, s.terminal)
+		lk.disk.Unlock()
+		return ErrUnavailable
+	}
 	r.next++
 	s.id = r.next
+	lk.refs++ // transferred to r.write
 	r.sessions[id] = s
+	r.notifyLocked(id)
 	r.mu.Unlock()
-	go r.write(id, s, log, a)
+	lk.disk.Unlock()
+	go r.write(id, s, log, a, lk)
 	return nil
+}
+
+// IsActive reports whether id currently has an unstopped recording session.
+// It inspects r.mu only and never touches disk or per-ID control locks.
+func (r *Recorder) IsActive(id string) bool {
+	r.mu.Lock()
+	s := r.sessions[id]
+	active := s != nil && !s.stopped
+	r.mu.Unlock()
+	return active
 }
 
 // SetPolicy installs the host's authorization check. It must be an
@@ -196,14 +306,16 @@ func (r *Recorder) Session(id string, private bool) uint64 {
 	return r.sessions[id].id
 }
 
-func (s *session) stop(reason string) {
-	if !s.stopped {
-		if s.terminal != nil {
-			s.terminal.At, s.terminal.Kind = time.Now().UnixMilli(), reason
-		}
-		s.stopped = true
-		close(s.q)
+func (s *session) stop(reason string) bool {
+	if s.stopped {
+		return false
 	}
+	if s.terminal != nil {
+		s.terminal.At, s.terminal.Kind = time.Now().UnixMilli(), reason
+	}
+	s.stopped = true
+	close(s.q)
+	return true
 }
 
 func (f Frame) size() int {
@@ -251,43 +363,17 @@ func (r *Recorder) TryCapture(id string, f Frame) bool {
 		}
 	}
 	s.failed = true
-	s.stop("overflow")
+	if s.stop("overflow") {
+		r.notifyLocked(id)
+	}
 	return false
 }
 
-func (r *Recorder) write(id string, s *session, l *logFile, a cipher.AEAD) {
-	flags := byte(0)
-	for f := range s.q {
-		r.mu.Lock()
-		s.pending -= f.size()
-		r.mu.Unlock()
-		record, err := l.encode(a, f)
+func finalizeLogLocked(l *logFile, a cipher.AEAD, flags byte, terminal *Frame) {
+	if flags == 0 && terminal != nil {
+		rec, err := l.encode(a, *terminal)
 		if err == nil {
-			r.disk.Lock()
-			err = l.append(a, record)
-			r.disk.Unlock()
-		}
-		if err != nil {
-			flags = failed
-			if errors.Is(err, ErrFull) {
-				flags = full
-			}
-			break
-		}
-	}
-	r.mu.Lock()
-	s.stop("write failed")
-	if s.failed {
-		flags |= failed
-	}
-	r.mu.Unlock()
-	r.disk.Lock()
-	// Seal stop time after all deliveries accepted before revocation, even
-	// when the operator has already disabled both capture scopes.
-	if flags == 0 && s.terminal != nil {
-		rec, err := l.encode(a, *s.terminal)
-		if err == nil {
-			err = l.append(a, rec)
+			err = l.appendNoSave(rec)
 		}
 		if errors.Is(err, ErrFull) {
 			flags = full
@@ -300,10 +386,99 @@ func (r *Recorder) write(id string, s *session, l *logFile, a cipher.AEAD) {
 		_ = l.f.Sync()
 	}
 	_ = l.f.Close()
+}
+
+func (r *Recorder) write(id string, s *session, l *logFile, a cipher.AEAD, lk *idLock) {
+	defer r.release(id, lk)
+	flags := byte(0)
+	var batch [writeBatchFrames - 1]Frame
+	for {
+		first, ok := <-s.q
+		if !ok {
+			break
+		}
+		r.mu.Lock()
+		s.pending -= first.size()
+		r.mu.Unlock()
+		firstRec, err := l.encode(a, first)
+		first = Frame{}
+		if err != nil {
+			flags = failed
+			break
+		}
+		lk.disk.Lock()
+		// Drain up to writeBatchFrames-1 additional immediately ready frames
+		// after acquiring lk.disk so a stalled disk cannot drain ahead of s.q's
+		// backpressure cap, while coalescing l.save(a) once per batch.
+		n := 0
+		drainedBytes := 0
+	drain:
+		for n < len(batch) {
+			select {
+			case f, ok := <-s.q:
+				if !ok {
+					break drain
+				}
+				batch[n] = f
+				drainedBytes += f.size()
+				n++
+			default:
+				break drain
+			}
+		}
+		if drainedBytes > 0 {
+			r.mu.Lock()
+			s.pending -= drainedBytes
+			r.mu.Unlock()
+		}
+		startCount := l.header.Count
+		err = l.appendNoSave(firstRec)
+		firstRec = record{}
+		for i := 0; i < n && err == nil; i++ {
+			var rec record
+			rec, err = l.encode(a, batch[i])
+			if err == nil {
+				err = l.appendNoSave(rec)
+			}
+		}
+		clear(batch[:n])
+		if l.header.Count > startCount {
+			if saveErr := l.save(a); saveErr != nil {
+				err = saveErr
+			} else {
+				r.mu.Lock()
+				s.committed = int(l.header.Count)
+				r.notifyLocked(id)
+				r.mu.Unlock()
+			}
+		}
+		lk.disk.Unlock()
+		if err != nil {
+			flags = failed
+			if errors.Is(err, ErrFull) {
+				flags = full
+			}
+			break
+		}
+	}
 	r.mu.Lock()
-	delete(r.sessions, id)
+	if s.stop("write failed") {
+		r.notifyLocked(id)
+	}
+	if s.failed {
+		flags |= failed
+	}
 	r.mu.Unlock()
-	r.disk.Unlock()
+	lk.disk.Lock()
+	// Seal stop time after all deliveries accepted before revocation, even
+	// when the operator has already disabled both capture scopes.
+	finalizeLogLocked(l, a, flags, s.terminal)
+	r.mu.Lock()
+	s.committed = int(l.header.Count)
+	delete(r.sessions, id)
+	r.notifyLocked(id)
+	r.mu.Unlock()
+	lk.disk.Unlock()
 	close(s.done)
 }
 
@@ -312,12 +487,14 @@ func (r *Recorder) Stop(id string) {
 }
 
 func (r *Recorder) StopWithReason(id, reason string) {
-	r.control.Lock()
-	defer r.control.Unlock()
+	lk := r.acquire(id)
+	defer r.release(id, lk)
+	lk.control.Lock()
+	defer lk.control.Unlock()
 	r.mu.Lock()
 	s := r.sessions[id]
-	if s != nil {
-		s.stop(reason)
+	if s != nil && s.stop(reason) {
+		r.notifyLocked(id)
 	}
 	r.mu.Unlock()
 	if s != nil {
@@ -326,87 +503,229 @@ func (r *Recorder) StopWithReason(id, reason string) {
 }
 
 func (r *Recorder) Close() {
-	r.control.Lock()
-	defer r.control.Unlock()
-	r.closed = true
 	r.mu.Lock()
+	r.closed = true
 	var draining []*session
 	for _, s := range r.sessions {
 		s.stop("shutdown")
 		draining = append(draining, s)
 	}
+	r.notifyAllLocked()
 	r.mu.Unlock()
+
+	r.life.Lock()
+	r.mu.Lock()
+	for _, s := range r.sessions {
+		s.stop("shutdown")
+		draining = append(draining, s)
+	}
+	r.notifyAllLocked()
+	r.mu.Unlock()
+	r.life.Unlock()
+
 	for _, s := range draining {
 		<-s.done
 	}
 }
 
-func (r *Recorder) Status(id string) (Status, error) {
-	r.control.Lock()
-	defer r.control.Unlock()
-	r.disk.Lock()
-	defer r.disk.Unlock()
-	l, err := r.open(id, nil, false)
-	if errors.Is(err, os.ErrNotExist) {
-		return Status{}, nil
+// WaitChange waits with no locks held until id's committed frame count differs
+// from afterCount, the active session stops/closes, or ctx is done. It returns
+// true when woken by a state change and false when ctx ended first.
+func (r *Recorder) WaitChange(ctx context.Context, id string, afterCount int) bool {
+	if ctx.Err() != nil {
+		return false
 	}
-	if err != nil {
-		return Status{}, err
+	r.mu.Lock()
+	s := r.sessions[id]
+	if r.closed || s == nil || s.stopped || afterCount < 0 || s.committed != afterCount {
+		r.mu.Unlock()
+		return true
 	}
-	defer l.f.Close()
-	h := l.header
+	if r.watchers == nil {
+		r.watchers = make(map[string]*watcher)
+	}
+	w := r.watchers[id]
+	if w == nil {
+		w = &watcher{ch: make(chan struct{})}
+		r.watchers[id] = w
+	}
+	ch := w.ch
+	w.waiters++
+	r.mu.Unlock()
+
+	defer func() {
+		r.mu.Lock()
+		w.waiters--
+		if w.waiters == 0 && r.watchers[id] == w {
+			delete(r.watchers, id)
+		}
+		r.mu.Unlock()
+	}()
+
+	select {
+	case <-ch:
+		return true
+	case <-ctx.Done():
+		select {
+		case <-ch:
+			return true
+		default:
+			return false
+		}
+	}
+}
+
+func (r *Recorder) statusForHeader(id string, h header) Status {
 	r.mu.Lock()
 	s := r.sessions[id]
 	active := s != nil && !s.stopped
 	incomplete := s != nil && s.failed || s == nil && h.Flags&writing != 0
 	r.mu.Unlock()
-	return Status{Exists: true, Active: active, Full: h.Flags&full != 0, Failed: incomplete || h.Flags&failed != 0, Salt: bytes.Clone(h.Salt[:]), Count: int(h.Count)}, nil
+	return Status{
+		Exists: true,
+		Active: active,
+		Full:   h.Flags&full != 0,
+		Failed: incomplete || h.Flags&failed != 0,
+		Salt:   bytes.Clone(h.Salt[:]),
+		Count:  int(h.Count),
+	}
+}
+
+func (r *Recorder) Status(id string) (Status, error) {
+	lk := r.acquire(id)
+	defer r.release(id, lk)
+	lk.disk.RLock()
+	l, err := r.open(id, nil, false)
+	if err != nil {
+		lk.disk.RUnlock()
+		if errors.Is(err, os.ErrNotExist) {
+			return Status{}, nil
+		}
+		return Status{}, err
+	}
+	st := r.statusForHeader(id, l.header)
+	lk.disk.RUnlock()
+	_ = l.f.Close()
+	return st, nil
 }
 
 // Read authenticates the key on every page, even for an active writer.
 // after is the number of frames already received.
 func (r *Recorder) Read(id string, key []byte, after int) ([]Frame, bool, error) {
-	r.control.Lock()
-	defer r.control.Unlock()
-	r.disk.Lock()
-	defer r.disk.Unlock()
+	frames, more, _, err := r.ReadWithStatus(id, key, after, 0)
+	return frames, more, err
+}
+
+// ReadWithStatus opens and authenticates id once, returning up to limit frames
+// after `after` (0 defaults to pageFrames, clamped to 1..pageFrames) alongside
+// a status snapshot taken from the same authenticated header.
+func (r *Recorder) ReadWithStatus(id string, key []byte, after, limit int) ([]Frame, bool, Status, error) {
 	a, err := keyCipher(key)
 	if err != nil {
-		return nil, false, err
+		return nil, false, Status{}, err
 	}
+	lk := r.acquire(id)
+	defer r.release(id, lk)
+	lk.disk.RLock()
 	l, err := r.open(id, a, false)
 	if err != nil {
-		return nil, false, err
+		lk.disk.RUnlock()
+		return nil, false, Status{}, err
 	}
-	defer l.f.Close()
-	return l.page(a, after)
+	st := r.statusForHeader(id, l.header)
+	var batch pageBatch
+	count := int(l.header.Count)
+	if after < 0 || after > count {
+		err = ErrLocked
+	} else if after < count {
+		batch, err = l.readBatch(a, after, limit, true)
+	}
+	lk.disk.RUnlock()
+	_ = l.f.Close()
+	if err != nil {
+		return nil, false, Status{}, err
+	}
+	if batch.n == 0 {
+		return nil, false, st, nil
+	}
+	frames, more, err := l.decodePageBatch(a, batch)
+	if err != nil {
+		return nil, false, Status{}, err
+	}
+	return frames, more, st, nil
 }
 
 // Verify validates a consistent snapshot from genesis through the sealed
-// chain tip. No unverified digest or prefix count is returned on failure.
+// chain tip without holding the control or disk write lock, reading and
+// re-checking inode/append-only consistency in batches of 64 frames so active
+// writes, reads, and IsActive checks never stall.
 func (r *Recorder) Verify(id string, key []byte) (count int, root string, err error) {
-	r.control.Lock()
-	defer r.control.Unlock()
-	r.disk.Lock()
-	defer r.disk.Unlock()
 	a, err := keyCipher(key)
 	if err != nil {
 		return 0, "", err
 	}
+	lk := r.acquire(id)
+	defer r.release(id, lk)
+	lk.disk.RLock()
 	l, err := r.open(id, a, false)
 	if err != nil {
+		lk.disk.RUnlock()
 		return 0, "", err
 	}
+	snap, tip := l.header, l.tip
+	total := int(snap.Count)
+	var batch pageBatch
+	if total > 0 {
+		batch, err = l.readBatch(a, 0, verifyBatchFrames, false)
+	}
+	lk.disk.RUnlock()
 	defer l.f.Close()
-	if err := l.verify(a); err != nil {
-		return 0, "", err
+	if err != nil {
+		return 0, "", ErrLocked
 	}
-	return int(l.header.Count), hex.EncodeToString(l.tip[:]), nil
+	if total == 0 {
+		if tip != [32]byte{} {
+			return 0, "", ErrLocked
+		}
+		return 0, hex.EncodeToString(tip[:]), nil
+	}
+	buf := getJSONBuf()
+	defer putJSONBuf(buf)
+	h := sha256.New()
+	var parent [32]byte
+	var reuseTokens []uint16
+	defer func() { clear(reuseTokens[:cap(reuseTokens)]) }()
+	after := 0
+	for {
+		parent, reuseTokens, err = l.verifyBatch(a, h, buf, batch, parent, reuseTokens)
+		if err != nil {
+			return 0, "", ErrLocked
+		}
+		after += batch.n
+		if after >= total {
+			break
+		}
+		lk.disk.RLock()
+		err = l.checkSnapshot(a, snap)
+		if err == nil {
+			batch, err = l.readBatch(a, after, verifyBatchFrames, false)
+		}
+		lk.disk.RUnlock()
+		if err != nil {
+			return 0, "", ErrLocked
+		}
+	}
+	if parent != tip {
+		return 0, "", ErrLocked
+	}
+	return total, hex.EncodeToString(tip[:]), nil
 }
 
 func (r *Recorder) Delete(id string, key []byte) error {
-	r.control.Lock()
-	defer r.control.Unlock()
+	lk := r.acquire(id)
+	defer r.release(id, lk)
+	lk.control.Lock()
+	defer lk.control.Unlock()
 	r.mu.Lock()
 	s := r.sessions[id]
 	r.mu.Unlock()
@@ -417,10 +736,18 @@ func (r *Recorder) Delete(id string, key []byte) error {
 	if err != nil {
 		return err
 	}
+	lk.disk.Lock()
+	defer lk.disk.Unlock()
 	l, err := r.open(id, a, true)
 	if err != nil {
 		return err
 	}
 	defer l.f.Close()
-	return r.unlink(id, l.f)
+	err = r.unlink(id, l.f)
+	if err == nil {
+		r.mu.Lock()
+		r.notifyLocked(id)
+		r.mu.Unlock()
+	}
+	return err
 }

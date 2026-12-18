@@ -4,6 +4,7 @@
   const N = (root.__nectere = root.__nectere || {});
 
   const USAGE_CACHE_MAX = 16;
+  const USAGE_CACHE_MAX_BYTES = 1 * 1024 * 1024;
   const ACTIVE_CACHE_MAX = 16;
   const ACTIVE_CACHE_MAX_BYTES = 4 * 1024 * 1024;
   const CHILD_CACHE_MAX = 16;
@@ -15,6 +16,7 @@
   const PROOFS_SWARM_MAX = 4;
   const PROOFS_MAX_BYTES = 2 * 1024 * 1024;
   const TREE_ROOT_MAX = 8;
+  const TREE_ROOT_MAX_BYTES = 1 * 1024 * 1024;
   const BOARD_MAX_ENTRIES = 600;
   const BOARD_MAX_ENTRIES_HARD = 1200;
   const BLACKBOARD_MAX_ENTRIES = 300;
@@ -660,7 +662,9 @@
             actual += 1;
           }
           const extrapolated = actual > 0 ? Math.round((sampledBytes / actual) * len) : 0;
-          return overhead + extrapolated;
+          const total = overhead + extrapolated;
+          if (depth > 0 && budget.left > 0) setApproxBytes(node, total);
+          return total;
         }
         const keys = Object.keys(node);
         const len = keys.length;
@@ -678,7 +682,9 @@
           actual += 1;
         }
         const extrapolated = actual > 0 ? Math.round((sampledBytes / actual) * len) : 0;
-        return overhead + extrapolated;
+        const total = overhead + extrapolated;
+        if (depth > 0 && budget.left > 0) setApproxBytes(node, total);
+        return total;
       } finally {
         visiting.delete(node);
       }
@@ -726,41 +732,68 @@
     return repBytes + 256;
   }
 
-  function lruPutRecord(byId, order, id, value, maxEntries, maxBytes = 0, sizeFn = null) {
+  function estimateUsageEntryBytes(entry) {
+    if (!entry || typeof entry !== 'object') return 0;
+    const dataBytes = entry.data && typeof entry.data === 'object' ? estimateCachedBytes(entry.data) : 0;
+    return dataBytes + 256;
+  }
+
+  function estimateTreeEntryBytes(entry) {
+    if (!entry || typeof entry !== 'object') return 0;
+    const treeBytes = entry.tree && typeof entry.tree === 'object' ? estimateCachedBytes(entry.tree) : 0;
+    return treeBytes + 256;
+  }
+
+  function lruPutRecord(byId, order, id, value, maxEntries, maxBytes = 0, sizeFn = null, minEntries = 0) {
     if (!id) return { byId, order };
+    const useBytes = maxBytes > 0 && typeof sizeFn === 'function';
+    const valBytes = useBytes ? Number(sizeFn(value) || 0) : 0;
+    if (useBytes && minEntries === 0 && valBytes > maxBytes) {
+      if (!hasOwn(byId, id)) return { byId, order };
+      const nextById = { ...byId };
+      delete nextById[id];
+      return { byId: nextById, order: order.filter((k) => k !== id) };
+    }
     const nextOrder = order.filter((k) => k !== id);
     nextOrder.push(id);
     const nextById = { ...byId, [id]: value };
     let totalBytes = 0;
-    const useBytes = maxBytes > 0 && typeof sizeFn === 'function';
     if (useBytes) {
-      for (let i = 0; i < nextOrder.length; i += 1) totalBytes += sizeFn(nextById[nextOrder[i]]);
+      for (let i = 0; i < nextOrder.length; i += 1) totalBytes += Number(sizeFn(nextById[nextOrder[i]]) || 0);
     }
-    while (nextOrder.length > maxEntries || (useBytes && totalBytes > maxBytes && nextOrder.length > 1)) {
+    while (nextOrder.length > maxEntries || (useBytes && totalBytes > maxBytes && nextOrder.length > minEntries)) {
       const evicted = nextOrder.shift();
       if (evicted !== undefined) {
-        if (useBytes) totalBytes -= sizeFn(nextById[evicted]);
+        if (useBytes) totalBytes -= Number(sizeFn(nextById[evicted]) || 0);
         delete nextById[evicted];
       }
     }
     return { byId: nextById, order: nextOrder };
   }
 
-  function lruPutObjectMap(slice, key, value, maxEntries, maxBytes = 0, sizeFn = null) {
+  function lruPutObjectMap(slice, key, value, maxEntries, maxBytes = 0, sizeFn = null, minEntries = 0) {
+    if (!key) return slice;
+    const useBytes = maxBytes > 0 && typeof sizeFn === 'function';
+    const valBytes = useBytes ? Number(sizeFn(value) || 0) : 0;
+    if (useBytes && minEntries === 0 && valBytes > maxBytes) {
+      if (!hasOwn(slice, key)) return slice;
+      const next = { ...slice };
+      delete next[key];
+      return next;
+    }
     const next = { ...slice };
     if (hasOwn(next, key)) delete next[key];
     next[key] = value;
     const keys = Object.keys(next);
     let remaining = keys.length;
-    const useBytes = maxBytes > 0 && typeof sizeFn === 'function';
     let totalBytes = 0;
     if (useBytes) {
-      for (let i = 0; i < keys.length; i += 1) totalBytes += sizeFn(next[keys[i]]);
+      for (let i = 0; i < keys.length; i += 1) totalBytes += Number(sizeFn(next[keys[i]]) || 0);
     }
-    for (let i = 0; i < keys.length && (remaining > maxEntries || (useBytes && totalBytes > maxBytes && remaining > 1)); i += 1) {
+    for (let i = 0; i < keys.length && (remaining > maxEntries || (useBytes && totalBytes > maxBytes && remaining > minEntries)); i += 1) {
       const k = keys[i];
       if (k !== key) {
-        if (useBytes) totalBytes -= sizeFn(next[k]);
+        if (useBytes) totalBytes -= Number(sizeFn(next[k]) || 0);
         delete next[k];
         remaining -= 1;
       }
@@ -829,6 +862,44 @@
     ].join('|');
   }
 
+  function diffFieldBytes(prevVal, nextVal) {
+    if (Object.is(prevVal, nextVal)) return 0;
+    const prevB = prevVal !== undefined && prevVal !== null
+      ? (typeof prevVal === 'object' ? estimateCachedBytes(prevVal) : (typeof prevVal === 'string' ? prevVal.length * 2 + 16 : 16))
+      : 0;
+    const nextB = nextVal !== undefined && nextVal !== null
+      ? (typeof nextVal === 'object' ? estimateCachedBytes(nextVal) : (typeof nextVal === 'string' ? nextVal.length * 2 + 16 : 16))
+      : 0;
+    return nextB - prevB;
+  }
+
+  function diffMapDeltaBytes(prevMap, delArr, upMap) {
+    let diff = 0;
+    const pMap = prevMap && typeof prevMap === 'object' ? prevMap : null;
+    const removed = new Set();
+    if (Array.isArray(delArr)) {
+      for (let i = 0; i < delArr.length; i += 1) {
+        const k = delArr[i];
+        if (pMap && hasOwn(pMap, k) && !removed.has(k)) {
+          removed.add(k);
+          diff -= estimateCachedBytes(pMap[k]) + 24;
+        }
+      }
+    }
+    if (upMap && typeof upMap === 'object') {
+      for (const k in upMap) {
+        if (!hasOwn(upMap, k)) continue;
+        if (pMap && hasOwn(pMap, k) && !removed.has(k)) {
+          diff -= estimateCachedBytes(pMap[k]);
+        } else if (!pMap || !hasOwn(pMap, k) || removed.has(k)) {
+          diff += 24;
+        }
+        diff += estimateCachedBytes(upMap[k]);
+      }
+    }
+    return diff;
+  }
+
   function applySwarmDelta(prevSw, delta) {
     if (!prevSw || typeof prevSw !== 'object' || !delta || typeof delta !== 'object') return null;
     if (delta.swarm_id && prevSw.swarm_id && String(delta.swarm_id) !== String(prevSw.swarm_id)) return null;
@@ -845,7 +916,8 @@
     if (delta.outcome !== undefined) nextSw.outcome = delta.outcome;
     if (delta.routing !== undefined) nextSw.routing = delta.routing;
     if (delta.effective_stats !== undefined) nextSw.effective_stats = delta.effective_stats;
-    if (hasOwn(delta, 'orphan_hints')) nextSw.orphan_hints = Array.isArray(delta.orphan_hints) ? delta.orphan_hints : EMPTY_ARR;
+    if (delta.orphan_hints !== undefined) nextSw.orphan_hints = Array.isArray(delta.orphan_hints) ? delta.orphan_hints : EMPTY_ARR;
+    if (delta.ready_tasks !== undefined) nextSw.ready_tasks = Array.isArray(delta.ready_tasks) ? delta.ready_tasks : EMPTY_ARR;
     if (delta.blackboard_count !== undefined && delta.blackboard_count !== null && Number.isFinite(Number(delta.blackboard_count))) {
       nextSw.blackboard_count = Math.max(0, Number(delta.blackboard_count));
     }
@@ -911,6 +983,25 @@
         }
         nextSw.accord_order = nextOrder;
       }
+    }
+
+    const prevBytes = getApproxBytes(prevSw);
+    if (prevBytes > 0) {
+      let bytesDelta = 0;
+      if (patch) {
+        for (const k in patch) {
+          if (hasOwn(patch, k)) bytesDelta += diffFieldBytes(prevSw[k], patch[k]);
+        }
+      }
+      if (delta.outcome !== undefined) bytesDelta += diffFieldBytes(prevSw.outcome, delta.outcome);
+      if (delta.routing !== undefined) bytesDelta += diffFieldBytes(prevSw.routing, delta.routing);
+      if (delta.effective_stats !== undefined) bytesDelta += diffFieldBytes(prevSw.effective_stats, delta.effective_stats);
+      if (delta.orphan_hints !== undefined) bytesDelta += diffFieldBytes(prevSw.orphan_hints, nextSw.orphan_hints);
+      if (delta.ready_tasks !== undefined) bytesDelta += diffFieldBytes(prevSw.ready_tasks, nextSw.ready_tasks);
+      if (tUp || tDel) bytesDelta += diffMapDeltaBytes(prevSw.tasks, tDel, tUp);
+      if (mUp || mDel) bytesDelta += diffMapDeltaBytes(prevSw.members, mDel, mUp);
+      if (aUp || aDel) bytesDelta += diffMapDeltaBytes(prevSw.accords, aDel, aUp);
+      setApproxBytes(nextSw, Math.max(256, Math.round(prevBytes + bytesDelta)));
     }
 
     return nextSw;
@@ -1029,12 +1120,12 @@
 
 
   N._storeInternals = {
-    USAGE_CACHE_MAX, ACTIVE_CACHE_MAX, ACTIVE_CACHE_MAX_BYTES,
+    USAGE_CACHE_MAX, USAGE_CACHE_MAX_BYTES, ACTIVE_CACHE_MAX, ACTIVE_CACHE_MAX_BYTES,
     CHILD_CACHE_MAX, CHILD_CACHE_MAX_BYTES,
     BOARD_SWARM_MAX, BOARD_MAX_BYTES,
     BLACKBOARD_SWARM_MAX, BLACKBOARD_MAX_BYTES,
     PROOFS_SWARM_MAX, PROOFS_MAX_BYTES,
-    TREE_ROOT_MAX,
+    TREE_ROOT_MAX, TREE_ROOT_MAX_BYTES,
     BOARD_MAX_ENTRIES, BOARD_MAX_ENTRIES_HARD, BLACKBOARD_MAX_ENTRIES,
     WS_EVENTS_MAX, MAX_REENTRANT_PASSES,
     VALID_SUBTABS, VALID_BOARD_KINDS, VALID_BB_KINDS, VALID_SWITCHER_FILTERS,
@@ -1048,6 +1139,7 @@
     setApproxBytes, getApproxBytes, estimateObjectBytes, estimateCachedBytes,
     estimateSwarmBytes, estimateChildEntryBytes, estimateBoardEntryBytes,
     estimateBlackboardEntryBytes, estimateProofEntryBytes,
+    estimateUsageEntryBytes, estimateTreeEntryBytes,
     applySwarmDelta, lruPutRecord, lruPutObjectMap,
     mergeBoardEntries, capBlackboardEntries, upsertBlackboardEntries, toggleArrayItem,
     setSwarmBoardEntry, setSwarmBlackboardEntry, setSwarmProofEntry,

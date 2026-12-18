@@ -403,7 +403,8 @@
         '<line x1="4.6" y1="4.1" x2="4.6" y2="7.9" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>' +
         '<line x1="7.4" y1="4.1" x2="7.4" y2="7.9" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>'
       : `<use href="#${esc(glyphId)}"/>`;
-    return `<svg class="glyph ${toneClass}" width="${size}" height="${size}" ` +
+    const spinCls = glyphId === 'g-running' ? ' is-spinning' : '';
+    return `<svg class="glyph ${toneClass}${spinCls}" width="${size}" height="${size}" ` +
       `viewBox="0 0 12 12" aria-hidden="true">${inner}</svg>`;
   }
   const TOKEN_POPOVER_CAP = 40;

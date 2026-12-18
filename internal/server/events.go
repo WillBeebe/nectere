@@ -21,17 +21,17 @@ import (
 )
 
 const (
-	maxSSESubscribers        = 64
-	maxSSEFilterIDs          = 64
-	maxSSEKnownSwarms        = 512
+	maxSSESubscribers         = 64
+	maxSSEFilterIDs           = 64
+	maxSSEKnownSwarms         = 512
 	maxSSEPendingPerSub       = 512
 	resetSSEPendingThreshold  = 32
 	maxRetainedSSEBufBytes    = 64 << 10 // 64 KiB
 	maxSSEBlackboardBodyBytes = 512
 	defaultSSECoalesce        = 150 * time.Millisecond
-	defaultSSEPing           = 20 * time.Second
-	defaultSSETTL            = 5 * time.Minute
-	defaultSSEWriteTimeout   = 5 * time.Second
+	defaultSSEPing            = 20 * time.Second
+	defaultSSETTL             = 5 * time.Minute
+	defaultSSEWriteTimeout    = 5 * time.Second
 )
 
 type (
@@ -75,6 +75,11 @@ type (
 		maxSubs                           int
 		coalesce, ping, ttl, writeTimeout time.Duration
 		closed                            bool
+		knownState                        atomic.Uint32 // 0=unloaded, 1=loading, 2=loaded
+		knownSwarmsLoaded                 bool
+		knownSwarmsOverflow               bool
+		knownSwarms                       map[string]struct{}
+		knownSwarmsGen                    uint64
 	}
 )
 
@@ -514,12 +519,101 @@ func (h *eventHub) publishJSON(key ssePendingKey, event string, payload any, tar
 
 // PublishSwarm enqueues a coalesced invalidation event for a swarm update.
 func (h *eventHub) PublishSwarm(swarmID string, boardSeq uint64) {
-	if h == nil || swarmID == "" || h.subCount.Load() == 0 || h.closedFlag.Load() {
+	if h == nil || swarmID == "" || h.closedFlag.Load() {
+		return
+	}
+	if h.knownState.Load() != 0 {
+		h.noteKnownSwarm(swarmID)
+	}
+	if h.subCount.Load() == 0 {
 		return
 	}
 	h.publish(ssePendingKey{event: "swarm", target: swarmID}, sseEvent{
 		Event: "swarm", Target: swarmID, BoardSeq: boardSeq,
 	})
+}
+
+func (h *eventHub) noteKnownSwarm(swarmID string) {
+	if h == nil || swarmID == "" || swarmID == "_workspace" || swarmID == "_history" || strings.HasPrefix(swarmID, "workspace:") {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.knownSwarmsLoaded {
+		h.knownSwarmsGen++
+		return
+	}
+	if h.knownSwarmsOverflow {
+		return
+	}
+	if _, exists := h.knownSwarms[swarmID]; exists {
+		return
+	}
+	if h.knownSwarms == nil {
+		h.knownSwarms = make(map[string]struct{})
+	}
+	if len(h.knownSwarms) >= maxSSEKnownSwarms {
+		h.knownSwarmsOverflow = true
+		h.knownSwarms = nil
+		return
+	}
+	h.knownSwarms[swarmID] = struct{}{}
+}
+
+func (h *eventHub) invalidateKnownSwarms() {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.knownSwarmsGen++
+	h.knownSwarmsLoaded = false
+	h.knownSwarmsOverflow = false
+	h.knownSwarms = nil
+	h.knownState.Store(0)
+	h.mu.Unlock()
+}
+
+func (h *eventHub) cachedKnownSwarms(load func() []string) (map[string]struct{}, bool) {
+	if h == nil {
+		return snapshotKnownSwarms(load())
+	}
+	h.mu.Lock()
+	if h.knownSwarmsLoaded {
+		overflow := h.knownSwarmsOverflow
+		var out map[string]struct{}
+		if !overflow {
+			out = maps.Clone(h.knownSwarms)
+		}
+		h.mu.Unlock()
+		return out, !overflow
+	}
+	h.knownState.Store(1)
+	gen := h.knownSwarmsGen
+	h.mu.Unlock()
+
+	known, ok := snapshotKnownSwarms(load())
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.knownSwarmsLoaded {
+		if h.knownSwarmsOverflow {
+			return nil, false
+		}
+		return maps.Clone(h.knownSwarms), true
+	}
+	if h.knownSwarmsGen == gen {
+		h.knownSwarmsLoaded = true
+		h.knownSwarmsOverflow = !ok
+		if ok {
+			h.knownSwarms = maps.Clone(known)
+		} else {
+			h.knownSwarms = nil
+		}
+		h.knownState.Store(2)
+	} else {
+		h.knownState.Store(0)
+	}
+	return known, ok
 }
 
 // PublishRun enqueues a coalesced invalidation event for a DAG run update.
@@ -617,13 +711,32 @@ func releaseSSEBuffers(drainBuf []sseEvent, frameBuf []byte) ([]sseEvent, []byte
 	return drainBuf, frameBuf
 }
 
-// PublishBlackboard emits an immediate typed blackboard update event matched by swarm_id filter.
+func (h *eventHub) hasBlackboardSubscriber(swarmID string) bool {
+	if h == nil || h.subCount.Load() == 0 || h.closedFlag.Load() {
+		return false
+	}
+	probe := sseEvent{Event: "blackboard", Target: swarmID}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed || len(h.subs) == 0 {
+		return false
+	}
+	for sub := range h.subs {
+		if sub.matches(probe) {
+			return true
+		}
+	}
+	return false
+}
+
+// PublishBlackboard emits an immediate typed blackboard update event matched by
+// swarm_id filter, skipping JSON marshaling when no subscriber matches.
 func (h *eventHub) PublishBlackboard(swarmID string, count int, entry any) {
 	if h == nil || h.subCount.Load() == 0 || h.closedFlag.Load() {
 		return
 	}
 	swarmID = strings.TrimSpace(swarmID)
-	if swarmID == "" {
+	if swarmID == "" || !h.hasBlackboardSubscriber(swarmID) {
 		return
 	}
 	seq := h.nextBBSeq.Add(1)
@@ -649,12 +762,15 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	filter := parseSSEFilter(r.URL.Query())
 	if filter.includeNew && filter.active() && s.cfg.Swarms != nil {
-		summaries := s.cfg.Swarms.ListSwarmSummaries()
-		ids := make([]string, 0, len(summaries))
-		for _, sum := range summaries {
-			ids = append(ids, sum.SwarmID)
-		}
-		if known, ok := snapshotKnownSwarms(ids); ok {
+		known, ok := s.events.cachedKnownSwarms(func() []string {
+			summaries := s.cfg.Swarms.ListSwarmSummaries()
+			ids := make([]string, 0, len(summaries))
+			for _, sum := range summaries {
+				ids = append(ids, sum.SwarmID)
+			}
+			return ids
+		})
+		if ok {
 			filter.knownSwarms = known
 		} else {
 			filter.includeNew = false

@@ -8,7 +8,7 @@
   const { qs, trim, esc, formatStatusLabel, formatShortTime, formatDateTime, formatTokens, shortWorkspaceName, redactPaths, glyphIdForBucket, toneForBucket, glyphHtml } = N.fmt;
   const { tag, pill, btnHtml, hide, emptyHint, kvGrid, delegateClick } = N.dom || {};
   const C = N._swarmInternals;
-  const { isRemoteSwarm, swarmHostLabel, getHistoryMeta, updateDetachedBar, domKeyCache, isGhostStatus, apiArchiveSwarm, hasStore, storeState, dispatch, isStoreSubscribed, hasFlag, getEntry, sameDomKey, ensureUiState, view, toggleSet, insertBeforeFirstChild, isSubTabVisible, selectSwarm, computeEffectiveProgress, updateSwarmTabTitle, buildTreePath, resolveRootOrigin, refreshSwarmView, isCancelStackExpanded, toggleCancelStackExpanded, applySwarmSummaryPatch, initDom } = C;
+  const { isRemoteSwarm, swarmHostLabel, getHistoryMeta, updateDetachedBar, domKeyCache, isGhostStatus, apiArchiveSwarm, hasStore, storeState, dispatch, isStoreSubscribed, hasFlag, getEntry, sortedKeys, sameDomKey, ensureUiState, view, toggleSet, insertBeforeFirstChild, isSubTabVisible, selectSwarm, computeEffectiveProgress, updateSwarmTabTitle, buildTreePath, resolveRootOrigin, refreshSwarmView, isCancelStackExpanded, toggleCancelStackExpanded, applySwarmSummaryPatch, initDom } = C;
 
   const SWITCHER_BUCKET_CAP = 48;
   const SWITCHER_ROW_H = 68;
@@ -26,6 +26,11 @@
   let switcherQuery = '';
   let switcherWinKey = '';
   let switcherScrollRaf = 0;
+  let switcherCancelRev = 0;
+  let switcherListCache = null;
+  let lastSwitcherWin = null;
+  let lastCollapsedRef = null;
+  let lastCollapsedKey = '';
   const blockersLimitState = new Map();
   const blockerSigCache = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
   const attnQuestionsSigCache = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
@@ -195,6 +200,8 @@
   }
 
   function clearSwarmSwitcherList() {
+    switcherListCache = null;
+    lastSwitcherWin = null;
     const list = qs('swarm-switcher-list');
     if (list) {
       domKeyCache?.delete(list);
@@ -264,7 +271,10 @@
         inp.setAttribute?.('aria-label', multiMachine ? 'Filter swarms by title, ID, or machine' : 'Filter swarms by title or ID');
       }
     }
-    if (wrap) wrap.classList.toggle('hidden', totalCount <= 1);
+    if (wrap) {
+      const wantHidden = totalCount <= 1;
+      if (wrap.classList.contains('hidden') !== wantHidden) wrap.classList.toggle('hidden', wantHidden);
+    }
     if (inp && !boundChromeEls.has(inp)) {
       boundChromeEls.add(inp);
       inp.addEventListener('click', (e) => e.stopPropagation());
@@ -360,6 +370,7 @@
         const sk = stackRow.dataset?.cancelStack;
         if (!sk) return;
         toggleCancelStackExpanded(sk);
+        switcherCancelRev += 1;
         renderSwarmSwitcherList();
         return;
       }
@@ -380,6 +391,7 @@
         const sk = stackRow.dataset?.cancelStack;
         if (!sk) return;
         toggleCancelStackExpanded(sk);
+        switcherCancelRev += 1;
         renderSwarmSwitcherList();
         return;
       }
@@ -409,6 +421,9 @@
       clearSwarmSwitcherList();
       return;
     }
+    // Read scroll geometry before any DOM writes (search input insertion, bar.innerHTML, scrollTop reset).
+    const prevScrollTop = Number(list.scrollTop) || 0;
+    const clientHeight = Number(list.clientHeight) || 0;
     const hist = getHistoryMeta?.() || null;
     const hasRemote = v.swarms.some((s) => isRemoteSwarm(s));
     const showHosts = hasRemote || Boolean(hist?.configured);
@@ -418,172 +433,233 @@
     const searchInp = ensureSwitcherSearchInput(list, v.swarms.length, showHosts);
     const rawSq = (searchInp?.value ?? switcherQuery ?? '').trim().toLowerCase();
     const nextWinKey = `${filter}|${rawSq}`;
-    if (switcherWinKey !== nextWinKey) {
-      switcherWinKey = nextWinKey;
-      list.scrollTop = 0;
-    }
-    const summaries = v.swarms.map((sw) => summarizeSwarmSwitcher(sw, { includeBuckets: false }));
-    const metaById = new Map(summaries.map((m) => [m.sw.swarm_id, m]));
-    const liveSummaries = summaries.filter((m) => !m.isArchived);
-    const archivedSummaries = summaries.filter((m) => m.isArchived);
-    const localCount = liveSummaries.filter((m) => !isRemoteSwarm(m.sw)).length;
-    const issueCount = liveSummaries.filter((m) => m.hasIssue).length;
-    const doneCount = liveSummaries.filter((m) => m.isDone).length;
-    const activeSummaries = liveSummaries.filter((m) => m.sw.status === 'active');
-    const activeRosterAgents = activeSummaries.reduce((sum, m) => sum + Number(m.mCount || 0), 0);
-    const activeLiveAgents = activeSummaries.reduce((sum, m) => sum + Number(m.liveCount || 0), 0);
-    const activeWorkingAgents = activeSummaries.reduce((sum, m) => sum + Number(m.workingCount || 0), 0);
-    const activeKilledAgents = activeSummaries.reduce((sum, m) => sum + Number(m.killedCount || 0), 0);
-    const activeHasWorking = activeSummaries.length > 0 && activeSummaries.every((m) => m.hasWorkingCount);
-    const activeHasLive = activeSummaries.length > 0 && activeSummaries.every((m) => m.hasLiveCount);
-    const tabFiltered = filter === 'archived'
-      ? archivedSummaries
-      : liveSummaries.filter((m) => (filter === 'local' ? !isRemoteSwarm(m.sw) : filter === 'issues' ? m.hasIssue : filter === 'done' ? m.isDone : true));
-    const visible = !rawSq
-      ? tabFiltered
-      : tabFiltered.filter((m) => {
-        const s = m.sw;
-        const remoteTag = isRemoteSwarm(s) ? 'remote' : 'local';
-        return `${s.title || ''} ${s.swarm_id || ''} ${s.goal_purpose || ''} ${s.parent_task_name || ''} ${s.status || ''} ${s.origin_host || ''} ${s.origin_host_kind || ''} ${remoteTag}`
-          .toLowerCase().includes(rawSq);
-      });
-    const visibleAgents = visible.reduce((sum, m) => sum + Number((m.sw.status === 'active' && m.hasLiveCount) ? m.liveCount : (m.mCount || 0)), 0);
-    let fleetLabel = `${visibleAgents === 1 ? '1 agent' : `${visibleAgents} agents`}`;
-    let fleetTip = `${activeRosterAgents} agents across ${activeSummaries.length} active swarm${activeSummaries.length === 1 ? '' : 's'} · ${liveSummaries.reduce((sum, m) => sum + Number(m.mCount || 0), 0)} total across ${liveSummaries.length} swarms`;
-    if (filter === 'all' && !rawSq && activeSummaries.length > 0) {
-      if (activeHasWorking) {
-        fleetLabel = `${activeWorkingAgents} running`;
-        const parked = Math.max(0, activeLiveAgents - activeWorkingAgents);
-        fleetTip = `${activeWorkingAgents} running · ${parked} parked${activeKilledAgents > 0 ? ` · ${activeKilledAgents} killed` : ''} across ${activeSummaries.length} active swarm${activeSummaries.length === 1 ? '' : 's'} (${activeRosterAgents} roster across ${liveSummaries.length} swarms)`;
-      } else if (activeHasLive) {
-        fleetLabel = `${activeLiveAgents} live`;
-        fleetTip = `${activeLiveAgents} live (non-killed)${activeKilledAgents > 0 ? ` · ${activeKilledAgents} killed` : ''} across ${activeSummaries.length} active swarm${activeSummaries.length === 1 ? '' : 's'} (${activeRosterAgents} roster)`;
-      } else if (activeRosterAgents > 0) {
-        fleetLabel = activeRosterAgents === 1 ? '1 active agent' : `${activeRosterAgents} active`;
+    const resetScroll = switcherWinKey !== nextWinKey;
+    if (resetScroll) switcherWinKey = nextWinKey;
+    const effScrollTop = resetScroll ? 0 : prevScrollTop;
+    const colNodes = v.collapsedTreeNodes;
+    let collapsedKey;
+    if (colNodes && !(colNodes instanceof Set) && colNodes === lastCollapsedRef) {
+      collapsedKey = lastCollapsedKey;
+    } else {
+      collapsedKey = sortedKeys(colNodes).join(',');
+      if (colNodes && !(colNodes instanceof Set)) {
+        lastCollapsedRef = colNodes;
+        lastCollapsedKey = collapsedKey;
       }
     }
+    const swarms = v.swarms;
+    let cached = switcherListCache;
+    let cacheHit = Boolean(
+      cached
+      && cached.swarmsRef === swarms
+      && cached.swarmsLen === swarms.length
+      && cached.filter === filter
+      && cached.rawSq === rawSq
+      && cached.collapsedKey === collapsedKey
+      && cached.cancelRev === switcherCancelRev
+    );
+    if (cacheHit && !hasStore()) {
+      for (let i = 0; i < swarms.length; i += 1) {
+        if (swarms[i] !== cached.itemRefs[i]) { cacheHit = false; break; }
+      }
+    }
+    if (!cacheHit) {
+      const summaries = swarms.map((sw) => summarizeSwarmSwitcher(sw, { includeBuckets: false }));
+      const metaById = new Map(summaries.map((m) => [m.sw.swarm_id, m]));
+      const liveSummaries = summaries.filter((m) => !m.isArchived);
+      const archivedSummaries = summaries.filter((m) => m.isArchived);
+      const localCount = liveSummaries.filter((m) => !isRemoteSwarm(m.sw)).length;
+      const issueCount = liveSummaries.filter((m) => m.hasIssue).length;
+      const doneCount = liveSummaries.filter((m) => m.isDone).length;
+      const activeSummaries = liveSummaries.filter((m) => m.sw.status === 'active');
+      const activeRosterAgents = activeSummaries.reduce((sum, m) => sum + Number(m.mCount || 0), 0);
+      const activeLiveAgents = activeSummaries.reduce((sum, m) => sum + Number(m.liveCount || 0), 0);
+      const activeWorkingAgents = activeSummaries.reduce((sum, m) => sum + Number(m.workingCount || 0), 0);
+      const activeKilledAgents = activeSummaries.reduce((sum, m) => sum + Number(m.killedCount || 0), 0);
+      const activeHasWorking = activeSummaries.length > 0 && activeSummaries.every((m) => m.hasWorkingCount);
+      const activeHasLive = activeSummaries.length > 0 && activeSummaries.every((m) => m.hasLiveCount);
+      const tabFiltered = filter === 'archived'
+        ? archivedSummaries
+        : liveSummaries.filter((m) => (filter === 'local' ? !isRemoteSwarm(m.sw) : filter === 'issues' ? m.hasIssue : filter === 'done' ? m.isDone : true));
+      const visible = !rawSq
+        ? tabFiltered
+        : tabFiltered.filter((m) => {
+          const s = m.sw;
+          const remoteTag = isRemoteSwarm(s) ? 'remote' : 'local';
+          return `${s.title || ''} ${s.swarm_id || ''} ${s.goal_purpose || ''} ${s.parent_task_name || ''} ${s.status || ''} ${s.origin_host || ''} ${s.origin_host_kind || ''} ${remoteTag}`
+            .toLowerCase().includes(rawSq);
+        });
+      const visibleAgents = visible.reduce((sum, m) => sum + Number((m.sw.status === 'active' && m.hasLiveCount) ? m.liveCount : (m.mCount || 0)), 0);
+      let fleetLabel = `${visibleAgents === 1 ? '1 agent' : `${visibleAgents} agents`}`;
+      let fleetTip = `${activeRosterAgents} agents across ${activeSummaries.length} active swarm${activeSummaries.length === 1 ? '' : 's'} · ${liveSummaries.reduce((sum, m) => sum + Number(m.mCount || 0), 0)} total across ${liveSummaries.length} swarms`;
+      if (filter === 'all' && !rawSq && activeSummaries.length > 0) {
+        if (activeHasWorking) {
+          fleetLabel = `${activeWorkingAgents} running`;
+          const parked = Math.max(0, activeLiveAgents - activeWorkingAgents);
+          fleetTip = `${activeWorkingAgents} running · ${parked} parked${activeKilledAgents > 0 ? ` · ${activeKilledAgents} killed` : ''} across ${activeSummaries.length} active swarm${activeSummaries.length === 1 ? '' : 's'} (${activeRosterAgents} roster across ${liveSummaries.length} swarms)`;
+        } else if (activeHasLive) {
+          fleetLabel = `${activeLiveAgents} live`;
+          fleetTip = `${activeLiveAgents} live (non-killed)${activeKilledAgents > 0 ? ` · ${activeKilledAgents} killed` : ''} across ${activeSummaries.length} active swarm${activeSummaries.length === 1 ? '' : 's'} (${activeRosterAgents} roster)`;
+        } else if (activeRosterAgents > 0) {
+          fleetLabel = activeRosterAgents === 1 ? '1 active agent' : `${activeRosterAgents} active`;
+        }
+      }
+      const barSig = `${filter}|${liveSummaries.length}:${issueCount}:${doneCount}:${archivedSummaries.length}|${fleetLabel}|${fleetTip}`;
+      const barCounts = { live: liveSummaries.length, local: localCount, issue: issueCount, done: doneCount, archived: archivedSummaries.length, fleetLabel, fleetTip };
+      let emptySig = '';
+      let emptyMsg = '';
+      let flatUnits = [];
+      const kidsMap = new Map();
+      let activeRootsLen = 0;
+      let restRootsLen = 0;
+      if (!swarms.length) {
+        emptySig = 'empty:none';
+        emptyMsg = emptyHint('No swarms yet.', 'padding:8px;');
+      } else if (!visible.length) {
+        const msg = rawSq ? `No swarms matching "${esc(rawSq)}".`
+          : filter === 'local' ? 'No local swarms.'
+          : filter === 'issues' ? 'No swarms with active issues.'
+          : filter === 'done' ? 'No completed swarms yet.'
+          : filter === 'archived' ? 'No archived swarms.'
+          : 'All swarms are archived.';
+        emptySig = `empty:${filter}:${rawSq}`;
+        emptyMsg = emptyHint(msg, 'padding:12px;');
+      } else {
+        const recencyMs = (sw) => {
+          const raw = sw?.updated_at || sw?.created_at || '';
+          const parsed = raw ? Date.parse(raw) : 0;
+          return Number.isFinite(parsed) ? parsed : 0;
+        };
+        const byRecentDesc = (a, b) => recencyMs(b) - recencyMs(a) || String(b.swarm_id || '').localeCompare(String(a.swarm_id || ''));
+        const visById = new Map(visible.map((m) => [m.sw.swarm_id, m.sw]));
+        const roots = [];
+        for (const { sw } of visible) {
+          const pid = sw.parent_swarm_id || '';
+          if (pid && visById.has(pid) && pid !== sw.swarm_id) (kidsMap.get(pid) || kidsMap.set(pid, []).get(pid)).push(sw);
+          else roots.push(sw);
+        }
+        for (const kids of kidsMap.values()) kids.sort(byRecentDesc);
+        const activeRoots = roots.filter((sw) => sw.status === 'active').sort(byRecentDesc);
+        const restRoots = roots.filter((sw) => sw.status !== 'active').sort(byRecentDesc);
+        activeRootsLen = activeRoots.length;
+        restRootsLen = restRoots.length;
+        const pushNodeUnits = (sw, depth, seen, targetArr) => {
+          if (!sw || seen.has(sw.swarm_id)) return;
+          seen.add(sw.swarm_id);
+          targetArr.push({ kind: 'node', sw, depth });
+          const children = kidsMap.get(sw.swarm_id) || [];
+          if (children.length && !hasFlag(colNodes, sw.swarm_id)) {
+            for (const ch of children) pushNodeUnits(ch, depth + 1, seen, targetArr);
+          }
+        };
+        const activeUnits = [];
+        for (const sw of activeRoots) pushNodeUnits(sw, 0, new Set(), activeUnits);
+        const isFoldableCancelled = (sw) => (sw?.status === 'cancelled' || sw?.status === 'pruned') && !(kidsMap.get(sw.swarm_id)?.length);
+        const normStackTitle = (sw) => String(sw?.title || sw?.swarm_id || '').trim().toLowerCase();
+        const restUnits = [];
+        for (let i = 0; i < restRoots.length; ) {
+          const first = restRoots[i];
+          if (!isFoldableCancelled(first)) {
+            pushNodeUnits(first, 0, new Set(), restUnits);
+            i += 1;
+            continue;
+          }
+          const keyTitle = normStackTitle(first);
+          let j = i + 1;
+          while (j < restRoots.length && isFoldableCancelled(restRoots[j]) && normStackTitle(restRoots[j]) === keyTitle) j += 1;
+          const group = restRoots.slice(i, j);
+          i = j;
+          if (group.length < 2) {
+            pushNodeUnits(first, 0, new Set(), restUnits);
+            continue;
+          }
+          const stackKey = `cancel-stack:${first.swarm_id}:${group.length}`;
+          const expanded = isCancelStackExpanded(stackKey);
+          restUnits.push({ kind: 'cancel-stack', first, group, stackKey, expanded });
+          if (expanded) {
+            for (const sw of group) restUnits.push({ kind: 'node', sw, depth: 0, inStack: true });
+          }
+        }
+        const activeGroupMetas = activeRoots.map((sw) => metaById.get(sw.swarm_id) || summarizeSwarmSwitcher(sw, { includeBuckets: false }));
+        const activeGroupRoster = activeGroupMetas.reduce((sum, m) => sum + Number(m.mCount || 0), 0);
+        const activeGroupLive = activeGroupMetas.reduce((sum, m) => sum + Number(m.liveCount || 0), 0);
+        const activeGroupWorking = activeGroupMetas.reduce((sum, m) => sum + Number(m.workingCount || 0), 0);
+        const activeGroupKilled = activeGroupMetas.reduce((sum, m) => sum + Number(m.killedCount || 0), 0);
+        const activeGroupHasWorking = activeGroupMetas.length > 0 && activeGroupMetas.every((m) => m.hasWorkingCount);
+        const activeGroupHasLive = activeGroupMetas.length > 0 && activeGroupMetas.every((m) => m.hasLiveCount);
+        const activeGroupLabel = activeGroupHasWorking
+          ? `${activeGroupWorking}/${activeGroupLive} running`
+          : (activeGroupHasLive
+            ? `${activeGroupLive} live`
+            : `${activeGroupRoster} agent${activeGroupRoster === 1 ? '' : 's'}`);
+        const activeGroupTip = activeGroupHasWorking
+          ? `${activeGroupWorking} running · ${Math.max(0, activeGroupLive - activeGroupWorking)} parked${activeGroupKilled > 0 ? ` · ${activeGroupKilled} killed` : ''} (${activeGroupRoster} roster)`
+          : (activeGroupHasLive
+            ? `${activeGroupLive} live (non-killed)${activeGroupKilled > 0 ? ` · ${activeGroupKilled} killed` : ''} (${activeGroupRoster} roster)`
+            : '');
+        if (activeUnits.length) {
+          flatUnits.push({ kind: 'divider', active: true, count: activeRootsLen, label: activeGroupLabel, tip: activeGroupTip });
+          for (let i = 0; i < activeUnits.length; i += 1) flatUnits.push(activeUnits[i]);
+        }
+        if (restUnits.length) {
+          if (activeUnits.length) flatUnits.push({ kind: 'divider', active: false, count: restRootsLen });
+          for (let i = 0; i < restUnits.length; i += 1) flatUnits.push(restUnits[i]);
+        }
+      }
+      cached = {
+        swarmsRef: swarms, swarmsLen: swarms.length, itemRefs: hasStore() ? null : swarms.slice(),
+        filter, rawSq, collapsedKey, cancelRev: switcherCancelRev,
+        metaById, kidsMap, flatUnits, activeRootsLen, restRootsLen, barSig, barCounts, emptySig, emptyMsg,
+      };
+      switcherListCache = cached;
+      lastSwitcherWin = null;
+    }
+    const { metaById, kidsMap, flatUnits, activeRootsLen, restRootsLen, barSig, barCounts, emptySig, emptyMsg } = cached;
+    if (resetScroll && prevScrollTop !== 0) list.scrollTop = 0;
     if (bar) {
       bindSwitcherBarControls(bar);
       const syncNote = [hist?.syncing && 'Syncing…', hist?.truncated && 'Showing limited peer history'].filter(Boolean).join(' · ');
-      const barSig = `${filter}|${hasRemote ? 1 : 0}:${localCount}|${liveSummaries.length}:${issueCount}:${doneCount}:${archivedSummaries.length}|${fleetLabel}|${fleetTip}|${syncNote}`;
-      if (!sameDomKey(bar, 'swbar', barSig)) {
+      const fullBarSig = `${barSig}|${hasRemote ? 1 : 0}:${barCounts.local}|${syncNote}`;
+      if (!sameDomKey(bar, 'swbar', fullBarSig)) {
         const localChip = hasRemote
-          ? `<button type="button" class="filter-chip${filter === 'local' ? ' active' : ''}" data-switcher-filter="local" aria-pressed="${filter === 'local'}">Local ${localCount}</button>`
+          ? `<button type="button" class="filter-chip${filter === 'local' ? ' active' : ''}" data-switcher-filter="local" aria-pressed="${filter === 'local'}">Local ${barCounts.local}</button>`
           : '';
         const syncHtml = syncNote ? `<span class="switcher-sync-note muted-text" role="status">${esc(syncNote)}</span>` : '';
         bar.innerHTML = `<div class="switcher-chips" role="tablist" aria-label="Filter swarms">`
-          + `<button type="button" class="filter-chip${filter === 'all' ? ' active' : ''}" data-switcher-filter="all" aria-pressed="${filter === 'all'}">All ${liveSummaries.length}</button>`
+          + `<button type="button" class="filter-chip${filter === 'all' ? ' active' : ''}" data-switcher-filter="all" aria-pressed="${filter === 'all'}">All ${barCounts.live}</button>`
           + localChip
-          + `<button type="button" class="filter-chip${filter === 'issues' ? ' active' : ''}" data-switcher-filter="issues" aria-pressed="${filter === 'issues'}"><span class="chip-issue-dot" aria-hidden="true">●</span> Issues ${issueCount}</button>`
-          + `<button type="button" class="filter-chip${filter === 'done' ? ' active' : ''}" data-switcher-filter="done" aria-pressed="${filter === 'done'}">Done ${doneCount}</button>`
-          + `<button type="button" class="filter-chip${filter === 'archived' ? ' active' : ''}" data-switcher-filter="archived" aria-pressed="${filter === 'archived'}">Archived (${archivedSummaries.length})</button>`
+          + `<button type="button" class="filter-chip${filter === 'issues' ? ' active' : ''}" data-switcher-filter="issues" aria-pressed="${filter === 'issues'}"><span class="chip-issue-dot" aria-hidden="true">●</span> Issues ${barCounts.issue}</button>`
+          + `<button type="button" class="filter-chip${filter === 'done' ? ' active' : ''}" data-switcher-filter="done" aria-pressed="${filter === 'done'}">Done ${barCounts.done}</button>`
+          + `<button type="button" class="filter-chip${filter === 'archived' ? ' active' : ''}" data-switcher-filter="archived" aria-pressed="${filter === 'archived'}">Archived (${barCounts.archived})</button>`
           + `</div>`
-          + `${syncHtml}<span class="switcher-fleet-agents tnum" title="${esc(fleetTip)}">${esc(fleetLabel)}</span>`;
+          + `${syncHtml}<span class="switcher-fleet-agents tnum" title="${esc(barCounts.fleetTip)}">${esc(barCounts.fleetLabel)}</span>`;
       }
     }
     bindSwitcherListControls(list);
-    if (!v.swarms.length) {
-      if (!sameDomKey(list, 'switcher', 'empty:none')) list.innerHTML = emptyHint('No swarms yet.', 'padding:8px;');
+    if (emptySig) {
+      lastSwitcherWin = null;
+      if (!sameDomKey(list, 'switcher', emptySig)) list.innerHTML = emptyMsg;
       return;
     }
-    if (!visible.length) {
-      const msg = rawSq ? `No swarms matching "${esc(rawSq)}".`
-        : filter === 'local' ? 'No local swarms.'
-        : filter === 'issues' ? 'No swarms with active issues.'
-        : filter === 'done' ? 'No completed swarms yet.'
-        : filter === 'archived' ? 'No archived swarms.'
-        : 'All swarms are archived.';
-      const emptySig = `empty:${filter}:${rawSq}`;
-      if (!sameDomKey(list, 'switcher', emptySig)) list.innerHTML = emptyHint(msg, 'padding:12px;');
-      return;
-    }
-    const recencyMs = (sw) => {
-      const raw = sw?.updated_at || sw?.created_at || '';
-      const parsed = raw ? Date.parse(raw) : 0;
-      return Number.isFinite(parsed) ? parsed : 0;
-    };
-    const byRecentDesc = (a, b) => recencyMs(b) - recencyMs(a) || String(b.swarm_id || '').localeCompare(String(a.swarm_id || ''));
-    const visById = new Map(visible.map((m) => [m.sw.swarm_id, m.sw]));
-    const kidsMap = new Map();
-    const roots = [];
-    for (const { sw } of visible) {
-      const pid = sw.parent_swarm_id || '';
-      if (pid && visById.has(pid) && pid !== sw.swarm_id) (kidsMap.get(pid) || kidsMap.set(pid, []).get(pid)).push(sw);
-      else roots.push(sw);
-    }
-    for (const kids of kidsMap.values()) kids.sort(byRecentDesc);
-    const activeRoots = roots.filter((sw) => sw.status === 'active').sort(byRecentDesc);
-    const restRoots = roots.filter((sw) => sw.status !== 'active').sort(byRecentDesc);
     const style = N.ui?.getProgressStyle?.() || 'breakout';
-
-    const pushNodeUnits = (sw, depth, seen, targetArr) => {
-      if (!sw || seen.has(sw.swarm_id)) return;
-      seen.add(sw.swarm_id);
-      targetArr.push({ kind: 'node', sw, depth });
-      const children = kidsMap.get(sw.swarm_id) || [];
-      if (children.length && !hasFlag(v.collapsedTreeNodes, sw.swarm_id)) {
-        for (const ch of children) pushNodeUnits(ch, depth + 1, seen, targetArr);
-      }
-    };
-    const activeUnits = [];
-    for (const sw of activeRoots) pushNodeUnits(sw, 0, new Set(), activeUnits);
-
-    const isFoldableCancelled = (sw) => (sw?.status === 'cancelled' || sw?.status === 'pruned') && !(kidsMap.get(sw.swarm_id)?.length);
-    const normStackTitle = (sw) => String(sw?.title || sw?.swarm_id || '').trim().toLowerCase();
-    const restUnits = [];
-    for (let i = 0; i < restRoots.length; ) {
-      const first = restRoots[i];
-      if (!isFoldableCancelled(first)) {
-        pushNodeUnits(first, 0, new Set(), restUnits);
-        i += 1;
-        continue;
-      }
-      const keyTitle = normStackTitle(first);
-      let j = i + 1;
-      while (j < restRoots.length && isFoldableCancelled(restRoots[j]) && normStackTitle(restRoots[j]) === keyTitle) j += 1;
-      const group = restRoots.slice(i, j);
-      i = j;
-      if (group.length < 2) {
-        pushNodeUnits(first, 0, new Set(), restUnits);
-        continue;
-      }
-      const stackKey = `cancel-stack:${first.swarm_id}:${group.length}`;
-      const expanded = isCancelStackExpanded(stackKey);
-      restUnits.push({ kind: 'cancel-stack', first, group, stackKey, expanded });
-      if (expanded) {
-        for (const sw of group) restUnits.push({ kind: 'node', sw, depth: 0, inStack: true });
-      }
-    }
-
-    const activeGroupMetas = activeRoots.map((sw) => metaById.get(sw.swarm_id) || summarizeSwarmSwitcher(sw, { includeBuckets: false }));
-    const activeGroupRoster = activeGroupMetas.reduce((sum, m) => sum + Number(m.mCount || 0), 0);
-    const activeGroupLive = activeGroupMetas.reduce((sum, m) => sum + Number(m.liveCount || 0), 0);
-    const activeGroupWorking = activeGroupMetas.reduce((sum, m) => sum + Number(m.workingCount || 0), 0);
-    const activeGroupKilled = activeGroupMetas.reduce((sum, m) => sum + Number(m.killedCount || 0), 0);
-    const activeGroupHasWorking = activeGroupMetas.length > 0 && activeGroupMetas.every((m) => m.hasWorkingCount);
-    const activeGroupHasLive = activeGroupMetas.length > 0 && activeGroupMetas.every((m) => m.hasLiveCount);
-    const activeGroupLabel = activeGroupHasWorking
-      ? `${activeGroupWorking}/${activeGroupLive} running`
-      : (activeGroupHasLive
-        ? `${activeGroupLive} live`
-        : `${activeGroupRoster} agent${activeGroupRoster === 1 ? '' : 's'}`);
-    const activeGroupTip = activeGroupHasWorking
-      ? `${activeGroupWorking} running · ${Math.max(0, activeGroupLive - activeGroupWorking)} parked${activeGroupKilled > 0 ? ` · ${activeGroupKilled} killed` : ''} (${activeGroupRoster} roster)`
-      : (activeGroupHasLive
-        ? `${activeGroupLive} live (non-killed)${activeGroupKilled > 0 ? ` · ${activeGroupKilled} killed` : ''} (${activeGroupRoster} roster)`
-        : '');
-
-    const flatUnits = [];
-    if (activeUnits.length) {
-      flatUnits.push({ kind: 'divider', active: true, count: activeRoots.length, label: activeGroupLabel, tip: activeGroupTip });
-      for (let i = 0; i < activeUnits.length; i += 1) flatUnits.push(activeUnits[i]);
-    }
-    if (restUnits.length) {
-      if (activeUnits.length) flatUnits.push({ kind: 'divider', active: false, count: restRoots.length });
-      for (let i = 0; i < restUnits.length; i += 1) flatUnits.push(restUnits[i]);
-    }
-
-    const win = computeSwitcherWindow(flatUnits.length, list.scrollTop, list.clientHeight);
+    const selId = v.selectedSwarmId || '';
+    const win = computeSwitcherWindow(flatUnits.length, effScrollTop, clientHeight);
+    if (
+      cacheHit
+      && hasStore()
+      && lastSwitcherWin
+      && lastSwitcherWin.list === list
+      && lastSwitcherWin.cache === cached
+      && lastSwitcherWin.style === style
+      && lastSwitcherWin.showHosts === showHosts
+      && lastSwitcherWin.selId === selId
+      && lastSwitcherWin.start === win.start
+      && lastSwitcherWin.end === win.end
+      && lastSwitcherWin.total === flatUnits.length
+      && lastSwitcherWin.usageCache === v.swarmUsageCache
+      && lastSwitcherWin.activeUsage === v.swarmUsage
+      && domKeyCache?.get?.(list)?.switcher !== undefined
+    ) return;
     const shownUnits = flatUnits.slice(win.start, win.end);
 
     // Downsample task buckets ONLY for the mounted sliding window.
@@ -613,9 +689,13 @@
     const listSig = [
       filter, rawSq, style, showHosts ? 1 : 0, v.selectedSwarmId || '',
       flatUnits.length, win.start, win.end, win.topPx, win.bottomPx,
-      activeRoots.length, restRoots.length,
+      activeRootsLen, restRootsLen,
       shownUnits.map(unitSig).join(','),
     ].join('|');
+    lastSwitcherWin = {
+      list, cache: cached, style, showHosts, selId, start: win.start, end: win.end,
+      total: flatUnits.length, usageCache: v.swarmUsageCache, activeUsage: v.swarmUsage,
+    };
     if (sameDomKey(list, 'switcher', listSig)) return;
     const renderCardHtml = (sw, depth) => {
       if (!sw) return '';

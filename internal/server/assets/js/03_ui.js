@@ -591,13 +591,12 @@
             : (maxWorkers > 0 && busySlots > 0
               ? Math.min(100, Math.max(12, Math.round((busySlots / maxWorkers) * 100 * 2.2)))
               : 0);
+          const pipStyleCls = progressStyle === 'equalizer' ? ' ms-eq-1' : '';
           let crownHtml = '';
           for (let i = 0; i < totalTicks; i++) {
             const lit = i < litTicks;
-            const inner = progressStyle === 'equalizer'
-              ? '<span class="ms-eq-3"></span><span class="ms-eq-2"></span><span class="ms-eq-1"></span>'
-              : (progressStyle === 'charge' && lit ? '<span class="ms-chg"></span><span class="ms-chg"></span>' : '');
-            crownHtml += `<span class="mesh-slot-pip${lit ? ` ${pipCls}` : ''}">${inner}</span>`;
+            const chgCls = (progressStyle === 'charge' && lit) ? ' ms-chg' : '';
+            crownHtml += `<span class="mesh-slot-pip${pipStyleCls}${lit ? ` ${pipCls}` : ''}${chgCls}"></span>`;
           }
           return `
             <div class="${rowClass}" title="${esc(titleParts.join(' · '))}">
@@ -698,15 +697,35 @@
     app.classList.toggle('has-sheet', Boolean(isNarrow && swOpen));
   }
 
+  const popoverClampDx = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
+
+  function resetPopoverClamp(panel) {
+    if (!panel || !popoverClampDx?.has(panel)) return;
+    popoverClampDx.delete(panel);
+    if (panel.style) panel.style.transform = '';
+  }
+
   function clampPopover(panel) {
     if (!panel || panel.classList.contains('hidden')) return;
-    panel.style.transform = '';
+    const rawTf = panel.style?.transform || '';
+    const prevDx = rawTf ? (popoverClampDx?.get(panel) || 0) : 0;
     const rect = panel.getBoundingClientRect();
     const pad = 10;
+    const vw = window.innerWidth;
+    const baseLeft = rect.left - prevDx;
+    const baseRight = rect.right - prevDx;
     let dx = 0;
-    if (rect.right > window.innerWidth - pad) dx = (window.innerWidth - pad) - rect.right;
-    if (rect.left + dx < pad) dx = pad - rect.left;
-    if (dx !== 0) panel.style.transform = `translateX(${Math.round(dx)}px)`;
+    if (baseRight > vw - pad) dx = (vw - pad) - baseRight;
+    if (baseLeft + dx < pad) dx = pad - baseLeft;
+    const nextDx = Math.round(dx);
+    if (nextDx === prevDx && (nextDx === 0 ? !rawTf : true)) return;
+    if (nextDx !== 0) {
+      popoverClampDx?.set(panel, nextDx);
+      panel.style.transform = `translateX(${nextDx}px)`;
+    } else {
+      popoverClampDx?.delete(panel);
+      panel.style.transform = '';
+    }
   }
 
   const staticPopovers = [
@@ -741,7 +760,10 @@
       const wasOpen = Boolean(panel && !panel.classList.contains('hidden'));
       panel?.classList.add('hidden');
       qs(p.btn)?.setAttribute('aria-expanded', 'false');
-      if (wasOpen) clearPopoverContent(p.panel);
+      if (wasOpen) {
+        resetPopoverClamp(panel);
+        clearPopoverContent(p.panel);
+      }
     }
     if (exceptPanelId !== 'swarm-peers-drawer') {
       N.swarm?.closeWorkspacePeersDrawer?.();
@@ -768,6 +790,7 @@
           else if (p.panel === 'sw-tokens-popover') N.swarm?.renderTokenPopover?.(true);
           requestAnimationFrame(() => clampPopover(panel));
         } else {
+          resetPopoverClamp(panel);
           clearPopoverContent(p.panel);
         }
       });

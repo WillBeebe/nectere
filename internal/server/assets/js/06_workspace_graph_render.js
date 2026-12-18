@@ -7,9 +7,9 @@
     MINI_DAG_TASK_CAP,
     safeNum, clamp, trimText, formatTok, formatPct,
     svgNode, htmlNode, clearChildren,
-    resolveStatusStyle, buildOrbGroup, buildDiveButton, buildProgressCrown,
+    resolveStatusStyle, buildOrbGroup, buildDiveButton, buildProgressCrown, updateProgressCrown,
     normalizeWorkspaceGraph, computeFocusState,
-    measureMiniDagHeight, renderNestedMiniDag, buildPeerDock, buildCrossLinkArc, appendArrowMarkers,
+    measureMiniDagHeight, renderNestedMiniDag, updateNestedMiniDag, buildPeerDock, buildCrossLinkArc, appendArrowMarkers,
   } = N._wsGraphInternals;
 
   const METRO_WAVE_PILL_CAP = 5;
@@ -167,19 +167,19 @@
         'stroke-width': isFocused ? 2 : 1.2,
       });
       portal.appendChild(glassEl);
-      portalRefs.push({ swarmId: sw.swarm_id, color: sw.element.colors[0], portalEl: portal, glassEl });
-
-      portal.appendChild(buildProgressCrown(x + 12, y + 8, w - 24, 6, sw, `${uid}-crown-${idx}`));
+      const crownEl = buildProgressCrown(x + 12, y + 8, w - 24, 6, sw, `${uid}-crown-${idx}`);
+      portal.appendChild(crownEl);
       portal.appendChild(buildOrbGroup(x + 36, y + 40, 18, sw.element));
 
       const titleLimit = Math.max(16, Math.floor((w - 178) / 8.2));
-      portal.appendChild(svgNode('text', {
+      const titleEl = svgNode('text', {
         x: x + 64,
         y: y + 36,
         class: 'ws-portal-title',
         'font-size': 15,
         'font-weight': 700,
-      }, trimText(sw.title, titleLimit)));
+      }, trimText(sw.title, titleLimit));
+      portal.appendChild(titleEl);
 
       const metaParts = [
         formatPct(sw.effective_pct),
@@ -189,17 +189,30 @@
       ];
       if (sw.branch) metaParts.push(trimText(sw.branch, 18));
       const metaLimit = Math.max(24, Math.floor((w - 176) / 6.8));
-      portal.appendChild(svgNode('text', {
+      const metaEl = svgNode('text', {
         x: x + 64,
         y: y + 56,
         class: 'ws-portal-meta',
         'font-size': 12,
-      }, trimText(metaParts.join(' · '), metaLimit)));
+      }, trimText(metaParts.join(' · '), metaLimit));
+      portal.appendChild(metaEl);
 
       portal.appendChild(buildDiveButton(x + w - 94, y + 24, sw.swarm_id));
 
       const miniWrap = renderNestedMiniDag(sw, x + padX, y + headerH, w - padX * 2);
       portal.appendChild(miniWrap.group);
+      portalRefs.push({
+        swarmId: sw.swarm_id,
+        color: sw.element.colors[0],
+        portalEl: portal,
+        glassEl,
+        titleEl,
+        titleLimit,
+        metaEl,
+        metaLimit,
+        crownEl,
+        miniGroupEl: miniWrap.group,
+      });
       portalLayer.appendChild(portal);
     });
 
@@ -393,39 +406,37 @@
         class: `ws-portal-card ws-metro-rail${isFocused ? ' is-focused' : ''}`,
         'data-ws-portal-swarm': sw.swarm_id,
       });
-      metroRefs.push({ swarmId: sw.swarm_id, color: sw.element.colors[0], laneEl: lane, bgEl: laneBg, railEl: rail });
-      rail.appendChild(svgNode('rect', {
-        x: margin + 2,
-        y: row.y + 2,
-        width: railW,
-        height: row.h - 4,
-        rx: 12,
-        class: 'ws-metro-rail-bg',
-      }));
-      rail.appendChild(svgNode('rect', {
-        x: margin + 4,
-        y: row.y + 10,
-        width: 4,
-        height: row.h - 20,
-        rx: 2,
-        fill: sw.element.colors[0],
-      }));
+      const pillRefs = new Map();
       rail.appendChild(buildOrbGroup(margin + 30, row.y + 34, 15, sw.element));
-      rail.appendChild(svgNode('text', {
+      const mTitleEl = svgNode('text', {
         x: margin + 54,
         y: row.y + 30,
         class: 'ws-portal-title',
         'font-size': 14,
         'font-weight': 700,
-      }, trimText(sw.title, 22)));
-      rail.appendChild(svgNode('text', {
+      }, trimText(sw.title, 22));
+      rail.appendChild(mTitleEl);
+      const mMetaEl = svgNode('text', {
         x: margin + 54,
         y: row.y + 49,
         class: 'ws-portal-meta',
         'font-size': 12,
-      }, trimText(`${formatPct(sw.effective_pct)} · ${sw.done_tasks}/${sw.total_tasks} · ${formatTok(sw.total_tokens)}`, 27)));
+      }, trimText(`${formatPct(sw.effective_pct)} · ${sw.done_tasks}/${sw.total_tasks} · ${formatTok(sw.total_tokens)}`, 27));
+      rail.appendChild(mMetaEl);
       rail.appendChild(buildDiveButton(margin + railW - 86, row.y + row.h - 38, sw.swarm_id));
-      rail.appendChild(buildProgressCrown(margin + 14, row.y + row.h - 14, railW - 110, 5, sw, `${uid}-mcrown-${idx}`));
+      const mCrownEl = buildProgressCrown(margin + 14, row.y + row.h - 14, railW - 110, 5, sw, `${uid}-mcrown-${idx}`);
+      rail.appendChild(mCrownEl);
+      metroRefs.push({
+        swarmId: sw.swarm_id,
+        color: sw.element.colors[0],
+        laneEl: lane,
+        bgEl: laneBg,
+        railEl: rail,
+        titleEl: mTitleEl,
+        metaEl: mMetaEl,
+        crownEl: mCrownEl,
+        pillRefs,
+      });
       lane.appendChild(rail);
 
       for (let ci = 0; ci < waveList.length; ci += 1) {
@@ -442,7 +453,7 @@
           const py = startPillY + nIdx * (pillH + pillGap);
           const st = resolveStatusStyle(node.status);
           const pill = svgNode('g', { class: 'ws-metro-pill', 'data-ws-task': node.name });
-          pill.appendChild(svgNode('rect', {
+          const pillBgEl = svgNode('rect', {
             x: px,
             y: py,
             width: colW - 12,
@@ -453,20 +464,24 @@
             'stroke-opacity': 0.55,
             'stroke-width': 1.2,
             class: 'ws-metro-pill-bg',
-          }));
-          pill.appendChild(svgNode('circle', {
+          });
+          pill.appendChild(pillBgEl);
+          const pillDotEl = svgNode('circle', {
             cx: px + 14,
             cy: py + pillH / 2,
             r: 4.5,
             fill: st.color,
-          }));
-          pill.appendChild(svgNode('text', {
+          });
+          pill.appendChild(pillDotEl);
+          const pillTitleEl = svgNode('text', {
             x: px + 26,
             y: py + 21,
             class: 'ws-task-title',
             'font-size': 12,
             'font-weight': 600,
-          }, trimText(node.label || node.name, 19)));
+          }, trimText(node.label || node.name, 19));
+          pill.appendChild(pillTitleEl);
+          pillRefs.set(node.name, { bgEl: pillBgEl, dotEl: pillDotEl, titleEl: pillTitleEl });
           lane.appendChild(pill);
         });
         if (overflow > 0) {
@@ -663,6 +678,44 @@
       height,
       hitToSwarm,
     };
+  }
+
+  function computeTopoSig(model, layout, rectW, waveOffset = 0, useCanvas = false, focusId = '') {
+    const F = '\x1f';
+    const R = '\x1e';
+    const swarmParts = model.swarms.map((sw) => {
+      const nodeSig = (sw.nodes || []).map((n) => [
+        n.name, n.wave, (n.depends_on || []).join(','),
+      ].join(F)).join(';');
+      const edgeSig = (sw.edges || []).map((e) => `${e.from}>${e.to}`).join(';');
+      return [
+        sw.swarm_id, sw.parent_swarm_id, sw.branch, sw.isolated_worktree ? 1 : 0,
+        sw.element_key, sw.element?.id || '', nodeSig, edgeSig,
+      ].join(F);
+    }).join(R);
+    const lnkTopo = model.links.map((l) => `${l.from}>${l.to}:${l.kind}`).join(';');
+    if (useCanvas) {
+      return [
+        layout, Math.round(rectW), waveOffset, 1, model.wsKey, model.repoName, model.branch, swarmParts, lnkTopo,
+      ].join('||');
+    }
+    const winFocus = model.swarms.length > WS_SVG_SWARM_WINDOW ? focusId : '';
+    const soloSig = model.solos.map((s) => [
+      s.session_id, s.conv_id, s.label, s.branch, s.goal, (s.claimed_paths || []).join(','),
+    ].join(F)).join(R);
+    const remSig = model.remotes.map((r) => [
+      r.session_id, r.full_session_id, r.peer_prefix, r.host_label, r.title, r.branch, r.kind,
+    ].join(F)).join(R);
+    const ovSig = model.overlaps.map((o) => [
+      o.path, o.seq, (o.owners || []).join(','), o.body,
+    ].join(F)).join(R);
+    const lnkSig = model.links.map((l) => [
+      `${l.from}>${l.to}`, l.kind, l.intent, l.label, (l.paths || []).join(','), l.seq, l.body,
+    ].join(F)).join(R);
+    return [
+      layout, Math.round(rectW), waveOffset, 0, winFocus, model.wsKey, model.repoName, model.branch,
+      swarmParts, soloSig, remSig, ovSig, lnkSig,
+    ].join('||');
   }
 
   function computeSceneSig(model, layout, rectW, waveOffset = 0, useCanvas = false) {
@@ -1071,15 +1124,22 @@
 
     const stats = htmlNode('div', { class: 'ws-graph-hud-stats' });
     const branchSuffix = model.branch ? ` @ ${model.branch}` : '';
-    stats.appendChild(htmlNode('span', { class: 'ws-hud-chip' }, `${model.repoName}${branchSuffix}`));
-    stats.appendChild(htmlNode('span', { class: 'ws-hud-chip' }, `${model.swarms.length} swarms · ${model.links.length} links`));
+    const repoEl = htmlNode('span', { class: 'ws-hud-chip' }, `${model.repoName}${branchSuffix}`);
+    stats.appendChild(repoEl);
+    const swarmsEl = htmlNode('span', { class: 'ws-hud-chip' }, `${model.swarms.length} swarms · ${model.links.length} links`);
+    stats.appendChild(swarmsEl);
+    let overlapEl = null;
     if (model.overlaps.length > 0) {
-      stats.appendChild(htmlNode('span', { class: 'ws-hud-chip is-warn' }, `${model.overlaps.length} overlap${model.overlaps.length === 1 ? '' : 's'}`));
+      overlapEl = htmlNode('span', { class: 'ws-hud-chip is-warn' }, `${model.overlaps.length} overlap${model.overlaps.length === 1 ? '' : 's'}`);
+      stats.appendChild(overlapEl);
     }
+    let dirtyEl = null;
     if (model.dirtyUnmerged) {
-      stats.appendChild(htmlNode('span', { class: 'ws-hud-chip is-warn' }, 'Dirty unmerged'));
+      dirtyEl = htmlNode('span', { class: 'ws-hud-chip is-warn' }, 'Dirty unmerged');
+      stats.appendChild(dirtyEl);
     }
-    stats.appendChild(htmlNode('span', { class: 'ws-hud-chip' }, layout === 'metro' ? 'Metro' : 'Portals'));
+    const layoutEl = htmlNode('span', { class: 'ws-hud-chip' }, layout === 'metro' ? 'Metro' : 'Portals');
+    stats.appendChild(layoutEl);
 
     if (focus.hasFocus) {
       const focusedSwarm = model.swarms.find((s) => s.swarm_id === focus.focusId);
@@ -1094,6 +1154,7 @@
       mount.focusClearBtn = null;
     }
     mount.hudStatsEl = stats;
+    mount.hudRefs = { stats, repoEl, swarmsEl, overlapEl, dirtyEl, layoutEl };
 
     const controls = htmlNode('div', { class: 'ws-graph-hud-controls' });
     controls.appendChild(htmlNode('button', {
@@ -1125,6 +1186,89 @@
     hud.appendChild(stats);
     hud.appendChild(controls);
     return hud;
+  }
+
+  function patchHudInPlace(mount, model, focus, layout) {
+    const h = mount?.hudRefs;
+    if (!h) return;
+    const branchSuffix = model.branch ? ` @ ${model.branch}` : '';
+    const repoTxt = `${model.repoName}${branchSuffix}`;
+    if (h.repoEl.textContent !== repoTxt) h.repoEl.textContent = repoTxt;
+    const swTxt = `${model.swarms.length} swarms · ${model.links.length} links`;
+    if (h.swarmsEl.textContent !== swTxt) h.swarmsEl.textContent = swTxt;
+    const layTxt = layout === 'metro' ? 'Metro' : 'Portals';
+    if (h.layoutEl.textContent !== layTxt) h.layoutEl.textContent = layTxt;
+
+    if (model.overlaps.length > 0) {
+      const ovTxt = `${model.overlaps.length} overlap${model.overlaps.length === 1 ? '' : 's'}`;
+      if (!h.overlapEl) {
+        h.overlapEl = htmlNode('span', { class: 'ws-hud-chip is-warn' }, ovTxt);
+        h.stats.insertBefore(h.overlapEl, h.dirtyEl || h.layoutEl);
+      } else if (h.overlapEl.textContent !== ovTxt) {
+        h.overlapEl.textContent = ovTxt;
+      }
+    } else if (h.overlapEl) {
+      h.overlapEl.remove?.() || h.stats.removeChild?.(h.overlapEl);
+      h.overlapEl = null;
+    }
+
+    if (model.dirtyUnmerged) {
+      if (!h.dirtyEl) {
+        h.dirtyEl = htmlNode('span', { class: 'ws-hud-chip is-warn' }, 'Dirty unmerged');
+        h.stats.insertBefore(h.dirtyEl, h.layoutEl);
+      }
+    } else if (h.dirtyEl) {
+      h.dirtyEl.remove?.() || h.stats.removeChild?.(h.dirtyEl);
+      h.dirtyEl = null;
+    }
+  }
+
+  function patchWorkspaceSvgInPlace(mount, model) {
+    const refs = mount?.focusRefs;
+    if (!refs) return;
+    const swById = new Map();
+    for (const sw of model.swarms) swById.set(sw.swarm_id, sw);
+    if (refs.portalRefs) {
+      for (const r of refs.portalRefs) {
+        const sw = swById.get(r.swarmId);
+        if (!sw) continue;
+        const nextTitle = trimText(sw.title, r.titleLimit);
+        if (r.titleEl.textContent !== nextTitle) r.titleEl.textContent = nextTitle;
+        const metaParts = [
+          formatPct(sw.effective_pct),
+          `${sw.done_tasks}/${sw.total_tasks} tasks`,
+          `${sw.active_agents}/${sw.total_agents} ag`,
+          formatTok(sw.total_tokens),
+        ];
+        if (sw.branch) metaParts.push(trimText(sw.branch, 18));
+        const nextMeta = trimText(metaParts.join(' · '), r.metaLimit);
+        if (r.metaEl.textContent !== nextMeta) r.metaEl.textContent = nextMeta;
+        updateProgressCrown(r.crownEl, sw);
+        updateNestedMiniDag(r.miniGroupEl, sw);
+      }
+    }
+    if (refs.metroRefs) {
+      for (const r of refs.metroRefs) {
+        const sw = swById.get(r.swarmId);
+        if (!sw) continue;
+        const nextTitle = trimText(sw.title, 22);
+        if (r.titleEl.textContent !== nextTitle) r.titleEl.textContent = nextTitle;
+        const nextMeta = trimText(`${formatPct(sw.effective_pct)} · ${sw.done_tasks}/${sw.total_tasks} · ${formatTok(sw.total_tokens)}`, 27);
+        if (r.metaEl.textContent !== nextMeta) r.metaEl.textContent = nextMeta;
+        updateProgressCrown(r.crownEl, sw);
+        if (r.pillRefs) {
+          for (const node of (sw.nodes || [])) {
+            const pr = r.pillRefs.get(node.name);
+            if (!pr) continue;
+            const st = resolveStatusStyle(node.status);
+            pr.bgEl.setAttribute('stroke', st.color);
+            pr.dotEl.setAttribute('fill', st.color);
+            const nt = trimText(node.label || node.name, 19);
+            if (pr.titleEl.textContent !== nt) pr.titleEl.textContent = nt;
+          }
+        }
+      }
+    }
   }
 
   function renderEmptyScene(el, model) {
@@ -1216,6 +1360,7 @@
     const totalNodes = model.swarms.reduce((s, sw) => s + (sw.nodes?.length || 0), 0);
     const wantCanvas = !isEmpty && parsed.opts.preferCanvas !== false && (totalNodes > 24 || model.swarms.length > 12);
     const sceneSig = computeSceneSig(model, layout, rectW, waveOffset, wantCanvas);
+    const topoSig = isEmpty ? '' : computeTopoSig(model, layout, rectW, waveOffset, wantCanvas, focus.focusId);
 
     if (mount.sceneSig === sceneSig && ((isEmpty && mount.isEmpty) || (!isEmpty && (mount.svgEl || mount.canvasScene?.isSupported)))) {
       if (mount.appliedFocusId !== focus.focusId) {
@@ -1230,13 +1375,46 @@
       return mount;
     }
 
+    if (!isEmpty && mount.topoSig && mount.topoSig === topoSig) {
+      if (wantCanvas && mount.canvasScene?.isSupported) {
+        const built = buildWorkspaceCanvasScene(model, layout, rectW, waveOffset);
+        built.scene.selectedKey = focus.focusId;
+        if (typeof mount.canvasScene.updateVisuals === 'function') {
+          mount.canvasScene.updateVisuals(built.scene);
+        } else {
+          mount.canvasScene.setScene(built.scene);
+        }
+        mount.canvasHitToSwarm = built.hitToSwarm;
+        mount.sceneSig = sceneSig;
+        mount.appliedFocusId = focus.focusId;
+        patchHudInPlace(mount, model, focus, layout);
+        bindViewportInteractions(mount);
+        if (parsed.opts.preserveView || mount.userAdjusted) applyWorldTransform(mount);
+        else fitViewToContainer(mount);
+        return mount;
+      }
+      if (!wantCanvas && mount.svgEl && mount.focusRefs) {
+        patchWorkspaceSvgInPlace(mount, model);
+        mount.appliedFocusId = focus.focusId;
+        patchFocusInPlace(mount, focus);
+        patchHudInPlace(mount, model, focus, layout);
+        mount.sceneSig = sceneSig;
+        bindViewportInteractions(mount);
+        if (parsed.opts.preserveView || mount.userAdjusted) applyWorldTransform(mount);
+        else fitViewToContainer(mount);
+        return mount;
+      }
+    }
+
     if (mount.canvasScene) {
       mount.canvasScene.destroy();
       mount.canvasScene = null;
     }
     mount.canvasHitToSwarm = null;
+    mount.hudRefs = null;
     clearChildren(el);
     mount.sceneSig = sceneSig;
+    mount.topoSig = topoSig;
     mount.appliedFocusId = focus.focusId;
     mount.isEmpty = isEmpty;
 
@@ -1334,9 +1512,11 @@
       mount.opts = null;
       mount.focusRefs = null;
       mount.hudStatsEl = null;
+      mount.hudRefs = null;
       mount.focusClearBtn = null;
       mount.cachedRect = null;
       mount.sceneSig = '';
+      mount.topoSig = '';
       mount.appliedFocusId = '';
       mount.isEmpty = false;
       mountMap.delete(el);

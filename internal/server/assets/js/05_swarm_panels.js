@@ -43,9 +43,19 @@
   const latestFlightSeq = new Map();
   const boundPanelEls = new WeakSet();
   const panelScrollRafs = new WeakMap();
+  const boardPinTokens = new WeakMap();
   const DETAIL_TRACK_MAX = 256;
   let detailReqSeq = 0;
   let detailCacheRev = 0;
+  let membersListCache = null;
+  let membersTaskStatsCache = null;
+  let membersModelsSigCache = null;
+  let lastMemWin = null;
+  let boardListCache = null;
+  let boardMemberKeysCache = null;
+  let proofsListCache = null;
+  let bbListCache = null;
+  let lastBbWin = null;
 
   function computePanelWindow(total, scrollTop, clientHeight, cfg, anchorBottom = false) {
     if (total <= 0) return { start: 0, end: 0, topPx: 0, bottomPx: 0, virtualized: false };
@@ -1139,12 +1149,12 @@
     hide('btn-board-jump-latest', next);
   }
 
-  function pinBoardToBottom(feed, bw) {
+  function pinBoardToBottom(feed, bw, metrics = null) {
     if (!feed) return;
-    const sh = Number(feed.scrollHeight) || 0;
-    const ch = Number(feed.clientHeight) || 0;
+    const sh = metrics ? metrics.scrollHeight : (Number(feed.scrollHeight) || 0);
+    const ch = metrics ? metrics.clientHeight : (Number(feed.clientHeight) || 0);
+    const curTop = metrics ? metrics.scrollTop : (Number(feed.scrollTop) || 0);
     const targetTop = Math.max(0, sh - ch);
-    const curTop = Number(feed.scrollTop) || 0;
     if (Math.abs(curTop - targetTop) > 1) {
       if (bw) {
         bw.pinnedPending = true;
@@ -1153,6 +1163,26 @@
       feed.scrollTop = targetTop;
     }
     hide('btn-board-jump-latest');
+  }
+
+  function cancelPinBoardToBottom(feed) {
+    if (!feed) return;
+    const next = (boardPinTokens.get(feed) || 0) + 1;
+    boardPinTokens.set(feed, next);
+  }
+
+  function schedulePinBoardToBottom(feed, bw, sid) {
+    if (!feed) return;
+    const token = (boardPinTokens.get(feed) || 0) + 1;
+    boardPinTokens.set(feed, token);
+    const run = () => {
+      if (boardPinTokens.get(feed) !== token || feed.isConnected === false) return;
+      const curV = view();
+      if (curV.activeSwarm?.swarm_id !== sid || !curV.boardAutoScroll) return;
+      pinBoardToBottom(feed, bw);
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+    else run();
   }
 
   function bindBoardWindowControls(winBar, btnAll) {
@@ -1203,6 +1233,7 @@
           }
         }
         const near = isBoardNearBottom(feed);
+        if (!near) cancelPinBoardToBottom(feed);
         setBoardAutoScroll(sid, near);
         renderSwarmBoard();
       });
@@ -1294,38 +1325,24 @@
     const v = view();
     const [sw, feed] = [v.activeSwarm, qs('board-feed')];
     if (!sw || !feed || !isSubTabVisible('subtab-board')) return;
+    // Batch DOM layout reads before any writes (facet bar, datalist, window bar, feed innerHTML).
+    const feedScrollTop = Number(feed.scrollTop) || 0;
+    const feedClientHeight = Number(feed.clientHeight) || 0;
+    const feedScrollHeight = Number(feed.scrollHeight) || 0;
     const entries = v.boardEntries || [];
     const { channels, chanKey, threads, threadKey, firstSeq, headSeq } = getCachedBoardFacets(entries, v.boardChannel);
-    const [facetBar, chanBox, threadBox] = [qs('board-facet-bar'), qs('board-channel-pills'), qs('board-thread-pills')];
-    if (facetBar && chanBox && threadBox) {
-      bindFacetControls(facetBar);
-      facetBar.classList.toggle('hidden', !channels.length && !threads.length);
-      renderFacetBar(chanBox, 'chan', `${sw.swarm_id}|${v.boardChannel}|${chanKey}`,
-        channels, v.boardChannel, 'data-filter-channel', 'All channels', (c) => `#${esc(c)}`, `${sw.swarm_id}|chan`);
-      renderFacetBar(threadBox, 'thread', `${sw.swarm_id}|${v.boardChannel}|${v.boardThread}|${threadKey}`,
-        threads, v.boardThread, 'data-filter-thread', 'All threads', (t) => `thread:${esc(trim(t, 16))}`, `${sw.swarm_id}|thread`);
-    }
     const rawQ = (qs('board-filter-text')?.value ?? v.boardFilterText ?? '').trim().toLowerCase();
     const tokens = rawQ ? rawQ.split(/\s+/) : [];
     const memberMap = sw.members || {};
-    const memberKeys = Object.keys(memberMap);
+    let memberKeys;
+    if (boardMemberKeysCache && boardMemberKeysCache.ref === memberMap && hasStore()) {
+      memberKeys = boardMemberKeysCache.keys;
+    } else {
+      memberKeys = Object.keys(memberMap);
+      boardMemberKeysCache = { ref: memberMap, keys: memberKeys };
+    }
     const dlTok = tokens.find((tok) => tok.startsWith('@')) || '';
     const dlQuery = dlTok ? dlTok.slice(1) : rawQ;
-    const dlEl = qs('board-members-datalist');
-    const dlSig = `${sw.swarm_id}|${memberKeys.length}|${dlQuery}`;
-    if (dlEl && !sameDomKey(dlEl, 'dl', dlSig)) {
-      const dlList = [];
-      for (const name of memberKeys) {
-        if (!dlQuery || name.toLowerCase().includes(dlQuery)) {
-          const st = memberMap[name]?.state;
-          const rank = st === 'working' ? 0 : name === 'coordinator' ? 1 : st === 'waiting' ? 2 : 3;
-          dlList.push({ name, rank });
-        }
-      }
-      dlList.sort((a, b) => (a.rank - b.rank) || a.name.localeCompare(b.name));
-      dlEl.innerHTML = dlList.slice(0, DATALIST_CAP).map((item) => `<option value="@${esc(item.name)}">`).join('');
-    }
-    bindBoardFeedControls(feed);
     let authTok = '';
     let authMatch = '';
     for (const tok of tokens) {
@@ -1343,15 +1360,62 @@
       bw = { filterKey: bwFilterKey, lastStart: 0, pinnedPending: false, lastPinnedTop: 0 };
       boardWinState.set(sw.swarm_id, bw);
     }
+    let filtered;
+    if (
+      boardListCache
+      && boardListCache.rawRef === entries && boardListCache.len === entries.length
+      && boardListCache.firstSeq === firstSeq && boardListCache.headSeq === headSeq
+      && boardListCache.kind === v.boardKind && boardListCache.channel === v.boardChannel
+      && boardListCache.thread === v.boardThread && boardListCache.authMatch === authMatch
+      && boardListCache.textMatch === textMatch
+    ) {
+      filtered = boardListCache.filtered;
+    } else {
+      filtered = (!authMatch && !textMatch && !v.boardChannel && !v.boardThread && v.boardKind !== 'commitment' && v.boardKind !== 'chat')
+        ? entries
+        : entries.filter((e) => {
+          if ((v.boardKind === 'commitment' && e.kind !== 'commitment') || (v.boardKind === 'chat' && e.kind !== 'chat')) return false;
+          if ((v.boardChannel && e.channel !== v.boardChannel) || (v.boardThread && e.thread_id !== v.boardThread)) return false;
+          if (authMatch && String(e.author || '').toLowerCase() !== authMatch) return false;
+          return !textMatch || `@${e.author} ${e.action || ''} ${e.channel || ''} ${e.thread_id || ''} `
+            .concat(`${e.intent || ''} ${e.task_name || ''} ${e.accord_gate_id || ''} ${e.text || ''}`).toLowerCase().includes(textMatch);
+        });
+      boardListCache = {
+        rawRef: entries, len: entries.length, firstSeq, headSeq,
+        kind: v.boardKind, channel: v.boardChannel, thread: v.boardThread, authMatch, textMatch, filtered,
+      };
+    }
+    const anchorBottom = Boolean(v.boardAutoScroll);
+    const win = computePanelWindow(filtered.length, feedScrollTop, feedClientHeight, BOARD_WIN_CFG, anchorBottom);
+    bw.lastStart = win.start;
+    const [facetBar, chanBox, threadBox] = [qs('board-facet-bar'), qs('board-channel-pills'), qs('board-thread-pills')];
+    if (facetBar && chanBox && threadBox) {
+      bindFacetControls(facetBar);
+      const wantHidden = !channels.length && !threads.length;
+      if (facetBar.classList.contains('hidden') !== wantHidden) facetBar.classList.toggle('hidden', wantHidden);
+      renderFacetBar(chanBox, 'chan', `${sw.swarm_id}|${v.boardChannel}|${chanKey}`,
+        channels, v.boardChannel, 'data-filter-channel', 'All channels', (c) => `#${esc(c)}`, `${sw.swarm_id}|chan`);
+      renderFacetBar(threadBox, 'thread', `${sw.swarm_id}|${v.boardChannel}|${v.boardThread}|${threadKey}`,
+        threads, v.boardThread, 'data-filter-thread', 'All threads', (t) => `thread:${esc(trim(t, 16))}`, `${sw.swarm_id}|thread`);
+    }
+    const dlEl = qs('board-members-datalist');
+    const dlSig = `${sw.swarm_id}|${memberKeys.length}|${dlQuery}`;
+    if (dlEl && !sameDomKey(dlEl, 'dl', dlSig)) {
+      const dlList = [];
+      for (const name of memberKeys) {
+        if (!dlQuery || name.toLowerCase().includes(dlQuery)) {
+          const st = memberMap[name]?.state;
+          const rank = st === 'working' ? 0 : name === 'coordinator' ? 1 : st === 'waiting' ? 2 : 3;
+          dlList.push({ name, rank });
+        }
+      }
+      dlList.sort((a, b) => (a.rank - b.rank) || a.name.localeCompare(b.name));
+      dlEl.innerHTML = dlList.slice(0, DATALIST_CAP).map((item) => `<option value="@${esc(item.name)}">`).join('');
+    }
+    bindBoardFeedControls(feed);
     const [winBar, winInfo, btnAll] = [qs('board-window-bar'), qs('board-window-info'), qs('btn-board-show-all')];
-    const filtered = entries.filter((e) => {
-      if ((v.boardKind === 'commitment' && e.kind !== 'commitment') || (v.boardKind === 'chat' && e.kind !== 'chat')) return false;
-      if ((v.boardChannel && e.channel !== v.boardChannel) || (v.boardThread && e.thread_id !== v.boardThread)) return false;
-      if (authMatch && String(e.author || '').toLowerCase() !== authMatch) return false;
-      return !textMatch || `@${e.author} ${e.action || ''} ${e.channel || ''} ${e.thread_id || ''} `
-        .concat(`${e.intent || ''} ${e.task_name || ''} ${e.accord_gate_id || ''} ${e.text || ''}`).toLowerCase().includes(textMatch);
-    });
     if (!filtered.length) {
+      cancelPinBoardToBottom(feed);
       winBar?.classList.add('hidden');
       hide('btn-board-jump-latest');
       if (!sameDomKey(feed, 'board', `${bwFilterKey}|empty`)) {
@@ -1359,36 +1423,38 @@
       }
       return;
     }
-    const anchorBottom = Boolean(v.boardAutoScroll);
-    const win = computePanelWindow(filtered.length, feed.scrollTop, feed.clientHeight, BOARD_WIN_CFG, anchorBottom);
-    bw.lastStart = win.start;
-    const visible = filtered.slice(win.start, win.end);
     const olderRem = win.start;
     if (winBar) {
       bindBoardWindowControls(winBar, btnAll);
-      winBar.classList.toggle('hidden', filtered.length <= BOARD_WIN_CFG.defaultWindow);
-      const loadBtn = qs('btn-board-load-older');
-      if (loadBtn) {
-        loadBtn.classList.toggle('hidden', olderRem <= 0);
-        const step = Math.min(BOARD_WIN_CFG.defaultWindow, olderRem);
-        loadBtn.textContent = step > 0 ? `Load older (+${step})` : 'Load older';
+      const winBarSig = `${filtered.length}|${win.virtualized ? 1 : 0}|${win.start}:${win.end}|${v.boardShowAll ? 1 : 0}`;
+      if (!sameDomKey(winBar, 'bwin', winBarSig)) {
+        winBar.classList.toggle('hidden', filtered.length <= BOARD_WIN_CFG.defaultWindow);
+        const loadBtn = qs('btn-board-load-older');
+        if (loadBtn) {
+          loadBtn.classList.toggle('hidden', olderRem <= 0);
+          const step = Math.min(BOARD_WIN_CFG.defaultWindow, olderRem);
+          loadBtn.textContent = step > 0 ? `Load older (+${step})` : 'Load older';
+        }
+        if (winInfo) {
+          winInfo.textContent = win.virtualized
+            ? `Showing ${win.start + 1}–${win.end} of ${filtered.length} entries`
+            : `Showing all ${filtered.length} entries`;
+        }
+        if (btnAll) btnAll.textContent = v.boardShowAll ? `Show latest ${BOARD_WIN_CFG.defaultWindow}` : `Show all ${filtered.length}`;
       }
-      if (winInfo) {
-        winInfo.textContent = win.virtualized
-          ? `Showing ${win.start + 1}–${win.end} of ${filtered.length} entries`
-          : `Showing all ${filtered.length} entries`;
-      }
-      if (btnAll) btnAll.textContent = v.boardShowAll ? `Show latest ${BOARD_WIN_CFG.defaultWindow}` : `Show all ${filtered.length}`;
     }
-    const visFirstSeq = visible[0]?.seq || 0;
-    const visLastSeq = visible[visible.length - 1]?.seq || 0;
+    const visFirstSeq = filtered[win.start]?.seq || 0;
+    const visLastSeq = filtered[win.end - 1]?.seq || 0;
     const boardSig = `${bwFilterKey}|${firstSeq}:${headSeq}|${filtered.length}|${win.start}:${win.end}:${win.topPx}:${win.bottomPx}|${visFirstSeq}:${visLastSeq}`;
     if (sameDomKey(feed, 'board', boardSig)) {
-      if (anchorBottom) pinBoardToBottom(feed, bw);
+      if (anchorBottom) pinBoardToBottom(feed, bw, { scrollHeight: feedScrollHeight, clientHeight: feedClientHeight, scrollTop: feedScrollTop });
+      else cancelPinBoardToBottom(feed);
       return;
     }
+    const visible = filtered.slice(win.start, win.end);
     feed.innerHTML = `${spacerHtml(win, 'top')}${visible.map(buildBoardEntryHtml).join('')}${spacerHtml(win, 'bottom')}`;
-    if (anchorBottom) pinBoardToBottom(feed, bw);
+    if (anchorBottom) schedulePinBoardToBottom(feed, bw, sw.swarm_id);
+    else cancelPinBoardToBottom(feed);
   }
 
   function bindMembersListControls(list) {
@@ -1407,71 +1473,139 @@
     const [sw, list, activeEl] = [v.activeSwarm, qs('members-list'), document.activeElement];
     if (!sw || !list || (activeEl && list.contains(activeEl) && activeEl.tagName === 'SELECT') || !isSubTabVisible('subtab-members')) return;
     bindMembersListControls(list);
-    const rank = { working: 0, waiting: 1, killed: 2 };
-    const allM = Object.values(sw.members || {}).sort((a, b) => (a.name === 'coordinator' ? -1 : b.name === 'coordinator' ? 1
-      : ((rank[a.state] ?? 1) - (rank[b.state] ?? 1)) || a.name.localeCompare(b.name)));
-    let workingCount = 0;
-    let workerCount = 0;
-    let verifierCount = 0;
-    for (let i = 0; i < allM.length; i += 1) {
-      const itemM = allM[i];
-      if (itemM.state === 'working') workingCount += 1;
-      if (itemM.role === 'verifier') verifierCount += 1;
-      else if (itemM.name !== 'coordinator' && itemM.role !== 'coordinator') workerCount += 1;
-    }
-    const [stF, q] = [v.memberStateFilter || 'all', (qs('mem-filter-text')?.value ?? v.memberFilterText ?? '').trim().toLowerCase()];
-    hide('members-toolbar', allM.length <= 4 && stF === 'all' && !q);
-    const allBtn = qs('subtab-members')?.querySelector?.('[data-mem-state="all"]') || document.querySelector?.('[data-mem-state="all"]');
-    const workBtn = qs('subtab-members')?.querySelector?.('[data-mem-state="working"]') || document.querySelector?.('[data-mem-state="working"]');
-    if (allBtn) allBtn.textContent = allM.length > 4 ? `All (${allM.length})` : 'All';
-    if (workBtn) workBtn.textContent = allM.length > 4 ? `Working (${workingCount})` : 'Working';
-    const toolbar = qs('members-toolbar');
-    if (toolbar && allM.length > 4 && typeof document?.createElement === 'function') {
-      let roleEl = qs('members-role-summary');
-      if (!roleEl) {
-        roleEl = document.createElement('span');
-        roleEl.id = 'members-role-summary';
-        roleEl.className = 'muted-text tnum members-role-summary';
-        toolbar.appendChild(roleEl);
+    // Read scroll geometry before any DOM writes (toolbar text/appendChild, scrollTop reset).
+    const prevScrollTop = Number(list.scrollTop) || 0;
+    const clientHeight = Number(list.clientHeight) || 0;
+    const rawMembers = sw.members || {};
+    const rawTasks = sw.tasks || {};
+    const inStore = hasStore();
+    let taskStatsHit = Boolean(membersTaskStatsCache && membersTaskStatsCache.tasksRef === rawTasks && inStore);
+    if (!taskStatsHit) {
+      const activeByA = {};
+      const doneByA = {};
+      const reviewsByW = {};
+      for (const t of Object.values(rawTasks)) {
+        if (t.assignee && (t.status === 'active' || t.status === 'reported')) activeByA[t.assignee] = t;
+        if (t.assignee && t.status === 'accepted') doneByA[t.assignee] = (doneByA[t.assignee] || 0) + 1;
+        for (const r of (t.reviews || [])) if (r?.witness) reviewsByW[r.witness] = (reviewsByW[r.witness] || 0) + 1;
       }
-      roleEl.textContent = `${workerCount} worker${workerCount === 1 ? '' : 's'} · ${verifierCount} verifier${verifierCount === 1 ? '' : 's'}`;
-    } else if (qs('members-role-summary')) {
-      qs('members-role-summary').textContent = '';
+      membersTaskStatsCache = { tasksRef: rawTasks, activeByA, doneByA, reviewsByW };
     }
-    const activeByA = {};
-    const doneByA = {};
-    const reviewsByW = {};
-    for (const t of Object.values(sw.tasks || {})) {
-      if (t.assignee && (t.status === 'active' || t.status === 'reported')) activeByA[t.assignee] = t;
-      if (t.assignee && t.status === 'accepted') doneByA[t.assignee] = (doneByA[t.assignee] || 0) + 1;
-      for (const r of (t.reviews || [])) if (r?.witness) reviewsByW[r.witness] = (reviewsByW[r.witness] || 0) + 1;
+    const { activeByA, doneByA, reviewsByW } = membersTaskStatsCache;
+    const [stF, q] = [v.memberStateFilter || 'all', (qs('mem-filter-text')?.value ?? v.memberFilterText ?? '').trim().toLowerCase()];
+    let mc = membersListCache;
+    let baseHit = Boolean(mc && mc.rawRef === rawMembers);
+    if (baseHit && !inStore) {
+      const keyLen = Object.keys(rawMembers).length;
+      if (keyLen !== mc.allM.length) baseHit = false;
+      else {
+        for (let i = 0; i < mc.allM.length; i += 1) {
+          const cm = mc.allM[i];
+          if (rawMembers[cm.name] !== cm || cm.state !== mc.states[i]) { baseHit = false; break; }
+        }
+      }
     }
-    const pendingSet = pendingMembersSet(sw);
-    const filtered = allM.filter((m) => (stF !== 'working' || m.state === 'working') && (!q
-      || `@${m.name} ${m.role} ${m.model_label || ''} ${m.bucket_id || ''} ${m.original_model || ''} ${activeByA[m.name]?.name || ''} ${m.state || ''}`.toLowerCase().includes(q)));
+    let allM, workingCount, workerCount, verifierCount, states;
+    if (baseHit) {
+      ({ allM, workingCount, workerCount, verifierCount, states } = mc);
+    } else {
+      const rank = { working: 0, waiting: 1, killed: 2 };
+      allM = Object.values(rawMembers).sort((a, b) => (a.name === 'coordinator' ? -1 : b.name === 'coordinator' ? 1
+        : ((rank[a.state] ?? 1) - (rank[b.state] ?? 1)) || a.name.localeCompare(b.name)));
+      workingCount = 0;
+      workerCount = 0;
+      verifierCount = 0;
+      states = inStore ? null : new Array(allM.length);
+      for (let i = 0; i < allM.length; i += 1) {
+        const itemM = allM[i];
+        if (itemM.state === 'working') workingCount += 1;
+        if (itemM.role === 'verifier') verifierCount += 1;
+        else if (itemM.name !== 'coordinator' && itemM.role !== 'coordinator') workerCount += 1;
+        if (states) states[i] = itemM.state;
+      }
+    }
+    const filterHit = Boolean(baseHit && mc.stF === stF && mc.q === q && (!q || (mc.tasksRef === rawTasks && inStore)));
+    const filtered = filterHit
+      ? mc.filtered
+      : (stF !== 'working' && !q)
+        ? allM
+        : allM.filter((m) => (stF !== 'working' || m.state === 'working') && (!q
+          || `@${m.name} ${m.role} ${m.model_label || ''} ${m.bucket_id || ''} ${m.original_model || ''} ${activeByA[m.name]?.name || ''} ${m.state || ''}`.toLowerCase().includes(q)));
+    if (!filterHit) {
+      membersListCache = {
+        rawRef: rawMembers, tasksRef: rawTasks, stF, q,
+        allM, workingCount, workerCount, verifierCount, states, filtered,
+      };
+      lastMemWin = null;
+    }
     const mFilterKey = `${sw.swarm_id}|${stF}|${q}`;
     let mw = memWinState.get(sw.swarm_id);
-    if (!mw || mw.filterKey !== mFilterKey) {
+    const resetScroll = !mw || mw.filterKey !== mFilterKey;
+    if (resetScroll) {
       mw = { filterKey: mFilterKey };
       memWinState.set(sw.swarm_id, mw);
-      list.scrollTop = 0;
     }
-    const win = computePanelWindow(filtered.length, list.scrollTop, list.clientHeight, MEM_WIN_CFG, false);
+    const effScrollTop = resetScroll ? 0 : prevScrollTop;
+    const win = computePanelWindow(filtered.length, effScrollTop, clientHeight, MEM_WIN_CFG, false);
+    if (resetScroll && prevScrollTop !== 0) list.scrollTop = 0;
+    const toolbar = qs('members-toolbar');
+    const tbKey = `${allM.length}:${workingCount}:${workerCount}:${verifierCount}:${stF}:${q}`;
+    if (!sameDomKey(toolbar || list, 'membar', tbKey)) {
+      hide('members-toolbar', allM.length <= 4 && stF === 'all' && !q);
+      const allBtn = qs('subtab-members')?.querySelector?.('[data-mem-state="all"]') || document.querySelector?.('[data-mem-state="all"]');
+      const workBtn = qs('subtab-members')?.querySelector?.('[data-mem-state="working"]') || document.querySelector?.('[data-mem-state="working"]');
+      if (allBtn) allBtn.textContent = allM.length > 4 ? `All (${allM.length})` : 'All';
+      if (workBtn) workBtn.textContent = allM.length > 4 ? `Working (${workingCount})` : 'Working';
+      if (toolbar && allM.length > 4 && typeof document?.createElement === 'function') {
+        let roleEl = qs('members-role-summary');
+        if (!roleEl) {
+          roleEl = document.createElement('span');
+          roleEl.id = 'members-role-summary';
+          roleEl.className = 'muted-text tnum members-role-summary';
+          toolbar.appendChild(roleEl);
+        }
+        roleEl.textContent = `${workerCount} worker${workerCount === 1 ? '' : 's'} · ${verifierCount} verifier${verifierCount === 1 ? '' : 's'}`;
+      } else if (qs('members-role-summary')) {
+        qs('members-role-summary').textContent = '';
+      }
+    }
+    const iconPack = N.ui?.getModelIconPack?.() || 'elements';
+    const remoteRun = isRemoteSwarm(sw);
+    const remoteHost = swarmHostLabel(sw);
+    if (
+      inStore && filterHit && taskStatsHit && lastMemWin
+      && lastMemWin.list === list && lastMemWin.sid === sw.swarm_id
+      && lastMemWin.remoteRun === remoteRun && lastMemWin.remoteHost === remoteHost
+      && lastMemWin.filterKey === mFilterKey && lastMemWin.total === filtered.length
+      && lastMemWin.start === win.start && lastMemWin.end === win.end
+      && lastMemWin.detailCacheRev === detailCacheRev && lastMemWin.iconPack === iconPack
+      && lastMemWin.usage === v.swarmUsage && lastMemWin.models === v.models
+      && lastMemWin.expanded === v.expandedMembers && lastMemWin.attention === sw.attention
+      && domKeyCache?.get?.(list)?.members !== undefined
+    ) return;
+    const pendingSet = pendingMembersSet(sw);
     const visibleM = filtered.slice(win.start, win.end);
-    const mSig = (v.models || []).map((x) => [x.model_enum || '', x.bucket_id || '', x.quota_known ? Math.round(x.quota_pct || 0) : '',
-      x.frozen ? 1 : 0, x.verifier_reserve_active ? 1 : 0, x.disabled ? 1 : 0, x.congestion_stale ? '' : (x.congestion_bucket || '')].join(':')).join(';');
+    const modelsArr = v.models || [];
+    let mSig;
+    if (membersModelsSigCache && membersModelsSigCache.ref === modelsArr && membersModelsSigCache.len === modelsArr.length) {
+      mSig = membersModelsSigCache.sig;
+    } else {
+      mSig = modelsArr.map((x) => [x.model_enum || '', x.bucket_id || '', x.quota_known ? Math.round(x.quota_pct || 0) : '',
+        x.frozen ? 1 : 0, x.verifier_reserve_active ? 1 : 0, x.disabled ? 1 : 0, x.congestion_stale ? '' : (x.congestion_bucket || '')].join(':')).join(';');
+      membersModelsSigCache = { ref: modelsArr, len: modelsArr.length, sig: mSig };
+    }
     const visSig = visibleM.map((m) => [m.name, m.state, m.model_enum || '', m.model_label || '', m.bucket_id || '',
       m.fallback_from_3p ? 1 : 0, m.original_model || '', m.horizontal_switches || 0, activeByA[m.name]?.name || '',
       pendingSet.has(m.name) ? 1 : 0, doneByA[m.name] || 0, reviewsByW[m.name] || 0].join(':')).join(',');
-    const iconPack = N.ui?.getModelIconPack?.() || 'elements';
     const usageSig = usagePayloadSig(v.swarmUsage);
-    const remoteRun = isRemoteSwarm(sw);
-    const baseSig = `${sw.swarm_id}|${remoteRun ? 1 : 0}|${swarmHostLabel(sw)}|${allM.length}:${workingCount}:${filtered.length}:${detailCacheRev}|${stF}|${q}|${iconPack}|${usageSig}|${mSig}|${sortedKeys(v.expandedMembers).join(',')}`;
+    const baseSig = `${sw.swarm_id}|${remoteRun ? 1 : 0}|${remoteHost}|${allM.length}:${workingCount}:${filtered.length}:${detailCacheRev}|${stF}|${q}|${iconPack}|${usageSig}|${mSig}|${sortedKeys(v.expandedMembers).join(',')}`;
     const sig = `${baseSig}|${win.start}:${win.end}:${win.topPx}:${win.bottomPx}|${visSig}`;
-    if (sameDomKey(list, 'members', sig)) {
-      N.gyro?.scan?.(list);
-      return;
-    }
+    lastMemWin = inStore ? {
+      list, sid: sw.swarm_id, remoteRun, remoteHost, filterKey: mFilterKey, total: filtered.length,
+      start: win.start, end: win.end, detailCacheRev, iconPack,
+      usage: v.swarmUsage, models: v.models, expanded: v.expandedMembers, attention: sw.attention,
+    } : null;
+    if (sameDomKey(list, 'members', sig)) return;
     if (!filtered.length) {
       list.innerHTML = emptyHint('No members match this filter.');
       return;
@@ -1584,6 +1718,16 @@
     bbEntryByKey.clear();
     proofRawCache.clear();
     proofRawCacheBytes = 0;
+    membersListCache = null;
+    membersTaskStatsCache = null;
+    membersModelsSigCache = null;
+    lastMemWin = null;
+    boardListCache = null;
+    boardMemberKeysCache = null;
+    proofsListCache = null;
+    bbListCache = null;
+    lastBbWin = null;
+    cancelPinBoardToBottom(qs('board-feed'));
     for (const id of [
       'members-list', 'board-feed', 'proofs-list', 'blackboard-list',
       'board-members-datalist', 'board-channel-pills', 'board-thread-pills',
@@ -1881,13 +2025,14 @@
     const [bar, txt, btn, list, v3Strip] = [qs('proofs-bar'), qs('proofs-summary-text'), qs('btn-run-verify'), qs('proofs-list'), qs('proofs-v3-strip')];
     if (!bar || !txt || !btn || !list || !isSubTabVisible('subtab-proofs')) return;
     bindProofsListControls(list);
+    const prevScrollTop = Number(list.scrollTop) || 0;
+    const clientHeight = Number(list.clientHeight) || 0;
     const items = rep?.items || [];
     const pKey = `${sw?.swarm_id || ''}|${rep?.verified_at_utc || 'none'}`;
-    if (proofWinState.get(sw?.swarm_id) !== pKey) {
-      proofWinState.set(sw?.swarm_id, pKey);
-      list.scrollTop = 0;
-    }
-    const win = computePanelWindow(items.length, list.scrollTop, list.clientHeight, PROOF_WIN_CFG, false);
+    const resetScroll = proofWinState.get(sw?.swarm_id) !== pKey;
+    if (resetScroll) proofWinState.set(sw?.swarm_id, pKey);
+    const win = computePanelWindow(items.length, resetScroll ? 0 : prevScrollTop, clientHeight, PROOF_WIN_CFG, false);
+    if (resetScroll && prevScrollTop !== 0) list.scrollTop = 0;
     const remoteRun = isRemoteSwarm(sw);
     const sig = [
       sw?.swarm_id || '', remoteRun ? 1 : 0, (sw?.lineage?.child_swarm_ids || []).length, sw?.lineage?.depth || 0,
@@ -1934,9 +2079,19 @@
       list.innerHTML = '';
       return;
     }
-    const verifiedCount = items.filter((it) => it?.verified).length;
-    const handoffCount = items.filter((it) => !it?.kind || it.kind === 'task_handoff' || it.kind === 'streaming_work_report').length;
-    const accordCount = items.filter((it) => String(it?.kind || '').includes('accord')).length;
+    if (!proofsListCache || proofsListCache.rawRef !== items || proofsListCache.len !== items.length) {
+      let verifiedCount = 0;
+      let handoffCount = 0;
+      let accordCount = 0;
+      for (let i = 0; i < items.length; i += 1) {
+        const it = items[i];
+        if (it?.verified) verifiedCount += 1;
+        if (!it?.kind || it.kind === 'task_handoff' || it.kind === 'streaming_work_report') handoffCount += 1;
+        if (String(it?.kind || '').includes('accord')) accordCount += 1;
+      }
+      proofsListCache = { rawRef: items, len: items.length, verifiedCount, handoffCount, accordCount };
+    }
+    const { verifiedCount, handoffCount, accordCount } = proofsListCache;
     const summaryMetrics = [
       rep.all_verified
         ? `<span><strong class="tone-ok">${verifiedCount || rep.total_checked}/${rep.total_checked}</strong> verified</span>`
@@ -2056,12 +2211,15 @@
     ensureUiState();
     const v = view();
     const [sw, list, ancBtn] = [v.activeSwarm, qs('blackboard-list'), qs('btn-bb-ancestors')];
+    const canRender = Boolean(sw && list && isSubTabVisible('subtab-blackboard'));
+    const prevScrollTop = canRender ? (Number(list.scrollTop) || 0) : 0;
+    const clientHeight = canRender ? (Number(list.clientHeight) || 0) : 0;
     renderSubtabBadges();
-    if (!sw || !list || !isSubTabVisible('subtab-blackboard')) return;
+    if (!canRender) return;
     bindBlackboardListControls(list);
     const isChild = (sw.lineage?.depth || 0) > 0;
     const ancOn = v.bbIncludeAncestors === null ? isChild : Boolean(v.bbIncludeAncestors);
-    if (ancBtn) {
+    if (ancBtn && !sameDomKey(ancBtn, 'bbanc', `${isChild ? 1 : 0}:${ancOn ? 1 : 0}`)) {
       ancBtn.classList.toggle('hidden', !isChild);
       ancBtn.textContent = ancOn ? 'Ancestors: On' : 'Ancestors: Off';
       ancBtn.setAttribute('aria-pressed', String(ancOn));
@@ -2069,18 +2227,41 @@
     const q = (qs('bb-filter-text')?.value ?? v.bbFilterText ?? '').trim().toLowerCase();
     const bbKind = v.bbKind || '';
     const bbEntries = v.bbEntries || [];
-    const filtered = bbEntries.filter((e) => (!bbKind || e.kind === bbKind)
-      && (!q || `${e.id} ${e.kind} ${e.domain} ${e.title} ${e.body} ${e.author} ${(e.files || []).join(' ')}`.toLowerCase().includes(q)));
-    const bbFKey = `${sw.swarm_id}|${ancOn ? 1 : 0}|${bbKind}|${q}`;
-    if (bbWinState.get(sw.swarm_id) !== bbFKey) {
-      bbWinState.set(sw.swarm_id, bbFKey);
-      list.scrollTop = 0;
+    const bbFirst = bbEntries.length ? `${bbEntries[0]?.id || ''}:${bbEntries[0]?.seq || 0}` : '';
+    const bbLast = bbEntries.length ? `${bbEntries[bbEntries.length - 1]?.id || ''}:${bbEntries[bbEntries.length - 1]?.seq || 0}` : '';
+    const bbCacheHit = Boolean(
+      bbListCache && bbListCache.rawRef === bbEntries && bbListCache.len === bbEntries.length
+      && bbListCache.firstKey === bbFirst && bbListCache.lastKey === bbLast
+      && bbListCache.kind === bbKind && bbListCache.q === q
+    );
+    const filtered = bbCacheHit
+      ? bbListCache.filtered
+      : (!bbKind && !q)
+        ? bbEntries
+        : bbEntries.filter((e) => (!bbKind || e.kind === bbKind)
+          && (!q || `${e.id} ${e.kind} ${e.domain} ${e.title} ${e.body} ${e.author} ${(e.files || []).join(' ')}`.toLowerCase().includes(q)));
+    if (!bbCacheHit) {
+      bbListCache = { rawRef: bbEntries, len: bbEntries.length, firstKey: bbFirst, lastKey: bbLast, kind: bbKind, q, filtered };
+      lastBbWin = null;
     }
-    const win = computePanelWindow(filtered.length, list.scrollTop, list.clientHeight, BB_WIN_CFG, false);
-    const visibleBb = filtered.slice(win.start, win.end);
+    const bbFKey = `${sw.swarm_id}|${ancOn ? 1 : 0}|${bbKind}|${q}`;
+    const resetScroll = bbWinState.get(sw.swarm_id) !== bbFKey;
+    if (resetScroll) bbWinState.set(sw.swarm_id, bbFKey);
+    const win = computePanelWindow(filtered.length, resetScroll ? 0 : prevScrollTop, clientHeight, BB_WIN_CFG, false);
+    if (resetScroll && prevScrollTop !== 0) list.scrollTop = 0;
     const expBb = v.expandedBlackboard;
+    const inStore = hasStore();
+    if (
+      inStore && bbCacheHit && lastBbWin
+      && lastBbWin.list === list && lastBbWin.fKey === bbFKey
+      && lastBbWin.total === filtered.length && lastBbWin.start === win.start
+      && lastBbWin.end === win.end && lastBbWin.expBb === expBb
+      && domKeyCache?.get?.(list)?.blackboard !== undefined
+    ) return;
+    const visibleBb = filtered.slice(win.start, win.end);
     const sig = `${bbFKey}|${filtered.length}|${win.start}:${win.end}:${win.topPx}:${win.bottomPx}|${sortedKeys(expBb).join(',')}|`
       + visibleBb.map((e) => `${e.swarm_id}:${e.id}:${e.seq}:${e.status || ''}:${e.entry_sha256 || ''}`).join(';');
+    lastBbWin = inStore ? { list, fKey: bbFKey, total: filtered.length, start: win.start, end: win.end, expBb } : null;
     if (sameDomKey(list, 'blackboard', sig)) return;
     bbEntryByKey.clear();
     if (!filtered.length) {

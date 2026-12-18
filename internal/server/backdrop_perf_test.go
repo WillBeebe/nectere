@@ -162,7 +162,7 @@ function makeMockEl(tag) {
       if (kind === '2d') {
         this._ctxMode = '2d';
         return {
-          setTransform() {}, clearRect() {}, fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {},
+          setTransform() {}, translate() {}, clearRect() {}, fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {},
           arc() {}, fill() {}, stroke() {}, save() {}, restore() {}, roundRect() {}, arcTo() {}, closePath() {},
           drawImage() {},
           createRadialGradient: () => ({ addColorStop() {} }),
@@ -389,7 +389,7 @@ function makeMockEl(tag) {
         el._ctxMode = '2d';
         ctx2dCount++;
         return {
-          setTransform() {}, clearRect() {}, fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {},
+          setTransform() {}, translate() {}, clearRect() {}, fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {},
           arc() {}, fill() {}, stroke() {}, save() {}, restore() {}, closePath() {},
         };
       }
@@ -866,4 +866,210 @@ assert(destroyedCtrls === 2, 'second show(false) must destroy second controller'
 		"assets/js/05_example_plan.js",
 	}
 	runJSHarness(t, "backdrop_gyro_overlay_celestial_example", assets, true, prelude, body)
+}
+
+func TestBackdrop_ReplayModalAndSwiftShaderLowPowerRuntime(t *testing.T) {
+	prelude := `
+let fakeNow = 1000;
+let nextTimerId = 1;
+const timers = new Map();
+const rafQueue = [];
+globalThis.performance = { now: () => fakeNow };
+globalThis.requestAnimationFrame = (fn) => { rafQueue.push(fn); return rafQueue.length; };
+globalThis.cancelAnimationFrame = () => {};
+globalThis.setTimeout = (fn, ms) => { const id = nextTimerId++; timers.set(id, { fn, at: fakeNow + (ms || 0) }); return id; };
+globalThis.clearTimeout = (id) => { timers.delete(id); };
+globalThis.advanceClock = (ms) => {
+  fakeNow += ms;
+  for (const [id, t] of [...timers.entries()]) {
+    if (t.at <= fakeNow) { timers.delete(id); t.fn(); }
+  }
+  while (rafQueue.length) rafQueue.shift()(fakeNow);
+};
+globalThis.matchMedia = () => ({ matches: false });
+const lsData = new Map([['nectere_graph_bg_theme', 'krypton']]);
+globalThis.localStorage = {
+  getItem: (k) => (lsData.has(k) ? lsData.get(k) : null),
+  setItem: (k, v) => lsData.set(k, String(v)),
+  removeItem: (k) => lsData.delete(k),
+};
+
+const moRecords = [];
+globalThis.MutationObserver = class {
+  constructor(cb) { this.cb = cb; this.targets = []; moRecords.push(this); }
+  observe(el, opts) { this.targets.push({ el, opts }); }
+  disconnect() {}
+};
+
+const glCalls = {
+  created: 0, draws: 0, fboCreated: 0, texCreated: 0, progCreated: 0, lostCtx: 0,
+  rendererStr: 'ANGLE (Apple, Apple M3 Pro, OpenGL 4.1)',
+  enableFbo: true,
+};
+function makeMockGL() {
+  glCalls.created++;
+  return {
+    VERTEX_SHADER: 1, FRAGMENT_SHADER: 2, COMPILE_STATUS: 3, LINK_STATUS: 4,
+    ARRAY_BUFFER: 5, STATIC_DRAW: 6, FLOAT: 7, TEXTURE0: 8, TEXTURE1: 9, TEXTURE_2D: 10,
+    UNPACK_ALIGNMENT: 11, TEXTURE_MIN_FILTER: 12, TEXTURE_MAG_FILTER: 13,
+    NEAREST: 14, LINEAR: 15, TEXTURE_WRAP_S: 16, TEXTURE_WRAP_T: 17, CLAMP_TO_EDGE: 18,
+    RGBA: 19, UNSIGNED_BYTE: 20, TRIANGLE_STRIP: 21,
+    FRAMEBUFFER: 22, COLOR_ATTACHMENT0: 23, FRAMEBUFFER_COMPLETE: 24,
+    createShader: () => ({}), shaderSource: () => {}, compileShader: () => {},
+    getShaderParameter: () => true, deleteShader: () => {},
+    createProgram: () => { glCalls.progCreated++; return {}; },
+    attachShader: () => {}, linkProgram: () => {},
+    getProgramParameter: () => true, deleteProgram: () => {},
+    createBuffer: () => ({}), bindBuffer: () => {}, bufferData: () => {}, deleteBuffer: () => {},
+    getAttribLocation: () => 0, enableVertexAttribArray: () => {}, vertexAttribPointer: () => {},
+    createTexture: () => { glCalls.texCreated++; return {}; },
+    activeTexture: () => {}, bindTexture: () => {}, pixelStorei: () => {}, texParameteri: () => {}, texImage2D: () => {}, deleteTexture: () => {},
+    createFramebuffer: () => { glCalls.fboCreated++; return {}; },
+    bindFramebuffer: () => {}, framebufferTexture2D: () => {},
+    checkFramebufferStatus: () => (glCalls.enableFbo ? 24 : 0),
+    deleteFramebuffer: () => {},
+    getUniformLocation: (_, name) => name, viewport: () => {}, useProgram: () => {},
+    uniform1i: () => {}, uniform1f: () => {}, uniform2f: () => {}, uniform3f: () => {}, uniform4f: () => {}, uniform4fv: () => {},
+    drawArrays: () => { glCalls.draws++; },
+    getParameter: (p) => (p === 0x9246 ? glCalls.rendererStr : ''),
+    getExtension: (name) => {
+      if (name === 'WEBGL_lose_context') return { loseContext: () => { glCalls.lostCtx++; } };
+      if (name === 'WEBGL_debug_renderer_info') return { UNMASKED_RENDERER_WEBGL: 0x9246 };
+      return null;
+    },
+  };
+}
+
+const byId = {};
+function makeMockEl(tag) {
+  const attrs = {};
+  const classes = new Set();
+  const listeners = new Map();
+  const el = {
+    tagName: String(tag).toUpperCase(), id: '', style: {}, dataset: {}, className: '',
+    isConnected: true, open: false, width: 0, height: 0, clientWidth: 1280, clientHeight: 720,
+    scrollLeft: 0, scrollTop: 0, children: [], parentNode: null, parentElement: null, firstChild: null,
+    classList: { contains: (c) => classes.has(c), add: (c) => classes.add(c), remove: (c) => classes.delete(c), toggle: () => {} },
+    setAttribute: (k, v) => { attrs[k] = String(v); },
+    removeAttribute: (k) => { delete attrs[k]; },
+    getAttribute: (k) => (k in attrs ? attrs[k] : null),
+    addEventListener: (ev, fn) => { if (!listeners.has(ev)) listeners.set(ev, []); listeners.get(ev).push(fn); },
+    removeEventListener: (ev, fn) => { const a = listeners.get(ev); if (a) listeners.set(ev, a.filter((x) => x !== fn)); },
+    appendChild(c) { c.parentNode = el; c.parentElement = el; el.children.push(c); el.firstChild = el.children[0] || null; return c; },
+    removeChild(c) { el.children = el.children.filter((x) => x !== c); c.parentNode = null; el.firstChild = el.children[0] || null; },
+    insertBefore(c) { c.parentNode = el; c.parentElement = el; el.children.unshift(c); el.firstChild = el.children[0] || null; return c; },
+    remove() { el.isConnected = false; },
+    closest: () => null,
+    querySelectorAll: () => [],
+    getBoundingClientRect() { return { left: 0, top: 0, width: el.clientWidth, height: el.clientHeight }; },
+    getContext(kind) {
+      if (this._ctxMode && this._ctxMode !== kind) return null;
+      if (kind === 'webgl') { this._ctxMode = 'webgl'; return makeMockGL(); }
+      if (kind === '2d') {
+        this._ctxMode = '2d';
+        return {
+          setTransform() {}, translate() {}, clearRect() {}, fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {},
+          arc() {}, fill() {}, stroke() {}, save() {}, restore() {}, roundRect() {}, arcTo() {}, closePath() {},
+          drawImage() {},
+          createRadialGradient: () => ({ addColorStop() {} }),
+          createLinearGradient: () => ({ addColorStop() {} }),
+        };
+      }
+      return null;
+    },
+  };
+  return el;
+}
+
+const dlgReplay = makeMockEl('dialog');
+dlgReplay.id = 'replay';
+byId['replay'] = dlgReplay;
+
+globalThis.document = {
+  hidden: false,
+  documentElement: makeMockEl('html'),
+  getElementById: (id) => byId[id] || null,
+  createElement: (tag) => makeMockEl(tag),
+  createElementNS: (_, tag) => makeMockEl(tag),
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener: () => {},
+  removeEventListener: () => {},
+};
+`
+
+	body := `
+const N = window.__nectere;
+const G = N._graphInternals;
+
+// 1) 2-pass WebGL FBO active on hardware GPU & example-plan does not overwrite primary N.livingGrid
+const surface = makeMockEl('div');
+const viewport = makeMockEl('div'); viewport.parentElement = surface;
+const svg = makeMockEl('svg');
+const lg = G.createLivingAsciiGrid(viewport, svg);
+assert(lg.getPerfStats().webgl === true && glCalls.fboCreated >= 1 && glCalls.texCreated >= 2 && glCalls.progCreated >= 2,
+  'expected 2-pass WebGL FBO init on hardware GL, fbos=' + glCalls.fboCreated + ' tex=' + glCalls.texCreated + ' prog=' + glCalls.progCreated);
+assert(N.livingGrid === lg, 'primary livingGrid set');
+
+const exSurf = makeMockEl('div');
+const exVp = makeMockEl('div'); exVp.parentElement = exSurf;
+const exLg = G.createLivingAsciiGrid(exVp, makeMockEl('svg'), { isPrimary: false });
+assert(N.livingGrid === lg, 'secondary example-plan livingGrid must not overwrite N.livingGrid');
+exLg.destroy();
+assert(N.livingGrid === lg, 'destroying secondary livingGrid must not null primary N.livingGrid');
+
+// 2) #replay open pauses backdrop/gyro, sets data-ui-paused=1, soft-releases without loseContext, and resumes on close
+const ovCv = makeMockEl('canvas');
+ovCv.clientWidth = 3840; ovCv.clientHeight = 2160;
+const ovEntries = [{ key: 'k1', elKey: 'kr', x: 40, y: 40, size: 28, seed: 's1', priority: 100 }];
+assert(N.gyro.setOverlayHost('main', ovCv, () => ovEntries) === true, 'setOverlayHost active');
+assert(ovCv.width * ovCv.height <= 700000 && ovCv.width * ovCv.height > 0,
+  'shared gyro overlay pixel area must cap at <=700000 px on 4K, got ' + (ovCv.width * ovCv.height));
+
+const lostBeforeReplay = glCalls.lostCtx;
+const canvasBeforeReplay = surface.children[0];
+dlgReplay.open = true;
+for (const m of moRecords) if (m.targets.some((x) => x.el === dlgReplay)) m.cb();
+assert(N.isPlanDetailOpen() === true && N.graph.isPlanDetailOpen() === true, '#replay open must make isPlanDetailOpen() true');
+assert(document.documentElement.getAttribute('data-ui-paused') === '1', '#replay open must set data-ui-paused=1');
+assert(ovCv.width === 0 && ovCv.height === 0, '#replay open must zero gyro overlay canvas');
+advanceClock(350);
+assert(lg.getPerfStats().backingW === 0 && lg.getPerfStats().backingH === 0, '#replay open must soft-release backdrop buffer after ~300ms');
+assert(glCalls.lostCtx === lostBeforeReplay && surface.children[0] === canvasBeforeReplay, 'modal soft-release must not loseContext or swap canvas');
+
+dlgReplay.open = false;
+for (const m of moRecords) if (m.targets.some((x) => x.el === dlgReplay)) m.cb();
+assert(N.graph.isPlanDetailOpen() === false, '#replay close must clear isPlanDetailOpen()');
+assert(!document.documentElement.getAttribute('data-ui-paused'), '#replay close must clear data-ui-paused');
+assert(lg.getPerfStats().backingW > 0 && ovCv.width > 0, '#replay close must resume backdrop and overlay canvas');
+
+// Empty overlay entries zeroes overlay canvas cleanly
+ovEntries.length = 0;
+N.gyro.tickOverlay('main');
+assert(ovCv.width === 0 && ovCv.height === 0, 'empty overlay entries must zero overlay canvas to 0x0');
+N.gyro.clearOverlayHost('main');
+
+// 3) SwiftShader renderer string triggers loseContext + software 2D fallback + data-low-power=1 without touching graph-bg pref
+lg.destroy();
+lsData.set(G.LA_STORAGE_KEY, 'krypton');
+glCalls.lostCtx = 0;
+glCalls.rendererStr = 'ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)';
+const swSurf = makeMockEl('div');
+const swVp = makeMockEl('div'); swVp.parentElement = swSurf;
+const swLg = G.createLivingAsciiGrid(swVp, makeMockEl('svg'));
+const swSt = swLg.getPerfStats();
+assert(glCalls.lostCtx >= 1, 'SwiftShader WebGL must call loseContext() immediately');
+assert(swSt.webgl === false && swLg.getTheme() === 'krypton', 'SwiftShader must fall back to 2D without overwriting saved theme');
+assert(lsData.get(G.LA_STORAGE_KEY) === 'krypton', 'SwiftShader fallback must preserve saved graph-bg pref in localStorage');
+assert(document.documentElement.getAttribute('data-low-power') === '1' && G.isLowPowerMode() === true, 'SwiftShader must set data-low-power=1');
+swLg.destroy();
+`
+
+	assets := []string{
+		"assets/js/01_format.js",
+		"assets/js/04_graph.js",
+		"assets/js/04_graph_atlas.js",
+		"assets/js/04_graph_backdrop.js",
+	}
+	runJSHarness(t, "backdrop_replay_modal_swiftshader", assets, true, prelude, body)
 }

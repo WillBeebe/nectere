@@ -596,12 +596,54 @@
 
   const MAX_CANVAS2D_CELLS = 4096;
   const STROKE_BIN_SHRINK_LEN = 1024;
+  const IS_LITTLE_ENDIAN = (() => {
+    try {
+      return new Uint8Array(new Uint32Array([0x01020304]).buffer)[0] === 4;
+    } catch (_) { return true; }
+  })();
+  const packRgba32 = IS_LITTLE_ENDIAN
+    ? (r, g, b, a) => (((a & 255) << 24) | ((b & 255) << 16) | ((g & 255) << 8) | (r & 255)) >>> 0
+    : (r, g, b, a) => (((r & 255) << 24) | ((g & 255) << 16) | ((b & 255) << 8) | (a & 255)) >>> 0;
 
   function resetStrokeBins(strokeBins) {
     if (!Array.isArray(strokeBins)) return;
     for (let bi = 0; bi < strokeBins.length; bi++) {
       if (!strokeBins[bi] || strokeBins[bi].length) strokeBins[bi] = [];
     }
+  }
+
+  function ensureBackdropPalette(lut2d, baseBg, curPri, curSec, curBright, light) {
+    const brR = Math.max(0, Math.min(255, Math.round(baseBg[0] * 255)));
+    const brG = Math.max(0, Math.min(255, Math.round(baseBg[1] * 255)));
+    const brB = Math.max(0, Math.min(255, Math.round(baseBg[2] * 255)));
+    const p0 = Math.round(curPri[0] * 255), p1 = Math.round(curPri[1] * 255), p2 = Math.round(curPri[2] * 255);
+    const s0 = Math.round(curSec[0] * 255), s1 = Math.round(curSec[1] * 255), s2 = Math.round(curSec[2] * 255);
+    const bQ = Math.round(curBright * 100);
+    const palKey = `${brR},${brG},${brB}|${p0},${p1},${p2}|${s0},${s1},${s2}|${bQ}|${light ? 1 : 0}`;
+    if (lut2d._palKey === palKey && typeof lut2d[0] === 'string' && lut2d._lut32) {
+      return lut2d;
+    }
+    lut2d._palKey = palKey;
+    lut2d._baseCss = `rgb(${brR},${brG},${brB})`;
+    lut2d._bgU32 = packRgba32(brR, brG, brB, 255);
+    if (!lut2d._lut32) lut2d._lut32 = new Uint32Array(16);
+    const brGain = curBright > 1 ? (1 + (curBright - 1) * 0.38) : 1;
+    const lMul = light ? 0.72 : 1;
+    for (let bi = 0; bi < 16; bi++) {
+      const fv = (bi + 0.5) / 16;
+      const mixS = Math.min(1, fv * 0.55);
+      const cr = Math.min(255, Math.round(((curPri[0] * (1 - mixS) + curSec[0] * mixS) * lMul * brGain) * 255));
+      const cg = Math.min(255, Math.round(((curPri[1] * (1 - mixS) + curSec[1] * mixS) * lMul * brGain) * 255));
+      const cb = Math.min(255, Math.round(((curPri[2] * (1 - mixS) + curSec[2] * mixS) * lMul * brGain) * 255));
+      const alphaNum = Math.max(0.03, Math.min(1, (light ? (0.14 + 0.32 * fv) : (0.18 + 0.46 * fv)) * curBright));
+      lut2d[bi] = `rgba(${cr},${cg},${cb},${alphaNum.toFixed(2)})`;
+      const invA = 1 - alphaNum;
+      const outR = Math.min(255, Math.round(brR * invA + cr * alphaNum));
+      const outG = Math.min(255, Math.round(brG * invA + cg * alphaNum));
+      const outB = Math.min(255, Math.round(brB * invA + cb * alphaNum));
+      lut2d._lut32[bi] = packRgba32(outR, outG, outB, 255);
+    }
+    return lut2d;
   }
 
   function drawBackdropCanvas2D(ctx2d, st) {
@@ -615,9 +657,36 @@
       resetStrokeBins(strokeBins);
       return 0;
     }
-    ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx2d.fillStyle = `rgb(${Math.round(baseBg[0] * 255)},${Math.round(baseBg[1] * 255)},${Math.round(baseBg[2] * 255)})`;
-    ctx2d.fillRect(0, 0, cssW, cssH);
+    ensureBackdropPalette(lut2d, baseBg, curPri, curSec, curBright, light);
+    const isStrokes = texture === 'strokes' || !activeAtlas?.spans;
+    const pw = (ctx2d.canvas && ctx2d.canvas.width > 0) ? ctx2d.canvas.width : (st.backingW || Math.max(1, Math.round(cssW * dpr)));
+    const ph = (ctx2d.canvas && ctx2d.canvas.height > 0) ? ctx2d.canvas.height : (st.backingH || Math.max(1, Math.round(cssH * dpr)));
+    const useImageData = !isStrokes
+      && typeof ctx2d.createImageData === 'function'
+      && typeof ctx2d.putImageData === 'function'
+      && pw > 0 && ph > 0;
+    let imgBuf = null;
+    let u32 = null;
+    let scaleX = 1;
+    let scaleY = 1;
+    if (useImageData) {
+      imgBuf = st.imgCache;
+      if (!imgBuf || imgBuf.w !== pw || imgBuf.h !== ph) {
+        const img = ctx2d.createImageData(pw, ph);
+        u32 = new Uint32Array(img.data.buffer);
+        imgBuf = { w: pw, h: ph, img, u32 };
+        st.imgCache = imgBuf;
+      } else {
+        u32 = imgBuf.u32;
+      }
+      u32.fill(lut2d._bgU32);
+      scaleX = pw / cssW;
+      scaleY = ph / cssH;
+    } else {
+      ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx2d.fillStyle = lut2d._baseCss;
+      ctx2d.fillRect(0, 0, cssW, cssH);
+    }
     const z = Math.max(0.65, Math.min(2.0, Number(zoom) || 1));
     let stepX = Math.max(10, Math.round(12 * z));
     let stepY = Math.max(13, Math.round(16 * z));
@@ -630,29 +699,22 @@
     const wx = Math.cos(curWindAng);
     const wy = Math.sin(curWindAng);
     const t = simTime * 0.14;
-    const brGain = curBright > 1 ? (1 + (curBright - 1) * 0.38) : 1;
-    const lMul = light ? 0.72 : 1;
-    for (let bi = 0; bi < 16; bi++) {
-      const fv = (bi + 0.5) / 16;
-      const mixS = Math.min(1, fv * 0.55);
-      const cr = Math.min(255, Math.round(((curPri[0] * (1 - mixS) + curSec[0] * mixS) * lMul * brGain) * 255));
-      const cg = Math.min(255, Math.round(((curPri[1] * (1 - mixS) + curSec[1] * mixS) * lMul * brGain) * 255));
-      const cb = Math.min(255, Math.round(((curPri[2] * (1 - mixS) + curSec[2] * mixS) * lMul * brGain) * 255));
-      const alpha = Math.max(0.03, Math.min(1, (light ? (0.14 + 0.32 * fv) : (0.18 + 0.46 * fv)) * curBright)).toFixed(2);
-      lut2d[bi] = `rgba(${cr},${cg},${cb},${alpha})`;
-    }
     const sloshMag = Math.hypot(sloshX, sloshY);
     const sloshAng = sloshMag > 0.02 ? Math.atan2(sloshY, sloshX) : curWindAng;
     const invW = 1 / Math.max(1, cssW);
     const invH = 1 / Math.max(1, cssH);
-    ctx2d.lineCap = 'round';
-    const isStrokes = texture === 'strokes' || !activeAtlas?.spans;
     if (isStrokes) {
+      ctx2d.lineCap = 'round';
+      for (let bi = 0; bi < 16; bi++) strokeBins[bi].length = 0;
+    } else if (!useImageData && Array.isArray(strokeBins)) {
       for (let bi = 0; bi < 16; bi++) strokeBins[bi].length = 0;
     } else {
       resetStrokeBins(strokeBins);
     }
-    let lastFill = '';
+    const lut32 = lut2d._lut32;
+    const dot = Math.max(1, 1.15 * z);
+    const dotPxX = useImageData ? Math.max(1, Math.round(dot * scaleX)) : 1;
+    const dotPxY = useImageData ? Math.max(1, Math.round(dot * scaleY)) : 1;
     let cellsDrawn = 0;
     for (let y = (originY % stepY) - stepY; y < cssH + stepY && cellsDrawn < MAX_CANVAS2D_CELLS; y += stepY) {
       const ny = y * invH - 0.5;
@@ -687,7 +749,6 @@
           const dy = Math.sin(ang) * len;
           strokeBins[bi].push(x - dx, y - dy, x + dx, y + dy);
         } else {
-          const colCss = lut2d[bi];
           const theta = ((Math.atan2(-Math.sin(ang), Math.cos(ang)) % Math.PI) + Math.PI) % Math.PI;
           const bin = Math.floor(theta / (Math.PI / LA_BINS) + 0.5) % LA_BINS;
           const idx = v > 0.14
@@ -695,13 +756,33 @@
             : Math.min(LA_RAMP.length - 1, Math.max(0, Math.floor(v * LA_RAMP.length)));
           const glyphSpans = activeAtlas.spans[idx];
           if (!glyphSpans || !glyphSpans.length) continue;
-          const dot = Math.max(1, 1.15 * z);
           const bx = x - (LA_CELL_W * dot) * 0.5;
           const by = y - (LA_CELL_H * dot) * 0.5;
-          if (colCss !== lastFill) { ctx2d.fillStyle = colCss; lastFill = colCss; }
-          for (let si = 0; si < glyphSpans.length; si++) {
-            const sp = glyphSpans[si];
-            ctx2d.fillRect(bx + sp[0] * dot, by + sp[1] * dot, sp[2] * dot, dot);
+          if (useImageData) {
+            const col32 = lut32[bi];
+            const pxBase = Math.round(bx * scaleX);
+            const pyBase = Math.round(by * scaleY);
+            for (let si = 0; si < glyphSpans.length; si++) {
+              const sp = glyphSpans[si];
+              const x0 = Math.max(0, pxBase + sp[0] * dotPxX);
+              const x1 = Math.min(pw, pxBase + (sp[0] + sp[2]) * dotPxX);
+              if (x1 <= x0) continue;
+              const y0 = Math.max(0, pyBase + sp[1] * dotPxY);
+              const y1 = Math.min(ph, pyBase + (sp[1] + 1) * dotPxY);
+              for (let py = y0; py < y1; py++) u32.fill(col32, py * pw + x0, py * pw + x1);
+            }
+          } else if (Array.isArray(strokeBins)) {
+            const binArr = strokeBins[bi];
+            for (let si = 0; si < glyphSpans.length; si++) {
+              const sp = glyphSpans[si];
+              binArr.push(bx + sp[0] * dot, by + sp[1] * dot, sp[2] * dot, dot);
+            }
+          } else {
+            ctx2d.fillStyle = lut2d[bi];
+            for (let si = 0; si < glyphSpans.length; si++) {
+              const sp = glyphSpans[si];
+              ctx2d.fillRect(bx + sp[0] * dot, by + sp[1] * dot, sp[2] * dot, dot);
+            }
           }
         }
       }
@@ -718,13 +799,73 @@
         if (segs.length > STROKE_BIN_SHRINK_LEN) strokeBins[bi] = [];
         else segs.length = 0;
       }
+    } else if (useImageData) {
+      ctx2d.putImageData(imgBuf.img, 0, 0);
+    } else if (Array.isArray(strokeBins)) {
+      for (let bi = 0; bi < 16; bi++) {
+        const rects = strokeBins[bi];
+        if (!rects.length) continue;
+        ctx2d.fillStyle = lut2d[bi];
+        for (let i = 0; i < rects.length; i += 4) {
+          ctx2d.fillRect(rects[i], rects[i + 1], rects[i + 2], rects[i + 3]);
+        }
+        if (rects.length > STROKE_BIN_SHRINK_LEN) strokeBins[bi] = [];
+        else rects.length = 0;
+      }
     }
     return cellsDrawn;
   }
 
-  function fillRadialHalo(ctx, cx, cy, r, stops) {
-    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
-    for (let i = 0; i < stops.length; i++) g.addColorStop(stops[i][0], stops[i][1]);
+  const GYRO_GRAD_REF = 64;
+  function buildNovaBodyGrad(ctx, coreHex, c2, c1) {
+    const body = ctx.createRadialGradient(0, 0, 0, 0, 0, GYRO_GRAD_REF);
+    body.addColorStop(0, coreHex);
+    body.addColorStop(0.48, rgbA(c2, 0.98));
+    body.addColorStop(1, rgbA(c1, 0.92));
+    return body;
+  }
+  function buildBoltBodyGrad(ctx, coreHex, c2, c1) {
+    const grad = ctx.createLinearGradient(0, -GYRO_GRAD_REF * 0.5, 0, GYRO_GRAD_REF * 0.5);
+    grad.addColorStop(0, coreHex);
+    grad.addColorStop(0.5, rgbA(c2, 0.98));
+    grad.addColorStop(1, rgbA(c1, 0.94));
+    return grad;
+  }
+  function buildNucleusBodyGrad(ctx, coreHex, c1) {
+    const body = ctx.createRadialGradient(-GYRO_GRAD_REF * 0.28, -GYRO_GRAD_REF * 0.28, GYRO_GRAD_REF * 0.1, 0, 0, GYRO_GRAD_REF);
+    body.addColorStop(0, coreHex);
+    body.addColorStop(0.55, rgbA(c1, 1));
+    body.addColorStop(1, rgbA(c1, 0.85));
+    return body;
+  }
+
+  function fillRadialHalo(ctx, cx, cy, r, stops, cacheKey) {
+    if (cacheKey && typeof G.fillScaledGyroRadial === 'function' && typeof ctx.transform === 'function') {
+      const sc = r / GYRO_GRAD_REF;
+      ctx.save();
+      ctx.transform(sc, 0, 0, sc, cx, cy);
+      ctx.fillStyle = G.getGyroCtxGrad(ctx, cacheKey, () => {
+        const g = ctx.createRadialGradient(0, 0, 0, 0, 0, GYRO_GRAD_REF);
+        for (let i = 0; i < stops.length; i++) g.addColorStop(stops[i][0], stops[i][1]);
+        return g;
+      });
+      ctx.beginPath();
+      ctx.arc(0, 0, GYRO_GRAD_REF, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      return;
+    }
+    const g = (cacheKey && typeof G.getGyroCtxGrad === 'function')
+      ? G.getGyroCtxGrad(ctx, `${cacheKey}|${Math.round(r)}`, () => {
+          const gr = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+          for (let i = 0; i < stops.length; i++) gr.addColorStop(stops[i][0], stops[i][1]);
+          return gr;
+        })
+      : (() => {
+          const gr = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+          for (let i = 0; i < stops.length; i++) gr.addColorStop(stops[i][0], stops[i][1]);
+          return gr;
+        })();
     ctx.fillStyle = g;
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
@@ -733,32 +874,54 @@
 
   function drawGyroCore(ctx, spec, cx, cy, s, c1, c2, core, coreHex, t) {
     ctx.save();
+    const cKey = `${spec.key}|${c1[0]},${c1[1]},${c1[2]}|${c2[0]},${c2[1]},${c2[2]}`;
+    const canScale = typeof ctx.transform === 'function';
     if (spec.coreType === 'nova') {
       const r = s * (0.21 + 0.012 * Math.sin(t * 2.4));
-      fillRadialHalo(ctx, cx, cy, r * 2.15, [[0, rgbA(core, 0.94)], [0.35, rgbA(c2, 0.56)], [0.7, rgbA(c1, 0.22)], [1, rgbA(c1, 0)]]);
+      fillRadialHalo(ctx, cx, cy, r * 2.15, [[0, rgbA(core, 0.94)], [0.35, rgbA(c2, 0.56)], [0.7, rgbA(c1, 0.22)], [1, rgbA(c1, 0)]], `nh|${cKey}`);
       const d = r * 0.27 * Math.SQRT1_2;
       ctx.beginPath();
       ctx.moveTo(cx, cy - r); ctx.lineTo(cx + d, cy - d); ctx.lineTo(cx + r, cy); ctx.lineTo(cx + d, cy + d);
       ctx.lineTo(cx, cy + r); ctx.lineTo(cx - d, cy + d); ctx.lineTo(cx - r, cy); ctx.lineTo(cx - d, cy - d);
       ctx.closePath();
-      const body = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
-      body.addColorStop(0, coreHex); body.addColorStop(0.48, rgbA(c2, 0.98)); body.addColorStop(1, rgbA(c1, 0.92));
-      ctx.fillStyle = body; ctx.fill();
+      if (canScale && typeof G.getGyroCtxGrad === 'function' && r > 0) {
+        const sc = r / GYRO_GRAD_REF;
+        ctx.save();
+        ctx.transform(sc, 0, 0, sc, cx, cy);
+        ctx.fillStyle = G.getGyroCtxGrad(ctx, `nb|${cKey}`, buildNovaBodyGrad, coreHex, c2, c1);
+        ctx.fill();
+        ctx.restore();
+      } else {
+        const body = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+        body.addColorStop(0, coreHex); body.addColorStop(0.48, rgbA(c2, 0.98)); body.addColorStop(1, rgbA(c1, 0.92));
+        ctx.fillStyle = body;
+        ctx.fill();
+      }
     } else if (spec.coreType === 'bolt') {
-      fillRadialHalo(ctx, cx, cy, s * 0.36, [[0, rgbA(core, 0.9)], [0.42, rgbA(c2, 0.52)], [0.75, rgbA(c1, 0.2)], [1, rgbA(c1, 0)]]);
+      fillRadialHalo(ctx, cx, cy, s * 0.36, [[0, rgbA(core, 0.9)], [0.42, rgbA(c2, 0.52)], [0.75, rgbA(c1, 0.2)], [1, rgbA(c1, 0)]], `bh|${cKey}`);
       const [w, h] = [s * 0.36, s * 0.56];
       const [x0, y0] = [cx - w * 0.5, cy - h * 0.5];
       ctx.beginPath();
       ctx.moveTo(x0 + 0.58 * w, y0); ctx.lineTo(x0, y0 + 0.56 * h); ctx.lineTo(x0 + 0.45 * w, y0 + 0.56 * h);
       ctx.lineTo(x0 + 0.36 * w, y0 + h); ctx.lineTo(x0 + w, y0 + 0.42 * h); ctx.lineTo(x0 + 0.54 * w, y0 + 0.42 * h);
       ctx.closePath();
-      const grad = ctx.createLinearGradient(cx, y0, cx, y0 + h);
-      grad.addColorStop(0, coreHex); grad.addColorStop(0.5, rgbA(c2, 0.98)); grad.addColorStop(1, rgbA(c1, 0.94));
-      ctx.fillStyle = grad; ctx.fill();
+      if (canScale && typeof G.getGyroCtxGrad === 'function' && h > 0) {
+        const sc = h / GYRO_GRAD_REF;
+        ctx.save();
+        ctx.transform(sc, 0, 0, sc, cx, cy);
+        ctx.fillStyle = G.getGyroCtxGrad(ctx, `bb|${cKey}`, buildBoltBodyGrad, coreHex, c2, c1);
+        ctx.fill();
+        ctx.restore();
+      } else {
+        const grad = ctx.createLinearGradient(cx, y0, cx, y0 + h);
+        grad.addColorStop(0, coreHex); grad.addColorStop(0.5, rgbA(c2, 0.98)); grad.addColorStop(1, rgbA(c1, 0.94));
+        ctx.fillStyle = grad;
+        ctx.fill();
+      }
       ctx.lineWidth = Math.max(0.5, s * 0.018); ctx.strokeStyle = rgbA(core, 0.82); ctx.stroke();
     } else if (spec.coreType === 'starburst') {
       const r = s * 0.2;
-      fillRadialHalo(ctx, cx, cy, r * 2.0, [[0, rgbA(core, 0.88)], [0.38, rgbA(c2, 0.5)], [0.74, rgbA(c1, 0.2)], [1, rgbA(c1, 0)]]);
+      fillRadialHalo(ctx, cx, cy, r * 2.0, [[0, rgbA(core, 0.88)], [0.38, rgbA(c2, 0.5)], [0.74, rgbA(c1, 0.2)], [1, rgbA(c1, 0)]], `sh|${cKey}`);
       const rot = t * 0.32;
       ctx.lineCap = 'round';
       for (let i = 0; i < 3; i++) {
@@ -772,10 +935,19 @@
       ctx.fillStyle = coreHex; ctx.beginPath(); ctx.arc(cx, cy, Math.max(1.3, s * 0.056), 0, Math.PI * 2); ctx.fill();
     } else {
       const r = Math.max(2.2, s * (spec.z >= 36 ? 0.072 : 0.07));
-      fillRadialHalo(ctx, cx, cy, r * 3.3, [[0, rgbA(core, 0.94)], [0.36, rgbA(c1, 0.56)], [1, rgbA(c1, 0)]]);
-      const body = ctx.createRadialGradient(cx - r * 0.28, cy - r * 0.28, r * 0.1, cx, cy, r);
-      body.addColorStop(0, coreHex); body.addColorStop(0.55, rgbA(c1, 1)); body.addColorStop(1, rgbA(c1, 0.85));
-      ctx.fillStyle = body; ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
+      fillRadialHalo(ctx, cx, cy, r * 3.3, [[0, rgbA(core, 0.94)], [0.36, rgbA(c1, 0.56)], [1, rgbA(c1, 0)]], `uh|${cKey}`);
+      if (canScale && typeof G.getGyroCtxGrad === 'function' && r > 0) {
+        const sc = r / GYRO_GRAD_REF;
+        ctx.save();
+        ctx.transform(sc, 0, 0, sc, cx, cy);
+        ctx.fillStyle = G.getGyroCtxGrad(ctx, `ub|${cKey}`, buildNucleusBodyGrad, coreHex, c1);
+        ctx.beginPath(); ctx.arc(0, 0, GYRO_GRAD_REF, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      } else {
+        const body = ctx.createRadialGradient(cx - r * 0.28, cy - r * 0.28, r * 0.1, cx, cy, r);
+        body.addColorStop(0, coreHex); body.addColorStop(0.55, rgbA(c1, 1)); body.addColorStop(1, rgbA(c1, 0.85));
+        ctx.fillStyle = body; ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
+      }
     }
     ctx.restore();
   }

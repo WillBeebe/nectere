@@ -1,6 +1,9 @@
 package server
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // scalePanelDOMHarness provides a Node/GJS-compatible lightweight DOM environment
 // with innerHTML write counters, child tracking, delegated event bubbling, and
@@ -1271,4 +1274,291 @@ runPromise((async () => {
 })());
 `
 	runJSHarness(t, "panels_scale_memory_100x", appJSFamilyModules("store", "format", "api", "ui", "graph", "swarm"), false, prelude, body)
+}
+
+func TestPanels_Opt6PanelsChromeCssPerf_JSRuntime(t *testing.T) {
+	cssBytes, err := embeddedAssets.ReadFile("assets/styles.css")
+	if err != nil {
+		t.Fatalf("read styles.css: %v", err)
+	}
+	css := string(cssBytes)
+	assertContainsAll(t, "styles.css", css,
+		".svg-sprite, .svg-sprite * { animation: none !important; }",
+		"dialog:not([open]) *",
+		".hidden *",
+		".subtab-panel:not(.active) *",
+		`html:is([data-ui-paused="1"], [data-host-occluded="1"]) .g-node.state-echo .node-echo { animation: none !important; opacity: 0 !important; }`,
+		`html[data-low-power="1"]`,
+		"svg.glyph.is-spinning",
+		".plan-dialog, #swarm-details-drawer, #sw-inspector-panel { contain: layout style paint; }",
+		".tab-panel { contain: style; }",
+	)
+	if strings.Contains(css, "dock-ball-bounce") {
+		t.Fatalf("styles.css must not retain SVG child transform animation dock-ball-bounce")
+	}
+	if idx := strings.Index(css, ".glyph-spinner-arc {"); idx >= 0 {
+		end := idx + 120
+		if end > len(css) {
+			end = len(css)
+		}
+		if strings.Contains(css[idx:end], "arc-spin") {
+			t.Fatalf(".glyph-spinner-arc must not animate arc-spin directly on SVG child path")
+		}
+	}
+	idxBytes, err := embeddedAssets.ReadFile("assets/index.html")
+	if err != nil {
+		t.Fatalf("read index.html: %v", err)
+	}
+	if !strings.Contains(string(idxBytes), `class="glyph tone-info is-spinning"`) {
+		t.Fatalf("index.html #swarm-loading spinner must rotate outer svg.glyph.is-spinning")
+	}
+
+	prelude := scalePanelDOMHarness + `
+globalThis.CSS = { escape: String };
+globalThis.innerWidth = 600;
+globalThis.document.documentElement = makeScaleEl('html', '__html', '');
+globalThis.document.documentElement.style = {
+  _vars: {}, _writes: 0,
+  setProperty(k, v) { this._writes += 1; this._vars[k] = v; },
+  removeProperty(k) { this._writes += 1; delete this._vars[k]; },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.matchMedia = () => ({ matches: false });
+for (const [id, cls] of [
+  ['tab-swarm', 'tab-panel active'],
+  ['subtab-overview', 'subtab-panel active'],
+  ['subtab-members', 'subtab-panel active'],
+  ['subtab-board', 'subtab-panel'],
+  ['subtab-proofs', 'subtab-panel active'],
+  ['subtab-blackboard', 'subtab-panel active'],
+  ['plan-detail', 'plan-dialog'],
+  ['members-toolbar', 'control-row hidden'],
+  ['members-list', 'members-list'],
+  ['board-feed', 'board-feed'],
+  ['board-facet-bar', 'board-facet-bar hidden'],
+  ['board-channel-pills', 'facet-pills'],
+  ['board-thread-pills', 'facet-pills hidden'],
+  ['board-members-datalist', ''],
+  ['board-window-bar', 'subtle-bar hidden'],
+  ['proofs-bar', 'proofs-bar'],
+  ['proofs-summary-text', 'muted-text'],
+  ['btn-run-verify', 'btn-ghost'],
+  ['proofs-v3-strip', 'meta-row hidden'],
+  ['proofs-list', 'proofs-list'],
+  ['blackboard-list', 'blackboard-list'],
+  ['btn-bb-ancestors', 'btn-secondary hidden'],
+  ['swarm-switcher-popover', 'popover runs-popover'],
+  ['swarm-switcher-bar', 'switcher-triage-bar'],
+  ['swarm-switcher-list', 'runs-list'],
+  ['sw-ov-graph-view', ''],
+  ['sw-ov-list-view', 'hidden'],
+  ['swarm-graph-box', ''],
+  ['swarm-svg', ''],
+  ['swarm-graph-empty', 'hidden'],
+  ['workspace-graph-box', 'hidden'],
+  ['freshness-btn', 'freshness-btn'],
+  ['freshness-dot', 'status-dot muted'],
+  ['freshness-label', 'freshness-label'],
+  ['freshness-mesh-badge', 'mesh-badge hidden'],
+  ['freshness-popover', 'popover'],
+  ['freshness-mesh-section', 'mesh-section'],
+  ['freshness-mesh-summary', 'mesh-summary'],
+  ['freshness-mesh-alert', 'mesh-alert hidden'],
+  ['freshness-mesh-peers', 'mesh-peers-list'],
+]) makeScaleEl('div', id, cls);
+byIdMap['plan-detail'].open = false;
+`
+	body := `
+runPromise((async () => {
+  const N = window.__nectere;
+  const C = N._swarmInternals;
+  let modalOpen = false;
+  let graphUpdates = 0;
+  let lineageCalls = 0;
+  N.graph = {
+    isPlanDetailOpen: () => modalOpen,
+    createGraphController: () => ({
+      update() { graphUpdates += 1; byIdMap['swarm-svg'].innerHTML = '<g/>'; },
+      setSelectedKey() {}, focusNode() {}, resize() {}, clearLayers() {}, releaseTransient() {},
+      clearManualOrientation() {}, getOrientation: () => 'TD',
+    }),
+    computeTaskRecoveryLineage: () => { lineageCalls += 1; return { supersededBy: new Map(), bypassedBy: new Map() }; },
+    extractTaskDeps: () => [],
+  };
+  N.api.getSwarmTree = async () => ({ tree: null });
+  N.api.getSwarmUsage = async () => ({ total: {} });
+  N.api.getSwarmBlackboard = async () => ({ entries: [] });
+  N.api.listWorkspaces = async () => ({ workspaces: [] });
+  N.api.getWorkspaceEvents = async () => ({ events: [], head_seq: 0 });
+  N.api.getWorkspaceGraph = async () => ({ ws_key: '/repo', swarms: [{ swarm_id: 'sw-list' }] });
+  N.ui.bindStoreSubscriptions?.();
+
+  // 1. glyphHtml adds is-spinning to outer <svg> for g-running.
+  assert(N.fmt.glyphHtml('g-running', 'tone-info').includes('class="glyph tone-info is-spinning"'), 'glyphHtml adds is-spinning');
+  assert(!N.fmt.glyphHtml('g-ok', 'tone-ok').includes('is-spinning'), 'glyphHtml omits is-spinning for g-ok');
+
+  // 2. Topbar Listen board-sync gate + N.swarm.syncBoardForActiveSwarm + 304 playback sync skip.
+  let listening = false;
+  let playbackSyncs = 0;
+  N.runPlayback = { isListening: () => listening, sync: () => { playbackSyncs += 1; } };
+  byIdMap['plan-detail'].open = false;
+  assert(C.isBoardPanelReachable() === false, 'board unreachable when plan-detail closed and not listening');
+  listening = true;
+  assert(C.isBoardPanelReachable() === true, 'board reachable when N.runPlayback.isListening() is true');
+  assert(typeof N.swarm.syncBoardForActiveSwarm === 'function', 'syncBoardForActiveSwarm exposed on N.swarm');
+
+  const sw0 = { swarm_id: 'sw-listen', title: 'Listen', status: 'active', board_seq: 3, tasks: {}, members: {}, accords: {}, attention: [] };
+  N.store.dispatch(N.actions.swarmsLoaded([sw0]));
+  N.store.dispatch(N.actions.swarmSelected('sw-listen', { preserveAutoFollow: false }));
+  N.store.dispatch(N.actions.swarmDetailLoaded(sw0, []));
+  N.store.dispatch(N.actions.boardLoaded('sw-listen', [{ seq: 3, text: 'hi' }], 3));
+  N.api.currentConvId = () => '';
+  N.api.setTabTitle = () => {};
+  const fetched = [];
+  N.api.fetch = async (url) => {
+    fetched.push(url);
+    if (url === '/api/swarms') return { _notModified: true };
+    if (url.startsWith('/api/swarms/sw-listen?')) return { _notModified: true };
+    if (url.includes('/board?')) return { entries: [{ seq: 3, text: 'hi' }, { seq: 4, text: 'yo' }], head_seq: 4 };
+    return {};
+  };
+  listening = false;
+  playbackSyncs = 0;
+  await N.swarm.refresh({ priority: 'high' });
+  assert(playbackSyncs === 0, '304 skips N.runPlayback.sync when not listening, got ' + playbackSyncs);
+  listening = true;
+  await N.swarm.refresh({ priority: 'high' });
+  assert(playbackSyncs === 1, '304 calls N.runPlayback.sync when listening, got ' + playbackSyncs);
+  N.store.dispatch(N.actions.swarmDetailLoaded({ ...sw0, board_seq: 4 }, []));
+  await N.swarm.syncBoardForActiveSwarm();
+  assert(fetched.some((u) => u.includes('/api/swarms/sw-listen/board?since=3')), 'N.swarm.syncBoardForActiveSwarm fetches delta for activeSwarm');
+
+  // 3. applySwarmUsage deduplicates USAGE_LOADED after USAGE_CACHE_SET.
+  const usagePayload = { total: { input_tokens: 42, output_tokens: 8 } };
+  N.store.dispatch(N.actions.usageCacheSet('sw-listen', { key: 'k', watermark: 'w', data: usagePayload, at: 1 }));
+  let usageLoadedCount = 0;
+  const origDispatch = N.store.dispatch;
+  N.store.dispatch = (a) => { if (a?.type === 'USAGE_LOADED') usageLoadedCount += 1; return origDispatch(a); };
+  C.applySwarmUsage('sw-listen', usagePayload, false);
+  assert(usageLoadedCount === 0, 'applySwarmUsage skips USAGE_LOADED when USAGE_CACHE_SET already stored same payload');
+  C.applySwarmUsage('sw-listen', { total: { input_tokens: 99, output_tokens: 1 } }, false);
+  assert(usageLoadedCount === 1, 'applySwarmUsage dispatches USAGE_LOADED for new payload');
+  N.store.dispatch = origDispatch;
+
+  // 4. isOverviewOccluded respects N.graph.isPlanDetailOpen() and flushes when dialog closes.
+  N.swarm.bindEvents();
+  assert((byIdMap['board-feed'].listeners.scroll || []).length === 0, 'bindEvents must not attach duplicate #board-feed scroll listener');
+  modalOpen = true;
+  assert(C.isOverviewOccluded() === true, 'isOverviewOccluded true when N.graph.isPlanDetailOpen() is true');
+  const updatesBefore = graphUpdates;
+  N.store.dispatch(N.actions.swarmDetailLoaded({ ...sw0, board_seq: 5, tasks: { t1: { name: 't1', status: 'active' } }, task_order: ['t1'] }, []));
+  assert(graphUpdates === updatesBefore, 'overview skipped while modal open');
+  modalOpen = false;
+  byIdMap['plan-detail'].dispatchEvent({ type: 'close' });
+  assert(graphUpdates === updatesBefore + 1, 'overview flushed when dialog closed');
+
+  // 5. graphModelCache fast-path skips computeTaskRecoveryLineage on unchanged inputs.
+  const linBefore = lineageCalls;
+  N.swarm.renderSubTab('overview');
+  N.swarm.renderSubTab('overview');
+  assert(lineageCalls === linBefore, 'unchanged overview render hits lineage/graphModelCache without recomputing');
+
+  // 6. renderSwarmList caps at 100 + '+N more' button and expands on click.
+  const bigTasks = {};
+  const bigOrder = [];
+  for (let i = 0; i < 240; i += 1) {
+    const n = 'task_' + i;
+    bigOrder.push(n);
+    bigTasks[n] = { name: n, status: 'active' };
+  }
+  const listSw = { ...sw0, swarm_id: 'sw-list', tasks: bigTasks, task_order: bigOrder, accords: {}, accord_order: [] };
+  N.store.dispatch(N.actions.swarmDetailLoaded(listSw, [], { activate: true }));
+  const listBox = byIdMap['sw-ov-list-view'];
+  C.renderSwarmList(listSw);
+  assert(listBox.querySelectorAll('.flat-row').length === 100, 'renderSwarmList caps at 100 tasks');
+  const moreBtn = listBox.querySelector('[data-list-more="tasks"]');
+  assert(moreBtn && moreBtn.textContent === '+140 more', 'renderSwarmList renders +140 more button');
+  moreBtn.click();
+  assert(listBox.querySelectorAll('.flat-row').length === 200, 'clicking +N more expands to 200 tasks');
+
+  // 7. Workspace graph preserveView ignores volatile wsGraphAt.
+  const preserveSeen = [];
+  N.wsGraph = { render: (_box, _data, opts) => preserveSeen.push(Boolean(opts.preserveView)) };
+  N.store.dispatch(N.actions.graphScopeSet('workspace'));
+  N.store.dispatch(N.actions.workspaceGraphLoaded('/repo', { ws_key: '/repo', swarms: [{ swarm_id: 'sw-list' }] }, { graphAt: 1000 }));
+  N.store.dispatch(N.actions.workspaceGraphLoaded('/repo', { ws_key: '/repo', swarms: [{ swarm_id: 'sw-list' }] }, { graphAt: 2000 }));
+  assert(preserveSeen[preserveSeen.length - 1] === true, 'preserveView true across wsGraphAt updates: ' + JSON.stringify(preserveSeen));
+  N.store.dispatch(N.actions.graphScopeSet('swarm'));
+
+  // 8. Read-before-write on renderSwarmMembers (clientHeight read before scrollTop write).
+  const mList = byIdMap['members-list'];
+  const ops = [];
+  let stVal = 120;
+  Object.defineProperty(mList, 'scrollTop', { get: () => { ops.push('r:st'); return stVal; }, set: (v) => { ops.push('w:st'); stVal = v; } });
+  Object.defineProperty(mList, 'clientHeight', { get: () => { ops.push('r:ch'); return 400; } });
+  const mSw = { ...sw0, swarm_id: 'sw-rbw', members: { a: { name: 'a', role: 'worker', state: 'working' } }, tasks: {} };
+  N.store.dispatch(N.actions.swarmDetailLoaded(mSw, [], { activate: true }));
+  N.swarm.renderMembers();
+  assert(ops.indexOf('r:ch') >= 0 && (ops.indexOf('w:st') < 0 || ops.indexOf('r:ch') < ops.indexOf('w:st')),
+    'renderSwarmMembers reads clientHeight before writing scrollTop: ' + JSON.stringify(ops));
+
+  // 9. renderFederationMesh uses <=16 single spans/peer in equalizer & charge modes; clampPopover does 0 writes when unclamped.
+  N.state.federationMesh = { configured: true, count: 1, eligible_count: 1, peers: [{ peer_number: 'p1', peer_short_id: 'p1', profile_name: 'alpha', online: true, state: 'online', hello_verified: true, free_slots: 4, max_local_workers: 8, rtt_ms: 10 }] };
+  N.ui.setProgressStyle('equalizer', { persist: false });
+  N.ui.renderFederationMesh();
+  const eqCrown = byIdMap['freshness-mesh-peers'].querySelector('.mesh-slot-crown');
+  assert(eqCrown && eqCrown.querySelectorAll('span').length === 16, 'equalizer crown uses 16 single spans, got ' + eqCrown?.querySelectorAll('span').length);
+  assert(byIdMap['freshness-mesh-peers'].innerHTML.includes('ms-eq-1'), 'equalizer retains ms-eq-1');
+  N.ui.setProgressStyle('charge', { persist: false });
+  N.ui.renderFederationMesh();
+  const chCrown = byIdMap['freshness-mesh-peers'].querySelector('.mesh-slot-crown');
+  assert(chCrown && chCrown.querySelectorAll('span').length === 16, 'charge crown uses 16 single spans');
+
+  let tfWrites = 0;
+  const pop = byIdMap['freshness-popover'];
+  let tfVal = '';
+  Object.defineProperty(pop.style, 'transform', { get: () => tfVal, set: (v) => { tfWrites += 1; tfVal = v; } });
+  pop.getBoundingClientRect = () => ({ left: 20, right: 300, top: 10, bottom: 100 });
+  N.ui.clampPopover(pop);
+  assert(tfWrites === 0, 'clampPopover writes 0 times when inside viewport, got ' + tfWrites);
+
+  // 10. applyPlasmaBrightnessDOM coalesces into one rAF and skips unchanged writes.
+  const origRaf = globalThis.requestAnimationFrame;
+  const rafQ = [];
+  globalThis.requestAnimationFrame = (fn) => { rafQ.push(fn); return rafQ.length; };
+  globalThis.document.documentElement.style._writes = 0;
+  N.ui.applyPlasmaBrightnessDOM(110);
+  N.ui.applyPlasmaBrightnessDOM(120);
+  N.ui.applyPlasmaBrightnessDOM(130);
+  assert(rafQ.length === 1 && globalThis.document.documentElement.style._writes === 0, 'plasma writes coalesced into 1 pending rAF');
+  rafQ.shift()();
+  const wAfter = globalThis.document.documentElement.style._writes;
+  assert(wAfter > 0, 'flushing rAF applies plasma vars');
+  N.ui.applyPlasmaBrightnessDOM(130);
+  assert(rafQ.length === 0 && globalThis.document.documentElement.style._writes === wAfter, 'unchanged plasma value skips rAF and writes');
+  globalThis.requestAnimationFrame = origRaf;
+
+  // 11. 05_swarm_events selector memoization skips ws.workspaces.map & partitionWorkspacePeers on unrelated dispatch.
+  let peerPartCalls = 0;
+  const origPart = C.partitionWorkspacePeers;
+  C.partitionWorkspacePeers = (...a) => { peerPartCalls += 1; return origPart(...a); };
+  N.store.dispatch(N.actions.modelsLoaded([{ model_enum: 'M1', label: 'M1' }]));
+  const partAfterFirst = peerPartCalls;
+  N.store.dispatch(N.actions.modelsLoaded([{ model_enum: 'M2', label: 'M2' }]));
+  assert(peerPartCalls === partAfterFirst, 'chrome selector memoized across unrelated modelsLoaded dispatch');
+  C.partitionWorkspacePeers = origPart;
+
+  // 12. Switcher list read-before-write & 05_swarm_outcome 120ms profile filter debounce.
+  const swList = byIdMap['swarm-switcher-list'];
+  const swOps = [];
+  let swSt = 80;
+  Object.defineProperty(swList, 'scrollTop', { get: () => { swOps.push('r:st'); return swSt; }, set: (v) => { swOps.push('w:st'); swSt = v; } });
+  Object.defineProperty(swList, 'clientHeight', { get: () => { swOps.push('r:ch'); return 400; } });
+  N.store.dispatch(N.actions.swarmsLoaded([sw0, { ...sw0, swarm_id: 'sw-2', title: 'Two' }]));
+  N.swarm.renderSwitcherList();
+  assert(swOps.indexOf('r:ch') >= 0 && (swOps.indexOf('w:st') < 0 || swOps.indexOf('r:ch') < swOps.indexOf('w:st')),
+    'renderSwarmSwitcherList reads clientHeight before writing scrollTop: ' + JSON.stringify(swOps));
+})());
+`
+	runJSHarness(t, "panels_opt6_perf_contracts", appJSFamilyModules("store", "format", "api", "ui", "graph", "swarm"), false, prelude, body)
 }

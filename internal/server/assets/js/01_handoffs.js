@@ -32,13 +32,27 @@
     return kind === 'fari' ? known(actions, op) || 'A Fari message arrived.' : known(milestones, kind);
   }
 
-  function fields(raw) {
-    if (typeof raw !== 'string' || raw.length > 32768) return {};
-    try {
-      const value = JSON.parse(raw);
-      if (value && typeof value === 'object' && !Array.isArray(value)) return value;
-    } catch (_) {}
-    return {};
+  const parsedFields = typeof WeakMap === 'function' ? new WeakMap() : null;
+  const EMPTY_FIELDS = Object.freeze({});
+  let utf8Decoder = null;
+  function decodeUtf8(bytes) {
+    utf8Decoder ||= new TextDecoder('utf-8', { fatal: true });
+    return utf8Decoder.decode(bytes);
+  }
+  function fields(raw, frameObj) {
+    if (frameObj && parsedFields) {
+      const cached = parsedFields.get(frameObj);
+      if (cached && cached.raw === raw) return cached.val;
+    }
+    let val = EMPTY_FIELDS;
+    if (typeof raw === 'string' && raw.length <= 32768) {
+      try {
+        const value = JSON.parse(raw);
+        if (value && typeof value === 'object' && !Array.isArray(value)) val = value;
+      } catch (_) {}
+    }
+    if (frameObj && parsedFields) parsedFields.set(frameObj, { raw, val });
+    return val;
   }
 
   // Only selected human prose is eligible, never raw envelopes, actor IDs,
@@ -56,7 +70,7 @@
   const quote = (intro, text) => text ? intro + ' “' + text + '”' : intro;
 
   function command(f, intro) {
-    const data = fields(f.payload);
+    const data = fields(f.payload, f);
     if (data.nectere_op !== f.op) return intro;
     const req = data.request || data; // Local commands wrap the request, peer sends do not.
     let prose;
@@ -79,7 +93,7 @@
   function chunks(f, frames) {
     if (f.kind !== 'end') return [f];
     if (!Number.isInteger(f.sequence) || !Array.isArray(frames)) return [];
-    const prior = part => part.op === 'ada_agent' ? part.reply_to : fields(part.payload).reply_to;
+    const prior = part => part.op === 'ada_agent' ? part.reply_to : fields(part.payload, part).reply_to;
     const parts = [f];
     let ref = prior(f);
     for (let i = f.sequence - 2; i >= 0 && i >= f.sequence - 65 && ref; --i) {
@@ -104,7 +118,7 @@
       if (!Array.isArray(tokens) && !(tokens instanceof Uint16Array)) return intro;
       size += tokens.length;
       if (size > 8192) return intro;
-      const words = f.op === 'ada_agent' || f.op === 'ada_stream' ? part.payload : fields(part.payload).text;
+      const words = f.op === 'ada_agent' || f.op === 'ada_stream' ? part.payload : fields(part.payload, part).text;
       if (typeof words === 'string' && words) isText = true;
       for (let i = 0; i < tokens.length && symbols.length < 8; i++) {
         const n = tokens[i];
@@ -122,7 +136,7 @@
         if (!Number.isInteger(n) || n < 0xfd00 || n > 0xfdff) return intro;
         bytes[i++] = n & 255;
       }
-      try { return quote(intro, excerpt(new TextDecoder('utf-8', {fatal:true}).decode(bytes))); }
+      try { return quote(intro, excerpt(decodeUtf8(bytes))); }
       catch (_) { return intro; }
     }
     // Numeric glyphs need not denote characters, even in Fari's text range.

@@ -1011,11 +1011,15 @@ runPromise((async () => {
   assert(sw.getStats().cacheEntries === 1 && sw.getStats().cacheBytes <= 4 * 1024 * 1024,
     'worker cache respects 4 MiB real byte cap: ' + JSON.stringify(sw.getStats()));
 
-  // Pausing all ports aborts SSE and sheds idle GET cache.
+  // Pausing all ports aborts SSE and arms 60s idle grace wipe instead of instant cache clear.
   pA.send({ type: 'pause' });
   pB.send({ type: 'pause' });
-  assert(sw.getStats().cacheEntries === 0 && sw.getStats().cacheBytes === 0, 'all ports paused sheds worker cache');
+  assert(sw.getStats().cacheEntries === 1 && sw.getStats().cacheIdlePending === true,
+    'brief pause retains worker cache under 60s idle grace: ' + JSON.stringify(sw.getStats()));
   assert(__sseAbortedCount >= 1, 'all ports paused aborts SSE stream');
+  pA.send({ type: 'resume', subscribe: true });
+  assert(sw.getStats().cacheIdlePending === false && sw.getStats().cacheEntries === 1,
+    'resuming port cancels 60s idle grace wipe');
 })());
 `
 	runJSHarness(t, "shared_worker_multiplex_and_cache", []string{"assets/shared-worker.js"}, false, swPrelude, swBody)
@@ -1493,4 +1497,535 @@ runPromise((async () => {
 	runJSHarness(t, "store_scale_boot_occlusion_shed_and_cleanup",
 		appJSFixtureAssets("store", "format", "api", bootStub, "assets/js/07_boot.js"),
 		false, prelude, bootTestBody)
+}
+
+func TestStoreScale_SharedWorkerKnownSwarmsRunIdLiveness401AndNonJson(t *testing.T) {
+	swPrelude := `
+globalThis.self = globalThis;
+let __now = 1_000_000;
+Date.now = () => __now;
+const __timers = [];
+const __intervals = [];
+let __tid = 1;
+globalThis.setTimeout = (fn, ms = 0) => { const e = { id: __tid++, fn, ms: Number(ms) || 0, cleared: false, ran: false }; __timers.push(e); return e.id; };
+globalThis.clearTimeout = (id) => { const e = __timers.find((x) => x.id === id); if (e) e.cleared = true; };
+globalThis.setInterval = (fn, ms = 0) => { const e = { id: __tid++, fn, ms: Number(ms) || 0, cleared: false }; __intervals.push(e); return e.id; };
+globalThis.clearInterval = (id) => { const e = __intervals.find((x) => x.id === id); if (e) e.cleared = true; };
+globalThis.AbortController = function AbortController() {
+  this.signal = { aborted: false };
+  this.abort = () => { this.signal.aborted = true; };
+};
+const toChunk = (s) => (typeof TextEncoder === 'function' ? new TextEncoder().encode(s) : s);
+
+const __reqs = [];
+let __sseMode = 'ok';
+let __sseEmit = null;
+let __sseCancels = 0;
+globalThis.fetch = async (url, opts = {}) => {
+  const u = String(url);
+  __reqs.push({ url: u, tok: opts.headers?.['X-Sidecar-Token'] || '' });
+  if (u.startsWith('/api/events')) {
+    if (__sseMode === '401') {
+      return { ok: false, status: 401, headers: { get: () => '' } };
+    }
+    return {
+      ok: true, status: 200,
+      headers: { get: (k) => (k.toLowerCase() === 'content-type' ? 'text/event-stream' : '') },
+      body: {
+        getReader: () => ({
+          read: () => new Promise((resolve) => { __sseEmit = resolve; }),
+          cancel: () => { __sseCancels += 1; return Promise.resolve(); },
+        }),
+      },
+    };
+  }
+  if (u === '/api/bad-json') {
+    return {
+      ok: false, status: 502,
+      headers: { get: () => 'text/plain' },
+      clone() { return { text: async () => 'upstream bad gateway' }; },
+      json: async () => { throw new SyntaxError('Unexpected token u'); },
+      text: async () => 'upstream bad gateway',
+    };
+  }
+  if (u === '/api/ok-bad-json') {
+    return {
+      ok: true, status: 200,
+      headers: { get: () => 'text/html' },
+      clone() { return { text: async () => '<html>login</html>' }; },
+      json: async () => { throw new SyntaxError('Unexpected token <'); },
+      text: async () => '<html>login</html>',
+    };
+  }
+  return {
+    ok: true, status: 200,
+    headers: { get: (k) => (k.toLowerCase() === 'etag' ? '"t1"' : 'application/json') },
+    json: async () => ({ cached: true }),
+  };
+};
+`
+	swBody := `
+runPromise((async () => {
+  const sw = self.__nectereSharedWorker;
+  const flush = async (n = 8) => { for (let i = 0; i < n; i += 1) await Promise.resolve(); };
+  function makePort() {
+    const inbox = [];
+    const port = {
+      inbox, closed: false, onmessage: null, start() {},
+      close() { this.closed = true; },
+      postMessage(msg) { inbox.push(msg); },
+      send(msg) { this.onmessage && this.onmessage({ data: msg }); },
+    };
+    sw.onConnect({ ports: [port] });
+    return port;
+  }
+
+  // 1. runId forwarded -> /api/events?...run_id=run-live-1 & per-port knownSwarms (capped 512) filters events!
+  const pA = makePort();
+  const pB = makePort();
+  pA.send({ type: 'hello', clientId: 'a', token: 'tok-init', subscribe: true, paused: false,
+    filter: { swarmIds: ['sw-a'], ws: '/repo', runId: 'run-live-1', includeNew: true } });
+  pB.send({ type: 'hello', clientId: 'b', token: 'tok-init', subscribe: true, paused: false,
+    filter: { swarmIds: ['sw-b'], ws: '/repo', includeNew: false } });
+  await flush(12);
+  const evReq = __reqs.find((r) => r.url.startsWith('/api/events'));
+  assert(evReq && evReq.url.includes('run_id=run-live-1'), 'union filter URL includes run_id: ' + evReq?.url);
+  assert(Boolean(__sseEmit), 'SSE reader active');
+
+  // Emit sw-new twice, sw-a twice, and run event:
+  const rawFrames = [
+    'event: swarm\ndata: {"swarm_id":"sw-new","board_seq":1}\n\n',
+    'event: swarm\ndata: {"swarm_id":"sw-new","board_seq":2}\n\n',
+    'event: swarm\ndata: {"swarm_id":"sw-a","board_seq":3}\n\n',
+    'event: run\ndata: {"run_id":"run-live-1","status":"running"}\n\n',
+  ].join('');
+  const emit1 = __sseEmit; __sseEmit = null;
+  emit1({ value: toChunk(rawFrames), done: false });
+  await flush(12);
+
+  const aSwarms = pA.inbox.filter((m) => m.type === 'event' && m.eventName === 'swarm').map((m) => m.payload.swarm_id);
+  const aRuns = pA.inbox.filter((m) => m.type === 'event' && m.eventName === 'run');
+  const bSwarms = pB.inbox.filter((m) => m.type === 'event' && m.eventName === 'swarm').map((m) => m.payload.swarm_id);
+  const bRuns = pB.inbox.filter((m) => m.type === 'event' && m.eventName === 'run');
+  assert(aSwarms.filter((id) => id === 'sw-new').length === 1, 'port A received sw-new ONCE (knownSwarms dedup), got ' + JSON.stringify(aSwarms));
+  assert(aSwarms.includes('sw-a'), 'port A received subscribed sw-a');
+  assert(aRuns.length === 1 && aRuns[0].payload.run_id === 'run-live-1', 'port A received run event');
+  assert(bSwarms.length === 0 && bRuns.length === 0, 'port B (includeNew:false, no runId) received zero unrelated events');
+
+  // 512 cap on knownSwarms: emit 515 brand-new swarms -> only 512 delivered to pA, 513th+ dropped.
+  pA.inbox.length = 0;
+  let batch515 = '';
+  for (let i = 0; i < 515; i += 1) {
+    batch515 += 'event: swarm\ndata: {"swarm_id":"sw-cap-' + i + '","board_seq":1}\n\n';
+  }
+  const emit2 = __sseEmit; __sseEmit = null;
+  emit2({ value: toChunk(batch515), done: false });
+  await flush(12);
+  const capEvents = pA.inbox.filter((m) => m.type === 'event' && m.eventName === 'swarm');
+  assert(capEvents.length === 511, 'knownSwarms 512 cap stopped includeNew after 512 total (1 sw-new + 511 = 512), got ' + capEvents.length);
+
+  // 2. Ping/pong liveness sweep evicts unresponsive port (>35s), recomputes union filter, closes SSE at 0 ports.
+  assert(__intervals.some((iv) => !iv.cleared && iv.ms === 15000), '15s liveness sweep interval registered');
+  __now += 20000;
+  pA.send({ type: 'pong' }); // pA responds at 20s; pB stays silent!
+  __now += 20000; // pA lastSeen=20s ago (<35s), pB lastSeen=40s ago (>35s)!
+  const prevCancels = __sseCancels;
+  const ev1 = sw.sweepDeadPorts(__now);
+  assert(ev1 === 1 && pB.closed === true && !pA.closed, 'unresponsive port B evicted after >35s');
+  assert(sw.getStats().ports === 1 && !sw.getStats().sseFilterKey.includes('sw-b'), 'union filter recomputed without evicted pB: ' + sw.getStats().sseFilterKey);
+  assert(__sseCancels > prevCancels, 'SSE stream swapped on union filter change');
+  __now += 40000; // Now pA also silent >35s -> 0 ports -> SSE closed!
+  const ev2 = sw.sweepDeadPorts(__now);
+  assert(ev2 === 1 && sw.getStats().ports === 0 && sw.getStats().activeSubscribers === 0, '0 ports closes SSE and stops sweep');
+
+  // 3. 401 SSE reconnect loop stops until fresh token supplied.
+  __reqs.length = 0;
+  __timers.length = 0;
+  __sseMode = '401';
+  const pC = makePort();
+  pC.send({ type: 'hello', clientId: 'c', token: 'tok-expired', subscribe: true, paused: false, filter: { swarmIds: ['sw-c'] } });
+  await flush(12);
+  assert(pC.inbox.some((m) => m.type === 'auth_expired'), '401 notified port with auth_expired');
+  assert(sw.getStats().sseAuthBlocked === true, '401 sets sseAuthBlocked');
+  const retryTimersAfter401 = __timers.filter((t) => !t.cleared && !t.ran && (t.ms === 1500 || t.ms >= 1500));
+  assert(retryTimersAfter401.length === 0, '401 must NOT schedule SSE reconnect loop, found ' + retryTimersAfter401.length);
+
+  // Supplying fresh token unblocks and reconnects SSE.
+  __sseMode = 'ok';
+  pC.send({ type: 'subscribe', token: 'tok-fresh', filter: { swarmIds: ['sw-c'] }, immediate: true });
+  await flush(12);
+  assert(sw.getStats().sseAuthBlocked === false && __reqs.some((r) => r.tok === 'tok-fresh'), 'fresh token resumes SSE');
+
+  // 4. 60s idle grace timer wipes cache only after 60s; non-JSON errors surface cleanly.
+  pC.send({ type: 'fetch', reqId: 10, url: '/api/ok-item', etag: true });
+  await flush(10);
+  pC.send({ type: 'fetch', reqId: 11, url: '/api/bad-json', etag: false });
+  pC.send({ type: 'fetch', reqId: 12, url: '/api/ok-bad-json', etag: true });
+  await flush(10);
+  const badRes = pC.inbox.find((m) => m.type === 'fetch_result' && m.reqId === 11);
+  const okBadRes = pC.inbox.find((m) => m.type === 'fetch_result' && m.reqId === 12);
+  assert(badRes && !badRes.ok && badRes.data?.error?.includes('upstream bad gateway'), 'non-JSON 502 error surfaced: ' + JSON.stringify(badRes));
+  assert(okBadRes && !okBadRes.ok && okBadRes.error?.includes('<html>login</html>'), 'non-JSON 200 error surfaced: ' + JSON.stringify(okBadRes));
+
+  pC.send({ type: 'pause' });
+  assert(sw.getStats().cacheEntries === 1 && sw.getStats().cacheIdlePending === true, 'cache kept during 60s grace window');
+  const graceTimer = __timers.find((t) => !t.cleared && !t.ran && t.ms === 60000);
+  assert(Boolean(graceTimer), '60000ms idle grace timer scheduled');
+  graceTimer.ran = true;
+  graceTimer.fn();
+  assert(sw.getStats().cacheEntries === 0 && sw.getStats().cacheBytes === 0, '60s grace timer wiped worker cache');
+})());
+`
+	runJSHarness(t, "shared_worker_known_swarms_runid_liveness_401_nonjson", []string{"assets/shared-worker.js"}, false, swPrelude, swBody)
+}
+
+func TestStoreScale_FetchBinaryApi401SingleBcDetailCapPreloadAndBoot(t *testing.T) {
+	// 1. N.api.fetchBinary, single BC per origin, 401 SSE stop, detailCache 2 MiB cap, etagCache 512 KiB worker cap.
+	apiPrelude := storeScaleTestPrelude + `
+globalThis.self = globalThis;
+globalThis.window.location.protocol = 'http:';
+globalThis.document.documentElement = makeEl('__html', '');
+const __timers = [];
+let __tid = 1;
+globalThis.setTimeout = (fn, ms = 0) => { const e = { id: __tid++, fn, ms: Number(ms) || 0, cleared: false, ran: false }; __timers.push(e); return e.id; };
+globalThis.clearTimeout = (id) => { const e = __timers.find((x) => x.id === id); if (e) e.cleared = true; };
+globalThis.setInterval = (fn, ms = 0) => { const e = { id: __tid++, fn, ms: Number(ms) || 0, cleared: false }; return e.id; };
+globalThis.clearInterval = () => {};
+const __bcInstances = [];
+globalThis.BroadcastChannel = function BroadcastChannel(name) {
+  this.name = name; this.closed = false; this.onmessage = null; this.posted = [];
+  this.postMessage = (m) => { this.posted.push(m); };
+  this.close = () => { this.closed = true; };
+  __bcInstances.push(this);
+};
+if (typeof globalThis.TextDecoder !== 'function') {
+  globalThis.TextDecoder = function TextDecoder() { this.decode = (v) => String(v || ''); };
+}
+let __sseStatus = 200;
+let __sseEmit = null;
+const __fetchCalls = [];
+const __mkHdrs = (obj) => ({ get: (k) => obj[String(k || '').toLowerCase()] || '' });
+globalThis.fetch = (url, opts = {}) => {
+  const u = String(url);
+  __fetchCalls.push({ url: u, opts });
+  if (u === '/api/bin/frame') {
+    const ab = new Uint8Array([78, 70, 82, 77, 1, 0, 0, 0]).buffer;
+    return Promise.resolve({
+      ok: true, status: 200,
+      headers: __mkHdrs({ 'content-type': 'application/octet-stream' }),
+      arrayBuffer: async () => ab,
+    });
+  }
+  if (u === '/api/bin/json') {
+    return Promise.resolve({
+      ok: true, status: 200,
+      headers: __mkHdrs({ 'content-type': 'application/json; charset=utf-8' }),
+      json: async () => ({ status: { active: true }, frames: [] }),
+    });
+  }
+  if (u === '/api/bin/err') {
+    return Promise.resolve({
+      ok: false, status: 503,
+      headers: __mkHdrs({ 'content-type': 'text/plain' }),
+      text: async () => 'service busy',
+    });
+  }
+  if (u === '/api/bin/longpoll') {
+    return new Promise((_resolve, reject) => {
+      opts.signal?.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })));
+    });
+  }
+  if (u.startsWith('/api/events')) {
+    if (__sseStatus === 401) {
+      return Promise.resolve({ ok: false, status: 401, headers: __mkHdrs({}) });
+    }
+    return Promise.resolve({
+      ok: true, status: 200,
+      headers: __mkHdrs({ 'content-type': 'text/event-stream' }),
+      body: { getReader: () => ({ read: () => new Promise((r) => { __sseEmit = r; }), cancel: () => Promise.resolve() }) },
+    });
+  }
+  if (u.includes('/tasks/')) {
+    const big = u.includes('big-task') ? 'X'.repeat(1_200_000) : 'ok'; // ~2.4 MiB vs tiny
+    return Promise.resolve({ ok: true, status: 200, headers: __mkHdrs({ 'content-type': 'application/json' }), json: async () => ({ task: { name: 't', body: big } }) });
+  }
+  return Promise.resolve({ ok: true, status: 200, headers: __mkHdrs({}), json: async () => ({}) });
+};
+`
+	apiBody := `
+runPromise((async () => {
+  const N = window.__nectere;
+  const flush = async (n = 8) => { for (let i = 0; i < n; i += 1) await Promise.resolve(); };
+  N.ui = { setAuthExpired() {}, showToast() {} };
+
+  // 1. N.api.fetchBinary: octet-stream, json, non-2xx, AbortSignal, and 25000ms long-poll timeout.
+  const binRes = await N.api.fetchBinary('/api/bin/frame', { method: 'POST', body: '{}' });
+  assert(binRes.ok === true && binRes.contentType === 'application/octet-stream' && binRes.buffer instanceof ArrayBuffer && binRes.buffer.byteLength === 8,
+    'fetchBinary resolved binary buffer');
+  const jsonRes = await N.api.fetchBinary('/api/bin/json', { method: 'POST', body: '{}' });
+  assert(jsonRes.ok === true && jsonRes.contentType === 'application/json' && jsonRes.data?.status?.active === true,
+    'fetchBinary resolved JSON');
+
+  let errCaught = null;
+  try { await N.api.fetchBinary('/api/bin/err'); } catch (e) { errCaught = e; }
+  assert(errCaught && errCaught.status === 503 && errCaught.message.includes('service busy'), 'fetchBinary rejected non-2xx');
+
+  const ac = new AbortController();
+  const abP = N.api.fetchBinary('/api/bin/longpoll', { timeoutMs: 25000, signal: ac.signal });
+  await Promise.resolve(); // GET uses scheduleBg before arming timeout
+  const lpTimer = __timers.find((t) => !t.cleared && t.ms === 25000);
+  assert(Boolean(lpTimer), 'fetchBinary honored 25000ms timeoutMs');
+  ac.abort();
+  let abErr = null;
+  try { await abP; } catch (e) { abErr = e; }
+  assert(abErr && abErr.name === 'AbortError', 'fetchBinary threw AbortError on abort');
+
+  // Timeout rejection on POST long-poll (runs immediately at high priority).
+  const toP = N.api.fetchBinary('/api/bin/longpoll', { method: 'POST', timeoutMs: 25000 });
+  const toTimer = __timers.filter((t) => !t.cleared && !t.ran && t.ms === 25000).slice(-1)[0];
+  toTimer.ran = true; toTimer.fn();
+  let toErr = null;
+  try { await toP; } catch (e) { toErr = e; }
+  assert(toErr && toErr.name === 'TimeoutError', 'fetchBinary threw TimeoutError on long-poll expiry');
+
+  // 2. detailCache enforces 2 MiB byte cap and rejects single >2 MiB entry.
+  N.store.dispatch(N.actions.swarmSelected('sw-det-cap'));
+  N.store.dispatch(N.actions.swarmDetailLoaded({ swarm_id: 'sw-det-cap', status: 'active', board_seq: 1, members: {}, tasks: {} }, []));
+  __fetchCalls.length = 0;
+  await N.api.fetchSwarmTaskDetail('sw-det-cap', 'big-task');
+  await N.api.fetchSwarmTaskDetail('sw-det-cap', 'big-task');
+  assert(__fetchCalls.filter((c) => c.url.includes('big-task')).length === 2, 'detailCache refused >2 MiB single entry');
+
+  // 3. Single BroadcastChannel per origin across filter swaps + 401 reconnect stop.
+  let filterKey = 'sw-1';
+  const events = [];
+  const stream = N.api.createEventStream({
+    onEvent: (ev, p) => events.push({ ev, p }),
+    onStatus: () => {},
+    getStreamFilter: () => ({ swarmIds: [filterKey], ws: '/repo', includeNew: false }),
+  });
+  stream.start();
+  await flush(6);
+  const discTimer = __timers.find((t) => !t.cleared && !t.ran && t.ms === 180);
+  discTimer.ran = true; discTimer.fn();
+  await flush(8);
+  const sseBcs = () => __bcInstances.filter((c) => c.name.startsWith('nectere-sse-v1:'));
+  assert(sseBcs().length === 1 && !sseBcs()[0].closed, 'single BroadcastChannel opened per origin');
+
+  // Swap filter (simulating child swarm spawn): must NOT close/reopen BroadcastChannel or re-run 180ms discovery!
+  const timersBeforeSwap = __timers.length;
+  filterKey = 'sw-1,sw-child';
+  stream.setFilter({ swarmIds: ['sw-1', 'sw-child'], ws: '/repo', includeNew: false }, { immediate: true });
+  await flush(8);
+  assert(sseBcs().length === 1 && !sseBcs()[0].closed, 'filter swap reused single origin BroadcastChannel');
+  assert(!__timers.slice(timersBeforeSwap).some((t) => t.ms === 180), 'filter swap did not re-elect leader via 180ms discovery');
+
+  // 401 stops direct SSE reconnect loop until nudge().
+  stream.stop();
+  __sseStatus = 401;
+  __timers.length = 0;
+  stream.start();
+  await flush(6);
+  const disc401 = __timers.find((t) => !t.cleared && !t.ran && t.ms === 180);
+  disc401.ran = true; disc401.fn();
+  await flush(10);
+  assert(!__timers.some((t) => !t.cleared && !t.ran && t.ms >= 1500), '401 direct SSE must not schedule reconnect loop');
+  __sseStatus = 200;
+  stream.nudge();
+  await flush(8);
+  assert(Boolean(__sseEmit), 'nudge() cleared 401 block and reconnected SSE');
+  stream.stop();
+})());
+`
+	runJSHarness(t, "api_fetch_binary_detailcap_singlebc_401", appJSFixtureAssets("store", "format", "api"), false, apiPrelude, apiBody)
+
+	// 2. preload.js: event.source check, null cssVariables guard, 1500ms getWorkspaceUris timeout, no Content-Type on GET.
+	preloadPrelude := jsDOMShim + `
+const __timers = [];
+let __tid = 1;
+globalThis.setTimeout = (fn, ms = 0) => { const e = { id: __tid++, fn, ms: Number(ms) || 0, cleared: false }; __timers.push(e); return e.id; };
+globalThis.clearTimeout = (id) => { const e = __timers.find((x) => x.id === id); if (e) e.cleared = true; };
+const __setProps = {};
+globalThis.document = {
+  readyState: 'complete',
+  documentElement: { style: { setProperty: (k, v) => { __setProps[k] = v; } } },
+  body: makeEl('__body', ''),
+  addEventListener: () => {},
+};
+const __winLs = {};
+globalThis.window.parent = { postMessage: () => {} };
+globalThis.window.addEventListener = (ev, fn) => { (__winLs[ev] = __winLs[ev] || []).push(fn); };
+globalThis.window.location = { search: '?token=tok-p&conversationId=conv-p', pathname: '/' };
+const __sentHeaders = [];
+globalThis.Headers = function Headers(init) {
+  const m = new Map(Object.entries(init || {}));
+  this.has = (k) => { for (const ek of m.keys()) if (ek.toLowerCase() === String(k).toLowerCase()) return true; return false; };
+  this.set = (k, v) => m.set(k, String(v));
+  this.get = (k) => { for (const [ek, ev] of m.entries()) if (ek.toLowerCase() === String(k).toLowerCase()) return ev; return null; };
+  this._raw = m;
+};
+globalThis.fetch = async (_url, opts = {}) => {
+  __sentHeaders.push({ method: opts.method || 'GET', ct: opts.headers?.get('Content-Type') });
+  return { ok: true, status: 200 };
+};
+`
+	preloadBody := `
+runPromise((async () => {
+  // Foreign source ignored; parent source with null cssVariables does not throw.
+  for (const fn of __winLs.message) {
+    fn({ source: { foreign: true }, data: { type: 'theme-change', payload: { cssVariables: { '--bad': '1' } } } });
+    fn({ source: window.parent, data: { type: 'theme-change', payload: { cssVariables: null } } });
+    fn({ source: window.parent, data: { type: 'theme-change', payload: { cssVariables: { '--good': '#fff' } } } });
+  }
+  assert(!__setProps['--bad'] && __setProps['--good'] === '#fff', 'preload validated event.source and null-checked cssVariables');
+
+  // GET request omits Content-Type: application/json; POST sets it.
+  await window.sidecar.fetch('/api/ping');
+  await window.sidecar.fetch('/api/ping', { method: 'POST', body: '{}' });
+  assert(__sentHeaders[0].ct === null, 'GET request must not set Content-Type: application/json');
+  assert(__sentHeaders[1].ct === 'application/json', 'POST JSON request sets Content-Type');
+
+  // getWorkspaceUris resolves [] after 1500ms fallback when host omits workspace-change.
+  const wsP = window.sidecar.getWorkspaceUris();
+  const wsTimer = __timers.find((t) => !t.cleared && t.ms === 1500);
+  assert(Boolean(wsTimer), 'getWorkspaceUris armed 1500ms fallback timer');
+  wsTimer.fn();
+  const uris = await wsP;
+  assert(Array.isArray(uris) && uris.length === 0, 'getWorkspaceUris timed out cleanly to []');
+})());
+`
+	runJSHarness(t, "preload_security_get_and_workspace_timeout", []string{"assets/preload.js"}, false, preloadPrelude, preloadBody)
+
+	// 3. 07_boot.js: teardownStream clears intervals + observers, adaptive tickElapsedLabels, blackboard coalesce, modal pause/flush.
+	bootPrelude := storeScaleTestPrelude + `
+const __htmlEl = makeEl('__html', '');
+globalThis.document.documentElement = __htmlEl;
+const __winLs = {};
+globalThis.window.addEventListener = (ev, fn) => { (__winLs[ev] = __winLs[ev] || []).push(fn); };
+globalThis.window.dispatchEvent = (ev) => { for (const fn of (__winLs[ev.type] || [])) fn(ev); };
+const __timeouts = [];
+const __intervals = [];
+let __tid = 1;
+globalThis.setTimeout = (fn, ms = 0) => { const e = { id: __tid++, fn, ms: Number(ms) || 0, cleared: false, ran: false }; __timeouts.push(e); return e.id; };
+globalThis.clearTimeout = (id) => { const e = __timeouts.find((x) => x.id === id); if (e) e.cleared = true; };
+globalThis.setInterval = (fn, ms = 0) => { const e = { id: __tid++, fn, ms: Number(ms) || 0, cleared: false }; __intervals.push(e); return e.id; };
+globalThis.clearInterval = (id) => { const e = __intervals.find((x) => x.id === id); if (e) e.cleared = true; };
+globalThis.requestAnimationFrame = () => 1;
+globalThis.cancelAnimationFrame = () => {};
+const __observers = [];
+globalThis.MutationObserver = function MutationObserver() {
+  const o = { kind: 'mo', disconnected: false, observe() {}, disconnect() { this.disconnected = true; } };
+  __observers.push(o); return o;
+};
+globalThis.ResizeObserver = function ResizeObserver() {
+  const o = { kind: 'ro', disconnected: false, observe() {}, disconnect() { this.disconnected = true; } };
+  __observers.push(o); return o;
+};
+globalThis.fetch = async () => ({ ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ ls_connected: true, models: [], swarms: [] }) });
+
+const __fixedNow = 1_766_000_000_000;
+Date.now = () => __fixedNow;
+let __elapsedWriteCount = 0;
+const __elapsedNode = makeEl('el-age', '');
+let __elapsedText = '';
+Object.defineProperty(__elapsedNode, 'textContent', {
+  configurable: true,
+  get: () => __elapsedText,
+  set: (v) => { __elapsedWriteCount += 1; __elapsedText = String(v); },
+});
+__elapsedNode.dataset.elapsedSince = new Date(__fixedNow - 120000).toISOString(); // 2m old (>= 1m -> 15s adaptive)
+const __origQSA = globalThis.document.querySelectorAll;
+globalThis.document.querySelectorAll = (sel) => (sel === '[data-elapsed-since]' ? [__elapsedNode] : __origQSA(sel));
+`
+	bootStub := `js:
+(function() {
+  const N = window.__nectere;
+  window.__bStats = { refreshes: 0, bbRefreshes: 0, detailOpen: false, streamHandlers: null };
+  N.ui = {
+    bindStoreSubscriptions: () => {}, bindConfirmDialog: () => {}, bindPopovers: () => {},
+    bindEscapeHandler: () => {}, bindPrefsControls: () => {}, closeAllPopovers: () => {},
+    syncSheetBodyPadding: () => {}, updateFreshnessUI: () => {}, renderFederationMesh: () => {},
+    syncConnectionBanner: () => {}, applyUIScaleDOM: () => {}, syncUIScaleButtons: () => {},
+    syncGraphBgTextureUI: () => {},
+  };
+  N.graph = { isPlanDetailOpen: () => window.__bStats.detailOpen };
+  N.swarm = {
+    bindEvents: () => {},
+    refresh: () => { window.__bStats.refreshes += 1; return Promise.resolve(); },
+    refreshUsage: () => {}, renderSwitcherList: () => {}, renderMembers: () => {},
+    renderSubTab: () => {}, runVerify: () => {},
+    refreshBlackboard: () => { window.__bStats.bbRefreshes += 1; },
+    closeInspector: () => false, closeDetails: () => false, reflow: () => {},
+    onColdCachePrune: () => {}, onOutcomeClosed: () => {}, onOverlayClosed: () => {}, resetDetailWindows: () => {},
+  };
+  N.api.createEventStream = (h) => {
+    window.__bStats.streamHandlers = h;
+    return { start: () => {}, stop: () => {}, nudge: () => {}, setFilter: () => {}, pause: () => {}, resume: () => {} };
+  };
+  ['plan-detail', 'sw-outcome'].forEach((id) => {
+    const el = document.getElementById(id);
+    const ls = {};
+    el.addEventListener = (ev, fn) => { (ls[ev] = ls[ev] || []).push(fn); };
+    el.dispatchEvent = (ev) => { for (const fn of (ls[ev.type] || [])) fn(ev); };
+  });
+})();
+`
+	bootBody := `
+runPromise((async () => {
+  const N = window.__nectere;
+  const st = window.__bStats;
+  for (let i = 0; i < 6; i += 1) await Promise.resolve();
+
+  // 1. Adaptive elapsed timer: 2m old label -> reschedules at 15000ms (not 1000ms interval!), and avoids unchanged textContent write.
+  assert(!__intervals.some((iv) => iv.ms === 1000), 'no unconditional 1000ms setInterval');
+  const initElapsed = __timeouts.find((t) => !t.cleared && !t.ran && t.ms === 1000);
+  assert(Boolean(initElapsed), 'initial elapsed timeout scheduled');
+  initElapsed.ran = true; initElapsed.fn();
+  assert(__elapsedWriteCount === 1, 'elapsed textContent written once');
+  const next15s = __timeouts.filter((t) => !t.cleared && !t.ran && t.ms === 15000).slice(-1)[0];
+  assert(Boolean(next15s), '>=1m elapsed label switched to 15000ms adaptive setTimeout');
+  next15s.ran = true; next15s.fn();
+  assert(__elapsedWriteCount === 1, 'subsequent tick skips mutating unchanged textContent, writes=' + __elapsedWriteCount);
+
+  // <1m elapsed label switches adaptive timeout back to 1000ms.
+  __elapsedNode.dataset.elapsedSince = new Date(__fixedNow - 10000).toISOString();
+  const next15sB = __timeouts.filter((t) => !t.cleared && !t.ran && t.ms === 15000).slice(-1)[0];
+  next15sB.ran = true; next15sB.fn();
+  assert(__elapsedWriteCount === 2, 'changed <1m elapsed label updated textContent');
+  const next1s = __timeouts.filter((t) => !t.cleared && !t.ran && t.ms === 1000).slice(-1)[0];
+  assert(Boolean(next1s), '<1m elapsed label rescheduled at 1000ms');
+
+  // 2. Blackboard SSE burst coalesced to 1 refreshBlackboard(true).
+  N.store.dispatch(N.actions.swarmSelected('sw-bb'));
+  document.getElementById('subtab-blackboard').classList.add('active');
+  for (let i = 0; i < 10; i += 1) {
+    st.streamHandlers.onEvent('blackboard', { swarm_id: 'sw-bb', blackboard_count: i + 1 });
+  }
+  assert(st.bbRefreshes === 0, 'blackboard SSE burst must coalesce instead of synchronous refresh');
+  const bbTimer = __timeouts.find((t) => !t.cleared && !t.ran && t.ms === 100);
+  assert(Boolean(bbTimer), '100ms blackboard coalesce timer armed');
+  bbTimer.ran = true; bbTimer.fn();
+  assert(st.bbRefreshes === 1, 'coalesced burst triggered 1 refreshBlackboard(true), got ' + st.bbRefreshes);
+
+  // 3. 1500ms fallback timer pauses when isPlanDetailOpen() and flushes cleanly on close.
+  const pollIv = __intervals.find((iv) => !iv.cleared && iv.ms === 1500);
+  assert(Boolean(pollIv), '1500ms poll interval exists');
+  st.refreshes = 0;
+  st.detailOpen = true;
+  pollIv.fn();
+  assert(st.refreshes === 0, '1500ms poll paused while isPlanDetailOpen() is true');
+  st.detailOpen = false;
+  document.getElementById('plan-detail').dispatchEvent({ type: 'close' });
+  assert(st.refreshes === 1, 'closing modal dialog flushed deferred refresh once, got ' + st.refreshes);
+
+  // 4. pagehide clears all intervals & timers and disconnects MutationObserver + ResizeObserver.
+  assert(__observers.some((o) => o.kind === 'mo') && __observers.some((o) => o.kind === 'ro'), 'MO & RO registered');
+  window.dispatchEvent({ type: 'pagehide' });
+  assert(__intervals.every((iv) => iv.cleared), 'all setIntervals cleared on pagehide');
+  assert(__observers.every((o) => o.disconnected), 'all observers disconnected on pagehide');
+})());
+`
+	runJSHarness(t, "boot_teardown_adaptive_elapsed_bbcoalesce_modal",
+		appJSFixtureAssets("store", "format", "api", bootStub, "assets/js/07_boot.js"),
+		false, bootPrelude, bootBody)
 }

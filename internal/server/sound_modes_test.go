@@ -27,8 +27,8 @@ window.AudioContext = class {
 };
 const remote={lang:'en-US',localService:false,default:true};
 const local={lang:'en-US',localService:true};
-let voices=[remote,{lang:'fr',localService:true},local];
-window.speechSynthesis={getVoices:()=>voices,speak:u=>spoken.push(u),cancel(){cancels++}};
+let voices=[remote,{lang:'fr',localService:true},local], getVoicesCalls=0;
+window.speechSynthesis={getVoices:()=>{getVoicesCalls++;return voices},speak:u=>spoken.push(u),cancel(){cancels++}};
 window.SpeechSynthesisUtterance=class {constructor(text){this.text=text}};
 window.__nectere={soundPicker:{caption:(...args)=>captions.push(args),word:(...args)=>words.push(args)}};
 `, `
@@ -78,11 +78,17 @@ runPromise((async()=>{
   assert(!timer && !audio.pending() && !captions.at(-1)[0] && cancels===1,'mute cancels and clears');
   audio.setVolume(.5);
   voices=[remote,{lang:'en-GB'}];
+  window.speechSynthesis.onvoiceschanged?.();
   audio.narrate('Local only.',1);
   assert(spoken.length===3 && captions.at(-1)[0]==='Captions only · Local only.','no remote or implicit voice');
   timer();
   assert(!audio.pending(),'caption pacing completes');
+  const callsBefore=getVoicesCalls;
+  audio.narrate('Cached miss.',1);
+  assert(getVoicesCalls===callsBefore,'localVoice cached across calls until voiceschanged');
+  timer();
   voices=[local];
+  window.speechSynthesis.onvoiceschanged?.();
   audio.narrate('Device error.',1);
   spoken.at(-1).onerror();
   assert(captions.at(-1)[0].startsWith('Captions only'),'voice error falls back to captions');
@@ -93,6 +99,11 @@ runPromise((async()=>{
   audio.narrate('Hidden.',1);
   assert(!audio.pending(),'no speech in background');
   document.hidden=false;
+  let occluded=true;
+  window.__nectere.api={isHostOccluded:()=>occluded};
+  audio.narrate('Occluded.',1);
+  assert(!audio.pending(),'no speech while occluded');
+  occluded=false;
   audio.disable();
   window.AudioContext=undefined;
   window.speechSynthesis=undefined;

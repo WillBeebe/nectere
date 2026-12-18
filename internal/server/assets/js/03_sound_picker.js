@@ -4,14 +4,41 @@
   const byID = id => document.getElementById(id);
   const styles = ['classic', 'symphony', 'spoken'];
   const styleKey = 'nectere.soundStyle';
+  const isHidden = () => Boolean(document.hidden || N.api?.isHostOccluded?.());
   let active;
+  let scrollRaf = null;
+  let scrollBox = null;
+  let scrollMark = null;
+  let visibilityBound = false;
+
+  function cancelScroll() {
+    if (scrollRaf != null) {
+      if (typeof root.cancelAnimationFrame === 'function') root.cancelAnimationFrame(scrollRaf);
+      scrollRaf = null;
+    }
+    scrollBox = scrollMark = null;
+  }
+
+  function scheduleScroll(box, mark) {
+    scrollBox = box;
+    scrollMark = mark;
+    if (scrollRaf != null || typeof root.requestAnimationFrame !== 'function') return;
+    scrollRaf = root.requestAnimationFrame(() => {
+      scrollRaf = null;
+      const b = scrollBox, m = scrollMark;
+      scrollBox = scrollMark = null;
+      if (!b || !m || b.hidden || isHidden() || !active || byID(active) !== b) return;
+      if (m.isConnected === false) return;
+      if (b.scrollHeight > b.clientHeight) m.scrollIntoView({block: 'nearest'});
+    });
+  }
 
   // A delayed private utterance must never fall through to the public board
   // after the operator switches views, locks the player or closes replay.
   function caption(text, privateMessage = false) {
     const replay = byID('replay')?.open;
     let target;
-    if (typeof text === 'string' && text && !document.hidden) {
+    if (typeof text === 'string' && text && !isHidden()) {
       if (privateMessage) {
         if (replay && byID('tape')?.hidden === false && byID('tape-player')?.hidden === false)
           target = 'tape-caption';
@@ -21,12 +48,14 @@
         target = 'replay-caption';
       }
     }
+    if (!target || target !== active) cancelScroll();
     active = target;
     for (const id of ['board-caption', 'replay-caption', 'tape-caption']) {
       const box = byID(id);
       if (!box) continue;
       const next = target === id ? text : '';
       if (box.textContent !== next) {
+        if (id === target) cancelScroll();
         box.textContent = next;
         box.scrollTop = 0;
       }
@@ -38,19 +67,29 @@
   // They do not identify positions in the original binary Fari stream.
   function word(start, length) {
     const box = active && byID(active);
-    if (!box || box.hidden || document.hidden || !Number.isInteger(start) || start < 0) return;
+    if (!box || box.hidden || isHidden() || !Number.isInteger(start) || start < 0) return;
     const text = box.textContent;
     const count = length > 0 ? length : /^\S+/u.exec(text.slice(start))?.[0].length;
     if (!count || start >= text.length) return;
     const mark = document.createElement('mark');
-    mark.textContent = text.slice(start, start+count);
-    box.replaceChildren(text.slice(0,start), mark, text.slice(start+count));
-    if (box.scrollHeight > box.clientHeight) mark.scrollIntoView({block:'nearest'});
+    mark.textContent = text.slice(start, start + count);
+    box.replaceChildren(text.slice(0, start), mark, text.slice(start + count));
+    scheduleScroll(box, mark);
   }
 
   // Only a presentation choice belongs in browser storage. Sound activation
   // and permission to read private messages are separate, transient choices.
   function bind(onChange) {
+    if (!visibilityBound) {
+      visibilityBound = true;
+      const onVis = () => { if (isHidden()) cancelScroll(); };
+      if (typeof document.addEventListener === 'function') {
+        document.addEventListener('visibilitychange', onVis);
+      }
+      if (typeof root.addEventListener === 'function') {
+        root.addEventListener('nectere:host-visibility', onVis);
+      }
+    }
     let style = 'classic';
     try {
       const saved = root.localStorage?.getItem(styleKey);

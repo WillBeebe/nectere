@@ -1114,6 +1114,107 @@ N.graph.computeLayout = function (...args) {
   N.chunks = savedChunks;
   localStorage.removeItem(G.LA_STORAGE_KEY);
 }
+
+// 8. Pixel area cap, #replay controller occlusion flush, dockSig volatility filtering, and in-place dock patching.
+{
+  const G = N._graphInternals;
+
+  // (a) dag-canvas-layer pixel area cap <= 1,400,000 px on 4K DPR=2 and maxDpr=1 in low-power mode
+  const prevDpr = globalThis.devicePixelRatio;
+  globalThis.devicePixelRatio = 2;
+  const hostCap = G.createCanvasGraphScene({ container: makeNode('div', true), className: 'dag-canvas-layer', maxDpr: 1.5 });
+  hostCap.resize(3840, 2160, 2);
+  const stCap = hostCap.getStats();
+  assert(stCap.backingW * stCap.backingH > 0 && stCap.backingW * stCap.backingH <= 1400000,
+    'dag-canvas-layer must cap pixel area at <=1,400,000 px on 4K, got ' + (stCap.backingW * stCap.backingH));
+  G.setLowPowerMode?.(true);
+  hostCap.resize(1000, 600, 3);
+  assert(hostCap.getStats().backingW === 1000 && hostCap.getStats().backingH === 600,
+    'low-power mode must cap dag-canvas-layer DPR at 1, got ' + hostCap.getStats().backingW + 'x' + hostCap.getStats().backingH);
+  G.setLowPowerMode?.(false);
+  hostCap.destroy();
+  globalThis.devicePixelRatio = prevDpr;
+
+  // (b) computeDockLayoutSig ignores volatile token/duration/stat labels and d.sig
+  const dockBase = [{
+    key: 't:root',
+    dock: {
+      sig: 'volatile-v1',
+      foldedExpanded: false,
+      foldedDone: [],
+      branches: [{
+        swarmId: 'child-a', expanded: true, loading: false, descendantCount: 1, taskCount: 2,
+        tokenLabel: '1.2k', durationLabel: '5s', statLabel: '1/2',
+        tasks: [
+          { name: 'a1', title: 'Alpha', bucket: 'running', tokenLabel: '600', durationLabel: '3s', subtitle: 'step 1' },
+          { name: 'a2', title: 'Beta', bucket: 'pending', tokenLabel: '', durationLabel: '', subtitle: '' },
+        ],
+      }],
+    },
+  }];
+  const sig1 = G.computeDockLayoutSig(dockBase);
+  dockBase[0].dock.sig = 'volatile-v2-changed';
+  dockBase[0].dock.branches[0].tokenLabel = '48.9k';
+  dockBase[0].dock.branches[0].durationLabel = '1m42s';
+  dockBase[0].dock.branches[0].statLabel = '2/2';
+  dockBase[0].dock.branches[0].tasks[0].tokenLabel = '42k';
+  dockBase[0].dock.branches[0].tasks[0].durationLabel = '1m';
+  dockBase[0].dock.branches[0].tasks[0].subtitle = 'streaming tokens...';
+  dockBase[0].dock.branches[0].tasks[0].bucket = 'ok';
+  const sig2 = G.computeDockLayoutSig(dockBase);
+  assert(sig1 === sig2, 'computeDockLayoutSig must ignore volatile labels/d.sig: ' + sig1 + ' vs ' + sig2);
+
+  // (c) Controller hits layoutCache and patches <g class="g-dock"> in place on token/duration ticks
+  const hdDock = makeHarness(1000, 700, { preferCanvas: false });
+  const mkTickModel = (tok, dur, stat, subTok, subDur) => ({
+    graphId: 'swm-dock-patch',
+    nodes: [{
+      key: 'task:parent', id: 'parent', kind: 'task', shape: 'rect', dense: true,
+      title: 'Parent', subtitle: 'running', bucket: 'running', status: 'active',
+      dock: {
+        sig: 'tick-' + tok + '-' + dur, bucket: 'running',
+        branches: [{
+          swarmId: 'child-p', title: 'Child Patch', depthLabel: 'D1',
+          statLabel: stat, tokenLabel: tok, durationLabel: dur,
+          expanded: true, bucket: 'running', taskCount: 1,
+          tasks: [{ name: 'dt_0', title: 'Worker', bucket: 'running', tokenLabel: subTok, durationLabel: subDur, subtitle: 'work ' + tok }],
+        }],
+      },
+    }],
+    edges: [],
+    legend: [],
+  });
+  hdDock.ctrl.update(mkTickModel('1k', '2s', '0/1', '500', '1s'), { immediate: true });
+  const firstDockEl = hdDock.svg.querySelector('.g-dock');
+  const missesAfterFirst = hdDock.ctrl.getPerfStats().layoutCacheMisses;
+  assert(firstDockEl !== null, 'initial dock mounted');
+  hdDock.ctrl.update(mkTickModel('42k', '19s', '1/1', '9.1k', '12s'), { immediate: true });
+  const stAfterTick = hdDock.ctrl.getPerfStats();
+  assert(stAfterTick.layoutCacheMisses === missesAfterFirst && stAfterTick.layoutCacheHits >= 1,
+    'volatile dock token/duration tick must hit layoutCache cleanly: ' + JSON.stringify(stAfterTick));
+  assert(hdDock.svg.querySelector('.g-dock') === firstDockEl, 'volatile dock tick must patch <g class="g-dock"> in place without attachDock rebuild');
+  assert(firstDockEl.querySelector('.dock-hdr-tok')?.textContent === '42k' && firstDockEl.querySelector('.dock-task-tok')?.textContent === '9.1k',
+    'patched dock DOM must display updated token labels');
+
+  // (d) #replay modal pauses controller commits (marks dirty) and flushes when closed
+  const dlgReplay = document.createElement('dialog');
+  dlgReplay._attrs.id = 'replay';
+  document.body.appendChild(dlgReplay);
+  G.ensureDetailObserver?.();
+  hdDock.ctrl.update(mkTickModel('43k', '20s', '1/1', '9.2k', '13s'), { immediate: true });
+  const commitsBeforeReplay = hdDock.ctrl.getPerfStats().commits;
+  dlgReplay.open = true;
+  assert(N.graph.isPlanDetailOpen() === true, 'controller sees #replay open via N.graph.isPlanDetailOpen');
+  hdDock.ctrl.update(mkTickModel('99k', '55s', '1/1', '19k', '50s'), { immediate: true });
+  assert(hdDock.ctrl.getPerfStats().commits === commitsBeforeReplay, 'controller update while #replay open must defer commit');
+  assert(firstDockEl.querySelector('.dock-hdr-tok')?.textContent !== '99k', 'DOM unchanged while #replay occluded');
+  dlgReplay.open = false;
+  dlgReplay.dispatchEvent({ type: 'close', target: dlgReplay });
+  assert(hdDock.ctrl.getPerfStats().commits > commitsBeforeReplay, 'closing #replay must flush dirty controller state');
+  assert(firstDockEl.querySelector('.dock-hdr-tok')?.textContent === '99k', 'flushed commit updates DOM after #replay close');
+  dlgReplay.remove();
+  hdDock.ctrl.destroy();
+}
 `
 
 	assets := append(appJSFamilyModules("format"), appJSFamilyModules("graph")...)

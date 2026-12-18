@@ -45,28 +45,87 @@
     } catch (_) {}
   }
 
+  const lastPlasmaVars = new Map();
+  let lastPlasmaDocEl = null;
+  let lastPlasmaBoost = null;
+  let lastPlasmaBrightnessPct = null;
+  let pendingPlasmaBrightness = undefined;
+  let pendingPlasmaSliderHue = undefined;
+  let plasmaRafScheduled = false;
+
+  function setDocStyleVarIfChanged(docEl, name, value) {
+    if (lastPlasmaVars.get(name) === value) return;
+    lastPlasmaVars.set(name, value);
+    if (value) docEl.style.setProperty?.(name, value);
+    else docEl.style.removeProperty?.(name);
+  }
+
+  function flushPlasmaDOM() {
+    const docEl = document.documentElement;
+    if (!docEl || !docEl.style) {
+      pendingPlasmaBrightness = undefined;
+      pendingPlasmaSliderHue = undefined;
+      return;
+    }
+    if (docEl !== lastPlasmaDocEl) {
+      lastPlasmaDocEl = docEl;
+      lastPlasmaVars.clear();
+      lastPlasmaBoost = null;
+      lastPlasmaBrightnessPct = null;
+    }
+    if (pendingPlasmaBrightness !== undefined) {
+      const pct = pendingPlasmaBrightness;
+      pendingPlasmaBrightness = undefined;
+      lastPlasmaBrightnessPct = pct;
+      const b = pct / 100;
+      const badgeBright = b <= 1 ? (0.45 + 0.55 * b) : (1 + (b - 1) * 0.48);
+      const badgeSat = b <= 1 ? (0.25 + 0.75 * b) : (1 + (b - 1) * 0.65);
+      const hi = Math.max(0, b - 1);
+      const glowBlur = hi > 0.01 ? `${(hi * 7.5).toFixed(2)}px` : '0px';
+      const glowMix = hi > 0.01 ? `${Math.round(hi * 58)}%` : '0%';
+      const mistOp = Math.max(0.25, Math.min(1.65, b <= 1 ? (0.25 + 0.75 * b) : (1 + hi * 0.65)));
+      setDocStyleVarIfChanged(docEl, '--plasma-brightness', b.toFixed(3));
+      setDocStyleVarIfChanged(docEl, '--plasma-badge-bright', badgeBright.toFixed(3));
+      setDocStyleVarIfChanged(docEl, '--plasma-badge-sat', badgeSat.toFixed(3));
+      setDocStyleVarIfChanged(docEl, '--plasma-glow-blur', glowBlur);
+      setDocStyleVarIfChanged(docEl, '--plasma-glow-mix', glowMix);
+      setDocStyleVarIfChanged(docEl, '--plasma-mist-opacity', mistOp.toFixed(3));
+      const boost = pct !== DEFAULT_PLASMA_BRIGHTNESS;
+      if (lastPlasmaBoost !== boost) {
+        lastPlasmaBoost = boost;
+        if (boost) docEl.setAttribute('data-plasma-boost', '1');
+        else docEl.removeAttribute('data-plasma-boost');
+      }
+    }
+    if (pendingPlasmaSliderHue !== undefined) {
+      const hue = pendingPlasmaSliderHue;
+      pendingPlasmaSliderHue = undefined;
+      setDocStyleVarIfChanged(docEl, '--plasma-slider-hue', hue);
+    }
+  }
+
+  function schedulePlasmaDOM() {
+    if (plasmaRafScheduled) return;
+    const raf = root.requestAnimationFrame || (typeof requestAnimationFrame === 'function' ? requestAnimationFrame : null);
+    if (typeof raf === 'function') {
+      plasmaRafScheduled = true;
+      raf(() => {
+        plasmaRafScheduled = false;
+        flushPlasmaDOM();
+      });
+    } else {
+      flushPlasmaDOM();
+    }
+  }
+
   function applyPlasmaBrightnessDOM(val) {
     const pct = normalizePlasmaBrightness(val);
-    const b = pct / 100;
     const docEl = document.documentElement;
     if (!docEl || !docEl.style) return;
-    const badgeBright = b <= 1 ? (0.45 + 0.55 * b) : (1 + (b - 1) * 0.48);
-    const badgeSat = b <= 1 ? (0.25 + 0.75 * b) : (1 + (b - 1) * 0.65);
-    const hi = Math.max(0, b - 1);
-    const glowBlur = hi > 0.01 ? `${(hi * 7.5).toFixed(2)}px` : '0px';
-    const glowMix = hi > 0.01 ? `${Math.round(hi * 58)}%` : '0%';
-    const mistOp = Math.max(0.25, Math.min(1.65, b <= 1 ? (0.25 + 0.75 * b) : (1 + hi * 0.65)));
-    docEl.style.setProperty('--plasma-brightness', b.toFixed(3));
-    docEl.style.setProperty('--plasma-badge-bright', badgeBright.toFixed(3));
-    docEl.style.setProperty('--plasma-badge-sat', badgeSat.toFixed(3));
-    docEl.style.setProperty('--plasma-glow-blur', glowBlur);
-    docEl.style.setProperty('--plasma-glow-mix', glowMix);
-    docEl.style.setProperty('--plasma-mist-opacity', mistOp.toFixed(3));
-    if (pct === DEFAULT_PLASMA_BRIGHTNESS) {
-      docEl.removeAttribute('data-plasma-boost');
-    } else {
-      docEl.setAttribute('data-plasma-boost', '1');
-    }
+    if (lastPlasmaDocEl === docEl && !plasmaRafScheduled && lastPlasmaBrightnessPct === pct) return;
+    if (plasmaRafScheduled && pendingPlasmaBrightness === pct) return;
+    pendingPlasmaBrightness = pct;
+    schedulePlasmaDOM();
   }
 
   function setPlasmaSliderHue(themeId) {
@@ -74,8 +133,10 @@
     if (!docEl || !docEl.style) return;
     const clean = String(themeId || '').trim().toLowerCase();
     const hue = GRAPH_BG_SLIDER_HUES[clean] || '';
-    if (hue) docEl.style.setProperty('--plasma-slider-hue', hue);
-    else docEl.style.removeProperty('--plasma-slider-hue');
+    if (lastPlasmaDocEl === docEl && !plasmaRafScheduled && lastPlasmaVars.get('--plasma-slider-hue') === hue) return;
+    if (plasmaRafScheduled && pendingPlasmaSliderHue === hue) return;
+    pendingPlasmaSliderHue = hue;
+    schedulePlasmaDOM();
   }
 
   function normalizeGraphOrientation(orient) {

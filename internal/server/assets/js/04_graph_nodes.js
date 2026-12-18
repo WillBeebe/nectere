@@ -868,31 +868,53 @@
     });
   }
 
-  function renderDockTaskCard(g, br, t, tx, bodyY, sharedDefs) {
+  function formatDockTaskText(br, t, mRes, pipsRes, badgeKind, badgeText, badgeFull, badgeKey) {
     const rawName = String(t.name || t.title || '').trim();
     const displayTitle = t.title || humanizeTaskTitle(rawName);
     const dockGhost = isGhostBucket(t.bucket) || isGhostBucket(t.status);
     const dockHold = t.bucket === 'waiting_hold' || String(t.status || '').trim().toLowerCase() === 'waiting_hold';
+    const pipsList = Array.isArray(t.witnessPips) ? t.witnessPips : [];
+    const tMeta = [
+      t.hostTag ? `Host: ${t.hostFull || t.hostTag} (Comlink)` : '', badgeFull ? `Model: ${badgeFull}` : '',
+      t.durationLabel ? `Duration: ${t.durationLabel}` : '',
+      t.genLabel ? `Gen: ${t.genLabel} (${t.isRetry ? 'retry ' : ''}attempt ${t.genLabel.slice(1)})` : '',
+      t.tokenLabel ? `Tokens: ${t.tokenLabel}` : '',
+    ].filter(Boolean).join(' · ');
+    const tWit = pipsList.length ? `\nWitnesses: ${pipsList.map((p) => `@${p.name} (${p.state})`).join(', ')}` : '';
+    const tipTitle = (displayTitle && rawName && displayTitle !== rawName) ? `${displayTitle} (${rawName})` : (rawName || displayTitle);
+    const tipHead = t.subtitle ? `${tipTitle} — ${t.subtitle}` : tipTitle;
+    const dockSub = t.subtitle || (dockHold ? 'On hold' : (dockGhost && formatStatusLabel ? formatStatusLabel(t.bucket || t.status) : ''));
+    const metaCh = (t.durationLabel ? t.durationLabel.length + 3 : 0) + (t.genLabel ? t.genLabel.length : 0);
+    const dLeft = Math.max(5, Math.floor((DOCK.TASK_W - 24 - metaCh * 6.5) / 7.0));
+    const tkTxt = t.tokenLabel
+      ? (t.hostTag && (t.tokenLabel.length + 3 + t.hostTag.length <= dLeft) ? `${t.tokenLabel} · ${t.hostTag}` : t.tokenLabel)
+      : trim(t.hostTag || (badgeKind === 'pill' ? '' : badgeText || badgeKey), dLeft);
+    return {
+      rawName, displayTitle, dockGhost, dockHold, effBucket: dockHold ? 'waiting_hold' : (t.bucket || 'ok'), pipsList,
+      tip: `${tipHead}${tMeta ? `\n${tMeta}` : ''}${tWit}\nClick to open ${br.title || br.swarmId || 'child swarm'}`,
+      title: trim(displayTitle, Math.max(7, Math.floor((DOCK.TASK_W - 26 - mRes) / 7.0))),
+      sub: trim(dockSub, Math.max(8, Math.floor((DOCK.TASK_W - 20 - pipsRes) / 6.7))),
+      tkTxt, tokCls: t.hostTag && !t.tokenLabel ? 'dock-task-tok is-host' : 'dock-task-tok',
+    };
+  }
+
+  function renderDockTaskCard(g, br, t, tx, bodyY, sharedDefs, patches) {
+    const rawName = String(t.name || t.title || '').trim();
+    const dockGhost = isGhostBucket(t.bucket) || isGhostBucket(t.status);
+    const dockHold = t.bucket === 'waiting_hold' || String(t.status || '').trim().toLowerCase() === 'waiting_hold';
+    const effBucket = dockHold ? 'waiting_hold' : (t.bucket || 'ok');
     const tg = addSvg(g, 'g', {
       class: `dock-task is-dense${dockGhost ? ' is-ghost' : ''}${dockHold ? ' is-hold' : ''}`, role: 'button', tabindex: '-1',
-      'data-bucket': dockHold ? 'waiting_hold' : (t.bucket || 'ok'),
+      'data-bucket': effBucket,
       'data-ghost': dockGhost ? 'true' : 'false',
       'data-subswarm-id': br.swarmId,
       ...(rawName ? { 'data-task-name': rawName } : {}),
       transform: `translate(${tx},${bodyY})`,
     });
-    const fullM = t.modelBadge?.fullLabel || t.modelTag || '';
-    const tMeta = [
-      t.hostTag ? `Host: ${t.hostFull || t.hostTag} (Comlink)` : '', fullM ? `Model: ${fullM}` : '',
-      t.durationLabel ? `Duration: ${t.durationLabel}` : '',
-      t.genLabel ? `Gen: ${t.genLabel} (${t.isRetry ? 'retry ' : ''}attempt ${t.genLabel.slice(1)})` : '',
-      t.tokenLabel ? `Tokens: ${t.tokenLabel}` : '',
-    ].filter(Boolean).join(' · ');
-    const tWit = t.witnessPips?.length ? `\nWitnesses: ${t.witnessPips.map((p) => `@${p.name} (${p.state})`).join(', ')}` : '';
-    const tipTitle = (displayTitle && rawName && displayTitle !== rawName)
-      ? `${displayTitle} (${rawName})` : (rawName || displayTitle);
-    const tipHead = t.subtitle ? `${tipTitle} — ${t.subtitle}` : tipTitle;
-    addTip(tg, `${tipHead}${tMeta ? `\n${tMeta}` : ''}${tWit}\nClick to open ${br.title || br.swarmId || 'child swarm'}`);
+    const badge = t.modelBadge || (t.modelTag ? N.fmt?.resolveModelBadge?.(t.modelTag, N.state?.models) : null);
+    const badgeFull = badge?.fullLabel || t.modelTag || '';
+    let mRes = 9;
+    let mpDims = 0;
     const clipId = ensureSharedClip(sharedDefs, DOCK.TASK_W, DOCK.TASK_H, 7, tg, `dock-clip-${++dockClipSeq}`);
     addSpecs(tg, [
       ['rect', { class: 'dock-task-bg', width: DOCK.TASK_W, height: DOCK.TASK_H, rx: 7 }],
@@ -901,37 +923,42 @@
     const gHost = addSvg(tg, 'g', {
       class: 'dock-task-glyph', transform: 'translate(10,9)', style: `color:${DOCK_GLYPH_COLORS[t.bucket] || 'var(--ink-muted)'}`,
     });
-    populateGlyphHost(gHost, glyphIdForNode(dockHold ? 'waiting_hold' : t.bucket));
-    let mRes = 9;
-    const badge = t.modelBadge || (t.modelTag ? N.fmt?.resolveModelBadge?.(t.modelTag, N.state?.models) : null);
+    const glyphId = glyphIdForNode(effBucket);
+    populateGlyphHost(gHost, glyphId);
     if (badge && (badge.fullLabel || badge.text)) {
       const mp = addSvg(tg, 'g', { class: 'dock-task-model-badge' });
       const dims = populateModelBadge(mp, badge, { variant: 'dock', maxHeight: 18, gyroPriority: 5 });
-      const bw = dims.w || 18;
+      mpDims = dims.w || 18;
       const my = badge.kind === 'pill' ? 6 : Math.round(5 + Math.max(0, 18 - (dims.h || 18)) / 2);
-      mp.setAttribute('transform', `translate(${DOCK.TASK_W - bw - 8},${my})`);
-      mRes = Math.ceil(bw) + 13;
+      mp.setAttribute('transform', `translate(${DOCK.TASK_W - mpDims - 8},${my})`);
+      mRes = Math.ceil(mpDims) + 13;
     }
-    addSvg(tg, 'text', { class: 'dock-task-title', x: 26, y: 19 },
-      trim(displayTitle, Math.max(7, Math.floor((DOCK.TASK_W - 26 - mRes) / 7.0))));
-    const pipsRes = (Array.isArray(t.witnessPips) && t.witnessPips.length)
-      ? populateWitnessPips(addSvg(tg, 'g', { class: 'node-wit-pips' }), t.witnessPips, DOCK.TASK_W - 10, 31) : 0;
-    const dockSub = t.subtitle || (dockHold ? 'On hold' : (dockGhost && formatStatusLabel ? formatStatusLabel(t.bucket || t.status) : ''));
-    addSvg(tg, 'text', { class: 'dock-sub', x: 10, y: 35 }, trim(dockSub, Math.max(8, Math.floor((DOCK.TASK_W - 20 - pipsRes) / 6.7))));
+    const pipsList = Array.isArray(t.witnessPips) ? t.witnessPips : [];
+    const pipsHost = pipsList.length ? addSvg(tg, 'g', { class: 'node-wit-pips' }) : null;
+    const pipsRes = pipsHost ? populateWitnessPips(pipsHost, pipsList, DOCK.TASK_W - 10, 31) : 0;
+    const lbl = formatDockTaskText(br, t, mRes, pipsRes, badge?.kind || '', badge?.text || '', badgeFull, t.modelTag || '');
+    const tipEl = addTip(tg, lbl.tip);
+    const titleEl = addSvg(tg, 'text', { class: 'dock-task-title', x: 26, y: 19 }, lbl.title);
+    const subEl = addSvg(tg, 'text', { class: 'dock-sub', x: 10, y: 35 }, lbl.sub);
     addSvg(tg, 'line', { class: 'dock-task-line', x1: 10, y1: 44, x2: DOCK.TASK_W - 10, y2: 44 });
-    const metaCh = (t.durationLabel ? t.durationLabel.length + 3 : 0) + (t.genLabel ? t.genLabel.length : 0);
-    const dLeft = Math.max(5, Math.floor((DOCK.TASK_W - 24 - metaCh * 6.5) / 7.0));
-    const tkTxt = t.tokenLabel
-      ? (t.hostTag && (t.tokenLabel.length + 3 + t.hostTag.length <= dLeft) ? `${t.tokenLabel} · ${t.hostTag}` : t.tokenLabel)
-      : trim(t.hostTag || (badge?.kind === 'pill' ? '' : badge?.text || t.modelTag), dLeft);
-    addSvg(tg, 'text', { class: t.hostTag && !t.tokenLabel ? 'dock-task-tok is-host' : 'dock-task-tok', x: 10, y: 57 }, tkTxt);
+    const tokEl = addSvg(tg, 'text', { class: lbl.tokCls, x: 10, y: 57 }, lbl.tkTxt);
+    const metaEl = addSvg(tg, 'text', { class: 'dock-task-meta', x: DOCK.TASK_W - 10, y: 57, 'text-anchor': 'end' });
     if (t.durationLabel || t.genLabel) {
-      populateMetaLine(addSvg(tg, 'text', { class: 'dock-task-meta', x: DOCK.TASK_W - 10, y: 57, 'text-anchor': 'end' }),
-        t.durationLabel || '', t.genLabel || '', Boolean(t.isRetry), 'dock-task-gen');
+      populateMetaLine(metaEl, t.durationLabel || '', t.genLabel || '', Boolean(t.isRetry), 'dock-task-gen');
+    }
+    if (patches) {
+      patches.push({
+        kind: 'task', id: rawName, brId: br.swarmId, el: tg, tipEl, gHost, glyphId, bucket: effBucket, dockGhost,
+        titleEl, subEl, tokEl, tokCls: lbl.tokCls, metaEl,
+        metaSig: `${t.durationLabel || ''}|${t.genLabel || ''}|${t.isRetry ? 1 : 0}`,
+        mRes, pipsRes, pipsCount: pipsList.length, pipsHost,
+        pipsSig: pipsList.map((p) => `${p?.name || ''}:${p?.state || ''}`).join(','),
+        badgeKey: t.modelTag || '', badgeKind: badge?.kind || '', badgeText: badge?.text || '', badgeFull,
+      });
     }
   }
 
-  function renderDockInto(container, dock, metrics, ox, oy, parentBucket, sharedDefs) {
+  function renderDockInto(container, dock, metrics, ox, oy, parentBucket, sharedDefs, patches) {
     if (!dock || !metrics) return;
     let curY = oy;
     const centerX = ox + metrics.w / 2;
@@ -950,11 +977,11 @@
           'data-bucket': br.bucket || parentBucket || 'ok', 'data-dock-toggle': br.swarmId,
           transform: tx(sx, curY), 'aria-label': `Expand child swarm ${br.title} (${br.depthLabel}, ${br.statLabel})`,
         });
-        addTip(g, `${branchMetaStr(br)}\nClick to expand inline; click ↗ to focus swarm.`);
+        const tipEl = addTip(g, `${branchMetaStr(br)}\nClick to expand inline; click ↗ to focus swarm.`);
         addStackBg(g, sec.w, sec.cardH, '', sec.stackLayers);
         g.appendChild(makeDockChevron(8, 9, false));
         const dp = br.depthLabel ? makeDockDepthPill(0, 6, br.depthLabel) : null;
-        addSvg(g, 'text', { class: 'dock-title', x: 24, y: 19 },
+        const titleEl = addSvg(g, 'text', { class: 'dock-title', x: 24, y: 19 },
           trim(br.title || br.swarmId, Math.max(8, Math.floor((sec.w - 53 - (dp ? dp.w + 8 : 4)) / 7.1))));
         if (dp) {
           dp.el.setAttribute('transform', tx(sec.w - 29 - dp.w, 6));
@@ -965,9 +992,12 @@
           : (br.descendantCount > 1 ? `${br.descendantCount} nested swarms` : `${br.taskCount || 0} task${br.taskCount === 1 ? '' : 's'}`);
         const statStr = br.statLabel || '';
         const leftMax = Math.max(10, Math.floor((sec.w - 20 - (statStr ? statStr.length * 7.0 + 10 : 0)) / 6.7));
-        addSvg(g, 'text', { class: 'dock-sub', x: 10, y: 42 }, trim(leftSub, leftMax));
-        addSvg(g, 'text', { class: 'dock-stat', x: sec.w - 10, y: 42, 'text-anchor': 'end' }, statStr);
+        const subEl = addSvg(g, 'text', { class: 'dock-sub', x: 10, y: 42 }, trim(leftSub, leftMax));
+        const statEl = addSvg(g, 'text', { class: 'dock-stat', x: sec.w - 10, y: 42, 'text-anchor': 'end' }, statStr);
         g.appendChild(makeDockHopButton(sec.w - 25, 5, br.swarmId, br.title));
+        if (patches) {
+          patches.push({ kind: 'single', id: br.swarmId, el: g, tipEl, titleEl, subEl, statEl, secW: sec.w, dpW: dp ? dp.w : 0, parentBucket });
+        }
       } else if (sec.kind === 'drawer') {
         const br = sec.branch;
         const g = addSvg(container, 'g', { class: 'dock-drawer', 'data-bucket': br.bucket || 'ok', transform: tx(sx, curY) });
@@ -976,24 +1006,50 @@
           class: 'dock-drawer-hdr', role: 'button', tabindex: '-1',
           'data-dock-toggle': br.swarmId, 'aria-label': `Collapse child swarm ${br.title}`,
         });
-        addTip(hdr, `${branchMetaStr(br)}\nClick to collapse.`);
+        const hdrTipEl = addTip(hdr, `${branchMetaStr(br)}\nClick to collapse.`);
         addSvg(hdr, 'rect', { class: 'dock-hit', x: 2, y: 2, width: Math.max(40, sec.w - 32), height: DOCK.DRAWER_HDR, rx: 6 });
         hdr.appendChild(makeDockChevron(10, 10, true));
         let rightX = sec.w - 32;
-        for (const [val, cls, mult] of [[br.statLabel, 'dock-stat', 6.9], [br.durationLabel, 'dock-hdr-dur', 6.8], [br.tokenLabel, 'dock-hdr-tok', 7.0]]) {
-          if (!val) continue;
-          addSvg(hdr, 'text', { class: cls, x: rightX, y: 20, 'text-anchor': 'end' }, val);
-          rightX -= Math.round(val.length * mult + 10);
-        }
+        const statEl = addSvg(hdr, 'text', { class: 'dock-stat', x: rightX, y: 20, 'text-anchor': 'end' }, br.statLabel || '');
+        if (br.statLabel) rightX -= Math.round(br.statLabel.length * 6.9 + 10);
+        const durEl = addSvg(hdr, 'text', { class: 'dock-hdr-dur', x: rightX, y: 20, 'text-anchor': 'end' }, br.durationLabel || '');
+        if (br.durationLabel) rightX -= Math.round(br.durationLabel.length * 6.8 + 10);
+        const tokEl = addSvg(hdr, 'text', { class: 'dock-hdr-tok', x: rightX, y: 20, 'text-anchor': 'end' }, br.tokenLabel || '');
+        if (br.tokenLabel) rightX -= Math.round(br.tokenLabel.length * 7.0 + 10);
         const dp = br.depthLabel ? makeDockDepthPill(0, 7, br.depthLabel) : null;
         const tStr = trim(br.title || br.swarmId, Math.max(6, Math.floor((rightX - 26 - (dp ? dp.w + 10 : 4)) / 7.2)));
-        addSvg(hdr, 'text', { class: 'dock-drawer-title', x: 26, y: 20 }, tStr);
+        const titleEl = addSvg(hdr, 'text', { class: 'dock-drawer-title', x: 26, y: 20 }, tStr);
         if (dp) {
           dp.el.setAttribute('transform', tx(Math.max(26, Math.min(rightX - dp.w - 2, 26 + Math.round(tStr.length * 7.1) + 7)), 7));
           hdr.appendChild(dp.el);
         }
         g.appendChild(makeDockHopButton(sec.w - 26, 6, br.swarmId, br.title));
-        if (sec.progH > 0) renderDockProgressBar(g, br, sec.w, DOCK.DRAWER_HDR + 4, sharedDefs);
+        let progWrap = null;
+        let progSig = '';
+        if (sec.progH > 0) {
+          progWrap = addSvg(g, 'g', { class: 'dock-prog-wrap' });
+          renderDockProgressBar(progWrap, br, sec.w, DOCK.DRAWER_HDR + 4, sharedDefs);
+          progSig = dockProgressSegments(br).map((s) => `${s.bucket}:${s.label}`).join('|');
+        }
+        if (patches) {
+          patches.push({
+            kind: 'drawer',
+            id: br.swarmId,
+            el: g,
+            hdr,
+            hdrTipEl,
+            statEl,
+            durEl,
+            tokEl,
+            titleEl,
+            dpEl: dp ? dp.el : null,
+            dpW: dp ? dp.w : 0,
+            secW: sec.w,
+            progH: sec.progH || 0,
+            progWrap,
+            progSig,
+          });
+        }
         let bodyY = DOCK.DRAWER_PAD + DOCK.DRAWER_HDR + (sec.progH || 0);
         if (br.loading && !br.tasks?.length) {
           addSvg(g, 'text', { class: 'dock-sub', x: DOCK.DRAWER_PAD, y: bodyY + 15 }, 'Loading child swarm…');
@@ -1003,7 +1059,7 @@
             row.forEach((it, idx) => {
               const t = it.task;
               const tileX = rx + Math.floor((it.fw - DOCK.TASK_W) / 2);
-              renderDockTaskCard(g, br, t, tileX, bodyY, sharedDefs);
+              renderDockTaskCard(g, br, t, tileX, bodyY, sharedDefs, patches);
               if (idx < row.length - 1) {
                 const ax1 = tileX + DOCK.TASK_W + 2;
                 const ax2 = rx + it.fw + DOCK.TASK_GAP_X + Math.floor((row[idx + 1].fw - DOCK.TASK_W) / 2) - 2;
@@ -1017,7 +1073,7 @@
               }
               if (t.dock && it.subM) {
                 appendDockStem(g, tileX + DOCK.TASK_W / 2, bodyY + DOCK.TASK_H, DOCK.STEM_H, t.dock.bucket || t.bucket);
-                renderDockInto(g, t.dock, it.subM, rx + Math.floor((it.fw - it.subM.w) / 2), bodyY + DOCK.TASK_H + DOCK.STEM_H, t.bucket, sharedDefs);
+                renderDockInto(g, t.dock, it.subM, rx + Math.floor((it.fw - it.subM.w) / 2), bodyY + DOCK.TASK_H + DOCK.STEM_H, t.bucket, sharedDefs, patches);
               }
               rx += it.fw + DOCK.TASK_GAP_X;
             });
@@ -1042,7 +1098,7 @@
             bodyY = py + DOCK.PAGER_H + 6;
           }
           if (br.orphanDock && sec.orphanMetrics) {
-            renderDockInto(g, br.orphanDock, sec.orphanMetrics, Math.round((sec.w - sec.orphanMetrics.w) / 2), bodyY, br.bucket, sharedDefs);
+            renderDockInto(g, br.orphanDock, sec.orphanMetrics, Math.round((sec.w - sec.orphanMetrics.w) / 2), bodyY, br.bucket, sharedDefs, patches);
           } else if (!sec.rows?.length) addSvg(g, 'text', { class: 'dock-sub', x: DOCK.DRAWER_PAD, y: bodyY + 14 }, 'No tasks declared yet.');
         }
       } else if (sec.kind === 'folded') {
@@ -1051,14 +1107,15 @@
           class: 'dock-folded-hdr', role: 'button', tabindex: '-1', 'data-folded-toggle': dock.taskName,
           'aria-expanded': String(sec.open), 'aria-label': `${sec.open ? 'Collapse' : 'Expand'} ${sec.items.length} completed child swarms`,
         });
-        addTip(hdr, `${sec.items.length} completed child swarm${sec.items.length === 1 ? '' : 's'} folded (${dock.foldedStatLabel}). `
+        const hdrTipEl = addTip(hdr, `${sec.items.length} completed child swarm${sec.items.length === 1 ? '' : 's'} folded (${dock.foldedStatLabel}). `
           + `Click to ${sec.open ? 'collapse' : 'expand'}.`);
         addStackBg(hdr, sec.w, DOCK.FOLDED_HDR, 'is-ok', sec.open ? 0 : 2);
         hdr.appendChild(makeDockChevron(10, 10, sec.open));
         const rightTxt = [dock.foldedTokenLabel && `${dock.foldedTokenLabel} tok`, dock.foldedStatLabel].filter(Boolean).join(' · ');
         const lblMax = Math.max(10, Math.floor((sec.w - rightTxt.length * 6.8 - 40) / 6.9));
-        addSvg(hdr, 'text', { class: 'dock-folded-label', x: 25, y: 20 }, trim(`${sec.items.length} completed folded`, lblMax));
-        if (rightTxt) addSvg(hdr, 'text', { class: 'dock-stat is-ok', x: sec.w - 10, y: 20, 'text-anchor': 'end' }, rightTxt);
+        const lblEl = addSvg(hdr, 'text', { class: 'dock-folded-label', x: 25, y: 20 }, trim(`${sec.items.length} completed folded`, lblMax));
+        const statEl = addSvg(hdr, 'text', { class: 'dock-stat is-ok', x: sec.w - 10, y: 20, 'text-anchor': 'end' }, rightTxt);
+        const foldedRowRefs = [];
         if (sec.open) {
           const rowsTop = DOCK.FOLDED_HDR + 6;
           const barH = sec.items.length * DOCK.FOLDED_ROW_H + Math.max(0, sec.items.length - 1) * DOCK.FOLDED_ROW_GAP;
@@ -1069,15 +1126,19 @@
               class: 'dock-folded-row', role: 'button', tabindex: '-1', 'data-bucket': br.bucket || 'ok',
               'data-dock-toggle': br.swarmId, transform: tx(16, rowsTop + idx * (DOCK.FOLDED_ROW_H + DOCK.FOLDED_ROW_GAP)),
             });
-            addTip(rg, branchMetaStr(br));
+            const rTipEl = addTip(rg, branchMetaStr(br));
             addSvg(rg, 'rect', { class: 'dock-task-bg', width: rw, height: DOCK.FOLDED_ROW_H, rx: 6 });
             rg.appendChild(makeDockChevron(8, 8, false));
             const rm = dockMetaStr(br);
             const rMax = Math.max(8, Math.floor((rw - rm.length * 6.8 - (br.depthLabel ? br.depthLabel.length * 7.0 + 8 : 0) - 58) / 7.0));
-            addSvg(rg, 'text', { class: 'dock-title', x: 23, y: 18 }, `${trim(br.title || br.swarmId, rMax)} ${br.depthLabel || ''}`.trimEnd());
-            if (rm) addSvg(rg, 'text', { class: 'dock-stat', x: rw - 28, y: 18, 'text-anchor': 'end' }, rm);
+            const rTitleEl = addSvg(rg, 'text', { class: 'dock-title', x: 23, y: 18 }, `${trim(br.title || br.swarmId, rMax)} ${br.depthLabel || ''}`.trimEnd());
+            const rStatEl = addSvg(rg, 'text', { class: 'dock-stat', x: rw - 28, y: 18, 'text-anchor': 'end' }, rm);
             rg.appendChild(makeDockHopButton(rw - 24, 4, br.swarmId, br.title));
+            foldedRowRefs.push({ id: br.swarmId, el: rg, tipEl: rTipEl, titleEl: rTitleEl, statEl: rStatEl, rw });
           });
+        }
+        if (patches) {
+          patches.push({ kind: 'folded', id: dock.taskName || '', hdr, hdrTipEl, lblEl, statEl, secW: sec.w, rows: foldedRowRefs });
         }
       }
       curY += sec.h + DOCK.GAP;
@@ -1092,14 +1153,194 @@
     }).join(',');
   }
   const dockContentSig = (box, dock) => `${box.w},${box.h}:${getDockProgressStyle()}:${dock?.sig || ''}:${dockPageSig(box.dockM)}`;
+  const dockStructuralSig = (box, dock) => `${box.w},${box.h}:${getDockProgressStyle()}:${G.dockStructKey ? G.dockStructKey(dock) : (dock?.sig || '')}:${dockPageSig(box.dockM)}`;
+
+  function patchDockTaskCard(p, br, t) {
+    const rawName = String(t.name || t.title || '').trim();
+    if (!p || p.kind !== 'task' || p.id !== rawName || p.brId !== br.swarmId) return false;
+    if ((t.modelTag || '') !== p.badgeKey) return false;
+    const pipsList = Array.isArray(t.witnessPips) ? t.witnessPips : [];
+    if (pipsList.length !== p.pipsCount) return false;
+    const lbl = formatDockTaskText(br, t, p.mRes, p.pipsRes, p.badgeKind, p.badgeText, p.badgeFull, p.badgeKey);
+    if (lbl.effBucket !== p.bucket || lbl.dockGhost !== p.dockGhost) {
+      p.bucket = lbl.effBucket;
+      p.dockGhost = lbl.dockGhost;
+      p.el.setAttribute('class', `dock-task is-dense${lbl.dockGhost ? ' is-ghost' : ''}${lbl.dockHold ? ' is-hold' : ''}`);
+      p.el.setAttribute('data-bucket', lbl.effBucket);
+      p.el.setAttribute('data-ghost', lbl.dockGhost ? 'true' : 'false');
+      p.gHost.setAttribute('style', `color:${DOCK_GLYPH_COLORS[t.bucket] || 'var(--ink-muted)'}`);
+      const nextGlyph = glyphIdForNode(lbl.effBucket);
+      if (nextGlyph !== p.glyphId) {
+        p.glyphId = nextGlyph;
+        populateGlyphHost(p.gHost, nextGlyph);
+      }
+    }
+    if (p.titleEl.textContent !== lbl.title) p.titleEl.textContent = lbl.title;
+    if (pipsList.length && p.pipsHost) {
+      const pSig = pipsList.map((w) => `${w?.name || ''}:${w?.state || ''}`).join(',');
+      if (pSig !== p.pipsSig) {
+        p.pipsSig = pSig;
+        populateWitnessPips(p.pipsHost, pipsList, DOCK.TASK_W - 10, 31);
+      }
+    }
+    if (p.subEl.textContent !== lbl.sub) p.subEl.textContent = lbl.sub;
+    if (p.tokCls !== lbl.tokCls) {
+      p.tokCls = lbl.tokCls;
+      p.tokEl.setAttribute('class', lbl.tokCls);
+    }
+    if (p.tokEl.textContent !== lbl.tkTxt) p.tokEl.textContent = lbl.tkTxt;
+    const nextMetaSig = `${t.durationLabel || ''}|${t.genLabel || ''}|${t.isRetry ? 1 : 0}`;
+    if (p.metaSig !== nextMetaSig) {
+      p.metaSig = nextMetaSig;
+      if (t.durationLabel || t.genLabel) {
+        populateMetaLine(p.metaEl, t.durationLabel || '', t.genLabel || '', Boolean(t.isRetry), 'dock-task-gen');
+      } else {
+        clearEl(p.metaEl);
+      }
+    }
+    if (p.tipEl && p.tipEl.textContent !== lbl.tip) p.tipEl.textContent = lbl.tip;
+    return true;
+  }
+
+  function patchDockWalk(dock, metrics, parentBucket, sharedDefs, state) {
+    if (!dock || !metrics) return false;
+    const dockMetaStr = (br) => [br.tokenLabel, br.durationLabel, br.statLabel].filter(Boolean).join(' · ');
+    const brById = new Map();
+    if (Array.isArray(dock.branches)) {
+      for (const b of dock.branches) if (b?.swarmId) brById.set(b.swarmId, b);
+    }
+    const foldedById = new Map();
+    if (Array.isArray(dock.foldedDone)) {
+      for (const b of dock.foldedDone) if (b?.swarmId) foldedById.set(b.swarmId, b);
+    }
+    for (const sec of metrics.sections) {
+      const p = state.patches[state.idx++];
+      if (!p || p.kind !== sec.kind) return false;
+      if (sec.kind === 'single') {
+        const br = brById.get(sec.branch?.swarmId) || sec.branch;
+        if (p.id !== br.swarmId) return false;
+        const bAttr = br.bucket || p.parentBucket || parentBucket || 'ok';
+        if (p.el.getAttribute('data-bucket') !== bAttr) p.el.setAttribute('data-bucket', bAttr);
+        const aria = `Expand child swarm ${br.title} (${br.depthLabel}, ${br.statLabel})`;
+        if (p.el.getAttribute('aria-label') !== aria) p.el.setAttribute('aria-label', aria);
+        const tip = `${branchMetaStr(br)}\nClick to expand inline; click ↗ to focus swarm.`;
+        if (p.tipEl && p.tipEl.textContent !== tip) p.tipEl.textContent = tip;
+        const nextTitle = trim(br.title || br.swarmId, Math.max(8, Math.floor((p.secW - 53 - (p.dpW ? p.dpW + 8 : 4)) / 7.1)));
+        if (p.titleEl.textContent !== nextTitle) p.titleEl.textContent = nextTitle;
+        const subParts = [br.tokenLabel, br.durationLabel, br.descendantCount > 1 ? `${br.descendantCount}x` : ''].filter(Boolean);
+        const leftSub = subParts.length ? subParts.join(' · ')
+          : (br.descendantCount > 1 ? `${br.descendantCount} nested swarms` : `${br.taskCount || 0} task${br.taskCount === 1 ? '' : 's'}`);
+        const statStr = br.statLabel || '';
+        const leftMax = Math.max(10, Math.floor((p.secW - 20 - (statStr ? statStr.length * 7.0 + 10 : 0)) / 6.7));
+        const nextSub = trim(leftSub, leftMax);
+        if (p.subEl.textContent !== nextSub) p.subEl.textContent = nextSub;
+        if (p.statEl.textContent !== statStr) p.statEl.textContent = statStr;
+      } else if (sec.kind === 'drawer') {
+        const br = brById.get(sec.branch?.swarmId) || sec.branch;
+        if (p.id !== br.swarmId) return false;
+        const bAttr = br.bucket || 'ok';
+        if (p.el.getAttribute('data-bucket') !== bAttr) p.el.setAttribute('data-bucket', bAttr);
+        const aria = `Collapse child swarm ${br.title}`;
+        if (p.hdr.getAttribute('aria-label') !== aria) p.hdr.setAttribute('aria-label', aria);
+        const tip = `${branchMetaStr(br)}\nClick to collapse.`;
+        if (p.hdrTipEl && p.hdrTipEl.textContent !== tip) p.hdrTipEl.textContent = tip;
+        let rightX = p.secW - 32;
+        const syncHdr = (el, val, mult) => {
+          const txt = val || '';
+          if (el.textContent !== txt) el.textContent = txt;
+          el.setAttribute('x', String(rightX));
+          if (txt) rightX -= Math.round(txt.length * mult + 10);
+        };
+        syncHdr(p.statEl, br.statLabel, 6.9);
+        syncHdr(p.durEl, br.durationLabel, 6.8);
+        syncHdr(p.tokEl, br.tokenLabel, 7.0);
+        const tStr = trim(br.title || br.swarmId, Math.max(6, Math.floor((rightX - 26 - (p.dpW ? p.dpW + 10 : 4)) / 7.2)));
+        if (p.titleEl.textContent !== tStr) p.titleEl.textContent = tStr;
+        if (p.dpEl) p.dpEl.setAttribute('transform', tx(Math.max(26, Math.min(rightX - p.dpW - 2, 26 + Math.round(tStr.length * 7.1) + 7)), 7));
+        if (p.progH > 0 && p.progWrap) {
+          const nextProgSig = dockProgressSegments(br).map((s) => `${s.bucket}:${s.label}`).join('|');
+          if (nextProgSig !== p.progSig) {
+            p.progSig = nextProgSig;
+            clearEl(p.progWrap);
+            renderDockProgressBar(p.progWrap, br, p.secW, DOCK.DRAWER_HDR + 4, sharedDefs);
+          }
+        }
+        if (!(br.loading && !br.tasks?.length)) {
+          const taskById = new Map();
+          if (Array.isArray(br.tasks)) {
+            for (let ti = 0; ti < br.tasks.length; ti++) {
+              const tk = br.tasks[ti];
+              const nm = String(tk?.name || tk?.title || '').trim();
+              if (nm) taskById.set(nm, tk);
+            }
+          }
+          for (const row of (sec.rows || [])) {
+            for (const it of row) {
+              const rawNm = String(it.task?.name || it.task?.title || '').trim();
+              const freshTask = taskById.get(rawNm) || it.task;
+              if (!patchDockTaskCard(state.patches[state.idx++], br, freshTask)) return false;
+              if (freshTask.dock && it.subM && !patchDockWalk(freshTask.dock, it.subM, freshTask.bucket, sharedDefs, state)) return false;
+            }
+          }
+          if (br.orphanDock && sec.orphanMetrics && !patchDockWalk(br.orphanDock, sec.orphanMetrics, br.bucket, sharedDefs, state)) return false;
+        }
+      } else if (sec.kind === 'folded') {
+        const rightTxt = [dock.foldedTokenLabel && `${dock.foldedTokenLabel} tok`, dock.foldedStatLabel].filter(Boolean).join(' · ');
+        const lblMax = Math.max(10, Math.floor((p.secW - rightTxt.length * 6.8 - 40) / 6.9));
+        const nextLbl = trim(`${sec.items.length} completed folded`, lblMax);
+        if (p.lblEl.textContent !== nextLbl) p.lblEl.textContent = nextLbl;
+        if (p.statEl.textContent !== rightTxt) p.statEl.textContent = rightTxt;
+        const tip = `${sec.items.length} completed child swarm${sec.items.length === 1 ? '' : 's'} folded (${dock.foldedStatLabel}). Click to ${sec.open ? 'collapse' : 'expand'}.`;
+        if (p.hdrTipEl && p.hdrTipEl.textContent !== tip) p.hdrTipEl.textContent = tip;
+        if (sec.open) {
+          if (sec.items.length !== p.rows.length) return false;
+          for (let i = 0; i < sec.items.length; i += 1) {
+            const oldBr = sec.items[i];
+            const br = foldedById.get(oldBr?.swarmId) || oldBr;
+            const r = p.rows[i];
+            if (r.id !== br.swarmId) return false;
+            if (r.el.getAttribute('data-bucket') !== (br.bucket || 'ok')) r.el.setAttribute('data-bucket', br.bucket || 'ok');
+            const rTip = branchMetaStr(br);
+            if (r.tipEl && r.tipEl.textContent !== rTip) r.tipEl.textContent = rTip;
+            const rm = dockMetaStr(br);
+            const rMax = Math.max(8, Math.floor((r.rw - rm.length * 6.8 - (br.depthLabel ? br.depthLabel.length * 7.0 + 8 : 0) - 58) / 7.0));
+            const rTitle = `${trim(br.title || br.swarmId, rMax)} ${br.depthLabel || ''}`.trimEnd();
+            if (r.titleEl.textContent !== rTitle) r.titleEl.textContent = rTitle;
+            if (r.statEl.textContent !== rm) r.statEl.textContent = rm;
+          }
+        }
+      }
+    }
+    return true;
+  }
+
+  function patchDockElement(g, node, box, sharedDefs) {
+    if (!g || !g._dockMeta || !node?.dock || !box?.dockM || !Array.isArray(g._dockMeta.patches)) return false;
+    const nextStruct = dockStructuralSig(box, node.dock);
+    if (nextStruct !== g._dockMeta.structSig) return false;
+    const state = { idx: 0, patches: g._dockMeta.patches };
+    if (!patchDockWalk(node.dock, box.dockM, node.bucket, sharedDefs, state) || state.idx !== state.patches.length) {
+      return false;
+    }
+    g._dockMeta.contentSig = dockContentSig(box, node.dock);
+    return true;
+  }
+
   function createDockElement(node, box, sharedDefs) {
     if (!node.dock || !box.dockM) return null;
     const g = svgEl('g', { class: 'g-dock', 'data-dock-for': node.key });
     const cx = box.x + box.w / 2;
     const stemTop = box.y + box.h;
     appendDockStem(g, cx, stemTop, DOCK.STEM_H, node.dock.bucket || node.bucket);
-    renderDockInto(g, node.dock, box.dockM, Math.round(cx - box.dockM.w / 2), stemTop + DOCK.STEM_H, node.bucket, sharedDefs);
-    g._dockMeta = { contentSig: dockContentSig(box, node.dock), baseX: box.x, baseY: box.y };
+    const patches = [];
+    renderDockInto(g, node.dock, box.dockM, Math.round(cx - box.dockM.w / 2), stemTop + DOCK.STEM_H, node.bucket, sharedDefs, patches);
+    g._dockMeta = {
+      contentSig: dockContentSig(box, node.dock),
+      structSig: dockStructuralSig(box, node.dock),
+      baseX: box.x,
+      baseY: box.y,
+      patches,
+    };
     return g;
   }
   function ensureGraphHoverStyles() {
@@ -1493,7 +1734,7 @@
 
   Object.assign(G, {
     createDockElement, createEdgeElement, createNodeElement, createProxyNodeElement,
-    denseCardMetrics, dockContentSig, ensureGraphHoverStyles, patchNodeElement,
+    denseCardMetrics, dockContentSig, dockStructuralSig, ensureGraphHoverStyles, patchDockElement, patchNodeElement,
     updateEdgeGeometry, updateNodeGeometry,
   });
 })(window);

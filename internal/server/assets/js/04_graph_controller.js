@@ -7,7 +7,7 @@
     buildSpatialIndex, clampNum, clearDockPages, clusterGraph, computeLayout, computeTaskRecoveryLineage, edgeGeometry,
     extractTaskDeps, getDockProgressStyle, humanizeTaskTitle, optionCScaleMetrics, readUIScalePref, setDockBranchPage,
     createDockElement, createEdgeElement, createNodeElement, createProxyNodeElement,
-    denseCardMetrics, dockContentSig, ensureGraphHoverStyles, patchNodeElement,
+    denseCardMetrics, dockContentSig, ensureGraphHoverStyles, patchDockElement, patchNodeElement,
     updateEdgeGeometry, updateNodeGeometry,
     buildAdjacencyMaps, buildGraphControlsHTML, buildLayerIndex, computeDockLayoutSig,
     createGraphCanvasHost, createGyroOverlayBridge, edgeEndpointSig,
@@ -69,6 +69,10 @@
     let suppressClickTimer = null;
     let wheelInteractingTimer = null;
     let cachedVpRect = null;
+    let cachedApplyVpRect = null;
+    let cachedApplyRects = null;
+    let cachedComputedPadTop = null;
+    let rectDirty = true;
     let virtRaf = 0;
     let pendingRaw = null;
     let pendingCrit = false;
@@ -97,6 +101,7 @@
     let wheelRaf = 0;
     let pendingWheel = null;
     let useCanvasScene = false;
+    let canvasSceneLoaded = false;
     let mountedCanvasKeys = EMPTY_SET;
     let livingGridReal = false;
     let backdropLoading = false;
@@ -116,7 +121,7 @@
     let livingGrid = makeNoopLivingGrid();
     const mountRealLivingGrid = () => {
       if (destroyed || livingGridReal || typeof G.createLivingAsciiGrid !== 'function') return;
-      livingGrid = G.createLivingAsciiGrid(viewport, svg);
+      livingGrid = G.createLivingAsciiGrid(viewport, svg, { isPrimary: prefix !== 'example' });
       livingGridReal = true;
       livingGrid.syncViewport(vp.k);
       if (lastBackdropGraph) livingGrid.syncGraph(lastBackdropGraph);
@@ -142,21 +147,24 @@
     });
     const canvasHost = createGraphCanvasHost(viewport);
     const isOccluded = () => Boolean(
-      visibilityApi?.isHidden?.() || visibilityApi?.isHostOccluded?.() || N.api?.isHostOccluded?.()
+      G.isPlanDetailOpen?.()
+      || visibilityApi?.isHidden?.() || visibilityApi?.isHostOccluded?.() || N.api?.isHostOccluded?.()
       || (typeof document !== 'undefined' && (document.hidden || document.documentElement?.getAttribute?.('data-host-occluded') === '1'))
     );
     const cancelCoalesce = () => {
       if (coalesceTimer) { clearTimeout(coalesceTimer); coalesceTimer = null; }
       coalesceDueAt = 0; pendingRaw = null; pendingCrit = false;
     };
-    const renderCanvasScene = (skipKeysArg) => {
+    const renderCanvasScene = (skipKeysArg, deferred = false) => {
       if (!useCanvasScene || destroyed || isOccluded()) return;
-      canvasHost.render({
+      const vpArgs = {
         offsetLeft: cachedSvgOffL, offsetTop: cachedSvgOffT,
         width: containerW || viewport.clientWidth || 0, height: viewH || viewport.clientHeight || 0,
         k: vp.k, selectedKey, hoveredKey: hoveredNodeKey, focusedKey,
         skipKeys: skipKeysArg || mountedCanvasKeys, livingGridOn: livingGrid.getTheme?.() !== 'off',
-      });
+      };
+      if (deferred && typeof canvasHost.requestDraw === 'function') canvasHost.requestDraw(vpArgs);
+      else canvasHost.render(vpArgs);
     };
     const clearSharedDefs = () => {
       sharedDefs.cache.clear();
@@ -187,6 +195,18 @@
         syncingScroll = false;
       }
     };
+    let applyRo = null;
+    if (typeof root.ResizeObserver === 'function') {
+      try {
+        applyRo = new root.ResizeObserver(() => {
+          rectDirty = true;
+          cachedVpRect = null;
+          cachedApplyVpRect = null;
+        });
+        applyRo.observe(viewport);
+        if (controlsEl && controlsEl !== viewport) applyRo.observe(controlsEl);
+      } catch (_) {}
+    }
     const surfaceSize = () => {
       const h = viewport.parentElement || viewport;
       const r = h.getBoundingClientRect();
@@ -194,8 +214,8 @@
     };
     const measureViewport = () => {
       const s = surfaceSize();
-      if (s.w > 10) containerW = s.w;
-      if (s.h > 10) viewH = s.h;
+      if (s.w > 10 && s.w !== containerW) { containerW = s.w; rectDirty = true; }
+      if (s.h > 10 && s.h !== viewH) { viewH = s.h; rectDirty = true; }
     };
     const computeAutoFitK = () => {
       const m = layout.scaleMetrics || optionCScaleMetrics(containerW, viewH);
@@ -221,37 +241,53 @@
       lastTransformSig = tSig;
       vp.tx = vp.ty = 0;
       // Batch DOM reads before writes to avoid forced synchronous reflow.
-      const controls = viewport.parentElement?.querySelector?.('.graph-float-bar');
-      const vpRect = viewport.getBoundingClientRect();
-      const ctrlRect = controls ? controls.getBoundingClientRect() : null;
-      const svgRect = svg.getBoundingClientRect();
       const curPadStyle = viewport.style ? viewport.style.paddingTop : '';
       const curMtStyle = svg.style ? svg.style.marginTop : '';
-      const sl = viewport.scrollLeft || 0;
-      const st = viewport.scrollTop || 0;
-      let nextPadTop = cachedPadTop;
-      let inset = '';
-      if (ctrlRect && viewport.style) {
-        nextPadTop = Math.max(0, Math.ceil(ctrlRect.bottom - vpRect.top + 6));
-        inset = `${nextPadTop}px`;
-      } else if (force || cachedPadTop === 52) {
-        try {
-          const pt = typeof root.getComputedStyle === 'function' ? parseFloat(root.getComputedStyle(viewport).paddingTop) : NaN;
-          if (Number.isFinite(pt) && pt >= 0) nextPadTop = Math.ceil(pt);
-        } catch (_) {}
+      if (rectDirty || !cachedApplyRects) {
+        rectDirty = false;
+        const controls = viewport.parentElement?.querySelector?.('.graph-float-bar');
+        const vpRect = viewport.getBoundingClientRect();
+        const ctrlRect = controls ? controls.getBoundingClientRect() : null;
+        const svgRect = svg.getBoundingClientRect();
+        const sl = viewport.scrollLeft || 0;
+        const st = viewport.scrollTop || 0;
+        let nextPadTop = cachedPadTop;
+        let hasCtrl = false;
+        if (ctrlRect && viewport.style) {
+          hasCtrl = true;
+          nextPadTop = Math.max(0, Math.ceil(ctrlRect.bottom - vpRect.top + 6));
+        } else if (cachedComputedPadTop === null || cachedPadTop === 52) {
+          try {
+            const pt = typeof root.getComputedStyle === 'function' ? parseFloat(root.getComputedStyle(viewport).paddingTop) : NaN;
+            if (Number.isFinite(pt) && pt >= 0) {
+              cachedComputedPadTop = Math.ceil(pt);
+              nextPadTop = cachedComputedPadTop;
+            }
+          } catch (_) {}
+        } else {
+          nextPadTop = cachedComputedPadTop;
+        }
+        const prevPadTop = Number.isFinite(parseFloat(curPadStyle)) ? parseFloat(curPadStyle) : cachedPadTop;
+        const prevMt = Number.isFinite(parseFloat(curMtStyle)) ? parseFloat(curMtStyle) : 0;
+        cachedApplyVpRect = vpRect;
+        cachedApplyRects = {
+          hasCtrl,
+          padTop: nextPadTop,
+          vpW: viewport.clientWidth || vpRect.width || containerW,
+          baseOffT: Math.max(0, Math.round((svgRect.top - vpRect.top) + st - prevMt - (hasCtrl ? prevPadTop : 0))),
+          baseOffL: Math.max(0, Math.round((svgRect.left - vpRect.left) + sl)),
+        };
       }
-      const prevPadTop = Number.isFinite(parseFloat(curPadStyle)) ? parseFloat(curPadStyle) : cachedPadTop;
-      const prevMt = Number.isFinite(parseFloat(curMtStyle)) ? parseFloat(curMtStyle) : 0;
-      cachedPadTop = nextPadTop;
+      cachedPadTop = cachedApplyRects.padTop;
       const topGuard = cachedPadTop + 4;
       const mt = (viewH > topGuard && svgH < viewH - topGuard) ? Math.max(0, Math.round(0.38 * (viewH - topGuard - svgH))) : 0;
       const mtStr = mt > 0 ? `${mt}px` : '0px';
-      const vpW = viewport.clientWidth || vpRect.width || containerW;
-      const baseOffT = Math.max(0, Math.round((svgRect.top - vpRect.top) + st - prevMt - (ctrlRect ? prevPadTop : 0)));
+      const inset = cachedApplyRects.hasCtrl ? `${cachedPadTop}px` : '';
+      const vpW = cachedApplyRects.vpW || containerW;
       cachedSvgOffL = svg.classList?.contains?.('dag-svg')
         ? (svgW < vpW ? Math.max(0, Math.round((vpW - svgW) / 2)) : 0)
-        : Math.max(0, Math.round((svgRect.left - vpRect.left) + sl));
-      cachedSvgOffT = Math.max(0, baseOffT + mt + (ctrlRect ? cachedPadTop : 0));
+        : cachedApplyRects.baseOffL;
+      cachedSvgOffT = Math.max(0, cachedApplyRects.baseOffT + mt + (cachedApplyRects.hasCtrl ? cachedPadTop : 0));
       setAttrs(svg, { width: svgW, height: svgH, viewBox: `0 0 ${svgW} ${svgH}` });
       vpGroup.setAttribute('transform', `scale(${kStr})`);
       if (inset && viewport.style && curPadStyle !== inset) viewport.style.paddingTop = inset;
@@ -614,7 +650,7 @@
         if (wantLod === 'full' && n.dock && box.dockM) {
           liveDocks.add(nk);
           const cSig = dockContentSig(box, n.dock);
-          if (exDock && exDock._dockMeta?.contentSig === cSig) {
+          if ((exDock && exDock._dockMeta?.contentSig === cSig) || (exDock && patchDockElement?.(exDock, n, box, sharedDefs))) {
             const dx = box.x - exDock._dockMeta.baseX;
             const dy = box.y - exDock._dockMeta.baseY;
             const nextTx = (dx || dy) ? tx(dx, dy) : '';
@@ -674,7 +710,7 @@
         }
         mountedCanvasKeys = pinSet;
         reconcileAndPatch(pinList, pinSet, [], EMPTY_SET, pinSet, false, Boolean(opts.allowEcho));
-        renderCanvasScene(pinSet);
+        renderCanvasScene(pinSet, Boolean(opts.deferredCanvas));
         return;
       }
       if (!spatialIndex) return;
@@ -712,6 +748,7 @@
         if (lastControlsSig !== '') {
           lastControlsSig = '';
           controlsEl.innerHTML = '';
+          rectDirty = true;
         }
         return;
       }
@@ -728,6 +765,7 @@
       controlsEl.innerHTML = buildGraphControlsHTML({
         showFollow, followActive: vp.followActive, showReset, showCollapse, showOrient, orientation, showLegend, showZoom,
       });
+      rectDirty = true;
     }
     function clearLayers() {
       clearHoverAttrs(true);
@@ -752,6 +790,7 @@
       }
       mountedEpoch += 1;
       mountedCanvasKeys = EMPTY_SET;
+      canvasSceneLoaded = false;
       if (useCanvasScene) canvasHost.clear();
       overlay.clear(false);
       clearSharedDefs();
@@ -814,6 +853,7 @@
       }
       svg.classList.remove('hidden');
       emptyEl?.classList.add('hidden');
+      if (isNewGraph || topoSig === '' || topoSig === 'empty') rectDirty = true;
       const curUiScale = readUIScalePref();
       const uiScaleChanged = lastUiScale !== '' && curUiScale !== lastUiScale;
       lastUiScale = curUiScale;
@@ -889,10 +929,11 @@
       isVirtualized = cNodes.length > VIRTUAL_NODE_THRESHOLD;
       const wantCanvas = preferCanvas !== false && (preferCanvas === true || isVirtualized);
       useCanvasScene = wantCanvas ? canvasHost.ensureSupported() : false;
-      if (prevCanvas && !useCanvasScene) { canvasHost.clear(); mountedCanvasKeys = EMPTY_SET; }
+      if (prevCanvas && !useCanvasScene) { canvasHost.clear(); canvasSceneLoaded = false; mountedCanvasKeys = EMPTY_SET; }
       if (prevVirt && !isVirtualized && vp.k < minZoom()) vp.k = minZoom();
       if (isTopoChange) rebuildAdj(cEdges);
       if (isTopoChange || layoutChanged || prevVirt !== isVirtualized || prevCanvas !== useCanvasScene) {
+        rectDirty = true;
         if (!cached.layerIndexByKey) cached.layerIndexByKey = buildLayerIndex(layout.layers);
         layerIndexByKey = cached.layerIndexByKey;
         if (isVirtualized && !useCanvasScene) {
@@ -905,11 +946,23 @@
           for (const k of prevBuckets.keys()) if (!rawKeys.has(k) && !nodeByKey.has(k)) prevBuckets.delete(k);
         }
       }
+      let fastVisualCanvas = false;
       if (useCanvasScene) {
-        canvasHost.setScene({
-          width: layout.contentW, height: layout.contentH, nodes: cNodes, edges: cEdges, pos: layout.pos,
-          orientation, selectedKey, hoveredKey: hoveredNodeKey, livingGridOn: livingGrid.getTheme?.() !== 'off',
-        });
+        if (canvasSceneLoaded && prevCanvas && !isNewGraph && !isTopoChange && !layoutChanged) {
+          fastVisualCanvas = canvasHost.updateVisuals({
+            width: layout.contentW, height: layout.contentH, nodes: cNodes, edges: cEdges, pos: layout.pos,
+            orientation, selectedKey, hoveredKey: hoveredNodeKey, livingGridOn: livingGrid.getTheme?.() !== 'off',
+          });
+        }
+        if (!fastVisualCanvas) {
+          canvasHost.setScene({
+            width: layout.contentW, height: layout.contentH, nodes: cNodes, edges: cEdges, pos: layout.pos,
+            orientation, selectedKey, hoveredKey: hoveredNodeKey, livingGridOn: livingGrid.getTheme?.() !== 'off',
+          });
+          canvasSceneLoaded = true;
+        }
+      } else {
+        canvasSceneLoaded = false;
       }
       vp.autoFitK = computeAutoFitK();
       if (!vp.userControlled) vp.k = vp.autoFitK;
@@ -921,7 +974,7 @@
       const allowEcho = hadPrev && !isTopoChange;
       if (isVirtualized || useCanvasScene) {
         virtEpoch += 1;
-        syncVirtualWindow({ force: true, allowEcho });
+        syncVirtualWindow({ force: true, allowEcho, deferredCanvas: fastVisualCanvas });
       } else {
         const allNodeKeyList = new Array(cNodes.length);
         const allNodeKeys = new Set();
@@ -1256,7 +1309,12 @@
         hoveredDockEl = dockEls.get(k) || dockG || null;
         hoveredNodeEl?.setAttribute('data-hover', 'true');
         hoveredDockEl?.setAttribute('data-hover', 'true');
-        if (hoveredNodeEl && typeof hoveredNodeEl.getBoundingClientRect === 'function') {
+        const box = layout.pos.get(k);
+        if (box && cachedApplyVpRect) {
+          const gx = cachedApplyVpRect.left + cachedSvgOffL + (box.x + box.w * 0.5) * vp.k - (viewport.scrollLeft || 0);
+          const gy = cachedApplyVpRect.top + cachedSvgOffT + (box.y + box.h * 0.5) * vp.k - (viewport.scrollTop || 0);
+          livingGrid.emitPulse(gx, gy, 0.42, false);
+        } else if (hoveredNodeEl && typeof hoveredNodeEl.getBoundingClientRect === 'function') {
           const nr = hoveredNodeEl.getBoundingClientRect();
           if (nr.width > 0) livingGrid.emitPulse(nr.left + nr.width * 0.5, nr.top + nr.height * 0.5, 0.42, false);
         }
@@ -1314,6 +1372,7 @@
       cancelCoalesce();
       if (virtRaf && typeof root.cancelAnimationFrame === 'function') { root.cancelAnimationFrame(virtRaf); virtRaf = 0; }
       useCanvasScene = false;
+      canvasSceneLoaded = false;
       mountedCanvasKeys = EMPTY_SET;
       canvasHost.release();
       layoutCache.clear();
@@ -1323,9 +1382,23 @@
       clearLayers();
       transientReleased = true;
     }
+    const flushIfDirty = () => {
+      if (!isOccluded() && transientReleased && rawModel && !destroyed) {
+        transientReleased = false;
+        commit(rawModel);
+      }
+    };
     const unsubVis = typeof visibilityApi?.subscribe === 'function'
-      ? visibilityApi.subscribe(({ paused }) => {
-          if (!paused && !isOccluded() && transientReleased && rawModel && !destroyed) { transientReleased = false; commit(rawModel); }
+      ? visibilityApi.subscribe(({ paused }) => { if (!paused) flushIfDirty(); })
+      : null;
+    const unsubDetail = typeof G.subscribeDetail === 'function'
+      ? G.subscribeDetail((open) => {
+          if (open) {
+            if (pendingRaw) { rawModel = pendingRaw; transientReleased = true; }
+            cancelCoalesce();
+          } else {
+            flushIfDirty();
+          }
         })
       : null;
     return {
@@ -1387,6 +1460,9 @@
         else if (prevSel !== selectedKey) overlay.scheduleTick();
       },
       resize() {
+        rectDirty = true;
+        cachedVpRect = null;
+        cachedApplyVpRect = null;
         if (destroyed || isOccluded()) return;
         ensureLivingGrid();
         livingGrid.resize();
@@ -1427,10 +1503,15 @@
         destroyed = true;
         cancelPendingWheel();
         unsubVis?.();
+        unsubDetail?.();
+        try { applyRo?.disconnect?.(); } catch (_) {}
+        applyRo = null;
         cancelCoalesce();
         if (suppressClickTimer) { clearTimeout(suppressClickTimer); suppressClickTimer = null; }
         if (wheelInteractingTimer) { clearTimeout(wheelInteractingTimer); wheelInteractingTimer = null; }
         cachedVpRect = null;
+        cachedApplyVpRect = null;
+        cachedApplyRects = null;
         viewport.removeAttribute?.('data-interacting');
         if (virtRaf && typeof root.cancelAnimationFrame === 'function') { root.cancelAnimationFrame(virtRaf); virtRaf = 0; }
         if (syncingScrollRaf && typeof root.cancelAnimationFrame === 'function') { root.cancelAnimationFrame(syncingScrollRaf); syncingScrollRaf = 0; }
@@ -1487,8 +1568,10 @@
     return G.currentGraphBgTexture;
   };
   N.graph = {
+    ...(N.graph || {}),
     createGraphController, extractTaskDeps, computeTaskRecoveryLineage, populateModelBadge, humanizeTaskTitle,
     optionCScaleMetrics, computeLayout, denseCardMetrics,
+    isPlanDetailOpen: G.isPlanDetailOpen, subscribeDetail: G.subscribeDetail,
     getLivingAsciiAtlas, normalizeGraphBgTexture, getGraphBgTexture, setGraphBgTexture,
   };
 })(window);

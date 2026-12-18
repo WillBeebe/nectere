@@ -38,13 +38,121 @@
     };
   }
 
-  const memoMemberMeta = createSwarmMemo((sw) => {
-    if (!sw || !sw.members || typeof sw.members !== 'object') {
-      return { sorted: EMPTY_ARR, key: '', count: 0 };
+  const memberMetaWeakCache = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
+  const tasksMetaWeakCache = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
+  const accordsProofWeakCache = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
+
+  function getMembersMeta(membersMap) {
+    if (!membersMap || typeof membersMap !== 'object') {
+      return { sorted: EMPTY_ARR, key: '', count: 0, chromeSig: '', overviewSig: '', detailPrefixes: EMPTY_ARR, detailNoPendingSig: '' };
     }
-    const sorted = Object.keys(sw.members).sort();
-    return { sorted, key: sorted.join(','), count: sorted.length };
-  });
+    if (memberMetaWeakCache && memberMetaWeakCache.has(membersMap)) {
+      return memberMetaWeakCache.get(membersMap);
+    }
+    const sorted = Object.keys(membersMap).sort();
+    const res = {
+      sorted, key: sorted.join(','), count: sorted.length,
+      chromeSig: null, overviewSig: null, detailPrefixes: null, detailNoPendingSig: null,
+    };
+    if (memberMetaWeakCache) memberMetaWeakCache.set(membersMap, res);
+    return res;
+  }
+
+  function getMembersChromeSig(membersMap) {
+    const meta = getMembersMeta(membersMap);
+    if (meta.chromeSig !== null) return meta.chromeSig;
+    const names = meta.sorted;
+    const memParts = new Array(names.length);
+    for (let i = 0; i < names.length; i += 1) {
+      const m = membersMap[names[i]];
+      memParts[i] = m ? `${m.name}:${m.state}` : names[i];
+    }
+    meta.chromeSig = memParts.join(',');
+    return meta.chromeSig;
+  }
+
+  function getMembersOverviewSig(membersMap) {
+    const meta = getMembersMeta(membersMap);
+    if (meta.overviewSig !== null) return meta.overviewSig;
+    const names = meta.sorted;
+    const memParts = new Array(names.length);
+    for (let i = 0; i < names.length; i += 1) {
+      const m = membersMap[names[i]];
+      memParts[i] = m ? `${m.name}:${m.state}:${m.model_enum || ''}:${m.model_label || ''}:${m.bucket_id || ''}` : names[i];
+    }
+    meta.overviewSig = memParts.join(',');
+    return meta.overviewSig;
+  }
+
+  function getMembersDetailMeta(membersMap) {
+    const meta = getMembersMeta(membersMap);
+    if (meta.detailNoPendingSig !== null) return meta;
+    const names = meta.sorted;
+    const prefixes = new Array(names.length);
+    const zeroParts = new Array(names.length);
+    for (let i = 0; i < names.length; i += 1) {
+      const m = membersMap[names[i]];
+      if (!m) {
+        prefixes[i] = null;
+        zeroParts[i] = names[i];
+      } else {
+        const prefix = `${m.name}:${m.state}:${m.model_enum || ''}:${m.model_label || ''}:${m.bucket_id || ''}:${m.fallback_from_3p ? 1 : 0}:${m.original_model || ''}:${m.horizontal_switches || 0}:`;
+        prefixes[i] = prefix;
+        zeroParts[i] = prefix + '0';
+      }
+    }
+    meta.detailPrefixes = prefixes;
+    meta.detailNoPendingSig = zeroParts.join(',');
+    return meta;
+  }
+
+  function getTasksMeta(tasksMap) {
+    if (!tasksMap || typeof tasksMap !== 'object') {
+      return { sortedKeys: EMPTY_ARR, taskAssignSig: '', proofTaskCount: 0 };
+    }
+    if (tasksMetaWeakCache && tasksMetaWeakCache.has(tasksMap)) {
+      return tasksMetaWeakCache.get(tasksMap);
+    }
+    const sortedKeys = Object.keys(tasksMap).sort();
+    const taskParts = new Array(sortedKeys.length);
+    let proofTaskCount = 0;
+    for (let i = 0; i < sortedKeys.length; i += 1) {
+      const t = tasksMap[sortedKeys[i]];
+      if (!t || typeof t !== 'object') { taskParts[i] = ''; continue; }
+      if (t.result != null || Boolean(t.result_hash)) proofTaskCount += 1;
+      const st = String(t.status || '').toLowerCase();
+      if (t.lifecycle_receipt != null || OMITTED_PROOF_TASK_STATUSES.has(st)) proofTaskCount += 1;
+      if (t.streaming_root_digest || t.artifacts?.streaming_report?.digest) proofTaskCount += 1;
+      const revs = t.reviews || [];
+      let revStr = '';
+      if (revs.length) {
+        const w = new Array(revs.length);
+        for (let j = 0; j < revs.length; j += 1) w[j] = revs[j]?.witness || '';
+        revStr = w.join('+');
+      }
+      taskParts[i] = `${t.name}:${t.status || ''}:${t.assignee || ''}:${revStr}`;
+    }
+    const res = { sortedKeys, taskAssignSig: taskParts.join(','), proofTaskCount };
+    if (tasksMetaWeakCache) tasksMetaWeakCache.set(tasksMap, res);
+    return res;
+  }
+
+  function getAccordsProofCount(accordsMap) {
+    if (!accordsMap || typeof accordsMap !== 'object') return 0;
+    if (accordsProofWeakCache && accordsProofWeakCache.has(accordsMap)) {
+      return accordsProofWeakCache.get(accordsMap);
+    }
+    let count = 0;
+    for (const id in accordsMap) {
+      if (!hasOwn(accordsMap, id)) continue;
+      const ac = accordsMap[id];
+      if (ac && typeof ac === 'object' && ac.phase && String(ac.phase).toLowerCase() !== 'open') count += 1;
+    }
+    if (accordsProofWeakCache) accordsProofWeakCache.set(accordsMap, count);
+    return count;
+  }
+
+  const memoMemberMeta = createSwarmMemo((sw) => getMembersMeta(sw?.members));
 
   // --- Selectors ---
 
@@ -59,9 +167,13 @@
   const selectChatSwarmId = (state) => state.selection.chatSwarmId;
   const selectAutoFollowConv = (state) => state.selection.autoFollowConv;
   const selectSelectedItem = (state) => state.selection.selectedItem;
-  const selectActiveSwarmId = (state) => state.selection.selectedSwarmId || state.active.swarm?.swarm_id || null;
-  const selectIsDetached = (state) => Boolean(
-    state.selection.chatSwarmId && state.selection.selectedSwarmId && state.selection.selectedSwarmId !== state.selection.chatSwarmId
+  const selectActiveSwarmId = createSelector(
+    [selectSelectedSwarmId, (state) => state.active.swarm?.swarm_id || null],
+    (selId, actId) => selId || actId || null
+  );
+  const selectIsDetached = createSelector(
+    [selectChatSwarmId, selectSelectedSwarmId],
+    (chatId, selId) => Boolean(chatId && selId && selId !== chatId)
   );
 
   const selectActiveSlice = (state) => state.active;
@@ -82,11 +194,10 @@
 
   const selectUsageEntry = (state, swarmId) => (swarmId && state.usageBySwarm?.byId?.[swarmId]) || null;
   const selectUsageForSwarm = (state, swarmId) => (swarmId && state.usageBySwarm?.byId?.[swarmId]?.data) || null;
-  const selectActiveUsage = (state) => {
-    const sid = selectActiveSwarmId(state);
-    if (sid) return state.usageBySwarm?.byId?.[sid]?.data || null;
-    return state.usageBySwarm?.unscoped || null;
-  };
+  const selectActiveUsage = createSelector(
+    [selectActiveSwarmId, (state) => state.usageBySwarm?.byId, (state) => state.usageBySwarm?.unscoped],
+    (sid, byId, unscoped) => (sid ? (byId?.[sid]?.data || null) : (unscoped || null))
+  );
 
   const selectProofsForSwarm = (state, swarmId) => (swarmId && state.proofsBySwarm?.[swarmId]) || EMPTY_PROOFS;
   const selectActiveProofs = createSelector(
@@ -134,23 +245,7 @@
 
   const memoProofsCount = createSwarmMemo((sw) => {
     if (!sw || typeof sw !== 'object') return 0;
-    let count = 0;
-    const tasksMap = sw.tasks && typeof sw.tasks === 'object' ? sw.tasks : {};
-    const taskKeys = Array.isArray(sw.task_order) && sw.task_order.length ? sw.task_order : Object.keys(tasksMap);
-    for (let i = 0; i < taskKeys.length; i += 1) {
-      const t = tasksMap[taskKeys[i]];
-      if (!t || typeof t !== 'object') continue;
-      if (t.result != null || Boolean(t.result_hash)) count += 1;
-      const st = String(t.status || '').toLowerCase();
-      if (t.lifecycle_receipt != null || OMITTED_PROOF_TASK_STATUSES.has(st)) count += 1;
-      if (t.streaming_root_digest || t.artifacts?.streaming_report?.digest) count += 1;
-    }
-    const accordsMap = sw.accords && typeof sw.accords === 'object' ? sw.accords : {};
-    const accordKeys = Array.isArray(sw.accord_order) && sw.accord_order.length ? sw.accord_order : Object.keys(accordsMap);
-    for (let i = 0; i < accordKeys.length; i += 1) {
-      const ac = accordsMap[accordKeys[i]];
-      if (ac && typeof ac === 'object' && ac.phase && String(ac.phase).toLowerCase() !== 'open') count += 1;
-    }
+    let count = getTasksMeta(sw.tasks).proofTaskCount + getAccordsProofCount(sw.accords);
     if (sw.nexum_goal_id && sw.nexum_plan_head) count += 1;
     return count;
   });
@@ -267,7 +362,10 @@
     (sw) => (sw?.attention || []).map((a) => `${a?.id || ''}:${a?.revision || ''}:${a?.pending ? 1 : 0}`).join(',')
   );
 
-  const selectPendingAttention = (state) => memoPendingAttention(selectActiveSwarm(state));
+  const selectPendingAttention = createSelector(
+    [selectActiveSwarm],
+    (sw) => memoPendingAttention(sw)
+  );
 
   function collectTreeSwarmIds(node, out) {
     if (!node || typeof node !== 'object') return;
@@ -275,29 +373,49 @@
     for (const ch of (node.children || [])) collectTreeSwarmIds(ch, out);
   }
 
-  const memoSwarmLineageIds = createSwarmMemo((sw) => {
-    if (!sw) return { ids: EMPTY_ARR, ws: '' };
-    const idSet = new Set();
-    [
-      sw.swarm_id, sw.lineage?.root_swarm_id, sw.lineage?.parent_swarm_id,
-      ...(sw.lineage?.child_swarm_ids || []),
-    ].forEach((v) => {
-      const s = String(v || '').trim();
-      if (s) idSet.add(s);
-    });
-    return { ids: Array.from(idSet), ws: sw.workspace_uris?.[0] || '' };
-  });
+  const memoLineageOnly = createSwarmMemo(
+    (sw) => {
+      if (!sw) return { idsKey: '', ids: EMPTY_ARR, ws: '' };
+      const idSet = new Set();
+      [
+        sw.swarm_id, sw.lineage?.root_swarm_id, sw.lineage?.parent_swarm_id,
+        ...(sw.lineage?.child_swarm_ids || []),
+      ].forEach((v) => {
+        const s = String(v || '').trim();
+        if (s) idSet.add(s);
+      });
+      const ids = Array.from(idSet).sort();
+      return { idsKey: ids.join(','), ids, ws: sw.workspace_uris?.[0] || '' };
+    },
+    4,
+    (sw) => `${sw.swarm_id || ''}|${sw.lineage?.root_swarm_id || ''}|${sw.lineage?.parent_swarm_id || ''}|${(sw.lineage?.child_swarm_ids || []).join(',')}|${sw.workspace_uris?.[0] || ''}`
+  );
 
-  const selectSseStreamFilterParams = createSelector(
-    [
-      selectSelectedSwarmId,
-      selectChatSwarmId,
-      (state) => memoSwarmLineageIds(selectActiveSwarm(state)),
-      (state) => selectActiveSwarm(state)?.lineage?.root_swarm_id || selectActiveSwarm(state)?.swarm_id || '',
-      selectActiveTree,
-      (state) => state.workspace.uris?.[0] || '',
-    ],
-    (selectedSwarmId, chatSwarmId, swLin, rootId, tree, wsUri0) => {
+  const selectSseStreamFilterParams = (() => {
+    let lastArgs = null;
+    let lastKey = '';
+    let lastOut = null;
+    return function memoSseParams(state) {
+      const selectedSwarmId = selectSelectedSwarmId(state);
+      const chatSwarmId = selectChatSwarmId(state);
+      const activeSw = selectActiveSwarm(state);
+      const swLin = memoLineageOnly(activeSw);
+      const rootId = activeSw?.lineage?.root_swarm_id || activeSw?.swarm_id || '';
+      const tree = selectActiveTree(state);
+      const wsUri0 = state.workspace.uris?.[0] || '';
+      if (
+        lastArgs &&
+        lastArgs[0] === selectedSwarmId &&
+        lastArgs[1] === chatSwarmId &&
+        lastArgs[2] === swLin.idsKey &&
+        lastArgs[3] === swLin.ws &&
+        lastArgs[4] === rootId &&
+        lastArgs[5] === tree &&
+        lastArgs[6] === wsUri0
+      ) {
+        return lastOut;
+      }
+      lastArgs = [selectedSwarmId, chatSwarmId, swLin.idsKey, swLin.ws, rootId, tree, wsUri0];
       const idSet = new Set();
       if (selectedSwarmId) idSet.add(String(selectedSwarmId).trim());
       if (chatSwarmId) idSet.add(String(chatSwarmId).trim());
@@ -305,26 +423,25 @@
       if (tree && (!rootId || tree.summary?.swarm_id === rootId)) collectTreeSwarmIds(tree, idSet);
       const swarmIds = Array.from(idSet).filter(Boolean).sort();
       const rawWs = swLin.ws || wsUri0 || '';
-      return { swarmIds, rawWs, includeNew: true };
-    }
-  );
+      const nextKey = `${swarmIds.join(',')}|${rawWs}`;
+      if (lastOut && nextKey === lastKey) return lastOut;
+      lastKey = nextKey;
+      lastOut = { swarmIds, rawWs, includeNew: true };
+      return lastOut;
+    };
+  })();
 
   // --- Scale-Memoized Selectors (1k-member / 800-task swarms) ---
 
-  const selectSwarmVersionKey = (state) => swarmVersionKey(selectActiveSwarm(state));
+  const selectSwarmVersionKey = createSelector([selectActiveSwarm], (sw) => swarmVersionKey(sw));
 
-  const selectSortedMemberNames = (state) => memoMemberMeta(selectActiveSwarm(state)).sorted;
-  const selectSortedMemberNamesKey = (state) => memoMemberMeta(selectActiveSwarm(state)).key;
-  const selectSwarmMemberCount = (state) => memoMemberMeta(selectActiveSwarm(state)).count;
+  const selectSortedMemberNames = createSelector([selectActiveSwarm], (sw) => memoMemberMeta(sw).sorted);
+  const selectSortedMemberNamesKey = createSelector([selectActiveSwarm], (sw) => memoMemberMeta(sw).key);
+  const selectSwarmMemberCount = createSelector([selectActiveSwarm], (sw) => memoMemberMeta(sw).count);
 
   const memoSwarmChromeSig = createSwarmMemo((sw) => {
     if (!sw) return 'none';
-    const memberNames = memoMemberMeta(sw).sorted;
-    const memParts = new Array(memberNames.length);
-    for (let i = 0; i < memberNames.length; i += 1) {
-      const m = sw.members[memberNames[i]];
-      memParts[i] = m ? `${m.name}:${m.state}` : memberNames[i];
-    }
+    const memSig = getMembersChromeSig(sw.members);
     const taskOrder = sw.task_order || [];
     const taskParts = new Array(taskOrder.length);
     for (let i = 0; i < taskOrder.length; i += 1) {
@@ -352,11 +469,11 @@
       sw.default_witness_count || 0, sw.nexum_goal_id || '', sw.nexum_plan_head || '',
       sw.lineage?.parent_swarm_id || '', sw.lineage?.root_swarm_id || '', sw.lineage?.depth || 0,
       (sw.lineage?.child_swarm_ids || []).join(','),
-      memParts.join(','), taskParts.join(','), accParts.join(','), attnParts.join(','),
+      memSig, taskParts.join(','), accParts.join(','), attnParts.join(','),
     ].join('|');
   });
 
-  const selectSwarmChromeSig = (state) => memoSwarmChromeSig(selectActiveSwarm(state));
+  const selectSwarmChromeSig = createSelector([selectActiveSwarm], (sw) => memoSwarmChromeSig(sw));
 
   const memoSwarmOverviewSig = createSwarmMemo((sw) => {
     if (!sw) return 'none';
@@ -393,12 +510,7 @@
       }
       accParts[i] = `${id}:${a.phase}:${win}:${vCount}`;
     }
-    const memberNames = memoMemberMeta(sw).sorted;
-    const memParts = new Array(memberNames.length);
-    for (let i = 0; i < memberNames.length; i += 1) {
-      const m = sw.members[memberNames[i]];
-      memParts[i] = m ? `${m.name}:${m.state}:${m.model_enum || ''}:${m.model_label || ''}:${m.bucket_id || ''}` : memberNames[i];
-    }
+    const memSig = getMembersOverviewSig(sw.members);
     const attnParts = [];
     for (const a of (sw.attention || [])) {
       if (isActionableAttnSel(a)) attnParts.push(`${a.id}:${a.member_name || ''}`);
@@ -406,46 +518,37 @@
     return [
       sw.swarm_id, sw.status || '', sw.is_remote ? 1 : 0, sw.origin_host || '', sw.goal_purpose || '', sw.constraints || '',
       sw.outcome?.view_token || '', sw.routing?.decisions?.[0]?.id || '',
-      taskParts.join(','), accParts.join(','), memParts.join(','), attnParts.join(','),
+      taskParts.join(','), accParts.join(','), memSig, attnParts.join(','),
     ].join(';');
   });
 
-  const selectSwarmOverviewSig = (state) => memoSwarmOverviewSig(selectActiveSwarm(state));
+  const selectSwarmOverviewSig = createSelector([selectActiveSwarm], (sw) => memoSwarmOverviewSig(sw));
 
   const memoSwarmMembersSig = createSwarmMemo((sw) => {
     if (!sw) return { taskAssignSig: '', memSig: '' };
-    const tasksMap = sw.tasks && typeof sw.tasks === 'object' ? sw.tasks : {};
-    const taskKeys = Object.keys(tasksMap).sort();
-    const taskParts = new Array(taskKeys.length);
-    for (let i = 0; i < taskKeys.length; i += 1) {
-      const t = tasksMap[taskKeys[i]];
-      if (!t) { taskParts[i] = ''; continue; }
-      const revs = t.reviews || [];
-      let revStr = '';
-      if (revs.length) {
-        const w = new Array(revs.length);
-        for (let j = 0; j < revs.length; j += 1) w[j] = revs[j]?.witness || '';
-        revStr = w.join('+');
-      }
-      taskParts[i] = `${t.name}:${t.status || ''}:${t.assignee || ''}:${revStr}`;
-    }
+    const { taskAssignSig } = getTasksMeta(sw.tasks);
     const pendingSet = new Set();
     for (const a of (sw.attention || [])) {
       if (a && a.pending && a.member_name && (a.kind === 'pending_permission' || a.kind === 'pending_question')) {
         pendingSet.add(a.member_name);
       }
     }
-    const memberNames = memoMemberMeta(sw).sorted;
-    const memParts = new Array(memberNames.length);
-    for (let i = 0; i < memberNames.length; i += 1) {
-      const m = sw.members[memberNames[i]];
-      if (!m) { memParts[i] = memberNames[i]; continue; }
-      memParts[i] = `${m.name}:${m.state}:${m.model_enum || ''}:${m.model_label || ''}:${m.bucket_id || ''}:${m.fallback_from_3p ? 1 : 0}:${m.original_model || ''}:${m.horizontal_switches || 0}:${pendingSet.has(m.name) ? 1 : 0}`;
+    const detailMeta = getMembersDetailMeta(sw.members);
+    let memSig = detailMeta.detailNoPendingSig;
+    if (pendingSet.size) {
+      const memberNames = detailMeta.sorted;
+      const prefixes = detailMeta.detailPrefixes;
+      const memParts = new Array(memberNames.length);
+      for (let i = 0; i < memberNames.length; i += 1) {
+        const prefix = prefixes[i];
+        memParts[i] = prefix !== null ? `${prefix}${pendingSet.has(memberNames[i]) ? 1 : 0}` : memberNames[i];
+      }
+      memSig = memParts.join(',');
     }
-    return { taskAssignSig: taskParts.join(','), memSig: memParts.join(',') };
+    return { taskAssignSig, memSig };
   });
 
-  const selectSwarmMembersSig = (state) => memoSwarmMembersSig(selectActiveSwarm(state));
+  const selectSwarmMembersSig = createSelector([selectActiveSwarm], (sw) => memoSwarmMembersSig(sw));
 
   const selectSwarmListChromeSig = createSelector(
     [selectSwarmsList],

@@ -198,6 +198,11 @@ type (
 		interactiveWakes   *InteractiveWakeHub
 		snapshotCache      *swarmSnapshotCache
 		swarmListCache     cachedSwarmList
+		bbVersion          atomic.Uint64
+		healthStatsMu      sync.Mutex
+		healthStatsCached  bool
+		healthStatsAt      time.Time
+		healthStoreStats   swarm.SwarmStoreStats
 		appJSBundle        []byte
 		staticAssets       map[string]cachedStaticAsset
 		liveAssetsMu       sync.RWMutex
@@ -242,7 +247,11 @@ type (
 	}
 )
 
-const pipelineSigCacheTTL = time.Second
+const (
+	pipelineSigCacheTTL = 5 * time.Second
+	healthStoreStatsTTL = 5 * time.Second
+	maxJSONBodyBytes    = 4 << 20
+)
 
 // New constructs a Server wired to Config.
 func New(cfg Config) *Server {
@@ -260,7 +269,7 @@ func New(cfg Config) *Server {
 		cfg: cfg, mux: http.NewServeMux(), started: time.Now().UTC(),
 		events: newEventHub(), interactiveWakes: interactiveWakes,
 		snapshotCache: newSwarmSnapshotCache(defaultSwarmSnapshotCacheSize),
-		staticAssets:  buildStaticAssets(buildAppJSBundle()),
+		staticAssets:  buildStaticAssets(),
 		worktrees:     cfg.Worktrees, authorityState: newAuthorityClusterTracker(),
 	}
 	if cfg.BuildBroker != nil {
@@ -282,7 +291,7 @@ func New(cfg Config) *Server {
 		}
 		cfg.Swarms.SetChangeListener(func(swarmID string, boardSeq uint64) {
 			s.snapshotCache.evictSwarmBefore(swarmID, boardSeq)
-			s.invalidateSwarmListCache()
+			s.invalidateSwarmListCacheCoalesced(swarmID, boardSeq)
 			s.events.PublishSwarm(swarmID, boardSeq)
 			if sh := s.getSharedHistory(); sh != nil && !strings.HasPrefix(swarmID, "_") && !strings.HasPrefix(swarmID, "workspace:") {
 				sh.NotifyLocalChange(swarmID)
@@ -392,7 +401,7 @@ func swarmGetHandler(s *Server, needSnap bool, diskOp string, errStatus int, fn 
 			writeErr(w, statusForSwarmErr(err, errStatus), err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, res)
+		writeJSONCompressed(w, r, http.StatusOK, res, true)
 	}
 }
 
@@ -410,9 +419,12 @@ func swarmPostHandler[Req any](s *Server, needSnap, strictJSON bool, diskOp stri
 			return
 		}
 		var req Req
-		if err := decodeJSON(r, &req); err != nil && strictJSON {
-			writeErr(w, http.StatusBadRequest, err.Error())
-			return
+		if err := decodeJSONWithWriter(w, r, &req); err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) || strictJSON {
+				writeDecodeErr(w, err, "")
+				return
+			}
 		}
 		res, err := fn(r.Context(), swarms, snap, r, req)
 		if err != nil {
@@ -463,6 +475,7 @@ func (s *Server) routes() {
 		{"GET /app-panels.js", "app-panels.js", "application/javascript; charset=utf-8"},
 		{"GET /app-example.js", "app-example.js", "application/javascript; charset=utf-8"},
 		{"GET /shared-worker.js", "assets/shared-worker.js", "application/javascript; charset=utf-8"},
+		{"GET /fari-audio-worklet.js", "assets/fari-audio-worklet.js", "application/javascript; charset=utf-8"},
 		{"GET /styles.css", "assets/styles.css", "text/css; charset=utf-8"},
 		{"GET /preload.js", "assets/preload.js", "application/javascript; charset=utf-8"},
 		{"GET /logo.svg", "assets/logo.svg", "image/svg+xml"},
@@ -470,7 +483,9 @@ func (s *Server) routes() {
 		s.mux.HandleFunc(st[0], s.serveStatic(st[1], st[2]))
 	}
 	jsonOK := func(key string, fn func() any) http.HandlerFunc {
-		return func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{key: fn()}) }
+		return func(w http.ResponseWriter, r *http.Request) {
+			writeJSONCompressed(w, r, http.StatusOK, map[string]any{key: fn()}, true)
+		}
 	}
 	for _, rt := range []struct {
 		pat string
@@ -547,7 +562,7 @@ func (s *Server) routes() {
 			}
 			return nil, http.StatusNotFound, errors.New("run not found")
 		})},
-		{"GET /api/runs/{id}/usage", s.handleRunUsage},
+		{"GET /api/runs/{id}/usage", s.compressJSONResponse(s.handleRunUsage, true, false)},
 		{"POST /api/runs/{id}/cancel", s.runHandler(http.StatusOK, func(_ context.Context, m *engine.Manager, id string) (*engine.RunState, int, error) {
 			if err := m.CancelRun(id); err != nil {
 				return nil, http.StatusNotFound, err
@@ -569,7 +584,7 @@ func (s *Server) routes() {
 		{"GET /api/swarms/{id}/members/{name}", s.handleGetSwarmMember},
 		{"GET /api/swarms/{id}/members/{name}/pin-replay", s.handleGetSwarmMemberPinReplay},
 		{"GET /api/swarms/{id}/tree", s.handleGetSwarmTree},
-		{"GET /api/swarms/{id}/usage", s.handleSwarmUsage},
+		{"GET /api/swarms/{id}/usage", s.compressJSONResponse(s.handleSwarmUsage, true, false)},
 		{"GET /api/swarms/{id}/stats", s.handleSwarmStats},
 		{"GET /api/swarms/{id}/flight-recorder", s.handleFlightRecorder},
 		{"GET /api/swarms/{id}/telemetry", s.handleSwarmTelemetry},
@@ -691,9 +706,9 @@ func (s *Server) routes() {
 		{"GET /api/worktrees", s.handleListWorktrees},
 		{"POST /api/worktrees/prune", s.handlePruneWorktrees},
 		{"POST /api/swarms/{id}/attention/{eventId}", s.compressMutationJSON(s.handleAttention)},
-		{"GET /api/workspaces", s.handleListWorkspaces},
+		{"GET /api/workspaces", s.compressJSONResponse(s.handleListWorkspaces, true, false)},
 		{"GET /api/workspaces/graph", s.compressJSONResponse(s.handleWorkspaceGraph, true, false)},
-		{"GET /api/workspaces/events", s.handleWorkspaceEvents},
+		{"GET /api/workspaces/events", s.compressJSONResponse(s.handleWorkspaceEvents, true, false)},
 		{"POST /api/workspaces/message", swarmPostHandler(s, false, true, "workspace_message", func(_ context.Context, m *swarm.Manager, _ *swarm.SwarmSnapshot, _ *http.Request, req wsMsgReq) (any, error) {
 			return m.WorkspaceMessage(swarm.WorkspaceMessageRequest{
 				WSKey: firstNonEmpty(req.WSKey, req.WS), WorkspaceURIs: req.WorkspaceURIs, FromLabel: sanitizeWorkspaceLabel(req.FromLabel),
@@ -761,9 +776,18 @@ func writeErr(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]any{"error": msg})
 }
 
+func writeDecodeErr(w http.ResponseWriter, err error, badMsg string) {
+	var maxErr *http.MaxBytesError
+	if errors.As(err, &maxErr) {
+		writeErr(w, http.StatusRequestEntityTooLarge, "request body too large")
+		return
+	}
+	writeErr(w, http.StatusBadRequest, firstNonEmpty(badMsg, err.Error()))
+}
+
 func (s *Server) decodeBody(w http.ResponseWriter, r *http.Request, dst any, badMsg string) bool {
-	if err := decodeJSON(r, dst); err != nil {
-		writeErr(w, http.StatusBadRequest, firstNonEmpty(badMsg, err.Error()))
+	if err := decodeJSONWithWriter(w, r, dst); err != nil {
+		writeDecodeErr(w, err, badMsg)
 		return false
 	}
 	return true
@@ -949,7 +973,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	var swarmCounts swarm.SwarmCounts
 	var storeStats swarm.SwarmStoreStats
 	if s.cfg.Swarms != nil {
-		swarmCounts, storeStats = s.cfg.Swarms.SwarmCounts(), s.cfg.Swarms.AggregateStoreStats()
+		swarmCounts, storeStats = s.cfg.Swarms.SwarmCounts(), s.cachedAggregateStoreStats(s.cfg.Swarms)
 	}
 	payload := map[string]any{
 		"status": "ok", "uptime_seconds": int(time.Since(s.started).Seconds()),
@@ -1011,7 +1035,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"models": enriched})
+	writeJSONCompressed(w, r, http.StatusOK, map[string]any{"models": enriched}, true)
 }
 
 func (s *Server) registryAgents() []swarm.AgentDescriptor {
@@ -1037,7 +1061,7 @@ func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if list := s.registryAgents(); len(list) > 0 {
-			writeJSON(w, http.StatusOK, map[string]any{"agents": list})
+			writeJSONCompressed(w, r, http.StatusOK, map[string]any{"agents": list}, true)
 			return
 		}
 	}
@@ -1058,7 +1082,7 @@ func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
 		cached := s.agentsCache
 		s.agentsMu.RUnlock()
 		if hit {
-			writeJSON(w, http.StatusOK, map[string]any{"agents": cached})
+			writeJSONCompressed(w, r, http.StatusOK, map[string]any{"agents": cached}, true)
 			return
 		}
 	}
@@ -1075,7 +1099,7 @@ func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
 	s.agentsMu.Lock()
 	s.agentsCacheDir, s.agentsCacheMod, s.agentsCacheHasMod, s.agentsCacheLoaded, s.agentsCache = agentsDir, modTime, hasMod, true, agents
 	s.agentsMu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"agents": agents})
+	writeJSONCompressed(w, r, http.StatusOK, map[string]any{"agents": agents}, true)
 }
 
 func pipelineFileExt(e fs.DirEntry) (string, bool) {
@@ -1336,11 +1360,38 @@ func sanitizeFileID(s string) string {
 	}, strings.TrimSpace(s))
 }
 
+func (s *Server) cachedAggregateStoreStats(m *swarm.Manager) swarm.SwarmStoreStats {
+	if s == nil || m == nil {
+		return swarm.SwarmStoreStats{}
+	}
+	now := time.Now()
+	s.healthStatsMu.Lock()
+	if s.healthStatsCached && now.Sub(s.healthStatsAt) < healthStoreStatsTTL {
+		st := s.healthStoreStats
+		s.healthStatsMu.Unlock()
+		return st
+	}
+	s.healthStatsMu.Unlock()
+
+	st := m.AggregateStoreStats()
+	s.healthStatsMu.Lock()
+	s.healthStoreStats = st
+	s.healthStatsAt = now
+	s.healthStatsCached = true
+	s.healthStatsMu.Unlock()
+	return st
+}
+
 func decodeJSON(r *http.Request, dst any) error {
+	return decodeJSONWithWriter(nil, r, dst)
+}
+
+func decodeJSONWithWriter(w http.ResponseWriter, r *http.Request, dst any) error {
 	if r == nil || r.Body == nil {
 		return nil
 	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	reader := http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
+	raw, err := io.ReadAll(reader)
 	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
 		return err
 	}

@@ -182,3 +182,105 @@ runPromise((async()=>{
 })());
 `)
 }
+
+func TestPlaybackPerfAndContracts(t *testing.T) {
+	runJSHarness(t, "playback-perf-contracts", []string{"assets/js/07_timeline.js", "assets/js/07_playback.js"}, false, `
+const buttons = {}, cues = [], timers = new Map();
+let timerId = 0, frame, occluded = false, boardSyncs = [], stopCount = 0;
+function element(tag) {
+  const cls = new Set();
+  const el = {
+    tag: tag||'div', dataset:{}, style:{setProperty(k,v){this[k]=v}},
+    classList:{
+      toggle(c,force){ const on = force !== undefined ? !!force : !cls.has(c); if(on) cls.add(c); else cls.delete(c); return on; },
+      contains(c){ return cls.has(c); }
+    },
+    value:'', children:[], options:[], scrollTop:0, clientHeight:200,
+    addEventListener(type,fn){this[type]=fn}, setAttribute(k,v){this[k]=v},
+    append(...a){for(const x of a){x.parentNode=this;this.children.push(x)}},
+    insertBefore(node,ref){
+      const idx=this.children.indexOf(node); if(idx>=0) this.children.splice(idx,1);
+      node.parentNode=this;
+      const ridx=ref?this.children.indexOf(ref):-1;
+      if(ridx>=0) this.children.splice(ridx,0,node); else this.children.push(node);
+    },
+    remove(){if(this.parentNode){const i=this.parentNode.children.indexOf(this);if(i>=0)this.parentNode.children.splice(i,1);this.parentNode=null;}},
+    add(opt){this.options.push(opt.value);if (!this.value) this.value=opt.value},
+    showModal(){this.open=true},
+    replaceChildren(...a){this.value='';this.options=[];this.children=[];this.append(...a)},
+    querySelector(){return this},
+    closest(sel){return sel==='.rp-dot'&&this.className==='rp-dot'?this:null},
+  };
+  return el;
+}
+const qs = id => buttons[id] ||= element();
+let hostVisCb;
+globalThis.document = {hidden:false, getElementById:qs, createElement:element, createDocumentFragment:element, addEventListener(){}};
+globalThis.addEventListener=(type,fn)=>{if(type==='nectere:host-visibility')hostVisCb=fn};
+globalThis.Option=class {constructor(text,value){this.value=value}};
+globalThis.AbortController=class {abort(){}};
+globalThis.requestAnimationFrame=fn=>{ frame=fn; return 1; };
+globalThis.cancelAnimationFrame=()=>{ frame=null; };
+globalThis.setTimeout=(fn,ms)=>{timers.set(++timerId,fn);return timerId;};
+globalThis.clearTimeout=id=>timers.delete(id);
+if (typeof performance==='undefined') globalThis.performance={now:()=>0};
+const N = window.__nectere = {
+  state:{},
+  ui:{showToast(){}},
+  swarm:{syncBoardForActiveSwarm(sw){boardSyncs.push(sw.swarm_id);return Promise.resolve();}},
+  swarmTimeline:{build(sw,entries){return {start:1000,end:sw.status==='completed'?2000:0,nodes:sw._nodes||[],events:sw._events||[]}}},
+  listenAudio:{async enable(){return true},disable(){},stop(){stopCount++},setVolume(){},cue(kind,id){cues.push(id+'/'+kind)}},
+  api:{isHostOccluded:()=>occluded, fetch(){return Promise.resolve({runs:[]})}}
+};
+`, `
+runPromise((async()=>{
+  N.runPlayback.bind();
+  assert(N.runPlayback.isListening()===false, 'isListening starts false');
+  const nodes = Array.from({length:50}, (_,i)=>({id:'t'+i, name:'Task '+i, agent:'w'}));
+  const events = Array.from({length:50}, (_,i)=>({id:'t'+i, at:1000+i*10, kind:i%5===0?'completed':'running', key:'k'+i, label:'L'}));
+  N.state.activeSwarm = {swarm_id:'sw1', status:'active', _nodes:nodes, _events:events};
+  N.state.boardSwarmId = ''; N.state.boardEntries = [];
+  await qs('listen-live').onclick();
+  assert(N.runPlayback.isListening()===true, 'topbar Listen sets isListening()');
+  assert(boardSyncs.includes('sw1'), 'Listen triggers board sync when board not loaded');
+  N.state.boardSwarmId = 'sw1';
+  N.runPlayback.sync(N.state);
+  cues.length = 0;
+  const burstEvents = events.slice();
+  for(let i=0;i<25;i++) burstEvents.push({id:'t'+i, at:1600+i, kind:i===12?'fari':i===20?'completed':'running', op:'task_create', key:'bk'+i, label:'B'});
+  N.state.activeSwarm = {...N.state.activeSwarm, _events:burstEvents};
+  N.runPlayback.sync(N.state);
+  assert(cues.length===3 && cues.includes('t12/fari') && cues.includes('t20/completed'), 'cue prioritizes op+done without double-cueing and breaks at 3: '+cues.join());
+  await qs('listen-live').onclick();
+  assert(N.runPlayback.isListening()===false, 'Listen off clears isListening');
+  qs('replay-open').onclick();
+  await Promise.resolve();
+  const initialRows = qs('replay-lanes').children.filter(c=>c.className==='replay-row');
+  assert(initialRows.length===50, 'renders 50 initial lane rows');
+  assert(qs('replay-lanes').style['--rp-progress']===undefined, 'no --rp-progress CSS var on #replay-lanes');
+  const overlay = qs('replay-lanes').children.find(c=>c.className==='rp-overlay');
+  assert(overlay && overlay.children[1].children[1].style.transform.startsWith('translate3d('), 'shared GPU playhead transform');
+  qs('replay-live').onclick();
+  assert(N.runPlayback.isListening()===true, 'live swarm Replay sets isListening()');
+  const nodes2 = [...nodes, {id:'t50', name:'Task 50', agent:'w'}];
+  const events2 = [...burstEvents, {id:'t50', at:1700, kind:'running', key:'k50', label:'Started'}];
+  N.state.activeSwarm = {...N.state.activeSwarm, _nodes:nodes2, _events:events2};
+  N.runPlayback.sync(N.state);
+  for (const fn of timers.values()) fn();
+  const afterRows = qs('replay-lanes').children.filter(c=>c.className==='replay-row');
+  assert(afterRows.length===51 && afterRows.slice(0,50).every((r,i)=>r===initialRows[i]), 'keyed-diff preserves existing row DOM nodes');
+  qs('replay-prev').onclick();
+  assert(!N.runPlayback.isListening() && qs('replay-position').textContent.startsWith('75 / 76'), 'step backwards incremental paint');
+  qs('replay-next').onclick();
+  assert(qs('replay-position').textContent.startsWith('76 / 76'), 'step forwards incremental paint');
+  qs('replay-live').onclick();
+  assert(N.runPlayback.isListening()===true, 're-enabled live before occlusion');
+  const stopsBefore = stopCount;
+  occluded = true; hostVisCb();
+  assert(!N.runPlayback.isListening() && stopCount > stopsBefore, 'occlusion stops live audio/timers');
+  occluded = false; hostVisCb();
+  assert(N.runPlayback.isListening()===true, 'unhide resumes live via resumeLiveOnShow');
+  qs('replay').open=false; qs('replay').close();
+})());
+`)
+}

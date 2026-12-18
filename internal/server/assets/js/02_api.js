@@ -99,13 +99,15 @@
   }
   const ETAG_CACHE_MAX = 16;
   const ETAG_CACHE_MAX_BYTES = 4 * 1024 * 1024;
+  const ETAG_CACHE_WORKER_MAX_BYTES = 512 * 1024;
   const DETAIL_CACHE_MAX = 32;
+  const DETAIL_CACHE_MAX_BYTES = 2 * 1024 * 1024;
   const SSE_BUF_MAX = 512 * 1024;
   const etagCache = new Map();
-  let etagCacheBytes = 0;
   const detailCache = new Map();
   const detailInFlight = new Map();
   const swarmBoardSeqs = new Map();
+  let authOkEpoch = 0;
 
   const approxBytesMap = (N._approxBytesMap = N._approxBytesMap || (typeof WeakMap !== 'undefined' ? new WeakMap() : null));
   function setApproxBytes(obj, bytes) {
@@ -125,12 +127,6 @@
     if (root.sidecar?.isHostOccluded?.()) return true;
     if (typeof document !== 'undefined' && document.documentElement?.getAttribute?.('data-host-occluded') === '1') return true;
     return false;
-  }
-
-  function detachString(s) {
-    if (!s) return '';
-    if (s.length > 4096) return JSON.parse(JSON.stringify(s));
-    return s.split('').join('');
   }
 
   function estimateObjectBytes(val) {
@@ -256,6 +252,8 @@
     port: null,
     ready: false,
     failed: false,
+    failCount: 0,
+    retryAfter: 0,
     connecting: null,
     reqSeq: 0,
     pendingFetches: new Map(),
@@ -264,14 +262,22 @@
     clientId: '',
   };
   function canUseSharedWorker() {
-    if (swBridge.failed || typeof SharedWorker !== 'function') return false;
+    if (typeof SharedWorker !== 'function') return false;
     const proto = String(window.location?.protocol || '');
-    return proto === 'http:' || proto === 'https:';
+    if (proto !== 'http:' && proto !== 'https:') return false;
+    if (swBridge.failed) {
+      if (swBridge.retryAfter > 0 && Date.now() < swBridge.retryAfter) return false;
+      swBridge.failed = false;
+    }
+    return true;
   }
   function failSharedWorker() {
-    if (swBridge.failed) return;
+    if (swBridge.failed && swBridge.retryAfter > Date.now()) return;
     swBridge.failed = true;
     swBridge.ready = false;
+    swBridge.failCount += 1;
+    const backoffMs = Math.min(60000, 5000 * Math.pow(2, Math.min(4, swBridge.failCount - 1)));
+    swBridge.retryAfter = Date.now() + backoffMs;
     const oldPort = swBridge.port;
     swBridge.port = null;
     swBridge.worker = null;
@@ -304,7 +310,7 @@
         swBridge.worker = w;
         swBridge.port = port;
         if (!swBridge.clientId) swBridge.clientId = genTabId('swc');
-        const timeout = setTimeout(() => done(false), 1500);
+        const timeout = setTimeout(() => done(false), 4000);
         w.onerror = () => {
           clearTimeout(timeout);
           if (settled) failSharedWorker();
@@ -313,9 +319,16 @@
         port.onmessage = (ev) => {
           const msg = ev?.data;
           if (!msg || typeof msg !== 'object') return;
+          if (msg.type === 'ping') {
+            safeTry(() => port.postMessage({ type: 'pong', ts: msg.ts || Date.now() }));
+            return;
+          }
           if (msg.type === 'welcome') {
             clearTimeout(timeout);
             swBridge.ready = true;
+            swBridge.failed = false;
+            swBridge.failCount = 0;
+            swBridge.retryAfter = 0;
             if (msg.status) swBridge.lastStatus = msg.status;
             done(true);
             return;
@@ -398,26 +411,40 @@
     window.addEventListener('pagehide', byeWorker);
     window.addEventListener('beforeunload', byeWorker);
   }
-  function etagCacheDelete(key) {
-    const prev = etagCache.get(key);
+  const etagCacheState = { map: etagCache, bytes: 0 };
+  const detailCacheState = { map: detailCache, bytes: 0 };
+  function byteLruDelete(state, key) {
+    const prev = state.map.get(key);
     if (!prev) return false;
-    etagCacheBytes = Math.max(0, etagCacheBytes - (prev.bytes || 0));
-    return etagCache.delete(key);
+    state.bytes = Math.max(0, state.bytes - (prev.bytes || 0));
+    return state.map.delete(key);
   }
-  function etagCacheSet(key, entry) {
+  function byteLruClear(state) {
+    state.map.clear();
+    state.bytes = 0;
+  }
+  function byteLruSet(state, key, entry, maxEntries, maxBytes) {
     if (!key || !entry) return entry;
-    etagCacheDelete(key);
+    byteLruDelete(state, key);
     const bytes = Number(entry.bytes || 0);
-    if (bytes > ETAG_CACHE_MAX_BYTES) return entry;
-    etagCache.set(key, entry);
-    etagCacheBytes += bytes;
-    while (etagCache.size > ETAG_CACHE_MAX || (etagCacheBytes > ETAG_CACHE_MAX_BYTES && etagCache.size > 1)) {
-      const oldestKey = etagCache.keys().next().value;
+    if (bytes > maxBytes) return entry;
+    state.map.set(key, entry);
+    state.bytes += bytes;
+    while (state.map.size > maxEntries || (state.bytes > maxBytes && state.map.size > 0)) {
+      const oldestKey = state.map.keys().next().value;
       if (oldestKey === undefined) break;
-      etagCacheDelete(oldestKey);
+      byteLruDelete(state, oldestKey);
     }
     return entry;
   }
+  const etagCacheDelete = (key) => byteLruDelete(etagCacheState, key);
+  const etagCacheSet = (key, entry) => byteLruSet(
+    etagCacheState, key, entry, ETAG_CACHE_MAX,
+    (swBridge.ready && !swBridge.failed) ? ETAG_CACHE_WORKER_MAX_BYTES : ETAG_CACHE_MAX_BYTES
+  );
+  const detailCacheDelete = (key) => byteLruDelete(detailCacheState, key);
+  const detailCacheClear = () => byteLruClear(detailCacheState);
+  const detailCacheSet = (key, entry) => byteLruSet(detailCacheState, key, entry, DETAIL_CACHE_MAX, DETAIL_CACHE_MAX_BYTES);
   function lruMapGet(cacheMap, key) {
     if (!(cacheMap instanceof Map) || !key) return null;
     const entry = cacheMap.get(key);
@@ -463,9 +490,9 @@
   }
   function invalidateDetailCacheForSwarm(sid, newBoardSeq) {
     if (!sid) return;
-    for (const [k, entry] of detailCache.entries()) {
+    for (const [k, entry] of Array.from(detailCache.entries())) {
       if (entry && entry.swarmId === sid && (newBoardSeq === undefined || entry.boardSeq < newBoardSeq)) {
-        detailCache.delete(k);
+        detailCacheDelete(k);
       }
     }
   }
@@ -490,6 +517,7 @@
       throw Object.assign(new Error(msg), { status });
     }
     N.ui?.setAuthExpired?.(false);
+    authOkEpoch += 1;
     setApproxBytes(data, estBytes);
     if (data?.swarm && typeof data.swarm === 'object') setApproxBytes(data.swarm, estBytes);
     if (useEtag) {
@@ -522,10 +550,9 @@
               if (wRes.status === 304) {
                 if (wRes.sameAsClient) {
                   N.ui?.setAuthExpired?.(false);
+                  authOkEpoch += 1;
                   if (cachedEntry) {
-                    const respEtag = wRes.etag || cachedEntry.etag;
-                    const estBytes = Number(wRes.bytes || cachedEntry.bytes || 0);
-                    etagCacheSet(urlKey, { etag: respEtag, data: cachedEntry.data, bytes: estBytes });
+                    if (wRes.etag && wRes.etag !== cachedEntry.etag) cachedEntry.etag = wRes.etag;
                     return { _notModified: true, data: cachedEntry.data };
                   }
                   return { _notModified: true, data: null };
@@ -535,9 +562,13 @@
                   return finalizeApiJson(urlKey, useEtag, true, 200, wRes.data, wRes.etag, estBytes);
                 }
                 N.ui?.setAuthExpired?.(false);
+                authOkEpoch += 1;
                 return { _notModified: true, data: (wRes.etag && cachedEntry?.etag === wRes.etag) ? cachedEntry.data : null };
               }
-              const data = wRes.data || {};
+              const data = (wRes.data && typeof wRes.data === 'object')
+                ? wRes.data
+                : (wRes.error ? { error: wRes.error } : {});
+              if (wRes.error && !data.error) data.error = wRes.error;
               const estBytes = Number(wRes.bytes || 0) || estimatePayloadBytes(data, null);
               return finalizeApiJson(urlKey, useEtag, Boolean(wRes.ok), wRes.status, data, wRes.etag, estBytes);
             }
@@ -554,9 +585,10 @@
         const resp = await rawFetch(path, { ...fetchOpts, ...(signal ? { signal } : {}) });
         if (useEtag && resp.status === 304) {
           N.ui?.setAuthExpired?.(false);
+          authOkEpoch += 1;
           if (cachedEntry) {
-            const respEtag = readRespHeader(resp.headers, 'ETag') || cachedEntry.etag;
-            etagCacheSet(urlKey, { etag: respEtag, data: cachedEntry.data, bytes: cachedEntry.bytes || 0 });
+            const respEtag = readRespHeader(resp.headers, 'ETag');
+            if (respEtag && respEtag !== cachedEntry.etag) cachedEntry.etag = respEtag;
             return { _notModified: true, data: cachedEntry.data };
           }
           return { _notModified: true, data: null };
@@ -568,6 +600,72 @@
         if (timedOut() && !callerSignal?.aborted) throw Object.assign(new Error('Request timed out'), { name: 'TimeoutError' });
         throw err;
       } finally { cleanup(); }
+    };
+    return isHigh ? exec() : scheduleBg(exec, callerSignal);
+  }
+  async function fetchBinary(path, opts = {}) {
+    const method = String(opts.method || 'GET').toUpperCase();
+    const isHigh = opts.priority === 'high' || method !== 'GET';
+    const timeoutMs = opts.timeoutMs !== undefined ? Number(opts.timeoutMs) : 15000;
+    const { priority: _p, timeoutMs: _t, signal: callerSignal, ...forwardOpts } = opts;
+    const exec = async () => {
+      const { signal, cleanup, timedOut } = createTimeoutSignal(callerSignal, timeoutMs);
+      try {
+        if (callerSignal?.aborted) throw abortErr();
+        const sendOpts = signal
+          ? { ...forwardOpts, signal }
+          : (timeoutMs > 0 ? { ...forwardOpts, timeoutMs } : forwardOpts);
+        const resp = await rawFetch(path, sendOpts);
+        if (callerSignal?.aborted) throw abortErr();
+        const ctRaw = readRespHeader(resp.headers, 'content-type');
+        const contentType = String(ctRaw || '').split(';')[0].trim().toLowerCase();
+        if (!resp.ok) {
+          let errData = null;
+          let errMsg = '';
+          const clone = typeof resp.clone === 'function' ? resp.clone() : null;
+          if (contentType.includes('json')) {
+            errData = await resp.json().catch(() => null);
+            errMsg = errData?.error || '';
+          } else {
+            const txtSrc = clone && typeof clone.text === 'function' ? clone : resp;
+            if (typeof txtSrc.text === 'function') {
+              const rawTxt = String(await txtSrc.text().catch(() => '') || '').trim();
+              if (rawTxt.startsWith('{')) {
+                try { errData = JSON.parse(rawTxt); } catch (_) {}
+              }
+              errMsg = errData?.error || rawTxt;
+            } else if (typeof resp.json === 'function') {
+              errData = await resp.json().catch(() => null);
+              errMsg = errData?.error || '';
+            }
+          }
+          const msg = resp.status === 401
+            ? 'Sidecar session credentials expired.'
+            : N.fmt.redactPaths(errMsg || `Request failed (${resp.status})`);
+          if (resp.status === 401) N.ui?.setAuthExpired?.(true);
+          throw Object.assign(new Error(msg), { status: resp.status, data: errData });
+        }
+        N.ui?.setAuthExpired?.(false);
+        authOkEpoch += 1;
+        if (contentType === 'application/octet-stream' || contentType.includes('octet-stream')) {
+          let buffer = typeof resp.arrayBuffer === 'function' ? await resp.arrayBuffer() : null;
+          if (callerSignal?.aborted) throw abortErr();
+          if (buffer && ArrayBuffer.isView(buffer)) {
+            buffer = buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength);
+          }
+          return { ok: true, contentType: contentType || 'application/octet-stream', buffer };
+        }
+        const data = resp.status === 204 ? null : await resp.json();
+        if (callerSignal?.aborted) throw abortErr();
+        return { ok: true, contentType: contentType || 'application/json', data };
+      } catch (err) {
+        if (callerSignal?.aborted) throw abortErr();
+        if (timedOut()) throw Object.assign(new Error('Request timed out'), { name: 'TimeoutError' });
+        if (err?.name === 'AbortError') throw abortErr();
+        throw err;
+      } finally {
+        cleanup();
+      }
     };
     return isHigh ? exec() : scheduleBg(exec, callerSignal);
   }
@@ -609,7 +707,9 @@
         if (item && typeof item === 'object') {
           const curKnown = getKnownSwarmBoardSeq(sid);
           if (curKnown <= effectiveSeq) {
-            lruMapSet(detailCache, cacheKey, { swarmId: sid, boardSeq: effectiveSeq, value: item }, DETAIL_CACHE_MAX);
+            const bytes = getApproxBytes(item) || estimateObjectBytes(item);
+            setApproxBytes(item, bytes);
+            detailCacheSet(cacheKey, { swarmId: sid, boardSeq: effectiveSeq, value: item, bytes });
           }
           return item;
         }
@@ -660,9 +760,8 @@
     return '';
   }
   function trimCaches() {
-    etagCache.clear();
-    etagCacheBytes = 0;
-    detailCache.clear();
+    byteLruClear(etagCacheState);
+    detailCacheClear();
     if (isHostOccluded()) closeUsageChannel();
     if (swBridge.ready && swBridge.port) safeTry(() => swBridge.port.postMessage({ type: 'clear_cache' }));
   }
@@ -1151,46 +1250,128 @@
 
   function createEventStream({ onEvent, onStatus, getSwarmId, getStreamFilter, onReconnect }) {
     const tabId = genTabId('tab');
+    const BC_MAX_KNOWN_SWARMS = 512;
     const normalizeFilter = (raw) => {
-      if (!raw) return { query: '', key: '*', swarmIds: [], ws: '', includeNew: true };
+      if (!raw || raw.key === '*') return { query: '', key: '*', swarmIds: [], ws: '', runId: '', includeNew: true };
       const rawList = typeof raw === 'string'
         ? raw.split(',') : (Array.isArray(raw.swarmIds) ? raw.swarmIds : String(raw.swarmId || '').split(','));
       const ids = Array.from(new Set(rawList.map((v) => String(v || '').trim()).filter(Boolean))).sort();
-      if (ids.length > 64) return { query: '', key: '*', swarmIds: [], ws: '', includeNew: true };
+      if (ids.length > 64) return { query: '', key: '*', swarmIds: [], ws: '', runId: '', includeNew: true };
       const rawWs = typeof raw === 'object' ? String(raw.ws ?? raw.rawWs ?? '').trim() : '';
       const ws = rawWs === '*' ? '*' : normalizeWorkspaceKey(rawWs);
-      if (!ids.length && !ws) return { query: '', key: '*', swarmIds: [], ws: '', includeNew: true };
+      const runId = (raw && typeof raw === 'object' && raw.runId) ? String(raw.runId).trim() : '';
+      if (!ids.length && !ws && !runId) return { query: '', key: '*', swarmIds: [], ws: '', runId: '', includeNew: true };
       const includeNew = Boolean(ids.length && typeof raw === 'object' && raw.includeNew);
       const query = [
         ids.length && `swarm_id=${ids.map(encodeURIComponent).join(',')}`,
         ws && `ws=${ws === '*' ? '*' : encodeURIComponent(ws)}`,
-        raw && typeof raw === 'object' && raw.runId && `run_id=${encodeURIComponent(raw.runId)}`,
+        runId && `run_id=${runId === '*' ? '*' : encodeURIComponent(runId)}`,
         includeNew && 'include_new=1',
       ].filter(Boolean).join('&');
-      return { query, key: query || '*', swarmIds: ids, ws, includeNew };
+      return { query, key: query || '*', swarmIds: ids, ws, runId, includeNew };
     };
     const readInitFilter = () => normalizeFilter(typeof getStreamFilter === 'function' ? getStreamFilter() : getSwarmId?.());
     const initF = readInitFilter();
     const st = {
-      filter: initF, desired: initF, bc: null, ac: null, reader: null, stopped: true, paused: false,
+      filter: initF, desired: initF, leaderQuery: initF.query, bc: null, ac: null, reader: null, stopped: true, paused: false,
       retryMs: 1500, leader: false, lid: '', lTs: 0, myTs: 0, lastSeen: 0, gap: false, status: 'polling',
-      usingWorker: false,
+      usingWorker: false, authBlocked: false, authBlockedToken: '', authBlockedEpoch: 0,
     };
     const followers = new Map();
+    const bcKnownSwarms = new Set();
     const timers = { retry: null, disc: null, takeover: null, hb: null, wd: null, filter: null };
     const isLive = () => !st.stopped && !st.paused && !isHostOccluded();
     const isHigher = (tA, iA, tB, iB) => (tA !== tB ? tA < tB : String(iA) < String(iB));
+    const serializeFilter = (f) => ({
+      swarmIds: f.swarmIds, ws: f.ws, runId: f.runId || '', includeNew: f.includeNew, key: f.key,
+    });
     const postMsg = (msg) => safeTry(() => st.bc?.postMessage({ ...msg, from: tabId }));
-    const postClaim = (type) => postMsg({ type, claimTs: st.myTs, mode: st.status, ts: Date.now() });
+    const postClaim = (type) => postMsg({ type, claimTs: st.myTs, mode: st.status, filterKey: st.filter.key, ts: Date.now() });
     const safeCancel = (r) => safeTry(() => r?.cancel?.()?.catch?.(() => {}));
     const clearLid = () => Object.assign(st, { lid: '', lTs: 0 });
     const activeFollowerCount = () => {
       if (!followers.size) return 0;
       const cutoff = Date.now() - 15000;
-      for (const [fid, ts] of followers.entries()) {
+      for (const [fid, rec] of followers.entries()) {
+        const ts = typeof rec === 'number' ? rec : (rec?.ts || 0);
         if (ts < cutoff) followers.delete(fid);
       }
       return followers.size;
+    };
+    const recordFollower = (from, filter) => {
+      if (!from) return;
+      const prev = followers.get(from);
+      const nextFilter = filter !== undefined ? filter : (prev && typeof prev === 'object' ? prev.filter : null);
+      followers.set(from, { ts: Date.now(), filter: nextFilter || null });
+    };
+    const computeLeaderQuery = () => {
+      const filters = [st.filter];
+      activeFollowerCount();
+      for (const rec of followers.values()) {
+        if (rec && typeof rec === 'object' && rec.filter) filters.push(normalizeFilter(rec.filter));
+      }
+      if (filters.length === 1) return st.filter.query || '';
+      const idSet = new Set();
+      const wsSet = new Set();
+      const runSet = new Set();
+      let includeNew = false;
+      for (let i = 0; i < filters.length; i += 1) {
+        const f = filters[i];
+        if (!f || f.key === '*' || (!f.swarmIds.length && !f.ws && !f.runId)) return '';
+        for (let j = 0; j < f.swarmIds.length; j += 1) idSet.add(f.swarmIds[j]);
+        if (idSet.size > 64) return '';
+        if (f.ws) wsSet.add(f.ws);
+        if (f.runId) {
+          for (const r of String(f.runId).split(',')) {
+            const clean = r.trim();
+            if (clean) runSet.add(clean);
+          }
+          if (runSet.size > 64) return '';
+        }
+        if (f.includeNew) includeNew = true;
+      }
+      const ids = Array.from(idSet).sort();
+      const runs = Array.from(runSet).sort();
+      let ws = '';
+      if (wsSet.has('*') || wsSet.size > 1) ws = '*';
+      else if (wsSet.size === 1) ws = Array.from(wsSet)[0];
+      if (!ids.length && !ws && !runs.length) return '';
+      return [
+        ids.length && `swarm_id=${ids.map(encodeURIComponent).join(',')}`,
+        ws && `ws=${ws === '*' ? '*' : encodeURIComponent(ws)}`,
+        runs.length && `run_id=${runs.includes('*') ? '*' : runs.map(encodeURIComponent).join(',')}`,
+        ids.length && includeNew && 'include_new=1',
+      ].filter(Boolean).join('&');
+    };
+    const bcMatchesEvent = (eventName, payload) => {
+      if (eventName === 'prefs') return true;
+      const f = st.filter;
+      if (!f || f.key === '*') return true;
+      if (eventName === 'run') {
+        const rid = String(payload?.run_id || payload?.runId || '');
+        if (!f.runId) return false;
+        if (f.runId === '*') return true;
+        return Boolean(rid && f.runId.split(',').includes(rid));
+      }
+      const sid = String(payload?.swarm_id || payload?.swarmId || '');
+      if (eventName === 'blackboard') {
+        return Boolean(sid && f.swarmIds.includes(sid));
+      }
+      if (!sid) return true;
+      if (sid === '_workspace') return Boolean(f.ws || f.swarmIds.includes(sid));
+      if (sid.startsWith('workspace:')) {
+        if (f.ws === '*') return true;
+        const targetWs = sid.slice(10);
+        return Boolean((f.ws && targetWs === f.ws) || f.swarmIds.includes(sid));
+      }
+      if (f.swarmIds.includes(sid)) return true;
+      if (f.includeNew) {
+        if (bcKnownSwarms.has(sid)) return false;
+        if (bcKnownSwarms.size >= BC_MAX_KNOWN_SWARMS) return false;
+        bcKnownSwarms.add(sid);
+        return true;
+      }
+      return Boolean(f.ws && f.ws === sid);
     };
     const clearT = (k) => {
       if (timers[k]) (k === 'hb' || k === 'wd' ? clearInterval : clearTimeout)(timers[k]);
@@ -1235,33 +1416,51 @@
       });
     };
     const scheduleReconnect = (overrideMs = null) => {
-      if (st.stopped || st.paused || !st.leader || timers.retry) return;
+      if (st.stopped || st.paused || st.authBlocked || !st.leader || timers.retry) return;
       syncStatus('polling', true);
       const hasOverride = typeof overrideMs === 'number' && overrideMs >= 0;
       const delay = hasOverride ? overrideMs : st.retryMs;
       st.retryMs = hasOverride ? 1500 : Math.min(12000, Math.floor(st.retryMs * 1.6));
-      setLater('retry', delay, () => { if (isLive() && st.leader) connect(); });
+      setLater('retry', delay, () => { if (isLive() && st.leader && !st.authBlocked) connect(); });
     };
     const connect = async () => {
       if (!isLive() || !st.leader || st.ac) return;
+      if (st.authBlocked) {
+        if (readAuthToken() !== st.authBlockedToken || authOkEpoch !== st.authBlockedEpoch) {
+          st.authBlocked = false;
+        } else {
+          return syncStatus('polling', true);
+        }
+      }
       if (typeof AbortController === 'undefined') return syncStatus('polling', true);
       const ac = st.ac = new AbortController();
+      st.leaderQuery = computeLeaderQuery();
       let [localReader, customReconnectMs] = [null, null];
       try {
-        const resp = await rawFetch(st.filter.query ? `/api/events?${st.filter.query}` : '/api/events', {
+        const resp = await rawFetch(st.leaderQuery ? `/api/events?${st.leaderQuery}` : '/api/events', {
           method: 'GET', headers: { Accept: 'text/event-stream' }, signal: ac.signal,
         });
         if (!isLive() || !st.leader || st.ac !== ac) return;
-        if (resp.status === 401) return N.ui?.setAuthExpired(true);
+        if (resp.status === 401) {
+          st.authBlocked = true;
+          st.authBlockedToken = readAuthToken();
+          st.authBlockedEpoch = authOkEpoch;
+          N.ui?.setAuthExpired?.(true);
+          syncStatus('polling', true);
+          return;
+        }
         const ct = String(resp.headers.get('content-type') || '').toLowerCase();
         if (!resp.ok || !ct.includes('text/event-stream') || !resp.body?.getReader) return;
+        st.authBlocked = false;
         st.retryMs = 1500;
         syncStatus('sse', true);
         flushGap();
         localReader = st.reader = resp.body.getReader();
-        const decoder = new TextDecoder();
+        const decoder = typeof TextDecoder === 'function' ? new TextDecoder() : null;
         let decodeStream = true;
         const decodeChunk = (v) => {
+          if (typeof v === 'string') return v;
+          if (!decoder) return String(v || '');
           if (!decodeStream) return decoder.decode(v);
           try { return decoder.decode(v, { stream: true }); }
           catch (_) { decodeStream = false; return decoder.decode(v); }
@@ -1273,10 +1472,10 @@
           buf += decodeChunk(value);
           if (buf.length > SSE_BUF_MAX) {
             const lastSep = buf.lastIndexOf('\n\n');
-            buf = detachString(lastSep >= 0 ? buf.slice(lastSep + 2) : buf.slice(-65536));
+            buf = lastSep >= 0 ? buf.slice(lastSep + 2) : buf.slice(-65536);
           }
           const frames = buf.split(/\r?\n\r?\n/);
-          buf = detachString(frames.pop() || '');
+          buf = frames.pop() || '';
           for (const frame of frames) {
             if (!frame) continue;
             let eventName = 'message';
@@ -1299,16 +1498,19 @@
               safeCancel(localReader);
               break;
             }
-            if (st.bc && st.leader && activeFollowerCount() > 0) postMsg({ type: 'event', eventName, payload });
-            onEvent(eventName, payload);
+            if (st.bc && st.leader && activeFollowerCount() > 0) {
+              postMsg({ type: 'event', eventName, payload, filterKey: st.leaderQuery || '*' });
+            }
+            if (bcMatchesEvent(eventName, payload)) onEvent(eventName, payload);
           }
         }
       } catch (_) {
       } finally {
+        const wasCurrent = st.ac === ac;
         if (st.reader === localReader) st.reader = null;
         safeCancel(localReader);
-        if (st.ac === ac) st.ac = null;
-        if (isLive() && st.leader) scheduleReconnect(customReconnectMs);
+        if (wasCurrent) st.ac = null;
+        if (wasCurrent && isLive() && st.leader && !st.authBlocked) scheduleReconnect(customReconnectMs);
       }
     };
     const becomeLeader = (claimTs) => {
@@ -1330,12 +1532,12 @@
       Object.assign(st, { leader: false, lid: newLid, lTs: newTs || 0, lastSeen: Date.now() });
       if (wasLeader) abortConn();
       if (mode) syncStatus(mode, false);
-      if (st.bc && isLive()) postMsg({ type: 'follower_hb', ts: Date.now() });
+      if (st.bc && isLive()) postMsg({ type: 'follower_hb', filter: serializeFilter(st.filter), ts: Date.now() });
       if (!timers.wd && st.bc && !st.stopped && !st.paused) {
         timers.wd = setInterval(() => {
           if (!isLive() || st.leader || !st.bc) return;
           if ((Date.now() - st.lastSeen) <= 10500) {
-            if (st.lid) postMsg({ type: 'follower_hb', ts: Date.now() });
+            if (st.lid) postMsg({ type: 'follower_hb', filter: serializeFilter(st.filter), ts: Date.now() });
             return;
           }
           clearLid();
@@ -1349,28 +1551,45 @@
       if (timers.disc) return;
       clearLid();
       st.lastSeen = Date.now();
-      postMsg({ type: 'hello', ts: Date.now() });
+      postMsg({ type: 'hello', filter: serializeFilter(st.filter), ts: Date.now() });
       setLater('disc', 180, () => { if (isLive() && !st.leader && !st.lid) becomeLeader(Date.now()); });
+    };
+    const reconcileLeaderFilter = () => {
+      if (!isLive() || !st.leader || st.authBlocked) return;
+      const nextQ = computeLeaderQuery();
+      if (nextQ !== st.leaderQuery) {
+        st.leaderQuery = nextQ;
+        st.retryMs = 1500;
+        abortConn();
+        connect();
+      }
     };
     const onMsg = {
       hello: (msg) => {
         if (st.leader && !st.paused && !isHostOccluded()) {
-          if (msg?.from) followers.set(msg.from, Date.now());
+          recordFollower(msg?.from, msg?.filter);
           postClaim('heartbeat');
+          reconcileLeaderFilter();
         }
       },
       follower_hb: (msg) => {
-        if (st.leader && msg?.from) followers.set(msg.from, Date.now());
+        if (st.leader && msg?.from) {
+          recordFollower(msg.from, msg?.filter);
+          reconcileLeaderFilter();
+        }
       },
       bye: (msg) => {
-        if (msg?.from) followers.delete(msg.from);
+        if (msg?.from) {
+          followers.delete(msg.from);
+          reconcileLeaderFilter();
+        }
       },
       claim: (msg) => {
         if (st.paused || isHostOccluded()) return;
         const ts = Number(msg.claimTs || msg.ts || 0);
         if (!st.leader || isHigher(ts, msg.from, st.myTs, tabId)) becomeFollower(msg.from, ts, msg.mode);
         else {
-          if (msg?.from) followers.set(msg.from, Date.now());
+          recordFollower(msg?.from, msg?.filter);
           postClaim('claim');
         }
       },
@@ -1378,7 +1597,8 @@
         if (st.leader || st.paused || isHostOccluded()) return;
         st.lastSeen = Date.now();
         if (!msg?.eventName) return;
-        onEvent(msg.eventName, msg.payload || {});
+        const payload = msg.payload || {};
+        if (bcMatchesEvent(msg.eventName, payload)) onEvent(msg.eventName, payload);
       },
       status: (msg) => {
         if (st.leader || st.paused) return;
@@ -1391,8 +1611,9 @@
         scheduleTakeover(80, 180);
       },
       nudge: (msg) => {
-        if (st.leader && msg?.from) followers.set(msg.from, Date.now());
+        if (st.leader && msg?.from) recordFollower(msg.from, msg?.filter);
         if (!isLive() || !st.leader || st.ac) return;
+        st.authBlocked = false;
         st.retryMs = 1500;
         clearT('retry');
         connect();
@@ -1406,7 +1627,7 @@
       }
       if (st.bc || typeof BroadcastChannel === 'undefined') return st.bc;
       safeTry(() => {
-        st.bc = new BroadcastChannel(`nectere-sse-v1:${window.location?.pathname || '/'}:${st.filter.key || '*'}`);
+        st.bc = new BroadcastChannel(`nectere-sse-v1:${window.location?.pathname || '/'}`);
         st.bc.onmessage = (ev) => { if (ev.data && ev.data.from !== tabId && !st.stopped) onMsg[ev.data.type]?.(ev.data); };
       });
       return st.bc;
@@ -1444,7 +1665,7 @@
       safeTry(() => swBridge.port.postMessage({
         type: 'subscribe',
         token: readAuthToken(),
-        filter: { swarmIds: st.filter.swarmIds, ws: st.filter.ws, includeNew: st.filter.includeNew, key: st.filter.key },
+        filter: serializeFilter(st.filter),
         paused: st.paused || isHostOccluded(),
         immediate,
       }));
@@ -1452,15 +1673,26 @@
     const applyFilterSwap = () => {
       if (st.stopped || st.desired.key === st.filter.key) return;
       Object.assign(st, { filter: st.desired, gap: true });
+      bcKnownSwarms.clear();
       if (st.usingWorker) {
         if (!st.paused && !isHostOccluded()) sendWorkerSubscribe(true);
         return;
       }
-      if (!st.leader && st.bc) postMsg({ type: 'bye', ts: Date.now() });
-      resignLeader();
-      toggleChannel(false);
       if (st.paused || isHostOccluded()) return;
-      st.retryMs = 1500;
+      if (st.leader) {
+        const nextQ = computeLeaderQuery();
+        if (nextQ !== st.leaderQuery || !st.ac) {
+          st.leaderQuery = nextQ;
+          st.retryMs = 1500;
+          abortConn();
+          connect();
+        }
+        return;
+      }
+      if (st.bc) {
+        postMsg({ type: 'follower_hb', filter: serializeFilter(st.filter), ts: Date.now() });
+        return;
+      }
       toggleChannel(true);
       beginDiscovery();
     };
@@ -1476,8 +1708,9 @@
     };
     return {
       start() {
-        Object.assign(st, { stopped: false, paused: false, retryMs: 1500, filter: readInitFilter() });
+        Object.assign(st, { stopped: false, paused: false, authBlocked: false, retryMs: 1500, filter: readInitFilter() });
         st.desired = st.filter;
+        st.leaderQuery = st.filter.query;
         clearT('filter');
         if (isHostOccluded()) {
           st.paused = true;
@@ -1521,6 +1754,10 @@
       resume() {
         if (st.stopped) return this.start();
         if (isHostOccluded()) return;
+        if (!st.usingWorker && swBridge.failed && !swBridge.port) {
+          swBridge.failed = false;
+          swBridge.retryAfter = 0;
+        }
         if (!st.usingWorker && st.paused && !st.leader && !st.lid && canUseSharedWorker()) return this.start();
         if (st.usingWorker) {
           Object.assign(st, { paused: false, retryMs: 1500 });
@@ -1530,7 +1767,7 @@
               type: 'resume',
               token: readAuthToken(),
               subscribe: true,
-              filter: { swarmIds: st.filter.swarmIds, ws: st.filter.ws, includeNew: st.filter.includeNew, key: st.filter.key },
+              filter: serializeFilter(st.filter),
               paused: false,
             }));
           } else {
@@ -1542,7 +1779,7 @@
         Object.assign(st, { paused: false, retryMs: 1500 });
         if (st.desired.key !== st.filter.key) {
           Object.assign(st, { filter: st.desired, gap: true });
-          toggleChannel(false);
+          st.leaderQuery = st.filter.query;
         }
         toggleChannel(true);
         beginDiscovery();
@@ -1562,9 +1799,10 @@
       nudge() {
         if (!isLive()) return;
         if (st.usingWorker) {
-          if (swBridge.ready && swBridge.port) safeTry(() => swBridge.port.postMessage({ type: 'nudge' }));
+          if (swBridge.ready && swBridge.port) safeTry(() => swBridge.port.postMessage({ type: 'nudge', token: readAuthToken() }));
           return;
         }
+        st.authBlocked = false;
         if (st.leader) return onMsg.nudge();
         if (!st.bc) return becomeLeader(Date.now());
         if (st.lid) postMsg({ type: 'nudge', ts: Date.now() });
@@ -1770,7 +2008,7 @@
     urlParams, isAuxView, initialSwarmId, initialSubTab, initialTaskName, currentConvId, isSidecarHosted, isHostOccluded,
     estimatePayloadBytes, setApproxBytes, getApproxBytes, trimCaches,
     getCachedDriver: () => cachedDriver,
-    fetch: api, postJson, getDriver, getTranscript, openTranscriptViewer, closeTranscriptViewer,
+    fetch: api, fetchBinary, postJson, getDriver, getTranscript, openTranscriptViewer, closeTranscriptViewer,
     openConversation, openWorkspaceFile, resolveOwnedPathUri, handoffToChat, setTabTitle,
     requestCredentialRefresh, createEventStream, normalizeWorkspaceKey, createUsageSync,
     getSwarmTree: (id) => api(`/api/swarms/${encodeURIComponent(id)}/tree`),
@@ -1782,8 +2020,7 @@
     getProofItemRaw,
     invalidateSwarmDetailCache: (swarmId, boardSeq) => invalidateDetailCacheForSwarm(String(swarmId || '').trim(), boardSeq),
     clearEtagCache: () => {
-      etagCache.clear();
-      etagCacheBytes = 0;
+      byteLruClear(etagCacheState);
       if (swBridge.ready && swBridge.port) safeTry(() => swBridge.port.postMessage({ type: 'clear_cache' }));
     },
     pruneSwarm: (id, { reason = '', keepPartial = true } = {}) => postJson(`/api/swarms/${encodeURIComponent(id)}/prune`, { reason, keep_partial: keepPartial }),
