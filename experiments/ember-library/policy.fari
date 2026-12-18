@@ -1,0 +1,76 @@
+# Normalized view after the candidate move. All 48 inputs are local.
+# No referee values, teacher actions, search evaluations or future moves.
+state inputs[48]
+fn encodeMove(code)
+    let i = floor(code / 64)
+    let j = code % 64
+    let side = turn
+    let original = board(i)
+    let taken = board(floor((i + j) / 2))
+    let promoted = crown(i, j, side)
+    call apply(i, j, side)
+    repeat n 16
+        set inputs(n) = 0
+    end
+    set inputs(0) = jump(i, j)
+    set inputs(1) = promoted
+    set inputs(2) = abs(original) == 2
+    set inputs(3) = choose(side == 1, 7 - row(j), row(j)) / 7
+    set inputs(4) = (col(j) == 0 || col(j) == 7)
+    set inputs(5) = col(j) >= 2 && col(j) <= 5 && row(j) >= 2 && row(j) <= 5
+    set inputs(6) = choose(side == 1, row(i) == 7, row(i) == 0)
+    set inputs(7) = jump(i, j) && abs(taken) == 2
+    repeat n 32
+        let square = n * 2 + (1 - floor(n / 4) % 2)
+        let k = choose(side == 1, square, 63 - square)
+        let p = board(k) * side
+        set inputs(16 + n) = p / 2
+        when p
+            let actor = choose(p > 0, side, -side)
+            let base = choose(p > 0, 8, 12)
+            repeat d 4
+                let dest = landing(k, d, actor)
+                when dest >= 0
+                    when jump(k, dest)
+                        set inputs(base) = 1
+                        set inputs(base + 1) = inputs(base + 1) + 0.25
+                        when (p < 0 && k + dest == j * 2) || (p > 0 && k == j && jump(i, j) && !promoted)
+                            set inputs(base + 2) = 1
+                        end
+                    else
+                        set inputs(base + 3) = inputs(base + 3) + 0.0625
+                    end
+                end
+            end
+        end
+    end
+    call restore(i, j, original, taken)
+end
+fn channel(n)
+    return inputs(n)
+end
+# Flat [48,64], [64], [64,32], [32], [32], [1] in row-major order.
+state policy[5249]
+state hidden[64]
+fn install(n, value)
+    set policy(n) = value
+end
+fn prior(code)
+    call encodeMove(code)
+    repeat h 64
+        var u = policy(3072 + h)
+        repeat n 48
+            set u = u + inputs(n) * policy(n * 64 + h)
+        end
+        set hidden(h) = max(0, u)
+    end
+    var total = policy(5248)
+    repeat k 32
+        var v = policy(5184 + k)
+        repeat h 64
+            set v = v + hidden(h) * policy(3136 + h * 32 + k)
+        end
+        set total = total + max(0, v) * policy(5216 + k)
+    end
+    return total
+end

@@ -1,0 +1,14 @@
+{
+  "schema": "ember-48-64-32-v1",
+  "sha256": "951dbc06e447912df85a63b3977079447f7392af66bf9156951436e7ebff7e0e",
+  "encoder": "ade766a9cee23b5719b1b7b84459a470404463e82e7952ea179904d3ed52ac52",
+  "actors": 32768,
+  "steps": 1684,
+  "dev": {
+    "n": 96,
+    "correct": 77,
+    "loss": 0.370267
+  },
+  "promoted": true,
+  "parent": "8da08c1dc171650d41b1fa0f259dbb16115d00462c4b9a7c20cac24b03ae7cd1"
+}

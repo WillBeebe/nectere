@@ -1,0 +1,122 @@
+{
+  "skills": [
+    "product",
+    "path",
+    "words",
+    "clock",
+    "order"
+  ],
+  "train": 2000,
+  "weights": {
+    "from8": [
+      -0.6418538861723948,
+      0.23967285326542026,
+      -0.9808292530117262,
+      -1.0986122886681098,
+      0.4228568508200336
+    ],
+    "from14": [
+      0.5753641449035618,
+      0.5596157879354227,
+      -0.39204208777602373,
+      0.9382696385929302,
+      -0.06453852113757118
+    ],
+    "shared": [
+      0.13005312824819776,
+      0.3622929362429557,
+      -0.687247458432757,
+      0.25671984684781407,
+      0.1823215567939546
+    ]
+  },
+  "inputs": {
+    "train": "1940f58ca7409f436303e70f16d900a7829ce191c88f863f3e1a90b953c768a1",
+    "test": "070ea9090b6545b4303d5380b6f3c5291b9668062a603bdbd12f56d53ee7c2fe",
+    "rewrite": "3734cf2ca566bffd13df8d50c5c1d94e720ca1f7a3c18a30999b856b23d324c6"
+  },
+  "test": {
+    "8": {
+      "n": 800,
+      "direct": 379,
+      "continued": 401,
+      "from8": {
+        "correct": 421,
+        "fixed": 49,
+        "broken": 29
+      },
+      "from14": {
+        "correct": 407,
+        "fixed": 38,
+        "broken": 32
+      },
+      "shared": {
+        "correct": 416,
+        "fixed": 59,
+        "broken": 44
+      }
+    },
+    "14": {
+      "n": 800,
+      "direct": 409,
+      "continued": 419,
+      "from8": {
+        "correct": 415,
+        "fixed": 30,
+        "broken": 34
+      },
+      "from14": {
+        "correct": 435,
+        "fixed": 43,
+        "broken": 27
+      },
+      "shared": {
+        "correct": 430,
+        "fixed": 60,
+        "broken": 49
+      }
+    }
+  },
+  "rewrite": {
+    "8": {
+      "n": 800,
+      "direct": 401,
+      "continued": 402,
+      "from8": {
+        "correct": 415,
+        "fixed": 39,
+        "broken": 26
+      },
+      "from14": {
+        "correct": 403,
+        "fixed": 35,
+        "broken": 34
+      },
+      "shared": {
+        "correct": 404,
+        "fixed": 53,
+        "broken": 51
+      }
+    },
+    "14": {
+      "n": 800,
+      "direct": 422,
+      "continued": 411,
+      "from8": {
+        "correct": 406,
+        "fixed": 28,
+        "broken": 33
+      },
+      "from14": {
+        "correct": 422,
+        "fixed": 35,
+        "broken": 24
+      },
+      "shared": {
+        "correct": 412,
+        "fixed": 51,
+        "broken": 50
+      }
+    }
+  }
+}

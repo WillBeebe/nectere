@@ -1,0 +1,42 @@
+{
+  "openings": 128,
+  "sha256": "951dbc06e447912df85a63b3977079447f7392af66bf9156951436e7ebff7e0e",
+  "scorer": {
+    "win": 23,
+    "draw": 198,
+    "loss": 35,
+    "cap": 0
+  },
+  "withSearch": {
+    "win": 35,
+    "draw": 195,
+    "loss": 26,
+    "cap": 0
+  },
+  "initial": {
+    "games": {
+      "win": 34,
+      "draw": 198,
+      "loss": 24,
+      "cap": 0
+    },
+    "pairs": {
+      "better": 28,
+      "even": 82,
+      "worse": 18
+    }
+  },
+  "confirmation": {
+    "games": {
+      "win": 235,
+      "draw": 1636,
+      "loss": 177,
+      "cap": 0
+    },
+    "pairs": {
+      "better": 180,
+      "even": 715,
+      "worse": 129
+    }
+  }
+}

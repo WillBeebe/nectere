@@ -1,0 +1,8 @@
+{
+  "schema": "ember-48-64-32-v1",
+  "sha256": "006204e5f80f16ab019042f199e5d0b955c02364ca758f54910cb0ac53bb2c6a",
+  "encoder": "ade766a9cee23b5719b1b7b84459a470404463e82e7952ea179904d3ed52ac52",
+  "arm": "weakest",
+  "parent": "951dbc06e447912df85a63b3977079447f7392af66bf9156951436e7ebff7e0e",
+  "actors": 32768
+}

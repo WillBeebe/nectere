@@ -1,0 +1,139 @@
+# Training lives in this tab. The acting policy is fixed for a whole round.
+state pending[48]
+state active[48]
+state vectorA[48]
+state estimates[128]
+state learned = 0
+state used = 0
+fn nextRound()
+    repeat n 48
+        set active(n) = pending(n)
+    end
+    set used = learned
+end
+fn examples()
+    return learned
+end
+fn usedExamples()
+    return used
+end
+fn coefficient(n)
+    return active(n)
+end
+fn correction()
+    var prediction = 0
+    repeat n 48
+        set prediction = prediction + active(n) * inputs(n)
+    end
+    return clamp(prediction, -0.4, 0.4)
+end
+# Three individual steps. Count captures and promotions in quarter men.
+# Apply and restore touch only board cells. No history, timers or RNG.
+fn gain(i, j, side)
+    return 3 * crown(i, j, side) + jump(i, j) * choose(abs(board(floor((i + j) / 2))) == 2, 7, 4)
+end
+fn continues(j, side)
+    repeat d 4
+        let dest = landing(j, d, side)
+        when dest >= 0 && jump(j, dest)
+            return 1
+        end
+    end
+    return 0
+end
+fn lastGain(side, only)
+    var best = -400
+    var forced = only >= 0
+    repeat i 64
+        when board(i) * side > 0 && (only < 0 || i == only)
+            repeat d 4
+                let j = landing(i, d, side)
+                when j >= 0
+                    let take = jump(i, j)
+                    when take && !forced
+                        set forced = 1
+                        set best = -400
+                    end
+                    when take == forced
+                        set best = max(best, gain(i, j, side))
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+fn secondGain(side, only)
+    var best = -400
+    var forced = only >= 0
+    repeat i 64
+        when board(i) * side > 0 && (only < 0 || i == only)
+            repeat d 4
+                let j = landing(i, d, side)
+                when j >= 0
+                    let take = jump(i, j)
+                    when take && !forced
+                        set forced = 1
+                        set best = -400
+                    end
+                    when take == forced
+                        let pieceBefore = board(i)
+                        let captured = board(floor((i + j) / 2))
+                        let canChain = take && !crown(i, j, side)
+                        let change = gain(i, j, side)
+                        call apply(i, j, side)
+                        let extra = canChain && continues(j, side)
+                        let reply = lastGain(choose(extra, side, -side), choose(extra, j, -1))
+                        call restore(i, j, pieceBefore, captured)
+                        set best = max(best, change + choose(extra, reply, -reply))
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+fn explore(code)
+    let i = floor(code / 64)
+    let j = code % 64
+    let pieceBefore = board(i)
+    let captured = board(floor((i + j) / 2))
+    let canChain = jump(i, j) && !crown(i, j, turn)
+    let change = gain(i, j, turn)
+    call apply(i, j, turn)
+    let extra = canChain && continues(j, turn)
+    let reply = secondGain(choose(extra, turn, -turn), choose(extra, j, -1))
+    call restore(i, j, pieceBefore, captured)
+    return change + choose(extra, reply, -reply)
+end
+fn study(pick)
+    when count < 2
+        return 0
+    end
+    var other = -1
+    var worst = 100000
+    repeat k 128
+        when k < count && moves(k) != pick && estimates(k) < worst
+            set worst = estimates(k)
+            set other = moves(k)
+        end
+    end
+    let margin = explore(pick) - explore(other)
+    when margin == 0
+        return 0
+    end
+    let first = prior(pick)
+    repeat n 48
+        set vectorA(n) = inputs(n)
+    end
+    var diff = first - prior(other)
+    repeat n 48
+        set diff = diff + pending(n) * (vectorA(n) - inputs(n))
+    end
+    let step = 0.025 * ((margin > 0) - 1 / (1 + exp(-clamp(diff, -20, 20))))
+    repeat n 48
+        set pending(n) = clamp(pending(n) * 0.999 + step * (vectorA(n) - inputs(n)), -0.15, 0.15)
+    end
+    set learned = learned + 1
+    return 1
+end

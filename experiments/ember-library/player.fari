@@ -1,0 +1,36 @@
+# Offline player with an optional reply search.
+state loaded = 0
+state look = 1
+state nextLook = 1
+fn toggleSearch()
+    set nextLook = !nextLook
+end
+fn thinking()
+    return !local() && !winner && !confirm && !help
+end
+fn bot()
+    when !thinking()
+        return 0
+    end
+    when !loaded
+        call loadModel()
+        call loadSnapshot()
+        set loaded = 1
+    end
+    var best = -100000
+    var pick = 0
+    repeat k 128
+        when k < count
+            let code = moves(k)
+            var value = prior(code)
+            when look
+                set value = value + 4 * assess(floor(code / 64), code % 64, turn)
+            end
+            when value > best
+                set best = value
+                set pick = code
+            end
+        end
+    end
+    return advance(floor(pick / 64), pick % 64)
+end

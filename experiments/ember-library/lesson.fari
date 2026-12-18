@@ -1,0 +1,114 @@
+# Test actor 446. Replay the 20 legal steps, then ask the real player.
+state phase = 0
+fn lesson(n)
+    call resetBoard()
+    set phase = n
+    set human = -1
+    set look = n == 3
+    call advance(42, 35)
+    call advance(21, 30)
+    call advance(40, 33)
+    call advance(19, 28)
+    call advance(35, 21)
+    call advance(14, 28)
+    call advance(33, 26)
+    call advance(17, 35)
+    call advance(44, 26)
+    call advance(30, 39)
+    call advance(46, 37)
+    call advance(28, 46)
+    call advance(55, 37)
+    call advance(10, 17)
+    call advance(49, 40)
+    call advance(17, 35)
+    call advance(62, 55)
+    call advance(8, 17)
+    call advance(56, 49)
+    call advance(17, 24)
+    when n
+        call bot()
+    end
+    when n == 2
+        call advance(39, 53)
+    end
+end
+fn start()
+    call lesson(0)
+end
+scene
+    node main table
+        node section frame
+            label "Checkers position"
+            node div board
+                repeat p 64
+                    node div tile
+                        flag dark dark(p)
+                        flag latest phase && (p == lastFrom || p == lastTo)
+                        flag hint (phase == 0 && (p == 53 || p == 51)) || (phase == 1 && p == 39)
+                        node span dot
+                            show (phase == 0 && (p == 44 || p == 46)) || (phase == 1 && p == 53)
+                        end
+                        node span chip
+                            show board(p)
+                            flag red board(p) > 0
+                        end
+                    end
+                end
+            end
+        end
+        node aside options
+            node div brand
+                node b mark
+                    text "✦"
+                end
+                text "Ember  /  Checkers"
+            end
+            node h2
+                text "One move ahead"
+            end
+            node p
+                node span
+                    show !phase
+                    text "Red moves next. The gold rings mark two pieces Ember could move. What can Ivory do after each move?"
+                end
+                node span
+                    show phase == 1
+                    text "Without lookahead, Ember picks f2–g3. Now the ivory piece on h4 can jump over it and land on the empty gold spot."
+                end
+                node span
+                    show phase == 2
+                    text "Ivory must jump from h4 to f2. The red piece on g3 is gone. Red has lost a piece in a single reply."
+                end
+                node span
+                    show phase == 3
+                    text "Back at the same start, Ember checks replies and picks d2–e3. Ivory has no immediate capture. The trained weights are identical."
+                end
+            end
+            node button
+                flag primary phase == 0
+                pressed phase == 0
+                text "1   ·   Starting position"
+                click lesson(0)
+            end
+            node button
+                flag primary phase == 1
+                pressed phase == 1
+                text "2   ·   Without lookahead"
+                click lesson(1)
+            end
+            node button
+                flag primary phase == 2
+                pressed phase == 2
+                text "3   ·   Ivory’s forced jump"
+                click lesson(2)
+            end
+            node button
+                flag primary phase == 3
+                pressed phase == 3
+                text "4   ·   With lookahead"
+                click lesson(3)
+            end
+        end
+    end
+end
+end
