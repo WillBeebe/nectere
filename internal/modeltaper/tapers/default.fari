@@ -1,0 +1,60 @@
+fari 2
+# Default Taper v2 policy (cache-aware and bidirectional).
+# Seeded from empirical transcript mining (docs/taper-experiments.md):
+# same-checkpoint thinking switches bust warm KV cache (0/61 survival, 300s TTL),
+# so avoid warm short-tail rewrites, single-jump on longer warm tails, and never
+# block upward escalations behind KV-cache break-even math.
+
+decision taper
+    input direction ""
+    input category ""
+    input ctx_bin ""
+    input cache_state ""
+    input remaining_bin ""
+
+    match direction | category | ctx_bin | cache_state | remaining_bin
+        "up"   | _                 | _ | _      | _        -> grant "escalate" because "Upward escalations bypass KV-cache break-even gates when a worker is stalled."
+        "down" | "thinking_effort" | _ | "cold" | _        -> grant "step" because "KV cache is already cold; stepping down thinking effort incurs no bust penalty."
+        "down" | "thinking_effort" | _ | "warm" | "long"   -> grant "single_jump" because "Long remaining tail amortizes a single warm thinking-effort rewrite; avoid staircase busts."
+        "down" | "thinking_effort" | _ | "warm" | _        -> grant "keep" because "Warm thinking-effort switch busts KV cache at identical base rank; keep rung on short or medium tails."
+        "down" | "model_tier"      | _ | "cold" | _        -> grant "step" because "KV cache is cold; cross-tier step-down has no warm rewrite penalty."
+        "down" | "model_tier"      | _ | "warm" | "short"  -> grant "keep" because "Short remaining tail rarely recovers warm cross-tier interrupt overhead."
+        "down" | "model_tier"      | _ | "warm" | _        -> grant "single_jump" because "Cross-tier warm step-down jumps once to avoid repeated context rewrites."
+        _      | _                 | _ | _      | _        -> grant "keep" because "Fallback: keep current rung unless an explicit rule applies."
+    end
+end
+
+decision param
+    input key ""
+
+    match key
+        "min_conf_thinking"    -> grant "68" because "minimum confidence percent for same-checkpoint thinking step-down"
+        "min_conf_model"       -> grant "75" because "minimum confidence percent for cross-model tier step-down"
+        "min_conf_escalate"    -> grant "75" because "minimum confidence percent for upward escalation"
+        "cache_margin_pct"     -> grant "110" because "required savings multiplier percent over warm KV-cache bust cost"
+        "cache_ttl_sec"        -> grant "300" because "observed prompt KV-cache idle expiry cliff in seconds"
+        "max_switches_per_gen" -> grant "2" because "maximum mid-task switches allowed per task generation"
+        "min_model_calls"      -> grant "2" because "minimum model calls before evaluating mid-task taper"
+        "min_steps"            -> grant "6" because "minimum steps before evaluating mid-task taper"
+        "switch_cooldown_sec"  -> grant "30" because "minimum seconds between consecutive mid-task switches"
+        "base_rank"            -> grant "2" because "shared checkpoint base pricing rank (1=lite, 2=flash, 3=pro, 4=frontier)"
+        "single_jump_on_bust"  -> grant "true" because "jump directly to lowest eligible rung when a warm step-down busts KV cache"
+        "allow_lite_tail"      -> grant "false" because "allow downward tapering into the lite tier on writable tasks"
+        "kv_cache_preserved"   -> grant "bust" because "default warm KV-cache survival across transitions (preserve, bust, or unknown)"
+        _                      -> deny because "unknown taper parameter"
+    end
+end
+
+decision pair_kv
+    input pair ""
+
+    match pair
+        "flash-lite->flash"      -> grant "bust" because "Cross-tier 0/15 warm survival (91.6% -> 0.0% median hit rate)."
+        "flash->flash-lite"      -> grant "bust" because "Cross-tier 0/15 warm survival (91.6% -> 0.0% median hit rate)."
+        "flash->pro-max"         -> grant "bust" because "Escalation 0/58 warm survival (98.2% -> 0.0% median hit rate); still allowed unconditionally."
+        "opus-high->opus-medium" -> grant "bust" because "Same-checkpoint thinking switch 0/61 warm survival (96.3% -> 0.0% median hit rate)."
+        "opus-medium->opus-low"  -> grant "bust" because "Same-checkpoint thinking switch 0/61 warm survival (96.3% -> 0.0% median hit rate)."
+        "pro-max->flash"         -> grant "bust" because "0/15 warm survival (97.2% -> 0.0%), but uncached rank-2 input ($0.50/M) is cheaper than rank-4 cache read ($1.00/M)."
+        _                        -> grant "unknown" because "No recorded warm KV-cache survival observation for this pair."
+    end
+end

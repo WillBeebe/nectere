@@ -629,6 +629,7 @@ func main() {
 	startHostHygiene(refSweepCtx, pluginDataDir, dataDir, broker, 60*time.Minute)
 	jevRunner := wireJevShadowRunner(dataDir, swarmMgr, mgr)
 	wireRuntimePolicies(swarmMgr, dataDir)
+	policyRt := wirePolicyRuntime(refSweepCtx, dataDir, swarmMgr, jevRunner)
 
 	var histSvc *comlinkbridge.RunHistoryService
 	var closeOnce sync.Once
@@ -639,6 +640,7 @@ func main() {
 			if histSvc != nil {
 				histSvc.AttachBridge(nil)
 			}
+			policyRt.attachBridge(nil)
 			lc.markClosedBeforeStart()
 			lc.shutdownWith(func() {
 				if broker != nil {
@@ -660,6 +662,7 @@ func main() {
 				}
 			})
 			closeJevShadowRunner(jevRunner)
+			policyRt.close()
 			if histSvc != nil {
 				if err := histSvc.Close(); err != nil {
 					log.Printf("[dag-runner] warning: shared run history close failed: %v", err)
@@ -712,6 +715,9 @@ func main() {
 		Swarms:                 swarmMgr,
 		MCP:                    mcpExec,
 		Jev:                    jevRunner,
+		Events:                 policyRt.store,
+		EventSink:              policyRt.sink,
+		Optimizer:              policyRt.opt,
 		ComlinkReconnect:       lc.triggerReconnect,
 		ComlinkStatus:          lc.status,
 		HostLabel:              hostLabel,
@@ -763,6 +769,7 @@ func main() {
 		if histSvc != nil {
 			histSvc.AttachBridge(cb)
 		}
+		policyRt.attachBridge(cb)
 		if path := strings.TrimSpace(os.Getenv(exchange.ConfigEnv)); path != "" {
 			lc.computeDone = make(chan struct{})
 			go func() {

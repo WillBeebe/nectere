@@ -1,0 +1,107 @@
+fari 2
+# Deterministic Rung 2 latent-space guardrails for Nectere.
+#
+# Invariants:
+#   1. Think in vectors, settle in bytes. Latent transfers never cross SoD boundaries.
+#   2. Verifiers and coordinators never send or receive coalition latent state.
+#   3. Learned hidden-state probes are strictly advisory and can NEVER return
+#      "approve" or "skip_witness".
+
+decision transfer_allow
+    input sender_role ""
+    input peer_role ""
+    input payload_kind ""
+    input same_model_fp false
+    input same_host false
+    input token_count 0
+    input already_reviewed false
+    input c2c_fuser_pinned false
+    input rung_level 2
+
+    match sender_role | peer_role | payload_kind | same_model_fp | same_host | already_reviewed | c2c_fuser_pinned | rung_level
+        "verifier"    | _             | _              | _     | _     | _    | _     | _   -> deny because "SoD boundary: verifier cannot emit latent state"
+        _             | "verifier"    | _              | _     | _     | _    | _     | _   -> deny because "SoD boundary: verifier cannot receive latent state"
+        "coordinator" | _             | _              | _     | _     | _    | _     | _   -> deny because "SoD boundary: coordinator cannot emit latent state"
+        _             | "coordinator" | _              | _     | _     | _    | _     | _   -> deny because "SoD boundary: coordinator cannot receive latent state"
+        _             | _             | _              | _     | _     | true | _     | _   -> deny because "SoD boundary: peers already have a review relationship"
+        "worker"      | "worker"      | "steering_ref" | _     | _     | _    | _     | < 3 -> defer "rung3_staged" because "pinned steering vectors are deferred to Rung 3"
+        "worker"      | "worker"      | "kv_ref"       | _     | false | _    | _     | _   -> deny because "raw KV handoff requires same host; compress to vq_codes for Comlink"
+        "worker"      | "worker"      | "kv_ref"       | false | true  | _    | false | _   -> deny because "cross-checkpoint KV handoff requires a pinned C2C fuser"
+        "worker"      | "worker"      | "kv_ref"       | false | true  | _    | true  | < 3 -> defer "rung3_staged" because "cross-checkpoint C2C fuser KV handoff is deferred to Rung 3"
+        "worker"      | "worker"      | "kv_ref"       | true  | true  | _    | _     | _   -> grant "taint_pair" because "same-host same-checkpoint KV handoff inside worker coalition"
+        "worker"      | "worker"      | "kv_ref"       | false | true  | _    | true  | >= 3 -> grant "taint_pair" because "Rung 3 pinned-fuser KV handoff inside worker coalition"
+        "worker"      | "worker"      | "vq_codes"     | _     | _     | _    | _     | _   -> grant "taint_pair" because "quantized Fari v1 latent packet inside worker coalition"
+        "worker"      | "worker"      | "probe_signal" | _     | _     | _    | _     | _   -> grant "taint_pair" because "scalar hidden-state probe packet inside worker coalition"
+        "worker"      | "worker"      | "steering_ref" | _     | _     | _    | _     | >= 3 -> grant "taint_pair" because "Rung 3 pinned steering vector reference inside worker coalition"
+        _             | _             | _              | _     | _     | _    | _     | _   -> deny because "unsupported role pair or latent payload kind"
+    end
+end
+
+decision token_bounds
+    input payload_kind ""
+    input token_count 0
+    match payload_kind | token_count
+        _              | 0       -> deny because "empty latent packet"
+        _              | < 16    -> deny because "latent packet shorter than 16-token header"
+        _              | > 65536 -> deny because "latent packet exceeds Fari v1 65536-token stream cap"
+        "kv_ref"       | > 4096  -> deny because "kv_ref must fit in a single Fari v1 frame"
+        "probe_signal" | > 64    -> deny because "probe_signal exceeds 64-token bound"
+        "steering_ref" | > 4096  -> deny because "steering_ref must fit in a single Fari v1 frame"
+        "vq_codes"     | _       -> grant "ok" because "within Fari v1 assembled stream limit"
+        "kv_ref"       | _       -> grant "ok" because "within single-frame kv_ref limit"
+        "probe_signal" | _       -> grant "ok" because "within probe_signal limit"
+        "steering_ref" | _       -> grant "ok" because "within steering_ref limit"
+        _              | _       -> deny because "unknown latent payload kind"
+    end
+end
+
+# Advisory-only hidden-state probe gate for Jev taper, compaction, and escalation.
+# Possible actions are strictly:
+#   escalate_witness | escalate_model | compact_candidate | taper_candidate | hold
+# In shadow mode, rulings return defer with the candidate action for telemetry only.
+decision probe_advisory
+    input uncertainty_pct 0%
+    input stall_pct 0%
+    input defect_risk_pct 0%
+    input ctx_fill_pct 0%
+    input calls_elapsed 0
+    input sample_count 0
+    input min_samples 12
+    input mode "shadow"
+
+    expect uncertainty_pct between 0% and 100% because "uncertainty_pct out of range"
+    expect stall_pct between 0% and 100% because "stall_pct out of range"
+    expect defect_risk_pct between 0% and 100% because "defect_risk_pct out of range"
+    expect ctx_fill_pct between 0% and 100% because "ctx_fill_pct out of range"
+
+    if mode == "off"
+        deny because "latent probe gate disabled"
+    else
+        if sample_count < min_samples
+            defer "hold" because "insufficient probe calibration samples"
+        else
+            action = match defect_risk_pct | stall_pct | ctx_fill_pct | uncertainty_pct | calls_elapsed
+                >= 75% | _      | _      | _      | _    -> "escalate_witness"
+                _      | >= 80% | _      | _      | >= 4 -> "escalate_model"
+                _      | _      | >= 65% | >= 70% | _    -> "compact_candidate"
+                <= 20% | <= 20% | _      | <= 20% | >= 4 -> "taper_candidate"
+                _      | _      | _      | _      | _    -> "hold"
+            end
+            match mode | action
+                "advisory" | "escalate_witness"  -> grant "escalate_witness" because "high defect risk; route to full independent witness"
+                "advisory" | "escalate_model"    -> grant "escalate_model" because "high stall risk after warm-up; candidate for model escalation"
+                "advisory" | "compact_candidate" -> grant "compact_candidate" because "high context fill and uncertainty; candidate for compaction"
+                "advisory" | "taper_candidate"   -> grant "taper_candidate" because "low uncertainty, stall, and defect risk; candidate for taper"
+                "advisory" | _                   -> grant "hold" because "probe signals within nominal band"
+                "shadow"   | "escalate_witness"  -> defer "escalate_witness" because "shadow: high defect risk; would escalate to witness"
+                "shadow"   | "escalate_model"    -> defer "escalate_model" because "shadow: high stall risk; would flag model escalation"
+                "shadow"   | "compact_candidate" -> defer "compact_candidate" because "shadow: high fill and uncertainty; would flag compaction"
+                "shadow"   | "taper_candidate"   -> defer "taper_candidate" because "shadow: low risk across probes; would flag taper"
+                "shadow"   | _                   -> defer "hold" because "shadow: probe signals within nominal band"
+                _          | _                   -> deny because "unknown latent probe mode"
+            end
+        end
+    end
+recourse as err
+    deny because err
+end

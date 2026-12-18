@@ -650,6 +650,9 @@ func (swm *scheduledWakeManager) runEvaluateAndRetrain(ctx context.Context, wake
 	} else if model != nil && swm.mgr != nil {
 		swm.mgr.banditModel.Store(model)
 	}
+	if swm.mgr != nil {
+		swm.mgr.runPostRetrainHook(ctx, "scheduled_wake:"+wake.ScheduleID)
+	}
 
 	shortSHA := snapMeta.WeightsSHA256
 	if len(shortSHA) > 12 {

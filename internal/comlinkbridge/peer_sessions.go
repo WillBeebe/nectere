@@ -21,9 +21,10 @@ import (
 // delivery queues, transfer caches and the reconnect/background lifetime. Remote
 // task/child/nonce state is owned by RemoteOperations through narrow ports.
 type PeerSessions struct {
-	recording atomic.Pointer[farirecord.Recorder]
-	daemonID  nex.Identity
-	daemonPub nex.Public
+	recording   atomic.Pointer[farirecord.Recorder]
+	eventStream atomic.Pointer[eventStreamState]
+	daemonID    nex.Identity
+	daemonPub   nex.Public
 
 	dualLane                  bool
 	dataLaneCount             int

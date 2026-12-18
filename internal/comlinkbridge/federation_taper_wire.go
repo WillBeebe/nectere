@@ -61,6 +61,8 @@ type MidTaskTaperRequest struct {
 	ClientMessageID    string `json:"client_message_id,omitempty"`
 	DecisionID         string `json:"decision_id,omitempty"`
 	Reason             string `json:"reason,omitempty"`
+	TaperID            string `json:"taper_id,omitempty"`
+	TaperDigest        string `json:"taper_sha256,omitempty"`
 
 	// Pointer-free scalar tail.
 	Generation        uint64 `json:"generation"`
