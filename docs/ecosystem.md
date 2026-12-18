@@ -6,6 +6,10 @@ Local swarms also include [Codex](codex.md) for signed shared memory, [Scriptum]
 
 Install or configure a companion tool from the ContainerLabs stack only when your workflow needs one of the specific jobs below.
 
+## Share predictive memory
+
+[Memoria](https://fari.fyi/memoria/) is a standalone [Fari project](https://github.com/WillBeebe/memoria) for sharing observed outcomes. In a Nectere graph, independent workers can send aggregates to a single publisher. Give each reader the same room and snapshot digest for a reproducible forecast. The [Memoria guide](https://github.com/WillBeebe/memoria/blob/main/docs/usage.md) covers the event format and per-reader precision. Keep signed task notes in [Codex](codex.md).
+
 ## Run work across multiple machines
 
 - **[Comlink](https://comlink.fyi)** ([repo](https://github.com/WillBeebe/comlink)) — Encrypted agent-to-agent calls and multi-machine mesh (Mode A Mesh).
