@@ -2,6 +2,7 @@
   'use strict';
   const N = (root.__nectere = root.__nectere || {});
   const definitions = {
+    theme_picker: { aurora:'Aurora', classic:'Classic' },
     board_filter: { all:'All', commitment:'Commitment', chat:'Chat' },
     member_filter: { all:'All', working:'Working' },
     note_filter: { '':'All', contract:'Contract', hazard:'Hazard', finding:'Finding', interface_reservation:'Interfaces' },
@@ -18,6 +19,7 @@
   }
   function selected(name, v, st) {
     switch (name) {
+      case 'theme_picker': return root.document.documentElement?.getAttribute?.('data-theme') || 'classic';
       case 'board_filter': return v.boardKind || st.ui?.boardKind || 'all';
       case 'member_filter': return v.memberStateFilter || st.ui?.memberStateFilter || 'all';
       case 'note_filter': return v.bbKind || '';
@@ -49,6 +51,11 @@
       case 'member_filter': N.store.dispatch(N.actions.uiUpdated({memberStateFilter:value})); break;
       case 'note_filter': if (id) N.store.dispatch(N.actions.blackboardFilterChanged(id, {kind:value})); break;
       case 'style_picker': N.ui.setProgressStyle(value, {persist:false}); break;
+      case 'theme_picker':
+        root.document.documentElement.setAttribute('data-theme', value);
+        try { root.localStorage.setItem('nectere.dashboard.theme', value); } catch (_) {}
+        root.dispatchEvent(new Event('nectere-theme-change'));
+        break;
     }
   }
   const effects = Object.fromEntries(Object.entries(definitions.style_picker).map(([value, tag]) =>
@@ -71,6 +78,7 @@
     handles.delete(name);
   }
   function start() {
+    const firstMount = !running;
     running = true;
     if (!N.store || typeof N.store.subscribe !== 'function' || !N.fariApplication || !root.document) return;
     if (subscribedStore !== N.store) {
@@ -98,9 +106,12 @@
       } catch (error) { root.console?.warn?.('Fari control ' + name + ':', error); }
     }
     refresh();
+    // A restored selection can precede the lazy-loaded Fari bundle.
+    if (firstMount && view().selectedSwarmItem?.kind === 'task') N._swarmInternals?.renderSwarmDetailInspector?.();
   }
   function stop() {
     running = false;
+    N._swarmInternals?.detachTaskLinks?.();
     unsubscribe?.();
     unsubscribe = null;
     subscribedStore = null;

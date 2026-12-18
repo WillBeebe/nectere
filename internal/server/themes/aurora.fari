@@ -1,0 +1,153 @@
+fari 4
+export stylesheet aurora
+
+# The host's variables remain intact when the user returns to Classic.
+rule "html[data-theme=aurora]"
+  color_scheme = "dark"
+  token fb_bg = "#0c0d16"
+  token fb_content = "#10111c"
+  token fb_card = "#181a2a"
+  token fb_secondary = "#222436"
+  token fb_muted = "#282b42"
+  token fb_fg = "#f2f2fc"
+  token fb_muted_fg = "#a0a4bd"
+  token fb_primary = "#ad9aff"
+  token fb_primary_fg = "#130e25"
+  token fb_border = "#32344c"
+  token surface_bg = "var(--fb-bg)"
+  token surface_content = "var(--fb-content)"
+  token surface_card = "var(--fb-card)"
+  token surface_secondary = "var(--fb-secondary)"
+  token surface_muted = "var(--fb-muted)"
+  token ink_fg = "var(--fb-fg)"
+  token ink_secondary = "#d9daed"
+  token ink_muted = "var(--fb-muted-fg)"
+  token ink_placeholder = "var(--ink-muted)"
+  token accent_primary = "var(--fb-primary)"
+  token accent_primary_fg = "var(--fb-primary-fg)"
+  token accent_subtle = "#2a2445"
+  token line = "var(--fb-border)"
+  token line_card = "#28293b"
+  token stripe_ok = "#5dd5b0"
+  token stripe_active = "#ab98ff"
+  token stripe_warn = "#ffc67c"
+  token stripe_err = "#ff8996"
+  token ok_hue = "var(--stripe-ok)"
+  token warn_hue = "var(--stripe-warn)"
+  token err_hue = "var(--stripe-err)"
+  token ok_fg = "var(--stripe-ok)"
+  token info_fg = "var(--stripe-active)"
+  token radius_sm = "calc(9px * var(--ui-scale))"
+  token radius_md = "calc(13px * var(--ui-scale))"
+  token radius_lg = "calc(18px * var(--ui-scale))"
+end
+
+rule "html[data-theme=aurora] .graph-surface .living-grid-canvas"
+  opacity = "0.26"
+end
+
+rule "html[data-theme=aurora] .graph-surface[data-living-grid=off] .aurora-contours"
+  display = "none"
+end
+
+rule "html[data-theme=aurora] .aurora-contours"
+  display = "block"
+  pointer_events = "none"
+  position = "absolute"
+  inset = "0"
+  width = "100%"
+  height = "100%"
+  stroke_width = "0.85"
+  opacity = "0.28"
+end
+
+rule "html[data-theme=aurora] .contour-dusk"
+  stop_color = "#9475ff"
+end
+rule "html[data-theme=aurora] .contour-mid"
+  stop_color = "#7973ca"
+  stop_opacity = "0.42"
+end
+rule "html[data-theme=aurora] .contour-dawn"
+  stop_color = "#50d4de"
+end
+
+rule "html[data-theme=aurora] .topic-title"
+  font_size = "calc(19px * var(--ui-scale))"
+  letter_spacing = "-0.035em"
+end
+
+rule "html[data-theme=aurora] .board-surface"
+  background = "var(--surface-content)"
+  border_color = "var(--line-card)"
+end
+
+rule "html[data-theme=aurora] .board-header-shell"
+  background = "var(--surface-bg)"
+  padding = "var(--sp-2) var(--sp-4) var(--sp-3)"
+  gap = "var(--sp-2)"
+end
+
+rule "html[data-theme=aurora] .board-subtab-row"
+  border_bottom = "0"
+end
+
+rule "html[data-theme=aurora] .popover"
+  background = "var(--surface-content)"
+  border_color = "var(--line)"
+  box_shadow = "0 12px 48px #0008"
+end
+
+rule "html[data-theme=aurora] .seg-btn.active"
+  background = "#30294c"
+  color = "#ded4ff"
+  border_color = "#594c88"
+end
+
+rule "html[data-theme=aurora] .board-metrics"
+  letter_spacing = "0.005em"
+end
+
+rule "html[data-theme=aurora] #sw-step-bar .board-step-bar"
+  gap = "var(--sp-1)"
+  background = "transparent"
+  border = "0"
+  border_radius = "0"
+  padding = "4px"
+  box_shadow = "none"
+end
+
+rule "html[data-theme=aurora] #sw-step-bar .board-step-seg"
+  border_radius = "var(--radius-pill)"
+end
+
+rule "html[data-theme=aurora] #sw-step-bar .board-step-seg.is-ok"
+  background = "var(--stripe-ok)"
+  box_shadow = "none"
+end
+
+rule "html[data-theme=aurora] #sw-step-bar .board-step-seg.is-wait"
+  background = "#343549"
+  box_shadow = "none"
+end
+
+rule "html[data-theme=aurora] #sw-step-bar.fari-steps .board-step-bar.style-breakout .board-step-seg.is-work"
+  background = "repeating-linear-gradient(-48deg, var(--stripe-active) 0 5px, #725abc 5px 9px)"
+  box_shadow = "none"
+end
+
+rule "html[data-theme=aurora] #sw-step-bar .board-step-seg.is-selected"
+  outline = "1px solid var(--ink-fg)"
+  outline_offset = "2px"
+end
+
+media "(max-width: 720px)"
+  rule "html[data-theme=aurora] .topic-title"
+    font_size = "var(--text-lg)"
+  end
+  rule "html[data-theme=aurora] .board-header-shell"
+    padding = "var(--sp-1) var(--sp-2) var(--sp-2)"
+    gap = "var(--sp-1)"
+  end
+end
+end

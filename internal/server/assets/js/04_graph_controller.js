@@ -1388,6 +1388,11 @@
         commit(rawModel);
       }
     };
+    // Refresh the canvas palette without resetting pan, zoom or selection.
+    function onThemeChange() {
+      if (useCanvasScene && rawModel) commit(rawModel);
+    }
+    root.addEventListener?.('nectere-theme-change', onThemeChange);
     const unsubVis = typeof visibilityApi?.subscribe === 'function'
       ? visibilityApi.subscribe(({ paused }) => { if (!paused) flushIfDirty(); })
       : null;
@@ -1554,6 +1559,7 @@
         lastTransformSig = '';
         activeLayoutKey = '';
         isVirtualized = false;
+        root.removeEventListener?.('nectere-theme-change', onThemeChange);
         livingGrid.destroy?.();
         svg.innerHTML = '';
         gyroPrune();

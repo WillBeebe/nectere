@@ -28,6 +28,10 @@ func TestTaskStepsDashboard(t *testing.T) {
 	runFariDashboard(t, "", "task_steps_browser.js", "compile", "review_api", "publish")
 }
 
+func TestAuroraDashboard(t *testing.T) {
+	runFariDashboard(t, "", "aurora_browser.js", "compile", "review_api", "publish")
+}
+
 func runFariDashboard(t *testing.T, setting, script string, tasks ...string) {
 	t.Helper()
 	browser := os.Getenv("NECTERE_TEST_CHROME")
@@ -48,8 +52,12 @@ func runFariDashboard(t *testing.T, setting, script string, tasks ...string) {
 			}
 			h := newServerTestHarness(t, true)
 			snap := mustInitSwarm(t, h.Swarms, swarm.InitSwarmRequest{Title: "Fari reference", GoalPurpose: "Verify the dashboard", CoordinatorConvID: "coord"})
-			for _, task := range tasks {
-				if _, err := h.Swarms.CreateTask(swarm.CreateTaskRequest{SwarmID: snap.SwarmID, CallerConvID: "coord", Name: task, Purpose: "Check dashboard", ReadOnly: true}); err != nil {
+			for i, task := range tasks {
+				req := swarm.CreateTaskRequest{SwarmID: snap.SwarmID, CallerConvID: "coord", Name: task, Purpose: "Check dashboard", ReadOnly: true}
+				if script == "aurora_browser.js" && i > 0 {
+					req.DependsOn = []swarm.PendingTaskDep{{TaskName: tasks[i-1]}}
+				}
+				if _, err := h.Swarms.CreateTask(req); err != nil {
 					t.Fatal(err)
 				}
 			}

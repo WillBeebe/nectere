@@ -11,6 +11,14 @@
   const conversationId = (injected && strOr(injected.conversationId)) ?? params.get('conversationId');
   const isHosted = Boolean(window.parent && window.parent !== window) && Boolean(injected || params.get('conversationId'));
 
+  // Resolve before first paint. Sidecars inherit their host palette by default.
+  let theme = isHosted ? 'classic' : 'aurora';
+  try {
+    const saved = window.localStorage?.getItem('nectere.dashboard.theme');
+    if (saved === 'classic' || saved === 'aurora') theme = saved;
+  } catch (_) { /* Storage can be disabled in an embedded browser. */ }
+  window.document?.documentElement?.setAttribute?.('data-theme', theme);
+
   let currentWorkspaceUris = [];
   let hasInitialWorkspace = false;
   let resolveInitialWorkspace;

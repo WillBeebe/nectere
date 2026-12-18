@@ -485,6 +485,7 @@ func (s *Server) routes() {
 		{"GET /shared-worker.js", "assets/shared-worker.js", "application/javascript; charset=utf-8"},
 		{"GET /fari-audio-worklet.js", "assets/fari-audio-worklet.js", "application/javascript; charset=utf-8"},
 		{"GET /styles.css", "assets/styles.css", "text/css; charset=utf-8"},
+		{"GET /aurora.css", "assets/aurora.css", "text/css; charset=utf-8"},
 		{"GET /preload.js", "assets/preload.js", "application/javascript; charset=utf-8"},
 		{"GET /logo.svg", "assets/logo.svg", "image/svg+xml"},
 	} {

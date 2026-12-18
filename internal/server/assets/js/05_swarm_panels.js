@@ -478,7 +478,67 @@
     return parts.join(',');
   }
 
+  // Resolve the same pending and pinned references as the graph. A compact
+  // snapshot may omit some tasks, so only link to targets we can actually open.
+  function relatedTasks(sw, task) {
+    if (!N.fariTaskLinksPlan || !N.fariSurface || !C.taskUpstreamDeps) return null;
+    const tasks = Object.values(sw.tasks || {}).filter(t => t?.name);
+    const ids = new Map();
+    for (const t of tasks) if (t.task_id) ids.set(t.task_id, t.name);
+    const before = C.taskUpstreamDeps(task, ids).map(dep => dep.name);
+    const after = tasks.filter(t => C.taskUpstreamDeps(t, ids).some(dep => dep.name === task.name)).map(t => t.name);
+    const rows = names => names.filter(name => name !== task.name && Object.hasOwn(sw.tasks, name) && sw.tasks[name])
+      .map(name => [name, sw.tasks[name].status]);
+    return {before:rows(before), after:rows(after)};
+  }
+
+  const linkHandles = [];
+  function detachTaskLinks() {
+    for (const handle of linkHandles) handle.detach();
+    linkHandles.length = 0;
+  }
+  C.detachTaskLinks = detachTaskLinks;
+
+  function mountTaskLinks(swarmId, taskName, prefix, related) {
+    const host = qs('sw-task-links');
+    if (!host || !related) return;
+    for (const [key, title] of [['before', 'Depends on'], ['after', 'Unlocks']]) {
+      const rows = related[key];
+      if (!rows.length) continue;
+      const page = prefix + key;
+      const visible = rows.slice(0, getInspPageLimit(page));
+      const section = document.createElement('div');
+      section.className = 'inspector-section';
+      section.innerHTML = tag('div', 'inspector-label', title);
+      host.appendChild(section);
+      // Keep each keyed Fari window bounded even when the user asks for more.
+      for (let base = 0; base < visible.length; base += INSPECTOR_PAGE_STEP) {
+        const group = document.createElement('div');
+        section.appendChild(group);
+        const chunk = visible.slice(base, base + INSPECTOR_PAGE_STEP);
+        const handle = N.fariSurface.mount(group, N.fariTaskLinksPlan, {
+          entry:'task_links',
+          onIntent(intent) {
+            const v = view(), current = v.activeSwarm;
+            if (intent.tag !== 'OpenTask' || !host.isConnected || current?.swarm_id !== swarmId ||
+                v.selectedSwarmItem?.kind !== 'task' || v.selectedSwarmItem.id !== taskName) return;
+            const target = chunk[Number(intent.key)]?.[0];
+            if (target && current.tasks && Object.hasOwn(current.tasks, target)) selectAndFocusSwarmTask(current, target);
+          },
+        });
+        linkHandles.push(handle);
+        handle.stage({links:chunk.map(([name, status], i) => ({
+          key:String(i), label:Array.from(humanizeTaskTitle(name) || name).slice(0, 64).join(''),
+          done:status === 'accepted', active:status === 'active' || status === 'leased',
+        }))});
+      }
+      const foot = renderPagedFoot(page, visible.length, rows.length, 'tasks');
+      if (foot) section.insertAdjacentHTML('beforeend', foot);
+    }
+  }
+
   function clearInspectorDom() {
+    detachTaskLinks();
     const body = qs('sw-detail-body');
     if (body) {
       domKeyCache?.delete(body);
@@ -510,6 +570,7 @@
       return N.ui.syncSheetBodyPadding();
     }
     panel.classList.remove('hidden');
+    if (sel.kind !== 'task') detachTaskLinks();
     split?.classList.add('has-inspector');
     N.ui.syncSheetBodyPadding();
     const techDetails = (rows, extra = '') => disclosure('Technical details', kvGrid(rows, 'mono', 'margin-top:8px;margin-bottom:0;'), extra);
@@ -601,7 +662,9 @@
       const revKey = `${sw.swarm_id}:${t.name}`;
       const revLimit = Math.max(REV_CAP, Number(revExpState.get(revKey) || REV_CAP));
       const childIds = Array.from(new Set([...(t.delegated_child_swarm_id ? [t.delegated_child_swarm_id] : []), ...(t.child_swarm_ids || [])]));
+      const related = relatedTasks(sw, t);
       const taskSig = [
+        JSON.stringify(related),
         itemPrefix, detailCacheRev, taskRev, taskLoading ? 1 : 0, remoteRun ? 1 : 0, swarmHostLabel(sw),
         t.status || '', t.assignee || '', t.generation || 1, t.updated_at || '',
         (t.reviews || []).length, revLimit, (t.owned_paths || []).length, t.owned_paths_count || 0,
@@ -867,7 +930,10 @@
       const repHtml = t.report_summary ? subList('Work report', renderTruncatedText(`${itemPrefix}report`, t.report_summary, true)) : '';
       const diagBtn = remoteRun ? '' : btnHtml('btn-ghost btn-sm', 'id="btn-sw-diagnose"', 'Ask Antigravity to diagnose');
       const supDiag = (sup && diagBtn) ? tag('div', 'inspector-tech-actions', diagBtn) : '';
-      body.innerHTML = `${calloutHtml}${orphanBannerHtml}${loadingHintHtml}${extraKv}${repHtml}${metaGridHtml}${revHtml}${ownedPathsRow}${readPathsRow}${ctxRefsRow}${childSwarmsRow}${surgeryHtml}${techDetails(tech, `${artFoot}${supDiag}`)}`;
+      detachTaskLinks();
+      const links = related && (related.before.length || related.after.length) ? '<div id="sw-task-links"></div>' : '';
+      body.innerHTML = `${calloutHtml}${orphanBannerHtml}${loadingHintHtml}${extraKv}${repHtml}${metaGridHtml}${links}${revHtml}${ownedPathsRow}${readPathsRow}${ctxRefsRow}${childSwarmsRow}${surgeryHtml}${techDetails(tech, `${artFoot}${supDiag}`)}`;
+      if (links) mountTaskLinks(sw.swarm_id, t.name, itemPrefix, related);
       N.gyro?.scan?.(body);
       const runTaskSurgery = async (triggerBtn, execFn, okMsg, fallbackErr) => {
         if (triggerBtn) triggerBtn.disabled = true;

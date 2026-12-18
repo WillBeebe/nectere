@@ -1,0 +1,72 @@
+fari 4
+export stylesheet aurora_inspector
+
+rule "html[data-theme=aurora] #sw-inspector-panel"
+  background = "var(--surface-content)"
+  border_color = "var(--line-card)"
+end
+
+rule "html[data-theme=aurora] #sw-inspector-panel .inspector-head"
+  background = "linear-gradient(110deg, #1b192f, var(--surface-content))"
+  border_color = "var(--line-card)"
+end
+
+rule "html[data-theme=aurora] #sw-inspector-panel .inspector-head::before"
+  width = "2px"
+end
+
+rule "html[data-theme=aurora] .inspector-head-main"
+  gap = "var(--sp-2)"
+end
+
+rule "html[data-theme=aurora] .inspector-title"
+  letter_spacing = "-0.035em"
+end
+
+rule "html[data-theme=aurora] .inspector-body"
+  line_height = "1.5"
+  gap = "var(--sp-4)"
+end
+
+rule "html[data-theme=aurora] .inspector-body .kv-grid"
+  row_gap = "var(--sp-2)"
+end
+
+rule "html[data-theme=aurora] .inspector-body .kv-v"
+  color = "var(--ink-secondary)"
+end
+
+rule "html[data-theme=aurora] .inspector-section"
+  padding_top = "var(--sp-3)"
+  border_color = "var(--line-card)"
+end
+
+rule "html[data-theme=aurora] .inspector-label"
+  color = "#c1c3dc"
+  font_weight = "550"
+end
+
+rule "html[data-theme=aurora] .inspector-meta-grid"
+  background = "#151624"
+  border = "1px solid var(--line-card)"
+  border_radius = "var(--radius-md)"
+  padding = "var(--sp-3)"
+end
+
+rule "html[data-theme=aurora] .inspector-body .pill"
+  color = "#bcbfd9"
+  font_weight = "500"
+end
+
+media "(min-width: 900px)"
+  rule "html[data-theme=aurora] .inspector-head"
+    padding = "var(--sp-5)"
+  end
+  rule "html[data-theme=aurora] .inspector-title"
+    font_size = "calc(20px * var(--ui-scale))"
+  end
+  rule "html[data-theme=aurora] .inspector-body"
+    padding = "var(--sp-4) var(--sp-5)"
+  end
+end
+end

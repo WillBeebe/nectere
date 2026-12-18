@@ -1,0 +1,31 @@
+fari 4
+
+type Key = Ascii<1,96>
+
+record Link
+    key : Key
+    label : Utf8<1,256>
+    done : Bool
+    active : Bool
+end
+
+record Model
+    links : Window<Link,32>
+end
+
+choice Intent
+    OpenTask(key: Key)
+end
+
+component link_row(link: Link)
+    button(class=classes("task-link", flag(link.done, "is-done"), flag(link.active, "is-active")),
+           label=link.label, text=link.label, activate=OpenTask(link.key))
+end
+
+export surface task_links(m: Model) emits Intent
+    group(class="task-links", label="Related tasks")
+        each link in m.links key link.key
+            use link_row(link)
+        end
+    end
+end

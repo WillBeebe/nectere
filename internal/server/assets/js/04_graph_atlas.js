@@ -376,11 +376,18 @@
     if (!entry.colors) return null;
     const live = entry.elKey && N.fmt?.ELEMENT_PLASMA?.[entry.elKey]?.colors;
     const cols = Array.isArray(live) && live.length >= 3 ? live : entry.colors;
-    return [
+    const fallback = [
       parseCssRgb(cols[0], [0.204, 0.827, 0.6]),
       parseCssRgb(cols[1], [0.753, 0.518, 0.988]),
       parseCssRgb(cols[2], [0.941, 0.992, 0.957]),
     ];
+    // Sample authored theme tokens only when the spectrum is resolved, never per frame.
+    if (root.document?.documentElement?.dataset?.theme !== 'aurora' || typeof root.getComputedStyle !== 'function') return fallback;
+    try {
+      const css = root.getComputedStyle(root.document.documentElement);
+      return ['primary', 'secondary', 'core'].map((part, i) =>
+        parseCssRgb(css.getPropertyValue(`--graph-${entry.elKey}-${part}`), fallback[i]));
+    } catch (_) { return fallback; }
   }
 
   function laStrokeGlyph(theta, halfLen, halfThick) {

@@ -1,0 +1,55 @@
+fari 4
+export stylesheet task_links
+
+# Related tasks are available on both themes.
+rule "#sw-task-links"
+  display = "flex"
+  flex_direction = "column"
+  gap = "var(--sp-4)"
+end
+
+rule "#sw-task-links .inspector-label"
+  color = "var(--ink-fg)"
+  font_size = "var(--text-base)"
+  font_weight = "600"
+  margin_bottom = "var(--sp-1)"
+end
+
+rule "#sw-task-links .task-links"
+  display = "grid"
+  gap = "var(--sp-2)"
+end
+
+rule "#sw-task-links .task-link"
+  token indicator = "var(--ink-muted)"
+  display = "block"
+  padding = "var(--sp-2) 32px"
+  text_align = "left"
+  color = "var(--ink-secondary)"
+  background_color = "var(--surface-card)"
+  background_image = "radial-gradient(circle, var(--indicator) 2.5px, transparent 3.5px), linear-gradient(45deg, transparent 40%, var(--ink-muted) 42% 58%, transparent 60%), linear-gradient(135deg, transparent 40%, var(--ink-muted) 42% 58%, transparent 60%)"
+  background_position = "12px center, right 15px top calc(50% - 2px), right 15px top calc(50% + 2px)"
+  background_size = "9px 9px, 5px 5px, 5px 5px"
+  background_repeat = "no-repeat"
+  border = "1px solid var(--line)"
+  border_radius = "var(--radius-sm)"
+  font_size = "var(--text-sm)"
+  font_weight = "500"
+  cursor = "pointer"
+  word_break = "break-word"
+end
+
+rule "#sw-task-links .task-link.is-done"
+  token indicator = "var(--stripe-ok)"
+end
+
+rule "#sw-task-links .task-link.is-active"
+  token indicator = "var(--stripe-active)"
+end
+
+rule "#sw-task-links .task-link:hover, #sw-task-links .task-link:focus-visible"
+  border_color = "var(--accent-primary)"
+  background_color = "var(--surface-secondary)"
+  color = "var(--ink-fg)"
+end
+end

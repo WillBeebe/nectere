@@ -1,6 +1,6 @@
 # Dashboard progress strip comparison
 
-Use the same Nectere executable and the same synthetic swarm for both renderers. The four Fari controls are active in both cases. `off` restores the original task strip. `steps` uses the Fari task component and state machine.
+Use the same Nectere executable and the same synthetic swarm for both renderers. The five Fari controls are active in both cases. `off` restores the original task strip. `steps` uses the Fari task component and state machine.
 
 Run from the repository root with Go, Chromium and Python with `websockets` installed. The example uses `uv` to supply the Python dependency.
 

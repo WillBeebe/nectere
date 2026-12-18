@@ -766,12 +766,12 @@
       return ok;
     } catch (_) { return false; }
   })();
-  const isLightMode = () => Boolean(
-    document.documentElement?.getAttribute?.('data-theme') === 'light'
-    || document.documentElement?.classList?.contains?.('light')
-    || (typeof root.matchMedia === 'function' && !document.documentElement?.getAttribute?.('data-theme')
-      && root.matchMedia('(prefers-color-scheme: light)').matches)
-  );
+  const isLightMode = () => {
+    const theme = document.documentElement?.getAttribute?.('data-theme');
+    if (theme === 'aurora') return false;
+    return Boolean(theme === 'light' || document.documentElement?.classList?.contains?.('light')
+      || ((!theme || theme === 'classic') && root.matchMedia?.('(prefers-color-scheme: light)').matches));
+  };
   const prefersReducedMotion = () => Boolean(
     typeof root.matchMedia === 'function' && root.matchMedia('(prefers-reduced-motion: reduce)').matches
   );

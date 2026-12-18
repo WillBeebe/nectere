@@ -2,7 +2,7 @@
 
 **Design proposal · 18 December 2026** · Nectere `04c1a8e` · Fari `bb336c0`
 
-**Implementation update.** The [dashboard](../fari.md#render-task-progress-with-fari-4) now uses five `fari.html/2` state machines, a typed task component, host-managed preference saves and incremental keyed rendering. The task strip defaults to `steps` across six styles. The four controls remain active when the strip is set to `off`. The original proposal and offline design fixture below record the view-only starting point. Use the [dashboard source](../../internal/server/surfaces/tasksteps/task_steps.fari) and `make check-fari-ui` for current behavior.
+**Implementation update.** The [dashboard](../fari.md#render-task-progress-with-fari-4) now uses six `fari.html/2` state machines, a `fari.html/1` task links surface, [compiled Aurora CSS](../fari.md#aurora-and-classic), a typed task component, host-managed preference saves and incremental keyed rendering. The task strip defaults to `steps` across six styles. The five controls remain active when the strip is set to `off`. The original proposal and offline design fixture below record the view-only starting point. Use the [dashboard source](../../internal/server/surfaces/tasksteps/task_steps.fari) and `make check-fari-ui` for current behavior.
 
 An author should be able to change a task from a passive indicator to an interactive button in one Fari file, compile it, and see the same accessible HTML in a Go test and a live dashboard. Selecting the button should focus the right task even after the list changes.
 

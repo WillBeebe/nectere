@@ -45,7 +45,7 @@ async def sample(cdp, url, mode):
 
     async def snapshot():
         state = await evaluate(SNAPSHOT)
-        assert state["controls"] == 4 and state["mounted"] == (mode == "steps"), state
+        assert state["controls"] == 5 and state["mounted"] == (mode == "steps"), state
         assert state["style"] == "hatch" and state["width"] > 0, state
         assert state["segments"] == 64 and state["tasks"] == 96, state
         assert len(state["runtimeBytes"]) == 1 and len(state["planBytes"]) == int(mode == "steps"), state

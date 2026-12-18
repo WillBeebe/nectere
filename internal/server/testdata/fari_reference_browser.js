@@ -25,8 +25,8 @@
   const state = () => N.store.getState();
   const board = () => state().boardBySwarm[sid]?.kind || state().ui.boardKind;
   const note = () => state().blackboardBySwarm[sid]?.kind || '';
-  const names = ['board_filter', 'member_filter', 'note_filter', 'style_picker'];
-  await waitFor(() => names.every(name => root(name)?.querySelector('button')), 'four controls render while Fari steps are off');
+  const names = ['board_filter', 'member_filter', 'note_filter', 'style_picker', 'theme_picker'];
+  await waitFor(() => names.every(name => root(name)?.querySelector('button')), 'five controls render while Fari steps are off');
   for (const name of names) check(N.fariControlPlans[name], 'missing generated plan ' + name);
   await waitFor(() => pressed('board_filter', 'All') && pressed('note_filter', 'All'), 'initial filters');
 
@@ -82,6 +82,6 @@
   return 'ok';
 })().catch(error => JSON.stringify({message:String(error), stack:error.stack,
   controls:window.__nectere?.fariControls && Object.keys(window.__nectere.fariControls),
-  roots:['board_filter','member_filter','note_filter','style_picker'].map(name =>
+  roots:['board_filter','member_filter','note_filter','style_picker','theme_picker'].map(name =>
     document.getElementById('fari-'+name)?.outerHTML.slice(0,1000))
 })).then(body => fetch('/test-result', {method:'POST', body}));

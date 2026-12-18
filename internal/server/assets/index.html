@@ -6,6 +6,7 @@
   <title>Nectere — nectere</title>
   <link rel="icon" type="image/svg+xml" href="/logo.svg">
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/aurora.css">
   <script src="/preload.js"></script>
 </head>
 <body>
@@ -138,6 +139,10 @@
                   <button id="menu-swarm-details" type="button" class="menu-item" role="menuitem">Swarm details</button>
                   <button id="menu-swarm-prune" type="button" class="menu-item danger hidden" role="menuitem">Prune branch…</button>
                   <button id="menu-swarm-finish" type="button" class="menu-item danger hidden" role="menuitem">Complete swarm…</button>
+                  <div class="menu-prefs-group" role="group" aria-label="Dashboard theme">
+                    <span class="menu-prefs-label">Theme</span>
+                    <div id="fari-theme_picker" class="fari-control"></div>
+                  </div>
                   <div class="menu-prefs-group" role="group" aria-label="Model icons">
                     <span class="menu-prefs-label">Model icons</span>
                     <div class="segmented" role="group" aria-label="Model icon pack">
@@ -258,6 +263,32 @@
             <div id="sw-workspace-split" class="workspace-split">
               <div class="workspace-main">
                 <div id="sw-ov-graph-view" class="graph-surface">
+                  <svg class="aurora-contours" display="none" aria-hidden="true" focusable="false" viewBox="0 0 1000 700" preserveAspectRatio="none" fill="none">
+                    <defs>
+                      <linearGradient id="contour-ink">
+                        <stop class="contour-dusk" />
+                        <stop offset=".5" class="contour-mid" />
+                        <stop offset="1" class="contour-dawn" />
+                      </linearGradient>
+                      <path id="contour" d="M-100 610 Q40 155 243 426 T605 476 S875 50 1100 275" />
+                      <g id="contour-band">
+                        <use href="#contour" />
+                        <use href="#contour" transform="translate(-2 5) skewY(-.12)" />
+                        <use href="#contour" transform="translate(-4 10) skewY(-.24)" />
+                        <use href="#contour" transform="translate(-6 15) skewY(-.36)" />
+                        <use href="#contour" transform="translate(-8 20) skewY(-.48)" />
+                        <use href="#contour" transform="translate(-10 25) skewY(-.6)" />
+                      </g>
+                    </defs>
+                    <g stroke="url(#contour-ink)">
+                      <use href="#contour-band" />
+                      <use href="#contour-band" transform="translate(-12 30) skewY(-.72)" />
+                      <use href="#contour-band" transform="translate(-24 60) skewY(-1.44)" />
+                      <use href="#contour-band" transform="translate(-36 90) skewY(-2.16)" />
+                      <use href="#contour-band" transform="translate(-48 120) skewY(-2.88)" />
+                      <use href="#contour-band" transform="translate(-60 150) skewY(-3.6)" />
+                    </g>
+                  </svg>
                   <div class="graph-float-bar" aria-label="Swarm graph controls">
                     <div class="graph-float-left">
                       <div id="sw-ov-orient-pill" class="graph-glass-pill">

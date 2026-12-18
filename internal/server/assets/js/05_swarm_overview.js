@@ -1070,8 +1070,11 @@
   function graphTaskTitle(task) {
     // A short sentence describes the work. Keep long instructions in the tooltip.
     const purpose = String(task.purpose || '').slice(0, 64).split(/\r?\n|\.\s/, 1)[0].trim().replace(/\.$/, '');
+    // Prefer a complete short name over a clipped sentence in a dense card.
+    const name = N.graph?.humanizeTaskTitle?.(task.name) || humanizeTaskTitle(task.name);
+    if (purpose.length > 25 && name && name.length <= 25) return name;
     if (purpose.length <= 42 && /^[\p{L}\p{N}].*\s\S/u.test(purpose) && !/[<>`]|:\/\//.test(purpose)) return purpose;
-    return N.graph?.humanizeTaskTitle?.(task.name) || humanizeTaskTitle(task.name);
+    return name;
   }
 
   function graphTaskSubtitle(task, state) {

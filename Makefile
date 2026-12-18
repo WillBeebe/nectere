@@ -41,7 +41,8 @@ generate-fari-ui check-fari-ui:
 		compiler="$$(mktemp)"; trap 'rm "$$compiler"' EXIT; \
 		go -C "$(FARI_WIRE)" build -mod=readonly -o "$$compiler" ./cmd/faric; \
 	fi; \
-	go run ./internal/faribuild/cmd/farigen -faric "$$compiler" $(if $(filter check-fari-ui,$@),-check) -v internal/server/surfaces
+	go run ./internal/faribuild/cmd/farigen -faric "$$compiler" $(if $(filter check-fari-ui,$@),-check) -v internal/server/surfaces; \
+	go run ./internal/faribuild/cmd/faricss -faric "$$compiler" $(if $(filter check-fari-ui,$@),-check)
 
 .PHONY: generate-fari sync-fari check-fari build-mcp
 # Explicit maintenance targets. Regular builds need no sibling checkout.
@@ -50,11 +51,13 @@ sync-fari check-fari:
 	@set -eu; \
 	dir="$$(mktemp -d)"; trap 'rm -rf "$$dir"' EXIT; \
 	wire="$$(cd "$(FARI_WIRE)" && pwd)"; export FARI_WIRE="$$wire"; \
-	go -C "$$wire" build -mod=readonly -o "$$dir/faric" ./cmd/faric; \
+	compiler="$(FARIC)"; \
+	if [ -z "$$compiler" ]; then compiler="$$dir/faric"; go -C "$$wire" build -mod=readonly -o "$$compiler" ./cmd/faric; fi; \
 	go run ./internal/faribuild/cmd/farisync -wire "$$wire" $(if $(filter check-fari,$@),-check); \
-	go run ./internal/faribuild/cmd/farigen -faric "$$dir/faric" $(if $(filter check-fari,$@),-check) -v .; \
-	go run ./internal/modelguide/cmd/guidegen -faric "$$dir/faric" $(if $(filter check-fari,$@),-check); \
-	go run ./internal/modeltaper/cmd/tapergen -faric "$$dir/faric" $(if $(filter check-fari,$@),-check)
+	go run ./internal/faribuild/cmd/faricss -faric "$$compiler" $(if $(filter check-fari,$@),-check); \
+	go run ./internal/faribuild/cmd/farigen -faric "$$compiler" $(if $(filter check-fari,$@),-check) -v .; \
+	go run ./internal/modelguide/cmd/guidegen -faric "$$compiler" $(if $(filter check-fari,$@),-check); \
+	go run ./internal/modeltaper/cmd/tapergen -faric "$$compiler" $(if $(filter check-fari,$@),-check)
 
 .PHONY: generate-model-guides check-model-guides
 generate-model-guides check-model-guides:

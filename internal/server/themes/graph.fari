@@ -1,0 +1,263 @@
+fari 4
+export stylesheet aurora_graph
+
+rule "html[data-theme=aurora] .graph-surface"
+  background_color = "#0c0d16"
+  background_image = "radial-gradient(ellipse 75% 70% at 56% 49%, #24204355, transparent 85%), radial-gradient(#a7a6f938 0.76px, transparent 0.88px)"
+  background_size = "auto, 20px 20px"
+end
+
+rule "html[data-theme=aurora] .graph-surface .graph-controls"
+  background_color = "#181a2aeb"
+  border_color = "#ffffff24"
+  border_radius = "9px"
+  box_shadow = "0 8px 26px #0006"
+end
+
+rule "html[data-theme=aurora] .graph-surface .gc-btn"
+  color = "#a0a4bd"
+  border_radius = "6px"
+end
+
+rule "html[data-theme=aurora] .graph-surface .gc-btn:hover"
+  color = "#f2f2fc"
+  background_color = "#ffffff12"
+end
+
+rule "html[data-theme=aurora] .graph-surface .gc-btn.active"
+  color = "#d8ccff"
+  background_color = "#ad9aff26"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node .node-bg"
+  fill = "#181a2a"
+  stroke = "#3a3c57"
+  stroke_width = "1.15"
+  transition = "fill 280ms ease, stroke 280ms ease, stroke-width 140ms ease"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node .node-title"
+  fill = "#f2f2fc"
+  font_size = "12.5px"
+  font_weight = "600"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node .node-sub"
+  fill = "#a0a4bd"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node .node-glyph"
+  color = "#a0a4bd"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node .node-status-bg"
+  fill = "#222436"
+  stroke = "#454762"
+  stroke_dasharray = "none"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node .node-status-text"
+  fill = "#d7d9ec"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node[data-bucket=ok] .node-sub"
+  fill = "var(--stripe-ok)"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node[data-bucket=running] .node-sub"
+  fill = "#c5b8ff"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node[data-bucket=ok] .node-bg"
+  fill = "#191c2b"
+  stroke = "#42485e"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node[data-bucket=ok] .node-accent"
+  fill = "#5dd5b0"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node[data-bucket=running] .node-bg"
+  fill = "#211e36"
+  stroke = "#5a507d"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node[data-bucket=running] .node-accent"
+  fill = "#ab98ff"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node[data-bucket=waiting] .node-bg"
+  fill = "#171827"
+  stroke = "#42445e"
+  stroke_dasharray = "5 3"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node[data-bucket=waiting] .node-glyph"
+  color = "#ab98ff"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node[data-bucket=pending] .node-bg"
+  fill = "#171827"
+  stroke = "#42445e"
+  stroke_dasharray = "4 3"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node[data-bucket=pending] .node-title"
+  fill = "#a0a4bd"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node[data-bucket=blocked] .node-bg"
+  stroke = "#a8783c"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node[data-bucket=blocked] .node-accent"
+  fill = "#f3b65e"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node[data-bucket=failed] .node-bg"
+  stroke = "#9e5267"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node[data-bucket=failed] .node-accent"
+  fill = "#f07f91"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node[data-bucket=superseded] .node-bg"
+  fill = "#142126"
+  stroke = "#397c78"
+  stroke_dasharray = "4 3"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node[data-bucket=superseded] .node-title"
+  fill = "#e1eaf0"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node[data-bucket=superseded] .node-sub"
+  fill = "#70d8c4"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node[data-bucket=superseded] .node-accent"
+  fill = "#5dd5b0"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node[data-bucket=skipped] .node-bg, html[data-theme=aurora] .dag-svg .g-node[data-bucket=cancelled] .node-bg, html[data-theme=aurora] .dag-svg .g-node[data-bucket=bypassed] .node-bg"
+  fill = "#171a25"
+  stroke = "#53586c"
+  stroke_dasharray = "4 3"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node[data-bucket=skipped] .node-title, html[data-theme=aurora] .dag-svg .g-node[data-bucket=cancelled] .node-title, html[data-theme=aurora] .dag-svg .g-node[data-bucket=bypassed] .node-title"
+  fill = "#c4c9d8"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node[data-bucket=skipped] .node-sub, html[data-theme=aurora] .dag-svg .g-node[data-bucket=cancelled] .node-sub, html[data-theme=aurora] .dag-svg .g-node[data-bucket=bypassed] .node-sub"
+  fill = "#9299b0"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node[data-bucket=waiting_hold] .node-bg"
+  fill = "#201f2b"
+  stroke = "#796647"
+  stroke_dasharray = "5 3"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node[data-kind=cluster] .node-stack"
+  fill = "#121421"
+  stroke = "#ffffff18"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node[data-kind=cluster] .node-bg"
+  fill = "#181a2a"
+  stroke = "#55516f"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node[data-kind=cluster] .node-title, html[data-theme=aurora] .dag-svg .g-node[data-kind=cluster] .node-cluster-count"
+  fill = "#f2f2fc"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node[data-kind=cluster] .node-sub, html[data-theme=aurora] .dag-svg .g-node[data-kind=cluster] .node-cluster-unit"
+  fill = "#a0a4bd"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node:hover .node-bg, html[data-theme=aurora] .dag-svg .g-node[data-hover=true] .node-bg"
+  stroke = "#b8a8ff"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node.is-selected .node-bg, html[data-theme=aurora] .dag-svg .g-node[aria-pressed=true] .node-bg"
+  fill = "#332b55"
+  stroke = "#cbbaff"
+  stroke_width = "2"
+  filter = "drop-shadow(0 0 10px #ac8aff99)"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node:focus-visible .node-bg"
+  stroke = "#e0d5ff"
+  stroke_width = "2.25"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node.is-dimmed"
+  opacity = "0.82"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-edge path"
+  stroke = "#737994"
+  stroke_opacity = "0.78"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-edge[data-edge-kind=dispatch] path, html[data-theme=aurora] .dag-svg .g-edge[data-edge-kind=origin] path"
+  stroke = "#777292"
+  stroke_opacity = "0.7"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-edge.is-feeding path"
+  stroke = "#ab98ff"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-edge.is-issue path, html[data-theme=aurora] .dag-svg .g-edge.is-blocked path"
+  stroke = "#f3b65e"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-edge.is-highlighted path"
+  stroke = "#c5b5ff"
+  stroke_opacity = "0.95"
+  stroke_width = "1.8"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-edge.is-dimmed"
+  opacity = "0.48"
+end
+
+rule "html[data-theme=aurora] .dag-svg .edge-label-bg"
+  fill = "#181a2a"
+  stroke = "#44465f"
+end
+
+rule "html[data-theme=aurora] .dag-svg .edge-label-text"
+  fill = "#c7c9dc"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node.is-proxy .node-proxy-bg"
+  fill = "#181a2a"
+  stroke = "#3a3c57"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node.is-proxy .node-proxy-title"
+  fill = "#d9daeb"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node.is-proxy:hover .node-proxy-bg, html[data-theme=aurora] .dag-svg .g-node.is-proxy[data-hover=true] .node-proxy-bg"
+  stroke = "#b8a8ff"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node.is-proxy.is-selected .node-proxy-bg, html[data-theme=aurora] .dag-svg .g-node.is-proxy[aria-pressed=true] .node-proxy-bg"
+  fill = "#292542"
+  stroke = "#cbbaff"
+  stroke_width = "2"
+  filter = "drop-shadow(0 0 8px #a986ff55)"
+end
+
+rule "html[data-theme=aurora] .dag-svg .g-node.is-proxy:focus-visible .node-proxy-bg"
+  stroke = "#e0d5ff"
+  stroke_width = "2.25"
+end
+
+end

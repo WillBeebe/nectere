@@ -796,6 +796,7 @@ func buildStaticAssets() map[string]cachedStaticAsset {
 	for _, spec := range [][2]string{
 		{"assets/index.html", "text/html; charset=utf-8"},
 		{"assets/styles.css", "text/css; charset=utf-8"},
+		{"assets/aurora.css", "text/css; charset=utf-8"},
 		{"assets/preload.js", "application/javascript; charset=utf-8"},
 		{"assets/logo.svg", "image/svg+xml"},
 		{"assets/shared-worker.js", "application/javascript; charset=utf-8"},

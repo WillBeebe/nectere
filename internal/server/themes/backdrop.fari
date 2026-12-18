@@ -1,0 +1,23 @@
+fari 4
+export stylesheet backdrop
+    rule "html[data-theme=aurora]"
+        token graph_kr_primary = "#34d399"
+        token graph_kr_secondary = "#c084fc"
+        token graph_kr_core = "#e6fbff"
+        token graph_h_primary = "#f43f5e"
+        token graph_h_secondary = "#38bdf8"
+        token graph_h_core = "#ffe4e6"
+        token graph_he_primary = "#fbbf24"
+        token graph_he_secondary = "#fb923c"
+        token graph_he_core = "#fef3c7"
+        token graph_ne_primary = "#ff5722"
+        token graph_ne_secondary = "#ff9800"
+        token graph_ne_core = "#fff3c4"
+        token graph_ti_primary = "#60a5fa"
+        token graph_ti_secondary = "#38bdf8"
+        token graph_ti_core = "#f8fafc"
+        token graph_ar_primary = "#a855f7"
+        token graph_ar_secondary = "#6366f1"
+        token graph_ar_core = "#f3e8ff"
+    end
+end

@@ -1098,10 +1098,22 @@
       return scene;
     };
     const isLight = () => Boolean(typeof G.isLightMode === 'function' && G.isLightMode());
+    let auroraPalette;
+    function palette() {
+      const html = root.document?.documentElement;
+      if (html?.getAttribute?.('data-theme') !== 'aurora' || !root.getComputedStyle) return null;
+      if (!auroraPalette) {
+        const styles = root.getComputedStyle(html);
+        const color = key => styles.getPropertyValue('--fb-' + key).trim();
+        auroraPalette = {surfaceBg:color('bg'), cardBg:color('card'), cardBorder:color('border'),
+          inkFg:color('fg'), mutedFg:color('muted-fg')};
+      }
+      return auroraPalette;
+    }
     return {
       ensureSupported: () => Boolean(ensure()?.isSupported),
-      setScene(payload) { ensure()?.setScene({ kind: 'dag', theme: isLight() ? 'light' : 'dark', ...payload }); },
-      updateVisuals(payload) { return ensure()?.updateVisuals?.({ kind: 'dag', theme: isLight() ? 'light' : 'dark', ...payload }) ?? false; },
+      setScene(payload) { ensure()?.setScene({ kind: 'dag', theme: isLight() ? 'light' : 'dark', palette: palette(), ...payload }); },
+      updateVisuals(payload) { return ensure()?.updateVisuals?.({ kind: 'dag', theme: isLight() ? 'light' : 'dark', palette: palette(), ...payload }) ?? false; },
       render(vp) { scene?.isSupported && scene.render({ scrollLeft: viewport.scrollLeft || 0, scrollTop: viewport.scrollTop || 0, theme: isLight() ? 'light' : 'dark', ...vp }); },
       requestDraw(vp) { scene?.isSupported && (scene.requestDraw ? scene.requestDraw({ scrollLeft: viewport.scrollLeft || 0, scrollTop: viewport.scrollTop || 0, theme: isLight() ? 'light' : 'dark', ...vp }) : scene.render({ scrollLeft: viewport.scrollLeft || 0, scrollTop: viewport.scrollTop || 0, theme: isLight() ? 'light' : 'dark', ...vp })); },
       hitTest(clientX, clientY, offL, offT, k) {

@@ -1668,6 +1668,7 @@
     if (typeof root.MutationObserver === 'function' && document.documentElement) {
       mo = new root.MutationObserver(() => {
         refreshTheme();
+        applyThemeVisuals();
         if (theme !== 'off') {
           drawDirty = true;
           schedule();

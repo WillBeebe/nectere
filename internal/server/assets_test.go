@@ -188,6 +188,7 @@ func stageLiveAssetsDir(t *testing.T) string {
 	staticFiles := []string{
 		"assets/index.html",
 		"assets/styles.css",
+		"assets/aurora.css",
 		"assets/plan.css",
 		"assets/preload.js",
 		"assets/logo.svg",
@@ -208,6 +209,28 @@ func stageLiveAssetsDir(t *testing.T) string {
 		}
 	}
 	return dir
+}
+
+func TestLiveAuroraStyles(t *testing.T) {
+	dir := stageLiveAssetsDir(t)
+	srv := New(Config{PluginRoot: t.TempDir()})
+	defer srv.Close()
+	get := func() *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		if !srv.serveLiveAsset(w, httptest.NewRequest("GET", "/aurora.css", nil), dir, "assets/aurora.css", "text/css") {
+			t.Fatal("missing live Aurora styles")
+		}
+		return w
+	}
+	before := get()
+	if !bytes.Equal(minifyCSS(before.Body.Bytes()), srv.staticAssets["assets/aurora.css"].rawBytes()) {
+		t.Fatal("live and embedded Aurora styles differ")
+	}
+	mustWriteTestFile(t, filepath.Join(dir, "aurora.css"), []byte(".graph-surface { color: plum; }"))
+	after := get()
+	if before.Header().Get("ETag") == after.Header().Get("ETag") || !strings.Contains(after.Body.String(), "plum") {
+		t.Fatal("theme changes did not invalidate live styles")
+	}
 }
 
 func TestLivePlaybackStyles(t *testing.T) {
@@ -672,6 +695,15 @@ func TestStaticAssets_MinifiersAndRoutes(t *testing.T) {
 		rec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rec, req)
 		return rec
+	}
+
+	css := get("/aurora.css", "gzip", "")
+	if css.Code != http.StatusOK || !strings.HasPrefix(css.Header().Get("Content-Type"), "text/css") ||
+		css.Header().Get("Content-Encoding") != "gzip" || !bytes.Contains(gunzipBody(t, css.Body.Bytes()), []byte("--fb-bg:#0c0d16")) {
+		t.Fatalf("embedded Aurora styles missing: %d %v", css.Code, css.Header())
+	}
+	if etag := css.Header().Get("ETag"); etag == "" || get("/aurora.css", "gzip", etag).Code != http.StatusNotModified {
+		t.Fatalf("Aurora conditional GET failed for ETag %q", etag)
 	}
 
 	appGz := get("/app.js", "gzip", "")

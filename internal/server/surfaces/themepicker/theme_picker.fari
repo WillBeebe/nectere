@@ -1,0 +1,30 @@
+fari 4
+
+choice Filter
+    Aurora
+    Classic
+end
+
+choice Intent
+    ChooseAurora
+    ChooseClassic
+end
+
+record Model
+    aurora : Bool
+    classic : Bool
+end
+
+decision update(state: Filter, event: Intent) -> Filter ! {}
+    return match state | event
+        _ | ChooseAurora -> Aurora
+        _ | ChooseClassic -> Classic
+    end
+end
+
+export surface theme_picker(m: Model) emits Intent using update from Aurora
+    group(class=classes("segmented"), label="Dashboard theme")
+        button(class=classes("seg-btn", flag(m.aurora, "active")), label="Aurora", text="Aurora", pressed=m.aurora, activate=ChooseAurora)
+        button(class=classes("seg-btn", flag(m.classic, "active")), label="Classic", text="Classic", pressed=m.classic, activate=ChooseClassic)
+    end
+end
