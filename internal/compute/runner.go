@@ -22,7 +22,10 @@ const maxRunnerOutput = 64 << 10
 // local harness runner alone cannot establish that guarantee.
 func NewProviderRunner(spec leaseworker.Spec, isolation, stateDir string) (Runner, error) {
 	if isolation == Cooperative {
-		return singleProcessRunner(spec, stateDir)
+		if err := validateScopedProfile(spec, isolation, nil); err != nil {
+			return nil, err
+		}
+		return singleProcessRunner(spec.Clone(), stateDir)
 	}
 	return NewRunner(spec, isolation, stateDir)
 }
@@ -35,6 +38,10 @@ func NewRunner(spec leaseworker.Spec, isolation string, stateDir string) (Runner
 	if err := spec.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid worker spec: %w", err)
 	}
+	if err := validateScopedProfile(spec, isolation, nil); err != nil {
+		return nil, err
+	}
+	spec = spec.Clone()
 	info, err := os.Stat(spec.Workspace)
 	if err != nil {
 		return nil, fmt.Errorf("stat worker workspace: %w", err)
@@ -54,24 +61,8 @@ func NewRunner(spec leaseworker.Spec, isolation string, stateDir string) (Runner
 
 type templateWorkspaceKey struct{}
 
-type templateWorkspaceScope struct {
-	workspace string
-	digest    string
-}
-
-func contextWithTemplateWorkspace(ctx context.Context, workspace, digest string) context.Context {
-	return context.WithValue(ctx, templateWorkspaceKey{}, templateWorkspaceScope{
-		workspace: workspace,
-		digest:    digest,
-	})
-}
-
-func templateWorkspaceFromContext(ctx context.Context) (templateWorkspaceScope, bool) {
-	if ctx == nil {
-		return templateWorkspaceScope{}, false
-	}
-	scope, ok := ctx.Value(templateWorkspaceKey{}).(templateWorkspaceScope)
-	return scope, ok
+func contextWithTemplateWorkspace(ctx context.Context, template leaseworker.Spec) context.Context {
+	return context.WithValue(ctx, templateWorkspaceKey{}, template.Clone())
 }
 
 // validateDecision enforces the exact operator profile digest, isolation mode,
@@ -81,6 +72,45 @@ func validateDecision(d Decision, spec leaseworker.Spec, isolation string, now t
 }
 
 func validateDecisionContext(ctx context.Context, d Decision, spec leaseworker.Spec, isolation string, now time.Time) (time.Time, error) {
+	_, deadline, err := prepareLaunch(ctx, d, spec, isolation, now)
+	return deadline, err
+}
+
+// Check the digest against the operator template. Narrow in the template's
+// coordinates, then translate only the resulting mounts into the private copy.
+func prepareLaunch(ctx context.Context, d Decision, spec leaseworker.Spec, isolation string, now time.Time) (leaseworker.Spec, time.Time, error) {
+	deadline, err := decisionDeadline(d, spec, isolation, now)
+	if err != nil {
+		return leaseworker.Spec{}, time.Time{}, err
+	}
+	j := d.Request.Job
+	template := spec
+	private := false
+	if ctx != nil {
+		if original, ok := ctx.Value(templateWorkspaceKey{}).(leaseworker.Spec); ok {
+			template, private = original, true
+		}
+	}
+	if j.ProfileDigest == "" || j.ProfileDigest != template.Digest(template.Workspace) {
+		return leaseworker.Spec{}, time.Time{}, errors.New("job profile digest does not match operator profile")
+	}
+	effective, err := jobSpec(template, j)
+	if err != nil {
+		return leaseworker.Spec{}, time.Time{}, err
+	}
+	if private {
+		effective, err = effective.RebaseWorkspace(spec.Workspace)
+		if err != nil {
+			return leaseworker.Spec{}, time.Time{}, err
+		}
+		if spec.Digest(spec.Workspace) != effective.Digest(effective.Workspace) {
+			return leaseworker.Spec{}, time.Time{}, errors.New("private worker differs from admitted job")
+		}
+	}
+	return effective, deadline, nil
+}
+
+func decisionDeadline(d Decision, spec leaseworker.Spec, isolation string, now time.Time) (time.Time, error) {
 	if d.State != Running {
 		return time.Time{}, fmt.Errorf("decision state %q is not %q", d.State, Running)
 	}
@@ -93,13 +123,6 @@ func validateDecisionContext(ctx context.Context, d Decision, spec leaseworker.S
 	j := d.Request.Job
 	if j.Isolation != isolation {
 		return time.Time{}, fmt.Errorf("job isolation %q does not match runner isolation %q", j.Isolation, isolation)
-	}
-	want := spec.Digest(spec.Workspace)
-	if scope, ok := templateWorkspaceFromContext(ctx); ok && scope.workspace != "" && scope.digest == j.ProfileDigest {
-		want = spec.Digest(scope.workspace)
-	}
-	if j.ProfileDigest == "" || j.ProfileDigest != want {
-		return time.Time{}, errors.New("job profile digest does not match operator profile")
 	}
 	req := j.Request
 	if int64(spec.CPUPercent) > 1<<50 ||

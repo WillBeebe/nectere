@@ -290,25 +290,26 @@ func TestManagerQuotaTelemetryHelpers_Race(t *testing.T) {
 	})
 	w := f.spawn("w-1", RoleWorker, "opus-high", func(r *SpawnMemberRequest) { r.StartParked = true })
 	v := f.spawn("v-1", RoleVerifier, "peer2-low", func(r *SpawnMemberRequest) { r.StartParked = true })
-	coord := f.live().aggregate.Member(RoleCoordinator)
-	wantTrue(t, coord != nil, "coordinator exists")
 
 	// Place members on synthBucket3P and record usage tokens.
-	mutateMemberForTest(f.live(), w.Name, func(m *MemberRecord) {
+	ls := f.live()
+	ls.mu.Lock()
+	mutateMemberForTest(ls, w.Name, func(m *MemberRecord) {
 		m.BucketID = synthBucket3P
 		m.ModelEnum = synthCodeOpusHigh
 		m.ModelLabel = "Claude Opus (High)"
 	})
-	mutateMemberForTest(f.live(), v.Name, func(m *MemberRecord) {
+	mutateMemberForTest(ls, v.Name, func(m *MemberRecord) {
 		m.BucketID = synthBucket3P
 		m.ModelEnum = synthCodePeer2Low
 		m.ModelLabel = "Claude Peer2 (Low)"
 	})
-	mutateMemberForTest(f.live(), RoleCoordinator, func(m *MemberRecord) {
+	coord := mutateMemberForTest(ls, RoleCoordinator, func(m *MemberRecord) {
 		m.BucketID = synthBucket3P
 		m.ModelEnum = synthCodeOpusHigh
 		m.ModelLabel = "Claude Opus (High)"
 	})
+	ls.mu.Unlock()
 
 	h.mgr.usageTracker.ApplyMonotonicUsage(w.ConversationID, lsclient.TokenUsage{InputTokens: 600, OutputTokens: 400})     // 1000 * 1.0 = 1000
 	h.mgr.usageTracker.ApplyMonotonicUsage(v.ConversationID, lsclient.TokenUsage{InputTokens: 400, OutputTokens: 100})     // 500 * 2.0 = 1000

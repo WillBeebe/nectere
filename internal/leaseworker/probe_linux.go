@@ -45,7 +45,7 @@ func Probe(ctx context.Context, spec Spec) error {
 	if err != nil {
 		return fmt.Errorf("linux isolation probe failed: %w", err)
 	}
-	if err := verifySandboxMountInfo(out, spec.WriteDirs); err != nil {
+	if err := verifySandboxMountInfoForSpec(out, spec); err != nil {
 		return fmt.Errorf("linux isolation mount check failed: %w", err)
 	}
 	return nil

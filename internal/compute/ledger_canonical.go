@@ -300,6 +300,9 @@ func canonicalMachine(m fabrica.Machine) ([]byte, string, error) {
 }
 
 func cloneMachine(m fabrica.Machine) fabrica.Machine {
+	if c, ok := any(m).(interface{ Clone() fabrica.Machine }); ok {
+		return c.Clone()
+	}
 	out := m
 	if m.Labels != nil {
 		out.Labels = make(map[string]string, len(m.Labels))
@@ -320,6 +323,9 @@ func cloneMachine(m fabrica.Machine) fabrica.Machine {
 }
 
 func cloneReserveRequest(r fabrica.ReserveRequest) fabrica.ReserveRequest {
+	if c, ok := any(r).(interface{ Clone() fabrica.ReserveRequest }); ok {
+		return c.Clone()
+	}
 	out := r
 	if r.Accelerators != nil {
 		out.Accelerators = slices.Clone(r.Accelerators)

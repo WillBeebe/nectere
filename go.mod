@@ -5,7 +5,7 @@ go 1.26.0
 require (
 	github.com/WillBeebe/comlink v1.4.1-0.20261216071417-94cd099bd120
 	github.com/WillBeebe/concordia v0.0.0-20261213220600-37f632836c2d
-	github.com/WillBeebe/fabrica v0.1.0
+	github.com/WillBeebe/fabrica v0.1.1-0.20261218054245-8ce383d3c4ea
 	github.com/WillBeebe/forum v0.0.0-20261213220523-8840e4b6371b
 	github.com/WillBeebe/instantia v0.1.0
 	github.com/WillBeebe/nectere-extensions v1.0.1
