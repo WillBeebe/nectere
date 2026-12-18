@@ -30,13 +30,25 @@ const (
 type fariDrill struct {
 	SwarmID string                   `json:"swarm_id"`
 	Convs   map[string]string        `json:"convs"`
+	Call    string                   `json:"call"`
 	Frames  []FariFrame              `json:"frames"`
 	Inbox   map[string]*FariResponse `json:"inbox"`
 	Read    map[string]*FariResponse `json:"read"`
 }
 
-func openFariDrillManager(t *testing.T, dir string) *Manager {
+func fariDrillSetting(durable bool) string {
+	if durable {
+		return EnvFariDurable + "=1"
+	}
+	return EnvFariDurable + "=0"
+}
+
+// openFariDrillManager starts a daemon the way an operator configures it,
+// through the environment.
+func openFariDrillManager(t *testing.T, dir string, durable bool) *Manager {
 	t.Helper()
+	_, value, _ := strings.Cut(fariDrillSetting(durable), "=")
+	t.Setenv(EnvFariDurable, value)
 	mgr, err := NewManager(nil, dir, dir, nil)
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
@@ -44,8 +56,54 @@ func openFariDrillManager(t *testing.T, dir string) *Manager {
 	return mgr
 }
 
+// fariDaemon restarts a manager on one data directory and closes whichever
+// instance is still running when the test ends.
+type fariDaemon struct {
+	t   *testing.T
+	dir string
+	mgr *Manager
+}
+
+func startFariDaemon(t *testing.T, dir string, durable bool) *fariDaemon {
+	t.Helper()
+	f := &fariDaemon{t: t, dir: dir}
+	t.Cleanup(f.stop)
+	f.restart(durable)
+	return f
+}
+
+func (f *fariDaemon) stop() {
+	if f.mgr != nil {
+		f.mgr.Close()
+		f.mgr = nil
+	}
+}
+
+func (f *fariDaemon) restart(durable bool) *Manager {
+	f.t.Helper()
+	f.stop()
+	f.mgr = openFariDrillManager(f.t, f.dir, durable)
+	return f.mgr
+}
+
+// fariDrillThread finds the live conversation between two members and the
+// file a durable daemon stores it in.
+func fariDrillThread(t *testing.T, mgr *Manager, d *fariDrill, a, b string) (*conversation, string) {
+	t.Helper()
+	ls, err := mgr.getLive(d.SwarmID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	scope := fariScope{Writers: [2]string{ls.aggregate.Member(a).PublicID, ls.aggregate.Member(b).PublicID}}
+	slices.Sort(scope.Writers[:])
+	return ls.fari[scope], filepath.Join(ls.dir, fariThreadDir, fariThreadKey(scope)+fariThreadExt)
+}
+
 // runFariDrill has two workers exchange say, which and clarify, then leaves a
 // multipart message open. acked runs after each turn returns to its sender.
+// A third worker stays idle for tests that need a second thread.
 func runFariDrill(t *testing.T, mgr *Manager, acked func(FariFrame)) *fariDrill {
 	t.Helper()
 	ctx := t.Context()
@@ -56,8 +114,8 @@ func runFariDrill(t *testing.T, mgr *Manager, acked func(FariFrame)) *fariDrill 
 	if err != nil {
 		t.Fatalf("InitSwarm: %v", err)
 	}
-	d := &fariDrill{SwarmID: snap.SwarmID, Convs: map[string]string{}, Inbox: map[string]*FariResponse{}, Read: map[string]*FariResponse{}}
-	for _, name := range []string{"one", "two"} {
+	d := &fariDrill{SwarmID: snap.SwarmID, Convs: map[string]string{"coordinator": coord}, Inbox: map[string]*FariResponse{}, Read: map[string]*FariResponse{}}
+	for _, name := range []string{"one", "two", "three"} {
 		rec, err := mgr.SpawnMember(ctx, SpawnMemberRequest{SwarmID: d.SwarmID, CallerConvID: coord, Name: name, Role: RoleWorker, Brief: "worker " + name})
 		if err != nil {
 			t.Fatalf("SpawnMember(%s): %v", name, err)
@@ -88,6 +146,8 @@ func runFariDrill(t *testing.T, mgr *Manager, acked func(FariFrame)) *fariDrill 
 	if in := d.Inbox["one"]; len(in.Threads) != 1 || in.Threads[0] != want || len(d.Read["two"].Frames) != 4 || d.Read["two"].Root != want.Root {
 		t.Fatalf("drill did not publish four turns: inbox=%+v read=%+v", in, d.Read["two"])
 	}
+	c, _ := fariDrillThread(t, mgr, d, "one", "two")
+	d.Call = c.stream[0].CallID()
 	return d
 }
 
@@ -102,13 +162,12 @@ func fariDrillCall(t *testing.T, mgr *Manager, d *fariDrill, name string, req Fa
 
 // crashFariDrill runs the exchange in a second process and kills it once the
 // last turn is acknowledged. The daemon gets no chance to close or flush.
-func crashFariDrill(t *testing.T, dir string, env ...string) *fariDrill {
+func crashFariDrill(t *testing.T, dir string, durable bool) *fariDrill {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestFariRestartDrillHelper$", "-test.count=1", "-test.timeout=3m")
-	cmd.Env = append(os.Environ(), fariDrillDirEnv+"="+dir)
-	cmd.Env = append(cmd.Env, env...)
+	cmd.Env = append(os.Environ(), fariDrillDirEnv+"="+dir, fariDrillSetting(durable))
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	// The helper exits when this pipe closes, so a failed parent leaves nothing behind.
@@ -179,7 +238,11 @@ func TestFariRestartDrillHelper(t *testing.T) {
 		}
 		fmt.Fprintf(os.Stdout, "%s%s\n", fariDrillPrefix, raw)
 	}
-	mgr := openFariDrillManager(t, dir)
+	// The parent chose the durability setting through this process's environment.
+	mgr, err := NewManager(nil, dir, dir, nil)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
 	d := runFariDrill(t, mgr, func(f FariFrame) { report(map[string]string{"acked": f.ID}) })
 	report(map[string]*fariDrill{"drill": d})
 	// Never close the manager. Wait here for the parent's SIGKILL.
@@ -187,9 +250,9 @@ func TestFariRestartDrillHelper(t *testing.T) {
 	os.Exit(3)
 }
 
-// assertNoFariThreadData fails if any file under the data directory holds a
-// private message or the identity of one of its frames.
-func assertNoFariThreadData(t *testing.T, dir string, d *fariDrill) {
+// assertNoFariPlaintext fails if any file under the data directory holds a
+// private message or the identity of one of its frames in the clear.
+func assertNoFariPlaintext(t *testing.T, dir string, d *fariDrill) {
 	t.Helper()
 	needles := [][]byte{[]byte(fariDrillSecret), []byte("250 ms per attempt")}
 	for _, f := range d.Frames {
@@ -227,7 +290,11 @@ func assertFariThreadGone(t *testing.T, mgr *Manager, dir string, d *fariDrill) 
 			t.Fatalf("%s still reads the thread after restart: %+v", name, read)
 		}
 	}
-	assertNoFariThreadData(t, dir, d)
+	assertNoFariPlaintext(t, dir, d)
+	_, path := fariDrillThread(t, mgr, d, "one", "two")
+	if _, err := os.Stat(filepath.Dir(path)); !os.IsNotExist(err) {
+		t.Fatalf("a thread store exists with durability off: %v", err)
+	}
 	ctx := t.Context()
 	if _, err := mgr.Fari(ctx, d.SwarmID, d.Convs["one"], FariRequest{
 		Action: "send", Peer: "two", Kind: "which", Text: "again?", ReplyTo: d.Frames[1].ID,
@@ -245,19 +312,13 @@ func TestFariRestartLosesThreadsByDefault(t *testing.T) {
 		t.Skip("Fari delivery needs the in-memory Comlink handset")
 	}
 	t.Run("graceful", func(t *testing.T) {
-		dir := t.TempDir()
-		mgr := openFariDrillManager(t, dir)
-		d := runFariDrill(t, mgr, nil)
-		mgr.Close()
-		mgr = openFariDrillManager(t, dir)
-		defer mgr.Close()
-		assertFariThreadGone(t, mgr, dir, d)
+		daemon := startFariDaemon(t, t.TempDir(), false)
+		d := runFariDrill(t, daemon.mgr, nil)
+		assertFariThreadGone(t, daemon.restart(false), daemon.dir, d)
 	})
 	t.Run("crash", func(t *testing.T) {
 		dir := t.TempDir()
-		d := crashFariDrill(t, dir)
-		mgr := openFariDrillManager(t, dir)
-		defer mgr.Close()
-		assertFariThreadGone(t, mgr, dir, d)
+		d := crashFariDrill(t, dir, false)
+		assertFariThreadGone(t, startFariDaemon(t, dir, false).mgr, dir, d)
 	})
 }
