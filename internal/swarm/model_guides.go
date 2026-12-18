@@ -5,6 +5,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/modelguide"
 	"github.com/WillBeebe/nectere/internal/modelguide/policy"
+	"github.com/WillBeebe/nectere/internal/telemetry"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -57,6 +58,14 @@ func (ls *liveSwarm) recordGuideOutcome(r modelguide.Observation, head string) {
 	pub, ok, err := ls.vault.PublicKey(RoleCoordinator)
 	if err == nil && ok {
 		err = modelguide.Record(ls.dir, r, pub, memberSigner{ls.vault, RoleCoordinator})
+		if err == nil {
+			telemetry.Default().Emit(telemetry.Event{
+				Component: "guide",
+				Action:    "guide_outcome",
+				Outcome:   r.Outcome,
+				Extra:     map[string]string{"guide": r.Guide, "role": r.Work.Role, "tier": r.Work.Tier},
+			})
+		}
 	}
 	if err != nil || !ok {
 		// Telemetry failure cannot change an already committed Nexum result.

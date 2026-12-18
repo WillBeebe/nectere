@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/WillBeebe/nectere/internal/modelguide/policy"
 )
@@ -27,6 +28,18 @@ type Catalog struct {
 }
 
 func Builtin() []byte { return append([]byte(nil), builtins...) }
+
+// BuiltinCatalog returns the validated embedded public guide catalog.
+func BuiltinCatalog() (*Catalog, error) {
+	base, err := Load(builtins)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := base.bundle.Guides["default"]; !ok {
+		return nil, errors.New("missing default model guide")
+	}
+	return base, nil
+}
 
 func Load(data []byte) (*Catalog, error) {
 	var b policy.Bundle
@@ -114,20 +127,76 @@ func open() (*Catalog, error) {
 	return base.WithOverlay(data)
 }
 
-var active, loadErr = open()
+var activePtr atomic.Pointer[Catalog]
+var loadErr error
+
+func init() {
+	c, err := open()
+	if err != nil {
+		loadErr = err
+		return
+	}
+	activePtr.Store(c)
+}
+
+func Active() *Catalog { return activePtr.Load() }
+
+// SetActive atomically swaps the process-wide active model guide catalog.
+func SetActive(c *Catalog) {
+	if c != nil {
+		activePtr.Store(c)
+	}
+}
+
+// Reload re-reads path (or DefaultPath when empty) on top of the builtins and
+// atomically swaps Active().
+func Reload(path string) (*Catalog, error) {
+	base, err := BuiltinCatalog()
+	if err != nil {
+		return nil, err
+	}
+	explicit := path != "" || os.Getenv("NECTERE_MODEL_GUIDES") != ""
+	if path == "" {
+		path = DefaultPath()
+	}
+	if path == "" || path == "builtin" {
+		activePtr.Store(base)
+		return base, nil
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) && !explicit {
+		activePtr.Store(base)
+		return base, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	merged, err := base.WithOverlay(data)
+	if err != nil {
+		return nil, err
+	}
+	activePtr.Store(merged)
+	return merged, nil
+}
 
 func Err() error { return loadErr }
 func Match(names ...string) string {
-	if loadErr != nil {
+	c := activePtr.Load()
+	if loadErr != nil || c == nil {
 		return "default"
 	}
-	return active.Match(names...)
+	return c.Match(names...)
 }
 func Evaluate(name string, w Work) Advice {
-	if loadErr != nil {
-		return Advice{Work: w, Reason: "Invalid model guide collection: " + loadErr.Error()}
+	c := activePtr.Load()
+	if loadErr != nil || c == nil {
+		msg := "Model guide catalog unavailable"
+		if loadErr != nil {
+			msg = "Invalid model guide collection: " + loadErr.Error()
+		}
+		return Advice{Work: w, Reason: msg}
 	}
-	return active.Evaluate(name, w)
+	return c.Evaluate(name, w)
 }
 
 // Classify consumes only structured role/scope and task hints. Text can

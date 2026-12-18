@@ -15,12 +15,15 @@ import (
 
 	"github.com/WillBeebe/nectere/fari"
 	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/internal/codevents"
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/execauth"
 	"github.com/WillBeebe/nectere/internal/execruntime"
 	"github.com/WillBeebe/nectere/internal/farirecord"
+	"github.com/WillBeebe/nectere/internal/latent"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/modelguide"
+	"github.com/WillBeebe/nectere/internal/modeltaper"
 	"github.com/WillBeebe/nectere/internal/nexumledger"
 	"github.com/WillBeebe/nectere/internal/swarm/collaboration"
 	"github.com/WillBeebe/nectere/internal/swarm/commitment/v3"
@@ -126,6 +129,8 @@ type liveSwarm struct {
 	v3Specs            map[string]nex.ProtocolSpecV3
 	v3Sessions         map[string]*V3ProtocolSession
 	v3Streaming        map[string]*nex.StreamingWorkReport
+	latentTaint        *latent.TaintRegistry // guarded by mu on init; internally thread-safe
+	latentKV           *latent.KVBroker      // same-host ephemeral KV slices; cleared on close
 
 	cachedEffStats EffectiveTaskStats
 	lightView      atomic.Pointer[swarmLightView]
@@ -249,10 +254,13 @@ type Manager struct {
 	experiments               atomic.Pointer[experimentTracker]
 	schedWakes                atomic.Pointer[scheduledWakeManager]
 	banditModel               atomic.Pointer[decisions.BanditModel]
+	onPostRetrain             atomic.Pointer[func(context.Context, string)]
+	codifiableSink            atomic.Pointer[codevents.Sink]
 	dynamicModel              *dynamicModelController
 	contextCompact            *contextCompactController
 	fariPool                  *fari.Pool
 	fariRecorder              atomic.Pointer[farirecord.Recorder]
+	latentProbes              *latent.ProbeStore
 	sessionEvaluations        sync.Map // convID -> struct{}; serialize taper and compact inspection through continuation
 
 	// Pointer-free scalar, mutex, waitgroup, and atomic tail (zero GC scan overhead).
@@ -600,6 +608,9 @@ func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBac
 	if err := modelguide.Err(); err != nil {
 		return nil, fmt.Errorf("model guides: %w", err)
 	}
+	if err := modeltaper.Err(); err != nil {
+		return nil, fmt.Errorf("model tapers: %w", err)
+	}
 	policy, releasePolicy, err := obligations.Activate(dataDir)
 	if err != nil {
 		return nil, err
@@ -698,6 +709,7 @@ func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBac
 	}()
 	m.dynamicModel = newDynamicModelController(m)
 	m.contextCompact = newContextCompactController(m)
+	m.latentProbes = latent.NewProbeStore(latent.ProbeGateConfig{})
 	m.maxLocalActive.Store(int64(maxLocal))
 	m.bucketCtrl.SetModelProfile(driverModelProfile(ls))
 	m.congestion.Store(DefaultCongestionLoader())

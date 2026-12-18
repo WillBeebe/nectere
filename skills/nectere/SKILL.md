@@ -163,7 +163,8 @@ Use a real Nexum Accord for architecture choices, quality gates, or disputed tra
 
 1. **Land worktrees before killing workers:** Inspect worker branches and cherry-pick, merge, or call `nex_worker_manage(action="merge_child", child_swarm_id=...)` first.
 2. **Prune & close:** Prune unneeded child branches via `nex_worker_manage(action="prune", child_swarm_id=..., reason=..., keep_partial=true)` (prefix `"tournament_eliminated"` for tournament losers). Finish and kill members via `nex_worker_manage(action="finish", status="completed", kill_members=true, cascade=true)` (or `action="kill"`).
-3. Summarize verified deliverables and Accord outcomes in chat. Inspect evidence under **Progress** or **Result** on the graph. For offline verification, run `dag-ctl swarm verify --recursive <swarm_id>`.
+3. **Remove merged scratch worktrees immediately:** Once a linked scratch worktree you created (e.g. under `/tmp`) is landed — via merge, or rebase verified patch-identical with `git cherry <target> <branch>` — confirm `git status` is clean, then immediately run `git worktree remove <path> && git worktree prune` and delete its merged local branch (`git branch -d <branch>`, or `-D` only after confirming patch equivalence). Do not leave merged scratch worktrees behind or wait to be asked; leave dirty, unmerged, or peer-owned worktrees untouched.
+4. Summarize verified deliverables and Accord outcomes in chat. Inspect evidence under **Progress** or **Result** on the graph. For offline verification, run `dag-ctl swarm verify --recursive <swarm_id>`.
 
 ---
 

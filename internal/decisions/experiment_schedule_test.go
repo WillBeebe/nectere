@@ -492,6 +492,82 @@ func TestSyncExperimentScheduleFromFari_NonRevivalAndManualPreservation(t *testi
 	}
 }
 
+func TestSyncExperimentScheduleFromFari_PreservesRunningOnSameSHA(t *testing.T) {
+	st := openTestExperimentStore(t)
+	ctx := context.Background()
+	liveNow := time.Unix(int64(testVerifierTieringLaunchSec+100), 0).UTC()
+
+	if _, err := st.SyncExperimentScheduleFromFari(ctx, liveNow, false); err != nil {
+		t.Fatalf("initial sync: %v", err)
+	}
+
+	// Unchanged running entry (exp-3p-verifier-tiering@50%) is a clean no-op, not counted as skipped.
+	resNoop, err := st.SyncExperimentScheduleFromFari(ctx, liveNow.Add(10*time.Second), false)
+	if err != nil {
+		t.Fatalf("noop sync: %v", err)
+	}
+	if resNoop.AppliedCount != 0 || resNoop.SkippedCount != 0 || resNoop.HistoryAppended {
+		t.Fatalf("expected 0 applied, 0 skipped, no history append; got %+v", resNoop)
+	}
+
+	// Manually resume a draft experiment and ramp the scheduled running experiment's pct.
+	if _, err := st.SetExperimentState(ctx, "exp-3p-pace-envelope", ExperimentStateRunning); err != nil {
+		t.Fatalf("resume exp-3p-pace-envelope: %v", err)
+	}
+	if _, err := st.SetExperimentPercentage(ctx, "exp-3p-verifier-tiering", 75, nil, nil); err != nil {
+		t.Fatalf("ramp exp-3p-verifier-tiering: %v", err)
+	}
+
+	// Non-forced same-SHA sync (e.g. daemon restart) preserves both running overrides.
+	resSame, err := st.SyncExperimentScheduleFromFari(ctx, liveNow.Add(time.Minute), false)
+	if err != nil {
+		t.Fatalf("same-SHA sync: %v", err)
+	}
+	if resSame.AppliedCount != 0 || resSame.SkippedCount != 2 || resSame.HistoryAppended {
+		t.Fatalf("expected 0 applied, 2 skipped, no history append; got %+v", resSame)
+	}
+	if got, err := st.GetExperiment(ctx, "exp-3p-pace-envelope"); err != nil || got.State != ExperimentStateRunning {
+		t.Fatalf("exp-3p-pace-envelope state=%q err=%v, want preserved running", got.State, err)
+	}
+	if got, err := st.GetExperiment(ctx, "exp-3p-verifier-tiering"); err != nil || got.State != ExperimentStateRunning || got.TreatmentPct != 75 {
+		t.Fatalf("exp-3p-verifier-tiering got %+v err=%v, want preserved running@75", got, err)
+	}
+
+	// A new compiled schedule SHA reconciles both back to the Fari schedule.
+	oldSHA := strings.Repeat("c", 64)
+	if _, err := st.writeDB.ExecContext(ctx, `UPDATE jev_experiment_schedule_history SET schedule_sha256 = ?`, oldSHA); err != nil {
+		t.Fatalf("rewrite schedule_sha256: %v", err)
+	}
+	resNewSHA, err := st.SyncExperimentScheduleFromFari(ctx, liveNow.Add(2*time.Minute), false)
+	if err != nil {
+		t.Fatalf("new-SHA sync: %v", err)
+	}
+	if resNewSHA.AppliedCount != 2 || resNewSHA.SkippedCount != 0 || !resNewSHA.HistoryAppended {
+		t.Fatalf("expected 2 applied, 0 skipped on new SHA; got %+v", resNewSHA)
+	}
+	if got, err := st.GetExperiment(ctx, "exp-3p-pace-envelope"); err != nil || got.State != ExperimentStateDraft {
+		t.Fatalf("exp-3p-pace-envelope after new SHA: %+v err=%v, want draft", got, err)
+	}
+	if got, err := st.GetExperiment(ctx, "exp-3p-verifier-tiering"); err != nil || got.TreatmentPct != 50 {
+		t.Fatalf("exp-3p-verifier-tiering after new SHA: %+v err=%v, want 50%%", got, err)
+	}
+
+	// Explicit force=true reconciles manually resumed running experiments even on the same SHA.
+	if _, err := st.SetExperimentState(ctx, "exp-3p-pace-envelope", ExperimentStateRunning); err != nil {
+		t.Fatalf("re-resume exp-3p-pace-envelope: %v", err)
+	}
+	resForce, err := st.SyncExperimentScheduleFromFari(ctx, liveNow.Add(3*time.Minute), true)
+	if err != nil {
+		t.Fatalf("forced sync: %v", err)
+	}
+	if resForce.AppliedCount != 1 || resForce.SkippedCount != 0 || !resForce.HistoryAppended {
+		t.Fatalf("expected 1 forced update, got %+v", resForce)
+	}
+	if got, err := st.GetExperiment(ctx, "exp-3p-pace-envelope"); err != nil || got.State != ExperimentStateDraft {
+		t.Fatalf("exp-3p-pace-envelope after force: %+v err=%v, want draft", got, err)
+	}
+}
+
 func TestVerifyExperimentScheduleHistory_TamperDetection(t *testing.T) {
 	ctx := context.Background()
 

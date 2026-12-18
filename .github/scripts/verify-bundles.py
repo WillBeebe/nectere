@@ -15,10 +15,14 @@ import zipfile
 
 BUNDLE_DOCS = (
     "README.md", "docs/first-swarm.md", "docs/FIDES.md", "docs/EXTENSIONS.md",
-    "docs/fari.md", "docs/fari-gateway.md", "docs/model-guides.md", "internal/modelguide/guides/catalog.json",
+    "docs/fari.md", "docs/fari-gateway.md", "docs/model-guides.md", "docs/model-tapers.md",
+    "internal/modelguide/guides/catalog.json",
+    "internal/modeltaper/tapers/catalog.json",
     "internal/recordpolicy/recording.fari",
     *(f"internal/modelguide/guides/{guide}.fari" for guide in
       json.loads(Path("internal/modelguide/guides/catalog.json").read_bytes())),
+    *(f"internal/modeltaper/tapers/{taper}.fari" for taper in
+      json.loads(Path("internal/modeltaper/tapers/catalog.json").read_bytes())),
     "docs/agent-catalog.md", "docs/ecosystem.md", "docs/obligations.md",
     "docs/nectere-extension.schema.json", "extensions.lock.json",
     "fides/testdata/handoff.json", "fides/testdata/pins.json", "fides/testdata/standing.json",
@@ -29,7 +33,7 @@ BUNDLE_DOCS = (
 )
 
 COMMANDS = (
-    "nectere-ext", "dag-ctl", "fides", "nectere-guides", "nectere-fari-gateway", "nectere-mcp", "nectere-hook", "nectere-gate-witness",
+    "nectere-ext", "dag-ctl", "fides", "nectere-guides", "nectere-tapers", "nectere-fari-gateway", "nectere-mcp", "nectere-hook", "nectere-gate-witness",
     "nectere-proof-verifier", "nectere-pacer", "nectere-budget-treasurer",
     "nectere-liveness-detector", "nectere-actuator", "nectere-mesh-broker",
     "nectere-event-sentinel", "nectere-exec", "nectere-compute", "nectere-obligations",

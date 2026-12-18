@@ -209,6 +209,9 @@ func (ls *liveSwarm) closeFariLocked(draft string) {
 			thread.close()
 		}
 	}
+	if draft == "" {
+		ls.closeLatentKVLocked()
+	}
 }
 
 func (ls *liveSwarm) fariInboxLocked(caller *MemberRecord, session RemoteFariSession, bridge fariSessionBridge) *FariResponse {
@@ -364,6 +367,11 @@ func (m *Manager) fari(ctx context.Context, swarmID, callerConvID string, req Fa
 		ls.mu.Unlock()
 		return nil, err
 	}
+	latentMeta, err := checkFariLatentLocked(ls, me, peer, req, tokens, session, recipient)
+	if err != nil {
+		ls.mu.Unlock()
+		return nil, err
+	}
 	total := ls.fariReserved
 	for _, th := range ls.fari {
 		total += len(th.ids)
@@ -405,6 +413,7 @@ func (m *Manager) fari(ctx context.Context, swarmID, callerConvID string, req Fa
 	var pubs [2]nex.Public
 	pubs[side], pubs[1-side] = pub, other
 	laneKey := fmt.Sprintf("%s/%d", ls.swarmID, c.id)
+	senderPubID, peerPubID := me.PublicID, peer.PublicID
 	peerName, peerConvID, peerModelEnum := peer.Name, peer.ConversationID, peer.ModelEnum
 	req.Tokens, req.Text = tokens, ""
 	recorder := m.fariRecorder.Load()
@@ -448,6 +457,9 @@ func (m *Manager) fari(ctx context.Context, swarmID, callerConvID string, req Fa
 		if err == nil {
 			c.ids = append(c.ids, frame.ID)
 			c.root = frame.Root
+			if latentMeta != nil {
+				ls.recordLatentTaintLocked(senderPubID, peerPubID, latentMeta, frame.ID)
+			}
 			if recording != 0 {
 				recordLocalTurn(recorder, recording, ls.swarmID, caller, req, frame)
 			}

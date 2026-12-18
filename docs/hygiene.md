@@ -16,6 +16,7 @@ Modes are `off`, `shadow` (log what `auto` would remove), `advisory` (also show 
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
+| `NECTERE_ADV_WORKTREE` | `auto` | Mode for leftover worktrees (`auto` emits a SessionStart advisory and prunes clean, merged Nectere-managed orphans and prunable admin metadata; never deletes unmanaged, dirty, unmerged, locked, or active worktrees) |
 | `NECTERE_ADV_GOCACHE` | `shadow` | Mode for `go_cache` |
 | `NECTERE_ADV_GOTMP` | `shadow` | Mode for `go_tmp` |
 | `NECTERE_ADV_MEMBER_TMP` | `shadow` | Mode for `member_tmp` |

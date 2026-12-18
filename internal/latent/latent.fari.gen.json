@@ -1,0 +1,15 @@
+{
+  "package": "latent",
+  "programs": [
+    {
+      "source": "latent_policy.fari",
+      "func": "LatentPolicy",
+      "output": "latent_policy_gen.go"
+    },
+    {
+      "source": "latent_roadmap.fari",
+      "func": "LatentRoadmap",
+      "output": "latent_roadmap_gen.go"
+    }
+  ]
+}

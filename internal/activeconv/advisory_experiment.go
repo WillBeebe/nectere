@@ -28,6 +28,12 @@ const (
 
 	EnvAdvWorktree = "NECTERE_ADV_WORKTREE"
 
+	// DefaultWorktreeCleanupMode matches FileLengthAdvice/LeaveNoTraceAdvice by
+	// shipping on by default (opt out via NECTERE_ADV_WORKTREE=off|shadow|advisory):
+	// hooks emit a deduplicated SessionStart reminder and dag-runner safely prunes
+	// only clean, merged Nectere-managed orphans and prunable admin metadata.
+	DefaultWorktreeCleanupMode = AdvisoryAuto
+
 	AdvisoryShadowDirName  = "advisory_shadow"
 	WorktreeHygieneDirName = "worktree_hygiene"
 	MaxShadowLogBytes      = 2 << 20
@@ -202,6 +208,39 @@ func readFirstLineCapped(path string, limit int64) (string, error) {
 	}
 	line, _, _ := strings.Cut(string(raw), "\n")
 	return strings.TrimSpace(line), nil
+}
+
+// IsLinkedGitWorktree reports whether dir is the root of a linked Git worktree
+// (a non-symlink regular .git file pointing to a gitdir with a commondir file)
+// without spawning subprocesses.
+func IsLinkedGitWorktree(dir string) bool {
+	norm := NormalizeWorkspaceKey(dir)
+	if norm == "" {
+		return false
+	}
+	cur := filepath.FromSlash(norm)
+	dotGit := filepath.Join(cur, ".git")
+	st, err := os.Lstat(dotGit)
+	if err != nil || st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+		return false
+	}
+	line, err := readFirstLineCapped(dotGit, maxGitFileBytes)
+	if err != nil {
+		return false
+	}
+	rest, ok := strings.CutPrefix(line, "gitdir:")
+	if !ok {
+		return false
+	}
+	gd := strings.TrimSpace(rest)
+	if gd == "" {
+		return false
+	}
+	if !filepath.IsAbs(gd) {
+		gd = filepath.Join(cur, gd)
+	}
+	cd, err := readFirstLineCapped(filepath.Join(filepath.Clean(gd), "commondir"), maxGitFileBytes)
+	return err == nil && cd != ""
 }
 
 // ResolveCommonGitDir walks up at most 64 directories from NormalizeWorkspaceKey(dir)
@@ -410,5 +449,5 @@ func WorktreeCleanupAdvice(shard WorktreeHygieneShard) string {
 			parts = append(parts, fmt.Sprintf("%d %s", b.n, b.label))
 		}
 	}
-	return fmt.Sprintf("Repo %s has leftover worktrees (%s). Run `dag-ctl worktree list` or `dag-ctl worktree prune --dry-run`; dirty/unmerged or unmanaged linked worktrees should be reviewed manually.", repo, strings.Join(parts, ", "))
+	return fmt.Sprintf("Repo %s has leftover worktrees (%s). Run `dag-ctl worktree list` or `dag-ctl worktree prune --dry-run`; immediately remove clean, merged scratch worktrees you created (`git worktree remove <path> && git worktree prune`) and review dirty, unmerged, or peer-owned ones manually.", repo, strings.Join(parts, ", "))
 }

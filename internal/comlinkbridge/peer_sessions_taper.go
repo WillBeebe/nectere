@@ -330,6 +330,9 @@ func (f *PeerSessions) SendMidTaskTaper(ctx context.Context, peerNum string, req
 	f.mu.Unlock()
 
 	reqCopy := req
+	if reqCopy.TaperDigest == "" && reqCopy.FromModel != "" {
+		AttachTaperDigest(&reqCopy, reqCopy.FromModel)
+	}
 	op := remoteOpMessage{
 		NectereOp:    OpMidTaskTaper,
 		ProtoVersion: protoVer,
