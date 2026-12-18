@@ -1,0 +1,9 @@
+{
+  "model_sha256": "9d6775f054cc6481e273469c57a0417c6ff8a080cff6d97f4bb263ce7ebcab17",
+  "audio_matched": 204,
+  "null_matched": 4,
+  "max_abs_score_difference": 2.2822454115445368e-07,
+  "matched_gate_accepts": 67,
+  "matched_gate_rejects": 137,
+  "runtime": "v26.10.0"
+}

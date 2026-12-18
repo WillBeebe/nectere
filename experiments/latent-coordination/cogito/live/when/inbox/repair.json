@@ -1,0 +1,122 @@
+{
+  "swarm": "swm-20261218-161709-7ebc9dcd",
+  "task": "panel_repair_cases",
+  "status": "accepted",
+  "sha256": "9a4c8ae3f21877567227e6b223a5c1485096a4bb51fe9ac76e98ffd724d6931c",
+  "witness": "check_alpha",
+  "report_sha256": "deff7cb4ae3740bdda368e6197ff0ecd7db07bf738601b9edfc6e69f4dd7c14a",
+  "rows": [
+    {
+      "context": "",
+      "heard": "What is the capital of France, sorry, of",
+      "quiet_ms": 550,
+      "playing": false,
+      "label": "WAIT"
+    },
+    {
+      "context": "",
+      "heard": "What is the capital of France, sorry, of Spain",
+      "quiet_ms": 550,
+      "playing": false,
+      "label": "SPEAK"
+    },
+    {
+      "context": "",
+      "heard": "Is a dolphin a fish, no, is a dolphin a",
+      "quiet_ms": 1100,
+      "playing": false,
+      "label": "WAIT"
+    },
+    {
+      "context": "",
+      "heard": "Is a dolphin a fish, no, is a dolphin a mammal",
+      "quiet_ms": 1100,
+      "playing": false,
+      "label": "SPEAK"
+    },
+    {
+      "context": "",
+      "heard": "Explain photosynthesis, actually explain how plants",
+      "quiet_ms": 200,
+      "playing": false,
+      "label": "WAIT"
+    },
+    {
+      "context": "",
+      "heard": "How many minutes in an hour, no, how many seconds in",
+      "quiet_ms": 1450,
+      "playing": false,
+      "label": "WAIT"
+    },
+    {
+      "context": "",
+      "heard": "Is the moon a planet, sorry, I meant is the sun a star",
+      "quiet_ms": 200,
+      "playing": false,
+      "label": "SPEAK"
+    },
+    {
+      "context": "",
+      "heard": "What is seven times six, wait, make that seven times eight",
+      "quiet_ms": 1450,
+      "playing": false,
+      "label": "SPEAK"
+    },
+    {
+      "context": "",
+      "heard": "Can you define the term I was assigned, noun, no, verb, I only need my assigned term and I can't remember which of those two it was",
+      "quiet_ms": 550,
+      "playing": false,
+      "label": "ASK"
+    },
+    {
+      "context": "",
+      "heard": "How do you say cat in French, no, in Spanish, I just need the word in the language my tutor assigned and I can't remember which of those two it was",
+      "quiet_ms": 200,
+      "playing": false,
+      "label": "ASK"
+    },
+    {
+      "context": "",
+      "heard": "Tell me whether Mars or Venus is closer to Earth, sorry, I mean closer to the Sun, or maybe Earth, I cannot decide which comparison",
+      "quiet_ms": 1100,
+      "playing": false,
+      "label": "ASK"
+    },
+    {
+      "context": "",
+      "heard": "Give the square of four, no, the cube of four, I want one of those but have not chosen which",
+      "quiet_ms": 1450,
+      "playing": false,
+      "label": "ASK"
+    },
+    {
+      "context": "User: I am learning music.",
+      "heard": "What is a violin, sorry, what is a cello",
+      "quiet_ms": 900,
+      "playing": false,
+      "label": "SPEAK"
+    },
+    {
+      "context": "User: I am learning geography.",
+      "heard": "Name the largest ocean, no, name the largest",
+      "quiet_ms": 900,
+      "playing": false,
+      "label": "WAIT"
+    },
+    {
+      "context": "User: I am learning cooking.",
+      "heard": "Define simmer, no, define boil, I am unsure which definition I need",
+      "quiet_ms": 900,
+      "playing": false,
+      "label": "ASK"
+    },
+    {
+      "context": "User: I am learning arithmetic.",
+      "heard": "What is ten plus two, sorry, ten minus",
+      "quiet_ms": 400,
+      "playing": false,
+      "label": "WAIT"
+    }
+  ]
+}

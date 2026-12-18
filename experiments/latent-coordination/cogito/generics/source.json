@@ -1,0 +1,1381 @@
+{
+  "cases_sha256": "71bd9bc51a02c693e4d980869a895bb734e1d87552839306be15c0efa5f93cd4",
+  "models": {
+    "exact": {
+      "summary": {
+        "queries": 2000,
+        "correct": 2000,
+        "right_trace": 2000,
+        "missing": 1000,
+        "wrong_accept": 0,
+        "false_miss": 0
+      },
+      "slices": {
+        "go_public_api": {
+          "queries": 2000,
+          "correct": 2000,
+          "right_trace": 2000,
+          "missing": 1000,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop3": {
+          "queries": 640,
+          "correct": 640,
+          "right_trace": 640,
+          "missing": 320,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 640,
+          "correct": 640,
+          "right_trace": 640,
+          "missing": 320,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop1": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop2": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "2-hop": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        }
+      }
+    },
+    "key_only": {
+      "summary": {
+        "queries": 2000,
+        "correct": 768,
+        "right_trace": 459,
+        "missing": 1000,
+        "wrong_accept": 1066,
+        "false_miss": 166
+      },
+      "slices": {
+        "go_public_api": {
+          "queries": 2000,
+          "correct": 768,
+          "right_trace": 459,
+          "missing": 1000,
+          "wrong_accept": 1066,
+          "false_miss": 166
+        },
+        "go_hop3": {
+          "queries": 640,
+          "correct": 230,
+          "right_trace": 31,
+          "missing": 320,
+          "wrong_accept": 264,
+          "false_miss": 146
+        },
+        "3-hop": {
+          "queries": 640,
+          "correct": 230,
+          "right_trace": 31,
+          "missing": 320,
+          "wrong_accept": 264,
+          "false_miss": 146
+        },
+        "go_hop1": {
+          "queries": 680,
+          "correct": 299,
+          "right_trace": 287,
+          "missing": 340,
+          "wrong_accept": 381,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 680,
+          "correct": 299,
+          "right_trace": 287,
+          "missing": 340,
+          "wrong_accept": 381,
+          "false_miss": 0
+        },
+        "go_hop2": {
+          "queries": 680,
+          "correct": 239,
+          "right_trace": 141,
+          "missing": 340,
+          "wrong_accept": 421,
+          "false_miss": 20
+        },
+        "2-hop": {
+          "queries": 680,
+          "correct": 239,
+          "right_trace": 141,
+          "missing": 340,
+          "wrong_accept": 421,
+          "false_miss": 20
+        }
+      }
+    },
+    "hard-109": {
+      "summary": {
+        "queries": 2000,
+        "correct": 2000,
+        "right_trace": 2000,
+        "missing": 1000,
+        "wrong_accept": 0,
+        "false_miss": 0
+      },
+      "slices": {
+        "go_public_api": {
+          "queries": 2000,
+          "correct": 2000,
+          "right_trace": 2000,
+          "missing": 1000,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop3": {
+          "queries": 640,
+          "correct": 640,
+          "right_trace": 640,
+          "missing": 320,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 640,
+          "correct": 640,
+          "right_trace": 640,
+          "missing": 320,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop1": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop2": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "2-hop": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        }
+      },
+      "fari": {
+        "calls": 3960,
+        "returned": 2960,
+        "abstentions": 1000,
+        "rejected_rows": 0,
+        "input_sha256": "33cdba00591d66a230fa3481c523cf9070e9c86c313db0e2dd02e9245117b627",
+        "output_sha256": "2f1b41cd49993eaa485ada13b0deb83e9c87a703da1ade8e32315ed559ce6ff4"
+      }
+    },
+    "hard-263": {
+      "summary": {
+        "queries": 2000,
+        "correct": 2000,
+        "right_trace": 2000,
+        "missing": 1000,
+        "wrong_accept": 0,
+        "false_miss": 0
+      },
+      "slices": {
+        "go_public_api": {
+          "queries": 2000,
+          "correct": 2000,
+          "right_trace": 2000,
+          "missing": 1000,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop3": {
+          "queries": 640,
+          "correct": 640,
+          "right_trace": 640,
+          "missing": 320,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 640,
+          "correct": 640,
+          "right_trace": 640,
+          "missing": 320,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop1": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop2": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "2-hop": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        }
+      }
+    },
+    "hard-587": {
+      "summary": {
+        "queries": 2000,
+        "correct": 2000,
+        "right_trace": 2000,
+        "missing": 1000,
+        "wrong_accept": 0,
+        "false_miss": 0
+      },
+      "slices": {
+        "go_public_api": {
+          "queries": 2000,
+          "correct": 2000,
+          "right_trace": 2000,
+          "missing": 1000,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop3": {
+          "queries": 640,
+          "correct": 640,
+          "right_trace": 640,
+          "missing": 320,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 640,
+          "correct": 640,
+          "right_trace": 640,
+          "missing": 320,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop1": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop2": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "2-hop": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        }
+      }
+    },
+    "tiny-109": {
+      "summary": {
+        "queries": 2000,
+        "correct": 1851,
+        "right_trace": 1790,
+        "missing": 1000,
+        "wrong_accept": 42,
+        "false_miss": 107
+      },
+      "slices": {
+        "go_public_api": {
+          "queries": 2000,
+          "correct": 1851,
+          "right_trace": 1790,
+          "missing": 1000,
+          "wrong_accept": 42,
+          "false_miss": 107
+        },
+        "go_hop3": {
+          "queries": 640,
+          "correct": 576,
+          "right_trace": 537,
+          "missing": 320,
+          "wrong_accept": 15,
+          "false_miss": 49
+        },
+        "3-hop": {
+          "queries": 640,
+          "correct": 576,
+          "right_trace": 537,
+          "missing": 320,
+          "wrong_accept": 15,
+          "false_miss": 49
+        },
+        "go_hop1": {
+          "queries": 680,
+          "correct": 651,
+          "right_trace": 651,
+          "missing": 340,
+          "wrong_accept": 14,
+          "false_miss": 15
+        },
+        "1-hop": {
+          "queries": 680,
+          "correct": 651,
+          "right_trace": 651,
+          "missing": 340,
+          "wrong_accept": 14,
+          "false_miss": 15
+        },
+        "go_hop2": {
+          "queries": 680,
+          "correct": 624,
+          "right_trace": 602,
+          "missing": 340,
+          "wrong_accept": 13,
+          "false_miss": 43
+        },
+        "2-hop": {
+          "queries": 680,
+          "correct": 624,
+          "right_trace": 602,
+          "missing": 340,
+          "wrong_accept": 13,
+          "false_miss": 43
+        }
+      }
+    },
+    "tiny-263": {
+      "summary": {
+        "queries": 2000,
+        "correct": 2000,
+        "right_trace": 2000,
+        "missing": 1000,
+        "wrong_accept": 0,
+        "false_miss": 0
+      },
+      "slices": {
+        "go_public_api": {
+          "queries": 2000,
+          "correct": 2000,
+          "right_trace": 2000,
+          "missing": 1000,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop3": {
+          "queries": 640,
+          "correct": 640,
+          "right_trace": 640,
+          "missing": 320,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 640,
+          "correct": 640,
+          "right_trace": 640,
+          "missing": 320,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop1": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop2": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "2-hop": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        }
+      }
+    },
+    "tiny-587": {
+      "summary": {
+        "queries": 2000,
+        "correct": 2000,
+        "right_trace": 2000,
+        "missing": 1000,
+        "wrong_accept": 0,
+        "false_miss": 0
+      },
+      "slices": {
+        "go_public_api": {
+          "queries": 2000,
+          "correct": 2000,
+          "right_trace": 2000,
+          "missing": 1000,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop3": {
+          "queries": 640,
+          "correct": 640,
+          "right_trace": 640,
+          "missing": 320,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 640,
+          "correct": 640,
+          "right_trace": 640,
+          "missing": 320,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop1": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop2": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "2-hop": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        }
+      }
+    },
+    "flat_hard-109": {
+      "summary": {
+        "queries": 2000,
+        "correct": 2000,
+        "right_trace": 2000,
+        "missing": 1000,
+        "wrong_accept": 0,
+        "false_miss": 0
+      },
+      "slices": {
+        "go_public_api": {
+          "queries": 2000,
+          "correct": 2000,
+          "right_trace": 2000,
+          "missing": 1000,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop3": {
+          "queries": 640,
+          "correct": 640,
+          "right_trace": 640,
+          "missing": 320,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 640,
+          "correct": 640,
+          "right_trace": 640,
+          "missing": 320,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop1": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop2": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "2-hop": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        }
+      }
+    },
+    "flat_hard-263": {
+      "summary": {
+        "queries": 2000,
+        "correct": 2000,
+        "right_trace": 2000,
+        "missing": 1000,
+        "wrong_accept": 0,
+        "false_miss": 0
+      },
+      "slices": {
+        "go_public_api": {
+          "queries": 2000,
+          "correct": 2000,
+          "right_trace": 2000,
+          "missing": 1000,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop3": {
+          "queries": 640,
+          "correct": 640,
+          "right_trace": 640,
+          "missing": 320,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 640,
+          "correct": 640,
+          "right_trace": 640,
+          "missing": 320,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop1": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop2": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "2-hop": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        }
+      }
+    },
+    "flat_hard-587": {
+      "summary": {
+        "queries": 2000,
+        "correct": 2000,
+        "right_trace": 2000,
+        "missing": 1000,
+        "wrong_accept": 0,
+        "false_miss": 0
+      },
+      "slices": {
+        "go_public_api": {
+          "queries": 2000,
+          "correct": 2000,
+          "right_trace": 2000,
+          "missing": 1000,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop3": {
+          "queries": 640,
+          "correct": 640,
+          "right_trace": 640,
+          "missing": 320,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 640,
+          "correct": 640,
+          "right_trace": 640,
+          "missing": 320,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop1": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop2": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "2-hop": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        }
+      }
+    },
+    "shared-109": {
+      "summary": {
+        "queries": 2000,
+        "correct": 2000,
+        "right_trace": 2000,
+        "missing": 1000,
+        "wrong_accept": 0,
+        "false_miss": 0
+      },
+      "slices": {
+        "go_public_api": {
+          "queries": 2000,
+          "correct": 2000,
+          "right_trace": 2000,
+          "missing": 1000,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop3": {
+          "queries": 640,
+          "correct": 640,
+          "right_trace": 640,
+          "missing": 320,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 640,
+          "correct": 640,
+          "right_trace": 640,
+          "missing": 320,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop1": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop2": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "2-hop": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        }
+      },
+      "fari": {
+        "calls": 3960,
+        "returned": 2960,
+        "abstentions": 1000,
+        "rejected_rows": 0,
+        "input_sha256": "33cdba00591d66a230fa3481c523cf9070e9c86c313db0e2dd02e9245117b627",
+        "output_sha256": "2f1b41cd49993eaa485ada13b0deb83e9c87a703da1ade8e32315ed559ce6ff4"
+      }
+    },
+    "shared-263": {
+      "summary": {
+        "queries": 2000,
+        "correct": 2000,
+        "right_trace": 2000,
+        "missing": 1000,
+        "wrong_accept": 0,
+        "false_miss": 0
+      },
+      "slices": {
+        "go_public_api": {
+          "queries": 2000,
+          "correct": 2000,
+          "right_trace": 2000,
+          "missing": 1000,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop3": {
+          "queries": 640,
+          "correct": 640,
+          "right_trace": 640,
+          "missing": 320,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 640,
+          "correct": 640,
+          "right_trace": 640,
+          "missing": 320,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop1": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop2": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "2-hop": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        }
+      }
+    },
+    "shared-587": {
+      "summary": {
+        "queries": 2000,
+        "correct": 2000,
+        "right_trace": 2000,
+        "missing": 1000,
+        "wrong_accept": 0,
+        "false_miss": 0
+      },
+      "slices": {
+        "go_public_api": {
+          "queries": 2000,
+          "correct": 2000,
+          "right_trace": 2000,
+          "missing": 1000,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop3": {
+          "queries": 640,
+          "correct": 640,
+          "right_trace": 640,
+          "missing": 320,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 640,
+          "correct": 640,
+          "right_trace": 640,
+          "missing": 320,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop1": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop2": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "2-hop": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        }
+      }
+    },
+    "easy-109": {
+      "summary": {
+        "queries": 2000,
+        "correct": 1995,
+        "right_trace": 1995,
+        "missing": 1000,
+        "wrong_accept": 5,
+        "false_miss": 0
+      },
+      "slices": {
+        "go_public_api": {
+          "queries": 2000,
+          "correct": 1995,
+          "right_trace": 1995,
+          "missing": 1000,
+          "wrong_accept": 5,
+          "false_miss": 0
+        },
+        "go_hop3": {
+          "queries": 640,
+          "correct": 637,
+          "right_trace": 637,
+          "missing": 320,
+          "wrong_accept": 3,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 640,
+          "correct": 637,
+          "right_trace": 637,
+          "missing": 320,
+          "wrong_accept": 3,
+          "false_miss": 0
+        },
+        "go_hop1": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop2": {
+          "queries": 680,
+          "correct": 678,
+          "right_trace": 678,
+          "missing": 340,
+          "wrong_accept": 2,
+          "false_miss": 0
+        },
+        "2-hop": {
+          "queries": 680,
+          "correct": 678,
+          "right_trace": 678,
+          "missing": 340,
+          "wrong_accept": 2,
+          "false_miss": 0
+        }
+      }
+    },
+    "easy-263": {
+      "summary": {
+        "queries": 2000,
+        "correct": 1993,
+        "right_trace": 1993,
+        "missing": 1000,
+        "wrong_accept": 7,
+        "false_miss": 0
+      },
+      "slices": {
+        "go_public_api": {
+          "queries": 2000,
+          "correct": 1993,
+          "right_trace": 1993,
+          "missing": 1000,
+          "wrong_accept": 7,
+          "false_miss": 0
+        },
+        "go_hop3": {
+          "queries": 640,
+          "correct": 635,
+          "right_trace": 635,
+          "missing": 320,
+          "wrong_accept": 5,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 640,
+          "correct": 635,
+          "right_trace": 635,
+          "missing": 320,
+          "wrong_accept": 5,
+          "false_miss": 0
+        },
+        "go_hop1": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop2": {
+          "queries": 680,
+          "correct": 678,
+          "right_trace": 678,
+          "missing": 340,
+          "wrong_accept": 2,
+          "false_miss": 0
+        },
+        "2-hop": {
+          "queries": 680,
+          "correct": 678,
+          "right_trace": 678,
+          "missing": 340,
+          "wrong_accept": 2,
+          "false_miss": 0
+        }
+      }
+    },
+    "easy-587": {
+      "summary": {
+        "queries": 2000,
+        "correct": 1990,
+        "right_trace": 1990,
+        "missing": 1000,
+        "wrong_accept": 10,
+        "false_miss": 0
+      },
+      "slices": {
+        "go_public_api": {
+          "queries": 2000,
+          "correct": 1990,
+          "right_trace": 1990,
+          "missing": 1000,
+          "wrong_accept": 10,
+          "false_miss": 0
+        },
+        "go_hop3": {
+          "queries": 640,
+          "correct": 635,
+          "right_trace": 635,
+          "missing": 320,
+          "wrong_accept": 5,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 640,
+          "correct": 635,
+          "right_trace": 635,
+          "missing": 320,
+          "wrong_accept": 5,
+          "false_miss": 0
+        },
+        "go_hop1": {
+          "queries": 680,
+          "correct": 678,
+          "right_trace": 678,
+          "missing": 340,
+          "wrong_accept": 2,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 680,
+          "correct": 678,
+          "right_trace": 678,
+          "missing": 340,
+          "wrong_accept": 2,
+          "false_miss": 0
+        },
+        "go_hop2": {
+          "queries": 680,
+          "correct": 677,
+          "right_trace": 677,
+          "missing": 340,
+          "wrong_accept": 3,
+          "false_miss": 0
+        },
+        "2-hop": {
+          "queries": 680,
+          "correct": 677,
+          "right_trace": 677,
+          "missing": 340,
+          "wrong_accept": 3,
+          "false_miss": 0
+        }
+      }
+    },
+    "flat-109": {
+      "summary": {
+        "queries": 2000,
+        "correct": 1999,
+        "right_trace": 1999,
+        "missing": 1000,
+        "wrong_accept": 1,
+        "false_miss": 0
+      },
+      "slices": {
+        "go_public_api": {
+          "queries": 2000,
+          "correct": 1999,
+          "right_trace": 1999,
+          "missing": 1000,
+          "wrong_accept": 1,
+          "false_miss": 0
+        },
+        "go_hop3": {
+          "queries": 640,
+          "correct": 640,
+          "right_trace": 640,
+          "missing": 320,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 640,
+          "correct": 640,
+          "right_trace": 640,
+          "missing": 320,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop1": {
+          "queries": 680,
+          "correct": 679,
+          "right_trace": 679,
+          "missing": 340,
+          "wrong_accept": 1,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 680,
+          "correct": 679,
+          "right_trace": 679,
+          "missing": 340,
+          "wrong_accept": 1,
+          "false_miss": 0
+        },
+        "go_hop2": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "2-hop": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        }
+      }
+    },
+    "flat-263": {
+      "summary": {
+        "queries": 2000,
+        "correct": 1996,
+        "right_trace": 1995,
+        "missing": 1000,
+        "wrong_accept": 3,
+        "false_miss": 1
+      },
+      "slices": {
+        "go_public_api": {
+          "queries": 2000,
+          "correct": 1996,
+          "right_trace": 1995,
+          "missing": 1000,
+          "wrong_accept": 3,
+          "false_miss": 1
+        },
+        "go_hop3": {
+          "queries": 640,
+          "correct": 636,
+          "right_trace": 635,
+          "missing": 320,
+          "wrong_accept": 3,
+          "false_miss": 1
+        },
+        "3-hop": {
+          "queries": 640,
+          "correct": 636,
+          "right_trace": 635,
+          "missing": 320,
+          "wrong_accept": 3,
+          "false_miss": 1
+        },
+        "go_hop1": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "go_hop2": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "2-hop": {
+          "queries": 680,
+          "correct": 680,
+          "right_trace": 680,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 0
+        }
+      }
+    },
+    "flat-587": {
+      "summary": {
+        "queries": 2000,
+        "correct": 1992,
+        "right_trace": 1992,
+        "missing": 1000,
+        "wrong_accept": 5,
+        "false_miss": 3
+      },
+      "slices": {
+        "go_public_api": {
+          "queries": 2000,
+          "correct": 1992,
+          "right_trace": 1992,
+          "missing": 1000,
+          "wrong_accept": 5,
+          "false_miss": 3
+        },
+        "go_hop3": {
+          "queries": 640,
+          "correct": 637,
+          "right_trace": 637,
+          "missing": 320,
+          "wrong_accept": 3,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 640,
+          "correct": 637,
+          "right_trace": 637,
+          "missing": 320,
+          "wrong_accept": 3,
+          "false_miss": 0
+        },
+        "go_hop1": {
+          "queries": 680,
+          "correct": 679,
+          "right_trace": 679,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 1
+        },
+        "1-hop": {
+          "queries": 680,
+          "correct": 679,
+          "right_trace": 679,
+          "missing": 340,
+          "wrong_accept": 0,
+          "false_miss": 1
+        },
+        "go_hop2": {
+          "queries": 680,
+          "correct": 676,
+          "right_trace": 676,
+          "missing": 340,
+          "wrong_accept": 2,
+          "false_miss": 2
+        },
+        "2-hop": {
+          "queries": 680,
+          "correct": 676,
+          "right_trace": 676,
+          "missing": 340,
+          "wrong_accept": 2,
+          "false_miss": 2
+        }
+      }
+    }
+  }
+}

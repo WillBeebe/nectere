@@ -1,0 +1,216 @@
+package swarm
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"runtime/pprof"
+	"slices"
+	"strconv"
+	"testing"
+	"time"
+)
+
+func TestParkedScale(t *testing.T) {
+	// Same fake language server as BenchmarkTaskBoundary. All coordination and stores are real.
+	t.Setenv(EnvSQLDSN, "")
+	t.Setenv(EnvSQLDriver, "")
+	t.Setenv(EnvStoreBackend, StoreBackendSQLite)
+	t.Setenv(EnvSQLiteLayout, SQLiteLayoutPerSwarm)
+	t.Setenv(EnvGoalStore, GoalStoreDefault)
+	t.Setenv(EnvCongestionPickerPath, "")
+	n, e := strconv.Atoi(os.Getenv("PROBE_TASKS"))
+	if e != nil || n < 3 || n > 50000 {
+		t.Fatal("tasks")
+	}
+	roster, e := strconv.Atoi(os.Getenv("PROBE_MEMBERS"))
+	if e != nil || roster < 3 || roster > 4096 {
+		t.Fatal("roster")
+	}
+	fan, e := strconv.Atoi(os.Getenv("PROBE_FAN"))
+	if e != nil || fan < 1 || fan >= n {
+		t.Fatal("fan")
+	}
+	root := t.TempDir()
+	barrier := os.Getenv("SYNC_INDEX") == "1"
+	stat := map[string]any{"sync_index": barrier, "mode": os.Getenv("MODE"), "tasks": n, "members": roster, "fan": fan}
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	heap := func() int64 {
+		runtime.GC()
+		var s runtime.MemStats
+		runtime.ReadMemStats(&s)
+		return int64(s.HeapAlloc)
+	}
+	used := func() int64 {
+		var b int64
+		check(filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if !d.IsDir() {
+				f, err := d.Info()
+				if err != nil {
+					return err
+				}
+				b += f.Size()
+			}
+			return nil
+		}))
+		return b
+	}
+	ms := func(key string, start time.Time) { stat[key+"_ms"] = float64(time.Since(start).Microseconds()) / 1000 }
+	base := heap()
+	ctx := context.Background()
+	open := func() *Manager {
+		m, err := NewManager(newFakeSwarmLS(), root, root, nil)
+		check(err)
+		m.SetTimingForTests(time.Hour, time.Hour)
+		return m
+	}
+	m := open()
+	defer func() {
+		if m != nil {
+			m.Close()
+		}
+	}()
+	const coord = "local-probe"
+	auto := false
+	req := InitSwarmRequest{Title: "Parked dependency profile", GoalPurpose: "Verify one handoff under load", CoordinatorConvID: coord, AutoSettle: false, AutoDispatch: &auto, DefaultWitnessCount: 1}
+	if roster > 2048 {
+		req.Recursion = &RecursionPolicy{MaxTreeMembers: 4096, MaxConcurrentActive: 4096}
+	}
+	snap, err := m.InitSwarm(ctx, req)
+	check(err)
+	id := snap.SwarmID
+	spawn := func(name, role string) *MemberRecord {
+		member, err := m.SpawnMember(ctx, SpawnMemberRequest{SwarmID: id, CallerConvID: coord, Name: name, Role: role, Brief: name, StartParked: true})
+		check(err)
+		return member
+	}
+	start := time.Now()
+	worker, witness := spawn("worker", RoleWorker), spawn("witness", RoleVerifier)
+	for i, left := 0, roster-3; left > 0; i++ {
+		count := min(2048, left)
+		members, err := m.SpawnMemberBatch(ctx, SpawnMemberBatchRequest{SwarmID: id, CallerConvID: coord, Name: fmt.Sprintf("extra%d", i), N: count, Role: RoleWorker, Brief: "Stand by for a task", StartParked: true})
+		check(err)
+		if len(members) != count {
+			t.Fatalf("spawned %d / %d", len(members), count)
+		}
+		left -= count
+	}
+	m.FlushDirty()
+	ms("spawn", start)
+	stat["roster_heap_delta"] = heap() - base
+	names := func(i int) string { return fmt.Sprintf("job-%06d", i) }
+	tasks := make([]CreateTaskRequest, n)
+	for i := range tasks {
+		tasks[i] = CreateTaskRequest{Name: names(i), Purpose: "Check one synthetic observation", AcceptanceCriteria: "Observation verified independently", Witnesses: []string{witness.Name}}
+		if i > 0 {
+			tasks[i].DependsOn = []PendingTaskDep{{TaskName: names((i - 1) / fan)}}
+		}
+	}
+	start = time.Now()
+	added, err := m.CreateTasksBatch(id, coord, tasks)
+	check(err)
+	if len(added) != n {
+		t.Fatalf("created %d / %d", len(added), n)
+	}
+	m.FlushDirty()
+	if barrier {
+		m.syncActiveConvsIndex()
+	}
+	ms("declare_flush", start)
+	tasks = nil
+	added = nil
+	ready, err := m.ReadyTasks(id)
+	check(err)
+	if len(ready) != 1 || ready[0] != names(0) {
+		t.Fatalf("initial ready %v", ready[:min(len(ready), 5)])
+	}
+	stat["parked_heap_delta"] = heap() - base
+	stat["parked_disk_bytes"] = used()
+	step := func(name string, fn func() error) {
+		start := time.Now()
+		check(fn())
+		ms(name, start)
+		if os.Getenv("MODE") == "check" {
+			m.FlushDirty()
+			m.syncActiveConvsIndex()
+		}
+	}
+	var prof *os.File
+	if d := os.Getenv("SCALE_PROFILE"); d != "" {
+		prof, err = os.CreateTemp(d, "handoff-*.pprof")
+		check(err)
+		defer prof.Close()
+		check(pprof.StartCPUProfile(prof))
+		defer func() {
+			if prof != nil {
+				pprof.StopCPUProfile()
+			}
+		}()
+	}
+	start = time.Now()
+	step("claim", func() error {
+		_, e := m.ClaimTask(ClaimTaskRequest{SwarmID: id, CallerConvID: coord, TaskName: names(0), Assignee: worker.Name, Witnesses: []string{witness.Name}})
+		return e
+	})
+	step("report", func() error {
+		_, e := m.ReportWork(ReportWorkRequest{SwarmID: id, CallerConvID: worker.ConversationID, TaskName: names(0), Content: "Synthetic observation verified.", Summary: "Completed output"})
+		return e
+	})
+	step("review", func() error {
+		_, e := m.WitnessReview(WitnessReviewRequest{SwarmID: id, CallerConvID: witness.ConversationID, TaskName: names(0), Assessment: "Verified output"})
+		return e
+	})
+	step("resolve", func() error {
+		_, e := m.ResolveTask(ResolveTaskRequest{SwarmID: id, CallerConvID: coord, TaskName: names(0), Outcome: "accept", Reason: "Independent review passed"})
+		return e
+	})
+	want := make([]string, fan)
+	for i := range want {
+		want[i] = names(i + 1)
+	}
+	verify := func() {
+		ready, err := m.ReadyTasks(id)
+		check(err)
+		slices.Sort(ready)
+		if !slices.Equal(ready, want) {
+			t.Fatalf("got %d ready, expected first %d", len(ready), fan)
+		}
+	}
+	verify()
+	m.FlushDirty()
+	if barrier {
+		m.syncActiveConvsIndex()
+	}
+	ms("handoff_flush", start)
+	if prof != nil {
+		pprof.StopCPUProfile()
+		prof = nil
+	}
+	stat["disk_after_bytes"] = used()
+	m.Close()
+	m = nil
+	start = time.Now()
+	m = open()
+	verify()
+	s, ok := m.GetSwarmReadOnly(id)
+	if !ok || len(s.Members) != roster || len(s.Tasks) != n {
+		t.Fatal("roster or tasks missing on restart")
+	}
+	ms("reopen_verify", start)
+	stat["ready_after_restart"] = fan
+	b, err := json.Marshal(stat)
+	check(err)
+	fmt.Println("SCALE", string(b))
+}

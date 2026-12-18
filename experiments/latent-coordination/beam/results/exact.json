@@ -1,0 +1,18 @@
+{
+  "fixtures": 1024,
+  "correct": 1024,
+  "timed_sweeps": 1000,
+  "transitions_per_decision": 39,
+  "prepacked": {
+    "mean_ns": 26.2657412109375,
+    "sweep_p50_ns_per_decision": 26.2451171875,
+    "sweep_p95_ns_per_decision": 32.0634765625,
+    "decisions_per_second": 38072407.39825698
+  },
+  "from_float32": {
+    "mean_ns": 36.3849697265625,
+    "sweep_p50_ns_per_decision": 35.7666015625,
+    "sweep_p95_ns_per_decision": 40.52734375,
+    "decisions_per_second": 27483876.103652753
+  }
+}

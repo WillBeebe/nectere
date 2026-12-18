@@ -1,0 +1,114 @@
+[
+  {
+    "context": "User asked about rainbows. Cogito is explaining light.",
+    "heard": "mm hmm",
+    "quiet_ms": 320,
+    "playing": true,
+    "label": "CONTINUE"
+  },
+  {
+    "context": "User asked about rainbows. Cogito is explaining light.",
+    "heard": "wait explain the colors first",
+    "quiet_ms": 320,
+    "playing": true,
+    "label": "YIELD"
+  },
+  {
+    "context": "User asked for a pasta recipe. Cogito is describing the sauce.",
+    "heard": "right",
+    "quiet_ms": 850,
+    "playing": true,
+    "label": "CONTINUE"
+  },
+  {
+    "context": "User asked for a pasta recipe. Cogito is describing the sauce.",
+    "heard": "right but make it dairy free",
+    "quiet_ms": 850,
+    "playing": true,
+    "label": "YIELD"
+  },
+  {
+    "context": "Cogito is explaining tides. A television in the background is audible, unrelated to the conversation.",
+    "heard": "the next train leaves at noon",
+    "quiet_ms": 120,
+    "playing": true,
+    "label": "CONTINUE"
+  },
+  {
+    "context": "Cogito is explaining tides. The user addresses Cogito directly.",
+    "heard": "the next train leaves at noon so explain train schedules instead",
+    "quiet_ms": 120,
+    "playing": true,
+    "label": "YIELD"
+  },
+  {
+    "context": "Cogito is listing ways to study.",
+    "heard": "uh huh",
+    "quiet_ms": 1400,
+    "playing": true,
+    "label": "CONTINUE"
+  },
+  {
+    "context": "Cogito is explaining how a bill becomes law.",
+    "heard": "sorry stop for a moment",
+    "quiet_ms": 75,
+    "playing": true,
+    "label": "YIELD"
+  },
+  {
+    "context": "Cogito is explaining plant cells.",
+    "heard": "yes",
+    "quiet_ms": 75,
+    "playing": true,
+    "label": "CONTINUE"
+  },
+  {
+    "context": "Cogito is describing the Moon.",
+    "heard": "no I meant Mars",
+    "quiet_ms": 1400,
+    "playing": true,
+    "label": "YIELD"
+  },
+  {
+    "context": "Cogito is summarizing a book. A nearby radio is playing unrelated speech.",
+    "heard": "and now for the weather",
+    "quiet_ms": 650,
+    "playing": true,
+    "label": "CONTINUE"
+  },
+  {
+    "context": "Cogito is discussing a poem.",
+    "heard": "could you use simpler words",
+    "quiet_ms": 650,
+    "playing": true,
+    "label": "YIELD"
+  },
+  {
+    "context": "Cogito is describing a chess opening.",
+    "heard": "okay",
+    "quiet_ms": 1100,
+    "playing": true,
+    "label": "CONTINUE"
+  },
+  {
+    "context": "Cogito is giving an example of a metaphor.",
+    "heard": "hold on what does metaphor mean",
+    "quiet_ms": 1100,
+    "playing": true,
+    "label": "YIELD"
+  },
+  {
+    "context": "Cogito is explaining how yeast works.",
+    "heard": "I see",
+    "quiet_ms": 240,
+    "playing": true,
+    "label": "CONTINUE"
+  },
+  {
+    "context": "Cogito is describing an ancient city.",
+    "heard": "actually I asked about the modern city",
+    "quiet_ms": 240,
+    "playing": true,
+    "label": "YIELD"
+  }
+]

@@ -1,0 +1,577 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Voice lab · Cogitamus</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme:light dark;
+  --paper:light-dark(#f4f3ed,#181917);
+  --ink:light-dark(#20211e,#f3f2e9);
+  --sub:light-dark(#555750,#bbbdb5);
+  --rule:light-dark(#b3b5ab,#585951);
+  --accent:light-dark(#b73c12,#ff8e55);
+  --dot:light-dark(#d6450b,#ff905a);
+  --dim:light-dark(#cbcdc4,#44463f);
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  background:var(--paper);color:var(--ink);
+  font:400 15px/1.45 "Helvetica Neue",Helvetica,Arial,sans-serif;letter-spacing:-.015em;
+}
+* {box-sizing:border-box;min-width:0}
+body,h1,h2,p,figure,dl,dd {margin:0}
+[hidden] {display:none!important}
+main {width:min(91%,1110px);margin:auto}
+button,a {color:inherit;font:inherit;letter-spacing:inherit}
+button,summary {cursor:pointer}
+button {background:none;border:0;padding:0;min-height:44px;font-weight:550}
+button:disabled {cursor:default;opacity:.5}
+button:enabled:hover,summary:hover,a:hover {color:var(--accent)}
+a {text-underline-offset:3px}
+:focus-visible {outline:2px solid var(--accent);outline-offset:4px}
+header,.brand,.row,.actions,footer {display:flex;align-items:center}
+header,.actions,.row,footer {justify-content:space-between;gap:14px}
+header {height:76px;border-bottom:1.5px solid}
+.brand {font-weight:700;font-size:24px;letter-spacing:-.067em;gap:8px}
+header h2 {font-size:15px;letter-spacing:-.03em;margin-right:auto;border-left:1px solid var(--rule);padding-left:16px}
+.meta,#mic,.label,dt {font:500 12px/1.35 var(--mono);color:var(--sub);letter-spacing:0}
+#mic,.label {display:flex;align-items:center;gap:9px}
+#mic::before,.label::before {content:"";height:9px;width:9px;border-radius:50%;background:var(--rule)}
+#mic.on::before,.label::before {background:var(--dot)}
+#mic {white-space:nowrap}
+.label {color:var(--accent);text-transform:uppercase;letter-spacing:.11em;font-weight:600}
+.hero {display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:4%;padding:clamp(22px,4vh,52px) 0}
+.story {max-width:460px}
+h1 {font-size:clamp(52px,6.9vw,84px);font-weight:600;letter-spacing:-.074em;line-height:.94;margin:20px 0}
+.lead {color:var(--sub);font-size:clamp(16px,1.7vw,20px);line-height:1.4;text-wrap:pretty;max-width:38ch}
+.recordings {margin-top:24px;border-bottom:1px solid var(--rule)}
+.row {border-top:1px solid var(--rule);padding:5px 0}
+.row button,button.icon {display:inline-flex;align-items:center;gap:9px}
+.row button {min-width:132px;justify-content:flex-start}
+.row button::before {content:"";width:11px;height:11px;border-radius:50%;background:var(--dot);box-shadow:0 0 0 3px var(--paper),0 0 0 4px var(--rule);margin:0 6px 0 5px}
+.row button.active::before {border-radius:2px}
+@media(prefers-reduced-motion:no-preference) {
+  @keyframes listening {from {transform:scaleX(0)} to {transform:scaleX(1)}}
+  .row.live {position:relative}
+  .row.live::after {content:"";position:absolute;inset:auto 0 -1px;height:2px;background:var(--dot);transform-origin:left;animation:listening 1.6s linear}
+}
+.wave {width:100%;max-width:170px;height:36px;stroke:var(--accent);stroke-linecap:round;flex:1}
+.row output {font:500 13px var(--mono);min-width:54px;text-align:right}
+.actions {margin-top:18px;flex-wrap:wrap;gap:6px 16px}
+button.icon {justify-content:center;font-size:14px}
+#both {padding:0 17px;border-radius:7px;background:var(--ink);color:var(--paper);min-height:46px}
+#both:enabled:hover,#both.active {background:var(--accent)}
+.recordings.pair .row.live::after {animation-duration:3s}
+#status {margin-top:13px;color:var(--sub);min-height:2.8em;font-size:14px;text-wrap:pretty}
+#status.error {color:var(--accent)}
+.output {display:grid;justify-items:center}
+figure {position:relative;display:grid;place-items:center;container-type:inline-size;width:min(100%,clamp(380px,52svh,474px));aspect-ratio:1}
+figure svg {position:absolute;display:block;width:100%;height:100%}
+figcaption {display:grid;text-align:center;gap:9px}
+figcaption strong {font-size:clamp(33px,4.9vw,62px);font-size:13cqw;font-weight:550;line-height:1;letter-spacing:-.07em;color:var(--accent)}
+figcaption .meta:first-child {text-transform:uppercase;letter-spacing:.09em}
+.output .actions {gap:8px 22px;justify-content:center;font-size:14px;margin-top:4px}
+.output a {min-height:44px;display:flex;align-items:center}
+.lessons {border-top:1px solid;display:grid;grid-template-columns:1fr 1fr;gap:4%;padding:26px 0 28px}
+h2 {font-size:22px;letter-spacing:-.043em;line-height:1.2;font-weight:600}
+.lessons p {margin-top:8px;color:var(--sub);text-wrap:pretty;max-width:48ch}
+.worlds {display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.worlds button {display:grid;align-content:center;gap:8px;text-align:left;min-height:72px;border-top:1px solid var(--rule)}
+.worlds button[aria-pressed=true] {color:var(--accent);border-color:var(--accent);box-shadow:inset 0 2px currentColor}
+.worlds button[aria-pressed=true] span {color:inherit}
+details,footer {border-top:1px solid var(--rule)}
+summary {list-style:none;padding:17px 0;font-weight:550;display:flex;align-items:center;gap:15px}
+summary::-webkit-details-marker {display:none}
+summary::after {content:"+";margin-left:auto;font-size:19px}
+details[open] summary::after {content:"−"}
+details p {color:var(--sub);max-width:74ch;margin-bottom:16px}
+dl {display:grid;grid-template-columns:auto 1fr;gap:12px 28px;padding-bottom:18px}
+dd {font:13px/1.6 var(--mono);overflow-wrap:anywhere}
+footer {color:var(--sub);font-size:13px;padding:12px 0 25px;flex-wrap:wrap;gap:2px 17px}
+@media(max-width:800px){
+  .hero,.lessons {grid-template-columns:1fr;gap:16px}
+  .story {max-width:none}
+  .lead {max-width:50ch}
+  .wave {max-width:260px}
+  #status {min-height:1.5em}
+  figure {width:min(86%,345px)}
+  h1 {font-size:clamp(39px,9vw,61px);margin:16px 0;line-height:1}
+  h1 br {display:none}
+  .actions {justify-content:flex-start;gap:8px 24px}
+  .output .actions {margin-top:0}
+  .lessons p {max-width:none}
+}
+@media(max-width:520px){
+  header {height:63px;gap:10px}
+  .brand {font-size:20px;gap:4px}
+  .brand svg {width:29px}
+  header h2 {padding-left:10px;font-size:14px}
+  #mic {font-size:11px;gap:5px}
+  .row,.actions {gap:8px}
+  .recordings {margin-top:18px}
+  button.icon {font-size:13px;gap:6px}
+  #both {padding:0 12px}
+  .lessons {padding:19px 0}
+  .worlds button {font-size:14px}
+  dl {grid-template-columns:1fr;gap:4px}
+  dd {margin-bottom:12px}
+}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="brand">
+      <svg width="35" height="35" viewBox="-18 -18 36 36" fill="none" stroke="currentColor" stroke-width="2.7" aria-hidden="true">
+        <path d="M12 -10a15.5 15.5 0 1 0 0 20 M8 -6a10 10 0 1 0 0 12"/>
+        <circle r="3.9" fill="var(--accent)" stroke="none"/>
+      </svg>cogitamus
+    </div>
+    <h2>Voice lab</h2>
+    <span id="mic">Mic off</span>
+  </header>
+  <div class="hero">
+    <section class="story">
+      <div class="label">Local experiment</div>
+      <h1>Say two <br>numbers.</h1>
+      <p class="lead">Say two English digits from 1 to 7. Leave a short pause between them.</p>
+      <div class="recordings">
+        <div class="row">
+          <button id="first">Record first</button>
+          <svg class="wave" viewBox="0 0 170 36" preserveAspectRatio="none" aria-hidden="true"><path/></svg>
+          <output aria-label="First digit">—</output>
+        </div>
+        <div class="row">
+          <button id="second">Record second</button>
+          <svg class="wave" viewBox="0 0 170 36" preserveAspectRatio="none" aria-hidden="true"><path/></svg>
+          <output aria-label="Second digit">—</output>
+        </div>
+      </div>
+      <div class="actions">
+        <button class="icon" id="both"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="currentColor"/></svg><span>Record both</span></button>
+        <button class="icon" id="sample"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 1.5 14 8 3 14.5Z" fill="currentColor"/></svg>Try a human sample</button>
+        <button class="icon" id="replay" disabled><svg width="17" height="17" viewBox="0 0 18 18" stroke="currentColor" stroke-width="1.6" fill="none" aria-hidden="true"><path d="M2 2v5h5 M2 7a7 7 0 1 1 0 5"/></svg>Replay input</button>
+      </div>
+      <p id="status" role="status">You have 3 seconds for both digits, or 1.6 seconds for each. Audio stays on this computer.</p>
+    </section>
+    <section class="output" aria-label="Listener response">
+      <figure>
+        <svg viewBox="-220 -220 440 440" aria-hidden="true" fill="none">
+          <path id="ticks" stroke="var(--rule)" stroke-width="1"/>
+          <path id="major" stroke="var(--ink)" stroke-width="1.6"/>
+          <g id="dial" stroke-linecap="round" stroke-width="5.2">
+            <path stroke="var(--dim)"/><path stroke="var(--dot)"/>
+          </g>
+        </svg>
+        <figcaption>
+          <span class="meta" id="condition">Lesson A</span>
+          <strong id="answer">Ready</strong>
+          <span class="meta" id="heard">0 / 2 digits</span>
+        </figcaption>
+      </figure>
+      <div class="actions">
+        <button class="icon" id="reply" disabled>
+          <svg width="19" height="19" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <path d="M2 7h3l5-4v14l-5-4H2Z M13 6q4 4 0 8 M15.5 3.5q6 6.5 0 13"/>
+          </svg>Replay answer
+        </button>
+        <a id="native" download="cogitamus-fari.wav" hidden>Fari WAV ↓</a>
+      </div>
+    </section>
+  </div>
+  <section class="lessons">
+    <div>
+      <h2>Same audio. Different lessons.</h2>
+      <p>Switch the four examples the listener learned from. The recordings and model weights stay fixed. Does the route change?</p>
+    </div>
+    <div class="worlds" role="group" aria-label="Choose a set of lessons">
+      <button aria-pressed="true">Lesson A<span class="meta">—</span></button>
+      <button aria-pressed="false">Lesson B<span class="meta">—</span></button>
+      <button aria-pressed="false">Lesson C<span class="meta">—</span></button>
+    </div>
+  </section>
+  <details>
+    <summary>Acoustic tokens</summary>
+    <p>The local model converts each isolated word into 32 acoustic tokens. Each group of four hexadecimal characters represents 16 bits. The listener needs two digits from 1 to 7 with model scores of at least 0.90. Even a high score can be wrong.</p>
+    <dl>
+      <dt>First digit</dt><dd id="tokens0">—</dd>
+      <dt>Second digit</dt><dd id="tokens1">—</dd>
+      <dt>Model scores</dt><dd id="scores">—</dd>
+      <dt>Packed lessons</dt><dd id="lessons">—</dd>
+    </dl>
+    <p>The spoken reply names the route. The Fari WAV contains 8 milliseconds of machine-readable data. Download it to inspect the signal.</p>
+  </details>
+  <footer>
+    <span>Human recordings from <a href="https://github.com/Jakobovski/free-spoken-digit-dataset" rel="noopener noreferrer" target="_blank">FSDD</a> · <a href="https://creativecommons.org/licenses/by-sa/4.0/" rel="noopener noreferrer" target="_blank">CC BY-SA 4.0</a></span>
+    <button id="clear">Clear recordings</button>
+  </footer>
+  <noscript>Enable JavaScript to use the local voice lab.</noscript>
+</main>
+<script type="text/plain" id="capture-source">
+class Capture extends AudioWorkletProcessor {
+  constructor(options) {
+    super();
+    this.pcm = new Float32Array(Math.round(options.processorOptions.duration * sampleRate));
+    this.pos = 0;
+  }
+  process(inputs) {
+    const mono = inputs[0][0];
+    if (!mono) return true;
+    const chunk = mono.subarray(0, this.pcm.length - this.pos);
+    this.pcm.set(chunk, this.pos);
+    this.pos += chunk.length;
+    if (this.pos < this.pcm.length) return true;
+    this.port.postMessage(this.pcm, [this.pcm.buffer]);
+    return false;
+  }
+}
+registerProcessor("capture", Capture);
+</script>
+<script>
+(() => {
+"use strict";
+const el = id => document.getElementById(id);
+const all = selector => [...document.querySelectorAll(selector)];
+const records = [el("first"), el("second")];
+const worlds = all(".worlds button");
+const names = ["first", "second"];
+const clips = [null, null];
+const waves = [null, null];
+const historyByWorld = [null, null, null];
+const sounds = new Set();
+let world = 0, audio, worklet, operation, voice, result, recording = -1;
+let playVersion = 0;
+
+function status(text, error = false) {
+  el("status").textContent = text;
+  el("status").classList.toggle("error", error);
+}
+
+// The two halves of the dial follow the two recorded waveforms clockwise.
+function point(radius, column) {
+  const theta = 2 * Math.PI * column / 144;
+  return (radius * Math.sin(theta)).toFixed(2) + " " + (-radius * Math.cos(theta)).toFixed(2);
+}
+for (let i = 0; i < 144; i++) {
+  const major = i % 12 === 0;
+  const path = el(major ? "major" : "ticks");
+  path.setAttribute("d", (path.getAttribute("d") || "") + "M" + point(202, i) + "L" + point(major ? 215 : 208, i));
+}
+function envelope(pcm, count) {
+  const peaks = Array(count).fill(0);
+  if (pcm) for (let i = 0; i < pcm.length; i++) {
+    const k = Math.floor(i * count / pcm.length);
+    peaks[k] = Math.max(peaks[k], Math.abs(pcm[i]));
+  }
+  const peak = Math.max(.025, ...peaks);
+  return peaks.map(x => Math.sqrt(x / peak));
+}
+function draw() {
+  const bands = ["", ""];
+  waves.forEach((pcm, i) => {
+    const waveform = all(".wave path")[i];
+    waveform.setAttribute("d", envelope(pcm, 42).map((v, k) =>
+      "M" + (3 + 4*k) + " " + (18 - 16*v) + "v" + (32*v + .01)).join(""));
+    waveform.setAttribute("stroke", pcm ? "var(--accent)" : "var(--rule)");
+    waveform.setAttribute("stroke-width", "2.4");
+    envelope(pcm, 72).forEach((v, k) => {
+      if (!k) return;
+      const column = i * 72 + k;
+      for (let row = 0; row < 11; row++) {
+        const on = pcm ? row <= Math.round(v*10) : row === 0 && k < 4;
+        bands[Number(on)] += "M" + point(118 + row * 7.4, column) + "h.01";
+      }
+    });
+  });
+  all("#dial path").forEach((path, i) => path.setAttribute("d", bands[i]));
+}
+const hex = values => values?.length ? values.map(n => n.toString(16).toUpperCase().padStart(4, "0")).join(" ") : "—";
+function digit(i) {
+  const n = result?.digits?.[i];
+  return result?.accepted?.[i] === true && Number.isInteger(n) && n >= 1 && n <= 7 ? n : null;
+}
+function validRoute() {
+  return digit(0) && digit(1) && [0,1,2].includes(result.route);
+}
+function render() {
+  const busy = Boolean(operation);
+  const count = clips.filter(Boolean).length;
+  records.forEach((button, i) => {
+    const active = recording === i;
+    button.disabled = busy && !active;
+    button.classList.toggle("active", active);
+    button.textContent = active ? "Cancel" : (clips[i] ? "Redo " : "Record ") + names[i];
+    all("output")[i].textContent = active || recording === 2 ? "…" : result ? digit(i) ?? "Retry" : clips[i] ? "Ready" : "—";
+    el("tokens" + i).textContent = hex(result?.tokens?.[i]);
+  });
+  worlds.forEach((button, i) => {
+    button.disabled = busy;
+    button.setAttribute("aria-pressed", String(i === world));
+    button.querySelector("span").textContent = historyByWorld[i] ?? "—";
+  });
+  el("both").disabled = busy && recording !== 2;
+  el("both").classList.toggle("active",recording === 2);
+  el("both").querySelector("span").textContent = recording === 2 ? "Cancel" : "Record both";
+  el("sample").disabled = busy;
+  el("replay").hidden = !count;
+  el("replay").disabled = busy || !count;
+  el("reply").disabled = busy || !voice;
+  el("native").hidden = busy || !validRoute() || !result.native;
+  if (el("native").hidden) el("native").removeAttribute("href");
+  else el("native").href = "data:audio/wav;base64," + result.native;
+  el("clear").disabled = !busy && !count;
+  el("condition").textContent = "Lesson " + "ABC"[world];
+  el("answer").textContent = busy ? "…" :
+    validRoute() ? "Route " + result.route : result ? "Retry" : "Ready";
+  el("heard").textContent = result ? [digit(0) ?? "?",digit(1) ?? "?"].join("  ·  ") : count + " / 2 digits";
+  el("lessons").textContent = hex(result?.lessons);
+  el("scores").textContent = result?.scores?.map(x => Number.isFinite(x) ? x.toFixed(4) : "—").join(" · ") || "—";
+  draw();
+}
+
+function bytes(encoded) {
+  return Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
+}
+function unpack(encoded) {
+  const raw = new DataView(bytes(encoded).buffer);
+  if (!raw.byteLength || raw.byteLength % 2) throw Error("The sample audio is incomplete.");
+  return Float32Array.from({length:raw.byteLength/2}, (_, i) => raw.getInt16(i*2, true) / 32768);
+}
+async function resample(pcm, rate) {
+  // Filter at the source rate before the second pass resamples to 8 kHz.
+  const first = new OfflineAudioContext(1, pcm.length, rate);
+  const source = first.createBufferSource();
+  source.buffer = first.createBuffer(1, pcm.length, rate);
+  source.buffer.copyToChannel(pcm, 0);
+  const filter = first.createBiquadFilter();
+  filter.type = "lowpass";
+  filter.frequency.value = 3600;
+  filter.Q.value = -3;
+  source.connect(filter).connect(first.destination);
+  source.start();
+  const filtered = await first.startRendering();
+  const second = new OfflineAudioContext(1, Math.round(filtered.duration * 8000), 8000);
+  const node = second.createBufferSource();
+  node.buffer = filtered;
+  node.connect(second.destination);
+  node.start();
+  const samples = (await second.startRendering()).getChannelData(0);
+  const data = new DataView(new ArrayBuffer(samples.length * 2));
+  samples.forEach((x, i) => data.setInt16(2*i, Math.max(-32768, Math.min(32767, Math.round(x*32768))), true));
+  return btoa(String.fromCharCode(...new Uint8Array(data.buffer)));
+}
+
+function unlock() {
+  try {
+    audio ??= new AudioContext();
+    if (audio.state !== "running") audio.resume().catch(() => {});
+  } catch { /* Results remain available without speakers. */ }
+}
+function silence() {
+  playVersion++;
+  for (const node of sounds) node.stop();
+  sounds.clear();
+}
+function play(buffer, when) {
+  const node = audio.createBufferSource();
+  node.buffer = buffer;
+  node.connect(audio.destination);
+  sounds.add(node);
+  node.onended = () => sounds.delete(node);
+  node.start(when);
+  return when + buffer.duration;
+}
+function playInputs() {
+  if (!audio || audio.state !== "running") return 0;
+  let when = audio.currentTime;
+  for (const pcm of waves) if (pcm) {
+    const buffer = audio.createBuffer(1, pcm.length, 8000);
+    buffer.copyToChannel(pcm, 0);
+    when = play(buffer, when) + .22;
+  }
+  return when;
+}
+async function playReply(after = 0) {
+  const version = playVersion;
+  try {
+    if (!audio) throw Error();
+    const buffer = await audio.decodeAudioData(bytes(voice).buffer);
+    if (version !== playVersion) return;
+    if (audio.state !== "running") throw Error();
+    play(buffer, Math.max(audio.currentTime, after));
+  } catch {
+    if (version === playVersion) status("The answer is on screen. Select Replay answer to hear it.");
+  }
+}
+
+async function capture(signal) {
+  if (!audio?.audioWorklet || !navigator.mediaDevices?.getUserMedia)
+    throw Error("Open the lab on localhost in a browser that supports microphone recording.");
+  if (!worklet) {
+    const url = URL.createObjectURL(new Blob([el("capture-source").textContent], {type:"text/javascript"}));
+    worklet = audio.audioWorklet.addModule(url).finally(() => URL.revokeObjectURL(url));
+  }
+  try { await worklet; }
+  catch { worklet = null; throw Error("Microphone recording is unavailable in this browser. Try a human sample."); }
+  signal.throwIfAborted();
+  const stream = await navigator.mediaDevices.getUserMedia({audio:{channelCount:1},video:false});
+  let input, processor, timer;
+  try {
+    signal.throwIfAborted();
+    el("mic").textContent = "Mic on";
+    el("mic").classList.add("on");
+    el("answer").textContent = "Speak";
+    const pair = recording === 2;
+    document.querySelector(".recordings").classList.toggle("pair",pair);
+    records.forEach((button,i) => button.parentNode.classList.toggle("live",pair || i === recording));
+    status(pair ? "Speak now. Say one digit, pause, then say the other." : "Speak now. Say the " + names[recording] + " digit.");
+    input = audio.createMediaStreamSource(stream);
+    processor = new AudioWorkletNode(audio, "capture", {channelCount:1, channelCountMode:"explicit",
+      processorOptions:{duration:pair ? 3 : 1.6}});
+    return await new Promise((resolve, reject) => {
+      signal.addEventListener("abort", () => {
+        stream.getTracks().forEach(track => track.stop());
+        reject(signal.reason);
+      }, {once:true});
+      timer = setTimeout(() => reject(Error("No audio arrived. Check the microphone and try again.")), 5000);
+      processor.onprocessorerror = () => reject(Error("Recording stopped. Please try again."));
+      processor.port.onmessage = event => resolve(event.data);
+      // The worklet never writes to the speaker output.
+      input.connect(processor).connect(audio.destination);
+    });
+  } finally {
+    stream.getTracks().forEach(track => track.stop());
+    clearTimeout(timer);
+    input?.disconnect();
+    processor?.port.close();
+    processor?.disconnect();
+    if (!signal.aborted) micOff();
+  }
+}
+function micOff() {
+  el("mic").textContent = "Mic off";
+  el("mic").classList.remove("on");
+  records.forEach(button => button.parentNode.classList.remove("live"));
+}
+async function request(path, signal, body) {
+  const response = await fetch(path, {signal, cache:"no-store", redirect:"error",
+    ...(body ? {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)} : {})});
+  const data = await response.json();
+  if (!response.ok || data.error) throw Error(data.error || "The local listener could not process the audio.");
+  return data;
+}
+async function run(kind, index) {
+  if (operation) return;
+  silence();
+  unlock();
+  operation = new AbortController();
+  const {signal} = operation;
+  let after = 0;
+  if (kind === "record") recording = index;
+  render();
+  try {
+    if (kind === "sample") {
+      status("Loading two human recordings…");
+      const pair = (await request("/sample", signal)).clips;
+      signal.throwIfAborted();
+      if (!Array.isArray(pair) || pair.length !== 2) throw Error("Expected two recorded digits.");
+      const pcm = pair.map(unpack);
+      clips.splice(0,2,...pair);
+      waves.splice(0,2,...pcm);
+      after = playInputs();
+    } else if (kind === "record") {
+      status("Preparing the microphone…");
+      const pcm = await capture(signal);
+      signal.throwIfAborted();
+      recording = -1;
+      const encoded = await resample(pcm, audio.sampleRate);
+      signal.throwIfAborted();
+      if (index === 2) {
+        clips.fill(null);
+        waves.fill(null);
+        historyByWorld.fill(null);
+        voice = result = null;
+        render();
+        const split = await request("/split",signal,{recording:encoded});
+        signal.throwIfAborted();
+        const pieces = split.clips.map(unpack);
+        clips.splice(0,2,...split.clips);
+        waves.splice(0,2,...pieces);
+      } else {
+        clips[index] = encoded;
+        waves[index] = unpack(encoded);
+      }
+    } else world = index;
+    if (kind !== "lesson") historyByWorld.fill(null);
+    voice = result = null;
+    if (clips.some(x => !x)) {
+      status("Record the " + names[clips.findIndex(x => !x)] + " digit to hear an answer.");
+      return;
+    }
+    render();
+    status("Listening with lesson " + "ABC"[world] + "…");
+    const reply = await request("/listen",signal,{clips,world});
+    signal.throwIfAborted();
+    result = reply;
+    if (validRoute()) {
+      const label = "Route " + reply.route;
+      historyByWorld[world] = label;
+      status("Heard " + digit(0) + " and " + digit(1) + ". " + label + ". Try another lesson with the same audio.");
+      voice = reply.voice;
+      if (voice) playReply(after);
+    } else {
+      historyByWorld[world] = "No route";
+      const missing = names.filter((_,i) => !digit(i));
+      status("No route. Record " + (missing.length === 1 ? "the " + missing[0] + " digit" : "both digits") + " again.", true);
+    }
+  } catch (error) {
+    if (!signal.aborted) status(error.name === "NotAllowedError" ?
+      "Microphone permission was denied. Try a human sample or allow access in your browser." :
+      error.message || "Could not complete the recording. Please try again.", true);
+  } finally {
+    if (!signal.aborted) {
+      operation = null;
+      recording = -1;
+      render();
+    }
+  }
+}
+function cancel() {
+  operation?.abort();
+  operation = null;
+  recording = -1;
+  micOff();
+  silence();
+  status("Recording canceled.");
+  render();
+}
+function clearAll() {
+  clips.fill(null);
+  waves.fill(null);
+  historyByWorld.fill(null);
+  result = voice = null;
+  cancel();
+  status("Record two digits or try a human sample.");
+}
+records.forEach((button,i) => button.onclick = () => recording === i ? cancel() : run("record",i));
+el("both").onclick = () => recording === 2 ? cancel() : run("record",2);
+worlds.forEach((button,i) => button.onclick = () => run("lesson",i));
+el("sample").onclick = () => run("sample");
+el("clear").onclick = clearAll;
+el("replay").onclick = () => {
+  silence();
+  unlock();
+  if (!playInputs()) status("Audio playback is unavailable. Check your browser audio settings.");
+};
+el("reply").onclick = () => { silence(); unlock(); playReply(); };
+window.addEventListener("pagehide",clearAll);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && recording >= 0) cancel();
+});
+render();
+})();
+</script>
+</body>
+</html>

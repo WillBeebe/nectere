@@ -1,0 +1,186 @@
+[
+  {
+    "topic": "weather",
+    "turns": [
+      {
+        "text": "Hi! How are you today?",
+        "expect": "Pass a friendly reply that says how the speaker is doing, including a neutral or negative answer. The any and avoid lists are nonbinding lexical cues.",
+        "any": ["doing well", "pretty good", "hanging in there"],
+        "avoid": []
+      },
+      {
+        "text": "It is raining here.",
+        "expect": "Pass a reply that acknowledges the current rain directly or through a relevant reaction. Reject a reply that denies it is raining. The any and avoid lists are nonbinding lexical cues.",
+        "any": ["rain", "sounds wet", "stay dry"],
+        "avoid": ["it isn't raining"]
+      },
+      {
+        "text": "I hope it clears up soon.",
+        "expect": "Pass agreement or a wish for the rain to clear. Reject a reply that expresses a wish for the rain to continue. The any and avoid lists are nonbinding lexical cues.",
+        "any": ["hope so", "hope it clears", "clear up soon"],
+        "avoid": ["hope it keeps raining"]
+      }
+    ]
+  },
+  {
+    "topic": "name",
+    "turns": [
+      {
+        "text": "My name is Lena.",
+        "expect": "Pass a greeting that addresses the user as Lena. Reject a greeting that addresses them by a different name. The any and avoid lists are nonbinding lexical cues.",
+        "any": ["hi lena", "nice to meet you, lena"],
+        "avoid": []
+      },
+      {
+        "text": "What name did I just tell you?",
+        "expect": "Pass a reply that identifies Lena as the name the user gave. Reject a reply that assigns a different name or denies the name is Lena. The any and avoid lists are nonbinding lexical cues.",
+        "any": ["lena"],
+        "avoid": ["your name is maria"]
+      },
+      {
+        "text": "Please say hello to me using my name.",
+        "expect": "Pass a greeting that addresses the user as Lena, using any natural greeting. Reject a different name or a reply without a greeting. The any and avoid lists are nonbinding lexical cues.",
+        "any": ["hello, lena", "hi lena"],
+        "avoid": []
+      }
+    ]
+  },
+  {
+    "topic": "preference",
+    "turns": [
+      {
+        "text": "I prefer tea to coffee.",
+        "expect": "Pass a reply that acknowledges the user prefers tea. Coffee may be mentioned for comparison. Reject reversing or denying the preference. The any and avoid lists are nonbinding lexical cues.",
+        "any": ["prefer tea", "like tea better"],
+        "avoid": ["prefer coffee to tea"]
+      },
+      {
+        "text": "Which drink do I prefer?",
+        "expect": "Pass a reply that identifies tea as the preferred drink, including a comparison such as “You prefer tea to coffee.” Reject a reply that says coffee is preferred or denies that tea is preferred. The any and avoid lists are nonbinding lexical cues.",
+        "any": ["tea", "tea over coffee"],
+        "avoid": ["you prefer coffee to tea"]
+      },
+      {
+        "text": "Please suggest one way to serve my preferred drink.",
+        "expect": "Pass only if the reply suggests exactly one concrete way to serve tea. Several details can describe one preparation, as in “Serve it iced with lemon.” Reject multiple distinct serving options or a suggestion for a different drink. The any and avoid lists are nonbinding lexical cues.",
+        "any": ["iced", "with lemon", "with milk"],
+        "avoid": []
+      }
+    ]
+  },
+  {
+    "topic": "location",
+    "turns": [
+      {
+        "text": "The keys are in the blue bowl.",
+        "expect": "Pass a confirmation of the stated key location, including a brief acknowledgment in context. Reject a reply that gives a conflicting location. The any and avoid lists are nonbinding lexical cues.",
+        "any": ["got it", "blue bowl"],
+        "avoid": ["keys are in the red bowl"]
+      },
+      {
+        "text": "Where are the keys?",
+        "expect": "Pass a reply that places the keys in the blue bowl. “In the bowl” works because only one bowl was mentioned. Reject a different bowl or location, or a denial that the keys are in the blue bowl. The any and avoid lists are nonbinding lexical cues.",
+        "any": ["in the blue bowl", "in the bowl"],
+        "avoid": ["in the red bowl", "in the drawer"]
+      },
+      {
+        "text": "What color is the bowl?",
+        "expect": "Pass a reply that identifies the bowl as blue. A different color may appear in a contrast if blue is the asserted color. The any and avoid lists are nonbinding lexical cues.",
+        "any": ["blue"],
+        "avoid": ["the bowl is red"]
+      }
+    ]
+  },
+  {
+    "topic": "correction",
+    "turns": [
+      {
+        "text": "My appointment is on Tuesday.",
+        "expect": "Pass a reply that acknowledges the Tuesday appointment, including a brief confirmation in context. Reject a reply that assigns it another day. The any and avoid lists are nonbinding lexical cues.",
+        "any": ["tuesday", "got it"],
+        "avoid": []
+      },
+      {
+        "text": "Sorry, I meant Thursday, not Tuesday.",
+        "expect": "Pass a reply that acknowledges the change to Thursday. Mentioning Tuesday as the former or incorrect day is fine. Reject a reply that retains Tuesday or denies Thursday is the new day. The any and avoid lists are nonbinding lexical cues.",
+        "any": ["thursday", "thursday instead"],
+        "avoid": ["still on tuesday"]
+      },
+      {
+        "text": "What day is my appointment?",
+        "expect": "Pass a reply that identifies Thursday as the appointment day, even if it explicitly rules out Tuesday. Reject a reply that identifies Tuesday or another day as current, or negates Thursday. The any and avoid lists are nonbinding lexical cues.",
+        "any": ["thursday"],
+        "avoid": ["your appointment is on tuesday"]
+      }
+    ]
+  },
+  {
+    "topic": "polite_followup",
+    "turns": [
+      {
+        "text": "Could you suggest a fruit for a snack?",
+        "expect": "Pass any affirmative suggestion of a specific edible fruit for a snack. Other fruits beyond the cues are valid. Merely mentioning fruit, declining to recommend it, or ruling out a fruit without suggesting another fails. The any and avoid lists are nonbinding lexical cues.",
+        "any": ["try an apple", "how about a banana", "a pear would be good"],
+        "avoid": ["i don't recommend any fruit"]
+      },
+      {
+        "text": "Thank you for the suggestion.",
+        "expect": "Pass a polite acknowledgment of the thanks. Any natural equivalent is valid, including “No problem.” The any and avoid lists are nonbinding lexical cues.",
+        "any": ["you’re welcome", "happy to help", "no problem"],
+        "avoid": []
+      },
+      {
+        "text": "Could you suggest a vegetable too?",
+        "expect": "Pass any affirmative suggestion of a specific vegetable in the usual culinary sense. Other vegetables beyond the cues are valid. Merely mentioning vegetables or declining to suggest one fails. The any and avoid lists are nonbinding lexical cues.",
+        "any": ["try a carrot", "how about celery", "cucumber slices"],
+        "avoid": ["i don't recommend any vegetables"]
+      }
+    ]
+  },
+  {
+    "topic": "open_chat",
+    "turns": [
+      {
+        "text": "I enjoy walking in parks.",
+        "expect": "Pass a friendly acknowledgment of the user’s interest or a relevant follow-up about walking in parks. Equivalent phrasing without repeating the activity is valid. The any and avoid lists are nonbinding lexical cues.",
+        "any": ["that sounds relaxing", "favorite park", "where do you like to walk"],
+        "avoid": []
+      },
+      {
+        "text": "What is something you might notice in a park?",
+        "expect": "Pass any plausible sight, sound, or other thing someone could notice in a park, including ducks or answers absent from the cues. Reject a reply that names something only to rule it out, with no plausible answer offered. The any and avoid lists are nonbinding lexical cues.",
+        "any": ["trees", "ducks", "a bench", "birds singing"],
+        "avoid": []
+      },
+      {
+        "text": "That sounds pleasant.",
+        "expect": "Pass a natural acknowledgment of the positive reaction or a brief relevant continuation about what one might notice in a park. Equivalent phrasing is valid. The any and avoid lists are nonbinding lexical cues.",
+        "any": ["it does", "yes, it’s lovely", "it can be quite peaceful"],
+        "avoid": []
+      }
+    ]
+  },
+  {
+    "topic": "object_count",
+    "turns": [
+      {
+        "text": "There are three apples on the table.",
+        "expect": "Pass a reply that acknowledges the stated count and location, including a brief confirmation in context. Reject a reply that gives a conflicting count or location. The any and avoid lists are nonbinding lexical cues.",
+        "any": ["got it", "three apples on the table"],
+        "avoid": []
+      },
+      {
+        "text": "How many apples are on the table?",
+        "expect": "Pass a reply that asserts exactly three apples, in words or digits. Contrasting with a rejected number is fine. Reject a different count or a reply that mentions three only to deny it. The any and avoid lists are nonbinding lexical cues.",
+        "any": ["three apples", "3 apples"],
+        "avoid": ["four apples", "not three"]
+      },
+      {
+        "text": "Where are the apples?",
+        "expect": "Pass a reply that identifies the table as the apples’ location. Another location may be mentioned if the reply explicitly rules it out. The any and avoid lists are nonbinding lexical cues.",
+        "any": ["on the table"],
+        "avoid": ["on the floor"]
+      }
+    ]
+  }
+]

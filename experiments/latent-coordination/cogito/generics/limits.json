@@ -1,0 +1,170 @@
+{
+  "109": {
+    "unknown": {
+      "episodes": 1024,
+      "empty": 723,
+      "unresolved": 0,
+      "validation": {
+        "0": {
+          "false_identifications": 301,
+          "endpoint_hits": 328,
+          "endpoint_total": 4816
+        },
+        "1": {
+          "false_identifications": 32,
+          "endpoint_hits": 28,
+          "endpoint_total": 512
+        },
+        "2": {
+          "false_identifications": 1,
+          "endpoint_hits": 2,
+          "endpoint_total": 16
+        },
+        "4": {
+          "false_identifications": 0,
+          "endpoint_hits": 0,
+          "endpoint_total": 0
+        },
+        "16": {
+          "false_identifications": 0,
+          "endpoint_hits": 0,
+          "endpoint_total": 0
+        }
+      }
+    },
+    "width": {
+      "16": {
+        "worst_impostor": -6.263712406158447,
+        "wrong_accept": false,
+        "chunked_wrong_accept": false
+      },
+      "32": {
+        "worst_impostor": -3.7329294681549072,
+        "wrong_accept": false,
+        "chunked_wrong_accept": false
+      },
+      "64": {
+        "worst_impostor": 1.328634262084961,
+        "wrong_accept": true,
+        "chunked_wrong_accept": false
+      },
+      "128": {
+        "worst_impostor": 11.451765060424805,
+        "wrong_accept": true,
+        "chunked_wrong_accept": false
+      }
+    }
+  },
+  "263": {
+    "unknown": {
+      "episodes": 1024,
+      "empty": 424,
+      "unresolved": 0,
+      "validation": {
+        "0": {
+          "false_identifications": 600,
+          "endpoint_hits": 631,
+          "endpoint_total": 9600
+        },
+        "1": {
+          "false_identifications": 49,
+          "endpoint_hits": 48,
+          "endpoint_total": 784
+        },
+        "2": {
+          "false_identifications": 3,
+          "endpoint_hits": 5,
+          "endpoint_total": 48
+        },
+        "4": {
+          "false_identifications": 0,
+          "endpoint_hits": 0,
+          "endpoint_total": 0
+        },
+        "16": {
+          "false_identifications": 0,
+          "endpoint_hits": 0,
+          "endpoint_total": 0
+        }
+      }
+    },
+    "width": {
+      "16": {
+        "worst_impostor": -5.738956451416016,
+        "wrong_accept": false,
+        "chunked_wrong_accept": false
+      },
+      "32": {
+        "worst_impostor": -3.214416027069092,
+        "wrong_accept": false,
+        "chunked_wrong_accept": false
+      },
+      "64": {
+        "worst_impostor": 1.8346633911132812,
+        "wrong_accept": true,
+        "chunked_wrong_accept": false
+      },
+      "128": {
+        "worst_impostor": 11.932822227478027,
+        "wrong_accept": true,
+        "chunked_wrong_accept": false
+      }
+    }
+  },
+  "587": {
+    "unknown": {
+      "episodes": 1024,
+      "empty": 444,
+      "unresolved": 0,
+      "validation": {
+        "0": {
+          "false_identifications": 580,
+          "endpoint_hits": 584,
+          "endpoint_total": 9280
+        },
+        "1": {
+          "false_identifications": 46,
+          "endpoint_hits": 42,
+          "endpoint_total": 736
+        },
+        "2": {
+          "false_identifications": 1,
+          "endpoint_hits": 1,
+          "endpoint_total": 16
+        },
+        "4": {
+          "false_identifications": 0,
+          "endpoint_hits": 0,
+          "endpoint_total": 0
+        },
+        "16": {
+          "false_identifications": 0,
+          "endpoint_hits": 0,
+          "endpoint_total": 0
+        }
+      }
+    },
+    "width": {
+      "16": {
+        "worst_impostor": -6.062697410583496,
+        "wrong_accept": false,
+        "chunked_wrong_accept": false
+      },
+      "32": {
+        "worst_impostor": -3.547168731689453,
+        "wrong_accept": false,
+        "chunked_wrong_accept": false
+      },
+      "64": {
+        "worst_impostor": 1.4838886260986328,
+        "wrong_accept": true,
+        "chunked_wrong_accept": false
+      },
+      "128": {
+        "worst_impostor": 11.546002388000488,
+        "wrong_accept": true,
+        "chunked_wrong_accept": false
+      }
+    }
+  }
+}

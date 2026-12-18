@@ -1,0 +1,20 @@
+[
+  {
+    "seed": 109,
+    "parameters": 25,
+    "last_mse": 0.00037844976759515703,
+    "sha256": "f26e524276c991f7a3be6d38a84e9854720814f2585b562eeb2867fa6f9a1337"
+  },
+  {
+    "seed": 263,
+    "parameters": 25,
+    "last_mse": 0.006013082340359688,
+    "sha256": "0a279018d14df7cb37c13c9b0f1aa6373f42dfd910dfb8c09baf3aa752de1c1a"
+  },
+  {
+    "seed": 587,
+    "parameters": 25,
+    "last_mse": 0.003205323126167059,
+    "sha256": "f159dca1f812f5768f6629392cb2ddfe270a48e57d690e95e8daa0f64f9a5287"
+  }
+]

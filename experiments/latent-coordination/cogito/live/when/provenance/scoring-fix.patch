@@ -1,0 +1,106 @@
+--- run_gpu.py
++++ run_gpu.py
+@@ -101,7 +101,7 @@
+     def decisions(rows):
+         logits = torch.cat([scores(batch(rows[i:i+8])) for i in range(0,len(rows),8)])
+         prob = logits.softmax(-1)
+-        return [{"raw": LABELS[int(p.argmax())],
++        return [{"raw": LABELS[p.index(max(p))],
+                  "action": max(LABELS[3:] if r["playing"] else LABELS[:3],
+                                key=lambda l: p[LABELS.index(l)]),
+                  "p": [round(x, 6) for x in p]} for r,p in zip(rows, prob.tolist())]
+@@ -115,47 +115,53 @@
+                 layers=cfg.num_hidden_layers, kv_heads=cfg.num_key_value_heads,
+                 head_dim=cfg.head_dim, source={p:digest(p) for p in ["run_gpu.py","policy.py"]})
+     print("loaded",meta, flush=True)
+-    meta["profile"] = profile(model, encode(train[0]))
+-    publish("profile.json",meta)
+-    layers = list(range(cfg.num_hidden_layers-8,cfg.num_hidden_layers))
+-    config = peft.LoraConfig(r=8, lora_alpha=16, target_modules=["q_proj","v_proj"],
+-                            layers_to_transform=layers, task_type="CAUSAL_LM",lora_dropout=0.0)
+-    model = peft.get_peft_model(model, config)
+-    model.train()
+-    params = [p for p in model.parameters() if p.requires_grad]
+-    opt = torch.optim.AdamW(params,lr=0.00015)
+-    meta["trained"]=sum(p.numel() for p in params)
+-    losses = []
+-    torch.cuda.reset_peak_memory_stats()
+-    training_start=time.monotonic()
+-    for i in range(0,len(train),8):
+-        rows=train[i:i+8]
+-        targets=torch.tensor([LABELS.index(r["label"]) for r in rows],device="cuda")
+-        opt.zero_grad(set_to_none=True)
+-        loss = torch.nn.functional.cross_entropy(scores(batch(rows)),targets)
+-        if not torch.isfinite(loss):
+-            raise ValueError("nonfinite loss")
+-        loss.backward()
+-        torch.nn.utils.clip_grad_norm_(params,1.0)
+-        opt.step()
+-        losses.append(round(loss.item(), 6))
+-        if len(losses)%15==0:print("step",len(losses),statistics.mean(losses[-15:]),flush=True)
+-    model.eval()
+-    meta.update(steps=len(losses),losses=losses,train_peak_bytes=torch.cuda.max_memory_allocated(),
+-                train_seconds=round(time.monotonic()-training_start,2))
+-    model.save_pretrained("adapter", safe_serialization=True,save_embedding_layers=False)
+-    meta["adapter_sha256"]=digest("adapter/adapter_model.safetensors")
+-    with torch.no_grad():
+-        for count in [1,16,100]:
+-            xs=batch(train[:count])
+-            latency=[]
+-            for j in range(8):
+-                _, ms=timed(lambda: scores(xs).argmax(dim=1))
+-                if j:latency.append(round(ms,4))
+-            meta["batch_"+str(count)] = dict(**quantiles(latency),samples=latency,
+-                                            tokens_per_row=xs["input_ids"].shape[1])
+-    meta["seconds_before_evaluation"]=round(time.monotonic()-start,2)
+-    publish("trained.json",meta)
++    if Path("trained.json").exists():
++        recorded=json.loads(Path("trained.json").read_text())
++        assert recorded["adapter_sha256"]==digest("adapter/adapter_model.safetensors")
++        assert recorded["model"]==name
++        model = peft.PeftModel.from_pretrained(model,"adapter").eval()
++    else:
++        meta["profile"] = profile(model, encode(train[0]))
++        publish("profile.json",meta)
++        layers = list(range(cfg.num_hidden_layers-8,cfg.num_hidden_layers))
++        config = peft.LoraConfig(r=8, lora_alpha=16, target_modules=["q_proj","v_proj"],
++                                layers_to_transform=layers, task_type="CAUSAL_LM",lora_dropout=0.0)
++        model = peft.get_peft_model(model, config)
++        model.train()
++        params = [p for p in model.parameters() if p.requires_grad]
++        opt = torch.optim.AdamW(params,lr=0.00015)
++        meta["trained"]=sum(p.numel() for p in params)
++        losses = []
++        torch.cuda.reset_peak_memory_stats()
++        training_start=time.monotonic()
++        for i in range(0,len(train),8):
++            rows=train[i:i+8]
++            targets=torch.tensor([LABELS.index(r["label"]) for r in rows],device="cuda")
++            opt.zero_grad(set_to_none=True)
++            loss = torch.nn.functional.cross_entropy(scores(batch(rows)),targets)
++            if not torch.isfinite(loss):
++                raise ValueError("nonfinite loss")
++            loss.backward()
++            torch.nn.utils.clip_grad_norm_(params,1.0)
++            opt.step()
++            losses.append(round(loss.item(), 6))
++            if len(losses)%15==0:print("step",len(losses),statistics.mean(losses[-15:]),flush=True)
++        model.eval()
++        meta.update(steps=len(losses),losses=losses,train_peak_bytes=torch.cuda.max_memory_allocated(),
++                    train_seconds=round(time.monotonic()-training_start,2))
++        model.save_pretrained("adapter", safe_serialization=True,save_embedding_layers=False)
++        meta["adapter_sha256"]=digest("adapter/adapter_model.safetensors")
++        with torch.no_grad():
++            for count in [1,16,100]:
++                xs=batch(train[:count])
++                latency=[]
++                for j in range(8):
++                    _, ms=timed(lambda: scores(xs).argmax(dim=1))
++                    if j:latency.append(round(ms,4))
++                meta["batch_"+str(count)] = dict(**quantiles(latency),samples=latency,
++                                                tokens_per_row=xs["input_ids"].shape[1])
++        meta["seconds_before_evaluation"]=round(time.monotonic()-start,2)
++        publish("trained.json",meta)
+     done = set()
+     print("ready for panels",flush=True)
+     while time.monotonic()-start < 1800:

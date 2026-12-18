@@ -1,0 +1,115 @@
+{
+  "platform": "Darwin arm64",
+  "sqlite": "3.54.1",
+  "python": "3.15.2",
+  "cases": [
+    {
+      "records": 1000,
+      "source_bytes": 98304,
+      "fresh": {
+        "rows": 1000,
+        "watermark": 1100,
+        "ms": 0.4573
+      },
+      "resume": {
+        "rows": 100,
+        "watermark": 1100,
+        "ms": 0.4417
+      },
+      "cache_bytes": 77824,
+      "verified_records_per_reader": 1000,
+      "lookup": {
+        "0": {
+          "samples": 2000,
+          "mean_rows": 1,
+          "p50_us": 2.75,
+          "p95_us": 2.916
+        },
+        "1": {
+          "samples": 500,
+          "mean_rows": 5.0,
+          "p50_us": 8.208,
+          "p95_us": 8.5
+        },
+        "3": {
+          "samples": 500,
+          "mean_rows": 81.84,
+          "p50_us": 108.167,
+          "p95_us": 114.583
+        }
+      }
+    },
+    {
+      "records": 100000,
+      "source_bytes": 8806400,
+      "fresh": {
+        "rows": 100000,
+        "watermark": 110000,
+        "ms": 46.1921
+      },
+      "resume": {
+        "rows": 10000,
+        "watermark": 110000,
+        "ms": 35.5327
+      },
+      "cache_bytes": 6922240,
+      "verified_records_per_reader": 100000,
+      "lookup": {
+        "0": {
+          "samples": 2000,
+          "mean_rows": 1,
+          "p50_us": 3.875,
+          "p95_us": 4.708
+        },
+        "1": {
+          "samples": 500,
+          "mean_rows": 5,
+          "p50_us": 9.667,
+          "p95_us": 11.041
+        },
+        "3": {
+          "samples": 500,
+          "mean_rows": 82.74,
+          "p50_us": 118.0,
+          "p95_us": 121.042
+        }
+      }
+    },
+    {
+      "records": 1000000,
+      "source_bytes": 89767936,
+      "fresh": {
+        "rows": 1000000,
+        "watermark": 1100000,
+        "ms": 412.4997
+      },
+      "resume": {
+        "rows": 100000,
+        "watermark": 1100000,
+        "ms": 282.9735
+      },
+      "cache_bytes": 70639616,
+      "verified_records_per_reader": 1000000,
+      "lookup": {
+        "0": {
+          "samples": 2000,
+          "mean_rows": 1,
+          "p50_us": 5.125,
+          "p95_us": 6.0
+        },
+        "1": {
+          "samples": 500,
+          "mean_rows": 5,
+          "p50_us": 13.291,
+          "p95_us": 15.584
+        },
+        "3": {
+          "samples": 500,
+          "mean_rows": 82.99,
+          "p50_us": 126.541,
+          "p95_us": 135.292
+        }
+      }
+    }
+  ]
+}

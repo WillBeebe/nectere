@@ -1,0 +1,5 @@
+Tasks / members / fan-out: 18688:3:2
+=== RUN   TestParkedScale
+    parkedscale_test.go:122: nexum GoalStore.Apply(batch 256 tasks starting "job-018432"): nex: checkpoint size limit exceeded
+--- FAIL: TestParkedScale (8.26s)
+FAIL

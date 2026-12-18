@@ -1,0 +1,13 @@
+{
+  "fine_tune_type": "lora",
+  "num_layers": 12,
+  "lora_parameters": {
+    "keys": [
+      "self_attn.q_proj",
+      "self_attn.v_proj"
+    ],
+    "rank": 8,
+    "scale": 2,
+    "dropout": 0
+  }
+}

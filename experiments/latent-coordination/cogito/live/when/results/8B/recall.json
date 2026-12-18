@@ -1,0 +1,638 @@
+{
+  "model": "Qwen/Qwen3-8B",
+  "configured_max": 40960,
+  "rows": [
+    {
+      "gap": 0,
+      "mode": "english",
+      "correct": 9,
+      "trials": [
+        {
+          "seed": 0,
+          "tokens": 218,
+          "predicted": 0,
+          "expected": 0
+        },
+        {
+          "seed": 1,
+          "tokens": 218,
+          "predicted": 1,
+          "expected": 1
+        },
+        {
+          "seed": 2,
+          "tokens": 218,
+          "predicted": 0,
+          "expected": 2
+        },
+        {
+          "seed": 3,
+          "tokens": 218,
+          "predicted": 3,
+          "expected": 3
+        },
+        {
+          "seed": 4,
+          "tokens": 218,
+          "predicted": 0,
+          "expected": 0
+        },
+        {
+          "seed": 5,
+          "tokens": 218,
+          "predicted": 2,
+          "expected": 1
+        },
+        {
+          "seed": 6,
+          "tokens": 218,
+          "predicted": 2,
+          "expected": 2
+        },
+        {
+          "seed": 7,
+          "tokens": 218,
+          "predicted": 0,
+          "expected": 3
+        },
+        {
+          "seed": 8,
+          "tokens": 218,
+          "predicted": 0,
+          "expected": 0
+        },
+        {
+          "seed": 9,
+          "tokens": 218,
+          "predicted": 1,
+          "expected": 1
+        },
+        {
+          "seed": 10,
+          "tokens": 218,
+          "predicted": 2,
+          "expected": 2
+        },
+        {
+          "seed": 11,
+          "tokens": 218,
+          "predicted": 3,
+          "expected": 3
+        }
+      ]
+    },
+    {
+      "gap": 0,
+      "mode": "triples",
+      "correct": 5,
+      "trials": [
+        {
+          "seed": 0,
+          "tokens": 197,
+          "predicted": 0,
+          "expected": 0
+        },
+        {
+          "seed": 1,
+          "tokens": 197,
+          "predicted": 0,
+          "expected": 1
+        },
+        {
+          "seed": 2,
+          "tokens": 197,
+          "predicted": 0,
+          "expected": 2
+        },
+        {
+          "seed": 3,
+          "tokens": 197,
+          "predicted": 0,
+          "expected": 3
+        },
+        {
+          "seed": 4,
+          "tokens": 197,
+          "predicted": 0,
+          "expected": 0
+        },
+        {
+          "seed": 5,
+          "tokens": 197,
+          "predicted": 0,
+          "expected": 1
+        },
+        {
+          "seed": 6,
+          "tokens": 197,
+          "predicted": 2,
+          "expected": 2
+        },
+        {
+          "seed": 7,
+          "tokens": 197,
+          "predicted": 0,
+          "expected": 3
+        },
+        {
+          "seed": 8,
+          "tokens": 197,
+          "predicted": 0,
+          "expected": 0
+        },
+        {
+          "seed": 9,
+          "tokens": 197,
+          "predicted": 0,
+          "expected": 1
+        },
+        {
+          "seed": 10,
+          "tokens": 197,
+          "predicted": 2,
+          "expected": 2
+        },
+        {
+          "seed": 11,
+          "tokens": 197,
+          "predicted": 2,
+          "expected": 3
+        }
+      ]
+    },
+    {
+      "gap": 32,
+      "mode": "english",
+      "correct": 9,
+      "trials": [
+        {
+          "seed": 0,
+          "tokens": 634,
+          "predicted": 0,
+          "expected": 0
+        },
+        {
+          "seed": 1,
+          "tokens": 634,
+          "predicted": 1,
+          "expected": 1
+        },
+        {
+          "seed": 2,
+          "tokens": 634,
+          "predicted": 2,
+          "expected": 2
+        },
+        {
+          "seed": 3,
+          "tokens": 634,
+          "predicted": 3,
+          "expected": 3
+        },
+        {
+          "seed": 4,
+          "tokens": 634,
+          "predicted": 0,
+          "expected": 0
+        },
+        {
+          "seed": 5,
+          "tokens": 634,
+          "predicted": 1,
+          "expected": 1
+        },
+        {
+          "seed": 6,
+          "tokens": 634,
+          "predicted": 3,
+          "expected": 2
+        },
+        {
+          "seed": 7,
+          "tokens": 634,
+          "predicted": 0,
+          "expected": 3
+        },
+        {
+          "seed": 8,
+          "tokens": 634,
+          "predicted": 0,
+          "expected": 0
+        },
+        {
+          "seed": 9,
+          "tokens": 634,
+          "predicted": 1,
+          "expected": 1
+        },
+        {
+          "seed": 10,
+          "tokens": 634,
+          "predicted": 2,
+          "expected": 2
+        },
+        {
+          "seed": 11,
+          "tokens": 634,
+          "predicted": 2,
+          "expected": 3
+        }
+      ]
+    },
+    {
+      "gap": 32,
+      "mode": "triples",
+      "correct": 1,
+      "trials": [
+        {
+          "seed": 0,
+          "tokens": 517,
+          "predicted": 3,
+          "expected": 0
+        },
+        {
+          "seed": 1,
+          "tokens": 517,
+          "predicted": 0,
+          "expected": 1
+        },
+        {
+          "seed": 2,
+          "tokens": 517,
+          "predicted": 0,
+          "expected": 2
+        },
+        {
+          "seed": 3,
+          "tokens": 517,
+          "predicted": 0,
+          "expected": 3
+        },
+        {
+          "seed": 4,
+          "tokens": 517,
+          "predicted": 0,
+          "expected": 0
+        },
+        {
+          "seed": 5,
+          "tokens": 517,
+          "predicted": 0,
+          "expected": 1
+        },
+        {
+          "seed": 6,
+          "tokens": 517,
+          "predicted": 0,
+          "expected": 2
+        },
+        {
+          "seed": 7,
+          "tokens": 517,
+          "predicted": 0,
+          "expected": 3
+        },
+        {
+          "seed": 8,
+          "tokens": 517,
+          "predicted": 3,
+          "expected": 0
+        },
+        {
+          "seed": 9,
+          "tokens": 517,
+          "predicted": 0,
+          "expected": 1
+        },
+        {
+          "seed": 10,
+          "tokens": 517,
+          "predicted": 0,
+          "expected": 2
+        },
+        {
+          "seed": 11,
+          "tokens": 517,
+          "predicted": 0,
+          "expected": 3
+        }
+      ]
+    },
+    {
+      "gap": 128,
+      "mode": "english",
+      "correct": 6,
+      "trials": [
+        {
+          "seed": 0,
+          "tokens": 1882,
+          "predicted": 3,
+          "expected": 0
+        },
+        {
+          "seed": 1,
+          "tokens": 1882,
+          "predicted": 0,
+          "expected": 1
+        },
+        {
+          "seed": 2,
+          "tokens": 1882,
+          "predicted": 2,
+          "expected": 2
+        },
+        {
+          "seed": 3,
+          "tokens": 1882,
+          "predicted": 3,
+          "expected": 3
+        },
+        {
+          "seed": 4,
+          "tokens": 1882,
+          "predicted": 0,
+          "expected": 0
+        },
+        {
+          "seed": 5,
+          "tokens": 1882,
+          "predicted": 1,
+          "expected": 1
+        },
+        {
+          "seed": 6,
+          "tokens": 1882,
+          "predicted": 3,
+          "expected": 2
+        },
+        {
+          "seed": 7,
+          "tokens": 1882,
+          "predicted": 0,
+          "expected": 3
+        },
+        {
+          "seed": 8,
+          "tokens": 1882,
+          "predicted": 0,
+          "expected": 0
+        },
+        {
+          "seed": 9,
+          "tokens": 1882,
+          "predicted": 0,
+          "expected": 1
+        },
+        {
+          "seed": 10,
+          "tokens": 1882,
+          "predicted": 2,
+          "expected": 2
+        },
+        {
+          "seed": 11,
+          "tokens": 1882,
+          "predicted": 2,
+          "expected": 3
+        }
+      ]
+    },
+    {
+      "gap": 128,
+      "mode": "triples",
+      "correct": 2,
+      "trials": [
+        {
+          "seed": 0,
+          "tokens": 1477,
+          "predicted": 2,
+          "expected": 0
+        },
+        {
+          "seed": 1,
+          "tokens": 1477,
+          "predicted": 0,
+          "expected": 1
+        },
+        {
+          "seed": 2,
+          "tokens": 1477,
+          "predicted": 0,
+          "expected": 2
+        },
+        {
+          "seed": 3,
+          "tokens": 1477,
+          "predicted": 0,
+          "expected": 3
+        },
+        {
+          "seed": 4,
+          "tokens": 1477,
+          "predicted": 0,
+          "expected": 0
+        },
+        {
+          "seed": 5,
+          "tokens": 1477,
+          "predicted": 0,
+          "expected": 1
+        },
+        {
+          "seed": 6,
+          "tokens": 1477,
+          "predicted": 0,
+          "expected": 2
+        },
+        {
+          "seed": 7,
+          "tokens": 1477,
+          "predicted": 0,
+          "expected": 3
+        },
+        {
+          "seed": 8,
+          "tokens": 1477,
+          "predicted": 3,
+          "expected": 0
+        },
+        {
+          "seed": 9,
+          "tokens": 1477,
+          "predicted": 0,
+          "expected": 1
+        },
+        {
+          "seed": 10,
+          "tokens": 1477,
+          "predicted": 2,
+          "expected": 2
+        },
+        {
+          "seed": 11,
+          "tokens": 1477,
+          "predicted": 0,
+          "expected": 3
+        }
+      ]
+    },
+    {
+      "gap": 512,
+      "mode": "english",
+      "correct": 4,
+      "trials": [
+        {
+          "seed": 0,
+          "tokens": 6874,
+          "predicted": 0,
+          "expected": 0
+        },
+        {
+          "seed": 1,
+          "tokens": 6874,
+          "predicted": 0,
+          "expected": 1
+        },
+        {
+          "seed": 2,
+          "tokens": 6874,
+          "predicted": 0,
+          "expected": 2
+        },
+        {
+          "seed": 3,
+          "tokens": 6874,
+          "predicted": 0,
+          "expected": 3
+        },
+        {
+          "seed": 4,
+          "tokens": 6874,
+          "predicted": 0,
+          "expected": 0
+        },
+        {
+          "seed": 5,
+          "tokens": 6874,
+          "predicted": 0,
+          "expected": 1
+        },
+        {
+          "seed": 6,
+          "tokens": 6874,
+          "predicted": 3,
+          "expected": 2
+        },
+        {
+          "seed": 7,
+          "tokens": 6874,
+          "predicted": 0,
+          "expected": 3
+        },
+        {
+          "seed": 8,
+          "tokens": 6874,
+          "predicted": 0,
+          "expected": 0
+        },
+        {
+          "seed": 9,
+          "tokens": 6874,
+          "predicted": 0,
+          "expected": 1
+        },
+        {
+          "seed": 10,
+          "tokens": 6874,
+          "predicted": 2,
+          "expected": 2
+        },
+        {
+          "seed": 11,
+          "tokens": 6874,
+          "predicted": 0,
+          "expected": 3
+        }
+      ]
+    },
+    {
+      "gap": 512,
+      "mode": "triples",
+      "correct": 2,
+      "trials": [
+        {
+          "seed": 0,
+          "tokens": 5317,
+          "predicted": 2,
+          "expected": 0
+        },
+        {
+          "seed": 1,
+          "tokens": 5317,
+          "predicted": 0,
+          "expected": 1
+        },
+        {
+          "seed": 2,
+          "tokens": 5317,
+          "predicted": 0,
+          "expected": 2
+        },
+        {
+          "seed": 3,
+          "tokens": 5317,
+          "predicted": 0,
+          "expected": 3
+        },
+        {
+          "seed": 4,
+          "tokens": 5317,
+          "predicted": 0,
+          "expected": 0
+        },
+        {
+          "seed": 5,
+          "tokens": 5317,
+          "predicted": 0,
+          "expected": 1
+        },
+        {
+          "seed": 6,
+          "tokens": 5317,
+          "predicted": 0,
+          "expected": 2
+        },
+        {
+          "seed": 7,
+          "tokens": 5317,
+          "predicted": 0,
+          "expected": 3
+        },
+        {
+          "seed": 8,
+          "tokens": 5317,
+          "predicted": 3,
+          "expected": 0
+        },
+        {
+          "seed": 9,
+          "tokens": 5317,
+          "predicted": 0,
+          "expected": 1
+        },
+        {
+          "seed": 10,
+          "tokens": 5317,
+          "predicted": 2,
+          "expected": 2
+        },
+        {
+          "seed": 11,
+          "tokens": 5317,
+          "predicted": 0,
+          "expected": 3
+        }
+      ]
+    }
+  ]
+}

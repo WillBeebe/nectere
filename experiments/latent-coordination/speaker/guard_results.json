@@ -1,0 +1,103 @@
+{
+  "bundle_sha256": "2dce2e41b1773e6a23bc7637cb1cea9c9ee1f18e01c43947d3427ab424f02b14",
+  "pairs": {
+    "dialogues": 1536,
+    "conflicts": 512,
+    "model": {
+      "matches": 1024,
+      "false_matches": 0,
+      "disputes": 512,
+      "abstentions": 0,
+      "match_precision": 1.0
+    },
+    "literal": {
+      "matches": 1024,
+      "false_matches": 0,
+      "disputes": 512,
+      "abstentions": 0,
+      "match_precision": 1.0
+    },
+    "familiar_only": {
+      "matches": 1024,
+      "false_matches": 0,
+      "disputes": 512,
+      "abstentions": 0,
+      "match_precision": 1.0
+    }
+  },
+  "new": {
+    "dialogues": 1536,
+    "conflicts": 512,
+    "model": {
+      "matches": 1101,
+      "false_matches": 77,
+      "disputes": 435,
+      "abstentions": 0,
+      "match_precision": 0.930064
+    },
+    "literal": {
+      "matches": 1024,
+      "false_matches": 0,
+      "disputes": 435,
+      "abstentions": 77,
+      "match_precision": 1.0
+    },
+    "familiar_only": {
+      "matches": 512,
+      "false_matches": 0,
+      "disputes": 435,
+      "abstentions": 589,
+      "match_precision": 1.0
+    }
+  },
+  "two": {
+    "dialogues": 1536,
+    "conflicts": 512,
+    "model": {
+      "matches": 512,
+      "false_matches": 0,
+      "disputes": 1024,
+      "abstentions": 0,
+      "match_precision": 1.0
+    },
+    "literal": {
+      "matches": 512,
+      "false_matches": 0,
+      "disputes": 1024,
+      "abstentions": 0,
+      "match_precision": 1.0
+    },
+    "familiar_only": {
+      "matches": 512,
+      "false_matches": 0,
+      "disputes": 1024,
+      "abstentions": 0,
+      "match_precision": 1.0
+    }
+  },
+  "hidden_twins": {
+    "dialogues": 1024,
+    "conflicts": 512,
+    "model": {
+      "matches": 1024,
+      "false_matches": 512,
+      "disputes": 0,
+      "abstentions": 0,
+      "match_precision": 0.5
+    },
+    "literal": {
+      "matches": 1024,
+      "false_matches": 512,
+      "disputes": 0,
+      "abstentions": 0,
+      "match_precision": 0.5
+    },
+    "familiar_only": {
+      "matches": 1024,
+      "false_matches": 512,
+      "disputes": 0,
+      "abstentions": 0,
+      "match_precision": 0.5
+    }
+  }
+}

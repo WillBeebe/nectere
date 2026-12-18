@@ -1,0 +1,9 @@
+# Before measuring
+
+Test whether a learned transition model can reuse the same weights to search several steps ahead, and how much of its advantage survives pruning. Use a synthetic instance of a three-voice hedge. Keep every action, score, signature and input local to the experiment.
+
+One event has eight binary checks. Each of three proposals describes which checks it needs, satisfies and invalidates. A missing prerequisite makes a move inert. A checked item may be lost after a later change. The goal is the most checked items within three moves, breaking ties in favor of earlier completion. A branch may stop at any depth after its first move. This creates useful intermediate moves and distracting immediate gains. All outcomes are observable in the simulator for supervision. An exact solver is available and is the upper bound.
+
+Compare a greedy rule, a neural ranker trained directly on final values and a neural transition model with a shared hidden state, trained on the intermediate states. Search the learned model exhaustively or prune to two leaders after each of the first two levels. Count a correct choice if it reaches the best achievable score when completed optimally. Also report accuracy on unique winners and on the subset where the greedy choice fails. These are tests of the first decision. A later action still needs a new observation and evaluation.
+
+Use three predetermined seeds for small models. The first supplies export fixtures. Evaluate on fresh synthetic programs and a harder distribution with a held-out starting count and higher invalidation rate. Keep test sizes and training budgets fixed within each comparison. Report latency separately from efficacy, including the exact simulator, native model and signed message costs. This is an offline analogue of a Fari hedge. There is no permission, real work or settlement.

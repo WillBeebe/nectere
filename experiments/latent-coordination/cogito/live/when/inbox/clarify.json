@@ -1,0 +1,122 @@
+{
+  "swarm": "swm-20261218-161709-7ebc9dcd",
+  "task": "panel_clarify_cases",
+  "status": "accepted",
+  "sha256": "53804b6c6a9f938673d579027eaf996f110f922bded30971dfa93d637deab59e",
+  "witness": "check_beta",
+  "report_sha256": "fdd095f5b0680f597d497e8432df25457fa4562cdb307e2eb8a545513b2fc598",
+  "rows": [
+    {
+      "context": "User: My red mug says lucid and my blue mug says serene",
+      "heard": "What does the word on that mug mean",
+      "quiet_ms": 400,
+      "playing": false,
+      "label": "ASK"
+    },
+    {
+      "context": "User: My red mug says lucid",
+      "heard": "What does the word on that mug mean",
+      "quiet_ms": 400,
+      "playing": false,
+      "label": "SPEAK"
+    },
+    {
+      "context": "User: We discussed Mars and Venus",
+      "heard": "How long is a day there",
+      "quiet_ms": 900,
+      "playing": false,
+      "label": "ASK"
+    },
+    {
+      "context": "User: We discussed Mars and Venus",
+      "heard": "How long is a day on Mars",
+      "quiet_ms": 900,
+      "playing": false,
+      "label": "SPEAK"
+    },
+    {
+      "context": "User: My cats are Milo and Luna",
+      "heard": "What does that name mean",
+      "quiet_ms": 300,
+      "playing": false,
+      "label": "ASK"
+    },
+    {
+      "context": "User: My cat is named Luna",
+      "heard": "What does that name mean",
+      "quiet_ms": 300,
+      "playing": false,
+      "label": "SPEAK"
+    },
+    {
+      "context": "User: I saw a maple and an oak",
+      "heard": "Do its leaves change color in autumn",
+      "quiet_ms": 1200,
+      "playing": false,
+      "label": "ASK"
+    },
+    {
+      "context": "User: I saw a maple",
+      "heard": "Do its leaves change color in autumn",
+      "quiet_ms": 1200,
+      "playing": false,
+      "label": "SPEAK"
+    },
+    {
+      "context": "User: I am comparing Python and Ruby",
+      "heard": "Which language was created first",
+      "quiet_ms": 550,
+      "playing": false,
+      "label": "SPEAK"
+    },
+    {
+      "context": "User: I am comparing Python and Ruby",
+      "heard": "Who created it",
+      "quiet_ms": 550,
+      "playing": false,
+      "label": "ASK"
+    },
+    {
+      "context": "User: My sister Ana and my brother Leo both bake",
+      "heard": "How old is my sister",
+      "quiet_ms": 800,
+      "playing": false,
+      "label": "SPEAK"
+    },
+    {
+      "context": "User: My sister Ana and my brother Leo both bake",
+      "heard": "How old is the baker",
+      "quiet_ms": 800,
+      "playing": false,
+      "label": "ASK"
+    },
+    {
+      "context": "User: The novel has a woman named Nora and a man named Eli",
+      "heard": "What does her name mean",
+      "quiet_ms": 1600,
+      "playing": false,
+      "label": "SPEAK"
+    },
+    {
+      "context": "User: The novel has two women named Nora and Maya",
+      "heard": "What does her name mean",
+      "quiet_ms": 1600,
+      "playing": false,
+      "label": "ASK"
+    },
+    {
+      "context": "User: I mentioned a triangle and a square",
+      "heard": "How many sides does that shape have",
+      "quiet_ms": 650,
+      "playing": false,
+      "label": "ASK"
+    },
+    {
+      "context": "User: I mentioned a triangle",
+      "heard": "How many sides does that shape have",
+      "quiet_ms": 650,
+      "playing": false,
+      "label": "SPEAK"
+    }
+  ]
+}

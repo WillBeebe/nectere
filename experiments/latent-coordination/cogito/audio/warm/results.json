@@ -1,0 +1,3352 @@
+{
+  "frozen_weights": "390384bf320ff26a249b6ee8edb83bc1284380274213117e67fe7c35d2962c68",
+  "results": {
+    "240": {
+      "summary": {
+        "exact": 6,
+        "early": 4,
+        "correct_route": 6,
+        "total": 10,
+        "realtime": false,
+        "stable_vs_end_ms": {
+          "count": 6,
+          "median": -100.0,
+          "max": 20,
+          "min": -140
+        }
+      },
+      "cases": [
+        {
+          "end_ms": 3080,
+          "final": "the first number is three the second number is seven",
+          "slots": [
+            3,
+            7
+          ],
+          "route": 2,
+          "changes": [
+            {
+              "ms": 20,
+              "text": "",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 120,
+              "text": "the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 420,
+              "text": "the first",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 720,
+              "text": "the first number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 900,
+              "text": "the first number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1040,
+              "text": "the first number is two",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1100,
+              "text": "the first number is three",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1500,
+              "text": "the first number is three the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1940,
+              "text": "the first number is three the second",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2240,
+              "text": "the first number is three the second number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2400,
+              "text": "the first number is three the second number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2740,
+              "text": "the first number is three the second number is seven",
+              "slots": [
+                3,
+                7
+              ],
+              "route": 2
+            }
+          ],
+          "name": "Samantha-normal",
+          "pcm_sha256": "9e853e606b5375a4b06b32a769111d8f9003d98929a1f5506d48de97e525f2d1",
+          "expected": [
+            3,
+            7
+          ],
+          "speech_end_ms": 2840,
+          "early": false,
+          "exact": true,
+          "correct_route": true,
+          "stable_vs_end_ms": -100
+        },
+        {
+          "end_ms": 4040,
+          "final": "the first number is one the second number is five",
+          "slots": [
+            1,
+            5
+          ],
+          "route": 0,
+          "changes": [
+            {
+              "ms": 20,
+              "text": "",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 120,
+              "text": "the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 420,
+              "text": "the first",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 720,
+              "text": "the first number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 900,
+              "text": "the first number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1020,
+              "text": "the first number is two",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1140,
+              "text": "the first number is one",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2500,
+              "text": "the first number is one the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2940,
+              "text": "the first number is one the second",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 3240,
+              "text": "the first number is one the second number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 3400,
+              "text": "the first number is one the second number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 3820,
+              "text": "the first number is one the second number is five",
+              "slots": [
+                1,
+                5
+              ],
+              "route": 0
+            }
+          ],
+          "name": "Samantha-pause",
+          "pcm_sha256": "553adac532b9e03c25d765b5225eb7cafea3b2e15aaca16b8b446f32b67c65be",
+          "expected": [
+            1,
+            5
+          ],
+          "speech_end_ms": 3800,
+          "early": false,
+          "exact": true,
+          "correct_route": true,
+          "stable_vs_end_ms": 20
+        },
+        {
+          "end_ms": 4720,
+          "final": "the first number is three the second number is one no make that seven",
+          "slots": [
+            3,
+            7
+          ],
+          "route": 2,
+          "changes": [
+            {
+              "ms": 20,
+              "text": "",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 120,
+              "text": "the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 420,
+              "text": "the first",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 720,
+              "text": "the first number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 900,
+              "text": "the first number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1040,
+              "text": "the first number is two",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1100,
+              "text": "the first number is three",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1500,
+              "text": "the first number is three the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1940,
+              "text": "the first number is three the second",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2240,
+              "text": "the first number is three the second number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2400,
+              "text": "the first number is three the second number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2640,
+              "text": "the first number is three the second number is one",
+              "slots": [
+                3,
+                1
+              ],
+              "route": 1
+            },
+            {
+              "ms": 3160,
+              "text": "the first number is three the second number is one no",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 3860,
+              "text": "the first number is three the second number is one no make",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 4040,
+              "text": "the first number is three the second number is one no make that",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 4380,
+              "text": "the first number is three the second number is one no make that seven",
+              "slots": [
+                3,
+                7
+              ],
+              "route": 2
+            }
+          ],
+          "name": "Samantha-quick_fix",
+          "pcm_sha256": "6cb486a9699883c326bd37e33f926781e7eb8b7b9b8b1b7fed3daeaf34d15cd3",
+          "expected": [
+            3,
+            7
+          ],
+          "speech_end_ms": 4480,
+          "early": false,
+          "exact": true,
+          "correct_route": true,
+          "stable_vs_end_ms": -100
+        },
+        {
+          "end_ms": 3020,
+          "final": "the first number is one the second number is two",
+          "slots": [
+            1,
+            2
+          ],
+          "route": 0,
+          "changes": [
+            {
+              "ms": 20,
+              "text": "",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 120,
+              "text": "the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 420,
+              "text": "the first",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 720,
+              "text": "the first number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 900,
+              "text": "the first number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1020,
+              "text": "the first number is two",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1140,
+              "text": "the first number is one",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1500,
+              "text": "the first number is one the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1940,
+              "text": "the first number is one the second",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2240,
+              "text": "the first number is one the second number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2400,
+              "text": "the first number is one the second number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2580,
+              "text": "the first number is one the second number is two",
+              "slots": [
+                1,
+                2
+              ],
+              "route": 0
+            }
+          ],
+          "name": "Samantha-late_fix",
+          "pcm_sha256": "156afef12e3c44e01c896354ec445d6c76718ae8e99938f96196e3b153a1319c",
+          "expected": [
+            1,
+            7
+          ],
+          "speech_end_ms": 4880,
+          "early": true,
+          "exact": false,
+          "correct_route": false
+        },
+        {
+          "end_ms": 3460,
+          "final": "the first number is three the second number is seven",
+          "slots": [
+            3,
+            7
+          ],
+          "route": 2,
+          "changes": [
+            {
+              "ms": 20,
+              "text": "",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 120,
+              "text": "the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 420,
+              "text": "the first",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 720,
+              "text": "the first number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 900,
+              "text": "the first number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1040,
+              "text": "the first number is two",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1100,
+              "text": "the first number is three",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1880,
+              "text": "the first number is three the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2320,
+              "text": "the first number is three the second",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2620,
+              "text": "the first number is three the second number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2780,
+              "text": "the first number is three the second number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 3120,
+              "text": "the first number is three the second number is seven",
+              "slots": [
+                3,
+                7
+              ],
+              "route": 2
+            }
+          ],
+          "name": "Samantha-change_back",
+          "pcm_sha256": "cb00be800c85d8dec8cadf9b66acaf03bb6769f7556721abf2fa38a1680ccd0a",
+          "expected": [
+            3,
+            1
+          ],
+          "speech_end_ms": 5020,
+          "early": true,
+          "exact": false,
+          "correct_route": false
+        },
+        {
+          "end_ms": 3200,
+          "final": "the first number is three the second number is seven",
+          "slots": [
+            3,
+            7
+          ],
+          "route": 2,
+          "changes": [
+            {
+              "ms": 20,
+              "text": "",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 120,
+              "text": "the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 460,
+              "text": "the first",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 780,
+              "text": "the first number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 920,
+              "text": "the first number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1100,
+              "text": "the first number is two",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1180,
+              "text": "the first number is three",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1640,
+              "text": "the first number is three the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2060,
+              "text": "the first number is three the second",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2340,
+              "text": "the first number is three the second number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2480,
+              "text": "the first number is three the second number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2820,
+              "text": "the first number is three the second number is seven",
+              "slots": [
+                3,
+                7
+              ],
+              "route": 2
+            }
+          ],
+          "name": "Karen-normal",
+          "pcm_sha256": "aae976387f6d77139fcc0d32068856ae67ed8cf72a0c157ceace4f0995a2d623",
+          "expected": [
+            3,
+            7
+          ],
+          "speech_end_ms": 2960,
+          "early": false,
+          "exact": true,
+          "correct_route": true,
+          "stable_vs_end_ms": -140
+        },
+        {
+          "end_ms": 4100,
+          "final": "the first number is one the second number is five",
+          "slots": [
+            1,
+            5
+          ],
+          "route": 0,
+          "changes": [
+            {
+              "ms": 20,
+              "text": "",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 120,
+              "text": "the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 460,
+              "text": "the first",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 780,
+              "text": "the first number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 920,
+              "text": "the first number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1120,
+              "text": "the first number is one",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2520,
+              "text": "the first number is one the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2940,
+              "text": "the first number is one the second",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 3220,
+              "text": "the first number is one the second number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 3360,
+              "text": "the first number is one the second number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 3780,
+              "text": "the first number is one the second number is five",
+              "slots": [
+                1,
+                5
+              ],
+              "route": 0
+            }
+          ],
+          "name": "Karen-pause",
+          "pcm_sha256": "14d2bca3d4798ef92d3c28e221592d286bf3629734b6ed851d7cfdfb772ba381",
+          "expected": [
+            1,
+            5
+          ],
+          "speech_end_ms": 3860,
+          "early": false,
+          "exact": true,
+          "correct_route": true,
+          "stable_vs_end_ms": -80
+        },
+        {
+          "end_ms": 4880,
+          "final": "the first number is three the second number is one no make that seven",
+          "slots": [
+            3,
+            7
+          ],
+          "route": 2,
+          "changes": [
+            {
+              "ms": 20,
+              "text": "",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 120,
+              "text": "the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 460,
+              "text": "the first",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 780,
+              "text": "the first number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 920,
+              "text": "the first number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1100,
+              "text": "the first number is two",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1180,
+              "text": "the first number is three",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1640,
+              "text": "the first number is three the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2060,
+              "text": "the first number is three the second",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2340,
+              "text": "the first number is three the second number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2480,
+              "text": "the first number is three the second number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2700,
+              "text": "the first number is three the second number is one",
+              "slots": [
+                3,
+                1
+              ],
+              "route": 1
+            },
+            {
+              "ms": 3260,
+              "text": "the first number is three the second number is one no",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 4000,
+              "text": "the first number is three the second number is one no make",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 4160,
+              "text": "the first number is three the second number is one no make that",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 4500,
+              "text": "the first number is three the second number is one no make that seven",
+              "slots": [
+                3,
+                7
+              ],
+              "route": 2
+            }
+          ],
+          "name": "Karen-quick_fix",
+          "pcm_sha256": "1bb312658d8515ed7a6031c536b302e26ff9c82096a62668aebedd29570c1ca5",
+          "expected": [
+            3,
+            7
+          ],
+          "speech_end_ms": 4640,
+          "early": false,
+          "exact": true,
+          "correct_route": true,
+          "stable_vs_end_ms": -140
+        },
+        {
+          "end_ms": 3020,
+          "final": "the first number is one the second number is two",
+          "slots": [
+            1,
+            2
+          ],
+          "route": 0,
+          "changes": [
+            {
+              "ms": 20,
+              "text": "",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 120,
+              "text": "the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 460,
+              "text": "the first",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 780,
+              "text": "the first number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 920,
+              "text": "the first number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1120,
+              "text": "the first number is one",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1520,
+              "text": "the first number is one the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1940,
+              "text": "the first number is one the second",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2220,
+              "text": "the first number is one the second number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2360,
+              "text": "the first number is one the second number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2580,
+              "text": "the first number is one the second number is two",
+              "slots": [
+                1,
+                2
+              ],
+              "route": 0
+            }
+          ],
+          "name": "Karen-late_fix",
+          "pcm_sha256": "c4be90cc79dfd2cf17526abdf6055143448a191e1e16d34376ad9c5b735d0084",
+          "expected": [
+            1,
+            7
+          ],
+          "speech_end_ms": 4960,
+          "early": true,
+          "exact": false,
+          "correct_route": false
+        },
+        {
+          "end_ms": 3580,
+          "final": "the first number is three the second number is seven",
+          "slots": [
+            3,
+            7
+          ],
+          "route": 2,
+          "changes": [
+            {
+              "ms": 20,
+              "text": "",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 120,
+              "text": "the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 460,
+              "text": "the first",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 780,
+              "text": "the first number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 920,
+              "text": "the first number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1100,
+              "text": "the first number is two",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1180,
+              "text": "the first number is three",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2020,
+              "text": "the first number is three the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2440,
+              "text": "the first number is three the second",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2720,
+              "text": "the first number is three the second number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2860,
+              "text": "the first number is three the second number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 3200,
+              "text": "the first number is three the second number is seven",
+              "slots": [
+                3,
+                7
+              ],
+              "route": 2
+            }
+          ],
+          "name": "Karen-change_back",
+          "pcm_sha256": "8a185aa3535ee2bd8ddd0e14f43aa8976c4fb551f72c5a35b706bb4ef749948c",
+          "expected": [
+            3,
+            1
+          ],
+          "speech_end_ms": 5160,
+          "early": true,
+          "exact": false,
+          "correct_route": false
+        }
+      ]
+    },
+    "480": {
+      "summary": {
+        "exact": 8,
+        "early": 2,
+        "correct_route": 8,
+        "total": 10,
+        "realtime": false,
+        "stable_vs_end_ms": {
+          "count": 8,
+          "median": -120.0,
+          "max": 20,
+          "min": -200
+        }
+      },
+      "cases": [
+        {
+          "end_ms": 3320,
+          "final": "the first number is three the second number is seven",
+          "slots": [
+            3,
+            7
+          ],
+          "route": 2,
+          "changes": [
+            {
+              "ms": 20,
+              "text": "",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 120,
+              "text": "the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 420,
+              "text": "the first",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 720,
+              "text": "the first number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 900,
+              "text": "the first number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1040,
+              "text": "the first number is two",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1100,
+              "text": "the first number is three",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1500,
+              "text": "the first number is three the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1940,
+              "text": "the first number is three the second",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2240,
+              "text": "the first number is three the second number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2400,
+              "text": "the first number is three the second number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2740,
+              "text": "the first number is three the second number is seven",
+              "slots": [
+                3,
+                7
+              ],
+              "route": 2
+            }
+          ],
+          "name": "Samantha-normal",
+          "pcm_sha256": "9e853e606b5375a4b06b32a769111d8f9003d98929a1f5506d48de97e525f2d1",
+          "expected": [
+            3,
+            7
+          ],
+          "speech_end_ms": 2840,
+          "early": false,
+          "exact": true,
+          "correct_route": true,
+          "stable_vs_end_ms": -100
+        },
+        {
+          "end_ms": 4280,
+          "final": "the first number is one the second number is five",
+          "slots": [
+            1,
+            5
+          ],
+          "route": 0,
+          "changes": [
+            {
+              "ms": 20,
+              "text": "",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 120,
+              "text": "the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 420,
+              "text": "the first",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 720,
+              "text": "the first number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 900,
+              "text": "the first number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1020,
+              "text": "the first number is two",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1140,
+              "text": "the first number is one",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2500,
+              "text": "the first number is one the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2940,
+              "text": "the first number is one the second",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 3240,
+              "text": "the first number is one the second number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 3400,
+              "text": "the first number is one the second number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 3820,
+              "text": "the first number is one the second number is five",
+              "slots": [
+                1,
+                5
+              ],
+              "route": 0
+            }
+          ],
+          "name": "Samantha-pause",
+          "pcm_sha256": "553adac532b9e03c25d765b5225eb7cafea3b2e15aaca16b8b446f32b67c65be",
+          "expected": [
+            1,
+            5
+          ],
+          "speech_end_ms": 3800,
+          "early": false,
+          "exact": true,
+          "correct_route": true,
+          "stable_vs_end_ms": 20
+        },
+        {
+          "end_ms": 4960,
+          "final": "the first number is three the second number is one no make that seven",
+          "slots": [
+            3,
+            7
+          ],
+          "route": 2,
+          "changes": [
+            {
+              "ms": 20,
+              "text": "",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 120,
+              "text": "the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 420,
+              "text": "the first",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 720,
+              "text": "the first number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 900,
+              "text": "the first number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1040,
+              "text": "the first number is two",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1100,
+              "text": "the first number is three",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1500,
+              "text": "the first number is three the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1940,
+              "text": "the first number is three the second",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2240,
+              "text": "the first number is three the second number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2400,
+              "text": "the first number is three the second number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2640,
+              "text": "the first number is three the second number is one",
+              "slots": [
+                3,
+                1
+              ],
+              "route": 1
+            },
+            {
+              "ms": 3160,
+              "text": "the first number is three the second number is one no",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 3860,
+              "text": "the first number is three the second number is one no make",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 4040,
+              "text": "the first number is three the second number is one no make that",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 4380,
+              "text": "the first number is three the second number is one no make that seven",
+              "slots": [
+                3,
+                7
+              ],
+              "route": 2
+            }
+          ],
+          "name": "Samantha-quick_fix",
+          "pcm_sha256": "6cb486a9699883c326bd37e33f926781e7eb8b7b9b8b1b7fed3daeaf34d15cd3",
+          "expected": [
+            3,
+            7
+          ],
+          "speech_end_ms": 4480,
+          "early": false,
+          "exact": true,
+          "correct_route": true,
+          "stable_vs_end_ms": -100
+        },
+        {
+          "end_ms": 3260,
+          "final": "the first number is one the second number is two",
+          "slots": [
+            1,
+            2
+          ],
+          "route": 0,
+          "changes": [
+            {
+              "ms": 20,
+              "text": "",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 120,
+              "text": "the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 420,
+              "text": "the first",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 720,
+              "text": "the first number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 900,
+              "text": "the first number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1020,
+              "text": "the first number is two",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1140,
+              "text": "the first number is one",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1500,
+              "text": "the first number is one the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1940,
+              "text": "the first number is one the second",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2240,
+              "text": "the first number is one the second number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2400,
+              "text": "the first number is one the second number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2580,
+              "text": "the first number is one the second number is two",
+              "slots": [
+                1,
+                2
+              ],
+              "route": 0
+            }
+          ],
+          "name": "Samantha-late_fix",
+          "pcm_sha256": "156afef12e3c44e01c896354ec445d6c76718ae8e99938f96196e3b153a1319c",
+          "expected": [
+            1,
+            7
+          ],
+          "speech_end_ms": 4880,
+          "early": true,
+          "exact": false,
+          "correct_route": false
+        },
+        {
+          "end_ms": 5500,
+          "final": "the first number is three the second number is seven no make that one",
+          "slots": [
+            3,
+            1
+          ],
+          "route": 1,
+          "changes": [
+            {
+              "ms": 20,
+              "text": "",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 120,
+              "text": "the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 420,
+              "text": "the first",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 720,
+              "text": "the first number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 900,
+              "text": "the first number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1040,
+              "text": "the first number is two",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1100,
+              "text": "the first number is three",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1880,
+              "text": "the first number is three the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2320,
+              "text": "the first number is three the second",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2620,
+              "text": "the first number is three the second number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2780,
+              "text": "the first number is three the second number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 3120,
+              "text": "the first number is three the second number is seven",
+              "slots": [
+                3,
+                7
+              ],
+              "route": 2
+            },
+            {
+              "ms": 3740,
+              "text": "the first number is three the second number is seven no",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 4440,
+              "text": "the first number is three the second number is seven no make",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 4620,
+              "text": "the first number is three the second number is seven no make that",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 4840,
+              "text": "the first number is three the second number is seven no make that one",
+              "slots": [
+                3,
+                1
+              ],
+              "route": 1
+            }
+          ],
+          "name": "Samantha-change_back",
+          "pcm_sha256": "cb00be800c85d8dec8cadf9b66acaf03bb6769f7556721abf2fa38a1680ccd0a",
+          "expected": [
+            3,
+            1
+          ],
+          "speech_end_ms": 5020,
+          "early": false,
+          "exact": true,
+          "correct_route": true,
+          "stable_vs_end_ms": -180
+        },
+        {
+          "end_ms": 3440,
+          "final": "the first number is three the second number is seven",
+          "slots": [
+            3,
+            7
+          ],
+          "route": 2,
+          "changes": [
+            {
+              "ms": 20,
+              "text": "",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 120,
+              "text": "the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 460,
+              "text": "the first",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 780,
+              "text": "the first number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 920,
+              "text": "the first number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1100,
+              "text": "the first number is two",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1180,
+              "text": "the first number is three",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1640,
+              "text": "the first number is three the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2060,
+              "text": "the first number is three the second",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2340,
+              "text": "the first number is three the second number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2480,
+              "text": "the first number is three the second number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2820,
+              "text": "the first number is three the second number is seven",
+              "slots": [
+                3,
+                7
+              ],
+              "route": 2
+            }
+          ],
+          "name": "Karen-normal",
+          "pcm_sha256": "aae976387f6d77139fcc0d32068856ae67ed8cf72a0c157ceace4f0995a2d623",
+          "expected": [
+            3,
+            7
+          ],
+          "speech_end_ms": 2960,
+          "early": false,
+          "exact": true,
+          "correct_route": true,
+          "stable_vs_end_ms": -140
+        },
+        {
+          "end_ms": 4340,
+          "final": "the first number is one the second number is five",
+          "slots": [
+            1,
+            5
+          ],
+          "route": 0,
+          "changes": [
+            {
+              "ms": 20,
+              "text": "",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 120,
+              "text": "the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 460,
+              "text": "the first",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 780,
+              "text": "the first number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 920,
+              "text": "the first number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1120,
+              "text": "the first number is one",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2520,
+              "text": "the first number is one the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2940,
+              "text": "the first number is one the second",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 3220,
+              "text": "the first number is one the second number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 3360,
+              "text": "the first number is one the second number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 3780,
+              "text": "the first number is one the second number is five",
+              "slots": [
+                1,
+                5
+              ],
+              "route": 0
+            }
+          ],
+          "name": "Karen-pause",
+          "pcm_sha256": "14d2bca3d4798ef92d3c28e221592d286bf3629734b6ed851d7cfdfb772ba381",
+          "expected": [
+            1,
+            5
+          ],
+          "speech_end_ms": 3860,
+          "early": false,
+          "exact": true,
+          "correct_route": true,
+          "stable_vs_end_ms": -80
+        },
+        {
+          "end_ms": 5120,
+          "final": "the first number is three the second number is one no make that seven",
+          "slots": [
+            3,
+            7
+          ],
+          "route": 2,
+          "changes": [
+            {
+              "ms": 20,
+              "text": "",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 120,
+              "text": "the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 460,
+              "text": "the first",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 780,
+              "text": "the first number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 920,
+              "text": "the first number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1100,
+              "text": "the first number is two",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1180,
+              "text": "the first number is three",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1640,
+              "text": "the first number is three the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2060,
+              "text": "the first number is three the second",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2340,
+              "text": "the first number is three the second number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2480,
+              "text": "the first number is three the second number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2700,
+              "text": "the first number is three the second number is one",
+              "slots": [
+                3,
+                1
+              ],
+              "route": 1
+            },
+            {
+              "ms": 3260,
+              "text": "the first number is three the second number is one no",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 4000,
+              "text": "the first number is three the second number is one no make",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 4160,
+              "text": "the first number is three the second number is one no make that",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 4500,
+              "text": "the first number is three the second number is one no make that seven",
+              "slots": [
+                3,
+                7
+              ],
+              "route": 2
+            }
+          ],
+          "name": "Karen-quick_fix",
+          "pcm_sha256": "1bb312658d8515ed7a6031c536b302e26ff9c82096a62668aebedd29570c1ca5",
+          "expected": [
+            3,
+            7
+          ],
+          "speech_end_ms": 4640,
+          "early": false,
+          "exact": true,
+          "correct_route": true,
+          "stable_vs_end_ms": -140
+        },
+        {
+          "end_ms": 3260,
+          "final": "the first number is one the second number is two",
+          "slots": [
+            1,
+            2
+          ],
+          "route": 0,
+          "changes": [
+            {
+              "ms": 20,
+              "text": "",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 120,
+              "text": "the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 460,
+              "text": "the first",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 780,
+              "text": "the first number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 920,
+              "text": "the first number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1120,
+              "text": "the first number is one",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1520,
+              "text": "the first number is one the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1940,
+              "text": "the first number is one the second",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2220,
+              "text": "the first number is one the second number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2360,
+              "text": "the first number is one the second number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2580,
+              "text": "the first number is one the second number is two",
+              "slots": [
+                1,
+                2
+              ],
+              "route": 0
+            }
+          ],
+          "name": "Karen-late_fix",
+          "pcm_sha256": "c4be90cc79dfd2cf17526abdf6055143448a191e1e16d34376ad9c5b735d0084",
+          "expected": [
+            1,
+            7
+          ],
+          "speech_end_ms": 4960,
+          "early": true,
+          "exact": false,
+          "correct_route": false
+        },
+        {
+          "end_ms": 5640,
+          "final": "the first number is three the second number is seven no make that one",
+          "slots": [
+            3,
+            1
+          ],
+          "route": 1,
+          "changes": [
+            {
+              "ms": 20,
+              "text": "",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 120,
+              "text": "the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 460,
+              "text": "the first",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 780,
+              "text": "the first number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 920,
+              "text": "the first number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1100,
+              "text": "the first number is two",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1180,
+              "text": "the first number is three",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2020,
+              "text": "the first number is three the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2440,
+              "text": "the first number is three the second",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2720,
+              "text": "the first number is three the second number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2860,
+              "text": "the first number is three the second number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 3200,
+              "text": "the first number is three the second number is seven",
+              "slots": [
+                3,
+                7
+              ],
+              "route": 2
+            },
+            {
+              "ms": 3880,
+              "text": "the first number is three the second number is seven no",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 4620,
+              "text": "the first number is three the second number is seven no make",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 4780,
+              "text": "the first number is three the second number is seven no make that",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 4960,
+              "text": "the first number is three the second number is seven no make that one",
+              "slots": [
+                3,
+                1
+              ],
+              "route": 1
+            }
+          ],
+          "name": "Karen-change_back",
+          "pcm_sha256": "8a185aa3535ee2bd8ddd0e14f43aa8976c4fb551f72c5a35b706bb4ef749948c",
+          "expected": [
+            3,
+            1
+          ],
+          "speech_end_ms": 5160,
+          "early": false,
+          "exact": true,
+          "correct_route": true,
+          "stable_vs_end_ms": -200
+        }
+      ]
+    },
+    "800": {
+      "summary": {
+        "exact": 10,
+        "early": 0,
+        "correct_route": 10,
+        "total": 10,
+        "realtime": true,
+        "stable_vs_end_ms": {
+          "count": 10,
+          "median": -120.0,
+          "max": 20,
+          "min": -200
+        },
+        "decide_after_ms": {
+          "count": 10,
+          "median": 810.5,
+          "max": 813.54,
+          "min": 804.27
+        },
+        "speak_after_ms": {
+          "count": 10,
+          "median": 827.56,
+          "max": 844.19,
+          "min": 821.07
+        },
+        "reply_generation_ms": {
+          "count": 10,
+          "median": 12.44,
+          "max": 36.67,
+          "min": 9.63
+        },
+        "peak_feed_lag_ms": {
+          "count": 10,
+          "median": 9.91,
+          "max": 10.03,
+          "min": 9.44
+        }
+      },
+      "cases": [
+        {
+          "end_ms": 3640,
+          "final": "the first number is three the second number is seven",
+          "slots": [
+            3,
+            7
+          ],
+          "route": 2,
+          "changes": [
+            {
+              "ms": 20,
+              "text": "",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 120,
+              "text": "the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 420,
+              "text": "the first",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 720,
+              "text": "the first number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 900,
+              "text": "the first number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1040,
+              "text": "the first number is two",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1100,
+              "text": "the first number is three",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1500,
+              "text": "the first number is three the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1940,
+              "text": "the first number is three the second",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2240,
+              "text": "the first number is three the second number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2400,
+              "text": "the first number is three the second number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2740,
+              "text": "the first number is three the second number is seven",
+              "slots": [
+                3,
+                7
+              ],
+              "route": 2
+            }
+          ],
+          "decision_ms": 3644.27,
+          "reply_ready_ms": 3680.94,
+          "reply_generation_ms": 36.67,
+          "peak_feed_lag_ms": 9.7,
+          "lead_silence_ms": 3.25,
+          "reply": "Route two.",
+          "name": "Samantha-normal",
+          "pcm_sha256": "9e853e606b5375a4b06b32a769111d8f9003d98929a1f5506d48de97e525f2d1",
+          "expected": [
+            3,
+            7
+          ],
+          "speech_end_ms": 2840,
+          "early": false,
+          "exact": true,
+          "correct_route": true,
+          "stable_vs_end_ms": -100,
+          "decide_after_ms": 804.27,
+          "speak_after_ms": 844.19
+        },
+        {
+          "end_ms": 4600,
+          "final": "the first number is one the second number is five",
+          "slots": [
+            1,
+            5
+          ],
+          "route": 0,
+          "changes": [
+            {
+              "ms": 20,
+              "text": "",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 120,
+              "text": "the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 420,
+              "text": "the first",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 720,
+              "text": "the first number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 900,
+              "text": "the first number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1020,
+              "text": "the first number is two",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1140,
+              "text": "the first number is one",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2500,
+              "text": "the first number is one the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2940,
+              "text": "the first number is one the second",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 3240,
+              "text": "the first number is one the second number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 3400,
+              "text": "the first number is one the second number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 3820,
+              "text": "the first number is one the second number is five",
+              "slots": [
+                1,
+                5
+              ],
+              "route": 0
+            }
+          ],
+          "decision_ms": 4610.45,
+          "reply_ready_ms": 4627.09,
+          "reply_generation_ms": 16.65,
+          "peak_feed_lag_ms": 9.56,
+          "lead_silence_ms": 3.31,
+          "reply": "Route zero.",
+          "name": "Samantha-pause",
+          "pcm_sha256": "553adac532b9e03c25d765b5225eb7cafea3b2e15aaca16b8b446f32b67c65be",
+          "expected": [
+            1,
+            5
+          ],
+          "speech_end_ms": 3800,
+          "early": false,
+          "exact": true,
+          "correct_route": true,
+          "stable_vs_end_ms": 20,
+          "decide_after_ms": 810.45,
+          "speak_after_ms": 830.4
+        },
+        {
+          "end_ms": 5280,
+          "final": "the first number is three the second number is one no make that seven",
+          "slots": [
+            3,
+            7
+          ],
+          "route": 2,
+          "changes": [
+            {
+              "ms": 20,
+              "text": "",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 120,
+              "text": "the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 420,
+              "text": "the first",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 720,
+              "text": "the first number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 900,
+              "text": "the first number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1040,
+              "text": "the first number is two",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1100,
+              "text": "the first number is three",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1500,
+              "text": "the first number is three the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1940,
+              "text": "the first number is three the second",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2240,
+              "text": "the first number is three the second number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2400,
+              "text": "the first number is three the second number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2640,
+              "text": "the first number is three the second number is one",
+              "slots": [
+                3,
+                1
+              ],
+              "route": 1
+            },
+            {
+              "ms": 3160,
+              "text": "the first number is three the second number is one no",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 3860,
+              "text": "the first number is three the second number is one no make",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 4040,
+              "text": "the first number is three the second number is one no make that",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 4380,
+              "text": "the first number is three the second number is one no make that seven",
+              "slots": [
+                3,
+                7
+              ],
+              "route": 2
+            }
+          ],
+          "decision_ms": 5291.77,
+          "reply_ready_ms": 5306.02,
+          "reply_generation_ms": 14.25,
+          "peak_feed_lag_ms": 10.03,
+          "lead_silence_ms": 3.25,
+          "reply": "Route two.",
+          "name": "Samantha-quick_fix",
+          "pcm_sha256": "6cb486a9699883c326bd37e33f926781e7eb8b7b9b8b1b7fed3daeaf34d15cd3",
+          "expected": [
+            3,
+            7
+          ],
+          "speech_end_ms": 4480,
+          "early": false,
+          "exact": true,
+          "correct_route": true,
+          "stable_vs_end_ms": -100,
+          "decide_after_ms": 811.77,
+          "speak_after_ms": 829.27
+        },
+        {
+          "end_ms": 5680,
+          "final": "the first number is one the second number is two no make that seven",
+          "slots": [
+            1,
+            7
+          ],
+          "route": 1,
+          "changes": [
+            {
+              "ms": 20,
+              "text": "",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 120,
+              "text": "the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 420,
+              "text": "the first",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 720,
+              "text": "the first number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 900,
+              "text": "the first number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1020,
+              "text": "the first number is two",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1140,
+              "text": "the first number is one",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1500,
+              "text": "the first number is one the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1940,
+              "text": "the first number is one the second",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2240,
+              "text": "the first number is one the second number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2400,
+              "text": "the first number is one the second number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2580,
+              "text": "the first number is one the second number is two",
+              "slots": [
+                1,
+                2
+              ],
+              "route": 0
+            },
+            {
+              "ms": 3580,
+              "text": "the first number is one the second number is two no",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 4260,
+              "text": "the first number is one the second number is two no make",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 4440,
+              "text": "the first number is one the second number is two no make that",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 4780,
+              "text": "the first number is one the second number is two no make that seven",
+              "slots": [
+                1,
+                7
+              ],
+              "route": 1
+            }
+          ],
+          "decision_ms": 5691.16,
+          "reply_ready_ms": 5709.87,
+          "reply_generation_ms": 18.71,
+          "peak_feed_lag_ms": 9.72,
+          "lead_silence_ms": 3.25,
+          "reply": "Route one.",
+          "name": "Samantha-late_fix",
+          "pcm_sha256": "156afef12e3c44e01c896354ec445d6c76718ae8e99938f96196e3b153a1319c",
+          "expected": [
+            1,
+            7
+          ],
+          "speech_end_ms": 4880,
+          "early": false,
+          "exact": true,
+          "correct_route": true,
+          "stable_vs_end_ms": -100,
+          "decide_after_ms": 811.16,
+          "speak_after_ms": 833.12
+        },
+        {
+          "end_ms": 5820,
+          "final": "the first number is three the second number is seven no make that one",
+          "slots": [
+            3,
+            1
+          ],
+          "route": 1,
+          "changes": [
+            {
+              "ms": 20,
+              "text": "",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 120,
+              "text": "the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 420,
+              "text": "the first",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 720,
+              "text": "the first number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 900,
+              "text": "the first number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1040,
+              "text": "the first number is two",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1100,
+              "text": "the first number is three",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1880,
+              "text": "the first number is three the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2320,
+              "text": "the first number is three the second",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2620,
+              "text": "the first number is three the second number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2780,
+              "text": "the first number is three the second number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 3120,
+              "text": "the first number is three the second number is seven",
+              "slots": [
+                3,
+                7
+              ],
+              "route": 2
+            },
+            {
+              "ms": 3740,
+              "text": "the first number is three the second number is seven no",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 4440,
+              "text": "the first number is three the second number is seven no make",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 4620,
+              "text": "the first number is three the second number is seven no make that",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 4840,
+              "text": "the first number is three the second number is seven no make that one",
+              "slots": [
+                3,
+                1
+              ],
+              "route": 1
+            }
+          ],
+          "decision_ms": 5831.47,
+          "reply_ready_ms": 5842.09,
+          "reply_generation_ms": 10.63,
+          "peak_feed_lag_ms": 10.02,
+          "lead_silence_ms": 3.25,
+          "reply": "Route one.",
+          "name": "Samantha-change_back",
+          "pcm_sha256": "cb00be800c85d8dec8cadf9b66acaf03bb6769f7556721abf2fa38a1680ccd0a",
+          "expected": [
+            3,
+            1
+          ],
+          "speech_end_ms": 5020,
+          "early": false,
+          "exact": true,
+          "correct_route": true,
+          "stable_vs_end_ms": -180,
+          "decide_after_ms": 811.47,
+          "speak_after_ms": 825.34
+        },
+        {
+          "end_ms": 3760,
+          "final": "the first number is three the second number is seven",
+          "slots": [
+            3,
+            7
+          ],
+          "route": 2,
+          "changes": [
+            {
+              "ms": 20,
+              "text": "",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 120,
+              "text": "the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 460,
+              "text": "the first",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 780,
+              "text": "the first number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 920,
+              "text": "the first number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1100,
+              "text": "the first number is two",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1180,
+              "text": "the first number is three",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1640,
+              "text": "the first number is three the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2060,
+              "text": "the first number is three the second",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2340,
+              "text": "the first number is three the second number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2480,
+              "text": "the first number is three the second number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2820,
+              "text": "the first number is three the second number is seven",
+              "slots": [
+                3,
+                7
+              ],
+              "route": 2
+            }
+          ],
+          "decision_ms": 3770.56,
+          "reply_ready_ms": 3782.64,
+          "reply_generation_ms": 12.08,
+          "peak_feed_lag_ms": 9.82,
+          "lead_silence_ms": 3.25,
+          "reply": "Route two.",
+          "name": "Karen-normal",
+          "pcm_sha256": "aae976387f6d77139fcc0d32068856ae67ed8cf72a0c157ceace4f0995a2d623",
+          "expected": [
+            3,
+            7
+          ],
+          "speech_end_ms": 2960,
+          "early": false,
+          "exact": true,
+          "correct_route": true,
+          "stable_vs_end_ms": -140,
+          "decide_after_ms": 810.56,
+          "speak_after_ms": 825.89
+        },
+        {
+          "end_ms": 4660,
+          "final": "the first number is one the second number is five",
+          "slots": [
+            1,
+            5
+          ],
+          "route": 0,
+          "changes": [
+            {
+              "ms": 20,
+              "text": "",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 120,
+              "text": "the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 460,
+              "text": "the first",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 780,
+              "text": "the first number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 920,
+              "text": "the first number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1120,
+              "text": "the first number is one",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2520,
+              "text": "the first number is one the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2940,
+              "text": "the first number is one the second",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 3220,
+              "text": "the first number is one the second number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 3360,
+              "text": "the first number is one the second number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 3780,
+              "text": "the first number is one the second number is five",
+              "slots": [
+                1,
+                5
+              ],
+              "route": 0
+            }
+          ],
+          "decision_ms": 4665.69,
+          "reply_ready_ms": 4678.12,
+          "reply_generation_ms": 12.43,
+          "peak_feed_lag_ms": 9.44,
+          "lead_silence_ms": 3.31,
+          "reply": "Route zero.",
+          "name": "Karen-pause",
+          "pcm_sha256": "14d2bca3d4798ef92d3c28e221592d286bf3629734b6ed851d7cfdfb772ba381",
+          "expected": [
+            1,
+            5
+          ],
+          "speech_end_ms": 3860,
+          "early": false,
+          "exact": true,
+          "correct_route": true,
+          "stable_vs_end_ms": -80,
+          "decide_after_ms": 805.69,
+          "speak_after_ms": 821.43
+        },
+        {
+          "end_ms": 5440,
+          "final": "the first number is three the second number is one no make that seven",
+          "slots": [
+            3,
+            7
+          ],
+          "route": 2,
+          "changes": [
+            {
+              "ms": 20,
+              "text": "",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 120,
+              "text": "the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 460,
+              "text": "the first",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 780,
+              "text": "the first number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 920,
+              "text": "the first number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1100,
+              "text": "the first number is two",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1180,
+              "text": "the first number is three",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1640,
+              "text": "the first number is three the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2060,
+              "text": "the first number is three the second",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2340,
+              "text": "the first number is three the second number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2480,
+              "text": "the first number is three the second number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2700,
+              "text": "the first number is three the second number is one",
+              "slots": [
+                3,
+                1
+              ],
+              "route": 1
+            },
+            {
+              "ms": 3260,
+              "text": "the first number is three the second number is one no",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 4000,
+              "text": "the first number is three the second number is one no make",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 4160,
+              "text": "the first number is three the second number is one no make that",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 4500,
+              "text": "the first number is three the second number is one no make that seven",
+              "slots": [
+                3,
+                7
+              ],
+              "route": 2
+            }
+          ],
+          "decision_ms": 5449.83,
+          "reply_ready_ms": 5461.68,
+          "reply_generation_ms": 11.86,
+          "peak_feed_lag_ms": 10.01,
+          "lead_silence_ms": 3.25,
+          "reply": "Route two.",
+          "name": "Karen-quick_fix",
+          "pcm_sha256": "1bb312658d8515ed7a6031c536b302e26ff9c82096a62668aebedd29570c1ca5",
+          "expected": [
+            3,
+            7
+          ],
+          "speech_end_ms": 4640,
+          "early": false,
+          "exact": true,
+          "correct_route": true,
+          "stable_vs_end_ms": -140,
+          "decide_after_ms": 809.83,
+          "speak_after_ms": 824.93
+        },
+        {
+          "end_ms": 5760,
+          "final": "the first number is one the second number is two no make that seven",
+          "slots": [
+            1,
+            7
+          ],
+          "route": 1,
+          "changes": [
+            {
+              "ms": 20,
+              "text": "",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 120,
+              "text": "the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 460,
+              "text": "the first",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 780,
+              "text": "the first number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 920,
+              "text": "the first number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1120,
+              "text": "the first number is one",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1520,
+              "text": "the first number is one the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1940,
+              "text": "the first number is one the second",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2220,
+              "text": "the first number is one the second number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2360,
+              "text": "the first number is one the second number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2580,
+              "text": "the first number is one the second number is two",
+              "slots": [
+                1,
+                2
+              ],
+              "route": 0
+            },
+            {
+              "ms": 3580,
+              "text": "the first number is one the second number is two no",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 4320,
+              "text": "the first number is one the second number is two no make",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 4480,
+              "text": "the first number is one the second number is two no make that",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 4820,
+              "text": "the first number is one the second number is two no make that seven",
+              "slots": [
+                1,
+                7
+              ],
+              "route": 1
+            }
+          ],
+          "decision_ms": 5768.19,
+          "reply_ready_ms": 5777.82,
+          "reply_generation_ms": 9.63,
+          "peak_feed_lag_ms": 10.01,
+          "lead_silence_ms": 3.25,
+          "reply": "Route one.",
+          "name": "Karen-late_fix",
+          "pcm_sha256": "c4be90cc79dfd2cf17526abdf6055143448a191e1e16d34376ad9c5b735d0084",
+          "expected": [
+            1,
+            7
+          ],
+          "speech_end_ms": 4960,
+          "early": false,
+          "exact": true,
+          "correct_route": true,
+          "stable_vs_end_ms": -140,
+          "decide_after_ms": 808.19,
+          "speak_after_ms": 821.07
+        },
+        {
+          "end_ms": 5960,
+          "final": "the first number is three the second number is seven no make that one",
+          "slots": [
+            3,
+            1
+          ],
+          "route": 1,
+          "changes": [
+            {
+              "ms": 20,
+              "text": "",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 120,
+              "text": "the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 460,
+              "text": "the first",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 780,
+              "text": "the first number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 920,
+              "text": "the first number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1100,
+              "text": "the first number is two",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 1180,
+              "text": "the first number is three",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2020,
+              "text": "the first number is three the",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2440,
+              "text": "the first number is three the second",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2720,
+              "text": "the first number is three the second number",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 2860,
+              "text": "the first number is three the second number is",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 3200,
+              "text": "the first number is three the second number is seven",
+              "slots": [
+                3,
+                7
+              ],
+              "route": 2
+            },
+            {
+              "ms": 3880,
+              "text": "the first number is three the second number is seven no",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 4620,
+              "text": "the first number is three the second number is seven no make",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 4780,
+              "text": "the first number is three the second number is seven no make that",
+              "slots": null,
+              "route": null
+            },
+            {
+              "ms": 4960,
+              "text": "the first number is three the second number is seven no make that one",
+              "slots": [
+                3,
+                1
+              ],
+              "route": 1
+            }
+          ],
+          "decision_ms": 5973.54,
+          "reply_ready_ms": 5985.99,
+          "reply_generation_ms": 12.45,
+          "peak_feed_lag_ms": 10.01,
+          "lead_silence_ms": 3.25,
+          "reply": "Route one.",
+          "name": "Karen-change_back",
+          "pcm_sha256": "8a185aa3535ee2bd8ddd0e14f43aa8976c4fb551f72c5a35b706bb4ef749948c",
+          "expected": [
+            3,
+            1
+          ],
+          "speech_end_ms": 5160,
+          "early": false,
+          "exact": true,
+          "correct_route": true,
+          "stable_vs_end_ms": -200,
+          "decide_after_ms": 813.54,
+          "speak_after_ms": 829.24
+        }
+      ]
+    }
+  }
+}

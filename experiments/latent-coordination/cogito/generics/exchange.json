@@ -1,0 +1,180 @@
+{
+  "directed": [
+    {
+      "sender": 109,
+      "receiver": 263,
+      "worlds": 340,
+      "resolved": 340,
+      "questions_to_resolve": {
+        "2": 40,
+        "3": 299,
+        "4": 1
+      },
+      "deferred_after_four": 0,
+      "right_path": 340,
+      "possible": 5440,
+      "answered": 5440,
+      "correct": 5440,
+      "wrong_binding": 376,
+      "rotated_message": 319,
+      "default_program": 339,
+      "wire": {
+        "packets": 340,
+        "tokens": 340,
+        "min_bytes": 187,
+        "max_bytes": 189,
+        "total_bytes": 64150,
+        "opened_ids_sha256": "b98364c00042e471ed5bb06992821c9d7a38c30075ff296392a67f994b950c39"
+      },
+      "fari4": {
+        "calls": 20032,
+        "returned": 20032,
+        "abstentions": 0,
+        "rejected_rows": 0,
+        "input_sha256": "35c6b77171f112083b5d40547c5931ed3d38f9b435fcd53690f234cdb1b5845e",
+        "output_sha256": "f8c7377dbb8379e7464fc875acfd9a48a38918924aaa5356ca42e68aa630d581"
+      }
+    },
+    {
+      "sender": 263,
+      "receiver": 587,
+      "worlds": 340,
+      "resolved": 340,
+      "questions_to_resolve": {
+        "2": 135,
+        "3": 205
+      },
+      "deferred_after_four": 0,
+      "right_path": 340,
+      "possible": 5440,
+      "answered": 5440,
+      "correct": 5440,
+      "wrong_binding": 376,
+      "rotated_message": 319,
+      "default_program": 339,
+      "wire": {
+        "packets": 340,
+        "tokens": 340,
+        "min_bytes": 187,
+        "max_bytes": 189,
+        "total_bytes": 64150,
+        "opened_ids_sha256": "b98364c00042e471ed5bb06992821c9d7a38c30075ff296392a67f994b950c39"
+      }
+    },
+    {
+      "sender": 587,
+      "receiver": 109,
+      "worlds": 340,
+      "resolved": 340,
+      "questions_to_resolve": {
+        "2": 128,
+        "3": 212
+      },
+      "deferred_after_four": 0,
+      "right_path": 340,
+      "possible": 5440,
+      "answered": 5440,
+      "correct": 5440,
+      "wrong_binding": 376,
+      "rotated_message": 319,
+      "default_program": 339,
+      "wire": {
+        "packets": 340,
+        "tokens": 340,
+        "min_bytes": 187,
+        "max_bytes": 189,
+        "total_bytes": 64150,
+        "opened_ids_sha256": "b98364c00042e471ed5bb06992821c9d7a38c30075ff296392a67f994b950c39"
+      }
+    }
+  ],
+  "paired": [
+    {
+      "sender": 109,
+      "receiver": 263,
+      "worlds": 340,
+      "resolved": 142,
+      "questions_to_resolve": {
+        "2": 43,
+        "3": 97,
+        "4": 2
+      },
+      "deferred_after_four": 198,
+      "right_path": 142,
+      "possible": 5440,
+      "answered": 2272,
+      "correct": 2272,
+      "wrong_binding": 136,
+      "rotated_message": 139,
+      "default_program": 140,
+      "wire": {
+        "packets": 142,
+        "tokens": 142,
+        "min_bytes": 188,
+        "max_bytes": 189,
+        "total_bytes": 26803,
+        "opened_ids_sha256": "aba429cc85277041f47c1a9e38a0b24d6b76f6df272dce2f45dc5adb960720c9"
+      },
+      "fari4": {
+        "calls": 8528,
+        "returned": 8528,
+        "abstentions": 0,
+        "rejected_rows": 0,
+        "input_sha256": "b512b487a1fe9cf92cfa3b5eab2753ae4b43bb7a0396331c14a433acf4806f7e",
+        "output_sha256": "f45fcecbf50b19ff5d7932a7b81fdf261865781a5b5ee59b13c4aaaee4312831"
+      }
+    },
+    {
+      "sender": 263,
+      "receiver": 587,
+      "worlds": 340,
+      "resolved": 142,
+      "questions_to_resolve": {
+        "2": 100,
+        "3": 42
+      },
+      "deferred_after_four": 198,
+      "right_path": 142,
+      "possible": 5440,
+      "answered": 2272,
+      "correct": 2272,
+      "wrong_binding": 136,
+      "rotated_message": 139,
+      "default_program": 140,
+      "wire": {
+        "packets": 142,
+        "tokens": 142,
+        "min_bytes": 188,
+        "max_bytes": 189,
+        "total_bytes": 26803,
+        "opened_ids_sha256": "aba429cc85277041f47c1a9e38a0b24d6b76f6df272dce2f45dc5adb960720c9"
+      }
+    },
+    {
+      "sender": 587,
+      "receiver": 109,
+      "worlds": 340,
+      "resolved": 142,
+      "questions_to_resolve": {
+        "2": 104,
+        "3": 38
+      },
+      "deferred_after_four": 198,
+      "right_path": 142,
+      "possible": 5440,
+      "answered": 2272,
+      "correct": 2272,
+      "wrong_binding": 136,
+      "rotated_message": 139,
+      "default_program": 140,
+      "wire": {
+        "packets": 142,
+        "tokens": 142,
+        "min_bytes": 188,
+        "max_bytes": 189,
+        "total_bytes": 26803,
+        "opened_ids_sha256": "aba429cc85277041f47c1a9e38a0b24d6b76f6df272dce2f45dc5adb960720c9"
+      }
+    }
+  ]
+}

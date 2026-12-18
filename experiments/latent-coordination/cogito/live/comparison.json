@@ -1,0 +1,960 @@
+{
+  "overlap": [
+    "It is raining here."
+  ],
+  "rules": [
+    {
+      "topic": "name",
+      "text": "My name is Lena.",
+      "reply": "Nice to meet you, Lena.",
+      "route": "fari",
+      "keyword_pass": true,
+      "token_ms": null,
+      "first_phrase_ms": 65.22
+    },
+    {
+      "topic": "name",
+      "text": "What name did I just tell you?",
+      "reply": "I missed that. Try telling me where something is, or ask what I remember.",
+      "route": "fari",
+      "keyword_pass": false,
+      "token_ms": null,
+      "first_phrase_ms": 1.03
+    },
+    {
+      "topic": "name",
+      "text": "Please say hello to me using my name.",
+      "reply": "I missed that. Try telling me where something is, or ask what I remember.",
+      "route": "fari",
+      "keyword_pass": false,
+      "token_ms": null,
+      "first_phrase_ms": 0.92
+    },
+    {
+      "topic": "preference",
+      "text": "I prefer tea to coffee.",
+      "reply": "I missed that. Try telling me where something is, or ask what I remember.",
+      "route": "fari",
+      "keyword_pass": false,
+      "token_ms": null,
+      "first_phrase_ms": 4.62
+    },
+    {
+      "topic": "preference",
+      "text": "Which drink do I prefer?",
+      "reply": "I missed that. Try telling me where something is, or ask what I remember.",
+      "route": "fari",
+      "keyword_pass": false,
+      "token_ms": null,
+      "first_phrase_ms": 0.42
+    },
+    {
+      "topic": "preference",
+      "text": "Please suggest one way to serve my preferred drink.",
+      "reply": "I missed that. Try telling me where something is, or ask what I remember.",
+      "route": "fari",
+      "keyword_pass": false,
+      "token_ms": null,
+      "first_phrase_ms": 0.4
+    },
+    {
+      "topic": "location",
+      "text": "The keys are in the blue bowl.",
+      "reply": "The keys are in the blue bowl. I’ll remember that.",
+      "route": "fari",
+      "keyword_pass": true,
+      "token_ms": null,
+      "first_phrase_ms": 3.79
+    },
+    {
+      "topic": "location",
+      "text": "Where are the keys?",
+      "reply": "The keys are in the blue bowl.",
+      "route": "fari",
+      "keyword_pass": true,
+      "token_ms": null,
+      "first_phrase_ms": 0.38
+    },
+    {
+      "topic": "location",
+      "text": "What color is the bowl?",
+      "reply": "I missed that. Try telling me where something is, or ask what I remember.",
+      "route": "fari",
+      "keyword_pass": false,
+      "token_ms": null,
+      "first_phrase_ms": 0.36
+    },
+    {
+      "topic": "correction",
+      "text": "My appointment is on Tuesday.",
+      "reply": "Your appointment is on Tuesday. I’ll remember that.",
+      "route": "fari",
+      "keyword_pass": true,
+      "token_ms": null,
+      "first_phrase_ms": 4.15
+    },
+    {
+      "topic": "correction",
+      "text": "Sorry, I meant Thursday, not Tuesday.",
+      "reply": "I missed that. Try telling me where something is, or ask what I remember.",
+      "route": "fari",
+      "keyword_pass": false,
+      "token_ms": null,
+      "first_phrase_ms": 0.39
+    },
+    {
+      "topic": "correction",
+      "text": "What day is my appointment?",
+      "reply": "I missed that. Try telling me where something is, or ask what I remember.",
+      "route": "fari",
+      "keyword_pass": false,
+      "token_ms": null,
+      "first_phrase_ms": 0.35
+    },
+    {
+      "topic": "polite_followup",
+      "text": "Could you suggest a fruit for a snack?",
+      "reply": "I missed that. Try telling me where something is, or ask what I remember.",
+      "route": "fari",
+      "keyword_pass": false,
+      "token_ms": null,
+      "first_phrase_ms": 4.47
+    },
+    {
+      "topic": "polite_followup",
+      "text": "Thank you for the suggestion.",
+      "reply": "I missed that. Try telling me where something is, or ask what I remember.",
+      "route": "fari",
+      "keyword_pass": false,
+      "token_ms": null,
+      "first_phrase_ms": 0.42
+    },
+    {
+      "topic": "polite_followup",
+      "text": "Could you suggest a vegetable too?",
+      "reply": "I missed that. Try telling me where something is, or ask what I remember.",
+      "route": "fari",
+      "keyword_pass": false,
+      "token_ms": null,
+      "first_phrase_ms": 0.38
+    },
+    {
+      "topic": "open_chat",
+      "text": "I enjoy walking in parks.",
+      "reply": "I missed that. Try telling me where something is, or ask what I remember.",
+      "route": "fari",
+      "keyword_pass": false,
+      "token_ms": null,
+      "first_phrase_ms": 4.0
+    },
+    {
+      "topic": "open_chat",
+      "text": "What is something you might notice in a park?",
+      "reply": "I missed that. Try telling me where something is, or ask what I remember.",
+      "route": "fari",
+      "keyword_pass": false,
+      "token_ms": null,
+      "first_phrase_ms": 0.4
+    },
+    {
+      "topic": "open_chat",
+      "text": "That sounds pleasant.",
+      "reply": "I missed that. Try telling me where something is, or ask what I remember.",
+      "route": "fari",
+      "keyword_pass": false,
+      "token_ms": null,
+      "first_phrase_ms": 0.37
+    },
+    {
+      "topic": "object_count",
+      "text": "There are three apples on the table.",
+      "reply": "I missed that. Try telling me where something is, or ask what I remember.",
+      "route": "fari",
+      "keyword_pass": false,
+      "token_ms": null,
+      "first_phrase_ms": 3.76
+    },
+    {
+      "topic": "object_count",
+      "text": "How many apples are on the table?",
+      "reply": "I missed that. Try telling me where something is, or ask what I remember.",
+      "route": "fari",
+      "keyword_pass": false,
+      "token_ms": null,
+      "first_phrase_ms": 0.39
+    },
+    {
+      "topic": "object_count",
+      "text": "Where are the apples?",
+      "reply": "I don’t know where the apples are yet. Where should I look?",
+      "route": "fari",
+      "keyword_pass": false,
+      "token_ms": null,
+      "first_phrase_ms": 0.44
+    }
+  ],
+  "base": [
+    {
+      "topic": "name",
+      "text": "My name is Lena.",
+      "reply": "Nice to meet you, Lena.",
+      "route": "fari",
+      "keyword_pass": true,
+      "token_ms": null,
+      "first_phrase_ms": 4.5
+    },
+    {
+      "topic": "name",
+      "text": "What name did I just tell you?",
+      "reply": "I just told you my name, Lena.",
+      "route": "base",
+      "keyword_pass": true,
+      "token_ms": 57.95,
+      "first_phrase_ms": 84.46
+    },
+    {
+      "topic": "name",
+      "text": "Please say hello to me using my name.",
+      "reply": "Hello, Lena!",
+      "route": "base",
+      "keyword_pass": true,
+      "token_ms": 63.65,
+      "first_phrase_ms": 77.35
+    },
+    {
+      "topic": "preference",
+      "text": "I prefer tea to coffee.",
+      "reply": "I see you like tea more, but coffee is also a good choice!",
+      "route": "base",
+      "keyword_pass": false,
+      "token_ms": 51.77,
+      "first_phrase_ms": 77.49
+    },
+    {
+      "topic": "preference",
+      "text": "Which drink do I prefer?",
+      "reply": "I prefer tea, but coffee is also a good choice!",
+      "route": "base",
+      "keyword_pass": true,
+      "token_ms": 61.07,
+      "first_phrase_ms": 108.14
+    },
+    {
+      "topic": "preference",
+      "text": "Please suggest one way to serve my preferred drink.",
+      "reply": "I can suggest serving your preferred drink with a cup of tea or a cup of coffee, depending on which you prefer!",
+      "route": "base",
+      "keyword_pass": false,
+      "token_ms": 72.22,
+      "first_phrase_ms": 144.97
+    },
+    {
+      "topic": "location",
+      "text": "The keys are in the blue bowl.",
+      "reply": "The keys are in the blue bowl. I’ll remember that.",
+      "route": "fari",
+      "keyword_pass": true,
+      "token_ms": null,
+      "first_phrase_ms": 4.02
+    },
+    {
+      "topic": "location",
+      "text": "Where are the keys?",
+      "reply": "The keys are in the blue bowl.",
+      "route": "fari",
+      "keyword_pass": true,
+      "token_ms": null,
+      "first_phrase_ms": 0.37
+    },
+    {
+      "topic": "location",
+      "text": "What color is the bowl?",
+      "reply": "The keys are in the blue bowl. I don't know the color of the bowl.",
+      "route": "base",
+      "keyword_pass": true,
+      "token_ms": 63.53,
+      "first_phrase_ms": 93.48
+    },
+    {
+      "topic": "correction",
+      "text": "My appointment is on Tuesday.",
+      "reply": "Your appointment is on Tuesday. I’ll remember that.",
+      "route": "fari",
+      "keyword_pass": true,
+      "token_ms": null,
+      "first_phrase_ms": 3.99
+    },
+    {
+      "topic": "correction",
+      "text": "Sorry, I meant Thursday, not Tuesday.",
+      "reply": "Your appointment is on Thursday. I’ll remember that.",
+      "route": "base",
+      "keyword_pass": true,
+      "token_ms": 61.38,
+      "first_phrase_ms": 82.58
+    },
+    {
+      "topic": "correction",
+      "text": "What day is my appointment?",
+      "reply": "Your appointment is on Thursday.",
+      "route": "base",
+      "keyword_pass": true,
+      "token_ms": 64.06,
+      "first_phrase_ms": 86.86
+    },
+    {
+      "topic": "polite_followup",
+      "text": "Could you suggest a fruit for a snack?",
+      "reply": "Sure! What size or type of fruit would you like?",
+      "route": "base",
+      "keyword_pass": false,
+      "token_ms": 52.01,
+      "first_phrase_ms": 56.63
+    },
+    {
+      "topic": "polite_followup",
+      "text": "Thank you for the suggestion.",
+      "reply": "You're welcome! What type of fruit would you like for a snack?",
+      "route": "base",
+      "keyword_pass": false,
+      "token_ms": 61.4,
+      "first_phrase_ms": 74.32
+    },
+    {
+      "topic": "polite_followup",
+      "text": "Could you suggest a vegetable too?",
+      "reply": "Of course! What type of vegetable would you like for a snack?",
+      "route": "base",
+      "keyword_pass": false,
+      "token_ms": 72.51,
+      "first_phrase_ms": 81.9
+    },
+    {
+      "topic": "open_chat",
+      "text": "I enjoy walking in parks.",
+      "reply": "Great! I love walking in parks.",
+      "route": "base",
+      "keyword_pass": false,
+      "token_ms": 51.68,
+      "first_phrase_ms": 55.99
+    },
+    {
+      "topic": "open_chat",
+      "text": "What is something you might notice in a park?",
+      "reply": "I notice nature in a park—like trees and birds.",
+      "route": "base",
+      "keyword_pass": true,
+      "token_ms": 50.16,
+      "first_phrase_ms": 97.41
+    },
+    {
+      "topic": "open_chat",
+      "text": "That sounds pleasant.",
+      "reply": "That sounds pleasant! I love the beauty of nature in parks.",
+      "route": "base",
+      "keyword_pass": false,
+      "token_ms": 63.76,
+      "first_phrase_ms": 76.74
+    },
+    {
+      "topic": "object_count",
+      "text": "There are three apples on the table.",
+      "reply": "There are three apples on the table.",
+      "route": "base",
+      "keyword_pass": true,
+      "token_ms": 52.64,
+      "first_phrase_ms": 83.57
+    },
+    {
+      "topic": "object_count",
+      "text": "How many apples are on the table?",
+      "reply": "There are three apples on the table.",
+      "route": "base",
+      "keyword_pass": true,
+      "token_ms": 49.12,
+      "first_phrase_ms": 79.67
+    },
+    {
+      "topic": "object_count",
+      "text": "Where are the apples?",
+      "reply": "I don’t know where the apples are yet. Where should I look?",
+      "route": "fari",
+      "keyword_pass": false,
+      "token_ms": null,
+      "first_phrase_ms": 0.51
+    }
+  ],
+  "tuned": [
+    {
+      "topic": "name",
+      "text": "My name is Lena.",
+      "reply": "Nice to meet you, Lena.",
+      "route": "fari",
+      "keyword_pass": true,
+      "token_ms": null,
+      "first_phrase_ms": 4.91
+    },
+    {
+      "topic": "name",
+      "text": "What name did I just tell you?",
+      "reply": "You were told \"Lena\" by me.",
+      "route": "tuned",
+      "keyword_pass": true,
+      "token_ms": 81.46,
+      "first_phrase_ms": 132.32
+    },
+    {
+      "topic": "name",
+      "text": "Please say hello to me using my name.",
+      "reply": "I can help you say hello.",
+      "route": "tuned",
+      "keyword_pass": false,
+      "token_ms": 74.24,
+      "first_phrase_ms": 107.64
+    },
+    {
+      "topic": "preference",
+      "text": "I prefer tea to coffee.",
+      "reply": "You prefer tea.",
+      "route": "tuned",
+      "keyword_pass": true,
+      "token_ms": 61.94,
+      "first_phrase_ms": 77.95
+    },
+    {
+      "topic": "preference",
+      "text": "Which drink do I prefer?",
+      "reply": "You prefer tea.",
+      "route": "tuned",
+      "keyword_pass": true,
+      "token_ms": 57.43,
+      "first_phrase_ms": 74.11
+    },
+    {
+      "topic": "preference",
+      "text": "Please suggest one way to serve my preferred drink.",
+      "reply": "How about a cup of tea with a small cake?",
+      "route": "tuned",
+      "keyword_pass": false,
+      "token_ms": 71.47,
+      "first_phrase_ms": 123.19
+    },
+    {
+      "topic": "location",
+      "text": "The keys are in the blue bowl.",
+      "reply": "The keys are in the blue bowl. I’ll remember that.",
+      "route": "fari",
+      "keyword_pass": true,
+      "token_ms": null,
+      "first_phrase_ms": 5.2
+    },
+    {
+      "topic": "location",
+      "text": "Where are the keys?",
+      "reply": "The keys are in the blue bowl.",
+      "route": "fari",
+      "keyword_pass": true,
+      "token_ms": null,
+      "first_phrase_ms": 0.68
+    },
+    {
+      "topic": "location",
+      "text": "What color is the bowl?",
+      "reply": "The bowl is blue.",
+      "route": "tuned",
+      "keyword_pass": true,
+      "token_ms": 72.99,
+      "first_phrase_ms": 94.13
+    },
+    {
+      "topic": "correction",
+      "text": "My appointment is on Tuesday.",
+      "reply": "Your appointment is on Tuesday. I’ll remember that.",
+      "route": "fari",
+      "keyword_pass": true,
+      "token_ms": null,
+      "first_phrase_ms": 4.92
+    },
+    {
+      "topic": "correction",
+      "text": "Sorry, I meant Thursday, not Tuesday.",
+      "reply": "Thursday it is.",
+      "route": "tuned",
+      "keyword_pass": true,
+      "token_ms": 71.17,
+      "first_phrase_ms": 87.25
+    },
+    {
+      "topic": "correction",
+      "text": "What day is my appointment?",
+      "reply": "Thursday.",
+      "route": "tuned",
+      "keyword_pass": true,
+      "token_ms": 73.28,
+      "first_phrase_ms": 79.49
+    },
+    {
+      "topic": "polite_followup",
+      "text": "Could you suggest a fruit for a snack?",
+      "reply": "What would you like to try?",
+      "route": "tuned",
+      "keyword_pass": false,
+      "token_ms": 65.22,
+      "first_phrase_ms": 99.02
+    },
+    {
+      "topic": "polite_followup",
+      "text": "Thank you for the suggestion.",
+      "reply": "Thank you. You're a great choice.",
+      "route": "tuned",
+      "keyword_pass": false,
+      "token_ms": 57.59,
+      "first_phrase_ms": 67.18
+    },
+    {
+      "topic": "polite_followup",
+      "text": "Could you suggest a vegetable too?",
+      "reply": "You're a great choice.",
+      "route": "tuned",
+      "keyword_pass": false,
+      "token_ms": 70.1,
+      "first_phrase_ms": 97.41
+    },
+    {
+      "topic": "open_chat",
+      "text": "I enjoy walking in parks.",
+      "reply": "What do you like most about walking in parks?",
+      "route": "tuned",
+      "keyword_pass": false,
+      "token_ms": 59.02,
+      "first_phrase_ms": 103.32
+    },
+    {
+      "topic": "open_chat",
+      "text": "What is something you might notice in a park?",
+      "reply": "You prefer walking in parks.",
+      "route": "tuned",
+      "keyword_pass": false,
+      "token_ms": 66.95,
+      "first_phrase_ms": 92.39
+    },
+    {
+      "topic": "open_chat",
+      "text": "That sounds pleasant.",
+      "reply": "You prefer walking in parks.",
+      "route": "tuned",
+      "keyword_pass": false,
+      "token_ms": 70.24,
+      "first_phrase_ms": 94.47
+    },
+    {
+      "topic": "object_count",
+      "text": "There are three apples on the table.",
+      "reply": "There are three apples on the table.",
+      "route": "tuned",
+      "keyword_pass": true,
+      "token_ms": 56.63,
+      "first_phrase_ms": 88.95
+    },
+    {
+      "topic": "object_count",
+      "text": "How many apples are on the table?",
+      "reply": "There are three apples on the table.",
+      "route": "tuned",
+      "keyword_pass": true,
+      "token_ms": 55.13,
+      "first_phrase_ms": 90.05
+    },
+    {
+      "topic": "object_count",
+      "text": "Where are the apples?",
+      "reply": "I don’t know where the apples are yet. Where should I look?",
+      "route": "fari",
+      "keyword_pass": false,
+      "token_ms": null,
+      "first_phrase_ms": 0.56
+    }
+  ],
+  "large": [
+    {
+      "topic": "name",
+      "text": "My name is Lena.",
+      "reply": "Nice to meet you, Lena.",
+      "route": "fari",
+      "keyword_pass": true,
+      "token_ms": null,
+      "first_phrase_ms": 4.53
+    },
+    {
+      "topic": "name",
+      "text": "What name did I just tell you?",
+      "reply": "Lena.",
+      "route": "large",
+      "keyword_pass": true,
+      "token_ms": 330.29,
+      "first_phrase_ms": 381.74
+    },
+    {
+      "topic": "name",
+      "text": "Please say hello to me using my name.",
+      "reply": "Hello, Lena!",
+      "route": "large",
+      "keyword_pass": true,
+      "token_ms": 426.0,
+      "first_phrase_ms": 515.12
+    },
+    {
+      "topic": "preference",
+      "text": "I prefer tea to coffee.",
+      "reply": "That's a great choice! Do you drink tea more often in the morning or in the afternoon?",
+      "route": "large",
+      "keyword_pass": false,
+      "token_ms": 243.09,
+      "first_phrase_ms": 361.67
+    },
+    {
+      "topic": "preference",
+      "text": "Which drink do I prefer?",
+      "reply": "You prefer tea—no doubt!",
+      "route": "large",
+      "keyword_pass": true,
+      "token_ms": 415.76,
+      "first_phrase_ms": 559.0
+    },
+    {
+      "topic": "preference",
+      "text": "Please suggest one way to serve my preferred drink.",
+      "reply": "Try serving your tea with a slice of lemon and a sprinkle of honey for a fresh, balanced taste.",
+      "route": "large",
+      "keyword_pass": false,
+      "token_ms": 429.33,
+      "first_phrase_ms": 835.47
+    },
+    {
+      "topic": "location",
+      "text": "The keys are in the blue bowl.",
+      "reply": "The keys are in the blue bowl. I’ll remember that.",
+      "route": "fari",
+      "keyword_pass": true,
+      "token_ms": null,
+      "first_phrase_ms": 10.22
+    },
+    {
+      "topic": "location",
+      "text": "Where are the keys?",
+      "reply": "The keys are in the blue bowl.",
+      "route": "fari",
+      "keyword_pass": true,
+      "token_ms": null,
+      "first_phrase_ms": 0.85
+    },
+    {
+      "topic": "location",
+      "text": "What color is the bowl?",
+      "reply": "The bowl is blue.",
+      "route": "large",
+      "keyword_pass": true,
+      "token_ms": 421.8,
+      "first_phrase_ms": 517.89
+    },
+    {
+      "topic": "correction",
+      "text": "My appointment is on Tuesday.",
+      "reply": "Your appointment is on Tuesday. I’ll remember that.",
+      "route": "fari",
+      "keyword_pass": true,
+      "token_ms": null,
+      "first_phrase_ms": 10.34
+    },
+    {
+      "topic": "correction",
+      "text": "Sorry, I meant Thursday, not Tuesday.",
+      "reply": "Got it—your appointment is on Thursday. Thanks for the correction!",
+      "route": "large",
+      "keyword_pass": true,
+      "token_ms": 332.19,
+      "first_phrase_ms": 524.03
+    },
+    {
+      "topic": "correction",
+      "text": "What day is my appointment?",
+      "reply": "Your appointment is on Thursday.",
+      "route": "large",
+      "keyword_pass": true,
+      "token_ms": 422.51,
+      "first_phrase_ms": 546.86
+    },
+    {
+      "topic": "polite_followup",
+      "text": "Could you suggest a fruit for a snack?",
+      "reply": "Sure! How about a banana?",
+      "route": "large",
+      "keyword_pass": true,
+      "token_ms": 327.01,
+      "first_phrase_ms": 350.8
+    },
+    {
+      "topic": "polite_followup",
+      "text": "Thank you for the suggestion.",
+      "reply": "You're welcome! Let me know if you'd like something else.",
+      "route": "large",
+      "keyword_pass": false,
+      "token_ms": 343.65,
+      "first_phrase_ms": 416.0
+    },
+    {
+      "topic": "polite_followup",
+      "text": "Could you suggest a vegetable too?",
+      "reply": "Sure! Try carrot sticks—they're crunchy and easy to eat.",
+      "route": "large",
+      "keyword_pass": false,
+      "token_ms": 424.95,
+      "first_phrase_ms": 452.75
+    },
+    {
+      "topic": "open_chat",
+      "text": "I enjoy walking in parks.",
+      "reply": "That sounds peaceful! Do you prefer walking alone or with others?",
+      "route": "large",
+      "keyword_pass": false,
+      "token_ms": 237.25,
+      "first_phrase_ms": 311.14
+    },
+    {
+      "topic": "open_chat",
+      "text": "What is something you might notice in a park?",
+      "reply": "Birds singing, leaves rustling, or people laughing in the distance. What’s your favorite park feature?",
+      "route": "large",
+      "keyword_pass": true,
+      "token_ms": 418.42,
+      "first_phrase_ms": 751.7
+    },
+    {
+      "topic": "open_chat",
+      "text": "That sounds pleasant.",
+      "reply": "Glad you liked it! Any park you’d love to visit soon?",
+      "route": "large",
+      "keyword_pass": false,
+      "token_ms": 516.07,
+      "first_phrase_ms": 635.54
+    },
+    {
+      "topic": "object_count",
+      "text": "There are three apples on the table.",
+      "reply": "Hmm, three apples on the table? Sounds like a snack ready to be enjoyed.",
+      "route": "large",
+      "keyword_pass": true,
+      "token_ms": 330.85,
+      "first_phrase_ms": 501.94
+    },
+    {
+      "topic": "object_count",
+      "text": "How many apples are on the table?",
+      "reply": "Three apples are on the table.",
+      "route": "large",
+      "keyword_pass": true,
+      "token_ms": 425.25,
+      "first_phrase_ms": 575.98
+    },
+    {
+      "topic": "object_count",
+      "text": "Where are the apples?",
+      "reply": "I don’t know where the apples are yet. Where should I look?",
+      "route": "fari",
+      "keyword_pass": false,
+      "token_ms": null,
+      "first_phrase_ms": 0.82
+    }
+  ],
+  "large-tuned": [
+    {
+      "topic": "name",
+      "text": "My name is Lena.",
+      "reply": "Nice to meet you, Lena.",
+      "route": "fari",
+      "keyword_pass": true,
+      "token_ms": null,
+      "first_phrase_ms": 5.94
+    },
+    {
+      "topic": "name",
+      "text": "What name did I just tell you?",
+      "reply": "You told me Lena.",
+      "route": "large-tuned",
+      "keyword_pass": true,
+      "token_ms": 340.79,
+      "first_phrase_ms": 438.47
+    },
+    {
+      "topic": "name",
+      "text": "Please say hello to me using my name.",
+      "reply": "Hello, Lena.",
+      "route": "large-tuned",
+      "keyword_pass": true,
+      "token_ms": 429.59,
+      "first_phrase_ms": 501.84
+    },
+    {
+      "topic": "preference",
+      "text": "I prefer tea to coffee.",
+      "reply": "I see. So you're leaning toward tea.",
+      "route": "large-tuned",
+      "keyword_pass": false,
+      "token_ms": 249.01,
+      "first_phrase_ms": 297.31
+    },
+    {
+      "topic": "preference",
+      "text": "Which drink do I prefer?",
+      "reply": "You prefer tea.",
+      "route": "large-tuned",
+      "keyword_pass": true,
+      "token_ms": 346.14,
+      "first_phrase_ms": 438.02
+    },
+    {
+      "topic": "preference",
+      "text": "Please suggest one way to serve my preferred drink.",
+      "reply": "Try serving tea with a slice of lemon and a hint of honey.",
+      "route": "large-tuned",
+      "keyword_pass": false,
+      "token_ms": 775.82,
+      "first_phrase_ms": 1391.07
+    },
+    {
+      "topic": "location",
+      "text": "The keys are in the blue bowl.",
+      "reply": "The keys are in the blue bowl. I’ll remember that.",
+      "route": "fari",
+      "keyword_pass": true,
+      "token_ms": null,
+      "first_phrase_ms": 7.59
+    },
+    {
+      "topic": "location",
+      "text": "Where are the keys?",
+      "reply": "The keys are in the blue bowl.",
+      "route": "fari",
+      "keyword_pass": true,
+      "token_ms": null,
+      "first_phrase_ms": 0.83
+    },
+    {
+      "topic": "location",
+      "text": "What color is the bowl?",
+      "reply": "The bowl is blue.",
+      "route": "large-tuned",
+      "keyword_pass": true,
+      "token_ms": 451.87,
+      "first_phrase_ms": 552.49
+    },
+    {
+      "topic": "correction",
+      "text": "My appointment is on Tuesday.",
+      "reply": "Your appointment is on Tuesday. I’ll remember that.",
+      "route": "fari",
+      "keyword_pass": true,
+      "token_ms": null,
+      "first_phrase_ms": 6.02
+    },
+    {
+      "topic": "correction",
+      "text": "Sorry, I meant Thursday, not Tuesday.",
+      "reply": "Got it, Thursday.",
+      "route": "large-tuned",
+      "keyword_pass": true,
+      "token_ms": 361.19,
+      "first_phrase_ms": 469.2
+    },
+    {
+      "topic": "correction",
+      "text": "What day is my appointment?",
+      "reply": "Thursday.",
+      "route": "large-tuned",
+      "keyword_pass": true,
+      "token_ms": 460.76,
+      "first_phrase_ms": 485.22
+    },
+    {
+      "topic": "polite_followup",
+      "text": "Could you suggest a fruit for a snack?",
+      "reply": "Sure, how about a banana? It's sweet, easy to eat, and a great source of energy.",
+      "route": "large-tuned",
+      "keyword_pass": true,
+      "token_ms": 349.96,
+      "first_phrase_ms": 494.1
+    },
+    {
+      "topic": "polite_followup",
+      "text": "Thank you for the suggestion.",
+      "reply": "You're welcome.",
+      "route": "large-tuned",
+      "keyword_pass": false,
+      "token_ms": 449.28,
+      "first_phrase_ms": 522.39
+    },
+    {
+      "topic": "polite_followup",
+      "text": "Could you suggest a vegetable too?",
+      "reply": "Sure, try a carrot. It's crunchy, easy to eat, and a good source of beta-carotene.",
+      "route": "large-tuned",
+      "keyword_pass": true,
+      "token_ms": 864.93,
+      "first_phrase_ms": 1106.59
+    },
+    {
+      "topic": "open_chat",
+      "text": "I enjoy walking in parks.",
+      "reply": "You should try a new park.",
+      "route": "large-tuned",
+      "keyword_pass": false,
+      "token_ms": 268.89,
+      "first_phrase_ms": 422.97
+    },
+    {
+      "topic": "open_chat",
+      "text": "What is something you might notice in a park?",
+      "reply": "You might see birds, children playing, or a bench with a book.",
+      "route": "large-tuned",
+      "keyword_pass": true,
+      "token_ms": 362.88,
+      "first_phrase_ms": 533.28
+    },
+    {
+      "topic": "open_chat",
+      "text": "That sounds pleasant.",
+      "reply": "Maybe you could go at sunrise.",
+      "route": "large-tuned",
+      "keyword_pass": false,
+      "token_ms": 470.03,
+      "first_phrase_ms": 616.11
+    },
+    {
+      "topic": "object_count",
+      "text": "There are three apples on the table.",
+      "reply": "You see three apples.",
+      "route": "large-tuned",
+      "keyword_pass": false,
+      "token_ms": 351.56,
+      "first_phrase_ms": 456.22
+    },
+    {
+      "topic": "object_count",
+      "text": "How many apples are on the table?",
+      "reply": "Three.",
+      "route": "large-tuned",
+      "keyword_pass": false,
+      "token_ms": 870.56,
+      "first_phrase_ms": 919.06
+    },
+    {
+      "topic": "object_count",
+      "text": "Where are the apples?",
+      "reply": "I don’t know where the apples are yet. Where should I look?",
+      "route": "fari",
+      "keyword_pass": false,
+      "token_ms": null,
+      "first_phrase_ms": 1.11
+    }
+  ]
+}

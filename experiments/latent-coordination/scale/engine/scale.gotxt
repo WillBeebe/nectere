@@ -1,0 +1,182 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/internal/schema"
+)
+
+func scaleHeap() int64 {
+	runtime.GC()
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	return int64(m.HeapAlloc)
+}
+
+func scaleMS(d time.Duration) float64 {
+	return float64(d.Microseconds()) / 1000
+}
+
+func scaleMedianNS(f func()) int64 {
+	var samples []int64
+	for i := 0; i < 11; i++ {
+		start := time.Now()
+		f()
+		samples = append(samples, time.Since(start).Nanoseconds())
+	}
+	slices.Sort(samples)
+	return samples[5]
+}
+
+func TestPrivateDAGScale(t *testing.T) {
+	kind, raw, ok := strings.Cut(os.Getenv("DAG_PROBE_CASE"), ":")
+	var n int
+	_, err := fmt.Sscan(raw, &n)
+	if !ok || err != nil || n < 3 || !(kind == "tree" && n <= 20000 || kind == "chain" && n <= 2000) {
+		t.Fatal("use tree:3..20000 or chain:3..2000")
+	}
+	// Parse one node to supply defaults, then validate the expanded Go pipeline.
+	template, err := schema.ParseAndValidate([]byte("version: 1\nname: scale-probe\nnodes:\n  - id: seed\n    agent: default\n    model: Gemini Pro\n    prompt: Do one tiny step.\n"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := newMockLS()
+	root, child := make(chan struct{}), make(chan struct{})
+	release, stop := make(chan struct{}), make(chan struct{})
+	var childEntered sync.Once
+	var sent atomic.Int32
+	ls.onSend = func(_ lsclient.SendMessageParams) {
+		if sent.Add(1) == 1 {
+			close(root)
+			select {
+			case <-release:
+			case <-stop:
+			}
+		} else {
+			childEntered.Do(func() { close(child) })
+			<-stop
+		}
+	}
+	dir := t.TempDir()
+	m, err := NewManager(ls, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.SetPollInterval(10 * time.Millisecond)
+	heap0 := scaleHeap()
+	p := template.Pipeline
+	p.Nodes = make([]schema.NodeSpec, n)
+	for i := range p.Nodes {
+		node := template.Pipeline.Nodes[0]
+		node.ID = fmt.Sprintf("n%d", i)
+		node.Name = node.ID
+		if i > 0 {
+			parent := i - 1
+			if kind == "tree" {
+				parent /= 2
+			}
+			node.DependsOn = schema.DependencyList{{Node: p.Nodes[parent].ID, Outcome: schema.OutcomeAccepted}}
+		}
+		p.Nodes[i] = node
+	}
+	start := time.Now()
+	plan, err := schema.Validate(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	validate := time.Since(start)
+	ancestors := 0
+	for _, a := range plan.Ancestors {
+		ancestors += len(a)
+	}
+	planHeap := scaleHeap() - heap0
+	start = time.Now()
+	snap, err := m.StartRun(context.Background(), plan, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := snap.RunID
+	snap = nil
+	defer func() {
+		_ = m.CancelRun(id)
+		close(stop)
+		m.WaitAll()
+	}()
+	await := func(c chan struct{}) {
+		select {
+		case <-c:
+		case <-time.After(30 * time.Second):
+			st, _ := m.GetRun(id)
+			t.Fatalf("timeout: %s: %s, root=%s: %s", st.Status, st.Error, st.Nodes["n0"].Status, st.Nodes["n0"].Error)
+		}
+	}
+	await(root)
+	rootTime := time.Since(start)
+	m.FlushPersist()
+	holdHeap := scaleHeap() - heap0
+	info, err := os.Stat(filepath.Join(dir, "runs", id+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The runner is blocked in the mock language server. Match its pending scan.
+	m.mu.Lock()
+	st := m.runs[id]
+	waiting := 0
+	scan := scaleMedianNS(func() {
+		waiting = 0
+		for _, k := range plan.TopoOrder {
+			if st.Nodes[k].Status == NodeStatusPending && m.evaluateReadinessLocked(st, plan.NodesByID[k]) == "waiting" {
+				waiting++
+			}
+		}
+	})
+	clone := scaleMedianNS(func() { runtime.KeepAlive(clonePersistSnapshot(st)) })
+	m.mu.Unlock()
+	if waiting != n-1 {
+		t.Fatalf("waiting %d, expected %d", waiting, n-1)
+	}
+	runtime.GC()
+	start = time.Now()
+	close(release)
+	await(child)
+	wake := time.Since(start)
+	m.mu.Lock()
+	r := st.Nodes["n0"]
+	accepted := r.Status == NodeStatusCompleted && r.Outcome == schema.OutcomeAccepted && r.HandoffDigest != ""
+	m.mu.Unlock()
+	if !accepted {
+		t.Fatal("expected an accepted root with a verified handoff")
+	}
+	var ru syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &ru); err != nil {
+		t.Fatal(err)
+	}
+	rss := ru.Maxrss
+	if runtime.GOOS == "linux" {
+		rss *= 1024
+	}
+	buf, err := json.Marshal(map[string]any{
+		"shape": kind, "nodes": n, "edges": n - 1, "layers": len(plan.Layers), "ancestor_entries": ancestors,
+		"validate_ms": scaleMS(validate), "plan_heap_delta_B": planHeap, "start_to_root_ms": scaleMS(rootTime),
+		"waiting": waiting, "root_held_heap_delta_B": holdHeap, "snapshot_B": info.Size(),
+		"pending_scan_median_ns": scan, "snapshot_clone_median_ns": clone, "first_child_ms": scaleMS(wake),
+		"root_verified": accepted, "peak_rss_through_child_B": rss,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Println("SCALE", string(buf))
+}

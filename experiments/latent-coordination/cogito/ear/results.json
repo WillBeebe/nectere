@@ -1,0 +1,407 @@
+{
+  "seed": 4139,
+  "voices": {
+    "fit": [
+      "Samantha",
+      "Daniel",
+      "Moira",
+      "Fred",
+      "Eddy (English (US))",
+      "Flo (English (US))",
+      "Grandma (English (UK))",
+      "Grandpa (English (UK))"
+    ],
+    "calibrate": [
+      "Tessa",
+      "Reed (English (US))"
+    ],
+    "test": [
+      "Rishi",
+      "Karen",
+      "Sandy (English (UK))",
+      "Rocko (English (US))"
+    ]
+  },
+  "rates": [
+    130,
+    175,
+    220
+  ],
+  "train_wavs": 168,
+  "calibrate_wavs": 78,
+  "calibrate_negatives": [
+    "red",
+    "light",
+    "start",
+    "stop",
+    "hello",
+    "read"
+  ],
+  "threshold": 0.998,
+  "chance_closed": 0.14285714285714285,
+  "test": {
+    "n": 84,
+    "correct_closed": 78,
+    "correct_gated": 43,
+    "rejected": 41,
+    "wrong_accepted": 0
+  },
+  "by_voice": {
+    "Rishi": {
+      "n": 21,
+      "correct_closed": 18,
+      "correct_gated": 6,
+      "rejected": 15,
+      "wrong_accepted": 0
+    },
+    "Karen": {
+      "n": 21,
+      "correct_closed": 21,
+      "correct_gated": 13,
+      "rejected": 8,
+      "wrong_accepted": 0
+    },
+    "Sandy (English (UK))": {
+      "n": 21,
+      "correct_closed": 18,
+      "correct_gated": 11,
+      "rejected": 10,
+      "wrong_accepted": 0
+    },
+    "Rocko (English (US))": {
+      "n": 21,
+      "correct_closed": 21,
+      "correct_gated": 13,
+      "rejected": 8,
+      "wrong_accepted": 0
+    }
+  },
+  "failed_or_rejected": [
+    [
+      "Rishi",
+      130,
+      "one",
+      "one",
+      null
+    ],
+    [
+      "Rishi",
+      130,
+      "two",
+      "four",
+      null
+    ],
+    [
+      "Rishi",
+      130,
+      "four",
+      "four",
+      null
+    ],
+    [
+      "Rishi",
+      130,
+      "five",
+      "five",
+      null
+    ],
+    [
+      "Rishi",
+      130,
+      "seven",
+      "seven",
+      null
+    ],
+    [
+      "Rishi",
+      175,
+      "one",
+      "one",
+      null
+    ],
+    [
+      "Rishi",
+      175,
+      "two",
+      "four",
+      null
+    ],
+    [
+      "Rishi",
+      175,
+      "four",
+      "four",
+      null
+    ],
+    [
+      "Rishi",
+      175,
+      "five",
+      "five",
+      null
+    ],
+    [
+      "Rishi",
+      175,
+      "seven",
+      "seven",
+      null
+    ],
+    [
+      "Rishi",
+      220,
+      "one",
+      "one",
+      null
+    ],
+    [
+      "Rishi",
+      220,
+      "two",
+      "four",
+      null
+    ],
+    [
+      "Rishi",
+      220,
+      "four",
+      "four",
+      null
+    ],
+    [
+      "Rishi",
+      220,
+      "five",
+      "five",
+      null
+    ],
+    [
+      "Rishi",
+      220,
+      "seven",
+      "seven",
+      null
+    ],
+    [
+      "Karen",
+      130,
+      "two",
+      "two",
+      null
+    ],
+    [
+      "Karen",
+      130,
+      "five",
+      "five",
+      null
+    ],
+    [
+      "Karen",
+      130,
+      "six",
+      "six",
+      null
+    ],
+    [
+      "Karen",
+      175,
+      "two",
+      "two",
+      null
+    ],
+    [
+      "Karen",
+      175,
+      "five",
+      "five",
+      null
+    ],
+    [
+      "Karen",
+      175,
+      "six",
+      "six",
+      null
+    ],
+    [
+      "Karen",
+      220,
+      "two",
+      "two",
+      null
+    ],
+    [
+      "Karen",
+      220,
+      "five",
+      "five",
+      null
+    ],
+    [
+      "Sandy (English (UK))",
+      130,
+      "two",
+      "two",
+      null
+    ],
+    [
+      "Sandy (English (UK))",
+      130,
+      "three",
+      "three",
+      null
+    ],
+    [
+      "Sandy (English (UK))",
+      130,
+      "five",
+      "five",
+      null
+    ],
+    [
+      "Sandy (English (UK))",
+      130,
+      "six",
+      "three",
+      null
+    ],
+    [
+      "Sandy (English (UK))",
+      175,
+      "two",
+      "two",
+      null
+    ],
+    [
+      "Sandy (English (UK))",
+      175,
+      "five",
+      "five",
+      null
+    ],
+    [
+      "Sandy (English (UK))",
+      175,
+      "six",
+      "three",
+      null
+    ],
+    [
+      "Sandy (English (UK))",
+      220,
+      "three",
+      "three",
+      null
+    ],
+    [
+      "Sandy (English (UK))",
+      220,
+      "five",
+      "five",
+      null
+    ],
+    [
+      "Sandy (English (UK))",
+      220,
+      "six",
+      "three",
+      null
+    ],
+    [
+      "Rocko (English (US))",
+      130,
+      "three",
+      "three",
+      null
+    ],
+    [
+      "Rocko (English (US))",
+      130,
+      "four",
+      "four",
+      null
+    ],
+    [
+      "Rocko (English (US))",
+      175,
+      "two",
+      "two",
+      null
+    ],
+    [
+      "Rocko (English (US))",
+      175,
+      "three",
+      "three",
+      null
+    ],
+    [
+      "Rocko (English (US))",
+      175,
+      "four",
+      "four",
+      null
+    ],
+    [
+      "Rocko (English (US))",
+      220,
+      "two",
+      "two",
+      null
+    ],
+    [
+      "Rocko (English (US))",
+      220,
+      "three",
+      "three",
+      null
+    ],
+    [
+      "Rocko (English (US))",
+      220,
+      "four",
+      "four",
+      null
+    ]
+  ],
+  "negative_trials_each": 12,
+  "rejected_unknown": {
+    "zero": 9,
+    "eight": 12,
+    "nine": 11,
+    "yes": 12,
+    "no": 9,
+    "cancel": 12,
+    "repeat": 12
+  },
+  "rejected_homophones": {
+    "for": 6,
+    "to": 10,
+    "won": 3
+  },
+  "silence_rejected": 4,
+  "silence_count": 4,
+  "params": 7879,
+  "fp32_bytes": 31516,
+  "npz_bytes": 32732,
+  "npz_sha256": "9d6775f054cc6481e273469c57a0417c6ff8a080cff6d97f4bb263ce7ebcab17",
+  "timing": {
+    "warmups": 100,
+    "calls": 2000,
+    "model_us": {
+      "p50": 6.042,
+      "p95": 6.375
+    },
+    "from_pcm_us": {
+      "p50": 114.792,
+      "p95": 140.135
+    },
+    "digit_wav_ms": {
+      "p50": 730.719,
+      "p95": 1097.125
+    }
+  },
+  "numpy": "2.3.5",
+  "torch": "2.8.0"
+}

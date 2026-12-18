@@ -1,0 +1,110 @@
+{
+  "61": {
+    "lesson_sets": 70,
+    "signed_frames": 280,
+    "queries": 4480,
+    "unique": 2993,
+    "teacher_flags_correct": 560,
+    "interpreter_parameters": 310,
+    "frozen_sha256": "79df6753c6006a8b45958faecc01a9cdada685a5272193a455d075149e3c25bb",
+    "results": {
+      "raw": {
+        "correct": 2772,
+        "unique_correct": 1511,
+        "decoded_exact": 0
+      },
+      "wrong_lesson": {
+        "correct": 3130,
+        "unique_correct": 1833,
+        "decoded_exact": 11
+      },
+      "two_frames": {
+        "correct": 3414,
+        "unique_correct": 2089,
+        "decoded_exact": 155
+      },
+      "four_frames": {
+        "correct": 4480,
+        "unique_correct": 2993,
+        "decoded_exact": 4480
+      },
+      "literal": {
+        "correct": 4480,
+        "unique_correct": 2993,
+        "decoded_exact": 4480
+      }
+    }
+  },
+  "79": {
+    "lesson_sets": 70,
+    "signed_frames": 280,
+    "queries": 4480,
+    "unique": 2993,
+    "teacher_flags_correct": 560,
+    "interpreter_parameters": 310,
+    "frozen_sha256": "9a9f22b3993fc144da6b06a7d2a5c3bec4761e8e01580954ad47a3a68571c15e",
+    "results": {
+      "raw": {
+        "correct": 2772,
+        "unique_correct": 1511,
+        "decoded_exact": 0
+      },
+      "wrong_lesson": {
+        "correct": 3014,
+        "unique_correct": 1843,
+        "decoded_exact": 2
+      },
+      "two_frames": {
+        "correct": 3243,
+        "unique_correct": 2004,
+        "decoded_exact": 17
+      },
+      "four_frames": {
+        "correct": 3652,
+        "unique_correct": 2384,
+        "decoded_exact": 93
+      },
+      "literal": {
+        "correct": 4480,
+        "unique_correct": 2993,
+        "decoded_exact": 4480
+      }
+    }
+  },
+  "113": {
+    "lesson_sets": 70,
+    "signed_frames": 280,
+    "queries": 4480,
+    "unique": 2993,
+    "teacher_flags_correct": 560,
+    "interpreter_parameters": 310,
+    "frozen_sha256": "eb4bbb7ac27d64c04f8bf585e5b2a2206bdb0350be51bc3e451bd6fba2fc8913",
+    "results": {
+      "raw": {
+        "correct": 2772,
+        "unique_correct": 1511,
+        "decoded_exact": 0
+      },
+      "wrong_lesson": {
+        "correct": 3130,
+        "unique_correct": 1833,
+        "decoded_exact": 11
+      },
+      "two_frames": {
+        "correct": 3414,
+        "unique_correct": 2089,
+        "decoded_exact": 155
+      },
+      "four_frames": {
+        "correct": 4480,
+        "unique_correct": 2993,
+        "decoded_exact": 4480
+      },
+      "literal": {
+        "correct": 4480,
+        "unique_correct": 2993,
+        "decoded_exact": 4480
+      }
+    }
+  }
+}

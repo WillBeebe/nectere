@@ -1,0 +1,40 @@
+File: probe
+Type: cpu
+Time: 2026-12-18 00:44:22 PST
+Duration: 1.71s, Total samples = 4.01s (234.68%)
+Showing nodes accounting for 2.39s, 59.60% of 4.01s total
+Dropped 116 nodes (cum <= 0.02s)
+Showing top 32 nodes out of 95
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%      2.28s 56.86%  runtime.systemstack
+         0     0%     0%      1.39s 34.66%  runtime.gcBgMarkWorker.func2
+     0.01s  0.25%  0.25%      1.39s 34.66%  runtime.gcDrain
+         0     0%  0.25%      1.37s 34.16%  runtime.schedule
+         0     0%  0.25%      1.36s 33.92%  runtime.mcall
+         0     0%  0.25%      1.34s 33.42%  runtime.park_m
+     0.01s  0.25%   0.5%      1.32s 32.92%  runtime.findRunnable
+         0     0%   0.5%      1.04s 25.94%  runtime.stopm
+         0     0%   0.5%      1.02s 25.44%  runtime.semasleep
+     1.01s 25.19% 25.69%      1.01s 25.19%  runtime.pthread_cond_wait
+         0     0% 25.69%         1s 24.94%  runtime.mPark (inline)
+         0     0% 25.69%         1s 24.94%  runtime.notesleep
+         0     0% 25.69%      0.96s 23.94%  runtime.gcBgMarkWorker
+         0     0% 25.69%      0.87s 21.70%  runtime.gcDrainMarkWorkerDedicated (inline)
+     0.23s  5.74% 31.42%      0.61s 15.21%  runtime.scanObject
+         0     0% 31.42%      0.52s 12.97%  runtime.gcDrainMarkWorkerIdle (inline)
+         0     0% 31.42%      0.50s 12.47%  runtime.startTheWorldWithSema
+         0     0% 31.42%      0.49s 12.22%  runtime.gcStart.func4
+     0.49s 12.22% 43.64%      0.49s 12.22%  runtime.kevent
+         0     0% 43.64%      0.49s 12.22%  runtime.netpoll
+         0     0% 43.64%      0.41s 10.22%  runtime.(*gcControllerState).enlistWorker
+         0     0% 43.64%      0.35s  8.73%  runtime.preemptM
+     0.35s  8.73% 52.37%      0.35s  8.73%  runtime.pthread_kill
+         0     0% 52.37%      0.35s  8.73%  runtime.signalM (inline)
+         0     0% 52.37%      0.31s  7.73%  runtime.preemptone
+     0.23s  5.74% 58.10%      0.31s  7.73%  runtime.tryDeferToSpanScan
+         0     0% 58.10%      0.27s  6.73%  github.com/WillBeebe/nectere/internal/swarm.(*Manager).collectActiveConvMetas
+         0     0% 58.10%      0.27s  6.73%  github.com/WillBeebe/nectere/internal/swarm.(*Manager).startDirtyFlusher.func1
+         0     0% 58.10%      0.27s  6.73%  github.com/WillBeebe/nectere/internal/swarm.(*Manager).syncActiveConvsIndex
+         0     0% 58.10%      0.27s  6.73%  github.com/WillBeebe/nectere/internal/swarm.(*liveSwarm).hasPendingActionLocked
+         0     0% 58.10%      0.27s  6.73%  github.com/WillBeebe/nectere/internal/swarm/lifecycle.(*Aggregate).Task (inline)
+     0.06s  1.50% 59.60%      0.27s  6.73%  github.com/WillBeebe/nectere/internal/swarm/model.CloneTask

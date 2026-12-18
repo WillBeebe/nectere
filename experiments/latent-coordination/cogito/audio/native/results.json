@@ -1,0 +1,71 @@
+{
+  "answer": {
+    "audio_ms": 8,
+    "bytes": 1068,
+    "decode_wall": {
+      "p50_ns": 708,
+      "p95_ns": 10041
+    },
+    "encode_wall": {
+      "p50_ns": 1125,
+      "p95_ns": 2250
+    },
+    "file": "answer.wav",
+    "frames": 256,
+    "input": [
+      2
+    ],
+    "loop_cpu_ns_per_roundtrip": 3246.3,
+    "peak_dbfs": -12.1,
+    "recovered": [
+      2
+    ],
+    "rejected_single_bit_change": true,
+    "rejected_truncation": true,
+    "roundtrip_wall": {
+      "p50_ns": 1916,
+      "p95_ns": 11333
+    },
+    "sha256": "39581be0a335b456e1c9f2455d1f5ca5d98078db32287c27cf13167ed3bc1d19"
+  },
+  "fari_revision": "41a3b86ffdc6c23629a3e46f82b2dd47eb3fe3a1",
+  "format": "32000 Hz stereo PCM16LE",
+  "go": "go1.27.4",
+  "gomaxprocs": 1,
+  "iterations": 10000,
+  "lesson": {
+    "audio_ms": 24,
+    "bytes": 3116,
+    "decode_wall": {
+      "p50_ns": 833,
+      "p95_ns": 7875
+    },
+    "encode_wall": {
+      "p50_ns": 1166,
+      "p95_ns": 2208
+    },
+    "file": "lesson.wav",
+    "frames": 768,
+    "input": [
+      3,
+      7,
+      2
+    ],
+    "loop_cpu_ns_per_roundtrip": 3171.3,
+    "peak_dbfs": -12.1,
+    "recovered": [
+      3,
+      7,
+      2
+    ],
+    "rejected_single_bit_change": true,
+    "rejected_truncation": true,
+    "roundtrip_wall": {
+      "p50_ns": 2041,
+      "p95_ns": 9542
+    },
+    "sha256": "2ffbd5d4c6c9ba8480836d3f69b679a1fd87d9ee9c7be42df8ea4c847a12e3bc"
+  },
+  "platform": "darwin/arm64",
+  "warmups": 256
+}

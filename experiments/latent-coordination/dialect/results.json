@@ -1,0 +1,640 @@
+{
+  "summary": {
+    "test": [
+      1345,
+      2
+    ],
+    "train": [
+      4590,
+      113
+    ],
+    "shuffled": [
+      979,
+      1
+    ],
+    "different_reader": [
+      965,
+      0
+    ],
+    "per_bit": [
+      227,
+      216,
+      211,
+      228,
+      233,
+      230
+    ],
+    "send_three_bits": [
+      288,
+      8
+    ],
+    "fixed_code": [
+      320,
+      8
+    ],
+    "per_seed_test": {
+      "31": [
+        275,
+        0
+      ],
+      "47": [
+        263,
+        1
+      ],
+      "73": [
+        265,
+        0
+      ],
+      "89": [
+        278,
+        1
+      ],
+      "107": [
+        264,
+        0
+      ]
+    }
+  },
+  "rows": [
+    {
+      "fold": 0,
+      "seed": 31,
+      "used": 6,
+      "train": [
+        230,
+        6
+      ],
+      "test": [
+        70,
+        0
+      ],
+      "shuffled": [
+        46,
+        0
+      ],
+      "different_reader": [
+        56,
+        0
+      ],
+      "per_bit": [
+        13,
+        9,
+        7,
+        15,
+        12,
+        14
+      ]
+    },
+    {
+      "fold": 0,
+      "seed": 47,
+      "used": 6,
+      "train": [
+        234,
+        6
+      ],
+      "test": [
+        66,
+        0
+      ],
+      "shuffled": [
+        46,
+        0
+      ],
+      "different_reader": [
+        41,
+        0
+      ],
+      "per_bit": [
+        11,
+        14,
+        9,
+        9,
+        11,
+        12
+      ]
+    },
+    {
+      "fold": 0,
+      "seed": 73,
+      "used": 7,
+      "train": [
+        234,
+        7
+      ],
+      "test": [
+        70,
+        0
+      ],
+      "shuffled": [
+        54,
+        0
+      ],
+      "different_reader": [
+        46,
+        0
+      ],
+      "per_bit": [
+        11,
+        13,
+        7,
+        13,
+        11,
+        15
+      ]
+    },
+    {
+      "fold": 0,
+      "seed": 89,
+      "used": 7,
+      "train": [
+        231,
+        6
+      ],
+      "test": [
+        70,
+        1
+      ],
+      "shuffled": [
+        56,
+        0
+      ],
+      "different_reader": [
+        46,
+        0
+      ],
+      "per_bit": [
+        10,
+        10,
+        11,
+        12,
+        14,
+        13
+      ]
+    },
+    {
+      "fold": 0,
+      "seed": 107,
+      "used": 5,
+      "train": [
+        226,
+        5
+      ],
+      "test": [
+        64,
+        0
+      ],
+      "shuffled": [
+        46,
+        0
+      ],
+      "different_reader": [
+        54,
+        0
+      ],
+      "per_bit": [
+        11,
+        6,
+        13,
+        14,
+        11,
+        9
+      ]
+    },
+    {
+      "fold": 1,
+      "seed": 31,
+      "used": 7,
+      "train": [
+        236,
+        7
+      ],
+      "test": [
+        72,
+        0
+      ],
+      "shuffled": [
+        52,
+        0
+      ],
+      "different_reader": [
+        42,
+        0
+      ],
+      "per_bit": [
+        14,
+        11,
+        9,
+        11,
+        14,
+        13
+      ]
+    },
+    {
+      "fold": 1,
+      "seed": 47,
+      "used": 5,
+      "train": [
+        227,
+        5
+      ],
+      "test": [
+        65,
+        0
+      ],
+      "shuffled": [
+        49,
+        0
+      ],
+      "different_reader": [
+        54,
+        0
+      ],
+      "per_bit": [
+        11,
+        10,
+        13,
+        9,
+        14,
+        8
+      ]
+    },
+    {
+      "fold": 1,
+      "seed": 73,
+      "used": 5,
+      "train": [
+        225,
+        5
+      ],
+      "test": [
+        65,
+        0
+      ],
+      "shuffled": [
+        43,
+        0
+      ],
+      "different_reader": [
+        47,
+        0
+      ],
+      "per_bit": [
+        13,
+        10,
+        13,
+        11,
+        10,
+        8
+      ]
+    },
+    {
+      "fold": 1,
+      "seed": 89,
+      "used": 6,
+      "train": [
+        223,
+        6
+      ],
+      "test": [
+        69,
+        0
+      ],
+      "shuffled": [
+        49,
+        0
+      ],
+      "different_reader": [
+        42,
+        0
+      ],
+      "per_bit": [
+        11,
+        12,
+        12,
+        14,
+        10,
+        10
+      ]
+    },
+    {
+      "fold": 1,
+      "seed": 107,
+      "used": 6,
+      "train": [
+        233,
+        6
+      ],
+      "test": [
+        69,
+        0
+      ],
+      "shuffled": [
+        49,
+        0
+      ],
+      "different_reader": [
+        50,
+        0
+      ],
+      "per_bit": [
+        8,
+        12,
+        14,
+        10,
+        12,
+        13
+      ]
+    },
+    {
+      "fold": 2,
+      "seed": 31,
+      "used": 5,
+      "train": [
+        225,
+        5
+      ],
+      "test": [
+        65,
+        0
+      ],
+      "shuffled": [
+        43,
+        0
+      ],
+      "different_reader": [
+        51,
+        0
+      ],
+      "per_bit": [
+        8,
+        12,
+        10,
+        11,
+        14,
+        10
+      ]
+    },
+    {
+      "fold": 2,
+      "seed": 47,
+      "used": 4,
+      "train": [
+        223,
+        4
+      ],
+      "test": [
+        61,
+        0
+      ],
+      "shuffled": [
+        49,
+        0
+      ],
+      "different_reader": [
+        54,
+        0
+      ],
+      "per_bit": [
+        7,
+        10,
+        10,
+        11,
+        10,
+        13
+      ]
+    },
+    {
+      "fold": 2,
+      "seed": 73,
+      "used": 5,
+      "train": [
+        228,
+        5
+      ],
+      "test": [
+        64,
+        0
+      ],
+      "shuffled": [
+        56,
+        0
+      ],
+      "different_reader": [
+        51,
+        0
+      ],
+      "per_bit": [
+        10,
+        14,
+        10,
+        9,
+        11,
+        10
+      ]
+    },
+    {
+      "fold": 2,
+      "seed": 89,
+      "used": 6,
+      "train": [
+        234,
+        6
+      ],
+      "test": [
+        70,
+        0
+      ],
+      "shuffled": [
+        48,
+        0
+      ],
+      "different_reader": [
+        47,
+        0
+      ],
+      "per_bit": [
+        11,
+        11,
+        11,
+        11,
+        14,
+        12
+      ]
+    },
+    {
+      "fold": 2,
+      "seed": 107,
+      "used": 5,
+      "train": [
+        226,
+        5
+      ],
+      "test": [
+        65,
+        0
+      ],
+      "shuffled": [
+        51,
+        0
+      ],
+      "different_reader": [
+        51,
+        0
+      ],
+      "per_bit": [
+        12,
+        10,
+        13,
+        9,
+        10,
+        11
+      ]
+    },
+    {
+      "fold": 3,
+      "seed": 31,
+      "used": 6,
+      "train": [
+        229,
+        6
+      ],
+      "test": [
+        68,
+        0
+      ],
+      "shuffled": [
+        48,
+        0
+      ],
+      "different_reader": [
+        50,
+        0
+      ],
+      "per_bit": [
+        14,
+        12,
+        10,
+        12,
+        10,
+        10
+      ]
+    },
+    {
+      "fold": 3,
+      "seed": 47,
+      "used": 7,
+      "train": [
+        234,
+        6
+      ],
+      "test": [
+        71,
+        1
+      ],
+      "shuffled": [
+        43,
+        1
+      ],
+      "different_reader": [
+        52,
+        0
+      ],
+      "per_bit": [
+        12,
+        10,
+        10,
+        11,
+        14,
+        14
+      ]
+    },
+    {
+      "fold": 3,
+      "seed": 73,
+      "used": 5,
+      "train": [
+        229,
+        5
+      ],
+      "test": [
+        66,
+        0
+      ],
+      "shuffled": [
+        52,
+        0
+      ],
+      "different_reader": [
+        45,
+        0
+      ],
+      "per_bit": [
+        14,
+        10,
+        10,
+        11,
+        9,
+        12
+      ]
+    },
+    {
+      "fold": 3,
+      "seed": 89,
+      "used": 6,
+      "train": [
+        233,
+        6
+      ],
+      "test": [
+        69,
+        0
+      ],
+      "shuffled": [
+        43,
+        0
+      ],
+      "different_reader": [
+        41,
+        0
+      ],
+      "per_bit": [
+        13,
+        9,
+        11,
+        11,
+        13,
+        12
+      ]
+    },
+    {
+      "fold": 3,
+      "seed": 107,
+      "used": 6,
+      "train": [
+        230,
+        6
+      ],
+      "test": [
+        66,
+        0
+      ],
+      "shuffled": [
+        56,
+        0
+      ],
+      "different_reader": [
+        45,
+        0
+      ],
+      "per_bit": [
+        13,
+        11,
+        8,
+        14,
+        9,
+        11
+      ]
+    }
+  ]
+}

@@ -1,0 +1,172 @@
+{
+  "input": "Synthesized English, am_michael",
+  "output": "Synthesized English, af_heart",
+  "turns": [
+    {
+      "heard": "my keys are in the blue bag",
+      "reply": "Your keys are in the blue bag. I’ll remember that.",
+      "tokens": [
+        1,
+        100,
+        101
+      ],
+      "answer": [
+        101,
+        100,
+        101,
+        0
+      ],
+      "root": "29cf6289af5233cb",
+      "verified": true,
+      "turn": 1,
+      "facts": [
+        [
+          "your keys",
+          "in the blue bag"
+        ]
+      ],
+      "attributes": []
+    },
+    {
+      "heard": "the blue bag is in the kitchen",
+      "reply": "The blue bag is in the kitchen. I’ll remember that.",
+      "tokens": [
+        1,
+        101,
+        102
+      ],
+      "answer": [
+        101,
+        101,
+        102,
+        0
+      ],
+      "root": "5e898b2f3035d709",
+      "verified": true,
+      "turn": 2,
+      "facts": [
+        [
+          "your keys",
+          "in the blue bag"
+        ],
+        [
+          "the blue bag",
+          "in the kitchen"
+        ]
+      ],
+      "attributes": []
+    },
+    {
+      "heard": "where are my keys",
+      "reply": "Your keys are in the blue bag, in the kitchen.",
+      "tokens": [
+        2,
+        100
+      ],
+      "answer": [
+        102,
+        100,
+        101,
+        102
+      ],
+      "root": "9ade719958b493d1",
+      "verified": true,
+      "turn": 3,
+      "facts": [
+        [
+          "your keys",
+          "in the blue bag"
+        ],
+        [
+          "the blue bag",
+          "in the kitchen"
+        ]
+      ],
+      "attributes": []
+    },
+    {
+      "heard": "actually the blue bag is in the office",
+      "reply": "Got it. The blue bag is now in the office.",
+      "tokens": [
+        1,
+        101,
+        103
+      ],
+      "answer": [
+        101,
+        101,
+        103,
+        102
+      ],
+      "root": "fa9cb2851590a403",
+      "verified": true,
+      "turn": 4,
+      "facts": [
+        [
+          "your keys",
+          "in the blue bag"
+        ],
+        [
+          "the blue bag",
+          "in the office"
+        ]
+      ],
+      "attributes": []
+    },
+    {
+      "heard": "where are my keys",
+      "reply": "Your keys are in the blue bag, in the office.",
+      "tokens": [
+        2,
+        100
+      ],
+      "answer": [
+        102,
+        100,
+        101,
+        103
+      ],
+      "root": "f80bd12c972f1a34",
+      "verified": true,
+      "turn": 5,
+      "facts": [
+        [
+          "your keys",
+          "in the blue bag"
+        ],
+        [
+          "the blue bag",
+          "in the office"
+        ]
+      ],
+      "attributes": []
+    },
+    {
+      "heard": "how do you know",
+      "reply": "You told me your keys are in the blue bag and the blue bag is in the office.",
+      "tokens": [
+        3
+      ],
+      "answer": [
+        103,
+        100,
+        101,
+        103
+      ],
+      "root": "295ba3154a6370d0",
+      "verified": true,
+      "turn": 6,
+      "facts": [
+        [
+          "your keys",
+          "in the blue bag"
+        ],
+        [
+          "the blue bag",
+          "in the office"
+        ]
+      ],
+      "attributes": []
+    }
+  ]
+}

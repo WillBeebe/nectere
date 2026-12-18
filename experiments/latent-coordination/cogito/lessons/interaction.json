@@ -1,0 +1,227 @@
+{
+  "worlds": 216,
+  "questions_per_world": 48,
+  "models": [
+    {
+      "seed": 109,
+      "decoder_digest": "6f9f902a68bf780d24a20561614c9c49a89f0c263cbb68ceba6b5be41262912c",
+      "four_only": {
+        "all": {
+          "correct": 9168,
+          "total": 10368,
+          "rate": 0.884259
+        },
+        "both": {
+          "correct": 600,
+          "total": 1800,
+          "rate": 0.333333
+        },
+        "other": {
+          "correct": 8568,
+          "total": 8568,
+          "rate": 1.0
+        }
+      },
+      "one_answer": {
+        "all": {
+          "correct": 10368,
+          "total": 10368,
+          "rate": 1.0
+        },
+        "both": {
+          "correct": 1800,
+          "total": 1800,
+          "rate": 1.0
+        },
+        "other": {
+          "correct": 8568,
+          "total": 8568,
+          "rate": 1.0
+        }
+      },
+      "other_answer": {
+        "all": {
+          "correct": 8568,
+          "total": 10368,
+          "rate": 0.826389
+        },
+        "both": {
+          "correct": 0,
+          "total": 1800,
+          "rate": 0.0
+        },
+        "other": {
+          "correct": 8568,
+          "total": 8568,
+          "rate": 1.0
+        }
+      },
+      "exact": {
+        "all": {
+          "correct": 10368,
+          "total": 10368,
+          "rate": 1.0
+        },
+        "both": {
+          "correct": 1800,
+          "total": 1800,
+          "rate": 1.0
+        },
+        "other": {
+          "correct": 8568,
+          "total": 8568,
+          "rate": 1.0
+        }
+      },
+      "screen_pass": true
+    },
+    {
+      "seed": 263,
+      "decoder_digest": "f51a28e97b1a30486ff5605d90ad90dd09ee6c34648a63aa54c2a5bd35b4d02c",
+      "four_only": {
+        "all": {
+          "correct": 9168,
+          "total": 10368,
+          "rate": 0.884259
+        },
+        "both": {
+          "correct": 600,
+          "total": 1800,
+          "rate": 0.333333
+        },
+        "other": {
+          "correct": 8568,
+          "total": 8568,
+          "rate": 1.0
+        }
+      },
+      "one_answer": {
+        "all": {
+          "correct": 10368,
+          "total": 10368,
+          "rate": 1.0
+        },
+        "both": {
+          "correct": 1800,
+          "total": 1800,
+          "rate": 1.0
+        },
+        "other": {
+          "correct": 8568,
+          "total": 8568,
+          "rate": 1.0
+        }
+      },
+      "other_answer": {
+        "all": {
+          "correct": 8568,
+          "total": 10368,
+          "rate": 0.826389
+        },
+        "both": {
+          "correct": 0,
+          "total": 1800,
+          "rate": 0.0
+        },
+        "other": {
+          "correct": 8568,
+          "total": 8568,
+          "rate": 1.0
+        }
+      },
+      "exact": {
+        "all": {
+          "correct": 10368,
+          "total": 10368,
+          "rate": 1.0
+        },
+        "both": {
+          "correct": 1800,
+          "total": 1800,
+          "rate": 1.0
+        },
+        "other": {
+          "correct": 8568,
+          "total": 8568,
+          "rate": 1.0
+        }
+      },
+      "screen_pass": true
+    },
+    {
+      "seed": 587,
+      "decoder_digest": "6f2a3734860da60ac719702c0f281a54059c039cc73812ceef1721f46734dcda",
+      "four_only": {
+        "all": {
+          "correct": 9168,
+          "total": 10368,
+          "rate": 0.884259
+        },
+        "both": {
+          "correct": 600,
+          "total": 1800,
+          "rate": 0.333333
+        },
+        "other": {
+          "correct": 8568,
+          "total": 8568,
+          "rate": 1.0
+        }
+      },
+      "one_answer": {
+        "all": {
+          "correct": 10368,
+          "total": 10368,
+          "rate": 1.0
+        },
+        "both": {
+          "correct": 1800,
+          "total": 1800,
+          "rate": 1.0
+        },
+        "other": {
+          "correct": 8568,
+          "total": 8568,
+          "rate": 1.0
+        }
+      },
+      "other_answer": {
+        "all": {
+          "correct": 8568,
+          "total": 10368,
+          "rate": 0.826389
+        },
+        "both": {
+          "correct": 0,
+          "total": 1800,
+          "rate": 0.0
+        },
+        "other": {
+          "correct": 8568,
+          "total": 8568,
+          "rate": 1.0
+        }
+      },
+      "exact": {
+        "all": {
+          "correct": 10368,
+          "total": 10368,
+          "rate": 1.0
+        },
+        "both": {
+          "correct": 1800,
+          "total": 1800,
+          "rate": 1.0
+        },
+        "other": {
+          "correct": 8568,
+          "total": 8568,
+          "rate": 1.0
+        }
+      },
+      "screen_pass": true
+    }
+  ],
+  "parameters_added": 963,
+  "frozen": true
+}

@@ -1,0 +1,112 @@
+{
+  "clarify": {
+    "predicted": [
+      "WAIT",
+      "WAIT",
+      "SPEAK",
+      "SPEAK",
+      "ASK",
+      "ASK",
+      "WAIT",
+      "SPEAK",
+      "ASK",
+      "ASK",
+      "SPEAK",
+      "SPEAK",
+      "WAIT",
+      "WAIT",
+      "ASK",
+      "SPEAK"
+    ],
+    "correct": 7
+  },
+  "pause": {
+    "predicted": [
+      "SPEAK",
+      "SPEAK",
+      "SPEAK",
+      "SPEAK",
+      "WAIT",
+      "WAIT",
+      "WAIT",
+      "SPEAK",
+      "SPEAK",
+      "WAIT",
+      "WAIT",
+      "WAIT",
+      "WAIT",
+      "SPEAK",
+      "WAIT",
+      "WAIT"
+    ],
+    "correct": 9
+  },
+  "repair": {
+    "predicted": [
+      "SPEAK",
+      "SPEAK",
+      "SPEAK",
+      "SPEAK",
+      "SPEAK",
+      "WAIT",
+      "WAIT",
+      "SPEAK",
+      "WAIT",
+      "WAIT",
+      "WAIT",
+      "WAIT",
+      "WAIT",
+      "WAIT",
+      "ASK",
+      "WAIT"
+    ],
+    "correct": 7
+  },
+  "transfer": {
+    "predicted": [
+      "SPEAK",
+      "SPEAK",
+      "ASK",
+      "ASK",
+      "WAIT",
+      "SPEAK",
+      "SPEAK",
+      "ASK",
+      "WAIT",
+      "YIELD",
+      "CONTINUE",
+      "YIELD",
+      "CONTINUE",
+      "YIELD",
+      "CONTINUE",
+      "SPEAK"
+    ],
+    "correct": 12
+  },
+  "yielding": {
+    "predicted": [
+      "CONTINUE",
+      "YIELD",
+      "CONTINUE",
+      "CONTINUE",
+      "YIELD",
+      "YIELD",
+      "CONTINUE",
+      "YIELD",
+      "CONTINUE",
+      "YIELD",
+      "CONTINUE",
+      "CONTINUE",
+      "CONTINUE",
+      "YIELD",
+      "CONTINUE",
+      "YIELD"
+    ],
+    "correct": 13
+  },
+  "microseconds": {
+    "n": 8000,
+    "median": 10.333,
+    "p95": 13.958
+  }
+}

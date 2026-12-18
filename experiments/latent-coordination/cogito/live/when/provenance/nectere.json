@@ -1,0 +1,61 @@
+{
+  "swarm_id": "swm-20261218-161709-7ebc9dcd",
+  "tasks": [
+    {
+      "name": "audit_distance",
+      "status": "accepted",
+      "generation": 2,
+      "sha256": "1a8813afd3ebab828dcb7c1372c4a46a7faf181d274949a788c38c7c04b5ffea",
+      "reviewer": "check_alpha",
+      "receipt": "25c2d6c812c6169555a95dbe6cebece4912c883555c170da129261bac4aaf3c7"
+    },
+    {
+      "name": "audit_when",
+      "status": "accepted",
+      "generation": 4,
+      "sha256": "813f861f323b993209025bb4cf614f1d3b071ed82d40669e4c3a7e3ef9fa637d",
+      "reviewer": "check_beta",
+      "receipt": "2c2c8cce8105484abaeeac5dd340f80963a3da45cf7eb3b88176a3bfeea06ed2"
+    },
+    {
+      "name": "panel_clarify_cases",
+      "status": "accepted",
+      "generation": 2,
+      "sha256": "fdd095f5b0680f597d497e8432df25457fa4562cdb307e2eb8a545513b2fc598",
+      "reviewer": "check_beta",
+      "receipt": "45446628cb84711e88ade1e72f1933d002e11c9d26858eb1f02554413a3532c8"
+    },
+    {
+      "name": "panel_pause_cases",
+      "status": "accepted",
+      "generation": 1,
+      "sha256": "2e0be96eededba0d85390bcb8185dba3f431a5df5fb38ebadc92f03d388b23c5",
+      "reviewer": "check_alpha",
+      "receipt": "731fbbd2c9f9adccdeeeca5ecbce9495bf23b425de6fc3cc7d5fe219eec19fdb"
+    },
+    {
+      "name": "panel_repair_cases",
+      "status": "accepted",
+      "generation": 2,
+      "sha256": "deff7cb4ae3740bdda368e6197ff0ecd7db07bf738601b9edfc6e69f4dd7c14a",
+      "reviewer": "check_alpha",
+      "receipt": "241e90163b43660041fe2f9951382223e0dc98753e92daadb9f71c7e8c5d1d44"
+    },
+    {
+      "name": "panel_transfer_cases",
+      "status": "accepted",
+      "generation": 1,
+      "sha256": "59b449581fe7c4e13f617e2922f4219c563d1fabbe55b0c5c629b0396cadb16d",
+      "reviewer": "check_alpha",
+      "receipt": "43e5858050319f83622bd799e5602440a4a0c4273acaa8786d41634fae1e0ae8"
+    },
+    {
+      "name": "panel_yielding_cases",
+      "status": "accepted",
+      "generation": 1,
+      "sha256": "7d072d394b107992d77f9e3a2bfe22b735762beb9dad557e9cd732bcf656a06d",
+      "reviewer": "check_beta",
+      "receipt": "2c71d8ece160860c3ad7d126ee9b86c46047b06004848dc1ca570c02f8dc21b4"
+    }
+  ]
+}

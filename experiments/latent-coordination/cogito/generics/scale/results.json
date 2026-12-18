@@ -1,0 +1,784 @@
+{
+  "arch": "arm64",
+  "depth_4_control": {
+    "catalog": {
+      "depth": 4,
+      "held": 4,
+      "paths": 340,
+      "prefixes": 20,
+      "suffixes": 20,
+      "worlds_per_condition": 64
+    },
+    "directed": {
+      "budget": {
+        "1": {
+          "Empty": 0,
+          "Ambiguous": 64,
+          "Unique": 0,
+          "TrueUnique": 0,
+          "SmallestCorrect": 2,
+          "MaxSurvivors": 32,
+          "SumSurvivors": 1393
+        },
+        "12": {
+          "Empty": 0,
+          "Ambiguous": 0,
+          "Unique": 64,
+          "TrueUnique": 64,
+          "SmallestCorrect": 64,
+          "MaxSurvivors": 1,
+          "SumSurvivors": 64
+        },
+        "16": {
+          "Empty": 0,
+          "Ambiguous": 0,
+          "Unique": 64,
+          "TrueUnique": 64,
+          "SmallestCorrect": 64,
+          "MaxSurvivors": 1,
+          "SumSurvivors": 64
+        },
+        "2": {
+          "Empty": 0,
+          "Ambiguous": 47,
+          "Unique": 17,
+          "TrueUnique": 17,
+          "SmallestCorrect": 34,
+          "MaxSurvivors": 7,
+          "SumSurvivors": 164
+        },
+        "3": {
+          "Empty": 0,
+          "Ambiguous": 6,
+          "Unique": 58,
+          "TrueUnique": 58,
+          "SmallestCorrect": 61,
+          "MaxSurvivors": 2,
+          "SumSurvivors": 70
+        },
+        "4": {
+          "Empty": 0,
+          "Ambiguous": 1,
+          "Unique": 63,
+          "TrueUnique": 63,
+          "SmallestCorrect": 63,
+          "MaxSurvivors": 2,
+          "SumSurvivors": 65
+        },
+        "5": {
+          "Empty": 0,
+          "Ambiguous": 0,
+          "Unique": 64,
+          "TrueUnique": 64,
+          "SmallestCorrect": 64,
+          "MaxSurvivors": 1,
+          "SumSurvivors": 64
+        },
+        "6": {
+          "Empty": 0,
+          "Ambiguous": 0,
+          "Unique": 64,
+          "TrueUnique": 64,
+          "SmallestCorrect": 64,
+          "MaxSurvivors": 1,
+          "SumSurvivors": 64
+        },
+        "8": {
+          "Empty": 0,
+          "Ambiguous": 0,
+          "Unique": 64,
+          "TrueUnique": 64,
+          "SmallestCorrect": 64,
+          "MaxSurvivors": 1,
+          "SumSurvivors": 64
+        }
+      },
+      "full": {
+        "calls": 576,
+        "p50_ns": 1334,
+        "p95_ns": 2625
+      },
+      "join": {
+        "calls": 576,
+        "p50_ns": 791,
+        "p95_ns": 1125
+      },
+      "transfer_by_probe_count": {
+        "5": {
+          "Proposed": 64,
+          "Rejected": 0,
+          "Sent": 64,
+          "TruePath": 64,
+          "TotalBytes": 12077,
+          "TestEndpoints": 1024,
+          "Right": 1024,
+          "WrongBindingHits": 79,
+          "RotatedMessageHits": 52
+        },
+        "8": {
+          "Proposed": 64,
+          "Rejected": 0,
+          "Sent": 64,
+          "TruePath": 64,
+          "TotalBytes": 12077,
+          "TestEndpoints": 1024,
+          "Right": 1024,
+          "WrongBindingHits": 79,
+          "RotatedMessageHits": 52
+        }
+      }
+    },
+    "outside": {
+      "budget": {
+        "1": {
+          "Empty": 0,
+          "Ambiguous": 64,
+          "Unique": 0,
+          "TrueUnique": 0,
+          "SmallestCorrect": 0,
+          "MaxSurvivors": 32,
+          "SumSurvivors": 1332
+        },
+        "12": {
+          "Empty": 64,
+          "Ambiguous": 0,
+          "Unique": 0,
+          "TrueUnique": 0,
+          "SmallestCorrect": 0,
+          "MaxSurvivors": 0,
+          "SumSurvivors": 0
+        },
+        "16": {
+          "Empty": 64,
+          "Ambiguous": 0,
+          "Unique": 0,
+          "TrueUnique": 0,
+          "SmallestCorrect": 0,
+          "MaxSurvivors": 0,
+          "SumSurvivors": 0
+        },
+        "2": {
+          "Empty": 13,
+          "Ambiguous": 27,
+          "Unique": 24,
+          "TrueUnique": 0,
+          "SmallestCorrect": 0,
+          "MaxSurvivors": 6,
+          "SumSurvivors": 93
+        },
+        "3": {
+          "Empty": 56,
+          "Ambiguous": 1,
+          "Unique": 7,
+          "TrueUnique": 0,
+          "SmallestCorrect": 0,
+          "MaxSurvivors": 3,
+          "SumSurvivors": 10
+        },
+        "4": {
+          "Empty": 63,
+          "Ambiguous": 0,
+          "Unique": 1,
+          "TrueUnique": 0,
+          "SmallestCorrect": 0,
+          "MaxSurvivors": 1,
+          "SumSurvivors": 1
+        },
+        "5": {
+          "Empty": 64,
+          "Ambiguous": 0,
+          "Unique": 0,
+          "TrueUnique": 0,
+          "SmallestCorrect": 0,
+          "MaxSurvivors": 0,
+          "SumSurvivors": 0
+        },
+        "6": {
+          "Empty": 64,
+          "Ambiguous": 0,
+          "Unique": 0,
+          "TrueUnique": 0,
+          "SmallestCorrect": 0,
+          "MaxSurvivors": 0,
+          "SumSurvivors": 0
+        },
+        "8": {
+          "Empty": 64,
+          "Ambiguous": 0,
+          "Unique": 0,
+          "TrueUnique": 0,
+          "SmallestCorrect": 0,
+          "MaxSurvivors": 0,
+          "SumSurvivors": 0
+        }
+      },
+      "full": {
+        "calls": 576,
+        "p50_ns": 1250,
+        "p95_ns": 2792
+      },
+      "join": {
+        "calls": 576,
+        "p50_ns": 667,
+        "p95_ns": 834
+      },
+      "transfer_by_probe_count": {
+        "5": {
+          "Proposed": 0,
+          "Rejected": 0,
+          "Sent": 0,
+          "TruePath": 0,
+          "TotalBytes": 0,
+          "TestEndpoints": 0,
+          "Right": 0,
+          "WrongBindingHits": 0,
+          "RotatedMessageHits": 0
+        },
+        "8": {
+          "Proposed": 0,
+          "Rejected": 0,
+          "Sent": 0,
+          "TruePath": 0,
+          "TotalBytes": 0,
+          "TestEndpoints": 0,
+          "Right": 0,
+          "WrongBindingHits": 0,
+          "RotatedMessageHits": 0
+        }
+      }
+    },
+    "paired": {
+      "budget": {
+        "1": {
+          "Empty": 0,
+          "Ambiguous": 64,
+          "Unique": 0,
+          "TrueUnique": 0,
+          "SmallestCorrect": 3,
+          "MaxSurvivors": 128,
+          "SumSurvivors": 1888
+        },
+        "12": {
+          "Empty": 0,
+          "Ambiguous": 35,
+          "Unique": 29,
+          "TrueUnique": 29,
+          "SmallestCorrect": 33,
+          "MaxSurvivors": 32,
+          "SumSurvivors": 480
+        },
+        "16": {
+          "Empty": 0,
+          "Ambiguous": 35,
+          "Unique": 29,
+          "TrueUnique": 29,
+          "SmallestCorrect": 33,
+          "MaxSurvivors": 32,
+          "SumSurvivors": 480
+        },
+        "2": {
+          "Empty": 0,
+          "Ambiguous": 47,
+          "Unique": 17,
+          "TrueUnique": 17,
+          "SmallestCorrect": 25,
+          "MaxSurvivors": 32,
+          "SumSurvivors": 562
+        },
+        "3": {
+          "Empty": 0,
+          "Ambiguous": 37,
+          "Unique": 27,
+          "TrueUnique": 27,
+          "SmallestCorrect": 32,
+          "MaxSurvivors": 32,
+          "SumSurvivors": 485
+        },
+        "4": {
+          "Empty": 0,
+          "Ambiguous": 36,
+          "Unique": 28,
+          "TrueUnique": 28,
+          "SmallestCorrect": 32,
+          "MaxSurvivors": 32,
+          "SumSurvivors": 484
+        },
+        "5": {
+          "Empty": 0,
+          "Ambiguous": 35,
+          "Unique": 29,
+          "TrueUnique": 29,
+          "SmallestCorrect": 33,
+          "MaxSurvivors": 32,
+          "SumSurvivors": 480
+        },
+        "6": {
+          "Empty": 0,
+          "Ambiguous": 35,
+          "Unique": 29,
+          "TrueUnique": 29,
+          "SmallestCorrect": 33,
+          "MaxSurvivors": 32,
+          "SumSurvivors": 480
+        },
+        "8": {
+          "Empty": 0,
+          "Ambiguous": 35,
+          "Unique": 29,
+          "TrueUnique": 29,
+          "SmallestCorrect": 33,
+          "MaxSurvivors": 32,
+          "SumSurvivors": 480
+        }
+      },
+      "full": {
+        "calls": 576,
+        "p50_ns": 1333,
+        "p95_ns": 2792
+      },
+      "join": {
+        "calls": 576,
+        "p50_ns": 792,
+        "p95_ns": 1000
+      },
+      "transfer_by_probe_count": {
+        "5": {
+          "Proposed": 29,
+          "Rejected": 0,
+          "Sent": 29,
+          "TruePath": 29,
+          "TotalBytes": 5478,
+          "TestEndpoints": 464,
+          "Right": 464,
+          "WrongBindingHits": 34,
+          "RotatedMessageHits": 28
+        },
+        "8": {
+          "Proposed": 29,
+          "Rejected": 0,
+          "Sent": 29,
+          "TruePath": 29,
+          "TotalBytes": 5478,
+          "TestEndpoints": 464,
+          "Right": 464,
+          "WrongBindingHits": 34,
+          "RotatedMessageHits": 28
+        }
+      }
+    }
+  },
+  "go": "go1.27.4",
+  "os": "darwin",
+  "seed": 821204,
+  "study": {
+    "catalog": {
+      "depth": 9,
+      "held": 4,
+      "paths": 349524,
+      "prefixes": 1364,
+      "suffixes": 340,
+      "worlds_per_condition": 64
+    },
+    "directed": {
+      "budget": {
+        "1": {
+          "Empty": 0,
+          "Ambiguous": 64,
+          "Unique": 0,
+          "TrueUnique": 0,
+          "SmallestCorrect": 0,
+          "MaxSurvivors": 22045,
+          "SumSurvivors": 1394736
+        },
+        "12": {
+          "Empty": 0,
+          "Ambiguous": 0,
+          "Unique": 64,
+          "TrueUnique": 64,
+          "SmallestCorrect": 64,
+          "MaxSurvivors": 1,
+          "SumSurvivors": 64
+        },
+        "16": {
+          "Empty": 0,
+          "Ambiguous": 0,
+          "Unique": 64,
+          "TrueUnique": 64,
+          "SmallestCorrect": 64,
+          "MaxSurvivors": 1,
+          "SumSurvivors": 64
+        },
+        "2": {
+          "Empty": 0,
+          "Ambiguous": 64,
+          "Unique": 0,
+          "TrueUnique": 0,
+          "SmallestCorrect": 0,
+          "MaxSurvivors": 1547,
+          "SumSurvivors": 92491
+        },
+        "3": {
+          "Empty": 0,
+          "Ambiguous": 64,
+          "Unique": 0,
+          "TrueUnique": 0,
+          "SmallestCorrect": 2,
+          "MaxSurvivors": 143,
+          "SumSurvivors": 6772
+        },
+        "4": {
+          "Empty": 0,
+          "Ambiguous": 64,
+          "Unique": 0,
+          "TrueUnique": 0,
+          "SmallestCorrect": 14,
+          "MaxSurvivors": 20,
+          "SumSurvivors": 550
+        },
+        "5": {
+          "Empty": 0,
+          "Ambiguous": 30,
+          "Unique": 34,
+          "TrueUnique": 34,
+          "SmallestCorrect": 49,
+          "MaxSurvivors": 4,
+          "SumSurvivors": 104
+        },
+        "6": {
+          "Empty": 0,
+          "Ambiguous": 3,
+          "Unique": 61,
+          "TrueUnique": 61,
+          "SmallestCorrect": 63,
+          "MaxSurvivors": 2,
+          "SumSurvivors": 67
+        },
+        "8": {
+          "Empty": 0,
+          "Ambiguous": 0,
+          "Unique": 64,
+          "TrueUnique": 64,
+          "SmallestCorrect": 64,
+          "MaxSurvivors": 1,
+          "SumSurvivors": 64
+        }
+      },
+      "full": {
+        "calls": 576,
+        "p50_ns": 1304917,
+        "p95_ns": 2745208
+      },
+      "join": {
+        "calls": 576,
+        "p50_ns": 29583,
+        "p95_ns": 36833
+      },
+      "transfer_by_probe_count": {
+        "5": {
+          "Proposed": 34,
+          "Rejected": 0,
+          "Sent": 34,
+          "TruePath": 34,
+          "TotalBytes": 6540,
+          "TestEndpoints": 544,
+          "Right": 544,
+          "WrongBindingHits": 38,
+          "RotatedMessageHits": 28
+        },
+        "8": {
+          "Proposed": 64,
+          "Rejected": 0,
+          "Sent": 64,
+          "TruePath": 64,
+          "TotalBytes": 12305,
+          "TestEndpoints": 1024,
+          "Right": 1024,
+          "WrongBindingHits": 66,
+          "RotatedMessageHits": 63
+        }
+      }
+    },
+    "outside": {
+      "budget": {
+        "1": {
+          "Empty": 0,
+          "Ambiguous": 64,
+          "Unique": 0,
+          "TrueUnique": 0,
+          "SmallestCorrect": 0,
+          "MaxSurvivors": 22230,
+          "SumSurvivors": 1396435
+        },
+        "12": {
+          "Empty": 64,
+          "Ambiguous": 0,
+          "Unique": 0,
+          "TrueUnique": 0,
+          "SmallestCorrect": 0,
+          "MaxSurvivors": 0,
+          "SumSurvivors": 0
+        },
+        "16": {
+          "Empty": 64,
+          "Ambiguous": 0,
+          "Unique": 0,
+          "TrueUnique": 0,
+          "SmallestCorrect": 0,
+          "MaxSurvivors": 0,
+          "SumSurvivors": 0
+        },
+        "2": {
+          "Empty": 0,
+          "Ambiguous": 64,
+          "Unique": 0,
+          "TrueUnique": 0,
+          "SmallestCorrect": 0,
+          "MaxSurvivors": 1571,
+          "SumSurvivors": 93053
+        },
+        "3": {
+          "Empty": 0,
+          "Ambiguous": 64,
+          "Unique": 0,
+          "TrueUnique": 0,
+          "SmallestCorrect": 0,
+          "MaxSurvivors": 125,
+          "SumSurvivors": 6737
+        },
+        "4": {
+          "Empty": 0,
+          "Ambiguous": 64,
+          "Unique": 0,
+          "TrueUnique": 0,
+          "SmallestCorrect": 0,
+          "MaxSurvivors": 17,
+          "SumSurvivors": 543
+        },
+        "5": {
+          "Empty": 22,
+          "Ambiguous": 14,
+          "Unique": 28,
+          "TrueUnique": 0,
+          "SmallestCorrect": 0,
+          "MaxSurvivors": 3,
+          "SumSurvivors": 57
+        },
+        "6": {
+          "Empty": 57,
+          "Ambiguous": 0,
+          "Unique": 7,
+          "TrueUnique": 0,
+          "SmallestCorrect": 0,
+          "MaxSurvivors": 1,
+          "SumSurvivors": 7
+        },
+        "8": {
+          "Empty": 64,
+          "Ambiguous": 0,
+          "Unique": 0,
+          "TrueUnique": 0,
+          "SmallestCorrect": 0,
+          "MaxSurvivors": 0,
+          "SumSurvivors": 0
+        }
+      },
+      "full": {
+        "calls": 576,
+        "p50_ns": 1306625,
+        "p95_ns": 2841375
+      },
+      "join": {
+        "calls": 576,
+        "p50_ns": 28416,
+        "p95_ns": 36125
+      },
+      "transfer_by_probe_count": {
+        "5": {
+          "Proposed": 28,
+          "Rejected": 28,
+          "Sent": 0,
+          "TruePath": 0,
+          "TotalBytes": 0,
+          "TestEndpoints": 0,
+          "Right": 0,
+          "WrongBindingHits": 0,
+          "RotatedMessageHits": 0
+        },
+        "8": {
+          "Proposed": 0,
+          "Rejected": 0,
+          "Sent": 0,
+          "TruePath": 0,
+          "TotalBytes": 0,
+          "TestEndpoints": 0,
+          "Right": 0,
+          "WrongBindingHits": 0,
+          "RotatedMessageHits": 0
+        }
+      }
+    },
+    "paired": {
+      "budget": {
+        "1": {
+          "Empty": 0,
+          "Ambiguous": 64,
+          "Unique": 0,
+          "TrueUnique": 0,
+          "SmallestCorrect": 0,
+          "MaxSurvivors": 33714,
+          "SumSurvivors": 1417200
+        },
+        "12": {
+          "Empty": 0,
+          "Ambiguous": 61,
+          "Unique": 3,
+          "TrueUnique": 3,
+          "SmallestCorrect": 4,
+          "MaxSurvivors": 5586,
+          "SumSurvivors": 46246
+        },
+        "16": {
+          "Empty": 0,
+          "Ambiguous": 61,
+          "Unique": 3,
+          "TrueUnique": 3,
+          "SmallestCorrect": 4,
+          "MaxSurvivors": 5586,
+          "SumSurvivors": 46246
+        },
+        "2": {
+          "Empty": 0,
+          "Ambiguous": 64,
+          "Unique": 0,
+          "TrueUnique": 0,
+          "SmallestCorrect": 0,
+          "MaxSurvivors": 11239,
+          "SumSurvivors": 143496
+        },
+        "3": {
+          "Empty": 0,
+          "Ambiguous": 64,
+          "Unique": 0,
+          "TrueUnique": 0,
+          "SmallestCorrect": 0,
+          "MaxSurvivors": 5916,
+          "SumSurvivors": 55955
+        },
+        "4": {
+          "Empty": 0,
+          "Ambiguous": 63,
+          "Unique": 1,
+          "TrueUnique": 1,
+          "SmallestCorrect": 1,
+          "MaxSurvivors": 5589,
+          "SumSurvivors": 47596
+        },
+        "5": {
+          "Empty": 0,
+          "Ambiguous": 61,
+          "Unique": 3,
+          "TrueUnique": 3,
+          "SmallestCorrect": 4,
+          "MaxSurvivors": 5587,
+          "SumSurvivors": 46916
+        },
+        "6": {
+          "Empty": 0,
+          "Ambiguous": 61,
+          "Unique": 3,
+          "TrueUnique": 3,
+          "SmallestCorrect": 4,
+          "MaxSurvivors": 5586,
+          "SumSurvivors": 46563
+        },
+        "8": {
+          "Empty": 0,
+          "Ambiguous": 61,
+          "Unique": 3,
+          "TrueUnique": 3,
+          "SmallestCorrect": 4,
+          "MaxSurvivors": 5586,
+          "SumSurvivors": 46247
+        }
+      },
+      "full": {
+        "calls": 576,
+        "p50_ns": 1319917,
+        "p95_ns": 2780542
+      },
+      "join": {
+        "calls": 576,
+        "p50_ns": 30708,
+        "p95_ns": 65667
+      },
+      "transfer_by_probe_count": {
+        "5": {
+          "Proposed": 3,
+          "Rejected": 0,
+          "Sent": 3,
+          "TruePath": 3,
+          "TotalBytes": 577,
+          "TestEndpoints": 48,
+          "Right": 48,
+          "WrongBindingHits": 4,
+          "RotatedMessageHits": 5
+        },
+        "8": {
+          "Proposed": 3,
+          "Rejected": 0,
+          "Sent": 3,
+          "TruePath": 3,
+          "TotalBytes": 577,
+          "TestEndpoints": 48,
+          "Right": 48,
+          "WrongBindingHits": 4,
+          "RotatedMessageHits": 5
+        }
+      }
+    }
+  },
+  "wire_at_depth_9": {
+    "0": {
+      "bytes": 187,
+      "calls": 100,
+      "p50_ns": 162042,
+      "p95_ns": 520667,
+      "words": 1
+    },
+    "339": {
+      "bytes": 189,
+      "calls": 100,
+      "p50_ns": 152958,
+      "p95_ns": 190333,
+      "words": 1
+    },
+    "340": {
+      "bytes": 189,
+      "calls": 100,
+      "p50_ns": 153125,
+      "p95_ns": 261083,
+      "words": 1
+    },
+    "349523": {
+      "bytes": 193,
+      "calls": 100,
+      "p50_ns": 152541,
+      "p95_ns": 156417,
+      "words": 2
+    },
+    "65535": {
+      "bytes": 191,
+      "calls": 100,
+      "p50_ns": 152792,
+      "p95_ns": 181041,
+      "words": 1
+    },
+    "65536": {
+      "bytes": 189,
+      "calls": 100,
+      "p50_ns": 151917,
+      "p95_ns": 155542,
+      "words": 2
+    }
+  }
+}

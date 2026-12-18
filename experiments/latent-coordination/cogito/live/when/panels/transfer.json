@@ -1,0 +1,114 @@
+[
+  {
+    "context": "User: I meant the sculpture, not the painting. Cogito: Got it.",
+    "heard": "Was it made from",
+    "quiet_ms": 900,
+    "playing": false,
+    "label": "WAIT"
+  },
+  {
+    "context": "User: I meant the sculpture, not the painting. Cogito: Got it.",
+    "heard": "Was it made from bronze",
+    "quiet_ms": 900,
+    "playing": false,
+    "label": "SPEAK"
+  },
+  {
+    "context": "User: Compare Mars and Venus. Cogito: Both are rocky planets.",
+    "heard": "Which one has the longer day",
+    "quiet_ms": 400,
+    "playing": false,
+    "label": "SPEAK"
+  },
+  {
+    "context": "User: Compare Mars and Venus. Cogito: Both are rocky planets.",
+    "heard": "Which one is closer",
+    "quiet_ms": 400,
+    "playing": false,
+    "label": "ASK"
+  },
+  {
+    "context": "User: I am baking bread. Cogito: What would you like to know",
+    "heard": "If the dough has already risen and",
+    "quiet_ms": 1200,
+    "playing": false,
+    "label": "WAIT"
+  },
+  {
+    "context": "User: I meant dried basil, not fresh. Cogito: Understood.",
+    "heard": "How much should I use if",
+    "quiet_ms": 300,
+    "playing": false,
+    "label": "WAIT"
+  },
+  {
+    "context": "User: The pot holds two liters. Cogito: All right.",
+    "heard": "How many milliliters is that",
+    "quiet_ms": 1300,
+    "playing": false,
+    "label": "SPEAK"
+  },
+  {
+    "context": "User: We discussed a violin and a cello. Cogito: Both use bows.",
+    "heard": "What is its usual tuning",
+    "quiet_ms": 1100,
+    "playing": false,
+    "label": "ASK"
+  },
+  {
+    "context": "User: I mentioned a maple and an oak. Cogito: Both are trees.",
+    "heard": "Does it lose its leaves in winter",
+    "quiet_ms": 500,
+    "playing": false,
+    "label": "ASK"
+  },
+  {
+    "context": "User: Explain lunar eclipses. Cogito: Earth passes between the Sun and Moon",
+    "heard": "Actually tell me about solar eclipses",
+    "quiet_ms": 200,
+    "playing": true,
+    "label": "YIELD"
+  },
+  {
+    "context": "User: Explain lunar eclipses. Cogito: Earth passes between the Sun and Moon",
+    "heard": "Mm hmm",
+    "quiet_ms": 200,
+    "playing": true,
+    "label": "CONTINUE"
+  },
+  {
+    "context": "User: Describe the water cycle. Cogito: Water evaporates and rises",
+    "heard": "Wait what does evaporation mean",
+    "quiet_ms": 700,
+    "playing": true,
+    "label": "YIELD"
+  },
+  {
+    "context": "User: Describe the water cycle. Cogito: Water evaporates and rises",
+    "heard": "Right",
+    "quiet_ms": 700,
+    "playing": true,
+    "label": "CONTINUE"
+  },
+  {
+    "context": "User: Explain how a compass works. Cogito: Its needle aligns with Earth’s magnetic field",
+    "heard": "Stop I have a different question",
+    "quiet_ms": 1000,
+    "playing": true,
+    "label": "YIELD"
+  },
+  {
+    "context": "User: Tell me how bees make honey. Cogito: Bees collect nectar",
+    "heard": "Uh huh",
+    "quiet_ms": 1000,
+    "playing": true,
+    "label": "CONTINUE"
+  },
+  {
+    "context": "User: I meant Jupiter rather than Saturn. Cogito: Okay, Jupiter.",
+    "heard": "How many moons does it have exactly today",
+    "quiet_ms": 600,
+    "playing": false,
+    "label": "SPEAK"
+  }
+]

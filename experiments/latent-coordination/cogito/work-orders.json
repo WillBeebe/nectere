@@ -1,0 +1,93 @@
+{
+  "study": "cogito-cogitamus-01",
+  "format": "Research work orders for Neon or another executor. No automatic dispatch.",
+  "protocol": "PROTOCOL.md",
+  "primary": "Paired first-choice hidden-test pass difference by independent family, full frozen collective versus best fixed policy, 16 fresh requests per environment.",
+  "budget": {
+    "currency": "USD",
+    "unit": "cent",
+    "ceiling": 10000,
+    "reserve": 500,
+    "spent_at_handoff": 0,
+    "owner": "single coordinator",
+    "parallel_paid_jobs": 1,
+    "reallocate": false,
+    "larger_followup_authorized": false
+  },
+  "state": "Open diagnostics complete. New sealed study pending. No paid job launched.",
+  "rules": [
+    "All predecessors must publish a manifest with hashes. A skipped conditional predecessor contributes its documented local result or reason for omission.",
+    "Run locally first. Only the coordinator may issue a paid reservation against this ledger. Stop on an unbounded price, failed teardown check or exceeded cap.",
+    "No private code, credentials, user traffic or live worker actions in external experiments. All materials generated for the study must be synthetic.",
+    "The independent evaluator owns test labels and seeds. No repeated unsealing. Keep pilot fixtures out of confirmation.",
+    "Halt the affected arm on unintended authority, lost dissent, leaked evaluator information, invalid accepted frames or mismatched weights."
+  ],
+  "jobs": [
+    {
+      "id": "L0", "after": [], "cap": 0, "owner": "evaluator", "host": "Mac",
+      "task": "Repeat ./verify.sh. Freeze study 01, development and confirmation families, seed commitments, outcome definitions and budget ledger. Prepare a distinct replication panel.",
+      "outputs": ["L0/manifest.json", "L0/split-digests.json", "L0/ledger.jsonl"],
+      "accept": "Pilot replay passes. Split audit shows no shared template lineages. Evaluator secrets remain isolated."
+    },
+    {
+      "id": "L1", "after": ["L0"], "cap": 0, "owner": "fixtures", "host": "Mac",
+      "task": "Create pure-function repair environments and a four-region interaction generator. Remove the single universally helpful question. Implement an independent oracle, counterfactual twins, a fixed information-gain selector and coverage baseline.",
+      "outputs": ["L1/development.jsonl", "L1/oracle-tests.txt", "L1/ceiling.json"],
+      "accept": "Public inputs are identical within blind twins. A hidden change alters the best action. Sealed outcomes stay out of features. Quantify available headroom."
+    },
+    {
+      "id": "L2", "after": ["L0"], "cap": 0, "owner": "protocol", "host": "Mac",
+      "task": "Extend wire and probe in an isolated study folder. Bind all circuits to one episode and pinned roles. Verify literal teach, which, clarify, refer, context expiration, restart and replay behavior.",
+      "outputs": ["L2/adapter", "L2/positive.jsonl", "L2/rejections.jsonl"],
+      "accept": "Only verified same-episode evidence arrives. Zero duplicate answers, stale rights, lost objections or unintended effects in the adversarial suite."
+    },
+    {
+      "id": "L3", "after": ["L1", "L2"], "cap": 0, "owner": "Cogito", "host": "Mac then RTX 3090",
+      "task": "Compare flat, typed and recurrent encoders and action decoders at 32K. Run seeds 109, 263, 587. Match intermediate supervision and work. Compare finalists at 256K and one 1M reference only with useful headroom.",
+      "outputs": ["L3/checkpoints", "L3/learning-curves.json", "L3/control-table.json"],
+      "accept": "Report every seed, rule ceiling, changed choice with a swapped answer, oracle regret, work, calibration and whether a learned selector is necessary."
+    },
+    {
+      "id": "L4", "after": ["L3"], "cap": 0, "owner": "Cogitamus", "host": "RTX 3090 then Mac",
+      "task": "Give independent teachers two literal examples each before new requests exist. Test frozen listeners on the 16-request panel with a single optional learned consultation. Include every transfer control in section 4.",
+      "outputs": ["L4/context-replay.jsonl", "L4/paired-development.json", "L4/screen.json"],
+      "accept": "Report lesson effect, learned selection effect and collective advantage separately. If the local screen fails, skip paid escalation and publish a local closeout."
+    },
+    {
+      "id": "R1", "after": ["L4"], "cap": 1200, "owner": "independent replicator", "host": "owned hardware first",
+      "gate": "L4 passes the section 6 screen. Rental only for a necessary independent repeat beyond local capacity.",
+      "task": "Repeat the smallest useful recipe on a second device and new training seeds 811, 947 and 1069. Measure single, 100 and 1300 plus 100 cases and sparse versus full scheduling.",
+      "outputs": ["R1/repeat.json", "R1/latency.jsonl"],
+      "accept": "Record agreement, host costs and per-stage latency. Suspend paid escalation if the signal fails to repeat."
+    },
+    {
+      "id": "R2", "after": ["R1"], "cap": 2800, "owner": "collective study", "host": "RTX 3090 or one rented GPU",
+      "gate": "The repeated lesson effect survives fixed teaching and shuffled worlds. Additional hardware only after the local fit estimate.",
+      "task": "Cross unfamiliar speaker and listener training groups. Compare 2, 4 and 12 teachers under the same four-example total allowance by selecting which teachers may speak. Include scheduler work in the comparison.",
+      "outputs": ["R2/cross-play.json", "R2/schedule.json"],
+      "accept": "Document selection costs, actual speakers, byte counts, central baseline, warm and cold quality. Keep fewer specialists if quality ties."
+    },
+    {
+      "id": "R3", "after": ["R2"], "cap": 1000, "owner": "capacity study", "host": "RTX 3090 or one rented GPU",
+      "gate": "1M improves on 256K by at least 2 percentage points on development and passes the work-matched controls. Otherwise skip.",
+      "task": "Run one 10M extension of the winning architecture with the same data and matched training and inference work. No size sweep on confirmation.",
+      "outputs": ["R3/scaling.json"],
+      "accept": "Freeze the smallest supported winner. State any precision or work mismatch."
+    },
+    {
+      "id": "X1", "after": ["R3"], "cap": 3500, "subcaps": {"jev": 1000, "decisions": 1000, "llm": 1500},
+      "owner": "sealed evaluator", "host": "Mac with optional authorized API routes",
+      "gate": "Development success replicated. Model hashes, comparator, routes and common sample size fixed. Metered calls only if bounded.",
+      "task": "Run the sealed comparison once. Evaluate optional services separately on identical choice-only panels. Log unavailability and shared routes. Never infer performance from missing responses.",
+      "outputs": ["X1/paired-scores.jsonl", "X1/intervals.json", "X1/costs.json"],
+      "accept": "Report paired intervals by family, all failures, actual costs and comparable latencies. Underpowered vendor contrasts remain exploratory."
+    },
+    {
+      "id": "F1", "after": ["X1"], "cap": 1000, "owner": "independent reviewer", "host": "Mac or RTX 3090 first",
+      "gate": "Always close out. Paid replication only after positive sealed evidence and remaining capacity.",
+      "task": "Repeat the locked recipe on the reserved panel when warranted. Otherwise write a local negative or inconclusive finding. Reconcile all reservations and verify paid resources terminated.",
+      "outputs": ["F1/decision.md", "F1/ledger-final.json", "F1/reproduction.json"],
+      "accept": "Disclose missing routes, unanswered claims, hard failures and residual uncertainty. No escalation beyond the original cap."
+    }
+  ]
+}

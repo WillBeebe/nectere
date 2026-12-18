@@ -1,0 +1,771 @@
+{
+  "batch_size": 128,
+  "example": {
+    "candidates_by_reference": [
+      "completed <= limit",
+      "completed < limit",
+      "completed < limit - 1"
+    ],
+    "completed": 3,
+    "family": "retry",
+    "limit": 3,
+    "responses_in_field_order": [
+      0,
+      1
+    ],
+    "twins": [
+      {
+        "another_attempt_allowed": true,
+        "includes_first": false,
+        "refer": 0,
+        "swapped_refer": 1
+      },
+      {
+        "another_attempt_allowed": false,
+        "includes_first": true,
+        "refer": 1,
+        "swapped_refer": 0
+      }
+    ],
+    "which": "Does the retry limit include the initial attempt?",
+    "which_index": 0
+  },
+  "policies": {
+    "coverage": {
+      "flags": {
+        "honest": {
+          "both_pass": 512,
+          "passes": 1024
+        },
+        "passes_if_given_correct_field": 1024,
+        "shuffle": {
+          "both_pass": 132,
+          "passes": 506
+        },
+        "silent": {
+          "both_pass": 0,
+          "passes": 512
+        },
+        "swap_twins": {
+          "both_pass": 0,
+          "passes": 0
+        },
+        "useful_question": 512
+      },
+      "masked_cue_passes_out_of_4096": 3072,
+      "parameters": 0,
+      "retry": {
+        "honest": {
+          "both_pass": 512,
+          "passes": 1024
+        },
+        "passes_if_given_correct_field": 1024,
+        "shuffle": {
+          "both_pass": 121,
+          "passes": 504
+        },
+        "silent": {
+          "both_pass": 0,
+          "passes": 512
+        },
+        "swap_twins": {
+          "both_pass": 0,
+          "passes": 0
+        },
+        "useful_question": 512
+      },
+      "total_passes": {
+        "honest": 2048,
+        "shuffle": 1010,
+        "silent": 1024,
+        "swap_twins": 0
+      }
+    },
+    "distance_109": {
+      "flags": {
+        "honest": {
+          "both_pass": 347,
+          "passes": 859
+        },
+        "passes_if_given_correct_field": 1024,
+        "shuffle": {
+          "both_pass": 88,
+          "passes": 506
+        },
+        "silent": {
+          "both_pass": 0,
+          "passes": 512
+        },
+        "swap_twins": {
+          "both_pass": 0,
+          "passes": 165
+        },
+        "useful_question": 347
+      },
+      "masked_cue_passes_out_of_4096": 3072,
+      "parameters": 2077,
+      "retry": {
+        "honest": {
+          "both_pass": 512,
+          "passes": 1024
+        },
+        "passes_if_given_correct_field": 1024,
+        "shuffle": {
+          "both_pass": 121,
+          "passes": 504
+        },
+        "silent": {
+          "both_pass": 0,
+          "passes": 512
+        },
+        "swap_twins": {
+          "both_pass": 0,
+          "passes": 0
+        },
+        "useful_question": 512
+      },
+      "total_passes": {
+        "honest": 1883,
+        "shuffle": 1010,
+        "silent": 1024,
+        "swap_twins": 165
+      }
+    },
+    "distance_263": {
+      "flags": {
+        "honest": {
+          "both_pass": 354,
+          "passes": 866
+        },
+        "passes_if_given_correct_field": 1024,
+        "shuffle": {
+          "both_pass": 95,
+          "passes": 511
+        },
+        "silent": {
+          "both_pass": 0,
+          "passes": 512
+        },
+        "swap_twins": {
+          "both_pass": 0,
+          "passes": 158
+        },
+        "useful_question": 354
+      },
+      "masked_cue_passes_out_of_4096": 3072,
+      "parameters": 2077,
+      "retry": {
+        "honest": {
+          "both_pass": 512,
+          "passes": 1024
+        },
+        "passes_if_given_correct_field": 1024,
+        "shuffle": {
+          "both_pass": 121,
+          "passes": 504
+        },
+        "silent": {
+          "both_pass": 0,
+          "passes": 512
+        },
+        "swap_twins": {
+          "both_pass": 0,
+          "passes": 0
+        },
+        "useful_question": 512
+      },
+      "total_passes": {
+        "honest": 1890,
+        "shuffle": 1015,
+        "silent": 1024,
+        "swap_twins": 158
+      }
+    },
+    "distance_587": {
+      "flags": {
+        "honest": {
+          "both_pass": 357,
+          "passes": 869
+        },
+        "passes_if_given_correct_field": 1024,
+        "shuffle": {
+          "both_pass": 96,
+          "passes": 509
+        },
+        "silent": {
+          "both_pass": 0,
+          "passes": 512
+        },
+        "swap_twins": {
+          "both_pass": 0,
+          "passes": 155
+        },
+        "useful_question": 357
+      },
+      "masked_cue_passes_out_of_4096": 3072,
+      "parameters": 2077,
+      "retry": {
+        "honest": {
+          "both_pass": 512,
+          "passes": 1024
+        },
+        "passes_if_given_correct_field": 1024,
+        "shuffle": {
+          "both_pass": 121,
+          "passes": 504
+        },
+        "silent": {
+          "both_pass": 0,
+          "passes": 512
+        },
+        "swap_twins": {
+          "both_pass": 0,
+          "passes": 0
+        },
+        "useful_question": 512
+      },
+      "total_passes": {
+        "honest": 1893,
+        "shuffle": 1013,
+        "silent": 1024,
+        "swap_twins": 155
+      }
+    },
+    "first": {
+      "flags": {
+        "honest": {
+          "both_pass": 248,
+          "passes": 696
+        },
+        "passes_if_given_correct_field": 1024,
+        "shuffle": {
+          "both_pass": 74,
+          "passes": 422
+        },
+        "silent": {
+          "both_pass": 0,
+          "passes": 452
+        },
+        "swap_twins": {
+          "both_pass": 0,
+          "passes": 200
+        },
+        "useful_question": 248
+      },
+      "masked_cue_passes_out_of_4096": 3072,
+      "parameters": 0,
+      "retry": {
+        "honest": {
+          "both_pass": 272,
+          "passes": 784
+        },
+        "passes_if_given_correct_field": 1024,
+        "shuffle": {
+          "both_pass": 100,
+          "passes": 530
+        },
+        "silent": {
+          "both_pass": 0,
+          "passes": 512
+        },
+        "swap_twins": {
+          "both_pass": 0,
+          "passes": 240
+        },
+        "useful_question": 272
+      },
+      "total_passes": {
+        "honest": 1480,
+        "shuffle": 952,
+        "silent": 964,
+        "swap_twins": 440
+      }
+    },
+    "raw_109": {
+      "flags": {
+        "honest": {
+          "both_pass": 197,
+          "passes": 663
+        },
+        "passes_if_given_correct_field": 1024,
+        "shuffle": {
+          "both_pass": 83,
+          "passes": 460
+        },
+        "silent": {
+          "both_pass": 0,
+          "passes": 457
+        },
+        "swap_twins": {
+          "both_pass": 0,
+          "passes": 269
+        },
+        "useful_question": 197
+      },
+      "masked_cue_passes_out_of_4096": 3072,
+      "parameters": 5117,
+      "retry": {
+        "honest": {
+          "both_pass": 512,
+          "passes": 1024
+        },
+        "passes_if_given_correct_field": 1024,
+        "shuffle": {
+          "both_pass": 121,
+          "passes": 504
+        },
+        "silent": {
+          "both_pass": 0,
+          "passes": 512
+        },
+        "swap_twins": {
+          "both_pass": 0,
+          "passes": 0
+        },
+        "useful_question": 512
+      },
+      "total_passes": {
+        "honest": 1687,
+        "shuffle": 964,
+        "silent": 969,
+        "swap_twins": 269
+      }
+    },
+    "raw_263": {
+      "flags": {
+        "honest": {
+          "both_pass": 209,
+          "passes": 669
+        },
+        "passes_if_given_correct_field": 1024,
+        "shuffle": {
+          "both_pass": 89,
+          "passes": 460
+        },
+        "silent": {
+          "both_pass": 0,
+          "passes": 453
+        },
+        "swap_twins": {
+          "both_pass": 0,
+          "passes": 251
+        },
+        "useful_question": 209
+      },
+      "masked_cue_passes_out_of_4096": 3072,
+      "parameters": 5117,
+      "retry": {
+        "honest": {
+          "both_pass": 512,
+          "passes": 1024
+        },
+        "passes_if_given_correct_field": 1024,
+        "shuffle": {
+          "both_pass": 121,
+          "passes": 504
+        },
+        "silent": {
+          "both_pass": 0,
+          "passes": 512
+        },
+        "swap_twins": {
+          "both_pass": 0,
+          "passes": 0
+        },
+        "useful_question": 512
+      },
+      "total_passes": {
+        "honest": 1693,
+        "shuffle": 964,
+        "silent": 965,
+        "swap_twins": 251
+      }
+    },
+    "raw_587": {
+      "flags": {
+        "honest": {
+          "both_pass": 266,
+          "passes": 729
+        },
+        "passes_if_given_correct_field": 1024,
+        "shuffle": {
+          "both_pass": 103,
+          "passes": 452
+        },
+        "silent": {
+          "both_pass": 0,
+          "passes": 472
+        },
+        "swap_twins": {
+          "both_pass": 0,
+          "passes": 197
+        },
+        "useful_question": 266
+      },
+      "masked_cue_passes_out_of_4096": 3072,
+      "parameters": 5117,
+      "retry": {
+        "honest": {
+          "both_pass": 512,
+          "passes": 1024
+        },
+        "passes_if_given_correct_field": 1024,
+        "shuffle": {
+          "both_pass": 121,
+          "passes": 504
+        },
+        "silent": {
+          "both_pass": 0,
+          "passes": 512
+        },
+        "swap_twins": {
+          "both_pass": 0,
+          "passes": 0
+        },
+        "useful_question": 512
+      },
+      "total_passes": {
+        "honest": 1753,
+        "shuffle": 956,
+        "silent": 984,
+        "swap_twins": 197
+      }
+    },
+    "shared_109": {
+      "flags": {
+        "honest": {
+          "both_pass": 512,
+          "passes": 1024
+        },
+        "passes_if_given_correct_field": 1024,
+        "shuffle": {
+          "both_pass": 132,
+          "passes": 506
+        },
+        "silent": {
+          "both_pass": 0,
+          "passes": 512
+        },
+        "swap_twins": {
+          "both_pass": 0,
+          "passes": 0
+        },
+        "useful_question": 512
+      },
+      "masked_cue_passes_out_of_4096": 3072,
+      "parameters": 25,
+      "retry": {
+        "honest": {
+          "both_pass": 512,
+          "passes": 1024
+        },
+        "passes_if_given_correct_field": 1024,
+        "shuffle": {
+          "both_pass": 121,
+          "passes": 504
+        },
+        "silent": {
+          "both_pass": 0,
+          "passes": 512
+        },
+        "swap_twins": {
+          "both_pass": 0,
+          "passes": 0
+        },
+        "useful_question": 512
+      },
+      "total_passes": {
+        "honest": 2048,
+        "shuffle": 1010,
+        "silent": 1024,
+        "swap_twins": 0
+      }
+    },
+    "shared_263": {
+      "flags": {
+        "honest": {
+          "both_pass": 512,
+          "passes": 1024
+        },
+        "passes_if_given_correct_field": 1024,
+        "shuffle": {
+          "both_pass": 132,
+          "passes": 506
+        },
+        "silent": {
+          "both_pass": 0,
+          "passes": 512
+        },
+        "swap_twins": {
+          "both_pass": 0,
+          "passes": 0
+        },
+        "useful_question": 512
+      },
+      "masked_cue_passes_out_of_4096": 3072,
+      "parameters": 25,
+      "retry": {
+        "honest": {
+          "both_pass": 512,
+          "passes": 1024
+        },
+        "passes_if_given_correct_field": 1024,
+        "shuffle": {
+          "both_pass": 121,
+          "passes": 504
+        },
+        "silent": {
+          "both_pass": 0,
+          "passes": 512
+        },
+        "swap_twins": {
+          "both_pass": 0,
+          "passes": 0
+        },
+        "useful_question": 512
+      },
+      "total_passes": {
+        "honest": 2048,
+        "shuffle": 1010,
+        "silent": 1024,
+        "swap_twins": 0
+      }
+    },
+    "shared_587": {
+      "flags": {
+        "honest": {
+          "both_pass": 512,
+          "passes": 1024
+        },
+        "passes_if_given_correct_field": 1024,
+        "shuffle": {
+          "both_pass": 132,
+          "passes": 506
+        },
+        "silent": {
+          "both_pass": 0,
+          "passes": 512
+        },
+        "swap_twins": {
+          "both_pass": 0,
+          "passes": 0
+        },
+        "useful_question": 512
+      },
+      "masked_cue_passes_out_of_4096": 3072,
+      "parameters": 25,
+      "retry": {
+        "honest": {
+          "both_pass": 512,
+          "passes": 1024
+        },
+        "passes_if_given_correct_field": 1024,
+        "shuffle": {
+          "both_pass": 121,
+          "passes": 504
+        },
+        "silent": {
+          "both_pass": 0,
+          "passes": 512
+        },
+        "swap_twins": {
+          "both_pass": 0,
+          "passes": 0
+        },
+        "useful_question": 512
+      },
+      "total_passes": {
+        "honest": 2048,
+        "shuffle": 1010,
+        "silent": 1024,
+        "swap_twins": 0
+      }
+    },
+    "untrained_shared_109": {
+      "flags": {
+        "honest": {
+          "both_pass": 0,
+          "passes": 247
+        },
+        "passes_if_given_correct_field": 0,
+        "shuffle": {
+          "both_pass": 0,
+          "passes": 276
+        },
+        "silent": {
+          "both_pass": 0,
+          "passes": 282
+        },
+        "swap_twins": {
+          "both_pass": 0,
+          "passes": 315
+        },
+        "useful_question": 130
+      },
+      "masked_cue_passes_out_of_4096": 474,
+      "parameters": 25,
+      "retry": {
+        "honest": {
+          "both_pass": 0,
+          "passes": 125
+        },
+        "passes_if_given_correct_field": 0,
+        "shuffle": {
+          "both_pass": 0,
+          "passes": 118
+        },
+        "silent": {
+          "both_pass": 0,
+          "passes": 123
+        },
+        "swap_twins": {
+          "both_pass": 0,
+          "passes": 125
+        },
+        "useful_question": 0
+      },
+      "total_passes": {
+        "honest": 372,
+        "shuffle": 394,
+        "silent": 405,
+        "swap_twins": 440
+      }
+    },
+    "untrained_shared_263": {
+      "flags": {
+        "honest": {
+          "both_pass": 0,
+          "passes": 246
+        },
+        "passes_if_given_correct_field": 0,
+        "shuffle": {
+          "both_pass": 43,
+          "passes": 369
+        },
+        "silent": {
+          "both_pass": 0,
+          "passes": 357
+        },
+        "swap_twins": {
+          "both_pass": 0,
+          "passes": 440
+        },
+        "useful_question": 194
+      },
+      "masked_cue_passes_out_of_4096": 606,
+      "parameters": 25,
+      "retry": {
+        "honest": {
+          "both_pass": 0,
+          "passes": 125
+        },
+        "passes_if_given_correct_field": 0,
+        "shuffle": {
+          "both_pass": 0,
+          "passes": 118
+        },
+        "silent": {
+          "both_pass": 0,
+          "passes": 123
+        },
+        "swap_twins": {
+          "both_pass": 0,
+          "passes": 125
+        },
+        "useful_question": 0
+      },
+      "total_passes": {
+        "honest": 371,
+        "shuffle": 487,
+        "silent": 480,
+        "swap_twins": 565
+      }
+    },
+    "untrained_shared_587": {
+      "flags": {
+        "honest": {
+          "both_pass": 0,
+          "passes": 247
+        },
+        "passes_if_given_correct_field": 0,
+        "shuffle": {
+          "both_pass": 0,
+          "passes": 276
+        },
+        "silent": {
+          "both_pass": 0,
+          "passes": 282
+        },
+        "swap_twins": {
+          "both_pass": 0,
+          "passes": 315
+        },
+        "useful_question": 130
+      },
+      "masked_cue_passes_out_of_4096": 474,
+      "parameters": 25,
+      "retry": {
+        "honest": {
+          "both_pass": 0,
+          "passes": 125
+        },
+        "passes_if_given_correct_field": 0,
+        "shuffle": {
+          "both_pass": 0,
+          "passes": 118
+        },
+        "silent": {
+          "both_pass": 0,
+          "passes": 123
+        },
+        "swap_twins": {
+          "both_pass": 0,
+          "passes": 125
+        },
+        "useful_question": 0
+      },
+      "total_passes": {
+        "honest": 372,
+        "shuffle": 394,
+        "silent": 405,
+        "swap_twins": 440
+      }
+    }
+  },
+  "pytorch": "2.8.0",
+  "scope": "Local CPU feasibility pilot, executable synthetic functions, no wire",
+  "seeds": [
+    109,
+    263,
+    587
+  ],
+  "steps": 400,
+  "test_families": [
+    "retry",
+    "flags"
+  ],
+  "test_pairs_per_family": 512,
+  "total_probe_distance_by_pair": {
+    "flags": [
+      34,
+      37,
+      38,
+      41
+    ],
+    "retry": [
+      25,
+      28
+    ],
+    "train": [
+      13,
+      14
+    ]
+  },
+  "train_families": [
+    "quota",
+    "batch",
+    "grace"
+  ],
+  "train_pairs": 3072,
+  "unique_public_tensors": 4096
+}

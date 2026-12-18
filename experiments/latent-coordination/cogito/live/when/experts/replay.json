@@ -1,0 +1,721 @@
+{
+  "interpretation": "Exploratory post-hoc replay of synthetic, independent snapshots. No time trajectories, live calls, cold starts, or latency measurements.",
+  "protocol": "For each held-out panel fit a fresh 8B action table on the other four panels only. Use 14B if (rescues - harm)/(support + 4) > 0.15. The threshold and ASK-only comparator were selected after examining this dataset. Confirm on new data.",
+  "reference": "Correctness uses the saved trained actions constrained by playback state. A rescue fixes an 8B error. Harm replaces a correct 8B choice with an error. Calls count simulated 14B choices, including all rows for direct 14B.",
+  "confidence": "Offline budget comparator. Within each held-out panel take the k lowest 8B top probabilities renormalized over legal actions, where k is the count selected by the learned policy. This requires batch access. Stored probabilities are rounded. Ties break by SHA-256 of the input excluding the label.",
+  "oracle": "Hindsight upper bound for these two choices only. Uses the true answer and both model outputs, paying for 14B only where it changes an error to a success. Not deployable.",
+  "shrink": 4,
+  "threshold": 0.15,
+  "overall": {
+    "always_8b": {
+      "n": 80,
+      "calls_14b": 0,
+      "correct": 57,
+      "rescues": 0,
+      "harm": 0,
+      "premature": 2,
+      "missed_yield": 1,
+      "unnecessary_ask": 13,
+      "missed_ask": 8
+    },
+    "always_14b": {
+      "n": 80,
+      "calls_14b": 80,
+      "correct": 60,
+      "rescues": 13,
+      "harm": 10,
+      "premature": 7,
+      "missed_yield": 4,
+      "unnecessary_ask": 5,
+      "missed_ask": 7
+    },
+    "learned": {
+      "n": 80,
+      "calls_14b": 21,
+      "correct": 65,
+      "rescues": 10,
+      "harm": 2,
+      "premature": 2,
+      "missed_yield": 1,
+      "unnecessary_ask": 3,
+      "missed_ask": 10
+    },
+    "ask_only": {
+      "n": 80,
+      "calls_14b": 21,
+      "correct": 65,
+      "rescues": 10,
+      "harm": 2,
+      "premature": 2,
+      "missed_yield": 1,
+      "unnecessary_ask": 3,
+      "missed_ask": 10
+    },
+    "confidence_matched": {
+      "n": 80,
+      "calls_14b": 21,
+      "correct": 61,
+      "rescues": 6,
+      "harm": 2,
+      "premature": 4,
+      "missed_yield": 1,
+      "unnecessary_ask": 10,
+      "missed_ask": 6
+    },
+    "oracle": {
+      "n": 80,
+      "calls_14b": 13,
+      "correct": 70,
+      "rescues": 13,
+      "harm": 0,
+      "premature": 2,
+      "missed_yield": 1,
+      "unnecessary_ask": 3,
+      "missed_ask": 5
+    }
+  },
+  "by_panel": {
+    "pause": {
+      "fit_n": 64,
+      "fit_table": {
+        "WAIT": {
+          "support": 10,
+          "net_gain": -4,
+          "shrunk_gain": -0.285714,
+          "escalate": false
+        },
+        "SPEAK": {
+          "support": 14,
+          "net_gain": 2,
+          "shrunk_gain": 0.111111,
+          "escalate": false
+        },
+        "ASK": {
+          "support": 18,
+          "net_gain": 5,
+          "shrunk_gain": 0.227273,
+          "escalate": true
+        },
+        "YIELD": {
+          "support": 10,
+          "net_gain": -3,
+          "shrunk_gain": -0.214286,
+          "escalate": false
+        },
+        "CONTINUE": {
+          "support": 12,
+          "net_gain": 0,
+          "shrunk_gain": 0.0,
+          "escalate": false
+        }
+      },
+      "confidence_tie_at_cutoff": false,
+      "evaluated": {
+        "always_8b": {
+          "n": 16,
+          "calls_14b": 0,
+          "correct": 13,
+          "rescues": 0,
+          "harm": 0,
+          "premature": 0,
+          "missed_yield": 0,
+          "unnecessary_ask": 3,
+          "missed_ask": 0
+        },
+        "always_14b": {
+          "n": 16,
+          "calls_14b": 16,
+          "correct": 16,
+          "rescues": 3,
+          "harm": 0,
+          "premature": 0,
+          "missed_yield": 0,
+          "unnecessary_ask": 0,
+          "missed_ask": 0
+        },
+        "learned": {
+          "n": 16,
+          "calls_14b": 3,
+          "correct": 16,
+          "rescues": 3,
+          "harm": 0,
+          "premature": 0,
+          "missed_yield": 0,
+          "unnecessary_ask": 0,
+          "missed_ask": 0
+        },
+        "ask_only": {
+          "n": 16,
+          "calls_14b": 3,
+          "correct": 16,
+          "rescues": 3,
+          "harm": 0,
+          "premature": 0,
+          "missed_yield": 0,
+          "unnecessary_ask": 0,
+          "missed_ask": 0
+        },
+        "confidence_matched": {
+          "n": 16,
+          "calls_14b": 3,
+          "correct": 15,
+          "rescues": 2,
+          "harm": 0,
+          "premature": 0,
+          "missed_yield": 0,
+          "unnecessary_ask": 1,
+          "missed_ask": 0
+        },
+        "oracle": {
+          "n": 16,
+          "calls_14b": 3,
+          "correct": 16,
+          "rescues": 3,
+          "harm": 0,
+          "premature": 0,
+          "missed_yield": 0,
+          "unnecessary_ask": 0,
+          "missed_ask": 0
+        }
+      },
+      "selected_indices_zero_based": {
+        "learned": [
+          3,
+          9,
+          11
+        ],
+        "ask_only": [
+          3,
+          9,
+          11
+        ],
+        "confidence_matched": [
+          0,
+          3,
+          9
+        ],
+        "oracle": [
+          3,
+          9,
+          11
+        ]
+      }
+    },
+    "clarify": {
+      "fit_n": 64,
+      "fit_table": {
+        "WAIT": {
+          "support": 17,
+          "net_gain": -5,
+          "shrunk_gain": -0.238095,
+          "escalate": false
+        },
+        "SPEAK": {
+          "support": 10,
+          "net_gain": 2,
+          "shrunk_gain": 0.142857,
+          "escalate": false
+        },
+        "ASK": {
+          "support": 15,
+          "net_gain": 9,
+          "shrunk_gain": 0.473684,
+          "escalate": true
+        },
+        "YIELD": {
+          "support": 10,
+          "net_gain": -3,
+          "shrunk_gain": -0.214286,
+          "escalate": false
+        },
+        "CONTINUE": {
+          "support": 12,
+          "net_gain": 0,
+          "shrunk_gain": 0.0,
+          "escalate": false
+        }
+      },
+      "confidence_tie_at_cutoff": false,
+      "evaluated": {
+        "always_8b": {
+          "n": 16,
+          "calls_14b": 0,
+          "correct": 10,
+          "rescues": 0,
+          "harm": 0,
+          "premature": 0,
+          "missed_yield": 0,
+          "unnecessary_ask": 2,
+          "missed_ask": 4
+        },
+        "always_14b": {
+          "n": 16,
+          "calls_14b": 16,
+          "correct": 10,
+          "rescues": 1,
+          "harm": 1,
+          "premature": 0,
+          "missed_yield": 0,
+          "unnecessary_ask": 2,
+          "missed_ask": 4
+        },
+        "learned": {
+          "n": 16,
+          "calls_14b": 6,
+          "correct": 9,
+          "rescues": 0,
+          "harm": 1,
+          "premature": 0,
+          "missed_yield": 0,
+          "unnecessary_ask": 2,
+          "missed_ask": 5
+        },
+        "ask_only": {
+          "n": 16,
+          "calls_14b": 6,
+          "correct": 9,
+          "rescues": 0,
+          "harm": 1,
+          "premature": 0,
+          "missed_yield": 0,
+          "unnecessary_ask": 2,
+          "missed_ask": 5
+        },
+        "confidence_matched": {
+          "n": 16,
+          "calls_14b": 6,
+          "correct": 10,
+          "rescues": 0,
+          "harm": 0,
+          "premature": 0,
+          "missed_yield": 0,
+          "unnecessary_ask": 2,
+          "missed_ask": 4
+        },
+        "oracle": {
+          "n": 16,
+          "calls_14b": 1,
+          "correct": 11,
+          "rescues": 1,
+          "harm": 0,
+          "premature": 0,
+          "missed_yield": 0,
+          "unnecessary_ask": 2,
+          "missed_ask": 3
+        }
+      },
+      "selected_indices_zero_based": {
+        "learned": [
+          0,
+          4,
+          9,
+          10,
+          12,
+          13
+        ],
+        "ask_only": [
+          0,
+          4,
+          9,
+          10,
+          12,
+          13
+        ],
+        "confidence_matched": [
+          4,
+          5,
+          9,
+          10,
+          13,
+          14
+        ],
+        "oracle": [
+          11
+        ]
+      }
+    },
+    "repair": {
+      "fit_n": 64,
+      "fit_table": {
+        "WAIT": {
+          "support": 13,
+          "net_gain": 1,
+          "shrunk_gain": 0.058824,
+          "escalate": false
+        },
+        "SPEAK": {
+          "support": 15,
+          "net_gain": 1,
+          "shrunk_gain": 0.052632,
+          "escalate": false
+        },
+        "ASK": {
+          "support": 14,
+          "net_gain": 6,
+          "shrunk_gain": 0.333333,
+          "escalate": true
+        },
+        "YIELD": {
+          "support": 10,
+          "net_gain": -3,
+          "shrunk_gain": -0.214286,
+          "escalate": false
+        },
+        "CONTINUE": {
+          "support": 12,
+          "net_gain": 0,
+          "shrunk_gain": 0.0,
+          "escalate": false
+        }
+      },
+      "confidence_tie_at_cutoff": false,
+      "evaluated": {
+        "always_8b": {
+          "n": 16,
+          "calls_14b": 0,
+          "correct": 11,
+          "rescues": 0,
+          "harm": 0,
+          "premature": 1,
+          "missed_yield": 0,
+          "unnecessary_ask": 3,
+          "missed_ask": 1
+        },
+        "always_14b": {
+          "n": 16,
+          "calls_14b": 16,
+          "correct": 9,
+          "rescues": 4,
+          "harm": 6,
+          "premature": 6,
+          "missed_yield": 0,
+          "unnecessary_ask": 2,
+          "missed_ask": 1
+        },
+        "learned": {
+          "n": 16,
+          "calls_14b": 7,
+          "correct": 13,
+          "rescues": 3,
+          "harm": 1,
+          "premature": 1,
+          "missed_yield": 0,
+          "unnecessary_ask": 0,
+          "missed_ask": 2
+        },
+        "ask_only": {
+          "n": 16,
+          "calls_14b": 7,
+          "correct": 13,
+          "rescues": 3,
+          "harm": 1,
+          "premature": 1,
+          "missed_yield": 0,
+          "unnecessary_ask": 0,
+          "missed_ask": 2
+        },
+        "confidence_matched": {
+          "n": 16,
+          "calls_14b": 7,
+          "correct": 11,
+          "rescues": 2,
+          "harm": 2,
+          "premature": 3,
+          "missed_yield": 0,
+          "unnecessary_ask": 3,
+          "missed_ask": 0
+        },
+        "oracle": {
+          "n": 16,
+          "calls_14b": 4,
+          "correct": 15,
+          "rescues": 4,
+          "harm": 0,
+          "premature": 1,
+          "missed_yield": 0,
+          "unnecessary_ask": 0,
+          "missed_ask": 0
+        }
+      },
+      "selected_indices_zero_based": {
+        "learned": [
+          1,
+          6,
+          8,
+          9,
+          11,
+          12,
+          14
+        ],
+        "ask_only": [
+          1,
+          6,
+          8,
+          9,
+          11,
+          12,
+          14
+        ],
+        "confidence_matched": [
+          1,
+          3,
+          5,
+          7,
+          10,
+          11,
+          15
+        ],
+        "oracle": [
+          1,
+          6,
+          10,
+          12
+        ]
+      }
+    },
+    "yielding": {
+      "fit_n": 64,
+      "fit_table": {
+        "WAIT": {
+          "support": 18,
+          "net_gain": -4,
+          "shrunk_gain": -0.181818,
+          "escalate": false
+        },
+        "SPEAK": {
+          "support": 19,
+          "net_gain": 2,
+          "shrunk_gain": 0.086957,
+          "escalate": false
+        },
+        "ASK": {
+          "support": 21,
+          "net_gain": 8,
+          "shrunk_gain": 0.32,
+          "escalate": true
+        },
+        "YIELD": {
+          "support": 3,
+          "net_gain": 0,
+          "shrunk_gain": 0.0,
+          "escalate": false
+        },
+        "CONTINUE": {
+          "support": 3,
+          "net_gain": 0,
+          "shrunk_gain": 0.0,
+          "escalate": false
+        }
+      },
+      "confidence_tie_at_cutoff": false,
+      "evaluated": {
+        "always_8b": {
+          "n": 16,
+          "calls_14b": 0,
+          "correct": 15,
+          "rescues": 0,
+          "harm": 0,
+          "premature": 0,
+          "missed_yield": 1,
+          "unnecessary_ask": 0,
+          "missed_ask": 0
+        },
+        "always_14b": {
+          "n": 16,
+          "calls_14b": 16,
+          "correct": 12,
+          "rescues": 0,
+          "harm": 3,
+          "premature": 0,
+          "missed_yield": 4,
+          "unnecessary_ask": 0,
+          "missed_ask": 0
+        },
+        "learned": {
+          "n": 16,
+          "calls_14b": 0,
+          "correct": 15,
+          "rescues": 0,
+          "harm": 0,
+          "premature": 0,
+          "missed_yield": 1,
+          "unnecessary_ask": 0,
+          "missed_ask": 0
+        },
+        "ask_only": {
+          "n": 16,
+          "calls_14b": 0,
+          "correct": 15,
+          "rescues": 0,
+          "harm": 0,
+          "premature": 0,
+          "missed_yield": 1,
+          "unnecessary_ask": 0,
+          "missed_ask": 0
+        },
+        "confidence_matched": {
+          "n": 16,
+          "calls_14b": 0,
+          "correct": 15,
+          "rescues": 0,
+          "harm": 0,
+          "premature": 0,
+          "missed_yield": 1,
+          "unnecessary_ask": 0,
+          "missed_ask": 0
+        },
+        "oracle": {
+          "n": 16,
+          "calls_14b": 0,
+          "correct": 15,
+          "rescues": 0,
+          "harm": 0,
+          "premature": 0,
+          "missed_yield": 1,
+          "unnecessary_ask": 0,
+          "missed_ask": 0
+        }
+      },
+      "selected_indices_zero_based": {
+        "learned": [],
+        "ask_only": [],
+        "confidence_matched": [],
+        "oracle": []
+      }
+    },
+    "transfer": {
+      "fit_n": 64,
+      "fit_table": {
+        "WAIT": {
+          "support": 14,
+          "net_gain": -4,
+          "shrunk_gain": -0.222222,
+          "escalate": false
+        },
+        "SPEAK": {
+          "support": 18,
+          "net_gain": 1,
+          "shrunk_gain": 0.045455,
+          "escalate": false
+        },
+        "ASK": {
+          "support": 16,
+          "net_gain": 4,
+          "shrunk_gain": 0.2,
+          "escalate": true
+        },
+        "YIELD": {
+          "support": 7,
+          "net_gain": -3,
+          "shrunk_gain": -0.272727,
+          "escalate": false
+        },
+        "CONTINUE": {
+          "support": 9,
+          "net_gain": 0,
+          "shrunk_gain": 0.0,
+          "escalate": false
+        }
+      },
+      "confidence_tie_at_cutoff": false,
+      "evaluated": {
+        "always_8b": {
+          "n": 16,
+          "calls_14b": 0,
+          "correct": 8,
+          "rescues": 0,
+          "harm": 0,
+          "premature": 1,
+          "missed_yield": 0,
+          "unnecessary_ask": 5,
+          "missed_ask": 3
+        },
+        "always_14b": {
+          "n": 16,
+          "calls_14b": 16,
+          "correct": 13,
+          "rescues": 5,
+          "harm": 0,
+          "premature": 1,
+          "missed_yield": 0,
+          "unnecessary_ask": 1,
+          "missed_ask": 2
+        },
+        "learned": {
+          "n": 16,
+          "calls_14b": 5,
+          "correct": 12,
+          "rescues": 4,
+          "harm": 0,
+          "premature": 1,
+          "missed_yield": 0,
+          "unnecessary_ask": 1,
+          "missed_ask": 3
+        },
+        "ask_only": {
+          "n": 16,
+          "calls_14b": 5,
+          "correct": 12,
+          "rescues": 4,
+          "harm": 0,
+          "premature": 1,
+          "missed_yield": 0,
+          "unnecessary_ask": 1,
+          "missed_ask": 3
+        },
+        "confidence_matched": {
+          "n": 16,
+          "calls_14b": 5,
+          "correct": 10,
+          "rescues": 2,
+          "harm": 0,
+          "premature": 1,
+          "missed_yield": 0,
+          "unnecessary_ask": 4,
+          "missed_ask": 2
+        },
+        "oracle": {
+          "n": 16,
+          "calls_14b": 5,
+          "correct": 13,
+          "rescues": 5,
+          "harm": 0,
+          "premature": 1,
+          "missed_yield": 0,
+          "unnecessary_ask": 1,
+          "missed_ask": 2
+        }
+      },
+      "selected_indices_zero_based": {
+        "learned": [
+          1,
+          2,
+          5,
+          6,
+          15
+        ],
+        "ask_only": [
+          1,
+          2,
+          5,
+          6,
+          15
+        ],
+        "confidence_matched": [
+          0,
+          2,
+          3,
+          5,
+          7
+        ],
+        "oracle": [
+          1,
+          2,
+          3,
+          6,
+          15
+        ]
+      }
+    }
+  }
+}

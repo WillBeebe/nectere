@@ -1,0 +1,308 @@
+{
+  "totals": {
+    "generation_one_reports": 217,
+    "eligible": 204,
+    "boards": 48,
+    "overlap_removed": 3
+  },
+  "parameters_per_network": 146,
+  "seeds": [
+    23,
+    79,
+    131,
+    167,
+    211
+  ],
+  "train": [
+    23,
+    142
+  ],
+  "test": [
+    12,
+    55
+  ],
+  "first_review_dissent": {
+    "positives": [
+      2,
+      9
+    ],
+    "test_positive_swarms": 4,
+    "seed_briers": [
+      0.15877,
+      0.1581,
+      0.15871,
+      0.15845,
+      0.15894
+    ],
+    "scores": {
+      "prevalence": {
+        "brier": 0.15923,
+        "auc": 0.5,
+        "gain": {
+          "prevalence": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "logistic": [
+            0.00024,
+            -0.00112,
+            0.00145
+          ],
+          "raw_neighbors": [
+            0.00441,
+            0.0007,
+            0.01037
+          ]
+        }
+      },
+      "logistic": {
+        "brier": 0.15947,
+        "auc": 0.4106,
+        "gain": {
+          "prevalence": [
+            -0.00024,
+            -0.00145,
+            0.00112
+          ],
+          "logistic": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "raw_neighbors": [
+            0.00417,
+            0.00041,
+            0.0103
+          ]
+        }
+      },
+      "mlp": {
+        "brier": 0.15859,
+        "auc": 0.1836,
+        "gain": {
+          "prevalence": [
+            0.00063,
+            -0.00012,
+            0.00176
+          ],
+          "logistic": [
+            0.00088,
+            -0.00025,
+            0.00261
+          ],
+          "raw_neighbors": [
+            0.00505,
+            0.00064,
+            0.01213
+          ]
+        }
+      },
+      "raw_neighbors": {
+        "brier": 0.16364,
+        "auc": 0.5,
+        "gain": {
+          "prevalence": [
+            -0.00441,
+            -0.01037,
+            -0.0007
+          ],
+          "logistic": [
+            -0.00417,
+            -0.0103,
+            -0.00041
+          ],
+          "raw_neighbors": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        }
+      },
+      "hidden_neighbors": {
+        "brier": 0.16364,
+        "auc": 0.5,
+        "gain": {
+          "prevalence": [
+            -0.00441,
+            -0.01037,
+            -0.0007
+          ],
+          "logistic": [
+            -0.00417,
+            -0.0103,
+            -0.00041
+          ],
+          "raw_neighbors": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        }
+      },
+      "permuted_labels": {
+        "brier": 0.15819,
+        "auc": 0.5435,
+        "gain": {
+          "prevalence": [
+            0.00103,
+            0.00012,
+            0.0025
+          ],
+          "logistic": [
+            0.00127,
+            -3e-05,
+            0.00323
+          ],
+          "raw_neighbors": [
+            0.00544,
+            0.00083,
+            0.01286
+          ]
+        }
+      }
+    }
+  },
+  "first_review_over_60s": {
+    "positives": [
+      42,
+      32
+    ],
+    "test_positive_swarms": 9,
+    "seed_briers": [
+      0.44696,
+      0.45901,
+      0.45744,
+      0.4643,
+      0.4552
+    ],
+    "scores": {
+      "prevalence": {
+        "brier": 0.32513,
+        "auc": 0.5,
+        "gain": {
+          "prevalence": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "logistic": [
+            0.11342,
+            0.01284,
+            0.21067
+          ],
+          "raw_neighbors": [
+            0.0196,
+            -0.11193,
+            0.12721
+          ]
+        }
+      },
+      "logistic": {
+        "brier": 0.43854,
+        "auc": 0.6196,
+        "gain": {
+          "prevalence": [
+            -0.11342,
+            -0.21067,
+            -0.01284
+          ],
+          "logistic": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "raw_neighbors": [
+            -0.09382,
+            -0.23256,
+            0.02735
+          ]
+        }
+      },
+      "mlp": {
+        "brier": 0.45641,
+        "auc": 0.6087,
+        "gain": {
+          "prevalence": [
+            -0.13128,
+            -0.24448,
+            -0.01882
+          ],
+          "logistic": [
+            -0.01786,
+            -0.03603,
+            0.001
+          ],
+          "raw_neighbors": [
+            -0.11168,
+            -0.25227,
+            0.01367
+          ]
+        }
+      },
+      "raw_neighbors": {
+        "brier": 0.34473,
+        "auc": 0.5904,
+        "gain": {
+          "prevalence": [
+            -0.0196,
+            -0.12721,
+            0.11193
+          ],
+          "logistic": [
+            0.09382,
+            -0.02735,
+            0.23256
+          ],
+          "raw_neighbors": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        }
+      },
+      "hidden_neighbors": {
+        "brier": 0.45673,
+        "auc": 0.5951,
+        "gain": {
+          "prevalence": [
+            -0.1316,
+            -0.24928,
+            0.00393
+          ],
+          "logistic": [
+            -0.01818,
+            -0.07208,
+            0.04565
+          ],
+          "raw_neighbors": [
+            -0.112,
+            -0.22527,
+            -0.008
+          ]
+        }
+      },
+      "permuted_labels": {
+        "brier": 0.30561,
+        "auc": 0.6943,
+        "gain": {
+          "prevalence": [
+            0.01952,
+            0.00198,
+            0.03927
+          ],
+          "logistic": [
+            0.13293,
+            0.01985,
+            0.24801
+          ],
+          "raw_neighbors": [
+            0.03912,
+            -0.0902,
+            0.13996
+          ]
+        }
+      }
+    }
+  }
+}

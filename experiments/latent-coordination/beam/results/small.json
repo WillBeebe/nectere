@@ -1,0 +1,373 @@
+{
+  "config": {
+    "out": "small",
+    "device": "cuda",
+    "direct": 96,
+    "width": 24,
+    "steps": 3000,
+    "batch": 512,
+    "seeds": [
+      109,
+      263,
+      587
+    ],
+    "torch": "2.9.1+cu128",
+    "hardware": "NVIDIA GeForce RTX 3090"
+  },
+  "runs": [
+    {
+      "seed": 109,
+      "train_seconds": 13.81,
+      "parameters": {
+        "direct": 40417,
+        "world": 2521
+      },
+      "ordinary": {
+        "n": 16384,
+        "unique": 10728,
+        "hard": 1445,
+        "policies": {
+          "greedy": {
+            "optimal": 0.911804,
+            "unique": 0.871644,
+            "recovered": 0.0,
+            "regret": 0.02507
+          },
+          "direct": {
+            "optimal": 0.9198,
+            "unique": 0.886186,
+            "recovered": 0.333564,
+            "regret": 0.022614
+          },
+          "learned1": {
+            "optimal": 0.915833,
+            "unique": 0.878356,
+            "recovered": 0.175087,
+            "regret": 0.026085
+          },
+          "learned2": {
+            "optimal": 0.990356,
+            "unique": 0.987136,
+            "recovered": 0.910727,
+            "regret": 0.008316
+          },
+          "learned3": {
+            "optimal": 1.0,
+            "unique": 1.0,
+            "recovered": 1.0,
+            "regret": 0.0
+          },
+          "beam": {
+            "optimal": 0.986389,
+            "unique": 0.980611,
+            "recovered": 0.854671,
+            "regret": 0.006668
+          },
+          "exact_beam": {
+            "optimal": 0.980591,
+            "unique": 0.971197,
+            "recovered": 0.788235,
+            "regret": 0.007874
+          },
+          "first_arm": {
+            "optimal": 0.513672,
+            "unique": 0.33818,
+            "recovered": 0.268512,
+            "regret": 0.141052
+          }
+        }
+      },
+      "shifted": {
+        "n": 16384,
+        "unique": 10796,
+        "hard": 1789,
+        "policies": {
+          "greedy": {
+            "optimal": 0.890808,
+            "unique": 0.841515,
+            "recovered": 0.0,
+            "regret": 0.030144
+          },
+          "direct": {
+            "optimal": 0.898376,
+            "unique": 0.853649,
+            "recovered": 0.310788,
+            "regret": 0.032997
+          },
+          "learned1": {
+            "optimal": 0.919067,
+            "unique": 0.883012,
+            "recovered": 0.345444,
+            "regret": 0.024811
+          },
+          "learned2": {
+            "optimal": 0.990479,
+            "unique": 0.985921,
+            "recovered": 0.916154,
+            "regret": 0.00798
+          },
+          "learned3": {
+            "optimal": 1.0,
+            "unique": 1.0,
+            "recovered": 1.0,
+            "regret": 0.0
+          },
+          "beam": {
+            "optimal": 0.971863,
+            "unique": 0.957299,
+            "recovered": 0.746786,
+            "regret": 0.010727
+          },
+          "exact_beam": {
+            "optimal": 0.950684,
+            "unique": 0.925343,
+            "recovered": 0.548351,
+            "regret": 0.016594
+          },
+          "first_arm": {
+            "optimal": 0.486694,
+            "unique": 0.329752,
+            "recovered": 0.179989,
+            "regret": 0.296265
+          }
+        }
+      }
+    },
+    {
+      "seed": 263,
+      "train_seconds": 13.99,
+      "parameters": {
+        "direct": 40417,
+        "world": 2521
+      },
+      "ordinary": {
+        "n": 16384,
+        "unique": 10728,
+        "hard": 1445,
+        "policies": {
+          "greedy": {
+            "optimal": 0.911804,
+            "unique": 0.871644,
+            "recovered": 0.0,
+            "regret": 0.02507
+          },
+          "direct": {
+            "optimal": 0.921082,
+            "unique": 0.888423,
+            "recovered": 0.316263,
+            "regret": 0.021866
+          },
+          "learned1": {
+            "optimal": 0.906067,
+            "unique": 0.863908,
+            "recovered": 0.100346,
+            "regret": 0.026054
+          },
+          "learned2": {
+            "optimal": 0.990051,
+            "unique": 0.986577,
+            "recovered": 0.902422,
+            "regret": 0.008575
+          },
+          "learned3": {
+            "optimal": 1.0,
+            "unique": 1.0,
+            "recovered": 1.0,
+            "regret": 0.0
+          },
+          "beam": {
+            "optimal": 0.971497,
+            "unique": 0.957774,
+            "recovered": 0.714879,
+            "regret": 0.011055
+          },
+          "exact_beam": {
+            "optimal": 0.980591,
+            "unique": 0.971197,
+            "recovered": 0.788235,
+            "regret": 0.007874
+          },
+          "first_arm": {
+            "optimal": 0.513672,
+            "unique": 0.33818,
+            "recovered": 0.268512,
+            "regret": 0.141052
+          }
+        }
+      },
+      "shifted": {
+        "n": 16384,
+        "unique": 10796,
+        "hard": 1789,
+        "policies": {
+          "greedy": {
+            "optimal": 0.890808,
+            "unique": 0.841515,
+            "recovered": 0.0,
+            "regret": 0.030144
+          },
+          "direct": {
+            "optimal": 0.896057,
+            "unique": 0.850871,
+            "recovered": 0.35327,
+            "regret": 0.039757
+          },
+          "learned1": {
+            "optimal": 0.868225,
+            "unique": 0.809652,
+            "recovered": 0.079933,
+            "regret": 0.034508
+          },
+          "learned2": {
+            "optimal": 0.986755,
+            "unique": 0.980456,
+            "recovered": 0.897149,
+            "regret": 0.010811
+          },
+          "learned3": {
+            "optimal": 1.0,
+            "unique": 1.0,
+            "recovered": 1.0,
+            "regret": 0.0
+          },
+          "beam": {
+            "optimal": 0.941223,
+            "unique": 0.911171,
+            "recovered": 0.531582,
+            "regret": 0.020798
+          },
+          "exact_beam": {
+            "optimal": 0.950684,
+            "unique": 0.925343,
+            "recovered": 0.548351,
+            "regret": 0.016594
+          },
+          "first_arm": {
+            "optimal": 0.486694,
+            "unique": 0.329752,
+            "recovered": 0.179989,
+            "regret": 0.296265
+          }
+        }
+      }
+    },
+    {
+      "seed": 587,
+      "train_seconds": 14.62,
+      "parameters": {
+        "direct": 40417,
+        "world": 2521
+      },
+      "ordinary": {
+        "n": 16384,
+        "unique": 10728,
+        "hard": 1445,
+        "policies": {
+          "greedy": {
+            "optimal": 0.911804,
+            "unique": 0.871644,
+            "recovered": 0.0,
+            "regret": 0.02507
+          },
+          "direct": {
+            "optimal": 0.920288,
+            "unique": 0.887118,
+            "recovered": 0.364014,
+            "regret": 0.023102
+          },
+          "learned1": {
+            "optimal": 0.903992,
+            "unique": 0.860365,
+            "recovered": 0.091349,
+            "regret": 0.027916
+          },
+          "learned2": {
+            "optimal": 0.989868,
+            "unique": 0.98667,
+            "recovered": 0.902422,
+            "regret": 0.00869
+          },
+          "learned3": {
+            "optimal": 1.0,
+            "unique": 1.0,
+            "recovered": 1.0,
+            "regret": 0.0
+          },
+          "beam": {
+            "optimal": 0.977478,
+            "unique": 0.967002,
+            "recovered": 0.764014,
+            "regret": 0.009857
+          },
+          "exact_beam": {
+            "optimal": 0.980591,
+            "unique": 0.971197,
+            "recovered": 0.788235,
+            "regret": 0.007874
+          },
+          "first_arm": {
+            "optimal": 0.513672,
+            "unique": 0.33818,
+            "recovered": 0.268512,
+            "regret": 0.141052
+          }
+        }
+      },
+      "shifted": {
+        "n": 16384,
+        "unique": 10796,
+        "hard": 1789,
+        "policies": {
+          "greedy": {
+            "optimal": 0.890808,
+            "unique": 0.841515,
+            "recovered": 0.0,
+            "regret": 0.030144
+          },
+          "direct": {
+            "optimal": 0.900391,
+            "unique": 0.855409,
+            "recovered": 0.324203,
+            "regret": 0.033829
+          },
+          "learned1": {
+            "optimal": 0.88678,
+            "unique": 0.83568,
+            "recovered": 0.171045,
+            "regret": 0.031021
+          },
+          "learned2": {
+            "optimal": 0.988403,
+            "unique": 0.982771,
+            "recovered": 0.903857,
+            "regret": 0.00959
+          },
+          "learned3": {
+            "optimal": 1.0,
+            "unique": 1.0,
+            "recovered": 1.0,
+            "regret": 0.0
+          },
+          "beam": {
+            "optimal": 0.957581,
+            "unique": 0.935717,
+            "recovered": 0.646171,
+            "regret": 0.0168
+          },
+          "exact_beam": {
+            "optimal": 0.950684,
+            "unique": 0.925343,
+            "recovered": 0.548351,
+            "regret": 0.016594
+          },
+          "first_arm": {
+            "optimal": 0.486694,
+            "unique": 0.329752,
+            "recovered": 0.179989,
+            "regret": 0.296265
+          }
+        }
+      }
+    }
+  ]
+}

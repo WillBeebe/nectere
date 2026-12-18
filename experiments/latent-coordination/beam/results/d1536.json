@@ -1,0 +1,135 @@
+{
+  "config": {
+    "out": "d1536",
+    "device": "cuda",
+    "direct": 1536,
+    "width": 24,
+    "steps": 3000,
+    "batch": 512,
+    "seeds": [
+      109
+    ],
+    "torch": "2.9.1+cu128",
+    "hardware": "NVIDIA GeForce RTX 3090"
+  },
+  "runs": [
+    {
+      "seed": 109,
+      "train_seconds": 24.21,
+      "parameters": {
+        "direct": 9494017,
+        "world": 2521
+      },
+      "ordinary": {
+        "n": 16384,
+        "unique": 10728,
+        "hard": 1445,
+        "policies": {
+          "greedy": {
+            "optimal": 0.911804,
+            "unique": 0.871644,
+            "recovered": 0.0,
+            "regret": 0.02507
+          },
+          "direct": {
+            "optimal": 0.903015,
+            "unique": 0.86167,
+            "recovered": 0.13218,
+            "regret": 0.029335
+          },
+          "learned1": {
+            "optimal": 0.913147,
+            "unique": 0.874348,
+            "recovered": 0.152941,
+            "regret": 0.026474
+          },
+          "learned2": {
+            "optimal": 0.989807,
+            "unique": 0.986484,
+            "recovered": 0.910035,
+            "regret": 0.00882
+          },
+          "learned3": {
+            "optimal": 1.0,
+            "unique": 1.0,
+            "recovered": 1.0,
+            "regret": 0.0
+          },
+          "beam": {
+            "optimal": 0.985657,
+            "unique": 0.9794,
+            "recovered": 0.848443,
+            "regret": 0.006744
+          },
+          "exact_beam": {
+            "optimal": 0.980591,
+            "unique": 0.971197,
+            "recovered": 0.788235,
+            "regret": 0.007874
+          },
+          "first_arm": {
+            "optimal": 0.513672,
+            "unique": 0.33818,
+            "recovered": 0.268512,
+            "regret": 0.141052
+          }
+        }
+      },
+      "shifted": {
+        "n": 16384,
+        "unique": 10796,
+        "hard": 1789,
+        "policies": {
+          "greedy": {
+            "optimal": 0.890808,
+            "unique": 0.841515,
+            "recovered": 0.0,
+            "regret": 0.030144
+          },
+          "direct": {
+            "optimal": 0.849548,
+            "unique": 0.804557,
+            "recovered": 0.260481,
+            "regret": 0.07312
+          },
+          "learned1": {
+            "optimal": 0.909363,
+            "unique": 0.868562,
+            "recovered": 0.299609,
+            "regret": 0.027565
+          },
+          "learned2": {
+            "optimal": 0.989563,
+            "unique": 0.984531,
+            "recovered": 0.913918,
+            "regret": 0.008728
+          },
+          "learned3": {
+            "optimal": 1.0,
+            "unique": 1.0,
+            "recovered": 1.0,
+            "regret": 0.0
+          },
+          "beam": {
+            "optimal": 0.968689,
+            "unique": 0.952482,
+            "recovered": 0.721073,
+            "regret": 0.011833
+          },
+          "exact_beam": {
+            "optimal": 0.950684,
+            "unique": 0.925343,
+            "recovered": 0.548351,
+            "regret": 0.016594
+          },
+          "first_arm": {
+            "optimal": 0.486694,
+            "unique": 0.329752,
+            "recovered": 0.179989,
+            "regret": 0.296265
+          }
+        }
+      }
+    }
+  ]
+}

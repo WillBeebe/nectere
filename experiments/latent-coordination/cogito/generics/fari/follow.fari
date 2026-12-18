@@ -1,0 +1,26 @@
+fari 4
+
+opaque NodeId = Bytes<2,2> derives Data, Eq
+opaque FeatureId = Bytes<2,2> derives Data, Eq
+opaque RelationId = Bytes<2,2> derives Data, Eq
+
+export refrain follow<K: Data, V: Data>(key: K, requested: RelationId, source: K, relation: RelationId, target: V) -> Option<V> ! {} where Eq(K)
+    if key == source
+        if requested == relation
+            return Some(target)
+        end
+    end
+    return None
+end
+
+export refrain next_node(key: NodeId, requested: RelationId, source: NodeId, relation: RelationId, target: NodeId) -> Option<NodeId> ! {}
+    return follow::<NodeId, NodeId>(key, requested, source, relation, target)
+end
+
+export refrain read_flag(key: FeatureId, requested: RelationId, source: FeatureId, relation: RelationId, target: Bool) -> Option<Bool> ! {}
+    return follow::<FeatureId, Bool>(key, requested, source, relation, target)
+end
+
+export refrain abstain(key: NodeId, requested: RelationId) -> Option<NodeId> ! {}
+    return None
+end

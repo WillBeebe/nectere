@@ -1,0 +1,288 @@
+{
+  "small": {
+    "correct": 268,
+    "calls": 0,
+    "rescued": 0,
+    "damaged": 0
+  },
+  "big": {
+    "correct": 311,
+    "calls": 500,
+    "rescued": 105,
+    "damaged": 62
+  },
+  "graph": {
+    "correct": 281,
+    "calls": 104,
+    "rescued": 30,
+    "damaged": 17
+  },
+  "lowest_confidence": {
+    "correct": 278,
+    "calls": 104,
+    "rescued": 30,
+    "damaged": 20
+  },
+  "oracle": {
+    "correct": 373,
+    "calls": 105,
+    "rescued": 105,
+    "damaged": 0
+  },
+  "random_expected_correct": 276.944,
+  "same_family_random": {
+    "expected_correct": 280.88,
+    "chance_at_least_observed": 0.5322333961921236
+  },
+  "early_only": {
+    "correct": 267,
+    "calls": 38,
+    "rescued": 7,
+    "damaged": 8
+  },
+  "after_early_gate": {
+    "eligible": 462,
+    "finish_small": {
+      "correct": 255,
+      "calls": 0,
+      "rescued": 0,
+      "damaged": 0
+    },
+    "late_gate": {
+      "correct": 269,
+      "calls": 66,
+      "rescued": 23,
+      "damaged": 9
+    },
+    "same_family_random": {
+      "expected_correct": 267.7779056950398,
+      "chance_at_least_observed": 0.42234167445839976
+    }
+  },
+  "time_ms": {
+    "small": {
+      "n": 500,
+      "mean": 44.447,
+      "median": 44.394,
+      "p95": 45.411,
+      "total": 22223.461
+    },
+    "big": {
+      "n": 500,
+      "mean": 49.163,
+      "median": 48.998,
+      "p95": 51.7848,
+      "total": 24581.38
+    },
+    "graph": {
+      "n": 500,
+      "mean": 52.822,
+      "median": 44.701,
+      "p95": 84.3991,
+      "total": 26410.982
+    }
+  },
+  "per_stage": {
+    "0": {
+      "time_ms": {
+        "n": 396,
+        "mean": 46.235,
+        "median": 44.582,
+        "p95": 45.6052,
+        "total": 18309.166
+      },
+      "correct": 226,
+      "calls": 0,
+      "rescued": 0,
+      "damaged": 0
+    },
+    "12": {
+      "time_ms": {
+        "n": 38,
+        "mean": 66.276,
+        "median": 66.501,
+        "p95": 67.6369,
+        "total": 2518.505
+      },
+      "correct": 12,
+      "calls": 38,
+      "rescued": 7,
+      "damaged": 8
+    },
+    "28": {
+      "time_ms": {
+        "n": 66,
+        "mean": 84.596,
+        "median": 84.107,
+        "p95": 87.3918,
+        "total": 5583.312
+      },
+      "correct": 43,
+      "calls": 66,
+      "rescued": 23,
+      "damaged": 9
+    }
+  },
+  "groups": {
+    "products": {
+      "small": {
+        "correct": 92,
+        "calls": 0,
+        "rescued": 0,
+        "damaged": 0
+      },
+      "big": {
+        "correct": 92,
+        "calls": 100,
+        "rescued": 5,
+        "damaged": 5
+      },
+      "graph": {
+        "correct": 92,
+        "calls": 0,
+        "rescued": 0,
+        "damaged": 0
+      },
+      "lowest_confidence": {
+        "correct": 93,
+        "calls": 4,
+        "rescued": 1,
+        "damaged": 0
+      },
+      "oracle": {
+        "correct": 97,
+        "calls": 5,
+        "rescued": 5,
+        "damaged": 0
+      }
+    },
+    "links": {
+      "small": {
+        "correct": 45,
+        "calls": 0,
+        "rescued": 0,
+        "damaged": 0
+      },
+      "big": {
+        "correct": 67,
+        "calls": 100,
+        "rescued": 32,
+        "damaged": 10
+      },
+      "graph": {
+        "correct": 60,
+        "calls": 55,
+        "rescued": 21,
+        "damaged": 6
+      },
+      "lowest_confidence": {
+        "correct": 49,
+        "calls": 28,
+        "rescued": 10,
+        "damaged": 6
+      },
+      "oracle": {
+        "correct": 77,
+        "calls": 32,
+        "rescued": 32,
+        "damaged": 0
+      }
+    },
+    "alphabet": {
+      "small": {
+        "correct": 34,
+        "calls": 0,
+        "rescued": 0,
+        "damaged": 0
+      },
+      "big": {
+        "correct": 33,
+        "calls": 100,
+        "rescued": 15,
+        "damaged": 16
+      },
+      "graph": {
+        "correct": 31,
+        "calls": 32,
+        "rescued": 5,
+        "damaged": 8
+      },
+      "lowest_confidence": {
+        "correct": 34,
+        "calls": 16,
+        "rescued": 3,
+        "damaged": 3
+      },
+      "oracle": {
+        "correct": 49,
+        "calls": 15,
+        "rescued": 15,
+        "damaged": 0
+      }
+    },
+    "clock": {
+      "small": {
+        "correct": 54,
+        "calls": 0,
+        "rescued": 0,
+        "damaged": 0
+      },
+      "big": {
+        "correct": 72,
+        "calls": 100,
+        "rescued": 31,
+        "damaged": 13
+      },
+      "graph": {
+        "correct": 54,
+        "calls": 3,
+        "rescued": 0,
+        "damaged": 0
+      },
+      "lowest_confidence": {
+        "correct": 58,
+        "calls": 30,
+        "rescued": 9,
+        "damaged": 5
+      },
+      "oracle": {
+        "correct": 85,
+        "calls": 31,
+        "rescued": 31,
+        "damaged": 0
+      }
+    },
+    "arrival": {
+      "small": {
+        "correct": 43,
+        "calls": 0,
+        "rescued": 0,
+        "damaged": 0
+      },
+      "big": {
+        "correct": 47,
+        "calls": 100,
+        "rescued": 22,
+        "damaged": 18
+      },
+      "graph": {
+        "correct": 44,
+        "calls": 14,
+        "rescued": 4,
+        "damaged": 3
+      },
+      "lowest_confidence": {
+        "correct": 44,
+        "calls": 26,
+        "rescued": 7,
+        "damaged": 6
+      },
+      "oracle": {
+        "correct": 65,
+        "calls": 22,
+        "rescued": 22,
+        "damaged": 0
+      }
+    }
+  }
+}

@@ -1,0 +1,62 @@
+{
+  "scope": "Synthetic Core ML inference, one frozen checkpoint, two dependent waves. Oracle scores are per decision, with ties accepted.",
+  "seed": 17291,
+  "replicas": 13,
+  "cases_per_replica": 100,
+  "decisions_per_graph": 1400,
+  "serial_parity": true,
+  "join_parity": true,
+  "parents": {
+    "count": 1300,
+    "oracle_optimal": 1300,
+    "oracle_ties": 0,
+    "pytorch_pick_matches": 1300
+  },
+  "children": {
+    "count": 100,
+    "oracle_optimal": 100,
+    "oracle_ties": 43,
+    "pytorch_pick_matches": 88
+  },
+  "counterfactual": {
+    "count": 100,
+    "oracle_optimal": 100,
+    "oracle_ties": 33,
+    "pytorch_pick_matches": 87,
+    "intervention": "Rotate every parent pick by +1 modulo 3 before joining",
+    "states_changed": 96,
+    "child_picks_changed": 42
+  },
+  "timings": {
+    "graph_1400": {
+      "mean_ms": 6.7850121,
+      "p50_ms": 6.341417,
+      "p95_ms": 8.140292
+    },
+    "four_by_25": {
+      "mean_ms": 0.6452674699999998,
+      "p95_ms": 0.684666,
+      "p50_ms": 0.637917
+    },
+    "graph_1400_with_packing": {
+      "mean_ms": 6.747774929999999,
+      "p50_ms": 6.417541,
+      "p95_ms": 8.24075
+    },
+    "thirteen_by_100": {
+      "p50_ms": 6.659542,
+      "p95_ms": 7.043125,
+      "mean_ms": 6.431290890000001
+    },
+    "serial_100": {
+      "mean_ms": 5.94510415,
+      "p50_ms": 5.961875,
+      "p95_ms": 6.019042
+    },
+    "tensor_100": {
+      "p50_ms": 1.817916,
+      "p95_ms": 1.923459,
+      "mean_ms": 1.8075946100000002
+    }
+  }
+}

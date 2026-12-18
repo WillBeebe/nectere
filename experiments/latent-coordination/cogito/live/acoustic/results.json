@@ -1,0 +1,1069 @@
+{
+  "seed": 87153,
+  "epochs": 23,
+  "torch": "2.8.0",
+  "threads": 2,
+  "seconds": 8.838,
+  "parameters": 121711,
+  "classes": [
+    "greet",
+    "thanks",
+    "bye",
+    "ask_location",
+    "tell_location",
+    "correction",
+    "other"
+  ],
+  "clips": 1068,
+  "threshold": 0.76,
+  "sha256": "06a83166d1f5856f928a50895609ae582c523d653de06b212516b3cf5056f702",
+  "corpus_sha256": "55e9a793a31775aead28ae7030471175b6db805f66713409add8b004a0eab5fc",
+  "train_loss": [
+    1.95915,
+    1.44815,
+    1.23492,
+    1.07756,
+    0.95669,
+    0.88881,
+    0.84669,
+    0.7776,
+    0.65373,
+    0.58034,
+    0.53018,
+    0.50427,
+    0.46282,
+    0.4417,
+    0.39018,
+    0.32935,
+    0.32187,
+    0.32794,
+    0.29985,
+    0.3098,
+    0.27441,
+    0.2924,
+    0.26675
+  ],
+  "train": {
+    "final": {
+      "known": 576,
+      "forced_hits": 570,
+      "known_correct": 499,
+      "known_answered": 499,
+      "unknown": 160,
+      "unknown_accepted": 5
+    },
+    "prefix": {
+      "200": {
+        "all": {
+          "known": 576,
+          "forced_hits": 313,
+          "known_correct": 277,
+          "known_answered": 443,
+          "unknown": 160,
+          "unknown_accepted": 115
+        },
+        "still_open": {
+          "known": 576,
+          "forced_hits": 313,
+          "known_correct": 277,
+          "known_answered": 443,
+          "unknown": 160,
+          "unknown_accepted": 115
+        }
+      },
+      "400": {
+        "all": {
+          "known": 576,
+          "forced_hits": 346,
+          "known_correct": 299,
+          "known_answered": 414,
+          "unknown": 160,
+          "unknown_accepted": 64
+        },
+        "still_open": {
+          "known": 575,
+          "forced_hits": 345,
+          "known_correct": 298,
+          "known_answered": 413,
+          "unknown": 160,
+          "unknown_accepted": 64
+        }
+      },
+      "600": {
+        "all": {
+          "known": 576,
+          "forced_hits": 439,
+          "known_correct": 327,
+          "known_answered": 362,
+          "unknown": 160,
+          "unknown_accepted": 21
+        },
+        "still_open": {
+          "known": 559,
+          "forced_hits": 422,
+          "known_correct": 314,
+          "known_answered": 349,
+          "unknown": 160,
+          "unknown_accepted": 21
+        }
+      },
+      "800": {
+        "all": {
+          "known": 576,
+          "forced_hits": 511,
+          "known_correct": 418,
+          "known_answered": 424,
+          "unknown": 160,
+          "unknown_accepted": 5
+        },
+        "still_open": {
+          "known": 517,
+          "forced_hits": 453,
+          "known_correct": 370,
+          "known_answered": 376,
+          "unknown": 149,
+          "unknown_accepted": 2
+        }
+      },
+      "1000": {
+        "all": {
+          "known": 576,
+          "forced_hits": 561,
+          "known_correct": 479,
+          "known_answered": 479,
+          "unknown": 160,
+          "unknown_accepted": 5
+        },
+        "still_open": {
+          "known": 442,
+          "forced_hits": 429,
+          "known_correct": 369,
+          "known_answered": 369,
+          "unknown": 128,
+          "unknown_accepted": 2
+        }
+      },
+      "1200": {
+        "all": {
+          "known": 576,
+          "forced_hits": 571,
+          "known_correct": 513,
+          "known_answered": 513,
+          "unknown": 160,
+          "unknown_accepted": 5
+        },
+        "still_open": {
+          "known": 354,
+          "forced_hits": 353,
+          "known_correct": 325,
+          "known_answered": 325,
+          "unknown": 78,
+          "unknown_accepted": 0
+        }
+      },
+      "1600": {
+        "all": {
+          "known": 576,
+          "forced_hits": 570,
+          "known_correct": 517,
+          "known_answered": 517,
+          "unknown": 160,
+          "unknown_accepted": 5
+        },
+        "still_open": {
+          "known": 166,
+          "forced_hits": 166,
+          "known_correct": 159,
+          "known_answered": 159,
+          "unknown": 14,
+          "unknown_accepted": 0
+        }
+      }
+    },
+    "voices": {
+      "Daniel": {
+        "known": 72,
+        "forced_hits": 72,
+        "known_correct": 66,
+        "known_answered": 66,
+        "unknown": 20,
+        "unknown_accepted": 0
+      },
+      "Eddy (English (US))": {
+        "known": 72,
+        "forced_hits": 71,
+        "known_correct": 62,
+        "known_answered": 62,
+        "unknown": 20,
+        "unknown_accepted": 1
+      },
+      "Flo (English (US))": {
+        "known": 72,
+        "forced_hits": 72,
+        "known_correct": 65,
+        "known_answered": 65,
+        "unknown": 20,
+        "unknown_accepted": 0
+      },
+      "Fred": {
+        "known": 72,
+        "forced_hits": 69,
+        "known_correct": 56,
+        "known_answered": 56,
+        "unknown": 20,
+        "unknown_accepted": 2
+      },
+      "Grandma (English (UK))": {
+        "known": 72,
+        "forced_hits": 71,
+        "known_correct": 65,
+        "known_answered": 65,
+        "unknown": 20,
+        "unknown_accepted": 0
+      },
+      "Grandpa (English (UK))": {
+        "known": 72,
+        "forced_hits": 72,
+        "known_correct": 60,
+        "known_answered": 60,
+        "unknown": 20,
+        "unknown_accepted": 0
+      },
+      "Moira": {
+        "known": 72,
+        "forced_hits": 71,
+        "known_correct": 61,
+        "known_answered": 61,
+        "unknown": 20,
+        "unknown_accepted": 1
+      },
+      "Samantha": {
+        "known": 72,
+        "forced_hits": 72,
+        "known_correct": 64,
+        "known_answered": 64,
+        "unknown": 20,
+        "unknown_accepted": 1
+      }
+    },
+    "confusion": [
+      [
+        77,
+        0,
+        0,
+        0,
+        0,
+        0,
+        19
+      ],
+      [
+        0,
+        90,
+        0,
+        0,
+        0,
+        0,
+        6
+      ],
+      [
+        0,
+        0,
+        71,
+        0,
+        0,
+        0,
+        25
+      ],
+      [
+        0,
+        0,
+        0,
+        90,
+        0,
+        0,
+        6
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        79,
+        0,
+        17
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        92,
+        4
+      ],
+      [
+        2,
+        0,
+        1,
+        1,
+        1,
+        0,
+        155
+      ]
+    ],
+    "duration_median_ms": 1300
+  },
+  "dev": {
+    "final": {
+      "known": 36,
+      "forced_hits": 30,
+      "known_correct": 22,
+      "known_answered": 22,
+      "unknown": 24,
+      "unknown_accepted": 3
+    },
+    "prefix": {
+      "200": {
+        "all": {
+          "known": 36,
+          "forced_hits": 15,
+          "known_correct": 15,
+          "known_answered": 28,
+          "unknown": 24,
+          "unknown_accepted": 19
+        },
+        "still_open": {
+          "known": 36,
+          "forced_hits": 15,
+          "known_correct": 15,
+          "known_answered": 28,
+          "unknown": 24,
+          "unknown_accepted": 19
+        }
+      },
+      "400": {
+        "all": {
+          "known": 36,
+          "forced_hits": 18,
+          "known_correct": 13,
+          "known_answered": 22,
+          "unknown": 24,
+          "unknown_accepted": 13
+        },
+        "still_open": {
+          "known": 36,
+          "forced_hits": 18,
+          "known_correct": 13,
+          "known_answered": 22,
+          "unknown": 24,
+          "unknown_accepted": 13
+        }
+      },
+      "600": {
+        "all": {
+          "known": 36,
+          "forced_hits": 20,
+          "known_correct": 15,
+          "known_answered": 20,
+          "unknown": 24,
+          "unknown_accepted": 5
+        },
+        "still_open": {
+          "known": 36,
+          "forced_hits": 20,
+          "known_correct": 15,
+          "known_answered": 20,
+          "unknown": 24,
+          "unknown_accepted": 5
+        }
+      },
+      "800": {
+        "all": {
+          "known": 36,
+          "forced_hits": 26,
+          "known_correct": 19,
+          "known_answered": 19,
+          "unknown": 24,
+          "unknown_accepted": 4
+        },
+        "still_open": {
+          "known": 36,
+          "forced_hits": 26,
+          "known_correct": 19,
+          "known_answered": 19,
+          "unknown": 24,
+          "unknown_accepted": 4
+        }
+      },
+      "1000": {
+        "all": {
+          "known": 36,
+          "forced_hits": 30,
+          "known_correct": 19,
+          "known_answered": 19,
+          "unknown": 24,
+          "unknown_accepted": 5
+        },
+        "still_open": {
+          "known": 34,
+          "forced_hits": 28,
+          "known_correct": 17,
+          "known_answered": 17,
+          "unknown": 24,
+          "unknown_accepted": 5
+        }
+      },
+      "1200": {
+        "all": {
+          "known": 36,
+          "forced_hits": 29,
+          "known_correct": 21,
+          "known_answered": 21,
+          "unknown": 24,
+          "unknown_accepted": 5
+        },
+        "still_open": {
+          "known": 31,
+          "forced_hits": 24,
+          "known_correct": 18,
+          "known_answered": 18,
+          "unknown": 17,
+          "unknown_accepted": 4
+        }
+      },
+      "1600": {
+        "all": {
+          "known": 36,
+          "forced_hits": 27,
+          "known_correct": 23,
+          "known_answered": 23,
+          "unknown": 24,
+          "unknown_accepted": 3
+        },
+        "still_open": {
+          "known": 17,
+          "forced_hits": 12,
+          "known_correct": 11,
+          "known_answered": 11,
+          "unknown": 2,
+          "unknown_accepted": 0
+        }
+      }
+    },
+    "voices": {
+      "Reed (English (US))": {
+        "known": 18,
+        "forced_hits": 17,
+        "known_correct": 10,
+        "known_answered": 10,
+        "unknown": 12,
+        "unknown_accepted": 2
+      },
+      "Tessa": {
+        "known": 18,
+        "forced_hits": 13,
+        "known_correct": 12,
+        "known_answered": 12,
+        "unknown": 12,
+        "unknown_accepted": 1
+      }
+    },
+    "confusion": [
+      [
+        2,
+        0,
+        0,
+        0,
+        0,
+        0,
+        4
+      ],
+      [
+        0,
+        5,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      [
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        5
+      ],
+      [
+        0,
+        0,
+        0,
+        4,
+        0,
+        0,
+        2
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        4,
+        0,
+        2
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        6,
+        0
+      ],
+      [
+        0,
+        0,
+        2,
+        1,
+        0,
+        0,
+        21
+      ]
+    ],
+    "duration_median_ms": 1460
+  },
+  "known_text": {
+    "final": {
+      "known": 48,
+      "forced_hits": 44,
+      "known_correct": 38,
+      "known_answered": 41,
+      "unknown": 8,
+      "unknown_accepted": 1
+    },
+    "prefix": {
+      "200": {
+        "all": {
+          "known": 48,
+          "forced_hits": 25,
+          "known_correct": 22,
+          "known_answered": 38,
+          "unknown": 8,
+          "unknown_accepted": 4
+        },
+        "still_open": {
+          "known": 48,
+          "forced_hits": 25,
+          "known_correct": 22,
+          "known_answered": 38,
+          "unknown": 8,
+          "unknown_accepted": 4
+        }
+      },
+      "400": {
+        "all": {
+          "known": 48,
+          "forced_hits": 27,
+          "known_correct": 25,
+          "known_answered": 33,
+          "unknown": 8,
+          "unknown_accepted": 2
+        },
+        "still_open": {
+          "known": 48,
+          "forced_hits": 27,
+          "known_correct": 25,
+          "known_answered": 33,
+          "unknown": 8,
+          "unknown_accepted": 2
+        }
+      },
+      "600": {
+        "all": {
+          "known": 48,
+          "forced_hits": 34,
+          "known_correct": 29,
+          "known_answered": 34,
+          "unknown": 8,
+          "unknown_accepted": 1
+        },
+        "still_open": {
+          "known": 46,
+          "forced_hits": 32,
+          "known_correct": 27,
+          "known_answered": 32,
+          "unknown": 8,
+          "unknown_accepted": 1
+        }
+      },
+      "800": {
+        "all": {
+          "known": 48,
+          "forced_hits": 38,
+          "known_correct": 34,
+          "known_answered": 37,
+          "unknown": 8,
+          "unknown_accepted": 1
+        },
+        "still_open": {
+          "known": 37,
+          "forced_hits": 29,
+          "known_correct": 25,
+          "known_answered": 26,
+          "unknown": 8,
+          "unknown_accepted": 1
+        }
+      },
+      "1000": {
+        "all": {
+          "known": 48,
+          "forced_hits": 44,
+          "known_correct": 39,
+          "known_answered": 41,
+          "unknown": 8,
+          "unknown_accepted": 3
+        },
+        "still_open": {
+          "known": 30,
+          "forced_hits": 28,
+          "known_correct": 23,
+          "known_answered": 23,
+          "unknown": 4,
+          "unknown_accepted": 2
+        }
+      },
+      "1200": {
+        "all": {
+          "known": 48,
+          "forced_hits": 44,
+          "known_correct": 41,
+          "known_answered": 43,
+          "unknown": 8,
+          "unknown_accepted": 1
+        },
+        "still_open": {
+          "known": 21,
+          "forced_hits": 19,
+          "known_correct": 19,
+          "known_answered": 19,
+          "unknown": 2,
+          "unknown_accepted": 0
+        }
+      },
+      "1600": {
+        "all": {
+          "known": 48,
+          "forced_hits": 44,
+          "known_correct": 38,
+          "known_answered": 40,
+          "unknown": 8,
+          "unknown_accepted": 1
+        },
+        "still_open": {
+          "known": 14,
+          "forced_hits": 12,
+          "known_correct": 11,
+          "known_answered": 11,
+          "unknown": 0,
+          "unknown_accepted": 0
+        }
+      }
+    },
+    "voices": {
+      "Karen": {
+        "known": 12,
+        "forced_hits": 11,
+        "known_correct": 9,
+        "known_answered": 10,
+        "unknown": 2,
+        "unknown_accepted": 1
+      },
+      "Rishi": {
+        "known": 12,
+        "forced_hits": 10,
+        "known_correct": 10,
+        "known_answered": 11,
+        "unknown": 2,
+        "unknown_accepted": 0
+      },
+      "Rocko (English (US))": {
+        "known": 12,
+        "forced_hits": 12,
+        "known_correct": 11,
+        "known_answered": 11,
+        "unknown": 2,
+        "unknown_accepted": 0
+      },
+      "Sandy (English (UK))": {
+        "known": 12,
+        "forced_hits": 11,
+        "known_correct": 8,
+        "known_answered": 9,
+        "unknown": 2,
+        "unknown_accepted": 0
+      }
+    },
+    "confusion": [
+      [
+        8,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        4,
+        2,
+        0,
+        0,
+        0,
+        2
+      ],
+      [
+        0,
+        0,
+        8,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        5,
+        0,
+        0,
+        3
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        5,
+        1,
+        2
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        8,
+        0
+      ],
+      [
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        7
+      ]
+    ],
+    "duration_median_ms": 1100
+  },
+  "test": {
+    "final": {
+      "known": 144,
+      "forced_hits": 87,
+      "known_correct": 50,
+      "known_answered": 63,
+      "unknown": 72,
+      "unknown_accepted": 12
+    },
+    "prefix": {
+      "200": {
+        "all": {
+          "known": 144,
+          "forced_hits": 48,
+          "known_correct": 40,
+          "known_answered": 107,
+          "unknown": 72,
+          "unknown_accepted": 50
+        },
+        "still_open": {
+          "known": 144,
+          "forced_hits": 48,
+          "known_correct": 40,
+          "known_answered": 107,
+          "unknown": 72,
+          "unknown_accepted": 50
+        }
+      },
+      "400": {
+        "all": {
+          "known": 144,
+          "forced_hits": 50,
+          "known_correct": 41,
+          "known_answered": 83,
+          "unknown": 72,
+          "unknown_accepted": 35
+        },
+        "still_open": {
+          "known": 144,
+          "forced_hits": 50,
+          "known_correct": 41,
+          "known_answered": 83,
+          "unknown": 72,
+          "unknown_accepted": 35
+        }
+      },
+      "600": {
+        "all": {
+          "known": 144,
+          "forced_hits": 70,
+          "known_correct": 44,
+          "known_answered": 59,
+          "unknown": 72,
+          "unknown_accepted": 17
+        },
+        "still_open": {
+          "known": 144,
+          "forced_hits": 70,
+          "known_correct": 44,
+          "known_answered": 59,
+          "unknown": 72,
+          "unknown_accepted": 17
+        }
+      },
+      "800": {
+        "all": {
+          "known": 144,
+          "forced_hits": 82,
+          "known_correct": 43,
+          "known_answered": 50,
+          "unknown": 72,
+          "unknown_accepted": 15
+        },
+        "still_open": {
+          "known": 144,
+          "forced_hits": 82,
+          "known_correct": 43,
+          "known_answered": 50,
+          "unknown": 72,
+          "unknown_accepted": 15
+        }
+      },
+      "1000": {
+        "all": {
+          "known": 144,
+          "forced_hits": 90,
+          "known_correct": 51,
+          "known_answered": 59,
+          "unknown": 72,
+          "unknown_accepted": 11
+        },
+        "still_open": {
+          "known": 139,
+          "forced_hits": 87,
+          "known_correct": 48,
+          "known_answered": 56,
+          "unknown": 63,
+          "unknown_accepted": 10
+        }
+      },
+      "1200": {
+        "all": {
+          "known": 144,
+          "forced_hits": 90,
+          "known_correct": 57,
+          "known_answered": 69,
+          "unknown": 72,
+          "unknown_accepted": 9
+        },
+        "still_open": {
+          "known": 119,
+          "forced_hits": 75,
+          "known_correct": 51,
+          "known_answered": 63,
+          "unknown": 51,
+          "unknown_accepted": 8
+        }
+      },
+      "1600": {
+        "all": {
+          "known": 144,
+          "forced_hits": 95,
+          "known_correct": 53,
+          "known_answered": 64,
+          "unknown": 72,
+          "unknown_accepted": 11
+        },
+        "still_open": {
+          "known": 68,
+          "forced_hits": 51,
+          "known_correct": 30,
+          "known_answered": 38,
+          "unknown": 18,
+          "unknown_accepted": 3
+        }
+      }
+    },
+    "voices": {
+      "Karen": {
+        "known": 36,
+        "forced_hits": 22,
+        "known_correct": 13,
+        "known_answered": 15,
+        "unknown": 18,
+        "unknown_accepted": 2
+      },
+      "Rishi": {
+        "known": 36,
+        "forced_hits": 21,
+        "known_correct": 13,
+        "known_answered": 18,
+        "unknown": 18,
+        "unknown_accepted": 2
+      },
+      "Rocko (English (US))": {
+        "known": 36,
+        "forced_hits": 23,
+        "known_correct": 13,
+        "known_answered": 16,
+        "unknown": 18,
+        "unknown_accepted": 6
+      },
+      "Sandy (English (UK))": {
+        "known": 36,
+        "forced_hits": 21,
+        "known_correct": 11,
+        "known_answered": 14,
+        "unknown": 18,
+        "unknown_accepted": 2
+      }
+    },
+    "confusion": [
+      [
+        1,
+        0,
+        1,
+        0,
+        0,
+        4,
+        18
+      ],
+      [
+        0,
+        10,
+        0,
+        1,
+        0,
+        0,
+        13
+      ],
+      [
+        0,
+        0,
+        3,
+        1,
+        0,
+        1,
+        19
+      ],
+      [
+        0,
+        0,
+        0,
+        11,
+        0,
+        0,
+        13
+      ],
+      [
+        0,
+        0,
+        0,
+        3,
+        4,
+        2,
+        15
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        21,
+        3
+      ],
+      [
+        0,
+        0,
+        2,
+        3,
+        0,
+        7,
+        60
+      ]
+    ],
+    "duration_median_ms": 1500,
+    "similar_wording": {
+      "known": 96,
+      "forced_hits": 64,
+      "known_correct": 37,
+      "known_answered": 45,
+      "unknown": 0,
+      "unknown_accepted": 0
+    },
+    "changed_wording": {
+      "known": 48,
+      "forced_hits": 23,
+      "known_correct": 13,
+      "known_answered": 18,
+      "unknown": 0,
+      "unknown_accepted": 0
+    },
+    "unknown_accepted_phrases": {
+      "Are we there yet": 0,
+      "Bye is a short word": 1,
+      "Can you repeat that": 0,
+      "Close the door": 0,
+      "Good grief": 1,
+      "Hello is a greeting": 0,
+      "I like my new coat": 0,
+      "I meant well": 2,
+      "No problem": 1,
+      "Play a podcast": 1,
+      "Please speak slowly": 1,
+      "Tell me your name": 0,
+      "Thanksgiving is in November": 0,
+      "The phone is broken": 1,
+      "The sky is blue": 1,
+      "What color is the bag": 1,
+      "What day is it": 0,
+      "Where do you come from": 2
+    }
+  },
+  "stream": {
+    "clips": 31,
+    "updates": 2339,
+    "ms_per_packet": 20,
+    "max_probability_diff": 9.834766387939453e-07,
+    "argmax_changes": 0,
+    "median_us": 93.67,
+    "p95_us": 103.08
+  },
+  "non_speech": {
+    "silence": {
+      "clips": 1,
+      "accepted": 0
+    },
+    "quiet_noise": {
+      "clips": 32,
+      "accepted": 1
+    }
+  }
+}

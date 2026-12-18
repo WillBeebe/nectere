@@ -1,0 +1,1107 @@
+{
+  "summary": {
+    "turns": 78,
+    "words_match": 61,
+    "outcome_match": 58,
+    "median_ms": 825.52,
+    "timings": [
+      "recognition",
+      "signed_conversation",
+      "synthesis"
+    ]
+  },
+  "rows": [
+    {
+      "voice": "am_michael",
+      "case": 0,
+      "utterance": "My keys are in the blue bag.",
+      "heard": "my keys are in the blue bag",
+      "reply": "Your keys are in the blue bag. I’ll remember that.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        61.99,
+        0.86,
+        770.98
+      ]
+    },
+    {
+      "voice": "am_michael",
+      "case": 0,
+      "utterance": "The blue bag is in the kitchen.",
+      "heard": "the blue bag is in the kitchen",
+      "reply": "The blue bag is in the kitchen. I’ll remember that.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        59.9,
+        0.59,
+        763.37
+      ]
+    },
+    {
+      "voice": "am_michael",
+      "case": 0,
+      "utterance": "Where are my keys?",
+      "heard": "where are my keys",
+      "reply": "Your keys are in the blue bag, in the kitchen.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        46.11,
+        0.55,
+        712.34
+      ]
+    },
+    {
+      "voice": "am_michael",
+      "case": 0,
+      "utterance": "Actually the blue bag is in the office.",
+      "heard": "actually the blue bag is in the office",
+      "reply": "Got it. The blue bag is now in the office.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        73.55,
+        0.58,
+        688.28
+      ]
+    },
+    {
+      "voice": "am_michael",
+      "case": 0,
+      "utterance": "Where are my keys?",
+      "heard": "where are my keys",
+      "reply": "Your keys are in the blue bag, in the office.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        52.44,
+        0.55,
+        685.22
+      ]
+    },
+    {
+      "voice": "am_michael",
+      "case": 0,
+      "utterance": "How do you know?",
+      "heard": "how do you know",
+      "reply": "You told me your keys are in the blue bag and the blue bag is in the office.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        42.63,
+        0.5,
+        1066.81
+      ]
+    },
+    {
+      "voice": "am_michael",
+      "case": 1,
+      "utterance": "My red coat is in the closet.",
+      "heard": "my red coat is in the closet",
+      "reply": "Your red coat is in the closet. I’ll remember that.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        62.73,
+        0.93,
+        793.7
+      ]
+    },
+    {
+      "voice": "am_michael",
+      "case": 1,
+      "utterance": "My green coat is in my car.",
+      "heard": "my green coat is in my car",
+      "reply": "Your green coat is in your car. I’ll remember that.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        62.65,
+        0.58,
+        757.76
+      ]
+    },
+    {
+      "voice": "am_michael",
+      "case": 1,
+      "utterance": "Where is my coat?",
+      "heard": "where is my coat",
+      "reply": "Do you mean your red coat or your green coat?",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        46.4,
+        0.58,
+        652.15
+      ]
+    },
+    {
+      "voice": "am_michael",
+      "case": 1,
+      "utterance": "The green one.",
+      "heard": "the green one",
+      "reply": "Your green coat is in your car.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        42.91,
+        0.54,
+        518.5
+      ]
+    },
+    {
+      "voice": "am_michael",
+      "case": 1,
+      "utterance": "What is in my car?",
+      "heard": "what is in my car",
+      "reply": "I have your green coat in your car.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        50.95,
+        0.55,
+        538.89
+      ]
+    },
+    {
+      "voice": "am_michael",
+      "case": 2,
+      "utterance": "I put my phone on the desk.",
+      "heard": "i put my phone on the desk",
+      "reply": "Your phone is on the desk. I’ll remember that.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        55.33,
+        0.93,
+        713.07
+      ]
+    },
+    {
+      "voice": "am_michael",
+      "case": 2,
+      "utterance": "The desk is in the bedroom.",
+      "heard": "the desk is in the bedroom",
+      "reply": "The desk is in the bedroom. I’ll remember that.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        56.92,
+        0.63,
+        724.18
+      ]
+    },
+    {
+      "voice": "am_michael",
+      "case": 2,
+      "utterance": "Where did I leave my phone?",
+      "heard": "where did i leave my phone",
+      "reply": "Your phone is on the desk, in the bedroom.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        53.73,
+        0.55,
+        672.15
+      ]
+    },
+    {
+      "voice": "am_michael",
+      "case": 2,
+      "utterance": "Is my phone in the bedroom?",
+      "heard": "is my phone in the bedroom",
+      "reply": "Yes. Your phone is on the desk, in the bedroom.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        54.12,
+        0.56,
+        756.29
+      ]
+    },
+    {
+      "voice": "am_michael",
+      "case": 2,
+      "utterance": "What is on the desk?",
+      "heard": "what is on the desk",
+      "reply": "I have your phone on the desk.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        45.75,
+        0.54,
+        489.56
+      ]
+    },
+    {
+      "voice": "am_michael",
+      "case": 3,
+      "utterance": "My name is Sam.",
+      "heard": "my name is sam",
+      "reply": "Nice to meet you, Sam.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        46.8,
+        0.86,
+        451.73
+      ]
+    },
+    {
+      "voice": "am_michael",
+      "case": 3,
+      "utterance": "What is my name?",
+      "heard": "what is my name",
+      "reply": "Your name is Sam.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        40.14,
+        0.54,
+        427.4
+      ]
+    },
+    {
+      "voice": "am_michael",
+      "case": 3,
+      "utterance": "My favorite color is green.",
+      "heard": "my favourite colour is green",
+      "reply": "I’ll remember that. Your favourite colour is green.",
+      "words_match": false,
+      "outcome_match": false,
+      "ms": [
+        62.5,
+        0.62,
+        792.2
+      ]
+    },
+    {
+      "voice": "am_michael",
+      "case": 3,
+      "utterance": "Actually my favorite color is blue.",
+      "heard": "actually my favourite colour is blue",
+      "reply": "Got it. Your favourite colour is blue.",
+      "words_match": false,
+      "outcome_match": false,
+      "ms": [
+        73.3,
+        0.53,
+        626.26
+      ]
+    },
+    {
+      "voice": "am_michael",
+      "case": 3,
+      "utterance": "What is my favorite color?",
+      "heard": "what is my favourite color",
+      "reply": "You haven’t told me about your favourite color yet.",
+      "words_match": false,
+      "outcome_match": false,
+      "ms": [
+        57.2,
+        0.55,
+        753.43
+      ]
+    },
+    {
+      "voice": "am_michael",
+      "case": 4,
+      "utterance": "Where are my glasses?",
+      "heard": "where are my glasses",
+      "reply": "I don’t know where your glasses are yet. Where should I look?",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        47.75,
+        0.82,
+        804.55
+      ]
+    },
+    {
+      "voice": "am_michael",
+      "case": 4,
+      "utterance": "In my backpack.",
+      "heard": "in my back pack",
+      "reply": "Your glasses are in your back pack. I’ll remember that.",
+      "words_match": false,
+      "outcome_match": false,
+      "ms": [
+        40.46,
+        0.56,
+        816.3
+      ]
+    },
+    {
+      "voice": "am_michael",
+      "case": 4,
+      "utterance": "Where are they?",
+      "heard": "where are they",
+      "reply": "Your glasses are in your back pack.",
+      "words_match": true,
+      "outcome_match": false,
+      "ms": [
+        39.41,
+        0.52,
+        551.69
+      ]
+    },
+    {
+      "voice": "am_michael",
+      "case": 4,
+      "utterance": "Forget my glasses.",
+      "heard": "forget my glasses",
+      "reply": "I’ve forgotten your glasses.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        48.23,
+        0.56,
+        507.32
+      ]
+    },
+    {
+      "voice": "am_michael",
+      "case": 4,
+      "utterance": "Where are my glasses?",
+      "heard": "where are my glasses",
+      "reply": "I don’t know where your glasses are yet. Where should I look?",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        46.76,
+        0.56,
+        779.86
+      ]
+    },
+    {
+      "voice": "af_bella",
+      "case": 0,
+      "utterance": "My keys are in the blue bag.",
+      "heard": "my keys are in the blue bag",
+      "reply": "Your keys are in the blue bag. I’ll remember that.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        52.49,
+        0.97,
+        758.31
+      ]
+    },
+    {
+      "voice": "af_bella",
+      "case": 0,
+      "utterance": "The blue bag is in the kitchen.",
+      "heard": "the blue bag is in the kitchen",
+      "reply": "The blue bag is in the kitchen. I’ll remember that.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        46.72,
+        0.57,
+        797.22
+      ]
+    },
+    {
+      "voice": "af_bella",
+      "case": 0,
+      "utterance": "Where are my keys?",
+      "heard": "where are my keys",
+      "reply": "Your keys are in the blue bag, in the kitchen.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        38.78,
+        0.54,
+        708.72
+      ]
+    },
+    {
+      "voice": "af_bella",
+      "case": 0,
+      "utterance": "Actually the blue bag is in the office.",
+      "heard": "actually the blue bag is in the office",
+      "reply": "Got it. The blue bag is now in the office.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        63.5,
+        0.57,
+        707.73
+      ]
+    },
+    {
+      "voice": "af_bella",
+      "case": 0,
+      "utterance": "Where are my keys?",
+      "heard": "where are my keys",
+      "reply": "Your keys are in the blue bag, in the office.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        44.04,
+        0.6,
+        713.1
+      ]
+    },
+    {
+      "voice": "af_bella",
+      "case": 0,
+      "utterance": "How do you know?",
+      "heard": "how do you know",
+      "reply": "You told me your keys are in the blue bag and the blue bag is in the office.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        32.07,
+        0.75,
+        1099.94
+      ]
+    },
+    {
+      "voice": "af_bella",
+      "case": 1,
+      "utterance": "My red coat is in the closet.",
+      "heard": "my red coat is in the closet",
+      "reply": "Your red coat is in the closet. I’ll remember that.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        58.94,
+        0.89,
+        913.28
+      ]
+    },
+    {
+      "voice": "af_bella",
+      "case": 1,
+      "utterance": "My green coat is in my car.",
+      "heard": "my green coat is in my car",
+      "reply": "Your green coat is in your car. I’ll remember that.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        62.76,
+        0.65,
+        925.37
+      ]
+    },
+    {
+      "voice": "af_bella",
+      "case": 1,
+      "utterance": "Where is my coat?",
+      "heard": "where is my coat",
+      "reply": "Do you mean your red coat or your green coat?",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        52.84,
+        0.59,
+        850.71
+      ]
+    },
+    {
+      "voice": "af_bella",
+      "case": 1,
+      "utterance": "The green one.",
+      "heard": "the green one",
+      "reply": "Your green coat is in your car.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        41.26,
+        1.19,
+        752.68
+      ]
+    },
+    {
+      "voice": "af_bella",
+      "case": 1,
+      "utterance": "What is in my car?",
+      "heard": "what is in my car",
+      "reply": "I have your green coat in your car.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        51.91,
+        0.71,
+        715.38
+      ]
+    },
+    {
+      "voice": "af_bella",
+      "case": 2,
+      "utterance": "I put my phone on the desk.",
+      "heard": "i put my phone on the desk",
+      "reply": "Your phone is on the desk. I’ll remember that.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        66.14,
+        2.05,
+        964.42
+      ]
+    },
+    {
+      "voice": "af_bella",
+      "case": 2,
+      "utterance": "The desk is in the bedroom.",
+      "heard": "the desk is in the bedroom",
+      "reply": "The desk is in the bedroom. I’ll remember that.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        62.6,
+        1.25,
+        924.75
+      ]
+    },
+    {
+      "voice": "af_bella",
+      "case": 2,
+      "utterance": "Where did I leave my phone?",
+      "heard": "where did i leave my phone",
+      "reply": "Your phone is on the desk, in the bedroom.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        48.48,
+        0.64,
+        716.2
+      ]
+    },
+    {
+      "voice": "af_bella",
+      "case": 2,
+      "utterance": "Is my phone in the bedroom?",
+      "heard": "my phone in the bedroom",
+      "reply": "I missed that. Try telling me where something is, or ask what I remember.",
+      "words_match": false,
+      "outcome_match": false,
+      "ms": [
+        49.2,
+        1.02,
+        1138.04
+      ]
+    },
+    {
+      "voice": "af_bella",
+      "case": 2,
+      "utterance": "What is on the desk?",
+      "heard": "what is on the desk",
+      "reply": "I have your phone on the desk.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        40.88,
+        0.6,
+        518.58
+      ]
+    },
+    {
+      "voice": "af_bella",
+      "case": 3,
+      "utterance": "My name is Sam.",
+      "heard": "my name is sam",
+      "reply": "Nice to meet you, Sam.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        39.92,
+        1.06,
+        471.0
+      ]
+    },
+    {
+      "voice": "af_bella",
+      "case": 3,
+      "utterance": "What is my name?",
+      "heard": "what is my name",
+      "reply": "Your name is Sam.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        31.97,
+        0.56,
+        437.85
+      ]
+    },
+    {
+      "voice": "af_bella",
+      "case": 3,
+      "utterance": "My favorite color is green.",
+      "heard": "my favourite color is green",
+      "reply": "I’ll remember that. Your favourite color is green.",
+      "words_match": false,
+      "outcome_match": false,
+      "ms": [
+        48.34,
+        0.58,
+        821.51
+      ]
+    },
+    {
+      "voice": "af_bella",
+      "case": 3,
+      "utterance": "Actually my favorite color is blue.",
+      "heard": "naturally my favourite colour is blue",
+      "reply": "I’ll remember that. Naturally my favourite colour is blue.",
+      "words_match": false,
+      "outcome_match": false,
+      "ms": [
+        66.66,
+        0.63,
+        947.76
+      ]
+    },
+    {
+      "voice": "af_bella",
+      "case": 3,
+      "utterance": "What is my favorite color?",
+      "heard": "what is my favourite color",
+      "reply": "Your favourite color is green.",
+      "words_match": false,
+      "outcome_match": false,
+      "ms": [
+        54.64,
+        0.6,
+        552.0
+      ]
+    },
+    {
+      "voice": "af_bella",
+      "case": 4,
+      "utterance": "Where are my glasses?",
+      "heard": "my glasses",
+      "reply": "I missed that. Try telling me where something is, or ask what I remember.",
+      "words_match": false,
+      "outcome_match": false,
+      "ms": [
+        39.91,
+        0.82,
+        1101.81
+      ]
+    },
+    {
+      "voice": "af_bella",
+      "case": 4,
+      "utterance": "In my backpack.",
+      "heard": "in my back",
+      "reply": "Which object do you mean?",
+      "words_match": false,
+      "outcome_match": false,
+      "ms": [
+        40.19,
+        0.54,
+        495.79
+      ]
+    },
+    {
+      "voice": "af_bella",
+      "case": 4,
+      "utterance": "Where are they?",
+      "heard": "where are they",
+      "reply": "Which object do you mean?",
+      "words_match": true,
+      "outcome_match": false,
+      "ms": [
+        32.05,
+        0.59,
+        477.83
+      ]
+    },
+    {
+      "voice": "af_bella",
+      "case": 4,
+      "utterance": "Forget my glasses.",
+      "heard": "forget my glasses",
+      "reply": "I don’t know where your glasses are yet. Where should I look?",
+      "words_match": true,
+      "outcome_match": false,
+      "ms": [
+        39.8,
+        0.58,
+        815.92
+      ]
+    },
+    {
+      "voice": "af_bella",
+      "case": 4,
+      "utterance": "Where are my glasses?",
+      "heard": "where my glasses",
+      "reply": "I don’t know where your glasses are yet. Where should I look?",
+      "words_match": false,
+      "outcome_match": true,
+      "ms": [
+        40.62,
+        0.58,
+        810.07
+      ]
+    },
+    {
+      "voice": "bf_emma",
+      "case": 0,
+      "utterance": "My keys are in the blue bag.",
+      "heard": "my keys are in the blue bag",
+      "reply": "Your keys are in the blue bag. I’ll remember that.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        62.46,
+        0.91,
+        797.64
+      ]
+    },
+    {
+      "voice": "bf_emma",
+      "case": 0,
+      "utterance": "The blue bag is in the kitchen.",
+      "heard": "the blue bag is in the kitchen",
+      "reply": "The blue bag is in the kitchen. I’ll remember that.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        57.43,
+        0.65,
+        821.32
+      ]
+    },
+    {
+      "voice": "bf_emma",
+      "case": 0,
+      "utterance": "Where are my keys?",
+      "heard": "where are my keys",
+      "reply": "Your keys are in the blue bag, in the kitchen.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        48.15,
+        0.6,
+        735.71
+      ]
+    },
+    {
+      "voice": "bf_emma",
+      "case": 0,
+      "utterance": "Actually the blue bag is in the office.",
+      "heard": "actually the blue bag is in the office",
+      "reply": "Got it. The blue bag is now in the office.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        65.89,
+        0.62,
+        728.94
+      ]
+    },
+    {
+      "voice": "bf_emma",
+      "case": 0,
+      "utterance": "Where are my keys?",
+      "heard": "where are my keys",
+      "reply": "Your keys are in the blue bag, in the office.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        47.49,
+        0.58,
+        741.23
+      ]
+    },
+    {
+      "voice": "bf_emma",
+      "case": 0,
+      "utterance": "How do you know?",
+      "heard": "how do you know",
+      "reply": "You told me your keys are in the blue bag and the blue bag is in the office.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        40.62,
+        0.54,
+        1146.53
+      ]
+    },
+    {
+      "voice": "bf_emma",
+      "case": 1,
+      "utterance": "My red coat is in the closet.",
+      "heard": "my red coat is in the closet",
+      "reply": "Your red coat is in the closet. I’ll remember that.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        56.55,
+        0.87,
+        1051.8
+      ]
+    },
+    {
+      "voice": "bf_emma",
+      "case": 1,
+      "utterance": "My green coat is in my car.",
+      "heard": "my green coat is in my car",
+      "reply": "Your green coat is in your car. I’ll remember that.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        54.34,
+        0.58,
+        1044.97
+      ]
+    },
+    {
+      "voice": "bf_emma",
+      "case": 1,
+      "utterance": "Where is my coat?",
+      "heard": "where is my coat",
+      "reply": "Do you mean your red coat or your green coat?",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        48.36,
+        0.58,
+        868.28
+      ]
+    },
+    {
+      "voice": "bf_emma",
+      "case": 1,
+      "utterance": "The green one.",
+      "heard": "the green ones",
+      "reply": "I missed that. Try telling me where something is, or ask what I remember.",
+      "words_match": false,
+      "outcome_match": false,
+      "ms": [
+        40.85,
+        0.55,
+        1450.86
+      ]
+    },
+    {
+      "voice": "bf_emma",
+      "case": 1,
+      "utterance": "What is in my car?",
+      "heard": "what is in my cur",
+      "reply": "I don’t know of anything in your cur.",
+      "words_match": false,
+      "outcome_match": false,
+      "ms": [
+        47.14,
+        0.54,
+        722.04
+      ]
+    },
+    {
+      "voice": "bf_emma",
+      "case": 2,
+      "utterance": "I put my phone on the desk.",
+      "heard": "i put my phone on the desk",
+      "reply": "Your phone is on the desk. I’ll remember that.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        73.81,
+        0.98,
+        1017.57
+      ]
+    },
+    {
+      "voice": "bf_emma",
+      "case": 2,
+      "utterance": "The desk is in the bedroom.",
+      "heard": "the desk is in the bedroom",
+      "reply": "The desk is in the bedroom. I’ll remember that.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        50.58,
+        0.67,
+        1046.14
+      ]
+    },
+    {
+      "voice": "bf_emma",
+      "case": 2,
+      "utterance": "Where did I leave my phone?",
+      "heard": "where did i leave my phone",
+      "reply": "Your phone is on the desk, in the bedroom.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        48.87,
+        0.58,
+        942.89
+      ]
+    },
+    {
+      "voice": "bf_emma",
+      "case": 2,
+      "utterance": "Is my phone in the bedroom?",
+      "heard": "is my phone in the bedroom",
+      "reply": "Yes. Your phone is on the desk, in the bedroom.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        56.76,
+        0.61,
+        1069.54
+      ]
+    },
+    {
+      "voice": "bf_emma",
+      "case": 2,
+      "utterance": "What is on the desk?",
+      "heard": "what is on the desk",
+      "reply": "I have your phone on the desk.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        50.0,
+        0.61,
+        742.82
+      ]
+    },
+    {
+      "voice": "bf_emma",
+      "case": 3,
+      "utterance": "My name is Sam.",
+      "heard": "my name is sam",
+      "reply": "Nice to meet you, Sam.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        44.7,
+        0.86,
+        662.69
+      ]
+    },
+    {
+      "voice": "bf_emma",
+      "case": 3,
+      "utterance": "What is my name?",
+      "heard": "what is my name",
+      "reply": "Your name is Sam.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        52.25,
+        0.57,
+        612.16
+      ]
+    },
+    {
+      "voice": "bf_emma",
+      "case": 3,
+      "utterance": "My favorite color is green.",
+      "heard": "my favourite colour is green",
+      "reply": "I’ll remember that. Your favourite colour is green.",
+      "words_match": false,
+      "outcome_match": false,
+      "ms": [
+        60.5,
+        0.58,
+        1140.14
+      ]
+    },
+    {
+      "voice": "bf_emma",
+      "case": 3,
+      "utterance": "Actually my favorite color is blue.",
+      "heard": "actually my favourite colour is blue",
+      "reply": "Got it. Your favourite colour is blue.",
+      "words_match": false,
+      "outcome_match": false,
+      "ms": [
+        83.54,
+        0.6,
+        949.64
+      ]
+    },
+    {
+      "voice": "bf_emma",
+      "case": 3,
+      "utterance": "What is my favorite color?",
+      "heard": "what is my favourite color",
+      "reply": "You haven’t told me about your favourite color yet.",
+      "words_match": false,
+      "outcome_match": false,
+      "ms": [
+        58.67,
+        0.58,
+        1075.16
+      ]
+    },
+    {
+      "voice": "bf_emma",
+      "case": 4,
+      "utterance": "Where are my glasses?",
+      "heard": "where are my glasses",
+      "reply": "I don’t know where your glasses are yet. Where should I look?",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        57.95,
+        0.92,
+        1168.52
+      ]
+    },
+    {
+      "voice": "bf_emma",
+      "case": 4,
+      "utterance": "In my backpack.",
+      "heard": "in my back pack",
+      "reply": "Your glasses are in your back pack. I’ll remember that.",
+      "words_match": false,
+      "outcome_match": false,
+      "ms": [
+        59.78,
+        1.13,
+        1410.9
+      ]
+    },
+    {
+      "voice": "bf_emma",
+      "case": 4,
+      "utterance": "Where are they?",
+      "heard": "where are they",
+      "reply": "Your glasses are in your back pack.",
+      "words_match": true,
+      "outcome_match": false,
+      "ms": [
+        52.74,
+        0.65,
+        1105.44
+      ]
+    },
+    {
+      "voice": "bf_emma",
+      "case": 4,
+      "utterance": "Forget my glasses.",
+      "heard": "forget my glasses",
+      "reply": "I’ve forgotten your glasses.",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        80.29,
+        0.66,
+        962.9
+      ]
+    },
+    {
+      "voice": "bf_emma",
+      "case": 4,
+      "utterance": "Where are my glasses?",
+      "heard": "where are my glasses",
+      "reply": "I don’t know where your glasses are yet. Where should I look?",
+      "words_match": true,
+      "outcome_match": true,
+      "ms": [
+        69.38,
+        0.68,
+        1431.33
+      ]
+    }
+  ]
+}

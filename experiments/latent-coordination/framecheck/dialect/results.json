@@ -1,0 +1,1 @@
+{"protocol":"fari/stream/v1","bundle_sha256":"38269f12419669c3a7f939fdce4c9de2b69f99d94ef46a7c98658f74aa5fa155","wire_sha256":"c1b40ba35a0269fab75541dd069eb6890e4a18dda857a2eeb3605792eceaaab9","verified_frames":128,"total":{"worlds":64,"exact_worlds":6,"bits":384,"correct_bits":300},"heldout":{"worlds":16,"exact_worlds":0,"bits":96,"correct_bits":70}}

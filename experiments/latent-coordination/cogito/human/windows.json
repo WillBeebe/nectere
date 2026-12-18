@@ -1,0 +1,59 @@
+{
+  "seed": 7903,
+  "samples": 12800,
+  "snr_reference": "RMS of the unpadded clip capped at 1.6 s",
+  "totals": {
+    "original_quiet": {
+      "windows": 3000,
+      "detected": 3000,
+      "accepted": 1214,
+      "correct": 2421,
+      "accepted_correct": 1153
+    },
+    "gated_quiet": {
+      "windows": 3000,
+      "detected": 3000,
+      "accepted": 1214,
+      "correct": 2421,
+      "accepted_correct": 1153
+    },
+    "original_white_30dB": {
+      "windows": 3000,
+      "detected": 3000,
+      "accepted": 1324,
+      "correct": 2419,
+      "accepted_correct": 1227
+    },
+    "gated_white_30dB": {
+      "windows": 3000,
+      "detected": 3000,
+      "accepted": 1324,
+      "correct": 2419,
+      "accepted_correct": 1227
+    },
+    "original_white_20dB": {
+      "windows": 3000,
+      "detected": 3000,
+      "accepted": 1367,
+      "correct": 460,
+      "accepted_correct": 228
+    },
+    "gated_white_20dB": {
+      "windows": 3000,
+      "detected": 3000,
+      "accepted": 1396,
+      "correct": 2419,
+      "accepted_correct": 1269
+    },
+    "original_noise_only": {
+      "windows": 3000,
+      "detected": 2998,
+      "accepted": 858
+    },
+    "gated_noise_only": {
+      "windows": 3000,
+      "detected": 0,
+      "accepted": 0
+    }
+  }
+}

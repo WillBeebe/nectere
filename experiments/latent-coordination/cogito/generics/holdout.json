@@ -1,0 +1,62 @@
+{
+  "109": {
+    "proposed": {
+      "in_catalog": 512,
+      "out_of_catalog": 512,
+      "correct_in": 512,
+      "wrong_in": 0,
+      "abstain_in": 0,
+      "false_claim_out": 159,
+      "abstain_out": 353
+    },
+    "confirmed": {
+      "in_catalog": 512,
+      "out_of_catalog": 512,
+      "correct_in": 512,
+      "wrong_in": 0,
+      "abstain_in": 0,
+      "false_claim_out": 0,
+      "abstain_out": 512
+    }
+  },
+  "263": {
+    "proposed": {
+      "in_catalog": 512,
+      "out_of_catalog": 512,
+      "correct_in": 512,
+      "wrong_in": 0,
+      "abstain_in": 0,
+      "false_claim_out": 299,
+      "abstain_out": 213
+    },
+    "confirmed": {
+      "in_catalog": 512,
+      "out_of_catalog": 512,
+      "correct_in": 512,
+      "wrong_in": 0,
+      "abstain_in": 0,
+      "false_claim_out": 0,
+      "abstain_out": 512
+    }
+  },
+  "587": {
+    "proposed": {
+      "in_catalog": 512,
+      "out_of_catalog": 512,
+      "correct_in": 512,
+      "wrong_in": 0,
+      "abstain_in": 0,
+      "false_claim_out": 300,
+      "abstain_out": 212
+    },
+    "confirmed": {
+      "in_catalog": 512,
+      "out_of_catalog": 512,
+      "correct_in": 512,
+      "wrong_in": 0,
+      "abstain_in": 0,
+      "false_claim_out": 0,
+      "abstain_out": 512
+    }
+  }
+}

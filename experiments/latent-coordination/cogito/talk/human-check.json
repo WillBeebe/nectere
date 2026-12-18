@@ -1,0 +1,69 @@
+[
+  {
+    "recording": "659935-CK.mp3",
+    "sha256": "ed6e962d436d61a0bc3767240759f5af8c05800d9a1fd6cdf90dd7d6a5d77c28",
+    "turns": [
+      {
+        "input": [
+          2,
+          100
+        ],
+        "output": [
+          102,
+          100,
+          101,
+          102
+        ],
+        "reply": "Your keys are in the blue bag, in the kitchen."
+      },
+      {
+        "input": [
+          2,
+          100
+        ],
+        "output": [
+          102,
+          100,
+          101,
+          103
+        ],
+        "reply": "Your keys are in the blue bag, in the office."
+      }
+    ]
+  },
+  {
+    "recording": "8017389-Them.mp3",
+    "sha256": "4a17d57389190bca75f00b1809456ce9367bda221f365c8ea0eb7c0bb8c8f70d",
+    "turns": [
+      {
+        "input": [
+          2,
+          100
+        ],
+        "output": [
+          102,
+          100,
+          101
+        ],
+        "reply": "Egypt is in Africa."
+      }
+    ]
+  },
+  {
+    "recording": "3792839-rul.mp3",
+    "sha256": "37e5593736ea07249dae317844600947c3f69a21840b4341860e429550df14c3",
+    "turns": [
+      {
+        "input": [
+          2,
+          100
+        ],
+        "output": [
+          104,
+          100
+        ],
+        "reply": "I don’t know where the place is yet. Where should I look?"
+      }
+    ]
+  }
+]

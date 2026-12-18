@@ -1,0 +1,104 @@
+{
+  "n": 1024,
+  "arms": 8,
+  "depth": 5,
+  "seed": 78122,
+  "policies": {
+    "exact_1": {
+      "transitions": 40,
+      "correct": 582,
+      "total_regret": 510.625,
+      "bit_errors": 0
+    },
+    "learned_1": {
+      "transitions": 40,
+      "correct": 667,
+      "total_regret": 237.625,
+      "bit_errors": 0
+    },
+    "exact_2": {
+      "transitions": 72,
+      "correct": 705,
+      "total_regret": 350.0,
+      "bit_errors": 0
+    },
+    "learned_2": {
+      "transitions": 72,
+      "correct": 831,
+      "total_regret": 131.75,
+      "bit_errors": 0
+    },
+    "exact_2_diverse": {
+      "transitions": 72,
+      "correct": 778,
+      "total_regret": 172.625,
+      "bit_errors": 0
+    },
+    "learned_2_diverse": {
+      "transitions": 72,
+      "correct": 778,
+      "total_regret": 172.625,
+      "bit_errors": 9
+    },
+    "exact_4": {
+      "transitions": 136,
+      "correct": 801,
+      "total_regret": 221.375,
+      "bit_errors": 0
+    },
+    "learned_4": {
+      "transitions": 136,
+      "correct": 901,
+      "total_regret": 91.375,
+      "bit_errors": 0
+    },
+    "exact_4_diverse": {
+      "transitions": 136,
+      "correct": 938,
+      "total_regret": 43.75,
+      "bit_errors": 0
+    },
+    "learned_4_diverse": {
+      "transitions": 136,
+      "correct": 938,
+      "total_regret": 43.75,
+      "bit_errors": 23
+    },
+    "exact_8": {
+      "transitions": 264,
+      "correct": 873,
+      "total_regret": 99.75,
+      "bit_errors": 0
+    },
+    "learned_8": {
+      "transitions": 264,
+      "correct": 931,
+      "total_regret": 65.25,
+      "bit_errors": 1
+    },
+    "exact_8_diverse": {
+      "transitions": 264,
+      "correct": 1009,
+      "total_regret": 8.5,
+      "bit_errors": 0
+    },
+    "learned_8_diverse": {
+      "transitions": 264,
+      "correct": 1009,
+      "total_regret": 8.5,
+      "bit_errors": 59
+    },
+    "exact_full": {
+      "transitions": 37448,
+      "correct": 1024,
+      "total_regret": 0.0,
+      "bit_errors": 0
+    },
+    "learned_full": {
+      "transitions": 37448,
+      "correct": 1023,
+      "total_regret": 0.375,
+      "bit_errors": 7505
+    }
+  }
+}

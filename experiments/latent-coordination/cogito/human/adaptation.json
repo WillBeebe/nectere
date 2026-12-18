@@ -1,0 +1,15 @@
+{
+  "archive_sha256": "06683ef0761319a415ee516939c64b9b7a20be0b6bb17ce8d2b6e36abe373a46",
+  "test_sha256": "cc2a00c1147c2254e9be3fa0f779d8c17421dc349b86366567a8edfa9acd51df",
+  "train_speakers": 200,
+  "calibration_speakers": 56,
+  "test_speakers": 239,
+  "speaker_id_overlap": 0,
+  "no_speech": 0,
+  "train_clips": 7844,
+  "calibration_clips": 2137,
+  "threshold": 0.9,
+  "classes": 35,
+  "extra_fsdd_clips": 2000,
+  "parameters": 28327
+}

@@ -1,0 +1,662 @@
+{
+  "train_worlds": 360,
+  "test_worlds": 72,
+  "frames_total": 3456,
+  "frames_aligned": 864,
+  "sampled_queries": [
+    [
+      3,
+      4
+    ],
+    [
+      5,
+      3
+    ],
+    [
+      4,
+      3
+    ],
+    [
+      2,
+      5
+    ],
+    [
+      7,
+      1
+    ],
+    [
+      5,
+      2
+    ],
+    [
+      3,
+      7
+    ],
+    [
+      7,
+      3
+    ],
+    [
+      6,
+      7
+    ],
+    [
+      4,
+      7
+    ],
+    [
+      1,
+      6
+    ],
+    [
+      7,
+      2
+    ],
+    [
+      4,
+      6
+    ],
+    [
+      6,
+      3
+    ],
+    [
+      2,
+      1
+    ],
+    [
+      7,
+      5
+    ]
+  ],
+  "all_teacher_frames_verified": true,
+  "runs": [
+    {
+      "listener": 109,
+      "teachers": [
+        7263,
+        9587
+      ],
+      "selector_pairs_matching_fixed": 72,
+      "hash_before": "390384bf320ff26a249b6ee8edb83bc1284380274213117e67fe7c35d2962c68",
+      "first16": {
+        "silence": {
+          "correct": 384,
+          "total": 1152,
+          "rate": 0.333333
+        },
+        "aligned": {
+          "correct": 1152,
+          "total": 1152,
+          "rate": 1.0
+        },
+        "shuffled": {
+          "correct": 397,
+          "total": 1152,
+          "rate": 0.344618
+        },
+        "a_only": {
+          "correct": 564,
+          "total": 1152,
+          "rate": 0.489583
+        },
+        "b_only": {
+          "correct": 468,
+          "total": 1152,
+          "rate": 0.40625
+        },
+        "random_examples": {
+          "correct": 723,
+          "total": 1152,
+          "rate": 0.627604
+        },
+        "fixed_teacher": {
+          "correct": 1152,
+          "total": 1152,
+          "rate": 1.0
+        },
+        "reset": {
+          "correct": 384,
+          "total": 1152,
+          "rate": 0.333333
+        },
+        "fixed_rule": {
+          "correct": 1152,
+          "total": 1152,
+          "rate": 1.0
+        },
+        "by_pair": {
+          "2,7": {
+            "correct": 192,
+            "total": 192,
+            "rate": 1.0
+          },
+          "3,6": {
+            "correct": 192,
+            "total": 192,
+            "rate": 1.0
+          },
+          "4,5": {
+            "correct": 192,
+            "total": 192,
+            "rate": 1.0
+          },
+          "5,4": {
+            "correct": 192,
+            "total": 192,
+            "rate": 1.0
+          },
+          "6,3": {
+            "correct": 192,
+            "total": 192,
+            "rate": 1.0
+          },
+          "7,2": {
+            "correct": 192,
+            "total": 192,
+            "rate": 1.0
+          }
+        }
+      },
+      "all49": {
+        "silence": {
+          "correct": 1176,
+          "total": 3528,
+          "rate": 0.333333
+        },
+        "aligned": {
+          "correct": 3528,
+          "total": 3528,
+          "rate": 1.0
+        },
+        "shuffled": {
+          "correct": 1134,
+          "total": 3528,
+          "rate": 0.321429
+        },
+        "a_only": {
+          "correct": 1764,
+          "total": 3528,
+          "rate": 0.5
+        },
+        "b_only": {
+          "correct": 1764,
+          "total": 3528,
+          "rate": 0.5
+        },
+        "random_examples": {
+          "correct": 2312,
+          "total": 3528,
+          "rate": 0.655329
+        },
+        "fixed_teacher": {
+          "correct": 3528,
+          "total": 3528,
+          "rate": 1.0
+        },
+        "reset": {
+          "correct": 1176,
+          "total": 3528,
+          "rate": 0.333333
+        },
+        "fixed_rule": {
+          "correct": 3528,
+          "total": 3528,
+          "rate": 1.0
+        },
+        "by_pair": {
+          "2,7": {
+            "correct": 588,
+            "total": 588,
+            "rate": 1.0
+          },
+          "3,6": {
+            "correct": 588,
+            "total": 588,
+            "rate": 1.0
+          },
+          "4,5": {
+            "correct": 588,
+            "total": 588,
+            "rate": 1.0
+          },
+          "5,4": {
+            "correct": 588,
+            "total": 588,
+            "rate": 1.0
+          },
+          "6,3": {
+            "correct": 588,
+            "total": 588,
+            "rate": 1.0
+          },
+          "7,2": {
+            "correct": 588,
+            "total": 588,
+            "rate": 1.0
+          }
+        }
+      },
+      "hash_after": "390384bf320ff26a249b6ee8edb83bc1284380274213117e67fe7c35d2962c68",
+      "screen_pass": true
+    },
+    {
+      "listener": 263,
+      "teachers": [
+        7587,
+        9109
+      ],
+      "selector_pairs_matching_fixed": 72,
+      "hash_before": "af45bbdd7f006e9e27de94f8a716a4590c1b6d110a361f6bd1f744be071a6f08",
+      "first16": {
+        "silence": {
+          "correct": 384,
+          "total": 1152,
+          "rate": 0.333333
+        },
+        "aligned": {
+          "correct": 1152,
+          "total": 1152,
+          "rate": 1.0
+        },
+        "shuffled": {
+          "correct": 397,
+          "total": 1152,
+          "rate": 0.344618
+        },
+        "a_only": {
+          "correct": 476,
+          "total": 1152,
+          "rate": 0.413194
+        },
+        "b_only": {
+          "correct": 406,
+          "total": 1152,
+          "rate": 0.352431
+        },
+        "random_examples": {
+          "correct": 724,
+          "total": 1152,
+          "rate": 0.628472
+        },
+        "fixed_teacher": {
+          "correct": 1152,
+          "total": 1152,
+          "rate": 1.0
+        },
+        "reset": {
+          "correct": 384,
+          "total": 1152,
+          "rate": 0.333333
+        },
+        "fixed_rule": {
+          "correct": 1152,
+          "total": 1152,
+          "rate": 1.0
+        },
+        "by_pair": {
+          "2,7": {
+            "correct": 192,
+            "total": 192,
+            "rate": 1.0
+          },
+          "3,6": {
+            "correct": 192,
+            "total": 192,
+            "rate": 1.0
+          },
+          "4,5": {
+            "correct": 192,
+            "total": 192,
+            "rate": 1.0
+          },
+          "5,4": {
+            "correct": 192,
+            "total": 192,
+            "rate": 1.0
+          },
+          "6,3": {
+            "correct": 192,
+            "total": 192,
+            "rate": 1.0
+          },
+          "7,2": {
+            "correct": 192,
+            "total": 192,
+            "rate": 1.0
+          }
+        }
+      },
+      "all49": {
+        "silence": {
+          "correct": 1176,
+          "total": 3528,
+          "rate": 0.333333
+        },
+        "aligned": {
+          "correct": 3528,
+          "total": 3528,
+          "rate": 1.0
+        },
+        "shuffled": {
+          "correct": 1134,
+          "total": 3528,
+          "rate": 0.321429
+        },
+        "a_only": {
+          "correct": 1579,
+          "total": 3528,
+          "rate": 0.447562
+        },
+        "b_only": {
+          "correct": 1579,
+          "total": 3528,
+          "rate": 0.447562
+        },
+        "random_examples": {
+          "correct": 2289,
+          "total": 3528,
+          "rate": 0.64881
+        },
+        "fixed_teacher": {
+          "correct": 3528,
+          "total": 3528,
+          "rate": 1.0
+        },
+        "reset": {
+          "correct": 1176,
+          "total": 3528,
+          "rate": 0.333333
+        },
+        "fixed_rule": {
+          "correct": 3528,
+          "total": 3528,
+          "rate": 1.0
+        },
+        "by_pair": {
+          "2,7": {
+            "correct": 588,
+            "total": 588,
+            "rate": 1.0
+          },
+          "3,6": {
+            "correct": 588,
+            "total": 588,
+            "rate": 1.0
+          },
+          "4,5": {
+            "correct": 588,
+            "total": 588,
+            "rate": 1.0
+          },
+          "5,4": {
+            "correct": 588,
+            "total": 588,
+            "rate": 1.0
+          },
+          "6,3": {
+            "correct": 588,
+            "total": 588,
+            "rate": 1.0
+          },
+          "7,2": {
+            "correct": 588,
+            "total": 588,
+            "rate": 1.0
+          }
+        }
+      },
+      "hash_after": "af45bbdd7f006e9e27de94f8a716a4590c1b6d110a361f6bd1f744be071a6f08",
+      "screen_pass": true
+    },
+    {
+      "listener": 587,
+      "teachers": [
+        7109,
+        9263
+      ],
+      "selector_pairs_matching_fixed": 72,
+      "hash_before": "ff26b9f858df3928f6506dfa0ba25d481bce45b07ed123400f4ee5a28b9d4e0d",
+      "first16": {
+        "silence": {
+          "correct": 384,
+          "total": 1152,
+          "rate": 0.333333
+        },
+        "aligned": {
+          "correct": 1152,
+          "total": 1152,
+          "rate": 1.0
+        },
+        "shuffled": {
+          "correct": 397,
+          "total": 1152,
+          "rate": 0.344618
+        },
+        "a_only": {
+          "correct": 545,
+          "total": 1152,
+          "rate": 0.47309
+        },
+        "b_only": {
+          "correct": 453,
+          "total": 1152,
+          "rate": 0.393229
+        },
+        "random_examples": {
+          "correct": 715,
+          "total": 1152,
+          "rate": 0.62066
+        },
+        "fixed_teacher": {
+          "correct": 1152,
+          "total": 1152,
+          "rate": 1.0
+        },
+        "reset": {
+          "correct": 384,
+          "total": 1152,
+          "rate": 0.333333
+        },
+        "fixed_rule": {
+          "correct": 1152,
+          "total": 1152,
+          "rate": 1.0
+        },
+        "by_pair": {
+          "2,7": {
+            "correct": 192,
+            "total": 192,
+            "rate": 1.0
+          },
+          "3,6": {
+            "correct": 192,
+            "total": 192,
+            "rate": 1.0
+          },
+          "4,5": {
+            "correct": 192,
+            "total": 192,
+            "rate": 1.0
+          },
+          "5,4": {
+            "correct": 192,
+            "total": 192,
+            "rate": 1.0
+          },
+          "6,3": {
+            "correct": 192,
+            "total": 192,
+            "rate": 1.0
+          },
+          "7,2": {
+            "correct": 192,
+            "total": 192,
+            "rate": 1.0
+          }
+        }
+      },
+      "all49": {
+        "silence": {
+          "correct": 1176,
+          "total": 3528,
+          "rate": 0.333333
+        },
+        "aligned": {
+          "correct": 3528,
+          "total": 3528,
+          "rate": 1.0
+        },
+        "shuffled": {
+          "correct": 1134,
+          "total": 3528,
+          "rate": 0.321429
+        },
+        "a_only": {
+          "correct": 1721,
+          "total": 3528,
+          "rate": 0.487812
+        },
+        "b_only": {
+          "correct": 1721,
+          "total": 3528,
+          "rate": 0.487812
+        },
+        "random_examples": {
+          "correct": 2260,
+          "total": 3528,
+          "rate": 0.64059
+        },
+        "fixed_teacher": {
+          "correct": 3528,
+          "total": 3528,
+          "rate": 1.0
+        },
+        "reset": {
+          "correct": 1176,
+          "total": 3528,
+          "rate": 0.333333
+        },
+        "fixed_rule": {
+          "correct": 3528,
+          "total": 3528,
+          "rate": 1.0
+        },
+        "by_pair": {
+          "2,7": {
+            "correct": 588,
+            "total": 588,
+            "rate": 1.0
+          },
+          "3,6": {
+            "correct": 588,
+            "total": 588,
+            "rate": 1.0
+          },
+          "4,5": {
+            "correct": 588,
+            "total": 588,
+            "rate": 1.0
+          },
+          "5,4": {
+            "correct": 588,
+            "total": 588,
+            "rate": 1.0
+          },
+          "6,3": {
+            "correct": 588,
+            "total": 588,
+            "rate": 1.0
+          },
+          "7,2": {
+            "correct": 588,
+            "total": 588,
+            "rate": 1.0
+          }
+        }
+      },
+      "hash_after": "ff26b9f858df3928f6506dfa0ba25d481bce45b07ed123400f4ee5a28b9d4e0d",
+      "screen_pass": true
+    }
+  ],
+  "first_episode": {
+    "lessons": [
+      [
+        1,
+        0,
+        0
+      ],
+      [
+        2,
+        0,
+        1
+      ],
+      [
+        0,
+        6,
+        0
+      ],
+      [
+        0,
+        7,
+        1
+      ]
+    ],
+    "answers": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      2,
+      1,
+      2,
+      2,
+      0,
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "correct": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      2,
+      1,
+      2,
+      2,
+      0,
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "without_lessons": [
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2
+    ]
+  },
+  "all_frozen": true,
+  "screen_pass": true
+}

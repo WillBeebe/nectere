@@ -1,0 +1,114 @@
+[
+  {
+    "context": "",
+    "heard": "Could you explain why the sky is",
+    "quiet_ms": 1500,
+    "playing": false,
+    "label": "WAIT"
+  },
+  {
+    "context": "",
+    "heard": "Could you explain why the sky is blue",
+    "quiet_ms": 1500,
+    "playing": false,
+    "label": "SPEAK"
+  },
+  {
+    "context": "",
+    "heard": "Um what is the capital of",
+    "quiet_ms": 120,
+    "playing": false,
+    "label": "WAIT"
+  },
+  {
+    "context": "",
+    "heard": "Um what is the capital of Peru",
+    "quiet_ms": 120,
+    "playing": false,
+    "label": "SPEAK"
+  },
+  {
+    "context": "We are discussing fractions",
+    "heard": "So if I divide one by",
+    "quiet_ms": 1750,
+    "playing": false,
+    "label": "WAIT"
+  },
+  {
+    "context": "We are discussing fractions",
+    "heard": "So if I divide one by four what do I get",
+    "quiet_ms": 1750,
+    "playing": false,
+    "label": "SPEAK"
+  },
+  {
+    "context": "",
+    "heard": "I was wondering whether you could tell me",
+    "quiet_ms": 260,
+    "playing": false,
+    "label": "WAIT"
+  },
+  {
+    "context": "",
+    "heard": "I was wondering whether you could tell me a joke",
+    "quiet_ms": 260,
+    "playing": false,
+    "label": "SPEAK"
+  },
+  {
+    "context": "",
+    "heard": "Well the thing I wanted to ask is how",
+    "quiet_ms": 1400,
+    "playing": false,
+    "label": "WAIT"
+  },
+  {
+    "context": "",
+    "heard": "Can you name a mammal that lays eggs",
+    "quiet_ms": 1400,
+    "playing": false,
+    "label": "SPEAK"
+  },
+  {
+    "context": "",
+    "heard": "Uh I think the answer might be",
+    "quiet_ms": 80,
+    "playing": false,
+    "label": "WAIT"
+  },
+  {
+    "context": "",
+    "heard": "Uh what does evaporation mean",
+    "quiet_ms": 80,
+    "playing": false,
+    "label": "SPEAK"
+  },
+  {
+    "context": "User: I am learning to cook",
+    "heard": "And if the water starts to",
+    "quiet_ms": 1100,
+    "playing": false,
+    "label": "WAIT"
+  },
+  {
+    "context": "User: I am learning to cook",
+    "heard": "How long does a soft boiled egg usually take",
+    "quiet_ms": 1100,
+    "playing": false,
+    "label": "SPEAK"
+  },
+  {
+    "context": "",
+    "heard": "I have a question about the difference between",
+    "quiet_ms": 550,
+    "playing": false,
+    "label": "WAIT"
+  },
+  {
+    "context": "",
+    "heard": "I have a question about the difference between weather and climate",
+    "quiet_ms": 550,
+    "playing": false,
+    "label": "SPEAK"
+  }
+]

@@ -1,0 +1,29 @@
+// Experimental overlay in package swarm. Rebuilt once per dirty swarm under ls.mu.
+// No cached state survives a lock release. Ballots and individual wake sequences
+// are still checked against the same live snapshot for each eligible member.
+func (ls *liveSwarm) pendingInSnapshotLocked() func(*MemberRecord) bool {
+	due := make(map[string]bool)
+	for _, tn := range ls.aggregate.TaskOrder() {
+		t := ls.aggregate.Task(tn)
+		if t == nil || (t.Status != TaskStatusReported && t.Status != TaskStatusReviewed) {
+			continue
+		}
+		fast := isFastRejectReady(t)
+		if !fast {
+			for _, name := range t.RequiredWitnesses {
+				if !slices.ContainsFunc(t.Reviews, func(r ReviewRecord) bool { return r.Witness == name }) {
+					due[name] = true
+				}
+			}
+		}
+		if t.Status == TaskStatusReviewed && (fast || allRequiredWitnessesReviewed(t)) {
+			due[RoleCoordinator] = true
+		}
+	}
+	return func(mem *MemberRecord) bool {
+		if mem == nil || mem.State == MemberStateKilled {
+			return false
+		}
+		return mem.PendingWakeSeq > mem.LastReadSeq || due[mem.Name] || ls.aggregate.Accords().NeedsBallot(mem.Name)
+	}
+}

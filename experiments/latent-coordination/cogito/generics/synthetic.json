@@ -1,0 +1,3261 @@
+{
+  "cases_sha256": "10b2501305931b24973e1a7e2d1a3c8c5fc15be1885a5dd213f623c27e36e8fb",
+  "models": {
+    "exact": {
+      "summary": {
+        "queries": 5120,
+        "correct": 5120,
+        "right_trace": 5120,
+        "missing": 1152,
+        "wrong_accept": 0,
+        "false_miss": 0
+      },
+      "slices": {
+        "project": {
+          "queries": 2560,
+          "correct": 2560,
+          "right_trace": 2560,
+          "missing": 576,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "base": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 384,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "shuffled": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "renamed": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "alias": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "key": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "relation": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "unknown": {
+          "queries": 128,
+          "correct": 128,
+          "right_trace": 128,
+          "missing": 128,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "edit": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "missing_start": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 512,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "missing_end": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 512,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "people": {
+          "queries": 2560,
+          "correct": 2560,
+          "right_trace": 2560,
+          "missing": 576,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "2-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 256,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "reverse": {
+          "queries": 384,
+          "correct": 384,
+          "right_trace": 384,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 256,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "5-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 256,
+          "wrong_accept": 0,
+          "false_miss": 0
+        }
+      },
+      "complete_families": 512,
+      "paired_traces": {
+        "alias": 512,
+        "base": 512,
+        "edit": 512,
+        "key": 512,
+        "missing_end": 512,
+        "missing_start": 512,
+        "relation": 512,
+        "renamed": 512,
+        "reverse": 384,
+        "shuffled": 512,
+        "unknown": 128
+      }
+    },
+    "key_only": {
+      "summary": {
+        "queries": 5120,
+        "correct": 607,
+        "right_trace": 159,
+        "missing": 1152,
+        "wrong_accept": 4513,
+        "false_miss": 0
+      },
+      "slices": {
+        "project": {
+          "queries": 2560,
+          "correct": 306,
+          "right_trace": 87,
+          "missing": 576,
+          "wrong_accept": 2254,
+          "false_miss": 0
+        },
+        "base": {
+          "queries": 512,
+          "correct": 85,
+          "right_trace": 27,
+          "missing": 0,
+          "wrong_accept": 427,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 1280,
+          "correct": 234,
+          "right_trace": 133,
+          "missing": 384,
+          "wrong_accept": 1046,
+          "false_miss": 0
+        },
+        "shuffled": {
+          "queries": 512,
+          "correct": 73,
+          "right_trace": 15,
+          "missing": 0,
+          "wrong_accept": 439,
+          "false_miss": 0
+        },
+        "renamed": {
+          "queries": 512,
+          "correct": 85,
+          "right_trace": 27,
+          "missing": 0,
+          "wrong_accept": 427,
+          "false_miss": 0
+        },
+        "alias": {
+          "queries": 512,
+          "correct": 85,
+          "right_trace": 27,
+          "missing": 0,
+          "wrong_accept": 427,
+          "false_miss": 0
+        },
+        "key": {
+          "queries": 512,
+          "correct": 71,
+          "right_trace": 18,
+          "missing": 0,
+          "wrong_accept": 441,
+          "false_miss": 0
+        },
+        "relation": {
+          "queries": 512,
+          "correct": 71,
+          "right_trace": 18,
+          "missing": 0,
+          "wrong_accept": 441,
+          "false_miss": 0
+        },
+        "unknown": {
+          "queries": 128,
+          "correct": 0,
+          "right_trace": 0,
+          "missing": 128,
+          "wrong_accept": 128,
+          "false_miss": 0
+        },
+        "edit": {
+          "queries": 512,
+          "correct": 88,
+          "right_trace": 25,
+          "missing": 0,
+          "wrong_accept": 424,
+          "false_miss": 0
+        },
+        "missing_start": {
+          "queries": 512,
+          "correct": 0,
+          "right_trace": 0,
+          "missing": 512,
+          "wrong_accept": 512,
+          "false_miss": 0
+        },
+        "missing_end": {
+          "queries": 512,
+          "correct": 0,
+          "right_trace": 0,
+          "missing": 512,
+          "wrong_accept": 512,
+          "false_miss": 0
+        },
+        "people": {
+          "queries": 2560,
+          "correct": 301,
+          "right_trace": 72,
+          "missing": 576,
+          "wrong_accept": 2259,
+          "false_miss": 0
+        },
+        "2-hop": {
+          "queries": 1280,
+          "correct": 133,
+          "right_trace": 22,
+          "missing": 256,
+          "wrong_accept": 1147,
+          "false_miss": 0
+        },
+        "reverse": {
+          "queries": 384,
+          "correct": 49,
+          "right_trace": 2,
+          "missing": 0,
+          "wrong_accept": 335,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 1280,
+          "correct": 122,
+          "right_trace": 4,
+          "missing": 256,
+          "wrong_accept": 1158,
+          "false_miss": 0
+        },
+        "5-hop": {
+          "queries": 1280,
+          "correct": 118,
+          "right_trace": 0,
+          "missing": 256,
+          "wrong_accept": 1162,
+          "false_miss": 0
+        }
+      },
+      "complete_families": 0,
+      "paired_traces": {
+        "alias": 27,
+        "base": 27,
+        "edit": 25,
+        "key": 2,
+        "missing_end": 0,
+        "missing_start": 0,
+        "relation": 0,
+        "renamed": 27,
+        "reverse": 0,
+        "shuffled": 4,
+        "unknown": 0
+      }
+    },
+    "hard-109": {
+      "summary": {
+        "queries": 5120,
+        "correct": 5120,
+        "right_trace": 5120,
+        "missing": 1152,
+        "wrong_accept": 0,
+        "false_miss": 0
+      },
+      "slices": {
+        "project": {
+          "queries": 2560,
+          "correct": 2560,
+          "right_trace": 2560,
+          "missing": 576,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "base": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 384,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "shuffled": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "renamed": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "alias": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "key": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "relation": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "unknown": {
+          "queries": 128,
+          "correct": 128,
+          "right_trace": 128,
+          "missing": 128,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "edit": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "missing_start": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 512,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "missing_end": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 512,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "people": {
+          "queries": 2560,
+          "correct": 2560,
+          "right_trace": 2560,
+          "missing": 576,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "2-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 256,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "reverse": {
+          "queries": 384,
+          "correct": 384,
+          "right_trace": 384,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 256,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "5-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 256,
+          "wrong_accept": 0,
+          "false_miss": 0
+        }
+      },
+      "complete_families": 512,
+      "paired_traces": {
+        "alias": 512,
+        "base": 512,
+        "edit": 512,
+        "key": 512,
+        "missing_end": 512,
+        "missing_start": 512,
+        "relation": 512,
+        "renamed": 512,
+        "reverse": 384,
+        "shuffled": 512,
+        "unknown": 128
+      },
+      "fari": {
+        "calls": 13184,
+        "returned": 12032,
+        "abstentions": 1152,
+        "rejected_rows": 0,
+        "input_sha256": "ef6078fef0875faee1220196df45979d90c36234d9b0e87592d99e78a18376e1",
+        "output_sha256": "de6de05d2b6a14ef98c14a3033c4c26752277c1735bbd13f8eec744d9c4612cb"
+      }
+    },
+    "hard-263": {
+      "summary": {
+        "queries": 5120,
+        "correct": 5120,
+        "right_trace": 5120,
+        "missing": 1152,
+        "wrong_accept": 0,
+        "false_miss": 0
+      },
+      "slices": {
+        "project": {
+          "queries": 2560,
+          "correct": 2560,
+          "right_trace": 2560,
+          "missing": 576,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "base": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 384,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "shuffled": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "renamed": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "alias": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "key": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "relation": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "unknown": {
+          "queries": 128,
+          "correct": 128,
+          "right_trace": 128,
+          "missing": 128,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "edit": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "missing_start": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 512,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "missing_end": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 512,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "people": {
+          "queries": 2560,
+          "correct": 2560,
+          "right_trace": 2560,
+          "missing": 576,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "2-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 256,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "reverse": {
+          "queries": 384,
+          "correct": 384,
+          "right_trace": 384,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 256,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "5-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 256,
+          "wrong_accept": 0,
+          "false_miss": 0
+        }
+      },
+      "complete_families": 512,
+      "paired_traces": {
+        "alias": 512,
+        "base": 512,
+        "edit": 512,
+        "key": 512,
+        "missing_end": 512,
+        "missing_start": 512,
+        "relation": 512,
+        "renamed": 512,
+        "reverse": 384,
+        "shuffled": 512,
+        "unknown": 128
+      }
+    },
+    "hard-587": {
+      "summary": {
+        "queries": 5120,
+        "correct": 5120,
+        "right_trace": 5120,
+        "missing": 1152,
+        "wrong_accept": 0,
+        "false_miss": 0
+      },
+      "slices": {
+        "project": {
+          "queries": 2560,
+          "correct": 2560,
+          "right_trace": 2560,
+          "missing": 576,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "base": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 384,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "shuffled": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "renamed": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "alias": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "key": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "relation": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "unknown": {
+          "queries": 128,
+          "correct": 128,
+          "right_trace": 128,
+          "missing": 128,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "edit": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "missing_start": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 512,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "missing_end": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 512,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "people": {
+          "queries": 2560,
+          "correct": 2560,
+          "right_trace": 2560,
+          "missing": 576,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "2-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 256,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "reverse": {
+          "queries": 384,
+          "correct": 384,
+          "right_trace": 384,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 256,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "5-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 256,
+          "wrong_accept": 0,
+          "false_miss": 0
+        }
+      },
+      "complete_families": 512,
+      "paired_traces": {
+        "alias": 512,
+        "base": 512,
+        "edit": 512,
+        "key": 512,
+        "missing_end": 512,
+        "missing_start": 512,
+        "relation": 512,
+        "renamed": 512,
+        "reverse": 384,
+        "shuffled": 512,
+        "unknown": 128
+      }
+    },
+    "tiny-109": {
+      "summary": {
+        "queries": 5120,
+        "correct": 3480,
+        "right_trace": 3394,
+        "missing": 1152,
+        "wrong_accept": 811,
+        "false_miss": 829
+      },
+      "slices": {
+        "project": {
+          "queries": 2560,
+          "correct": 1740,
+          "right_trace": 1699,
+          "missing": 576,
+          "wrong_accept": 426,
+          "false_miss": 394
+        },
+        "base": {
+          "queries": 512,
+          "correct": 442,
+          "right_trace": 442,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 70
+        },
+        "1-hop": {
+          "queries": 1280,
+          "correct": 907,
+          "right_trace": 907,
+          "missing": 384,
+          "wrong_accept": 264,
+          "false_miss": 109
+        },
+        "shuffled": {
+          "queries": 512,
+          "correct": 442,
+          "right_trace": 442,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 70
+        },
+        "renamed": {
+          "queries": 512,
+          "correct": 432,
+          "right_trace": 432,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 80
+        },
+        "alias": {
+          "queries": 512,
+          "correct": 159,
+          "right_trace": 159,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 353
+        },
+        "key": {
+          "queries": 512,
+          "correct": 446,
+          "right_trace": 446,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 66
+        },
+        "relation": {
+          "queries": 512,
+          "correct": 438,
+          "right_trace": 438,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 74
+        },
+        "unknown": {
+          "queries": 128,
+          "correct": 63,
+          "right_trace": 63,
+          "missing": 128,
+          "wrong_accept": 65,
+          "false_miss": 0
+        },
+        "edit": {
+          "queries": 512,
+          "correct": 450,
+          "right_trace": 450,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 62
+        },
+        "missing_start": {
+          "queries": 512,
+          "correct": 145,
+          "right_trace": 112,
+          "missing": 512,
+          "wrong_accept": 367,
+          "false_miss": 0
+        },
+        "missing_end": {
+          "queries": 512,
+          "correct": 133,
+          "right_trace": 80,
+          "missing": 512,
+          "wrong_accept": 379,
+          "false_miss": 0
+        },
+        "people": {
+          "queries": 2560,
+          "correct": 1740,
+          "right_trace": 1695,
+          "missing": 576,
+          "wrong_accept": 385,
+          "false_miss": 435
+        },
+        "2-hop": {
+          "queries": 1280,
+          "correct": 880,
+          "right_trace": 862,
+          "missing": 256,
+          "wrong_accept": 187,
+          "false_miss": 213
+        },
+        "reverse": {
+          "queries": 384,
+          "correct": 330,
+          "right_trace": 330,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 54
+        },
+        "3-hop": {
+          "queries": 1280,
+          "correct": 871,
+          "right_trace": 847,
+          "missing": 256,
+          "wrong_accept": 191,
+          "false_miss": 218
+        },
+        "5-hop": {
+          "queries": 1280,
+          "correct": 822,
+          "right_trace": 778,
+          "missing": 256,
+          "wrong_accept": 169,
+          "false_miss": 289
+        }
+      },
+      "complete_families": 1,
+      "paired_traces": {
+        "alias": 142,
+        "base": 442,
+        "edit": 437,
+        "key": 418,
+        "missing_end": 63,
+        "missing_start": 69,
+        "relation": 420,
+        "renamed": 373,
+        "reverse": 303,
+        "shuffled": 442,
+        "unknown": 57
+      }
+    },
+    "tiny-263": {
+      "summary": {
+        "queries": 5120,
+        "correct": 5120,
+        "right_trace": 5120,
+        "missing": 1152,
+        "wrong_accept": 0,
+        "false_miss": 0
+      },
+      "slices": {
+        "project": {
+          "queries": 2560,
+          "correct": 2560,
+          "right_trace": 2560,
+          "missing": 576,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "base": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 384,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "shuffled": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "renamed": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "alias": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "key": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "relation": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "unknown": {
+          "queries": 128,
+          "correct": 128,
+          "right_trace": 128,
+          "missing": 128,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "edit": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "missing_start": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 512,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "missing_end": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 512,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "people": {
+          "queries": 2560,
+          "correct": 2560,
+          "right_trace": 2560,
+          "missing": 576,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "2-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 256,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "reverse": {
+          "queries": 384,
+          "correct": 384,
+          "right_trace": 384,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 256,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "5-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 256,
+          "wrong_accept": 0,
+          "false_miss": 0
+        }
+      },
+      "complete_families": 512,
+      "paired_traces": {
+        "alias": 512,
+        "base": 512,
+        "edit": 512,
+        "key": 512,
+        "missing_end": 512,
+        "missing_start": 512,
+        "relation": 512,
+        "renamed": 512,
+        "reverse": 384,
+        "shuffled": 512,
+        "unknown": 128
+      }
+    },
+    "tiny-587": {
+      "summary": {
+        "queries": 5120,
+        "correct": 5120,
+        "right_trace": 5120,
+        "missing": 1152,
+        "wrong_accept": 0,
+        "false_miss": 0
+      },
+      "slices": {
+        "project": {
+          "queries": 2560,
+          "correct": 2560,
+          "right_trace": 2560,
+          "missing": 576,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "base": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 384,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "shuffled": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "renamed": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "alias": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "key": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "relation": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "unknown": {
+          "queries": 128,
+          "correct": 128,
+          "right_trace": 128,
+          "missing": 128,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "edit": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "missing_start": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 512,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "missing_end": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 512,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "people": {
+          "queries": 2560,
+          "correct": 2560,
+          "right_trace": 2560,
+          "missing": 576,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "2-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 256,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "reverse": {
+          "queries": 384,
+          "correct": 384,
+          "right_trace": 384,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 256,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "5-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 256,
+          "wrong_accept": 0,
+          "false_miss": 0
+        }
+      },
+      "complete_families": 512,
+      "paired_traces": {
+        "alias": 512,
+        "base": 512,
+        "edit": 512,
+        "key": 512,
+        "missing_end": 512,
+        "missing_start": 512,
+        "relation": 512,
+        "renamed": 512,
+        "reverse": 384,
+        "shuffled": 512,
+        "unknown": 128
+      }
+    },
+    "flat_hard-109": {
+      "summary": {
+        "queries": 5120,
+        "correct": 5120,
+        "right_trace": 5120,
+        "missing": 1152,
+        "wrong_accept": 0,
+        "false_miss": 0
+      },
+      "slices": {
+        "project": {
+          "queries": 2560,
+          "correct": 2560,
+          "right_trace": 2560,
+          "missing": 576,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "base": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 384,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "shuffled": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "renamed": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "alias": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "key": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "relation": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "unknown": {
+          "queries": 128,
+          "correct": 128,
+          "right_trace": 128,
+          "missing": 128,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "edit": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "missing_start": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 512,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "missing_end": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 512,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "people": {
+          "queries": 2560,
+          "correct": 2560,
+          "right_trace": 2560,
+          "missing": 576,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "2-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 256,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "reverse": {
+          "queries": 384,
+          "correct": 384,
+          "right_trace": 384,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 256,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "5-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 256,
+          "wrong_accept": 0,
+          "false_miss": 0
+        }
+      },
+      "complete_families": 512,
+      "paired_traces": {
+        "alias": 512,
+        "base": 512,
+        "edit": 512,
+        "key": 512,
+        "missing_end": 512,
+        "missing_start": 512,
+        "relation": 512,
+        "renamed": 512,
+        "reverse": 384,
+        "shuffled": 512,
+        "unknown": 128
+      }
+    },
+    "flat_hard-263": {
+      "summary": {
+        "queries": 5120,
+        "correct": 5120,
+        "right_trace": 5120,
+        "missing": 1152,
+        "wrong_accept": 0,
+        "false_miss": 0
+      },
+      "slices": {
+        "project": {
+          "queries": 2560,
+          "correct": 2560,
+          "right_trace": 2560,
+          "missing": 576,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "base": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 384,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "shuffled": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "renamed": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "alias": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "key": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "relation": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "unknown": {
+          "queries": 128,
+          "correct": 128,
+          "right_trace": 128,
+          "missing": 128,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "edit": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "missing_start": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 512,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "missing_end": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 512,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "people": {
+          "queries": 2560,
+          "correct": 2560,
+          "right_trace": 2560,
+          "missing": 576,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "2-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 256,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "reverse": {
+          "queries": 384,
+          "correct": 384,
+          "right_trace": 384,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 256,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "5-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 256,
+          "wrong_accept": 0,
+          "false_miss": 0
+        }
+      },
+      "complete_families": 512,
+      "paired_traces": {
+        "alias": 512,
+        "base": 512,
+        "edit": 512,
+        "key": 512,
+        "missing_end": 512,
+        "missing_start": 512,
+        "relation": 512,
+        "renamed": 512,
+        "reverse": 384,
+        "shuffled": 512,
+        "unknown": 128
+      }
+    },
+    "flat_hard-587": {
+      "summary": {
+        "queries": 5120,
+        "correct": 5120,
+        "right_trace": 5120,
+        "missing": 1152,
+        "wrong_accept": 0,
+        "false_miss": 0
+      },
+      "slices": {
+        "project": {
+          "queries": 2560,
+          "correct": 2560,
+          "right_trace": 2560,
+          "missing": 576,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "base": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 384,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "shuffled": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "renamed": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "alias": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "key": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "relation": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "unknown": {
+          "queries": 128,
+          "correct": 128,
+          "right_trace": 128,
+          "missing": 128,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "edit": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "missing_start": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 512,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "missing_end": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 512,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "people": {
+          "queries": 2560,
+          "correct": 2560,
+          "right_trace": 2560,
+          "missing": 576,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "2-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 256,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "reverse": {
+          "queries": 384,
+          "correct": 384,
+          "right_trace": 384,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 256,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "5-hop": {
+          "queries": 1280,
+          "correct": 1280,
+          "right_trace": 1280,
+          "missing": 256,
+          "wrong_accept": 0,
+          "false_miss": 0
+        }
+      },
+      "complete_families": 512,
+      "paired_traces": {
+        "alias": 512,
+        "base": 512,
+        "edit": 512,
+        "key": 512,
+        "missing_end": 512,
+        "missing_start": 512,
+        "relation": 512,
+        "renamed": 512,
+        "reverse": 384,
+        "shuffled": 512,
+        "unknown": 128
+      }
+    },
+    "shared-109": {
+      "summary": {
+        "queries": 5120,
+        "correct": 3981,
+        "right_trace": 3981,
+        "missing": 1152,
+        "wrong_accept": 1139,
+        "false_miss": 0
+      },
+      "slices": {
+        "project": {
+          "queries": 2560,
+          "correct": 1992,
+          "right_trace": 1992,
+          "missing": 576,
+          "wrong_accept": 568,
+          "false_miss": 0
+        },
+        "base": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 1280,
+          "correct": 899,
+          "right_trace": 899,
+          "missing": 384,
+          "wrong_accept": 381,
+          "false_miss": 0
+        },
+        "shuffled": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "renamed": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "alias": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "key": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "relation": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "unknown": {
+          "queries": 128,
+          "correct": 2,
+          "right_trace": 2,
+          "missing": 128,
+          "wrong_accept": 126,
+          "false_miss": 0
+        },
+        "edit": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "missing_start": {
+          "queries": 512,
+          "correct": 8,
+          "right_trace": 8,
+          "missing": 512,
+          "wrong_accept": 504,
+          "false_miss": 0
+        },
+        "missing_end": {
+          "queries": 512,
+          "correct": 3,
+          "right_trace": 3,
+          "missing": 512,
+          "wrong_accept": 509,
+          "false_miss": 0
+        },
+        "people": {
+          "queries": 2560,
+          "correct": 1989,
+          "right_trace": 1989,
+          "missing": 576,
+          "wrong_accept": 571,
+          "false_miss": 0
+        },
+        "2-hop": {
+          "queries": 1280,
+          "correct": 1029,
+          "right_trace": 1029,
+          "missing": 256,
+          "wrong_accept": 251,
+          "false_miss": 0
+        },
+        "reverse": {
+          "queries": 384,
+          "correct": 384,
+          "right_trace": 384,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 1280,
+          "correct": 1027,
+          "right_trace": 1027,
+          "missing": 256,
+          "wrong_accept": 253,
+          "false_miss": 0
+        },
+        "5-hop": {
+          "queries": 1280,
+          "correct": 1026,
+          "right_trace": 1026,
+          "missing": 256,
+          "wrong_accept": 254,
+          "false_miss": 0
+        }
+      },
+      "complete_families": 0,
+      "paired_traces": {
+        "alias": 512,
+        "base": 512,
+        "edit": 512,
+        "key": 512,
+        "missing_end": 3,
+        "missing_start": 8,
+        "relation": 512,
+        "renamed": 512,
+        "reverse": 384,
+        "shuffled": 512,
+        "unknown": 2
+      },
+      "fari": {
+        "calls": 14064,
+        "returned": 12912,
+        "abstentions": 13,
+        "rejected_rows": 1139,
+        "input_sha256": "e7427ef52c028d80567a8aaf372598c80c903819787b16dcaf3e7d3e0fd31932",
+        "output_sha256": "1cdcf5aaf93f024f9b4523ddbc7ba56c85a907ad7ba060a0e467821cb7393c5b"
+      }
+    },
+    "shared-263": {
+      "summary": {
+        "queries": 5120,
+        "correct": 4120,
+        "right_trace": 4120,
+        "missing": 1152,
+        "wrong_accept": 1000,
+        "false_miss": 0
+      },
+      "slices": {
+        "project": {
+          "queries": 2560,
+          "correct": 2057,
+          "right_trace": 2057,
+          "missing": 576,
+          "wrong_accept": 503,
+          "false_miss": 0
+        },
+        "base": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 1280,
+          "correct": 966,
+          "right_trace": 966,
+          "missing": 384,
+          "wrong_accept": 314,
+          "false_miss": 0
+        },
+        "shuffled": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "renamed": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "alias": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "key": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "relation": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "unknown": {
+          "queries": 128,
+          "correct": 44,
+          "right_trace": 44,
+          "missing": 128,
+          "wrong_accept": 84,
+          "false_miss": 0
+        },
+        "edit": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "missing_start": {
+          "queries": 512,
+          "correct": 59,
+          "right_trace": 59,
+          "missing": 512,
+          "wrong_accept": 453,
+          "false_miss": 0
+        },
+        "missing_end": {
+          "queries": 512,
+          "correct": 49,
+          "right_trace": 49,
+          "missing": 512,
+          "wrong_accept": 463,
+          "false_miss": 0
+        },
+        "people": {
+          "queries": 2560,
+          "correct": 2063,
+          "right_trace": 2063,
+          "missing": 576,
+          "wrong_accept": 497,
+          "false_miss": 0
+        },
+        "2-hop": {
+          "queries": 1280,
+          "correct": 1055,
+          "right_trace": 1055,
+          "missing": 256,
+          "wrong_accept": 225,
+          "false_miss": 0
+        },
+        "reverse": {
+          "queries": 384,
+          "correct": 384,
+          "right_trace": 384,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 1280,
+          "correct": 1047,
+          "right_trace": 1047,
+          "missing": 256,
+          "wrong_accept": 233,
+          "false_miss": 0
+        },
+        "5-hop": {
+          "queries": 1280,
+          "correct": 1052,
+          "right_trace": 1052,
+          "missing": 256,
+          "wrong_accept": 228,
+          "false_miss": 0
+        }
+      },
+      "complete_families": 7,
+      "paired_traces": {
+        "alias": 512,
+        "base": 512,
+        "edit": 512,
+        "key": 512,
+        "missing_end": 49,
+        "missing_start": 59,
+        "relation": 512,
+        "renamed": 512,
+        "reverse": 384,
+        "shuffled": 512,
+        "unknown": 44
+      }
+    },
+    "shared-587": {
+      "summary": {
+        "queries": 5120,
+        "correct": 3968,
+        "right_trace": 3968,
+        "missing": 1152,
+        "wrong_accept": 1152,
+        "false_miss": 0
+      },
+      "slices": {
+        "project": {
+          "queries": 2560,
+          "correct": 1984,
+          "right_trace": 1984,
+          "missing": 576,
+          "wrong_accept": 576,
+          "false_miss": 0
+        },
+        "base": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 1280,
+          "correct": 896,
+          "right_trace": 896,
+          "missing": 384,
+          "wrong_accept": 384,
+          "false_miss": 0
+        },
+        "shuffled": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "renamed": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "alias": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "key": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "relation": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "unknown": {
+          "queries": 128,
+          "correct": 0,
+          "right_trace": 0,
+          "missing": 128,
+          "wrong_accept": 128,
+          "false_miss": 0
+        },
+        "edit": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "missing_start": {
+          "queries": 512,
+          "correct": 0,
+          "right_trace": 0,
+          "missing": 512,
+          "wrong_accept": 512,
+          "false_miss": 0
+        },
+        "missing_end": {
+          "queries": 512,
+          "correct": 0,
+          "right_trace": 0,
+          "missing": 512,
+          "wrong_accept": 512,
+          "false_miss": 0
+        },
+        "people": {
+          "queries": 2560,
+          "correct": 1984,
+          "right_trace": 1984,
+          "missing": 576,
+          "wrong_accept": 576,
+          "false_miss": 0
+        },
+        "2-hop": {
+          "queries": 1280,
+          "correct": 1024,
+          "right_trace": 1024,
+          "missing": 256,
+          "wrong_accept": 256,
+          "false_miss": 0
+        },
+        "reverse": {
+          "queries": 384,
+          "correct": 384,
+          "right_trace": 384,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 1280,
+          "correct": 1024,
+          "right_trace": 1024,
+          "missing": 256,
+          "wrong_accept": 256,
+          "false_miss": 0
+        },
+        "5-hop": {
+          "queries": 1280,
+          "correct": 1024,
+          "right_trace": 1024,
+          "missing": 256,
+          "wrong_accept": 256,
+          "false_miss": 0
+        }
+      },
+      "complete_families": 0,
+      "paired_traces": {
+        "alias": 512,
+        "base": 512,
+        "edit": 512,
+        "key": 512,
+        "missing_end": 0,
+        "missing_start": 0,
+        "relation": 512,
+        "renamed": 512,
+        "reverse": 384,
+        "shuffled": 512,
+        "unknown": 0
+      }
+    },
+    "easy-109": {
+      "summary": {
+        "queries": 5120,
+        "correct": 3968,
+        "right_trace": 3968,
+        "missing": 1152,
+        "wrong_accept": 1152,
+        "false_miss": 0
+      },
+      "slices": {
+        "project": {
+          "queries": 2560,
+          "correct": 1984,
+          "right_trace": 1984,
+          "missing": 576,
+          "wrong_accept": 576,
+          "false_miss": 0
+        },
+        "base": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 1280,
+          "correct": 896,
+          "right_trace": 896,
+          "missing": 384,
+          "wrong_accept": 384,
+          "false_miss": 0
+        },
+        "shuffled": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "renamed": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "alias": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "key": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "relation": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "unknown": {
+          "queries": 128,
+          "correct": 0,
+          "right_trace": 0,
+          "missing": 128,
+          "wrong_accept": 128,
+          "false_miss": 0
+        },
+        "edit": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "missing_start": {
+          "queries": 512,
+          "correct": 0,
+          "right_trace": 0,
+          "missing": 512,
+          "wrong_accept": 512,
+          "false_miss": 0
+        },
+        "missing_end": {
+          "queries": 512,
+          "correct": 0,
+          "right_trace": 0,
+          "missing": 512,
+          "wrong_accept": 512,
+          "false_miss": 0
+        },
+        "people": {
+          "queries": 2560,
+          "correct": 1984,
+          "right_trace": 1984,
+          "missing": 576,
+          "wrong_accept": 576,
+          "false_miss": 0
+        },
+        "2-hop": {
+          "queries": 1280,
+          "correct": 1024,
+          "right_trace": 1024,
+          "missing": 256,
+          "wrong_accept": 256,
+          "false_miss": 0
+        },
+        "reverse": {
+          "queries": 384,
+          "correct": 384,
+          "right_trace": 384,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 1280,
+          "correct": 1024,
+          "right_trace": 1024,
+          "missing": 256,
+          "wrong_accept": 256,
+          "false_miss": 0
+        },
+        "5-hop": {
+          "queries": 1280,
+          "correct": 1024,
+          "right_trace": 1024,
+          "missing": 256,
+          "wrong_accept": 256,
+          "false_miss": 0
+        }
+      },
+      "complete_families": 0,
+      "paired_traces": {
+        "alias": 512,
+        "base": 512,
+        "edit": 512,
+        "key": 512,
+        "missing_end": 0,
+        "missing_start": 0,
+        "relation": 512,
+        "renamed": 512,
+        "reverse": 384,
+        "shuffled": 512,
+        "unknown": 0
+      }
+    },
+    "easy-263": {
+      "summary": {
+        "queries": 5120,
+        "correct": 3968,
+        "right_trace": 3968,
+        "missing": 1152,
+        "wrong_accept": 1152,
+        "false_miss": 0
+      },
+      "slices": {
+        "project": {
+          "queries": 2560,
+          "correct": 1984,
+          "right_trace": 1984,
+          "missing": 576,
+          "wrong_accept": 576,
+          "false_miss": 0
+        },
+        "base": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 1280,
+          "correct": 896,
+          "right_trace": 896,
+          "missing": 384,
+          "wrong_accept": 384,
+          "false_miss": 0
+        },
+        "shuffled": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "renamed": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "alias": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "key": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "relation": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "unknown": {
+          "queries": 128,
+          "correct": 0,
+          "right_trace": 0,
+          "missing": 128,
+          "wrong_accept": 128,
+          "false_miss": 0
+        },
+        "edit": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "missing_start": {
+          "queries": 512,
+          "correct": 0,
+          "right_trace": 0,
+          "missing": 512,
+          "wrong_accept": 512,
+          "false_miss": 0
+        },
+        "missing_end": {
+          "queries": 512,
+          "correct": 0,
+          "right_trace": 0,
+          "missing": 512,
+          "wrong_accept": 512,
+          "false_miss": 0
+        },
+        "people": {
+          "queries": 2560,
+          "correct": 1984,
+          "right_trace": 1984,
+          "missing": 576,
+          "wrong_accept": 576,
+          "false_miss": 0
+        },
+        "2-hop": {
+          "queries": 1280,
+          "correct": 1024,
+          "right_trace": 1024,
+          "missing": 256,
+          "wrong_accept": 256,
+          "false_miss": 0
+        },
+        "reverse": {
+          "queries": 384,
+          "correct": 384,
+          "right_trace": 384,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 1280,
+          "correct": 1024,
+          "right_trace": 1024,
+          "missing": 256,
+          "wrong_accept": 256,
+          "false_miss": 0
+        },
+        "5-hop": {
+          "queries": 1280,
+          "correct": 1024,
+          "right_trace": 1024,
+          "missing": 256,
+          "wrong_accept": 256,
+          "false_miss": 0
+        }
+      },
+      "complete_families": 0,
+      "paired_traces": {
+        "alias": 512,
+        "base": 512,
+        "edit": 512,
+        "key": 512,
+        "missing_end": 0,
+        "missing_start": 0,
+        "relation": 512,
+        "renamed": 512,
+        "reverse": 384,
+        "shuffled": 512,
+        "unknown": 0
+      }
+    },
+    "easy-587": {
+      "summary": {
+        "queries": 5120,
+        "correct": 3968,
+        "right_trace": 3968,
+        "missing": 1152,
+        "wrong_accept": 1152,
+        "false_miss": 0
+      },
+      "slices": {
+        "project": {
+          "queries": 2560,
+          "correct": 1984,
+          "right_trace": 1984,
+          "missing": 576,
+          "wrong_accept": 576,
+          "false_miss": 0
+        },
+        "base": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 1280,
+          "correct": 896,
+          "right_trace": 896,
+          "missing": 384,
+          "wrong_accept": 384,
+          "false_miss": 0
+        },
+        "shuffled": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "renamed": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "alias": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "key": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "relation": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "unknown": {
+          "queries": 128,
+          "correct": 0,
+          "right_trace": 0,
+          "missing": 128,
+          "wrong_accept": 128,
+          "false_miss": 0
+        },
+        "edit": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "missing_start": {
+          "queries": 512,
+          "correct": 0,
+          "right_trace": 0,
+          "missing": 512,
+          "wrong_accept": 512,
+          "false_miss": 0
+        },
+        "missing_end": {
+          "queries": 512,
+          "correct": 0,
+          "right_trace": 0,
+          "missing": 512,
+          "wrong_accept": 512,
+          "false_miss": 0
+        },
+        "people": {
+          "queries": 2560,
+          "correct": 1984,
+          "right_trace": 1984,
+          "missing": 576,
+          "wrong_accept": 576,
+          "false_miss": 0
+        },
+        "2-hop": {
+          "queries": 1280,
+          "correct": 1024,
+          "right_trace": 1024,
+          "missing": 256,
+          "wrong_accept": 256,
+          "false_miss": 0
+        },
+        "reverse": {
+          "queries": 384,
+          "correct": 384,
+          "right_trace": 384,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 1280,
+          "correct": 1024,
+          "right_trace": 1024,
+          "missing": 256,
+          "wrong_accept": 256,
+          "false_miss": 0
+        },
+        "5-hop": {
+          "queries": 1280,
+          "correct": 1024,
+          "right_trace": 1024,
+          "missing": 256,
+          "wrong_accept": 256,
+          "false_miss": 0
+        }
+      },
+      "complete_families": 0,
+      "paired_traces": {
+        "alias": 512,
+        "base": 512,
+        "edit": 512,
+        "key": 512,
+        "missing_end": 0,
+        "missing_start": 0,
+        "relation": 512,
+        "renamed": 512,
+        "reverse": 384,
+        "shuffled": 512,
+        "unknown": 0
+      }
+    },
+    "flat-109": {
+      "summary": {
+        "queries": 5120,
+        "correct": 4363,
+        "right_trace": 4363,
+        "missing": 1152,
+        "wrong_accept": 750,
+        "false_miss": 7
+      },
+      "slices": {
+        "project": {
+          "queries": 2560,
+          "correct": 2181,
+          "right_trace": 2181,
+          "missing": 576,
+          "wrong_accept": 375,
+          "false_miss": 4
+        },
+        "base": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 1280,
+          "correct": 1053,
+          "right_trace": 1053,
+          "missing": 384,
+          "wrong_accept": 226,
+          "false_miss": 1
+        },
+        "shuffled": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "renamed": {
+          "queries": 512,
+          "correct": 508,
+          "right_trace": 508,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 4
+        },
+        "alias": {
+          "queries": 512,
+          "correct": 510,
+          "right_trace": 510,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 2
+        },
+        "key": {
+          "queries": 512,
+          "correct": 511,
+          "right_trace": 511,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 1
+        },
+        "relation": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "unknown": {
+          "queries": 128,
+          "correct": 60,
+          "right_trace": 60,
+          "missing": 128,
+          "wrong_accept": 68,
+          "false_miss": 0
+        },
+        "edit": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "missing_start": {
+          "queries": 512,
+          "correct": 174,
+          "right_trace": 174,
+          "missing": 512,
+          "wrong_accept": 338,
+          "false_miss": 0
+        },
+        "missing_end": {
+          "queries": 512,
+          "correct": 168,
+          "right_trace": 168,
+          "missing": 512,
+          "wrong_accept": 344,
+          "false_miss": 0
+        },
+        "people": {
+          "queries": 2560,
+          "correct": 2182,
+          "right_trace": 2182,
+          "missing": 576,
+          "wrong_accept": 375,
+          "false_miss": 3
+        },
+        "2-hop": {
+          "queries": 1280,
+          "correct": 1101,
+          "right_trace": 1101,
+          "missing": 256,
+          "wrong_accept": 178,
+          "false_miss": 1
+        },
+        "reverse": {
+          "queries": 384,
+          "correct": 384,
+          "right_trace": 384,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 1280,
+          "correct": 1117,
+          "right_trace": 1117,
+          "missing": 256,
+          "wrong_accept": 160,
+          "false_miss": 3
+        },
+        "5-hop": {
+          "queries": 1280,
+          "correct": 1092,
+          "right_trace": 1092,
+          "missing": 256,
+          "wrong_accept": 186,
+          "false_miss": 2
+        }
+      },
+      "complete_families": 90,
+      "paired_traces": {
+        "alias": 510,
+        "base": 512,
+        "edit": 512,
+        "key": 511,
+        "missing_end": 168,
+        "missing_start": 174,
+        "relation": 512,
+        "renamed": 508,
+        "reverse": 384,
+        "shuffled": 512,
+        "unknown": 60
+      }
+    },
+    "flat-263": {
+      "summary": {
+        "queries": 5120,
+        "correct": 4192,
+        "right_trace": 4192,
+        "missing": 1152,
+        "wrong_accept": 926,
+        "false_miss": 2
+      },
+      "slices": {
+        "project": {
+          "queries": 2560,
+          "correct": 2101,
+          "right_trace": 2101,
+          "missing": 576,
+          "wrong_accept": 459,
+          "false_miss": 0
+        },
+        "base": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "1-hop": {
+          "queries": 1280,
+          "correct": 994,
+          "right_trace": 994,
+          "missing": 384,
+          "wrong_accept": 286,
+          "false_miss": 0
+        },
+        "shuffled": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "renamed": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "alias": {
+          "queries": 512,
+          "correct": 511,
+          "right_trace": 511,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 1
+        },
+        "key": {
+          "queries": 512,
+          "correct": 511,
+          "right_trace": 511,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 1
+        },
+        "relation": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "unknown": {
+          "queries": 128,
+          "correct": 43,
+          "right_trace": 43,
+          "missing": 128,
+          "wrong_accept": 85,
+          "false_miss": 0
+        },
+        "edit": {
+          "queries": 512,
+          "correct": 512,
+          "right_trace": 512,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "missing_start": {
+          "queries": 512,
+          "correct": 93,
+          "right_trace": 93,
+          "missing": 512,
+          "wrong_accept": 419,
+          "false_miss": 0
+        },
+        "missing_end": {
+          "queries": 512,
+          "correct": 90,
+          "right_trace": 90,
+          "missing": 512,
+          "wrong_accept": 422,
+          "false_miss": 0
+        },
+        "people": {
+          "queries": 2560,
+          "correct": 2091,
+          "right_trace": 2091,
+          "missing": 576,
+          "wrong_accept": 467,
+          "false_miss": 2
+        },
+        "2-hop": {
+          "queries": 1280,
+          "correct": 1067,
+          "right_trace": 1067,
+          "missing": 256,
+          "wrong_accept": 213,
+          "false_miss": 0
+        },
+        "reverse": {
+          "queries": 384,
+          "correct": 384,
+          "right_trace": 384,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 0
+        },
+        "3-hop": {
+          "queries": 1280,
+          "correct": 1064,
+          "right_trace": 1064,
+          "missing": 256,
+          "wrong_accept": 215,
+          "false_miss": 1
+        },
+        "5-hop": {
+          "queries": 1280,
+          "correct": 1067,
+          "right_trace": 1067,
+          "missing": 256,
+          "wrong_accept": 212,
+          "false_miss": 1
+        }
+      },
+      "complete_families": 43,
+      "paired_traces": {
+        "alias": 511,
+        "base": 512,
+        "edit": 512,
+        "key": 511,
+        "missing_end": 90,
+        "missing_start": 93,
+        "relation": 512,
+        "renamed": 512,
+        "reverse": 384,
+        "shuffled": 512,
+        "unknown": 43
+      }
+    },
+    "flat-587": {
+      "summary": {
+        "queries": 5120,
+        "correct": 4191,
+        "right_trace": 4190,
+        "missing": 1152,
+        "wrong_accept": 914,
+        "false_miss": 15
+      },
+      "slices": {
+        "project": {
+          "queries": 2560,
+          "correct": 2096,
+          "right_trace": 2095,
+          "missing": 576,
+          "wrong_accept": 456,
+          "false_miss": 8
+        },
+        "base": {
+          "queries": 512,
+          "correct": 511,
+          "right_trace": 511,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 1
+        },
+        "1-hop": {
+          "queries": 1280,
+          "correct": 979,
+          "right_trace": 979,
+          "missing": 384,
+          "wrong_accept": 301,
+          "false_miss": 0
+        },
+        "shuffled": {
+          "queries": 512,
+          "correct": 511,
+          "right_trace": 511,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 1
+        },
+        "renamed": {
+          "queries": 512,
+          "correct": 508,
+          "right_trace": 508,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 4
+        },
+        "alias": {
+          "queries": 512,
+          "correct": 511,
+          "right_trace": 511,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 1
+        },
+        "key": {
+          "queries": 512,
+          "correct": 509,
+          "right_trace": 509,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 3
+        },
+        "relation": {
+          "queries": 512,
+          "correct": 509,
+          "right_trace": 509,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 3
+        },
+        "unknown": {
+          "queries": 128,
+          "correct": 37,
+          "right_trace": 37,
+          "missing": 128,
+          "wrong_accept": 91,
+          "false_miss": 0
+        },
+        "edit": {
+          "queries": 512,
+          "correct": 511,
+          "right_trace": 511,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 1
+        },
+        "missing_start": {
+          "queries": 512,
+          "correct": 105,
+          "right_trace": 105,
+          "missing": 512,
+          "wrong_accept": 407,
+          "false_miss": 0
+        },
+        "missing_end": {
+          "queries": 512,
+          "correct": 96,
+          "right_trace": 95,
+          "missing": 512,
+          "wrong_accept": 416,
+          "false_miss": 0
+        },
+        "people": {
+          "queries": 2560,
+          "correct": 2095,
+          "right_trace": 2095,
+          "missing": 576,
+          "wrong_accept": 458,
+          "false_miss": 7
+        },
+        "2-hop": {
+          "queries": 1280,
+          "correct": 1075,
+          "right_trace": 1075,
+          "missing": 256,
+          "wrong_accept": 204,
+          "false_miss": 1
+        },
+        "reverse": {
+          "queries": 384,
+          "correct": 383,
+          "right_trace": 383,
+          "missing": 0,
+          "wrong_accept": 0,
+          "false_miss": 1
+        },
+        "3-hop": {
+          "queries": 1280,
+          "correct": 1071,
+          "right_trace": 1071,
+          "missing": 256,
+          "wrong_accept": 205,
+          "false_miss": 4
+        },
+        "5-hop": {
+          "queries": 1280,
+          "correct": 1066,
+          "right_trace": 1065,
+          "missing": 256,
+          "wrong_accept": 204,
+          "false_miss": 10
+        }
+      },
+      "complete_families": 35,
+      "paired_traces": {
+        "alias": 510,
+        "base": 511,
+        "edit": 511,
+        "key": 508,
+        "missing_end": 95,
+        "missing_start": 105,
+        "relation": 509,
+        "renamed": 507,
+        "reverse": 382,
+        "shuffled": 511,
+        "unknown": 37
+      }
+    }
+  }
+}

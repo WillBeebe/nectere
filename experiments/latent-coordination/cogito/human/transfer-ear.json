@@ -1,0 +1,36 @@
+{
+  "dataset": "Speech Commands v0.02 test",
+  "sha256": "cc2a00c1147c2254e9be3fa0f779d8c17421dc349b86366567a8edfa9acd51df",
+  "threshold": 0.95,
+  "checkpoint": "ear.pt",
+  "parameters": 16302,
+  "ear_sha256": "c1b551fda8dc7046cd84a96a3c7559b4779b54d8dedca4b3d4c051fee98b13e4",
+  "groups": {
+    "digits": {
+      "recordings": 240,
+      "accepted": 72,
+      "correct": 164,
+      "accepted_correct": 68
+    },
+    "in_range": {
+      "recordings": 158,
+      "accepted": 71,
+      "correct": 113,
+      "accepted_correct": 68
+    },
+    "out_of_range": {
+      "recordings": 82,
+      "accepted": 1,
+      "correct": 51,
+      "accepted_correct": 0
+    },
+    "other_words": {
+      "recordings": 4242,
+      "accepted": 717
+    },
+    "background": {
+      "recordings": 408,
+      "accepted": 7
+    }
+  }
+}

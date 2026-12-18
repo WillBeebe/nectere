@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0c14">
+<meta name="robots" content="noindex,nofollow">
+<title>Cogito · Cogitamus Voice Lab</title>
+<meta name="description" content="Try a two-number conversation with a frozen listener and four packed Fari lessons.">
+<link rel="icon" href="./mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="./style.css">
+<script type="module" src="./app.mjs"></script>
+</head>
+<body>
+<svg aria-hidden="true" class="defs" xmlns="http://www.w3.org/2000/svg">
+<symbol id="mic" viewBox="0 0 24 24"><rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5 10.5v1a7 7 0 0 0 14 0v-1M12 19v3"/></symbol>
+<symbol id="stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></symbol>
+<symbol id="play" viewBox="0 0 24 24"><path d="M7 4 20 12 7 20Z" fill="currentColor"/></symbol>
+<symbol id="sound" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3zM16 8a6 6 0 0 1 0 8M19 5a10 10 0 0 1 0 14"/></symbol>
+<symbol id="mute" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3zM16 9l6 6m-6 0 6-6"/></symbol>
+<symbol id="code" viewBox="0 0 24 24"><path d="m6 7-5 5 5 5m12-10 5 5-5 5M15 4 9 20"/></symbol>
+<symbol id="again" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7m-2-7V5m0 6h6"/></symbol>
+<symbol id="key" viewBox="0 0 24 24"><rect x="1" y="5" width="22" height="14" rx="3"/><path d="M5 9h.1M8.5 9h.1M12 9h.1M15.5 9h.1M19 9h.1M5 12h.1M8.5 12h.1M12 12h.1M15.5 12h.1M19 12h.1M8 15h8"/></symbol>
+</svg>
+<header>
+ <div class="brand"><img src="./mark.svg" width="34" height="34" alt="">Cogitamus <i></i><span>Voice lab</span></div>
+ <nav aria-label="Tools">
+  <button data-panel="guide">How it works</button>
+  <button data-panel="api"><svg aria-hidden="true"><use href="#code"/></svg>API</button>
+  <button id="volume" class="icon" aria-label="Mute spoken replies" title="Mute spoken replies"><svg aria-hidden="true"><use href="#sound"/></svg></button>
+ </nav>
+</header>
+<main>
+ <section class="stage" aria-label="Conversation">
+  <div class="sky"><canvas id="orb" aria-hidden="true"></canvas></div>
+  <div class="status" id="phase" role="status">Ready</div>
+  <h1 id="headline" aria-live="polite">Talk to Cogito</h1>
+  <div id="caption" aria-live="polite">Say two numbers from one to seven. Try “three and seven.”</div>
+  <div class="actions">
+   <button class="primary" id="talk"><svg aria-hidden="true"><use href="#mic"/></svg><span>Start talking</span></button>
+   <button class="secondary" id="sample"><svg aria-hidden="true"><use href="#play"/></svg><span>Try a sample</span></button>
+  </div>
+  <form id="compose">
+   <svg aria-hidden="true"><use href="#key"/></svg>
+   <input type="text" maxlength="200" autocomplete="off" id="text" aria-label="Type two numbers or a correction" placeholder="Or type a pair here…" inputmode="text">
+   <button type="submit">Send</button>
+  </form>
+  <div id="privacy">Voice input uses your browser’s speech service. <button data-panel="guide">Details</button><br><button data-panel="ear">Try on-device recognition</button></div>
+ </section>
+ <section class="readout" aria-label="Current decision">
+    <div class="slot">First <strong id="x">–</strong></div>
+    <div class="slot">Second <strong id="y">–</strong></div>
+    <div class="slot">Route <strong id="route">–</strong></div>
+    <button class="pack" data-panel="packed"><span class="two"><b></b><b></b></span>2 Fari tokens</button>
+    <button class="icon" id="reset" aria-label="Reset conversation" title="Reset conversation"><svg aria-hidden="true"><use href="#again"/></svg></button>
+ </section>
+</main>
+<dialog id="guide" aria-labelledby="guide-h">
+ <form method="dialog"><button aria-label="Close">×</button></form>
+ <h2 id="guide-h">How it works</h2>
+ <p>Give Cogito two numbers between one and seven. It chooses a route numbered zero, one or two. Try “three and seven,” then “actually, make that one.” You can pause, correct yourself, or enter one number at a time.</p>
+ <p>A 2,459-parameter model learned to interpret examples. Two teachers gave it four demonstrations, encoded here as two Fari values. A different pair can change its prediction. Its weights stay fixed.</p>
+ <p><strong>What stays private</strong></p>
+ <p>The microphone starts only when you choose it. For “Start talking”, wait for “Listening” and tap again to stop. For on-device recognition, confirm each digit separately. Your browser may send speech to its recognition provider. This page sends only the resulting pair and the two lesson values to its own decision endpoint. It keeps this conversation in the tab. Use typing or your keyboard’s dictation if voice input is unavailable.</p>
+ <p>The sample replays synthetic speech and a timed recognition trace. Cogito decides the route live. Spoken replies use three recorded synthetic phrases. This experiment understands number pairs and short corrections.</p>
+</dialog>
+<dialog id="packed" aria-labelledby="packed-h">
+ <form method="dialog"><button aria-label="Close">×</button></form>
+ <h2 id="packed-h">Four lessons, two tokens</h2>
+ <p>Each teacher shows two examples. Each example gives a first number, a second number and a route. Zero marks the absent number in a lesson.</p>
+ <div id="examples"></div>
+ <p>The two examples from each teacher fit in one 16-bit Fari value because their possible values are bounded. Cogito unpacks both before deciding. These are the lesson values from a signed test. This preview does not issue new signatures.</p>
+ <p id="mode"></p>
+</dialog>
+<dialog id="ear" aria-labelledby="ear-h">
+ <form method="dialog"><button aria-label="Close">×</button></form>
+ <h2 id="ear-h">On-device recognition</h2>
+ <p>Say <strong>one digit</strong> from one to seven after you see “Listening”. This experimental model runs in your tab. Each recording lasts two seconds. Audio stays on this device. Only confirmed digits and the two Fari values go to the decision API.</p>
+ <p>Trained on synthetic voices, it can mishear people or mistake noise for a digit. Check the guess before adding it to your request.</p>
+ <div id="guess" role="status">Ready for one digit</div>
+ <div class="ear-actions"><button class="primary" id="record">Record digit</button><button class="secondary" id="use" disabled>Use digit</button></div>
+ <p id="entry"></p>
+ <button id="earExample">Test with a synthetic voice</button>
+</dialog>
+<dialog id="api" aria-labelledby="api-h">
+ <form method="dialog"><button aria-label="Close">×</button></form>
+ <h2 id="api-h">Decision API</h2>
+ <p>Try the Chat Completions interface on this private preview. It accepts a number pair and returns a route. The model runs here without an OpenAI key.</p>
+ <code>POST /v1/chat/completions</code>
+ <pre id="payload"></pre>
+ <button class="primary" id="tryApi">Run request</button>
+ <pre id="apiResult" aria-live="polite">Response will appear here.</pre>
+ <p>Use this tab’s signed-in session. External clients need their own accessible deployment or the local server. Never paste credentials here.</p>
+</dialog>
+</body></html>

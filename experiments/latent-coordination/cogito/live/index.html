@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f3f5f8">
+  <title>Cogito · Local conversation</title>
+  <link rel="icon" type="image/svg+xml" href="/icon.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body data-phase="connecting">
+  <svg aria-hidden="true" class="icons" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="wave" viewBox="0 0 24 24"><path d="M2 10v4m5-9v14m5-17v20m5-15v10m5-7v4"/></symbol>
+    <symbol id="mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4M9 22h6"/></symbol>
+    <symbol id="stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path d="M6 4v16l13-8z" fill="currentColor"/></symbol>
+    <symbol id="send" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></symbol>
+    <symbol id="reset" viewBox="0 0 24 24"><path d="M4 11a8 8 0 1 1 2 7m-2-7h6m-6 0V5"/></symbol>
+    <symbol id="on" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3zm13-1a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/></symbol>
+    <symbol id="off" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3zm13 1 5 5m0-5-5 5"/></symbol>
+    <symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></symbol>
+  </svg>
+  <header>
+    <div class="brand"><span><svg><use href="#wave"/></svg></span>Cogito</div>
+    <div class="connection"><i id="dot"></i><span id="connection">Connecting</span></div>
+    <button class="quiet" id="mute" aria-label="Mute replies" title="Mute replies"><svg><use href="#on"/></svg></button>
+    <button class="quiet" id="resetChat" title="Clear memory and start a new chat"><svg><use href="#reset"/></svg>New chat</button>
+  </header>
+  <main>
+    <section id="stage" aria-label="Voice controls">
+      <canvas id="aura" aria-hidden="true"></canvas>
+      <div class="stageCopy">
+        <p id="mode">LOCAL VOICE</p>
+        <h1 id="headline" role="status">Connecting…</h1>
+        <p id="hint">Starting a private conversation on this Mac.</p>
+      </div>
+      <div class="controls">
+        <button class="primary" id="talk" disabled><svg><use href="#mic"/></svg><span>Talk</span></button>
+        <button id="demo" disabled title="Play three synthetic voice prompts"><svg><use href="#play"/></svg><span>Play example</span></button>
+      </div>
+      <div class="options">
+        <label class="hands"><input type="checkbox" id="hands" disabled><i></i>Hands-free</label>
+        <label class="hands"><input type="checkbox" id="quick" autocomplete="off" aria-describedby="voiceHelp" disabled><i></i>Fast voice</label>
+      </div>
+      <p id="voiceHelp">The default voice is neural. Fast voice uses robotic eSpeak.</p>
+    </section>
+    <section class="chat" aria-label="Conversation">
+      <div class="chatTitle"><h2>Conversation</h2><span id="count">New session</span></div>
+      <div id="log" tabindex="0" role="log" aria-label="Messages">
+        <div id="intro">
+          <h3>Where did you leave your keys?</h3>
+          <p>Tell Cogito where you put something, then ask about it. Start with a greeting or try one of these.</p>
+          <div id="samples">
+            <button disabled>Hello, Cogito</button>
+            <button disabled>My keys are in the blue bag.</button>
+            <button disabled>The blue bag is in the kitchen.</button>
+          </div>
+        </div>
+        <div id="messages"></div>
+      </div>
+      <p id="notice" role="status" hidden></p>
+      <form id="composer">
+        <input type="text" autocomplete="off" autocapitalize="sentences" maxlength="320" id="input" aria-label="Type a message" placeholder="Type a message…" disabled>
+        <button id="submit" disabled aria-label="Send message" title="Send message"><svg><use href="#send"/></svg></button>
+      </form>
+    </section>
+  </main>
+  <footer><svg><use href="#lock"/></svg><span>Processed on this Mac. Audio is not saved. Memory resets when you start a new chat or disconnect.</span></footer>
+</body>
+</html>

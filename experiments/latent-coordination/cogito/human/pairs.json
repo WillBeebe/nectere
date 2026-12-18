@@ -1,0 +1,42 @@
+{
+  "jackson": {
+    "separate": {
+      "pairs": 175,
+      "segmented": 175,
+      "exact": 161,
+      "accepted": 99,
+      "accepted_exact": 99,
+      "route_trials": 297,
+      "routes_correct": 297
+    },
+    "joined": {
+      "pairs": 175,
+      "segmented": 175,
+      "exact": 160,
+      "accepted": 100,
+      "accepted_exact": 100,
+      "route_trials": 300,
+      "routes_correct": 300
+    }
+  },
+  "lucas": {
+    "separate": {
+      "pairs": 175,
+      "segmented": 175,
+      "exact": 159,
+      "accepted": 96,
+      "accepted_exact": 96,
+      "route_trials": 288,
+      "routes_correct": 288
+    },
+    "joined": {
+      "pairs": 175,
+      "segmented": 174,
+      "exact": 156,
+      "accepted": 93,
+      "accepted_exact": 93,
+      "route_trials": 279,
+      "routes_correct": 279
+    }
+  }
+}

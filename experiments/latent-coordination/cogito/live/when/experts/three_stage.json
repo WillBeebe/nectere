@@ -1,0 +1,441 @@
+{
+  "limits": "Post-hoc analysis of 80 prior synthetic snapshots. The earlier threshold was exploratory. No live expert calls, trajectories, wake latency or energy measurement.",
+  "design": "Each outer fold holds out a panel. Both gates reuse replay.fit unchanged. Tiny compares with the routed pair using inner leave-one-panel-out predictions on the four training panels. Refit the second gate on all four before evaluating the outer panel. No threshold search.",
+  "counting": "Calls count simulated model invocations in the chain, including intermediate answers. Constant model references invoke just that model on each row. Eight-first uses 8B on every row, then the same second gate.",
+  "threshold": 0.15,
+  "shrink": 4,
+  "overall": {
+    "n": 80,
+    "calls_tiny": 80,
+    "calls_8b": 34,
+    "calls_14b": 11,
+    "correct": 57,
+    "tiny_correct": 48,
+    "always_8b_correct": 57,
+    "always_14b_correct": 60,
+    "eight_first_correct": 65,
+    "eight_first_calls_14b": 21,
+    "rescued_vs_tiny": 10,
+    "harmed_vs_tiny": 1,
+    "premature": 8,
+    "missed_yield": 2,
+    "missed_ask": 7
+  },
+  "by_panel": {
+    "pause": {
+      "metrics": {
+        "n": 16,
+        "calls_tiny": 16,
+        "calls_8b": 9,
+        "calls_14b": 2,
+        "correct": 13,
+        "tiny_correct": 9,
+        "always_8b_correct": 13,
+        "always_14b_correct": 16,
+        "eight_first_correct": 16,
+        "eight_first_calls_14b": 3,
+        "rescued_vs_tiny": 4,
+        "harmed_vs_tiny": 0,
+        "premature": 3,
+        "missed_yield": 0,
+        "missed_ask": 0
+      },
+      "tiny_to_pair": {
+        "WAIT": {
+          "support": 16,
+          "net_gain": 6,
+          "shrunk_gain": 0.3,
+          "escalate": true
+        },
+        "SPEAK": {
+          "support": 17,
+          "net_gain": -1,
+          "shrunk_gain": -0.047619,
+          "escalate": false
+        },
+        "ASK": {
+          "support": 9,
+          "net_gain": -1,
+          "shrunk_gain": -0.076923,
+          "escalate": false
+        },
+        "YIELD": {
+          "support": 10,
+          "net_gain": 0,
+          "shrunk_gain": 0.0,
+          "escalate": false
+        },
+        "CONTINUE": {
+          "support": 12,
+          "net_gain": 2,
+          "shrunk_gain": 0.125,
+          "escalate": false
+        }
+      },
+      "eight_to_fourteen": {
+        "WAIT": {
+          "support": 10,
+          "net_gain": -4,
+          "shrunk_gain": -0.285714,
+          "escalate": false
+        },
+        "SPEAK": {
+          "support": 14,
+          "net_gain": 2,
+          "shrunk_gain": 0.111111,
+          "escalate": false
+        },
+        "ASK": {
+          "support": 18,
+          "net_gain": 5,
+          "shrunk_gain": 0.227273,
+          "escalate": true
+        },
+        "YIELD": {
+          "support": 10,
+          "net_gain": -3,
+          "shrunk_gain": -0.214286,
+          "escalate": false
+        },
+        "CONTINUE": {
+          "support": 12,
+          "net_gain": 0,
+          "shrunk_gain": 0.0,
+          "escalate": false
+        }
+      }
+    },
+    "clarify": {
+      "metrics": {
+        "n": 16,
+        "calls_tiny": 16,
+        "calls_8b": 11,
+        "calls_14b": 4,
+        "correct": 8,
+        "tiny_correct": 7,
+        "always_8b_correct": 10,
+        "always_14b_correct": 10,
+        "eight_first_correct": 9,
+        "eight_first_calls_14b": 6,
+        "rescued_vs_tiny": 2,
+        "harmed_vs_tiny": 1,
+        "premature": 0,
+        "missed_yield": 0,
+        "missed_ask": 4
+      },
+      "tiny_to_pair": {
+        "WAIT": {
+          "support": 20,
+          "net_gain": 8,
+          "shrunk_gain": 0.333333,
+          "escalate": true
+        },
+        "SPEAK": {
+          "support": 18,
+          "net_gain": 6,
+          "shrunk_gain": 0.272727,
+          "escalate": true
+        },
+        "ASK": {
+          "support": 4,
+          "net_gain": -1,
+          "shrunk_gain": -0.125,
+          "escalate": false
+        },
+        "YIELD": {
+          "support": 10,
+          "net_gain": 0,
+          "shrunk_gain": 0.0,
+          "escalate": false
+        },
+        "CONTINUE": {
+          "support": 12,
+          "net_gain": 2,
+          "shrunk_gain": 0.125,
+          "escalate": false
+        }
+      },
+      "eight_to_fourteen": {
+        "WAIT": {
+          "support": 17,
+          "net_gain": -5,
+          "shrunk_gain": -0.238095,
+          "escalate": false
+        },
+        "SPEAK": {
+          "support": 10,
+          "net_gain": 2,
+          "shrunk_gain": 0.142857,
+          "escalate": false
+        },
+        "ASK": {
+          "support": 15,
+          "net_gain": 9,
+          "shrunk_gain": 0.473684,
+          "escalate": true
+        },
+        "YIELD": {
+          "support": 10,
+          "net_gain": -3,
+          "shrunk_gain": -0.214286,
+          "escalate": false
+        },
+        "CONTINUE": {
+          "support": 12,
+          "net_gain": 0,
+          "shrunk_gain": 0.0,
+          "escalate": false
+        }
+      }
+    },
+    "repair": {
+      "metrics": {
+        "n": 16,
+        "calls_tiny": 16,
+        "calls_8b": 9,
+        "calls_14b": 5,
+        "correct": 11,
+        "tiny_correct": 7,
+        "always_8b_correct": 11,
+        "always_14b_correct": 9,
+        "eight_first_correct": 13,
+        "eight_first_calls_14b": 7,
+        "rescued_vs_tiny": 4,
+        "harmed_vs_tiny": 0,
+        "premature": 3,
+        "missed_yield": 0,
+        "missed_ask": 2
+      },
+      "tiny_to_pair": {
+        "WAIT": {
+          "support": 16,
+          "net_gain": 6,
+          "shrunk_gain": 0.3,
+          "escalate": true
+        },
+        "SPEAK": {
+          "support": 18,
+          "net_gain": 3,
+          "shrunk_gain": 0.136364,
+          "escalate": false
+        },
+        "ASK": {
+          "support": 8,
+          "net_gain": 0,
+          "shrunk_gain": 0.0,
+          "escalate": false
+        },
+        "YIELD": {
+          "support": 10,
+          "net_gain": 0,
+          "shrunk_gain": 0.0,
+          "escalate": false
+        },
+        "CONTINUE": {
+          "support": 12,
+          "net_gain": 2,
+          "shrunk_gain": 0.125,
+          "escalate": false
+        }
+      },
+      "eight_to_fourteen": {
+        "WAIT": {
+          "support": 13,
+          "net_gain": 1,
+          "shrunk_gain": 0.058824,
+          "escalate": false
+        },
+        "SPEAK": {
+          "support": 15,
+          "net_gain": 1,
+          "shrunk_gain": 0.052632,
+          "escalate": false
+        },
+        "ASK": {
+          "support": 14,
+          "net_gain": 6,
+          "shrunk_gain": 0.333333,
+          "escalate": true
+        },
+        "YIELD": {
+          "support": 10,
+          "net_gain": -3,
+          "shrunk_gain": -0.214286,
+          "escalate": false
+        },
+        "CONTINUE": {
+          "support": 12,
+          "net_gain": 0,
+          "shrunk_gain": 0.0,
+          "escalate": false
+        }
+      }
+    },
+    "yielding": {
+      "metrics": {
+        "n": 16,
+        "calls_tiny": 16,
+        "calls_8b": 0,
+        "calls_14b": 0,
+        "correct": 13,
+        "tiny_correct": 13,
+        "always_8b_correct": 15,
+        "always_14b_correct": 12,
+        "eight_first_correct": 15,
+        "eight_first_calls_14b": 0,
+        "rescued_vs_tiny": 0,
+        "harmed_vs_tiny": 0,
+        "premature": 0,
+        "missed_yield": 2,
+        "missed_ask": 0
+      },
+      "tiny_to_pair": {
+        "WAIT": {
+          "support": 25,
+          "net_gain": 10,
+          "shrunk_gain": 0.344828,
+          "escalate": true
+        },
+        "SPEAK": {
+          "support": 24,
+          "net_gain": 5,
+          "shrunk_gain": 0.178571,
+          "escalate": true
+        },
+        "ASK": {
+          "support": 9,
+          "net_gain": 0,
+          "shrunk_gain": 0.0,
+          "escalate": false
+        },
+        "YIELD": {
+          "support": 3,
+          "net_gain": 0,
+          "shrunk_gain": 0.0,
+          "escalate": false
+        },
+        "CONTINUE": {
+          "support": 3,
+          "net_gain": 0,
+          "shrunk_gain": 0.0,
+          "escalate": false
+        }
+      },
+      "eight_to_fourteen": {
+        "WAIT": {
+          "support": 18,
+          "net_gain": -4,
+          "shrunk_gain": -0.181818,
+          "escalate": false
+        },
+        "SPEAK": {
+          "support": 19,
+          "net_gain": 2,
+          "shrunk_gain": 0.086957,
+          "escalate": false
+        },
+        "ASK": {
+          "support": 21,
+          "net_gain": 8,
+          "shrunk_gain": 0.32,
+          "escalate": true
+        },
+        "YIELD": {
+          "support": 3,
+          "net_gain": 0,
+          "shrunk_gain": 0.0,
+          "escalate": false
+        },
+        "CONTINUE": {
+          "support": 3,
+          "net_gain": 0,
+          "shrunk_gain": 0.0,
+          "escalate": false
+        }
+      }
+    },
+    "transfer": {
+      "metrics": {
+        "n": 16,
+        "calls_tiny": 16,
+        "calls_8b": 5,
+        "calls_14b": 0,
+        "correct": 12,
+        "tiny_correct": 12,
+        "always_8b_correct": 8,
+        "always_14b_correct": 13,
+        "eight_first_correct": 12,
+        "eight_first_calls_14b": 5,
+        "rescued_vs_tiny": 0,
+        "harmed_vs_tiny": 0,
+        "premature": 2,
+        "missed_yield": 0,
+        "missed_ask": 1
+      },
+      "tiny_to_pair": {
+        "WAIT": {
+          "support": 23,
+          "net_gain": 8,
+          "shrunk_gain": 0.296296,
+          "escalate": true
+        },
+        "SPEAK": {
+          "support": 19,
+          "net_gain": 3,
+          "shrunk_gain": 0.130435,
+          "escalate": false
+        },
+        "ASK": {
+          "support": 6,
+          "net_gain": 1,
+          "shrunk_gain": 0.1,
+          "escalate": false
+        },
+        "YIELD": {
+          "support": 7,
+          "net_gain": 0,
+          "shrunk_gain": 0.0,
+          "escalate": false
+        },
+        "CONTINUE": {
+          "support": 9,
+          "net_gain": 2,
+          "shrunk_gain": 0.153846,
+          "escalate": true
+        }
+      },
+      "eight_to_fourteen": {
+        "WAIT": {
+          "support": 14,
+          "net_gain": -4,
+          "shrunk_gain": -0.222222,
+          "escalate": false
+        },
+        "SPEAK": {
+          "support": 18,
+          "net_gain": 1,
+          "shrunk_gain": 0.045455,
+          "escalate": false
+        },
+        "ASK": {
+          "support": 16,
+          "net_gain": 4,
+          "shrunk_gain": 0.2,
+          "escalate": true
+        },
+        "YIELD": {
+          "support": 7,
+          "net_gain": -3,
+          "shrunk_gain": -0.272727,
+          "escalate": false
+        },
+        "CONTINUE": {
+          "support": 9,
+          "net_gain": 0,
+          "shrunk_gain": 0.0,
+          "escalate": false
+        }
+      }
+    }
+  }
+}

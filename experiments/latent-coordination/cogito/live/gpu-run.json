@@ -1,0 +1,33 @@
+{
+  "model": "Qwen/Qwen3-4B-Instruct-2507",
+  "revision": "cdbee75f17c01a7cc42f958dc650907174af0554",
+  "gpu": "NVIDIA A100-SXM4-80GB",
+  "seed": 109,
+  "torch": "2.6.0+cu124",
+  "transformers": "4.56.2",
+  "peft": "0.17.1",
+  "trainable": 983040,
+  "batch_size": 4,
+  "lr": 0.0001,
+  "examples": 200,
+  "validation": 40,
+  "checkpoints": [
+    {
+      "step": 0,
+      "validation_nll": 4.769800069973553,
+      "seconds": 4.5
+    },
+    {
+      "step": 25,
+      "validation_nll": 2.0039406564029947,
+      "seconds": 7.74,
+      "mlx_sha256": "90f4617d294998a138ce7e7da959a6252b3cf1d2c998c95b1d562d56d530ea5f"
+    },
+    {
+      "step": 50,
+      "validation_nll": 0.8240804511883537,
+      "seconds": 10.93,
+      "mlx_sha256": "980a2c62d6462547f165aff50de54363d9c49e11c585e710772ec2734c620151"
+    }
+  ]
+}

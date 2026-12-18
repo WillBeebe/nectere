@@ -1,0 +1,681 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f3ed">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#181917">
+<title>Cogitamus · Conversation lab</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme:light dark;
+  --paper:light-dark(#f4f3ed,#181917);
+  --ink:light-dark(#20211e,#f3f2e9);
+  --subtle:light-dark(#595b54,#bdbfb6);
+  --rule:light-dark(#b3b5ab,#585951);
+  --accent:light-dark(#b73c12,#ff8e55);
+  --hot:light-dark(#d6450b,#ff905a);
+  --cold:light-dark(#cccec5,#42443e);
+  --quiet:light-dark(#e9e9e1,#262722);
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  background:var(--paper);color:var(--ink);
+  font:400 15px/1.45 "Helvetica Neue",Helvetica,Arial,sans-serif;
+  letter-spacing:-.015em;
+}
+* {box-sizing:border-box;min-width:0}
+body,p,h1,h2,h3,ul,ol,dl,dd,figure {margin:0}
+ul,ol {padding:0;list-style:none}
+[hidden] {display:none!important}
+button,input {font:inherit;color:inherit;background:none;padding:0;border:0;letter-spacing:inherit}
+button,summary {cursor:pointer;touch-action:manipulation}
+button {font-weight:550;min-height:44px;display:inline-flex;align-items:center;justify-content:center;gap:8px}
+button:disabled {cursor:default;opacity:.54}
+button:enabled:hover,summary:hover {color:var(--accent)}
+:focus-visible {outline:2px solid var(--accent);outline-offset:4px}
+svg {display:block;flex:none}
+main {width:min(91%,1120px);margin:auto}
+header,.logo,.eyebrow,.actions,form,footer,.heading,.controls,.summary,#mic {display:flex;align-items:center}
+header {gap:18px;min-height:76px;border-bottom:1.5px solid}
+.logo {font-size:24px;letter-spacing:-.067em;font-weight:700;gap:8px}
+.product {font-weight:550;border-left:1px solid var(--rule);padding-left:18px}
+#reset {font-size:14px}
+.mono,.eyebrow,#mic,dt,.summary,summary {font:500 12px/1.4 var(--mono);letter-spacing:0;color:var(--subtle)}
+#mic {margin-left:auto;gap:7px;white-space:nowrap}
+#mic::before,.eyebrow::before {content:"";height:9px;width:9px;border-radius:50%;background:var(--rule)}
+#mic.live::before,.eyebrow::before {background:var(--hot)}
+.stage {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:center;gap:5%;padding:clamp(24px,4vh,50px) 0}
+.eyebrow {gap:10px;font-weight:650;color:var(--accent);text-transform:uppercase;letter-spacing:.12em}
+h1 {font-size:clamp(52px,6.6vw,80px);letter-spacing:-.072em;line-height:.98;font-weight:600;margin:20px 0}
+.lead {font-size:clamp(16px,1.74vw,20px);color:var(--subtle);line-height:1.45;max-width:41ch;text-wrap:pretty}
+.lead q {color:var(--ink)}
+.composer {margin-top:26px}
+form {width:100%;padding:4px 5px 4px 16px;background:var(--quiet);border-radius:8px;gap:8px}
+form:focus-within {box-shadow:0 0 0 1.5px var(--accent)}
+input {font-size:16px;min-width:0;flex:1;outline:none}
+input:focus-visible {outline:none}
+input::placeholder {color:var(--subtle);opacity:1}
+#send {border-radius:6px;width:44px;background:var(--ink);color:var(--paper)}
+#send:enabled:hover {background:var(--accent)}
+.actions {flex-wrap:wrap;gap:0 14px;margin-top:12px}
+.actions button {font-size:15px}
+#demo svg {color:var(--accent)}
+.actions .mono {font-size:11px}
+.instrument {display:grid;justify-items:center}
+figure {width:min(100%,clamp(380px,52svh,470px));aspect-ratio:1;display:grid;place-items:center;position:relative;container-type:inline-size}
+figure>svg {width:100%;height:100%;position:absolute;pointer-events:none}
+#talk {border-radius:50%;width:51%;aspect-ratio:1;position:relative;flex-direction:column;gap:2.3cqw;color:var(--ink);font-size:clamp(17px,5.2cqw,24px);letter-spacing:-.045em}
+#talk:disabled {opacity:1}
+#talk .glyph {width:17cqw;aspect-ratio:1;display:grid;place-items:center;background:var(--ink);color:var(--paper);border-radius:50%}
+#talk .glyph svg {width:50%;height:50%}
+#talk:enabled:hover .glyph,#talk.active .glyph {background:var(--accent)}
+#talk small {font:500 clamp(11px,2.9cqw,13px)/1.25 var(--mono);color:var(--subtle);letter-spacing:0}
+#status {text-align:center;max-width:43ch;font-size:14px;color:var(--subtle);padding-top:6px;text-wrap:pretty}
+#status.problem {color:var(--accent)}
+.hands-mode {display:flex;align-items:center;justify-content:center;gap:0 12px;flex-wrap:wrap;text-align:center;margin-top:4px}
+#hands {font-size:14px}
+#hands svg {color:var(--accent)}
+#hands[aria-pressed=true] {color:var(--accent)}
+#hands[aria-pressed=true] svg {display:none}
+#hands[aria-pressed=true]::before {content:"";width:11px;height:11px;border-radius:2px;background:currentColor}
+#hands-note {font-size:13px;color:var(--subtle)}
+.heard {font-size:clamp(19px,2.15vw,25px);line-height:1.24;letter-spacing:-.036em;overflow-wrap:anywhere;color:var(--subtle);margin:12px 0 20px}
+.answer {font-weight:550;font-size:clamp(32px,4.2vw,52px);line-height:1.08;letter-spacing:-.055em;overflow-wrap:anywhere;text-wrap:pretty}
+.answer.long {font-size:clamp(24px,2.8vw,33px);line-height:1.22;letter-spacing:-.04em}
+.controls {gap:0 18px;flex-wrap:wrap;font-size:14px;margin-top:10px}
+.controls button {font-size:14px}
+.controls svg {color:var(--accent)}
+.below {display:grid;grid-template-columns:1fr 1fr;gap:5%;border-top:1.5px solid;padding:23px 0 36px}
+.heading,footer {justify-content:space-between;gap:12px}
+h2 {font-size:clamp(20px,2vw,24px);line-height:1.2;font-weight:600;letter-spacing:-.045em}
+.heading {margin-bottom:14px}
+.empty {color:var(--subtle);max-width:45ch;text-wrap:pretty}
+.hint {font-size:14px;color:var(--subtle);margin-top:12px;text-wrap:pretty}
+.hint q {color:var(--ink)}
+#facts li,.entry {border-top:1px solid var(--rule);overflow-wrap:anywhere}
+#facts li {display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:baseline;padding:13px 0;gap:14px}
+#facts li span:last-child {font-weight:550}
+.relation {color:var(--accent);font-family:var(--mono)}
+.entry {padding:14px 0 10px}
+.entry p {padding:3px 0;line-height:1.45}
+.entry .user {color:var(--subtle)}
+.entry .controls {margin-top:0}
+.entry .mono {color:var(--accent);margin-bottom:4px}
+summary {display:flex;align-items:center;gap:8px;min-height:44px;list-style:none}
+summary::-webkit-details-marker {display:none}
+summary::before {content:"+";color:var(--accent);font-size:16px}
+details[open] summary::before {content:"−"}
+.evidence {border-top:1px solid var(--rule);margin-top:4px}
+.evidence summary {justify-content:flex-start}
+dl {display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 16px;padding:5px 0 12px}
+dd {font:12px/1.5 var(--mono);overflow-wrap:anywhere}
+footer {border-top:1px solid var(--rule);padding:20px 0 28px;color:var(--subtle);font-size:13px;flex-wrap:wrap}
+@media (max-width:800px) {
+  main {width:min(91%,610px)}
+  .stage,.below {grid-template-columns:1fr;gap:24px}
+  header {gap:11px;min-height:64px}
+  .logo {font-size:21px;gap:5px}
+  .logo svg {width:29px}
+  .product {padding-left:11px;font-size:14px}
+  .stage {padding:25px 0 18px;gap:9px}
+  h1 {font-size:clamp(40px,9vw,58px);margin:15px 0}
+  h1 br {display:none}
+  .lead {max-width:none}
+  .composer {margin-top:18px}
+  .actions {margin-top:6px}
+  figure {width:min(88%,330px)}
+  #status {min-height:0}
+  .below {padding:19px 0 24px}
+  .answer {font-size:clamp(28px,6.9vw,38px)}
+}
+@media (max-width:535px) {
+  header {display:grid;grid-template-columns:1fr auto auto;gap:0 10px;padding:12px 0}
+  .logo {grid-column:1;grid-row:1}
+  .product {grid-row:2;grid-column:1;border:0;padding-left:34px;font-size:12px;color:var(--subtle)}
+  #mic,#reset {grid-row:1/3;font-size:12px}
+  #reset svg {display:none}
+  .actions {gap:0 11px}
+  .actions button {font-size:14px}
+  .actions .mono {font-size:10.5px}
+  .controls {gap:0 12px}
+  .heard {margin:10px 0 15px}
+  footer {gap:5px}
+}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="logo"><svg width="35" height="35" viewBox="-18 -18 36 36" fill="none" stroke="currentColor" stroke-width="2.7" aria-hidden="true"><path d="M12 -10a15.5 15.5 0 1 0 0 20 M8 -6a10 10 0 1 0 0 12"/><circle r="3.9" fill="var(--accent)" stroke="none"/></svg>cogitamus</div>
+    <div class="product">Conversation lab</div>
+    <span id="mic">Mic off</span>
+    <button id="reset" disabled><svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 3v5h5M3 8a7 7 0 1 1 0 4"/></svg>Reset</button>
+  </header>
+  <div class="stage">
+    <section>
+      <div id="intro">
+        <div class="eyebrow">Spatial memory</div>
+        <h1>Tell me where <br>things are.</h1>
+        <p class="lead">Start with <q>My keys are in the blue bag.</q> Tell me where the bag is. Then ask where your keys are, or correct me if something moves.</p>
+      </div>
+      <div id="latest" aria-live="polite" aria-atomic="true" hidden></div>
+      <div class="composer">
+        <form autocomplete="off">
+          <input id="text" aria-label="Type a message" placeholder="Or type a message…" enterkeyhint="send" maxlength="280" required>
+          <button id="send" aria-label="Send message" disabled><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M12 20V4 M4 12l8-8 8 8"/></svg></button>
+        </form>
+        <div class="actions">
+          <button id="demo" aria-describedby="demo-note">
+            <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path id="demo-shape" d="M3 1.5 14 8 3 14.5Z" fill="currentColor"/></svg>
+            <span>Try a conversation</span>
+          </button>
+          <span class="mono" id="demo-note">6 turns · Synthetic voices</span>
+        </div>
+      </div>
+    </section>
+    <section class="instrument" aria-label="Voice controls">
+      <figure>
+        <svg viewBox="-220 -220 440 440" aria-hidden="true" fill="none">
+          <path id="ticks" stroke="var(--rule)" stroke-width="1"/>
+          <path id="major" stroke="var(--ink)" stroke-width="1.6"/>
+          <g id="dial" stroke-linecap="round" stroke-width="5.1" stroke="var(--cold)"></g>
+          <path id="pulse" stroke="var(--hot)" stroke-width="5.1" stroke-linecap="round"/>
+        </svg>
+        <button id="talk" aria-describedby="status">
+          <span class="glyph">
+            <svg id="microphone" width="36" height="36" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <rect x="11" y="3" width="10" height="18" rx="5"/><path d="M6 15a10 10 0 0 0 20 0M16 25v4m-5 0h10"/>
+            </svg>
+            <svg id="stop" width="36" height="36" viewBox="0 0 32 32" fill="currentColor" aria-hidden="true" hidden><rect x="7" y="7" width="18" height="18" rx="2"/></svg>
+          </span>
+          <span id="talk-label">Press to talk</span>
+          <small id="meter">10 s max</small>
+        </button>
+      </figure>
+      <p id="status" role="status" aria-atomic="true">Speak in English. Pause to send, or press again.</p>
+      <div class="hands-mode">
+        <button id="hands" aria-pressed="false" aria-describedby="hands-note">
+          <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+            <path d="M2 9V7a3 3 0 0 1 3-3h12m-3-3 3 3-3 3m4 4v2a3 3 0 0 1-3 3H3m3-3-3 3 3 3"/>
+          </svg>
+          <span>Start hands-free</span>
+        </button>
+        <span id="hands-note">Listens again after each reply.</span>
+      </div>
+    </section>
+  </div>
+  <div class="below">
+    <section>
+      <div class="heading"><h2>What I remember</h2><span class="mono" id="count">0 facts</span></div>
+      <p class="empty" id="empty-facts">Name an object and its location. A correction replaces its previous location.</p>
+      <ul id="facts" aria-label="Remembered locations and notes"></ul>
+      <p class="hint">You can also say <q>My favorite color is green.</q></p>
+    </section>
+    <section>
+      <div class="heading"><h2>Earlier turns</h2><span id="earlier" class="mono"></span></div>
+      <p class="empty" id="empty-log">Previous exchanges will appear here with their audio and Fari tokens.</p>
+      <ol id="history" aria-label="Conversation history, newest first"></ol>
+    </section>
+  </div>
+  <footer>
+    <span>Local English experiment for locations, personal notes and follow-ups.</span>
+    <span>Reset clears this conversation.</span>
+  </footer>
+  <noscript>This local experiment needs JavaScript to record or send a turn.</noscript>
+</main>
+<template id="play-icon"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M1 6h3l4-3v10l-4-3H1Z M10 5q3 3 0 6M12 2.5q5.5 5.5 0 11"/></svg></template>
+<script type="text/plain" id="audio-worker">
+class Utterance extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.frame = new Float32Array(Math.round(sampleRate / 50));
+    this.cursor = 0;
+    this.frames = 0;
+  }
+  process(inputs) {
+    const source = inputs[0][0];
+    if (!source) return true;
+    let offset = 0;
+    while (offset < source.length) {
+      const size = Math.min(this.frame.length - this.cursor, source.length - offset);
+      this.frame.set(source.subarray(offset, offset + size), this.cursor);
+      this.cursor += size;
+      offset += size;
+      if (this.cursor === this.frame.length) {
+        this.port.postMessage(this.frame);
+        this.cursor = 0;
+        if (++this.frames === 500) return false;
+      }
+    }
+    return true;
+  }
+}
+registerProcessor("utterance", Utterance);
+</script>
+<script>
+(() => {
+  "use strict";
+  const el = id => document.getElementById(id);
+  const turns = [];
+  let session = "", task, state = "ready", audio, worklet, stream, resetPending = false, expired = false;
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  const talk = el("talk"), hands = el("hands"), demo = el("demo"), field = el("text");
+  const node = (tag, text, css) => {
+    const item = document.createElement(tag);
+    if (text != null) item.textContent = text;
+    if (css) item.className = css;
+    return item;
+  };
+
+  // The idle dial is decorative. During a turn the orange ring tracks audio level.
+  function point(radius, column) {
+    const a = column * Math.PI / 72;
+    return (radius*Math.sin(a)).toFixed(2) + " " + (-radius*Math.cos(a)).toFixed(2);
+  }
+  const bands = [];
+  const ticks = ["",""];
+  for (let i=0; i<144; i++) {
+    const major = i%12 === 0;
+    ticks[Number(major)] += "M" + point(202,i) + "L" + point(major ? 216 : 208,i);
+  }
+  el("ticks").setAttribute("d", ticks[0]);
+  el("major").setAttribute("d", ticks[1]);
+  let idle = "";
+  for (let row=0; row<10; row++) {
+    const radius = 125 + 7.65*row;
+    const count = 96 + row*4;
+    let d = "";
+    for (let k=0; k<count; k++) {
+      const dot = "M" + point(radius,(k + row*.38)*144/count) + "h.01";
+      d += dot;
+      if (row < 3.65 + 1.8*Math.sin(k*4*Math.PI/count) + 1.35*Math.cos(k*10*Math.PI/count)) idle += dot;
+    }
+    bands.push(d);
+  }
+  el("dial").append(document.createElementNS("http://www.w3.org/2000/svg","path"));
+  el("dial").firstChild.setAttribute("d",bands.join(""));
+  let lastBand = -1;
+  function meter(frame) {
+    let total = 0;
+    for (const value of frame) total += value*value;
+    const rms = Math.sqrt(total / frame.length);
+    const size = Math.min(10, 1+Math.floor(Math.sqrt(rms)*25));
+    if (!reduced.matches && size !== lastBand) {
+      el("pulse").setAttribute("d",bands.slice(0,size).join(""));
+      lastBand = size;
+    }
+    return rms;
+  }
+  function notice(message, problem = false) {
+    el("status").textContent = message;
+    el("status").classList.toggle("problem",problem);
+  }
+  function controls() {
+    const busy = Boolean(task);
+    const trying = task?.kind === "demo";
+    const continuous = task?.kind === "hands" && !task.stopped && !resetPending;
+    hands.disabled = expired || (busy && !continuous);
+    hands.setAttribute("aria-pressed",String(continuous));
+    hands.querySelector("span").textContent = continuous ? "Stop hands-free" : "Start hands-free";
+    el("hands-note").textContent = continuous ? "Mic resumes after each reply." : "Listens again after each reply.";
+    const canStop = busy && !task.stopped && !resetPending && (trying || ["record","opening","audio"].includes(state));
+    const names = {ready:"Press to talk",opening:"Cancel",record:"Send now",audio:"Stop audio",send:"Thinking…",reset:"Resetting…"};
+    const label = expired && !busy ? "Reset first" : canStop && trying ? "Stop demo" :
+      resetPending ? "Resetting…" : continuous && state === "audio" ? "Stop" : names[state];
+    el("talk-label").textContent = label;
+    talk.setAttribute("aria-label",label);
+    talk.classList.toggle("active",canStop);
+    el("microphone").style.display = canStop ? "none" : "";
+    el("stop").style.display = canStop ? "block" : "none";
+    el("stop").removeAttribute("hidden");
+    talk.disabled = expired || (busy && !canStop);
+    el("meter").textContent = trying ? "Demo " + (task.index+1) + " / 6" :
+      ({ready:"10 s max",opening:"Mic access",record:"0.0 / 10 s",audio:"Playing",send:"Local",reset:"Local"})[state];
+    el("mic").textContent = stream ? "Mic on" : "Mic off";
+    el("mic").classList.toggle("live",Boolean(stream));
+    el("reset").disabled = resetPending || state === "reset" || (!busy && !session && !field.value && !expired);
+    demo.disabled = expired || (busy && !(trying && canStop));
+    demo.querySelector("span").textContent = trying ? "Stop demo" : "Try a conversation";
+    el("demo-shape").setAttribute("d",trying ? "M3 3h10v10H3Z" : "M3 1.5 14 8 3 14.5Z");
+    el("demo-note").textContent = trying ? "Synthetic voices" : session ? "Starts fresh · Synthetic voices" : "6 turns · Synthetic voices";
+    field.disabled = busy || expired;
+    el("send").disabled = busy || expired || !field.value.trim();
+    document.querySelectorAll(".replay").forEach(button => { button.disabled = busy; });
+  }
+  function phase(next, message) {
+    state = next;
+    el("pulse").setAttribute("d", idle);
+    lastBand = -1;
+    if (message) notice(message);
+    controls();
+  }
+  function evidence(row) {
+    const detail = node("details",null,"evidence");
+    const tokens = row.tokens || [], answer = row.answer || [];
+    const summary = node("summary","Fari · " + (row.verified ? "Verified" : "Unverified") +
+      " · " + tokens.length + " in / " + answer.length + " out");
+    const hex = values => values.map(n => n.toString(16).toUpperCase().padStart(4,"0")).join(" ") || "—";
+    const list = node("dl");
+    for (const [key,value] of [["Input · hex",hex(tokens)],["Reply · hex",hex(answer)],["Root",row.root || "—"]]) {
+      list.append(node("dt",key),node("dd",value));
+    }
+    detail.append(summary,list);
+    return detail;
+  }
+  function playbackButtons(row) {
+    const group = node("div",null,"controls");
+    for (const [name, clip] of [["Replay reply",row.voice],["Replay input",row.prompt || row.input]]) {
+      if (!clip) continue;
+      const button = node("button",name,"replay");
+      button.setAttribute("aria-label",name + " from turn " + row.turn);
+      button.prepend(el("play-icon").content.cloneNode(true));
+      button.onclick = () => run("replay", () => speak(clip,"Replaying turn " + row.turn + "."));
+      group.append(button);
+    }
+    return group;
+  }
+  function present(row, waiting = false) {
+    const current = el("latest");
+    el("intro").hidden = true;
+    current.hidden = false;
+    const who = row.source === "demo" ? "Demo" : row.source === "text" ? "You typed" : "I heard";
+    current.replaceChildren(node("div",who + " · Turn " + String(row.turn).padStart(2,"0"),"eyebrow"),
+      node("p",row.heard || "No words detected","heard"));
+    if (waiting) return;
+    current.append(node("h1",row.reply,"answer" + (row.reply.length > 78 ? " long" : "")), playbackButtons(row), evidence(row));
+    const facts = [...(row.facts || []), ...(row.attributes || [])];
+    el("count").textContent = facts.length + (facts.length === 1 ? " fact" : " facts");
+    el("empty-facts").hidden = Boolean(facts.length);
+    el("facts").replaceChildren();
+    for (const [item,place] of facts) {
+      const li = node("li");
+      li.append(node("span",item),node("span","→","relation"),node("span",place));
+      el("facts").append(li);
+    }
+    const previous = turns.at(-1);
+    if (previous) {
+      const entry = node("li",null,"entry");
+      entry.append(node("div",(previous.source === "demo" ? "Demo · " : "") + "Turn " + previous.turn,"mono"),
+        node("p",previous.heard,"user"),node("p",previous.reply),playbackButtons(previous),evidence(previous));
+      el("history").prepend(entry);
+      el("empty-log").hidden = true;
+      el("earlier").textContent = String(turns.length);
+    }
+    turns.push(row);
+    controls();
+  }
+
+  async function post(path,payload) {
+    const response = await fetch(path,{method:"POST",mode:"same-origin",redirect:"error",cache:"no-store",
+      headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload)});
+    if (response.status === 410) {
+      if (path === "/reset") return {};
+      expired = true;
+      throw Error("This conversation has expired. Press Reset to start again.");
+    }
+    const data = await response.json();
+    if (!response.ok || data.error) throw Error(data.error || "The local listener could not finish this turn.");
+    return data;
+  }
+  function clearPage() {
+    session = "";
+    expired = false;
+    turns.length = 0;
+    field.value = "";
+    el("intro").hidden = false;
+    el("latest").hidden = true;
+    for (const id of ["latest","history","facts"]) el(id).replaceChildren();
+    el("empty-log").hidden = el("empty-facts").hidden = false;
+    el("earlier").textContent = "";
+    el("count").textContent = "0 facts";
+  }
+  async function resetSession() {
+    phase("reset","Clearing the conversation…");
+    if (session && !expired) await post("/reset",{session});
+    clearPage();
+    notice("Conversation cleared. Start with a location.");
+  }
+  function unlock() {
+    try {
+      audio ??= new AudioContext();
+      if (audio.state !== "running") audio.resume().catch(() => {});
+    } catch { /* Text turns still work with audio unavailable. */ }
+  }
+  async function speak(clip, message) {
+    if (task.stopped) return;
+    if (!clip) { task.muted = true; return; }
+    phase("audio",message);
+    try {
+      if (!audio) throw Error();
+      const buffer = typeof clip === "string" ?
+        await audio.decodeAudioData(Uint8Array.from(atob(clip), c => c.charCodeAt(0)).buffer) : clip;
+      if (task.stopped) return;
+      if (audio.state !== "running") throw Error();
+      const source = audio.createBufferSource();
+      source.buffer = buffer;
+      const analyser = audio.createAnalyser();
+      analyser.fftSize = 1024;
+      source.connect(analyser).connect(audio.destination);
+      const frame = new Float32Array(analyser.fftSize);
+      let animation;
+      const sample = () => {
+        analyser.getFloatTimeDomainData(frame);
+        meter(frame);
+        animation = requestAnimationFrame(sample);
+      };
+      try {
+        await new Promise((resolve,reject) => {
+          source.onended = resolve;
+          task.stopAudio = () => { source.stop(); resolve(); };
+          source.start();
+          if (!reduced.matches) sample();
+        });
+      } finally {
+        cancelAnimationFrame(animation);
+        task.stopAudio = null;
+        source.disconnect();
+        analyser.disconnect();
+      }
+    } catch {
+      task.muted = true;
+    }
+  }
+  function micOff() {
+    stream?.getTracks().forEach(track => track.stop());
+    stream = null;
+    el("mic").textContent = "Mic off";
+    el("mic").classList.remove("live");
+  }
+  async function capture() {
+    if (!audio?.audioWorklet || !navigator.mediaDevices?.getUserMedia)
+      throw Error("Microphone recording needs a supported browser on localhost. You can type a message instead.");
+    const job = task;
+    const continuous = job.kind === "hands";
+    phase("opening",continuous ? "Hands-free is on. Wait for the mic." : "Allow microphone access, then speak when the mic is on.");
+    if (!worklet) {
+      const url = URL.createObjectURL(new Blob([el("audio-worker").textContent],{type:"text/javascript"}));
+      worklet = audio.audioWorklet.addModule(url).finally(() => URL.revokeObjectURL(url));
+    }
+    try { await worklet; }
+    catch { worklet = null; throw Error("Recording is unavailable in this browser. Try a typed message."); }
+    if (job.stopped || document.hidden) return;
+    // A user can reset while the browser is still showing its permission prompt.
+    const pending = navigator.mediaDevices.getUserMedia({audio:{channelCount:1},video:false}).then(mic => {
+      if (job.stopped || document.hidden) { mic.getTracks().forEach(track => track.stop()); return null; }
+      return mic;
+    });
+    const mic = await Promise.race([pending,new Promise(resolve => { job.cancelPermission = () => resolve(null); })]);
+    job.cancelPermission = null;
+    if (!mic) return;
+    stream = mic;
+    let input, processor, watchdog, quietTimer;
+    let voiced = 0;
+    const frames = [];
+    try {
+      if (job.stopped || document.hidden) return;
+      input = audio.createMediaStreamSource(stream);
+      processor = new AudioWorkletNode(audio,"utterance",{channelCount:1,channelCountMode:"explicit"});
+      phase("record",continuous ? "Listening. Five seconds without speech ends hands-free." : "Listening. Pause to send, or press again.");
+      await new Promise((resolve,reject) => {
+        let quiet = 0, peak = 0;
+        job.finish = resolve;
+        watchdog = setTimeout(resolve,10000);
+        if (continuous) quietTimer = setTimeout(resolve,5000);
+        for (const track of mic.getTracks()) {
+          track.onended = () => reject(Error("The microphone disconnected. Press to talk when it is ready."));
+        }
+        processor.onprocessorerror = () => reject(Error("Microphone interrupted. Please try again."));
+        processor.port.onmessage = event => {
+          frames.push(event.data);
+          const level = meter(event.data);
+          peak = Math.max(peak,level);
+          if (level >= Math.max(.007, Math.min(.022, peak * .10))) {
+            voiced++;
+            if (voiced === 5) clearTimeout(quietTimer);
+            quiet = 0;
+          } else quiet++;
+          if (frames.length%5 === 0) el("meter").textContent = (frames.length/50).toFixed(1) + " / 10 s";
+          if (frames.length >= 500 || (voiced >= 5 && quiet >= 40) ||
+              (continuous && voiced < 5 && frames.length >= 250)) resolve();
+        };
+        // Only the worklet's silent output is connected to the destination.
+        input.connect(processor).connect(audio.destination);
+      });
+    } finally {
+      micOff();
+      clearTimeout(watchdog);
+      clearTimeout(quietTimer);
+      job.finish = null;
+      input?.disconnect();
+      processor?.port.close();
+      processor?.disconnect();
+    }
+    if (job.stopped || document.hidden) return;
+    if (continuous && voiced < 5) throw Error("No speech detected. Hands-free stopped.");
+    if (frames.length < 8) throw Error("I need a little more audio. Press to talk and say a full sentence.");
+    phase("send","Listening to your recording…");
+    const length = frames[0].length * frames.length;
+    const offline = new OfflineAudioContext(1, Math.min(160000,Math.round(length*16000/audio.sampleRate)), 16000);
+    const source = offline.createBufferSource();
+    source.buffer = offline.createBuffer(1,length,audio.sampleRate);
+    frames.forEach((frame, index) => source.buffer.copyToChannel(frame,index*frame.length));
+    source.connect(offline.destination);
+    source.start();
+    return offline.startRendering();
+  }
+  function encode(buffer) {
+    const floats = buffer.getChannelData(0);
+    const pcm = new DataView(new ArrayBuffer(floats.length*2));
+    floats.forEach((x,i) => pcm.setInt16(2*i,Math.max(-32768,Math.min(32767,Math.round(x*32768))),true));
+    const raw = new Uint8Array(pcm.buffer);
+    let text = "";
+    for (let i=0;i<raw.length;i+=8192) text += String.fromCharCode(...raw.subarray(i,i+8192));
+    return btoa(text);
+  }
+  async function turn(payload, input) {
+    if (task.stopped) return;
+    phase("send",task.kind === "demo" ? "Preparing the next spoken turn…" : "Processing this turn locally…");
+    const row = await post("/turn",{session,...payload});
+    if (typeof row.session !== "string" || !row.session || typeof row.reply !== "string")
+      throw Error("The local listener returned an incomplete turn.");
+    session = row.session;
+    if (resetPending) return;
+    if (input) row.input = input;
+    if (payload.text) field.value = "";
+    if (row.prompt && !task.stopped) {
+      present(row,true);
+      await speak(row.prompt,"Demo speaker · " + row.heard);
+    }
+    if (resetPending) return;
+    present(row);
+    await speak(row.voice,task.kind === "hands" ? "Speaking. The microphone will turn on again after this reply." : "Cogitamus · " + row.reply);
+  }
+  async function run(kind, action) {
+    if (task) return;
+    if (kind !== "reset") unlock();
+    task = {kind,index:0,stopped:false,muted:false};
+    try {
+      await action();
+      if (task.muted) notice(kind === "hands" ? "Playback is unavailable. Hands-free stopped." : "Playback is unavailable. The reply is on screen.",true);
+      else if (task.stopped) notice(kind === "demo" ? "Demo stopped. Continue with your own question." :
+        kind === "hands" ? "Hands-free stopped. Mic off." : "Stopped.");
+      else if (kind !== "reset") notice("Press to talk again, or type a follow-up.");
+    } catch (error) {
+      notice(error.name === "NotAllowedError" ?
+        "Microphone access was denied. Type your message or try the example conversation." :
+        error.message || "Check the local listener and try again.",true);
+    } finally {
+      // If reset was requested during a POST, use the session returned by that turn.
+      if (resetPending) {
+        try { await resetSession(); }
+        catch (error) { notice("Could not clear the local session. Please retry Reset.",true); }
+      }
+      task = null;
+      resetPending = false;
+      phase("ready");
+      if (kind === "text") field.focus({preventScroll:true});
+    }
+  }
+  function cancel() {
+    if (!task) return;
+    task.stopped = true;
+    task.cancelPermission?.();
+    task.finish?.();
+    task.stopAudio?.();
+    micOff();
+    if (task.kind === "hands") notice("Hands-free stopped. Mic off.");
+    controls();
+  }
+  async function spokenTurns() {
+    const job = task;
+    do {
+      const clip = await capture();
+      if (!clip || job.stopped || document.hidden) return;
+      // capture() has released every track. Wait for speech playback to end
+      // before requesting the next stream, and never restart a canceled job.
+      await turn({pcm:encode(clip)},clip);
+    } while (job.kind === "hands" && !job.stopped && !job.muted && !document.hidden);
+  }
+  hands.onclick = () => {
+    if (task?.kind === "hands") { cancel(); return; }
+    if (!task && !document.hidden) run("hands",spokenTurns);
+  };
+  talk.onclick = () => {
+    if (state === "record") { task.finish?.(); return; }
+    if (task) { cancel(); return; }
+    if (!document.hidden) run("record",spokenTurns);
+  };
+  demo.onclick = () => {
+    if (task?.kind === "demo") { cancel(); return; }
+    run("demo",async () => {
+      if (session) await resetSession();
+      for (let i=0; i<6 && !task.stopped; i++) {
+        task.index = i;
+        await turn({example:i});
+        if (task.muted) break;
+      }
+    });
+  };
+  field.oninput = controls;
+  field.form.onsubmit = event => {
+    event.preventDefault();
+    const text = field.value.trim();
+    if (text) run("text",() => turn({text}));
+  };
+  el("reset").onclick = () => {
+    if (task) { resetPending = true; cancel(); }
+    else run("reset",resetSession);
+  };
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden && (state === "record" || state === "opening" || task?.kind === "hands" || task?.kind === "demo")) cancel();
+  });
+  window.addEventListener("pagehide", () => {
+    if (task) { resetPending = true; cancel(); }
+    else if (session) run("reset",resetSession);
+  });
+  phase("ready");
+})();
+</script>
+</body>
+</html>

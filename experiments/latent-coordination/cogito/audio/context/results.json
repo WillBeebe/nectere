@@ -1,0 +1,123 @@
+{
+  "english": "At (1,0) choose 0. At (2,0) choose 1. At (0,6) choose 0. At (0,7) choose 1.",
+  "english_utf8_bytes": 75,
+  "json": "[[1,0,0],[2,0,1],[0,6,0],[0,7,1]]",
+  "json_utf8_bytes": 33,
+  "limits": {
+    "assembled_tokens": 65536,
+    "circuit_decision_nodes": 65536,
+    "frame_tokens": 4096,
+    "signed_envelope_bytes": 32768
+  },
+  "measurements": {
+    "english_2_frames": {
+      "frames": 2,
+      "text_utf8_bytes": 74,
+      "tokens": 74,
+      "uint16_bytes": 148,
+      "canonical_token_arrays_bytes": 446,
+      "non_token_bytes": 368,
+      "signed_packet_bytes": [
+        407,
+        407
+      ],
+      "signed_bytes": 814
+    },
+    "english_4_frames": {
+      "frames": 4,
+      "text_utf8_bytes": 72,
+      "tokens": 72,
+      "uint16_bytes": 144,
+      "canonical_token_arrays_bytes": 436,
+      "non_token_bytes": 736,
+      "signed_packet_bytes": [
+        293,
+        293,
+        293,
+        293
+      ],
+      "signed_bytes": 1172
+    },
+    "json_2_frames": {
+      "frames": 2,
+      "text_utf8_bytes": 34,
+      "tokens": 34,
+      "uint16_bytes": 68,
+      "canonical_token_arrays_bytes": 206,
+      "non_token_bytes": 368,
+      "signed_packet_bytes": [
+        287,
+        287
+      ],
+      "signed_bytes": 574
+    },
+    "json_4_frames": {
+      "frames": 4,
+      "text_utf8_bytes": 28,
+      "tokens": 28,
+      "uint16_bytes": 56,
+      "canonical_token_arrays_bytes": 172,
+      "non_token_bytes": 736,
+      "signed_packet_bytes": [
+        227,
+        227,
+        227,
+        227
+      ],
+      "signed_bytes": 908
+    },
+    "literal_2_frames": {
+      "frames": 2,
+      "tokens": 12,
+      "uint16_bytes": 24,
+      "canonical_token_arrays_bytes": 26,
+      "non_token_bytes": 368,
+      "signed_packet_bytes": [
+        197,
+        197
+      ],
+      "signed_bytes": 394
+    },
+    "literal_4_frames": {
+      "frames": 4,
+      "tokens": 12,
+      "uint16_bytes": 24,
+      "canonical_token_arrays_bytes": 28,
+      "non_token_bytes": 736,
+      "signed_packet_bytes": [
+        191,
+        191,
+        191,
+        191
+      ],
+      "signed_bytes": 764
+    },
+    "packed_2_frames": {
+      "frames": 2,
+      "tokens": 2,
+      "uint16_bytes": 4,
+      "canonical_token_arrays_bytes": 12,
+      "non_token_bytes": 368,
+      "signed_packet_bytes": [
+        190,
+        190
+      ],
+      "signed_bytes": 380
+    },
+    "packed_4_frames": {
+      "frames": 4,
+      "tokens": 4,
+      "uint16_bytes": 8,
+      "canonical_token_arrays_bytes": 16,
+      "non_token_bytes": 736,
+      "signed_packet_bytes": [
+        188,
+        188,
+        188,
+        188
+      ],
+      "signed_bytes": 752
+    }
+  },
+  "protocol": "fari/stream/v1"
+}
