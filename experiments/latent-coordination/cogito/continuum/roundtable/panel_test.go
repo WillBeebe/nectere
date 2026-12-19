@@ -43,6 +43,30 @@ func expect(t *testing.T, r Reaction, op, fragment string, count int) {
 	}
 }
 
+func TestSpokenKeysKeepTheirColor(t *testing.T) {
+	p := New()
+	const statement = "And green keys are in the bag."
+	react(t, p, false, statement, ids[:]...)
+	for _, r := range react(t, p, false, "Where are the green keys?", ids[:]...) {
+		expect(t, r, "unknown", "don't know", 0)
+	}
+	for _, turn := range []struct {
+		text, op, want string
+		count          int
+	}{
+		{statement, "save", "green keys are in the bag", 1},
+		{"Where are they?", "where", "green keys are in the bag", 1},
+		{"The red keys are on the desk.", "save", "red keys are on the desk", 2},
+		{"Where are the keys?", "clarify", "which", 2},
+		{"Where are the green keys?", "where", "green keys are in the bag", 2},
+		{"Where are the red keys?", "where", "red keys are on the desk", 2},
+	} {
+		for _, r := range react(t, p, true, turn.text, ids[:]...) {
+			expect(t, r, turn.op, turn.want, turn.count)
+		}
+	}
+}
+
 func TestSeparateRecipients(t *testing.T) {
 	p := New()
 	fingerprint := meaning.Fingerprint()

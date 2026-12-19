@@ -305,6 +305,8 @@ func (s *Session) simulate(b *Bank, m []string) Result {
 }
 
 var separator = regexp.MustCompile(`(?i)(?:[.;]\s+|\s+and\s+(?:then\s+)?)`)
+var negativeNoun = regexp.MustCompile(`(?i)\b(?:no|neither|none|nothing|nobody|nowhere)\b`)
+var correctionLead = regexp.MustCompile(`(?i)^no[, \t]+actually[, \t]+`)
 
 // Compose up to four complete assertions in a scratch session. Commit or
 // undo the entire group together. Questions and hedges cannot be writes.
@@ -340,7 +342,11 @@ func (s *Session) compose(b *Bank, parts []string, now int64) Result {
 
 // Turn returns op "chat" only when the caller may offer general conversation.
 // The language model never receives a mutable bank or a transport capability.
-func (s *Session) Turn(b *Bank, text string, now int64) (out Result) {
+func (s *Session) Turn(b *Bank, text string, now int64) Result {
+	return s.turn(b, text, now, false)
+}
+
+func (s *Session) turn(b *Bank, text string, now int64, continuation bool) (out Result) {
 	text = strings.TrimSpace(text)
 	pending := s.pending
 	s.pending = nil
@@ -358,6 +364,15 @@ func (s *Session) Turn(b *Bank, text string, now int64) (out Result) {
 		return s.compose(b, parts, now)
 	}
 	f := meaning.Parse(text)
+	// Removing a spoken connective must not turn a fragment into permission
+	// to confirm, retract or delete a memory.
+	if continuation {
+		switch f.Op {
+		case "confirm", "deny", "undo", "forget":
+			s.pending = pending
+			return say("clarify", "Please say that command on its own.")
+		}
+	}
 	defer func() {
 		if f.Op != "unknown" {
 			out.Score = f.Confidence
@@ -403,6 +418,11 @@ func (s *Session) Turn(b *Bank, text string, now int64) (out Result) {
 		}
 		return s.Query(b, f)
 	case "locate", "has", "give", "plan", "relation":
+		// The classifier can copy "no keys" as a literal item. Reject
+		// negative assertions before proposing any changes to memory.
+		if negativeNoun.MatchString(strings.TrimPrefix(text, correctionLead.FindString(text))) {
+			return say("clarify", "I didn't save that. Could you tell me the corrected fact?")
+		}
 		e := s.edge(f)
 		if position(e.Verb) || e.Verb == "plan" {
 			var ok bool
