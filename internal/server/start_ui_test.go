@@ -68,3 +68,47 @@ func TestGuidedDashboardStart(t *testing.T) {
  })());
  `)
 }
+
+func TestStartPopoversCloseLikeOtherPopovers(t *testing.T) {
+	prelude := jsDOMShim + `
+const els = {};
+const mk = (id, cls) => (els[id] ||= Object.assign(makeEl(id, cls), {children: [], appendChild(c) { this.children.push(c); return c; }}));
+['toast-region', 'freshness-btn', 'btn-swarm-switcher', 'btn-swarm-more', 'btn-sw-tokens'].forEach((id) => mk(id, ''));
+['freshness-popover', 'swarm-switcher-popover', 'swarm-more-menu', 'sw-tokens-popover'].forEach((id) => mk(id, 'popover hidden'));
+const details = ['start-profiles', 'start-preview'].map((id) => Object.assign(mk(id, 'details-popover'), {open: false}));
+const docListeners = {};
+const openDetails = () => details.filter((d) => d.open);
+globalThis.document = {
+  documentElement: mk('html', ''),
+  getElementById: (id) => els[id] || null,
+  querySelector: (sel) => (sel.includes('.details-popover[open]') ? openDetails()[0] || null : null),
+  querySelectorAll: (sel) => (sel === '.details-popover[open]' ? openDetails() : []),
+  addEventListener: (type, fn) => { (docListeners[type] ||= []).push(fn); },
+  createElement: (tag) => mk('dyn-' + tag + Math.random(), ''),
+};
+globalThis.window.location = {search: '', href: 'http://127.0.0.1/', pathname: '/'};
+globalThis.window.addEventListener = () => {};
+globalThis.matchMedia = () => ({matches: false, addEventListener() {}});
+globalThis.localStorage = {getItem: () => null, setItem() {}, removeItem() {}};
+const fire = (type, e) => (docListeners[type] || []).forEach((fn) => fn(e));
+const target = (inside) => ({closest: (sel) => (inside && sel.includes('.details-popover') ? inside : null)});
+`
+	body := `
+const N = window.__nectere;
+N.ui.bindPopovers();
+N.ui.bindEscapeHandler();
+const [profiles, preview] = details;
+profiles.open = true;
+fire('click', {target: target(profiles)});
+assert(profiles.open, 'click inside keeps the panel open');
+fire('click', {target: target(null)});
+assert(!profiles.open, 'click outside closes the panel');
+preview.open = true;
+fire('keydown', {key: 'Escape'});
+assert(!preview.open, 'Escape closes the panel');
+preview.open = true;
+els['btn-swarm-more'].dispatchClick();
+assert(!preview.open, 'opening another popover closes the panel');
+`
+	runJSHarness(t, "start_popovers", appJSFixtureAssets("format", "api", "ui"), false, prelude, body)
+}
