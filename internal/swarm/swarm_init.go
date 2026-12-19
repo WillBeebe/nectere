@@ -23,6 +23,10 @@ type InitSwarmRequest struct {
 	// CoordinatorPeer is supplied only by the authenticated remote control bridge.
 	CoordinatorPeer string `json:"-"`
 
+	// DefaultPlanner is a local transport preference. Resolve it only after
+	// nested init and retries, never for forwarded remote requests.
+	DefaultPlanner bool `json:"-"`
+
 	DeliveryTargets []DeliveryTargetRequest `json:"delivery_targets,omitempty"`
 
 	ChildRequestID              string              `json:"child_request_id,omitempty"`
@@ -148,12 +152,16 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 		return nil, err
 	}
 	defer release()
+	useDefault := req.DefaultPlanner && req.Planner == "" && req.CoordinatorPeer == "" && req.ParentSwarmID == "" && req.ParentTaskName == ""
 	if existing, member, ok := m.ResolveByConversation(req.CoordinatorConvID); ok && member == RoleCoordinator && existing.Status == SwarmStatusActive {
 		if len(targets) > 0 && !slices.Equal(existing.DeliveryTargets, targets) {
 			return nil, errors.New("delivery_targets differ from the active plan, create a new swarm for changed destinations")
 		}
 		if req.GuidedReview && !existing.GuidedReview {
 			return nil, errors.New("guided_review differs from the active swarm, create a new swarm to enable guided_review")
+		}
+		if useDefault && existing.Planner == PlannerCogitamus {
+			req.Planner = PlannerCogitamus
 		}
 		if req.Planner != "" {
 			// Older snapshots have no limit recorded and used one pass.
@@ -172,10 +180,14 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 		return existing, nil
 	}
 
+	if useDefault {
+		req.Planner = PlannerCogitamus
+	}
+
 	var plan []cogitamus.PlanTask
 	goalPurpose := truncateText(req.GoalPurpose, 240)
 	if req.Planner != "" {
-		plan, err = cogitamus.Plan(req.GoalPurpose)
+		plan, err = cogitamus.PlanWithConstraints(req.GoalPurpose, req.Constraints)
 		if err != nil {
 			return nil, err
 		}
@@ -466,7 +478,7 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 	m.jevOnInitSwarm(snap)
 
 	if req.Planner != "" {
-		return m.commitInitialPlan(snap, plan, started)
+		return m.commitInitialPlan(snap, plan, started, useDefault)
 	}
 	return snap, nil
 }

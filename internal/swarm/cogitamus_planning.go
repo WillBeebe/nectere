@@ -75,6 +75,7 @@ var errStalePlan = errors.New("automatic plan no longer matches the active swarm
 // the model thinks. A revised graph, steering change or failed input invalidates it.
 type planRevision struct {
 	base, after *SwarmSnapshot
+	localOnly   bool
 }
 
 func (r *planRevision) current(ls *liveSwarm) bool {
@@ -99,6 +100,10 @@ func (r *planRevision) current(ls *liveSwarm) bool {
 // The model describes work and data dependencies. Scheduling, authorization,
 // verification policy and signing remain under the existing coordinator.
 func (m *Manager) commitPlan(base *SwarmSnapshot, tasks []cogitamus.PlanTask) (*SwarmSnapshot, error) {
+	return m.commitPlanRevision(&planRevision{base: base}, tasks)
+}
+
+func (m *Manager) commitPlanRevision(rev *planRevision, tasks []cogitamus.PlanTask) (*SwarmSnapshot, error) {
 	heavy := false
 	reqs := make([]CreateTaskRequest, len(tasks))
 	for i, task := range tasks {
@@ -111,7 +116,7 @@ func (m *Manager) commitPlan(base *SwarmSnapshot, tasks []cogitamus.PlanTask) (*
 		}
 		reqs[i] = r
 	}
-	rev := &planRevision{base: base}
+	base := rev.base
 	created, err := m.createTasksBatch(base.SwarmID, base.CoordinatorConvID, reqs, rev)
 	if err != nil {
 		return nil, err
@@ -124,8 +129,8 @@ func (m *Manager) commitPlan(base *SwarmSnapshot, tasks []cogitamus.PlanTask) (*
 	return rev.after, nil
 }
 
-func (m *Manager) commitInitialPlan(root *SwarmSnapshot, tasks []cogitamus.PlanTask, started time.Time) (*SwarmSnapshot, error) {
-	snap, err := m.commitPlan(root, tasks)
+func (m *Manager) commitInitialPlan(root *SwarmSnapshot, tasks []cogitamus.PlanTask, started time.Time, localOnly bool) (*SwarmSnapshot, error) {
+	snap, err := m.commitPlanRevision(&planRevision{base: root, localOnly: localOnly}, tasks)
 	if err == nil {
 		var ready []string
 		ready, err = m.ReadyTasks(root.SwarmID)

@@ -3,9 +3,9 @@
 package cogitamus
 
 import (
-	"bytes"
 	_ "embed"
 	"encoding/binary"
+	"errors"
 	"math"
 	"sync"
 )
@@ -24,16 +24,28 @@ type network struct {
 	Bias4   [3]float32
 }
 
-var listener = sync.OnceValue(func() *network {
-	var n network
-	if len(checkpoint) != binary.Size(n) {
-		panic("invalid embedded Cogitamus listener size")
+// Load each frozen, float32-only checkpoint once. A malformed model must
+// leave the host's current routing intact, including during graph visits.
+func taperWeights[T any](raw []byte) *T {
+	var model T
+	if len(raw) != binary.Size(model) || len(raw)%4 != 0 {
+		return nil
 	}
-	if err := binary.Read(bytes.NewReader(checkpoint), binary.LittleEndian, &n); err != nil {
-		panic(err)
+	nonzero := false
+	for i := 0; i < len(raw); i += 4 {
+		v := math.Float32frombits(binary.LittleEndian.Uint32(raw[i:]))
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+			return nil
+		}
+		nonzero = nonzero || v != 0
 	}
-	return &n
-})
+	if _, err := binary.Decode(raw, binary.LittleEndian, &model); err != nil || !nonzero {
+		return nil
+	}
+	return &model
+}
+
+var listener = sync.OnceValue(func() *network { return taperWeights[network](checkpoint) })
 
 func dot(w, x []float32, bias float32) float32 {
 	for i, v := range w {
@@ -69,11 +81,10 @@ func (n *network) encode(coord int, examples lessonPair, sum *[24]float32) {
 	}
 }
 
-func logits(x, y int, secondAxis lessonPair) [3]float32 {
-	n := listener()
+func (n *network) logits(x, y int, first, second lessonPair) [3]float32 {
 	var sum [24]float32
-	n.encode(x, firstAxis, &sum)
-	n.encode(y, secondAxis, &sum)
+	n.encode(x, first, &sum)
+	n.encode(y, second, &sum)
 	var hidden [48]float32
 	for i, w := range n.Decide1 {
 		hidden[i] = max(0, dot(w[:], sum[:], n.Bias3[i]))
@@ -85,10 +96,21 @@ func logits(x, y int, secondAxis lessonPair) [3]float32 {
 	return out
 }
 
-func predict(x, y int, secondAxis lessonPair) (int, float64) {
-	scores := logits(x, y, secondAxis)
+func predict(x, y int, secondAxis lessonPair) (int, float64, error) {
+	n := listener()
+	if n == nil {
+		return 0, 0, errors.New("cogitamus: invalid embedded listener")
+	}
+	scores := n.logits(x, y, firstAxis, secondAxis)
+	return classify(scores[:])
+}
+
+func classify(scores []float32) (int, float64, error) {
 	best := 0
 	for i, score := range scores {
+		if math.IsNaN(float64(score)) || math.IsInf(float64(score), 0) {
+			return 0, 0, errors.New("cogitamus: non-finite model score")
+		}
 		if score > scores[best] {
 			best = i
 		}
@@ -97,7 +119,7 @@ func predict(x, y int, secondAxis lessonPair) (int, float64) {
 	for _, score := range scores {
 		denom += math.Exp(float64(score - scores[best]))
 	}
-	return best, 1 / denom
+	return best, 1 / denom, nil
 }
 
 // Taper decodes labels 0=keep, 1=down, 2=up. Conflicting lessons favor keep.

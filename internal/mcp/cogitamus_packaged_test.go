@@ -31,10 +31,11 @@ func TestPackagedCogitamusLatency(t *testing.T) {
 		"Explain why the telescope fogs over at dawn",
 		"Check a budget and map staffing gaps, then assess costs, then write a brief",
 		"Plan a neighborhood festival",
+		"Use ten workers for research on tidal storage for island grids",
 	}
 	for i := 0; i < 100; i++ {
 		goal := i % len(goals)
-		args := map[string]any{"title": "Local graph trial", "goal_purpose": goals[goal], "planner": "cogitamus", "guided_review": true}
+		args := map[string]any{"title": "Local graph trial", "goal_purpose": goals[goal], "guided_review": true}
 		actor := fmt.Sprintf("coord-plan-%03d", i)
 		var snap swarm.SwarmSnapshot
 		start := time.Now()

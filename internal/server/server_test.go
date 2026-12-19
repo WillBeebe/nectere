@@ -162,7 +162,7 @@ func TestServer_SwarmMCPAndHookEndpoints(t *testing.T) {
 	coordConv := "conv-coord-99"
 	sig := mcp.SignCaller(h.Token, coordConv, 1, "nex_swarm_init")
 	if out := liveCheck(t, h, ts.URL, http.MethodPost, "/api/mcp/call", map[string]any{
-		"name": "nex_swarm_init", "arguments": map[string]any{"title": "API Swarm", "goal": "Verify REST + MCP + Hooks", "_caller_conv_id": coordConv, "_caller_step_idx": 1, "_caller_sig": sig},
+		"name": "nex_swarm_init", "arguments": map[string]any{"title": "API Swarm", "goal": "Verify REST + MCP + Hooks", "planner": "manual", "_caller_conv_id": coordConv, "_caller_step_idx": 1, "_caller_sig": sig},
 	}, http.StatusOK); strings.Contains(string(out), `"isError":true`) {
 		t.Fatalf("signed nex_swarm_init failed: %s", out)
 	}

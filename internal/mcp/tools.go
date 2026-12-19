@@ -240,7 +240,7 @@ func buildToolDefinitions() []ToolDef {
 	return []ToolDef{
 		{
 			Name:        "nex_swarm_init",
-			Description: "Initialize a Two-Plane Nexum Swarm anchored on this conversation as @coordinator (creates an encrypted Nexum GoalSpec), or sprout a nested child swarm when called by an active leased parent worker (set parent_swarm_id/parent_task_name). Default permission_policy is yolo (Full Zero-HITL). Enable auto_settle=true for autonomous Nexum settlement & auto-dispatch, and use dynamic_model_policy (where parent-driven mid-task tapering for local and remote Comlink workers is enabled by default) to capture quality-safe cost savings.",
+			Description: "Initialize an encrypted Nexum swarm as @coordinator. New local roots use Cogitamus to sign a read-only task graph by default. Inspect the returned tasks before adding more. Use planner=manual to declare your own graph. Remote hosts and nested children use manual planning. Default permission_policy is yolo. Enable auto_settle for automated settlement and dispatch. The dynamic_model_policy supports parent-driven mid-task tapering for local and remote workers.",
 			Meta: map[string]any{
 				"ui": map[string]any{
 					"resourceUri": MCPAppSwarmCardURI,
@@ -253,8 +253,8 @@ func buildToolDefinitions() []ToolDef {
 			InputSchema: obj(map[string]any{
 				"title":        str("Short human-readable swarm title"),
 				"goal_purpose": str("Overarching swarm objective committed into Nexum GoalSpec"),
-				"planner":      enumStr("Optional local root planner. cogitamus immediately signs a read-only task graph. Omit for manual task creation.", swarm.PlannerCogitamus),
-				"refine_plan":  boolP("With planner=cogitamus, allow the configured loopback model to review the goal, constraints and updated signed graph in the background. Each review question may add one dependent read-only task. Empty answers leave the graph unchanged. Errors and superseded plans stop the sequence."),
+				"planner":      enumStr("New local roots default to cogitamus. The coordinator signs read-only tasks from the goal and constraints. Use manual for an empty task graph or when supplying your own tasks. Remote and nested swarms support manual only.", swarm.PlannerCogitamus, "manual"),
+				"refine_plan":  boolP("Only with explicit planner=cogitamus, allow the configured loopback model to review the goal, constraints and updated signed graph in the background. Each review question may add one dependent read-only task. Empty answers leave the graph unchanged. Errors and superseded plans stop the sequence."),
 				"refinement_passes": map[string]any{
 					"type": "integer", "minimum": 1, "maximum": swarm.MaxRefinementPasses,
 					"description": "Optional pass limit when refine_plan=true. Defaults to three passes.",

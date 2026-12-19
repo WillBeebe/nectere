@@ -19,6 +19,7 @@ const (
 	promoteOp
 	exploreOp
 	startOp
+	costOp
 )
 
 var vocabulary = nex.Hash("nectere/cogitamus/v2: taper|promote (x,y)->(class,confidence65535); explore (degree,known)*->slot; start (rank,prior+2,owned,upstream,downstream,readOnly,rework)->(profile,confidence65535)")
@@ -54,7 +55,7 @@ func deliver(sender participant, tx, rx *stream.Stream, tokens []uint16) (stream
 }
 
 func consult(reader int, request []uint16) (frame stream.Frame, err error) {
-	if len(request) == 0 || request[0] < taperOp || request[0] > startOp || reader < 0 || reader > 3 {
+	if len(request) == 0 || request[0] < taperOp || request[0] > costOp || reader < 0 || reader > 3 {
 		return frame, errors.New("cogitamus: invalid query")
 	}
 	meter := !telemetry.IsDisabled()
@@ -69,11 +70,15 @@ func consult(reader int, request []uint16) (frame stream.Frame, err error) {
 	}
 	host, model := peers[0], peers[reader+1]
 	call := fmt.Sprintf("cogitamus-%d", callSequence.Add(1))
-	hostStream, err := stream.NewV1(call, vocabulary, host.pub, model.pub)
+	bundle := vocabulary
+	if request[0] == costOp {
+		bundle = costVocabulary
+	}
+	hostStream, err := stream.NewV1(call, bundle, host.pub, model.pub)
 	if err != nil {
 		return stream.Frame{}, err
 	}
-	modelStream, err := stream.NewV1(call, vocabulary, host.pub, model.pub)
+	modelStream, err := stream.NewV1(call, bundle, host.pub, model.pub)
 	if err != nil {
 		return stream.Frame{}, err
 	}
@@ -100,6 +105,9 @@ func infer(reader int, tokens []uint16) ([]uint16, error) {
 		return nil, errors.New("cogitamus: incomplete query")
 	}
 	op := tokens[0]
+	if reader == 0 && op == costOp {
+		return predictCost(tokens[1:])
+	}
 	if reader == 0 && op == startOp {
 		label, conf, err := predictStart(tokens[1:])
 		if err != nil {
@@ -122,11 +130,17 @@ func infer(reader int, tokens []uint16) ([]uint16, error) {
 	if op == promoteOp {
 		second = caution
 	}
-	label, conf := predict(int(tokens[1]), int(tokens[2]), second)
+	label, conf, err := predict(int(tokens[1]), int(tokens[2]), second)
+	if err != nil {
+		return nil, err
+	}
 	return []uint16{op, uint16(label), uint16(conf*65535 + 0.5)}, nil
 }
 
 func policyReply(op uint16, x, y int) (int, float64, string, error) {
+	if x < 1 || x > 7 || y < 1 || y > 7 {
+		return 0, 0, "", errors.New("cogitamus: invalid controller coordinates")
+	}
 	f, err := consult(0, []uint16{op, uint16(x), uint16(y)})
 	if err != nil {
 		return 0, 0, "", err

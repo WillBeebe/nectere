@@ -1,0 +1,138 @@
+Can you help me choose a quiet desk fan for a shared office?	.needs ^options ^limits +compare
+Would a monthly bus pass save me anything if I'm in the office two days a week?	.workload ^cost >compare
+We're debating whether to keep our car or join a car share. What are we missing?	.needs ^alternative ^cost ^limits +brief
+What sort of rain gear makes sense for a ten-minute walk to school?	.needs ^options >synthesize
+Help me pick a way to store family photographs for the next twenty years.	.needs ^options >limits +tradeoffs >synthesize
+Which of these two rental listings looks better for someone working nights?	.needs .data +compare >brief
+Should we add another pickup day or keep the current schedule?	.data ^workload ^alternative +tradeoffs >brief
+Is a countertop dishwasher worth the lost space in a studio apartment?	.needs ^alternative ^cost +synthesize
+Need a low-maintenance ground cover for a shady patch where the dog runs.	.needs ^options >limits >synthesize
+What should I use to organize a neighborhood tool library if nobody wants to maintain software?	.needs ^options >compare >synthesize
+Talk me through the pros and cons of a four-day workweek for our reception desk.	.workload ^alternative >tradeoffs >explain
+Can paper sign-up sheets handle our next event or should we move online?	.workload ^alternative ^limits +brief
+I need to get a large painting across town without a car.	.needs ^options >synthesize
+Is it time to replace our aging coffee grinder or get the burrs changed?	.data ^options >cost +compare >synthesize
+What makes a sourdough starter rise and then fall?	.flow >explain
+Why is the moon sometimes out before dinner?	.trace >explain
+Give me a plain-language example of the difference between mean and median.	.trace >explain
+How does the water get back up to the clouds?	.flow >explain
+I keep mixing up a project milestone and a deliverable. Can you show me both in one example?	.compare >trace >explain
+What happens to a library book after I drop it in the overnight bin?	.flow >explain
+How do I read the repeat signs on this sheet music?	.contract >trace >explain
+Explain how a single purchase changes a running average on a spreadsheet.	.trace >explain
+Why do some fabrics dry so much faster than others?	.survey >explain
+Does the order of operations matter when all I'm doing is adding and subtracting?	.trace >check >explain
+What's a practical way to tell a planet from a star with the naked eye?	.compare >limits >explain
+Show me why my measure of average waiting time can look better even when every queue got slower.	.trace >check >explain
+Could you walk me through it?	.clarify >scope
+What's the best one?	.clarify >needs
+Is it ready to go?	.clarify >gates
+Do the same comparison again with the new figures.	.clarify >data >compare
+I need a plan by tomorrow.	.clarify >scope
+Something's off. What changed?	.clarify >change
+How much would that set us back?	.clarify >cost
+Can you double-check this for me?	.clarify >check
+What does it mean for the rest of us?	.clarify >explain
+Which should we retire first, and why?	.clarify >needs >compare
+I can't get the thing to turn on.	.clarify >diagnose
+Help me understand the evidence for spacing practice sessions rather than cramming.	.scope ^sources >compare >limits >explain
+Does putting plants in a classroom noticeably affect student attention?	.scope ^sources >confounders >synthesize
+Can you check the claim that most of what we communicate is body language?	.sources >check >limits >explain
+Where did this often-quoted figure for food waste come from, and what did it actually count?	.sources >trace >check >explain
+What do field studies say about whether countdown signs make waiting for a bus feel shorter?	.scope >sources >limits >synthesize
+I'd like a short evidence brief on later school start times, with special attention to rural districts.	.scope ^sources >confounders >limits >brief
+Do studies on open-plan offices distinguish interruptions from background noise?	.sources >compare >synthesize
+Read the supplied papers and flag any conclusions that go further than the results.	.sources >data >check >review
+Are there independent replications of the finding in this abstract?	.sources >survey >check >synthesize
+Is it true people remember handwritten notes better? Talk me through how strong the evidence is.	.sources >confounders >limits >explain
+Give me the strongest case for and against letting a lawn grow long through spring, based on actual studies.	.scope >sources >tradeoffs >brief
+How much of the apparent increase in bird sightings could just be more people reporting them?	.data .workload +confounders >synthesize
+Can you reconcile the conflicting estimates of commuter cycling in these two reports?	.sources >mapping >compare >explain
+Does our survey support the headline that customers want longer hours?	.data .scope +check >limits >review
+I want to know if the article's chart tells the same story as the original data.	.sources >data >compare >review
+How convincing is the claim that a shorter checkout form caused the increase in sales?	.change .data +confounders >check >brief
+Our shared calendar keeps showing two copies of recurring meetings. Where should we look first?	.flow .data +diagnose >synthesize
+Printer feeds blank pages only when I print from the upstairs computer.	.trace >compare >diagnose >repair
+My bread keeps splitting along the bottom instead of the score. What should I try next time?	.data >diagnose >repair
+Why does the bike make a clicking sound only on the smallest rear cog?	.flow >diagnose >explain
+Every time I refresh, the filter resets but the address bar still shows my choice. Find the disconnect.	.contract .flow +diagnose >repair >validate
+The weekly digest has gone out twice since the clocks changed. Can you trace it?	.timeline ^change ^traces +flow >cause >repair
+A customer's last message disappears when they reopen a support conversation. Where is it getting lost?	.trace >flow >diagnose >synthesize
+Totals agree on screen but the export is off by a cent. What's the smallest fix?	.contract >trace >diagnose >repair >validate
+The nightly import hangs at the same row every time, even on a fresh copy.	.data >trace >diagnose >repair
+Why does the dashboard show yesterday's date for the first hour after midnight?	.flow >trace >diagnose >explain
+The order queue backed up at noon and cleared itself by half past. Can you reconstruct what happened?	.timeline ^traces ^change +confounders >cause >explain
+We had a brief wave of empty search results around the release. Was the release responsible?	.timeline ^change ^traces +confounders >cause >brief
+Write up yesterday's outage for the team and suggest one preventive change.	.timeline ^traces ^change +cause >repair >brief
+Thirty minutes of tracking data are missing from the reports. Can we tell if collection stopped or reporting broke?	.timeline .flow +traces >diagnose >check >synthesize
+There were two spikes in rejected uploads overnight. Do they have the same cause?	.timeline ^traces ^change +compare >diagnose >synthesize
+Walk me through how a saved draft could come back after it was deleted.	.flow >fault >trace >explain
+Our chart turned flat after the reporting update but orders are still arriving. What went wrong?	.change .data +flow >diagnose >repair
+When I drag an item to the bottom it ends up one slot too high. Please find a fix and a regression case.	.trace >diagnose >repair >validate
+Why are receipts only missing for orders that were edited before payment?	.flow >compare >diagnose >explain
+What's a fair way to benchmark two ways of resizing photos?	.workload ^baseline ^variants +measure
+Figure out whether the slow part of opening a workspace is disk access or drawing the first view.	.workload >baseline >traces >diagnose
+How should we measure whether preloading actually helps on a slow connection?	.scope ^workload >baseline =variants +measure >gates
+Is it worth caching the category list if it changes every few minutes?	.workload ^baseline ^alternative +cost >tradeoffs >brief
+Design a repeatable stress test for the checkout queue during a ticket sale.	.workload ^variants ^gates +design >validate
+How many simultaneous readers can the document viewer sustain before scrolling stutters?	.workload ^gates ^variants +measure >synthesize
+The latest build feels sluggish. Do the timings back that up?	.data >baseline >compare >confounders >synthesize
+Plan a speed comparison that won't accidentally give the second run a warm cache advantage.	.workload ^baseline ^confounders +variants >measure
+Would larger batches lower processing time enough to justify the extra memory?	.workload ^baseline ^variants +measure >tradeoffs >brief
+How can we get the morning report under a minute without changing its numbers?	.contract .baseline +traces >diagnose >design >validate >measure
+Is rendering a thousand rows at once really the bottleneck here?	.workload >baseline >traces >variants >measure >synthesize
+We need a performance budget for the tablet version before the pilot.	.workload >baseline >gates >brief
+Review these timing results for unfair comparisons.	.data >workload >confounders >review
+The median is fine but the slowest requests take forever. What explains the gap?	.traces ^workload ^confounders +diagnose >explain
+Can we compare the battery impact of polling every minute with refreshing on demand?	.workload ^baseline ^variants +measure >compare
+Move the address field into separate street and unit fields without breaking old exports.	.contract ^compat ^mapping +coexist >validate >runbook
+What would it take to switch our booking system from local timestamps to universal time?	.contract ^compat ^mapping +limits >runbook
+We want to retire the old mobile sync format. How will we know it's safe?	.contract ^compat ^data +gates >runbook
+How do we transfer the shared archive to a different storage service while people are still adding files?	.needs ^mapping ^limits +coexist >validate >runbook
+Can we rename this event in stages so existing dashboards keep counting it?	.contract ^compat ^mapping +coexist >gates >runbook
+Check whether the proposed change to default sort order would break any callers.	.contract ^change ^compat +validate >review
+Draft a cutover plan for moving the help desk from email folders to tickets.	.flow ^mapping ^needs +coexist >gates >runbook
+We need to consolidate two product catalogs without losing links to discontinued items.	.contract ^mapping ^compat +design >validate >runbook
+Should we support both file extensions for a while or switch everyone at once?	.compat .data +options >tradeoffs >brief
+Show how a single old invoice would look in the new format.	.contract >mapping >trace
+Map our old status codes onto the new ones and call out anything that doesn't fit.	.contract >mapping >limits >review
+How do we replace the weekly spreadsheet import with a live feed and still have a way back?	.contract ^mapping ^limits +coexist >gates >runbook
+Which steps can we take before everyone upgrades their desktop client?	.contract >compat >coexist >synthesize
+The new editor saves a richer document format. What happens when an older client opens and saves it?	.contract ^compat ^trace +fault >explain
+Look over this cancellation flow for cases where a customer could be charged after cancelling.	.contract >flow >normal =fault +coverage >review
+Are the tests for the waiting list actually exercising the promotion rules?	.contract >normal =fault +coverage >review
+Give me test cases for a date picker that lets the user choose a range across months.	.contract ^normal ^fault +validate
+Check that the merge preserves the order of items with equal scores.	.contract >trace >validate >review
+What could go wrong if someone closes the laptop halfway through a download?	.flow >fault >limits >explain
+Read the patch and point out any behavior changes that aren't in the release notes.	.change .contract +compare >review
+Can you trace the refund logic from the button all the way to the account balance?	.flow >trace >explain
+I want a second pair of eyes on the retry loop, especially what happens after the final attempt.	.flow ^normal ^fault +review
+Does the new filter still include records with no assigned owner?	.contract .change +trace >check >synthesize
+What cases did we miss in the tests for recurring events?	.contract ^normal ^fault +coverage >synthesize
+Would you sign off on this update given the test report and the two open defects?	.gates .data .fault +limits >brief
+Review the draft instructions against what the setup wizard actually does.	.contract .flow +compare >review
+How would you test undo and redo after a user edits two tabs at once?	.flow ^normal ^fault +validate
+Walk through the example in the guide and tell me where a beginner might get stuck.	.trace >limits >review
+Identify any assumptions in this parser that don't match the file format spec.	.contract .flow +compare >review
+Check the logic for returning borrowed equipment early, late, or without all the accessories.	.contract >flow >normal =fault +review
+Do we cover the case where saving works but the confirmation never arrives?	.flow >fault >coverage >synthesize
+We have room for one more feature this quarter. How should we choose between offline drafts and shared templates?	.scope ^data ^cost +compare >brief
+People abandon onboarding at the team invitation step. What should we change first?	.flow .data +diagnose >design >validate >synthesize
+Would a reminder the day before pickup reduce unclaimed orders? Sketch a small trial.	.scope ^baseline ^confounders +variants >gates >design
+What should count as a successful first week for a new user of a budgeting app?	.needs >flow >gates >explain
+Help us decide whether to put a search box on the home screen.	.needs .data +alternative >tradeoffs >brief
+Design a way for volunteers to swap shifts without creating gaps in coverage.	.needs ^flow ^limits +design >validate
+Can we simplify our settings screen for first-time users while keeping advanced controls easy to find?	.needs .flow +options >compare >design >validate
+What would a useful weekly summary look like for someone running a small repair shop?	.needs >data >design >trace
+Should our app save automatically or wait for a deliberate save?	.needs ^options >fault >tradeoffs >brief
+The pilot got good comments but hardly anyone came back. Should we expand it?	.scope .data +confounders >gates >brief
+Set criteria for opening the beta beyond the current group of twenty testers.	.scope ^data ^limits +gates
+We want to reduce unnecessary alerts. Which ones should be bundled?	.data .needs +mapping >limits >synthesize
+Propose a simple way to let a parent book spots for several children in one go.	.needs >flow >design >trace >validate
+Which would tell us more about the new layout, a short user interview or a click test?	.scope >options >tradeoffs >synthesize
+How do we tell whether users are finishing faster because the workflow improved or because the easy cases grew?	.data >workload >confounders >variants >measure >explain
+Sketch a rollout for the new navigation with a clear point at which we'd switch back.	.change ^limits ^baseline +gates >runbook
+What are the pros and cons of allowing edits after a poll has closed?	.contract >alternative >limits >tradeoffs
+Can you read these interviews and pull out one problem worth solving next?	.data >needs >compare >synthesize
+I have ten minutes with the team. Give me the case for keeping our current inventory process.	.flow ^cost ^alternative +tradeoffs >brief
+Does this proposal address the issues from last month's retrospective?	.needs .design +mapping >review

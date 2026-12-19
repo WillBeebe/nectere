@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/cogitamus"
+	"github.com/WillBeebe/nectere/internal/decisions"
 )
 
 func TestCogitamusRetry(t *testing.T) {
@@ -379,4 +380,52 @@ func TestCogitamusRefinementPause(t *testing.T) {
 	noErr(t, err)
 	next, _, outcome := f.mgr.refinePlanOnce(t.Context(), f.snap, 2)
 	wantTrue(t, next == nil && outcome == "stale" && calls.Load() == 0, "obsolete head spent a model call")
+}
+
+func TestDefaultPlanStaysLocal(t *testing.T) {
+	for _, mode := range []string{"", "1", "shadow"} {
+		t.Run("cost_"+mode, func(t *testing.T) {
+			t.Setenv("NECTERE_COGITAMUS_COST_ROUTER", mode)
+			var mu sync.Mutex
+			var requests []decisions.CreateDecisionRequest
+			runner := newTestJevRunner(t, defaultJevAnswerTransport(&mu, &requests))
+			defer runner.Close()
+			h := newTestHarness(t, withStoppedWatchdog())
+			defer h.mgr.Close()
+			h.mgr.SetJevRunner(runner)
+			h.mgr.SetDecisionsRunner(runner)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			countCalls := func() int {
+				t.Helper()
+				noErr(t, h.mgr.flushJevHooks(ctx), "queued hooks")
+				noErr(t, runner.Flush(ctx), "observations")
+				mu.Lock()
+				defer mu.Unlock()
+				return len(requests)
+			}
+			req := InitSwarmRequest{CoordinatorConvID: "default-local", GoalPurpose: "Audit authorization and signature enforcement", DefaultPlanner: true}
+			s, err := h.mgr.InitSwarm(ctx, req)
+			noErr(t, err, "default root")
+			if n := countCalls(); n != 0 || len(s.Tasks) < 2 || len(s.Members) != 1 || s.AutoDispatch {
+				t.Fatalf("default spawned work or submitted a paid hook: %d requests, %d tasks, %d members", n, len(s.Tasks), len(s.Members))
+			}
+			if mode != "" {
+				rows, err := runner.Store().ListJoinedEvaluations(ctx, decisions.ScorecardFilter{Hook: decisions.HookCostRouter})
+				noErr(t, err, "read local observations")
+				if len(rows) == 0 || rows[0].Observation.Model != cogitamus.CostModelID() {
+					t.Fatal("missing local cost observation")
+				}
+			}
+			// A positive control proves a configured hook was actually wired.
+			req.CoordinatorConvID = "explicit-plan"
+			req.DefaultPlanner = false
+			req.Planner = PlannerCogitamus
+			_, err = h.mgr.InitSwarm(ctx, req)
+			noErr(t, err, "explicit root")
+			if countCalls() == 0 {
+				t.Fatal("explicit plan lost its configured shadow hooks")
+			}
+		})
+	}
 }

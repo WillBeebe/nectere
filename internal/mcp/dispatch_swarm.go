@@ -30,6 +30,11 @@ func (e *Executor) dispatchSwarmInit(ctx context.Context, callerConvID, callerRo
 		}
 		return e.dispatchRemoteSwarmInit(ctx, hostPeer, callerConvID, req)
 	}
+	// BuildInitSwarmRequest is also used by the remote relay. Opt in only
+	// here, after routing locally. The manager detects implicit child
+	// requests and retries before applying this default to a new root.
+	_, specified := args["planner"]
+	req.DefaultPlanner = !specified && req.ParentSwarmID == "" && req.ParentTaskName == ""
 	snap, err := e.Swarms.InitSwarm(ctx, req)
 	if err != nil {
 		return nil, "", err
@@ -979,6 +984,17 @@ func BuildInitSwarmRequest(args map[string]any, callerConvID, callerRootConvID s
 			} else {
 				parentMidTaskComlink = &b
 			}
+		}
+	}
+	// Manual is the wire spelling of the manager's existing zero-value
+	// planner. Keep that representation for child and remote requests.
+	if raw, specified := work["planner"]; specified {
+		switch raw {
+		case "manual":
+			delete(work, "planner")
+		case swarm.PlannerCogitamus:
+		default:
+			return swarm.InitSwarmRequest{}, errors.New("unknown planner, expected cogitamus or manual")
 		}
 	}
 	var req swarm.InitSwarmRequest

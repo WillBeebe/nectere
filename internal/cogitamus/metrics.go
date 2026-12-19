@@ -13,7 +13,7 @@ type operationMeter struct {
 	errors    atomic.Uint64
 }
 
-var operations [startOp + 1]operationMeter
+var operations [costOp + 1]operationMeter
 var readersInFlight atomic.Int64
 var peakInFlight atomic.Int64
 var voteRounds atomic.Uint64
@@ -75,14 +75,14 @@ func endConsult(op uint16, start time.Time, err error) {
 // Stats counts protocol exchanges by operation without retaining call IDs or
 // per-worker labels. Weight sizes describe the embedded payload only.
 func Stats() RuntimeStats {
-	s := RuntimeStats{Operations: make(map[string]OperationStats, 4), ListenerWeightBytes: len(checkpoint), StartWeightBytes: len(startCheckpoint),
+	s := RuntimeStats{Operations: make(map[string]OperationStats, 5), ListenerWeightBytes: len(checkpoint), StartWeightBytes: len(startCheckpoint),
 		GraphReadoutBytes: len(graphWeights), GraphReaders: 3, InFlight: readersInFlight.Load(), PeakInFlight: peakInFlight.Load(),
 		VoteRounds: voteRounds.Load(), DividedVotes: dividedVotes.Load()}
 	s.NativeKeepComparisons = make(map[string]uint64, len(nativeKeepComparisons))
 	for i, action := range []string{"keep", "taper_thinking", "taper_model", "escalate"} {
 		s.NativeKeepComparisons[action] = nativeKeepComparisons[i].Load()
 	}
-	for op, name := range map[uint16]string{taperOp: "taper", promoteOp: "promotion", exploreOp: "explore", startOp: "start"} {
+	for op, name := range map[uint16]string{taperOp: "taper", promoteOp: "promotion", exploreOp: "explore", startOp: "start", costOp: "cost"} {
 		m := &operations[op]
 		s.Operations[name] = OperationStats{SignedRoundTrip: m.calls.Snapshot(), Inference: m.inference.Snapshot(), Errors: m.errors.Load()}
 	}

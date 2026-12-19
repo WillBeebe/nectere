@@ -18,7 +18,7 @@ func TestPlanInference(t *testing.T) {
 		graph string
 	}{
 		{"Please prototype a frost alarm for a vineyard", "survey validate design(1,2)"},
-		{"Compare monorails and gondolas", "survey scope compare(1,2)"},
+		{"Compare monorails and gondolas", "scope survey(1) survey(1) compare(2,3) synthesize(4)"},
 		{"Reproduce intermittent subtitle jitter and fix the timestamp drift", "diagnose repair(1)"},
 		{"Inspect the timetable and measure station occupancy", "survey measure synthesize(1,2)"},
 		{"Inspect the timetable and measure its readability", "survey measure(1)"},
@@ -27,7 +27,7 @@ func TestPlanInference(t *testing.T) {
 		{"Collect traces then design a remedy and test it", "survey design(1) validate(2)"},
 		{"Measure the tides then inspect buoys and collect samples, then summarize results", "measure survey(1) survey(1) synthesize(2,3)"},
 		{"Audit 3.14/alpha.go; inspect X.Y; summarize findings", "survey survey synthesize(1,2)"},
-		{"Fix the port 2222 timeout", "diagnose validate repair(1,2)"},
+		{"Fix the port 2222 timeout", "scope survey(1) measure(1) validate(1) diagnose(2,3,4) repair(5)"},
 		{"Review “collect parts then deploy”, then draft a memo", "validate explain(1)"},
 		{"今朝の空を彩る鳥の歌", "scope synthesize(1)"},
 	} {

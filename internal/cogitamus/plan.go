@@ -56,6 +56,15 @@ var deliverables = [roleCount]struct{ name, brief, acceptance string }{
 // original subject and receive a scoping task. It cannot infer arbitrary
 // unstated constraints, authorize writes or replace a coordinator's review.
 func Plan(goal string) ([]PlanTask, error) {
+	return PlanWithConstraints(goal, "")
+}
+
+// PlanWithConstraints carries the explicit limits into both the decoder and
+// the assignments. The host retains the complete goal and constraints.
+func PlanWithConstraints(goal, constraints string) ([]PlanTask, error) {
+	if !utf8.ValidString(constraints) {
+		return nil, errors.New("planner requires UTF-8 constraints")
+	}
 	if len(goal) > 4096 || !utf8.ValidString(goal) {
 		return nil, errors.New("planner requires a UTF-8 goal of up to 4096 bytes")
 	}
@@ -68,13 +77,23 @@ func Plan(goal string) ([]PlanTask, error) {
 	if goal == "" {
 		return nil, errors.New("planner requires a nonempty goal")
 	}
+	constraints = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, constraints))
+	constraints = planExcerpt(constraints, 90)
 	clauses := planDecoder().clauses(goal)
 	var tasks []PlanTask
 	var leaves []string
-	emit := func(role planRole, subject string, deps []string) {
-		spec := deliverables[role]
-		name := fmt.Sprintf("cg_%02d_%s", len(tasks)+1, spec.name)
+	emit := func(spec assignment, subject string, deps []string) {
+		role := spec.role
+		name := fmt.Sprintf("cg_%02d_%s", len(tasks)+1, deliverables[role].name)
 		prefix := "Read only. " + spec.brief + " for “"
+		if constraints != "" {
+			spec.acceptance = planExcerpt(spec.acceptance, 229-len(" Limits: ")-len(constraints)) + " Limits: " + constraints
+		}
 		task := PlanTask{
 			Name:       name,
 			Purpose:    prefix + planExcerpt(subject, 229-len(prefix)-len("”")) + "”",
@@ -85,29 +104,17 @@ func Plan(goal string) ([]PlanTask, error) {
 		leaves = slices.DeleteFunc(leaves, func(leaf string) bool { return slices.Contains(task.DependsOn, leaf) })
 		leaves = append(leaves, name)
 	}
-	if len(clauses) == 1 {
-		// Single requests have no explicit graph. Expand the predicted
-		// objective into independent prerequisites and their consumer.
-		role := clauses[0].role
-		switch role {
-		case design, diagnose:
-			emit(survey, goal, nil)
-			emit(validate, goal, nil)
-		case repair:
-			emit(diagnose, goal, nil)
-			emit(validate, goal, nil)
-		case compare:
-			emit(survey, goal, nil)
-			emit(scope, goal, nil)
-		case measure, validate:
-			emit(scope, goal, nil)
-		case scope, survey:
-			emit(role, goal, nil)
-			role = synthesize
-		default:
-			emit(survey, goal, nil)
+	first := clauses[0]
+	// Decode one objective with its requested conclusion. Explicitly ordered
+	// follow-ups remain separate even when they ask for a recommendation.
+	if len(clauses) == 1 || (len(clauses) == 2 && clauses[1].link == implicit &&
+		((investigation.MatchString(first.subject) && conclusion.MatchString(clauses[1].subject)) ||
+			(!first.imperative && !strings.Contains(first.subject, ";")))) {
+		c := interpret(goal, first.role)
+		tokens := c.actions(constraints)
+		for i, tok := range tokens {
+			emit(actionFor(tok[1:]), c.subject(tok[1:]), graphDeps(tok, tasks, leaves, i == len(tokens)-1))
 		}
-		emit(role, goal, leaves)
 		return tasks, nil
 	}
 
@@ -118,12 +125,25 @@ func Plan(goal string) ([]PlanTask, error) {
 		if c.link == sequential {
 			frontier = slices.Clone(leaves)
 		}
+		// An explicit worker count can also prefix a longer workflow.
+		// Reserve space for all later instructions and a possible join.
+		if i == 0 {
+			ctx := interpret(c.subject, c.role)
+			if ctx.team > 0 && slices.Contains(ctx.markers, "@team") {
+				ctx.team = min(ctx.team, 12-len(clauses))
+				ops := ctx.actions(constraints)
+				for _, op := range ops[:len(ops)-1] {
+					emit(actionFor(op[1:]), ctx.topic, nil)
+				}
+				continue
+			}
+		}
 		deps := frontier
 		if i > 0 && c.link == implicit {
-			if c.role == synthesize {
+			if c.role == synthesize || (len(leaves) > 1 && (c.role == compare || collective.MatchString(c.subject))) {
 				deps = leaves
 			} else if planDecoder().follows(clauses[i-1].role, c.prediction) {
-				deps = []string{tasks[i-1].Name}
+				deps = []string{tasks[len(tasks)-1].Name}
 			}
 		}
 		subject := c.subject
@@ -132,10 +152,10 @@ func Plan(goal string) ([]PlanTask, error) {
 		if c.imperative && len(strings.Fields(subject)) == 1 {
 			subject = goal
 		}
-		emit(c.role, subject, deps)
+		emit(actionFor(deliverables[c.role].name), subject, deps)
 	}
 	if len(leaves) > 1 {
-		emit(synthesize, goal, leaves)
+		emit(actionFor("synthesize"), goal, leaves)
 	}
 	return tasks, nil
 }
@@ -151,6 +171,13 @@ func planExcerpt(subject string, budget int) string {
 	}
 	return strings.TrimSpace(s[:i]) + "…"
 }
+
+var (
+	investigation = regexp.MustCompile(`(?i)\b(research|explore|investigate|study|why)\b`)
+	conclusion    = regexp.MustCompile(`(?i)\b(recommend|choose|select|fix|remedy|mitigate)\b`)
+	nounPhrase    = regexp.MustCompile(`(?i)^(?:daylight saving|load balancing|power consumption|error handling|test coverage|service availability|build times|time zones|design patterns|change management|release notes|time limits?)\b`)
+	collective    = regexp.MustCompile(`(?i)\b(both|together|combined|findings|results|them|their|those|these)\b`)
+)
 
 type relation int
 
@@ -170,7 +197,7 @@ type clause struct {
 // filenames, decimals and quoted fragments. Limit decoding to 11 clauses
 // plus one possible join. The signed goal retains all text.
 var connector = regexp.MustCompile(`(?i)"[^"]*"|“[^”]*”|\x60[^\x60]*\x60|` +
-	`[,.;]?\s+(?:(?:and\s+)?(?:then|in parallel|independently)|next|afterwards|finally|meanwhile|while|and|also)\s+|[;\n]+|[,.!?]\s+`)
+	`[,.;]?\s+(?:(?:and\s+)?(?:then|in parallel with|in parallel|independently)|next|afterwards|finally|meanwhile|while|and|also|followed by|after that|subsequently|in parallel with|separately|simultaneously)\s+|[;\n]+|[,.!?]\s+`)
 
 func (n *planNetwork) clauses(goal string) []clause {
 	var clauses []clause
@@ -182,7 +209,7 @@ func (n *planNetwork) clauses(goal string) []clause {
 			return
 		}
 		pred := n.predictRole(text)
-		if len(clauses) > 0 && link == implicit && !pred.imperative {
+		if len(clauses) > 0 && link == implicit && (!pred.imperative || nounPhrase.MatchString(text)) {
 			clauses[len(clauses)-1].subject = strings.TrimSpace(goal[priorStart:end])
 			return
 		}
@@ -199,9 +226,9 @@ func (n *planNetwork) clauses(goal string) []clause {
 		appendSpan(pos[0])
 		start = pos[1]
 		switch sep {
-		case "then", "and then", "next", "afterwards", "finally":
+		case "then", "and then", "next", "afterwards", "finally", "followed by", "after that", "subsequently":
 			link = sequential
-		case "in parallel", "and in parallel", "meanwhile", "independently", "and independently", "while":
+		case "in parallel", "and in parallel", "meanwhile", "independently", "and independently", "while", "separately", "in parallel with", "simultaneously":
 			link = parallel
 		default:
 			link = implicit

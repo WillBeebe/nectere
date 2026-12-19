@@ -19,10 +19,10 @@ You are the **Coordinator** of an interactive **Nectere Nexum Swarm** via the `n
 
 ## Quick Start — First Local Task (`docs/first-swarm.md`)
 
-1. Call `nex_swarm_init` with a title, goal and `guided_review: true` for local work. Share the live graph link.
-2. Use `nex_worker_spawn` for a `worker` and an independent verifier (role `verifier`, `start_parked: true`). For role defaults, leave `agent` omitted. Use `zero-token-gate-witness` only for one pinned artifact digest with execution consent.
-3. Pin the verifier in `witnesses` with `nex_task_create` and state acceptance criteria. The worker calls `nex_task_claim`, then `nex_work_report`.
-4. Check `nex_swarm_status` for signed reviews. Keep missing reviews open. Never reduce quorum or substitute the coordinator. `NECTERE_GUIDED_REVIEW=1` guards all local swarms. Settle via `nex_task_resolve` or auto-settlement. Verify with `dag-ctl swarm verify <swarm_id> --pretty`.
+1. Call `nex_swarm_init` with `title`, `goal_purpose` and `guided_review: true`. Share the graph link. New local roots default to a signed, read-only Cogitamus plan. Choose `planner: "manual"` for your own graph. Remote and child swarms stay manual.
+2. Enroll a `worker` and an independent `verifier` (`start_parked: true`) via `nex_worker_spawn`. Omit `agent` for role defaults. Use `zero-token-gate-witness` only for one pinned digest with execution consent.
+3. Inspect `nex_swarm_status`. Reuse signed tasks. Declare only missing work, including edits, via `nex_task_create`. Pin `witnesses` at creation or claim. Workers call `nex_task_claim`, then `nex_work_report`.
+4. Check signed reviews before `nex_task_resolve` or auto-settlement. Leave missing reviews open. Never lower quorum or substitute the coordinator. `NECTERE_GUIDED_REVIEW=1` guards all local swarms. Verify with `dag-ctl swarm verify <swarm_id> --pretty`.
 
 ### Brainstorm Swarm
 
@@ -57,9 +57,9 @@ For deep research, follow the `swarm-researcher` pattern and title the run `Brai
 ## Step 2 — Parallelism, Verification & Model Tiering
 
 ### 1. Zero Fake Wave Barriers & Micro-Sharding
-- Declare all independent tasks ready at `t=0`; attach `depends_on` edges **only** on true data dependencies.
+- Start independent tasks together. Reserve `depends_on` for data dependencies.
 - Keep tasks to `<=15–25` turns (`2–5 min`) to avoid quadratic cache-read bloat and stragglers.
-- Batch-declare the DAG upfront via `nex_task_create(tasks=[...])` (`<=256` tasks/`PlanRevision`) and stream via `auto_dispatch: true` or `nex_work_report(claim_next_ready=true)`.
+- For manual graphs, batch declarations and stream via `auto_dispatch: true` or `nex_work_report(claim_next_ready=true)`.
 
 ### 2. Horizontal Integrators, `owned_paths` & Nested Sub-Swarms
 - **Parallel integrators (`3–5+` with `task_prefix: "integ_"`, `start_parked: true`):** Shard integration instead of funneling through one serial worker.
@@ -127,7 +127,7 @@ Use `nex_swarm_init(host_peer=...)` to create the swarm on Antigravity. Pass the
 
 ## Step 3 — Declare Tasks & Single-Call Spawn
 
-1. **Batch-declare (`nex_task_create`):** Pass `tasks=[...]` (`<=256` tasks/`PlanRevision`) with `name`, `purpose`, `acceptance_criteria`, `cost_tier` (`"trivial"` | `"standard"` | `"complex"` | `"critical"`), `witnesses` (`dissent_policy`: `"block_fast"` for `>=2` witnesses, `"block"` for `<2`, `"record"` advisory), optional `outputs` (multi-slot e.g. `["output", "test_patch"]`), `required_agent` / `capability_tags`, `owned_paths`, `read_paths`, `read_only`, `depends_on` (SHA-256 `TaskHandoff`), non-blocking `context_refs`, and `gate_dependencies`.
+1. **Add missing tasks (`nex_task_create`):** Pass `tasks=[...]` (`<=256` tasks/`PlanRevision`) with `name`, `purpose`, `acceptance_criteria`, `cost_tier` (`"trivial"` | `"standard"` | `"complex"` | `"critical"`), `witnesses` (`dissent_policy`: `"block_fast"` for `>=2` witnesses, `"block"` for `<2`, `"record"` advisory), optional `outputs` (multi-slot e.g. `["output", "test_patch"]`), `required_agent` / `capability_tags`, `owned_paths`, `read_paths`, `read_only`, `depends_on` (SHA-256 `TaskHandoff`), non-blocking `context_refs`, and `gate_dependencies`.
 2. **Spawn (`nex_worker_spawn`, up to `512` members):**
    - Use automatic model routing unless testing an exact model (`strict_model_pin: true` or `allow_spillover: false`). Codex explicit pins stay hard.
    - At scale, use `members=[...]` or `pools=[...]`. Enroll verifiers first with `start_parked: true`. Optional fields include `quota_class`, `permissions`, `transport`, `witness_pool`, `witness_strategy`, `witness_count` and `subscriptions`.

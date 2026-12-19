@@ -1263,6 +1263,11 @@
     const status = sw.status || '';
     const title = sw.title || '';
     const goal = sw.goal_purpose || '';
+    const remoteRun = isRemoteSwarm(sw);
+    const awaitingTasks = status === 'active' && !tasks.length && !Object.keys(sw.tasks || {}).length;
+    const localPlan = awaitingTasks && !remoteRun && sw.planner === 'cogitamus';
+    const proposal = localPlan && Array.isArray(sw.plan_preview) ? sw.plan_preview : [];
+    const previewKey = localPlan ? JSON.stringify(proposal) : '';
     const readyLen = Array.isArray(v.activeSwarmReady) ? v.activeSwarmReady.length : 0;
     const modelsLen = Array.isArray(v.models) ? v.models.length : 0;
     const treeKeyRaw = v.swarmTreeKey || '';
@@ -1286,7 +1291,7 @@
     if (
       gc && gc.graphId === graphId
       && gc.swRef === sw && gc.boardSeq === boardSeq && gc.updatedAt === updatedAt
-      && gc.status === status && gc.title === title && gc.goal === goal
+      && gc.status === status && gc.title === title && gc.goal === goal && gc.previewKey === previewKey
       && gc.tasksRef === sw.tasks && gc.tasksLen === tasks.length
       && gc.accordsRef === sw.accords && gc.accordsLen === accords.length
       && gc.membersRef === sw.members && gc.attentionRef === sw.attention
@@ -1331,7 +1336,6 @@
       modelsSigCache = { ref: v.models, len: modelsLen, sig: modelsSig };
     }
     const liveHash = buildGraphLiveHash(sw, tasks, accords, v.activeSwarmReady);
-    const remoteRun = isRemoteSwarm(sw);
     const remoteHost = swarmHostLabel(sw);
     const coordConv = remoteRun ? '' : String(sw.coordinator_conversation_id || '').trim();
     const coordMember = Object.values(sw.members || {}).find((m) => m?.role === 'coordinator') || null;
@@ -1339,13 +1343,13 @@
     const coordSig = `${remoteRun ? 1 : 0}:${remoteHost}:${coordConv}:${coordMember?.name || ''}:${coordMember?.state || ''}:${coordMember?.model_enum || ''}:${coordMember?.model_label || ''}:${sw.lineage?.depth || 0}:${sw.lineage?.parent_swarm_id || ''}:${sw.lineage?.root_swarm_id || ''}:${sw.lineage?.parent_member || ''}`;
     const originSig = origin ? `${origin.swarmId}:${origin.convId}:${origin.title}:${origin.status}` : '';
     const graphKey = [
-      sw.swarm_id, boardSeq, updatedAt, status, title, goal,
+      sw.swarm_id, boardSeq, updatedAt, status, title, goal, previewKey,
       coordSig, originSig, progressStyle, scope, orientation, iconPack, uiScale,
       finalUsageSig, readyKey, attnKey, treeKey, finalChildSig, finalSubExpSig, finalFoldExpSig, tasks.length, accords.length,
       modelsSig, liveHash,
     ].join('#');
     const cacheMeta = {
-      swRef: sw, boardSeq, updatedAt, status, title, goal,
+      swRef: sw, boardSeq, updatedAt, status, title, goal, previewKey,
       tasksRef: sw.tasks, tasksLen: tasks.length, accordsRef: sw.accords, accordsLen: accords.length,
       membersRef: sw.members, attentionRef: sw.attention, readyRef: v.activeSwarmReady, readyLen,
       progressStyle, scope, orientation, iconPack, uiScale,
@@ -1503,7 +1507,6 @@
       };
     };
     let anchorKey = '';
-    const awaitingTasks = sw.status === 'active' && !Object.keys(sw.tasks || {}).length;
     if (nodes.length > 0 && !awaitingTasks && (coordConv || remoteRun)) {
       const nodeKeys = new Set(nodes.map((n) => n.key));
       const hasIncoming = new Set();
@@ -1530,13 +1533,22 @@
         modelBadge: coordBadge, modelTag: coordBadge?.text, durationLabel: coordConv ? 'Open chat' : (remoteRun ? (remoteHost || 'Read-only') : ''),
       };
       nodes.push(goalNode);
-      const parts = String(sw.goal_purpose || sw.title || '').split(/\s*(?:[.;\n]+|\band\b)\s*/i)
-        .map((part) => part.trim()).filter(Boolean).slice(0, 4);
-      parts.forEach((part, index) => {
+      // Keep the original sketch for manual plans and remote history.
+      // Local model output is topologically ordered and strictly display-only.
+      const steps = localPlan ? proposal : String(sw.goal_purpose || sw.title || '').split(/\s*(?:[.;\n]+|\band\b)\s*/i)
+        .map((part) => part.trim()).filter(Boolean).slice(0, 4).map((purpose) => ({ purpose }));
+      const keys = new Map();
+      steps.forEach((step, index) => {
         const key = `preview:${index}`;
-        nodes.push({ key, kind: 'preview', shape: 'rect', dense: true, title: trim(part, 80),
-          subtitle: 'Provisional', tooltip: part, status: 'pending', bucket: 'pending', noCluster: true });
-        pushEdge(goalNode.key, key, 'preview', '');
+        const purpose = localPlan ? step.purpose.replace(/^Read only\.\s*/i, '') : step.purpose;
+        nodes.push({ key, kind: 'preview', shape: 'rect', dense: true, title: trim(purpose, 80),
+          subtitle: localPlan ? 'Provisional · Cogitamus' : 'Provisional',
+          tooltip: [step.purpose, step.acceptance].filter(Boolean).join('\n'),
+          status: 'pending', bucket: 'pending', noCluster: true });
+        const parents = (step.depends_on || []).map((name) => keys.get(name)).filter(Boolean);
+        if (!parents.length) pushEdge(goalNode.key, key, 'preview', '');
+        for (const parent of parents) pushEdge(parent, key, 'preview', '');
+        if (step.name) keys.set(step.name, key);
       });
       anchorKey = goalNode.key;
     } else if (!nodes.length && (coordConv || remoteRun)) {

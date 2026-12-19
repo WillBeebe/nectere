@@ -905,6 +905,8 @@ Interactive Claude Code (` + "`opus`" + `) runs ` + "`dag-runner --host claude`"
 ` + "```json" + `
 nex_swarm_init(
   title="Claude Opus + Antigravity Swarm",
+  goal_purpose="Design, implement and verify a scoped module change",
+  planner="manual",
   auto_settle=true,
   auto_dispatch=true,
   default_witness_strategy="cross_family",
@@ -930,6 +932,8 @@ Interactive Antigravity host runs ` + "`dag-runner --host antigravity`" + ` with
 ` + "```json" + `
 nex_swarm_init(
   title="Antigravity + Claude Opus Swarm",
+  goal_purpose="Design, implement and verify a scoped module change",
+  planner="manual",
   auto_settle=true,
   auto_dispatch=true,
   default_witness_strategy="cross_family",
@@ -953,6 +957,8 @@ nex_worker_spawn(pools=[
 ` + "```json" + `
 nex_swarm_init(
   title="Feature Swarm",
+  goal_purpose="Design, implement and verify a scoped module change",
+  planner="manual",
   auto_settle=true,
   auto_dispatch=true,
   auto_escalate=true,

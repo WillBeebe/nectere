@@ -2,6 +2,7 @@ package decisions
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -24,6 +25,12 @@ func CogitamusShadowOnly() bool {
 	return os.Getenv("NECTERE_COGITAMUS_CONTROLLER") == "shadow"
 }
 
+// CogitamusTaperShadowOnly applies to start and mid-task decisions. Selecting
+// a backend must never lift the controller's observation-only restriction.
+func CogitamusTaperShadowOnly() bool {
+	return CogitamusShadowOnly() || os.Getenv("NECTERE_COGITAMUS_TAPER") == "shadow"
+}
+
 // TaperBackend is selected once under the swarm lock. For resident inference
 // Runner is only an optional observation sink. A failed local prediction must
 // never send the task to an external service.
@@ -34,17 +41,20 @@ type TaperBackend struct {
 
 func (b TaperBackend) Available() bool { return b.Resident || b.Runner != nil }
 
-// UseResidentTaper requires an explicit opt-out to route an otherwise local
-// swarm through the legacy transport. A misspelling must not enable egress.
+// UseResidentTaper selects both start routing and mid-task inference without
+// changing the planner, cost router, or experiment ramp advice. Unrecognized
+// settings inherit the next default. Only an explicit opt-out can send an
+// otherwise resident decision to the legacy transport.
 func UseResidentTaper(residentDefault bool) bool {
-	switch os.Getenv("NECTERE_COGITAMUS_CONTROLLER") {
-	case "1", "shadow":
-		return true
-	case "0", "off", "false":
-		return false
-	default:
-		return residentDefault
+	for _, key := range []string{"NECTERE_COGITAMUS_TAPER", "NECTERE_COGITAMUS_CONTROLLER"} {
+		switch os.Getenv(key) {
+		case "1", "shadow":
+			return true
+		case "0", "off", "false":
+			return false
+		}
 	}
+	return residentDefault
 }
 
 func (b TaperBackend) EvaluateStart(ctx context.Context, in TaskStartRouterInput, rework bool, meta ShadowMeta) (SyncDecisionResult, error) {
@@ -108,10 +118,13 @@ func (b TaperBackend) predict(ctx context.Context, spec PromptSpec, meta ShadowM
 }
 
 func cogitamusTaper(in ModelTaperInput) (CreateDecisionResponse, string, error) {
+	if in.EditCount < 0 || in.TestRunCount < 0 || in.RecentErrorCount < 0 {
+		return CreateDecisionResponse{}, "", errors.New("cogitamus: negative taper counts")
+	}
 	// Edits accompanied by commands indicate execution progress. Recent
 	// errors or a rework generation supply the countervailing pressure.
-	progress := 1 + min(2, max(0, in.EditCount)) + min(2, max(0, in.TestRunCount))
-	pressure := 1 + 3*min(2, max(0, in.RecentErrorCount))
+	progress := 1 + min(2, in.EditCount) + min(2, in.TestRunCount)
+	pressure := 1 + 3*min(2, in.RecentErrorCount)
 	if in.Generation > 1 || (progress >= 4 && in.GraphReworkObserved) {
 		pressure = max(4, pressure)
 	}

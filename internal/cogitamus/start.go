@@ -1,11 +1,8 @@
 package cogitamus
 
 import (
-	"bytes"
 	_ "embed"
-	"encoding/binary"
 	"errors"
-	"math"
 	"sync"
 )
 
@@ -31,25 +28,16 @@ type startNetwork struct {
 	Output [4]float32
 }
 
-var startRouter = sync.OnceValues(func() (*startNetwork, error) {
-	var n startNetwork
-	if len(startCheckpoint) != binary.Size(n) {
-		return nil, errors.New("cogitamus: invalid task-start weights")
-	}
-	if err := binary.Read(bytes.NewReader(startCheckpoint), binary.LittleEndian, &n); err != nil {
-		return nil, err
-	}
-	return &n, nil
-})
+var startRouter = sync.OnceValue(func() *startNetwork { return taperWeights[startNetwork](startCheckpoint) })
 
 func predictStart(tokens []uint16) (int, float64, error) {
 	if len(tokens) != 7 || tokens[0] > 4 || tokens[1] > 4 || tokens[2] > 4 || tokens[3] > 4 ||
 		tokens[4] > 4 || tokens[5] > 1 || tokens[6] > 1 {
 		return 0, 0, errors.New("cogitamus: invalid task-start tokens")
 	}
-	n, err := startRouter()
-	if err != nil {
-		return 0, 0, err
+	n := startRouter()
+	if n == nil {
+		return 0, 0, errors.New("cogitamus: invalid task-start weights")
 	}
 	var x [11]float32
 	x[tokens[0]] = 1
@@ -61,18 +49,10 @@ func predictStart(tokens []uint16) (int, float64, error) {
 		hidden[i] = max(0, dot(w[:], x[:], n.Bias[i]))
 	}
 	var scores [4]float32
-	best := 0
 	for i, w := range n.Head {
 		scores[i] = dot(w[:], hidden[:], n.Output[i])
-		if scores[i] > scores[best] {
-			best = i
-		}
 	}
-	var sum float64
-	for _, score := range scores {
-		sum += math.Exp(float64(score - scores[best]))
-	}
-	return best, 1 / sum, nil
+	return classify(scores[:])
 }
 
 // Start recommends a profile, leaving eligibility and model selection to the

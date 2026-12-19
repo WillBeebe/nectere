@@ -1,6 +1,17 @@
 # From goal text to a signed task graph
 
-Enable the resident planner on a new local root with `nex_swarm_init`.
+A new local root created by `nex_swarm_init` gets a signed read-only graph from the in-process planner by default. The first call needs no model server, network requests or worker enrollment.
+
+```json
+{
+  "goal_purpose": "Use ten workers for research on energy storage for island grids",
+  "constraints": "Use public studies and separate measured outcomes from projections"
+}
+```
+
+The number specifies research branches. The coordinator gets ten independent briefs and a final synthesis. A team request without a research topic asks for clarification first. The graph alone never starts ten workers or selects a provider.
+
+Set `"planner": "manual"` when supplying your own task batch. Remote calls, nested swarms, raw manager requests and retries of active manual swarms keep their existing behavior. An explicit `"planner": "cogitamus"` is still supported. Use that explicit selection to request optional background reviews.
 
 ```json
 {
@@ -14,15 +25,17 @@ Enable the resident planner on a new local root with `nex_swarm_init`.
 }
 ```
 
-Omit `planner` to keep manual planning. Omit `refine_plan` to use the embedded decoder alone. The initialization response includes the signed tasks and the Nexum plan head. Check `nex_swarm_status` for the current head and ready tasks. Enroll a worker and independent verifier with `nex_worker_spawn` before claiming work. Use the normal claim, report, review and settlement flow. [First swarm](first-swarm.md) covers these steps.
+Omit `refine_plan` to use the embedded decoder alone. The initialization response includes the signed tasks and the Nexum plan head. Check `nex_swarm_status` for the current head and ready tasks. Enroll a worker and independent verifier with `nex_worker_spawn` before claiming work. Use the normal claim, report, review and settlement flow. [First swarm](first-swarm.md) covers these steps.
 
 ## What runs immediately
 
-The 17,371-byte checkpoint uses an English vocabulary projection, a ten-way task classifier and a learned dependency classifier. A constrained decoder respects explicit sequencing, preserves independent branches and joins their outputs. The training script uses authored examples. The model does not generate free-form text. It fills read-only task descriptions and acceptance criteria from a bounded vocabulary. Unfamiliar requests fall back to scoping and synthesis. Inspect the result before treating it as a complete interpretation of the goal.
+The English intent and dependency heads identify explicit instructions. A separate neural decoder learns to predict action and edge symbols from the goal, constraints, role, previous action and position. The [training script](../experiments/latent-coordination/cogito/lessons/train_graph.py) uses authored examples and a separate set of synthetic teacher demonstrations. The checked-in weights run in Go. A [Fari decision](../internal/cogitamus/graphpolicy/edges.fari) constrains which predecessor set a symbol can use and joins the remaining outputs at the end.
 
-The planner accepts a nonempty UTF-8 goal of up to 4,096 bytes. A goal becomes 2–12 tasks. Long subjects are abbreviated in the task descriptions. The complete goal is committed into the Nexum goal specification. The planner takes only the goal text. Constraints are committed separately and included in the optional refinement request.
+Briefs use a fixed action vocabulary with quoted subjects. This keeps the first graph cheap and auditable, but the model can miss specialized evidence, unusual language or implicit dependencies. Check the [comparison lab](../experiments/latent-coordination/cogito/lessons/planquality/README.md) for measurements and failure cases. The default involves no live teacher, retraining or retrieval of past user goals.
 
-The coordinator uses the existing task declaration path, checks dependencies, signs a Nexum revision and reads the runnable frontier from the coordination store. A successful return requires at least one ready task. No worker or tool is started by the decoder. Generated tasks have standard cost, no write paths and no heavy-compute request. Implementation work requiring file changes can be declared separately using the coordinator's normal path and witness policy. No new signing identity belongs to a model.
+A nonempty UTF-8 goal up to 4,096 bytes becomes 2–12 tasks. Long subjects and explicit constraints are shortened for display. Acceptance criteria carry up to 90 bytes of the limits. The complete goal and constraints remain committed to the goal specification. Confirm that short excerpts preserve important qualifications before execution.
+
+The coordinator uses the existing task declaration path, checks dependencies, signs a Nexum revision and reads the runnable frontier from the coordination store. A successful return requires at least one ready task. No worker or tool is started by the decoder. Generated tasks start at standard cost with no write paths or heavy-compute request. Implementation work requiring file changes can be declared separately using the coordinator's normal path and witness policy. No new signing identity belongs to a model.
 
 In the example, the first two tasks are independently claimable. A live refinement added a failure case while the design lease remained active.
 
@@ -32,6 +45,18 @@ flowchart LR
   C["Compare storage options"] --> T
   D --> R["Check power loss during card writes"]
 ```
+
+## Independent routing controls
+
+The graph model proposes work. The start and taper models choose effort as a task runs. The local cost classifier estimates a task tier, not a currency amount.
+
+| Decision | Selection | Operational limits |
+| --- | --- | --- |
+| First graph | Local root default or `planner: "cogitamus"` | `planner: "manual"` leaves task creation to the coordinator. No extra external plan lint or cost calls on the implicit first batch. |
+| Start and mid-task taper | `NECTERE_COGITAMUS_TAPER=1`, `shadow` or `0` | Overrides the inherited backend. Shadow decisions cannot actuate. Start routing and the taper policy must still be enabled separately. |
+| Cost tier | `NECTERE_COGITAMUS_COST_ROUTER=shadow` or `1` | Opt-in resident classifier. Unset preserves the previous path. Explicit user tiers and caps remain binding. Active start routing takes precedence. |
+
+For cost, the first use fits a small word-frequency classifier on 64 authored lessons. It abstains below 0.6 confidence and never falls through to a remote cost request in resident mode. Its held-out authored examples had 17 correct assignments, 3 errors and 4 abstentions. Use shadow mode to measure your own workload before enabling upgrades. The taper listener is a separate trained classifier. Neither is a general conversational model.
 
 ## Background reviews
 

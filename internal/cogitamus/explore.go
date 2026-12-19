@@ -1,10 +1,9 @@
 package cogitamus
 
 import (
-	"bytes"
 	_ "embed"
-	"encoding/binary"
 	"errors"
+	"math"
 	"slices"
 	"sync"
 
@@ -17,15 +16,8 @@ import (
 //go:embed explorers.f32
 var graphWeights []byte
 
-var graphHeads = sync.OnceValue(func() [3][25]float32 {
-	var heads [3][25]float32
-	if len(graphWeights) != binary.Size(heads) {
-		panic("invalid embedded graph reader size")
-	}
-	if err := binary.Read(bytes.NewReader(graphWeights), binary.LittleEndian, &heads); err != nil {
-		panic(err)
-	}
-	return heads
+var graphHeads = sync.OnceValue(func() *[3][25]float32 {
+	return taperWeights[[3][25]float32](graphWeights)
 })
 
 const (
@@ -50,7 +42,11 @@ type Memory struct {
 }
 
 func rankBranches(reader int, pairs []uint16) (int, error) {
-	return rankWithHead(graphHeads()[reader], pairs)
+	heads := graphHeads()
+	if heads == nil || reader < 0 || reader >= len(heads) {
+		return 0, errors.New("cogitamus: invalid graph reader")
+	}
+	return rankWithHead(heads[reader], pairs)
 }
 
 func rankWithHead(head [25]float32, pairs []uint16) (int, error) {
@@ -58,6 +54,9 @@ func rankWithHead(head [25]float32, pairs []uint16) (int, error) {
 		return 0, errors.New("cogitamus: invalid graph frontier")
 	}
 	n := listener()
+	if n == nil {
+		return 0, errors.New("cogitamus: invalid embedded listener")
+	}
 	best := 0
 	var bestScore float32
 	for i := 0; i < len(pairs); i += 2 {
@@ -69,6 +68,9 @@ func rankWithHead(head [25]float32, pairs []uint16) (int, error) {
 		n.encode(1+degree, firstAxis, &features)
 		n.encode(1+known, pressure, &features)
 		score := dot(head[:24], features[:], head[24])
+		if math.IsNaN(float64(score)) || math.IsInf(float64(score), 0) {
+			return 0, errors.New("cogitamus: non-finite graph score")
+		}
 		if i == 0 || score > bestScore {
 			best, bestScore = i/2, score
 		}

@@ -336,7 +336,7 @@ func (c *dynamicModelController) effectivePolicyLocked(ls *liveSwarm) DynamicMod
 			p = normalizeControllerPolicy(*pol)
 		}
 	}
-	if decisions.CogitamusShadowOnly() && isTaperEnabledMode(p.Mode) {
+	if decisions.CogitamusTaperShadowOnly() && isTaperEnabledMode(p.Mode) {
 		p.Mode = TaperModeShadow
 	}
 	return p

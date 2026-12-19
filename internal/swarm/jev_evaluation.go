@@ -192,7 +192,16 @@ func (st *jevHookState) handleCreateTasks(p *jevCreateTasksPayload, trafficSrc s
 		st.correlateOpenDAGReflexSwarm(bctx.swarmID, "add_followup", true, note)
 	}
 
-	// 1. plan_lint for the newly declared task batch.
+	// A default local plan must never add paid shadow calls. Preserve any
+	// resident cost decisions for correlation with subsequent outcomes.
+	if !bctx.localOnly {
+		st.lintTaskBatch(p, trafficSrc)
+	}
+	st.trackTaskCosts(p, trafficSrc)
+}
+
+func (st *jevHookState) lintTaskBatch(p *jevCreateTasksPayload, trafficSrc string) {
+	bctx := p.ctx
 	var summaryLines []string
 	pendingSet := make(map[string]bool, len(p.tasks))
 	for _, t := range p.tasks {
@@ -237,8 +246,11 @@ func (st *jevHookState) handleCreateTasks(p *jevCreateTasksPayload, trafficSrc s
 		baselineSound: baseSound,
 		source:        trafficSrc,
 	})
+}
 
-	// 2. Reuse a synchronous cost_router observation when it belongs to
+func (st *jevHookState) trackTaskCosts(p *jevCreateTasksPayload, trafficSrc string) {
+	bctx := p.ctx
+	// Reuse a synchronous cost_router observation when it belongs to
 	// this runner. Compare against the pre-upgrade heuristic, but detect
 	// escalations from the actual assigned tier. Clamp both to the swarm cap.
 	for _, t := range p.tasks {
@@ -253,6 +265,11 @@ func (st *jevHookState) handleCreateTasks(p *jevCreateTasksPayload, trafficSrc s
 				source:       trafficSrc,
 				initialRank:  CostTierRank(tier),
 			}
+			continue
+		}
+		// A local abstention, suppressed evaluation, or explicit tier must
+		// never trigger a second cost request via the external shadow lane.
+		if bctx.localOnly || decisions.CogitamusCostMode() != "" {
 			continue
 		}
 		if st.mgr != nil {

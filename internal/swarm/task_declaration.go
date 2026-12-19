@@ -130,13 +130,14 @@ func upwardCostTierOverride(baseline, predicted string) string {
 // made the prediction can join its observation to the eventual task outcome.
 type taskCostEvaluation struct {
 	runner     *decisions.ShadowRunner
+	localMode  string
 	source     string
 	decisionID string
 	baseline   string
 	upgrade    string
 }
 
-func (m *Manager) evaluateCreateTaskCostTiers(swarmID string, reqs []CreateTaskRequest) []taskCostEvaluation {
+func (m *Manager) evaluateCreateTaskCostTiers(swarmID string, reqs []CreateTaskRequest, planned bool) []taskCostEvaluation {
 	if m == nil || len(reqs) == 0 {
 		return nil
 	}
@@ -144,12 +145,16 @@ func (m *Manager) evaluateCreateTaskCostTiers(swarmID string, reqs []CreateTaskR
 		return nil
 	}
 	runner, remote, _ := m.snapshotDecisions()
-	if runner == nil && remote == nil {
+	mode := decisions.CogitamusCostMode()
+	if mode == "" && runner == nil && remote == nil {
 		return nil
 	}
 	var untagged []int
 	for i := range reqs {
-		if NormalizeCostTier(reqs[i].CostTier) == "" && strings.TrimSpace(reqs[i].Purpose) != "" {
+		tier := NormalizeCostTier(reqs[i].CostTier)
+		// The internal planner authors a standard floor. User-specified
+		// tiers, including standard, never enter this upgrade path.
+		if (tier == "" || (planned && mode != "" && tier == CostTierStandard)) && strings.TrimSpace(reqs[i].Purpose) != "" {
 			untagged = append(untagged, i)
 		}
 	}
@@ -164,6 +169,10 @@ func (m *Manager) evaluateCreateTaskCostTiers(swarmID string, reqs []CreateTaskR
 			name = req.Name
 		}
 		baseline := SuggestAutoTaskCostTier(name, req.Purpose, req.ReadOnly)
+		if planned && mode != "" {
+			baseline = CostTierStandard
+		}
+		tiers[idx].localMode = mode
 		if !req.ReadOnly && (hasRawDirGlobOwnedPath(req.OwnedPaths) || HasMultiFileOwnedScope(req.OwnedPaths)) &&
 			HasConcurrencySignal(name, req.Purpose, "", req.CapabilityTags, req.OwnedPaths) {
 			baseline = CostTierComplex
@@ -215,7 +224,7 @@ func (m *Manager) createTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 	if err != nil {
 		return nil, err
 	}
-	evaluatedTiers := m.evaluateCreateTaskCostTiers(ls.swarmID, reqs)
+	evaluatedTiers := m.evaluateCreateTaskCostTiers(ls.swarmID, reqs, plan != nil)
 
 	ls.mu.Lock()
 	unlocked := false
@@ -337,8 +346,12 @@ func (m *Manager) createTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 			HasConcurrencySignal(name, req.Purpose, "", capTags, cleanOwned, req.OwnedPaths) {
 			costTier = CostTierComplex
 		}
-		if NormalizeCostTier(req.CostTier) == "" && idx < len(evaluatedTiers) {
-			upgrade := evaluatedTiers[idx].upgrade
+		if idx < len(evaluatedTiers) && (NormalizeCostTier(req.CostTier) == "" || (plan != nil && evaluatedTiers[idx].localMode != "" && costTier == CostTierStandard)) {
+			ev := evaluatedTiers[idx]
+			upgrade := ev.upgrade
+			if capRank := ls.maxCostTierRankLocked(); ev.localMode != "" && upgrade != "" && capRank > 0 && CostTierRank(upgrade) > capRank {
+				upgrade = upwardCostTierOverride(ev.baseline, CostTierFromRank(capRank))
+			}
 			if upgrade != "" && (costTier == "" || CostTierRank(upgrade) > CostTierRank(costTier)) {
 				costTier = upgrade
 			}
@@ -597,6 +610,9 @@ func (m *Manager) createTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 		out[i] = cloneTask(rec)
 	}
 	jevBatchCtx := m.snapshotJevBatchContextLocked(ls, caller, len(staged))
+	if jevBatchCtx != nil && plan != nil {
+		jevBatchCtx.localOnly = plan.localOnly
+	}
 	ls.mu.Unlock()
 	unlocked = true
 	m.syncActiveConvsIndex()

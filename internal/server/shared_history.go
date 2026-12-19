@@ -269,6 +269,7 @@ func annotateRemoteDetailMap(resp map[string]any, snap SharedHistorySnapshot) ma
 	resp["view"] = swarmViewUI
 	if sw, ok := resp["swarm"].(map[string]any); ok && sw != nil {
 		apply(sw)
+		delete(sw, "plan_preview")
 		sw["coordinator_conversation_id"] = ""
 		sw["supervisor_conversation_id"] = ""
 		if members, ok := sw["members"].(map[string]any); ok {

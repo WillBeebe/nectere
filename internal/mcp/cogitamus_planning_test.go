@@ -42,3 +42,58 @@ func TestCogitamusInit(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPLocalRootPlannerDefault(t *testing.T) {
+	h := newMCPTestHarness(t)
+	const goal = "Compare local storage and plan a library catalog"
+	const constraints = "Support offline use"
+	args := map[string]any{"goal_purpose": goal, "constraints": constraints, "guided_review": true}
+	out := h.mustCall(t, "default-plan", "nex_swarm_init", args)
+	snap := out.StructuredContent.(*swarm.SwarmSnapshot)
+	if snap.Planner != swarm.PlannerCogitamus || len(snap.Tasks) < 2 || snap.NexumGoalID == snap.NexumPlanHead || !strings.Contains(firstTextBlock(out.Content), snap.NexumPlanHead) {
+		t.Fatal("missing signed default plan")
+	}
+	if snap.Constraints != constraints || !snap.GuidedReview || snap.RefinePlan || snap.RefinementPasses != 0 || len(snap.Members) != 1 {
+		t.Fatal("planning lost constraints, changed review, or launched workers")
+	}
+	for _, task := range snap.Tasks {
+		if !task.ReadOnly || len(task.OwnedPaths) > 0 || task.HeavyCompute || task.Assignee != "" || !task.PlanRegistered {
+			t.Fatalf("unexpected authority or unregistered assignment for %q", task.Name)
+		}
+	}
+	proof, err := h.Mgr.VerifySwarmProofs(snap.SwarmID, false)
+	if err != nil || !proof.AllVerified || !proof.GoalPlanVerified || proof.PlanHead != snap.NexumPlanHead {
+		t.Fatal("unverified default plan", err)
+	}
+	retry := h.mustCall(t, "default-plan", "nex_swarm_init", args).StructuredContent.(*swarm.SwarmSnapshot)
+	if retry.SwarmID != snap.SwarmID || retry.NexumPlanHead != snap.NexumPlanHead {
+		t.Fatal("retry created another plan")
+	}
+}
+
+func TestMCPManualPlan(t *testing.T) {
+	h := newMCPTestHarness(t)
+	const conv = "manual-plan"
+	const goal = "Check a hand-authored graph"
+	s := h.mustCall(t, conv, "nex_swarm_init", map[string]any{"goal_purpose": goal, "planner": "manual"}).StructuredContent.(*swarm.SwarmSnapshot)
+	if s.Planner != "" || len(s.Tasks) != 0 || s.RefinePlan {
+		t.Fatal("manual planning created work")
+	}
+	h.mustCall(t, conv, "nex_task_create", map[string]any{"name": "inspect", "purpose": "Review the design", "read_only": true})
+	retry := h.mustCall(t, conv, "nex_swarm_init", map[string]any{"goal_purpose": goal}).StructuredContent.(*swarm.SwarmSnapshot)
+	if retry.SwarmID != s.SwarmID || retry.Planner != "" || len(retry.Tasks) != 1 || retry.Tasks["inspect"] == nil {
+		t.Fatal("omitted planner changed a previously signed manual graph")
+	}
+	for _, args := range []map[string]any{{"planner": "manual", "refine_plan": true}, {"planner": nil}, {"planner": ""}, {"planner": true}} {
+		if _, err := BuildInitSwarmRequest(args, conv, ""); err == nil {
+			t.Fatal("accepted malformed planner options", args)
+		}
+	}
+	// Relay calls also use the builder and may specify the host out of band.
+	for _, args := range []map[string]any{{"goal": goal}, {"goal": goal, "host_peer": "other"}, {"goal": goal, "planner": "manual", "host_peer": "other"}} {
+		req, err := BuildInitSwarmRequest(args, conv, "")
+		if err != nil || req.Planner != "" || req.DefaultPlanner {
+			t.Fatal("relay inherited local default", args, err)
+		}
+	}
+}
