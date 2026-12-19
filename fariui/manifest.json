@@ -221,8 +221,8 @@
       "go_dir": "fariui/surfaces/bgtheme",
       "source": "fariui/surfaces/bgtheme/bg_theme.fari",
       "abi": "fari.html/2",
-      "contract_sha256": "e249133c4d1796e3a47f474ca5362a5f4ea79f222b17dbefcd32be3171531fe3",
-      "source_sha256": "988aec2170782058a94cf7017c37a7b82678529237d55e693bebad2c550f27b1",
+      "contract_sha256": "8bd35e0bf1351aaf0f0080b7406d1a14b69ff0251ffc57d93776ae79516b6577",
+      "source_sha256": "a05f370877678c5807e312431a850f5701452f4b4d6184cd07e72f1b9e2b75a7",
       "role": "shared_control"
     },
     {
