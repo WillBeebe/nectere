@@ -55,11 +55,16 @@ if [[ ${1:-} == --full ]]; then
         echo "All sixteen Fari sources match their generated Go."
     fi
     "$root/experiments/latent-coordination/cogito/verify.sh" --native
+    # The verifier takes a checkout path, but Cogitamus tests run the publisher.
+    (
+        cd "$MEMORIA"
+        go build -mod=readonly -o "$work/memoria" ./cmd/memoria
+    )
     (
         cd "$COGITAMUS"
         go run -mod=readonly ./lab/check
-        go test -mod=readonly -count=1 ./teaching/... ./review/... ./lab/...
-        go vet -mod=readonly ./teaching/... ./review/... ./lab/...
+        MEMORIA="$work/memoria" go test -mod=readonly -count=1 ./base/... ./teaching/... ./review/... ./lab/...
+        go vet -mod=readonly ./base/... ./teaching/... ./review/... ./lab/...
     )
     (
         cd "$MEMORIA"

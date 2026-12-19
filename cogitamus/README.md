@@ -15,7 +15,7 @@ With sibling checkouts, run the following from the Nectere root.
 
 Set `MEMORIA` and `COGITAMUS` to use other checkout paths. The short check verifies the Memoria evidence catalog against the three working trees, checks study coverage and runs a [cross-repository test](testdata/transfer_test.go) in a temporary Go module. That test uses two historical reader records and a constructed conflict. It checks consultation, shortlist limits, withdrawal and continued reads from an older snapshot. A recommendation never becomes a bank observation.
 
-The full check also runs the [native Nectere suite](../experiments/latent-coordination/cogito/verify.sh), the Cogitamus lab checks, Memoria replay, vet and the complete simulated routing panel. It compares Fari sources with their generated Go when `faric` is available. Use a populated Go module cache and the corresponding study archives. The script runs offline. A missing fixture fails verification. No model training service is required.
+The full check also runs the [native Nectere suite](../experiments/latent-coordination/cogito/verify.sh), the Cogitamus base and lab checks, Memoria replay, vet and the complete simulated routing panel. It builds a temporary Memoria executable from the selected checkout so Cogitamus can test publishing and recovering lessons. It compares Fari sources with their generated Go when `faric` is available. Use a populated Go module cache and the corresponding study archives. The script runs offline. A missing fixture fails verification. No model training service is required.
 
 ## Where to start
 
