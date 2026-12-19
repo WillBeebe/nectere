@@ -1,0 +1,82 @@
+[
+  {
+    "goal": "Research rooftop solar for our next electricity purchase. How much of the warehouse's summer demand could it actually cover?",
+    "added": "none"
+  },
+  {
+    "goal": "Can you dig into those small wind turbines for the depot? The supplier's yeild figures look optimistic and we have to decide on a five-year deal.",
+    "added": "none"
+  },
+  {
+    "goal": "The committee thinks buying heat from the new district loop will get us through the coldest mornings without backup. What should I tell them before we sign?",
+    "added": "none"
+  },
+  {
+    "goal": "Research the geothermal offers for the heating contract. Actually, procurement just needs the bid expiry dates in calendar order today.",
+    "added": "none"
+  },
+  {
+    "goal": "Compare the hosted and self-managed search services for our storefront. Which one should we choose for the holiday rush?",
+    "added": "none"
+  },
+  {
+    "goal": "We're down to two thumbnail services, the on-demand one and the batch one. Can either clear the morning upload spike by nine?",
+    "added": "none"
+  },
+  {
+    "goal": "Help me pick between the shared and dedicated event feeds. I mostly care about how far behind they get when all the stores sync at once.",
+    "added": "none"
+  },
+  {
+    "goal": "Compare the two managed database services for selection, but stop at the residency requirement for now. Which can keep every backup in our region under the standard contract?",
+    "added": "none"
+  },
+  {
+    "goal": "Review the invoice queue for production readiness after Friday's duplicate charges.",
+    "added": "none"
+  },
+  {
+    "goal": "Is the export queu safe to turn back on in prod? Last time it looked empty for an hour and then sent everything twice.",
+    "added": "none"
+  },
+  {
+    "goal": "Ops wants a go or no-go on the new dispatch backlog before tonight's rollout. We lost some jobs during rehearsal and nobody agrees on when.",
+    "added": "none"
+  },
+  {
+    "goal": "Review the email queue for production. Hold off on the readiness call, though. Just check that the ownership table lists the current on-call team.",
+    "added": "none"
+  },
+  {
+    "goal": "Design a trail audio recorder that can spend six weeks on two AA cells and capture the dawn chorus every day.",
+    "added": "none"
+  },
+  {
+    "goal": "Sketch out a temp logger for refrigerated crates. One coin cell has to last the trip, up to 90 days, with readings every five minutes.",
+    "added": "none"
+  },
+  {
+    "goal": "We only get out to the bridge twice a year to swap batteries. What would a vibration recorder that wakes up for passing trucks look like?",
+    "added": "none"
+  },
+  {
+    "goal": "Design a battery-powered voice recorder for overnight shifts. Change of plan, the hardware is fixed and I only need the wording for the low-battery alert.",
+    "added": "none"
+  },
+  {
+    "goal": "Research the origin of the term 'base load' for a sidebar in our procurement newsletter.",
+    "added": "field"
+  },
+  {
+    "goal": "Compare the search service and image service onboarding guides and make a list of inconsistent headings for the docs team.",
+    "added": "none"
+  },
+  {
+    "goal": "Review the production queue for the training videos and flag any episodes still missing captions.",
+    "added": "none"
+  },
+  {
+    "goal": "Design a recorder checkout form for the equipment room with a box for how many spare batteries went out.",
+    "added": "none"
+  }
+]

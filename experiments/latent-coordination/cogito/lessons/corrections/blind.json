@@ -1,0 +1,146 @@
+[
+  {
+    "family": "research",
+    "goal": "How much electricity could we realistically get from solar canopies over a supermarket car park in a cloudy coastal town?",
+    "step": "field",
+    "reason": "Comparable installations can show what the panels deliver in local weather."
+  },
+  {
+    "family": "unrelated",
+    "goal": "Could you compare the support hours and cancellation terms for the two hosted search plans? We already settled the performance question.",
+    "step": "none",
+    "reason": "The remaining decision concerns contract terms alone."
+  },
+  {
+    "family": "review",
+    "goal": "The invoice backlog came back twice after we thought we'd fixed it. Walk me through what went wrong with the billing queue and why the fix didn't stick.",
+    "step": "incident",
+    "reason": "The order of failures and interventions matters across both recurrences."
+  },
+  {
+    "family": "design",
+    "goal": "Sketch a trail counter that can sit in the woods on a set of AA cells from spring thaw until October. We'd like a daily total sent back by radio.",
+    "step": "energy",
+    "reason": "The radio and counting circuit must fit a season of available charge."
+  },
+  {
+    "family": "compare",
+    "goal": "Should we keep our current image resizing service or move to the cheaper one? I'm mostly worried about how quickly product photos appear during a sale.",
+    "step": "load",
+    "reason": "Both services need the same sale traffic and mix of image sizes."
+  },
+  {
+    "family": "unrelated",
+    "goal": "We're putting solar panels on the library. Find out which permits we need and who signs off before the installer can start.",
+    "step": "none",
+    "reason": "This asks about approvals rather than electricity yield."
+  },
+  {
+    "family": "research",
+    "goal": "Look into whether small wind turbines on warehouse roofs actually generate enough power to cover the overnight lighting bill.",
+    "step": "field",
+    "reason": "Independent rooftop output records can test the savings claim."
+  },
+  {
+    "family": "compare",
+    "goal": "Help us pick a managed database for the ticketing app. When seats go on sale everyone tries to book at once, and we can't afford a long wait at checkout.",
+    "step": "load",
+    "reason": "A common booking rush makes checkout performance comparable."
+  },
+  {
+    "family": "unrelated",
+    "goal": "Please review the copy for the waiting room screen. People think they've lost their place in the queue when the timer resets.",
+    "step": "none",
+    "reason": "The deliverable is clearer visitor guidance."
+  },
+  {
+    "family": "design",
+    "goal": "What would you put in a floating sensor buoy to log water temperature every ten minutes and phone home once a week? We can only swap the battery twice a year.",
+    "step": "energy",
+    "reason": "Logging and transmission must be sustainable between battery swaps."
+  },
+  {
+    "family": "review",
+    "goal": "Take a look at the reliability of our outbound email workers this quarter. Several times the queue stopped draining, and I'd like to know what those episodes had in common.",
+    "step": "incident",
+    "reason": "Each stall needs a sequence of events to compare recurring causes."
+  },
+  {
+    "family": "unrelated",
+    "goal": "Design a waterproof carrying case for the battery-operated survey meter, with room for the leads and two spare packs. The meter travels switched off.",
+    "step": "none",
+    "reason": "The design scope is mechanical protection during transit."
+  },
+  {
+    "family": "compare",
+    "goal": "We're down to two speech-to-text APIs for live captions. Which one will stay closest to real time when six conference sessions run in parallel?",
+    "step": "load",
+    "reason": "Both APIs should process the same concurrent audio streams."
+  },
+  {
+    "family": "research",
+    "goal": "A local mill owner thinks reopening the old waterwheel channel for a small hydro generator would supply the workshop year round. Can you check how well that holds up in dry months?",
+    "step": "field",
+    "reason": "Metered production at comparable sites can establish dry-season performance."
+  },
+  {
+    "family": "unrelated",
+    "goal": "Put together a plain-English explanation of how tidal turbines turn moving water into electricity for a school visit.",
+    "step": "none",
+    "reason": "The lesson covers the conversion mechanism without estimating output."
+  },
+  {
+    "family": "review",
+    "goal": "Can you get to the bottom of the duplicate shipments last weekend? The dispatch queue was redelivering messages around the time we restarted the consumers.",
+    "step": "incident",
+    "reason": "Delivery and restart timing can distinguish the trigger from the response."
+  },
+  {
+    "family": "design",
+    "goal": "Help me spec a battery-powered frost alarm for a vineyard. It needs to wake the grower on cold nights and last all winter without a visit.",
+    "step": "energy",
+    "reason": "The design has to support standby and alarm bursts through winter."
+  },
+  {
+    "family": "unrelated",
+    "goal": "Which of these two cloud storage services will let our editors sign in through the university and keep files in Canada? Limit the shortlist to those requirements.",
+    "step": "none",
+    "reason": "Identity support and storage location determine eligibility."
+  },
+  {
+    "family": "review",
+    "goal": "Before we close out the payroll delays, review how the job queue behaved during the last three pay runs. Did our new retry policy make recovery any faster?",
+    "step": "incident",
+    "reason": "The review needs failure and recovery times for each pay run."
+  },
+  {
+    "family": "unrelated",
+    "goal": "Review the sample code in our queue tutorial and make the difference between acknowledging a message and deleting a queue clearer.",
+    "step": "none",
+    "reason": "The request concerns documentation accuracy."
+  },
+  {
+    "family": "research",
+    "goal": "I'm trying to size up the electricity potential of farm digesters using dairy waste. What sort of net annual output is credible for a herd of 500 cows?",
+    "step": "field",
+    "reason": "Independent farm generation records can ground net output estimates."
+  },
+  {
+    "family": "design",
+    "goal": "Could we build a GPS collar for grazing cattle that reports more often when an animal strays? Work out a practical design around one rechargeable pack per month.",
+    "step": "energy",
+    "reason": "Location fixes and extra reports must fit the monthly charge allowance."
+  },
+  {
+    "family": "unrelated",
+    "goal": "Draw up a checkout form for our battery-powered field cameras so we can track who took each kit and when it's due back.",
+    "step": "none",
+    "reason": "The form tracks custody of existing equipment."
+  },
+  {
+    "family": "compare",
+    "goal": "Which hosted search engine should we use for the parts catalogue? I'd like to know what response times and spend we'd see on a normal weekday with our current query mix.",
+    "step": "load",
+    "reason": "Replaying the same weekday queries provides comparable latency and cost."
+  }
+]
