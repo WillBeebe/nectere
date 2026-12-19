@@ -182,6 +182,24 @@
     "internal/server/themes/inspector.fari",
     "internal/server/themes/links.fari"
   ],
+  "style_sources": [
+    "internal/server/styles/00_tokens.fari",
+    "internal/server/styles/01_layout.fari",
+    "internal/server/styles/02_glyphs.fari",
+    "internal/server/styles/03_shell.fari",
+    "internal/server/styles/04_headers.fari",
+    "internal/server/styles/05_banners.fari",
+    "internal/server/styles/06_subtabs.fari",
+    "internal/server/styles/07_workspace.fari",
+    "internal/server/styles/08_graph.fari",
+    "internal/server/styles/09_lists.fari",
+    "internal/server/styles/10_switcher.fari",
+    "internal/server/styles/11_peers.fari",
+    "internal/server/styles/12_tones.fari",
+    "internal/server/styles/13_responsive.fari",
+    "internal/server/styles/14_scale.fari",
+    "internal/server/styles/plan/plan.fari"
+  ],
   "surfaces": [
     {
       "name": "bg_texture",
