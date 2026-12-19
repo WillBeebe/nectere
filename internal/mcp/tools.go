@@ -253,6 +253,12 @@ func buildToolDefinitions() []ToolDef {
 			InputSchema: obj(map[string]any{
 				"title":        str("Short human-readable swarm title"),
 				"goal_purpose": str("Overarching swarm objective committed into Nexum GoalSpec"),
+				"planner":      enumStr("Optional local root planner. cogitamus immediately signs a read-only task graph. Omit for manual task creation.", swarm.PlannerCogitamus),
+				"refine_plan":  boolP("With planner=cogitamus, allow the configured loopback model to review the goal, constraints and updated signed graph in the background. Each review question may add one dependent read-only task. Empty answers leave the graph unchanged. Errors and superseded plans stop the sequence."),
+				"refinement_passes": map[string]any{
+					"type": "integer", "minimum": 1, "maximum": swarm.MaxRefinementPasses,
+					"description": "Optional pass limit when refine_plan=true. Defaults to three passes.",
+				},
 				"delivery_targets": map[string]any{
 					"type": "array", "maxItems": 8,
 					"description": "Optional delivery checklist for the local root coordinator. Each exact target is stored as a digest. Declarations do not authorize or initiate an effect.",

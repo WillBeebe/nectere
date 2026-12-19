@@ -1,0 +1,48 @@
+{
+  "host": "Apple M4, go1.27.4 darwin/arm64, GOMAXPROCS=10",
+  "command": "go test -c -o /tmp/cogitamus-readers.test ./internal/cogitamus; for w in 1 2 3 4 12 100 100000; do /tmp/cogitamus-readers.test -test.run '^$' -test.bench \"^BenchmarkReaderResidency$/^width_${w}$\" -test.benchtime=1x; done",
+  "sample_count_per_width": 1,
+  "units": "bytes above a post-GC baseline with the shared model and host loaded; independent reader identities and head copies. Open is a synchronized point after every verified request and before any reply. StackInuse is reserved stack span capacity; process RSS and peak working set are unmeasured.",
+  "samples": [
+    {
+      "readers": 1,
+      "idle-heap-B": 528,
+      "open-heap-B": 56720,
+      "open-stack-B": 65536
+    },
+    {
+      "readers": 2,
+      "idle-heap-B": 1056,
+      "open-heap-B": 78232,
+      "open-stack-B": 98304
+    },
+    {
+      "readers": 3,
+      "idle-heap-B": 7144,
+      "open-heap-B": 103088,
+      "open-stack-B": 163840
+    },
+    {
+      "readers": 4,
+      "idle-heap-B": 7496,
+      "open-heap-B": 127440,
+      "open-stack-B": 163840
+    },
+    {
+      "readers": 12,
+      "idle-heap-B": 6528,
+      "open-heap-B": 296856,
+      "open-stack-B": 327680
+    },
+    {
+      "readers": 100,
+      "idle-heap-B": 52592,
+      "open-heap-B": 1461320,
+      "open-stack-B": 1081344
+    },
+    {
+      "readers": 100000,
+      "idle-heap-B": 52031512
+    }
+  ]
+}

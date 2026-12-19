@@ -1503,7 +1503,8 @@
       };
     };
     let anchorKey = '';
-    if (nodes.length > 0 && (coordConv || remoteRun)) {
+    const awaitingTasks = sw.status === 'active' && !Object.keys(sw.tasks || {}).length;
+    if (nodes.length > 0 && !awaitingTasks && (coordConv || remoteRun)) {
       const nodeKeys = new Set(nodes.map((n) => n.key));
       const hasIncoming = new Set();
       for (const e of edges) {
@@ -1514,11 +1515,11 @@
       nodes.unshift(coordNode);
       for (const rt of rootTargets) pushEdge(coordNode.key, rt.key, 'dispatch', '');
       anchorKey = coordNode.key;
-    } else if (!nodes.length && sw.status === 'active' && !Object.keys(sw.tasks || {}).length && !Object.keys(sw.accords || {}).length) {
-      // Use the real goal while planning, without inventing a task or assignment.
+    } else if (awaitingTasks) {
+      // This local sketch is never inserted into the swarm's authoritative tasks.
       const goalNode = {
         key: `goal:${sw.swarm_id}`, kind: 'goal', id: sw.swarm_id, shape: 'rect', dense: true,
-        title: sw.title || sw.goal_purpose || 'New plan', subtitle: 'Waiting for the first step',
+        title: sw.title || sw.goal_purpose || 'New plan', subtitle: 'Provisional · planning',
         tooltip: [
           coordConv ? 'Open coordinator conversation' : (sw.title || 'Waiting for the first step'),
           sw.goal_purpose ? trim(sw.goal_purpose, 140) : '',
@@ -1529,6 +1530,14 @@
         modelBadge: coordBadge, modelTag: coordBadge?.text, durationLabel: coordConv ? 'Open chat' : (remoteRun ? (remoteHost || 'Read-only') : ''),
       };
       nodes.push(goalNode);
+      const parts = String(sw.goal_purpose || sw.title || '').split(/\s*(?:[.;\n]+|\band\b)\s*/i)
+        .map((part) => part.trim()).filter(Boolean).slice(0, 4);
+      parts.forEach((part, index) => {
+        const key = `preview:${index}`;
+        nodes.push({ key, kind: 'preview', shape: 'rect', dense: true, title: trim(part, 80),
+          subtitle: 'Provisional', tooltip: part, status: 'pending', bucket: 'pending', noCluster: true });
+        pushEdge(goalNode.key, key, 'preview', '');
+      });
       anchorKey = goalNode.key;
     } else if (!nodes.length && (coordConv || remoteRun)) {
       const coordNode = buildCoordNode();
@@ -1540,9 +1549,11 @@
       nodes.unshift(originNode);
       pushEdge(originNode.key, anchorKey, 'origin', '');
     }
-    const model = { graphId, nodes, edges, legend, emptyText: 'No steps to display.' };
+    const provisional = nodes.some((node) => node.kind === 'preview') || nodes.some((node) => node.kind === 'goal');
+    const model = { graphId, nodes, edges, legend, emptyText: 'No steps to display.',
+      graphPaint: provisional || tasks.length ? { swarmId: sw.swarm_id, kind: provisional ? 'provisional' : 'authoritative' } : null };
     graphModelCache = { graphKey, graphId, selKey, hasUpdated: true, model, ...cacheMeta };
-    ensureGraph().update({ ...model, selectedKey: selKey }, { immediate });
+    ensureGraph().update({ ...model, selectedKey: selKey }, { immediate: immediate || provisional || Boolean(gc?.model?.graphPaint?.kind === 'provisional') });
   }
 
   function renderSwarmList(sw) {

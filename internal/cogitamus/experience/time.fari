@@ -1,0 +1,11 @@
+fari 2
+input seconds 0
+
+bucket = match seconds
+    < 60  -> "0"
+    < 300 -> "1"
+    _     -> "2"
+end
+
+choice = a <say> $bucket
+serve /bucket $choice

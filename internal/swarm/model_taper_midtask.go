@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/internal/cogitamus"
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm/routing"
@@ -19,9 +20,6 @@ import (
 // workers with fresh cached progress.
 func (c *dynamicModelController) maybeTriggerWatchdogTaper(w *swarmWatchdog, target watchedMember, sum lsclient.TrajectorySummary) bool {
 	if c == nil || c.mgr == nil || c.closed.Load() || !target.taperEligible || target.activeTaskName == "" {
-		return false
-	}
-	if c.mgr.JevRunner() == nil {
 		return false
 	}
 	if activeconv.IsExecConvID(target.convID) {
@@ -115,7 +113,7 @@ func (c *dynamicModelController) maybeTriggerWatchdogTaper(w *swarmWatchdog, tar
 }
 
 // MaybeEvaluateMidTaskTaper inspects live Antigravity LS SessionState for an active
-// local worker, evaluates HookModelTaper via ShadowRunner.EvaluateSync, enforces
+// local worker, evaluates HookModelTaper through the selected backend, enforces
 // SafeStepGate (never interrupting WaitingSteps/ActiveMutatingTool/ReportingWork,
 // waiting <=5s grace), suppresses watchdog 35s IDLE stall recovery via
 // taperInFlight, interrupts with CancelCascadeInvocation(ctx, convID, false),
@@ -152,9 +150,6 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 	fromWatchdog bool,
 ) (switched bool, action string, err error) {
 	if c == nil || c.mgr == nil || c.closed.Load() {
-		return false, "", nil
-	}
-	if c.mgr.JevRunner() == nil {
 		return false, "", nil
 	}
 	if ctx == nil {
@@ -213,8 +208,8 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 		ls.mu.RUnlock()
 		return false, "", nil
 	}
-	runner, trafficSrc := c.mgr.taperRunnerLocked(ls)
-	if runner == nil {
+	backend, trafficSrc := c.mgr.taperBackendLocked(ls)
+	if !backend.Available() {
 		ls.mu.RUnlock()
 		return false, "", nil
 	}
@@ -274,6 +269,17 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 			ls.mu.RUnlock()
 			return false, "", nil
 		}
+	}
+	if !isVerifier && backend.Resident &&
+		!isComlinkMember(mem) && driverModelProfile(c.mgr.ls) == "codex" {
+		task, member, conv, gen := rec.Name, mem.Name, mem.ConversationID, rec.Generation
+		if rec.ClaimedAt == nil {
+			ls.mu.RUnlock()
+			return false, "", nil
+		}
+		claimed := *rec.ClaimedAt
+		ls.mu.RUnlock()
+		return c.observeCodexTaper(ctx, ls, backend, taperTaskKey{swarmID: swarmID, taskName: task}, member, conv, gen, claimed)
 	}
 	effectiveReadOnly := rec.ReadOnly || isVerifier
 	cat, cpGroup = classifyTaperCategoryAndGroup(mem.ModelLabel, mem.ModelEnum, mem.ModelRequested, effectiveReadOnly, pol.AllowLiteTail)
@@ -447,6 +453,7 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 			c.trials[key] = st
 		} else if st.Generation != snapGen {
 			st.Generation = snapGen
+			st.GraphMemory = cogitamus.Memory{}
 			st.SwitchesThisGen = 0
 		}
 		if isRemote {
@@ -647,7 +654,7 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 	evalCtx, evalCancel := context.WithTimeout(ctx, evalTimeout)
 	defer evalCancel()
 
-	spec := decisions.BuildModelTaperPrompt(decisions.ModelTaperInput{
+	input := decisions.ModelTaperInput{
 		SwarmID:              swarmID,
 		TaskName:             canonTask,
 		Purpose:              purpose,
@@ -682,9 +689,16 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 		ReadOnly:             readOnly,
 		CacheCold:            previewCacheCold,
 		CanCrossTierEscalate: isCrossTierUp,
-	})
-	c.mgr.recordTaperEvaluation(trafficSrc, spec.Hook)
-	res, evalErr := runner.EvaluateSync(evalCtx, spec, decisions.ShadowMeta{
+	}
+	if backend.Resident && !isVerifier {
+		reworked, err := c.exploreTaperDependencies(evalCtx, ls, key, snapGen)
+		if err != nil {
+			return false, "", err
+		}
+		input.GraphReworkObserved = reworked
+	}
+	c.mgr.recordTaperEvaluation(trafficSrc, decisions.HookModelTaper)
+	res, evalErr := backend.EvaluateTaper(evalCtx, input, decisions.ShadowMeta{
 		SwarmID:       swarmID,
 		TaskName:      canonTask,
 		RunID:         convID,

@@ -1,0 +1,21 @@
+# Matched Go repair trial
+
+Does access to Memoria at task start improve elapsed time or reduce rework on a fixed budget of 100 local swarms? This study applies the [paired routing protocol](../TRIAL.md) to patch proposals. The description consolidates the design and operational corrections made during the run. It is not a preregistration.
+
+## Inputs and assignment
+
+- Use 50 Go functions extracted from Nectere. Introduce a single regression in each and write behavioral tests. Verify that each test passes for the original and fails for the changed code. The [corpus](cases.json) SHA-256 is `10ce60d7d0c220e11dd4b15c204c2cfb598662cf3b647a49226e26b5408dd56b`. Alternate the two sets in file order. Both members of each pair get the same damaged declarations, import list and behavior brief. Withhold the reference implementation and tests from worker and witness.
+- Use a new private directory seeded with the previous published room and its observation ledger. Start with 288 observations and two pending events. Use fresh root IDs, one pair at a time for admission. The router assigns one ordinary start and one assisted start within each pair. Each new root pins the published version. Both arms contribute accepted tasks to the same room. Publications occur in groups of 12.
+- Run five blocks of ten pairs. Launch five pairs concurrently per wave after the initial startup. Finish each wave before launching more. The first wave began with one pair, then four. Report the full cohort and separate sensitivity analyses dropping the first wave or first block. The coordinator needed corrections to handle the unclaimed and reviewed states during that first wave. Some duplicate finish requests raced after resumption. Retain all roots and verify one terminal ledger entry for each.
+- Each task proposes Go code as an artifact without modifying its source repository. Use a local read-only task, trivial cost, one automatically selected worker and one independent verifier. This exercises the read-only routing policy. It does not test direct writes, merging or integration builds. The intervention can request a different first-turn effort. The provider may choose how to execute that request.
+- Test each generation in a disposable directory. A passing regression suite and a signed approval are both required. Reject a failing or disputed submission and reclaim for the same worker, up to three generations. Cancel on exhausted attempts. Separate worker time from the full interval including scheduling, tests, review, rework and settlement.
+
+The test process hit a compiler deadline after the Go cache was cleared during the last ten starts. The same judge scored the original submissions after rebuilding the cache. All ten had already submitted code before testing resumed. Include that delay in the primary result. Check sensitivity by dropping the last ten and by dropping both the first and last ten. These exclusions are exploratory.
+
+## Outcomes
+
+Keep every assignment. Measure completion, first-pass acceptance and total rework. Summarize elapsed seconds per arm and within-pair differences. As in the parent protocol, failures cannot confer a time benefit. Success-only times are diagnostic if any pair is incomplete. The built-in one-hour analysis waits until both starts reach that age. If all roots finish successfully within the hour, their capped times are already determined. Positive reduction means shorter assisted time. An empty control rework count has no relative reduction.
+
+Compare successive blocks as descriptive results. They contain different tasks, share machine load and share an evolving bank. The exploratory interval resamples matched pairs with replacement 10,000 times, using the 2.5th and 97.5th percentiles. It ignores dependence between pairs. Report change in worker duration prediction separately by scoring each pinned prediction against the same outcome as the first frozen forecast, using the sum of squared class-probability errors. Every task uses the same read-only context with zero dependencies. Time bins are defined by [Fari](../../../../../../internal/cogitamus/experience/time.fari).
+
+No automatic promotion. Faster forecasts alone do not justify changing the default. Check completion, code quality, actual routing exposure and repeatability before expanding the intervention.

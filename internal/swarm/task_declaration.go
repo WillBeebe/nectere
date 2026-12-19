@@ -203,6 +203,10 @@ func (m *Manager) evaluateCreateTaskCostTiers(swarmID string, reqs []CreateTaskR
 // CreateTasksBatch declares one or more tasks atomically using 2-pass dependency validation
 // + DFS cycle detection and chunk-safe rollback preserving already-committed GoalStore chunks.
 func (m *Manager) CreateTasksBatch(swarmID, callerConvID string, reqs []CreateTaskRequest) ([]*TaskRecord, error) {
+	return m.createTasksBatch(swarmID, callerConvID, reqs, nil)
+}
+
+func (m *Manager) createTasksBatch(swarmID, callerConvID string, reqs []CreateTaskRequest, plan *planRevision) ([]*TaskRecord, error) {
 	m.ensureExternalWakeHook()
 	if len(reqs) == 0 {
 		return nil, errors.New("at least one task is required")
@@ -221,6 +225,9 @@ func (m *Manager) CreateTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 		}
 	}()
 	callerRec := ls.aggregate.Member(caller)
+	if plan != nil && (m.closing.Load() || caller != RoleCoordinator || !plan.current(ls)) {
+		return nil, errStalePlan
+	}
 	if callerRec == nil || (callerRec.Role != RoleCoordinator && callerRec.Role != RolePlanner) {
 		return nil, fmt.Errorf("only coordinator or planner may create tasks (caller=@%s)", caller)
 	}
@@ -577,7 +584,13 @@ func (m *Manager) CreateTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 			m.pathIndex.RegisterWaitingTask(ls.aggregate.WorkspaceURIs(), ls.buildPathLeaseReqLocked(rec, ""))
 		}
 	}
-	_ = ls.flushDirtyLocked()
+	flushErr := ls.flushDirtyLocked()
+	if plan != nil {
+		if flushErr != nil {
+			return nil, fmt.Errorf("signed revision persisted but swarm snapshot save failed: %w", flushErr)
+		}
+		plan.after = ls.snapshotLocked()
+	}
 
 	out := make([]*TaskRecord, len(staged))
 	for i, rec := range staged {

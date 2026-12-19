@@ -313,9 +313,11 @@ func (m *Manager) recoverClaimLocked(ls *liveSwarm, op *journaledClaim) error {
 	}
 	if !found {
 		var entry BoardEntry
+		meta := map[string]string{"generation": fmt.Sprint(task.Generation), "protocol_id": shortStr(task.ProtocolID, 16), "witnesses": strings.Join(cp.Witnesses, ","), "operation_id": op.record.OperationID}
+		m.annotateDurationLocked(ls, task, meta)
 		entry, err = m.appendBoardLocked(ls, BoardEntry{Kind: BoardKindCommitment, Action: "task_claimed", Author: cp.Caller, Mentions: []string{cp.Member.Name},
 			TaskName: task.Name, Head: task.ProtocolHead, Text: fmt.Sprintf("Leased task %q (gen %d) to @%s (witness: @%s)", task.Name, task.Generation, cp.Member.Name, strings.Join(cp.Witnesses, ", @")),
-			Meta: map[string]string{"generation": fmt.Sprint(task.Generation), "protocol_id": shortStr(task.ProtocolID, 16), "witnesses": strings.Join(cp.Witnesses, ","), "operation_id": op.record.OperationID}})
+			Meta: meta})
 		claimSeq = entry.Seq
 	}
 	if err == nil && cp.Transport != TransportComlink && !cp.SuppressWake && cp.Caller != cp.Member.Name {

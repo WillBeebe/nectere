@@ -4,6 +4,71 @@ Nectere includes a SQLite-backed, layered experimentation platform covering dete
 
 ---
 
+## In-process Cogitamus controller
+
+See the [experiment register](../experiments/latent-coordination/cogito/PROMOTIONS.md) for the current baselines and rejected changes. With only one dependency left to visit the controller skips the vote, records observed rework and updates the same task-local memory.
+
+### Reading shared Memoria evidence
+
+The offline command `dag-ctl exp memoria --dir DIR --room ROOM --version SHA256 --history AB` reads a [Memoria](https://github.com/WillBeebe/memoria/blob/main/docs/usage.md) snapshot. The last two of two to six symbols from ABC select a context. The JSON response carries the room, version, writer count, evidence size, exact counts, smoothed probabilities and a null prediction on ties. It makes no network requests, updates no weights and never follows the current pointer. Share a trusted version pin and the room's event definition with each reader. The digest does not authenticate the publisher.
+
+The [planner refinement bridge](../experiments/latent-coordination/cogito/memory/refinements/README.md) uses the pass and input count as context. For each coordinate A means 1, B means 2 and C means 3 or more. Outcome letters mean true, false and inconclusive respectively. Only independently measured outcomes enter that room. The [game study](../experiments/latent-coordination/cogito/memory/elora/shared/learned/transfer/imagination/README.md) uses distinct rooms and outcome definitions. Neither room changes automatic dispatch.
+
+### Learning from completed swarms
+
+The [duration study](../experiments/latent-coordination/cogito/memory/experience/README.md) measures how much prior work helps predict the time from first claim to final report. Each local root pins a Memoria version at registration. Its children share the pin. After a completed root is saved, accepted tasks add observations. Batches of 12 become visible to future roots. The private ledger keeps any remainder. The first startup without a ledger can seed the room from eligible local history.
+
+Set `NECTERE_COGITAMUS_MEMORIA` before starting the manager.
+
+| Value | Behavior |
+|---|---|
+| Unset or `forecast` | Learn and log probabilities on first claim. Model selection stays unchanged. |
+| `trial` | Run the [paired routing trial](../experiments/latent-coordination/cogito/memory/experience/TRIAL.md). Half of eligible new roots receive duration assistance, including a one-step reduction for likely short read-only work. Inspect `dag-ctl exp memoria-trial --data-dir DIR` for elapsed time, rework, completion, and actual exposure. |
+| `assist` | Also raise the resident controller's graph difficulty prior by one, capped at +2, for new tasks with at least 24 matching observations and a predicted probability of at least 65% of taking five minutes or longer. Existing policy and budget limits still apply. |
+| `off` or unrecognized | Disable this learning path and its forecasts. |
+
+Inspect the first `task_claimed` board event for `duration_memoria_room`, `duration_memoria_pin`, `duration_memoria_context_n`, `duration_memoria_total_n` and the three probabilities `duration_p_under_60s`, `duration_p_60_to_299s` and `duration_p_300s_or_more`. A cold pin has no forecast. Keep one publisher per daemon data directory. Its files stay local under `memoria/task-elapsed-v1`. An interrupted writer can leave a `.publishing` directory. Confirm the writer has stopped before clearing a stale lock. Ordinary swarm work continues if memory is unavailable.
+
+### Controller activation
+
+For goal decomposition, see [From goal text to a signed task graph](cogitamus-planning.md). The `planner` option on `nex_swarm_init` works independently of the controller settings below.
+
+The daemon defaults to embedded inference for eligible task starts and mid-task taper decisions. Start routing remains separately controlled by `NECTERE_TAPER_START_ROUTING_ENABLED` and defaults to off. Embedded managers use the resident backend for `planner=cogitamus` by default. Call `SetResidentTaperDefault(true)` to include manually planned swarms. The local path works without a Jev runner. When one is present, it can retain observations and outcomes in the appropriate traffic lane. A local prediction error leaves routing unchanged. Other decision hooks and optional plan reviews have their own transports.
+
+| `NECTERE_COGITAMUS_CONTROLLER` | Behavior |
+| --- | --- |
+| Unset | Use the daemon or manager default above. Experiment percentage evaluation keeps its existing policy. |
+| `1` | Enable local routing on all swarms and include the resident hold check in eligible experiment evaluations. |
+| `shadow` | Record resident advice only for enabled start and mid-task decisions. Preserve disabled modes and native experiment ramp decisions. |
+| `0`, `off` or `false` | Use the earlier Decisions backend when configured. |
+
+`NECTERE_TAPER_MODE` still controls actuation. Use `shadow` to observe or `ab` for the treatment cohort. Codex transcript evaluations compare against native keep because the driver lacks a live mid-turn switch. Quota, model pins, rework floors, cooldown and safe-step checks remain in Nectere. Experiment evaluation has its own application control. `dag-ctl exp evaluate --id ID --json` previews a percentage decision.
+
+The controller exchanges signed Fari v1 token frames between independent in-memory replicas with process-local Nexum identities. Each decision uses a fresh conversation. Mid-task observations record the listener model name and reply frame ID. An eligible experiment evaluation records its reply under `controller_receipt`. These IDs identify ephemeral frames. The endpoints discard the conversation after verifying the reply.
+
+| Decision | What the model sees | What Nectere applies |
+| --- | --- | --- |
+| Experiment percentage | First-pass acceptance loss and p95 duration increase, relative to their configured soft limits | After a primary-metric win, hold when both signals reach half their limits, otherwise advance one configured rung. The evaluator handles minimum samples, cooldown, rollbacks, kills and graduation. |
+| Task start | Cost rank, graph prior, bounded ownership and edge counts, read-only and rework flags | Choose one of four effort profiles. Nectere maps that profile to an eligible model within the current category. |
+| Mid-task taper | Counts of edits, commands and recent errors, rework generation and observed upstream rework | Keep, step down or escalate within the permitted ladder. Conflicting progress and pressure favor keeping the current model. Upstream rework alone can defer a step-down. Taper confidence thresholds, budget, arm, cache and safe-step checks apply. |
+
+**Graph exploration.** A worker evaluation snapshots up to eight declared dependencies and up to six upstream names per dependency. Three readers share the listener encoder. Each has a separately trained 25-parameter readout and a separate Fari identity. They vote concurrently on the next dependency to inspect. The earliest candidate wins ties. Each of up to three visits updates the set of seen nodes before the next vote. The host reads rework evidence from the selected task record. Within a task generation it retains the latest 32 distinct upstream names and revalidates remembered rework against the current frontier.
+
+**Start router.** The 1,040-byte network has 11 inputs, 16 hidden units and four output scores. It learned an authored policy on synthetic examples. A high score expresses agreement with those examples. Worker success and savings require separate measurements. Run `bash experiments/latent-coordination/cogito/local.sh lessons/train_start.py --verify` to check the checkpoint, or `go test ./internal/decisions -run '^$' -bench BenchmarkResidentRouting` to measure the signed decision calls.
+
+**Training and replay.** Each reader saw 512 synthetic dependency graphs and 4,096 branch visits. Training folded those visits into 28 occupied cells per reader, keeping visit counts and total new nodes discovered. Refitting from those cells reproduced the same 300 bytes of readout weights. Together with the 9,836-byte listener checkpoint, the models occupy 10,136 bytes of embedded weights. The training distribution and the telemetry-to-lesson mappings are experimental.
+
+Across 1,024 held-out synthetic graphs, three visits found 11,084 distinct nodes summed across graphs. Visiting the first three branches found 7,366, and exact greedy selection found 11,083. This measures graph coverage. Production rollout quality, cost savings and completion rates require outcomes from comparable live cohorts.
+
+Run from the repository root to train, refit from compact memory, replay saved swarm graphs, or benchmark the signed in-process path.
+
+```sh
+bash experiments/latent-coordination/cogito/local.sh lessons/train_explorers.py
+bash experiments/latent-coordination/cogito/local.sh lessons/train_explorers.py --from-memory
+bash experiments/latent-coordination/cogito/local.sh lessons/replay_graphs.py /absolute/path/to/swarms
+go test ./internal/cogitamus -bench 'Benchmark(Fari|Listener)' -benchmem
+```
+
 ## 1. Architecture & Storage Layers
 
 State is stored lazily in the Jev shadow SQLite database (`jev_shadow.db`, configured via `decisions.Store` with `sync.Map` schema initialization and `retrySQLiteBusy`):

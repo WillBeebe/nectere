@@ -1,0 +1,103 @@
+# From goal text to a signed task graph
+
+Enable the resident planner on a new local root with `nex_swarm_init`.
+
+```json
+{
+  "title": "Field recorder",
+  "goal_purpose": "Design an offline field recorder for bird calls. Compare local storage options, then draft a field test.",
+  "constraints": "Account for sudden battery loss and interrupted writes on a removable card. Support recovery without a network.",
+  "planner": "cogitamus",
+  "refine_plan": true,
+  "refinement_passes": 3,
+  "guided_review": true
+}
+```
+
+Omit `planner` to keep manual planning. Omit `refine_plan` to use the embedded decoder alone. The initialization response includes the signed tasks and the Nexum plan head. Check `nex_swarm_status` for the current head and ready tasks. Enroll a worker and independent verifier with `nex_worker_spawn` before claiming work. Use the normal claim, report, review and settlement flow. [First swarm](first-swarm.md) covers these steps.
+
+## What runs immediately
+
+The 17,371-byte checkpoint uses an English vocabulary projection, a ten-way task classifier and a learned dependency classifier. A constrained decoder respects explicit sequencing, preserves independent branches and joins their outputs. The training script uses authored examples. The model does not generate free-form text. It fills read-only task descriptions and acceptance criteria from a bounded vocabulary. Unfamiliar requests fall back to scoping and synthesis. Inspect the result before treating it as a complete interpretation of the goal.
+
+The planner accepts a nonempty UTF-8 goal of up to 4,096 bytes. A goal becomes 2–12 tasks. Long subjects are abbreviated in the task descriptions. The complete goal is committed into the Nexum goal specification. The planner takes only the goal text. Constraints are committed separately and included in the optional refinement request.
+
+The coordinator uses the existing task declaration path, checks dependencies, signs a Nexum revision and reads the runnable frontier from the coordination store. A successful return requires at least one ready task. No worker or tool is started by the decoder. Generated tasks have standard cost, no write paths and no heavy-compute request. Implementation work requiring file changes can be declared separately using the coordinator's normal path and witness policy. No new signing identity belongs to a model.
+
+In the example, the first two tasks are independently claimable. A live refinement added a failure case while the design lease remained active.
+
+```mermaid
+flowchart LR
+  D["Design the recorder"] --> T["Draft the field test"]
+  C["Compare storage options"] --> T
+  D --> R["Check power loss during card writes"]
+```
+
+## Background reviews
+
+Configure the daemon's `NECTERE_COGITAMUS_REFINER_MODEL` with an installed Ollama model that supports structured output. `NECTERE_COGITAMUS_REFINER_PORT` defaults to 11434. The adapter connects only to `127.0.0.1` at that port, with no HTTP redirects or proxy. The operator controls which service receives the goal, constraints, plan head and task descriptions. Use a trusted local model. Enable this separately for each new root with `refine_plan: true`.
+
+With `refine_plan` enabled, `refinement_passes` defaults to 3 and accepts integers from 1 through 5. The manager asks a different question on each pass. It sends the latest signed graph, including earlier accepted additions. Each answer may add **one** dependent read-only task. An empty or filtered answer leaves the head unchanged and the next question runs. The complete review has a three-minute timeout and each individual request has a 90-second timeout and a 2,048-token generation limit.
+
+| Pass | What to look for |
+| --- | --- |
+| 1 | A constraint with an untested failure mode |
+| 2 | A negative control that would catch a false success |
+| 3 | A capacity, throughput or latency calculation |
+| 4 | A tradeoff that could reverse a choice |
+| 5 | An environmental edge case |
+
+The structured output grammar gives later questions different sentence openings. These are prompts for evidence. A convincing sentence can still be wrong. The coordinator never accepts model permissions, file paths or edits to existing tasks. It checks the returned head, names, field lengths and dependencies, and filters repeated purposes, near-copies, repeated review names and new numeric literals absent from the goal and constraints. These are conservative lexical checks. They may reject useful work or miss equivalent claims expressed differently.
+
+The manager checks the active coordinator, plan head, steering epoch, task identities and input graph under the same lock it uses to append the signed revision. Normal claims can proceed. A pause, changed graph, superseded input or incompatible terminal status prevents the append. Later changes still use the normal coordinator tools. The board records `plan_refinement` with the base and resulting heads, pass, outcome, elapsed milliseconds, proposal and filter counts, input and output token counts when available, and the task ID and number of dependencies on an applied change. Missing token data has `usage_known=false`. Inspect `nex_board_read` for `applied`, `unchanged`, `unavailable_or_invalid`, `unconfigured`, `isolated`, `stale`, `cancelled` or `commit_error`. Any outcome except `applied` or `unchanged` stops subsequent calls. A model failure leaves the first plan usable. Replay and benchmark traffic skip inference.
+
+Repeated initialization on the same active coordinator returns the existing snapshot for matching options. It does not enqueue another refinement. Closing the manager cancels outstanding requests. Restart reloads committed work without retrying the background reviews. If initialization reports a failure after root creation, inspect the returned swarm ID before declaring any missing work manually.
+
+## What can become a lesson
+
+An accepted **plan revision** records what to check. A signed task settlement records what a worker and its witnesses did. A distinct measurement determines whether a proposed claim was true, false or inconclusive. Unchecked work stays unlabeled.
+
+The [Memoria bridge](../experiments/latent-coordination/cogito/memory/refinements/README.md) exports identifiers and counts from the full status and board. An independent evaluator must verify results, record measurements locally and explicitly publish complete batches of twelve through Memoria's Fari runtime. The background reviewer never writes verdicts to a refinement room. The separate task-duration model measures elapsed time for accepted work. Timing cannot establish whether a proposed claim was correct.
+
+For a dedicated population, configure the daemon with `NECTERE_REFINEMENT_MEMORY_DIR`, `NECTERE_REFINEMENT_MEMORY_ROOM` and `NECTERE_REFINEMENT_MEMORY_VERSION`. Use a `refinements-v1-` room and a trusted immutable version digest. The Go reader pins one snapshot before the first review. Each applied task gets a separate `memoria_forecast` from the pass and input-count buckets, with `memoria_version` on successful lookup. Tied or empty cells yield `abstain`. Invalid configuration yields `unavailable`. Omit all three settings to disable forecasts. The reviewer never sees the prediction. It cannot change the plan, label a result, modify the model or trigger another call.
+
+## Measurement and reproduction
+
+The daemon's `GET /api/telemetry` exposes `graph_launch_to_ack.signed_plan_ready`, `signed_plan_under_100ms` and `signed_plan_errors`. These start at manager initialization of a new root and end after the readiness query. They exclude browser paint, the larger model and worker startup. Invalid requests rejected before root creation do not reach these counters.
+
+```sh
+go test ./internal/cogitamus ./internal/decisions ./internal/telemetry
+go test -race ./internal/swarm ./internal/mcp -run '^TestCogitamus'
+go test ./internal/swarm -run '^$' -bench '^BenchmarkCogitamusGoalToReady$' -benchtime=100x -count=1 -v
+NECTERE_TEST_PLAN_LATENCY=1 go test ./internal/mcp -run '^TestPackagedCogitamusLatency$' -count=1 -v
+```
+
+The manager benchmark creates a fresh temporary store per iteration. The authenticated test starts one isolated daemon and makes 100 sequential loopback MCP requests, including request signing and response decoding. Both use ten fixed goals and verify each resulting plan outside the timed interval. These tests measure latency and protocol validity. Assess semantic quality separately.
+
+To run the synthetic field-recorder trial with a configured model, export the model and port settings above, then run the following command.
+
+```sh
+NECTERE_TEST_PLAN_REFINER=1 NECTERE_TEST_REFINEMENT_PASSES=3 go test ./internal/swarm -run '^TestCogitamusLocalModel$' -count=1 -v
+```
+
+The model is live in that test. Worker enrollment and claim use the test language-service harness. The separate `TestCogitamusExecution` exercises signed handoffs through completion with fixture answers and witness reviews.
+
+### Field recorder trial
+
+A locally hosted reviewer received the same synthetic goal and constraints at temperature zero in three rotated groups of 1, 3 and 5 requested passes. On the first version, every follow-up repeated the battery-loss check. All 18 follow-ups were filtered. A second version with unconstrained wildcard characters inside the output grammar produced malformed replies. The final version restricts later structured fields to short English sentences with a different opening per review question. Each launch used a fresh store and a test worker with one active claim. Median time to the initial signed three-task plan was 14.04 ms across those nine final launches. The [per-pass measurements](../experiments/latent-coordination/cogito/memory/refinements/field-recorder.csv) repeat that initial time on each row of a launch. Sum only the review duration and token columns within a launch.
+
+| Requested reviews | Completed sequences | Background review seconds | Reported input / output tokens | Added tasks per launch |
+| --- | --- | --- | --- | --- |
+| 1 | 3 of 3 | 2.03 | 512 / 153 | 1, 1, 1 |
+| 3 | 3 of 3 | 6.48 | 1,786 / 478 | 3, 3, 3 |
+| 5 | 2 of 3 | 10.66–11.41 | 3,165–3,384 / 774–836 | 4, 3, 3 |
+
+Times and token counts are medians for the first two rows and ranges across the two completed five-pass sequences. The third five-pass launch rejected a proposal on pass four after 8.73 seconds and 2,544 input / 642 output tokens. The signed plan retained the three prior additions and the original active lease. The live test marks this launch as failed. No fifth pass added work. Token counts come from the model server. They exclude worker execution and do not establish a dollar cost.
+
+All three three-pass runs asked for a battery-loss test, a deliberately flawed design to show the test detects failure, and a maximum recording-size calculation. The latter two are distinct requests for evidence. No physical recorder was tested. This is one goal used during prompt development. A quality or cost advantage on fresh tasks remains unmeasured.
+
+Reproduce the checkpoint with the local training environment.
+
+```sh
+bash experiments/latent-coordination/cogito/local.sh lessons/train_planner.py --verify
+```

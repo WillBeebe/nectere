@@ -1,0 +1,334 @@
+{
+  "accepted_training_tasks": 6,
+  "active": false,
+  "brier": 0.505186,
+  "cell_schema": [
+    "7*(progress-1)+pressure-1",
+    "tasks",
+    "accepted"
+  ],
+  "cells": [
+    [
+      7,
+      1,
+      1
+    ],
+    [
+      14,
+      3,
+      2
+    ],
+    [
+      21,
+      2,
+      2
+    ],
+    [
+      24,
+      1,
+      1
+    ]
+  ],
+  "checkpoint_actions": {
+    "escalate": 40,
+    "keep": 194,
+    "taper_thinking": 14
+  },
+  "constant_brier": 0.419753,
+  "constant_probability": 0.7777777777777778,
+  "distinct_actions_by_task": {
+    "capacity": {
+      "keep": 2
+    },
+    "paint_contract": {
+      "keep": 3
+    },
+    "preview": {
+      "escalate": 9,
+      "keep": 29
+    },
+    "preview_check": {
+      "escalate": 2,
+      "keep": 4
+    },
+    "protocol": {
+      "escalate": 2,
+      "keep": 3,
+      "taper_thinking": 1
+    },
+    "scale": {
+      "keep": 4,
+      "taper_thinking": 2
+    },
+    "scale_sample": {
+      "keep": 1,
+      "taper_thinking": 2
+    },
+    "synthesis": {
+      "keep": 1
+    },
+    "timing": {
+      "keep": 34,
+      "taper_thinking": 2
+    },
+    "timing_check": {
+      "keep": 2
+    }
+  },
+  "distinct_checkpoints": 103,
+  "example_disagreements": {
+    "escalate": {
+      "commands": 10,
+      "edits": 0,
+      "generation": 2,
+      "graph_rework": false,
+      "recent_errors": 0,
+      "task": "preview"
+    },
+    "taper_thinking": {
+      "commands": 4,
+      "edits": 1,
+      "generation": 1,
+      "graph_rework": false,
+      "recent_errors": 0,
+      "task": "protocol"
+    }
+  },
+  "frozen_listener_seed": 109,
+  "graph_memory_base": "explorer_memory.json plus delta_cells; no raw visits retained",
+  "graph_reader_candidates": [
+    {
+      "additional_visits": 11,
+      "delta_cells": [
+        [
+          0,
+          6,
+          3
+        ],
+        [
+          14,
+          1,
+          2
+        ],
+        [
+          15,
+          3,
+          4
+        ],
+        [
+          16,
+          1,
+          0
+        ]
+      ],
+      "seed": 109,
+      "weights_f32": [
+        -2.5778849124908447,
+        0.0,
+        -2.250979423522949,
+        1.0564627647399902,
+        0.0,
+        -1.9214056730270386,
+        -1.1456283330917358,
+        0.19835127890110016,
+        0.0027724304236471653,
+        -2.628847360610962,
+        0.0,
+        0.0,
+        0.30425435304641724,
+        4.32521915435791,
+        -0.40701285004615784,
+        1.1327368021011353,
+        0.0,
+        0.0,
+        3.088472604751587,
+        -0.37279272079467773,
+        0.26311665773391724,
+        0.0,
+        -0.1841793656349182,
+        0.0,
+        -0.18775281310081482
+      ]
+    },
+    {
+      "additional_visits": 11,
+      "delta_cells": [
+        [
+          0,
+          6,
+          3
+        ],
+        [
+          14,
+          1,
+          2
+        ],
+        [
+          15,
+          3,
+          3
+        ],
+        [
+          16,
+          1,
+          1
+        ]
+      ],
+      "seed": 263,
+      "weights_f32": [
+        -2.572845220565796,
+        0.0,
+        -2.2569420337677,
+        1.0508517026901245,
+        0.0,
+        -1.9373105764389038,
+        -1.1577867269515991,
+        0.20627398788928986,
+        0.015462585724890232,
+        -2.6266493797302246,
+        0.0,
+        0.0,
+        0.3033948242664337,
+        4.355492115020752,
+        -0.41731977462768555,
+        1.1260462999343872,
+        0.0,
+        0.0,
+        3.0996556282043457,
+        -0.38177764415740967,
+        0.25905653834342957,
+        0.0,
+        -0.1845608353614807,
+        0.0,
+        -0.19257408380508423
+      ]
+    },
+    {
+      "additional_visits": 11,
+      "delta_cells": [
+        [
+          0,
+          6,
+          3
+        ],
+        [
+          14,
+          1,
+          2
+        ],
+        [
+          15,
+          3,
+          4
+        ],
+        [
+          16,
+          1,
+          0
+        ]
+      ],
+      "seed": 587,
+      "weights_f32": [
+        -2.5843393802642822,
+        0.0,
+        -2.2543540000915527,
+        1.0542042255401611,
+        0.0,
+        -1.9118130207061768,
+        -1.1112518310546875,
+        0.21750202775001526,
+        -0.014463769271969795,
+        -2.6068763732910156,
+        0.0,
+        0.0,
+        0.28725460171699524,
+        4.314040660858154,
+        -0.3954668343067169,
+        1.163973093032837,
+        0.0,
+        0.0,
+        3.0676350593566895,
+        -0.37059125304222107,
+        0.2696670591831207,
+        0.0,
+        -0.20018358528614044,
+        0.0,
+        -0.181550994515419
+      ]
+    }
+  ],
+  "graph_reward": "new upstream nodes plus one for a dependency rejected on first resolution; offline replay",
+  "holdout": [
+    {
+      "accepted": 1,
+      "cell": 14,
+      "p": 0.775584,
+      "task": "capacity"
+    },
+    {
+      "accepted": 0,
+      "cell": 7,
+      "p": 0.781348,
+      "task": "preview_check"
+    },
+    {
+      "accepted": 0,
+      "cell": 21,
+      "p": 0.924495,
+      "task": "timing"
+    }
+  ],
+  "landmark": "last generation-one checkpoint before first signed report",
+  "logistic_ridge": 1,
+  "observed_upstream_rework_by_task": {
+    "paint_contract": 6,
+    "preview_check": 11,
+    "synthesis": 2,
+    "timing_check": 3
+  },
+  "omitted_tasks": [],
+  "reserved_holdout": [
+    "capacity",
+    "preview_check",
+    "timing"
+  ],
+  "swarm": "swm-20261218-234518-606af5e0",
+  "target": "first signed task resolution accepted under native keep policy",
+  "tasks_resolved": 10,
+  "tasks_with_disagreements": [
+    "preview",
+    "preview_check",
+    "protocol",
+    "scale",
+    "scale_sample",
+    "timing"
+  ],
+  "train_tasks": 7,
+  "weights_f32": [
+    0.0017294647404924035,
+    0.0,
+    0.0872647762298584,
+    0.08562178164720535,
+    0.0,
+    0.1734139770269394,
+    -0.02072284184396267,
+    0.3094365894794464,
+    0.1271461695432663,
+    0.14487634599208832,
+    0.0,
+    0.0,
+    0.23065869510173798,
+    -0.0863489881157875,
+    -0.04572276026010513,
+    0.13006046414375305,
+    0.0,
+    0.0,
+    0.31011223793029785,
+    0.06614163517951965,
+    -0.012028103694319725,
+    0.0,
+    0.12300777435302734,
+    0.0,
+    0.08396081626415253
+  ]
+}

@@ -269,11 +269,15 @@ func (m *Manager) finishSwarmInternal(ctx context.Context, swarmID, callerConvID
 		Meta:   boardMeta,
 	})
 	ls.dirtySet.MarkAll()
-	_ = ls.flushDirtyLocked()
+	saved := ls.flushDirtyLocked() == nil
 	snap := ls.snapshotLocked()
 	isChild := ls.depth > 0
 	sid := ls.swarmID
 	ls.mu.Unlock()
+	if saved {
+		m.finishMemoryTrial(ls, snap)
+		m.rememberCompleted(snap)
+	}
 	m.stopFariRecording(sid)
 	draft.close()
 
@@ -547,9 +551,12 @@ func (m *Manager) pruneSingleSwarmWithParent(ctx context.Context, node *liveSwar
 		Meta:   pruneMeta,
 	})
 	node.dirtySet.MarkAll()
-	_ = node.flushDirtyLocked()
+	saved := node.flushDirtyLocked() == nil
 	snap := node.snapshotLocked()
 	node.mu.Unlock()
+	if saved {
+		m.finishMemoryTrial(node, snap)
+	}
 	m.stopFariRecording(sid)
 	draft.close()
 	for _, ch := range archChs {

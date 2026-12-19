@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/cogitamus"
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm"
@@ -111,7 +112,10 @@ type SwarmTelemetryRollup struct {
 }
 
 func (s *Server) handleTelemetry(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, telemetry.Default().Snapshot())
+	writeJSON(w, http.StatusOK, struct {
+		telemetry.Snapshot
+		Cogitamus cogitamus.RuntimeStats `json:"cogitamus"`
+	}{telemetry.Default().Snapshot(), cogitamus.Stats()})
 }
 
 func (s *Server) graphsCurrentTime() time.Time {

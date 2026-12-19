@@ -17,7 +17,7 @@ func (c *dynamicModelController) needsStartEvalLocked(ls *liveSwarm, rec *TaskRe
 	if c == nil || c.mgr == nil || c.closed.Load() || ls == nil || !ls.aggregate.Hydrated() || rec == nil || mem == nil {
 		return false
 	}
-	if runner, _ := c.mgr.taperRunnerLocked(ls); runner == nil {
+	if backend, _ := c.mgr.taperBackendLocked(ls); !backend.Available() {
 		return false
 	}
 	pol := c.effectivePolicyLocked(ls)
@@ -38,16 +38,13 @@ func (c *dynamicModelController) prepareClaimTask(ls *liveSwarm, caller string, 
 	if c == nil || c.mgr == nil || c.closed.Load() || ls == nil {
 		return
 	}
-	if c.mgr.JevRunner() == nil {
-		return
-	}
 	ls.mu.RLock()
 	if !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive || ls.aggregate.Paused() {
 		ls.mu.RUnlock()
 		return
 	}
 	pol := c.effectivePolicyLocked(ls)
-	if !isTaperEnabledMode(pol.Mode) {
+	if backend, _ := c.mgr.taperBackendLocked(ls); !backend.Available() || !isTaperEnabledMode(pol.Mode) {
 		ls.mu.RUnlock()
 		return
 	}
@@ -109,9 +106,6 @@ func (c *dynamicModelController) preEvaluateReadyTasks(ls *liveSwarm) {
 	if c == nil || c.mgr == nil || c.closed.Load() || ls == nil {
 		return
 	}
-	if c.mgr.JevRunner() == nil {
-		return
-	}
 	type pair struct {
 		taskName string
 		assignee string
@@ -122,7 +116,7 @@ func (c *dynamicModelController) preEvaluateReadyTasks(ls *liveSwarm) {
 		return
 	}
 	pol := c.effectivePolicyLocked(ls)
-	if !isTaperEnabledMode(pol.Mode) || !pol.StartRoutingEnabled {
+	if backend, _ := c.mgr.taperBackendLocked(ls); !backend.Available() || !isTaperEnabledMode(pol.Mode) || !pol.StartRoutingEnabled {
 		ls.mu.RUnlock()
 		return
 	}
@@ -171,9 +165,7 @@ func (c *dynamicModelController) preEvaluateReadyTasks(ls *liveSwarm) {
 	}
 }
 
-// EvaluateTaskStart executes bounded synchronous task_start_router evaluation via
-// Decisions EvaluateSync using DAG depth, critical-path, fan-out, upstream contracts,
-// and autonomous kernel DDP GraphDifficultyPrior. It caches the prepared start decision
+// EvaluateTaskStart consults the configured router and caches a prepared decision
 // without mutating MemberRecord prior to atomic claim commit.
 func (c *dynamicModelController) EvaluateTaskStart(ctx context.Context, swarmID, taskName, memberName string) (*startRouterPrepared, error) {
 	return c.evaluateTaskStartInternal(ctx, swarmID, taskName, memberName)
@@ -184,9 +176,6 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 	swarmID, taskName, memberName string,
 ) (*startRouterPrepared, error) {
 	if c == nil || c.mgr == nil || c.closed.Load() {
-		return nil, nil
-	}
-	if c.mgr.JevRunner() == nil {
 		return nil, nil
 	}
 	ls, err := c.mgr.getLiveShallow(swarmID)
@@ -232,8 +221,8 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 		ls.mu.RUnlock()
 		return nil, nil
 	}
-	runner, trafficSrc := c.mgr.taperRunnerLocked(ls)
-	if runner == nil {
+	backend, trafficSrc := c.mgr.taperBackendLocked(ls)
+	if !backend.Available() {
 		ls.mu.RUnlock()
 		return nil, nil
 	}
@@ -276,6 +265,10 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 	taskCostTier = rec.CostTier
 	readOnly = rec.ReadOnly
 	ddpPrior = rec.GraphDifficultyPrior
+	if backend.Resident && trafficSrc == DecisionTrafficSourceLive {
+		ddpPrior = c.mgr.durationPriorLocked(ls, rec, ddpPrior)
+	}
+	durationDelta := int8(ddpPrior - rec.GraphDifficultyPrior)
 	isRework = routing.IsReworkStart(rec.Generation, rec.Status, mem.AnnealBlockedGen)
 	maxRank = ls.maxCostTierRankLocked()
 	if memScout && (maxRank <= 0 || maxRank > 2) {
@@ -297,7 +290,7 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 			continue
 		}
 		depNames = append(depNames, upName)
-		if up := dagSnap.Tasks[sanitizeName(upName)]; up != nil {
+		if up := dagSnap.Tasks[sanitizeName(upName)]; !backend.Resident && up != nil {
 			sum := truncateText(up.ReportSummary, 90)
 			if sum != "" {
 				depSummaries = append(depSummaries, fmt.Sprintf("%s(gen=%d,ddp=%+d): %s", up.Name, up.Generation, up.GraphDifficultyPrior, sum))
@@ -306,12 +299,14 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 			}
 		}
 	}
-	for _, cr := range rec.ContextRefs {
-		if cr.BlackboardID != "" || cr.TaskName != "" || cr.Note != "" {
-			ctxRefSummary = append(ctxRefSummary, strings.TrimSpace(fmt.Sprintf("%s:%s %s", nonEmpty(cr.BlackboardID, cr.TaskName), cr.Slot, truncateText(cr.Note, 60))))
+	if !backend.Resident {
+		for _, cr := range rec.ContextRefs {
+			if cr.BlackboardID != "" || cr.TaskName != "" || cr.Note != "" {
+				ctxRefSummary = append(ctxRefSummary, strings.TrimSpace(fmt.Sprintf("%s:%s %s", nonEmpty(cr.BlackboardID, cr.TaskName), cr.Slot, truncateText(cr.Note, 60))))
+			}
 		}
+		seededBB = ls.aggregate.SeededBlackboard()
 	}
-	seededBB = ls.aggregate.SeededBlackboard()
 
 	var budgetRemPct float64
 	if bud := ls.aggregate.Budget(); bud != nil && bud.MaxTokens > 0 {
@@ -343,54 +338,56 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 	canonicalTaskName := rec.Name
 	ls.mu.RUnlock()
 
-	// Collect upstream blackboard contracts/hazards strictly outside ls.mu.
-	var contractSnippets []string
-	seenBB := make(map[string]struct{})
-	addBB := func(e BlackboardEntry) {
-		if e.Kind != BlackboardKindContract && e.Kind != BlackboardKindInterfaceReservation && e.Kind != BlackboardKindHazard {
-			return
+	if !backend.Resident {
+		// Collect upstream blackboard contracts/hazards strictly outside ls.mu.
+		var contractSnippets []string
+		seenBB := make(map[string]struct{})
+		addBB := func(e BlackboardEntry) {
+			if e.Kind != BlackboardKindContract && e.Kind != BlackboardKindInterfaceReservation && e.Kind != BlackboardKindHazard {
+				return
+			}
+			if _, dup := seenBB[e.ID]; dup {
+				return
+			}
+			seenBB[e.ID] = struct{}{}
+			contractSnippets = append(contractSnippets, fmt.Sprintf("[%s/%s] %s", e.Kind, e.Domain, truncateText(e.Title, 64)))
 		}
-		if _, dup := seenBB[e.ID]; dup {
-			return
+		for _, se := range seededBB {
+			addBB(se)
 		}
-		seenBB[e.ID] = struct{}{}
-		contractSnippets = append(contractSnippets, fmt.Sprintf("[%s/%s] %s", e.Kind, e.Domain, truncateText(e.Title, 64)))
-	}
-	for _, se := range seededBB {
-		addBB(se)
-	}
-	if bb, bErr := ls.getOrInitBlackboard(); bErr == nil && bb != nil {
-		for _, kind := range []string{BlackboardKindContract, BlackboardKindInterfaceReservation, BlackboardKindHazard} {
-			if entries, qErr := bb.Query(BlackboardQuery{Kind: kind, Limit: 6}); qErr == nil {
-				for _, e := range entries {
-					addBB(e)
+		if bb, bErr := ls.getOrInitBlackboard(); bErr == nil && bb != nil {
+			for _, kind := range []string{BlackboardKindContract, BlackboardKindInterfaceReservation, BlackboardKindHazard} {
+				if entries, qErr := bb.Query(BlackboardQuery{Kind: kind, Limit: 6}); qErr == nil {
+					for _, e := range entries {
+						addBB(e)
+					}
 				}
 			}
 		}
-	}
 
-	var ucParts []string
-	ucParts = append(ucParts, fmt.Sprintf("dag_depth=%d/%d critical_path=%t(rem=%d) fan_out=%d(trans=%d) ddp_prior=%+d",
-		dagDepth, swarmDepth, onCritPath, critRemain, fanOut, transFanOut, ddpPrior))
-	if len(contractSnippets) > 0 {
-		if len(contractSnippets) > 5 {
-			contractSnippets = contractSnippets[:5]
+		var ucParts []string
+		ucParts = append(ucParts, fmt.Sprintf("dag_depth=%d/%d critical_path=%t(rem=%d) fan_out=%d(trans=%d) ddp_prior=%+d",
+			dagDepth, swarmDepth, onCritPath, critRemain, fanOut, transFanOut, ddpPrior))
+		if len(contractSnippets) > 0 {
+			if len(contractSnippets) > 5 {
+				contractSnippets = contractSnippets[:5]
+			}
+			ucParts = append(ucParts, "contracts="+strings.Join(contractSnippets, "; "))
 		}
-		ucParts = append(ucParts, "contracts="+strings.Join(contractSnippets, "; "))
-	}
-	if len(depSummaries) > 0 {
-		if len(depSummaries) > 4 {
-			depSummaries = depSummaries[:4]
+		if len(depSummaries) > 0 {
+			if len(depSummaries) > 4 {
+				depSummaries = depSummaries[:4]
+			}
+			ucParts = append(ucParts, "upstreams="+strings.Join(depSummaries, "; "))
 		}
-		ucParts = append(ucParts, "upstreams="+strings.Join(depSummaries, "; "))
-	}
-	if len(ctxRefSummary) > 0 {
-		if len(ctxRefSummary) > 4 {
-			ctxRefSummary = ctxRefSummary[:4]
+		if len(ctxRefSummary) > 0 {
+			if len(ctxRefSummary) > 4 {
+				ctxRefSummary = ctxRefSummary[:4]
+			}
+			ucParts = append(ucParts, "refs="+strings.Join(ctxRefSummary, "; "))
 		}
-		ucParts = append(ucParts, "refs="+strings.Join(ctxRefSummary, "; "))
+		in.UpstreamContext = strings.Join(ucParts, " | ")
 	}
-	in.UpstreamContext = strings.Join(ucParts, " | ")
 
 	c.syncUsageTrackerBaselineOffLock(ctx, curConvID)
 
@@ -419,9 +416,8 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 	evalCtx, cancel := context.WithTimeout(ctx, evalTimeout)
 	defer cancel()
 
-	spec := decisions.BuildTaskStartRouterPrompt(in)
-	c.mgr.recordTaperEvaluation(trafficSrc, spec.Hook)
-	res, evalErr := runner.EvaluateSync(evalCtx, spec, decisions.ShadowMeta{
+	c.mgr.recordTaperEvaluation(trafficSrc, decisions.HookTaskStartRouter)
+	res, evalErr := backend.EvaluateStart(evalCtx, in, isRework, decisions.ShadowMeta{
 		SwarmID:       swarmID,
 		TaskName:      canonicalTaskName,
 		RunID:         swarmID,
@@ -490,6 +486,7 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 		TaskGen:           taskGen,
 		InitialDifficulty: initDiff,
 		StartConfidence:   chosenConf,
+		DurationDelta:     durationDelta,
 		ShouldSwitch:      shouldSwitch,
 	}
 
@@ -584,10 +581,10 @@ func (c *dynamicModelController) hasApplicablePreparedStartLocked(ls *liveSwarm,
 // decisions for this eligible member/task, preventing warm workers from being
 // silently downgraded across categories (e.g. pro -> flash-next) between tasks.
 func (c *dynamicModelController) shouldSuppressLegacyAnnealLocked(ls *liveSwarm, mem *MemberRecord, taskName string) bool {
-	if c == nil || c.mgr == nil || c.mgr.JevRunner() == nil || ls == nil || !ls.aggregate.Hydrated() || mem == nil {
+	if c == nil || c.mgr == nil || ls == nil || !ls.aggregate.Hydrated() || mem == nil {
 		return false
 	}
-	if runner, _ := c.mgr.taperRunnerLocked(ls); runner == nil {
+	if backend, _ := c.mgr.taperBackendLocked(ls); !backend.Available() {
 		return false
 	}
 	pol := c.effectivePolicyLocked(ls)

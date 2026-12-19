@@ -1261,7 +1261,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 			WitnessCount:    req.WitnessCount,
 			SuppressWake:    true,
 		}
-		if m.dynamicModel != nil && m.JevRunner() != nil &&
+		if b, _ := m.taperBackendLocked(ls); m.dynamicModel != nil && b.Available() &&
 			isTaperEnabledMode(m.dynamicModel.effectivePolicyLocked(ls).Mode) &&
 			!isMemberProtectedFromStartTaper(rec) && !isMemberHardPinnedFromTaper(rec) {
 			enrolledObs := lifecycle.ObserveEnrollment(rec)

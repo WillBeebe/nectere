@@ -189,6 +189,8 @@ type (
 	}
 	// Server serves the Nectere UI and authenticated JSON API.
 	Server struct {
+		graphPaintMu       sync.Mutex
+		graphPaintCounts   map[string]graphPaintMetric
 		cfg                Config
 		recordings         *farirecord.Recorder
 		recordMu           sync.Mutex
@@ -511,6 +513,8 @@ func (s *Server) routes() {
 		{"POST /api/prefs", s.handleSavePrefs},
 		{"GET /api/telemetry", s.handleTelemetry},
 		{"GET /api/telemetry/graphs", s.handleTelemetryGraphs},
+		{"GET /api/telemetry/graph-paint", s.handleGraphPaint},
+		{"POST /api/telemetry/graph-paint", s.handleGraphPaint},
 		{"GET /api/telemetry/jev", s.handleTelemetryJev},
 		{"GET /api/telemetry/jev/experiments", s.handleTelemetryJevExperiments},
 		{"GET /api/telemetry/jev/compaction", s.handleTelemetryJevCompaction},

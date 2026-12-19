@@ -1,0 +1,74 @@
+fari 4
+export game collective
+# One writer contributes at most twelve observations. The context is
+# the last two symbols, each in 0..2. Each population has its own bank.
+state bank[27]
+state staged[27]
+state people = 0
+state samples = 0
+state sealed = 0
+fn symbol(k)
+    return k >= 0 && k < 3 && k == floor(k)
+end
+fn address(a, b, k)
+    return (3 * a + b) * 3 + k
+end
+fn learn(a, b, outcome)
+    when sealed || people || samples >= 12 || !symbol(a) || !symbol(b) || !symbol(outcome)
+        return 0
+    end
+    let i = address(a, b, outcome)
+    set bank(i) = bank(i) + 1
+    set samples = samples + 1
+    return 1
+end
+fn stage(i, value)
+    when sealed || i < 0 || i >= 27 || i != floor(i) || value < 0 || floor(value) != value || value > 12000000
+        return 0
+    end
+    set staged(i) = value
+    return 1
+end
+# Validate every cell before changing the active counts.
+fn merge(writers)
+    when sealed || samples || writers < 1 || writers != floor(writers) || people + writers > 1000000
+        return 0
+    end
+    var sum = 0
+    repeat i 27
+        set sum = sum + staged(i)
+    end
+    when sum != writers * 12
+        return 0
+    end
+    repeat i 27
+        set bank(i) = bank(i) + staged(i)
+        set staged(i) = 0
+    end
+    set people = people + writers
+    return 1
+end
+fn freeze()
+    set sealed = 1
+end
+fn cell(i)
+    return bank(i)
+end
+fn contributors()
+    return people
+end
+fn probability(a, b, k)
+    let base = address(a, b, 0)
+    let n = bank(base) + bank(base + 1) + bank(base + 2)
+    return (bank(base + k) + 1) / (n + 3)
+end
+fn predict(a, b)
+    var best = 0
+    repeat k 3
+        when probability(a, b, k) > probability(a, b, best)
+            set best = k
+        end
+    end
+    return best
+end
+end

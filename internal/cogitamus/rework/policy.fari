@@ -1,0 +1,10 @@
+fari 2
+input risk 0
+
+effort = match risk
+    < 800 -> "normal"
+    _     -> "check"
+end
+
+choice = a <say> $effort
+serve /effort $choice

@@ -36,6 +36,9 @@ func (e *Executor) dispatchSwarmInit(ctx context.Context, callerConvID, callerRo
 	}
 	txt := fmt.Sprintf("Initialized Nexum Swarm `%s` (%s)\n- **Nexum GoalID:** `%s`\n- **Permission Policy:** `%s`\n- **Auto-Settle:** `%t` (auto_dispatch=`%t`, auto_escalate=`%t`, max_auto_rework=`%d`, infra_retry_budget=`%d`)",
 		snap.SwarmID, snap.Title, snap.NexumGoalID, snap.PermissionPolicy, snap.AutoSettle, snap.AutoDispatch, snap.AutoEscalate, snap.MaxAutoRework, snap.InfraRetryBudget)
+	if snap.Planner == swarm.PlannerCogitamus {
+		txt += fmt.Sprintf("\n- **Cogitamus** proposed the graph. The coordinator signed %d tasks at plan head `%s`. Background refinement pass limit `%d`. Check nex_swarm_status before adding tasks. Enroll workers and independent verifiers to execute.", len(snap.Tasks), snap.NexumPlanHead, snap.RefinementPasses)
+	}
 	if driver, ok := e.LS.(interface{ DriverMeta() harness.Meta }); ok && driver.DriverMeta().Capabilities.SupportsAuxPane {
 		txt += "\n- **Live UI:** [Open Nectere Board](" + AuxPaneURI(snap.SwarmID) + ")"
 	} else {
@@ -994,6 +997,12 @@ func BuildInitSwarmRequest(args map[string]any, callerConvID, callerRootConvID s
 		}
 	}
 	req.PlacementPolicy = placementPolicy
+	if _, specified := work["refinement_passes"]; specified && req.RefinementPasses == nil {
+		return swarm.InitSwarmRequest{}, errors.New("refinement_passes must be an integer")
+	}
+	if err := req.ValidatePlanner(strArg(work, "host_peer") != ""); err != nil {
+		return swarm.InitSwarmRequest{}, err
+	}
 	if strArg(work, "host_peer") != "" {
 		if err := swarm.ValidateRemoteGuidedReview(req.GuidedReview); err != nil {
 			return swarm.InitSwarmRequest{}, err

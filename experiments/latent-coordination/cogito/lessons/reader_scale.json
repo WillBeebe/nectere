@@ -1,0 +1,33 @@
+{
+  "timestamp_utc": "2026-12-18T23:51:43Z",
+  "host": {"cpu": "Apple M4", "os": "darwin", "arch": "arm64", "go": "go1.27.4", "gomaxprocs": 4},
+  "command": "go test -p 2 ./internal/cogitamus -run '^$' -bench '^BenchmarkReaderScale$' -benchtime=10x -count=1",
+  "receipt": {"tree_sha256": "1c2b8356e5b951a11c94db5b66384e93d5a392495765c0396f1e2b8b8680b52c", "stdout_sha256": "eed83a674fd76050b7fb2f905e7ff57e134628e3c85d871e07967d01ad6632b0"},
+  "setup": {
+    "shared_encoder_float32_weights": 1112,
+    "shared_encoder_weight_bytes": 4448,
+    "shared_network_float32_weights": 2459,
+    "shared_network_weight_bytes": 9836,
+    "resident_embedded_graph_heads_bytes": 300,
+    "per_reader_head_float32_weights": 25,
+    "per_reader_head_bytes": 100,
+    "description": "One shared resident listener network and embedded checkpoints; independent identities and copies cycling the three trained graph heads; fresh signed and verified Fari request/reply streams; at most four concurrent exchanges."
+  },
+  "measurement_notes": {
+    "batch_ns": "Mean measured wall nanoseconds per batch over 10 batches, not extrapolated per-reader latency.",
+    "retained_bytes": "HeapAlloc difference after forced GC before and after constructing identities and head copies; includes runtime noise and host identity. Not an isolated reader-memory measurement.",
+    "allocated_bytes_per_batch": "Total Go allocations per batch (B/op), not peak transient live bytes.",
+    "peak_transient_live_bytes": null,
+    "peak_transient_live_bytes_unavailable_reason": "Benchmark does not sample peak live heap during the batch.",
+    "per_reader_retained_heap_bytes": null,
+    "per_reader_retained_heap_bytes_unavailable_reason": "The retained heap delta includes shared host identity and runtime noise; it does not isolate each reader."
+  },
+  "samples": [
+    {"readers": 1, "reader_weights": 25, "batch_ns": 440529, "retained_bytes": 848, "allocated_bytes_per_batch": 37462, "allocations_per_batch": 346},
+    {"readers": 2, "reader_weights": 50, "batch_ns": 407612, "retained_bytes": 704, "allocated_bytes_per_batch": 74324, "allocations_per_batch": 688},
+    {"readers": 3, "reader_weights": 75, "batch_ns": 386100, "retained_bytes": 1920, "allocated_bytes_per_batch": 110788, "allocations_per_batch": 1028},
+    {"readers": 4, "reader_weights": 100, "batch_ns": 378829, "retained_bytes": 2496, "allocated_bytes_per_batch": 147087, "allocations_per_batch": 1368},
+    {"readers": 12, "reader_weights": 300, "batch_ns": 1115192, "retained_bytes": 3408, "allocated_bytes_per_batch": 434437, "allocations_per_batch": 4073},
+    {"readers": 100, "reader_weights": 2500, "batch_ns": 8544254, "retained_bytes": 52800, "allocated_bytes_per_batch": 3594837, "allocations_per_batch": 33827}
+  ]
+}

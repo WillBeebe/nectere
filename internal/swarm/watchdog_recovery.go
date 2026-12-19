@@ -108,7 +108,7 @@ func (m *Manager) collectWatchdogSnapshotWithWaitingTimeout(stallTimeout, active
 			activeTaskByMember map[string]string
 			taperPol           DynamicModelPolicy
 		)
-		if m.dynamicModel != nil && m.JevRunner() != nil {
+		if b, _ := m.taperBackendLocked(ls); m.dynamicModel != nil && (b.Available() || m.JevRunner() != nil) {
 			taperPol = m.dynamicModel.effectivePolicyLocked(ls)
 			// The watchdog dispatches both controllers. Compact has its own
 			// mode and still needs an active task when taper is disabled.

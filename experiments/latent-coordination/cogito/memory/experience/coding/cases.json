@@ -1,0 +1,558 @@
+[
+  {
+    "id": "a01",
+    "origin": "cmd/dag-ctl/context_serve.go",
+    "brief": "Repair URI sanitization so each run of disallowed characters separating two valid parts produces one dash. Preserve colon, slash, dots, literal dashes, underscores and alphanumerics. Strip leading and trailing dashes.",
+    "broken": "func sanitizeURISegment(s string) string {\n\ts = strings.TrimSpace(s)\n\tif s == \"\" {\n\t\treturn \"\"\n\t}\n\tvar b strings.Builder\n\tlastDash := false\n\tfor _, r := range s {\n\t\tallowed := (r >= 'a' && r <= 'z') ||\n\t\t\t(r >= 'A' && r <= 'Z') ||\n\t\t\t(r >= '0' && r <= '9') ||\n\t\t\tr == '.' || r == '_' || r == ':' || r == '/' || r == '-'\n\t\tif allowed {\n\t\t\tb.WriteRune(r)\n\t\t\tlastDash = true\n\t\t} else if !lastDash && b.Len() > 0 {\n\t\t\tb.WriteByte('-')\n\t\t\tlastDash = true\n\t\t}\n\t}\n\treturn strings.Trim(b.String(), \"-\")\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func sanitizeURISegment(s string) string {\n\ts = strings.TrimSpace(s)\n\tif s == \"\" {\n\t\treturn \"\"\n\t}\n\tvar b strings.Builder\n\tlastDash := false\n\tfor _, r := range s {\n\t\tallowed := (r >= 'a' && r <= 'z') ||\n\t\t\t(r >= 'A' && r <= 'Z') ||\n\t\t\t(r >= '0' && r <= '9') ||\n\t\t\tr == '.' || r == '_' || r == ':' || r == '/' || r == '-'\n\t\tif allowed {\n\t\t\tb.WriteRune(r)\n\t\t\tlastDash = false\n\t\t} else if !lastDash && b.Len() > 0 {\n\t\t\tb.WriteByte('-')\n\t\t\tlastDash = true\n\t\t}\n\t}\n\treturn strings.Trim(b.String(), \"-\")\n}",
+    "tests": "func TestRepair(t *testing.T) {\nfor in,want:=range map[string]string{\"  abc !def? ghi  \":\"abc-def-ghi\",\"9_:foo/bar.x\":\"9_:foo/bar.x\",\"?##\":\"\",\"-a--b-\":\"a--b\",\"é🐈x?y\":\"x-y\"} { if v:=sanitizeURISegment(in);v!=want {t.Errorf(\"sanitize(%q)=%q, want %q\",in,v,want)} }\n}"
+  },
+  {
+    "id": "b01",
+    "origin": "internal/decisions/fari_candidates.go",
+    "brief": "Infer the import alias from the last path element. A final v followed by one or more decimal digits is a module version when a parent package exists. Keep ordinary names such as v2alpha unchanged.",
+    "broken": "func defaultImportAlias(importPath string) string {\n\tbase := path.Base(importPath)\n\tif len(base) >= 2 && base[0] == 'v' {\n\t\tallDigits := true\n\t\tfor i := 2; i < len(base); i++ {\n\t\t\tif base[i] < '0' || base[i] > '9' {\n\t\t\t\tallDigits = false\n\t\t\t\tbreak\n\t\t\t}\n\t\t}\n\t\tif allDigits {\n\t\t\tparent := path.Base(path.Dir(importPath))\n\t\t\tif parent != \".\" && parent != \"/\" && parent != \"\" {\n\t\t\t\treturn parent\n\t\t\t}\n\t\t}\n\t}\n\treturn base\n}",
+    "imports": [
+      "path"
+    ],
+    "correct": "func defaultImportAlias(importPath string) string {\n\tbase := path.Base(importPath)\n\tif len(base) >= 2 && base[0] == 'v' {\n\t\tallDigits := true\n\t\tfor i := 1; i < len(base); i++ {\n\t\t\tif base[i] < '0' || base[i] > '9' {\n\t\t\t\tallDigits = false\n\t\t\t\tbreak\n\t\t\t}\n\t\t}\n\t\tif allDigits {\n\t\t\tparent := path.Base(path.Dir(importPath))\n\t\t\tif parent != \".\" && parent != \"/\" && parent != \"\" {\n\t\t\t\treturn parent\n\t\t\t}\n\t\t}\n\t}\n\treturn base\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif got := defaultImportAlias(\"sample/pkg/v2\"); got != \"pkg\" {\n\t\tt.Errorf(\"case 1 got %v, want %v\", got, \"pkg\")\n\t}\n\tif got := defaultImportAlias(\"sample/pkg/v12\"); got != \"pkg\" {\n\t\tt.Errorf(\"case 2 got %v, want %v\", got, \"pkg\")\n\t}\n\tif got := defaultImportAlias(\"sample/pkg/vx\"); got != \"vx\" {\n\t\tt.Errorf(\"case 3 got %v, want %v\", got, \"vx\")\n\t}\n\tif got := defaultImportAlias(\"sample/pkg/vx1\"); got != \"vx1\" {\n\t\tt.Errorf(\"case 4 got %v, want %v\", got, \"vx1\")\n\t}\n\tif got := defaultImportAlias(\"sample/pkg/v\"); got != \"v\" {\n\t\tt.Errorf(\"case 5 got %v, want %v\", got, \"v\")\n\t}\n\tif got := defaultImportAlias(\"sample/pkg/v2alpha\"); got != \"v2alpha\" {\n\t\tt.Errorf(\"case 6 got %v, want %v\", got, \"v2alpha\")\n\t}\n\tif got := defaultImportAlias(\"v9\"); got != \"v9\" {\n\t\tt.Errorf(\"case 7 got %v, want %v\", got, \"v9\")\n\t}\n}\n"
+  },
+  {
+    "id": "a02",
+    "origin": "internal/swarm/placement/cascade_score.go",
+    "brief": "Fix quota percentage parsing for all non-finite values. Trim surrounding whitespace, use the supplied default for blank, invalid, or non-finite input, and clamp all finite values to [0,100].",
+    "broken": "func parseClampedPct(raw string, defaultPct float64) float64 {\n\ts := strings.TrimSpace(raw)\n\tif s == \"\" {\n\t\treturn defaultPct\n\t}\n\tv, err := strconv.ParseFloat(s, 64)\n\tif err != nil || math.IsNaN(v) || math.IsInf(v, -1) {\n\t\treturn defaultPct\n\t}\n\treturn max(0.0, min(100.0, v))\n}",
+    "imports": [
+      "strings",
+      "math",
+      "strconv"
+    ],
+    "correct": "func parseClampedPct(raw string, defaultPct float64) float64 {\n\ts := strings.TrimSpace(raw)\n\tif s == \"\" {\n\t\treturn defaultPct\n\t}\n\tv, err := strconv.ParseFloat(s, 64)\n\tif err != nil || math.IsNaN(v) || math.IsInf(v, 0) {\n\t\treturn defaultPct\n\t}\n\treturn max(0.0, min(100.0, v))\n}",
+    "tests": "func TestRepair(t *testing.T) {\nfor in,want:=range map[string]float64{\" 22.3 \":22.3,\"999\":100,\"\":13,\"-5\":0,\"invalid\":13,\"NaN\":13,\"+Inf\":13,\"-Inf\":13} {if v:=parseClampedPct(in,13);v!=want {t.Errorf(\"parse(%q)=%v, want %v\",in,v,want)}}\n}"
+  },
+  {
+    "id": "b02",
+    "origin": "internal/server/jev_replay_cases.go",
+    "brief": "Replay overlap should be symmetric for ancestor and descendant paths and require a segment boundary. Keep case folding, wildcard trimming and the shared filename fallback.",
+    "broken": "func normalizeOverlapPath(raw string) string {\n\tp := filepath.ToSlash(strings.TrimSpace(raw))\n\tp = strings.TrimPrefix(p, \"./\")\n\tp = strings.TrimSuffix(p, \"/**\")\n\tp = strings.TrimSuffix(p, \"/*\")\n\tp = strings.TrimSuffix(p, \"/\")\n\treturn strings.ToLower(p)\n}\n\nfunc pathsOverlap(a, b string) bool {\n\tna, nb := normalizeOverlapPath(a), normalizeOverlapPath(b)\n\tif na == \"\" || nb == \"\" {\n\t\treturn false\n\t}\n\tif na == nb || strings.HasPrefix(na, nb+\"/\") || strings.HasPrefix(nb, na) {\n\t\treturn true\n\t}\n\tba, bb := filepath.Base(na), filepath.Base(nb)\n\treturn ba == bb && strings.Contains(ba, \".\")\n}",
+    "imports": [
+      "strings",
+      "path/filepath"
+    ],
+    "correct": "func normalizeOverlapPath(raw string) string {\n\tp := filepath.ToSlash(strings.TrimSpace(raw))\n\tp = strings.TrimPrefix(p, \"./\")\n\tp = strings.TrimSuffix(p, \"/**\")\n\tp = strings.TrimSuffix(p, \"/*\")\n\tp = strings.TrimSuffix(p, \"/\")\n\treturn strings.ToLower(p)\n}\n\nfunc pathsOverlap(a, b string) bool {\n\tna, nb := normalizeOverlapPath(a), normalizeOverlapPath(b)\n\tif na == \"\" || nb == \"\" {\n\t\treturn false\n\t}\n\tif na == nb || strings.HasPrefix(na, nb+\"/\") || strings.HasPrefix(nb, na+\"/\") {\n\t\treturn true\n\t}\n\tba, bb := filepath.Base(na), filepath.Base(nb)\n\treturn ba == bb && strings.Contains(ba, \".\")\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif got := pathsOverlap(\"src\", \"src/main.go\"); got != true {\n\t\tt.Errorf(\"case 1 got %v, want %v\", got, true)\n\t}\n\tif got := pathsOverlap(\"src/main.go\", \"src\"); got != true {\n\t\tt.Errorf(\"case 2 got %v, want %v\", got, true)\n\t}\n\tif got := pathsOverlap(\"src\", \"src2/main.go\"); got != false {\n\t\tt.Errorf(\"case 3 got %v, want %v\", got, false)\n\t}\n\tif got := pathsOverlap(\"Src\", \"src-lib/main.go\"); got != false {\n\t\tt.Errorf(\"case 4 got %v, want %v\", got, false)\n\t}\n\tif got := pathsOverlap(\"./Dir/**\", \"dir/a\"); got != true {\n\t\tt.Errorf(\"case 5 got %v, want %v\", got, true)\n\t}\n\tif got := pathsOverlap(\"x/app.go\", \"y/app.go\"); got != true {\n\t\tt.Errorf(\"case 6 got %v, want %v\", got, true)\n\t}\n\tif got := pathsOverlap(\"x/app\", \"y/app\"); got != false {\n\t\tt.Errorf(\"case 7 got %v, want %v\", got, false)\n\t}\n\tif got := pathsOverlap(\"\", \"a\"); got != false {\n\t\tt.Errorf(\"case 8 got %v, want %v\", got, false)\n\t}\n}\n"
+  },
+  {
+    "id": "a03",
+    "origin": "cmd/dag-ctl/agents.go",
+    "brief": "Repair inline text cleanup. Replace runs of ASCII control characters and DEL with one space, suppress that space if immediately preceded by a space. Preserve normal internal spaces and Unicode and trim both ends.",
+    "broken": "func cleanCLIInline(s string) string {\n\tvar b strings.Builder\n\tb.Grow(len(s))\n\tlastSpace := false\n\tfor _, r := range s {\n\t\tif r < 0x20 || r == 0x7f {\n\t\t\tif !lastSpace {\n\t\t\t\tb.WriteByte(' ')\n\t\t\t\tlastSpace = true\n\t\t\t}\n\t\t\tcontinue\n\t\t}\n\t\tb.WriteRune(r)\n\t\tlastSpace = r != ' '\n\t}\n\treturn strings.TrimSpace(b.String())\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func cleanCLIInline(s string) string {\n\tvar b strings.Builder\n\tb.Grow(len(s))\n\tlastSpace := false\n\tfor _, r := range s {\n\t\tif r < 0x20 || r == 0x7f {\n\t\t\tif !lastSpace {\n\t\t\t\tb.WriteByte(' ')\n\t\t\t\tlastSpace = true\n\t\t\t}\n\t\t\tcontinue\n\t\t}\n\t\tb.WriteRune(r)\n\t\tlastSpace = r == ' '\n\t}\n\treturn strings.TrimSpace(b.String())\n}",
+    "tests": "func TestRepair(t *testing.T) {\nfor in,want:=range map[string]string{\"  a\\t\\nb \":\"a b\",\"\\u007fψ\\u0012c\":\"ψ c\",\"x \\t\\ny\":\"x y\",\"a   b\":\"a   b\",\"\\t\\n\":\"\"} {if v:=cleanCLIInline(in);v!=want {t.Errorf(\"clean(%q)=%q, want %q\",in,v,want)}}\n}"
+  },
+  {
+    "id": "b03",
+    "origin": "internal/buildbroker/broker.go",
+    "brief": "Use one build slot per four CPU cores rounded down, minimum one. A positive configured cap limits slots. A nonpositive cap leaves the host limit in effect.",
+    "broken": "func EffectiveSemaphoreCap(configuredCap, cpuCores int) int {\n\tif cpuCores < 1 {\n\t\tcpuCores = 1\n\t}\n\thostCap := max(1, cpuCores/4)\n\tif configuredCap <= 0 {\n\t\treturn hostCap\n\t}\n\treturn max(1, max(configuredCap, cpuCores/4))\n}",
+    "imports": [],
+    "correct": "func EffectiveSemaphoreCap(configuredCap, cpuCores int) int {\n\tif cpuCores < 1 {\n\t\tcpuCores = 1\n\t}\n\thostCap := max(1, cpuCores/4)\n\tif configuredCap <= 0 {\n\t\treturn hostCap\n\t}\n\treturn max(1, min(configuredCap, cpuCores/4))\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif got := EffectiveSemaphoreCap(8, 8); got != 2 {\n\t\tt.Errorf(\"case 1 got %v, want %v\", got, 2)\n\t}\n\tif got := EffectiveSemaphoreCap(2, 24); got != 2 {\n\t\tt.Errorf(\"case 2 got %v, want %v\", got, 2)\n\t}\n\tif got := EffectiveSemaphoreCap(0, 12); got != 3 {\n\t\tt.Errorf(\"case 3 got %v, want %v\", got, 3)\n\t}\n\tif got := EffectiveSemaphoreCap(-1, 0); got != 1 {\n\t\tt.Errorf(\"case 4 got %v, want %v\", got, 1)\n\t}\n\tif got := EffectiveSemaphoreCap(2, 3); got != 1 {\n\t\tt.Errorf(\"case 5 got %v, want %v\", got, 1)\n\t}\n\tif got := EffectiveSemaphoreCap(10, 19); got != 4 {\n\t\tt.Errorf(\"case 6 got %v, want %v\", got, 4)\n\t}\n}\n"
+  },
+  {
+    "id": "a04",
+    "origin": "internal/cogitamus/plan.go",
+    "brief": "Repair the plan excerpt for UTF-8 text. Normalize whitespace to single spaces. If necessary truncate to the longest whole-rune prefix fitting with one ellipsis, trimming whitespace before it. Budget is in bytes and at least three.",
+    "broken": "func planExcerpt(subject string, budget int) string {\n\ts := strings.Join(strings.Fields(subject), \" \")\n\tif len(s) <= budget {\n\t\treturn s\n\t}\n\ti := budget - len(\"…\")\n\tfor !utf8.RuneStart(s[i]) {\n\t\ti++\n\t}\n\treturn strings.TrimSpace(s[:i]) + \"…\"\n}",
+    "imports": [
+      "strings",
+      "unicode/utf8"
+    ],
+    "correct": "func planExcerpt(subject string, budget int) string {\n\ts := strings.Join(strings.Fields(subject), \" \")\n\tif len(s) <= budget {\n\t\treturn s\n\t}\n\ti := budget - len(\"…\")\n\tfor !utf8.RuneStart(s[i]) {\n\t\ti--\n\t}\n\treturn strings.TrimSpace(s[:i]) + \"…\"\n}",
+    "tests": "func TestRepair(t *testing.T) {\nfor _,x:=range []struct{s string; b int; want string}{{\" \\t abc d \",5,\"abc d\"},{\"x🌱ab\",5,\"x…\"},{\"hello world\",9,\"hello…\"},{\"🌱\",3,\"…\"},{\"ήήήή\",6,\"ή…\"}} {if v:=planExcerpt(x.s,x.b);v!=x.want {t.Errorf(\"excerpt(%q,%d)=%q, want %q\",x.s,x.b,v,x.want)}}\n}"
+  },
+  {
+    "id": "b04",
+    "origin": "internal/buildbroker/fingerprint.go",
+    "brief": "Count rows whose first whitespace-delimited field has the prefix cpu followed by a parseable integer index. Ignore aggregate totals, blank lines and malformed labels.",
+    "broken": "func countProcStatCores(raw string) int {\n\tcores := 0\n\tfor _, line := range strings.Split(raw, \"\\n\") {\n\t\tfields := strings.Fields(line)\n\t\tif len(fields) == 0 {\n\t\t\tcontinue\n\t\t}\n\t\ttok := fields[0]\n\t\tif len(tok) > 3 && strings.HasPrefix(tok, \"cpu\") {\n\t\t\tif _, err := strconv.Atoi(tok[4:]); err == nil {\n\t\t\t\tcores++\n\t\t\t}\n\t\t}\n\t}\n\treturn cores\n}",
+    "imports": [
+      "strings",
+      "strconv"
+    ],
+    "correct": "func countProcStatCores(raw string) int {\n\tcores := 0\n\tfor _, line := range strings.Split(raw, \"\\n\") {\n\t\tfields := strings.Fields(line)\n\t\tif len(fields) == 0 {\n\t\t\tcontinue\n\t\t}\n\t\ttok := fields[0]\n\t\tif len(tok) > 3 && strings.HasPrefix(tok, \"cpu\") {\n\t\t\tif _, err := strconv.Atoi(tok[3:]); err == nil {\n\t\t\t\tcores++\n\t\t\t}\n\t\t}\n\t}\n\treturn cores\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif got := countProcStatCores(\"cpu 10\\ncpu0 3\\ncpu1 7\\n\"); got != 2 {\n\t\tt.Errorf(\"case 1 got %v, want %v\", got, 2)\n\t}\n\tif got := countProcStatCores(\"cpu10 10\\ncpu11 1\\ncpu12 1\"); got != 3 {\n\t\tt.Errorf(\"case 2 got %v, want %v\", got, 3)\n\t}\n\tif got := countProcStatCores(\"cpuX0 3\\ncore1\\n\\n\\t cpu5\\t12\\n\"); got != 1 {\n\t\tt.Errorf(\"case 3 got %v, want %v\", got, 1)\n\t}\n\tif got := countProcStatCores(\"cpu 1\\n intr 13\\ncpuZ0 7\"); got != 0 {\n\t\tt.Errorf(\"case 4 got %v, want %v\", got, 0)\n\t}\n\tif got := countProcStatCores(\"\"); got != 0 {\n\t\tt.Errorf(\"case 5 got %v, want %v\", got, 0)\n\t}\n}\n"
+  },
+  {
+    "id": "a05",
+    "origin": "cmd/dag-ctl/swarm.go",
+    "brief": "Fix repeated CSV flags. Trim individual items from each flag, drop empty items and retain order and duplicates across all flags.",
+    "broken": "func splitCSVFlags(vals []string) []string {\n\tvar out []string\n\tfor _, raw := range vals {\n\t\tfor _, part := range strings.Split(raw, \",\") {\n\t\t\tif s := strings.TrimSpace(part); s != \"\" {\n\t\t\t\tout = append(out, part)\n\t\t\t}\n\t\t}\n\t}\n\treturn out\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func splitCSVFlags(vals []string) []string {\n\tvar out []string\n\tfor _, raw := range vals {\n\t\tfor _, part := range strings.Split(raw, \",\") {\n\t\t\tif s := strings.TrimSpace(part); s != \"\" {\n\t\t\t\tout = append(out, s)\n\t\t\t}\n\t\t}\n\t}\n\treturn out\n}",
+    "tests": "func TestRepair(t *testing.T) {\ngot:=splitCSVFlags([]string{\" one,   two, ,\", \" three,one\", \"\",\"\\t x\\t\"}); if len(got)!=5||got[0]!=\"one\"||got[1]!=\"two\"||got[2]!=\"three\"||got[3]!=\"one\"||got[4]!=\"x\" {t.Errorf(\"got %#v\",got)}; if len(splitCSVFlags([]string{\" , ,\"}))!=0 {t.Error(\"blank items\")}\n}"
+  },
+  {
+    "id": "b05",
+    "origin": "internal/extdata/validate.go",
+    "brief": "Accept a frontmatter marker of three dashes followed by optional spaces or tabs. Preserve indentation so a marker inside a YAML block is treated as content.",
+    "broken": "func isFrontmatterDelimiter(line string) bool {\n\t// Indented markers can be content in a YAML block scalar.\n\treturn strings.Trim(line, \" \\t\") == \"---\"\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func isFrontmatterDelimiter(line string) bool {\n\t// Indented markers can be content in a YAML block scalar.\n\treturn strings.TrimRight(line, \" \\t\") == \"---\"\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif got := isFrontmatterDelimiter(\"---\"); got != true {\n\t\tt.Errorf(\"case 1 got %v, want %v\", got, true)\n\t}\n\tif got := isFrontmatterDelimiter(\"--- \\t\"); got != true {\n\t\tt.Errorf(\"case 2 got %v, want %v\", got, true)\n\t}\n\tif got := isFrontmatterDelimiter(\"  ---\"); got != false {\n\t\tt.Errorf(\"case 3 got %v, want %v\", got, false)\n\t}\n\tif got := isFrontmatterDelimiter(\"\\t--- \\t\"); got != false {\n\t\tt.Errorf(\"case 4 got %v, want %v\", got, false)\n\t}\n\tif got := isFrontmatterDelimiter(\"----\"); got != false {\n\t\tt.Errorf(\"case 5 got %v, want %v\", got, false)\n\t}\n\tif got := isFrontmatterDelimiter(\"--- body\"); got != false {\n\t\tt.Errorf(\"case 6 got %v, want %v\", got, false)\n\t}\n}\n"
+  },
+  {
+    "id": "a06",
+    "origin": "internal/swarm/placement/cascade_score.go",
+    "brief": "Correct quota pacing across the whole window. Before slack, target equals the clamped floor at zero hours left and 100% at or beyond the full window, with linear interpolation. Slack may never lower the target below the floor. Retain current defaults for non-finite inputs.",
+    "broken": "const DefaultUrgencyHorizonHours = 20.0\nfunc TargetPaceRemainingPct(floorPct, hoursLeft, windowHours, slackPct float64) float64 {\n\tif math.IsNaN(floorPct) || math.IsInf(floorPct, 0) {\n\t\tfloorPct = 0\n\t}\n\tfloor := max(0.0, min(100.0, floorPct))\n\tif math.IsNaN(windowHours) || math.IsInf(windowHours, 0) || windowHours <= 0 {\n\t\twindowHours = DefaultUrgencyHorizonHours\n\t}\n\tif math.IsNaN(hoursLeft) || math.IsInf(hoursLeft, 0) {\n\t\thoursLeft = 0\n\t}\n\tclampedHours := max(0.0, min(windowHours, hoursLeft))\n\tif math.IsNaN(slackPct) || math.IsInf(slackPct, 0) || slackPct < 0 {\n\t\tslackPct = 0\n\t}\n\ttarget := floor + 100.0*(clampedHours/windowHours) - slackPct\n\treturn max(floor, target)\n}",
+    "imports": [
+      "math"
+    ],
+    "correct": "const DefaultUrgencyHorizonHours = 20.0\nfunc TargetPaceRemainingPct(floorPct, hoursLeft, windowHours, slackPct float64) float64 {\n\tif math.IsNaN(floorPct) || math.IsInf(floorPct, 0) {\n\t\tfloorPct = 0\n\t}\n\tfloor := max(0.0, min(100.0, floorPct))\n\tif math.IsNaN(windowHours) || math.IsInf(windowHours, 0) || windowHours <= 0 {\n\t\twindowHours = DefaultUrgencyHorizonHours\n\t}\n\tif math.IsNaN(hoursLeft) || math.IsInf(hoursLeft, 0) {\n\t\thoursLeft = 0\n\t}\n\tclampedHours := max(0.0, min(windowHours, hoursLeft))\n\tif math.IsNaN(slackPct) || math.IsInf(slackPct, 0) || slackPct < 0 {\n\t\tslackPct = 0\n\t}\n\ttarget := floor + (100.0-floor)*(clampedHours/windowHours) - slackPct\n\treturn max(floor, target)\n}",
+    "tests": "func TestRepair(t *testing.T) {\nfor _,x:=range [][5]float64{{20,5,10,2,58},{10,99,2,0,100},{22,0,7,2,22},{125,10,10,25,100},{10,10,0,-1,55},{math.NaN(),4,8,1,49},{35,math.Inf(1),8,0,35}} { if v:=TargetPaceRemainingPct(x[0],x[1],x[2],x[3]);v!=x[4] {t.Errorf(\"%v: got %v, want %v\",x[:4],v,x[4])}}\n}"
+  },
+  {
+    "id": "b06",
+    "origin": "internal/faritext/text.go",
+    "brief": "Case-fold Fari text to ASCII lowercase when a Unicode simple-fold equivalent exists. Preserve runes with no ASCII equivalent including dotted capital I.",
+    "broken": "func FoldASCII(s string) string {\n\treturn strings.Map(func(r rune) rune {\n\t\tif r < 0x80 {\n\t\t\treturn unicode.ToLower(r)\n\t\t}\n\t\tfor f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {\n\t\t\tif f < 0x80 {\n\t\t\t\treturn unicode.ToLower(r)\n\t\t\t}\n\t\t}\n\t\treturn r\n\t}, s)\n}",
+    "imports": [
+      "strings",
+      "unicode"
+    ],
+    "correct": "func FoldASCII(s string) string {\n\treturn strings.Map(func(r rune) rune {\n\t\tif r < 0x80 {\n\t\t\treturn unicode.ToLower(r)\n\t\t}\n\t\tfor f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {\n\t\t\tif f < 0x80 {\n\t\t\t\treturn unicode.ToLower(f)\n\t\t\t}\n\t\t}\n\t\treturn r\n\t}, s)\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif got := FoldASCII(\"MixEd\"); got != \"mixed\" {\n\t\tt.Errorf(\"case 1 got %v, want %v\", got, \"mixed\")\n\t}\n\tif got := FoldASCII(\"KeY\"); got != \"key\" {\n\t\tt.Errorf(\"case 2 got %v, want %v\", got, \"key\")\n\t}\n\tif got := FoldASCII(\"ſEt\"); got != \"set\" {\n\t\tt.Errorf(\"case 3 got %v, want %v\", got, \"set\")\n\t}\n\tif got := FoldASCII(\"İ\"); got != \"İ\" {\n\t\tt.Errorf(\"case 4 got %v, want %v\", got, \"İ\")\n\t}\n\tif got := FoldASCII(\"ΑΒΣ\"); got != \"ΑΒΣ\" {\n\t\tt.Errorf(\"case 5 got %v, want %v\", got, \"ΑΒΣ\")\n\t}\n\tif got := FoldASCII(\"\"); got != \"\" {\n\t\tt.Errorf(\"case 6 got %v, want %v\", got, \"\")\n\t}\n}\n"
+  },
+  {
+    "id": "a07",
+    "origin": "internal/swarm/model/names.go",
+    "brief": "Ensure the fast path applies the same member-name rules as the slow path, including trailing separators. Lowercase, retain ASCII alphanumerics, underscores and hyphens only, trim boundary separators, then cap at 28 bytes.",
+    "broken": "func NormalizeMemberName(s string) string {\n\t// Zero-alloc ASCII fast path for already-normalized canonical names (e.g. \"w0\", \"coordinator\").\n\tif n := len(s); n > 0 && n <= 28 && s[0] != '-' && s[0] != '_' && s[n-1] != '-' && s[n-1] != '#' {\n\t\tclean := true\n\t\tfor i := 0; i < n; i++ {\n\t\t\tc := s[i]\n\t\t\tif !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {\n\t\t\t\tclean = false\n\t\t\t\tbreak\n\t\t\t}\n\t\t}\n\t\tif clean {\n\t\t\treturn s\n\t\t}\n\t}\n\ts = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(s), \"@\"))\n\tvar b strings.Builder\n\tb.Grow(min(len(s), 28))\n\tfor _, r := range s {\n\t\tif (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {\n\t\t\tb.WriteRune(r)\n\t\t}\n\t}\n\tout := strings.Trim(b.String(), \"-_\")\n\tif len(out) > 28 {\n\t\tout = out[:28]\n\t}\n\treturn out\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func NormalizeMemberName(s string) string {\n\t// Zero-alloc ASCII fast path for already-normalized canonical names (e.g. \"w0\", \"coordinator\").\n\tif n := len(s); n > 0 && n <= 28 && s[0] != '-' && s[0] != '_' && s[n-1] != '-' && s[n-1] != '_' {\n\t\tclean := true\n\t\tfor i := 0; i < n; i++ {\n\t\t\tc := s[i]\n\t\t\tif !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {\n\t\t\t\tclean = false\n\t\t\t\tbreak\n\t\t\t}\n\t\t}\n\t\tif clean {\n\t\t\treturn s\n\t\t}\n\t}\n\ts = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(s), \"@\"))\n\tvar b strings.Builder\n\tb.Grow(min(len(s), 28))\n\tfor _, r := range s {\n\t\tif (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {\n\t\t\tb.WriteRune(r)\n\t\t}\n\t}\n\tout := strings.Trim(b.String(), \"-_\")\n\tif len(out) > 28 {\n\t\tout = out[:28]\n\t}\n\treturn out\n}",
+    "tests": "func TestRepair(t *testing.T) {\nfor in,want:=range map[string]string{\"w0\":\"w0\",\"worker_\":\"worker\",\"__a_b-c_\":\"a_b-c\",\"@X.98\":\"x98\",\"A-\":\"a\",strings.Repeat(\"a\",31):strings.Repeat(\"a\",28)} {if v:=NormalizeMemberName(in);v!=want {t.Errorf(\"member(%q)=%q, want %q\",in,v,want)}}\n}"
+  },
+  {
+    "id": "b07",
+    "origin": "internal/faritext/text.go",
+    "brief": "Replace every byte outside printable ASCII with one vertical bar. Keep byte offsets and all printable bytes unchanged.",
+    "broken": "func Substring(s string) string {\n\tfor i := range len(s) {\n\t\tif s[i] < 0x20 || s[i] > 0x7e {\n\t\t\tb := []byte(s)\n\t\t\tfor j := i+1; j < len(b); j++ {\n\t\t\t\tif b[j] < 0x20 || b[j] > 0x7e {\n\t\t\t\t\tb[j] = '|'\n\t\t\t\t}\n\t\t\t}\n\t\t\treturn string(b)\n\t\t}\n\t}\n\treturn s\n}",
+    "imports": [],
+    "correct": "func Substring(s string) string {\n\tfor i := range len(s) {\n\t\tif s[i] < 0x20 || s[i] > 0x7e {\n\t\t\tb := []byte(s)\n\t\t\tfor j := i; j < len(b); j++ {\n\t\t\t\tif b[j] < 0x20 || b[j] > 0x7e {\n\t\t\t\t\tb[j] = '|'\n\t\t\t\t}\n\t\t\t}\n\t\t\treturn string(b)\n\t\t}\n\t}\n\treturn s\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif got := Substring(\"alpha\\tbeta\"); got != \"alpha|beta\" {\n\t\tt.Errorf(\"case 1 got %v, want %v\", got, \"alpha|beta\")\n\t}\n\tif got := Substring(\"øK\"); got != \"||K\" {\n\t\tt.Errorf(\"case 2 got %v, want %v\", got, \"||K\")\n\t}\n\tif got := Substring(\"\\nX\\tZ\\r\"); got != \"|X|Z|\" {\n\t\tt.Errorf(\"case 3 got %v, want %v\", got, \"|X|Z|\")\n\t}\n\tif got := Substring(\" ~\"); got != \" ~\" {\n\t\tt.Errorf(\"case 4 got %v, want %v\", got, \" ~\")\n\t}\n\tif got := Substring(\"foo\\x7f\"); got != \"foo|\" {\n\t\tt.Errorf(\"case 5 got %v, want %v\", got, \"foo|\")\n\t}\n\tif got := Substring(\"\"); got != \"\" {\n\t\tt.Errorf(\"case 6 got %v, want %v\", got, \"\")\n\t}\n}\n"
+  },
+  {
+    "id": "a08",
+    "origin": "internal/swarm/lineage/delegation.go",
+    "brief": "Correct depth decay when a parent task is trivial or read-only. Applying rank one requires a read-only child request, a parent task that is both read-only and trivial or empty, or effective parent rank at most one. Preserve depth rules and parent caps.",
+    "broken": "func ComputeDepthDecayedMaxRank(parentDepth, childDepth, parentRank, parentMaxRank int, parentTaskReadOnly, parentTaskTrivialOrEmpty, reqReadOnly bool) int {\n\tif parentRank <= 0 {\n\t\tif parentDepth == 0 {\n\t\t\tparentRank = 4\n\t\t} else {\n\t\t\tparentRank = 3\n\t\t}\n\t}\n\tif parentMaxRank > 0 && parentRank > parentMaxRank {\n\t\tparentRank = parentMaxRank\n\t}\n\tdecayedRank := 2\n\tif childDepth <= 2 {\n\t\tdecayedRank = max(2, parentRank-1)\n\t}\n\tif reqReadOnly || (parentTaskReadOnly || parentTaskTrivialOrEmpty) || parentRank <= 1 {\n\t\tdecayedRank = 1\n\t}\n\tif parentMaxRank > 0 && decayedRank > parentMaxRank {\n\t\tdecayedRank = parentMaxRank\n\t}\n\treturn decayedRank\n}",
+    "imports": [],
+    "correct": "func ComputeDepthDecayedMaxRank(parentDepth, childDepth, parentRank, parentMaxRank int, parentTaskReadOnly, parentTaskTrivialOrEmpty, reqReadOnly bool) int {\n\tif parentRank <= 0 {\n\t\tif parentDepth == 0 {\n\t\t\tparentRank = 4\n\t\t} else {\n\t\t\tparentRank = 3\n\t\t}\n\t}\n\tif parentMaxRank > 0 && parentRank > parentMaxRank {\n\t\tparentRank = parentMaxRank\n\t}\n\tdecayedRank := 2\n\tif childDepth <= 2 {\n\t\tdecayedRank = max(2, parentRank-1)\n\t}\n\tif reqReadOnly || (parentTaskReadOnly && parentTaskTrivialOrEmpty) || parentRank <= 1 {\n\t\tdecayedRank = 1\n\t}\n\tif parentMaxRank > 0 && decayedRank > parentMaxRank {\n\t\tdecayedRank = parentMaxRank\n\t}\n\treturn decayedRank\n}",
+    "tests": "func TestRepair(t *testing.T) {\nf:=ComputeDepthDecayedMaxRank; if f(0,1,4,0,false,true,false)!=3 {t.Error(\"trivial write\")}; if f(1,2,4,0,true,false,false)!=3 {t.Error(\"complex read\")}; if f(0,1,4,0,true,true,false)!=1 || f(0,1,4,0,false,false,true)!=1 {t.Error(\"rank-one exceptions\")}; if f(2,3,4,0,false,false,false)!=2||f(0,1,4,1,false,false,false)!=1 {t.Error(\"caps\")}\n}"
+  },
+  {
+    "id": "b08",
+    "origin": "internal/activeconv/workspace.go",
+    "brief": "A bare POSIX path and an equivalent file URI must yield the same normalized workspace key. Decode URI path escapes, ignore URI query strings, and preserve filesystem root.",
+    "broken": "func NormalizeWorkspaceKey(raw string) string {\n\ts := strings.TrimSpace(raw)\n\tif s == \"\" {\n\t\treturn \"\"\n\t}\n\tif strings.HasPrefix(strings.ToLower(s), \"file://\") {\n\t\tif u, err := url.Parse(s); err == nil && u.Path != \"\" {\n\t\t\ts = u.EscapedPath()\n\t\t} else {\n\t\t\ts = s[len(\"file://\"):]\n\t\t}\n\t\tif strings.TrimSpace(s) == \"\" {\n\t\t\treturn \"\"\n\t\t}\n\t}\n\ts = filepath.ToSlash(filepath.Clean(s))\n\tif s != \"/\" {\n\t\ts = strings.TrimRight(s, \"/\")\n\t}\n\treturn s\n}",
+    "imports": [
+      "strings",
+      "net/url",
+      "path/filepath"
+    ],
+    "correct": "func NormalizeWorkspaceKey(raw string) string {\n\ts := strings.TrimSpace(raw)\n\tif s == \"\" {\n\t\treturn \"\"\n\t}\n\tif strings.HasPrefix(strings.ToLower(s), \"file://\") {\n\t\tif u, err := url.Parse(s); err == nil && u.Path != \"\" {\n\t\t\ts = u.Path\n\t\t} else {\n\t\t\ts = s[len(\"file://\"):]\n\t\t}\n\t\tif strings.TrimSpace(s) == \"\" {\n\t\t\treturn \"\"\n\t\t}\n\t}\n\ts = filepath.ToSlash(filepath.Clean(s))\n\tif s != \"/\" {\n\t\ts = strings.TrimRight(s, \"/\")\n\t}\n\treturn s\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif got := NormalizeWorkspaceKey(\" /repo/pkg/../x/ \"); got != \"/repo/x\" {\n\t\tt.Errorf(\"case 1 got %v, want %v\", got, \"/repo/x\")\n\t}\n\tif got := NormalizeWorkspaceKey(\"file:///repo/my%20app/\"); got != \"/repo/my app\" {\n\t\tt.Errorf(\"case 2 got %v, want %v\", got, \"/repo/my app\")\n\t}\n\tif got := NormalizeWorkspaceKey(\"FILE:///app%23ui?x=y\"); got != \"/app#ui\" {\n\t\tt.Errorf(\"case 3 got %v, want %v\", got, \"/app#ui\")\n\t}\n\tif got := NormalizeWorkspaceKey(\"file:///\"); got != \"/\" {\n\t\tt.Errorf(\"case 4 got %v, want %v\", got, \"/\")\n\t}\n\tif got := NormalizeWorkspaceKey(\"  \"); got != \"\" {\n\t\tt.Errorf(\"case 5 got %v, want %v\", got, \"\")\n\t}\n\tif got := NormalizeWorkspaceKey(\"/app%23ui\"); got != \"/app%23ui\" {\n\t\tt.Errorf(\"case 6 got %v, want %v\", got, \"/app%23ui\")\n\t}\n}\n"
+  },
+  {
+    "id": "a09",
+    "origin": "internal/swarm/state/backend/schema.go",
+    "brief": "Repair SQLite path extraction when an in-memory URI includes multiple query parameters. Treat mode=memory case-insensitively anywhere in the URI as no disk path. Keep plain filenames, decode URL paths and ignore query text for disk files.",
+    "broken": "func sqlitePathFromDSN(dsn string) string {\n\tdsn = strings.TrimSpace(dsn)\n\tlow := strings.ToLower(dsn)\n\tif dsn == \"\" || dsn == \":memory:\" || strings.HasPrefix(low, \"file::memory:\") || strings.HasSuffix(low, \"mode=memory\") {\n\t\treturn \"\"\n\t}\n\tif strings.HasPrefix(low, \"file:\") {\n\t\tif u, err := url.Parse(dsn); err == nil && u.Path != \"\" {\n\t\t\treturn filepath.FromSlash(u.Path)\n\t\t}\n\t\treturn \"\"\n\t}\n\treturn dsn\n}",
+    "imports": [
+      "strings",
+      "net/url",
+      "path/filepath"
+    ],
+    "correct": "func sqlitePathFromDSN(dsn string) string {\n\tdsn = strings.TrimSpace(dsn)\n\tlow := strings.ToLower(dsn)\n\tif dsn == \"\" || dsn == \":memory:\" || strings.HasPrefix(low, \"file::memory:\") || strings.Contains(low, \"mode=memory\") {\n\t\treturn \"\"\n\t}\n\tif strings.HasPrefix(low, \"file:\") {\n\t\tif u, err := url.Parse(dsn); err == nil && u.Path != \"\" {\n\t\t\treturn filepath.FromSlash(u.Path)\n\t\t}\n\t\treturn \"\"\n\t}\n\treturn dsn\n}",
+    "tests": "func TestRepair(t *testing.T) {\nfor in,want:=range map[string]string{\":memory:\":\"\",\"file::memory:?cache=shared\":\"\",\"file:///tmp/a?mode=Memory&cache=shared\":\"\",\"file:///data/one%20two.sqlite?mode=ro\":filepath.FromSlash(\"/data/one two.sqlite\"),\" plain.sqlite \":\"plain.sqlite\",\"file:%zz\":\"\"} {if v:=sqlitePathFromDSN(in);v!=want {t.Errorf(\"path(%q)=%q, want %q\",in,v,want)}}\n}"
+  },
+  {
+    "id": "b09",
+    "origin": "internal/scriptum/diff.go",
+    "brief": "Render a half-open zero-based line interval as a unified diff range. Empty spans refer to the preceding line. Nonempty spans use a one-based first line and exact count.",
+    "broken": "func diffRange(start, end int) string {\n\tif start == end {\n\t\treturn fmt.Sprintf(\"%d,0\", start)\n\t}\n\treturn fmt.Sprintf(\"%d,%d\", start+1, end-start+1)\n}",
+    "imports": [
+      "fmt"
+    ],
+    "correct": "func diffRange(start, end int) string {\n\tif start == end {\n\t\treturn fmt.Sprintf(\"%d,0\", start)\n\t}\n\treturn fmt.Sprintf(\"%d,%d\", start+1, end-start)\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif got := diffRange(0, 0); got != \"0,0\" {\n\t\tt.Errorf(\"case 1 got %v, want %v\", got, \"0,0\")\n\t}\n\tif got := diffRange(3, 3); got != \"3,0\" {\n\t\tt.Errorf(\"case 2 got %v, want %v\", got, \"3,0\")\n\t}\n\tif got := diffRange(0, 1); got != \"1,1\" {\n\t\tt.Errorf(\"case 3 got %v, want %v\", got, \"1,1\")\n\t}\n\tif got := diffRange(7, 11); got != \"8,4\" {\n\t\tt.Errorf(\"case 4 got %v, want %v\", got, \"8,4\")\n\t}\n\tif got := diffRange(2, 3); got != \"3,1\" {\n\t\tt.Errorf(\"case 5 got %v, want %v\", got, \"3,1\")\n\t}\n}\n"
+  },
+  {
+    "id": "a10",
+    "origin": "internal/swarm/collaboration/boardpolicy/channels.go",
+    "brief": "Fix normalization of board channels with dangling punctuation. Trim surrounding whitespace, strip a leading #, lowercase, replace invalid characters by dashes, strip dashes, colons and slashes at both ends, then cap at 96 bytes. Preserve internal punctuation.",
+    "broken": "func NormalizeChannelName(raw string) string {\n\ts := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(raw)), \"#\")\n\tif s == \"\" {\n\t\treturn \"\"\n\t}\n\tvar b strings.Builder\n\tfor _, r := range s {\n\t\tif (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == ':' || r == '.' || r == '/' {\n\t\t\tb.WriteRune(r)\n\t\t} else {\n\t\t\tb.WriteByte('-')\n\t\t}\n\t}\n\tout := strings.TrimLeft(b.String(), \"-:/\")\n\tif len(out) > 96 {\n\t\treturn out[:96]\n\t}\n\treturn out\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func NormalizeChannelName(raw string) string {\n\ts := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(raw)), \"#\")\n\tif s == \"\" {\n\t\treturn \"\"\n\t}\n\tvar b strings.Builder\n\tfor _, r := range s {\n\t\tif (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == ':' || r == '.' || r == '/' {\n\t\t\tb.WriteRune(r)\n\t\t} else {\n\t\t\tb.WriteByte('-')\n\t\t}\n\t}\n\tout := strings.Trim(b.String(), \"-:/\")\n\tif len(out) > 96 {\n\t\treturn out[:96]\n\t}\n\treturn out\n}",
+    "tests": "func TestRepair(t *testing.T) {\nfor in,want:=range map[string]string{\"#Docs/Build:\":\"docs/build\",\"  #--Foo_BAR/  \":\"foo_bar\",\"/a!b::/\":\"a-b\",\"//--::\":\"\",\"9.2_\":\"9.2_\",strings.Repeat(\"x\",110):strings.Repeat(\"x\",96)} {if v:=NormalizeChannelName(in);v!=want {t.Errorf(\"channel(%q)=%q, want %q\",in,v,want)}}\n}"
+  },
+  {
+    "id": "b10",
+    "origin": "internal/scriptum/diff.go",
+    "brief": "Return the actual lines of the text while retaining each line terminator. Ignore the extra empty element after a final newline. An empty file has zero lines.",
+    "broken": "func diffLines(s string) []string {\n\tlines := strings.Split(s, \"\\n\")\n\tif lines[len(lines)-1] == \"\" {\n\t\tlines = lines[:len(lines)-1]\n\t}\n\treturn lines\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func diffLines(s string) []string {\n\tlines := strings.SplitAfter(s, \"\\n\")\n\tif lines[len(lines)-1] == \"\" {\n\t\tlines = lines[:len(lines)-1]\n\t}\n\treturn lines\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif got := len(diffLines(\"\")); got != 0 {\n\t\tt.Errorf(\"case 1 got %v, want %v\", got, 0)\n\t}\n\tif got := len(diffLines(\"a\\n\")); got != 1 {\n\t\tt.Errorf(\"case 2 got %v, want %v\", got, 1)\n\t}\n\tif got := diffLines(\"a\\n\")[0]; got != \"a\\n\" {\n\t\tt.Errorf(\"case 3 got %v, want %v\", got, \"a\\n\")\n\t}\n\tif got := diffLines(\"aa\\r\\nbb\")[0]; got != \"aa\\r\\n\" {\n\t\tt.Errorf(\"case 4 got %v, want %v\", got, \"aa\\r\\n\")\n\t}\n\tif got := diffLines(\"aa\\r\\nbb\")[1]; got != \"bb\" {\n\t\tt.Errorf(\"case 5 got %v, want %v\", got, \"bb\")\n\t}\n\tif got := len(diffLines(\"\\n\\n\")); got != 2 {\n\t\tt.Errorf(\"case 6 got %v, want %v\", got, 2)\n\t}\n\tif got := diffLines(\"z\")[0]; got != \"z\" {\n\t\tt.Errorf(\"case 7 got %v, want %v\", got, \"z\")\n\t}\n}\n"
+  },
+  {
+    "id": "a11",
+    "origin": "internal/cogitamus/experience/model.go",
+    "brief": "Restore the duration memory context bins. Read-only work maps to zero, writing without owned paths maps to one, and writing any owned paths maps to two. Clamp the upstream count to 0 through 2.",
+    "broken": "func Context(readOnly bool, owned, upstream int) (int, int) {\n\ta := 1\n\tif readOnly {\n\t\ta = 0\n\t} else if owned > 1 {\n\t\ta = 2\n\t}\n\treturn a, min(2, max(0, upstream))\n}",
+    "imports": [],
+    "correct": "func Context(readOnly bool, owned, upstream int) (int, int) {\n\ta := 1\n\tif readOnly {\n\t\ta = 0\n\t} else if owned > 0 {\n\t\ta = 2\n\t}\n\treturn a, min(2, max(0, upstream))\n}",
+    "tests": "func TestRepair(t *testing.T) {\nfor _,x:=range []struct{ro bool; n,up,a,b int}{{true,1,2,0,2},{false,0,1,1,1},{false,1,12,2,2},{false,4,-1,2,0},{false,-2,0,1,0}} {a,b:=Context(x.ro,x.n,x.up); if a!=x.a||b!=x.b {t.Errorf(\"context %+v: got %d,%d\",x,a,b)}}\n}"
+  },
+  {
+    "id": "b11",
+    "origin": "internal/server/workspace_graph_links.go",
+    "brief": "Normalize workspace owner labels. Remove member suffixes beginning with slash-at and parenthesized tags separated by a space. Preserve ordinary slashes and names with an embedded at sign.",
+    "broken": "func stripPeerOwnerSuffix(s string) string {\n\ts = strings.TrimSpace(s)\n\tif base, _, ok := strings.Cut(s, \" (\"); ok {\n\t\ts = strings.TrimSpace(base)\n\t}\n\tif base, _, ok := strings.Cut(s, \"/\"); ok {\n\t\ts = strings.TrimSpace(base)\n\t}\n\treturn s\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func stripPeerOwnerSuffix(s string) string {\n\ts = strings.TrimSpace(s)\n\tif base, _, ok := strings.Cut(s, \" (\"); ok {\n\t\ts = strings.TrimSpace(base)\n\t}\n\tif base, _, ok := strings.Cut(s, \"/@\"); ok {\n\t\ts = strings.TrimSpace(base)\n\t}\n\treturn s\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif got := stripPeerOwnerSuffix(\" owner/@member \"); got != \"owner\" {\n\t\tt.Errorf(\"case 1 got %v, want %v\", got, \"owner\")\n\t}\n\tif got := stripPeerOwnerSuffix(\" owner (tag) \"); got != \"owner\" {\n\t\tt.Errorf(\"case 2 got %v, want %v\", got, \"owner\")\n\t}\n\tif got := stripPeerOwnerSuffix(\"group/name/@x (tag)\"); got != \"group/name\" {\n\t\tt.Errorf(\"case 3 got %v, want %v\", got, \"group/name\")\n\t}\n\tif got := stripPeerOwnerSuffix(\"group/name\"); got != \"group/name\" {\n\t\tt.Errorf(\"case 4 got %v, want %v\", got, \"group/name\")\n\t}\n\tif got := stripPeerOwnerSuffix(\"a@b\"); got != \"a@b\" {\n\t\tt.Errorf(\"case 5 got %v, want %v\", got, \"a@b\")\n\t}\n\tif got := stripPeerOwnerSuffix(\"  \"); got != \"\" {\n\t\tt.Errorf(\"case 6 got %v, want %v\", got, \"\")\n\t}\n}\n"
+  },
+  {
+    "id": "a12",
+    "origin": "internal/swarm/routing/policy.go",
+    "brief": "Classify a start as rework for generation two or later, an already rejected generation, or a next generation still covered by a positive anneal block. Include the boundary of the block.",
+    "broken": "const StatusRejected = \"rejected\"\nfunc IsReworkStart(generation uint64, status string, annealBlockedGen uint64) bool {\n\treturn generation >= 2 ||\n\t\t(status == StatusRejected && generation >= 1) ||\n\t\t(annealBlockedGen > 0 && generation+1 < annealBlockedGen)\n}",
+    "imports": [],
+    "correct": "const StatusRejected = \"rejected\"\nfunc IsReworkStart(generation uint64, status string, annealBlockedGen uint64) bool {\n\treturn generation >= 2 ||\n\t\t(status == StatusRejected && generation >= 1) ||\n\t\t(annealBlockedGen > 0 && generation+1 <= annealBlockedGen)\n}",
+    "tests": "func TestRepair(t *testing.T) {\nfor _,x:=range []struct{g,b uint64;status string;want bool}{{0,1,\"ready\",true},{0,0,\"rejected\",false},{1,2,\"ready\",true},{1,1,\"ready\",false},{1,0,\"rejected\",true},{2,0,\"ready\",true}} {if v:=IsReworkStart(x.g,x.status,x.b);v!=x.want {t.Errorf(\"case %+v got %v\",x,v)}}\n}"
+  },
+  {
+    "id": "b12",
+    "origin": "internal/lsclient/session_state.go",
+    "brief": "Truncate trimmed transcript text to a byte budget without splitting UTF-8. Use a three-dot suffix on truncation only when the budget exceeds three. Nonpositive budgets are unlimited.",
+    "broken": "func truncateSessionText(s string, maxBytes int) string {\n\ts = strings.TrimSpace(s)\n\tif maxBytes <= 0 || len(s) <= maxBytes {\n\t\treturn s\n\t}\n\tconst ellipsis = \"...\"\n\tlimit, suffix := maxBytes, \"\"\n\tif maxBytes > len(ellipsis) {\n\t\tlimit, suffix = maxBytes-len(ellipsis), ellipsis\n\t}\n\tfor limit > 0 && !utf8.RuneStart(s[limit-1]) {\n\t\tlimit--\n\t}\n\tif suffix == \"\" {\n\t\treturn s[:limit]\n\t}\n\treturn strings.TrimSpace(s[:limit]) + suffix\n}",
+    "imports": [
+      "strings",
+      "unicode/utf8"
+    ],
+    "correct": "func truncateSessionText(s string, maxBytes int) string {\n\ts = strings.TrimSpace(s)\n\tif maxBytes <= 0 || len(s) <= maxBytes {\n\t\treturn s\n\t}\n\tconst ellipsis = \"...\"\n\tlimit, suffix := maxBytes, \"\"\n\tif maxBytes > len(ellipsis) {\n\t\tlimit, suffix = maxBytes-len(ellipsis), ellipsis\n\t}\n\tfor limit > 0 && !utf8.RuneStart(s[limit]) {\n\t\tlimit--\n\t}\n\tif suffix == \"\" {\n\t\treturn s[:limit]\n\t}\n\treturn strings.TrimSpace(s[:limit]) + suffix\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif got := truncateSessionText(\"abcd\", 3); got != \"abc\" {\n\t\tt.Errorf(\"case 1 got %v, want %v\", got, \"abc\")\n\t}\n\tif got := truncateSessionText(\"🙂a\", 2); got != \"\" {\n\t\tt.Errorf(\"case 2 got %v, want %v\", got, \"\")\n\t}\n\tif got := truncateSessionText(\"åbcdef\", 5); got != \"å...\" {\n\t\tt.Errorf(\"case 3 got %v, want %v\", got, \"å...\")\n\t}\n\tif got := truncateSessionText(\"abcd\", 0); got != \"abcd\" {\n\t\tt.Errorf(\"case 4 got %v, want %v\", got, \"abcd\")\n\t}\n\tif got := truncateSessionText(\"  hello  \", 5); got != \"hello\" {\n\t\tt.Errorf(\"case 5 got %v, want %v\", got, \"hello\")\n\t}\n\tif got := truncateSessionText(\"a b c d e\", 5); got != \"a...\" {\n\t\tt.Errorf(\"case 6 got %v, want %v\", got, \"a...\")\n\t}\n\tif got := truncateSessionText(\"€abcdef\", 5); got != \"...\" {\n\t\tt.Errorf(\"case 7 got %v, want %v\", got, \"...\")\n\t}\n}\n"
+  },
+  {
+    "id": "a13",
+    "origin": "internal/swarm/workspace/events.go",
+    "brief": "Fix unread workspace event paging. For a nonzero cursor and nondecreasing sequence numbers return the index of the first strictly newer event, or the slice length when none remain. Keep the zero-cursor behavior.",
+    "broken": "type WorkspaceEvent struct {Seq uint64}\nfunc unreadEventsStart(events []WorkspaceEvent, seq uint64) int {\n\tif seq == 0 || len(events) == 0 {\n\t\treturn 0\n\t}\n\treturn sort.Search(len(events), func(i int) bool { return events[i].Seq >= seq })\n}",
+    "imports": [
+      "sort"
+    ],
+    "correct": "type WorkspaceEvent struct {Seq uint64}\nfunc unreadEventsStart(events []WorkspaceEvent, seq uint64) int {\n\tif seq == 0 || len(events) == 0 {\n\t\treturn 0\n\t}\n\treturn sort.Search(len(events), func(i int) bool { return events[i].Seq > seq })\n}",
+    "tests": "func TestRepair(t *testing.T) {\nevents:=[]WorkspaceEvent{{Seq:3},{Seq:4},{Seq:4},{Seq:9}};for seq,want:=range map[uint64]int{0:0,1:0,3:1,4:3,6:3,9:4,10:4} {if v:=unreadEventsStart(events,seq);v!=want {t.Errorf(\"after %d got %d, want %d\",seq,v,want)}}; if unreadEventsStart(nil,1)!=0 {t.Error(\"empty\")}\n}"
+  },
+  {
+    "id": "b13",
+    "origin": "internal/lsclient/session_state.go",
+    "brief": "Match the trimmed lowercased tool name to a nonempty lowercase target, either exactly or as a complete final component separated by slash, colon, period, or underscore.",
+    "broken": "func matchesToolName(toolName, target string) bool {\n\tlow := strings.ToLower(strings.TrimSpace(toolName))\n\tif low == \"\" || target == \"\" {\n\t\treturn false\n\t}\n\tif low == target {\n\t\treturn true\n\t}\n\tfor _, sep := range []string{\"/\", \":\", \".\", \"_\"} {\n\t\tif strings.Contains(low, sep+target) {\n\t\t\treturn true\n\t\t}\n\t}\n\treturn false\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func matchesToolName(toolName, target string) bool {\n\tlow := strings.ToLower(strings.TrimSpace(toolName))\n\tif low == \"\" || target == \"\" {\n\t\treturn false\n\t}\n\tif low == target {\n\t\treturn true\n\t}\n\tfor _, sep := range []string{\"/\", \":\", \".\", \"_\"} {\n\t\tif strings.HasSuffix(low, sep+target) {\n\t\t\treturn true\n\t\t}\n\t}\n\treturn false\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif got := matchesToolName(\" ALPHA \", \"alpha\"); got != true {\n\t\tt.Errorf(\"case 1 got %v, want %v\", got, true)\n\t}\n\tif got := matchesToolName(\"api/Alpha\", \"alpha\"); got != true {\n\t\tt.Errorf(\"case 2 got %v, want %v\", got, true)\n\t}\n\tif got := matchesToolName(\"api:alpha_more\", \"alpha\"); got != false {\n\t\tt.Errorf(\"case 3 got %v, want %v\", got, false)\n\t}\n\tif got := matchesToolName(\"api.other\", \"other\"); got != true {\n\t\tt.Errorf(\"case 4 got %v, want %v\", got, true)\n\t}\n\tif got := matchesToolName(\"a_otherwise\", \"other\"); got != false {\n\t\tt.Errorf(\"case 5 got %v, want %v\", got, false)\n\t}\n\tif got := matchesToolName(\"b_other\", \"other\"); got != true {\n\t\tt.Errorf(\"case 6 got %v, want %v\", got, true)\n\t}\n\tif got := matchesToolName(\"api\", \"\"); got != false {\n\t\tt.Errorf(\"case 7 got %v, want %v\", got, false)\n\t}\n}\n"
+  },
+  {
+    "id": "a14",
+    "origin": "internal/swarm/workspace/claims.go",
+    "brief": "Repair wake history pruning at the cutoff. Remove timestamps at or before the cutoff, keep all later timestamps including duplicates in their original order and handle nil history.",
+    "broken": "func pruneWakeTimestampsLocked(hist []time.Time, cutoff time.Time) []time.Time {\n\treturn slices.DeleteFunc(hist, func(ts time.Time) bool { return ts.Before(cutoff) })\n}",
+    "imports": [
+      "slices",
+      "time"
+    ],
+    "correct": "func pruneWakeTimestampsLocked(hist []time.Time, cutoff time.Time) []time.Time {\n\treturn slices.DeleteFunc(hist, func(ts time.Time) bool { return !ts.After(cutoff) })\n}",
+    "tests": "func TestRepair(t *testing.T) {\ncut:=time.Unix(8,50); x,y:=cut.Add(1),cut.Add(2);got:=pruneWakeTimestampsLocked([]time.Time{cut,x,cut.Add(-1),y,cut,x},cut);if len(got)!=3||got[0]!=x||got[1]!=y||got[2]!=x {t.Errorf(\"got %v\",got)};if len(pruneWakeTimestampsLocked(nil,cut))!=0 {t.Error(\"empty\")}\n}"
+  },
+  {
+    "id": "b14",
+    "origin": "internal/lsclient/session_state.go",
+    "brief": "Trim ordinary single-line text without losing intentional internal spaces. For text with tabs, carriage returns or newlines, collapse every whitespace run to one space.",
+    "broken": "func collapseWhitespaceLines(s string) string {\n\tif !strings.Contains(s, \"\\r\\n\\t\") {\n\t\treturn strings.TrimSpace(s)\n\t}\n\treturn strings.Join(strings.Fields(s), \" \")\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func collapseWhitespaceLines(s string) string {\n\tif !strings.ContainsAny(s, \"\\r\\n\\t\") {\n\t\treturn strings.TrimSpace(s)\n\t}\n\treturn strings.Join(strings.Fields(s), \" \")\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif got := collapseWhitespaceLines(\"  a  b  \"); got != \"a  b\" {\n\t\tt.Errorf(\"case 1 got %v, want %v\", got, \"a  b\")\n\t}\n\tif got := collapseWhitespaceLines(\" a\\n  b\\n\"); got != \"a b\" {\n\t\tt.Errorf(\"case 2 got %v, want %v\", got, \"a b\")\n\t}\n\tif got := collapseWhitespaceLines(\" a\\tb    c\"); got != \"a b c\" {\n\t\tt.Errorf(\"case 3 got %v, want %v\", got, \"a b c\")\n\t}\n\tif got := collapseWhitespaceLines(\"a\\rb\"); got != \"a b\" {\n\t\tt.Errorf(\"case 4 got %v, want %v\", got, \"a b\")\n\t}\n\tif got := collapseWhitespaceLines(\" \\n \"); got != \"\" {\n\t\tt.Errorf(\"case 5 got %v, want %v\", got, \"\")\n\t}\n}\n"
+  },
+  {
+    "id": "a15",
+    "origin": "internal/swarm/routing/policy.go",
+    "brief": "Fix the thinking ladder candidate ordering. For a larger target index, list the target to the end, then descend from just below the target to just above the current index. For a smaller target, ascend up to but excluding current. Respect downshift blocking and keep invalid inputs empty.",
+    "broken": "const (\nProfileFrontierHeavy = \"frontier_heavy\"\nProfileReasoningHigh = \"reasoning_high\"\nProfileFastStandard = \"fast_standard\"\nProfileLiteMechanical = \"lite_mechanical\"\n)\nfunc ThinkingStartCandidateIndices(ladderLen, curIdx int, profile string, noTaperDown bool) []int {\n\tif ladderLen <= 0 || curIdx < 0 || curIdx >= ladderLen {\n\t\treturn nil\n\t}\n\ttargetIdx := curIdx\n\tswitch profile {\n\tcase ProfileFrontierHeavy:\n\t\ttargetIdx = 0\n\tcase ProfileReasoningHigh:\n\t\tif ladderLen >= 5 {\n\t\t\ttargetIdx = 2\n\t\t} else {\n\t\t\ttargetIdx = 1\n\t\t}\n\tcase ProfileFastStandard:\n\t\tif ladderLen >= 5 {\n\t\t\ttargetIdx = 3\n\t\t} else {\n\t\t\ttargetIdx = min(2, ladderLen-1)\n\t\t}\n\tcase ProfileLiteMechanical:\n\t\ttargetIdx = ladderLen - 1\n\tdefault:\n\t\treturn nil\n\t}\n\tif noTaperDown && targetIdx > curIdx {\n\t\ttargetIdx = curIdx\n\t}\n\tif targetIdx == curIdx {\n\t\treturn nil\n\t}\n\tvar order []int\n\tif targetIdx > curIdx {\n\t\tfor i := targetIdx; i < ladderLen; i++ {\n\t\t\torder = append(order, i)\n\t\t}\n\t\tfor i := targetIdx - 1; i >= curIdx; i-- {\n\t\t\tif noTaperDown && i > curIdx {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\torder = append(order, i)\n\t\t}\n\t} else {\n\t\tfor i := targetIdx; i < curIdx; i++ {\n\t\t\tif noTaperDown && i > curIdx {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\torder = append(order, i)\n\t\t}\n\t}\n\treturn order\n}",
+    "imports": [],
+    "correct": "const (\nProfileFrontierHeavy = \"frontier_heavy\"\nProfileReasoningHigh = \"reasoning_high\"\nProfileFastStandard = \"fast_standard\"\nProfileLiteMechanical = \"lite_mechanical\"\n)\nfunc ThinkingStartCandidateIndices(ladderLen, curIdx int, profile string, noTaperDown bool) []int {\n\tif ladderLen <= 0 || curIdx < 0 || curIdx >= ladderLen {\n\t\treturn nil\n\t}\n\ttargetIdx := curIdx\n\tswitch profile {\n\tcase ProfileFrontierHeavy:\n\t\ttargetIdx = 0\n\tcase ProfileReasoningHigh:\n\t\tif ladderLen >= 5 {\n\t\t\ttargetIdx = 2\n\t\t} else {\n\t\t\ttargetIdx = 1\n\t\t}\n\tcase ProfileFastStandard:\n\t\tif ladderLen >= 5 {\n\t\t\ttargetIdx = 3\n\t\t} else {\n\t\t\ttargetIdx = min(2, ladderLen-1)\n\t\t}\n\tcase ProfileLiteMechanical:\n\t\ttargetIdx = ladderLen - 1\n\tdefault:\n\t\treturn nil\n\t}\n\tif noTaperDown && targetIdx > curIdx {\n\t\ttargetIdx = curIdx\n\t}\n\tif targetIdx == curIdx {\n\t\treturn nil\n\t}\n\tvar order []int\n\tif targetIdx > curIdx {\n\t\tfor i := targetIdx; i < ladderLen; i++ {\n\t\t\torder = append(order, i)\n\t\t}\n\t\tfor i := targetIdx - 1; i > curIdx; i-- {\n\t\t\tif noTaperDown && i > curIdx {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\torder = append(order, i)\n\t\t}\n\t} else {\n\t\tfor i := targetIdx; i < curIdx; i++ {\n\t\t\tif noTaperDown && i > curIdx {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\torder = append(order, i)\n\t\t}\n\t}\n\treturn order\n}",
+    "tests": "func TestRepair(t *testing.T) {\nfor _,x:=range []struct{n,c int;p string;block bool;want []int}{{6,0,ProfileFastStandard,false,[]int{3,4,5,2,1}},{5,1,ProfileLiteMechanical,false,[]int{4,3,2}},{4,3,ProfileReasoningHigh,false,[]int{1,2}},{4,2,ProfileFrontierHeavy,true,[]int{0,1}},{5,1,ProfileFastStandard,true,nil},{2,9,ProfileFrontierHeavy,false,nil}} {v:=ThinkingStartCandidateIndices(x.n,x.c,x.p,x.block);if len(v)!=len(x.want){t.Errorf(\"case %+v got %v\",x,v);continue};for i,j:=range x.want{if v[i]!=j{t.Errorf(\"case %+v got %v\",x,v)}}}\n}"
+  },
+  {
+    "id": "b15",
+    "origin": "internal/release/manifest.go",
+    "brief": "Compare release identifiers with numeric precedence. Compare nonpadded unsigned decimal values numerically, rank numeric values before text, and compare all other pairs lexicographically. Return -1, 0 or 1.",
+    "broken": "func comparePrereleaseIdent(a, b string) int {\n\tna, erra := strconv.ParseUint(a, 10, 64)\n\tnb, errb := strconv.ParseUint(b, 10, 64)\n\taNum := erra == nil && (len(a) == 1 || a[0] != '0')\n\tbNum := errb == nil && (len(a) == 1 || b[0] != '0')\n\tswitch {\n\tcase aNum && bNum:\n\t\tif na < nb {\n\t\t\treturn -1\n\t\t}\n\t\tif na > nb {\n\t\t\treturn 1\n\t\t}\n\t\treturn 0\n\tcase aNum && !bNum:\n\t\t// Numeric identifiers always have lower precedence than non-numeric.\n\t\treturn -1\n\tcase !aNum && bNum:\n\t\treturn 1\n\tdefault:\n\t\tif a < b {\n\t\t\treturn -1\n\t\t}\n\t\tif a > b {\n\t\t\treturn 1\n\t\t}\n\t\treturn 0\n\t}\n}",
+    "imports": [
+      "strconv"
+    ],
+    "correct": "func comparePrereleaseIdent(a, b string) int {\n\tna, erra := strconv.ParseUint(a, 10, 64)\n\tnb, errb := strconv.ParseUint(b, 10, 64)\n\taNum := erra == nil && (len(a) == 1 || a[0] != '0')\n\tbNum := errb == nil && (len(b) == 1 || b[0] != '0')\n\tswitch {\n\tcase aNum && bNum:\n\t\tif na < nb {\n\t\t\treturn -1\n\t\t}\n\t\tif na > nb {\n\t\t\treturn 1\n\t\t}\n\t\treturn 0\n\tcase aNum && !bNum:\n\t\t// Numeric identifiers always have lower precedence than non-numeric.\n\t\treturn -1\n\tcase !aNum && bNum:\n\t\treturn 1\n\tdefault:\n\t\tif a < b {\n\t\t\treturn -1\n\t\t}\n\t\tif a > b {\n\t\t\treturn 1\n\t\t}\n\t\treturn 0\n\t}\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif got := comparePrereleaseIdent(\"1\", \"02\"); got != -1 {\n\t\tt.Errorf(\"case 1 got %v, want %v\", got, -1)\n\t}\n\tif got := comparePrereleaseIdent(\"9\", \"02\"); got != -1 {\n\t\tt.Errorf(\"case 2 got %v, want %v\", got, -1)\n\t}\n\tif got := comparePrereleaseIdent(\"10\", \"0\"); got != 1 {\n\t\tt.Errorf(\"case 3 got %v, want %v\", got, 1)\n\t}\n\tif got := comparePrereleaseIdent(\"alpha\", \"0\"); got != 1 {\n\t\tt.Errorf(\"case 4 got %v, want %v\", got, 1)\n\t}\n\tif got := comparePrereleaseIdent(\"01\", \"1\"); got != 1 {\n\t\tt.Errorf(\"case 5 got %v, want %v\", got, 1)\n\t}\n\tif got := comparePrereleaseIdent(\"2\", \"10\"); got != -1 {\n\t\tt.Errorf(\"case 6 got %v, want %v\", got, -1)\n\t}\n\tif got := comparePrereleaseIdent(\"abc\", \"abc\"); got != 0 {\n\t\tt.Errorf(\"case 7 got %v, want %v\", got, 0)\n\t}\n\tif got := comparePrereleaseIdent(\"abc\", \"abd\"); got != -1 {\n\t\tt.Errorf(\"case 8 got %v, want %v\", got, -1)\n\t}\n}\n"
+  },
+  {
+    "id": "a16",
+    "origin": "internal/swarm/lineage/proofs.go",
+    "brief": "Repair sorted unique lineage strings. Trim whitespace, remove blanks, deduplicate by exact trimmed spelling, preserve distinct case variants, and return the results sorted without changing input.",
+    "broken": "func SortUniqueStrings(in []string) []string {\n\tif len(in) == 0 {\n\t\treturn nil\n\t}\n\tseen := make(map[string]struct{}, len(in))\n\tout := make([]string, 0, len(in))\n\tfor _, s := range in {\n\t\ts = strings.TrimSpace(s)\n\t\tif s == \"\" {\n\t\t\tcontinue\n\t\t}\n\t\tif _, dup := seen[s]; !dup {\n\t\t\tseen[strings.ToLower(s)] = struct{}{}\n\t\t\tout = append(out, s)\n\t\t}\n\t}\n\tsort.Strings(out)\n\treturn out\n}",
+    "imports": [
+      "sort",
+      "strings"
+    ],
+    "correct": "func SortUniqueStrings(in []string) []string {\n\tif len(in) == 0 {\n\t\treturn nil\n\t}\n\tseen := make(map[string]struct{}, len(in))\n\tout := make([]string, 0, len(in))\n\tfor _, s := range in {\n\t\ts = strings.TrimSpace(s)\n\t\tif s == \"\" {\n\t\t\tcontinue\n\t\t}\n\t\tif _, dup := seen[s]; !dup {\n\t\t\tseen[s] = struct{}{}\n\t\t\tout = append(out, s)\n\t\t}\n\t}\n\tsort.Strings(out)\n\treturn out\n}",
+    "tests": "func TestRepair(t *testing.T) {\ninput:=[]string{\" B\",\"b\",\" B \",\"   \",\"a\",\"a\",\"C\",\"c\",\"C\",\"B\"}; got:=SortUniqueStrings(input); if strings.Join(got,\",\")!=\"B,C,a,b,c\" {t.Errorf(\"got %v\",got)}; if input[0]!=\" B\"||input[3]!=\"   \" {t.Error(\"input modified\")};if SortUniqueStrings(nil)!=nil {t.Error(\"nil input\")}\n}"
+  },
+  {
+    "id": "b16",
+    "origin": "internal/comlinkbridge/federation.go",
+    "brief": "Merge primary and secondary capability lists in first-seen order. Trim each capability, skip blanks, preserve case, and deduplicate by the trimmed spelling across both lists.",
+    "broken": "func mergeCapabilities(primary []string, secondary []string) []string {\n\tif len(primary) == 0 && len(secondary) == 0 {\n\t\treturn nil\n\t}\n\tseen := make(map[string]struct{}, len(primary)+len(secondary))\n\tout := make([]string, 0, len(primary)+len(secondary))\n\tfor _, list := range [][]string{primary, secondary} {\n\t\tfor _, tag := range list {\n\t\t\ttrimmed := strings.TrimSpace(tag)\n\t\t\tif trimmed == \"\" {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tif _, ok := seen[trimmed]; ok {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tseen[tag] = struct{}{}\n\t\t\tout = append(out, trimmed)\n\t\t}\n\t}\n\treturn out\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func mergeCapabilities(primary []string, secondary []string) []string {\n\tif len(primary) == 0 && len(secondary) == 0 {\n\t\treturn nil\n\t}\n\tseen := make(map[string]struct{}, len(primary)+len(secondary))\n\tout := make([]string, 0, len(primary)+len(secondary))\n\tfor _, list := range [][]string{primary, secondary} {\n\t\tfor _, tag := range list {\n\t\t\ttrimmed := strings.TrimSpace(tag)\n\t\t\tif trimmed == \"\" {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tif _, ok := seen[trimmed]; ok {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tseen[trimmed] = struct{}{}\n\t\t\tout = append(out, trimmed)\n\t\t}\n\t}\n\treturn out\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif got := len(mergeCapabilities([]string{\" alpha \", \"alpha\"}, nil)); got != 1 {\n\t\tt.Errorf(\"case 1 got %v, want %v\", got, 1)\n\t}\n\tif got := len(mergeCapabilities([]string{\"beta \"}, []string{\"beta\", \" Beta \"})); got != 2 {\n\t\tt.Errorf(\"case 2 got %v, want %v\", got, 2)\n\t}\n\tif got := mergeCapabilities([]string{\" z \", \"\", \" alpha \"}, []string{\"beta\"})[1]; got != \"alpha\" {\n\t\tt.Errorf(\"case 3 got %v, want %v\", got, \"alpha\")\n\t}\n\tif got := mergeCapabilities([]string{\" z \", \"\", \" alpha \"}, []string{\"beta\"})[2]; got != \"beta\" {\n\t\tt.Errorf(\"case 4 got %v, want %v\", got, \"beta\")\n\t}\n\tif got := len(mergeCapabilities(nil, []string{\"  \", \" x \", \" x \"})); got != 1 {\n\t\tt.Errorf(\"case 5 got %v, want %v\", got, 1)\n\t}\n\tif got := len(mergeCapabilities(nil, nil)); got != 0 {\n\t\tt.Errorf(\"case 6 got %v, want %v\", got, 0)\n\t}\n}\n"
+  },
+  {
+    "id": "a17",
+    "origin": "internal/swarm/workspace/bus.go",
+    "brief": "Restore symmetric path overlap for canonical workspace paths. Match exact paths, root dot, and ancestor relationships in either direction, respecting slash boundaries. Empty paths do not overlap.",
+    "broken": "func canonicalPathsOverlap(a, b string) bool {\n\treturn a != \"\" && b != \"\" && (a == \".\" || b == \".\" || a == b || strings.HasPrefix(a, b+\"/\") || strings.HasPrefix(b, a))\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func canonicalPathsOverlap(a, b string) bool {\n\treturn a != \"\" && b != \"\" && (a == \".\" || b == \".\" || a == b || strings.HasPrefix(a, b+\"/\") || strings.HasPrefix(b, a+\"/\"))\n}",
+    "tests": "func TestRepair(t *testing.T) {\nfor _,x:=range []struct{a,b string;want bool}{{\"pkg\",\"pkg2\",false},{\"a\",\"a/test.go\",true},{\"a/test.go\",\"a/test.go.bak\",false},{\"x/y\",\"x/y\",true},{\"x/a\",\"x/b\",false},{\".\",\"x\",true},{\"\",\".\",false}}{if canonicalPathsOverlap(x.a,x.b)!=x.want ||canonicalPathsOverlap(x.b,x.a)!=x.want {t.Errorf(\"overlap %+v\",x)}}\n}"
+  },
+  {
+    "id": "b17",
+    "origin": "internal/comlinkbridge/inbound_runner_prompts.go",
+    "brief": "Extract valid inline JSON objects in order from free text including adjacent objects. Ignore malformed fragments and keep nested objects inside their parent rather than emitting them twice.",
+    "broken": "func extractInlineJSONObjects(s string) []string {\n\tvar out []string\n\tfor i := 0; i < len(s); i++ {\n\t\tif s[i] != '{' {\n\t\t\tcontinue\n\t\t}\n\t\tdec := json.NewDecoder(strings.NewReader(s[i:]))\n\t\tvar raw json.RawMessage\n\t\tif err := dec.Decode(&raw); err != nil {\n\t\t\tcontinue\n\t\t}\n\t\ttrimmed := strings.TrimSpace(string(raw))\n\t\tif strings.HasPrefix(trimmed, \"{\") && strings.HasSuffix(trimmed, \"}\") {\n\t\t\tout = append(out, trimmed)\n\t\t}\n\t\tif off := int(dec.InputOffset()); off > 1 {\n\t\t\ti += off\n\t\t}\n\t}\n\treturn out\n}",
+    "imports": [
+      "encoding/json",
+      "strings"
+    ],
+    "correct": "func extractInlineJSONObjects(s string) []string {\n\tvar out []string\n\tfor i := 0; i < len(s); i++ {\n\t\tif s[i] != '{' {\n\t\t\tcontinue\n\t\t}\n\t\tdec := json.NewDecoder(strings.NewReader(s[i:]))\n\t\tvar raw json.RawMessage\n\t\tif err := dec.Decode(&raw); err != nil {\n\t\t\tcontinue\n\t\t}\n\t\ttrimmed := strings.TrimSpace(string(raw))\n\t\tif strings.HasPrefix(trimmed, \"{\") && strings.HasSuffix(trimmed, \"}\") {\n\t\t\tout = append(out, trimmed)\n\t\t}\n\t\tif off := int(dec.InputOffset()); off > 1 {\n\t\t\ti += off - 1\n\t\t}\n\t}\n\treturn out\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif got := len(extractInlineJSONObjects(\"text {}{} more\")); got != 2 {\n\t\tt.Errorf(\"case 1 got %v, want %v\", got, 2)\n\t}\n\tif got := len(extractInlineJSONObjects(\"{} {}\")); got != 2 {\n\t\tt.Errorf(\"case 2 got %v, want %v\", got, 2)\n\t}\n\tif got := len(extractInlineJSONObjects(\"example {\\\"o\\\":{\\\"x\\\":1}} end\")); got != 1 {\n\t\tt.Errorf(\"case 3 got %v, want %v\", got, 1)\n\t}\n\tif got := len(extractInlineJSONObjects(\"{bad}abc{}\")); got != 1 {\n\t\tt.Errorf(\"case 4 got %v, want %v\", got, 1)\n\t}\n\tif got := len(extractInlineJSONObjects(\"plain\")); got != 0 {\n\t\tt.Errorf(\"case 5 got %v, want %v\", got, 0)\n\t}\n\tif got := extractInlineJSONObjects(\"x {\\\"s\\\":\\\"}\\\"} y\")[0]; got != \"{\\\"s\\\":\\\"}\\\"}\" {\n\t\tt.Errorf(\"case 6 got %v, want %v\", got, \"{\\\"s\\\":\\\"}\\\"}\")\n\t}\n}\n"
+  },
+  {
+    "id": "a18",
+    "origin": "internal/swarm/workspace/events.go",
+    "brief": "Validate workspace choices without case sensitivity for user input. Normalize surrounding whitespace, use the fallback for blank input, check against the allowed list and keep invalid-input errors informative.",
+    "broken": "func validateWorkspaceChoice(raw, fallback, kind string, allowed ...string) (string, error) {\n\tv := cmp.Or(strings.TrimSpace(raw), fallback)\n\tif slices.Contains(allowed, v) {\n\t\treturn v, nil\n\t}\n\treturn \"\", fmt.Errorf(\"invalid workspace %s %q\", kind, raw)\n}",
+    "imports": [
+      "cmp",
+      "fmt",
+      "slices",
+      "strings"
+    ],
+    "correct": "func validateWorkspaceChoice(raw, fallback, kind string, allowed ...string) (string, error) {\n\tv := cmp.Or(strings.ToLower(strings.TrimSpace(raw)), fallback)\n\tif slices.Contains(allowed, v) {\n\t\treturn v, nil\n\t}\n\treturn \"\", fmt.Errorf(\"invalid workspace %s %q\", kind, raw)\n}",
+    "tests": "func TestRepair(t *testing.T) {\nfor in,want:=range map[string]string{\"   \":\"edit\",\" Edit \":\"edit\",\"READ\":\"read\",\"read\":\"read\"} {v,e:=validateWorkspaceChoice(in,\"edit\",\"mode\",\"edit\",\"read\");if e!=nil||v!=want{t.Errorf(\"%q got %q, %v\",in,v,e)}};v,e:=validateWorkspaceChoice(\"n/a\",\"edit\",\"mode\",\"edit\",\"read\");if e==nil||v!=\"\"||!strings.Contains(e.Error(),\"mode\")||!strings.Contains(e.Error(),\"n/a\") {t.Error(\"invalid choice\")}\n}"
+  },
+  {
+    "id": "b18",
+    "origin": "internal/execagents/liveness_detector.go",
+    "brief": "Find the complete set of nodes impacted by a start node in a reverse dependency graph. Return sorted unique names, always excluding the start node, even if there is a cycle.",
+    "broken": "func reverseBFS(start string, rev map[string][]string) []string {\n\tvisited := map[string]bool{}\n\tvar impacted []string\n\tfor q := []string{start}; len(q) > 0; q = q[1:] {\n\t\tfor _, prev := range rev[q[0]] {\n\t\t\tif !visited[prev] {\n\t\t\t\tvisited[prev], impacted, q = true, append(impacted, prev), append(q, prev)\n\t\t\t}\n\t\t}\n\t}\n\tslices.Sort(impacted)\n\treturn impacted\n}",
+    "imports": [
+      "slices"
+    ],
+    "correct": "func reverseBFS(start string, rev map[string][]string) []string {\n\tvisited := map[string]bool{start: true}\n\tvar impacted []string\n\tfor q := []string{start}; len(q) > 0; q = q[1:] {\n\t\tfor _, prev := range rev[q[0]] {\n\t\t\tif !visited[prev] {\n\t\t\t\tvisited[prev], impacted, q = true, append(impacted, prev), append(q, prev)\n\t\t\t}\n\t\t}\n\t}\n\tslices.Sort(impacted)\n\treturn impacted\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif got := len(reverseBFS(\"a\", map[string][]string{\"a\": {\"a\"}})); got != 0 {\n\t\tt.Errorf(\"case 1 got %v, want %v\", got, 0)\n\t}\n\tif got := len(reverseBFS(\"a\", map[string][]string{\"a\": {\"b\"}, \"b\": {\"a\"}})); got != 1 {\n\t\tt.Errorf(\"case 2 got %v, want %v\", got, 1)\n\t}\n\tif got := len(reverseBFS(\"z\", map[string][]string{\"z\": {\"b\", \"a\"}, \"a\": {\"c\"}, \"b\": {\"c\"}})); got != 3 {\n\t\tt.Errorf(\"case 3 got %v, want %v\", got, 3)\n\t}\n\tif got := reverseBFS(\"z\", map[string][]string{\"z\": {\"b\", \"a\"}, \"a\": {\"c\"}})[0]; got != \"a\" {\n\t\tt.Errorf(\"case 4 got %v, want %v\", got, \"a\")\n\t}\n\tif got := reverseBFS(\"z\", map[string][]string{\"z\": {\"b\", \"a\"}, \"a\": {\"c\"}})[2]; got != \"c\" {\n\t\tt.Errorf(\"case 5 got %v, want %v\", got, \"c\")\n\t}\n\tif got := len(reverseBFS(\"a\", nil)); got != 0 {\n\t\tt.Errorf(\"case 6 got %v, want %v\", got, 0)\n\t}\n}\n"
+  },
+  {
+    "id": "a19",
+    "origin": "internal/swarm/workspace/hooks.go",
+    "brief": "Repair hook directory inference for files nested under short or dotted parent names. Explicit directories and directory wildcards refer to the directory itself. Known extensionless files and names containing glob characters or dots use their parent. A dot in an ancestor alone does not make the leaf a file.",
+    "broken": "func isWellKnownDotlessFile(base string) bool {\n\tswitch base {\n\tcase \"Makefile\", \"Dockerfile\", \"Containerfile\", \"Jenkinsfile\", \"Vagrantfile\", \"Procfile\",\n\t\t\"Gemfile\", \"Rakefile\", \"Justfile\", \"BUILD\", \"WORKSPACE\", \"LICENSE\", \"COPYING\",\n\t\t\"NOTICE\", \"README\", \"CHANGELOG\", \"CONTRIBUTING\", \"CODEOWNERS\", \"OWNERS\", \"AUTHORS\":\n\t\treturn true\n\tdefault:\n\t\treturn false\n\t}\n}\nfunc HookPathDir(raw string) string {\n\tnorm := filepath.ToSlash(strings.TrimSpace(raw))\n\tfor strings.HasPrefix(norm, \"./\") {\n\t\tnorm = strings.TrimPrefix(norm, \"./\")\n\t}\n\texplicitDir := norm == \".\" || norm == \"..\" || norm == \"/\" ||\n\t\tstrings.HasSuffix(norm, \"/\") || strings.HasSuffix(norm, \"/**\") || strings.HasSuffix(norm, \"/*\")\n\tcanon := strings.TrimSuffix(norm, \"/**\")\n\tcanon = strings.TrimSuffix(canon, \"/*\")\n\tcanon = strings.Trim(canon, \"/\")\n\tfor strings.HasPrefix(canon, \"./\") {\n\t\tcanon = strings.TrimPrefix(canon, \"./\")\n\t}\n\tif canon == \"\" || canon == \".\" || canon == \"**\" || canon == \"*\" {\n\t\treturn \".\"\n\t}\n\tif explicitDir {\n\t\treturn canon\n\t}\n\tidx := strings.LastIndexByte(canon, '/')\n\tbase := canon\n\tif idx > 4 {\n\t\tbase = canon[idx+1:]\n\t}\n\tif strings.ContainsAny(base, \".*?[{\") || isWellKnownDotlessFile(base) {\n\t\tif idx < 0 {\n\t\t\treturn \".\"\n\t\t}\n\t\treturn canon[:idx]\n\t}\n\treturn canon\n}",
+    "imports": [
+      "strings",
+      "path/filepath"
+    ],
+    "correct": "func isWellKnownDotlessFile(base string) bool {\n\tswitch base {\n\tcase \"Makefile\", \"Dockerfile\", \"Containerfile\", \"Jenkinsfile\", \"Vagrantfile\", \"Procfile\",\n\t\t\"Gemfile\", \"Rakefile\", \"Justfile\", \"BUILD\", \"WORKSPACE\", \"LICENSE\", \"COPYING\",\n\t\t\"NOTICE\", \"README\", \"CHANGELOG\", \"CONTRIBUTING\", \"CODEOWNERS\", \"OWNERS\", \"AUTHORS\":\n\t\treturn true\n\tdefault:\n\t\treturn false\n\t}\n}\nfunc HookPathDir(raw string) string {\n\tnorm := filepath.ToSlash(strings.TrimSpace(raw))\n\tfor strings.HasPrefix(norm, \"./\") {\n\t\tnorm = strings.TrimPrefix(norm, \"./\")\n\t}\n\texplicitDir := norm == \".\" || norm == \"..\" || norm == \"/\" ||\n\t\tstrings.HasSuffix(norm, \"/\") || strings.HasSuffix(norm, \"/**\") || strings.HasSuffix(norm, \"/*\")\n\tcanon := strings.TrimSuffix(norm, \"/**\")\n\tcanon = strings.TrimSuffix(canon, \"/*\")\n\tcanon = strings.Trim(canon, \"/\")\n\tfor strings.HasPrefix(canon, \"./\") {\n\t\tcanon = strings.TrimPrefix(canon, \"./\")\n\t}\n\tif canon == \"\" || canon == \".\" || canon == \"**\" || canon == \"*\" {\n\t\treturn \".\"\n\t}\n\tif explicitDir {\n\t\treturn canon\n\t}\n\tidx := strings.LastIndexByte(canon, '/')\n\tbase := canon\n\tif idx >= 0 {\n\t\tbase = canon[idx+1:]\n\t}\n\tif strings.ContainsAny(base, \".*?[{\") || isWellKnownDotlessFile(base) {\n\t\tif idx < 0 {\n\t\t\treturn \".\"\n\t\t}\n\t\treturn canon[:idx]\n\t}\n\treturn canon\n}",
+    "tests": "func TestRepair(t *testing.T) {\nfor in,want:=range map[string]string{\"x/Makefile\":\"x\",\"a.b/src\":\"a.b/src\",\"a.b/src/test.go\":\"a.b/src\",\"././docs/**\":\"docs\",\"foo.bar/\":\"foo.bar\",\"x/file?.go\":\"x\",\"README\":\".\",\"src/nested\":\"src/nested\",\"*.txt\":\".\",\"\":\".\"} {if v:=HookPathDir(in);v!=want {t.Errorf(\"dir(%q)=%q, want %q\",in,v,want)}}\n}"
+  },
+  {
+    "id": "b19",
+    "origin": "internal/lsclient/models.go",
+    "brief": "Split quota group names on commas, semicolons or newlines at the top level only. Preserve nested parenthetical qualifiers. Remove the optional case-insensitive group heading and trailing periods.",
+    "broken": "func parseQuotaGroupLabels(desc string) []string {\n\ts := strings.TrimSpace(desc)\n\tif s == \"\" {\n\t\treturn nil\n\t}\n\tconst marker = \"models within this group:\"\n\tif idx := strings.Index(strings.ToLower(s), marker); idx >= 0 {\n\t\ts = s[idx+len(marker):]\n\t}\n\tvar labels []string\n\tdepth := 0\n\tstart := 0\n\tflush := func(end int) {\n\t\titem := strings.TrimSpace(s[start:end])\n\t\titem = strings.TrimSpace(strings.TrimRight(item, \".\"))\n\t\tif item != \"\" {\n\t\t\tlabels = append(labels, item)\n\t\t}\n\t}\n\tfor i := 0; i < len(s); i++ {\n\t\tswitch s[i] {\n\t\tcase '(':\n\t\t\tdepth = 1\n\t\tcase ')':\n\t\t\tif depth > 0 {\n\t\t\t\tdepth--\n\t\t\t}\n\t\tcase ',', ';', '\\n':\n\t\t\tif depth == 0 {\n\t\t\t\tflush(i)\n\t\t\t\tstart = i + 1\n\t\t\t}\n\t\t}\n\t}\n\tflush(len(s))\n\treturn labels\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func parseQuotaGroupLabels(desc string) []string {\n\ts := strings.TrimSpace(desc)\n\tif s == \"\" {\n\t\treturn nil\n\t}\n\tconst marker = \"models within this group:\"\n\tif idx := strings.Index(strings.ToLower(s), marker); idx >= 0 {\n\t\ts = s[idx+len(marker):]\n\t}\n\tvar labels []string\n\tdepth := 0\n\tstart := 0\n\tflush := func(end int) {\n\t\titem := strings.TrimSpace(s[start:end])\n\t\titem = strings.TrimSpace(strings.TrimRight(item, \".\"))\n\t\tif item != \"\" {\n\t\t\tlabels = append(labels, item)\n\t\t}\n\t}\n\tfor i := 0; i < len(s); i++ {\n\t\tswitch s[i] {\n\t\tcase '(':\n\t\t\tdepth++\n\t\tcase ')':\n\t\t\tif depth > 0 {\n\t\t\t\tdepth--\n\t\t\t}\n\t\tcase ',', ';', '\\n':\n\t\t\tif depth == 0 {\n\t\t\t\tflush(i)\n\t\t\t\tstart = i + 1\n\t\t\t}\n\t\t}\n\t}\n\tflush(len(s))\n\treturn labels\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif got := len(parseQuotaGroupLabels(\"X (A (B), C), Y\")); got != 2 {\n\t\tt.Errorf(\"case 1 got %v, want %v\", got, 2)\n\t}\n\tif got := parseQuotaGroupLabels(\"X (A (B), C), Y\")[0]; got != \"X (A (B), C)\" {\n\t\tt.Errorf(\"case 2 got %v, want %v\", got, \"X (A (B), C)\")\n\t}\n\tif got := parseQuotaGroupLabels(\"Info. Models within this group: Alpha, Beta (1, 2)...\")[1]; got != \"Beta (1, 2)\" {\n\t\tt.Errorf(\"case 3 got %v, want %v\", got, \"Beta (1, 2)\")\n\t}\n\tif got := len(parseQuotaGroupLabels(\"A, B; C\\nD\")); got != 4 {\n\t\tt.Errorf(\"case 4 got %v, want %v\", got, 4)\n\t}\n\tif got := len(parseQuotaGroupLabels(\" ,, ; \")); got != 0 {\n\t\tt.Errorf(\"case 5 got %v, want %v\", got, 0)\n\t}\n\tif got := parseQuotaGroupLabels(\"A (b; c), D\")[1]; got != \"D\" {\n\t\tt.Errorf(\"case 6 got %v, want %v\", got, \"D\")\n\t}\n}\n"
+  },
+  {
+    "id": "a20",
+    "origin": "internal/swarm/collaboration/blackboard.go",
+    "brief": "Fix the Fari blackboard text check. Return the exact input for at most 2,048 bytes of printable ASCII (space through tilde), including the empty string. Return __invalid__ for all other strings.",
+    "broken": "func safeFariExactText(s string) string {\n\tif len(s) > 2048 {\n\t\treturn \"__invalid__\"\n\t}\n\tfor i := 0; i < len(s)-1; i++ {\n\t\tif s[i] < 0x20 || s[i] > 0x7E {\n\t\t\treturn \"__invalid__\"\n\t\t}\n\t}\n\treturn s\n}",
+    "imports": [],
+    "correct": "func safeFariExactText(s string) string {\n\tif len(s) > 2048 {\n\t\treturn \"__invalid__\"\n\t}\n\tfor i := 0; i < len(s); i++ {\n\t\tif s[i] < 0x20 || s[i] > 0x7E {\n\t\t\treturn \"__invalid__\"\n\t\t}\n\t}\n\treturn s\n}",
+    "tests": "func TestRepair(t *testing.T) {\nfor in,want:=range map[string]string{\"\":\"\",\"a ~\":\"a ~\",\"a\\n\":\"__invalid__\",\"\\x00\":\"__invalid__\",\"猫\":\"__invalid__\",\"x\\x7f\":\"__invalid__\"} {if v:=safeFariExactText(in);v!=want {t.Errorf(\"input %q returned %q\",in,v)}};b:=make([]byte,2048);for i:=range b {b[i]='.'};if safeFariExactText(string(b))!=string(b)||safeFariExactText(string(b)+\"x\")!=\"__invalid__\" {t.Error(\"size boundary\")}\n}"
+  },
+  {
+    "id": "b20",
+    "origin": "internal/worktree/snapshot.go",
+    "brief": "Return the sorted unique primary paths overlapping any target. A match may be an exact path, an ancestor, a descendant or the repository root dot. Ignore empty paths.",
+    "broken": "func pathsOverlap(a, b string) bool {\n\tif a == \"\" || b == \"\" {\n\t\treturn false\n\t}\n\treturn a == \".\" || b == \".\" || a == b || strings.HasPrefix(a, b+\"/\") || strings.HasPrefix(b, a+\"/\")\n}\n\nfunc intersectPathSets(primaryPaths, targetPaths []string) []string {\n\tif len(primaryPaths) == 0 || len(targetPaths) == 0 {\n\t\treturn nil\n\t}\n\tseen := make(map[string]struct{})\n\tfor _, p := range targetPaths {\n\t\tif p == \"\" {\n\t\t\tcontinue\n\t\t}\n\t\tif slices.ContainsFunc(targetPaths, func(t string) bool { return pathsOverlap(p, t) }) {\n\t\t\tseen[p] = struct{}{}\n\t\t}\n\t}\n\treturn slices.Sorted(maps.Keys(seen))\n}",
+    "imports": [
+      "strings",
+      "slices",
+      "maps"
+    ],
+    "correct": "func pathsOverlap(a, b string) bool {\n\tif a == \"\" || b == \"\" {\n\t\treturn false\n\t}\n\treturn a == \".\" || b == \".\" || a == b || strings.HasPrefix(a, b+\"/\") || strings.HasPrefix(b, a+\"/\")\n}\n\nfunc intersectPathSets(primaryPaths, targetPaths []string) []string {\n\tif len(primaryPaths) == 0 || len(targetPaths) == 0 {\n\t\treturn nil\n\t}\n\tseen := make(map[string]struct{})\n\tfor _, p := range primaryPaths {\n\t\tif p == \"\" {\n\t\t\tcontinue\n\t\t}\n\t\tif slices.ContainsFunc(targetPaths, func(t string) bool { return pathsOverlap(p, t) }) {\n\t\t\tseen[p] = struct{}{}\n\t\t}\n\t}\n\treturn slices.Sorted(maps.Keys(seen))\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif got := len(intersectPathSets([]string{\"b\", \"a/x\", \"a/x\"}, []string{\"a\", \"q\"})); got != 1 {\n\t\tt.Errorf(\"case 1 got %v, want %v\", got, 1)\n\t}\n\tif got := intersectPathSets([]string{\"b\", \"a/x\", \"a/x\"}, []string{\"a\", \"q\"})[0]; got != \"a/x\" {\n\t\tt.Errorf(\"case 2 got %v, want %v\", got, \"a/x\")\n\t}\n\tif got := len(intersectPathSets([]string{\"\", \"b\", \"a\"}, []string{\".\"})); got != 2 {\n\t\tt.Errorf(\"case 3 got %v, want %v\", got, 2)\n\t}\n\tif got := intersectPathSets([]string{\"b\", \"a\"}, []string{\".\"})[0]; got != \"a\" {\n\t\tt.Errorf(\"case 4 got %v, want %v\", got, \"a\")\n\t}\n\tif got := len(intersectPathSets([]string{\"src2\"}, []string{\"src\"})); got != 0 {\n\t\tt.Errorf(\"case 5 got %v, want %v\", got, 0)\n\t}\n\tif got := len(intersectPathSets(nil, []string{\"a\"})); got != 0 {\n\t\tt.Errorf(\"case 6 got %v, want %v\", got, 0)\n\t}\n}\n"
+  },
+  {
+    "id": "a21",
+    "origin": "internal/cogitamus/listener.go",
+    "brief": "Repair the listener projection to compute the bias plus the weighted sum of the corresponding feature values. Retain the bias for empty inputs. The input vector has at least as many elements as the weights.",
+    "broken": "func dot(w, x []float32, bias float32) float32 {\n\tfor i, v := range w {\n\t\tbias += v * x[len(w)-1-i]\n\t}\n\treturn bias\n}",
+    "imports": [],
+    "correct": "func dot(w, x []float32, bias float32) float32 {\n\tfor i, v := range w {\n\t\tbias += v * x[i]\n\t}\n\treturn bias\n}",
+    "tests": "func TestRepair(t *testing.T) {\nif v:=dot([]float32{3,1,-2},[]float32{4,7,2},0.5);v!=15.5{t.Errorf(\"projection=%v\",v)}; if v:=dot([]float32{-2,3},[]float32{1,4,0},1);v!=11 {t.Errorf(\"longer input=%v\",v)}; if v:=dot(nil,nil,-2);v!=-2 {t.Errorf(\"empty=%v\",v)}\n}"
+  },
+  {
+    "id": "b21",
+    "origin": "internal/daemon/daemon.go",
+    "brief": "Merge the supplied environment lists by replacing base entries whose key occurs in the overrides. Keys are case insensitive and end at the first equals sign. Preserve other base entries in order before appending all overrides.",
+    "broken": "func mergeEnv(base, overrides []string) []string {\n\tdrop := make(map[string]struct{}, len(overrides))\n\tfor _, kv := range overrides {\n\t\tif idx := strings.IndexByte(kv, '='); idx > 0 {\n\t\t\tdrop[kv[:idx]] = struct{}{}\n\t\t}\n\t}\n\tout := make([]string, 0, len(base)+len(overrides))\n\tfor _, kv := range base {\n\t\tif idx := strings.IndexByte(kv, '='); idx > 0 {\n\t\t\tif _, blocked := drop[strings.ToUpper(kv[:idx])]; blocked {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t}\n\t\tout = append(out, kv)\n\t}\n\tout = append(out, overrides...)\n\treturn out\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func mergeEnv(base, overrides []string) []string {\n\tdrop := make(map[string]struct{}, len(overrides))\n\tfor _, kv := range overrides {\n\t\tif idx := strings.IndexByte(kv, '='); idx > 0 {\n\t\t\tdrop[strings.ToUpper(kv[:idx])] = struct{}{}\n\t\t}\n\t}\n\tout := make([]string, 0, len(base)+len(overrides))\n\tfor _, kv := range base {\n\t\tif idx := strings.IndexByte(kv, '='); idx > 0 {\n\t\t\tif _, blocked := drop[strings.ToUpper(kv[:idx])]; blocked {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t}\n\t\tout = append(out, kv)\n\t}\n\tout = append(out, overrides...)\n\treturn out\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif got := len(mergeEnv([]string{\"COLOR=red\"}, []string{\"color=blue\"})); got != 1 {\n\t\tt.Errorf(\"case 1 got %v, want %v\", got, 1)\n\t}\n\tif got := mergeEnv([]string{\"Color=red\", \"SIZE=1\"}, []string{\"color=blue\"})[0]; got != \"SIZE=1\" {\n\t\tt.Errorf(\"case 2 got %v, want %v\", got, \"SIZE=1\")\n\t}\n\tif got := mergeEnv([]string{\"Color=red\", \"SIZE=1\"}, []string{\"color=blue\"})[1]; got != \"color=blue\" {\n\t\tt.Errorf(\"case 3 got %v, want %v\", got, \"color=blue\")\n\t}\n\tif got := len(mergeEnv([]string{\"ITEM=a=b\", \"ITEMX=b\"}, []string{\"item=c\"})); got != 2 {\n\t\tt.Errorf(\"case 4 got %v, want %v\", got, 2)\n\t}\n\tif got := len(mergeEnv([]string{\"not_a_pair\", \"X=x\"}, nil)); got != 2 {\n\t\tt.Errorf(\"case 5 got %v, want %v\", got, 2)\n\t}\n\tif got := len(mergeEnv(nil, []string{\"a=1\", \"a=2\"})); got != 2 {\n\t\tt.Errorf(\"case 6 got %v, want %v\", got, 2)\n\t}\n}\n"
+  },
+  {
+    "id": "a22",
+    "origin": "internal/swarm/lineage/completion.go",
+    "brief": "Fix the bounded sample suffix so that the count of omitted entries is accurate. Include all items when the limit is sufficient. Otherwise show the first limit entries and the count of remaining entries. Limits are positive.",
+    "broken": "func FormatBoundedSample(items []string, limit int) string {\n\tif len(items) <= limit {\n\t\treturn strings.Join(items, \", \")\n\t}\n\treturn fmt.Sprintf(\"%s (+%d more)\", strings.Join(items[:limit], \", \"), len(items)-limit+1)\n}",
+    "imports": [
+      "fmt",
+      "strings"
+    ],
+    "correct": "func FormatBoundedSample(items []string, limit int) string {\n\tif len(items) <= limit {\n\t\treturn strings.Join(items, \", \")\n\t}\n\treturn fmt.Sprintf(\"%s (+%d more)\", strings.Join(items[:limit], \", \"), len(items)-limit)\n}",
+    "tests": "func TestRepair(t *testing.T) {\nx:=[]string{\"a\",\"b\",\"c\",\"d\"}; for n,want:=range map[int]string{1:\"a (+3 more)\",3:\"a, b, c (+1 more)\",4:\"a, b, c, d\",10:\"a, b, c, d\"} {if v:=FormatBoundedSample(x,n); v!=want {t.Errorf(\"limit %d got %q want %q\",n,v,want)}}; if FormatBoundedSample(nil,2)!=\"\" {t.Error(\"empty\")}\n}"
+  },
+  {
+    "id": "b22",
+    "origin": "internal/decisions/experiment_eval.go",
+    "brief": "Choose a positive finite control mean when available. Otherwise use the larger standard deviation if positive and finite. Fall back to 1 when neither choice works.",
+    "broken": "func metricPriorScale(ctrlMean, ctrlStd, treatStd float64) float64 {\n\tif ctrlMean > 0 && !math.IsNaN(ctrlMean) && !math.IsInf(ctrlMean, 0) {\n\t\treturn ctrlMean\n\t}\n\tif s := math.Min(ctrlStd, treatStd); s > 0 && !math.IsNaN(s) && !math.IsInf(s, 0) {\n\t\treturn s\n\t}\n\treturn 1.0\n}",
+    "imports": [
+      "math"
+    ],
+    "correct": "func metricPriorScale(ctrlMean, ctrlStd, treatStd float64) float64 {\n\tif ctrlMean > 0 && !math.IsNaN(ctrlMean) && !math.IsInf(ctrlMean, 0) {\n\t\treturn ctrlMean\n\t}\n\tif s := math.Max(ctrlStd, treatStd); s > 0 && !math.IsNaN(s) && !math.IsInf(s, 0) {\n\t\treturn s\n\t}\n\treturn 1.0\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif got := metricPriorScale(10, 1, 100); got != 10.0 {\n\t\tt.Errorf(\"case 1 got %v, want %v\", got, 10.0)\n\t}\n\tif got := metricPriorScale(0, 0.25, 4.0); got != 4.0 {\n\t\tt.Errorf(\"case 2 got %v, want %v\", got, 4.0)\n\t}\n\tif got := metricPriorScale(-1, 2.0, 0); got != 2.0 {\n\t\tt.Errorf(\"case 3 got %v, want %v\", got, 2.0)\n\t}\n\tif got := metricPriorScale(0, -2, -3); got != 1.0 {\n\t\tt.Errorf(\"case 4 got %v, want %v\", got, 1.0)\n\t}\n\tif got := metricPriorScale(0, 0, 0); got != 1.0 {\n\t\tt.Errorf(\"case 5 got %v, want %v\", got, 1.0)\n\t}\n\tif got := metricPriorScale(0.01, 3, 4); got != 0.01 {\n\t\tt.Errorf(\"case 6 got %v, want %v\", got, 0.01)\n\t}\n}\n"
+  },
+  {
+    "id": "a23",
+    "origin": "internal/swarm/reviewpolicy/policy.go",
+    "brief": "Repair UTF-8 truncation of review text. Flatten newlines to spaces and trim before applying a positive byte limit. Return the longest whole-rune prefix within the budget with whitespace trimmed. Nonpositive limits mean no truncation.",
+    "broken": "func Truncate(s string, limit int) string {\n\ts = strings.TrimSpace(strings.ReplaceAll(s, \"\\n\", \" \"))\n\tif limit <= 0 || len(s) <= limit {\n\t\treturn s\n\t}\n\tfor limit > 0 && !utf8.RuneStart(s[limit-1]) {\n\t\tlimit--\n\t}\n\treturn strings.TrimSpace(s[:limit])\n}",
+    "imports": [
+      "strings",
+      "unicode/utf8"
+    ],
+    "correct": "func Truncate(s string, limit int) string {\n\ts = strings.TrimSpace(strings.ReplaceAll(s, \"\\n\", \" \"))\n\tif limit <= 0 || len(s) <= limit {\n\t\treturn s\n\t}\n\tfor limit > 0 && !utf8.RuneStart(s[limit]) {\n\t\tlimit--\n\t}\n\treturn strings.TrimSpace(s[:limit])\n}",
+    "tests": "func TestRepair(t *testing.T) {\nfor _,x:=range []struct{s string;n int;w string}{{\"a中b\",2,\"a\"},{\"a中b\",4,\"a中\"},{\"🙂z\",3,\"\"},{\" \\nxy \\nz \",3,\"xy\"},{\" A\\nB \",0,\"A B\"},{\"abc\",1,\"a\"}} {if v:=Truncate(x.s,x.n);v!=x.w{t.Errorf(\"truncate(%q,%d)=%q, want %q\",x.s,x.n,v,x.w)}}\n}"
+  },
+  {
+    "id": "b23",
+    "origin": "internal/activeconv/source_lines.go",
+    "brief": "Exclude test, build and vendored directories anywhere in the relative path regardless of case. Use full directory segments. Keep source extension matching, generated file exclusions and test file rules.",
+    "broken": "func isSourcePath(rel string) bool {\n\tfor dir := range strings.SplitSeq(filepath.ToSlash(filepath.Dir(rel)), \"/\") {\n\t\tswitch dir {\n\t\tcase \".git\", \".venv\", \"venv\", \"vendor\", \"node_modules\", \"third_party\", \"pods\",\n\t\t\t\"build\", \"dist\", \"target\", \"out\", \"generated\", \"gen\", \"__generated__\",\n\t\t\t\"fixtures\", \"__fixtures__\", \"testdata\", \"test\", \"tests\", \"__tests__\", \"spec\":\n\t\t\treturn false\n\t\t}\n\t}\n\tname := filepath.Base(rel)\n\text := filepath.Ext(name)\n\tstem := strings.TrimSuffix(name, ext)\n\tif strings.HasPrefix(stem, \"test_\") || strings.HasSuffix(stem, \"Test\") || strings.HasSuffix(stem, \"Tests\") {\n\t\treturn false\n\t}\n\tstem = strings.ToLower(stem)\n\tfor _, suffix := range []string{\"_test\", \"_spec\", \".test\", \".spec\", \".min\", \".bundle\", \".gen\", \".generated\", \".pb\", \"_pb2\"} {\n\t\tif strings.HasSuffix(stem, suffix) {\n\t\t\treturn false\n\t\t}\n\t}\n\tswitch strings.ToLower(ext) {\n\tcase \".go\", \".rs\", \".c\", \".cc\", \".cpp\", \".cxx\", \".h\", \".hh\", \".hpp\", \".m\", \".mm\", \".swift\",\n\t\t\".java\", \".kt\", \".kts\", \".scala\", \".cs\", \".fs\", \".dart\", \".js\", \".jsx\", \".mjs\", \".cjs\",\n\t\t\".ts\", \".tsx\", \".mts\", \".cts\", \".svelte\", \".vue\", \".html\", \".css\", \".scss\", \".less\",\n\t\t\".py\", \".rb\", \".php\", \".pl\", \".lua\", \".r\", \".jl\", \".hs\", \".ex\", \".exs\", \".erl\", \".zig\",\n\t\t\".sh\", \".bash\", \".zsh\", \".ps1\", \".sql\", \".clj\", \".ml\":\n\t\treturn true\n\t}\n\treturn false\n}",
+    "imports": [
+      "strings",
+      "path/filepath"
+    ],
+    "correct": "func isSourcePath(rel string) bool {\n\tfor dir := range strings.SplitSeq(strings.ToLower(filepath.ToSlash(filepath.Dir(rel))), \"/\") {\n\t\tswitch dir {\n\t\tcase \".git\", \".venv\", \"venv\", \"vendor\", \"node_modules\", \"third_party\", \"pods\",\n\t\t\t\"build\", \"dist\", \"target\", \"out\", \"generated\", \"gen\", \"__generated__\",\n\t\t\t\"fixtures\", \"__fixtures__\", \"testdata\", \"test\", \"tests\", \"__tests__\", \"spec\":\n\t\t\treturn false\n\t\t}\n\t}\n\tname := filepath.Base(rel)\n\text := filepath.Ext(name)\n\tstem := strings.TrimSuffix(name, ext)\n\tif strings.HasPrefix(stem, \"test_\") || strings.HasSuffix(stem, \"Test\") || strings.HasSuffix(stem, \"Tests\") {\n\t\treturn false\n\t}\n\tstem = strings.ToLower(stem)\n\tfor _, suffix := range []string{\"_test\", \"_spec\", \".test\", \".spec\", \".min\", \".bundle\", \".gen\", \".generated\", \".pb\", \"_pb2\"} {\n\t\tif strings.HasSuffix(stem, suffix) {\n\t\t\treturn false\n\t\t}\n\t}\n\tswitch strings.ToLower(ext) {\n\tcase \".go\", \".rs\", \".c\", \".cc\", \".cpp\", \".cxx\", \".h\", \".hh\", \".hpp\", \".m\", \".mm\", \".swift\",\n\t\t\".java\", \".kt\", \".kts\", \".scala\", \".cs\", \".fs\", \".dart\", \".js\", \".jsx\", \".mjs\", \".cjs\",\n\t\t\".ts\", \".tsx\", \".mts\", \".cts\", \".svelte\", \".vue\", \".html\", \".css\", \".scss\", \".less\",\n\t\t\".py\", \".rb\", \".php\", \".pl\", \".lua\", \".r\", \".jl\", \".hs\", \".ex\", \".exs\", \".erl\", \".zig\",\n\t\t\".sh\", \".bash\", \".zsh\", \".ps1\", \".sql\", \".clj\", \".ml\":\n\t\treturn true\n\t}\n\treturn false\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif got := isSourcePath(\"lib/VeNdOr/cache/data.go\"); got != false {\n\t\tt.Errorf(\"case 1 got %v, want %v\", got, false)\n\t}\n\tif got := isSourcePath(\"src/TESTS/A.swift\"); got != false {\n\t\tt.Errorf(\"case 2 got %v, want %v\", got, false)\n\t}\n\tif got := isSourcePath(\"buildcache/main.go\"); got != true {\n\t\tt.Errorf(\"case 3 got %v, want %v\", got, true)\n\t}\n\tif got := isSourcePath(\"src/lib/WidgetTest.java\"); got != false {\n\t\tt.Errorf(\"case 4 got %v, want %v\", got, false)\n\t}\n\tif got := isSourcePath(\"lib/generated/thing.cs\"); got != false {\n\t\tt.Errorf(\"case 5 got %v, want %v\", got, false)\n\t}\n\tif got := isSourcePath(\"lib/app.min.js\"); got != false {\n\t\tt.Errorf(\"case 6 got %v, want %v\", got, false)\n\t}\n\tif got := isSourcePath(\"src/main.GO\"); got != true {\n\t\tt.Errorf(\"case 7 got %v, want %v\", got, true)\n\t}\n\tif got := isSourcePath(\"src/main_test.go\"); got != false {\n\t\tt.Errorf(\"case 8 got %v, want %v\", got, false)\n\t}\n}\n"
+  },
+  {
+    "id": "a24",
+    "origin": "internal/swarm/jev_outcomes.go",
+    "brief": "Restore explicit disposition precedence in pruning. Honor keepPartial first. All four canonical choices in metadata should override free text. Normalize whitespace and case, map partial dispositions to escalation, and preserve reason and free-text heuristics.",
+    "broken": "func containsAny(s string, subs ...string) bool {\n\treturn slices.ContainsFunc(subs, func(sub string) bool { return strings.Contains(s, sub) })\n}\nfunc classifyPruneDisposition(meta map[string]string, text string, keepPartial bool) string {\n\tvar parts []string\n\tif keepPartial {\n\t\treturn \"escalate\"\n\t}\n\tif meta != nil {\n\t\tif d := strings.ToLower(strings.TrimSpace(meta[\"disposition\"])); d != \"\" {\n\t\t\tswitch d {\n\t\t\tcase \"keep\", \"prune_lost\", \"escalate\":\n\t\t\t\treturn d\n\t\t\tcase \"keep_partial\", \"partial\":\n\t\t\t\treturn \"escalate\"\n\t\t\t}\n\t\t\tparts = append(parts, d)\n\t\t}\n\t\tif r := strings.ToLower(strings.TrimSpace(meta[\"reason\"])); r != \"\" {\n\t\t\tparts = append(parts, r)\n\t\t}\n\t}\n\tparts = append(parts, strings.ToLower(text))\n\tjoined := strings.Join(parts, \" \")\n\tswitch {\n\tcase containsAny(joined, \"keep_partial\", \"escalate\", \"partial\"):\n\t\treturn \"escalate\"\n\tcase containsAny(joined, \"lost\", \"loser\", \"winner\", \"supersed\", \"competing\", \"parent_swarm_completed\"):\n\t\treturn \"prune_lost\"\n\tdefault:\n\t\treturn \"prune_stalled\"\n\t}\n}",
+    "imports": [
+      "strings",
+      "slices"
+    ],
+    "correct": "func containsAny(s string, subs ...string) bool {\n\treturn slices.ContainsFunc(subs, func(sub string) bool { return strings.Contains(s, sub) })\n}\nfunc classifyPruneDisposition(meta map[string]string, text string, keepPartial bool) string {\n\tvar parts []string\n\tif keepPartial {\n\t\treturn \"escalate\"\n\t}\n\tif meta != nil {\n\t\tif d := strings.ToLower(strings.TrimSpace(meta[\"disposition\"])); d != \"\" {\n\t\t\tswitch d {\n\t\t\tcase \"keep\", \"prune_lost\", \"prune_stalled\", \"escalate\":\n\t\t\t\treturn d\n\t\t\tcase \"keep_partial\", \"partial\":\n\t\t\t\treturn \"escalate\"\n\t\t\t}\n\t\t\tparts = append(parts, d)\n\t\t}\n\t\tif r := strings.ToLower(strings.TrimSpace(meta[\"reason\"])); r != \"\" {\n\t\t\tparts = append(parts, r)\n\t\t}\n\t}\n\tparts = append(parts, strings.ToLower(text))\n\tjoined := strings.Join(parts, \" \")\n\tswitch {\n\tcase containsAny(joined, \"keep_partial\", \"escalate\", \"partial\"):\n\t\treturn \"escalate\"\n\tcase containsAny(joined, \"lost\", \"loser\", \"winner\", \"supersed\", \"competing\", \"parent_swarm_completed\"):\n\t\treturn \"prune_lost\"\n\tdefault:\n\t\treturn \"prune_stalled\"\n\t}\n}",
+    "tests": "func TestRepair(t *testing.T) {\nfor _,x:=range []struct{d,r,s string;k bool;want string}{{\" Prune_Stalled \",\"lost\",\"\",false,\"prune_stalled\"},{\"KEEP\",\"\",\"partial\",false,\"keep\"},{\"prune_lost\",\"\",\"\",true,\"escalate\"},{\"keep_partial\",\"\",\"\",false,\"escalate\"},{\"\",\"superseded\",\"\",false,\"prune_lost\"},{\"\",\"\",\"\",false,\"prune_stalled\"}} {if v:=classifyPruneDisposition(map[string]string{\"disposition\":x.d,\"reason\":x.r},x.s,x.k);v!=x.want{t.Errorf(\"case %+v got %q\",x,v)}}\n}"
+  },
+  {
+    "id": "b24",
+    "origin": "internal/relay/mcp_handler.go",
+    "brief": "Check whether the Accept header permits the event stream. Accept empty headers, a wildcard or a text/event-stream entry anywhere in a list, independent of case. A JSON-only header is ineligible.",
+    "broken": "func acceptsEventStream(acceptHeader string) bool {\n\ttrimmed := strings.ToLower(strings.TrimSpace(acceptHeader))\n\tif trimmed == \"\" || strings.Contains(trimmed, \"*/*\") || strings.HasPrefix(trimmed, \"text/event-stream\") {\n\t\treturn true\n\t}\n\treturn false\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func acceptsEventStream(acceptHeader string) bool {\n\ttrimmed := strings.ToLower(strings.TrimSpace(acceptHeader))\n\tif trimmed == \"\" || strings.Contains(trimmed, \"*/*\") || strings.Contains(trimmed, \"text/event-stream\") {\n\t\treturn true\n\t}\n\treturn false\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif got := acceptsEventStream(\" Application/Json, Text/Event-Stream\"); got != true {\n\t\tt.Errorf(\"case 1 got %v, want %v\", got, true)\n\t}\n\tif got := acceptsEventStream(\"text/event-stream; charset=utf-8\"); got != true {\n\t\tt.Errorf(\"case 2 got %v, want %v\", got, true)\n\t}\n\tif got := acceptsEventStream(\"application/json\"); got != false {\n\t\tt.Errorf(\"case 3 got %v, want %v\", got, false)\n\t}\n\tif got := acceptsEventStream(\"  \"); got != true {\n\t\tt.Errorf(\"case 4 got %v, want %v\", got, true)\n\t}\n\tif got := acceptsEventStream(\"application/json, */*\"); got != true {\n\t\tt.Errorf(\"case 5 got %v, want %v\", got, true)\n\t}\n\tif got := acceptsEventStream(\"text/plain\"); got != false {\n\t\tt.Errorf(\"case 6 got %v, want %v\", got, false)\n\t}\n}\n"
+  },
+  {
+    "id": "a25",
+    "origin": "internal/swarm/routing/policy.go",
+    "brief": "Fix the rank floor test for unchanged assignments. A disabled floor always passes. Below a positive floor, allow a target at or above the current rank. A downward transition must reach the floor.",
+    "broken": "func PassesRankFloor(curRank, targetRank, floorRank int) bool {\n\treturn floorRank <= 0 || targetRank >= floorRank || targetRank > curRank\n}",
+    "imports": [],
+    "correct": "func PassesRankFloor(curRank, targetRank, floorRank int) bool {\n\treturn floorRank <= 0 || targetRank >= floorRank || targetRank >= curRank\n}",
+    "tests": "func TestRepair(t *testing.T) {\nfor _,x:=range []struct{cur,next,floor int;want bool}{{1,1,3,true},{2,1,3,false},{2,3,4,true},{4,2,2,true},{4,1,0,true},{4,2,3,false}} {if v:=PassesRankFloor(x.cur,x.next,x.floor); v!=x.want {t.Errorf(\"transition %+v returned %v\",x,v)}}\n}"
+  },
+  {
+    "id": "b25",
+    "origin": "internal/portusfetch/portusfetch.go",
+    "brief": "Canonicalize the Darwin filesystem aliases /tmp and /var and their descendants under /private. Do not change similarly named directories, already canonical paths or paths on other operating systems.",
+    "broken": "func CanonicalizeDarwinAliasForOS(goos, p string) string {\n\tif goos == \"darwin\" {\n\t\tif p == \"/var\" || strings.HasPrefix(p, \"/var/\") ||\n\t\t\tp == \"/tmp\" || strings.HasPrefix(p, \"/tmp\") {\n\t\t\treturn \"/private\" + p\n\t\t}\n\t}\n\treturn p\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func CanonicalizeDarwinAliasForOS(goos, p string) string {\n\tif goos == \"darwin\" {\n\t\tif p == \"/var\" || strings.HasPrefix(p, \"/var/\") ||\n\t\t\tp == \"/tmp\" || strings.HasPrefix(p, \"/tmp/\") {\n\t\t\treturn \"/private\" + p\n\t\t}\n\t}\n\treturn p\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif got := CanonicalizeDarwinAliasForOS(\"darwin\", \"/tmpfiles/a\"); got != \"/tmpfiles/a\" {\n\t\tt.Errorf(\"case 1 got %v, want %v\", got, \"/tmpfiles/a\")\n\t}\n\tif got := CanonicalizeDarwinAliasForOS(\"darwin\", \"/tmp\"); got != \"/private/tmp\" {\n\t\tt.Errorf(\"case 2 got %v, want %v\", got, \"/private/tmp\")\n\t}\n\tif got := CanonicalizeDarwinAliasForOS(\"darwin\", \"/tmp/a\"); got != \"/private/tmp/a\" {\n\t\tt.Errorf(\"case 3 got %v, want %v\", got, \"/private/tmp/a\")\n\t}\n\tif got := CanonicalizeDarwinAliasForOS(\"darwin\", \"/var/a\"); got != \"/private/var/a\" {\n\t\tt.Errorf(\"case 4 got %v, want %v\", got, \"/private/var/a\")\n\t}\n\tif got := CanonicalizeDarwinAliasForOS(\"linux\", \"/tmp/a\"); got != \"/tmp/a\" {\n\t\tt.Errorf(\"case 5 got %v, want %v\", got, \"/tmp/a\")\n\t}\n\tif got := CanonicalizeDarwinAliasForOS(\"darwin\", \"/private/tmp\"); got != \"/private/tmp\" {\n\t\tt.Errorf(\"case 6 got %v, want %v\", got, \"/private/tmp\")\n\t}\n}\n"
+  }
+]

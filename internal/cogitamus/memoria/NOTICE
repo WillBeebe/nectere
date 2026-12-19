@@ -1,0 +1,9 @@
+Memoria
+Derived from the shared prediction experiment in Nectere (WillBeebe/nectere, 6fd5d8d).
+Fari
+Copyright 2026 William Beebe and Fari contributors.
+
+shared.fari is reproduced unchanged from WillBeebe/memoria at revision
+b3021378093329b34db1ef104453227678daa9f6. The Go publisher implements
+the memory.cjs snapshot format and shared.fari aggregation rules at that
+revision. Licensed under the Apache License, Version 2.0 (see LICENSE).

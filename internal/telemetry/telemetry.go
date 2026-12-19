@@ -23,14 +23,15 @@ func Default() *Metrics {
 }
 
 type Metrics struct {
-	MCP      *MCPMetrics
-	Wake     *WakeMetrics
-	Watchdog *WatchdogMetrics
-	Nexum    *NexumMetrics
-	Comlink  *ComlinkMetrics
-	usage    sync.Map // fixed operation names to *atomic.Uint64
-	sinkMu   sync.RWMutex
-	sink     Sink
+	GraphLaunch GraphLaunchMetrics
+	MCP         *MCPMetrics
+	Wake        *WakeMetrics
+	Watchdog    *WatchdogMetrics
+	Nexum       *NexumMetrics
+	Comlink     *ComlinkMetrics
+	usage       sync.Map // fixed operation names to *atomic.Uint64
+	sinkMu      sync.RWMutex
+	sink        Sink
 }
 
 func New() *Metrics {
@@ -81,21 +82,26 @@ func (m *Metrics) Emit(ev Event) {
 }
 
 type Snapshot struct {
-	CollectedAt time.Time         `json:"collected_at"`
-	Disabled    bool              `json:"disabled"`
-	MCP         MCPSnapshot       `json:"mcp"`
-	Wake        WakeSnapshot      `json:"wake"`
-	Watchdog    WatchdogSnapshot  `json:"watchdog"`
-	Nexum       NexumSnapshot     `json:"nexum"`
-	Comlink     ComlinkSnapshot   `json:"comlink"`
-	Usage       map[string]uint64 `json:"usage,omitempty"`
+	GraphLaunch GraphLaunchSnapshot `json:"graph_launch_to_ack"`
+	CollectedAt time.Time           `json:"collected_at"`
+	Disabled    bool                `json:"disabled"`
+	MCP         MCPSnapshot         `json:"mcp"`
+	Wake        WakeSnapshot        `json:"wake"`
+	Watchdog    WatchdogSnapshot    `json:"watchdog"`
+	Nexum       NexumSnapshot       `json:"nexum"`
+	Comlink     ComlinkSnapshot     `json:"comlink"`
+	Usage       map[string]uint64   `json:"usage,omitempty"`
 }
 
 func (m *Metrics) Snapshot() Snapshot {
 	if m == nil {
 		return Snapshot{}
 	}
-	return Snapshot{time.Now().UTC(), IsDisabled(), m.MCP.Snapshot(), m.Wake.Snapshot(), m.Watchdog.Snapshot(), m.Nexum.Snapshot(), m.Comlink.Snapshot(), m.usageSnapshot()}
+	return Snapshot{
+		CollectedAt: time.Now().UTC(), Disabled: IsDisabled(), MCP: m.MCP.Snapshot(),
+		Wake: m.Wake.Snapshot(), Watchdog: m.Watchdog.Snapshot(), Nexum: m.Nexum.Snapshot(),
+		Comlink: m.Comlink.Snapshot(), Usage: m.usageSnapshot(), GraphLaunch: m.GraphLaunch.Snapshot(),
+	}
 }
 
 type cappedMap[V any] struct {

@@ -597,6 +597,21 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 	if claimMember != nil {
 		assigneeModelEnum = nonEmpty(claimMember.ModelEnum, assigneeModelEnum)
 	}
+	claimBoardMeta := map[string]string{
+		"generation": fmt.Sprintf("%d", nextGen), "protocol_id": shortStr(lease.ProtocolID, 16), "witnesses": strings.Join(witnessNames, ","),
+	}
+	// The prompt guide is advice. Preserve it while fingerprinting the
+	// actual first-turn request. A later report on the member's usual
+	// effort will be excluded from stable guide training. Journal recovery
+	// reuses its original checkpoint, so leave that path unchanged.
+	if claimOperation == nil && caller != assignee && !req.SuppressWake && assigneeTransport != TransportComlink && ls.memoryArm != "" {
+		next := m.memoryWakeModelLocked(ls, rec, claimMember, assigneeModelEnum, claimBoardMeta)
+		if next != assigneeModelEnum {
+			assigneeModelEnum = next
+			claimMember = cloneMember(claimMember)
+			claimMember.ModelEnum = next
+		}
+	}
 	reworkNotes := buildClaimReworkNotes(wakeReasonOverride, nextGen, rec.ResolutionReason, rec.Reviews)
 	claimResult, transitionErr := ls.aggregate.CommitClaim(taskName, opTok, lifecycle.ClaimTransition{
 		ModelGuide: guideForTask(claimMember, rec), ClaimModelSHA256: claimModelSHA256(claimMember),
@@ -637,9 +652,7 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 		m.onExperimentTaskClaimedLocked(ls, rec, ls.aggregate.Member(assignee))
 	}
 
-	claimBoardMeta := map[string]string{
-		"generation": fmt.Sprintf("%d", nextGen), "protocol_id": shortStr(lease.ProtocolID, 16), "witnesses": strings.Join(witnessNames, ","),
-	}
+	m.annotateDurationLocked(ls, rec, claimBoardMeta)
 	if rec.ModelGuide.Allowed {
 		claimBoardMeta["model_guide"] = rec.ModelGuide.Model
 		claimBoardMeta["guide_sha256"] = rec.ModelGuide.Digest
@@ -729,6 +742,9 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 		}
 		actionPrompt += fmt.Sprintf(" -> submit via `nex_work_report(swarm_id=%q, task_name=%q, content=\"...\", summary=\"...\", park=true)`.", ls.aggregate.SwarmID(), taskName)
 		actionPrompt += rec.VerificationInstructions() + rec.ModelGuide.Prompt()
+		if claimBoardMeta["rework_check"] == "true" {
+			actionPrompt += "\nBefore the first submission, make a separate correctness pass. Trace a boundary case and a counterexample to your proposed fix. Check the entire contract for another independent defect, then verify Go syntax, supplied imports and unchanged behavior. Correct any issue before reporting. Submit only the requested artifact."
+		}
 		wake = &wakeRequest{
 			swarmID:      ls.aggregate.SwarmID(),
 			memberName:   assignee,

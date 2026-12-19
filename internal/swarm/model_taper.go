@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/internal/cogitamus"
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/faritext"
 	"github.com/WillBeebe/nectere/internal/lsclient"
@@ -72,6 +73,7 @@ type taperTrialState struct {
 	CurrentLabel        string
 	CurrentRequested    string
 	Notes               string
+	GraphMemory         cogitamus.Memory
 	TaperDecisionIDs    []taperDecisionRecord
 	ExtraStartDecisions []taperStartDecisionRecord
 	Switches            []decisions.TaperSwitchEvent
@@ -108,6 +110,7 @@ type taperTrialState struct {
 	Reported                   bool
 	Finalized                  bool
 	StartSwitched              bool
+	DurationDelta              int8
 	IsRemote                   bool
 	HasPendingCacheObservation bool
 }
@@ -159,6 +162,7 @@ type startRouterPrepared struct {
 	TaskGen           uint64
 	InitialDifficulty float64
 	StartConfidence   float64
+	DurationDelta     int8
 	ShouldSwitch      bool
 	Applied           bool
 }
@@ -259,6 +263,7 @@ type dynamicModelController struct {
 	actionRPCTimeout     time.Duration
 	remoteProgressTTL    time.Duration
 	pendingSwitchCount   atomic.Int32
+	residentDefault      atomic.Bool
 	closed               atomic.Bool
 }
 
@@ -325,12 +330,37 @@ func (c *dynamicModelController) policy() DynamicModelPolicy {
 }
 
 func (c *dynamicModelController) effectivePolicyLocked(ls *liveSwarm) DynamicModelPolicy {
+	p := c.policy()
 	if ls != nil && ls.aggregate.Hydrated() {
 		if pol := ls.aggregate.DynamicModelPolicy(); pol != nil {
-			return normalizeControllerPolicy(*pol)
+			p = normalizeControllerPolicy(*pol)
 		}
 	}
-	return c.policy()
+	if decisions.CogitamusShadowOnly() && isTaperEnabledMode(p.Mode) {
+		p.Mode = TaperModeShadow
+	}
+	return p
+}
+
+// SetResidentTaperDefault selects resident inference for manually planned
+// swarms as well. The daemon enables this at startup. Embedded managers
+// retain the previous choice for manual swarms unless explicitly configured.
+func (m *Manager) SetResidentTaperDefault(enabled bool) {
+	if m != nil && m.dynamicModel != nil {
+		m.dynamicModel.residentDefault.Store(enabled)
+	}
+}
+
+// Called under ls.mu. Preserve the isolation of any optional observation sink.
+// A resident prediction needs neither a runner nor a transport.
+func (m *Manager) taperBackendLocked(ls *liveSwarm) (decisions.TaperBackend, string) {
+	resident := decisions.UseResidentTaper((m.dynamicModel != nil && m.dynamicModel.residentDefault.Load()) ||
+		(ls != nil && ls.aggregate.Hydrated() && ls.aggregate.Planner() == PlannerCogitamus))
+	runner, source := m.taperRunnerLocked(ls)
+	if resident && source == "" {
+		source = m.classifySwarmDecisionTrafficLocked(ls)
+	}
+	return decisions.TaperBackend{Resident: resident, Runner: runner}, source
 }
 
 // SetDynamicModelPolicy sets (or resets to env defaults when nil) the Manager's
@@ -622,7 +652,7 @@ func (c *dynamicModelController) currentMemberTokenUsageForTask(ls *liveSwarm, m
 
 func (c *dynamicModelController) syncUsageTrackerBaselineOffLock(ctx context.Context, convID string) {
 	if c == nil || c.mgr == nil || c.mgr.usageTracker == nil || c.mgr.ls == nil || convID == "" ||
-		c.mgr.JevRunner() == nil || isComlinkConvID(convID) || activeconv.IsExecConvID(convID) {
+		isComlinkConvID(convID) || activeconv.IsExecConvID(convID) {
 		return
 	}
 	if up, ok := c.mgr.ls.(lsclient.TokenUsageProvider); ok {

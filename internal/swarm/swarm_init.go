@@ -11,7 +11,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/cogitamus"
 	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nectere/internal/telemetry"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -26,6 +28,9 @@ type InitSwarmRequest struct {
 	ChildRequestID              string              `json:"child_request_id,omitempty"`
 	Title                       string              `json:"title"`
 	GoalPurpose                 string              `json:"goal_purpose"`
+	Planner                     string              `json:"planner,omitempty"`
+	RefinePlan                  bool                `json:"refine_plan,omitempty"`
+	RefinementPasses            *int                `json:"refinement_passes,omitempty"`
 	Constraints                 string              `json:"constraints,omitempty"`
 	PermissionPolicy            string              `json:"permission_policy,omitempty"`
 	AutoSettle                  bool                `json:"auto_settle,omitempty"`
@@ -73,12 +78,17 @@ type InitSwarmRequest struct {
 // InitSwarm creates a fresh encrypted Nexum GoalSpec and enrolls the caller conversation as @coordinator
 // (or sprouts a nested child swarm when called by an active leased parent RoleWorker).
 func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSnapshot, error) {
+	started := time.Now()
 	if strings.TrimSpace(req.GoalPurpose) == "" {
 		return nil, errors.New("goal_purpose is required")
 	}
 	if strings.TrimSpace(req.CoordinatorConvID) == "" {
 		return nil, errors.New("coordinator_conversation_id is required")
 	}
+	if err := req.ValidatePlanner(req.CoordinatorPeer != ""); err != nil {
+		return nil, err
+	}
+	passes := req.refinementPassLimit()
 	targets, err := normalizeDeliveryTargets(req.DeliveryTargets)
 	if err != nil {
 		return nil, err
@@ -119,6 +129,9 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 	if parentID, isNested, nErr := m.detectNestedParentSwarm(req); nErr != nil {
 		return nil, nErr
 	} else if isNested {
+		if req.Planner != "" {
+			return nil, errors.New("automatic planning requires a local root swarm")
+		}
 		snap, nErr := m.initNestedChildSwarm(ctx, req, parentID, pathLeaseMode, policy)
 		if nErr == nil {
 			if m.dynamicModel != nil && snap != nil {
@@ -129,7 +142,12 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 		return snap, nErr
 	}
 
-	// Idempotent check: if this conversation already coordinates an active root swarm, return it.
+	// A retry must not observe a root half-way through its first signed batch.
+	release, err := m.beginRootInit(ctx, req.CoordinatorConvID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	if existing, member, ok := m.ResolveByConversation(req.CoordinatorConvID); ok && member == RoleCoordinator && existing.Status == SwarmStatusActive {
 		if len(targets) > 0 && !slices.Equal(existing.DeliveryTargets, targets) {
 			return nil, errors.New("delivery_targets differ from the active plan, create a new swarm for changed destinations")
@@ -137,7 +155,32 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 		if req.GuidedReview && !existing.GuidedReview {
 			return nil, errors.New("guided_review differs from the active swarm, create a new swarm to enable guided_review")
 		}
+		if req.Planner != "" {
+			// Older snapshots have no limit recorded and used one pass.
+			if existing.RefinePlan && existing.RefinementPasses == 0 {
+				existing.RefinementPasses = 1
+			}
+			if existing.Planner != req.Planner || existing.GoalPurpose != req.GoalPurpose || existing.RefinePlan != req.RefinePlan ||
+				(req.RefinementPasses != nil && existing.RefinementPasses != passes) ||
+				(req.Constraints != "" && existing.Constraints != req.Constraints) {
+				return nil, fmt.Errorf("active swarm %s already has a different goal or planner configuration", existing.SwarmID)
+			}
+			if existing.NexumPlanHead == existing.NexumGoalID {
+				return nil, fmt.Errorf("swarm %s exists without a signed task batch, inspect it and declare tasks manually", existing.SwarmID)
+			}
+		}
 		return existing, nil
+	}
+
+	var plan []cogitamus.PlanTask
+	goalPurpose := truncateText(req.GoalPurpose, 240)
+	if req.Planner != "" {
+		plan, err = cogitamus.Plan(req.GoalPurpose)
+		if err != nil {
+			return nil, err
+		}
+		// Commit to the entire input used by the decoder, including its tail.
+		goalPurpose = req.GoalPurpose
 	}
 
 	swarmID := newSwarmID()
@@ -187,7 +230,7 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 	completionPolicy := "Finalize every committed task via ProtocolVersionV2 witness review or explicit incomplete closeout"
 	goalID, err := stores.Goals.Create(nex.GoalSpec{
 		Nonce:                sanitizeName(swarmID),
-		Purpose:              truncateText(req.GoalPurpose, 240),
+		Purpose:              goalPurpose,
 		ConstraintsHash:      nex.Hash(constraints),
 		CompletionPolicyHash: nex.Hash(completionPolicy),
 		Planners:             []nex.Public{coordPub},
@@ -274,6 +317,9 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 		SwarmID:                  swarmID,
 		Title:                    req.Title,
 		GoalPurpose:              req.GoalPurpose,
+		Planner:                  req.Planner,
+		RefinePlan:               req.RefinePlan,
+		RefinementPasses:         passes,
 		Constraints:              constraints,
 		Status:                   SwarmStatusActive,
 		PermissionPolicy:         policy,
@@ -342,9 +388,10 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 
 	tracker := m.getOrCreateTreeTracker(swarmID, rootPolicy, rootBudget)
 	ls := &liveSwarm{
-		swarmID: swarmID,
-		depth:   0,
-		dir:     dir,
+		graphLaunch: started,
+		swarmID:     swarmID,
+		depth:       0,
+		dir:         dir,
 
 		vault:       vault,
 		artifacts:   arts,
@@ -391,7 +438,9 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 		_ = closeStoresLease(stores, lease)
 		return nil, err
 	}
+	m.enrollMemoryTrial(ls)
 	m.mu.Lock()
+	telemetry.Default().GraphLaunch.Start()
 	m.swarms[swarmID] = ls
 	m.registerBlackboardAnnealHook(swarmID)
 	m.addConvMembershipLocked(req.CoordinatorConvID, ConvMembership{
@@ -416,5 +465,8 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 	m.syncActiveConvsIndex()
 	m.jevOnInitSwarm(snap)
 
+	if req.Planner != "" {
+		return m.commitInitialPlan(snap, plan, started)
+	}
 	return snap, nil
 }

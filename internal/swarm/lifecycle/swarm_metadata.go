@@ -208,6 +208,7 @@ func (a *Aggregate) WorkspaceURIs() []string { return slices.Clone(a.meta.Worksp
 
 func (a *Aggregate) CoordinatorConvID() string { return a.meta.CoordinatorConvID }
 
+func (a *Aggregate) Planner() string     { return a.meta.Planner }
 func (a *Aggregate) NexumGoalID() string { return a.meta.NexumGoalID }
 
 func (a *Aggregate) NexumPlanHead() string { return a.meta.NexumPlanHead }
