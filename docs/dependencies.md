@@ -1,6 +1,6 @@
 # Dependency Policy, Pinned Sibling Schedule, and Verification
 
-Nectere depends on twelve ContainerLabs sibling modules in the root Go module ([go.mod](../go.mod)) and maintains a separate nested Go module for the Claude TUI ([claude/tui/go.mod](../claude/tui/go.mod)). This document defines the upgrade schedule, module ownership, extension compatibility recheck, and automated verification workflow implemented by [scripts/check-dependencies.py](../scripts/check-dependencies.py) and [.github/workflows/dependencies.yml](../.github/workflows/dependencies.yml).
+Nectere depends on thirteen sibling modules in the root Go module ([go.mod](../go.mod)) and maintains a separate nested Go module for the Claude TUI ([claude/tui/go.mod](../claude/tui/go.mod)). This document defines the upgrade schedule, module ownership, extension compatibility recheck, and automated verification workflow implemented by [scripts/check-dependencies.py](../scripts/check-dependencies.py) and [.github/workflows/dependencies.yml](../.github/workflows/dependencies.yml).
 
 The optional [Linux decision view](decisions.md#optional-linux-view) uses its own [Go module](../tools/decisionfs/go.mod). Check its dependencies separately with `go mod verify`, `go mod tidy -diff` and `go test ./...` in that directory on Linux.
 
@@ -17,7 +17,7 @@ The optional [Linux decision view](decisions.md#optional-linux-view) uses its ow
 
 ## Pinned Sibling Modules (Root `go.mod`)
 
-[go.mod](../go.mod) selects twelve sibling modules under `github.com/WillBeebe/`. Two use tagged releases (`instantia v0.1.0` and `nectere-extensions v1.0.1`). Ten use pseudo-versions. The Fabrica revision includes strict grants used by the [Conspectus experiment](conspectus.md). Comlink and Nexum move together for the [obligation handoff](obligations.md).
+[go.mod](../go.mod) selects thirteen sibling modules under `github.com/WillBeebe/`. Two use tagged releases (`instantia v0.1.0` and `nectere-extensions v1.0.1`). Eleven use pseudo-versions. The Fabrica revision includes strict grants used by the [Conspectus experiment](conspectus.md). Comlink and Nexum move together for the [obligation handoff](obligations.md).
 
 `scripts/check-dependencies.py` validates that every `github.com/WillBeebe/*` requirement in `go.mod` matches this table so schedule metadata cannot silently drift from the pinned build.
 
@@ -30,6 +30,7 @@ The `obligation-handoff` suite runs the [two-way transfer and manager restart ch
 | `github.com/WillBeebe/fabrica` | `v0.1.1-0.20261218054245-8ce383d3c4ea` | `pseudo-version` | `8ce383d3c4ea` | Compute inventory, admission control, and budget accounting (`cmd/nectere-compute`, `internal/compute`, `internal/engine`, `internal/exchange`, `internal/fabricaadmit`, `internal/comlinkbridge`) | `pactum`, `nexum/v3` | Release maintainer (compute) | `2026-12-21` |
 | `github.com/WillBeebe/forum` | `v0.0.0-20261213220523-8840e4b6371b` | `pseudo-version` | `8840e4b6371b` | Signed peer capability discovery and directory filtering (`internal/discovery`, `internal/mcp`) | None | Release maintainer (cooperation) | `2026-12-21` |
 | `github.com/WillBeebe/instantia` | `v0.1.0` | `tag` | `v0.1.0` | Signed behavioral evidence and approved calendar replay (`internal/swarm`) | `nexum/v3` | Release maintainer (cooperation) | `2026-12-21` |
+| `github.com/WillBeebe/memoria` | `v0.0.0-20261219144409-3cef88b488bc` | `pseudo-version` | `3cef88b488bc` | [Consilium](../experiments/consilium/README.md) local peer selection and two-swarm replay (`internal/consilium`, `experiments/consilium`) | None | Release maintainer (cooperation) | `2026-12-21` |
 | `github.com/WillBeebe/nectere-extensions` | `v1.0.1` | `tag` | `v1.0.1` | Zero-token helper implementations (`helpers`) and signed extension packages (`internal/execagents`, `internal/mcp`, `internal/swarm`, `extensions.lock.json`) | `nectere` `[1.8.0, 2.0.0)`, `nexum/v3` `[3.4.0, 4.0.0)` | Release maintainer (extensions) | `2026-12-21` |
 | `github.com/WillBeebe/nexum/v3` | `v3.5.1-0.20261218065237-0803000bdab0` | `pseudo-version` | `0803000bdab0` | Durable obligations with verified snapshots and atomic suffix admission, private initiative, cryptographic agreement, `session` package, TaskLeases, Accords, charge ledger, signed decision graphs, circuit types, and `VerifyRequiredMethod` (`internal/swarm`, `fides`, `internal/comlinkbridge`, `internal/compute`, `internal/exchange`, `internal/reproduction`, `internal/mcp`) | Kernel for `comlink`, `concordia`, `fabrica`, `nectere-extensions`, `pactum`, `speculum`, `testis`, `vestigium` | Release maintainer (protocol / swarm) | `2026-12-21` |
 | `github.com/WillBeebe/pactum` | `v0.0.0-20261213220523-05fb0e462670` | `pseudo-version` | `05fb0e462670` | Signed compute reservation contracts and approval keys (`cmd/nectere-compute`, `internal/compute`, `internal/exchange`) | `fabrica`, `nexum/v3` | Release maintainer (compute) | `2026-12-21` |
