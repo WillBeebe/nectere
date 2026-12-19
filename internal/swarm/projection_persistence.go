@@ -1,10 +1,38 @@
 package swarm
 
 import (
+	"os"
+	"strings"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/swarm/state"
+	"github.com/WillBeebe/nectere/internal/telemetry"
 )
+
+// EnvSyncFlush forces synchronous in-lock SaveDirty persistence under ls.mu
+// when set to "1" (rollback escape hatch for off-lock flushing).
+const EnvSyncFlush = "NECTERE_SYNC_FLUSH"
+
+func syncFlushEnabled() bool {
+	return strings.TrimSpace(os.Getenv(EnvSyncFlush)) == "1"
+}
+
+type flushTicketOutcome struct {
+	err         error
+	failedDirty SwarmDirtySet
+	hasFailed   bool
+	recordFari  bool
+}
+
+type dirtyFlushTicket struct {
+	seq          uint64
+	stStore      SwarmStateStore
+	snap         *SwarmSnapshot
+	dirty        SwarmDirtySet
+	markIdxDirty bool
+	recordFari   bool
+	done         chan flushTicketOutcome
+}
 
 func (m *Manager) markDirtyLocked(ls *liveSwarm) {
 	if m != nil {
@@ -21,7 +49,9 @@ func (m *Manager) markDirtyLocked(ls *liveSwarm) {
 		if ls.aggregate.Hydrated() {
 			m.notifyChange(ls.aggregate.SwarmID(), ls.aggregate.BoardSeq())
 		}
-		m.signalDirtyFlush()
+		if ls.batchFlushDepth.Load() == 0 {
+			m.signalDirtyFlush()
+		}
 	}
 }
 
@@ -37,7 +67,9 @@ func (m *Manager) markDirtyCursorLocked(ls *liveSwarm, memberName string) {
 		if ls.aggregate.Hydrated() {
 			m.notifyChange(ls.aggregate.SwarmID(), ls.aggregate.BoardSeq())
 		}
-		m.signalDirtyFlush()
+		if ls.batchFlushDepth.Load() == 0 {
+			m.signalDirtyFlush()
+		}
 	}
 }
 
@@ -55,7 +87,9 @@ func (m *Manager) markDirtyMemberLocked(ls *liveSwarm, memberName string) {
 		if ls.aggregate.Hydrated() {
 			m.notifyChange(ls.aggregate.SwarmID(), ls.aggregate.BoardSeq())
 		}
-		m.signalDirtyFlush()
+		if ls.batchFlushDepth.Load() == 0 {
+			m.signalDirtyFlush()
+		}
 	}
 }
 
@@ -76,7 +110,9 @@ func (m *Manager) scheduleDirtyFlushLocked(ls *liveSwarm) {
 	ls.refreshLightViewLocked()
 	if m != nil {
 		m.notifyChange(ls.aggregate.SwarmID(), ls.aggregate.BoardSeq())
-		m.signalDirtyFlush()
+		if ls.batchFlushDepth.Load() == 0 {
+			m.signalDirtyFlush()
+		}
 	}
 }
 
@@ -245,13 +281,15 @@ func (ls *liveSwarm) dirtySnapshotLocked(store SwarmStateStore, dirty SwarmDirty
 	return ls.snapshotLocked()
 }
 
-// flushDirtyLocked persists accumulated row-level dirty entities via SwarmStateStore.
-func (ls *liveSwarm) flushDirtyLocked() error {
-	return ls.flushDirtyLockedInternal(true)
-}
-
-func (ls *liveSwarm) flushDirtyLockedInternal(markIdxDirty bool) error {
+// prepareFlushTicketLocked snapshots dirty projection state and enqueues a
+// monotonic flush ticket while ls.mu is held. Dirty flags are cleared
+// optimistically AFTER incrementing flushPendingCount so concurrent mutations
+// accumulate cleanly into a fresh dirtySet while SaveDirty runs off-lock.
+func (ls *liveSwarm) prepareFlushTicketLocked(requireDirty, markIdxDirty bool) *dirtyFlushTicket {
 	if !ls.aggregate.Hydrated() {
+		return nil
+	}
+	if requireDirty && !ls.dirty.Load() && ls.dirtySet.Empty() {
 		return nil
 	}
 	if ls.dirtySet.All || len(ls.dirtySet.Tasks) > 0 || len(ls.dirtySet.DeletedTasks) > 0 || len(ls.dirtySet.Accords) > 0 || len(ls.dirtySet.DeletedAccords) > 0 {
@@ -264,21 +302,171 @@ func (ls *liveSwarm) flushDirtyLockedInternal(markIdxDirty bool) error {
 		dirty = SwarmDirtySet{All: true}
 	}
 	snap := ls.dirtySnapshotLocked(stStore, dirty)
-	err := stStore.SaveDirty(snap, dirty)
-	if ls.sqlState != nil && !ls.active.Load() && ls.residency != nil {
-		_ = ls.residency.ReleaseIdleDB()
-	}
-	if err != nil {
-		return err
-	}
-	ls.recordFariStateLocked(snap, dirty)
+	ls.flushPendingCount.Add(1)
 	ls.dirtySet.Reset()
 	ls.dirty.Store(false)
-	if markIdxDirty {
-		ls.idxDirty.Store(true)
+	ls.flushSeq++
+	t := &dirtyFlushTicket{
+		seq:          ls.flushSeq,
+		stStore:      stStore,
+		snap:         snap,
+		dirty:        dirty,
+		markIdxDirty: markIdxDirty,
+		recordFari:   ls.fariState != nil,
+		done:         make(chan flushTicketOutcome, 1),
 	}
-	ls.lastActivityUnixNano.Store(time.Now().UnixNano())
-	return nil
+	ls.flushQueueMu.Lock()
+	ls.flushQueue = append(ls.flushQueue, t)
+	ls.flushQueueMu.Unlock()
+	return t
+}
+
+// drainFlushQueue executes all queued flush tickets under per-swarm flushMu in
+// strictly monotonic flushSeq order without ever acquiring ls.mu. Each ticket's
+// outcome is sent on its buffered done channel before returning so callers
+// holding ls.mu can never deadlock waiting on another goroutine to acquire ls.mu.
+func (ls *liveSwarm) drainFlushQueue() {
+	ls.flushMu.Lock()
+	defer ls.flushMu.Unlock()
+
+	for {
+		ls.flushQueueMu.Lock()
+		if len(ls.flushQueue) == 0 {
+			ls.flushQueueMu.Unlock()
+			return
+		}
+		batch := ls.flushQueue
+		ls.flushQueue = nil
+		ls.flushQueueMu.Unlock()
+
+		// A later full-snapshot ticket (All=true) for the same store supersedes
+		// earlier queued tickets in this batch, skipping redundant disk writes
+		// while preserving monotonic flushSeq ordering.
+		startIdx := 0
+		for i := len(batch) - 1; i > 0; i-- {
+			if batch[i].dirty.All && batch[i].stStore == batch[0].stStore {
+				startIdx = i
+				break
+			}
+		}
+		superseded := batch[:startIdx]
+		runBatch := batch[startIdx:]
+
+		for idx, t := range runBatch {
+			if prev := ls.lastFlushedSeq.Load(); t.seq <= prev {
+				t.done <- flushTicketOutcome{}
+				if idx == 0 {
+					for _, s := range superseded {
+						s.done <- flushTicketOutcome{}
+					}
+				}
+				continue
+			}
+
+			start := time.Now()
+			err := t.stStore.SaveDirty(t.snap, t.dirty)
+			dur := time.Since(start)
+			if ls.sqlState != nil && !ls.active.Load() && ls.residency != nil {
+				_ = ls.residency.ReleaseIdleDB()
+			}
+			if !telemetry.IsDisabled() {
+				telemetry.Default().Nexum.ObserveFlushDirty(dur, err)
+			}
+			if err != nil {
+				t.done <- flushTicketOutcome{err: err, failedDirty: t.dirty, hasFailed: true}
+				if idx == 0 {
+					for _, s := range superseded {
+						s.done <- flushTicketOutcome{err: err, failedDirty: s.dirty, hasFailed: true}
+					}
+				}
+				continue
+			}
+			ls.lastFlushedSeq.Store(t.seq)
+			if t.markIdxDirty {
+				ls.idxDirty.Store(true)
+			}
+			ls.lastActivityUnixNano.Store(time.Now().UnixNano())
+			t.done <- flushTicketOutcome{recordFari: t.recordFari}
+			if idx == 0 {
+				for _, s := range superseded {
+					if s.markIdxDirty {
+						ls.idxDirty.Store(true)
+					}
+					s.done <- flushTicketOutcome{recordFari: s.recordFari}
+				}
+			}
+		}
+	}
+}
+
+func (ls *liveSwarm) applyTicketOutcomeLocked(t *dirtyFlushTicket, out flushTicketOutcome) {
+	if out.err == nil && out.recordFari {
+		ls.recordFariStateLocked(t.snap, t.dirty)
+	}
+	if out.hasFailed {
+		ls.dirtySet.RestoreFailed(out.failedDirty)
+		ls.dirty.Store(true)
+	}
+}
+
+// flushDirty snapshots under ls.mu and persists outside ls.mu under per-swarm
+// flushMu with monotonic flushSeq ordering (falling back to synchronous in-lock
+// flush when NECTERE_SYNC_FLUSH=1 is set).
+func (ls *liveSwarm) flushDirty(markIdxDirty bool) error {
+	return ls.flushDirtyWithMode(false, markIdxDirty)
+}
+
+// flushDirtyIfNeeded skips creating a new full-snapshot ticket when nothing is
+// dirty, while still draining any in-flight queued tickets as a durability barrier.
+func (ls *liveSwarm) flushDirtyIfNeeded(markIdxDirty bool) error {
+	return ls.flushDirtyWithMode(true, markIdxDirty)
+}
+
+func (ls *liveSwarm) flushDirtyWithMode(requireDirty, markIdxDirty bool) error {
+	if syncFlushEnabled() {
+		ls.mu.Lock()
+		defer ls.mu.Unlock()
+		if requireDirty && !ls.dirty.Load() && ls.dirtySet.Empty() {
+			return nil
+		}
+		return ls.flushDirtyLockedInternal(markIdxDirty)
+	}
+	ls.mu.Lock()
+	ticket := ls.prepareFlushTicketLocked(requireDirty, markIdxDirty)
+	ls.mu.Unlock()
+	if ticket == nil {
+		if ls.flushPendingCount.Load() > 0 {
+			ls.drainFlushQueue()
+		}
+		return nil
+	}
+	ls.drainFlushQueue()
+	out := <-ticket.done
+	if out.hasFailed || (out.err == nil && out.recordFari) {
+		ls.mu.Lock()
+		ls.applyTicketOutcomeLocked(ticket, out)
+		ls.mu.Unlock()
+	}
+	ls.flushPendingCount.Add(-1)
+	return out.err
+}
+
+// flushDirtyLocked persists accumulated row-level dirty entities via SwarmStateStore
+// for callers that already hold ls.mu.Lock().
+func (ls *liveSwarm) flushDirtyLocked() error {
+	return ls.flushDirtyLockedInternal(true)
+}
+
+func (ls *liveSwarm) flushDirtyLockedInternal(markIdxDirty bool) error {
+	ticket := ls.prepareFlushTicketLocked(false, markIdxDirty)
+	if ticket == nil {
+		return nil
+	}
+	ls.drainFlushQueue()
+	out := <-ticket.done
+	ls.applyTicketOutcomeLocked(ticket, out)
+	ls.flushPendingCount.Add(-1)
+	return out.err
 }
 
 // persistStateLocked flushes full swarm state via SwarmStateStore (safe for legacy callers such as accords.go).

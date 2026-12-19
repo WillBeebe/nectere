@@ -1,0 +1,98 @@
+fari 4
+export stylesheet mcp_list
+
+rule ".sec-hdr"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  font_size = "12px"
+  margin_bottom = "4px"
+  font_weight = "var(--font-weight-semibold,600)"
+  color = "var(--c-fg2)"
+  text_transform = "uppercase"
+  letter_spacing = ".03em"
+end
+
+rule ".list-scroll"
+  display = "flex"
+  flex_direction = "column"
+  gap = "6px"
+  max_height = "310px"
+  overflow_y = "auto"
+end
+
+rule ".row-name"
+  font_weight = "var(--font-weight-semibold,600)"
+  font_size = "13px"
+  word_break = "break-word"
+end
+
+rule ".nc-body"
+  border_top = "1px solid var(--c-bd2)"
+  background = "var(--c-bg1)"
+  padding = "10px 12px"
+  display = "flex"
+  flex_direction = "column"
+  gap = "8px"
+end
+
+rule ".nc-toolbar"
+  display = "flex"
+  flex_wrap = "wrap"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "8px"
+end
+
+rule ".stripe-card"
+  position = "relative"
+  background = "var(--c-bg2)"
+  border = "1px solid var(--c-bd2)"
+  border_radius = "8px"
+  padding = "8px 10px 8px 13px"
+  overflow = "hidden"
+  display = "flex"
+  flex_direction = "column"
+  gap = "4px"
+  transition = "border-color .14s ease,background-color .14s ease"
+end
+
+rule ".stripe-card::before"
+  content = "\"\""
+  position = "absolute"
+  left = "0"
+  top = "0"
+  bottom = "0"
+  width = "3.5px"
+  background = "var(--stripe,var(--c-bd1))"
+end
+
+rule ".stripe-card:hover"
+  border_color = "color-mix(in srgb,var(--stripe,#4f8cff) 45%,var(--c-bd1))"
+end
+
+rule ".stripe-ok"
+  token stripe = "#22c55e"
+end
+
+rule ".stripe-active"
+  token stripe = "#4f8cff"
+end
+
+rule ".stripe-warn"
+  token stripe = "#f59e0b"
+end
+
+rule ".stripe-err"
+  token stripe = "#ef4444"
+end
+
+rule ".stripe-sealed"
+  token stripe = "#a855f7"
+end
+
+rule ".stripe-muted"
+  token stripe = "color-mix(in srgb,var(--c-fg3) 60%,transparent)"
+end
+
+end

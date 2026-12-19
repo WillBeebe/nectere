@@ -62,7 +62,7 @@ func Evaluate(task *model.TaskRecord, dissent, v3Blocking, priorBlockingDissent 
 	}
 	d := Decision{AllReviewed: AllReviewed(task), BlockingPolicy: BlockingDissentPolicy(task.DissentPolicy) || v3Blocking, FastRejectReady: FastRejectReady(task)}
 	d.BlockingDissent = dissent && d.BlockingPolicy
-	d.ReadyForCoordinator = d.AllReviewed || d.BlockingDissent
+	d.ReadyForCoordinator = d.AllReviewed || d.BlockingDissent || task.ReportOutcome == nex.WorkSpecDefect
 	d.FirstBlockFastDissent = dissent && task.DissentPolicy == "block_fast" && !priorBlockingDissent
 	for _, r := range task.Reviews {
 		if r.Dissent {
@@ -97,6 +97,11 @@ const (
 // was caused by infrastructure, RPC/command timeout, credential, code_sync/worktree,
 // or remote verifier execution/dispatch failure rather than a genuine code, test, or
 // specification defect.
+//
+// Both failed_safely summaries and dissenting review assessments are gated on
+// harness-emitted failure prefixes or structured error codes (matching
+// IsQuotaExhaustedReview / IsQuotaExhaustedWorkReport) so LLM-authored prose
+// citing infra keywords does not trigger false InfraRetry loops on unchanged code.
 func IsInfraFailure(task *model.TaskRecord, reviews []model.ReviewRecord) bool {
 	if task != nil && task.ReportOutcome == nex.WorkSpecDefect {
 		return false
@@ -106,7 +111,7 @@ func IsInfraFailure(task *model.TaskRecord, reviews []model.ReviewRecord) bool {
 		revs = task.Reviews
 	}
 	isFailedSafely := task != nil && task.ReportOutcome == nex.WorkFailedSafely
-	workerInfra := isFailedSafely && isInfraFailureText(task.ReportSummary, true)
+	workerInfra := isFailedSafely && isStructuredInfraWorkReport(task.ReportSummary)
 	dissentCount := 0
 	infraDissentCount := 0
 	nonInfraDissentCount := 0
@@ -115,7 +120,7 @@ func IsInfraFailure(task *model.TaskRecord, reviews []model.ReviewRecord) bool {
 			continue
 		}
 		dissentCount++
-		if isInfraFailureText(r.Assessment, isFailedSafely) {
+		if isStructuredInfraReview(r.Assessment, isFailedSafely) {
 			infraDissentCount++
 		} else {
 			nonInfraDissentCount++
@@ -128,6 +133,144 @@ func IsInfraFailure(task *model.TaskRecord, reviews []model.ReviewRecord) bool {
 		return infraDissentCount > 0 && nonInfraDissentCount == 0
 	}
 	return false
+}
+
+var (
+	harnessInfraReviewPrefixes = []string{
+		"fail-closed dissent: remote verifier ",
+		"fail-closed dissent: packet_mesh ",
+		"code_sync unpack failed",
+		"code_sync unpack error",
+		"code_sync unpack err",
+		"code_sync unpack timeout",
+		"code_sync unpack timed out",
+		"code_sync unpack mismatch",
+		"code_sync unpack:",
+		"code_sync abort:",
+		"code_sync transfer failed:",
+		"code_sync failed:",
+		"code_sync error:",
+		"code_sync timeout:",
+		"code_sync timed out:",
+		"code_sync mismatch:",
+		"code_sync unavailable:",
+		"code_sync missing:",
+		"review_request failed",
+		"review_request code_sync failed",
+		"review dispatch failed",
+		"dispatchremotereview",
+		"refusing to queue review without code",
+		"refusing to dispatch review without code",
+		"rpc error:",
+		"fatal: unable to create ",
+		"infra_failure:",
+		"[infra_failure]",
+		"infra_error:",
+		"[infra_error]",
+	}
+
+	harnessInfraWorkReportPrefixes = []string{
+		"remote worker ",
+		"apply reverse work_report code_sync",
+		"apply incoming code_sync",
+		"apply task_dispatch code_sync",
+		"apply child_swarm_dispatch code_sync",
+		"preparecodesync failed",
+		"code_sync unpack failed",
+		"code_sync unpack error",
+		"code_sync unpack err",
+		"code_sync unpack timeout",
+		"code_sync unpack timed out",
+		"code_sync unpack mismatch",
+		"code_sync unpack:",
+		"code_sync abort:",
+		"code_sync transfer failed",
+		"code_sync failed:",
+		"code_sync error:",
+		"code_sync timeout:",
+		"code_sync timed out:",
+		"code_sync mismatch:",
+		"code_sync unavailable:",
+		"code_sync missing:",
+		"rpc error:",
+		"fatal: unable to create ",
+		"git add ",
+		"git commit ",
+		"git fetch",
+		"git checkout",
+		"git worktree",
+		"context deadline exceeded",
+		"deadline exceeded",
+		"credential expired",
+		"credentials expired",
+		"sso credential expired",
+		"certificate expired",
+		"auth token expired",
+		"worker stalled in waitforconversationfullyidle",
+		"waitforconversationfullyidle:",
+		"waitforconversationfullyidle err",
+		"no comlink circuit",
+		"comlink peer offline",
+		"transport is closing",
+		"connection reset by peer",
+		"dial tcp",
+		"i/o timeout",
+		"rpc timeout",
+		"rpc timed out",
+		"command timeout",
+		"command timed out",
+		"execution timeout",
+		"execution timed out",
+		"infra_failure:",
+		"[infra_failure]",
+		"infra_error:",
+		"[infra_error]",
+	}
+)
+
+func hasAnyPrefix(s string, prefixes []string) bool {
+	for _, p := range prefixes {
+		if strings.HasPrefix(s, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasStructuredInfraCode(low string) bool {
+	if strings.HasPrefix(low, "infra_failure:") || strings.HasPrefix(low, "[infra_failure]") ||
+		strings.HasPrefix(low, "infra_error:") || strings.HasPrefix(low, "[infra_error]") {
+		return true
+	}
+	if strings.HasPrefix(low, "rpc error:") &&
+		(strings.Contains(low, "code = deadlineexceeded") ||
+			strings.Contains(low, "code = unavailable") ||
+			strings.Contains(low, "code = resourceexhausted")) {
+		return true
+	}
+	return false
+}
+
+func isStructuredInfraReview(raw string, isFailedSafely bool) bool {
+	low := strings.ToLower(strings.TrimSpace(raw))
+	if low == "" || !hasAnyPrefix(low, harnessInfraReviewPrefixes) {
+		return false
+	}
+	if strings.HasPrefix(low, "fail-closed dissent: packet_mesh ") || hasStructuredInfraCode(low) {
+		return true
+	}
+	return isInfraFailureText(low, isFailedSafely)
+}
+
+func isStructuredInfraWorkReport(raw string) bool {
+	low := strings.ToLower(strings.TrimSpace(raw))
+	if low == "" || !hasAnyPrefix(low, harnessInfraWorkReportPrefixes) {
+		return false
+	}
+	if strings.HasPrefix(low, "remote worker packet_mesh ") || hasStructuredInfraCode(low) {
+		return true
+	}
+	return isInfraFailureText(low, true)
 }
 
 func isInfraFailureText(raw string, isFailedSafely bool) bool {
@@ -183,14 +326,14 @@ func DecideSettlement(task *model.TaskRecord, decision Decision, automatic bool,
 	if !automatic {
 		return Manual
 	}
+	if task != nil && task.ReportOutcome == nex.WorkSpecDefect {
+		return Renegotiate
+	}
 	if !decision.AllReviewed && !decision.FastRejectReady {
 		return Wait
 	}
 	if task == nil {
 		return Exhausted
-	}
-	if task.ReportOutcome == nex.WorkSpecDefect {
-		return Renegotiate
 	}
 	if !decision.AnyBlockingDissent {
 		return Accept

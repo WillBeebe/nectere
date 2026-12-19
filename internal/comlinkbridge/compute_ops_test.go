@@ -2060,6 +2060,7 @@ func TestComputeOps_RevocationAndReplacementDuringQuotePublication(t *testing.T)
 	defer cancel()
 
 	// selfNum > peerNum so inbound ring replaces call without glare.
+	t.Setenv(EnvComlinkDualLane, "false")
 	selfNum := testPeerNum("rev", "z")
 	peerNum := testPeerNum("rev", "a")
 	selfID, _ := mustID(t)
@@ -2222,6 +2223,7 @@ func TestComputeOps_ReplacementDuringRegistrationAndDelayedHandsetSay(t *testing
 	defer cancel()
 
 	// selfNum > peerNum so inbound ring replaces call cleanly.
+	t.Setenv(EnvComlinkDualLane, "false")
 	selfNum := testPeerNum("reg", "z")
 	peerNum := testPeerNum("reg", "a")
 	selfID, _ := mustID(t)

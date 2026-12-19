@@ -53,11 +53,14 @@ func runRecheck(ctx context.Context, args []string, out io.Writer, execute reche
 	watch := fs.Bool("watch", false, "watch graph revisions and expiry until interrupted")
 	interval := fs.Duration("interval", 5*time.Second, "time between watch passes")
 	timeout := fs.Duration("timeout", 0, "deadline per pipeline, zero waits until interrupted")
+	concurrency := fs.Int("concurrency", recheck.DefaultConcurrency, "maximum concurrent recheck dispatches")
+	backoff := fs.Duration("backoff", recheck.DefaultBackoffBase, "initial exponential backoff for transient failures (0 disables time-based retry)")
+	maxBackoff := fs.Duration("max-backoff", recheck.DefaultBackoffMax, "maximum exponential backoff for transient failures")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *path == "" || *config == "" || fs.NArg() != 0 || (*watch && *plan) || *interval <= 0 || *timeout < 0 {
-		return errors.New("usage: dag-ctl recheck --graph FILE --bindings FILE [--plan | --watch [--interval 5s]] [--timeout DURATION]")
+	if *path == "" || *config == "" || fs.NArg() != 0 || (*watch && *plan) || *interval <= 0 || *timeout < 0 || *concurrency < 1 || *backoff < 0 || *maxBackoff < 0 || (*backoff > 0 && *maxBackoff > 0 && *maxBackoff < *backoff) {
+		return errors.New("usage: dag-ctl recheck --graph FILE --bindings FILE [--plan | --watch [--interval 5s]] [--timeout DURATION] [--concurrency 4] [--backoff 5s] [--max-backoff 5m]")
 	}
 	bindings, err := readBindings(*config, *path)
 	if err != nil {
@@ -83,7 +86,11 @@ func runRecheck(ctx context.Context, args []string, out io.Writer, execute reche
 		}
 	}
 	enc := json.NewEncoder(out)
-	var session recheck.Session
+	session := recheck.Session{
+		Concurrency: *concurrency,
+		BackoffBase: *backoff,
+		BackoffMax:  *maxBackoff,
+	}
 	var previous *recheck.Report
 	for {
 		if err := ctx.Err(); err != nil {

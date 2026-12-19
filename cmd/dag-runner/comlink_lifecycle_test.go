@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -650,5 +651,72 @@ func TestComlinkLifecycle_DelegatesStatusAndTriggerToBridge(t *testing.T) {
 			t.Fatalf("timed out waiting for connected via lc.status(): %+v", lc.status())
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestComlinkSIGHUPWatcher_InvalidatesNodeLabelsCache(t *testing.T) {
+	comlinkbridge.InvalidateNodeLabelsCache()
+	t.Cleanup(comlinkbridge.InvalidateNodeLabelsCache)
+
+	path := filepath.Join(t.TempDir(), "node_labels.json")
+	if err := os.WriteFile(path, []byte(`{"version":"nectere/node-labels/v1","nodes":{"peer-1":{"labels":{"zone":"az1"}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(comlinkbridge.EnvNodeLabelsFile, path)
+
+	now := time.Now()
+	labels, _ := comlinkbridge.EffectiveNode("peer-1", &comlinkbridge.HostCapacity{HostLabel: "peer-1", UpdatedAt: now}, false, now)
+	if labels["zone"] != "az1" {
+		t.Fatalf("initial zone = %q, want az1", labels["zone"])
+	}
+	if err := os.WriteFile(path, []byte(`{"version":"nectere/node-labels/v1","nodes":{"peer-1":{"labels":{"zone":"az2"}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	hupCh := make(chan os.Signal, 1)
+	shutdownDone := make(chan struct{})
+	invalidated := make(chan struct{}, 1)
+	go runComlinkSIGHUPWatcher(hupCh, shutdownDone, func() swarm.FederationLifecycleStatus {
+		return swarm.FederationLifecycleStatus{}
+	}, func() {
+		comlinkbridge.InvalidateNodeLabelsCache()
+		select {
+		case invalidated <- struct{}{}:
+		default:
+		}
+	})
+	defer close(shutdownDone)
+
+	hupCh <- syscall.SIGHUP
+	select {
+	case <-invalidated:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for SIGHUP cache invalidation hook")
+	}
+	reloaded, _ := comlinkbridge.EffectiveNode("peer-1", &comlinkbridge.HostCapacity{HostLabel: "peer-1", UpdatedAt: now}, false, now)
+	if reloaded["zone"] != "az2" {
+		t.Fatalf("after SIGHUP zone = %q, want az2", reloaded["zone"])
+	}
+}
+
+func TestComlinkSIGHUPWatcher_InvokesObligationsReloadHook(t *testing.T) {
+	hupCh := make(chan os.Signal, 1)
+	shutdownDone := make(chan struct{})
+	reloaded := make(chan struct{}, 1)
+	go runComlinkSIGHUPWatcher(hupCh, shutdownDone, func() swarm.FederationLifecycleStatus {
+		return swarm.FederationLifecycleStatus{}
+	}, func() {
+		select {
+		case reloaded <- struct{}{}:
+		default:
+		}
+	})
+	defer close(shutdownDone)
+
+	hupCh <- syscall.SIGHUP
+	select {
+	case <-reloaded:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for SIGHUP obligations reload hook")
 	}
 }

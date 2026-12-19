@@ -313,3 +313,47 @@ func TestPathLeaseModeHoldAndReleaseOptIn(t *testing.T) {
 		})
 	})
 }
+
+func TestPathTrie_ReadBypassPendingWriterBlockedOnReviewPin(t *testing.T) {
+	idx := newPathLeaseIndex()
+	ws := []string{"file:///repo/nectere"}
+
+	// Writer acquires pkg/a/file.go and downgrades to ReviewPin upon reporting.
+	c1, err := idx.TryAcquire(ws, pathLeaseRequest{RootSwarmID: "s0", SwarmID: "s0", TaskName: "t_pin", Assignee: "w1", OwnedPaths: []string{"pkg/a/file.go"}})
+	wantTrue(t, err == nil && c1 == nil, "TryAcquire t_pin: conf=%+v err=%v", c1, err)
+	idx.DowngradeWriteToReviewPin("s0", "t_pin")
+
+	// A pending writer queues behind the ReviewPin on the exact file.
+	acq, cWrite, _, err := idx.ReclaimOrQueueWrite(ws, pathLeaseRequest{RootSwarmID: "s0", SwarmID: "s0", TaskName: "t_write", Assignee: "w2", OwnedPaths: []string{"pkg/a/file.go"}})
+	wantTrue(t, err == nil && !acq && cWrite != nil && cWrite.TaskName == "t_pin", "expected ReviewPin conflict on t_write, got acq=%v conf=%+v err=%v", acq, cWrite, err)
+
+	// New read-only leases MUST bypass pendingWriters blocked solely on ReviewPin (exact file + parent/sibling).
+	cRead1, err := idx.TryAcquire(ws, pathLeaseRequest{RootSwarmID: "s0", SwarmID: "s0", TaskName: "t_rd_exact", Assignee: "w3", ReadPaths: []string{"pkg/a/file.go"}})
+	wantTrue(t, err == nil && cRead1 == nil, "expected read bypass on exact path, got %+v err=%v", cRead1, err)
+	cRead2, err := idx.TryAcquire(ws, pathLeaseRequest{RootSwarmID: "s0", SwarmID: "s0", TaskName: "t_rd_parent", Assignee: "w4", ReadPaths: []string{"pkg/a"}})
+	wantTrue(t, err == nil && cRead2 == nil, "expected read bypass on parent dir, got %+v err=%v", cRead2, err)
+
+	// Once the ReviewPin drops while t_rd_exact is still reading, t_write is now blocked by a
+	// normal active reader — writer preference MUST resume and block new readers.
+	idx.DropReviewPin("s0", "t_pin")
+	cRead3, err := idx.TryAcquire(ws, pathLeaseRequest{RootSwarmID: "s0", SwarmID: "s0", TaskName: "t_rd_after", Assignee: "w5", ReadPaths: []string{"pkg/a/file.go"}})
+	wantTrue(t, err == nil && cRead3 != nil && cRead3.TaskName == "t_write", "expected writer preference after ReviewPin drop, got %+v err=%v", cRead3, err)
+}
+
+func TestPathTrie_InspectReviewPinIncludesCrossSwarmWaitingTasks(t *testing.T) {
+	idx := newPathLeaseIndex()
+	ws := []string{"file:///repo/nectere"}
+
+	c1, err := idx.TryAcquire(ws, pathLeaseRequest{RootSwarmID: "s0", SwarmID: "s1", TaskName: "t_pin", Assignee: "w1", OwnedPaths: []string{"pkg/shared/api.go"}})
+	wantTrue(t, err == nil && c1 == nil, "TryAcquire t_pin: conf=%+v err=%v", c1, err)
+	idx.DowngradeWriteToReviewPin("s1", "t_pin")
+
+	// Sibling swarm registers both a waiting writer and a waiting reader; same-swarm registers a waiting writer.
+	idx.RegisterWaitingTask(ws, pathLeaseRequest{RootSwarmID: "s0", SwarmID: "s2", TaskName: "w_sib_write", OwnedPaths: []string{"pkg/shared/api.go"}})
+	idx.RegisterWaitingTask(ws, pathLeaseRequest{RootSwarmID: "s0", SwarmID: "s2", TaskName: "w_sib_read", ReadPaths: []string{"pkg/shared/api.go"}})
+	idx.RegisterWaitingTask(ws, pathLeaseRequest{RootSwarmID: "s0", SwarmID: "s1", TaskName: "w_same_write", OwnedPaths: []string{"pkg/shared/api.go"}})
+
+	hasPin, pinnedPaths, blockedWriters := idx.InspectReviewPin("s1", "t_pin")
+	wantTrue(t, hasPin && len(pinnedPaths) == 1 && pinnedPaths[0] == "pkg/shared/api.go", "unexpected pin state: hasPin=%v paths=%v", hasPin, pinnedPaths)
+	wantTrue(t, len(blockedWriters) == 1 && blockedWriters[0] == "s2:w_sib_write", "expected only cross-swarm waiting writer, got %v", blockedWriters)
+}

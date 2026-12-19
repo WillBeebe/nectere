@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -78,9 +79,9 @@ func newRoutingLedger(dir string) *routingLedger {
 	switch mode {
 	case "off":
 		return nil
-	case "suggest", "pilot":
+	case "observe", "suggest", "pilot":
 	default:
-		mode = "observe"
+		mode = "suggest"
 	}
 	l := &routingLedger{mode: mode, rows: make(map[string]routingRecord), jobs: make(chan string, 128), done: make(chan struct{})}
 	if dir != "" {
@@ -211,23 +212,71 @@ type routingChoice struct {
 }
 
 func (m *Manager) routingChoice(s *SwarmSnapshot, t *TaskRecord) routingChoice {
+	return m.routingChoiceWithExtra(s, t, nil)
+}
+
+func (m *Manager) routingChoiceWithExtra(s *SwarmSnapshot, t *TaskRecord, extraArchetypes []string) routingChoice {
 	reg := m.AgentRegistry()
 	facts := RecommendForSnapshot(s, t)
 	m.EnrichAgentFacts(s, t, &facts)
+	if len(extraArchetypes) > 0 && facts.SwarmTaskCount > 0 && facts.SwarmTaskCount <= smallSwarmTaskCap {
+		for _, arch := range extraArchetypes {
+			if norm := normalizeAgentArchetype(arch); norm != "" && !slices.Contains(facts.ActiveArchetypes, norm) {
+				facts.ActiveArchetypes = append(facts.ActiveArchetypes, norm)
+			}
+		}
+		slices.Sort(facts.ActiveArchetypes)
+	}
+	if reg != nil {
+		if facts.ExactDigest && reg.ExtensionWitnessAutoAllowed("zero-token-gate-witness") {
+			facts.GateWitnessAllowed = true
+		}
+		if facts.VerifyCommand && reg.BuiltinExecutableAvailable("brokered-verify-worker") {
+			facts.VerifyWorkerAllowed = true
+		}
+	}
 	decision := reg.RecommendAgent(facts)
 	excluded := map[string]int{}
 	for _, code := range decision.Excluded {
 		excluded[code]++
 	}
-	// Include host eligibility and policy signals. Never include a polling cursor
-	// or an unrelated board message in the identity of a recommendation.
+	// Include host eligibility and policy signals. Never include a polling cursor,
+	// unrelated board message, or non-threshold swarm counts in the identity of a
+	// recommendation; small-swarm archetype-cap effects are already reflected in
+	// decision.Excluded.
+	idFacts := facts
+	idFacts.SwarmTaskCount = 0
+	idFacts.ActiveArchetypes = nil
+	if !idFacts.PrimePrefix || idFacts.SiblingWorkers < 4 {
+		idFacts.SiblingWorkers = 0
+	} else {
+		idFacts.SiblingWorkers = 4
+	}
+	if idFacts.DownstreamWorkers < 4 {
+		idFacts.DownstreamWorkers = 0
+	} else {
+		idFacts.DownstreamWorkers = 4
+	}
 	relevant, _ := json.Marshal(struct {
 		F AgentFacts
 		E map[string]string
-	}{facts, decision.Excluded})
-	id := routingKey(routingVersion, decision.InventoryVersion, m.routing.mode, s.SwarmID, t.Name, fmt.Sprint(max(t.Generation, 1)), s.PermissionPolicy, string(relevant))
+	}{idFacts, decision.Excluded})
+	mode := "suggest"
+	if m != nil && m.routing != nil {
+		mode = m.routing.mode
+	}
+	id := routingKey(routingVersion, decision.InventoryVersion, mode, s.SwarmID, t.Name, fmt.Sprint(max(t.Generation, 1)), s.PermissionPolicy, string(relevant))
 	return routingChoice{Task: t.Name, ID: id, Considered: len(decision.CandidateIDs), Eligible: decision.EligibleIDs,
 		Exclusions: excluded, SuggestedID: decision.SuggestedID, ReasonCode: decision.ReasonCode, Reason: decision.Reason, Blocker: decision.Blocker}
+}
+
+func (l *routingLedger) isDeclined(id string) bool {
+	if l == nil || id == "" {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.rows[id].Declined
 }
 
 func (l *routingLedger) upsert(r routingRecord) {
@@ -265,6 +314,28 @@ func routingTaskNames(s *SwarmSnapshot) []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+func routingTaskNamesOrdered(s *SwarmSnapshot) []string {
+	if s == nil || len(s.Tasks) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(s.Tasks))
+	seen := make(map[string]bool, len(s.Tasks))
+	for _, name := range s.TaskOrder {
+		if s.Tasks[name] != nil && !seen[name] {
+			seen[name] = true
+			names = append(names, name)
+		}
+	}
+	var rest []string
+	for name, t := range s.Tasks {
+		if t != nil && !seen[name] {
+			rest = append(rest, name)
+		}
+	}
+	sort.Strings(rest)
+	return append(names, rest...)
 }
 
 func routingOpen(t *TaskRecord) bool {
@@ -323,14 +394,16 @@ func (m *Manager) observeRouting(s *SwarmSnapshot, created []*TaskRecord) {
 		return
 	}
 	l := m.routing
+	createdSet := make(map[string]bool, len(created))
 	names := make([]string, 0, len(created))
 	for _, t := range created {
-		if t != nil {
+		if t != nil && !createdSet[t.Name] {
+			createdSet[t.Name] = true
 			names = append(names, t.Name)
 		}
 	}
 	if created == nil {
-		names = routingTaskNames(s)
+		names = routingTaskNamesOrdered(s)
 	}
 	now := time.Now().UTC()
 	run := routingKey(s.SwarmID)
@@ -350,27 +423,49 @@ func (m *Manager) observeRouting(s *SwarmSnapshot, created []*TaskRecord) {
 		l.dropped.Add(uint64(len(names) - routingLimit))
 		names = names[:routingLimit]
 	}
-	for _, name := range names {
+
+	var evalOrder []string
+	if len(s.Tasks) <= smallSwarmTaskCap {
+		evalOrder = routingTaskNamesOrdered(s)
+	} else {
+		evalOrder = names
+	}
+	var extraArchetypes []string
+	for _, name := range evalOrder {
 		t := s.Tasks[name]
 		if t == nil {
 			continue
 		}
 		taskID := routingKey(s.SwarmID, name)
 		generation := max(t.Generation, 1)
-		for _, old := range prior[taskID] {
-			if old.Generation != generation {
-				continue
+		if created != nil && !createdSet[name] {
+			if routingOpen(t) {
+				c := m.routingChoiceWithExtra(s, t, extraArchetypes)
+				if !l.isDeclined(c.ID) && c.SuggestedID != "" && !slices.Contains(extraArchetypes, c.SuggestedID) {
+					extraArchetypes = append(extraArchetypes, c.SuggestedID)
+				}
 			}
-			m.recordRoutingProgress(&old, s, t)
-			old.Updated = now
-			l.mu.Lock()
-			l.upsert(old)
-			l.mu.Unlock()
-		}
-		if created == nil && !routingOpen(t) {
 			continue
 		}
-		c := m.routingChoice(s, t)
+		if created == nil {
+			for _, old := range prior[taskID] {
+				if old.Generation != generation {
+					continue
+				}
+				m.recordRoutingProgress(&old, s, t)
+				old.Updated = now
+				l.mu.Lock()
+				l.upsert(old)
+				l.mu.Unlock()
+			}
+			if !routingOpen(t) {
+				continue
+			}
+		}
+		c := m.routingChoiceWithExtra(s, t, extraArchetypes)
+		if routingOpen(t) && !l.isDeclined(c.ID) && c.SuggestedID != "" && !slices.Contains(extraArchetypes, c.SuggestedID) {
+			extraArchetypes = append(extraArchetypes, c.SuggestedID)
+		}
 		r := routingRecord{ID: c.ID, Run: run, Task: taskID, Generation: generation,
 			Version: AgentInventoryVersion(), Mode: l.cohort(s.SwarmID), Pilot: l.mode == "pilot", Considered: c.Considered, Eligible: c.Eligible,
 			Exclusions: c.Exclusions, Recommendation: c.SuggestedID, Reason: c.ReasonCode,
@@ -401,12 +496,17 @@ func routingViewFor(m *Manager, s *SwarmSnapshot, detail bool, onlyID string) *r
 		return nil
 	}
 	v := &routingView{Mode: mode, Version: AgentInventoryVersion(), Decisions: []routingChoice{}}
-	for _, name := range routingTaskNames(s) {
+	var extraArchetypes []string
+	for _, name := range routingTaskNamesOrdered(s) {
 		t := s.Tasks[name]
 		if !routingOpen(t) {
 			continue
 		}
-		c := m.routingChoice(s, t)
+		c := m.routingChoiceWithExtra(s, t, extraArchetypes)
+		c.Declined = l.isDeclined(c.ID)
+		if !c.Declined && c.SuggestedID != "" && !slices.Contains(extraArchetypes, c.SuggestedID) {
+			extraArchetypes = append(extraArchetypes, c.SuggestedID)
+		}
 		if onlyID != "" && c.ID != onlyID {
 			continue
 		}
@@ -421,9 +521,6 @@ func routingViewFor(m *Manager, s *SwarmSnapshot, detail bool, onlyID string) *r
 		if !detail && c.SuggestedID == "" && c.Blocker == "" {
 			continue
 		}
-		l.mu.Lock()
-		c.Declined = l.rows[c.ID].Declined
-		l.mu.Unlock()
 		if !detail && c.Declined {
 			continue
 		}

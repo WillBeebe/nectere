@@ -71,6 +71,8 @@
   stroke-linecap: round;
   stroke-linejoin: round;
   stroke-opacity: 0.88;
+  stroke-dasharray: none;
+  animation: none;
   pointer-events: none;
 }
 #swarm-workspace {

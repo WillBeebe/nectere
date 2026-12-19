@@ -464,12 +464,15 @@ func TestBucketQuotaControllerReserveAIMDAndExpiry(t *testing.T) {
 			t.Fatalf("BucketStatus JSON missing %s", key)
 		}
 	}
-	twoAnth := append(slices.Clone(models), lsclient.ModelInfo{Label: "Claude Dropdown Extra", ModelEnum: "MODEL_CLAUDE_DROPDOWN", BucketID: "claude-dropdown", QuotaKnown: true, QuotaPct: 90})
+	twoAnth := append(slices.Clone(models), lsclient.ModelInfo{Label: "Claude Dropdown Extra", ModelEnum: "MODEL_CLAUDE_DROPDOWN", BucketID: "claude-dropdown", QuotaKnown: true, QuotaPct: 25})
 	bc.UpdateFromModels(twoAnth)
-	if bc.IsVerifierReserveActive(synthBucket3P) || !bc.TryAcquireForRole(synthBucket3P, RoleWorker) {
-		t.Fatal("2nd anthropic bucket should disable verifier reserve")
+	if !bc.IsVerifierReserveActive(synthBucket3P) || bc.TryAcquireForRole(synthBucket3P, RoleWorker) {
+		t.Fatal("multi-bucket 3P split must keep 3p_reserve verifier reserve active")
 	}
-	bc.ReleaseBucket(synthBucket3P, false)
+	if bc.IsVerifierReserveActive("claude-dropdown") || !bc.TryAcquireForRole("claude-dropdown", RoleWorker) {
+		t.Fatal("non-3p_reserve bucket must not activate verifier reserve")
+	}
+	bc.ReleaseBucket("claude-dropdown", false)
 
 	setBucketQuota(models, synthBucket3P, 1.5, now.Add(20*time.Second))
 	bc.UpdateFromModels(models)

@@ -2,6 +2,8 @@ package mcp
 
 import (
 	"encoding/json"
+	"os"
+	"strings"
 	"sync"
 
 	"github.com/WillBeebe/nectere/fari"
@@ -17,28 +19,293 @@ type ToolDef struct {
 	Meta        map[string]any `json:"_meta,omitempty"`
 }
 
+const (
+	// EnvMCPProfile selects the role-scoped tools/list exposure profile.
+	EnvMCPProfile         = "NECTERE_MCP_PROFILE"
+	MCPProfileAll         = "all"
+	MCPProfileWorker      = "worker"
+	MCPProfileVerifier    = "verifier"
+	MCPProfileCoordinator = "coordinator"
+)
+
 var (
 	cachedToolDefinitions = sync.OnceValue(buildToolDefinitions)
 	cachedToolsListJSON   = sync.OnceValue(func() json.RawMessage {
-		raw, err := json.Marshal(struct {
-			Tools []ToolDef `json:"tools"`
-		}{Tools: cachedToolDefinitions()})
-		if err != nil {
-			return json.RawMessage(`{"tools":[]}`)
-		}
-		return json.RawMessage(raw)
+		return marshalToolListJSON(cachedToolDefinitions())
 	})
+	profileListJSONMu    sync.RWMutex
+	profileListJSONCache = map[string]json.RawMessage{}
 )
 
-// ToolDefinitions returns the Nectere Nexum Swarm MCP tools (cached once via sync.OnceValue).
+func marshalToolListJSON(tools []ToolDef) json.RawMessage {
+	raw, err := json.Marshal(struct {
+		Tools []ToolDef `json:"tools"`
+	}{Tools: tools})
+	if err != nil {
+		return json.RawMessage(`{"tools":[]}`)
+	}
+	return json.RawMessage(raw)
+}
+
+// NormalizeMCPProfile canonicalizes a raw NECTERE_MCP_PROFILE value into one of
+// "all" (default), "worker", "verifier", or "coordinator".
+func NormalizeMCPProfile(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case MCPProfileWorker:
+		return MCPProfileWorker
+	case MCPProfileVerifier:
+		return MCPProfileVerifier
+	case MCPProfileCoordinator:
+		return MCPProfileCoordinator
+	default:
+		return MCPProfileAll
+	}
+}
+
+// MCPProfileFromEnv reads and normalizes NECTERE_MCP_PROFILE (default "all").
+func MCPProfileFromEnv() string {
+	return NormalizeMCPProfile(os.Getenv(EnvMCPProfile))
+}
+
+var (
+	workerProfileTools = map[string]bool{
+		"nex_swarm_status":     true,
+		"nex_task_claim":       true,
+		"nex_work_report":      true,
+		"nex_artifact_read":    true,
+		"nex_board_post":       true,
+		"nex_board_read":       true,
+		"nex_blackboard_put":   true,
+		"nex_blackboard_query": true,
+		"nex_wait":             true,
+		"nex_accord_propose":   true,
+		"nex_accord_vote":      true,
+		"nex_codex":            true,
+		"nex_fari":             true,
+		"nex_workspace":        true,
+		"nex_scriptum":         true,
+		"nex_verify_run":       true,
+	}
+	verifierProfileTools = map[string]bool{
+		"nex_swarm_status":     true,
+		"nex_witness_review":   true,
+		"nex_artifact_read":    true,
+		"nex_board_post":       true,
+		"nex_board_read":       true,
+		"nex_blackboard_query": true,
+		"nex_wait":             true,
+		"nex_accord_vote":      true,
+		"nex_proof_export":     true,
+		"nex_verify_run":       true,
+		"nex_fari":             true,
+		"nex_codex":            true,
+		"nex_scriptum":         true,
+		"nex_workspace":        true,
+	}
+	coordinatorExcludedTools = map[string]bool{
+		"nex_work_report":    true,
+		"nex_witness_review": true,
+		"nex_accord_vote":    true,
+	}
+)
+
+// ToolAllowedInProfile reports whether toolName is exposed by the given MCP profile.
+func ToolAllowedInProfile(toolName, profile string) bool {
+	if toolName == DashboardLinkTool {
+		return true
+	}
+	switch NormalizeMCPProfile(profile) {
+	case MCPProfileWorker:
+		return workerProfileTools[toolName]
+	case MCPProfileVerifier:
+		return verifierProfileTools[toolName]
+	case MCPProfileCoordinator:
+		return !coordinatorExcludedTools[toolName]
+	default:
+		return true
+	}
+}
+
+// FilterToolsForProfile returns the subset of tools permitted by profile.
+func FilterToolsForProfile(tools []ToolDef, profile string) []ToolDef {
+	norm := NormalizeMCPProfile(profile)
+	if norm == MCPProfileAll {
+		return tools
+	}
+	out := make([]ToolDef, 0, len(tools))
+	for _, t := range tools {
+		if ToolAllowedInProfile(t.Name, norm) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// ToolDefinitions returns all Nectere Nexum Swarm MCP tools (cached once via sync.OnceValue).
 func ToolDefinitions() []ToolDef {
 	return cachedToolDefinitions()
+}
+
+// ToolDefinitionsForProfile returns the role-scoped ToolDefinitions slice.
+func ToolDefinitionsForProfile(profile string) []ToolDef {
+	return FilterToolsForProfile(cachedToolDefinitions(), profile)
 }
 
 // ToolDefinitionsListJSON returns the pre-marshaled {"tools":[...]} JSON payload
 // for MCP tools/list responses, cached once via sync.OnceValue.
 func ToolDefinitionsListJSON() json.RawMessage {
 	return cachedToolsListJSON()
+}
+
+// ToolDefinitionsListJSONForProfile returns the cached {"tools":[...]} JSON payload
+// filtered for the given NECTERE_MCP_PROFILE.
+func ToolDefinitionsListJSONForProfile(profile string) json.RawMessage {
+	norm := NormalizeMCPProfile(profile)
+	if norm == MCPProfileAll {
+		return cachedToolsListJSON()
+	}
+	profileListJSONMu.RLock()
+	if raw, ok := profileListJSONCache[norm]; ok {
+		profileListJSONMu.RUnlock()
+		return raw
+	}
+	profileListJSONMu.RUnlock()
+
+	raw := marshalToolListJSON(ToolDefinitionsForProfile(norm))
+	profileListJSONMu.Lock()
+	profileListJSONCache[norm] = raw
+	profileListJSONMu.Unlock()
+	return raw
+}
+
+// ResolveSchemaNode resolves a JSON Schema node against root["$defs"], flattening
+// "$ref" and "allOf" compositions into a single schema object for inspection/validation.
+func ResolveSchemaNode(root, node map[string]any) map[string]any {
+	var defs map[string]any
+	if root != nil {
+		defs, _ = root["$defs"].(map[string]any)
+	}
+	return resolveSchemaNodeDepth(defs, node, 0)
+}
+
+func resolveSchemaNodeDepth(defs, node map[string]any, depth int) map[string]any {
+	if node == nil || depth > 16 {
+		return node
+	}
+	base := node
+	if ref, ok := node["$ref"].(string); ok {
+		if defName, found := strings.CutPrefix(ref, "#/$defs/"); found && defs != nil {
+			if target, ok := defs[defName].(map[string]any); ok {
+				resolved := resolveSchemaNodeDepth(defs, target, depth+1)
+				merged := make(map[string]any, len(resolved)+len(node))
+				for k, v := range resolved {
+					merged[k] = v
+				}
+				for k, v := range node {
+					if k != "$ref" {
+						merged[k] = v
+					}
+				}
+				base = merged
+			}
+		}
+	}
+	if allOf, ok := base["allOf"].([]any); ok && len(allOf) > 0 {
+		merged := make(map[string]any, len(base)+4)
+		mergedProps := map[string]any{}
+		var mergedReq []string
+		reqSeen := map[string]bool{}
+		for k, v := range base {
+			if k == "allOf" {
+				continue
+			}
+			merged[k] = v
+		}
+		if existingProps, ok := merged["properties"].(map[string]any); ok {
+			for k, v := range existingProps {
+				mergedProps[k] = v
+			}
+		}
+		for _, item := range allOf {
+			sub, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			rsub := resolveSchemaNodeDepth(defs, sub, depth+1)
+			if t, ok := rsub["type"]; ok && merged["type"] == nil {
+				merged["type"] = t
+			}
+			if subProps, ok := rsub["properties"].(map[string]any); ok {
+				for k, v := range subProps {
+					mergedProps[k] = v
+				}
+			}
+			switch req := rsub["required"].(type) {
+			case []string:
+				for _, r := range req {
+					if !reqSeen[r] {
+						reqSeen[r] = true
+						mergedReq = append(mergedReq, r)
+					}
+				}
+			case []any:
+				for _, raw := range req {
+					if r, ok := raw.(string); ok && !reqSeen[r] {
+						reqSeen[r] = true
+						mergedReq = append(mergedReq, r)
+					}
+				}
+			}
+		}
+		if len(mergedProps) > 0 {
+			merged["properties"] = mergedProps
+		}
+		if len(mergedReq) > 0 {
+			merged["required"] = mergedReq
+		}
+		base = merged
+	}
+	out := make(map[string]any, len(base))
+	for k, v := range base {
+		if k == "$defs" {
+			continue
+		}
+		switch k {
+		case "properties":
+			if props, ok := v.(map[string]any); ok {
+				cp := make(map[string]any, len(props))
+				for pk, pv := range props {
+					if pm, ok := pv.(map[string]any); ok {
+						cp[pk] = resolveSchemaNodeDepth(defs, pm, depth+1)
+					} else {
+						cp[pk] = pv
+					}
+				}
+				out[k] = cp
+				continue
+			}
+		case "items", "additionalProperties":
+			if sm, ok := v.(map[string]any); ok {
+				out[k] = resolveSchemaNodeDepth(defs, sm, depth+1)
+				continue
+			}
+		case "oneOf", "anyOf":
+			if list, ok := v.([]any); ok {
+				cp := make([]any, len(list))
+				for i, item := range list {
+					if sm, ok := item.(map[string]any); ok {
+						cp[i] = resolveSchemaNodeDepth(defs, sm, depth+1)
+					} else {
+						cp[i] = item
+					}
+				}
+				out[k] = cp
+				continue
+			}
+		}
+		out[k] = v
+	}
+	return out
 }
 
 func buildToolDefinitions() []ToolDef {
@@ -52,6 +319,14 @@ func buildToolDefinitions() []ToolDef {
 		}
 		return s
 	}
+	objDefs := func(defs, props map[string]any, required ...string) map[string]any {
+		s := obj(props, required...)
+		if len(defs) > 0 {
+			s["$defs"] = defs
+		}
+		return s
+	}
+	ref := func(name string) map[string]any { return map[string]any{"$ref": "#/$defs/" + name} }
 	str := func(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
 	enumStr := func(desc string, values ...string) map[string]any {
 		return map[string]any{"type": "string", "enum": values, "description": desc}
@@ -65,1196 +340,1138 @@ func buildToolDefinitions() []ToolDef {
 	intArr := func(desc string) map[string]any {
 		return map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": desc}
 	}
+	arrRef := func(defName, desc string) map[string]any {
+		m := map[string]any{"type": "array", "items": ref(defName)}
+		if desc != "" {
+			m["description"] = desc
+		}
+		return m
+	}
 
-	roleReqItem := obj(map[string]any{
-		"role":          str("Domain role name required on voters' AccordPermitVote grants"),
-		"min_approvals": intP("Minimum approving voters holding this role (default 1)"),
-		"min_weight":    intP("Optional minimum approval weight from voters holding this role"),
+	stripDesc := func(props map[string]any) map[string]any {
+		out := make(map[string]any, len(props))
+		for k, v := range props {
+			if m, ok := v.(map[string]any); ok {
+				cp := make(map[string]any, len(m))
+				for mk, mv := range m {
+					if mk == "description" {
+						continue
+					}
+					cp[mk] = mv
+				}
+				out[k] = cp
+			} else {
+				out[k] = v
+			}
+		}
+		return out
+	}
+
+	roleReqDef := obj(map[string]any{
+		"role":          str("Voter role"),
+		"min_approvals": intP("Min approving voters (default 1)"),
+		"min_weight":    intP("Min approval weight"),
 	}, "role")
 
-	evidencePredicateItem := obj(map[string]any{
-		"evidence_id":    str("Declared evidence_tasks slot ID to evaluate"),
-		"op":             str("GuardOp: attested | not_attested | outcome_in | artifact_slot | no_witness_dissent | has_witness_dissent | witness_reviewed | witness_approved | participant_present | authority_match | disposition_in | min_generation"),
-		"outcomes":       strArr("For outcome_in: allowed TaskOutcome values (accepted, rejected, incomplete, breached)"),
-		"slot":           str("For artifact_slot: required output slot name"),
-		"digest":         str("For artifact_slot: optional expected 64-char SHA-256 hex digest"),
-		"actor_id":       str("For witness_reviewed/witness_approved/participant_present/authority_match: swarm member name or 64-char public ID"),
-		"dispositions":   strArr("For disposition_in: allowed disposition strings"),
-		"min_generation": intP("For min_generation: minimum TaskHandoff lease generation"),
+	evidencePredicateDef := obj(map[string]any{
+		"evidence_id":    str("Evidence slot ID"),
+		"op":             str("attested|not_attested|outcome_in|artifact_slot|no_witness_dissent|has_witness_dissent|witness_reviewed|witness_approved|participant_present|authority_match|disposition_in|min_generation"),
+		"outcomes":       strArr("Allowed outcomes"),
+		"slot":           str("Output slot"),
+		"digest":         str("64-hex SHA-256"),
+		"actor_id":       str("Member name or 64-hex ID"),
+		"dispositions":   strArr("Allowed dispositions"),
+		"min_generation": intP("Min lease gen"),
 	}, "evidence_id", "op")
 
-	optionGuardSchema := map[string]any{
-		"type":        "object",
-		"description": "OptionGuard satisfied iff every all_of predicate holds AND (when any_of is non-empty) at least one any_of predicate holds",
+	optionGuardDef := map[string]any{
+		"type": "object",
 		"properties": map[string]any{
-			"all_of": map[string]any{
-				"type":        "array",
-				"description": "Predicates that must ALL hold (AND)",
-				"items":       evidencePredicateItem,
-			},
-			"any_of": map[string]any{
-				"type":        "array",
-				"description": "Predicates where AT LEAST ONE must hold when non-empty (OR)",
-				"items":       evidencePredicateItem,
-			},
+			"all_of": arrRef("evidencePredicate", "All must hold"),
+			"any_of": arrRef("evidencePredicate", "At least one must hold"),
 		},
 	}
 
-	optionBindingSchema := map[string]any{
-		"type":        "object",
-		"description": "OptionBinding committing an option to a disposition, TaskSpec, or ProtocolSpec",
+	optionBindingDef := map[string]any{
+		"type": "object",
 		"properties": map[string]any{
-			"kind":            str("BindingKind: disposition (default), task_spec, or protocol_spec"),
-			"disposition":     str("For kind=disposition: policy disposition (continue, remediate, retry, hold, refuse, renegotiate)"),
-			"task_spec":       map[string]any{"type": "object", "description": "For kind=task_spec: Nexum TaskSpec committed by this option"},
-			"protocol_spec":   map[string]any{"type": "object", "description": "For kind=protocol_spec: Nexum ProtocolSpec committed by this option"},
-			"action_hash":     str("Optional deterministic action hash for kind=disposition"),
-			"parameters_hash": str("Optional deterministic parameters hash for kind=disposition"),
+			"kind":            str("disposition|task_spec|protocol_spec"),
+			"disposition":     str("continue|remediate|retry|hold|refuse|renegotiate"),
+			"task_spec":       map[string]any{"type": "object"},
+			"protocol_spec":   map[string]any{"type": "object"},
+			"action_hash":     str("Action hash"),
+			"parameters_hash": str("Params hash"),
 		},
 	}
 
-	contextRefItem := obj(map[string]any{
-		"task_name":     str("Upstream/sibling task name whose artifact slot provides advisory non-blocking context"),
-		"slot":          str("Optional artifact slot name on task_name (default 'output')"),
-		"blackboard_id": str("Optional blackboard entry ID providing advisory context"),
-		"note":          str("Optional short hint explaining why this reference is relevant"),
+	contextRefDef := obj(map[string]any{
+		"task_name":     str("Advisory task"),
+		"slot":          str("Slot (default 'output')"),
+		"blackboard_id": str("Blackboard entry ID"),
+		"note":          str("Hint"),
 	})
 
-	depItem := obj(map[string]any{
-		"task_name": str("Upstream task name"),
-		"input":     str("Optional input slot label"),
-		"outcome":   str("Required outcome: accepted (default), incomplete, or rejected"),
-		"slot":      str("Artifact slot name (default 'output')"),
-		"on_skip":   str("Optional soft-dependency handling: '' (strict, default) or 'continue' (unlock if upstream is skipped, cancelled, superseded, or bypassed)"),
+	depItemDef := obj(map[string]any{
+		"task_name": str("Upstream task"),
+		"input":     str("Input label"),
+		"outcome":   str("accepted|incomplete|rejected"),
+		"slot":      str("Slot (default 'output')"),
+		"on_skip":   str("'' or 'continue'"),
 	}, "task_name")
 
-	gateDepItem := obj(map[string]any{
+	gateDepDef := obj(map[string]any{
 		"gate_id":        str("Accord gate_id"),
-		"required_phase": str("decided (default), deadlocked, or expired"),
-		"option_id":      str("Required winning option_id when required_phase=decided"),
+		"required_phase": str("decided|deadlocked|expired"),
+		"option_id":      str("Winning option_id"),
 	}, "gate_id")
 
-	const counterexampleDescription = "Pin an independently approved Instantia claim SHA-256. Submit the signed evidence JSON as content. Only no_counterexample_in_suite passes the installed calendar checks."
-	taskBatchItem := obj(map[string]any{
-		"name":                  str("Unique task slug"),
-		"purpose":               str("Concrete task objective"),
-		"acceptance_criteria":   str("Explicit verification criteria"),
-		"reproduction_sha256":   str("Pin a staged Testis policy. Submit sha256:<owner digest> as content. Nectere verifies both builds and publishes the verified binary and reproduction proof to this swarm."),
-		"aggregation_sha256":    str("Pin a Concordia study, lab keys and thresholds. Submit the full approved aggregation JSON as content. Nectere verifies the summaries and publishes the aggregate and aggregation evidence."),
-		"counterexample_sha256": str(counterexampleDescription),
-		"cost_tier":             str("Optional complexity/cost tier (auto-classified when omitted: read_only/recon/explore/audit -> trivial, test/doc/fmt/config/chore -> standard, unclassified untagged -> flash-next on auto): trivial (flash-lite; quota fallback: flash-next; balanced R1 anneal eligible) | standard (flash-next primary; spillover: flash / pro) | complex (pro / flash-next width-aware routing, annealing down to flash-next) | critical (pro-max / pro-next, offloading overflow to flash-next / pro with fallback)"),
-		"required_agent":        str("Optional required agent archetype restricting auto-dispatch, next_ready claims, and steals to matching members"),
-		"reserve_for_agent":     str("Alias for required_agent"),
-		"capability_tags":       strArr("Optional required capability tags matched against worker capabilities"),
-		"owned_paths":           strArr("Optional exclusive shared-filesystem path leases (files or dir/** globs)"),
-		"read_paths":            strArr("Optional shared-filesystem read-only path leases"),
-		"read_only":             boolP("Explicitly allow empty owned_paths on workspace=inherit child tasks"),
-		"heavy_compute":         boolP("Mark this task as CPU/RAM/disk-intensive (builds, race tests, benchmarks, fuzz, cross-compiles) for ScoreHost Mode A remote offloading (auto-inferred when omitted)"),
-		"outputs":               strArr("Output slot names (supports multi-slot contribution outputs)"),
-		"witnesses":             strArr("Required independent witness member names"),
-		"dissent_policy":        str("block_fast (default when >=2 witnesses), block, or record"),
-		"depends_on":            map[string]any{"type": "array", "items": depItem},
-		"context_refs":          map[string]any{"type": "array", "items": contextRefItem},
-		"gate_dependencies":     map[string]any{"type": "array", "items": gateDepItem},
-	}, "name", "purpose")
+	const counterexampleDesc = "Pin approved Instantia claim SHA-256"
+	taskSpecProps := func() map[string]any {
+		return map[string]any{
+			"name":                  str("Unique task slug"),
+			"purpose":               str("Task objective"),
+			"acceptance_criteria":   str("Witness criteria"),
+			"reproduction_sha256":   str("Testis policy SHA-256"),
+			"aggregation_sha256":    str("Concordia study SHA-256"),
+			"counterexample_sha256": str(counterexampleDesc),
+			"cost_tier":             str("trivial|standard|complex|critical"),
+			"required_agent":        str("Required agent slug"),
+			"reserve_for_agent":     str("Alias for required_agent"),
+			"capability_tags":       strArr("Required capability tags"),
+			"owned_paths":           strArr("Exclusive path leases"),
+			"read_paths":            strArr("Shared read-only path leases"),
+			"read_only":             boolP("Allow empty owned_paths"),
+			"heavy_compute":         boolP("CPU/RAM-heavy remote offload"),
+			"outputs":               strArr("Output slots (default ['output'])"),
+			"witnesses":             strArr("Independent witness names"),
+			"dissent_policy":        str("block_fast|block|record"),
+			"depends_on":            arrRef("depItem", "Upstream deps"),
+			"context_refs":          arrRef("contextRefItem", "Advisory refs"),
+			"gate_dependencies":     arrRef("gateDepItem", "AccordGate deps"),
+		}
+	}
+	taskItemDefCompact := obj(stripDesc(taskSpecProps()), "name", "purpose")
+	taskItemDefFull := obj(taskSpecProps(), "name", "purpose")
 
 	taskNameOrItemSchema := map[string]any{
 		"type":        "array",
-		"description": "Batch mode: list of task names OR {task_name, swarm_id?, slot?} objects to read and SHA-256 verify in one call",
+		"description": "Batch task names or {task_name, swarm_id?, slot?} items",
 		"items": map[string]any{
 			"oneOf": []any{
 				map[string]any{"type": "string"},
 				obj(map[string]any{
-					"task_name": str("Reported/finalized task name"),
-					"swarm_id":  str("Optional per-item target swarm ID"),
-					"slot":      str("Optional per-item output slot name"),
+					"task_name": str("Task name"),
+					"swarm_id":  str("Target swarm ID"),
+					"slot":      str("Output slot name"),
 				}, "task_name"),
 			},
 		},
 	}
 	digestOrItemSchema := map[string]any{
 		"type":        "array",
-		"description": "Batch mode: list of 64-char SHA-256 digests (or 12+ char prefixes) OR {digest, swarm_id?} objects to read and verify in one call",
+		"description": "Batch 64-hex SHA-256 digests (or 12+ prefixes) or {digest, swarm_id?} items",
 		"items": map[string]any{
 			"oneOf": []any{
 				map[string]any{"type": "string"},
 				obj(map[string]any{
-					"digest":   str("64-char hex SHA-256 artifact digest or unique 12+ char hex prefix"),
-					"swarm_id": str("Optional per-item target swarm ID"),
+					"digest":   str("SHA-256 digest or 12+ prefix"),
+					"swarm_id": str("Target swarm ID"),
 				}, "digest"),
 			},
 		},
 	}
 
-	const modelSelection = "Optional model ID or alias from nex_worker_manage(action=models). Workers default to omitted/'auto' (inherit task cost_tier) or 'auto:<tier>' (trivial/standard/complex/critical). A concrete model on a worker is a soft starting hint (spillover, annealing, and tapering eligible) unless strict_model_pin=true or allow_spillover=false; verifiers and Codex explicit pins stay hard-pinned. Codex picks an available model/effort; Antigravity uses its quota-aware cascade."
-	const allowSpilloverDesc = "Allow automatic cross-bucket/cross-model quota & congestion spillover. Enabled by default for auto/flash-lite, verifiers, and soft concrete worker models; pass false on a concrete worker model to hard-pin it (conflicts with strict_model_pin=true)."
-	const strictModelPinDesc = "Hard-pin a concrete non-auto worker model (disables spillover, annealing, and tapering; conflicts with allow_spillover=true). No effect on omitted/'auto' models; verifiers and Codex explicit pins already hard-pin."
-	memberSpecProps := map[string]any{
-		"name":                    str("Lowercase unique member name (e.g. ver-a, coder-1)"),
-		"role":                    str("Role: worker (default), verifier (read-only witness/voter), planner, or attenuated sub-role (broker, healer, operator, accord_compiler, actuator)"),
-		"agent":                   str("Optional custom agent name (defaults to nexum-worker, nexum-verifier, or liveness-deadlock-healer; resolves role/quota_class/capability_tags via AgentRegistry)"),
-		"quota_class":             str("Optional quota_class override: zero_token, trivial, standard, complex, critical, verifier, or worker"),
-		"permissions":             strArr("Optional coordinator-only explicit permission grants: assign_witnesses, external_effects, or steer_l3_l5 (grants RoleOperator scoped L3..L5 nex_steer authority)"),
-		"capability_tags":         strArr("Optional capability tags advertised by this member for specialist task matching"),
-		"model":                   str(modelSelection),
-		"provider_family":         str("Optional target model provider family hint (e.g. 'google', 'anthropic', 'openai', 'composer')"),
-		"annealing_mode":          str("Optional per-member Reversible Annealing policy: off, balanced (default when swarm annealing_mode=balanced), or aggressive"),
-		"workspace":               str("Workspace mode: inherit (default) or worktree (isolated git worktree + branch)"),
-		"transport":               str("Execution transport: local (default Antigravity conversation), comlink (remote federated agent over E2EE Comlink circuit), exec (NC-2 Style #3 zero-LLM-token executable agent with member-scoped execauth token), or auto (auto-selects healthiest verified Comlink v2 peer via SelectBestRemotePeer and falls back fail-closed to local when 0 verified v2 peers exist)"),
-		"comlink_peer":            str("Remote 128-char Comlink number, saved contact name, or 'auto' (SelectBestRemotePeer / PickHostForTask; defaults to 'auto' when omitted with transport=comlink or transport=auto)"),
-		"host_kind":               str("Optional hard remote host kind requirement for cross-host placement (e.g. 'cursor', 'claude', 'codex', 'opencode', 'antigravity')"),
-		"preferred_host_kind":     str("Optional soft remote host kind preference for Comlink peer selection (e.g. 'cursor', 'claude', 'codex', 'opencode', 'antigravity')"),
-		"required_host_kind":      str("Optional hard remote host kind requirement for Comlink peer selection; fails closed if no eligible online peer advertises this host kind"),
-		"placement_policy":        enumStr("Optional per-member mesh placement policy override: auto_resource (default), prefer_mesh, local_only, or mesh_only", MeshPlacementAutoResource, MeshPlacementPreferMesh, MeshPlacementLocalOnly, MeshPlacementMeshOnly),
-		"fork_from":               str("Optional existing member name whose conversation history to fork"),
-		"permission_policy":       str("Optional per-member override: yolo, bounded_research, or strict"),
-		"brief":                   str("Concrete assignment brief and definition of done"),
-		"task_prefix":             str("Optional task name prefix bound to this worker/integrator pool for auto-dispatch (e.g. 'integ_')"),
-		"task_name":               str("Optional single existing task name to lease immediately to this member"),
-		"witness":                 str("Optional single witness override when claiming task_name (omit to preserve declared task witnesses)"),
-		"witnesses":               strArr("Optional plural independent witness member names when claiming task_name"),
-		"witness_strategy":        str("Optional witness selection strategy: least_loaded (default), cross_family (guarantees >=1 Anthropic + >=1 Google least-loaded), round_robin, or all_verifiers"),
-		"witness_count":           intP("Optional number of independent witnesses to auto-select (defaults to 2 for cross_family, 1 otherwise)"),
-		"start_parked":            boolP("Enroll parked with zero cold-start LLM turn until first wake (defaults true for verifiers when no task is reported; pass false to boot immediately)"),
-		"allow_spillover":         boolP(allowSpilloverDesc),
-		"strict_model_pin":        boolP(strictModelPinDesc),
-		"subscriptions":           strArr("Optional scoped channel subscriptions (auto-merged with contracts, hazards, and claimed task channels)"),
-		"scoped_paths":            strArr("Optional relative paths for scoped dirty snapshot / disjoint worktree creation when workspace='worktree'"),
-		"include_dirty_paths":     boolP("When workspace='worktree' and scoped_paths[] is set, snapshot only matching dirty files via temporary GIT_INDEX_FILE without mutating main HEAD or .git/index"),
-		"allow_disjoint_dirty":    boolP("Allow worktree creation when base checkout has dirty files disjoint from scoped_paths (auto-enabled when scoped_paths[] is set)"),
-		"node_selector":           str(nodeSelectorDesc),
-		"preferred_node_selector": str(preferredNodeSelectorDesc),
-		"tolerations":             str(tolerationsDesc),
+	const (
+		modelSelection     = "Model ID/alias ('auto', 'auto:<tier>', or concrete; concrete worker model is a soft starting hint unless strict_model_pin=true or allow_spillover=false; verifier models stay hard-pinned)"
+		allowSpilloverDesc = "Allow quota/congestion spillover (default true for auto/soft worker models; false hard-pins; conflicts with strict_model_pin=true)"
+		strictModelPinDesc = "Hard-pin concrete worker model (disables spillover/annealing/tapering; conflicts with allow_spillover=true)"
+	)
+	memberSpecPropsMap := func() map[string]any {
+		return map[string]any{
+			"name":                    str("Lowercase member name"),
+			"role":                    str("worker (default)|verifier|planner|broker|healer|operator|accord_compiler|actuator"),
+			"agent":                   str("Agent profile slug (defaults via role/AgentRegistry)"),
+			"quota_class":             str("zero_token|trivial|standard|complex|critical|verifier|worker"),
+			"permissions":             strArr("Coordinator grants: assign_witnesses|external_effects|steer_l3_l5"),
+			"capability_tags":         strArr("Advertised specialist capability tags"),
+			"model":                   str(modelSelection),
+			"provider_family":         str("Provider hint: google|anthropic|openai|composer"),
+			"annealing_mode":          str("off|balanced|aggressive"),
+			"workspace":               str("inherit (default)|worktree|cow"),
+			"transport":               str("local (default)|comlink|exec|auto (auto-selects peer with local fallback)"),
+			"comlink_peer":            str("Comlink peer number, contact, or 'auto'"),
+			"host_kind":               str("Hard remote host kind: cursor|claude|codex|opencode|antigravity"),
+			"preferred_host_kind":     str("Soft remote host kind preference"),
+			"required_host_kind":      str("Hard remote host kind requirement"),
+			"placement_policy":        enumStr("auto_resource|prefer_mesh|local_only|mesh_only", MeshPlacementAutoResource, MeshPlacementPreferMesh, MeshPlacementLocalOnly, MeshPlacementMeshOnly),
+			"fork_from":               str("Existing member name to fork history from"),
+			"permission_policy":       str("yolo|bounded_research|strict"),
+			"brief":                   str("Assignment brief and definition of done"),
+			"task_prefix":             str("Auto-dispatch task prefix (e.g. 'integ_')"),
+			"task_name":               str("Existing task to lease immediately"),
+			"witness":                 str("Single witness override on task_name"),
+			"witnesses":               strArr("Plural witness names on task_name"),
+			"witness_strategy":        str("least_loaded|cross_family|round_robin|all_verifiers"),
+			"witness_count":           intP("Auto-selected witness count"),
+			"start_parked":            boolP("Enroll parked with zero cold-boot turn (default true for verifiers)"),
+			"allow_spillover":         boolP(allowSpilloverDesc),
+			"strict_model_pin":        boolP(strictModelPinDesc),
+			"subscriptions":           strArr("Scoped board channel subscriptions"),
+			"scoped_paths":            strArr("Relative paths for scoped dirty worktree snapshot"),
+			"include_dirty_paths":     boolP("Snapshot matching dirty scoped_paths into worktree"),
+			"allow_disjoint_dirty":    boolP("Allow worktree creation with disjoint dirty files"),
+			"node_selector":           str("Hard peer label selector (k=v,...)"),
+			"preferred_node_selector": str("Soft peer label preference (k=v,...)"),
+			"tolerations":             str("Peer taint tolerations (k=v:effect,...)"),
+		}
 	}
-	memberSpecItem := obj(memberSpecProps, "name", "brief")
-	poolSpecProps := make(map[string]any, len(memberSpecProps)+4)
-	for k, v := range memberSpecProps {
-		poolSpecProps[k] = v
+	memberSpecDef := obj(stripDesc(memberSpecPropsMap()))
+
+	spawnTopProps := memberSpecPropsMap()
+	spawnTopProps["swarm_id"] = str("Swarm ID (inferred when omitted)")
+	spawnTopProps["members"] = map[string]any{
+		"type":        "array",
+		"description": "Heterogeneous batch spawn (max 2048; verifiers enrolled first)",
+		"items": map[string]any{
+			"allOf": []any{
+				ref("memberSpec"),
+				map[string]any{"required": []string{"name", "brief"}},
+			},
+		},
 	}
-	poolSpecProps["n"] = intP("Optional homogeneous worker count for this pool")
-	poolSpecProps["count"] = intP("Alias for n")
-	poolSpecProps["tasks"] = strArr("Optional list of task names to shard across members in this pool")
-	poolSpecProps["witness_pool"] = strArr("Optional verifier pool distributed across tasks[] in this pool")
-	poolSpecItem := obj(poolSpecProps)
+	spawnTopProps["pools"] = map[string]any{
+		"type":        "array",
+		"description": "Multi-pool batch spawn (max 2048 total; supports memberSpec + n/count, tasks, witness_pool, strict_model_pin)",
+		"items": map[string]any{
+			"allOf": []any{
+				ref("memberSpec"),
+				obj(map[string]any{
+					"n":            intP("Homogeneous worker count"),
+					"count":        intP("Alias for n"),
+					"tasks":        strArr("Task names sharded across pool"),
+					"witness_pool": strArr("Verifier pool distributed across tasks"),
+				}),
+			},
+		},
+	}
+	spawnTopProps["n"] = intP("Homogeneous count (<name>-1..N, max 2048)")
+	spawnTopProps["tasks"] = strArr("Task names sharded across <name>-1..K")
+	spawnTopProps["witness_pool"] = strArr("Verifier pool distributed across batch tasks/members")
+
+	taskCreateTopProps := taskSpecProps()
+	taskCreateTopProps["swarm_id"] = str("Swarm ID (inferred when omitted)")
+	taskCreateTopProps["tasks"] = arrRef("taskItem", "Batch task specs (<=256 per PlanRevision)")
+
+	claimItemProps := func() map[string]any {
+		return map[string]any{
+			"swarm_id":                   str("Target swarm ID"),
+			"task_name":                  str("Task name to lease"),
+			"assignee":                   str("Worker member name (defaults to caller)"),
+			"witness":                    str("Single witness override"),
+			"witnesses":                  strArr("Plural witness names"),
+			"witness_strategy":           str("least_loaded|cross_family|round_robin|all_verifiers"),
+			"witness_count":              intP("Auto-selected witness count"),
+			"allow_multi_lease":          boolP("Allow multiple concurrent active leases on one worker"),
+			"next_ready":                 boolP("Atomically claim next ready unclaimed task"),
+			"task_prefix":                str("Task name prefix filter when next_ready=true"),
+			"include_upstream_artifacts": boolP("Inline SHA-256 verified upstream depends_on artifacts on claim"),
+		}
+	}
+	claimTopProps := claimItemProps()
+	claimTopProps["claims"] = arrRef("claimItem", "Batch task claims across one or more swarms")
+
+	reviewItemProps := func() map[string]any {
+		return map[string]any{
+			"swarm_id":             str("Target swarm ID"),
+			"task_name":            str("Reported task name"),
+			"dissent":              boolP("true to dissent (blocks accept), false to approve"),
+			"assessment":           str("Evidence-cited verification assessment"),
+			"challenge_assessment": str("1-turn challenge calibration assessment"),
+			"protocol_version":     intP("Nexum Protocol version (2 or 3)"),
+			"review_severity":      str("advisory|minor|major|critical|blocking"),
+			"review_score":         numP("Confidence/quality score in [0.0, 1.0]"),
+			"challenge_digest":     str("SHA-256 ChallengeDigest"),
+		}
+	}
+	reviewTopProps := reviewItemProps()
+	reviewTopProps["expected_report_hash"] = str("Review only this signed report hash")
+	reviewTopProps["reviews"] = arrRef("reviewItem", "Batch witness reviews with coalesced wakes")
+	reviewTopProps["park"] = boolP("Park via MarkWaitMulti after submitting review(s)")
+	reviewTopProps["wake_mode"] = str("mentions (default)|events|any")
+
+	resolveItemProps := func() map[string]any {
+		return map[string]any{
+			"task_name":       str("Task name to finalize"),
+			"outcome":         str("accept|reject|breach|incomplete|skip|cancel|supersede"),
+			"superseded_by":   strArr("Replacement task names when outcome=supersede"),
+			"cascade":         boolP("Auto-bypass dead downstream branches on skip|cancel|supersede"),
+			"disposition":     str("ReturnManifest disposition: continue|retry|renegotiate|refuse"),
+			"successor_specs": strArr("0..16 64-hex successor ProtocolSpec IDs"),
+			"reason":          str("Resolution rationale"),
+			"partial_content": str("Partial artifact text when outcome=incomplete"),
+			"auto_reclaim":    boolP("On reject, atomically claim gen+1 lease and wake worker"),
+			"reassign_to":     str("New worker name when auto_reclaim=true"),
+			"wake_assignee":   boolP("On reject without auto_reclaim, notify previous assignee"),
+		}
+	}
+	resolveTopProps := resolveItemProps()
+	resolveTopProps["swarm_id"] = str("Swarm ID")
+	resolveTopProps["accept_all_reviewed"] = boolP("Batch-accept all clean approved reviewed tasks")
+	resolveTopProps["dry_run"] = boolP("Preview skip|supersede|cancel inside surgeryTx with zero mutations")
+	resolveTopProps["tasks"] = arrRef("resolveItem", "Batch task resolutions")
 
 	return []ToolDef{
 		{
 			Name:        "nex_swarm_init",
-			Description: "Initialize a Two-Plane Nexum Swarm anchored on this conversation as @coordinator (creates an encrypted Nexum GoalSpec), or sprout a nested child swarm when called by an active leased parent worker (set parent_swarm_id/parent_task_name). Default permission_policy is yolo (Full Zero-HITL). Enable auto_settle=true for autonomous Nexum settlement & auto-dispatch, and use dynamic_model_policy (where parent-driven mid-task tapering for local and remote Comlink workers is enabled by default) to capture quality-safe cost savings.",
+			Description: "Initialize a Two-Plane Nexum Swarm as @coordinator (or sprout a nested child swarm from an active parent lease). Defaults to permission_policy=yolo; enable auto_settle=true for autonomous settlement/dispatch and dynamic_model_policy (parent-driven mid-task tapering enabled by default).",
 			Meta: map[string]any{
-				"ui": map[string]any{
-					"resourceUri": MCPAppSwarmCardURI,
-				},
+				"ui":                         map[string]any{"resourceUri": MCPAppSwarmCardURI},
 				"ui/resourceUri":             MCPAppSwarmCardURI,
 				"openai/outputTemplate":      MCPAppSwarmCardURI,
 				"openai/widgetAccessible":    true,
 				"openai/widgetPrefersBorder": true,
 			},
 			InputSchema: obj(map[string]any{
-				"title":        str("Short human-readable swarm title"),
-				"goal_purpose": str("Overarching swarm objective committed into Nexum GoalSpec"),
+				"title":        str("Short swarm title"),
+				"goal_purpose": str("Overarching objective committed into GoalSpec"),
 				"delivery_targets": map[string]any{
 					"type": "array", "maxItems": 8,
-					"description": "Optional delivery checklist for the local root coordinator. Each exact target is stored as a digest. Declarations do not authorize or initiate an effect.",
+					"description": "Optional local root delivery checklist (stored by digest)",
 					"items": obj(map[string]any{
-						"namespace":             enumStr("External effect namespace", "release", "git_push", "ci", "webhook"),
-						"target":                str("Exact external effect target, 1–1024 bytes. Do not include credentials."),
-						"expected_input_sha256": str("Optional SHA-256 of the canonical JSON effect payload."),
-						"required":              boolP("Required for delivery (default true)."),
+						"namespace":             enumStr("Effect namespace", "release", "git_push", "ci", "webhook"),
+						"target":                str("Exact effect target (1..1024 B, no credentials)"),
+						"expected_input_sha256": str("Optional canonical JSON payload SHA-256"),
+						"required":              boolP("Required for delivery (default true)"),
 					}, "namespace", "target"),
 				},
-				"constraints":                     str("Optional explicit constraints committed by hash into GoalSpec"),
-				"permission_policy":               str("Default worker permission policy: yolo (default), bounded_research, or strict"),
-				"placement_policy":                enumStr("Swarm-wide mesh placement policy: auto_resource (default: keep light work local when idle and offload HeavyCompute/degraded hosts), prefer_mesh, local_only, or mesh_only", MeshPlacementAutoResource, MeshPlacementPreferMesh, MeshPlacementLocalOnly, MeshPlacementMeshOnly),
-				"auto_settle":                     boolP("Enable autonomous engine-level Nexum settlement on unanimous witness approval and automatic gen+1 rework on blocking dissent (up to max_auto_rework), eliminating coordinator round-trips"),
-				"auto_dispatch":                   boolP("Automatically claim and wake idle parked workers/integrators when downstream tasks unlock (defaults true when auto_settle=true)"),
-				"auto_escalate":                   boolP("Automatically re-heat annealed workers (including balanced R1 read_only/trivial lanes and complex workers annealed down to flash-next) or promote a worker one rung up escalation_ladder (default: flash-lite -> flash -> pro -> pro-max, with quota/congestion spillover across tiers) on blocking witness dissent or active-lease IDLE stall (defaults true whenever auto_settle=true)"),
-				"escalation_ladder":               strArr("Custom ordered model escalation ladder (defaults to ['flash-lite', 'flash', 'pro', 'pro-max'] when auto_escalate=true)"),
-				"max_auto_rework":                 intP("Maximum automatic gen+1 rework cycles on blocking witness dissent when auto_settle=true before escalating to @coordinator (default 3)"),
-				"infra_retry_budget":              intP("Separate maximum automatic gen+1 retry cycles for infrastructure/remote/auth/code_sync failures when auto_settle=true without burning max_auto_rework or escalating worker models (default 3)"),
-				"annealing_mode":                  str("Top-down Reversible Intelligence Annealing mode: balanced (default when auto_settle=true; steps workers down at safe dispatch/claim boundaries after contracts/tasks/steps (6 for read_only/trivial, 12 default)/WTU context, allowing R1 flash-lite annealing on read_only/trivial tasks while preserving a Rank-2 warm-lease floor for writable standard+ work and symmetrically re-heating on escalation), aggressive (allows R1 lite floor broadly & 48k WTU offload), or off"),
-				"auto_depth_decay":                boolP("Enable automatic Spatial Depth Decay on nested child swarms (defaults true when auto_settle=true and annealing_mode != 'off'; sets child MaxCostTierRank = max(2, parentRank-1) at depth <= 2, Rank 2 at depth >= 3, and Rank 1 when read_only=true or parent task is read_only+trivial)"),
-				"parent_mid_task_comlink_enabled": boolP("Shorthand to enable or disable parent-driven mid-task tapering for remote Comlink workers (default true; equivalent to dynamic_model_policy.parent_mid_task_comlink_enabled and preserves inherited parent dynamic_model_policy fields on nested child swarms)"),
-				"wtu_offload_ctx_tokens":          intP("Estimated context token threshold above which WTU-metered workers soft-offload to call-metered Flash capacity (default 80000; 48000 in aggressive mode)"),
-				"default_witness_strategy":        str("Swarm-wide default witness strategy when tasks omit explicit witnesses: least_loaded (default), cross_family (guarantees >=1 Anthropic + >=1 Google), round_robin, or all_verifiers"),
-				"default_witness_count":           intP("Swarm-wide default number of independent witnesses per task (default 2 when default_witness_strategy=cross_family, 1 otherwise)"),
-				"require_strict_cross_family":     boolP("Opt-in strict cross-family enforcement: block/error instead of automatically cascading 3P-exhausted verifiers to equivalent-rank checkpoint-diverse Google models (default false)"),
-				"guided_review":                   boolP("Opt-in per-swarm guided review safeguards: refuse implicit @coordinator witness fallback, silent witness count clipping, strict cross-family/quorum weakening, pre-claim pinned verifier rotation, and partial-pin rework for this swarm independent of NECTERE_GUIDED_REVIEW (default false; NECTERE_GUIDED_REVIEW=1 always wins; unsupported with host_peer)"),
-				"allow_prefix_steal_after_sec":    intP("Seconds a prefix-dedicated ready task may wait before idle capable workers outside its TaskPrefix pool may steal it (default 0 = disabled)"),
+				"constraints":                     str("Explicit constraints committed by hash"),
+				"permission_policy":               str("yolo (default)|bounded_research|strict"),
+				"placement_policy":                enumStr("auto_resource (default)|prefer_mesh|local_only|mesh_only", MeshPlacementAutoResource, MeshPlacementPreferMesh, MeshPlacementLocalOnly, MeshPlacementMeshOnly),
+				"auto_settle":                     boolP("Autonomous settlement on approval & gen+1 rework on dissent"),
+				"auto_dispatch":                   boolP("Auto-claim/wake parked workers when tasks unlock (default true with auto_settle)"),
+				"auto_escalate":                   boolP("Auto re-heat/promote workers on dissent or stall (default true with auto_settle)"),
+				"escalation_ladder":               strArr("Custom model escalation ladder"),
+				"max_auto_rework":                 intP("Max auto gen+1 rework cycles before escalation (default 3)"),
+				"infra_retry_budget":              intP("Separate auto retry budget for infra/remote failures (default 3)"),
+				"annealing_mode":                  str("balanced (default with auto_settle)|aggressive|off"),
+				"auto_depth_decay":                boolP("Enable Spatial Depth Decay on nested child swarms"),
+				"parent_mid_task_comlink_enabled": boolP("Enable/disable parent-driven mid-task tapering for Comlink workers (default true)"),
+				"wtu_offload_ctx_tokens":          intP("WTU soft-offload context threshold (default 80000; 48000 aggressive)"),
+				"default_witness_strategy":        str("least_loaded (default)|cross_family|round_robin|all_verifiers"),
+				"default_witness_count":           intP("Default independent witnesses per task (2 for cross_family, else 1)"),
+				"require_strict_cross_family":     boolP("Block instead of cascading 3P-exhausted verifiers (default false)"),
+				"guided_review":                   boolP("Per-swarm guided review safeguards (refuse coordinator fallback/quorum weakening)"),
+				"allow_prefix_steal_after_sec":    intP("Seconds before non-prefix idle workers may steal prefix tasks (0=off)"),
 				"auto_pause_policy": func() map[string]any {
 					s := obj(map[string]any{
-						"max_failed_tasks":            intP("Auto-pause swarm when failed tasks >= max_failed_tasks (0 = disabled)"),
-						"max_issue_ratio":             numP("Auto-pause swarm when issue_count / effective_total >= max_issue_ratio in [0.0, 1.0] (0 = disabled)"),
-						"pause_on_tampered_rationale": boolP("Auto-pause swarm when any Accord reports tampered rationales"),
+						"max_failed_tasks":            intP("Auto-pause at failed_tasks >= N (0=off)"),
+						"max_issue_ratio":             numP("Auto-pause at issue_count/effective_total >= ratio (0=off)"),
+						"pause_on_tampered_rationale": boolP("Auto-pause on tampered Accord rationales"),
 					})
-					s["description"] = "Optional opt-in circuit-breaker thresholds evaluated atomically in auto-dispatch"
+					s["description"] = "Circuit-breaker thresholds evaluated in auto-dispatch"
 					return s
 				}(),
 				"dynamic_model_policy": func() map[string]any {
 					s := obj(map[string]any{
-						"mode":                            enumStr("Dynamic model tapering mode: off, shadow (default), ab (deterministic A/B treatment split), or active", "off", "shadow", "ab", "active"),
-						"experiment_id":                   str("Optional experiment ID used to salt deterministic A/B arm assignment and tag taper trials (empty falls back to default dynamic-model-taper-v1; max 128 bytes, no control chars)"),
-						"min_conf_thinking":               numP("Minimum confidence in (0, 1] required for thinking-effort taper decisions (default 0.68)"),
-						"min_conf_model":                  numP("Minimum confidence in (0, 1] required for model-tier taper decisions (default 0.75)"),
-						"min_conf_escalate":               numP("Minimum confidence in (0, 1] required for escalation decisions (default 0.75)"),
-						"min_model_calls_before_taper":    intP("Minimum model calls (>= 1) before tapering may evaluate (default 2)"),
-						"min_steps_before_taper":          intP("Minimum execution steps (>= 1) before tapering may evaluate (default 6)"),
-						"check_interval_calls":            intP("Model-call cadence (>= 1) between taper checks (default 2)"),
-						"check_interval_steps":            intP("Step cadence (>= 1) between taper checks (default 6)"),
-						"switch_cooldown_sec":             intP("Minimum cooldown in seconds (>= 1) between dynamic model switches (default 30)"),
-						"max_switches_per_gen":            intP("Maximum dynamic model switches (>= 1) permitted per task generation (default 2)"),
-						"sync_decision_timeout_ms":        intP("Synchronous taper decision timeout in milliseconds (>= 1; default 2500)"),
-						"treatment_pct":                   intP("Deterministic A/B treatment arm percentage in [0, 100] (default 50)"),
-						"safe_step_gate":                  boolP("Require a safe-step boundary before applying mid-turn switches (default true)"),
-						"start_routing_enabled":           boolP("Enable dynamic model policy routing at worker start/dispatch boundaries (default true)"),
-						"graph_propagation_enabled":       boolP("Propagate dynamic model policy signals across dependent swarm graph tasks (default true)"),
-						"allow_lite_tail":                 boolP("Allow tapering into lite-tier models during tail execution (default false)"),
-						"parent_mid_task_comlink_enabled": boolP("Enable parent-driven mid-task tapering for remote Comlink workers using cached remote progress and safe-step remote switches (default true)"),
-						"cache_break_even_gate":           boolP("Block downward mid-task switches whose immediate KV-cache re-prefill bust cost exceeds expected remaining savings (default true; never blocks escalations)"),
-						"single_jump_on_cache_bust":       boolP("When a warm cache-busting downward switch is allowed, jump directly to the lowest eligible rung above the task rank floor in one switch instead of staircasing (default true)"),
-						"cross_tier_escalation":           boolP("Allow upward escalation to cross from the top rung of a cheaper checkpoint onto a higher-tier model when stuck (default true; never crosses provider family for verifiers)"),
-						"escalation_all_roles":            boolP("Allow opt-in same-family upward-only mid-task escalation for verifiers in addition to worker-like roles (default false; never downgrades verifiers or interrupts coordinators)"),
+						"mode":                            enumStr("off|shadow|ab|active", "off", "shadow", "ab", "active"),
+						"experiment_id":                   str("A/B experiment tag"),
+						"min_conf_thinking":               numP("Thinking taper conf (0,1]"),
+						"min_conf_model":                  numP("Model taper conf (0,1]"),
+						"min_conf_escalate":               numP("Escalation conf (0,1]"),
+						"min_model_calls_before_taper":    intP("Min calls >=1"),
+						"min_steps_before_taper":          intP("Min steps >=1"),
+						"check_interval_calls":            intP("Call cadence >=1"),
+						"check_interval_steps":            intP("Step cadence >=1"),
+						"switch_cooldown_sec":             intP("Cooldown s >=1"),
+						"max_switches_per_gen":            intP("Max switches/gen >=1"),
+						"sync_decision_timeout_ms":        intP("Timeout ms >=1"),
+						"treatment_pct":                   intP("A/B % [0,100]"),
+						"safe_step_gate":                  boolP("Safe-step switch gate"),
+						"start_routing_enabled":           boolP("Start/dispatch routing"),
+						"graph_propagation_enabled":       boolP("Graph dep propagation"),
+						"allow_lite_tail":                 boolP("Allow lite tail taper"),
+						"parent_mid_task_comlink_enabled": boolP("Comlink mid-task taper"),
+						"cache_break_even_gate":           boolP("KV-cache break-even gate"),
+						"single_jump_on_cache_bust":       boolP("Single-jump on cache bust"),
+						"cross_tier_escalation":           boolP("Cross-tier escalation"),
+						"escalation_all_roles":            boolP("Same-family verifier escalation"),
 					})
 					s["additionalProperties"] = false
-					s["description"] = "Optional per-swarm dynamic thinking-effort and model-tier tapering policy with confidence/cooldown gates and deterministic A/B splits. Parent-driven mid-task tapering is enabled by default for both local and remote Comlink workers (parent_mid_task_comlink_enabled=true) and is recommended to maximize quality-safe cost savings across federated swarms. Note: thinking_effort vs model_tier experiment categories remain strictly isolated automatically by model classification."
+					s["description"] = "Dynamic tapering policy with parent-driven mid-task tapering enabled by default; isolates thinking_effort vs model_tier categories."
 					return s
 				}(),
-				"constitutional_l0": str("Optional immutable Layer-0 constitutional rule text locked at swarm initialization (protected by ErrConstitutionalLock)"),
-				"host_peer":         str("Remote Comlink peer number or approved contact name. Creates the swarm on that host and attaches this conversation. Pass the returned swarm_id explicitly to subsequent task, worker and status calls. transport=local on that swarm runs workers on the remote host."),
-				"path_lease_mode":   str("Shared-filesystem path lease mode on ReportWork: downgrade_to_read_on_report (default), hold_through_review, or release_on_report"),
-				"workspace_uris":    strArr("Optional workspace file:// URIs (defaults to current workspace)"),
-				"parent_swarm_id":   str("Optional parent swarm ID when sprouting a nested child swarm"),
-				"child_request_id":  str("Optional stable ID for a nested child creation when operation journaling is enabled. Reuse it with the original request after a lost acknowledgement."),
-				"parent_task_name":  str("Optional parent task name whose active lease authorizes this nested child swarm"),
-				"read_only":         boolP("Mark this swarm (particularly nested child swarms) as read-only so automatic Spatial Depth Decay sets MaxCostTierRank = 1 (flash-lite) and read-only auto-routing favors trivial/lite capacity"),
-				"budget_share":      intP("Optional child TreeBudget share in basis points (0..10000; default 0 = draw from shared root pool)"),
-				"inherit_verifiers": boolP("For nested child swarms: lazily attach ancestor verifier pool on demand (default true)"),
-				"idle_ttl_seconds":  intP("Inactivity TTL in seconds before reaping idle child swarm (default 900; paused while admission-queued)"),
-				"ttl_seconds":       intP("Optional hard wall-clock TTL in seconds for child swarm (default 0 = disabled)"),
-				"path_envelope":     strArr("Optional narrowed sub-path envelope for nested child swarm tasks (relative paths/globs under parent owned_paths)"),
+				"constitutional_l0": str("Immutable Layer-0 rule text (ErrConstitutionalLock)"),
+				"host_peer":         str("Remote Comlink peer to host and attach this swarm"),
+				"path_lease_mode":   str("downgrade_to_read_on_report (default)|hold_through_review|release_on_report"),
+				"workspace_uris":    strArr("Workspace file:// URIs"),
+				"parent_swarm_id":   str("Parent swarm ID for nested child swarm"),
+				"child_request_id":  str("Idempotent child creation request ID"),
+				"parent_task_name":  str("Leased parent task authorizing child swarm"),
+				"read_only":         boolP("Mark swarm read-only (depth decay caps at Rank 1)"),
+				"budget_share":      intP("Child TreeBudget share in bps (0..10000)"),
+				"inherit_verifiers": boolP("Lazily attach ancestor verifiers on child (default true)"),
+				"idle_ttl_seconds":  intP("Child idle reap TTL seconds (default 900)"),
+				"ttl_seconds":       intP("Child hard wall-clock TTL seconds (0=off)"),
+				"path_envelope":     strArr("Narrowed child sub-path envelope"),
 				"recursion_policy": obj(map[string]any{
-					"max_depth":               intP("Maximum nesting depth (1..10)"),
-					"max_children_per_node":   intP("Maximum children per parent swarm (1..20)"),
-					"max_active_swarms":       intP("Maximum active swarms across the tree (1..500)"),
-					"max_tree_members":        intP("Maximum unique members across the tree (1..4096)"),
-					"max_concurrent_active":   intP("Maximum concurrent active members across the tree (1..4096)"),
-					"max_cost_tier_rank":      intP("Maximum cost tier rank (1..4)"),
-					"default_child_share_bps": intP("Default child share in basis points (0..10000)"),
-					"idle_ttl_seconds":        intP("Default child idle TTL seconds"),
-					"ttl_seconds":             intP("Default child hard TTL seconds"),
-					"allow_parallel_branches": boolP("Allow multiple active child swarms under the same parent task"),
+					"max_depth":               intP("Max nesting depth (1..10)"),
+					"max_children_per_node":   intP("Max children per parent (1..20)"),
+					"max_active_swarms":       intP("Max active tree swarms (1..500)"),
+					"max_tree_members":        intP("Max unique tree members (1..4096)"),
+					"max_concurrent_active":   intP("Max concurrent active members (1..4096)"),
+					"max_cost_tier_rank":      intP("Max cost tier rank (1..4)"),
+					"default_child_share_bps": intP("Default child share bps (0..10000)"),
+					"idle_ttl_seconds":        intP("Default child idle TTL s"),
+					"ttl_seconds":             intP("Default child hard TTL s"),
+					"allow_parallel_branches": boolP("Allow multiple active children per parent task"),
 				}),
 				"tree_budget": obj(map[string]any{
-					"max_tokens":          intP("Shared root token ceiling across the swarm tree"),
-					"max_weighted_units":  intP("Shared root weighted-unit ceiling across the swarm tree"),
-					"optional_cap_tokens": intP("Optional child token cap"),
-					"optional_cap_units":  intP("Optional child weighted-unit cap"),
+					"max_tokens":          intP("Root tree token ceiling"),
+					"max_weighted_units":  intP("Root tree WTU ceiling"),
+					"optional_cap_tokens": intP("Child token cap"),
+					"optional_cap_units":  intP("Child WTU cap"),
 				}),
-				"goal_store_mode":   str("Goal store mode: default (v2) or sharded (Nexum v3 ShardedGoalStore; also selectable via NECTERE_GOAL_STORE=sharded)"),
-				"shard_count":       intP("ShardedGoalStore partition count (enables sharded mode when >0; e.g. 64 or 256)"),
-				"protocol_version":  intP("Protocol version: 2 (default ProtocolV2) or 3 (Nexum v3 ProtocolSpecV3, CausalSoD, streaming reports)"),
-				"consensus_mode":    str("Authority consensus mode: single (default), majority (Raft), or bft (HotStuff BFT)"),
-				"threshold_t":       intP("Optional swarm default (t,n)-Threshold Paillier quorum t (>=2)"),
-				"threshold_n":       intP("Optional swarm default (t,n)-Threshold Paillier authority count n (>=t)"),
-				"authority_members": strArr("Optional swarm member names forming the Raft/HotStuff BFT AuthorityCluster (defaults to ['coordinator'] when omitted under majority/bft)"),
+				"goal_store_mode":   str("default|sharded (ShardedGoalStore)"),
+				"shard_count":       intP("ShardedGoalStore partition count (>0 enables sharded)"),
+				"protocol_version":  intP("Protocol version: 2 (default) or 3"),
+				"consensus_mode":    str("single (default)|majority (Raft)|bft (HotStuff)"),
+				"threshold_t":       intP("Default (t,n)-Threshold Paillier quorum t (>=2)"),
+				"threshold_n":       intP("Default (t,n)-Threshold Paillier authority count n (>=t)"),
+				"authority_members": strArr("Member names forming Raft/BFT AuthorityCluster"),
 			}, "goal_purpose"),
 		},
 		{
 			Name:        "nex_swarm_status",
-			Description: "Inspect the live Nexum Swarm roster, models, active TaskLeases, ready tasks (CoordinationStore.ReadyTasks), unified effective_stats & orphan_hints, DiscoverSwarmGoal reclaimable/dependency/gate mismatch diagnostics, open Accords, and Zero-HITL attention log. ONLY call from a conversation that started or is actively enrolled in a Nexum Swarm (never call for unrelated sibling swarms shown in <nectere_workspace>).",
+			Description: "Inspect live swarm roster, models, active TaskLeases, ready tasks, effective_stats, orphan_hints, open Accords, and attention log (only for enrolled swarms).",
 			Meta: map[string]any{
 				"antigravity/alwaysLoad":  true,
 				"openai/widgetAccessible": true,
 			},
 			InputSchema: obj(map[string]any{
-				"swarm_id":      str("Optional swarm ID (inferred from current conversation when omitted)"),
-				"after_seq":     intP("Previous swarm.board_seq returned by status. Pair with wait_seconds to keep the current conversation waiting for board activity."),
-				"status_digest": str("Pass 'start' for a full status with a digest. Echo it with after_seq for a short unchanged reply when coordination is unchanged. Ignores heartbeat and sampling counters. Omit for a full refresh."),
-				"include_quota": boolP("Include owning harness quota pools, remaining percentages, resets, member assignments and observed tree tokens. Shared readings can include concurrent work."),
-				"wait_seconds":  intP("Wait for a change from after_seq for up to 1–20 seconds. Default 0 returns immediately. Paused or finished swarms return immediately."),
+				"swarm_id":      str("Swarm ID (inferred when omitted)"),
+				"after_seq":     intP("Previous board_seq; pair with wait_seconds to wait for activity"),
+				"status_digest": str("Pass 'start' or echo prior digest with after_seq for compact unchanged reply"),
+				"include_quota": boolP("Include harness quota pools, remaining %, resets, and observed tree tokens"),
+				"wait_seconds":  intP("Wait up to 1..20s for board changes past after_seq (default 0)"),
 			}),
 		},
 		{
 			Name:        "nex_worker_spawn",
-			Description: "Spawn a named worker/verifier/planner, a homogeneous or task-sharded batch (via n or tasks[]), or a heterogeneous roster (via members[], enrolling verifiers first and booting workers concurrently, max 2048) with persistent Ed25519 identities, dynamic model selection, optional start_parked enrollment, scoped channel subscriptions, task_prefix pool binding, git worktree isolation, and atomic task claims.",
-			InputSchema: obj(map[string]any{
-				"swarm_id":                str("Optional swarm ID (inferred from conversation)"),
-				"name":                    str("Lowercase worker name or base prefix when n>1 or tasks[] is set (required unless members[] or pools[] is provided)"),
-				"members":                 map[string]any{"type": "array", "description": "Heterogeneous batch spawn list (max 2048): enrolls verifiers first (default start_parked=true), then boots workers/planners concurrently", "items": memberSpecItem},
-				"pools":                   map[string]any{"type": "array", "description": "Compact multi-pool batch spawn list (max 2048 total members): spawns multiple verifier and cost-tiered worker pools concurrently in ONE RPC (each item accepts name, role, model, provider_family, annealing_mode, n/count, tasks[], task_prefix, brief, transport, comlink_peer, host_kind, preferred_host_kind, required_host_kind, placement_policy, node_selector, preferred_node_selector, tolerations, start_parked, allow_spillover, strict_model_pin, workspace, subscriptions[])", "items": poolSpecItem},
-				"n":                       intP("Optional homogeneous worker count (spawns <name>-1..<name>-N concurrently, max 2048; also accepts count alias)"),
-				"tasks":                   strArr("Optional list of task names to shard across <name>-1..<name>-K (each claims one task atomically, max 2048)"),
-				"role":                    str("Role: worker (default), verifier (read-only witness/voter), planner, or attenuated sub-role (broker, healer, operator, accord_compiler, actuator)"),
-				"agent":                   str("Optional custom agent name (defaults to nexum-worker, nexum-verifier, or liveness-deadlock-healer; resolves role/quota_class/capability_tags via AgentRegistry)"),
-				"quota_class":             str("Optional quota_class override: zero_token, trivial, standard, complex, critical, verifier, or worker"),
-				"permissions":             strArr("Optional coordinator-only explicit permission grants: assign_witnesses, external_effects, or steer_l3_l5 (grants RoleOperator scoped L3..L5 nex_steer authority)"),
-				"capability_tags":         strArr("Optional capability tags advertised by this member for specialist task matching"),
-				"model":                   str(modelSelection),
-				"provider_family":         str("Optional target model provider family hint (e.g. 'google', 'anthropic', 'openai', 'composer')"),
-				"annealing_mode":          str("Optional per-member Reversible Annealing policy: off, balanced, or aggressive (defaults to swarm annealing_mode)"),
-				"workspace":               str("Workspace mode: inherit (default) or worktree (isolated git worktree + branch)"),
-				"transport":               str("Execution transport: local (default), comlink (remote federated worker/verifier over E2EE Comlink circuit), exec (NC-2 Style #3 zero-LLM-token executable agent), or auto (auto-selects healthiest verified Comlink v2 peer via SelectBestRemotePeer and falls back fail-closed to local when 0 verified v2 peers exist)"),
-				"comlink_peer":            str("Remote 128-char Comlink number, saved contact name, or 'auto' (SelectBestRemotePeer / PickHostForTask; defaults to 'auto' when omitted with transport=comlink or transport=auto)"),
-				"host_kind":               str("Optional hard remote host kind requirement for cross-host placement (e.g. 'cursor', 'claude', 'codex', 'opencode', 'antigravity')"),
-				"preferred_host_kind":     str("Optional soft remote host kind preference for Comlink peer selection (e.g. 'cursor', 'claude', 'codex', 'opencode', 'antigravity')"),
-				"required_host_kind":      str("Optional hard remote host kind requirement for Comlink peer selection; fails closed if no eligible online peer advertises this host kind"),
-				"placement_policy":        enumStr("Mesh placement policy override: auto_resource (default), prefer_mesh, local_only, or mesh_only (fail closed when 0 eligible peers)", MeshPlacementAutoResource, MeshPlacementPreferMesh, MeshPlacementLocalOnly, MeshPlacementMeshOnly),
-				"node_selector":           str(nodeSelectorDesc + " (top-level default for every spawned member/pool)"),
-				"preferred_node_selector": str(preferredNodeSelectorDesc + " (top-level default)"),
-				"tolerations":             str(tolerationsDesc + " (top-level default)"),
-				"fork_from":               str("Optional existing member name whose conversation history to fork"),
-				"permission_policy":       str("Optional override: yolo, bounded_research, or strict"),
-				"brief":                   str("Concrete assignment brief and definition of done (required unless members[] is provided)"),
-				"task_prefix":             str("Optional task name prefix bound to this worker/integrator pool for auto-dispatch (e.g. 'integ_')"),
-				"task_name":               str("Optional single existing task name to lease immediately to this worker"),
-				"witness":                 str("Optional single witness override when claiming task_name or tasks[] (omit to preserve declared task witnesses)"),
-				"witnesses":               strArr("Optional plural independent witness member names when claiming task_name"),
-				"witness_pool":            strArr("Optional verifier pool distributed across batch-spawned tasks[] or members[]"),
-				"witness_strategy":        str("Optional witness selection strategy: least_loaded (default), cross_family (>=1 Anthropic + >=1 Google), round_robin, or all_verifiers"),
-				"witness_count":           intP("Optional number of independent witnesses to auto-select per claimed task (default 2 for cross_family, 1 otherwise)"),
-				"start_parked":            boolP("Skip cold-boot kickoff LLM turn until first wake (defaults true for role=verifier when no task is reported; pass false to boot immediately)"),
-				"allow_spillover":         boolP(allowSpilloverDesc),
-				"strict_model_pin":        boolP(strictModelPinDesc),
-				"subscriptions":           strArr("Optional scoped channel subscriptions (auto-merged with contracts, hazards, and claimed task channels)"),
-				"scoped_paths":            strArr("Optional relative paths for scoped dirty snapshot / disjoint worktree creation when workspace='worktree'"),
-				"include_dirty_paths":     boolP("When workspace='worktree' and scoped_paths[] is set, snapshot only matching dirty files via temporary GIT_INDEX_FILE without mutating main HEAD or .git/index"),
-				"allow_disjoint_dirty":    boolP("Allow worktree creation when base checkout has dirty files disjoint from scoped_paths (auto-enabled when scoped_paths[] is set)"),
-			}),
+			Description: "Spawn a single member, homogeneous/sharded batch (n or tasks[]), heterogeneous roster (members[]), or multi-pool batch (pools[], max 2048) with Ed25519 identity, model routing, start_parked, worktree/transport isolation, and atomic claims.",
+			InputSchema: objDefs(map[string]any{"memberSpec": memberSpecDef}, spawnTopProps),
 		},
 		{
 			Name:        "nex_worker_manage",
-			Description: "Manage swarm workers and lifecycle: action=models (live model catalog + quota), switch_model, kill (single name or batch names[]/kill_all/kill_role; optionally cascade=true to prune owned child swarms), finish (mark swarm completed/cancelled, optionally kill_members=true and cascade=true), prune (cancel child swarm branch cleanly keeping partial artifacts), merge_child (merge child worktree commits into parent worktree), dismiss_attention (coordinator-only dismissal of superseded non-human-gated alerts), swap_stalled_witness (RoleHealer/coordinator attenuated recovery: kernel-enforces >90s stall, cross-tree witness SoD, RequireStrictCrossFamily, Nexum gen+1 rollover, and Ed25519 signed log), or break_review_pin_livelock (RoleHealer/coordinator attenuated recovery: drops contested review_pin with signed log and drains waiting_paths).",
+			Description: "Manage workers and lifecycle: models, switch_model, kill, finish, prune, merge_child, dismiss_attention, swap_stalled_witness, or break_review_pin_livelock.",
 			InputSchema: obj(map[string]any{
-				"swarm_id":            str("Optional swarm ID (for prune: target child swarm ID)"),
-				"action":              str("Action: models | switch_model | kill | finish | prune | merge_child | dismiss_attention | swap_stalled_witness | break_review_pin_livelock"),
-				"name":                str("Target member name for switch_model, single kill, or merge_child"),
-				"names":               strArr("For batch kill: list of member names to terminate concurrently. For switch_model: list of members to switch to the same model (per-member errors are reported, not fatal)"),
-				"kill_all":            boolP("For batch kill: terminate all active non-coordinator members"),
-				"kill_role":           str("For batch kill: terminate all active members with this role (worker, verifier, planner, broker, healer, operator, accord_compiler, or actuator)"),
+				"swarm_id":            str("Swarm ID (or child swarm ID for prune)"),
+				"action":              str("models|switch_model|kill|finish|prune|merge_child|dismiss_attention|swap_stalled_witness|break_review_pin_livelock"),
+				"name":                str("Target member for switch_model, kill, or merge_child"),
+				"names":               strArr("Batch member names for kill or switch_model"),
+				"kill_all":            boolP("Kill all active non-coordinator members"),
+				"kill_role":           str("Kill all active members with this role"),
 				"model":               str("New model label/alias for switch_model"),
-				"force":               boolP("For kill: discard uncommitted/unmerged worktree edits. For finish: allow status='completed' even when non-terminal tasks or open accord gates remain"),
-				"status":              str("For finish: completed (default) or cancelled"),
-				"kill_members":        boolP("For finish: cleanly kill all active non-coordinator members (archiving transcripts) before marking the swarm terminal"),
-				"cascade":             boolP("For finish or kill: cascade teardown to active child swarms bottom-up (default true)"),
-				"event_id":            str("For dismiss_attention: pending attention event ID (e.g. accord-deadlock-... or rework-exhausted-...)"),
-				"task_name":           str("For swap_stalled_witness or break_review_pin_livelock: target task name"),
-				"stalled_witness":     str("For swap_stalled_witness: stalled required witness member name (>90s without review)"),
-				"replacement_witness": str("For swap_stalled_witness: optional explicit disjoint verifier name (auto-selected when omitted)"),
+				"force":               boolP("For kill: discard dirty worktree; for finish: allow non-terminal tasks/gates"),
+				"status":              str("For finish: completed (default)|cancelled"),
+				"kill_members":        boolP("For finish: kill active non-coordinators before marking terminal"),
+				"cascade":             boolP("Cascade finish/kill to active child swarms (default true)"),
+				"event_id":            str("Pending attention event ID for dismiss_attention"),
+				"task_name":           str("Target task for swap_stalled_witness or break_review_pin_livelock"),
+				"stalled_witness":     str("Stalled required witness name (>90s)"),
+				"replacement_witness": str("Explicit disjoint replacement verifier"),
 				"swaps": map[string]any{
 					"type":        "array",
-					"description": "For swap_stalled_witness batch mode: list of {task_name, stalled_witness, replacement_witness?} swaps applied in order (per-item errors are reported, not fatal; shared reason applies)",
+					"description": "Batch witness swaps [{task_name, stalled_witness, replacement_witness?}]",
 					"items": obj(map[string]any{
 						"task_name":           str("Target task name"),
-						"stalled_witness":     str("Stalled required witness member name"),
-						"replacement_witness": str("Optional explicit disjoint verifier name"),
+						"stalled_witness":     str("Stalled witness name"),
+						"replacement_witness": str("Optional replacement verifier"),
 					}, "task_name", "stalled_witness"),
 				},
-				"reason":               str("For prune, dismiss_attention, swap_stalled_witness, or break_review_pin_livelock: rationale or superseding context"),
-				"keep_partial":         boolP("For prune: close open child tasks with IncompleteReturn and keep partial artifacts (default true)"),
-				"child_swarm_id":       str("For merge_child or prune: target child swarm ID"),
-				"allow_disjoint_dirty": boolP("For merge_child: allow merging child worktree commits when parent checkout has dirty files disjoint from the child branch diff (default true)"),
+				"reason":               str("Rationale for prune/dismiss/recovery"),
+				"keep_partial":         boolP("For prune: keep partial artifacts via IncompleteReturn (default true)"),
+				"child_swarm_id":       str("Target child swarm ID for merge_child or prune"),
+				"allow_disjoint_dirty": boolP("For merge_child: preserve disjoint dirty parent files (default true)"),
 			}, "action"),
 		},
 		{
 			Name:        "nex_task_create",
-			Description: "Declare one task (via name+purpose) or a batch of tasks (via tasks[], anchored upfront via PlannedDependencies in <=256-task Nexum PlanRevisions) in the Nexum GoalPlan with acceptance criteria, owned/read paths, non-blocking context_refs, multi-slot outputs, pinned upstream dependencies, AccordGate dependencies, and witness dissent policy.",
-			InputSchema: obj(map[string]any{
-				"swarm_id":              str("Optional swarm ID"),
-				"name":                  str("Unique task slug (required for single-task mode)"),
-				"purpose":               str("Concrete task objective (required for single-task mode)"),
-				"acceptance_criteria":   str("Explicit verification criteria enforced by witness"),
-				"reproduction_sha256":   str("Pin a staged Testis policy. Submit sha256:<owner digest> as content. Nectere verifies both builds and publishes the verified binary and reproduction proof to this swarm."),
-				"aggregation_sha256":    str("Pin a Concordia study, lab keys and thresholds. Submit the full approved aggregation JSON as content. Nectere verifies the summaries and publishes the aggregate and aggregation evidence."),
-				"counterexample_sha256": str(counterexampleDescription),
-				"cost_tier":             str("Optional complexity/cost routing tier (auto-classified when omitted: read_only or recon/explore/audit/inventory/summary/extract/lint -> trivial; test/doc/fmt/config/chore without complex signals -> standard; unclassified untagged -> auto routes to flash-next): trivial (flash-lite; quota fallback: flash-next; balanced R1 anneal eligible), standard (flash-next primary; spillover: flash / pro), complex (pro / flash-next width-aware routing, annealing down to flash-next), or critical (pro-max / pro-next, offloading overflow to flash-next / pro)"),
-				"required_agent":        str("Optional required agent archetype (e.g. 'security-auditor', 'go-specialist'); restricts auto-dispatch, next_ready claims, and MarkWait steals to matching members"),
-				"reserve_for_agent":     str("Alias for required_agent"),
-				"capability_tags":       strArr("Optional required capability tags that an assigned worker must advertise"),
-				"owned_paths":           strArr("Optional exclusive shared-filesystem path leases (files or dir/** globs) preventing concurrent edits on the same file when parallel workers/integrators share workspace=inherit"),
-				"read_paths":            strArr("Optional shared-filesystem read-only path leases (compatible with review_pin and other concurrent readers)"),
-				"read_only":             boolP("Explicitly allow empty owned_paths on workspace=inherit child tasks"),
-				"heavy_compute":         boolP("Mark this task as CPU/RAM/disk-intensive (builds, race tests, benchmarks, fuzz, cross-compiles) for ScoreHost Mode A remote offloading (auto-inferred via InferHeavyCompute when omitted)"),
-				"outputs":               strArr("Output slot names (default ['output']; declare multiple slots like ['output', 'test_patch'] for contribution sub-slots)"),
-				"witnesses":             strArr("Required independent witness member names (e.g. ['verifier'])"),
-				"dissent_policy":        str("Witness dissent behavior: block_fast (default when >=2 witnesses), block (default when <2 witnesses), or record"),
-				"depends_on": map[string]any{
-					"type":        "array",
-					"description": "Upstream task dependencies pinned by exact SHA-256 TaskHandoff digest (accepts shorthand task-name strings like 't0_01' or objects with optional on_skip='continue')",
-					"items":       depItem,
-				},
-				"context_refs": map[string]any{
-					"type":        "array",
-					"description": "Non-blocking advisory upstream context references (task artifact slot or blackboard entry ID)",
-					"items":       contextRefItem,
-				},
-				"gate_dependencies": map[string]any{
-					"type":        "array",
-					"description": "AccordGate dependencies unlocking this task on a terminal Accord outcome",
-					"items":       gateDepItem,
-				},
-				"tasks": map[string]any{
-					"type":        "array",
-					"description": "Optional batch list of tasks (each with name, purpose, acceptance_criteria, an optional verification digest, cost_tier, heavy_compute, owned_paths, read_paths, read_only, outputs, witnesses, depends_on, context_refs, gate_dependencies, dissent_policy) anchored upfront via PlannedDependencies in <=256-task Nexum PlanRevisions",
-					"items":       taskBatchItem,
-				},
-			}),
+			Description: "Declare one task (name+purpose) or batch tasks[] (<=256/PlanRevision) with acceptance criteria, path leases, context_refs, outputs, dependencies, AccordGate deps, and witnesses.",
+			InputSchema: objDefs(map[string]any{
+				"depItem":        depItemDef,
+				"contextRefItem": contextRefDef,
+				"gateDepItem":    gateDepDef,
+				"taskItem":       taskItemDefCompact,
+			}, taskCreateTopProps),
 		},
 		{
 			Name:        "nex_task_claim",
-			Description: "Claim or assign generation-fenced Nexum TaskLease(s) (ProtocolVersionV2): single task_name, collision-free work-stealing via next_ready=true (optional task_prefix), or batch via claims[] (with optional per-item swarm_id). Enforces strict worker != witness independence and preserves multi-witness declarations.",
-			InputSchema: obj(map[string]any{
-				"swarm_id":          str("Optional swarm ID"),
-				"task_name":         str("Task name to lease (required for single-task mode unless next_ready=true or claims[] is provided)"),
-				"assignee":          str("Worker member name (defaults to caller)"),
-				"witness":           str("Optional single witness override (omit to preserve declared task witnesses)"),
-				"witnesses":         strArr("Optional plural independent witness member names"),
-				"witness_strategy":  str("Witness auto-selection strategy when task has no witnesses: least_loaded (default), cross_family (>=1 Anthropic + >=1 Google), round_robin, or all_verifiers"),
-				"witness_count":     intP("Optional number of independent witnesses to auto-select (default 2 for cross_family, 1 otherwise)"),
-				"next_ready":        boolP("Collision-free work-stealing: atomically claim the next ready unclaimed task (skips waiting_deps/waiting_gate)"),
-				"task_prefix":       str("Optional task name prefix filter when next_ready=true"),
-				"allow_multi_lease": boolP("Set true only to explicitly allow a dispatchable worker to hold multiple concurrent active task leases (default false enforces one active lease per worker)"),
-				"claims": map[string]any{
-					"type":        "array",
-					"description": "Batch list of task claims executed per target swarm",
-					"items": obj(map[string]any{
-						"swarm_id":          str("Optional per-item target swarm ID"),
-						"task_name":         str("Task name to lease (optional when next_ready=true)"),
-						"assignee":          str("Worker member name (defaults to caller or top-level assignee)"),
-						"witness":           str("Optional single witness override"),
-						"witnesses":         strArr("Optional plural independent witness member names"),
-						"witness_strategy":  str("Optional witness strategy: least_loaded, cross_family, round_robin, or all_verifiers"),
-						"witness_count":     intP("Optional witness count"),
-						"allow_multi_lease": boolP("Optional per-item override allowing multiple concurrent active leases on a worker"),
-						"next_ready":        boolP("Claim next ready unclaimed task"),
-						"task_prefix":       str("Optional task name prefix filter when next_ready=true"),
-					}),
-				},
-			}),
+			Description: "Claim generation-fenced Nexum TaskLease(s): single task_name, work-stealing next_ready=true, or batch claims[]. Optionally inline verified upstream depends_on artifacts via include_upstream_artifacts=true.",
+			InputSchema: objDefs(map[string]any{"claimItem": obj(stripDesc(claimItemProps()))}, claimTopProps),
 		},
 		{
 			Name:        "nex_work_report",
-			Description: "Submit a leased worker's deliverable into the content-addressed SHA-256 ArtifactStore and sign a Nexum ProtocolVersionV2 WorkReport with verified EvidenceManifest (attaching ChildSwarmProofRollups for delegated child swarms). Wakes required witnesses, reports remaining ready_tasks, and supports compound claim_next_ready=true or park=true (multi-swarm aware).",
+			Description: "Submit leased worker deliverable into content-addressed SHA-256 ArtifactStore and sign WorkReport, waking required witnesses. Supports compound claim_next_ready=true or park=true.",
 			Meta: map[string]any{
 				"antigravity/alwaysLoad":  true,
 				"openai/widgetAccessible": true,
 			},
 			InputSchema: obj(map[string]any{
-				"swarm_id":                str("Optional swarm ID"),
+				"swarm_id":                str("Swarm ID"),
 				"task_name":               str("Leased task name"),
-				"content":                 str("Deliverable text, or sha256:<owner digest> for reproduction, or the complete Concordia input JSON for aggregation. The server produces the reserved evidence slot."),
-				"slot":                    str("Output slot name (default 'output')"),
-				"additional_slots":        map[string]any{"type": "object", "description": "Optional secondary contribution slot_name -> content map", "additionalProperties": map[string]any{"type": "string"}},
+				"content":                 str("Deliverable text, sha256:<owner digest>, or Concordia JSON"),
+				"slot":                    str("Output slot (default 'output')"),
+				"additional_slots":        map[string]any{"type": "object", "description": "Secondary slot_name -> content map", "additionalProperties": map[string]any{"type": "string"}},
 				"media_type":              str("MIME type (default 'text/markdown')"),
-				"outcome":                 str("WorkOutcome: completed (default), attempted, failed_safely, or specification_defect_reported"),
-				"summary":                 str("Short 1-2 sentence summary shown on the Two-Plane board"),
-				"child_swarm_ids":         strArr("Optional child swarm IDs whose signed ChildSwarmProofRollups are attached (auto-attached from delegated tasks when omitted)"),
-				"auto_finish_children":    boolP("Automatically finish any active delegated child swarms owned by this task before computing rollups"),
-				"claim_next_ready":        boolP("Compound action: immediately claim the next ready unclaimed task after submitting this report"),
-				"task_prefix":             str("Optional task name prefix filter when claim_next_ready=true"),
-				"park":                    boolP("Compound action: park cleanly via MarkWaitMulti after submitting this report (or if claim_next_ready finds queue empty)"),
-				"wake_mode":               str("Wake mode when park=true: mentions (default for workers), events, or any"),
-				"protocol_version":        intP("Optional explicit Nexum Protocol version (2 or 3)"),
-				"streaming_seal_signed":   boolP("Seal deliverables into a cryptographic Nexum v3 hash-chained StreamingWorkReport stored in ArtifactStore"),
-				"streaming_final_summary": str("Optional final summary sealed into StreamingWorkReport.FinalSummary"),
+				"outcome":                 str("completed (default)|attempted|failed_safely|specification_defect_reported"),
+				"summary":                 str("Short 1-2 sentence board summary"),
+				"child_swarm_ids":         strArr("Child swarm IDs for ChildSwarmProofRollups"),
+				"auto_finish_children":    boolP("Finish active delegated child swarms before rollups"),
+				"claim_next_ready":        boolP("Claim next ready unclaimed task after reporting"),
+				"task_prefix":             str("Prefix filter when claim_next_ready=true"),
+				"park":                    boolP("Park via MarkWaitMulti after reporting"),
+				"wake_mode":               str("mentions (default)|events|any"),
+				"protocol_version":        intP("Nexum Protocol version (2 or 3)"),
+				"streaming_seal_signed":   boolP("Seal into Nexum v3 StreamingWorkReport"),
+				"streaming_final_summary": str("Final summary for StreamingWorkReport"),
 				"streaming_checkpoints": map[string]any{
 					"type":        "array",
-					"description": "Optional ordered WorkCheckpoint chunks [{content, summary?, timestamp?}] sealed via SealSigned",
+					"description": "Ordered WorkCheckpoint chunks",
 					"items": obj(map[string]any{
-						"content":   str("Checkpoint payload bytes"),
-						"summary":   str("Checkpoint step summary"),
-						"timestamp": str("Optional RFC3339Nano monotonic UTC timestamp"),
+						"content":   str("Checkpoint payload"),
+						"summary":   str("Step summary"),
+						"timestamp": str("RFC3339Nano UTC timestamp"),
 					}, "content"),
 				},
-				"streaming_report": map[string]any{
-					"type":        "object",
-					"description": "Optional pre-signed sealed nex.StreamingWorkReport verified strictly offline before storage",
-				},
-				"causal_stage_id":        str("Optional Nexum v3 CausalSoDGraph stage_id bound to this work report"),
-				"speculative_group":      str("Optional ProtocolSpecV3 speculative execution hedge group ID"),
-				"speculative_attempt_id": str("Optional speculative execution attempt ID"),
-				"speculative_winner":     boolP("Mark this attempt as the selected speculative winner"),
+				"streaming_report":       map[string]any{"type": "object", "description": "Pre-signed sealed StreamingWorkReport"},
+				"causal_stage_id":        str("Nexum v3 CausalSoDGraph stage_id"),
+				"speculative_group":      str("ProtocolSpecV3 hedge group ID"),
+				"speculative_attempt_id": str("Speculative attempt ID"),
+				"speculative_winner":     boolP("Mark selected speculative winner"),
 			}, "task_name", "content"),
 		},
 		{
 			Name:        "nex_witness_review",
-			Description: "Sign one or a batch (reviews[], optionally spanning multiple swarm_ids) of independent Nexum WitnessReviews on reported tasks. Setting dissent=true under dissent_policy=block|block_fast cryptographically prevents @coordinator from accepting without remediation. Supports 1-turn challenge_assessment and compound park=true (via MarkWaitMulti).",
-			InputSchema: obj(map[string]any{
-				"swarm_id":             str("Optional swarm ID"),
-				"expected_report_hash": str("Review only this signed report"),
-				"task_name":            str("Reported task name to witness-review (required for single-review mode)"),
-				"dissent":              boolP("true to dissent (blocks accept under dissent_policy=block|block_fast), false to approve"),
-				"assessment":           str("Evidence-cited verification assessment (hashed into WitnessReview; required for single-review mode)"),
-				"challenge_assessment": str("Optional 1-turn challenge calibration assessment (capped at 1 exchange per generation)"),
-				"protocol_version":     intP("Optional Nexum Protocol version (2 or 3)"),
-				"review_severity":      str("Optional Nexum v3 graded review severity: advisory | minor | major | critical | blocking"),
-				"review_score":         numP("Optional Nexum v3 confidence/quality score in [0.0, 1.0]"),
-				"challenge_digest":     str("Optional SHA-256 ChallengeDigest pinning ProtocolSpecV3, stage_id, and target_digest"),
-				"reviews": map[string]any{
-					"type":        "array",
-					"description": "Batch list of independent witness reviews (supporting optional per-item swarm_id) committed with coalesced coordinator wakes",
-					"items": obj(map[string]any{
-						"swarm_id":             str("Optional per-item target swarm ID"),
-						"task_name":            str("Reported task name to witness-review"),
-						"dissent":              boolP("true to dissent, false to approve"),
-						"assessment":           str("Evidence-cited verification assessment"),
-						"challenge_assessment": str("Optional 1-turn challenge calibration assessment"),
-						"protocol_version":     intP("Optional Nexum Protocol version (2 or 3)"),
-						"review_severity":      str("Optional Nexum v3 graded severity: advisory | minor | major | critical | blocking"),
-						"review_score":         numP("Optional Nexum v3 confidence/quality score in [0.0, 1.0]"),
-						"challenge_digest":     str("Optional SHA-256 ChallengeDigest"),
-					}, "task_name", "assessment"),
-				},
-				"park":      boolP("Compound action: park cleanly via MarkWaitMulti after submitting review(s)"),
-				"wake_mode": str("Wake mode when park=true: mentions (default), events, or any"),
-			}),
+			Description: "Sign one or a batch (reviews[]) of independent Nexum WitnessReviews. Blocking dissent prevents acceptance without remediation; supports challenge_assessment and compound park=true.",
+			InputSchema: objDefs(map[string]any{"reviewItem": obj(stripDesc(reviewItemProps()), "task_name", "assessment")}, reviewTopProps),
 		},
 		{
 			Name:        "nex_task_resolve",
-			Description: "Finalize one or a batch (tasks[] or accept_all_reviewed=true) of tasks as accept, reject, breach, incomplete, skip, cancel, or supersede (verifying TaskHandoff or signing TaskLifecycleReceipt offline). Supports superseded_by[] replacement lineage, cascade=true downstream dead-branch auto-bypass, NX-1 ReturnManifest disposition (continue | retry | renegotiate | refuse) and successor_specs[] SHA-256 ProtocolSpec IDs, plus atomic auto_reclaim=true (with optional reassign_to) or wake_assignee=true on reject.",
-			InputSchema: obj(map[string]any{
-				"swarm_id":            str("Optional swarm ID"),
-				"task_name":           str("Task name to finalize (required for single-task mode)"),
-				"outcome":             str("accept | reject | breach | incomplete | skip | cancel | supersede (required for single-task mode)"),
-				"superseded_by":       strArr("Optional replacement task names when outcome=supersede"),
-				"cascade":             boolP("Optional downstream dead-branch auto-bypass when outcome=skip|cancel|supersede"),
-				"disposition":         str("Optional ReturnManifest disposition: continue | retry | renegotiate | refuse"),
-				"successor_specs":     strArr("Optional 0..16 unique 64-char SHA-256 successor ProtocolSpec IDs proposed in ReturnManifest.SuccessorSpecs"),
-				"reason":              str("Resolution rationale (also applied as default reason for batch items / accept_all_reviewed)"),
-				"partial_content":     str("Optional partial artifact text when outcome=incomplete"),
-				"auto_reclaim":        boolP("When outcome=reject, atomically claim gen+1 lease and wake the worker in one call"),
-				"reassign_to":         str("Optional new worker member name when outcome=reject and auto_reclaim=true"),
-				"wake_assignee":       boolP("When outcome=reject without auto_reclaim, notify the previous assignee on the board"),
-				"accept_all_reviewed": boolP("Batch mode: accept all clean reviewed tasks where every required witness approved with zero blocking dissents"),
-				"dry_run":             boolP("Optional dry-run preview mode for skip | supersede | cancel: validates and simulates inside surgeryTx with zero mutations, returning would_affect, would_bypass, and effective_stats_before/after"),
-				"tasks": map[string]any{
-					"type":        "array",
-					"description": "Batch list of task resolutions committed with a single downstream unlock pass and state write",
-					"items": obj(map[string]any{
-						"task_name":       str("Task name to finalize"),
-						"outcome":         str("accept | reject | breach | incomplete | skip | cancel | supersede"),
-						"superseded_by":   strArr("Optional replacement task names when outcome=supersede"),
-						"cascade":         boolP("Optional downstream dead-branch auto-bypass when outcome=skip|cancel|supersede"),
-						"disposition":     str("Optional ReturnManifest disposition: continue | retry | renegotiate | refuse"),
-						"successor_specs": strArr("Optional 0..16 unique 64-char SHA-256 successor ProtocolSpec IDs"),
-						"reason":          str("Resolution rationale"),
-						"partial_content": str("Optional partial artifact text when outcome=incomplete"),
-						"auto_reclaim":    boolP("When outcome=reject, atomically claim gen+1 lease and wake assignee"),
-						"reassign_to":     str("Optional new assignee when auto_reclaim=true"),
-						"wake_assignee":   boolP("When outcome=reject without auto_reclaim, notify previous assignee"),
-					}, "task_name", "outcome"),
-				},
-			}),
+			Description: "Finalize one or a batch (tasks[] or accept_all_reviewed=true) of tasks as accept, reject, breach, incomplete, skip, cancel, or supersede with optional auto_reclaim, cascade, disposition, and dry_run.",
+			InputSchema: objDefs(map[string]any{"resolveItem": obj(stripDesc(resolveItemProps()), "task_name", "outcome")}, resolveTopProps),
 		},
 		{
 			Name:        "nex_task_mutate",
-			Description: "Perform consolidated mid-flight DAG surgery mutations (coordinator/planner): split (atomically decompose an unclaimed/waiting task into replacement subtasks and rewire downstream), rewire (replace/update depends_on with optional on_skip='continue' and gate_dependencies with DFS acyclicity & PlanRevision re-anchoring), update (edit owned_paths/read_paths/read_only/purpose/acceptance_criteria/required_witnesses/cost_tier/heavy_compute before claim), hold (place a task in waiting_hold or pause swarm-wide claiming with swarm_wide=true), or resume (re-evaluate live deps/gates or resume swarm-wide claiming).",
-			InputSchema: obj(map[string]any{
-				"swarm_id":            str("Optional swarm ID"),
-				"action":              enumStr("DAG surgery action: split | rewire | update | hold | resume", "split", "rewire", "update", "hold", "resume"),
-				"task_name":           str("Target task name (required for split, rewire, update, and per-task hold/resume)"),
-				"reason":              str("Optional rationale recorded on the commitment board and lifecycle receipt"),
-				"subtasks":            map[string]any{"type": "array", "description": "For split: replacement subtasks created atomically", "items": taskBatchItem},
-				"rewire_downstream":   boolP("For split: rewire downstream waiting_deps tasks from task_name to replacement subtasks (default true)"),
-				"rewire_to":           strArr("For split: explicit replacement subtask names that downstream tasks should depend on (defaults to terminal leaf subtasks)"),
-				"depends_on":          map[string]any{"type": "array", "description": "For rewire: replacement upstream task dependencies (shorthand task names or {task_name, input?, outcome?, slot?, on_skip?} objects)", "items": depItem},
-				"replace_depends_on":  boolP("For rewire: explicitly replace/clear depends_on even when empty"),
-				"gate_dependencies":   map[string]any{"type": "array", "description": "For rewire: replacement AccordGate dependencies (alias: gate_deps)", "items": gateDepItem},
-				"gate_deps":           map[string]any{"type": "array", "description": "Alias for gate_dependencies", "items": gateDepItem},
-				"replace_gate_deps":   boolP("For rewire: explicitly replace/clear gate_dependencies even when empty"),
-				"owned_paths":         strArr("For update: replacement exclusive owned_paths"),
-				"read_paths":          strArr("For update: replacement shared read_paths"),
-				"read_only":           boolP("For update: toggle read_only flag"),
-				"purpose":             str("For update: updated task purpose (re-anchors PlanRevision when registered)"),
-				"acceptance_criteria": str("For update: updated acceptance criteria (re-anchors PlanRevision when registered)"),
-				"required_witnesses":  strArr("For update: updated required witness names (alias: witnesses)"),
-				"cost_tier":           str("For update: updated cost_tier (trivial | standard | complex | critical)"),
-				"heavy_compute":       boolP("For update: updated heavy_compute flag"),
-				"swarm_wide":          boolP("For hold/resume: pause or resume swarm-wide auto-claiming/auto-dispatch instead of a single task"),
-				"dry_run":             boolP("Optional dry-run preview mode: validates and simulates inside surgeryTx with zero state/disk/board/wake mutations, returning would_affect, would_bypass, and effective_stats_before/after"),
+			Description: "Mid-flight DAG surgery (coordinator/planner): split, rewire, update, hold, or resume (with optional dry_run preview).",
+			InputSchema: objDefs(map[string]any{
+				"depItem":        depItemDef,
+				"contextRefItem": contextRefDef,
+				"gateDepItem":    gateDepDef,
+				"taskItem":       taskItemDefFull,
+			}, map[string]any{
+				"swarm_id":            str("Swarm ID"),
+				"action":              enumStr("split|rewire|update|hold|resume", "split", "rewire", "update", "hold", "resume"),
+				"task_name":           str("Target task name"),
+				"reason":              str("Audit rationale"),
+				"subtasks":            arrRef("taskItem", "Replacement subtasks for split"),
+				"rewire_downstream":   boolP("Rewire downstream tasks on split (default true)"),
+				"rewire_to":           strArr("Explicit leaf subtasks for downstream rewire"),
+				"depends_on":          arrRef("depItem", "Replacement depends_on for rewire"),
+				"replace_depends_on":  boolP("Clear/replace depends_on even when empty"),
+				"gate_dependencies":   arrRef("gateDepItem", "Replacement gate_dependencies for rewire"),
+				"gate_deps":           arrRef("gateDepItem", "Alias for gate_dependencies"),
+				"replace_gate_deps":   boolP("Clear/replace gate_dependencies even when empty"),
+				"owned_paths":         strArr("Updated owned_paths"),
+				"read_paths":          strArr("Updated read_paths"),
+				"read_only":           boolP("Updated read_only flag"),
+				"purpose":             str("Updated task purpose"),
+				"acceptance_criteria": str("Updated acceptance criteria"),
+				"required_witnesses":  strArr("Updated required witnesses (alias: witnesses)"),
+				"cost_tier":           str("Updated cost_tier (trivial|standard|complex|critical)"),
+				"heavy_compute":       boolP("Updated heavy_compute flag"),
+				"swarm_wide":          boolP("Pause/resume entire swarm on hold/resume"),
+				"dry_run":             boolP("Preview surgeryTx with zero state mutations"),
 			}, "action"),
 		},
 		{
 			Name:        "nex_accord_open",
-			Description: "Open a collective Nexum Accord + AccordGate over pinned or deferred upstream TaskHandoffs and EvidenceProtocolBundles. Supports privacy=public (optionally allow_proposals=true with closure/min/deadline guards) or privacy=sealed_paillier (CDS94 anti-groupthink homomorphic tally; requires fixed genesis options), domain sub-committees (subcommittee_members / derive_from_tasks, up to 255 voters), overridable/role-gated vetoes, all 12 OptionGuard predicates (all_of/any_of), TaskSpec/ProtocolSpec/Disposition OptionBindings, auto_actuate_binding=true offline-verified actuation, and allow_successors/successor_specs.",
-			InputSchema: obj(map[string]any{
-				"swarm_id":                  str("Optional swarm ID"),
+			Description: "Open a collective Nexum Accord + AccordGate (public, sealed_paillier, two_phase_sealed, or threshold_paillier) with sub-committees, evidence tasks/protocols, guards, bindings, vetoes, and auto-actuation.",
+			InputSchema: objDefs(map[string]any{
+				"roleReq":           roleReqDef,
+				"evidencePredicate": evidencePredicateDef,
+				"optionGuard":       optionGuardDef,
+				"optionBinding":     optionBindingDef,
+			}, map[string]any{
+				"swarm_id":                  str("Swarm ID"),
 				"gate_id":                   str("Unique Accord gate slug"),
 				"purpose":                   str("Decision question"),
-				"domain":                    str("Optional domain scope label for sub-committee Accords"),
-				"privacy":                   str("public (default), sealed_paillier, two_phase_sealed (Nexum v3 commit-reveal+Paillier), or threshold_paillier ((t,n)-Threshold Paillier DKG)"),
-				"ballot_mode":               str("single_choice (default) or approval"),
-				"allow_proposals":           boolP("Allow dynamic nex_accord_propose options (supported on public and v3 two_phase_sealed/threshold_paillier Accords)"),
-				"require_proposal_close":    boolP("When allow_proposals=true, require @coordinator to close/freeze proposals before voting opens"),
-				"min_proposals":             intP("When allow_proposals=true, minimum newly proposed options before voting opens"),
-				"proposal_deadline_seconds": intP("When allow_proposals=true, seconds before proposal window allows early voting"),
-				"proposal_close_at":         intP("Optional Nexum v3 two-phase proposal freeze cutoff timestamp"),
-				"threshold_enabled":         boolP("Enable non-custodial (t,n)-Threshold Paillier DKG tallying (implied by privacy=threshold_paillier or threshold>=2)"),
-				"threshold":                 intP("Threshold t (>=2) verified authority partial decryptions required to tally"),
-				"threshold_authorities":     strArr("Member names or authority IDs serving as independent threshold key custodians"),
-				"threshold_bits":            intP("Paillier modulus bit width for (t,n) threshold DKG (e.g. 3072 or 4096)"),
-				"paillier_bits":             intP("Optional Paillier modulus bit width"),
-				"threshold_public_bundle": map[string]any{
-					"type":        "object",
-					"description": "Optional externally supplied pure-public ThresholdPublicBundle ({public_key, threshold, authorities}) with zero single-host private key custody",
-				},
-				"allow_veto":            boolP("Enable bounded evidence-cited blocking vetoes"),
-				"veto_overridable":      boolP("Enable overridable vetoes (requires override_weight > min_approval_weight)"),
-				"override_weight":       intP("Approval weight needed to override a veto when veto_overridable=true"),
-				"veto_allowed_roles":    strArr("Domain roles permitted to cast vetoes (empty = all voters)"),
-				"veto_require_evidence": boolP("Require veto_evidence_ids citing attested evidence (defaults true when evidence_tasks or evidence_protocols non-empty)"),
-				"max_vetoes_per_actor":  intP("Maximum vetoes per voter (default 1)"),
-				"auto_resolve":          boolP("Automatically resolve once all voters cast ballots and all deferred evidence is attested (default true)"),
-				"auto_actuate_binding":  boolP("When decided, run offline VerifyAccordBundle + Authorize*FromAccord and actuate WinningBinding (create task/protocol or apply disposition)"),
-				"allow_successors":      boolP("Enable NX-1 AuthorizeSuccessorsFromAccord / CreateSuccessorsFromAccord actuation against attested ReturnManifest.SuccessorSpecs"),
-				"successor_specs": map[string]any{
-					"type":        "array",
-					"description": "Optional 1..16 v2 ProtocolSpec objects authorized when allow_successors=true and a BindingDisposition(continue|retry) option wins",
-					"items":       map[string]any{"type": "object"},
-				},
-				"voters":                   strArr("Active member names authorized to vote (cannot include independent resolver @coordinator; optional when subcommittee_members or derive_from_tasks is provided; up to 255 voters)"),
-				"subcommittee_members":     strArr("Optional domain sub-committee voter member names (alternative/union with voters; clamped 1..255 non-coordinators)"),
-				"derive_from_tasks":        strArr("Optional task names whose workers & witnesses automatically populate sub-committee voters (1..255 non-coordinators)"),
-				"reveal_rationale_authors": boolP("For sealed_paillier Accords: false (default) omits author/hash/salt and CSPRNG-shuffles released rationales; true attributes authors post-tally"),
-				"weights":                  map[string]any{"type": "object", "description": "Optional voter_name -> integer weight map"},
-				"voter_roles":              map[string]any{"type": "object", "description": "Optional voter_name -> string[] domain roles map"},
-				"mandatory_roles":          map[string]any{"type": "array", "description": "Global RoleRequirements that winning options must satisfy", "items": roleReqItem},
-				"evidence_tasks":           strArr("Upstream task names to attest immediately if finalized, or declare as deferred EvidenceSlots (attested later via nex_accord_attest or task finalization)"),
+				"domain":                    str("Sub-committee domain label"),
+				"privacy":                   str("public (default)|sealed_paillier|two_phase_sealed|threshold_paillier"),
+				"ballot_mode":               str("single_choice (default)|approval"),
+				"allow_proposals":           boolP("Allow dynamic nex_accord_propose options"),
+				"require_proposal_close":    boolP("Require coordinator proposal close before voting"),
+				"min_proposals":             intP("Min newly proposed options before voting"),
+				"proposal_deadline_seconds": intP("Proposal window deadline seconds"),
+				"proposal_close_at":         intP("v3 two-phase proposal freeze timestamp"),
+				"threshold_enabled":         boolP("Enable (t,n)-Threshold Paillier DKG"),
+				"threshold":                 intP("Threshold t (>=2) partial decryptions"),
+				"threshold_authorities":     strArr("Independent threshold authority names/IDs"),
+				"threshold_bits":            intP("Paillier bit width for threshold DKG"),
+				"paillier_bits":             intP("Paillier modulus bit width"),
+				"threshold_public_bundle":   map[string]any{"type": "object", "description": "External pure-public ThresholdPublicBundle"},
+				"allow_veto":                boolP("Enable evidence-cited blocking vetoes"),
+				"veto_overridable":          boolP("Allow veto override via override_weight"),
+				"override_weight":           intP("Approval weight to override veto"),
+				"veto_allowed_roles":        strArr("Roles allowed to veto (empty=all)"),
+				"veto_require_evidence":     boolP("Require veto_evidence_ids citing attested evidence"),
+				"max_vetoes_per_actor":      intP("Max vetoes per voter (default 1)"),
+				"auto_resolve":              boolP("Auto-resolve once all ballots & evidence ready (default true)"),
+				"auto_actuate_binding":      boolP("Actuate verified WinningBinding on decision"),
+				"allow_successors":          boolP("Authorize ReturnManifest.SuccessorSpecs on decision"),
+				"successor_specs":           map[string]any{"type": "array", "description": "1..16 v2 ProtocolSpec objects", "items": map[string]any{"type": "object"}},
+				"voters":                    strArr("Authorized non-coordinator voter names (up to 255)"),
+				"subcommittee_members":      strArr("Domain sub-committee voter names"),
+				"derive_from_tasks":         strArr("Derive voters from task workers & witnesses"),
+				"reveal_rationale_authors":  boolP("Sealed rationale attribution (default false = anonymous shuffle)"),
+				"weights":                   map[string]any{"type": "object", "description": "voter_name -> int weight"},
+				"voter_roles":               map[string]any{"type": "object", "description": "voter_name -> string[] domain roles"},
+				"mandatory_roles":           arrRef("roleReq", "Global RoleRequirements"),
+				"evidence_tasks":            strArr("Attested or deferred upstream evidence task names"),
 				"evidence_protocols": map[string]any{
 					"type":        "array",
-					"description": "Optional upstream EvidenceProtocolBundle slots (string protocol_id/task_name or {id?, protocol_id?, task_name?, expected_head?, expected_authority?})",
+					"description": "EvidenceProtocolBundle slots (string or object)",
 					"items": map[string]any{
 						"oneOf": []any{
 							map[string]any{"type": "string"},
 							obj(map[string]any{
 								"id":                 str("EvidenceSlot ID"),
-								"protocol_id":        str("64-char hex v2 ProtocolID"),
-								"task_name":          str("Alternative to protocol_id: swarm task name whose ProtocolID is bound"),
-								"expected_head":      str("Optional pinned terminal Protocol head SHA-256"),
-								"expected_authority": str("Optional expected protocol initiator member name or 64-char pub ID"),
+								"protocol_id":        str("64-hex ProtocolID"),
+								"task_name":          str("Task name backing ProtocolID"),
+								"expected_head":      str("Pinned terminal head SHA-256"),
+								"expected_authority": str("Expected initiator name or 64-hex ID"),
 							}),
 						},
 					},
 				},
-				"quorum":                     intP("Minimum voter participation count"),
-				"min_participation_weight":   intP("Minimum participating voter weight"),
-				"min_approval_count":         intP("Minimum approving voter count for a winning option"),
-				"min_approval_weight":        intP("Minimum winning approval weight"),
-				"min_approval_margin_weight": intP("Minimum approval weight margin over runner-up option"),
-				"tie_break":                  str("deadlock (default), lowest_priority, fewest_dissents, or lexicographic_id"),
+				"quorum":                     intP("Min participating voter count"),
+				"min_participation_weight":   intP("Min participating weight"),
+				"min_approval_count":         intP("Min approving voter count"),
+				"min_approval_weight":        intP("Min winning approval weight"),
+				"min_approval_margin_weight": intP("Min margin weight over runner-up"),
+				"tie_break":                  str("deadlock (default)|lowest_priority|fewest_dissents|lexicographic_id"),
 				"options": map[string]any{
 					"type":        "array",
 					"description": "Competing candidate options",
 					"items": obj(map[string]any{
-						"id":                         str("Option slug (e.g. approve, revise, option_a)"),
-						"title":                      str("Human-readable title"),
-						"disposition":                str("Optional disposition (continue, remediate, retry, hold, refuse, renegotiate)"),
-						"require_evidence_tasks":     strArr("Optional evidence task names guarded on this option"),
-						"require_accepted":           boolP("Guard: required evidence tasks must have outcome=accepted"),
-						"require_no_witness_dissent": boolP("Guard: fails closed on witness dissent or incomplete handoffs"),
-						"extra_mandatory_roles":      strArr("Optional extra domain role names required specifically for this option"),
+						"id":                         str("Option slug"),
+						"title":                      str("Option title"),
+						"disposition":                str("continue|remediate|retry|hold|refuse|renegotiate"),
+						"require_evidence_tasks":     strArr("Guarded evidence task names"),
+						"require_accepted":           boolP("Require evidence tasks accepted"),
+						"require_no_witness_dissent": boolP("Fail closed on witness dissent"),
+						"extra_mandatory_roles":      strArr("Extra required role names"),
 					}, "id"),
 				},
-				"option_guards": map[string]any{
-					"type":                 "object",
-					"description":          "Optional option_id -> OptionGuard ({all_of, any_of}) supporting all 12 Nexum GuardOps",
-					"additionalProperties": optionGuardSchema,
-				},
-				"option_bindings": map[string]any{
-					"type":                 "object",
-					"description":          "Optional option_id -> OptionBinding ({kind: disposition|task_spec|protocol_spec, ...})",
-					"additionalProperties": optionBindingSchema,
-				},
-				"option_extra_mandatory_roles": map[string]any{
-					"type":        "object",
-					"description": "Optional option_id -> RoleRequirement[] ({role, min_approvals, min_weight}) for rich per-option role thresholds",
-					"additionalProperties": map[string]any{
-						"type":  "array",
-						"items": roleReqItem,
-					},
-				},
+				"option_guards":                map[string]any{"type": "object", "description": "option_id -> OptionGuard", "additionalProperties": ref("optionGuard")},
+				"option_bindings":              map[string]any{"type": "object", "description": "option_id -> OptionBinding", "additionalProperties": ref("optionBinding")},
+				"option_extra_mandatory_roles": map[string]any{"type": "object", "description": "option_id -> RoleRequirement[]", "additionalProperties": arrRef("roleReq", "")},
 			}, "gate_id", "purpose"),
 		},
 		{
 			Name:        "nex_accord_propose",
-			Description: "Propose a new candidate option (optionally with OptionGuard, OptionBinding, and extra_mandatory_roles) on an open public Accord with allow_proposals=true, OR set close_proposals=true (coordinator only) to close the proposal window and open voting.",
-			InputSchema: obj(map[string]any{
-				"swarm_id":                   str("Optional swarm ID"),
-				"gate_id":                    str("Open public Accord gate_id"),
-				"id":                         str("New option slug (required unless close_proposals=true)"),
-				"title":                      str("Human-readable option title"),
-				"disposition":                str("Optional disposition (continue, remediate, retry, hold, refuse, renegotiate)"),
-				"require_evidence_tasks":     strArr("Optional evidence task names guarded on this option"),
-				"require_accepted":           boolP("Guard shorthand: required evidence tasks must have outcome=accepted"),
-				"require_no_witness_dissent": boolP("Guard shorthand: fail closed on witness dissent"),
-				"guard":                      optionGuardSchema,
-				"binding":                    optionBindingSchema,
-				"extra_mandatory_roles":      map[string]any{"type": "array", "description": "Optional extra RoleRequirements ({role, min_approvals, min_weight}) or role name strings required for this option", "items": roleReqItem},
-				"close_proposals":            boolP("Coordinator only: close/freeze the dynamic proposal window on gate_id and wake voters"),
-				"freeze_proposals":           boolP("Coordinator only: freeze v3 TwoPhaseSealed/Threshold proposals (alias for close_proposals) and commit FreezeOptionsCommitment"),
-				"reason":                     str("Optional rationale note when close_proposals=true"),
+			Description: "Propose a candidate option on an open Accord with allow_proposals=true, or set close_proposals=true/freeze_proposals=true (coordinator) to freeze proposals.",
+			InputSchema: objDefs(map[string]any{
+				"roleReq":           roleReqDef,
+				"evidencePredicate": evidencePredicateDef,
+				"optionGuard":       optionGuardDef,
+				"optionBinding":     optionBindingDef,
+			}, map[string]any{
+				"swarm_id":                   str("Swarm ID"),
+				"gate_id":                    str("Open Accord gate_id"),
+				"id":                         str("New option slug"),
+				"title":                      str("Option title"),
+				"disposition":                str("continue|remediate|retry|hold|refuse|renegotiate"),
+				"require_evidence_tasks":     strArr("Guarded evidence task names"),
+				"require_accepted":           boolP("Require evidence tasks accepted"),
+				"require_no_witness_dissent": boolP("Fail closed on witness dissent"),
+				"guard":                      ref("optionGuard"),
+				"binding":                    ref("optionBinding"),
+				"extra_mandatory_roles":      arrRef("roleReq", "Extra RoleRequirements or role names"),
+				"close_proposals":            boolP("Coordinator: close proposal window"),
+				"freeze_proposals":           boolP("Coordinator: freeze v3 proposals (alias)"),
+				"reason":                     str("Close/freeze rationale"),
 			}, "gate_id"),
 		},
 		{
 			Name:        "nex_accord_vote",
-			Description: "Cast a signed ballot (automatically Paillier+CDS94 encrypted on sealed Accords) and/or a bounded evidence-cited veto on an open Accord. Auto-infers gate_id when omitted and exactly one Accord is open. Supports compound park=true.",
+			Description: "Cast a signed ballot (Paillier+CDS94 on sealed Accords) and/or evidence-cited veto on an open Accord. Auto-infers gate_id when 1 Accord is open; supports park=true.",
 			InputSchema: obj(map[string]any{
-				"swarm_id":          str("Optional swarm ID"),
-				"gate_id":           str("Accord gate_id (auto-inferred when omitted and exactly 1 Accord is open)"),
-				"option_id":         str("Chosen option slug (shorthand for single choice)"),
-				"position":          str("approve (default), dissent, or abstain"),
-				"choices":           map[string]any{"type": "object", "description": "Optional full option_id -> approve|dissent|abstain map"},
-				"finalize_ballot":   boolP("For ballot_mode='approval': explicitly mark this voter's ballot complete for auto_resolve (default true for choices{} map, false for single option_id shorthand until all options voted or finalize_ballot=true)"),
-				"veto_option_id":    str("Optional option slug to issue a blocking evidence-cited veto against"),
-				"veto_evidence_ids": strArr("Evidence task names cited by the veto"),
-				"veto_reason":       str("Optional explicit plaintext reason for veto_option_id (kept strictly separate from sealed ballot rationale so veto cards never leak sealed ballot reasoning pre-tally)"),
+				"swarm_id":          str("Swarm ID"),
+				"gate_id":           str("Accord gate_id (inferred if 1 open)"),
+				"option_id":         str("Chosen option slug"),
+				"position":          str("approve (default)|dissent|abstain"),
+				"choices":           map[string]any{"type": "object", "description": "option_id -> approve|dissent|abstain map"},
+				"finalize_ballot":   boolP("Mark approval ballot complete for auto_resolve"),
+				"veto_option_id":    str("Option slug to veto"),
+				"veto_evidence_ids": strArr("Attested evidence task IDs cited by veto"),
+				"veto_reason":       str("Plaintext veto reason (kept separate from sealed rationale)"),
 				"rationale":         str("Concise evidence-backed rationale"),
-				"park":              boolP("Compound action: park cleanly via MarkWaitMulti after casting ballot"),
-				"wake_mode":         str("Wake mode when park=true: mentions (default), events, or any"),
+				"park":              boolP("Park via MarkWaitMulti after voting"),
+				"wake_mode":         str("mentions (default)|events|any"),
 			}, "rationale"),
 		},
 		{
 			Name:        "nex_accord_resolve",
-			Description: "Resolve an open Accord deterministically (computing homomorphic GMR Paillier proof for sealed Accords, or contributing/finalizing non-custodial (t,n)-Threshold Paillier partial decryptions), verify AccordBundle offline, and unlock downstream AccordGate tasks. Raft/HotStuff BFT EpochCommit anchoring requires authority-held signers through the Go engine API.",
+			Description: "Resolve an open Accord deterministically (including GMR Paillier or (t,n)-Threshold partial decryptions), verify AccordBundle offline, and unlock downstream AccordGates.",
 			InputSchema: obj(map[string]any{
-				"swarm_id":                   str("Optional swarm ID"),
-				"gate_id":                    str("Accord gate_id to resolve or contribute a threshold partial for"),
+				"swarm_id":                   str("Swarm ID"),
+				"gate_id":                    str("Accord gate_id"),
 				"reason":                     str("Resolution note"),
-				"prepare_threshold_snapshot": boolP("Return the frozen pure-public TwoPhaseThresholdSnapshot for off-host authority partial decryption without mutating state"),
-				"contribute_partial":         boolP("Threshold authority only: compute & submit only caller's own isolated Chaum-Pedersen partial decryption toward (t,n) quorum"),
-				"threshold_partial": map[string]any{
-					"type":        "object",
-					"description": "Optional externally computed TwoPhaseThresholdPartialDecryption submitted toward (t,n) threshold quorum",
-				},
+				"prepare_threshold_snapshot": boolP("Return frozen public TwoPhaseThresholdSnapshot without mutating state"),
+				"contribute_partial":         boolP("Authority: submit caller's isolated Chaum-Pedersen partial decryption"),
+				"threshold_partial":          map[string]any{"type": "object", "description": "External TwoPhaseThresholdPartialDecryption"},
 			}, "gate_id"),
 		},
 		{
 			Name:        "nex_accord_attest",
-			Description: "Attest a finalized upstream TaskHandoff or EvidenceProtocolBundle onto an open Accord whose EvidenceSlot was declared upfront for deferred attestation (coordinator only). Automatically resolves the Accord when auto_resolve=true and all ballots + deferred evidence are ready.",
+			Description: "Attest a finalized upstream TaskHandoff or EvidenceProtocolBundle onto a deferred Accord EvidenceSlot (coordinator only).",
 			InputSchema: obj(map[string]any{
-				"swarm_id":    str("Optional swarm ID"),
+				"swarm_id":    str("Swarm ID"),
 				"gate_id":     str("Open Accord gate_id"),
-				"task_name":   str("Finalized upstream task name matching a declared deferred evidence_tasks (or task-backed evidence_protocols) slot"),
-				"evidence_id": str("Optional EvidenceProtocolBundle slot ID to attest"),
-				"protocol_id": str("Optional 64-char hex ProtocolID matching a declared evidence_protocols slot"),
+				"task_name":   str("Finalized task name matching deferred evidence slot"),
+				"evidence_id": str("EvidenceProtocolBundle slot ID"),
+				"protocol_id": str("64-hex ProtocolID matching slot"),
 			}, "gate_id"),
 		},
 		{
 			Name:        "nex_codex",
-			Description: "Keep one signed record per writer in a local, in-memory Codex session. The coordinator opens and closes the session. Writers put their own records. Participants and the coordinator can get records. Use status to inspect the session. Only get returns a value.",
+			Description: "Keep one immutable signed UTF-8 record (1..8192 B) per writer in a local in-memory Codex session (coordinator opens/closes; writers put; participants/coordinator get).",
 			Meta:        map[string]any{"antigravity/alwaysLoad": true},
 			InputSchema: obj(map[string]any{
 				"swarm_id": str("Active local swarm ID"),
-				"action":   enumStr("Open, inspect, write, read or close a session", "open", "status", "put", "get", "close"),
-				"writers":  strArr("Exact swarm member names invited to write, required for open"),
-				"session":  str("Session ID returned by open or status, required for put, get and close"),
-				"writer":   str("Exact name of the member whose record to read, required for get"),
-				"value":    map[string]any{"type": "string", "minLength": 1, "maxLength": swarm.MaxCodexValueBytes, "description": "UTF-8 text of 1–8192 bytes, required for put. Retrying identical text is safe. A different value cannot replace it."},
+				"action":   enumStr("Session action", "open", "status", "put", "get", "close"),
+				"writers":  strArr("Exact invited writer member names (for open)"),
+				"session":  str("Session ID (for put/get/close)"),
+				"writer":   str("Target writer name (for get)"),
+				"value":    map[string]any{"type": "string", "minLength": 1, "maxLength": swarm.MaxCodexValueBytes, "description": "UTF-8 text 1..8192 B (for put; immutable)"},
 			}, "swarm_id", "action"),
 		},
 		{
 			Name:        "nex_fari",
-			Description: "Exchange signed, private Fari frames (fari/stream/v1) with another active swarm member. Active local threads outside a Scriptum draft persist encrypted across daemon restarts unless NECTERE_FARI_DURABLE=0; remote and draft threads stay in memory. Remote attachments and enabled worker or review assignments require a negotiated Fari connection. A remote task can use this tool only for its assigned swarm while the task runs. Limits: up to 4096 tokens or UTF-8 bytes per frame, 65536 tokens per multipart stream, 2048 threads and 65536 frames per swarm. Use inbox to discover your threads (including each thread's acked cursor), read to fetch frames, or send to speak. A frame grants no approval or authority.",
+			Description: "Exchange signed private Fari frames (fari/stream/v1) with an active swarm member (up to 4096 tokens/bytes per frame, 65536 tokens/stream, 2048 threads, 65536 frames/swarm). Use inbox, read, or send; frames grant no authority.",
 			Meta:        map[string]any{"antigravity/alwaysLoad": true},
 			InputSchema: obj(map[string]any{
-				"swarm_id": str("Active local, attached remote or assigned task swarm ID"),
-				"action":   enumStr("List threads, read a thread, or send a frame", "inbox", "read", "send"),
-				"peer":     str("Other member's name, required for read and send"),
-				"kind":     enumStr("Required for send. Use say for a statement, which to ask about a peer's frame, or clarify to answer", "say", "part", "end", "cancel", "which", "clarify", "echo", "teach", "refer"),
-				"text":     str("Plain UTF-8 text, up to 4096 bytes per frame. Omit when using tokens"),
+				"swarm_id": str("Active local, attached remote, or assigned task swarm ID"),
+				"action":   enumStr("List threads, read, or send", "inbox", "read", "send"),
+				"peer":     str("Peer member name (for read/send)"),
+				"kind":     enumStr("Frame kind for send", "say", "part", "end", "cancel", "which", "clarify", "echo", "teach", "refer"),
+				"text":     str("Plain UTF-8 text (up to 4096 bytes)"),
 				"tokens": map[string]any{
 					"type": "array", "maxItems": fari.MaxTokensV1,
 					"items":       map[string]any{"type": "integer", "minimum": 0, "maximum": 65535},
-					"description": "Fari vocabulary tokens in place of text, up to 4096 per frame (65536 per assembled multipart stream)",
+					"description": "Fari tokens (up to 4096/frame, 65536/stream)",
 				},
-				"reply_to":  str("Frame ID to cite, including the previous part for a continuation or a which frame for clarify"),
-				"task_name": str("Optional Scriptum task shared by both participants"),
-				"decision":  str("Optional signed Scriptum proposal ID to discuss. Requires task_name"),
-				"after_seq": map[string]any{"type": "integer", "minimum": 0, "description": "Read frames strictly after this sequence number. Also cumulatively acknowledges frames up to this number (reported as acked by inbox). Pass next_after_seq from the previous page, or acked after a restart, to continue."},
-				"limit":     map[string]any{"type": "integer", "minimum": 0, "maximum": swarm.MaxFariReadLimit, "description": "Maximum frames to read (default 256, max 1024). Pages also stop at 4 MiB of JSON. A next_after_seq value means more frames are available."},
+				"reply_to":     str("Cited frame ID (continuation or which frame)"),
+				"task_name":    str("Shared Scriptum task name"),
+				"decision":     str("Signed Scriptum proposal ID (requires task_name)"),
+				"after_seq":    map[string]any{"type": "integer", "minimum": 0, "description": "Read frames strictly after seq (also acks up to seq)"},
+				"limit":        map[string]any{"type": "integer", "minimum": 0, "maximum": swarm.MaxFariReadLimit, "description": "Max frames (default 256, max 1024)"},
+				"unread_only":  boolP("Read only unacked frames starting at caller acked cursor and advance cursor"),
+				"wait_seconds": map[string]any{"type": "integer", "minimum": 0, "maximum": swarm.MaxFariWaitSeconds, "description": "Long-poll wait up to 30s for new frames (wakes immediately)"},
 			}, "swarm_id", "action"),
 		},
 		{
 			Name:        "nex_board_post",
-			Description: "Post a Discussion Plane message with optional @mentions, scoped channel/thread_id/intent/ttl_hops routing, silent=true (zero wakes for crisp 1-line check-ins), explicit notify[] targets, and optional task/accord links.",
+			Description: "Post a Discussion Plane message with optional @mentions, channel/thread_id/intent/ttl_hops routing, silent=true (zero wakes), and notify[] targets.",
 			InputSchema: obj(map[string]any{
-				"swarm_id":       str("Optional swarm ID"),
-				"text":           str("Message content with optional @member or @all mentions"),
-				"task_name":      str("Optional linked task name"),
-				"accord_gate_id": str("Optional linked Accord gate_id"),
-				"channel":        str("Optional scoped channel name (e.g. contracts, hazards, task:<name>, domain:<name>)"),
-				"thread_id":      str("Optional thread slug for server-monotonic ttl_hops tracking"),
-				"intent":         str("Optional routing intent: fyi (default; alias: status), contract (auto-targets contracts channel; alias: handoff), request_reply (alias: question), or critique (alias: blocker)"),
-				"ttl_hops":       intP("Optional remaining hop budget (0..6; default 2 for thread root; server enforces monotonic decrement and downgrades to silent=true at 0)"),
-				"silent":         boolP("Post without waking any parked members (delivered passively on subscribed channels)"),
-				"notify":         strArr("Explicit member names to wake (overrides implicit @mention fan-out unless silent=true)"),
+				"swarm_id":       str("Swarm ID"),
+				"text":           str("Message text with optional @member/@all"),
+				"task_name":      str("Linked task name"),
+				"accord_gate_id": str("Linked Accord gate_id"),
+				"channel":        str("Scoped channel (contracts, hazards, task:<name>, domain:<name>)"),
+				"thread_id":      str("Thread slug for monotonic ttl_hops"),
+				"intent":         str("fyi (default)|contract|request_reply|critique"),
+				"ttl_hops":       intP("Hop budget 0..6 (default 2; silent at 0)"),
+				"silent":         boolP("Deliver passively without waking peers"),
+				"notify":         strArr("Explicit member names to wake"),
 			}, "text"),
 		},
 		{
 			Name:        "nex_board_read",
-			Description: "Read Discussion Plane messages and Nexum Commitment Cards (leases, SHA-256 reports, witness reviews, Accords) with unread-aware defaults, author/task/accord/channel/thread/intent/kind/action/mention filters, format=compact|full|digest, optional artifact previews, and explicit mode/truncation/cursor metadata. Advances your LastReadSeq cursor ONLY on unfiltered reads (filtered reads—including channel/thread/intent filters—never advance LastReadSeq; tail mode advances to head_seq; forward mode advances only to the last returned entry seq).",
+			Description: "Read Discussion Plane messages and Commitment Cards with unread-aware defaults, filters, format=compact|full|digest, and previews. Advances LastReadSeq ONLY on unfiltered reads.",
 			Meta: map[string]any{
 				"antigravity/alwaysLoad":  true,
 				"openai/widgetAccessible": true,
 			},
 			InputSchema: obj(map[string]any{
-				"swarm_id":        str("Optional swarm ID"),
-				"since_seq":       intP("Return entries strictly after this sequence number (0 from start; when >0, reads forward oldest-first and ignores tail=true)"),
-				"unread_only":     boolP("Only return entries strictly after your LastReadSeq (defaults to true when your cursor > 0 and since_seq/tail are omitted)"),
-				"author":          str("Optional filter by author name (filtered reads never advance LastReadSeq)"),
-				"task_name":       str("Optional filter by task name (filtered reads never advance LastReadSeq)"),
-				"accord_gate_id":  str("Optional filter by Accord gate_id (filtered reads never advance LastReadSeq)"),
-				"channel":         str("Optional filter by scoped channel name (filtered reads never advance LastReadSeq)"),
-				"thread_id":       str("Optional filter by thread_id (filtered reads never advance LastReadSeq)"),
-				"intent":          str("Optional filter by board intent: fyi, contract, request_reply, critique (filtered reads never advance LastReadSeq)"),
-				"kinds":           strArr("Optional filter by entry kinds: chat, commitment, system (filtered reads never advance LastReadSeq)"),
-				"actions":         strArr("Optional filter by entry actions e.g. post, work_reported, witness_reviewed (filtered reads never advance LastReadSeq)"),
-				"mention":         str("Optional filter by @mentioned member name or 'me' (filtered reads never advance LastReadSeq)"),
-				"format":          str("Output format: compact (default, capped entry text & lean StructuredContent), full, or digest (counts + pending_actions + mentions_for_me)"),
-				"include_preview": intP("Optional verified artifact preview length (chars) attached to work_reported entries"),
-				"limit":           intP("Max entries to return (default 50, max 1000)"),
-				"tail":            boolP("When since_seq=0, return the latest `limit` entries instead of oldest-first (defaults to true when since_seq=0 and not unread_only; set false for oldest-first forward paging; ignored/falls back to forward mode when since_seq>0)"),
+				"swarm_id":        str("Swarm ID"),
+				"since_seq":       intP("Return entries strictly after seq (0 from start; >0 forces forward mode)"),
+				"unread_only":     boolP("Only entries after LastReadSeq"),
+				"author":          str("Filter by author"),
+				"task_name":       str("Filter by task_name"),
+				"accord_gate_id":  str("Filter by Accord gate_id"),
+				"channel":         str("Filter by channel"),
+				"thread_id":       str("Filter by thread_id"),
+				"intent":          str("Filter by intent: fyi|contract|request_reply|critique"),
+				"kinds":           strArr("Filter by kinds: chat|commitment|system"),
+				"actions":         strArr("Filter by actions (post, work_reported, witness_reviewed)"),
+				"mention":         str("Filter by @mentioned member or 'me'"),
+				"format":          str("compact (default)|full|digest"),
+				"include_preview": intP("Artifact preview length (chars) on work_reported"),
+				"limit":           intP("Max entries (default 50, max 1000)"),
+				"tail":            boolP("When since_seq=0 return latest limit entries; ignored when since_seq>0 (forward mode)"),
 			}),
 		},
 		{
 			Name:        "nex_artifact_read",
-			Description: "Read and SHA-256 verify one or a batch (task_names[]/digests[], optionally carrying per-item swarm_id) of task artifacts stored in content-addressed ArtifactStore(s) (supports exact 64-char SHA-256 digest, unique 12+ char hex prefix, deterministic slot lookup, and offset/max_bytes slicing; works even for read-only verifiers).",
+			Description: "Read and SHA-256 verify one or a batch (task_names[]/digests[]) of task artifacts with optional slot and offset/max_bytes slicing.",
 			InputSchema: obj(map[string]any{
-				"swarm_id":   str("Optional swarm ID"),
-				"digest":     str("64-char hex SHA-256 artifact digest or unique 12+ char hex prefix"),
-				"task_name":  str("Alternative to digest: read the deterministic primary (or slot) artifact of a reported/finalized task"),
-				"slot":       str("Optional output slot name when reading by task_name/task_names (defaults to task's primary output slot)"),
-				"task_names": taskNameOrItemSchema,
-				"digests":    digestOrItemSchema,
-				"max_bytes":  intP("Optional max bytes to return per artifact (default 65536; pass -1 for unbounded)"),
-				"offset":     intP("Optional starting byte offset when slicing a large artifact"),
+				"swarm_id":       str("Swarm ID"),
+				"digest":         str("64-hex SHA-256 digest or 12+ prefix"),
+				"task_name":      str("Task name to read artifact for"),
+				"slot":           str("Output slot (default primary)"),
+				"task_names":     taskNameOrItemSchema,
+				"digests":        digestOrItemSchema,
+				"max_bytes":      intP("Max bytes per artifact (default 65536; -1 unbounded)"),
+				"offset":         intP("Starting byte offset"),
+				"include_diff":   boolP("Attach bounded owned_paths git diff"),
+				"diff_max_bytes": intP("Max diff bytes (default 16384; max 65536)"),
 			}),
 		},
 		{
 			Name:        "nex_wait",
-			Description: "Park cleanly in zero-token idle state until woken by an @mention, Nexum task/review commitment, or Accord ballot request. When swarm_id is omitted (when enrolled in >1 active swarm) or set to \"all\", atomically checks and parks across all active swarms via MarkWaitMulti (WakeModeEvents on child swarms, WakeModeMentions on parents). Refuses to park with parked=false, has_blocking=true when actionable work or a non-delegated active lease exists (pass allow_park_with_active_lease=true only when intentionally parking while holding a non-delegated active lease); delegated active leases with an active child swarm park cleanly with an advisory note. A Codex root coordinator with one active swarm stays in the current chat (parked=false). Use nex_swarm_status to wait for reports and deliver the final findings here. End your turn on parked=true.",
+			Description: "Park cleanly in zero-token idle state via MarkWaitMulti (swarm_id='all' when enrolled in >1 swarm). Refuses to park if actionable work or a non-delegated active lease exists. End turn on parked=true.",
 			Meta: map[string]any{
 				"antigravity/alwaysLoad":  true,
 				"openai/widgetAccessible": true,
 			},
 			InputSchema: obj(map[string]any{
-				"swarm_id":                     str("Optional swarm ID, or \"all\" to park across all active swarms (defaults to \"all\" when enrolled in >1 active swarm)"),
-				"wake_mode":                    str("mentions (default for workers), events (default for coordinator), or any"),
-				"allow_park_with_active_lease": boolP("Set true only when intentionally parking while holding a non-delegated active task lease (e.g. blocked on a peer); delegated active leases awaiting an active child swarm always park cleanly"),
+				"swarm_id":                     str("Swarm ID or 'all'"),
+				"wake_mode":                    str("mentions (worker default)|events (coordinator default)|any"),
+				"allow_park_with_active_lease": boolP("Allow parking while holding a non-delegated active lease"),
+				"blocked_on_pkg":               str("Go pkg waiting on before resume"),
+				"blocked_on_task":              str("Task name waiting on before resume"),
+				"blocked_on_member":            str("Member name waiting on before resume"),
+				"max_wait_sec":                 intP("Max wait seconds before auto-wake"),
 			}),
 		},
 		{
 			Name:        "nex_blackboard_put",
-			Description: "Append a tamper-evident SHA-256 hash-chained typed entry (finding, contract, hazard, or interface_reservation) to the swarm's Blackboard, optionally promoting into the immediate parent swarm and/or posting a passive silent channel notification.",
+			Description: "Append a SHA-256 hash-chained typed entry (finding|contract|hazard|interface_reservation) to the Blackboard with optional parent promotion and passive channel notify.",
 			InputSchema: obj(map[string]any{
-				"swarm_id":          str("Optional swarm ID"),
-				"kind":              str("BlackboardKind: finding | contract | hazard | interface_reservation"),
-				"domain":            str("Domain/module label (e.g. auth, db, mcp, api)"),
-				"title":             str("Short descriptive entry title"),
-				"body":              str("Detailed entry body / contract / finding"),
-				"id":                str("Optional caller-chosen unique entry ID (auto-generated when omitted)"),
-				"files":             strArr("Optional list of affected file paths or prefixes"),
-				"status":            str("Lifecycle status: open (default), confirmed, superseded, or resolved"),
-				"supersedes_id":     str("Optional prior entry ID superseded by this new entry"),
-				"evidence_ref":      str("Optional supporting artifact digest or task reference"),
-				"promote_to_parent": boolP("Mirror this entry into the immediate parent swarm's blackboard (requires active parent delegated lease)"),
-				"notify_channel":    str("Optional scoped board channel to emit a passive silent notification onto"),
+				"swarm_id":          str("Swarm ID"),
+				"kind":              str("finding|contract|hazard|interface_reservation"),
+				"domain":            str("Domain/module label"),
+				"title":             str("Short title"),
+				"body":              str("Detailed entry body"),
+				"id":                str("Caller-chosen entry ID"),
+				"files":             strArr("Affected file paths/prefixes"),
+				"status":            str("open (default)|confirmed|superseded|resolved"),
+				"supersedes_id":     str("Superseded prior entry ID"),
+				"evidence_ref":      str("Supporting artifact digest/task ref"),
+				"promote_to_parent": boolP("Mirror into parent swarm blackboard (requires depth > 0)"),
+				"notify_channel":    str("Board channel for silent notification"),
+				"signed":            boolP("Sign entry with caller Ed25519 identity"),
 			}, "kind", "domain", "title", "body"),
 		},
 		{
 			Name:        "nex_blackboard_query",
-			Description: "Query the swarm's typed Blackboard filtered by kind, domain, status, file prefix, or sequence number. Defaults include_ancestors=true for nested child swarms (depth > 0) so parent contracts and hazards remain visible offline.",
+			Description: "Query the typed Blackboard by kind, domain, status, file prefix, or sequence number (defaults include_ancestors=true at depth > 0).",
 			InputSchema: obj(map[string]any{
-				"swarm_id":                str("Optional swarm ID"),
-				"kind":                    str("Optional filter by kind: finding | contract | hazard | interface_reservation"),
-				"domain":                  str("Optional filter by domain"),
-				"status":                  str("Optional filter by status: open | confirmed | superseded | resolved"),
-				"file":                    str("Optional file path or prefix filter"),
-				"since_seq":               intP("Return entries strictly after this sequence number"),
-				"limit":                   intP("Max entries to return"),
-				"include_ancestors":       boolP("Include ancestor swarm blackboards (defaults to true when depth > 0)"),
-				"include_workspace_peers": boolP("Include sibling active swarms' contract/hazard/interface_reservation entries and workspace-scoped notes sharing this repository (default false)"),
+				"swarm_id":                str("Swarm ID"),
+				"kind":                    str("finding|contract|hazard|interface_reservation"),
+				"domain":                  str("Domain filter"),
+				"status":                  str("open|confirmed|superseded|resolved"),
+				"file":                    str("File path/prefix filter"),
+				"since_seq":               intP("Return entries strictly after seq"),
+				"limit":                   intP("Max entries"),
+				"include_ancestors":       boolP("Include ancestor blackboards (default true at depth > 0)"),
+				"include_workspace_peers": boolP("Include sibling swarms' contracts/hazards and workspace notes"),
 			}),
 		},
 		{
 			Name:        "nex_accord_promote",
-			Description: "Promote a terminal decided or deadlocked (unbroken_tie) Stage-1 public brainstorm Accord into a fixed-option Stage-2 Accord (default privacy=sealed_paillier) after offline VerifyAccordBundle verification, freezing 1..32 options (tied finalists by default on unbroken_tie) and committing Stage-1 lineage into Stage-2 PolicyHash (coordinator only).",
+			Description: "Promote a terminal decided or unbroken_tie Stage-1 public Accord into a fixed-option Stage-2 Accord (default privacy=sealed_paillier; coordinator only).",
 			InputSchema: obj(map[string]any{
-				"swarm_id":                 str("Optional swarm ID"),
-				"source_gate_id":           str("Terminal decided or deadlocked(unbroken_tie) Stage-1 public Accord gate_id"),
-				"target_gate_id":           str("New Stage-2 Accord gate_id"),
-				"title":                    str("Optional Stage-2 Accord title/purpose override"),
-				"top_k":                    intP("Deterministic top-K winning Stage-1 options to freeze (1..32)"),
-				"option_ids":               strArr("Explicit Stage-1 option IDs to freeze into Stage-2"),
-				"voters":                   strArr("Explicit non-coordinator voters (1..255)"),
-				"derive_from_tasks":        strArr("Optional task names whose workers & witnesses populate Stage-2 voters"),
-				"carry_guards":             boolP("Carry over Stage-1 OptionGuards, OptionBindings, and ExtraMandatoryRoles atomically (default false)"),
-				"evidence_tasks":           strArr("Optional evidence task names attested or deferred on Stage-2"),
-				"privacy":                  str("Stage-2 ballot privacy: sealed_paillier (default) or public"),
-				"quorum":                   intP("Minimum voter participation count"),
-				"threshold":                intP("Minimum approval threshold"),
-				"allow_veto":               boolP("Enable bounded evidence-cited vetoes on Stage-2"),
-				"reveal_rationale_authors": boolP("For sealed_paillier: false (default) omits author/hash/salt and CSPRNG-shuffles rationales"),
+				"swarm_id":                 str("Swarm ID"),
+				"source_gate_id":           str("Terminal Stage-1 gate_id"),
+				"target_gate_id":           str("New Stage-2 gate_id"),
+				"title":                    str("Stage-2 purpose override"),
+				"top_k":                    intP("Top-K Stage-1 options to freeze (1..32)"),
+				"option_ids":               strArr("Explicit Stage-1 option IDs to freeze"),
+				"voters":                   strArr("Non-coordinator voters (1..255)"),
+				"derive_from_tasks":        strArr("Derive voters from task workers & witnesses"),
+				"carry_guards":             boolP("Carry Stage-1 guards/bindings/roles"),
+				"evidence_tasks":           strArr("Attested/deferred evidence task names"),
+				"privacy":                  str("sealed_paillier (default)|public"),
+				"quorum":                   intP("Min voter participation"),
+				"threshold":                intP("Min approval threshold"),
+				"allow_veto":               boolP("Enable vetoes on Stage-2"),
+				"reveal_rationale_authors": boolP("Sealed rationale attribution (default false)"),
 			}, "source_gate_id", "target_gate_id"),
 		},
 		{
 			Name:        "nex_workspace",
-			Description: "Coordinate workspace peers, claims, notes and messages. Scriptum lets local workers edit one shared file in memory and publish a reviewed patch. Scriptum actions require swarm_id and task_name.",
+			Description: "Coordinate peer workspace sessions, advisory soft path claims, notes, and messages across concurrent sessions sharing a repository.",
 			InputSchema: obj(map[string]any{
-				"action": map[string]any{
-					"type":        "string",
-					"enum":        []string{"status", "join", "claim", "release", "note", "message", "read", "leave", "scriptum_open", "scriptum_read", "scriptum_edit", "scriptum_sync", "scriptum_resolve", "scriptum_report", "scriptum_apply", "scriptum_discard"},
-					"description": "Coordinator opens, applies or discards. Invited workers edit. Coordinator or writers sync replicas. If conflicts arise, the leased worker uses scriptum_resolve to replace the entire pending round with one edit on the last common text, then syncs again before reporting. Read replays submitted evidence. Apply only after task acceptance.",
-				},
-				"task_name":      str("Scriptum integration task with an independent witness, owned_paths and outputs [patch, scriptum]"),
-				"contributors":   strArr("For scriptum_open: additional local worker names. The leased worker is included automatically."),
-				"backend":        enumStr("For scriptum_open, choose codex for one signed edit per writer against a common base", "codex"),
-				"replicated":     boolP("For scriptum_open, give the leased worker and exactly two invited local workers independent in-memory drafts. Use scriptum_sync to reconcile before reporting."),
-				"revision":       str("Scriptum revision returned by open, read, edit or sync. Required for edit, resolve, report and apply."),
-				"offset":         intP("Scriptum edit or resolution, zero-based UTF-8 byte offset in revision"),
-				"before":         str("Scriptum edit or resolution, exact text at offset, empty for insertion"),
-				"after":          str("Scriptum edit or resolution, replacement text, empty for deletion"),
-				"reason":         str("Decision to sign with the Scriptum edit or resolution"),
-				"fari_id":        str("Optional verified nex_fari frame ID to cite in a Scriptum decision. Resolution must cite a conversation about a currently withheld proposal."),
-				"workspace_uris": strArr("Optional workspace path or file:// URI overrides (auto-attached by PreToolUse hook)"),
-				"ws_key":         str("Optional canonical workspace path key override"),
-				"swarm_id":       str("Optional enrolled swarm ID when acting on behalf of a swarm (verified against caller membership)"),
-				"label":          str("For join/claim: short human-readable label for this session"),
-				"goal":           str("For join/claim: brief goal description for sibling peers"),
-				"paths":          strArr("Relative repo paths or dir/** globs (for join, claim, release, note, message)"),
-				"ttl_seconds":    intP("For join/claim: soft-claim lease TTL in seconds (default 900, min 60, max 3600)"),
-				"kind":           str("For note: contract | hazard | interface_reservation | handoff; for read: optional event kind or intent filter"),
-				"title":          str("For note: short descriptive title"),
-				"body":           str("For note: detailed note body"),
-				"status":         str("For note: lifecycle status open (default) | confirmed | superseded | resolved"),
-				"supersedes_id":  str("For note: optional prior note ID superseded by this note"),
-				"id":             str("For note: optional caller-chosen unique note ID"),
-				"to":             str("For message: target swarm_id, conv:<id>, peer:<peer12>:<id>, or all (default)"),
-				"to_member":      str("For message: optional target member name inside target swarm (default coordinator)"),
-				"text":           str("For message: message text body"),
-				"intent":         str("For message: fyi (default) | request_reply | lease_request | lease_yielded | handoff"),
-				"thread_id":      str("For message: optional thread slug for monotonic ttl_hops tracking"),
-				"ttl_hops":       intP("For message: hop budget (0..6, default 2; decrements per thread and downgrades to silent=true at 0)"),
-				"silent":         boolP("For message: deliver passively without waking target peer"),
-				"wake":           boolP("For message: explicitly request waking target local solo session"),
-				"from_label":     str("For note/message: optional sender display label override"),
+				"action":                     enumStr("Workspace bus action", "status", "join", "claim", "release", "note", "message", "read", "leave", "expand_lease"),
+				"workspace_uris":             strArr("Workspace paths or file:// URIs"),
+				"ws_key":                     str("Canonical workspace key override"),
+				"swarm_id":                   str("Enrolled swarm ID when acting for a swarm"),
+				"task_name":                  str("Active task name (expand_lease)"),
+				"include_matching_pkg_tests": boolP("Auto-include *_test.go in target pkg (expand_lease)"),
+				"label":                      str("Human-readable session label (join/claim)"),
+				"goal":                       str("Brief session goal (join/claim)"),
+				"paths":                      strArr("Relative repo paths or globs"),
+				"ttl_seconds":                intP("Soft-claim TTL s (default 900, 60..3600)"),
+				"kind":                       str("Note kind (contract|hazard|interface_reservation|handoff) or read filter"),
+				"title":                      str("Note title"),
+				"body":                       str("Note body"),
+				"status":                     str("Note status: open|confirmed|superseded|resolved"),
+				"supersedes_id":              str("Superseded prior note ID"),
+				"id":                         str("Caller-chosen note ID"),
+				"to":                         str("Message target: swarm_id, conv:<id>, peer:<id>, or all"),
+				"to_member":                  str("Target member in target swarm"),
+				"text":                       str("Message text"),
+				"intent":                     str("fyi|request_reply|lease_request|lease_yielded|handoff"),
+				"thread_id":                  str("Thread slug for monotonic ttl_hops"),
+				"ttl_hops":                   intP("Hop budget 0..6 (default 2)"),
+				"silent":                     boolP("Deliver without waking target"),
+				"wake":                       boolP("Explicitly wake target local solo session"),
+				"from_label":                 str("Sender label override"),
 				"artifact_ref": func() map[string]any {
 					s := obj(map[string]any{
 						"swarm_id":  str("Source swarm ID"),
 						"task_name": str("Source task name"),
-						"slot":      str("Optional output slot name (default 'output')"),
-						"sha256":    str("64-char hex SHA-256 artifact digest"),
+						"slot":      str("Output slot (default 'output')"),
+						"sha256":    str("64-hex SHA-256 digest"),
 					}, "swarm_id", "task_name", "sha256")
-					s["description"] = "Optional read-only artifact reference ({swarm_id, task_name, slot?, sha256}) for note or message"
+					s["description"] = "Read-only artifact reference for note/message"
 					return s
 				}(),
-				"branch":        str("Optional git branch name attached to note or message"),
-				"commit_sha":    str("Optional git commit SHA attached to note or message"),
-				"since_seq":     intP("For read: return events strictly after this workspace sequence number"),
-				"unread_only":   boolP("For read: return only events strictly after caller's LastReadSeq"),
-				"path":          str("For read: optional path/prefix filter (filtered reads never advance LastReadSeq). For scriptum_open: one existing workspace-relative file."),
-				"from":          str("For read: optional sender session/label filter (filtered reads never advance LastReadSeq)"),
-				"limit":         intP("For read: max events to return (default 50, max 500)"),
-				"include_dirty": boolP("For status: run hardened git status to attribute dirty working-tree files to owners (default true)"),
+				"branch":        str("Attached git branch"),
+				"commit_sha":    str("Attached git commit SHA"),
+				"since_seq":     intP("Return workspace events after seq"),
+				"unread_only":   boolP("Return only unread events"),
+				"path":          str("Path/prefix filter for read"),
+				"from":          str("Sender filter for read"),
+				"limit":         intP("Max events (default 50, max 500)"),
+				"include_dirty": boolP("Attribute dirty git files in status (default true)"),
 			}, "action"),
 		},
 		{
+			Name:        "nex_scriptum",
+			Description: "Collaboratively edit one shared workspace file in memory under a task lease and publish a reviewed patch (coordinator opens/applies/discards; invited workers edit/sync; leased worker resolves/reports; read replays evidence).",
+			InputSchema: obj(map[string]any{
+				"swarm_id":     str("Active local swarm ID"),
+				"task_name":    str("Integration task with witness, owned_paths, and outputs [patch, scriptum]"),
+				"action":       enumStr("Scriptum lifecycle action", "open", "read", "edit", "sync", "resolve", "report", "apply", "discard"),
+				"path":         str("Workspace-relative file path (for open)"),
+				"contributors": strArr("Additional local worker names (for open)"),
+				"backend":      enumStr("Backend for open (codex = one signed edit per writer on common base)", "codex"),
+				"replicated":   boolP("Independent in-memory drafts for leased worker + 1..2 invited workers (for open)"),
+				"revision":     str("Scriptum revision ID (required for edit/resolve/report/apply)"),
+				"offset":       intP("Zero-based UTF-8 byte offset in revision (for edit/resolve)"),
+				"before":       str("Exact text at offset, empty for insertion (for edit/resolve)"),
+				"after":        str("Replacement text, empty for deletion (for edit/resolve)"),
+				"reason":       str("Signed decision reason (for edit/resolve)"),
+				"fari_id":      str("Verified nex_fari frame ID cited in decision"),
+			}, "swarm_id", "task_name", "action"),
+		},
+		{
 			Name:        "nex_proof_export",
-			Description: "Read-only offline-verifiable cryptographic proof export returning verified TaskHandoffs, AccordBundles, EvidenceProtocolBundles, and optional descendant ChildSwarmProofRollups (allowed for read-only verifiers and Style #3 crypto-proof-verifier).",
+			Description: "Read-only offline-verifiable cryptographic proof export (TaskHandoffs, AccordBundles, EvidenceProtocolBundles, optional child rollups and v3 proofs).",
 			Meta: map[string]any{
-				"ui": map[string]any{
-					"resourceUri": MCPAppProofCardURI,
-				},
+				"ui":                         map[string]any{"resourceUri": MCPAppProofCardURI},
 				"ui/resourceUri":             MCPAppProofCardURI,
 				"openai/outputTemplate":      MCPAppProofCardURI,
 				"openai/widgetAccessible":    true,
 				"openai/widgetPrefersBorder": true,
 			},
 			InputSchema: obj(map[string]any{
-				"swarm_id":                  str("Optional swarm ID (required when unverified or enrolled in multiple swarms)"),
-				"task_names":                strArr("Optional subset of finalized task names to export verified TaskHandoffs for (omitted = all finalized tasks)"),
-				"accord_gate_ids":           strArr("Optional subset of Accord gate IDs to export verified AccordBundles and EvidenceProtocolBundles for (omitted = all Accords)"),
-				"include_children":          boolP("Also export verified ChildSwarmProofRollups and nested descendant proof bundles (default false)"),
-				"include_v3_proofs":         boolP("Include all Nexum v3.1.0 offline proofs (StreamingWorkReports, CausalSoDProofBundle, TwoPhaseSealed/Threshold Accords, ProtocolV3Transcripts, EpochCommits)"),
-				"verify_causal_sod":         boolP("Build, verify, and include Nexum v3 CausalSoDProofBundle"),
-				"verify_epoch_chain":        boolP("Verify and include Raft/HotStuff BFT EpochCommits and CertifiedCheckpoints"),
-				"include_streaming_reports": boolP("Include verified sealed StreamingWorkReports"),
+				"swarm_id":                  str("Swarm ID"),
+				"task_names":                strArr("Subset of finalized task names"),
+				"accord_gate_ids":           strArr("Subset of Accord gate IDs"),
+				"include_children":          boolP("Include ChildSwarmProofRollups (default false)"),
+				"include_v3_proofs":         boolP("Include all Nexum v3 offline proofs"),
+				"verify_causal_sod":         boolP("Include verified CausalSoDProofBundle"),
+				"verify_epoch_chain":        boolP("Include verified EpochCommits/CertifiedCheckpoints"),
+				"include_streaming_reports": boolP("Include verified StreamingWorkReports"),
 				"include_protocol_v3":       boolP("Include verified ProtocolV3Transcripts"),
-				"include_threshold_accords": boolP("Include verified TwoPhaseSealedAccordBundle / TwoPhaseThresholdAccordBundle objects"),
+				"include_threshold_accords": boolP("Include verified TwoPhase/Threshold AccordBundles"),
 			}),
 		},
 		{
 			Name:        "nex_external_effect",
-			Description: "Execute, inspect, and crash-reconcile capability-fenced external effects backed by nexum/adapter EffectAdapter, AEAD Outbox, DurableCoordinator, and EpochSealer (intended -> dispatching -> confirmed | unknown | quarantined). Allowed strictly for @coordinator, RoleActuator, or explicitly capability-scoped workers; fail-closed denied for read-only verifiers and unregistered namespaces.",
+			Description: "Execute, inspect, and crash-reconcile capability-fenced external effects via AEAD Outbox (coordinator, actuator, or external_effects-scoped worker only).",
 			InputSchema: obj(map[string]any{
-				"swarm_id":           str("Optional swarm ID"),
-				"action":             map[string]any{"type": "string", "enum": []string{"intend", "apply", "status", "list", "reconcile"}, "description": "Effect lifecycle action: intend | apply | status | list | reconcile (defaults to apply, or intend when dry_run=true, if omitted alongside namespace/effect_type)"},
-				"effect_id":          str("Stable effect identifier (1..128 chars; deterministically derived from idempotency_key or payload if omitted)"),
-				"namespace":          str("Registered capability-fenced destination namespace (e.g. blackboard, accord_actuation, comlink_dispatch, webhook, ci); unregistered namespaces fail closed"),
-				"payload":            map[string]any{"description": "Structured JSON object or string payload for the external effect"},
-				"accord_gate_id":     str("Optional Accord gate_id authorizing or linked to this external effect"),
-				"accord_id":          str("Optional Nexum AccordID authorizing this external effect"),
-				"accord_head":        str("Optional verified Accord head hash bound to this external effect"),
-				"winning_option_id":  str("Optional decided Accord winning_option_id bound to this external effect"),
-				"winning_commitment": str("Optional decided Accord winning_commitment SHA-256 bound to this external effect"),
-				"idempotency_key":    str("Optional idempotency key for deterministic deduplication across retries and daemon restarts"),
-				"effect_type":        str("Optional effect type / destination subtype (e.g. ci_trigger, pr_comment, webhook, release_tag)"),
-				"target":             str("Optional external target identifier (e.g. PR, workflow, peer, channel)"),
-				"parameters":         map[string]any{"type": "object", "description": "Optional structured parameters object (alias/merged into payload)"},
-				"dry_run":            boolP("When true, validate authorization/namespace and record intent without executing destination side effects"),
-				"task_name":          str("Optional linked task name"),
-				"evidence":           str("Optional supporting evidence digest or reference bound into EffectIntent.Evidence"),
-				"phase":              str("For list: optional phase filter (intended | dispatching | confirmed | unknown | quarantined)"),
+				"swarm_id":           str("Swarm ID"),
+				"action":             enumStr("Effect action", "intend", "apply", "status", "list", "reconcile"),
+				"effect_id":          str("Stable effect ID (1..128 chars)"),
+				"namespace":          str("Registered destination namespace (fail-closed)"),
+				"payload":            map[string]any{"description": "JSON object or string payload"},
+				"accord_gate_id":     str("Authorizing Accord gate_id"),
+				"accord_id":          str("Authorizing AccordID"),
+				"accord_head":        str("Verified Accord head hash"),
+				"winning_option_id":  str("Decided winning_option_id"),
+				"winning_commitment": str("Decided winning_commitment SHA-256"),
+				"idempotency_key":    str("Deduplication key"),
+				"effect_type":        str("Effect subtype (ci_trigger, webhook, release_tag)"),
+				"target":             str("External target identifier"),
+				"parameters":         map[string]any{"type": "object", "description": "Structured parameters merged into payload"},
+				"dry_run":            boolP("Validate and record intent without side effects"),
+				"task_name":          str("Linked task name"),
+				"evidence":           str("Supporting evidence digest/ref"),
+				"phase":              str("Phase filter for list: intended|dispatching|confirmed|unknown|quarantined"),
 			}),
 		},
 		{
 			Name:        "nex_federation_peers",
-			Description: "List and rank live Nectere Comlink v2 federation peers combining HostCapacity, signed introduction.Profile capability metadata, circuit verification state, and DualLane bulk-lane status for multi-host Nexum Swarm worker/verifier routing. ONLY for Nectere swarm federation — do NOT call for unrelated SSH, SCP, Mac, or local file sync requests.",
+			Description: "List and rank live Nectere Comlink federation peers (HostCapacity, signed Profile, DualLane status) for swarm routing. ONLY for Nectere swarm federation.",
 			Meta: map[string]any{
-				"ui": map[string]any{
-					"resourceUri": MCPAppMeshCardURI,
-				},
+				"ui":                         map[string]any{"resourceUri": MCPAppMeshCardURI},
 				"ui/resourceUri":             MCPAppMeshCardURI,
 				"openai/outputTemplate":      MCPAppMeshCardURI,
 				"openai/widgetAccessible":    true,
 				"openai/widgetPrefersBorder": true,
 			},
 			InputSchema: obj(map[string]any{
-				"swarm_id":                 str("Optional swarm ID context (not required; federation peer directory is global across the daemon)"),
-				"target_family":            str("Optional model family filter/ranking boost (e.g. 'google', 'anthropic')"),
-				"target_bucket":            str("Optional virtual quota bucket filter/ranking boost"),
-				"preferred_role":           str("Optional preferred host role hint ('general', 'worker', 'verifier_farm', 'edge')"),
-				"preferred_host_kind":      str("Optional preferred remote host kind ranking boost (e.g. 'cursor', 'claude', 'codex', 'opencode', 'antigravity')"),
-				"required_host_kind":       str("Optional required remote host kind filter (e.g. 'cursor', 'claude', 'codex', 'opencode', 'antigravity')"),
-				"require_git_ref":          boolP("Require remote host git_ref support (default false)"),
-				"require_online":           boolP("Return only online verified circuits (default false)"),
-				"require_verified_profile": boolP("Return only peers with Ed25519-verified introduction.Profile records (default false)"),
-				"min_free_slots":           intP("Minimum free worker slots required (default 0 for discovery; >=1 for routing)"),
-				"max_staleness_sec":        intP("Maximum capacity telemetry age in seconds (default 90)"),
-				"include_offline":          boolP("Include known offline/reconnecting/directory-only peers (default false)"),
-				"refresh_profiles":         boolP("Actively query handset whois to refresh signed introduction.Profile records before ranking (default false)"),
-				"forum":                    boolP("Filter and rank live eligible peers using the daemon operator’s NECTERE_FORUM_INPUT configuration; never refreshes or contacts peers"),
-				"limit":                    intP("Maximum ranked peers to return (default 50, max 256)"),
-				"node_selector":            str(nodeSelectorDesc),
-				"tolerations":              str(tolerationsDesc),
-				"show_labels":              boolP("Include system nectere.io/* labels in each peer's label list (default false shows operator/self labels only)"),
+				"swarm_id":                 str("Optional swarm ID context"),
+				"target_family":            str("Model family boost (google|anthropic)"),
+				"target_bucket":            str("Quota bucket boost"),
+				"preferred_role":           str("Host role hint: general|worker|verifier_farm|edge"),
+				"preferred_host_kind":      str("Preferred host kind boost"),
+				"required_host_kind":       str("Required host kind filter"),
+				"require_git_ref":          boolP("Require git_ref support"),
+				"require_online":           boolP("Only online verified circuits"),
+				"require_verified_profile": boolP("Only Ed25519-verified Profile records"),
+				"min_free_slots":           intP("Min free worker slots"),
+				"max_staleness_sec":        intP("Max telemetry age s (default 90)"),
+				"include_offline":          boolP("Include offline/directory peers"),
+				"refresh_profiles":         boolP("Refresh signed Profiles via whois"),
+				"forum":                    boolP("Filter/rank via NECTERE_FORUM_INPUT without contacting peers"),
+				"limit":                    intP("Max ranked peers (default 50, max 256)"),
+				"node_selector":            str("Hard peer label selector (k=v,...)"),
+				"tolerations":              str("Peer taint tolerations (k=v:effect,...)"),
+				"show_labels":              boolP("Include nectere.io/* system labels"),
 			}),
 		},
 		{
 			Name:        "nex_budget_transfer",
-			Description: "Transfer or reclaim token budget strictly within the caller's authorized swarm subtree under deterministic chargeledger conservation (sum child_grants <= root/parent available) with Ed25519-signed ScopeReceipts, or inspect subtree ledger status and conservation proofs. Gated to coordinator, broker, or operator roles (denied for verifiers, workers, and out-of-subtree targets).",
+			Description: "Transfer or reclaim token budget within caller's authorized swarm subtree under chargeledger conservation (coordinator, broker, or operator only).",
 			InputSchema: obj(map[string]any{
-				"swarm_id":      str("Optional swarm ID (inferred from current conversation)"),
-				"action":        str("Action: transfer | reclaim | status (defaults to transfer when amount>0 & to_swarm_id set, else status)"),
-				"from_swarm_id": str("Source swarm scope ID within caller's authorized subtree (for transfer defaults to caller's authorized swarm; required for reclaim)"),
-				"to_swarm_id":   str("Destination swarm scope ID within caller's authorized subtree (required for transfer; for reclaim defaults to caller's authorized swarm)"),
-				"amount":        intP("Token budget amount to transfer or reclaim (for reclaim, 0 reclaims all remaining available balance)"),
-				"reason":        str("Optional human-readable reason recorded on the commitment board"),
+				"swarm_id":      str("Swarm ID"),
+				"action":        str("transfer|reclaim|status"),
+				"from_swarm_id": str("Source swarm ID in subtree"),
+				"to_swarm_id":   str("Destination swarm ID in subtree"),
+				"amount":        intP("Token amount (0 reclaims all available)"),
+				"reason":        str("Audit reason"),
 			}),
 		},
 		{
 			Name:        "nex_steer",
-			Description: "Manage cryptographically signed L1-L5 dynamic steering directives (nex.SignSteerDirective / VerifySteerDirective / ComposeContextStack) persisted on the swarm and injected on member wake/context composition. Layer 0 is constitutionally immutable and ALWAYS fails closed with ErrConstitutionalLock. Mutating actions (set, revoke) are gated to @coordinator (L1-L5) or RoleOperator members holding explicit PermitSteer ('steer_l3_l5') permission (strictly capped to L3-L5; L1-L2 remain coordinator-only).",
+			Description: "Manage signed L1-L5 dynamic steering directives (Layer 0 immutable via ErrConstitutionalLock; set/revoke restricted to coordinator or PermitSteer operator L3-L5).",
 			InputSchema: obj(map[string]any{
-				"swarm_id":                 str("Optional swarm ID (inferred from current conversation)"),
-				"action":                   str("Action: set | revoke | compose | list (default list)"),
-				"directive_id":             str("Unique directive slug (auto-generated on set if omitted; required on revoke)"),
-				"layer":                    intP("Steering layer 1..5 (Layer 0 is immutable and ALWAYS rejected with ErrConstitutionalLock; non-coordinator operators with PermitSteer 'steer_l3_l5' are capped to L3..L5)"),
-				"op":                       str("For set: append (default) | replace; for revoke: revoke"),
-				"content":                  str("Directive UTF-8 text payload (committed by SHA-256 digest in SteerDirective.PayloadSHA256)"),
-				"priority":                 intP("Priority within layer (higher wins on replace; ties break by lowest directive_id)"),
-				"ttl_turns":                intP("Optional TTL in turns (>= 0)"),
-				"expires_height":           intP("Optional expiry swarm height (0 = non-expiring)"),
-				"reason":                   str("Optional audit rationale for the steering directive"),
-				"ratification_protocol_id": str("Optional 64-hex Nexum protocol hash ratifying this directive"),
+				"swarm_id":                 str("Swarm ID"),
+				"action":                   str("set|revoke|compose|list (default list)"),
+				"directive_id":             str("Directive slug (auto on set, required on revoke)"),
+				"layer":                    intP("Steering layer 1..5 (L0 rejected)"),
+				"op":                       str("append (default)|replace|revoke"),
+				"content":                  str("Directive UTF-8 text"),
+				"priority":                 intP("Priority within layer"),
+				"ttl_turns":                intP("TTL in turns (>=0)"),
+				"expires_height":           intP("Expiry swarm height (0=none)"),
+				"reason":                   str("Audit rationale"),
+				"ratification_protocol_id": str("64-hex ratifying protocol hash"),
 				"selector": obj(map[string]any{
-					"roles":           strArr("Target member roles (empty = wildcard)"),
-					"micro_roles":     strArr("Target agent names / micro-roles (empty = wildcard)"),
-					"subsystems":      strArr("Target subsystem tags (empty = wildcard)"),
-					"model_families":  strArr("Target model families, e.g. google, anthropic, openai (empty = wildcard)"),
-					"tags":            strArr("Target capability tags (OR match within tags; empty = wildcard)"),
-					"agent_ids":       strArr("Target member names / agent IDs (empty = wildcard)"),
-					"shards":          intArr("Target non-negative shard indices (empty = wildcard)"),
-					"min_fail_streak": intP("Minimum failure/escalation streak (0 = wildcard)"),
+					"roles":           strArr("Target roles"),
+					"micro_roles":     strArr("Target agent names"),
+					"subsystems":      strArr("Target subsystems"),
+					"model_families":  strArr("Target model families"),
+					"tags":            strArr("Target capability tags"),
+					"agent_ids":       strArr("Target member IDs"),
+					"shards":          intArr("Target shard indices"),
+					"min_fail_streak": intP("Min fail/escalation streak"),
 				}),
-				"member": str("For compose: swarm member name whose AgentProfile is composed against verified directives"),
+				"member": str("Member name for compose"),
 				"profile": obj(map[string]any{
-					"agent_id":     str("Agent/member ID"),
-					"role":         str("Member role"),
-					"micro_role":   str("Agent micro-role"),
-					"subsystem":    str("Subsystem identifier"),
+					"agent_id":     str("Agent ID"),
+					"role":         str("Role"),
+					"micro_role":   str("Micro-role"),
+					"subsystem":    str("Subsystem"),
 					"model_family": str("Model family"),
 					"shard":        intP("Shard index"),
 					"tags":         strArr("Capability tags"),
-					"fail_streak":  intP("Current fail/escalation streak"),
+					"fail_streak":  intP("Fail streak"),
 				}),
 			}),
 		},
 		{
 			Name:        "nex_verify_run",
-			Description: "Execute a fail-closed, single-flight coalesced build or test command through the host BuildBroker with host-wide CPU semaphore gating and Ed25519-signed ExecutionReceipt caching. Callable by BOTH workers AND read-only verifiers (allowlisted executables: go, make, antigravity, python3, npm, pytest, cargo; auto-injects GOMAXPROCS=4, GOCACHE=$HOME/.cache/go-build, and -p 2 for go test/build).",
+			Description: "Run a single-flight coalesced allowlisted build/test command via BuildBroker with CPU semaphore gating and signed ExecutionReceipt caching (workers and read-only verifiers).",
 			InputSchema: obj(map[string]any{
-				"swarm_id":         str("Optional swarm ID (used to infer workspace_dir from caller's worktree or swarm workspace when omitted)"),
-				"workspace_dir":    str("Target workspace directory path or file:// URI (defaults to caller's worktree or swarm workspace when omitted)"),
-				"argv":             strArr("Command argv tokens [exe, args...] executed directly without shell (allowlist: go, make, antigravity, python3, npm, pytest, cargo)"),
-				"env":              map[string]any{"type": "object", "description": "Optional allowlisted environment overrides (forbidden loader/toolchain/git overrides are rejected)", "additionalProperties": map[string]any{"type": "string"}},
-				"timeout_seconds":  intP("Optional execution timeout in seconds (default 300, max 900)"),
-				"bypass_cache":     boolP("Force fresh execution instead of returning a cached Ed25519 ExecutionReceipt"),
-				"workspace_key":    str("Optional canonical workspace key override for ExecutionReceipt"),
-				"base_commit_sha":  str("Optional base git commit SHA hint"),
-				"tree_sha256":      str("Optional workspace tree SHA-256 hint"),
-				"pkg_closure_hash": str("Optional package closure digest hint"),
+				"swarm_id":         str("Swarm ID for workspace inference"),
+				"workspace_dir":    str("Target workspace path or file:// URI"),
+				"argv":             strArr("Allowlisted argv [go|make|antigravity|python3|npm|pytest|cargo, ...]"),
+				"env":              map[string]any{"type": "object", "description": "Allowlisted env overrides", "additionalProperties": map[string]any{"type": "string"}},
+				"timeout_seconds":  intP("Timeout s (default 300, max 900)"),
+				"bypass_cache":     boolP("Force fresh execution"),
+				"workspace_key":    str("Canonical workspace key override"),
+				"base_commit_sha":  str("Base git commit SHA hint"),
+				"tree_sha256":      str("Workspace tree SHA-256 hint"),
+				"pkg_closure_hash": str("Package closure digest hint"),
 			}, "argv"),
 		},
 		{
 			Name:        "nex_swarm_join",
-			Description: "List, join, or leave swarms hosted on remote Comlink v2 peers over the composable mesh control plane (OpSwarmList / OpSwarmJoin / local attachment detach).",
+			Description: "List, join, or leave swarms hosted on remote Comlink peers over the composable mesh control plane.",
 			InputSchema: obj(map[string]any{
-				"action":          enumStr("Action: list (default), join, or leave", "list", "join", "leave"),
-				"peer":            str("Remote Comlink v2 peer number, short ID, or saved contact name"),
-				"swarm_id":        str("Target remote swarm ID (required for join and leave)"),
-				"role":            str("Optional member role when action=join: worker (default), verifier, planner, or operator"),
-				"name":            str("Optional lowercase member name when action=join"),
-				"model":           str("Optional model ID or alias advertised when action=join"),
-				"host_kind":       str("Optional caller host kind (e.g. 'cursor', 'claude', 'codex', 'opencode', 'antigravity')"),
-				"provider_family": str("Optional provider family preference (e.g. 'google', 'anthropic', 'openai', 'composer')"),
-				"brief":           str("Optional capability brief sent when action=join"),
-				"capability_tags": strArr("Optional capability tags sent when action=join"),
-				"status_filter":   str("Optional swarm status filter when action=list"),
-				"parent_swarm_id": str("Optional parent swarm filter when action=list"),
-				"active_only":     boolP("Return only active swarms when action=list"),
-				"limit":           intP("Maximum swarms returned when action=list"),
+				"action":          enumStr("list (default)|join|leave", "list", "join", "leave"),
+				"peer":            str("Remote Comlink peer number, short ID, or contact"),
+				"swarm_id":        str("Target remote swarm ID (for join/leave)"),
+				"role":            str("worker (default)|verifier|planner|operator"),
+				"name":            str("Member name for join"),
+				"model":           str("Advertised model for join"),
+				"host_kind":       str("Caller host kind"),
+				"provider_family": str("Provider family preference"),
+				"brief":           str("Capability brief for join"),
+				"capability_tags": strArr("Capability tags for join"),
+				"status_filter":   str("Status filter for list"),
+				"parent_swarm_id": str("Parent filter for list"),
+				"active_only":     boolP("Only active swarms for list"),
+				"limit":           intP("Max swarms for list"),
 			}),
 		},
 		{
 			Name:        "nex_decision_eval",
-			Description: "Run an explicit bounded Beyond Decisions evaluation locally or over a Comlink decisions_api peer (Manager.EvaluateDecision).",
+			Description: "Run a bounded Beyond Decisions evaluation locally or over a Comlink decisions_api peer.",
 			InputSchema: obj(map[string]any{
-				"hook":                str("Decision hook name (e.g. cost_router, dag_reflex, dissent_triage, plan_lint, branch_prune, task_start_router, model_taper, custom)"),
-				"swarm_id":            str("Optional swarm ID context"),
-				"task_name":           str("Optional task name context"),
-				"prompt":              str("Decision prompt or primary input text"),
-				"context":             str("Optional structured or plain-text context appended to the decision input"),
-				"peer":                str("Optional explicit remote Comlink peer with decisions_api capability"),
-				"local_only":          boolP("Restrict evaluation to the local Beyond Decisions runner without remote peer fallback"),
-				"model":               str("Optional Beyond Decisions recipe model override"),
-				"primary_question_id": str("Optional primary question ID when supplying custom questions"),
-				"timeout_ms":          intP("Optional bounded timeout in milliseconds"),
-				"questions":           map[string]any{"type": "object", "description": "Optional typed Beyond Decisions question map ({qid: {instructions, choice|noul|score}})"},
-				"meta":                map[string]any{"type": "object", "description": "Optional ShadowMeta correlation metadata"},
+				"hook":                str("Decision hook name"),
+				"swarm_id":            str("Swarm ID context"),
+				"task_name":           str("Task name context"),
+				"prompt":              str("Primary decision prompt"),
+				"context":             str("Additional context"),
+				"peer":                str("Remote decisions_api peer"),
+				"local_only":          boolP("Restrict to local runner"),
+				"model":               str("Recipe model override"),
+				"primary_question_id": str("Primary question ID"),
+				"timeout_ms":          intP("Timeout ms"),
+				"questions":           map[string]any{"type": "object", "description": "Typed question map"},
+				"meta":                map[string]any{"type": "object", "description": "ShadowMeta correlation metadata"},
 			}),
 		},
 		{
 			Name:        "nex_compute",
-			Description: "Interact with the local shared compute exchange over compute.sock (discover paired peers, quotes/profiles, reciprocity balances, and run or fetch leased compute jobs).",
+			Description: "Interact with the local shared compute exchange over compute.sock (discover peers, quotes/profiles, balances, and run/fetch leased jobs).",
 			InputSchema: obj(map[string]any{
-				"action":       enumStr("Compute exchange action to perform", "paired", "availability", "profiles", "offer", "reserve", "start", "status", "release", "report", "run", "balances", "fetch"),
-				"peer":         str("Optional paired peer ID or alias, or 'auto' for deterministic selection"),
-				"profile":      str("Optional execution profile name for availability, offer, or run"),
-				"request_id":   str("Request ID for start, status, release, report, or fetch"),
-				"fence":        intP("Monotonic reservation fence token required for action=start"),
-				"job":          map[string]any{"type": "object", "description": "Signed compute.Job offer payload required for action=reserve"},
-				"out_dir":      str("Destination directory for detached artifacts (required for action=fetch, optional on action=run)"),
-				"max_wait_sec": intP("Maximum bounded wait in seconds for action=run (default 60, max 300)"),
+				"action":       enumStr("Compute exchange action", "paired", "availability", "profiles", "offer", "reserve", "start", "status", "release", "report", "run", "balances", "fetch"),
+				"peer":         str("Paired peer ID/alias or 'auto'"),
+				"profile":      str("Execution profile name"),
+				"request_id":   str("Request ID"),
+				"fence":        intP("Reservation fence token (for start)"),
+				"job":          map[string]any{"type": "object", "description": "Signed compute.Job payload (for reserve)"},
+				"out_dir":      str("Detached artifact directory"),
+				"max_wait_sec": intP("Max wait s for run (default 60, max 300)"),
 			}, "action"),
 		},
 	}

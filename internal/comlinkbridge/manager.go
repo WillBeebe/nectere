@@ -68,6 +68,45 @@ type Bridge struct {
 // persists daemon-wide circuit state, and runs the ev.Call-striped worker pool
 // with automatic reconnect/redial on disconnect.
 func Start(parent context.Context, cfg Config, swarms *swarm.Manager) (*Bridge, error) {
+	dataDir := strings.TrimSpace(cfg.DataDir)
+	if dataDir == "" {
+		dataDir = strings.TrimSpace(cfg.StateDir)
+	}
+	allowedParents := strings.TrimSpace(cfg.AllowedParents)
+	if allowedParents == "" {
+		allowedParents = strings.TrimSpace(os.Getenv(EnvAllowedParents))
+	}
+	allowedWorkers := strings.TrimSpace(cfg.AllowedWorkers)
+	if allowedWorkers == "" {
+		allowedWorkers = strings.TrimSpace(os.Getenv(EnvAllowedWorkers))
+	}
+	workspacePeers := strings.TrimSpace(cfg.WorkspacePeers)
+	if workspacePeers == "" {
+		workspacePeers = strings.TrimSpace(os.Getenv(EnvWorkspacePeers))
+	}
+	if _, _, _, err := parseFederationAllowlists(allowedParents, allowedWorkers, workspacePeers); err != nil {
+		return nil, err
+	}
+	allowedRootPubsRaw := strings.TrimSpace(cfg.AllowedRootPubs)
+	if allowedRootPubsRaw == "" {
+		allowedRootPubsRaw = strings.TrimSpace(os.Getenv(EnvAllowedRootPubs))
+	}
+	allowedRootPubs, err := ParseAllowedRootPubs(allowedRootPubsRaw)
+	if err != nil {
+		return nil, fmt.Errorf("invalid %s: %w", EnvAllowedRootPubs, err)
+	}
+	peerPolicies, err := LoadPeerPoliciesFromEnv()
+	if err != nil {
+		return nil, fmt.Errorf("invalid %s: %w", EnvPeerPolicies, err)
+	}
+	if cfgErrs := NodeConfigErrors(); len(cfgErrs) > 0 {
+		return nil, fmt.Errorf("invalid node scheduling config: %w", errors.Join(cfgErrs...))
+	}
+	hostLabel := strings.TrimSpace(cfg.HostLabel)
+	if hostLabel == "" {
+		hostLabel = DefaultHostLabel()
+	}
+
 	ctx, cancel := context.WithCancel(parent)
 
 	var bridgePtr atomic.Pointer[Bridge]
@@ -99,43 +138,6 @@ func Start(parent context.Context, cfg Config, swarms *swarm.Manager) (*Bridge, 
 		return nil, err
 	}
 
-	dataDir := strings.TrimSpace(cfg.DataDir)
-	if dataDir == "" {
-		dataDir = strings.TrimSpace(cfg.StateDir)
-	}
-	allowedParents := cfg.AllowedParents
-	if allowedParents == "" {
-		allowedParents = strings.TrimSpace(os.Getenv(EnvAllowedParents))
-	}
-	allowedWorkers := cfg.AllowedWorkers
-	if allowedWorkers == "" {
-		allowedWorkers = strings.TrimSpace(os.Getenv(EnvAllowedWorkers))
-	}
-	allowedRootPubsRaw := cfg.AllowedRootPubs
-	if allowedRootPubsRaw == "" {
-		allowedRootPubsRaw = strings.TrimSpace(os.Getenv(EnvAllowedRootPubs))
-	}
-	allowedRootPubs, err := ParseAllowedRootPubs(allowedRootPubsRaw)
-	if err != nil {
-		client.Close()
-		cancel()
-		return nil, fmt.Errorf("invalid %s: %w", EnvAllowedRootPubs, err)
-	}
-	peerPolicies, err := LoadPeerPoliciesFromEnv()
-	if err != nil {
-		client.Close()
-		cancel()
-		return nil, fmt.Errorf("invalid %s: %w", EnvPeerPolicies, err)
-	}
-	workspacePeers := cfg.WorkspacePeers
-	if workspacePeers == "" {
-		workspacePeers = strings.TrimSpace(os.Getenv(EnvWorkspacePeers))
-	}
-	hostLabel := strings.TrimSpace(cfg.HostLabel)
-	if hostLabel == "" {
-		hostLabel = DefaultHostLabel()
-	}
-
 	fed := NewFederationBridgeWithOptions(client, swarms, FederationOptions{
 		DataDir:                 dataDir,
 		SelfNumber:              num,
@@ -149,6 +151,12 @@ func Start(parent context.Context, cfg Config, swarms *swarm.Manager) (*Bridge, 
 		TaskBatchWindow:         TaskBatchWindowFromEnv(),
 		AutoCheckpointWorkspace: cfg.AutoCheckpointWorkspace || parseEnvTruthy(os.Getenv(EnvAutoCheckpointWorkspace)),
 	})
+	if initErr := fed.InitializationError(); initErr != nil {
+		fed.Close()
+		client.Close()
+		cancel()
+		return nil, initErr
+	}
 
 	esc := NewEscalationBridge(client, swarms, cfg.OwnerContact)
 	if rawPub := strings.TrimSpace(cfg.OwnerPubKey); rawPub != "" {

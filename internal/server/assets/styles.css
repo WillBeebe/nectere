@@ -4957,7 +4957,7 @@ html[data-plasma-boost="1"] .el-badge[data-model-tone]:not(.is-gyro) {
 .g-node.is-proxy .node-proxy-stripe {
   pointer-events: none;
 }
-.dag-svg[data-many-edges="1"] .g-edge.is-feeding path, .graph-viewport:is(.is-dragging, [data-interacting="1"]) .g-edge.is-feeding path {
+.dag-svg[data-many-edges="1"] .g-edge.is-feeding path:not(.edge-halo), .graph-viewport:is(.is-dragging, [data-interacting="1"]) .g-edge.is-feeding path:not(.edge-halo) {
   animation: none !important;
   stroke-dasharray: 4 3;
 }
@@ -4988,6 +4988,8 @@ html[data-plasma-boost="1"] .el-badge[data-model-tone]:not(.is-gyro) {
   stroke-linecap: round;
   stroke-linejoin: round;
   stroke-opacity: 0.88;
+  stroke-dasharray: none;
+  animation: none;
   pointer-events: none;
 }
 .sw-virtual-spacer {
@@ -5016,7 +5018,7 @@ html:is([data-ui-paused="1"], [data-host-occluded="1"]) .glyph-spinner-arc {
 html:is([data-ui-paused="1"], [data-host-occluded="1"]) .glyph-spinner-static {
   opacity: 1;
 }
-html:is([data-ui-paused="1"], [data-host-occluded="1"]) .g-edge.is-feeding path {
+html:is([data-ui-paused="1"], [data-host-occluded="1"]) .g-edge.is-feeding path:not(.edge-halo) {
   animation: none !important;
   stroke-dasharray: 4 3;
 }
@@ -5030,7 +5032,7 @@ html[data-low-power="1"] :is( .status-dot.ok, svg.glyph.is-spinning, .glyph-spin
 html[data-low-power="1"] .glyph-spinner-static {
   opacity: 1;
 }
-html[data-low-power="1"] .g-edge.is-feeding path {
+html[data-low-power="1"] .g-edge.is-feeding path:not(.edge-halo) {
   animation: none !important;
   stroke-dasharray: 4 3;
 }
@@ -5061,7 +5063,7 @@ html[data-low-power="1"] .prefs-slider::-moz-range-thumb {
   .glyph-spinner-static {
     opacity: 1;
   }
-  .g-edge.is-feeding path {
+  .g-edge.is-feeding path:not(.edge-halo) {
     animation: none !important;
     stroke-dasharray: 4 3;
   }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"sort"
 	"strings"
@@ -335,23 +336,97 @@ func (m *Manager) attachLazyPoolVerifiersLocked(ls *liveSwarm, assignee string, 
 	}
 
 	// Auto-scale pool verifiers asynchronously when queue depth per pool verifier > LazyVerifierAutoScaleQueue (4).
+	poolSnap := ls.snapshotLocked()
 	for fam, cnt := range famCount {
 		if cnt > 0 && cnt < MaxPoolVerifiersPerFamily && famInFlight[fam] > cnt*LazyVerifierAutoScaleQueue {
-			ls.queuePoolAutoScaleLocked(poolID, fam)
+			if !poolAutoScaleCappedOrCascadedLocked(poolSnap, fam) {
+				ls.queuePoolAutoScaleLocked(poolID, fam)
+			}
 		}
 	}
 	return names
 }
 
+func (m *Manager) isLocalVerifierAutoScaleBlocked(family, modelAlias, bucketID string, liveModels []lsclient.ModelInfo) bool {
+	if m == nil {
+		return true
+	}
+	if m.quotaCtrl != nil && m.quotaCtrl.IsFrozen(family) {
+		return true
+	}
+	if m.bucketCtrl != nil {
+		if m.bucketCtrl.IsFamilyExhausted(family) || m.bucketCtrl.IsFamilyFrozenForRole(family, RoleVerifier) {
+			return true
+		}
+		if bucketID != "" {
+			if m.bucketCtrl.IsBucketFrozen(bucketID) {
+				return true
+			}
+			if st, ok := m.bucketCtrl.Status(bucketID); ok && (st.Frozen || st.DisabledAll ||
+				(st.QuotaKnown && strings.EqualFold(family, "anthropic") && st.QuotaPct <= Verifier3PFloorPct())) {
+				return true
+			}
+		}
+	}
+	if len(liveModels) > 0 && strings.TrimSpace(modelAlias) != "" {
+		dec, cErr := ResolveModelWithCascadeFromModels(liveModels, CascadeRequest{
+			Requested:      modelAlias,
+			Role:           RoleVerifier,
+			AllowSpillover: true,
+			Buckets:        m.bucketCtrl,
+			ModelProfile:   driverModelProfile(m.ls),
+			Congestion:     m.CongestionSnapshot(),
+			Now:            m.nowForLineage().UTC(),
+		})
+		if errors.Is(cErr, ErrStrictCrossFamilyExhausted) {
+			return true
+		}
+		if cErr == nil && (dec.FallbackFrom3P || (dec.Family != "" && !strings.EqualFold(dec.Family, family))) {
+			return true
+		}
+	}
+	return false
+}
+
+// poolAutoScaleCappedOrCascadedLocked reports whether poolSwarm already has at
+// least MaxPoolVerifiersPerFamily active verifiers for family OR has any active
+// auto-scaled verifier for family that cascaded away from family (for example,
+// when 3p-wtu-daily <= 3P verifier floor caused ver-anthropic-auto-* to land on
+// Google so the Anthropic family count never incremented).
+func poolAutoScaleCappedOrCascadedLocked(st *SwarmSnapshot, family string) bool {
+	if st == nil || len(st.Members) == 0 {
+		return false
+	}
+	wantFam := strings.ToLower(strings.TrimSpace(family))
+	prefix := fmt.Sprintf("ver-%s-auto-", autoScaleFamilyPrefix(wantFam))
+	effectiveCount := 0
+	for _, mem := range st.Members {
+		if mem == nil || mem.Role != RoleVerifier || mem.State == MemberStateKilled || mem.Inherited {
+			continue
+		}
+		fam := strings.ToLower(strings.TrimSpace(nonEmpty(mem.ModelFamily, inferModelFamily(mem.ModelLabel, mem.ModelEnum, mem.ModelRequested))))
+		if strings.HasPrefix(mem.Name, prefix) {
+			if mem.FallbackFrom3P || (fam != "" && fam != wantFam) {
+				return true
+			}
+			effectiveCount++
+			continue
+		}
+		if fam == wantFam {
+			effectiveCount++
+		}
+	}
+	return effectiveCount >= MaxPoolVerifiersPerFamily
+}
+
 // autoScalePoolVerifierAsync spawns a fresh parked verifier of the lagging family
 // on poolSwarmID using S0.CoordinatorConvID, guarded by atomic inFlight gate,
-// 30s cooldown, MaxPoolVerifiersPerFamily=8 cap, and AIMD freeze check.
+// 30s cooldown, MaxPoolVerifiersPerFamily=8 cap, 3P verifier floor cascade guard,
+// and AIMD freeze check.
 func (m *Manager) autoScalePoolVerifierAsync(poolSwarmID, family string) {
 	if m == nil || poolSwarmID == "" || family == "" || m.closing.Load() {
 		return
 	}
-	localQuotaBlocked := (m.quotaCtrl != nil && m.quotaCtrl.IsFrozen(family)) ||
-		(m.bucketCtrl != nil && m.bucketCtrl.IsFamilyExhausted(family))
 	poolLS, err := m.getLiveShallow(poolSwarmID)
 	if err != nil || !poolLS.active.Load() || poolLS.treeTracker == nil {
 		return
@@ -361,22 +436,46 @@ func (m *Manager) autoScalePoolVerifierAsync(poolSwarmID, family string) {
 		modelAlias = "opus-low"
 	}
 	poolPlacementPolicy := ""
+	alreadyCappedOrCascaded := false
 	poolLS.mu.RLock()
 	// Inherit the pool's existing requested model alias for this family (e.g. opus-low)
 	// and swarm PlacementPolicy before deciding host placement.
 	if poolLS.aggregate.Hydrated() {
+		snap := poolLS.snapshotLocked()
 		poolPlacementPolicy = poolLS.aggregate.PlacementPolicy()
-		if inherited := dominantPoolFamilyModelLocked(poolLS.snapshotLocked(), family); inherited != "" {
+		if poolAutoScaleCappedOrCascadedLocked(snap, family) {
+			alreadyCappedOrCascaded = true
+		} else if inherited := dominantPoolFamilyModelLocked(snap, family); inherited != "" {
 			modelAlias = inherited
 		}
 	}
 	poolLS.mu.RUnlock()
+	if alreadyCappedOrCascaded {
+		return
+	}
+
+	var liveModels []lsclient.ModelInfo
+	if m.ls != nil {
+		probeCtx, probeCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if freshModels, gErr := m.ls.GetModels(probeCtx); gErr == nil && len(freshModels) > 0 {
+			liveModels = freshModels
+			if m.bucketCtrl != nil {
+				m.bucketCtrl.UpdateFromModels(freshModels)
+			}
+		}
+		probeCancel()
+	}
+	if len(liveModels) == 0 && m.bucketCtrl != nil {
+		liveModels = m.bucketCtrl.ModelsSnapshot()
+	}
+
 	bucketID := ""
 	routingBucketID := ""
 	if m.bucketCtrl != nil {
 		bucketID = m.bucketCtrl.BucketForModel(modelAlias, modelAlias)
 		routingBucketID = m.bucketCtrl.CanonicalBucketForModel(modelAlias, modelAlias)
 	}
+	localQuotaBlocked := m.isLocalVerifierAutoScaleBlocked(family, modelAlias, bucketID, liveModels)
 	policyForScale := m.resolveEffectivePlacementPolicy("", poolPlacementPolicy)
 	sel, selErr := m.selectHostForTaskProfile(RemoteHostProfileRequest{
 		SwarmID:            poolSwarmID,
@@ -390,11 +489,13 @@ func (m *Manager) autoScalePoolVerifierAsync(poolSwarmID, family string) {
 		SpreadBatch:        true,
 		AvoidPeerCounts:    poolLS.snapshotVerifierPeerCounts(),
 	})
+	var remotePeers []string
+	if selErr == nil && !sel.Local {
+		remotePeers = remoteCandidatePeers(sel.Peer, sel)
+	}
 	transport := TransportLocal
-	comlinkPeer := ""
-	if selErr == nil && !sel.Local && strings.TrimSpace(sel.Peer) != "" {
+	if len(remotePeers) > 0 {
 		transport = TransportComlink
-		comlinkPeer = strings.TrimSpace(sel.Peer)
 	} else if localQuotaBlocked || policyForScale == PlacementPolicyMeshOnly {
 		return
 	}
@@ -408,6 +509,10 @@ func (m *Manager) autoScalePoolVerifierAsync(poolSwarmID, family string) {
 	prefix := autoScaleFamilyPrefix(family)
 	idx := famCount + 1
 	poolLS.mu.RLock()
+	if poolLS.aggregate.Hydrated() && poolAutoScaleCappedOrCascadedLocked(poolLS.snapshotLocked(), family) {
+		poolLS.mu.RUnlock()
+		return
+	}
 	for poolLS.aggregate.Hydrated() && poolLS.aggregate.Members() != nil {
 		candidate := fmt.Sprintf("ver-%s-auto-%d", prefix, idx)
 		existing := poolLS.aggregate.Member(candidate)
@@ -420,30 +525,52 @@ func (m *Manager) autoScalePoolVerifierAsync(poolSwarmID, family string) {
 	name := fmt.Sprintf("ver-%s-auto-%d", prefix, idx)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	_, spawnErr := m.SpawnMember(ctx, SpawnMemberRequest{
+	spawnReq := SpawnMemberRequest{
 		SwarmID:         poolSwarmID,
 		CallerConvID:    coordConv,
 		Name:            name,
 		Role:            RoleVerifier,
 		Model:           modelAlias,
 		Transport:       transport,
-		ComlinkPeer:     comlinkPeer,
 		PlacementPolicy: policyForScale,
 		StartParked:     true,
 		Brief:           fmt.Sprintf("Auto-scaled %s pool verifier for nested swarm tree %s", family, poolSwarmID),
-	})
-	if spawnErr != nil && transport == TransportComlink && !localQuotaBlocked && policyForScale != PlacementPolicyMeshOnly {
-		_, _ = m.SpawnMember(ctx, SpawnMemberRequest{
-			SwarmID:         poolSwarmID,
-			CallerConvID:    coordConv,
-			Name:            name,
-			Role:            RoleVerifier,
-			Model:           modelAlias,
-			Transport:       TransportLocal,
-			PlacementPolicy: policyForScale,
-			StartParked:     true,
-			Brief:           fmt.Sprintf("Auto-scaled %s pool verifier for nested swarm tree %s", family, poolSwarmID),
-		})
+	}
+	logCascaded := func(spawned *MemberRecord) {
+		if spawned != nil && (spawned.FallbackFrom3P || (spawned.ModelFamily != "" && !strings.EqualFold(spawned.ModelFamily, family))) {
+			log.Printf("[swarm] pool auto-scale verifier @%s cascaded from %s to %s (fallback_from_3p=%v); pausing further %s auto-scaling until quota recovers",
+				spawned.Name, family, spawned.ModelFamily, spawned.FallbackFrom3P, family)
+		}
+	}
+	if transport == TransportComlink {
+		var spawnErr error
+		for idx, peer := range remotePeers {
+			if ctx.Err() != nil {
+				spawnErr = ctx.Err()
+				break
+			}
+			spawnReq.ComlinkPeer = peer
+			var spawned *MemberRecord
+			spawned, spawnErr = m.SpawnMember(ctx, spawnReq)
+			if spawnErr == nil {
+				logCascaded(spawned)
+				return
+			}
+			if idx+1 < len(remotePeers) {
+				log.Printf("[swarm] pool auto-scale verifier @%s failed on peer %q (%v); retrying ranked peer %q", name, peer, spawnErr, remotePeers[idx+1])
+			}
+		}
+		if spawnErr != nil && !localQuotaBlocked && policyForScale != PlacementPolicyMeshOnly && ctx.Err() == nil {
+			spawnReq.Transport = TransportLocal
+			spawnReq.ComlinkPeer = ""
+			if spawned, lErr := m.SpawnMember(ctx, spawnReq); lErr == nil {
+				logCascaded(spawned)
+			}
+		}
+		return
+	}
+	if spawned, sErr := m.SpawnMember(ctx, spawnReq); sErr == nil {
+		logCascaded(spawned)
 	}
 }
 
@@ -1159,7 +1286,7 @@ func (m *Manager) triggerDeferredDispatches(ctx context.Context) {
 						ls.verifierPoolFloor[fam] = activeByFam[fam]
 					}
 					floor := ls.verifierPoolFloor[fam]
-					if healthyByFam[fam] < floor {
+					if healthyByFam[fam] < floor && !poolAutoScaleCappedOrCascadedLocked(ls.snapshotLocked(), fam) {
 						ls.queuePoolAutoScaleLocked(ls.swarmID, fam)
 					}
 					if healthyByFam[fam] == 0 || activeByFam[fam]-retiringByFam[fam] <= floor {

@@ -34,6 +34,8 @@ type sessionState struct {
 	fariScope        string
 	instructions     string
 	instructionsSent bool
+	forkContext      string
+	forkContextSent  bool
 	workerConfigDir  string
 	transcriptPath   string
 
@@ -181,8 +183,12 @@ func (st *sessionState) toSummary() lsclient.TrajectorySummary {
 	}
 }
 
-// StartCascade creates a new Cursor session via `agent create-chat` (or ACP `session/new`).
+// StartCascade creates a new Cursor session via `agent create-chat` (or ACP `session/new`),
+// delegating to ForkCascade whenever params.ForkFromID is non-empty.
 func (d *Driver) StartCascade(ctx context.Context, params lsclient.StartCascadeParams) (string, error) {
+	if strings.TrimSpace(params.ForkFromID) != "" {
+		return d.ForkCascade(ctx, params)
+	}
 	tr, err := d.liveTransport()
 	if err != nil {
 		return "", err
@@ -224,18 +230,169 @@ func (d *Driver) StartCascade(ctx context.Context, params lsclient.StartCascadeP
 	st.fariScope = harness.FariTaskScope(params.Tags)
 	st.instructions = firstNonEmpty(instructions, st.instructions)
 	st.title = firstNonEmpty(params.Title, st.title)
-	if forkID := strings.TrimSpace(params.ForkFromID); forkID != "" {
-		st.parentID = forkID
-		if parent, ok := d.sessions[forkID]; ok {
-			st.rootID = firstNonEmpty(parent.rootID, forkID)
-		} else {
-			st.rootID = forkID
-		}
-	}
 	st.updatedAt = time.Now().UTC().Format(time.RFC3339)
 	d.notifyStateChangedLocked()
 	d.mu.Unlock()
 	return sid, nil
+}
+
+const (
+	maxForkContextItems = 24
+	maxForkContextBytes = 16 << 10
+)
+
+// ForkCascade forks an existing Cursor session into an isolated child session.
+// On ACP transports supporting `session/fork`, server-side history is forked
+// natively; on headless CLI or older ACP servers (-32601), a fresh isolated
+// session is created and bounded parent transcript context is carried into the
+// child's first turn without mutating the parent session.
+func (d *Driver) ForkCascade(ctx context.Context, params lsclient.StartCascadeParams) (string, error) {
+	tr, err := d.liveTransport()
+	if err != nil {
+		return "", err
+	}
+	ctx = normalizeCtx(ctx)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	parentID := strings.TrimSpace(params.ForkFromID)
+	if parentID == "" {
+		return "", errors.New("cursor: ForkFromID is required")
+	}
+
+	var (
+		parentModel        string
+		parentWorkDir      string
+		parentAgentName    string
+		parentInstructions string
+		parentRootID       string
+		parentFariScope    string
+		parentReadOnly     bool
+		parentRemoteOnly   bool
+		parentItems        []harness.TranscriptItem
+	)
+	d.mu.Lock()
+	if parent, ok := d.sessions[parentID]; ok && parent != nil {
+		parentModel = parent.model
+		parentWorkDir = parent.workDir
+		parentAgentName = parent.agentName
+		parentInstructions = parent.instructions
+		parentRootID = parent.rootID
+		parentFariScope = parent.fariScope
+		parentReadOnly = parent.readOnly
+		parentRemoteOnly = parent.remoteOnly
+		limit := len(parent.items)
+		if params.ForkStepIndex > 0 && int(params.ForkStepIndex) < limit {
+			limit = int(params.ForkStepIndex)
+		}
+		if limit > 0 {
+			parentItems = slices.Clone(parent.items[:limit])
+		}
+	}
+	d.mu.Unlock()
+
+	workDir := firstWorkspaceDir(params.WorkspaceURIs, firstNonEmpty(parentWorkDir, d.cfg.WorkspaceDir))
+	model := firstNonEmpty(strings.TrimSpace(params.RequestedModel), parentModel)
+	agentName := firstNonEmpty(strings.TrimSpace(params.AgentName), parentAgentName)
+	instructions := firstNonEmpty(d.resolveAgentInstructions(params.AgentName), parentInstructions)
+	// Security monotonicity: a fork can tighten to read-only, never relax a read-only parent.
+	readOnly := d.isAgentReadOnly(params.AgentName, params.Tags) || parentReadOnly || isStrictPolicy(d.cfg.ApprovalPolicy)
+	remoteOnly := harness.RemoteOnly(params.Tags) || parentRemoteOnly
+	fariScope := firstNonEmpty(harness.FariTaskScope(params.Tags), parentFariScope)
+
+	createReq := CreateSessionRequest{
+		WorkDir:            workDir,
+		Model:              model,
+		SystemInstructions: instructions,
+		MCPURL:             d.cfg.MCPURL,
+	}
+
+	var (
+		sid        string
+		nativeFork bool
+	)
+	if ft, ok := tr.(ForkTransport); ok {
+		sid, nativeFork, err = ft.ForkSession(ctx, ForkSessionRequest{
+			CreateSessionRequest: createReq,
+			ForkFromID:           parentID,
+			ForkStepIndex:        params.ForkStepIndex,
+		})
+	} else {
+		sid, err = tr.CreateSession(ctx, createReq)
+	}
+	if err != nil {
+		d.handleRateLimit("session/fork", err)
+		return "", err
+	}
+	sid = strings.TrimSpace(sid)
+	if sid == "" {
+		return "", errors.New("cursor: ForkSession returned empty session id")
+	}
+	if err := ctx.Err(); err != nil {
+		_ = tr.CancelSession(context.Background(), sid)
+		return "", err
+	}
+
+	forkContext := ""
+	if !nativeFork {
+		forkContext = formatForkedContextPreamble(parentID, parentItems)
+	}
+
+	d.mu.Lock()
+	if d.closed.Load() {
+		d.mu.Unlock()
+		_ = tr.CancelSession(context.Background(), sid)
+		return "", ErrClosed
+	}
+	st := d.getOrCreateSessionLocked(sid)
+	st.loaded = true
+	st.agentName = firstNonEmpty(agentName, st.agentName)
+	st.model = firstNonEmpty(model, st.model)
+	st.workDir = firstNonEmpty(workDir, st.workDir)
+	st.readOnly = readOnly
+	st.remoteOnly = remoteOnly
+	st.fariScope = fariScope
+	st.instructions = firstNonEmpty(instructions, st.instructions)
+	st.forkContext = forkContext
+	st.forkContextSent = forkContext == ""
+	st.title = firstNonEmpty(params.Title, st.title)
+	st.parentID = parentID
+	st.rootID = firstNonEmpty(parentRootID, parentID)
+	st.updatedAt = time.Now().UTC().Format(time.RFC3339)
+	d.notifyStateChangedLocked()
+	d.mu.Unlock()
+	return sid, nil
+}
+
+func formatForkedContextPreamble(parentID string, items []harness.TranscriptItem) string {
+	if len(items) == 0 {
+		return ""
+	}
+	start := 0
+	if len(items) > maxForkContextItems {
+		start = len(items) - maxForkContextItems
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "<forked_context parent_session=%q>\n", parentID)
+	written := 0
+	for _, item := range items[start:] {
+		txt := strings.TrimSpace(item.Text)
+		if txt == "" {
+			continue
+		}
+		role := firstNonEmpty(item.Role, item.Kind, "event")
+		line := fmt.Sprintf("[%s] %s\n", role, txt)
+		if b.Len()+len(line)+len("</forked_context>") > maxForkContextBytes {
+			break
+		}
+		b.WriteString(line)
+		written++
+	}
+	if written == 0 {
+		return ""
+	}
+	b.WriteString("</forked_context>")
+	return b.String()
 }
 
 // SendUserCascadeMessage stages the 0700 per-worker CURSOR_CONFIG_DIR/mcp.json,
@@ -281,9 +438,18 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 
 	effectivePrompt := promptText
 	markInstructionsSent := false
+	markForkContextSent := false
+	var prefixParts []string
 	if !st.instructionsSent && strings.TrimSpace(st.instructions) != "" {
-		effectivePrompt = "<agent_instructions>\n" + strings.TrimSpace(st.instructions) + "\n</agent_instructions>\n\n" + promptText
+		prefixParts = append(prefixParts, "<agent_instructions>\n"+strings.TrimSpace(st.instructions)+"\n</agent_instructions>")
 		markInstructionsSent = true
+	}
+	if !st.forkContextSent && strings.TrimSpace(st.forkContext) != "" {
+		prefixParts = append(prefixParts, strings.TrimSpace(st.forkContext))
+		markForkContextSent = true
+	}
+	if len(prefixParts) > 0 {
+		effectivePrompt = strings.Join(prefixParts, "\n\n") + "\n\n" + promptText
 	}
 
 	st.turnGen++
@@ -369,6 +535,9 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 	}
 	if markInstructionsSent {
 		cur.instructionsSent = true
+	}
+	if markForkContextSent {
+		cur.forkContextSent = true
 	}
 	cur.activeCancel = turnCancel
 	cur.activeStream = stream

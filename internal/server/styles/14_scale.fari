@@ -94,7 +94,7 @@ rule ".g-node.is-proxy .node-proxy-stripe"
   pointer_events = "none"
 end
 
-rule ".dag-svg[data-many-edges=\"1\"] .g-edge.is-feeding path, .graph-viewport:is(.is-dragging, [data-interacting=\"1\"]) .g-edge.is-feeding path"
+rule ".dag-svg[data-many-edges=\"1\"] .g-edge.is-feeding path:not(.edge-halo), .graph-viewport:is(.is-dragging, [data-interacting=\"1\"]) .g-edge.is-feeding path:not(.edge-halo)"
   animation = "none" important
   stroke_dasharray = "4 3"
 end
@@ -130,6 +130,8 @@ rule ".edge-halo"
   stroke_linecap = "round"
   stroke_linejoin = "round"
   stroke_opacity = "0.88"
+  stroke_dasharray = "none"
+  animation = "none"
   pointer_events = "none"
 end
 
@@ -166,7 +168,7 @@ rule "html:is([data-ui-paused=\"1\"], [data-host-occluded=\"1\"]) .glyph-spinner
   opacity = "1"
 end
 
-rule "html:is([data-ui-paused=\"1\"], [data-host-occluded=\"1\"]) .g-edge.is-feeding path"
+rule "html:is([data-ui-paused=\"1\"], [data-host-occluded=\"1\"]) .g-edge.is-feeding path:not(.edge-halo)"
   animation = "none" important
   stroke_dasharray = "4 3"
 end
@@ -184,7 +186,7 @@ rule "html[data-low-power=\"1\"] .glyph-spinner-static"
   opacity = "1"
 end
 
-rule "html[data-low-power=\"1\"] .g-edge.is-feeding path"
+rule "html[data-low-power=\"1\"] .g-edge.is-feeding path:not(.edge-halo)"
   animation = "none" important
   stroke_dasharray = "4 3"
 end
@@ -221,7 +223,7 @@ media "(prefers-reduced-motion: reduce)"
   rule ".glyph-spinner-static"
     opacity = "1"
   end
-  rule ".g-edge.is-feeding path"
+  rule ".g-edge.is-feeding path:not(.edge-halo)"
     animation = "none" important
     stroke_dasharray = "4 3"
   end

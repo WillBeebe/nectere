@@ -147,14 +147,16 @@ const (
 	DefaultMaxSwapLowRAMBytes uint64 = 2 << 30 // 2 GiB
 	DefaultLowRAMSwapCeiling  uint64 = 6 << 30 // 6 GiB
 
-	ScoreHostStickyBonus       int64 = 150
-	ScoreHostSwitchMargin      int64 = 150
-	ScoreHostSpreadSlotPenalty int64 = 60
-	ScoreHostAvoidPeerPenalty  int64 = 200
-	ScoreHostSwitchCooldown          = 45 * time.Second
-	ScoreHostStickyTTL               = 30 * time.Minute
-	VirtualSlotReservationTTL        = 30 * time.Second
-	VirtualSlotMinHold               = 15 * time.Second
+	ScoreHostStickyBonus         int64 = 150
+	ScoreHostSwitchMargin        int64 = 150
+	ScoreHostSpreadSlotPenalty   int64 = 60
+	ScoreHostAvoidPeerPenalty    int64 = 200
+	ScoreHostVerifierFarmBonus   int64 = 350
+	DefaultMaxInboundQueueFactor       = 2
+	ScoreHostSwitchCooldown            = 45 * time.Second
+	ScoreHostStickyTTL                 = 30 * time.Minute
+	VirtualSlotReservationTTL          = 30 * time.Second
+	VirtualSlotMinHold                 = 15 * time.Second
 )
 
 // NormalizePlacementPolicy canonicalizes placement policy names, defaulting to auto_resource.
@@ -188,6 +190,7 @@ type TaskProfile struct {
 	MinFreeSlots         int
 	MinAvailRAMBytes     uint64
 	MaxStaleness         time.Duration
+	MaxQueueFactor       int // optional inbound queue multiplier bound for SpreadBatch/TaskKindVerifier (default 2x)
 	LocalUnderPressure   bool
 	SpreadBatch          bool           // when true (batch/pool/verifier spawns), bypass 45s sticky hold & apply per-slot load spreading
 	ReserveSlotKey       string         // optional virtual slot reservation key recorded atomically on selection
@@ -275,6 +278,7 @@ type scoreHostConfig struct {
 	minFree          int
 	maxStale         time.Duration
 	minRAM           uint64
+	maxQueueFactor   int
 	now              time.Time
 	prefRole         string
 	coreCap          int
@@ -302,6 +306,10 @@ func prepareScoreHostConfig(profile *TaskProfile) scoreHostConfig {
 	if minRAM == 0 {
 		minRAM = DefaultMinAvailRAMBytes
 	}
+	maxQueueFactor := profile.MaxQueueFactor
+	if maxQueueFactor <= 0 {
+		maxQueueFactor = DefaultMaxInboundQueueFactor
+	}
 	now := profile.Now
 	if now.IsZero() {
 		now = time.Now().UTC()
@@ -317,6 +325,7 @@ func prepareScoreHostConfig(profile *TaskProfile) scoreHostConfig {
 		minFree:          minFree,
 		maxStale:         maxStale,
 		minRAM:           minRAM,
+		maxQueueFactor:   maxQueueFactor,
 		now:              now,
 		prefRole:         strings.ToLower(strings.TrimSpace(profile.PreferredRole)),
 		coreCap:          coreCap,
@@ -395,6 +404,10 @@ func scoreSingleCandidate(h *HostCandidate, cfg *scoreHostConfig, profile *TaskP
 		}
 		if ok, reason := isPeerAuthHealthy(capInfo, cfg.now); !ok {
 			return 0, false, reason
+		}
+		if !cfg.isZeroTokenModeB && (profile.SpreadBatch || cfg.taskKind == TaskKindVerifier) &&
+			capInfo.InboundMax > 0 && capInfo.InboundActive >= capInfo.InboundMax*cfg.maxQueueFactor {
+			return 0, false, "inbound_queue_full"
 		}
 		if capInfo.FreeSlots < cfg.minFree {
 			return 0, false, "insufficient_free_slots"
@@ -485,6 +498,8 @@ func scoreSingleCandidate(h *HostCandidate, cfg *scoreHostConfig, profile *TaskP
 
 	role := strings.ToLower(strings.TrimSpace(capInfo.RoleHint))
 	switch {
+	case cfg.taskKind == TaskKindVerifier && cfg.prefRole == "verifier_farm" && cfg.policy != PlacementPolicyLocalOnly && role == "verifier_farm":
+		score += ScoreHostVerifierFarmBonus
 	case cfg.prefRole != "" && role == cfg.prefRole:
 		score += 120
 	case profile.HeavyCompute && role == "worker":
@@ -621,7 +636,7 @@ func scoreHostCandidates(local HostCandidate, includeLocal bool, peers []HostCan
 		evalOne(&peers[i])
 	}
 
-	if len(ranked) == 0 && profile.SpreadBatch && profile.MinFreeSlots <= 1 && !cfg.isZeroTokenModeB {
+	if len(ranked) == 0 && (profile.SpreadBatch || cfg.taskKind == TaskKindVerifier) && profile.MinFreeSlots <= 1 && !cfg.isZeroTokenModeB {
 		hasFullRemote := false
 		for _, r := range rejected {
 			if !r.IsLocal && r.Reason == "insufficient_free_slots" {
@@ -631,12 +646,16 @@ func scoreHostCandidates(local HostCandidate, includeLocal bool, peers []HostCan
 		}
 		if hasFullRemote {
 			// Remote InboundDaemonHandler bounds live execution via execSem and starts
-			// taskTimeout only after acquisition, so oversubscribed batch spawns can queue
-			// across otherwise-healthy full peers without relaxing any other safety gate.
+			// taskTimeout only after acquisition, so oversubscribed batch/verifier spawns
+			// can queue across otherwise-healthy full peers up to InboundMax*maxQueueFactor
+			// without relaxing any other safety gate.
 			queueCfg := cfg
 			queueCfg.minFree = 0
 			for i := range peers {
 				h := &peers[i]
+				if !profile.SpreadBatch && h.Capacity.InboundMax <= 0 {
+					continue
+				}
 				sc, deg, rej := scoreSingleCandidate(h, &queueCfg, &profile)
 				if rej != "" {
 					continue
@@ -814,6 +833,9 @@ func collectRemoteCandidatesFromSnapshot(snap *peerDirectorySnapshot, exclude ma
 			continue
 		}
 		capInfo := effectiveCapacityForEntry(ent, now)
+		if capInfo.InboundMax > 0 && capInfo.ActiveWorkers > ent.baseCapacity.ActiveWorkers {
+			capInfo.InboundActive += capInfo.ActiveWorkers - ent.baseCapacity.ActiveWorkers
+		}
 		if capInfo.ComputeQuote != nil {
 			if capInfo.UpdatedAt.IsZero() || now.Sub(capInfo.UpdatedAt) > defaultComputeQuoteMaxAge || !isFreshComputeQuote(*capInfo.ComputeQuote, now) {
 				capInfo.ComputeQuote = nil

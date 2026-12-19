@@ -15,6 +15,10 @@ const hygieneShardMaxAge = 3 * time.Hour
 // host hygiene) so each host adapter calls one helper instead of naming
 // rules. It reads small shard files only and starts no subprocess.
 func sessionAdvisories(in hookInput, host string) string {
+	now := time.Now()
+	for _, base := range activeconv.ActiveConvsBaseDirs() {
+		pruneStaleFileLengthFiles(filepath.Join(base, "file_length"), "", now)
+	}
 	var parts []string
 	for _, adv := range []string{worktreeCleanupSessionAdvisory(in, host), hygieneSessionAdvisory(in, host)} {
 		if adv = strings.TrimSpace(adv); adv != "" {

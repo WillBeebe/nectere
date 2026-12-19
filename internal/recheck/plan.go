@@ -8,9 +8,19 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/WillBeebe/vestigium"
+)
+
+const (
+	// DefaultConcurrency is the default bounded worker count used by CLI recheck passes.
+	DefaultConcurrency = 4
+	// DefaultBackoffBase is the initial exponential retry backoff for transient failures.
+	DefaultBackoffBase = 5 * time.Second
+	// DefaultBackoffMax caps exponential retry backoff for transient failures.
+	DefaultBackoffMax = 5 * time.Minute
 )
 
 const (
@@ -66,14 +76,54 @@ type dispatchPin struct {
 
 // A Session belongs to one graph and one fixed set of operator bindings.
 // Failed attempts stay visible without being resubmitted on every watch tick.
-// Changing the failed claim or one of its inputs makes it eligible again.
+// Changing the failed claim or one of its inputs makes it eligible again; when
+// BackoffBase > 0, transient failures also become eligible after exponential backoff.
 type Session struct {
+	// Concurrency bounds concurrent dispatch of independent ready claims.
+	// Values <= 1 preserve sequential one-claim-per-reload execution.
+	Concurrency int
+	// BackoffBase sets the initial exponential backoff for failed claims.
+	// Zero disables time-based retry (retry only when inputs change).
+	BackoffBase time.Duration
+	// BackoffMax caps exponential retry backoff (defaults to DefaultBackoffMax
+	// when BackoffBase > 0 and BackoffMax <= 0).
+	BackoffMax time.Duration
+
 	failed map[string]failure
 }
 
 type failure struct {
-	pin  dispatchPin
-	item Item
+	pin         dispatchPin
+	item        Item
+	attempts    int
+	nextRetryAt time.Time
+}
+
+type dispatchJob struct {
+	id      string
+	pin     dispatchPin
+	binding Binding
+	ttl     time.Duration
+}
+
+func computeBackoff(attempts int, base, maxDelay time.Duration) time.Duration {
+	if base <= 0 {
+		return 0
+	}
+	if maxDelay <= 0 {
+		maxDelay = DefaultBackoffMax
+	}
+	if maxDelay < base {
+		maxDelay = base
+	}
+	delay := base
+	for i := 1; i < attempts; i++ {
+		if delay >= maxDelay/2 {
+			return maxDelay
+		}
+		delay *= 2
+	}
+	return min(delay, maxDelay)
 }
 
 func Run(ctx context.Context, path string, bindings map[string]Binding, execute Execute, now Clock) (Report, error) {
@@ -81,7 +131,7 @@ func Run(ctx context.Context, path string, bindings map[string]Binding, execute 
 }
 
 // Run visits stale claims upstream first. A nil executor produces an offline
-// plan. After any dispatch, use the latest graph to decide what is still stale.
+// plan. After any wave dispatch, use the latest graph to decide what is still stale.
 func (s *Session) Run(ctx context.Context, path string, bindings map[string]Binding, execute Execute, now Clock) (Report, error) {
 	report := Report{Items: []Item{}}
 	if ctx == nil {
@@ -90,9 +140,19 @@ func (s *Session) Run(ctx context.Context, path string, bindings map[string]Bind
 	if now == nil {
 		now = time.Now
 	}
+	var clockMu sync.Mutex
+	safeNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now()
+	}
 	ttls, err := validateBindingTTLs(bindings)
 	if err != nil {
 		return report, err
+	}
+	workers := s.Concurrency
+	if workers < 1 {
+		workers = 1
 	}
 	handled := make(map[string]string)
 	for {
@@ -103,12 +163,39 @@ func (s *Session) Run(ctx context.Context, path string, bindings map[string]Bind
 		if err != nil {
 			return report, err
 		}
-		at := now().UTC()
+		at := safeNow().UTC()
 		queue, err := g.RevalidationQueue(at)
 		if err != nil {
 			return report, err
 		}
-		dispatched := false
+		if execute == nil {
+			for _, qi := range queue {
+				id := qi.ClaimID
+				if _, done := handled[id]; done {
+					continue
+				}
+				if err := ctx.Err(); err != nil {
+					return report, err
+				}
+				blocked := unresolvedDryBlockers(qi.BlockingDependencies, handled)
+				_, bound := bindings[id]
+				item := Item{ClaimID: id}
+				switch {
+				case len(blocked) > 0:
+					item.Status, item.Reason, item.BlockedBy = StatusBlocked, reasonBlocked, blocked
+				case !bound:
+					item.Status, item.Reason = StatusUnbound, reasonUnbound
+				default:
+					item.Status = StatusPlanned
+				}
+				handled[id] = item.Status
+				report.Items = append(report.Items, item)
+			}
+			break
+		}
+
+		var wave []dispatchJob
+		var deferredBlocked []Item
 		for _, qi := range queue {
 			id := qi.ClaimID
 			if _, done := handled[id]; done {
@@ -118,45 +205,105 @@ func (s *Session) Run(ctx context.Context, path string, bindings map[string]Bind
 				return report, err
 			}
 			blocked := qi.BlockingDependencies
-			if execute == nil {
-				blocked = unresolvedDryBlockers(blocked, handled)
+			if len(blocked) > 0 {
+				deferredBlocked = append(deferredBlocked, Item{
+					ClaimID:   id,
+					Status:    StatusBlocked,
+					Reason:    reasonBlocked,
+					BlockedBy: blocked,
+				})
+				continue
 			}
 			binding, bound := bindings[id]
-			item := Item{ClaimID: id}
-			switch {
-			case len(blocked) > 0:
-				item.Status, item.Reason, item.BlockedBy = StatusBlocked, reasonBlocked, blocked
-			case !bound:
-				item.Status, item.Reason = StatusUnbound, reasonUnbound
-			case execute == nil:
-				item.Status = StatusPlanned
-			default:
-				pin, err := captureDispatchPin(g, id, at)
-				if err != nil {
-					return report, err
-				}
-				if last, ok := s.failed[id]; ok && reflect.DeepEqual(last.pin, pin) {
-					item = last.item
-					break
-				}
-				dispatched = true
-				item = refresh(ctx, path, pin, cloneBinding(binding), ttls[id], execute, now)
-				delete(s.failed, id)
-				if item.Status == StatusFailed {
-					if s.failed == nil {
-						s.failed = make(map[string]failure)
-					}
-					s.failed[id] = failure{pin, item}
+			if !bound {
+				item := Item{ClaimID: id, Status: StatusUnbound, Reason: reasonUnbound}
+				handled[id] = item.Status
+				report.Items = append(report.Items, item)
+				continue
+			}
+			pin, err := captureDispatchPin(g, id, at)
+			if err != nil {
+				return report, err
+			}
+			if last, ok := s.failed[id]; ok && reflect.DeepEqual(last.pin, pin) {
+				retryDue := s.BackoffBase > 0 && !last.nextRetryAt.IsZero() && !at.Before(last.nextRetryAt)
+				if !retryDue {
+					handled[id] = last.item.Status
+					report.Items = append(report.Items, last.item)
+					continue
 				}
 			}
-			handled[id] = item.Status
-			report.Items = append(report.Items, item)
-			if dispatched {
+			wave = append(wave, dispatchJob{
+				id:      id,
+				pin:     pin,
+				binding: cloneBinding(binding),
+				ttl:     ttls[id],
+			})
+			if workers == 1 {
 				break
 			}
 		}
-		if !dispatched {
+
+		if len(wave) == 0 {
+			for _, item := range deferredBlocked {
+				handled[item.ClaimID] = item.Status
+				report.Items = append(report.Items, item)
+			}
 			break
+		}
+
+		results := make([]Item, len(wave))
+		if workers == 1 || len(wave) == 1 {
+			for i, job := range wave {
+				results[i] = refresh(ctx, path, job.pin, job.binding, job.ttl, execute, safeNow)
+			}
+		} else {
+			sem := make(chan struct{}, min(workers, len(wave)))
+			var wg sync.WaitGroup
+			for i, job := range wave {
+				if ctx.Err() != nil {
+					results[i] = Item{
+						ClaimID: job.id,
+						Status:  StatusFailed,
+						Reason:  executionErrorReason(ctx, ctx.Err()),
+					}
+					continue
+				}
+				sem <- struct{}{}
+				wg.Add(1)
+				go func(idx int, dj dispatchJob) {
+					defer wg.Done()
+					defer func() { <-sem }()
+					results[idx] = refresh(ctx, path, dj.pin, dj.binding, dj.ttl, execute, safeNow)
+				}(i, job)
+			}
+			wg.Wait()
+		}
+
+		for i, job := range wave {
+			item := results[i]
+			prev, hadPrev := s.failed[job.id]
+			delete(s.failed, job.id)
+			if item.Status == StatusFailed {
+				if s.failed == nil {
+					s.failed = make(map[string]failure)
+				}
+				attempts := 1
+				if hadPrev && reflect.DeepEqual(prev.pin, job.pin) {
+					attempts = prev.attempts + 1
+				}
+				rec := failure{pin: job.pin, item: item, attempts: attempts}
+				if s.BackoffBase > 0 {
+					delay := computeBackoff(attempts, s.BackoffBase, s.BackoffMax)
+					nextRetry := safeNow().UTC().Add(delay)
+					rec.nextRetryAt = nextRetry
+					item.NextRetryAt = nextRetry.Format(time.RFC3339Nano)
+					rec.item = item
+				}
+				s.failed[job.id] = rec
+			}
+			handled[job.id] = item.Status
+			report.Items = append(report.Items, item)
 		}
 	}
 	if execute == nil {

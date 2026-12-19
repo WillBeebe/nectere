@@ -121,7 +121,7 @@ func TestUpdateTaskOnRejectedRevisesWitnessesForGuidedReclaim(t *testing.T) {
 		TaskName:     "t6",
 		Assignee:     "w1",
 	})
-	requireGuidedBlockedErr(t, err, "pinned_witness_unavailable", "@vc-1")
+	requireGuidedBlockedErr(t, err, "killed_pin", "@vc-1")
 
 	// Changing anchored spec fields on a rejected task is refused.
 	newPurpose := "Different scope"

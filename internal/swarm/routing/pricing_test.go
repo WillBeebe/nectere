@@ -21,9 +21,9 @@ func TestPriceRatesForRank(t *testing.T) {
 		{2, routing.PriceRates{InputPerM: 0.50, CacheReadPerM: 0.05, CacheWritePerM: 0.625, OutputPerM: 2.50, PerCallFloor: 0.0003}},
 		{3, routing.PriceRates{InputPerM: 3.0, CacheReadPerM: 0.30, CacheWritePerM: 3.75, OutputPerM: 12.0, PerCallFloor: 0.001}},
 		{4, routing.PriceRates{InputPerM: 10.0, CacheReadPerM: 1.0, CacheWritePerM: 12.5, OutputPerM: 30.0, PerCallFloor: 0.002}},
-		{0, routing.PriceRatesForRank(2)},
-		{-1, routing.PriceRatesForRank(2)},
-		{5, routing.PriceRatesForRank(2)},
+		{0, routing.PriceRatesForRank(3)},
+		{-1, routing.PriceRatesForRank(3)},
+		{5, routing.PriceRatesForRank(3)},
 	}
 	for _, tc := range cases {
 		got := routing.PriceRatesForRank(tc.rank)
@@ -173,7 +173,7 @@ func TestCheckpointPricingRank(t *testing.T) {
 		{
 			name: "unrecognized checkpoint falls back and normalizes out-of-range rank",
 			in:   routing.CheckpointPricingInput{Category: routing.CategoryThinkingEffort, Checkpoint: "unknown", FallbackRank: 0},
-			want: 2,
+			want: 3,
 		},
 	}
 	for _, tc := range cases {

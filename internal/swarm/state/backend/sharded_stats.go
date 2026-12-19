@@ -30,6 +30,11 @@ func ReadShardedStats(swarmID string, raw *nex.ShardedGoalStore, backendName str
 		stStats := stores.StatsWithLeaseCached(swarmID, lease)
 		out.StoreCacheBytes, out.CacheBytes, out.CacheEntries = stStats.Total.CacheBytes, out.CacheBytes+stStats.Total.CacheBytes, out.CacheEntries+stStats.Total.CacheEntries
 		out.SQLitePageBytes, out.SQLiteCapBytes = stStats.SQLitePageCacheBytes, stStats.SQLiteCacheCapBytes
+		if shLease := stores.ShardedLease(); shLease != nil && (lease == nil || shLease.PoolID() != lease.PoolID()) {
+			shBytes, shCap, _ := shLease.CachedPageCacheStats()
+			out.SQLitePageBytes += shBytes
+			out.SQLiteCapBytes += shCap
+		}
 	} else if lease != nil {
 		out.SQLitePageBytes, out.SQLiteCapBytes, _ = lease.CachedPageCacheStats()
 	}

@@ -40,6 +40,7 @@ type codexHookInput struct {
 	StepIdx              int      `json:"step_idx,omitempty"`
 	InvocationNum        int      `json:"invocation_num,omitempty"`
 	PermissionMode       string   `json:"permission_mode,omitempty"`
+	ReadOnly             bool     `json:"read_only,omitempty"`
 	Prompt               string   `json:"prompt,omitempty"`
 	StopHookActive       bool     `json:"stop_hook_active,omitempty"`
 	ContinuationActive   bool     `json:"continuation_active,omitempty"`
@@ -326,6 +327,7 @@ func parseCodexInput(raw []byte) (hookInput, string, error) {
 		ContinuationActive:   cin.StopHookActive || cin.ContinuationActive,
 		Result:               resultStr,
 		Error:                errStr,
+		ReadOnly:             cin.ReadOnly || strings.EqualFold(strings.TrimSpace(cin.PermissionMode), "plan"),
 	}
 
 	if strings.TrimSpace(cin.ToolName) != "" || cin.ToolInput != nil {

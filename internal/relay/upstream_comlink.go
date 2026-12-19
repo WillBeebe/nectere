@@ -115,7 +115,10 @@ func StartComlinkUpstream(ctx context.Context, cfg ComlinkUpstreamConfig) (*Coml
 			return nil, fmt.Errorf("create comlink data dir: %w", err)
 		}
 	}
-	workerSpec := formatWorkerAllowlist(cfg.AllowedPeers)
+	workerSpec, err := validateComlinkUpstreamPeers(cfg.AllowedPeers)
+	if err != nil {
+		return nil, err
+	}
 	bridgeCfg := comlinkbridge.Config{
 		HandsetBinary:  strings.TrimSpace(cfg.HandsetBinary),
 		StateDir:       stateDir,
@@ -192,13 +195,16 @@ func (u *ComlinkUpstream) SetAllowedPeers(peers []string) error {
 	if u == nil {
 		return nil
 	}
+	spec, err := validateComlinkUpstreamPeers(peers)
+	if err != nil {
+		return err
+	}
 	next := normalizeAllowedPeers(peers)
 	u.mu.Lock()
 	u.allowedPeers = next
 	u.mu.Unlock()
 
 	if u.bridge != nil && u.bridge.Federation != nil {
-		spec := formatWorkerAllowlist(peers)
 		if err := u.bridge.Federation.SetAllowedParents(""); err != nil {
 			return err
 		}
@@ -746,18 +752,33 @@ func normalizeAllowedPeers(raw []string) map[string]struct{} {
 	out := make(map[string]struct{}, len(raw))
 	for _, entry := range raw {
 		entry = strings.TrimSpace(entry)
-		if entry == "" {
+		if entry == "" || entry == "*" {
 			continue
 		}
 		peerID := entry
 		if idx := strings.IndexByte(entry, '='); idx > 0 {
 			peerID = strings.TrimSpace(entry[:idx])
 		}
-		if peerID != "" {
+		if peerID != "" && peerID != "*" {
 			out[peerID] = struct{}{}
 		}
 	}
 	return out
+}
+
+func validateComlinkUpstreamPeers(raw []string) (string, error) {
+	hasWildcard := false
+	for _, entry := range raw {
+		if strings.TrimSpace(entry) == "*" {
+			hasWildcard = true
+			break
+		}
+	}
+	spec := formatWorkerAllowlist(raw)
+	if hasWildcard && spec == "" {
+		return "", errors.New(`wildcard peers: ["*"] requires at least one concrete comlink bridge peer`)
+	}
+	return spec, nil
 }
 
 func formatWorkerAllowlist(raw []string) string {

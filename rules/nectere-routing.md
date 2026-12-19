@@ -1,25 +1,33 @@
 ---
 trigger: model_decision
 description: >-
-  Route multi-agent work through Nectere (/nectere / nex_*) only when parallelism,
-  cross-host federation, dirty-repo coordination, or independent verification pays off.
-  Skip Nectere for 1-2 file edits, sequential steps, or a single subagent; use Nectere
-  for 3+ parallel tracks, cross-host Comlink execution, dirty multi-session repo
-  contention via nex_workspace, or independent verifier-gated / Accord / tournament work.
-  Cap <=6-task swarms at <=4 archetypes.
+  Route multi-agent work through Nectere (/nectere / nex_*) when the user
+  explicitly invokes /nectere (always honor /nectere, including single-task
+  guided runs with 1 worker + 1 verifier and guided_review: true) or when
+  parallelism, cross-host federation, dirty-repo coordination, or independent
+  verification pays off. On implicit routing without /nectere, skip Nectere for
+  1-2 file edits, sequential steps, or a single subagent; use Nectere for 3+
+  parallel tracks, cross-host Comlink execution, dirty multi-session repo
+  contention via nex_workspace, or independent verifier-gated / Accord /
+  tournament work. Cap <=6-task swarms at <=4 archetypes.
 ---
 
 # Nectere Escalation & Routing Ladder
 
 Apply this decision ladder before spawning a Nectere Nexum Swarm (`nex_swarm_init`):
 
-## 1. When to Skip Nectere (Do Directly or Use 1 Subagent)
-- **1–2 file edits** or a single obvious patch path.
+## 0. Explicit `/nectere` Carve-Out (Always Honor User-Invoked `/nectere`)
+- Whenever the user **explicitly invokes `/nectere`** — even for a single task or a 1–2 file edit — **always honor `/nectere`**.
+- Launch a minimal guided swarm with `nex_swarm_init(..., guided_review=true)`, **1 `worker`**, and **1 independently enrolled `verifier`** (`start_parked: true`, pinned in `witnesses` on `nex_task_create`) rather than bypassing Nectere or reducing quorum.
+
+## 1. When to Skip Nectere on Implicit Routing (No `/nectere` Invocation)
+- **1–2 file edits** or a single obvious patch path (unless the user explicitly invoked `/nectere` or requested independent verification).
 - **Sequential steps** with tight step-by-step data dependencies (`<3` independent tracks).
 - **Single subagent** research, review, or focused implementation where independent witness separation adds overhead without value.
 - **Low remaining budget** (`<25%`) or already at `depth >= max_depth`.
 
 ## 2. When to Use Nectere (`/nectere` / `nex_*`)
+- **Explicit `/nectere` requests:** Single-task guided runs (`guided_review: true`, 1 worker + 1 verifier) or multi-track interactive swarms.
 - **3+ parallel tracks:** Disjoint modules, shards, or files that can execute concurrently at `t=0` (`cost_tier: "trivial"` -> `micro-shard-scout` on `flash-lite`, `"standard"` or wide `"complex"` (`>=6`) -> `flash-next`, narrow `"complex"` (`<6`) -> `pro`, `"critical"` -> `pro-max` / `pro-next`).
 - **Cross-host Comlink execution:** Remote builds, tests, or `verifier_farm` offloading across verified Comlink v2 peers (`transport: "auto"`, `comlink_peer: "auto"`).
 - **Dirty multi-session repo contention:** Active sibling sessions or concurrent edits on the same checkout — coordinate through `nex_workspace` (`status`, `claim`, `note`, `message`, `read`) and never revert peer-owned dirty paths or run `git add -A`.

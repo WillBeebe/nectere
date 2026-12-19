@@ -76,7 +76,7 @@ nodes:
       - **Swarm size hint:** {{inputs.swarm_size_hint}}
 
       ## Tier-0 Safety & Small-Swarm Floor (`<=4` Archetypes on `<=6` Tasks)
-      1. **Policy & SoD:** Init `nex_swarm_init(title="Wave 0 Specialist Swarm", goal_purpose=..., permission_policy="bounded_research", auto_settle=true, auto_dispatch=true, auto_escalate=true, annealing_mode="balanced", auto_depth_decay=true, default_witness_strategy="cross_family", default_witness_count=2)` (never `strict` in Tier-0 Zero-HITL). Keep witness assignment `@coordinator`-only; never set `require_proposal_close: true`; use `auto_resolve: false` on `ballot_mode: "approval"`.
+      1. **Policy & SoD:** Init `nex_swarm_init(title="Wave 0 Specialist Swarm", goal_purpose=..., permission_policy="bounded_research", auto_settle=true, auto_dispatch=true, auto_escalate=true, annealing_mode="balanced", auto_depth_decay=true, default_witness_strategy="cross_family", default_witness_count=2)` (prefer `bounded_research` for read-only Tier-0 Zero-HITL; `strict` is also kernel-reconciled for read-only steps). Keep witness assignment `@coordinator`-only; both `require_proposal_close: true` and `ballot_mode: "approval"` with `auto_resolve: true` are kernel-safe.
       2. **Specialist Thresholds (`<=4` archetypes when `{{inputs.swarm_size_hint}} == "small"` or `<=6` tasks):**
          - `micro-shard-scout` (`flash-lite`): atomic `<=3`-file `trivial` recon (`<=80` lines + `metrics_json`).
          - `batch-fast-witness` (`flash-next` + `opus-low`, `start_parked: true`): when `>=4` shards/queue; batch `1-8` tasks (`max_bytes=16384`), rotate `>10` reviews.

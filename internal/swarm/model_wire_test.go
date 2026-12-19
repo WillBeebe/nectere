@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -143,7 +144,22 @@ func historicalWireFixture(t *testing.T) []byte {
 						if typ == reflect.TypeFor[TaskRecord]() && (field.Name == "ReproductionSHA256" || field.Name == "AggregationSHA256" || field.Name == "CounterexampleSHA256") {
 							continue
 						}
-						if typ == reflect.TypeFor[MemberRecord]() && (field.Name == "ActualTransport" || field.Name == "TransportFallback" || field.Name == "PinDecision") {
+						if typ == reflect.TypeFor[MemberRecord]() {
+							switch field.Name {
+							case "ActualTransport",
+								"TransportFallback",
+								"PinDecision",
+								"BlockedOnPkg",
+								"BlockedOnTask",
+								"BlockedOnMember",
+								"ParkedSince",
+								"LastPkgProbeAt",
+								"MaxWaitSec",
+								"RedProbeFailures":
+								continue
+							}
+						}
+						if typ == reflect.TypeFor[BlackboardEntry]() && (field.Name == "SignerPublicID" || field.Name == "Signature") {
 							continue
 						}
 						if typ == reflect.TypeFor[DynamicModelPolicy]() {
@@ -259,6 +275,52 @@ func TestModelGuideWireCompatibility(t *testing.T) {
 		copy := reflect.New(typ)
 		if err := json.Unmarshal(raw, copy.Interface()); err != nil || !reflect.DeepEqual(copy.Elem().Interface(), value) {
 			t.Fatalf("guide round trip on %v: %v", typ, err)
+		}
+	}
+}
+
+func TestRoadmapOptionalWireCompatibility(t *testing.T) {
+	ts := time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC)
+	cases := []struct {
+		value any
+		tags  []string
+	}{
+		{
+			value: BlackboardEntry{SignerPublicID: "pub-123", Signature: []byte("sig-bytes")},
+			tags:  []string{"signer_public_id", "signature"},
+		},
+		{
+			value: MemberRecord{
+				BlockedOnPkg:     "./internal/pkg",
+				BlockedOnTask:    "t1",
+				BlockedOnMember:  "w2",
+				ParkedSince:      ts,
+				LastPkgProbeAt:   ts,
+				MaxWaitSec:       120,
+				RedProbeFailures: 2,
+			},
+			tags: []string{"blocked_on_pkg", "blocked_on_task", "blocked_on_member", "parked_since", "last_pkg_probe_at", "max_wait_sec", "red_probe_failures"},
+		},
+	}
+	for _, tc := range cases {
+		typ := reflect.TypeOf(tc.value)
+		raw, err := json.Marshal(tc.value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		empty, err := json.Marshal(reflect.Zero(typ).Interface())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tag := range tc.tags {
+			tok := []byte(fmt.Sprintf(`"%s":`, tag))
+			if bytes.Contains(empty, tok) || !bytes.Contains(raw, tok) {
+				t.Fatalf("unexpected optional tag %q on %v (empty=%s raw=%s)", tag, typ, empty, raw)
+			}
+		}
+		decoded := reflect.New(typ)
+		if err := json.Unmarshal(raw, decoded.Interface()); err != nil || !reflect.DeepEqual(decoded.Elem().Interface(), tc.value) {
+			t.Fatalf("roadmap wire round trip on %v: err=%v got=%+v want=%+v", typ, err, decoded.Elem().Interface(), tc.value)
 		}
 	}
 }

@@ -33,7 +33,7 @@ func (s scriptumCalls) fail(conv, action string, fields map[string]any, want str
 }
 
 func TestScriptumWorkspace(t *testing.T) {
-	assertToolProps(t, "nex_workspace", "task_name", "contributors", "replicated", "revision", "offset", "before", "after", "reason", "fari_id")
+	assertToolProps(t, "nex_scriptum", "task_name", "contributors", "replicated", "revision", "offset", "before", "after", "reason", "fari_id")
 	const coord, task, path = "scriptum-coordinator", "change", "policy.go"
 	const base = "package policy\n\nconst delay = 5 * Second\n"
 	const result = "package policy\n\nconst delay = 250 * Millisecond\n"
@@ -234,7 +234,8 @@ func TestScriptumReplicatedWorkspace(t *testing.T) {
 	open := func(names ...string) map[string]any {
 		return map[string]any{"path": path, "replicated": true, "contributors": names}
 	}
-	fail(coord, "open", open("first"), "exactly two")
+	fail(coord, "open", open(), "1 or 2")
+	fail(coord, "open", open("first", "second", "third"), "1 or 2")
 	fail(coord, "open", open("first", "first"), "duplicate")
 	fail(coord, "open", open("first", "review"), "distinct")
 	start := do(coord, "open", open("first", "second")).Revision
@@ -345,5 +346,86 @@ func TestScriptumReplicatedWorkspace(t *testing.T) {
 	fail(coord, "apply", rev(view.Revision), "no open")
 	if os.SameFile(original, published) || !os.SameFile(published, checkout(final)) {
 		t.Fatal("expected one file replacement")
+	}
+}
+
+func TestScriptumReplicatedOneContributorMCP(t *testing.T) {
+	if !link.Available {
+		t.Skip("replication needs the in-memory Comlink handset")
+	}
+	const coord, path, task = "scriptum-rep-2w", "cfg.txt", "two-writers"
+	const base = "a=1\nb=2\n"
+	dir := t.TempDir()
+	t.Setenv(swarm.EnvScriptumRoot, dir)
+	if err := os.WriteFile(filepath.Join(dir, path), []byte(base), 0600); err != nil {
+		t.Fatal(err)
+	}
+	h := newMCPTestHarness(t)
+	sid, convs := h.initWithMembers(t, coord, "Rep2", "Two-writer replicated draft", map[string]any{"workspace_uris": []string{dir}}, []map[string]any{
+		{"name": "owner", "role": "worker", "brief": "Owner"},
+		{"name": "helper", "role": "worker", "brief": "Helper"},
+		{"name": "review", "role": "verifier", "brief": "Review"},
+	})
+	h.runAll(t, sid,
+		stepMCP{coord, "nex_task_create", map[string]any{"name": task, "purpose": "Edit cfg", "owned_paths": []string{path}, "outputs": []string{"patch", "scriptum"}, "witnesses": []string{"review"}}},
+		stepMCP{convs["owner"], "nex_task_claim", map[string]any{"task_name": task}},
+	)
+	ws := scriptumCalls{t, h, sid, task}
+	opened := ws.do(coord, "open", map[string]any{"path": path, "replicated": true, "contributors": []string{"helper"}})
+	ws.do(convs["owner"], "edit", map[string]any{"revision": opened.Revision, "offset": 2, "before": "1", "after": "10", "reason": "bump a"})
+	ws.do(convs["helper"], "edit", map[string]any{"revision": opened.Revision, "offset": 6, "before": "2", "after": "20", "reason": "bump b"})
+	merged := ws.do(convs["helper"], "sync", nil)
+	if merged.Draft == nil || merged.Draft.Text != "a=10\nb=20\n" {
+		t.Fatalf("unexpected 1-contributor replicated merge: %+v", merged)
+	}
+}
+
+func TestBlackboardSignedPutAndStatusFariUnreadMCP(t *testing.T) {
+	if !link.Available {
+		t.Skip("Fari delivery needs the in-memory Comlink handset")
+	}
+	assertToolProps(t, "nex_blackboard_put", "signed")
+	assertToolProps(t, "nex_fari", "unread_only", "wait_seconds")
+
+	h := newMCPTestHarness(t)
+	sid, convs := h.initWithMembers(t, "mcp-bb-fari-coord", "Signed BB + Fari Unread", "Verify signed blackboard and status unread metadata", nil, []map[string]any{
+		{"name": "alice", "role": "worker", "brief": "Sender"},
+		{"name": "bob", "role": "worker", "brief": "Receiver"},
+	})
+	alice, bob := convs["alice"], convs["bob"]
+
+	bbRes := h.mustCall(t, alice, "nex_blackboard_put", map[string]any{
+		"swarm_id": sid, "kind": "contract", "domain": "api", "title": "Signed Contract", "body": "v1 immutable", "signed": true,
+	})
+	entry, ok := bbRes.StructuredContent.(*swarm.BlackboardEntry)
+	if !ok || entry.SignerPublicID == "" || len(entry.Signature) == 0 {
+		t.Fatalf("expected signed blackboard entry, got %#v", bbRes.StructuredContent)
+	}
+
+	const privateSecret = "PRIVATE-FARI-TEXT-MUST-NOT-LEAK-IN-STATUS"
+	h.mustCall(t, alice, "nex_fari", map[string]any{
+		"swarm_id": sid, "action": "send", "peer": "bob", "kind": "say", "text": privateSecret,
+	})
+
+	statusRes := h.mustCall(t, bob, "nex_swarm_status", map[string]any{"swarm_id": sid})
+	statusMap := statusRes.StructuredContent.(map[string]any)
+	unread, ok := statusMap["fari_unread_threads"].([]swarm.FariUnreadThread)
+	if !ok || len(unread) != 1 || unread[0].Peer != "alice" || unread[0].UnreadCount != 1 {
+		t.Fatalf("expected fari_unread_threads in nex_swarm_status, got %#v", statusMap["fari_unread_threads"])
+	}
+	if strings.Contains(firstTextBlock(statusRes.Content), privateSecret) {
+		t.Fatal("nex_swarm_status leaked private Fari plaintext")
+	}
+
+	readRes := h.mustCall(t, bob, "nex_fari", map[string]any{
+		"swarm_id": sid, "action": "read", "peer": "alice", "unread_only": true,
+	}).StructuredContent.(*swarm.FariResponse)
+	if len(readRes.Frames) != 1 || readRes.Frames[0].Text != privateSecret {
+		t.Fatalf("unread_only read failed: %+v", readRes)
+	}
+
+	statusAfter := h.mustCall(t, bob, "nex_swarm_status", map[string]any{"swarm_id": sid}).StructuredContent.(map[string]any)
+	if _, exists := statusAfter["fari_unread_threads"]; exists {
+		t.Fatalf("expected fari_unread_threads cleared after unread_only read, got %#v", statusAfter["fari_unread_threads"])
 	}
 }

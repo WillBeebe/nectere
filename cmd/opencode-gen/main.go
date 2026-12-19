@@ -5,8 +5,6 @@
 package main
 
 import (
-	"bytes"
-	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -14,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/WillBeebe/nectere/cmd/internal/plugingen"
-	"gopkg.in/yaml.v3"
 )
 
 var opencodeManagedDirs = []string{"plugins", "agents", "skills", "commands", "assets"}
@@ -97,29 +94,21 @@ func run(opts options) error {
 	if err != nil {
 		return err
 	}
-	if opts.Check {
-		return plugingen.CheckDir(outDir, files, opencodeManagedDirs)
-	}
-	if err := plugingen.WriteDir(outDir, files, opencodeManagedDirs); err != nil {
+	if err := plugingen.SyncBundleDir(outDir, files, opencodeManagedDirs, opts.Check); err != nil {
 		return err
 	}
-	fmt.Printf("opencode-gen: wrote %d files to %s\n", len(files), outDir)
+	if !opts.Check {
+		fmt.Printf("opencode-gen: wrote %d files to %s\n", len(files), outDir)
+	}
 	return nil
 }
 
 // Generate computes the deterministic map of relative-path -> file contents for
 // the OpenCode plugin bundle under opencode/.
 func Generate(repoRoot, versionOverride string) (map[string][]byte, error) {
-	meta, err := plugingen.LoadRootPluginMeta(repoRoot)
+	_, version, err := plugingen.ResolveMetaAndVersion(repoRoot, versionOverride)
 	if err != nil {
 		return nil, err
-	}
-	version := strings.TrimSpace(versionOverride)
-	if version == "" {
-		version = meta.Version
-	}
-	if version == "" {
-		return nil, errors.New("missing plugin version in .runtime_version and plugin.json")
 	}
 
 	agents, err := plugingen.LoadAgents(repoRoot)
@@ -160,7 +149,7 @@ func Generate(repoRoot, versionOverride string) (map[string][]byte, error) {
 	files["assets/logo.svg"] = plugingen.NormalizeTrailingNewline(logoSVG)
 
 	files["skills/nectere/SKILL.md"] = []byte(adaptSkillForOpenCode(string(rawSkill)))
-	if err := addAdaptedSkillReferences(repoRoot, files); err != nil {
+	if err := plugingen.AddAdaptedSkillReferences(repoRoot, files, adaptSkillReferenceForOpenCode); err != nil {
 		return nil, err
 	}
 
@@ -180,26 +169,6 @@ func Generate(repoRoot, versionOverride string) (map[string][]byte, error) {
 	}
 
 	return files, nil
-}
-
-func addAdaptedSkillReferences(repoRoot string, files map[string][]byte) error {
-	refDir := filepath.Join(repoRoot, "skills", "nectere", "references")
-	entries, err := os.ReadDir(refDir)
-	if err != nil {
-		return fmt.Errorf("read skills/nectere/references: %w", err)
-	}
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
-			continue
-		}
-		raw, err := os.ReadFile(filepath.Join(refDir, e.Name()))
-		if err != nil {
-			return fmt.Errorf("read reference %s: %w", e.Name(), err)
-		}
-		adapted := adaptSkillReferenceForOpenCode(e.Name(), string(raw))
-		files[filepath.ToSlash(filepath.Join("skills", "nectere", "references", e.Name()))] = []byte(adapted)
-	}
-	return nil
 }
 
 func opencodeRewriteProfile() plugingen.RewriteProfile {
@@ -334,40 +303,13 @@ func renderOpenCodeAgentMD(spec plugingen.AgentSpec) ([]byte, error) {
 		Tools:       tools,
 		Permission:  perms,
 	}
-	var fmBuf bytes.Buffer
-	enc := yaml.NewEncoder(&fmBuf)
-	enc.SetIndent(2)
-	if err := enc.Encode(fm); err != nil {
-		return nil, err
-	}
-	if err := enc.Close(); err != nil {
-		return nil, err
-	}
-
 	sections := spec.RenderSections(translatePromptForOpenCode)
-	body := buildOpenCodeAgentBody(spec, sections)
-
-	var out bytes.Buffer
-	out.WriteString("---\n")
-	out.Write(bytes.TrimRight(fmBuf.Bytes(), "\n"))
-	out.WriteString("\n---\n\n")
-	out.WriteString(body)
-	out.WriteByte('\n')
-	return out.Bytes(), nil
+	return plugingen.RenderMarkdownFrontmatter(fm, buildOpenCodeAgentBody(spec, sections))
 }
 
 func buildOpenCodeCommandMD() ([]byte, error) {
 	fm := opencodeCommandFrontmatter{
 		Description: "Spin up or steer a coordinated multi-agent swarm in your shared codebase with independent cross-family verification",
-	}
-	var fmBuf bytes.Buffer
-	enc := yaml.NewEncoder(&fmBuf)
-	enc.SetIndent(2)
-	if err := enc.Encode(fm); err != nil {
-		return nil, err
-	}
-	if err := enc.Close(); err != nil {
-		return nil, err
 	}
 
 	body := strings.ReplaceAll(`# /nectere — Launch Nectere Nexum Swarm
@@ -387,23 +329,11 @@ Load and follow the **nectere** skill (~bt~skills/nectere/SKILL.md~bt~) to evalu
 
 $ARGUMENTS
 `, "~bt~", "`")
-	var out bytes.Buffer
-	out.WriteString("---\n")
-	out.Write(bytes.TrimRight(fmBuf.Bytes(), "\n"))
-	out.WriteString("\n---\n\n")
-	out.WriteString(body)
-	return out.Bytes(), nil
+	return plugingen.RenderMarkdownFrontmatter(fm, body)
 }
 
 func buildOpenCodeAgentsMarkdown(version string, agents []plugingen.AgentSpec) string {
-	llmCount, execCount := 0, 0
-	for _, a := range agents {
-		if a.IsExecutable {
-			execCount++
-		} else {
-			llmCount++
-		}
-	}
+	llmCount, execCount := plugingen.CountAgentKinds(agents)
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Nectere v%s — OpenCode Plugin Guide\n\n", version)
 	b.WriteString("You are operating inside **Nectere**, an embedded **Nexum** multi-agent swarm orchestration plugin running on OpenCode CLI, Desktop, and Web.\n\n")
@@ -492,8 +422,8 @@ func adaptSkillForOpenCode(raw string) string {
 			"2. **Surface the live standalone graph and chat URL (`dag-ctl daemon url --host opencode`):**\n   - Share `http://127.0.0.1:<port>/?token=<token>[&swarm=<swarm_id>]` alongside inline SEP-1865 MCP Apps (`ui://nectere/*`) cards where supported (`GET /api/driver` and `GET /api/transcripts/{conv_id}` power the browser transcript viewer modal; distinguishes `↩ superseded` and `bypassed` tasks cleanly from active failures).",
 		},
 		{
-			"- Run `>=2` reviewers spanning Anthropic + Google (`default_witness_strategy: \"cross_family\"`, `default_witness_count: 2`), `1:2–4` verifier-to-worker ratio, tier-matched by task cost (`opus-low` + `flash-next` for `trivial`/`standard`, `opus-medium` + `flash-next` for `complex`, `opus-high` + `pro-next` for `critical`, optional `opus-max`).",
-			"- Run `>=2` reviewers spanning distinct model families (`default_witness_strategy: \"cross_family\"`, `default_witness_count: 2`, enabled natively by OpenCode's multi-provider catalog via `CrossFamilyNative: true`), `1:2–4` verifier-to-worker ratio, tier-matched by task cost (`google/gemini-3-flash` + `anthropic/claude-sonnet-5-5` / `anthropic/claude-opus-5-5` across `anthropic`, `google`, `openai` families).",
+			"- Start with 1 independent verifier (`nexum-verifier`, `start_parked: true`), scaling to `>=2` cross-family reviewers spanning Anthropic + Google (`default_witness_strategy: \"cross_family\"`, `default_witness_count: 2`, `1:2–4` ratio, `opus-low`/`opus-medium`/`opus-high` + `flash-next`/`pro-next`, optional `opus-max`; `model: \"auto\"`, rotate past `>10` reviews).",
+			"- Start with 1 independent verifier (`nexum-verifier`, `start_parked: true`), scaling to `>=2` cross-family reviewers spanning distinct model families (`default_witness_strategy: \"cross_family\"`, `default_witness_count: 2`, enabled natively by OpenCode's multi-provider catalog via `CrossFamilyNative: true`, `1:2–4` ratio, `google/gemini-3-flash` + `anthropic/claude-sonnet-5-5` / `anthropic/claude-opus-5-5` across `anthropic`, `google`, `openai` families; `model: \"auto\"`, rotate past `>10` reviews).",
 		},
 		{
 			"Full 43-agent catalog (`33` LLM `.md` subagents + `10` Style #3 `agent.json` exec manifests): [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md).",

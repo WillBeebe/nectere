@@ -15,7 +15,7 @@ import (
 // and must never be forwarded through generic remote swarm RPC.
 func LocalMemberOnly(tool string, args map[string]any) bool {
 	switch NormalizeToolName(tool) {
-	case "nex_fari", "nex_codex":
+	case "nex_fari", "nex_codex", "nex_scriptum":
 		return true
 	case "nex_workspace":
 		// Check all spellings before normalization can discard a duplicate.

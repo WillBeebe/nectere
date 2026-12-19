@@ -468,3 +468,313 @@ func TestBlockFastRemoteCancel_ComlinkSiblingWitnessPropagation(t *testing.T) {
 		wantTrue(t, rev.Status == TaskStatusReviewed && isFastRejectReady(rev), "expected fastRejectReady without panic when RemoteTaskCanceler absent")
 	})
 }
+
+type rankedRetryFaultFed struct {
+	cl1BaseFed
+	selectFn        func(RemoteHostProfileRequest) RemoteHostProfileSelection
+	failPeers       map[string]error
+	attemptPeerHist []string
+}
+
+func (f *rankedRetryFaultFed) SelectHostForProfile(req RemoteHostProfileRequest) RemoteHostProfileSelection {
+	if f.selectFn != nil {
+		return f.selectFn(req)
+	}
+	return RemoteHostProfileSelection{Local: true, Peer: "local", Reason: "default_local"}
+}
+
+func (f *rankedRetryFaultFed) RegisterRemoteMember(ctx context.Context, swarmID string, mem *MemberRecord) (string, error) {
+	f.mu.Lock()
+	f.attemptPeerHist = append(f.attemptPeerHist, mem.ComlinkPeer)
+	err := f.failPeers[mem.ComlinkPeer]
+	f.mu.Unlock()
+	if err != nil {
+		return "", err
+	}
+	return f.cl1BaseFed.RegisterRemoteMember(ctx, swarmID, mem)
+}
+
+func (f *rankedRetryFaultFed) attempts() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.attemptPeerHist)
+}
+
+func TestSpawnMember_RankedPeersFaultInjectionRetryBeforeLocalFallback(t *testing.T) {
+	t.Run("AutoTransportRetriesRanked1AndRanked2BeforeLocalFallback", func(t *testing.T) {
+		f := newTestHarness(t).initSwarm("conv-ranked-retry-1", "Ranked Retry Auto", "Verify Ranked[1..] retry before local fallback")
+		fed := &rankedRetryFaultFed{
+			selectFn: func(RemoteHostProfileRequest) RemoteHostProfileSelection {
+				return RemoteHostProfileSelection{
+					Local:       false,
+					Peer:        "peer-vf-0",
+					RankedPeers: []string{"peer-vf-0", "peer-vf-1", "peer-vf-2"},
+					Reason:      "selected_remote_peer",
+				}
+			},
+			failPeers: map[string]error{
+				"peer-vf-0": errors.New("dial timeout on peer-vf-0"),
+			},
+		}
+		f.mgr.SetFederationDispatcher(fed)
+
+		// Ranked[0] fails -> succeeds on Ranked[1] without local StartCascade.
+		v1 := f.spawn("v-retry-1", RoleVerifier, "pro", func(r *SpawnMemberRequest) {
+			r.Transport = TransportAuto
+			r.StartParked = true
+		})
+		wantTrue(t, v1.Transport == TransportComlink && v1.ComlinkPeer == "peer-vf-1" && len(f.ls.started) == 0,
+			"expected Ranked[1] failover to peer-vf-1, got %+v started=%d", v1, len(f.ls.started))
+		wantTrue(t, slices.Equal(fed.attempts(), []string{"peer-vf-0", "peer-vf-1"}),
+			"expected attempt order [peer-vf-0 peer-vf-1], got %v", fed.attempts())
+
+		// Ranked[0] and Ranked[1] both fail -> succeeds on Ranked[2].
+		fed.mu.Lock()
+		fed.attemptPeerHist = nil
+		fed.failPeers["peer-vf-1"] = errors.New("handshake reset on peer-vf-1")
+		fed.mu.Unlock()
+		v2 := f.spawn("v-retry-2", RoleVerifier, "pro", func(r *SpawnMemberRequest) {
+			r.Transport = TransportAuto
+			r.StartParked = true
+		})
+		wantTrue(t, v2.Transport == TransportComlink && v2.ComlinkPeer == "peer-vf-2" && len(f.ls.started) == 0,
+			"expected Ranked[2] failover to peer-vf-2, got %+v started=%d", v2, len(f.ls.started))
+		wantTrue(t, slices.Equal(fed.attempts(), []string{"peer-vf-0", "peer-vf-1", "peer-vf-2"}),
+			"expected attempt order [peer-vf-0 peer-vf-1 peer-vf-2], got %v", fed.attempts())
+
+		// All 3 ranked peers fail -> falls back to TransportLocal after exhausting Ranked[0..2].
+		fed.mu.Lock()
+		fed.attemptPeerHist = nil
+		fed.failPeers["peer-vf-2"] = errors.New("refused on peer-vf-2")
+		fed.mu.Unlock()
+		v3 := f.spawn("v-retry-local", RoleVerifier, "pro", func(r *SpawnMemberRequest) {
+			r.Transport = TransportAuto
+			r.StartParked = true
+		})
+		wantTrue(t, v3.Transport == TransportLocal && v3.ComlinkPeer == "" && len(f.ls.started) == 1,
+			"expected local fallback after exhausting Ranked[0..2], got %+v started=%d", v3, len(f.ls.started))
+		wantTrue(t, slices.Equal(fed.attempts(), []string{"peer-vf-0", "peer-vf-1", "peer-vf-2"}),
+			"expected all 3 ranked peers attempted before local fallback, got %v", fed.attempts())
+	})
+
+	t.Run("ComlinkAutoAndMeshOnlyRetryRankedPeersAndFailClosedWhenAllFail", func(t *testing.T) {
+		f := newTestHarness(t).initSwarm("conv-ranked-retry-2", "Ranked Retry MeshOnly", "Verify mesh_only retries Ranked[1..] then fails closed")
+		fed := &rankedRetryFaultFed{
+			selectFn: func(RemoteHostProfileRequest) RemoteHostProfileSelection {
+				return RemoteHostProfileSelection{
+					Local:       false,
+					Peer:        "peer-vf-0",
+					RankedPeers: []string{"peer-vf-0", "peer-vf-1"},
+					Reason:      "selected_remote_peer",
+				}
+			},
+			failPeers: map[string]error{
+				"peer-vf-0": errors.New("peer-vf-0 unreachable"),
+			},
+		}
+		f.mgr.SetFederationDispatcher(fed)
+
+		m := f.spawn("w-mesh-retry", RoleWorker, "pro", func(r *SpawnMemberRequest) {
+			r.Transport = TransportComlink
+			r.ComlinkPeer = "auto"
+			r.PlacementPolicy = PlacementPolicyMeshOnly
+		})
+		wantTrue(t, m.Transport == TransportComlink && m.ComlinkPeer == "peer-vf-1",
+			"expected mesh_only failover to peer-vf-1, got %+v", m)
+
+		fed.mu.Lock()
+		fed.attemptPeerHist = nil
+		fed.failPeers["peer-vf-1"] = errors.New("peer-vf-1 unreachable")
+		fed.mu.Unlock()
+		_, err := f.mgr.SpawnMember(f.h.ctx, SpawnMemberRequest{
+			SwarmID: f.id, CallerConvID: f.coordConv, Name: "w-mesh-fail",
+			Role: RoleWorker, Model: "pro", Transport: TransportAuto,
+			PlacementPolicy: PlacementPolicyMeshOnly, Brief: "fail closed",
+		})
+		wantErr(t, err, "peer-vf-1")
+		wantTrue(t, slices.Equal(fed.attempts(), []string{"peer-vf-0", "peer-vf-1"}),
+			"expected both ranked peers attempted before mesh_only error, got %v", fed.attempts())
+		wantEq(t, len(f.ls.started), 0, "mesh_only must never fall back to local")
+
+		// Explicitly pinned comlink peer never retries other peers.
+		fed.mu.Lock()
+		fed.attemptPeerHist = nil
+		fed.mu.Unlock()
+		_, pinErr := f.mgr.SpawnMember(f.h.ctx, SpawnMemberRequest{
+			SwarmID: f.id, CallerConvID: f.coordConv, Name: "w-pinned-fail",
+			Role: RoleWorker, Model: "pro", Transport: TransportComlink,
+			ComlinkPeer: "peer-vf-0", Brief: "pinned",
+		})
+		wantErr(t, pinErr, "peer-vf-0")
+		wantTrue(t, slices.Equal(fed.attempts(), []string{"peer-vf-0"}),
+			"pinned peer must not retry unrequested peers, got %v", fed.attempts())
+	})
+}
+
+func TestAutoScalePoolVerifier_RankedPeersFaultInjectionRetryBeforeLocalFallback(t *testing.T) {
+	t.Run("AutoScaleRetriesRanked1BeforeFallingBackToLocal", func(t *testing.T) {
+		ls := newTestFakeLS()
+		ls.setModels([]lsclient.ModelInfo{
+			{Label: "Claude Opus (High)", ModelEnum: "MODEL_CLAUDE_OPUS_HIGH", QuotaKnown: true, QuotaPct: 90},
+			{Label: "Gemini Pro", ModelEnum: "MODEL_GEMINI_PRO", QuotaKnown: true, QuotaPct: 90},
+		})
+		f := newTestHarness(t, withLS(ls)).initSwarm("conv-autoscale-ranked-1", "AutoScale Ranked Retry", "Retry Ranked[1..] in lineage_dispatch")
+		fed := &rankedRetryFaultFed{
+			selectFn: func(RemoteHostProfileRequest) RemoteHostProfileSelection {
+				return RemoteHostProfileSelection{
+					Local:       false,
+					Peer:        "peer-vf-0",
+					RankedPeers: []string{"peer-vf-0", "peer-vf-1", "peer-vf-2"},
+					Reason:      "selected_remote_peer",
+				}
+			},
+			failPeers: map[string]error{
+				"peer-vf-0": errors.New("vf-0 overloaded"),
+			},
+		}
+		f.mgr.SetFederationDispatcher(fed)
+		f.spawn("ver-a", RoleVerifier, "opus-high", func(r *SpawnMemberRequest) {
+			r.Transport = TransportLocal
+			r.StartParked = true
+		})
+		startedBefore := len(ls.started)
+
+		f.mgr.autoScalePoolVerifierAsync(f.id, "anthropic")
+		v := f.state().Members["ver-anthropic-auto-2"]
+		wantTrue(t, v != nil && v.Transport == TransportComlink && v.ComlinkPeer == "peer-vf-1" && v.StartParked,
+			"expected autoScale failover to Ranked[1] peer-vf-1, got %+v", v)
+		wantEq(t, len(ls.started), startedBefore, "expected 0 local StartCascade calls when Ranked[1] succeeded")
+		wantTrue(t, slices.Equal(fed.attempts(), []string{"peer-vf-0", "peer-vf-1"}),
+			"expected attempt order [peer-vf-0 peer-vf-1], got %v", fed.attempts())
+
+		// When all 3 ranked peers fail, autoScale falls back to TransportLocal after trying all 3.
+		fed.mu.Lock()
+		fed.attemptPeerHist = nil
+		fed.failPeers["peer-vf-1"] = errors.New("vf-1 down")
+		fed.failPeers["peer-vf-2"] = errors.New("vf-2 down")
+		fed.mu.Unlock()
+		f.mgr.autoScalePoolVerifierAsync(f.id, "google")
+		vg := f.state().Members["ver-google-auto-1"]
+		wantTrue(t, vg != nil && vg.Transport == TransportLocal && vg.StartParked,
+			"expected local fallback after all 3 ranked peers failed, got %+v", vg)
+		wantTrue(t, slices.Equal(fed.attempts(), []string{"peer-vf-0", "peer-vf-1", "peer-vf-2"}),
+			"expected all 3 ranked peers attempted before local fallback, got %v", fed.attempts())
+	})
+}
+
+func TestSpawnMember_VerifierPlaceMuReleasedBeforeHostSelection(t *testing.T) {
+	t.Run("VerifierPlaceMuNotHeldDuringSelectSpawnHostForProfile", func(t *testing.T) {
+		f := newTestHarness(t).initSwarm("conv-vpmu-unlock", "VerifierPlaceMu Unlock", "Ensure mutex is released across host selection")
+		enteredSelect := make(chan struct{}, 1)
+		releaseSelect := make(chan struct{})
+		fed := &rankedRetryFaultFed{
+			selectFn: func(RemoteHostProfileRequest) RemoteHostProfileSelection {
+				select {
+				case enteredSelect <- struct{}{}:
+				default:
+				}
+				<-releaseSelect
+				return RemoteHostProfileSelection{
+					Local:       false,
+					Peer:        "peer-vf-unlocked",
+					RankedPeers: []string{"peer-vf-unlocked"},
+					Reason:      "selected_remote_peer",
+				}
+			},
+		}
+		f.mgr.SetFederationDispatcher(fed)
+
+		spawnDone := make(chan error, 1)
+		go func() {
+			_, err := f.mgr.SpawnMember(f.h.ctx, SpawnMemberRequest{
+				SwarmID: f.id, CallerConvID: f.coordConv, Name: "ver-unlocked",
+				Role: RoleVerifier, Model: "pro", Transport: TransportAuto, StartParked: true, Brief: "v",
+			})
+			spawnDone <- err
+		}()
+
+		select {
+		case <-enteredSelect:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for SpawnMember to enter selectSpawnHostForProfile")
+		}
+
+		// Acquire ls.verifierPlaceMu concurrently while selectSpawnHostForProfile is blocked.
+		// If verifierPlaceMu were held across selection, this goroutine would deadlock.
+		ls0 := f.live()
+		lockDone := make(chan struct{})
+		go func() {
+			_ = ls0.snapshotVerifierPeerCounts()
+			close(lockDone)
+		}()
+		select {
+		case <-lockDone:
+		case <-time.After(2 * time.Second):
+			close(releaseSelect)
+			t.Fatal("ls.verifierPlaceMu was held during selectSpawnHostForProfile (deadlocked concurrent reader)")
+		}
+
+		close(releaseSelect)
+		noErr(t, <-spawnDone, "SpawnMember(ver-unlocked)")
+
+		ls0.verifierPlaceMu.Lock()
+		inFlight := len(ls0.verifierPlaceInFlight)
+		ls0.verifierPlaceMu.Unlock()
+		wantEq(t, inFlight, 0, "verifierPlaceInFlight must be empty after SpawnMember completes")
+	})
+
+	t.Run("CancellationDuringSelectionAndPostSelectionErrorLeaveZeroInFlightLeaks", func(t *testing.T) {
+		f := newTestHarness(t).initSwarm("conv-vpmu-cancel", "VerifierPlaceMu Interruption", "Verify clean rollback on cancel and register failure")
+		enteredSelect := make(chan struct{}, 1)
+		releaseSelect := make(chan struct{})
+		fed := &rankedRetryFaultFed{
+			selectFn: func(RemoteHostProfileRequest) RemoteHostProfileSelection {
+				select {
+				case enteredSelect <- struct{}{}:
+				default:
+				}
+				<-releaseSelect
+				return RemoteHostProfileSelection{
+					Local:       false,
+					Peer:        "peer-vf-dead",
+					RankedPeers: []string{"peer-vf-dead"},
+				}
+			},
+			failPeers: map[string]error{
+				"peer-vf-dead": errors.New("register failed"),
+			},
+		}
+		f.mgr.SetFederationDispatcher(fed)
+
+		// 1. Interrupt BEFORE reservation becomes visible (context canceled while inside selectSpawnHostForProfile).
+		cCtx, cCancel := context.WithCancel(f.h.ctx)
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := f.mgr.SpawnMember(cCtx, SpawnMemberRequest{
+				SwarmID: f.id, CallerConvID: f.coordConv, Name: "ver-cancel-sel",
+				Role: RoleVerifier, Model: "pro", Transport: TransportAuto, StartParked: true, Brief: "cancel",
+			})
+			errCh <- err
+		}()
+		<-enteredSelect
+		cCancel()
+		close(releaseSelect)
+		wantTrue(t, errors.Is(<-errCh, context.Canceled), "expected context.Canceled on canceled selection")
+
+		ls0 := f.live()
+		ls0.verifierPlaceMu.Lock()
+		wantEq(t, len(ls0.verifierPlaceInFlight), 0, "verifierPlaceInFlight leak after canceled selection")
+		ls0.verifierPlaceMu.Unlock()
+
+		// 2. Interrupt AFTER reservation becomes visible (mesh_only RegisterRemoteMember fails).
+		_, regErr := f.mgr.SpawnMember(f.h.ctx, SpawnMemberRequest{
+			SwarmID: f.id, CallerConvID: f.coordConv, Name: "ver-fail-reg",
+			Role: RoleVerifier, Model: "pro", Transport: TransportComlink, ComlinkPeer: "auto",
+			PlacementPolicy: PlacementPolicyMeshOnly, StartParked: true, Brief: "fail reg",
+		})
+		wantErr(t, regErr, "peer-vf-dead")
+		ls0.verifierPlaceMu.Lock()
+		wantEq(t, len(ls0.verifierPlaceInFlight), 0, "verifierPlaceInFlight leak after failed RegisterRemoteMember")
+		ls0.verifierPlaceMu.Unlock()
+	})
+}

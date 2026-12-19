@@ -49,6 +49,7 @@ const (
 	WakeModeAny                                 = "any"
 	WorkspaceInherit                            = "inherit"
 	WorkspaceWorktree                           = "worktree"
+	WorkspaceCoW                                = "cow"
 	TransportLocal                              = "local"
 	TransportComlink                            = "comlink"
 	TransportExec                               = "exec"
@@ -191,6 +192,11 @@ type MemberRecord struct {
 	Brief              string         `json:"brief,omitempty"`
 	TaskPrefix         string         `json:"task_prefix,omitempty"`
 	Subscriptions      []string       `json:"subscriptions,omitempty"`
+	BlockedOnPkg       string         `json:"blocked_on_pkg,omitempty"`
+	BlockedOnTask      string         `json:"blocked_on_task,omitempty"`
+	BlockedOnMember    string         `json:"blocked_on_member,omitempty"`
+	ParkedSince        time.Time      `json:"parked_since,omitzero"`
+	LastPkgProbeAt     time.Time      `json:"last_pkg_probe_at,omitzero"`
 	LastModelSwitchAt  time.Time      `json:"last_model_switch_at,omitempty"`
 	CreatedAt          time.Time      `json:"created_at"`
 	LastActiveAt       time.Time      `json:"last_active_at"`
@@ -212,6 +218,8 @@ type MemberRecord struct {
 	PostCount           int    `json:"post_count"`
 	QuestionsAnswered   int    `json:"questions_answered,omitempty"`
 	PermissionsSolved   int    `json:"permissions_solved,omitempty"`
+	MaxWaitSec          int    `json:"max_wait_sec,omitempty"`
+	RedProbeFailures    int    `json:"red_probe_failures,omitempty"`
 	FallbackFrom3P      bool   `json:"fallback_from_3p,omitempty"`
 	TransportFallback   bool   `json:"transport_fallback,omitempty"`
 	AllowSpillover      bool   `json:"allow_spillover,omitempty"`
@@ -1009,9 +1017,19 @@ func (p *PendingWork) Empty() bool {
 	return p == nil || (!p.HasBlocking() && len(p.ActiveTasks) == 0)
 }
 
+// DefaultMaxWaitActiveLeaseSec bounds explicit AllowParkWithActiveLease waits unless overridden.
+const DefaultMaxWaitActiveLeaseSec = 180
+
 type WaitOptions struct {
-	AllowParkWithActiveLease bool `json:"allow_park_with_active_lease,omitempty"`
+	AllowParkWithActiveLease bool   `json:"allow_park_with_active_lease,omitempty"`
+	BlockedOnPkg             string `json:"blocked_on_pkg,omitempty"`
+	BlockedOnTask            string `json:"blocked_on_task,omitempty"`
+	BlockedOnMember          string `json:"blocked_on_member,omitempty"`
+	MaxWaitSec               int    `json:"max_wait_sec,omitempty"`
 }
+
+// WaitRequest aliases WaitOptions for typed wait barriers and TTL enforcement.
+type WaitRequest = WaitOptions
 
 type WaitResult struct {
 	*MemberRecord

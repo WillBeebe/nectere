@@ -338,7 +338,11 @@ func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[str
 		}
 		errClass := "none"
 		if res.IsError {
-			errClass = telemetry.ClassifyMCPError(errors.New(firstTextBlock(res.Content)))
+			txt := firstTextBlock(res.Content)
+			errClass = telemetry.ClassifyMCPError(errors.New(txt))
+			if !hasRecoveryMetadata(&res) && txt != "" {
+				applyRecoveryErrorMetadata(&res, name, rawArgs, errors.New(strings.TrimPrefix(txt, "Error: ")))
+			}
 		}
 		telemetry.Default().MCP.ObserveCallClass(metricTool, time.Since(start), errClass)
 	}()
@@ -539,6 +543,7 @@ func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[str
 				"schema_hints": coerceErr.Issues,
 			}
 		}
+		applyRecoveryErrorMetadata(&res, name, args, aliasErr)
 		return res
 	}
 
@@ -556,6 +561,7 @@ func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[str
 			res.Content = []ContentBlock{{Type: "text", Text: text + "\nError: " + callErr.Error()}}
 		}
 		applyValidationErrorMetadata(&res, callErr)
+		applyRecoveryErrorMetadata(&res, name, args, callErr)
 		return res
 	}
 	if len(aliases) > 0 {
@@ -645,7 +651,7 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 
 	needsTopLevelResolve := true
 	switch name {
-	case "nex_swarm_init", "nex_swarm_join", "nex_decision_eval", "nex_workspace", "nex_federation_peers", "nex_compute", "nex_fari":
+	case "nex_swarm_init", "nex_swarm_join", "nex_decision_eval", "nex_workspace", "nex_scriptum", "nex_federation_peers", "nex_compute", "nex_fari":
 		needsTopLevelResolve = false
 	case "nex_worker_manage":
 		if strings.EqualFold(action, "models") {
@@ -747,6 +753,8 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 		return e.dispatchAccordPromote(ctx, swarmID, callerConvID, args)
 	case "nex_workspace":
 		return e.dispatchWorkspace(ctx, callerConvID, callerRootConvID, args)
+	case "nex_scriptum":
+		return e.dispatchScriptum(ctx, callerConvID, args)
 	case "nex_proof_export":
 		return e.dispatchProofExport(swarmID, args)
 	case "nex_external_effect":
@@ -932,6 +940,208 @@ func shortReceiptHash(s string) string {
 		return s[:12]
 	}
 	return s
+}
+
+// MCPRecoveryError carries machine-actionable recovery guidance for failed MCP
+// tool invocations so callers can recover without fragile string scraping.
+type MCPRecoveryError struct {
+	Code            string         `json:"code"`
+	Tool            string         `json:"tool,omitempty"`
+	Message         string         `json:"message"`
+	Retryable       bool           `json:"retryable"`
+	SuggestedAction string         `json:"suggested_action,omitempty"`
+	NextTool        string         `json:"next_tool,omitempty"`
+	NextArgs        map[string]any `json:"next_args,omitempty"`
+	Cause           error          `json:"-"`
+}
+
+func (e *MCPRecoveryError) Error() string {
+	if e == nil {
+		return "mcp error"
+	}
+	if strings.TrimSpace(e.Message) != "" {
+		return e.Message
+	}
+	if e.Cause != nil {
+		return e.Cause.Error()
+	}
+	if strings.TrimSpace(e.Code) != "" {
+		return e.Code
+	}
+	return "mcp error"
+}
+
+func (e *MCPRecoveryError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Cause
+}
+
+// ClassifyMCPRecoveryError maps any MCP execution error (including pre-constructed
+// *MCPRecoveryError, *ArgCoercionError, and *nex.ValidationError) into structured
+// recovery metadata.
+func ClassifyMCPRecoveryError(toolName string, args map[string]any, err error) *MCPRecoveryError {
+	if err == nil {
+		return nil
+	}
+	var existing *MCPRecoveryError
+	if errors.As(err, &existing) && existing != nil {
+		cp := *existing
+		if cp.Tool == "" {
+			cp.Tool = toolName
+		}
+		if cp.Message == "" {
+			cp.Message = err.Error()
+		}
+		return &cp
+	}
+	var coerceErr *ArgCoercionError
+	if errors.As(err, &coerceErr) && coerceErr != nil {
+		return &MCPRecoveryError{
+			Code:            "invalid_arguments",
+			Tool:            nonEmpty(coerceErr.Tool, toolName),
+			Message:         coerceErr.Error(),
+			Retryable:       true,
+			SuggestedAction: "Fix argument types/enums using schema_hints and retry.",
+			NextTool:        nonEmpty(coerceErr.Tool, toolName),
+			Cause:           err,
+		}
+	}
+	var valErr *nex.ValidationError
+	if errors.As(err, &valErr) && valErr != nil {
+		return &MCPRecoveryError{
+			Code:            "validation_error",
+			Tool:            toolName,
+			Message:         err.Error(),
+			Retryable:       true,
+			SuggestedAction: nonEmpty(strings.TrimSpace(valErr.Hint), "Correct the invalid field constraint and retry."),
+			NextTool:        toolName,
+			Cause:           err,
+		}
+	}
+	msg := err.Error()
+	lower := strings.ToLower(msg)
+	rec := &MCPRecoveryError{
+		Tool:    toolName,
+		Message: msg,
+		Cause:   err,
+	}
+	switch {
+	case strings.Contains(lower, "unverified caller identity") ||
+		strings.Contains(lower, "caller identity verification failed") ||
+		strings.Contains(lower, "exec token"):
+		rec.Code = "auth_required"
+		rec.Retryable = false
+		rec.SuggestedAction = "Ensure Nectere PreToolUse hook or valid member-scoped exec bearer token is configured."
+	case strings.Contains(lower, "unknown nectere mcp tool"):
+		rec.Code = "unknown_tool"
+		rec.Retryable = false
+		rec.SuggestedAction = "Inspect available nex_* tool names via tools/list."
+	case strings.Contains(lower, "ambiguous") ||
+		strings.Contains(lower, "explicit swarm_id") ||
+		strings.Contains(lower, "specify swarm_id") ||
+		strings.Contains(lower, "requires swarm_id") ||
+		strings.Contains(lower, "swarm not found") ||
+		strings.Contains(lower, "not enrolled"):
+		rec.Code = "swarm_resolution_failed"
+		rec.Retryable = true
+		rec.SuggestedAction = "Pass explicit swarm_id from nex_swarm_status or verify enrollment."
+		rec.NextTool = "nex_swarm_status"
+	case strings.Contains(lower, "already claimed") ||
+		strings.Contains(lower, "has an active claim") ||
+		strings.Contains(lower, "already leased") ||
+		strings.Contains(lower, "active lease") ||
+		strings.Contains(lower, "path lease") ||
+		strings.Contains(lower, "waiting_deps") ||
+		strings.Contains(lower, "waiting_gate") ||
+		strings.Contains(lower, "not ready"):
+		rec.Code = "lease_conflict"
+		rec.Retryable = true
+		rec.SuggestedAction = "Claim another ready task via nex_task_claim(next_ready=true) or park via nex_wait."
+		rec.NextTool = "nex_wait"
+		if sid := strArg(args, "swarm_id"); sid != "" {
+			rec.NextArgs = map[string]any{"swarm_id": sid, "wake_mode": "mentions"}
+		}
+	case strings.Contains(lower, "not authorized") ||
+		strings.Contains(lower, "permission") ||
+		strings.Contains(lower, "constitutional") ||
+		strings.Contains(lower, "forbidden") ||
+		strings.Contains(lower, "denied") ||
+		strings.Contains(lower, "separation of duties") ||
+		strings.Contains(lower, "cannot review"):
+		rec.Code = "permission_denied"
+		rec.Retryable = false
+		rec.SuggestedAction = "Operation is not permitted for this role; escalate to @coordinator."
+	case strings.Contains(lower, "not found"):
+		rec.Code = "not_found"
+		rec.Retryable = false
+		rec.SuggestedAction = "Verify the target task, member, or Accord gate_id via nex_swarm_status."
+		rec.NextTool = "nex_swarm_status"
+	case strings.Contains(lower, "timeout") ||
+		strings.Contains(lower, "deadline") ||
+		strings.Contains(lower, "rate limit") ||
+		strings.Contains(lower, "429") ||
+		strings.Contains(lower, "temporarily") ||
+		strings.Contains(lower, "unavailable"):
+		rec.Code = "transient_error"
+		rec.Retryable = true
+		rec.SuggestedAction = "Retry with backoff or inspect daemon/peer health."
+	default:
+		rec.Code = "tool_error"
+		rec.Retryable = false
+		rec.SuggestedAction = "Inspect the error details and swarm state before retrying."
+	}
+	return rec
+}
+
+func hasRecoveryMetadata(res *CallResult) bool {
+	if res == nil {
+		return false
+	}
+	if m, ok := res.StructuredContent.(map[string]any); ok {
+		if _, exists := m["recovery"]; exists {
+			return true
+		}
+	}
+	if res.structuredExtra != nil {
+		if _, exists := res.structuredExtra["recovery"]; exists {
+			return true
+		}
+	}
+	return false
+}
+
+func applyRecoveryErrorMetadata(res *CallResult, toolName string, args map[string]any, err error) {
+	if res == nil || err == nil {
+		return
+	}
+	rec := ClassifyMCPRecoveryError(toolName, args, err)
+	if rec == nil {
+		return
+	}
+	switch existing := res.StructuredContent.(type) {
+	case nil:
+		res.StructuredContent = map[string]any{
+			"error":    err.Error(),
+			"recovery": rec,
+		}
+	case map[string]any:
+		existing["recovery"] = rec
+	default:
+		if raw, mErr := json.Marshal(existing); mErr == nil {
+			var merged map[string]any
+			if json.Unmarshal(raw, &merged) == nil && merged != nil {
+				merged["recovery"] = rec
+				res.StructuredContent = merged
+				return
+			}
+		}
+		if res.structuredExtra == nil {
+			res.structuredExtra = map[string]any{}
+		}
+		res.structuredExtra["recovery"] = rec
+	}
 }
 
 func applyValidationErrorMetadata(res *CallResult, err error) {

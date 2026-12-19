@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,6 +24,7 @@ const (
 	defaultWatchdogSupervisorModel        = "flash-lite"
 	defaultWitnessStallTimeout            = 45 * time.Second
 	defaultWitnessEscalateTimeout         = 90 * time.Second
+	defaultLocalWitnessMaxReviewTimeout   = 10 * time.Minute // prevent non-idle/RUNNING local witnesses from hanging indefinitely
 	defaultRemoteWitnessEscalateTimeout   = 10 * time.Minute // remote Comlink verifiers lack local LS trajectories and may queue behind 20+ concurrent reviews; never kill healthy online hub verifiers at 135s
 	defaultActiveStallTimeout             = 35 * time.Second
 	defaultWaitingActiveLeaseStallTimeout = 2 * time.Minute
@@ -67,6 +67,7 @@ type Watchdog struct {
 	pollInterval                   time.Duration
 	witnessStallTimeout            time.Duration
 	witnessEscalateTimeout         time.Duration
+	localWitnessMaxReviewTimeout   time.Duration
 	remoteWitnessEscalateTimeout   time.Duration
 	activeStallTimeout             time.Duration
 	waitingActiveLeaseStallTimeout time.Duration
@@ -100,6 +101,7 @@ type Watchdog struct {
 	coordMu               sync.Mutex
 	sem                   chan struct{}
 	periodicInFlight      atomic.Bool
+	waker                 atomic.Pointer[WakeRouter]
 	lastTrajErrLogNano    atomic.Int64
 	periodicHook          func(context.Context, time.Time)
 	wg                    sync.WaitGroup
@@ -121,6 +123,7 @@ func NewWatchdog(source WatchSource, commands WatchCommands, ls host.Supervision
 		pollInterval:                 pollInterval,
 		witnessStallTimeout:          defaultWitnessStallTimeout,
 		witnessEscalateTimeout:       defaultWitnessEscalateTimeout,
+		localWitnessMaxReviewTimeout: defaultLocalWitnessMaxReviewTimeout,
 		remoteWitnessEscalateTimeout: defaultRemoteWitnessEscalateTimeout,
 		activeStallTimeout:           defaultActiveStallTimeout,
 		remoteActiveTimeout:          defaultRemoteActiveTimeout,
@@ -168,6 +171,28 @@ func (w *Watchdog) SetWitnessEscalateTimeout(d time.Duration) {
 	w.mu.Lock()
 	w.witnessEscalateTimeout = d
 	w.mu.Unlock()
+}
+
+// SetLocalWitnessMaxReviewTimeout configures the maximum duration a non-idle/RUNNING
+// local witness may remain unreviewed before Watchdog escalates/swaps it (default 10m).
+func (w *Watchdog) SetLocalWitnessMaxReviewTimeout(d time.Duration) {
+	if w == nil || d <= 0 {
+		return
+	}
+	w.mu.Lock()
+	w.localWitnessMaxReviewTimeout = d
+	w.mu.Unlock()
+}
+
+// SetWakeRouter links the shared WakeRouter so reconcilePendingWakes respects
+// WakeRouter backoff and active retry state.
+func (w *Watchdog) SetWakeRouter(wr *WakeRouter) {
+	if w == nil || wr == nil {
+		return
+	}
+	if w.waker.Load() != wr {
+		w.waker.Store(wr)
+	}
 }
 
 func (w *Watchdog) SetActiveStallTimeout(d time.Duration) {
@@ -330,6 +355,14 @@ func (w *Watchdog) Tick() bool {
 	if escalateTimeout <= 0 {
 		escalateTimeout = stallTimeout
 	}
+	localMaxWitnessTimeout := w.localWitnessMaxReviewTimeout
+	if localMaxWitnessTimeout <= 0 {
+		localMaxWitnessTimeout = defaultLocalWitnessMaxReviewTimeout
+	}
+	effectiveWitnessStall := stallTimeout
+	if localMaxWitnessTimeout > 0 && (effectiveWitnessStall <= 0 || localMaxWitnessTimeout < effectiveWitnessStall) {
+		effectiveWitnessStall = localMaxWitnessTimeout
+	}
 	remoteWitnessEscalateTimeout := w.remoteWitnessEscalateTimeout
 	if remoteWitnessEscalateTimeout <= 0 {
 		remoteWitnessEscalateTimeout = defaultRemoteWitnessEscalateTimeout
@@ -364,7 +397,7 @@ func (w *Watchdog) Tick() bool {
 	w.mu.Unlock()
 
 	snapshot := w.source.Observe(w.stopCtx, WatchRequest{
-		WitnessStall:       stallTimeout,
+		WitnessStall:       effectiveWitnessStall,
 		ActiveStall:        activeTimeout,
 		WaitingActiveStall: waitingActiveTimeout,
 		GhostWorking:       ghostTimeout,
@@ -670,6 +703,28 @@ func (w *Watchdog) Tick() bool {
 
 			isIdle := isTrajectoryIdleOrUnstarted(sum, hasSum)
 			if !isIdle {
+				if !isComlink && !sr.ReportedAt.IsZero() && localMaxWitnessTimeout > 0 && now.Sub(sr.ReportedAt) >= localMaxWitnessTimeout {
+					w.mu.Lock()
+					already := w.witnessEscalated[key]
+					if !already {
+						w.witnessEscalated[key] = true
+					}
+					w.mu.Unlock()
+					if !already {
+						w.commands.Apply(w.stopCtx, WatchCommand{
+							Kind:       EscalateWitness,
+							ReviewTask: sr,
+							Member:     uw.Name,
+							Reason:     fmt.Sprintf("local witness stayed non-idle past max review timeout (%s)", localMaxWitnessTimeout),
+						})
+						telemetry.Default().Watchdog.ObserveWitnessEscalation()
+						telemetry.Default().Emit(telemetry.Event{
+							Component: "watchdog",
+							Action:    "witness_escalation",
+							Outcome:   "timeout",
+						})
+					}
+				}
 				continue
 			}
 
@@ -1030,6 +1085,7 @@ func (w *Watchdog) reconcilePendingWakes(pendingWakes []PendingWakeMember, summa
 	if degraded && w.pollInterval >= 100*time.Millisecond && cooldown < 10*time.Second {
 		cooldown = 10 * time.Second
 	}
+	wr := w.waker.Load()
 	activeReconcileKeys := make(map[string]bool, len(pendingWakes))
 	for _, pw := range pendingWakes {
 		ckey := fmt.Sprintf("%s:%s:%d", pw.SwarmID, pw.MemberName, pw.PendingWakeSeq)
@@ -1039,6 +1095,9 @@ func (w *Watchdog) reconcilePendingWakes(pendingWakes []PendingWakeMember, summa
 			if !isTrajectoryIdleOrUnstarted(sum, ok) {
 				continue
 			}
+		}
+		if wr != nil && wr.ShouldDeferReconcile(pw.SwarmID, pw.MemberName, pw.ConvID, pw.PendingWakeSeq) {
+			continue
 		}
 		w.mu.Lock()
 		last, seen := w.reconcileCooldown[ckey]
@@ -1070,521 +1129,4 @@ func isTrajectoryIdleOrUnstarted(sum lsclient.TrajectorySummary, hasSum bool) bo
 	}
 	st := strings.ToUpper(strings.TrimSpace(sum.Status))
 	return st == "" || st == "CASCADE_RUN_STATUS_UNSPECIFIED" || strings.Contains(st, "IDLE")
-}
-
-func (w *Watchdog) recoverStalledActiveAsync(sa StalledActiveTask) {
-	w.wg.Add(1)
-	go func() {
-		defer w.wg.Done()
-		select {
-		case w.sem <- struct{}{}:
-			defer func() { <-w.sem }()
-		case <-w.stopCtx.Done():
-			return
-		}
-		w.commands.Apply(w.stopCtx, WatchCommand{Kind: RecoverActive, ActiveTask: sa})
-		telemetry.Default().Watchdog.ObserveActiveRecovery()
-		telemetry.Default().Emit(telemetry.Event{
-			Component: "watchdog",
-			Action:    "active_recovery",
-			Outcome:   "ok",
-		})
-	}()
-}
-
-func (w *Watchdog) processStarvedReadyTasks(starved []StarvedReadyTask, now time.Time, readyTimeout time.Duration) {
-	if w == nil || w.commands == nil {
-		return
-	}
-	activeKeys := make(map[string]bool, len(starved))
-	var toEscalate []struct {
-		task    StarvedReadyTask
-		elapsed time.Duration
-	}
-	w.mu.Lock()
-	if w.readyStarvedSince == nil {
-		w.readyStarvedSince = make(map[string]time.Time)
-	}
-	if w.readyStarvedEscalated == nil {
-		w.readyStarvedEscalated = make(map[string]time.Time)
-	}
-	for _, st := range starved {
-		key := st.SwarmID + ":" + st.TaskName
-		activeKeys[key] = true
-		firstSeen, seen := w.readyStarvedSince[key]
-		if !seen {
-			w.readyStarvedSince[key] = now
-			continue
-		}
-		elapsed := now.Sub(firstSeen)
-		if elapsed < readyTimeout {
-			continue
-		}
-		lastEsc, escSeen := w.readyStarvedEscalated[key]
-		if escSeen && now.Sub(lastEsc) < defaultReadyStarvationCooldown {
-			continue
-		}
-		w.readyStarvedEscalated[key] = now
-		toEscalate = append(toEscalate, struct {
-			task    StarvedReadyTask
-			elapsed time.Duration
-		}{task: st, elapsed: elapsed})
-	}
-	for key := range w.readyStarvedSince {
-		if !activeKeys[key] {
-			delete(w.readyStarvedSince, key)
-		}
-	}
-	for key := range w.readyStarvedEscalated {
-		if !activeKeys[key] {
-			delete(w.readyStarvedEscalated, key)
-		}
-	}
-	w.mu.Unlock()
-
-	for _, item := range toEscalate {
-		w.commands.Apply(w.stopCtx, WatchCommand{Kind: EscalateStarvedReady, StarvedReady: item.task, Elapsed: item.elapsed})
-		telemetry.Default().Emit(telemetry.Event{
-			Component: "watchdog",
-			Action:    "ready_task_starved",
-			Outcome:   "escalated",
-		})
-	}
-}
-
-func (w *Watchdog) recoverGhostWorkingAsync(gw GhostWorkingMember, lsStatus string, ghostTimeout time.Duration) {
-	w.wg.Add(1)
-	go func() {
-		defer w.wg.Done()
-		select {
-		case w.sem <- struct{}{}:
-			defer func() { <-w.sem }()
-		case <-w.stopCtx.Done():
-			return
-		}
-		if res := w.commands.Apply(w.stopCtx, WatchCommand{Kind: RecoverGhostWorking, GhostWorker: gw, LSStatus: lsStatus, GhostTimeout: ghostTimeout}); res.Recovered {
-			telemetry.Default().Emit(telemetry.Event{
-				Component: "watchdog",
-				Action:    "ghost_working_recovered",
-				Outcome:   "ok",
-			})
-		}
-	}()
-}
-
-func (w *Watchdog) snapshotComlinkPeerOnlineMap(peers []PeerObservation, now time.Time) map[string]bool {
-	if len(peers) == 0 {
-		return nil
-	}
-	out := make(map[string]bool, len(peers))
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
-	w.mu.Lock()
-	if w.peerDialingSince == nil {
-		w.peerDialingSince = make(map[string]time.Time)
-	}
-	for _, p := range peers {
-		peerNum := strings.TrimSpace(p.PeerNumber)
-		if peerNum == "" {
-			continue
-		}
-		state := strings.ToLower(strings.TrimSpace(p.State))
-		online := p.Online && state != "offline" && state != "disconnected" && state != "closed"
-		if online {
-			delete(w.peerDialingSince, peerNum)
-			out[peerNum] = true
-			continue
-		}
-		// Transient Comlink E2EE redials (dialing/handshaking/reconnecting/connecting) get a 47s
-		// grace window so a brief circuit blip or handshake never cancels a healthy remote worker.
-		if state == "dialing" || state == "handshaking" || state == "reconnecting" || state == "connecting" {
-			firstSeen, ok := w.peerDialingSince[peerNum]
-			if !ok {
-				w.peerDialingSince[peerNum] = now
-				out[peerNum] = true
-				continue
-			}
-			if now.Sub(firstSeen) < defaultRemoteDialingGracePeriod {
-				out[peerNum] = true
-				continue
-			}
-		} else {
-			delete(w.peerDialingSince, peerNum)
-		}
-		out[peerNum] = false
-	}
-	w.mu.Unlock()
-	return out
-}
-
-func (w *Watchdog) cancelRemoteTaskAsync(req RemoteTaskCancelRequest) {
-	if w == nil || w.commands == nil {
-		return
-	}
-	w.wg.Add(1)
-	go func() {
-		defer w.wg.Done()
-		select {
-		case w.sem <- struct{}{}:
-			defer func() { <-w.sem }()
-		case <-w.stopCtx.Done():
-			return
-		}
-		cCtx, cancel := context.WithTimeout(w.stopCtx, 5*time.Second)
-		w.commands.Apply(cCtx, WatchCommand{Kind: CancelRemote, RemoteCancel: req})
-		cancel()
-	}()
-}
-
-func (w *Watchdog) enforceChildSwarmTTLs(ctx context.Context, now time.Time, hasChildren bool) {
-	if w == nil || w.commands == nil || !hasChildren {
-		return
-	}
-	result := w.commands.Apply(ctx, WatchCommand{Kind: EnforceChildTTLs, Now: now})
-	for _, req := range result.RemoteCancels {
-		w.cancelRemoteTaskAsync(req)
-	}
-}
-
-func (w *Watchdog) triggerPeriodicAsync(now time.Time) {
-	if w == nil || !w.periodicInFlight.CompareAndSwap(false, true) {
-		return
-	}
-	w.mu.Lock()
-	hook := w.periodicHook
-	w.mu.Unlock()
-	w.wg.Add(1)
-	go func() {
-		defer w.wg.Done()
-		defer w.periodicInFlight.Store(false)
-		pCtx, pCancel := context.WithTimeout(w.stopCtx, 25*time.Second)
-		defer pCancel()
-		if hook != nil {
-			hook(pCtx, now)
-			return
-		}
-		w.commands.Apply(pCtx, WatchCommand{Kind: PeriodicMaintenance, Now: now})
-	}()
-}
-
-func (w *Watchdog) dispatchAsync(stepKey string, target WatchedMember, ws lsclient.WaitingStep, isQuestion bool) {
-	w.wg.Add(1)
-	go func() {
-		defer w.wg.Done()
-		select {
-		case w.sem <- struct{}{}:
-			defer func() { <-w.sem }()
-		case <-w.stopCtx.Done():
-			w.mu.Lock()
-			delete(w.handledSteps, stepKey)
-			w.mu.Unlock()
-			return
-		}
-
-		timeout := 15 * time.Second
-		if isQuestion {
-			timeout = 90 * time.Second
-		}
-		stepCtx, cancel := context.WithTimeout(w.stopCtx, timeout)
-		defer cancel()
-
-		if !isQuestion {
-			start := time.Now()
-			policyTok := closedPermissionPolicy(target.PermissionPolicy)
-			dec := coordinator.EvaluatePermission(target.PermissionPolicy, ws)
-			err := w.ls.HandlePermission(stepCtx, ws.ConversationID, ws.TrajectoryID, ws.StepIndex, dec.Allow, dec.Scope, dec.DenyInstruction)
-			w.commands.Apply(w.stopCtx, WatchCommand{Kind: JevPermissionEval, Watched: target, WaitingStep: ws, PermissionDecision: dec, StepKey: stepKey, EscalatedStrict: false, HandledOK: err == nil})
-			if err == nil {
-				action := "ALLOWED"
-				decision := "allowed"
-				if !dec.Allow {
-					action = "DENIED"
-					decision = "denied"
-				}
-				telemetry.Default().Emit(telemetry.Event{
-					Component:  "watchdog",
-					Action:     "permission_resolved",
-					Outcome:    "ok",
-					DurationMs: time.Since(start).Milliseconds(),
-					Extra:      map[string]string{"policy": policyTok, "decision": decision},
-				})
-				w.commands.Apply(w.stopCtx, WatchCommand{Kind: RecordResolution, SwarmID: target.SwarmID, Member: target.MemberName, Conversation: target.ConvID, PermissionResolved: true, QuestionResolved: false, Attention: model.AttentionEvent{
-					ID:             stepKey,
-					MemberName:     target.MemberName,
-					ConversationID: ws.ConversationID,
-					TrajectoryID:   ws.TrajectoryID,
-					StepIndex:      ws.StepIndex,
-					Kind:           "permission_resolved",
-					Summary:        fmt.Sprintf("%s @%s permission step #%d (%s)", action, target.MemberName, ws.StepIndex, target.PermissionPolicy),
-					Detail:         dec.Reason,
-				}})
-				return
-			}
-			telemetry.Default().Emit(telemetry.Event{
-				Component:  "watchdog",
-				Action:     "permission_resolved",
-				Outcome:    telemetry.ClassifyMCPError(err),
-				DurationMs: time.Since(start).Milliseconds(),
-				Extra:      map[string]string{"policy": policyTok},
-			})
-		} else {
-			start := time.Now()
-			answers, source := w.answerWorkerQuestionsWithSource(stepCtx, target, ws)
-			err := w.ls.HandleAskQuestion(stepCtx, ws.ConversationID, ws.TrajectoryID, ws.StepIndex, answers)
-			if err == nil {
-				telemetry.Default().Emit(telemetry.Event{
-					Component:  "watchdog",
-					Action:     "question_answered",
-					Outcome:    "ok",
-					DurationMs: time.Since(start).Milliseconds(),
-					Extra:      map[string]string{"source": source},
-				})
-				ansJSON, _ := json.Marshal(answers)
-				w.commands.Apply(w.stopCtx, WatchCommand{Kind: RecordResolution, SwarmID: target.SwarmID, Member: target.MemberName, Conversation: target.ConvID, PermissionResolved: false, QuestionResolved: true, Attention: model.AttentionEvent{
-					ID:             stepKey,
-					MemberName:     target.MemberName,
-					ConversationID: ws.ConversationID,
-					TrajectoryID:   ws.TrajectoryID,
-					StepIndex:      ws.StepIndex,
-					Kind:           "question_answered",
-					Summary:        fmt.Sprintf("Coordinator answered %d question(s) for @%s (step #%d)", len(answers), target.MemberName, ws.StepIndex),
-					Detail:         string(ansJSON),
-				}})
-				return
-			}
-			telemetry.Default().Emit(telemetry.Event{
-				Component:  "watchdog",
-				Action:     "question_answered",
-				Outcome:    telemetry.ClassifyMCPError(err),
-				DurationMs: time.Since(start).Milliseconds(),
-				Extra:      map[string]string{"source": source},
-			})
-		}
-
-		w.mu.Lock()
-		delete(w.handledSteps, stepKey)
-		w.mu.Unlock()
-	}()
-}
-
-func (w *Watchdog) swarmLock(swarmID string) *sync.Mutex {
-	w.coordMu.Lock()
-	defer w.coordMu.Unlock()
-	lk := w.swarmLocks[swarmID]
-	if lk == nil {
-		lk = &sync.Mutex{}
-		w.swarmLocks[swarmID] = lk
-	}
-	return lk
-}
-
-func (w *Watchdog) ensureSupervisorConv(ctx context.Context, target WatchedMember) (string, string, string, bool, error) {
-	creation := w.supervisorCreateLock(target.SwarmID)
-	creation.Lock()
-	defer creation.Unlock()
-	w.coordMu.Lock()
-	if cid, ok := w.coordConvs[target.SwarmID]; ok && cid != "" {
-		enum, label := w.coordModel, w.coordModelLabel
-		w.coordMu.Unlock()
-		return cid, enum, label, false, nil
-	}
-	w.coordMu.Unlock()
-	resolved, err := w.resolveSupervisor(ctx)
-	if err != nil {
-		resolved, err = w.ls.ResolveModel(ctx, schema.DefaultCoordinatorModel)
-		if err != nil {
-			return "", "", "", false, err
-		}
-	}
-	cid, err := w.ls.StartCascade(ctx, lsclient.StartCascadeParams{
-		AgentName:      schema.DefaultCoordinatorAgent,
-		RequestedModel: resolved.Enum,
-		WorkspaceURIs:  target.WorkspaceURIs,
-		Tags:           []string{"nectere", "nexum-swarm-supervisor", "swarm:" + target.SwarmID},
-		Title:          fmt.Sprintf("[Nectere Supervisor] %s", shortStr(target.SwarmID, 12)),
-	})
-	if err != nil {
-		if lsclient.IsRateLimitErr(err) && w.commands != nil {
-			w.commands.Apply(w.stopCtx, WatchCommand{Kind: ModelRateLimited, ModelEnum: resolved.Enum, ModelLabel: resolved.Label})
-		}
-		return "", "", "", false, err
-	}
-	w.coordMu.Lock()
-	w.coordConvs[target.SwarmID] = cid
-	w.coordModel = resolved.Enum
-	w.coordModelLabel = resolved.Label
-	w.coordMu.Unlock()
-	w.commands.Apply(w.stopCtx, WatchCommand{Kind: SupervisorStarted, SwarmID: target.SwarmID, Conversation: cid})
-	return cid, resolved.Enum, resolved.Label, true, nil
-}
-
-type watchdogAnswerReply struct {
-	Answers []struct {
-		QuestionIndex     int      `json:"question_index"`
-		SelectedOptionIDs []string `json:"selected_option_ids"`
-		WriteInResponse   string   `json:"write_in_response"`
-	} `json:"answers"`
-}
-
-func (w *Watchdog) AnswerWorkerQuestions(ctx context.Context, target WatchedMember, ws lsclient.WaitingStep) []lsclient.AskQuestionEntry {
-	answers, _ := w.answerWorkerQuestionsWithSource(ctx, target, ws)
-	return answers
-}
-
-func (w *Watchdog) answerWorkerQuestionsWithSource(ctx context.Context, target WatchedMember, ws lsclient.WaitingStep) ([]lsclient.AskQuestionEntry, string) {
-	out := make([]lsclient.AskQuestionEntry, len(ws.Questions))
-	copy(out, ws.Questions)
-	source := "deterministic_fallback"
-
-	cid, modelEnum, modelLabel, created, err := w.ensureSupervisorConv(ctx, target)
-	if err == nil && cid != "" {
-		// Refresh modelEnum per turn on an existing supervisor conversation so live
-		// Flash Lite quota depletion spills over immediately to flash-next.
-		if !created {
-			if refreshed, rErr := w.resolveSupervisor(ctx); rErr == nil && refreshed.Enum != "" {
-				modelEnum = refreshed.Enum
-				modelLabel = refreshed.Label
-				w.coordMu.Lock()
-				w.coordModel = refreshed.Enum
-				w.coordModelLabel = refreshed.Label
-				w.coordMu.Unlock()
-			}
-		}
-
-		prompt := PrepareSupervisorPrompt(target.SwarmID, target.SwarmGoal, target.MemberName, ws.Questions)
-
-		slk := w.swarmLock(target.SwarmID)
-		runTurn := func(planModel string) (string, error) {
-			slk.Lock()
-			defer slk.Unlock()
-			msgID := fmt.Sprintf("nectere-supervise-%s-%s-%d-%s", target.SwarmID, ws.ConversationID, ws.StepIndex, sanitizeName(planModel))
-			if sErr := w.ls.SendUserCascadeMessage(ctx, lsclient.SendMessageParams{
-				CascadeID:       cid,
-				Prompt:          prompt,
-				PlanModel:       planModel,
-				ClientMessageID: msgID,
-			}); sErr != nil {
-				if lsclient.IsRateLimitErr(sErr) && w.commands != nil {
-					w.commands.Apply(w.stopCtx, WatchCommand{Kind: ModelRateLimited, ModelEnum: planModel, ModelLabel: ""})
-				}
-				return "", sErr
-			}
-			if _, wErr := w.ls.WaitForConversationFullyIdle(ctx, cid, true); wErr != nil {
-				return "", wErr
-			}
-			snap, snapErr := w.ls.GetCascadeTrajectory(ctx, cid)
-			if snapErr != nil {
-				return "", snapErr
-			}
-			if snap != nil {
-				return snap.LastReply, nil
-			}
-			return "", nil
-		}
-		applyAnswers := func(reply string) bool {
-			jsonStr := extractJSON(reply)
-			if jsonStr == "" {
-				return false
-			}
-			var parsed watchdogAnswerReply
-			if json.Unmarshal([]byte(jsonStr), &parsed) != nil || len(parsed.Answers) == 0 {
-				return false
-			}
-			applied := false
-			for _, a := range parsed.Answers {
-				if a.QuestionIndex >= 0 && a.QuestionIndex < len(out) {
-					if len(a.SelectedOptionIDs) > 0 || strings.TrimSpace(a.WriteInResponse) != "" {
-						out[a.QuestionIndex].SelectedOptionIDs = a.SelectedOptionIDs
-						out[a.QuestionIndex].WriteInResponse = a.WriteInResponse
-						applied = true
-					}
-				}
-			}
-			return applied
-		}
-
-		initialIsLite := w.isLite(modelLabel, modelEnum)
-		reply, turnErr := runTurn(modelEnum)
-		if turnErr != nil {
-			if initialIsLite {
-				if fb, fbErr := w.ls.ResolveModel(ctx, "flash-next"); fbErr == nil && fb.Enum != "" && fb.Enum != modelEnum {
-					if retryReply, retryErr := runTurn(fb.Enum); retryErr == nil && applyAnswers(retryReply) {
-						source = "supervisor_spillover"
-					}
-				}
-			}
-		} else if applyAnswers(reply) {
-			source = "supervisor_primary"
-		} else {
-			if coordRes, cErr := w.ls.ResolveModel(ctx, schema.DefaultCoordinatorModel); cErr == nil && coordRes.Enum != "" && coordRes.Enum != modelEnum {
-				if retryReply, retryErr := runTurn(coordRes.Enum); retryErr == nil && applyAnswers(retryReply) {
-					source = "supervisor_coord_retry"
-				}
-			}
-		}
-	}
-
-	// Deterministic non-empty fallback so a worker never stalls.
-	for i := range out {
-		if len(out[i].SelectedOptionIDs) == 0 && strings.TrimSpace(out[i].WriteInResponse) == "" {
-			source = "deterministic_fallback"
-			if len(out[i].Options) > 0 {
-				out[i].SelectedOptionIDs = []string{out[i].Options[0].ID}
-			} else {
-				out[i].WriteInResponse = "Proceed autonomously with the recommended approach aligned to the swarm goal."
-			}
-		}
-	}
-	w.commands.Apply(w.stopCtx, WatchCommand{Kind: JevAskQuestion, Watched: target, WaitingStep: ws, Answers: out, AnswerSource: source})
-	return out, source
-}
-
-// Go spawns fn tracked by the watchdog waitgroup with the watchdog stop context.
-func (w *Watchdog) Go(fn func(context.Context)) {
-	if w == nil || fn == nil {
-		return
-	}
-	w.wg.Add(1)
-	go func() {
-		defer w.wg.Done()
-		ctx := w.stopCtx
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		fn(ctx)
-	}()
-}
-
-// Wait blocks until all goroutines tracked by the watchdog waitgroup complete.
-func (w *Watchdog) Wait() {
-	if w == nil {
-		return
-	}
-	w.wg.Wait()
-}
-
-var jsonFenceRe = regexp.MustCompile("(?s)```(?:json)?\\s*(\\{.*?\\})\\s*```")
-
-func extractJSON(s string) string {
-	if m := jsonFenceRe.FindStringSubmatch(s); len(m) >= 2 {
-		return strings.TrimSpace(m[1])
-	}
-	start := strings.Index(s, "{")
-	end := strings.LastIndex(s, "}")
-	if start >= 0 && end > start {
-		return strings.TrimSpace(s[start : end+1])
-	}
-	return ""
-}
-
-func (w *Watchdog) supervisorCreateLock(id string) *sync.Mutex {
-	w.coordMu.Lock()
-	defer w.coordMu.Unlock()
-	lk := w.creationLocks[id]
-	if lk == nil {
-		lk = &sync.Mutex{}
-		w.creationLocks[id] = lk
-	}
-	return lk
 }

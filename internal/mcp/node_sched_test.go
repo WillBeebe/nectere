@@ -42,11 +42,12 @@ func TestNodeSchedulingSchemas(t *testing.T) {
 		}
 	}
 
-	spawnProps := defs["nex_worker_spawn"].InputSchema["properties"].(map[string]any)
+	spawnDef := defs["nex_worker_spawn"]
+	spawnProps := spawnDef.InputSchema["properties"].(map[string]any)
 	for _, k := range []string{"node_selector", "preferred_node_selector", "tolerations"} {
 		checkProp("nex_worker_spawn", spawnProps, k, "string")
 		for _, c := range []string{"members", "pools"} {
-			items := spawnProps[c].(map[string]any)["items"].(map[string]any)
+			items := mcp.ResolveSchemaNode(spawnDef.InputSchema, spawnProps[c].(map[string]any)["items"].(map[string]any))
 			checkProp("nex_worker_spawn."+c+"[]", items["properties"].(map[string]any), k, "string")
 		}
 	}

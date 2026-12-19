@@ -299,6 +299,7 @@ func (m *Manager) prepareSwapStalledWitness(ls *liveSwarm, signActor, rawTaskNam
 		}
 	}
 	var replacementMem *MemberRecord
+	var selectedPoolPV *poolVerifierInfo
 	if explicitReplacement != "" {
 		cand := ls.aggregate.Member(explicitReplacement)
 		if cand == nil {
@@ -309,20 +310,33 @@ func (m *Manager) prepareSwapStalledWitness(ls *liveSwarm, signActor, rawTaskNam
 		}
 		replacementMem = cand
 	} else {
-		var names []string
-		for mn, mem := range ls.aggregate.Members() {
-			if mem != nil && mem.Role == RoleVerifier && mem.State != MemberStateKilled {
-				names = append(names, mn)
+		var cands []*MemberRecord
+		for _, mem := range ls.aggregate.Members() {
+			if mem != nil && mem.Role == RoleVerifier && mem.State != MemberStateKilled &&
+				validateReplacementWitnessLocked(ls, rec, taskName, stalledWitness, assigneeMem, oldFam, assigneeFam, otherFams, mem) == nil {
+				cands = append(cands, mem)
 			}
 		}
-		sort.Strings(names)
-		for _, mn := range names {
-			if cand := ls.aggregate.Member(mn); validateReplacementWitnessLocked(ls, rec, taskName, stalledWitness, assigneeMem, oldFam, assigneeFam, otherFams, cand) == nil {
-				replacementMem = cand
-				break
+		sort.Slice(cands, func(i, j int) bool {
+			if cands[i].NeedsRotation != cands[j].NeedsRotation {
+				return !cands[i].NeedsRotation
 			}
+			sameI := oldFam != "" && oldFam != "other" && memberEffectiveFamily(cands[i]) == oldFam
+			sameJ := oldFam != "" && oldFam != "other" && memberEffectiveFamily(cands[j]) == oldFam
+			if sameI != sameJ {
+				return sameI
+			}
+			if cands[i].ReviewsCompleted != cands[j].ReviewsCompleted {
+				return cands[i].ReviewsCompleted < cands[j].ReviewsCompleted
+			}
+			return cands[i].Name < cands[j].Name
+		})
+		if len(cands) > 0 {
+			replacementMem = cands[0]
+		} else if lin := ls.aggregate.Lineage(); lin != nil && ls.treeTracker != nil && lin.VerifierPoolSwarmID != "" {
+			selectedPoolPV = m.selectPoolReplacementForSwapLocked(ls, lin.VerifierPoolSwarmID, rec, taskName, stalledWitness, assigneeMem, oldFam, assigneeFam, otherFams)
 		}
-		if replacementMem == nil {
+		if replacementMem == nil && selectedPoolPV == nil {
 			return nil, fmt.Errorf("no eligible independent replacement verifier available for task %q (require_strict_cross_family=%t)", taskName, ls.aggregate.RequireStrictCrossFamily())
 		}
 	}
@@ -336,6 +350,13 @@ func (m *Manager) prepareSwapStalledWitness(ls *liveSwarm, signActor, rawTaskNam
 	abort := func(err error) (*healerSwapPlan, error) {
 		ls.releaseTaskOpLocked(taskName, opTok, opOwned)
 		return nil, err
+	}
+	if replacementMem == nil && selectedPoolPV != nil {
+		enrolled, enrollErr := m.enrollPoolReplacementForSwapLocked(ls, *selectedPoolPV, rec.Name, now)
+		if enrollErr != nil {
+			return abort(enrollErr)
+		}
+		replacementMem = enrolled
 	}
 
 	newWitnessList := make([]string, len(rec.RequiredWitnesses))
@@ -458,6 +479,145 @@ func swapWitnessTransition(p *healerSwapPlan, stage lifecycle.WitnessSwapStage, 
 	return lifecycle.WitnessSwapTransition{Expected: lifecycle.TaskVersion{Generation: p.oldGen, ProtocolHead: p.oldHead, Status: p.oldStatus}, TaskID: p.taskID, Stage: stage,
 		Lease: lease, ProtocolHead: head, DissentPolicy: p.dissentPolicy, Witnesses: slices.Clone(p.newWitnessList), AttemptHeight: attemptH,
 		WorkByHeight: p.workBy, ReturnByHeight: p.returnBy, Now: p.now}
+}
+
+func (m *Manager) selectPoolReplacementForSwapLocked(ls *liveSwarm, poolSwarmID string, rec *TaskRecord, taskName, stalledWitness string, assigneeMem *MemberRecord, oldFam, assigneeFam string, otherFams map[string]bool) *poolVerifierInfo {
+	poolList := ls.treeTracker.ListPoolVerifiers(poolSwarmID)
+	var eligible []poolVerifierInfo
+	for _, pv := range poolList {
+		if strings.TrimSpace(pv.ForkRootConvID) != "" || strings.TrimSpace(pv.ForkSourceConvID) != "" {
+			continue
+		}
+		cand := &MemberRecord{
+			Name:             pv.Name,
+			Role:             RoleVerifier,
+			PublicID:         pv.PublicID,
+			ConversationID:   pv.ConvID,
+			ForkRootConvID:   pv.ForkRootConvID,
+			ForkSourceConvID: pv.ForkSourceConvID,
+			ModelFamily:      pv.ModelFamily,
+			ModelLabel:       pv.ModelLabel,
+			ModelEnum:        pv.ModelEnum,
+			ModelRequested:   pv.ModelRequested,
+			State:            MemberStateWaiting,
+		}
+		if validateReplacementWitnessLocked(ls, rec, taskName, stalledWitness, assigneeMem, oldFam, assigneeFam, otherFams, cand) != nil {
+			continue
+		}
+		eligible = append(eligible, pv)
+	}
+	if len(eligible) == 0 {
+		return nil
+	}
+	unitKey := ls.aggregate.SwarmID() + ":" + rec.Name
+	poolRot := func(pv poolVerifierInfo) bool {
+		pm := &MemberRecord{
+			ConversationID: pv.ConvID,
+			ModelRequested: pv.ModelRequested,
+			ModelEnum:      pv.ModelEnum,
+			ModelLabel:     pv.ModelLabel,
+			ModelFamily:    pv.ModelFamily,
+		}
+		if m != nil && m.bucketCtrl != nil {
+			pm.BucketID = m.bucketCtrl.BucketForModel(nonEmpty(pv.ModelEnum, pv.ModelRequested), pv.ModelLabel)
+		}
+		th, ctxExc := verifierRotationThresholdForMember(pm), false
+		if m != nil {
+			th, ctxExc = m.verifierRotationThresholdForTaskLocked(pm, unitKey)
+		}
+		return ctxExc || pv.ReviewsCompleted >= th
+	}
+	sort.Slice(eligible, func(i, j int) bool {
+		rotI, rotJ := poolRot(eligible[i]), poolRot(eligible[j])
+		if rotI != rotJ {
+			return !rotI
+		}
+		famI := nonEmpty(strings.ToLower(strings.TrimSpace(eligible[i].ModelFamily)), inferModelFamily(eligible[i].ModelLabel, eligible[i].ModelEnum, eligible[i].ModelRequested))
+		famJ := nonEmpty(strings.ToLower(strings.TrimSpace(eligible[j].ModelFamily)), inferModelFamily(eligible[j].ModelLabel, eligible[j].ModelEnum, eligible[j].ModelRequested))
+		sameI := oldFam != "" && oldFam != "other" && famI == oldFam
+		sameJ := oldFam != "" && oldFam != "other" && famJ == oldFam
+		if sameI != sameJ {
+			return sameI
+		}
+		if eligible[i].InFlight != eligible[j].InFlight {
+			return eligible[i].InFlight < eligible[j].InFlight
+		}
+		if eligible[i].ReviewsCompleted != eligible[j].ReviewsCompleted {
+			return eligible[i].ReviewsCompleted < eligible[j].ReviewsCompleted
+		}
+		return eligible[i].Name < eligible[j].Name
+	})
+	picked := eligible[0]
+	return &picked
+}
+
+func (m *Manager) enrollPoolReplacementForSwapLocked(ls *liveSwarm, pv poolVerifierInfo, taskName string, now time.Time) (*MemberRecord, error) {
+	if existing := ls.aggregate.Member(pv.Name); existing != nil && existing.State != MemberStateKilled {
+		return existing, nil
+	}
+	pm := &MemberRecord{
+		ConversationID: pv.ConvID,
+		ModelRequested: pv.ModelRequested,
+		ModelEnum:      pv.ModelEnum,
+		ModelLabel:     pv.ModelLabel,
+		ModelFamily:    pv.ModelFamily,
+	}
+	if m != nil && m.bucketCtrl != nil {
+		pm.BucketID = m.bucketCtrl.BucketForModel(nonEmpty(pv.ModelEnum, pv.ModelRequested), pv.ModelLabel)
+	}
+	th, ctxExc := verifierRotationThresholdForMember(pm), false
+	if m != nil {
+		th, ctxExc = m.verifierRotationThresholdForTaskLocked(pm, ls.aggregate.SwarmID()+":"+taskName)
+	}
+	enrolled, err := ls.aggregate.EnrollInheritedVerifier(&MemberRecord{
+		Name:              pv.Name,
+		Role:              RoleVerifier,
+		Agent:             "nexum-verifier",
+		ConversationID:    pv.ConvID,
+		ForkSourceConvID:  pv.ForkSourceConvID,
+		ForkRootConvID:    pv.ForkRootConvID,
+		PublicID:          pv.PublicID,
+		ModelRequested:    pv.ModelRequested,
+		ModelEnum:         pv.ModelEnum,
+		ModelLabel:        pv.ModelLabel,
+		ModelFamily:       pv.ModelFamily,
+		CostTier:          pv.CostTier,
+		BucketID:          pm.BucketID,
+		Transport:         nonEmpty(pv.Transport, TransportLocal),
+		ComlinkPeer:       pv.ComlinkPeer,
+		ComlinkCallID:     pv.ComlinkCallID,
+		PermissionPolicy:  ls.aggregate.PermissionPolicy(),
+		WorkspaceMode:     WorkspaceInherit,
+		State:             MemberStateWaiting,
+		WakeMode:          WakeModeMentions,
+		WaitingExplicit:   true,
+		KickoffDelivered:  true,
+		Inherited:         true,
+		ReviewsCompleted:  pv.ReviewsCompleted,
+		NeedsRotation:     ctxExc || pv.ReviewsCompleted >= th,
+		LastReadSeq:       ls.aggregate.BoardSeq(),
+		LastSeenPromptSeq: ls.aggregate.BoardSeq(),
+		CreatedAt:         now,
+		LastActiveAt:      now,
+	}, now)
+	if err != nil {
+		return nil, err
+	}
+	ls.dirtySet.MarkMember(pv.Name)
+	ls.treeTracker.RegisterExistingMember(ls.swarmID, pv.ConvID)
+	var parentSwarmID, parentTaskName string
+	if lin := ls.aggregate.Lineage(); lin != nil {
+		parentSwarmID, parentTaskName = lin.ParentSwarmID, lin.ParentTaskName
+	}
+	ls.queueConvMembershipAddLocked(pv.ConvID, ConvMembership{
+		SwarmID:        ls.swarmID,
+		MemberName:     pv.Name,
+		Role:           RoleVerifier,
+		Depth:          ls.depth,
+		ParentSwarmID:  parentSwarmID,
+		ParentTaskName: parentTaskName,
+	})
+	return enrolled, nil
 }
 
 // SwapStalledWitness executes the RoleHealer attenuated recovery verb swap_stalled_witness.
@@ -643,9 +803,14 @@ func (m *Manager) SwapStalledWitness(ctx context.Context, req SwapStalledWitness
 		}()
 	}
 
+	var eff postUnlockEffects
 	commit := func() (*TaskRecord, []wakeRequest, []*MemberRecord, *RemoteTaskCancelRequest, string, []byte, error) {
 		ls.mu.Lock()
-		defer func() { ls.releaseTaskOpLocked(taskName, p.opTok, p.opOwned); ls.mu.Unlock() }()
+		defer func() {
+			eff = ls.takePostUnlockEffectsLocked()
+			ls.releaseTaskOpLocked(taskName, p.opTok, p.opOwned)
+			ls.mu.Unlock()
+		}()
 		snapshotStalledCancel := func() *RemoteTaskCancelRequest {
 			sm := ls.aggregate.Member(stalledWitness)
 			if sm == nil || sm.Transport != TransportComlink || strings.TrimSpace(sm.ComlinkPeer) == "" {
@@ -694,6 +859,14 @@ func (m *Manager) SwapStalledWitness(ctx context.Context, req SwapStalledWitness
 			ls.dirtySet.MarkMember(caller)
 		}
 		ls.syncTaskSubscriptionsOnClaimLocked(rec, p.assignee, p.newWitnessList)
+		if lin := ls.aggregate.Lineage(); lin != nil && ls.treeTracker != nil && lin.VerifierPoolSwarmID != "" {
+			if sm := ls.aggregate.Member(stalledWitness); sm != nil && sm.Inherited {
+				ls.treeTracker.AdjustPoolVerifierInFlight(lin.VerifierPoolSwarmID, stalledWitness, -1)
+			}
+			if rm := ls.aggregate.Member(p.replacementName); rm != nil && rm.Inherited {
+				ls.treeTracker.AdjustPoolVerifierInFlight(lin.VerifierPoolSwarmID, p.replacementName, 1)
+			}
+		}
 		ls.dirtySet.MarkMeta()
 		ls.dirtySet.MarkTask(taskName)
 		entry, _ := m.appendBoardLocked(ls, BoardEntry{
@@ -754,6 +927,7 @@ func (m *Manager) SwapStalledWitness(ctx context.Context, req SwapStalledWitness
 		return cloneTask(rec), wakes, remoteReviews, snapshotStalledCancel(), primaryDigest, artBytes, nil
 	}
 	cp, wakes, remoteReviews, cancelStalled, primaryDigest, artBytes, err := commit()
+	m.runPostUnlockEffects(eff)
 	if cancelStalled != nil {
 		go func(cr RemoteTaskCancelRequest) {
 			cCtx, cCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -794,9 +968,9 @@ func (m *Manager) BreakReviewPinLivelock(ctx context.Context, req BreakReviewPin
 
 	var opTok, taskGen uint64
 	var taskVersion lifecycle.TaskVersion
-	var opOwned bool
+	var opOwned, isTerminal bool
 	var swarmID string
-	var blockedWriters []string
+	var wsURIs, pinnedPaths, blockedWriters []string
 	var now time.Time
 	var pinAge time.Duration
 	var callerVault *KeyVault
@@ -823,7 +997,8 @@ func (m *Manager) BreakReviewPinLivelock(ctx context.Context, req BreakReviewPin
 			return e
 		}
 		swarmID = ls.aggregate.SwarmID()
-		hasPin, pinnedPaths, blocked := m.pathIndex.InspectReviewPin(swarmID, taskName)
+		wsURIs = slices.Clone(ls.aggregate.WorkspaceURIs())
+		hasPin, pPaths, blocked := m.pathIndex.InspectReviewPin(swarmID, taskName)
 		if !hasPin {
 			return release(fmt.Errorf("task %q does not hold an active review_pin", taskName))
 		}
@@ -831,19 +1006,14 @@ func (m *Manager) BreakReviewPinLivelock(ctx context.Context, req BreakReviewPin
 			if other == nil || other.Name == taskName || other.Status != TaskStatusWaitingPaths {
 				continue
 			}
-			if ref := swarmID + ":" + other.Name; !slices.Contains(blocked, ref) && healerPathsOverlapAny(pinnedPaths, other.OwnedPaths) {
+			if ref := swarmID + ":" + other.Name; !slices.Contains(blocked, ref) && healerPathsOverlapAny(pPaths, other.OwnedPaths) {
 				blocked = append(blocked, ref)
 			}
 		}
-		sort.Strings(blocked)
 		now = m.nowForLineage().UTC()
 		pinAge = taskReportedAge(rec, now)
-		isTerminal := rec.Status == TaskStatusAccepted || rec.Status == TaskStatusRejected || rec.Status == TaskStatusIncomplete
-		if len(blocked) == 0 && !isTerminal && pinAge <= defaultWitnessEscalateTimeout {
-			return release(fmt.Errorf("task %q review_pin is not livelocked (0 blocked waiting_paths writers and review_pin age %s <= %s)",
-				taskName, pinAge.Truncate(time.Second), defaultWitnessEscalateTimeout))
-		}
-		opTok, opOwned, blockedWriters, taskGen = tok, owned, blocked, rec.Generation
+		isTerminal = rec.Status == TaskStatusAccepted || rec.Status == TaskStatusRejected || rec.Status == TaskStatusIncomplete
+		opTok, opOwned, pinnedPaths, blockedWriters, taskGen = tok, owned, pPaths, blocked, rec.Generation
 		taskVersion = lifecycle.VersionOf(rec)
 		callerVault = cmp.Or(ls.memberVaultLocked(signActor), ls.vault)
 		return nil
@@ -855,6 +1025,15 @@ func (m *Manager) BreakReviewPinLivelock(ctx context.Context, req BreakReviewPin
 		ls.mu.Lock()
 		ls.releaseTaskOpLocked(taskName, opTok, opOwned)
 		ls.mu.Unlock()
+	}
+
+	// Also inspect cross-swarm TaskStatusWaitingPaths writers off ls.mu without nesting locks.
+	blockedWriters = m.appendCrossSwarmWaitingTasks(ls, swarmID, wsURIs, pinnedPaths, blockedWriters)
+	sort.Strings(blockedWriters)
+	if len(blockedWriters) == 0 && !isTerminal && pinAge <= defaultWitnessEscalateTimeout {
+		releaseOp()
+		return nil, fmt.Errorf("task %q review_pin is not livelocked (0 blocked waiting_paths writers and review_pin age %s <= %s)",
+			taskName, pinAge.Truncate(time.Second), defaultWitnessEscalateTimeout)
 	}
 
 	droppedPaths, affectedSwarms := m.pathIndex.DropReviewPin(swarmID, taskName)
@@ -876,7 +1055,6 @@ func (m *Manager) BreakReviewPinLivelock(ctx context.Context, req BreakReviewPin
 	}
 
 	var cp *TaskRecord
-	var wsURIs []string
 	commitErr := func() error {
 		ls.mu.Lock()
 		defer func() { ls.releaseTaskOpLocked(taskName, opTok, opOwned); ls.mu.Unlock() }()
@@ -918,6 +1096,64 @@ func (m *Manager) BreakReviewPinLivelock(ctx context.Context, req BreakReviewPin
 	return &BreakReviewPinLivelockResult{
 		Task: cp, DroppedPaths: droppedPaths, UnblockedWriters: blockedWriters, AffectedSwarms: affectedSwarms, Receipt: signedReceipt,
 	}, nil
+}
+
+func normalizeHealerWSKeys(uris []string) []string {
+	var out []string
+	for _, raw := range uris {
+		if k := normalizeSingleWorkspaceURI(raw); k != "" && !slices.Contains(out, k) {
+			out = append(out, k)
+		}
+	}
+	if len(out) == 0 {
+		return []string{defaultWorkspaceTrieKey}
+	}
+	return out
+}
+
+func healerWSKeysOverlap(a, b []string) bool {
+	ka := normalizeHealerWSKeys(a)
+	kb := normalizeHealerWSKeys(b)
+	for _, x := range ka {
+		if slices.Contains(kb, x) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) appendCrossSwarmWaitingTasks(skipLS *liveSwarm, swarmID string, wsURIs, pinnedPaths, blocked []string) []string {
+	if m == nil || len(pinnedPaths) == 0 {
+		return blocked
+	}
+	m.mu.RLock()
+	others := make([]*liveSwarm, 0, len(m.swarms))
+	for _, candidate := range m.swarms {
+		if candidate != nil && candidate != skipLS && candidate.active.Load() {
+			others = append(others, candidate)
+		}
+	}
+	m.mu.RUnlock()
+
+	for _, otherLS := range others {
+		otherLS.mu.RLock()
+		if otherLS.aggregate.Hydrated() && otherLS.aggregate.Status() == SwarmStatusActive &&
+			healerWSKeysOverlap(wsURIs, otherLS.aggregate.WorkspaceURIs()) {
+			otherID := otherLS.aggregate.SwarmID()
+			if otherID != swarmID {
+				for _, other := range otherLS.aggregate.Tasks() {
+					if other == nil || other.Status != TaskStatusWaitingPaths {
+						continue
+					}
+					if ref := otherID + ":" + other.Name; !slices.Contains(blocked, ref) && healerPathsOverlapAny(pinnedPaths, other.OwnedPaths) {
+						blocked = append(blocked, ref)
+					}
+				}
+			}
+		}
+		otherLS.mu.RUnlock()
+	}
+	return blocked
 }
 
 func healerPathsOverlapAny(a, b []string) bool {

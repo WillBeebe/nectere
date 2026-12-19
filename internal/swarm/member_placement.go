@@ -494,6 +494,15 @@ func (m *Manager) localHostKind(liveModels []lsclient.ModelInfo) string {
 	return inferHostKindFromCatalog(liveModels)
 }
 
+func (m *Manager) localDriverMeta(localHK string) harness.Meta {
+	meta := m.modelHost()
+	if strings.TrimSpace(meta.Name) == "" && localHK != "" {
+		meta.Name = localHK
+		meta.Capabilities.CrossFamilyNative = localHK != harness.HostClaude && localHK != harness.HostCodex
+	}
+	return meta
+}
+
 func strictHostKindForModel(rawModel string) string {
 	trimmed := strings.TrimSpace(rawModel)
 	if trimmed == "" {
@@ -884,6 +893,72 @@ func matchForeignHostPeerKind(peers []FederationPeerInfo, localHK, prefHostKind,
 		}
 	}
 	return bestHK, bestHK != ""
+}
+
+// detectCrossFamilyVerifierOffload inspects connected Comlink peers when a
+// single-family host (Claude Code or Codex CLI, CrossFamilyNative==false)
+// spawns an auto verifier in a cross_family swarm. It returns the highest-scoring
+// opposite provider family and peer host kind (strongly preferring peers with
+// RoleHint=="verifier_farm") so SpawnMember defers local model resolution and
+// offloads verification to the Comlink verifier_farm. Returns ok=false when no
+// eligible opposite-family peer is online so standalone hosts fall back cleanly.
+func detectCrossFamilyVerifierOffload(peers []FederationPeerInfo, localHK, prefHostKind string) (targetFamily, requiredHostKind string, ok bool) {
+	targets := harness.PreferredCrossFamilyTargets(localHK)
+	if len(targets) == 0 || len(peers) == 0 {
+		return "", "", false
+	}
+	bestScore := 0
+	bestPeer := ""
+	for i := range peers {
+		p := &peers[i]
+		if !p.Online || strings.TrimSpace(p.IneligibleReason) != "" {
+			continue
+		}
+		if p.MaxLocalWorkers > 0 && p.FreeSlots <= 0 {
+			continue
+		}
+		isFarm := strings.EqualFold(strings.TrimSpace(p.RoleHint), "verifier_farm")
+		for tIdx, fam := range targets {
+			famPct, famKnown := peerFamilyQuotaPct(p.FamilyQuotaPct, fam)
+			if famKnown && famPct <= 0 {
+				continue
+			}
+			candHK := selectPeerHostKind(p.HostKinds, localHK, "", prefHostKind)
+			if candHK == localHK {
+				candHK = ""
+			}
+			affinity := hostKindFamilyAffinity(candHK, fam)
+			hasFamSignal := (famKnown && famPct > 0) || peerModelsMatchFamily(p.Models, fam) || affinity > 0
+			if !hasFamSignal {
+				continue
+			}
+			score := 0
+			if isFarm {
+				score += 500
+			}
+			score += max(0, 40-tIdx*20)
+			if famKnown && famPct > 0 {
+				score += 300 + min(famPct, 100)
+			}
+			if peerModelsMatchFamily(p.Models, fam) {
+				score += 200
+			}
+			score += affinity
+			if prefHostKind != "" && candHK == prefHostKind {
+				score += 150
+			}
+			if p.FreeSlots > 0 {
+				score += min(p.FreeSlots, 32)
+			}
+			if score > bestScore || (score == bestScore && (candHK < requiredHostKind || (candHK == requiredHostKind && p.PeerNumber < bestPeer))) {
+				bestScore = score
+				targetFamily = fam
+				requiredHostKind = candHK
+				bestPeer = p.PeerNumber
+			}
+		}
+	}
+	return targetFamily, requiredHostKind, bestScore > 0
 }
 
 func isCrossHostComlinkTarget(localHK, requiredHK string, peerHKs []string, foreignToLocal bool) bool {

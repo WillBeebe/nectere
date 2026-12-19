@@ -17,7 +17,6 @@ import (
 	"github.com/WillBeebe/nectere/internal/nodesched"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/internal/swarm/model"
-	"github.com/WillBeebe/nectere/internal/worktree"
 )
 
 // SpawnMemberRequest defines a new worker, verifier, planner, or attenuated sub-role to spawn into a live swarm.
@@ -168,8 +167,8 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 	if wsMode == "" {
 		wsMode = WorkspaceInherit
 	}
-	if wsMode != WorkspaceInherit && wsMode != WorkspaceWorktree {
-		return nil, fmt.Errorf("invalid workspace mode %q (want inherit or worktree)", req.Workspace)
+	if wsMode != WorkspaceInherit && wsMode != WorkspaceWorktree && wsMode != WorkspaceCoW {
+		return nil, fmt.Errorf("invalid workspace mode %q (want inherit, worktree, or cow)", req.Workspace)
 	}
 	transportMode := strings.ToLower(strings.TrimSpace(req.Transport))
 	comlinkPeer := strings.TrimSpace(req.ComlinkPeer)
@@ -243,6 +242,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 	}
 	policy := normalizePolicy(nonEmpty(req.PermissionPolicy, defaultPolicy))
 	requireStrictCrossFamily := ls.aggregate.RequireStrictCrossFamily()
+	defaultWitnessStrategy := ls.aggregate.DefaultWitnessStrategy()
 	swarmAnnealMode := ls.aggregate.AnnealingMode()
 	swarmPlacementPolicy := ls.aggregate.PlacementPolicy()
 	maxRankCapPre := ls.maxCostTierRankLocked()
@@ -361,10 +361,12 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 		}
 	}
 	localHK := m.localHostKind(liveModels)
+	resolvedPlacementPolicy := m.resolveEffectivePlacementPolicy(req.PlacementPolicy, swarmPlacementPolicy)
 	codexCatalog := IsCodexModelCatalog(liveModels)
 	requestedFamily := inferRequestedProviderFamily(rawReqModel, reqProviderFamily)
 	effectiveRequiredHostKind := reqHostKind
 	foreignToLocal := false
+	crossFamilyOffload := false
 	var cachedPeers []FederationPeerInfo
 	peersLoaded := false
 	hasPeerDir := false
@@ -388,6 +390,18 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 					effectiveRequiredHostKind = detectedHK
 				} else if strictHK := strictHostKindForModel(rawReqModel); strictHK != "" && strictHK != localHK {
 					effectiveRequiredHostKind = strictHK
+				}
+			} else if role == RoleVerifier && resolvedPlacementPolicy != PlacementPolicyLocalOnly &&
+				(wasEmptyModelReq || isAutoReq) && reqProviderFamily == "" && effectiveRequiredHostKind == "" &&
+				harness.NeedsCrossFamilyOffload(m.localDriverMeta(localHK), defaultWitnessStrategy) {
+				peers, _ := loadPeers()
+				if offloadFamily, offloadHK, ok := detectCrossFamilyVerifierOffload(peers, localHK, prefHostKind); ok {
+					requestedFamily = offloadFamily
+					foreignToLocal = true
+					crossFamilyOffload = true
+					if offloadHK != "" {
+						effectiveRequiredHostKind = offloadHK
+					}
 				}
 			}
 		}
@@ -621,14 +635,15 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 		return nil, err
 	}
 
-	resolvedPlacementPolicy := m.resolveEffectivePlacementPolicy(req.PlacementPolicy, swarmPlacementPolicy)
 	localUnderPressure := m.isLocalUnderPressure(modelFamily, bucketID, role, tracker)
 	explicitTransport := strings.ToLower(strings.TrimSpace(req.Transport))
 	explicitAutoPeer := strings.EqualFold(strings.TrimSpace(req.ComlinkPeer), "auto")
 	hasCrossHostHint := effectiveRequiredHostKind != "" || prefHostKind != "" ||
 		strings.TrimSpace(req.NodeSelector) != "" || strings.TrimSpace(req.PreferredNodeSelector) != "" ||
-		(foreignToLocal && !hasPeerDir)
+		crossFamilyOffload || (foreignToLocal && !hasPeerDir)
 	var transportFallback bool
+	var rankedRetryPeers []string
+	var reservedVerifierPeer bool
 	_, hasProfileSel := disp.(RemoteHostProfileSelector)
 	_, hasTaskProfileSel := disp.(RemoteHostTaskProfileSelector)
 	if disp != nil && !hasProfileSel && !hasTaskProfileSel && !hasCrossHostHint &&
@@ -684,26 +699,8 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 		var sel RemoteHostProfileSelection
 		var selErr error
 		if role == RoleVerifier {
-			reservedVerifierPeer := false
-			func() {
-				ls.verifierPlaceMu.Lock()
-				defer ls.verifierPlaceMu.Unlock()
-				profileReq.AvoidPeerCounts = ls.snapshotVerifierPeerCountsLocked()
-				sel, selErr = m.selectSpawnHostForProfile(disp, profileReq, explicitLightOverride)
-				remoteChosen := selErr == nil && !sel.Local && strings.TrimSpace(sel.Peer) != ""
-				localAllowed := transportMode != TransportComlink && policyForProfile != PlacementPolicyMeshOnly
-				if remoteChosen || localAllowed {
-					chosenPeer := "local"
-					if remoteChosen {
-						chosenPeer = strings.TrimSpace(sel.Peer)
-					}
-					if ls.verifierPlaceInFlight == nil {
-						ls.verifierPlaceInFlight = make(map[string]string)
-					}
-					ls.verifierPlaceInFlight[name] = chosenPeer
-					reservedVerifierPeer = true
-				}
-			}()
+			localAllowed := transportMode != TransportComlink && policyForProfile != PlacementPolicyMeshOnly
+			sel, selErr, reservedVerifierPeer = m.selectVerifierHostWithReservation(ctx, ls, disp, name, profileReq, explicitLightOverride, localAllowed)
 			if reservedVerifierPeer {
 				defer ls.releaseInFlightVerifierPeer(name)
 			}
@@ -711,6 +708,9 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 			sel, selErr = m.selectSpawnHostForProfile(disp, profileReq, explicitLightOverride)
 		}
 		if selErr != nil {
+			if ctx != nil && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			if transportMode == TransportComlink {
 				return nil, fmt.Errorf("comlink_peer is required or no verified v2 comlink peer is available for auto-routing when transport=comlink: %w", selErr)
 			}
@@ -730,6 +730,9 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 		} else if !sel.Local && strings.TrimSpace(sel.Peer) != "" {
 			transportMode = TransportComlink
 			comlinkPeer = strings.TrimSpace(sel.Peer)
+			if candidates := remoteCandidatePeers(comlinkPeer, sel); len(candidates) > 1 {
+				rankedRetryPeers = candidates[1:]
+			}
 		} else if transportMode == TransportComlink {
 			return nil, errors.New("comlink_peer is required or no verified v2 comlink peer is available for auto-routing when transport=comlink")
 		} else if policyForProfile == PlacementPolicyMeshOnly {
@@ -774,8 +777,8 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 	var forkRootConvID string
 	var forkStep int32
 	if hoistedFork != nil {
-		if hoistedFork.workspaceMode == WorkspaceWorktree || wsMode == WorkspaceWorktree {
-			return nil, fmt.Errorf("fork_from %q (workspace=%s) cannot fork into different worktree workspace (workspace=%s)", req.ForkFrom, hoistedFork.workspaceMode, wsMode)
+		if hoistedFork.workspaceMode == WorkspaceWorktree || hoistedFork.workspaceMode == WorkspaceCoW || wsMode == WorkspaceWorktree || wsMode == WorkspaceCoW {
+			return nil, fmt.Errorf("fork_from %q (workspace=%s) cannot fork into different worktree/cow workspace (workspace=%s)", req.ForkFrom, hoistedFork.workspaceMode, wsMode)
 		}
 		forkConvID = hoistedFork.convID
 		forkRootConvID = strings.TrimSpace(hoistedFork.rootConvID)
@@ -833,8 +836,8 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 	}
 	defer slotRes.Release()
 
-	if wsMode == WorkspaceWorktree && len(baseWS) == 0 {
-		return nil, errors.New("workspace=worktree requires an active git workspace on the swarm")
+	if (wsMode == WorkspaceWorktree || wsMode == WorkspaceCoW) && len(baseWS) == 0 {
+		return nil, fmt.Errorf("workspace=%s requires an active git workspace on the swarm", wsMode)
 	}
 
 	_, pub, err := ls.vault.EnsureIdentity(name)
@@ -864,15 +867,60 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 	if transportMode == TransportComlink {
 		convID = "comlink:" + swarmID + ":" + name
 		if disp := m.getFederationDispatcher(); disp != nil {
-			remoteRec := &MemberRecord{
-				Name: name, Role: role, ConversationID: convID, PublicID: pub.ID(),
-				Transport: TransportComlink, ActualTransport: TransportComlink,
-				HostKind: memberHostKind, PreferredHostKind: prefHostKind, ComlinkPeer: comlinkPeer,
-				ModelRequested: requestedModel, ModelEnum: modelEnum, ModelLabel: modelLabel,
-				ModelFamily: modelFamily, ProviderFamily: providerFamily, CostTier: costTier, Brief: req.Brief,
+			candidates := append([]string{comlinkPeer}, rankedRetryPeers...)
+			var rerr error
+			for idx, candPeer := range candidates {
+				if idx > 0 {
+					if ctx != nil && ctx.Err() != nil {
+						rerr = ctx.Err()
+						break
+					}
+					log.Printf("[swarm] remote registration failed for @%s on peer %q (%v); retrying ranked peer %q", name, comlinkPeer, rerr, candPeer)
+					comlinkPeer = candPeer
+					if reservedVerifierPeer {
+						ls.setInFlightVerifierPeer(name, comlinkPeer)
+					}
+					if effectiveQC != QuotaClassZeroToken {
+						peers, _ := loadPeers()
+						targetPeerHostKinds = lookupPeerHostKinds(peers, comlinkPeer)
+						if isCrossHostComlinkTarget(localHK, effectiveRequiredHostKind, targetPeerHostKinds, foreignToLocal) {
+							applyDeferredModel()
+						} else if localModelDeferred {
+							if err := resolveLocal(); err != nil {
+								return nil, err
+							}
+						}
+						if !codexCatalog && rawReqModel == "" && maxRankCap > 0 && modelRank > maxRankCap {
+							modelRank = maxRankCap
+							costTier = CostTierFromRank(modelRank)
+						}
+						if err := checkModelRankCap(modelRank, maxRankCap); err != nil {
+							return nil, err
+						}
+					}
+					memberHostKind = resolveMemberHostKind(transportMode, localHK, effectiveRequiredHostKind, prefHostKind, targetPeerHostKinds)
+					providerFamily = resolveMemberProviderFamily(transportMode, effectiveQC, reqProviderFamily, modelFamily)
+				}
+				remoteRec := &MemberRecord{
+					Name: name, Role: role, ConversationID: convID, PublicID: pub.ID(),
+					Transport: TransportComlink, ActualTransport: TransportComlink,
+					HostKind: memberHostKind, PreferredHostKind: prefHostKind, ComlinkPeer: comlinkPeer,
+					ModelRequested: requestedModel, ModelEnum: modelEnum, ModelLabel: modelLabel,
+					ModelFamily: modelFamily, ProviderFamily: providerFamily, CostTier: costTier, Brief: req.Brief,
+				}
+				var cid string
+				cid, rerr = disp.RegisterRemoteMember(ctx, swarmID, remoteRec)
+				if rerr == nil {
+					comlinkCallID = cid
+					remoteRec.ComlinkCallID = cid
+					regDisp, regRemoteMem = disp, remoteRec
+					break
+				}
 			}
-			cid, rerr := disp.RegisterRemoteMember(ctx, swarmID, remoteRec)
 			if rerr != nil {
+				if ctx != nil && ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
 				if wasAutoTransport && resolvedPlacementPolicy != PlacementPolicyMeshOnly && !(reqHostKind != "" && localHK != "" && reqHostKind != localHK) {
 					log.Printf("[swarm] transport=auto remote registration failed for @%s on peer %q (%v); falling back to local scheduling", name, comlinkPeer, rerr)
 					transportMode = TransportLocal
@@ -880,6 +928,9 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 					comlinkPeer = ""
 					comlinkCallID = ""
 					convID = ""
+					if reservedVerifierPeer {
+						ls.setInFlightVerifierPeer(name, "local")
+					}
 					if localModelDeferred {
 						if err := resolveLocal(); err != nil {
 							return nil, err
@@ -911,37 +962,15 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 				} else {
 					return nil, fmt.Errorf("connect federated comlink peer %q for @%s: %w", comlinkPeer, name, rerr)
 				}
-			} else {
-				comlinkCallID = cid
-				remoteRec.ComlinkCallID = cid
-				regDisp, regRemoteMem = disp, remoteRec
 			}
 		}
 	}
 
 	// Remote Comlink workers unpack isolated detached worktrees on the remote peer via CodeSync,
 	// so skip creating an unused local git worktree (and branch) on the mother host.
-	workerWS := baseWS
-	var wtInfo *worktree.Info
-	if wsMode == WorkspaceWorktree && transportMode != TransportComlink {
-		var (
-			info *worktree.Info
-			err  error
-		)
-		if len(req.ScopedPaths) > 0 || req.IncludeDirtyPaths || req.AllowDisjointDirty {
-			info, err = m.workspaceCoordinator().CreateWithOptions(ctx, baseWS[0], swarmID, name, worktree.CreateOptions{
-				ScopedPaths:        req.ScopedPaths,
-				IncludeDirtyPaths:  req.IncludeDirtyPaths,
-				AllowDisjointDirty: req.AllowDisjointDirty || len(req.ScopedPaths) > 0,
-			})
-		} else {
-			info, err = m.workspaceCoordinator().Create(ctx, baseWS[0], swarmID, name)
-		}
-		if err != nil {
-			return nil, err
-		}
-		wtInfo = info
-		workerWS = []string{info.URI}
+	wsMode, wtInfo, workerWS, cleanupWS, err := m.prepareMemberCoWOrWorktree(ctx, ls, swarmID, name, role, req, wsMode, baseWS, transportMode)
+	if err != nil {
+		return nil, err
 	}
 
 	if transportMode == TransportExec {
@@ -962,9 +991,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 				if lsclient.IsRateLimitErr(err) {
 					m.recordBucket429(bucketID, modelFamily)
 				}
-				if wtInfo != nil {
-					_, _ = m.workspaceCoordinator().Remove(context.Background(), wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, true)
-				}
+				cleanupWS()
 				return nil, fmt.Errorf("start conversation for @%s: %w", name, err)
 			}
 		} else {
@@ -981,9 +1008,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 				_ = m.executionHost().CancelCascadeInvocation(cCtx, convID, true)
 				cancel()
 			}
-			if wtInfo != nil {
-				_, _ = m.workspaceCoordinator().Remove(context.Background(), wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, true)
-			}
+			cleanupWS()
 			return nil, fmt.Errorf("cross-tree witness independence violation: conversation %q is an ancestor witness and cannot spawn as %s", convID, role)
 		}
 	}
@@ -1075,9 +1100,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 		select {
 		case <-preCommitGate:
 		case <-ctx.Done():
-			if wtInfo != nil {
-				_, _ = m.workspaceCoordinator().Remove(context.Background(), wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, true)
-			}
+			cleanupWS()
 			if transportMode != TransportExec && transportMode != TransportComlink && m.ls != nil && convID != "" {
 				cCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				_ = m.executionHost().CancelCascadeInvocation(cCtx, convID, true)
@@ -1095,9 +1118,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 	}
 	process, launchErr := m.prepareExecutable(ctx, swarmID, rec, agentDesc, workDir)
 	if launchErr != nil {
-		if wtInfo != nil {
-			_, _ = m.workspaceCoordinator().Remove(ctx, wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, true)
-		}
+		cleanupWS()
 		return nil, launchErr
 	}
 	var execReady bool
@@ -1115,9 +1136,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 			st = ls.aggregate.Status()
 		}
 		ls.mu.Unlock()
-		if wtInfo != nil {
-			_, _ = m.workspaceCoordinator().Remove(context.Background(), wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, true)
-		}
+		cleanupWS()
 		if transportMode != TransportExec && transportMode != TransportComlink && m.ls != nil && convID != "" {
 			cCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			_ = m.executionHost().CancelCascadeInvocation(cCtx, convID, true)
@@ -1127,9 +1146,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 	}
 	if existing, dup := ls.aggregate.LookupMember(name); ls.aggregate.EnrollmentReserved(name) || (dup && existing.State != MemberStateKilled) {
 		ls.mu.Unlock()
-		if wtInfo != nil {
-			_, _ = m.workspaceCoordinator().Remove(context.Background(), wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, true)
-		}
+		cleanupWS()
 		if transportMode != TransportExec && transportMode != TransportComlink && m.ls != nil && convID != "" {
 			cCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			_ = m.executionHost().CancelCascadeInvocation(cCtx, convID, true)
@@ -1162,9 +1179,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 		_, claims, mintErr := m.mintExecAuthForMember(swarmID, name, role, pub.ID(), convID, wsRoot, ttl, previousGeneration, previous != nil)
 		if mintErr != nil {
 			ls.mu.Unlock()
-			if wtInfo != nil {
-				_, _ = m.workspaceCoordinator().Remove(context.Background(), wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, true)
-			}
+			cleanupWS()
 			if transportMode != TransportExec && transportMode != TransportComlink && m.ls != nil && convID != "" {
 				cCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				_ = m.executionHost().CancelCascadeInvocation(cCtx, convID, true)

@@ -11,8 +11,8 @@ import (
 
 func TestV3MCP_SchemaBackcompatAndFullFlow(t *testing.T) {
 	t.Parallel()
-	if defs := mcp.ToolDefinitions(); len(defs) != 34 {
-		t.Fatalf("expected 34 MCP tools, got %d", len(defs))
+	if defs := mcp.ToolDefinitions(); len(defs) != 35 {
+		t.Fatalf("expected 35 MCP tools, got %d", len(defs))
 	}
 	for tool, keys := range map[string][]string{
 		"nex_swarm_init":     {"goal_store_mode", "shard_count", "protocol_version", "consensus_mode", "threshold_t", "threshold_n", "authority_members"},

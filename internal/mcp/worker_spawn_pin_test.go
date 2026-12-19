@@ -61,7 +61,7 @@ func TestNexWorkerSpawnSchema_StrictModelPin(t *testing.T) {
 
 	for _, container := range []string{"members", "pools"} {
 		arr := topProps[container].(map[string]any)
-		items := arr["items"].(map[string]any)
+		items := ResolveSchemaNode(spawnDef.InputSchema, arr["items"].(map[string]any))
 		itemProps := items["properties"].(map[string]any)
 		checkBoolProp("nex_worker_spawn."+container+"[]", itemProps, "strict_model_pin")
 		checkBoolProp("nex_worker_spawn."+container+"[]", itemProps, "allow_spillover")

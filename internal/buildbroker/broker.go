@@ -304,7 +304,7 @@ func NewBroker(cfg Config) (*Broker, error) {
 
 	goCacheDir := strings.TrimSpace(cfg.GoCacheDir)
 	if goCacheDir == "" {
-		goCacheDir = filepath.Join(homeDir, ".cache", "go-build")
+		goCacheDir = defaultBrokerGoCacheDir(homeDir, strings.TrimSpace(cfg.HomeDir) != "")
 	}
 	cleanGoCache, err := validateGoCachePath(homeDir, goCacheDir)
 	if err != nil {
@@ -938,4 +938,49 @@ func (w *boundedTailHashWriter) finalize() (shaHex, tailStr string, totalBytes i
 		}
 	}
 	return shaHex, tailStr, totalBytes, truncated
+}
+
+func defaultBrokerGoCacheDir(homeDir string, explicitHome bool) string {
+	return defaultBrokerGoCacheDirWith(runtime.GOOS, homeDir, explicitHome, os.Getenv, os.UserHomeDir, os.UserCacheDir)
+}
+
+func defaultBrokerGoCacheDirWith(
+	goos, homeDir string,
+	explicitHome bool,
+	getenv func(string) string,
+	userHomeDir, userCacheDir func() (string, error),
+) string {
+	sameAsEnvHome := !explicitHome
+	if explicitHome && userHomeDir != nil {
+		if envHome, err := userHomeDir(); err == nil && strings.TrimSpace(envHome) != "" {
+			if absEnvHome, err := filepath.Abs(envHome); err == nil {
+				sameAsEnvHome = filepath.Clean(absEnvHome) == filepath.Clean(homeDir)
+			}
+		}
+	}
+	if sameAsEnvHome {
+		if getenv != nil {
+			if v := strings.TrimSpace(getenv("GOCACHE")); v != "" && v != "off" {
+				if clean, err := validateGoCachePath(homeDir, v); err == nil {
+					return clean
+				}
+			}
+			if v := strings.TrimSpace(getenv("XDG_CACHE_HOME")); v != "" {
+				if clean, err := validateGoCachePath(homeDir, filepath.Join(v, "go-build")); err == nil {
+					return clean
+				}
+			}
+		}
+		if userCacheDir != nil {
+			if uc, err := userCacheDir(); err == nil && strings.TrimSpace(uc) != "" {
+				if clean, err := validateGoCachePath(homeDir, filepath.Join(uc, "go-build")); err == nil {
+					return clean
+				}
+			}
+		}
+	}
+	if goos == "darwin" {
+		return filepath.Join(homeDir, "Library", "Caches", "go-build")
+	}
+	return filepath.Join(homeDir, ".cache", "go-build")
 }

@@ -31,6 +31,20 @@ all: build
 FARI_OVERLAY := -overlay=internal/mcp/schedgen/overlay.json
 FARIC ?=
 FARI_WIRE ?= ../fari/wire
+# Compile or verify every checked-in CSS asset from its Fari 4 stylesheet source.
+define run-faricss
+	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o internal/server/assets/styles.css internal/server/styles; \
+	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o internal/server/assets/plan.css internal/server/styles/plan; \
+	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2); \
+	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -minify -o internal/mcp/assets/base.css internal/mcp/styles/base.fari; \
+	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -minify -o internal/mcp/assets/list.css internal/mcp/styles/list.fari; \
+	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o site/style.css site/style.fari; \
+	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o site/fides/style.css site/fides/style.fari; \
+	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o site/player/player.css site/player/player.fari; \
+	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o experiments/latent-coordination/cogito/live/style.css experiments/latent-coordination/cogito/live/style.fari; \
+	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o experiments/latent-coordination/cogito/preview/style.css experiments/latent-coordination/cogito/preview/style.fari
+endef
+
 .PHONY: generate-fari-ui check-fari-ui
 # Iterate on presentation code without refreshing the signed-stream snapshot
 # or unrelated decision packages. Ordinary builds use the checked-in renderer.
@@ -42,9 +56,7 @@ generate-fari-ui check-fari-ui:
 		go -C "$(FARI_WIRE)" build -mod=readonly -o "$$compiler" ./cmd/faric; \
 	fi; \
 	go run ./internal/faribuild/cmd/farigen -faric "$$compiler" $(if $(filter check-fari-ui,$@),-check) -v internal/server/surfaces fariui/surfaces; \
-	go run ./internal/faribuild/cmd/faricss -faric "$$compiler" $(if $(filter check-fari-ui,$@),-check) -o internal/server/assets/styles.css internal/server/styles; \
-	go run ./internal/faribuild/cmd/faricss -faric "$$compiler" $(if $(filter check-fari-ui,$@),-check) -o internal/server/assets/plan.css internal/server/styles/plan; \
-	go run ./internal/faribuild/cmd/faricss -faric "$$compiler" $(if $(filter check-fari-ui,$@),-check); \
+	$(call run-faricss,$$compiler,$(if $(filter check-fari-ui,$@),-check)); \
 	go run ./internal/faribuild/cmd/farimotion -faric "$$compiler" $(if $(filter check-fari-ui,$@),-check); \
 	go run ./internal/faribuild/cmd/farimanifest $(if $(filter check-fari-ui,$@),-check) -v
 
@@ -58,9 +70,7 @@ sync-fari check-fari:
 	compiler="$(FARIC)"; \
 	if [ -z "$$compiler" ]; then compiler="$$dir/faric"; go -C "$$wire" build -mod=readonly -o "$$compiler" ./cmd/faric; fi; \
 	go run ./internal/faribuild/cmd/farisync -wire "$$wire" $(if $(filter check-fari,$@),-check); \
-	go run ./internal/faribuild/cmd/faricss -faric "$$compiler" $(if $(filter check-fari,$@),-check) -o internal/server/assets/styles.css internal/server/styles; \
-	go run ./internal/faribuild/cmd/faricss -faric "$$compiler" $(if $(filter check-fari,$@),-check) -o internal/server/assets/plan.css internal/server/styles/plan; \
-	go run ./internal/faribuild/cmd/faricss -faric "$$compiler" $(if $(filter check-fari,$@),-check); \
+	$(call run-faricss,$$compiler,$(if $(filter check-fari,$@),-check)); \
 	go run ./internal/faribuild/cmd/farimotion -faric "$$compiler" $(if $(filter check-fari,$@),-check); \
 	go run ./internal/faribuild/cmd/farigen -faric "$$compiler" $(if $(filter check-fari,$@),-check) -v .; \
 	go run ./internal/faribuild/cmd/farimanifest $(if $(filter check-fari,$@),-check) -v; \
@@ -296,10 +306,16 @@ $(DIST_COMMON_TARGETS): $(DIST_COMMON_BIN_STAGE)/%: dist-common-stage
 CODEX_DIST_STAGE := $(DIST_DIR)/staging/codex-nectere
 CODEX_DIST_TARBALL := $(DIST_DIR)/codex-nectere-$(TARGET_OS)-$(TARGET_ARCH).tar.gz
 
-.PHONY: codex-agents dist-codex install-codex
+.PHONY: codex-agents codex-check doc-counts-check dist-codex install-codex
 
 codex-agents:
 	GOCACHE=$(GOCACHE) go run ./cmd/codex-gen
+
+codex-check:
+	GOCACHE=$(GOCACHE) go run ./cmd/codex-gen -check
+
+doc-counts-check:
+	GOCACHE=$(GOCACHE) go test -count=1 ./internal/mcp -run 'TestDocCountsMatchRegistry'
 
 dist-codex: codex-agents dist-common-bins
 	rm -rf $(CODEX_DIST_STAGE) $(CODEX_DIST_TARBALL)

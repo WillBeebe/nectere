@@ -16,6 +16,7 @@ var errUnavailable = errors.New("in-process Comlink handset is unavailable in go
 type Mesh struct{}
 
 func New() (*Mesh, error)                   { return nil, errUnavailable }
+func NewWithCount(int) (*Mesh, error)       { return nil, errUnavailable }
 func NewPair(string) (*Mesh, string, error) { return nil, "", errUnavailable }
 func (*Mesh) Close() error                  { return nil }
 func (*Mesh) Send(context.Context, int, int, []byte) ([]byte, error) {

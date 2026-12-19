@@ -38,16 +38,17 @@ const DefaultArtifactReadMaxBytes = 65536
 
 // ArtifactReadItem is one verified artifact payload returned by nex_artifact_read.
 type ArtifactReadItem struct {
-	SwarmID   string `json:"swarm_id,omitempty"`
-	TaskName  string `json:"task_name,omitempty"`
-	Slot      string `json:"slot,omitempty"`
-	Digest    string `json:"digest,omitempty"`
-	TotalSize int    `json:"total_size"`
-	Size      int    `json:"size"`
-	Offset    int    `json:"offset,omitempty"`
-	Truncated bool   `json:"truncated,omitempty"`
-	Content   string `json:"content,omitempty"`
-	Error     string `json:"error,omitempty"`
+	SwarmID   string                        `json:"swarm_id,omitempty"`
+	TaskName  string                        `json:"task_name,omitempty"`
+	Slot      string                        `json:"slot,omitempty"`
+	Digest    string                        `json:"digest,omitempty"`
+	TotalSize int                           `json:"total_size"`
+	Size      int                           `json:"size"`
+	Offset    int                           `json:"offset,omitempty"`
+	Truncated bool                          `json:"truncated,omitempty"`
+	Content   string                        `json:"content,omitempty"`
+	Diff      *swarm.ArtifactDiffAttachment `json:"diff,omitempty"`
+	Error     string                        `json:"error,omitempty"`
 }
 
 func (e *Executor) dispatchBoardPost(swarmID, callerConvID string, args map[string]any) (any, string, error) {
@@ -358,6 +359,8 @@ func (e *Executor) dispatchArtifactRead(swarmID, callerConvID string, args map[s
 	if offset < 0 {
 		offset = 0
 	}
+	includeDiff := boolArg(args, "include_diff")
+	diffMaxBytes := intArg(args, "diff_max_bytes")
 
 	explicitTop := strArg(args, "swarm_id")
 	taskItems := parseArtifactTaskItems(args["task_names"], explicitTop, slot)
@@ -414,9 +417,15 @@ func (e *Executor) dispatchArtifactRead(swarmID, callerConvID string, args map[s
 				Truncated: trunc,
 				Content:   string(sliced),
 			}
+			if includeDiff {
+				item.Diff = readTaskDiffAttachment(e.Swarms, targetSID, it.TaskName, diffMaxBytes)
+			}
 			items = append(items, item)
 			fmt.Fprintf(&b, "\n### Task `%s` (slot=`%s`, `sha256:%s`, %d/%d bytes, offset=%d, truncated=%t)\n\n%s\n",
 				it.TaskName, resolvedSlot, fullDig, len(sliced), len(raw), offset, trunc, string(sliced))
+			if item.Diff != nil {
+				b.WriteString(formatArtifactDiffMarkdown(item.Diff))
+			}
 		}
 		for _, it := range digestItems {
 			targetSID, rErr := e.Swarms.ResolveTargetSwarm(callerConvID, it.SwarmID, "nex_artifact_read", "", "", "")
@@ -491,6 +500,11 @@ func (e *Executor) dispatchArtifactRead(swarmID, callerConvID string, args map[s
 	if resolvedSlot != "" {
 		out["slot"] = resolvedSlot
 	}
+	var diffAtt *swarm.ArtifactDiffAttachment
+	if includeDiff && singleTask != "" {
+		diffAtt = readTaskDiffAttachment(e.Swarms, swarmID, singleTask, diffMaxBytes)
+		out["diff"] = diffAtt
+	}
 	header := fmt.Sprintf("Verified artifact `sha256:%s`", fullDigest)
 	if singleTask != "" {
 		header += fmt.Sprintf(" (task=`%s`, slot=`%s`)", singleTask, resolvedSlot)
@@ -500,7 +514,37 @@ func (e *Executor) dispatchArtifactRead(swarmID, callerConvID string, args map[s
 	} else {
 		header += fmt.Sprintf(" (%d bytes)", len(raw))
 	}
-	return out, fmt.Sprintf("%s:\n\n%s", header, string(sliced)), nil
+	txt := fmt.Sprintf("%s:\n\n%s", header, string(sliced))
+	if diffAtt != nil {
+		txt += "\n" + formatArtifactDiffMarkdown(diffAtt)
+	}
+	return out, txt, nil
+}
+
+func readTaskDiffAttachment(mgr *swarm.Manager, swarmID, taskName string, maxBytes int) *swarm.ArtifactDiffAttachment {
+	att, err := mgr.TaskScopedDiff(swarmID, taskName, maxBytes)
+	if err != nil {
+		return &swarm.ArtifactDiffAttachment{Unavailable: err.Error()}
+	}
+	return att
+}
+
+func formatArtifactDiffMarkdown(att *swarm.ArtifactDiffAttachment) string {
+	if att == nil {
+		return ""
+	}
+	if att.Unavailable != "" {
+		return fmt.Sprintf("\n#### Scoped Diff (`owned_paths`)\nUnavailable: %s\n", att.Unavailable)
+	}
+	sum := nonEmpty(att.Summary.Summary, "no changes")
+	if strings.TrimSpace(att.Diff) == "" {
+		return fmt.Sprintf("\n#### Scoped Diff (%s)\nClean (0 diff bytes).\n", sum)
+	}
+	truncNote := ""
+	if att.Truncated {
+		truncNote = ", truncated=true"
+	}
+	return fmt.Sprintf("\n#### Scoped Diff (%s, %d bytes%s)\n```diff\n%s\n```\n", sum, att.TotalBytes, truncNote, strings.TrimRight(att.Diff, "\n"))
 }
 
 func sliceArtifactBytes(raw []byte, offset, maxBytes int) ([]byte, bool) {

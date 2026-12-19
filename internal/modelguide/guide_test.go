@@ -222,3 +222,36 @@ func TestOverlaySpecializesAliasesWithoutRedirectingCanonicalNames(t *testing.T)
 		t.Fatal("primary model ID redirected")
 	}
 }
+
+func TestMatchCheckpointFallback(t *testing.T) {
+	c, err := BuiltinCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	SetCheckpointFallback(func(names ...string) string {
+		joined := strings.ToLower(strings.Join(names, " "))
+		switch {
+		case strings.Contains(joined, "nova-pro"):
+			return "pro"
+		case strings.Contains(joined, "opus-next"):
+			return "opus"
+		default:
+			return "other"
+		}
+	})
+	t.Cleanup(func() { SetCheckpointFallback(nil) })
+
+	if got := c.Match("MODEL_GEMINI_5_NOVA_PRO", "Gemini 5 Nova-Pro"); got != "pro" {
+		t.Fatalf("Match newer model via checkpoint fallback = %q, want pro", got)
+	}
+	if got := c.Match("claude-opus-next-custom"); got != "opus" {
+		t.Fatalf("Match newer opus via checkpoint fallback = %q, want opus", got)
+	}
+	// Explicit alias keeps precedence over checkpoint fallback.
+	if got := c.Match("claude-sonnet-4-6", "MODEL_GEMINI_5_NOVA_PRO"); got != "claude-sonnet-4-6" {
+		t.Fatalf("explicit alias match = %q, want claude-sonnet-4-6", got)
+	}
+	if got := c.Match("MODEL_MYSTERY"); got != "default" {
+		t.Fatalf("unknown model matched %q, want default", got)
+	}
+}

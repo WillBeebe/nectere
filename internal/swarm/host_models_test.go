@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
 )
 
 func makeCodexTestCatalog(now time.Time) []lsclient.ModelInfo {
@@ -256,6 +257,7 @@ func TestCodexVerticalEscalationAnnealingAndAntigravitySafety(t *testing.T) {
 	}
 
 	// Regression guard: Antigravity/Gemini routing remains completely undisturbed.
+	t.Cleanup(modelprofile.SetActiveForTest(modelprofile.PublicDefault()))
 	ag := makePublicDefaultTestCatalog(now)
 	decAG, err := ResolveModelWithCascadeFromModels(ag, CascadeRequest{Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierStandard, Now: now})
 	if err != nil || decAG.Resolved.Enum != "flash" || decAG.Family != "google" || strings.Contains(decAG.Operator, "codex") {

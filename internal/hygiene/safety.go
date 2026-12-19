@@ -1,11 +1,15 @@
 package hygiene
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -135,14 +139,24 @@ func noSymlinkBelow(root, path string) error {
 	return nil
 }
 
+type darwinProcLookup func(dir string, onlyCwd bool) ([]int, error)
+
+type lsofRunner func(ctx context.Context, target string) (stdout, stderr []byte, exitCode int, err error)
+
 func processesUsing(procRoot, dir string) ([]int, error) {
+	return processesUsingWith(procRoot, dir, runtime.GOOS, darwinProcessesUsing)
+}
+
+func processesUsingWith(procRoot, dir, goos string, darwinFn darwinProcLookup) ([]int, error) {
+	explicit := strings.TrimSpace(procRoot)
 	if procRoot == "" {
 		procRoot = "/proc"
 	}
+	dir = filepath.Clean(dir)
 	ents, err := os.ReadDir(procRoot)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil
+		if errors.Is(err, fs.ErrNotExist) && goos == "darwin" && (explicit == "" || explicit == "/proc") && darwinFn != nil {
+			return darwinFn(dir, false)
 		}
 		return nil, err
 	}
@@ -159,6 +173,95 @@ func processesUsing(procRoot, dir string) ([]int, error) {
 		}
 	}
 	return pids, nil
+}
+
+func darwinProcessesUsing(dir string, onlyCwd bool) ([]int, error) {
+	return darwinProcessesUsingWith(dir, onlyCwd, runDarwinLsof)
+}
+
+func darwinProcessesUsingWith(dir string, onlyCwd bool, runner lsofRunner) ([]int, error) {
+	if runner == nil {
+		return nil, fmt.Errorf("darwin process scanner unavailable")
+	}
+	target := filepath.Clean(dir)
+	if resolved, err := filepath.EvalSymlinks(target); err == nil && resolved != "" {
+		target = resolved
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stdout, stderr, exitCode, err := runner(ctx, target)
+	pids := parseLsofPIDs(stdout, os.Getpid(), onlyCwd)
+	if len(pids) > 0 {
+		return pids, nil
+	}
+	if err == nil && exitCode == 0 {
+		return nil, nil
+	}
+	// lsof exits 1 with empty stderr when no processes hold open files or cwd under target.
+	if exitCode == 1 && len(bytes.TrimSpace(stderr)) == 0 {
+		return nil, nil
+	}
+	errMsg := strings.TrimSpace(string(stderr))
+	if errMsg != "" {
+		return nil, fmt.Errorf("lsof %s failed (exit=%d): %s", target, exitCode, errMsg)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("lsof %s failed (exit=%d): %w", target, exitCode, err)
+	}
+	return nil, fmt.Errorf("lsof %s failed (exit=%d)", target, exitCode)
+}
+
+func runDarwinLsof(ctx context.Context, target string) ([]byte, []byte, int, error) {
+	cmd := exec.CommandContext(ctx, "lsof", "-n", "-P", "-w", "-F", "pf", "+D", target)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	exitCode := 0
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			exitCode = exitErr.ExitCode()
+		} else {
+			exitCode = -1
+		}
+	}
+	return stdout.Bytes(), stderr.Bytes(), exitCode, err
+}
+
+func parseLsofPIDs(stdout []byte, self int, onlyCwd bool) []int {
+	var pids []int
+	seen := make(map[int]struct{})
+	curPID := 0
+	for _, rawLine := range strings.Split(string(stdout), "\n") {
+		line := strings.TrimRight(rawLine, "\r")
+		if len(line) < 2 {
+			continue
+		}
+		switch line[0] {
+		case 'p':
+			pid, err := strconv.Atoi(line[1:])
+			if err != nil || pid <= 0 {
+				curPID = 0
+				continue
+			}
+			curPID = pid
+			if !onlyCwd && pid != self {
+				if _, ok := seen[pid]; !ok {
+					seen[pid] = struct{}{}
+					pids = append(pids, pid)
+				}
+			}
+		case 'f':
+			if onlyCwd && curPID > 0 && curPID != self && line[1:] == "cwd" {
+				if _, ok := seen[curPID]; !ok {
+					seen[curPID] = struct{}{}
+					pids = append(pids, curPID)
+				}
+			}
+		}
+	}
+	return pids
 }
 
 func procUses(base, dir string) bool {
@@ -188,11 +291,21 @@ func underOrEqual(p, dir string) bool {
 }
 
 func processesWithCwdInside(procRoot, dir string) []int {
+	return processesWithCwdInsideWith(procRoot, dir, runtime.GOOS, darwinProcessesUsing)
+}
+
+func processesWithCwdInsideWith(procRoot, dir, goos string, darwinFn darwinProcLookup) []int {
+	explicit := strings.TrimSpace(procRoot)
 	if procRoot == "" {
 		procRoot = "/proc"
 	}
+	dir = filepath.Clean(dir)
 	ents, err := os.ReadDir(procRoot)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) && goos == "darwin" && (explicit == "" || explicit == "/proc") && darwinFn != nil {
+			pids, _ := darwinFn(dir, true)
+			return pids
+		}
 		return nil
 	}
 	self := os.Getpid()

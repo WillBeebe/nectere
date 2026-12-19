@@ -1094,3 +1094,101 @@ func TestVerifySwarmTreePrunedUnclaimedChildRollup(t *testing.T) {
 	ls1.mu.Unlock()
 	wantTrue(t, err != nil || !mismatchRep.AllVerified, "expected fail closed on ChildStatus != snap.Status")
 }
+
+// 21. TestAutoScalePoolVerifierStopsAt3PFloorAndCascadedFallback
+func TestAutoScalePoolVerifierStopsAt3PFloorAndCascadedFallback(t *testing.T) {
+	t0 := time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC)
+	h := newFastHarness(t, withStoppedWatchdog(), withClock(t0))
+	s0 := h.initSwarm("conv-autoscale-3pfloor-root", "AutoScale 3P Floor Guard", "Prevent infinite ver-anthropic-auto-* loop when 3P <= verifier floor or cascaded")
+	s0.spawnDualVerifiers()
+
+	countAutoAnthropic := func() int {
+		n := 0
+		for name, mem := range s0.state().Members {
+			if mem != nil && mem.Role == RoleVerifier && mem.State != MemberStateKilled && strings.HasPrefix(name, "ver-anthropic-auto-") {
+				n++
+			}
+		}
+		return n
+	}
+
+	// Part A: 3P bucket is at or below Verifier3PFloorPct (14% <= 15%) while Google is healthy.
+	// SpawnMember would cascade anthropic verifier requests onto Google, so auto-scaling must
+	// refuse to spawn instead of looping ver-anthropic-auto-2, -3, -4, ... forever.
+	floorModels := []lsclient.ModelInfo{
+		{ModelEnum: "MODEL_CLAUDE_OPUS_LOW", Label: "Claude Opus (Low)", QuotaKnown: true, QuotaPct: 14.0, BucketID: "3p-wtu-daily"},
+		{ModelEnum: "MODEL_CLAUDE_OPUS_HIGH", Label: "Claude Opus (High)", QuotaKnown: true, QuotaPct: 14.0, BucketID: "3p-wtu-daily"},
+		{ModelEnum: "MODEL_GEMINI_PRO", Label: "Gemini Pro", QuotaKnown: true, QuotaPct: 95.0, BucketID: "google-pro"},
+		{ModelEnum: "MODEL_GEMINI_FLASH", Label: "Gemini Flash", QuotaKnown: true, QuotaPct: 95.0, BucketID: "google-flash"},
+	}
+	h.ls.setModels(floorModels)
+	h.mgr.BucketController().UpdateFromModels(floorModels)
+	h.mgr.QuotaController().UpdateFromModels(floorModels)
+
+	for i := 0; i < 4; i++ {
+		h.advance(time.Minute)
+		h.mgr.autoScalePoolVerifierAsync(s0.id, "anthropic")
+	}
+	wantEq(t, countAutoAnthropic(), 0, "must not spawn any ver-anthropic-auto-* when 3P <= verifier floor")
+
+	// Part B: Even when 3P quota later looks healthy (90%), if an existing ver-anthropic-auto-*
+	// member already cascaded onto Google (FallbackFrom3P=true / ModelFamily="google"),
+	// poolAutoScaleCappedOrCascadedLocked must halt further anthropic auto-scaling until restored.
+	healthyModels := []lsclient.ModelInfo{
+		{ModelEnum: "MODEL_CLAUDE_OPUS_LOW", Label: "Claude Opus (Low)", QuotaKnown: true, QuotaPct: 90.0, BucketID: "3p-wtu-daily"},
+		{ModelEnum: "MODEL_CLAUDE_OPUS_HIGH", Label: "Claude Opus (High)", QuotaKnown: true, QuotaPct: 90.0, BucketID: "3p-wtu-daily"},
+		{ModelEnum: "MODEL_GEMINI_PRO", Label: "Gemini Pro", QuotaKnown: true, QuotaPct: 95.0, BucketID: "google-pro"},
+		{ModelEnum: "MODEL_GEMINI_FLASH", Label: "Gemini Flash", QuotaKnown: true, QuotaPct: 95.0, BucketID: "google-flash"},
+	}
+	h.ls.setModels(healthyModels)
+	h.mgr.BucketController().UpdateFromModels(healthyModels)
+	h.mgr.QuotaController().UpdateFromModels(healthyModels)
+
+	ls0 := s0.live()
+	ls0.mu.Lock()
+	members := ls0.aggregate.Members()
+	members["ver-anthropic-auto-2"] = &MemberRecord{
+		Name:           "ver-anthropic-auto-2",
+		Role:           RoleVerifier,
+		ConversationID: "conv-cascaded-auto-2",
+		ModelRequested: "pro",
+		OriginalModel:  "opus-low",
+		ModelEnum:      "MODEL_GEMINI_PRO",
+		ModelLabel:     "Gemini Pro",
+		ModelFamily:    "google",
+		FallbackFrom3P: true,
+		State:          MemberStateWaiting,
+		CreatedAt:      h.now(),
+		LastActiveAt:   h.now(),
+	}
+	ls0.aggregate.RestoreMembers(members)
+	ls0.snapshots.storePublished(nil)
+	wantTrue(t, poolAutoScaleCappedOrCascadedLocked(ls0.snapshotLocked(), "anthropic"), "cascaded ver-anthropic-auto-2 must gate anthropic auto-scale")
+	ls0.mu.Unlock()
+
+	for i := 0; i < 3; i++ {
+		h.advance(time.Minute)
+		h.mgr.autoScalePoolVerifierAsync(s0.id, "anthropic")
+	}
+	wantEq(t, countAutoAnthropic(), 1, "must not spawn additional ver-anthropic-auto-* while cascaded fallback exists")
+
+	// Part C: Once the cascaded auto verifier is restored back to Anthropic, auto-scaling
+	// resumes cleanly (spawning ver-anthropic-auto-3 with ModelFamily="anthropic").
+	ls0.mu.Lock()
+	mutateMemberForTest(ls0, "ver-anthropic-auto-2", func(member *MemberRecord) {
+		member.ModelFamily = "anthropic"
+		member.ModelEnum = "MODEL_CLAUDE_OPUS_LOW"
+		member.ModelLabel = "Claude Opus (Low)"
+		member.FallbackFrom3P = false
+	})
+	ls0.snapshots.storePublished(nil)
+	wantTrue(t, !poolAutoScaleCappedOrCascadedLocked(ls0.snapshotLocked(), "anthropic"), "restored verifier should unblock auto-scale")
+	ls0.mu.Unlock()
+
+	h.advance(time.Minute)
+	h.mgr.autoScalePoolVerifierAsync(s0.id, "anthropic")
+	snap := s0.state()
+	m3 := snap.Members["ver-anthropic-auto-3"]
+	wantTrue(t, m3 != nil && m3.Role == RoleVerifier && m3.ModelFamily == "anthropic" && !m3.FallbackFrom3P,
+		"expected restored pool to scale cleanly to ver-anthropic-auto-3 on anthropic, got %+v", m3)
+}

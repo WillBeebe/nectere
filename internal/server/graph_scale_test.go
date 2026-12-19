@@ -1215,6 +1215,90 @@ N.graph.computeLayout = function (...args) {
   dlgReplay.remove();
   hdDock.ctrl.destroy();
 }
+
+// 9. Mixed-hot sibling clustering (>=8 settled ok/pending cluster while hot stay expanded) & <=160 median crossing reduction.
+{
+  const G9 = N._graphInternals;
+  const rootNode = { key: 'task:root', id: 'root', kind: 'task', shape: 'rect', dense: true, title: 'root', bucket: 'ok' };
+
+  // (a) Medium fan-out (13 nodes, !isLarge, entry.hasHot=true): 10 ok + 1 running + 1 failed -> ok clusters, running/failed stay expanded.
+  const mixNodes = [rootNode];
+  const mixEdges = [];
+  for (let i = 0; i < 12; i++) {
+    const b = i === 0 ? 'running' : i === 1 ? 'failed' : 'ok';
+    const k = 'task:m' + i;
+    mixNodes.push({ key: k, id: 'm' + i, kind: 'task', shape: 'rect', dense: true, title: 'Worker ' + i, bucket: b });
+    mixEdges.push({ key: 'root->' + k, from: 'task:root', to: k, kind: 'handoff', label: '' });
+  }
+  const clMix = G9.clusterGraph({ nodes: mixNodes, edges: mixEdges }, new Set());
+  assert(clMix.hasCollapsed === true, '10 ok siblings with hot peers must cluster at grp.length >= 8');
+  assert(clMix.nodes.some((n) => n.kind === 'cluster' && n.bucket === 'ok' && n.children?.length === 10), 'expected 10-node ok cluster');
+  assert(clMix.nodes.some((n) => n.key === 'task:m0' && n.bucket === 'running'), 'active running card must stay expanded');
+  assert(clMix.nodes.some((n) => n.key === 'task:m1' && n.bucket === 'failed'), 'failed card must stay expanded');
+
+  // Verify end-to-end controller mount keeps running/failed cards mounted alongside ok cluster.
+  const hMix = makeHarness(900, 600);
+  hMix.ctrl.update({ graphId: 'swm-mix-13', nodes: mixNodes, edges: mixEdges }, { immediate: true });
+  assert(hMix.ctrl.getPerfStats().totalNodes === 4, '13-node mixed fanout should collapse to 4 nodes (root+running+failed+cluster), got ' + hMix.ctrl.getPerfStats().totalNodes);
+  assert(hMix.svg.querySelector('[data-node-key="task:m0"]') !== null, 'mounted graph keeps running card expanded');
+  assert(hMix.svg.querySelector('[data-node-key="task:m1"]') !== null, 'mounted graph keeps failed card expanded');
+  assert(hMix.svg.querySelectorAll('[data-kind="cluster"]').length === 1, 'mounted graph renders 1 settled cluster');
+  hMix.ctrl.destroy();
+
+  // (b) Mixed pending + running + failed (12 nodes, !isLarge): 8 pending cluster while running/failed stay expanded.
+  const pendNodes = [rootNode];
+  const pendEdges = [];
+  for (let i = 0; i < 11; i++) {
+    const b = i < 2 ? 'running' : i === 2 ? 'failed' : 'pending';
+    const k = 'task:p' + i;
+    pendNodes.push({ key: k, id: 'p' + i, kind: 'task', shape: 'rect', dense: true, title: 'Prep ' + i, bucket: b });
+    pendEdges.push({ key: 'root->' + k, from: 'task:root', to: k, kind: 'handoff', label: '' });
+  }
+  const clPend = G9.clusterGraph({ nodes: pendNodes, edges: pendEdges }, new Set());
+  assert(clPend.hasCollapsed === true, '8 pending siblings with hot peers must cluster at grp.length >= 8');
+  assert(clPend.nodes.some((n) => n.kind === 'cluster' && n.bucket === 'pending' && n.children?.length === 8), 'expected 8-node pending cluster');
+  assert(clPend.nodes.filter((n) => n.bucket === 'running').length === 2, 'active running siblings stay expanded');
+  assert(clPend.nodes.filter((n) => n.bucket === 'failed').length === 1, 'failed sibling stays expanded');
+
+  // (c) Combined settled cool (4 ok + 5 pending = 9 >= 8) + 1 running + 1 failed under root.
+  const coolNodes = [rootNode];
+  const coolEdges = [];
+  for (let i = 0; i < 11; i++) {
+    const b = i === 0 ? 'running' : i === 1 ? 'failed' : i < 6 ? 'ok' : 'pending';
+    const k = 'task:c' + i;
+    coolNodes.push({ key: k, id: 'c' + i, kind: 'task', shape: 'rect', dense: true, title: 'Step ' + i, bucket: b });
+    coolEdges.push({ key: 'root->' + k, from: 'task:root', to: k, kind: 'handoff', label: '' });
+  }
+  const clCool = G9.clusterGraph({ nodes: coolNodes, edges: coolEdges }, new Set());
+  assert(clCool.hasCollapsed === true, 'combined ok+pending >= 8 must cluster cleanly');
+  assert(clCool.nodes.some((n) => n.kind === 'cluster' && n.children?.length === 9), 'expected combined 9-node settled/pending cluster');
+  assert(clCool.nodes.some((n) => n.key === 'task:c0') && clCool.nodes.some((n) => n.key === 'task:c1'), 'running/failed stay expanded');
+
+  // (d) 1-pass O(N log N) median crossing reduction works for layer lengths up to 160 (> 40 previous bailout).
+  for (const width of [60, 160]) {
+    const layNodes = [];
+    const layEdges = [];
+    for (let i = 0; i < width; i++) {
+      layNodes.push({ key: 'a:' + i, id: 'a' + i, kind: 'task', shape: 'rect', dense: true, title: 'A' + i, bucket: 'ok' });
+    }
+    // Insert layer-1 nodes in reversed order connected pairwise a:(width-1-j) -> b:j so untangling eliminates all crossings.
+    for (let j = width - 1; j >= 0; j--) {
+      const k = 'b:' + j;
+      layNodes.push({ key: k, id: 'b' + j, kind: 'task', shape: 'rect', dense: true, title: 'B' + j, bucket: 'ok' });
+      layEdges.push({ key: 'a:' + j + '->' + k, from: 'a:' + j, to: k, kind: 'handoff', label: '' });
+    }
+    const tMed = realNow();
+    const laid = origComputeLayout(layNodes, layEdges, 1400, 'TD', 800, 'auto', 1420);
+    const dtMed = realNow() - tMed;
+    assert(laid.layers.length === 2 && laid.layers[1].length === width, 'expected 2 layers of width ' + width);
+    let inOrder = true;
+    for (let i = 0; i < width; i++) {
+      if (laid.layers[0][i].key !== 'a:' + i || laid.layers[1][i].key !== 'b:' + i) { inOrder = false; break; }
+    }
+    assert(inOrder, 'median 1-pass sort must untangle layer of width ' + width);
+    assert(dtMed < 500, 'median crossing reduction for width ' + width + ' too slow: ' + dtMed + 'ms');
+  }
+}
 `
 
 	assets := append(appJSFamilyModules("format"), appJSFamilyModules("graph")...)

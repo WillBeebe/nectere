@@ -21,6 +21,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/swarm/model"
 	"github.com/WillBeebe/nectere/internal/swarm/state"
 	"github.com/WillBeebe/nectere/internal/swarm/state/flatfile"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 type (
@@ -41,6 +42,7 @@ const (
 	BlackboardStatusResolved   BlackboardStatus = "resolved"
 
 	blackboardEntryHashDomain = "nectere/blackboard-entry/v1"
+	BlackboardSignatureDomain = "nectere/blackboard-entry/sig/v1"
 )
 
 var (
@@ -272,7 +274,7 @@ func (s *BlackboardStore) putLocked(entry BlackboardEntry) (BlackboardEntry, str
 	if err := cmp.Or(ValidateBlackboardKind(entry.Kind), ValidateBlackboardStatus(entry.Status)); err != nil {
 		return BlackboardEntry{}, "", err
 	}
-	for _, p := range []*string{&entry.Domain, &entry.Title, &entry.SupersedesID, &entry.EvidenceRef, &entry.Author, &entry.ID} {
+	for _, p := range []*string{&entry.Domain, &entry.Title, &entry.SupersedesID, &entry.EvidenceRef, &entry.Author, &entry.ID, &entry.SignerPublicID} {
 		*p = strings.TrimSpace(*p)
 	}
 	var normFiles []string
@@ -400,21 +402,82 @@ func VerifyBlackboardChain(entries []BlackboardEntry, expectedSwarmID string) er
 }
 
 type canonicalBlackboardEntry struct {
-	HashDomain   string   `json:"hash_domain"`
-	SwarmID      string   `json:"swarm_id"`
-	Seq          uint64   `json:"seq"`
-	ID           string   `json:"id"`
-	Kind         string   `json:"kind"`
-	Domain       string   `json:"domain"`
-	Files        []string `json:"files,omitempty"`
-	Title        string   `json:"title"`
-	Body         string   `json:"body"`
-	Status       string   `json:"status"`
-	SupersedesID string   `json:"supersedes_id,omitempty"`
-	EvidenceRef  string   `json:"evidence_ref,omitempty"`
-	Author       string   `json:"author"`
-	CreatedAtUTC string   `json:"created_at_utc"`
-	PrevSHA256   string   `json:"prev_sha256"`
+	HashDomain     string   `json:"hash_domain"`
+	SwarmID        string   `json:"swarm_id"`
+	Seq            uint64   `json:"seq"`
+	ID             string   `json:"id"`
+	Kind           string   `json:"kind"`
+	Domain         string   `json:"domain"`
+	Files          []string `json:"files,omitempty"`
+	Title          string   `json:"title"`
+	Body           string   `json:"body"`
+	Status         string   `json:"status"`
+	SupersedesID   string   `json:"supersedes_id,omitempty"`
+	EvidenceRef    string   `json:"evidence_ref,omitempty"`
+	Author         string   `json:"author"`
+	CreatedAtUTC   string   `json:"created_at_utc"`
+	PrevSHA256     string   `json:"prev_sha256"`
+	SignerPublicID string   `json:"signer_public_id,omitempty"`
+	Signature      []byte   `json:"signature,omitempty"`
+}
+
+type canonicalBlackboardSignature struct {
+	SwarmID        string   `json:"swarm_id"`
+	ID             string   `json:"id"`
+	Kind           string   `json:"kind"`
+	Domain         string   `json:"domain"`
+	Files          []string `json:"files,omitempty"`
+	Title          string   `json:"title"`
+	Body           string   `json:"body"`
+	Status         string   `json:"status"`
+	SupersedesID   string   `json:"supersedes_id,omitempty"`
+	EvidenceRef    string   `json:"evidence_ref,omitempty"`
+	Author         string   `json:"author"`
+	CreatedAtUTC   string   `json:"created_at_utc"`
+	SignerPublicID string   `json:"signer_public_id"`
+}
+
+func blackboardSignatureStatement(e BlackboardEntry) canonicalBlackboardSignature {
+	var files []string
+	if len(e.Files) > 0 {
+		files = e.Files
+	}
+	return canonicalBlackboardSignature{
+		SwarmID:        strings.TrimSpace(e.SwarmID),
+		ID:             strings.TrimSpace(e.ID),
+		Kind:           strings.ToLower(strings.TrimSpace(e.Kind)),
+		Domain:         strings.TrimSpace(e.Domain),
+		Files:          files,
+		Title:          strings.TrimSpace(e.Title),
+		Body:           e.Body,
+		Status:         nonEmpty(strings.ToLower(strings.TrimSpace(e.Status)), BlackboardStatusOpen),
+		SupersedesID:   strings.TrimSpace(e.SupersedesID),
+		EvidenceRef:    strings.TrimSpace(e.EvidenceRef),
+		Author:         strings.TrimSpace(e.Author),
+		CreatedAtUTC:   e.CreatedAt.UTC().Round(0).Format(time.RFC3339Nano),
+		SignerPublicID: strings.TrimSpace(e.SignerPublicID),
+	}
+}
+
+// SignBlackboardEntry attaches an Ed25519 signature over the canonical entry fields.
+func SignBlackboardEntry(e *BlackboardEntry, key nex.Identity, pub nex.Public) error {
+	if e == nil || strings.TrimSpace(e.ID) == "" {
+		return errors.New("blackboard: entry ID required before signing")
+	}
+	e.SignerPublicID = pub.ID()
+	e.Signature = nex.Sign(key, BlackboardSignatureDomain, blackboardSignatureStatement(*e))
+	return nil
+}
+
+// VerifyBlackboardEntrySignature verifies an entry's Ed25519 signature against pub.
+func VerifyBlackboardEntrySignature(e BlackboardEntry, pub nex.Public) error {
+	if strings.TrimSpace(e.SignerPublicID) == "" || len(e.Signature) == 0 {
+		return errors.New("blackboard: entry is not signed")
+	}
+	if pub.ID() != e.SignerPublicID {
+		return fmt.Errorf("blackboard: signer public ID mismatch (entry=%s, pub=%s)", e.SignerPublicID, pub.ID())
+	}
+	return nex.Verify(pub, BlackboardSignatureDomain, blackboardSignatureStatement(e), e.Signature)
 }
 
 func ComputeBlackboardEntrySHA256(e BlackboardEntry) string {
@@ -427,6 +490,7 @@ func ComputeBlackboardEntrySHA256(e BlackboardEntry) string {
 		Kind: e.Kind, Domain: e.Domain, Files: files, Title: e.Title, Body: e.Body, Status: e.Status,
 		SupersedesID: e.SupersedesID, EvidenceRef: e.EvidenceRef, Author: e.Author,
 		CreatedAtUTC: e.CreatedAt.UTC().Format(time.RFC3339Nano), PrevSHA256: e.PrevSHA256,
+		SignerPublicID: e.SignerPublicID, Signature: e.Signature,
 	})
 	if err != nil {
 		panic(fmt.Sprintf("blackboard: cannot marshal canonical entry: %v", err))

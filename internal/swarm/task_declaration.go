@@ -589,12 +589,20 @@ func (m *Manager) CreateTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 	m.syncActiveConvsIndex()
 	m.RecordMCPActivity(callerConvID)
 	m.jevOnCreateTasksBatch(jevBatchCtx, out, evaluatedTiers)
-	if m.routing != nil && m.AgentRegistry() != nil {
-		if snap, ok := m.GetSwarmReadOnly(swarmID); ok {
-			m.observeRouting(snap, out)
-		}
-	}
+	m.recommendCreatedTasks(ls.swarmID, out)
 	return out, nil
+}
+
+// recommendCreatedTasks runs deterministic RecommendAgent evaluation once per
+// created task outside ls.mu, honoring the <=4 archetype cap on <=6-task
+// swarms and recording optional recommendations without mutating RequiredAgent.
+func (m *Manager) recommendCreatedTasks(swarmID string, created []*TaskRecord) {
+	if m == nil || len(created) == 0 || m.routing == nil || m.AgentRegistry() == nil {
+		return
+	}
+	if snap, ok := m.GetSwarmReadOnly(swarmID); ok {
+		m.observeRouting(snap, created)
+	}
 }
 
 const maxNexumPlanRevisionTasks = 256

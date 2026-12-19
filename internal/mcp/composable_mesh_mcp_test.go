@@ -255,8 +255,8 @@ func cmInitLocalSwarm(t *testing.T, h *mcpExtHarness, convID, title string) stri
 func TestComposableMeshMCP_ToolSchemas31AndArgs(t *testing.T) {
 	t.Parallel()
 	defs := mcp.ToolDefinitions()
-	if len(defs) != 34 {
-		t.Fatalf("ToolDefinitions() count = %d, want 34", len(defs))
+	if len(defs) != 35 {
+		t.Fatalf("ToolDefinitions() count = %d, want 35", len(defs))
 	}
 
 	assertExtToolProps(t, "nex_swarm_init", "host_peer")
@@ -264,7 +264,7 @@ func TestComposableMeshMCP_ToolSchemas31AndArgs(t *testing.T) {
 	spawnProps := spawnDef.InputSchema["properties"].(map[string]any)
 	for _, container := range []string{"members", "pools"} {
 		cMap := spawnProps[container].(map[string]any)
-		items := cMap["items"].(map[string]any)
+		items := mcp.ResolveSchemaNode(spawnDef.InputSchema, cMap["items"].(map[string]any))
 		iProps := items["properties"].(map[string]any)
 		for _, field := range []string{"host_kind", "preferred_host_kind", "provider_family"} {
 			if _, ok := iProps[field]; !ok {
@@ -546,6 +546,11 @@ func TestComposableMeshMCP_SwarmInitHostPeerJoinAndTransparentProxy(t *testing.T
 func TestComposableMeshMCP_DecisionEvalAndSwarmTrackHooks(t *testing.T) {
 	t.Parallel()
 	h := newMCPExtHarness(t, true, nil)
+	// Ensure dynamic start-routing taper is off so synchronous cost_router runs
+	// even when NECTERE_TAPER_START_ROUTING_ENABLED is set in the host env.
+	offPol := swarm.DefaultDynamicModelPolicy()
+	offPol.Mode = swarm.TaperModeOff
+	h.Mgr.SetDynamicModelPolicy(&offPol)
 	deval := &cmRemoteDecisionMock{}
 	h.Mgr.SetRemoteDecisionEvaluator(deval)
 

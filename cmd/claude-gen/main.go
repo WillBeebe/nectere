@@ -6,8 +6,6 @@
 package main
 
 import (
-	"bytes"
-	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -16,7 +14,6 @@ import (
 	"strings"
 
 	"github.com/WillBeebe/nectere/cmd/internal/plugingen"
-	"gopkg.in/yaml.v3"
 )
 
 var claudeManagedDirs = []string{".claude-plugin", "agents", "assets", "hooks", "mcpb", "skills"}
@@ -218,51 +215,28 @@ func run(opts options) error {
 		mpFiles = map[string][]byte{filepath.Base(marketplacePath): mpBytes}
 	}
 
-	if opts.Check {
-		if err := plugingen.CheckDir(outDir, files, claudeManagedDirs); err != nil {
-			return err
-		}
-		if marketplacePath != "" {
-			if err := plugingen.CheckDir(filepath.Dir(marketplacePath), mpFiles, nil); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-
-	if err := plugingen.WriteDir(outDir, files, claudeManagedDirs); err != nil {
+	if err := plugingen.SyncBundleDir(outDir, files, claudeManagedDirs, opts.Check); err != nil {
 		return err
 	}
 	if marketplacePath != "" {
-		if err := plugingen.WriteDir(filepath.Dir(marketplacePath), mpFiles, nil); err != nil {
+		if err := plugingen.SyncBundleDir(filepath.Dir(marketplacePath), mpFiles, nil, opts.Check); err != nil {
 			return err
 		}
-		fmt.Printf("claude-gen: wrote %d files to %s and %s\n", len(files), outDir, marketplacePath)
+		if !opts.Check {
+			fmt.Printf("claude-gen: wrote %d files to %s and %s\n", len(files), outDir, marketplacePath)
+		}
 		return nil
 	}
-	fmt.Printf("claude-gen: wrote %d files to %s\n", len(files), outDir)
+	if !opts.Check {
+		fmt.Printf("claude-gen: wrote %d files to %s\n", len(files), outDir)
+	}
 	return nil
-}
-
-func resolveMetaAndVersion(repoRoot, versionOverride string) (plugingen.RootPluginMeta, string, error) {
-	meta, err := plugingen.LoadRootPluginMeta(repoRoot)
-	if err != nil {
-		return plugingen.RootPluginMeta{}, "", err
-	}
-	version := strings.TrimSpace(versionOverride)
-	if version == "" {
-		version = meta.Version
-	}
-	if version == "" {
-		return plugingen.RootPluginMeta{}, "", errors.New("missing plugin version in .runtime_version and plugin.json")
-	}
-	return meta, version, nil
 }
 
 // GenerateMarketplace computes the deterministic root .claude-plugin/marketplace.json
 // bytes indexing claude-nectere with source "./claude".
 func GenerateMarketplace(repoRoot, versionOverride string) ([]byte, error) {
-	meta, version, err := resolveMetaAndVersion(repoRoot, versionOverride)
+	meta, version, err := plugingen.ResolveMetaAndVersion(repoRoot, versionOverride)
 	if err != nil {
 		return nil, err
 	}
@@ -279,7 +253,7 @@ func GenerateMarketplace(repoRoot, versionOverride string) ([]byte, error) {
 // Generate computes the deterministic map of relative-path -> file contents for
 // the Claude plugin bundle under claude/.
 func Generate(repoRoot, versionOverride string) (map[string][]byte, error) {
-	meta, version, err := resolveMetaAndVersion(repoRoot, versionOverride)
+	meta, version, err := plugingen.ResolveMetaAndVersion(repoRoot, versionOverride)
 	if err != nil {
 		return nil, err
 	}
@@ -338,7 +312,7 @@ func Generate(repoRoot, versionOverride string) (map[string][]byte, error) {
 
 	files["assets/logo.svg"] = plugingen.NormalizeTrailingNewline(logoSVG)
 	files["skills/nectere/SKILL.md"] = []byte(adaptSkillForClaude(string(rawSkill)))
-	if err := addAdaptedSkillReferences(repoRoot, files); err != nil {
+	if err := plugingen.AddAdaptedSkillReferences(repoRoot, files, adaptSkillReferenceForClaude); err != nil {
 		return nil, err
 	}
 
@@ -358,26 +332,6 @@ func Generate(repoRoot, versionOverride string) (map[string][]byte, error) {
 	}
 
 	return files, nil
-}
-
-func addAdaptedSkillReferences(repoRoot string, files map[string][]byte) error {
-	refDir := filepath.Join(repoRoot, "skills", "nectere", "references")
-	entries, err := os.ReadDir(refDir)
-	if err != nil {
-		return fmt.Errorf("read skills/nectere/references: %w", err)
-	}
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
-			continue
-		}
-		raw, err := os.ReadFile(filepath.Join(refDir, e.Name()))
-		if err != nil {
-			return fmt.Errorf("read reference %s: %w", e.Name(), err)
-		}
-		adapted := adaptSkillReferenceForClaude(e.Name(), string(raw))
-		files[filepath.ToSlash(filepath.Join("skills", "nectere", "references", e.Name()))] = []byte(adapted)
-	}
-	return nil
 }
 
 func claudeRewriteProfile() plugingen.RewriteProfile {
@@ -534,26 +488,8 @@ func renderClaudeAgentMD(spec plugingen.AgentSpec) ([]byte, error) {
 		fm.DisallowedTools = claudeReadOnlyDisallowList
 	}
 
-	var fmBuf bytes.Buffer
-	enc := yaml.NewEncoder(&fmBuf)
-	enc.SetIndent(2)
-	if err := enc.Encode(fm); err != nil {
-		return nil, err
-	}
-	if err := enc.Close(); err != nil {
-		return nil, err
-	}
-
 	sections := spec.RenderSections(translatePromptForClaude)
-	body := buildClaudeAgentBody(spec, sections)
-
-	var out bytes.Buffer
-	out.WriteString("---\n")
-	out.Write(bytes.TrimRight(fmBuf.Bytes(), "\n"))
-	out.WriteString("\n---\n\n")
-	out.WriteString(body)
-	out.WriteByte('\n')
-	return out.Bytes(), nil
+	return plugingen.RenderMarkdownFrontmatter(fm, buildClaudeAgentBody(spec, sections))
 }
 
 func buildPluginDescription(_ string, _ []plugingen.AgentSpec) string {
@@ -802,8 +738,8 @@ func adaptSkillForClaude(raw string) string {
 			"2. **Surface the live standalone graph and chat URL (`dag-ctl daemon url --host claude`):**\n   - Share `http://127.0.0.1:<port>/?token=<token>[&swarm=<swarm_id>]` alongside inline SEP-1865 MCP Apps (`ui://nectere/*`) cards in Claude Desktop Chat (tokenless `_meta.dashboard_url` opens the browser dashboard; `GET /api/driver` and `GET /api/transcripts/{conv_id}` power the transcript viewer modal and distinguish `↩ superseded` and `bypassed` tasks cleanly from active failures).",
 		},
 		{
-			"- Run `>=2` reviewers spanning Anthropic + Google (`default_witness_strategy: \"cross_family\"`, `default_witness_count: 2`), `1:2–4` verifier-to-worker ratio, tier-matched by task cost (`opus-low` + `flash-next` for `trivial`/`standard`, `opus-medium` + `flash-next` for `complex`, `opus-high` + `pro-next` for `critical`, optional `opus-max`).",
-			"- Run `>=2` reviewers spanning distinct Claude checkpoints (`haiku`/`sonnet`/`opus` via `InferClaudeCheckpoint`) or true cross-family Comlink v3 `verifier_farm` peers (`antigravity`, `opencode`, `cursor`, `codex` when `require_strict_cross_family: true`), `default_witness_strategy: \"cross_family\"`, `default_witness_count: 2`, `1:2–4` verifier-to-worker ratio, tier-matched by task cost.",
+			"- Start with 1 independent verifier (`nexum-verifier`, `start_parked: true`), scaling to `>=2` cross-family reviewers spanning Anthropic + Google (`default_witness_strategy: \"cross_family\"`, `default_witness_count: 2`, `1:2–4` ratio, `opus-low`/`opus-medium`/`opus-high` + `flash-next`/`pro-next`, optional `opus-max`; `model: \"auto\"`, rotate past `>10` reviews).",
+			"- Start with 1 independent verifier (`nexum-verifier`, `start_parked: true`), scaling to `>=2` cross-family reviewers spanning distinct Claude checkpoints (`haiku`/`sonnet`/`opus` via `InferClaudeCheckpoint`) or Comlink v3 `verifier_farm` peers (`antigravity`, `opencode`, `cursor`, `codex` when `require_strict_cross_family: true`), `default_witness_strategy: \"cross_family\"`, `default_witness_count: 2`, `1:2–4` ratio (`model: \"auto\"`, rotate past `>10` reviews).",
 		},
 		{
 			"Full 43-agent catalog (`33` LLM `.md` subagents + `10` Style #3 `agent.json` exec manifests): [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md).",

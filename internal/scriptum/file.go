@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -112,14 +113,90 @@ func ReadBase(rootDir, path string) (string, error) {
 	return text, err
 }
 
+func stagingPrefix(name string) string {
+	return fmt.Sprintf(".scriptum-%x", sha256.Sum256([]byte(strings.ToLower(name))))
+}
+
 func stagingName(name string) string {
-	return fmt.Sprintf(".scriptum-%x.tmp", sha256.Sum256([]byte(strings.ToLower(name))))
+	return stagingPrefix(name) + ".tmp"
+}
+
+func stagingNameForGeneration(name string, generation uint64) string {
+	if generation == 0 {
+		return stagingName(name)
+	}
+	return fmt.Sprintf("%s-g%d.tmp", stagingPrefix(name), generation)
+}
+
+func parseStagingGeneration(prefix, entryName string) (uint64, bool) {
+	if entryName == prefix+".tmp" {
+		return 0, true
+	}
+	rest, ok := strings.CutPrefix(entryName, prefix+"-g")
+	if !ok {
+		return 0, false
+	}
+	num, ok := strings.CutSuffix(rest, ".tmp")
+	if !ok || num == "" {
+		return 0, false
+	}
+	gen, err := strconv.ParseUint(num, 10, 64)
+	if err != nil || gen == 0 {
+		return 0, false
+	}
+	return gen, true
+}
+
+// reclaimStaleStages removes orphaned staging files belonging to strictly older
+// lease generations while refusing to touch active current or newer stages.
+func reclaimStaleStages(dir *os.Root, name string, generation uint64) error {
+	if generation == 0 {
+		return nil
+	}
+	rootDir, err := dir.Open(".")
+	if err != nil {
+		return err
+	}
+	entries, err := rootDir.ReadDir(-1)
+	_ = rootDir.Close()
+	if err != nil {
+		return err
+	}
+	prefix := stagingPrefix(name)
+	for _, entry := range entries {
+		entryName := entry.Name()
+		oldGen, ok := parseStagingGeneration(prefix, entryName)
+		if !ok {
+			continue
+		}
+		if oldGen >= generation {
+			return fmt.Errorf("scriptum: active staging file exists for generation %d", oldGen)
+		}
+		fi, err := dir.Lstat(entryName)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !fi.Mode().IsRegular() {
+			return errors.New("scriptum: unexpected non-regular staging entry")
+		}
+		if err := dir.Remove(entryName); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }
 
 // replaceBase publishes replayed bytes once. Exclusive creation serializes
 // cooperating publishers, including other processes. External editors still
 // need to honor the workspace lease during the final check and rename.
 func replaceBase(rootDir, path, base, result string) error {
+	return replaceBaseWithGeneration(rootDir, path, base, result, 0)
+}
+
+func replaceBaseWithGeneration(rootDir, path, base, result string, generation uint64) error {
 	if err := validateText(result); err != nil {
 		return err
 	}
@@ -138,8 +215,11 @@ func replaceBase(rootDir, path, base, result string) error {
 	if base == result {
 		return nil
 	}
+	if err := reclaimStaleStages(dir, name, generation); err != nil {
+		return err
+	}
 
-	tmp := stagingName(name)
+	tmp := stagingNameForGeneration(name, generation)
 	f, err := dir.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err

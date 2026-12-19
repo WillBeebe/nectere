@@ -336,8 +336,48 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 			guideScores[name] = a.Score
 			return !a.Allowed
 		})
+		var poolPicked []string
+		var selectedWitnesses []string
+		defer func() {
+			if len(poolPicked) == 0 || ls.treeTracker == nil || ls.aggregate.Lineage() == nil {
+				return
+			}
+			poolID := ls.aggregate.Lineage().VerifierPoolSwarmID
+			if poolID == "" {
+				return
+			}
+			for _, pn := range poolPicked {
+				if !slices.Contains(selectedWitnesses, pn) {
+					ls.treeTracker.AdjustPoolVerifierInFlight(poolID, pn, -1)
+				}
+			}
+		}()
+		hadLocalVerifiers := len(verifiers) > 0
+		if len(verifiers) < wantCount {
+			poolReq := req
+			poolReq.WitnessStrategy = strategy
+			poolReq.WitnessCount = wantCount
+			poolPicked = m.attachLazyPoolVerifiersLocked(ls, assignee, assigneeMem, poolReq)
+			if hadLocalVerifiers && len(poolPicked) > 0 {
+				addedPool := false
+				for _, name := range poolPicked {
+					if slices.Contains(verifiers, name) {
+						continue
+					}
+					a := reviewGuide(ls.aggregate.Member(name), rec)
+					guideScores[name] = a.Score
+					if a.Allowed {
+						verifiers = append(verifiers, name)
+						addedPool = true
+					}
+				}
+				if addedPool {
+					sort.Strings(verifiers)
+				}
+			}
+		}
 		if len(verifiers) == 0 {
-			if poolPicked := m.attachLazyPoolVerifiersLocked(ls, assignee, assigneeMem, req); len(poolPicked) > 0 {
+			if len(poolPicked) > 0 {
 				witnessNames = poolPicked
 				if guided {
 					if len(witnessNames) < wantCount {
@@ -739,6 +779,7 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 				return nil, fmt.Errorf("model guide excludes reviewer @%s: %s", name, a.Reason)
 			}
 		}
+		selectedWitnesses = witnessNames
 		return witnessNames, nil
 	}
 	if guided {
@@ -757,8 +798,12 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 		for _, wn := range witnessNames {
 			wm := ls.aggregate.Member(wn)
 			if wm == nil || wm.State == MemberStateKilled {
+				reasonCode := "killed_pin"
+				if wm == nil && !slices.Contains(pinnedWitnesses, wn) {
+					reasonCode = "pinned_witness_unavailable"
+				}
 				return nil, &GuidedVerificationBlockedError{
-					TaskName: taskName, ReasonCode: "pinned_witness_unavailable",
+					TaskName: taskName, ReasonCode: reasonCode,
 					Reason:         fmt.Sprintf("required witness @%s is unavailable and cannot be replaced implicitly", wn),
 					ActionRequired: fmt.Sprintf("restore @%s or explicitly revise the assignment. %s", wn, guidedUnblockHint(1, swarmDefaultStrategy, strictCF)),
 				}

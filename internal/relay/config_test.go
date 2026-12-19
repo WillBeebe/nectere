@@ -57,8 +57,9 @@ func TestLoadConfig_ValidAndWarnings(t *testing.T) {
 		t.Fatalf("expected trailing slash trimmed on PublicURL, got %q", cfg.PublicURL)
 	}
 
-	// Loose permissions (0644) and peers:["*"] must produce warnings.
-	warnYAML := strings.ReplaceAll(validSampleYAML, "peers: [peer-alpha]", `peers: ["*"]`)
+	// Loose permissions (0644) and wildcard peers:["*"] alongside a concrete bridge peer produce warnings.
+	concretePeer := strings.Repeat("a", 128)
+	warnYAML := strings.ReplaceAll(validSampleYAML, "peers: [peer-alpha]", `peers: ["*", "`+concretePeer+`"]`)
 	loosePath := writeTempConfigFile(t, dir, "loose.yaml", warnYAML, 0o644)
 	warnings, err = ValidateConfig(loosePath)
 	if err != nil {
@@ -70,6 +71,15 @@ func TestLoadConfig_ValidAndWarnings(t *testing.T) {
 	}
 	if !strings.Contains(joined, `peers: ["*"]`) {
 		t.Fatalf("expected wildcard peers warning, got %v", warnings)
+	}
+
+	// Bare peers:["*"] or peers:["*", "slug"] without any concrete 128-char bridge peer must fail fail-fast.
+	for _, badPeers := range []string{`peers: ["*"]`, `peers: ["*", "peer-alpha"]`} {
+		badYAML := strings.ReplaceAll(validSampleYAML, "peers: [peer-alpha]", badPeers)
+		badPath := writeTempConfigFile(t, dir, "bare-wildcard.yaml", badYAML, 0o600)
+		if _, err := ValidateConfig(badPath); err == nil {
+			t.Fatalf("expected ValidateConfig to reject %s without concrete bridge peers", badPeers)
+		}
 	}
 }
 

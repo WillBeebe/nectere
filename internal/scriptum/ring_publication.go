@@ -18,5 +18,5 @@ func PrepareRing(p RingPlan, base, revision string, sub Submission, h nex.TaskHa
 	if err := verifyApproval(pins, p.Witness.ID(), sub, h, resultHash); err != nil {
 		return nil, err
 	}
-	return &Publication{mu: new(sync.Mutex), landed: new(bool), path: p.Path, base: base, text: view.Text}, nil
+	return &Publication{mu: new(sync.Mutex), landed: new(bool), path: p.Path, base: base, text: view.Text, generation: p.Generation}, nil
 }

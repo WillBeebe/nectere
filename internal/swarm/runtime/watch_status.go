@@ -33,6 +33,17 @@ func (w *Watchdog) Timing() (time.Duration, time.Duration, time.Duration) {
 	defer w.mu.Unlock()
 	return w.witnessStallTimeout, w.witnessEscalateTimeout, w.activeStallTimeout
 }
+func (w *Watchdog) LocalWitnessMaxReviewTimeout() time.Duration {
+	if w == nil {
+		return 0
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.localWitnessMaxReviewTimeout <= 0 {
+		return defaultLocalWitnessMaxReviewTimeout
+	}
+	return w.localWitnessMaxReviewTimeout
+}
 func (w *Watchdog) LivenessTiming() (time.Duration, time.Duration) {
 	w.mu.Lock()
 	defer w.mu.Unlock()

@@ -670,3 +670,210 @@ func TestCrossHostRouting_ConcurrentSpawns(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCrossHostRouting_ClaudeAndCodexCrossFamilyVerifierFarmAutoOffload(t *testing.T) {
+	ctx := context.Background()
+
+	newCFEnv := func(t *testing.T, hostKind string, models []lsclient.ModelInfo, peers []FederationPeerInfo, strategy string) (*Manager, *crossHostFakeLS, *crossHostFakeFed, string) {
+		t.Helper()
+		dir := t.TempDir()
+		baseLS := newTestFakeLS()
+		baseLS.setModels(models)
+		ls := &crossHostFakeLS{testFakeLS: baseLS, hostKind: hostKind}
+		mgr, err := NewManager(ls, dir, dir, nil)
+		noErr(t, err, "NewManager")
+		t.Cleanup(mgr.Close)
+
+		fed := &crossHostFakeFed{
+			peers: peers,
+			selectFn: func(req RemoteHostProfileRequest) RemoteHostProfileSelection {
+				if req.PlacementPolicy == PlacementPolicyLocalOnly {
+					return RemoteHostProfileSelection{Local: true, Peer: "local", Reason: "local_only"}
+				}
+				var best *FederationPeerInfo
+				for i := range peers {
+					p := &peers[i]
+					if !p.Online || p.IneligibleReason != "" {
+						continue
+					}
+					if req.RequiredHostKind != "" && !peerHasHostKind(p.HostKinds, req.RequiredHostKind) {
+						continue
+					}
+					if best == nil || (strings.EqualFold(p.RoleHint, "verifier_farm") && !strings.EqualFold(best.RoleHint, "verifier_farm")) {
+						best = p
+					}
+				}
+				if best != nil {
+					return RemoteHostProfileSelection{Local: false, Peer: best.PeerNumber, Reason: "verifier_farm_matched"}
+				}
+				return RemoteHostProfileSelection{Local: true, Peer: "local", Reason: "no_matching_peer"}
+			},
+		}
+		mgr.SetFederationDispatcher(fed)
+		snap, err := mgr.InitSwarm(ctx, InitSwarmRequest{
+			Title:                  "Cross-Family Verifier Offload " + hostKind,
+			GoalPurpose:            "Verify single-family host auto-offloads verifiers to verifier_farm",
+			CoordinatorConvID:      "conv-coord-" + hostKind,
+			DefaultWitnessStrategy: strategy,
+		})
+		noErr(t, err, "InitSwarm")
+		return mgr, ls, fed, snap.SwarmID
+	}
+
+	t.Run("claude_offloads_to_google_verifier_farm", func(t *testing.T) {
+		claudeModels := []lsclient.ModelInfo{
+			{ModelEnum: "claude-sonnet-4-6", Label: "Claude Sonnet 4.6", IsDefault: true},
+		}
+		peers := []FederationPeerInfo{
+			{
+				PeerNumber:     "peer-worker-agy",
+				Online:         true,
+				Eligible:       true,
+				FreeSlots:      8,
+				RoleHint:       "worker",
+				HostKinds:      []string{harness.HostAntigravity},
+				FamilyQuotaPct: map[string]int{"google": 95},
+			},
+			{
+				PeerNumber:     "peer-vfarm-agy",
+				Online:         true,
+				Eligible:       true,
+				FreeSlots:      4,
+				RoleHint:       "verifier_farm",
+				HostKinds:      []string{harness.HostAntigravity},
+				FamilyQuotaPct: map[string]int{"google": 90, "anthropic": 80},
+			},
+		}
+		mgr, ls, fed, swID := newCFEnv(t, harness.HostClaude, claudeModels, peers, "cross_family")
+
+		v, err := mgr.SpawnMember(ctx, SpawnMemberRequest{
+			SwarmID:      swID,
+			CallerConvID: "conv-coord-" + harness.HostClaude,
+			Name:         "ver-auto-1",
+			Role:         RoleVerifier,
+			Model:        "auto",
+			Brief:        "Independent cross-family verifier",
+		})
+		noErr(t, err, "SpawnMember(claude verifier)")
+		pReq, ok := fed.lastProfileReq()
+		wantTrue(t, ok, "expected profile selection request")
+		wantEq(t, pReq.TaskKind, TaskKindVerifier, "TaskKind")
+		wantEq(t, pReq.PreferredRole, "verifier_farm", "PreferredRole")
+		wantEq(t, pReq.ModelFamily, "google", "ModelFamily")
+		wantEq(t, pReq.RequiredHostKind, harness.HostAntigravity, "RequiredHostKind")
+		wantEq(t, v.Transport, TransportComlink, "Transport")
+		wantEq(t, v.ComlinkPeer, "peer-vfarm-agy", "ComlinkPeer")
+		wantEq(t, v.HostKind, harness.HostAntigravity, "HostKind")
+		wantEq(t, v.ProviderFamily, "google", "ProviderFamily")
+		wantEq(t, v.ModelEnum, "", "ModelEnum must remain deferred for remote verifier_farm")
+		wantEq(t, len(ls.resolveCalls()), 0, "local ResolveModel must not run")
+	})
+
+	t.Run("codex_offloads_to_anthropic_verifier_farm", func(t *testing.T) {
+		codexModels := []lsclient.ModelInfo{
+			{ModelEnum: "gpt-5.4", Label: "GPT-5.4", IsDefault: true},
+		}
+		peers := []FederationPeerInfo{
+			{
+				PeerNumber:     "peer-vfarm-claude",
+				Online:         true,
+				Eligible:       true,
+				FreeSlots:      4,
+				RoleHint:       "verifier_farm",
+				HostKinds:      []string{harness.HostClaude},
+				FamilyQuotaPct: map[string]int{"anthropic": 92},
+			},
+		}
+		mgr, ls, fed, swID := newCFEnv(t, harness.HostCodex, codexModels, peers, "cross_family")
+
+		v, err := mgr.SpawnMember(ctx, SpawnMemberRequest{
+			SwarmID:      swID,
+			CallerConvID: "conv-coord-" + harness.HostCodex,
+			Name:         "ver-codex-1",
+			Role:         RoleVerifier,
+			Brief:        "Independent cross-family verifier",
+		})
+		noErr(t, err, "SpawnMember(codex verifier)")
+		pReq, ok := fed.lastProfileReq()
+		wantTrue(t, ok, "expected profile selection request")
+		wantEq(t, pReq.PreferredRole, "verifier_farm", "PreferredRole")
+		wantEq(t, pReq.ModelFamily, "anthropic", "ModelFamily")
+		wantEq(t, pReq.RequiredHostKind, harness.HostClaude, "RequiredHostKind")
+		wantEq(t, v.Transport, TransportComlink, "Transport")
+		wantEq(t, v.ComlinkPeer, "peer-vfarm-claude", "ComlinkPeer")
+		wantEq(t, v.HostKind, harness.HostClaude, "HostKind")
+		wantEq(t, v.ProviderFamily, "anthropic", "ProviderFamily")
+		wantEq(t, len(ls.resolveCalls()), 0, "local ResolveModel must not run")
+	})
+
+	t.Run("standalone_and_local_only_fall_back_cleanly", func(t *testing.T) {
+		claudeModels := []lsclient.ModelInfo{
+			{ModelEnum: "claude-sonnet-4-6", Label: "Claude Sonnet 4.6", IsDefault: true},
+		}
+		// Only a same-family peer is online -> no opposite-family verifier_farm -> stays local.
+		sameFamPeers := []FederationPeerInfo{
+			{
+				PeerNumber:     "peer-claude-same",
+				Online:         true,
+				Eligible:       true,
+				FreeSlots:      4,
+				RoleHint:       "verifier_farm",
+				HostKinds:      []string{harness.HostClaude},
+				FamilyQuotaPct: map[string]int{"anthropic": 90},
+			},
+		}
+		mgr, _, fedLocal, swID := newCFEnv(t, harness.HostClaude, claudeModels, sameFamPeers, "cross_family")
+		vLocal, err := mgr.SpawnMember(ctx, SpawnMemberRequest{
+			SwarmID:         swID,
+			CallerConvID:    "conv-coord-" + harness.HostClaude,
+			Name:            "ver-local-only",
+			Role:            RoleVerifier,
+			PlacementPolicy: PlacementPolicyLocalOnly,
+			Brief:           "Local-only verifier",
+		})
+		noErr(t, err, "SpawnMember(local_only)")
+		wantEq(t, vLocal.Transport, TransportLocal, "local_only must stay local")
+		if pReq, ok := fedLocal.lastProfileReq(); ok {
+			wantEq(t, pReq.PlacementPolicy, PlacementPolicyLocalOnly, "PlacementPolicy")
+			wantEq(t, pReq.RequiredHostKind, "", "local_only must not force foreign RequiredHostKind")
+		}
+
+		// No peers at all -> standalone Claude resolves locally without error.
+		mgrSolo, _, _, swSolo := newCFEnv(t, harness.HostClaude, claudeModels, nil, "cross_family")
+		vSolo, err := mgrSolo.SpawnMember(ctx, SpawnMemberRequest{
+			SwarmID:      swSolo,
+			CallerConvID: "conv-coord-" + harness.HostClaude,
+			Name:         "ver-solo",
+			Role:         RoleVerifier,
+			Brief:        "Standalone fallback verifier",
+		})
+		noErr(t, err, "SpawnMember(standalone claude)")
+		wantEq(t, vSolo.Transport, TransportLocal, "standalone must stay local")
+		wantEq(t, vSolo.HostKind, harness.HostClaude, "standalone HostKind")
+
+		// same_family strategy on Claude does not trigger cross-family offload.
+		oppositePeers := []FederationPeerInfo{
+			{
+				PeerNumber:     "peer-vfarm-agy",
+				Online:         true,
+				Eligible:       true,
+				FreeSlots:      4,
+				RoleHint:       "verifier_farm",
+				HostKinds:      []string{harness.HostAntigravity},
+				FamilyQuotaPct: map[string]int{"google": 95},
+			},
+		}
+		mgrSame, _, fedSame, swSame := newCFEnv(t, harness.HostClaude, claudeModels, oppositePeers, "same_family")
+		_, err = mgrSame.SpawnMember(ctx, SpawnMemberRequest{
+			SwarmID:      swSame,
+			CallerConvID: "conv-coord-" + harness.HostClaude,
+			Name:         "ver-same-strat",
+			Role:         RoleVerifier,
+			Brief:        "Same-family strategy verifier",
+		})
+		noErr(t, err, "SpawnMember(same_family)")
+		if pReq, ok := fedSame.lastProfileReq(); ok {
+			wantEq(t, pReq.RequiredHostKind, "", "same_family must not force foreign RequiredHostKind")
+		}
+	})
+}

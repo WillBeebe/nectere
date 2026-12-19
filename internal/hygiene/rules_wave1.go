@@ -84,7 +84,19 @@ func reapScratch(ctx context.Context, rc *RuleContext, dry bool) ReclaimResult {
 		}
 		p := filepath.Join(root, e.Name())
 		fi, err := e.Info()
-		if err != nil || !e.IsDir() || now.Sub(fi.ModTime()) < memberTmpMinAge || heldBy(rc.Held, p) {
+		if err != nil || !e.IsDir() || heldBy(rc.Held, p) {
+			continue
+		}
+		stale, err := isDirStale(ctx, p, fi, memberTmpMinAge, now)
+		if err != nil {
+			if ctx.Err() != nil {
+				res.Partial = true
+				break
+			}
+			res.Skipped++
+			continue
+		}
+		if !stale {
 			continue
 		}
 		if err := CheckDeletable(p, senv); err != nil {

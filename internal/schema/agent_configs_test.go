@@ -405,12 +405,13 @@ func TestPromptAndSkillSchemaContracts(t *testing.T) {
 			`members`, `start_parked`, `witness_pool`, `kill_members`,
 			`flash-lite`, `flash-next`, "`pro`", `pro-next`, `pro-max`, `opus-high`,
 			`1:2–4`, `<=200 lines`, `auto_settle`, `cross_family`, `owned_paths`, `task_prefix`,
-			`goal_store_mode`, `consensus_mode`, `freeze_proposals`, `prepare_threshold_snapshot`, `contribute_partial`, `include_v3_proofs`,
+			`nex_scriptum`, `include_upstream_artifacts`,
 		},
 		"skills/nectere/references/workspace-bus-and-accords.md": {
 			`require_evidence_tasks`, `require_accepted`, `require_no_witness_dissent`, `extra_mandatory_roles`,
 			`veto_overridable`, `override_weight`, `veto_allowed_roles`, `min_approval_margin_weight`,
 			`reveal_rationale_authors`, `NECTERE_NEXUM_CACHE_MB`, `NECTERE_NEXUM_TOTAL_CACHE_MB`, `CacheBytes`,
+			`goal_store_mode`, `consensus_mode`, `freeze_proposals`, `prepare_threshold_snapshot`, `contribute_partial`, `include_v3_proofs`,
 		},
 		"skills/dag/SKILL.md": {
 			`nectere_nectere`, `sidecar://nectere/dag_runner/?view=aux`,
@@ -685,7 +686,7 @@ func TestNativeAntigravityPluginContracts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. skills/nectere/SKILL.md body must stay strictly <= 23,500 bytes.
+	// 1. skills/nectere/SKILL.md must stay lean (<= 80 lines, <= 7 KiB total).
 	rawSkill, err := os.ReadFile(filepath.Join(root, "skills/nectere/SKILL.md"))
 	if err != nil {
 		t.Fatalf("read skills/nectere/SKILL.md: %v", err)
@@ -695,9 +696,12 @@ func TestNativeAntigravityPluginContracts(t *testing.T) {
 	if len(skillParts) < 3 || skillParts[0] != "" {
 		t.Fatalf("skills/nectere/SKILL.md missing valid YAML frontmatter delimiters")
 	}
-	const maxSkillBodyBytes = 23500
-	if bodyLen := len(skillParts[2]); bodyLen == 0 || bodyLen > maxSkillBodyBytes {
-		t.Fatalf("skills/nectere/SKILL.md body is %d bytes (want 1..%d)", bodyLen, maxSkillBodyBytes)
+	const maxSkillBytes = 7168
+	if len(rawSkill) == 0 || len(rawSkill) > maxSkillBytes {
+		t.Fatalf("skills/nectere/SKILL.md is %d bytes (want 1..%d)", len(rawSkill), maxSkillBytes)
+	}
+	if lines := strings.Count(skillText, "\n"); lines > 80 {
+		t.Fatalf("skills/nectere/SKILL.md has %d lines (want <= 80)", lines)
 	}
 
 	// 2. rules/nectere-routing.md must exist with trigger: model_decision, non-empty description, <= 24,000 bytes.

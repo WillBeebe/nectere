@@ -23,6 +23,10 @@ type CascadeRequest struct {
 	CostTier                 string
 	ModelProfile             string
 	AvoidCheckpoints         []string
+	OwnedPaths               []string
+	ReadPaths                []string
+	TaskPurpose              string
+	TaskAcceptance           string
 	CurrentEnum              string
 	CurrentLabel             string
 	Buckets                  *BucketQuotaController
@@ -33,6 +37,8 @@ type CascadeRequest struct {
 	WorkerWidth              int
 	HorizontalSwitches       int
 	EstCtxTokens             int
+	GraphDifficultyPrior     int
+	DownstreamCount          int
 	NoWidthDowngrade         bool
 	AllowSpillover           bool
 	StrictPin                bool // take the pinned fast-path even for logical lite aliases (when AllowSpillover is false)
@@ -43,6 +49,20 @@ type CascadeRequest struct {
 	WarmLease                bool
 	PaceEnvelopeEnabled      bool
 	CallBalanceEnabled       bool
+	MidTaskTaper             bool // true only during post-edit mid-task downward tapering
+}
+
+const (
+	// EnvComplexDemoteFloorPct configures the primary quota headroom threshold (>=20% by default)
+	// above which Headroom x TTR must not demote complex/critical tasks below rank 3.
+	EnvComplexDemoteFloorPct     = "NECTERE_COMPLEX_DEMOTE_FLOOR_PCT"
+	DefaultComplexDemoteFloorPct = 20.0
+)
+
+// ComplexDemoteFloorPct returns the minimum primary quota percentage at or above which
+// Headroom x TTR is prevented from demoting complex/critical tasks below rank 3.
+func ComplexDemoteFloorPct() float64 {
+	return parseEnvPct(EnvComplexDemoteFloorPct, DefaultComplexDemoteFloorPct)
 }
 
 type CascadeDecision struct {
@@ -902,6 +922,34 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 			Note:            "quota_class=zero_token: executable agent bypasses LLM model cascade",
 		}, nil
 	}
+	// Pre-claim task_start_router complexity evaluation runs BEFORE resolveCascadeProfile
+	// and Headroom x TTR scoring so strong complexity signals elevate tier and guard against
+	// width/quota demotion below rank 3 whenever primary headroom >= ComplexDemoteFloorPct().
+	var startComp TaskStartComplexity
+	hasExplicitTaskSignals := len(req.OwnedPaths) >= 3 || countDistinctPathDirs(req.OwnedPaths) >= 2 ||
+		req.GraphDifficultyPrior >= 1 || req.DownstreamCount >= DefaultPlanLintCutVertexMinDownstream ||
+		strings.TrimSpace(req.TaskPurpose) != "" || strings.TrimSpace(req.TaskAcceptance) != ""
+	if !req.MidTaskTaper && !quota.UsesReserve && !strings.EqualFold(strings.TrimSpace(req.Role), "orchestrator") {
+		startComp = AssessTaskStartComplexity(TaskStartComplexityInput{
+			CostTier:             effectiveTier,
+			Role:                 req.Role,
+			Purpose:              req.TaskPurpose,
+			AcceptanceCriteria:   req.TaskAcceptance,
+			OwnedPaths:           req.OwnedPaths,
+			ReadPaths:            req.ReadPaths,
+			GraphDifficultyPrior: req.GraphDifficultyPrior,
+			DownstreamCount:      req.DownstreamCount,
+		})
+		if (isAuto || requestedTrim == "") && startComp.HasStrongComplexitySignals && CostTierRank(startComp.EffectiveCostTier) > CostTierRank(effectiveTier) {
+			effectiveTier = startComp.EffectiveCostTier
+			if strings.TrimSpace(req.CostTier) == "" || CostTierRank(effectiveTier) > CostTierRank(req.CostTier) {
+				req.CostTier = effectiveTier
+			}
+		}
+		if hasExplicitTaskSignals && startComp.HasStrongComplexitySignals && (effectiveTier == CostTierComplex || effectiveTier == CostTierCritical) {
+			req.NoWidthDowngrade = true
+		}
+	}
 	if IsClaudeModelCatalog(models, effProfile) {
 		return resolveClaudeCascade(models, req)
 	}
@@ -1037,6 +1085,11 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 		primRank := prof.inferCostRank(primModel.Label, primModel.ModelEnum, profile.primaryAlias)
 		leadMargin := NextLeadMarginPct()
 		softFloor := resources.SoftQuotaFloorPctForFamily(primBV.meta.Family)
+		complexDemoteFloor := ComplexDemoteFloorPct()
+		isComplexOrCritical := effectiveTier == CostTierComplex || effectiveTier == CostTierCritical || startComp.ForceRank3
+		explicitCallBalanceOverride := req.CallBalanceEnabled && !hasExplicitTaskSignals && !req.NoWidthDowngrade
+		preserveComplexRank3 := !req.MidTaskTaper && !explicitCallBalanceOverride && isComplexOrCritical && !primDegraded &&
+			(!primBV.quotaKnown || primBV.quotaPct >= complexDemoteFloor) && primRank >= 3
 		for idx := 1; idx < len(profile.opARungs); idx++ {
 			rung := profile.opARungs[idx]
 			cand, ok := eval.modelByEnum(rung.enum)
@@ -1049,6 +1102,10 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 			}
 			visited[candBV.meta.BucketID] = true
 			if !strings.EqualFold(candBV.meta.Family, "google") || req.Congestion.IsDegraded(cand.ModelEnum, cand.Label) {
+				continue
+			}
+			candRank := prof.inferCostRank(cand.Label, cand.ModelEnum, rung.alias)
+			if preserveComplexRank3 && candRank > 0 && candRank < 3 {
 				continue
 			}
 			candIsNext := prof.isNextModelBucket(candBV.meta.BucketID)
@@ -1075,7 +1132,7 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 				CandQuotaKnown:   candBV.quotaKnown,
 				CandQuotaPct:     candBV.quotaPct,
 				CandResetAt:      candBV.resetAt,
-				CandRank:         prof.inferCostRank(cand.Label, cand.ModelEnum, rung.alias),
+				CandRank:         candRank,
 				LeadMarginPct:    leadMargin,
 				SoftFloorPct:     softFloor,
 				NoWidthDowngrade: req.NoWidthDowngrade,

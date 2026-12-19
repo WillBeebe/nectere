@@ -3,17 +3,20 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+
+	"github.com/WillBeebe/nectere/cmd/internal/plugingen"
 )
 
 // generateAgentPlugins renders the portable package. Binaries are added by
 // the distribution build for the selected platform.
-func generateAgentPlugins(repoRoot, version string, meta rootPluginMeta) (map[string][]byte, error) {
+func generateAgentPlugins(repoRoot, version string, meta rootPluginMeta, agents []canonicalAgent) (map[string][]byte, error) {
 	files := make(map[string][]byte)
+	author := plugingen.ParseAuthor(meta.Author)
 	manifest := map[string]any{
 		"$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
 		"name":    "nectere", "displayName": "Nectere", "version": version,
 		"description": "Coordinate and review multi-agent swarms.",
-		"author":      map[string]string{"name": meta.Author},
+		"author":      map[string]string{"name": author.Name},
 		"homepage":    meta.Homepage, "repository": meta.Repository,
 	}
 	mcp := map[string]any{
@@ -42,6 +45,13 @@ func generateAgentPlugins(repoRoot, version string, meta rootPluginMeta) (map[st
 	}
 	if err := addTreeFiles(files, filepath.Join(repoRoot, "skills"), "skills"); err != nil {
 		return nil, fmt.Errorf("collect skills: %w", err)
+	}
+	for _, a := range agents {
+		if a.IsExecutable {
+			files[filepath.ToSlash(filepath.Join("agents", a.Slug, "agent.json"))] = normalizeTrailingNewline(a.RawAgentJSON)
+			continue
+		}
+		files[filepath.ToSlash(filepath.Join("agents", a.Slug, "agent.md"))] = normalizeTrailingNewline(a.RawAgentMD)
 	}
 	return files, nil
 }

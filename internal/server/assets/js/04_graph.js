@@ -844,24 +844,29 @@
   const visSubscribers = new Set();
   const detailSubscribers = new Set();
   const isDocHidden = () => Boolean(typeof document !== 'undefined' && document.hidden);
-  const isUiPaused = () => Boolean(isDocHidden() || hostOccluded || blurPaused);
+  const isUiOffscreen = () => Boolean(isDocHidden() || hostOccluded);
+  const isUiPaused = () => Boolean(isUiOffscreen() || blurPaused);
   let lastUiPaused = isUiPaused();
+  let lastUiOffscreen = isUiOffscreen();
   if ((lastUiPaused || isPlanDetailOpen()) && typeof document !== 'undefined') document.documentElement?.setAttribute?.('data-ui-paused', '1');
   const clearBlurTimer = () => {
     if (blurTimer && typeof root.clearTimeout === 'function') root.clearTimeout(blurTimer);
     blurTimer = 0;
   };
   function syncUiPaused() {
-    const paused = isUiPaused();
+    const hidden = isDocHidden();
+    const offscreen = Boolean(hidden || hostOccluded);
+    const paused = Boolean(offscreen || blurPaused);
     const uiPaused = Boolean(paused || isPlanDetailOpen());
     const html = typeof document !== 'undefined' ? document.documentElement : null;
     if (html) {
       if (uiPaused) html.setAttribute?.('data-ui-paused', '1');
       else html.removeAttribute?.('data-ui-paused');
     }
-    if (paused === lastUiPaused) return;
+    if (paused === lastUiPaused && offscreen === lastUiOffscreen) return;
     lastUiPaused = paused;
-    const detail = { paused, hidden: isDocHidden(), occluded: hostOccluded, blurred: blurPaused };
+    lastUiOffscreen = offscreen;
+    const detail = { paused, hidden, occluded: hostOccluded, blurred: blurPaused };
     for (const fn of [...visSubscribers]) { try { fn(detail); } catch (_) {} }
     if (typeof root.dispatchEvent === 'function') {
       try {
@@ -927,7 +932,7 @@
         }
       }
     } else {
-      if (!isUiPaused()) redrawAllGyroCanvases();
+      if (!isUiOffscreen()) redrawAllGyroCanvases();
       gyroSchedule();
     }
     for (const fn of [...detailSubscribers]) { try { fn(open); } catch (_) {} }
@@ -1419,7 +1424,7 @@
   }
 
   function tickOverlay(hostKey) {
-    if (!HAS_CANVAS || isUiPaused()) return 0;
+    if (!HAS_CANVAS || isUiOffscreen()) return 0;
     const light = isLightMode(), bright = getPlasmaBrightnessFactor(), detailOpen = isPlanDetailOpen();
     let drawn = 0;
     if (hostKey !== undefined) {
@@ -1428,7 +1433,7 @@
     } else {
       for (const host of gyroOverlayHosts.values()) drawn += tickOverlayHost(host, light, bright, detailOpen);
     }
-    if (!gyroInTick && drawn > 0) gyroSchedule();
+    if (!gyroInTick && drawn > 0 && !isUiPaused()) gyroSchedule();
     return drawn;
   }
 
@@ -1455,7 +1460,7 @@
       }
       gyroOverlayHosts.set(key, hostObj);
     }
-    if (!isUiPaused()) { tickOverlay(key); gyroSchedule(); }
+    if (!isUiOffscreen()) { tickOverlay(key); if (!isUiPaused()) gyroSchedule(); }
     return true;
   }
 
@@ -1693,17 +1698,18 @@
   }
 
   if (HAS_CANVAS) {
-    visibilityApi.subscribe(({ paused, hidden }) => {
+    visibilityApi.subscribe(({ paused, hidden, occluded }) => {
       clearGyroReleaseTimer();
       if (paused) {
         stopGyroLoop();
-        if (typeof root.setTimeout === 'function') {
+        if ((hidden || occluded) && typeof root.setTimeout === 'function') {
           gyroReleaseTimer = root.setTimeout(() => {
             gyroReleaseTimer = 0;
-            if (isUiPaused()) releaseGyroBuffers();
+            if (isUiOffscreen()) releaseGyroBuffers();
           }, hidden ? GYRO_HIDDEN_RELEASE_MS : GYRO_OCCLUDED_RELEASE_MS);
         }
       } else {
+        if (prefersReducedMotion()) redrawAllGyroCanvases();
         gyroSchedule();
       }
     });

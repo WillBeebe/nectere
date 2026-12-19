@@ -343,8 +343,14 @@ func TestMulticall_SymlinkBinaryDispatch(t *testing.T) {
 	}
 
 	// An unsigned sibling with the expected filename must never run, even
-	// for an informational request through the compatibility alias.
-	if err := os.WriteFile(filepath.Join(root, "bin", "nectere-pacer"), []byte("#!/bin/sh\necho tampered\n"), 0755); err != nil {
+	// for an informational request through the compatibility alias. Replace via
+	// temp file + atomic rename so a recently executed inode never hits ETXTBSY.
+	pacerPath := filepath.Join(root, "bin", "nectere-pacer")
+	tamperedTmp := pacerPath + ".tampered"
+	if err := os.WriteFile(tamperedTmp, []byte("#!/bin/sh\necho tampered\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tamperedTmp, pacerPath); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(binPath, "--role", "pacer", "--version")

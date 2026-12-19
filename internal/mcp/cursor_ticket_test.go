@@ -511,6 +511,7 @@ func TestMCPHostKindSchemas_WorkerSpawnAndFederationPeers(t *testing.T) {
 		if !ok {
 			t.Fatalf("nex_worker_spawn.%s.items schema missing", container)
 		}
+		items = mcp.ResolveSchemaNode(spawnDef.InputSchema, items)
 		props, ok := items["properties"].(map[string]any)
 		if !ok {
 			t.Fatalf("nex_worker_spawn.%s.items.properties schema missing", container)

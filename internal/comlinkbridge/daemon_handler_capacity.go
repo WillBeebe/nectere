@@ -262,6 +262,10 @@ func (h *InboundDaemonHandler) LocalCapacity() HostCapacity {
 	if freeSlots < 0 {
 		freeSlots = 0
 	}
+	roleHint := strings.TrimSpace(os.Getenv(EnvHostRoleHint))
+	if h != nil && strings.TrimSpace(h.opts.RoleHint) != "" {
+		roleHint = strings.TrimSpace(h.opts.RoleHint)
+	}
 	capInfo := HostCapacity{
 		MaxLocalWorkers:           maxLocal,
 		ActiveSwarms:              activeSwarms,
@@ -269,7 +273,7 @@ func (h *InboundDaemonHandler) LocalCapacity() HostCapacity {
 		FreeSlots:                 freeSlots,
 		RSSBytes:                  rssBytes,
 		WakeP95Ms:                 estimateDurationHistP95Ms(telemetry.Default().Wake.Snapshot().WakeToStep),
-		RoleHint:                  strings.TrimSpace(os.Getenv(EnvHostRoleHint)),
+		RoleHint:                  roleHint,
 		HostLabel:                 hostLabel,
 		AcceptsSelf:               acceptsSelf,
 		DualLaneReady:             dualLaneReady,

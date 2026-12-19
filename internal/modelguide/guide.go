@@ -78,7 +78,37 @@ func (c *Catalog) WithOverlay(data []byte) (*Catalog, error) {
 	return p, err
 }
 
-func (c *Catalog) Match(names ...string) string { return policy.Match(c.names, names...) }
+var checkpointFallbackPtr atomic.Pointer[func(names ...string) string]
+
+// SetCheckpointFallback registers an optional fallback resolver (for example
+// swarm's checkpoint inference) consulted by Match when direct alias and
+// effort-suffix matching would otherwise fall back to "default".
+func SetCheckpointFallback(fn func(names ...string) string) {
+	if fn == nil {
+		checkpointFallbackPtr.Store(nil)
+		return
+	}
+	checkpointFallbackPtr.Store(&fn)
+}
+
+// Match resolves the first matching model guide ID or alias, falling back to
+// the optional checkpoint resolver and finally to "default".
+func (c *Catalog) Match(names ...string) string {
+	if c == nil {
+		return "default"
+	}
+	if id := policy.Match(c.names, names...); id != "default" {
+		return id
+	}
+	if p := checkpointFallbackPtr.Load(); p != nil && *p != nil {
+		if cp := strings.TrimSpace((*p)(names...)); cp != "" && cp != "other" {
+			if id := policy.Match(c.names, cp); id != "default" {
+				return id
+			}
+		}
+	}
+	return "default"
+}
 
 func (c *Catalog) Evaluate(name string, w Work) Advice {
 	id := c.Match(name)

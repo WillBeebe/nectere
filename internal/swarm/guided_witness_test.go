@@ -577,14 +577,14 @@ func TestGuidedWitness_PreservesAndEnforcesStrictFamilyAndQuorum(t *testing.T) {
 		noErr(t, killErr, "KillMember")
 
 		_, policyErr := selectGuidedForTest(t, f, "t1", w.Name, ClaimTaskRequest{TaskName: "t1"})
-		requireGuidedBlockedErr(t, policyErr, "pinned_witness_unavailable", "@v-anth", "Anthropic")
+		requireGuidedBlockedErr(t, policyErr, "killed_pin", "@v-anth", "Anthropic")
 
 		_, claimErr := f.mgr.ClaimTask(ClaimTaskRequest{
 			SwarmID:      f.id,
 			CallerConvID: w.ConversationID,
 			TaskName:     "t1",
 		})
-		requireGuidedBlockedErr(t, claimErr, "pinned_witness_unavailable")
+		requireGuidedBlockedErr(t, claimErr, "killed_pin")
 	})
 }
 
@@ -669,7 +669,7 @@ func TestGuidedWitness_NamedReviewersRespectEveryConstraint(t *testing.T) {
 	}{
 		{name: "SameSizeReplacement", pins: []string{"v1", "v2"}, request: ClaimTaskRequest{Witnesses: []string{"v2", "v3"}}, code: "policy_weakening_blocked", detail: "@v1", legacy: []string{"v2", "v3"}},
 		{name: "LargerReplacement", pins: []string{"v1"}, request: ClaimTaskRequest{Witnesses: []string{"v2", "v3"}}, code: "policy_weakening_blocked", detail: "@v1", legacy: []string{"v2", "v3"}},
-		{name: "KilledPinWithLiveAlternative", pins: []string{"v1", "v2"}, killPin: true, code: "pinned_witness_unavailable", detail: "@v1", legacy: []string{"v3", "v2"}},
+		{name: "KilledPinWithLiveAlternative", pins: []string{"v1", "v2"}, killPin: true, code: "killed_pin", detail: "@v1", legacy: []string{"v3", "v2"}},
 		{name: "SingularCount", request: ClaimTaskRequest{Witness: "v1", WitnessCount: 2}, code: "policy_weakening_blocked", detail: "quorum (2)", legacy: []string{"v1"}},
 		{name: "ExplicitCount", request: ClaimTaskRequest{Witnesses: []string{"v1", "v2"}, WitnessCount: 3}, code: "policy_weakening_blocked", detail: "quorum (3)", legacy: []string{"v1", "v2"}},
 		{name: "PinnedCount", pins: []string{"v1"}, request: ClaimTaskRequest{WitnessCount: 2}, code: "policy_weakening_blocked", detail: "quorum (2)", legacy: []string{"v1"}},
@@ -718,4 +718,145 @@ func TestGuidedWitness_NamedReviewersRespectEveryConstraint(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGuidedWitness_LazyPoolTopUpWhenLocalCountBelowWantCount(t *testing.T) {
+	t.Run("GuidedReviewTopsUpOneLocalWithPoolVerifierAndBalancesInFlight", func(t *testing.T) {
+		t.Setenv(EnvGuidedReview, "")
+		h := newFastHarness(t)
+		s0 := h.initSwarm("conv-pool-topup-root", "Pool TopUp Root", "Inherit pool verifiers when local count < wantCount", func(r *InitSwarmRequest) {
+			r.AutoDispatch = boolPtr(false)
+			r.GuidedReview = true
+			r.DefaultWitnessStrategy = "cross_family"
+			r.RequireStrictCrossFamily = true
+			r.DefaultWitnessCount = 2
+		})
+		s0.spawn("w-root", RoleWorker, "flash-next", parked)
+		s0.spawn("v-pool-anth", RoleVerifier, "claude-sonnet-4-5", parked)
+		s0.spawn("v-pool-goog", RoleVerifier, "gemini-2.5-pro", parked)
+		s0.task("t-root", "Delegate to child", func(r *CreateTaskRequest) {
+			r.OwnedPaths = []string{"pkg/**"}
+		})
+		s0.claim("t-root", "w-root")
+
+		s1 := s0.sprout("w-root", "t-root", "Child Partial Local", func(r *InitSwarmRequest) {
+			r.AutoDispatch = boolPtr(false)
+			r.GuidedReview = true
+			r.DefaultWitnessStrategy = "cross_family"
+			r.RequireStrictCrossFamily = true
+			r.DefaultWitnessCount = 2
+		})
+		cw := s1.spawn("cw1", RoleWorker, "flash-next", parked)
+		// Enroll 1 local Google verifier so len(verifiers)==1 < wantCount==2.
+		s1.spawn("v-local-goog", RoleVerifier, "gemini-2.5-pro", parked)
+		s1.task("c1", "Needs 2 cross-family witnesses", func(r *CreateTaskRequest) {
+			r.OwnedPaths = []string{"pkg/a.go"}
+		})
+
+		claimed, err := h.mgr.ClaimTask(ClaimTaskRequest{
+			SwarmID:      s1.id,
+			CallerConvID: cw.ConversationID,
+			TaskName:     "c1",
+		})
+		noErr(t, err, "ClaimTask should attach pool verifiers when len(verifiers) < wantCount")
+		wantEq(t, len(claimed.RequiredWitnesses), 2, "required witness count")
+		wantTrue(t, slices.Contains(claimed.RequiredWitnesses, "v-pool-anth"),
+			"expected Anthropic pool verifier attached, got %v", claimed.RequiredWitnesses)
+
+		// Verify pool InFlight matches ONLY the pool verifiers actually selected (no leak for unselected pool verifier).
+		poolInfos := s1.live().treeTracker.ListPoolVerifiers(s0.id)
+		inFlightByName := make(map[string]int, len(poolInfos))
+		for _, pv := range poolInfos {
+			inFlightByName[pv.Name] = pv.InFlight
+		}
+		wantEq(t, inFlightByName["v-pool-anth"], 1, "selected pool verifier v-pool-anth InFlight")
+		wantGoogInFlight := 0
+		if slices.Contains(claimed.RequiredWitnesses, "v-pool-goog") {
+			wantGoogInFlight = 1
+		}
+		wantEq(t, inFlightByName["v-pool-goog"], wantGoogInFlight, "v-pool-goog InFlight must match selection without leak")
+	})
+
+	t.Run("BlockedTopUpRollsBackPoolInFlightAndKeepsTaskUnclaimed", func(t *testing.T) {
+		t.Setenv(EnvGuidedReview, "")
+		h := newFastHarness(t)
+		s0 := h.initSwarm("conv-pool-rb-root", "Pool Rollback Root", "Rollback pool InFlight when strict policy blocks", func(r *InitSwarmRequest) {
+			r.AutoDispatch = boolPtr(false)
+			r.GuidedReview = false
+		})
+		s0.spawn("w-root", RoleWorker, "flash-next", parked)
+		// Pool has ONLY a Google verifier (no Anthropic).
+		s0.spawn("v-pool-goog", RoleVerifier, "gemini-2.5-pro", parked)
+		s0.task("t-root", "Delegate to child", func(r *CreateTaskRequest) {
+			r.OwnedPaths = []string{"pkg/**"}
+		})
+		s0.claim("t-root", "w-root")
+
+		s1 := s0.sprout("w-root", "t-root", "Child Strict Blocked", func(r *InitSwarmRequest) {
+			r.AutoDispatch = boolPtr(false)
+			r.GuidedReview = true
+			r.DefaultWitnessStrategy = "cross_family"
+			r.RequireStrictCrossFamily = true
+			r.DefaultWitnessCount = 2
+		})
+		cw := s1.spawn("cw1", RoleWorker, "flash-next", parked)
+		s1.spawn("v-local-goog", RoleVerifier, "gemini-2.5-pro", parked)
+		s1.task("c1", "Blocked without Anthropic", func(r *CreateTaskRequest) {
+			r.OwnedPaths = []string{"pkg/b.go"}
+		})
+
+		_, err := h.mgr.ClaimTask(ClaimTaskRequest{
+			SwarmID:      s1.id,
+			CallerConvID: cw.ConversationID,
+			TaskName:     "c1",
+		})
+		requireGuidedBlockedErr(t, err, "strict_cross_family_unsatisfied", "Anthropic")
+		wantEq(t, s1.state().Tasks["c1"].Status, TaskStatusUnclaimed, "blocked claim leaves task unclaimed")
+
+		for _, pv := range s1.live().treeTracker.ListPoolVerifiers(s0.id) {
+			wantEq(t, pv.InFlight, 0, "pool verifier %s InFlight rolled back on blocked claim", pv.Name)
+		}
+	})
+
+	t.Run("SwarmGuidedReviewFlagProtectsPinsWithKilledPinAndUnavailableDistinction", func(t *testing.T) {
+		t.Setenv(EnvGuidedReview, "")
+		f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+			"conv-coord-gw-flag-pin", "Guided Flag Pins", "Protect pinned witnesses under guided_review=true",
+			func(r *InitSwarmRequest) {
+				r.AutoDispatch = boolPtr(false)
+				r.GuidedReview = true
+			},
+		)
+		w := f.spawn("w1", RoleWorker, "flash-next")
+		f.spawn("v1", RoleVerifier, "claude-sonnet-4-5", parked)
+		f.spawn("v2", RoleVerifier, "gemini-2.5-pro", parked)
+		f.spawn("v3", RoleVerifier, "claude-sonnet-4-5", parked)
+		f.task("t_pin", "Pinned task", func(r *CreateTaskRequest) {
+			r.Witnesses = []string{"v1", "v2"}
+		})
+		f.task("t_unpinned", "Unpinned task")
+
+		// Non-pinned nonexistent witness keeps pinned_witness_unavailable.
+		_, missingErr := f.mgr.ClaimTask(ClaimTaskRequest{
+			SwarmID:      f.id,
+			CallerConvID: f.coordConv,
+			TaskName:     "t_unpinned",
+			Assignee:     w.Name,
+			Witnesses:    []string{"v-nonexistent"},
+		})
+		requireGuidedBlockedErr(t, missingErr, "pinned_witness_unavailable", "@v-nonexistent")
+
+		// Killing pinned v1 blocks claim with explicit ReasonCode="killed_pin" even though live same-family v3 exists.
+		_, killErr := f.mgr.KillMember(context.Background(), f.id, f.coordConv, "v1", false)
+		noErr(t, killErr, "KillMember(v1)")
+		_, claimErr := f.mgr.ClaimTask(ClaimTaskRequest{
+			SwarmID:      f.id,
+			CallerConvID: w.ConversationID,
+			TaskName:     "t_pin",
+		})
+		requireGuidedBlockedErr(t, claimErr, "killed_pin", "@v1")
+		rec := f.state().Tasks["t_pin"]
+		wantEq(t, rec.Status, TaskStatusUnclaimed, "killed_pin leaves task unclaimed")
+		wantTrue(t, slices.Equal(rec.RequiredWitnesses, []string{"v1", "v2"}), "pinned witnesses preserved intact, got %v", rec.RequiredWitnesses)
+	})
 }

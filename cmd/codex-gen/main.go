@@ -4,24 +4,20 @@
 package main
 
 import (
-	"bytes"
-	"crypto/sha256"
-	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/WillBeebe/nectere/cmd/codex-gen/decisions"
 	"github.com/WillBeebe/nectere/cmd/internal/plugingen"
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/faritext"
-	"gopkg.in/yaml.v3"
 )
+
+var codexManagedDirs = []string{"agents"}
 
 type options struct {
 	RepoRoot string
@@ -30,81 +26,10 @@ type options struct {
 	Check    bool
 }
 
-type rawAgentJSON struct {
-	Name                    string   `json:"name"`
-	Description             string   `json:"description"`
-	MainAgent               bool     `json:"main_agent"`
-	Subagent                bool     `json:"subagent"`
-	Hidden                  bool     `json:"hidden"`
-	DefaultRole             string   `json:"default_role"`
-	QuotaClass              string   `json:"quota_class"`
-	DefaultPermissionPolicy string   `json:"default_permission_policy"`
-	CapabilityTags          []string `json:"capability_tags"`
-	ConfigPath              struct {
-		RelativePath string `json:"relativePathToConfig"`
-	} `json:"configPath"`
-	CommandSpec *struct {
-		Command        string            `json:"command"`
-		Binary         string            `json:"binary"`
-		Args           []string          `json:"args"`
-		Env            map[string]string `json:"env"`
-		Protocol       string            `json:"protocol"`
-		TimeoutSeconds int               `json:"timeout_seconds"`
-	} `json:"command_spec"`
-}
-
-type rawAgentConfigYAML struct {
-	AgentConfig struct {
-		Model       string `yaml:"model"`
-		MixinConfig struct {
-			PromptSections []struct {
-				BuiltinName string `yaml:"builtin_name"`
-				Custom      *struct {
-					Title   string `yaml:"title"`
-					Content string `yaml:"content"`
-				} `yaml:"custom"`
-			} `yaml:"prompt_sections"`
-			Tools []struct {
-				Name         string `yaml:"name"`
-				Builtin      bool   `yaml:"builtin"`
-				ProviderName string `yaml:"provider_name"`
-			} `yaml:"tools"`
-		} `yaml:"mixin_config"`
-	} `yaml:"agent_config"`
-}
-
-type rawPortableFrontmatter struct {
-	Name        string   `yaml:"name"`
-	Description string   `yaml:"description"`
-	Tools       []string `yaml:"tools"`
-}
-
-type agentSpec struct {
-	Name                    string
-	Description             string
-	RawAgentJSON            []byte
-	MainAgent               bool
-	Subagent                bool
-	DefaultRole             string
-	QuotaClass              string
-	DefaultPermissionPolicy string
-	CapabilityTags          []string
-	ConfiguredModel         string
-	Tools                   []string
-	HasMutatingTool         bool
-	IsExecutable            bool
-	ExecCommand             string
-	ExecArgs                []string
-	ExecProtocol            string
-	Instructions            string
-}
-
-type rootPluginMeta struct {
-	Author     string `json:"author"`
-	Homepage   string `json:"homepage"`
-	Repository string `json:"repository"`
-	Version    string `json:"version"`
-}
+type (
+	agentSpec    = plugingen.AgentSpec
+	rawAgentJSON = plugingen.RawAgentJSON
+)
 
 var (
 	reLegacyHostName    = regexp.MustCompile(`(?i)` + regexp.QuoteMeta(activeconv.AntigravityHostID))
@@ -148,37 +73,35 @@ func run(opts options) error {
 	if err != nil {
 		return err
 	}
-	if opts.Check {
-		return CheckDir(outDir, files)
-	}
-	if err := WriteDir(outDir, files); err != nil {
+	if err := plugingen.SyncBundleDir(outDir, files, codexManagedDirs, opts.Check); err != nil {
 		return err
 	}
-	fmt.Printf("codex-gen: wrote %d files to %s\n", len(files), outDir)
+	if !opts.Check {
+		fmt.Printf("codex-gen: wrote %d files to %s\n", len(files), outDir)
+	}
 	return nil
 }
 
 // Generate computes the deterministic map of relative-path -> file contents for
 // the Codex Agent Plugins 1.0.0 bundle.
 func Generate(repoRoot, versionOverride string) (map[string][]byte, error) {
-	meta, err := loadRootPluginMeta(repoRoot)
+	meta, version, err := plugingen.ResolveMetaAndVersion(repoRoot, versionOverride)
 	if err != nil {
 		return nil, err
 	}
-	version := strings.TrimSpace(versionOverride)
-	if version == "" {
-		version = meta.Version
-	}
-	if version == "" {
-		return nil, errors.New("missing plugin version in .runtime_version and plugin.json")
-	}
 
-	agents, err := loadAgents(repoRoot)
+	agents, err := plugingen.LoadAgents(repoRoot)
 	if err != nil {
 		return nil, err
 	}
 	if len(agents) == 0 {
 		return nil, fmt.Errorf("no agents discovered under %s", filepath.Join(repoRoot, "agents"))
+	}
+	for i := range agents {
+		agents[i].Description = rewriteDescriptionForCodex(agents[i].Description)
+		if agents[i].DefaultRole == "" {
+			agents[i].DefaultRole = inferDefaultRole(agents[i])
+		}
 	}
 
 	rawSkill, err := os.ReadFile(filepath.Join(repoRoot, "skills", "nectere", "SKILL.md"))
@@ -186,9 +109,8 @@ func Generate(repoRoot, versionOverride string) (map[string][]byte, error) {
 		return nil, fmt.Errorf("read skills/nectere/SKILL.md: %w", err)
 	}
 
-	files, err := plugingen.CodexManifests(plugingen.RootPluginMeta{
-		Version: version, Author: meta.Author, Homepage: meta.Homepage, Repository: meta.Repository,
-	})
+	meta.Version = version
+	files, err := plugingen.CodexManifests(meta)
 	if err != nil {
 		return nil, err
 	}
@@ -197,12 +119,9 @@ func Generate(repoRoot, versionOverride string) (map[string][]byte, error) {
 	files[filepath.ToSlash(filepath.Join("skills", "nectere", "SKILL.md"))] = []byte(adaptSkillForCodex(string(rawSkill), agents))
 	files["skills/nectere/agents/openai.yaml"] = []byte("interface:\n  display_name: Nectere\n")
 
+	plugingen.AddExecAgentManifests(files, agents)
 	for _, a := range agents {
 		if a.IsExecutable {
-			// Style #3 exec agents keep raw command_spec agent.json so Config.AgentsDir
-			// resolves bin/nectere-exec without exposing them as Codex LLM subagents.
-			rel := filepath.ToSlash(filepath.Join("agents", a.Name, "agent.json"))
-			files[rel] = normalizeTrailingNewline(a.RawAgentJSON)
 			continue
 		}
 		rel := filepath.ToSlash(filepath.Join("agents", a.Name+".toml"))
@@ -215,398 +134,13 @@ func Generate(repoRoot, versionOverride string) (map[string][]byte, error) {
 // WriteDir writes the generated bundle atomically per file and prunes stale
 // files or subdirectories under agents/ so the output matches files exactly.
 func WriteDir(outDir string, files map[string][]byte) error {
-	keys := sortedKeys(files)
-	expectedTop := make(map[string]bool)
-	expectedSub := make(map[string]map[string]bool)
-	for _, rel := range keys {
-		if sub, ok := strings.CutPrefix(rel, "agents/"); ok {
-			parts := strings.Split(sub, "/")
-			if len(parts) == 1 {
-				expectedTop[parts[0]] = true
-			} else if len(parts) == 2 {
-				expectedTop[parts[0]] = true
-				if expectedSub[parts[0]] == nil {
-					expectedSub[parts[0]] = make(map[string]bool)
-				}
-				expectedSub[parts[0]][parts[1]] = true
-			}
-		}
-		target := filepath.Join(outDir, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return fmt.Errorf("mkdir %s: %w", filepath.Dir(target), err)
-		}
-		if existing, err := os.ReadFile(target); err == nil && bytes.Equal(existing, files[rel]) {
-			continue
-		}
-		if err := os.WriteFile(target, files[rel], 0o644); err != nil {
-			return fmt.Errorf("write %s: %w", target, err)
-		}
-	}
-
-	agentsOut := filepath.Join(outDir, "agents")
-	entries, err := os.ReadDir(agentsOut)
-	if err == nil {
-		for _, e := range entries {
-			name := e.Name()
-			if !expectedTop[name] {
-				if rmErr := os.RemoveAll(filepath.Join(agentsOut, name)); rmErr != nil {
-					return fmt.Errorf("remove stale agents/%s: %w", name, rmErr)
-				}
-				continue
-			}
-			if e.IsDir() {
-				allowedFiles := expectedSub[name]
-				if len(allowedFiles) == 0 {
-					if rmErr := os.RemoveAll(filepath.Join(agentsOut, name)); rmErr != nil {
-						return fmt.Errorf("remove stale dir agents/%s: %w", name, rmErr)
-					}
-					continue
-				}
-				subEntries, sErr := os.ReadDir(filepath.Join(agentsOut, name))
-				if sErr == nil {
-					for _, se := range subEntries {
-						if se.IsDir() || !allowedFiles[se.Name()] {
-							if rmErr := os.RemoveAll(filepath.Join(agentsOut, name, se.Name())); rmErr != nil {
-								return fmt.Errorf("remove stale agents/%s/%s: %w", name, se.Name(), rmErr)
-							}
-						}
-					}
-				}
-			} else if len(expectedSub[name]) > 0 {
-				if rmErr := os.Remove(filepath.Join(agentsOut, name)); rmErr != nil {
-					return fmt.Errorf("remove stale file agents/%s: %w", name, rmErr)
-				}
-			}
-		}
-	}
-	return nil
+	return plugingen.WriteDir(outDir, files, codexManagedDirs)
 }
 
 // CheckDir verifies that outDir matches the generated file map byte-for-byte
 // with zero missing, drifted, or stale agent files or directories.
 func CheckDir(outDir string, files map[string][]byte) error {
-	var diffs []string
-	expectedTop := make(map[string]bool)
-	expectedSub := make(map[string]map[string]bool)
-	for _, rel := range sortedKeys(files) {
-		if sub, ok := strings.CutPrefix(rel, "agents/"); ok {
-			parts := strings.Split(sub, "/")
-			if len(parts) == 1 {
-				expectedTop[parts[0]] = true
-			} else if len(parts) == 2 {
-				expectedTop[parts[0]] = true
-				if expectedSub[parts[0]] == nil {
-					expectedSub[parts[0]] = make(map[string]bool)
-				}
-				expectedSub[parts[0]][parts[1]] = true
-			}
-		}
-		target := filepath.Join(outDir, filepath.FromSlash(rel))
-		got, err := os.ReadFile(target)
-		if err != nil {
-			diffs = append(diffs, fmt.Sprintf("missing %s (%v)", rel, err))
-			continue
-		}
-		if !bytes.Equal(got, files[rel]) {
-			gotSum := sha256.Sum256(got)
-			wantSum := sha256.Sum256(files[rel])
-			diffs = append(diffs, fmt.Sprintf("drift %s (got=%x want=%x)", rel, gotSum[:6], wantSum[:6]))
-		}
-	}
-
-	agentsOut := filepath.Join(outDir, "agents")
-	if entries, err := os.ReadDir(agentsOut); err == nil {
-		for _, e := range entries {
-			name := e.Name()
-			if !expectedTop[name] {
-				diffs = append(diffs, fmt.Sprintf("stale agents/%s", name))
-				continue
-			}
-			if e.IsDir() {
-				allowedFiles := expectedSub[name]
-				if len(allowedFiles) == 0 {
-					diffs = append(diffs, fmt.Sprintf("stale dir agents/%s", name))
-					continue
-				}
-				if subEntries, sErr := os.ReadDir(filepath.Join(agentsOut, name)); sErr == nil {
-					for _, se := range subEntries {
-						if se.IsDir() || !allowedFiles[se.Name()] {
-							diffs = append(diffs, fmt.Sprintf("stale agents/%s/%s", name, se.Name()))
-						}
-					}
-				}
-			}
-		}
-	}
-	if len(diffs) > 0 {
-		return fmt.Errorf("codex bundle out of sync:\n  - %s", strings.Join(diffs, "\n  - "))
-	}
-	return nil
-}
-
-func loadRootPluginMeta(repoRoot string) (rootPluginMeta, error) {
-	var meta rootPluginMeta
-	if raw, err := os.ReadFile(filepath.Join(repoRoot, "plugin.json")); err == nil {
-		var rawMeta struct {
-			Author     json.RawMessage `json:"author"`
-			Homepage   string          `json:"homepage"`
-			Repository json.RawMessage `json:"repository"`
-			Version    string          `json:"version"`
-		}
-		if err := json.Unmarshal(raw, &rawMeta); err != nil {
-			return meta, fmt.Errorf("parse plugin.json: %w", err)
-		}
-		meta.Homepage = strings.TrimSpace(rawMeta.Homepage)
-		meta.Version = strings.TrimSpace(rawMeta.Version)
-		if len(rawMeta.Author) > 0 {
-			var s string
-			if err := json.Unmarshal(rawMeta.Author, &s); err == nil {
-				meta.Author = strings.TrimSpace(s)
-			} else {
-				var obj struct {
-					Name string `json:"name"`
-					URL  string `json:"url"`
-				}
-				if err := json.Unmarshal(rawMeta.Author, &obj); err == nil {
-					meta.Author = strings.TrimSpace(obj.Name)
-				}
-			}
-		}
-		if len(rawMeta.Repository) > 0 {
-			var s string
-			if err := json.Unmarshal(rawMeta.Repository, &s); err == nil {
-				meta.Repository = strings.TrimSpace(s)
-			} else {
-				var obj struct {
-					URL string `json:"url"`
-				}
-				if err := json.Unmarshal(rawMeta.Repository, &obj); err == nil {
-					meta.Repository = strings.TrimSpace(obj.URL)
-				}
-			}
-		}
-	}
-	if rv, err := os.ReadFile(filepath.Join(repoRoot, ".runtime_version")); err == nil {
-		if v := strings.TrimSpace(string(rv)); v != "" {
-			meta.Version = v
-		}
-	}
-	if strings.TrimSpace(meta.Author) == "" {
-		meta.Author = "Will Beebe"
-	}
-	if strings.TrimSpace(meta.Homepage) == "" {
-		meta.Homepage = "https://github.com/WillBeebe/nectere"
-	}
-	if strings.TrimSpace(meta.Repository) == "" {
-		meta.Repository = meta.Homepage
-	}
-	return meta, nil
-}
-
-func loadAgents(repoRoot string) ([]agentSpec, error) {
-	agentsDir := filepath.Join(repoRoot, "agents")
-	entries, err := os.ReadDir(agentsDir)
-	if err != nil {
-		return nil, fmt.Errorf("read agents dir: %w", err)
-	}
-	var dirs []string
-	for _, e := range entries {
-		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
-			dirs = append(dirs, e.Name())
-		}
-	}
-	slices.Sort(dirs)
-
-	out := make([]agentSpec, 0, len(dirs))
-	for _, slug := range dirs {
-		spec, err := loadSingleAgent(repoRoot, slug)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, spec)
-	}
-	return out, nil
-}
-
-func loadSingleAgent(repoRoot, slug string) (agentSpec, error) {
-	dir := filepath.Join(repoRoot, "agents", slug)
-	rawJSON, err := os.ReadFile(filepath.Join(dir, "agent.json"))
-	if err != nil {
-		if !os.IsNotExist(err) {
-			return agentSpec{}, fmt.Errorf("read agents/%s/agent.json: %w", slug, err)
-		}
-		rawMD, mdErr := os.ReadFile(filepath.Join(dir, "agent.md"))
-		if mdErr != nil {
-			return agentSpec{}, fmt.Errorf("read agents/%s/agent.md: %w", slug, mdErr)
-		}
-		fm, body := splitYAMLFrontmatter(string(rawMD))
-		var pfm struct {
-			Name                    string   `yaml:"name"`
-			Description             string   `yaml:"description"`
-			Tools                   []string `yaml:"tools"`
-			MainAgent               bool     `yaml:"mainAgent"`
-			Subagent                bool     `yaml:"subagent"`
-			DefaultRole             string   `yaml:"default_role"`
-			QuotaClass              string   `yaml:"quota_class"`
-			DefaultPermissionPolicy string   `yaml:"default_permission_policy"`
-			CapabilityTags          []string `yaml:"capability_tags"`
-		}
-		_ = yaml.Unmarshal([]byte(fm), &pfm)
-		name := strings.TrimSpace(pfm.Name)
-		if name == "" {
-			name = slug
-		}
-		spec := agentSpec{
-			Name:                    name,
-			Description:             rewriteDescriptionForCodex(normalizeSingleLine(pfm.Description)),
-			MainAgent:               pfm.MainAgent,
-			Subagent:                pfm.Subagent,
-			DefaultRole:             strings.TrimSpace(pfm.DefaultRole),
-			QuotaClass:              strings.TrimSpace(pfm.QuotaClass),
-			DefaultPermissionPolicy: strings.TrimSpace(pfm.DefaultPermissionPolicy),
-			CapabilityTags:          slices.Clone(pfm.CapabilityTags),
-		}
-		for _, tn := range pfm.Tools {
-			tn = strings.TrimSpace(tn)
-			if tn == "" {
-				continue
-			}
-			spec.Tools = append(spec.Tools, tn)
-			if isMutatingBuiltinTool(tn) {
-				spec.HasMutatingTool = true
-			}
-		}
-		if spec.DefaultRole == "" {
-			spec.DefaultRole = inferDefaultRole(spec)
-		}
-		body = strings.TrimSpace(body)
-		if body != "" {
-			spec.Instructions = translatePromptForCodex(name, body)
-		}
-		if spec.Instructions == "" {
-			spec.Instructions = spec.Description
-		}
-		return spec, nil
-	}
-	var aj rawAgentJSON
-	if err := json.Unmarshal(rawJSON, &aj); err != nil {
-		return agentSpec{}, fmt.Errorf("parse agents/%s/agent.json: %w", slug, err)
-	}
-	name := strings.TrimSpace(aj.Name)
-	if name == "" {
-		name = slug
-	}
-
-	spec := agentSpec{
-		Name:                    name,
-		Description:             rewriteDescriptionForCodex(normalizeSingleLine(aj.Description)),
-		RawAgentJSON:            rawJSON,
-		MainAgent:               aj.MainAgent,
-		Subagent:                aj.Subagent,
-		DefaultRole:             strings.TrimSpace(aj.DefaultRole),
-		QuotaClass:              strings.TrimSpace(aj.QuotaClass),
-		DefaultPermissionPolicy: strings.TrimSpace(aj.DefaultPermissionPolicy),
-		CapabilityTags:          slices.Clone(aj.CapabilityTags),
-	}
-
-	if aj.CommandSpec != nil {
-		spec.IsExecutable = true
-		spec.ExecCommand = firstNonEmpty(aj.CommandSpec.Command, aj.CommandSpec.Binary)
-		spec.ExecArgs = slices.Clone(aj.CommandSpec.Args)
-		spec.ExecProtocol = strings.TrimSpace(aj.CommandSpec.Protocol)
-	}
-
-	var sections []string
-	if cfgRel := strings.TrimSpace(aj.ConfigPath.RelativePath); cfgRel != "" {
-		cfgPath := filepath.Join(dir, cfgRel)
-		rawYAML, err := os.ReadFile(cfgPath)
-		if err != nil {
-			return agentSpec{}, fmt.Errorf("read agents/%s/%s: %w", slug, cfgRel, err)
-		}
-		var cy rawAgentConfigYAML
-		if err := yaml.Unmarshal(rawYAML, &cy); err != nil {
-			return agentSpec{}, fmt.Errorf("parse agents/%s/%s: %w", slug, cfgRel, err)
-		}
-		spec.ConfiguredModel = strings.TrimSpace(cy.AgentConfig.Model)
-		for _, t := range cy.AgentConfig.MixinConfig.Tools {
-			tn := strings.TrimSpace(t.Name)
-			if tn == "" {
-				continue
-			}
-			spec.Tools = append(spec.Tools, tn)
-			if isMutatingBuiltinTool(tn) {
-				spec.HasMutatingTool = true
-			}
-		}
-		for _, ps := range cy.AgentConfig.MixinConfig.PromptSections {
-			if ps.Custom != nil && strings.TrimSpace(ps.Custom.Content) != "" {
-				block := translatePromptForCodex(name, strings.TrimSpace(ps.Custom.Content))
-				if title := strings.TrimSpace(ps.Custom.Title); title != "" {
-					sections = append(sections, "## "+title+"\n\n"+block)
-				} else {
-					sections = append(sections, block)
-				}
-			}
-		}
-	}
-
-	// Incorporate agents_portable/<slug>/agent.md tools and any supplemental
-	// sections (such as Peer Workspace Bus etiquette on nexum-worker).
-	portablePath := filepath.Join(repoRoot, "agents_portable", slug, "agent.md")
-	if rawMD, err := os.ReadFile(portablePath); err == nil {
-		fm, body := splitYAMLFrontmatter(string(rawMD))
-		if len(spec.Tools) == 0 {
-			var pfm rawPortableFrontmatter
-			if yaml.Unmarshal([]byte(fm), &pfm) == nil {
-				for _, tn := range pfm.Tools {
-					tn = strings.TrimSpace(tn)
-					if tn != "" {
-						spec.Tools = append(spec.Tools, tn)
-						if isMutatingBuiltinTool(tn) {
-							spec.HasMutatingTool = true
-						}
-					}
-				}
-			}
-		}
-		if trimmedBody := strings.TrimSpace(body); trimmedBody != "" {
-			if len(sections) == 0 {
-				sections = append(sections, translatePromptForCodex(name, trimmedBody))
-			} else if extra := extractSupplementalPortableSections(trimmedBody, sections); extra != "" {
-				sections = append(sections, translatePromptForCodex(name, extra))
-			}
-		}
-	}
-
-	if spec.DefaultRole == "" {
-		spec.DefaultRole = inferDefaultRole(spec)
-	}
-	if !spec.IsExecutable {
-		spec.Instructions = buildAgentInstructions(spec, sections)
-	}
-	return spec, nil
-}
-
-func extractSupplementalPortableSections(portableBody string, existing []string) string {
-	const marker = "## Peer Workspace Bus"
-	idx := strings.Index(portableBody, marker)
-	if idx < 0 {
-		return ""
-	}
-	joined := strings.Join(existing, "\n")
-	if strings.Contains(joined, marker) {
-		return ""
-	}
-	return strings.TrimSpace(portableBody[idx:])
-}
-
-func isMutatingBuiltinTool(name string) bool {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "write_file", "edit_file", "run_command", "write_to_file", "replace_file_content", "multi_replace_file_content":
-		return true
-	default:
-		return false
-	}
+	return plugingen.CheckDir(outDir, files, codexManagedDirs)
 }
 
 func inferDefaultRole(spec agentSpec) string {
@@ -623,17 +157,6 @@ func inferDefaultRole(spec agentSpec) string {
 		return "worker"
 	}
 	return in.PriorRole
-}
-
-func countAgentKinds(agents []agentSpec) (llmCount, execCount int) {
-	for _, a := range agents {
-		if a.IsExecutable {
-			execCount++
-		} else {
-			llmCount++
-		}
-	}
-	return llmCount, execCount
 }
 
 func codexSandboxMode(spec agentSpec) string {
@@ -856,86 +379,27 @@ func renderAgentTOML(spec agentSpec) string {
 	}
 	b.WriteString("\n\n")
 
-	fmt.Fprintf(&b, "name = %s\n", formatTOMLBasicString(spec.Name))
-	fmt.Fprintf(&b, "description = %s\n", formatTOMLBasicString(spec.Description))
-	fmt.Fprintf(&b, "model_reasoning_effort = %s\n", formatTOMLBasicString(codexReasoningEffort(spec)))
-	fmt.Fprintf(&b, "sandbox_mode = %s\n", formatTOMLBasicString(codexSandboxMode(spec)))
-	fmt.Fprintf(&b, "developer_instructions = %s\n", formatTOMLMultilineBasicString(spec.Instructions))
+	fmt.Fprintf(&b, "name = %s\n", plugingen.FormatTOMLBasicString(spec.Name))
+	fmt.Fprintf(&b, "description = %s\n", plugingen.FormatTOMLBasicString(spec.Description))
+	fmt.Fprintf(&b, "model_reasoning_effort = %s\n", plugingen.FormatTOMLBasicString(codexReasoningEffort(spec)))
+	fmt.Fprintf(&b, "sandbox_mode = %s\n", plugingen.FormatTOMLBasicString(codexSandboxMode(spec)))
+	fmt.Fprintf(&b, "developer_instructions = %s\n", plugingen.FormatTOMLMultilineBasicString(codexAgentInstructions(spec)))
 	return b.String()
 }
 
-func formatTOMLBasicString(s string) string {
-	var b strings.Builder
-	b.WriteByte('"')
-	for _, r := range s {
-		switch r {
-		case '\\':
-			b.WriteString(`\\`)
-		case '"':
-			b.WriteString(`\"`)
-		case '\n':
-			b.WriteString(`\n`)
-		case '\r':
-			b.WriteString(`\r`)
-		case '\t':
-			b.WriteString(`\t`)
-		default:
-			if r < 0x20 || r == 0x7f {
-				fmt.Fprintf(&b, `\u%04X`, r)
-			} else {
-				b.WriteRune(r)
-			}
+func codexAgentInstructions(spec agentSpec) string {
+	if len(spec.RawAgentMD) > 0 {
+		if body := strings.TrimSpace(spec.Body); body != "" {
+			return translatePromptForCodex(spec.Name, body)
 		}
+		return spec.Description
 	}
-	b.WriteByte('"')
-	return b.String()
-}
-
-func formatTOMLMultilineBasicString(s string) string {
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	s = strings.ReplaceAll(s, "\r", "\n")
-	var b strings.Builder
-	b.WriteString("\"\"\"\n")
-	runQuotes := 0
-	for _, r := range s {
-		if r == '"' {
-			runQuotes++
-			if runQuotes == 3 {
-				b.WriteString(`\"`)
-				runQuotes = 0
-				continue
-			}
-			b.WriteByte('"')
-			continue
-		}
-		runQuotes = 0
-		switch r {
-		case '\\':
-			b.WriteString(`\\`)
-		case '\n':
-			b.WriteByte('\n')
-		case '\t':
-			b.WriteByte('\t')
-		default:
-			if r < 0x20 || r == 0x7f {
-				fmt.Fprintf(&b, `\u%04X`, r)
-			} else {
-				b.WriteRune(r)
-			}
-		}
-	}
-	if !strings.HasSuffix(s, "\n") {
-		b.WriteByte('\n')
-	}
-	if strings.HasSuffix(s, "\"") {
-		b.WriteString("\\\n")
-	}
-	b.WriteString("\"\"\"")
-	return b.String()
+	sections := spec.RenderSections(translatePromptForCodex)
+	return buildAgentInstructions(spec, sections)
 }
 
 func buildAgentsMarkdown(version string, agents []agentSpec) string {
-	llmCount, execCount := countAgentKinds(agents)
+	llmCount, execCount := plugingen.CountAgentKinds(agents)
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Nectere v%s — Codex Agent Plugins 1.0.0 Guide\n\n", version)
 	b.WriteString("You are operating inside **Nectere**, an embedded **Nexum** multi-agent swarm orchestration plugin running on OpenAI Codex CLI/Desktop.\n\n")
@@ -1031,8 +495,8 @@ func adaptSkillForCodex(raw string, agents []agentSpec) string {
 			"**Deliver the final report in the initiating chat.** Read the workers’ outputs with `nex_artifact_read(task_names=[...])` before closeout. For exploration, give the concrete findings and supporting file paths. For edits, identify the changed files, what changed, and the checks run with their results. Mention unresolved items and distinguish a submitted report from an accepted one. For a read-only run, say whether files changed or checks ran.",
 		},
 		{
-			"- Run `>=2` reviewers spanning Anthropic + Google (`default_witness_strategy: \"cross_family\"`, `default_witness_count: 2`), `1:2–4` verifier-to-worker ratio, tier-matched by task cost (`opus-low` + `flash-next` for `trivial`/`standard`, `opus-medium` + `flash-next` for `complex`, `opus-high` + `pro-next` for `critical`, optional `opus-max`).",
-			"- Run `>=2` reviewers spanning distinct model families or checkpoints (`default_witness_strategy: \"cross_family\"`, `default_witness_count: 2`), `1:2–4` verifier-to-worker ratio, matched to the task cost tier with `model: \"auto\"`.",
+			"- Start with 1 independent verifier (`nexum-verifier`, `start_parked: true`), scaling to `>=2` cross-family reviewers spanning Anthropic + Google (`default_witness_strategy: \"cross_family\"`, `default_witness_count: 2`, `1:2–4` ratio, `opus-low`/`opus-medium`/`opus-high` + `flash-next`/`pro-next`, optional `opus-max`; `model: \"auto\"`, rotate past `>10` reviews).",
+			"- Start with 1 independent verifier (`nexum-verifier`, `start_parked: true`), scaling to `>=2` cross-family reviewers spanning distinct model families or checkpoints (`default_witness_strategy: \"cross_family\"`, `default_witness_count: 2`, `1:2–4` ratio, `model: \"auto\"`, rotate past `>10` reviews).",
 		},
 		{
 			"Full 43-agent catalog and scale profiles: [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md) · [WAVE0_SCALE_PROFILES.md](../../docs/WAVE0_SCALE_PROFILES.md) · [WAVE1_SUMMARY.md](../../docs/WAVE1_SUMMARY.md) · [WAVE2_SUMMARY.md](../../docs/WAVE2_SUMMARY.md).",
@@ -1115,43 +579,17 @@ func adaptSkillForCodex(raw string, agents []agentSpec) string {
 }
 
 func splitYAMLFrontmatter(raw string) (string, string) {
-	norm := strings.ReplaceAll(raw, "\r\n", "\n")
-	if !strings.HasPrefix(norm, "---\n") {
-		return "", raw
-	}
-	parts := strings.SplitN(norm, "---\n", 3)
-	if len(parts) < 3 {
-		return "", raw
-	}
-	return parts[1], parts[2]
+	return plugingen.SplitYAMLFrontmatter(raw)
 }
 
 func normalizeTrailingNewline(raw []byte) []byte {
-	trimmed := bytes.TrimRight(raw, "\r\n")
-	out := make([]byte, len(trimmed)+1)
-	copy(out, trimmed)
-	out[len(trimmed)] = '\n'
-	return out
-}
-
-func sortedKeys(m map[string][]byte) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	return keys
+	return plugingen.NormalizeTrailingNewline(raw)
 }
 
 func normalizeSingleLine(s string) string {
-	return strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
+	return plugingen.NormalizeSingleLine(s)
 }
 
-func firstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if t := strings.TrimSpace(v); t != "" {
-			return t
-		}
-	}
-	return ""
+func countAgentKinds(agents []agentSpec) (int, int) {
+	return plugingen.CountAgentKinds(agents)
 }

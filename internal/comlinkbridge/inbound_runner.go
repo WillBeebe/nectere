@@ -224,12 +224,11 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 		return false
 	}
 	defer releaseMember()
-	select {
-	case h.execSem <- struct{}{}:
-		defer func() { <-h.execSem }()
-	case <-baseCtx.Done():
+	releaseExec, ok := h.acquireExecSlot(baseCtx, false)
+	if !ok {
 		return false
 	}
+	defer releaseExec()
 	if h.isRunCanceled(handle) {
 		return false
 	}
@@ -515,12 +514,11 @@ func (h *InboundDaemonHandler) executeInboundReview(meta InboundMessageContext, 
 		return false
 	}
 	defer releaseMember()
-	select {
-	case h.execSem <- struct{}{}:
-		defer func() { <-h.execSem }()
-	case <-baseCtx.Done():
+	releaseExec, ok := h.acquireExecSlot(baseCtx, true)
+	if !ok {
 		return false
 	}
+	defer releaseExec()
 	if h.isRunCanceled(handle) {
 		return false
 	}

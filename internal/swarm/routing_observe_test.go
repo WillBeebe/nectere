@@ -23,9 +23,9 @@ func routingFixture(t *testing.T, mode string) (*Manager, *SwarmSnapshot, *TaskR
 }
 
 func TestRoutingDefaultObservation(t *testing.T) {
-	m, s, task := routingFixture(t, "")
+	m, s, task := routingFixture(t, "observe")
 	if RoutingSummary(m, s) != nil || RoutingAdvice(m, s) != "" || task.RequiredAgent != "" {
-		t.Fatal("default changed the prompt or assignment")
+		t.Fatal("observe mode changed the prompt or assignment")
 	}
 	for range 5 {
 		m.observeRouting(s, nil)
@@ -72,6 +72,24 @@ func TestRoutingDefaultObservation(t *testing.T) {
 	l.flush(time.Now().Add(routingWindow))
 	if got := newRoutingLedger(filepath.Dir(l.path)); len(got.rows) != 0 {
 		t.Fatal("expired rows reloaded")
+	}
+}
+
+func TestRoutingDefaultPromotedToSuggest(t *testing.T) {
+	m, s, task := routingFixture(t, "")
+	if m.routing == nil || m.routing.mode != "suggest" {
+		t.Fatalf("expected default mode 'suggest', got %+v", m.routing)
+	}
+	sum := RoutingSummary(m, s)
+	if sum == nil || sum.Mode != "suggest" || len(sum.Decisions) != 1 || sum.Decisions[0].SuggestedID != "accord-stage-architect" {
+		t.Fatalf("default suggest summary mismatch: %+v", sum)
+	}
+	advice := RoutingAdvice(m, s)
+	if !strings.Contains(advice, "accord-stage-architect") || task.RequiredAgent != "" {
+		t.Fatalf("expected non-mutating advice, got %q required=%q", advice, task.RequiredAgent)
+	}
+	if RoutingAdvice(m, s) != "" {
+		t.Fatal("expected single offered prompt per decision")
 	}
 }
 
@@ -186,4 +204,368 @@ func TestRoutingDeclineSpecificDecision(t *testing.T) {
 	if DeclineRouting(m, s, RoutingDetail(m, s).Decisions[1].ID) {
 		t.Fatal("a pin was dismissible")
 	}
+}
+
+func TestRoutingCreateTasksAndArchetypeCap(t *testing.T) {
+	t.Setenv("NECTERE_SPECIALIST_ROUTING", "")
+	h := newTestHarness(t, withNoLS(), withStoppedWatchdog())
+	noErr(t, h.mgr.LoadAgentRegistry(filepath.Join("..", "..")), "LoadAgentRegistry")
+	auto := false
+	f := h.initSwarm("conv-coord-create-cap", "CreateTask Recommendation", "Verify task creation recommendation and small-swarm cap", func(r *InitSwarmRequest) {
+		r.AutoDispatch = &auto
+	})
+	f.spawn("w1", RoleWorker, "", parked)
+	f.spawn("v1", RoleVerifier, "", parked)
+
+	// 3 active archetypes already enrolled (dag-coordinator + nexum-worker + nexum-verifier).
+	// Declaring 4 tasks (<=6) should allow 1 new specialist archetype (micro-shard-scout)
+	// and cap the 2nd new specialist (accord-stage-architect), while allowing reuse of micro-shard-scout
+	// and preserving explicit RequiredAgent ("nexum-worker") without mutating it to micro-shard-scout.
+	created, err := h.mgr.CreateTasksBatch(f.id, f.coordConv, []CreateTaskRequest{
+		{Name: "t_scout_1", Purpose: "Inspect file", ReadOnly: true, ReadPaths: []string{"a.go"}},
+		{Name: "t_vote_capped", Purpose: "Prepare a sealed ballot blueprint", ReadOnly: true},
+		{Name: "t_scout_2", Purpose: "Inspect second file", ReadOnly: true, ReadPaths: []string{"b.go"}},
+		{Name: "t_pinned", Purpose: "Inspect pinned shard", ReadOnly: true, ReadPaths: []string{"c.go"}, RequiredAgent: "nexum-worker"},
+	})
+	noErr(t, err, "CreateTasksBatch")
+	wantEq(t, created[0].RequiredAgent, "", "t_scout_1 RequiredAgent not mutated")
+	wantEq(t, created[1].RequiredAgent, "", "t_vote_capped RequiredAgent not mutated")
+	wantEq(t, created[3].RequiredAgent, "nexum-worker", "explicit RequiredAgent preserved")
+
+	snap, ok := h.mgr.GetSwarmReadOnly(f.id)
+	wantTrue(t, ok, "GetSwarmReadOnly")
+	detail := RoutingDetail(h.mgr, snap)
+	if detail == nil || detail.Mode != "suggest" || len(detail.Decisions) != 4 || len(detail.Observations) != 4 {
+		t.Fatalf("expected suggest detail with 4 decisions and 4 recorded observations at task creation, got %+v", detail)
+	}
+	byTask := map[string]routingChoice{}
+	for _, d := range detail.Decisions {
+		byTask[d.Task] = d
+	}
+	obsByTask := map[string]routingRecord{}
+	for _, obs := range detail.Observations {
+		obsByTask[obs.Task] = obs
+	}
+	wantEq(t, obsByTask[routingKey(f.id, "t_scout_1")].Recommendation, "micro-shard-scout", "recorded creation-time recommendation")
+	wantEq(t, obsByTask[routingKey(f.id, "t_vote_capped")].Recommendation, "", "recorded creation-time cap")
+	wantEq(t, byTask["t_scout_1"].SuggestedID, "micro-shard-scout", "4th archetype allowed")
+	wantEq(t, byTask["t_vote_capped"].SuggestedID, "", "5th archetype capped on <=6-task swarm")
+	if byTask["t_vote_capped"].Exclusions["archetype_cap"] == 0 {
+		t.Fatalf("expected archetype_cap exclusion for t_vote_capped: %+v", byTask["t_vote_capped"])
+	}
+	wantEq(t, byTask["t_scout_2"].SuggestedID, "micro-shard-scout", "reusing active 4th archetype allowed")
+	wantEq(t, byTask["t_pinned"].SuggestedID, "nexum-worker", "explicit pin preserved")
+
+	// Adding 3 more tasks pushes total tasks to 7 (>6), lifting the small-swarm cap.
+	_, err = h.mgr.CreateTasksBatch(f.id, f.coordConv, []CreateTaskRequest{
+		{Name: "t5", Purpose: "Ordinary task 5"},
+		{Name: "t6", Purpose: "Ordinary task 6"},
+		{Name: "t7", Purpose: "Ordinary task 7"},
+	})
+	noErr(t, err, "expand swarm beyond 6 tasks")
+	snap7, ok := h.mgr.GetSwarmReadOnly(f.id)
+	wantTrue(t, ok, "GetSwarmReadOnly 7 tasks")
+	detail7 := RoutingDetail(h.mgr, snap7)
+	var voteSuggested string
+	for _, d := range detail7.Decisions {
+		if d.Task == "t_vote_capped" {
+			voteSuggested = d.SuggestedID
+		}
+	}
+	wantEq(t, voteSuggested, "accord-stage-architect", "cap lifted on >6-task swarm")
+}
+
+func TestRoutingAutoAllowZeroTokenGateWitness(t *testing.T) {
+	source := filepath.Join("..", "..")
+	binSrc := filepath.Join(source, "bin", "nectere-gate-witness")
+	binBytes, err := os.ReadFile(binSrc)
+	if err != nil {
+		t.Skipf("bin/nectere-gate-witness not built in workspace: %v", err)
+	}
+
+	root := t.TempDir()
+	for from, to := range map[string]string{"extensions": "extensions", "agents": "agents"} {
+		noErr(t, os.CopyFS(filepath.Join(root, to), os.DirFS(filepath.Join(source, from))), "copy "+from)
+	}
+	lock, err := os.ReadFile(filepath.Join(source, "extensions.lock.json"))
+	noErr(t, err, "read extensions.lock.json")
+	noErr(t, os.WriteFile(filepath.Join(root, "extensions.lock.json"), lock, 0644), "write extensions.lock.json")
+	noErr(t, os.Mkdir(filepath.Join(root, "bin"), 0755), "mkdir bin")
+	noErr(t, os.WriteFile(filepath.Join(root, "bin", "nectere-gate-witness"), binBytes, 0755), "stage gate witness binary")
+
+	t.Setenv("NECTERE_SPECIALIST_ROUTING", "")
+	m := &Manager{routing: newRoutingLedger(t.TempDir())}
+	noErr(t, m.LoadAgentRegistry(root), "LoadAgentRegistry staged")
+	if !m.AgentRegistry().ExtensionWitnessAutoAllowed("zero-token-gate-witness") {
+		t.Fatal("expected valid extensions.lock.json + matching binary to auto-allow zero-token-gate-witness")
+	}
+
+	digest := strings.Repeat("a", 64)
+	taskDigest := &TaskRecord{
+		Name:               "digest_check",
+		Purpose:            "Verify artifact bytes",
+		AcceptanceCriteria: `{"artifact_sha256":"` + digest + `"}`,
+		Status:             TaskStatusUnclaimed,
+		ReadOnly:           true,
+	}
+	taskExtra := &TaskRecord{
+		Name:               "semantic_check",
+		Purpose:            "Verify artifact bytes and quality",
+		AcceptanceCriteria: `{"artifact_sha256":"` + digest + `","extra":true}`,
+		Status:             TaskStatusUnclaimed,
+		ReadOnly:           true,
+	}
+	s := &SwarmSnapshot{
+		SwarmID: "sw-gate-auto",
+		Tasks:   map[string]*TaskRecord{"digest_check": taskDigest, "semantic_check": taskExtra},
+		Members: map[string]*MemberRecord{},
+	}
+	m.observeRouting(s, []*TaskRecord{taskDigest, taskExtra})
+	sum := RoutingSummary(m, s)
+	if sum == nil || len(sum.Decisions) != 1 || sum.Decisions[0].Task != "digest_check" || sum.Decisions[0].SuggestedID != "zero-token-gate-witness" {
+		t.Fatalf("expected zero-token-gate-witness auto-allowed for singleDigestCriterion, got %+v", sum)
+	}
+	det := RoutingDetail(m, s)
+	for _, d := range det.Decisions {
+		if d.Task == "semantic_check" && d.SuggestedID == "zero-token-gate-witness" {
+			t.Fatalf("non-single-digest criteria must NOT auto-allow zero-token-gate-witness: %+v", d)
+		}
+	}
+
+	// Removing extensions.lock.json in a flat copy revokes auto-allow.
+	noLockRoot := t.TempDir()
+	noErr(t, os.CopyFS(filepath.Join(noLockRoot, "agents"), os.DirFS(filepath.Join(source, "agents"))), "copy agents")
+	noErr(t, os.Mkdir(filepath.Join(noLockRoot, "bin"), 0755), "mkdir bin")
+	noErr(t, os.WriteFile(filepath.Join(noLockRoot, "bin", "nectere-gate-witness"), binBytes, 0755), "stage binary")
+	noLockReg, err := LoadAgentRegistry(filepath.Join(noLockRoot, "agents"))
+	noErr(t, err, "LoadAgentRegistry without lock")
+	if noLockReg.ExtensionWitnessAutoAllowed("zero-token-gate-witness") {
+		t.Fatal("missing extensions.lock.json must NOT auto-allow zero-token-gate-witness")
+	}
+}
+
+func TestRoutingSmallSwarmCapReportedAndDeclinedDeterminism(t *testing.T) {
+	t.Run("ReportedTaskWithWorkerAndReviewRowsDoesNotPoisonNewTaskCap", func(t *testing.T) {
+		t.Setenv("NECTERE_SPECIALIST_ROUTING", "")
+		m := &Manager{routing: newRoutingLedger(t.TempDir())}
+		noErr(t, m.LoadAgentRegistry(filepath.Join("..", "..")), "LoadAgentRegistry")
+
+		tScout := &TaskRecord{
+			Name:       "t_scout",
+			Purpose:    "Inspect file",
+			Status:     TaskStatusUnclaimed,
+			Generation: 1,
+			ReadOnly:   true,
+			ReadPaths:  []string{"a.go"},
+		}
+		s := &SwarmSnapshot{
+			SwarmID: "sw-reported-det",
+			Members: map[string]*MemberRecord{
+				RoleCoordinator: {Name: RoleCoordinator, Role: RoleCoordinator, Agent: "coordinator"},
+				"w1":            {Name: "w1", Role: RoleWorker, Agent: "nexum-worker"},
+				"v1":            {Name: "v1", Role: RoleVerifier, Agent: "nexum-verifier"},
+			},
+			TaskOrder: []string{"t_scout"},
+			Tasks:     map[string]*TaskRecord{"t_scout": tScout},
+		}
+		// Stage 1: worker-stage observation records micro-shard-scout (ReviewStep=false).
+		m.observeRouting(s, []*TaskRecord{tScout})
+
+		// Stage 2: t_scout transitions to TaskStatusReported with ordinary review (no specialist).
+		// Both gen-1 records (ReviewStep=false and ReviewStep=true) now coexist in l.rows.
+		tScout.Status = TaskStatusReported
+		m.observeRouting(s, nil)
+
+		scoutKey := routingKey(s.SwarmID, "t_scout")
+		var workerRows, reviewRows int
+		m.routing.mu.Lock()
+		for _, r := range m.routing.rows {
+			if r.Task == scoutKey && r.Generation == 1 {
+				if r.ReviewStep {
+					reviewRows++
+				} else {
+					workerRows++
+				}
+			}
+		}
+		m.routing.mu.Unlock()
+		wantTrue(t, workerRows >= 1 && reviewRows >= 1, "expected both worker-stage and review-stage gen-1 rows in ledger, got worker=%d review=%d", workerRows, reviewRows)
+
+		// Stage 3: creating a new task on this <=6-task swarm must deterministically evaluate
+		// t_scout's current reported state (not stale worker-stage micro-shard-scout) across
+		// repeated runs regardless of Go map iteration order over l.rows.
+		tVote := &TaskRecord{
+			Name:       "t_vote",
+			Purpose:    "Prepare a sealed ballot blueprint",
+			Status:     TaskStatusUnclaimed,
+			Generation: 1,
+			ReadOnly:   true,
+		}
+		s.TaskOrder = append(s.TaskOrder, "t_vote")
+		s.Tasks["t_vote"] = tVote
+
+		for i := 0; i < 25; i++ {
+			m.observeRouting(s, []*TaskRecord{tVote})
+			det := RoutingDetail(m, s)
+			if det == nil {
+				t.Fatalf("iter %d: expected RoutingDetail", i)
+			}
+			var voteChoice routingChoice
+			for _, d := range det.Decisions {
+				if d.Task == "t_vote" {
+					voteChoice = d
+					break
+				}
+			}
+			wantEq(t, voteChoice.SuggestedID, "accord-stage-architect", fmt.Sprintf("iter %d: routingViewFor must allow 4th archetype", i))
+			m.routing.mu.Lock()
+			rec, ok := m.routing.rows[voteChoice.ID]
+			m.routing.mu.Unlock()
+			wantTrue(t, ok, "iter %d: observeRouting must record row under exact routingViewFor ID %s", i, voteChoice.ID)
+			wantEq(t, rec.Recommendation, "accord-stage-architect", fmt.Sprintf("iter %d: observeRouting must deterministically allow 4th archetype", i))
+		}
+	})
+
+	t.Run("ReportedSplitVerdictCapsUntilDeclinedAndExactIDMatches", func(t *testing.T) {
+		t.Setenv("NECTERE_SPECIALIST_ROUTING", "")
+		m := &Manager{routing: newRoutingLedger(t.TempDir())}
+		noErr(t, m.LoadAgentRegistry(filepath.Join("..", "..")), "LoadAgentRegistry")
+
+		tDisputed := &TaskRecord{
+			Name:       "t_disputed",
+			Purpose:    "Inspect file",
+			Status:     TaskStatusUnclaimed,
+			Generation: 1,
+			ReadOnly:   true,
+			ReadPaths:  []string{"a.go"},
+		}
+		s := &SwarmSnapshot{
+			SwarmID: "sw-reported-split",
+			Members: map[string]*MemberRecord{
+				RoleCoordinator: {Name: RoleCoordinator, Role: RoleCoordinator, Agent: "coordinator"},
+				"w1":            {Name: "w1", Role: RoleWorker, Agent: "nexum-worker"},
+				"v1":            {Name: "v1", Role: RoleVerifier, Agent: "nexum-verifier"},
+			},
+			TaskOrder: []string{"t_disputed"},
+			Tasks:     map[string]*TaskRecord{"t_disputed": tDisputed},
+		}
+		// Seed worker-stage row (micro-shard-scout), then transition to reported split verdict (split-verdict-mediator).
+		m.observeRouting(s, []*TaskRecord{tDisputed})
+		tDisputed.Status = TaskStatusReported
+		tDisputed.Reviews = []ReviewRecord{
+			{Witness: "v1", Dissent: false},
+			{Witness: "v2", Dissent: true},
+		}
+		m.observeRouting(s, nil)
+
+		tVote := &TaskRecord{
+			Name:       "t_vote",
+			Purpose:    "Prepare a sealed ballot blueprint",
+			Status:     TaskStatusUnclaimed,
+			Generation: 1,
+			ReadOnly:   true,
+		}
+		s.TaskOrder = append(s.TaskOrder, "t_vote")
+		s.Tasks["t_vote"] = tVote
+
+		for i := 0; i < 20; i++ {
+			m.observeRouting(s, []*TaskRecord{tVote})
+			det := RoutingDetail(m, s)
+			var disputedChoice, voteChoice routingChoice
+			for _, d := range det.Decisions {
+				switch d.Task {
+				case "t_disputed":
+					disputedChoice = d
+				case "t_vote":
+					voteChoice = d
+				}
+			}
+			wantEq(t, disputedChoice.SuggestedID, "split-verdict-mediator", fmt.Sprintf("iter %d: review stage recommends split-verdict-mediator", i))
+			wantEq(t, voteChoice.SuggestedID, "", fmt.Sprintf("iter %d: 5th archetype capped while split-verdict-mediator active", i))
+			wantTrue(t, voteChoice.Exclusions["archetype_cap"] > 0, "iter %d: expected archetype_cap exclusion", i)
+			m.routing.mu.Lock()
+			rec, ok := m.routing.rows[voteChoice.ID]
+			m.routing.mu.Unlock()
+			wantTrue(t, ok, "iter %d: capped observation recorded under exact ID", i)
+			wantEq(t, rec.Recommendation, "", fmt.Sprintf("iter %d: recorded recommendation must be capped", i))
+		}
+
+		// Declining the review-stage split-verdict-mediator suggestion must free the 4th archetype slot.
+		detBefore := RoutingDetail(m, s)
+		var mediatorID string
+		for _, d := range detBefore.Decisions {
+			if d.Task == "t_disputed" {
+				mediatorID = d.ID
+			}
+		}
+		wantTrue(t, DeclineRouting(m, s, mediatorID), "DeclineRouting must accept active split-verdict-mediator recommendation")
+
+		m.observeRouting(s, []*TaskRecord{tVote})
+		detAfter := RoutingDetail(m, s)
+		var voteAfter routingChoice
+		for _, d := range detAfter.Decisions {
+			if d.Task == "t_vote" {
+				voteAfter = d
+			}
+		}
+		wantEq(t, voteAfter.SuggestedID, "accord-stage-architect", "declining prior specialist must free 4th archetype slot")
+		m.routing.mu.Lock()
+		recAfter, ok := m.routing.rows[voteAfter.ID]
+		m.routing.mu.Unlock()
+		wantTrue(t, ok, "observeRouting after decline must record uncapped row under matching ID")
+		wantEq(t, recAfter.Recommendation, "accord-stage-architect", "recorded creation-time recommendation after decline")
+		wantTrue(t, DeclineRouting(m, s, voteAfter.ID), "DeclineRouting must also succeed on newly uncapped downstream recommendation")
+	})
+
+	t.Run("DeclinedOpenTaskFreesSlotForCreateTask", func(t *testing.T) {
+		t.Setenv("NECTERE_SPECIALIST_ROUTING", "")
+		h := newTestHarness(t, withNoLS(), withStoppedWatchdog())
+		noErr(t, h.mgr.LoadAgentRegistry(filepath.Join("..", "..")), "LoadAgentRegistry")
+		auto := false
+		f := h.initSwarm("conv-coord-decline-cap", "Decline Frees Small Swarm Cap", "Verify declined recommendation does not burn archetype slot", func(r *InitSwarmRequest) {
+			r.AutoDispatch = &auto
+		})
+		f.spawn("w1", RoleWorker, "", parked)
+		f.spawn("v1", RoleVerifier, "", parked)
+
+		f.task("t_scout", "Inspect file", func(r *CreateTaskRequest) {
+			r.ReadOnly = true
+			r.ReadPaths = []string{"a.go"}
+		})
+		snap1, ok := h.mgr.GetSwarmReadOnly(f.id)
+		wantTrue(t, ok, "GetSwarmReadOnly after t_scout")
+		sum1 := RoutingSummary(h.mgr, snap1)
+		if sum1 == nil || len(sum1.Decisions) != 1 || sum1.Decisions[0].SuggestedID != "micro-shard-scout" {
+			t.Fatalf("expected initial micro-shard-scout suggestion, got %+v", sum1)
+		}
+		wantTrue(t, DeclineRouting(h.mgr, snap1, sum1.Decisions[0].ID), "DeclineRouting on t_scout")
+
+		// Creating t_vote now must NOT have its 4th archetype slot burned by declined t_scout.
+		f.task("t_vote", "Prepare a sealed ballot blueprint", func(r *CreateTaskRequest) {
+			r.ReadOnly = true
+		})
+		snap2, ok := h.mgr.GetSwarmReadOnly(f.id)
+		wantTrue(t, ok, "GetSwarmReadOnly after t_vote")
+		det2 := RoutingDetail(h.mgr, snap2)
+		var scoutChoice, voteChoice routingChoice
+		for _, d := range det2.Decisions {
+			switch d.Task {
+			case "t_scout":
+				scoutChoice = d
+			case "t_vote":
+				voteChoice = d
+			}
+		}
+		wantTrue(t, scoutChoice.Declined, "t_scout choice must remain marked declined in detail")
+		wantEq(t, voteChoice.SuggestedID, "accord-stage-architect", "t_vote must receive freed 4th archetype slot after t_scout decline")
+		h.mgr.routing.mu.Lock()
+		rec, ok := h.mgr.routing.rows[voteChoice.ID]
+		h.mgr.routing.mu.Unlock()
+		wantTrue(t, ok, "CreateTask must have recorded t_vote observation under exact ID")
+		wantEq(t, rec.Recommendation, "accord-stage-architect", "CreateTask ledger row must record uncapped recommendation")
+		sum2 := RoutingSummary(h.mgr, snap2)
+		if sum2 == nil || len(sum2.Decisions) != 1 || sum2.Decisions[0].Task != "t_vote" || sum2.Decisions[0].SuggestedID != "accord-stage-architect" {
+			t.Fatalf("RoutingSummary must surface freed t_vote recommendation, got %+v", sum2)
+		}
+	})
 }

@@ -124,3 +124,81 @@ func TestStrictTrustDocuments(t *testing.T) {
 		}
 	}
 }
+
+func TestHolderLiveReloadViaConfigAndRollbackRefusal(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(t.TempDir(), "obligations-pin.json")
+	writeCfg := func(m Manifest) string {
+		t.Helper()
+		snapPath := filepath.Join(t.TempDir(), "snapshot.json")
+		pin, err := Stage(snapPath, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(SnapshotConfig{Path: snapPath, SHA256: pin})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return pin
+	}
+
+	f := setup(t)
+	dutyID := f.add(0, obligation.Action{Kind: obligation.Originate, Terms: nex.Hash("task"), Priority: 10})
+	first := f.Manifest
+	writeCfg(first)
+	t.Setenv(ConfigEnv, cfgPath)
+
+	h, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer h.Close()
+	if h.Policy() == nil || h.Policy().Head() != first.Head {
+		t.Fatalf("initial head = %v, want %s", h.Policy(), first.Head)
+	}
+
+	// Idempotent reload at same head is a no-op (changed=false).
+	if p, changed, err := h.Reload(); err != nil || changed || p.Head() != first.Head {
+		t.Fatalf("idempotent Reload = (%v, %v, %v)", p, changed, err)
+	}
+
+	// Advance history -> live Reload succeeds without releasing lock or restarting.
+	f.add(0, obligation.Action{Kind: obligation.Deliver, Duty: dutyID, Evidence: nex.Hash("delivered")})
+	second := f.Manifest
+	writeCfg(second)
+	p, changed, err := h.Reload()
+	if err != nil || !changed || p.Head() != second.Head {
+		t.Fatalf("advance Reload = (%v, %v, %v), want head %s", p, changed, err, second.Head)
+	}
+
+	// Rollback to older snapshot must fail with ErrStale AND keep second active.
+	writeCfg(first)
+	if _, _, err := h.Reload(); !errors.Is(err, obligation.ErrStale) {
+		t.Fatalf("rollback Reload err = %v, want ErrStale", err)
+	}
+	if h.Policy().Head() != second.Head {
+		t.Fatalf("rollback corrupted active policy head: got %s want %s", h.Policy().Head(), second.Head)
+	}
+
+	// Bad pin must fail AND keep second active.
+	badCfg, _ := json.Marshal(SnapshotConfig{Path: filepath.Join(t.TempDir(), "missing.json"), SHA256: nex.Hash("bad")})
+	if err := os.WriteFile(cfgPath, badCfg, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := h.Reload(); err == nil {
+		t.Fatal("expected error on bad snapshot config")
+	}
+	if h.Policy().Head() != second.Head {
+		t.Fatalf("bad reload altered active policy head: got %s want %s", h.Policy().Head(), second.Head)
+	}
+
+	// Directory lock remains held across reloads (second Open must fail).
+	writeCfg(second)
+	if h2, err := Open(dir); err == nil {
+		h2.Close()
+		t.Fatal("directory lock was lost after live reload")
+	}
+}

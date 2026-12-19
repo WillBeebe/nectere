@@ -270,7 +270,8 @@
     return { supersededBy, bypassedBy, supersededByAll, explicitSuperseded: explicitSup };
   }
 
-  const CROSSING_REDUCE_MAX_LAYER = 40;
+  const CROSSING_REDUCE_BARY_MAX_LAYER = 40;
+  const CROSSING_REDUCE_MAX_LAYER = 160;
   function buildAdj(nodes, edges) {
     const byKey = new Map();
     const inM = new Map();
@@ -483,7 +484,7 @@
         if (expandedClusters.has(ck)) return null;
         return makeFanCluster(ck, grp, null);
       }
-      if (!isLarge || grp.length < 24) return null;
+      if (grp.length < 8) return null;
       if (!entry.byBucket) {
         entry.byBucket = new Map();
         for (let i = 0; i < grp.length; i++) {
@@ -498,6 +499,33 @@
       const bSig = `${s}\x1f${b}`;
       if (usedGroupSigs.has(bSig)) return null;
       const sub = entry.byBucket.get(b);
+      // Settled ok/pending siblings cluster once grp.length >= 8 even when hot
+      // siblings exist, while keeping active/failed cards expanded on <=48 / <24 groups.
+      if (b === 'ok' || b === 'pending') {
+        if (sub && sub.length >= 8) {
+          usedGroupSigs.add(bSig);
+          const ck = `cluster:fan:${grp[0].key}:${b}`;
+          if (expandedClusters.has(ck)) return null;
+          return makeFanCluster(ck, sub, b);
+        }
+        const okLen = (entry.byBucket.get('ok') || []).length;
+        const pendLen = (entry.byBucket.get('pending') || []).length;
+        if (okLen < 8 && pendLen < 8 && okLen + pendLen >= 8) {
+          const coolSig = `${s}\x1fcool`;
+          if (usedGroupSigs.has(coolSig)) return null;
+          usedGroupSigs.add(coolSig);
+          const cool = [];
+          for (let i = 0; i < grp.length; i++) {
+            const mb = grp[i].bucket || 'pending';
+            if (mb === 'ok' || mb === 'pending') cool.push(grp[i]);
+          }
+          const ck = `cluster:fan:${grp[0].key}:cool`;
+          if (expandedClusters.has(ck)) return null;
+          return makeFanCluster(ck, cool, null);
+        }
+        return null;
+      }
+      if (!isLarge || grp.length < 24) return null;
       const minSz = isHotBucket(b) ? 12 : 8;
       if (!sub || sub.length < minSz) return null;
       usedGroupSigs.add(bSig);
@@ -557,33 +585,51 @@
       for (let idx = 0; idx < l.length; idx++) posMap.set(l[idx].key, idx);
     }
     const { inM: parents, outM: children } = adj;
-    const bary = new Map();
-    const sortBy = (layer, nbMap) => {
-      if (layer.length <= 1 || layer.length > CROSSING_REDUCE_MAX_LAYER) return;
-      bary.clear();
-      for (let i = 0; i < layer.length; i++) {
-        const key = layer[i].key;
-        const nbs = nbMap.get(key);
+    const score = new Map();
+    const nbScratch = [];
+    const computeScore = (nbs, fallback, useMedian) => {
+      if (!nbs || !nbs.length) return fallback;
+      if (!useMedian) {
         let sum = 0;
         let cnt = 0;
-        if (nbs) {
-          for (let j = 0; j < nbs.length; j++) {
-            const v = posMap.get(nbs[j]);
-            if (v !== undefined) { sum += v; cnt += 1; }
-          }
+        for (let j = 0; j < nbs.length; j++) {
+          const v = posMap.get(nbs[j]);
+          if (v !== undefined) { sum += v; cnt += 1; }
         }
-        bary.set(key, cnt ? sum / cnt : posMap.get(key));
+        return cnt ? sum / cnt : fallback;
+      }
+      nbScratch.length = 0;
+      for (let j = 0; j < nbs.length; j++) {
+        const v = posMap.get(nbs[j]);
+        if (v !== undefined) nbScratch.push(v);
+      }
+      const cnt = nbScratch.length;
+      if (!cnt) return fallback;
+      if (cnt === 1) return nbScratch[0];
+      if (cnt === 2) return (nbScratch[0] + nbScratch[1]) * 0.5;
+      nbScratch.sort((a, b) => a - b);
+      const mid = cnt >> 1;
+      return (cnt & 1) ? nbScratch[mid] : (nbScratch[mid - 1] + nbScratch[mid]) * 0.5;
+    };
+    const sortBy = (layer, nbMap, pass) => {
+      if (layer.length <= 1 || layer.length > CROSSING_REDUCE_MAX_LAYER) return;
+      const useMedian = layer.length > CROSSING_REDUCE_BARY_MAX_LAYER;
+      if (useMedian && pass > 0) return;
+      score.clear();
+      for (let i = 0; i < layer.length; i++) {
+        const key = layer[i].key;
+        score.set(key, computeScore(nbMap.get(key), posMap.get(key), useMedian));
       }
       layer.sort((a, b) => {
-        const ba = bary.get(a.key);
-        const bb = bary.get(b.key);
-        return Math.abs(ba - bb) > 0.01 ? ba - bb : (origIdx.get(a.key) || 0) - (origIdx.get(b.key) || 0);
+        const sa = score.get(a.key);
+        const sb = score.get(b.key);
+        return Math.abs(sa - sb) > 0.01 ? sa - sb : (origIdx.get(a.key) || 0) - (origIdx.get(b.key) || 0);
       });
       for (let i = 0; i < layer.length; i++) posMap.set(layer[i].key, i);
     };
     for (let pass = 0; pass < 2; pass++) {
-      for (let i = 1; i < dense.length; i++) sortBy(dense[i], parents);
-      for (let i = dense.length - 2; i >= 0; i--) sortBy(dense[i], children);
+      for (let i = 1; i < dense.length; i++) sortBy(dense[i], parents, pass);
+      for (let i = dense.length - 2; i >= 0; i--) sortBy(dense[i], children, pass);
     }
     return dense;
   }

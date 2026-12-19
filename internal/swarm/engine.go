@@ -89,6 +89,7 @@ type liveSwarm struct {
 	// before ls is published into Manager.swarms, so unlocked/RLock nil checks are race-free.
 	sqlState       *sqlStateStore
 	dirtySet       SwarmDirtySet
+	flushQueue     []*dirtyFlushTicket // ordered FIFO flush tickets, guarded by flushQueueMu
 	boardPath      string
 	statePath      string
 	boardCache     []BoardEntry
@@ -145,11 +146,17 @@ type liveSwarm struct {
 	bbMu                 sync.Mutex
 	v3Mu                 sync.Mutex
 	fariSyncMu           sync.Mutex // serializes restoring or removing stored threads strictly outside mu
+	flushMu              sync.Mutex // serializes SaveDirty SQLite writes per swarm; never acquires mu while held
+	flushQueueMu         sync.Mutex // leaf lock guarding flushQueue
 	witnessRR            uint64
 	fariSeq              uint64
 	cachedEffSeq         uint64
+	flushSeq             uint64 // monotonic flush sequence assigned under ls.mu
+	lastFlushedSeq       atomic.Uint64
 	lastActivityUnixNano atomic.Int64
 	taskMutationSeq      atomic.Uint64
+	flushPendingCount    atomic.Int32
+	batchFlushDepth      atomic.Int32
 	depth                int
 	fariReserved         int
 	boardHead            int
@@ -198,8 +205,7 @@ type Manager struct {
 	vaultKey                  []byte
 	backend                   StoreBackend
 	operationJournal          *statebackend.OperationJournal
-	obligations               *obligations.Policy
-	releasePolicy             func()
+	obligations               *obligations.Holder
 	wt                        *worktree.Manager
 	waker                     *wakeRouter
 	watchdog                  *swarmWatchdog
@@ -620,14 +626,14 @@ func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBac
 	if err != nil {
 		return nil, err
 	}
-	policy, releasePolicy, err := obligations.Activate(dataDir)
+	obHolder, err := obligations.Open(dataDir)
 	if err != nil {
 		return nil, err
 	}
 	journalStarted := false
 	defer func() {
 		if !journalStarted {
-			releasePolicy()
+			obHolder.Close()
 		}
 	}()
 	journalPermit, err := statebackend.ConfiguredJournal(context.Background(), dataDir)
@@ -685,8 +691,7 @@ func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBac
 		vaultKey:          key,
 		backend:           backend,
 		operationJournal:  operationJournal,
-		obligations:       policy,
-		releasePolicy:     releasePolicy,
+		obligations:       obHolder,
 		wt:                worktree.NewManager(filepath.Join(pluginDataDir, "worktrees")),
 		pathIndex:         newPathLeaseIndex(),
 		stranded:          newStrandedSwarmTracker(),
@@ -837,11 +842,14 @@ func (m *Manager) startDirtyFlusher() {
 }
 
 // FlushDirty persists any swarms with coalesced cursor, wake, or attention updates.
+// By default snapshots are taken under ls.mu and SaveDirty executes off-lock under
+// per-swarm flushMu with monotonic flushSeq ordering; set NECTERE_SYNC_FLUSH=1 to
+// force legacy in-lock flushing.
 func (m *Manager) FlushDirty() {
 	m.mu.RLock()
 	list := make([]*liveSwarm, 0, len(m.swarms))
 	for _, ls := range m.swarms {
-		if ls.dirty.Load() || ls.idxDirty.Load() {
+		if ls.dirty.Load() || ls.idxDirty.Load() || ls.flushPendingCount.Load() > 0 {
 			list = append(list, ls)
 		}
 	}
@@ -852,9 +860,10 @@ func (m *Manager) FlushDirty() {
 	}
 	anyIdxDirty := false
 	for _, ls := range list {
-		ls.mu.Lock()
-		if ls.dirty.Load() {
-			_ = ls.flushDirtyLockedInternal(false)
+		if ls.dirty.Load() || ls.flushPendingCount.Load() > 0 {
+			if err := ls.flushDirtyIfNeeded(false); err != nil && !m.closing.Load() {
+				m.signalDirtyFlush()
+			}
 			if ls.active.Load() {
 				anyIdxDirty = true
 			}
@@ -862,7 +871,6 @@ func (m *Manager) FlushDirty() {
 		if ls.idxDirty.Load() {
 			anyIdxDirty = true
 		}
-		ls.mu.Unlock()
 	}
 	if anyIdxDirty {
 		m.syncActiveConvsIndex()
@@ -873,8 +881,8 @@ func (m *Manager) FlushDirty() {
 // flushes all pending dirty state, releases resident store leases, and closes any
 // closeable StoreBackend (such as SQLStoreBackend).
 func (m *Manager) Close() {
-	if m.releasePolicy != nil {
-		defer m.releasePolicy()
+	if m.obligations != nil {
+		defer m.obligations.Close()
 	}
 	m.asyncMu.Lock()
 	m.closing.Store(true)
@@ -961,6 +969,7 @@ func (m *Manager) Close() {
 	if m.wt != nil {
 		_ = m.wt.Close()
 	}
+	_ = m.CloseCoW(context.Background())
 	if closer, ok := m.backend.(io.Closer); ok {
 		_ = closer.Close()
 	}

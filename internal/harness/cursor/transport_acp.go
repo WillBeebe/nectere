@@ -241,10 +241,16 @@ func (a *ACPTransport) ListModels(ctx context.Context) ([]lsclient.ModelInfo, er
 	return nil, nil
 }
 
-func (a *ACPTransport) CreateSession(ctx context.Context, req CreateSessionRequest) (string, error) {
-	if a == nil || a.closed.Load() {
-		return "", ErrClosed
-	}
+type acpRPCError struct {
+	Code    int
+	Message string
+}
+
+func (e *acpRPCError) Error() string {
+	return fmt.Sprintf("cursor acp error (%d): %s", e.Code, e.Message)
+}
+
+func (a *ACPTransport) buildSessionParams(req CreateSessionRequest) map[string]any {
 	params := map[string]any{
 		"cwd": firstNonEmpty(req.WorkDir, a.cfg.WorkDir, "."),
 	}
@@ -263,6 +269,14 @@ func (a *ACPTransport) CreateSession(ctx context.Context, req CreateSessionReque
 		mcpServers = append(mcpServers, srv)
 	}
 	params["mcpServers"] = mcpServers
+	return params
+}
+
+func (a *ACPTransport) CreateSession(ctx context.Context, req CreateSessionRequest) (string, error) {
+	if a == nil || a.closed.Load() {
+		return "", ErrClosed
+	}
+	params := a.buildSessionParams(req)
 	var resp struct {
 		SessionID string `json:"sessionId"`
 		SessionSn string `json:"session_id"`
@@ -276,6 +290,46 @@ func (a *ACPTransport) CreateSession(ctx context.Context, req CreateSessionReque
 		return "", errors.New("cursor acp session/new returned empty sessionId")
 	}
 	return sid, nil
+}
+
+// ForkSession invokes ACP `session/fork` when supported by the Cursor ACP
+// server and falls back cleanly to `session/new` (nativeFork=false) if the
+// server reports JSON-RPC -32601 (method not found).
+func (a *ACPTransport) ForkSession(ctx context.Context, req ForkSessionRequest) (string, bool, error) {
+	if a == nil || a.closed.Load() {
+		return "", false, ErrClosed
+	}
+	parentID := strings.TrimSpace(req.ForkFromID)
+	if parentID == "" {
+		return "", false, errors.New("cursor acp session/fork: parent sessionId is required")
+	}
+	params := a.buildSessionParams(req.CreateSessionRequest)
+	params["sessionId"] = parentID
+	if req.ForkStepIndex > 0 {
+		params["stepIndex"] = req.ForkStepIndex
+	}
+	var resp struct {
+		SessionID string `json:"sessionId"`
+		SessionSn string `json:"session_id"`
+		ID        string `json:"id"`
+	}
+	err := a.call(normalizeCtx(ctx), "session/fork", params, &resp)
+	if err != nil {
+		var rpcErr *acpRPCError
+		if errors.As(err, &rpcErr) && rpcErr.Code == -32601 {
+			sid, createErr := a.CreateSession(ctx, req.CreateSessionRequest)
+			if createErr != nil {
+				return "", false, createErr
+			}
+			return sid, false, nil
+		}
+		return "", false, err
+	}
+	sid := firstNonEmpty(resp.SessionID, resp.SessionSn, resp.ID)
+	if sid == "" {
+		return "", false, errors.New("cursor acp session/fork returned empty sessionId")
+	}
+	return sid, true, nil
 }
 
 func (a *ACPTransport) StartTurn(ctx context.Context, req TurnRequest) (TurnStream, error) {
@@ -532,7 +586,7 @@ func (a *ACPTransport) dispatchLine(line []byte) {
 			if msg.Error.Code == http.StatusTooManyRequests || msg.Error.Code == -32029 || isRateLimitText(msg.Error.Message) {
 				out.err = &RateLimitError{Code: msg.Error.Code, Message: msg.Error.Message}
 			} else {
-				out.err = fmt.Errorf("cursor acp error (%d): %s", msg.Error.Code, msg.Error.Message)
+				out.err = &acpRPCError{Code: msg.Error.Code, Message: msg.Error.Message}
 			}
 		} else {
 			out.result = msg.Result

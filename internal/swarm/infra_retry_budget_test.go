@@ -282,3 +282,41 @@ func TestInfraRetryBudget_ExhaustionEmitsDistinctBudgetAttention(t *testing.T) {
 			strings.Contains(joined, "AUTO-SETTLED INCOMPLETE")
 	})
 }
+
+func TestInfraRetryBudget_LLMProseCitingInfraKeywordsRoutesToCodeRework(t *testing.T) {
+	h := newFastHarness(t)
+	f := h.initSwarm("conv-coord-llm-prose", "LLM Prose Guard", "LLM prose citing infra keywords must route to CodeRework, not InfraRetry", func(r *InitSwarmRequest) {
+		r.AutoSettle = true
+		r.AutoDispatch = boolPtr(false)
+	})
+	f.spawn("w1", RoleWorker, "flash-lite", parked)
+	f.spawn("v1", RoleVerifier, "pro-max", parked)
+	f.task("t_prose", "Fix RPC timeout and auth retry logic", func(r *CreateTaskRequest) {
+		r.CostTier = CostTierComplex
+		r.OwnedPaths = []string{"client.go", "auth.go", "sync.go"}
+		r.Witnesses = []string{"v1"}
+	})
+	f.claim("t_prose", "w1")
+
+	// Gen 1: completed report + LLM-authored review citing infra keywords -> MUST be CodeRework (not InfraRetry).
+	f.report("w1", "t_prose", "implemented retry handler")
+	f.review("v1", "t_prose", true, "Bug in client.go: context deadline exceeded and SSO credential expired errors are swallowed in WaitForConversationFullyIdle wrapper; code_sync failed test is missing")
+
+	st := f.state()
+	rec := st.Tasks["t_prose"]
+	wantEq(t, rec.InfraRetryCount, 0, "LLM review prose must not increment InfraRetryCount")
+	wantEq(t, rec.CodeReworkCount, 1, "LLM review prose must increment CodeReworkCount")
+	wantEq(t, rec.Generation, uint64(2), "Generation bumped to 2 for code rework")
+	wantEq(t, st.Members["w1"].ModelLabel, "Gemini Pro Max", "code rework escalates worker instead of looping unchanged code")
+
+	// Gen 2: genuine harness-prefixed fail-closed dissent -> DOES increment InfraRetryCount.
+	ensureTaskClaimedForTest(f, "t_prose", "w1")
+	f.report("w1", "t_prose", "fixed error propagation")
+	f.review("v1", "t_prose", true, "fail-closed dissent: remote verifier execution failed: context deadline exceeded")
+
+	st2 := f.state()
+	rec2 := st2.Tasks["t_prose"]
+	wantEq(t, rec2.InfraRetryCount, 1, "harness-prefixed remote verifier failure increments InfraRetryCount")
+	wantEq(t, rec2.CodeReworkCount, 1, "CodeReworkCount unchanged on harness infra failure")
+	wantEq(t, rec2.Generation, uint64(3), "Generation bumped to 3 for infra retry")
+}

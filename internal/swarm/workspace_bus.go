@@ -83,6 +83,67 @@ func (m *Manager) formatPathConflictErrorLocked(ls *liveSwarm, conflict *pathCon
 	return fmt.Errorf("owned_paths lease conflict on %q: overlaps in-flight task %q (owned by @%s); wait until %q settles or use workspace=worktree",
 		conflict.Path, conflict.TaskName, conflict.Assignee, conflict.TaskName)
 }
+
+func (m *Manager) buildLeaseConflictMetadataLocked(ls *liveSwarm, conflict *pathConflict, requestedPath string) ConflictMetadata {
+	if conflict == nil {
+		return ConflictMetadata{}
+	}
+	owner := conflict.Assignee
+	sameSwarm := ls != nil && ls.aggregate.Hydrated() && (conflict.SwarmID == "" || conflict.SwarmID == ls.aggregate.SwarmID())
+	if owner == "" && sameSwarm {
+		if other := ls.aggregate.Task(conflict.TaskName); other != nil {
+			owner = other.Assignee
+		}
+	}
+	ownerLabel := owner
+	if ownerLabel == "" {
+		ownerLabel = "unclaimed"
+	}
+	var suggestion string
+	if !sameSwarm && conflict.SwarmID != "" {
+		suggestion = fmt.Sprintf(
+			"use Scriptum (nex_workspace action=\"scriptum_open\" on shared paths), wait until task %q in swarm %s settles, or coordinate via nex_workspace(action=\"message\", to=%q, intent=\"lease_request\", paths=[%q])",
+			conflict.TaskName, conflict.SwarmID, conflict.SwarmID, conflict.Path,
+		)
+	} else {
+		suggestion = fmt.Sprintf(
+			"use Scriptum to collaborate safely on %q, or wait until task %q (owner=%s) settles",
+			conflict.Path, conflict.TaskName, ownerLabel,
+		)
+	}
+	return ConflictMetadata{
+		ConflictingTask:    conflict.TaskName,
+		ConflictingSwarmID: conflict.SwarmID,
+		Owner:              owner,
+		OverlappingPath:    conflict.Path,
+		Mode:               string(conflict.Mode),
+		Pending:            conflict.Pending,
+		ReviewPin:          conflict.ReviewPin,
+		Suggestion:         suggestion,
+	}
+}
+
+func (m *Manager) formatLeaseExpansionConflictLocked(ls *liveSwarm, conflict *pathConflict, requestedPath string) error {
+	meta := m.buildLeaseConflictMetadataLocked(ls, conflict, requestedPath)
+	return &LeaseExpansionConflictError{
+		RequestedPath: requestedPath,
+		Conflict:      meta,
+	}
+}
+
+func workspaceURIsToLocalDirs(uris []string) []string {
+	var dirs []string
+	for _, raw := range uris {
+		d := strings.TrimSpace(strings.TrimPrefix(raw, "file://"))
+		if d == "" {
+			continue
+		}
+		if info, err := os.Stat(d); err == nil && info.IsDir() {
+			dirs = append(dirs, d)
+		}
+	}
+	return dirs
+}
 func (m *Manager) WorkspaceJoin(req WorkspaceJoinRequest) (*WorkspaceSoloSession, error) {
 	return m.workspaceCoordinator().WorkspaceJoin(req)
 }

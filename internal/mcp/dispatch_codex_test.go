@@ -14,8 +14,8 @@ func TestCodexDispatchRequiresVerifiedLocalMembership(t *testing.T) {
 	if !slices.Equal(def.InputSchema["required"].([]string), []string{"swarm_id", "action"}) {
 		t.Fatal("Codex requires explicit swarm and action")
 	}
-	workspace := assertToolProps(t, "nex_workspace", "backend")
-	backend := workspace.InputSchema["properties"].(map[string]any)["backend"].(map[string]any)
+	scriptum := assertToolProps(t, "nex_scriptum", "backend")
+	backend := scriptum.InputSchema["properties"].(map[string]any)["backend"].(map[string]any)
 	if !slices.Equal(backend["enum"].([]string), []string{"codex"}) {
 		t.Fatal("unexpected Scriptum backend schema")
 	}

@@ -72,6 +72,9 @@ var (
 var publicVocabularyAllowlist = map[string]map[string]int{
 	"assets/logo.svg":                             {"neon": 2},
 	"claude/assets/logo.svg":                      {"neon": 2},
+	"fariui/plans.json":                           {"hydrogen": 1, "neon": 1},
+	"fariui/surfaces/bgtheme/bg_theme.fari":       {"hydrogen": 5, "neon": 5},
+	"fariui/surfaces/bgtheme/bg_theme_gen.go":     {"hydrogen": 28, "neon": 28},
 	"internal/mcp/executor.go":                    {"hydrogen": 1, "neon": 1},
 	"internal/mcp/mcp_apps_test.go":               {"hydrogen": 2},
 	"internal/mcp/prefs.go":                       {"hydrogen": 6, "neon": 6},

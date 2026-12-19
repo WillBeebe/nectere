@@ -209,7 +209,7 @@ func (d *Driver) DriverMeta() harness.Meta {
 			SupportsAuxPane:           false,
 			SupportsProactiveQuota:    false,
 			SupportsStreamableHTTPMCP: true,
-			SupportsThreadFork:        false,
+			SupportsThreadFork:        true,
 			SupportsTranscriptRead:    true,
 			CrossFamilyNative:         true,
 			ModelProfile:              harness.HostCursor,

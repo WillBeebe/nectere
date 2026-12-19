@@ -131,6 +131,50 @@ type mcpBridge struct {
 	// sessionID is the hook-less caller identity forwarded as
 	// mcp.HeaderBridgeSession (see resolveBridgeSessionID). Empty disables it.
 	sessionID string
+
+	profileMu  sync.RWMutex
+	mcpProfile string
+	notifyFn   func(any)
+}
+
+func (b *mcpBridge) effectiveMCPProfile() string {
+	b.profileMu.RLock()
+	p := b.mcpProfile
+	b.profileMu.RUnlock()
+	if strings.TrimSpace(p) != "" {
+		return mcp.NormalizeMCPProfile(p)
+	}
+	return mcp.MCPProfileFromEnv()
+}
+
+func (b *mcpBridge) setNotifyFn(fn func(any)) {
+	b.profileMu.Lock()
+	b.notifyFn = fn
+	b.profileMu.Unlock()
+}
+
+// SetMCPProfile updates the active role-scoped tool profile on this stdio bridge
+// and emits a JSON-RPC notifications/tools/list_changed notification when changed.
+func (b *mcpBridge) SetMCPProfile(profile string) bool {
+	next := mcp.NormalizeMCPProfile(profile)
+	b.profileMu.Lock()
+	prev := b.mcpProfile
+	if strings.TrimSpace(prev) == "" {
+		prev = mcp.MCPProfileFromEnv()
+	} else {
+		prev = mcp.NormalizeMCPProfile(prev)
+	}
+	b.mcpProfile = next
+	fn := b.notifyFn
+	b.profileMu.Unlock()
+	if prev != next && fn != nil {
+		fn(map[string]any{
+			"jsonrpc": "2.0",
+			"method":  "notifications/tools/list_changed",
+		})
+		return true
+	}
+	return prev != next
 }
 
 func newMCPBridge() *mcpBridge {
@@ -585,6 +629,12 @@ func serveStdio(r io.Reader, w io.Writer, bridge *mcpBridge) {
 		_ = enc.Encode(resp)
 		writeMu.Unlock()
 	}
+	bridge.setNotifyFn(func(msg any) {
+		writeMu.Lock()
+		_ = enc.Encode(msg)
+		writeMu.Unlock()
+	})
+	defer bridge.setNotifyFn(nil)
 
 	sem := make(chan struct{}, effectiveMaxConcurrentRequests())
 	var allWG sync.WaitGroup
@@ -788,7 +838,7 @@ func (b *mcpBridge) handleRequestContext(ctx context.Context, req rpcRequest) rp
 	switch req.Method {
 	case "initialize":
 		caps := map[string]any{
-			"tools": map[string]any{"listChanged": false},
+			"tools": map[string]any{"listChanged": true},
 			"resources": map[string]any{
 				"subscribe":   false,
 				"listChanged": false,
@@ -844,7 +894,7 @@ func (b *mcpBridge) handleRequestContext(ctx context.Context, req rpcRequest) rp
 		return rpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
-			Result:  mcp.ToolDefinitionsListJSON(),
+			Result:  mcp.ToolDefinitionsListJSONForProfile(b.effectiveMCPProfile()),
 		}
 
 	case "resources/list":

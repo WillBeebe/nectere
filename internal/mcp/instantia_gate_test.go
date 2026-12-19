@@ -10,7 +10,7 @@ func TestInstantiaTaskCreateSchemaAndDispatch(t *testing.T) {
 	const field = "counterexample_sha256"
 	def := assertToolProps(t, "nex_task_create", field, "tasks")
 	props := def.InputSchema["properties"].(map[string]any)
-	items := props["tasks"].(map[string]any)["items"].(map[string]any)
+	items := ResolveSchemaNode(def.InputSchema, props["tasks"].(map[string]any)["items"].(map[string]any))
 	for _, fields := range []map[string]any{props, items["properties"].(map[string]any)} {
 		if pin, ok := fields[field].(map[string]any); !ok || pin["type"] != "string" {
 			t.Fatalf("missing string argument %s in %v", field, fields)

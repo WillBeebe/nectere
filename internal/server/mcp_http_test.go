@@ -563,3 +563,98 @@ func TestMCPHTTP_SignedMemberHeadersAuthenticateAndBindCaller(t *testing.T) {
 		t.Fatalf("spoofed caller conv got %d, want 403", spoofResp.StatusCode)
 	}
 }
+
+func TestMCPHTTP_ProfileFilteringAndToolsListChangedSSE(t *testing.T) {
+	t.Setenv(mcp.EnvMCPProfile, mcp.MCPProfileVerifier)
+	h := newMCPTestServer(t, true)
+	ts := httptest.NewServer(h.Handler)
+	defer ts.Close()
+	mcpURL := ts.URL + "/mcp"
+	hdrs := map[string]string{"X-Sidecar-Token": h.Token}
+
+	// 1. Initialize creates a session and advertises tools.listChanged=true.
+	initResp, initBody := doMCPReq(t, mcpURL, http.MethodPost, hdrs, map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "initialize",
+	})
+	if initResp.StatusCode != http.StatusOK {
+		t.Fatalf("initialize status=%d body=%s", initResp.StatusCode, initBody)
+	}
+	if !strings.Contains(string(initBody), `"listChanged":true`) {
+		t.Fatalf("expected tools.listChanged=true in initialize response: %s", initBody)
+	}
+	sid := initResp.Header.Get(mcpSessionHeader)
+	if sid == "" {
+		t.Fatalf("expected %s header", mcpSessionHeader)
+	}
+
+	// 2. tools/list honors NECTERE_MCP_PROFILE=verifier.
+	listResp, listBody := doMCPReq(t, mcpURL, http.MethodPost, hdrs, map[string]any{
+		"jsonrpc": "2.0", "id": 2, "method": "tools/list",
+	})
+	if listResp.StatusCode != http.StatusOK {
+		t.Fatalf("tools/list status=%d body=%s", listResp.StatusCode, listBody)
+	}
+	var env struct {
+		Result struct {
+			Tools []mcp.ToolDef `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(listBody, &env); err != nil {
+		t.Fatalf("unmarshal tools/list: %v", err)
+	}
+	if len(env.Result.Tools) != len(mcp.FilterToolsForProfile(mcp.AppToolDefinitions(), mcp.MCPProfileVerifier)) {
+		t.Fatalf("verifier tools count=%d, want %d", len(env.Result.Tools), len(mcp.FilterToolsForProfile(mcp.AppToolDefinitions(), mcp.MCPProfileVerifier)))
+	}
+	for _, td := range env.Result.Tools {
+		if td.Name == "nex_work_report" || td.Name == "nex_swarm_init" {
+			t.Fatalf("verifier profile leaked tool %q", td.Name)
+		}
+	}
+
+	// 3. Per-request X-Nectere-MCP-Profile header overrides env profile.
+	wHdrs := map[string]string{"X-Sidecar-Token": h.Token, mcpProfileHeader: mcp.MCPProfileWorker}
+	_, wBody := doMCPReq(t, mcpURL, http.MethodPost, wHdrs, map[string]any{
+		"jsonrpc": "2.0", "id": 3, "method": "tools/list",
+	})
+	if !strings.Contains(string(wBody), `"nex_work_report"`) || strings.Contains(string(wBody), `"nex_witness_review"`) {
+		t.Fatalf("expected worker profile tools with header override, got: %s", wBody)
+	}
+
+	// 4. GET SSE stream receives notifications/tools/list_changed when NotifyMCPToolsListChanged is called.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	getReq, err := http.NewRequestWithContext(ctx, http.MethodGet, mcpURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	getReq.Header.Set("Accept", "text/event-stream")
+	getReq.Header.Set("X-Sidecar-Token", h.Token)
+	getReq.Header.Set(mcpSessionHeader, sid)
+	getResp, err := http.DefaultClient.Do(getReq)
+	if err != nil {
+		t.Fatalf("GET /mcp SSE: %v", err)
+	}
+	defer getResp.Body.Close()
+
+	br := bufio.NewReader(getResp.Body)
+	// Read initial ": connected" comment line.
+	if _, err := br.ReadString('\n'); err != nil {
+		t.Fatalf("read initial SSE line: %v", err)
+	}
+	h.Srv.NotifyMCPToolsListChanged()
+
+	foundNotif := false
+	for i := 0; i < 10; i++ {
+		line, rErr := br.ReadString('\n')
+		if strings.Contains(line, `"method":"notifications/tools/list_changed"`) {
+			foundNotif = true
+			break
+		}
+		if rErr != nil {
+			break
+		}
+	}
+	if !foundNotif {
+		t.Fatalf("expected notifications/tools/list_changed over HTTP MCP SSE stream")
+	}
+}

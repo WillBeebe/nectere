@@ -735,3 +735,182 @@ func TestInboundDaemonOwnershipFailClosed(t *testing.T) {
 	})
 	check(t, gotUsed == 50001, "expected monotonic high-water UsedTokens=50001, got %d", gotUsed)
 }
+
+type blockingExecTestLS struct {
+	*daemonTestMockLS
+	mu            sync.Mutex
+	workerStarted chan string
+	reviewStarted chan string
+	workerRelease chan struct{}
+	reviewRelease chan struct{}
+}
+
+func (m *blockingExecTestLS) StartCascade(ctx context.Context, p lsclient.StartCascadeParams) (string, error) {
+	id, err := m.daemonTestMockLS.StartCascade(ctx, p)
+	if err != nil {
+		return "", err
+	}
+	if strings.Contains(p.AgentName, "verifier") {
+		m.reviewStarted <- p.Title
+		select {
+		case <-m.reviewRelease:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	} else {
+		m.workerStarted <- p.Title
+		select {
+		case <-m.workerRelease:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	return id, nil
+}
+
+func TestInboundDaemon_VerifierFarmDedicatedSlotPartitioning(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	t.Setenv(swarm.EnvMaxLocalActive, "4")
+	parentNum := testPeerNum("vfarm000", "p")
+	childNum := testPeerNum("vfarm000", "c")
+	parentID, parentPub := mustID(t)
+	_ = parentID
+
+	// 1. Default non-verifier_farm node leaves workerExecSem nil and reserves 0 slots.
+	t.Setenv(EnvHostRoleHint, "worker")
+	dirWorker, mgrWorker := newDaemonMgr(t, "vf-std")
+	fedWorker := newTestFedBridge(t, nil, mgrWorker, FederationOptions{DataDir: dirWorker, SelfNumber: childNum})
+	dhWorker, err := NewInboundDaemonHandler(mgrWorker, fedWorker, InboundDaemonOptions{DataDir: dirWorker, CompletionPollInterval: -1})
+	must(t, err)
+	defer dhWorker.Close()
+	check(t, dhWorker.VerifierReservedSlots() == 0 && dhWorker.workerExecSem == nil && cap(dhWorker.execSem) == 4,
+		"non-verifier_farm should not reserve verifier slots: reserved=%d cap=%d", dhWorker.VerifierReservedSlots(), cap(dhWorker.execSem))
+
+	// 2. verifier_farm node with maxActive=4 partitions 2 dedicated verifier slots + 2 worker slots.
+	t.Setenv(EnvHostRoleHint, "")
+	ls := &blockingExecTestLS{
+		daemonTestMockLS: newDaemonTestMockLS("vfarm"),
+		workerStarted:    make(chan string, 8),
+		reviewStarted:    make(chan string, 8),
+		workerRelease:    make(chan struct{}),
+		reviewRelease:    make(chan struct{}),
+	}
+	dir := t.TempDir()
+	mgr, err := swarm.NewManager(ls, dir, dir, nil)
+	must(t, err)
+	t.Cleanup(mgr.Close)
+
+	fed := newTestFedBridge(t, nil, mgr, FederationOptions{
+		DataDir:           dir,
+		SelfNumber:        childNum,
+		AllowedParentsRaw: fmt.Sprintf("%s=%s", parentNum, parentPub.ID()),
+	})
+	dh, err := NewInboundDaemonHandler(mgr, fed, InboundDaemonOptions{
+		DataDir:                dir,
+		LS:                     ls,
+		RoleHint:               "verifier_farm",
+		CompletionPollInterval: -1,
+		WaitPollInterval:       5 * time.Millisecond,
+	})
+	must(t, err)
+	defer dh.Close()
+
+	check(t, dh.VerifierReservedSlots() == 2 && cap(dh.execSem) == 4 && cap(dh.workerExecSem) == 2,
+		"verifier_farm maxActive=4 should reserve 2 verifier slots (workerCap=2), got reserved=%d execCap=%d workerCap=%d",
+		dh.VerifierReservedSlots(), cap(dh.execSem), cap(dh.workerExecSem))
+	check(t, dh.LocalCapacity().RoleHint == "verifier_farm", "LocalCapacity().RoleHint = %q", dh.LocalCapacity().RoleHint)
+
+	seedAutoRoutingCircuit(fed, parentNum, strings.Repeat("f", 64), HostCapacity{UpdatedAt: time.Now().UTC()})
+	fed.mu.Lock()
+	fed.circuits[parentNum].peerPubID = parentPub.ID()
+	fed.mu.Unlock()
+
+	// Saturate worker capacity with 3 distinct workers; only 2 may enter execSem while the 3rd blocks on workerExecSem.
+	for i := 1; i <= 3; i++ {
+		must(t, dh.HandleTaskDispatch(ctx, InboundMessageContext{PeerNumber: parentNum, PeerPubID: parentPub.ID(), ProtoVersion: ComlinkProtoV2, MsgID: fmt.Sprintf("m-w-%d", i)}, remoteOpMessage{
+			NectereOp:  OpTaskDispatch,
+			SwarmID:    "swm-vf-part",
+			MemberName: fmt.Sprintf("w-%d", i),
+			TaskName:   fmt.Sprintf("t-w-%d", i),
+			Generation: 1,
+			ReadOnly:   true,
+			Agent:      "nexum-worker",
+		}))
+	}
+	for i := 0; i < 2; i++ {
+		_ = mustRecv(t, ls.workerStarted, 2*time.Second, fmt.Sprintf("worker %d started", i+1))
+	}
+	select {
+	case extra := <-ls.workerStarted:
+		t.Fatalf("3rd worker %q stole a reserved verifier slot while 2 workers were active", extra)
+	case <-time.After(120 * time.Millisecond):
+	}
+
+	// Dispatch 2 verifiers while all worker slots are saturated and worker #3 is queued:
+	// both verifiers must enter immediately via their 2 reserved execSem slots without starvation.
+	for i := 1; i <= 2; i++ {
+		must(t, dh.HandleReviewRequest(ctx, InboundMessageContext{PeerNumber: parentNum, PeerPubID: parentPub.ID(), ProtoVersion: ComlinkProtoV2, MsgID: fmt.Sprintf("m-v-%d", i)}, remoteOpMessage{
+			NectereOp:  OpReviewRequest,
+			SwarmID:    "swm-vf-part",
+			MemberName: fmt.Sprintf("v-%d", i),
+			TaskName:   fmt.Sprintf("t-v-%d", i),
+			Generation: 1,
+			ReadOnly:   true,
+			Agent:      "nexum-verifier",
+		}))
+	}
+	for i := 0; i < 2; i++ {
+		_ = mustRecv(t, ls.reviewStarted, 2*time.Second, fmt.Sprintf("verifier %d started without starvation", i+1))
+	}
+
+	// Cancel a queued worker waiting behind workerExecSem; must not leak any slot.
+	cancelCtx, cancelWait := context.WithCancel(ctx)
+	cancelWait()
+	if rel, ok := dh.acquireExecSlot(cancelCtx, false); ok {
+		rel()
+		t.Fatal("pre-canceled worker acquireExecSlot should return ok=false")
+	}
+
+	// Release all blocked workers and verifiers; wait until execSem and workerExecSem drain completely.
+	close(ls.reviewRelease)
+	close(ls.workerRelease)
+	_ = mustRecv(t, ls.workerStarted, 2*time.Second, "queued 3rd worker runs after earlier workers release")
+	waitUntil(t, 3*time.Second, "all execSem and workerExecSem slots drained", func() bool {
+		return len(dh.execSem) == 0 && len(dh.workerExecSem) == 0
+	})
+
+	// 3. Interruption safety: when verifiers burst-fill all 4 execSem slots, a worker acquires
+	// workerExecSem then blocks on execSem; canceling it MUST roll back workerExecSem cleanly.
+	var verReleases []func()
+	for i := 0; i < 4; i++ {
+		rel, ok := dh.acquireExecSlot(ctx, true)
+		check(t, ok, "verifier burst acquire %d failed", i)
+		verReleases = append(verReleases, rel)
+	}
+	check(t, len(dh.execSem) == 4 && len(dh.workerExecSem) == 0,
+		"expected 4 verifiers occupying execSem with 0 workerExecSem, got exec=%d worker=%d", len(dh.execSem), len(dh.workerExecSem))
+
+	wCtx, wCancel := context.WithCancel(ctx)
+	doneCh := make(chan bool, 1)
+	go func() {
+		rel, ok := dh.acquireExecSlot(wCtx, false)
+		if ok {
+			rel()
+		}
+		doneCh <- ok
+	}()
+	waitUntil(t, 2*time.Second, "worker holds workerExecSem while blocked on execSem", func() bool {
+		return len(dh.workerExecSem) == 1
+	})
+	wCancel()
+	check(t, !mustRecv(t, doneCh, 2*time.Second, "canceled worker returned"), "canceled worker must fail acquireExecSlot")
+	check(t, len(dh.workerExecSem) == 0 && len(dh.execSem) == 4,
+		"worker cancellation mid-acquire must roll back workerExecSem (got worker=%d exec=%d)", len(dh.workerExecSem), len(dh.execSem))
+	for _, rel := range verReleases {
+		rel()
+	}
+	check(t, len(dh.execSem) == 0 && len(dh.workerExecSem) == 0,
+		"expected all slots released, got exec=%d worker=%d", len(dh.execSem), len(dh.workerExecSem))
+}

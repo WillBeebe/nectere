@@ -782,7 +782,8 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 		tgtCat = cacheEval.tgtCat
 		tgtGroup = cacheEval.tgtGroup
 		isSingleJump = cacheEval.isSingleJump
-		if target.Enum == "" || strings.EqualFold(target.Enum, curEnum) || tgtCat != cat || tgtGroup != cpGroup {
+		crossTier = cacheEval.crossTier
+		if target.Enum == "" || strings.EqualFold(target.Enum, curEnum) || (!crossTier && (tgtCat != cat || tgtGroup != cpGroup)) {
 			recordTaperDecision(actRes.RecordedAction, nonEmpty(curEnum, curLabel), nonEmpty(curEnum, curLabel))
 			return false, "keep", nil
 		}

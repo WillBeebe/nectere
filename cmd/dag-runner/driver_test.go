@@ -953,3 +953,56 @@ func TestInteractiveWakeWiring_AllSixDriversExactCapabilities(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveAgentPluginsWorkerHost(t *testing.T) {
+	clearHostIndicators := func(t *testing.T) {
+		t.Helper()
+		for _, k := range []string{
+			harness.EnvHost, "NECTERE_WORKER_HOST",
+			"ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN", "ANTIGRAVITY_SIDECAR_UI_TOKEN",
+			"ANTIGRAVITY_EXECUTABLE_DATA_DIR", "NECTERE_RUNTIME_FILE", "ANTIGRAVITY_DAG_RUNTIME_FILE",
+			"CODEX_THREAD_ID", "CODEX_SANDBOX", "CODEX_APP_SERVER_URL", "CODEX_CI", "CODEX_MANAGED_BY_NPM", "CODEX_HOME",
+			"CURSOR_AGENT", "CURSOR_CLI", "CURSOR_TRACE_ID", "CURSOR_CONFIG_DIR", "CURSOR_INVOKED_AS", "CURSOR_API_KEY", "TERM_PROGRAM",
+			"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CONFIG_DIR", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA", "CLAUDE_CODE_SESSION_ID",
+			"OPENCODE", "OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CLIENT", "OPENCODE_SERVER_URL", "OPENCODE_BIN_PATH",
+			"NECTERE_VERTEX_MAAS_ENDPOINT", "VERTEX_MAAS_ENDPOINT",
+		} {
+			t.Setenv(k, "")
+		}
+	}
+
+	t.Run("explicit_non_agent_plugins_unchanged", func(t *testing.T) {
+		clearHostIndicators(t)
+		drReq(t, resolveAgentPluginsWorkerHost(harness.HostClaude) == harness.HostClaude, "expected passthrough for native host")
+	})
+
+	t.Run("explicit_worker_host_wins", func(t *testing.T) {
+		clearHostIndicators(t)
+		t.Setenv(harness.EnvHost, "agent-plugins")
+		t.Setenv("NECTERE_WORKER_HOST", "claude-code")
+		drReq(t, resolveAgentPluginsWorkerHost("agent-plugins") == harness.HostClaude, "expected NECTERE_WORKER_HOST to resolve to claude")
+	})
+
+	t.Run("auto_detects_codex_even_with_nectere_host_agent_plugins", func(t *testing.T) {
+		clearHostIndicators(t)
+		t.Setenv(harness.EnvHost, "agent-plugins")
+		t.Setenv("CODEX_CI", "1")
+		got := resolveAgentPluginsWorkerHost("agent-plugins")
+		drReq(t, got == harness.HostCodex, "got %q, want %q", got, harness.HostCodex)
+		drReq(t, os.Getenv(harness.EnvHost) == "agent-plugins", "NECTERE_HOST must remain agent-plugins after detection")
+
+		drvCfg := buildDriverConfig(got, t.TempDir(), t.TempDir(), t.TempDir(), "", "http://127.0.0.1:0/mcp", "tok", "hmac", &atomic.Pointer[swarm.Manager]{})
+		drv := openRuntimeDriver(context.Background(), drvCfg)
+		defer drv.Close()
+		drReq(t, drv.DriverMeta().Name == harness.HostCodex, "driver = %q, want real %s driver (not offline)", drv.DriverMeta().Name, harness.HostCodex)
+	})
+
+	t.Run("auto_keyword_in_worker_host_detects_opencode", func(t *testing.T) {
+		clearHostIndicators(t)
+		t.Setenv(harness.EnvHost, "agent-plugins")
+		t.Setenv("NECTERE_WORKER_HOST", "auto")
+		t.Setenv("OPENCODE", "1")
+		got := resolveAgentPluginsWorkerHost("agent-plugins")
+		drReq(t, got == harness.HostOpenCode, "got %q, want %q", got, harness.HostOpenCode)
+	})
+}

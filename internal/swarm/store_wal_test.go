@@ -6,14 +6,18 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	statebackend "github.com/WillBeebe/nectere/internal/swarm/state/backend"
+	"github.com/WillBeebe/nectere/internal/telemetry"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -951,5 +955,413 @@ func TestResolveSwarmBackendModeSplitBrain(t *testing.T) {
 	}()
 	if _, ok := explicitBackend.(*SQLStoreBackend); !ok {
 		t.Fatalf("expected *SQLStoreBackend directly when NECTERE_SQL_DSN is explicit, got %T", explicitBackend)
+	}
+}
+
+type soakMonotonicStore struct {
+	SwarmStateStore
+	ls            *liveSwarm
+	mu            sync.Mutex
+	saveCalls     int
+	prevFlushSeq  uint64
+	prevBoardSeq  uint64
+	nonMonotonic  int
+	busyErrors    int
+	firstWriteErr error
+}
+
+func (s *soakMonotonicStore) SupportsSelectiveDirtySnapshot() bool { return true }
+func (s *soakMonotonicStore) SaveDirty(snap *SwarmSnapshot, dirty SwarmDirtySet) error {
+	err := s.SwarmStateStore.SaveDirty(snap, dirty)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.saveCalls++
+	if err != nil {
+		if isSQLiteBusyErr(err) {
+			s.busyErrors++
+		}
+		if s.firstWriteErr == nil {
+			s.firstWriteErr = err
+		}
+		return err
+	}
+	if curSeq := s.ls.lastFlushedSeq.Load(); curSeq < s.prevFlushSeq {
+		s.nonMonotonic++
+	} else {
+		s.prevFlushSeq = curSeq
+	}
+	if (dirty.All || dirty.Meta) && snap != nil {
+		if snap.BoardSeq < s.prevBoardSeq {
+			s.nonMonotonic++
+		} else {
+			s.prevBoardSeq = snap.BoardSeq
+		}
+	}
+	return nil
+}
+
+func isSQLiteBusyErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "sqlite_busy") || strings.Contains(low, "database is locked") || strings.Contains(low, "database table is locked")
+}
+
+func copyDirForCrashSim(srcRoot, dstRoot string) error {
+	return filepath.WalkDir(srcRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(srcRoot, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dstRoot, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o700)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		return os.WriteFile(target, raw, 0o600)
+	})
+}
+
+func checkSQLiteIntegrity(t *testing.T, dbPath string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("sql.Open(%q): %v", dbPath, err)
+	}
+	defer func() { _ = db.Close() }()
+	var res string
+	if err := db.QueryRow("PRAGMA integrity_check;").Scan(&res); err != nil {
+		t.Fatalf("PRAGMA integrity_check(%q): %v", dbPath, err)
+	}
+	if res != "ok" {
+		t.Fatalf("PRAGMA integrity_check(%q) = %q, want ok", dbPath, res)
+	}
+}
+
+func verifySnapshotConsistent(snap *SwarmSnapshot, wantSwarmID string) error {
+	if snap == nil {
+		return errors.New("nil snapshot")
+	}
+	if snap.SwarmID != wantSwarmID {
+		return fmt.Errorf("SwarmID = %q, want %q", snap.SwarmID, wantSwarmID)
+	}
+	if snap.Status == "" {
+		return errors.New("empty Status")
+	}
+	if len(snap.Members) == 0 {
+		return errors.New("zero members in snapshot")
+	}
+	if len(snap.TaskOrder) != len(snap.Tasks) {
+		return fmt.Errorf("torn task projection: len(TaskOrder)=%d != len(Tasks)=%d", len(snap.TaskOrder), len(snap.Tasks))
+	}
+	for _, tn := range snap.TaskOrder {
+		tr := snap.Tasks[tn]
+		if tr == nil || tr.Name != tn || tr.Purpose == "" || tr.Status == "" {
+			return fmt.Errorf("torn task record %q: %+v", tn, tr)
+		}
+	}
+	return nil
+}
+
+func TestStoreWAL_1KTaskDualReadCrashReloadSoak(t *testing.T) {
+	t.Setenv(EnvStoreBackend, StoreBackendSQLite)
+	t.Setenv(EnvSQLDriver, "sqlite")
+	t.Setenv(EnvGoalStore, GoalStoreSharded)
+	t.Setenv(EnvGoalStoreShards, "32")
+	t.Setenv(EnvSyncFlush, "")
+
+	const (
+		totalTasks   = 1000
+		waveSize     = 50
+		waves        = totalTasks / waveSize
+		crashAtWave  = 10
+		batchWorkers = 8
+	)
+
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	fakeLS := newFakeSwarmLS()
+	beforeTel := telemetry.Default().Nexum.Snapshot()
+
+	mgr, err := NewManager(fakeLS, dataDir, dataDir, nil)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	mgrClosed := false
+	defer func() {
+		if !mgrClosed {
+			mgr.Close()
+		}
+	}()
+	mgr.SetTimingForTests(50*time.Millisecond, 15*time.Millisecond)
+
+	coordConv := "conv-soak-1k-coord"
+	initSnap, err := mgr.InitSwarm(ctx, InitSwarmRequest{
+		Title:             "1K Task Async Flush & Sharded SQLite Soak",
+		GoalPurpose:       "Verify zero torn snapshots, monotonic flushSeq, isolated sharded pool, and crash recovery",
+		CoordinatorConvID: coordConv,
+	})
+	if err != nil {
+		t.Fatalf("InitSwarm: %v", err)
+	}
+	sid := initSnap.SwarmID
+
+	ls, err := mgr.getLiveShallow(sid)
+	if err != nil {
+		t.Fatalf("getLiveShallow: %v", err)
+	}
+
+	// Verify ShardedGoalStore uses its own dedicated SQLite file & write pool.
+	stores, mainLease, relStores, err := ls.residency.Acquire()
+	if err != nil {
+		t.Fatalf("residency.Acquire: %v", err)
+	}
+	shLease := stores.ShardedLease()
+	if stores.ShardedGoals == nil || shLease == nil || mainLease == nil {
+		relStores()
+		t.Fatalf("expected isolated ShardedGoals + leases, got stores=%+v mainLease=%v", stores, mainLease)
+	}
+	if shLease.WriteDB() == mainLease.WriteDB() || shLease.PoolID() == mainLease.PoolID() {
+		relStores()
+		t.Fatal("ShardedGoalStore must not share SQLite write pool with v2 GoalStore")
+	}
+	mainDBPath := mainLease.DBPath()
+	shardedDBPath := shLease.DBPath()
+	relStores()
+
+	// Coalesced batch worker spawn.
+	spawned, err := mgr.SpawnMemberBatch(ctx, SpawnMemberBatchRequest{
+		SwarmID:      sid,
+		CallerConvID: coordConv,
+		Name:         "soakw",
+		N:            batchWorkers,
+		Role:         RoleWorker,
+		Brief:        "soak worker",
+		StartParked:  true,
+	})
+	if err != nil || len(spawned) != batchWorkers {
+		t.Fatalf("SpawnMemberBatch = (%d, %v), want %d", len(spawned), err, batchWorkers)
+	}
+
+	// Instrument SaveDirty with monotonic flushSeq & SQLITE_BUSY observer.
+	ls.mu.Lock()
+	observer := &soakMonotonicStore{SwarmStateStore: ls.stateStore, ls: ls}
+	ls.stateStore = observer
+	ls.mu.Unlock()
+
+	// Start concurrent dual-read goroutines (in-memory GetSwarm + on-disk SQLite read pool + ShardedGoals)
+	// and a concurrent background off-lock flusher.
+	var stopReaders atomic.Bool
+	var dualReadCount atomic.Int64
+	var readerWG sync.WaitGroup
+	readerErrCh := make(chan error, 32)
+	reportErr := func(e error) {
+		select {
+		case readerErrCh <- e:
+		default:
+		}
+	}
+
+	for r := 0; r < 4; r++ {
+		readerWG.Add(1)
+		go func(id int) {
+			defer readerWG.Done()
+			var prevDiskBoardSeq uint64
+			for !stopReaders.Load() {
+				// 1. Live in-memory read.
+				memSnap, ok := mgr.GetSwarm(sid)
+				if !ok {
+					reportErr(fmt.Errorf("reader %d GetSwarm(%s) returned not found", id, sid))
+					return
+				}
+				if vErr := verifySnapshotConsistent(memSnap, sid); vErr != nil {
+					reportErr(fmt.Errorf("reader %d in-memory %w", id, vErr))
+					return
+				}
+				// 2. Direct on-disk SQLite projection read via readDB pool.
+				diskSnap, dErr := ls.sqlState.LoadSnapshot()
+				if dErr != nil {
+					if isSQLiteBusyErr(dErr) {
+						reportErr(fmt.Errorf("reader %d SQLITE_BUSY on LoadSnapshot: %w", id, dErr))
+						return
+					}
+					reportErr(fmt.Errorf("reader %d LoadSnapshot: %w", id, dErr))
+					return
+				}
+				if vErr := verifySnapshotConsistent(diskSnap, sid); vErr != nil {
+					reportErr(fmt.Errorf("reader %d on-disk %w", id, vErr))
+					return
+				}
+				if diskSnap.BoardSeq < prevDiskBoardSeq {
+					reportErr(fmt.Errorf("reader %d non-monotonic disk BoardSeq %d < %d", id, diskSnap.BoardSeq, prevDiskBoardSeq))
+					return
+				}
+				prevDiskBoardSeq = diskSnap.BoardSeq
+				// 3. Isolated ShardedGoalStore shard read.
+				st, _, rel, aErr := ls.residency.Acquire()
+				if aErr == nil && st.ShardedGoals != nil {
+					if _, sErr := st.ShardedGoals.ReadShard((id + int(dualReadCount.Load())) % 32); sErr != nil {
+						rel()
+						reportErr(fmt.Errorf("reader %d ShardedGoals.ReadShard: %w", id, sErr))
+						return
+					}
+					rel()
+				}
+				dualReadCount.Add(1)
+			}
+		}(r)
+	}
+
+	// Concurrent background flusher hammering off-lock FlushDirty alongside task creation.
+	readerWG.Add(1)
+	go func() {
+		defer readerWG.Done()
+		for !stopReaders.Load() {
+			mgr.FlushDirty()
+			time.Sleep(2 * time.Millisecond)
+		}
+	}()
+
+	crashDir := t.TempDir()
+	crashCaptured := false
+
+	for w := 0; w < waves; w++ {
+		batchReqs := make([]CreateTaskRequest, waveSize)
+		for j := 0; j < waveSize; j++ {
+			idx := w*waveSize + j
+			batchReqs[j] = CreateTaskRequest{
+				Name:    fmt.Sprintf("soak-t%04d", idx),
+				Purpose: fmt.Sprintf("Soak task %04d wave %02d", idx, w),
+			}
+		}
+		if _, err := mgr.CreateTasksBatch(sid, coordConv, batchReqs); err != nil {
+			stopReaders.Store(true)
+			readerWG.Wait()
+			t.Fatalf("CreateTasksBatch wave %d: %v", w, err)
+		}
+		// Interleave lightweight member cursor updates (triggers coalesced off-lock FlushDirty).
+		ls.mu.Lock()
+		mgr.markDirtyCursorLocked(ls, spawned[w%batchWorkers].Name)
+		ls.mu.Unlock()
+
+		// Simulate an abrupt process crash (SIGKILL without Close/checkpoint) at wave 10
+		// with live uncheckpointed WAL frames AND an un-flushed in-memory dirty marker.
+		if w+1 == crashAtWave {
+			// Hold flushMu briefly ONLY while snapshotting raw bytes on disk so userspace
+			// file copy isn't racing mid-write, without performing any checkpoint or Close().
+			ls.flushMu.Lock()
+			copyErr := copyDirForCrashSim(dataDir, crashDir)
+			ls.flushMu.Unlock()
+			if copyErr != nil {
+				stopReaders.Store(true)
+				readerWG.Wait()
+				t.Fatalf("copyDirForCrashSim: %v", copyErr)
+			}
+			crashCaptured = true
+		}
+	}
+
+	stopReaders.Store(true)
+	readerWG.Wait()
+	close(readerErrCh)
+	for rErr := range readerErrCh {
+		t.Fatalf("concurrent dual-read soak failure: %v", rErr)
+	}
+	if dualReadCount.Load() == 0 {
+		t.Fatal("expected >0 concurrent dual reads during 1k-task soak")
+	}
+
+	// Verify zero non-monotonic writes and zero SQLITE_BUSY errors during live soak.
+	observer.mu.Lock()
+	nonMono, busyErrs, firstWErr, saveCalls := observer.nonMonotonic, observer.busyErrors, observer.firstWriteErr, observer.saveCalls
+	observer.mu.Unlock()
+	if nonMono != 0 || busyErrs != 0 || firstWErr != nil || saveCalls == 0 {
+		t.Fatalf("observer stats: nonMonotonic=%d busyErrors=%d firstWriteErr=%v saveCalls=%d", nonMono, busyErrs, firstWErr, saveCalls)
+	}
+
+	// Verify simulated crash recovery (pre-final-flush WAL replay) yields one consistent state.
+	if !crashCaptured {
+		t.Fatal("crash snapshot was not captured")
+	}
+	crashMgr, err := NewManager(newFakeSwarmLS(), crashDir, crashDir, nil)
+	if err != nil {
+		t.Fatalf("NewManager(crashDir recovery): %v", err)
+	}
+	crashSnap, ok := crashMgr.GetSwarm(sid)
+	if !ok {
+		crashMgr.Close()
+		t.Fatalf("crashMgr.GetSwarm(%s) returned not found", sid)
+	}
+	if err := verifySnapshotConsistent(crashSnap, sid); err != nil {
+		crashMgr.Close()
+		t.Fatalf("crash-recovered snapshot inconsistent: %v", err)
+	}
+	if len(crashSnap.Tasks) < crashAtWave*waveSize {
+		crashMgr.Close()
+		t.Fatalf("crash-recovered tasks = %d, want >= %d", len(crashSnap.Tasks), crashAtWave*waveSize)
+	}
+	crashShStats, err := crashMgr.SwarmShardedStats(sid)
+	if err != nil || crashShStats.TotalTasks < crashAtWave*waveSize {
+		crashMgr.Close()
+		t.Fatalf("crash-recovered sharded stats = (%+v, %v), want >= %d tasks", crashShStats, err, crashAtWave*waveSize)
+	}
+	crashMgr.Close()
+	checkSQLiteIntegrity(t, filepath.Join(crashDir, "swarms", sid, "nexum.db"))
+	checkSQLiteIntegrity(t, filepath.Join(crashDir, "swarms", sid, "sharded_goals.db"))
+
+	// Graceful final flush & reload of all 1,000 tasks.
+	mgr.FlushDirty()
+	mgr.Close()
+	mgrClosed = true
+
+	checkSQLiteIntegrity(t, mainDBPath)
+	checkSQLiteIntegrity(t, shardedDBPath)
+
+	reloadedMgr, err := NewManager(newFakeSwarmLS(), dataDir, dataDir, nil)
+	if err != nil {
+		t.Fatalf("NewManager(reload 1k): %v", err)
+	}
+	defer reloadedMgr.Close()
+
+	reloadedSnap, ok := reloadedMgr.GetSwarm(sid)
+	if !ok {
+		t.Fatalf("reloadedMgr.GetSwarm(%s) returned not found", sid)
+	}
+	if err := verifySnapshotConsistent(reloadedSnap, sid); err != nil {
+		t.Fatalf("reloaded 1k snapshot inconsistent: %v", err)
+	}
+	if len(reloadedSnap.Tasks) != totalTasks || len(reloadedSnap.TaskOrder) != totalTasks {
+		t.Fatalf("reloaded tasks=%d order=%d, want %d", len(reloadedSnap.Tasks), len(reloadedSnap.TaskOrder), totalTasks)
+	}
+	if len(reloadedSnap.Members) != 1+batchWorkers {
+		t.Fatalf("reloaded members=%d, want %d", len(reloadedSnap.Members), 1+batchWorkers)
+	}
+	for i := 0; i < totalTasks; i++ {
+		tn := fmt.Sprintf("soak-t%04d", i)
+		if reloadedSnap.Tasks[tn] == nil {
+			t.Fatalf("missing reloaded task %q", tn)
+		}
+	}
+	reloadedShStats, err := reloadedMgr.SwarmShardedStats(sid)
+	if err != nil || !reloadedShStats.Enabled || reloadedShStats.TotalTasks != totalTasks {
+		t.Fatalf("reloaded SwarmShardedStats = (%+v, %v), want Enabled=true TotalTasks=%d", reloadedShStats, err, totalTasks)
+	}
+
+	afterTel := telemetry.Default().Nexum.Snapshot()
+	if afterTel.FlushDirty.Count <= beforeTel.FlushDirty.Count {
+		t.Fatalf("expected FlushDirty telemetry count > %d, got %d", beforeTel.FlushDirty.Count, afterTel.FlushDirty.Count)
+	}
+	if afterTel.FlushDirtyErrors != beforeTel.FlushDirtyErrors {
+		t.Fatalf("unexpected FlushDirtyErrors during 1k soak: before=%d after=%d", beforeTel.FlushDirtyErrors, afterTel.FlushDirtyErrors)
 	}
 }

@@ -19,6 +19,7 @@ import (
 const (
 	childRollupDomain            = "nectere/rollup/v1"
 	sealedRationaleHashDomain    = "nectere/sealed-rationale/v1"
+	taskLifecycleReceiptDomain   = "nectere.task_lifecycle.v1"
 	maxRollupV1Members           = 1000
 	maxRollupV1JSONBytes         = 64 << 10 // 64 KiB inline v1 cap
 	maxRollupV2DecompressedBytes = 4 << 20  // 4 MiB zip-bomb guard
@@ -409,5 +410,121 @@ func VerifyReleasedRationalesInput(name string, in ReleasedRationalesVerifyInput
 
 	item.Verified = true
 	item.Detail = fmt.Sprintf("verified=%d reveal_authors=%v", len(in.Rationales), in.RevealRationaleAuthors)
+	return item
+}
+
+// VerifyEvidenceProtocolInput verifies one Nexum ProtocolBundle offline via
+// nex.VerifyProtocolBundle with canonical caching.
+func VerifyEvidenceProtocolInput(name string, in EvidenceProtocolVerifyInput) ProofCheckItem {
+	item := ProofCheckItem{Kind: "evidence_protocol", Name: name}
+	var phase string
+	var verified bool
+	var cacheKey string
+	var cacheCost int64
+	if d, sz, ok := verifierCanonicalDigest(in.Bundle); ok {
+		cacheKey = verifierCacheKey("pv_evidence_protocol/v1", []byte(d), []byte(in.ExpectedProtocolID), []byte(in.ExpectedHead))
+		cacheCost = sz + 128
+		if raw, hit := defaultVerifierProofCache.get(cacheKey); hit {
+			if p, ok := raw.(string); ok {
+				phase = p
+				verified = true
+			}
+		}
+	}
+	if !verified {
+		view, err := nex.VerifyProtocolBundle(in.Bundle, in.ExpectedProtocolID, in.ExpectedHead)
+		if err != nil {
+			item.Error = err.Error()
+			return item
+		}
+		phase = view.Phase
+		if cacheKey != "" {
+			defaultVerifierProofCache.put(cacheKey, phase, cacheCost)
+		}
+	}
+	item.Verified = true
+	item.Detail = fmt.Sprintf("phase=%s", phase)
+	return item
+}
+
+// VerifyTaskLifecycleReceiptInput verifies one signed TaskLifecycleReceipt
+// offline under taskLifecycleReceiptDomain using strictly the caller-supplied
+// external trust anchor map (never self-claimed bundle authorities).
+func VerifyTaskLifecycleReceiptInput(name string, in LifecycleReceiptVerifyInput) ProofCheckItem {
+	item := ProofCheckItem{Kind: "task_lifecycle", Name: name}
+	r := in.Receipt
+	if len(in.TrustedAuthorities) == 0 {
+		item.Error = "offline lifecycle receipt verification requires explicit non-empty trusted_lifecycle_authorities"
+		return item
+	}
+	if r.Version != 1 {
+		item.Error = fmt.Sprintf("unsupported lifecycle receipt version %d", r.Version)
+		return item
+	}
+	if strings.TrimSpace(r.SwarmID) == "" || strings.TrimSpace(r.TaskName) == "" ||
+		strings.TrimSpace(r.FromStatus) == "" || strings.TrimSpace(r.Actor) == "" {
+		item.Error = "lifecycle receipt missing required identity or transition fields"
+		return item
+	}
+	if wantSwarm := strings.TrimSpace(in.ExpectedSwarmID); wantSwarm != "" && r.SwarmID != wantSwarm {
+		item.Error = fmt.Sprintf("lifecycle receipt swarm_id %q does not match bundle %q", r.SwarmID, wantSwarm)
+		return item
+	}
+	switch r.ToStatus {
+	case "skipped", "cancelled", "superseded", "bypassed":
+	default:
+		item.Error = fmt.Sprintf("invalid lifecycle receipt to_status %q", r.ToStatus)
+		return item
+	}
+	if r.ToStatus == "superseded" && len(r.SupersededBy) == 0 {
+		item.Error = "superseded lifecycle receipt requires non-empty superseded_by"
+		return item
+	}
+	if r.Timestamp.IsZero() {
+		item.Error = "lifecycle receipt missing timestamp"
+		return item
+	}
+	if err := r.AuthorityPub.Validate(); err != nil {
+		item.Error = fmt.Sprintf("invalid lifecycle receipt authority_pub: %v", err)
+		return item
+	}
+	if r.AuthorityPubID == "" || r.AuthorityPub.ID() != r.AuthorityPubID {
+		item.Error = fmt.Sprintf("lifecycle receipt authority_pub_id %q does not match authority_pub.ID() %q", r.AuthorityPubID, r.AuthorityPub.ID())
+		return item
+	}
+	trustedPub, ok := in.TrustedAuthorities[r.AuthorityPubID]
+	if !ok {
+		item.Error = fmt.Sprintf("lifecycle receipt signer @%s (%s) is not in trusted authority set", r.Actor, r.AuthorityPubID)
+		return item
+	}
+	if err := trustedPub.Validate(); err != nil {
+		item.Error = fmt.Sprintf("invalid trusted authority key %q: %v", r.AuthorityPubID, err)
+		return item
+	}
+	if trustedPub.ID() != r.AuthorityPubID ||
+		!slices.Equal(trustedPub.Signing, r.AuthorityPub.Signing) ||
+		!slices.Equal(trustedPub.Encryption, r.AuthorityPub.Encryption) {
+		item.Error = fmt.Sprintf("lifecycle receipt authority_pub for %s does not match trusted authority key", r.AuthorityPubID)
+		return item
+	}
+	sigHex := strings.TrimSpace(r.Signature)
+	if sigHex == "" {
+		item.Error = "lifecycle receipt missing signature"
+		return item
+	}
+	sig, err := hex.DecodeString(sigHex)
+	if err != nil || len(sig) == 0 {
+		item.Error = fmt.Sprintf("invalid lifecycle receipt signature hex: %v", err)
+		return item
+	}
+	pre := r
+	pre.Signature = ""
+	pre.SupersededBy = slices.Clone(r.SupersededBy)
+	if err := nex.Verify(trustedPub, taskLifecycleReceiptDomain, pre, sig); err != nil {
+		item.Error = fmt.Sprintf("lifecycle receipt signature verification failed: %v", err)
+		return item
+	}
+	item.Verified = true
+	item.Detail = fmt.Sprintf("transition=%s->%s actor=%s", r.FromStatus, r.ToStatus, r.Actor)
 	return item
 }

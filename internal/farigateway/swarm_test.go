@@ -3,14 +3,17 @@
 package farigateway
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -333,4 +336,98 @@ func TestRevokedSenderStopsHandshake(t *testing.T) {
 	f.revoke()
 	socket := runPair(t, f.receive, nil)
 	clientAt(t, socket).expect(t, openMsg("text"), "error")
+}
+
+func TestSwarmReceiverLongPollAvoidsPollingChurn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	f := newSwarmFixture(t)
+
+	// Wrap the real sidecar HTTP server with a counting proxy to verify that
+	// waiting for a delayed reply issues a single wait_seconds long-poll read.
+	orig := f.receive.(*swarmSidecar)
+	targetURL := orig.SidecarURL
+	var readCalls atomic.Int32
+	var sawWaitSeconds atomic.Bool
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		var req struct {
+			Name      string         `json:"name"`
+			Arguments map[string]any `json:"arguments"`
+		}
+		if json.Unmarshal(body, &req) == nil && req.Name == "nex_fari" && req.Arguments["action"] == "read" {
+			readCalls.Add(1)
+			if ws, ok := req.Arguments["wait_seconds"].(float64); ok && ws >= 1 {
+				sawWaitSeconds.Store(true)
+			}
+		}
+		fwd, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL+r.URL.RequestURI(), bytes.NewReader(body))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		fwd.Header = r.Header.Clone()
+		resp, err := http.DefaultClient.Do(fwd)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		for k, vals := range resp.Header {
+			for _, v := range vals {
+				w.Header().Add(k, v)
+			}
+		}
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, resp.Body)
+	}))
+	defer proxy.Close()
+	orig.SidecarURL = proxy.URL
+
+	type result struct {
+		text string
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		text, err := f.receive.Deliver(ctx, Request{Format: "text", Tokens: encodeText("long poll check")})
+		done <- result{text, err}
+	}()
+
+	// Wait until the gateway sends its utterance, then pause 200ms before replying.
+	// With 250ms polling this would take multiple reads; with wait_seconds it takes 1.
+	var sent swarm.FariFrame
+	for sent.ID == "" {
+		res, err := f.peerCall(ctx, map[string]any{"action": "read", "wait_seconds": 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Frames) > 0 {
+			sent = res.Frames[0]
+		}
+	}
+	time.Sleep(200 * time.Millisecond)
+	repliedAt := time.Now()
+	if _, err := f.peerCall(ctx, map[string]any{
+		"action": "send", "kind": "refer", "reply_to": sent.ID, "text": "instant wake",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := <-done
+	if got.err != nil || got.text != "instant wake" {
+		t.Fatalf("unexpected deliver result: %+v", got)
+	}
+	if !sawWaitSeconds.Load() {
+		t.Fatal("gateway did not pass wait_seconds on nex_fari read")
+	}
+	if reads := readCalls.Load(); reads != 1 {
+		t.Fatalf("expected 1 long-poll read call, got %d", reads)
+	}
+	if wake := time.Since(repliedAt); wake > 500*time.Millisecond {
+		t.Fatalf("long-poll gateway woke slowly: %v", wake)
+	}
 }

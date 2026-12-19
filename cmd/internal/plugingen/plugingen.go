@@ -7,7 +7,9 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -47,10 +49,12 @@ type RawAgentJSON struct {
 		RelativePath string `json:"relative_path"`
 	} `json:"config_path"`
 	CommandSpec *struct {
-		Command  string   `json:"command"`
-		Binary   string   `json:"binary"`
-		Args     []string `json:"args"`
-		Protocol string   `json:"protocol"`
+		Command        string            `json:"command"`
+		Binary         string            `json:"binary"`
+		Args           []string          `json:"args"`
+		Env            map[string]string `json:"env,omitempty"`
+		Protocol       string            `json:"protocol"`
+		TimeoutSeconds int               `json:"timeout_seconds,omitempty"`
 	} `json:"command_spec"`
 }
 
@@ -61,6 +65,9 @@ type rawAgentFrontmatter struct {
 	MainAgent               bool     `yaml:"mainAgent"`
 	Subagent                bool     `yaml:"subagent"`
 	Hidden                  bool     `yaml:"hidden"`
+	CommandExecutionPolicy  string   `yaml:"commandExecutionPolicy"`
+	InheritCustomizations   bool     `yaml:"inheritCustomizations"`
+	InheritMCP              bool     `yaml:"inheritMcp"`
 	DefaultRole             string   `yaml:"default_role"`
 	QuotaClass              string   `yaml:"quota_class"`
 	DefaultPermissionPolicy string   `yaml:"default_permission_policy"`
@@ -93,17 +100,25 @@ type PromptSection struct {
 
 // AgentSpec describes a discovered LLM or executable agent under agents/.
 type AgentSpec struct {
+	Slug                    string
 	Name                    string
 	Description             string
 	RawAgentJSON            []byte
+	RawAgentMD              []byte
+	Body                    string
 	ConfiguredModel         string
 	MainAgent               bool
 	Subagent                bool
 	Hidden                  bool
+	CommandExecutionPolicy  string
+	InheritCustomizations   bool
+	InheritMCP              bool
 	IsExecutable            bool
 	ExecCommand             string
 	ExecArgs                []string
+	ExecEnv                 map[string]string
 	ExecProtocol            string
+	ExecTimeoutSeconds      int
 	DefaultRole             string
 	QuotaClass              string
 	DefaultPermissionPolicy string
@@ -155,6 +170,7 @@ type RewriteProfile struct {
 
 var (
 	rePublicGoogleModel = regexp.MustCompile(`\b(?:flash-lite|flash-next|pro-next|pro-high|pro-max|opus-(?:low|medium|high|max)|anthropic-3p|3p-wtu-daily|google-flash-lite|google-flash|google-pro)\b`)
+	reXMLComment        = regexp.MustCompile(`(?s)[ \t]*<!--.*?-->[ \t]*\n?`)
 	hostLeakPattern     = regexp.MustCompile(strings.Join([]string{
 		`\b(?:flash-lite|flash-next|pro-next|pro-high|pro-max|opus-(?:low|medium|high|max)|anthropic-3p|3p-wtu-daily|google-flash-lite|google-flash|google-pro)\b`,
 		`\b(?:read_file|write_file|edit_file|replace_file_content|multi_replace_file_content|write_to_file|run_command|search_web|skill_search|send_message|invoke_subagent|define_subagent|manage_subagents|ask_question|update_focus|update_steps|manage_task|call_mcp_tool|swarm_manage)\b`,
@@ -297,12 +313,18 @@ func loadSingleAgent(repoRoot, slug string) (AgentSpec, error) {
 			name = slug
 		}
 		spec := AgentSpec{
+			Slug:                    slug,
 			Name:                    name,
 			Description:             NormalizeSingleLine(fm.Description),
+			RawAgentMD:              rawMD,
+			Body:                    strings.TrimSpace(body),
 			ConfiguredModel:         strings.TrimSpace(fm.Model),
 			MainAgent:               fm.MainAgent,
 			Subagent:                fm.Subagent,
 			Hidden:                  fm.Hidden,
+			CommandExecutionPolicy:  strings.ToLower(strings.TrimSpace(fm.CommandExecutionPolicy)),
+			InheritCustomizations:   fm.InheritCustomizations,
+			InheritMCP:              fm.InheritMCP,
 			DefaultRole:             strings.TrimSpace(fm.DefaultRole),
 			QuotaClass:              strings.TrimSpace(fm.QuotaClass),
 			DefaultPermissionPolicy: strings.TrimSpace(fm.DefaultPermissionPolicy),
@@ -321,8 +343,8 @@ func loadSingleAgent(repoRoot, slug string) (AgentSpec, error) {
 		if spec.DefaultRole == "" {
 			spec.DefaultRole = inferDefaultRole(spec)
 		}
-		if body = strings.TrimSpace(body); body != "" {
-			spec.PromptSections = append(spec.PromptSections, PromptSection{Content: body})
+		if spec.Body != "" {
+			spec.PromptSections = append(spec.PromptSections, PromptSection{Content: spec.Body})
 		}
 		return spec, nil
 	}
@@ -336,6 +358,7 @@ func loadSingleAgent(repoRoot, slug string) (AgentSpec, error) {
 		name = slug
 	}
 	spec := AgentSpec{
+		Slug:                    slug,
 		Name:                    name,
 		Description:             NormalizeSingleLine(aj.Description),
 		RawAgentJSON:            rawJSON,
@@ -351,7 +374,14 @@ func loadSingleAgent(repoRoot, slug string) (AgentSpec, error) {
 		spec.IsExecutable = true
 		spec.ExecCommand = firstNonEmpty(aj.CommandSpec.Command, aj.CommandSpec.Binary)
 		spec.ExecArgs = slices.Clone(aj.CommandSpec.Args)
+		if len(aj.CommandSpec.Env) > 0 {
+			spec.ExecEnv = make(map[string]string, len(aj.CommandSpec.Env))
+			for k, v := range aj.CommandSpec.Env {
+				spec.ExecEnv[k] = v
+			}
+		}
 		spec.ExecProtocol = strings.TrimSpace(aj.CommandSpec.Protocol)
+		spec.ExecTimeoutSeconds = aj.CommandSpec.TimeoutSeconds
 		if spec.DefaultRole == "" {
 			spec.DefaultRole = inferDefaultRole(spec)
 		}
@@ -401,11 +431,41 @@ func loadSingleAgent(repoRoot, slug string) (AgentSpec, error) {
 				}
 			}
 		}
+	} else {
+		// Incorporate supplemental Peer Workspace Bus section from agents_portable if present.
+		if rawMD, err := os.ReadFile(filepath.Join(repoRoot, "agents_portable", slug, "agent.md")); err == nil {
+			_, portableBody := SplitYAMLFrontmatter(string(rawMD))
+			if extra := ExtractSupplementalPortableSections(strings.TrimSpace(portableBody), spec.RenderSections(nil)); extra != "" {
+				spec.PromptSections = append(spec.PromptSections, PromptSection{Content: extra})
+			}
+		}
+	}
+	if spec.Body == "" && len(spec.PromptSections) > 0 {
+		spec.Body = strings.Join(spec.RenderSections(nil), "\n\n")
 	}
 	if spec.DefaultRole == "" {
 		spec.DefaultRole = inferDefaultRole(spec)
 	}
 	return spec, nil
+}
+
+// ExtractSupplementalPortableSections extracts the Peer Workspace Bus section
+// from a portable agent.md when not already present in existing prompt sections.
+func ExtractSupplementalPortableSections(portableBody string, existing []string) string {
+	const marker = "## Peer Workspace Bus"
+	idx := strings.Index(portableBody, marker)
+	if idx < 0 {
+		return ""
+	}
+	if strings.Contains(strings.Join(existing, "\n"), marker) {
+		return ""
+	}
+	return strings.TrimSpace(portableBody[idx:])
+}
+
+// IsMutatingBuiltinTool reports whether a built-in tool name can modify files or run commands.
+func IsMutatingBuiltinTool(name string) bool {
+	return isMutatingBuiltinTool(name)
 }
 
 func isMutatingBuiltinTool(name string) bool {
@@ -810,6 +870,213 @@ func NormalizeTrailingNewline(raw []byte) []byte {
 // NormalizeSingleLine collapses whitespace into single spaces.
 func NormalizeSingleLine(s string) string {
 	return strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
+}
+
+// ResolveMetaAndVersion loads root plugin.json / .runtime_version metadata and
+// resolves the effective version (preferring versionOverride when non-empty).
+func ResolveMetaAndVersion(repoRoot, versionOverride string) (RootPluginMeta, string, error) {
+	meta, err := LoadRootPluginMeta(repoRoot)
+	if err != nil {
+		return RootPluginMeta{}, "", err
+	}
+	version := strings.TrimSpace(versionOverride)
+	if version == "" {
+		version = meta.Version
+	}
+	if version == "" {
+		return RootPluginMeta{}, "", errors.New("missing plugin version in .runtime_version and plugin.json")
+	}
+	return meta, version, nil
+}
+
+// CountAgentKinds counts LLM agents vs Style #3 executable agents.
+func CountAgentKinds(agents []AgentSpec) (llmCount, execCount int) {
+	for _, a := range agents {
+		if a.IsExecutable {
+			execCount++
+		} else {
+			llmCount++
+		}
+	}
+	return llmCount, execCount
+}
+
+// SanitizeSVGComments strips XML comments from raw SVG bytes and trims outer whitespace.
+func SanitizeSVGComments(raw []byte) []byte {
+	return bytes.TrimSpace(reXMLComment.ReplaceAll(raw, nil))
+}
+
+// AddAdaptedSkillReferences reads every *.md file under
+// <repoRoot>/skills/nectere/references/, transforms its content via adapt, and
+// writes it into files under skills/nectere/references/<name>.
+func AddAdaptedSkillReferences(repoRoot string, files map[string][]byte, adapt func(name, raw string) string) error {
+	refDir := filepath.Join(repoRoot, "skills", "nectere", "references")
+	entries, err := os.ReadDir(refDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("read skills/nectere/references: %w", err)
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(refDir, e.Name()))
+		if err != nil {
+			return fmt.Errorf("read skills/nectere/references/%s: %w", e.Name(), err)
+		}
+		adapted := string(raw)
+		if adapt != nil {
+			adapted = adapt(e.Name(), adapted)
+		}
+		files[filepath.ToSlash(filepath.Join("skills", "nectere", "references", e.Name()))] = []byte(adapted)
+	}
+	return nil
+}
+
+// AddTreeFiles walks srcRoot deterministically and copies every regular file
+// into dst under dstPrefix/<rel>. Missing srcRoot is ignored cleanly.
+func AddTreeFiles(dst map[string][]byte, srcRoot, dstPrefix string) error {
+	if _, err := os.Stat(srcRoot); os.IsNotExist(err) {
+		return nil
+	}
+	return filepath.WalkDir(srcRoot, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if strings.HasPrefix(d.Name(), ".") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasPrefix(d.Name(), ".") {
+			return nil
+		}
+		rel, err := filepath.Rel(srcRoot, p)
+		if err != nil {
+			return err
+		}
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		dst[filepath.ToSlash(filepath.Join(dstPrefix, rel))] = raw
+		return nil
+	})
+}
+
+// RenderMarkdownFrontmatter encodes frontmatter as 2-space-indented YAML
+// delimited by --- lines followed by trimmed body and a single trailing newline.
+func RenderMarkdownFrontmatter(frontmatter any, body string) ([]byte, error) {
+	var fmBuf bytes.Buffer
+	enc := yaml.NewEncoder(&fmBuf)
+	enc.SetIndent(2)
+	if err := enc.Encode(frontmatter); err != nil {
+		return nil, err
+	}
+	if err := enc.Close(); err != nil {
+		return nil, err
+	}
+	var out bytes.Buffer
+	out.WriteString("---\n")
+	out.Write(bytes.TrimRight(fmBuf.Bytes(), "\n"))
+	out.WriteString("\n---\n\n")
+	out.WriteString(strings.TrimSpace(body))
+	out.WriteByte('\n')
+	return out.Bytes(), nil
+}
+
+// SyncBundleDir either checks outDir against files (when check is true) or
+// writes files and prunes stale managed entries (when check is false).
+func SyncBundleDir(outDir string, files map[string][]byte, managedDirs []string, check bool) error {
+	if check {
+		return CheckDir(outDir, files, managedDirs)
+	}
+	return WriteDir(outDir, files, managedDirs)
+}
+
+// SortedKeys returns the sorted keys of a generated file map.
+func SortedKeys(m map[string][]byte) []string {
+	return sortedKeys(m)
+}
+
+// FirstNonEmpty returns the first trimmed non-empty string in vals.
+func FirstNonEmpty(vals ...string) string {
+	return firstNonEmpty(vals...)
+}
+
+// FormatTOMLBasicString encodes s as a double-quoted single-line TOML basic string.
+func FormatTOMLBasicString(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch r {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		default:
+			if r < 0x20 || r == 0x7f {
+				fmt.Fprintf(&b, `\u%04X`, r)
+			} else {
+				b.WriteRune(r)
+			}
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+// FormatTOMLMultilineBasicString encodes s as a triple-quoted TOML multiline basic string.
+func FormatTOMLMultilineBasicString(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	var b strings.Builder
+	b.WriteString("\"\"\"\n")
+	runQuotes := 0
+	for _, r := range s {
+		if r == '"' {
+			runQuotes++
+			if runQuotes == 3 {
+				b.WriteString(`\"`)
+				runQuotes = 0
+				continue
+			}
+			b.WriteByte('"')
+			continue
+		}
+		runQuotes = 0
+		switch r {
+		case '\\':
+			b.WriteString(`\\`)
+		case '\n':
+			b.WriteByte('\n')
+		case '\t':
+			b.WriteByte('\t')
+		default:
+			if r < 0x20 || r == 0x7f {
+				fmt.Fprintf(&b, `\u%04X`, r)
+			} else {
+				b.WriteRune(r)
+			}
+		}
+	}
+	if !strings.HasSuffix(s, "\n") {
+		b.WriteByte('\n')
+	}
+	if strings.HasSuffix(s, "\"") {
+		b.WriteString("\\\n")
+	}
+	b.WriteString("\"\"\"")
+	return b.String()
 }
 
 func sortedKeys(m map[string][]byte) []string {

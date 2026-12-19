@@ -9,7 +9,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/WillBeebe/nectere/internal/mcp"
 	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
 )
 
 type preInvHookPayload struct {
@@ -68,6 +70,10 @@ func TestHookUICache_BoundedLRUEviction(t *testing.T) {
 }
 
 func TestHandleHookPreInvocation_UserMarkdownSwarmPillAndDedup(t *testing.T) {
+	t.Setenv(mcp.EnvSidecarHost, "")
+	t.Setenv("NECTERE_MODEL_PROFILE_FILE", "")
+	t.Cleanup(modelprofile.SetActiveForTest(modelprofile.PublicDefault()))
+
 	wsDir := t.TempDir()
 	h := newServerTestHarness(t, true, func(c *Config) { c.LS, c.Token = &stubLS{}, "tok-hooks-ui" })
 	ts := mustLiveServer(t, h.Handler)
@@ -109,6 +115,10 @@ func TestHandleHookPreInvocation_UserMarkdownSwarmPillAndDedup(t *testing.T) {
 }
 
 func TestHandleHookPreInvocation_AttentionDeepLinkAndFiltering(t *testing.T) {
+	t.Setenv(mcp.EnvSidecarHost, "")
+	t.Setenv("NECTERE_MODEL_PROFILE_FILE", "")
+	t.Cleanup(modelprofile.SetActiveForTest(modelprofile.PublicDefault()))
+
 	h := newServerTestHarness(t, true, func(c *Config) { c.LS, c.Token = &attentionStubLS{}, "tok-hooks-attn" })
 	ts := mustLiveServer(t, h.Handler)
 	coordConv := "conv-attn-coord"

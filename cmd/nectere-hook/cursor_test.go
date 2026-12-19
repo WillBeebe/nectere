@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -480,4 +481,79 @@ func TestHostAliasesRegistration(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+func TestCursorHooksJSON_PreToolUseNarrowMatcherAndBeforeSubmitPrompt(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "cursor", "hooks", "hooks.json"))
+	if err != nil {
+		t.Fatalf("read cursor/hooks/hooks.json: %v", err)
+	}
+	var cfg struct {
+		Hooks map[string][]struct {
+			Command string `json:"command"`
+			Matcher string `json:"matcher"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf("unmarshal cursor hooks.json: %v", err)
+	}
+	hookReq(t, len(cfg.Hooks["beforeSubmitPrompt"]) > 0, "beforeSubmitPrompt hook must remain configured")
+	pre := cfg.Hooks["preToolUse"]
+	hookReq(t, len(pre) == 1 && pre[0].Matcher != "", "preToolUse must have narrow matcher, got %+v", pre)
+	re, err := regexp.Compile("^(?:" + pre[0].Matcher + ")$")
+	if err != nil {
+		t.Fatalf("invalid preToolUse matcher regex %q: %v", pre[0].Matcher, err)
+	}
+	for _, skip := range []string{"Read", "Bash", "Shell", "Write", "Edit"} {
+		hookReq(t, !re.MatchString(skip), "preToolUse matcher %q must exclude non-MCP tool %q", pre[0].Matcher, skip)
+	}
+	for _, match := range []string{"MCP:nex_workspace", "mcp__nectere__nex_board_post", "nex_wait"} {
+		hookReq(t, re.MatchString(match), "preToolUse matcher %q must match %q", pre[0].Matcher, match)
+	}
+}
+
+func TestCursorBeforeSubmitPrompt_InjectsDeltaAndAdvisories(t *testing.T) {
+	baseDir, rtPath := setupHookEnv(t)
+	wsDir := filepath.Join(t.TempDir(), "ws")
+	_ = os.MkdirAll(wsDir, 0o700)
+	convID := "cur-bsp-1"
+	sidecarToken := "cur-bsp-tok"
+
+	var preInvMu sync.Mutex
+	var preInvDeny bool
+	port, _, _ := startCustomHookListener(t, func(path, token string, req map[string]any) (int, map[string]any) {
+		if path != "/api/hooks/pre-invocation" {
+			return 404, map[string]any{"error": "unexpected"}
+		}
+		preInvMu.Lock()
+		deny := preInvDeny
+		preInvMu.Unlock()
+		if deny {
+			return 200, map[string]any{"decision": "deny", "reason": "lease held elsewhere"}
+		}
+		return 200, map[string]any{
+			"hookSpecificOutput": map[string]any{"additionalContext": "<nectere_board_delta head_seq=3/>"},
+		}
+	})
+	writeRuntimeJSON(t, rtPath, activeconv.RuntimeInfo{Port: port, Token: sidecarToken})
+	if err := activeconv.WriteConvMeta(baseDir, convID, activeconv.Meta{
+		SwarmID:     "swm-bsp",
+		MemberName:  "@w1",
+		BoardSeq:    3,
+		LastSeenSeq: 1,
+	}); err != nil {
+		t.Fatalf("WriteConvMeta: %v", err)
+	}
+	appendCursorAdvisory(convID, "[Nectere] peer modified pkg/a.go")
+
+	out, code := handleHookWithFormatAndExit(hookFormatCursor, "beforeSubmitPrompt", []byte(`{"conversation_id":"`+convID+`","workspace_roots":["`+wsDir+`"],"prompt":"continue"}`))
+	hookReq(t, code == 0 && out["continue"] == true, "expected continue:true, got code=%d out=%v", code, out)
+	ac, _ := out["additional_context"].(string)
+	hookReq(t, strings.Contains(ac, "peer modified pkg/a.go") && strings.Contains(ac, "<nectere_board_delta head_seq=3/>"), "expected advisory + delta in beforeSubmitPrompt additional_context, got %q", ac)
+
+	preInvMu.Lock()
+	preInvDeny = true
+	preInvMu.Unlock()
+	denyOut, denyCode := handleHookWithFormatAndExit(hookFormatCursor, "beforeSubmitPrompt", []byte(`{"conversation_id":"`+convID+`","workspace_roots":["`+wsDir+`"],"prompt":"continue"}`))
+	hookReq(t, denyCode == 2 && denyOut["continue"] == false && denyOut["user_message"] == "lease held elsewhere", "expected deny output, got code=%d out=%v", denyCode, denyOut)
 }

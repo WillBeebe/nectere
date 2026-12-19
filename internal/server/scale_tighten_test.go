@@ -613,6 +613,12 @@ globalThis.IntersectionObserver = class {
   unobserve() {}
   disconnect() {}
 };
+const roCallbacks = [];
+globalThis.ResizeObserver = class {
+  constructor(cb) { this.cb = cb; roCallbacks.push(cb); }
+  observe() {}
+  disconnect() {}
+};
 globalThis.MutationObserver = class {
   observe() {}
   disconnect() {}
@@ -620,6 +626,7 @@ globalThis.MutationObserver = class {
 globalThis.getComputedStyle = () => ({ getPropertyValue: () => '#38bdf8' });
 
 let glDraws = 0;
+let glLostCount = 0;
 function makeMockGL() {
   return {
     VERTEX_SHADER: 1, FRAGMENT_SHADER: 2, COMPILE_STATUS: 3, LINK_STATUS: 4,
@@ -639,7 +646,7 @@ function makeMockGL() {
     uniform1i: () => {}, uniform1f: () => {}, uniform2f: () => {}, uniform3f: () => {},
     uniform4f: () => {}, uniform4fv: () => {},
     drawArrays: () => { glDraws += 1; },
-    getExtension: () => ({ loseContext: () => {} }),
+    getExtension: () => ({ loseContext: () => { glLostCount += 1; } }),
   };
 }
 
@@ -750,17 +757,18 @@ assert(glDraws === drawsAtOcclude && gyro2dDraws === gyroAtOcclude, 'no draws ma
 assert(lg.getPerfStats().backingW > 0, 'backing store kept during 2000ms grace before release');
 advanceClock(1100);
 assert(lg.getPerfStats().backingW === 0 && lg.getPerfStats().backingH === 0, 'backing store must release after 2000ms occlusion');
+assert(surface.children[0]?.style?.display === 'none', 'released backdrop canvas must be hidden (display:none) to avoid white/broken WebGL placeholder');
 
 // 4) Un-occluding restores backing store and resumes backdrop + gyro.
 emitWin('message', { source: fakeParent, data: { type: 'aux-visibility', payload: { visible: true } } });
 assert(htmlEl.getAttribute('data-host-occluded') === null, 'visible=true must clear data-host-occluded');
 assert(htmlEl.getAttribute('data-ui-paused') === null, 'visible=true must clear data-ui-paused');
 assert(N.visibility.isPaused() === false, 'visible=true must unpause');
-assert(lg.getPerfStats().backingW > 0, 'backing store must reallocate on resume');
+assert(lg.getPerfStats().backingW > 0 && surface.children[0]?.style?.display !== 'none', 'backing store must reallocate and unhide on resume');
 while (rafQueue.length) flushNextRaf();
 assert(glDraws > drawsAtOcclude && gyro2dDraws > gyroAtOcclude, 'draws must resume after un-occlude');
 
-// 5) Window blur uses 2000ms grace; focus cancels early; full blur pauses + releases after another 2000ms.
+// 5) Window blur uses 2000ms grace; focus cancels early; full blur stops animation while keeping visible canvases frozen (no blanking/context loss), and subsequent occlusion still releases.
 emitWin('blur');
 advanceClock(1000);
 assert(N.visibility.isPaused() === false, 'blur must not pause before 2000ms grace');
@@ -771,10 +779,42 @@ assert(N.visibility.isPaused() === false, 'focus must cancel pending blur pause 
 emitWin('blur');
 advanceClock(2100);
 assert(N.visibility.isBlurred() === true && N.visibility.isPaused() === true, 'blur must pause after 2000ms');
+const drawsAtBlur = glDraws;
+const gyroAtBlur = gyro2dDraws;
+const lostAtBlur = glLostCount;
+advanceClock(3000);
+while (rafQueue.length) flushNextRaf();
+assert(glDraws === drawsAtBlur && gyro2dDraws === gyroAtBlur, 'no animation draws may occur while blurred');
+assert(glLostCount === lostAtBlur, 'visible blur must not call WEBGL_lose_context');
+assert(lg.getPerfStats().backingW > 0 && surface.children[0]?.style?.display !== 'none', 'visible blurred backdrop must stay painted and frozen instead of releasing/blanking');
+assert(gyroCv.width > 0 && gyroCv.height > 0, 'visible blurred gyro badge must stay painted instead of disappearing');
+// ResizeObserver while blurred must keep frozen canvas intact (1 static redraw if size changed, no loseContext, no animation loop).
+surface.clientWidth = 960;
+surface.clientHeight = 640;
+for (const cb of roCallbacks) cb();
+assert(glLostCount === lostAtBlur && lg.getPerfStats().backingW > 0 && surface.children[0]?.style?.display !== 'none', 'resize while blurred must not release/hide backdrop');
+assert(glDraws === drawsAtBlur + 1, 'resize while blurred must redraw one static frame for new size');
+assert(rafQueue.length === 0, 'resize while blurred must not restart animation loop');
+// Transitioning from blurred -> occluded must still notify subscribers and release backing store + hide canvas.
+emitWin('message', { source: fakeParent, data: { type: 'aux-visibility', payload: { occluded: true } } });
 advanceClock(2100);
-assert(lg.getPerfStats().backingW === 0, 'blurred backdrop must release backing store after 2000ms grace');
+assert(lg.getPerfStats().backingW === 0 && surface.children[0]?.style?.display === 'none', 'occluding a blurred pane must release backing store and hide canvas');
+assert(glLostCount === lostAtBlur + 1, 'occluding a blurred pane must call WEBGL_lose_context');
+assert(gyroCv.width === 0 && gyroCv.height === 0, 'occluding a blurred pane must release gyro buffers');
+emitWin('message', { source: fakeParent, data: { type: 'aux-visibility', payload: { visible: true } } });
+assert(N.visibility.isPaused() === false && lg.getPerfStats().backingW > 0 && surface.children[0]?.style?.display !== 'none', 'un-occluding must immediately resume and reallocate');
+while (rafQueue.length) flushNextRaf();
+assert(glDraws > drawsAtBlur + 1 && gyro2dDraws > gyroAtBlur, 'draws must resume after un-occluding from blurred+occluded');
+
+// Blur -> focus directly resumes animation seamlessly without reallocating.
+emitWin('blur');
+advanceClock(2100);
+const drawsBeforeFocus = glDraws;
+const gyroBeforeFocus = gyro2dDraws;
 emitWin('focus');
-assert(N.visibility.isPaused() === false && lg.getPerfStats().backingW > 0, 'focus must immediately resume and reallocate');
+assert(N.visibility.isPaused() === false && lg.getPerfStats().backingW > 0, 'focus must immediately resume');
+while (rafQueue.length) flushNextRaf();
+assert(glDraws > drawsBeforeFocus && gyro2dDraws > gyroBeforeFocus, 'focus must resume animation draws');
 
 // 6) Gyro stops completely when zero canvases are visible (visCount === 0).
 N.gyro.registerCanvas(gyroCv, 'pro-next', 24, 1, { inViewport: false });

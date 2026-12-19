@@ -340,6 +340,12 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 		DownstreamCount:      fanOut,
 		ReadOnly:             rec.ReadOnly,
 	}
+	// Evaluate complexity from the TASK's own signals (rec.CostTier, OwnedPaths,
+	// multi-package radius, keywords, DDP, fan-out), never inheriting the member's
+	// current model CostTier (which would block intentional start step-downs on pro-next workers).
+	compIn := TaskStartComplexityInputFromPromptInput(in)
+	compIn.CostTier = rec.CostTier
+	complexity := AssessTaskStartComplexity(compIn)
 	canonicalTaskName := rec.Name
 	ls.mu.RUnlock()
 
@@ -372,6 +378,9 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 	var ucParts []string
 	ucParts = append(ucParts, fmt.Sprintf("dag_depth=%d/%d critical_path=%t(rem=%d) fan_out=%d(trans=%d) ddp_prior=%+d",
 		dagDepth, swarmDepth, onCritPath, critRemain, fanOut, transFanOut, ddpPrior))
+	if len(complexity.Signals) > 0 {
+		ucParts = append(ucParts, fmt.Sprintf("start_complexity=%s(%s)", complexity.EffectiveCostTier, strings.Join(complexity.Signals, ",")))
+	}
 	if len(contractSnippets) > 0 {
 		if len(contractSnippets) > 5 {
 			contractSnippets = contractSnippets[:5]
@@ -394,9 +403,11 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 
 	c.syncUsageTrackerBaselineOffLock(ctx, curConvID)
 
-	if len(modelsSnap) == 0 && c.mgr.ls != nil {
+	if c.mgr.ls != nil {
 		mCtx, mCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-		modelsSnap, _ = fetchBucketCatalog(mCtx, c.mgr.ls, c.mgr.bucketCtrl, "")
+		if fresh, _ := fetchBucketCatalog(mCtx, c.mgr.ls, c.mgr.bucketCtrl, driverModelProfile(c.mgr.ls)); len(fresh) > 0 {
+			modelsSnap = fresh
+		}
 		mCancel()
 	}
 
@@ -433,8 +444,14 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 	}
 
 	chosenProfile, chosenConf, hasChoice := res.ChoiceAnswer("start_profile")
+	curFam := inferModelFamily(curLabel, curEnum, curRequested)
+	primaryHeadroomOK := c.primaryRank3HeadroomOK(modelsSnap, driverModelProfile(c.mgr.ls), curFam, memQuotaClass, memRole)
 	if !hasChoice || chosenProfile == "" {
-		chosenProfile = baseProfile
+		if complexity.HasStrongComplexitySignals && primaryHeadroomOK {
+			chosenProfile = complexity.Profile
+		} else {
+			chosenProfile = baseProfile
+		}
 		chosenConf = res.Observation.Confidence
 	}
 	initDiff, _, _, _ := res.ScoreAnswer("initial_difficulty")
@@ -459,6 +476,21 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 		}
 		curRank := InferModelCostRank(curLabel, curEnum, curRequested)
 		floorRank := annealMinRank(taskCostTier)
+		// Pre-claim task_start_router complexity signals take precedence ahead of
+		// Headroom x TTR so genuinely complex/critical tasks start on rank >= 3
+		// whenever primary quota headroom >= ComplexDemoteFloorPct() (default 20%).
+		if complexity.HasStrongComplexitySignals && primaryHeadroomOK {
+			effMinRank := complexity.MinRank
+			if maxRank > 0 && effMinRank > maxRank {
+				effMinRank = maxRank
+			}
+			if effMinRank > floorRank {
+				floorRank = effMinRank
+			}
+			if isBelowRank3StartProfile(chosenProfile) {
+				chosenProfile = complexity.Profile
+			}
+		}
 		if dec, ok := selectStartProfileRung(tReq, cat, cpGroup, chosenProfile, isRework, floorRank, curRank); ok &&
 			!strings.EqualFold(dec.Enum, curEnum) {
 			if routing.PassesRankFloor(curRank, dec.CostRank, floorRank) {
@@ -471,6 +503,10 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 		}
 	}
 
+	notes := fmt.Sprintf("ddp_prior=%+d depth=%d/%d fan_out=%d", ddpPrior, dagDepth, swarmDepth, fanOut)
+	if len(complexity.Signals) > 0 {
+		notes += " complexity=" + strings.Join(complexity.Signals, ",")
+	}
 	prep := &startRouterPrepared{
 		SwarmID:           swarmID,
 		TaskName:          canonicalTaskName,
@@ -484,7 +520,7 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 		StartProfile:      chosenProfile,
 		BaselineProfile:   baseProfile,
 		StartDecisionID:   res.DecisionID,
-		Notes:             fmt.Sprintf("ddp_prior=%+d depth=%d/%d fan_out=%d", ddpPrior, dagDepth, swarmDepth, fanOut),
+		Notes:             notes,
 		Target:            target,
 		EvaluatedAt:       c.nowUTC(),
 		TaskGen:           taskGen,
@@ -735,4 +771,246 @@ func countMidTaskSwitches(switches []decisions.TaperSwitchEvent) int {
 		}
 	}
 	return n
+}
+
+// TaskStartComplexityInput captures task-level complexity signals evaluated by
+// pre-claim task_start_router ahead of Headroom x TTR scoring.
+type TaskStartComplexityInput struct {
+	CostTier             string
+	Role                 string
+	Purpose              string
+	AcceptanceCriteria   string
+	OwnedPaths           []string
+	ReadPaths            []string
+	GraphDifficultyPrior int
+	DownstreamCount      int
+	ReadOnly             bool
+}
+
+// TaskStartComplexity summarizes the deterministic pre-claim task complexity assessment.
+type TaskStartComplexity struct {
+	Profile                    string
+	EffectiveCostTier          string
+	Signals                    []string
+	MinRank                    int
+	DistinctOwnedPackages      int
+	Score                      int
+	ForceRank3                 bool
+	HasStrongComplexitySignals bool
+}
+
+// TaskStartComplexityInputFromPromptInput builds TaskStartComplexityInput from TaskStartRouterInput.
+func TaskStartComplexityInputFromPromptInput(in decisions.TaskStartRouterInput) TaskStartComplexityInput {
+	return TaskStartComplexityInput{
+		CostTier:             in.CostTier,
+		Role:                 in.Role,
+		Purpose:              in.Purpose,
+		AcceptanceCriteria:   in.AcceptanceCriteria,
+		OwnedPaths:           in.OwnedPaths,
+		ReadPaths:            in.ReadPaths,
+		GraphDifficultyPrior: in.GraphDifficultyPrior,
+		DownstreamCount:      in.DownstreamCount,
+		ReadOnly:             in.ReadOnly,
+	}
+}
+
+var (
+	startComplexityConcurrencyTokens = []string{"concurrent", "concurrency", "goroutine", "mutex", "rwmutex", "atomic", "deadlock", "data race", "race-free", "synchroniz", "lock-free"}
+	startComplexitySQLiteTokens      = []string{"sqlite", "wal ", "wal-mode", "transaction", "schema migration", "sharded"}
+	startComplexityCryptoTokens      = []string{"crypto", "paillier", "ed25519", "ecdsa", "hmac", "sha256", "zero-knowledge", "encrypt", "decrypt"}
+	startComplexitySplitTokens       = []string{"cut-vertex", "articulation", "narrow-waist", "min-width", "bottleneck", "cross-package", "multi-package", "refactor"}
+)
+
+func containsAnyComplexityToken(text string, tokens []string) bool {
+	for _, tok := range tokens {
+		if strings.Contains(text, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+// AssessTaskStartComplexity deterministically scores pre-claim task complexity from
+// cost_tier, len(owned_paths), multi-package blast radius, concurrency/SQLite/crypto/split
+// signals, and GraphDifficultyPrior ahead of Headroom x TTR quota scoring.
+func AssessTaskStartComplexity(in TaskStartComplexityInput) TaskStartComplexity {
+	tier := NormalizeCostTier(in.CostTier)
+	ownedCount := len(in.OwnedPaths)
+	pkgCount := countDistinctPathDirs(in.OwnedPaths)
+	text := strings.ToLower(in.Purpose + " " + in.AcceptanceCriteria)
+
+	var signals []string
+	score := 0
+	var techMatches int
+
+	if tier == CostTierCritical {
+		signals = append(signals, "cost_tier:critical")
+		score += 4
+	} else if tier == CostTierComplex {
+		signals = append(signals, "cost_tier:complex")
+		score += 2
+	}
+
+	if !in.ReadOnly {
+		if ownedCount >= 5 {
+			signals = append(signals, fmt.Sprintf("owned_paths:%d", ownedCount))
+			score += 3
+		} else if ownedCount >= 3 {
+			signals = append(signals, fmt.Sprintf("owned_paths:%d", ownedCount))
+			score += 2
+		}
+		if pkgCount >= 3 {
+			signals = append(signals, fmt.Sprintf("multi_pkg:%d", pkgCount))
+			score += 3
+		} else if pkgCount >= 2 {
+			signals = append(signals, fmt.Sprintf("multi_pkg:%d", pkgCount))
+			score += 2
+		}
+		if containsAnyComplexityToken(text, startComplexityConcurrencyTokens) {
+			signals = append(signals, "signal:concurrency")
+			score += 2
+			techMatches++
+		}
+		if containsAnyComplexityToken(text, startComplexitySQLiteTokens) {
+			signals = append(signals, "signal:sqlite")
+			score += 2
+			techMatches++
+		}
+		if containsAnyComplexityToken(text, startComplexityCryptoTokens) {
+			signals = append(signals, "signal:crypto")
+			score += 2
+			techMatches++
+		}
+		if containsAnyComplexityToken(text, startComplexitySplitTokens) ||
+			(strings.Contains(text, "split") && (strings.Contains(text, "dag") || strings.Contains(text, "task") || strings.Contains(text, "contract"))) {
+			signals = append(signals, "signal:split")
+			score += 2
+			techMatches++
+		}
+	}
+
+	if in.GraphDifficultyPrior >= 2 {
+		signals = append(signals, fmt.Sprintf("ddp:%+d", in.GraphDifficultyPrior))
+		score += 3
+	} else if in.GraphDifficultyPrior == 1 {
+		signals = append(signals, "ddp:+1")
+		score += 2
+	}
+	if in.DownstreamCount >= DefaultPlanLintCutVertexMinDownstream {
+		signals = append(signals, fmt.Sprintf("downstream:%d", in.DownstreamCount))
+		score++
+	}
+
+	hasStrong := !in.ReadOnly && (tier == CostTierCritical || ownedCount >= 3 || pkgCount >= 2 || techMatches > 0 ||
+		in.GraphDifficultyPrior >= 1 || (tier == CostTierComplex && in.DownstreamCount >= DefaultPlanLintCutVertexMinDownstream))
+
+	out := TaskStartComplexity{
+		Signals:                    signals,
+		DistinctOwnedPackages:      pkgCount,
+		Score:                      score,
+		HasStrongComplexitySignals: hasStrong,
+	}
+
+	switch {
+	case in.ReadOnly && tier != CostTierCritical && in.GraphDifficultyPrior < 2:
+		if tier == CostTierComplex {
+			out.EffectiveCostTier = CostTierComplex
+			out.Profile = "reasoning_high"
+			out.MinRank = 3
+		} else {
+			out.EffectiveCostTier = CostTierTrivial
+			out.Profile = "lite_mechanical"
+			out.MinRank = 1
+		}
+	case tier == CostTierCritical || in.GraphDifficultyPrior >= 2 ||
+		(!in.ReadOnly && score >= 5 && (tier == CostTierComplex || pkgCount >= 3 || techMatches >= 2)):
+		out.EffectiveCostTier = CostTierCritical
+		out.Profile = "frontier_heavy"
+		out.MinRank = 4
+		out.ForceRank3 = true
+	case tier == CostTierComplex || hasStrong || score >= 2:
+		out.EffectiveCostTier = CostTierComplex
+		out.Profile = "reasoning_high"
+		out.MinRank = 3
+		out.ForceRank3 = true
+	case tier == CostTierTrivial:
+		out.EffectiveCostTier = CostTierTrivial
+		out.Profile = "lite_mechanical"
+		out.MinRank = 1
+	default:
+		out.EffectiveCostTier = CostTierStandard
+		out.Profile = "fast_standard"
+		out.MinRank = 2
+	}
+	return out
+}
+
+func isBelowRank3StartProfile(profile string) bool {
+	return profile == "fast_standard" || profile == "lite_mechanical"
+}
+
+func (c *dynamicModelController) primaryRank3HeadroomOK(
+	models []lsclient.ModelInfo,
+	profileName, memberFamily, quotaClass, role string,
+) bool {
+	floorPct := ComplexDemoteFloorPct()
+	if c == nil || c.mgr == nil || (len(models) == 0 && c.mgr.bucketCtrl == nil) {
+		return true
+	}
+	if len(models) == 0 && c.mgr.bucketCtrl != nil {
+		models = c.mgr.bucketCtrl.ModelsSnapshot()
+	}
+	if len(models) == 0 {
+		return true
+	}
+	eval := buildCascadeEvalContextWithProfile(models, c.mgr.bucketCtrl, c.mgr.CongestionSnapshot(), c.nowUTC(), profileName)
+	usesReserve := UsesVerifierReserve(quotaClass, role)
+	wantFamily := strings.TrimSpace(memberFamily)
+	bestKnownPct := -1.0
+	anyUnknown := false
+	for _, m := range models {
+		if m.Disabled {
+			continue
+		}
+		rank := 0
+		if eval.prof != nil {
+			rank = eval.prof.inferCostRank(m.Label, m.ModelEnum, "")
+		} else {
+			rank = InferModelCostRank(m.Label, m.ModelEnum, "")
+		}
+		if rank < 3 {
+			continue
+		}
+		if wantFamily != "" && !strings.EqualFold(eval.familyOfModel(m), wantFamily) {
+			continue
+		}
+		if eval.cong.IsDegraded(m.ModelEnum, m.Label) {
+			continue
+		}
+		bv := eval.bucketOfModel(m)
+		if bv == nil {
+			anyUnknown = true
+			continue
+		}
+		if !usesReserve && bv.verifierReserveActive {
+			continue
+		}
+		if bv.expired || bv.frozen || bv.recent429s >= 2 {
+			continue
+		}
+		if !bv.quotaKnown {
+			anyUnknown = true
+			continue
+		}
+		if bv.quotaPct > bestKnownPct {
+			bestKnownPct = bv.quotaPct
+		}
+	}
+	if bestKnownPct >= 0 {
+		return bestKnownPct >= floorPct
+	}
+	if anyUnknown {
+		return true
+	}
+	return false
 }

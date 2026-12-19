@@ -1,6 +1,9 @@
 package swarm
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -9,6 +12,8 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/decisions"
+	"github.com/WillBeebe/nectere/internal/lsclient"
+	swarmruntime "github.com/WillBeebe/nectere/internal/swarm/runtime"
 )
 
 func TestMarkWait_FlushesDeferredWakeAfterPrevReadSeqAndPreservesCursor(t *testing.T) {
@@ -655,4 +660,78 @@ func TestClaimTask_EnforcesSingleActiveLeaseUnlessAllowMultiLease(t *testing.T) 
 	close(start)
 	wg.Wait()
 	wantEq(t, okCount.Load(), int32(1), "strictly 1 concurrent claim may succeed for w-5")
+}
+
+func TestWaitLiveness_ReconcileRespectsWakeRouterPreconditionBackoff(t *testing.T) {
+	var attempts atomic.Int32
+	var block atomic.Bool
+	block.Store(true)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if block.Load() {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"code":"failed_precondition","message":"failed_precondition: cannot send message: there is an ongoing battle in this conversation"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+
+	client := lsclient.New(srv.URL, "tok")
+	h := newFastHarness(t, withStoppedWatchdog())
+	h.mgr.waker.SetPreconditionBackoffForTests(180*time.Millisecond, 600*time.Millisecond)
+
+	f := h.initSwarm("conv-coord-waker-backoff", "WakeRouter Precond Backoff",
+		"Verify Manager collectWatchdogSnapshot and reconcilePendingWake share WakeRouter precondition backoff state",
+		func(r *InitSwarmRequest) { r.AutoDispatch = boolPtr(false) })
+	w1 := f.spawn("w1", RoleWorker, "")
+	h.ls.setStatus(w1.ConversationID, "CASCADE_RUN_STATUS_IDLE")
+	h.mgr.waker.SetHostDelivery(func(ctx context.Context, _ swarmruntime.WakeObservation, p lsclient.SendMessageParams) error {
+		return client.SendUserCascadeMessage(ctx, p)
+	})
+
+	ls := f.live()
+	ls.mu.Lock()
+	mutateMemberForTest(ls, w1.Name, func(m *MemberRecord) {
+		m.State = MemberStateWaiting
+		m.WaitingExplicit = true
+		m.PendingWakeSeq = 9
+		m.LastReadSeq = 0
+		m.LastWokenSeq = 0
+	})
+	ls.mu.Unlock()
+
+	h.mgr.waker.ScheduleEvent(wakeRequest{
+		swarmID: f.id, memberName: w1.Name, convID: w1.ConversationID,
+		seq: 9, reason: "test backoff", urgent: true, commitment: true,
+	})
+	waitFor(t, 3*time.Second, "WakeRouter precondition backoff recorded", func() bool {
+		return attempts.Load() >= 1 && h.mgr.waker.IsPrecondBackedOff(w1.ConversationID, 9)
+	})
+
+	before := attempts.Load()
+	_, pendingWakes, _, _, _ := h.mgr.collectWatchdogSnapshotWithWaitingTimeout(time.Minute, time.Minute, time.Minute)
+	wantTrue(t, !slices.ContainsFunc(pendingWakes, func(pw pendingWakeMember) bool {
+		return pw.swarmID == f.id && pw.memberName == w1.Name && pw.pendingWakeSeq == 9
+	}), "collectWatchdogSnapshot must omit w1 while WakeRouter precondition backoff active: %+v", pendingWakes)
+
+	h.mgr.reconcilePendingWake(pendingWakeMember{swarmID: f.id, memberName: w1.Name, convID: w1.ConversationID, pendingWakeSeq: 9})
+	time.Sleep(40 * time.Millisecond)
+	wantEq(t, attempts.Load(), before, "reconcilePendingWake must not hit LS while precondition-backed-off")
+
+	block.Store(false)
+	waitFor(t, 2*time.Second, "WakeRouter precondition backoff window expires", func() bool {
+		return !h.mgr.waker.IsPrecondBackedOff(w1.ConversationID, 9)
+	})
+	_, pendingWakes, _, _, _ = h.mgr.collectWatchdogSnapshotWithWaitingTimeout(time.Minute, time.Minute, time.Minute)
+	wantTrue(t, slices.ContainsFunc(pendingWakes, func(pw pendingWakeMember) bool {
+		return pw.swarmID == f.id && pw.memberName == w1.Name && pw.pendingWakeSeq == 9
+	}), "collectWatchdogSnapshot should include w1 after backoff expiry: %+v", pendingWakes)
+
+	h.mgr.reconcilePendingWake(pendingWakeMember{swarmID: f.id, memberName: w1.Name, convID: w1.ConversationID, pendingWakeSeq: 9})
+	waitFor(t, 2*time.Second, "reconcilePendingWake delivers after backoff expiry", func() bool {
+		return attempts.Load() > before
+	})
 }

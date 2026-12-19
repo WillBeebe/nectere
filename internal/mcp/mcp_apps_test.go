@@ -15,12 +15,13 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
 )
 
 func TestToolDefinitions_EagerAlwaysLoadAndMCPApps(t *testing.T) {
 	defs := ToolDefinitions()
-	if len(defs) != 34 {
-		t.Fatalf("expected 34 tools, got %d", len(defs))
+	if len(defs) != 35 {
+		t.Fatalf("expected 35 tools, got %d", len(defs))
 	}
 
 	wantEager := map[string]bool{
@@ -134,6 +135,10 @@ func TestToolDefinitions_EagerAlwaysLoadAndMCPApps(t *testing.T) {
 }
 
 func TestMCPAppResources_ListReadAndContentContracts(t *testing.T) {
+	t.Setenv(EnvSidecarHost, "")
+	t.Setenv("NECTERE_MODEL_PROFILE_FILE", "")
+	t.Cleanup(modelprofile.SetActiveForTest(modelprofile.PublicDefault()))
+
 	defs := MCPAppResourceDefinitions()
 	if len(defs) != 3 {
 		t.Fatalf("expected 3 MCP App resources, got %d", len(defs))

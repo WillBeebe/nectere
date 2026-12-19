@@ -361,4 +361,177 @@ func TestBlackboardHashChainAndAncestorQuery_ManagerLineageAndPromote(t *testing
 	}
 }
 
+func TestCollab_PriorSplitCalibrationCap512Bytes(t *testing.T) {
+	f := newCollabFix(t, false, 2)
+	ls := f.live()
+
+	// 1. Calibration between 221 and 512 bytes must NOT be truncated at the old 220-byte cap.
+	midTail := "TAIL_MARKER_AT_350B"
+	midBody := strings.Repeat("x", 350-len(midTail)) + midTail
+	midRec := &TaskRecord{
+		PriorSplitGeneration:  1,
+		PriorSplitApprovers:   []string{"v1"},
+		PriorSplitCalibration: midBody,
+	}
+	ls.mu.Lock()
+	midFormatted := ls.formatSplitCalibrationForWitnessLocked(midRec, "v1")
+	nonApproverFormatted := ls.formatSplitCalibrationForWitnessLocked(midRec, "v2")
+	ls.mu.Unlock()
+	wantContains(t, midFormatted, midTail, "350B PriorSplitCalibration preserved without 220B truncation")
+	wantEq(t, nonApproverFormatted, "", "dissenter does not receive split calibration")
+
+	// 2. Calibration >512 bytes must be truncated cleanly at <=512 bytes (UTF-8 safe).
+	longBody := strings.Repeat("a", 510) + "é" + strings.Repeat("z", 120) // 'é' is 2 UTF-8 bytes (510+2=512)
+	longRec := &TaskRecord{
+		PriorSplitGeneration:  2,
+		PriorSplitApprovers:   []string{"v1"},
+		PriorSplitCalibration: longBody,
+	}
+	ls.mu.Lock()
+	longFormatted := ls.formatSplitCalibrationForWitnessLocked(longRec, "v1")
+	ls.mu.Unlock()
+	const prefix = " [WITNESS CALIBRATION from prior split verdict gen 2: "
+	const suffix = " — verify every cited defect is resolved before approving]"
+	wantTrue(t, strings.HasPrefix(longFormatted, prefix) && strings.HasSuffix(longFormatted, suffix), "unexpected calibration wrapper: %q", longFormatted)
+	extracted := strings.TrimSuffix(strings.TrimPrefix(longFormatted, prefix), suffix)
+	wantEq(t, len(extracted), 512, "truncated PriorSplitCalibration byte length")
+	wantTrue(t, strings.HasSuffix(extracted, "é"), "512B boundary preserved multi-byte rune cleanly")
+
+	// 3. Multi-byte boundary crossing byte 512 does not split the rune.
+	splitRuneBody := strings.Repeat("b", 511) + "é" + strings.Repeat("z", 20)
+	splitRuneRec := &TaskRecord{
+		PriorSplitGeneration:  3,
+		PriorSplitApprovers:   []string{"v1"},
+		PriorSplitCalibration: splitRuneBody,
+	}
+	ls.mu.Lock()
+	splitFormatted := ls.formatSplitCalibrationForWitnessLocked(splitRuneRec, "v1")
+	ls.mu.Unlock()
+	extractedSplit := strings.TrimSuffix(strings.TrimPrefix(splitFormatted, " [WITNESS CALIBRATION from prior split verdict gen 3: "), suffix)
+	wantEq(t, len(extractedSplit), 511, "multi-byte rune crossing 512B backed off cleanly")
+}
+
+func TestWorkSpecDefect_ImmediateCoordinatorWakeWithoutWaitingAllWitnesses(t *testing.T) {
+	for _, autoSettle := range []bool{true, false} {
+		mode := "manual"
+		if autoSettle {
+			mode = "autosettle"
+		}
+		t.Run(mode, func(t *testing.T) {
+			f := newCollabFix(t, autoSettle, 2)
+			w1 := f.spawn("w1", RoleWorker, "flash-next")
+			v1 := f.spawn("v1", RoleVerifier, "claude-sonnet-4-5", parked)
+			v2 := f.spawn("v2", RoleVerifier, "gemini-2.5-pro", parked)
+
+			f.task("t_spec", "Contradictory spec task", func(r *CreateTaskRequest) {
+				r.Witnesses = []string{v1.Name, v2.Name}
+				r.DissentPolicy = "block"
+			})
+			f.claim("t_spec", w1.Name)
+			f.report(w1.Name, "t_spec", "Spec requires mutually exclusive outputs", func(r *ReportWorkRequest) {
+				r.Outcome = nex.WorkSpecDefect
+				r.Summary = "Contradictory requirements A and B"
+			})
+
+			// Drain report-time coordinator wake, park coordinator, then have ONLY 1 of 2 witnesses review (Dissent=false).
+			waitFor(t, 2*time.Second, "initial report wake to coordinator", func() bool {
+				return strings.Contains(strings.Join(f.ls.sentPrompts(f.coordConv), "\n"), "specification_defect_reported")
+			})
+			_, err := f.mgr.MarkWait(f.id, f.coordConv, WakeModeEvents)
+			noErr(t, err, "park coordinator")
+			coordBefore := len(f.ls.sentFor(f.coordConv))
+
+			rev1 := f.review(v1.Name, "t_spec", false, "Confirmed: requirements A and B are mutually exclusive")
+			wantEq(t, len(rev1.Reviews), 1, "only 1/2 witnesses reviewed so far")
+			wantEq(t, rev1.Generation, uint64(1), "WorkSpecDefect must not blindly auto-rework")
+
+			// Coordinator MUST wake immediately on witness 1/2 review without waiting for v2!
+			waitFor(t, 2*time.Second, "immediate coordinator wake on 1/2 WorkSpecDefect review", func() bool {
+				sent := f.ls.sentFor(f.coordConv)
+				if len(sent) <= coordBefore {
+					return false
+				}
+				for _, m := range sent[coordBefore:] {
+					if strings.Contains(m.Prompt, "SPEC DEFECT RENEGOTIATION") && strings.Contains(m.Prompt, "t_spec") {
+						return true
+					}
+				}
+				return false
+			})
+
+			if autoSettle {
+				board, bErr := f.mgr.ReadBoardWithOptions(ReadBoardOptions{
+					SwarmID:      f.id,
+					CallerConvID: f.coordConv,
+					Actions:      []string{"spec_defect_routed"},
+				})
+				noErr(t, bErr, "ReadBoardWithOptions(spec_defect_routed)")
+				wantTrue(t, len(board.Entries) >= 1, "expected spec_defect_routed entry immediately after 1/2 witness review")
+
+				// Second witness finishing later must leave a single deduplicated renegotiate attention entry.
+				f.review(v2.Name, "t_spec", false, "Also confirmed spec contradiction")
+				renegAttnCount := 0
+				for _, ev := range f.state().Attention {
+					if ev.TaskName == "t_spec" && ev.Kind == EscalationKindSpecDefectRenegotiate {
+						renegAttnCount++
+					}
+				}
+				wantEq(t, renegAttnCount, 1, "deduplicated spec_defect_renegotiate attention across 2 witnesses")
+			}
+		})
+	}
+}
+
+func TestBlackboardSignedPutAndVerify(t *testing.T) {
+	f := newCollabFix(t, false, 1)
+	w1 := f.spawn("w1", RoleWorker, "")
+	w2 := f.spawn("w2", RoleWorker, "")
+
+	signedEntry, err := f.mgr.PutBlackboardEntry(f.h.ctx, PutBlackboardRequest{
+		SwarmID:      f.id,
+		CallerConvID: w1.ConversationID,
+		Kind:         BlackboardKindContract,
+		Domain:       "auth",
+		Files:        []string{"./internal/auth/token.go"},
+		Title:        "Signed JWT contract",
+		Body:         "Tokens must expire within 15m",
+		Signed:       true,
+	})
+	noErr(t, err, "PutBlackboardEntry(signed=true)")
+	wantTrue(t, signedEntry.SignerPublicID == w1.PublicID && len(signedEntry.Signature) > 0, "expected signer pubID and signature: %+v", signedEntry)
+
+	ls := f.live()
+	ls.mu.RLock()
+	pubW1, ok1, err1 := ls.vault.PublicKey("w1")
+	pubW2, ok2, err2 := ls.vault.PublicKey("w2")
+	ls.mu.RUnlock()
+	wantTrue(t, err1 == nil && ok1 && err2 == nil && ok2, "expected vault public keys")
+
+	noErr(t, VerifyBlackboardEntrySignature(*signedEntry, pubW1), "VerifyBlackboardEntrySignature valid")
+	wantErr(t, VerifyBlackboardEntrySignature(*signedEntry, pubW2), "mismatch")
+
+	tampered := cloneBlackboardEntry(*signedEntry)
+	tampered.Body = "Tokens never expire"
+	wantErr(t, VerifyBlackboardEntrySignature(tampered, pubW1), "signature")
+
+	// Unsigned entry still works cleanly without signer fields and passes chain check.
+	unsignedEntry, err := f.mgr.PutBlackboardEntry(f.h.ctx, PutBlackboardRequest{
+		SwarmID:      f.id,
+		CallerConvID: w2.ConversationID,
+		Kind:         BlackboardKindFinding,
+		Domain:       "auth",
+		Title:        "Unsigned finding",
+		Body:         "Legacy callers omit signed",
+	})
+	noErr(t, err, "PutBlackboardEntry(signed=false)")
+	wantTrue(t, unsignedEntry.SignerPublicID == "" && len(unsignedEntry.Signature) == 0, "unsigned entry should have empty signature fields")
+	wantErr(t, VerifyBlackboardEntrySignature(*unsignedEntry, pubW2), "not signed")
+
+	entries, err := f.mgr.QueryBlackboard(QueryBlackboardRequest{SwarmID: f.id, CallerConvID: f.coordConv})
+	noErr(t, err, "QueryBlackboard")
+	noErr(t, VerifyBlackboardChain(entries, f.id), "VerifyBlackboardChain")
+	wantEq(t, len(entries), 2, "expected 2 blackboard entries")
+	noErr(t, VerifyBlackboardEntrySignature(entries[0], pubW1), "queried signed entry verifies")
+}
+
 var _ lsclient.API = (*fakeSwarmLS)(nil)

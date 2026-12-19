@@ -2,6 +2,8 @@ package swarm
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +19,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/swarm/collaboration"
 	"github.com/WillBeebe/nectere/internal/swarm/reviewpolicy"
 	statebackend "github.com/WillBeebe/nectere/internal/swarm/state/backend"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 const (
@@ -400,7 +403,7 @@ func (ls *liveSwarm) formatSplitCalibrationForWitnessLocked(rec *TaskRecord, wit
 		return ""
 	}
 	return fmt.Sprintf(" [WITNESS CALIBRATION from prior split verdict gen %d: %s — verify every cited defect is resolved before approving]",
-		rec.PriorSplitGeneration, truncateText(rec.PriorSplitCalibration, 220))
+		rec.PriorSplitGeneration, truncateText(rec.PriorSplitCalibration, 512))
 }
 
 // PutBlackboardRequest appends one hash-chained typed blackboard record to a swarm.
@@ -418,6 +421,7 @@ type PutBlackboardRequest struct {
 	EvidenceRef     string   `json:"evidence_ref,omitempty"`
 	PromoteToParent bool     `json:"promote_to_parent,omitempty"`
 	NotifyChannel   string   `json:"notify_channel,omitempty"`
+	Signed          bool     `json:"signed,omitempty"`
 }
 
 // QueryBlackboardRequest filters blackboard entries across a swarm and its ancestor chain.
@@ -542,6 +546,11 @@ func (m *Manager) resolvePromoteTarget(depth int, parentSwarmID, parentTaskName,
 	return nil, rd, true, nil
 }
 
+// VerifyBlackboardEntrySignature verifies an entry's Ed25519 signature against pub.
+func VerifyBlackboardEntrySignature(entry BlackboardEntry, pub nex.Public) error {
+	return collaboration.VerifyBlackboardEntrySignature(entry, pub)
+}
+
 // PutBlackboardEntry appends a hash-chained entry to the swarm's typed blackboard.
 // At depth=0 (root swarm without a parent), PromoteToParent emits a soft warning and
 // stores the entry locally rather than failing the request.
@@ -598,12 +607,46 @@ func (m *Manager) PutBlackboardEntryWithWarnings(ctx context.Context, req PutBla
 	if err != nil {
 		return nil, nil, err
 	}
-	stored, err := bb.Put(BlackboardEntry{
-		SwarmID: swarmID, ID: req.ID, Kind: kind, Domain: strings.TrimSpace(req.Domain), Files: req.Files,
+	var normFiles []string
+	for _, f := range req.Files {
+		if norm := normalizeBlackboardFilePath(f); norm != "" {
+			normFiles = append(normFiles, norm)
+		}
+	}
+	entry := BlackboardEntry{
+		SwarmID: swarmID, ID: strings.TrimSpace(req.ID), Kind: kind, Domain: strings.TrimSpace(req.Domain), Files: normFiles,
 		Title: strings.TrimSpace(req.Title), Body: req.Body, Status: status,
 		SupersedesID: strings.TrimSpace(req.SupersedesID), EvidenceRef: strings.TrimSpace(req.EvidenceRef),
-		Author: caller, CreatedAt: m.nowForLineage().UTC(),
-	})
+		Author: caller, CreatedAt: m.nowForLineage().UTC().Round(0),
+	}
+	if req.Signed {
+		if entry.ID == "" {
+			var buf [8]byte
+			if _, rErr := rand.Read(buf[:]); rErr != nil {
+				return nil, nil, fmt.Errorf("blackboard: generate signed entry ID: %w", rErr)
+			}
+			entry.ID = "bb-sig-" + hex.EncodeToString(buf[:])
+		}
+		ls.mu.RLock()
+		mem := ls.aggregate.Member(caller)
+		var (
+			key  nex.Identity
+			pub  nex.Public
+			ok   bool
+			kErr error
+		)
+		if mem != nil && mem.State != MemberStateKilled && ls.vault != nil {
+			key, pub, ok, kErr = ls.memberVaultLocked(caller).Identity(caller)
+		}
+		ls.mu.RUnlock()
+		if kErr != nil || !ok || mem == nil || pub.ID() != mem.PublicID {
+			return nil, nil, errors.New("blackboard: active local signing identity required for signed=true")
+		}
+		if err := collaboration.SignBlackboardEntry(&entry, key, pub); err != nil {
+			return nil, nil, err
+		}
+	}
+	stored, err := bb.Put(entry)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -55,7 +55,7 @@ func (c SwarmConfig) Receiver() (Receiver, error) {
 	}
 	c.SidecarURL = u.String()
 	s := swarmSidecar{c, &http.Client{
-		Timeout:       15 * time.Second,
+		Timeout:       25 * time.Second,
 		Transport:     &http.Transport{IdleConnTimeout: 30 * time.Second}, // No proxies.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}, token, make(chan struct{}, 1)}
@@ -169,7 +169,20 @@ func (s *swarmSidecar) send(ctx context.Context, tokens []uint16) (fari.Frame, e
 func (s *swarmSidecar) wait(ctx context.Context, sent fari.Frame) (string, error) {
 	after, tail := sent.Seq, ""
 	for {
-		frames, err := s.call(ctx, map[string]any{"action": "read", "after_seq": after, "limit": 16})
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		waitSec := 10
+		if dl, ok := ctx.Deadline(); ok {
+			rem := int(math.Ceil(time.Until(dl).Seconds()))
+			if rem < 1 {
+				rem = 1
+			}
+			if rem < waitSec {
+				waitSec = rem
+			}
+		}
+		frames, err := s.call(ctx, map[string]any{"action": "read", "after_seq": after, "limit": 16, "wait_seconds": waitSec})
 		if err != nil {
 			return "", err
 		}
@@ -208,13 +221,6 @@ func (s *swarmSidecar) wait(ctx context.Context, sent fari.Frame) (string, error
 				return "", errors.New("swarm: expected a nonempty text reply")
 			}
 			return text, nil
-		}
-		if len(frames) == 0 {
-			select {
-			case <-ctx.Done():
-				return "", ctx.Err()
-			case <-time.After(250 * time.Millisecond):
-			}
 		}
 	}
 }

@@ -24,16 +24,29 @@ import (
 // A direct conversation is scoped to two enrolled identities and optionally
 // to one Scriptum draft and decision. The board never stores its plaintext.
 type FariRequest struct {
-	Action   string   `json:"action"`
-	Peer     string   `json:"peer"`
-	TaskName string   `json:"task_name"`
-	Decision string   `json:"decision"`
-	Kind     string   `json:"kind"`
-	Tokens   []uint16 `json:"tokens"`
-	Text     string   `json:"text"`
-	ReplyTo  string   `json:"reply_to"`
-	AfterSeq int      `json:"after_seq"`
-	Limit    int      `json:"limit"`
+	Action      string   `json:"action"`
+	Peer        string   `json:"peer"`
+	TaskName    string   `json:"task_name"`
+	Decision    string   `json:"decision"`
+	Kind        string   `json:"kind"`
+	Tokens      []uint16 `json:"tokens"`
+	Text        string   `json:"text"`
+	ReplyTo     string   `json:"reply_to"`
+	AfterSeq    int      `json:"after_seq"`
+	Limit       int      `json:"limit"`
+	UnreadOnly  bool     `json:"unread_only,omitempty"`
+	WaitSeconds int      `json:"wait_seconds,omitempty"`
+}
+
+// FariUnreadThread reports metadata-only unread counts for one private Fari
+// thread. It never includes message plaintext, raw tokens, or frame IDs.
+type FariUnreadThread struct {
+	Peer        string `json:"peer"`
+	TaskName    string `json:"task_name,omitempty"`
+	Decision    string `json:"decision,omitempty"`
+	Count       int    `json:"count"`
+	Acked       int    `json:"acked"`
+	UnreadCount int    `json:"unread_count"`
 }
 
 type FariFrame struct {
@@ -62,18 +75,88 @@ type fariScope = scriptum.FariScope
 var errFariClosed = errors.New("fari: delivery failed, conversation closed")
 
 type conversation struct {
-	id       uint64
-	names    [2]string
-	grants   [2]string
-	stream   [2]*fari.Stream
-	wire     *link.Mesh
-	log      *fariThreadLog // set only for a durable thread
-	ids      []string
-	root     string
-	inFlight int
-	mu       sync.Mutex      // leaf lock; drop before acquiring ls.mu to publish
-	acked    [2]atomic.Int64 // per side, the highest after_seq that member has read from
-	closed   atomic.Bool
+	id          uint64
+	names       [2]string
+	grants      [2]string
+	stream      [2]*fari.Stream
+	wire        *link.Mesh
+	log         *fariThreadLog // set only for a durable thread
+	ids         []string
+	root        string
+	lastPeerSeq [2]int
+	inFlight    int
+	mu          sync.Mutex      // leaf lock; drop before acquiring ls.mu to publish
+	acked       [2]atomic.Int64 // per side, the highest after_seq that member has read from
+	closed      atomic.Bool
+}
+
+var (
+	fariWaitMu     sync.Mutex
+	fariSwarmChans = make(map[*liveSwarm]map[fariScope]chan struct{})
+)
+
+func fariWaitChanLocked(ls *liveSwarm, scope fariScope) chan struct{} {
+	fariWaitMu.Lock()
+	defer fariWaitMu.Unlock()
+	m := fariSwarmChans[ls]
+	if m == nil {
+		m = make(map[fariScope]chan struct{})
+		fariSwarmChans[ls] = m
+	}
+	ch := m[scope]
+	if ch == nil {
+		ch = make(chan struct{})
+		m[scope] = ch
+	}
+	return ch
+}
+
+func notifyFariScope(ls *liveSwarm, scope fariScope) {
+	fariWaitMu.Lock()
+	var ch chan struct{}
+	if m := fariSwarmChans[ls]; m != nil {
+		ch = m[scope]
+		delete(m, scope)
+		if len(m) == 0 {
+			delete(fariSwarmChans, ls)
+		}
+	}
+	fariWaitMu.Unlock()
+	if ch != nil {
+		close(ch)
+	}
+}
+
+func notifyFariDraftOrSwarm(ls *liveSwarm, draft string) {
+	fariWaitMu.Lock()
+	var toClose []chan struct{}
+	if m := fariSwarmChans[ls]; m != nil {
+		for scope, ch := range m {
+			if draft == "" || scope.Draft == draft {
+				toClose = append(toClose, ch)
+				delete(m, scope)
+			}
+		}
+		if len(m) == 0 {
+			delete(fariSwarmChans, ls)
+		}
+	}
+	fariWaitMu.Unlock()
+	for _, ch := range toClose {
+		close(ch)
+	}
+}
+
+func advanceAckedAtomic(acked *[2]atomic.Int64, side int, seq int64) bool {
+	for {
+		prev := acked[side].Load()
+		if seq <= prev {
+			return false
+		}
+		if acked[side].CompareAndSwap(prev, seq) {
+			return true
+		}
+	}
 }
 
 func (c *conversation) close() {
@@ -113,8 +196,10 @@ const (
 	// MaxFariReadBytes bounds the encoded page. MCP includes it as structured
 	// content and as escaped text (at most 2x more), under a 16 MiB reply cap.
 	MaxFariReadBytes = 4 << 20
-	fariPoolWorkers  = 8
-	fariPoolQueue    = min(MaxFariFrames, fari.MaxPoolQueue)
+	// MaxFariWaitSeconds bounds long-poll read waits on a Fari thread.
+	MaxFariWaitSeconds = 30
+	fariPoolWorkers    = 8
+	fariPoolQueue      = min(MaxFariFrames, fari.MaxPoolQueue)
 )
 
 func (m *Manager) getFariPool() (*fari.Pool, error) {
@@ -228,6 +313,7 @@ func (ls *liveSwarm) closeFariLocked(draft string) {
 			thread.close()
 		}
 	}
+	notifyFariDraftOrSwarm(ls, draft)
 	if draft == "" {
 		ls.closeLatentKVLocked()
 	}
@@ -273,6 +359,78 @@ func (ls *liveSwarm) fariInboxLocked(caller *MemberRecord, session RemoteFariSes
 	return res
 }
 
+// fariUnreadThreadsLocked returns metadata-only unread thread summaries for
+// caller without touching message plaintext, tokens, or frame IDs.
+func (ls *liveSwarm) fariUnreadThreadsLocked(caller *MemberRecord, session RemoteFariSession, bridge fariSessionBridge) []FariUnreadThread {
+	var out []FariUnreadThread
+	for scope, c := range ls.fari {
+		if len(c.ids) == 0 {
+			continue
+		}
+		i := slices.Index(scope.Writers[:], caller.PublicID)
+		if i < 0 || c.names[i] != caller.Name || c.grants[i] != session.SessionID {
+			continue
+		}
+		peer := ls.aggregate.Member(c.names[1-i])
+		if other, ok := ls.fariParticipantLocked(bridge, peer); !ok || peer.PublicID != scope.Writers[1-i] || c.grants[1-i] != other.SessionID {
+			continue
+		}
+		acked := int(c.acked[i].Load())
+		if c.lastPeerSeq[i] <= acked || len(c.ids) <= acked {
+			continue
+		}
+		item := FariUnreadThread{
+			Peer:        peer.Name,
+			Decision:    scope.Decision,
+			Count:       len(c.ids),
+			Acked:       acked,
+			UnreadCount: len(c.ids) - acked,
+		}
+		if scope.Draft != "" {
+			if ls.scriptum == nil || ls.scriptum.draftID != scope.Draft {
+				continue
+			}
+			item.TaskName = ls.scriptum.task
+		}
+		out = append(out, item)
+	}
+	slices.SortFunc(out, func(a, b FariUnreadThread) int {
+		if a.Peer != b.Peer {
+			return strings.Compare(a.Peer, b.Peer)
+		}
+		if a.TaskName != b.TaskName {
+			return strings.Compare(a.TaskName, b.TaskName)
+		}
+		return strings.Compare(a.Decision, b.Decision)
+	})
+	return out
+}
+
+// FariUnreadThreads returns metadata-only unread Fari thread summaries for a
+// local swarm member. Never exposes plaintext, tokens, or frame IDs.
+func (m *Manager) FariUnreadThreads(swarmID, callerConvID string) []FariUnreadThread {
+	if m == nil || strings.TrimSpace(callerConvID) == "" {
+		return nil
+	}
+	ls, caller, err := m.resolveSwarmAndMember(swarmID, callerConvID)
+	if err != nil || ls == nil {
+		return nil
+	}
+	_ = m.syncFariThreads(ls)
+	bridge := m.fariSessionBridge()
+	ls.mu.RLock()
+	defer ls.mu.RUnlock()
+	if m.closing.Load() || !ls.active.Load() {
+		return nil
+	}
+	me := ls.aggregate.Member(caller)
+	current, allowed := ls.fariParticipantLocked(bridge, me)
+	if !allowed || current.SessionID != "" || me.ConversationID != callerConvID {
+		return nil
+	}
+	return ls.fariUnreadThreadsLocked(me, RemoteFariSession{}, bridge)
+}
+
 // Fari dispatches signed turns for independent conversations concurrently on
 // the Manager's bounded fari.Pool while keeping each conversation strictly FIFO
 // in its own keyed lane. This entry point accepts local identities only.
@@ -291,6 +449,11 @@ func (m *Manager) fari(ctx context.Context, swarmID, callerConvID string, req Fa
 	}
 	if err := m.syncFariThreads(ls); err != nil {
 		return nil, err
+	}
+	if req.TaskName != "" || req.Decision != "" {
+		if err := m.syncScriptumSession(ls); err != nil {
+			return nil, err
+		}
 	}
 	bridge := m.fariSessionBridge()
 	ls.mu.Lock()
@@ -356,47 +519,114 @@ func (m *Manager) fari(ctx context.Context, swarmID, callerConvID string, req Fa
 	}
 	res := &FariResponse{FariThread: FariThread{Peer: peer.Name, TaskName: req.TaskName, Decision: req.Decision}}
 	if req.Action == "read" {
-		if req.AfterSeq < 0 || req.Limit < 0 || req.Limit > MaxFariReadLimit {
+		if req.AfterSeq < 0 || req.Limit < 0 || req.Limit > MaxFariReadLimit || req.WaitSeconds < 0 || req.WaitSeconds > MaxFariWaitSeconds {
 			ls.mu.Unlock()
-			return nil, fmt.Errorf("fari: expected nonnegative after_seq and limit up to %d", MaxFariReadLimit)
+			return nil, fmt.Errorf("fari: expected nonnegative after_seq, limit up to %d, and wait_seconds up to %d", MaxFariReadLimit, MaxFariWaitSeconds)
 		}
-		if c == nil || len(c.ids) == 0 {
+		var deadline time.Time
+		if req.WaitSeconds > 0 {
+			deadline = time.Now().Add(time.Duration(req.WaitSeconds) * time.Second)
+		}
+		for {
+			start := 0
+			if c != nil {
+				if req.UnreadOnly {
+					start = min(max(req.AfterSeq, int(c.acked[side].Load())), len(c.ids))
+				} else {
+					start = min(req.AfterSeq, len(c.ids))
+				}
+			}
+			var cursor *fariThreadLog
+			if c != nil && advanceAckedAtomic(&c.acked, side, int64(start)) {
+				cursor = c.log
+			}
+			hasFrames := c != nil && start < len(c.ids)
+			if hasFrames {
+				res.Root, res.Count = c.root, len(c.ids)
+				limit := req.Limit
+				if limit == 0 {
+					limit = DefaultFariReadLimit
+				}
+				ids := slices.Clone(c.ids[start:min(start+limit, len(c.ids))])
+				stream := c.stream[side]
+				unreadLog := c.log
+				ls.mu.Unlock()
+				if cursor != nil {
+					cursor.saveAcked(&c.acked)
+				}
+				page, err := res.readPage(ctx, stream, ids)
+				if err != nil {
+					return page, err
+				}
+				if session.SessionID != "" || recipient.SessionID != "" {
+					// A large read can outlive its grant. Check both enrollments again
+					// after assembling the page and before releasing any private tokens.
+					ls.mu.Lock()
+					from, fromOK := ls.fariParticipantLocked(bridge, ls.aggregate.Member(caller))
+					to, toOK := ls.fariParticipantLocked(bridge, ls.aggregate.Member(peer.Name))
+					valid := !m.closing.Load() && ls.active.Load() && ls.fari[scope] == c && !c.closed.Load() &&
+						fromOK && toOK && from == session && to == recipient
+					ls.mu.Unlock()
+					if !valid {
+						return nil, errFariClosed
+					}
+				}
+				if req.UnreadOnly && len(page.Frames) > 0 {
+					lastSeq := int64(page.Frames[len(page.Frames)-1].Seq)
+					if advanceAckedAtomic(&c.acked, side, lastSeq) && unreadLog != nil {
+						unreadLog.saveAcked(&c.acked)
+					}
+				}
+				return page, nil
+			}
+			if req.WaitSeconds == 0 || !time.Now().Before(deadline) {
+				if c != nil && len(c.ids) > 0 {
+					res.Root, res.Count = c.root, len(c.ids)
+				}
+				ls.mu.Unlock()
+				if cursor != nil {
+					cursor.saveAcked(&c.acked)
+				}
+				return res, nil
+			}
+			waitCh := fariWaitChanLocked(ls, scope)
 			ls.mu.Unlock()
-			return res, nil
+			if cursor != nil {
+				cursor.saveAcked(&c.acked)
+			}
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				return res, nil
+			}
+			timer := time.NewTimer(remaining)
+			select {
+			case <-waitCh:
+				timer.Stop()
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			}
+			ls.mu.Lock()
+			me = ls.aggregate.Member(caller)
+			current, allowed = ls.fariParticipantLocked(bridge, me)
+			if m.closing.Load() || !ls.active.Load() || !allowed || current != session || me.ConversationID != callerConvID {
+				ls.mu.Unlock()
+				return nil, errFariClosed
+			}
+			peer = ls.aggregate.Member(req.Peer)
+			recipient, allowed = ls.fariParticipantLocked(bridge, peer)
+			if !allowed || peer.Name == caller || peer.PublicID == me.PublicID {
+				ls.mu.Unlock()
+				return nil, errFariClosed
+			}
+			grants[side], grants[1-side] = session.SessionID, recipient.SessionID
+			c = ls.fari[scope]
+			if c != nil && (c.names != names || c.grants != grants || c.closed.Load()) {
+				ls.mu.Unlock()
+				return nil, errFariClosed
+			}
 		}
-		res.Root, res.Count = c.root, len(c.ids)
-		start, limit := min(req.AfterSeq, len(c.ids)), req.Limit
-		if limit == 0 {
-			limit = DefaultFariReadLimit
-		}
-		// after_seq is also a cumulative acknowledgement: the caller holds
-		// every frame up to it. The cursor never moves back.
-		var cursor *fariThreadLog
-		if int64(start) > c.acked[side].Load() {
-			c.acked[side].Store(int64(start))
-			cursor = c.log
-		}
-		ids := slices.Clone(c.ids[start:min(start+limit, len(c.ids))])
-		stream := c.stream[side]
-		ls.mu.Unlock()
-		if cursor != nil {
-			cursor.saveAcked(&c.acked)
-		}
-		page, err := res.readPage(ctx, stream, ids)
-		if err != nil || session.SessionID == "" && recipient.SessionID == "" {
-			return page, err
-		}
-		// A large read can outlive its grant. Check both enrollments again
-		// after assembling the page and before releasing any private tokens.
-		ls.mu.Lock()
-		defer ls.mu.Unlock()
-		from, fromOK := ls.fariParticipantLocked(bridge, ls.aggregate.Member(caller))
-		to, toOK := ls.fariParticipantLocked(bridge, ls.aggregate.Member(peer.Name))
-		if m.closing.Load() || !ls.active.Load() || ls.fari[scope] != c || c.closed.Load() ||
-			!fromOK || !toOK || from != session || to != recipient {
-			return nil, errFariClosed
-		}
-		return page, nil
 	}
 
 	tokens, err := fariTokens(req)
@@ -499,6 +729,8 @@ func (m *Manager) fari(ctx context.Context, swarmID, callerConvID string, req Fa
 		if err == nil {
 			c.ids = append(c.ids, frame.ID)
 			c.root = frame.Root
+			c.lastPeerSeq[1-side] = frame.Seq
+			notifyFariScope(ls, scope)
 			if latentMeta != nil {
 				ls.recordLatentTaintLocked(senderPubID, peerPubID, latentMeta, frame.ID)
 			}
@@ -568,6 +800,7 @@ func (ls *liveSwarm) releaseFariLocked(scope fariScope, c *conversation) {
 	if ls.fari[scope] == c && (c.closed.Load() || (len(c.ids) == 0 && c.inFlight == 0)) {
 		delete(ls.fari, scope)
 		c.close()
+		notifyFariScope(ls, scope)
 	}
 }
 

@@ -567,7 +567,7 @@ func candidatePassesTaperGuards(prof *compiledProfile, req TaperRungRequest, eva
 		return TaperRungDecision{}, false
 	}
 
-	fam := prof.autoEnrollModel(m).family
+	fam := prof.autoEnrollModelWithCatalog(m, req.Models).family
 	floorPct := HardQuotaFloorPctForFamily(fam)
 	if hasCatalog {
 		floorPct = eval.hardFloorForModel(m)

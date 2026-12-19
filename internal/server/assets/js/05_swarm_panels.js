@@ -165,128 +165,63 @@
     return raw;
   }
 
-  function resolveTaskForInspector(sw, t) {
-    if (!sw || !t || !taskNeedsHydration(t)) return { task: t, loading: false, rev: '' };
-    const swId = sw.swarm_id || '';
-    const tName = t.name || '';
-    const stamp = taskHydrateStamp(sw, t);
-    const cacheKey = `${swId}|task|${tName}`;
+  function resolveEntityDetail(swId, kind, id, stamp, rawItem, fetchFn, mergeFlags, onReady) {
+    const cacheKey = `${swId}|${kind}|${id}`;
     const cached = getHydratedDetail(cacheKey);
     if (cached && cached.stamp === stamp && cached.data) {
-      return { task: { ...t, ...cached.data, detail_omitted: false }, loading: false, rev: cached.rev };
+      return { item: { ...rawItem, ...cached.data, ...mergeFlags }, loading: false, rev: cached.rev };
     }
     const flightKey = `${cacheKey}|${stamp}`;
-    const fetchFn = N.api?.fetchSwarmTaskDetail;
     if (typeof fetchFn !== 'function' || detailUnavailable.has(flightKey)) {
-      return { task: t, loading: false, rev: 'fallback' };
+      return { item: rawItem, loading: false, rev: 'fallback' };
     }
     if (!detailInFlight.has(flightKey)) {
       const reqSeq = ++detailReqSeq;
       recordLatestFlight(flightKey, reqSeq);
       detailInFlight.add(flightKey);
       let reqPromise;
-      try { reqPromise = Promise.resolve(fetchFn(swId, tName)); }
-      catch (err) { reqPromise = Promise.reject(err); }
+      try { reqPromise = Promise.resolve(fetchFn(swId, id)); } catch (err) { reqPromise = Promise.reject(err); }
       reqPromise.then((raw) => {
-        const full = unwrapDetailPayload(raw, 'task');
+        const full = unwrapDetailPayload(raw, kind);
         if (full) putHydratedDetail(cacheKey, { stamp, data: full, rev: String(reqSeq) });
         else markDetailUnavailable(flightKey);
-      }, () => {
-        markDetailUnavailable(flightKey);
-      }).then(() => {
+      }, () => markDetailUnavailable(flightKey)).then(() => {
         detailInFlight.delete(flightKey);
         if (latestFlightSeq.get(flightKey) !== reqSeq) return;
         const cur = view();
-        if (cur.activeSwarm?.swarm_id !== swId) return;
-        if (cur.selectedSwarmItem?.kind !== 'task' || cur.selectedSwarmItem?.id !== tName) return;
-        renderSwarmDetailInspector();
+        if (cur.activeSwarm?.swarm_id === swId) onReady(cur);
       });
     }
-    return { task: t, loading: true, rev: '' };
+    return { item: rawItem, loading: true, rev: '' };
+  }
+
+  function resolveTaskForInspector(sw, t) {
+    if (!sw || !t || !taskNeedsHydration(t)) return { task: t, loading: false, rev: '' };
+    const { item, loading, rev } = resolveEntityDetail(sw.swarm_id || '', 'task', t.name || '', taskHydrateStamp(sw, t), t,
+      N.api?.fetchSwarmTaskDetail, { detail_omitted: false }, (cur) => {
+        if (cur.selectedSwarmItem?.kind === 'task' && cur.selectedSwarmItem?.id === (t.name || '')) renderSwarmDetailInspector();
+      });
+    return { task: item, loading, rev };
   }
 
   function resolveMemberDetail(sw, m) {
     if (!sw || !m || !C.memberNeedsHydration(m)) return { member: m, loading: false, rev: '' };
-    const swId = sw.swarm_id || '';
     const mName = m.name || '';
-    const stamp = memberHydrateStamp(sw, m);
-    const cacheKey = `${swId}|member|${mName}`;
-    const cached = getHydratedDetail(cacheKey);
-    if (cached && cached.stamp === stamp && cached.data) {
-      return {
-        member: { ...m, ...cached.data, brief_omitted: false, subscriptions_omitted: false, pin_decision_omitted: false, detail_omitted: false },
-        loading: false,
-        rev: cached.rev,
-      };
-    }
-    const flightKey = `${cacheKey}|${stamp}`;
-    const fetchFn = N.api?.fetchSwarmMemberDetail;
-    if (typeof fetchFn !== 'function' || detailUnavailable.has(flightKey)) {
-      return { member: m, loading: false, rev: 'fallback' };
-    }
-    if (!detailInFlight.has(flightKey)) {
-      const reqSeq = ++detailReqSeq;
-      recordLatestFlight(flightKey, reqSeq);
-      detailInFlight.add(flightKey);
-      let reqPromise;
-      try { reqPromise = Promise.resolve(fetchFn(swId, mName)); }
-      catch (err) { reqPromise = Promise.reject(err); }
-      reqPromise.then((raw) => {
-        const full = unwrapDetailPayload(raw, 'member');
-        if (full) putHydratedDetail(cacheKey, { stamp, data: full, rev: String(reqSeq) });
-        else markDetailUnavailable(flightKey);
-      }, () => {
-        markDetailUnavailable(flightKey);
-      }).then(() => {
-        detailInFlight.delete(flightKey);
-        if (latestFlightSeq.get(flightKey) !== reqSeq) return;
-        const v = view();
-        if (v.activeSwarm?.swarm_id !== swId) return;
-        if (v.selectedSwarmItem?.kind === 'member' && v.selectedSwarmItem.id === mName) renderSwarmDetailInspector();
-        if (hasFlag(v.expandedMembers, mName)) renderSwarmMembers();
+    const { item, loading, rev } = resolveEntityDetail(sw.swarm_id || '', 'member', mName, memberHydrateStamp(sw, m), m,
+      N.api?.fetchSwarmMemberDetail, { brief_omitted: false, subscriptions_omitted: false, pin_decision_omitted: false, detail_omitted: false }, (cur) => {
+        if (cur.selectedSwarmItem?.kind === 'member' && cur.selectedSwarmItem.id === mName) renderSwarmDetailInspector();
+        if (hasFlag(cur.expandedMembers, mName)) renderSwarmMembers();
       });
-    }
-    return { member: m, loading: true, rev: '' };
+    return { member: item, loading, rev };
   }
 
   function resolveAccordForInspector(sw, a) {
     if (!sw || !a || !accordNeedsHydration(a)) return { accord: a, loading: false, rev: '' };
-    const swId = sw.swarm_id || '';
-    const gateId = a.gate_id || '';
-    const stamp = accordHydrateStamp(sw, a);
-    const cacheKey = `${swId}|accord|${gateId}`;
-    const cached = getHydratedDetail(cacheKey);
-    if (cached && cached.stamp === stamp && cached.data) {
-      return { accord: { ...a, ...cached.data, detail_omitted: false }, loading: false, rev: cached.rev };
-    }
-    const flightKey = `${cacheKey}|${stamp}`;
-    const fetchFn = N.api?.getSwarmAccordDetail || N.api?.fetchSwarmAccordDetail;
-    if (typeof fetchFn !== 'function' || detailUnavailable.has(flightKey)) {
-      return { accord: a, loading: false, rev: 'fallback' };
-    }
-    if (!detailInFlight.has(flightKey)) {
-      const reqSeq = ++detailReqSeq;
-      recordLatestFlight(flightKey, reqSeq);
-      detailInFlight.add(flightKey);
-      let reqPromise;
-      try { reqPromise = Promise.resolve(fetchFn(swId, gateId)); }
-      catch (err) { reqPromise = Promise.reject(err); }
-      reqPromise.then((raw) => {
-        const full = unwrapDetailPayload(raw, 'accord');
-        if (full) putHydratedDetail(cacheKey, { stamp, data: full, rev: String(reqSeq) });
-        else markDetailUnavailable(flightKey);
-      }, () => {
-        markDetailUnavailable(flightKey);
-      }).then(() => {
-        detailInFlight.delete(flightKey);
-        if (latestFlightSeq.get(flightKey) !== reqSeq) return;
-        const cur = view();
-        if (cur.activeSwarm?.swarm_id !== swId) return;
-        if (cur.selectedSwarmItem?.kind !== 'accord' || cur.selectedSwarmItem?.id !== gateId) return;
-        renderSwarmDetailInspector();
+    const { item, loading, rev } = resolveEntityDetail(sw.swarm_id || '', 'accord', a.gate_id || '', accordHydrateStamp(sw, a), a,
+      N.api?.getSwarmAccordDetail || N.api?.fetchSwarmAccordDetail, { detail_omitted: false }, (cur) => {
+        if (cur.selectedSwarmItem?.kind === 'accord' && cur.selectedSwarmItem?.id === (a.gate_id || '')) renderSwarmDetailInspector();
       });
-    }
-    return { accord: a, loading: true, rev: '' };
+    return { accord: item, loading, rev };
   }
 
   // A name may be reused. Keep replay feedback bound to this enrollment
@@ -506,6 +441,66 @@
     }
   }
 
+  function selectSwarmMember(sw, memberName) {
+    if (!sw || !memberName || !sw.members?.[memberName]) return;
+    const nextSel = { kind: 'member', id: memberName };
+    if (hasStore()) dispatch(N.actions.itemSelected(nextSel));
+    else C.S.selectedSwarmItem = nextSel;
+    if (!isStoreSubscribed()) { renderSwarmDetailInspector(); renderSwarmList?.(sw); }
+  }
+  function buildBlockedTaskLinks(sw, t, stLower, bucket) {
+    const empty = { pendingDeps: [], gateDeps: [], leaseHolders: [], sig: '' };
+    if (!sw || !t) return empty;
+    const isBlockerCheck = bucket === 'failed' || bucket === 'blocked' || ['waiting_deps', 'waiting_gate', 'waiting_paths'].includes(stLower);
+    if (!isBlockerCheck) return empty;
+    const taskById = new Map();
+    for (const x of Object.values(sw.tasks || {})) if (x?.task_id && x?.name) taskById.set(x.task_id, x.name);
+    const deps = C.taskUpstreamDeps ? C.taskUpstreamDeps(t, taskById) : [
+      ...(t.pending_deps || []).map((d) => (typeof d === 'string' ? { name: d, outcome: '', onSkip: '' } : { name: d?.task_name || d?.name || d?.input || '', outcome: String(d?.outcome || '').toLowerCase(), onSkip: String(d?.on_skip || '').toLowerCase() })),
+      ...(t.depends_on || []).map((d) => (typeof d === 'string' ? { name: d, outcome: '', onSkip: '' } : { name: d?.task_name || d?.name || d?.input || '', outcome: String(d?.outcome || '').toLowerCase(), onSkip: String(d?.on_skip || '').toLowerCase() })),
+    ].filter((d) => d.name);
+    const isDepSatisfied = (d) => {
+      const up = sw.tasks?.[d.name];
+      if (!up) return false;
+      const upSt = String(up.status || '').toLowerCase();
+      if (d.onSkip === 'continue' && C.isGhostStatus?.(upSt)) return true;
+      const want = d.outcome || 'accepted';
+      return want === 'accepted' ? upSt === 'accepted' : (upSt === want || String(up.outcome || '').toLowerCase() === want);
+    };
+    let pendingDeps = deps.filter((d) => d.name !== t.name && !isDepSatisfied(d));
+    if (!pendingDeps.length && stLower === 'waiting_deps') pendingDeps = deps.filter((d) => d.name !== t.name);
+    const gates = (Array.isArray(t.gate_deps) ? t.gate_deps : []).filter((g) => g && g.gate_id);
+    let gateDeps = gates.filter((g) => {
+      const acc = sw.accords?.[g.gate_id];
+      if (!acc) return true;
+      const reqP = String(g.required_phase || 'decided').toLowerCase();
+      return String(acc.phase || 'open').toLowerCase() !== reqP || (g.option_id && accordWinner(acc) !== g.option_id);
+    });
+    if (!gateDeps.length && stLower === 'waiting_gate') gateDeps = gates;
+    const normP = (p) => String(p || '').trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const overlaps = (a, b) => { const x = normP(a), y = normP(b); return Boolean(x && y) && (x === y || x === '.' || y === '.' || x.startsWith(`${y}/`) || y.startsWith(`${x}/`)); };
+    const leaseHolders = [];
+    const seenLease = new Set();
+    const addLease = (task, member) => { const k = `${task || ''}:${member || ''}`; if ((task || member) && !seenLease.has(k)) { seenLease.add(k); leaseHolders.push({ task: task || '', member: member || '' }); } };
+    if (stLower === 'waiting_paths' || bucket === 'blocked' || /path|lease/i.test(t.resolution_reason || '') || t.pending_reclaim) {
+      const tW = Array.isArray(t.owned_paths) ? t.owned_paths : [], tR = Array.isArray(t.read_paths) ? t.read_paths : [];
+      for (const o of Object.values(sw.tasks || {})) {
+        if (!o || o.name === t.name || !['active', 'leased', 'reported', 'reviewed'].includes(String(o.status || '').toLowerCase())) continue;
+        const oW = Array.isArray(o.owned_paths) ? o.owned_paths : [], oR = Array.isArray(o.read_paths) ? o.read_paths : [];
+        if (tW.some((p) => oW.some((q) => overlaps(p, q)) || oR.some((q) => overlaps(p, q))) || tR.some((p) => oW.some((q) => overlaps(p, q)))) addLease(o.name, o.assignee || '');
+      }
+      const rsn = String(t.resolution_reason || '').replace(/\(\s*assignee\s*=\s*@[^)]+\)/gi, '');
+      for (const m of rsn.matchAll(/@([a-zA-Z0-9_.-]+)/g)) if (sw.members?.[m[1]] && !leaseHolders.some((h) => h.member === m[1])) addLease('', m[1]);
+      for (const tn of Object.keys(sw.tasks || {})) if (tn !== t.name && rsn.includes(tn) && !pendingDeps.some((d) => d.name === tn) && !leaseHolders.some((h) => h.task === tn)) addLease(tn, sw.tasks[tn]?.assignee || '');
+    }
+    const sig = [
+      pendingDeps.map((d) => `${d.name}:${sw.tasks?.[d.name]?.status || ''}`).join(','),
+      gateDeps.map((g) => `${g.gate_id}:${sw.accords?.[g.gate_id]?.phase || ''}:${accordWinner(sw.accords?.[g.gate_id])}`).join(','),
+      leaseHolders.map((h) => `${h.task}:${h.member}`).join(','),
+    ].join(';');
+    return { pendingDeps, gateDeps, leaseHolders, sig };
+  }
+
   function clearInspectorDom() {
     detachTaskLinks();
     const body = qs('sw-detail-body');
@@ -632,8 +627,9 @@
       const revLimit = Math.max(REV_CAP, Number(revExpState.get(revKey) || REV_CAP));
       const childIds = Array.from(new Set([...(t.delegated_child_swarm_id ? [t.delegated_child_swarm_id] : []), ...(t.child_swarm_ids || [])]));
       const related = relatedTasks(sw, t);
+      const blockerInfo = buildBlockedTaskLinks(sw, t, stLower, bucket);
       const taskSig = [
-        JSON.stringify(related),
+        JSON.stringify(related), blockerInfo.sig,
         itemPrefix, detailCacheRev, taskRev, taskLoading ? 1 : 0, remoteRun ? 1 : 0, swarmHostLabel(sw),
         t.status || '', t.assignee || '', t.generation || 1, t.updated_at || '',
         (t.reviews || []).length, revLimit, (t.owned_paths || []).length, t.owned_paths_count || 0,
@@ -672,6 +668,9 @@
       const renderAccordJumpLink = (gid) => (sw.accords?.[gid]
         ? btnHtml('btn-link', `data-jump-accord="${esc(gid)}" title="${esc(gid)}"`, `Accord ${esc(gid)}`)
         : `<strong class="mono">Accord ${esc(gid)}</strong>`);
+      const renderMemberJumpLink = (mn) => (sw.members?.[mn]
+        ? btnHtml('btn-link', `data-jump-member="${esc(mn)}" title="@${esc(mn)}"`, `@${esc(mn)}`)
+        : `<strong class="mono">@${esc(mn)}</strong>`);
       let calloutHtml = '';
       if (sup || bypRec) {
         const jumpId = sup ? sup.name : bypRec;
@@ -710,11 +709,22 @@
         const reasonTxt = t.resolution_reason ? redactPaths(t.resolution_reason, 1024) : `Task was ${bucket}.`;
         calloutHtml = tag('div', 'inspector-callout info-bypassed',
           tag('span', 'inspector-callout-msg', `${esc(formatStatusLabel(bucket))} — ${esc(reasonTxt)} Not blocking progress.`));
-      } else if (bucket === 'failed' || bucket === 'blocked') {
+      } else if (bucket === 'failed' || bucket === 'blocked' || ['waiting_deps', 'waiting_gate', 'waiting_paths'].includes(stLower)) {
         const msg = hasBlockingDissent(t) ? 'Blocking witness dissent recorded.'
           : (t.resolution_reason ? redactPaths(t.resolution_reason, 1024) : `Task is ${formatStatusLabel(t.status).toLowerCase()}.`);
-        calloutHtml = tag('div', `inspector-callout${bucket === 'blocked' ? ' warn' : ''}`,
-          `<span>${esc(msg)}</span>${remoteRun ? '' : btnHtml('btn-secondary btn-sm', 'id="btn-sw-diagnose"', 'Ask Antigravity to diagnose')}`);
+        const depLinks = blockerInfo.pendingDeps.map((d) => renderTaskJumpLink(d.name)).join(', ');
+        const gateLinks = blockerInfo.gateDeps.map((g) => renderAccordJumpLink(g.gate_id) + (g.option_id ? ` (${esc(g.option_id)})` : '')).join(', ');
+        const leaseLinks = blockerInfo.leaseHolders.map((h) => (
+          h.task ? `${renderTaskJumpLink(h.task)}${h.member ? ` (${renderMemberJumpLink(h.member)})` : ''}` : renderMemberJumpLink(h.member)
+        )).join(', ');
+        const linkLines = [
+          depLinks && `<div class="inspector-callout-links">Pending steps: ${depLinks}</div>`,
+          gateLinks && `<div class="inspector-callout-links">Pending gates: ${gateLinks}</div>`,
+          leaseLinks && `<div class="inspector-callout-links">Lease holders: ${leaseLinks}</div>`,
+        ].filter(Boolean).join('');
+        calloutHtml = tag('div', `inspector-callout${bucket === 'failed' ? '' : ' warn'}`,
+          tag('span', 'inspector-callout-msg', `<span>${esc(msg)}</span>${linkLines}`)
+          + (remoteRun ? '' : tag('div', 'inspector-callout-actions', btnHtml('btn-secondary btn-sm', 'id="btn-sw-diagnose"', 'Ask Antigravity to diagnose'))));
       }
       let orphanBannerHtml = '';
       if (orphanHint) {
@@ -969,6 +979,7 @@
         for (const [s, fn] of [
           ['[data-jump-task]', (el) => selectAndFocusSwarmTask(sw, el.dataset.jumpTask)],
           ['[data-jump-accord]', (el) => selectAndFocusSwarmAccord(sw, el.dataset.jumpAccord)],
+          ['[data-jump-member]', (el) => selectSwarmMember(sw, el.dataset.jumpMember)],
           ['[data-open-file]', (el) => { if (!remoteRun) N.api.openWorkspaceFile(el.dataset.openFile); }],
           ['[data-open-child-swarm]', (el) => selectSwarm(el.dataset.openChildSwarm)],
           ['[data-prune-child-swarm]', (el) => { if (!remoteRun) promptPruneSwarm(el.dataset.pruneChildSwarm, el.dataset.pruneChildTitle, sw.swarm_id); }],

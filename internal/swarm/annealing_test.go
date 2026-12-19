@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/internal/modelguide"
+	"github.com/WillBeebe/nectere/internal/modeltaper"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -35,6 +37,16 @@ func (a *annealLS) GetAllCascadeTrajectoriesFresh(ctx context.Context) (map[stri
 func newAnnealHarness(t *testing.T) (*testHarness, *annealLS) {
 	t.Helper()
 	withSyntheticMultiBucketProfile(t)
+	if baseGuide, err := modelguide.BuiltinCatalog(); err == nil {
+		prevGuide := modelguide.Active()
+		modelguide.SetActive(baseGuide)
+		t.Cleanup(func() { modelguide.SetActive(prevGuide) })
+	}
+	if baseTaper, err := modeltaper.BuiltinCatalog(); err == nil {
+		prevTaper := modeltaper.Active()
+		modeltaper.SetActive(baseTaper)
+		t.Cleanup(func() { modeltaper.SetActive(prevTaper) })
+	}
 	als := &annealLS{testFakeLS: newTestFakeLS(), extraResolve: make(map[string]lsclient.ResolvedModel)}
 	als.setModels(makeCatalogWith(time.Now().UTC(), map[string]float64{synthBucketAlpha: 95}))
 	mgr := newCascadeMgr(t, als)

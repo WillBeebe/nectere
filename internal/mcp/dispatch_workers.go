@@ -42,6 +42,7 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 	}
 	topRequiredHostKind := nonEmpty(topExplicitRequiredHK, topExplicitHostKind)
 	topProviderFamily := swarm.NormalizeProviderFamily(strArg(args, "provider_family"))
+	topWorkspace := strArg(args, "workspace")
 	topScopedPaths := strSliceArg(args, "scoped_paths")
 	topIncludeDirty := boolArg(args, "include_dirty_paths")
 	topAllowDisjoint := boolArg(args, "allow_disjoint_dirty")
@@ -141,7 +142,7 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 						CapabilityTags:        append([]string(nil), p.CapabilityTags...),
 						Model:                 p.Model,
 						ProviderFamily:        pProvFam,
-						Workspace:             p.Workspace,
+						Workspace:             nonEmpty(p.Workspace, topWorkspace),
 						Transport:             poolTransport,
 						HostKind:              pReqHK,
 						PreferredHostKind:     pPrefHK,
@@ -281,6 +282,9 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 				mixedReq.Members[i].HostKind = mReqHK
 				mixedReq.Members[i].PreferredHostKind = mPrefHK
 				mixedReq.Members[i].ProviderFamily = mProvFam
+				if mixedReq.Members[i].Workspace == "" && topWorkspace != "" {
+					mixedReq.Members[i].Workspace = topWorkspace
+				}
 				if mixedReq.Members[i].PlacementPolicy == "" && topPlacementPolicy != "" {
 					mixedReq.Members[i].PlacementPolicy = topPlacementPolicy
 				}
@@ -542,7 +546,11 @@ func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvI
 		txt += fmt.Sprintf("\n- Placement policy: `%s`", topPlacementPolicy)
 	}
 	if mem.Worktree != nil {
-		txt += fmt.Sprintf("\n- Git worktree: `%s` (branch `%s`)", mem.Worktree.Path, mem.Worktree.Branch)
+		label := "Git worktree"
+		if mem.WorkspaceMode == swarm.WorkspaceCoW {
+			label = "CoW workspace"
+		}
+		txt += fmt.Sprintf("\n- %s: `%s` (branch `%s`)", label, mem.Worktree.Path, nonEmpty(mem.Worktree.Branch, "detached"))
 	}
 	return mem, txt, nil
 }

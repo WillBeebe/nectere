@@ -37,6 +37,7 @@
     "preToolUse": [
       {
         "command": "${CURSOR_PLUGIN_ROOT}/bin/nectere-hook --format=cursor preToolUse",
+        "matcher": "MCP:.*|.*nectere.*|.*nex_.*",
         "timeout": 5
       }
     ],

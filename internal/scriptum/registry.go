@@ -161,7 +161,7 @@ func newDraft(p plan, base string) (*draft, error) {
 		return nil, err
 	}
 	if p.Base != digest(base) || p.Nonce == "" || p.Generation == 0 || len(p.Writers) > maxWriters ||
-		(p.Replicated && len(p.Writers) != replicaCount) ||
+		(p.Replicated && (len(p.Writers) < minReplicaCount || len(p.Writers) > maxReplicaCount)) ||
 		len(p.TaskID) != 64 || strings.ToLower(p.TaskID) != p.TaskID {
 		return nil, ErrMismatch
 	}

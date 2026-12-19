@@ -687,6 +687,54 @@ func ParseAllowedWorkers(raw string) (map[string]string, error) {
 	return comlinkconfig.ParsePeerAllowlist(raw, EnvAllowedWorkers)
 }
 
+// ParseWorkspacePeers parses NECTERE_COMLINK_WORKSPACE_PEERS:
+// comma-separated "<peerBase36>" or "<peerBase36>=<rootPubID>" entries for symmetric workspace mesh peers.
+func ParseWorkspacePeers(raw string) (map[string]string, error) {
+	return comlinkconfig.ParsePeerAllowlist(raw, EnvWorkspacePeers)
+}
+
+func parseFederationAllowlists(parentsRaw, workersRaw, wsPeersRaw string) (allowed, workers, wsPeers map[string]string, err error) {
+	var errs []error
+	parse := func(raw string, fn func(string) (map[string]string, error), envName string) map[string]string {
+		m, e := fn(raw)
+		if e != nil {
+			errs = append(errs, fmt.Errorf("invalid %s: %w", envName, e))
+			return make(map[string]string)
+		}
+		return m
+	}
+	allowed = parse(parentsRaw, ParseAllowedParents, EnvAllowedParents)
+	workers = parse(workersRaw, ParseAllowedWorkers, EnvAllowedWorkers)
+	wsPeers = parse(wsPeersRaw, ParseWorkspacePeers, EnvWorkspacePeers)
+	return allowed, workers, wsPeers, errors.Join(errs...)
+}
+
+func stripConflictingAllowlistPins(allowed, workers, wsPeers map[string]string) {
+	lists := []struct {
+		name string
+		m    map[string]string
+	}{{EnvAllowedParents, allowed}, {EnvAllowedWorkers, workers}, {EnvWorkspacePeers, wsPeers}}
+	for i := range lists {
+		for j := i + 1; j < len(lists); j++ {
+			for peerNum, pinA := range lists[i].m {
+				if pinB, ok := lists[j].m[peerNum]; ok && pinA != "" && pinB != "" && pinA != pinB {
+					log.Printf("[comlinkbridge/federation] rejecting peer %.16s due to conflicting Ed25519 key pins across %s (%s) and %s (%s)",
+						peerNum, lists[i].name, pinA, lists[j].name, pinB)
+					delete(lists[i].m, peerNum)
+					delete(lists[j].m, peerNum)
+				}
+			}
+		}
+	}
+}
+
+func fallbackDuration(v, d time.Duration) time.Duration {
+	if v > 0 {
+		return v
+	}
+	return d
+}
+
 // ParseAllowedRootPubs parses NECTERE_COMLINK_ALLOWED_ROOT_PUBS:
 // comma-separated "<peerBase36>=<rootAuthorityPubID64Hex>" entries.
 func ParseAllowedRootPubs(raw string) (map[string]string, error) {
@@ -943,7 +991,20 @@ func NewFederationBridge(client Carrier, swarms SwarmFederationAPI) *FederationB
 func NewFederationBridgeWithOptions(client Carrier, swarms SwarmFederationAPI, opts FederationOptions) *FederationBridge {
 	client = normalizeCarrier(client)
 	dir := strings.TrimSpace(opts.DataDir)
-	permit, startupErr := statebackend.ConfiguredJournal(context.Background(), dir)
+	allowed, workers, wsPeers, allowErr := parseFederationAllowlists(opts.AllowedParentsRaw, opts.AllowedWorkersRaw, opts.WorkspacePeersRaw)
+	stripConflictingAllowlistPins(allowed, workers, wsPeers)
+	var startupErr error
+	if allowErr != nil {
+		startupErr = allowErr
+		log.Printf("[comlinkbridge/federation] %v", allowErr)
+	} else if cfgErrs := NodeConfigErrors(); len(cfgErrs) > 0 {
+		startupErr = fmt.Errorf("invalid node scheduling config: %w", errors.Join(cfgErrs...))
+		log.Printf("[comlinkbridge/federation] %v", startupErr)
+	}
+	var permit *statebackend.JournalPermit
+	if startupErr == nil {
+		permit, startupErr = statebackend.ConfiguredJournal(context.Background(), dir)
+	}
 	if startupErr == nil {
 		startupErr = checkFederationWritableCompatibility(dir)
 	}
@@ -954,72 +1015,15 @@ func NewFederationBridgeWithOptions(client Carrier, swarms SwarmFederationAPI, o
 	if startupErr == nil && permit != nil {
 		journalLock, startupErr = openRemoteJournalLock(dir)
 	}
-	helloTimeout := opts.HelloTimeout
-	if helloTimeout <= 0 {
-		helloTimeout = DefaultHelloTimeout
-	}
-	hbInterval := opts.HeartbeatInterval
-	if hbInterval <= 0 {
-		hbInterval = DefaultHeartbeatInterval
-	}
-	wsAnnInterval := opts.WorkspaceAnnounceInterval
-	if wsAnnInterval <= 0 {
-		wsAnnInterval = DefaultWorkspaceAnnounceInterval
-	}
-	leaseTimeout := opts.RemoteLeaseTimeout
-	if leaseTimeout <= 0 {
-		leaseTimeout = DefaultRemoteLeaseTimeout
-	}
-	redialBase := opts.RedialBaseDelay
-	if redialBase <= 0 {
-		redialBase = DefaultRedialBaseDelay
-	}
-	redialMax := opts.RedialMaxDelay
-	if redialMax <= 0 {
-		redialMax = DefaultRedialMaxDelay
-	}
+	helloTimeout := fallbackDuration(opts.HelloTimeout, DefaultHelloTimeout)
+	hbInterval := fallbackDuration(opts.HeartbeatInterval, DefaultHeartbeatInterval)
+	wsAnnInterval := fallbackDuration(opts.WorkspaceAnnounceInterval, DefaultWorkspaceAnnounceInterval)
+	leaseTimeout := fallbackDuration(opts.RemoteLeaseTimeout, DefaultRemoteLeaseTimeout)
+	redialBase := fallbackDuration(opts.RedialBaseDelay, DefaultRedialBaseDelay)
+	redialMax := fallbackDuration(opts.RedialMaxDelay, DefaultRedialMaxDelay)
 	maxXfer := opts.MaxTransferBytes
 	if maxXfer <= 0 {
 		maxXfer = MaxTransferBytesFromEnv()
-	}
-
-	allowed, err := ParseAllowedParents(opts.AllowedParentsRaw)
-	if err != nil {
-		log.Printf("[comlinkbridge/federation] invalid %s (%v); failing closed with empty allowlist", EnvAllowedParents, err)
-		allowed = make(map[string]string)
-	}
-	workers, err := ParseAllowedWorkers(opts.AllowedWorkersRaw)
-	if err != nil {
-		log.Printf("[comlinkbridge/federation] invalid %s (%v); failing closed with empty worker allowlist", EnvAllowedWorkers, err)
-		workers = make(map[string]string)
-	}
-	wsPeers, err := ParseAllowedParents(opts.WorkspacePeersRaw)
-	if err != nil {
-		log.Printf("[comlinkbridge/federation] invalid %s (%v); failing closed with empty workspace peer allowlist", EnvWorkspacePeers, err)
-		wsPeers = make(map[string]string)
-	}
-	// Reject any peer whose Ed25519 key pins conflict across allowlists.
-	for peerNum, aPin := range allowed {
-		if wPin, ok := wsPeers[peerNum]; ok && aPin != "" && wPin != "" && aPin != wPin {
-			log.Printf("[comlinkbridge/federation] rejecting peer %.16s due to conflicting Ed25519 key pins across %s (%s) and %s (%s)",
-				peerNum, EnvAllowedParents, aPin, EnvWorkspacePeers, wPin)
-			delete(allowed, peerNum)
-			delete(wsPeers, peerNum)
-		}
-		if wkPin, ok := workers[peerNum]; ok && aPin != "" && wkPin != "" && aPin != wkPin {
-			log.Printf("[comlinkbridge/federation] rejecting peer %.16s due to conflicting Ed25519 key pins across %s (%s) and %s (%s)",
-				peerNum, EnvAllowedParents, aPin, EnvAllowedWorkers, wkPin)
-			delete(allowed, peerNum)
-			delete(workers, peerNum)
-		}
-	}
-	for peerNum, wkPin := range workers {
-		if wPin, ok := wsPeers[peerNum]; ok && wkPin != "" && wPin != "" && wkPin != wPin {
-			log.Printf("[comlinkbridge/federation] rejecting peer %.16s due to conflicting Ed25519 key pins across %s (%s) and %s (%s)",
-				peerNum, EnvAllowedWorkers, wkPin, EnvWorkspacePeers, wPin)
-			delete(workers, peerNum)
-			delete(wsPeers, peerNum)
-		}
 	}
 
 	hostLabel := strings.TrimSpace(opts.HostLabel)

@@ -5,6 +5,11 @@ import (
 	"strings"
 )
 
+const (
+	smallSwarmTaskCap       = 6
+	smallSwarmMaxArchetypes = 4
+)
+
 // AgentFacts contains bounded task evidence, never a prompt. Values describe an
 // assignment, not permission grants. Pass runtime restrictions via Denied.
 type AgentFacts struct {
@@ -13,11 +18,16 @@ type AgentFacts struct {
 	RequiredAgent       string            `json:"required_agent,omitempty"`
 	CapabilityTags      []string          `json:"capability_tags,omitempty"`
 	Repositories        []string          `json:"repositories,omitempty"`
+	ActiveArchetypes    []string          `json:"active_archetypes,omitempty"`
 	DependencyEdges     int               `json:"dependency_edges,omitempty"`
 	CompetingWriters    int               `json:"competing_writers,omitempty"`
 	PendingReviews      int               `json:"pending_reviews,omitempty"`
 	InputCount          int               `json:"input_count,omitempty"`
 	InputBytes          int               `json:"input_bytes,omitempty"`
+	ReadPathCount       int               `json:"read_path_count,omitempty"`
+	SiblingWorkers      int               `json:"sibling_workers,omitempty"`
+	DownstreamWorkers   int               `json:"downstream_workers,omitempty"`
+	SwarmTaskCount      int               `json:"swarm_task_count,omitempty"`
 	PlanHandoff         bool              `json:"plan_handoff,omitempty"`
 	WriteConflict       bool              `json:"write_conflict,omitempty"`
 	RoutineReviews      bool              `json:"routine_reviews,omitempty"`
@@ -28,6 +38,18 @@ type AgentFacts struct {
 	AuditLockedRules    bool              `json:"audit_locked_rules,omitempty"`
 	ExactDigest         bool              `json:"exact_digest,omitempty"`
 	ExecAllowed         bool              `json:"exec_allowed,omitempty"`
+	GateWitnessAllowed  bool              `json:"gate_witness_allowed,omitempty"`
+	VerifyCommand       bool              `json:"verify_command,omitempty"`
+	VerifyWorkerAllowed bool              `json:"verify_worker_allowed,omitempty"`
+	ReadOnlyTask        bool              `json:"read_only_task,omitempty"`
+	TrivialTier         bool              `json:"trivial_tier,omitempty"`
+	ComplexTask         bool              `json:"complex_task,omitempty"`
+	ReconShard          bool              `json:"recon_shard,omitempty"`
+	SpeculativeHedge    bool              `json:"speculative_hedge,omitempty"`
+	LowBudget           bool              `json:"low_budget,omitempty"`
+	PrimePrefix         bool              `json:"prime_prefix,omitempty"`
+	SplitVerdict        bool              `json:"split_verdict,omitempty"`
+	ReworkExhausted     bool              `json:"rework_exhausted,omitempty"`
 	NeedsWrite          bool              `json:"needs_write,omitempty"`
 	PathScopeBlocked    bool              `json:"path_scope_blocked,omitempty"`
 	MaxCostTierRank     int               `json:"max_cost_tier_rank,omitempty"`
@@ -66,6 +88,15 @@ func (r *AgentRegistry) RecommendAgent(f AgentFacts) AgentDecision {
 	conflict := required != "" && explicit != "" && required != explicit
 	f.Role = strings.ToLower(strings.TrimSpace(f.Role))
 	f.CapabilityTags = normalizeCapabilityTags(f.CapabilityTags)
+	if len(f.ActiveArchetypes) > 0 {
+		normArch := make([]string, 0, len(f.ActiveArchetypes))
+		for _, raw := range f.ActiveArchetypes {
+			if a := normalizeAgentArchetype(raw); a != "" && !slices.Contains(normArch, a) {
+				normArch = append(normArch, a)
+			}
+		}
+		f.ActiveArchetypes = normArch
+	}
 	best, tied := 0, false
 	for _, p := range profiles {
 		d.CandidateIDs = append(d.CandidateIDs, p.ID)
@@ -153,7 +184,9 @@ func (p AgentProfile) exclusion(f AgentFacts) string {
 		return "independence"
 	case f.AuditLockedRules && p.Role != RoleVerifier:
 		return "role"
-	case p.Executable && !f.ExecAllowed:
+	case p.Executable && !f.ExecAllowed &&
+		!(p.ID == "zero-token-gate-witness" && f.ExactDigest && f.GateWitnessAllowed) &&
+		!(p.ID == "brokered-verify-worker" && f.VerifyCommand && f.VerifyWorkerAllowed):
 		return "exec_consent"
 	case p.ID == "zero-token-gate-witness" && (!f.ExactDigest || f.AuditLockedRules):
 		return "digest_only"
@@ -164,6 +197,11 @@ func (p AgentProfile) exclusion(f AgentFacts) string {
 		if !slices.Contains(p.CapabilityTags, tag) {
 			return "capabilities"
 		}
+	}
+	if f.SwarmTaskCount > 0 && f.SwarmTaskCount <= smallSwarmTaskCap && len(f.ActiveArchetypes) >= smallSwarmMaxArchetypes &&
+		normalizeAgentArchetype(f.RequiredAgent) == "" && normalizeAgentArchetype(f.ExplicitAgent) == "" && !f.AuditLockedRules &&
+		!slices.Contains(f.ActiveArchetypes, p.ID) {
+		return "archetype_cap"
 	}
 	return ""
 }

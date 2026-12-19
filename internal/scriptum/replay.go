@@ -154,10 +154,10 @@ func (ev *evidence) restore(base string, sealed bool) (*draft, error) {
 		}
 	}
 	if ev.Plan.Replicated {
-		if len(ev.Order) != 0 || len(ev.Rounds) == 0 {
+		if len(ev.Order) != 0 || len(ev.Rounds) == 0 || len(ev.Plan.Writers) < minReplicaCount || len(ev.Plan.Writers) > maxReplicaCount {
 			return nil, ErrMismatch
 		}
-		var previous round
+		previous := make(round, len(ev.Plan.Writers))
 		for _, counts := range ev.Rounds {
 			if err := d.mergeRound(previous, counts, ev.Streams); err != nil {
 				return nil, err
@@ -234,6 +234,7 @@ type Publication struct {
 	mu               *sync.Mutex
 	landed           *bool
 	path, base, text string
+	generation       uint64
 }
 
 func (r *Registry) Prepare(revision string, sub Submission, h nex.TaskHandoff, resultHash string) (*Publication, error) {
@@ -248,7 +249,7 @@ func (r *Registry) Prepare(revision string, sub Submission, h nex.TaskHandoff, r
 	if err := verifyApproval(p, "", sub, h, resultHash); err != nil {
 		return nil, err
 	}
-	return &Publication{mu: &r.mu, landed: &r.landed, path: p.Path, base: r.d.base, text: v.Text}, nil
+	return &Publication{mu: &r.mu, landed: &r.landed, path: p.Path, base: r.d.base, text: v.Text, generation: p.Generation}, nil
 }
 
 // A ring requires the witness pinned in its plan. A shared registry accepts
@@ -298,7 +299,7 @@ func (p *Publication) Materialize(root string) error {
 	if *p.landed {
 		return errors.New("scriptum: already materialized")
 	}
-	if err := replaceBase(root, p.path, p.base, p.text); err != nil {
+	if err := replaceBaseWithGeneration(root, p.path, p.base, p.text, p.generation); err != nil {
 		return err
 	}
 	*p.landed = true

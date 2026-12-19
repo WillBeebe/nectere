@@ -143,17 +143,69 @@ func VerifyDirectory(dir string, k ed25519.PublicKey) (Manifest, error) {
 	return m, packageFiles(dir, &m, false, nil)
 }
 
+// PublishOptions configures PublishWithOptions.
+type PublishOptions struct {
+	// MergeExisting verifies and extends an existing signed registry under root
+	// rather than requiring a fresh output directory.
+	MergeExisting bool
+}
+
 // Publish builds a fresh snapshot. A publisher transfers only a fully verified
 // snapshot, staging all immutable objects before activating the single index.
 func Publish(root string, dirs []string, seq uint64, key ed25519.PrivateKey) (Lock, error) {
+	return PublishWithOptions(root, dirs, seq, key, PublishOptions{})
+}
+
+// PublishWithOptions publishes package directories into root. When
+// opts.MergeExisting is true and root/v1 already exists, the existing registry
+// is verified against key's public key, seq must strictly exceed the existing
+// sequence, packages in dirs add to or replace entries by name, destination
+// conflicts are rejected before mutating root, new objects are staged prior to
+// atomically updating v1/index.json, and superseded objects are pruned.
+func PublishWithOptions(root string, dirs []string, seq uint64, key ed25519.PrivateKey, opts PublishOptions) (Lock, error) {
 	var lock Lock
 	if seq == 0 || len(dirs) == 0 || len(key) != ed25519.PrivateKeySize {
 		return lock, errors.New("expected positive sequence, packages and signing key")
 	}
-	if _, err := os.Lstat(filepath.Join(root, "v1")); !os.IsNotExist(err) {
+	pub := key.Public().(ed25519.PublicKey)
+
+	_, statErr := os.Lstat(filepath.Join(root, "v1"))
+	exists := statErr == nil
+	if statErr != nil && !os.IsNotExist(statErr) {
+		return lock, statErr
+	}
+	if exists && !opts.MergeExisting {
 		return lock, errors.New("use a fresh registry output directory")
 	}
-	idx := Index{Schema: 1, Sequence: seq}
+
+	mergedEntries := make(map[string]Entry)
+	mergedManifests := make(map[string]Manifest)
+	if exists {
+		existingIdx, err := VerifyRegistry(root, pub)
+		if err != nil {
+			return lock, fmt.Errorf("verify existing registry before merge: %w", err)
+		}
+		if seq <= existingIdx.Sequence {
+			return lock, fmt.Errorf("merge sequence %d must exceed existing sequence %d", seq, existingIdx.Sequence)
+		}
+		existingManifests, err := manifests(filepath.Join(root, "v1"), existingIdx, pub)
+		if err != nil {
+			return lock, err
+		}
+		for i, e := range existingIdx.Packages {
+			mergedEntries[e.Name] = e
+			mergedManifests[e.Name] = existingManifests[i]
+		}
+	}
+
+	type preparedPkg struct {
+		dir           string
+		manifestBytes []byte
+		entry         Entry
+		objects       map[string][]byte
+	}
+	prepared := make([]preparedPkg, 0, len(dirs))
+	seenIncoming := make(map[string]bool, len(dirs))
 	for _, dir := range dirs {
 		raw, err := read(dir, ManifestName)
 		if err != nil {
@@ -169,22 +221,63 @@ func Publish(root string, dirs []string, seq uint64, key ed25519.PrivateKey) (Lo
 			return lock, errors.New("invalid manifest")
 		}
 		m.Signature = ""
-		err = packageFiles(dir, &m, true, func(f File, b []byte) error { return put(root, "v1/objects/"+f.SHA256, b, 0644) })
+		objs := make(map[string][]byte, len(m.Files))
+		err = packageFiles(dir, &m, true, func(f File, b []byte) error {
+			objs[f.SHA256] = bytes.Clone(b)
+			return nil
+		})
 		if err != nil {
 			return lock, err
 		}
 		if err = m.Validate(); err != nil {
 			return lock, err
 		}
+		if seenIncoming[m.Name] {
+			return lock, fmt.Errorf("duplicate package %s in publish inputs", m.Name)
+		}
+		seenIncoming[m.Name] = true
 		m.Signature = sign(manifestDomain, m, key)
 		data := Format(m)
-		if err = put(dir, ManifestName, data, 0644); err != nil {
+		entry := Entry{m.Name, m.Version, Digest(data), m.Has(Witness)}
+		prepared = append(prepared, preparedPkg{
+			dir:           dir,
+			manifestBytes: data,
+			entry:         entry,
+			objects:       objs,
+		})
+		mergedEntries[m.Name] = entry
+		mergedManifests[m.Name] = m
+	}
+
+	// Reject conflicting destination paths across the merged package set before mutating root.
+	destOwner := make(map[string]string)
+	for _, m := range mergedManifests {
+		for _, f := range m.Files {
+			if owner := destOwner[f.Path]; owner != "" && owner != m.Name {
+				return lock, fmt.Errorf("conflicting destination %s between %s and %s", f.Path, owner, m.Name)
+			}
+			destOwner[f.Path] = m.Name
+		}
+	}
+
+	// Stage all incoming package manifests and immutable content-addressed objects before index swap.
+	for _, pkg := range prepared {
+		if err := put(pkg.dir, ManifestName, pkg.manifestBytes, 0644); err != nil {
 			return lock, err
 		}
-		if err = put(root, "v1/objects/"+Digest(data), data, 0644); err != nil {
+		for sha, b := range pkg.objects {
+			if err := put(root, "v1/objects/"+sha, b, 0644); err != nil {
+				return lock, err
+			}
+		}
+		if err := put(root, "v1/objects/"+pkg.entry.Manifest, pkg.manifestBytes, 0644); err != nil {
 			return lock, err
 		}
-		idx.Packages = append(idx.Packages, Entry{m.Name, m.Version, Digest(data), m.Has(Witness)})
+	}
+
+	idx := Index{Schema: 1, Sequence: seq, Packages: make([]Entry, 0, len(mergedEntries))}
+	for _, e := range mergedEntries {
+		idx.Packages = append(idx.Packages, e)
 	}
 	slices.SortFunc(idx.Packages, func(a, b Entry) int { return strings.Compare(a.Name, b.Name) })
 	idx.Signature = sign(indexDomain, idx, key)
@@ -192,10 +285,51 @@ func Publish(root string, dirs []string, seq uint64, key ed25519.PrivateKey) (Lo
 	if err := put(root, "v1/index.json", data, 0644); err != nil {
 		return lock, err
 	}
-	if _, err := VerifyRegistry(root, key.Public().(ed25519.PublicKey)); err != nil {
+
+	if exists {
+		keep := make(map[string]bool)
+		for _, e := range idx.Packages {
+			keep[e.Manifest] = true
+		}
+		for _, m := range mergedManifests {
+			for _, f := range m.Files {
+				keep[f.SHA256] = true
+			}
+		}
+		if err := pruneUnreferencedObjects(root, keep); err != nil {
+			return lock, err
+		}
+	}
+
+	if _, err := VerifyRegistry(root, pub); err != nil {
 		return lock, err
 	}
 	return Lock{Index: Digest(data), Packages: idx.Packages}, nil
+}
+
+func pruneUnreferencedObjects(root string, keep map[string]bool) error {
+	objRoot := filepath.Join(root, "v1", "objects")
+	ents, err := os.ReadDir(objRoot)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	r, err := os.OpenRoot(objRoot)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	for _, e := range ents {
+		if e.IsDir() || keep[e.Name()] {
+			continue
+		}
+		if err := r.Remove(e.Name()); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
 }
 func manifests(root string, idx Index, k ed25519.PublicKey) ([]Manifest, error) {
 	var out []Manifest

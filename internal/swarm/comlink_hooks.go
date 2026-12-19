@@ -132,15 +132,16 @@ type RemoteHostProfileRequest struct {
 
 // RemoteHostProfileSelection captures a unified ScoreHost placement outcome (local vs remote peer).
 type RemoteHostProfileSelection struct {
-	Local           bool   `json:"local"`
-	Peer            string `json:"peer,omitempty"`
-	Score           int64  `json:"score"`
-	Degraded        bool   `json:"degraded,omitempty"`
-	Reason          string `json:"reason"`
-	Switched        bool   `json:"switched,omitempty"`
-	RetainedSticky  bool   `json:"retained_sticky,omitempty"`
-	EligibleCount   int    `json:"eligible_count,omitempty"`
-	FailClosedError string `json:"fail_closed_error,omitempty"`
+	Local           bool     `json:"local"`
+	Peer            string   `json:"peer,omitempty"`
+	RankedPeers     []string `json:"ranked_peers,omitempty"`
+	Score           int64    `json:"score"`
+	Degraded        bool     `json:"degraded,omitempty"`
+	Reason          string   `json:"reason"`
+	Switched        bool     `json:"switched,omitempty"`
+	RetainedSticky  bool     `json:"retained_sticky,omitempty"`
+	EligibleCount   int      `json:"eligible_count,omitempty"`
+	FailClosedError string   `json:"fail_closed_error,omitempty"`
 }
 
 // RemoteHostProfileSelector is an optional extension of FederationDispatcher exposing
@@ -665,7 +666,8 @@ func (m *Manager) selectHostForTaskProfile(req RemoteHostProfileRequest) (Remote
 			Tolerations:           req.Tolerations,
 		})
 		if found && strings.TrimSpace(peer) != "" {
-			return RemoteHostProfileSelection{Local: false, Peer: strings.TrimSpace(peer), Reason: "legacy_remote_peer_selector"}, nil
+			p := strings.TrimSpace(peer)
+			return RemoteHostProfileSelection{Local: false, Peer: p, RankedPeers: []string{p}, Reason: "legacy_remote_peer_selector"}, nil
 		}
 		if policy == PlacementPolicyMeshOnly {
 			errMsg := "mesh_only placement failed: no eligible Comlink v2 peer available"
@@ -675,7 +677,8 @@ func (m *Manager) selectHostForTaskProfile(req RemoteHostProfileRequest) (Remote
 	}
 	if picker, ok := disp.(RemoteHostPicker); ok {
 		if peer, freeSlots, found := picker.PickHostForTaskFamily(req.ModelFamily); found && strings.TrimSpace(peer) != "" {
-			return RemoteHostProfileSelection{Local: false, Peer: strings.TrimSpace(peer), Score: int64(freeSlots), Reason: "legacy_host_picker"}, nil
+			p := strings.TrimSpace(peer)
+			return RemoteHostProfileSelection{Local: false, Peer: p, RankedPeers: []string{p}, Score: int64(freeSlots), Reason: "legacy_host_picker"}, nil
 		}
 	}
 	if policy == PlacementPolicyMeshOnly {
@@ -1215,4 +1218,116 @@ func (m *Manager) EscalationPending(ev EscalationEvent) bool {
 	defer ls.mu.RUnlock()
 	current, ok := ls.aggregate.PendingAttention(ev.EventID)
 	return ok && current.Revision == ev.Revision && current.Kind == ev.Kind && current.DecisionState == "" && ls.aggregate.AttentionCurrent(current)
+}
+
+// remoteCandidatePeers builds the deduplicated ordered list of non-local remote
+// peer candidates from primaryPeer (or sel.Peer) followed by sel.RankedPeers.
+func remoteCandidatePeers(primaryPeer string, sel RemoteHostProfileSelection) []string {
+	var out []string
+	add := func(raw string) {
+		p := strings.TrimSpace(raw)
+		if p == "" || strings.EqualFold(p, "local") {
+			return
+		}
+		for _, existing := range out {
+			if existing == p {
+				return
+			}
+		}
+		out = append(out, p)
+	}
+	add(primaryPeer)
+	if !sel.Local {
+		add(sel.Peer)
+	}
+	for _, p := range sel.RankedPeers {
+		add(p)
+	}
+	return out
+}
+
+func (ls *liveSwarm) setInFlightVerifierPeer(name, peer string) {
+	if ls == nil || name == "" {
+		return
+	}
+	p := strings.TrimSpace(peer)
+	if p == "" {
+		p = "local"
+	}
+	ls.verifierPlaceMu.Lock()
+	if ls.verifierPlaceInFlight == nil {
+		ls.verifierPlaceInFlight = make(map[string]string)
+	}
+	ls.verifierPlaceInFlight[name] = p
+	ls.verifierPlaceMu.Unlock()
+}
+
+// selectVerifierHostWithReservation snapshots verifier anti-affinity counts under
+// ls.verifierPlaceMu, releases the mutex BEFORE invoking selectSpawnHostForProfile,
+// and re-acquires ls.verifierPlaceMu to record the in-flight reservation safely.
+// If another concurrent verifier claimed the chosen peer while unlocked, it retries
+// optimistically with the updated snapshot so concurrent batch spreads stay balanced.
+func (m *Manager) selectVerifierHostWithReservation(
+	ctx context.Context,
+	ls *liveSwarm,
+	disp FederationDispatcher,
+	name string,
+	profileReq RemoteHostProfileRequest,
+	explicitLightOverride bool,
+	localAllowed bool,
+) (sel RemoteHostProfileSelection, selErr error, reserved bool) {
+	const maxOptimisticAttempts = 32
+	for attempt := 0; attempt < maxOptimisticAttempts; attempt++ {
+		if ctx != nil && ctx.Err() != nil {
+			return RemoteHostProfileSelection{}, ctx.Err(), false
+		}
+		ls.verifierPlaceMu.Lock()
+		avoidBefore := ls.snapshotVerifierPeerCountsLocked()
+		ls.verifierPlaceMu.Unlock()
+
+		reqCopy := profileReq
+		if len(avoidBefore) > 0 {
+			reqCopy.AvoidPeerCounts = make(map[string]int, len(avoidBefore))
+			for k, v := range avoidBefore {
+				reqCopy.AvoidPeerCounts[k] = v
+			}
+		} else {
+			reqCopy.AvoidPeerCounts = nil
+		}
+
+		// Execute host selection strictly without holding ls.verifierPlaceMu.
+		sel, selErr = m.selectSpawnHostForProfile(disp, reqCopy, explicitLightOverride)
+		if ctx != nil && ctx.Err() != nil {
+			return RemoteHostProfileSelection{}, ctx.Err(), false
+		}
+		remoteChosen := selErr == nil && !sel.Local && strings.TrimSpace(sel.Peer) != ""
+		if !remoteChosen && !localAllowed {
+			return sel, selErr, false
+		}
+		chosenPeer := "local"
+		if remoteChosen {
+			chosenPeer = strings.TrimSpace(sel.Peer)
+		}
+
+		ls.verifierPlaceMu.Lock()
+		if selErr != nil {
+			if ls.verifierPlaceInFlight == nil {
+				ls.verifierPlaceInFlight = make(map[string]string)
+			}
+			ls.verifierPlaceInFlight[name] = chosenPeer
+			ls.verifierPlaceMu.Unlock()
+			return sel, selErr, true
+		}
+		avoidNow := ls.snapshotVerifierPeerCountsLocked()
+		if avoidNow[chosenPeer] <= avoidBefore[chosenPeer] || attempt+1 == maxOptimisticAttempts {
+			if ls.verifierPlaceInFlight == nil {
+				ls.verifierPlaceInFlight = make(map[string]string)
+			}
+			ls.verifierPlaceInFlight[name] = chosenPeer
+			ls.verifierPlaceMu.Unlock()
+			return sel, selErr, true
+		}
+		ls.verifierPlaceMu.Unlock()
+	}
+	return sel, selErr, false
 }

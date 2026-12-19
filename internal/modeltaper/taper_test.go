@@ -302,6 +302,33 @@ func TestOverlayRejectsSymlink(t *testing.T) {
 	}
 }
 
+func TestMatchCheckpointFallback(t *testing.T) {
+	c, err := BuiltinCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	SetCheckpointFallback(func(names ...string) string {
+		joined := strings.ToLower(strings.Join(names, " "))
+		if strings.Contains(joined, "nova-pro") {
+			return "pro"
+		}
+		return "other"
+	})
+	t.Cleanup(func() { SetCheckpointFallback(nil) })
+
+	if got := c.Match("MODEL_GEMINI_5_NOVA_PRO_HIGH", "Gemini 5 Nova-Pro (High)"); got != "pro" {
+		t.Fatalf("Match newer model via checkpoint fallback = %q, want pro", got)
+	}
+	// Exact alias still takes precedence over checkpoint fallback.
+	if got := c.Match("flash-next", "MODEL_GEMINI_5_NOVA_PRO_HIGH"); got != "flash" {
+		t.Fatalf("exact match overrode expected flash, got %q", got)
+	}
+	// Unrecognized fallback ("other") keeps "default".
+	if got := c.Match("MODEL_MYSTERY"); got != "default" {
+		t.Fatalf("unknown model matched %q, want default", got)
+	}
+}
+
 func mustRead(t *testing.T, p string) []byte {
 	t.Helper()
 	b, err := os.ReadFile(p)

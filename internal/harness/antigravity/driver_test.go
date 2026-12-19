@@ -245,6 +245,12 @@ func TestDriver_ForwardsLSClientAPIAndOptionalInterfaces(t *testing.T) {
 		t.Fatalf("GetSlashCommand = %+v err=%v", cmdInfo, err)
 	}
 
+	// Proactive quota reporting via optional harness.QuotaReporter interface.
+	qSnap, qSupported, qErr := harness.ReportDriverQuota(ctx, drv)
+	if qErr != nil || !qSupported || qSnap == nil || qSnap.Driver != harness.HostAntigravity || len(qSnap.Models) == 0 {
+		t.Fatalf("ReportDriverQuota(drv) = (%+v, %v, %v)", qSnap, qSupported, qErr)
+	}
+
 	// Fallback live GetTranscript when transcript.jsonl is absent on disk.
 	liveTr, err := drv.GetTranscript(ctx, cid)
 	if err != nil || liveTr.Driver != harness.HostAntigravity || liveTr.Status != "CASCADE_RUN_STATUS_IDLE" || len(liveTr.Items) != 1 || liveTr.Items[0].Text != "all good" {
@@ -307,6 +313,8 @@ func TestDriver_NilAndOfflineSafety(t *testing.T) {
 
 			_, err := d.GetModels(ctx)
 			checkOffline("GetModels", err)
+			_, err = d.ReportQuota(ctx)
+			checkOffline("ReportQuota", err)
 			_, err = d.ResolveModel(ctx, "flash-lite")
 			checkOffline("ResolveModel", err)
 			_, err = d.StartCascade(ctx, lsclient.StartCascadeParams{})

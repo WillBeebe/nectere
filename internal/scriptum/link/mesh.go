@@ -19,10 +19,12 @@ const Available = true
 
 const nodes = 3
 
-// Mesh is a three-phone loopback. The only thing passed between the two
-// endpoints of a call is a batch of signed, encrypted Comlink packets.
+// Mesh is an in-process phone loopback for 2 or 3 endpoints. The only thing
+// passed between two endpoints of a call is a batch of signed, encrypted
+// Comlink packets.
 type Mesh struct {
 	mu     sync.Mutex
+	count  int
 	phones [nodes]circuit.Identity
 	pins   [nodes]circuit.Credential
 	ends   [nodes][nodes]endpoint
@@ -35,9 +37,18 @@ type endpoint struct {
 }
 
 // New creates isolated, disposable credentials and one bidirectional call
-// per pair. No exchange, sockets, files, or existing phone profiles are used.
+// per pair for three endpoints. No exchange, sockets, files, or existing phone
+// profiles are used.
 func New() (*Mesh, error) {
 	return newMesh(nodes, Prefix)
+}
+
+// NewWithCount creates a disposable loopback mesh for 2 or 3 endpoints.
+func NewWithCount(n int) (*Mesh, error) {
+	if n < 2 || n > nodes {
+		return nil, circuit.ErrInvalid
+	}
+	return newMesh(n, Prefix)
 }
 
 // NewPair creates a dedicated two-party conversation on the same encrypted
@@ -60,7 +71,7 @@ func newMesh(n int, prefix string) (*Mesh, error) {
 	}
 	defer clear(issuer.Signing)
 	defer clear(issuer.Encryption)
-	m := new(Mesh)
+	m := &Mesh{count: n}
 	for i := range n {
 		id, err := circuit.NewIdentity()
 		if err != nil {
@@ -129,7 +140,11 @@ func (m *Mesh) connect(i, j int) error {
 // Send returns a detached copy reassembled at the receiving phone. Both
 // sequence counters advance together, only after the entire batch verifies.
 func (m *Mesh) Send(ctx context.Context, from, to int, payload []byte) ([]byte, error) {
-	if from < 0 || from >= nodes || to < 0 || to >= nodes || from == to {
+	n := m.count
+	if n == 0 {
+		n = nodes
+	}
+	if from < 0 || from >= n || to < 0 || to >= n || from == to {
 		return nil, circuit.ErrInvalid
 	}
 	m.mu.Lock()

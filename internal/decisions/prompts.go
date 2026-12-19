@@ -185,6 +185,8 @@ type PlanLintInput struct {
 	PermissionPolicy   string
 	Warnings           string
 	Summary            string
+	WidthTopology      string
+	SplitAdvisories    string
 	NodeCount          int
 	GateCount          int
 	MaxInputBytes      int
@@ -216,13 +218,15 @@ func BuildPlanLintPrompt(in PlanLintInput) PromptSpec {
 		{Key: "node_count", Value: strconv.Itoa(in.NodeCount), Limit: 32},
 		{Key: "gate_count", Value: gateCount, Limit: 32},
 		{Key: "warnings", Value: warnings, Limit: 900},
+		{Key: "dag_width", Value: in.WidthTopology, Limit: 320},
+		{Key: "split_advisories", Value: in.SplitAdvisories, Limit: 480},
 		{Key: "plan_summary", Value: in.Summary, Limit: 1600},
 	})
 	questions := map[string]Question{
 		"plan_sound": noulQ(
 			"Given this compact pre-flight plan summary, is the execution plan sound to launch with no explicitly evidenced structural, verification, or safety defects? Omitted optional fields (timeouts, retry/budget caps, failure policies, Accord gates/gate_count=0, per-task acceptance text, or default policy/witness config) are handled by runtime defaults and MUST NOT be treated as defects.",
 			"True when the plan states a coherent goal and structure with no concrete structural blocker, missing acceptance criteria, or unguarded safety hazard evidenced in the provided fields or warnings (default to true when warnings are none and no issue is shown, even when optional fields like timeouts, retry/budget caps, failure policies, Accord gates/gate_count=0, or per-task details are omitted or summarized concisely).",
-			"False ONLY when the provided fields or warnings explicitly evidence a concrete defect — such as an empty/missing/contradictory goal, dependency cycle, warnings reporting missing acceptance criteria or mutating tasks explicitly lacking required witnesses, overlapping owned_paths, an unsafe/destructive policy on untrusted work, or broken topology; NOT false merely because optional fields are omitted, gate_count is 0, or runtime defaults apply.",
+			"False ONLY when the provided fields or warnings explicitly evidence a concrete defect — such as an empty/missing/contradictory goal, dependency cycle, warnings reporting missing acceptance criteria or mutating tasks explicitly lacking required witnesses, overlapping owned_paths, narrow-waist cut-vertex funnel or non-terminal layer width below min_width, an unsafe/destructive policy on untrusted work, or broken topology; NOT false merely because optional fields are omitted, gate_count is 0, or runtime defaults apply.",
 		),
 		"issue_category": choiceQ(
 			"Identify the primary explicitly evidenced lint defect in this compact plan summary, or select 'none' when no concrete defect is shown (do NOT treat omitted optional fields or gate_count=0 as defects).",
@@ -231,7 +235,7 @@ func BuildPlanLintPrompt(in PlanLintInput) PromptSpec {
 				"missing_verification":      "Input or warnings explicitly report mutating tasks missing required witnesses/verification or missing acceptance criteria; NOT merely because gate_count=0 or per-task verification details are omitted from the compact summary.",
 				"ambiguous_goal":            "Goal or task description is explicitly empty, missing, contradictory, or unactionably vague; NOT merely because the description is concise.",
 				"unsafe_policy":             "Input or warnings explicitly evidence an unsafe execution policy (e.g. yolo on untrusted/destructive work) or unguarded destructive side-effect; NOT when permission_policy is bounded or default.",
-				"dependency_or_budget_risk": "Input or warnings explicitly report a dependency cycle, owned_paths overlap, broken edge/fan-out structure, or explicit budget/timeout violation; NOT merely because timeout/retry/budget fields are omitted.",
+				"dependency_or_budget_risk": "Input or warnings explicitly report a dependency cycle, owned_paths overlap, broken edge/fan-out structure, narrow-waist cut-vertex bottleneck or non-terminal layer width < min_width, or explicit budget/timeout violation; NOT merely because timeout/retry/budget fields are omitted.",
 			},
 			[]string{"none", "missing_verification", "ambiguous_goal", "unsafe_policy", "dependency_or_budget_risk"},
 			false,

@@ -2,6 +2,7 @@ package swarm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -450,5 +451,135 @@ func TestFariUncertainDeliveryRetiresCall(t *testing.T) {
 	fresh, err := mgr.Fari(t.Context(), sid, convs["one"], send)
 	if err != nil || fresh.Count != 1 || fresh.Root == first.Root {
 		t.Fatalf("expected fresh conversation after transport failure: %+v, err=%v", fresh, err)
+	}
+}
+
+func TestFariUnreadMetadataAndUnreadOnlyRead(t *testing.T) {
+	if !link.Available {
+		t.Skip("Fari delivery needs the in-memory Comlink handset")
+	}
+	ctx := t.Context()
+	mgr, sid, convs := setupFariTestSwarm(t, "one", "two")
+
+	const secret1 = "TOP-SECRET-FARI-PAYLOAD-1"
+	const secret2 = "TOP-SECRET-FARI-PAYLOAD-2"
+	f1, err := mgr.Fari(ctx, sid, convs["one"], FariRequest{Action: "send", Peer: "two", Kind: "say", Text: secret1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f2, err := mgr.Fari(ctx, sid, convs["one"], FariRequest{Action: "send", Peer: "two", Kind: "say", Text: secret2})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Sender has no spurious self-unread; recipient sees metadata-only unread count.
+	if selfUnread := mgr.FariUnreadThreads(sid, convs["one"]); len(selfUnread) != 0 {
+		t.Fatalf("expected 0 unread for sender, got %+v", selfUnread)
+	}
+	unread := mgr.FariUnreadThreads(sid, convs["two"])
+	if len(unread) != 1 || unread[0].Peer != "one" || unread[0].Count != 2 || unread[0].Acked != 0 || unread[0].UnreadCount != 2 {
+		t.Fatalf("unexpected unread threads: %+v", unread)
+	}
+	rawMeta, _ := json.Marshal(unread)
+	for _, secret := range []string{secret1, secret2, f1.Frames[0].ID, f2.Frames[0].ID} {
+		if strings.Contains(string(rawMeta), secret) {
+			t.Fatalf("unread metadata leaked %q: %s", secret, rawMeta)
+		}
+	}
+	// PreInvocationDelta surfaces metadata-only [UNREAD FARI] without plaintext.
+	preDelta := mgr.BuildPreInvocationDelta(convs["two"])
+	if !strings.Contains(preDelta, "[UNREAD FARI]") || !strings.Contains(preDelta, "@one (2 unread") {
+		t.Fatalf("expected [UNREAD FARI] advisory in PreInvocationDelta, got:\n%s", preDelta)
+	}
+	for _, secret := range []string{secret1, secret2, f1.Frames[0].ID, f2.Frames[0].ID} {
+		if strings.Contains(preDelta, secret) {
+			t.Fatalf("PreInvocationDelta leaked %q:\n%s", secret, preDelta)
+		}
+	}
+
+	// Read 1 unread frame -> advances acked cursor to 1.
+	page1, err := mgr.Fari(ctx, sid, convs["two"], FariRequest{Action: "read", Peer: "one", UnreadOnly: true, Limit: 1})
+	if err != nil || len(page1.Frames) != 1 || page1.Frames[0].Seq != 1 || page1.Frames[0].Text != secret1 {
+		t.Fatalf("unread_only page1 unexpected: %+v, err=%v", page1, err)
+	}
+	unreadAfter1 := mgr.FariUnreadThreads(sid, convs["two"])
+	if len(unreadAfter1) != 1 || unreadAfter1[0].Acked != 1 || unreadAfter1[0].UnreadCount != 1 {
+		t.Fatalf("expected 1 remaining unread after page1, got %+v", unreadAfter1)
+	}
+
+	// Read remaining unread -> advances acked cursor to 2 and clears unread threads.
+	page2, err := mgr.Fari(ctx, sid, convs["two"], FariRequest{Action: "read", Peer: "one", UnreadOnly: true})
+	if err != nil || len(page2.Frames) != 1 || page2.Frames[0].Seq != 2 || page2.Frames[0].Text != secret2 {
+		t.Fatalf("unread_only page2 unexpected: %+v, err=%v", page2, err)
+	}
+	if unreadAfter2 := mgr.FariUnreadThreads(sid, convs["two"]); len(unreadAfter2) != 0 {
+		t.Fatalf("expected 0 unread after reading all, got %+v", unreadAfter2)
+	}
+	empty, err := mgr.Fari(ctx, sid, convs["two"], FariRequest{Action: "read", Peer: "one", UnreadOnly: true})
+	if err != nil || len(empty.Frames) != 0 {
+		t.Fatalf("expected 0 frames on second unread_only read: %+v, err=%v", empty, err)
+	}
+	// Passing stale after_seq < acked with unread_only=true uses max(after_seq, acked).
+	staleAfter, err := mgr.Fari(ctx, sid, convs["two"], FariRequest{Action: "read", Peer: "one", AfterSeq: 1, UnreadOnly: true})
+	if err != nil || len(staleAfter.Frames) != 0 {
+		t.Fatalf("expected 0 frames when unread_only=true and after_seq < acked: %+v, err=%v", staleAfter, err)
+	}
+}
+
+func TestFariReadWaitSecondsImmediateWakeAndValidation(t *testing.T) {
+	if !link.Available {
+		t.Skip("Fari delivery needs the in-memory Comlink handset")
+	}
+	ctx := t.Context()
+	mgr, sid, convs := setupFariTestSwarm(t, "one", "two")
+
+	// Reject out-of-range wait_seconds.
+	for _, bad := range []int{-1, MaxFariWaitSeconds + 1} {
+		if _, err := mgr.Fari(ctx, sid, convs["two"], FariRequest{Action: "read", Peer: "one", WaitSeconds: bad}); err == nil {
+			t.Fatalf("accepted invalid wait_seconds=%d", bad)
+		}
+	}
+
+	// Start long-poll read BEFORE sender sends; verify immediate wakeup well below wait_seconds.
+	type readResult struct {
+		res     *FariResponse
+		err     error
+		elapsed time.Duration
+	}
+	done := make(chan readResult, 1)
+	go func() {
+		start := time.Now()
+		res, err := mgr.Fari(ctx, sid, convs["two"], FariRequest{
+			Action: "read", Peer: "one", UnreadOnly: true, WaitSeconds: 5,
+		})
+		done <- readResult{res, err, time.Since(start)}
+	}()
+
+	time.Sleep(40 * time.Millisecond)
+	sentAt := time.Now()
+	if _, err := mgr.Fari(ctx, sid, convs["one"], FariRequest{Action: "send", Peer: "two", Kind: "say", Text: "wake now"}); err != nil {
+		t.Fatal(err)
+	}
+	got := <-done
+	if got.err != nil || len(got.res.Frames) != 1 || got.res.Frames[0].Text != "wake now" {
+		t.Fatalf("long-poll read failed: %+v", got)
+	}
+	if wakeDelay := time.Since(sentAt); wakeDelay > time.Second {
+		t.Fatalf("long-poll wake took too long: %v (total=%v)", wakeDelay, got.elapsed)
+	}
+
+	// Context cancellation terminates long-poll promptly.
+	cCtx, cancel := context.WithCancel(ctx)
+	cancelDone := make(chan error, 1)
+	go func() {
+		_, err := mgr.Fari(cCtx, sid, convs["two"], FariRequest{
+			Action: "read", Peer: "one", UnreadOnly: true, WaitSeconds: 10,
+		})
+		cancelDone <- err
+	}()
+	time.Sleep(30 * time.Millisecond)
+	cancel()
+	if err := <-cancelDone; !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }

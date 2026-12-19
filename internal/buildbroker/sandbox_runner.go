@@ -39,9 +39,15 @@ const (
 	DefaultSandboxUnshareBinary = "unshare"
 	// DefaultSandboxPATH is the minimal scrubbed PATH exposed inside the sandbox.
 	DefaultSandboxPATH = "/usr/local/go/bin:/usr/bin:/bin"
+	// EnvSandboxRemoteGoCache overrides the sticky per-repo GOCACHE path (supports
+	// <repo_fp_short> / {repo_fp_short} placeholders; set to "off" or "0" to force ephemeral).
+	EnvSandboxRemoteGoCache = "NECTERE_REMOTE_GOCACHE"
+	// EnvSandboxRemoteGoCacheRoot overrides the parent directory for sticky per-repo caches.
+	EnvSandboxRemoteGoCacheRoot = "NECTERE_REMOTE_GOCACHE_ROOT"
 
-	sandboxProbeTimeout = 5 * time.Second
-	maxSymlinkHops      = 40
+	defaultSandboxRemoteGoCacheSubdir = "nectere-go-build"
+	sandboxProbeTimeout               = 5 * time.Second
+	maxSymlinkHops                    = 40
 )
 
 var (
@@ -59,17 +65,20 @@ var (
 
 // SandboxConfig configures an isolated Witness Enclave SandboxExecutor.
 type SandboxConfig struct {
-	RunnerID       string
-	WorkspaceKey   string
-	BaseCommitSHA  string
-	SignerPriv     ed25519.PrivateKey
-	VendorCacheDir string
-	MaxBundleBytes int64
-	MaxFiles       int
-	MaxOutputBytes int64
-	Timeout        time.Duration
-	UnshareBinary  string
-	NowFn          func() time.Time
+	RunnerID             string
+	WorkspaceKey         string
+	BaseCommitSHA        string
+	SignerPriv           ed25519.PrivateKey
+	VendorCacheDir       string
+	RemoteGoCacheDir     string
+	RemoteGoCacheRoot    string
+	DisableRemoteGoCache bool
+	MaxBundleBytes       int64
+	MaxFiles             int
+	MaxOutputBytes       int64
+	Timeout              time.Duration
+	UnshareBinary        string
+	NowFn                func() time.Time
 }
 
 // SandboxRunRequest describes a single sandboxed execution over an unpacked source bundle.
@@ -87,18 +96,21 @@ type SandboxRunRequest struct {
 // namespace sandbox over a freshly unpacked ephemeral workspace, keeping Ed25519 signing
 // strictly in the outer parent process.
 type SandboxExecutor struct {
-	runnerID       string
-	workspaceKey   string
-	baseCommitSHA  string
-	signerPriv     ed25519.PrivateKey
-	signerPub      ed25519.PublicKey
-	vendorCacheDir string
-	maxBundleBytes int64
-	maxFiles       int
-	maxOutputBytes int64
-	timeout        time.Duration
-	unshareBinary  string
-	nowFn          func() time.Time
+	runnerID             string
+	workspaceKey         string
+	baseCommitSHA        string
+	signerPriv           ed25519.PrivateKey
+	signerPub            ed25519.PublicKey
+	vendorCacheDir       string
+	remoteGoCacheDir     string
+	remoteGoCacheRoot    string
+	disableRemoteGoCache bool
+	maxBundleBytes       int64
+	maxFiles             int
+	maxOutputBytes       int64
+	timeout              time.Duration
+	unshareBinary        string
+	nowFn                func() time.Time
 }
 
 // NewSandboxExecutor constructs a fail-closed SandboxExecutor.
@@ -128,6 +140,22 @@ func NewSandboxExecutor(cfg SandboxConfig) (*SandboxExecutor, error) {
 		vendorDir, vErr = validateVendorCacheDir(vendorDir)
 		if vErr != nil {
 			return nil, vErr
+		}
+	}
+	remoteGoCacheDir := strings.TrimSpace(cfg.RemoteGoCacheDir)
+	if remoteGoCacheDir != "" {
+		var cErr error
+		remoteGoCacheDir, cErr = validateRemoteGoCacheTemplate(remoteGoCacheDir)
+		if cErr != nil {
+			return nil, cErr
+		}
+	}
+	remoteGoCacheRoot := strings.TrimSpace(cfg.RemoteGoCacheRoot)
+	if remoteGoCacheRoot != "" {
+		var cErr error
+		remoteGoCacheRoot, cErr = validateRemoteGoCacheDir(remoteGoCacheRoot, false)
+		if cErr != nil {
+			return nil, cErr
 		}
 	}
 
@@ -177,18 +205,21 @@ func NewSandboxExecutor(cfg SandboxConfig) (*SandboxExecutor, error) {
 	}
 
 	return &SandboxExecutor{
-		runnerID:       runnerID,
-		workspaceKey:   wsKey,
-		baseCommitSHA:  strings.TrimSpace(cfg.BaseCommitSHA),
-		signerPriv:     priv,
-		signerPub:      pub,
-		vendorCacheDir: vendorDir,
-		maxBundleBytes: maxBundleBytes,
-		maxFiles:       maxFiles,
-		maxOutputBytes: maxOutputBytes,
-		timeout:        timeout,
-		unshareBinary:  unshareBin,
-		nowFn:          nowFn,
+		runnerID:             runnerID,
+		workspaceKey:         wsKey,
+		baseCommitSHA:        strings.TrimSpace(cfg.BaseCommitSHA),
+		signerPriv:           priv,
+		signerPub:            pub,
+		vendorCacheDir:       vendorDir,
+		remoteGoCacheDir:     remoteGoCacheDir,
+		remoteGoCacheRoot:    remoteGoCacheRoot,
+		disableRemoteGoCache: cfg.DisableRemoteGoCache,
+		maxBundleBytes:       maxBundleBytes,
+		maxFiles:             maxFiles,
+		maxOutputBytes:       maxOutputBytes,
+		timeout:              timeout,
+		unshareBinary:        unshareBin,
+		nowFn:                nowFn,
 	}, nil
 }
 
@@ -268,11 +299,24 @@ func (e *SandboxExecutor) Run(ctx context.Context, req SandboxRunRequest) (Execu
 		return ExecutionReceipt{}, nil, fmt.Errorf("buildbroker: chmod sandbox temp root: %w", err)
 	}
 
+	wsKey := strings.TrimSpace(req.WorkspaceKey)
+	if wsKey == "" {
+		wsKey = e.workspaceKey
+	}
+
 	workDir := filepath.Join(tmpRoot, "work")
 	tmpHome := filepath.Join(tmpRoot, "home")
 	tmpDir := filepath.Join(tmpRoot, "tmp")
 	tmpGoCache := filepath.Join(tmpHome, ".cache", "go-build")
-	for _, d := range []string{workDir, tmpHome, tmpDir, tmpGoCache} {
+	effGoCache, err := e.resolveStickyGoCache(wsKey, tmpGoCache)
+	if err != nil {
+		return ExecutionReceipt{}, nil, err
+	}
+	dirs := []string{workDir, tmpHome, tmpDir}
+	if effGoCache == tmpGoCache {
+		dirs = append(dirs, tmpGoCache)
+	}
+	for _, d := range dirs {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return ExecutionReceipt{}, nil, fmt.Errorf("buildbroker: mkdir sandbox dir %s: %w", d, err)
 		}
@@ -286,7 +330,7 @@ func (e *SandboxExecutor) Run(ctx context.Context, req SandboxRunRequest) (Execu
 	if err != nil {
 		return ExecutionReceipt{}, nil, err
 	}
-	childEnv, err := e.buildSandboxEnv(workDir, tmpHome, tmpDir, tmpGoCache, req.ExtraEnv)
+	childEnv, err := e.buildSandboxEnv(workDir, tmpHome, tmpDir, effGoCache, req.ExtraEnv)
 	if err != nil {
 		return ExecutionReceipt{}, nil, err
 	}
@@ -358,10 +402,6 @@ func (e *SandboxExecutor) Run(ctx context.Context, req SandboxRunRequest) (Execu
 		return ExecutionReceipt{}, nil, err
 	}
 
-	wsKey := strings.TrimSpace(req.WorkspaceKey)
-	if wsKey == "" {
-		wsKey = e.workspaceKey
-	}
 	baseCommit := strings.TrimSpace(req.BaseCommitSHA)
 	if baseCommit == "" {
 		baseCommit = e.baseCommitSHA
@@ -461,6 +501,105 @@ func validateVendorCacheDir(raw string) (string, error) {
 		return "", fmt.Errorf("%w: vendor cache dir %q is not a directory", ErrForbiddenEnv, clean)
 	}
 	return clean, nil
+}
+
+func shortRepoCacheKey(wsKey string) string {
+	trimmed := strings.TrimSpace(wsKey)
+	trimmed = strings.TrimPrefix(trimmed, "nectere-repo-fp/v1:")
+	if len(trimmed) >= 16 {
+		prefix := strings.ToLower(trimmed[:16])
+		isHex := true
+		for i := range len(prefix) {
+			c := prefix[i]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+				isHex = false
+				break
+			}
+		}
+		if isHex {
+			return prefix
+		}
+	}
+	sum := sha256.Sum256([]byte(strings.TrimSpace(wsKey)))
+	return hex.EncodeToString(sum[:8])
+}
+
+func validateRemoteGoCacheTemplate(raw string) (string, error) {
+	if strings.IndexByte(raw, 0) >= 0 {
+		return "", fmt.Errorf("%w: remote go cache path contains NUL byte", ErrForbiddenEnv)
+	}
+	if hasDotDotSegment(raw) {
+		return "", fmt.Errorf("%w: remote go cache path contains traversal: %q", ErrPathTraversal, raw)
+	}
+	if !filepath.IsAbs(raw) {
+		return "", fmt.Errorf("%w: remote go cache path must be absolute: %q", ErrForbiddenEnv, raw)
+	}
+	return raw, nil
+}
+
+func validateRemoteGoCacheDir(raw string, ensure bool) (string, error) {
+	if _, err := validateRemoteGoCacheTemplate(raw); err != nil {
+		return "", err
+	}
+	clean := filepath.Clean(raw)
+	if info, err := os.Lstat(clean); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("%w: remote go cache dir %q must not be a symlink", ErrPathTraversal, clean)
+		}
+		if !info.IsDir() {
+			return "", fmt.Errorf("%w: remote go cache dir %q is not a directory", ErrForbiddenEnv, clean)
+		}
+		return clean, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("%w: stat remote go cache dir %q: %v", ErrForbiddenEnv, clean, err)
+	}
+	if ensure {
+		if err := os.MkdirAll(clean, 0o700); err != nil {
+			return "", fmt.Errorf("buildbroker: create sticky remote go cache %q: %w", clean, err)
+		}
+		if info, err := os.Lstat(clean); err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return "", fmt.Errorf("%w: invalid sticky remote go cache dir %q", ErrPathTraversal, clean)
+		}
+	}
+	return clean, nil
+}
+
+func expandRemoteGoCacheTemplate(tmpl, shortFP string) string {
+	out := strings.ReplaceAll(tmpl, "<repo_fp_short>", shortFP)
+	return strings.ReplaceAll(out, "{repo_fp_short}", shortFP)
+}
+
+func (e *SandboxExecutor) resolveStickyGoCache(wsKey, fallback string) (string, error) {
+	if e.disableRemoteGoCache {
+		return fallback, nil
+	}
+	shortFP := shortRepoCacheKey(wsKey)
+	if e.remoteGoCacheDir != "" {
+		return validateRemoteGoCacheDir(expandRemoteGoCacheTemplate(e.remoteGoCacheDir, shortFP), true)
+	}
+	if envDir := strings.TrimSpace(os.Getenv(EnvSandboxRemoteGoCache)); envDir != "" {
+		low := strings.ToLower(envDir)
+		if low == "off" || low == "0" || low == "false" {
+			return fallback, nil
+		}
+		return validateRemoteGoCacheDir(expandRemoteGoCacheTemplate(envDir, shortFP), true)
+	}
+	if e.remoteGoCacheRoot != "" {
+		return validateRemoteGoCacheDir(filepath.Join(e.remoteGoCacheRoot, shortFP), true)
+	}
+	if envRoot := strings.TrimSpace(os.Getenv(EnvSandboxRemoteGoCacheRoot)); envRoot != "" {
+		return validateRemoteGoCacheDir(filepath.Join(envRoot, shortFP), true)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return fallback, nil
+	}
+	dir, err := validateRemoteGoCacheDir(filepath.Join(home, ".cache", defaultSandboxRemoteGoCacheSubdir, shortFP), true)
+	if err != nil {
+		// Fall back cleanly to ephemeral cache when default $HOME/.cache is unwritable.
+		return fallback, nil
+	}
+	return dir, nil
 }
 
 func preValidateSandboxArgv(argv []string) error {

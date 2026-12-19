@@ -442,6 +442,11 @@ func (m *Manager) loadFariThread(ls *liveSwarm, bridge fariSessionBridge, aead c
 			return scope, nil, fmt.Errorf("record %d left the replicas apart", r.n-1)
 		}
 		c.ids, c.root = append(c.ids, frame.ID), frame.Root
+		if packet.Sender == scope.Writers[0] {
+			c.lastPeerSeq[1] = frame.Seq
+		} else if packet.Sender == scope.Writers[1] {
+			c.lastPeerSeq[0] = frame.Seq
+		}
 	}
 	if len(c.ids) == 0 {
 		return scope, nil, errFariThreadEmpty

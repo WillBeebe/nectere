@@ -121,12 +121,26 @@ func (f *PeerSessions) reserveVirtualSlotLocked(peerNum, slotKey string, now tim
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	if slotKey == "" {
+	explicitKey := slotKey != ""
+	if !explicitKey {
 		f.slotResSeq++
 		slotKey = fmt.Sprintf("auto-%d", f.slotResSeq)
 	}
 	if f.slotReservations == nil {
 		f.slotReservations = make(map[string]map[string]virtualSlotReservation)
+	}
+	if explicitKey {
+		for otherPeer, otherMap := range f.slotReservations {
+			if otherPeer == peerNum {
+				continue
+			}
+			if _, exists := otherMap[slotKey]; exists && (otherPeer == "local" || !f.persistence.retainedRemoteSlots(otherPeer)[slotKey]) {
+				delete(otherMap, slotKey)
+				if len(otherMap) == 0 {
+					delete(f.slotReservations, otherPeer)
+				}
+			}
+		}
 	}
 	m := f.slotReservations[peerNum]
 	if m == nil {
@@ -182,6 +196,9 @@ func (f *PeerSessions) applyVirtualSlotsLocked(peerID string, capInfo HostCapaci
 			capInfo.FreeSlots = 0
 		}
 		capInfo.ActiveWorkers += activeReserved
+		if peerID != "local" && capInfo.InboundMax > 0 {
+			capInfo.InboundActive += activeReserved
+		}
 	}
 	return capInfo
 }
@@ -286,6 +303,23 @@ func (f *PeerSessions) SelectHostForProfile(profile TaskProfile) ScoreHostResult
 		}
 		if !localCapHasUpdatedAt && !now.IsZero() {
 			localCand.Capacity.UpdatedAt = now
+		}
+		if slotKey := strings.TrimSpace(profile.ReserveSlotKey); slotKey != "" && len(f.slotReservations) > 0 {
+			clearedRemote := false
+			for p, m := range f.slotReservations {
+				if _, exists := m[slotKey]; exists && (p == "local" || !f.persistence.retainedRemoteSlots(p)[slotKey]) {
+					delete(m, slotKey)
+					if len(m) == 0 {
+						delete(f.slotReservations, p)
+					}
+					if p != "local" {
+						clearedRemote = true
+					}
+				}
+			}
+			if clearedRemote {
+				f.publishPeerDirSnapshotLocked()
+			}
 		}
 		localCand.Capacity = f.applyVirtualSlotsLocked("local", localCand.Capacity, now)
 		curGen := f.mu.gen.Load()
@@ -465,6 +499,31 @@ func (f *PeerSessions) SelectHostForTaskProfile(req swarm.RemoteHostProfileReque
 		RetainedSticky:  res.RetainedSticky,
 		EligibleCount:   len(res.Ranked),
 		FailClosedError: res.FailClosedError,
+	}
+	const maxRankedSelectionPeers = 3
+	addRankedPeer := func(peerID string, isLocal bool) {
+		if isLocal || len(out.RankedPeers) >= maxRankedSelectionPeers {
+			return
+		}
+		p := strings.TrimSpace(peerID)
+		if p == "" || strings.EqualFold(p, "local") {
+			return
+		}
+		for _, existing := range out.RankedPeers {
+			if existing == p {
+				return
+			}
+		}
+		out.RankedPeers = append(out.RankedPeers, p)
+	}
+	if res.Winner != nil {
+		addRankedPeer(res.Winner.PeerID, res.Winner.IsLocal)
+	}
+	for _, cand := range res.Ranked {
+		addRankedPeer(cand.PeerID, cand.IsLocal)
+		if len(out.RankedPeers) >= maxRankedSelectionPeers {
+			break
+		}
 	}
 	policy := NormalizePlacementPolicy(profile.PlacementPolicy)
 	if res.Winner != nil {

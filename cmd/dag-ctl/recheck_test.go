@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -132,5 +133,64 @@ func TestRecheckRejectsBadConfigAndConcurrentRunner(t *testing.T) {
 		if run() == nil {
 			t.Errorf("accepted %s", bad)
 		}
+	}
+	if err := runRecheck(t.Context(), []string{"--graph", path, "--bindings", config, "--concurrency", "0"}, io.Discard, execute, time.Now); err == nil {
+		t.Error("accepted --concurrency 0")
+	}
+	if err := runRecheck(t.Context(), []string{"--graph", path, "--bindings", config, "--backoff", "-1s"}, io.Discard, execute, time.Now); err == nil {
+		t.Error("accepted negative --backoff")
+	}
+}
+
+func TestRecheckWatchConcurrencyAndBackoffRecovery(t *testing.T) {
+	now := time.Now().UTC()
+	path, config := recheckGraph(t, now)
+	// Expire both build (via source revision) and independent at the same time.
+	reviseSource(t, path, now)
+	if err := vestigium.Update(path, func(g *vestigium.Graph) error {
+		exp := now.Add(-time.Minute)
+		_, err := g.Revise(vestigium.ClaimRevision{ID: "independent", Expiry: &exp}, now)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var mu sync.Mutex
+	attempts := map[string]int{}
+	curTime := now
+	clock := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		curTime = curTime.Add(10 * time.Millisecond)
+		return curTime
+	}
+	execute := func(_ context.Context, id string, _ recheck.Binding) (recheck.Receipt, error) {
+		mu.Lock()
+		attempts[id]++
+		n := attempts[id]
+		mu.Unlock()
+		if id == "build" && n == 1 {
+			return recheck.Receipt{RunID: "fail-build"}, errors.New("transient failure")
+		}
+		if id == "release" {
+			cancel()
+		}
+		return recheck.Receipt{RunID: "ok-" + id, Digest: vestigium.DigestString(id)}, nil
+	}
+	var reports bytes.Buffer
+	err := runRecheck(ctx, []string{
+		"--graph", path, "--bindings", config,
+		"--watch", "--interval", "1ms",
+		"--concurrency", "4", "--backoff", "20ms", "--max-backoff", "80ms",
+	}, &reports, execute, clock)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("runRecheck watch err = %v, output=%s", err, reports.String())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if attempts["independent"] != 1 || attempts["build"] != 2 || attempts["release"] != 1 {
+		t.Fatalf("unexpected attempts = %+v", attempts)
 	}
 }

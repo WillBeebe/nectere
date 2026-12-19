@@ -203,9 +203,22 @@ type SwarmDBLease struct {
 	handle                 *swarmDBHandle
 	projectionResidency    *Residency
 	sharedDB, sharedReadDB *sql.DB
+	sharedDBPath           string
 	dialect                nex.SQLDialect
 	depth                  int
+	isSharded              bool
 	released               atomic.Bool
+}
+
+// DBPath returns the backing SQLite file path for this lease (empty for in-memory/non-file DBs).
+func (l *SwarmDBLease) DBPath() string {
+	if l == nil {
+		return ""
+	}
+	if l.handle != nil {
+		return l.handle.dbPath
+	}
+	return l.sharedDBPath
 }
 
 func (l *SwarmDBLease) Dialect() nex.SQLDialect {
@@ -282,6 +295,9 @@ func (l *SwarmDBLease) Release() error {
 	if l == nil || !l.released.CompareAndSwap(false, true) || l.sharedDB != nil || l.handle == nil || l.backend == nil {
 		return nil
 	}
+	if l.isSharded {
+		return l.backend.releaseShardedHandleWithPolicy(l.handle, false)
+	}
 	if l.projectionResidency != nil {
 		return l.projectionResidency.releaseProjectionLease(l)
 	}
@@ -290,6 +306,9 @@ func (l *SwarmDBLease) Release() error {
 func (l *SwarmDBLease) releaseAndRetireIfIdle() error {
 	if l == nil || !l.released.CompareAndSwap(false, true) || l.sharedDB != nil || l.handle == nil || l.backend == nil {
 		return nil
+	}
+	if l.isSharded {
+		return l.backend.releaseShardedHandleWithPolicy(l.handle, true)
 	}
 	if l.projectionResidency != nil {
 		return l.projectionResidency.releaseProjectionLease(l)

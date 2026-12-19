@@ -764,3 +764,263 @@ func TestJevCompactionEndpoint_FiltersMeteringIsolationAndFallback(t *testing.T)
 	}
 	wg.Wait()
 }
+
+func TestTelemetry_FlushDirtyAndSwarmRollupHTTPContract(t *testing.T) {
+	h := newServerTestHarness(t, true, func(c *Config) { c.Token = "tel-tok" })
+	telemetry.Default().Nexum.ObserveFlushDirty(5*time.Millisecond, nil)
+	telemetry.Default().Nexum.ObserveFlushDirty(12*time.Millisecond, context.DeadlineExceeded)
+	telemetry.Default().Wake.ObserveWakeToStep(8 * time.Millisecond)
+	telemetry.Default().Watchdog.ObserveWitnessRewoke()
+	telemetry.Default().Watchdog.ObserveWitnessEscalation()
+
+	var snap telemetry.Snapshot
+	if code := h.recJSON(t, http.MethodGet, "/api/telemetry", nil, &snap); code != http.StatusOK {
+		t.Fatalf("GET /api/telemetry code=%d", code)
+	}
+	if snap.Nexum.FlushDirty.Count < 2 || snap.Nexum.FlushDirtyErrors < 1 {
+		t.Fatalf("expected FlushDirty telemetry populated, got %+v", snap.Nexum)
+	}
+	if snap.Wake.WakeToStep.Count < 1 || snap.Watchdog.WitnessRewokes < 1 || snap.Watchdog.WitnessEscalations < 1 {
+		t.Fatalf("expected wake/watchdog telemetry populated, got wake=%+v watchdog=%+v", snap.Wake, snap.Watchdog)
+	}
+}
+
+func TestTelemetryDrawer_LazyFetchSlowPollAndMetrics_JSRuntime(t *testing.T) {
+	idxBytes, err := embeddedAssets.ReadFile("assets/index.html")
+	if err != nil {
+		t.Fatalf("read index.html: %v", err)
+	}
+	idx := string(idxBytes)
+	for _, needle := range []string{`id="menu-swarm-telemetry"`, `id="swarm-telemetry-drawer"`} {
+		if !strings.Contains(idx, needle) {
+			t.Fatalf("index.html missing %s", needle)
+		}
+	}
+
+	prelude := `
+const telemetryCalls = [];
+const activeIntervals = new Map();
+let nextTimerId = 1;
+globalThis.setInterval = (fn, ms) => {
+  const id = nextTimerId++;
+  activeIntervals.set(id, { fn, ms });
+  return id;
+};
+globalThis.clearInterval = (id) => { activeIntervals.delete(id); };
+globalThis.requestAnimationFrame = (cb) => setTimeout(cb, 0);
+globalThis.cancelAnimationFrame = clearTimeout;
+globalThis.CSS = { escape: String };
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+globalThis.location = { search: '', pathname: '/', hash: '', origin: 'http://127.0.0.1:0', href: 'http://127.0.0.1:0/' };
+globalThis.history = { replaceState() {} };
+globalThis.performance = { now: () => Date.now() };
+
+function mkEl(tagName, id = '', cls = '') {
+  const listeners = new Map();
+  const attrs = {};
+  const classSet = new Set(String(cls || '').split(/\s+/).filter(Boolean));
+  const el = {
+    tagName: String(tagName || 'div').toUpperCase(),
+    id,
+    children: [],
+    dataset: {},
+    _html: '',
+    _text: '',
+    style: {},
+    get className() { return Array.from(classSet).join(' '); },
+    set className(v) { classSet.clear(); for (const c of String(v || '').split(/\s+/).filter(Boolean)) classSet.add(c); },
+    classList: {
+      add: (...xs) => xs.forEach((x) => classSet.add(x)),
+      remove: (...xs) => xs.forEach((x) => classSet.delete(x)),
+      toggle: (x, f) => (f === undefined ? (classSet.has(x) ? classSet.delete(x) : classSet.add(x)) : (f ? classSet.add(x) : classSet.delete(x))),
+      contains: (x) => classSet.has(x),
+    },
+    get innerHTML() { return el._html; },
+    set innerHTML(v) { el._html = String(v ?? ''); },
+    get textContent() { return el._text; },
+    set textContent(v) { el._text = String(v ?? ''); },
+    setAttribute(k, v) { attrs[k] = String(v); },
+    getAttribute(k) { return attrs[k] ?? null; },
+    addEventListener(ev, fn) { if (!listeners.has(ev)) listeners.set(ev, []); listeners.get(ev).push(fn); },
+    removeEventListener(ev, fn) { const arr = listeners.get(ev); if (arr) { const i = arr.indexOf(fn); if (i >= 0) arr.splice(i, 1); } },
+    dispatchEvent(e = {}) {
+      const evObj = { type: e.type || 'click', target: e.target || el, stopPropagation() {}, preventDefault() {}, ...e };
+      for (const fn of (listeners.get(evObj.type) || [])) fn(evObj);
+      if (evObj.type === 'click' && typeof el.onclick === 'function') el.onclick(evObj);
+    },
+    click() { el.dispatchEvent({ type: 'click', target: el }); },
+    closest() { return null; },
+    querySelectorAll() { return []; },
+    querySelector() { return null; },
+    appendChild(c) { el.children.push(c); return c; },
+    contains(c) { return c === el || el.children.includes(c); },
+  };
+  return el;
+}
+
+const byId = new Map([
+  ['menu-swarm-telemetry', mkEl('button', 'menu-swarm-telemetry', 'menu-item')],
+  ['menu-swarm-details', mkEl('button', 'menu-swarm-details', 'menu-item')],
+  ['swarm-details-drawer', mkEl('div', 'swarm-details-drawer', 'details-drawer hidden')],
+  ['swarm-telemetry-drawer', mkEl('div', 'swarm-telemetry-drawer', 'details-drawer hidden')],
+  ['swarm-more-menu', mkEl('div', 'swarm-more-menu', 'popover menu-popover hidden')],
+  ['btn-swarm-more', mkEl('button', 'btn-swarm-more', 'btn-ghost')],
+]);
+const docListeners = new Map();
+globalThis.document = {
+  hidden: false,
+  body: mkEl('body'),
+  documentElement: mkEl('html'),
+  title: 'Nectere',
+  getElementById: (id) => byId.get(id) || null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  createElement: (t) => mkEl(t),
+  addEventListener(ev, fn) { if (!docListeners.has(ev)) docListeners.set(ev, []); docListeners.get(ev).push(fn); },
+  removeEventListener(ev, fn) { const arr = docListeners.get(ev); if (arr) { const i = arr.indexOf(fn); if (i >= 0) arr.splice(i, 1); } },
+  dispatchEvent(e = {}) { for (const fn of (docListeners.get(e.type) || [])) fn(e); },
+};
+globalThis.addEventListener = () => {};
+globalThis.removeEventListener = () => {};
+
+globalThis.fetch = async (url) => {
+  const u = String(url || '');
+  if (u.includes('/telemetry')) telemetryCalls.push(u);
+  if (u === '/api/telemetry') {
+    return {
+      ok: true, status: 200,
+      headers: { get: () => 'application/json' },
+      async json() {
+        return {
+          watchdog: { witness_rewokes: 7, witness_escalations: 2, active_recoveries: 1, active_escalations: 0 },
+          wake: {
+            wake_to_step: {
+              count: 20, sum_ns: 180000000, max_ns: 40000000,
+              buckets: { '<=5ms': 10, '<=25ms': 9, '<=100ms': 1 },
+            },
+          },
+          nexum: {
+            flush_dirty: {
+              count: 14, sum_ns: 32000000, max_ns: 12000000,
+              buckets: { '<=1ms': 4, '<=5ms': 9, '<=25ms': 1 },
+            },
+            flush_dirty_errors: 1,
+            wal_flush: {
+              count: 30, sum_ns: 45000000, max_ns: 9000000,
+              buckets: { '<=5ms': 29, '<=25ms': 1 },
+            },
+          },
+        };
+      },
+    };
+  }
+  if (u === '/api/swarms/swm-tel-ui-1/telemetry') {
+    return {
+      ok: true, status: 200,
+      headers: { get: () => 'application/json' },
+      async json() {
+        return {
+          swarm_id: 'swm-tel-ui-1',
+          pending_reclaim_count: 3,
+          task_phase_durations_sum_ms: { executing: 15000, reviewing: 4200, planning: 900, queued: 120 },
+          task_phase_durations_max_ms: { executing: 6000, reviewing: 1800, planning: 400, queued: 60 },
+        };
+      },
+    };
+  }
+  return { ok: true, status: 200, headers: { get: () => 'application/json' }, async json() { return {}; } };
+};
+`
+	body := `
+runPromise((async () => {
+  const flushMicrotasks = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
+  const N = window.__nectere;
+  const sw = { swarm_id: 'swm-tel-ui-1', title: 'Telemetry UI Test', status: 'active' };
+  if (N.store && N.actions?.swarmsLoaded) {
+    N.store.dispatch(N.actions.swarmsLoaded({ swarms: [sw] }));
+    N.store.dispatch(N.actions.swarmSelected('swm-tel-ui-1'));
+  } else {
+    N._swarmInternals.S.swarms = [sw];
+    N._swarmInternals.S.selectedSwarmId = 'swm-tel-ui-1';
+    N._swarmInternals.S.activeSwarm = sw;
+  }
+
+  // 1. Collapsed by default: repeated chrome renders must execute ZERO telemetry fetches and ZERO poll timers.
+  N._swarmInternals.renderSwarmChrome();
+  N._swarmInternals.renderSwarmChrome();
+  await flushMicrotasks();
+  assert(telemetryCalls.length === 0, 'collapsed drawer must execute 0 telemetry fetches, got ' + JSON.stringify(telemetryCalls));
+  assert(activeIntervals.size === 0, 'collapsed drawer must not register background poll timers, got ' + activeIntervals.size);
+
+  // 2. Expand via menu click: lazy-fetches both endpoints immediately and renders all 5 metrics + top-3 phases only.
+  const menuBtn = byId.get('menu-swarm-telemetry');
+  const drawer = byId.get('swarm-telemetry-drawer');
+  menuBtn.click();
+  await flushMicrotasks();
+
+  assert(telemetryCalls.includes('/api/telemetry'), 'expand must fetch /api/telemetry');
+  assert(telemetryCalls.includes('/api/swarms/swm-tel-ui-1/telemetry'), 'expand must fetch /api/swarms/{id}/telemetry');
+  assert(!drawer.classList.contains('hidden'), 'expanded drawer must remove hidden class');
+  assert(menuBtn.getAttribute('aria-expanded') === 'true', 'menu button aria-expanded must be true when open');
+  assert(activeIntervals.size === 1, 'expanded drawer must start exactly 1 poll timer');
+  const [{ fn: pollFn, ms: pollMs }] = Array.from(activeIntervals.values());
+  assert(pollMs === 15000, 'slow poll interval must be 15000ms, got ' + pollMs);
+
+  const html = drawer.innerHTML;
+  for (const expected of [
+    'executing', 'reviewing', 'planning',
+    'PendingReclaimCount', '>3<',
+    '7 rewokes', '2 escalations',
+    '&lt;=25ms', 'n=20', 'max 40ms',
+    '14 flushes', '1 err', 'wal_flush 30 ops',
+  ]) {
+    assert(html.includes(expected), 'telemetry drawer HTML missing "' + expected + '": ' + html);
+  }
+  assert(!html.includes('queued'), 'top-3 slowest phases must exclude 4th phase "queued": ' + html);
+
+  // 3. Slow poll while visible vs paused when hidden/occluded.
+  const countAfterExpand = telemetryCalls.length;
+  pollFn();
+  await flushMicrotasks();
+  assert(telemetryCalls.length === countAfterExpand + 2, '15s poll tick while visible must refresh both endpoints');
+
+  document.hidden = true;
+  pollFn();
+  await flushMicrotasks();
+  assert(telemetryCalls.length === countAfterExpand + 2, '15s poll tick while hidden must skip fetches');
+  document.hidden = false;
+
+  // 4. Collapse via Escape clears timer, hides drawer, and subsequent renders make zero telemetry fetches.
+  document.dispatchEvent({ type: 'keydown', key: 'Escape' });
+  await flushMicrotasks();
+  assert(drawer.classList.contains('hidden'), 'collapsed drawer must be hidden');
+  assert(drawer.innerHTML === '', 'collapsed drawer DOM must clear cleanly');
+  assert(activeIntervals.size === 0, 'collapsed drawer must clear 15s poll timer');
+  assert(menuBtn.getAttribute('aria-expanded') === 'false', 'menu button aria-expanded must reset on close');
+
+  // 5. Re-open and close via Close button delegation, then confirm zero fetches on subsequent renders.
+  menuBtn.click();
+  await flushMicrotasks();
+  assert(activeIntervals.size === 1, 're-open starts 15s poll timer');
+  drawer.dispatchEvent({ type: 'click', target: { dataset: { telAction: 'close' }, closest: () => null } });
+  await flushMicrotasks();
+  assert(drawer.classList.contains('hidden') && activeIntervals.size === 0, 'close action button collapses drawer and clears timer');
+
+  const countAfterClose = telemetryCalls.length;
+  N._swarmInternals.renderSwarmChrome();
+  await flushMicrotasks();
+  assert(telemetryCalls.length === countAfterClose, 'post-collapse chrome render must make 0 telemetry fetches');
+})());
+`
+	assets := appJSFixtureAssets(
+		"store", "format", "api", "ui",
+		"assets/js/05_swarm.js",
+		"assets/js/05_swarm_chrome.js",
+		"assets/js/05_swarm_overview.js",
+		"assets/js/05_swarm_timeline.js",
+		"assets/js/05_swarm_telemetry.js",
+		"assets/js/05_swarm_events.js",
+	)
+	runJSHarness(t, "telemetry_drawer_lazy_poll", assets, true, prelude, body)
+}

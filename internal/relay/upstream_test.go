@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -378,7 +379,7 @@ func TestComlinkUpstreamRoutingAndAttachments(t *testing.T) {
 	// 4. nex_swarm_init -> BuildInitSwarmRequest + InitRemoteSwarm (claude-web) + stored SessionToken
 	res, err = u.CallTool(ctx, call, "nex_swarm_init", map[string]any{
 		"goal":  "Ship relay",
-		"tasks": []any{map[string]any{"name": "t1", "brief": "build"}},
+		"title": "Relay Swarm",
 	})
 	if err != nil {
 		t.Fatalf("nex_swarm_init failed: %v", err)
@@ -710,11 +711,9 @@ func TestDirectHTTPUpstreamAgainstRealServer(t *testing.T) {
 	// before real server's bindConvHeaderToMCPArgs rejects mismatched _caller_conv_id.
 	initRes, err := u.CallTool(context.Background(), call, "nex_swarm_init", map[string]any{
 		"goal":             "Direct HTTP relay integration",
+		"title":            "Direct HTTP Swarm",
 		"_caller_conv_id":  "spoofed-conv-id",
 		"_caller_exec_tok": "spoofed-tok",
-		"tasks": []any{
-			map[string]any{"name": "t1", "brief": "first task"},
-		},
 	})
 	if err != nil {
 		t.Fatalf("CallTool nex_swarm_init against real internal/server failed: %v", err)
@@ -729,5 +728,43 @@ func TestDirectHTTPUpstreamAgainstRealServer(t *testing.T) {
 	})
 	if err != nil || statusAfter.IsError || len(statusAfter.Content) == 0 || !strings.Contains(statusAfter.Content[0].Text, "Direct HTTP relay integration") {
 		t.Fatalf("expected active swarm in nex_swarm_status after init, got res=%+v err=%v", statusAfter, err)
+	}
+}
+
+func TestComlinkUpstreamRejectsBareWildcardPeers(t *testing.T) {
+	dir := t.TempDir()
+	for _, peers := range [][]string{{"*"}, {"*", "alpha"}} {
+		if _, err := StartComlinkUpstream(context.Background(), ComlinkUpstreamConfig{
+			HandsetBinary: filepath.Join(dir, "missing-handset"),
+			StateDir:      dir,
+			DataDir:       dir,
+			AllowedPeers:  peers,
+		}); err == nil || !strings.Contains(err.Error(), `wildcard peers: ["*"]`) {
+			t.Fatalf("StartComlinkUpstream(%v) err = %v, want wildcard rejection before spawning", peers, err)
+		}
+	}
+
+	op := &fakeRemoteControlOperator{}
+	u := NewComlinkUpstream(op, openRelayTestStore(t), []string{"alpha"}, nil)
+	for _, peers := range [][]string{{"*"}, {"*", "beta"}} {
+		if err := u.SetAllowedPeers(peers); err == nil || !strings.Contains(err.Error(), `wildcard peers: ["*"]`) {
+			t.Fatalf("SetAllowedPeers(%v) err = %v, want wildcard rejection", peers, err)
+		}
+	}
+	if got := u.effectiveAllowedPeers(nil, false); !slices.Equal(got, []string{"alpha"}) {
+		t.Fatalf("rejected SetAllowedPeers must preserve prior peers, got %v", got)
+	}
+
+	valid128 := strings.Repeat("b", 128)
+	if norm := normalizeAllowedPeers([]string{"*", valid128}); len(norm) != 1 {
+		t.Fatalf("normalizeAllowedPeers must exclude literal '*': %+v", norm)
+	} else if _, ok := norm[valid128]; !ok {
+		t.Fatalf("normalizeAllowedPeers missing %s: %+v", valid128, norm)
+	}
+	if err := u.SetAllowedPeers([]string{"*", valid128}); err != nil {
+		t.Fatalf("SetAllowedPeers with concrete bridge peer failed: %v", err)
+	}
+	if got := u.effectiveAllowedPeers(nil, false); !slices.Equal(got, []string{valid128}) {
+		t.Fatalf("effectiveAllowedPeers = %v, want [%s]", got, valid128)
 	}
 }

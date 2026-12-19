@@ -18,6 +18,7 @@ import (
 	"syscall"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/internal/comlinkbridge"
 	"gopkg.in/yaml.v3"
 )
 
@@ -333,6 +334,8 @@ func (c *Config) Validate() ([]string, error) {
 	if len(c.Users) == 0 {
 		return nil, errors.New("users allowlist must contain at least one rule")
 	}
+	hasWildcardPeer := false
+	hasConcreteBridgePeer := false
 	for i := range c.Users {
 		u := &c.Users[i]
 		u.ID = strings.TrimSpace(u.ID)
@@ -367,7 +370,10 @@ func (c *Config) Validate() ([]string, error) {
 					return nil, fmt.Errorf("users[%d]: peers entry cannot be empty", i)
 				}
 				if p == "*" {
+					hasWildcardPeer = true
 					warnings = append(warnings, fmt.Sprintf("users[%d] grants wildcard peers: [\"*\"]", i))
+				} else if parsed, err := comlinkbridge.ParseAllowedWorkers(p); err == nil && len(parsed) > 0 {
+					hasConcreteBridgePeer = true
 				} else if !isValidPeerSlug(p) {
 					return nil, fmt.Errorf("users[%d]: invalid peer %q", i, p)
 				}
@@ -377,6 +383,9 @@ func (c *Config) Validate() ([]string, error) {
 			}
 			u.Peers = normPeers
 		}
+	}
+	if hasWildcardPeer && !hasConcreteBridgePeer {
+		return nil, errors.New(`wildcard peers: ["*"] requires at least one concrete comlink bridge peer`)
 	}
 
 	return warnings, nil

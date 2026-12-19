@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/internal/swarm/model"
+	swarmruntime "github.com/WillBeebe/nectere/internal/swarm/runtime"
 	"github.com/WillBeebe/nectere/internal/swarm/views"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -962,7 +964,48 @@ func (m *Manager) MarkWait(swarmID, callerConvID, wakeMode string) (*WaitResult,
 	return m.MarkWaitWithOptions(swarmID, callerConvID, wakeMode, WaitOptions{})
 }
 
+func normalizeWaitOptions(opts WaitOptions) (WaitOptions, error) {
+	out := opts
+	out.BlockedOnPkg = strings.TrimSpace(opts.BlockedOnPkg)
+	out.BlockedOnTask = sanitizeName(opts.BlockedOnTask)
+	out.BlockedOnMember = strings.TrimPrefix(strings.TrimSpace(opts.BlockedOnMember), "@")
+	if out.MaxWaitSec < 0 {
+		return WaitOptions{}, fmt.Errorf("max_wait_sec must be non-negative (got %d)", out.MaxWaitSec)
+	}
+	if out.BlockedOnPkg != "" {
+		if _, err := swarmruntime.NormalizeGoPkgTarget(out.BlockedOnPkg); err != nil {
+			return WaitOptions{}, err
+		}
+	}
+	if out.AllowParkWithActiveLease && out.MaxWaitSec == 0 {
+		out.MaxWaitSec = model.DefaultMaxWaitActiveLeaseSec
+	}
+	return out, nil
+}
+
+func formatWaitBarrierReason(opts WaitOptions) string {
+	var parts []string
+	if opts.BlockedOnPkg != "" {
+		parts = append(parts, "pkg="+opts.BlockedOnPkg)
+	}
+	if opts.BlockedOnTask != "" {
+		parts = append(parts, "task="+opts.BlockedOnTask)
+	}
+	if opts.BlockedOnMember != "" {
+		parts = append(parts, "member=@"+opts.BlockedOnMember)
+	}
+	if opts.MaxWaitSec > 0 {
+		parts = append(parts, fmt.Sprintf("max_wait_sec=%d", opts.MaxWaitSec))
+	}
+	return strings.Join(parts, " ")
+}
+
 func (m *Manager) MarkWaitWithOptions(swarmID, callerConvID, wakeMode string, opts WaitOptions) (*WaitResult, error) {
+	normOpts, err := normalizeWaitOptions(opts)
+	if err != nil {
+		return nil, err
+	}
+	opts = normOpts
 	ls, caller, err := m.resolveSwarmAndMember(swarmID, callerConvID)
 	if err != nil {
 		return nil, err
@@ -1217,7 +1260,17 @@ func (m *Manager) MarkWaitWithOptions(swarmID, callerConvID, wakeMode string, op
 	if prevPendingSeq > prevReadSeq && convIDForWake != "" {
 		flushSeq = prevPendingSeq
 	}
-	mem, err = ls.aggregate.ApplyMemberWait(lifecycle.MemberWaitCommand{Expected: lifecycle.ObserveEnrollment(mem), Decision: lifecycle.WaitPark, WakeMode: mode, FlushSeq: flushSeq, Now: now})
+	mem, err = ls.aggregate.ApplyMemberWait(lifecycle.MemberWaitCommand{
+		Expected:        lifecycle.ObserveEnrollment(mem),
+		Decision:        lifecycle.WaitPark,
+		WakeMode:        mode,
+		FlushSeq:        flushSeq,
+		BlockedOnPkg:    opts.BlockedOnPkg,
+		BlockedOnTask:   opts.BlockedOnTask,
+		BlockedOnMember: opts.BlockedOnMember,
+		MaxWaitSec:      opts.MaxWaitSec,
+		Now:             now,
+	})
 	if err != nil {
 		eff := ls.takePostUnlockEffectsLocked()
 		ls.mu.Unlock()
@@ -1230,9 +1283,14 @@ func (m *Manager) MarkWaitWithOptions(swarmID, callerConvID, wakeMode string, op
 	parkedSeq := mem.LastReadSeq
 	convIDForWake = mem.ConversationID
 	modelForWake := mem.ModelEnum
+	var activeResetTargets []activeLeaseResetTarget
+	if opts.AllowParkWithActiveLease && len(pending.ActiveTasks) > 0 {
+		activeResetTargets = collectActiveLeaseResetTargetsLocked(ls, caller)
+	}
 	eff := ls.takePostUnlockEffectsLocked()
 	ls.mu.Unlock()
 	m.runPostUnlockEffects(eff)
+	m.resetWatchdogActiveLeaseTargets(activeResetTargets)
 
 	if flushSeq > 0 && convIDForWake != "" {
 		if prevReadSeq > 0 && prevReadSeq < flushSeq {
@@ -1264,7 +1322,12 @@ func (m *Manager) MarkWaitWithOptions(swarmID, callerConvID, wakeMode string, op
 		Parked:       true,
 	}
 	if len(pending.ActiveTasks) > 0 {
-		res.Reason = fmt.Sprintf("parked while holding active lease(s) (%s); resume and submit via nex_work_report once unblocked", strings.Join(pending.ActiveTasks, ", "))
+		barrierNote := formatWaitBarrierReason(opts)
+		if barrierNote != "" {
+			res.Reason = fmt.Sprintf("parked while holding active lease(s) (%s) [%s]; resume and submit via nex_work_report once unblocked", strings.Join(pending.ActiveTasks, ", "), barrierNote)
+		} else {
+			res.Reason = fmt.Sprintf("parked while holding active lease(s) (%s); resume and submit via nex_work_report once unblocked", strings.Join(pending.ActiveTasks, ", "))
+		}
 		res.PendingWork = pending
 	}
 	return res, nil

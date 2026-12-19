@@ -99,6 +99,19 @@ type operatorNodeCache struct {
 
 var globalOperatorNodeCache operatorNodeCache
 
+// InvalidateNodeLabelsCache clears the cached NECTERE_NODE_LABELS_FILE
+// snapshot so the next scheduling or diagnostics lookup reloads from disk immediately.
+func InvalidateNodeLabelsCache() {
+	c := &globalOperatorNodeCache
+	c.mu.Lock()
+	c.path = ""
+	c.modTime = time.Time{}
+	c.size = 0
+	c.checked = time.Time{}
+	c.snapshot.Store(nil)
+	c.mu.Unlock()
+}
+
 // loadOperatorNodeConfig returns the cached operator overlay, reloading the file
 // at most every nodeLabelsReloadEvery when its mtime/size changes.
 func loadOperatorNodeConfig(now time.Time) *operatorNodeConfig {
@@ -107,13 +120,17 @@ func loadOperatorNodeConfig(now time.Time) *operatorNodeConfig {
 	if path == "" {
 		return nil
 	}
-	if snap := c.snapshot.Load(); snap != nil && c.path == path && now.Sub(c.checked) < nodeLabelsReloadEvery {
-		return snap
+	if snap := c.snapshot.Load(); snap != nil && c.path == path {
+		if elapsed := now.Sub(c.checked); elapsed >= 0 && elapsed < nodeLabelsReloadEvery {
+			return snap
+		}
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if snap := c.snapshot.Load(); snap != nil && c.path == path && now.Sub(c.checked) < nodeLabelsReloadEvery {
-		return snap
+	if snap := c.snapshot.Load(); snap != nil && c.path == path {
+		if elapsed := now.Sub(c.checked); elapsed >= 0 && elapsed < nodeLabelsReloadEvery {
+			return snap
+		}
 	}
 	c.checked = now
 	st, err := os.Stat(path)
@@ -207,18 +224,35 @@ func (c *operatorNodeConfig) lookup(peerID, hostLabel string) (map[string]string
 }
 
 // localNodeSelfConfig reads NECTERE_NODE_LABELS / NECTERE_NODE_TAINTS for
-// advertisement inside HostCapacity. Invalid values are dropped (logged once
-// by callers via NodeConfigErrors).
+// advertisement inside HostCapacity, failing closed with NoSchedule taints
+// if either environment variable has a syntax error.
 func localNodeSelfConfig() (map[string]string, []NodeTaint) {
-	labels, err := ParseNodeLabels(os.Getenv(EnvNodeLabels))
-	if err != nil {
+	labels, taints, _ := localNodeSelfConfigStrict()
+	return labels, taints
+}
+
+func localNodeSelfConfigStrict() (map[string]string, []NodeTaint, error) {
+	var errs []error
+	labels, lErr := ParseNodeLabels(os.Getenv(EnvNodeLabels))
+	if lErr != nil {
+		errs = append(errs, fmt.Errorf("%s: %w", EnvNodeLabels, lErr))
 		labels = nil
 	}
-	taints, err := ParseNodeTaints(os.Getenv(EnvNodeTaints))
-	if err != nil {
+	taints, tErr := ParseNodeTaints(os.Getenv(EnvNodeTaints))
+	if tErr != nil {
+		errs = append(errs, fmt.Errorf("%s: %w", EnvNodeTaints, tErr))
 		taints = nil
 	}
-	return labels, taints
+	if len(errs) > 0 {
+		if lErr != nil {
+			taints = append(taints, NodeTaint{Key: SystemLabelPrefix + "invalid-node-labels", Effect: TaintEffectNoSchedule})
+		}
+		if tErr != nil {
+			taints = append(taints, NodeTaint{Key: SystemLabelPrefix + "invalid-node-taints", Effect: TaintEffectNoSchedule})
+		}
+		return labels, taints, errors.Join(errs...)
+	}
+	return labels, taints, nil
 }
 
 // operatorNodeLabelsConfigured reports whether NECTERE_NODE_LABELS_FILE is set
@@ -407,15 +441,25 @@ func ValidateNodePlacement(selector, preferred, tolerations string) error {
 // evaluateNodePlacement applies selector, taints, and preferences to one host.
 // Returns a score delta and a fail-closed reject reason ("" when eligible).
 func evaluateNodePlacement(h *HostCandidate, placement *nodePlacement, now time.Time) (int64, string) {
-	capInfo := &h.Capacity
-	needLabels := placement.active()
-	if !needLabels && len(capInfo.Taints) == 0 && !(h.IsLocal && strings.TrimSpace(os.Getenv(EnvNodeTaints)) != "") {
-		if cfg := loadOperatorNodeConfig(now); cfg == nil || len(cfg.taints) == 0 {
-			return 0, ""
-		}
-	}
 	if placement != nil && placement.err != nil {
 		return 0, "invalid_node_placement"
+	}
+	cfg := loadOperatorNodeConfig(now)
+	if cfg != nil && cfg.err != nil {
+		return 0, "invalid_node_config"
+	}
+	hasLocalTaints := false
+	if h.IsLocal {
+		_, selfTaints, err := localNodeSelfConfigStrict()
+		if err != nil {
+			return 0, "invalid_node_config"
+		}
+		hasLocalTaints = len(selfTaints) > 0
+	}
+	capInfo := &h.Capacity
+	needLabels := placement.active()
+	if !needLabels && len(capInfo.Taints) == 0 && !hasLocalTaints && (cfg == nil || len(cfg.taints) == 0) {
+		return 0, ""
 	}
 	labels, taints := EffectiveNode(h.PeerID, capInfo, h.IsLocal, now)
 	var tols []NodeToleration

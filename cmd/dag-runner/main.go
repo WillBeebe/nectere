@@ -516,6 +516,9 @@ func main() {
 	if err := comlinkbridge.PreflightFederationState(context.Background(), dataDir, true); err != nil {
 		log.Fatalf("sidecar data compatibility: %v", err)
 	}
+	if cfgErrs := comlinkbridge.NodeConfigErrors(); len(cfgErrs) > 0 {
+		log.Fatalf("[dag-runner] invalid node scheduling config: %v", errors.Join(cfgErrs...))
+	}
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		log.Fatalf("create dataDir %q: %v", dataDir, err)
 	}
@@ -548,14 +551,7 @@ func main() {
 	mcpURL := fmt.Sprintf("http://127.0.0.1:%d/mcp", actualPort)
 
 	var swarmMgrRef atomic.Pointer[swarm.Manager]
-	driverHost := host
-	if host == "agent-plugins" {
-		// The portable format describes a plugin, not a worker runtime.
-		// Select a native driver explicitly when local workers are needed.
-		if configured := strings.TrimSpace(os.Getenv("NECTERE_WORKER_HOST")); configured != "" {
-			driverHost = harness.NormalizeHost(configured)
-		}
-	}
+	driverHost := resolveAgentPluginsWorkerHost(host)
 	driverCfg := buildDriverConfig(driverHost, pluginRoot, dataDir, pluginDataDir, agentsDir, mcpURL, token, hmacKey, &swarmMgrRef)
 	drvCtx, drvCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	drv := openRuntimeDriver(drvCtx, driverCfg)
@@ -736,6 +732,8 @@ func main() {
 	defer srv.Close()
 	if broker != nil {
 		srv.SetBuildBroker(broker)
+		swarmMgr.SetBuildBroker(broker)
+		defer swarmMgr.SetBuildBroker(nil)
 	}
 	srv.SetWorktreeManager(wtMgr)
 
@@ -769,9 +767,6 @@ func main() {
 	// net.Listen / SetSidecarURL / writeRuntimeFile so the sidecar serves HTTP immediately
 	// while keeping Comlink fail-closed until connected.
 	go swarm.WarmPaillierKeyPool()
-	for _, cfgErr := range comlinkbridge.NodeConfigErrors() {
-		log.Printf("[dag-runner] warn: invalid node scheduling config (ignored): %v", cfgErr)
-	}
 	cbCfg, cbEnabled := comlinkbridge.ConfigFromEnv()
 	histSvc = initSharedRunHistory(dataDir, hostLabel, host, swarmMgr, srv, cbCfg, cbEnabled)
 	lc.startAsync(cbEnabled, cbCfg, swarmMgr, comlinkbridge.Start, func(cb *comlinkbridge.Bridge) {
@@ -840,9 +835,19 @@ func main() {
 	hupCh := make(chan os.Signal, 4)
 	signal.Notify(hupCh, syscall.SIGHUP)
 	defer signal.Stop(hupCh)
-	go runComlinkSIGHUPWatcher(hupCh, shutdownDone, lc.triggerReconnect, func() {
-		wireRuntimePolicies(swarmMgr, dataDir)
-	})
+	go runComlinkSIGHUPWatcher(hupCh, shutdownDone, lc.triggerReconnect,
+		comlinkbridge.InvalidateNodeLabelsCache,
+		func() {
+			wireRuntimePolicies(swarmMgr, dataDir)
+		},
+		func() {
+			if head, changed, err := swarmMgr.ReloadObligations(); err != nil {
+				log.Printf("[dag-runner] sighup_obligations_reload_failed err=%v (keeping previous snapshot)", err)
+			} else if changed {
+				log.Printf("[dag-runner] sighup_obligations_reloaded head=%s", head)
+			}
+		},
+	)
 
 	bootMS := time.Since(bootStart).Milliseconds()
 	prevPID := 0
@@ -887,6 +892,22 @@ func runComlinkSIGHUPWatcher(hupCh <-chan os.Signal, shutdownDone <-chan struct{
 			return
 		}
 	}
+}
+
+func resolveAgentPluginsWorkerHost(host string) string {
+	if host != "agent-plugins" {
+		return host
+	}
+	if configured := strings.TrimSpace(os.Getenv("NECTERE_WORKER_HOST")); configured != "" && !strings.EqualFold(configured, harness.HostAuto) {
+		return harness.NormalizeHost(configured)
+	}
+	if prev, hadPrev := os.LookupEnv(harness.EnvHost); hadPrev && harness.NormalizeHost(prev) == "agent-plugins" {
+		_ = os.Unsetenv(harness.EnvHost)
+		defer func() {
+			_ = os.Setenv(harness.EnvHost, prev)
+		}()
+	}
+	return harness.ResolveHost(harness.HostAuto)
 }
 
 func openRuntimeDriver(ctx context.Context, cfg harness.Config) harness.Driver {
@@ -1072,7 +1093,7 @@ func (d *offlineDriver) DriverMeta() harness.Meta {
 		proactiveQuota = false
 		crossFamily = true
 		streamHTTP = true
-		threadFork = false
+		threadFork = true
 	case harness.HostClaude:
 		display = "Claude Code (offline)"
 		auxPane = false

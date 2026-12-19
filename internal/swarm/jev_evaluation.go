@@ -173,6 +173,8 @@ func evaluatePlanLintBatchWarnings(bctx jevBatchContext, tasks []jevTaskCreateIt
 			}
 		}
 	}
+	widthLint := AnalyzeDAGWidthAndBottlenecks(bctx, tasks)
+	warnNotes = append(warnNotes, widthLint.Warnings...)
 	return warnNotes
 }
 
@@ -206,6 +208,7 @@ func (st *jevHookState) handleCreateTasks(p *jevCreateTasksPayload, trafficSrc s
 			st.mgr.recordDecisionIsolated(trafficSrc, decisions.HookPlanLint, 1)
 		}
 	}
+	widthLint := AnalyzeDAGWidthAndBottlenecks(bctx, p.tasks)
 	warnNotes := evaluatePlanLintBatchWarnings(bctx, p.tasks)
 	hasStructuralWarning := len(warnNotes) > 0
 	baseSound := !hasStructuralWarning
@@ -217,6 +220,8 @@ func (st *jevHookState) handleCreateTasks(p *jevCreateTasksPayload, trafficSrc s
 		PermissionPolicy:   bctx.permissionPolicy,
 		Warnings:           strings.Join(warnNotes, "; "),
 		Summary:            strings.Join(summaryLines, "\n"),
+		WidthTopology:      widthLint.WidthSummary,
+		SplitAdvisories:    widthLint.SplitAdvisories,
 		CoordinatorEnabled: true,
 		NodeCount:          bctx.totalTasksAfter,
 		GateCount:          bctx.gateCount,

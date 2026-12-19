@@ -14,6 +14,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -53,14 +54,14 @@ func TestCallerHMAC_AntiSpoofingAndExecution(t *testing.T) {
 	}
 
 	defs := ToolDefinitions()
-	if len(defs) != 34 {
-		t.Fatalf("expected 34 MCP tool definitions, got %d", len(defs))
+	if len(defs) != 35 {
+		t.Fatalf("expected 35 MCP tool definitions, got %d", len(defs))
 	}
 	found := make(map[string]bool, len(defs))
 	for _, d := range defs {
 		found[d.Name] = true
 	}
-	for _, want := range []string{"nex_accord_attest", "nex_blackboard_put", "nex_blackboard_query", "nex_accord_promote", "nex_workspace", "nex_proof_export", "nex_external_effect", "nex_federation_peers", "nex_budget_transfer", "nex_steer", "nex_swarm_join", "nex_decision_eval", "nex_compute"} {
+	for _, want := range []string{"nex_accord_attest", "nex_blackboard_put", "nex_blackboard_query", "nex_accord_promote", "nex_workspace", "nex_scriptum", "nex_proof_export", "nex_external_effect", "nex_federation_peers", "nex_budget_transfer", "nex_steer", "nex_swarm_join", "nex_decision_eval", "nex_compute"} {
 		if !found[want] {
 			t.Fatalf("expected %s in ToolDefinitions", want)
 		}
@@ -590,7 +591,9 @@ func TestMCPKeyNormalizationAndErgonomics(t *testing.T) {
 }
 
 func TestModelsRoleTags_AndTaskCreateLiteAdvisory(t *testing.T) {
-	t.Parallel()
+	t.Setenv("NECTERE_MODEL_PROFILE_FILE", "")
+	t.Cleanup(modelprofile.SetActiveForTest(modelprofile.PublicDefault()))
+
 	ls := &tkMCPStubLS{models: []lsclient.ModelInfo{
 		{Label: "Gemini Flash Lite", ModelEnum: testModelEnum("GEMINI_FLASH_LITE"), QuotaPct: 92, AliasHints: []string{"flash-lite"}},
 		{Label: "Gemini Flash Next", ModelEnum: testModelEnum("GEMINI_FLASH_NEXT"), QuotaPct: 80, AliasHints: []string{"flash-next"}},
@@ -820,14 +823,18 @@ func TestBlackboardAndAccordPromoteMCPTools(t *testing.T) {
 
 func TestNexWorkspace_SchemaUnverifiedSwarmAndSoloFlows(t *testing.T) {
 	t.Parallel()
-	if len(ToolDefinitions()) != 34 {
-		t.Fatalf("expected 34 tools, got %d", len(ToolDefinitions()))
+	if len(ToolDefinitions()) != 35 {
+		t.Fatalf("expected 35 tools, got %d", len(ToolDefinitions()))
 	}
-	wsDef := assertToolProps(t, "nex_workspace", "action", "workspace_uris", "ws_key", "label", "goal", "paths", "ttl_seconds", "kind", "title", "body", "status", "supersedes_id", "id", "to", "to_member", "text", "intent", "thread_id", "ttl_hops", "silent", "wake", "artifact_ref", "branch", "commit_sha", "since_seq", "unread_only", "path", "from", "limit", "include_dirty")
-	actions := []string{"status", "join", "claim", "release", "note", "message", "read", "leave",
-		"scriptum_open", "scriptum_read", "scriptum_edit", "scriptum_sync", "scriptum_resolve", "scriptum_report", "scriptum_apply", "scriptum_discard"}
+	wsDef := assertToolProps(t, "nex_workspace", "action", "workspace_uris", "ws_key", "label", "goal", "paths", "task_name", "include_matching_pkg_tests", "ttl_seconds", "kind", "title", "body", "status", "supersedes_id", "id", "to", "to_member", "text", "intent", "thread_id", "ttl_hops", "silent", "wake", "artifact_ref", "branch", "commit_sha", "since_seq", "unread_only", "path", "from", "limit", "include_dirty")
+	actions := []string{"status", "join", "claim", "release", "note", "message", "read", "leave", "expand_lease"}
 	if enumVals, ok := wsDef.InputSchema["properties"].(map[string]any)["action"].(map[string]any)["enum"].([]string); !ok || !slices.Equal(enumVals, actions) {
 		t.Fatalf("unexpected nex_workspace.action enum %v", enumVals)
+	}
+	scriptumDef := assertToolProps(t, "nex_scriptum", "swarm_id", "task_name", "action", "path", "contributors", "backend", "replicated", "revision", "offset", "before", "after", "reason", "fari_id")
+	scriptumActions := []string{"open", "read", "edit", "sync", "resolve", "report", "apply", "discard"}
+	if enumVals, ok := scriptumDef.InputSchema["properties"].(map[string]any)["action"].(map[string]any)["enum"].([]string); !ok || !slices.Equal(enumVals, scriptumActions) {
+		t.Fatalf("unexpected nex_scriptum.action enum %v", enumVals)
 	}
 	for tool, prop := range map[string]string{"nex_blackboard_query": "include_workspace_peers", "nex_worker_spawn": "scoped_paths", "nex_worker_manage": "allow_disjoint_dirty"} {
 		assertToolProps(t, tool, prop)
@@ -981,7 +988,8 @@ func TestAnnealingAndDepthDecayMCP_SchemaAndDispatch(t *testing.T) {
 	t.Parallel()
 	assertToolProps(t, "nex_swarm_init", "annealing_mode", "auto_depth_decay", "wtu_offload_ctx_tokens")
 	spawnDef := assertToolProps(t, "nex_worker_spawn", "annealing_mode")
-	memberProps := spawnDef.InputSchema["properties"].(map[string]any)["members"].(map[string]any)["items"].(map[string]any)["properties"].(map[string]any)
+	memberItems := ResolveSchemaNode(spawnDef.InputSchema, spawnDef.InputSchema["properties"].(map[string]any)["members"].(map[string]any)["items"].(map[string]any))
+	memberProps := memberItems["properties"].(map[string]any)
 	if _, ok := memberProps["annealing_mode"]; !ok {
 		t.Fatal("nex_worker_spawn.members.items schema missing annealing_mode")
 	}

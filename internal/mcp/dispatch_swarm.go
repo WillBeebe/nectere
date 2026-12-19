@@ -188,6 +188,25 @@ func (e *Executor) dispatchSwarmStatus(ctx context.Context, swarmID, callerConvI
 		txt += footer
 		out["workspace_peers"] = peers
 	}
+	if unreadFari := e.Swarms.FariUnreadThreads(snap.SwarmID, callerConvID); len(unreadFari) > 0 {
+		out["fari_unread_threads"] = unreadFari
+		var fb strings.Builder
+		fb.WriteString("\n### Unread Fari Threads\n")
+		for _, ut := range unreadFari {
+			fmt.Fprintf(&fb, "- @%s (%d unread, count=%d, acked=%d)", ut.Peer, ut.UnreadCount, ut.Count, ut.Acked)
+			callArgs := fmt.Sprintf("swarm_id=%q, action=\"read\", peer=%q", snap.SwarmID, ut.Peer)
+			if ut.TaskName != "" {
+				fmt.Fprintf(&fb, " task=`%s`", ut.TaskName)
+				callArgs += fmt.Sprintf(", task_name=%q", ut.TaskName)
+			}
+			if ut.Decision != "" {
+				fmt.Fprintf(&fb, " decision=`%s`", ut.Decision)
+				callArgs += fmt.Sprintf(", decision=%q", ut.Decision)
+			}
+			fmt.Fprintf(&fb, " — call `nex_fari(%s, unread_only=true)`\n", callArgs)
+		}
+		txt += fb.String()
+	}
 	prior := strArg(args, "status_digest")
 	if prior == "" {
 		return out, txt, nil
@@ -273,6 +292,10 @@ func (e *Executor) dispatchWait(explicitSwarmID, swarmID, callerConvID string, a
 	}
 	res, err := e.Swarms.MarkWaitMultiWithOptions(callerConvID, waitScope, wakeMode, swarm.WaitOptions{
 		AllowParkWithActiveLease: boolArg(args, "allow_park_with_active_lease"),
+		BlockedOnPkg:             strArg(args, "blocked_on_pkg"),
+		BlockedOnTask:            strArg(args, "blocked_on_task"),
+		BlockedOnMember:          strArg(args, "blocked_on_member"),
+		MaxWaitSec:               intArg(args, "max_wait_sec"),
 	})
 	if err != nil {
 		return nil, "", err
@@ -462,10 +485,52 @@ func formatSwarmStatus(snap *swarm.SwarmSnapshot, ready []string, disc *swarm.Sw
 	return b.String()
 }
 
+func (e *Executor) dispatchScriptum(ctx context.Context, callerConvID string, args map[string]any) (any, string, error) {
+	rawAction := strings.ToLower(strings.TrimSpace(strArg(args, "action")))
+	if rawAction == "" {
+		return nil, "", errors.New("action is required (open, read, edit, sync, resolve, report, apply, or discard)")
+	}
+	_, action, ok := normalizeScriptumAction(rawAction)
+	if !ok {
+		return nil, "", fmt.Errorf("unknown scriptum action %q (expected open, read, edit, sync, resolve, report, apply, or discard)", rawAction)
+	}
+	explicitSwarmID := strArg(args, "swarm_id")
+	if explicitSwarmID == "" || strArg(args, "task_name") == "" {
+		return nil, "", errors.New("scriptum requires explicit swarm_id and task_name")
+	}
+	verifiedSwarmID, err := e.Swarms.ResolveTargetSwarm(callerConvID, explicitSwarmID, "nex_scriptum", action, strArg(args, "task_name"), "")
+	if err != nil {
+		return nil, "", err
+	}
+	if backend, ok := args["backend"]; ok && (action != "scriptum_open" || backend != "codex") {
+		return nil, "", errors.New("backend is only supported for scriptum_open with value codex")
+	}
+	if action == "scriptum_edit" || action == "scriptum_resolve" {
+		for _, field := range []string{"revision", "offset", "before", "after", "reason"} {
+			if args[field] == nil {
+				return nil, "", fmt.Errorf("%s requires %s", action, field)
+			}
+		}
+	}
+	var req swarm.ScriptumRequest
+	if err := remarshal(args, &req); err != nil {
+		return nil, "", err
+	}
+	reply, err := e.Swarms.Scriptum(ctx, verifiedSwarmID, callerConvID, action, req)
+	if err != nil {
+		return nil, "", err
+	}
+	raw, err := json.Marshal(reply)
+	return reply, string(raw), err
+}
+
 func (e *Executor) dispatchWorkspace(ctx context.Context, callerConvID, callerRootConvID string, args map[string]any) (any, string, error) {
 	action := strings.ToLower(strArg(args, "action"))
 	if action == "" {
 		return nil, "", errors.New("action is required (workspace bus or scriptum action)")
+	}
+	if strings.HasPrefix(action, "scriptum_") {
+		return e.dispatchScriptum(ctx, callerConvID, args)
 	}
 	explicitSwarmID := strArg(args, "swarm_id")
 	verifiedSwarmID := ""
@@ -480,30 +545,6 @@ func (e *Executor) dispatchWorkspace(ctx context.Context, callerConvID, callerRo
 	wsURIs := strSliceArg(args, "workspace_uris")
 
 	switch action {
-	case "scriptum_open", "scriptum_read", "scriptum_edit", "scriptum_sync", "scriptum_resolve", "scriptum_report", "scriptum_apply", "scriptum_discard":
-		if verifiedSwarmID == "" || strArg(args, "task_name") == "" {
-			return nil, "", errors.New("scriptum requires explicit swarm_id and task_name")
-		}
-		if backend, ok := args["backend"]; ok && (action != "scriptum_open" || backend != "codex") {
-			return nil, "", errors.New("backend is only supported for scriptum_open with value codex")
-		}
-		if action == "scriptum_edit" || action == "scriptum_resolve" {
-			for _, field := range []string{"revision", "offset", "before", "after", "reason"} {
-				if args[field] == nil {
-					return nil, "", fmt.Errorf("%s requires %s", action, field)
-				}
-			}
-		}
-		var req swarm.ScriptumRequest
-		if err := remarshal(args, &req); err != nil {
-			return nil, "", err
-		}
-		reply, err := e.Swarms.Scriptum(ctx, verifiedSwarmID, callerConvID, action, req)
-		if err != nil {
-			return nil, "", err
-		}
-		raw, err := json.Marshal(reply)
-		return reply, string(raw), err
 
 	case "status":
 		req := swarm.WorkspaceStatusRequest{
@@ -648,6 +689,29 @@ func (e *Executor) dispatchWorkspace(ctx context.Context, callerConvID, callerRo
 		}
 		return res, formatWorkspaceRead(res), nil
 
+	case "expand_lease":
+		sid := verifiedSwarmID
+		if sid == "" {
+			var rErr error
+			sid, rErr = e.Swarms.ResolveTargetSwarm(callerConvID, "", "nex_workspace", action, strArg(args, "task_name"), "")
+			if rErr != nil {
+				return nil, "", rErr
+			}
+		}
+		res, err := e.Swarms.ExpandTaskLease(swarm.ExpandTaskLeaseRequest{
+			SwarmID:                 sid,
+			CallerConvID:            callerConvID,
+			TaskName:                strArg(args, "task_name"),
+			Paths:                   workspacePathsArg(args),
+			IncludeMatchingPkgTests: boolArg(args, "include_matching_pkg_tests"),
+		})
+		if err != nil {
+			return nil, "", err
+		}
+		txt := fmt.Sprintf("Expanded lease on task `%s` (+%d path(s): `%s`; total owned_paths=%d).",
+			res.TaskName, len(res.AddedPaths), strings.Join(res.AddedPaths, ", "), len(res.OwnedPaths))
+		return res, txt, nil
+
 	case "leave":
 		if err := e.Swarms.WorkspaceLeave(swarm.WorkspaceLeaveRequest{
 			WSKey:         wsKey,
@@ -659,7 +723,7 @@ func (e *Executor) dispatchWorkspace(ctx context.Context, callerConvID, callerRo
 		return map[string]any{"left": true, "conv_id": callerConvID}, "Left workspace room and cleared soft path claims.", nil
 
 	default:
-		return nil, "", fmt.Errorf("unknown nex_workspace action %q (want status, join, claim, release, note, message, read, or leave)", action)
+		return nil, "", fmt.Errorf("unknown nex_workspace action %q (want status, join, claim, release, note, message, read, leave, or expand_lease)", action)
 	}
 }
 

@@ -168,6 +168,134 @@ func TestIsInfraFailure(t *testing.T) {
 			},
 			want: false,
 		},
+		{
+			name: "LLM review prose citing context deadline exceeded is not infra failure",
+			task: &model.TaskRecord{ReportOutcome: nex.WorkCompleted},
+			reviews: []model.ReviewRecord{
+				{Witness: "v1", Dissent: true, Assessment: "Bug in retry.go: context deadline exceeded is swallowed without returning an error"},
+			},
+			want: false,
+		},
+		{
+			name: "LLM review prose citing SSO credential expired is not infra failure",
+			task: &model.TaskRecord{ReportOutcome: nex.WorkCompleted},
+			reviews: []model.ReviewRecord{
+				{Witness: "v1", Dissent: true, Assessment: "Missing auth refresh when SSO credential expired is returned by backend"},
+			},
+			want: false,
+		},
+		{
+			name: "LLM review prose citing WaitForConversationFullyIdle error is not infra failure",
+			task: &model.TaskRecord{ReportOutcome: nex.WorkCompleted},
+			reviews: []model.ReviewRecord{
+				{Witness: "v1", Dissent: true, Assessment: "Test coverage missing for WaitForConversationFullyIdle timeout and rpc failure paths"},
+			},
+			want: false,
+		},
+		{
+			name: "LLM review prose citing code_sync failed branch is not infra failure",
+			task: &model.TaskRecord{ReportOutcome: nex.WorkCompleted},
+			reviews: []model.ReviewRecord{
+				{Witness: "v1", Dissent: true, Assessment: "The code_sync failed error branch in daemon_handler.go drops commit-not-materialized context"},
+			},
+			want: false,
+		},
+		{
+			name: "LLM review prose starting with remote verifier discussion is not infra failure",
+			task: &model.TaskRecord{ReportOutcome: nex.WorkCompleted},
+			reviews: []model.ReviewRecord{
+				{Witness: "v1", Dissent: true, Assessment: "Remote verifier timeout handling in dispatcher has an off-by-one bug"},
+			},
+			want: false,
+		},
+		{
+			name: "LLM review prose citing transport is closing is not infra failure",
+			task: &model.TaskRecord{ReportOutcome: nex.WorkCompleted},
+			reviews: []model.ReviewRecord{
+				{Witness: "v1", Dissent: true, Assessment: "Client does not retry on transport is closing or connection reset by peer"},
+			},
+			want: false,
+		},
+		{
+			name: "LLM review prose citing missing Deliverable Git Worktree is not infra failure",
+			task: &model.TaskRecord{ReportOutcome: nex.WorkCompleted},
+			reviews: []model.ReviewRecord{
+				{Witness: "v1", Dissent: true, Assessment: "Missing Deliverable Git Worktree assertion in unit test"},
+			},
+			want: false,
+		},
+		{
+			name: "unparseable verifier JSON quoting deadline exceeded is not infra failure",
+			task: &model.TaskRecord{ReportOutcome: nex.WorkCompleted},
+			reviews: []model.ReviewRecord{
+				{Witness: "v1", Dissent: true, Assessment: "fail-closed dissent: unparseable verifier response (raw: context deadline exceeded)"},
+			},
+			want: false,
+		},
+		{
+			name: "LLM failed_safely prose citing infra keywords is not infra failure",
+			task: &model.TaskRecord{
+				ReportOutcome: nex.WorkFailedSafely,
+				ReportSummary: "Blocked implementing SSO credential rotation test: mock context deadline exceeded fixture missing",
+			},
+			want: false,
+		},
+		{
+			name: "LLM failed_safely prose citing index.lock fixture is not infra failure",
+			task: &model.TaskRecord{
+				ReportOutcome: nex.WorkFailedSafely,
+				ReportSummary: "Stopped safely: cannot reproduce stale index.lock test fixture in unit test",
+			},
+			want: false,
+		},
+		{
+			name: "harness packet_mesh review dissent is infra failure",
+			task: &model.TaskRecord{ReportOutcome: nex.WorkCompleted},
+			reviews: []model.ReviewRecord{
+				{Witness: "v1", Dissent: true, Assessment: "fail-closed dissent: packet_mesh artifact verification failed: sha256 mismatch"},
+			},
+			want: true,
+		},
+		{
+			name: "harness packet_mesh remote worker failure is infra failure",
+			task: &model.TaskRecord{
+				ReportOutcome: nex.WorkFailedSafely,
+				ReportSummary: "remote worker packet_mesh artifact verification failed: stream truncated",
+			},
+			want: true,
+		},
+		{
+			name: "structured gRPC Unavailable error on review is infra failure",
+			task: &model.TaskRecord{ReportOutcome: nex.WorkCompleted},
+			reviews: []model.ReviewRecord{
+				{Witness: "v1", Dissent: true, Assessment: "rpc error: code = Unavailable desc = upstream reset"},
+			},
+			want: true,
+		},
+		{
+			name: "non-infra gRPC InvalidArgument error on review is not infra failure",
+			task: &model.TaskRecord{ReportOutcome: nex.WorkCompleted},
+			reviews: []model.ReviewRecord{
+				{Witness: "v1", Dissent: true, Assessment: "rpc error: code = InvalidArgument desc = bad request field"},
+			},
+			want: false,
+		},
+		{
+			name: "structured infra_failure prefix is infra failure",
+			task: &model.TaskRecord{ReportOutcome: nex.WorkCompleted},
+			reviews: []model.ReviewRecord{
+				{Witness: "v1", Dissent: true, Assessment: "infra_failure: host disk full during checkout"},
+			},
+			want: true,
+		},
+		{
+			name: "harness apply reverse work_report code_sync failed_safely is infra failure",
+			task: &model.TaskRecord{
+				ReportOutcome: nex.WorkFailedSafely,
+				ReportSummary: "apply reverse work_report code_sync failed: missing completed transfer",
+			},
+			want: true,
+		},
 	}
 
 	for _, tc := range tests {
@@ -274,6 +402,10 @@ func TestDecisionAndSettlementMatrix(t *testing.T) {
 		{"default rework boundary gen 3", "block", true, true, false, false, true, 3, nex.WorkCompleted, Rework, true, false, false, true},
 		{"exhausted", "block", true, true, false, false, true, 4, nex.WorkCompleted, Exhausted, true, false, false, true},
 		{"spec defect approved", "block", false, true, false, false, true, 9, nex.WorkSpecDefect, Renegotiate, true, false, false, false},
+		{"spec defect partial approval wakes immediately", "block", false, false, false, false, true, 9, nex.WorkSpecDefect, Renegotiate, true, false, false, false},
+		{"spec defect partial block dissent wakes immediately", "block", true, false, false, false, true, 9, nex.WorkSpecDefect, Renegotiate, true, false, false, true},
+		{"spec defect partial record approval wakes immediately", "record", false, false, false, false, true, 9, nex.WorkSpecDefect, Renegotiate, true, false, false, false},
+		{"spec defect partial manual ready for coordinator", "block", false, false, false, false, false, 9, nex.WorkSpecDefect, Manual, true, false, false, false},
 		{"spec defect dissented", "block_fast", true, false, false, false, true, 9, nex.WorkSpecDefect, Renegotiate, true, true, true, true},
 		{"manual", "block_fast", true, false, false, false, false, 1, nex.WorkCompleted, Manual, true, true, true, true},
 	} {

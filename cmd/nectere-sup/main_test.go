@@ -30,6 +30,32 @@ import (
 
 func TestParseConfigDefaultsAndEnvPrecedence(t *testing.T) {
 	t.Run("defaults_and_version", func(t *testing.T) {
+		for _, envKey := range []string{
+			"NECTERE_HOST",
+			"PLUGIN_ROOT",
+			"CURSOR_PLUGIN_ROOT",
+			"NECTERE_DAG_RUNNER",
+			"NECTERE_DATA_DIR",
+			"NECTERE_RELEASES_DIR",
+			"NECTERE_RELEASE_CHANNEL",
+			"NECTERE_RELEASE_SOURCES",
+			"NECTERE_RELEASE_ROOT_PUBS",
+			"NECTERE_ROLLOUT_MODE",
+			"NECTERE_DRAIN_TIMEOUT",
+			"NECTERE_DRAIN_TIMEOUT_SEC",
+			"NECTERE_SUP_STARTUP_TIMEOUT",
+			"NECTERE_SUP_MIN_STABLE",
+			"NECTERE_RELEASE_POLL_INTERVAL",
+			"NECTERE_SUP_RESTART_WINDOW",
+			"NECTERE_SUP_MAX_RESTARTS",
+			supervisor.DefaultPortEnvVar,
+			"NECTERE_HOST_LABEL",
+			"NECTERE_HOST_ROLE",
+			"NECTERE_RELEASE_CANARY",
+		} {
+			t.Setenv(envKey, "")
+		}
+
 		var out, errOut bytes.Buffer
 		if code := run([]string{"--version"}, &out, &errOut); code != 0 || out.String() != "nectere-sup "+activeconv.BinaryVersion+"\n" {
 			t.Fatalf("unexpected --version: code=%d out=%q err=%q", code, out.String(), errOut.String())

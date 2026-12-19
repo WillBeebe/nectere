@@ -74,13 +74,31 @@ type NexumStores struct {
 	Protocols    *nex.ProtocolStore
 	Coordination *nex.CoordinationStore
 	Accords      *nex.AccordStore
+	shardedLease *SwarmDBLease
+}
+
+// ShardedLease returns the dedicated SQLite pool lease backing ShardedGoals (nil
+// when ShardedGoals is disabled or uses a local/memory backend).
+func (ns *NexumStores) ShardedLease() *SwarmDBLease {
+	if ns == nil {
+		return nil
+	}
+	return ns.shardedLease
 }
 
 func (ns *NexumStores) Close() error {
-	if ns == nil || ns.ShardedGoals == nil {
+	if ns == nil {
 		return nil
 	}
-	return ns.ShardedGoals.Close()
+	var firstErr error
+	if ns.ShardedGoals != nil {
+		firstErr = ns.ShardedGoals.Close()
+	}
+	if ns.shardedLease != nil {
+		firstErr = cmp.Or(firstErr, ns.shardedLease.releaseAndRetireIfIdle())
+		ns.shardedLease = nil
+	}
+	return firstErr
 }
 
 func (ns *NexumStores) Stats(swarmID string) model.SwarmStoreStats {
@@ -299,11 +317,12 @@ func openSwarmStoresWithOptionsAtDepth(backend StoreBackend, swarmID string, dep
 }
 
 type nexumStoreOpener struct {
-	root, cleanID string
-	ctx           context.Context
-	write, read   *sql.DB
-	dialect       nex.SQLDialect
-	key           []byte
+	root, cleanID             string
+	ctx                       context.Context
+	write, read               *sql.DB
+	shardedWrite, shardedRead *sql.DB
+	dialect                   nex.SQLDialect
+	key                       []byte
 }
 
 func openStoreStep[T any](errp *error, stage string, fn func() (*T, error)) *T {
@@ -340,8 +359,12 @@ func (o nexumStoreOpener) open(useSharded bool, shardTarget string, shardCfg nex
 			return nex.OpenSQLAccordStoreWithReadDB(o.ctx, o.write, o.read, o.dialect, o.cleanID+":accords", o.key)
 		})
 		if useSharded {
+			shWrite, shRead := o.write, o.read
+			if o.shardedWrite != nil {
+				shWrite, shRead = o.shardedWrite, o.shardedRead
+			}
 			shardedGoals = openStoreStep(&err, "sharded goal", func() (*nex.ShardedGoalStore, error) {
-				return nex.OpenSQLShardedGoalStoreWithReadDB(o.ctx, o.write, o.read, o.dialect, shardTarget, o.key, shardCfg)
+				return nex.OpenSQLShardedGoalStoreWithReadDB(o.ctx, shWrite, shRead, o.dialect, shardTarget, o.key, shardCfg)
 			})
 		}
 	} else {
@@ -462,6 +485,12 @@ func resolveSwarmBackendMode(swarmDir, defaultMode string) (string, error) {
 	hasSQLite, err := statSwarmArtifact(swarmDir, "nexum.db", false)
 	if err != nil {
 		return "", err
+	}
+	if !hasSQLite {
+		hasSQLite, err = statSwarmArtifact(swarmDir, "sharded_goals.db", false)
+		if err != nil {
+			return "", err
+		}
 	}
 	if !hasSQLite {
 		owner, ownerErr := readDBOwnerMarker(swarmDir)

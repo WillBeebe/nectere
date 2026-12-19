@@ -87,18 +87,18 @@ type CacheBreakEvenResult struct {
 }
 
 // PriceRatesForRank returns approximate per-rank USD pricing rates.
-// Cache writes are billed at 1.25x the input rate. Ranks outside {1, 3, 4}
-// default to rank 2.
+// Cache writes are billed at 1.25x the input rate. Ranks outside {1, 2, 4}
+// default to rank 3.
 func PriceRatesForRank(rank int) PriceRates {
 	switch rank {
 	case 4:
 		return PriceRates{InputPerM: 10.0, CacheReadPerM: 1.0, CacheWritePerM: 12.5, OutputPerM: 30.0, PerCallFloor: 0.002}
-	case 3:
-		return PriceRates{InputPerM: 3.0, CacheReadPerM: 0.30, CacheWritePerM: 3.75, OutputPerM: 12.0, PerCallFloor: 0.001}
+	case 2:
+		return PriceRates{InputPerM: 0.50, CacheReadPerM: 0.05, CacheWritePerM: 0.625, OutputPerM: 2.50, PerCallFloor: 0.0003}
 	case 1:
 		return PriceRates{InputPerM: 0.10, CacheReadPerM: 0.01, CacheWritePerM: 0.125, OutputPerM: 0.40, PerCallFloor: 0.0001}
-	default: // rank 2
-		return PriceRates{InputPerM: 0.50, CacheReadPerM: 0.05, CacheWritePerM: 0.625, OutputPerM: 2.50, PerCallFloor: 0.0003}
+	default: // rank 3
+		return PriceRates{InputPerM: 3.0, CacheReadPerM: 0.30, CacheWritePerM: 3.75, OutputPerM: 12.0, PerCallFloor: 0.001}
 	}
 }
 
@@ -107,7 +107,7 @@ func normalizePricingRank(rank int) int {
 	case 1, 2, 3, 4:
 		return rank
 	default:
-		return 2
+		return 3
 	}
 }
 
@@ -133,7 +133,7 @@ func (in CheckpointPricingInput) hasMetadata() bool {
 //     flash->2, pro-next/pro-max/pro-orchestrator->4, pro->3, codex->3).
 //  5. Profile bucket roles (lite->1, flash_trust->2, 3p_reserve->4,
 //     secondary/wtu_offload->3) and WTU family fallback (google->3, anthropic->4).
-//  6. FallbackRank (normalized into {1..4}, defaulting to 2).
+//  6. FallbackRank (normalized into {1..4}, defaulting to 3).
 func CheckpointPricingRank(in CheckpointPricingInput) int {
 	cat := strings.ToLower(strings.TrimSpace(in.Category))
 	cp := strings.ToLower(strings.TrimSpace(in.Checkpoint))

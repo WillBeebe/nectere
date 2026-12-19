@@ -115,3 +115,104 @@ func TestPilotMirrors(t *testing.T) {
 		t.Fatalf("pilot capabilities %v", counts)
 	}
 }
+
+func makeExtensionPkgDir(t *testing.T, name, version, entryRel, content string) string {
+	t.Helper()
+	dir := t.TempDir()
+	m := Manifest{
+		Schema:       1,
+		Name:         name,
+		Version:      version,
+		Revision:     strings.Repeat("a", 40),
+		Nectere:      Range{"0.0.0", "999.0.0"},
+		Nexum:        Range{"0.0.0", "999.0.0"},
+		Capabilities: []string{Agent},
+		Entry:        entryRel,
+		Files:        []File{{Path: entryRel}},
+	}
+	if err := put(dir, entryRel, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := put(dir, ManifestName, Format(m), 0644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestPublishMergeExisting(t *testing.T) {
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, wrongKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	registry := t.TempDir()
+	pkgA := makeExtensionPkgDir(t, "pkg-alpha", "1.0.0", "agents/pkg-alpha/agent.md", "alpha v1")
+	pkgB := makeExtensionPkgDir(t, "pkg-beta", "1.0.0", "agents/pkg-beta/agent.md", "beta v1")
+
+	// 1. Fresh publish succeeds with MergeExisting=true too.
+	lock1, err := PublishWithOptions(registry, []string{pkgA}, 1, key, PublishOptions{MergeExisting: true})
+	if err != nil {
+		t.Fatalf("initial PublishWithOptions: %v", err)
+	}
+	if len(lock1.Packages) != 1 || lock1.Packages[0].Name != "pkg-alpha" {
+		t.Fatalf("lock1 = %+v", lock1)
+	}
+
+	// 2. Non-merge Publish still refuses an existing registry.
+	if _, err := Publish(registry, []string{pkgB}, 2, key); err == nil {
+		t.Fatal("Publish without MergeExisting unexpectedly overwrote existing registry")
+	}
+
+	// 3. Non-monotonic sequence (<= 1) and wrong signing key fail closed without corrupting registry.
+	if _, err := PublishWithOptions(registry, []string{pkgB}, 1, key, PublishOptions{MergeExisting: true}); err == nil {
+		t.Fatal("expected non-monotonic sequence error")
+	}
+	if _, err := PublishWithOptions(registry, []string{pkgB}, 2, wrongKey, PublishOptions{MergeExisting: true}); err == nil {
+		t.Fatal("expected wrong-key verification error")
+	}
+	if idx, err := VerifyRegistry(registry, pub); err != nil || idx.Sequence != 1 {
+		t.Fatalf("registry corrupted after failed merge: idx=%+v err=%v", idx, err)
+	}
+
+	// 4. Destination conflict with existing package fails before mutating registry (zero orphan objects).
+	pkgConflict := makeExtensionPkgDir(t, "pkg-conflict", "1.0.0", "agents/pkg-alpha/agent.md", "conflict")
+	if _, err := PublishWithOptions(registry, []string{pkgConflict}, 2, key, PublishOptions{MergeExisting: true}); err == nil {
+		t.Fatal("expected destination conflict error")
+	}
+	if idx, err := VerifyRegistry(registry, pub); err != nil || idx.Sequence != 1 || len(idx.Packages) != 1 {
+		t.Fatalf("registry corrupted after conflict merge: idx=%+v err=%v", idx, err)
+	}
+
+	// 5. Merge pkg-beta at sequence 2 -> both pkg-alpha and pkg-beta present and verified.
+	lock2, err := PublishWithOptions(registry, []string{pkgB}, 2, key, PublishOptions{MergeExisting: true})
+	if err != nil {
+		t.Fatalf("merge pkg-beta: %v", err)
+	}
+	if len(lock2.Packages) != 2 || lock2.Packages[0].Name != "pkg-alpha" || lock2.Packages[1].Name != "pkg-beta" {
+		t.Fatalf("lock2 = %+v", lock2)
+	}
+	if idx, err := VerifyRegistry(registry, pub); err != nil || idx.Sequence != 2 || len(idx.Packages) != 2 {
+		t.Fatalf("VerifyRegistry after merge: idx=%+v err=%v", idx, err)
+	}
+
+	// 6. Upgrade pkg-alpha to 1.1.0 at sequence 3 -> supersedes old alpha objects and prunes them cleanly.
+	oldAlphaManifest := lock2.Packages[0].Manifest
+	pkgA2 := makeExtensionPkgDir(t, "pkg-alpha", "1.1.0", "agents/pkg-alpha/agent.md", "alpha v2 updated")
+	lock3, err := PublishWithOptions(registry, []string{pkgA2}, 3, key, PublishOptions{MergeExisting: true})
+	if err != nil {
+		t.Fatalf("upgrade pkg-alpha: %v", err)
+	}
+	if len(lock3.Packages) != 2 || lock3.Packages[0].Version != "1.1.0" || lock3.Packages[1].Name != "pkg-beta" {
+		t.Fatalf("lock3 = %+v", lock3)
+	}
+	if _, err := os.Stat(filepath.Join(registry, "v1", "objects", oldAlphaManifest)); !os.IsNotExist(err) {
+		t.Fatalf("superseded manifest object %s was not pruned", oldAlphaManifest)
+	}
+	if idx, err := VerifyRegistry(registry, pub); err != nil || idx.Sequence != 3 || len(idx.Packages) != 2 {
+		t.Fatalf("VerifyRegistry after upgrade: idx=%+v err=%v", idx, err)
+	}
+}

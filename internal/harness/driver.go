@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/faritext"
@@ -109,11 +110,299 @@ type TailTranscriptProvider interface {
 // Driver is the host-agnostic runtime interface consumed by Nectere.
 // It embeds lsclient.API for 100% drop-in compatibility with existing engine,
 // coordinator, swarm, server, MCP, and Comlink callers, and adds host metadata
-// and lifecycle teardown.
+// and lifecycle teardown. New callers can use RuntimeAPI via AsRuntimeAPI /
+// RuntimeFromLSClient without coupling to lsclient terminology.
 type Driver interface {
 	lsclient.API
 	DriverMeta() Meta
 	Close() error
+}
+
+// Host-neutral aliases for session and model transport structs shared across
+// RuntimeAPI and lsclient.API with zero conversion overhead.
+type (
+	ModelInfo          = lsclient.ModelInfo
+	ResolvedModel      = lsclient.ResolvedModel
+	StartSessionParams = lsclient.StartCascadeParams
+	SendMessageParams  = lsclient.SendMessageParams
+	TrajectorySummary  = lsclient.TrajectorySummary
+	TrajectorySnapshot = lsclient.TrajectorySnapshot
+	AskQuestionEntry   = lsclient.AskQuestionEntry
+)
+
+// RuntimeAPI is the host-neutral session and model execution interface for
+// Nectere host harnesses. Drivers continue to satisfy lsclient.API for 100%
+// drop-in compatibility; RuntimeFromLSClient and LSClientFromRuntime adapt
+// losslessly in both directions.
+type RuntimeAPI interface {
+	ListModels(ctx context.Context) ([]ModelInfo, error)
+	ResolveModel(ctx context.Context, query string) (ResolvedModel, error)
+	StartSession(ctx context.Context, params StartSessionParams) (string, error)
+	SendMessage(ctx context.Context, params SendMessageParams) error
+	WaitForIdle(ctx context.Context, sessionID string, returnOnError bool) (bool, error)
+	ListTrajectories(ctx context.Context) (map[string]TrajectorySummary, error)
+	GetTrajectory(ctx context.Context, sessionID string) (*TrajectorySnapshot, error)
+	AnswerQuestion(ctx context.Context, sessionID, trajectoryID string, stepIndex uint32, responses []AskQuestionEntry) error
+	AnswerPermission(ctx context.Context, sessionID, trajectoryID string, stepIndex uint32, allow bool, scope, denyInstruction string) error
+	CancelSession(ctx context.Context, sessionID string, killBackgroundTasks bool) error
+}
+
+// ModelQuota captures the remaining quota percentage and bucket metadata for a
+// single model reported by a host driver that supports proactive quota.
+type ModelQuota struct {
+	Model          string  `json:"model"`
+	Label          string  `json:"label,omitempty"`
+	Disabled       bool    `json:"disabled,omitempty"`
+	QuotaPct       float64 `json:"quota_pct"`
+	QuotaKnown     bool    `json:"quota_known"`
+	ResetTime      string  `json:"reset_time,omitempty"`
+	BucketID       string  `json:"bucket_id,omitempty"`
+	QuotaUnit      string  `json:"quota_unit,omitempty"`
+	QuotaWindow    string  `json:"quota_window,omitempty"`
+	QuotaCapacity  int64   `json:"quota_capacity,omitempty"`
+	QuotaGroupDesc string  `json:"quota_group_desc,omitempty"`
+}
+
+// QuotaSnapshot is a point-in-time proactive quota report returned by host
+// drivers implementing QuotaReporter (Capabilities.SupportsProactiveQuota).
+type QuotaSnapshot struct {
+	Driver     string       `json:"driver"`
+	CapturedAt string       `json:"captured_at,omitempty"`
+	Models     []ModelQuota `json:"models"`
+}
+
+// QuotaReporter is an optional Driver capability interface implemented by host
+// harnesses that expose proactive model quota telemetry (such as Antigravity).
+// External CLI hosts without proactive quota APIs omit this interface and rely
+// on reactive 429 cooldown hooks instead.
+type QuotaReporter interface {
+	ReportQuota(ctx context.Context) (*QuotaSnapshot, error)
+}
+
+// QuotaSnapshotFromModels converts a driver's model catalog into a normalized
+// QuotaSnapshot.
+func QuotaSnapshotFromModels(driver string, models []ModelInfo) *QuotaSnapshot {
+	out := &QuotaSnapshot{
+		Driver:     strings.TrimSpace(driver),
+		CapturedAt: time.Now().UTC().Format(time.RFC3339),
+		Models:     make([]ModelQuota, 0, len(models)),
+	}
+	for _, m := range models {
+		out.Models = append(out.Models, ModelQuota{
+			Model:          m.ModelEnum,
+			Label:          m.Label,
+			Disabled:       m.Disabled,
+			QuotaPct:       m.QuotaPct,
+			QuotaKnown:     m.QuotaKnown,
+			ResetTime:      m.ResetTime,
+			BucketID:       m.BucketID,
+			QuotaUnit:      m.QuotaUnit,
+			QuotaWindow:    m.QuotaWindow,
+			QuotaCapacity:  m.QuotaCapacity,
+			QuotaGroupDesc: m.QuotaGroupDesc,
+		})
+	}
+	return out
+}
+
+// ReportDriverQuota invokes QuotaReporter on driver (unwrapping RuntimeAPI or
+// lsclient.API adapters when needed). When the driver does not implement
+// QuotaReporter, it returns (nil, false, nil).
+func ReportDriverQuota(ctx context.Context, driver any) (*QuotaSnapshot, bool, error) {
+	if driver == nil {
+		return nil, false, nil
+	}
+	if qr, ok := driver.(QuotaReporter); ok {
+		snap, err := qr.ReportQuota(ctx)
+		return snap, true, err
+	}
+	if u, ok := driver.(interface{ UnwrapLSClient() lsclient.API }); ok {
+		if inner := u.UnwrapLSClient(); inner != nil {
+			if qr, ok := inner.(QuotaReporter); ok {
+				snap, err := qr.ReportQuota(ctx)
+				return snap, true, err
+			}
+		}
+	}
+	if u, ok := driver.(interface{ UnwrapRuntimeAPI() RuntimeAPI }); ok {
+		if inner := u.UnwrapRuntimeAPI(); inner != nil {
+			if qr, ok := inner.(QuotaReporter); ok {
+				snap, err := qr.ReportQuota(ctx)
+				return snap, true, err
+			}
+		}
+	}
+	return nil, false, nil
+}
+
+// AsRuntimeAPI returns a host-neutral RuntimeAPI view of d, reusing d directly
+// if it already implements RuntimeAPI and otherwise wrapping it with
+// RuntimeFromLSClient.
+func AsRuntimeAPI(d Driver) RuntimeAPI {
+	if d == nil {
+		return nil
+	}
+	if rt, ok := d.(RuntimeAPI); ok {
+		return rt
+	}
+	return RuntimeFromLSClient(d)
+}
+
+// RuntimeFromLSClient adapts an lsclient.API into a host-neutral RuntimeAPI.
+// Passing an adapter created by LSClientFromRuntime unwraps the original
+// RuntimeAPI with zero extra indirection.
+func RuntimeFromLSClient(api lsclient.API) RuntimeAPI {
+	if api == nil {
+		return nil
+	}
+	if rt, ok := api.(RuntimeAPI); ok {
+		return rt
+	}
+	if wrapped, ok := api.(*lsClientFromRuntimeAdapter); ok {
+		return wrapped.rt
+	}
+	return &runtimeFromLSClientAdapter{api: api}
+}
+
+// LSClientFromRuntime adapts a host-neutral RuntimeAPI into an lsclient.API
+// for 100% drop-in compatibility with legacy callers. Passing an adapter
+// created by RuntimeFromLSClient unwraps the original lsclient.API directly.
+func LSClientFromRuntime(rt RuntimeAPI) lsclient.API {
+	if rt == nil {
+		return nil
+	}
+	if api, ok := rt.(lsclient.API); ok {
+		return api
+	}
+	if wrapped, ok := rt.(*runtimeFromLSClientAdapter); ok {
+		return wrapped.api
+	}
+	return &lsClientFromRuntimeAdapter{rt: rt}
+}
+
+type runtimeFromLSClientAdapter struct {
+	api lsclient.API
+}
+
+func (a *runtimeFromLSClientAdapter) UnwrapLSClient() lsclient.API { return a.api }
+
+func (a *runtimeFromLSClientAdapter) ListModels(ctx context.Context) ([]ModelInfo, error) {
+	return a.api.GetModels(ctx)
+}
+
+func (a *runtimeFromLSClientAdapter) ResolveModel(ctx context.Context, query string) (ResolvedModel, error) {
+	return a.api.ResolveModel(ctx, query)
+}
+
+func (a *runtimeFromLSClientAdapter) StartSession(ctx context.Context, params StartSessionParams) (string, error) {
+	return a.api.StartCascade(ctx, params)
+}
+
+func (a *runtimeFromLSClientAdapter) SendMessage(ctx context.Context, params SendMessageParams) error {
+	return a.api.SendUserCascadeMessage(ctx, params)
+}
+
+func (a *runtimeFromLSClientAdapter) WaitForIdle(ctx context.Context, sessionID string, returnOnError bool) (bool, error) {
+	return a.api.WaitForConversationFullyIdle(ctx, sessionID, returnOnError)
+}
+
+func (a *runtimeFromLSClientAdapter) ListTrajectories(ctx context.Context) (map[string]TrajectorySummary, error) {
+	return a.api.GetAllCascadeTrajectories(ctx)
+}
+
+func (a *runtimeFromLSClientAdapter) GetTrajectory(ctx context.Context, sessionID string) (*TrajectorySnapshot, error) {
+	return a.api.GetCascadeTrajectory(ctx, sessionID)
+}
+
+func (a *runtimeFromLSClientAdapter) AnswerQuestion(ctx context.Context, sessionID, trajectoryID string, stepIndex uint32, responses []AskQuestionEntry) error {
+	return a.api.HandleAskQuestion(ctx, sessionID, trajectoryID, stepIndex, responses)
+}
+
+func (a *runtimeFromLSClientAdapter) AnswerPermission(ctx context.Context, sessionID, trajectoryID string, stepIndex uint32, allow bool, scope, denyInstruction string) error {
+	return a.api.HandlePermission(ctx, sessionID, trajectoryID, stepIndex, allow, scope, denyInstruction)
+}
+
+func (a *runtimeFromLSClientAdapter) CancelSession(ctx context.Context, sessionID string, killBackgroundTasks bool) error {
+	return a.api.CancelCascadeInvocation(ctx, sessionID, killBackgroundTasks)
+}
+
+type lsClientFromRuntimeAdapter struct {
+	rt RuntimeAPI
+}
+
+func (a *lsClientFromRuntimeAdapter) UnwrapRuntimeAPI() RuntimeAPI { return a.rt }
+
+func (a *lsClientFromRuntimeAdapter) GetModels(ctx context.Context) ([]lsclient.ModelInfo, error) {
+	return a.rt.ListModels(ctx)
+}
+
+func (a *lsClientFromRuntimeAdapter) ResolveModel(ctx context.Context, query string) (lsclient.ResolvedModel, error) {
+	return a.rt.ResolveModel(ctx, query)
+}
+
+func (a *lsClientFromRuntimeAdapter) StartCascade(ctx context.Context, params lsclient.StartCascadeParams) (string, error) {
+	return a.rt.StartSession(ctx, params)
+}
+
+func (a *lsClientFromRuntimeAdapter) SendUserCascadeMessage(ctx context.Context, params lsclient.SendMessageParams) error {
+	return a.rt.SendMessage(ctx, params)
+}
+
+func (a *lsClientFromRuntimeAdapter) WaitForConversationFullyIdle(ctx context.Context, cascadeID string, returnOnError bool) (bool, error) {
+	return a.rt.WaitForIdle(ctx, cascadeID, returnOnError)
+}
+
+func (a *lsClientFromRuntimeAdapter) GetAllCascadeTrajectories(ctx context.Context) (map[string]lsclient.TrajectorySummary, error) {
+	return a.rt.ListTrajectories(ctx)
+}
+
+func (a *lsClientFromRuntimeAdapter) GetCascadeTrajectory(ctx context.Context, cascadeID string) (*lsclient.TrajectorySnapshot, error) {
+	return a.rt.GetTrajectory(ctx, cascadeID)
+}
+
+func (a *lsClientFromRuntimeAdapter) HandleAskQuestion(ctx context.Context, cascadeID, trajectoryID string, stepIndex uint32, responses []lsclient.AskQuestionEntry) error {
+	return a.rt.AnswerQuestion(ctx, cascadeID, trajectoryID, stepIndex, responses)
+}
+
+func (a *lsClientFromRuntimeAdapter) HandlePermission(ctx context.Context, cascadeID, trajectoryID string, stepIndex uint32, allow bool, scope, denyInstruction string) error {
+	return a.rt.AnswerPermission(ctx, cascadeID, trajectoryID, stepIndex, allow, scope, denyInstruction)
+}
+
+func (a *lsClientFromRuntimeAdapter) CancelCascadeInvocation(ctx context.Context, cascadeID string, killBackgroundTasks bool) error {
+	return a.rt.CancelSession(ctx, cascadeID, killBackgroundTasks)
+}
+
+// NeedsCrossFamilyOffload reports whether a single-family host driver
+// (Capabilities.CrossFamilyNative == false, e.g. Claude Code or Codex CLI)
+// should auto-offload cross_family verifier spawns to a Comlink verifier_farm
+// peer serving an opposite model family when one is connected.
+func NeedsCrossFamilyOffload(meta Meta, witnessStrategy string) bool {
+	if meta.Capabilities.CrossFamilyNative {
+		return false
+	}
+	if len(PreferredCrossFamilyTargets(meta.Name)) == 0 {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(witnessStrategy)) {
+	case "cross_family", "cross-family":
+		return true
+	default:
+		return false
+	}
+}
+
+// PreferredCrossFamilyTargets returns the ordered opposite model families for
+// single-family hosts when auto-offloading verifiers to a Comlink verifier_farm.
+// Returns nil for multi-family native or unrecognized hosts.
+func PreferredCrossFamilyTargets(hostName string) []string {
+	switch strings.ToLower(strings.TrimSpace(hostName)) {
+	case HostClaude:
+		return []string{"google", "openai"}
+	case HostCodex:
+		return []string{"anthropic", "google"}
+	default:
+		return nil
+	}
 }
 
 // Config configures opening a Driver via Open.

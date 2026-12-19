@@ -114,29 +114,30 @@ func TestRoutingHTTPInventoryAndOperatorScope(t *testing.T) {
 }
 
 func TestRoutingHTTPPolicyAndDecline(t *testing.T) {
-	for _, tc := range []struct{ mode, required, suggestion, reason string }{
-		{"observe", "", "accord-stage-architect", "formal_vote"},
-		{"suggest", "", "accord-stage-architect", "formal_vote"},
-		{"suggest", "external-ci-incident-responder", "external-ci-incident-responder", "required"},
-		{"suggest", "not-installed", "", "missing"},
-		{"off", "", "", ""},
+	for _, tc := range []struct{ mode, required, expectedMode, suggestion, reason string }{
+		{"", "", "suggest", "accord-stage-architect", "formal_vote"},
+		{"observe", "", "observe", "accord-stage-architect", "formal_vote"},
+		{"suggest", "", "suggest", "accord-stage-architect", "formal_vote"},
+		{"suggest", "external-ci-incident-responder", "suggest", "external-ci-incident-responder", "required"},
+		{"suggest", "not-installed", "suggest", "", "missing"},
+		{"off", "", "off", "", ""},
 	} {
-		t.Run(tc.mode+"_"+tc.required, func(t *testing.T) {
+		t.Run("mode_"+tc.mode+"_"+tc.required, func(t *testing.T) {
 			h, s, _ := routingHTTPFixture(t, tc.mode, tc.required)
 			base := "/api/swarms/" + s.SwarmID
 			path := base + "/routing"
 			var summary = routingHTTP(t, h, "GET", base, nil, 200).Routing
-			if (summary != nil) != (tc.mode == "suggest") {
+			if (summary != nil) != (tc.expectedMode == "suggest") {
 				t.Fatalf("%s exposed unexpected status routing: %+v", tc.mode, summary)
 			}
 			detail := routingHTTP(t, h, "GET", path, nil, 200).Routing
-			if tc.mode == "off" {
+			if tc.expectedMode == "off" {
 				if detail != nil {
 					t.Fatal("off mode exposed observations")
 				}
 				return
 			}
-			if detail == nil || detail.Mode != tc.mode || detail.Version != swarm.AgentInventoryVersion() || len(detail.Decisions) != 1 || len(detail.Observations) == 0 {
+			if detail == nil || detail.Mode != tc.expectedMode || detail.Version != swarm.AgentInventoryVersion() || len(detail.Decisions) != 1 || len(detail.Observations) == 0 {
 				t.Fatalf("missing decision %+v", detail)
 			}
 			for _, r := range detail.Observations {
@@ -152,7 +153,7 @@ func TestRoutingHTTPPolicyAndDecline(t *testing.T) {
 			routingHTTP(t, h, "POST", decline, `{`, 400)
 			routingHTTP(t, h, "POST", decline, map[string]string{"id": "stale"}, 409)
 			body := map[string]string{"id": d.ID}
-			if tc.mode == "suggest" && tc.required == "" {
+			if tc.expectedMode == "suggest" && tc.required == "" {
 				result := routingHTTP(t, h, "POST", decline, body, 200).Routing
 				if result == nil || len(result.Decisions) != 1 || !result.Decisions[0].Declined {
 					t.Fatal("decline was not retained in routing detail")

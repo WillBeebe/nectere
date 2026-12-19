@@ -954,8 +954,17 @@ func (m *Manager) ResolveTask(req ResolveTaskRequest) (*TaskRecord, error) {
 	cp, _, wakes, affectedSwarms, err := m.resolveTaskLocked(ls, caller, req, false, false, false, 0)
 	shouldPostDispatch := err == nil && ls.aggregate.AutoDispatch() && cp != nil && (cp.Status == TaskStatusAccepted || cp.Status == TaskStatusIncomplete || cp.Status == TaskStatusUnclaimed || cp.Status == TaskStatusSkipped || cp.Status == TaskStatusSuperseded || cp.Status == TaskStatusCancelled)
 	eff := ls.takePostUnlockEffectsLocked()
+	var acceptedTask, acceptedAssignee string
+	if err == nil && cp != nil && cp.Status == TaskStatusAccepted && priorStatus != TaskStatusAccepted {
+		acceptedTask = cp.Name
+		acceptedAssignee = cp.Assignee
+	}
 	ls.mu.Unlock()
 	m.runPostUnlockEffects(eff)
+	if acceptedTask != "" {
+		m.NotifyTaskReportedOrAccepted(ls.swarmID, acceptedTask)
+		m.landAcceptedTaskCoWIfActive(context.Background(), ls.swarmID, acceptedTask, acceptedAssignee)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1112,8 +1121,22 @@ func (m *Manager) ResolveTasksBatch(req ResolveTasksBatchRequest) (*ResolveBatch
 	}
 	shouldPostDispatch := len(res.Resolved) > 0 && ls.aggregate.AutoDispatch()
 	eff := ls.takePostUnlockEffectsLocked()
+	type acceptedLandingTarget struct {
+		name     string
+		assignee string
+	}
+	var acceptedTasks []acceptedLandingTarget
+	for _, cp := range res.Resolved {
+		if cp != nil && cp.Status == TaskStatusAccepted {
+			acceptedTasks = append(acceptedTasks, acceptedLandingTarget{name: cp.Name, assignee: cp.Assignee})
+		}
+	}
 	ls.mu.Unlock()
 	m.runPostUnlockEffects(eff)
+	for _, at := range acceptedTasks {
+		m.NotifyTaskReportedOrAccepted(ls.swarmID, at.name)
+		m.landAcceptedTaskCoWIfActive(context.Background(), ls.swarmID, at.name, at.assignee)
+	}
 	if shouldPostDispatch {
 		m.runPostSettlementAutoDispatch(ls)
 	}

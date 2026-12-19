@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -10,7 +11,9 @@ import (
 	"os"
 	"strings"
 
+	"github.com/WillBeebe/nectere/internal/execagents"
 	"github.com/WillBeebe/nectere/internal/mcp"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 func cmdSwarm(args []string) {
@@ -191,15 +194,35 @@ func cmdSwarm(args []string) {
 		}
 		printSwarmTreePretty(raw)
 	case "verify":
-		id, flagArgs := splitSwarmArgs(rest, nil)
-		if id == "" {
-			fatalf("usage: dag-ctl swarm verify [--recursive] <swarm_id> [--raw] [--pretty]")
-		}
+		id, flagArgs := splitSwarmArgs(rest, map[string]bool{
+			"bundle":            true,
+			"trust-authorities": true,
+			"child-pubs":        true,
+		})
 		fs := flag.NewFlagSet("swarm verify", flag.ExitOnError)
 		rawProofs := fs.Bool("raw", false, "include raw Nexum handoff/accord JSON")
 		recursive := fs.Bool("recursive", false, "recursively verify nested child swarm tree")
 		pretty := fs.Bool("pretty", false, "human-readable summary of Nexum v2/v3 cryptographic checks")
+		bundlePath := fs.String("bundle", "", "offline verify an exported ProofExportBundle JSON file (or '-' for stdin)")
+		trustPath := fs.String("trust-authorities", "", "optional JSON map of pubID -> nex.Public for offline lifecycle receipt verification")
+		childPubsPath := fs.String("child-pubs", "", "optional JSON map of child_swarm_id -> nex.Public for offline child rollup verification")
 		_ = fs.Parse(flagArgs)
+		if strings.TrimSpace(*bundlePath) != "" {
+			if id != "" {
+				fatalf("usage: dag-ctl swarm verify --bundle <file> [--trust-authorities <file>] [--child-pubs <file>] [--pretty]")
+			}
+			verified, err := runSwarmVerifyBundle(context.Background(), *bundlePath, *trustPath, *childPubsPath, *pretty, os.Stdin, os.Stdout)
+			if err != nil {
+				fatalf("%v", err)
+			}
+			if !verified {
+				os.Exit(1)
+			}
+			return
+		}
+		if id == "" {
+			fatalf("usage: dag-ctl swarm verify [--recursive] <swarm_id> [--raw] [--pretty] | --bundle <file> [--pretty]")
+		}
 		raw, err := apiRequest("POST", "/api/swarms/"+id+"/verify", map[string]any{
 			"raw":       *rawProofs,
 			"recursive": *recursive,
@@ -356,7 +379,82 @@ func swarmVerifyPassed(raw []byte) bool {
 	return json.Unmarshal(raw, &rep) == nil && rep.AllVerified
 }
 
+const maxProofBundleBytes = 64 << 20
+
+func readBoundedInput(path string, stdin io.Reader, limit int64) ([]byte, error) {
+	var r io.Reader
+	if strings.TrimSpace(path) == "-" {
+		r = stdin
+	} else {
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		r = f
+	}
+	b, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > limit {
+		return nil, fmt.Errorf("proof bundle %q exceeds %d-byte limit", path, limit)
+	}
+	return b, nil
+}
+
+func loadNexPublicKeyMap(path string) (map[string]nex.Public, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, nil
+	}
+	b, err := readBoundedInput(path, nil, 8<<20)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]nex.Public
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil, fmt.Errorf("parse public key map %q: %w", path, err)
+	}
+	return out, nil
+}
+
+func runSwarmVerifyBundle(ctx context.Context, bundlePath, trustPath, childPubsPath string, pretty bool, stdin io.Reader, stdout io.Writer) (bool, error) {
+	rawBundle, err := readBoundedInput(bundlePath, stdin, maxProofBundleBytes)
+	if err != nil {
+		return false, err
+	}
+	trusted, err := loadNexPublicKeyMap(trustPath)
+	if err != nil {
+		return false, err
+	}
+	childPubs, err := loadNexPublicKeyMap(childPubsPath)
+	if err != nil {
+		return false, err
+	}
+	rep, err := execagents.VerifyProofExportBundle(ctx, rawBundle, execagents.ProofExportVerifyOptions{
+		TrustedLifecycleAuthorities: trusted,
+		ChildCoordinatorPubs:        childPubs,
+	})
+	if err != nil {
+		return false, err
+	}
+	encoded, err := json.MarshalIndent(rep, "", "  ")
+	if err != nil {
+		return false, err
+	}
+	if pretty {
+		printSwarmVerifyPrettyTo(stdout, encoded)
+	} else {
+		_, _ = fmt.Fprintln(stdout, string(encoded))
+	}
+	return rep.AllVerified, nil
+}
+
 func printSwarmVerifyPretty(raw []byte) {
+	printSwarmVerifyPrettyTo(os.Stdout, raw)
+}
+
+func printSwarmVerifyPrettyTo(w io.Writer, raw []byte) {
 	var rep struct {
 		SwarmID            string `json:"swarm_id"`
 		ProtocolVersion    int    `json:"protocol_version"`
@@ -368,6 +466,7 @@ func printSwarmVerifyPretty(raw []byte) {
 		EpochHeight        uint64 `json:"epoch_height"`
 		StateRoot          string `json:"state_root"`
 		ShardCount         int    `json:"shard_count"`
+		Offline            bool   `json:"offline"`
 		AllVerified        bool   `json:"all_verified"`
 		TotalChecked       int    `json:"total_checked"`
 		Items              []struct {
@@ -375,36 +474,45 @@ func printSwarmVerifyPretty(raw []byte) {
 			Name     string `json:"name"`
 			Outcome  string `json:"outcome"`
 			Head     string `json:"head"`
+			Detail   string `json:"detail"`
 			Verified bool   `json:"verified"`
 			Error    string `json:"error"`
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(raw, &rep); err != nil {
-		fmt.Println(string(raw))
+		fmt.Fprintln(w, string(raw))
 		return
 	}
 	verdict := "PASS"
 	if !rep.AllVerified {
 		verdict = "FAIL"
 	}
-	fmt.Printf("Verify [%s]: swarm=%s checked=%d goal_plan=%t", verdict, rep.SwarmID, rep.TotalChecked, rep.GoalPlanVerified)
-	if rep.ProtocolVersion >= 3 || rep.GoalStoreMode == "sharded" || (rep.ConsensusMode != "" && rep.ConsensusMode != "single") {
-		fmt.Printf(" protocol=v%d goal_store=%s shards=%d consensus=%s causal_sod=%t epoch_chain=%t epoch=#%d root=%s",
-			rep.ProtocolVersion, nonEmptyStr(rep.GoalStoreMode, "default"), rep.ShardCount,
-			nonEmptyStr(rep.ConsensusMode, "single"), rep.CausalSoDVerified, rep.EpochChainVerified,
-			rep.EpochHeight, shortStr(rep.StateRoot, 12))
+	if rep.Offline {
+		fmt.Fprintf(w, "Verify [%s] (offline bundle): swarm=%s checked=%d\n", verdict, rep.SwarmID, rep.TotalChecked)
+	} else {
+		fmt.Fprintf(w, "Verify [%s]: swarm=%s checked=%d goal_plan=%t", verdict, rep.SwarmID, rep.TotalChecked, rep.GoalPlanVerified)
+		if rep.ProtocolVersion >= 3 || rep.GoalStoreMode == "sharded" || (rep.ConsensusMode != "" && rep.ConsensusMode != "single") {
+			fmt.Fprintf(w, " protocol=v%d goal_store=%s shards=%d consensus=%s causal_sod=%t epoch_chain=%t epoch=#%d root=%s",
+				rep.ProtocolVersion, nonEmptyStr(rep.GoalStoreMode, "default"), rep.ShardCount,
+				nonEmptyStr(rep.ConsensusMode, "single"), rep.CausalSoDVerified, rep.EpochChainVerified,
+				rep.EpochHeight, shortStr(rep.StateRoot, 12))
+		}
+		fmt.Fprintln(w)
 	}
-	fmt.Println()
 	for _, it := range rep.Items {
 		st := "OK"
 		if !it.Verified {
 			st = "ERR"
 		}
-		fmt.Printf("  [%-3s] %-26s %-26s outcome=%-16s head=%s", st, it.Kind, it.Name, it.Outcome, shortStr(it.Head, 12))
-		if it.Error != "" {
-			fmt.Printf(" err=%s", it.Error)
+		if it.Outcome != "" || it.Head != "" {
+			fmt.Fprintf(w, "  [%-3s] %-26s %-26s outcome=%-16s head=%s", st, it.Kind, it.Name, it.Outcome, shortStr(it.Head, 12))
+		} else {
+			fmt.Fprintf(w, "  [%-3s] %-26s %-26s %s", st, it.Kind, it.Name, it.Detail)
 		}
-		fmt.Println()
+		if it.Error != "" {
+			fmt.Fprintf(w, " err=%s", it.Error)
+		}
+		fmt.Fprintln(w)
 	}
 }
 

@@ -23,6 +23,10 @@ var (
 	// ErrLatentPolicyDenied indicates the compiled Fari 2 latent policy rejected
 	// or deferred a transfer, bound check, or probe request.
 	ErrLatentPolicyDenied = errors.New("latent: policy denied")
+
+	// ErrMemoriaPriorInvalid indicates a signed Memoria prior failed structural,
+	// trust-anchor, expiry, equivocation, or Ed25519 signature verification.
+	ErrMemoriaPriorInvalid = errors.New("latent: invalid signed memoria prior")
 )
 
 const (
@@ -213,4 +217,36 @@ func (r *TaintRegistry) Snapshot() ([]TaintEdge, map[string][]string) {
 		actors[k] = cp
 	}
 	return edges, actors
+}
+
+// RecordMemoriaPrior records causal taint edges binding consumerID to a verified
+// Memoria prior publisher and any declared upstream contributors under a canonical
+// room+snapshot taint class, so CheckOversight fails closed if a tainted actor
+// later attempts oversight of a contributor's stage.
+func (r *TaintRegistry) RecordMemoriaPrior(swarmID, consumerID, publisherID, room, snapshotDigest string, contributorIDs []string) (string, error) {
+	if r == nil {
+		return "", fmt.Errorf("%w: taint registry is nil", ErrLatentTaintViolation)
+	}
+	swarmID = strings.TrimSpace(swarmID)
+	consumerID = strings.TrimSpace(consumerID)
+	publisherID = strings.TrimSpace(publisherID)
+	room = strings.TrimSpace(room)
+	snapshotDigest = strings.TrimSpace(snapshotDigest)
+	if swarmID == "" || consumerID == "" || publisherID == "" || room == "" || snapshotDigest == "" {
+		return "", fmt.Errorf("%w: swarm_id, consumer_id, publisher_id, room, and snapshot_digest are required", ErrLatentTaintViolation)
+	}
+	taintID := CanonicalTaintID(swarmID, "memoria:"+room+":"+snapshotDigest)
+	if err := r.Record(publisherID, consumerID, taintID, MemoriaTaintPayloadKind, snapshotDigest); err != nil {
+		return "", err
+	}
+	for _, cid := range contributorIDs {
+		cid = strings.TrimSpace(cid)
+		if cid == "" || cid == publisherID {
+			continue
+		}
+		if err := r.Record(cid, consumerID, taintID, MemoriaTaintPayloadKind, snapshotDigest); err != nil {
+			return "", err
+		}
+	}
+	return taintID, nil
 }

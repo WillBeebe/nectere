@@ -23,7 +23,7 @@ import (
 const usage = `nectere-ext check [--json] [--pub FILE] [DIR | --plugin ROOT]
 nectere-ext verify [--pub FILE] (--registry ROOT | --plugin ROOT [--target os/arch] | DIR)
 nectere-ext stage --root ROOT --out DIR [--offline] [--cache DIR] [--target os/arch]
-nectere-ext publish --registry DIR --key FILE --sequence N [--pin ROOT] DIR...`
+nectere-ext publish --registry DIR --key FILE --sequence N [--merge-existing] [--pin ROOT] DIR...`
 
 type report struct {
 	OK     bool     `json:"ok"`
@@ -50,7 +50,7 @@ func run(args []string) int {
 	var plugin, registry, key, pub, pin, out, cache string
 	var sequence uint64
 	root, platform := ".", extension.Target()
-	var offline bool
+	var offline, mergeExisting bool
 	asJSON := f.Bool("json", false, "print machine-readable results")
 	switch cmd {
 	case "verify", "check":
@@ -68,8 +68,9 @@ func run(args []string) int {
 		f.BoolVar(&offline, "offline", os.Getenv("NECTERE_EXT_OFFLINE") == "1", "disable downloads")
 	case "publish":
 		f.StringVar(&key, "key", "", "signing key path")
-		f.StringVar(&registry, "registry", "", "fresh registry directory")
+		f.StringVar(&registry, "registry", "", "registry output directory")
 		f.Uint64Var(&sequence, "sequence", 0, "monotonic snapshot number")
+		f.BoolVar(&mergeExisting, "merge-existing", false, "verify and extend an existing signed registry")
 		f.StringVar(&pin, "pin", "", "also refresh checkout pins and generated sources")
 	default:
 		return invalid()
@@ -120,7 +121,9 @@ func run(args []string) int {
 		if err != nil {
 			return finish(err)
 		}
-		lock, err := extension.Publish(registry, f.Args(), sequence, priv)
+		lock, err := extension.PublishWithOptions(registry, f.Args(), sequence, priv, extension.PublishOptions{
+			MergeExisting: mergeExisting,
+		})
 		if err != nil {
 			return finish(err)
 		}

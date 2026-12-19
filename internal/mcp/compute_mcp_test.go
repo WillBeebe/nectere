@@ -50,8 +50,8 @@ func TestNexCompute_SchemaAndRelayOperatorReadBlocking(t *testing.T) {
 	t.Parallel()
 
 	defs := mcp.ToolDefinitions()
-	if len(defs) != 34 {
-		t.Fatalf("ToolDefinitions() len = %d, want 34", len(defs))
+	if len(defs) != 35 {
+		t.Fatalf("ToolDefinitions() len = %d, want 35", len(defs))
 	}
 	var compDef *mcp.ToolDef
 	for i := range defs {

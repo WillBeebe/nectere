@@ -1041,3 +1041,104 @@ func TestTrustedProxyCIDRAndAuditLoggerScrubbing(t *testing.T) {
 		t.Fatalf("unexpected scrubbed audit JSON: %s", scrubbed)
 	}
 }
+
+func TestRelayMCPHandler_ProfileFilteringAndToolsListChangedSSE(t *testing.T) {
+	t.Setenv(mcp.EnvMCPProfile, mcp.MCPProfileVerifier)
+	users := []UserRule{{
+		ID:       "alice",
+		Provider: "mock-oidc",
+		Sub:      "sub-alice",
+		Scopes:   []string{ScopeRead, ScopeCoord},
+		Peers:    []string{"alpha"},
+	}}
+	h := newRelayTestHarness(t, users, nil, true, time.Second)
+	tok, _, _ := completeOAuthFlow(t, h.httpClient, h.ts.URL, h.ts.URL+"/mcp", "mcp:read mcp:coord", "idp-alice")
+
+	// 1. Initialize creates session and advertises tools.listChanged=true.
+	initReq, _ := http.NewRequest(http.MethodPost, h.ts.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize"}`))
+	initReq.Header.Set("Authorization", "Bearer "+tok)
+	initReq.Header.Set("Content-Type", "application/json")
+	initResp, err := h.httpClient.Do(initReq)
+	if err != nil {
+		t.Fatalf("initialize: %v", err)
+	}
+	initBody, _ := io.ReadAll(initResp.Body)
+	initResp.Body.Close()
+	if initResp.StatusCode != http.StatusOK || !strings.Contains(string(initBody), `"listChanged":true`) {
+		t.Fatalf("initialize status=%d body=%s", initResp.StatusCode, initBody)
+	}
+	sessID := initResp.Header.Get(headerMCPSessionID)
+	if sessID == "" {
+		t.Fatalf("missing %s", headerMCPSessionID)
+	}
+
+	// 2. tools/list honors NECTERE_MCP_PROFILE=verifier on top of OAuth scopes.
+	listReq, _ := http.NewRequest(http.MethodPost, h.ts.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`))
+	listReq.Header.Set("Authorization", "Bearer "+tok)
+	listReq.Header.Set("Content-Type", "application/json")
+	listReq.Header.Set(headerMCPSessionID, sessID)
+	listResp, err := h.httpClient.Do(listReq)
+	if err != nil {
+		t.Fatalf("tools/list: %v", err)
+	}
+	listBody, _ := io.ReadAll(listResp.Body)
+	listResp.Body.Close()
+	if listResp.StatusCode != http.StatusOK {
+		t.Fatalf("tools/list status=%d body=%s", listResp.StatusCode, listBody)
+	}
+	if !strings.Contains(string(listBody), `"nex_witness_review"`) || strings.Contains(string(listBody), `"nex_work_report"`) {
+		t.Fatalf("expected verifier profile filtered tools, got: %s", listBody)
+	}
+
+	// 3. Per-request X-Nectere-MCP-Profile=worker overrides env profile.
+	wReq, _ := http.NewRequest(http.MethodPost, h.ts.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":3,"method":"tools/list"}`))
+	wReq.Header.Set("Authorization", "Bearer "+tok)
+	wReq.Header.Set("Content-Type", "application/json")
+	wReq.Header.Set(headerMCPSessionID, sessID)
+	wReq.Header.Set(headerMCPProfile, mcp.MCPProfileWorker)
+	wResp, err := h.httpClient.Do(wReq)
+	if err != nil {
+		t.Fatalf("worker tools/list: %v", err)
+	}
+	wBody, _ := io.ReadAll(wResp.Body)
+	wResp.Body.Close()
+	if !strings.Contains(string(wBody), `"nex_work_report"`) || strings.Contains(string(wBody), `"nex_witness_review"`) {
+		t.Fatalf("expected worker profile tools with header override, got: %s", wBody)
+	}
+
+	// 4. Open SSE stream and verify SetToolProfile emits notifications/tools/list_changed.
+	sseCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	sseReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, h.ts.URL+"/mcp", nil)
+	sseReq.Header.Set("Authorization", "Bearer "+tok)
+	sseReq.Header.Set("Accept", "text/event-stream")
+	sseReq.Header.Set(headerMCPSessionID, sessID)
+	sseResp, err := h.httpClient.Do(sseReq)
+	if err != nil {
+		t.Fatalf("GET /mcp SSE: %v", err)
+	}
+	defer sseResp.Body.Close()
+
+	br := bufio.NewReader(sseResp.Body)
+	if _, err := br.ReadString('\n'); err != nil {
+		t.Fatalf("read initial SSE line: %v", err)
+	}
+	if !h.srv.mcp.SetToolProfile(mcp.MCPProfileWorker) {
+		t.Fatalf("expected SetToolProfile(worker) to report changed=true")
+	}
+
+	foundNotif := false
+	for i := 0; i < 10; i++ {
+		line, rErr := br.ReadString('\n')
+		if strings.Contains(line, `"method":"notifications/tools/list_changed"`) {
+			foundNotif = true
+			break
+		}
+		if rErr != nil {
+			break
+		}
+	}
+	if !foundNotif {
+		t.Fatalf("expected notifications/tools/list_changed over relay SSE stream")
+	}
+}

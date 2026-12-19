@@ -155,6 +155,7 @@ func (m *Manager) BuildPreInvocationDelta(convID string) string {
 						e.Action == "accord_opened" ||
 						e.Action == "accord_resolved" ||
 						e.Action == "child_swarm_pruned" ||
+						e.Action == "package_build_recovered" ||
 						e.Action == "workspace_peer_message"
 					if isHighSignal {
 						highPri = append(highPri, e)
@@ -243,6 +244,23 @@ func (m *Manager) BuildPreInvocationDelta(convID string) string {
 					}
 					lines = append(lines, fmt.Sprintf("- [BALLOT NEEDED] Accord %q (%s, options=[%s]) awaits your vote -> call `nex_accord_vote(swarm_id=%q, gate_id=%q, option_id=\"<id>\", rationale=\"...\")`.",
 						ac.GateID, ac.Privacy, strings.Join(optIDs, ", "), sid, ac.GateID))
+				}
+			}
+		}
+		bridge := m.fariSessionBridge()
+		if currentFari, ok := ls.fariParticipantLocked(bridge, mem); ok && currentFari.SessionID == "" {
+			if unreadFari := ls.fariUnreadThreadsLocked(mem, RemoteFariSession{}, bridge); len(unreadFari) > 0 {
+				hasMention = true
+				for _, ut := range unreadFari {
+					callArgs := fmt.Sprintf("swarm_id=%q, action=\"read\", peer=%q", sid, ut.Peer)
+					if ut.TaskName != "" {
+						callArgs += fmt.Sprintf(", task_name=%q", ut.TaskName)
+					}
+					if ut.Decision != "" {
+						callArgs += fmt.Sprintf(", decision=%q", ut.Decision)
+					}
+					lines = append(lines, fmt.Sprintf("- [UNREAD FARI] @%s (%d unread, count=%d, acked=%d) -> call `nex_fari(%s, unread_only=true)`.",
+						ut.Peer, ut.UnreadCount, ut.Count, ut.Acked, callArgs))
 				}
 			}
 		}
@@ -673,7 +691,7 @@ func (m *Manager) CheckStopGuard(convID string) (bool, string) {
 				if ls.hasActiveChildSwarmLocked(t) {
 					continue
 				}
-				blockReason = fmt.Sprintf("You still hold active Nexum TaskLease %q (gen %d). Submit your deliverable with `nex_work_report` (or call `nex_wait(allow_park_with_active_lease=true)` if blocked on a teammate).", t.Name, t.Generation)
+				blockReason = fmt.Sprintf("You still hold active Nexum TaskLease %q (gen %d). Submit your deliverable with `nex_work_report` (or call `nex_wait(allow_park_with_active_lease=true, blocked_on_pkg=..., blocked_on_task=..., blocked_on_member=..., max_wait_sec=180)` if blocked on a teammate or broken package).", t.Name, t.Generation)
 				blockSwarmID = ls.aggregate.SwarmID()
 				blockMemberName = mem.Name
 				blockEnrollment = lifecycle.ObserveEnrollment(mem)
@@ -925,6 +943,8 @@ func (ls *liveSwarm) checkPostWaitEventTargetingLocked(mem *MemberRecord) string
 				!slices.ContainsFunc(ac.Ballots, func(b AccordBallotRecord) bool { return b.Voter == mem.Name }) {
 				return fmt.Sprintf("Proposal window closed on Accord %q at #%d targeting @%s. Cast your ballot with `nex_accord_vote`.", e.AccordGateID, e.Seq, mem.Name)
 			}
+		case e.Action == "package_build_recovered" && e.Author != mem.Name && mentioned:
+			return fmt.Sprintf("Blocked package/task recovered at #%d after nex_wait (%s). Resume and submit via `nex_work_report`.", e.Seq, truncateText(e.Text, 140))
 		case e.Action == "accord_resolved" && (mentioned || mem.Name == RoleCoordinator):
 			return fmt.Sprintf("Accord %q resolved at #%d after nex_wait. Inspect the decision via `nex_board_read(unread_only=true)`.", e.AccordGateID, e.Seq)
 		}

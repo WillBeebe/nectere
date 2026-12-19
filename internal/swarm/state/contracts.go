@@ -54,6 +54,67 @@ func (d *SwarmDirtySet) MarkDeletedAccord(gateID string) {
 }
 func (d *SwarmDirtySet) Reset() { *d = SwarmDirtySet{} }
 
+// Merge folds a newer dirty set into d using standard Mark* precedence.
+func (d *SwarmDirtySet) Merge(newer SwarmDirtySet) {
+	if newer.All {
+		d.MarkAll()
+	}
+	if newer.Meta {
+		d.MarkMeta()
+	}
+	for k := range newer.Members {
+		d.MarkMember(k)
+	}
+	for k := range newer.CursorMembers {
+		d.MarkMemberCursor(k)
+	}
+	for k := range newer.DeletedMembers {
+		d.MarkDeletedMember(k)
+	}
+	for k := range newer.Tasks {
+		d.MarkTask(k)
+	}
+	for k := range newer.DeletedTasks {
+		d.MarkDeletedTask(k)
+	}
+	for k := range newer.Accords {
+		d.MarkAccord(k)
+	}
+	for k := range newer.DeletedAccords {
+		d.MarkDeletedAccord(k)
+	}
+}
+
+// RestoreFailed merges an older failed dirty set back into d without
+// overriding newer conflicting transitions (for example, a newer deletion
+// keeps precedence over an older upsert of the same entity).
+func (d *SwarmDirtySet) RestoreFailed(failed SwarmDirtySet) {
+	if failed.All {
+		d.All = true
+	}
+	if failed.Meta {
+		d.Meta = true
+	}
+	restoreKey := func(dst *map[string]struct{}, src, conflict map[string]struct{}) {
+		for k := range src {
+			if _, blocked := conflict[k]; blocked {
+				continue
+			}
+			if *dst == nil {
+				*dst = make(map[string]struct{}, len(src))
+			}
+			(*dst)[k] = struct{}{}
+		}
+	}
+	restoreKey(&d.Members, failed.Members, d.DeletedMembers)
+	restoreKey(&d.CursorMembers, failed.CursorMembers, d.DeletedMembers)
+	restoreKey(&d.DeletedMembers, failed.DeletedMembers, d.Members)
+	restoreKey(&d.Tasks, failed.Tasks, d.DeletedTasks)
+	restoreKey(&d.DeletedTasks, failed.DeletedTasks, d.Tasks)
+	restoreKey(&d.Accords, failed.Accords, d.DeletedAccords)
+	restoreKey(&d.DeletedAccords, failed.DeletedAccords, d.Accords)
+}
+
 type BoardPageQuery struct {
 	SinceSeq                                          uint64
 	Limit                                             int

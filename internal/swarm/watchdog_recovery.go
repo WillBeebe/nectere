@@ -10,6 +10,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/internal/swarm/model"
 )
 
 // --- Internal watchdog & wakeRouter callbacks ---
@@ -33,6 +34,9 @@ func (m *Manager) collectWatchdogSnapshot(stallTimeout, activeTimeout time.Durat
 }
 
 func (m *Manager) collectWatchdogSnapshotWithWaitingTimeout(stallTimeout, activeTimeout, waitingActiveTimeout time.Duration) ([]watchedMember, []pendingWakeMember, []stalledReviewTask, []stalledActiveTask, map[string]bool) {
+	if m.watchdog != nil && m.waker != nil {
+		m.watchdog.SetWakeRouter(m.waker.WakeRouter)
+	}
 	m.mu.RLock()
 	list := make([]*liveSwarm, 0, len(m.swarms))
 	for _, ls := range m.swarms {
@@ -297,6 +301,9 @@ func (m *Manager) collectWatchdogSnapshotWithWaitingTimeout(stallTimeout, active
 						continue
 					}
 					threshold = waitingActiveTimeout
+					if am.MaxWaitSec > 0 && (am.MaxWaitSec != model.DefaultMaxWaitActiveLeaseSec || waitingActiveTimeout >= defaultWaitingActiveLeaseStallTimeout) {
+						threshold = time.Duration(am.MaxWaitSec) * time.Second
+					}
 				}
 				lastActivity := t.UpdatedAt
 				if am != nil {
@@ -356,6 +363,18 @@ func (m *Manager) collectWatchdogSnapshotWithWaitingTimeout(stallTimeout, active
 		cand.ls.mu.Unlock()
 	}
 
+	// Filter pendingWakes against WakeRouter shared backoff/active retry state off ls.mu.
+	if m.waker != nil && len(pendingWakes) > 0 {
+		filtered := pendingWakes[:0]
+		for _, pw := range pendingWakes {
+			if m.waker.ShouldDeferReconcile(pw.swarmID, pw.memberName, pw.convID, pw.pendingWakeSeq) {
+				continue
+			}
+			filtered = append(filtered, pw)
+		}
+		pendingWakes = filtered
+	}
+
 	// Pass 2 (zero locks held): suppress parent stall recovery if any active child is
 	// remote (absent from localSwarmMeta) or has taskCount > 0; otherwise recover empty
 	// 0-task local child swarms once effective lastActivity exceeds activeTimeout.
@@ -392,6 +411,9 @@ func (m *Manager) collectWatchdogSnapshotWithWaitingTimeout(stallTimeout, active
 }
 
 func (m *Manager) recoverStalledActiveTask(sa stalledActiveTask) {
+	if sa.waitingExplicit && m.runWaitingPkgProbeDecision(sa, false) {
+		return
+	}
 	// One detached observation fences every routing branch across catalog I/O,
 	// including healthy-quota fallback to capability escalation.
 	ls, err := m.getLiveShallow(sa.swarmID)
@@ -585,6 +607,9 @@ func (m *Manager) recoverStalledActiveTask(sa stalledActiveTask) {
 }
 
 func (m *Manager) escalateStalledActiveTask(sa stalledActiveTask, cause string) {
+	if sa.waitingExplicit && m.runWaitingPkgProbeDecision(sa, true) {
+		return
+	}
 	emptySuffix := ""
 	emptyInstruction := ""
 	if len(sa.emptyChildSwarmIDs) > 0 {
@@ -622,6 +647,9 @@ func (m *Manager) reconcilePendingWake(pw pendingWakeMember) {
 	ls, err := m.getLiveShallow(pw.swarmID)
 	waker := m.waker
 	if err != nil || waker == nil {
+		return
+	}
+	if waker.ShouldDeferReconcile(pw.swarmID, pw.memberName, pw.convID, pw.pendingWakeSeq) {
 		return
 	}
 	ls.mu.RLock()
@@ -675,22 +703,58 @@ func (m *Manager) escalateStalledWitness(sr stalledReviewTask, witnessName, caus
 	if m.hasAttentionEvent(sr.swarmID, evID) {
 		return
 	}
+	guided := guidedReviewEnabled()
+	coordConvID := sr.coordConvID
+	if ls, err := m.getLiveShallow(sr.swarmID); err == nil && ls != nil {
+		ls.mu.RLock()
+		if ls.aggregate.Hydrated() {
+			guided = guidedReviewEnabledForSwarm(ls)
+			if coordConvID == "" {
+				if cm := ls.aggregate.Member(RoleCoordinator); cm != nil && cm.State != MemberStateKilled {
+					coordConvID = cm.ConversationID
+				}
+			}
+		}
+		ls.mu.RUnlock()
+	}
+	if !guided && coordConvID != "" {
+		if res, err := m.SwapStalledWitness(context.Background(), SwapStalledWitnessRequest{
+			SwarmID:        sr.swarmID,
+			CallerConvID:   coordConvID,
+			TaskName:       sr.taskName,
+			StalledWitness: witnessName,
+			Reason:         fmt.Sprintf("watchdog auto-swap stalled witness (%s)", cause),
+		}); err == nil && res != nil {
+			m.recordAttention(sr.swarmID, AttentionEvent{
+				ID:         evID,
+				MemberName: witnessName,
+				Kind:       "system",
+				Summary:    fmt.Sprintf("Auto-swapped stalled witness @%s -> @%s on task %q (%s)", witnessName, res.ReplacementWitness, sr.taskName, cause),
+				Detail:     fmt.Sprintf("Rolled task %q gen %d -> %d via verifier auto-swap (receipt=%s)", sr.taskName, res.PriorGeneration, res.NewGeneration, res.Receipt.ReceiptHash),
+			})
+			return
+		}
+	}
+	guidedNote := ""
+	if guided {
+		guidedNote = " (guided_review=true keeps named witness pins immutable; auto-swap disabled)"
+	}
 	m.recordAttention(sr.swarmID, AttentionEvent{
 		ID:         evID,
 		MemberName: witnessName,
 		Kind:       "system",
 		Summary:    fmt.Sprintf("Witness @%s stalled on task %q (%s)", witnessName, sr.taskName, cause),
-		Detail:     fmt.Sprintf("Escalated to @coordinator for task %q (gen=%d)", sr.taskName, sr.generation),
+		Detail:     fmt.Sprintf("Escalated to @coordinator for task %q (gen=%d)%s", sr.taskName, sr.generation, guidedNote),
 	})
-	if sr.coordConvID == "" {
+	if coordConvID == "" {
 		return
 	}
-	actionHint := fmt.Sprintf("- [WITNESS LIVENESS ESCALATION] Task %q (gen=%d, assignee=@%s) has waited past liveness grace because required witness @%s is %s. Re-assign or resolve via `nex_task_resolve` / spawn replacement verifier.",
-		sr.taskName, sr.generation, sr.assignee, witnessName, cause)
+	actionHint := fmt.Sprintf("- [WITNESS LIVENESS ESCALATION] Task %q (gen=%d, assignee=@%s) has waited past liveness grace because required witness @%s is %s.%s Re-assign or resolve via `nex_task_resolve` / spawn replacement verifier.",
+		sr.taskName, sr.generation, sr.assignee, witnessName, cause, guidedNote)
 	m.waker.ScheduleEvent(wakeRequest{
 		swarmID:      sr.swarmID,
 		memberName:   RoleCoordinator,
-		convID:       sr.coordConvID,
+		convID:       coordConvID,
 		modelEnum:    sr.coordModel,
 		seq:          sr.boardSeq,
 		reason:       fmt.Sprintf("witness @%s unavailable on reported task %q (%s)", witnessName, sr.taskName, cause),

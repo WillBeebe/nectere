@@ -1,0 +1,15 @@
+{
+  "name": "bft-authority-node",
+  "description": "Zero-LLM-token deterministic Style #3 executable Raft/HotStuff BFT authority node holding one isolated local nex.AuthoritySigner (never sending Ed25519 private keys over HTTP), verifying authority cluster state/equivocations, and exchanging pre-signed ConsensusProposals, ConsensusVotes, ViewChangeVotes, and EpochCommit checkpoints via /api/swarms/{id}/authority/* over member-scoped nexexec1.* auth (Nexum, RoleOperator).",
+  "main_agent": false,
+  "subagent": true,
+  "hidden": true,
+  "default_role": "operator",
+  "quota_class": "zero_token",
+  "capability_tags": ["bft_authority", "hotstuff_raft", "epoch_commit", "equivocation_guard", "zero_token"],
+  "command_spec": {
+    "command": "bin/nectere-exec",
+    "args": ["--role", "bft-authority"],
+    "protocol": "ndjson"
+  }
+}

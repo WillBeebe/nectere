@@ -210,3 +210,77 @@ func TestScoreHostNodePlacement(t *testing.T) {
 		}
 	})
 }
+
+func TestNodeLabelsFailClosedAndCacheInvalidation(t *testing.T) {
+	clearNodeEnv(t)
+	t.Cleanup(InvalidateNodeLabelsCache)
+
+	now := time.Now().UTC()
+	local, big, _ := nodeTestCandidates(now)
+	base := TaskProfile{TaskKind: TaskKindLLMWorker, PlacementPolicy: PlacementPolicyPreferMesh, Now: now}
+
+	t.Run("InvalidSelfEnvEmitsFailClosedTaintsAndRejects", func(t *testing.T) {
+		clearNodeEnv(t)
+		t.Setenv(EnvNodeLabels, "bad key=val")
+		t.Setenv(EnvNodeTaints, "bad-taint:InvalidEffect")
+
+		labels, taints := localNodeSelfConfig()
+		if labels != nil {
+			t.Fatalf("expected nil labels on invalid %s, got %v", EnvNodeLabels, labels)
+		}
+		if len(taints) != 2 || taints[0].Effect != TaintEffectNoSchedule || taints[1].Effect != TaintEffectNoSchedule {
+			t.Fatalf("expected 2 fail-closed NoSchedule taints, got %+v", taints)
+		}
+		res := ScoreHost(local, nil, base)
+		if res.Winner != nil || rejectReason(res, "local") != "invalid_node_config" {
+			t.Fatalf("expected invalid_node_config rejection, got %+v", res)
+		}
+	})
+
+	t.Run("InvalidOperatorFileRejectsEmptyPlacementFailClosed", func(t *testing.T) {
+		clearNodeEnv(t)
+		InvalidateNodeLabelsCache()
+		badPath := filepath.Join(t.TempDir(), "corrupt_labels.json")
+		if err := os.WriteFile(badPath, []byte(`{"version":"wrong"`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(EnvNodeLabelsFile, badPath)
+
+		res := ScoreHost(local, []HostCandidate{big}, base)
+		if res.Winner != nil || rejectReason(res, big.PeerID) != "invalid_node_config" {
+			t.Fatalf("expected invalid_node_config on corrupt %s, got %+v", EnvNodeLabelsFile, res)
+		}
+	})
+
+	t.Run("InvalidateNodeLabelsCacheForcesImmediateReloadWithinTTL", func(t *testing.T) {
+		clearNodeEnv(t)
+		InvalidateNodeLabelsCache()
+		path := filepath.Join(t.TempDir(), "node_labels.json")
+		v1 := `{"version":"nectere/node-labels/v1","nodes":{"alice-workstation":{"labels":{"tier":"alpha"}}}}`
+		v2 := `{"version":"nectere/node-labels/v1","nodes":{"alice-workstation":{"labels":{"tier":"beta"}}}}`
+		if err := os.WriteFile(path, []byte(v1), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(EnvNodeLabelsFile, path)
+
+		labels, _ := EffectiveNode(big.PeerID, &big.Capacity, false, now)
+		if labels["tier"] != "alpha" {
+			t.Fatalf("initial tier = %q, want alpha", labels["tier"])
+		}
+
+		if err := os.WriteFile(path, []byte(v2), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Within 5s TTL without invalidation, cache stays at v1.
+		labelsCached, _ := EffectiveNode(big.PeerID, &big.Capacity, false, now.Add(100*time.Millisecond))
+		if labelsCached["tier"] != "alpha" {
+			t.Fatalf("expected cached alpha before SIGHUP invalidation, got %q", labelsCached["tier"])
+		}
+
+		InvalidateNodeLabelsCache()
+		labelsReloaded, _ := EffectiveNode(big.PeerID, &big.Capacity, false, now.Add(100*time.Millisecond))
+		if labelsReloaded["tier"] != "beta" {
+			t.Fatalf("after InvalidateNodeLabelsCache tier = %q, want beta", labelsReloaded["tier"])
+		}
+	})
+}

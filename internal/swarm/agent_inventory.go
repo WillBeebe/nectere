@@ -73,6 +73,45 @@ func (r *AgentRegistry) inventoryView() []AgentProfile {
 	return r.inventory
 }
 
+// ExtensionWitnessAutoAllowed reports whether a signed extension witness (such
+// as zero-token-gate-witness) is backed by a valid extensions.lock.json pin,
+// bound extension descriptor, and available binary on disk.
+func (r *AgentRegistry) ExtensionWitnessAutoAllowed(id string) bool {
+	if r == nil {
+		return false
+	}
+	key := normalizeAgentArchetype(id)
+	d, ok := r.Get(key)
+	if !ok || !d.ExtensionHelper || !d.ExtensionWitness || d.ExtensionSHA256 == "" {
+		return false
+	}
+	for _, p := range r.inventoryView() {
+		if p.ID == key {
+			return p.SignedExtension && p.Present && p.Trusted && p.Available
+		}
+	}
+	return false
+}
+
+// BuiltinExecutableAvailable reports whether a non-extension executable worker
+// (such as brokered-verify-worker) is present, trusted, and available on disk.
+func (r *AgentRegistry) BuiltinExecutableAvailable(id string) bool {
+	if r == nil {
+		return false
+	}
+	key := normalizeAgentArchetype(id)
+	d, ok := r.Get(key)
+	if !ok || d.CommandSpec == nil || d.ExtensionHelper {
+		return false
+	}
+	for _, p := range r.inventoryView() {
+		if p.ID == key {
+			return p.Executable && !p.SignedExtension && p.Present && p.Trusted && p.Available
+		}
+	}
+	return false
+}
+
 type agentSourcePin struct{ version, digest string }
 
 // The index ties display labels to canonical source and host renderings.

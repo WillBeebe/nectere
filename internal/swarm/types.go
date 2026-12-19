@@ -48,6 +48,7 @@ const (
 	WakeModeAny                          = model.WakeModeAny
 	WorkspaceInherit                     = model.WorkspaceInherit
 	WorkspaceWorktree                    = model.WorkspaceWorktree
+	WorkspaceCoW                         = model.WorkspaceCoW
 	TransportLocal                       = model.TransportLocal
 	TransportComlink                     = model.TransportComlink
 	TransportExec                        = model.TransportExec

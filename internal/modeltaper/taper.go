@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"sync/atomic"
 
 	"github.com/WillBeebe/nectere/internal/modeltaper/policy"
@@ -162,8 +163,37 @@ func (c *Catalog) Source(id string) (string, []string) {
 	return t.Source, slices.Clone(t.Aliases)
 }
 
-// Match resolves the first matching model ID or alias, falling back to "default".
-func (c *Catalog) Match(names ...string) string { return policy.Match(c.names, names...) }
+var checkpointFallbackPtr atomic.Pointer[func(names ...string) string]
+
+// SetCheckpointFallback registers an optional fallback resolver (for example
+// swarm's checkpoint inference) consulted by Match when direct alias and
+// effort-suffix matching would otherwise fall back to "default".
+func SetCheckpointFallback(fn func(names ...string) string) {
+	if fn == nil {
+		checkpointFallbackPtr.Store(nil)
+		return
+	}
+	checkpointFallbackPtr.Store(&fn)
+}
+
+// Match resolves the first matching model ID or alias, falling back to the
+// optional checkpoint resolver and finally to "default".
+func (c *Catalog) Match(names ...string) string {
+	if c == nil {
+		return "default"
+	}
+	if id := policy.Match(c.names, names...); id != "default" {
+		return id
+	}
+	if p := checkpointFallbackPtr.Load(); p != nil && *p != nil {
+		if cp := strings.TrimSpace((*p)(names...)); cp != "" && cp != "other" {
+			if id := policy.Match(c.names, cp); id != "default" {
+				return id
+			}
+		}
+	}
+	return "default"
+}
 
 // Evaluate computes the taper Advice for (name, s).
 func (c *Catalog) Evaluate(name string, s State) Advice {

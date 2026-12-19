@@ -13,12 +13,12 @@ import (
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
-// Cluster owns three independent registries. Only a successful Sync advances
+// Cluster owns 2 or 3 independent registries. Only a successful Sync advances
 // their common revision. Worker keys are supplied per operation, never stored.
 type Cluster struct {
 	mu       sync.RWMutex
-	replicas [replicaCount]*Registry
-	ids      [replicaCount]string
+	replicas []*Registry
+	ids      []string
 	mesh     *link.Mesh
 	send     func(context.Context, int, int, []byte) ([]byte, error)
 	counts   round
@@ -29,14 +29,19 @@ type Cluster struct {
 var errClosed = errors.New("scriptum: closed replica set")
 
 func NewCluster(path, base, taskID string, generation uint64, writers []nex.Public) (*Cluster, error) {
-	if len(writers) != replicaCount {
-		return nil, errors.New("scriptum: expected three distinct writers")
+	if len(writers) < minReplicaCount || len(writers) > maxReplicaCount {
+		return nil, errors.New("scriptum: expected two or three distinct writers")
 	}
 	owner, err := newRegistry(path, base, taskID, generation, writers, true)
 	if err != nil {
 		return nil, err
 	}
-	c := &Cluster{}
+	n := len(owner.d.plan.Writers)
+	c := &Cluster{
+		replicas: make([]*Registry, n),
+		ids:      make([]string, n),
+		counts:   make(round, n),
+	}
 	c.replicas[0] = owner
 	for i, pub := range owner.d.plan.Writers {
 		c.ids[i] = pub.ID()
@@ -49,7 +54,7 @@ func NewCluster(path, base, taskID string, generation uint64, writers []nex.Publ
 		}
 		c.replicas[i] = &Registry{d: d, streams: make(map[string]*nex.StreamingWorkReport)}
 	}
-	c.mesh, err = link.New()
+	c.mesh, err = link.NewWithCount(n)
 	if err != nil {
 		return nil, err
 	}
@@ -65,14 +70,14 @@ func (c *Cluster) Close() error {
 	}
 	err := c.mesh.Close()
 	c.mesh, c.send = nil, nil
-	c.replicas = [replicaCount]*Registry{}
+	c.replicas = nil
 	return err
 }
 
 func (c *Cluster) ReadFor(authorID string) Snapshot {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	i := slices.Index(c.ids[:], authorID)
+	i := slices.Index(c.ids, authorID)
 	if i < 0 || c.mesh == nil {
 		return Snapshot{}
 	}
@@ -83,7 +88,7 @@ func (c *Cluster) ReadFor(authorID string) Snapshot {
 func (c *Cluster) Knows(authorID, id string, pending bool) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	i := slices.Index(c.ids[:], authorID)
+	i := slices.Index(c.ids, authorID)
 	return i >= 0 && c.mesh != nil && c.replicas[i].Knows(authorID, id, pending)
 }
 
@@ -102,7 +107,7 @@ func (c *Cluster) Propose(key nex.Identity, e Edit, ref *Citation, resolve bool)
 	if err != nil {
 		return "", err
 	}
-	i := slices.Index(c.ids[:], pub.ID())
+	i := slices.Index(c.ids, pub.ID())
 	if i < 0 || (resolve && i != 0) {
 		return "", errors.New("scriptum: unauthorized replica writer")
 	}
@@ -120,7 +125,11 @@ func (c *Cluster) Propose(key nex.Identity, e Edit, ref *Citation, resolve bool)
 	if resolve != c.disputed || (resolve && len(r.d.pending) == 0) {
 		return "", ErrConflict
 	}
-	if c.counts[0]+c.counts[1]+c.counts[2] >= maxEdits {
+	total := 0
+	for _, n := range c.counts {
+		total += n
+	}
+	if total >= maxEdits {
 		return "", errors.New("scriptum: edit count limit")
 	}
 	prev := r.d.payload
@@ -136,7 +145,7 @@ func (c *Cluster) Propose(key nex.Identity, e Edit, ref *Citation, resolve bool)
 func (c *Cluster) synced() round {
 	rounds := c.replicas[0].rounds
 	if len(rounds) == 0 {
-		return round{}
+		return make(round, len(c.ids))
 	}
 	return rounds[len(rounds)-1]
 }
@@ -157,10 +166,10 @@ func (c *Cluster) Sync(ctx context.Context) (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	previous := c.synced()
-	if c.counts == previous {
+	if slices.Equal(c.counts, previous) {
 		return c.replicas[0].Read(), nil
 	}
-	var batches [replicaCount][]byte
+	batches := make([][]byte, len(c.replicas))
 	for i, r := range c.replicas {
 		if c.counts[i] == previous[i] {
 			continue
@@ -172,9 +181,10 @@ func (c *Cluster) Sync(ctx context.Context) (Snapshot, error) {
 		}
 		batches[i] = raw
 	}
-	var staged [replicaCount]*Registry
+	staged := make([]*Registry, len(c.replicas))
+	nextCounts := slices.Clone(c.counts)
 	for i, r := range c.replicas {
-		ev := evidence{Plan: r.d.plan, Streams: maps.Clone(r.streams), Rounds: append(slices.Clip(r.rounds), c.counts)}
+		ev := evidence{Plan: r.d.plan, Streams: maps.Clone(r.streams), Rounds: append(slices.Clip(r.rounds), nextCounts)}
 		for j, batch := range batches {
 			if i == j || batch == nil {
 				continue
@@ -223,7 +233,7 @@ func (c *Cluster) Seal(revision string, signer func(string) (nex.Identity, error
 	if c.mesh == nil {
 		return Submission{}, errClosed
 	}
-	if c.counts != c.synced() {
+	if !slices.Equal(c.counts, c.synced()) {
 		return Submission{}, errors.New("scriptum: sync all replicas before reporting")
 	}
 	return c.replicas[0].Seal(revision, signer)

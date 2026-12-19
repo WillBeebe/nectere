@@ -168,6 +168,7 @@ type hookInput struct {
 	ContinuationActive   bool          `json:"continuationActive"`
 	Result               string        `json:"result,omitempty"`
 	Error                string        `json:"error,omitempty"`
+	ReadOnly             bool          `json:"read_only,omitempty"`
 	ToolCall             *hookToolCall `json:"toolCall"`
 	additionalEdits      []string      // local size checks only, never forwarded to the sidecar
 	codex                bool

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/WillBeebe/nexum/v3/decision"
@@ -17,12 +18,42 @@ import (
 )
 
 const (
-	PathEnv  = "NECTERE_OBLIGATIONS"
-	PinEnv   = "NECTERE_OBLIGATIONS_SHA256"
-	maxBytes = 64 << 20
+	PathEnv   = "NECTERE_OBLIGATIONS"
+	PinEnv    = "NECTERE_OBLIGATIONS_SHA256"
+	ConfigEnv = "NECTERE_OBLIGATIONS_CONFIG"
+	maxBytes  = 64 << 20
 )
 
-var fieldName = regexp.MustCompile("^[a-z_]+$")
+// SnapshotConfig is an independently managed private pointer file referenced by
+// NECTERE_OBLIGATIONS_CONFIG so operators can atomically update both the manifest
+// path and SHA-256 pin before sending SIGHUP to dag-runner.
+type SnapshotConfig struct {
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256"`
+}
+
+func resolveConfiguredSource() (path, pin string, configured bool, err error) {
+	if cfgPath, ok := os.LookupEnv(ConfigEnv); ok && strings.TrimSpace(cfgPath) != "" {
+		cfgPath = strings.TrimSpace(cfgPath)
+		if !filepath.IsAbs(cfgPath) {
+			return "", "", true, errors.New("obligations config requires an absolute path")
+		}
+		b, rErr := read(cfgPath, 64<<10)
+		if rErr != nil {
+			return "", "", true, rErr
+		}
+		var cfg SnapshotConfig
+		if dErr := decode(b, &cfg); dErr != nil {
+			return "", "", true, dErr
+		}
+		return cfg.Path, cfg.SHA256, true, nil
+	}
+	path, pathSet := os.LookupEnv(PathEnv)
+	pin, pinSet := os.LookupEnv(PinEnv)
+	return path, pin, pathSet || pinSet, nil
+}
+
+var fieldName = regexp.MustCompile("^[a-z][a-z0-9_]*$")
 
 func read(path string, limit int64) ([]byte, error) {
 	info, err := os.Lstat(path)

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/swarm/commitment"
@@ -299,6 +300,16 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 		return nil, errors.New("active Scriptum draft requires nex_workspace action scriptum_report")
 	}
 	preSlot := sanitizeName(req.Slot)
+	if preSlot == VerifyReceiptSlotName {
+		ls.mu.RUnlock()
+		return nil, fmt.Errorf("the %s slot is server-generated", VerifyReceiptSlotName)
+	}
+	for key := range req.AdditionalSlots {
+		if sanitizeName(key) == VerifyReceiptSlotName {
+			ls.mu.RUnlock()
+			return nil, fmt.Errorf("the %s slot is server-generated", VerifyReceiptSlotName)
+		}
+	}
 	if mth := taskMethod(preRec); mth.slot != "" {
 		if preSlot == mth.slot {
 			ls.mu.RUnlock()
@@ -634,6 +645,9 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 		reportMember = lifecycle.MemberIdentity{Name: callerMem.Name, ConversationID: callerMem.ConversationID, PublicID: callerMem.PublicID, CreatedAt: callerMem.CreatedAt}
 		reportEnrollment = lifecycle.ObserveEnrollment(callerMem)
 	}
+	autoVerifyWorkspace, autoVerifyBaseRef := resolveTaskWorkspaceAndBaseRefLocked(ls, callerMem)
+	autoVerifyOwnedPaths := slices.Clone(rec.OwnedPaths)
+	autoVerifyReadOnly := rec.ReadOnly
 	if m.operationJournal != nil {
 		if err := ls.persistDurableProjectionLocked(); err != nil {
 			ls.releaseTaskOpLocked(taskName, opTok, opOwned)
@@ -683,6 +697,30 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 			extraEvidence = append(extraEvidence, sr.ArtifactRef.Digest)
 			manifestClaims = append(manifestClaims, sr.SealedRootDigest)
 		}
+	}
+	var autoVerifyReceipt *ReportVerifyReceipt
+	var autoVerifyRef nex.ArtifactRef
+	if ioErr == nil {
+		if vr, vrRef, vrErr := m.maybeAutoVerifyOnReport(arts, parentSwarmID, taskName, gen, workOutcome, autoVerifyReadOnly, autoVerifyWorkspace, autoVerifyOwnedPaths); vrErr != nil {
+			log.Printf("[swarm] auto-verify receipt skipped for %s/%s: %v", parentSwarmID, taskName, vrErr)
+		} else if vr != nil && vrRef.Digest != "" {
+			autoVerifyReceipt = vr
+			autoVerifyRef = vrRef
+			extraTaskArtifacts[VerifyReceiptSlotName] = vrRef
+			extraOutputs = append(extraOutputs, nex.NamedArtifact{Name: VerifyReceiptSlotName, Ref: vrRef})
+			extraEvidence = append(extraEvidence, vrRef.Digest)
+			manifestClaims = append(manifestClaims, vrRef.Digest)
+			if isHex64(vr.ReceiptDigest) {
+				manifestClaims = append(manifestClaims, vr.ReceiptDigest)
+			}
+			manifestClaims = sortUniqueStrings(manifestClaims)
+		}
+	}
+	var wakeDiffSummary string
+	if ioErr == nil && workOutcome == nex.WorkCompleted && !autoVerifyReadOnly && len(autoVerifyOwnedPaths) > 0 && autoVerifyWorkspace != "" {
+		diffCtx, diffCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		wakeDiffSummary = ComputeScopedDiffSummary(diffCtx, autoVerifyWorkspace, autoVerifyBaseRef, autoVerifyOwnedPaths)
+		diffCancel()
 	}
 	if ioErr == nil {
 		commit := lifecycle.ReportCommit{
@@ -959,6 +997,14 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	if journalReport != nil {
 		reportMeta["operation_id"] = journalReport.record.OperationID
 	}
+	if autoVerifyReceipt != nil && autoVerifyRef.Digest != "" {
+		reportMeta["verify_receipt_digest"] = autoVerifyRef.Digest
+		reportMeta["verify_receipt_status"] = autoVerifyReceipt.Status
+		reportMeta["verify_receipt_exit_code"] = strconv.Itoa(autoVerifyReceipt.ExitCode)
+	}
+	if wakeDiffSummary != "" {
+		reportMeta["scoped_diff_summary"] = wakeDiffSummary
+	}
 	entry, reportBoardErr := m.appendBoardLocked(ls, BoardEntry{
 		Kind:        BoardKindCommitment,
 		Action:      "work_reported",
@@ -1023,6 +1069,12 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 			}
 			if cal := ls.formatSplitCalibrationForWitnessLocked(rec, wn); cal != "" {
 				actionHint += cal
+			}
+			if autoVerifyHint := formatAutoVerifyWakeHint(autoVerifyReceipt, autoVerifyRef); autoVerifyHint != "" {
+				actionHint += autoVerifyHint
+			}
+			if wakeDiffSummary != "" {
+				actionHint += " | Scoped Diff: " + wakeDiffSummary
 			}
 			if wn == RoleCoordinator && !slices.Contains(rec.RequiredWitnesses, RoleCoordinator) {
 				if workOutcome == nex.WorkSpecDefect {
@@ -1097,6 +1149,7 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	}
 	m.RecordMCPActivity(req.CallerConvID)
 	m.jevOnReportWork(jevSig)
+	m.NotifyTaskReportedOrAccepted(swarmID, taskName)
 	return cp, nil
 }
 

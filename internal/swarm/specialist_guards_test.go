@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -670,4 +671,47 @@ func TestSpecialistGuards_WaitForV120Parity(t *testing.T) {
 	wantTrue(t, slices.ContainsFunc(repZombie.Stalls, func(st WaitForStall) bool {
 		return st.Kind == "paused_swarm" && st.Node == "swarm:swm-zombie-paused" && slices.Contains(st.ImpactedNodes, "task:t1")
 	}), "expected paused_swarm stall impacting open task:t1, got %+v", repZombie.Stalls)
+}
+
+func TestSpecialistGuards_RecommendAtTaskCreationAndSmallSwarmCap(t *testing.T) {
+	reg, err := LoadAgentRegistry(filepath.Join("..", "..", "agents"))
+	noErr(t, err, "LoadAgentRegistry")
+	for i := range reg.inventory {
+		if reg.inventory[i].ID == "zero-token-gate-witness" || reg.inventory[i].ID == "brokered-verify-worker" {
+			reg.inventory[i].Available = true
+		}
+	}
+
+	capped := reg.RecommendAgent(AgentFacts{
+		ReconShard:       true,
+		ReadOnlyTask:     true,
+		TrivialTier:      true,
+		SwarmTaskCount:   6,
+		ActiveArchetypes: []string{"cross-repo-conductor", "workspace-conflict-arbiter", "batch-fast-witness", "context-compactor-reducer"},
+	})
+	wantEq(t, capped.SuggestedID, "", "small swarm at 4-archetype cap must suppress new optional specialist archetype")
+	wantEq(t, capped.Excluded["micro-shard-scout"], "archetype_cap", "expected archetype_cap exclusion when >=4 archetypes active on <=6-task swarm")
+
+	blocked := reg.RecommendAgent(AgentFacts{
+		ExactDigest:        true,
+		GateWitnessAllowed: false,
+	})
+	wantEq(t, blocked.Excluded["zero-token-gate-witness"], "exec_consent", "without exec consent or GateWitnessAllowed, executable witness must be blocked")
+
+	witness := reg.RecommendAgent(AgentFacts{
+		ExactDigest:        true,
+		GateWitnessAllowed: true,
+		SwarmTaskCount:     6,
+		ActiveArchetypes:   []string{"cross-repo-conductor", "workspace-conflict-arbiter", "batch-fast-witness"},
+	})
+	wantEq(t, witness.Excluded["zero-token-gate-witness"], "", "auto-allowed single-digest zero-token-gate-witness must not be excluded")
+	wantEq(t, witness.SuggestedID, "zero-token-gate-witness", "expected zero-token-gate-witness recommendation when singleDigest + GateWitnessAllowed")
+
+	f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+		"conv-coord-sg-rec", "Task Creation Guard", "Verify explicit RequiredAgent is never mutated at task creation",
+	)
+	rec := f.task("t-explicit", "Verify command with pinned worker", func(r *CreateTaskRequest) {
+		r.RequiredAgent = "nexum-worker"
+	})
+	wantEq(t, rec.RequiredAgent, "nexum-worker", "CreateTask must preserve explicit RequiredAgent without mutation")
 }

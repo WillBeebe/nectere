@@ -32,6 +32,7 @@ const (
 	mcpProtocolVersion   = "2025-03-26"
 	mcpSessionHeader     = "Mcp-Session-Id"
 	mcpProtocolHeader    = "MCP-Protocol-Version"
+	mcpProfileHeader     = "X-Nectere-MCP-Profile"
 	maxMCPHTTPBodyBytes  = 16 << 20
 	maxMCPSessionsPerSrv = 1024
 	maxMCPBatchRequests  = 64
@@ -59,12 +60,23 @@ type mcpRPCResponse struct {
 }
 
 type mcpSession struct {
-	id        string
-	ownerKey  string
-	createdAt time.Time
-	lastSeen  time.Time
-	closed    chan struct{}
-	closeOnce sync.Once
+	id           string
+	ownerKey     string
+	createdAt    time.Time
+	lastSeen     time.Time
+	closed       chan struct{}
+	toolsChanged chan struct{}
+	closeOnce    sync.Once
+}
+
+func (ms *mcpSession) notifyToolsChanged() {
+	if ms == nil || ms.toolsChanged == nil {
+		return
+	}
+	select {
+	case ms.toolsChanged <- struct{}{}:
+	default:
+	}
 }
 
 func (ms *mcpSession) close() {
@@ -101,11 +113,12 @@ func (st *mcpSessionStore) create(ownerKey string) (*mcpSession, error) {
 	}
 	now := time.Now().UTC()
 	sess := &mcpSession{
-		id:        hex.EncodeToString(buf[:]),
-		ownerKey:  ownerKey,
-		createdAt: now,
-		lastSeen:  now,
-		closed:    make(chan struct{}),
+		id:           hex.EncodeToString(buf[:]),
+		ownerKey:     ownerKey,
+		createdAt:    now,
+		lastSeen:     now,
+		closed:       make(chan struct{}),
+		toolsChanged: make(chan struct{}, 1),
 	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -662,8 +675,10 @@ func (s *Server) handleMCPHTTPGet(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var sessClosed <-chan struct{}
+	var toolsChanged <-chan struct{}
 	if sess != nil {
 		sessClosed = sess.closed
+		toolsChanged = sess.toolsChanged
 	}
 	eventsDone := s.events.doneCh()
 	pingEvery := mcpDefaultKeepalive
@@ -683,6 +698,16 @@ func (s *Server) handleMCPHTTPGet(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-eventsDone:
 			return
+		case <-toolsChanged:
+			if s.isEventsClosed() {
+				return
+			}
+			if _, err := io.WriteString(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n"); err != nil {
+				return
+			}
+			if err := rc.Flush(); err != nil {
+				return
+			}
 		case <-keepalive.C:
 			if s.isEventsClosed() {
 				return
@@ -914,6 +939,36 @@ func comlinkDualLaneFromEnv() bool {
 	}
 }
 
+// NotifyMCPToolsListChanged signals all active Streamable HTTP MCP sessions
+// to emit a JSON-RPC notifications/tools/list_changed SSE event.
+func (s *Server) NotifyMCPToolsListChanged() {
+	st := s.mcpSessions()
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	sessions := make([]*mcpSession, 0, len(st.sessions))
+	for _, sess := range st.sessions {
+		sessions = append(sessions, sess)
+	}
+	st.mu.Unlock()
+	for _, sess := range sessions {
+		sess.notifyToolsChanged()
+	}
+}
+
+func resolveMCPHTTPProfile(r *http.Request) string {
+	if r != nil {
+		if hdr := strings.TrimSpace(r.Header.Get(mcpProfileHeader)); hdr != "" {
+			return mcp.NormalizeMCPProfile(hdr)
+		}
+		if q := strings.TrimSpace(r.URL.Query().Get("profile")); q != "" {
+			return mcp.NormalizeMCPProfile(q)
+		}
+	}
+	return mcp.MCPProfileFromEnv()
+}
+
 func (s *Server) dispatchMCPHTTPMethodWithStatus(r *http.Request, req mcpRPCRequest) (mcpRPCResponse, bool) {
 	ec, _ := execContextFromRequest(r)
 	taskOnly := ec.Claims.Role == swarm.FariTaskRole
@@ -927,7 +982,7 @@ func (s *Server) dispatchMCPHTTPMethodWithStatus(r *http.Request, req mcpRPCRequ
 	switch req.Method {
 	case "initialize":
 		caps := map[string]any{
-			"tools": map[string]any{"listChanged": false},
+			"tools": map[string]any{"listChanged": true},
 			"resources": map[string]any{
 				"subscribe":   false,
 				"listChanged": false,
@@ -975,6 +1030,8 @@ func (s *Server) dispatchMCPHTTPMethodWithStatus(r *http.Request, req mcpRPCRequ
 					break
 				}
 			}
+		} else {
+			tools = mcp.FilterToolsForProfile(tools, resolveMCPHTTPProfile(r))
 		}
 		return mcpRPCResponse{
 			JSONRPC: "2.0",

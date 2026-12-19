@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -537,6 +538,9 @@ func TestEnvInjectionAndDefaultGoParallelism(t *testing.T) {
 		}
 	}
 	wantGoCache := filepath.Join(homeDir, ".cache", "go-build")
+	if runtime.GOOS == "darwin" {
+		wantGoCache = filepath.Join(homeDir, "Library", "Caches", "go-build")
+	}
 	if envMap["GOCACHE"] != wantGoCache {
 		t.Fatalf("injected GOCACHE = %q, want %q", envMap["GOCACHE"], wantGoCache)
 	}
@@ -1584,4 +1588,114 @@ func TestGitTreeHashHardenedAgainstRepoRCE(t *testing.T) {
 			t.Fatalf("expected hashDirectoryTree fallback on hostile core.worktree, got base=%q tree=%q", escapeBase, escapeTree)
 		}
 	})
+}
+
+func TestDefaultBrokerGoCacheDir(t *testing.T) {
+	home := t.TempDir()
+
+	// 1. Darwin uses ~/Library/Caches/go-build via userCacheDir and fallback.
+	darwinCache := filepath.Join(home, "Library", "Caches")
+	gotDarwin := defaultBrokerGoCacheDirWith(
+		"darwin", home, false,
+		func(string) string { return "" },
+		func() (string, error) { return home, nil },
+		func() (string, error) { return darwinCache, nil },
+	)
+	if want := filepath.Join(darwinCache, "go-build"); gotDarwin != want {
+		t.Fatalf("darwin default = %q, want %q", gotDarwin, want)
+	}
+	gotDarwinFallback := defaultBrokerGoCacheDirWith(
+		"darwin", home, false,
+		func(string) string { return "" },
+		func() (string, error) { return home, nil },
+		func() (string, error) { return "", errors.New("no cache dir") },
+	)
+	if want := filepath.Join(home, "Library", "Caches", "go-build"); gotDarwinFallback != want {
+		t.Fatalf("darwin fallback = %q, want %q", gotDarwinFallback, want)
+	}
+
+	// 2. Respects valid GOCACHE and XDG_CACHE_HOME inside HOME, while ignoring poisoned/outside values.
+	validGoCache := filepath.Join(home, "custom-gocache")
+	gotEnvGC := defaultBrokerGoCacheDirWith(
+		"darwin", home, false,
+		func(k string) string {
+			if k == "GOCACHE" {
+				return validGoCache
+			}
+			return ""
+		},
+		func() (string, error) { return home, nil },
+		func() (string, error) { return darwinCache, nil },
+	)
+	if gotEnvGC != validGoCache {
+		t.Fatalf("valid GOCACHE = %q, want %q", gotEnvGC, validGoCache)
+	}
+
+	validXDG := filepath.Join(home, ".xdg-cache")
+	gotXDG := defaultBrokerGoCacheDirWith(
+		"darwin", home, false,
+		func(k string) string {
+			switch k {
+			case "GOCACHE":
+				return "/tmp/go-build-poisoned" // rejected by validateGoCachePath
+			case "XDG_CACHE_HOME":
+				return validXDG
+			}
+			return ""
+		},
+		func() (string, error) { return home, nil },
+		func() (string, error) { return darwinCache, nil },
+	)
+	if want := filepath.Join(validXDG, "go-build"); gotXDG != want {
+		t.Fatalf("valid XDG_CACHE_HOME with poisoned GOCACHE = %q, want %q", gotXDG, want)
+	}
+
+	// 3. Real NewBroker(Config{}) resolves via os.UserCacheDir / XDG_CACHE_HOME / GOCACHE.
+	isoHome := t.TempDir()
+	t.Setenv("HOME", isoHome)
+	t.Setenv("GOCACHE", "")
+	t.Setenv("XDG_CACHE_HOME", "")
+
+	ucDir, ucErr := os.UserCacheDir()
+	if ucErr != nil {
+		t.Fatalf("os.UserCacheDir: %v", ucErr)
+	}
+	bDefault, err := NewBroker(Config{})
+	if err != nil {
+		t.Fatalf("NewBroker default: %v", err)
+	}
+	if want := filepath.Join(ucDir, "go-build"); bDefault.goCacheDir != want {
+		bDefault.Close()
+		t.Fatalf("NewBroker default goCacheDir = %q, want %q", bDefault.goCacheDir, want)
+	}
+	bDefault.Close()
+
+	xdgHome := filepath.Join(isoHome, "xdg")
+	t.Setenv("XDG_CACHE_HOME", xdgHome)
+	bXDG, err := NewBroker(Config{})
+	if err != nil {
+		t.Fatalf("NewBroker XDG_CACHE_HOME: %v", err)
+	}
+	if want := filepath.Join(xdgHome, "go-build"); bXDG.goCacheDir != want {
+		bXDG.Close()
+		t.Fatalf("NewBroker XDG goCacheDir = %q, want %q", bXDG.goCacheDir, want)
+	}
+	bXDG.Close()
+
+	explicitEnvGC := filepath.Join(isoHome, "my-go-cache")
+	t.Setenv("GOCACHE", explicitEnvGC)
+	bGC, err := NewBroker(Config{})
+	if err != nil {
+		t.Fatalf("NewBroker GOCACHE: %v", err)
+	}
+	if bGC.goCacheDir != explicitEnvGC {
+		bGC.Close()
+		t.Fatalf("NewBroker env GOCACHE = %q, want %q", bGC.goCacheDir, explicitEnvGC)
+	}
+	bGC.Close()
+
+	// 4. Explicit Config.GoCacheDir outside HomeDir still fails closed.
+	if _, err := NewBroker(Config{HomeDir: isoHome, GoCacheDir: "/tmp/go-build-bad"}); !errors.Is(err, ErrForbiddenEnv) {
+		t.Fatalf("invalid Config.GoCacheDir err = %v, want ErrForbiddenEnv", err)
+	}
 }

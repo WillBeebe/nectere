@@ -78,6 +78,9 @@ func (e *Executor) dispatchVerifyRun(ctx context.Context, explicitSwarmID, calle
 	if err != nil {
 		return nil, "", err
 	}
+	if e.Swarms != nil && res.Receipt.ExitCode == 0 {
+		e.Swarms.NotifyVerifyRunReceipt(strings.TrimSpace(explicitSwarmID), wsDir, argv, res.Receipt)
+	}
 
 	pubHex := hex.EncodeToString(e.BuildBroker.PublicKey())
 	out := map[string]any{

@@ -1,6 +1,7 @@
 package execagents
 
 import (
+	"bytes"
 	"container/list"
 	"context"
 	"crypto/sha256"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -213,25 +215,157 @@ type EpochChainVerifyInput struct {
 	ExpectedStateRoot string                    `json:"expected_state_root,omitempty"`
 }
 
+// EvidenceProtocolVerifyInput wraps a Nexum ProtocolBundle attested on an Accord
+// with expected ProtocolID and Head pins.
+type EvidenceProtocolVerifyInput struct {
+	Name               string             `json:"name,omitempty"`
+	Bundle             nex.ProtocolBundle `json:"bundle"`
+	ExpectedProtocolID string             `json:"expected_protocol_id"`
+	ExpectedHead       string             `json:"expected_head"`
+}
+
+// TaskLifecycleReceiptPayload mirrors swarm/model.TaskLifecycleReceipt for
+// offline Ed25519 verification without importing internal/swarm.
+type TaskLifecycleReceiptPayload struct {
+	Version        int        `json:"version"`
+	SwarmID        string     `json:"swarm_id"`
+	TaskName       string     `json:"task_name"`
+	TaskID         string     `json:"task_id,omitempty"`
+	FromStatus     string     `json:"from_status"`
+	ToStatus       string     `json:"to_status"`
+	Reason         string     `json:"reason,omitempty"`
+	SupersededBy   []string   `json:"superseded_by,omitempty"`
+	BypassedByTask string     `json:"bypassed_by_task,omitempty"`
+	BypassedByGate string     `json:"bypassed_by_gate,omitempty"`
+	Actor          string     `json:"actor"`
+	AuthorityPubID string     `json:"authority_pub_id"`
+	AuthorityPub   nex.Public `json:"authority_pub"`
+	Timestamp      time.Time  `json:"timestamp"`
+	Signature      string     `json:"signature"`
+}
+
+// LifecycleReceiptVerifyInput verifies one signed TaskLifecycleReceipt against
+// caller-supplied external trust anchors (never self-claimed bundle authorities).
+type LifecycleReceiptVerifyInput struct {
+	Name               string                      `json:"name,omitempty"`
+	ExpectedSwarmID    string                      `json:"expected_swarm_id,omitempty"`
+	Receipt            TaskLifecycleReceiptPayload `json:"receipt"`
+	TrustedAuthorities map[string]nex.Public       `json:"trusted_authorities,omitempty"`
+}
+
+// ExportedTaskHandoffInput mirrors swarm.ExportedTaskHandoff wire JSON.
+type ExportedTaskHandoffInput struct {
+	TaskName   string          `json:"task_name"`
+	TaskID     string          `json:"task_id"`
+	ProtocolID string          `json:"protocol_id"`
+	Head       string          `json:"head"`
+	ResultHash string          `json:"result_hash"`
+	Outcome    nex.TaskOutcome `json:"outcome"`
+	Verified   bool            `json:"verified"`
+	Error      string          `json:"error,omitempty"`
+	Handoff    nex.TaskHandoff `json:"handoff"`
+}
+
+// ExportedAccordBundleInput mirrors swarm.ExportedAccordBundle wire JSON.
+type ExportedAccordBundleInput struct {
+	GateID                 string                  `json:"gate_id"`
+	AccordID               string                  `json:"accord_id"`
+	Phase                  nex.AccordPhase         `json:"phase"`
+	Head                   string                  `json:"head"`
+	Sealed                 bool                    `json:"sealed,omitempty"`
+	Verified               bool                    `json:"verified"`
+	FallbackWinner         string                  `json:"fallback_winner,omitempty"`
+	FallbackReason         string                  `json:"fallback_reason,omitempty"`
+	EngineFallbackNonTally bool                    `json:"engine_fallback_non_tally,omitempty"`
+	Error                  string                  `json:"error,omitempty"`
+	GuardStatuses          []nex.OptionGuardStatus `json:"guard_statuses,omitempty"`
+	Bundle                 nex.AccordBundle        `json:"bundle"`
+}
+
+// ExportedEvidenceProtocolInput mirrors swarm.ExportedEvidenceProtocolBundle wire JSON.
+type ExportedEvidenceProtocolInput struct {
+	GateID     string             `json:"gate_id,omitempty"`
+	EvidenceID string             `json:"evidence_id,omitempty"`
+	ProtocolID string             `json:"protocol_id"`
+	Head       string             `json:"head"`
+	Phase      string             `json:"phase"`
+	Verified   bool               `json:"verified"`
+	Error      string             `json:"error,omitempty"`
+	Bundle     nex.ProtocolBundle `json:"bundle"`
+}
+
+// ExportedChildRollupInput mirrors swarm.ExportedChildRollup wire JSON.
+type ExportedChildRollupInput struct {
+	ChildSwarmID   string                  `json:"child_swarm_id"`
+	ParentTaskName string                  `json:"parent_task_name,omitempty"`
+	RollupSHA256   string                  `json:"rollup_sha256,omitempty"`
+	Verified       bool                    `json:"verified"`
+	Error          string                  `json:"error,omitempty"`
+	Rollup         *ChildSwarmProofRollup  `json:"rollup,omitempty"`
+	ChildProofs    *ProofExportBundleInput `json:"child_proofs,omitempty"`
+}
+
+// ProofExportBundleInput mirrors swarm.ProofExportBundle wire JSON so
+// nectere-proof-verifier and dag-ctl can verify exported bundles directly offline.
+type ProofExportBundleInput struct {
+	SwarmID                     string                          `json:"swarm_id"`
+	GoalID                      string                          `json:"goal_id"`
+	PlanHead                    string                          `json:"plan_head"`
+	ExportedAtUTC               time.Time                       `json:"exported_at_utc"`
+	AllVerified                 bool                            `json:"all_verified"`
+	TaskHandoffs                []ExportedTaskHandoffInput      `json:"task_handoffs,omitempty"`
+	AccordBundles               []ExportedAccordBundleInput     `json:"accord_bundles,omitempty"`
+	EvidenceProtocolBundles     []ExportedEvidenceProtocolInput `json:"evidence_protocol_bundles,omitempty"`
+	LifecycleReceipts           []TaskLifecycleReceiptPayload   `json:"lifecycle_receipts,omitempty"`
+	ClaimedLifecycleAuthorities map[string]nex.Public           `json:"claimed_lifecycle_authorities,omitempty"`
+	ChildRollups                []ExportedChildRollupInput      `json:"child_rollups,omitempty"`
+}
+
+// ProofExportVerifyOptions configures offline verification of a ProofExportBundle JSON document.
+type ProofExportVerifyOptions struct {
+	Workers                     int
+	TrustedLifecycleAuthorities map[string]nex.Public
+	ChildCoordinatorPubs        map[string]nex.Public
+}
+
+// ProofExportVerifyReport is the structured result returned by VerifyProofExportBundle.
+type ProofExportVerifyReport struct {
+	SwarmID       string           `json:"swarm_id"`
+	GoalID        string           `json:"goal_id,omitempty"`
+	PlanHead      string           `json:"plan_head,omitempty"`
+	Offline       bool             `json:"offline"`
+	AllVerified   bool             `json:"all_verified"`
+	TotalChecked  int              `json:"total_checked"`
+	VerifiedCount int              `json:"verified_count"`
+	FailedCount   int              `json:"failed_count"`
+	Items         []ProofCheckItem `json:"items"`
+}
+
 // ProofVerifierPayload is the turn input for crypto-proof-verifier.
 type ProofVerifierPayload struct {
-	SwarmID                  string                               `json:"swarm_id,omitempty"`
-	TaskName                 string                               `json:"task_name,omitempty"`
-	VerifySwarmID            string                               `json:"verify_swarm_id,omitempty"` // optional sidecar POST /api/swarms/{id}/verify
-	Recursive                bool                                 `json:"recursive,omitempty"`
-	Workers                  int                                  `json:"workers,omitempty"`
-	TaskHandoffs             []TaskHandoffVerifyInput             `json:"task_handoffs,omitempty"`
-	AccordBundles            []AccordBundleVerifyInput            `json:"accord_bundles,omitempty"`
-	ChildRollups             []ChildRollupVerifyInput             `json:"child_rollups,omitempty"`
-	ReleasedRationales       []ReleasedRationalesVerifyInput      `json:"released_rationales,omitempty"`
-	CausalSoDBundles         []CausalSoDVerifyInput               `json:"causal_sod_bundles,omitempty"`
-	TwoPhaseSealedAccords    []TwoPhaseSealedAccordVerifyInput    `json:"two_phase_sealed_accords,omitempty"`
-	TwoPhaseThresholdAccords []TwoPhaseThresholdAccordVerifyInput `json:"two_phase_threshold_accords,omitempty"`
-	StreamingWorkReports     []StreamingWorkReportVerifyInput     `json:"streaming_work_reports,omitempty"`
-	ProtocolV3Transcripts    []ProtocolV3TranscriptVerifyInput    `json:"protocol_v3_transcripts,omitempty"`
-	EpochChains              []EpochChainVerifyInput              `json:"epoch_chains,omitempty"`
-	SubmitReview             bool                                 `json:"submit_review,omitempty"`
-	PostFinding              bool                                 `json:"post_finding,omitempty"`
+	SwarmID                     string                               `json:"swarm_id,omitempty"`
+	TaskName                    string                               `json:"task_name,omitempty"`
+	VerifySwarmID               string                               `json:"verify_swarm_id,omitempty"` // optional sidecar POST /api/swarms/{id}/verify
+	Recursive                   bool                                 `json:"recursive,omitempty"`
+	Workers                     int                                  `json:"workers,omitempty"`
+	ProofExportBundle           *ProofExportBundleInput              `json:"proof_export_bundle,omitempty"`
+	ProofExportBundles          []ProofExportBundleInput             `json:"proof_export_bundles,omitempty"`
+	TrustedLifecycleAuthorities map[string]nex.Public                `json:"trusted_lifecycle_authorities,omitempty"`
+	ChildCoordinatorPubs        map[string]nex.Public                `json:"child_coordinator_pubs,omitempty"`
+	TaskHandoffs                []TaskHandoffVerifyInput             `json:"task_handoffs,omitempty"`
+	AccordBundles               []AccordBundleVerifyInput            `json:"accord_bundles,omitempty"`
+	EvidenceProtocolBundles     []EvidenceProtocolVerifyInput        `json:"evidence_protocol_bundles,omitempty"`
+	LifecycleReceipts           []LifecycleReceiptVerifyInput        `json:"lifecycle_receipts,omitempty"`
+	ChildRollups                []ChildRollupVerifyInput             `json:"child_rollups,omitempty"`
+	ReleasedRationales          []ReleasedRationalesVerifyInput      `json:"released_rationales,omitempty"`
+	CausalSoDBundles            []CausalSoDVerifyInput               `json:"causal_sod_bundles,omitempty"`
+	TwoPhaseSealedAccords       []TwoPhaseSealedAccordVerifyInput    `json:"two_phase_sealed_accords,omitempty"`
+	TwoPhaseThresholdAccords    []TwoPhaseThresholdAccordVerifyInput `json:"two_phase_threshold_accords,omitempty"`
+	StreamingWorkReports        []StreamingWorkReportVerifyInput     `json:"streaming_work_reports,omitempty"`
+	ProtocolV3Transcripts       []ProtocolV3TranscriptVerifyInput    `json:"protocol_v3_transcripts,omitempty"`
+	EpochChains                 []EpochChainVerifyInput              `json:"epoch_chains,omitempty"`
+	SubmitReview                bool                                 `json:"submit_review,omitempty"`
+	PostFinding                 bool                                 `json:"post_finding,omitempty"`
 }
 
 // ProofCheckItem reports the verification outcome of one cryptographic proof artifact.
@@ -269,8 +403,11 @@ func (e *ProofVerifierEngine) Name() string { return "crypto-proof-verifier" }
 
 func (e *ProofVerifierEngine) Capabilities() []string {
 	return []string{
+		"verify_proof_export_bundle",
 		"verify_task_handoffs",
 		"verify_accord_bundle",
+		"verify_evidence_protocol",
+		"verify_task_lifecycle_receipt",
 		"verify_child_rollup",
 		"verify_released_rationales",
 		"verify_causal_sod",
@@ -283,16 +420,314 @@ func (e *ProofVerifierEngine) Capabilities() []string {
 	}
 }
 
-func (e *ProofVerifierEngine) HandleTurn(ctx context.Context, client SidecarClient, auth activeconv.ExecAuthEnvelope, req TurnRequest) (TurnResponse, error) {
+func isRawProofExportBundleJSON(raw []byte) bool {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil || len(top) == 0 {
+		return false
+	}
+	if _, ok := top["proof_export_bundle"]; ok {
+		return false
+	}
+	if _, ok := top["proof_export_bundles"]; ok {
+		return false
+	}
+	if _, ok := top["verify_swarm_id"]; ok {
+		return false
+	}
+	for _, marker := range []string{"exported_at_utc", "goal_id", "plan_head", "claimed_lifecycle_authorities", "all_verified"} {
+		if _, ok := top[marker]; ok {
+			return true
+		}
+	}
+	hasElemKey := func(field, want, forbid string) bool {
+		arrRaw, ok := top[field]
+		if !ok || len(bytes.TrimSpace(arrRaw)) == 0 {
+			return false
+		}
+		var elems []map[string]json.RawMessage
+		if err := json.Unmarshal(arrRaw, &elems); err != nil || len(elems) == 0 {
+			return false
+		}
+		if forbid != "" {
+			if _, bad := elems[0][forbid]; bad {
+				return false
+			}
+		}
+		_, found := elems[0][want]
+		return found
+	}
+	if hasElemKey("task_handoffs", "task_id", "expected_task_id") ||
+		hasElemKey("task_handoffs", "result_hash", "expected_task_id") ||
+		hasElemKey("accord_bundles", "accord_id", "expected_accord_id") ||
+		hasElemKey("accord_bundles", "gate_id", "expected_accord_id") ||
+		hasElemKey("evidence_protocol_bundles", "protocol_id", "expected_protocol_id") ||
+		hasElemKey("child_rollups", "child_swarm_id", "child_coordinator_pub") {
+		return true
+	}
+	return false
+}
+
+func decodeProofVerifierTurn(req TurnRequest) (ProofVerifierPayload, error) {
+	raw := bytes.TrimSpace(req.Payload)
+	if len(raw) == 0 {
+		raw = bytes.TrimSpace([]byte(req.Prompt))
+	}
+	if len(raw) > 0 && raw[0] == '{' && isRawProofExportBundleJSON(raw) {
+		var bundle ProofExportBundleInput
+		if err := json.Unmarshal(raw, &bundle); err != nil {
+			return ProofVerifierPayload{}, err
+		}
+		return ProofVerifierPayload{
+			SwarmID:           bundle.SwarmID,
+			ProofExportBundle: &bundle,
+		}, nil
+	}
 	var payload ProofVerifierPayload
 	if err := decodePayloadOrPrompt(req, &payload); err != nil {
+		return ProofVerifierPayload{}, err
+	}
+	return payload, nil
+}
+
+func scopedProofName(prefix, name string) string {
+	prefix = strings.TrimSpace(prefix)
+	name = strings.TrimSpace(name)
+	if prefix == "" {
+		return name
+	}
+	if name == "" {
+		return prefix
+	}
+	return prefix + "/" + name
+}
+
+const maxProofExportDepth = 16
+
+func expandProofExportBundle(
+	dst *ProofVerifierPayload,
+	b *ProofExportBundleInput,
+	prefix string,
+	depth int,
+	visited map[string]bool,
+	extraItems *[]ProofCheckItem,
+) {
+	if b == nil {
+		return
+	}
+	if depth > maxProofExportDepth {
+		*extraItems = append(*extraItems, ProofCheckItem{
+			Kind:     "proof_export_bundle",
+			Name:     firstNonEmpty(prefix, b.SwarmID, "nested_bundle"),
+			Verified: false,
+			Error:    fmt.Sprintf("child proof export nesting exceeded max depth %d", maxProofExportDepth),
+		})
+		return
+	}
+	if sid := strings.TrimSpace(b.SwarmID); sid != "" {
+		if visited[sid] {
+			*extraItems = append(*extraItems, ProofCheckItem{
+				Kind:     "proof_export_bundle",
+				Name:     firstNonEmpty(prefix, sid),
+				Verified: false,
+				Error:    fmt.Sprintf("cycle detected in child_proofs for swarm %q", sid),
+			})
+			return
+		}
+		visited[sid] = true
+	}
+
+	for i, th := range b.TaskHandoffs {
+		name := scopedProofName(prefix, firstNonEmpty(th.TaskName, th.TaskID, fmt.Sprintf("handoff_%d", i+1)))
+		if strings.TrimSpace(th.Error) != "" && strings.TrimSpace(th.TaskID) == "" {
+			*extraItems = append(*extraItems, ProofCheckItem{
+				Kind:     "task_handoff",
+				Name:     name,
+				Verified: false,
+				Error:    th.Error,
+			})
+			continue
+		}
+		dst.TaskHandoffs = append(dst.TaskHandoffs, TaskHandoffVerifyInput{
+			Name:               name,
+			Handoff:            th.Handoff,
+			ExpectedTaskID:     th.TaskID,
+			ExpectedResultHash: th.ResultHash,
+		})
+	}
+
+	for i, ab := range b.AccordBundles {
+		name := scopedProofName(prefix, firstNonEmpty(ab.GateID, ab.AccordID, fmt.Sprintf("accord_%d", i+1)))
+		if strings.TrimSpace(ab.Error) != "" && strings.TrimSpace(ab.AccordID) == "" {
+			*extraItems = append(*extraItems, ProofCheckItem{
+				Kind:     "accord_bundle",
+				Name:     name,
+				Verified: false,
+				Error:    ab.Error,
+			})
+			continue
+		}
+		dst.AccordBundles = append(dst.AccordBundles, AccordBundleVerifyInput{
+			Name:             name,
+			Bundle:           ab.Bundle,
+			ExpectedAccordID: ab.AccordID,
+			ExpectedHead:     ab.Head,
+		})
+	}
+
+	for i, ep := range b.EvidenceProtocolBundles {
+		name := scopedProofName(prefix, firstNonEmpty(ep.EvidenceID, ep.ProtocolID, fmt.Sprintf("evidence_protocol_%d", i+1)))
+		dst.EvidenceProtocolBundles = append(dst.EvidenceProtocolBundles, EvidenceProtocolVerifyInput{
+			Name:               name,
+			Bundle:             ep.Bundle,
+			ExpectedProtocolID: ep.ProtocolID,
+			ExpectedHead:       ep.Head,
+		})
+	}
+
+	for i, lr := range b.LifecycleReceipts {
+		name := scopedProofName(prefix, firstNonEmpty(lr.TaskName, lr.TaskID, fmt.Sprintf("lifecycle_%d", i+1)))
+		dst.LifecycleReceipts = append(dst.LifecycleReceipts, LifecycleReceiptVerifyInput{
+			Name:               name,
+			ExpectedSwarmID:    b.SwarmID,
+			Receipt:            lr,
+			TrustedAuthorities: dst.TrustedLifecycleAuthorities,
+		})
+	}
+
+	for i, cr := range b.ChildRollups {
+		childID := firstNonEmpty(cr.ChildSwarmID, fmt.Sprintf("child_%d", i+1))
+		name := scopedProofName(prefix, childID)
+		if cr.Rollup != nil {
+			pub, hasPub := dst.ChildCoordinatorPubs[cr.ChildSwarmID]
+			if !hasPub && cr.Rollup.ChildSwarmID != "" {
+				pub, hasPub = dst.ChildCoordinatorPubs[cr.Rollup.ChildSwarmID]
+			}
+			if hasPub {
+				dst.ChildRollups = append(dst.ChildRollups, ChildRollupVerifyInput{
+					Name:                name,
+					Rollup:              *cr.Rollup,
+					ChildCoordinatorPub: pub,
+				})
+			} else if cr.ChildProofs != nil {
+				// Without an external child coordinator key, verify structural parity
+				// against the embedded ChildProofs bundle and recursively verify all
+				// child proofs below.
+				if cr.Rollup.ChildSwarmID != cr.ChildProofs.SwarmID ||
+					(cr.ChildProofs.GoalID != "" && cr.Rollup.ChildGoalID != cr.ChildProofs.GoalID) ||
+					(cr.ChildProofs.PlanHead != "" && cr.Rollup.ChildPlanHead != cr.ChildProofs.PlanHead) ||
+					strings.TrimSpace(cr.Rollup.SignatureHex) == "" {
+					*extraItems = append(*extraItems, ProofCheckItem{
+						Kind:     "child_rollup",
+						Name:     name,
+						Verified: false,
+						Error:    "child rollup metadata does not match embedded child_proofs or lacks signature",
+					})
+				} else {
+					*extraItems = append(*extraItems, ProofCheckItem{
+						Kind:     "child_rollup",
+						Name:     name,
+						Verified: true,
+						Detail:   fmt.Sprintf("child_swarm=%s matched embedded child_proofs (pass child_coordinator_pubs for Ed25519 signature check)", cr.Rollup.ChildSwarmID),
+					})
+				}
+			} else {
+				*extraItems = append(*extraItems, ProofCheckItem{
+					Kind:     "child_rollup",
+					Name:     name,
+					Verified: false,
+					Error:    firstNonEmpty(cr.Error, "missing child_coordinator_pubs key for offline child_rollup signature verification"),
+				})
+			}
+		} else if cr.ChildProofs == nil {
+			*extraItems = append(*extraItems, ProofCheckItem{
+				Kind:     "child_rollup",
+				Name:     name,
+				Verified: false,
+				Error:    firstNonEmpty(cr.Error, "child rollup entry missing both rollup and child_proofs"),
+			})
+		}
+		if cr.ChildProofs != nil {
+			expandProofExportBundle(dst, cr.ChildProofs, name, depth+1, visited, extraItems)
+		}
+	}
+}
+
+// VerifyProofExportBundle parses and verifies a raw ProofExportBundle JSON
+// document completely offline with zero private keys or LLM tokens.
+func VerifyProofExportBundle(ctx context.Context, rawJSON []byte, opts ProofExportVerifyOptions) (ProofExportVerifyReport, error) {
+	trimmed := bytes.TrimSpace(rawJSON)
+	if len(trimmed) == 0 {
+		return ProofExportVerifyReport{}, errors.New("proof-verifier: empty ProofExportBundle JSON")
+	}
+	var bundle ProofExportBundleInput
+	if err := json.Unmarshal(trimmed, &bundle); err != nil {
+		return ProofExportVerifyReport{}, fmt.Errorf("proof-verifier: decode ProofExportBundle: %w", err)
+	}
+	payload := ProofVerifierPayload{
+		SwarmID:                     bundle.SwarmID,
+		Workers:                     opts.Workers,
+		ProofExportBundle:           &bundle,
+		TrustedLifecycleAuthorities: opts.TrustedLifecycleAuthorities,
+		ChildCoordinatorPubs:        opts.ChildCoordinatorPubs,
+	}
+	rawPayload, err := json.Marshal(payload)
+	if err != nil {
+		return ProofExportVerifyReport{}, fmt.Errorf("proof-verifier: marshal payload: %w", err)
+	}
+	resp, err := NewProofVerifierEngine().HandleTurn(ctx, nil, activeconv.ExecAuthEnvelope{}, TurnRequest{
+		SwarmID: bundle.SwarmID,
+		Payload: rawPayload,
+	})
+	if err != nil {
+		return ProofExportVerifyReport{
+			SwarmID:  bundle.SwarmID,
+			GoalID:   bundle.GoalID,
+			PlanHead: bundle.PlanHead,
+			Offline:  true,
+		}, err
+	}
+	res, ok := resp.Data.(ProofVerifierResult)
+	if !ok {
+		return ProofExportVerifyReport{}, errors.New("proof-verifier: unexpected result type")
+	}
+	return ProofExportVerifyReport{
+		SwarmID:       bundle.SwarmID,
+		GoalID:        bundle.GoalID,
+		PlanHead:      bundle.PlanHead,
+		Offline:       true,
+		AllVerified:   res.AllVerified,
+		TotalChecked:  res.TotalChecked,
+		VerifiedCount: res.VerifiedCount,
+		FailedCount:   res.FailedCount,
+		Items:         res.Items,
+	}, nil
+}
+
+func (e *ProofVerifierEngine) HandleTurn(ctx context.Context, client SidecarClient, auth activeconv.ExecAuthEnvelope, req TurnRequest) (TurnResponse, error) {
+	payload, err := decodeProofVerifierTurn(req)
+	if err != nil {
 		return TurnResponse{Action: "error", Summary: "invalid proof-verifier payload"}, fmt.Errorf("proof-verifier: parse payload: %w", err)
 	}
+	var bundleExtraItems []ProofCheckItem
+	visitedBundles := make(map[string]bool)
+	if payload.ProofExportBundle != nil {
+		expandProofExportBundle(&payload, payload.ProofExportBundle, "", 0, visitedBundles, &bundleExtraItems)
+	}
+	for i := range payload.ProofExportBundles {
+		prefix := payload.ProofExportBundles[i].SwarmID
+		if prefix == "" && len(payload.ProofExportBundles) > 1 {
+			prefix = fmt.Sprintf("bundle_%d", i+1)
+		}
+		expandProofExportBundle(&payload, &payload.ProofExportBundles[i], prefix, 0, visitedBundles, &bundleExtraItems)
+	}
+
 	swarmID := firstNonEmpty(payload.SwarmID, req.SwarmID, auth.SwarmID)
 	taskName := firstNonEmpty(payload.TaskName, req.TaskName)
 
 	totalInputs := len(payload.TaskHandoffs) +
 		len(payload.AccordBundles) +
+		len(payload.EvidenceProtocolBundles) +
+		len(payload.LifecycleReceipts) +
 		len(payload.ChildRollups) +
 		len(payload.ReleasedRationales) +
 		len(payload.CausalSoDBundles) +
@@ -300,7 +735,8 @@ func (e *ProofVerifierEngine) HandleTurn(ctx context.Context, client SidecarClie
 		len(payload.TwoPhaseThresholdAccords) +
 		len(payload.StreamingWorkReports) +
 		len(payload.ProtocolV3Transcripts) +
-		len(payload.EpochChains)
+		len(payload.EpochChains) +
+		len(bundleExtraItems)
 	if totalInputs == 0 && strings.TrimSpace(payload.VerifySwarmID) == "" {
 		return TurnResponse{Action: "fail_closed", Summary: "no cryptographic proof inputs supplied"}, errors.New("proof-verifier: no proof inputs supplied (fail closed)")
 	}
@@ -330,6 +766,8 @@ func (e *ProofVerifierEngine) HandleTurn(ctx context.Context, client SidecarClie
 
 	taskItems := make([]ProofCheckItem, len(payload.TaskHandoffs))
 	accordItems := make([]ProofCheckItem, len(payload.AccordBundles))
+	evidenceProtoItems := make([]ProofCheckItem, len(payload.EvidenceProtocolBundles))
+	lifecycleItems := make([]ProofCheckItem, len(payload.LifecycleReceipts))
 	rollupItems := make([]ProofCheckItem, len(payload.ChildRollups))
 	rationaleItems := make([]ProofCheckItem, len(payload.ReleasedRationales))
 	causalItems := make([]ProofCheckItem, len(payload.CausalSoDBundles))
@@ -341,6 +779,8 @@ func (e *ProofVerifierEngine) HandleTurn(ctx context.Context, client SidecarClie
 
 	jobs := make([]func(), 0,
 		len(payload.AccordBundles)+
+			len(payload.EvidenceProtocolBundles)+
+			len(payload.LifecycleReceipts)+
 			len(payload.ChildRollups)+
 			len(payload.ReleasedRationales)+
 			len(payload.CausalSoDBundles)+
@@ -357,6 +797,24 @@ func (e *ProofVerifierEngine) HandleTurn(ctx context.Context, client SidecarClie
 		name := firstNonEmpty(ab.Name, fmt.Sprintf("accord_%d", idx+1))
 		jobs = append(jobs, func() {
 			accordItems[idx] = VerifyAccordBundleInput(name, ab)
+		})
+	}
+
+	// 2b. Offline verification of attested/associated EvidenceProtocolBundles.
+	for idx, ep := range payload.EvidenceProtocolBundles {
+		idx, ep := idx, ep
+		name := firstNonEmpty(ep.Name, ep.ExpectedProtocolID, fmt.Sprintf("evidence_protocol_%d", idx+1))
+		jobs = append(jobs, func() {
+			evidenceProtoItems[idx] = VerifyEvidenceProtocolInput(name, ep)
+		})
+	}
+
+	// 2c. Offline verification of signed TaskLifecycleReceipts against external trust anchors.
+	for idx, lr := range payload.LifecycleReceipts {
+		idx, lr := idx, lr
+		name := firstNonEmpty(lr.Name, lr.Receipt.TaskName, fmt.Sprintf("task_lifecycle_%d", idx+1))
+		jobs = append(jobs, func() {
+			lifecycleItems[idx] = VerifyTaskLifecycleReceiptInput(name, lr)
 		})
 	}
 
@@ -455,6 +913,8 @@ func (e *ProofVerifierEngine) HandleTurn(ctx context.Context, client SidecarClie
 	for _, items := range [][]ProofCheckItem{
 		taskItems,
 		accordItems,
+		evidenceProtoItems,
+		lifecycleItems,
 		rollupItems,
 		rationaleItems,
 		causalItems,
@@ -463,6 +923,7 @@ func (e *ProofVerifierEngine) HandleTurn(ctx context.Context, client SidecarClie
 		streamItems,
 		pv3Items,
 		epochItems,
+		bundleExtraItems,
 	} {
 		for _, it := range items {
 			record(it)

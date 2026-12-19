@@ -35,3 +35,7 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(data["observe"]["specialist_claimed"], 1)
         self.assertEqual(data["observe"]["median_claim_to_report_ms_if_accepted"], 900)
         self.assertNotIn("private", json.dumps(data))
+
+
+if __name__ == "__main__":
+    unittest.main()

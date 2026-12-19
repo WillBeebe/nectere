@@ -675,3 +675,79 @@ func TestServeStdio_NotificationsCancelledAbortsQueuedWait(t *testing.T) {
 	mcpReq(t, waitCalled.Load() == 0, "canceled queued nex_wait must never reach sidecar; waitCalled=%d", waitCalled.Load())
 	mcpReq(t, !strings.Contains(out.String(), `"id":11`), "canceled request must not emit a response: %s", out.String())
 }
+
+func TestStdioBridge_MCPProfileAndToolsListChanged(t *testing.T) {
+	t.Setenv(mcp.EnvMCPProfile, mcp.MCPProfileVerifier)
+	b := newTestBridge(nil, nil)
+
+	initResp := b.handleRequest(rpcRequest{JSONRPC: "2.0", ID: json.RawMessage("1"), Method: "initialize"})
+	resMap, ok := initResp.Result.(map[string]any)
+	mcpReq(t, ok, "initialize result not map: %T", initResp.Result)
+	caps := resMap["capabilities"].(map[string]any)
+	toolsCap := caps["tools"].(map[string]any)
+	mcpReq(t, toolsCap["listChanged"] == true, "expected capabilities.tools.listChanged=true, got %v", toolsCap["listChanged"])
+
+	listResp := b.handleRequest(rpcRequest{JSONRPC: "2.0", ID: json.RawMessage("2"), Method: "tools/list"})
+	rawList, ok := listResp.Result.(json.RawMessage)
+	mcpReq(t, ok, "tools/list result not json.RawMessage: %T", listResp.Result)
+	var parsed struct {
+		Tools []mcp.ToolDef `json:"tools"`
+	}
+	mcpReq(t, json.Unmarshal(rawList, &parsed) == nil, "unmarshal tools/list failed")
+	mcpReq(t, len(parsed.Tools) == len(mcp.ToolDefinitionsForProfile(mcp.MCPProfileVerifier)),
+		"verifier profile tools count = %d, want %d", len(parsed.Tools), len(mcp.ToolDefinitionsForProfile(mcp.MCPProfileVerifier)))
+	for _, td := range parsed.Tools {
+		mcpReq(t, td.Name != "nex_work_report" && td.Name != "nex_swarm_init", "verifier profile leaked tool %q", td.Name)
+	}
+
+	// Verify SetMCPProfile emits notifications/tools/list_changed over stdio.
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	linesCh := make(chan string, 16)
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		br := bufio.NewReader(outR)
+		for {
+			line, err := br.ReadString('\n')
+			if line != "" {
+				linesCh <- line
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer outW.Close()
+		serveStdio(inR, outW, b)
+	}()
+
+	// Synchronize on a ping reply so serveStdio has registered notifyFn cleanly.
+	_, _ = io.WriteString(inW, `{"jsonrpc":"2.0","id":3,"method":"ping"}`+"\n")
+	var wireBuf strings.Builder
+	select {
+	case pingLine := <-linesCh:
+		wireBuf.WriteString(pingLine)
+		mcpReq(t, strings.Contains(pingLine, `"id":3`), "expected ping reply, got %q", pingLine)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for ping reply")
+	}
+
+	changed := b.SetMCPProfile(mcp.MCPProfileWorker)
+	mcpReq(t, changed, "expected SetMCPProfile(worker) to report changed=true")
+	_, _ = io.WriteString(inW, `{"jsonrpc":"2.0","id":4,"method":"tools/list"}`+"\n")
+	_ = inW.Close()
+	<-done
+	<-readDone
+	close(linesCh)
+	for line := range linesCh {
+		wireBuf.WriteString(line)
+	}
+
+	wire := wireBuf.String()
+	mcpReq(t, strings.Contains(wire, `"method":"notifications/tools/list_changed"`), "expected notifications/tools/list_changed in stdio output: %s", wire)
+	mcpReq(t, strings.Contains(wire, `"nex_work_report"`), "expected worker profile tool nex_work_report after profile switch")
+}

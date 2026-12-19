@@ -108,6 +108,7 @@ func TestSandboxZeroInternalDeps(t *testing.T) {
 }
 
 func TestEd25519ReceiptV1CompatibilityAndBundleDigests(t *testing.T) {
+	t.Setenv(EnvSandboxRemoteGoCacheRoot, t.TempDir())
 	priv, pub, err := GenerateSigningKeyPair()
 	if err != nil {
 		t.Fatalf("GenerateSigningKeyPair: %v", err)
@@ -563,6 +564,7 @@ func TestSandboxOutputAndManifestChainedSymlinkSafety(t *testing.T) {
 		t.Skip("python3 required for runtime chained symlink sandbox tests")
 	}
 
+	t.Setenv(EnvSandboxRemoteGoCacheRoot, t.TempDir())
 	priv, pub, err := GenerateSigningKeyPair()
 	if err != nil {
 		t.Fatal(err)
@@ -1074,19 +1076,22 @@ func TestSandboxExecutorOrchestrationWithMockUnshare(t *testing.T) {
 
 	t.Setenv("SANDBOX_PARENT_SECRET", "must-be-scrubbed")
 	t.Setenv("GOROOT", "/tmp/poisoned-goroot")
+	t.Setenv(EnvSandboxRemoteGoCacheRoot, t.TempDir())
 
 	t.Run("full_receipt_custody_and_vendor_cache", func(t *testing.T) {
 		logPath := filepath.Join(t.TempDir(), "unshare.log")
 		shim := writeMockUnshareShim(t, logPath, false)
+		stickyRoot := t.TempDir()
 
 		ex, err := NewSandboxExecutor(SandboxConfig{
-			RunnerID:       "enclave-mock",
-			WorkspaceKey:   "ws-custody",
-			BaseCommitSHA:  "abc123",
-			SignerPriv:     priv,
-			VendorCacheDir: vendorDir,
-			MaxOutputBytes: 4096,
-			UnshareBinary:  shim,
+			RunnerID:          "enclave-mock",
+			WorkspaceKey:      "ws-custody",
+			BaseCommitSHA:     "abc123",
+			SignerPriv:        priv,
+			VendorCacheDir:    vendorDir,
+			RemoteGoCacheRoot: stickyRoot,
+			MaxOutputBytes:    4096,
+			UnshareBinary:     shim,
 		})
 		if err != nil {
 			t.Fatalf("NewSandboxExecutor: %v", err)
@@ -1101,12 +1106,12 @@ assert %q not in env_str
 assert os.environ["PATH"] == %q
 assert os.environ["GOMODCACHE"] == %q
 assert os.environ["GOFLAGS"] == "-v -mod=readonly"
-assert os.environ["GOCACHE"].startswith(os.environ["HOME"])
+assert os.environ["GOCACHE"].startswith(%q)
 assert pathlib.Path("input.txt").read_text() == "source-payload"
 pathlib.Path("dist").mkdir(exist_ok=True)
 pathlib.Path("dist/out.bin").write_bytes(b"built-artifact-bytes")
 print("mock-run-ok")
-`, seedHex, keyPath, DefaultSandboxPATH, vendorDir)
+`, seedHex, keyPath, DefaultSandboxPATH, vendorDir, stickyRoot)
 
 		bundle := buildTestTar(t, true, []tarTestEntry{
 			{name: "input.txt", body: []byte("source-payload")},
@@ -1305,4 +1310,129 @@ print("mock-run-ok")
 			t.Fatalf("timeout expected context.DeadlineExceeded, got %v", toErr)
 		}
 	})
+}
+
+func TestSandboxStickyRemoteGoCache(t *testing.T) {
+	// 1. Validate fail-closed config rejection for traversal, relative path, NUL, and symlink.
+	if _, err := NewSandboxExecutor(SandboxConfig{RemoteGoCacheRoot: "relative/path"}); !errors.Is(err, ErrForbiddenEnv) {
+		t.Fatalf("relative RemoteGoCacheRoot err = %v, want ErrForbiddenEnv", err)
+	}
+	if _, err := NewSandboxExecutor(SandboxConfig{RemoteGoCacheRoot: "/tmp/../escape"}); !errors.Is(err, ErrPathTraversal) {
+		t.Fatalf("traversal RemoteGoCacheRoot err = %v, want ErrPathTraversal", err)
+	}
+	if _, err := NewSandboxExecutor(SandboxConfig{RemoteGoCacheDir: "/tmp/bad\x00path"}); !errors.Is(err, ErrForbiddenEnv) {
+		t.Fatalf("NUL RemoteGoCacheDir err = %v, want ErrForbiddenEnv", err)
+	}
+	symParent := t.TempDir()
+	symLink := filepath.Join(symParent, "cache-link")
+	if err := os.Symlink(t.TempDir(), symLink); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewSandboxExecutor(SandboxConfig{RemoteGoCacheRoot: symLink}); !errors.Is(err, ErrPathTraversal) {
+		t.Fatalf("symlink RemoteGoCacheRoot err = %v, want ErrPathTraversal", err)
+	}
+
+	// 2. Unit-test resolution across repo fingerprints, templates, env overrides, and opt-out.
+	root := t.TempDir()
+	ex, err := NewSandboxExecutor(SandboxConfig{RemoteGoCacheRoot: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirA, err := ex.resolveStickyGoCache("nectere-repo-fp/v1:0123456789abcdef9999", "/tmp/fallback")
+	if err != nil || dirA != filepath.Join(root, "0123456789abcdef") {
+		t.Fatalf("resolve repo A = (%q, %v)", dirA, err)
+	}
+	dirB, err := ex.resolveStickyGoCache("nectere-repo-fp/v1:fedcba98765432101111", "/tmp/fallback")
+	if err != nil || dirB != filepath.Join(root, "fedcba9876543210") || dirA == dirB {
+		t.Fatalf("resolve repo B = (%q, %v)", dirB, err)
+	}
+
+	tmplDir := filepath.Join(t.TempDir(), "go-<repo_fp_short>")
+	exTmpl, err := NewSandboxExecutor(SandboxConfig{RemoteGoCacheDir: tmplDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotTmpl, err := exTmpl.resolveStickyGoCache("nectere-repo-fp/v1:aabbccddeeff0011", "/tmp/fallback")
+	if err != nil || !strings.HasSuffix(gotTmpl, "go-aabbccddeeff0011") {
+		t.Fatalf("template resolution = (%q, %v)", gotTmpl, err)
+	}
+
+	exDisabled, err := NewSandboxExecutor(SandboxConfig{RemoteGoCacheRoot: root, DisableRemoteGoCache: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := exDisabled.resolveStickyGoCache("repo-a", "/tmp/ephemeral"); err != nil || got != "/tmp/ephemeral" {
+		t.Fatalf("DisableRemoteGoCache = (%q, %v), want /tmp/ephemeral", got, err)
+	}
+	t.Setenv(EnvSandboxRemoteGoCache, "off")
+	exEnvOff, err := NewSandboxExecutor(SandboxConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := exEnvOff.resolveStickyGoCache("repo-a", "/tmp/ephemeral"); err != nil || got != "/tmp/ephemeral" {
+		t.Fatalf("NECTERE_REMOTE_GOCACHE=off = (%q, %v), want /tmp/ephemeral", got, err)
+	}
+
+	if runtime.GOOS != "linux" {
+		return
+	}
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 required")
+	}
+
+	// 3. End-to-end persistence across two sandbox invocations for the same repo, isolated from a second repo.
+	t.Setenv(EnvSandboxRemoteGoCache, "")
+	t.Setenv(EnvSandboxRemoteGoCacheRoot, "")
+	stickyRoot := t.TempDir()
+	priv, _, err := GenerateSigningKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(t.TempDir(), "unshare-cache.log")
+	shim := writeMockUnshareShim(t, logPath, false)
+	exRun, err := NewSandboxExecutor(SandboxConfig{
+		RunnerID:          "sticky-cache-tester",
+		SignerPriv:        priv,
+		RemoteGoCacheRoot: stickyRoot,
+		UnshareBinary:     shim,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeBundle := buildTestTar(t, false, []tarTestEntry{
+		{name: "step.py", body: []byte(`import os, pathlib
+p = pathlib.Path(os.environ["GOCACHE"]) / "warm-marker.txt"
+if p.exists():
+    print("CACHE_HIT:" + p.read_text())
+else:
+    p.write_text("warm-v1")
+    print("CACHE_MISS")
+`)},
+	})
+	rec1, _, err := exRun.Run(context.Background(), SandboxRunRequest{
+		BundleTar:    writeBundle,
+		WorkspaceKey: "nectere-repo-fp/v1:1111222233334444",
+		Argv:         []string{"python3", "step.py"},
+	})
+	if err != nil || !strings.Contains(rec1.StdoutTail, "CACHE_MISS") {
+		t.Fatalf("run 1 = (%q, %v), want CACHE_MISS", rec1.StdoutTail, err)
+	}
+	rec2, _, err := exRun.Run(context.Background(), SandboxRunRequest{
+		BundleTar:    writeBundle,
+		WorkspaceKey: "nectere-repo-fp/v1:1111222233334444",
+		Argv:         []string{"python3", "step.py"},
+	})
+	if err != nil || !strings.Contains(rec2.StdoutTail, "CACHE_HIT:warm-v1") {
+		t.Fatalf("run 2 = (%q, %v), want CACHE_HIT:warm-v1", rec2.StdoutTail, err)
+	}
+	// Different repo must NOT see repo 1's warm cache marker.
+	recOther, _, err := exRun.Run(context.Background(), SandboxRunRequest{
+		BundleTar:    writeBundle,
+		WorkspaceKey: "nectere-repo-fp/v1:5555666677778888",
+		Argv:         []string{"python3", "step.py"},
+	})
+	if err != nil || !strings.Contains(recOther.StdoutTail, "CACHE_MISS") {
+		t.Fatalf("other repo run = (%q, %v), want isolated CACHE_MISS", recOther.StdoutTail, err)
+	}
 }

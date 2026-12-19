@@ -226,3 +226,67 @@ func TestClusterDeclineDisputedRound(t *testing.T) {
 		t.Fatal("decision replay failed", err)
 	}
 }
+
+func TestClusterTwoWritersAndStateRestore(t *testing.T) {
+	const base = "alpha/beta/gamma"
+	keys := []nex.Identity{draftKey(t), draftKey(t)}
+	pubs := []nex.Public{draftPublic(t, keys[0]), draftPublic(t, keys[1])}
+	if _, err := NewCluster("src", base, nex.Hash("task"), 1, pubs[:1]); err == nil {
+		t.Fatal("accepted 1-writer cluster")
+	}
+	c, err := NewCluster("src", base, nex.Hash("task"), 3, pubs)
+	if err != nil {
+		t.Fatalf("2-writer cluster failed: %v", err)
+	}
+	defer func() { _ = c.Close() }()
+
+	h0 := c.ReadFor(c.ids[0]).Revision
+	if _, err := c.Append(keys[0], Edit{Revision: h0, Before: "alpha", After: "ALPHA", Reason: "upper alpha"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Append(keys[1], Edit{Revision: h0, Offset: 11, Before: "gamma", After: "GAMMA", Reason: "upper gamma"}); err != nil {
+		t.Fatal(err)
+	}
+	// Export & restore BEFORE sync: both unsynced local branches must survive!
+	stBeforeSync, err := c.ExportState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := RestoreCluster(stBeforeSync, base)
+	if err != nil {
+		t.Fatalf("RestoreCluster before sync: %v", err)
+	}
+	defer func() { _ = restored.Close() }()
+	if got := restored.ReadFor(c.ids[0]).Text; got != "ALPHA/beta/gamma" {
+		t.Fatalf("restored owner branch = %q", got)
+	}
+	if got := restored.ReadFor(c.ids[1]).Text; got != "alpha/beta/GAMMA" {
+		t.Fatalf("restored contributor branch = %q", got)
+	}
+	merged := syncCluster(t, restored, "ALPHA/beta/GAMMA")
+
+	// Add a second round edit after restore, export & restore synced state, then seal & replay.
+	if _, err := restored.Append(keys[1], Edit{Revision: merged.Revision, Offset: 6, Before: "beta", After: "BETA", Reason: "upper beta"}); err != nil {
+		t.Fatal(err)
+	}
+	final := syncCluster(t, restored, "ALPHA/BETA/GAMMA")
+	stAfterSync, err := restored.ExportState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored2, err := RestoreCluster(stAfterSync, base)
+	if err != nil {
+		t.Fatalf("RestoreCluster after sync: %v", err)
+	}
+	defer func() { _ = restored2.Close() }()
+	if got := restored2.ReadFor(c.ids[0]); got.Revision != final.Revision || got.Text != "ALPHA/BETA/GAMMA" {
+		t.Fatalf("restored2 mismatch: %+v", got)
+	}
+	sub, err := restored2.Seal(final.Revision, replaySigner(t, keys))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replayed, err := Replay(base, final.Revision, sub.Evidence); err != nil || replayed.Text != "ALPHA/BETA/GAMMA" {
+		t.Fatalf("2-writer sealed replay failed: %v", err)
+	}
+}

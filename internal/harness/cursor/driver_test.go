@@ -166,7 +166,7 @@ func TestInitRegistersCursorAndOfflineSafety(t *testing.T) {
 				t.Fatalf("offline meta = %+v", meta)
 			}
 			if meta.Capabilities.SupportsAuxPane || meta.Capabilities.SupportsProactiveQuota ||
-				!meta.Capabilities.SupportsStreamableHTTPMCP || meta.Capabilities.SupportsThreadFork ||
+				!meta.Capabilities.SupportsStreamableHTTPMCP || !meta.Capabilities.SupportsThreadFork ||
 				!meta.Capabilities.SupportsTranscriptRead || !meta.Capabilities.CrossFamilyNative ||
 				meta.Capabilities.ModelProfile != harness.HostCursor {
 				t.Fatalf("unexpected Cursor capabilities: %+v", meta.Capabilities)
@@ -182,6 +182,9 @@ func TestInitRegistersCursorAndOfflineSafety(t *testing.T) {
 			}
 			if _, err := d.StartCascade(ctx, lsclient.StartCascadeParams{}); !errors.Is(err, ErrOffline) {
 				t.Fatalf("StartCascade err = %v, want ErrOffline", err)
+			}
+			if _, err := d.ForkCascade(ctx, lsclient.StartCascadeParams{ForkFromID: "parent-1"}); !errors.Is(err, ErrOffline) {
+				t.Fatalf("ForkCascade err = %v, want ErrOffline", err)
 			}
 			if err := d.SendUserCascadeMessage(ctx, lsclient.SendMessageParams{CascadeID: "c1", Prompt: "hi"}); !errors.Is(err, ErrOffline) {
 				t.Fatalf("SendUserCascadeMessage err = %v, want ErrOffline", err)

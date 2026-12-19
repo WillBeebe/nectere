@@ -15,6 +15,12 @@ import (
 	"github.com/WillBeebe/nectere/internal/activeconv"
 )
 
+const (
+	sourceLineSoftWarnLimit = 1200
+	fileLengthStateMaxAge   = 7 * 24 * time.Hour
+	fileLengthTmpMaxAge     = time.Hour
+)
+
 // Some hosts send reads and MCP calls with path arguments to PostToolUse.
 func isSourceEdit(tool string) bool {
 	switch strings.ToLower(strings.TrimSpace(tool)) {
@@ -22,24 +28,91 @@ func isSourceEdit(tool string) bool {
 		"edit_file", "write_file", "write_to_file", "replace_file_content", "multi_replace_file_content":
 		return true
 	}
-	return isShellToolName(tool)
+	return false
+}
+
+func isReadOnlyRole(role string) bool {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "verifier", "planner", "healer", "broker", "accord_compiler", "read_only", "readonly":
+		return true
+	}
+	return false
+}
+
+func isReadOnlyMember(in hookInput) bool {
+	if in.ReadOnly || strings.TrimSpace(os.Getenv("NECTERE_READ_ONLY")) == "1" {
+		return true
+	}
+	meta, ok := lookupActiveConv(in.ConversationID)
+	if !ok {
+		return false
+	}
+	hasActiveSwarm := false
+	allActiveReadOnly := true
+	for _, sw := range meta.Swarms {
+		if !activeconv.IsActiveMemberStatus(sw.Status) {
+			continue
+		}
+		hasActiveSwarm = true
+		if !isReadOnlyRole(sw.Role) {
+			allActiveReadOnly = false
+		}
+	}
+	if hasActiveSwarm {
+		return allActiveReadOnly
+	}
+	return isReadOnlyRole(meta.Role)
+}
+
+func pruneStaleFileLengthFiles(dir, keepName string, now time.Time) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == keepName {
+			continue
+		}
+		var maxAge time.Duration
+		switch {
+		case strings.HasSuffix(name, ".json"):
+			maxAge = fileLengthStateMaxAge
+		case strings.Contains(name, ".tmp-"):
+			maxAge = fileLengthTmpMaxAge
+		default:
+			continue
+		}
+		full := filepath.Join(dir, name)
+		info, err := os.Lstat(full)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if now.Sub(info.ModTime()) > maxAge {
+			_ = os.Remove(full)
+		}
+	}
 }
 
 func fileLengthAdvisory(in hookInput, first string) string {
 	rule := activeconv.FileLengthAdvice()
-	if rule == "" || !isSourceEdit(in.ToolCall.Name) {
+	if rule == "" || !isSourceEdit(in.ToolCall.Name) || isReadOnlyMember(in) {
 		return ""
 	}
 
 	// The hook runs in a fresh process for each edit. Keep only hashes of
 	// recently flagged paths, and rearm when a file drops below the limit.
 	var stateFile string
-	var seen, findings []string
+	var seen, findings, softFindings []string
+	now := time.Now()
 	if dirs := activeconv.ActiveConvsBaseDirs(); len(dirs) != 0 {
-		stateFile = filepath.Join(dirs[0], "file_length", hookKeyHash(in.ConversationID)+".json")
+		stateDir := filepath.Join(dirs[0], "file_length")
+		keepName := hookKeyHash(in.ConversationID) + ".json"
+		stateFile = filepath.Join(stateDir, keepName)
 		if raw, err := os.ReadFile(stateFile); err == nil {
 			_ = json.Unmarshal(raw, &seen)
 		}
+		pruneStaleFileLengthFiles(stateDir, keepName, now)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
@@ -60,27 +133,66 @@ func fileLengthAdvisory(in hookInput, first string) string {
 			continue
 		}
 		key := hookKeyHash(absolute)
-		if index := slices.Index(seen, key); index >= 0 {
-			if lines < activeconv.SourceLineLimit {
-				seen = slices.Delete(seen, index, index+1)
+		softKey := key + ":1200"
+		hasHard := slices.Index(seen, key)
+		hasSoft := slices.Index(seen, softKey)
+		if lines < sourceLineSoftWarnLimit {
+			if hasHard >= 0 {
+				seen = slices.Delete(seen, hasHard, hasHard+1)
+				changed = true
+				hasSoft = slices.Index(seen, softKey)
+			}
+			if hasSoft >= 0 {
+				seen = slices.Delete(seen, hasSoft, hasSoft+1)
 				changed = true
 			}
 			continue
 		}
-		if lines < activeconv.SourceLineLimit || !grewSinceHEAD(ctx, ws, rel, lines) {
+		if lines < activeconv.SourceLineLimit {
+			if hasHard >= 0 {
+				seen = slices.Delete(seen, hasHard, hasHard+1)
+				if slices.Index(seen, softKey) < 0 {
+					seen = append(seen, softKey)
+				}
+				changed = true
+				continue
+			}
+			if hasSoft >= 0 || !grewSinceHEAD(ctx, ws, rel, lines) {
+				continue
+			}
+			softFindings = append(softFindings, fmt.Sprintf("%q (%d lines)", rel, lines))
+			seen = append(seen, softKey)
+			changed = true
+			continue
+		}
+		if hasHard >= 0 {
+			continue
+		}
+		if !grewSinceHEAD(ctx, ws, rel, lines) {
 			continue
 		}
 		findings = append(findings, fmt.Sprintf("%q (%d lines)", rel, lines))
 		seen = append(seen, key)
+		if hasSoft < 0 {
+			seen = append(seen, softKey)
+		}
 		changed = true
 	}
 	if changed && stateFile != "" {
-		_ = writeHookStateAtomic(filepath.Dir(stateFile), stateFile, seen[max(0, len(seen)-128):])
+		if len(seen) == 0 {
+			_ = os.Remove(stateFile)
+		} else {
+			_ = writeHookStateAtomic(filepath.Dir(stateFile), stateFile, seen[max(0, len(seen)-128):])
+		}
 	}
-	if len(findings) == 0 {
-		return ""
+	var parts []string
+	if len(findings) > 0 {
+		parts = append(parts, "[Nectere] "+strings.Join(findings, ", ")+". "+rule)
 	}
-	return "[Nectere] " + strings.Join(findings, ", ") + ". " + rule
+	if len(softFindings) > 0 {
+		parts = append(parts, fmt.Sprintf("[Nectere] Soft limit warning (%d+ lines): %s. Consider splitting before reaching %d lines.", sourceLineSoftWarnLimit, strings.Join(softFindings, ", "), activeconv.SourceLineLimit))
+	}
+	return strings.Join(parts, " ")
 }
 
 // Only consult the local blob for a large, unreported file. Missing Git,

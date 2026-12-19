@@ -475,17 +475,18 @@ lg.syncViewport(9.5);
 runTick();
 assert(glCalls.zooms[glCalls.zooms.length - 1] === 2.0, 'zoom must clamp high to 2.0, got ' + glCalls.zooms[glCalls.zooms.length - 1]);
 
-// 4) resize() releases backing store when w<8 || h<8
+// 4) resize() releases backing store when w<8 || h<8 and hides canvas
 const lostBeforeTiny = glCalls.lostCtx;
 surface.clientWidth = 4; surface.clientHeight = 720;
 lg.resize();
 assert(lg.getPerfStats().backingW === 0 && lg.getPerfStats().backingH === 0, 'resize w<8 must release backing store');
+assert(surface.children[0]?.style?.display === 'none', 'resize w<8 must hide released canvas');
 assert(glCalls.lostCtx === lostBeforeTiny + 1, 'resize w<8 must call WEBGL_lose_context');
 
 // Restore surface size
 surface.clientWidth = 1280; surface.clientHeight = 720;
 lg.resize();
-assert(lg.getPerfStats().webgl === true && lg.getPerfStats().backingW > 0, 'resize back to visible must recreate WebGL');
+assert(lg.getPerfStats().webgl === true && lg.getPerfStats().backingW > 0 && surface.children[0]?.style?.display !== 'none', 'resize back to visible must recreate WebGL and unhide canvas');
 
 // 5) releaseNow() with synchronous webglcontextlost must NOT fall back to 2D
 syncFireLostOnLose = true;
@@ -500,7 +501,7 @@ for (const m of moRecords) if (m.targets.some((x) => x.el === wsView)) m.cb();
 assert(lg.getPerfStats().webgl === true && lg.getPerfStats().backingW > 0, 'visDomMo show must resume WebGL');
 surface._isHidden = true;
 for (const m of moRecords) if (m.targets.some((x) => x.el === wsView)) m.cb();
-assert(lg.getPerfStats().backingW === 0, 'visDomMo hide must pause & release immediately');
+assert(lg.getPerfStats().backingW === 0 && surface.children[0]?.style?.display === 'none', 'visDomMo hide must pause, release, and hide canvas immediately');
 surface._isHidden = false;
 for (const m of moRecords) if (m.targets.some((x) => x.el === wsView)) m.cb();
 
@@ -786,6 +787,13 @@ assert(ovCv.width > 0 && ovCv.height > 0 && gCv.width > 0, 'overlay and gyro can
 let celReleases = 0;
 const origRelease = N.celestial.release;
 N.celestial.release = () => { celReleases++; origRelease(); };
+// While blurred (still visible), gyro buffers stay painted and tickOverlay can statically reposition without restarting animation.
+emitWin('blur');
+advanceClock(4500);
+assert(N.visibility.isBlurred() === true && gCv.width > 0 && ovCv.width > 0, 'visible blur must keep gyro + overlay canvases painted');
+translateLog = [];
+assert(N.gyro.tickOverlay('main') === 24 && translateLog.length === 24, 'tickOverlay while blurred must statically reposition badges');
+emitWin('focus');
 // Also ensure sprite cache is populated, then test occlusion pause delay (2000ms)
 assert(N.gyro.getStats().sprites > 0, 'expected non-empty gyroSpriteCache');
 emitWin('nectere:host-visibility', { detail: { occluded: true } });

@@ -465,3 +465,80 @@ func TestSQLStateTelemetry_ConcurrentRace(t *testing.T) {
 	}
 	_ = context.Background()
 }
+
+func TestSQLTelemetry_FlushDirtyDurationP99AndErrors(t *testing.T) {
+	sid := "swm-sql-tel-flush-dirty"
+	_, st, _ := newTestSQLStore(t, sid)
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	ls := &liveSwarm{swarmID: sid, stateStore: st, sqlState: st}
+	ls.active.Store(true)
+	ls.aggregate.Restore(&SwarmSnapshot{
+		SwarmID:     sid,
+		Title:       "FlushDirty Telemetry",
+		GoalPurpose: "Verify FlushDirty duration/p99 and error telemetry",
+		Status:      SwarmStatusActive,
+		BoardSeq:    1,
+		Members:     map[string]*MemberRecord{"coord": {Name: "coord", Role: RoleCoordinator}},
+		Tasks:       map[string]*TaskRecord{"t1": {Name: "t1", Purpose: "task 1", Status: TaskStatusUnclaimed}},
+		Accords:     map[string]*AccordRecord{},
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	})
+
+	before := telemetry.Default().Nexum.Snapshot()
+
+	for i := 0; i < 5; i++ {
+		ls.mu.Lock()
+		ls.dirtySet.MarkMeta()
+		ls.dirtySet.MarkTask("t1")
+		ls.dirty.Store(true)
+		ls.mu.Unlock()
+		if err := ls.flushDirtyIfNeeded(true); err != nil {
+			t.Fatalf("flushDirtyIfNeeded(%d): %v", i, err)
+		}
+	}
+
+	// Inject a flush failure and verify FlushDirtyErrors increments alongside FlushDirty.Count.
+	ls.mu.Lock()
+	ls.stateStore = &hookableStateStore{
+		SwarmStateStore: st,
+		onSaveDirty: func(*SwarmSnapshot, SwarmDirtySet) error {
+			time.Sleep(2 * time.Millisecond)
+			return errors.New("simulated flush error")
+		},
+	}
+	ls.dirtySet.MarkTask("t1")
+	ls.dirty.Store(true)
+	ls.mu.Unlock()
+	if err := ls.flushDirtyIfNeeded(true); err == nil {
+		t.Fatal("expected simulated flush error")
+	}
+
+	after := telemetry.Default().Nexum.Snapshot()
+	if got := after.FlushDirty.Count - before.FlushDirty.Count; got != 6 {
+		t.Fatalf("FlushDirty.Count delta = %d, want 6", got)
+	}
+	if got := after.FlushDirtyErrors - before.FlushDirtyErrors; got != 1 {
+		t.Fatalf("FlushDirtyErrors delta = %d, want 1", got)
+	}
+	if after.FlushDirty.MaxNs == 0 || after.FlushDirty.SumNs == 0 || len(after.FlushDirty.Buckets) == 0 {
+		t.Fatalf("expected populated FlushDirty duration histogram, got %+v", after.FlushDirty)
+	}
+
+	// Disabled telemetry must NOT increment FlushDirty counters.
+	t.Setenv("NECTERE_TELEMETRY_DISABLED", "1")
+	disabledBefore := telemetry.Default().Nexum.Snapshot()
+	ls.mu.Lock()
+	ls.stateStore = st
+	ls.dirtySet.MarkTask("t1")
+	ls.dirty.Store(true)
+	ls.mu.Unlock()
+	if err := ls.flushDirtyIfNeeded(true); err != nil {
+		t.Fatalf("disabled-telemetry flushDirtyIfNeeded: %v", err)
+	}
+	disabledAfter := telemetry.Default().Nexum.Snapshot()
+	if disabledAfter.FlushDirty.Count != disabledBefore.FlushDirty.Count {
+		t.Fatalf("FlushDirty.Count changed while telemetry disabled: before=%d after=%d", disabledBefore.FlushDirty.Count, disabledAfter.FlushDirty.Count)
+	}
+}

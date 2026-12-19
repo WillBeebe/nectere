@@ -8,21 +8,23 @@ import (
 )
 
 type BlackboardEntry struct {
-	SwarmID      string    `json:"swarm_id"`
-	Seq          uint64    `json:"seq"`
-	ID           string    `json:"id"`
-	Kind         string    `json:"kind"`
-	Domain       string    `json:"domain"`
-	Files        []string  `json:"files,omitempty"`
-	Title        string    `json:"title"`
-	Body         string    `json:"body"`
-	Status       string    `json:"status"`
-	SupersedesID string    `json:"supersedes_id,omitempty"`
-	EvidenceRef  string    `json:"evidence_ref,omitempty"`
-	Author       string    `json:"author"`
-	CreatedAt    time.Time `json:"created_at"`
-	PrevSHA256   string    `json:"prev_sha256"`
-	EntrySHA256  string    `json:"entry_sha256"`
+	SwarmID        string    `json:"swarm_id"`
+	Seq            uint64    `json:"seq"`
+	ID             string    `json:"id"`
+	Kind           string    `json:"kind"`
+	Domain         string    `json:"domain"`
+	Files          []string  `json:"files,omitempty"`
+	Title          string    `json:"title"`
+	Body           string    `json:"body"`
+	Status         string    `json:"status"`
+	SupersedesID   string    `json:"supersedes_id,omitempty"`
+	EvidenceRef    string    `json:"evidence_ref,omitempty"`
+	Author         string    `json:"author"`
+	CreatedAt      time.Time `json:"created_at"`
+	PrevSHA256     string    `json:"prev_sha256"`
+	EntrySHA256    string    `json:"entry_sha256"`
+	SignerPublicID string    `json:"signer_public_id,omitempty"`
+	Signature      []byte    `json:"signature,omitempty"`
 }
 
 type BlackboardQuery struct {
@@ -44,6 +46,7 @@ func NormalizeBlackboardFilePath(p string) string {
 
 func CloneBlackboardEntry(e BlackboardEntry) BlackboardEntry {
 	e.Files = slices.Clone(e.Files)
+	e.Signature = slices.Clone(e.Signature)
 	return e
 }
 

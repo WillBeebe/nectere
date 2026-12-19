@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -128,6 +129,193 @@ func TestRecordRejectsUnverifiedAndNonAcceptedHandoff(t *testing.T) {
 	}
 	if _, err := vestigium.Load(path); err == nil {
 		t.Fatal("invalid handoff wrote graph")
+	}
+}
+
+func TestRecordAllowsGenerationMonotonicDependencyUpdate(t *testing.T) {
+	t.Setenv("NECTERE_EVIDENCE_TTL", "1h")
+	dir := t.TempDir()
+	key := make([]byte, 32)
+	ledger, err := nexumledger.OpenRunLedger(dir, "provenance-mono", "purpose", "constraints", "policy", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustFinal := func(name, content string, deps []nexumledger.PinnedDep, inputs []nex.NamedArtifact) (*nexumledger.FinalizedNode, nex.NamedArtifact, nexumledger.PinnedDep) {
+		t.Helper()
+		att, err := ledger.RegisterAndClaimTask(name, name+" work", "accepted", deps, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fin, err := ledger.CompleteAttempt(att, nex.TaskAccepted, content, "accepted", inputs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		art, err := nexumledger.VerifyUpstreamInput(*fin, name, content)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pin := nexumledger.PinnedDep{
+			Input: name, TaskID: fin.TaskID, ProtocolID: fin.ProtocolID,
+			Head: fin.Head, Slot: fin.Slot, Digest: fin.Digest, Outcome: nex.TaskAccepted,
+		}
+		return fin, art, pin
+	}
+
+	upA, artA, pinA := mustFinal("upA", "artifact-A", nil, nil)
+	upB, artB, pinB := mustFinal("upB", "artifact-B", nil, nil)
+
+	graphPath := filepath.Join(t.TempDir(), "provenance.json")
+	now := time.Now().UTC()
+	if err := recordFinalized(t, graphPath, upA, now, 2*time.Hour); err != nil {
+		t.Fatalf("record upA: %v", err)
+	}
+	if err := recordFinalized(t, graphPath, upB, now, 2*time.Hour); err != nil {
+		t.Fatalf("record upB: %v", err)
+	}
+
+	// Register target at attempt 0 (generation 1) -> rejected so attempt 1 (generation 2)
+	// can claim the same TaskID and finalize as TaskAccepted with {upA, upB}.
+	gen1, err := ledger.RegisterAndClaimTask("target", "target work", "accepted", []nexumledger.PinnedDep{pinA, pinB}, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ledger.CompleteAttempt(gen1, nex.TaskRejected, "v1-rejected", "retry", []nex.NamedArtifact{artA, artB}); err != nil {
+		t.Fatal(err)
+	}
+	gen2, err := ledger.RegisterAndClaimTask("target", "target work", "accepted", []nexumledger.PinnedDep{pinA, pinB}, nil, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fin2, err := ledger.CompleteAttempt(gen2, nex.TaskAccepted, "v2", "accepted", []nex.NamedArtifact{artA, artB})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed an existing generation-1 claim for the same TaskID depending only on upA,
+	// plus a downstream dependent claim so we can verify invalidation propagation.
+	seedGen1Stmt, err := json.Marshal(map[string]any{
+		"task_id":       fin2.TaskID,
+		"result_hash":   vestigium.DigestString("gen1-result"),
+		"protocol_id":   vestigium.DigestString("gen1-proto"),
+		"head":          vestigium.DigestString("gen1-head"),
+		"generation":    uint64(1),
+		"artifact_pins": []string{},
+		"inputs_hash":   vestigium.DigestString("gen1-inputs"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := vestigium.Update(graphPath, func(g *vestigium.Graph) error {
+		if _, err := g.Add(vestigium.ClaimInput{
+			ID:             testClaimID(fin2.TaskID),
+			Statement:      string(seedGen1Stmt),
+			EvidenceSHA256: vestigium.DigestString("gen1-result"),
+			Author:         "nectere/nexum",
+			Dependencies:   []string{testClaimID(upA.TaskID)},
+			Confidence:     1,
+			Expiry:         now.Add(2 * time.Hour),
+		}, now); err != nil {
+			return err
+		}
+		_, err := g.Add(vestigium.ClaimInput{
+			ID:             "task-downstream-observer",
+			Statement:      "downstream",
+			EvidenceSHA256: vestigium.DigestString("down-v1"),
+			Author:         "nectere/nexum",
+			Dependencies:   []string{testClaimID(fin2.TaskID)},
+			Confidence:     1,
+			Expiry:         now.Add(2 * time.Hour),
+		}, now)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Generation 2 (> 1) updates dependencies from {upA} -> {upA, upB} cleanly.
+	if err := recordFinalized(t, graphPath, fin2, now.Add(time.Minute), 2*time.Hour); err != nil {
+		t.Fatalf("record gen2 with updated deps: %v", err)
+	}
+
+	g, err := vestigium.Load(graphPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := g.Get(testClaimID(fin2.TaskID))
+	if !ok {
+		t.Fatal("missing revised target claim")
+	}
+	wantDeps := []string{testClaimID(upA.TaskID), testClaimID(upB.TaskID)}
+	slices.Sort(wantDeps)
+	gotDeps := slices.Clone(got.Dependencies)
+	slices.Sort(gotDeps)
+	if !slices.Equal(gotDeps, wantDeps) {
+		t.Fatalf("revised dependencies = %v, want %v", gotDeps, wantDeps)
+	}
+	downClaim, _ := g.Get("task-downstream-observer")
+	if !downClaim.Stale {
+		t.Fatal("downstream claim was not marked stale after generation-monotonic dependency update")
+	}
+
+	// Non-monotonic generation (same generation=2 with different existing deps) must be rejected.
+	graphNonMono := filepath.Join(t.TempDir(), "non-mono.json")
+	if err := recordFinalized(t, graphNonMono, upA, now, 2*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := recordFinalized(t, graphNonMono, upB, now, 2*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	seedGen2Stmt, _ := json.Marshal(map[string]any{
+		"task_id":     fin2.TaskID,
+		"result_hash": vestigium.DigestString("gen2-other"),
+		"generation":  uint64(2),
+	})
+	if err := vestigium.Update(graphNonMono, func(g *vestigium.Graph) error {
+		_, err := g.Add(vestigium.ClaimInput{
+			ID:             testClaimID(fin2.TaskID),
+			Statement:      string(seedGen2Stmt),
+			EvidenceSHA256: vestigium.DigestString("gen2-other"),
+			Author:         "nectere/nexum",
+			Dependencies:   []string{testClaimID(upA.TaskID)},
+			Confidence:     1,
+			Expiry:         now.Add(2 * time.Hour),
+		}, now)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := recordFinalized(t, graphNonMono, fin2, now.Add(time.Minute), 2*time.Hour); err == nil {
+		t.Fatal("expected stale generation refusal when generation <= existing generation")
+	}
+
+	// Stale existing claim must still refuse dependency revision even on higher generation.
+	graphStale := filepath.Join(t.TempDir(), "stale.json")
+	if err := recordFinalized(t, graphStale, upA, now, 2*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := recordFinalized(t, graphStale, upB, now, 2*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := vestigium.Update(graphStale, func(g *vestigium.Graph) error {
+		if _, err := g.Add(vestigium.ClaimInput{
+			ID:             testClaimID(fin2.TaskID),
+			Statement:      string(seedGen1Stmt),
+			EvidenceSHA256: vestigium.DigestString("gen1-result"),
+			Author:         "nectere/nexum",
+			Dependencies:   []string{testClaimID(upA.TaskID)},
+			Confidence:     1,
+			Expiry:         now.Add(2 * time.Hour),
+		}, now); err != nil {
+			return err
+		}
+		// Revise upA to mark target stale, then restore upA's original evidence? Wait: revising upA marks target stale!
+		d := vestigium.DigestString("upA-changed")
+		_, err := g.Revise(vestigium.ClaimRevision{ID: testClaimID(upA.TaskID), EvidenceSHA256: &d}, now.Add(time.Second))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := recordFinalized(t, graphStale, fin2, now.Add(time.Minute), 2*time.Hour); err == nil || !strings.Contains(err.Error(), "stale claim") {
+		t.Fatalf("expected stale claim refusal, got %v", err)
 	}
 }
 

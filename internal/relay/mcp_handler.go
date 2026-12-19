@@ -31,6 +31,7 @@ const (
 
 	headerMCPProtocolVersion = "MCP-Protocol-Version"
 	headerMCPSessionID       = "Mcp-Session-Id"
+	headerMCPProfile         = "X-Nectere-MCP-Profile"
 )
 
 // MCPHandlerConfig configures Streamable HTTP /mcp and /peers/{peer}/mcp handling.
@@ -42,6 +43,7 @@ type MCPHandlerConfig struct {
 	TrustedProxyCIDRs []string
 	KeepaliveInterval time.Duration
 	SessionTTL        time.Duration
+	ToolProfile       string
 	Logger            *AuditLogger
 	Now               func() time.Time
 }
@@ -59,24 +61,42 @@ type mcpSession struct {
 
 	streamMu sync.Mutex
 	cancels  map[uint64]context.CancelFunc
+	toolsChs map[uint64]chan struct{}
 	nextSub  uint64
 }
 
-func (s *mcpSession) attachStream(cancel context.CancelFunc) uint64 {
+func (s *mcpSession) attachStream(cancel context.CancelFunc) (uint64, <-chan struct{}) {
 	s.streamMu.Lock()
 	defer s.streamMu.Unlock()
 	if s.cancels == nil {
 		s.cancels = make(map[uint64]context.CancelFunc)
 	}
+	if s.toolsChs == nil {
+		s.toolsChs = make(map[uint64]chan struct{})
+	}
 	s.nextSub++
 	id := s.nextSub
+	ch := make(chan struct{}, 1)
 	s.cancels[id] = cancel
-	return id
+	s.toolsChs[id] = ch
+	return id, ch
 }
 
 func (s *mcpSession) detachStream(id uint64) {
 	s.streamMu.Lock()
 	delete(s.cancels, id)
+	delete(s.toolsChs, id)
+	s.streamMu.Unlock()
+}
+
+func (s *mcpSession) notifyToolsChanged() {
+	s.streamMu.Lock()
+	for _, ch := range s.toolsChs {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
 	s.streamMu.Unlock()
 }
 
@@ -86,6 +106,7 @@ func (s *mcpSession) closeStreams() {
 	for id, fn := range s.cancels {
 		cancels = append(cancels, fn)
 		delete(s.cancels, id)
+		delete(s.toolsChs, id)
 	}
 	s.streamMu.Unlock()
 	for _, fn := range cancels {
@@ -134,6 +155,9 @@ type MCPHandler struct {
 	sessMu   sync.RWMutex
 	sessions map[string]*mcpSession
 
+	profileMu   sync.RWMutex
+	toolProfile string
+
 	eventSeq atomic.Uint64
 }
 
@@ -173,10 +197,77 @@ func NewMCPHandler(cfg MCPHandlerConfig) (*MCPHandler, error) {
 		trustedProxyCIDRs: append([]string(nil), cfg.TrustedProxyCIDRs...),
 		keepalive:         keepalive,
 		sessionTTL:        sessionTTL,
+		toolProfile:       strings.TrimSpace(cfg.ToolProfile),
 		logger:            logger,
 		now:               nowFn,
 		sessions:          make(map[string]*mcpSession),
 	}, nil
+}
+
+type mcpReqProfileCtxKey struct{}
+
+func withMCPRequestProfile(ctx context.Context, profile string) context.Context {
+	if strings.TrimSpace(profile) == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, mcpReqProfileCtxKey{}, strings.TrimSpace(profile))
+}
+
+func mcpRequestProfileFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(mcpReqProfileCtxKey{}).(string)
+	return v
+}
+
+func (h *MCPHandler) effectiveToolProfile(reqProfile string) string {
+	if p := strings.TrimSpace(reqProfile); p != "" {
+		return mcp.NormalizeMCPProfile(p)
+	}
+	h.profileMu.RLock()
+	p := h.toolProfile
+	h.profileMu.RUnlock()
+	if strings.TrimSpace(p) != "" {
+		return mcp.NormalizeMCPProfile(p)
+	}
+	return mcp.MCPProfileFromEnv()
+}
+
+// NotifyToolsListChanged emits notifications/tools/list_changed to all active SSE streams.
+func (h *MCPHandler) NotifyToolsListChanged() {
+	if h == nil {
+		return
+	}
+	h.sessMu.RLock()
+	sessions := make([]*mcpSession, 0, len(h.sessions))
+	for _, s := range h.sessions {
+		sessions = append(sessions, s)
+	}
+	h.sessMu.RUnlock()
+	for _, s := range sessions {
+		s.notifyToolsChanged()
+	}
+}
+
+// SetToolProfile updates the relay MCPHandler's role-scoped tool profile and
+// broadcasts notifications/tools/list_changed to active SSE sessions on change.
+func (h *MCPHandler) SetToolProfile(profile string) bool {
+	next := mcp.NormalizeMCPProfile(profile)
+	h.profileMu.Lock()
+	prev := h.toolProfile
+	if strings.TrimSpace(prev) == "" {
+		prev = mcp.MCPProfileFromEnv()
+	} else {
+		prev = mcp.NormalizeMCPProfile(prev)
+	}
+	h.toolProfile = next
+	h.profileMu.Unlock()
+	if prev != next {
+		h.NotifyToolsListChanged()
+		return true
+	}
+	return false
 }
 
 // RegisterRoutes mounts /mcp and /peers/{peer}/mcp on mux.
@@ -374,8 +465,9 @@ func (h *MCPHandler) handleGetSSE(w http.ResponseWriter, r *http.Request, auth A
 	defer streamCancel()
 
 	var attachedID uint64
+	var toolsChanged <-chan struct{}
 	if sess != nil {
-		attachedID = sess.attachStream(streamCancel)
+		attachedID, toolsChanged = sess.attachStream(streamCancel)
 		defer sess.detachStream(attachedID)
 	}
 
@@ -457,6 +549,12 @@ func (h *MCPHandler) handleGetSSE(w http.ResponseWriter, r *http.Request, auth A
 		select {
 		case <-streamCtx.Done():
 			return
+		case <-toolsChanged:
+			seq := h.eventSeq.Add(1)
+			if _, err := fmt.Fprintf(w, "id: %d\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n", seq); err != nil {
+				return
+			}
+			flusher.Flush()
 		case <-ticker.C:
 			if _, err := io.WriteString(w, ": keepalive\n\n"); err != nil {
 				return
@@ -541,7 +639,12 @@ func (h *MCPHandler) handlePost(w http.ResponseWriter, r *http.Request, auth Aut
 			continue
 		}
 
-		result, rpcErrObj, httpErr := h.dispatchSingleRequest(r.Context(), req, &sess, &sessionID, &protoVer, auth, canonicalResource, metadataURL, peer, clientIP)
+		reqProfile := strings.TrimSpace(r.Header.Get(headerMCPProfile))
+		if reqProfile == "" {
+			reqProfile = strings.TrimSpace(r.URL.Query().Get("profile"))
+		}
+		reqCtx := withMCPRequestProfile(r.Context(), reqProfile)
+		result, rpcErrObj, httpErr := h.dispatchSingleRequest(reqCtx, req, &sess, &sessionID, &protoVer, auth, canonicalResource, metadataURL, peer, clientIP)
 		if httpErr != nil {
 			if httpErr.scopeErr != nil {
 				h.writeScopeForbidden(w, metadataURL, httpErr.scopeErr.RequiredScope, httpErr.scopeErr.Error(), auth, peer, canonicalResource, clientIP, httpErr.scopeErr.Tool)
@@ -666,7 +769,7 @@ func (h *MCPHandler) dispatchSingleRequest(
 		return map[string]any{
 			"protocolVersion": negotiated,
 			"capabilities": map[string]any{
-				"tools":     map[string]any{"listChanged": false},
+				"tools":     map[string]any{"listChanged": true},
 				"resources": map[string]any{"subscribe": false, "listChanged": false},
 				"logging":   map[string]any{},
 			},
@@ -684,6 +787,8 @@ func (h *MCPHandler) dispatchSingleRequest(
 		if !h.localUpstream(peer) {
 			filtered = slices.DeleteFunc(filtered, func(d mcp.ToolDef) bool { return mcp.LocalMemberOnly(d.Name, nil) })
 		}
+		profile := h.effectiveToolProfile(mcpRequestProfileFromContext(ctx))
+		filtered = mcp.FilterToolsForProfile(filtered, profile)
 		h.logger.Log(AuditEvent{
 			Event:     "tools_list",
 			Status:    "ok",
@@ -693,7 +798,7 @@ func (h *MCPHandler) dispatchSingleRequest(
 			Peer:      peer,
 			Resource:  canonicalResource,
 			ClientIP:  clientIP,
-			Extra:     map[string]any{"count": len(filtered)},
+			Extra:     map[string]any{"count": len(filtered), "profile": profile},
 		})
 		return map[string]any{"tools": filtered}, nil, nil
 

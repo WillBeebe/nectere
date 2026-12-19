@@ -118,12 +118,19 @@ func recordVerified(path string, h nex.TaskHandoff, verified nex.TaskResult, tas
 		if old, exists := g.Get(currentID); exists {
 			depList := slices.Clone(old.Dependencies)
 			slices.Sort(depList)
-			if slices.Equal(depList, deps) {
-				statementText := string(statement)
-				_, err := g.Revise(vestigium.ClaimRevision{ID: currentID, Statement: &statementText, EvidenceSHA256: &resultHash, Expiry: &expiry}, now)
-				return err
+			statementText := string(statement)
+			rev := vestigium.ClaimRevision{
+				ID:             currentID,
+				Statement:      &statementText,
+				EvidenceSHA256: &resultHash,
+				Expiry:         &expiry,
 			}
-			return fmt.Errorf("provenance: refusing to change dependencies for existing task claim %q", currentID)
+			if !slices.Equal(depList, deps) {
+				updatedDeps := slices.Clone(deps)
+				rev.Dependencies = &updatedDeps
+			}
+			_, err := g.Revise(rev, now)
+			return err
 		}
 		_, err = g.Add(vestigium.ClaimInput{ID: currentID, Statement: string(statement), EvidenceSHA256: resultHash, Author: claimAuthor, Dependencies: deps, Confidence: 1, Expiry: expiry}, now)
 		return err

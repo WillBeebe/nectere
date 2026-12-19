@@ -10,8 +10,8 @@ import (
 
 func TestScopes_AllToolsPlusDashboardLinkClassified(t *testing.T) {
 	baseDefs := mcp.ToolDefinitions()
-	if len(baseDefs) != 34 {
-		t.Fatalf("expected 34 canonical MCP tools, got %d", len(baseDefs))
+	if len(baseDefs) != 35 {
+		t.Fatalf("expected 35 canonical MCP tools, got %d", len(baseDefs))
 	}
 	appDefs := mcp.AppToolDefinitions()
 	if len(appDefs) != len(baseDefs)+1 {
@@ -42,8 +42,8 @@ func TestScopes_AllToolsPlusDashboardLinkClassified(t *testing.T) {
 	if len(seen) != len(appDefs) || len(seen) != len(toolPolicies) {
 		t.Fatalf("expected one policy per unique app tool, got %d tools and %d policies", len(seen), len(toolPolicies))
 	}
-	if readCount != 6 || actionCount != 2 || coordCount != 24 || blockedCount != 3 {
-		t.Fatalf("unexpected scope counts: read=%d action=%d coord=%d blocked=%d (want 6, 2, 24, 3)",
+	if readCount != 6 || actionCount != 2 || coordCount != 25 || blockedCount != 3 {
+		t.Fatalf("unexpected scope counts: read=%d action=%d coord=%d blocked=%d (want 6, 2, 25, 3)",
 			readCount, actionCount, coordCount, blockedCount)
 	}
 }
@@ -75,7 +75,7 @@ func TestFilterToolsForScopes(t *testing.T) {
 			t.Fatalf("mcp:read filtered tools missing %q: %v", want, readNames)
 		}
 	}
-	for _, forbid := range []string{"nex_swarm_init", "nex_task_create", "nex_codex", "nex_fari", "nex_decision_eval", "nex_compute", "nex_dashboard_link"} {
+	for _, forbid := range []string{"nex_swarm_init", "nex_task_create", "nex_codex", "nex_fari", "nex_scriptum", "nex_decision_eval", "nex_compute", "nex_dashboard_link"} {
 		if slices.Contains(readNames, forbid) {
 			t.Fatalf("mcp:read must not include %q", forbid)
 		}
@@ -103,7 +103,7 @@ func TestAuthorizeToolCall(t *testing.T) {
 		"nex_accord_open", "nex_accord_propose", "nex_accord_vote", "nex_accord_resolve",
 		"nex_accord_attest", "nex_board_post", "nex_wait", "nex_blackboard_put",
 		"nex_accord_promote", "nex_external_effect", "nex_budget_transfer", "nex_steer",
-		"nex_verify_run", "nex_swarm_join", "nex_codex", "nex_fari",
+		"nex_verify_run", "nex_swarm_join", "nex_codex", "nex_fari", "nex_scriptum",
 	}
 	hardBlocked := []string{"nex_decision_eval", "nex_compute", "nex_dashboard_link"}
 

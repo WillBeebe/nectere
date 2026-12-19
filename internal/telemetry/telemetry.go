@@ -289,11 +289,14 @@ type NexumSnapshot struct {
 	PaillierTally     DurationHistSnapshot `json:"paillier_tally"`
 	VerifySwarmProofs DurationHistSnapshot `json:"verify_swarm_proofs"`
 	WALFlush          DurationHistSnapshot `json:"wal_flush"`
+	FlushDirty        DurationHistSnapshot `json:"flush_dirty"`
+	FlushDirtyErrors  uint64               `json:"flush_dirty_errors,omitempty"`
 	DBSizeBuckets     map[string]uint64    `json:"db_size_buckets"`
 }
 type NexumMetrics struct {
-	hists   [6]DurationHist // 0=keygen 1=encrypt 2=prove 3=tally 4=verify 5=wal
-	dbSlots cappedMap[string]
+	hists            [7]DurationHist // 0=keygen 1=encrypt 2=prove 3=tally 4=verify 5=wal 6=flush_dirty
+	flushDirtyErrors atomic.Uint64
+	dbSlots          cappedMap[string]
 }
 
 func (n *NexumMetrics) obs(idx int, d time.Duration) {
@@ -307,6 +310,17 @@ func (n *NexumMetrics) ObservePaillierProve(d time.Duration)     { n.obs(2, d) }
 func (n *NexumMetrics) ObservePaillierTally(d time.Duration)     { n.obs(3, d) }
 func (n *NexumMetrics) ObserveVerifySwarmProofs(d time.Duration) { n.obs(4, d) }
 func (n *NexumMetrics) ObserveWALFlush(d time.Duration)          { n.obs(5, d) }
+
+// ObserveFlushDirty records a FlushDirty persistence pass duration and any flush error.
+func (n *NexumMetrics) ObserveFlushDirty(d time.Duration, err error) {
+	if !active(n) {
+		return
+	}
+	n.hists[6].Observe(d)
+	if err != nil {
+		n.flushDirtyErrors.Add(1)
+	}
+}
 
 func (n *NexumMetrics) ObserveDBSize(slotKey string, bytes int64) {
 	if !active(n) {
@@ -335,7 +349,17 @@ func (n *NexumMetrics) Snapshot() NexumSnapshot {
 		buckets[b]++
 	}
 	n.dbSlots.mu.RUnlock()
-	return NexumSnapshot{n.hists[0].Snapshot(), n.hists[1].Snapshot(), n.hists[2].Snapshot(), n.hists[3].Snapshot(), n.hists[4].Snapshot(), n.hists[5].Snapshot(), buckets}
+	return NexumSnapshot{
+		PaillierKeygen:    n.hists[0].Snapshot(),
+		PaillierEncrypt:   n.hists[1].Snapshot(),
+		PaillierProve:     n.hists[2].Snapshot(),
+		PaillierTally:     n.hists[3].Snapshot(),
+		VerifySwarmProofs: n.hists[4].Snapshot(),
+		WALFlush:          n.hists[5].Snapshot(),
+		FlushDirty:        n.hists[6].Snapshot(),
+		FlushDirtyErrors:  n.flushDirtyErrors.Load(),
+		DBSizeBuckets:     buckets,
+	}
 }
 
 type comlinkOpEntry struct {

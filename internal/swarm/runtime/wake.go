@@ -456,6 +456,36 @@ func (w *WakeRouter) clearPrecondBackoff(convID string) {
 	w.precondMu.Unlock()
 }
 
+// IsPrecondBackedOff reports whether convID is currently inside an HTTP 400
+// failed_precondition exponential backoff window for seq.
+func (w *WakeRouter) IsPrecondBackedOff(convID string, seq uint64) bool {
+	if w == nil || convID == "" {
+		return false
+	}
+	return w.isPrecondBackedOff(convID, seq, w.clock.Now())
+}
+
+// ShouldDeferReconcile reports whether WakeRouter already owns an active queued
+// wake/retry timer for (swarmID, memberName, seq) or an active precondition backoff
+// window for convID, so Watchdog.reconcilePendingWakes shares WakeRouter backoff state.
+func (w *WakeRouter) ShouldDeferReconcile(swarmID, memberName, convID string, seq uint64) bool {
+	if w == nil || convID == "" {
+		return false
+	}
+	key := swarmID + ":" + memberName
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		return false
+	}
+	if t, ok := w.pending[key]; ok && t != nil && t.convID == convID && t.latestSeq >= seq && w.timers[key] != nil {
+		w.mu.Unlock()
+		return true
+	}
+	w.mu.Unlock()
+	return w.isPrecondBackedOff(convID, seq, w.clock.Now())
+}
+
 // CancelStale cancels any pending debounced wake timer for (swarmID, memberName)
 // whose latestSeq is already covered by readSeq, preventing a stale timer from
 // firing after MarkWait parks the member and flipping its state back to working.

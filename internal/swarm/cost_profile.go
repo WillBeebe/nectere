@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -11,9 +12,33 @@ import (
 	"sync"
 
 	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/internal/modelguide"
+	"github.com/WillBeebe/nectere/internal/modeltaper"
 	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
 	"github.com/WillBeebe/nectere/internal/swarm/placement"
 )
+
+func init() {
+	modeltaper.SetCheckpointFallback(inferCheckpointForMatch)
+	modelguide.SetCheckpointFallback(inferCheckpointForMatch)
+}
+
+func inferCheckpointForMatch(names ...string) string {
+	parts := make([]string, 0, len(names))
+	for _, s := range names {
+		if s = strings.TrimSpace(s); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	switch len(parts) {
+	case 0:
+		return ""
+	case 1:
+		return InferModelCheckpoint(parts[0], parts[0], "")
+	default:
+		return InferModelCheckpoint(parts[1], parts[0], strings.Join(parts[2:], " "))
+	}
+}
 
 // ============================================================================
 // Declarative ModelProfile Compilation (driven dynamically by modelprofile.Active)
@@ -84,17 +109,10 @@ var ambiguousSubTokens = map[string]bool{
 }
 
 func specEnum(s modelprofile.ModelSpec) string {
-	if c := strings.TrimSpace(s.Code); c != "" {
-		return c
-	}
-	return strings.TrimSpace(s.Alias)
+	return nonEmpty(strings.TrimSpace(s.Code), strings.TrimSpace(s.Alias))
 }
-
 func specAlias(s modelprofile.ModelSpec) string {
-	if a := strings.TrimSpace(s.Alias); a != "" {
-		return a
-	}
-	return strings.TrimSpace(s.Code)
+	return nonEmpty(strings.TrimSpace(s.Alias), strings.TrimSpace(s.Code))
 }
 
 var (
@@ -129,8 +147,8 @@ func profilesEqual(a, b modelprofile.Profile) bool {
 		!slices.Equal(a.DefaultEscalationLadder, b.DefaultEscalationLadder) ||
 		!slices.Equal(a.LiteMatchers, b.LiteMatchers) ||
 		!slices.Equal(a.NextGenLiteMatchers, b.NextGenLiteMatchers) ||
-		!stringMapsEqual(a.TierDefaults, b.TierDefaults) ||
-		!stringMapsEqual(a.IconAliases, b.IconAliases) {
+		!maps.Equal(a.TierDefaults, b.TierDefaults) ||
+		!maps.Equal(a.IconAliases, b.IconAliases) {
 		return false
 	}
 	for i := range a.Models {
@@ -164,18 +182,6 @@ func profilesEqual(a, b modelprofile.Profile) bool {
 	return true
 }
 
-func stringMapsEqual(a, b map[string]string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for k, v := range a {
-		if bv, ok := b[k]; !ok || bv != v {
-			return false
-		}
-	}
-	return true
-}
-
 func compileProfile(p modelprofile.Profile) *compiledProfile {
 	cp := &compiledProfile{
 		raw:                      p,
@@ -202,55 +208,35 @@ func compileProfile(p modelprofile.Profile) *compiledProfile {
 	}
 
 	for _, b := range p.Buckets {
-		bid := strings.TrimSpace(b.BucketID)
-		if bid == "" {
-			continue
-		}
-		cp.bucketSpecByLow[strings.ToLower(bid)] = b
-		cp.bucketHints[bid] = BucketMeta{
-			BucketID:     bid,
-			Family:       strings.ToLower(strings.TrimSpace(b.Family)),
-			Unit:         strings.TrimSpace(b.Unit),
-			Window:       strings.TrimSpace(b.Window),
-			Capacity:     b.Capacity,
-			IsStaticHint: true,
+		if bid := strings.TrimSpace(b.BucketID); bid != "" {
+			cp.bucketSpecByLow[strings.ToLower(bid)] = b
+			cp.bucketHints[bid] = BucketMeta{BucketID: bid, Family: strings.ToLower(strings.TrimSpace(b.Family)), Unit: strings.TrimSpace(b.Unit), Window: strings.TrimSpace(b.Window), Capacity: b.Capacity, IsStaticHint: true}
 		}
 	}
 
-	for _, lm := range p.LiteMatchers {
-		if low := strings.ToLower(strings.TrimSpace(lm)); low != "" {
-			cp.liteMatchers = append(cp.liteMatchers, low)
-		}
-	}
-	if len(cp.liteMatchers) == 0 {
-		for _, lm := range modelprofile.PublicDefault().LiteMatchers {
-			if low := strings.ToLower(strings.TrimSpace(lm)); low != "" {
-				cp.liteMatchers = append(cp.liteMatchers, low)
+	appendLow := func(dst []string, items []string) []string {
+		for _, item := range items {
+			if low := strings.ToLower(strings.TrimSpace(item)); low != "" {
+				dst = append(dst, low)
 			}
 		}
+		return dst
 	}
-	for _, ng := range p.NextGenLiteMatchers {
-		if low := strings.ToLower(strings.TrimSpace(ng)); low != "" {
-			cp.nextGenLiteMatchers = append(cp.nextGenLiteMatchers, low)
-		}
+	cp.liteMatchers = appendLow(cp.liteMatchers, p.LiteMatchers)
+	if len(cp.liteMatchers) == 0 {
+		cp.liteMatchers = appendLow(cp.liteMatchers, modelprofile.PublicDefault().LiteMatchers)
 	}
+	cp.nextGenLiteMatchers = appendLow(cp.nextGenLiteMatchers, p.NextGenLiteMatchers)
 
-	nonGoogleSeen := make(map[string]bool)
-	addNonGoogle := func(tok string) {
-		low := strings.ToLower(strings.TrimSpace(tok))
-		if len(low) >= 4 && !ambiguousSubTokens[low] && !nonGoogleSeen[low] {
-			nonGoogleSeen[low] = true
-			cp.nonGoogleMarkers = append(cp.nonGoogleMarkers, low)
+	addMarker := func(seen map[string]bool, dst *[]string, tok string) {
+		if low := strings.ToLower(strings.TrimSpace(tok)); len(low) >= 4 && !ambiguousSubTokens[low] && !seen[low] {
+			seen[low] = true
+			*dst = append(*dst, low)
 		}
 	}
-	nonOpenAISeen := make(map[string]bool)
-	addNonOpenAI := func(tok string) {
-		low := strings.ToLower(strings.TrimSpace(tok))
-		if len(low) >= 4 && !ambiguousSubTokens[low] && !nonOpenAISeen[low] {
-			nonOpenAISeen[low] = true
-			cp.nonOpenAIMarkers = append(cp.nonOpenAIMarkers, low)
-		}
-	}
+	nonGoogleSeen, nonOpenAISeen := make(map[string]bool), make(map[string]bool)
+	addNonGoogle := func(tok string) { addMarker(nonGoogleSeen, &cp.nonGoogleMarkers, tok) }
+	addNonOpenAI := func(tok string) { addMarker(nonOpenAISeen, &cp.nonOpenAIMarkers, tok) }
 	for _, lm := range cp.liteMatchers {
 		addNonOpenAI(lm)
 	}
@@ -671,14 +657,7 @@ func (cp *compiledProfile) bucketSpec(bid string) (modelprofile.BucketSpec, bool
 
 func (cp *compiledProfile) bucketMetaForID(bid string) (BucketMeta, bool) {
 	if b, ok := cp.bucketSpec(bid); ok {
-		return BucketMeta{
-			BucketID:     b.BucketID,
-			Family:       strings.ToLower(strings.TrimSpace(b.Family)),
-			Unit:         strings.TrimSpace(b.Unit),
-			Window:       strings.TrimSpace(b.Window),
-			Capacity:     b.Capacity,
-			IsStaticHint: true,
-		}, true
+		return BucketMeta{BucketID: b.BucketID, Family: strings.ToLower(strings.TrimSpace(b.Family)), Unit: strings.TrimSpace(b.Unit), Window: strings.TrimSpace(b.Window), Capacity: b.Capacity, IsStaticHint: true}, true
 	}
 	return BucketMeta{}, false
 }
@@ -690,36 +669,25 @@ func (cp *compiledProfile) isBucketWTU(bid string) bool {
 	return strings.Contains(strings.ToLower(strings.TrimSpace(bid)), "wtu")
 }
 
+func (cp *compiledProfile) bucketHasRole(bid, role string) bool {
+	b, ok := cp.bucketSpec(bid)
+	return ok && b.HasRole(role)
+}
 func (cp *compiledProfile) isFlashTrustBucket(bid string) bool {
-	b, ok := cp.bucketSpec(bid)
-	return ok && b.HasRole("flash_trust")
+	return cp.bucketHasRole(bid, "flash_trust")
 }
-
-func (cp *compiledProfile) isNextModelBucket(bid string) bool {
-	b, ok := cp.bucketSpec(bid)
-	return ok && b.HasRole("next")
-}
-
+func (cp *compiledProfile) isNextModelBucket(bid string) bool { return cp.bucketHasRole(bid, "next") }
 func (cp *compiledProfile) isSecondaryGoogleBucket(bid string) bool {
-	b, ok := cp.bucketSpec(bid)
-	return ok && b.HasRole("secondary")
+	return cp.bucketHasRole(bid, "secondary")
 }
-
 func (cp *compiledProfile) isWTUOffloadBucket(bid string) bool {
-	b, ok := cp.bucketSpec(bid)
-	return ok && b.HasRole("wtu_offload")
+	return cp.bucketHasRole(bid, "wtu_offload")
 }
-
-func (cp *compiledProfile) isLiteBucket(bid string) bool {
-	b, ok := cp.bucketSpec(bid)
-	return ok && b.HasRole("lite")
-}
-
+func (cp *compiledProfile) isLiteBucket(bid string) bool { return cp.bucketHasRole(bid, "lite") }
 func (cp *compiledProfile) isProNextBucket(bid string) bool {
 	b, ok := cp.bucketSpec(bid)
 	return ok && b.HasRole("next") && !b.HasRole("flash_trust")
 }
-
 func (cp *compiledProfile) isFlashNextBucket(bid string) bool {
 	b, ok := cp.bucketSpec(bid)
 	return ok && b.HasRole("next") && b.HasRole("flash_trust")
@@ -1022,7 +990,14 @@ func (cp *compiledProfile) inferCostRank(label, enum, requested string) int {
 	}
 	has := tokenizeModelText(combined)
 	switch {
-	case has["max"] || has["xhigh"]:
+	case has["max"] || has["xhigh"] || has["highest"]:
+		return 4
+	case (has["pro"] || has["opus"]) && has["high"] && !has["low"] && !has["medium"] && !has["med"]:
+		if !has["opus"] {
+			if rk := cp.profileProHighRank(label, enum, requested); rk > 0 {
+				return rk
+			}
+		}
 		return 4
 	case has["low"]:
 		return 2
@@ -1030,6 +1005,27 @@ func (cp *compiledProfile) inferCostRank(label, enum, requested string) int {
 		return 2
 	}
 	return 3
+}
+
+func (cp *compiledProfile) profileProHighRank(label, enum, requested string) int {
+	e, ok := cp.lookupAny("pro-high", "pro")
+	if !ok || e.rank <= 0 || e.rank >= 4 {
+		return 0
+	}
+	top, hasTop := cp.lookupAny("pro-xhigh", "pro-max", "pro-next")
+	hasTop = hasTop && top.rank >= 4
+	for i := 0; !hasTop && e.checkpoint != "" && i < len(cp.models); i++ {
+		hasTop = cp.models[i].Rank >= 4 && strings.EqualFold(cp.models[i].Checkpoint, e.checkpoint)
+	}
+	if !hasTop {
+		return 0
+	}
+	for _, raw := range []string{label, enum, requested} {
+		if stem := strings.TrimPrefix(modelLadderBaseStem(raw), "model "); stem == "pro" || stem == "gemini pro" {
+			return e.rank
+		}
+	}
+	return 0
 }
 
 func (cp *compiledProfile) inferCheckpoint(label, enum, requested string) string {
@@ -1170,24 +1166,19 @@ func AutoEnrollModel(m lsclient.ModelInfo) modelCatalogEntry {
 }
 
 func (cp *compiledProfile) autoEnrollModel(m lsclient.ModelInfo) modelCatalogEntry {
+	return cp.autoEnrollModelWithCatalog(m, nil)
+}
+
+func (cp *compiledProfile) autoEnrollModelWithCatalog(m lsclient.ModelInfo, catalog []lsclient.ModelInfo) modelCatalogEntry {
 	enum, label := strings.TrimSpace(m.ModelEnum), strings.TrimSpace(m.Label)
 	isHostSpecific := isCodexModelIDWithProfile(enum, cp) || isCodexModelIDWithProfile(label, cp) ||
-		IsClaudeModelID(enum) || IsClaudeModelID(label) ||
-		IsOpenCodeModelID(enum) || IsOpenCodeModelID(label) ||
+		IsClaudeModelID(enum) || IsClaudeModelID(label) || IsOpenCodeModelID(enum) || IsOpenCodeModelID(label) ||
 		IsCursorModelID(enum) || IsCursorModelID(label)
 	if !isHostSpecific {
 		if e, ok := cp.lookupModelInfo(m); ok {
-			return modelCatalogEntry{
-				enum:       nonEmpty(enum, e.enum),
-				alias:      e.alias,
-				label:      nonEmpty(label, e.label),
-				family:     e.family,
-				checkpoint: e.checkpoint,
-				icon:       e.icon,
-				rank:       e.rank,
-				bucketID:   e.bucketID,
-				wtuWeight:  e.wtuWeight,
-			}
+			e.enum, e.label = nonEmpty(enum, e.enum), nonEmpty(label, e.label)
+			e.bucketID = nonEmpty(strings.TrimSpace(m.BucketID), e.bucketID)
+			return e
 		}
 	}
 	joined := modelSearchText(m, true)
@@ -1218,17 +1209,27 @@ func (cp *compiledProfile) autoEnrollModel(m lsclient.ModelInfo) modelCatalogEnt
 	} else {
 		has := tokenizeModelText(joined)
 		switch {
-		case cp.isLiteModel(m) || containsAny(joined, "lite"):
+		case cp.isLiteModel(m) || isLiteralLiteToken(label, enum, "") || has["lite"]:
 			rank = 1
-		case has["max"] || has["xhigh"]:
+		case has["max"] || has["xhigh"] || has["highest"]:
 			rank = 4
 		case has["low"]:
 			rank = 2
-		case !has["medium"] && !has["med"] && !has["high"]:
+		case has["high"]:
+			if rk := cp.profileProHighRank(label, enum, ""); rk > 0 {
+				rank = rk
+			} else if !hasTopEffortInCatalog(m, catalog) {
+				rank = 4
+			}
+		case !has["medium"] && !has["med"]:
 			rank = cp.inferCostRank(label, enum, "")
 		}
 	}
-	return modelCatalogEntry{enum: enum, label: label, family: family, rank: rank}
+	bucketID := nonEmpty(strings.TrimSpace(m.BucketID), cp.bucketIDForModelInfo(m))
+	return modelCatalogEntry{
+		enum: enum, alias: nonEmpty(cp.canonicalAliasForModel(m), enum), label: label,
+		family: family, checkpoint: cp.inferCheckpoint(label, enum, ""), rank: rank, bucketID: bucketID,
+	}
 }
 
 var publicCheckpointRules = []struct {
@@ -1343,16 +1344,7 @@ func SelectHighestLiteModel(models []lsclient.ModelInfo, floorPct float64) (lscl
 		if isLite && !m.Disabled {
 			isNG, gen, think = prof.isNextGenLiteModel(m), prof.liteFamilyGen(m), liteThinkingScore(m.Label)
 		}
-		cands[i] = placement.LiteCandidate{
-			Index:         i,
-			Disabled:      m.Disabled,
-			IsLite:        isLite,
-			IsNextGen:     isNG,
-			FamilyGen:     gen,
-			ThinkingScore: think,
-			QuotaKnown:    m.QuotaKnown,
-			QuotaPct:      m.QuotaPct,
-		}
+		cands[i] = placement.LiteCandidate{Index: i, Disabled: m.Disabled, IsLite: isLite, IsNextGen: isNG, FamilyGen: gen, ThinkingScore: think, QuotaKnown: m.QuotaKnown, QuotaPct: m.QuotaPct}
 	}
 	best, ok := placement.SelectHighestLite(cands, floorPct)
 	if !ok {
@@ -1378,42 +1370,37 @@ func ResolveLiteWithCascade(ctx context.Context, ls lsclient.API, requested stri
 	}
 	models, err := ls.GetModels(ctx)
 	profile := driverModelProfile(ls)
-	if err == nil && IsClaudeModelCatalog(models, profile) {
-		dec, cErr := resolveClaudeCascade(models, CascadeRequest{Requested: requested, Role: RoleWorker, CostTier: CostTierTrivial, AllowSpillover: true, ModelProfile: profile})
-		if cErr != nil {
-			return lsclient.ResolvedModel{}, "", "", cErr
-		}
-		note := ""
-		if InferModelCostRank(dec.Resolved.Label, dec.Resolved.Enum, "") > 1 {
-			note = fmt.Sprintf("Claude haiku spillover -> %s", dec.Resolved.Enum)
-		}
-		return dec.Resolved, dec.Resolved.Enum, note, nil
-	}
-	if err == nil && IsOpenCodeModelCatalog(models, profile) {
-		dec, cErr := resolveOpenCodeCascade(models, CascadeRequest{Requested: requested, Role: RoleWorker, CostTier: CostTierTrivial, AllowSpillover: true, ModelProfile: profile})
-		if cErr != nil {
-			return lsclient.ResolvedModel{}, "", "", cErr
-		}
-		note := ""
-		if InferModelCostRank(dec.Resolved.Label, dec.Resolved.Enum, "") > 1 {
-			note = fmt.Sprintf("OpenCode lite spillover -> %s", dec.Resolved.Enum)
-		}
-		return dec.Resolved, dec.Resolved.Enum, note, nil
-	}
-	if err == nil && IsCursorModelCatalog(models, profile) {
-		if dec, cErr := resolveCursorCascade(models, CascadeRequest{Requested: requested, Role: RoleWorker, CostTier: CostTierTrivial, AllowSpillover: true, ModelProfile: profile}); cErr == nil {
-			note := ""
-			if inferCursorModelRankForRef(dec.Resolved.Label, dec.Resolved.Enum, "") > 1 {
-				note = fmt.Sprintf("Cursor lite spillover -> %s", dec.Resolved.Enum)
+	if err == nil {
+		liteReq := CascadeRequest{Requested: requested, Role: RoleWorker, CostTier: CostTierTrivial, AllowSpillover: true, ModelProfile: profile}
+		for _, host := range []struct {
+			match   bool
+			resolve func([]lsclient.ModelInfo, CascadeRequest) (CascadeDecision, error)
+			rank    func(string, string, string) int
+			prefix  string
+			hardErr bool
+		}{
+			{IsClaudeModelCatalog(models, profile), resolveClaudeCascade, InferModelCostRank, "Claude haiku spillover", true},
+			{IsOpenCodeModelCatalog(models, profile), resolveOpenCodeCascade, InferModelCostRank, "OpenCode lite spillover", true},
+			{IsCursorModelCatalog(models, profile), resolveCursorCascade, inferCursorModelRankForRef, "Cursor lite spillover", false},
+			{!strings.EqualFold(profile, "cursor") && !strings.EqualFold(profile, "claude") && !strings.EqualFold(profile, "opencode") && IsCodexModelCatalog(models),
+				func(m []lsclient.ModelInfo, r CascadeRequest) (CascadeDecision, error) {
+					r.ModelProfile = ""
+					return resolveCodexCascade(m, r)
+				}, InferModelCostRank, "Codex mini/nano spillover", false},
+		} {
+			if !host.match {
+				continue
 			}
-			return dec.Resolved, dec.Resolved.Enum, note, nil
-		}
-	}
-	if err == nil && !strings.EqualFold(profile, "cursor") && !strings.EqualFold(profile, "claude") && !strings.EqualFold(profile, "opencode") && IsCodexModelCatalog(models) {
-		if dec, cErr := resolveCodexCascade(models, CascadeRequest{Requested: requested, Role: RoleWorker, CostTier: CostTierTrivial, AllowSpillover: true}); cErr == nil {
+			dec, cErr := host.resolve(models, liteReq)
+			if cErr != nil {
+				if host.hardErr {
+					return lsclient.ResolvedModel{}, "", "", cErr
+				}
+				continue
+			}
 			note := ""
-			if InferModelCostRank(dec.Resolved.Label, dec.Resolved.Enum, "") > 1 {
-				note = fmt.Sprintf("Codex mini/nano spillover -> %s", dec.Resolved.Enum)
+			if host.rank(dec.Resolved.Label, dec.Resolved.Enum, "") > 1 {
+				note = fmt.Sprintf("%s -> %s", host.prefix, dec.Resolved.Enum)
 			}
 			return dec.Resolved, dec.Resolved.Enum, note, nil
 		}

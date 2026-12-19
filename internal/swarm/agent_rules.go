@@ -59,6 +59,42 @@ var recommendationRules = map[string]recommendationRule{
 	"zero-token-gate-witness": {
 		"exact_digest", "A permitted executable can compare the single pinned SHA-256 digest.", 2,
 		[]string{"exact_digest", "exec_allowed"}, []string{"semantic_review", "independence", "exec_consent"},
-		func(f AgentFacts) bool { return f.ExactDigest && f.ExecAllowed },
+		func(f AgentFacts) bool { return f.ExactDigest && (f.ExecAllowed || f.GateWitnessAllowed) },
+	},
+	"micro-shard-scout": {
+		"atomic_read_shard", "Assign this small read-only check or 1-3 file shard to a low-cost scout.", 1,
+		[]string{"read_only", "trivial_or_three_or_fewer_files"}, []string{"write_required", "over_three_files", "complex_synthesis"},
+		func(f AgentFacts) bool {
+			return f.ReadOnlyTask && !f.NeedsWrite && !f.ComplexTask &&
+				!f.DesignVote && !f.PlanHandoff && !f.Condense && !f.AuditRequested &&
+				!f.ExactDigest && !f.VerifyCommand && !f.PrimePrefix &&
+				((f.ReadPathCount >= 1 && f.ReadPathCount <= 3) || (f.TrivialTier && f.ReadPathCount <= 3 && f.ReconShard))
+		},
+	},
+	"brokered-verify-worker": {
+		"verify_command", "Run the allowlisted build or test command through BuildBroker for a signed receipt.", 2,
+		[]string{"verify_command", "exec_allowed"}, []string{"mutating_edit", "semantic_synthesis", "exec_consent"},
+		func(f AgentFacts) bool {
+			return f.VerifyCommand && !f.NeedsWrite && (f.ExecAllowed || f.VerifyWorkerAllowed)
+		},
+	},
+	"speculative-hedge-racer": {
+		"straggler_hedge", "Launch a time-boxed backup worker in an isolated worktree for this critical-path straggler.", 2,
+		[]string{"critical_straggler_or_hedge_group", "sufficient_budget"}, []string{"low_budget", "verifier_role"},
+		func(f AgentFacts) bool { return f.SpeculativeHedge && !f.LowBudget },
+	},
+	"kv-prefix-primer": {
+		"shared_prefix_warm", "Warm shared repository and contract context once so four or more sibling workers can fork from it.", 2,
+		[]string{"read_only", "four_or_more_sibling_workers"}, []string{"write_required", "under_four_workers", "verifier_role"},
+		func(f AgentFacts) bool {
+			return f.ReadOnlyTask && !f.NeedsWrite &&
+				((f.PrimePrefix && f.SiblingWorkers >= 4) || f.DownstreamWorkers >= 4) &&
+				!f.Condense && !f.DesignVote && !f.PlanHandoff && !f.AuditRequested && !f.ExactDigest && !f.VerifyCommand
+		},
+	},
+	"split-verdict-mediator": {
+		"split_verdict", "Escalate this disputed or rework-exhausted review to an independent standby mediator.", 3,
+		[]string{"split_verdict_or_rework_exhausted", "verifier_role"}, []string{"unanimous_review", "independence"},
+		func(f AgentFacts) bool { return f.SplitVerdict || f.ReworkExhausted },
 	},
 }

@@ -21,14 +21,15 @@ type Execute func(context.Context, string, Binding) (Receipt, error)
 type Request func(context.Context, string, string, any) ([]byte, error)
 
 type Item struct {
-	ClaimID    string   `json:"claim_id"`
-	Status     string   `json:"status"` // planned, refreshed, failed, blocked, unbound, superseded
-	RunID      string   `json:"run_id,omitempty"`
-	Digest     string   `json:"digest,omitempty"`
-	TaskID     string   `json:"task_id,omitempty"`
-	ResultHash string   `json:"result_hash,omitempty"`
-	BlockedBy  []string `json:"blocked_by,omitempty"`
-	Reason     string   `json:"reason,omitempty"`
+	ClaimID     string   `json:"claim_id"`
+	Status      string   `json:"status"` // planned, refreshed, failed, blocked, unbound, superseded
+	RunID       string   `json:"run_id,omitempty"`
+	Digest      string   `json:"digest,omitempty"`
+	TaskID      string   `json:"task_id,omitempty"`
+	ResultHash  string   `json:"result_hash,omitempty"`
+	BlockedBy   []string `json:"blocked_by,omitempty"`
+	Reason      string   `json:"reason,omitempty"`
+	NextRetryAt string   `json:"next_retry_at,omitempty"`
 }
 type Report struct {
 	Items []Item `json:"items"`

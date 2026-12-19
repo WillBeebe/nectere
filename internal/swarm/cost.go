@@ -289,6 +289,10 @@ func SuggestAutoTaskCostTier(taskName, purpose string, readOnly bool) string {
 
 // ModelRoleTag returns a concise cost/role annotation for live model catalog listings.
 func ModelRoleTag(m lsclient.ModelInfo) string {
+	return modelRoleTagWithProfile(currentCompiledProfile(), m, nil)
+}
+
+func modelRoleTagWithProfile(prof *compiledProfile, m lsclient.ModelInfo, catalog []lsclient.ModelInfo) string {
 	if tag, ok := ClaudeModelRoleTag(m); ok {
 		return tag
 	}
@@ -301,11 +305,20 @@ func ModelRoleTag(m lsclient.ModelInfo) string {
 	if tag, ok := CodexModelRoleTag(m); ok {
 		return tag
 	}
-	prof := currentCompiledProfile()
 	low := modelSearchText(m, false)
-	rank := prof.inferCostRank(m.Label, m.ModelEnum, "")
 	entry, known := prof.lookupModelInfo(m)
-	bid := nonEmpty(strings.TrimSpace(m.BucketID), entry.bucketID)
+	var rank int
+	var enrolledBucket string
+	if known && entry.rank > 0 {
+		rank = entry.rank
+	} else {
+		enrolled := prof.autoEnrollModelWithCatalog(m, catalog)
+		rank, enrolledBucket = enrolled.rank, enrolled.bucketID
+		if rank <= 0 {
+			rank = prof.inferCostRank(m.Label, m.ModelEnum, "")
+		}
+	}
+	bid := nonEmpty(strings.TrimSpace(m.BucketID), nonEmpty(entry.bucketID, enrolledBucket))
 	switch {
 	case prof.isLiteModel(m) || rank == 1:
 		return "trivial · primary lite"
@@ -320,6 +333,51 @@ func ModelRoleTag(m lsclient.ModelInfo) string {
 	default:
 		return CostTierFromRank(rank)
 	}
+}
+
+func isTopEffortToken(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "xhigh", "max", "highest":
+		return true
+	}
+	return false
+}
+
+func modelLadderBaseStem(raw string) string {
+	cleaned := strings.NewReplacer("(", " ", ")", " ", "_", " ", "-", " ", ":", " ", "@", " ", "/", " ").Replace(strings.ToLower(strings.TrimSpace(raw)))
+	var out []string
+	for _, f := range strings.Fields(cleaned) {
+		switch f {
+		case "low", "medium", "med", "high", "xhigh", "max", "highest", "minimal", "thinking":
+		default:
+			out = append(out, f)
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+func hasTopEffortInCatalog(m lsclient.ModelInfo, catalog []lsclient.ModelInfo) bool {
+	if slices.ContainsFunc(m.SupportedReasoningEfforts, isTopEffortToken) {
+		return true
+	}
+	if len(m.SupportedReasoningEfforts) > 0 || len(catalog) == 0 {
+		return false
+	}
+	lblStem, enumStem := modelLadderBaseStem(m.Label), modelLadderBaseStem(m.ModelEnum)
+	for _, sib := range catalog {
+		same := (lblStem != "" && modelLadderBaseStem(sib.Label) == lblStem) ||
+			(enumStem != "" && modelLadderBaseStem(sib.ModelEnum) == enumStem)
+		if !same {
+			continue
+		}
+		if slices.ContainsFunc(sib.SupportedReasoningEfforts, isTopEffortToken) {
+			return true
+		}
+		if sibHas := tokenizeModelText(modelSearchText(sib, true)); sibHas["xhigh"] || sibHas["max"] || sibHas["highest"] {
+			return true
+		}
+	}
+	return false
 }
 
 // ============================================================================
@@ -551,7 +609,7 @@ func resolveVirtualBucketsWithProfile(models []lsclient.ModelInfo, prof *compile
 		if enum == "" {
 			continue
 		}
-		fam := prof.autoEnrollModel(m).family
+		fam := prof.autoEnrollModelWithCatalog(m, models).family
 		if bid := strings.TrimSpace(m.BucketID); bid != "" {
 			meta := BucketMeta{BucketID: bid, Family: fam, Unit: strings.TrimSpace(m.QuotaUnit), Window: strings.TrimSpace(m.QuotaWindow), Capacity: float64(m.QuotaCapacity)}
 			if hint, ok := prof.bucketMetaForID(bid); ok {
@@ -605,7 +663,7 @@ func resolveVirtualBucketsWithProfile(models []lsclient.ModelInfo, prof *compile
 	}
 
 	for _, m := range tier3 {
-		enum, fam := strings.TrimSpace(m.ModelEnum), prof.autoEnrollModel(m).family
+		enum, fam := strings.TrimSpace(m.ModelEnum), prof.autoEnrollModelWithCatalog(m, models).family
 		if hbid := prof.bucketIDForModelInfo(m); hbid != "" {
 			hint, ok := prof.bucketMetaForID(hbid)
 			if !ok {
@@ -734,6 +792,7 @@ func aggregateModelBucketsWithProfile(models []lsclient.ModelInfo, now time.Time
 		labelBuckets: make(map[string]string, len(models)),
 	}
 	fallbackResets := make(map[string]time.Time, len(resolved))
+	bvHas3PReserve := make(map[string]bool, len(resolved))
 
 	for _, m := range models {
 		enum := strings.TrimSpace(m.ModelEnum)
@@ -755,6 +814,13 @@ func aggregateModelBucketsWithProfile(models []lsclient.ModelInfo, now time.Time
 		if bv == nil {
 			bv = &cascadeBucketView{meta: meta}
 			res.byBucket[meta.BucketID] = bv
+		}
+		if prof.bucketHasRole(meta.BucketID, "3p_reserve") {
+			bvHas3PReserve[meta.BucketID] = true
+		} else if _, inProfile := prof.bucketSpec(meta.BucketID); !inProfile {
+			if sbid := prof.bucketIDForModelInfo(m); prof.bucketHasRole(sbid, "3p_reserve") {
+				bvHas3PReserve[meta.BucketID] = true
+			}
 		}
 		rt := parseModelResetTime(m.ResetTime)
 		if !rt.IsZero() && (fallbackResets[meta.BucketID].IsZero() || rt.Before(fallbackResets[meta.BucketID])) {
@@ -783,6 +849,13 @@ func aggregateModelBucketsWithProfile(models []lsclient.ModelInfo, now time.Time
 	p := strings.TrimSpace(profile)
 	codexCatalog := !strings.EqualFold(p, "cursor") && !strings.EqualFold(p, "claude") && !strings.EqualFold(p, "opencode") && isCodexModelCatalogWithProfile(models, prof)
 	soleClaudeCatalog := IsClaudeModelCatalog(models, p) && len(liveEnabledByFamily) == 1 && liveEnabledByFamily["anthropic"] == 1
+	profHasAny3PReserve := false
+	for _, b := range prof.bucketSpecByLow {
+		if b.HasRole("3p_reserve") {
+			profHasAny3PReserve = true
+			break
+		}
+	}
 	for bid, bv := range res.byBucket {
 		bv.disabledAll = !bv.anyEnabled
 		if bv.resetAt.IsZero() {
@@ -798,11 +871,19 @@ func aggregateModelBucketsWithProfile(models []lsclient.ModelInfo, now time.Time
 		}
 		bv.freezeFloorPct = freezeFloor
 		bv.frozen = bv.disabledAll || (!bv.expired && bv.quotaKnown && bv.quotaPct <= freezeFloor)
-		if isSingleBucketReserveFamily(bv.meta.Family) &&
-			len(liveEnabledByFamily) > 1 &&
+		has3PReserve := prof.bucketHasRole(bid, "3p_reserve") || bvHas3PReserve[bid]
+		singleOpenAIReserve := strings.EqualFold(bv.meta.Family, "openai") &&
+			isSingleBucketReserveFamily(bv.meta.Family) &&
 			liveEnabledByFamily[bv.meta.Family] == 1 &&
+			!(codexCatalog && strings.EqualFold(bv.meta.Family, "openai"))
+		_, bidInProfile := prof.bucketSpec(bid)
+		anthNoRoleFallback := strings.EqualFold(bv.meta.Family, "anthropic") &&
+			(!profHasAny3PReserve || !bidInProfile) &&
+			isSingleBucketReserveFamily(bv.meta.Family) &&
+			liveEnabledByFamily[bv.meta.Family] == 1
+		if (has3PReserve || singleOpenAIReserve || anthNoRoleFallback) &&
+			len(liveEnabledByFamily) > 1 &&
 			bv.anyEnabled &&
-			!(codexCatalog && strings.EqualFold(bv.meta.Family, "openai")) &&
 			!(soleClaudeCatalog && strings.EqualFold(bv.meta.Family, "anthropic")) {
 			bv.verifierReservePct = reservePct
 			bv.verifierReserveActive = !bv.expired && bv.quotaKnown && bv.quotaPct <= reservePct
@@ -930,7 +1011,7 @@ func ModelMetadataForAPI(models []lsclient.ModelInfo, bc *BucketQuotaController,
 	prof := eval.prof
 	out := make([]EnrichedModelInfo, 0, len(models))
 	for _, m := range models {
-		enrolled, meta := prof.autoEnrollModel(m), eval.bucketMeta[strings.TrimSpace(m.ModelEnum)]
+		enrolled, meta := prof.autoEnrollModelWithCatalog(m, models), eval.bucketMeta[strings.TrimSpace(m.ModelEnum)]
 		bid, unit, capacity := meta.BucketID, meta.Unit, meta.Capacity
 		if bid == "" && bc != nil {
 			bid = bc.BucketForModel(m.ModelEnum, m.Label)
@@ -960,7 +1041,7 @@ func ModelMetadataForAPI(models []lsclient.ModelInfo, bc *BucketQuotaController,
 			ModelInfo: m, BucketID: bid, Unit: unit, Capacity: capacity, ResetAt: resetAt,
 			Family: enrolled.family, Checkpoint: prof.inferCheckpoint(m.Label, m.ModelEnum, ""),
 			Icon:     prof.inferIcon(m.Label, m.ModelEnum, enrolled.icon),
-			CostRank: enrolled.rank, RoleTag: ModelRoleTag(m), Frozen: frozen, VerifierReserveActive: reserveActive,
+			CostRank: enrolled.rank, RoleTag: modelRoleTagWithProfile(prof, m, models), Frozen: frozen, VerifierReserveActive: reserveActive,
 			ServingPool: p.ServingPool, CongestionBucket: p.Bucket, DegradedArmShare: p.DegradedArmShare, CongestionStale: snap.Stale,
 		})
 	}

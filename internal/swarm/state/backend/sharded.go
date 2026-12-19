@@ -103,7 +103,7 @@ func (b *SQLStoreBackend) OpenShardedGoalStore(swarmID string, opts ShardedGoalS
 	if err != nil {
 		return nil, nil, err
 	}
-	lease, err := b.AcquireSwarmDB(swarmID, 0)
+	lease, err := b.AcquireShardedSwarmDB(swarmID, 0)
 	if err != nil {
 		return nil, nil, err
 	}

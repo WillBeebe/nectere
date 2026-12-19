@@ -1,12 +1,15 @@
 package swarm
 
 import (
+	"context"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/codevents"
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/internal/swarm/routing"
 )
 
 func makeHealthyV2Models() []lsclient.ModelInfo {
@@ -678,4 +681,136 @@ func TestModelTaperV2_BidirectionalAndCrossTierEscalation(t *testing.T) {
 	}, true); ok {
 		t.Fatalf("expected sameFamilyOnly=true to refuse google candidate for anthropic haiku, got %+v", dec)
 	}
+}
+
+func TestModelTaperV2_SeedKVCacheFromCodeventsAndCrossTierSingleJump(t *testing.T) {
+	t.Run("seeds_kvCachePreserved_from_persisted_codevents_on_startup", func(t *testing.T) {
+		withSyntheticMultiBucketProfile(t)
+		dataDir := t.TempDir()
+		store1, err := codevents.OpenStore(dataDir, nil)
+		noErr(t, err, "OpenStore1")
+		sink1 := codevents.NewSink(store1, 64)
+		tls1 := newTaperTestLS()
+		mgr1, err := NewManager(tls1, dataDir, dataDir, nil)
+		noErr(t, err, "NewManager1")
+		mgr1.SetCongestionLoaderForTests(nil)
+		mgr1.SetCodifiableSink(sink1)
+
+		mgr1.dynamicModel.mu.Lock()
+		stPres := &taperTrialState{
+			SwarmID:                    "swm-seed",
+			TaskName:                   "t_pres",
+			Category:                   ModelExpCategoryThinkingEffort,
+			LastSwitchIndex:            0,
+			LastSwitchAccountedCalls:   1,
+			LastSwitchPreContextTokens: 80_000,
+			HasPendingCacheObservation: true,
+			Switches:                   []decisions.TaperSwitchEvent{{FromModel: synthCodeAlphaXHigh, ToModel: synthCodeAlphaHigh}},
+		}
+		mgr1.dynamicModel.observeSwitchCacheLocked(stPres, lsclient.TokenUsage{
+			ModelCalls:              2,
+			LastCallCacheReadTokens: 60_000,
+			LastCallInputTokens:     5_000,
+		}, routing.UsageDelta{})
+
+		stBust := &taperTrialState{
+			SwarmID:                    "swm-seed",
+			TaskName:                   "t_bust",
+			Category:                   ModelExpCategoryModelTier,
+			LastSwitchIndex:            0,
+			LastSwitchAccountedCalls:   1,
+			LastSwitchPreContextTokens: 80_000,
+			HasPendingCacheObservation: true,
+			Switches:                   []decisions.TaperSwitchEvent{{FromModel: synthCodeBetaXHigh, ToModel: synthCodeFlashNext}},
+		}
+		mgr1.dynamicModel.observeSwitchCacheLocked(stBust, lsclient.TokenUsage{
+			ModelCalls:              2,
+			LastCallCacheReadTokens: 0,
+			LastCallInputTokens:     80_000,
+		}, routing.UsageDelta{})
+		mgr1.dynamicModel.mu.Unlock()
+
+		noErr(t, sink1.Flush(context.Background()), "sink1 Flush")
+		sink1.Close()
+		mgr1.Close()
+
+		// Fresh Manager over the same dataDir must re-seed kvCachePreserved from codevents.
+		tls2 := newTaperTestLS()
+		mgr2, err := NewManager(tls2, dataDir, dataDir, nil)
+		noErr(t, err, "NewManager2")
+		defer mgr2.Close()
+
+		if pres, known := mgr2.dynamicModel.kvCacheObservedPreserved(synthCodeAlphaXHigh, synthCodeAlphaHigh); !known || !pres {
+			t.Fatalf("expected seeded preserve for %s->%s, got preserved=%v known=%v", synthCodeAlphaXHigh, synthCodeAlphaHigh, pres, known)
+		}
+		if pres, known := mgr2.dynamicModel.kvCacheObservedPreserved(synthCodeBetaXHigh, synthCodeFlashNext); !known || pres {
+			t.Fatalf("expected seeded bust for %s->%s, got preserved=%v known=%v", synthCodeBetaXHigh, synthCodeFlashNext, pres, known)
+		}
+	})
+
+	t.Run("positive_NetSavingsUSD_unlocks_cross_tier_SingleJumpOnCacheBust", func(t *testing.T) {
+		var remLevel atomic.Int32
+		tr := &taperTestTransport{
+			handler: func(_ string, _ decisions.CreateDecisionRequest) decisions.CreateDecisionResponse {
+				return makeModelTaperResp("taper_thinking", 0.94, false, int(remLevel.Load()))
+			},
+		}
+		h, tls, _ := newTaperTestHarness(t, tr)
+		setHealthyV2Catalog(tls)
+		h.mgr.dynamicModel.safeStepGraceTimeout = 500 * time.Millisecond
+		h.mgr.SetTimingForTests(10*time.Minute, 10*time.Millisecond)
+
+		f := h.initSwarm("conv-coord-v2-xjump", "Taper V2 Cross-Tier SingleJump", "Verify positive NetSavingsUSD cross-tier jump", func(r *InitSwarmRequest) {
+			r.AutoDispatch = boolPtr(false)
+			r.DynamicModelPolicy = testTaperPolicy(func(p *DynamicModelPolicy) {
+				p.Mode = TaperModeActive
+				p.TreatmentPct = 100
+				p.MinStepsBeforeTaper = 3
+				p.MinModelCallsBeforeTaper = 1
+				p.CheckIntervalSteps = 1
+				p.CheckIntervalCalls = 1
+				p.MaxSwitchesPerGen = 3
+				p.CacheBreakEvenGate = true
+				p.SingleJumpOnCacheBust = true
+			})
+		})
+
+		// Intra-group thinking taper beta-xhigh -> beta-low has zero token savings
+		// when ThinkingTokens == 0 (same base pricing rank 3 on WTU secondary), while
+		// cross-tier jump to flash-next (Rank 2) delivers positive NetSavingsUSD across 7 calls.
+		wCross := spawnExactTaperable(f, tls, RoleWorker, "w-xjump", "beta-xhigh", synthCodeBetaXHigh)
+		spawnParked(f, "v-xjump", RoleVerifier, "opus-high")
+		f.task("t_xjump", "Cross-tier single jump profitable", func(r *CreateTaskRequest) { r.OwnedPaths = []string{"x/jump.go"} })
+		claimAndWake(f, "t_xjump", wCross.Name)
+		remLevel.Store(3)
+		tls.setSessionState(f.conv(wCross.Name), lsclient.SessionState{
+			Status:    "CASCADE_RUN_STATUS_RUNNING",
+			StepCount: 8,
+			Usage: &lsclient.TokenUsage{
+				InputTokens:             25_000,
+				CacheReadTokens:         40_000,
+				OutputTokens:            16_000,
+				ThinkingTokens:          0,
+				ModelCalls:              2,
+				LastCallContextTokens:   60_000,
+				LastCallCacheReadTokens: 40_000,
+				LastCallInputTokens:     20_000,
+				LastCallOutputTokens:    8_000,
+			},
+		})
+		sw, act, err := h.mgr.dynamicModel.MaybeEvaluateMidTaskTaper(h.ctx, f.id, "t_xjump", wCross.Name)
+		noErr(t, err, "cross-tier single jump eval")
+		wantTrue(t, sw && act == "taper_thinking", "expected cross-tier single jump switch, got sw=%v act=%q", sw, act)
+		wantEq(t, f.state().Members[wCross.Name].ModelEnum, synthCodeFlashNext, "beta-xhigh cross-tier single-jumps to flash-next")
+
+		h.mgr.dynamicModel.mu.Lock()
+		st := h.mgr.dynamicModel.trials[taperTaskKey{swarmID: f.id, taskName: "t_xjump"}]
+		var ev decisions.TaperSwitchEvent
+		hasSwitch := st != nil && len(st.Switches) == 1
+		if hasSwitch {
+			ev = st.Switches[0]
+		}
+		h.mgr.dynamicModel.mu.Unlock()
+		wantTrue(t, hasSwitch && ev.IsSingleJump && ev.EstimatedBustUSD > 0 && ev.EstimatedSavingsUSD > ev.EstimatedBustUSD, "expected single-jump switch with positive NetSavingsUSD, got %+v", ev)
+	})
 }

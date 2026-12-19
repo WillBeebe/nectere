@@ -302,6 +302,219 @@ done:
 		totalTasks, buildTasks, integTasks, totalTasks*2, time.Since(start).Round(time.Millisecond))
 }
 
+func TestAutoDispatch_IndexedSemanticsAndTieBreaks(t *testing.T) {
+	t.Parallel()
+
+	t.Run("longest_prefix_rank_warmth_and_name_tiebreaks", func(t *testing.T) {
+		h := newFastHarness(t, withStoppedWatchdog(), withStoppedWaker())
+		f := h.initSwarm("coord-disp-1", "Dispatch Tiebreaks", "Verify indexed tiebreaks",
+			func(r *InitSwarmRequest) { r.AutoDispatch = boolPtr(false) })
+		f.spawn("v1", RoleVerifier, "", parked)
+		f.spawnMixed(nil,
+			SpawnMemberRequest{Name: "w-short", Role: RoleWorker, Brief: "worker", Model: "flash-next", TaskPrefix: "integ_", StartParked: true},
+			SpawnMemberRequest{Name: "w-long-b", Role: RoleWorker, Brief: "worker", Model: "flash-next", TaskPrefix: "integ_v2_", StartParked: true},
+			SpawnMemberRequest{Name: "w-long-a", Role: RoleWorker, Brief: "worker", Model: "flash-next", TaskPrefix: "integ_v2_", StartParked: true},
+			SpawnMemberRequest{Name: "w-cheap", Role: RoleWorker, Brief: "worker", Model: "flash-lite", TaskPrefix: "cheap_", StartParked: true},
+			SpawnMemberRequest{Name: "w-pricey", Role: RoleWorker, Brief: "worker", Model: "pro-next", TaskPrefix: "cheap_", StartParked: true},
+			SpawnMemberRequest{Name: "w-gen", Role: RoleWorker, Brief: "worker", Model: "flash-next", StartParked: true},
+		)
+		ls := f.live()
+		ls.mu.Lock()
+		// Mark w-long-b warmer (KickoffDelivered=true) than w-long-a so warmth beats lexicographic Name.
+		mutateMemberForTest(ls, "w-long-b", func(m *MemberRecord) { m.KickoffDelivered = true })
+		ls.mu.Unlock()
+
+		f.tasks(
+			CreateTaskRequest{Name: "integ_v2_release", Purpose: "Longest prefix + warmth", Witnesses: []string{"v1"}},
+			CreateTaskRequest{Name: "cheap_check", Purpose: "Cost-tier rank preference", CostTier: "trivial", Witnesses: []string{"v1"}},
+			CreateTaskRequest{Name: "general_work", Purpose: "Generalist fallback", Witnesses: []string{"v1"}},
+		)
+		ls.mu.Lock()
+		_ = h.mgr.autoDispatchUnlockedLocked(ls, false)
+		ls.mu.Unlock()
+
+		st := f.state()
+		wantEq(t, st.Tasks["integ_v2_release"].Assignee, "w-long-b", "longest prefix + warm worker")
+		wantEq(t, st.Tasks["cheap_check"].Assignee, "w-cheap", "lower cost rank preferred for cheap_check")
+		wantEq(t, st.Tasks["general_work"].Assignee, "w-gen", "generalist assigned general_work")
+	})
+
+	t.Run("agent_caps_prior_ro_cost_qualify_and_prefix_steal", func(t *testing.T) {
+		t0 := time.Now().UTC()
+		h := newFastHarness(t, withStoppedWatchdog(), withStoppedWaker(), withClock(t0))
+		f := h.initSwarm("coord-disp-2", "Dispatch Filters", "Verify agent/caps/priorRO/cost/steal filters",
+			func(r *InitSwarmRequest) {
+				r.AutoDispatch = boolPtr(false)
+				r.AllowPrefixStealAfterSec = 30
+			})
+		f.spawn("v1", RoleVerifier, "", parked)
+		f.spawnMixed(nil,
+			SpawnMemberRequest{Name: "w-lite", Role: RoleWorker, Brief: "worker", Model: "flash-lite", CapabilityTags: []string{"Go"}, StartParked: true},
+			SpawnMemberRequest{Name: "w-crit", Role: RoleWorker, Brief: "worker", Model: "pro-next", CapabilityTags: []string{"sql"}, StartParked: true},
+			SpawnMemberRequest{Name: "w-ro", Role: RoleWorker, Brief: "worker", Model: "flash-next", StartParked: true},
+			SpawnMemberRequest{Name: "w-pfx", Role: RoleWorker, Brief: "worker", Model: "flash-next", TaskPrefix: "api_", StartParked: true},
+		)
+		f.tasks(
+			CreateTaskRequest{Name: "prior_ro_seed", Purpose: "Seed PriorRO", ReadOnly: true, Witnesses: []string{"v1"}},
+			CreateTaskRequest{Name: "need_cap", Purpose: "Requires go cap", CapabilityTags: []string{"go"}, CostTier: "trivial", Witnesses: []string{"v1"}},
+			CreateTaskRequest{Name: "need_crit", Purpose: "Needs critical rank", CostTier: "critical", Witnesses: []string{"v1"}},
+			CreateTaskRequest{Name: "api_route", Purpose: "Prefix owned", Witnesses: []string{"v1"}},
+		)
+		// Claim and report prior_ro_seed as w-ro so PriorTaskWasReadOnly("w-ro") is naturally true.
+		f.claim("prior_ro_seed", "w-ro")
+		f.report("w-ro", "prior_ro_seed", "ro done")
+		noErr(t, drop(h.mgr.MarkWait(f.id, f.conv("w-ro"), WakeModeMentions)), "MarkWait w-ro")
+
+		ls := f.live()
+		ls.mu.Lock()
+		_ = h.mgr.autoDispatchUnlockedLocked(ls, false)
+		ls.mu.Unlock()
+
+		st := f.state()
+		wantEq(t, st.Tasks["need_cap"].Assignee, "w-lite", "capability match dispatched to w-lite")
+		wantEq(t, st.Tasks["need_crit"].Assignee, "w-crit", "critical task routed to qualifying w-crit")
+		wantEq(t, st.Tasks["api_route"].Assignee, "w-pfx", "prefix owner took api_route")
+
+		// Add writable non-prefix task with only w-ro left idle -> blocked by priorRO diagnostic.
+		f.tasks(
+			CreateTaskRequest{Name: "write_any", Purpose: "Writable non-prefix", Witnesses: []string{"v1"}},
+			CreateTaskRequest{Name: "api_second", Purpose: "Second prefix task while w-pfx busy", Witnesses: []string{"v1"}},
+		)
+		ls.mu.Lock()
+		_ = h.mgr.autoDispatchUnlockedLocked(ls, false)
+		errWrite := ls.readyDispatchErr["write_any"]
+		ls.mu.Unlock()
+		wantContains(t, errWrite, "read-only idle workers")
+
+		// Report w-crit on need_crit, clear write_any, then keep w-crit idle & non-RO before advancing clock.
+		f.report("w-crit", "need_crit", "crit done")
+		f.claim("write_any", "w-crit")
+		f.report("w-crit", "write_any", "write done")
+		noErr(t, drop(h.mgr.MarkWait(f.id, f.conv("w-crit"), WakeModeMentions)), "MarkWait w-crit")
+		ls.mu.Lock()
+		_ = h.mgr.autoDispatchUnlockedLocked(ls, false)
+		errPfx := ls.readyDispatchErr["api_second"]
+		ls.mu.Unlock()
+		wantContains(t, errPfx, "matches task_prefix")
+
+		h.advance(35 * time.Second)
+		ls.mu.Lock()
+		_ = h.mgr.autoDispatchUnlockedLocked(ls, false)
+		ls.mu.Unlock()
+		wantEq(t, f.state().Tasks["api_second"].Assignee, "w-crit", "stale prefix task stolen after AllowPrefixStealAfterSec")
+	})
+}
+
+func TestAutoDispatch_ScaleLinearComplexity(t *testing.T) {
+	t.Parallel()
+	const n = 40
+	h := newFastHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h.mgr.SetMaxLocalActiveForTests(100)
+	h.mgr.quotaCtrl = nil
+	h.mgr.bucketCtrl = nil
+	f := h.initSwarm("coord-disp-scale", "Dispatch Linear Scale",
+		"Verify O(T+M) indexed auto-dispatch on 40 ready tasks x 40 idle workers plus 2000-worker index check",
+		func(r *InitSwarmRequest) {
+			r.AutoDispatch = boolPtr(false)
+			r.Recursion = &RecursionPolicy{MaxTreeMembers: 100, MaxConcurrentActive: 100}
+		})
+	f.spawn("v1", RoleVerifier, "", parked)
+
+	tasks := make([]CreateTaskRequest, n)
+	roster := make([]SpawnMemberRequest, n)
+	for i := 0; i < n; i++ {
+		pfx := ""
+		if i < n/2 {
+			pfx = fmt.Sprintf("p%02d_", i/4)
+		}
+		tasks[i] = CreateTaskRequest{
+			Name:       fmt.Sprintf("%stask_%03d", pfx, i),
+			Purpose:    "Linear dispatch scale",
+			OwnedPaths: []string{fmt.Sprintf("pkg/%03d.go", i)},
+			Witnesses:  []string{"v1"},
+		}
+		roster[i] = SpawnMemberRequest{
+			Name:        fmt.Sprintf("w-%03d", i),
+			Role:        RoleWorker,
+			Brief:       "worker",
+			Model:       "flash-next",
+			TaskPrefix:  pfx,
+			StartParked: true,
+		}
+	}
+	f.tasks(tasks...)
+	f.spawnMixed(nil, roster...)
+
+	ls := f.live()
+	start := time.Now()
+	ls.mu.Lock()
+	wakes := h.mgr.autoDispatchUnlockedLocked(ls, true)
+	ls.mu.Unlock()
+	elapsed := time.Since(start)
+
+	wantEq(t, len(wakes), n, "all 40 tasks must dispatch in one pass")
+	wantTrue(t, elapsed < 15*time.Second, "expected fast indexed dispatch for 40x40, took %s", elapsed)
+	st := f.state()
+	for i := 0; i < n; i++ {
+		tn := tasks[i].Name
+		wantEq(t, st.Tasks[tn].Status, TaskStatusActive, tn+" status")
+	}
+
+	// Verify O(T+M) dispatchIndex build + prefix trie + O(1) cursor drain at 2000 workers x 2000 tasks.
+	const scaleN = 2000
+	members := make(map[string]*MemberRecord, scaleN)
+	for i := 0; i < scaleN; i++ {
+		pfx := ""
+		if i < scaleN/2 {
+			pfx = fmt.Sprintf("svc%03d_", i/10)
+		}
+		name := fmt.Sprintf("sw-%04d", i)
+		members[name] = &MemberRecord{
+			Name:       name,
+			Role:       RoleWorker,
+			State:      MemberStateWaiting,
+			ModelLabel: "flash-next",
+			TaskPrefix: pfx,
+		}
+	}
+	busy := make(map[string]bool, scaleN)
+	idxStart := time.Now()
+	ls.mu.Lock()
+	idx := buildDispatchIndex(h.mgr, ls, members, busy)
+	ls.mu.Unlock()
+	matched := 0
+	for i := 0; i < scaleN; i++ {
+		pfx := ""
+		if i < scaleN/2 {
+			pfx = fmt.Sprintf("svc%03d_", i/10)
+		}
+		tn := fmt.Sprintf("%stask_%04d", pfx, i)
+		b := idx.byPrefix[""]
+		if pfxs := idx.prefixTrie.match(tn); len(pfxs) > 0 {
+			b = idx.byPrefix[pfxs[len(pfxs)-1]]
+		}
+		if b != nil {
+			for _, ak := range b.agents {
+				var pick *dispatchWorker
+				for _, cls := range b.byAgent[ak] {
+					if dw := cls.nextIdle(busy); dw != nil {
+						pick = dw
+						break
+					}
+				}
+				if pick != nil {
+					busy[pick.mem.Name] = true
+					matched++
+					break
+				}
+			}
+		}
+	}
+	idxElapsed := time.Since(idxStart)
+	wantEq(t, matched, scaleN, "all 2000 indexed tasks matched")
+	wantTrue(t, idxElapsed < 2*time.Second, "2000x2000 dispatchIndex build+drain should stay linear (<2s), took %s", idxElapsed)
+}
+
 func containsWitnessReview(reviews []ReviewRecord, witness string) bool {
 	for _, rv := range reviews {
 		if rv.Witness == witness {

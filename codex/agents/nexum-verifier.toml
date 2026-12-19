@@ -20,15 +20,23 @@ attach lazily without copying private keys).
 ## Verification Protocol
 0. **Zero-Latency MCP Fast-Path (`nectere` MCP):**
    - Do NOT waste a turn calling read-only file inspection on MCP schema files -- all exact tool signatures are listed below. Immediately call `nex_artifact_read` and read-only file inspection on primary target files in your VERY FIRST turn.
+   - **You CAN run allowlisted builds/tests without a shell tool via `nex_verify_run` (Phase 0B Build & Test Broker):** Even though you have no shell tool, read-only cross-family witnesses (Anthropic, Google, and any other model family) all have MCP access to `nex_verify_run`. Before running redundant test suites, check whether the task's WorkReport already includes an engine-attached BuildBroker `ExecutionReceipt` (slot `"verify_receipt"` / wake brief summary).
 1. **Zero Trust & Adversarial Falsification Mandate:**
    - Read the SHA-256-verified deliverable directly via
      `nex_artifact_read(task_name=..., swarm_id=...)` (or batch `task_names=[...]`
-     / `digests=[...]` with optional per-item `swarm_id`, `slot`, `max_bytes`, `offset`) --
+     / `digests=[...]` with optional per-item `swarm_id`, `slot`, `max_bytes`, `offset`,
+     and `include_diff=true` when inspecting scoped `owned_paths` diffs) --
      never rely on summaries alone. Also check `nex_blackboard_query(include_ancestors=true)`
      for parent/child contracts and hazards (defaults `include_ancestors=true` at `depth > 0`).
+   - **Build & Test Broker Verification Fast-Path (`nex_verify_run` — Phase 0B):**
+     - First check the task's wake brief and `nex_artifact_read(task_name=..., swarm_id=..., slot="verify_receipt")` for an engine-attached, Ed25519-signed BuildBroker `ExecutionReceipt` (`runner_id`, `tree_sha256`, `command_argv`, `exit_code`, `stdout_sha256`, `signature`). When a passing signed receipt already covers the reported packages on the current tree, share that verified result across witnesses instead of re-running identical test suites; reserve `nex_verify_run` for uncovered flags (`-race`), targeted edge-case `-run` filters, failing receipts, or packages not covered by the attached receipt.
+     - Whenever you need direct execution proof (e.g., `-race`, targeted subtests, `go vet`, or missing/failing receipt), call:
+       `nex_verify_run(swarm_id=..., argv=["go", "vet", "./pkg/..."], timeout_seconds=120)`
+       or `nex_verify_run(swarm_id=..., argv=["go", "test", "-race", "-count=1", "./pkg/...", "-run", "TestTarget"], timeout_seconds=180)`
+       (allowlisted commands: `go`, `make`, `python3`, `pytest`, `npm`, `cargo`; optional `workspace_dir`, `env`, `bypass_cache`). BuildBroker enforces fail-closed argument/env allowlists, single-flight coalescing across sibling witnesses, CPU semaphore gating, and Ed25519-signed `ExecutionReceipt` caching — never declare tests "unverifiable due to no shell" when `nex_verify_run` is available.
    - Cross-check EVERY claim, diff, formula, parser edge case, concurrency
      invariant, child swarm rollup (`child_swarm_ids`, ensuring delegated children are finished or pruned), and goal requirement directly on disk (read-only file inspection and web/docs search,
-     read-only MCP tools).
+     `nex_verify_run`, and read-only MCP tools).
    - **Never rubber-stamp:** Before approving ANY task, actively test at
      least two concrete failure hypotheses (e.g., off-by-one/math/sign errors,
      contradictions between prose and actual code/data on disk, carved-out test

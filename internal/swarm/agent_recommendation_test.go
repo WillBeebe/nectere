@@ -17,7 +17,7 @@ func TestAgentRecommendationRules(t *testing.T) {
 	// The release binary may be absent on development machines. Simulate
 	// successful staging here and independently test actual binary checks.
 	for i, p := range reg.inventory {
-		if p.ID == "zero-token-gate-witness" {
+		if p.ID == "zero-token-gate-witness" || p.ID == "brokered-verify-worker" {
 			reg.inventory[i].Available = true
 		}
 	}
@@ -33,6 +33,15 @@ func TestAgentRecommendationRules(t *testing.T) {
 		{"accord-stage-architect", AgentFacts{DesignVote: true}, AgentFacts{}},
 		{"constitutional-invariant-guardian", AgentFacts{AuditLockedRules: true}, AgentFacts{Role: RoleVerifier}},
 		{"zero-token-gate-witness", AgentFacts{ExecAllowed: true, ExactDigest: true}, AgentFacts{ExactDigest: true}},
+		{"micro-shard-scout", AgentFacts{ReadOnlyTask: true, ReadPathCount: 2}, AgentFacts{ReadOnlyTask: true, ReadPathCount: 4}},
+		{"micro-shard-scout", AgentFacts{ReadOnlyTask: true, TrivialTier: true, ReconShard: true}, AgentFacts{ReadOnlyTask: true, TrivialTier: true, ReconShard: true, ComplexTask: true}},
+		{"brokered-verify-worker", AgentFacts{ExecAllowed: true, VerifyCommand: true}, AgentFacts{VerifyCommand: true}},
+		{"brokered-verify-worker", AgentFacts{ExecAllowed: true, VerifyCommand: true}, AgentFacts{ExecAllowed: true, VerifyCommand: true, NeedsWrite: true}},
+		{"speculative-hedge-racer", AgentFacts{SpeculativeHedge: true}, AgentFacts{SpeculativeHedge: true, LowBudget: true}},
+		{"kv-prefix-primer", AgentFacts{ReadOnlyTask: true, PrimePrefix: true, SiblingWorkers: 4}, AgentFacts{ReadOnlyTask: true, PrimePrefix: true, SiblingWorkers: 3}},
+		{"kv-prefix-primer", AgentFacts{ReadOnlyTask: true, DownstreamWorkers: 4}, AgentFacts{ReadOnlyTask: true, DownstreamWorkers: 4, Role: RoleVerifier}},
+		{"split-verdict-mediator", AgentFacts{Role: RoleVerifier, SplitVerdict: true}, AgentFacts{Role: RoleVerifier}},
+		{"split-verdict-mediator", AgentFacts{Role: RoleVerifier, ReworkExhausted: true}, AgentFacts{Role: RoleVerifier, ReworkExhausted: true, IndependenceBlocked: true}},
 	} {
 		t.Run(tc.id, func(t *testing.T) {
 			d := reg.RecommendAgent(tc.hit)
@@ -183,4 +192,90 @@ func TestAgentSnapshotConstraints(t *testing.T) {
 		t.Fatal("escaped delegated envelope")
 	}
 	wantEq(t, reg.RecommendAgent(f).Excluded["accord-stage-architect"], "path_scope", "path envelope")
+}
+
+func TestAgentRecommendationSpecialistSnapshotsAndSmallSwarmCap(t *testing.T) {
+	reg, err := LoadAgentRegistry(filepath.Join("..", "..", "agents"))
+	noErr(t, err, "profiles")
+	for i, p := range reg.inventory {
+		if p.ID == "brokered-verify-worker" || p.ID == "zero-token-gate-witness" {
+			reg.inventory[i].Available = true
+		}
+	}
+
+	// 1. micro-shard-scout: <=3 read_paths or trivial recon vs >3 read_paths.
+	scoutTask := &TaskRecord{Name: "map_cfg", Purpose: "Inspect config files", ReadOnly: true, ReadPaths: []string{"a.go", "b.go"}}
+	wantEq(t, reg.RecommendAgent(RecommendForSnapshot(nil, scoutTask)).SuggestedID, "micro-shard-scout", "scout <=3 read_paths")
+	scoutTooWide := &TaskRecord{Name: "map_cfg", Purpose: "Inspect config files", ReadOnly: true, ReadPaths: []string{"a.go", "b.go", "c.go", "d.go"}}
+	wantEq(t, reg.RecommendAgent(RecommendForSnapshot(nil, scoutTooWide)).SuggestedID, "", "scout >3 read_paths excluded")
+
+	// 2. brokered-verify-worker: allowlisted verify command vs mutating edit.
+	verifyTask := &TaskRecord{Name: "verify_unit", Purpose: `Run {"argv":["go","test","./internal/swarm"]}`, CapabilityTags: []string{"verify_run"}}
+	vf := RecommendForSnapshot(nil, verifyTask)
+	vf.ExecAllowed = true
+	wantEq(t, reg.RecommendAgent(vf).SuggestedID, "brokered-verify-worker", "brokered verify worker")
+	verifyEdit := &TaskRecord{Name: "verify_unit", Purpose: `Run {"argv":["go","test","./internal/swarm"]}`, OwnedPaths: []string{"pkg/a.go"}}
+	vef := RecommendForSnapshot(nil, verifyEdit)
+	vef.ExecAllowed = true
+	wantEq(t, reg.RecommendAgent(vef).SuggestedID, "", "mutating task must not route to brokered-verify-worker")
+
+	// 3. speculative-hedge-racer: critical straggler vs low budget (<25% remaining).
+	hedgeTask := &TaskRecord{Name: "critical_race", Purpose: "Fix critical-path straggler", CostTier: CostTierCritical, SpeculativeGroup: "sg-1"}
+	wantEq(t, reg.RecommendAgent(RecommendForSnapshot(&SwarmSnapshot{Budget: &TreeBudget{MaxTokens: 1000, UsedTokens: 500}}, hedgeTask)).SuggestedID, "speculative-hedge-racer", "hedge with budget >=25%")
+	wantEq(t, reg.RecommendAgent(RecommendForSnapshot(&SwarmSnapshot{Budget: &TreeBudget{MaxTokens: 1000, UsedTokens: 800}}, hedgeTask)).SuggestedID, "", "hedge disabled when budget <25%")
+
+	// 4. kv-prefix-primer: read-only shared context with >=4 workers vs <4 or verifier role.
+	primeSnap := &SwarmSnapshot{
+		Tasks: map[string]*TaskRecord{
+			"prime": {Name: "prime", Purpose: "Warm shared context for workers", ReadOnly: true},
+			"w1":    {Name: "w1", PendingDeps: []PendingTaskDep{{TaskName: "prime"}}},
+			"w2":    {Name: "w2", PendingDeps: []PendingTaskDep{{TaskName: "prime"}}},
+			"w3":    {Name: "w3", PendingDeps: []PendingTaskDep{{TaskName: "prime"}}},
+			"w4":    {Name: "w4", PendingDeps: []PendingTaskDep{{TaskName: "prime"}}},
+		},
+	}
+	wantEq(t, reg.RecommendAgent(RecommendForSnapshot(primeSnap, primeSnap.Tasks["prime"])).SuggestedID, "kv-prefix-primer", "kv-prefix-primer >=4 downstream")
+	delete(primeSnap.Tasks, "w4")
+	wantEq(t, reg.RecommendAgent(RecommendForSnapshot(primeSnap, primeSnap.Tasks["prime"])).SuggestedID, "", "kv-prefix-primer <4 downstream")
+
+	// 5. split-verdict-mediator: split witness reviews or rework exhaustion.
+	splitTask := &TaskRecord{
+		Name:   "t_split",
+		Status: TaskStatusReported,
+		Reviews: []ReviewRecord{
+			{Witness: "v1", Dissent: false},
+			{Witness: "v2", Dissent: true},
+		},
+	}
+	wantEq(t, reg.RecommendAgent(RecommendForSnapshot(&SwarmSnapshot{Tasks: map[string]*TaskRecord{"t_split": splitTask}}, splitTask)).SuggestedID, "split-verdict-mediator", "split verdict mediator")
+	reworkTask := &TaskRecord{Name: "t_rework", Status: TaskStatusReported, CodeReworkCount: 3}
+	wantEq(t, reg.RecommendAgent(RecommendForSnapshot(&SwarmSnapshot{MaxAutoRework: 3, Tasks: map[string]*TaskRecord{"t_rework": reworkTask}}, reworkTask)).SuggestedID, "split-verdict-mediator", "rework exhausted mediator")
+
+	// 6. Small-swarm <=4 archetype cap on <=6-task swarms vs uncapped on >6-task swarms.
+	smallSnap := &SwarmSnapshot{
+		Members: map[string]*MemberRecord{
+			RoleCoordinator: {Name: RoleCoordinator, Role: RoleCoordinator, Agent: "coordinator"},
+			"w1":            {Name: "w1", Role: RoleWorker, Agent: "nexum-worker"},
+			"v1":            {Name: "v1", Role: RoleVerifier, Agent: "nexum-verifier"},
+			"scout1":        {Name: "scout1", Role: RoleWorker, Agent: "micro-shard-scout"},
+		},
+		Tasks: map[string]*TaskRecord{
+			"t1": {Name: "t1", Purpose: "Inspect file", ReadOnly: true, ReadPaths: []string{"a.go"}},
+			"t2": {Name: "t2", Purpose: "Compile a sealed ballot blueprint", ReadOnly: true},
+		},
+	}
+	// Already at 4 archetypes: reusing micro-shard-scout is allowed, adding accord-stage-architect is capped.
+	wantEq(t, reg.RecommendAgent(RecommendForSnapshot(smallSnap, smallSnap.Tasks["t1"])).SuggestedID, "micro-shard-scout", "reuse active 4th archetype")
+	cappedDec := reg.RecommendAgent(RecommendForSnapshot(smallSnap, smallSnap.Tasks["t2"]))
+	wantEq(t, cappedDec.SuggestedID, "", "5th archetype blocked on <=6-task swarm")
+	wantEq(t, cappedDec.Excluded["accord-stage-architect"], "archetype_cap", "archetype_cap exclusion recorded")
+	// Explicit RequiredAgent is never blocked by the small-swarm cap.
+	smallSnap.Tasks["t2"].RequiredAgent = "accord-stage-architect"
+	wantEq(t, reg.RecommendAgent(RecommendForSnapshot(smallSnap, smallSnap.Tasks["t2"])).SuggestedID, "accord-stage-architect", "explicit required_agent bypasses cap")
+	smallSnap.Tasks["t2"].RequiredAgent = ""
+	// Expanding beyond 6 tasks lifts the small-swarm cap.
+	for _, name := range []string{"t3", "t4", "t5", "t6", "t7"} {
+		smallSnap.Tasks[name] = &TaskRecord{Name: name, Purpose: "Ordinary task"}
+	}
+	wantEq(t, reg.RecommendAgent(RecommendForSnapshot(smallSnap, smallSnap.Tasks["t2"])).SuggestedID, "accord-stage-architect", ">6 tasks lifts small-swarm cap")
 }

@@ -531,6 +531,7 @@
       if (hiddenReleaseTimer && typeof root.clearTimeout === 'function') root.clearTimeout(hiddenReleaseTimer);
       hiddenReleaseTimer = 0;
       const hadCtx = Boolean(gl || ctx2d || hasRenderer);
+      if (canvas) canvas.style.display = 'none';
       releaseGlResources();
       ctx2d = null;
       hasRenderer = false;
@@ -655,8 +656,10 @@
       return { w, h };
     }
 
-    function isSurfaceDomVisible(remeasure = false) {
-      if (destroyed || theme === 'off' || !surfaceInViewport || isUiPaused() || surface.isConnected === false || viewport.isConnected === false || !canvas?.isConnected) return false;
+    const isOffscreenPaused = () => Boolean(visibilityApi?.isHidden?.() || visibilityApi?.isHostOccluded?.());
+
+    function isSurfaceLaidOutVisible(remeasure = false) {
+      if (destroyed || theme === 'off' || !surfaceInViewport || isOffscreenPaused() || surface.isConnected === false || viewport.isConnected === false || !canvas?.isConnected) return false;
       if (viewport.hidden || surface.hidden || viewport.classList?.contains?.('hidden') || surface.classList?.contains?.('hidden')) return false;
       if (isPlanDetailOpen() && (typeof surface.closest !== 'function' || !surface.closest('#plan-detail, #sw-outcome, #confirm-dialog, #replay, dialog[open]'))) return false;
       if (typeof surface.closest === 'function' && surface.closest('.tab-panel:not(.active), .subtab-panel:not(.active), .hidden, [hidden]')) return false;
@@ -666,6 +669,32 @@
         return box.w >= 8 && box.h >= 8;
       }
       return true;
+    }
+
+    function isSurfaceDomVisible(remeasure = false) {
+      return Boolean(!isUiPaused() && isSurfaceLaidOutVisible(remeasure));
+    }
+
+    function applyCanvasDimensions(w, h) {
+      const budget = backdropPixelBudget(w, h);
+      const nextScale = computeRenderScale(w, h);
+      let pw = Math.max(1, Math.round(w * nextScale));
+      let ph = Math.max(1, Math.round(h * nextScale));
+      if (pw * ph > budget) {
+        pw = Math.max(1, Math.floor(w * nextScale));
+        ph = Math.max(1, Math.floor(h * nextScale));
+      }
+      const changed = (w !== cssW || h !== cssH || Math.abs(nextScale - dpr) > 0.002 || canvas.width !== pw || canvas.height !== ph);
+      if (changed) {
+        cssW = w;
+        cssH = h;
+        dpr = nextScale;
+        canvas.width = pw;
+        canvas.height = ph;
+        if (gl) gl.viewport(0, 0, pw, ph);
+        cachedSvgBaseDirty = true;
+      }
+      return changed;
     }
 
     function resize() {
@@ -689,22 +718,7 @@
         tryStartMobileTiltSensor();
       }
       if (canvas && canvas.style.display === 'none') canvas.style.display = '';
-      const budget = backdropPixelBudget(w, h);
-      const nextScale = computeRenderScale(w, h);
-      let pw = Math.max(1, Math.round(w * nextScale));
-      let ph = Math.max(1, Math.round(h * nextScale));
-      if (pw * ph > budget) {
-        pw = Math.max(1, Math.floor(w * nextScale));
-        ph = Math.max(1, Math.floor(h * nextScale));
-      }
-      if (w !== cssW || h !== cssH || Math.abs(nextScale - dpr) > 0.002 || canvas.width !== pw || canvas.height !== ph) {
-        cssW = w;
-        cssH = h;
-        dpr = nextScale;
-        canvas.width = pw;
-        canvas.height = ph;
-        if (gl) gl.viewport(0, 0, pw, ph);
-        cachedSvgBaseDirty = true;
+      if (applyCanvasDimensions(w, h)) {
         markActivity();
       }
       hasSvgBase = false;
@@ -885,7 +899,7 @@
       } else if (releaseDelayMs > 0 && typeof root.setTimeout === 'function') {
         hiddenReleaseTimer = root.setTimeout(() => {
           hiddenReleaseTimer = 0;
-          if (!destroyed && !isSurfaceVisible()) {
+          if (!destroyed && (softOnly ? !isSurfaceVisible() : !isSurfaceLaidOutVisible(false))) {
             if (softOnly) softReleaseBackingStore();
             else releaseBackingStore();
           }
@@ -1187,8 +1201,22 @@
       ro = new root.ResizeObserver(() => {
         boxDirty = true;
         cachedSvgBaseDirty = true;
-        if (!isSurfaceDomVisible(true)) {
+        if (!isSurfaceLaidOutVisible(true)) {
           if (hasRenderer || (canvas && (canvas.width || canvas.height))) pauseBackdrop(0);
+          return;
+        }
+        if (isUiPaused()) {
+          if (hasRenderer && canvas) {
+            const { w, h } = measureSurfaceBox(false);
+            if (w >= 8 && h >= 8 && applyCanvasDimensions(w, h)) {
+              hasSvgBase = false;
+              originDirty = true;
+              nodesDirty = true;
+              drawDirty = true;
+              syncOriginAndNodes();
+              drawFrame();
+            }
+          }
           return;
         }
         resize();
@@ -1203,7 +1231,12 @@
         applyThemeVisuals();
         if (theme !== 'off') {
           drawDirty = true;
-          schedule();
+          if (isUiPaused() && hasRenderer && isSurfaceLaidOutVisible(false)) {
+            syncOriginAndNodes();
+            drawFrame();
+          } else {
+            schedule();
+          }
         }
       });
       mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'class'] });
@@ -1223,9 +1256,14 @@
         surfaceIO.observe(surface);
       } catch (_) { surfaceIO = null; }
     }
-    const unsubVis = visibilityApi.subscribe(({ paused, hidden }) => {
-      if (paused) pauseBackdrop(hidden ? HIDDEN_RELEASE_MS : OCCLUDED_RELEASE_MS);
-      else resumeBackdrop(true);
+    const unsubVis = visibilityApi.subscribe(({ paused, hidden, occluded }) => {
+      if (paused) {
+        if (hidden || occluded) pauseBackdrop(hidden ? HIDDEN_RELEASE_MS : OCCLUDED_RELEASE_MS);
+        else if (!surfaceInViewport) pauseBackdrop(OCCLUDED_RELEASE_MS);
+        else pauseBackdrop(-1);
+      } else {
+        resumeBackdrop(true);
+      }
     });
     const unsubDetail = subscribeDetail((open) => {
       if (open) pauseBackdrop(MODAL_RELEASE_MS, true);

@@ -31,6 +31,7 @@ func run(args []string, out io.Writer) error {
 	faric := fs.String("faric", "", "faric executable (overrides FARIC and PATH)")
 	output := fs.String("o", defaultOutput, "combined CSS output path")
 	check := fs.Bool("check", false, "check output without writing")
+	minify := fs.Bool("minify", false, "emit compact single-line CSS after the generated header")
 	verbose := fs.Bool("v", false, "print per-source status")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -66,6 +67,9 @@ func run(args []string, out io.Writer) error {
 	})
 	if err != nil {
 		return err
+	}
+	if *minify {
+		data = minifyCSS(data)
 	}
 	changed, err := publish(*output, data, *check)
 	if err != nil {
@@ -156,4 +160,92 @@ func aggregate(files []string, emit func(string) ([]byte, error)) ([]byte, error
 		result.WriteByte('\n')
 	}
 	return result.Bytes(), nil
+}
+
+// minifyCSS compacts already-validated faricss output while preserving the
+// leading generated-file comment header and spacing required inside calc(),
+// selectors, media queries, and quoted strings.
+func minifyCSS(data []byte) []byte {
+	header, body, hasHeader := bytes.Cut(data, []byte("\n"))
+	var out bytes.Buffer
+	out.Grow(len(data))
+	if hasHeader && bytes.HasPrefix(header, []byte("/*")) {
+		out.Write(header)
+		out.WriteByte('\n')
+	} else {
+		body = data
+	}
+	rawLines := strings.Split(string(body), "\n")
+	lines := make([]string, 0, len(rawLines))
+	for _, ln := range rawLines {
+		if t := strings.TrimSpace(ln); t != "" {
+			lines = append(lines, t)
+		}
+	}
+	for i, ln := range lines {
+		switch {
+		case ln == "}":
+			out.WriteByte('}')
+		case strings.HasSuffix(ln, " {"):
+			head := strings.TrimSuffix(ln, " {")
+			if strings.HasPrefix(head, "@media ") || strings.HasPrefix(head, "@container ") {
+				head = compactOutsideQuotes(head, ":,")
+			} else if !strings.HasPrefix(head, "@keyframes ") {
+				head = compactOutsideQuotes(head, ",>+~")
+			}
+			out.WriteString(head)
+			out.WriteByte('{')
+		default:
+			prop, val, ok := strings.Cut(ln, ": ")
+			if ok {
+				val = strings.TrimSuffix(val, ";")
+				if strings.HasSuffix(val, " !important") {
+					val = strings.TrimSuffix(val, " !important") + "!important"
+				}
+				val = compactOutsideQuotes(val, ",")
+				out.WriteString(prop)
+				out.WriteByte(':')
+				out.WriteString(val)
+			} else {
+				out.WriteString(strings.TrimSuffix(ln, ";"))
+			}
+			if i+1 >= len(lines) || lines[i+1] != "}" {
+				out.WriteByte(';')
+			}
+		}
+	}
+	out.WriteByte('\n')
+	return out.Bytes()
+}
+
+// compactOutsideQuotes removes ASCII spaces immediately adjacent to any rune
+// in punct while leaving quoted strings and all other whitespace intact.
+func compactOutsideQuotes(s, punct string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			b.WriteByte(c)
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+			b.WriteByte(c)
+			continue
+		}
+		if c == ' ' {
+			prevIsPunct := b.Len() > 0 && strings.IndexByte(punct, b.String()[b.Len()-1]) >= 0
+			nextIsPunct := i+1 < len(s) && strings.IndexByte(punct, s[i+1]) >= 0
+			if prevIsPunct || nextIsPunct {
+				continue
+			}
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
 }

@@ -286,6 +286,9 @@ func newDynamicModelController(mgr *Manager) *dynamicModelController {
 	}
 	pol := normalizeControllerPolicy(DynamicModelPolicyFromEnv())
 	c.policyPtr.Store(&pol)
+	if mgr != nil {
+		c.seedKVCacheFromCodevents(mgr.dataDir)
+	}
 	return c
 }
 

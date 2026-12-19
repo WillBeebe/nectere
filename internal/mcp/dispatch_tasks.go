@@ -156,7 +156,113 @@ func autoAssignTaskCostTier(req *swarm.CreateTaskRequest) string {
 	return tier
 }
 
+func (e *Executor) collectUpstreamArtifacts(swarmID string, rec *swarm.TaskRecord) []ArtifactReadItem {
+	items := make([]ArtifactReadItem, 0)
+	if e == nil || e.Swarms == nil || rec == nil {
+		return items
+	}
+	taskByID := map[string]string{}
+	if snap, ok := e.Swarms.GetSwarm(swarmID); ok && snap != nil {
+		for tn, tr := range snap.Tasks {
+			if tr != nil && tr.TaskID != "" {
+				taskByID[tr.TaskID] = tn
+			}
+		}
+	}
+	seen := map[string]bool{}
+	appendResolved := func(taskName, slot, dig string) {
+		key := taskName + "\x00" + slot + "\x00" + dig
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		fullDig, raw, err := e.Swarms.GetArtifactResolved(swarmID, dig)
+		if err != nil {
+			items = append(items, ArtifactReadItem{
+				SwarmID:  swarmID,
+				TaskName: taskName,
+				Slot:     slot,
+				Digest:   dig,
+				Error:    err.Error(),
+			})
+			return
+		}
+		sliced, trunc := sliceArtifactBytes(raw, 0, DefaultArtifactReadMaxBytes)
+		items = append(items, ArtifactReadItem{
+			SwarmID:   swarmID,
+			TaskName:  taskName,
+			Slot:      slot,
+			Digest:    fullDig,
+			TotalSize: len(raw),
+			Size:      len(sliced),
+			Offset:    0,
+			Truncated: trunc,
+			Content:   string(sliced),
+		})
+	}
+	seenTaskSlot := map[string]bool{}
+	for _, dep := range rec.PinnedDeps {
+		taskName := taskByID[dep.TaskID]
+		if taskName == "" {
+			taskName = dep.Input
+		}
+		slot := nonEmpty(dep.Slot, "output")
+		seenTaskSlot[taskName+"\x00"+slot] = true
+		if dep.Digest != "" {
+			appendResolved(taskName, slot, dep.Digest)
+			continue
+		}
+		if taskName != "" {
+			dig, resolvedSlot, diagErr := e.Swarms.TaskArtifactDigestWithDiagnostic(swarmID, taskName, dep.Slot)
+			if diagErr != nil {
+				items = append(items, ArtifactReadItem{SwarmID: swarmID, TaskName: taskName, Slot: slot, Error: diagErr.Error()})
+				continue
+			}
+			appendResolved(taskName, resolvedSlot, dig)
+		}
+	}
+	for _, dep := range rec.PendingDeps {
+		taskName := strings.TrimSpace(dep.TaskName)
+		if taskName == "" {
+			continue
+		}
+		slot := nonEmpty(dep.Slot, "output")
+		if seenTaskSlot[taskName+"\x00"+slot] {
+			continue
+		}
+		dig, resolvedSlot, diagErr := e.Swarms.TaskArtifactDigestWithDiagnostic(swarmID, taskName, dep.Slot)
+		if diagErr != nil {
+			if strings.EqualFold(strings.TrimSpace(dep.OnSkip), "continue") {
+				continue
+			}
+			items = append(items, ArtifactReadItem{SwarmID: swarmID, TaskName: taskName, Slot: slot, Error: diagErr.Error()})
+			continue
+		}
+		seenTaskSlot[taskName+"\x00"+resolvedSlot] = true
+		appendResolved(taskName, resolvedSlot, dig)
+	}
+	return items
+}
+
+func formatUpstreamArtifactsSection(items []ArtifactReadItem) string {
+	if len(items) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "\n\nUpstream verified artifacts (%d):", len(items))
+	for _, it := range items {
+		if it.Error != "" {
+			fmt.Fprintf(&b, "\n- `%s` (slot=`%s`) — error: %s", it.TaskName, nonEmpty(it.Slot, "output"), it.Error)
+			continue
+		}
+		fmt.Fprintf(&b, "\n### Upstream `%s` (slot=`%s`, `sha256:%s`, %d/%d bytes, truncated=%t)\n%s",
+			it.TaskName, nonEmpty(it.Slot, "output"), it.Digest, it.Size, it.TotalSize, it.Truncated, it.Content)
+	}
+	return b.String()
+}
+
 func (e *Executor) dispatchTaskClaim(swarmID, callerConvID string, args map[string]any) (any, string, error) {
+	includeUpstream := boolArg(args, "include_upstream_artifacts")
 	if hasNonEmptySliceArg(args, "claims") {
 		var wrap struct {
 			Claims []swarm.ClaimTaskRequest `json:"claims"`
@@ -165,6 +271,22 @@ func (e *Executor) dispatchTaskClaim(swarmID, callerConvID string, args map[stri
 			return nil, "", err
 		}
 		if len(wrap.Claims) > 0 {
+			itemIncludeUpstream := map[int]bool{}
+			anyIncludeUpstream := includeUpstream
+			if rawClaims, ok := args["claims"].([]any); ok {
+				for i, raw := range rawClaims {
+					if m, ok := raw.(map[string]any); ok {
+						if p := boolPtrArg(m, "include_upstream_artifacts"); p != nil {
+							itemIncludeUpstream[i] = *p
+							if *p {
+								anyIncludeUpstream = true
+							}
+						} else if includeUpstream {
+							itemIncludeUpstream[i] = true
+						}
+					}
+				}
+			}
 			defAssignee := strArg(args, "assignee")
 			defWitness := strArg(args, "witness")
 			defWitnesses := strSliceArg(args, "witnesses")
@@ -175,6 +297,7 @@ func (e *Executor) dispatchTaskClaim(swarmID, callerConvID string, args map[stri
 			var swarmOrder []string
 			var preErrs []string
 			var firstPreErr error
+			wantUpstreamByTask := map[string]bool{}
 			for i := range wrap.Claims {
 				if !wrap.Claims[i].AllowMultiLease && defAllowMulti {
 					wrap.Claims[i].AllowMultiLease = true
@@ -205,11 +328,15 @@ func (e *Executor) dispatchTaskClaim(swarmID, callerConvID string, args map[stri
 					swarmOrder = append(swarmOrder, targetSID)
 				}
 				groups[targetSID] = append(groups[targetSID], wrap.Claims[i])
+				if itemIncludeUpstream[i] && wrap.Claims[i].TaskName != "" {
+					wantUpstreamByTask[targetSID+"\x00"+wrap.Claims[i].TaskName] = true
+				}
 			}
 			if len(swarmOrder) == 0 {
 				return nil, "", firstPreErr
 			}
 			combined := &swarm.ClaimBatchResult{Errors: preErrs}
+			claimedSwarmByName := map[string]string{}
 			for _, sid := range swarmOrder {
 				res, err := e.Swarms.ClaimTasksBatch(sid, callerConvID, groups[sid])
 				if err != nil {
@@ -218,10 +345,16 @@ func (e *Executor) dispatchTaskClaim(swarmID, callerConvID string, args map[stri
 					}
 					combined.Errors = append(combined.Errors, fmt.Sprintf("%s: %v", sid, err))
 					if res != nil {
+						for _, rec := range res.Claimed {
+							claimedSwarmByName[rec.Name] = sid
+						}
 						combined.Claimed = append(combined.Claimed, res.Claimed...)
 						combined.Errors = append(combined.Errors, res.Errors...)
 					}
 					continue
+				}
+				for _, rec := range res.Claimed {
+					claimedSwarmByName[rec.Name] = sid
 				}
 				combined.Claimed = append(combined.Claimed, res.Claimed...)
 				combined.Errors = append(combined.Errors, res.Errors...)
@@ -233,6 +366,23 @@ func (e *Executor) dispatchTaskClaim(swarmID, callerConvID string, args map[stri
 			txt := fmt.Sprintf("Batch claimed **%d** task(s): %s", len(combined.Claimed), strings.Join(parts, ", "))
 			if len(combined.Errors) > 0 {
 				txt += fmt.Sprintf("\nErrors (%d): %s", len(combined.Errors), strings.Join(combined.Errors, "; "))
+			}
+			if anyIncludeUpstream {
+				upstreamByTask := map[string][]ArtifactReadItem{}
+				for _, rec := range combined.Claimed {
+					sid := nonEmpty(claimedSwarmByName[rec.Name], swarmID)
+					if includeUpstream || wantUpstreamByTask[sid+"\x00"+rec.Name] || len(wantUpstreamByTask) == 0 {
+						items := e.collectUpstreamArtifacts(sid, rec)
+						upstreamByTask[rec.Name] = items
+						txt += formatUpstreamArtifactsSection(items)
+					}
+				}
+				return map[string]any{
+					"batch":              combined,
+					"claimed":            combined.Claimed,
+					"errors":             combined.Errors,
+					"upstream_artifacts": upstreamByTask,
+				}, txt, nil
 			}
 			return combined, txt, nil
 		}
@@ -266,7 +416,17 @@ func (e *Executor) dispatchTaskClaim(swarmID, callerConvID string, args map[stri
 		if strings.TrimSpace(rec.AcceptanceCriteria) != "" {
 			txt += fmt.Sprintf("\n- **Acceptance Criteria:** %s", rec.AcceptanceCriteria)
 		}
-		return res, txt + rec.VerificationInstructions() + rec.ModelGuide.Prompt(), nil
+		txt += rec.VerificationInstructions() + rec.ModelGuide.Prompt()
+		if includeUpstream {
+			items := e.collectUpstreamArtifacts(swarmID, rec)
+			txt += formatUpstreamArtifactsSection(items)
+			return map[string]any{
+				"claim":              res,
+				"task":               rec,
+				"upstream_artifacts": items,
+			}, txt, nil
+		}
+		return res, txt, nil
 	}
 
 	rec, err := e.Swarms.ClaimTask(req)
@@ -275,7 +435,16 @@ func (e *Executor) dispatchTaskClaim(swarmID, callerConvID string, args map[stri
 	}
 	txt := fmt.Sprintf("Claimed Nexum TaskLease for `%s` (gen=%d, worker=@%s, witness=@%s, protocol=`%.12s`)",
 		rec.Name, rec.Generation, rec.Assignee, strings.Join(rec.RequiredWitnesses, ",@"), rec.ProtocolID)
-	return rec, txt + rec.VerificationInstructions() + rec.ModelGuide.Prompt(), nil
+	txt += rec.VerificationInstructions() + rec.ModelGuide.Prompt()
+	if includeUpstream {
+		items := e.collectUpstreamArtifacts(swarmID, rec)
+		txt += formatUpstreamArtifactsSection(items)
+		return map[string]any{
+			"task":               rec,
+			"upstream_artifacts": items,
+		}, txt, nil
+	}
+	return rec, txt, nil
 }
 
 func (e *Executor) dispatchWorkReport(swarmID, callerConvID string, args map[string]any) (any, string, error) {

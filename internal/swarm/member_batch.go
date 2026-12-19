@@ -182,6 +182,13 @@ func (m *Manager) SpawnMemberBatch(ctx context.Context, req SpawnMemberBatchRequ
 	out := make([]*MemberRecord, count)
 	errs := make([]error, count)
 	sem := make(chan struct{}, 64)
+	batchReleased := false
+	ls.batchFlushDepth.Add(1)
+	defer func() {
+		if !batchReleased {
+			ls.batchFlushDepth.Add(-1)
+		}
+	}()
 	var wg sync.WaitGroup
 	for i := 0; i < count; i++ {
 		wg.Add(1)
@@ -275,6 +282,8 @@ func (m *Manager) SpawnMemberBatch(ctx context.Context, req SpawnMemberBatchRequ
 		}(i)
 	}
 	wg.Wait()
+	ls.batchFlushDepth.Add(-1)
+	batchReleased = true
 
 	var succeeded []*MemberRecord
 	var firstErr error
@@ -286,16 +295,28 @@ func (m *Manager) SpawnMemberBatch(ctx context.Context, req SpawnMemberBatchRequ
 			firstErr = errs[i]
 		}
 	}
-	if len(succeeded) > 0 {
-		ls.mu.Lock()
-		_ = ls.flushDirtyLocked()
-		ls.mu.Unlock()
-		m.syncActiveConvsIndex()
-	}
+	m.coalesceBatchFlush(ls, len(succeeded) > 0)
 	if firstErr != nil {
 		return succeeded, fmt.Errorf("spawned %d/%d members; first error: %w", len(succeeded), count, firstErr)
 	}
 	return succeeded, nil
+}
+
+// coalesceBatchFlush persists all dirty mutations accumulated during a batch
+// spawn in one off-lock SaveDirty pass serialized by per-swarm flushMu +
+// monotonic flushSeq, avoiding per-member or redundant full-snapshot flushes.
+func (m *Manager) coalesceBatchFlush(ls *liveSwarm, syncConvs bool) {
+	if ls == nil {
+		return
+	}
+	if ls.dirty.Load() || ls.flushPendingCount.Load() > 0 {
+		if err := ls.flushDirtyIfNeeded(true); err != nil && m != nil && !m.closing.Load() {
+			m.signalDirtyFlush()
+		}
+	}
+	if m != nil && (syncConvs || ls.idxDirty.Load()) {
+		m.syncActiveConvsIndex()
+	}
 }
 
 // SpawnMembersMixedRequest spawns a heterogeneous roster of verifiers, workers, and planners
@@ -496,6 +517,13 @@ func (m *Manager) SpawnMembersMixed(ctx context.Context, req SpawnMembersMixedRe
 	// Overlap all 3 spawn phases (LS cascade creation, worktree creation, and planner registration
 	// run concurrently), gating ONLY the commit step so verifiers are registered before explicit
 	// workers claim tasks, and explicit workers claim before pool workers enter AutoDispatch visibility.
+	batchReleased := false
+	ls.batchFlushDepth.Add(1)
+	defer func() {
+		if !batchReleased {
+			ls.batchFlushDepth.Add(-1)
+		}
+	}()
 	var phasesWG sync.WaitGroup
 	launchOverlapped := func(idxs []int, applyPool bool, gate <-chan struct{}, doneCh chan struct{}) {
 		if len(idxs) == 0 {
@@ -528,6 +556,8 @@ func (m *Manager) SpawnMembersMixed(ctx context.Context, req SpawnMembersMixedRe
 	launchOverlapped(explicitWorkerIdxs, true, verifiersDone, explicitDone)
 	launchOverlapped(poolWorkerIdxs, true, explicitDone, nil)
 	phasesWG.Wait()
+	ls.batchFlushDepth.Add(-1)
+	batchReleased = true
 
 	var succeeded []*MemberRecord
 	var firstErr error
@@ -539,12 +569,7 @@ func (m *Manager) SpawnMembersMixed(ctx context.Context, req SpawnMembersMixedRe
 			firstErr = errs[i]
 		}
 	}
-	if len(succeeded) > 0 {
-		ls.mu.Lock()
-		_ = ls.flushDirtyLocked()
-		ls.mu.Unlock()
-		m.syncActiveConvsIndex()
-	}
+	m.coalesceBatchFlush(ls, len(succeeded) > 0)
 	if firstErr != nil {
 		return succeeded, fmt.Errorf("spawned %d/%d mixed members; first error: %w", len(succeeded), len(req.Members), firstErr)
 	}

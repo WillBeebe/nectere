@@ -3,6 +3,7 @@ package hygiene
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -77,14 +78,38 @@ func DefaultScratchRoot(uid int) string {
 
 // defaultGoCacheDir mirrors `go env GOCACHE` without spawning go.
 func defaultGoCacheDir(home string) string {
-	if v := strings.TrimSpace(os.Getenv("GOCACHE")); v != "" && v != "off" {
-		return v
+	return defaultGoCacheDirWith(runtime.GOOS, home, os.Getenv, os.UserHomeDir, os.UserCacheDir)
+}
+
+func defaultGoCacheDirWith(
+	goos, home string,
+	getenv func(string) string,
+	userHomeDir, userCacheDir func() (string, error),
+) string {
+	if getenv != nil {
+		if v := strings.TrimSpace(getenv("GOCACHE")); v != "" && v != "off" {
+			return v
+		}
+		if v := strings.TrimSpace(getenv("XDG_CACHE_HOME")); v != "" {
+			return filepath.Join(v, "go-build")
+		}
 	}
-	if v := strings.TrimSpace(os.Getenv("XDG_CACHE_HOME")); v != "" {
-		return filepath.Join(v, "go-build")
+	sameAsEnvHome := home == ""
+	if !sameAsEnvHome && userHomeDir != nil {
+		if envHome, err := userHomeDir(); err == nil && strings.TrimSpace(envHome) != "" {
+			sameAsEnvHome = filepath.Clean(envHome) == filepath.Clean(home)
+		}
+	}
+	if sameAsEnvHome && userCacheDir != nil {
+		if uc, err := userCacheDir(); err == nil && strings.TrimSpace(uc) != "" {
+			return filepath.Join(uc, "go-build")
+		}
 	}
 	if home == "" {
 		return ""
+	}
+	if goos == "darwin" {
+		return filepath.Join(home, "Library", "Caches", "go-build")
 	}
 	return filepath.Join(home, ".cache", "go-build")
 }

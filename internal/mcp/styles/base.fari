@@ -1,0 +1,856 @@
+fari 4
+export stylesheet mcp_base
+
+rule ":root"
+  token fb_bg_primary = "#ffffff"
+  token fb_bg_secondary = "#f6f8fa"
+  token fb_bg_tertiary = "#eef1f5"
+  token fb_text_primary = "#1f2328"
+  token fb_text_secondary = "#59636e"
+  token fb_text_tertiary = "#6e7781"
+  token fb_border_primary = "#d0d7de"
+  token fb_border_secondary = "#e2e8f0"
+  token fb_ok_bg = "#e6f4ea"
+  token fb_ok_fg = "#15803d"
+  token fb_ok_bd = "#81c995"
+  token fb_warn_bg = "#fef7e0"
+  token fb_warn_fg = "#b45309"
+  token fb_warn_bd = "#f6c95b"
+  token fb_err_bg = "#fce8e6"
+  token fb_err_fg = "#c5221f"
+  token fb_err_bd = "#f28b82"
+  token fb_info_bg = "#e8f0fe"
+  token fb_info_fg = "#1d4ed8"
+  token fb_info_bd = "#8ab4f8"
+  token fb_sealed_bg = "#f3e8fd"
+  token fb_sealed_fg = "#7e22ce"
+  token fb_sealed_bd = "#c084fc"
+  token c_bg1 = "var(--color-background-primary,var(--fb-bg-primary))"
+  token c_bg2 = "var(--color-background-secondary,var(--fb-bg-secondary))"
+  token c_bg3 = "var(--color-background-tertiary,var(--fb-bg-tertiary))"
+  token c_fg1 = "var(--color-text-primary,var(--fb-text-primary))"
+  token c_fg2 = "var(--color-text-secondary,var(--fb-text-secondary))"
+  token c_fg3 = "var(--color-text-tertiary,var(--fb-text-tertiary))"
+  token c_bd1 = "var(--color-border-primary,var(--fb-border-primary))"
+  token c_bd2 = "var(--color-border-secondary,var(--fb-border-secondary))"
+  token c_ok = "var(--color-text-success,var(--fb-ok-fg))"
+  token c_warn = "var(--color-text-warning,var(--fb-warn-fg))"
+  token c_err = "var(--color-text-danger,var(--fb-err-fg))"
+  token c_info = "var(--color-text-info,var(--fb-info-fg))"
+  token c_mono = "var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace)"
+  token c_sans = "var(--font-sans,system-ui,-apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,sans-serif)"
+end
+
+media "(prefers-color-scheme: dark)"
+  rule ":root:not([data-theme=\"light\"])"
+    token fb_bg_primary = "#111318"
+    token fb_bg_secondary = "#161a23"
+    token fb_bg_tertiary = "#1f2430"
+    token fb_text_primary = "#e8eaed"
+    token fb_text_secondary = "#9aa0a6"
+    token fb_text_tertiary = "#80868b"
+    token fb_border_primary = "#2d3444"
+    token fb_border_secondary = "#242a37"
+    token fb_ok_bg = "#132a1c"
+    token fb_ok_fg = "#22c55e"
+    token fb_ok_bd = "#2e6b40"
+    token fb_warn_bg = "#2b2110"
+    token fb_warn_fg = "#f59e0b"
+    token fb_warn_bd = "#6b4e16"
+    token fb_err_bg = "#2e1717"
+    token fb_err_fg = "#ef4444"
+    token fb_err_bd = "#6e2b27"
+    token fb_info_bg = "#16243a"
+    token fb_info_fg = "#4f8cff"
+    token fb_info_bd = "#2b4c7e"
+    token fb_sealed_bg = "#241736"
+    token fb_sealed_fg = "#a855f7"
+    token fb_sealed_bd = "#582f8c"
+  end
+end
+
+rule ":root[data-theme=\"dark\"]"
+  token fb_bg_primary = "#111318"
+  token fb_bg_secondary = "#161a23"
+  token fb_bg_tertiary = "#1f2430"
+  token fb_text_primary = "#e8eaed"
+  token fb_text_secondary = "#9aa0a6"
+  token fb_text_tertiary = "#80868b"
+  token fb_border_primary = "#2d3444"
+  token fb_border_secondary = "#242a37"
+  token fb_ok_bg = "#132a1c"
+  token fb_ok_fg = "#22c55e"
+  token fb_ok_bd = "#2e6b40"
+  token fb_warn_bg = "#2b2110"
+  token fb_warn_fg = "#f59e0b"
+  token fb_warn_bd = "#6b4e16"
+  token fb_err_bg = "#2e1717"
+  token fb_err_fg = "#ef4444"
+  token fb_err_bd = "#6e2b27"
+  token fb_info_bg = "#16243a"
+  token fb_info_fg = "#4f8cff"
+  token fb_info_bd = "#2b4c7e"
+  token fb_sealed_bg = "#241736"
+  token fb_sealed_fg = "#a855f7"
+  token fb_sealed_bd = "#582f8c"
+end
+
+rule "*, *::before, *::after"
+  box_sizing = "border-box"
+end
+
+rule "html, body"
+  margin = "0"
+  padding = "0"
+  font_size = "13px"
+  line_height = "1.4"
+  background = "var(--c-bg1)"
+  color = "var(--c-fg1)"
+  font_family = "var(--c-sans)"
+end
+
+rule "#app"
+  padding = "var(--sa-top,0px) var(--sa-right,0px) var(--sa-bottom,0px) var(--sa-left,0px)"
+  display = "flex"
+  flex_direction = "column"
+  gap = "0"
+  min_height = "0"
+end
+
+rule ".hdr, .row-top, .actions"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "8px"
+  flex_wrap = "wrap"
+end
+
+rule ".hdr"
+  align_items = "flex-start"
+end
+
+rule ".hdr-title"
+  font_size = "15px"
+  font_weight = "var(--font-weight-semibold,600)"
+  margin = "0"
+  word_break = "break-word"
+end
+
+rule ".meta-row, .btn-group"
+  display = "flex"
+  flex_wrap = "wrap"
+  gap = "5px"
+  align_items = "center"
+  font_size = "12px"
+  color = "var(--c-fg2)"
+end
+
+rule ".btn-group"
+  gap = "6px"
+end
+
+rule ".mono"
+  font_family = "var(--c-mono)"
+  font_size = "12px"
+end
+
+rule ".tnum"
+  font_variant_numeric = "tabular-nums"
+end
+
+rule ".pill"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "4px"
+  padding = "1px 8px"
+  font_size = "12px"
+  white_space = "nowrap"
+  border_radius = "var(--border-radius-full,999px)"
+  font_weight = "var(--font-weight-semibold,600)"
+  border = "1px solid var(--c-bd2)"
+  background = "color-mix(in srgb,var(--c-fg2) 10%,transparent)"
+  color = "var(--c-fg2)"
+end
+
+rule ".pill-ok"
+  background = "color-mix(in srgb,#22c55e 14%,transparent)"
+  color = "var(--c-ok)"
+  border_color = "color-mix(in srgb,#22c55e 36%,transparent)"
+end
+
+rule ".pill-warn"
+  background = "color-mix(in srgb,#f59e0b 15%,transparent)"
+  color = "var(--c-warn)"
+  border_color = "color-mix(in srgb,#f59e0b 38%,transparent)"
+end
+
+rule ".pill-err, .alert-box.err"
+  background = "color-mix(in srgb,#ef4444 15%,transparent)"
+  color = "var(--c-err)"
+  border_color = "color-mix(in srgb,#ef4444 38%,transparent)"
+end
+
+rule ".pill-info"
+  background = "color-mix(in srgb,#4f8cff 15%,transparent)"
+  color = "var(--c-info)"
+  border_color = "color-mix(in srgb,#4f8cff 38%,transparent)"
+end
+
+rule ".pill-sealed"
+  background = "color-mix(in srgb,#a855f7 15%,transparent)"
+  color = "var(--fb-sealed-fg)"
+  border_color = "color-mix(in srgb,#a855f7 38%,transparent)"
+end
+
+rule ":root[data-display-mode=\"fullscreen\"] .list-scroll, :root[data-display-mode=\"fullscreen\"] .peer-list, :root[data-display-mode=\"fullscreen\"] .graph-viewport"
+  max_height = "none"
+end
+
+rule ".alert-box"
+  background = "color-mix(in srgb,#f59e0b 12%,transparent)"
+  border = "1px solid color-mix(in srgb,#f59e0b 38%,transparent)"
+  color = "var(--c-warn)"
+  border_radius = "var(--border-radius-sm,6px)"
+  padding = "6px 9px"
+  font_size = "12px"
+  display = "flex"
+  flex_direction = "column"
+  gap = "3px"
+end
+
+rule ".text-fallback"
+  background = "var(--c-bg2)"
+  border = "1px solid var(--c-bd2)"
+  border_radius = "var(--border-radius-sm,6px)"
+  padding = "8px 10px"
+  font_size = "12px"
+  white_space = "pre-wrap"
+  word_break = "break-word"
+  margin = "0"
+end
+
+rule "button, select.policy-select"
+  font_family = "inherit"
+  font_size = "12px"
+  font_weight = "var(--font-weight-medium,500)"
+  line_height = "1.25"
+  padding = "5px 10px"
+  cursor = "pointer"
+  border_radius = "var(--border-radius-sm,6px)"
+  border = "1px solid var(--c-bd1)"
+  background = "var(--c-bg2)"
+  color = "var(--c-fg1)"
+end
+
+rule "select.policy-select"
+  padding = "3px 8px"
+end
+
+rule "button:hover:not(:disabled)"
+  background = "var(--c-bg3)"
+end
+
+rule "button:focus-visible, select.policy-select:focus-visible"
+  outline = "2px solid #4f8cff"
+  outline_offset = "1px"
+end
+
+rule "button.primary"
+  background = "color-mix(in srgb,#4f8cff 15%,transparent)"
+  color = "var(--c-info)"
+  border_color = "color-mix(in srgb,#4f8cff 38%,transparent)"
+  font_weight = "var(--font-weight-semibold,600)"
+end
+
+rule "button.primary:hover:not(:disabled)"
+  background = "color-mix(in srgb,#4f8cff 24%,transparent)"
+end
+
+rule "button:disabled"
+  opacity = ".6"
+  cursor = "default"
+end
+
+rule "button[hidden]"
+  display = "none"
+end
+
+rule ".status-note"
+  font_size = "12px"
+  color = "var(--c-fg2)"
+end
+
+rule ".nc-card, .swarm-card"
+  background = "var(--c-bg2)"
+  border = "1px solid var(--c-bd2)"
+  border_radius = "var(--border-radius-lg,12px)"
+  overflow = "hidden"
+  display = "flex"
+  flex_direction = "column"
+end
+
+rule ".nc-header, .sc-header"
+  padding = "11px 14px"
+  display = "flex"
+  flex_direction = "column"
+  gap = "9px"
+end
+
+rule ".nc-header-top, .sc-header-top"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "10px"
+  flex_wrap = "wrap"
+end
+
+rule ".nc-header-left, .sc-header-left"
+  display = "flex"
+  align_items = "center"
+  gap = "10px"
+  min_width = "0"
+  flex = "1 1 240px"
+end
+
+rule ".nc-ring-btn, .sc-ring-btn"
+  padding = "0"
+  border = "none"
+  background = "transparent"
+  display = "inline-flex"
+  align_items = "center"
+  justify_content = "center"
+  border_radius = "999px"
+  flex_shrink = "0"
+end
+
+rule ".nc-ring-btn:hover, .sc-ring-btn:hover"
+  background = "transparent"
+  opacity = ".88"
+end
+
+rule ".nc-title-block, .sc-title-block"
+  display = "flex"
+  flex_direction = "column"
+  gap = "3px"
+  min_width = "0"
+  flex = "1"
+end
+
+rule ".nc-title-row, .sc-title-row"
+  display = "flex"
+  align_items = "center"
+  gap = "7px"
+  flex_wrap = "wrap"
+  min_width = "0"
+end
+
+rule ".nc-header-actions, .sc-header-actions"
+  display = "flex"
+  align_items = "center"
+  justify_content = "flex-end"
+  gap = "6px"
+  flex_shrink = "0"
+  margin_left = "auto"
+end
+
+media "(max-width: 520px)"
+  rule ".sc-header-actions"
+    flex = "1 1 100%"
+    justify_content = "flex-end"
+  end
+  rule ".sc-header-actions .live-btn"
+    margin_right = "auto"
+  end
+end
+
+rule ".ghost-btn"
+  border_color = "transparent"
+  background = "transparent"
+  color = "var(--c-fg2)"
+  padding = "5px 9px"
+end
+
+rule ".ghost-btn:hover:not(:disabled)"
+  color = "var(--c-fg1)"
+  background = "var(--c-bg3)"
+end
+
+rule ".h-metrics"
+  display = "flex"
+  flex_wrap = "wrap"
+  align_items = "center"
+  gap = "0"
+  row_gap = "3px"
+  font_size = "12px"
+  font_variant_numeric = "tabular-nums"
+  color = "var(--c-fg2)"
+end
+
+rule ".h-metrics>span, .h-metrics>button"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "4px"
+  padding = "0 8px"
+  border_right = "1px solid var(--c-bd1)"
+  white_space = "nowrap"
+end
+
+rule ".h-metrics>:first-child"
+  padding_left = "0"
+end
+
+rule ".h-metrics>:last-child"
+  border_right = "none"
+  padding_right = "0"
+end
+
+rule ".m-ok"
+  color = "var(--c-ok)"
+  font_weight = "600"
+end
+
+rule ".m-active"
+  color = "var(--c-info)"
+  font_weight = "600"
+end
+
+rule ".m-warn"
+  color = "var(--c-warn)"
+  font_weight = "600"
+end
+
+rule ".m-err"
+  color = "var(--c-err)"
+  font_weight = "600"
+end
+
+rule ".m-sealed"
+  color = "var(--fb-sealed-fg)"
+  font_weight = "600"
+end
+
+rule ".v-sep"
+  display = "inline-block"
+  width = "1px"
+  height = "11px"
+  flex_shrink = "0"
+  background = "var(--c-bd1)"
+  opacity = ".72"
+end
+
+rule ".glass-pill"
+  pointer_events = "auto"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "4px"
+  padding = "3px 5px"
+  border_radius = "8px"
+  background = "var(--c-bg2)"
+  border = "1px solid var(--c-bd1)"
+end
+
+rule ".seg-btn"
+  padding = "3px 7px"
+  font_size = "12px"
+  border = "1px solid transparent"
+  border_radius = "5px"
+  background = "transparent"
+  color = "var(--c-fg2)"
+end
+
+rule ".seg-btn:hover:not(:disabled)"
+  color = "var(--c-fg1)"
+  background = "var(--c-bg3)"
+end
+
+rule ".seg-btn.is-active"
+  background = "var(--c-bg1)"
+  color = "var(--c-fg1)"
+  border_color = "var(--c-bd2)"
+  font_weight = "var(--font-weight-semibold,600)"
+end
+
+rule ".mini-btn"
+  padding = "3px 7px"
+  font_size = "12px"
+  line_height = "1.2"
+end
+
+rule ".live-btn"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "5px"
+  padding = "3px 8px"
+  font_size = "12px"
+  border_color = "var(--c-bd2)"
+  background = "var(--c-bg2)"
+  color = "var(--c-fg2)"
+  border_radius = "999px"
+end
+
+rule ".live-btn:hover:not(:disabled)"
+  background = "var(--c-bg3)"
+  color = "var(--c-fg1)"
+  border_color = "color-mix(in srgb,#22c55e 45%,var(--c-bd1))"
+end
+
+rule ".live-dot"
+  width = "7px"
+  height = "7px"
+  border_radius = "999px"
+  display = "inline-block"
+  flex_shrink = "0"
+  background = "var(--c-fg3)"
+end
+
+rule ".live-dot.is-live"
+  background = "#22c55e"
+  box_shadow = "0 0 0 2px color-mix(in srgb,#22c55e 22%,transparent)"
+  animation = "scPulse 2.1s ease-in-out infinite"
+end
+
+rule ".live-dot.is-syncing"
+  background = "#4f8cff"
+  box_shadow = "0 0 0 2px color-mix(in srgb,#4f8cff 22%,transparent)"
+  animation = "scPulse .8s ease-in-out infinite"
+end
+
+keyframes "scPulse"
+  stop "0%, 100%"
+    opacity = "1"
+  end
+  stop "50%"
+    opacity = ".38"
+  end
+end
+
+rule ".step-bar"
+  display = "grid"
+  gap = "4px"
+  width = "100%"
+  box_sizing = "border-box"
+end
+
+rule ".step-bar:is([data-progress-style=\"studio\"], [data-progress-style=\"breakout\"], [data-progress-style=\"equalizer\"], [data-progress-style=\"hatch\"])"
+  background = "color-mix(in srgb,var(--c-fg1) 5%,var(--c-bg1))"
+  border = "1px solid color-mix(in srgb,var(--c-fg1) 12%,transparent)"
+  border_radius = "6px"
+  padding = "5px 6px"
+  box_shadow = "inset 0 1px 2px color-mix(in srgb,#000 24%,transparent)"
+end
+
+rule ".step-seg"
+  height = "6px"
+  width = "100%"
+  padding = "0"
+  border = "none"
+  border_radius = "2px"
+  position = "relative"
+  overflow = "hidden"
+  display = "block"
+  background = "color-mix(in srgb,var(--c-fg1) 9%,var(--c-bg1))"
+  transition = "opacity 120ms ease"
+end
+
+rule "button.step-seg:hover"
+  opacity = ".88"
+end
+
+rule ".step-seg.is-selected"
+  outline = "2px solid var(--c-fg1)"
+  outline_offset = "1px"
+end
+
+rule ".step-bar:is([data-progress-style=\"studio\"], [data-progress-style=\"breakout\"], [data-progress-style=\"hatch\"]) .step-seg.is-done"
+  background = "#22c55e"
+  box_shadow = "inset 0 1px 0 rgba(255,255,255,.34),0 0 5px rgba(34,197,94,.42)"
+end
+
+rule ".step-bar[data-progress-style=\"breakout\"] .step-seg.is-running"
+  background = "color-mix(in srgb,#4f8cff 82%,var(--c-bg1))"
+  box_shadow = "inset 0 1px 0 rgba(255,255,255,.34),0 0 8px rgba(56,189,248,.55)"
+end
+
+rule ".step-bar:is([data-progress-style=\"studio\"], [data-progress-style=\"hatch\"]) .step-seg.is-running"
+  background_image = "repeating-linear-gradient(-55deg,#4f8cff 0 4px,color-mix(in srgb,#38bdf8 42%,var(--c-bg1)) 4px 8px)"
+  background_size = "16px 16px"
+  animation = "psHatch 1.25s linear infinite"
+  box_shadow = "inset 0 1px 0 rgba(255,255,255,.32),0 0 8px rgba(56,189,248,.58)"
+end
+
+rule ".step-bar:is([data-progress-style=\"breakout\"], [data-progress-style=\"hatch\"]) .step-seg.is-blocked"
+  background = "#f59e0b"
+  box_shadow = "inset 0 1px 0 rgba(255,255,255,.32)"
+end
+
+rule ".step-bar[data-progress-style=\"studio\"] .step-seg.is-blocked"
+  border = "1px solid #f59e0b"
+  background = "repeating-linear-gradient(-45deg,rgba(245,158,11,.2) 0 2.5px,#f59e0b 2.5px 4px)"
+end
+
+rule ".step-bar .step-seg.is-failed"
+  background = "#ef4444"
+end
+
+rule ".step-bar:not([data-progress-style=\"equalizer\"]) .step-seg.is-skipped"
+  border = "none"
+  background = "color-mix(in srgb,var(--c-fg3) 56%,var(--c-bg1))"
+  box_shadow = "inset 0 1px 0 rgba(255,255,255,.18)"
+end
+
+rule ".ps-ball"
+  position = "absolute"
+  top = "50%"
+  left = "4%"
+  transform = "translate3d(0,-50%,0)"
+  width = "7px"
+  height = "3.5px"
+  border_radius = "999px"
+  background = "#fff"
+  box_shadow = "0 0 6px #fff,0 0 10px #38bdf8"
+  animation = "psBounce 1.55s ease-in-out infinite"
+end
+
+rule ".step-bar[data-progress-style=\"pulse\"] .step-seg"
+  height = "7px"
+  border = "1px solid color-mix(in srgb,var(--c-fg1) 16%,transparent)"
+end
+
+rule ".step-bar[data-progress-style=\"pulse\"] .step-seg.is-done"
+  border = "none"
+  background = "#22c55e"
+  box_shadow = "inset 0 1px 0 rgba(255,255,255,.34)"
+end
+
+rule ".step-bar[data-progress-style=\"pulse\"] .step-seg.is-running"
+  border_color = "#4f8cff"
+  background = "color-mix(in srgb,#4f8cff 20%,var(--c-bg1))"
+  box_shadow = "0 0 6px rgba(56,189,248,.35)"
+end
+
+rule ".step-bar[data-progress-style=\"pulse\"] .step-seg:is(.is-blocked, .is-failed)"
+  border = "none"
+  background = "transparent"
+  display = "flex"
+  align_items = "center"
+  gap = "2px"
+  overflow = "visible"
+end
+
+rule ".ps-pip"
+  flex = "1"
+  height = "5px"
+  border_radius = "1.5px"
+  background = "#f59e0b"
+  box_shadow = "inset 0 1px 0 rgba(255,255,255,.32)"
+end
+
+rule ".step-seg.is-failed .ps-pip"
+  background = "#ef4444"
+end
+
+rule ".ps-orb"
+  position = "absolute"
+  top = "50%"
+  left = "2px"
+  transform = "translate3d(0,-50%,0)"
+  width = "5px"
+  height = "5px"
+  border_radius = "999px"
+  background = "#38bdf8"
+  box_shadow = "0 0 7px #38bdf8,0 0 3px #fff"
+  animation = "psOrb 1.45s cubic-bezier(.45,.05,.55,.95) infinite"
+end
+
+rule ".step-bar[data-progress-style=\"equalizer\"] .step-seg"
+  height = "13px"
+  background = "transparent"
+  box_shadow = "none"
+  display = "flex"
+  flex_direction = "column"
+  justify_content = "flex-end"
+  gap = "2px"
+  overflow = "visible"
+end
+
+rule ".ps-eq-p1, .ps-eq-p2, .ps-eq-p3"
+  display = "block"
+  width = "100%"
+  height = "3px"
+  border_radius = "1px"
+  background = "color-mix(in srgb,var(--c-fg1) 8%,var(--c-bg1))"
+end
+
+rule ".step-seg.is-done :is(.ps-eq-p1, .ps-eq-p2, .ps-eq-p3)"
+  background = "#22c55e"
+end
+
+rule ".step-seg.is-done .ps-eq-p3"
+  box_shadow = "0 0 4px rgba(34,197,94,.55)"
+end
+
+rule ".step-seg.is-blocked :is(.ps-eq-p1, .ps-eq-p2)"
+  background = "#f59e0b"
+end
+
+rule ".step-seg.is-failed :is(.ps-eq-p1, .ps-eq-p2, .ps-eq-p3)"
+  background = "#ef4444"
+end
+
+rule ".step-seg.is-failed .ps-eq-p3"
+  box_shadow = "0 0 4px rgba(239,68,68,.48)"
+end
+
+rule ".step-seg.is-skipped :is(.ps-eq-p1, .ps-eq-p2, .ps-eq-p3)"
+  background = "color-mix(in srgb,var(--c-fg3) 62%,var(--c-bg1))"
+end
+
+rule ".step-seg.is-running .ps-eq-p1"
+  background = "#4f8cff"
+end
+
+rule ".step-seg.is-running .ps-eq-p2"
+  background = "#4f8cff"
+  animation = "psEq2 1.5s ease-in-out infinite"
+end
+
+rule ".step-seg.is-running .ps-eq-p3"
+  background = "#38bdf8"
+  box_shadow = "0 0 5px #38bdf8"
+  animation = "psEq3 1.5s ease-in-out infinite"
+end
+
+rule ".step-bar[data-progress-style=\"charge\"] .step-seg"
+  height = "7px"
+  border = "1px solid color-mix(in srgb,var(--c-fg1) 16%,transparent)"
+end
+
+rule ".step-bar[data-progress-style=\"charge\"] .step-seg.is-done"
+  border = "none"
+  background = "#22c55e"
+  box_shadow = "inset 0 1px 0 rgba(255,255,255,.34)"
+end
+
+rule ".step-bar[data-progress-style=\"charge\"] .step-seg.is-running"
+  border_color = "#4f8cff"
+  padding = "1px"
+  display = "grid"
+  grid_template_columns = "repeat(3,minmax(0,1fr))"
+  gap = "1.5px"
+end
+
+rule ".ps-chg-1, .ps-chg-2, .ps-chg-3"
+  display = "block"
+  height = "100%"
+  border_radius = "1px"
+end
+
+rule ".ps-chg-1"
+  background = "#4f8cff"
+  animation = "psChg1 2s steps(1) infinite"
+end
+
+rule ".ps-chg-2"
+  background = "#38bdf8"
+  animation = "psChg2 2s steps(1) infinite"
+end
+
+rule ".ps-chg-3"
+  background = "#fff"
+  animation = "psChg3 2s steps(1) infinite"
+end
+
+rule ".step-bar[data-progress-style=\"charge\"] .step-seg.is-blocked"
+  border_color = "#f59e0b"
+  background = "repeating-linear-gradient(-45deg,transparent 0 2px,rgba(245,158,11,.7) 2px 3.5px)"
+end
+
+keyframes "psBounce"
+  stop "0%, 100%"
+    transform = "translate3d(0,-50%,0)"
+    opacity = ".9"
+  end
+  stop "50%"
+    transform = "translate3d(160%,-50%,0)"
+    opacity = "1"
+  end
+end
+
+keyframes "psOrb"
+  stop "0%, 100%"
+    transform = "translate3d(0,-50%,0)"
+    opacity = ".85"
+  end
+  stop "50%"
+    transform = "translate3d(180%,-50%,0)"
+    opacity = "1"
+  end
+end
+
+keyframes "psHatch"
+  stop "from"
+    opacity = ".78"
+  end
+  stop "to"
+    opacity = "1"
+  end
+end
+
+keyframes "psEq2"
+  stop "0%, 100%"
+    opacity = ".2"
+  end
+  stop "35%, 75%"
+    opacity = "1"
+  end
+end
+
+keyframes "psEq3"
+  stop "0%, 30%, 100%"
+    opacity = ".14"
+  end
+  stop "55%, 75%"
+    opacity = "1"
+  end
+end
+
+keyframes "psChg1"
+  stop "0%, 15%"
+    opacity = ".25"
+  end
+  stop "25%, 100%"
+    opacity = "1"
+  end
+end
+
+keyframes "psChg2"
+  stop "0%, 40%"
+    opacity = ".2"
+  end
+  stop "55%, 95%"
+    opacity = "1"
+  end
+  stop "100%"
+    opacity = ".2"
+  end
+end
+
+keyframes "psChg3"
+  stop "0%, 68%"
+    opacity = ".15"
+  end
+  stop "82%, 95%"
+    opacity = "1"
+  end
+  stop "100%"
+    opacity = ".15"
+  end
+end
+
+rule ".stripe-card"
+  content_visibility = "auto"
+  contain_intrinsic_size = "auto 56px"
+  contain = "layout style paint"
+end
+
+end

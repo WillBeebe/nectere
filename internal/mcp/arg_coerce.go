@@ -52,7 +52,7 @@ func schemaForTool(name string) map[string]any {
 		m := make(map[string]map[string]any, len(defs))
 		for _, d := range defs {
 			if d.Name != "" && d.InputSchema != nil {
-				m[d.Name] = d.InputSchema
+				m[d.Name] = ResolveSchemaNode(d.InputSchema, d.InputSchema)
 			}
 		}
 		toolSchemasMap = m
@@ -71,6 +71,7 @@ func isTrimmedIdentifierKey(k string) bool {
 		"role", "agent", "required_agent", "reserve_for_agent",
 		"gate_id", "source_gate_id", "target_gate_id", "id",
 		"domain", "channel", "thread_id", "slot", "digest", "ws_key",
+		"session", "reply_to", "decision",
 		"event_id", "fork_from", "comlink_peer", "action", "outcome",
 		"verdict", "position", "privacy", "ballot_mode", "dissent_policy",
 		"cost_tier", "permission_policy", "path_lease_mode",
@@ -370,12 +371,170 @@ func coerceObjectProps(toolName string, m map[string]any, schema map[string]any,
 // coerceObjectPropsCOW validates/coerces properties of m. When copyOnWrite is true
 // (used for nested objects), m is not cloned or mutated unless a property value
 // actually changes; when copyOnWrite is false (top-level args), m is mutated in place.
+func isAdditionalPropertiesFalse(schema map[string]any) bool {
+	if schema == nil {
+		return false
+	}
+	addBool, ok := schema["additionalProperties"].(bool)
+	return ok && !addBool
+}
+
+func objectDisallowsUnknownProps(schema map[string]any, props map[string]any, hasAddSchema bool) bool {
+	if schema == nil || hasAddSchema {
+		return false
+	}
+	if addBool, ok := schema["additionalProperties"].(bool); ok {
+		return !addBool
+	}
+	return props != nil
+}
+
+func isAllowedNonSchemaTopKey(toolName, basePath, k string, m map[string]any) bool {
+	if basePath != "" {
+		return false
+	}
+	switch k {
+	case "caller_conv_id", "root_conv_id", "workspace_uris":
+		return true
+	case "set_ui_prefs":
+		return toolName == "nex_swarm_status" || toolName == "nex_federation_peers" || toolName == "nex_proof_export"
+	}
+	if toolName == "nex_wait" {
+		switch k {
+		case "tool_name", "task_name", "content":
+			return strArg(m, k) != ""
+		case "arguments":
+			return strArg(m, "tool_name") != "" || strArg(m, "task_name") != "" || strArg(m, "content") != ""
+		}
+	}
+	return false
+}
+
+var (
+	compatIntSchema    = map[string]any{"type": "integer"}
+	compatStrSchema    = map[string]any{"type": "string"}
+	compatStrArrSchema = map[string]any{"type": "array", "items": map[string]any{"type": "string"}}
+)
+
+func resolvePropSchemaForKey(toolName, basePath, k string, props map[string]any) map[string]any {
+	if props == nil {
+		return nil
+	}
+	if propSchema, ok := props[k].(map[string]any); ok {
+		return propSchema
+	}
+	if toolName == "nex_task_create" && (basePath == "" || strings.HasPrefix(basePath, ".tasks.")) {
+		switch k {
+		case "witness_count":
+			return compatIntSchema
+		case "scope":
+			return compatStrSchema
+		case "failure_outputs":
+			return compatStrArrSchema
+		}
+	}
+	if toolName == "nex_compute" && basePath == "" && k == "swarm_id" {
+		return compatStrSchema
+	}
+	if basePath == "" {
+		switch toolName {
+		case "nex_swarm_init":
+			switch k {
+			case "recursion":
+				if propSchema, ok := props["recursion_policy"].(map[string]any); ok {
+					return propSchema
+				}
+			case "budget":
+				if propSchema, ok := props["tree_budget"].(map[string]any); ok {
+					return propSchema
+				}
+			}
+		case "nex_blackboard_query":
+			if k == "file_prefix" {
+				if propSchema, ok := props["file"].(map[string]any); ok {
+					return propSchema
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func levenshteinDistance(a, b string) int {
+	ra := []rune(a)
+	rb := []rune(b)
+	if len(ra) == 0 {
+		return len(rb)
+	}
+	if len(rb) == 0 {
+		return len(ra)
+	}
+	if len(ra) < len(rb) {
+		ra, rb = rb, ra
+	}
+	prev := make([]int, len(rb)+1)
+	curr := make([]int, len(rb)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(ra); i++ {
+		curr[0] = i
+		for j := 1; j <= len(rb); j++ {
+			cost := 0
+			if ra[i-1] != rb[j-1] {
+				cost = 1
+			}
+			del := prev[j] + 1
+			ins := curr[j-1] + 1
+			sub := prev[j-1] + cost
+			curr[j] = min(del, min(ins, sub))
+		}
+		prev, curr = curr, prev
+	}
+	return prev[len(rb)]
+}
+
+func unknownKeyHint(unknown, path string, props map[string]any) string {
+	if len(props) == 0 {
+		return fmt.Sprintf("remove unexpected field %q at %s (additionalProperties: false)", unknown, path)
+	}
+	keys := make([]string, 0, len(props))
+	for k := range props {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	lowerUnknown := strings.ToLower(unknown)
+	bestKey := ""
+	bestDist := math.MaxInt
+	for _, k := range keys {
+		d := levenshteinDistance(lowerUnknown, strings.ToLower(k))
+		if d < bestDist {
+			bestDist = d
+			bestKey = k
+		}
+	}
+	maxLen := max(len([]rune(lowerUnknown)), len([]rune(bestKey)))
+	maxDist := max(1, min(3, maxLen/2))
+	if bestKey != "" && bestDist <= maxDist && bestDist < maxLen {
+		return fmt.Sprintf("unknown field %q; did you mean %q?", unknown, bestKey)
+	}
+	sample := keys
+	suffix := ""
+	if len(sample) > 8 {
+		sample = sample[:8]
+		suffix = ", ..."
+	}
+	return fmt.Sprintf("unknown field %q (additionalProperties: false); allowed fields: %s%s", unknown, strings.Join(sample, ", "), suffix)
+}
+
 func coerceObjectPropsCOW(toolName string, m map[string]any, schema map[string]any, basePath string, copyOnWrite bool, note func(string), issues *[]ArgSchemaIssue) (map[string]any, bool) {
 	if m == nil || schema == nil {
 		return m, false
 	}
 	props, _ := schema["properties"].(map[string]any)
 	addProps, hasAddProps := schema["additionalProperties"].(map[string]any)
+	disallowUnknown := objectDisallowsUnknownProps(schema, props, hasAddProps)
 
 	target := m
 	changedAny := false
@@ -389,19 +548,33 @@ func coerceObjectPropsCOW(toolName string, m map[string]any, schema map[string]a
 	}
 
 	for k, val := range m {
-		if strings.HasPrefix(k, "_") || val == nil {
+		if strings.HasPrefix(k, "_") {
+			continue
+		}
+		if isAllowedNonSchemaTopKey(toolName, basePath, k, m) {
 			continue
 		}
 		path := basePath + "." + k
-		var propSchema map[string]any
-		if props != nil {
-			propSchema, _ = props[k].(map[string]any)
-		}
+		propSchema := resolvePropSchemaForKey(toolName, basePath, k, props)
 		if propSchema == nil && hasAddProps {
 			propSchema = addProps
 		}
 		if propSchema == nil {
-			// Unknown keys are preserved for tool-level handlers (e.g. nex_wait wrong-tool check).
+			if disallowUnknown {
+				expected := "known property"
+				if len(props) == 0 {
+					expected = "no additional properties"
+				}
+				*issues = append(*issues, ArgSchemaIssue{
+					Path:     path,
+					Expected: expected,
+					Got:      fmt.Sprintf("unknown key %q", k),
+					Hint:     unknownKeyHint(k, path, props),
+				})
+			}
+			continue
+		}
+		if val == nil {
 			continue
 		}
 		if shouldOmitEmptyArrayForObjectProp(k, val, propSchema) {
@@ -524,7 +697,28 @@ func coerceOneOfTracked(toolName, key string, val any, variants []any, path stri
 	return val, false, false
 }
 
+func isStrictRawStringField(toolName, key string) bool {
+	return (toolName == "nex_fari" && key == "text") ||
+		(toolName == "nex_codex" && key == "value")
+}
+
 func coerceStringTracked(toolName, key string, val any, path string, note func(string), issues *[]ArgSchemaIssue) (any, bool, bool) {
+	if isStrictRawStringField(toolName, key) {
+		if s, ok := val.(string); ok {
+			return s, true, false
+		}
+		hint := fmt.Sprintf("pass a plain UTF-8 string for %s", path)
+		if toolName == "nex_codex" && key == "value" {
+			hint = "pass a UTF-8 string of 1–8192 bytes for .value"
+		}
+		*issues = append(*issues, ArgSchemaIssue{
+			Path:     path,
+			Expected: "string",
+			Got:      describeArgValue(val),
+			Hint:     hint,
+		})
+		return val, false, false
+	}
 	isSlot := key == "slot" || strings.HasSuffix(path, ".slot")
 	switch x := val.(type) {
 	case string:
@@ -746,7 +940,97 @@ func coerceBooleanTracked(key string, val any, path string, note func(string), i
 	return val, false, false
 }
 
+func isStrictRawTokensField(toolName, key string) bool {
+	return toolName == "nex_fari" && key == "tokens"
+}
+
+func parseStrictFariToken(el any) (int64, bool) {
+	switch v := el.(type) {
+	case int:
+		return int64(v), true
+	case int8:
+		return int64(v), true
+	case int16:
+		return int64(v), true
+	case int32:
+		return int64(v), true
+	case int64:
+		return v, true
+	case uint:
+		if v > 65535 {
+			return 65536, true
+		}
+		return int64(v), true
+	case uint8:
+		return int64(v), true
+	case uint16:
+		return int64(v), true
+	case uint32:
+		if v > 65535 {
+			return 65536, true
+		}
+		return int64(v), true
+	case uint64:
+		if v > 65535 {
+			return 65536, true
+		}
+		return int64(v), true
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || v != math.Trunc(v) || v < math.MinInt64 || v > math.MaxInt64 {
+			return 0, false
+		}
+		return int64(v), true
+	case float32:
+		f := float64(v)
+		if math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) || f < math.MinInt64 || f > math.MaxInt64 {
+			return 0, false
+		}
+		return int64(f), true
+	case json.Number:
+		n, err := v.Int64()
+		if err != nil {
+			return 0, false
+		}
+		return n, true
+	default:
+		return 0, false
+	}
+}
+
+func validateStrictFariTokens(val any, path string, issues *[]ArgSchemaIssue) (any, bool, bool) {
+	rv := reflect.ValueOf(val)
+	if !rv.IsValid() || rv.Kind() != reflect.Slice {
+		*issues = append(*issues, ArgSchemaIssue{
+			Path:     path,
+			Expected: "array of integers (0..65535)",
+			Got:      describeArgValue(val),
+			Hint:     "pass an array of integer Fari vocabulary tokens in 0..65535 for .tokens",
+		})
+		return val, false, false
+	}
+	preIssues := len(*issues)
+	for i := 0; i < rv.Len(); i++ {
+		el := rv.Index(i).Interface()
+		tok, ok := parseStrictFariToken(el)
+		if !ok || tok < 0 || tok > 65535 {
+			*issues = append(*issues, ArgSchemaIssue{
+				Path:     path + "." + strconv.Itoa(i),
+				Expected: "integer token (0..65535)",
+				Got:      describeArgValue(el),
+				Hint:     "pass integer Fari vocabulary tokens in 0..65535 for .tokens",
+			})
+		}
+	}
+	if len(*issues) > preIssues {
+		return val, false, false
+	}
+	return val, true, false
+}
+
 func coerceArrayTracked(toolName, key string, val any, schema map[string]any, path string, note func(string), issues *[]ArgSchemaIssue) (any, bool, bool) {
+	if isStrictRawTokensField(toolName, key) {
+		return validateStrictFariTokens(val, path, issues)
+	}
 	items, hasItems := schema["items"].(map[string]any)
 	// depends_on and extra_mandatory_roles accept shorthand strings in addition to objects.
 	allowsStringElem := !hasItems || schemaAcceptsType(items, "string") || key == "depends_on" || key == "extra_mandatory_roles"
@@ -986,7 +1270,7 @@ func coerceObjectTracked(toolName, key string, val any, schema map[string]any, p
 
 	// Only normalize keys on schema-structured objects; preserve user map keys
 	// (e.g. voter names in weights/voter_roles, option IDs in choices/option_guards).
-	if _, hasProps := schema["properties"].(map[string]any); hasProps {
+	if _, hasProps := schema["properties"].(map[string]any); hasProps || isAdditionalPropertiesFalse(schema) {
 		if mapNeedsKeyNormalization(m) {
 			if !copied {
 				cp := make(map[string]any, len(m))

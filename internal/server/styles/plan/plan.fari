@@ -92,6 +92,8 @@ rule ".graph-surface[data-living-grid]:not([data-living-grid=\"off\"]) .dag-svg 
   stroke_linecap = "round"
   stroke_linejoin = "round"
   stroke_opacity = "0.88"
+  stroke_dasharray = "none"
+  animation = "none"
   pointer_events = "none"
 end
 

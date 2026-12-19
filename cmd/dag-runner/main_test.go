@@ -522,7 +522,7 @@ func TestOfflineDriverMeta_AllHosts(t *testing.T) {
 	}{
 		{harness.HostAntigravity, "Antigravity (offline)", true, true, false, true, true},
 		{harness.HostCodex, "OpenAI Codex (offline)", false, false, true, true, false},
-		{harness.HostCursor, "Cursor Agent (offline)", false, false, true, false, true},
+		{harness.HostCursor, "Cursor Agent (offline)", false, false, true, true, true},
 		{harness.HostClaude, "Claude Code (offline)", false, false, true, true, false},
 		{harness.HostOpenCode, "OpenCode (offline)", false, false, true, true, true},
 	}

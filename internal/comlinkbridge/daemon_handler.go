@@ -122,6 +122,17 @@ type InboundDaemonOptions struct {
 	// AllowCrossOwnerDispatch explicitly overrides NECTERE_ALLOW_CROSS_OWNER_DISPATCH=1
 	// when non-nil; when nil, NECTERE_ALLOW_CROSS_OWNER_DISPATCH=1 is checked dynamically.
 	AllowCrossOwnerDispatch *bool
+
+	// RoleHint optionally overrides NECTERE_HOST_ROLE_HINT for this daemon
+	// (e.g. "verifier_farm"). When effective RoleHint is "verifier_farm" and
+	// execSem capacity >= 2, dedicated verifier slots are reserved so worker
+	// traffic cannot starve verifier execution.
+	RoleHint string
+	// VerifierReservedSlots optionally overrides the number of execSem slots
+	// reserved exclusively for inbound verifiers (clamped to [0, maxActive-1]
+	// when maxActive >= 2). When 0 and effective RoleHint == "verifier_farm",
+	// defaults to max(1, maxActive/2).
+	VerifierReservedSlots int
 }
 
 // SwarmRPCHandler handles verified inbound OpSwarmRPC invocations routed
@@ -165,24 +176,26 @@ type RemoteChildDispatchPayload struct {
 // blackboard seed/promote, RemoteChildProofArchive streaming, hybrid code sync,
 // and HostCapacity.TokenUsage budget forwarding onto a FederationBridge.
 type InboundDaemonHandler struct {
-	swarms               *swarm.Manager
-	fed                  *FederationBridge
-	opts                 InboundDaemonOptions
-	maxTransferBytes     int64
-	gitRemote            string
-	clock                func() time.Time
-	taskTimeout          time.Duration
-	waitPollInterval     time.Duration
-	taskProgressInterval time.Duration
-	execSem              chan struct{}
-	hostMetrics          *HostMetricsCollector
-	authProbeFunc        AuthProbeFunc
-	authProbeTimeout     time.Duration
-	peerPolicies         *PeerPolicySet
-	allowCrossOwner      *bool
-	peerSlotMu           sync.Mutex
-	peerActive           map[string]int
-	crossOwnerActive     int
+	swarms                *swarm.Manager
+	fed                   *FederationBridge
+	opts                  InboundDaemonOptions
+	maxTransferBytes      int64
+	gitRemote             string
+	clock                 func() time.Time
+	taskTimeout           time.Duration
+	waitPollInterval      time.Duration
+	taskProgressInterval  time.Duration
+	execSem               chan struct{}
+	workerExecSem         chan struct{}
+	verifierReservedSlots int
+	hostMetrics           *HostMetricsCollector
+	authProbeFunc         AuthProbeFunc
+	authProbeTimeout      time.Duration
+	peerPolicies          *PeerPolicySet
+	allowCrossOwner       *bool
+	peerSlotMu            sync.Mutex
+	peerActive            map[string]int
+	crossOwnerActive      int
 
 	execCtx    context.Context
 	execCancel context.CancelFunc
@@ -289,6 +302,15 @@ func NewInboundDaemonHandler(swarms *swarm.Manager, fed *FederationBridge, opts 
 	if maxActive < 1 {
 		maxActive = 1
 	}
+	effectiveRoleHint := strings.TrimSpace(opts.RoleHint)
+	if effectiveRoleHint == "" {
+		effectiveRoleHint = strings.TrimSpace(os.Getenv(EnvHostRoleHint))
+	}
+	verifierReserved := resolveVerifierReservedSlots(effectiveRoleHint, opts.VerifierReservedSlots, maxActive)
+	var workerExecSem chan struct{}
+	if verifierReserved > 0 {
+		workerExecSem = make(chan struct{}, maxActive-verifierReserved)
+	}
 	execCtx, execCancel := context.WithCancel(context.Background())
 	diskPath := strings.TrimSpace(opts.DataDir)
 	if diskPath == "" {
@@ -336,6 +358,8 @@ func NewInboundDaemonHandler(swarms *swarm.Manager, fed *FederationBridge, opts 
 		waitPollInterval:         inboundWaitPollInterval(opts.WaitPollInterval),
 		taskProgressInterval:     inboundTaskProgressInterval(opts.TaskProgressInterval),
 		execSem:                  make(chan struct{}, maxActive),
+		workerExecSem:            workerExecSem,
+		verifierReservedSlots:    verifierReserved,
 		hostMetrics:              metrics,
 		authProbeFunc:            opts.AuthProbeFunc,
 		authProbeTimeout:         authProbeTimeout,
@@ -376,6 +400,86 @@ func NewInboundDaemonHandler(swarms *swarm.Manager, fed *FederationBridge, opts 
 		})
 	}
 	return h, nil
+}
+
+func resolveVerifierReservedSlots(roleHint string, explicitReserved, maxActive int) int {
+	if maxActive < 2 {
+		return 0
+	}
+	reserved := explicitReserved
+	if reserved <= 0 && strings.EqualFold(strings.TrimSpace(roleHint), "verifier_farm") {
+		reserved = maxActive / 2
+		if reserved < 1 {
+			reserved = 1
+		}
+	}
+	if reserved <= 0 {
+		return 0
+	}
+	if reserved >= maxActive {
+		reserved = maxActive - 1
+	}
+	return reserved
+}
+
+// VerifierReservedSlots reports the number of execSem slots reserved exclusively
+// for inbound verifier reviews so worker traffic cannot starve verification.
+func (h *InboundDaemonHandler) VerifierReservedSlots() int {
+	if h == nil {
+		return 0
+	}
+	return h.verifierReservedSlots
+}
+
+// acquireExecSlot acquires an inbound execution slot on h.execSem.
+// When verifier slots are reserved (workerExecSem != nil), worker tasks
+// (!isVerifier) acquire workerExecSem before execSem so workers can occupy at
+// most (cap(execSem) - verifierReservedSlots) slots, guaranteeing dedicated
+// unstarvable capacity for verifiers while letting verifiers burst up to cap(execSem).
+func (h *InboundDaemonHandler) acquireExecSlot(ctx context.Context, isVerifier bool) (func(), bool) {
+	if h == nil || h.execSem == nil {
+		return func() {}, true
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return nil, false
+	}
+	acquireWorkerSem := !isVerifier && h.workerExecSem != nil
+	if acquireWorkerSem {
+		if ctx == nil {
+			h.workerExecSem <- struct{}{}
+		} else {
+			select {
+			case h.workerExecSem <- struct{}{}:
+			case <-ctx.Done():
+				return nil, false
+			}
+		}
+		if ctx != nil && ctx.Err() != nil {
+			<-h.workerExecSem
+			return nil, false
+		}
+	}
+	if ctx == nil {
+		h.execSem <- struct{}{}
+	} else {
+		select {
+		case h.execSem <- struct{}{}:
+		case <-ctx.Done():
+			if acquireWorkerSem {
+				<-h.workerExecSem
+			}
+			return nil, false
+		}
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			<-h.execSem
+			if acquireWorkerSem {
+				<-h.workerExecSem
+			}
+		})
+	}, true
 }
 
 // AttachInboundDaemonHandler creates (or reuses) an InboundDaemonHandler, attaches its

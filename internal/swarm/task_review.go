@@ -1127,11 +1127,20 @@ func (m *Manager) WitnessReview(req WitnessReviewRequest) (*TaskRecord, error) {
 	}
 	var extraPrecheck []deferredPrecheckWakeExtra
 	ls.mu.Lock()
+	var priorStatus string
+	if prev := ls.aggregate.Task(sanitizeName(req.TaskName)); prev != nil {
+		priorStatus = prev.Status
+	}
 	cp, wakes, affectedSwarms, siblingCancels, decEv, err := m.witnessReviewLocked(ls, caller, req, false, &extraPrecheck)
 	shouldPostDispatch := err == nil && cp != nil && ls.aggregate.AutoSettle() && ls.aggregate.AutoDispatch() && (cp.Status == TaskStatusAccepted || cp.Status == TaskStatusIncomplete || cp.Status == TaskStatusUnclaimed)
+	var accepted [2]string
+	if err == nil && cp != nil && cp.Status == TaskStatusAccepted && priorStatus != TaskStatusAccepted {
+		accepted = [2]string{cp.Name, cp.Assignee}
+	}
 	eff := ls.takePostUnlockEffectsLocked()
 	ls.mu.Unlock()
 	m.runPostUnlockEffects(eff)
+	m.notifyAndLandAcceptedTasks(ls.swarmID, accepted)
 	if err != nil {
 		return nil, err
 	}
@@ -1175,8 +1184,13 @@ func (m *Manager) WitnessReviewBatch(req WitnessReviewBatchRequest) (*WitnessRev
 	var extraPrecheck []deferredPrecheckWakeExtra
 	ls.mu.Lock()
 	anySettled := false
+	var acceptedTasks [][2]string
 	for _, r := range req.Reviews {
 		r.SwarmID, r.CallerConvID = ls.swarmID, req.CallerConvID
+		var priorStatus string
+		if prev := ls.aggregate.Task(sanitizeName(r.TaskName)); prev != nil {
+			priorStatus = prev.Status
+		}
 		cp, wks, aff, cancels, decEv, rErr := m.witnessReviewLocked(ls, caller, r, true, &extraPrecheck)
 		if rErr != nil {
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", r.TaskName, rErr))
@@ -1185,6 +1199,9 @@ func (m *Manager) WitnessReviewBatch(req WitnessReviewBatchRequest) (*WitnessRev
 		res.Reviewed = append(res.Reviewed, cp)
 		if cp != nil && (cp.Status == TaskStatusAccepted || cp.Status == TaskStatusIncomplete || cp.Status == TaskStatusUnclaimed) {
 			anySettled = true
+		}
+		if cp != nil && cp.Status == TaskStatusAccepted && priorStatus != TaskStatusAccepted {
+			acceptedTasks = append(acceptedTasks, [2]string{cp.Name, cp.Assignee})
 		}
 		wakes = append(wakes, wks...)
 		affectedSwarms = append(affectedSwarms, aff...)
@@ -1200,6 +1217,7 @@ func (m *Manager) WitnessReviewBatch(req WitnessReviewBatchRequest) (*WitnessRev
 	eff := ls.takePostUnlockEffectsLocked()
 	ls.mu.Unlock()
 	m.runPostUnlockEffects(eff)
+	m.notifyAndLandAcceptedTasks(ls.swarmID, acceptedTasks...)
 	m.dispatchReviewDecisionEvents(decEvents)
 
 	if len(siblingCancels) > 0 {

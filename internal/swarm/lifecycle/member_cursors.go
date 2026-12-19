@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/swarm/model"
@@ -16,12 +17,29 @@ const (
 )
 
 type MemberWaitCommand struct {
-	Expected   EnrollmentObservation
-	Decision   WaitDecision
-	WakeMode   string
-	MentionSeq uint64
-	FlushSeq   uint64
-	Now        time.Time
+	Expected        EnrollmentObservation
+	Decision        WaitDecision
+	WakeMode        string
+	MentionSeq      uint64
+	FlushSeq        uint64
+	BlockedOnPkg    string
+	BlockedOnTask   string
+	BlockedOnMember string
+	MaxWaitSec      int
+	Now             time.Time
+}
+
+func clearMemberWaitBarrier(member *model.MemberRecord) {
+	if member == nil {
+		return
+	}
+	member.BlockedOnPkg = ""
+	member.BlockedOnTask = ""
+	member.BlockedOnMember = ""
+	member.ParkedSince = time.Time{}
+	member.LastPkgProbeAt = time.Time{}
+	member.MaxWaitSec = 0
+	member.RedProbeFailures = 0
 }
 
 func (a *Aggregate) ApplyMemberWait(cmd MemberWaitCommand) (*model.MemberRecord, error) {
@@ -39,6 +57,7 @@ func (a *Aggregate) ApplyMemberWait(cmd MemberWaitCommand) (*model.MemberRecord,
 	case WaitBlocked:
 		a.setOwnedMemberState(member, model.MemberStateWorking, cmd.Now)
 		member.WaitingExplicit = false
+		clearMemberWaitBarrier(member)
 		member.LastReadSeq = max(member.LastReadSeq, cmd.MentionSeq)
 		member.LastSeenPromptSeq = max(member.LastSeenPromptSeq, cmd.MentionSeq)
 	case WaitWorkReady, WaitPark:
@@ -48,6 +67,17 @@ func (a *Aggregate) ApplyMemberWait(cmd MemberWaitCommand) (*model.MemberRecord,
 		}
 		a.setOwnedMemberState(member, state, cmd.Now)
 		member.WaitingExplicit = cmd.Decision == WaitPark
+		if cmd.Decision == WaitPark {
+			member.BlockedOnPkg = strings.TrimSpace(cmd.BlockedOnPkg)
+			member.BlockedOnTask = strings.TrimSpace(cmd.BlockedOnTask)
+			member.BlockedOnMember = strings.TrimPrefix(strings.TrimSpace(cmd.BlockedOnMember), "@")
+			member.MaxWaitSec = cmd.MaxWaitSec
+			member.ParkedSince = cmd.Now
+			member.LastPkgProbeAt = time.Time{}
+			member.RedProbeFailures = 0
+		} else {
+			clearMemberWaitBarrier(member)
+		}
 		if cmd.Decision == WaitPark && cmd.FlushSeq > 0 {
 			member.PendingWakeSeq = max(member.PendingWakeSeq, cmd.FlushSeq)
 		} else {
@@ -75,6 +105,7 @@ func (a *Aggregate) RecordBoardPost(expected EnrollmentObservation, now time.Tim
 	member.LastActiveAt = now
 	a.setOwnedMemberState(member, model.MemberStateWorking, now)
 	member.WaitingExplicit = false
+	clearMemberWaitBarrier(member)
 	return model.CloneMember(member), nil
 }
 
@@ -121,6 +152,30 @@ func (a *Aggregate) ResumeMemberForWork(expected EnrollmentObservation, clearWai
 	a.setOwnedMemberState(member, model.MemberStateWorking, now)
 	if clearWait {
 		member.WaitingExplicit = false
+		clearMemberWaitBarrier(member)
+	}
+	return model.CloneMember(member), nil
+}
+
+// RecordMemberPkgProbe records the outcome timestamp and consecutive red failure
+// count for a parked member's BuildBroker package probe without advancing
+// LastActiveAt on red probes so watchdog TTL/escalation timing stays monotonic.
+func (a *Aggregate) RecordMemberPkgProbe(expected EnrollmentObservation, now time.Time, failed bool) (*model.MemberRecord, error) {
+	member, err := a.requireEnrollment(expected)
+	if err != nil {
+		return nil, err
+	}
+	if member.State == model.MemberStateKilled {
+		return nil, fmt.Errorf("member @%s is killed", member.Name)
+	}
+	if now.IsZero() {
+		return nil, fmt.Errorf("pkg probe requires timestamp")
+	}
+	member.LastPkgProbeAt = now
+	if failed {
+		member.RedProbeFailures++
+	} else {
+		member.RedProbeFailures = 0
 	}
 	return model.CloneMember(member), nil
 }

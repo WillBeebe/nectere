@@ -1,12 +1,15 @@
 package swarm
 
 import (
+	"cmp"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/internal/swarm/placement"
 )
 
 // Vertical Capability Escalation (SelectNextVerticalRung)
@@ -543,37 +546,23 @@ func SelectNextAnnealRung(req AnnealingRequest) (alias, enum, label, family, not
 			curEnum, curLabel = e.enum, e.label
 		}
 	}
-	curRank := prof.inferCostRank(curLabel, curEnum, "")
+	curRank := 0
+	if curM, found := eval.modelByEnum(curEnum); found {
+		curRank = prof.autoEnrollModelWithCatalog(curM, models).rank
+	}
+	if curRank <= 0 {
+		curRank = prof.inferCostRank(curLabel, curEnum, "")
+	}
 	if curRank <= 1 {
 		return "", "", "", "", "", false
 	}
 	cascReq := CascadeRequest{Role: req.Role, QuotaClass: req.QuotaClass, WarmLease: req.WarmLease, EstCtxTokens: req.EstCtxTokens, Buckets: req.Buckets, ModelProfile: effProfile, Congestion: req.Congestion, Now: eval.now}
 	curDisplay := nonEmpty(nonEmpty(curLabel, curEnum), nonEmpty(req.InitialModel, "current"))
-	pickPool := func(rungs []cascadeRung) (lsclient.ModelInfo, string, bool) {
-		if len(rungs) == 0 {
-			return lsclient.ModelInfo{}, "", false
+	retModel := func(m lsclient.ModelInfo, al, fam, msg string) (string, string, string, string, string, bool) {
+		if fam == "" {
+			fam = nonEmpty(prof.autoEnrollModelWithCatalog(m, models).family, "google")
 		}
-		if len(models) == 0 {
-			if e, known := prof.lookup(rungs[0].enum); known {
-				return lsclient.ModelInfo{ModelEnum: e.enum, Label: e.label}, rungs[0].alias, true
-			}
-			return lsclient.ModelInfo{}, "", false
-		}
-		for _, aboveSoft := range []bool{true, false} {
-			if m, al, found := selectBestFlashTrustPair(eval, cascReq, rungs, aboveSoft); found {
-				return m, al, true
-			}
-		}
-		for _, r := range rungs {
-			if m, found := eval.modelByEnum(r.enum); found && !m.Disabled && eval.isModelAvailableForQuotaClass(m, req.QuotaClass, req.Role, eval.hardFloorForModel(m), false, false) {
-				return m, r.alias, true
-			}
-		}
-		return lsclient.ModelInfo{}, "", false
-	}
-
-	retModel := func(m lsclient.ModelInfo, al, msg string) (string, string, string, string, string, bool) {
-		return al, m.ModelEnum, m.Label, prof.autoEnrollModel(m).family, msg, true
+		return al, m.ModelEnum, m.Label, fam, msg, true
 	}
 
 	curBid := ""
@@ -588,45 +577,238 @@ func SelectNextAnnealRung(req AnnealingRequest) (alias, enum, label, family, not
 		}
 	}
 	curIsFlashTrust := prof.isFlashTrustBucket(curBid)
-	curIsWTURank2 := curRank == 2 && (prof.isWTUOffloadBucket(curBid) || prof.isBucketWTU(curBid))
+	curIsWTU := prof.isWTUOffloadBucket(curBid) || prof.isBucketWTU(curBid)
+	curIsWTURank2 := curRank == 2 && curIsWTU
 
-	if curRank >= 4 && !curIsFlashTrust {
-		if m, al, found := pickPool(prof.flashTrustRungs); found && !strings.EqualFold(m.ModelEnum, curEnum) {
-			return retModel(m, al, fmt.Sprintf("top-down anneal R4->FlashTrust (%s -> %s)", curDisplay, al))
-		}
-		if m, al, found := pickPool(prof.r2SecondaryFallbackRungs); found && !strings.EqualFold(m.ModelEnum, curEnum) {
-			return retModel(m, al, fmt.Sprintf("top-down anneal fallback (%s -> %s)", curDisplay, al))
-		}
-		return "", "", "", "", "", false
-	}
-	if curRank == 3 || (curRank >= 4 && curIsFlashTrust) || curIsWTURank2 {
-		if m, al, found := pickPool(prof.r2FlashTrustRungs); found && !strings.EqualFold(m.ModelEnum, curEnum) {
-			return retModel(m, al, fmt.Sprintf("top-down anneal -> FlashTrust R2 (%s -> %s)", curDisplay, al))
-		}
-		if curIsWTURank2 {
-			return "", "", "", "", "", false
+	// Preserve step-0 R4->R4 WTU->FlashTrust offload ahead of SelectAnneal when a
+	// healthy above-soft, non-degraded call-metered FlashTrust rung wins offload
+	// (e.g., primary Flash Next below soft floor).
+	if curRank >= 4 && !curIsFlashTrust && curIsWTU && req.AnnealStep == 0 && len(models) > 0 && len(prof.flashTrustRungs) > 0 {
+		if m, al, found := selectBestFlashTrustPair(eval, cascReq, prof.flashTrustRungs, true); found &&
+			!strings.EqualFold(m.ModelEnum, curEnum) && !req.Congestion.IsDegraded(m.ModelEnum, m.Label) {
+			mRank := prof.autoEnrollModelWithCatalog(m, models).rank
+			if mRank >= curRank {
+				return retModel(m, al, "", fmt.Sprintf("top-down anneal R4->FlashTrust (%s -> %s)", curDisplay, al))
+			}
 		}
 	}
 
 	taskTier := NormalizeCostTier(req.TaskCostTier)
 	allowReadOnlyOrTrivial := req.ReadOnly || taskTier == CostTierTrivial || (taskTier == "" && quota.Effective == QuotaClassTrivial)
-	if !req.AllowLiteFloor && !allowReadOnlyOrTrivial {
-		return "", "", "", "", "", false
-	}
 	if len(models) == 0 {
-		if req.WarmLease && !allowReadOnlyOrTrivial {
-			return "", "", "", "", "", false
-		}
-		liteEnum, liteLabel, liteAlias := prof.defaultLiteSpec()
-		return liteAlias, liteEnum, liteLabel, "google", fmt.Sprintf("top-down anneal R2->R1 (%s -> %s)", curDisplay, liteAlias), true
+		return selectOfflineGoogleAnnealRung(prof, req, curEnum, curDisplay, curRank, curIsFlashTrust, curIsWTURank2, allowReadOnlyOrTrivial)
 	}
-	best, found := SelectHighestLiteModel(models, LiteQuotaFloorPct())
-	if !found || (req.WarmLease && !allowReadOnlyOrTrivial && !prof.isNextGenLiteModel(best)) {
+
+	effQC := EffectiveQuotaClass(req.QuotaClass, req.Role)
+	pool, cands, nonWTUR2 := buildGoogleAnnealCandidates(eval, prof, req, cascReq, curEnum, allowReadOnlyOrTrivial)
+	extraCmp := func(a, b placement.ModelCandidate) int {
+		ma, mb := pool[a.Index], pool[b.Index]
+		if a.Rank == 1 && b.Rank == 1 {
+			return cmp.Or(
+				cmp.Compare(prof.liteFamilyGen(ma), prof.liteFamilyGen(mb)),
+				cmp.Compare(liteThinkingScore(ma.Label), liteThinkingScore(mb.Label)),
+			)
+		}
+		return cmp.Or(
+			cmp.Compare(liteThinkingScore(ma.Label), liteThinkingScore(mb.Label)),
+			cmp.Compare(effortLevelScore(ma.Label+" "+ma.ModelEnum), effortLevelScore(mb.Label+" "+mb.ModelEnum)),
+		)
+	}
+
+	if curIsWTURank2 {
+		if picked, _, found := placement.SelectAnneal(nonWTUR2, 3, req.TaskCostTier, effQC, false, false, extraCmp); found {
+			best := pool[picked.Index]
+			al := prof.canonicalAliasForModel(best)
+			msg := fmt.Sprintf("top-down anneal -> FlashTrust R2 (%s -> %s)", curDisplay, al)
+			if picked.Degraded {
+				msg += " (degraded fallback)"
+			}
+			return retModel(best, al, "", msg)
+		}
 		return "", "", "", "", "", false
 	}
+
+	picked, r, found := placement.SelectAnneal(cands, curRank, req.TaskCostTier, effQC, req.ReadOnly, req.AllowLiteFloor, extraCmp)
+	if !found {
+		return "", "", "", "", "", false
+	}
+	best := pool[picked.Index]
 	al := prof.canonicalAliasForModel(best)
-	if !strings.EqualFold(al, "flash-lite") && !IsLiteCascadeQuery(al) {
+	if r == 1 && !strings.EqualFold(al, "flash-lite") && !IsLiteCascadeQuery(al) {
 		al = "flash-lite"
 	}
-	return retModel(best, al, fmt.Sprintf("top-down anneal R2->R1 (%s -> %s)", curDisplay, best.Label))
+	msg := fmt.Sprintf("top-down anneal R%d->R%d (%s -> %s)", curRank, r, curDisplay, nonEmpty(best.Label, al))
+	if r >= 2 && prof.isFlashTrustBucket(func() string {
+		if bv := eval.bucketOfModel(best); bv != nil {
+			return bv.meta.BucketID
+		}
+		return prof.autoEnrollModelWithCatalog(best, models).bucketID
+	}()) {
+		msg = fmt.Sprintf("top-down anneal -> FlashTrust R%d (%s -> %s)", r, curDisplay, al)
+	}
+	if picked.Degraded {
+		msg += " (degraded fallback)"
+	}
+	return retModel(best, al, "", msg)
+}
+
+func buildGoogleAnnealCandidates(
+	eval *cascadeEvalContext,
+	prof *compiledProfile,
+	req AnnealingRequest,
+	cascReq CascadeRequest,
+	curEnum string,
+	allowReadOnlyOrTrivial bool,
+) ([]lsclient.ModelInfo, []placement.ModelCandidate, []placement.ModelCandidate) {
+	softFloor := SoftQuotaFloorPct()
+	var pool []lsclient.ModelInfo
+	var cands, nonWTUR2 []placement.ModelCandidate
+	for _, m := range eval.models {
+		enum := strings.TrimSpace(m.ModelEnum)
+		if enum == "" || m.Disabled || strings.EqualFold(enum, curEnum) || prof.isOrchestratorModel(enum) {
+			continue
+		}
+		enrolled := prof.autoEnrollModelWithCatalog(m, eval.models)
+		if !strings.EqualFold(enrolled.family, "google") {
+			continue
+		}
+		rank := enrolled.rank
+		if rank <= 0 {
+			rank = prof.inferCostRank(m.Label, enum, enrolled.alias)
+		}
+		isLite := prof.isLiteModel(m) || rank == 1
+		if isLite {
+			rank = 1
+			if req.WarmLease && !allowReadOnlyOrTrivial && !prof.isNextGenLiteModel(m) {
+				continue
+			}
+			if !eval.isModelAvailableForQuotaClass(m, req.QuotaClass, req.Role, LiteQuotaFloorPct(), false, false) {
+				continue
+			}
+		} else if !eval.isModelAvailableForQuotaClass(m, req.QuotaClass, req.Role, eval.hardFloorForModel(m), false, false) {
+			continue
+		}
+
+		bid := enrolled.bucketID
+		quotaKnown, quotaPct := m.QuotaKnown, m.QuotaPct
+		if bv := eval.bucketOfModel(m); bv != nil {
+			bid = bv.meta.BucketID
+			quotaKnown, quotaPct = bv.quotaKnown, bv.quotaPct
+			if bv.frozen || bv.disabledAll || isBucketRateLimited429(bv) {
+				continue
+			}
+		}
+
+		isWTU := prof.isBucketWTU(bid) || prof.isWTUOffloadBucket(bid)
+		affinity := 0
+		if isLite {
+			if prof.isNextGenLiteModel(m) {
+				affinity = 1000
+			}
+		} else {
+			if !quotaKnown || quotaPct > softFloor {
+				affinity += 100_000
+			}
+			if !isWTU {
+				affinity += 10_000
+			}
+			if prof.isFlashTrustBucket(bid) {
+				affinity += 1_000
+			}
+			sc := scoreCascadeCandidate(eval, m, 0, cascReq, 0, "")
+			if prof.isNextModelBucket(bid) {
+				sc += DefaultSecondaryToNextBonus
+			}
+			affinity += int(math.Round(sc * 1000))
+		}
+
+		cand := placement.ModelCandidate{
+			Index:      len(pool),
+			Enum:       enum,
+			Rank:       rank,
+			Disabled:   m.Disabled,
+			Degraded:   req.Congestion.IsDegraded(enum, m.Label),
+			QuotaKnown: quotaKnown,
+			QuotaPct:   quotaPct,
+			Affinity:   affinity,
+		}
+		pool = append(pool, m)
+		cands = append(cands, cand)
+		if !isLite && rank == 2 && !isWTU {
+			nonWTUR2 = append(nonWTUR2, cand)
+		}
+	}
+	return pool, cands, nonWTUR2
+}
+
+func selectOfflineGoogleAnnealRung(
+	prof *compiledProfile,
+	req AnnealingRequest,
+	curEnum, curDisplay string,
+	curRank int,
+	curIsFlashTrust, curIsWTURank2, allowReadOnlyOrTrivial bool,
+) (alias, enum, label, family, note string, ok bool) {
+	var pool []lsclient.ModelInfo
+	var aliases []string
+	var cands []placement.ModelCandidate
+	seen := make(map[string]bool)
+	addRungs := func(rungs []cascadeRung, baseAffinity int) {
+		for i, r := range rungs {
+			u := strings.ToUpper(strings.TrimSpace(r.enum))
+			if u == "" || seen[u] || strings.EqualFold(r.enum, curEnum) {
+				continue
+			}
+			e, known := prof.lookup(r.enum)
+			if !known || !strings.EqualFold(e.family, "google") || e.rank <= 0 {
+				continue
+			}
+			seen[u] = true
+			idx := len(pool)
+			pool = append(pool, lsclient.ModelInfo{ModelEnum: e.enum, Label: e.label})
+			aliases = append(aliases, nonEmpty(r.alias, e.alias))
+			cands = append(cands, placement.ModelCandidate{
+				Index:    idx,
+				Enum:     e.enum,
+				Rank:     e.rank,
+				Degraded: req.Congestion.IsDegraded(e.enum, e.label),
+				Affinity: baseAffinity - i,
+			})
+		}
+	}
+	if curRank >= 4 && !curIsFlashTrust {
+		addRungs(prof.flashTrustRungs, 400)
+		addRungs(prof.r2SecondaryFallbackRungs, 200)
+	} else {
+		addRungs(prof.r2FlashTrustRungs, 400)
+	}
+	if curIsWTURank2 {
+		if picked, _, found := placement.SelectAnneal(cands, 3, req.TaskCostTier, EffectiveQuotaClass(req.QuotaClass, req.Role), false, false, nil); found {
+			best := pool[picked.Index]
+			al := aliases[picked.Index]
+			return al, best.ModelEnum, best.Label, "google", fmt.Sprintf("top-down anneal -> FlashTrust R2 (%s -> %s)", curDisplay, al), true
+		}
+		return "", "", "", "", "", false
+	}
+	allowLite := req.AllowLiteFloor && (!req.WarmLease || allowReadOnlyOrTrivial)
+	if allowReadOnlyOrTrivial || allowLite {
+		liteEnum, liteLabel, liteAlias := prof.defaultLiteSpec()
+		if liteEnum != "" && !strings.EqualFold(liteEnum, curEnum) {
+			idx := len(pool)
+			pool = append(pool, lsclient.ModelInfo{ModelEnum: liteEnum, Label: liteLabel})
+			aliases = append(aliases, liteAlias)
+			cands = append(cands, placement.ModelCandidate{
+				Index:    idx,
+				Enum:     liteEnum,
+				Rank:     1,
+				Degraded: req.Congestion.IsDegraded(liteEnum, liteLabel),
+			})
+		}
+	}
+	picked, r, found := placement.SelectAnneal(cands, curRank, req.TaskCostTier, EffectiveQuotaClass(req.QuotaClass, req.Role), req.ReadOnly, allowLite, nil)
+	if !found {
+		return "", "", "", "", "", false
+	}
+	best := pool[picked.Index]
+	al := aliases[picked.Index]
+	return al, best.ModelEnum, best.Label, "google", fmt.Sprintf("top-down anneal R%d->R%d (%s -> %s)", curRank, r, curDisplay, al), true
 }

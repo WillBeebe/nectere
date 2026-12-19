@@ -40,6 +40,7 @@ var (
 var (
 	_ harness.Driver                     = (*Driver)(nil)
 	_ harness.TranscriptProvider         = (*Driver)(nil)
+	_ harness.QuotaReporter              = (*Driver)(nil)
 	_ lsclient.API                       = (*Driver)(nil)
 	_ lsclient.TokenUsageProvider        = (*Driver)(nil)
 	_ lsclient.SessionStateProvider      = (*Driver)(nil)
@@ -493,6 +494,16 @@ func transcriptFromSnapshot(convID string, snap *lsclient.TrajectorySnapshot) *h
 		Status:         snap.Status,
 		Items:          items,
 	}
+}
+
+// ReportQuota implements harness.QuotaReporter by translating Antigravity's
+// proactive model catalog quota into a host-neutral QuotaSnapshot.
+func (d *Driver) ReportQuota(ctx context.Context) (*harness.QuotaSnapshot, error) {
+	models, err := d.GetModels(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return harness.QuotaSnapshotFromModels(harness.HostAntigravity, models), nil
 }
 
 func (d *Driver) effectiveBrainDir() string {

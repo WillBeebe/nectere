@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // camelOrPascalToSnake converts PascalCase or camelCase JSON keys emitted by
@@ -86,6 +87,9 @@ func normalizeToolArgs(name string, args map[string]any) ([]string, error) {
 	}
 	normalizeMapKeysCase(args, note)
 	if name == "nex_fari" || name == "nex_codex" {
+		if coerceErr := coerceToolArgs(name, args, note); coerceErr != nil {
+			return notes, coerceErr
+		}
 		if strArg(args, "swarm_id") == "" {
 			return nil, fmt.Errorf("%s requires swarm_id", name)
 		}
@@ -93,7 +97,7 @@ func normalizeToolArgs(name string, args map[string]any) ([]string, error) {
 		return notes, nil
 	}
 	expandDottedArgPaths(args, note)
-	arrayContainerKeys := []string{"tasks", "subtasks", "members", "pools", "reviews", "claims", "depends_on", "gate_dependencies", "gate_deps", "options", "task_names", "digests", "context_refs", "streaming_checkpoints", "threshold_authorities", "authority_members"}
+	arrayContainerKeys := schemaArrayContainerKeys()
 	preCoerceArrayContainers(name, args, arrayContainerKeys, note)
 	for _, arrayKey := range arrayContainerKeys {
 		rewriteNestedMaps(args, arrayKey, func(item map[string]any) {
@@ -152,6 +156,11 @@ func normalizeToolArgs(name string, args map[string]any) ([]string, error) {
 
 	switch name {
 	case "nex_swarm_init":
+		if _, hasCoordID := args["coordinator_conversation_id"]; hasCoordID {
+			delete(args, "coordinator_conversation_id")
+			note("coordinator_conversation_id->stripped")
+		}
+		aliasStr(args, "goal_purpose", "goal")
 		aliasAny(args, "infra_retry_budget", "max_infra_retries")
 		aliasAny(args, "recursion", "recursion_policy")
 		aliasAny(args, "budget", "tree_budget")
@@ -193,8 +202,18 @@ func normalizeToolArgs(name string, args map[string]any) ([]string, error) {
 			note("action:model->switch_model")
 		}
 	case "nex_task_create":
+		aliasStr(args, "purpose", "description")
+		if _, hasDesc := args["description"]; hasDesc && strArg(args, "purpose") != "" {
+			delete(args, "description")
+			note("description->purpose")
+		}
 		aliasAny(args, "witnesses", "required_witnesses")
 		rewriteNestedMaps(args, "tasks", func(item map[string]any) {
+			aliasStr(item, "purpose", "description")
+			if _, hasDesc := item["description"]; hasDesc && strArg(item, "purpose") != "" {
+				delete(item, "description")
+				note("tasks[].description->purpose")
+			}
 			aliasAny(item, "witnesses", "required_witnesses")
 		})
 	case "nex_work_report":
@@ -226,6 +245,9 @@ func normalizeToolArgs(name string, args map[string]any) ([]string, error) {
 			normalizeVerdict(item)
 		})
 	case "nex_workspace":
+		if isLegacyWorkspaceScriptumArgs(args) {
+			return normalizeLegacyWorkspaceScriptum(args, notes, note)
+		}
 		aliasAny(args, "paths", "files")
 		if strings.EqualFold(strArg(args, "action"), "message") {
 			aliasStr(args, "text", "message", "body")
@@ -237,6 +259,13 @@ func normalizeToolArgs(name string, args map[string]any) ([]string, error) {
 			}
 			normalizeMapKeysCase(cp, note)
 			args["artifact_ref"] = cp
+		}
+	case "nex_scriptum":
+		if rawAct, ok := args["action"].(string); ok {
+			if short, _, matched := normalizeScriptumAction(rawAct); matched && !strings.EqualFold(strings.TrimSpace(rawAct), short) {
+				args["action"] = short
+				note("action:" + strings.TrimSpace(rawAct) + "->" + short)
+			}
 		}
 	case "nex_external_effect":
 		aliasStr(args, "accord_gate_id", "gate_id")
@@ -284,6 +313,109 @@ func normalizeToolArgs(name string, args map[string]any) ([]string, error) {
 	return notes, nil
 }
 
+var (
+	arrayContainerKeysOnce sync.Once
+	arrayContainerKeysList []string
+)
+
+func collectArrayPropertyKeys(schema map[string]any, seen map[string]struct{}) {
+	if schema == nil {
+		return
+	}
+	if _, hasDefs := schema["$defs"]; hasDefs {
+		schema = ResolveSchemaNode(schema, schema)
+	}
+	if props, ok := schema["properties"].(map[string]any); ok {
+		for k, raw := range props {
+			sub, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			if schemaAcceptsType(sub, "array") {
+				seen[k] = struct{}{}
+			}
+			collectArrayPropertyKeys(sub, seen)
+		}
+	}
+	if items, ok := schema["items"].(map[string]any); ok {
+		collectArrayPropertyKeys(items, seen)
+	}
+	if addProps, ok := schema["additionalProperties"].(map[string]any); ok {
+		collectArrayPropertyKeys(addProps, seen)
+	}
+	if oneOf, ok := schema["oneOf"].([]any); ok {
+		for _, raw := range oneOf {
+			if sub, ok := raw.(map[string]any); ok {
+				collectArrayPropertyKeys(sub, seen)
+			}
+		}
+	}
+}
+
+func normalizeScriptumAction(raw string) (short, legacy string, ok bool) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	s = strings.TrimPrefix(s, "scriptum_")
+	switch s {
+	case "open", "read", "edit", "sync", "resolve", "report", "apply", "discard":
+		return s, "scriptum_" + s, true
+	default:
+		return "", "", false
+	}
+}
+
+func isLegacyWorkspaceScriptumArgs(args map[string]any) bool {
+	if args == nil {
+		return false
+	}
+	raw, exists := args["action"]
+	if !exists || raw == nil {
+		return false
+	}
+	var issues []ArgSchemaIssue
+	v, _, _ := coerceStringTracked("nex_workspace", "action", raw, "action", func(string) {}, &issues)
+	act, ok := v.(string)
+	return ok && strings.HasPrefix(strings.ToLower(strings.TrimSpace(act)), "scriptum_")
+}
+
+func normalizeLegacyWorkspaceScriptum(args map[string]any, notes []string, note func(string)) ([]string, error) {
+	var issues []ArgSchemaIssue
+	if raw, ok := args["action"]; ok {
+		if v, _, _ := coerceStringTracked("nex_workspace", "action", raw, "action", note, &issues); v != nil {
+			if act, ok := v.(string); ok {
+				trimmed := strings.ToLower(strings.TrimSpace(act))
+				if stripped, found := strings.CutPrefix(trimmed, "scriptum_"); found {
+					args["action"] = stripped
+				}
+			}
+		}
+	}
+	if coerceErr := coerceToolArgs("nex_scriptum", args, note); coerceErr != nil {
+		return notes, coerceErr
+	}
+	if act, ok := args["action"].(string); ok {
+		if _, legacy, matched := normalizeScriptumAction(act); matched {
+			args["action"] = legacy
+		}
+	}
+	return notes, nil
+}
+
+func schemaArrayContainerKeys() []string {
+	arrayContainerKeysOnce.Do(func() {
+		seen := make(map[string]struct{})
+		for _, def := range ToolDefinitions() {
+			collectArrayPropertyKeys(ResolveSchemaNode(def.InputSchema, def.InputSchema), seen)
+		}
+		keys := make([]string, 0, len(seen))
+		for k := range seen {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		arrayContainerKeysList = keys
+	})
+	return arrayContainerKeysList
+}
+
 func rewriteNestedMaps(args map[string]any, key string, fn func(map[string]any)) {
 	raw, ok := args[key]
 	if !ok || raw == nil {
@@ -291,20 +423,26 @@ func rewriteNestedMaps(args map[string]any, key string, fn func(map[string]any))
 	}
 	switch list := raw.(type) {
 	case []any:
-		out := make([]any, len(list))
+		var out []any
 		for i, el := range list {
-			if m, ok := el.(map[string]any); ok {
-				cp := make(map[string]any, len(m))
-				for k, v := range m {
-					cp[k] = v
-				}
-				fn(cp)
-				out[i] = cp
-			} else {
-				out[i] = el
+			m, ok := el.(map[string]any)
+			if !ok {
+				continue
 			}
+			if out == nil {
+				out = make([]any, len(list))
+				copy(out, list)
+			}
+			cp := make(map[string]any, len(m))
+			for k, v := range m {
+				cp[k] = v
+			}
+			fn(cp)
+			out[i] = cp
 		}
-		args[key] = out
+		if out != nil {
+			args[key] = out
+		}
 	case []map[string]any:
 		out := make([]map[string]any, len(list))
 		for i, m := range list {

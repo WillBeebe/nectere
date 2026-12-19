@@ -1,0 +1,2318 @@
+fari 4
+export stylesheet site_style
+
+rule ":root"
+  token fb_bg = "#111318"
+  token fb_content = "#151820"
+  token fb_card = "#191d26"
+  token fb_secondary = "#202531"
+  token fb_muted = "#272d3b"
+  token fb_fg = "#e8eaed"
+  token fb_muted_fg = "#9aa0a6"
+  token fb_primary = "#4f8cff"
+  token fb_primary_fg = "#ffffff"
+  token fb_border = "#2a303d"
+  token surface_bg = "var(--fb-bg)"
+  token surface_content = "var(--fb-content)"
+  token surface_card = "var(--fb-card)"
+  token surface_secondary = "var(--fb-secondary)"
+  token surface_muted = "var(--fb-muted)"
+  token ink_fg = "var(--fb-fg)"
+  token ink_secondary = "#c8cdd6"
+  token ink_muted = "var(--fb-muted-fg)"
+  token accent_primary = "var(--fb-primary)"
+  token accent_primary_fg = "var(--fb-primary-fg)"
+  token line = "var(--fb-border)"
+  token line_card = "var(--fb-border)"
+  token ok_hue = "#1e8e3e"
+  token warn_hue = "#c96f0a"
+  token err_hue = "#d93025"
+  token sealed_hue = "#7c3aed"
+  token superseded_hue = "#4b8a8e"
+  token stripe_ok = "#22c55e"
+  token stripe_active = "#4f8cff"
+  token stripe_warn = "#f59e0b"
+  token stripe_err = "#ef4444"
+  token stripe_sealed = "#a855f7"
+  token stripe_muted = "color-mix(in srgb, var(--ink-muted) 55%, transparent)"
+  token ok_fg = "color-mix(in srgb, var(--ok-hue) 68%, var(--ink-fg))"
+  token warn_fg = "color-mix(in srgb, var(--warn-hue) 68%, var(--ink-fg))"
+  token err_fg = "color-mix(in srgb, var(--err-hue) 70%, var(--ink-fg))"
+  token sealed_fg = "color-mix(in srgb, var(--sealed-hue) 66%, var(--ink-fg))"
+  token info_fg = "color-mix(in srgb, var(--accent-primary) 78%, var(--ink-fg))"
+  token superseded_fg = "color-mix(in srgb, var(--superseded-hue) 56%, var(--ink-muted))"
+  token ok_tint = "color-mix(in srgb, var(--ok-hue) 11%, var(--surface-card))"
+  token warn_tint = "color-mix(in srgb, var(--warn-hue) 12%, var(--surface-card))"
+  token err_tint = "color-mix(in srgb, var(--err-hue) 12%, var(--surface-card))"
+  token sealed_tint = "color-mix(in srgb, var(--sealed-hue) 11%, var(--surface-card))"
+  token info_tint = "color-mix(in srgb, var(--accent-primary) 10%, var(--surface-card))"
+  token superseded_tint = "color-mix(in srgb, var(--superseded-hue) 8%, var(--surface-card))"
+  token ok_border = "color-mix(in srgb, var(--ok-hue) 44%, var(--line))"
+  token warn_border = "color-mix(in srgb, var(--warn-hue) 48%, var(--line))"
+  token err_border = "color-mix(in srgb, var(--err-hue) 48%, var(--line))"
+  token sealed_border = "color-mix(in srgb, var(--sealed-hue) 46%, var(--line))"
+  token info_border = "color-mix(in srgb, var(--accent-primary) 52%, var(--line))"
+  token superseded_border = "color-mix(in srgb, var(--superseded-hue) 36%, var(--line))"
+  token plasma_brightness = "1"
+  token plasma_badge_bright = "1"
+  token plasma_badge_sat = "1"
+  token plasma_glow_blur = "0px"
+  token plasma_glow_mix = "0%"
+  token plasma_slider_hue = "#34d399"
+  token radius_sm = "6px"
+  token radius_md = "8px"
+  token radius_lg = "12px"
+  token radius_pill = "999px"
+  token mono = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+  token sans = "-apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, sans-serif"
+end
+
+rule "[data-model-tone=\"h\"]"
+  token model_hue = "#f43f5e"
+end
+
+rule "[data-model-tone=\"he\"]"
+  token model_hue = "#fbbf24"
+end
+
+rule "[data-model-tone=\"li\"]"
+  token model_hue = "#e11d48"
+end
+
+rule "[data-model-tone=\"b\"]"
+  token model_hue = "#22c55e"
+end
+
+rule "[data-model-tone=\"c\"]"
+  token model_hue = "#2dd4bf"
+end
+
+rule "[data-model-tone=\"ne\"]"
+  token model_hue = "#ff5722"
+end
+
+rule "[data-model-tone=\"si\"]"
+  token model_hue = "#93c5fd"
+end
+
+rule "[data-model-tone=\"ar\"]"
+  token model_hue = "#a855f7"
+end
+
+rule "[data-model-tone=\"ti\"]"
+  token model_hue = "#60a5fa"
+end
+
+rule "[data-model-tone=\"ga\"]"
+  token model_hue = "#8b5cf6"
+end
+
+rule "[data-model-tone=\"kr\"]"
+  token model_hue = "#34d399"
+end
+
+rule "[data-model-tone=\"xe\"]"
+  token model_hue = "#818cf8"
+end
+
+rule "[data-model-tone=\"el\"]"
+  token model_hue = "#06b6d4"
+end
+
+rule "[data-model-tone=\"pro\"]"
+  token model_hue = "#f59e0b"
+end
+
+rule "[data-model-tone=\"flash\"]"
+  token model_hue = "#fb923c"
+end
+
+rule "[data-model-tone=\"lite\"]"
+  token model_hue = "#14b8a6"
+end
+
+rule "[data-model-tone=\"3p\"]"
+  token model_hue = "#e07a5f"
+end
+
+rule "*, *::before, *::after"
+  box_sizing = "border-box"
+end
+
+rule "html"
+  scroll_behavior = "smooth"
+end
+
+rule "body"
+  margin = "0"
+  min_height = "100vh"
+  font_family = "var(--sans)"
+  color = "var(--ink-fg)"
+  background_color = "var(--surface-bg)"
+  background_image = "radial-gradient(ellipse 82% 40% at 50% 0%, color-mix(in srgb, var(--plasma-slider-hue) 9%, transparent), transparent 64%), radial-gradient(ellipse 60% 36% at 88% 30%, rgba(168, 85, 247, 0.05), transparent 65%), repeating-linear-gradient( -45deg, rgba(232, 234, 237, 0.018) 0px, rgba(232, 234, 237, 0.018) 1px, transparent 1px, transparent 11px ), linear-gradient(to right, rgba(79, 140, 255, 0.036) 1px, transparent 1px), linear-gradient(to bottom, rgba(79, 140, 255, 0.036) 1px, transparent 1px)"
+  background_size = "100% 100%, 100% 100%, 15.55px 15.55px, 48px 48px, 48px 48px"
+  line_height = "1.5"
+  webkit_font_smoothing = "antialiased"
+end
+
+rule ".svg-sprite"
+  position = "absolute"
+  width = "0"
+  height = "0"
+  overflow = "hidden"
+  pointer_events = "none"
+end
+
+rule ".hidden"
+  display = "none" important
+end
+
+rule ".mono"
+  font_family = "var(--mono)"
+end
+
+rule ".tnum"
+  font_variant_numeric = "tabular-nums"
+end
+
+rule ".muted"
+  color = "var(--ink-muted)"
+end
+
+rule "a"
+  color = "inherit"
+end
+
+rule ":focus-visible"
+  outline = "2px solid var(--accent-primary)"
+  outline_offset = "2px"
+end
+
+rule ".skip-link"
+  position = "absolute"
+  left = "-9999px"
+  top = "0"
+  z_index = "60"
+  padding = "10px 14px"
+  background = "var(--accent-primary)"
+  color = "#fff"
+  font_family = "var(--mono)"
+  font_size = "12px"
+  font_weight = "600"
+  text_decoration = "none"
+  border_radius = "var(--radius-sm)"
+end
+
+rule ".skip-link:focus"
+  left = "12px"
+  top = "12px"
+end
+
+rule ".topbar"
+  position = "sticky"
+  top = "0"
+  z_index = "40"
+  background = "color-mix(in srgb, var(--surface-card) 88%, transparent)"
+  backdrop_filter = "blur(12px)"
+  webkit_backdrop_filter = "blur(12px)"
+  border_bottom = "1px solid var(--line-card)"
+end
+
+rule ".topbar-inner"
+  max_width = "1240px"
+  margin = "0 auto"
+  padding = "9px 24px"
+  display = "flex"
+  flex_wrap = "wrap"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "10px 16px"
+end
+
+rule ".brand-wrap"
+  display = "flex"
+  flex_wrap = "wrap"
+  align_items = "center"
+  gap = "12px"
+end
+
+rule ".brand-mark"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "10px"
+  text_decoration = "none"
+  color = "var(--ink-fg)"
+end
+
+rule ".brand-name"
+  font_size = "16px"
+  font_weight = "700"
+  letter_spacing = "-0.02em"
+end
+
+rule ".version-pill"
+  text_decoration = "none"
+  font_family = "var(--mono)"
+  font_size = "11.5px"
+  padding = "2px 9px"
+  border_radius = "var(--radius-pill)"
+  background = "var(--surface-secondary)"
+  border = "1px solid var(--line)"
+  color = "var(--ink-muted)"
+end
+
+rule ".subtabs"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "2px"
+  flex_wrap = "wrap"
+end
+
+rule ".subtab"
+  appearance = "none"
+  border = "none"
+  background = "transparent"
+  color = "var(--ink-muted)"
+  font_family = "inherit"
+  font_size = "12.5px"
+  font_weight = "550"
+  padding = "7px 11px"
+  border_bottom = "2px solid transparent"
+  cursor = "pointer"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "5px"
+  text_decoration = "none"
+  white_space = "nowrap"
+  transition = "color 120ms ease, border-color 120ms ease"
+end
+
+rule ".subtab:hover"
+  color = "var(--ink-fg)"
+end
+
+rule ".subtab.active"
+  color = "var(--ink-fg)"
+  border_bottom_color = "var(--accent-primary)"
+end
+
+rule ".count-tag"
+  font_family = "var(--mono)"
+  font_size = "11px"
+  padding = "1px 6px"
+  border_radius = "var(--radius-pill)"
+  background = "var(--surface-secondary)"
+  color = "var(--ink-muted)"
+end
+
+rule ".topbar-right"
+  display = "inline-flex"
+  align_items = "center"
+  flex_wrap = "wrap"
+  gap = "10px"
+end
+
+rule ".freshness-btn"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "6px"
+  min_height = "28px"
+  padding = "0 10px"
+  border_radius = "var(--radius-pill)"
+  background = "var(--surface-content)"
+  border = "1px solid var(--line)"
+  color = "var(--ink-fg)"
+  font_size = "12px"
+  font_weight = "500"
+  text_decoration = "none"
+  cursor = "pointer"
+  transition = "border-color 140ms ease, background-color 140ms ease"
+end
+
+rule ".freshness-btn:hover"
+  background = "var(--surface-secondary)"
+  border_color = "color-mix(in srgb, #22c55e 50%, var(--line))"
+end
+
+rule ".status-dot"
+  width = "7px"
+  height = "7px"
+  border_radius = "var(--radius-pill)"
+  display = "inline-block"
+  flex_shrink = "0"
+  background = "var(--ink-muted)"
+end
+
+rule ".status-dot.ok"
+  background = "#22c55e"
+  box_shadow = "0 0 0 2px color-mix(in srgb, #22c55e 22%, transparent)"
+  animation = "live-pulse 2.2s ease-in-out infinite"
+end
+
+rule ".status-dot.warn"
+  background = "#f59e0b"
+end
+
+rule ".mesh-badge-inline"
+  color = "color-mix(in srgb, #22c55e 82%, var(--ink-fg))"
+  font_weight = "600"
+end
+
+rule ".mesh-badge-inline::before"
+  content = "\"\u00b7\""
+  margin_right = "5px"
+  color = "var(--ink-muted)"
+  font_weight = "500"
+end
+
+keyframes "live-pulse"
+  stop "0%, 100%"
+    opacity = "1"
+    transform = "scale(1)"
+  end
+  stop "50%"
+    opacity = "0.45"
+    transform = "scale(0.84)"
+  end
+end
+
+rule ".triad-nav"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "4px"
+  font_family = "var(--mono)"
+  font_size = "12px"
+end
+
+rule ".triad-nav a"
+  color = "var(--ink-muted)"
+  text_decoration = "none"
+  padding = "4px 7px"
+  border_radius = "5px"
+  transition = "color 120ms ease, background-color 120ms ease"
+end
+
+rule ".triad-nav a:hover"
+  color = "var(--ink-fg)"
+  background = "var(--surface-secondary)"
+end
+
+rule ".triad-current"
+  color = "var(--info-fg)"
+  background = "var(--info-tint)"
+  border = "1px solid var(--info-border)"
+  padding = "3px 8px"
+  border_radius = "5px"
+  font_weight = "600"
+end
+
+rule ".container"
+  max_width = "1240px"
+  margin = "0 auto"
+  padding = "0 24px"
+end
+
+rule "main.container"
+  padding_top = "26px"
+  padding_bottom = "64px"
+  display = "flex"
+  flex_direction = "column"
+  gap = "52px"
+end
+
+rule ".section"
+  scroll_margin_top = "calc(var(--topbar-height, 60px) + 16px)"
+  display = "flex"
+  flex_direction = "column"
+  gap = "18px"
+end
+
+rule ".section-head"
+  display = "flex"
+  flex_wrap = "wrap"
+  align_items = "flex-end"
+  justify_content = "space-between"
+  gap = "16px 24px"
+end
+
+rule ".section-head-copy"
+  flex = "1 1 520px"
+  min_width = "0"
+end
+
+rule ".kicker"
+  font_family = "var(--mono)"
+  font_size = "11.5px"
+  letter_spacing = "0.08em"
+  text_transform = "uppercase"
+  color = "var(--info-fg)"
+  font_weight = "600"
+  display = "flex"
+  flex_wrap = "wrap"
+  align_items = "center"
+  gap = "8px"
+end
+
+rule ".kicker-sep"
+  color = "var(--line)"
+end
+
+rule ".kicker-sub"
+  color = "var(--ink-muted)"
+  font_weight = "500"
+end
+
+rule ".section h1"
+  margin = "8px 0 10px"
+  font_size = "clamp(1.75rem, 3.2vw, 2.5rem)"
+  font_weight = "700"
+  letter_spacing = "-0.025em"
+  line_height = "1.14"
+  max_width = "26ch"
+end
+
+rule ".section h2"
+  margin = "7px 0 8px"
+  font_size = "clamp(1.38rem, 2.3vw, 1.85rem)"
+  font_weight = "680"
+  letter_spacing = "-0.02em"
+  line_height = "1.2"
+end
+
+rule ".lead"
+  margin = "0"
+  font_size = "14.5px"
+  color = "var(--ink-secondary)"
+  line_height = "1.62"
+  max_width = "68ch"
+end
+
+rule ".lead a, .install-steps a"
+  text_underline_offset = "3px"
+  color = "#99c3ff"
+end
+
+rule ".lead strong"
+  color = "var(--ink-fg)"
+end
+
+rule "code"
+  font_family = "var(--mono)"
+  font_size = "0.9em"
+  padding = "1px 5px"
+  border_radius = "4px"
+  background = "var(--surface-secondary)"
+  border = "1px solid var(--line)"
+  color = "var(--ink-fg)"
+end
+
+rule ".hero-actions"
+  display = "flex"
+  flex_wrap = "wrap"
+  align_items = "center"
+  gap = "8px"
+end
+
+rule ".cta-primary"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "7px"
+  min_height = "36px"
+  padding = "0 15px"
+  border_radius = "var(--radius-sm)"
+  background = "var(--accent-primary)"
+  color = "#ffffff"
+  font_size = "13px"
+  font_weight = "600"
+  text_decoration = "none"
+  border = "1px solid transparent"
+  transition = "background-color 140ms ease"
+end
+
+rule ".cta-primary:hover"
+  background = "color-mix(in srgb, var(--accent-primary) 86%, #ffffff)"
+end
+
+rule ".cta-secondary"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "7px"
+  min_height = "36px"
+  padding = "0 13px"
+  border_radius = "var(--radius-sm)"
+  background = "var(--surface-secondary)"
+  color = "var(--ink-fg)"
+  font_family = "var(--mono)"
+  font_size = "12px"
+  font_weight = "600"
+  text_decoration = "none"
+  border = "1px solid var(--line)"
+  transition = "background-color 140ms ease, border-color 140ms ease"
+end
+
+rule ".cta-secondary:hover"
+  background = "var(--surface-muted)"
+  border_color = "color-mix(in srgb, var(--ink-fg) 26%, var(--line))"
+end
+
+rule ".prefs-dock"
+  background = "var(--surface-card)"
+  border = "1px solid var(--line-card)"
+  border_radius = "var(--radius-lg)"
+  padding = "10px 14px"
+  display = "flex"
+  flex_wrap = "wrap"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "10px 16px"
+end
+
+rule ".pref-group"
+  display = "inline-flex"
+  align_items = "center"
+  flex_wrap = "wrap"
+  gap = "7px"
+end
+
+rule ".pref-label"
+  font_family = "var(--mono)"
+  font_size = "11.5px"
+  font_weight = "600"
+  color = "var(--ink-muted)"
+end
+
+rule ".segmented"
+  display = "inline-flex"
+  align_items = "center"
+  flex_wrap = "wrap"
+  gap = "2px"
+  padding = "2px"
+  border_radius = "var(--radius-sm)"
+  background = "var(--surface-secondary)"
+  border = "1px solid var(--line)"
+end
+
+rule ".seg-btn"
+  appearance = "none"
+  border = "none"
+  background = "transparent"
+  color = "var(--ink-muted)"
+  font_family = "inherit"
+  font_size = "12px"
+  font_weight = "600"
+  min_height = "25px"
+  padding = "0 9px"
+  border_radius = "4px"
+  cursor = "pointer"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "5px"
+  white_space = "nowrap"
+  transition = "color 120ms ease, background-color 120ms ease"
+end
+
+rule ".seg-btn:hover"
+  color = "var(--ink-fg)"
+end
+
+rule ".seg-btn.active"
+  background = "var(--surface-card)"
+  color = "var(--ink-fg)"
+  box_shadow = "0 1px 2px rgba(0, 0, 0, 0.28)"
+end
+
+rule ".graph-bg-swatch"
+  width = "7px"
+  height = "7px"
+  border_radius = "999px"
+  flex_shrink = "0"
+end
+
+rule ".graph-bg-swatch[data-bg-tone]:not([data-bg-tone=\"off\"])"
+  filter = "brightness(var(--plasma-badge-bright)) saturate(var(--plasma-badge-sat))"
+end
+
+rule ".graph-bg-swatch[data-bg-tone=\"kr\"]"
+  background = "#34d399"
+  box_shadow = "0 0 5px color-mix(in srgb, #34d399 72%, transparent)"
+end
+
+rule ".graph-bg-swatch[data-bg-tone=\"h\"]"
+  background = "#f43f5e"
+  box_shadow = "0 0 5px color-mix(in srgb, #f43f5e 72%, transparent)"
+end
+
+rule ".graph-bg-swatch[data-bg-tone=\"ne\"]"
+  background = "#ff5722"
+  box_shadow = "0 0 5px color-mix(in srgb, #ff5722 72%, transparent)"
+end
+
+rule ".graph-bg-swatch[data-bg-tone=\"ti\"]"
+  background = "#60a5fa"
+  box_shadow = "0 0 5px color-mix(in srgb, #60a5fa 72%, transparent)"
+end
+
+rule ".graph-bg-swatch[data-bg-tone=\"ar\"]"
+  background = "#a855f7"
+  box_shadow = "0 0 5px color-mix(in srgb, #a855f7 72%, transparent)"
+end
+
+rule ".graph-bg-swatch[data-bg-tone=\"off\"]"
+  background = "transparent"
+  border = "1.5px solid var(--ink-muted)"
+end
+
+rule ".slider-wrap"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "7px"
+end
+
+rule ".prefs-slider"
+  width = "106px"
+  accent_color = "var(--plasma-slider-hue)"
+  cursor = "pointer"
+end
+
+rule ".prefs-slider-val"
+  appearance = "none"
+  background = "color-mix(in srgb, var(--plasma-slider-hue) 12%, transparent)"
+  border = "1px solid color-mix(in srgb, var(--plasma-slider-hue) 38%, var(--line))"
+  color = "var(--plasma-slider-hue)"
+  border_radius = "var(--radius-sm)"
+  font_family = "var(--mono)"
+  font_size = "11.5px"
+  font_weight = "600"
+  padding = "2px 7px"
+  cursor = "pointer"
+end
+
+rule ".btn-group"
+  display = "flex"
+  flex_wrap = "wrap"
+  align_items = "center"
+  gap = "6px"
+end
+
+rule ".btn"
+  appearance = "none"
+  min_height = "30px"
+  padding = "0 11px"
+  border_radius = "var(--radius-sm)"
+  border = "1px solid var(--line)"
+  background = "var(--surface-secondary)"
+  color = "var(--ink-secondary)"
+  font_family = "inherit"
+  font_size = "12px"
+  font_weight = "600"
+  cursor = "pointer"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "6px"
+  transition = "background-color 120ms ease, border-color 120ms ease, color 120ms ease"
+end
+
+rule ".btn:hover"
+  background = "var(--surface-muted)"
+  color = "var(--ink-fg)"
+end
+
+rule ".btn.active"
+  background = "var(--info-tint)"
+  border_color = "var(--info-border)"
+  color = "var(--info-fg)"
+end
+
+rule ".btn.active-ok"
+  background = "var(--ok-tint)"
+  border_color = "var(--ok-border)"
+  color = "var(--ok-fg)"
+end
+
+rule ".btn.active-err"
+  background = "var(--err-tint)"
+  border_color = "var(--err-border)"
+  color = "var(--err-fg)"
+end
+
+rule ".comlink-link"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "5px"
+  min_height = "30px"
+  padding = "0 11px"
+  border_radius = "var(--radius-sm)"
+  border = "1px solid rgba(44, 240, 255, 0.38)"
+  background = "rgba(44, 240, 255, 0.08)"
+  color = "#2cf0ff"
+  font_family = "var(--mono)"
+  font_size = "12px"
+  font_weight = "600"
+  text_decoration = "none"
+end
+
+rule ".comlink-link:hover"
+  background = "rgba(44, 240, 255, 0.16)"
+end
+
+rule ".surface"
+  background = "var(--surface-card)"
+  border = "1px solid var(--line-card)"
+  border_radius = "var(--radius-lg)"
+  padding = "16px"
+end
+
+rule ".surface-head"
+  display = "flex"
+  flex_wrap = "wrap"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "8px 12px"
+  padding_bottom = "10px"
+  margin_bottom = "12px"
+  border_bottom = "1px solid var(--line)"
+  font_family = "var(--mono)"
+  font_size = "12px"
+end
+
+rule ".tray"
+  background = "var(--surface-content)"
+  border = "1px solid var(--line)"
+  border_radius = "var(--radius-md)"
+  padding = "10px 12px"
+end
+
+rule ".stripe-card"
+  token stripe = "var(--stripe-muted)"
+  position = "relative"
+  background = "var(--surface-content)"
+  border = "1px solid var(--line-card)"
+  border_radius = "var(--radius-md)"
+  padding = "10px 12px 10px 15px"
+  overflow = "hidden"
+  transition = "border-color 140ms ease"
+end
+
+rule ".stripe-card::before"
+  content = "\"\""
+  position = "absolute"
+  left = "0"
+  top = "0"
+  bottom = "0"
+  width = "3.5px"
+  background = "var(--stripe)"
+end
+
+rule ".stripe-card:hover"
+  border_color = "color-mix(in srgb, var(--stripe) 48%, var(--line))"
+end
+
+rule ".stripe-ok"
+  token stripe = "var(--stripe-ok)"
+end
+
+rule ".stripe-active"
+  token stripe = "var(--stripe-active)"
+end
+
+rule ".stripe-warn"
+  token stripe = "var(--stripe-warn)"
+end
+
+rule ".stripe-err"
+  token stripe = "var(--stripe-err)"
+end
+
+rule ".stripe-sealed"
+  token stripe = "var(--stripe-sealed)"
+end
+
+rule ".stripe-sup"
+  token stripe = "var(--superseded-hue)"
+end
+
+rule ".h-metrics"
+  display = "flex"
+  flex_wrap = "wrap"
+  align_items = "center"
+  gap = "4px 0"
+  font_size = "12px"
+  color = "var(--ink-muted)"
+end
+
+rule ".h-metrics > span"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "5px"
+  padding = "0 9px"
+  border_right = "1px solid var(--line)"
+end
+
+rule ".h-metrics > :first-child"
+  padding_left = "0"
+end
+
+rule ".h-metrics > :last-child"
+  border_right = "none"
+  padding_right = "0"
+end
+
+rule ".glyph"
+  display = "inline-block"
+  flex_shrink = "0"
+  vertical_align = "-2px"
+end
+
+rule ".glyph-spinner-arc"
+  transform_box = "fill-box"
+  transform_origin = "center"
+  animation = "arc-spin 1.1s linear infinite"
+end
+
+rule ".glyph-spinner-static"
+  opacity = "0"
+end
+
+keyframes "arc-spin"
+  stop "from"
+    transform = "rotate(0deg)"
+  end
+  stop "to"
+    transform = "rotate(360deg)"
+  end
+end
+
+rule ".pill"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "5px"
+  padding = "2px 9px"
+  border_radius = "var(--radius-pill)"
+  font_size = "12px"
+  font_weight = "550"
+  border = "1px solid var(--line)"
+  background = "var(--surface-secondary)"
+  color = "var(--ink-muted)"
+  white_space = "nowrap"
+end
+
+rule ".pill-ok"
+  background = "color-mix(in srgb, #22c55e 14%, transparent)"
+  color = "color-mix(in srgb, #22c55e 80%, var(--ink-fg))"
+  border_color = "color-mix(in srgb, #22c55e 34%, transparent)"
+end
+
+rule ".pill-info"
+  background = "color-mix(in srgb, #4f8cff 15%, transparent)"
+  color = "color-mix(in srgb, #4f8cff 82%, var(--ink-fg))"
+  border_color = "color-mix(in srgb, #4f8cff 36%, transparent)"
+end
+
+rule ".pill-warn"
+  background = "color-mix(in srgb, #f59e0b 15%, transparent)"
+  color = "color-mix(in srgb, #f59e0b 82%, var(--ink-fg))"
+  border_color = "color-mix(in srgb, #f59e0b 36%, transparent)"
+end
+
+rule ".pill-err"
+  background = "color-mix(in srgb, #ef4444 15%, transparent)"
+  color = "color-mix(in srgb, #ef4444 82%, var(--ink-fg))"
+  border_color = "color-mix(in srgb, #ef4444 36%, transparent)"
+end
+
+rule ".pill-sealed"
+  background = "color-mix(in srgb, #a855f7 15%, transparent)"
+  color = "color-mix(in srgb, #a855f7 82%, var(--ink-fg))"
+  border_color = "color-mix(in srgb, #a855f7 36%, transparent)"
+end
+
+rule ".pill-superseded"
+  background = "var(--superseded-tint)"
+  color = "var(--superseded-fg)"
+  border_color = "var(--superseded-border)"
+end
+
+rule ".pill-hold"
+  background = "color-mix(in srgb, var(--warn-hue) 10%, var(--surface-secondary))"
+  color = "var(--ink-fg)"
+  border_color = "color-mix(in srgb, var(--warn-hue) 34%, var(--line))"
+end
+
+rule ".pill-ghost"
+  background = "var(--surface-secondary)"
+  color = "var(--ink-muted)"
+  border = "1px dashed var(--line)"
+end
+
+rule ".node-model-pill[data-model-tone]"
+  token model_fill = "color-mix(in srgb, var(--model-hue, var(--ink-muted)) 16%, var(--surface-card))"
+  token model_stroke = "color-mix(in srgb, var(--model-hue, var(--ink-muted)) 56%, var(--line))"
+  token model_ink = "color-mix(in srgb, var(--model-hue, var(--ink-muted)) 68%, var(--ink-fg))"
+  token model_accent = "color-mix(in srgb, var(--model-hue, var(--ink-muted)) 78%, var(--ink-fg))"
+  color = "var(--model-ink)"
+end
+
+rule ".node-model-pill[data-model-tone]:not(.is-gyro)"
+  filter = "brightness(var(--plasma-badge-bright)) saturate(var(--plasma-badge-sat)) drop-shadow(0 0 var(--plasma-glow-blur) color-mix(in srgb, var(--model-hue, transparent) var(--plasma-glow-mix), transparent))"
+end
+
+rule ".node-model-pill.is-gyro[data-model-tone]"
+  filter = "drop-shadow(0 0 var(--plasma-glow-blur) color-mix(in srgb, var(--model-hue, transparent) var(--plasma-glow-mix), transparent))"
+end
+
+rule ".node-model-bg"
+  fill = "var(--model-fill, var(--surface-secondary))"
+  stroke = "var(--model-stroke, var(--line))"
+  stroke_width = "1"
+end
+
+rule ".node-model-text"
+  fill = "var(--model-ink, var(--ink-muted))"
+  font_family = "var(--mono)"
+  font_size = "11.5px"
+  font_weight = "500"
+end
+
+rule ".node-model-sheen"
+  fill = "none"
+  stroke = "var(--model-accent, var(--ink-fg))"
+  stroke_width = "0.6"
+end
+
+rule ".node-model-symbol"
+  fill = "var(--model-ink, var(--ink-fg))"
+  font_family = "var(--sans)"
+  font_size = "12px"
+  font_weight = "700"
+end
+
+rule ".node-model-num"
+  fill = "var(--model-accent, var(--ink-muted))"
+end
+
+rule ".node-model-orbit"
+  fill = "none"
+  stroke = "var(--model-accent, var(--ink-muted))"
+end
+
+rule ".node-model-glyph"
+  fill = "var(--model-ink, var(--ink-fg))"
+end
+
+rule ".gyro-fo"
+  pointer_events = "none"
+  overflow = "visible"
+end
+
+rule ".gyro-atom-canvas"
+  display = "block"
+  border_radius = "5px"
+  pointer_events = "none"
+end
+
+rule ".board-surface"
+  background = "var(--surface-card)"
+  border = "1px solid var(--line-card)"
+  border_radius = "var(--radius-lg)"
+  overflow = "hidden"
+  box_shadow = "0 20px 48px rgba(0, 0, 0, 0.44)"
+end
+
+rule ".board-header-shell"
+  padding = "6px 14px 10px"
+  border_bottom = "1px solid var(--line-card)"
+  background = "var(--surface-card)"
+  display = "flex"
+  flex_direction = "column"
+  gap = "9px"
+end
+
+rule ".board-subtab-row"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "12px"
+  flex_wrap = "wrap"
+  border_bottom = "1px solid color-mix(in srgb, var(--line-card) 75%, transparent)"
+end
+
+rule ".board-metrics"
+  display = "inline-flex"
+  align_items = "center"
+  flex_wrap = "wrap"
+  gap = "8px"
+  padding_bottom = "6px"
+  font_size = "12px"
+  color = "var(--ink-muted)"
+end
+
+rule ".m-ok"
+  color = "var(--ok-fg)"
+  font_weight = "600"
+end
+
+rule ".m-active"
+  color = "var(--info-fg)"
+  font_weight = "600"
+end
+
+rule ".m-warn"
+  color = "var(--warn-fg)"
+  font_weight = "600"
+end
+
+rule ".v-sep"
+  display = "inline-block"
+  width = "1px"
+  height = "11px"
+  background = "color-mix(in srgb, var(--ink-fg) 18%, transparent)"
+end
+
+rule ".board-step-bar"
+  display = "grid"
+  gap = "4px"
+  width = "100%"
+end
+
+rule ".board-step-bar:is([data-progress-style=\"studio\"], [data-progress-style=\"breakout\"], [data-progress-style=\"equalizer\"], [data-progress-style=\"hatch\"])"
+  background = "color-mix(in srgb, var(--ink-fg) 5%, var(--surface-bg))"
+  border = "1px solid color-mix(in srgb, var(--ink-fg) 12%, transparent)"
+  border_radius = "6px"
+  padding = "5px 6px"
+  box_shadow = "inset 0 1px 2px rgba(0, 0, 0, 0.24)"
+end
+
+rule ".board-step-seg"
+  height = "6px"
+  width = "100%"
+  padding = "0"
+  border = "none"
+  border_radius = "2px"
+  position = "relative"
+  overflow = "hidden"
+  display = "block"
+  background = "color-mix(in srgb, var(--ink-fg) 9%, var(--surface-bg))"
+end
+
+rule ".board-step-bar:is([data-progress-style=\"studio\"], [data-progress-style=\"breakout\"], [data-progress-style=\"hatch\"]) .board-step-seg.is-ok"
+  background = "#22c55e"
+  box_shadow = "inset 0 1px 0 rgba(255,255,255,0.36), 0 0 5px rgba(34,197,94,0.42)"
+end
+
+rule ".board-step-bar[data-progress-style=\"breakout\"] .board-step-seg.is-work"
+  background = "color-mix(in srgb, #4f8cff 82%, var(--surface-bg))"
+  box_shadow = "inset 0 1px 0 rgba(255,255,255,0.34), 0 0 8px rgba(56,189,248,0.55)"
+end
+
+rule ".board-step-bar:is([data-progress-style=\"studio\"], [data-progress-style=\"hatch\"]) .board-step-seg.is-work"
+  background_image = "repeating-linear-gradient(-55deg, #4f8cff 0 4px, color-mix(in srgb, #38bdf8 42%, var(--surface-bg)) 4px 8px)"
+  background_size = "16px 16px"
+  animation = "ps-hatch 1.25s linear infinite"
+  box_shadow = "inset 0 1px 0 rgba(255,255,255,0.32), 0 0 8px rgba(56,189,248,0.58)"
+end
+
+rule ".board-step-bar:is([data-progress-style=\"breakout\"], [data-progress-style=\"hatch\"]) .board-step-seg.is-blocked"
+  background = "#f59e0b"
+  box_shadow = "inset 0 1px 0 rgba(255,255,255,0.32)"
+end
+
+rule ".board-step-bar[data-progress-style=\"studio\"] .board-step-seg.is-blocked"
+  border = "1px solid #f59e0b"
+  background = "repeating-linear-gradient(-45deg, rgba(245,158,11,0.2) 0 2.5px, #f59e0b 2.5px 4px)"
+end
+
+rule ".board-step-bar .board-step-seg.is-sealed"
+  background = "#a855f7"
+end
+
+rule ".ps-ball"
+  position = "absolute"
+  top = "50%"
+  transform = "translateY(-50%)"
+  width = "7px"
+  height = "3.5px"
+  border_radius = "999px"
+  background = "#ffffff"
+  box_shadow = "0 0 6px #ffffff, 0 0 10px #38bdf8"
+  animation = "ps-bounce 1.55s ease-in-out infinite"
+end
+
+rule ".board-step-bar[data-progress-style=\"pulse\"] .board-step-seg"
+  height = "7px"
+  border = "1px solid color-mix(in srgb, var(--ink-fg) 16%, transparent)"
+end
+
+rule ".board-step-bar[data-progress-style=\"pulse\"] .board-step-seg.is-ok"
+  border = "none"
+  background = "#22c55e"
+end
+
+rule ".board-step-bar[data-progress-style=\"pulse\"] .board-step-seg.is-work"
+  border_color = "#4f8cff"
+  background = "color-mix(in srgb, #4f8cff 20%, var(--surface-bg))"
+end
+
+rule ".ps-orb"
+  position = "absolute"
+  top = "50%"
+  transform = "translateY(-50%)"
+  width = "5px"
+  height = "5px"
+  border_radius = "999px"
+  background = "#38bdf8"
+  box_shadow = "0 0 7px #38bdf8, 0 0 3px #ffffff"
+  animation = "ps-orb-bounce 1.45s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite"
+end
+
+rule ".board-step-bar[data-progress-style=\"equalizer\"] .board-step-seg"
+  height = "13px"
+  background = "transparent"
+  box_shadow = "none"
+  display = "flex"
+  flex_direction = "column"
+  justify_content = "flex-end"
+  gap = "2px"
+  overflow = "visible"
+end
+
+rule ".ps-eq-p1, .ps-eq-p2, .ps-eq-p3"
+  display = "block"
+  width = "100%"
+  height = "3px"
+  border_radius = "1px"
+  background = "color-mix(in srgb, var(--ink-fg) 8%, var(--surface-bg))"
+end
+
+rule ".board-step-seg.is-ok :is(.ps-eq-p1, .ps-eq-p2, .ps-eq-p3)"
+  background = "#22c55e"
+end
+
+rule ".board-step-seg.is-blocked :is(.ps-eq-p1, .ps-eq-p2)"
+  background = "#f59e0b"
+end
+
+rule ".board-step-seg.is-sealed :is(.ps-eq-p1, .ps-eq-p2, .ps-eq-p3)"
+  background = "#a855f7"
+end
+
+rule ".board-step-seg.is-work .ps-eq-p1"
+  background = "#4f8cff"
+end
+
+rule ".board-step-seg.is-work .ps-eq-p2"
+  background = "#4f8cff"
+  animation = "ps-eq2 1.5s ease-in-out infinite"
+end
+
+rule ".board-step-seg.is-work .ps-eq-p3"
+  background = "#38bdf8"
+  box_shadow = "0 0 5px #38bdf8"
+  animation = "ps-eq3 1.5s ease-in-out infinite"
+end
+
+rule ".board-step-bar[data-progress-style=\"charge\"] .board-step-seg"
+  height = "7px"
+  border = "1px solid color-mix(in srgb, var(--ink-fg) 16%, transparent)"
+end
+
+rule ".board-step-bar[data-progress-style=\"charge\"] .board-step-seg.is-ok"
+  border = "none"
+  background = "#22c55e"
+end
+
+rule ".board-step-bar[data-progress-style=\"charge\"] .board-step-seg.is-work"
+  border_color = "#4f8cff"
+  padding = "1px"
+  display = "grid"
+  grid_template_columns = "repeat(3, 1fr)"
+  gap = "1.5px"
+end
+
+rule ".ps-chg-1, .ps-chg-2, .ps-chg-3"
+  display = "block"
+  height = "100%"
+  border_radius = "1px"
+end
+
+rule ".ps-chg-1"
+  background = "#4f8cff"
+  animation = "ps-chg1 2s steps(1) infinite"
+end
+
+rule ".ps-chg-2"
+  background = "#38bdf8"
+  animation = "ps-chg2 2s steps(1) infinite"
+end
+
+rule ".ps-chg-3"
+  background = "#ffffff"
+  animation = "ps-chg3 2s steps(1) infinite"
+end
+
+keyframes "ps-bounce"
+  stop "0%, 100%"
+    left = "4%"
+  end
+  stop "50%"
+    left = "calc(96% - 7px)"
+  end
+end
+
+keyframes "ps-orb-bounce"
+  stop "0%, 100%"
+    left = "2px"
+  end
+  stop "50%"
+    left = "calc(100% - 7px)"
+  end
+end
+
+keyframes "ps-hatch"
+  stop "from"
+    background_position = "0 0"
+  end
+  stop "to"
+    background_position = "16px 0"
+  end
+end
+
+keyframes "ps-eq2"
+  stop "0%, 100%"
+    opacity = "0.2"
+  end
+  stop "35%, 75%"
+    opacity = "1"
+  end
+end
+
+keyframes "ps-eq3"
+  stop "0%, 30%, 100%"
+    opacity = "0.14"
+  end
+  stop "55%, 75%"
+    opacity = "1"
+  end
+end
+
+keyframes "ps-chg1"
+  stop "0%, 15%"
+    opacity = "0.25"
+  end
+  stop "25%, 100%"
+    opacity = "1"
+  end
+end
+
+keyframes "ps-chg2"
+  stop "0%, 40%"
+    opacity = "0.2"
+  end
+  stop "55%, 95%"
+    opacity = "1"
+  end
+  stop "100%"
+    opacity = "0.2"
+  end
+end
+
+keyframes "ps-chg3"
+  stop "0%, 68%"
+    opacity = "0.15"
+  end
+  stop "82%, 95%"
+    opacity = "1"
+  end
+  stop "100%"
+    opacity = "0.15"
+  end
+end
+
+rule ".graph-surface"
+  position = "relative"
+  min_height = "520px"
+  background_color = "var(--surface-content)"
+  background_image = "linear-gradient(to right, color-mix(in srgb, var(--ink-fg) 5%, transparent) 1px, transparent 1px), linear-gradient(to bottom, color-mix(in srgb, var(--ink-fg) 5%, transparent) 1px, transparent 1px)"
+  background_size = "20px 20px"
+  overflow = "hidden"
+end
+
+rule ".graph-surface[data-living-grid]:not([data-living-grid=\"off\"])"
+  background_image = "none"
+end
+
+rule ".graph-surface[data-living-grid]:not([data-living-grid=\"off\"]) .g-node .node-bg"
+  filter = "drop-shadow(0 2px 6px rgba(0, 0, 0, 0.32))"
+end
+
+rule ".living-grid-canvas"
+  position = "absolute"
+  inset = "0"
+  width = "100%"
+  height = "100%"
+  z_index = "0"
+  pointer_events = "none"
+  display = "block"
+end
+
+rule ".graph-float-bar"
+  position = "absolute"
+  top = "12px"
+  left = "14px"
+  right = "14px"
+  z_index = "6"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "8px"
+  flex_wrap = "wrap"
+  pointer_events = "none"
+end
+
+rule ".graph-glass-pill"
+  pointer_events = "auto"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "6px"
+  padding = "4px 6px"
+  border_radius = "9px"
+  background = "color-mix(in srgb, var(--surface-card) 86%, transparent)"
+  backdrop_filter = "blur(10px)"
+  webkit_backdrop_filter = "blur(10px)"
+  border = "1px solid color-mix(in srgb, var(--ink-fg) 13%, var(--line-card))"
+end
+
+rule ".graph-glass-pill .segmented"
+  background = "transparent"
+  border = "none"
+  padding = "0"
+end
+
+rule ".graph-viewport"
+  position = "relative"
+  z_index = "2"
+  width = "100%"
+  padding = "58px 14px 20px"
+  overflow_x = "auto"
+end
+
+rule ".dag-svg"
+  display = "block"
+  margin = "0 auto"
+  max_width = "100%"
+  height = "auto"
+  user_select = "none"
+end
+
+rule ".g-edge path"
+  fill = "none"
+  stroke = "color-mix(in srgb, var(--ink-fg) 44%, var(--line))"
+  stroke_width = "1.3"
+end
+
+rule ".g-edge.is-feeding path"
+  stroke = "color-mix(in srgb, var(--accent-primary) 78%, var(--line))"
+  stroke_width = "1.55"
+  stroke_dasharray = "5 5"
+  animation = "edge-flow 1.8s linear infinite"
+end
+
+rule ".g-edge.is-recovery path"
+  stroke = "var(--superseded-border)"
+  stroke_dasharray = "4 3"
+  opacity = "0.72"
+end
+
+rule ".g-edge.is-gate path"
+  stroke = "var(--sealed-border)"
+  stroke_dasharray = "4 3"
+end
+
+keyframes "edge-flow"
+  stop "from"
+    stroke_dashoffset = "20"
+  end
+  stop "to"
+    stroke_dashoffset = "0"
+  end
+end
+
+rule ".g-node"
+  cursor = "pointer"
+  outline = "none"
+end
+
+rule ".g-node .node-bg"
+  fill = "var(--surface-card)"
+  stroke = "var(--line-card)"
+  stroke_width = "1"
+  filter = "drop-shadow(0 2px 6px rgba(0, 0, 0, 0.36))"
+  transition = "stroke 140ms ease, fill 140ms ease"
+end
+
+rule ".g-node:hover .node-bg"
+  stroke = "color-mix(in srgb, var(--ink-fg) 48%, var(--line))"
+end
+
+rule ".g-node.is-selected .node-bg"
+  fill = "color-mix(in srgb, var(--accent-primary) 10%, var(--surface-card))"
+  stroke = "var(--accent-primary)"
+  stroke_width = "1.8"
+end
+
+rule ".g-node[data-accord=\"sealed\"] .node-bg"
+  fill = "var(--sealed-tint)"
+  stroke = "var(--sealed-border)"
+end
+
+rule ".g-node[data-bucket=\"superseded\"]"
+  opacity = "0.62"
+end
+
+rule ".g-node[data-bucket=\"superseded\"] .node-bg"
+  fill = "var(--superseded-tint)"
+  stroke = "var(--superseded-border)"
+  stroke_dasharray = "4 3"
+end
+
+rule ".g-node[data-bucket=\"superseded\"] .node-title"
+  text_decoration = "line-through"
+  fill = "var(--ink-muted)"
+end
+
+rule ".g-node[data-bucket=\"waiting_hold\"] .node-bg"
+  stroke = "color-mix(in srgb, var(--warn-hue) 44%, var(--line))"
+  stroke_dasharray = "5 3"
+end
+
+rule ".node-title"
+  fill = "var(--ink-fg)"
+  font_size = "12.5px"
+  font_weight = "600"
+  font_family = "var(--sans)"
+end
+
+rule ".node-sub"
+  fill = "var(--ink-muted)"
+  font_size = "11.5px"
+  font_family = "var(--sans)"
+end
+
+rule ".node-footer-line"
+  stroke = "color-mix(in srgb, var(--line) 72%, transparent)"
+  stroke_width = "1"
+end
+
+rule ".node-footer-tok"
+  fill = "var(--ink-fg)"
+  font_size = "11.5px"
+  font_weight = "600"
+  font_family = "var(--mono)"
+end
+
+rule ".node-footer-meta"
+  fill = "var(--ink-muted)"
+  font_size = "11px"
+  font_family = "var(--mono)"
+end
+
+rule ".node-host-bg"
+  fill = "var(--info-tint)"
+  stroke = "var(--info-border)"
+  stroke_width = "1"
+end
+
+rule ".node-host-text"
+  fill = "var(--info-fg)"
+  font_size = "11px"
+  font_weight = "600"
+  font_family = "var(--mono)"
+end
+
+rule ".node-wit-pip"
+  fill = "transparent"
+  stroke = "var(--line)"
+  stroke_width = "1.4"
+end
+
+rule ".node-wit-pip[data-verdict=\"approve\"]"
+  fill = "var(--ok-fg)"
+  stroke = "var(--ok-fg)"
+end
+
+rule ".node-wit-pip[data-verdict=\"pending\"]"
+  fill = "transparent"
+  stroke = "var(--warn-fg)"
+end
+
+rule ".inspector-strip"
+  border_top = "1px solid var(--line-card)"
+  background = "var(--surface-card)"
+  padding = "12px 16px"
+  display = "flex"
+  flex_wrap = "wrap"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "12px"
+end
+
+rule ".grid-12"
+  display = "grid"
+  grid_template_columns = "repeat(12, minmax(0, 1fr))"
+  gap = "16px"
+end
+
+rule ".col-4"
+  grid_column = "span 4"
+end
+
+rule ".col-5"
+  grid_column = "span 5"
+end
+
+rule ".col-7"
+  grid_column = "span 7"
+end
+
+rule ".col-8"
+  grid_column = "span 8"
+end
+
+rule ".grid-2"
+  display = "grid"
+  grid_template_columns = "repeat(2, minmax(0, 1fr))"
+  gap = "16px"
+end
+
+rule ".grid-3"
+  display = "grid"
+  grid_template_columns = "repeat(3, minmax(0, 1fr))"
+  gap = "14px"
+end
+
+rule ".stack-sm"
+  display = "flex"
+  flex_direction = "column"
+  gap = "8px"
+end
+
+rule ".stack-md"
+  display = "flex"
+  flex_direction = "column"
+  gap = "14px"
+end
+
+rule ".space-between"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "10px"
+  flex_wrap = "wrap"
+end
+
+rule ".row-between"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "10px"
+  flex_wrap = "wrap"
+end
+
+rule ".fari-modes .seg-btn"
+  min_height = "34px"
+  padding = "0 14px"
+end
+
+rule ".fari-demo"
+  token fari_link = "#66e3c5"
+  token fari_tint = "rgba(49, 210, 174, 0.07)"
+  display = "grid"
+  grid_template_columns = "minmax(0, 1fr) minmax(0, 1fr)"
+  border = "1px solid var(--line-card)"
+  border_radius = "var(--radius-lg)"
+  background = "var(--surface-card)"
+end
+
+rule ".fari-demo[data-mode=\"remote\"]"
+  token fari_link = "#9ac9ff"
+  token fari_tint = "rgba(79, 140, 255, 0.1)"
+end
+
+rule ".fari-transport"
+  grid_column = "1 / -1"
+  display = "grid"
+  grid_template_columns = "repeat(2, minmax(0, 1fr))"
+  align_items = "center"
+  border_bottom = "1px solid var(--line)"
+  background = "linear-gradient(100deg, var(--fari-tint), transparent)"
+end
+
+rule ".fari-route, .fari-dialogue, .fari-inspector, #fari-route-note"
+  padding = "18px 22px"
+end
+
+rule ".fari-route, .fari-path, .fari-heading, .fari-listen, .fari-links"
+  display = "flex"
+  align_items = "center"
+end
+
+rule ".fari-route"
+  gap = "15px"
+  color = "var(--ink-muted)"
+  font_size = "11.5px"
+end
+
+rule ".fari-end"
+  display = "grid"
+  gap = "3px"
+end
+
+rule ".fari-end:last-child"
+  text_align = "right"
+end
+
+rule ".fari-end b"
+  color = "var(--ink-fg)"
+  font_size = "13px"
+end
+
+rule ".fari-path"
+  flex = "1"
+  gap = "8px"
+  color = "var(--fari-link)"
+end
+
+rule ".fari-path::before, .fari-path::after"
+  content = "\"\""
+  flex = "1"
+  border_top = "1px solid currentColor"
+end
+
+rule ".fari-demo[data-mode=\"remote\"] .fari-path::before, .fari-demo[data-mode=\"remote\"] .fari-path::after"
+  border_top_style = "dashed"
+end
+
+rule "#fari-route-note, #fari-instructions, .fari-details p"
+  margin = "0"
+  color = "var(--ink-secondary)"
+  font_size = "13.5px"
+  line_height = "1.6"
+end
+
+rule ".fari-heading"
+  gap = "8px"
+  justify_content = "space-between"
+  min_height = "34px"
+  font_size = "14px"
+end
+
+rule ".fari-heading span"
+  font_size = "12px"
+  color = "var(--ink-muted)"
+end
+
+rule ".fari-turns"
+  display = "grid"
+  gap = "6px"
+  margin = "10px 0 16px"
+  padding = "0"
+  list_style = "none"
+end
+
+rule ".fari-turns button"
+  display = "grid"
+  grid_template_columns = "auto minmax(0, 1fr) auto"
+  width = "100%"
+  gap = "14px"
+  align_items = "center"
+  text_align = "left"
+  padding = "10px 14px"
+  border_radius = "var(--radius-md)"
+  border = "1px solid var(--line)"
+  background = "var(--surface-content)"
+  color = "var(--ink-fg)"
+  font = "inherit"
+  cursor = "pointer"
+end
+
+rule ".fari-turns button:hover"
+  border_color = "var(--ink-muted)"
+end
+
+rule ".fari-turns button[aria-pressed=\"true\"]"
+  border_color = "var(--fari-link)"
+  background = "var(--fari-tint)"
+  box_shadow = "inset 3px 0 var(--fari-link)"
+end
+
+rule ".fari-turns strong"
+  display = "block"
+  font_size = "15px"
+  font_weight = "550"
+end
+
+rule ".fari-step, .fari-kind, .fari-author"
+  font = "12px/1.5 var(--mono)"
+  color = "var(--ink-muted)"
+end
+
+rule ".fari-author"
+  display = "block"
+  margin_bottom = "1px"
+end
+
+rule ".fari-turns [aria-pressed=\"true\"] :is(.fari-step, .fari-kind)"
+  color = "var(--fari-link)"
+end
+
+rule ".fari-listen, .fari-links a, .fari-details a"
+  color = "#9ac9ff"
+  font_weight = "600"
+  text_decoration = "none"
+end
+
+rule ".fari-listen"
+  width = "fit-content"
+  gap = "9px"
+  color = "var(--fari-link)"
+  font_size = "13px"
+end
+
+rule "#fari a:hover"
+  text_decoration = "underline"
+  text_underline_offset = "3px"
+end
+
+rule ".fari-inspector"
+  border_left = "1px solid var(--line)"
+  background = "var(--surface-content)"
+  border_bottom_right_radius = "inherit"
+end
+
+rule ".fari-inspector pre"
+  margin = "10px 0 12px"
+  padding = "14px"
+  border = "1px solid var(--line)"
+  border_radius = "var(--radius-md)"
+  background = "#0d1016"
+  white_space = "pre-wrap"
+  overflow_wrap = "anywhere"
+  line_height = "1.6"
+  font_size = "13px"
+  min_height = "calc(8 * 1.6em + 30px)"
+end
+
+rule "#fari-args"
+  padding = "0"
+  font_size = "inherit"
+  color = "#d7e5fb"
+  border = "none"
+  background = "transparent"
+end
+
+rule "#fari-copy-status"
+  color = "var(--fari-link)"
+  font_size = "12px"
+end
+
+rule ".fari-details"
+  display = "grid"
+  grid_template_columns = "repeat(2, minmax(0, 1fr))"
+  gap = "14px 36px"
+end
+
+rule ".fari-links"
+  flex_wrap = "wrap"
+  gap = "10px 24px"
+  font_size = "13px"
+end
+
+rule ".plane-entry"
+  display = "flex"
+  align_items = "flex-start"
+  gap = "10px"
+end
+
+rule ".plane-badge-slot"
+  flex_shrink = "0"
+  margin_top = "1px"
+end
+
+rule ".plane-body"
+  flex = "1 1 auto"
+  min_width = "0"
+  font_size = "12.5px"
+  line_height = "1.48"
+end
+
+rule ".grid-badges"
+  display = "grid"
+  grid_template_columns = "repeat(2, minmax(0, 1fr))"
+  gap = "10px"
+end
+
+rule ".badge-tile"
+  position = "relative"
+  display = "flex"
+  align_items = "center"
+  gap = "10px"
+  padding = "10px 10px 10px 13px"
+  background = "var(--surface-content)"
+  border = "1px solid var(--line)"
+  border_radius = "var(--radius-md)"
+  overflow = "hidden"
+end
+
+rule ".badge-tile::before"
+  content = "\"\""
+  position = "absolute"
+  left = "0"
+  top = "0"
+  bottom = "0"
+  width = "3px"
+  background = "var(--model-hue, var(--line))"
+end
+
+rule ".badge-tile-meta"
+  min_width = "0"
+end
+
+rule ".badge-tile-name"
+  font_size = "12.5px"
+  font_weight = "650"
+  color = "var(--ink-fg)"
+end
+
+rule ".badge-tile-sub"
+  font_size = "11px"
+  color = "var(--ink-muted)"
+  font_family = "var(--mono)"
+end
+
+rule ".glyph-strip"
+  display = "flex"
+  flex_wrap = "wrap"
+  gap = "7px"
+  padding = "12px 14px"
+  background = "var(--surface-content)"
+  border = "1px solid var(--line)"
+  border_radius = "var(--radius-md)"
+end
+
+rule ".install-box"
+  display = "grid"
+  min_width = "0"
+  margin = "6px 0 4px"
+  gap = "10px"
+  padding = "10px 12px"
+  background = "#0d1016"
+  border = "1px solid var(--line)"
+  border_radius = "var(--radius-md)"
+  overflow_x = "auto"
+end
+
+rule ".install-box code"
+  border = "none"
+  background = "transparent"
+  padding = "0"
+  font_size = "12px"
+  color = "#e8eaed"
+  white_space = "pre-wrap"
+  overflow_wrap = "anywhere"
+end
+
+rule "#copy-install-btn"
+  justify_self = "start"
+end
+
+rule "#copy-install-status"
+  font_size = "11px"
+end
+
+rule ".grid-metrics"
+  display = "grid"
+  grid_template_columns = "repeat(3, minmax(0, 1fr))"
+  gap = "10px"
+end
+
+rule ".metric-box"
+  background = "var(--surface-content)"
+  border = "1px solid var(--line)"
+  border_radius = "var(--radius-md)"
+  padding = "10px 12px"
+  text_align = "center"
+end
+
+rule ".metric-val"
+  font_family = "var(--mono)"
+  font_size = "18px"
+  font_weight = "700"
+end
+
+rule ".metric-lbl"
+  font_size = "11px"
+  color = "var(--ink-muted)"
+  margin_top = "2px"
+end
+
+rule ".ag-chat"
+  background = "var(--surface-card)"
+  border = "1px solid var(--line-card)"
+  border_radius = "12px"
+  overflow = "hidden"
+  display = "flex"
+  flex_direction = "column"
+end
+
+rule ".ag-chat-bar"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "10px"
+  padding = "10px 14px"
+  background = "#14171f"
+  border_bottom = "1px solid var(--line)"
+end
+
+rule ".ag-chat-dots"
+  display = "inline-flex"
+  gap = "6px"
+end
+
+rule ".ag-chat-dots span"
+  width = "9px"
+  height = "9px"
+  border_radius = "999px"
+  background = "color-mix(in srgb, var(--ink-fg) 16%, transparent)"
+end
+
+rule ".ag-chat-title"
+  font_size = "12px"
+  color = "var(--ink-muted)"
+  margin_right = "auto"
+end
+
+rule ".ag-loop-rail"
+  height = "2px"
+  background = "color-mix(in srgb, var(--ink-fg) 7%, var(--surface-bg))"
+  overflow = "hidden"
+end
+
+rule ".ag-loop-fill"
+  display = "block"
+  height = "100%"
+  width = "0%"
+  background = "linear-gradient(90deg, var(--accent-primary), #38bdf8, #34d399)"
+end
+
+rule ".ag-loop-fill.is-animating"
+  animation = "ag-loop-progress 3.6s linear forwards"
+end
+
+keyframes "ag-loop-progress"
+  stop "from"
+    width = "0%"
+  end
+  stop "to"
+    width = "100%"
+  end
+end
+
+rule ".ag-chat-body"
+  padding = "16px"
+  display = "flex"
+  flex_direction = "column"
+  gap = "14px"
+  background = "var(--surface-bg)"
+end
+
+rule ".ag-msg-user"
+  display = "flex"
+  align_items = "flex-start"
+  gap = "10px"
+end
+
+rule ".ag-avatar-user"
+  width = "24px"
+  height = "24px"
+  border_radius = "7px"
+  background = "color-mix(in srgb, var(--accent-primary) 20%, var(--surface-card))"
+  border = "1px solid color-mix(in srgb, var(--accent-primary) 45%, var(--line))"
+  color = "var(--info-fg)"
+  font_size = "11.5px"
+  font_weight = "700"
+  display = "inline-flex"
+  align_items = "center"
+  justify_content = "center"
+  flex_shrink = "0"
+  margin_top = "2px"
+end
+
+rule ".ag-prompt-bubble"
+  background = "var(--surface-card)"
+  border = "1px solid var(--line-card)"
+  border_radius = "10px"
+  padding = "9px 13px"
+  font_size = "13.5px"
+  line_height = "1.5"
+  color = "var(--ink-fg)"
+end
+
+rule ".ag-slash"
+  display = "inline-block"
+  font_family = "var(--mono)"
+  font_size = "12px"
+  font_weight = "650"
+  color = "#ffb899"
+  background = "rgba(255, 107, 53, 0.14)"
+  border = "1px solid rgba(255, 107, 53, 0.36)"
+  border_radius = "5px"
+  padding = "1px 6px"
+  margin_right = "6px"
+end
+
+rule ".ag-msg-agent"
+  display = "flex"
+  flex_direction = "column"
+  gap = "10px"
+end
+
+rule ".ag-agent-head"
+  display = "flex"
+  align_items = "center"
+  gap = "8px"
+  flex_wrap = "wrap"
+end
+
+rule ".ag-agent-name"
+  font_size = "13px"
+  font_weight = "650"
+  color = "var(--ink-fg)"
+end
+
+rule ".ag-tool-chip"
+  font_size = "11px"
+  color = "var(--info-fg)"
+  background = "color-mix(in srgb, var(--accent-primary) 12%, var(--surface-card))"
+  border = "1px solid color-mix(in srgb, var(--accent-primary) 34%, var(--line))"
+  border_radius = "999px"
+  padding = "2px 9px"
+end
+
+rule ".ag-agent-reply"
+  margin = "2px 0 0"
+  font_size = "13px"
+  line_height = "1.5"
+  color = "var(--ink-secondary)"
+end
+
+rule ".nc-card"
+  background = "var(--surface-content)"
+  border = "1px solid var(--line-card)"
+  border_radius = "var(--radius-lg)"
+  overflow = "hidden"
+  display = "flex"
+  flex_direction = "column"
+  box_shadow = "0 8px 24px rgba(0, 0, 0, 0.24)"
+end
+
+rule ".nc-header"
+  padding = "11px 14px"
+  display = "flex"
+  flex_direction = "column"
+  gap = "7px"
+  background = "var(--surface-card)"
+  border_bottom = "1px solid var(--line)"
+end
+
+rule ".nc-card-title"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "8px"
+  font_size = "13px"
+end
+
+rule ".sc-canvas-wrap"
+  position = "relative"
+  padding = "10px 10px 8px"
+  background_color = "var(--surface-content)"
+  background_image = "linear-gradient(to right, color-mix(in srgb, var(--ink-fg) 5%, transparent) 1px, transparent 1px), linear-gradient(to bottom, color-mix(in srgb, var(--ink-fg) 5%, transparent) 1px, transparent 1px)"
+  background_size = "20px 20px"
+end
+
+rule ".sc-inline-svg"
+  display = "block"
+  width = "100%"
+  height = "auto"
+  user_select = "none"
+end
+
+rule ".nc-footer"
+  padding = "9px 14px"
+  border_top = "1px solid var(--line)"
+  background = "color-mix(in srgb, var(--surface-card) 86%, var(--surface-content))"
+  font_size = "11.5px"
+  color = "var(--ink-secondary)"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "10px"
+  flex_wrap = "wrap"
+end
+
+rule ".install-steps"
+  margin = "0"
+  padding_left = "18px"
+  display = "flex"
+  flex_direction = "column"
+  gap = "12px"
+  font_size = "13px"
+  color = "var(--ink-secondary)"
+end
+
+rule ".install-steps li strong"
+  display = "block"
+  color = "var(--ink-fg)"
+  font_size = "13px"
+  margin_bottom = "2px"
+end
+
+rule ".install-steps li span"
+  display = "block"
+  font_size = "12.5px"
+  line_height = "1.48"
+end
+
+rule ".footer"
+  border_top = "1px solid var(--line)"
+  background = "color-mix(in srgb, var(--surface-card) 72%, transparent)"
+  padding = "20px 0 32px"
+  font_family = "var(--mono)"
+  font_size = "12px"
+  color = "var(--ink-muted)"
+end
+
+rule ".footer-inner"
+  display = "flex"
+  flex_wrap = "wrap"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "12px 20px"
+end
+
+rule ".footer-links"
+  display = "flex"
+  flex_wrap = "wrap"
+  align_items = "center"
+  gap = "14px"
+end
+
+rule ".footer a"
+  text_decoration = "none"
+end
+
+rule ".footer a:hover"
+  color = "var(--ink-fg)"
+  text_decoration = "underline"
+end
+
+media "(max-width: 1199px)"
+  rule ".topbar .freshness-btn"
+    display = "none"
+  end
+end
+
+media "(max-width: 960px)"
+  rule ".topbar-right"
+    display = "none"
+  end
+  rule ".brand-wrap"
+    width = "100%"
+  end
+  rule ".grid-12, .grid-2, .grid-3"
+    grid_template_columns = "1fr"
+  end
+  rule ".col-4, .col-5, .col-7, .col-8"
+    grid_column = "auto"
+  end
+end
+
+media "(max-width: 760px)"
+  rule ".fari-demo, .fari-transport, .fari-details"
+    grid_template_columns = "minmax(0, 1fr)"
+  end
+  rule ".fari-inspector"
+    border_left = "0"
+    border_top = "1px solid var(--line)"
+    border_bottom_left_radius = "inherit"
+  end
+  rule ".fari-route, .fari-dialogue, .fari-inspector, #fari-route-note"
+    padding = "14px"
+  end
+  rule "#fari-route-note"
+    padding_top = "0"
+  end
+  rule ".fari-route"
+    gap = "8px"
+  end
+  rule ".fari-turns button"
+    gap = "9px"
+    padding = "9px 11px"
+  end
+  rule ".fari-modes"
+    width = "100%"
+  end
+  rule ".fari-modes .seg-btn"
+    flex = "1"
+    justify_content = "center"
+  end
+end
+
+media "(max-width: 640px)"
+  rule ".brand-wrap"
+    gap = "5px 10px"
+  end
+  rule ".brand-wrap .subtabs"
+    width = "100%"
+    justify_content = "space-between"
+  end
+  rule ".brand-wrap .subtab"
+    padding = "7px 5px"
+    justify_content = "center"
+  end
+  rule ".topbar-inner, .container"
+    padding_left = "14px"
+    padding_right = "14px"
+  end
+  rule ".grid-badges"
+    grid_template_columns = "1fr"
+  end
+end
+
+media "(max-width: 430px)"
+  rule ".brand-wrap .subtabs"
+    display = "grid"
+    grid_template_columns = "repeat(3, minmax(0, 1fr))"
+  end
+  rule ".fari-step, .fari-kind, .fari-author, .fari-end b"
+    font_size = "11px"
+  end
+  rule "#nc4-bar .pill"
+    white_space = "normal"
+    border_radius = "8px"
+  end
+  rule ".ag-chat-bar"
+    flex_wrap = "wrap"
+  end
+end
+
+media "(prefers-reduced-motion: reduce)"
+  rule "html"
+    scroll_behavior = "auto"
+  end
+  rule "*, *::before, *::after"
+    animation_duration = "0.001ms" important
+    transition_duration = "0.001ms" important
+  end
+end
+
+end

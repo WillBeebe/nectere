@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/WillBeebe/nectere/internal/scriptum"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -49,12 +50,13 @@ type sharedScriptum struct{ *scriptum.Registry }
 func (d sharedScriptum) ReadFor(string) scriptum.Snapshot { return d.Read() }
 
 type scriptumSession struct {
-	registry                        scriptumDraft
-	root, path, task, taskID, owner string
-	ownerID, draftID                string
-	generation                      uint64
-	writers                         map[string]string // pinned public ID -> member name
-	busy                            bool
+	registry            scriptumDraft
+	root, path, base    string
+	task, taskID, owner string
+	ownerID, draftID    string
+	generation          uint64
+	writers             map[string]string // pinned public ID -> member name
+	busy                bool
 }
 
 func (s *scriptumSession) close() {
@@ -72,6 +74,10 @@ func (s *scriptumSession) close() {
 func (ls *liveSwarm) detachScriptumLocked() *scriptumSession {
 	s := ls.scriptum
 	ls.scriptum = nil
+	cleanupScriptumSyncState(ls)
+	if !ls.active.Load() && ls.dir != "" {
+		removeScriptumDraftFile(ls.swarmID, ls.dir)
+	}
 	if s != nil && s.busy {
 		return nil
 	}
@@ -89,15 +95,29 @@ func (ls *liveSwarm) matchesScriptumLocked(t *TaskRecord, submitted *scriptumSes
 }
 
 func scriptumRoot(uris []string) (string, error) {
-	root := os.Getenv(EnvScriptumRoot)
-	if !filepath.IsAbs(root) || filepath.Clean(root) == "/" {
+	raw := os.Getenv(EnvScriptumRoot)
+	var allowed []string
+	for _, entry := range filepath.SplitList(raw) {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		clean := filepath.Clean(entry)
+		if !filepath.IsAbs(clean) || clean == "/" {
+			return "", fmt.Errorf("scriptum: set %s to absolute checkout directory path(s) on the daemon", EnvScriptumRoot)
+		}
+		allowed = append(allowed, clean)
+	}
+	if len(allowed) == 0 {
 		return "", fmt.Errorf("scriptum: set %s to the absolute checkout directory on the daemon", EnvScriptumRoot)
 	}
-	root = filepath.Clean(root)
-	if !slices.ContainsFunc(uris, func(uri string) bool { return normalizeSingleWorkspaceURI(uri) == root }) {
-		return "", errors.New("scriptum: swarm workspace does not match the configured checkout")
+	for _, uri := range uris {
+		norm := normalizeSingleWorkspaceURI(uri)
+		if norm != "" && slices.Contains(allowed, norm) {
+			return norm, nil
+		}
 	}
-	return root, nil
+	return "", errors.New("scriptum: swarm workspace does not match the configured checkout")
 }
 
 func (m *Manager) openScriptumLocked(ls *liveSwarm, t *TaskRecord, req ScriptumRequest) (*scriptumSession, error) {
@@ -110,8 +130,8 @@ func (m *Manager) openScriptumLocked(ls *liveSwarm, t *TaskRecord, req ScriptumR
 	if req.Backend == "codex" && req.Replicated {
 		return nil, errors.New("scriptum: choose backend=codex or replicated=true")
 	}
-	if req.Replicated && len(req.Contributors) != 2 {
-		return nil, errors.New("scriptum: replicated drafts require exactly two contributors in addition to the leased worker")
+	if req.Replicated && (len(req.Contributors) < 1 || len(req.Contributors) > 2) {
+		return nil, errors.New("scriptum: replicated drafts require 1 or 2 contributors in addition to the leased worker")
 	}
 	if len(t.RequiredWitnesses) == 0 {
 		return nil, errors.New("scriptum: an independent witness is required")
@@ -153,6 +173,7 @@ func (m *Manager) openScriptumLocked(ls *liveSwarm, t *TaskRecord, req ScriptumR
 	if err != nil {
 		return nil, err
 	}
+	s.base = base
 	s.ownerID = pins[0].ID()
 	if req.Backend == "codex" {
 		// RingPlan pins one specific independent approval. Nexum still
@@ -236,8 +257,12 @@ func (m *Manager) Scriptum(ctx context.Context, swarmID, callerConvID, action st
 	if err != nil {
 		return nil, err
 	}
+	if err := m.syncScriptumSession(ls); err != nil {
+		return nil, err
+	}
 	ls.mu.Lock()
 	s := ls.scriptum
+	removePersisted := false
 	defer func() {
 		// If shutdown detached our busy session, the operation has now
 		// finished. Release its resources without holding the swarm lock.
@@ -248,6 +273,9 @@ func (m *Manager) Scriptum(ctx context.Context, swarmID, callerConvID, action st
 		ls.mu.Unlock()
 		if detached {
 			s.close()
+		}
+		if removePersisted {
+			removeScriptumDraftFile(ls.swarmID, ls.dir)
 		}
 	}()
 	mem := ls.aggregate.Member(caller)
@@ -272,6 +300,7 @@ func (m *Manager) Scriptum(ctx context.Context, swarmID, callerConvID, action st
 	}
 	if action == "scriptum_discard" {
 		ls.scriptum = nil
+		removePersisted = true
 		return res, nil
 	}
 	t := ls.aggregate.Task(req.TaskName)
@@ -285,6 +314,31 @@ func (m *Manager) Scriptum(ctx context.Context, swarmID, callerConvID, action st
 		s, err = m.openScriptumLocked(ls, t, req)
 		if err != nil {
 			return nil, err
+		}
+		snap, expErr := s.exportPersisted(ls.swarmID)
+		if expErr != nil {
+			ls.scriptum = nil
+			return nil, expErr
+		}
+		if pErr := s.outsideLock(ls, func() error {
+			return m.persistScriptumSnapshot(ls, snap)
+		}); pErr != nil {
+			if ls.scriptum == s {
+				ls.scriptum = nil
+			}
+			if !ls.active.Load() || ls.scriptum == nil {
+				removePersisted = true
+			}
+			return nil, pErr
+		}
+		if ls.scriptum != s || !ls.active.Load() || m.closing.Load() {
+			if ls.scriptum == s {
+				ls.scriptum = nil
+			}
+			if !ls.active.Load() || ls.scriptum == nil {
+				removePersisted = true
+			}
+			return nil, errors.New("scriptum: swarm closed during open")
 		}
 		res.Backend = req.Backend
 	}
@@ -341,9 +395,41 @@ func (m *Manager) Scriptum(ctx context.Context, swarmID, callerConvID, action st
 				return nil, err
 			}
 		}
+		var prevSnap persistedScriptumDraft
+		hasPrev := false
+		if durable, _ := scriptumDurableFromEnv(); durable && ls.dir != "" && len(m.vaultKey) > 0 {
+			if prev, pErr := s.exportPersisted(ls.swarmID); pErr == nil {
+				prevSnap, hasPrev = prev, true
+			}
+		}
 		res.Revision, err = s.registry.Propose(key, req.Edit, ref, resolve)
 		if err != nil {
 			return nil, err
+		}
+		snap, expErr := s.exportPersisted(ls.swarmID)
+		if expErr != nil {
+			return nil, expErr
+		}
+		if pErr := s.outsideLock(ls, func() error {
+			return m.persistScriptumSnapshot(ls, snap)
+		}); pErr != nil {
+			if !ls.active.Load() {
+				removePersisted = true
+			}
+			if hasPrev && ls.scriptum == s {
+				if rolledReg, rErr := restoreScriptumRegistry(prevSnap); rErr == nil {
+					oldReg := s.registry
+					s.registry = rolledReg
+					if cl, ok := oldReg.(interface{ Close() error }); ok {
+						_ = cl.Close()
+					}
+				}
+			}
+			return nil, pErr
+		}
+		if !ls.active.Load() {
+			removePersisted = true
+			return nil, errors.New("scriptum: swarm ended during edit")
 		}
 	case "scriptum_sync":
 		if !coord && !invited {
@@ -359,7 +445,14 @@ func (m *Manager) Scriptum(ctx context.Context, swarmID, callerConvID, action st
 		err = s.outsideLock(ls, func() error {
 			var err error
 			view, err = cluster.Sync(ctx)
-			return err
+			if err != nil {
+				return err
+			}
+			snap, expErr := s.exportPersisted(ls.swarmID)
+			if expErr != nil {
+				return expErr
+			}
+			return m.persistScriptumSnapshot(ls, snap)
 		})
 		if err != nil {
 			return nil, err
@@ -394,7 +487,13 @@ func (m *Manager) Scriptum(ctx context.Context, swarmID, callerConvID, action st
 				AdditionalSlots: map[string]string{"scriptum": sub.Evidence},
 				Summary:         "Scriptum " + s.path + " at " + req.Revision,
 			}, s.generation)
-			return err
+			if err != nil {
+				return err
+			}
+			if snap, expErr := s.exportPersisted(ls.swarmID); expErr == nil {
+				_ = m.persistScriptumSnapshot(ls, snap)
+			}
+			return nil
 		})
 		if err != nil {
 			return nil, err
@@ -439,6 +538,7 @@ func (m *Manager) Scriptum(ctx context.Context, swarmID, callerConvID, action st
 			return nil, err
 		}
 		ls.scriptum = nil
+		removePersisted = true
 		res.Revision = req.Revision
 	default:
 		return nil, errors.New("scriptum: unknown action")

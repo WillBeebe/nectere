@@ -172,3 +172,56 @@ func TestWorkspaceExistingStage(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkspaceGenerationReclaimsStaleStage(t *testing.T) {
+	root := t.TempDir()
+	srcPath := filepath.Join(root, "src")
+	if err := os.WriteFile(srcPath, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	legacyTmp := stagingName("src")
+	staleGenTmp := stagingNameForGeneration("src", 1)
+	for name, text := range map[string]string{legacyTmp: "legacy crash", staleGenTmp: "gen 1 crash"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Generation 2 reclaims both gen 0 (legacy) and gen 1 stale stages.
+	if err := replaceBaseWithGeneration(root, "src", "old", "gen2", 2); err != nil {
+		t.Fatalf("expected gen 2 to reclaim stale stages: %v", err)
+	}
+	if got, err := ReadBase(root, "src"); err != nil || got != "gen2" {
+		t.Fatalf("read src = %q, err = %v", got, err)
+	}
+	for _, name := range []string{legacyTmp, staleGenTmp} {
+		if _, err := os.Stat(filepath.Join(root, name)); !os.IsNotExist(err) {
+			t.Fatalf("stale stage %q was not reclaimed (err=%v)", name, err)
+		}
+	}
+
+	// Same-generation and newer-generation stages MUST NOT be reclaimed.
+	for _, blockingGen := range []uint64{2, 3} {
+		stage := stagingNameForGeneration("src", blockingGen)
+		if err := os.WriteFile(filepath.Join(root, stage), []byte("active"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := replaceBaseWithGeneration(root, "src", "gen2", "gen2-overwrite", 2); err == nil {
+			t.Fatalf("reclaimed active/newer stage gen %d from gen 2", blockingGen)
+		}
+		if got, err := ReadBase(root, stage); err != nil || got != "active" {
+			t.Fatalf("blocking stage gen %d modified: %q (%v)", blockingGen, got, err)
+		}
+		_ = os.Remove(filepath.Join(root, stage))
+	}
+
+	// A symlink masquerading as a stale stage must fail closed.
+	if err := os.Symlink("src", filepath.Join(root, staleGenTmp)); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceBaseWithGeneration(root, "src", "gen2", "gen2-symlink", 2); err == nil {
+		t.Fatal("accepted non-regular symlink staging entry")
+	}
+	if got, err := ReadBase(root, "src"); err != nil || got != "gen2" {
+		t.Fatalf("source modified despite symlink stage: %q (%v)", got, err)
+	}
+}

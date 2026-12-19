@@ -127,8 +127,8 @@ func assertEnumProp(t *testing.T, props map[string]any, field string, wantEnum [
 
 func TestMCPToolsModeASchemas_PlacementPolicyAndHeavyCompute(t *testing.T) {
 	defs := mcp.ToolDefinitions()
-	if len(defs) != 34 {
-		t.Fatalf("ToolDefinitions count = %d, want 34", len(defs))
+	if len(defs) != 35 {
+		t.Fatalf("ToolDefinitions count = %d, want 35", len(defs))
 	}
 	wantPolicies := []string{"auto_resource", "prefer_mesh", "local_only", "mesh_only"}
 
@@ -147,6 +147,7 @@ func TestMCPToolsModeASchemas_PlacementPolicyAndHeavyCompute(t *testing.T) {
 	if !ok {
 		t.Fatalf("nex_worker_spawn.members.items missing: %#v", membersSchema["items"])
 	}
+	memberItems = mcp.ResolveSchemaNode(spawnDef.InputSchema, memberItems)
 	memberProps, ok := memberItems["properties"].(map[string]any)
 	if !ok {
 		t.Fatalf("nex_worker_spawn.members.items.properties missing: %#v", memberItems["properties"])
@@ -168,6 +169,7 @@ func TestMCPToolsModeASchemas_PlacementPolicyAndHeavyCompute(t *testing.T) {
 	if !ok {
 		t.Fatalf("nex_task_create.tasks.items missing: %#v", tasksSchema["items"])
 	}
+	taskItems = mcp.ResolveSchemaNode(taskDef.InputSchema, taskItems)
 	batchProps, ok := taskItems["properties"].(map[string]any)
 	if !ok {
 		t.Fatalf("nex_task_create.tasks.items.properties missing: %#v", taskItems["properties"])

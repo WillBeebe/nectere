@@ -138,6 +138,23 @@ func TestAgentInventoryStagedPinsAndBinary(t *testing.T) {
 	if _, ok := r.Get("federated-verifier-guild"); ok {
 		t.Fatal("flat signed rendering granted runtime authority")
 	}
+	if r.ExtensionWitnessAutoAllowed("zero-token-gate-witness") {
+		t.Fatal("mismatched helper binary must not auto-allow zero-token-gate-witness")
+	}
+	if binBytes, err := os.ReadFile(filepath.Join(source, "bin", "nectere-gate-witness")); err == nil {
+		noErr(t, os.WriteFile(filepath.Join(root, "bin", "nectere-gate-witness"), binBytes, 0755), "stage real gate witness")
+		// Reload with full canonical agent descriptors + valid extensions.lock.json.
+		fullRoot := t.TempDir()
+		for from, to := range map[string]string{"extensions": "extensions", "agents": "agents"} {
+			noErr(t, os.CopyFS(filepath.Join(fullRoot, to), os.DirFS(filepath.Join(source, from))), "copy "+from)
+		}
+		noErr(t, os.WriteFile(filepath.Join(fullRoot, "extensions.lock.json"), lock, 0644), "write lock")
+		noErr(t, os.Mkdir(filepath.Join(fullRoot, "bin"), 0755), "mkdir bin")
+		noErr(t, os.WriteFile(filepath.Join(fullRoot, "bin", "nectere-gate-witness"), binBytes, 0755), "write real binary")
+		fullReg, err := LoadAgentRegistry(filepath.Join(fullRoot, "agents"))
+		noErr(t, err, "LoadAgentRegistry full")
+		wantTrue(t, fullReg.ExtensionWitnessAutoAllowed("zero-token-gate-witness"), "valid extensions.lock.json + binary must auto-allow zero-token-gate-witness")
+	}
 }
 
 func TestAgentInventorySidecarHelperPath(t *testing.T) {
@@ -158,11 +175,31 @@ func TestAgentInventorySidecarHelperPath(t *testing.T) {
 }
 
 func TestAgentGuidanceAcrossHosts(t *testing.T) {
+	sharedRefsDir := filepath.Join("..", "..", "skills", "nectere", "references")
 	for _, host := range []string{"", "codex", "cursor", "claude", "opencode"} {
 		dir := filepath.Join("..", "..", host, "skills", "nectere")
 		raw, err := os.ReadFile(filepath.Join(dir, "SKILL.md"))
 		noErr(t, err, "read "+host+" skill")
 		body := string(raw)
+		// Slimmed SKILL.md (<=80L) delegates extended guidance to linked references/*.md
+		// (or repo-root skills/nectere/references/*.md when referenced by codex).
+		refDir := filepath.Join(dir, "references")
+		if _, statErr := os.Stat(refDir); statErr != nil {
+			refDir = sharedRefsDir
+		}
+		if entries, readErr := os.ReadDir(refDir); readErr == nil {
+			var combined strings.Builder
+			combined.WriteString(body)
+			for _, ent := range entries {
+				if !ent.IsDir() && strings.HasSuffix(ent.Name(), ".md") {
+					refBytes, rErr := os.ReadFile(filepath.Join(refDir, ent.Name()))
+					noErr(t, rErr, "read "+host+" reference "+ent.Name())
+					combined.WriteByte('\n')
+					combined.Write(refBytes)
+				}
+			}
+			body = combined.String()
+		}
 		for _, required := range []string{"independent verifier", "leave `agent` omitted", "`witnesses`", "NECTERE_GUIDED_REVIEW=1", "require_strict_cross_family", "required_agent", "capability_tags", "strict_model_pin", "GET /api/agents/inventory"} {
 			if !strings.Contains(body, required) {
 				t.Errorf("%s skill missing %q", host, required)

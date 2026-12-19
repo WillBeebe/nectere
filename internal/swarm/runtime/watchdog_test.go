@@ -2,8 +2,12 @@ package runtime
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -196,5 +200,112 @@ func TestWatchdogStarvedReadyAndGhostWorkingCommands(t *testing.T) {
 	esc := f.ofKind(EscalateStarvedReady)
 	if len(esc) != 1 || esc[0].StarvedReady.TaskName != "t_starved" || esc[0].Elapsed != 35*time.Second {
 		t.Fatalf("expected 1 deduplicated starved escalation, got %+v", esc)
+	}
+}
+
+func TestWatchdog_LocalWitnessMaxReviewTimeout(t *testing.T) {
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	f := &watchFixture{snapshot: WatchSnapshot{
+		Now:       now,
+		HasActive: true,
+		StalledReviews: []StalledReviewTask{
+			{SwarmID: "s", TaskName: "t_fast", Generation: 1, ReportedAt: now.Add(-2 * time.Minute), UnreviewedWitnesses: []StalledWitnessInfo{{Name: "v_fast", ConvID: "conv-fast"}}},
+			{SwarmID: "s", TaskName: "t_remote", Generation: 1, ReportedAt: now.Add(-15 * time.Minute), UnreviewedWitnesses: []StalledWitnessInfo{{Name: "v_remote", ConvID: "comlink:peer:conv-remote"}}},
+			{SwarmID: "s", TaskName: "t_hung", Generation: 1, ReportedAt: now.Add(-3 * time.Minute), UnreviewedWitnesses: []StalledWitnessInfo{{Name: "v_hung", ConvID: "conv-hung"}}},
+		},
+	}}
+	w := newTestWatch(f, observerHost{summaries: map[string]lsclient.TrajectorySummary{
+		"conv-fast":                {Status: "CASCADE_RUN_STATUS_RUNNING"},
+		"comlink:peer:conv-remote": {Status: "CASCADE_RUN_STATUS_RUNNING"},
+		"conv-hung":                {Status: "CASCADE_RUN_STATUS_RUNNING"},
+	}})
+	defer w.Stop()
+	if got := w.LocalWitnessMaxReviewTimeout(); got != 10*time.Minute {
+		t.Fatalf("default LocalWitnessMaxReviewTimeout=%v, want 10m", got)
+	}
+	w.SetLocalWitnessMaxReviewTimeout(0)
+	if got := w.LocalWitnessMaxReviewTimeout(); got != 10*time.Minute {
+		t.Fatalf("non-positive timeout should be ignored, got %v", got)
+	}
+	w.SetLocalWitnessMaxReviewTimeout(3 * time.Minute)
+	if got := w.LocalWitnessMaxReviewTimeout(); got != 3*time.Minute {
+		t.Fatalf("LocalWitnessMaxReviewTimeout=%v, want 3m", got)
+	}
+
+	w.Tick()
+	w.Join()
+	w.Tick() // second tick must deduplicate
+	w.Join()
+
+	esc := f.ofKind(EscalateWitness)
+	if len(esc) != 1 || esc[0].ReviewTask.TaskName != "t_hung" || esc[0].Member != "v_hung" || !strings.Contains(esc[0].Reason, "max review timeout") {
+		t.Fatalf("expected single EscalateWitness for t_hung/v_hung, got %+v", esc)
+	}
+	if req := f.ofKind(RewakeWitness); len(req) != 0 {
+		t.Fatalf("expected 0 RewakeWitness for RUNNING local/comlink witnesses, got %+v", req)
+	}
+}
+
+func TestWatchdog_ReconcilePendingWakesSharesWakeRouterBackoff(t *testing.T) {
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"code":"failed_precondition","message":"failed_precondition: there is an ongoing battle in this conversation"}`))
+	}))
+	defer srv.Close()
+
+	client := lsclient.New(srv.URL, "tok")
+	clk := newFakeClock()
+	host := &wakeHostFake{status: "IDLE"}
+	wr := NewWakeRouter(host, 10*time.Millisecond, nil, 8, clk)
+	defer wr.Stop()
+	wr.SetPreconditionBackoffForTests(200*time.Millisecond, 800*time.Millisecond)
+	wr.SetHostDelivery(func(ctx context.Context, _ WakeObservation, p lsclient.SendMessageParams) error {
+		return client.SendUserCascadeMessage(ctx, p)
+	})
+
+	now := clk.Now()
+	pw := PendingWakeMember{SwarmID: "s", MemberName: "w1", ConvID: "conv-r", PendingWakeSeq: 5}
+	f := &watchFixture{snapshot: WatchSnapshot{
+		Now:          now,
+		HasActive:    true,
+		PendingWakes: []PendingWakeMember{pw},
+	}}
+	w := newTestWatch(f, observerHost{summaries: map[string]lsclient.TrajectorySummary{"conv-r": {Status: "IDLE"}}})
+	defer w.Stop()
+	w.SetWakeRouter(wr)
+
+	// 1. Queued active retry/debounce timer in WakeRouter suppresses redundant reconcile.
+	wr.ScheduleEvent(WakeRequest{SwarmID: "s", MemberName: "w1", ConvID: "conv-r", Seq: 5, Reason: "test", Commitment: true})
+	w.Tick()
+	w.Join()
+	if got := f.ofKind(ReconcileWake); len(got) != 0 {
+		t.Fatalf("expected ReconcileWake deferred while WakeRouter has queued wake, got %+v", got)
+	}
+
+	// 2. Fire the WakeRouter attempt -> records precondition backoff -> still deferred.
+	clk.advance(10 * time.Millisecond)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && (attempts.Load() < 1 || !wr.IsPrecondBackedOff("conv-r", 5)) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !wr.IsPrecondBackedOff("conv-r", 5) {
+		t.Fatalf("expected IsPrecondBackedOff=true after precondition failure (attempts=%d)", attempts.Load())
+	}
+	w.Tick()
+	w.Join()
+	if got := f.ofKind(ReconcileWake); len(got) != 0 {
+		t.Fatalf("expected ReconcileWake deferred during WakeRouter precondition backoff, got %+v", got)
+	}
+
+	// 3. Advance past backoff -> watchdog reconciles missed wake normally.
+	clk.advance(250 * time.Millisecond)
+	f.snapshot.Now = now.Add(5 * time.Second)
+	w.Tick()
+	w.Join()
+	if got := f.ofKind(ReconcileWake); len(got) != 1 || got[0].PendingWake.ConvID != "conv-r" {
+		t.Fatalf("expected 1 ReconcileWake after backoff expiry, got %+v", got)
 	}
 }

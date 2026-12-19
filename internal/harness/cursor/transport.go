@@ -129,6 +129,21 @@ type CreateSessionRequest struct {
 	ExtraEnv           map[string]string
 }
 
+// ForkSessionRequest configures forking an existing Cursor session.
+type ForkSessionRequest struct {
+	CreateSessionRequest
+	ForkFromID    string
+	ForkStepIndex int32
+}
+
+// ForkTransport is an optional Transport capability implemented by transports
+// that support forking an existing session (e.g. ACP `session/fork`).
+// When nativeFork is false, the transport created a fresh isolated session and
+// the Driver carries bounded parent transcript context into Turn 1.
+type ForkTransport interface {
+	ForkSession(ctx context.Context, req ForkSessionRequest) (sessionID string, nativeFork bool, err error)
+}
+
 // TurnRequest configures a single turn execution against Cursor.
 type TurnRequest struct {
 	SessionID      string
@@ -344,6 +359,17 @@ func (c *CLITransport) CreateSession(ctx context.Context, req CreateSessionReque
 		return "", errors.New("cursor: create-chat returned empty session id")
 	}
 	return sid, nil
+}
+
+// ForkSession creates an isolated child chat for headless CLI mode (nativeFork=false)
+// so the parent chat history is never mutated; the Driver supplies bounded
+// parent transcript context on the child's first turn.
+func (c *CLITransport) ForkSession(ctx context.Context, req ForkSessionRequest) (string, bool, error) {
+	sid, err := c.CreateSession(ctx, req.CreateSessionRequest)
+	if err != nil {
+		return "", false, err
+	}
+	return sid, false, nil
 }
 
 func parseCreateChatOutput(raw []byte) string {

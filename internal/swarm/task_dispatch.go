@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/modelguide"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/internal/swarm/resources"
 )
@@ -189,6 +190,26 @@ func (m *Manager) hasQualifyingWorkerLocked(ls *liveSwarm, members map[string]*M
 	return false
 }
 
+func collectBusyWorkersLocked(ls *liveSwarm) map[string]bool {
+	busy := make(map[string]bool)
+	for _, t := range ls.aggregate.Tasks() {
+		if t != nil && t.Status == TaskStatusActive && t.Assignee != "" {
+			busy[t.Assignee] = true
+		}
+	}
+	return busy
+}
+
+func dispatchStealNow(m *Manager, ls *liveSwarm) time.Time {
+	if ls.aggregate.AllowPrefixStealAfterSec() <= 0 {
+		return time.Time{}
+	}
+	if m != nil {
+		return m.nowForLineage().UTC()
+	}
+	return time.Now().UTC()
+}
+
 // findAutoDispatchTaskForWorkerLocked returns the best unclaimed ready, non-conflicting task
 // eligible for mem (honoring mem.TaskPrefix, dedicated prefix pools, and cost-optimal tier matching
 // so cheap tasks route to cheap workers and critical tasks stay reserved for capable tiers).
@@ -202,28 +223,13 @@ func (m *Manager) findAutoDispatchTaskForWorkerLocked(ls *liveSwarm, mem *Member
 	myRank := memberCostRank(mem)
 	var allLiveWorkerPrefixes []string
 	members := ls.aggregate.Members()
-	busyWorkers := make(map[string]bool)
-	for _, t := range ls.aggregate.Tasks() {
-		if t != nil && t.Status == TaskStatusActive && t.Assignee != "" {
-			busyWorkers[t.Assignee] = true
-		}
-	}
+	busyWorkers := collectBusyWorkersLocked(ls)
 	for _, other := range members {
-		if other != nil && IsDispatchableWorkerRole(other.Role) && other.State != MemberStateKilled {
-			if other.TaskPrefix != "" && !slices.Contains(allLiveWorkerPrefixes, other.TaskPrefix) {
-				allLiveWorkerPrefixes = append(allLiveWorkerPrefixes, other.TaskPrefix)
-			}
+		if other != nil && IsDispatchableWorkerRole(other.Role) && other.State != MemberStateKilled && other.TaskPrefix != "" && !slices.Contains(allLiveWorkerPrefixes, other.TaskPrefix) {
+			allLiveWorkerPrefixes = append(allLiveWorkerPrefixes, other.TaskPrefix)
 		}
 	}
-
-	var now time.Time
-	if ls.aggregate.AllowPrefixStealAfterSec() > 0 {
-		if m != nil {
-			now = m.nowForLineage().UTC()
-		} else {
-			now = time.Now().UTC()
-		}
-	}
+	now := dispatchStealNow(m, ls)
 
 	var bestTask *TaskRecord
 	var bestScore int
@@ -253,28 +259,10 @@ func (m *Manager) findAutoDispatchTaskForWorkerLocked(ls *liveSwarm, mem *Member
 		if ls.isReadOnlyWorkerBlockedFromWritableTaskLocked(mem, t) {
 			continue
 		}
-		isStolen := false
-		if mem.TaskPrefix != "" {
-			if !strings.HasPrefix(t.Name, mem.TaskPrefix) {
-				if !m.isPrefixTaskStealableLocked(ls, t, now) {
-					continue
-				}
-				isStolen = true
-			}
-		} else {
-			hasDedicatedPool := false
-			for _, pfx := range allLiveWorkerPrefixes {
-				if strings.HasPrefix(t.Name, pfx) {
-					hasDedicatedPool = true
-					break
-				}
-			}
-			if hasDedicatedPool {
-				if !m.isPrefixTaskStealableLocked(ls, t, now) {
-					continue
-				}
-				isStolen = true
-			}
+		isStolen := (mem.TaskPrefix != "" && !strings.HasPrefix(t.Name, mem.TaskPrefix)) ||
+			(mem.TaskPrefix == "" && slices.ContainsFunc(allLiveWorkerPrefixes, func(pfx string) bool { return strings.HasPrefix(t.Name, pfx) }))
+		if isStolen && !m.isPrefixTaskStealableLocked(ls, t, now) {
+			continue
 		}
 
 		reqRank := CostTierRank(t.CostTier)
@@ -432,6 +420,269 @@ func (m *Manager) maybeTriggerAutoPauseLocked(ls *liveSwarm, deferPersist bool) 
 	return wakes, true
 }
 
+type dispatchPrefixNode struct {
+	children map[byte]*dispatchPrefixNode
+	prefix   string
+}
+
+func (n *dispatchPrefixNode) insert(prefix string) {
+	cur := n
+	for i := 0; i < len(prefix); i++ {
+		if cur.children == nil {
+			cur.children = make(map[byte]*dispatchPrefixNode, 2)
+		}
+		if cur.children[prefix[i]] == nil {
+			cur.children[prefix[i]] = &dispatchPrefixNode{}
+		}
+		cur = cur.children[prefix[i]]
+	}
+	cur.prefix = prefix
+}
+
+func (n *dispatchPrefixNode) match(taskName string) (out []string) {
+	for cur, i := n, 0; cur != nil && i < len(taskName); i++ {
+		if cur = cur.children[taskName[i]]; cur != nil && cur.prefix != "" {
+			out = append(out, cur.prefix)
+		}
+	}
+	return out
+}
+
+type dispatchWorker struct {
+	mem                              *MemberRecord
+	bucket                           *dispatchPrefixBucket
+	capSet                           map[string]struct{}
+	rank                             int
+	agent, capKey, modelSig          string
+	zeroToken, priorRO, bypassesPath bool
+}
+
+func (w *dispatchWorker) hasCaps(req []string) bool {
+	for _, r := range req {
+		if _, ok := w.capSet[r]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+type dispatchEquivKey struct {
+	rank                         int
+	agent, modelSig, capKey      string
+	priorRO, zeroToken, bypasses bool
+}
+
+type dispatchClass struct {
+	key     dispatchEquivKey
+	ztPfx   string
+	members []*dispatchWorker
+	head    int
+}
+
+func (c *dispatchClass) nextIdle(busy map[string]bool) *dispatchWorker {
+	for c.head < len(c.members) {
+		if w := c.members[c.head]; w.mem != nil && w.mem.State == MemberStateWaiting && !busy[w.mem.Name] {
+			return w
+		}
+		c.head++
+	}
+	return nil
+}
+
+type dispatchPrefixBucket struct {
+	prefix  string
+	byAgent map[string][]*dispatchClass
+	agents  []string
+	total   int
+}
+
+type dispatchIndex struct {
+	prefixTrie                    *dispatchPrefixNode
+	qualifyClasses, globalClasses []*dispatchClass
+	byPrefix                      map[string]*dispatchPrefixBucket
+	prefixedBuckets               []*dispatchPrefixBucket
+	hasObligations                bool
+	totalIdle                     int
+}
+
+func buildDispatchWorker(ls *liveSwarm, mem *MemberRecord) *dispatchWorker {
+	var caps []string
+	var capSet map[string]struct{}
+	if len(mem.CapabilityTags) > 0 {
+		capSet = make(map[string]struct{}, len(mem.CapabilityTags))
+		for _, raw := range mem.CapabilityTags {
+			if norm := strings.ToLower(strings.TrimSpace(raw)); norm != "" {
+				if _, dup := capSet[norm]; !dup {
+					capSet[norm] = struct{}{}
+					caps = append(caps, norm)
+				}
+			}
+		}
+		slices.Sort(caps)
+	}
+	return &dispatchWorker{
+		mem: mem, rank: memberCostRank(mem), agent: normalizeAgentArchetype(mem.Agent),
+		capKey: strings.Join(caps, "\x00"), capSet: capSet, zeroToken: isZeroTokenExecMember(mem),
+		priorRO: ls.aggregate.MemberPriorTaskWasReadOnly(mem.Name), bypassesPath: memberBypassesLocalPathIndex(mem),
+		modelSig: mem.ModelEnum + "\x00" + mem.ModelLabel + "\x00" + mem.ModelRequested,
+	}
+}
+
+func buildDispatchIndex(m *Manager, ls *liveSwarm, members map[string]*MemberRecord, busyWorkers map[string]bool) *dispatchIndex {
+	idx := &dispatchIndex{prefixTrie: &dispatchPrefixNode{}, byPrefix: make(map[string]*dispatchPrefixBucket), hasObligations: m.hasObligationsLocked(ls)}
+	type qKey struct {
+		rank                        int
+		agent, modelSig, capKey, zt string
+		zeroToken                   bool
+	}
+	qMap, seenPfx := make(map[qKey]*dispatchClass), make(map[string]struct{})
+	var idle []*dispatchWorker
+	for _, mem := range members {
+		if mem == nil || !IsDispatchableWorkerRole(mem.Role) || mem.State == MemberStateKilled || mem.State == MemberStateMCPDetached {
+			continue
+		}
+		dw := buildDispatchWorker(ls, mem)
+		if mem.TaskPrefix != "" {
+			if _, ok := seenPfx[mem.TaskPrefix]; !ok {
+				seenPfx[mem.TaskPrefix] = struct{}{}
+				idx.prefixTrie.insert(mem.TaskPrefix)
+			}
+		}
+		ztPfx := ""
+		if dw.zeroToken {
+			ztPfx = mem.TaskPrefix
+		}
+		qk := qKey{dw.rank, dw.agent, dw.modelSig, dw.capKey, ztPfx, dw.zeroToken}
+		qc := qMap[qk]
+		if qc == nil {
+			qc = &dispatchClass{key: dispatchEquivKey{rank: dw.rank, agent: dw.agent, modelSig: dw.modelSig, capKey: dw.capKey, zeroToken: dw.zeroToken}, ztPfx: ztPfx, members: []*dispatchWorker{dw}}
+			qMap[qk] = qc
+			idx.qualifyClasses = append(idx.qualifyClasses, qc)
+		} else if idx.hasObligations {
+			qc.members = append(qc.members, dw)
+		}
+		if mem.State == MemberStateWaiting && !busyWorkers[mem.Name] {
+			idle = append(idle, dw)
+		}
+	}
+	if idx.totalIdle = len(idle); idx.totalIdle == 0 {
+		return idx
+	}
+	slices.SortFunc(idx.qualifyClasses, func(a, b *dispatchClass) int { return b.key.rank - a.key.rank })
+	sort.Slice(idle, func(i, j int) bool {
+		if idle[i].rank != idle[j].rank {
+			return idle[i].rank < idle[j].rank
+		}
+		if idle[i].mem.KickoffDelivered != idle[j].mem.KickoffDelivered {
+			return idle[i].mem.KickoffDelivered
+		}
+		return idle[i].mem.Name < idle[j].mem.Name
+	})
+	type pfxAgent struct{ pfx, agent string }
+	classMaps := make(map[pfxAgent]map[dispatchEquivKey]*dispatchClass)
+	globalMap := make(map[dispatchEquivKey]*dispatchClass)
+	upsertClass := func(cm map[dispatchEquivKey]*dispatchClass, ek dispatchEquivKey, dw *dispatchWorker, onCreate func(*dispatchClass)) {
+		cls := cm[ek]
+		if cls == nil {
+			cls = &dispatchClass{key: ek}
+			cm[ek] = cls
+			onCreate(cls)
+		}
+		cls.members = append(cls.members, dw)
+	}
+	for _, dw := range idle {
+		pfx := dw.mem.TaskPrefix
+		b := idx.byPrefix[pfx]
+		if b == nil {
+			b = &dispatchPrefixBucket{prefix: pfx, byAgent: make(map[string][]*dispatchClass)}
+			idx.byPrefix[pfx] = b
+			if pfx != "" {
+				idx.prefixedBuckets = append(idx.prefixedBuckets, b)
+			}
+		}
+		dw.bucket, b.total = b, b.total+1
+		ek := dispatchEquivKey{dw.rank, dw.agent, dw.modelSig, dw.capKey, dw.priorRO, dw.zeroToken, dw.bypassesPath}
+		pa := pfxAgent{pfx, dw.agent}
+		if classMaps[pa] == nil {
+			classMaps[pa] = make(map[dispatchEquivKey]*dispatchClass)
+		}
+		upsertClass(classMaps[pa], ek, dw, func(cls *dispatchClass) {
+			if _, exists := b.byAgent[dw.agent]; !exists {
+				b.agents = append(b.agents, dw.agent)
+			}
+			b.byAgent[dw.agent] = append(b.byAgent[dw.agent], cls)
+		})
+		upsertClass(globalMap, ek, dw, func(gc *dispatchClass) {
+			idx.globalClasses = append(idx.globalClasses, gc)
+		})
+	}
+	return idx
+}
+
+type dispatchCandidate struct {
+	dw                  *dispatchWorker
+	pfxLen, score, rank int
+}
+
+func updateDispatchBest(best *dispatchCandidate, cand *dispatchWorker, pfxLen, wRank, score int) {
+	if best.dw == nil || pfxLen > best.pfxLen || (pfxLen == best.pfxLen && (score > best.score ||
+		(score == best.score && (wRank < best.rank || (wRank == best.rank && ((cand.mem.KickoffDelivered && !best.dw.mem.KickoffDelivered) ||
+			(cand.mem.KickoffDelivered == best.dw.mem.KickoffDelivered && cand.mem.Name < best.dw.mem.Name))))))) {
+		*best = dispatchCandidate{dw: cand, pfxLen: pfxLen, score: score, rank: wRank}
+	}
+}
+
+func (idx *dispatchIndex) hasQualifyingWorker(m *Manager, ls *liveSwarm, t *TaskRecord, reqAgent string, normCaps []string, reqRank int, guideCached func(*MemberRecord, string) modelguide.Advice) bool {
+	for _, qc := range idx.qualifyClasses {
+		if qc.key.rank < reqRank {
+			break
+		}
+		rep := qc.members[0]
+		if (reqAgent != "" && qc.key.agent != reqAgent) || (len(normCaps) > 0 && !rep.hasCaps(normCaps)) ||
+			(qc.key.zeroToken && reqAgent == "" && len(normCaps) == 0 && (qc.ztPfx == "" || !strings.HasPrefix(t.Name, qc.ztPfx))) ||
+			!guideCached(rep.mem, qc.key.modelSig).Allowed {
+			continue
+		}
+		if !idx.hasObligations || slices.ContainsFunc(qc.members, func(qw *dispatchWorker) bool { return m.checkObligationLocked(ls, qw.mem, t) == nil }) {
+			return true
+		}
+	}
+	return false
+}
+
+func markDispatchDeferred(m *Manager, family, bucketID string) {
+	if m == nil {
+		return
+	}
+	if m.quotaCtrl != nil {
+		m.quotaCtrl.MarkDeferred(family)
+	}
+	if m.bucketCtrl != nil {
+		m.bucketCtrl.MarkDeferredBucket(bucketID)
+	}
+}
+
+func recordDispatchMismatchErrLocked(ls *liveSwarm, t *TaskRecord, guideReason string, mPath, mPfx, mRank, mRO, mDuty, mReq int) {
+	switch {
+	case mPath > 0:
+		ls.setReadyDispatchErrLocked(t.Name, "blocked by owned_paths conflict")
+	case mPfx > 0:
+		ls.setReadyDispatchErrLocked(t.Name, "no idle waiting worker matches task_prefix")
+	case mRank > 0:
+		ls.setReadyDispatchErrLocked(t.Name, fmt.Sprintf("no idle waiting worker meets cost_tier %q", t.CostTier))
+	case mRO > 0:
+		ls.setReadyDispatchErrLocked(t.Name, "writable task blocked on read-only idle workers")
+	case mDuty > 0:
+		ls.setReadyDispatchErrLocked(t.Name, "no available worker satisfies the pinned obligation policy")
+	case guideReason != "":
+		ls.setReadyDispatchErrLocked(t.Name, "model guide excluded idle workers: "+guideReason)
+	case mReq > 0:
+		ls.setReadyDispatchErrLocked(t.Name, "no idle waiting worker matches required_agent/capability_tags")
+	default:
+		ls.setReadyDispatchErrLocked(t.Name, "no eligible idle waiting worker available")
+	}
+}
+
 // autoDispatchUnlockedLocked matches unclaimed ready tasks to idle parked workers/integrators,
 // honoring longest TaskPrefix matches, OwnedPaths exclusivity, TreeBudget limits,
 // MaxConcurrentActive, NECTERE_MAX_LOCAL_ACTIVE, AIMD family windows + worker-only spillover,
@@ -443,250 +694,188 @@ func (m *Manager) autoDispatchUnlockedLocked(ls *liveSwarm, deferPersist bool) [
 	if pauseWakes, pausedNow := m.maybeTriggerAutoPauseLocked(ls, deferPersist); pausedNow {
 		return pauseWakes
 	}
+	var ut *UsageTracker
+	if m != nil {
+		ut = m.usageTracker
+	}
 	if ls.treeTracker != nil {
-		var ut *UsageTracker
-		if m != nil {
-			ut = m.usageTracker
-		}
 		if exceeded, _ := ls.treeTracker.IsBudgetExceeded(ls.swarmID, ut); exceeded {
 			return nil
 		}
 	}
-	busyWorkers := make(map[string]bool)
-	for _, t := range ls.aggregate.Tasks() {
-		if t != nil && t.Status == TaskStatusActive && t.Assignee != "" {
-			busyWorkers[t.Assignee] = true
+	busyWorkers := collectBusyWorkersLocked(ls)
+	for tn := range ls.readyDispatchErr {
+		if t := ls.aggregate.Task(tn); t == nil || t.Status != TaskStatusUnclaimed {
+			delete(ls.readyDispatchErr, tn)
 		}
 	}
-
-	var allLiveWorkerPrefixes []string
-	var idleWorkers []*MemberRecord
-	members := ls.aggregate.Members()
-	for _, mem := range members {
-		if mem == nil || !IsDispatchableWorkerRole(mem.Role) || mem.State == MemberStateKilled || mem.State == MemberStateMCPDetached {
-			continue
-		}
-		if mem.TaskPrefix != "" && !slices.Contains(allLiveWorkerPrefixes, mem.TaskPrefix) {
-			allLiveWorkerPrefixes = append(allLiveWorkerPrefixes, mem.TaskPrefix)
-		}
-		if mem.State == MemberStateWaiting && !busyWorkers[mem.Name] {
-			idleWorkers = append(idleWorkers, mem)
-		}
-	}
-	if len(ls.readyDispatchErr) > 0 {
-		for tn := range ls.readyDispatchErr {
-			if t := ls.aggregate.Task(tn); t == nil || t.Status != TaskStatusUnclaimed {
-				delete(ls.readyDispatchErr, tn)
-			}
-		}
-	}
-	if len(idleWorkers) == 0 {
+	idx := buildDispatchIndex(m, ls, ls.aggregate.Members(), busyWorkers)
+	if idx.totalIdle == 0 {
 		return nil
 	}
-	// Sort idle workers cheapest-first, then warm (KickoffDelivered=true) before cold, then name.
-	sort.Slice(idleWorkers, func(i, j int) bool {
-		ri, rj := memberCostRank(idleWorkers[i]), memberCostRank(idleWorkers[j])
-		if ri != rj {
-			return ri < rj
-		}
-		if idleWorkers[i].KickoffDelivered != idleWorkers[j].KickoffDelivered {
-			return idleWorkers[i].KickoffDelivered
-		}
-		return idleWorkers[i].Name < idleWorkers[j].Name
-	})
 
-	var now time.Time
-	if ls.aggregate.AllowPrefixStealAfterSec() > 0 {
-		if m != nil {
-			now = m.nowForLineage().UTC()
-		} else {
-			now = time.Now().UTC()
-		}
-	}
+	now := dispatchStealNow(m, ls)
 	var wakes []wakeRequest
-	taskOrder := slices.Clone(ls.aggregate.TaskOrder())
-	for _, tn := range taskOrder {
+	guideCache := make(map[string]modelguide.Advice, 8)
+	for _, tn := range slices.Clone(ls.aggregate.TaskOrder()) {
 		t := ls.aggregate.Task(tn)
-		if t == nil || !t.PlanRegistered || t.Status != TaskStatusUnclaimed {
+		if t == nil || !t.PlanRegistered || t.Status != TaskStatusUnclaimed || ls.aggregate.TaskOperationToken(t.Name) != 0 || !ls.taskDepsAndGatesReadyLocked(t) {
 			continue
 		}
-		if ls.aggregate.TaskOperationToken(t.Name) != 0 {
-			continue
+		clear(guideCache)
+		guideCached := func(mem *MemberRecord, modelSig string) modelguide.Advice {
+			if a, ok := guideCache[modelSig]; ok {
+				return a
+			}
+			a := guideForTask(mem, t)
+			guideCache[modelSig] = a
+			return a
 		}
-		if !ls.taskDepsAndGatesReadyLocked(t) {
-			continue
-		}
-		// Does any live worker pool explicitly claim this task's prefix?
-		hasDedicatedPool := false
-		for _, pfx := range allLiveWorkerPrefixes {
-			if strings.HasPrefix(t.Name, pfx) {
-				hasDedicatedPool = true
-				break
+		reqAgent := normalizeAgentArchetype(t.RequiredAgent)
+		var normCaps []string
+		for _, raw := range t.CapabilityTags {
+			if c := strings.ToLower(strings.TrimSpace(raw)); c != "" && !slices.Contains(normCaps, c) {
+				normCaps = append(normCaps, c)
 			}
 		}
+		matchedPrefixes := idx.prefixTrie.match(t.Name)
+		hasDedicatedPool := len(matchedPrefixes) > 0
 		reqRank := CostTierRank(t.CostTier)
-		requireQualifying := reqRank > 0 && m.hasQualifyingWorkerLocked(ls, members, t, reqRank)
+		requireQualifying := reqRank > 0 && idx.hasQualifyingWorker(m, ls, t, reqAgent, normCaps, reqRank, guideCached)
 		isLowCostTask := reqRank == 1 || reqRank == 2 || (reqRank == 0 && t.ReadOnly)
 		stealable := m.isPrefixTaskStealableLocked(ls, t, now)
-		isPrefixEligible := func(curW *MemberRecord) (int, bool) {
-			if curW.TaskPrefix != "" {
-				if strings.HasPrefix(t.Name, curW.TaskPrefix) {
-					return len(curW.TaskPrefix), true
-				}
-				if !stealable {
-					return 0, false
-				}
-				return -2, true
+		localPathChecked, localConflict := false, false
+		hasPathConflict := func(dw *dispatchWorker) bool {
+			if dw.bypassesPath {
+				return false
 			}
-			if hasDedicatedPool && !stealable {
-				return 0, false
+			if !localPathChecked {
+				localPathChecked = true
+				localConflict = m.findOwnedPathConflictLocked(ls, t, dw.mem.WorkspaceMode) != nil
 			}
-			return -1, true
-		}
-		hasIdleLowRankWorker := false
-		if isLowCostTask {
-			for _, cw := range idleWorkers {
-				if busyWorkers[cw.Name] || cw.State != MemberStateWaiting {
-					continue
-				}
-				cRank := memberCostRank(cw)
-				if cRank <= 0 || cRank > 2 {
-					continue
-				}
-				if requireQualifying && cRank < reqRank {
-					continue
-				}
-				if !memberMatchesTaskRequirements(cw, t) || m.checkObligationLocked(ls, cw, t) != nil {
-					continue
-				}
-				if ls.isReadOnlyWorkerBlockedFromWritableTaskLocked(cw, t) {
-					continue
-				}
-				if _, ok := isPrefixEligible(cw); !ok {
-					continue
-				}
-				if m.findOwnedPathConflictForMemberLocked(ls, t, cw, cw.WorkspaceMode) != nil {
-					continue
-				}
-				hasIdleLowRankWorker = true
-				break
-			}
+			return localConflict
 		}
 
-		var chosen *MemberRecord
+		var bestLow, bestAny dispatchCandidate
 		var guideReason string
-		var bestScore int
-		bestPrefixLen := -1
-		bestRank := 999
 		var mismatchReq, mismatchRO, mismatchRank, mismatchPath, mismatchPrefix, mismatchDuty int
-		for _, w := range idleWorkers {
-			if busyWorkers[w.Name] {
-				continue
+		evalClass := func(cls *dispatchClass, prefixMatched bool, pfxLen int, pfxOK bool) {
+			first := cls.nextIdle(busyWorkers)
+			if first == nil {
+				return
 			}
-			curW := ls.aggregate.Member(w.Name)
-			if curW == nil || curW.State == MemberStateKilled {
-				continue
-			}
-			if !memberMatchesTaskSpecialty(curW, t) {
+			if (len(normCaps) > 0 && !first.hasCaps(normCaps)) || (cls.key.zeroToken && reqAgent == "" && len(normCaps) == 0 && !prefixMatched) {
 				mismatchReq++
-				continue
+				return
 			}
-			advice := guideForTask(curW, t)
+			advice := guideCached(first.mem, cls.key.modelSig)
 			if !advice.Allowed {
 				guideReason = advice.Reason
-				continue
+				return
 			}
-			if m.checkObligationLocked(ls, curW, t) != nil {
-				mismatchDuty++
-				continue
-			}
-			if ls.isReadOnlyWorkerBlockedFromWritableTaskLocked(curW, t) {
+			if !t.ReadOnly && cls.key.priorRO && !prefixMatched {
 				mismatchRO++
-				continue
+				return
 			}
-			wRank := memberCostRank(curW)
-			if requireQualifying && wRank < reqRank {
+			if requireQualifying && cls.key.rank < reqRank {
 				mismatchRank++
-				continue
+				return
 			}
-			if isLowCostTask && hasIdleLowRankWorker && wRank >= 3 {
-				continue
-			}
-			if m.findOwnedPathConflictForMemberLocked(ls, t, curW, curW.WorkspaceMode) != nil {
+			if hasPathConflict(first) {
 				mismatchPath++
 				if m != nil && m.pathIndex != nil {
 					m.pathIndex.RegisterWaitingTask(ls.aggregate.WorkspaceURIs(), ls.buildPathLeaseReqLocked(t, ""))
 				}
-				continue
+				return
 			}
-			pfxLen, pfxOK := isPrefixEligible(curW)
 			if !pfxOK {
 				mismatchPrefix++
-				continue
+				return
 			}
-			// A positive guide preference cannot displace a dedicated prefix owner.
-			better := false
-			switch {
-			case chosen == nil:
-				better = true
-			case pfxLen != bestPrefixLen:
-				better = pfxLen > bestPrefixLen
-			case advice.Score != bestScore:
-				better = advice.Score > bestScore
-			case wRank != bestRank:
-				better = wRank < bestRank
-			case curW.KickoffDelivered != chosen.KickoffDelivered:
-				better = curW.KickoffDelivered
-			}
-			if better {
-				chosen = curW
-				bestPrefixLen = pfxLen
-				bestRank = wRank
-				bestScore = advice.Score
+			for i := cls.head; i < len(cls.members); i++ {
+				dw := cls.members[i]
+				if dw.mem == nil || dw.mem.State != MemberStateWaiting || busyWorkers[dw.mem.Name] {
+					continue
+				}
+				if idx.hasObligations && m.checkObligationLocked(ls, dw.mem, t) != nil {
+					mismatchDuty++
+					continue
+				}
+				if !isLowCostTask || cls.key.rank <= 2 {
+					updateDispatchBest(&bestLow, dw, pfxLen, cls.key.rank, advice.Score)
+				}
+				updateDispatchBest(&bestAny, dw, pfxLen, cls.key.rank, advice.Score)
+				break
 			}
 		}
-		if chosen == nil {
-			switch {
-			case mismatchPath > 0:
-				ls.setReadyDispatchErrLocked(t.Name, "blocked by owned_paths conflict")
-			case mismatchPrefix > 0:
-				ls.setReadyDispatchErrLocked(t.Name, "no idle waiting worker matches task_prefix")
-			case mismatchRank > 0:
-				ls.setReadyDispatchErrLocked(t.Name, fmt.Sprintf("no idle waiting worker meets cost_tier %q", t.CostTier))
-			case mismatchRO > 0:
-				ls.setReadyDispatchErrLocked(t.Name, "writable task blocked on read-only idle workers")
-			case mismatchDuty > 0:
-				ls.setReadyDispatchErrLocked(t.Name, "no available worker satisfies the pinned obligation policy")
-			case guideReason != "":
-				ls.setReadyDispatchErrLocked(t.Name, "model guide excluded idle workers: "+guideReason)
-			case mismatchReq > 0:
-				ls.setReadyDispatchErrLocked(t.Name, "no idle waiting worker matches required_agent/capability_tags")
-			default:
-				ls.setReadyDispatchErrLocked(t.Name, "no eligible idle waiting worker available")
+		evalBucket := func(b *dispatchPrefixBucket, prefixMatched bool, pfxLen int, pfxOK bool) {
+			if b == nil || b.total == 0 {
+				return
 			}
+			if reqAgent != "" {
+				classes := b.byAgent[reqAgent]
+				if classes == nil || len(b.agents) > 1 {
+					mismatchReq++
+				}
+				for _, cls := range classes {
+					evalClass(cls, prefixMatched, pfxLen, pfxOK)
+				}
+				return
+			}
+			for _, ak := range b.agents {
+				for _, cls := range b.byAgent[ak] {
+					evalClass(cls, prefixMatched, pfxLen, pfxOK)
+				}
+			}
+		}
+		for i := len(matchedPrefixes) - 1; i >= 0; i-- {
+			evalBucket(idx.byPrefix[matchedPrefixes[i]], true, len(matchedPrefixes[i]), true)
+		}
+		if !hasDedicatedPool || stealable {
+			evalBucket(idx.byPrefix[""], false, -1, true)
+		}
+		if stealable && bestLow.dw == nil && bestAny.dw == nil {
+			for _, b := range idx.prefixedBuckets {
+				if !slices.Contains(matchedPrefixes, b.prefix) {
+					evalBucket(b, false, -2, true)
+				}
+			}
+		}
+		picked := bestAny
+		if isLowCostTask && bestLow.dw != nil {
+			picked = bestLow
+		}
+		chosenDW := picked.dw
+		if chosenDW == nil {
+			if !stealable && (hasDedicatedPool || len(idx.prefixedBuckets) > 0) {
+				for _, gc := range idx.globalClasses {
+					cur := gc.nextIdle(busyWorkers)
+					if cur == nil {
+						continue
+					}
+					if reqAgent != "" && gc.key.agent != reqAgent {
+						mismatchReq++
+						continue
+					}
+					if (cur.mem.TaskPrefix == "" && !hasDedicatedPool) || (cur.mem.TaskPrefix != "" && strings.HasPrefix(t.Name, cur.mem.TaskPrefix)) {
+						continue
+					}
+					evalClass(gc, false, 0, false)
+				}
+			}
+			recordDispatchMismatchErrLocked(ls, t, guideReason, mismatchPath, mismatchPrefix, mismatchRank, mismatchRO, mismatchDuty, mismatchReq)
 			continue
 		}
+		chosen := chosenDW.mem
 		chosenName := chosen.Name
 		// Enforce per-host NECTERE_MAX_LOCAL_ACTIVE and tree-wide MaxConcurrentActive before claiming.
 		if ls.treeTracker != nil && ls.treeTracker.ConcurrentActiveCount() >= ls.treeTracker.ConcurrentActiveLimit() {
-			if m != nil {
-				if m.quotaCtrl != nil {
-					m.quotaCtrl.MarkDeferred("")
-				}
-				if m.bucketCtrl != nil {
-					m.bucketCtrl.MarkDeferredBucket("")
-				}
-			}
+			markDispatchDeferred(m, "", "")
 			continue
 		}
 		if isLocalActiveConvEligible(chosen.ConversationID, chosen.Transport) && m != nil && m.localActive != nil &&
 			m.localActive.Count() >= m.maxLocalActiveLimit() {
-			if m.quotaCtrl != nil {
-				m.quotaCtrl.MarkDeferred(chosen.ModelFamily)
-			}
-			if m.bucketCtrl != nil {
-				m.bucketCtrl.MarkDeferredBucket(chosen.BucketID)
-			}
+			markDispatchDeferred(m, chosen.ModelFamily, chosen.BucketID)
 			continue
 		}
 
@@ -698,15 +887,14 @@ func (m *Manager) autoDispatchUnlockedLocked(ls *liveSwarm, deferPersist bool) [
 		}
 
 		quotaGeneration := t.Generation + 1
-		claimed, wk, err := m.claimTaskLocked(ls, RoleCoordinator, ClaimTaskRequest{
-			SwarmID:  ls.aggregate.SwarmID(),
-			TaskName: t.Name,
-			Assignee: chosenName,
-		}, deferPersist, fmt.Sprintf("auto-dispatched newly unlocked task %q", t.Name), 0, false)
+		claimed, wk, err := m.claimTaskLocked(ls, RoleCoordinator, ClaimTaskRequest{SwarmID: ls.aggregate.SwarmID(), TaskName: t.Name, Assignee: chosenName}, deferPersist, fmt.Sprintf("auto-dispatched newly unlocked task %q", t.Name), 0, false)
 		if err != nil {
 			if errors.Is(err, ErrClaimOutcomeUnknown) {
 				m.taskResources.SetQuota(resources.Scope{SwarmID: ls.swarmID, TaskName: t.Name, Generation: quotaGeneration}, quotaReservation)
 				busyWorkers[chosenName] = true
+				if chosenDW.bucket != nil {
+					chosenDW.bucket.total--
+				}
 			} else {
 				quotaReservation.Release(false)
 			}
@@ -723,6 +911,9 @@ func (m *Manager) autoDispatchUnlockedLocked(ls *liveSwarm, deferPersist bool) [
 			ls.dirtySet.MarkMember(chosenName)
 		}
 		busyWorkers[chosenName] = true
+		if chosenDW.bucket != nil {
+			chosenDW.bucket.total--
+		}
 		if wk != nil {
 			wakes = append(wakes, *wk)
 		}
@@ -847,10 +1038,7 @@ func (m *Manager) drainWaitingPathsLocked(ls *liveSwarm, deferPersist bool) []wa
 	taskOrder := slices.Clone(ls.aggregate.TaskOrder())
 	for _, tn := range taskOrder {
 		t := ls.aggregate.Task(tn)
-		if t == nil || t.Status != TaskStatusWaitingPaths || t.PendingReclaim == nil {
-			continue
-		}
-		if ls.aggregate.TaskOperationToken(tn) != 0 {
+		if t == nil || t.Status != TaskStatusWaitingPaths || t.PendingReclaim == nil || ls.aggregate.TaskOperationToken(tn) != 0 {
 			continue
 		}
 		pr := *t.PendingReclaim
@@ -861,8 +1049,7 @@ func (m *Manager) drainWaitingPathsLocked(ls *liveSwarm, deferPersist bool) []wa
 				if updateErr != nil {
 					continue
 				}
-				t = updated
-				pr = *updated.PendingReclaim
+				t, pr = updated, *updated.PendingReclaim
 			} else {
 				_ = m.deferRejectedTaskReadyLocked(ls, t, pr.Caller, pr.Reason, time.Now().UTC(), 0)
 				continue
@@ -870,17 +1057,14 @@ func (m *Manager) drainWaitingPathsLocked(ls *liveSwarm, deferPersist bool) []wa
 		}
 		am := ls.aggregate.Member(pr.Assignee)
 		if am == nil || am.State == MemberStateKilled {
-			now := time.Now().UTC()
-			updated, updateErr := ls.aggregate.AbandonPendingReclaim(tn, lifecycle.VersionOf(t), now)
-			if updateErr != nil {
-				continue
-			}
-			t = updated
-			ls.dirtySet.MarkMeta()
-			ls.dirtySet.MarkTask(tn)
-			if m != nil && m.pathIndex != nil {
-				m.pathIndex.ReleaseTask(ls.aggregate.SwarmID(), tn)
-				m.notifyWorkspaceLeaseChanged(ls.aggregate.SwarmID(), ls.aggregate.WorkspaceURIs())
+			if updated, updateErr := ls.aggregate.AbandonPendingReclaim(tn, lifecycle.VersionOf(t), time.Now().UTC()); updateErr == nil {
+				_ = updated
+				ls.dirtySet.MarkMeta()
+				ls.dirtySet.MarkTask(tn)
+				if m != nil && m.pathIndex != nil {
+					m.pathIndex.ReleaseTask(ls.aggregate.SwarmID(), tn)
+					m.notifyWorkspaceLeaseChanged(ls.aggregate.SwarmID(), ls.aggregate.WorkspaceURIs())
+				}
 			}
 			continue
 		}
@@ -893,21 +1077,11 @@ func (m *Manager) drainWaitingPathsLocked(ls *liveSwarm, deferPersist bool) []wa
 			leaseHeld = true
 			m.notifyWorkspaceLeaseChanged(ls.aggregate.SwarmID(), ls.aggregate.WorkspaceURIs())
 		}
-		updated, updateErr := ls.aggregate.PrepareTaskReclaim(tn, lifecycle.VersionOf(t), 0, guided)
-		if updateErr != nil {
+		if _, updateErr := ls.aggregate.PrepareTaskReclaim(tn, lifecycle.VersionOf(t), 0, guided); updateErr != nil {
 			continue
 		}
-		t = updated
-		_, wk, cErr := m.claimTaskLocked(ls, RoleCoordinator, ClaimTaskRequest{
-			SwarmID:   ls.aggregate.SwarmID(),
-			TaskName:  tn,
-			Assignee:  pr.Assignee,
-			Witnesses: pr.Witnesses,
-		}, deferPersist, pr.Reason, 0, leaseHeld)
-		if cErr != nil {
-			continue
-		}
-		if wk != nil {
+		_, wk, cErr := m.claimTaskLocked(ls, RoleCoordinator, ClaimTaskRequest{SwarmID: ls.aggregate.SwarmID(), TaskName: tn, Assignee: pr.Assignee, Witnesses: pr.Witnesses}, deferPersist, pr.Reason, 0, leaseHeld)
+		if cErr == nil && wk != nil {
 			wakes = append(wakes, *wk)
 		}
 	}
@@ -953,8 +1127,7 @@ func (m *Manager) hasIndependentReworkWitnessRLocked(ls *liveSwarm, rec *TaskRec
 		if fam == "" {
 			fam = inferModelFamily(label, enum, req)
 		}
-		fam = strings.ToLower(strings.TrimSpace(fam))
-		if fam == "" {
+		if fam = strings.ToLower(strings.TrimSpace(fam)); fam == "" {
 			return "other"
 		}
 		return fam
@@ -1039,14 +1212,9 @@ func (m *Manager) bestIdleReworkWorkerLocked(ls *liveSwarm, rec *TaskRecord, exc
 		score  int
 	}
 	var cands []candidate
-	hasDedicatedPool := false
-	maxQualRank := 0
-	reqRank := CostTierRank(rec.CostTier)
+	hasDedicatedPool, maxQualRank, reqRank := false, 0, CostTierRank(rec.CostTier)
 	for _, mem := range ls.aggregate.Members() {
-		if mem == nil || !IsDispatchableWorkerRole(mem.Role) || mem.State == MemberStateKilled || mem.State == MemberStateMCPDetached {
-			continue
-		}
-		if m.checkObligationLocked(ls, mem, rec) != nil {
+		if mem == nil || !IsDispatchableWorkerRole(mem.Role) || mem.State == MemberStateKilled || mem.State == MemberStateMCPDetached || m.checkObligationLocked(ls, mem, rec) != nil {
 			continue
 		}
 		if mem.TaskPrefix != "" && strings.HasPrefix(rec.Name, mem.TaskPrefix) {
@@ -1064,8 +1232,7 @@ func (m *Manager) bestIdleReworkWorkerLocked(ls *liveSwarm, rec *TaskRecord, exc
 	}
 	sort.Slice(cands, func(i, j int) bool {
 		a, b := cands[i], cands[j]
-		wi, wj := a.member.State == MemberStateWaiting, b.member.State == MemberStateWaiting
-		if wi != wj {
+		if wi, wj := a.member.State == MemberStateWaiting, b.member.State == MemberStateWaiting; wi != wj {
 			return wi
 		}
 		if a.score != b.score {
@@ -1105,10 +1272,7 @@ func (m *Manager) preEvaluateWaitingPaths(ls *liveSwarm) {
 	if m == nil || m.dynamicModel == nil || m.JevRunner() == nil || ls == nil || m.closing.Load() {
 		return
 	}
-	type waitPair struct {
-		taskName string
-		assignee string
-	}
+	type waitPair struct{ taskName, assignee string }
 	ls.mu.RLock()
 	if !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive || ls.aggregate.Paused() || !ls.hasWaitingPathTasksLocked() {
 		ls.mu.RUnlock()
@@ -1123,10 +1287,7 @@ func (m *Manager) preEvaluateWaitingPaths(ls *liveSwarm) {
 	var pairs []waitPair
 	for _, tn := range ls.aggregate.TaskOrder() {
 		t := ls.aggregate.Task(tn)
-		if t == nil || t.Status != TaskStatusWaitingPaths || t.PendingReclaim == nil {
-			continue
-		}
-		if ls.aggregate.TaskOperationToken(tn) != 0 {
+		if t == nil || t.Status != TaskStatusWaitingPaths || t.PendingReclaim == nil || ls.aggregate.TaskOperationToken(tn) != 0 {
 			continue
 		}
 		pr := *t.PendingReclaim
@@ -1149,7 +1310,7 @@ func (m *Manager) preEvaluateWaitingPaths(ls *liveSwarm) {
 		}
 		if m.dynamicModel.needsStartEvalLocked(ls, t, am) &&
 			!m.dynamicModel.hasPreparedStartLocked(swarmID, t.Name, assignee, t.Generation) {
-			pairs = append(pairs, waitPair{taskName: t.Name, assignee: assignee})
+			pairs = append(pairs, waitPair{t.Name, assignee})
 		}
 	}
 	ls.mu.RUnlock()
@@ -1158,11 +1319,7 @@ func (m *Manager) preEvaluateWaitingPaths(ls *liveSwarm) {
 		if m.closing.Load() {
 			return
 		}
-		m.dynamicModel.prepareClaimTask(ls, RoleCoordinator, ClaimTaskRequest{
-			SwarmID:  swarmID,
-			TaskName: p.taskName,
-			Assignee: p.assignee,
-		})
+		m.dynamicModel.prepareClaimTask(ls, RoleCoordinator, ClaimTaskRequest{SwarmID: swarmID, TaskName: p.taskName, Assignee: p.assignee})
 	}
 }
 
@@ -1177,10 +1334,7 @@ func (m *Manager) DrainWaitingPathsForSwarms(swarmIDs []string) {
 	targets := make([]*liveSwarm, 0, len(swarmIDs))
 	m.mu.RLock()
 	for _, sid := range swarmIDs {
-		if sid == "" {
-			continue
-		}
-		if _, dup := seen[sid]; dup {
+		if _, dup := seen[sid]; sid == "" || dup {
 			continue
 		}
 		seen[sid] = struct{}{}
@@ -1205,16 +1359,12 @@ func (m *Manager) DrainWaitingPathsForSwarms(swarmIDs []string) {
 		ls.dispatchMu.Lock()
 		ls.mu.Lock()
 		if ls.aggregate.Status() == SwarmStatusActive {
-			w1 := m.drainWaitingPathsLocked(ls, false)
-			allWakes = append(allWakes, w1...)
-			if len(w1) > 0 {
-				anyChanged = true
+			if w1 := m.drainWaitingPathsLocked(ls, false); len(w1) > 0 {
+				allWakes, anyChanged = append(allWakes, w1...), true
 			}
 			if ls.aggregate.AutoDispatch() {
-				w2 := m.autoDispatchUnlockedLocked(ls, false)
-				allWakes = append(allWakes, w2...)
-				if len(w2) > 0 {
-					anyChanged = true
+				if w2 := m.autoDispatchUnlockedLocked(ls, false); len(w2) > 0 {
+					allWakes, anyChanged = append(allWakes, w2...), true
 				}
 			}
 		}

@@ -118,6 +118,7 @@ func exerciseCollectors(m *Metrics, mcp *MCPMetrics, w *WakeMetrics, wd *Watchdo
 	n.ObservePaillierTally(8 * time.Millisecond)
 	n.ObserveVerifySwarmProofs(6 * time.Millisecond)
 	n.ObserveWALFlush(3 * time.Millisecond)
+	n.ObserveFlushDirty(4*time.Millisecond, errors.New("flush err"))
 	n.ObserveDBSize("/tmp/secret.db", 1024)
 	c.ObserveReconnect()
 	c.ObserveRedial("eof")
@@ -140,7 +141,7 @@ func TestCollectorsNilZeroDisabledCapAndRace(t *testing.T) {
 	req(t, s.MCP.TotalCalls == 7 && s.MCP.TotalErrors == 2 && s.MCP.ErrorClasses["timeout"] == 1 && s.MCP.ErrorClasses["other"] == 1 && s.MCP.ByTool["nex_task_claim"].Errors == 2 &&
 		s.Wake.CoalescedTotal == 3 && s.Wake.RetriesTotal == 1 && s.Wake.DeferralsTotal == 1 &&
 		s.Watchdog.WitnessRewokes == 1 && s.Watchdog.WitnessEscalations == 1 && s.Watchdog.ActiveRecoveries == 1 && s.Watchdog.ActiveEscalations == 1 &&
-		s.Nexum.PaillierKeygen.Count == 1 && s.Nexum.VerifySwarmProofs.Count == 1 && s.Nexum.WALFlush.Count == 1 &&
+		s.Nexum.PaillierKeygen.Count == 1 && s.Nexum.VerifySwarmProofs.Count == 1 && s.Nexum.WALFlush.Count == 1 && s.Nexum.FlushDirty.Count == 1 && s.Nexum.FlushDirtyErrors == 1 &&
 		s.Comlink.Reconnects == 1 && s.Comlink.Redials == 1 && s.Comlink.ChunkResumes == 1 && s.Comlink.BackpressureEvents == 1 && s.Comlink.FramesByOp["accord_vote"].Count == 1, "bad active snapshot: %+v", s)
 
 	var zm MCPMetrics
@@ -178,6 +179,7 @@ func TestCollectorsNilZeroDisabledCapAndRace(t *testing.T) {
 				cm.Watchdog.ObserveActiveRecovery()
 				cm.Nexum.ObservePaillierEncrypt(time.Millisecond)
 				cm.Nexum.ObserveWALFlush(time.Millisecond)
+				cm.Nexum.ObserveFlushDirty(time.Millisecond, nil)
 				cm.Nexum.ObserveDBSize(fmt.Sprintf("slot-%d", g), int64(i)<<18)
 				cm.Comlink.ObserveFrame("board_post", 512)
 				cm.Comlink.ObserveChunkTransfer(time.Millisecond, 1024, i%2 == 0)
@@ -196,5 +198,5 @@ func TestCollectorsNilZeroDisabledCapAndRace(t *testing.T) {
 	dm := New()
 	exerciseCollectors(dm, dm.MCP, dm.Wake, dm.Watchdog, dm.Nexum, dm.Comlink)
 	ds := dm.Snapshot()
-	req(t, ds.Disabled && ds.MCP.TotalCalls == 0 && ds.Wake.CoalescedTotal == 0 && ds.Watchdog.WitnessRewokes == 0 && ds.Nexum.WALFlush.Count == 0 && ds.Comlink.Reconnects == 0, "disabled not zero: %+v", ds)
+	req(t, ds.Disabled && ds.MCP.TotalCalls == 0 && ds.Wake.CoalescedTotal == 0 && ds.Watchdog.WitnessRewokes == 0 && ds.Nexum.WALFlush.Count == 0 && ds.Nexum.FlushDirty.Count == 0 && ds.Nexum.FlushDirtyErrors == 0 && ds.Comlink.Reconnects == 0, "disabled not zero: %+v", ds)
 }

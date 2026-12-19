@@ -60,6 +60,7 @@ type cursorHookInput struct {
 	// sessionStart
 	ComposerMode      string `json:"composer_mode"`
 	IsBackgroundAgent bool   `json:"is_background_agent"`
+	ReadOnly          bool   `json:"read_only,omitempty"`
 
 	// beforeSubmitPrompt
 	Prompt string `json:"prompt"`
@@ -153,6 +154,7 @@ func parseCursorInput(raw []byte, cliEvent string) (cursorHookInput, hookInput, 
 		TerminationReason:    strings.TrimSpace(cin.TerminationReason),
 		Result:               resultStr,
 		Error:                errStr,
+		ReadOnly:             cin.ReadOnly || isCursorReadOnlyMode(cin.ComposerMode),
 	}
 
 	baseCWD := strings.TrimSpace(cin.CWD)
@@ -232,7 +234,7 @@ func handleCursorHook(event string, cin cursorHookInput, in hookInput) (map[stri
 	case "session-start":
 		return handleCursorSessionStart(in), 0
 	case "before-submit-prompt":
-		return map[string]any{"continue": true}, 0
+		return handleCursorBeforeSubmitPrompt(in)
 	case "pre-tool-use":
 		return handleCursorPreToolUse(cin, in)
 	case "before-mcp-execution":
@@ -251,6 +253,49 @@ func handleCursorHook(event string, cin cursorHookInput, in hookInput) (map[stri
 	default:
 		return map[string]any{}, 0
 	}
+}
+
+func isCursorReadOnlyMode(mode string) bool {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "plan", "ask":
+		return true
+	default:
+		return false
+	}
+}
+
+func collectCursorPreInvocationContext(in hookInput) ([]string, string, bool) {
+	if activeconv.IsSyntheticConvID(in.ConversationID) {
+		return nil, "", false
+	}
+	// Local edit advice can be queued even when workspace tracking is off.
+	contextParts := drainCursorAdvisories(in.ConversationID)
+	tracked := hasActiveConvOrWorkspace(in.ConversationID, in.WorkspacePaths) || strings.TrimSpace(os.Getenv("NECTERE_WORKSPACE_TRACK_SOLO")) == "1"
+	if tracked && needsPreInvocationHook(in.ConversationID, in.WorkspacePaths) {
+		preInv := callSidecarHook("/api/hooks/pre-invocation", in, 150*time.Millisecond)
+		if denyMsg, denied := extractCursorDeny(preInv); denied {
+			return nil, denyMsg, true
+		}
+		if ac := extractHookAdditionalContext(preInv); strings.TrimSpace(ac) != "" {
+			contextParts = append(contextParts, ac)
+		}
+	}
+	return contextParts, "", false
+}
+
+func handleCursorBeforeSubmitPrompt(in hookInput) (map[string]any, int) {
+	contextParts, denyMsg, denied := collectCursorPreInvocationContext(in)
+	if denied {
+		return map[string]any{
+			"continue":     false,
+			"user_message": denyMsg,
+		}, 2
+	}
+	out := map[string]any{"continue": true}
+	if len(contextParts) > 0 {
+		out["additional_context"] = strings.Join(contextParts, "\n\n")
+	}
+	return out, 0
 }
 
 func handleCursorSessionStart(in hookInput) map[string]any {
@@ -285,20 +330,9 @@ func handleCursorPreToolUse(cin cursorHookInput, in hookInput) (map[string]any, 
 		}
 	}
 
-	var contextParts []string
-	if !activeconv.IsSyntheticConvID(in.ConversationID) {
-		// Local edit advice can be queued even when workspace tracking is off.
-		contextParts = drainCursorAdvisories(in.ConversationID)
-		tracked := hasActiveConvOrWorkspace(in.ConversationID, in.WorkspacePaths) || strings.TrimSpace(os.Getenv("NECTERE_WORKSPACE_TRACK_SOLO")) == "1"
-		if tracked && needsPreInvocationHook(in.ConversationID, in.WorkspacePaths) {
-			preInv := callSidecarHook("/api/hooks/pre-invocation", in, 150*time.Millisecond)
-			if denyMsg, denied := extractCursorDeny(preInv); denied {
-				return cursorDenyOutput(denyMsg), 2
-			}
-			if ac := extractHookAdditionalContext(preInv); strings.TrimSpace(ac) != "" {
-				contextParts = append(contextParts, ac)
-			}
-		}
+	contextParts, denyMsg, denied := collectCursorPreInvocationContext(in)
+	if denied {
+		return cursorDenyOutput(denyMsg), 2
 	}
 
 	out := map[string]any{"permission": "allow"}

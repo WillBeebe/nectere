@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/WillBeebe/nectere/internal/swarm/obligations"
 )
 
 func (ls *liveSwarm) buildPathLeaseReqLocked(rec *TaskRecord, assignee string) pathLeaseRequest {
@@ -28,13 +30,14 @@ func (ls *liveSwarm) buildPathLeaseReqLocked(rec *TaskRecord, assignee string) p
 }
 
 // memberBypassesLocalPathIndex reports whether mem executes in an isolated filesystem
-// (local git worktree or remote Comlink host) and does not contend on the shared checkout pathIndex.
+// (local git worktree, CoW workspace, or remote Comlink host) and does not contend
+// on the shared checkout pathIndex.
 func memberBypassesLocalPathIndex(mem *MemberRecord) bool {
 	if mem == nil {
 		return false
 	}
 	result, err := MemberAdmissionBypassPathIndex(MemberAdmissionBypassPathIndexInput{
-		Worktree: mem.WorkspaceMode == WorkspaceWorktree,
+		Worktree: mem.WorkspaceMode == WorkspaceWorktree || mem.WorkspaceMode == WorkspaceCoW,
 		Comlink:  mem.Transport == TransportComlink,
 	})
 	return err == nil && result.Bypass
@@ -64,7 +67,7 @@ func (m *Manager) findOwnedPathConflictForMemberLocked(ls *liveSwarm, candidate 
 // to Manager's leaf-locked lineage-aware pathLeaseIndex prefix trie, preserving conflict.SwarmID.
 // Isolated git worktree workers never conflict with shared-filesystem path leases.
 func (m *Manager) findOwnedPathConflictLocked(ls *liveSwarm, candidate *TaskRecord, assigneeWorkspaceMode string) *pathConflict {
-	if candidate == nil || assigneeWorkspaceMode == WorkspaceWorktree {
+	if candidate == nil || assigneeWorkspaceMode == WorkspaceWorktree || assigneeWorkspaceMode == WorkspaceCoW {
 		return nil
 	}
 	if len(candidate.OwnedPaths) == 0 && len(candidate.ReadPaths) == 0 {
@@ -321,17 +324,43 @@ func (m *Manager) findNextReadyTaskLocked(ls *liveSwarm, prefix, assigneeWorkspa
 	return nil, 0
 }
 
+func (m *Manager) currentObligations() *obligations.Policy {
+	if m == nil || m.obligations == nil {
+		return nil
+	}
+	return m.obligations.Policy()
+}
+
+// ReloadObligations re-reads, verifies, and monotonically advances the active
+// obligation snapshot without restarting the manager (wired to SIGHUP in dag-runner).
+// On any validation, pin, fork, or rollback failure, the previous snapshot stays active.
+func (m *Manager) ReloadObligations() (string, bool, error) {
+	if m == nil || m.obligations == nil || m.closing.Load() {
+		return "", false, nil
+	}
+	p, changed, err := m.obligations.Reload()
+	if err != nil {
+		return "", false, err
+	}
+	if p == nil {
+		return "", changed, nil
+	}
+	return p.Head(), changed, nil
+}
+
 func (m *Manager) hasObligationsLocked(ls *liveSwarm) bool {
-	return m != nil && m.obligations != nil && m.obligations.Protects(ls.aggregate.SwarmID())
+	pol := m.currentObligations()
+	return pol != nil && pol.Protects(ls.aggregate.SwarmID())
 }
 
 func (m *Manager) checkObligationLocked(ls *liveSwarm, mem *MemberRecord, task *TaskRecord) error {
-	if m == nil || m.obligations == nil {
+	pol := m.currentObligations()
+	if pol == nil {
 		return nil
 	}
 	var worker string
 	if mem != nil {
 		worker = mem.PublicID
 	}
-	return m.obligations.Check(ls.aggregate.SwarmID(), worker, task)
+	return pol.Check(ls.aggregate.SwarmID(), worker, task)
 }

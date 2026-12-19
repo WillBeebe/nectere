@@ -568,3 +568,28 @@ func TestInferDefaultRole(t *testing.T) {
 		}
 	}
 }
+
+func TestGenerate_TargetAgentPlugins_EmitsAgentsAndMatchesCommitted(t *testing.T) {
+	root := testRepoRoot(t)
+	files, err := Generate(Config{Target: TargetAgentPlugins, RepoRoot: root})
+	if err != nil {
+		t.Fatalf("Generate(agent-plugins): %v", err)
+	}
+	for _, want := range []string{
+		"plugin.json",
+		"mcp.json",
+		"hooks.json",
+		"agents/nexum-worker/agent.md",
+		"agents/zero-token-gate-witness/agent.json",
+	} {
+		if len(files[want]) == 0 {
+			t.Fatalf("missing or empty generated agent-plugins artifact %q", want)
+		}
+	}
+	if _, both := files["agents/zero-token-gate-witness/agent.md"]; both {
+		t.Fatalf("executable agent zero-token-gate-witness must not also emit agent.md")
+	}
+	if err := CheckDir(filepath.Join(root, "agent-plugins"), files); err != nil {
+		t.Fatalf("committed agent-plugins/ drifted from plugin-gen --target=agent-plugins: %v", err)
+	}
+}

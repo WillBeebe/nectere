@@ -10,6 +10,23 @@ import (
 // Give the shared dashboard harness native move semantics and count actual
 // node writes, including the ones that don't go through innerHTML.
 const fariSurfaceDOMHarness = scalePanelDOMHarness + `
+if (typeof globalThis.AbortController !== 'function') {
+  globalThis.AbortController = class AbortController {
+    constructor() {
+      this.signal = {
+        aborted: false,
+        listeners: [],
+        addEventListener(t, fn) { if (t === 'abort') this.listeners.push(fn); },
+        removeEventListener(t, fn) { if (t === 'abort') this.listeners = this.listeners.filter(f => f !== fn); },
+      };
+    }
+    abort() {
+      if (this.signal.aborted) return;
+      this.signal.aborted = true;
+      for (const fn of this.signal.listeners.slice()) fn();
+    }
+  };
+}
 const ticks = new Map();
 let nextID = 0, writes = 0;
 globalThis.requestAnimationFrame = fn => { ticks.set(++nextID, fn); return nextID; };

@@ -6,11 +6,14 @@ import (
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
-const replicaCount = 3
+const (
+	minReplicaCount = 2
+	maxReplicaCount = 3
+)
 
 // A round pins the cumulative checkpoint counts in plan writer order. Each
 // branch starts from the same previous round and can have many local edits.
-type round [replicaCount]int
+type round []int
 
 // Cross two concurrent splices expressed in the same coordinates. Translate
 // both, because a later edit by either author sees its own earlier edits.
@@ -37,21 +40,30 @@ func cross(a, b *delta) bool {
 // the exact view its signer saw. Apply the translated splice to a separate
 // candidate, without modifying the signed proposal or any previous replica.
 func (d *draft) mergeRound(previous, counts round, streams map[string]*nex.StreamingWorkReport) error {
-	if counts == previous {
+	n := len(d.plan.Writers)
+	if n < minReplicaCount || n > maxReplicaCount || len(counts) != n {
+		return ErrMismatch
+	}
+	if len(previous) == 0 {
+		previous = make(round, n)
+	} else if len(previous) != n {
+		return ErrMismatch
+	}
+	if slices.Equal(counts, previous) {
 		return ErrMismatch
 	}
 	if len(d.pending) != 0 {
 		// The only legal successor of a conflict is a single resolution by
 		// the lease holder. Its signed predecessor commits to every proposal.
-		want := previous
+		want := slices.Clone(previous)
 		want[0]++
-		if counts != want {
+		if !slices.Equal(counts, want) {
 			return ErrConflict
 		}
 	}
 	merged := *d
 	var prior []delta
-	var tips [replicaCount]string
+	tips := make([]string, n)
 	pending := make(map[string]Edit)
 	conflict := false
 	for i, end := range counts {
@@ -107,7 +119,7 @@ func (d *draft) mergeRound(previous, counts round, streams map[string]*nex.Strea
 	d.head = nex.Hash(struct {
 		Domain, Previous string
 		Counts           round
-		Tips             [replicaCount]string
+		Tips             []string
 	}{"nectere/scriptum/round/v1", d.head, counts, tips})
 	// Earlier offsets belong to divergent histories, not one linear log.
 	d.versions = map[string]int{d.head: len(d.history)}

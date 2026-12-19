@@ -137,6 +137,7 @@
                 <button id="btn-swarm-more" type="button" class="btn-ghost btn-icon" aria-haspopup="menu" aria-expanded="false" aria-controls="swarm-more-menu" aria-label="More swarm actions">⋯</button>
                 <div id="swarm-more-menu" class="popover menu-popover hidden" role="menu">
                   <button id="menu-swarm-details" type="button" class="menu-item" role="menuitem">Swarm details</button>
+                  <button id="menu-swarm-telemetry" type="button" class="menu-item" role="menuitem" aria-expanded="false" aria-controls="swarm-telemetry-drawer">Health &amp; telemetry</button>
                   <button id="menu-swarm-prune" type="button" class="menu-item danger hidden" role="menuitem">Prune branch…</button>
                   <button id="menu-swarm-finish" type="button" class="menu-item danger hidden" role="menuitem">Complete swarm…</button>
                   <div class="menu-prefs-group" role="group" aria-label="Dashboard theme">
@@ -224,6 +225,7 @@
         </div>
 
         <div id="swarm-details-drawer" class="details-drawer hidden" role="region" aria-label="Swarm metadata"></div>
+        <div id="swarm-telemetry-drawer" class="details-drawer hidden" role="region" aria-label="Health and telemetry"></div>
         <section id="swarm-blockers" class="blocker-region hidden" aria-label="Action needed"></section>
 
         <div id="swarm-workspace" class="board-surface hidden">

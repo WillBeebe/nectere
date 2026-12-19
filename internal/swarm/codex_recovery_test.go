@@ -1,8 +1,14 @@
 package swarm
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -366,4 +372,316 @@ func TestCodexRecoveryHonorsOperatorSwitch(t *testing.T) {
 	if !got.ExplicitModelPin || got.ModelEnum != "gpt-6.1-terra:medium" {
 		t.Fatalf("coordinator could not replace the pin: %+v", got)
 	}
+}
+
+func assertNoPlaintextOnDisk(t *testing.T, dir string, secrets ...string) {
+	t.Helper()
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		raw, rErr := os.ReadFile(path)
+		if rErr != nil {
+			return rErr
+		}
+		for _, secret := range secrets {
+			if bytes.Contains(raw, []byte(secret)) {
+				t.Errorf("%s leaked plaintext secret %q", path, secret)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCodexSessionDurableRestartRecovery(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	t.Setenv(EnvCodexDurable, "1")
+
+	mgr1, err := NewManager(nil, dir, dir, nil)
+	noErr(t, err, "NewManager 1")
+	coord := "conv-coord-codex-durable"
+	snap, err := mgr1.InitSwarm(ctx, InitSwarmRequest{
+		Title: "Codex Durable", GoalPurpose: "Verify encrypted Codex restart recovery", CoordinatorConvID: coord,
+	})
+	noErr(t, err, "InitSwarm")
+	alice, err := mgr1.SpawnMember(ctx, SpawnMemberRequest{SwarmID: snap.SwarmID, CallerConvID: coord, Name: "alice", Role: RoleWorker, Brief: "writer"})
+	noErr(t, err, "SpawnMember alice")
+	bob, err := mgr1.SpawnMember(ctx, SpawnMemberRequest{SwarmID: snap.SwarmID, CallerConvID: coord, Name: "bob", Role: RoleWorker, Brief: "writer"})
+	noErr(t, err, "SpawnMember bob")
+
+	opened, err := mgr1.Codex(ctx, snap.SwarmID, coord, CodexRequest{Action: "open", Writers: []string{"alice", "bob"}})
+	noErr(t, err, "codex open")
+	const secretAlice = "codex-secret-alice-π-991"
+	const secretBob = "codex-secret-bob-Δ-442"
+	put1, err := mgr1.Codex(ctx, snap.SwarmID, alice.ConversationID, CodexRequest{Action: "put", Session: opened.Session, Value: secretAlice})
+	noErr(t, err, "codex put alice")
+	if put1.Records != 1 || put1.Certificate == nil {
+		t.Fatalf("unexpected put1: %+v", put1)
+	}
+	assertNoPlaintextOnDisk(t, dir, secretAlice)
+	mgr1.Close()
+
+	// Restart daemon on the same directory; session ID, ring digest, and alice's record must survive.
+	mgr2, err := NewManager(nil, dir, dir, nil)
+	noErr(t, err, "NewManager 2")
+	st2, err := mgr2.Codex(ctx, snap.SwarmID, coord, CodexRequest{Action: "status"})
+	noErr(t, err, "codex status after restart 1")
+	if !st2.Active || st2.Session != opened.Session || st2.Ring != opened.Ring || st2.Records != 1 {
+		t.Fatalf("restart 1 lost session metadata: got=%+v want session=%s ring=%s", st2, opened.Session, opened.Ring)
+	}
+	gotAlice, err := mgr2.Codex(ctx, snap.SwarmID, bob.ConversationID, CodexRequest{Action: "get", Session: opened.Session, Writer: "alice"})
+	noErr(t, err, "codex get alice after restart 1")
+	if gotAlice.Value != secretAlice || gotAlice.Certificate == nil || gotAlice.Certificate.Digest != put1.Certificate.Digest {
+		t.Fatalf("restart 1 record mismatch: %+v", gotAlice)
+	}
+	if _, err := mgr2.Codex(ctx, snap.SwarmID, alice.ConversationID, CodexRequest{Action: "put", Session: opened.Session, Value: secretAlice}); err != nil {
+		t.Fatalf("idempotent retry after restart failed: %v", err)
+	}
+	if _, err := mgr2.Codex(ctx, snap.SwarmID, alice.ConversationID, CodexRequest{Action: "put", Session: opened.Session, Value: "conflict"}); err == nil {
+		t.Fatal("accepted conflicting overwrite after restart")
+	}
+	put2, err := mgr2.Codex(ctx, snap.SwarmID, bob.ConversationID, CodexRequest{Action: "put", Session: opened.Session, Value: secretBob})
+	noErr(t, err, "codex put bob after restart 1")
+	if put2.Records != 2 {
+		t.Fatalf("expected 2 records, got %d", put2.Records)
+	}
+	assertNoPlaintextOnDisk(t, dir, secretAlice, secretBob)
+	mgr2.Close()
+
+	mgr3, err := NewManager(nil, dir, dir, nil)
+	noErr(t, err, "NewManager 3")
+	gotBob, err := mgr3.Codex(ctx, snap.SwarmID, coord, CodexRequest{Action: "get", Session: opened.Session, Writer: "bob"})
+	noErr(t, err, "codex get bob after restart 2")
+	if gotBob.Value != secretBob || gotBob.Records != 2 {
+		t.Fatalf("restart 2 bob mismatch: %+v", gotBob)
+	}
+	closedRes, err := mgr3.Codex(ctx, snap.SwarmID, coord, CodexRequest{Action: "close", Session: opened.Session})
+	noErr(t, err, "codex close")
+	if closedRes.Active {
+		t.Fatal("session stayed active after close")
+	}
+	mgr3.Close()
+
+	mgr4, err := NewManager(nil, dir, dir, nil)
+	noErr(t, err, "NewManager 4")
+	defer mgr4.Close()
+	st4, err := mgr4.Codex(ctx, snap.SwarmID, coord, CodexRequest{Action: "status"})
+	noErr(t, err, "codex status after close+restart")
+	if st4.Active {
+		t.Fatalf("closed codex session resurrected after restart: %+v", st4)
+	}
+}
+
+func TestCodexSessionDurableOptOutAndTamperQuarantine(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("opt_out_env_zero", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Setenv(EnvCodexDurable, "0")
+		mgr1, err := NewManager(nil, dir, dir, nil)
+		noErr(t, err, "NewManager 1")
+		coord := "conv-codex-optout"
+		snap, err := mgr1.InitSwarm(ctx, InitSwarmRequest{Title: "OptOut", GoalPurpose: "Test opt-out", CoordinatorConvID: coord})
+		noErr(t, err, "InitSwarm")
+		w1, err := mgr1.SpawnMember(ctx, SpawnMemberRequest{SwarmID: snap.SwarmID, CallerConvID: coord, Name: "w1", Role: RoleWorker, Brief: "w1"})
+		noErr(t, err, "SpawnMember")
+		opened, err := mgr1.Codex(ctx, snap.SwarmID, coord, CodexRequest{Action: "open", Writers: []string{"w1"}})
+		noErr(t, err, "open")
+		_, err = mgr1.Codex(ctx, snap.SwarmID, w1.ConversationID, CodexRequest{Action: "put", Session: opened.Session, Value: "ephemeral"})
+		noErr(t, err, "put")
+		mgr1.Close()
+
+		mgr2, err := NewManager(nil, dir, dir, nil)
+		noErr(t, err, "NewManager 2")
+		defer mgr2.Close()
+		st, err := mgr2.Codex(ctx, snap.SwarmID, coord, CodexRequest{Action: "status"})
+		noErr(t, err, "status")
+		if st.Active {
+			t.Fatal("expected inactive session when NECTERE_CODEX_DURABLE=0")
+		}
+	})
+
+	t.Run("tampered_aead_quarantined", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Setenv(EnvCodexDurable, "1")
+		mgr1, err := NewManager(nil, dir, dir, nil)
+		noErr(t, err, "NewManager 1")
+		coord := "conv-codex-tamper"
+		snap, err := mgr1.InitSwarm(ctx, InitSwarmRequest{Title: "Tamper", GoalPurpose: "Test tamper", CoordinatorConvID: coord})
+		noErr(t, err, "InitSwarm")
+		w1, err := mgr1.SpawnMember(ctx, SpawnMemberRequest{SwarmID: snap.SwarmID, CallerConvID: coord, Name: "w1", Role: RoleWorker, Brief: "w1"})
+		noErr(t, err, "SpawnMember")
+		opened, err := mgr1.Codex(ctx, snap.SwarmID, coord, CodexRequest{Action: "open", Writers: []string{"w1"}})
+		noErr(t, err, "open")
+		_, err = mgr1.Codex(ctx, snap.SwarmID, w1.ConversationID, CodexRequest{Action: "put", Session: opened.Session, Value: "authentic"})
+		noErr(t, err, "put")
+		ls, err := mgr1.getLive(snap.SwarmID)
+		noErr(t, err, "getLive")
+		aeadPath := codexSessionPath(ls.dir)
+		mgr1.Close()
+
+		raw, err := os.ReadFile(aeadPath)
+		noErr(t, err, "read aead")
+		raw[len(raw)-1] ^= 0xff
+		noErr(t, os.WriteFile(aeadPath, raw, 0600), "tamper aead")
+
+		mgr2, err := NewManager(nil, dir, dir, nil)
+		noErr(t, err, "NewManager 2")
+		defer mgr2.Close()
+		st, err := mgr2.Codex(ctx, snap.SwarmID, coord, CodexRequest{Action: "status"})
+		noErr(t, err, "status after tamper")
+		if st.Active {
+			t.Fatal("restored tampered codex session")
+		}
+		if _, err := os.Stat(aeadPath + codexSessionRejected); err != nil {
+			t.Fatalf("expected tampered file quarantined at .rejected: %v", err)
+		}
+	})
+}
+
+func TestCodexPutRacingCloseAndFinishSwarm(t *testing.T) {
+	ctx := t.Context()
+	t.Setenv(EnvCodexDurable, "1")
+
+	t.Run("closed_export_and_persist_fail_closed", func(t *testing.T) {
+		dir := t.TempDir()
+		mgr, err := NewManager(nil, dir, dir, nil)
+		noErr(t, err, "NewManager")
+		defer mgr.Close()
+		coord := "conv-codex-closed-export"
+		snap, err := mgr.InitSwarm(ctx, InitSwarmRequest{Title: "ClosedExport", GoalPurpose: "Verify closed export error", CoordinatorConvID: coord})
+		noErr(t, err, "InitSwarm")
+		_, err = mgr.SpawnMember(ctx, SpawnMemberRequest{SwarmID: snap.SwarmID, CallerConvID: coord, Name: "w1", Role: RoleWorker, Brief: "w1"})
+		noErr(t, err, "SpawnMember")
+		_, err = mgr.Codex(ctx, snap.SwarmID, coord, CodexRequest{Action: "open", Writers: []string{"w1"}})
+		noErr(t, err, "open")
+		ls, err := mgr.getLive(snap.SwarmID)
+		noErr(t, err, "getLive")
+		ls.mu.Lock()
+		s := ls.codex
+		ls.mu.Unlock()
+		_ = s.db.Close()
+		if _, err := s.exportPersisted(snap.SwarmID); err == nil {
+			t.Fatal("expected exportPersisted error on closed codexLocalDB")
+		}
+		if err := mgr.persistCodexSnapshot(ls, persistedCodexSession{Version: codexSessionVersion, SwarmID: snap.SwarmID, Session: s.id}); err == nil {
+			t.Fatal("expected persistCodexSnapshot to reject empty HostKeys")
+		}
+	})
+
+	t.Run("put_racing_manager_close", func(t *testing.T) {
+		for iter := range 10 {
+			dir := t.TempDir()
+			mgr, err := NewManager(nil, dir, dir, nil)
+			noErr(t, err, "NewManager")
+			coord := fmt.Sprintf("conv-codex-race-close-%d", iter)
+			snap, err := mgr.InitSwarm(ctx, InitSwarmRequest{Title: "RaceClose", GoalPurpose: "Race put vs Manager.Close", CoordinatorConvID: coord})
+			noErr(t, err, "InitSwarm")
+			alice, err := mgr.SpawnMember(ctx, SpawnMemberRequest{SwarmID: snap.SwarmID, CallerConvID: coord, Name: "alice", Role: RoleWorker, Brief: "alice"})
+			noErr(t, err, "SpawnMember alice")
+			bob, err := mgr.SpawnMember(ctx, SpawnMemberRequest{SwarmID: snap.SwarmID, CallerConvID: coord, Name: "bob", Role: RoleWorker, Brief: "bob"})
+			noErr(t, err, "SpawnMember bob")
+
+			opened, err := mgr.Codex(ctx, snap.SwarmID, coord, CodexRequest{Action: "open", Writers: []string{"alice", "bob"}})
+			noErr(t, err, "open")
+			_, err = mgr.Codex(ctx, snap.SwarmID, alice.ConversationID, CodexRequest{Action: "put", Session: opened.Session, Value: "alice-committed"})
+			noErr(t, err, "put alice")
+			ls, err := mgr.getLive(snap.SwarmID)
+			noErr(t, err, "getLive")
+			aeadPath := codexSessionPath(ls.dir)
+
+			start := make(chan struct{})
+			var putErr error
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				<-start
+				_, putErr = mgr.Codex(ctx, snap.SwarmID, bob.ConversationID, CodexRequest{Action: "put", Session: opened.Session, Value: "bob-racing"})
+			}()
+			go func() {
+				defer wg.Done()
+				<-start
+				mgr.Close()
+			}()
+			close(start)
+			wg.Wait()
+
+			if _, err := os.Stat(aeadPath + codexSessionRejected); !os.IsNotExist(err) {
+				t.Fatalf("iter %d: unexpected rejected file after race", iter)
+			}
+
+			// Restart MUST recover valid session with alice's record intact (and never empty HostKeys).
+			mgr2, err := NewManager(nil, dir, dir, nil)
+			noErr(t, err, "NewManager restart")
+			st2, err := mgr2.Codex(ctx, snap.SwarmID, coord, CodexRequest{Action: "status"})
+			noErr(t, err, "status after race restart")
+			if !st2.Active || st2.Session != opened.Session || st2.Ring != opened.Ring {
+				mgr2.Close()
+				t.Fatalf("iter %d: lost session after put/Close race: got=%+v want session=%s ring=%s", iter, st2, opened.Session, opened.Ring)
+			}
+			gotAlice, err := mgr2.Codex(ctx, snap.SwarmID, coord, CodexRequest{Action: "get", Session: opened.Session, Writer: "alice"})
+			noErr(t, err, "get alice after race restart")
+			if gotAlice.Value != "alice-committed" {
+				mgr2.Close()
+				t.Fatalf("iter %d: alice record corrupted: %q", iter, gotAlice.Value)
+			}
+			if putErr == nil {
+				gotBob, bErr := mgr2.Codex(ctx, snap.SwarmID, coord, CodexRequest{Action: "get", Session: opened.Session, Writer: "bob"})
+				if bErr != nil || gotBob.Value != "bob-racing" {
+					mgr2.Close()
+					t.Fatalf("iter %d: acknowledged bob put lost on restart: val=%+v err=%v", iter, gotBob, bErr)
+				}
+			}
+			mgr2.Close()
+		}
+	})
+
+	t.Run("put_racing_finish_swarm", func(t *testing.T) {
+		for iter := range 10 {
+			dir := t.TempDir()
+			mgr, err := NewManager(nil, dir, dir, nil)
+			noErr(t, err, "NewManager")
+			coord := fmt.Sprintf("conv-codex-race-finish-%d", iter)
+			snap, err := mgr.InitSwarm(ctx, InitSwarmRequest{Title: "RaceFinish", GoalPurpose: "Race put vs FinishSwarm", CoordinatorConvID: coord})
+			noErr(t, err, "InitSwarm")
+			alice, err := mgr.SpawnMember(ctx, SpawnMemberRequest{SwarmID: snap.SwarmID, CallerConvID: coord, Name: "alice", Role: RoleWorker, Brief: "alice"})
+			noErr(t, err, "SpawnMember alice")
+			bob, err := mgr.SpawnMember(ctx, SpawnMemberRequest{SwarmID: snap.SwarmID, CallerConvID: coord, Name: "bob", Role: RoleWorker, Brief: "bob"})
+			noErr(t, err, "SpawnMember bob")
+
+			opened, err := mgr.Codex(ctx, snap.SwarmID, coord, CodexRequest{Action: "open", Writers: []string{"alice", "bob"}})
+			noErr(t, err, "open")
+			_, err = mgr.Codex(ctx, snap.SwarmID, alice.ConversationID, CodexRequest{Action: "put", Session: opened.Session, Value: "alice-committed"})
+			noErr(t, err, "put alice")
+			ls, err := mgr.getLive(snap.SwarmID)
+			noErr(t, err, "getLive")
+			aeadPath := codexSessionPath(ls.dir)
+
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				<-start
+				_, _ = mgr.Codex(ctx, snap.SwarmID, bob.ConversationID, CodexRequest{Action: "put", Session: opened.Session, Value: "bob-racing"})
+			}()
+			go func() {
+				defer wg.Done()
+				<-start
+				_, _ = mgr.FinishSwarm(snap.SwarmID, coord, SwarmStatusCompleted)
+			}()
+			close(start)
+			wg.Wait()
+			mgr.Close()
+
+			if _, err := os.Stat(aeadPath); !os.IsNotExist(err) {
+				t.Fatalf("iter %d: orphaned codex-session.aead left in finished swarm (stat err=%v)", iter, err)
+			}
+		}
+	})
 }

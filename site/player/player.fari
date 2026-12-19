@@ -1,0 +1,1083 @@
+fari 4
+export stylesheet player_style
+
+rule ":root"
+  color_scheme = "dark"
+  token bg = "#0e0f11"
+  token panel = "#191b1e"
+  token line = "#2e3035"
+  token ink = "#f2f3f5"
+  token muted = "#999da7"
+  token accent = "#bcfa76"
+  token mono = "ui-monospace, \"SFMono-Regular\", Menlo, Consolas, \"Liberation Mono\", monospace"
+  font = "15px -apple-system, BlinkMacSystemFont, \"Segoe UI\", system-ui, sans-serif"
+  color = "var(--ink)"
+  background = "var(--bg)"
+end
+
+rule "*"
+  box_sizing = "border-box"
+end
+
+rule "body, h1, h2, pre"
+  margin = "0"
+end
+
+rule "main"
+  display = "flex"
+  flex_direction = "column"
+  gap = "clamp(14px, 2.2svh, 24px)"
+  width = "min(1100px, 92%)"
+  height = "clamp(670px, 100svh, 1120px)"
+  padding = "clamp(20px, 4svh, 50px) 0 clamp(16px, 2.8svh, 32px)"
+  margin = "auto"
+end
+
+rule "button, select, input"
+  font = "inherit"
+  color = "inherit"
+  cursor = "pointer"
+  margin = "0"
+end
+
+rule "button, select"
+  border = "0"
+  border_radius = "8px"
+  background = "transparent"
+  transition = "color .15s, background-color .15s"
+end
+
+rule "button, .actions, header, h1, .transport, .volume, .toolbar, .status, footer, .hints, .hints span"
+  display = "flex"
+  align_items = "center"
+end
+
+rule "button"
+  height = "36px"
+  padding = "0 9px"
+  justify_content = "center"
+  gap = "8px"
+  color = "#d6d7de"
+  font_size = "14px"
+  font_weight = "500"
+end
+
+rule "button:hover, select:hover"
+  color = "white"
+  background_color = "#ffffff0c"
+end
+
+rule "button:disabled, select:disabled"
+  opacity = ".42"
+  cursor = "default"
+  background_color = "transparent"
+end
+
+rule ":focus-visible"
+  outline = "2px solid var(--accent)"
+  outline_offset = "2px"
+end
+
+rule "svg"
+  display = "block"
+  width = "19px"
+  height = "19px"
+  fill = "none"
+  stroke = "currentColor"
+  stroke_width = "1.8"
+  stroke_linecap = "round"
+  stroke_linejoin = "round"
+  flex = "none"
+end
+
+rule ".chevron"
+  width = "15px"
+  height = "15px"
+  stroke_width = "2"
+end
+
+rule "header, footer"
+  justify_content = "space-between"
+end
+
+rule "header"
+  margin_bottom = "4px"
+end
+
+rule "h1"
+  font_size = "25px"
+  font_weight = "680"
+  letter_spacing = "-.95px"
+end
+
+rule "h1 img"
+  margin_right = "11px"
+end
+
+rule "h1 span"
+  font_weight = "430"
+  color = "#b5b7bf"
+  margin_left = ".22em"
+end
+
+rule ".actions"
+  gap = "14px"
+end
+
+rule ".actions button"
+  height = "39px"
+end
+
+rule "#open"
+  background = "#1c1e22"
+  border = "1px solid #373a40"
+  padding = "0 15px"
+  color = "var(--ink)"
+end
+
+rule "#open:hover"
+  background = "#292b30"
+end
+
+rule ".examples"
+  position = "relative"
+end
+
+rule "#library"
+  position = "absolute"
+  z_index = "4"
+  top = "calc(100% + 8px)"
+  right = "0"
+  background = "#222429"
+  box_shadow = "0 10px 35px #0007"
+  padding = "6px"
+  border = "1px solid #3c4046"
+  border_radius = "12px"
+end
+
+rule "#library button"
+  padding = "0 12px"
+  font = "13px var(--mono)"
+  justify_content = "flex-start"
+  width = "100%"
+end
+
+rule "#library .chosen"
+  color = "var(--accent)"
+end
+
+rule ".panel"
+  border = "1px solid var(--line)"
+  border_radius = "16px"
+  background = "var(--panel)"
+  overflow = "hidden"
+end
+
+rule ".player"
+  flex = "none"
+  padding = "18px 25px"
+end
+
+rule ".timeline"
+  position = "relative"
+  height = "clamp(105px, 14.6svh, 164px)"
+  isolation = "isolate"
+end
+
+rule "canvas, #seek"
+  position = "absolute"
+  inset = "0"
+  width = "100%"
+  height = "100%"
+end
+
+rule "#seek"
+  appearance = "none"
+  opacity = "0"
+  cursor = "pointer"
+end
+
+rule "#seek::-webkit-slider-thumb"
+  appearance = "none"
+  width = "1px"
+end
+
+rule "#seek::-moz-range-thumb"
+  width = "1px"
+  border = "0"
+end
+
+rule ".timeline:has(:focus-visible)"
+  outline = "1px solid var(--accent)"
+  outline_offset = "5px"
+end
+
+rule "#needle"
+  position = "absolute"
+  width = "2px"
+  top = "20px"
+  bottom = "0"
+  background = "#f5f8fa"
+  margin_left = "-1px"
+  box_shadow = "0 0 6px #0008"
+end
+
+rule "#needle::before"
+  content = "\"\""
+  position = "absolute"
+  top = "0"
+  left = "-5px"
+  width = "12px"
+  height = "11px"
+  background = "inherit"
+  clip_path = "polygon(0 0,100% 0,100% 54%,50% 100%,0 54%)"
+  border_radius = "2px"
+end
+
+rule ".transport"
+  margin_top = "15px"
+  gap = "6px"
+end
+
+rule ".transport svg"
+  width = "21px"
+  height = "21px"
+end
+
+rule "#play"
+  width = "50px"
+  height = "50px"
+  border_radius = "50%"
+  background = "var(--accent)"
+  color = "#17200f"
+  margin_right = "5px"
+  flex = "none"
+end
+
+rule "#play:hover"
+  background = "#d1ff9e"
+end
+
+rule "#play svg"
+  fill = "currentColor"
+  stroke = "none"
+  width = "24px"
+  height = "24px"
+end
+
+rule "#play:not(.playing) .pause, #play.playing .start, #mute:not(.muted) .off, #mute.muted .on"
+  display = "none"
+end
+
+rule "#loop[aria-pressed=\"true\"]"
+  color = "var(--accent)"
+  background = "#bcfa7612"
+end
+
+rule ".time"
+  display = "flex"
+  align_items = "baseline"
+  gap = "10px"
+  font = "15px var(--mono)"
+  margin = "0 auto 0 12px"
+  color = "var(--muted)"
+  white_space = "nowrap"
+end
+
+rule "#elapsed"
+  color = "var(--ink)"
+end
+
+rule ".slash"
+  color = "#60626b"
+end
+
+rule ".speed"
+  position = "relative"
+end
+
+rule ".speed select"
+  appearance = "none"
+  height = "34px"
+  padding = "0 27px 0 11px"
+  text_align = "right"
+  color = "#e8e9eb"
+  font_size = "14px"
+  font_weight = "550"
+  font_variant_numeric = "tabular-nums"
+end
+
+rule ".speed option"
+  background = "var(--panel)"
+end
+
+rule ".speed .chevron"
+  position = "absolute"
+  top = "10px"
+  right = "7px"
+  width = "14px"
+  height = "14px"
+  pointer_events = "none"
+end
+
+rule ".volume"
+  margin_left = "5px"
+  gap = "3px"
+end
+
+rule ".volume::before"
+  content = "\"\""
+  height = "20px"
+  width = "1px"
+  background = "#373940"
+  margin_right = "8px"
+end
+
+rule "#volume"
+  appearance = "none"
+  width = "94px"
+  height = "28px"
+  background = "linear-gradient(to right, #e3e5eb var(--val, 75%), #42444b var(--val, 75%)) no-repeat center / 100% 4px"
+  accent_color = "white"
+end
+
+rule "#volume::-webkit-slider-thumb"
+  appearance = "none"
+  width = "12px"
+  height = "12px"
+  border_radius = "50%"
+  background = "var(--ink)"
+end
+
+rule "#volume::-moz-range-thumb"
+  width = "12px"
+  height = "12px"
+  border = "0"
+  border_radius = "50%"
+  background = "var(--ink)"
+end
+
+rule ".editor"
+  display = "flex"
+  flex = "1"
+  flex_direction = "column"
+  min_height = "0"
+  token lh = "clamp(22px, 2.88svh, 28px)"
+  token pad = "15px"
+  token gutter = "61px"
+  token lit = "#bcfa760d"
+end
+
+rule ".toolbar"
+  padding = "0 15px 0 22px"
+  height = "55px"
+  gap = "2px"
+  border_bottom = "1px solid var(--line)"
+end
+
+rule ".toolbar button"
+  color = "#afb2bc"
+end
+
+rule ".toolbar button:hover"
+  color = "white"
+end
+
+rule ".toolbar button svg"
+  width = "17px"
+  height = "17px"
+end
+
+rule ".file-icon"
+  color = "var(--accent)"
+end
+
+rule "#filename"
+  font = "500 14px var(--mono)"
+  letter_spacing = "-.3px"
+  white_space = "nowrap"
+  overflow = "hidden"
+  text_overflow = "ellipsis"
+  margin = "0 auto 0 10px"
+end
+
+rule "#paste"
+  font_size = "13px"
+  gap = "7px"
+end
+
+rule ".code-area"
+  flex = "1"
+  min_height = "0"
+  display = "flex"
+  background = "#141518"
+end
+
+rule ".code-area, #source, #highlight"
+  font = "15px/var(--lh) var(--mono)"
+  font_variant_ligatures = "none"
+  tab_size = "4"
+end
+
+rule ".gutter"
+  flex = "none"
+  width = "var(--gutter)"
+  overflow = "hidden"
+  color = "#737782"
+  font_size = "13px"
+  text_align = "right"
+  cursor = "pointer"
+  user_select = "none"
+end
+
+rule "#lines"
+  padding_top = "var(--pad)"
+end
+
+rule "#lines div"
+  padding_right = "18px"
+  height = "var(--lh)"
+  border_left = "3px solid transparent"
+end
+
+rule "#lines div:hover"
+  color = "white"
+end
+
+rule "#lines .current"
+  border_color = "var(--accent)"
+  color = "var(--accent)"
+  background = "var(--lit)"
+end
+
+rule ".source"
+  position = "relative"
+  flex = "1"
+  min_width = "0"
+end
+
+rule "#source, #highlight"
+  background = "transparent"
+  border = "0"
+  outline = "none"
+  padding = "var(--pad) 0"
+  margin = "0"
+  position = "absolute"
+  width = "100%"
+  height = "100%"
+  overflow = "auto"
+  white_space = "pre"
+  border_radius = "0"
+  scrollbar_width = "thin"
+  scrollbar_color = "#464951 transparent"
+end
+
+rule "#highlight"
+  color = "#e2e4ea"
+  user_select = "none"
+  pointer_events = "none"
+end
+
+rule "#source"
+  resize = "none"
+  padding_inline = "8px 24px"
+  color = "transparent"
+  caret_color = "var(--accent)"
+end
+
+rule "#source::selection"
+  background = "#697aaf80"
+  color = "transparent"
+end
+
+rule "#source::placeholder"
+  color = "#818692"
+end
+
+rule ".row"
+  display = "block"
+  width = "max-content"
+  min_width = "100%"
+  height = "var(--lh)"
+  padding_inline = "8px 24px"
+end
+
+rule ".row.current"
+  background = "var(--lit)"
+end
+
+rule "#cursor"
+  position = "absolute"
+  height = "calc(var(--lh) - 5px)"
+  border_left = "2px solid var(--accent)"
+  background = "#bcfa7629"
+  box_shadow = "-2px 0 6px -3px var(--accent)"
+  margin_top = "2.5px"
+end
+
+rule ".source:has(:focus) #cursor:not(.playing)"
+  display = "none"
+end
+
+rule "#highlight:has(.playing) + #source"
+  caret_color = "transparent"
+end
+
+rule ".keyword"
+  color = "#c5a1ff"
+end
+
+rule ".kind"
+  color = "#ffab85"
+end
+
+rule ".symbol, .number"
+  color = "#89d7fb"
+end
+
+rule ".string"
+  color = "#c2e989"
+end
+
+rule ".reference"
+  color = "#6edcc6"
+end
+
+rule ".comment"
+  color = "#878c99"
+end
+
+rule ".voice"
+  color = "#f7cd82"
+end
+
+rule ".operator"
+  color = "#eb99c0"
+end
+
+rule ".status"
+  height = "42px"
+  padding = "0 21px"
+  border_top = "1px solid var(--line)"
+  color = "#a6aab5"
+  font_size = "12px"
+  gap = "20px"
+end
+
+rule "#state"
+  display = "flex"
+  gap = "8px"
+  align_items = "center"
+end
+
+rule "#state::before"
+  content = "\"\""
+  width = "7px"
+  height = "7px"
+  border_radius = "50%"
+  background = "var(--accent)"
+end
+
+rule "#position, #line-count"
+  font = "12px var(--mono)"
+end
+
+rule "#position"
+  border_left = "1px solid #3b3d44"
+  padding_left = "19px"
+end
+
+rule "#follow"
+  margin_left = "auto"
+  padding_inline = "0"
+  font_size = "12px"
+  gap = "10px"
+  font_weight = "450"
+  color = "#c1c4cc"
+end
+
+rule "#follow span"
+  width = "29px"
+  height = "16px"
+  padding = "3px"
+  background = "#696d78"
+  border_radius = "10px"
+end
+
+rule "#follow span::after"
+  content = "\"\""
+  display = "block"
+  width = "10px"
+  height = "10px"
+  background = "#15171a"
+  border_radius = "50%"
+  transition = "transform .15s"
+end
+
+rule "#follow[aria-checked=\"true\"] span"
+  background = "var(--accent)"
+end
+
+rule "#follow[aria-checked=\"true\"] span::after"
+  transform = "translateX(13px)"
+end
+
+rule "footer, #info"
+  color = "var(--muted)"
+  font_size = "12px"
+end
+
+rule "footer"
+  padding_inline = "3px"
+end
+
+rule ".hints"
+  gap = "22px"
+end
+
+rule "kbd"
+  display = "inline-block"
+  text_align = "center"
+  padding = "2px 6px"
+  border = "1px solid #373940"
+  border_radius = "5px"
+  background = "#1a1b1f"
+  color = "#b9bcc7"
+  font = "12px/16px var(--mono)"
+end
+
+rule ".hints kbd"
+  margin_right = "7px"
+end
+
+rule ".hints kbd + kbd"
+  margin_left = "-3px"
+end
+
+rule "#info, #follow"
+  background = "none"
+end
+
+rule "#info"
+  padding = "0"
+  height = "26px"
+  gap = "6px"
+end
+
+rule "#info svg"
+  width = "16px"
+  height = "16px"
+end
+
+rule "#info:hover, #follow:hover"
+  color = "white"
+end
+
+rule "#toast"
+  position = "fixed"
+  bottom = "28px"
+  left = "50%"
+  transform = "translateX(-50%)"
+  width = "max-content"
+  max_width = "90%"
+  font_size = "14px"
+  color = "var(--bg)"
+  background = "#e6e8ee"
+  border_radius = "8px"
+  padding = "10px 15px"
+  box_shadow = "0 4px 22px #0005"
+end
+
+rule "#toast:empty"
+  display = "none"
+end
+
+rule "dialog"
+  background = "var(--panel)"
+  border = "1px solid #3b3e45"
+  border_radius = "16px"
+  color = "#cbced7"
+  width = "min(92%, 480px)"
+  padding = "28px"
+  line_height = "1.55"
+end
+
+rule "dialog::backdrop"
+  background = "#060709b8"
+end
+
+rule "dialog form"
+  float = "right"
+end
+
+rule "dialog h2"
+  font_size = "20px"
+  color = "var(--ink)"
+  letter_spacing = "-.4px"
+end
+
+rule "dialog p:last-child"
+  margin_bottom = "0"
+end
+
+rule "dialog code"
+  color = "var(--accent)"
+end
+
+media "(max-height: 850px)"
+  rule "main"
+    padding_top = "20px"
+    padding_bottom = "15px"
+    gap = "14px"
+  end
+  rule ".toolbar"
+    height = "48px"
+  end
+  rule ".status"
+    height = "38px"
+  end
+  rule ".player"
+    padding_block = "14px"
+  end
+  rule ".transport"
+    margin_top = "10px"
+  end
+  rule "#play"
+    width = "44px"
+    height = "44px"
+  end
+end
+
+media "(max-width: 720px)"
+  rule "main"
+    width = "94%"
+    height = "max(594px, 100svh)"
+    padding = "14px 0 10px"
+    gap = "12px"
+  end
+  rule "header"
+    margin = "0"
+  end
+  rule "h1"
+    font_size = "20px"
+    letter_spacing = "-.65px"
+  end
+  rule "h1 img"
+    width = "27px"
+    height = "27px"
+    margin_right = "7px"
+  end
+  rule ".actions"
+    gap = "3px"
+  end
+  rule ".actions button"
+    height = "35px"
+    font_size = "13px"
+    gap = "4px"
+    padding = "0 6px"
+  end
+  rule "#open"
+    padding = "0 9px"
+    gap = "6px"
+  end
+  rule ".library-icon, #volume, .volume::before, #line-count, .hints"
+    display = "none"
+  end
+  rule ".player"
+    padding = "14px 15px"
+  end
+  rule ".timeline"
+    height = "clamp(86px, 13svh, 120px)"
+  end
+  rule ".transport"
+    gap = "0"
+    margin_top = "10px"
+  end
+  rule "#play"
+    width = "41px"
+    height = "41px"
+    margin_right = "4px"
+  end
+  rule "#play svg"
+    width = "21px"
+    height = "21px"
+  end
+  rule ".transport button"
+    padding = "0 7px"
+  end
+  rule ".transport button svg"
+    width = "18px"
+    height = "18px"
+  end
+  rule ".volume"
+    margin = "0"
+  end
+  rule "#mute"
+    padding_right = "0"
+  end
+  rule ".speed select"
+    padding_left = "2px"
+    padding_right = "21px"
+    font_size = "13px"
+  end
+  rule ".speed .chevron"
+    right = "4px"
+  end
+  rule ".time"
+    font_size = "12px"
+    gap = "4px"
+    margin_left = "6px"
+  end
+  rule ".editor"
+    token gutter = "37px"
+    token lh = "24px"
+    token pad = "12px"
+  end
+  rule ".toolbar"
+    padding = "0 7px 0 12px"
+    height = "47px"
+    gap = "0"
+  end
+  rule "#filename"
+    font_size = "12px"
+    margin_left = "7px"
+  end
+  rule ".toolbar button"
+    padding = "0 8px"
+  end
+  rule "#paste span"
+    display = "none"
+  end
+  rule "#source, #highlight"
+    font_size = "14px"
+  end
+  rule ".gutter"
+    font_size = "11px"
+  end
+  rule "#lines div"
+    padding_right = "10px"
+  end
+  rule ".status"
+    height = "40px"
+    padding = "0 12px"
+    gap = "11px"
+  end
+  rule "#position"
+    padding_left = "11px"
+    font_size = "11px"
+  end
+  rule "#follow"
+    gap = "7px"
+  end
+  rule "footer"
+    justify_content = "center"
+  end
+end
+
+media "(max-width: 420px)"
+  rule ".time"
+    flex_direction = "column"
+    gap = "0"
+  end
+  rule ".slash"
+    display = "none"
+  end
+end
+
+media "(max-width: 360px)"
+  rule "h1 span, #open svg"
+    display = "none"
+  end
+  rule "#follow"
+    font_size = "11px"
+  end
+end
+
+rule ".modes"
+  display = "flex"
+  padding = "3px"
+  background = "#191b1e"
+  border = "1px solid var(--line)"
+  border_radius = "10px"
+  margin = "0 auto 0 24px"
+end
+
+rule ".modes button"
+  height = "29px"
+  font_size = "13px"
+  padding = "0 15px"
+  color = "var(--muted)"
+  border_radius = "7px"
+end
+
+rule ".modes [aria-pressed=true]"
+  background = "#33373c"
+  color = "var(--ink)"
+end
+
+rule "#execute[aria-pressed=true]"
+  background = "#293424"
+  color = "var(--accent)"
+end
+
+rule "html:not([data-runner]) :is(.modes, .native-help), html[data-runner] .static-help, body:not(.native) .run-only, .native :is(.time, .source-only, #seek)"
+  display = "none"
+end
+
+rule ".native .gutter"
+  cursor = "default"
+end
+
+rule "#progress"
+  font = "14px var(--mono)"
+  margin = "0 auto 0 12px"
+  white_space = "nowrap"
+  overflow = "hidden"
+  text_overflow = "ellipsis"
+end
+
+rule "#decision"
+  font = "13px var(--mono)"
+  max_width = "30%"
+  border = "1px solid #3a3e44"
+  background = "#202328"
+  padding = "5px 8px"
+  margin_right = "10px"
+end
+
+rule "#trace:not([hidden])"
+  width = "34%"
+  display = "flex"
+  flex_direction = "column"
+  background = "#17191c"
+  border_left = "1px solid var(--line)"
+end
+
+rule ".trace-title"
+  display = "flex"
+  justify_content = "space-between"
+  color = "#c4c6cd"
+  font_size = "13px"
+  font_weight = "550"
+  padding = "13px 17px"
+end
+
+rule "#step-count"
+  color = "var(--muted)"
+  font = "12px var(--mono)"
+end
+
+rule "#events"
+  flex = "1"
+  overflow = "auto"
+  margin = "0"
+  padding = "0 0 10px"
+  scrollbar_width = "thin"
+  scrollbar_color = "#464951 transparent"
+  font = "13px/1.55 var(--mono)"
+end
+
+rule "#events li"
+  display = "flex"
+  align_items = "baseline"
+  padding = "6px 16px"
+  gap = "11px"
+  color = "#acb0bb"
+  overflow_wrap = "anywhere"
+end
+
+rule "#events li:last-child"
+  color = "var(--ink)"
+  background = "var(--lit, #ffffff08)"
+end
+
+rule "#events small"
+  color = "#838895"
+  font = "12px var(--mono)"
+  min_width = "26px"
+end
+
+rule "#events b"
+  font_weight = "500"
+  color = "var(--accent)"
+  margin_left = "auto"
+  white_space = "nowrap"
+end
+
+rule "#events b.false"
+  color = "#ffc287"
+end
+
+rule "#events .output"
+  color = "#8fdff2"
+end
+
+rule "#events .error, #state.error"
+  color = "#ffa397"
+end
+
+rule "#state.error::before"
+  background = "currentColor"
+end
+
+media "(max-width: 930px)"
+  rule "#trace:not([hidden])"
+    width = "36%"
+  end
+  rule "#events li"
+    padding_inline = "10px"
+    gap = "6px"
+  end
+  rule "#events"
+    font_size = "12px"
+  end
+end
+
+media "(max-width: 720px)"
+  rule "html[data-runner] header"
+    flex_wrap = "wrap"
+    row_gap = "10px"
+  end
+  rule ".modes"
+    order = "3"
+    width = "100%"
+    margin = "0"
+  end
+  rule ".modes button"
+    flex = "1"
+    height = "26px"
+  end
+  rule ".native .timeline"
+    height = "clamp(68px, 10svh, 90px)"
+  end
+  rule "#progress"
+    font_size = "12px"
+    margin_left = "6px"
+  end
+  rule ".native .code-area"
+    flex_wrap = "wrap"
+  end
+  rule ".native .code-area:has(#trace:not([hidden])) :is(.source, .gutter)"
+    height = "64%"
+  end
+  rule "#trace:not([hidden])"
+    width = "100%"
+    height = "36%"
+    border = "0"
+    border_top = "1px solid var(--line)"
+  end
+  rule ".trace-title"
+    padding = "6px 13px"
+    font_size = "12px"
+  end
+  rule "#events li"
+    padding = "3px 13px"
+  end
+  rule ".native #decision"
+    padding = "4px"
+    font_size = "12px"
+    margin_right = "0"
+  end
+end
+
+end
