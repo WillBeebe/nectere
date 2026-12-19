@@ -1,0 +1,13 @@
+fari 4
+# A single correction is tentative. Vetoes and conflicting evidence take
+# precedence over repetition until the disagreeing lessons expire.
+choice Transfer
+    Keep
+    Apply
+end
+decision choose(replicated: Bool, conflict: Bool, veto: Bool) -> Transfer ! {}
+    return match replicated | conflict | veto
+        true | false | false -> Apply
+        _ | _ | _ -> Keep
+    end
+end

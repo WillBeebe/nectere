@@ -12,6 +12,7 @@ type GraphLaunchMetrics struct {
 	first, provisional, authoritative DurationHist
 	signed, missed                    atomic.Uint64
 	ready                             DurationHist
+	planner                           plannerLearning
 }
 
 // SignedPlan runs on the daemon clock from InitSwarm entry until the
@@ -54,14 +55,15 @@ func (m *GraphLaunchMetrics) Ack(d time.Duration, provisional, first bool) {
 }
 
 type GraphLaunchSnapshot struct {
-	Launches        uint64               `json:"root_launches"`
-	Subsecond       uint64               `json:"first_under_one_second"`
-	First           DurationHistSnapshot `json:"first_ack"`
-	Provisional     DurationHistSnapshot `json:"provisional_ack"`
-	Authoritative   DurationHistSnapshot `json:"authoritative_ack"`
-	SignedPlanReady DurationHistSnapshot `json:"signed_plan_ready"`
-	Under100ms      uint64               `json:"signed_plan_under_100ms"`
-	PlanErrors      uint64               `json:"signed_plan_errors"`
+	Launches        uint64                  `json:"root_launches"`
+	Subsecond       uint64                  `json:"first_under_one_second"`
+	First           DurationHistSnapshot    `json:"first_ack"`
+	Provisional     DurationHistSnapshot    `json:"provisional_ack"`
+	Authoritative   DurationHistSnapshot    `json:"authoritative_ack"`
+	SignedPlanReady DurationHistSnapshot    `json:"signed_plan_ready"`
+	Under100ms      uint64                  `json:"signed_plan_under_100ms"`
+	PlanErrors      uint64                  `json:"signed_plan_errors"`
+	PlannerLearning PlannerLearningSnapshot `json:"planner_learning"`
 }
 
 func (m *GraphLaunchMetrics) Snapshot() GraphLaunchSnapshot {
@@ -69,5 +71,6 @@ func (m *GraphLaunchMetrics) Snapshot() GraphLaunchSnapshot {
 		Launches: m.launches.Load(), Subsecond: m.subsecond.Load(),
 		First: m.first.Snapshot(), Provisional: m.provisional.Snapshot(), Authoritative: m.authoritative.Snapshot(),
 		SignedPlanReady: m.ready.Snapshot(), Under100ms: m.signed.Load(), PlanErrors: m.missed.Load(),
+		PlannerLearning: m.planner.snapshot(),
 	}
 }

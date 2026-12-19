@@ -8,6 +8,13 @@ type assignment struct {
 }
 
 var graphActions = map[string]assignment{
+	// Additional contracts for repeated coordinator corrections.
+	"field":       {measure, "Quantify observed performance in the field", "Cite field records, sites, dates, units and operating conditions. Report variability, missing data and limits on generalization."},
+	"load":        {measure, "Compare observed performance under matched loads", "Under equal resource limits, compare throughput, tail latency and errors across typical and peak workloads. Report variance and missing measurements."},
+	"incident":    {diagnose, "Reconstruct reported incidents from trace evidence", "Link incident records to the sequence of events, affected users and violated guarantees. Separate demonstrated causes from hypotheses."},
+	"energy":      {validate, "Check energy use against the available power budget", "Compare worst-case and typical consumption over the required duration with usable capacity. Cite power figures, duty cycles, margins and unknowns."},
+	"rollback":    {validate, "Test whether the proposed rollback restores the original behavior", "Identify the last reversible step, data at risk, restoration criteria and an observable recovery check."},
+	"replicate":   {validate, "Verify that a second observer could reproduce the result", "Specify independent inputs, controls, comparison tolerances and a failure criterion. State which evidence is shared."},
 	"missing":     {scope, "Identify the missing research question", "Check the supplied context for a subject, intended decision and audience. Keep researchers idle until the subject is known."},
 	"clarify":     {synthesize, "Ask for the research topic before assigning workers", "Return a single clarification asking what to investigate and which decision the research should inform."},
 	"needs":       {scope, "Define the decision and operating conditions", "Identify who will use the result, the required outcome, hard limits and assumptions that could reverse the decision."},

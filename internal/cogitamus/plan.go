@@ -2,7 +2,6 @@ package cogitamus
 
 import (
 	"errors"
-	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -68,41 +67,19 @@ func PlanWithConstraints(goal, constraints string) ([]PlanTask, error) {
 	if len(goal) > 4096 || !utf8.ValidString(goal) {
 		return nil, errors.New("planner requires a UTF-8 goal of up to 4096 bytes")
 	}
-	goal = strings.TrimSpace(strings.Map(func(r rune) rune {
-		if r != '\n' && unicode.IsControl(r) {
-			return ' '
-		}
-		return r
-	}, goal))
+	goal = plannerText(goal, true)
 	if goal == "" {
 		return nil, errors.New("planner requires a nonempty goal")
 	}
-	constraints = strings.TrimSpace(strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return ' '
-		}
-		return r
-	}, constraints))
-	constraints = planExcerpt(constraints, 90)
+	constraints = planExcerpt(plannerText(constraints, false), 90)
 	clauses := planDecoder().clauses(goal)
 	var tasks []PlanTask
 	var leaves []string
 	emit := func(spec assignment, subject string, deps []string) {
-		role := spec.role
-		name := fmt.Sprintf("cg_%02d_%s", len(tasks)+1, deliverables[role].name)
-		prefix := "Read only. " + spec.brief + " for “"
-		if constraints != "" {
-			spec.acceptance = planExcerpt(spec.acceptance, 229-len(" Limits: ")-len(constraints)) + " Limits: " + constraints
-		}
-		task := PlanTask{
-			Name:       name,
-			Purpose:    prefix + planExcerpt(subject, 229-len(prefix)-len("”")) + "”",
-			Acceptance: spec.acceptance,
-			DependsOn:  slices.Clone(deps),
-		}
+		task := bindAssignment(spec, subject, constraints, deps, len(tasks)+1)
 		tasks = append(tasks, task)
 		leaves = slices.DeleteFunc(leaves, func(leaf string) bool { return slices.Contains(task.DependsOn, leaf) })
-		leaves = append(leaves, name)
+		leaves = append(leaves, task.Name)
 	}
 	first := clauses[0]
 	// Decode one objective with its requested conclusion. Explicitly ordered
@@ -158,6 +135,30 @@ func PlanWithConstraints(goal, constraints string) ([]PlanTask, error) {
 		emit(actionFor("synthesize"), goal, leaves)
 	}
 	return tasks, nil
+}
+
+func plannerText(text string, keepLines bool) string {
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && !(keepLines && r == '\n') {
+			return ' '
+		}
+		return r
+	}, text))
+}
+
+func bindAssignment(spec assignment, subject, constraints string, deps []string, index int) PlanTask {
+	role := spec.role
+	name := taskName(index, deliverables[role].name)
+	prefix := "Read only. " + spec.brief + " for “"
+	if constraints != "" {
+		spec.acceptance = planExcerpt(spec.acceptance, 229-len(" Limits: ")-len(constraints)) + " Limits: " + constraints
+	}
+	return PlanTask{
+		Name:       name,
+		Purpose:    prefix + planExcerpt(subject, 229-len(prefix)-len("”")) + "”",
+		Acceptance: spec.acceptance,
+		DependsOn:  slices.Clone(deps),
+	}
 }
 
 func planExcerpt(subject string, budget int) string {
