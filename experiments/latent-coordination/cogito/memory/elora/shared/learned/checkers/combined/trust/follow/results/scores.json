@@ -1,0 +1,1921 @@
+{
+  "scores": {
+    "blind": {
+      "above_target": true,
+      "accept_pct": 14.688,
+      "caps": 0,
+      "first": {
+        "caps": 0,
+        "games": 5000,
+        "losses": 1085,
+        "points": 3307.0,
+        "points_pct": 66.14,
+        "stops": 1216,
+        "win_pct": 53.98,
+        "wins": 2699
+      },
+      "games": 10000,
+      "losses": 2096,
+      "lower_above_target": true,
+      "median_ms": 280.672,
+      "points": 6711.0,
+      "points_pct": 67.11,
+      "second": {
+        "caps": 0,
+        "games": 5000,
+        "losses": 1011,
+        "points": 3404.0,
+        "points_pct": 68.08,
+        "stops": 1170,
+        "win_pct": 56.38,
+        "wins": 2819
+      },
+      "stops": 2386,
+      "totals": {
+        "Accept": 25475,
+        "Disagree": 173438,
+        "Eligible": 173438,
+        "Hits": 0,
+        "Plies": 1321629,
+        "Switch": 33609
+      },
+      "vs": {
+        "draft": {
+          "paired_95_pp": [
+            7.001,
+            9.459
+          ],
+          "same_game": 736,
+          "same_outcome": 4374,
+          "seed_95_pp": [
+            7.131,
+            9.329
+          ],
+          "seed_delta_pp": [
+            8.7,
+            8.8,
+            6.3,
+            9.3,
+            5.6,
+            8.0,
+            11.1,
+            7.9,
+            8.8,
+            7.8
+          ],
+          "win_delta_pp": 8.23,
+          "win_gain": 2410,
+          "win_loss": 1587
+        },
+        "exact": {
+          "paired_95_pp": [
+            10.005,
+            12.435
+          ],
+          "same_game": 867,
+          "same_outcome": 4440,
+          "seed_95_pp": [
+            9.645,
+            12.795
+          ],
+          "seed_delta_pp": [
+            9.8,
+            14.1,
+            10.8,
+            12.8,
+            8.3,
+            12.2,
+            12.2,
+            11.6,
+            13.2,
+            7.2
+          ],
+          "win_delta_pp": 11.22,
+          "win_gain": 2546,
+          "win_loss": 1424
+        },
+        "exchange": {
+          "paired_95_pp": [
+            -1.262,
+            1.022
+          ],
+          "same_game": 1915,
+          "same_outcome": 5371,
+          "seed_95_pp": [
+            -1.305,
+            1.065
+          ],
+          "seed_delta_pp": [
+            -0.7,
+            0.8,
+            -1.8,
+            2.7,
+            -1.7,
+            1.3,
+            -0.4,
+            -0.1,
+            1.3,
+            -2.6
+          ],
+          "win_delta_pp": -0.12,
+          "win_gain": 1690,
+          "win_loss": 1702
+        },
+        "local": {
+          "paired_95_pp": [
+            -1.273,
+            0.153
+          ],
+          "same_game": 6654,
+          "same_outcome": 8151,
+          "seed_95_pp": [
+            -1.357,
+            0.237
+          ],
+          "seed_delta_pp": [
+            -2.4,
+            -1.1,
+            -1.5,
+            0.6,
+            -0.4,
+            -0.1,
+            0.7,
+            0.9,
+            -1.7,
+            -0.6
+          ],
+          "win_delta_pp": -0.56,
+          "win_gain": 634,
+          "win_loss": 690
+        },
+        "paired": {
+          "paired_95_pp": [
+            7.36,
+            9.76
+          ],
+          "same_game": 1069,
+          "same_outcome": 4636,
+          "seed_95_pp": [
+            7.163,
+            9.957
+          ],
+          "seed_delta_pp": [
+            9.2,
+            12.0,
+            7.6,
+            9.1,
+            5.8,
+            8.7,
+            10.0,
+            9.3,
+            8.6,
+            5.3
+          ],
+          "win_delta_pp": 8.56,
+          "win_gain": 2340,
+          "win_loss": 1484
+        },
+        "route": {
+          "paired_95_pp": [
+            -1.337,
+            0.757
+          ],
+          "same_game": 3127,
+          "same_outcome": 6060,
+          "seed_95_pp": [
+            -1.333,
+            0.753
+          ],
+          "seed_delta_pp": [
+            -2.4,
+            0.6,
+            -2.3,
+            -0.2,
+            -0.7,
+            2.6,
+            -0.3,
+            -0.9,
+            0.6,
+            0.1
+          ],
+          "win_delta_pp": -0.29,
+          "win_gain": 1411,
+          "win_loss": 1440
+        },
+        "trust": {
+          "paired_95_pp": [
+            8.156,
+            10.524
+          ],
+          "same_game": 1379,
+          "same_outcome": 4758,
+          "seed_95_pp": [
+            7.897,
+            10.783
+          ],
+          "seed_delta_pp": [
+            8.8,
+            9.7,
+            7.7,
+            9.1,
+            6.0,
+            10.2,
+            12.7,
+            11.3,
+            10.7,
+            7.2
+          ],
+          "win_delta_pp": 9.34,
+          "win_gain": 2336,
+          "win_loss": 1402
+        }
+      },
+      "vs_target_pp": 10.78,
+      "win_95_pct": [
+        54.203,
+        56.153
+      ],
+      "win_pct": 55.18,
+      "wins": 5518
+    },
+    "draft": {
+      "above_target": true,
+      "accept_pct": 39.424,
+      "caps": 0,
+      "first": {
+        "caps": 0,
+        "games": 5000,
+        "losses": 1474,
+        "points": 2898.5,
+        "points_pct": 57.97,
+        "stops": 1255,
+        "win_pct": 45.42,
+        "wins": 2271
+      },
+      "games": 10000,
+      "losses": 2803,
+      "lower_above_target": true,
+      "median_ms": 284.637,
+      "points": 5946.0,
+      "points_pct": 59.46,
+      "second": {
+        "caps": 0,
+        "games": 5000,
+        "losses": 1329,
+        "points": 3047.5,
+        "points_pct": 60.95,
+        "stops": 1247,
+        "win_pct": 48.48,
+        "wins": 2424
+      },
+      "stops": 2502,
+      "totals": {
+        "Accept": 18320,
+        "Disagree": 46469,
+        "Eligible": 178293,
+        "Hits": 177696,
+        "Plies": 1337847,
+        "Switch": 27503
+      },
+      "vs": {
+        "blind": {
+          "paired_95_pp": [
+            -9.459,
+            -7.001
+          ],
+          "same_game": 736,
+          "same_outcome": 4374,
+          "seed_95_pp": [
+            -9.329,
+            -7.131
+          ],
+          "seed_delta_pp": [
+            -8.7,
+            -8.8,
+            -6.3,
+            -9.3,
+            -5.6,
+            -8.0,
+            -11.1,
+            -7.9,
+            -8.8,
+            -7.8
+          ],
+          "win_delta_pp": -8.23,
+          "win_gain": 1587,
+          "win_loss": 2410
+        },
+        "exact": {
+          "paired_95_pp": [
+            1.926,
+            4.054
+          ],
+          "same_game": 1964,
+          "same_outcome": 5433,
+          "seed_95_pp": [
+            1.642,
+            4.338
+          ],
+          "seed_delta_pp": [
+            1.1,
+            5.3,
+            4.5,
+            3.5,
+            2.7,
+            4.2,
+            1.1,
+            3.7,
+            4.4,
+            -0.6
+          ],
+          "win_delta_pp": 2.99,
+          "win_gain": 1628,
+          "win_loss": 1329
+        },
+        "exchange": {
+          "paired_95_pp": [
+            -9.619,
+            -7.081
+          ],
+          "same_game": 417,
+          "same_outcome": 4174,
+          "seed_95_pp": [
+            -9.497,
+            -7.203
+          ],
+          "seed_delta_pp": [
+            -9.4,
+            -8.0,
+            -8.1,
+            -6.6,
+            -7.3,
+            -6.7,
+            -11.5,
+            -8.0,
+            -7.5,
+            -10.4
+          ],
+          "win_delta_pp": -8.35,
+          "win_gain": 1712,
+          "win_loss": 2547
+        },
+        "local": {
+          "paired_95_pp": [
+            -10.022,
+            -7.558
+          ],
+          "same_game": 576,
+          "same_outcome": 4355,
+          "seed_95_pp": [
+            -9.975,
+            -7.605
+          ],
+          "seed_delta_pp": [
+            -11.1,
+            -9.9,
+            -7.8,
+            -8.7,
+            -6.0,
+            -8.1,
+            -10.4,
+            -7.0,
+            -10.5,
+            -8.4
+          ],
+          "win_delta_pp": -8.79,
+          "win_gain": 1575,
+          "win_loss": 2454
+        },
+        "paired": {
+          "paired_95_pp": [
+            -0.661,
+            1.321
+          ],
+          "same_game": 2962,
+          "same_outcome": 6052,
+          "seed_95_pp": [
+            -0.766,
+            1.426
+          ],
+          "seed_delta_pp": [
+            0.5,
+            3.2,
+            1.3,
+            -0.2,
+            0.2,
+            0.7,
+            -1.1,
+            1.4,
+            -0.2,
+            -2.5
+          ],
+          "win_delta_pp": 0.33,
+          "win_gain": 1294,
+          "win_loss": 1261
+        },
+        "route": {
+          "paired_95_pp": [
+            -9.738,
+            -7.302
+          ],
+          "same_game": 773,
+          "same_outcome": 4472,
+          "seed_95_pp": [
+            -9.859,
+            -7.181
+          ],
+          "seed_delta_pp": [
+            -11.1,
+            -8.2,
+            -8.6,
+            -9.5,
+            -6.3,
+            -5.4,
+            -11.4,
+            -8.8,
+            -8.2,
+            -7.7
+          ],
+          "win_delta_pp": -8.52,
+          "win_gain": 1540,
+          "win_loss": 2392
+        },
+        "trust": {
+          "paired_95_pp": [
+            0.164,
+            2.056
+          ],
+          "same_game": 3655,
+          "same_outcome": 6391,
+          "seed_95_pp": [
+            0.231,
+            1.989
+          ],
+          "seed_delta_pp": [
+            0.1,
+            0.9,
+            1.4,
+            -0.2,
+            0.4,
+            2.2,
+            1.6,
+            3.4,
+            1.9,
+            -0.6
+          ],
+          "win_delta_pp": 1.11,
+          "win_gain": 1221,
+          "win_loss": 1110
+        }
+      },
+      "vs_target_pp": 2.55,
+      "win_95_pct": [
+        45.973,
+        47.929
+      ],
+      "win_pct": 46.95,
+      "wins": 4695
+    },
+    "exact": {
+      "above_target": false,
+      "accept_pct": null,
+      "caps": 1,
+      "first": {
+        "caps": 1,
+        "games": 5000,
+        "losses": 1692,
+        "points": 2709.5,
+        "points_pct": 54.19,
+        "stops": 1197,
+        "win_pct": 42.22,
+        "wins": 2111
+      },
+      "games": 10000,
+      "losses": 3221,
+      "lower_above_target": false,
+      "median_ms": 274.196,
+      "points": 5587.5,
+      "points_pct": 55.875,
+      "second": {
+        "caps": 0,
+        "games": 5000,
+        "losses": 1529,
+        "points": 2878.0,
+        "points_pct": 57.56,
+        "stops": 1186,
+        "win_pct": 45.7,
+        "wins": 2285
+      },
+      "stops": 2383,
+      "totals": {
+        "Accept": 0,
+        "Disagree": 0,
+        "Eligible": 180915,
+        "Hits": 0,
+        "Plies": 1342902,
+        "Switch": 9723
+      },
+      "vs": {
+        "blind": {
+          "paired_95_pp": [
+            -12.435,
+            -10.005
+          ],
+          "same_game": 867,
+          "same_outcome": 4440,
+          "seed_95_pp": [
+            -12.795,
+            -9.645
+          ],
+          "seed_delta_pp": [
+            -9.8,
+            -14.1,
+            -10.8,
+            -12.8,
+            -8.3,
+            -12.2,
+            -12.2,
+            -11.6,
+            -13.2,
+            -7.2
+          ],
+          "win_delta_pp": -11.22,
+          "win_gain": 1424,
+          "win_loss": 2546
+        },
+        "draft": {
+          "paired_95_pp": [
+            -4.054,
+            -1.926
+          ],
+          "same_game": 1964,
+          "same_outcome": 5433,
+          "seed_95_pp": [
+            -4.338,
+            -1.642
+          ],
+          "seed_delta_pp": [
+            -1.1,
+            -5.3,
+            -4.5,
+            -3.5,
+            -2.7,
+            -4.2,
+            -1.1,
+            -3.7,
+            -4.4,
+            0.6
+          ],
+          "win_delta_pp": -2.99,
+          "win_gain": 1329,
+          "win_loss": 1628
+        },
+        "exchange": {
+          "paired_95_pp": [
+            -12.604,
+            -10.076
+          ],
+          "same_game": 415,
+          "same_outcome": 4075,
+          "seed_95_pp": [
+            -12.234,
+            -10.446
+          ],
+          "seed_delta_pp": [
+            -10.5,
+            -13.3,
+            -12.6,
+            -10.1,
+            -10.0,
+            -10.9,
+            -12.6,
+            -11.7,
+            -11.9,
+            -9.8
+          ],
+          "win_delta_pp": -11.34,
+          "win_gain": 1577,
+          "win_loss": 2711
+        },
+        "local": {
+          "paired_95_pp": [
+            -13.014,
+            -10.546
+          ],
+          "same_game": 604,
+          "same_outcome": 4312,
+          "seed_95_pp": [
+            -13.447,
+            -10.113
+          ],
+          "seed_delta_pp": [
+            -12.2,
+            -15.2,
+            -12.3,
+            -12.2,
+            -8.7,
+            -12.3,
+            -11.5,
+            -10.7,
+            -14.9,
+            -7.8
+          ],
+          "win_delta_pp": -11.78,
+          "win_gain": 1462,
+          "win_loss": 2640
+        },
+        "paired": {
+          "paired_95_pp": [
+            -3.35,
+            -1.97
+          ],
+          "same_game": 6426,
+          "same_outcome": 7941,
+          "seed_95_pp": [
+            -3.463,
+            -1.857
+          ],
+          "seed_delta_pp": [
+            -0.6,
+            -2.1,
+            -3.2,
+            -3.7,
+            -2.5,
+            -3.5,
+            -2.2,
+            -2.3,
+            -4.6,
+            -1.9
+          ],
+          "win_delta_pp": -2.66,
+          "win_gain": 490,
+          "win_loss": 756
+        },
+        "route": {
+          "paired_95_pp": [
+            -12.706,
+            -10.314
+          ],
+          "same_game": 1019,
+          "same_outcome": 4573,
+          "seed_95_pp": [
+            -13.05,
+            -9.97
+          ],
+          "seed_delta_pp": [
+            -12.2,
+            -13.5,
+            -13.1,
+            -13.0,
+            -9.0,
+            -9.6,
+            -12.5,
+            -12.5,
+            -12.6,
+            -7.1
+          ],
+          "win_delta_pp": -11.51,
+          "win_gain": 1351,
+          "win_loss": 2502
+        },
+        "trust": {
+          "paired_95_pp": [
+            -2.704,
+            -1.056
+          ],
+          "same_game": 4988,
+          "same_outcome": 7157,
+          "seed_95_pp": [
+            -3.053,
+            -0.707
+          ],
+          "seed_delta_pp": [
+            -1.0,
+            -4.4,
+            -3.1,
+            -3.7,
+            -2.3,
+            -2.0,
+            0.5,
+            -0.3,
+            -2.5,
+            0
+          ],
+          "win_delta_pp": -1.88,
+          "win_gain": 792,
+          "win_loss": 980
+        }
+      },
+      "vs_target_pp": -0.44,
+      "win_95_pct": [
+        42.99,
+        44.935
+      ],
+      "win_pct": 43.96,
+      "wins": 4396
+    },
+    "exchange": {
+      "above_target": true,
+      "accept_pct": null,
+      "caps": 0,
+      "first": {
+        "caps": 0,
+        "games": 5000,
+        "losses": 1070,
+        "points": 3303.0,
+        "points_pct": 66.06,
+        "stops": 1254,
+        "win_pct": 53.52,
+        "wins": 2676
+      },
+      "games": 10000,
+      "losses": 2007,
+      "lower_above_target": true,
+      "median_ms": 280.307,
+      "points": 6761.5,
+      "points_pct": 67.615,
+      "second": {
+        "caps": 0,
+        "games": 5000,
+        "losses": 937,
+        "points": 3458.5,
+        "points_pct": 69.17,
+        "stops": 1209,
+        "win_pct": 57.08,
+        "wins": 2854
+      },
+      "stops": 2463,
+      "totals": {
+        "Accept": 0,
+        "Disagree": 0,
+        "Eligible": 171048,
+        "Hits": 0,
+        "Plies": 1307876,
+        "Switch": 42073
+      },
+      "vs": {
+        "blind": {
+          "paired_95_pp": [
+            -1.022,
+            1.262
+          ],
+          "same_game": 1915,
+          "same_outcome": 5371,
+          "seed_95_pp": [
+            -1.065,
+            1.305
+          ],
+          "seed_delta_pp": [
+            0.7,
+            -0.8,
+            1.8,
+            -2.7,
+            1.7,
+            -1.3,
+            0.4,
+            0.1,
+            -1.3,
+            2.6
+          ],
+          "win_delta_pp": 0.12,
+          "win_gain": 1702,
+          "win_loss": 1690
+        },
+        "draft": {
+          "paired_95_pp": [
+            7.081,
+            9.619
+          ],
+          "same_game": 417,
+          "same_outcome": 4174,
+          "seed_95_pp": [
+            7.203,
+            9.497
+          ],
+          "seed_delta_pp": [
+            9.4,
+            8.0,
+            8.1,
+            6.6,
+            7.3,
+            6.7,
+            11.5,
+            8.0,
+            7.5,
+            10.4
+          ],
+          "win_delta_pp": 8.35,
+          "win_gain": 2547,
+          "win_loss": 1712
+        },
+        "exact": {
+          "paired_95_pp": [
+            10.076,
+            12.604
+          ],
+          "same_game": 415,
+          "same_outcome": 4075,
+          "seed_95_pp": [
+            10.446,
+            12.234
+          ],
+          "seed_delta_pp": [
+            10.5,
+            13.3,
+            12.6,
+            10.1,
+            10.0,
+            10.9,
+            12.6,
+            11.7,
+            11.9,
+            9.8
+          ],
+          "win_delta_pp": 11.34,
+          "win_gain": 2711,
+          "win_loss": 1577
+        },
+        "local": {
+          "paired_95_pp": [
+            -1.509,
+            0.629
+          ],
+          "same_game": 2865,
+          "same_outcome": 5915,
+          "seed_95_pp": [
+            -1.7,
+            0.82
+          ],
+          "seed_delta_pp": [
+            -1.7,
+            -1.9,
+            0.3,
+            -2.1,
+            1.3,
+            -1.4,
+            1.1,
+            1.0,
+            -3.0,
+            2.0
+          ],
+          "win_delta_pp": -0.44,
+          "win_gain": 1464,
+          "win_loss": 1508
+        },
+        "paired": {
+          "paired_95_pp": [
+            7.414,
+            9.946
+          ],
+          "same_game": 450,
+          "same_outcome": 4158,
+          "seed_95_pp": [
+            7.547,
+            9.813
+          ],
+          "seed_delta_pp": [
+            9.9,
+            11.2,
+            9.4,
+            6.4,
+            7.5,
+            7.4,
+            10.4,
+            9.4,
+            7.3,
+            7.9
+          ],
+          "win_delta_pp": 8.68,
+          "win_gain": 2559,
+          "win_loss": 1691
+        },
+        "route": {
+          "paired_95_pp": [
+            -1.258,
+            0.918
+          ],
+          "same_game": 2703,
+          "same_outcome": 5747,
+          "seed_95_pp": [
+            -1.299,
+            0.959
+          ],
+          "seed_delta_pp": [
+            -1.7,
+            -0.2,
+            -0.5,
+            -2.9,
+            1.0,
+            1.3,
+            0.1,
+            -0.8,
+            -0.7,
+            2.7
+          ],
+          "win_delta_pp": -0.17,
+          "win_gain": 1532,
+          "win_loss": 1549
+        },
+        "trust": {
+          "paired_95_pp": [
+            8.203,
+            10.717
+          ],
+          "same_game": 533,
+          "same_outcome": 4185,
+          "seed_95_pp": [
+            8.149,
+            10.771
+          ],
+          "seed_delta_pp": [
+            9.5,
+            8.9,
+            9.5,
+            6.4,
+            7.7,
+            8.9,
+            13.1,
+            11.4,
+            9.4,
+            9.8
+          ],
+          "win_delta_pp": 9.46,
+          "win_gain": 2575,
+          "win_loss": 1629
+        }
+      },
+      "vs_target_pp": 10.9,
+      "win_95_pct": [
+        54.324,
+        56.272
+      ],
+      "win_pct": 55.3,
+      "wins": 5530
+    },
+    "local": {
+      "above_target": true,
+      "accept_pct": 14.434,
+      "caps": 0,
+      "first": {
+        "caps": 0,
+        "games": 5000,
+        "losses": 1084,
+        "points": 3303.0,
+        "points_pct": 66.06,
+        "stops": 1226,
+        "win_pct": 53.8,
+        "wins": 2690
+      },
+      "games": 10000,
+      "losses": 2064,
+      "lower_above_target": true,
+      "median_ms": 279.082,
+      "points": 6755.0,
+      "points_pct": 67.55,
+      "second": {
+        "caps": 0,
+        "games": 5000,
+        "losses": 980,
+        "points": 3452.0,
+        "points_pct": 69.04,
+        "stops": 1136,
+        "win_pct": 57.68,
+        "wins": 2884
+      },
+      "stops": 2362,
+      "totals": {
+        "Accept": 8462,
+        "Disagree": 58626,
+        "Eligible": 171755,
+        "Hits": 0,
+        "Plies": 1309829,
+        "Switch": 37271
+      },
+      "vs": {
+        "blind": {
+          "paired_95_pp": [
+            -0.153,
+            1.273
+          ],
+          "same_game": 6654,
+          "same_outcome": 8151,
+          "seed_95_pp": [
+            -0.237,
+            1.357
+          ],
+          "seed_delta_pp": [
+            2.4,
+            1.1,
+            1.5,
+            -0.6,
+            0.4,
+            0.1,
+            -0.7,
+            -0.9,
+            1.7,
+            0.6
+          ],
+          "win_delta_pp": 0.56,
+          "win_gain": 690,
+          "win_loss": 634
+        },
+        "draft": {
+          "paired_95_pp": [
+            7.558,
+            10.022
+          ],
+          "same_game": 576,
+          "same_outcome": 4355,
+          "seed_95_pp": [
+            7.605,
+            9.975
+          ],
+          "seed_delta_pp": [
+            11.1,
+            9.9,
+            7.8,
+            8.7,
+            6.0,
+            8.1,
+            10.4,
+            7.0,
+            10.5,
+            8.4
+          ],
+          "win_delta_pp": 8.79,
+          "win_gain": 2454,
+          "win_loss": 1575
+        },
+        "exact": {
+          "paired_95_pp": [
+            10.546,
+            13.014
+          ],
+          "same_game": 604,
+          "same_outcome": 4312,
+          "seed_95_pp": [
+            10.113,
+            13.447
+          ],
+          "seed_delta_pp": [
+            12.2,
+            15.2,
+            12.3,
+            12.2,
+            8.7,
+            12.3,
+            11.5,
+            10.7,
+            14.9,
+            7.8
+          ],
+          "win_delta_pp": 11.78,
+          "win_gain": 2640,
+          "win_loss": 1462
+        },
+        "exchange": {
+          "paired_95_pp": [
+            -0.629,
+            1.509
+          ],
+          "same_game": 2865,
+          "same_outcome": 5915,
+          "seed_95_pp": [
+            -0.82,
+            1.7
+          ],
+          "seed_delta_pp": [
+            1.7,
+            1.9,
+            -0.3,
+            2.1,
+            -1.3,
+            1.4,
+            -1.1,
+            -1.0,
+            3.0,
+            -2.0
+          ],
+          "win_delta_pp": 0.44,
+          "win_gain": 1508,
+          "win_loss": 1464
+        },
+        "paired": {
+          "paired_95_pp": [
+            7.903,
+            10.337
+          ],
+          "same_game": 736,
+          "same_outcome": 4488,
+          "seed_95_pp": [
+            7.551,
+            10.689
+          ],
+          "seed_delta_pp": [
+            11.6,
+            13.1,
+            9.1,
+            8.5,
+            6.2,
+            8.8,
+            9.3,
+            8.4,
+            10.3,
+            5.9
+          ],
+          "win_delta_pp": 9.12,
+          "win_gain": 2425,
+          "win_loss": 1513
+        },
+        "route": {
+          "paired_95_pp": [
+            -0.655,
+            1.195
+          ],
+          "same_game": 4647,
+          "same_outcome": 6923,
+          "seed_95_pp": [
+            -0.819,
+            1.359
+          ],
+          "seed_delta_pp": [
+            0,
+            1.7,
+            -0.8,
+            -0.8,
+            -0.3,
+            2.7,
+            -1.0,
+            -1.8,
+            2.3,
+            0.7
+          ],
+          "win_delta_pp": 0.27,
+          "win_gain": 1127,
+          "win_loss": 1100
+        },
+        "trust": {
+          "paired_95_pp": [
+            8.69,
+            11.11
+          ],
+          "same_game": 930,
+          "same_outcome": 4545,
+          "seed_95_pp": [
+            8.537,
+            11.263
+          ],
+          "seed_delta_pp": [
+            11.2,
+            10.8,
+            9.2,
+            8.5,
+            6.4,
+            10.3,
+            12.0,
+            10.4,
+            12.4,
+            7.8
+          ],
+          "win_delta_pp": 9.9,
+          "win_gain": 2449,
+          "win_loss": 1459
+        }
+      },
+      "vs_target_pp": 11.34,
+      "win_95_pct": [
+        54.764,
+        56.711
+      ],
+      "win_pct": 55.74,
+      "wins": 5574
+    },
+    "paired": {
+      "above_target": true,
+      "accept_pct": 9.555,
+      "caps": 0,
+      "first": {
+        "caps": 0,
+        "games": 5000,
+        "losses": 1525,
+        "points": 2857.5,
+        "points_pct": 57.15,
+        "stops": 1235,
+        "win_pct": 44.8,
+        "wins": 2240
+      },
+      "games": 10000,
+      "losses": 2928,
+      "lower_above_target": true,
+      "median_ms": 286.957,
+      "points": 5867.0,
+      "points_pct": 58.67,
+      "second": {
+        "caps": 0,
+        "games": 5000,
+        "losses": 1403,
+        "points": 3009.5,
+        "points_pct": 60.19,
+        "stops": 1175,
+        "win_pct": 48.44,
+        "wins": 2422
+      },
+      "stops": 2410,
+      "totals": {
+        "Accept": 4499,
+        "Disagree": 47083,
+        "Eligible": 180091,
+        "Hits": 179474,
+        "Plies": 1351419,
+        "Switch": 13917
+      },
+      "vs": {
+        "blind": {
+          "paired_95_pp": [
+            -9.76,
+            -7.36
+          ],
+          "same_game": 1069,
+          "same_outcome": 4636,
+          "seed_95_pp": [
+            -9.957,
+            -7.163
+          ],
+          "seed_delta_pp": [
+            -9.2,
+            -12.0,
+            -7.6,
+            -9.1,
+            -5.8,
+            -8.7,
+            -10.0,
+            -9.3,
+            -8.6,
+            -5.3
+          ],
+          "win_delta_pp": -8.56,
+          "win_gain": 1484,
+          "win_loss": 2340
+        },
+        "draft": {
+          "paired_95_pp": [
+            -1.321,
+            0.661
+          ],
+          "same_game": 2962,
+          "same_outcome": 6052,
+          "seed_95_pp": [
+            -1.426,
+            0.766
+          ],
+          "seed_delta_pp": [
+            -0.5,
+            -3.2,
+            -1.3,
+            0.2,
+            -0.2,
+            -0.7,
+            1.1,
+            -1.4,
+            0.2,
+            2.5
+          ],
+          "win_delta_pp": -0.33,
+          "win_gain": 1261,
+          "win_loss": 1294
+        },
+        "exact": {
+          "paired_95_pp": [
+            1.97,
+            3.35
+          ],
+          "same_game": 6426,
+          "same_outcome": 7941,
+          "seed_95_pp": [
+            1.857,
+            3.463
+          ],
+          "seed_delta_pp": [
+            0.6,
+            2.1,
+            3.2,
+            3.7,
+            2.5,
+            3.5,
+            2.2,
+            2.3,
+            4.6,
+            1.9
+          ],
+          "win_delta_pp": 2.66,
+          "win_gain": 756,
+          "win_loss": 490
+        },
+        "exchange": {
+          "paired_95_pp": [
+            -9.946,
+            -7.414
+          ],
+          "same_game": 450,
+          "same_outcome": 4158,
+          "seed_95_pp": [
+            -9.813,
+            -7.547
+          ],
+          "seed_delta_pp": [
+            -9.9,
+            -11.2,
+            -9.4,
+            -6.4,
+            -7.5,
+            -7.4,
+            -10.4,
+            -9.4,
+            -7.3,
+            -7.9
+          ],
+          "win_delta_pp": -8.68,
+          "win_gain": 1691,
+          "win_loss": 2559
+        },
+        "local": {
+          "paired_95_pp": [
+            -10.337,
+            -7.903
+          ],
+          "same_game": 736,
+          "same_outcome": 4488,
+          "seed_95_pp": [
+            -10.689,
+            -7.551
+          ],
+          "seed_delta_pp": [
+            -11.6,
+            -13.1,
+            -9.1,
+            -8.5,
+            -6.2,
+            -8.8,
+            -9.3,
+            -8.4,
+            -10.3,
+            -5.9
+          ],
+          "win_delta_pp": -9.12,
+          "win_gain": 1513,
+          "win_loss": 2425
+        },
+        "route": {
+          "paired_95_pp": [
+            -10.014,
+            -7.686
+          ],
+          "same_game": 1415,
+          "same_outcome": 4864,
+          "seed_95_pp": [
+            -10.475,
+            -7.225
+          ],
+          "seed_delta_pp": [
+            -11.6,
+            -11.4,
+            -9.9,
+            -9.3,
+            -6.5,
+            -6.1,
+            -10.3,
+            -10.2,
+            -8.0,
+            -5.2
+          ],
+          "win_delta_pp": -8.85,
+          "win_gain": 1361,
+          "win_loss": 2246
+        },
+        "trust": {
+          "paired_95_pp": [
+            0.055,
+            1.505
+          ],
+          "same_game": 6182,
+          "same_outcome": 7894,
+          "seed_95_pp": [
+            -0.312,
+            1.872
+          ],
+          "seed_delta_pp": [
+            -0.4,
+            -2.3,
+            0.1,
+            0,
+            0.2,
+            1.5,
+            2.7,
+            2.0,
+            2.1,
+            1.9
+          ],
+          "win_delta_pp": 0.78,
+          "win_gain": 724,
+          "win_loss": 646
+        }
+      },
+      "vs_target_pp": 2.22,
+      "win_95_pct": [
+        45.644,
+        47.599
+      ],
+      "win_pct": 46.62,
+      "wins": 4662
+    },
+    "route": {
+      "above_target": true,
+      "accept_pct": 6.505,
+      "caps": 0,
+      "first": {
+        "caps": 0,
+        "games": 5000,
+        "losses": 1112,
+        "points": 3282.5,
+        "points_pct": 65.65,
+        "stops": 1211,
+        "win_pct": 53.54,
+        "wins": 2677
+      },
+      "games": 10000,
+      "losses": 2062,
+      "lower_above_target": true,
+      "median_ms": 283.512,
+      "points": 6742.5,
+      "points_pct": 67.425,
+      "second": {
+        "caps": 0,
+        "games": 5000,
+        "losses": 950,
+        "points": 3460.0,
+        "points_pct": 69.2,
+        "stops": 1180,
+        "win_pct": 57.4,
+        "wins": 2870
+      },
+      "stops": 2391,
+      "totals": {
+        "Accept": 1514,
+        "Disagree": 23276,
+        "Eligible": 173026,
+        "Hits": 172562,
+        "Plies": 1319704,
+        "Switch": 30685
+      },
+      "vs": {
+        "blind": {
+          "paired_95_pp": [
+            -0.757,
+            1.337
+          ],
+          "same_game": 3127,
+          "same_outcome": 6060,
+          "seed_95_pp": [
+            -0.753,
+            1.333
+          ],
+          "seed_delta_pp": [
+            2.4,
+            -0.6,
+            2.3,
+            0.2,
+            0.7,
+            -2.6,
+            0.3,
+            0.9,
+            -0.6,
+            -0.1
+          ],
+          "win_delta_pp": 0.29,
+          "win_gain": 1440,
+          "win_loss": 1411
+        },
+        "draft": {
+          "paired_95_pp": [
+            7.302,
+            9.738
+          ],
+          "same_game": 773,
+          "same_outcome": 4472,
+          "seed_95_pp": [
+            7.181,
+            9.859
+          ],
+          "seed_delta_pp": [
+            11.1,
+            8.2,
+            8.6,
+            9.5,
+            6.3,
+            5.4,
+            11.4,
+            8.8,
+            8.2,
+            7.7
+          ],
+          "win_delta_pp": 8.52,
+          "win_gain": 2392,
+          "win_loss": 1540
+        },
+        "exact": {
+          "paired_95_pp": [
+            10.314,
+            12.706
+          ],
+          "same_game": 1019,
+          "same_outcome": 4573,
+          "seed_95_pp": [
+            9.97,
+            13.05
+          ],
+          "seed_delta_pp": [
+            12.2,
+            13.5,
+            13.1,
+            13.0,
+            9.0,
+            9.6,
+            12.5,
+            12.5,
+            12.6,
+            7.1
+          ],
+          "win_delta_pp": 11.51,
+          "win_gain": 2502,
+          "win_loss": 1351
+        },
+        "exchange": {
+          "paired_95_pp": [
+            -0.918,
+            1.258
+          ],
+          "same_game": 2703,
+          "same_outcome": 5747,
+          "seed_95_pp": [
+            -0.959,
+            1.299
+          ],
+          "seed_delta_pp": [
+            1.7,
+            0.2,
+            0.5,
+            2.9,
+            -1.0,
+            -1.3,
+            -0.1,
+            0.8,
+            0.7,
+            -2.7
+          ],
+          "win_delta_pp": 0.17,
+          "win_gain": 1549,
+          "win_loss": 1532
+        },
+        "local": {
+          "paired_95_pp": [
+            -1.195,
+            0.655
+          ],
+          "same_game": 4647,
+          "same_outcome": 6923,
+          "seed_95_pp": [
+            -1.359,
+            0.819
+          ],
+          "seed_delta_pp": [
+            0,
+            -1.7,
+            0.8,
+            0.8,
+            0.3,
+            -2.7,
+            1.0,
+            1.8,
+            -2.3,
+            -0.7
+          ],
+          "win_delta_pp": -0.27,
+          "win_gain": 1100,
+          "win_loss": 1127
+        },
+        "paired": {
+          "paired_95_pp": [
+            7.686,
+            10.014
+          ],
+          "same_game": 1415,
+          "same_outcome": 4864,
+          "seed_95_pp": [
+            7.225,
+            10.475
+          ],
+          "seed_delta_pp": [
+            11.6,
+            11.4,
+            9.9,
+            9.3,
+            6.5,
+            6.1,
+            10.3,
+            10.2,
+            8.0,
+            5.2
+          ],
+          "win_delta_pp": 8.85,
+          "win_gain": 2246,
+          "win_loss": 1361
+        },
+        "trust": {
+          "paired_95_pp": [
+            8.449,
+            10.811
+          ],
+          "same_game": 1286,
+          "same_outcome": 4729,
+          "seed_95_pp": [
+            8.117,
+            11.143
+          ],
+          "seed_delta_pp": [
+            11.2,
+            9.1,
+            10.0,
+            9.3,
+            6.7,
+            7.6,
+            13.0,
+            12.2,
+            10.1,
+            7.1
+          ],
+          "win_delta_pp": 9.63,
+          "win_gain": 2343,
+          "win_loss": 1380
+        }
+      },
+      "vs_target_pp": 11.07,
+      "win_95_pct": [
+        54.494,
+        56.442
+      ],
+      "win_pct": 55.47,
+      "wins": 5547
+    },
+    "trust": {
+      "above_target": true,
+      "accept_pct": 15.561,
+      "caps": 0,
+      "first": {
+        "caps": 0,
+        "games": 5000,
+        "losses": 1544,
+        "points": 2829.0,
+        "points_pct": 56.58,
+        "stops": 1254,
+        "win_pct": 44.04,
+        "wins": 2202
+      },
+      "games": 10000,
+      "losses": 2928,
+      "lower_above_target": true,
+      "median_ms": 287.348,
+      "points": 5828.0,
+      "points_pct": 58.28,
+      "second": {
+        "caps": 0,
+        "games": 5000,
+        "losses": 1384,
+        "points": 2999.0,
+        "points_pct": 59.98,
+        "stops": 1234,
+        "win_pct": 47.64,
+        "wins": 2382
+      },
+      "stops": 2488,
+      "totals": {
+        "Accept": 7307,
+        "Disagree": 46956,
+        "Eligible": 179539,
+        "Hits": 178922,
+        "Plies": 1346561,
+        "Switch": 16830
+      },
+      "vs": {
+        "blind": {
+          "paired_95_pp": [
+            -10.524,
+            -8.156
+          ],
+          "same_game": 1379,
+          "same_outcome": 4758,
+          "seed_95_pp": [
+            -10.783,
+            -7.897
+          ],
+          "seed_delta_pp": [
+            -8.8,
+            -9.7,
+            -7.7,
+            -9.1,
+            -6.0,
+            -10.2,
+            -12.7,
+            -11.3,
+            -10.7,
+            -7.2
+          ],
+          "win_delta_pp": -9.34,
+          "win_gain": 1402,
+          "win_loss": 2336
+        },
+        "draft": {
+          "paired_95_pp": [
+            -2.056,
+            -0.164
+          ],
+          "same_game": 3655,
+          "same_outcome": 6391,
+          "seed_95_pp": [
+            -1.989,
+            -0.231
+          ],
+          "seed_delta_pp": [
+            -0.1,
+            -0.9,
+            -1.4,
+            0.2,
+            -0.4,
+            -2.2,
+            -1.6,
+            -3.4,
+            -1.9,
+            0.6
+          ],
+          "win_delta_pp": -1.11,
+          "win_gain": 1110,
+          "win_loss": 1221
+        },
+        "exact": {
+          "paired_95_pp": [
+            1.056,
+            2.704
+          ],
+          "same_game": 4988,
+          "same_outcome": 7157,
+          "seed_95_pp": [
+            0.707,
+            3.053
+          ],
+          "seed_delta_pp": [
+            1.0,
+            4.4,
+            3.1,
+            3.7,
+            2.3,
+            2.0,
+            -0.5,
+            0.3,
+            2.5,
+            0
+          ],
+          "win_delta_pp": 1.88,
+          "win_gain": 980,
+          "win_loss": 792
+        },
+        "exchange": {
+          "paired_95_pp": [
+            -10.717,
+            -8.203
+          ],
+          "same_game": 533,
+          "same_outcome": 4185,
+          "seed_95_pp": [
+            -10.771,
+            -8.149
+          ],
+          "seed_delta_pp": [
+            -9.5,
+            -8.9,
+            -9.5,
+            -6.4,
+            -7.7,
+            -8.9,
+            -13.1,
+            -11.4,
+            -9.4,
+            -9.8
+          ],
+          "win_delta_pp": -9.46,
+          "win_gain": 1629,
+          "win_loss": 2575
+        },
+        "local": {
+          "paired_95_pp": [
+            -11.11,
+            -8.69
+          ],
+          "same_game": 930,
+          "same_outcome": 4545,
+          "seed_95_pp": [
+            -11.263,
+            -8.537
+          ],
+          "seed_delta_pp": [
+            -11.2,
+            -10.8,
+            -9.2,
+            -8.5,
+            -6.4,
+            -10.3,
+            -12.0,
+            -10.4,
+            -12.4,
+            -7.8
+          ],
+          "win_delta_pp": -9.9,
+          "win_gain": 1459,
+          "win_loss": 2449
+        },
+        "paired": {
+          "paired_95_pp": [
+            -1.505,
+            -0.055
+          ],
+          "same_game": 6182,
+          "same_outcome": 7894,
+          "seed_95_pp": [
+            -1.872,
+            0.312
+          ],
+          "seed_delta_pp": [
+            0.4,
+            2.3,
+            -0.1,
+            0,
+            -0.2,
+            -1.5,
+            -2.7,
+            -2.0,
+            -2.1,
+            -1.9
+          ],
+          "win_delta_pp": -0.78,
+          "win_gain": 646,
+          "win_loss": 724
+        },
+        "route": {
+          "paired_95_pp": [
+            -10.811,
+            -8.449
+          ],
+          "same_game": 1286,
+          "same_outcome": 4729,
+          "seed_95_pp": [
+            -11.143,
+            -8.117
+          ],
+          "seed_delta_pp": [
+            -11.2,
+            -9.1,
+            -10.0,
+            -9.3,
+            -6.7,
+            -7.6,
+            -13.0,
+            -12.2,
+            -10.1,
+            -7.1
+          ],
+          "win_delta_pp": -9.63,
+          "win_gain": 1380,
+          "win_loss": 2343
+        }
+      },
+      "vs_target_pp": 1.44,
+      "win_95_pct": [
+        44.865,
+        46.818
+      ],
+      "win_pct": 45.84,
+      "wins": 4584
+    }
+  },
+  "seeds": [
+    150001,
+    150002,
+    150003,
+    150004,
+    150005,
+    150006,
+    150007,
+    150008,
+    150009,
+    150010
+  ],
+  "target_pct": 44.4
+}

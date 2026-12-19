@@ -1,0 +1,12 @@
+fari 4
+type Score = Range<0,1000>
+
+# This score measures intent classification only. Literal spans can still
+# be ambiguous, and no prediction grants authority to modify a memory.
+export refrain accept(compatible: Bool, score: Score) -> Bool ! {}
+    return compatible and score >= 500
+end
+
+export refrain clarify(hedged: Bool, score: Score) -> Bool ! {}
+    return hedged or score < 800
+end

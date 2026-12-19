@@ -1,0 +1,414 @@
+{
+  "A": {
+    "above_target": true,
+    "accept_pct": 0.0,
+    "caps": 0,
+    "first": {
+      "caps": 0,
+      "games": 5000,
+      "losses": 1073,
+      "points": 3323.5,
+      "points_pct": 66.47,
+      "stops": 1207,
+      "win_pct": 54.4,
+      "wins": 2720
+    },
+    "games": 10000,
+    "losses": 1958,
+    "lower_above_target": false,
+    "median_ms": 358.969,
+    "points": 6830.5,
+    "points_pct": 68.305,
+    "second": {
+      "caps": 0,
+      "games": 5000,
+      "losses": 885,
+      "points": 3507.0,
+      "points_pct": 70.14,
+      "stops": 1216,
+      "win_pct": 57.98,
+      "wins": 2899
+    },
+    "stops": 2423,
+    "totals": {
+      "Accept": 0,
+      "Disagree": 84822,
+      "Eligible": 171790,
+      "Hits": 0,
+      "Plies": 1322786,
+      "Switch": 42880
+    },
+    "vs_target_pp": 0.45,
+    "win_95_pct": [
+      55.215,
+      57.16
+    ],
+    "win_pct": 56.19,
+    "wins": 5619
+  },
+  "A_taught": {
+    "above_target": true,
+    "accept_pct": 20.772,
+    "caps": 0,
+    "first": {
+      "caps": 0,
+      "games": 5000,
+      "losses": 1061,
+      "points": 3319.0,
+      "points_pct": 66.38,
+      "stops": 1240,
+      "win_pct": 53.98,
+      "wins": 2699
+    },
+    "games": 10000,
+    "losses": 1931,
+    "lower_above_target": false,
+    "median_ms": 378.8,
+    "points": 6848.0,
+    "points_pct": 68.48,
+    "second": {
+      "caps": 0,
+      "games": 5000,
+      "losses": 870,
+      "points": 3529.0,
+      "points_pct": 70.58,
+      "stops": 1202,
+      "win_pct": 58.56,
+      "wins": 2928
+    },
+    "stops": 2442,
+    "totals": {
+      "Accept": 17292,
+      "Disagree": 83245,
+      "Eligible": 170213,
+      "Hits": 82265,
+      "Plies": 1321073,
+      "Switch": 59221
+    },
+    "vs_strong_before": {
+      "first": {
+        "paired_95_pp": [
+          -1.822,
+          0.982
+        ],
+        "pairs": 5000,
+        "seed_95_pp": [
+          -1.358,
+          0.518
+        ],
+        "seed_delta_pp": [
+          -0.8,
+          -1.0,
+          -1.2,
+          0,
+          2.2,
+          -0.4,
+          -0.8,
+          -0.2,
+          -2.8,
+          0.8
+        ],
+        "win_delta_pp": -0.42
+      },
+      "paired_95_pp": [
+        -0.907,
+        1.067
+      ],
+      "pairs": 10000,
+      "same_game": 2933,
+      "same_outcome": 6153,
+      "second": {
+        "paired_95_pp": [
+          -0.811,
+          1.971
+        ],
+        "pairs": 5000,
+        "seed_95_pp": [
+          -1.151,
+          2.311
+        ],
+        "seed_delta_pp": [
+          1.8,
+          -1.6,
+          1.4,
+          3.6,
+          -1.0,
+          -1.8,
+          5.0,
+          -0.8,
+          -2.0,
+          1.2
+        ],
+        "win_delta_pp": 0.58
+      },
+      "seed_95_pp": [
+        -0.935,
+        1.095
+      ],
+      "seed_delta_pp": [
+        0.5,
+        -1.3,
+        0.1,
+        1.8,
+        0.6,
+        -1.1,
+        2.1,
+        -0.5,
+        -2.4,
+        1.0
+      ],
+      "win_delta_pp": 0.08,
+      "win_gain": 1273,
+      "win_loss": 1265
+    },
+    "vs_target_pp": 0.53,
+    "win_95_pct": [
+      55.296,
+      57.24
+    ],
+    "win_pct": 56.27,
+    "wins": 5627
+  },
+  "B": {
+    "above_target": true,
+    "accept_pct": 0.0,
+    "caps": 0,
+    "first": {
+      "caps": 0,
+      "games": 5000,
+      "losses": 1048,
+      "points": 3332.5,
+      "points_pct": 66.65,
+      "stops": 1239,
+      "win_pct": 54.26,
+      "wins": 2713
+    },
+    "games": 10000,
+    "losses": 1902,
+    "lower_above_target": false,
+    "median_ms": 350.173,
+    "points": 6870.5,
+    "points_pct": 68.705,
+    "second": {
+      "caps": 0,
+      "games": 5000,
+      "losses": 854,
+      "points": 3538.0,
+      "points_pct": 70.76,
+      "stops": 1216,
+      "win_pct": 58.6,
+      "wins": 2930
+    },
+    "stops": 2455,
+    "totals": {
+      "Accept": 0,
+      "Disagree": 87236,
+      "Eligible": 170825,
+      "Hits": 0,
+      "Plies": 1329623,
+      "Switch": 47644
+    },
+    "vs_target_pp": 0.69,
+    "win_95_pct": [
+      55.456,
+      57.399
+    ],
+    "win_pct": 56.43,
+    "wins": 5643
+  },
+  "B_taught": {
+    "above_target": true,
+    "accept_pct": 8.111,
+    "caps": 0,
+    "first": {
+      "caps": 0,
+      "games": 5000,
+      "losses": 1037,
+      "points": 3340.5,
+      "points_pct": 66.81,
+      "stops": 1245,
+      "win_pct": 54.36,
+      "wins": 2718
+    },
+    "games": 10000,
+    "losses": 1866,
+    "lower_above_target": false,
+    "median_ms": 393.677,
+    "points": 6882.0,
+    "points_pct": 68.82,
+    "second": {
+      "caps": 0,
+      "games": 5000,
+      "losses": 829,
+      "points": 3541.5,
+      "points_pct": 70.83,
+      "stops": 1259,
+      "win_pct": 58.24,
+      "wins": 2912
+    },
+    "stops": 2504,
+    "totals": {
+      "Accept": 7117,
+      "Disagree": 87747,
+      "Eligible": 170066,
+      "Hits": 83260,
+      "Plies": 1325135,
+      "Switch": 51216
+    },
+    "vs_strong_before": {
+      "first": {
+        "paired_95_pp": [
+          -1.225,
+          1.425
+        ],
+        "pairs": 5000,
+        "seed_95_pp": [
+          -1.833,
+          2.033
+        ],
+        "seed_delta_pp": [
+          2.2,
+          -3.2,
+          -3.8,
+          3.4,
+          1.6,
+          -0.6,
+          3.6,
+          -2.6,
+          1.2,
+          -0.8
+        ],
+        "win_delta_pp": 0.1
+      },
+      "paired_95_pp": [
+        -1.044,
+        0.784
+      ],
+      "pairs": 10000,
+      "same_game": 4981,
+      "same_outcome": 7067,
+      "second": {
+        "paired_95_pp": [
+          -1.619,
+          0.899
+        ],
+        "pairs": 5000,
+        "seed_95_pp": [
+          -1.776,
+          1.056
+        ],
+        "seed_delta_pp": [
+          -2.0,
+          -2.4,
+          -4.2,
+          -0.6,
+          0.6,
+          0.2,
+          1.8,
+          2.2,
+          0.4,
+          0.4
+        ],
+        "win_delta_pp": -0.36
+      },
+      "seed_95_pp": [
+        -1.539,
+        1.279
+      ],
+      "seed_delta_pp": [
+        0.1,
+        -2.8,
+        -4.0,
+        1.4,
+        1.1,
+        -0.2,
+        2.7,
+        -0.2,
+        0.8,
+        -0.2
+      ],
+      "win_delta_pp": -0.13,
+      "win_gain": 1081,
+      "win_loss": 1094
+    },
+    "vs_target_pp": 0.56,
+    "win_95_pct": [
+      55.326,
+      57.27
+    ],
+    "win_pct": 56.3,
+    "wins": 5630
+  },
+  "teaching": {
+    "first": {
+      "paired_95_pp": [
+        -1.142,
+        0.822
+      ],
+      "pairs": 5000,
+      "seed_95_pp": [
+        -1.284,
+        0.964
+      ],
+      "seed_delta_pp": [
+        0.7,
+        -2.1,
+        -2.5,
+        1.7,
+        1.9,
+        -0.5,
+        1.4,
+        -1.4,
+        -0.8,
+        0.0
+      ],
+      "win_delta_pp": -0.16
+    },
+    "paired_95_pp": [
+      -0.705,
+      0.655
+    ],
+    "pairs": 10000,
+    "second": {
+      "paired_95_pp": [
+        -0.832,
+        1.052
+      ],
+      "pairs": 5000,
+      "seed_95_pp": [
+        -1.011,
+        1.231
+      ],
+      "seed_delta_pp": [
+        -0.1,
+        -2.0,
+        -1.4,
+        1.5,
+        -0.2,
+        -0.8,
+        3.4,
+        0.7,
+        -0.8,
+        0.8
+      ],
+      "win_delta_pp": 0.11
+    },
+    "seed_95_pp": [
+      -1.05,
+      1.0
+    ],
+    "seed_delta_pp": [
+      0.3,
+      -2.05,
+      -1.95,
+      1.6,
+      0.85,
+      -0.65,
+      2.4,
+      -0.35,
+      -0.8,
+      0.4
+    ],
+    "win_delta_pp": -0.025
+  }
+}

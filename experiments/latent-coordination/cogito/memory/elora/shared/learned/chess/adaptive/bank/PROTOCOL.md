@@ -1,0 +1,11 @@
+# Can a learned scheduler beat 35 wins on 32,768 nodes a turn?
+
+The primary comparison uses opening IDs 449–576 with both colors. There are 256 games per player. A strict win-count success requires at least 36 wins. Report the actual difference against the 33-win even player, the 35-win high-compute player and their paired intervals. Also report spending per move and in total against the even player's 430,847,247 actual node visits. The credit rule is the same per turn. Longer games may use more nodes overall. Never use the length of a baseline game in a decision.
+
+Each player receives 32,768 nodes on its own turn following the six opening plies. Unspent nodes survive within that game, up to a total of 196,608 available on any one turn. No borrowing. A failed pass costs every node visited. Unused credit expires at game end. All players use the same selective alpha-beta traversal, late quiet move reductions, null-move pruning, transposition table and position evaluator as before. Search to at most 14 completed plies, with two extra tactical plies possible. One forced legal move uses no search.
+
+- Carry alone starts every iteration until a terminal condition or the available budget ends.
+- Cost alone starts a new iteration after depth three only if remaining nodes cover 1.5 times the model's predicted median incremental cost.
+- Learned scheduling also uses the predicted improvement and probability of improvement. The required cost margin falls for valuable passes and near the balance cap. The signed gain cutoffs of 0.004 and 0.0145 approximate the calibration top quarter and tenth. The specific margins are design choices fixed in [policy.py](policy.py) before play.
+
+Train on prior self-play positions from IDs 0–159 and calibrate on 160–191. Freeze the model and policy once. Against Stockfish 19 with a target of 1,024 nodes per move, compare both colors per opening, pairing by opening. Count third repetition and fifty-move threshold as draws, stop at 512 plies. Draws and stops earn half a point, no wins. Repeat on the next 128 unused openings, IDs 577–704, with fresh games for learned, uniform and always-deep. No retuning between sets. Report win counts and compute even if the replication disagrees.

@@ -1,0 +1,13 @@
+{
+  "Pairs": 50,
+  "MatchedClaims": 100,
+  "PriorGradesAdded": 50,
+  "ChangedForecasts": 45,
+  "ChangedActions": 3,
+  "ChangedVsFourCheckActions": 3,
+  "Modes": {
+    "economize": 17,
+    "guard": 30,
+    "review": 3
+  }
+}

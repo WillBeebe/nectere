@@ -1,0 +1,227 @@
+{
+  "heads": 1000,
+  "pairs_by_cluster": [
+    35,
+    44,
+    121,
+    43,
+    33,
+    32,
+    94,
+    32,
+    120,
+    164,
+    87,
+    32,
+    32,
+    43,
+    34,
+    139,
+    32,
+    36,
+    32,
+    33,
+    35,
+    38,
+    32,
+    147
+  ],
+  "overlapping_pairs": 143,
+  "panels": {
+    "discover": {
+      "probes": 137313,
+      "probes_by_cluster": [
+        3572,
+        12854,
+        2979,
+        9799,
+        1264,
+        4292,
+        2754,
+        8029,
+        3971,
+        8802,
+        10320,
+        12232,
+        4543,
+        5307,
+        10996,
+        936,
+        2694,
+        5939,
+        3453,
+        2369,
+        4585,
+        3629,
+        10558,
+        1436
+      ],
+      "selected": {
+        "teachers": 1000,
+        "pairs": 1470,
+        "covered_probes": 137313,
+        "positive_raw_pairs": 1470,
+        "positive_both_pairs": 1470,
+        "positive_both_fraction": 1.0,
+        "teachers_with_positive_both": 1000,
+        "raw_edge": 0.009399805682406382,
+        "adjusted_edge": 0.011695913874820133
+      },
+      "random": {
+        "teachers": 812,
+        "pairs": 1470,
+        "covered_probes": 137313,
+        "positive_raw_pairs": 819,
+        "positive_both_pairs": 736,
+        "positive_both_fraction": 0.5006802721088436,
+        "teachers_with_positive_both": 532,
+        "raw_edge": 6.0468687872783545e-05,
+        "adjusted_edge": 6.453266599753064e-05
+      },
+      "selected_minus_random": {
+        "raw_edge": 0.009339336994533598,
+        "adjusted_edge": 0.011631381208822603
+      }
+    },
+    "validate": {
+      "probes": 135776,
+      "probes_by_cluster": [
+        3657,
+        12552,
+        2934,
+        9724,
+        1251,
+        4353,
+        2821,
+        8108,
+        3757,
+        8812,
+        10080,
+        12294,
+        4505,
+        5166,
+        10905,
+        828,
+        2637,
+        5892,
+        3388,
+        2322,
+        4475,
+        3492,
+        10378,
+        1445
+      ],
+      "selected": {
+        "teachers": 1000,
+        "pairs": 1470,
+        "covered_probes": 135776,
+        "positive_raw_pairs": 1470,
+        "positive_both_pairs": 1470,
+        "positive_both_fraction": 1.0,
+        "teachers_with_positive_both": 1000,
+        "raw_edge": 0.009110259724043857,
+        "adjusted_edge": 0.011356787694916584
+      },
+      "random": {
+        "teachers": 812,
+        "pairs": 1470,
+        "covered_probes": 135776,
+        "positive_raw_pairs": 807,
+        "positive_both_pairs": 729,
+        "positive_both_fraction": 0.4959183673469388,
+        "teachers_with_positive_both": 531,
+        "raw_edge": 6.234419755028578e-05,
+        "adjusted_edge": 7.302256226055826e-05
+      },
+      "selected_minus_random": {
+        "raw_edge": 0.009047915526493571,
+        "adjusted_edge": 0.011283765132656026
+      }
+    },
+    "audit": {
+      "probes": 135501,
+      "probes_by_cluster": [
+        3656,
+        12433,
+        2963,
+        9561,
+        1198,
+        4239,
+        2719,
+        8252,
+        3783,
+        8866,
+        10385,
+        12296,
+        4563,
+        5114,
+        10623,
+        897,
+        2758,
+        5923,
+        3427,
+        2225,
+        4286,
+        3491,
+        10397,
+        1446
+      ],
+      "selected": {
+        "teachers": 1000,
+        "pairs": 1470,
+        "covered_probes": 135501,
+        "positive_raw_pairs": 959,
+        "positive_both_pairs": 920,
+        "positive_both_fraction": 0.6258503401360545,
+        "teachers_with_positive_both": 735,
+        "raw_edge": 0.003785045675288087,
+        "adjusted_edge": 0.006333075225360995
+      },
+      "random": {
+        "teachers": 812,
+        "pairs": 1470,
+        "covered_probes": 135501,
+        "positive_raw_pairs": 877,
+        "positive_both_pairs": 750,
+        "positive_both_fraction": 0.5102040816326531,
+        "teachers_with_positive_both": 550,
+        "raw_edge": 0.00018834915584478305,
+        "adjusted_edge": 7.478699364171556e-05
+      },
+      "selected_minus_random": {
+        "raw_edge": 0.003596696519443304,
+        "adjusted_edge": 0.00625828823171928
+      }
+    }
+  },
+  "examples": [
+    {
+      "cluster": 1,
+      "discovery_probes": 12854,
+      "teachers": 44,
+      "feature": "opponent has a capture",
+      "cluster_mean_difference": 8.096510404015869e-05,
+      "map_mean_difference": 0.46700743152173113
+    },
+    {
+      "cluster": 14,
+      "discovery_probes": 10996,
+      "teachers": 34,
+      "feature": "landing on a side edge",
+      "cluster_mean_difference": 1,
+      "map_mean_difference": 0.005568117372378897
+    },
+    {
+      "cluster": 10,
+      "discovery_probes": 10320,
+      "teachers": 87,
+      "feature": "forward rank after the first step",
+      "cluster_mean_difference": -2.2348334655035473,
+      "map_mean_difference": 0.1711459568544363
+    }
+  ],
+  "proxy": "Signed agreement with randomized choices times the mover's reward (55% clipped material change over up to eight plies plus 45% game outcome). Values are in reward units. Game win rates are measured separately.",
+  "edges": "Raw edge subtracts the cluster's population mean. Adjusted edge also subtracts the head's population-relative global edge on the same panel. Each covered cluster gets weight proportional to its probe count, split equally among its teachers.",
+  "replication": "Only audit was held out from nomination. A teacher-cluster pair replicates if both audit edges are positive. Counts are unweighted. Teachers share probes and may appear in several clusters, so counts are descriptive.",
+  "examples_note": "Common discovery clusters with distinct leading features under the map's distance scaling. Differences are alternative minus fallback. Binary features give differences in proportions. These describe situations only."
+}

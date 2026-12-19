@@ -1,0 +1,5 @@
+# Fixed confirmation after first results
+
+On the initial 10,000 sets of games, the average taught win rate exceeded the prior benchmark by 0.955 percentage points. The paired 95% interval included zero. This additional run is an independent check of that comparison. Retain the [original head and lesson hashes](../frozen.sha256), options, eligibility, stochastic opponent, color assignments, scoring and timing boundaries. Use 50,000 new games per arm (seeds 250001 through 250050). Rotate the order of prior, A_taught and B_taught. No refitting, per-arm selection, pooling with the original games or stopping based on interim results.
+
+The primary estimate is the mean of the two taught win indicators minus the matched prior win indicator within each seed and game ID. Report the paired 95% interval using the 50,000 differences and a sensitivity interval across 50 seed batches. Also show the directions separately and compare each rate to the historical 55.74%. A historical number is not a matched control.

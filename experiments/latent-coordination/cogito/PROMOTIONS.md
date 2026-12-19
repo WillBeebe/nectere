@@ -1,0 +1,63 @@
+# Cogitamus experiment decisions
+
+Start here to choose a baseline or check what a new result changed. A protocol records a question. A working-tree implementation, a release and a running daemon are three separate stages.
+
+## What other agents can use
+
+| Scope | Shared code | Evidence and limits |
+|---|---|---|
+| Assisted routing | [Root assignment and outcomes](../../../internal/cogitamus/experience/trial.go) and [claim integration](../../../internal/swarm/memoria_trial.go) | [Prospective trial](memory/experience/TRIAL.md). Keep assignment separate from actual route changes. No automatic promotion. |
+| Cross-swarm duration | [Runtime](../../../internal/swarm/memoria_live.go) and [Go publisher](../../../internal/cogitamus/memoria/publish.go) | [Historical replay](memory/experience/README.md). The default logs predictions. Assisted routing requires explicit activation. |
+| Nectere graph controller | [Explore](../../../internal/cogitamus/explore.go) | Skip the vote on a sole remaining branch. The [parity test](../../../internal/cogitamus/explore_forced_test.go) checks memory, rework and signed-call counts. Other choices still use three signed readers. |
+| Cogitamus and Memoria | [Pinned reader](../../../internal/cogitamus/memoria/reader.go) and [offline CLI](../../../cmd/dag-ctl/memoria.go) | [Two-version tests](../../../internal/cogitamus/memoria/reader_test.go) and the [branch replay](memory/elora/shared/learned/transfer/imagination/README.md) compare frozen evidence with Fari. No game room controls live dispatch. |
+| Task planning | [Planner](../../../internal/cogitamus/plan.go) and [refinement observations](memory/refinements/README.md) | [Activation and limits](../../../docs/cogitamus-planning.md). Only independently measured outcomes belong in a refinement room. |
+| Lightweight chess and checkers | [Common search entry points](memory/elora/shared/learned/transfer/strategy.hpp) | [Direct matches](memory/elora/shared/learned/transfer/autonomy/README.md). Use the same scorer, opponent, budget and draw rules before comparing results. These players are separate from the capped chess engine and the neural checkers population. |
+
+## How to carry a result forward
+
+1. Start with the existing baseline. Define the outcome, cost, safety stops and rejection rule before scoring. Reserve fresh trials. Include a control that removes the proposed lesson.
+2. Keep Memoria rooms separate by population, event definition and action. Freeze each version before evaluation. An observed result can teach a reader. A forecast or peer vote cannot serve as its own confirmation.
+3. Record a decision below. **Study** keeps a candidate for further testing. **Control** keeps a comparator. **Hold** leaves a proposed change out. **Baseline** names the preferred implementation for that specific benchmark. A game baseline has no authority to modify worker behavior.
+4. Promote a change by updating the shared implementation and a regression test. Preserve the previous baseline for replay. For a runtime behavior change, measure it on the target workload before rollout. A failed replication keeps the old default.
+5. Run `go run ./experiments/latent-coordination/cogito/promotions` from the repository root. It checks protocol coverage and pinned files, rebuilds the training rooms, freezes branch decisions and rescores the held-out data. To refresh pins after reviewing new evidence, use `--write-pins` and inspect the diff. The check makes no deployment changes.
+
+## Protocol register
+
+Each row refers to one written protocol. Several protocols belong to the same study and some pilots have no separate protocol. The first row refers to a prospective study and links its earlier pilot.
+
+| Protocol | Decision | Reason and evidence |
+|---|---|---|
+| [Spoken memory](continuum/PROTOCOL.md) | Study | A single selected lesson completed 100 of 100 repeated text stories after reloading two banks. All 100 lacked an answer before transfer. Keep spontaneous speech as a separate evaluation. [Evidence](continuum/stories.json) |
+| [Scaled spoken memory](continuum/scale/PROTOCOL.md) | Study | Go frame inference recovered 68/96 clean requests and 45/96 Kokoro requests at 20.2M parameters. Keep read-only because five of 40 clean negative cases passed the preview rule with a state-changing proposal. [Evidence](continuum/scale/results.json) |
+| [Billion-parameter parser](continuum/scale/billion/PROTOCOL.md) | Study | Across three paired seeds 1B improved fresh exact answers from 52.6% to 59.4%. No consistent gain on the prior panel or synthesized speech. Keep inference offline. [Evidence](continuum/scale/billion/results.json) |
+| [Learning which memory to follow](continuum/lookahead/PROTOCOL.md) | Study | With eight reads, learned search found 796 verified routes versus 632 depth-first. Reversing reliability clues reversed the advantage. Keep read-only. [Evidence](continuum/lookahead/results.json) |
+| [Question selection](PROTOCOL.md) | Study | Keep the frozen listener as a fixture. The pilot used engineered examples. The proposed one-question study has a different target. [Evidence](lessons/results.json) |
+| [Free-form graph transfer](lessons/freeform/PROTOCOL.md) | Hold | On 32 unfamiliar requests the student scored 27.10% against the 75% target. Warm drafts met the latency goal, signed initialization missed it, and corrected examples showed no reliable gain. [Evidence](lessons/freeform/evidence/results.json) |
+| [Cross-swarm timing](memory/experience/PROTOCOL.md) | Study | Keep forecasts as the default. Error fell in replay, with no clear advantage for neural training or measured effect on actual work duration. [Evidence](memory/experience/results.json) |
+| [Go patch routing](memory/experience/coding/PROTOCOL.md) | Study | Compare the paired completions, rework and timing forecasts separately. Artifact repairs alone cannot support a new write policy. [Evidence](memory/experience/coding/results.json) |
+| [Rework prediction](memory/experience/rework/PROTOCOL.md) | Study | Keep the extra check opt-in. The intervention combines an effort request with a review instruction on a narrow repair benchmark. [Evidence](memory/experience/rework/results.json) |
+| [Adaptive repair routing](memory/experience/adaptive/PROTOCOL.md) | Hold | The combined intervention saved neither elapsed time nor rework. Keep forecast-only routing as the control. The changing grades affected three decisions. [Evidence](memory/experience/adaptive/report.json) |
+| [Draft length](live/when/experts/adaptive/horizon/PROTOCOL.md) | Study | Early repetition can still precede recovery. Keep waiting as a control. [Evidence](live/when/experts/adaptive/horizon/routing.json) |
+| [Long drafts](live/when/experts/adaptive/horizon/endurance/PROTOCOL.md) | Study | Use the late specialist comparison for these puzzles only. The free-form stop marker was unreliable. [Evidence](live/when/experts/adaptive/horizon/endurance/routes.json) |
+| [Retrieval](memory/elora/PROTOCOL.md) | Control | Measure retrieval separately from answering. Perfect evidence recovery coexisted with failed neural readout. [Evidence](memory/elora/results.json) |
+| [Shared history](memory/elora/shared/PROTOCOL.md) | Control | Keep indexed lookups and direct-table reads as separate performance baselines. [Evidence](memory/elora/shared/scores.json) |
+| [Learned paths](memory/elora/shared/learned/PROTOCOL.md) | Study | Charge cache construction and replacement. A shortcut must still resolve to the current fact. [Evidence](memory/elora/shared/learned/summary.json) |
+| [Cached advice](memory/elora/shared/learned/checkers/combined/PROTOCOL.md) | Control | Keep direct board checks as a control. Reusing every answer hurt play. [Evidence](memory/elora/shared/learned/checkers/combined/roll/scores.json) |
+| [Trust](memory/elora/shared/learned/checkers/combined/trust/PROTOCOL.md) | Study | Conditional advice beat the one-move control. Board-only play was stronger. [Evidence](memory/elora/shared/learned/checkers/combined/trust/results/scores.json) |
+| [Rule deletion](memory/elora/shared/learned/checkers/combined/trust/follow/PROTOCOL.md) | Study | Keep the compact policy for size comparisons. Its advantage over the draft is uncertain. [Evidence](memory/elora/shared/learned/checkers/combined/trust/follow/results/scores.json) |
+| [Two teachers](memory/elora/shared/learned/checkers/combined/trust/peers/PROTOCOL.md) | Study | Test the recipient both with and without the missing specialty. [Evidence](memory/elora/shared/learned/checkers/combined/trust/peers/results/scores.json) |
+| [Confirmation](memory/elora/shared/learned/checkers/combined/trust/peers/confirmation/PROTOCOL.md) | Control | Retain frozen packets for replay. The two recipients improved over the prior control on new games. [Evidence](memory/elora/shared/learned/checkers/combined/trust/peers/confirmation/results/scores.json) |
+| [Strong recipient](memory/elora/shared/learned/checkers/combined/trust/peers/strong/PROTOCOL.md) | Hold | Extra teaching had little measurable value with an already capable fallback. [Evidence](memory/elora/shared/learned/checkers/combined/trust/peers/strong/results/scores.json) |
+| [Population](memory/elora/shared/learned/checkers/combined/trust/peers/population/PROTOCOL.md) | Control | Separate access to advice from choosing a teacher. Retain the confirmed population benchmark. [Evidence](memory/elora/shared/learned/checkers/combined/trust/peers/population/README.md) |
+| [Inheritance](memory/elora/shared/learned/checkers/combined/trust/peers/population/generations/PROTOCOL.md) | Hold | Do not credit improved search to learned rules. Search alone reproduced the high win rate. [Evidence](memory/elora/shared/learned/checkers/combined/trust/peers/population/generations/README.md) |
+| [Whole-game retention](memory/elora/shared/learned/checkers/combined/trust/peers/population/generations/matchwins/PROTOCOL.md) | Control | Retain the founder packet. No batch of replacements passed independent validation. [Evidence](memory/elora/shared/learned/checkers/combined/trust/peers/population/generations/matchwins/school/history.json) |
+| [Pacing](memory/elora/shared/learned/chess/adaptive/PROTOCOL.md) | Hold | Even spending remained competitive with learned pacing. [Evidence](memory/elora/shared/learned/chess/adaptive/scores.json) |
+| [Carry-over](memory/elora/shared/learned/chess/adaptive/bank/PROTOCOL.md) | Control | Compare under a hard per-game cap and include interrupted iterations. [Evidence](memory/elora/shared/learned/chess/adaptive/bank/strict_scores.json) |
+| [Defense](memory/elora/shared/learned/chess/adaptive/bank/defense/PROTOCOL.md) | Study | Saved draws against the previous cap. Simple pacing remained competitive. [Evidence](memory/elora/shared/learned/chess/adaptive/bank/defense/comparison.json) |
+| [Defender routing](memory/elora/shared/learned/chess/adaptive/bank/defense/gate/PROTOCOL.md) | Control | Keep simple pacing as the inexpensive reference. Fewer consultations alone do not establish stronger play. [Evidence](memory/elora/shared/learned/chess/adaptive/bank/defense/gate/scores.json) |
+| [Seven-turn pause](memory/elora/shared/learned/chess/adaptive/bank/defense/gate/research/PROTOCOL.md) | Study | Keep the opposite-hypothesis experiment. Await replication before using the pause. [Evidence](memory/elora/shared/learned/chess/adaptive/bank/defense/gate/research/results.json) |
+| [Replication](memory/elora/shared/learned/chess/adaptive/bank/defense/gate/research/discovery/PROTOCOL.md) | Hold | The draw gain did not repeat on new openings. Leave the pause off. [Evidence](memory/elora/shared/learned/chess/adaptive/bank/defense/gate/research/discovery/results.json) |
+| [Pooled memory](memory/elora/shared/learned/transfer/PROTOCOL.md) | Hold | Keep game populations apart. Pooling reduced both specialist scores. [Evidence](memory/elora/shared/learned/transfer/evidence/results.json) |
+| [Mandatory advice](memory/elora/shared/learned/transfer/council/PROTOCOL.md) | Hold | Trust-weighted advice helped chess and hurt checkers. [Evidence](memory/elora/shared/learned/transfer/council/results.json) |
+| [Selective advice and tactics](memory/elora/shared/learned/transfer/autonomy/PROTOCOL.md) | Baseline | Use tactical three-ply search for strength and reply reuse for fast two-ply chess. Keep learned advice as a separate ablation. [Evidence](memory/elora/shared/learned/transfer/autonomy/evidence/duel.json) |
+| [Single-branch extension](memory/elora/shared/learned/transfer/imagination/PROTOCOL.md) | Hold | The frozen policy failed its paired comparisons. Keep the incumbent. [Evidence](memory/elora/shared/learned/transfer/imagination/evidence/results.json) |

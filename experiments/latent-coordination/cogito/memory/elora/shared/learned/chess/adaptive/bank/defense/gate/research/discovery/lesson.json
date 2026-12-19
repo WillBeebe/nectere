@@ -1,0 +1,48 @@
+{
+  "hypotheses": [
+    {
+      "change": "release",
+      "condition": [
+        {
+          "feature": "pieces",
+          "le": true,
+          "threshold": 12
+        },
+        {
+          "feature": "prior_revision",
+          "le": true,
+          "threshold": 10
+        }
+      ],
+      "helped": 0,
+      "hurt": 1,
+      "n": 54,
+      "prediction": "suppress",
+      "verdict": "unresolved"
+    },
+    {
+      "change": "release",
+      "condition": [
+        {
+          "feature": "available",
+          "le": true,
+          "threshold": 179057
+        },
+        {
+          "feature": "edge",
+          "le": true,
+          "threshold": 104
+        }
+      ],
+      "helped": 0,
+      "hurt": 1,
+      "n": 74,
+      "prediction": "suppress",
+      "verdict": "unresolved"
+    }
+  ],
+  "over_thinning": 8.131516293641283e-19,
+  "pause_advantage": -0.00439453125,
+  "replicated": false,
+  "version": 1
+}

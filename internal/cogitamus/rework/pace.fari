@@ -1,0 +1,18 @@
+fari 4
+choice Mode
+    Guard
+    Economize
+    Review
+    Steady
+end
+
+# A short-task forecast may save effort only after four grades, with
+# low disagreement and no elevated risk. A persistent risk wins a tie.
+decision choose(guard: Bool, enough: Bool, trusted: Bool, short_task: Bool) -> Mode ! {}
+    return match guard | enough | trusted | short_task
+        true | _ | _ | _ -> Guard
+        false | true | true | true -> Economize
+        false | true | false | _ -> Review
+        _ | _ | _ | _ -> Steady
+    end
+end

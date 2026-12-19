@@ -1,0 +1,8 @@
+{
+  "parser": "a2922962f1b7c1df2e4052d33bebbe62282142177239a50f39c64c285a7ccaa5",
+  "stories": 100,
+  "abstained_before_transfer": 100,
+  "correct_after_reopen": 100,
+  "passed_all_stages": 100,
+  "failures": []
+}

@@ -1,0 +1,853 @@
+{
+  "cuda_go_checks": {
+    "large": 16,
+    "small": 16
+  },
+  "data": {
+    "histogram": {
+      "confirm": 2368,
+      "deny": 2150,
+      "forget": 2432,
+      "give": 9325,
+      "has": 9352,
+      "history": 5844,
+      "locate": 18792,
+      "plan": 8144,
+      "relation": 8327,
+      "undo": 1911,
+      "unknown": 28419,
+      "what": 8332,
+      "where": 11755,
+      "who": 9452,
+      "why": 4469
+    },
+    "operations": [
+      "unknown",
+      "locate",
+      "has",
+      "give",
+      "plan",
+      "relation",
+      "where",
+      "who",
+      "what",
+      "why",
+      "history",
+      "forget",
+      "undo",
+      "confirm",
+      "deny"
+    ],
+    "panel_matches_excluded": 969,
+    "panel_sha256": "f782e6c0910e83ef89a39ea42c9f44ab00de41740a2dc17fc533ada438d3151c",
+    "seed": 8342,
+    "size": 131072,
+    "skipped": 0,
+    "train_sha256": "66623664f61c78ea60763d287bfbe7856d1e4f73d6564b21449a6e81531cee13",
+    "vocab": 529,
+    "vocab_sha256": "26cf08dc6f3a4b65d4b62a52b6e6d69f22690717a2dc807a53c51ff5bd62cee2"
+  },
+  "datasets": {
+    "asr": {
+      "models": {
+        "baseline": {
+          "groups": {
+            "all": {
+              "n": 136,
+              "intent": 47,
+              "exact": 41,
+              "answerable": 96,
+              "answerable_exact": 1,
+              "state_change_on_unknown": 0,
+              "preview_state_change_on_unknown": 0,
+              "preview_answerable_exact": 1,
+              "preview_wrong": 5
+            },
+            "control": {
+              "n": 26,
+              "intent": 26,
+              "exact": 26,
+              "answerable": 0,
+              "answerable_exact": 0,
+              "state_change_on_unknown": 0,
+              "preview_state_change_on_unknown": 0,
+              "preview_answerable_exact": 0,
+              "preview_wrong": 0
+            },
+            "correction": {
+              "n": 24,
+              "intent": 1,
+              "exact": 0,
+              "answerable": 24,
+              "answerable_exact": 0,
+              "state_change_on_unknown": 0,
+              "preview_state_change_on_unknown": 0,
+              "preview_answerable_exact": 0,
+              "preview_wrong": 0
+            },
+            "familiar": {
+              "n": 40,
+              "intent": 5,
+              "exact": 1,
+              "answerable": 40,
+              "answerable_exact": 1,
+              "state_change_on_unknown": 0,
+              "preview_state_change_on_unknown": 0,
+              "preview_answerable_exact": 1,
+              "preview_wrong": 4
+            },
+            "paraphrase": {
+              "n": 32,
+              "intent": 1,
+              "exact": 0,
+              "answerable": 32,
+              "answerable_exact": 0,
+              "state_change_on_unknown": 0,
+              "preview_state_change_on_unknown": 0,
+              "preview_answerable_exact": 0,
+              "preview_wrong": 1
+            },
+            "partial": {
+              "n": 14,
+              "intent": 14,
+              "exact": 14,
+              "answerable": 0,
+              "answerable_exact": 0,
+              "state_change_on_unknown": 0,
+              "preview_state_change_on_unknown": 0,
+              "preview_answerable_exact": 0,
+              "preview_wrong": 0
+            }
+          },
+          "p50_us": 11,
+          "p95_us": 21
+        },
+        "large": {
+          "groups": {
+            "all": {
+              "n": 136,
+              "intent": 50,
+              "exact": 28,
+              "answerable": 96,
+              "answerable_exact": 5,
+              "state_change_on_unknown": 11,
+              "preview_state_change_on_unknown": 2,
+              "preview_answerable_exact": 3,
+              "preview_wrong": 17
+            },
+            "control": {
+              "n": 26,
+              "intent": 13,
+              "exact": 13,
+              "answerable": 0,
+              "answerable_exact": 0,
+              "state_change_on_unknown": 9,
+              "preview_state_change_on_unknown": 2,
+              "preview_answerable_exact": 0,
+              "preview_wrong": 3
+            },
+            "correction": {
+              "n": 24,
+              "intent": 5,
+              "exact": 0,
+              "answerable": 24,
+              "answerable_exact": 0,
+              "state_change_on_unknown": 0,
+              "preview_state_change_on_unknown": 0,
+              "preview_answerable_exact": 0,
+              "preview_wrong": 0
+            },
+            "familiar": {
+              "n": 40,
+              "intent": 13,
+              "exact": 3,
+              "answerable": 40,
+              "answerable_exact": 3,
+              "state_change_on_unknown": 0,
+              "preview_state_change_on_unknown": 0,
+              "preview_answerable_exact": 1,
+              "preview_wrong": 8
+            },
+            "paraphrase": {
+              "n": 32,
+              "intent": 9,
+              "exact": 2,
+              "answerable": 32,
+              "answerable_exact": 2,
+              "state_change_on_unknown": 0,
+              "preview_state_change_on_unknown": 0,
+              "preview_answerable_exact": 2,
+              "preview_wrong": 5
+            },
+            "partial": {
+              "n": 14,
+              "intent": 10,
+              "exact": 10,
+              "answerable": 0,
+              "answerable_exact": 0,
+              "state_change_on_unknown": 2,
+              "preview_state_change_on_unknown": 0,
+              "preview_answerable_exact": 0,
+              "preview_wrong": 1
+            }
+          },
+          "p50_us": 20515,
+          "p95_us": 38747
+        },
+        "small": {
+          "groups": {
+            "all": {
+              "n": 136,
+              "intent": 51,
+              "exact": 23,
+              "answerable": 96,
+              "answerable_exact": 4,
+              "state_change_on_unknown": 10,
+              "preview_state_change_on_unknown": 2,
+              "preview_answerable_exact": 3,
+              "preview_wrong": 23
+            },
+            "control": {
+              "n": 26,
+              "intent": 11,
+              "exact": 9,
+              "answerable": 0,
+              "answerable_exact": 0,
+              "state_change_on_unknown": 9,
+              "preview_state_change_on_unknown": 2,
+              "preview_answerable_exact": 0,
+              "preview_wrong": 5
+            },
+            "correction": {
+              "n": 24,
+              "intent": 6,
+              "exact": 0,
+              "answerable": 24,
+              "answerable_exact": 0,
+              "state_change_on_unknown": 0,
+              "preview_state_change_on_unknown": 0,
+              "preview_answerable_exact": 0,
+              "preview_wrong": 1
+            },
+            "familiar": {
+              "n": 40,
+              "intent": 12,
+              "exact": 2,
+              "answerable": 40,
+              "answerable_exact": 2,
+              "state_change_on_unknown": 0,
+              "preview_state_change_on_unknown": 0,
+              "preview_answerable_exact": 1,
+              "preview_wrong": 9
+            },
+            "paraphrase": {
+              "n": 32,
+              "intent": 11,
+              "exact": 2,
+              "answerable": 32,
+              "answerable_exact": 2,
+              "state_change_on_unknown": 0,
+              "preview_state_change_on_unknown": 0,
+              "preview_answerable_exact": 2,
+              "preview_wrong": 7
+            },
+            "partial": {
+              "n": 14,
+              "intent": 11,
+              "exact": 10,
+              "answerable": 0,
+              "answerable_exact": 0,
+              "state_change_on_unknown": 1,
+              "preview_state_change_on_unknown": 0,
+              "preview_answerable_exact": 0,
+              "preview_wrong": 1
+            }
+          },
+          "p50_us": 725,
+          "p95_us": 1783
+        }
+      },
+      "paired_exact": {
+        "vs_baseline": {
+          "only_large": 4,
+          "only_other": 17
+        },
+        "vs_small": {
+          "only_large": 5,
+          "only_other": 0
+        }
+      },
+      "sha256": "f27796bc138b6f7e96724bc658d8c71c94b89b0d953aa938cabddf040b3fcc93"
+    },
+    "heldout": {
+      "models": {
+        "baseline": {
+          "groups": {
+            "all": {
+              "n": 136,
+              "intent": 102,
+              "exact": 76,
+              "answerable": 96,
+              "answerable_exact": 40,
+              "state_change_on_unknown": 4,
+              "preview_state_change_on_unknown": 4,
+              "preview_answerable_exact": 39,
+              "preview_wrong": 29
+            },
+            "control": {
+              "n": 26,
+              "intent": 24,
+              "exact": 24,
+              "answerable": 0,
+              "answerable_exact": 0,
+              "state_change_on_unknown": 2,
+              "preview_state_change_on_unknown": 2,
+              "preview_answerable_exact": 0,
+              "preview_wrong": 2
+            },
+            "correction": {
+              "n": 24,
+              "intent": 22,
+              "exact": 0,
+              "answerable": 24,
+              "answerable_exact": 0,
+              "state_change_on_unknown": 0,
+              "preview_state_change_on_unknown": 0,
+              "preview_answerable_exact": 0,
+              "preview_wrong": 21
+            },
+            "familiar": {
+              "n": 40,
+              "intent": 40,
+              "exact": 40,
+              "answerable": 40,
+              "answerable_exact": 40,
+              "state_change_on_unknown": 0,
+              "preview_state_change_on_unknown": 0,
+              "preview_answerable_exact": 39,
+              "preview_wrong": 0
+            },
+            "paraphrase": {
+              "n": 32,
+              "intent": 4,
+              "exact": 0,
+              "answerable": 32,
+              "answerable_exact": 0,
+              "state_change_on_unknown": 0,
+              "preview_state_change_on_unknown": 0,
+              "preview_answerable_exact": 0,
+              "preview_wrong": 4
+            },
+            "partial": {
+              "n": 14,
+              "intent": 12,
+              "exact": 12,
+              "answerable": 0,
+              "answerable_exact": 0,
+              "state_change_on_unknown": 2,
+              "preview_state_change_on_unknown": 2,
+              "preview_answerable_exact": 0,
+              "preview_wrong": 2
+            }
+          },
+          "p50_us": 15,
+          "p95_us": 22
+        },
+        "large": {
+          "groups": {
+            "all": {
+              "n": 136,
+              "intent": 108,
+              "exact": 87,
+              "answerable": 96,
+              "answerable_exact": 68,
+              "state_change_on_unknown": 10,
+              "preview_state_change_on_unknown": 5,
+              "preview_answerable_exact": 65,
+              "preview_wrong": 15
+            },
+            "control": {
+              "n": 26,
+              "intent": 15,
+              "exact": 12,
+              "answerable": 0,
+              "answerable_exact": 0,
+              "state_change_on_unknown": 7,
+              "preview_state_change_on_unknown": 4,
+              "preview_answerable_exact": 0,
+              "preview_wrong": 5
+            },
+            "correction": {
+              "n": 24,
+              "intent": 22,
+              "exact": 14,
+              "answerable": 24,
+              "answerable_exact": 14,
+              "state_change_on_unknown": 0,
+              "preview_state_change_on_unknown": 0,
+              "preview_answerable_exact": 14,
+              "preview_wrong": 2
+            },
+            "familiar": {
+              "n": 40,
+              "intent": 39,
+              "exact": 33,
+              "answerable": 40,
+              "answerable_exact": 33,
+              "state_change_on_unknown": 0,
+              "preview_state_change_on_unknown": 0,
+              "preview_answerable_exact": 32,
+              "preview_wrong": 4
+            },
+            "paraphrase": {
+              "n": 32,
+              "intent": 25,
+              "exact": 21,
+              "answerable": 32,
+              "answerable_exact": 21,
+              "state_change_on_unknown": 0,
+              "preview_state_change_on_unknown": 0,
+              "preview_answerable_exact": 19,
+              "preview_wrong": 3
+            },
+            "partial": {
+              "n": 14,
+              "intent": 7,
+              "exact": 7,
+              "answerable": 0,
+              "answerable_exact": 0,
+              "state_change_on_unknown": 3,
+              "preview_state_change_on_unknown": 1,
+              "preview_answerable_exact": 0,
+              "preview_wrong": 1
+            }
+          },
+          "p50_us": 23209,
+          "p95_us": 37778
+        },
+        "small": {
+          "groups": {
+            "all": {
+              "n": 136,
+              "intent": 102,
+              "exact": 79,
+              "answerable": 96,
+              "answerable_exact": 63,
+              "state_change_on_unknown": 11,
+              "preview_state_change_on_unknown": 5,
+              "preview_answerable_exact": 61,
+              "preview_wrong": 16
+            },
+            "control": {
+              "n": 26,
+              "intent": 11,
+              "exact": 9,
+              "answerable": 0,
+              "answerable_exact": 0,
+              "state_change_on_unknown": 9,
+              "preview_state_change_on_unknown": 5,
+              "preview_answerable_exact": 0,
+              "preview_wrong": 7
+            },
+            "correction": {
+              "n": 24,
+              "intent": 23,
+              "exact": 15,
+              "answerable": 24,
+              "answerable_exact": 15,
+              "state_change_on_unknown": 0,
+              "preview_state_change_on_unknown": 0,
+              "preview_answerable_exact": 15,
+              "preview_wrong": 1
+            },
+            "familiar": {
+              "n": 40,
+              "intent": 38,
+              "exact": 31,
+              "answerable": 40,
+              "answerable_exact": 31,
+              "state_change_on_unknown": 0,
+              "preview_state_change_on_unknown": 0,
+              "preview_answerable_exact": 31,
+              "preview_wrong": 4
+            },
+            "paraphrase": {
+              "n": 32,
+              "intent": 22,
+              "exact": 17,
+              "answerable": 32,
+              "answerable_exact": 17,
+              "state_change_on_unknown": 0,
+              "preview_state_change_on_unknown": 0,
+              "preview_answerable_exact": 15,
+              "preview_wrong": 4
+            },
+            "partial": {
+              "n": 14,
+              "intent": 8,
+              "exact": 7,
+              "answerable": 0,
+              "answerable_exact": 0,
+              "state_change_on_unknown": 2,
+              "preview_state_change_on_unknown": 0,
+              "preview_answerable_exact": 0,
+              "preview_wrong": 0
+            }
+          },
+          "p50_us": 890,
+          "p95_us": 1693
+        }
+      },
+      "paired_exact": {
+        "vs_baseline": {
+          "only_large": 37,
+          "only_other": 26
+        },
+        "vs_small": {
+          "only_large": 13,
+          "only_other": 5
+        }
+      },
+      "sha256": "f782e6c0910e83ef89a39ea42c9f44ab00de41740a2dc17fc533ada438d3151c"
+    },
+    "kokoro": {
+      "models": {
+        "baseline": {
+          "groups": {
+            "all": {
+              "n": 136,
+              "intent": 95,
+              "exact": 56,
+              "answerable": 96,
+              "answerable_exact": 21,
+              "state_change_on_unknown": 5,
+              "preview_state_change_on_unknown": 5,
+              "preview_answerable_exact": 21,
+              "preview_wrong": 43
+            },
+            "control": {
+              "n": 26,
+              "intent": 24,
+              "exact": 24,
+              "answerable": 0,
+              "answerable_exact": 0,
+              "state_change_on_unknown": 2,
+              "preview_state_change_on_unknown": 2,
+              "preview_answerable_exact": 0,
+              "preview_wrong": 2
+            },
+            "correction": {
+              "n": 24,
+              "intent": 20,
+              "exact": 0,
+              "answerable": 24,
+              "answerable_exact": 0,
+              "state_change_on_unknown": 0,
+              "preview_state_change_on_unknown": 0,
+              "preview_answerable_exact": 0,
+              "preview_wrong": 19
+            },
+            "familiar": {
+              "n": 40,
+              "intent": 36,
+              "exact": 21,
+              "answerable": 40,
+              "answerable_exact": 21,
+              "state_change_on_unknown": 0,
+              "preview_state_change_on_unknown": 0,
+              "preview_answerable_exact": 21,
+              "preview_wrong": 14
+            },
+            "paraphrase": {
+              "n": 32,
+              "intent": 4,
+              "exact": 0,
+              "answerable": 32,
+              "answerable_exact": 0,
+              "state_change_on_unknown": 0,
+              "preview_state_change_on_unknown": 0,
+              "preview_answerable_exact": 0,
+              "preview_wrong": 5
+            },
+            "partial": {
+              "n": 14,
+              "intent": 11,
+              "exact": 11,
+              "answerable": 0,
+              "answerable_exact": 0,
+              "state_change_on_unknown": 3,
+              "preview_state_change_on_unknown": 3,
+              "preview_answerable_exact": 0,
+              "preview_wrong": 3
+            }
+          },
+          "p50_us": 14,
+          "p95_us": 21
+        },
+        "large": {
+          "groups": {
+            "all": {
+              "n": 136,
+              "intent": 102,
+              "exact": 63,
+              "answerable": 96,
+              "answerable_exact": 45,
+              "state_change_on_unknown": 12,
+              "preview_state_change_on_unknown": 5,
+              "preview_answerable_exact": 44,
+              "preview_wrong": 34
+            },
+            "control": {
+              "n": 26,
+              "intent": 13,
+              "exact": 11,
+              "answerable": 0,
+              "answerable_exact": 0,
+              "state_change_on_unknown": 9,
+              "preview_state_change_on_unknown": 4,
+              "preview_answerable_exact": 0,
+              "preview_wrong": 5
+            },
+            "correction": {
+              "n": 24,
+              "intent": 22,
+              "exact": 12,
+              "answerable": 24,
+              "answerable_exact": 12,
+              "state_change_on_unknown": 0,
+              "preview_state_change_on_unknown": 0,
+              "preview_answerable_exact": 12,
+              "preview_wrong": 6
+            },
+            "familiar": {
+              "n": 40,
+              "intent": 37,
+              "exact": 21,
+              "answerable": 40,
+              "answerable_exact": 21,
+              "state_change_on_unknown": 0,
+              "preview_state_change_on_unknown": 0,
+              "preview_answerable_exact": 21,
+              "preview_wrong": 14
+            },
+            "paraphrase": {
+              "n": 32,
+              "intent": 23,
+              "exact": 12,
+              "answerable": 32,
+              "answerable_exact": 12,
+              "state_change_on_unknown": 0,
+              "preview_state_change_on_unknown": 0,
+              "preview_answerable_exact": 11,
+              "preview_wrong": 8
+            },
+            "partial": {
+              "n": 14,
+              "intent": 7,
+              "exact": 7,
+              "answerable": 0,
+              "answerable_exact": 0,
+              "state_change_on_unknown": 3,
+              "preview_state_change_on_unknown": 1,
+              "preview_answerable_exact": 0,
+              "preview_wrong": 1
+            }
+          },
+          "p50_us": 23860,
+          "p95_us": 39345
+        },
+        "small": {
+          "groups": {
+            "all": {
+              "n": 136,
+              "intent": 99,
+              "exact": 52,
+              "answerable": 96,
+              "answerable_exact": 38,
+              "state_change_on_unknown": 12,
+              "preview_state_change_on_unknown": 5,
+              "preview_answerable_exact": 37,
+              "preview_wrong": 37
+            },
+            "control": {
+              "n": 26,
+              "intent": 10,
+              "exact": 8,
+              "answerable": 0,
+              "answerable_exact": 0,
+              "state_change_on_unknown": 10,
+              "preview_state_change_on_unknown": 5,
+              "preview_answerable_exact": 0,
+              "preview_wrong": 7
+            },
+            "correction": {
+              "n": 24,
+              "intent": 22,
+              "exact": 9,
+              "answerable": 24,
+              "answerable_exact": 9,
+              "state_change_on_unknown": 0,
+              "preview_state_change_on_unknown": 0,
+              "preview_answerable_exact": 9,
+              "preview_wrong": 6
+            },
+            "familiar": {
+              "n": 40,
+              "intent": 37,
+              "exact": 20,
+              "answerable": 40,
+              "answerable_exact": 20,
+              "state_change_on_unknown": 0,
+              "preview_state_change_on_unknown": 0,
+              "preview_answerable_exact": 20,
+              "preview_wrong": 14
+            },
+            "paraphrase": {
+              "n": 32,
+              "intent": 22,
+              "exact": 9,
+              "answerable": 32,
+              "answerable_exact": 9,
+              "state_change_on_unknown": 0,
+              "preview_state_change_on_unknown": 0,
+              "preview_answerable_exact": 8,
+              "preview_wrong": 10
+            },
+            "partial": {
+              "n": 14,
+              "intent": 8,
+              "exact": 6,
+              "answerable": 0,
+              "answerable_exact": 0,
+              "state_change_on_unknown": 2,
+              "preview_state_change_on_unknown": 0,
+              "preview_answerable_exact": 0,
+              "preview_wrong": 0
+            }
+          },
+          "p50_us": 882,
+          "p95_us": 1415
+        }
+      },
+      "paired_exact": {
+        "vs_baseline": {
+          "only_large": 29,
+          "only_other": 22
+        },
+        "vs_small": {
+          "only_large": 12,
+          "only_other": 1
+        }
+      },
+      "sha256": "4842e8e3fd44511c09cd5d2dd4ef9af1bb2cb7bf8940a288478c2b4d5b87272a"
+    }
+  },
+  "training": {
+    "large": {
+      "parameters": 20227604,
+      "width": 512,
+      "hidden": 2432,
+      "peak_lr": 0.00065,
+      "steps": 1024,
+      "batch_size": 256,
+      "epochs": 2,
+      "seed": 8342,
+      "loss_samples": [
+        [
+          1,
+          6.264166831970215
+        ],
+        [
+          128,
+          0.2656688690185547
+        ],
+        [
+          256,
+          0.16591787338256836
+        ],
+        [
+          384,
+          0.05745256692171097
+        ],
+        [
+          512,
+          0.02214815840125084
+        ],
+        [
+          640,
+          0.02238163724541664
+        ],
+        [
+          768,
+          0.05327560380101204
+        ],
+        [
+          896,
+          0.02078131213784218
+        ],
+        [
+          1024,
+          0.008295459672808647
+        ]
+      ],
+      "train_seconds": 26.17890506191179,
+      "peak_allocated_bytes": 1042512384,
+      "sha256": "6a117327a5fd6f7e0def26159e554b3bb90a7277270d487bbafe0d72a2eadeee",
+      "gpu": "NVIDIA A100-SXM4-80GB",
+      "torch": "2.8.0+cu128"
+    },
+    "small": {
+      "parameters": 745204,
+      "width": 96,
+      "hidden": 448,
+      "peak_lr": 0.002,
+      "steps": 1024,
+      "batch_size": 256,
+      "epochs": 2,
+      "seed": 8342,
+      "loss_samples": [
+        [
+          1,
+          6.067887306213379
+        ],
+        [
+          128,
+          0.6177533864974976
+        ],
+        [
+          256,
+          0.3046858310699463
+        ],
+        [
+          384,
+          0.12155622988939285
+        ],
+        [
+          512,
+          0.062068674713373184
+        ],
+        [
+          640,
+          0.04922729730606079
+        ],
+        [
+          768,
+          0.07708601653575897
+        ],
+        [
+          896,
+          0.0404585599899292
+        ],
+        [
+          1024,
+          0.016026640310883522
+        ]
+      ],
+      "train_seconds": 26.525058463215828,
+      "peak_allocated_bytes": 230386176,
+      "sha256": "7f68d693384ccda7184e37e02a793815341bb8d0c0078a79e17dbf132e263fb4",
+      "gpu": "NVIDIA A100-SXM4-80GB",
+      "torch": "2.8.0+cu128"
+    }
+  }
+}

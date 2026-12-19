@@ -1,0 +1,274 @@
+{
+  "training_openings": 160,
+  "calibration_openings": 32,
+  "test_openings": 128,
+  "common_start_boards": 0,
+  "training_and_calibration_rows": 6140,
+  "calibration_scores_verified": 1024,
+  "packet_sha256": "8b9c8b6502dff0a193d7f887235f2f91cfd4b39381706a3f44073902fc8fd22a",
+  "seed": 453571,
+  "blocks": 32,
+  "blocks_per_arm_panel_color": 2,
+  "block_turns": 128,
+  "graph_checks": 124,
+  "zero_depth_skipped": 4,
+  "schedule_and_budget_checks_including_prefixes": 932,
+  "sample": [
+    {
+      "arm": "uniform",
+      "opening": 474,
+      "white": true,
+      "block": 2,
+      "replayed_turns": 8,
+      "graph_checks": 4
+    },
+    {
+      "arm": "uniform",
+      "opening": 456,
+      "white": true,
+      "block": 1,
+      "replayed_turns": 4,
+      "graph_checks": 4
+    },
+    {
+      "arm": "uniform",
+      "opening": 495,
+      "white": false,
+      "block": 5,
+      "replayed_turns": 20,
+      "graph_checks": 4
+    },
+    {
+      "arm": "uniform",
+      "opening": 499,
+      "white": false,
+      "block": 10,
+      "replayed_turns": 40,
+      "graph_checks": 4
+    },
+    {
+      "arm": "random",
+      "opening": 495,
+      "white": true,
+      "block": 11,
+      "replayed_turns": 44,
+      "graph_checks": 4
+    },
+    {
+      "arm": "random",
+      "opening": 496,
+      "white": true,
+      "block": 14,
+      "replayed_turns": 56,
+      "graph_checks": 4
+    },
+    {
+      "arm": "random",
+      "opening": 512,
+      "white": false,
+      "block": 2,
+      "replayed_turns": 8,
+      "graph_checks": 4
+    },
+    {
+      "arm": "random",
+      "opening": 466,
+      "white": false,
+      "block": 1,
+      "replayed_turns": 4,
+      "graph_checks": 4
+    },
+    {
+      "arm": "volatility",
+      "opening": 508,
+      "white": true,
+      "block": 2,
+      "replayed_turns": 8,
+      "graph_checks": 4
+    },
+    {
+      "arm": "volatility",
+      "opening": 455,
+      "white": true,
+      "block": 7,
+      "replayed_turns": 28,
+      "graph_checks": 4
+    },
+    {
+      "arm": "volatility",
+      "opening": 477,
+      "white": false,
+      "block": 4,
+      "replayed_turns": 16,
+      "graph_checks": 4
+    },
+    {
+      "arm": "volatility",
+      "opening": 449,
+      "white": false,
+      "block": 1,
+      "replayed_turns": 4,
+      "graph_checks": 4
+    },
+    {
+      "arm": "adaptive",
+      "opening": 453,
+      "white": true,
+      "block": 22,
+      "replayed_turns": 88,
+      "graph_checks": 4
+    },
+    {
+      "arm": "adaptive",
+      "opening": 462,
+      "white": true,
+      "block": 7,
+      "replayed_turns": 28,
+      "graph_checks": 4
+    },
+    {
+      "arm": "adaptive",
+      "opening": 500,
+      "white": false,
+      "block": 1,
+      "replayed_turns": 4,
+      "graph_checks": 4
+    },
+    {
+      "arm": "adaptive",
+      "opening": 470,
+      "white": false,
+      "block": 7,
+      "replayed_turns": 28,
+      "graph_checks": 4
+    },
+    {
+      "arm": "uniform",
+      "opening": 570,
+      "white": true,
+      "block": 15,
+      "replayed_turns": 60,
+      "graph_checks": 4
+    },
+    {
+      "arm": "uniform",
+      "opening": 517,
+      "white": true,
+      "block": 10,
+      "replayed_turns": 40,
+      "graph_checks": 4
+    },
+    {
+      "arm": "uniform",
+      "opening": 551,
+      "white": false,
+      "block": 3,
+      "replayed_turns": 12,
+      "graph_checks": 4
+    },
+    {
+      "arm": "uniform",
+      "opening": 543,
+      "white": false,
+      "block": 7,
+      "replayed_turns": 28,
+      "graph_checks": 4
+    },
+    {
+      "arm": "random",
+      "opening": 550,
+      "white": true,
+      "block": 3,
+      "replayed_turns": 12,
+      "graph_checks": 4
+    },
+    {
+      "arm": "random",
+      "opening": 551,
+      "white": true,
+      "block": 4,
+      "replayed_turns": 16,
+      "graph_checks": 4
+    },
+    {
+      "arm": "random",
+      "opening": 571,
+      "white": false,
+      "block": 6,
+      "replayed_turns": 24,
+      "graph_checks": 2
+    },
+    {
+      "arm": "random",
+      "opening": 573,
+      "white": false,
+      "block": 4,
+      "replayed_turns": 16,
+      "graph_checks": 4
+    },
+    {
+      "arm": "volatility",
+      "opening": 566,
+      "white": true,
+      "block": 2,
+      "replayed_turns": 8,
+      "graph_checks": 4
+    },
+    {
+      "arm": "volatility",
+      "opening": 528,
+      "white": true,
+      "block": 1,
+      "replayed_turns": 4,
+      "graph_checks": 4
+    },
+    {
+      "arm": "volatility",
+      "opening": 554,
+      "white": false,
+      "block": 12,
+      "replayed_turns": 48,
+      "graph_checks": 4
+    },
+    {
+      "arm": "volatility",
+      "opening": 570,
+      "white": false,
+      "block": 11,
+      "replayed_turns": 44,
+      "graph_checks": 4
+    },
+    {
+      "arm": "adaptive",
+      "opening": 522,
+      "white": true,
+      "block": 2,
+      "replayed_turns": 8,
+      "graph_checks": 4
+    },
+    {
+      "arm": "adaptive",
+      "opening": 533,
+      "white": true,
+      "block": 20,
+      "replayed_turns": 80,
+      "graph_checks": 2
+    },
+    {
+      "arm": "adaptive",
+      "opening": 550,
+      "white": false,
+      "block": 28,
+      "replayed_turns": 112,
+      "graph_checks": 4
+    },
+    {
+      "arm": "adaptive",
+      "opening": 569,
+      "white": false,
+      "block": 8,
+      "replayed_turns": 32,
+      "graph_checks": 4
+    }
+  ]
+}

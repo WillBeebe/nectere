@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Voice lab · Cogitamus</title>
+<meta name="theme-color" content="#0e1015">
+<link rel="icon" type="image/svg+xml" href="/icon.svg">
+<link rel="stylesheet" href="/lab.css">
+<script type="module" src="/lab.js"></script>
+</head>
+<body>
+<svg class="symbols" aria-hidden="true"><defs>
+<symbol id="mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4m-3 0h6"/></symbol>
+<symbol id="stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></symbol>
+<symbol id="play" viewBox="0 0 24 24"><path d="m7 4 13 8-13 8z"/></symbol>
+<symbol id="voice" viewBox="0 0 24 24"><path d="M11 4 5 9H2v6h3l6 5zM15 9q3 3 0 6M18 5q7 7 0 14"/></symbol>
+<symbol id="save" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></symbol>
+<symbol id="again" viewBox="0 0 24 24"><path d="M4 5v6h6M4 11a8 8 0 1 1 2 7"/></symbol>
+<symbol id="wave" viewBox="0 0 24 24"><path d="M2 10v4m4-7v10m4-15v20m4-16v12m4-10v8m4-6v4"/></symbol>
+<symbol id="check" viewBox="0 0 24 24"><path d="m5 12 5 5 10-11"/></symbol>
+<symbol id="cancel" viewBox="0 0 24 24"><path d="m6 6 12 12m0-12L6 18"/></symbol>
+</defs></svg>
+<header><div class="wrap">
+ <div class="brand"><img src="/icon.svg" alt="">Cogitamus<span>Voice lab</span></div>
+ <div class="links"><span id="local">Warming up</span><button id="reset" title="Clear test memories and history"><svg><use href="#again"/></svg>Reset</button></div>
+</div></header>
+<main class="wrap">
+ <section id="stage" aria-label="Live recognition">
+  <div id="scope"><canvas id="visual" aria-hidden="true"></canvas></div>
+  <h1 id="words">Talk to <em>three minds</em></h1>
+  <p id="hint" role="status">Speak once and compare what each mind understands.</p>
+  <div id="actions">
+   <button id="talk" class="primary" disabled><svg><use href="#mic"/></svg>Start talking</button>
+   <button id="example" disabled><svg><use href="#play"/></svg>Run example</button>
+   <button id="create" disabled><svg><use href="#wave"/></svg>Make audio</button>
+   <button id="interrupt" hidden><svg><use href="#cancel"/></svg>Cancel</button>
+  </div>
+  <form id="studio" hidden>
+    <input id="line" aria-label="Text to synthesize" value="My keys are in the green bag." maxlength="240" required>
+    <select id="reader" aria-label="Input voice"><option value="lumen">Lumen</option><option value="atlas">Atlas</option><option value="nova">Nova</option></select>
+    <button class="primary" id="generate">Play &amp; test</button>
+    <button id="filebtn" type="button">Open clip</button>
+    <button type="button" id="wav" title="Download last synthesized input" disabled><svg><use href="#save"/></svg>WAV</button>
+    <input id="file" type="file" accept="audio/*" hidden>
+  </form>
+  <button id="return" hidden>Return to my session</button>
+ </section>
+ <section id="comparison" aria-label="Reactions">
+  <div class="belt">
+   <h2 id="listeners">Listening panel</h2>
+   <div id="options">
+    <label><input type="checkbox" id="auto"><i></i>Hands-free</label>
+    <label>Pause <select id="delay" aria-label="Pause before answering"><option value="160" selected>160 ms</option><option value="320">320 ms</option><option value="640">640 ms</option><option value="1000">1 s</option></select></label>
+    <label>Hear <select id="speaker" aria-label="Spoken responses"><option value="first">First selected</option><option value="all">All in turn</option><option value="off">None</option></select></label>
+   </div>
+  </div>
+  <div id="cards"></div>
+  <div id="timing" hidden>
+   <div><span>First words</span><b id="first"></b></div>
+   <div><span>First interpretation</span><b id="idea"></b></div>
+   <div><span>Final after speech</span><b id="delayMs"></b></div>
+   <div><span>Voice after speech</span><b id="soundMs"></b></div>
+  </div>
+  <p id="guide">Select who listens. Each mind has separate test memories that clear on reset or reload.</p>
+ </section>
+ <section id="history" hidden>
+  <div class="belt"><h2>Session log</h2><button id="export"><svg><use href="#save"/></svg>Export JSON</button></div>
+  <p>Open a turn to inspect earlier guesses. First words and interpretation are timed from input start. Final and voice delays use the last detected speech frame. Voice timing ends at scheduled playback.</p>
+  <div id="rows"></div>
+ </section>
+ <footer>Local English speech <span>·</span> No automatic recordings <span>·</span> Frozen model <code id="model"></code></footer>
+</main>
+<dialog id="clear"><h2>Reset this session?</h2><p>This clears all three test memories and the session log. Your personal graph stays untouched.</p><form method="dialog"><button>Cancel</button><button value="reset" class="primary">Reset lab</button></form></dialog>
+</body></html>

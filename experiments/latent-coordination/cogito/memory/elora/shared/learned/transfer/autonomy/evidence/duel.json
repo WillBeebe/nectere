@@ -1,0 +1,34 @@
+{
+  "checkers": {
+    "all_stops_lost_pct": 53.05,
+    "combo_visits_per_game": 6750.403,
+    "draws": 1256,
+    "extended": 0,
+    "four_visits_per_game": 14909.665,
+    "interval_pct": [
+      51.20884322822355,
+      54.891156771776444
+    ],
+    "losses": 311,
+    "score_pct": 53.05,
+    "stops": 0,
+    "visit_saving_pct": 54.72465008435803,
+    "wins": 433
+  },
+  "chess": {
+    "all_stops_lost_pct": 64.475,
+    "combo_visits_per_game": 176558.4975,
+    "draws": 231,
+    "extended": 271,
+    "four_visits_per_game": 550503.8875,
+    "interval_pct": [
+      64.88707230659008,
+      69.96292769340991
+    ],
+    "losses": 477,
+    "score_pct": 67.425,
+    "stops": 118,
+    "visit_saving_pct": 67.92783820259581,
+    "wins": 1174
+  }
+}

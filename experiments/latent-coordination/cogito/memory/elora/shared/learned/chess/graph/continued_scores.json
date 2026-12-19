@@ -1,0 +1,93 @@
+{
+  "2": {
+    "games": 128,
+    "wins": 7,
+    "losses": 120,
+    "other": 1,
+    "win_pct": 5.469,
+    "endings": {
+      "CHECKMATE": 127,
+      "THREEFOLD": 1
+    },
+    "continued": {
+      "games": 2,
+      "wins": 0,
+      "losses": 2,
+      "other": 0,
+      "win_pct": 0.0,
+      "endings": {
+        "CHECKMATE": 2
+      }
+    },
+    "verified_plies": 9930,
+    "longest_plies": 251
+  },
+  "3": {
+    "games": 128,
+    "wins": 10,
+    "losses": 118,
+    "other": 0,
+    "win_pct": 7.812,
+    "endings": {
+      "CHECKMATE": 128
+    },
+    "continued": {
+      "games": 6,
+      "wins": 0,
+      "losses": 6,
+      "other": 0,
+      "win_pct": 0.0,
+      "endings": {
+        "CHECKMATE": 6
+      }
+    },
+    "verified_plies": 10926,
+    "longest_plies": 277
+  },
+  "10": {
+    "games": 128,
+    "wins": 25,
+    "losses": 81,
+    "other": 22,
+    "win_pct": 19.531,
+    "endings": {
+      "CHECKMATE": 106,
+      "FIFTY": 16,
+      "THREEFOLD": 5,
+      "INSUFFICIENT_MATERIAL": 1
+    },
+    "continued": {
+      "games": 58,
+      "wins": 0,
+      "losses": 42,
+      "other": 16,
+      "win_pct": 0.0,
+      "endings": {
+        "CHECKMATE": 42,
+        "FIFTY": 16
+      }
+    },
+    "verified_plies": 22128,
+    "longest_plies": 440,
+    "vs_2": {
+      "net_wins": 18,
+      "more": 18,
+      "fewer": 0,
+      "delta_pp": 14.062,
+      "opening_95_pp": [
+        8.401,
+        19.724
+      ]
+    },
+    "vs_3": {
+      "net_wins": 15,
+      "more": 16,
+      "fewer": 1,
+      "delta_pp": 11.719,
+      "opening_95_pp": [
+        5.939,
+        17.499
+      ]
+    }
+  }
+}

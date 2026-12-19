@@ -1,36 +1,15 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 
+	paths "github.com/WillBeebe/nectere/cogitamus/graph"
 	"github.com/WillBeebe/nectere/fari"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
-func encode(id, depth int) ([]uint16, error) {
-	if id < 0 || depth < 1 || depth > maxDepth || id >= size(depth) {
-		return nil, errors.New("invalid path ID or depth")
-	}
-	if id < 65536 {
-		return []uint16{uint16(id)}, nil
-	}
-	return []uint16{uint16(id >> 16), uint16(id)}, nil
-}
-
-func decode(w []uint16, depth int) (int, error) {
-	if len(w) != 1 && (len(w) != 2 || w[0] == 0) {
-		return -1, errors.New("noncanonical path ID")
-	}
-	id := 0
-	for _, v := range w {
-		id = (id << 16) + int(v)
-	}
-	if depth < 1 || depth > maxDepth || id >= size(depth) {
-		return -1, errors.New("path ID out of range")
-	}
-	return id, nil
-}
+func encode(id, depth int) ([]uint16, error)         { return paths.Encode(id, depth) }
+func decode(tokens []uint16, depth int) (int, error) { return paths.Decode(tokens, depth) }
 
 type peers struct {
 	key              nex.Identity

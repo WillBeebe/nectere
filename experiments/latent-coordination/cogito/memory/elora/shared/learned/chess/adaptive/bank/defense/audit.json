@@ -1,0 +1,32 @@
+{
+  "arms": {
+    "guard": {
+      "decisions": 42305,
+      "late_turns": 13352,
+      "late_visits": 29185133,
+      "pass_checks": 140249,
+      "predictions": 13352,
+      "replayed_defensive_turns": 434
+    },
+    "pace": {
+      "decisions": 42287,
+      "late_turns": 13354,
+      "late_visits": 35243181,
+      "pass_checks": 143419,
+      "replayed_defensive_turns": 434
+    },
+    "survival": {
+      "decisions": 43043,
+      "late_turns": 14215,
+      "late_visits": 71371194,
+      "pass_checks": 146737,
+      "predictions": 22111,
+      "replayed_defensive_turns": 387
+    }
+  },
+  "common_training_test_start_boards": 0,
+  "distinct_test_openings": 384,
+  "teacher_games": 512,
+  "train_calibration_common_placements": 0,
+  "verified_teacher_plies": 63261
+}

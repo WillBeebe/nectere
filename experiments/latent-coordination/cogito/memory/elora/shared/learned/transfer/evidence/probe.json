@@ -1,0 +1,122 @@
+{
+  "checkers": {
+    "always": {
+      "planning_pct": 100.0,
+      "score_pct": 86.9
+    },
+    "constant_foreign": {
+      "planning_pct": 70.96602823989934,
+      "score_pct": 71.18
+    },
+    "constant_own": {
+      "planning_pct": 84.58983696765175,
+      "score_pct": 82.86
+    },
+    "constant_shared": {
+      "planning_pct": 75.35440358481402,
+      "score_pct": 75.19
+    },
+    "foreign30": {
+      "minus_constant": {
+        "better": 722,
+        "interval_pp": [
+          0.5670308106285491,
+          2.052969189371451
+        ],
+        "pp": 1.31,
+        "tied": 3699,
+        "worse": 579
+      },
+      "planning_pct": 70.78176015937724,
+      "score_pct": 72.49
+    },
+    "own10": {
+      "minus_constant": {
+        "better": 735,
+        "interval_pp": [
+          -0.523615394257531,
+          0.8636153942575309
+        ],
+        "pp": 0.16999999999999998,
+        "tied": 3501,
+        "worse": 764
+      },
+      "planning_pct": 84.4513973590709,
+      "score_pct": 83.03
+    },
+    "shared40": {
+      "minus_constant": {
+        "better": 802,
+        "interval_pp": [
+          0.6512772740566315,
+          2.1487227259433688
+        ],
+        "pp": 1.4000000000000001,
+        "tied": 3546,
+        "worse": 652
+      },
+      "planning_pct": 75.0950449592146,
+      "score_pct": 76.59
+    }
+  },
+  "chess": {
+    "always": {
+      "planning_pct": 100.0,
+      "score_pct": 90.46
+    },
+    "constant_foreign": {
+      "planning_pct": 74.8532477507132,
+      "score_pct": 72.655
+    },
+    "constant_own": {
+      "planning_pct": 75.96825635316856,
+      "score_pct": 73.655
+    },
+    "constant_shared": {
+      "planning_pct": 75.1388441863491,
+      "score_pct": 72.89
+    },
+    "foreign30": {
+      "minus_constant": {
+        "better": 942,
+        "interval_pp": [
+          -1.5076538004032973,
+          0.3476538004032973
+        ],
+        "pp": -0.58,
+        "tied": 3064,
+        "worse": 994
+      },
+      "planning_pct": 74.53975526777876,
+      "score_pct": 72.075
+    },
+    "own10": {
+      "minus_constant": {
+        "better": 817,
+        "interval_pp": [
+          -0.5911544627507687,
+          1.0311544627507687
+        ],
+        "pp": 0.22,
+        "tied": 3397,
+        "worse": 786
+      },
+      "planning_pct": 75.79605919521117,
+      "score_pct": 73.875
+    },
+    "shared40": {
+      "minus_constant": {
+        "better": 806,
+        "interval_pp": [
+          -0.708199659110436,
+          0.928199659110436
+        ],
+        "pp": 0.11,
+        "tied": 3424,
+        "worse": 770
+      },
+      "planning_pct": 74.92675447003094,
+      "score_pct": 73.0
+    }
+  }
+}

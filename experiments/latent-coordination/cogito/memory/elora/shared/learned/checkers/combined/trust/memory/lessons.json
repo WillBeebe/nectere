@@ -1,0 +1,2882 @@
+{
+  "blind": {
+    "contexts": 98,
+    "kept": 18,
+    "lessons": [
+      {
+        "kept": false,
+        "key": "3026",
+        "meaning": "adds exposure, exchange \u22120.12 to \u22120.015, moves near promotion",
+        "prune": {
+          "N": [
+            111,
+            102
+          ],
+          "Won": [
+            25,
+            27
+          ]
+        },
+        "prune_delta_pp": 3.948,
+        "train": {
+          "N": [
+            216,
+            209
+          ],
+          "Won": [
+            47,
+            55
+          ]
+        },
+        "train_delta_pp": 4.557,
+        "z": 1.2829
+      },
+      {
+        "kept": false,
+        "key": "3033",
+        "meaning": "adds exposure, exchange within \u00b10.015, similar ranks",
+        "prune": {
+          "N": [
+            1002,
+            1045
+          ],
+          "Won": [
+            96,
+            93
+          ]
+        },
+        "prune_delta_pp": -0.681,
+        "train": {
+          "N": [
+            2077,
+            2063
+          ],
+          "Won": [
+            186,
+            185
+          ]
+        },
+        "train_delta_pp": 0.012,
+        "z": -0.2936
+      },
+      {
+        "kept": true,
+        "key": "3035",
+        "meaning": "adds exposure, exchange within \u00b10.015, preserves home row",
+        "prune": {
+          "N": [
+            279,
+            264
+          ],
+          "Won": [
+            20,
+            25
+          ]
+        },
+        "prune_delta_pp": 2.301,
+        "train": {
+          "N": [
+            569,
+            514
+          ],
+          "Won": [
+            49,
+            59
+          ]
+        },
+        "train_delta_pp": 2.867,
+        "z": 1.8353
+      },
+      {
+        "kept": false,
+        "key": "3051",
+        "meaning": "adds exposure, exchange +0.12 to +0.55, leaves home row",
+        "prune": {
+          "N": [
+            127,
+            132
+          ],
+          "Won": [
+            15,
+            16
+          ]
+        },
+        "prune_delta_pp": 0.31,
+        "train": {
+          "N": [
+            272,
+            271
+          ],
+          "Won": [
+            26,
+            37
+          ]
+        },
+        "train_delta_pp": 4.094,
+        "z": 1.2659
+      },
+      {
+        "kept": true,
+        "key": "3054",
+        "meaning": "adds exposure, exchange +0.12 to +0.55, more advanced",
+        "prune": {
+          "N": [
+            207,
+            218
+          ],
+          "Won": [
+            29,
+            43
+          ]
+        },
+        "prune_delta_pp": 5.715,
+        "train": {
+          "N": [
+            416,
+            390
+          ],
+          "Won": [
+            56,
+            67
+          ]
+        },
+        "train_delta_pp": 3.718,
+        "z": 2.1372
+      },
+      {
+        "kept": true,
+        "key": "3055",
+        "meaning": "adds exposure, exchange +0.12 to +0.55, preserves home row",
+        "prune": {
+          "N": [
+            273,
+            270
+          ],
+          "Won": [
+            34,
+            40
+          ]
+        },
+        "prune_delta_pp": 2.361,
+        "train": {
+          "N": [
+            541,
+            535
+          ],
+          "Won": [
+            72,
+            92
+          ]
+        },
+        "train_delta_pp": 3.888,
+        "z": 1.9177
+      },
+      {
+        "kept": true,
+        "key": "3061",
+        "meaning": "adds exposure, exchange at least +0.55, leaves home row",
+        "prune": {
+          "N": [
+            562,
+            553
+          ],
+          "Won": [
+            49,
+            66
+          ]
+        },
+        "prune_delta_pp": 3.216,
+        "train": {
+          "N": [
+            1066,
+            1059
+          ],
+          "Won": [
+            90,
+            99
+          ]
+        },
+        "train_delta_pp": 0.906,
+        "z": 1.657
+      },
+      {
+        "kept": false,
+        "key": "3062",
+        "meaning": "adds exposure, exchange at least +0.55, less advanced",
+        "prune": {
+          "N": [
+            201,
+            237
+          ],
+          "Won": [
+            34,
+            41
+          ]
+        },
+        "prune_delta_pp": 0.384,
+        "train": {
+          "N": [
+            489,
+            473
+          ],
+          "Won": [
+            71,
+            75
+          ]
+        },
+        "train_delta_pp": 1.337,
+        "z": 0.5749
+      },
+      {
+        "kept": true,
+        "key": "3063",
+        "meaning": "adds exposure, exchange at least +0.55, similar ranks",
+        "prune": {
+          "N": [
+            2611,
+            2536
+          ],
+          "Won": [
+            369,
+            393
+          ]
+        },
+        "prune_delta_pp": 1.364,
+        "train": {
+          "N": [
+            5156,
+            5137
+          ],
+          "Won": [
+            682,
+            859
+          ]
+        },
+        "train_delta_pp": 3.495,
+        "z": 4.8575
+      },
+      {
+        "kept": true,
+        "key": "3064",
+        "meaning": "adds exposure, exchange at least +0.55, more advanced",
+        "prune": {
+          "N": [
+            810,
+            789
+          ],
+          "Won": [
+            109,
+            133
+          ]
+        },
+        "prune_delta_pp": 3.4,
+        "train": {
+          "N": [
+            1572,
+            1533
+          ],
+          "Won": [
+            229,
+            262
+          ]
+        },
+        "train_delta_pp": 2.523,
+        "z": 2.6675
+      },
+      {
+        "kept": true,
+        "key": "3065",
+        "meaning": "adds exposure, exchange at least +0.55, preserves home row",
+        "prune": {
+          "N": [
+            1306,
+            1403
+          ],
+          "Won": [
+            170,
+            279
+          ]
+        },
+        "prune_delta_pp": 6.869,
+        "train": {
+          "N": [
+            2703,
+            2670
+          ],
+          "Won": [
+            337,
+            468
+          ]
+        },
+        "train_delta_pp": 5.06,
+        "z": 7.0687
+      },
+      {
+        "kept": false,
+        "key": "3066",
+        "meaning": "adds exposure, exchange at least +0.55, moves near promotion",
+        "prune": {
+          "N": [
+            104,
+            86
+          ],
+          "Won": [
+            24,
+            21
+          ]
+        },
+        "prune_delta_pp": 1.342,
+        "train": {
+          "N": [
+            160,
+            168
+          ],
+          "Won": [
+            31,
+            44
+          ]
+        },
+        "train_delta_pp": 6.815,
+        "z": 1.2829
+      },
+      {
+        "kept": false,
+        "key": "3116",
+        "meaning": "unchanged exposure, exchange \u22120.55 to \u22120.12, moves near promotion",
+        "prune": {
+          "N": [
+            132,
+            124
+          ],
+          "Won": [
+            32,
+            27
+          ]
+        },
+        "prune_delta_pp": -2.468,
+        "train": {
+          "N": [
+            276,
+            271
+          ],
+          "Won": [
+            70,
+            72
+          ]
+        },
+        "train_delta_pp": 1.206,
+        "z": 0.0207
+      },
+      {
+        "kept": false,
+        "key": "3122",
+        "meaning": "unchanged exposure, exchange \u22120.12 to \u22120.015, less advanced",
+        "prune": {
+          "N": [
+            816,
+            815
+          ],
+          "Won": [
+            128,
+            120
+          ]
+        },
+        "prune_delta_pp": -0.962,
+        "train": {
+          "N": [
+            1636,
+            1673
+          ],
+          "Won": [
+            240,
+            282
+          ]
+        },
+        "train_delta_pp": 2.186,
+        "z": 1.1135
+      },
+      {
+        "kept": false,
+        "key": "3124",
+        "meaning": "unchanged exposure, exchange \u22120.12 to \u22120.015, more advanced",
+        "prune": {
+          "N": [
+            784,
+            784
+          ],
+          "Won": [
+            131,
+            128
+          ]
+        },
+        "prune_delta_pp": -0.383,
+        "train": {
+          "N": [
+            1480,
+            1554
+          ],
+          "Won": [
+            236,
+            262
+          ]
+        },
+        "train_delta_pp": 0.914,
+        "z": 0.4306
+      },
+      {
+        "kept": false,
+        "key": "3125",
+        "meaning": "unchanged exposure, exchange \u22120.12 to \u22120.015, preserves home row",
+        "prune": {
+          "N": [
+            1153,
+            1063
+          ],
+          "Won": [
+            175,
+            169
+          ]
+        },
+        "prune_delta_pp": 0.721,
+        "train": {
+          "N": [
+            2353,
+            2257
+          ],
+          "Won": [
+            348,
+            358
+          ]
+        },
+        "train_delta_pp": 1.072,
+        "z": 1.0945
+      },
+      {
+        "kept": false,
+        "key": "3130",
+        "meaning": "unchanged exposure, exchange within \u00b10.015, gives up near-promotion",
+        "prune": {
+          "N": [
+            438,
+            447
+          ],
+          "Won": [
+            91,
+            89
+          ]
+        },
+        "prune_delta_pp": -0.866,
+        "train": {
+          "N": [
+            803,
+            882
+          ],
+          "Won": [
+            149,
+            168
+          ]
+        },
+        "train_delta_pp": 0.492,
+        "z": -0.0009
+      },
+      {
+        "kept": true,
+        "key": "3134",
+        "meaning": "unchanged exposure, exchange within \u00b10.015, more advanced",
+        "prune": {
+          "N": [
+            2668,
+            2706
+          ],
+          "Won": [
+            336,
+            368
+          ]
+        },
+        "prune_delta_pp": 1.006,
+        "train": {
+          "N": [
+            5251,
+            5420
+          ],
+          "Won": [
+            625,
+            764
+          ]
+        },
+        "train_delta_pp": 2.193,
+        "z": 3.3757
+      },
+      {
+        "kept": true,
+        "key": "3135",
+        "meaning": "unchanged exposure, exchange within \u00b10.015, preserves home row",
+        "prune": {
+          "N": [
+            4399,
+            4420
+          ],
+          "Won": [
+            559,
+            586
+          ]
+        },
+        "prune_delta_pp": 0.55,
+        "train": {
+          "N": [
+            8724,
+            8713
+          ],
+          "Won": [
+            1099,
+            1162
+          ]
+        },
+        "train_delta_pp": 0.739,
+        "z": 1.6292
+      },
+      {
+        "kept": false,
+        "key": "3136",
+        "meaning": "unchanged exposure, exchange within \u00b10.015, moves near promotion",
+        "prune": {
+          "N": [
+            582,
+            649
+          ],
+          "Won": [
+            83,
+            110
+          ]
+        },
+        "prune_delta_pp": 2.688,
+        "train": {
+          "N": [
+            1197,
+            1114
+          ],
+          "Won": [
+            175,
+            165
+          ]
+        },
+        "train_delta_pp": 0.192,
+        "z": 0.9121
+      },
+      {
+        "kept": true,
+        "key": "3143",
+        "meaning": "unchanged exposure, exchange +0.015 to +0.12, similar ranks",
+        "prune": {
+          "N": [
+            3694,
+            3752
+          ],
+          "Won": [
+            479,
+            523
+          ]
+        },
+        "prune_delta_pp": 0.972,
+        "train": {
+          "N": [
+            7497,
+            7549
+          ],
+          "Won": [
+            981,
+            1047
+          ]
+        },
+        "train_delta_pp": 0.784,
+        "z": 1.8589
+      },
+      {
+        "kept": false,
+        "key": "3144",
+        "meaning": "unchanged exposure, exchange +0.015 to +0.12, more advanced",
+        "prune": {
+          "N": [
+            658,
+            679
+          ],
+          "Won": [
+            98,
+            96
+          ]
+        },
+        "prune_delta_pp": -0.755,
+        "train": {
+          "N": [
+            1421,
+            1370
+          ],
+          "Won": [
+            187,
+            213
+          ]
+        },
+        "train_delta_pp": 2.388,
+        "z": 1.2557
+      },
+      {
+        "kept": false,
+        "key": "3145",
+        "meaning": "unchanged exposure, exchange +0.015 to +0.12, preserves home row",
+        "prune": {
+          "N": [
+            1914,
+            1943
+          ],
+          "Won": [
+            264,
+            274
+          ]
+        },
+        "prune_delta_pp": 0.309,
+        "train": {
+          "N": [
+            3905,
+            3785
+          ],
+          "Won": [
+            528,
+            515
+          ]
+        },
+        "train_delta_pp": 0.085,
+        "z": 0.2561
+      },
+      {
+        "kept": false,
+        "key": "3146",
+        "meaning": "unchanged exposure, exchange +0.015 to +0.12, moves near promotion",
+        "prune": {
+          "N": [
+            129,
+            153
+          ],
+          "Won": [
+            20,
+            29
+          ]
+        },
+        "prune_delta_pp": 3.45,
+        "train": {
+          "N": [
+            273,
+            290
+          ],
+          "Won": [
+            41,
+            49
+          ]
+        },
+        "train_delta_pp": 1.878,
+        "z": 0.9528
+      },
+      {
+        "kept": false,
+        "key": "3150",
+        "meaning": "unchanged exposure, exchange +0.12 to +0.55, gives up near-promotion",
+        "prune": {
+          "N": [
+            142,
+            147
+          ],
+          "Won": [
+            45,
+            42
+          ]
+        },
+        "prune_delta_pp": -3.119,
+        "train": {
+          "N": [
+            278,
+            311
+          ],
+          "Won": [
+            51,
+            86
+          ]
+        },
+        "train_delta_pp": 9.307,
+        "z": 1.7284
+      },
+      {
+        "kept": false,
+        "key": "3151",
+        "meaning": "unchanged exposure, exchange +0.12 to +0.55, leaves home row",
+        "prune": {
+          "N": [
+            954,
+            871
+          ],
+          "Won": [
+            161,
+            113
+          ]
+        },
+        "prune_delta_pp": -3.903,
+        "train": {
+          "N": [
+            1852,
+            1877
+          ],
+          "Won": [
+            281,
+            311
+          ]
+        },
+        "train_delta_pp": 1.396,
+        "z": -0.3313
+      },
+      {
+        "kept": false,
+        "key": "3154",
+        "meaning": "unchanged exposure, exchange +0.12 to +0.55, more advanced",
+        "prune": {
+          "N": [
+            485,
+            450
+          ],
+          "Won": [
+            71,
+            62
+          ]
+        },
+        "prune_delta_pp": -0.861,
+        "train": {
+          "N": [
+            941,
+            957
+          ],
+          "Won": [
+            117,
+            140
+          ]
+        },
+        "train_delta_pp": 2.195,
+        "z": 0.9061
+      },
+      {
+        "kept": true,
+        "key": "3155",
+        "meaning": "unchanged exposure, exchange +0.12 to +0.55, preserves home row",
+        "prune": {
+          "N": [
+            885,
+            856
+          ],
+          "Won": [
+            130,
+            137
+          ]
+        },
+        "prune_delta_pp": 1.315,
+        "train": {
+          "N": [
+            1632,
+            1646
+          ],
+          "Won": [
+            260,
+            300
+          ]
+        },
+        "train_delta_pp": 2.295,
+        "z": 1.8824
+      },
+      {
+        "kept": true,
+        "key": "3156",
+        "meaning": "unchanged exposure, exchange +0.12 to +0.55, moves near promotion",
+        "prune": {
+          "N": [
+            365,
+            409
+          ],
+          "Won": [
+            97,
+            131
+          ]
+        },
+        "prune_delta_pp": 5.454,
+        "train": {
+          "N": [
+            726,
+            738
+          ],
+          "Won": [
+            164,
+            213
+          ]
+        },
+        "train_delta_pp": 6.272,
+        "z": 3.2309
+      },
+      {
+        "kept": true,
+        "key": "3161",
+        "meaning": "unchanged exposure, exchange at least +0.55, leaves home row",
+        "prune": {
+          "N": [
+            1490,
+            1550
+          ],
+          "Won": [
+            149,
+            194
+          ]
+        },
+        "prune_delta_pp": 2.516,
+        "train": {
+          "N": [
+            3073,
+            3069
+          ],
+          "Won": [
+            333,
+            428
+          ]
+        },
+        "train_delta_pp": 3.11,
+        "z": 4.2762
+      },
+      {
+        "kept": true,
+        "key": "3162",
+        "meaning": "unchanged exposure, exchange at least +0.55, less advanced",
+        "prune": {
+          "N": [
+            726,
+            702
+          ],
+          "Won": [
+            90,
+            102
+          ]
+        },
+        "prune_delta_pp": 2.133,
+        "train": {
+          "N": [
+            1425,
+            1456
+          ],
+          "Won": [
+            173,
+            211
+          ]
+        },
+        "train_delta_pp": 2.351,
+        "z": 2.1964
+      },
+      {
+        "kept": true,
+        "key": "3163",
+        "meaning": "unchanged exposure, exchange at least +0.55, similar ranks",
+        "prune": {
+          "N": [
+            5638,
+            5583
+          ],
+          "Won": [
+            462,
+            774
+          ]
+        },
+        "prune_delta_pp": 5.669,
+        "train": {
+          "N": [
+            11005,
+            11233
+          ],
+          "Won": [
+            938,
+            1436
+          ]
+        },
+        "train_delta_pp": 4.26,
+        "z": 13.9445
+      },
+      {
+        "kept": true,
+        "key": "3164",
+        "meaning": "unchanged exposure, exchange at least +0.55, more advanced",
+        "prune": {
+          "N": [
+            1341,
+            1276
+          ],
+          "Won": [
+            128,
+            196
+          ]
+        },
+        "prune_delta_pp": 5.815,
+        "train": {
+          "N": [
+            2566,
+            2635
+          ],
+          "Won": [
+            232,
+            362
+          ]
+        },
+        "train_delta_pp": 4.697,
+        "z": 6.9396
+      },
+      {
+        "kept": true,
+        "key": "3165",
+        "meaning": "unchanged exposure, exchange at least +0.55, preserves home row",
+        "prune": {
+          "N": [
+            2763,
+            2752
+          ],
+          "Won": [
+            243,
+            384
+          ]
+        },
+        "prune_delta_pp": 5.159,
+        "train": {
+          "N": [
+            5474,
+            5387
+          ],
+          "Won": [
+            461,
+            710
+          ]
+        },
+        "train_delta_pp": 4.758,
+        "z": 10.0173
+      },
+      {
+        "kept": true,
+        "key": "3166",
+        "meaning": "unchanged exposure, exchange at least +0.55, moves near promotion",
+        "prune": {
+          "N": [
+            2100,
+            2005
+          ],
+          "Won": [
+            482,
+            508
+          ]
+        },
+        "prune_delta_pp": 2.384,
+        "train": {
+          "N": [
+            4171,
+            4284
+          ],
+          "Won": [
+            879,
+            1111
+          ]
+        },
+        "train_delta_pp": 4.86,
+        "z": 5.322
+      }
+    ],
+    "provisional": 35,
+    "pruned": 17
+  },
+  "solo": {
+    "contexts": 143,
+    "kept": 17,
+    "lessons": [
+      {
+        "kept": false,
+        "key": "2063",
+        "meaning": "adds exposure, exchange at least +0.55, similar ranks",
+        "prune": {
+          "N": [
+            98,
+            111
+          ],
+          "Won": [
+            12,
+            13
+          ]
+        },
+        "prune_delta_pp": -0.533,
+        "train": {
+          "N": [
+            201,
+            213
+          ],
+          "Won": [
+            20,
+            29
+          ]
+        },
+        "train_delta_pp": 3.665,
+        "z": 0.8713
+      },
+      {
+        "kept": false,
+        "key": "2110",
+        "meaning": "unchanged exposure, exchange \u22120.55 to \u22120.12, gives up near-promotion",
+        "prune": {
+          "N": [
+            217,
+            183
+          ],
+          "Won": [
+            69,
+            46
+          ]
+        },
+        "prune_delta_pp": -6.661,
+        "train": {
+          "N": [
+            385,
+            444
+          ],
+          "Won": [
+            108,
+            142
+          ]
+        },
+        "train_delta_pp": 3.93,
+        "z": 0.2232
+      },
+      {
+        "kept": false,
+        "key": "2114",
+        "meaning": "unchanged exposure, exchange \u22120.55 to \u22120.12, more advanced",
+        "prune": {
+          "N": [
+            105,
+            110
+          ],
+          "Won": [
+            21,
+            21
+          ]
+        },
+        "prune_delta_pp": -0.909,
+        "train": {
+          "N": [
+            222,
+            226
+          ],
+          "Won": [
+            35,
+            38
+          ]
+        },
+        "train_delta_pp": 1.048,
+        "z": 0.1476
+      },
+      {
+        "kept": false,
+        "key": "2116",
+        "meaning": "unchanged exposure, exchange \u22120.55 to \u22120.12, moves near promotion",
+        "prune": {
+          "N": [
+            73,
+            64
+          ],
+          "Won": [
+            22,
+            16
+          ]
+        },
+        "prune_delta_pp": -5.137,
+        "train": {
+          "N": [
+            146,
+            141
+          ],
+          "Won": [
+            40,
+            44
+          ]
+        },
+        "train_delta_pp": 3.808,
+        "z": 0.2177
+      },
+      {
+        "kept": false,
+        "key": "2120",
+        "meaning": "unchanged exposure, exchange \u22120.12 to \u22120.015, gives up near-promotion",
+        "prune": {
+          "N": [
+            75,
+            79
+          ],
+          "Won": [
+            11,
+            17
+          ]
+        },
+        "prune_delta_pp": 6.852,
+        "train": {
+          "N": [
+            144,
+            158
+          ],
+          "Won": [
+            28,
+            31
+          ]
+        },
+        "train_delta_pp": 0.176,
+        "z": 0.6639
+      },
+      {
+        "kept": true,
+        "key": "2122",
+        "meaning": "unchanged exposure, exchange \u22120.12 to \u22120.015, less advanced",
+        "prune": {
+          "N": [
+            446,
+            471
+          ],
+          "Won": [
+            60,
+            68
+          ]
+        },
+        "prune_delta_pp": 0.984,
+        "train": {
+          "N": [
+            922,
+            962
+          ],
+          "Won": [
+            109,
+            149
+          ]
+        },
+        "train_delta_pp": 3.666,
+        "z": 2.1407
+      },
+      {
+        "kept": false,
+        "key": "2124",
+        "meaning": "unchanged exposure, exchange \u22120.12 to \u22120.015, more advanced",
+        "prune": {
+          "N": [
+            181,
+            195
+          ],
+          "Won": [
+            44,
+            34
+          ]
+        },
+        "prune_delta_pp": -6.873,
+        "train": {
+          "N": [
+            394,
+            399
+          ],
+          "Won": [
+            74,
+            75
+          ]
+        },
+        "train_delta_pp": 0.015,
+        "z": -0.9384
+      },
+      {
+        "kept": true,
+        "key": "2125",
+        "meaning": "unchanged exposure, exchange \u22120.12 to \u22120.015, preserves home row",
+        "prune": {
+          "N": [
+            235,
+            186
+          ],
+          "Won": [
+            31,
+            36
+          ]
+        },
+        "prune_delta_pp": 6.163,
+        "train": {
+          "N": [
+            467,
+            470
+          ],
+          "Won": [
+            76,
+            85
+          ]
+        },
+        "train_delta_pp": 1.811,
+        "z": 1.578
+      },
+      {
+        "kept": false,
+        "key": "2130",
+        "meaning": "unchanged exposure, exchange within \u00b10.015, gives up near-promotion",
+        "prune": {
+          "N": [
+            224,
+            224
+          ],
+          "Won": [
+            32,
+            37
+          ]
+        },
+        "prune_delta_pp": 2.232,
+        "train": {
+          "N": [
+            421,
+            469
+          ],
+          "Won": [
+            58,
+            75
+          ]
+        },
+        "train_delta_pp": 2.215,
+        "z": 1.1273
+      },
+      {
+        "kept": false,
+        "key": "2133",
+        "meaning": "unchanged exposure, exchange within \u00b10.015, similar ranks",
+        "prune": {
+          "N": [
+            8085,
+            8213
+          ],
+          "Won": [
+            991,
+            1051
+          ]
+        },
+        "prune_delta_pp": 0.54,
+        "train": {
+          "N": [
+            16385,
+            16307
+          ],
+          "Won": [
+            2024,
+            2017
+          ]
+        },
+        "train_delta_pp": 0.016,
+        "z": 0.6411
+      },
+      {
+        "kept": true,
+        "key": "2134",
+        "meaning": "unchanged exposure, exchange within \u00b10.015, more advanced",
+        "prune": {
+          "N": [
+            904,
+            923
+          ],
+          "Won": [
+            144,
+            152
+          ]
+        },
+        "prune_delta_pp": 0.539,
+        "train": {
+          "N": [
+            1832,
+            1897
+          ],
+          "Won": [
+            283,
+            344
+          ]
+        },
+        "train_delta_pp": 2.686,
+        "z": 1.9844
+      },
+      {
+        "kept": true,
+        "key": "2135",
+        "meaning": "unchanged exposure, exchange within \u00b10.015, preserves home row",
+        "prune": {
+          "N": [
+            1484,
+            1501
+          ],
+          "Won": [
+            190,
+            211
+          ]
+        },
+        "prune_delta_pp": 1.254,
+        "train": {
+          "N": [
+            2836,
+            2928
+          ],
+          "Won": [
+            370,
+            423
+          ]
+        },
+        "train_delta_pp": 1.4,
+        "z": 1.8415
+      },
+      {
+        "kept": false,
+        "key": "2136",
+        "meaning": "unchanged exposure, exchange within \u00b10.015, moves near promotion",
+        "prune": {
+          "N": [
+            154,
+            205
+          ],
+          "Won": [
+            33,
+            47
+          ]
+        },
+        "prune_delta_pp": 1.498,
+        "train": {
+          "N": [
+            350,
+            317
+          ],
+          "Won": [
+            75,
+            76
+          ]
+        },
+        "train_delta_pp": 2.546,
+        "z": 0.8184
+      },
+      {
+        "kept": true,
+        "key": "2143",
+        "meaning": "unchanged exposure, exchange +0.015 to +0.12, similar ranks",
+        "prune": {
+          "N": [
+            2054,
+            2131
+          ],
+          "Won": [
+            269,
+            322
+          ]
+        },
+        "prune_delta_pp": 2.014,
+        "train": {
+          "N": [
+            4125,
+            4252
+          ],
+          "Won": [
+            587,
+            624
+          ]
+        },
+        "train_delta_pp": 0.445,
+        "z": 1.5462
+      },
+      {
+        "kept": false,
+        "key": "2144",
+        "meaning": "unchanged exposure, exchange +0.015 to +0.12, more advanced",
+        "prune": {
+          "N": [
+            201,
+            199
+          ],
+          "Won": [
+            34,
+            38
+          ]
+        },
+        "prune_delta_pp": 2.18,
+        "train": {
+          "N": [
+            425,
+            437
+          ],
+          "Won": [
+            67,
+            77
+          ]
+        },
+        "train_delta_pp": 1.855,
+        "z": 0.9184
+      },
+      {
+        "kept": false,
+        "key": "2151",
+        "meaning": "unchanged exposure, exchange +0.12 to +0.55, leaves home row",
+        "prune": {
+          "N": [
+            584,
+            547
+          ],
+          "Won": [
+            98,
+            86
+          ]
+        },
+        "prune_delta_pp": -1.059,
+        "train": {
+          "N": [
+            1154,
+            1209
+          ],
+          "Won": [
+            200,
+            219
+          ]
+        },
+        "train_delta_pp": 0.783,
+        "z": 0.1743
+      },
+      {
+        "kept": false,
+        "key": "2154",
+        "meaning": "unchanged exposure, exchange +0.12 to +0.55, more advanced",
+        "prune": {
+          "N": [
+            69,
+            86
+          ],
+          "Won": [
+            14,
+            18
+          ]
+        },
+        "prune_delta_pp": 0.64,
+        "train": {
+          "N": [
+            150,
+            168
+          ],
+          "Won": [
+            24,
+            39
+          ]
+        },
+        "train_delta_pp": 7.214,
+        "z": 1.3776
+      },
+      {
+        "kept": false,
+        "key": "2155",
+        "meaning": "unchanged exposure, exchange +0.12 to +0.55, preserves home row",
+        "prune": {
+          "N": [
+            117,
+            117
+          ],
+          "Won": [
+            21,
+            20
+          ]
+        },
+        "prune_delta_pp": -0.855,
+        "train": {
+          "N": [
+            238,
+            224
+          ],
+          "Won": [
+            42,
+            58
+          ]
+        },
+        "train_delta_pp": 8.246,
+        "z": 1.6824
+      },
+      {
+        "kept": true,
+        "key": "2156",
+        "meaning": "unchanged exposure, exchange +0.12 to +0.55, moves near promotion",
+        "prune": {
+          "N": [
+            131,
+            136
+          ],
+          "Won": [
+            45,
+            55
+          ]
+        },
+        "prune_delta_pp": 6.09,
+        "train": {
+          "N": [
+            242,
+            240
+          ],
+          "Won": [
+            70,
+            87
+          ]
+        },
+        "train_delta_pp": 7.324,
+        "z": 1.9988
+      },
+      {
+        "kept": false,
+        "key": "2160",
+        "meaning": "unchanged exposure, exchange at least +0.55, gives up near-promotion",
+        "prune": {
+          "N": [
+            61,
+            69
+          ],
+          "Won": [
+            8,
+            10
+          ]
+        },
+        "prune_delta_pp": 1.378,
+        "train": {
+          "N": [
+            132,
+            147
+          ],
+          "Won": [
+            19,
+            25
+          ]
+        },
+        "train_delta_pp": 2.613,
+        "z": 0.6233
+      },
+      {
+        "kept": false,
+        "key": "2161",
+        "meaning": "unchanged exposure, exchange at least +0.55, leaves home row",
+        "prune": {
+          "N": [
+            653,
+            683
+          ],
+          "Won": [
+            77,
+            77
+          ]
+        },
+        "prune_delta_pp": -0.518,
+        "train": {
+          "N": [
+            1374,
+            1293
+          ],
+          "Won": [
+            166,
+            197
+          ]
+        },
+        "train_delta_pp": 3.154,
+        "z": 1.7716
+      },
+      {
+        "kept": false,
+        "key": "2162",
+        "meaning": "unchanged exposure, exchange at least +0.55, less advanced",
+        "prune": {
+          "N": [
+            411,
+            382
+          ],
+          "Won": [
+            43,
+            47
+          ]
+        },
+        "prune_delta_pp": 1.841,
+        "train": {
+          "N": [
+            857,
+            851
+          ],
+          "Won": [
+            94,
+            109
+          ]
+        },
+        "train_delta_pp": 1.84,
+        "z": 1.4364
+      },
+      {
+        "kept": true,
+        "key": "2163",
+        "meaning": "unchanged exposure, exchange at least +0.55, similar ranks",
+        "prune": {
+          "N": [
+            1889,
+            1882
+          ],
+          "Won": [
+            178,
+            274
+          ]
+        },
+        "prune_delta_pp": 5.136,
+        "train": {
+          "N": [
+            3689,
+            3741
+          ],
+          "Won": [
+            311,
+            467
+          ]
+        },
+        "train_delta_pp": 4.053,
+        "z": 7.4664
+      },
+      {
+        "kept": true,
+        "key": "2164",
+        "meaning": "unchanged exposure, exchange at least +0.55, more advanced",
+        "prune": {
+          "N": [
+            199,
+            182
+          ],
+          "Won": [
+            25,
+            41
+          ]
+        },
+        "prune_delta_pp": 9.965,
+        "train": {
+          "N": [
+            410,
+            435
+          ],
+          "Won": [
+            50,
+            69
+          ]
+        },
+        "train_delta_pp": 3.667,
+        "z": 2.6963
+      },
+      {
+        "kept": true,
+        "key": "2165",
+        "meaning": "unchanged exposure, exchange at least +0.55, preserves home row",
+        "prune": {
+          "N": [
+            339,
+            311
+          ],
+          "Won": [
+            30,
+            37
+          ]
+        },
+        "prune_delta_pp": 3.048,
+        "train": {
+          "N": [
+            671,
+            622
+          ],
+          "Won": [
+            50,
+            78
+          ]
+        },
+        "train_delta_pp": 5.089,
+        "z": 3.2285
+      },
+      {
+        "kept": true,
+        "key": "2166",
+        "meaning": "unchanged exposure, exchange at least +0.55, moves near promotion",
+        "prune": {
+          "N": [
+            944,
+            881
+          ],
+          "Won": [
+            260,
+            254
+          ]
+        },
+        "prune_delta_pp": 1.289,
+        "train": {
+          "N": [
+            1903,
+            1953
+          ],
+          "Won": [
+            461,
+            547
+          ]
+        },
+        "train_delta_pp": 3.783,
+        "z": 2.501
+      },
+      {
+        "kept": false,
+        "key": "2243",
+        "meaning": "avoids exposure, exchange +0.015 to +0.12, similar ranks",
+        "prune": {
+          "N": [
+            512,
+            464
+          ],
+          "Won": [
+            70,
+            62
+          ]
+        },
+        "prune_delta_pp": -0.31,
+        "train": {
+          "N": [
+            1000,
+            958
+          ],
+          "Won": [
+            114,
+            126
+          ]
+        },
+        "train_delta_pp": 1.752,
+        "z": 0.8555
+      },
+      {
+        "kept": false,
+        "key": "2251",
+        "meaning": "avoids exposure, exchange +0.12 to +0.55, leaves home row",
+        "prune": {
+          "N": [
+            342,
+            368
+          ],
+          "Won": [
+            42,
+            38
+          ]
+        },
+        "prune_delta_pp": -1.955,
+        "train": {
+          "N": [
+            725,
+            713
+          ],
+          "Won": [
+            67,
+            73
+          ]
+        },
+        "train_delta_pp": 0.997,
+        "z": 0.0403
+      },
+      {
+        "kept": false,
+        "key": "2252",
+        "meaning": "avoids exposure, exchange +0.12 to +0.55, less advanced",
+        "prune": {
+          "N": [
+            88,
+            99
+          ],
+          "Won": [
+            9,
+            8
+          ]
+        },
+        "prune_delta_pp": -2.146,
+        "train": {
+          "N": [
+            220,
+            198
+          ],
+          "Won": [
+            11,
+            21
+          ]
+        },
+        "train_delta_pp": 5.606,
+        "z": 1.4742
+      },
+      {
+        "kept": true,
+        "key": "2253",
+        "meaning": "avoids exposure, exchange +0.12 to +0.55, similar ranks",
+        "prune": {
+          "N": [
+            323,
+            293
+          ],
+          "Won": [
+            35,
+            36
+          ]
+        },
+        "prune_delta_pp": 1.451,
+        "train": {
+          "N": [
+            632,
+            654
+          ],
+          "Won": [
+            68,
+            88
+          ]
+        },
+        "train_delta_pp": 2.696,
+        "z": 1.5528
+      },
+      {
+        "kept": false,
+        "key": "2260",
+        "meaning": "avoids exposure, exchange at least +0.55, gives up near-promotion",
+        "prune": {
+          "N": [
+            215,
+            211
+          ],
+          "Won": [
+            27,
+            32
+          ]
+        },
+        "prune_delta_pp": 2.608,
+        "train": {
+          "N": [
+            436,
+            434
+          ],
+          "Won": [
+            64,
+            67
+          ]
+        },
+        "train_delta_pp": 0.759,
+        "z": 0.6973
+      },
+      {
+        "kept": true,
+        "key": "2261",
+        "meaning": "avoids exposure, exchange at least +0.55, leaves home row",
+        "prune": {
+          "N": [
+            1493,
+            1413
+          ],
+          "Won": [
+            114,
+            169
+          ]
+        },
+        "prune_delta_pp": 4.325,
+        "train": {
+          "N": [
+            2850,
+            2961
+          ],
+          "Won": [
+            240,
+            379
+          ]
+        },
+        "train_delta_pp": 4.379,
+        "z": 6.7093
+      },
+      {
+        "kept": true,
+        "key": "2262",
+        "meaning": "avoids exposure, exchange at least +0.55, less advanced",
+        "prune": {
+          "N": [
+            744,
+            803
+          ],
+          "Won": [
+            61,
+            100
+          ]
+        },
+        "prune_delta_pp": 4.254,
+        "train": {
+          "N": [
+            1494,
+            1514
+          ],
+          "Won": [
+            130,
+            195
+          ]
+        },
+        "train_delta_pp": 4.178,
+        "z": 4.5875
+      },
+      {
+        "kept": true,
+        "key": "2263",
+        "meaning": "avoids exposure, exchange at least +0.55, similar ranks",
+        "prune": {
+          "N": [
+            2465,
+            2462
+          ],
+          "Won": [
+            146,
+            326
+          ]
+        },
+        "prune_delta_pp": 7.318,
+        "train": {
+          "N": [
+            5017,
+            5011
+          ],
+          "Won": [
+            346,
+            597
+          ]
+        },
+        "train_delta_pp": 5.017,
+        "z": 12.0654
+      },
+      {
+        "kept": true,
+        "key": "2264",
+        "meaning": "avoids exposure, exchange at least +0.55, more advanced",
+        "prune": {
+          "N": [
+            231,
+            195
+          ],
+          "Won": [
+            30,
+            36
+          ]
+        },
+        "prune_delta_pp": 5.475,
+        "train": {
+          "N": [
+            392,
+            367
+          ],
+          "Won": [
+            45,
+            73
+          ]
+        },
+        "train_delta_pp": 8.411,
+        "z": 3.4915
+      },
+      {
+        "kept": true,
+        "key": "2265",
+        "meaning": "avoids exposure, exchange at least +0.55, preserves home row",
+        "prune": {
+          "N": [
+            381,
+            408
+          ],
+          "Won": [
+            21,
+            39
+          ]
+        },
+        "prune_delta_pp": 4.047,
+        "train": {
+          "N": [
+            764,
+            780
+          ],
+          "Won": [
+            34,
+            80
+          ]
+        },
+        "train_delta_pp": 5.806,
+        "z": 4.7916
+      },
+      {
+        "kept": true,
+        "key": "2266",
+        "meaning": "avoids exposure, exchange at least +0.55, moves near promotion",
+        "prune": {
+          "N": [
+            194,
+            205
+          ],
+          "Won": [
+            32,
+            49
+          ]
+        },
+        "prune_delta_pp": 7.408,
+        "train": {
+          "N": [
+            383,
+            388
+          ],
+          "Won": [
+            61,
+            84
+          ]
+        },
+        "train_delta_pp": 5.723,
+        "z": 2.7336
+      }
+    ],
+    "provisional": 37,
+    "pruned": 20
+  },
+  "trust": {
+    "contexts": 97,
+    "kept": 11,
+    "lessons": [
+      {
+        "kept": false,
+        "key": "1011",
+        "meaning": "adds exposure, exchange \u22120.55 to \u22120.12, leaves home row",
+        "prune": {
+          "N": [
+            70,
+            70
+          ],
+          "Won": [
+            5,
+            3
+          ]
+        },
+        "prune_delta_pp": -2.857,
+        "train": {
+          "N": [
+            141,
+            131
+          ],
+          "Won": [
+            15,
+            14
+          ]
+        },
+        "train_delta_pp": 0.049,
+        "z": -0.3623
+      },
+      {
+        "kept": false,
+        "key": "1014",
+        "meaning": "adds exposure, exchange \u22120.55 to \u22120.12, more advanced",
+        "prune": {
+          "N": [
+            81,
+            71
+          ],
+          "Won": [
+            5,
+            3
+          ]
+        },
+        "prune_delta_pp": -1.947,
+        "train": {
+          "N": [
+            134,
+            144
+          ],
+          "Won": [
+            10,
+            14
+          ]
+        },
+        "train_delta_pp": 2.26,
+        "z": 0.3675
+      },
+      {
+        "kept": false,
+        "key": "1016",
+        "meaning": "adds exposure, exchange \u22120.55 to \u22120.12, moves near promotion",
+        "prune": {
+          "N": [
+            88,
+            87
+          ],
+          "Won": [
+            18,
+            19
+          ]
+        },
+        "prune_delta_pp": 1.385,
+        "train": {
+          "N": [
+            160,
+            133
+          ],
+          "Won": [
+            25,
+            24
+          ]
+        },
+        "train_delta_pp": 2.42,
+        "z": 0.6152
+      },
+      {
+        "kept": false,
+        "key": "1061",
+        "meaning": "adds exposure, exchange at least +0.55, leaves home row",
+        "prune": {
+          "N": [
+            77,
+            64
+          ],
+          "Won": [
+            8,
+            7
+          ]
+        },
+        "prune_delta_pp": 0.548,
+        "train": {
+          "N": [
+            154,
+            140
+          ],
+          "Won": [
+            15,
+            20
+          ]
+        },
+        "train_delta_pp": 4.545,
+        "z": 1.0699
+      },
+      {
+        "kept": true,
+        "key": "1063",
+        "meaning": "adds exposure, exchange at least +0.55, similar ranks",
+        "prune": {
+          "N": [
+            158,
+            160
+          ],
+          "Won": [
+            13,
+            20
+          ]
+        },
+        "prune_delta_pp": 4.272,
+        "train": {
+          "N": [
+            301,
+            313
+          ],
+          "Won": [
+            29,
+            44
+          ]
+        },
+        "train_delta_pp": 4.423,
+        "z": 2.1058
+      },
+      {
+        "kept": false,
+        "key": "1110",
+        "meaning": "unchanged exposure, exchange \u22120.55 to \u22120.12, gives up near-promotion",
+        "prune": {
+          "N": [
+            217,
+            183
+          ],
+          "Won": [
+            69,
+            46
+          ]
+        },
+        "prune_delta_pp": -6.661,
+        "train": {
+          "N": [
+            385,
+            444
+          ],
+          "Won": [
+            108,
+            142
+          ]
+        },
+        "train_delta_pp": 3.93,
+        "z": 0.2232
+      },
+      {
+        "kept": false,
+        "key": "1114",
+        "meaning": "unchanged exposure, exchange \u22120.55 to \u22120.12, more advanced",
+        "prune": {
+          "N": [
+            105,
+            110
+          ],
+          "Won": [
+            21,
+            21
+          ]
+        },
+        "prune_delta_pp": -0.909,
+        "train": {
+          "N": [
+            222,
+            226
+          ],
+          "Won": [
+            35,
+            38
+          ]
+        },
+        "train_delta_pp": 1.048,
+        "z": 0.1476
+      },
+      {
+        "kept": false,
+        "key": "1116",
+        "meaning": "unchanged exposure, exchange \u22120.55 to \u22120.12, moves near promotion",
+        "prune": {
+          "N": [
+            73,
+            64
+          ],
+          "Won": [
+            22,
+            16
+          ]
+        },
+        "prune_delta_pp": -5.137,
+        "train": {
+          "N": [
+            146,
+            141
+          ],
+          "Won": [
+            40,
+            44
+          ]
+        },
+        "train_delta_pp": 3.808,
+        "z": 0.2177
+      },
+      {
+        "kept": false,
+        "key": "1120",
+        "meaning": "unchanged exposure, exchange \u22120.12 to \u22120.015, gives up near-promotion",
+        "prune": {
+          "N": [
+            75,
+            79
+          ],
+          "Won": [
+            11,
+            17
+          ]
+        },
+        "prune_delta_pp": 6.852,
+        "train": {
+          "N": [
+            144,
+            158
+          ],
+          "Won": [
+            28,
+            31
+          ]
+        },
+        "train_delta_pp": 0.176,
+        "z": 0.6639
+      },
+      {
+        "kept": true,
+        "key": "1122",
+        "meaning": "unchanged exposure, exchange \u22120.12 to \u22120.015, less advanced",
+        "prune": {
+          "N": [
+            446,
+            471
+          ],
+          "Won": [
+            60,
+            68
+          ]
+        },
+        "prune_delta_pp": 0.984,
+        "train": {
+          "N": [
+            922,
+            962
+          ],
+          "Won": [
+            109,
+            149
+          ]
+        },
+        "train_delta_pp": 3.666,
+        "z": 2.1407
+      },
+      {
+        "kept": false,
+        "key": "1124",
+        "meaning": "unchanged exposure, exchange \u22120.12 to \u22120.015, more advanced",
+        "prune": {
+          "N": [
+            181,
+            195
+          ],
+          "Won": [
+            44,
+            34
+          ]
+        },
+        "prune_delta_pp": -6.873,
+        "train": {
+          "N": [
+            394,
+            399
+          ],
+          "Won": [
+            74,
+            75
+          ]
+        },
+        "train_delta_pp": 0.015,
+        "z": -0.9384
+      },
+      {
+        "kept": true,
+        "key": "1125",
+        "meaning": "unchanged exposure, exchange \u22120.12 to \u22120.015, preserves home row",
+        "prune": {
+          "N": [
+            235,
+            186
+          ],
+          "Won": [
+            31,
+            36
+          ]
+        },
+        "prune_delta_pp": 6.163,
+        "train": {
+          "N": [
+            467,
+            470
+          ],
+          "Won": [
+            76,
+            85
+          ]
+        },
+        "train_delta_pp": 1.811,
+        "z": 1.578
+      },
+      {
+        "kept": false,
+        "key": "1130",
+        "meaning": "unchanged exposure, exchange within \u00b10.015, gives up near-promotion",
+        "prune": {
+          "N": [
+            224,
+            224
+          ],
+          "Won": [
+            32,
+            37
+          ]
+        },
+        "prune_delta_pp": 2.232,
+        "train": {
+          "N": [
+            421,
+            469
+          ],
+          "Won": [
+            58,
+            75
+          ]
+        },
+        "train_delta_pp": 2.215,
+        "z": 1.1273
+      },
+      {
+        "kept": false,
+        "key": "1133",
+        "meaning": "unchanged exposure, exchange within \u00b10.015, similar ranks",
+        "prune": {
+          "N": [
+            8085,
+            8213
+          ],
+          "Won": [
+            991,
+            1051
+          ]
+        },
+        "prune_delta_pp": 0.54,
+        "train": {
+          "N": [
+            16385,
+            16307
+          ],
+          "Won": [
+            2024,
+            2017
+          ]
+        },
+        "train_delta_pp": 0.016,
+        "z": 0.6411
+      },
+      {
+        "kept": true,
+        "key": "1134",
+        "meaning": "unchanged exposure, exchange within \u00b10.015, more advanced",
+        "prune": {
+          "N": [
+            904,
+            923
+          ],
+          "Won": [
+            144,
+            152
+          ]
+        },
+        "prune_delta_pp": 0.539,
+        "train": {
+          "N": [
+            1832,
+            1897
+          ],
+          "Won": [
+            283,
+            344
+          ]
+        },
+        "train_delta_pp": 2.686,
+        "z": 1.9844
+      },
+      {
+        "kept": true,
+        "key": "1135",
+        "meaning": "unchanged exposure, exchange within \u00b10.015, preserves home row",
+        "prune": {
+          "N": [
+            1484,
+            1501
+          ],
+          "Won": [
+            190,
+            211
+          ]
+        },
+        "prune_delta_pp": 1.254,
+        "train": {
+          "N": [
+            2836,
+            2928
+          ],
+          "Won": [
+            370,
+            423
+          ]
+        },
+        "train_delta_pp": 1.4,
+        "z": 1.8415
+      },
+      {
+        "kept": false,
+        "key": "1136",
+        "meaning": "unchanged exposure, exchange within \u00b10.015, moves near promotion",
+        "prune": {
+          "N": [
+            154,
+            205
+          ],
+          "Won": [
+            33,
+            47
+          ]
+        },
+        "prune_delta_pp": 1.498,
+        "train": {
+          "N": [
+            350,
+            317
+          ],
+          "Won": [
+            75,
+            76
+          ]
+        },
+        "train_delta_pp": 2.546,
+        "z": 0.8184
+      },
+      {
+        "kept": true,
+        "key": "1143",
+        "meaning": "unchanged exposure, exchange +0.015 to +0.12, similar ranks",
+        "prune": {
+          "N": [
+            2054,
+            2131
+          ],
+          "Won": [
+            269,
+            322
+          ]
+        },
+        "prune_delta_pp": 2.014,
+        "train": {
+          "N": [
+            4125,
+            4252
+          ],
+          "Won": [
+            587,
+            624
+          ]
+        },
+        "train_delta_pp": 0.445,
+        "z": 1.5462
+      },
+      {
+        "kept": false,
+        "key": "1144",
+        "meaning": "unchanged exposure, exchange +0.015 to +0.12, more advanced",
+        "prune": {
+          "N": [
+            201,
+            199
+          ],
+          "Won": [
+            34,
+            38
+          ]
+        },
+        "prune_delta_pp": 2.18,
+        "train": {
+          "N": [
+            425,
+            437
+          ],
+          "Won": [
+            67,
+            77
+          ]
+        },
+        "train_delta_pp": 1.855,
+        "z": 0.9184
+      },
+      {
+        "kept": false,
+        "key": "1151",
+        "meaning": "unchanged exposure, exchange +0.12 to +0.55, leaves home row",
+        "prune": {
+          "N": [
+            584,
+            547
+          ],
+          "Won": [
+            98,
+            86
+          ]
+        },
+        "prune_delta_pp": -1.059,
+        "train": {
+          "N": [
+            1154,
+            1209
+          ],
+          "Won": [
+            200,
+            219
+          ]
+        },
+        "train_delta_pp": 0.783,
+        "z": 0.1743
+      },
+      {
+        "kept": false,
+        "key": "1154",
+        "meaning": "unchanged exposure, exchange +0.12 to +0.55, more advanced",
+        "prune": {
+          "N": [
+            69,
+            86
+          ],
+          "Won": [
+            14,
+            18
+          ]
+        },
+        "prune_delta_pp": 0.64,
+        "train": {
+          "N": [
+            150,
+            168
+          ],
+          "Won": [
+            24,
+            39
+          ]
+        },
+        "train_delta_pp": 7.214,
+        "z": 1.3776
+      },
+      {
+        "kept": false,
+        "key": "1155",
+        "meaning": "unchanged exposure, exchange +0.12 to +0.55, preserves home row",
+        "prune": {
+          "N": [
+            117,
+            117
+          ],
+          "Won": [
+            21,
+            20
+          ]
+        },
+        "prune_delta_pp": -0.855,
+        "train": {
+          "N": [
+            238,
+            224
+          ],
+          "Won": [
+            42,
+            58
+          ]
+        },
+        "train_delta_pp": 8.246,
+        "z": 1.6824
+      },
+      {
+        "kept": true,
+        "key": "1156",
+        "meaning": "unchanged exposure, exchange +0.12 to +0.55, moves near promotion",
+        "prune": {
+          "N": [
+            131,
+            136
+          ],
+          "Won": [
+            45,
+            55
+          ]
+        },
+        "prune_delta_pp": 6.09,
+        "train": {
+          "N": [
+            242,
+            240
+          ],
+          "Won": [
+            70,
+            87
+          ]
+        },
+        "train_delta_pp": 7.324,
+        "z": 1.9988
+      },
+      {
+        "kept": false,
+        "key": "1160",
+        "meaning": "unchanged exposure, exchange at least +0.55, gives up near-promotion",
+        "prune": {
+          "N": [
+            61,
+            69
+          ],
+          "Won": [
+            8,
+            10
+          ]
+        },
+        "prune_delta_pp": 1.378,
+        "train": {
+          "N": [
+            132,
+            147
+          ],
+          "Won": [
+            19,
+            25
+          ]
+        },
+        "train_delta_pp": 2.613,
+        "z": 0.6233
+      },
+      {
+        "kept": false,
+        "key": "1161",
+        "meaning": "unchanged exposure, exchange at least +0.55, leaves home row",
+        "prune": {
+          "N": [
+            653,
+            683
+          ],
+          "Won": [
+            77,
+            77
+          ]
+        },
+        "prune_delta_pp": -0.518,
+        "train": {
+          "N": [
+            1374,
+            1293
+          ],
+          "Won": [
+            166,
+            197
+          ]
+        },
+        "train_delta_pp": 3.154,
+        "z": 1.7716
+      },
+      {
+        "kept": false,
+        "key": "1162",
+        "meaning": "unchanged exposure, exchange at least +0.55, less advanced",
+        "prune": {
+          "N": [
+            411,
+            382
+          ],
+          "Won": [
+            43,
+            47
+          ]
+        },
+        "prune_delta_pp": 1.841,
+        "train": {
+          "N": [
+            857,
+            851
+          ],
+          "Won": [
+            94,
+            109
+          ]
+        },
+        "train_delta_pp": 1.84,
+        "z": 1.4364
+      },
+      {
+        "kept": true,
+        "key": "1163",
+        "meaning": "unchanged exposure, exchange at least +0.55, similar ranks",
+        "prune": {
+          "N": [
+            1889,
+            1882
+          ],
+          "Won": [
+            178,
+            274
+          ]
+        },
+        "prune_delta_pp": 5.136,
+        "train": {
+          "N": [
+            3689,
+            3741
+          ],
+          "Won": [
+            311,
+            467
+          ]
+        },
+        "train_delta_pp": 4.053,
+        "z": 7.4664
+      },
+      {
+        "kept": true,
+        "key": "1164",
+        "meaning": "unchanged exposure, exchange at least +0.55, more advanced",
+        "prune": {
+          "N": [
+            199,
+            182
+          ],
+          "Won": [
+            25,
+            41
+          ]
+        },
+        "prune_delta_pp": 9.965,
+        "train": {
+          "N": [
+            410,
+            435
+          ],
+          "Won": [
+            50,
+            69
+          ]
+        },
+        "train_delta_pp": 3.667,
+        "z": 2.6963
+      },
+      {
+        "kept": true,
+        "key": "1165",
+        "meaning": "unchanged exposure, exchange at least +0.55, preserves home row",
+        "prune": {
+          "N": [
+            339,
+            311
+          ],
+          "Won": [
+            30,
+            37
+          ]
+        },
+        "prune_delta_pp": 3.048,
+        "train": {
+          "N": [
+            671,
+            622
+          ],
+          "Won": [
+            50,
+            78
+          ]
+        },
+        "train_delta_pp": 5.089,
+        "z": 3.2285
+      },
+      {
+        "kept": true,
+        "key": "1166",
+        "meaning": "unchanged exposure, exchange at least +0.55, moves near promotion",
+        "prune": {
+          "N": [
+            944,
+            881
+          ],
+          "Won": [
+            260,
+            254
+          ]
+        },
+        "prune_delta_pp": 1.289,
+        "train": {
+          "N": [
+            1903,
+            1953
+          ],
+          "Won": [
+            461,
+            547
+          ]
+        },
+        "train_delta_pp": 3.783,
+        "z": 2.501
+      }
+    ],
+    "provisional": 30,
+    "pruned": 19
+  }
+}

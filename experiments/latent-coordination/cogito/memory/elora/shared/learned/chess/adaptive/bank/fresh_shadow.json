@@ -1,0 +1,14 @@
+{
+  "learned": {
+    "sampled_stops": 256,
+    "incomplete": 152,
+    "complete": 104,
+    "changed": 30,
+    "improved": 3,
+    "worse": 0,
+    "same_estimate": 101,
+    "additional_nodes": 6755080,
+    "wasted_nodes": 3997619,
+    "mean_gain_counting_timeouts_as_zero": 0.00209375
+  }
+}

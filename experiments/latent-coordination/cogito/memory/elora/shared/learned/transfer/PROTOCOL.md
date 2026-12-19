@@ -1,0 +1,9 @@
+# Does playing other games improve a frozen reader?
+
+Play 10,000 training games each of chess, English checkers, hidden fleets and four in a row. Create separate extensions of 30,000 additional chess games and 30,000 additional checkers games for equal-game controls. Use fixed, disjoint training and test seeds, both seats for every test seed, and no evaluation feedback. Play 5,000 paired test seeds for chess and 5,000 for checkers, each in both seats, against the same 50/50 reference.
+
+Each player can choose between taking the immediate move and using a planning heuristic. When the two moves differ, choose by a fair coin during collection. Record the first such decision per side in each of nine contexts per game. Context combines early, middle or late stage with the last scoring event (neither, own, opponent with precedence). Score the decision by actual final loss, draw or win for that side. Keep cap stops separate and give them half a point. There is no claim that a single decision caused its game's result.
+
+Read Memoria's smoothed expected points for each action in each context. Compare immediate and planned moves with a logistic choice at fixed temperature 0.05 game points. All readers have exactly the same two candidate moves. The pooled reader never sees a game ID. Preserve source counts, form one shared pair of action banks and pin all snapshots. Use full groups of twelve observations per action as required by the writer. Disclose any tail.
+
+Compare no memory, own 10,000, other games only, all four games (40,000), and own 40,000. Require the pooled reader to improve against both own-only references on a given target for positive transfer. Pair by seed, average the two seats, and report simultaneous intervals using 2.52 standard errors for four primary comparisons. Treat other comparisons as descriptive. These lightweight players test transfer of decisions between heuristics. They do not run the separate deep chess search.

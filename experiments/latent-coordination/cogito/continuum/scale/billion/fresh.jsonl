@@ -1,0 +1,96 @@
+{"group":"familiar","text":"well my soldering iron is on the cutting mat","op":"locate","subject":"soldering iron","object":"cutting mat","extra":"on"}
+{"group":"familiar","text":"the calfskin wallet is underneath the hymn book","op":"locate","subject":"calfskin wallet","object":"hymn book","extra":"under"}
+{"group":"familiar","text":"claudine hid the spare faucet behind the washbasin","op":"locate","subject":"spare faucet","object":"washbasin","extra":"behind"}
+{"group":"familiar","text":"remember that the propane cylinders are outside the boathouse","op":"locate","subject":"propane cylinders","object":"boathouse","extra":"outside"}
+{"group":"familiar","text":"olga owns the cedar chest","op":"has","subject":"olga","object":"cedar chest"}
+{"group":"familiar","text":"the juggling pins are with elton","op":"has","subject":"elton","object":"juggling pins"}
+{"group":"familiar","text":"frida loaned the garment steamer to wilbur on tuesday","op":"give","subject":"frida","object":"garment steamer","extra":"wilbur","time":"on tuesday"}
+{"group":"familiar","text":"i am going to hand bruno the rehearsal schedule tonight","op":"plan","subject":"i","object":"rehearsal schedule","extra":"bruno","time":"tonight"}
+{"group":"familiar","text":"melvin is pearl's husband","op":"relation","subject":"melvin","object":"pearl","extra":"husband"}
+{"group":"familiar","text":"where can we find the postage scale","op":"where","subject":"postage scale"}
+{"group":"familiar","text":"who did sylvia lend the cake stand to","op":"who","subject":"cake stand"}
+{"group":"familiar","text":"what is eunice holding","op":"what","subject":"eunice"}
+{"group":"familiar","text":"why are the hay bales against the fence","op":"why","subject":"hay bales"}
+{"group":"familiar","text":"show me the history of the camping stove","op":"history","subject":"camping stove"}
+{"group":"familiar","text":"forget about the navy duffel","op":"forget","subject":"navy duffel"}
+{"group":"familiar","text":"okay please undo the last change","op":"undo"}
+{"group":"paraphrase","text":"there's a dented watering can beside the compost bin","op":"locate","subject":"dented watering can","object":"compost bin","extra":"beside"}
+{"group":"paraphrase","text":"we stashed the spare oar behind the paddle boards","op":"locate","subject":"spare oar","object":"paddle boards","extra":"behind"}
+{"group":"paraphrase","text":"i can see the wind chimes above the back gate","op":"locate","subject":"wind chimes","object":"back gate","extra":"above"}
+{"group":"paraphrase","text":"the crimson banner hangs over the ticket booth","op":"locate","subject":"crimson banner","object":"ticket booth","extra":"over"}
+{"group":"paraphrase","text":"my embroidery hoop rests against the yarn basket","op":"locate","subject":"embroidery hoop","object":"yarn basket","extra":"against"}
+{"group":"paraphrase","text":"the velvet cape belongs to darcy","op":"has","subject":"darcy","object":"velvet cape"}
+{"group":"paraphrase","text":"lester is the owner of the pottery wheel","op":"has","subject":"lester","object":"pottery wheel"}
+{"group":"paraphrase","text":"the ice skates are in the possession of nora","op":"has","subject":"nora","object":"ice skates"}
+{"group":"paraphrase","text":"iris handed off the relay baton to otis","op":"give","subject":"iris","object":"relay baton","extra":"otis"}
+{"group":"paraphrase","text":"gordon received the firewood from ines this afternoon","op":"give","subject":"ines","object":"firewood","extra":"gordon","time":"this afternoon"}
+{"group":"paraphrase","text":"helen mailed doug the original deed yesterday","op":"give","subject":"helen","object":"original deed","extra":"doug","time":"yesterday"}
+{"group":"paraphrase","text":"i am due to send the thank you cards to renata next monday","op":"plan","subject":"i","object":"thank you cards","extra":"renata","time":"next monday"}
+{"group":"paraphrase","text":"tomorrow dennis is set to return the bass drum to katya","op":"plan","subject":"dennis","object":"bass drum","extra":"katya","time":"tomorrow"}
+{"group":"paraphrase","text":"the name of my roommate is ezra","op":"relation","subject":"ezra","object":"i","extra":"roommate"}
+{"group":"paraphrase","text":"in case you're wondering zelda is the mother of otto","op":"relation","subject":"zelda","object":"otto","extra":"mother"}
+{"group":"paraphrase","text":"which spot did i store my ice axe in","op":"where","subject":"ice axe"}
+{"group":"paraphrase","text":"can you remind me of the location of the music stand","op":"where","subject":"music stand"}
+{"group":"paraphrase","text":"where exactly have we stashed the lantern fuel","op":"where","subject":"lantern fuel"}
+{"group":"paraphrase","text":"who is the current owner of the yellow kayak","op":"who","subject":"yellow kayak"}
+{"group":"paraphrase","text":"give me the name of arnold's partner","op":"who","subject":"arnold","extra":"partner"}
+{"group":"paraphrase","text":"what items are inside the oak cabinet","op":"what","subject":"oak cabinet"}
+{"group":"paraphrase","text":"what belongings does daphne have with her","op":"what","subject":"daphne"}
+{"group":"paraphrase","text":"could you trace the past locations of the dress form","op":"history","subject":"dress form"}
+{"group":"paraphrase","text":"please clear the entry for my library number","op":"forget","subject":"library number"}
+{"group":"correction","text":"the jigsaw is under the work table no make that under the tool cart","op":"locate","subject":"jigsaw","object":"tool cart","extra":"under"}
+{"group":"correction","text":"my vest is in the cedar closet sorry i meant my waistcoat is in the cedar closet","op":"locate","subject":"waistcoat","object":"cedar closet","extra":"in"}
+{"group":"correction","text":"the clarinet is beside the amp wait no behind the amp","op":"locate","subject":"clarinet","object":"amp","extra":"behind"}
+{"group":"correction","text":"i put the cornmeal in the pantry actually scratch that it's in the freezer","op":"locate","subject":"cornmeal","object":"freezer","extra":"in"}
+{"group":"correction","text":"the picnic rug is on the lower shelf correction the upper shelf","op":"locate","subject":"picnic rug","object":"upper shelf","extra":"on"}
+{"group":"correction","text":"the copper ladle is beside the kettle i take that back it's above the stove","op":"locate","subject":"copper ladle","object":"stove","extra":"above"}
+{"group":"correction","text":"last night i put the guest towels on the sofa no on the cot","op":"locate","subject":"guest towels","object":"cot","extra":"on","time":"last night"}
+{"group":"correction","text":"gwen has the megaphone uh sorry it's morty who has the megaphone","op":"has","subject":"morty","object":"megaphone"}
+{"group":"correction","text":"margo holds the title deeds i mean the birth certificates","op":"has","subject":"margo","object":"birth certificates"}
+{"group":"correction","text":"my paint roller is with gil no wait it's with pauline","op":"has","subject":"pauline","object":"paint roller"}
+{"group":"correction","text":"i gave the keychain to arthur hold on i meant to felix","op":"give","subject":"i","object":"keychain","extra":"felix"}
+{"group":"correction","text":"agatha sent the sweater to sofia sorry it was the poncho she sent to sofia","op":"give","subject":"agatha","object":"poncho","extra":"sofia"}
+{"group":"correction","text":"winston loaned me the leaf blower no i mean winston loaned jill the leaf blower","op":"give","subject":"winston","object":"leaf blower","extra":"jill"}
+{"group":"correction","text":"clara will return the microscope to edwin tomorrow sorry next friday","op":"plan","subject":"clara","object":"microscope","extra":"edwin","time":"next friday"}
+{"group":"correction","text":"i'll give the old camera to nina uh no i meant to marvin","op":"plan","subject":"i","object":"old camera","extra":"marvin"}
+{"group":"correction","text":"marie plans to send the yearbook no the scrapbook to annie","op":"plan","subject":"marie","object":"scrapbook","extra":"annie"}
+{"group":"correction","text":"russell is my boss actually my colleague","op":"relation","subject":"russell","object":"i","extra":"colleague"}
+{"group":"correction","text":"nell's daughter is cassie no i got that wrong nell's daughter is viv","op":"relation","subject":"viv","object":"nell","extra":"daughter"}
+{"group":"correction","text":"frank is the uncle of jamie sorry the uncle of perry","op":"relation","subject":"frank","object":"perry","extra":"uncle"}
+{"group":"correction","text":"where is the camera strap sorry i mean the shoulder strap","op":"where","subject":"shoulder strap"}
+{"group":"correction","text":"where did she put the ladle no wait the serving spoon","op":"where","subject":"serving spoon"}
+{"group":"correction","text":"who took my black hat i meant my brown hat","op":"who","subject":"brown hat"}
+{"group":"correction","text":"who is paula's manager correction who is dylan's manager","op":"who","subject":"dylan","extra":"manager"}
+{"group":"correction","text":"what is victor carrying sorry what is veronica carrying","op":"what","subject":"veronica"}
+{"group":"partial","text":"so i hid the spare whistle behind my","op":"unknown"}
+{"group":"partial","text":"the mixing bowls are still inside the","op":"unknown"}
+{"group":"partial","text":"i dropped the quilted jacket off at","op":"unknown"}
+{"group":"partial","text":"i think the lemon squeezer is under","op":"unknown"}
+{"group":"partial","text":"tonight dolly plans to return the costume to","op":"unknown"}
+{"group":"partial","text":"next tuesday ralph will lend the chainsaw to his","op":"unknown"}
+{"group":"partial","text":"i handed the membership card to the","op":"unknown"}
+{"group":"partial","text":"the porcelain doll is with my","op":"unknown"}
+{"group":"partial","text":"remember that edgar is the father of","op":"unknown"}
+{"group":"partial","text":"just so you know my roommate is","op":"unknown"}
+{"group":"partial","text":"who did zoe lend our","op":"unknown"}
+{"group":"partial","text":"where can i find our","op":"unknown"}
+{"group":"partial","text":"what's inside the","op":"unknown"}
+{"group":"partial","text":"can you tell me where my spare","op":"unknown"}
+{"group":"partial","text":"the bath mat is on no sorry i mean it's beside the","op":"unknown"}
+{"group":"partial","text":"the gray valise belongs to","op":"unknown"}
+{"group":"control","text":"the violin case was never under the stairs","op":"unknown"}
+{"group":"control","text":"suzanne isn't carrying the fruit basket","op":"unknown"}
+{"group":"control","text":"i didn't return the pipe wrench to don","op":"unknown"}
+{"group":"control","text":"norman is no longer my manager","op":"unknown"}
+{"group":"control","text":"do not erase my parking details","op":"unknown"}
+{"group":"control","text":"if the glass pitcher is in the fridge let me know","op":"unknown"}
+{"group":"control","text":"i'll give dale the badge only if he checks in","op":"unknown"}
+{"group":"control","text":"imagine the firewood stacked beside the barn","op":"unknown"}
+{"group":"control","text":"would you put the rice cooker on the island","op":"unknown"}
+{"group":"control","text":"did alma give conrad the chess clock","op":"unknown"}
+{"group":"control","text":"are you sure kendra owns the cottage","op":"unknown"}
+{"group":"control","text":"is the canoe still by the pier","op":"unknown"}
+{"group":"control","text":"could barry be the son of elise","op":"unknown"}
+{"group":"control","text":"how hot is the laundry room","op":"unknown"}
+{"group":"control","text":"turn the volume down a bit","op":"unknown"}
+{"group":"control","text":"the paperback was a joy to read","op":"unknown"}

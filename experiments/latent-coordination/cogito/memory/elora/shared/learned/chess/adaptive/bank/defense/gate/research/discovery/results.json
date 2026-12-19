@@ -1,0 +1,623 @@
+{
+  "alternative_openings": {
+    "arms": {
+      "gate": {
+        "calls": 3127,
+        "draws": 30,
+        "eligible": 10204,
+        "losses": 421,
+        "max_visits": 1650004,
+        "points": 76.0,
+        "requests": 3127,
+        "stop": 0,
+        "visits": 594783905,
+        "wins": 61
+      },
+      "release": {
+        "calls": 897,
+        "draws": 28,
+        "eligible": 10043,
+        "losses": 423,
+        "max_visits": 1656320,
+        "points": 75.0,
+        "requests": 2947,
+        "stop": 0,
+        "visits": 594998867,
+        "wins": 61
+      },
+      "rest8": {
+        "calls": 702,
+        "draws": 28,
+        "eligible": 9725,
+        "losses": 423,
+        "max_visits": 1656320,
+        "points": 75.0,
+        "requests": 2852,
+        "stop": 0,
+        "visits": 594136963,
+        "wins": 61
+      },
+      "skip": {
+        "calls": 2789,
+        "draws": 25,
+        "eligible": 10018,
+        "losses": 426,
+        "max_visits": 1650004,
+        "points": 73.5,
+        "requests": 2956,
+        "stop": 0,
+        "visits": 594425148,
+        "wins": 61
+      },
+      "thin0": {
+        "calls": 747,
+        "draws": 29,
+        "eligible": 10180,
+        "losses": 422,
+        "max_visits": 1674835,
+        "points": 75.5,
+        "requests": 3018,
+        "stop": 0,
+        "visits": 595195848,
+        "wins": 61
+      },
+      "thin1": {
+        "calls": 700,
+        "draws": 24,
+        "eligible": 9981,
+        "losses": 427,
+        "max_visits": 1659644,
+        "points": 73.0,
+        "requests": 2873,
+        "stop": 0,
+        "visits": 594889604,
+        "wins": 61
+      },
+      "thin2": {
+        "calls": 833,
+        "draws": 32,
+        "eligible": 10519,
+        "losses": 419,
+        "max_visits": 1663821,
+        "points": 77.0,
+        "requests": 3210,
+        "stop": 0,
+        "visits": 595558742,
+        "wins": 61
+      }
+    },
+    "first_conflicts": 167,
+    "pause_vs_gate": {
+      "bounds": [
+        -0.011441226653317467,
+        0.007534976653317467
+      ],
+      "clusters": 256,
+      "points": -0.001953125,
+      "se": 0.004791970531978519
+    },
+    "pause_vs_release": {
+      "bounds": [
+        -0.0038747628010893627,
+        0.0038747628010893627
+      ],
+      "clusters": 256,
+      "points": 0.0,
+      "se": 0.0019569509096410923
+    },
+    "pause_vs_thinning": {
+      "bounds": [
+        -0.006065319771950954,
+        0.00541427810528429
+      ],
+      "clusters": 256,
+      "points": -0.0003255208333333325,
+      "se": 0.0028988883528371827
+    },
+    "skip_vs_gate": {
+      "bounds": [
+        -0.00997276135139331,
+        0.00020713635139331128
+      ],
+      "clusters": 256,
+      "points": -0.0048828125,
+      "se": 0.00257068123807743
+    }
+  },
+  "original_generator": {
+    "arms": {
+      "gate": {
+        "calls": 3165,
+        "draws": 39,
+        "eligible": 10154,
+        "losses": 414,
+        "max_visits": 1658481,
+        "points": 78.5,
+        "requests": 3165,
+        "stop": 0,
+        "visits": 584241769,
+        "wins": 59
+      },
+      "release": {
+        "calls": 845,
+        "draws": 32,
+        "eligible": 9105,
+        "losses": 422,
+        "max_visits": 1636941,
+        "points": 74.0,
+        "requests": 2772,
+        "stop": 0,
+        "visits": 582498040,
+        "wins": 58
+      },
+      "rest8": {
+        "calls": 687,
+        "draws": 34,
+        "eligible": 9246,
+        "losses": 420,
+        "max_visits": 1646338,
+        "points": 75.0,
+        "requests": 2770,
+        "stop": 0,
+        "visits": 582752316,
+        "wins": 58
+      },
+      "skip": {
+        "calls": 2795,
+        "draws": 36,
+        "eligible": 9875,
+        "losses": 416,
+        "max_visits": 1658481,
+        "points": 78.0,
+        "requests": 2962,
+        "stop": 0,
+        "visits": 583916647,
+        "wins": 60
+      },
+      "thin0": {
+        "calls": 676,
+        "draws": 34,
+        "eligible": 9629,
+        "losses": 420,
+        "max_visits": 1637780,
+        "points": 75.0,
+        "requests": 2802,
+        "stop": 0,
+        "visits": 583797819,
+        "wins": 58
+      },
+      "thin1": {
+        "calls": 712,
+        "draws": 34,
+        "eligible": 9334,
+        "losses": 420,
+        "max_visits": 1661267,
+        "points": 75.0,
+        "requests": 2808,
+        "stop": 0,
+        "visits": 582934105,
+        "wins": 58
+      },
+      "thin2": {
+        "calls": 671,
+        "draws": 33,
+        "eligible": 9505,
+        "losses": 421,
+        "max_visits": 1648171,
+        "points": 74.5,
+        "requests": 2736,
+        "stop": 0,
+        "visits": 583546242,
+        "wins": 58
+      }
+    },
+    "first_conflicts": 167,
+    "pause_vs_gate": {
+      "bounds": [
+        -0.01723456822180105,
+        0.00356269322180105
+      ],
+      "clusters": 256,
+      "points": -0.0068359375,
+      "se": 0.005251833697879319
+    },
+    "pause_vs_release": {
+      "bounds": [
+        -0.0007760224452296105,
+        0.0046822724452296105
+      ],
+      "clusters": 256,
+      "points": 0.001953125,
+      "se": 0.0013783572955705103
+    },
+    "pause_vs_thinning": {
+      "bounds": [
+        -0.005486483220387023,
+        0.006137524887053691
+      ],
+      "clusters": 256,
+      "points": 0.00032552083333333413,
+      "se": 0.002935355582687049
+    },
+    "skip_vs_gate": {
+      "bounds": [
+        -0.005306986446306521,
+        0.003353861446306521
+      ],
+      "clusters": 256,
+      "points": -0.0009765625,
+      "se": 0.0021870828011649095
+    }
+  },
+  "pooled": {
+    "arms": {
+      "gate": {
+        "calls": 6292,
+        "draws": 69,
+        "eligible": 20358,
+        "losses": 835,
+        "max_visits": 1658481,
+        "points": 154.5,
+        "requests": 6292,
+        "stop": 0,
+        "visits": 1179025674,
+        "wins": 120
+      },
+      "release": {
+        "calls": 1742,
+        "draws": 60,
+        "eligible": 19148,
+        "losses": 845,
+        "max_visits": 1656320,
+        "points": 149.0,
+        "requests": 5719,
+        "stop": 0,
+        "visits": 1177496907,
+        "wins": 119
+      },
+      "rest8": {
+        "calls": 1389,
+        "draws": 62,
+        "eligible": 18971,
+        "losses": 843,
+        "max_visits": 1656320,
+        "points": 150.0,
+        "requests": 5622,
+        "stop": 0,
+        "visits": 1176889279,
+        "wins": 119
+      },
+      "skip": {
+        "calls": 5584,
+        "draws": 61,
+        "eligible": 19893,
+        "losses": 842,
+        "max_visits": 1658481,
+        "points": 151.5,
+        "requests": 5918,
+        "stop": 0,
+        "visits": 1178341795,
+        "wins": 121
+      },
+      "thin0": {
+        "calls": 1423,
+        "draws": 63,
+        "eligible": 19809,
+        "losses": 842,
+        "max_visits": 1674835,
+        "points": 150.5,
+        "requests": 5820,
+        "stop": 0,
+        "visits": 1178993667,
+        "wins": 119
+      },
+      "thin1": {
+        "calls": 1412,
+        "draws": 58,
+        "eligible": 19315,
+        "losses": 847,
+        "max_visits": 1661267,
+        "points": 148.0,
+        "requests": 5681,
+        "stop": 0,
+        "visits": 1177823709,
+        "wins": 119
+      },
+      "thin2": {
+        "calls": 1504,
+        "draws": 65,
+        "eligible": 20024,
+        "losses": 840,
+        "max_visits": 1663821,
+        "points": 151.5,
+        "requests": 5946,
+        "stop": 0,
+        "visits": 1179104984,
+        "wins": 119
+      }
+    },
+    "first_conflicts": 334,
+    "pause_vs_gate": {
+      "bounds": [
+        -0.011429279450043626,
+        0.002640216950043626
+      ],
+      "clusters": 512,
+      "points": -0.00439453125,
+      "se": 0.0035529031313351646
+    },
+    "pause_vs_release": {
+      "bounds": [
+        -0.001392368796429149,
+        0.003345493796429149
+      ],
+      "clusters": 512,
+      "points": 0.0009765625,
+      "se": 0.0011964299476914895
+    },
+    "pause_vs_thinning": {
+      "bounds": [
+        -0.004080360220658548,
+        0.0040803602206585495
+      ],
+      "clusters": 512,
+      "points": 8.131516293641283e-19,
+      "se": 0.0020607879902315904
+    },
+    "skip_vs_gate": {
+      "bounds": [
+        -0.006272209713000602,
+        0.0004128347130006021
+      ],
+      "clusters": 512,
+      "points": -0.0029296875,
+      "se": 0.0016881425318184858
+    }
+  },
+  "tests": [
+    {
+      "comparisons": {
+        "intervention": {
+          "elsewhere": {
+            "bounds": [
+              -0.005817296494712463,
+              0.016531582208998176
+            ],
+            "clusters": 250,
+            "points": 0.005357142857142857,
+            "se": 0.003990871197091186
+          },
+          "gains": 0,
+          "harm": 1,
+          "inside": 54,
+          "interaction": {
+            "bounds": [
+              -0.042628227275010894,
+              0.013395423042206664
+            ],
+            "clusters": 291,
+            "points": -0.014616402116402116,
+            "se": 0.010004223270931707
+          },
+          "inverse_points": 150.5,
+          "outside": 280,
+          "program_points": 148.5,
+          "tested": [
+            "rest8",
+            "release"
+          ],
+          "within": {
+            "bounds": [
+              -0.03518518518518518,
+              0.016666666666666663
+            ],
+            "clusters": 54,
+            "points": -0.009259259259259259,
+            "se": 0.009259259259259259
+          }
+        },
+        "other_background": {
+          "elsewhere": {
+            "bounds": [
+              -0.026271084043775123,
+              0.0048425126152036955
+            ],
+            "clusters": 250,
+            "points": -0.010714285714285714,
+            "se": 0.0055559994033890754
+          },
+          "gains": 1,
+          "harm": 1,
+          "inside": 54,
+          "interaction": {
+            "bounds": [
+              -0.029170798261226333,
+              0.050599369689797766
+            ],
+            "clusters": 291,
+            "points": 0.010714285714285714,
+            "se": 0.01424467284839716
+          },
+          "inverse_points": 151.5,
+          "outside": 280,
+          "program_points": 154.5,
+          "tested": [
+            "skip",
+            "gate"
+          ],
+          "within": {
+            "bounds": [
+              -0.03700907400018005,
+              0.03700907400018005
+            ],
+            "clusters": 54,
+            "points": 0.0,
+            "se": 0.013217526428635735
+          }
+        },
+        "schedule": {
+          "elsewhere": {
+            "bounds": [
+              -0.042309431179205326,
+              0.020880859750633893
+            ],
+            "clusters": 250,
+            "points": -0.010714285714285714,
+            "se": 0.011283980523185575
+          },
+          "gains": 5,
+          "harm": 8,
+          "inside": 54,
+          "interaction": {
+            "bounds": [
+              -0.11520432145961437,
+              0.08107733733263026
+            ],
+            "clusters": 291,
+            "points": -0.017063492063492062,
+            "se": 0.03505029621290083
+          },
+          "inverse_points": 151.5,
+          "outside": 280,
+          "program_points": 153.0,
+          "tested": [
+            "rest8",
+            "gate"
+          ],
+          "within": {
+            "bounds": [
+              -0.12152598220192122,
+              0.06597042664636567
+            ],
+            "clusters": 54,
+            "points": -0.027777777777777776,
+            "se": 0.03348150158005123
+          }
+        }
+      },
+      "verdict": "unresolved"
+    },
+    {
+      "comparisons": {
+        "intervention": {
+          "elsewhere": {
+            "bounds": [
+              -0.006263917878396735,
+              0.017802379416858274
+            ],
+            "clusters": 233,
+            "points": 0.0057692307692307696,
+            "se": 0.004297553088438395
+          },
+          "gains": 0,
+          "harm": 1,
+          "inside": 74,
+          "interaction": {
+            "bounds": [
+              -0.03482239212057138,
+              0.00977041706859633
+            ],
+            "clusters": 291,
+            "points": -0.012525987525987527,
+            "se": 0.007963001640922807
+          },
+          "inverse_points": 150.5,
+          "outside": 260,
+          "program_points": 148.5,
+          "tested": [
+            "rest8",
+            "release"
+          ],
+          "within": {
+            "bounds": [
+              -0.025675675675675677,
+              0.012162162162162163
+            ],
+            "clusters": 74,
+            "points": -0.006756756756756757,
+            "se": 0.006756756756756757
+          }
+        },
+        "other_background": {
+          "elsewhere": {
+            "bounds": [
+              -0.029964378730279125,
+              0.006887455653356047
+            ],
+            "clusters": 233,
+            "points": -0.011538461538461539,
+            "se": 0.006580684711363424
+          },
+          "gains": 0,
+          "harm": 0,
+          "inside": 74,
+          "interaction": {
+            "bounds": [
+              -0.006879545836639637,
+              0.029956468913562715
+            ],
+            "clusters": 291,
+            "points": 0.011538461538461539,
+            "se": 0.006577859776821849
+          },
+          "inverse_points": 151.5,
+          "outside": 260,
+          "program_points": 154.5,
+          "tested": [
+            "skip",
+            "gate"
+          ],
+          "within": {
+            "bounds": [
+              0.0,
+              0.0
+            ],
+            "clusters": 74,
+            "points": 0.0,
+            "se": 0.0
+          }
+        },
+        "schedule": {
+          "elsewhere": {
+            "bounds": [
+              -0.04805687118667853,
+              0.02497994810975545
+            ],
+            "clusters": 233,
+            "points": -0.011538461538461539,
+            "se": 0.013042289160077497
+          },
+          "gains": 3,
+          "harm": 6,
+          "inside": 74,
+          "interaction": {
+            "bounds": [
+              -0.0775131883213662,
+              0.06004957085774873
+            ],
+            "clusters": 291,
+            "points": -0.008731808731808732,
+            "se": 0.024564778424841952
+          },
+          "inverse_points": 151.5,
+          "outside": 260,
+          "program_points": 153.0,
+          "tested": [
+            "rest8",
+            "gate"
+          ],
+          "within": {
+            "bounds": [
+              -0.07702702702702702,
+              0.03648648648648648
+            ],
+            "clusters": 74,
+            "points": -0.02027027027027027,
+            "se": 0.02027027027027027
+          }
+        }
+      },
+      "verdict": "unresolved"
+    }
+  ]
+}

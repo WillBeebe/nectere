@@ -18,6 +18,7 @@ const (
 )
 
 type Outcome struct {
+	RepairLane                                                               string `json:",omitempty"`
 	Finished                                                                 time.Time
 	Completed                                                                bool
 	Tasks, Accepted, FirstPass, InfraRetries, CodeReworks, Reworked, Reworks int

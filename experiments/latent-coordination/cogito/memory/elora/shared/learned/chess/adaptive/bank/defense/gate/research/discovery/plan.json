@@ -1,0 +1,124 @@
+{
+  "accepted": 1688,
+  "arms": [
+    "gate",
+    "rest8",
+    "release",
+    "skip",
+    "thin0",
+    "thin1",
+    "thin2"
+  ],
+  "changes": 37,
+  "critical": 2.8,
+  "development_games": 1280,
+  "first_conflicts": 391,
+  "interval_family": 8,
+  "min_group": 30,
+  "populations": [
+    [
+      1217,
+      1472
+    ],
+    [
+      1473,
+      1728
+    ]
+  ],
+  "previous": {
+    "calls": 698,
+    "candidate_draws": 25,
+    "candidate_wins": 71,
+    "duration": 8,
+    "eligible": 9170,
+    "fresh_games": 512,
+    "gate_calls": 2413,
+    "gate_draws": 15,
+    "gate_eligible": 8683,
+    "gate_wins": 71,
+    "hold": 0,
+    "promote": 1,
+    "question": 1,
+    "tuning_passed": 1,
+    "version": 1,
+    "wins_lost": 0
+  },
+  "probability": 0.2539491499924778,
+  "programs": 11120,
+  "qualifying_masks": 1383,
+  "requests": 6647,
+  "rules": [
+    {
+      "background": "rest8",
+      "expected": "suppress",
+      "folds": [
+        [
+          0.06896551724137931,
+          0.0754590237348858
+        ],
+        [
+          0.09375,
+          0.07386363636363637
+        ]
+      ],
+      "inside": 61,
+      "inside_mean": 0.08196721311475409,
+      "intervention": "release",
+      "outside_mean": 0.007575757575757576,
+      "quality": 0.43029635393730176,
+      "sign": 1,
+      "tests": [
+        {
+          "feature": "pieces",
+          "le": true,
+          "threshold": 12
+        },
+        {
+          "feature": "prior_revision",
+          "le": true,
+          "threshold": 10
+        }
+      ]
+    },
+    {
+      "background": "rest8",
+      "expected": "suppress",
+      "folds": [
+        [
+          0.058823529411764705,
+          0.06553493880773786
+        ],
+        [
+          0.078125,
+          0.05539772727272727
+        ]
+      ],
+      "inside": 66,
+      "inside_mean": 0.06818181818181818,
+      "intervention": "release",
+      "outside_mean": 0.009230769230769232,
+      "quality": 0.35679550722342607,
+      "sign": 1,
+      "tests": [
+        {
+          "feature": "available",
+          "le": true,
+          "threshold": 179057
+        },
+        {
+          "feature": "edge",
+          "le": true,
+          "threshold": 104
+        }
+      ]
+    }
+  ],
+  "selection": "Stable minimum of signed effect and contrast in two historical halves",
+  "sources": {
+    "config.json": "1ef03d5fde2427848d01b7c7855ef3050d081c3849fcc8de187813972f1b671f",
+    "gate/teachers.ftm": "c70d41c56b1a0f44ca9fa618d2e29757f4bebb4b0488e3e19cd5d617e13108ec",
+    "research/discovery/PROTOCOL.md": "420348458b2d72121511c91d21946fcdbd7805b31c084ad2dc7ab687710b1bd8",
+    "research/discovery/discover.py": "20fab00ec7b11718672e39c65bb6faa9b6dc8326ae7f0dd2ecc5632200b3a0c5",
+    "research/memory/teachers.ftm": "a8e32acec6850e794bcae0be947f5b50e78fda8c2e7ee79cd3a1693ce940be10"
+  }
+}

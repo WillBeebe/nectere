@@ -1,0 +1,252 @@
+[
+  {
+    "id": "c01",
+    "risk": 0.1435,
+    "flag": true
+  },
+  {
+    "id": "c02",
+    "risk": 0.1059,
+    "flag": true
+  },
+  {
+    "id": "c03",
+    "risk": 0.0447,
+    "flag": false
+  },
+  {
+    "id": "c04",
+    "risk": 0.045,
+    "flag": false
+  },
+  {
+    "id": "c05",
+    "risk": 0.0772,
+    "flag": false
+  },
+  {
+    "id": "c06",
+    "risk": 0.1408,
+    "flag": true
+  },
+  {
+    "id": "c07",
+    "risk": 0.1424,
+    "flag": true
+  },
+  {
+    "id": "c08",
+    "risk": 0.1069,
+    "flag": true
+  },
+  {
+    "id": "c09",
+    "risk": 0.0746,
+    "flag": false
+  },
+  {
+    "id": "c10",
+    "risk": 0.0391,
+    "flag": false
+  },
+  {
+    "id": "c11",
+    "risk": 0.1405,
+    "flag": true
+  },
+  {
+    "id": "c12",
+    "risk": 0.2144,
+    "flag": true
+  },
+  {
+    "id": "c13",
+    "risk": 0.0408,
+    "flag": false
+  },
+  {
+    "id": "c14",
+    "risk": 0.0749,
+    "flag": false
+  },
+  {
+    "id": "c15",
+    "risk": 0.0781,
+    "flag": false
+  },
+  {
+    "id": "c16",
+    "risk": 0.1637,
+    "flag": true
+  },
+  {
+    "id": "c17",
+    "risk": 0.1464,
+    "flag": true
+  },
+  {
+    "id": "c18",
+    "risk": 0.0751,
+    "flag": false
+  },
+  {
+    "id": "c19",
+    "risk": 0.1464,
+    "flag": true
+  },
+  {
+    "id": "c20",
+    "risk": 0.0815,
+    "flag": true
+  },
+  {
+    "id": "c21",
+    "risk": 0.1352,
+    "flag": true
+  },
+  {
+    "id": "c22",
+    "risk": 0.0391,
+    "flag": false
+  },
+  {
+    "id": "c23",
+    "risk": 0.0411,
+    "flag": false
+  },
+  {
+    "id": "c24",
+    "risk": 0.0416,
+    "flag": false
+  },
+  {
+    "id": "c25",
+    "risk": 0.1467,
+    "flag": true
+  },
+  {
+    "id": "c26",
+    "risk": 0.0432,
+    "flag": false
+  },
+  {
+    "id": "c27",
+    "risk": 0.0831,
+    "flag": true
+  },
+  {
+    "id": "c28",
+    "risk": 0.2298,
+    "flag": true
+  },
+  {
+    "id": "c29",
+    "risk": 0.0438,
+    "flag": false
+  },
+  {
+    "id": "c30",
+    "risk": 0.0883,
+    "flag": true
+  },
+  {
+    "id": "c31",
+    "risk": 0.1736,
+    "flag": true
+  },
+  {
+    "id": "c32",
+    "risk": 0.0819,
+    "flag": true
+  },
+  {
+    "id": "c33",
+    "risk": 0.1434,
+    "flag": true
+  },
+  {
+    "id": "c34",
+    "risk": 0.1419,
+    "flag": true
+  },
+  {
+    "id": "c35",
+    "risk": 0.1035,
+    "flag": true
+  },
+  {
+    "id": "c36",
+    "risk": 0.0825,
+    "flag": true
+  },
+  {
+    "id": "c37",
+    "risk": 0.1448,
+    "flag": true
+  },
+  {
+    "id": "c38",
+    "risk": 0.0326,
+    "flag": false
+  },
+  {
+    "id": "c39",
+    "risk": 0.142,
+    "flag": true
+  },
+  {
+    "id": "c40",
+    "risk": 0.0627,
+    "flag": false
+  },
+  {
+    "id": "c41",
+    "risk": 0.2217,
+    "flag": true
+  },
+  {
+    "id": "c42",
+    "risk": 0.1168,
+    "flag": true
+  },
+  {
+    "id": "c43",
+    "risk": 0.0747,
+    "flag": false
+  },
+  {
+    "id": "c44",
+    "risk": 0.1227,
+    "flag": true
+  },
+  {
+    "id": "c45",
+    "risk": 0.1418,
+    "flag": true
+  },
+  {
+    "id": "c46",
+    "risk": 0.0771,
+    "flag": false
+  },
+  {
+    "id": "c47",
+    "risk": 0.2279,
+    "flag": true
+  },
+  {
+    "id": "c48",
+    "risk": 0.0796,
+    "flag": false
+  },
+  {
+    "id": "c49",
+    "risk": 0.0427,
+    "flag": false
+  },
+  {
+    "id": "c50",
+    "risk": 0.08,
+    "flag": true
+  }
+]

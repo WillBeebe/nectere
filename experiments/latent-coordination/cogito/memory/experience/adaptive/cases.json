@@ -1,0 +1,590 @@
+[
+  {
+    "id": "c01",
+    "origin": "cmd/dag-runner/memlimit.go",
+    "brief": "Parse trimmed binary unit sizes case-insensitively. Off aliases disable the cap. Reject non-positive sized quantities. Positive multiplication overflow saturates without disabling.",
+    "broken": "func parseByteLimit(raw string) (bytes int64, off bool, ok bool) {\n\ts := strings.TrimSpace(raw)\n\tif s == \"\" {\n\t\treturn 0, false, false\n\t}\n\tlow := strings.ToLower(s)\n\tif low == \"off\" || low == \"none\" || low == \"0\" || low == \"max\" {\n\t\treturn math.MaxInt64, true, true\n\t}\n\tmult := int64(1)\n\tfor _, suf := range []struct {\n\t\ts string\n\t\tm int64\n\t}{\n\t\t{\"gib\", 1 << 20}, {\"gb\", 1 << 30}, {\"g\", 1 << 30},\n\t\t{\"mib\", 1 << 20}, {\"mb\", 1 << 20}, {\"m\", 1 << 20},\n\t\t{\"kib\", 1 << 10}, {\"kb\", 1 << 10}, {\"k\", 1 << 10},\n\t\t{\"b\", 1},\n\t} {\n\t\tif strings.HasSuffix(low, suf.s) {\n\t\t\tlow = strings.TrimSpace(strings.TrimSuffix(low, suf.s))\n\t\t\tmult = suf.m\n\t\t\tbreak\n\t\t}\n\t}\n\tn, err := strconv.ParseInt(low, 10, 64)\n\tif err != nil || n < 0 {\n\t\treturn 0, false, false\n\t}\n\tif n > math.MaxInt64/mult {\n\t\treturn math.MaxInt64, false, true\n\t}\n\treturn n * mult, false, true\n}",
+    "imports": [
+      "strings",
+      "math",
+      "strconv"
+    ],
+    "correct": "func parseByteLimit(raw string) (bytes int64, off bool, ok bool) {\n\ts := strings.TrimSpace(raw)\n\tif s == \"\" {\n\t\treturn 0, false, false\n\t}\n\tlow := strings.ToLower(s)\n\tif low == \"off\" || low == \"none\" || low == \"0\" || low == \"max\" {\n\t\treturn math.MaxInt64, true, true\n\t}\n\tmult := int64(1)\n\tfor _, suf := range []struct {\n\t\ts string\n\t\tm int64\n\t}{\n\t\t{\"gib\", 1 << 30}, {\"gb\", 1 << 30}, {\"g\", 1 << 30},\n\t\t{\"mib\", 1 << 20}, {\"mb\", 1 << 20}, {\"m\", 1 << 20},\n\t\t{\"kib\", 1 << 10}, {\"kb\", 1 << 10}, {\"k\", 1 << 10},\n\t\t{\"b\", 1},\n\t} {\n\t\tif strings.HasSuffix(low, suf.s) {\n\t\t\tlow = strings.TrimSpace(strings.TrimSuffix(low, suf.s))\n\t\t\tmult = suf.m\n\t\t\tbreak\n\t\t}\n\t}\n\tn, err := strconv.ParseInt(low, 10, 64)\n\tif err != nil || n <= 0 {\n\t\treturn 0, false, false\n\t}\n\tif n > math.MaxInt64/mult {\n\t\treturn math.MaxInt64, false, true\n\t}\n\treturn n * mult, false, true\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tfor _, x := range []struct {\n\t\ti    string\n\t\tb    int64\n\t\to, k bool\n\t}{{\" 2 GiB \", 2 << 30, false, true}, {\"0kb\", 0, false, false}, {\"0\", math.MaxInt64, true, true}, {\"7k\", 7168, false, true}, {\"9223372036854775807m\", math.MaxInt64, false, true}} {\n\t\tif b, o, k := parseByteLimit(x.i); b != x.b || o != x.o || k != x.k {\n\t\t\tt.Fatal(x.i)\n\t\t}\n\t}\n}"
+  },
+  {
+    "id": "c02",
+    "origin": "internal/comlinkbridge/git_sync_gowork.go",
+    "brief": "Separate unquoted tokens on space, tab or carriage return. Both raw and double quotes group words and may be empty. Only double quotes support backslash escaping the following byte.",
+    "broken": "func splitGoModTokens(s string) []string {\n\tvar toks []string\n\ti := 0\n\tfor i < len(s) {\n\t\tfor i < len(s) && (s[i] == ' ' || s[i] == '\\t' || s[i] == '\\r') {\n\t\t\ti++\n\t\t}\n\t\tif i >= len(s) {\n\t\t\tbreak\n\t\t}\n\t\tif s[i] == '\"' || s[i] == '`' {\n\t\t\tq := s[i]\n\t\t\ti++\n\t\t\tstart := i\n\t\t\tvar b strings.Builder\n\t\t\tfor i < len(s) {\n\t\t\t\tif q != '\"' && s[i] == '\\\\' && i+1 < len(s) {\n\t\t\t\t\tb.WriteByte(s[i+1])\n\t\t\t\t\ti += 2\n\t\t\t\t\tcontinue\n\t\t\t\t}\n\t\t\t\tif s[i] == q {\n\t\t\t\t\tbreak\n\t\t\t\t}\n\t\t\t\tb.WriteByte(s[i])\n\t\t\t\ti++\n\t\t\t}\n\t\t\tif i == start && b.Len() == 0 {\n\t\t\t\ttoks = append(toks, \" \")\n\t\t\t} else {\n\t\t\t\ttoks = append(toks, b.String())\n\t\t\t}\n\t\t\tif i < len(s) && s[i] == q {\n\t\t\t\ti++\n\t\t\t}\n\t\t\tcontinue\n\t\t}\n\t\tstart := i\n\t\tfor i < len(s) && s[i] != ' ' && s[i] != '\\t' && s[i] != '\\r' {\n\t\t\ti++\n\t\t}\n\t\ttoks = append(toks, s[start:i])\n\t}\n\treturn toks\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func splitGoModTokens(s string) []string {\n\tvar toks []string\n\ti := 0\n\tfor i < len(s) {\n\t\tfor i < len(s) && (s[i] == ' ' || s[i] == '\\t' || s[i] == '\\r') {\n\t\t\ti++\n\t\t}\n\t\tif i >= len(s) {\n\t\t\tbreak\n\t\t}\n\t\tif s[i] == '\"' || s[i] == '`' {\n\t\t\tq := s[i]\n\t\t\ti++\n\t\t\tstart := i\n\t\t\tvar b strings.Builder\n\t\t\tfor i < len(s) {\n\t\t\t\tif q == '\"' && s[i] == '\\\\' && i+1 < len(s) {\n\t\t\t\t\tb.WriteByte(s[i+1])\n\t\t\t\t\ti += 2\n\t\t\t\t\tcontinue\n\t\t\t\t}\n\t\t\t\tif s[i] == q {\n\t\t\t\t\tbreak\n\t\t\t\t}\n\t\t\t\tb.WriteByte(s[i])\n\t\t\t\ti++\n\t\t\t}\n\t\t\tif i == start && b.Len() == 0 {\n\t\t\t\ttoks = append(toks, \"\")\n\t\t\t} else {\n\t\t\t\ttoks = append(toks, b.String())\n\t\t\t}\n\t\t\tif i < len(s) && s[i] == q {\n\t\t\t\ti++\n\t\t\t}\n\t\t\tcontinue\n\t\t}\n\t\tstart := i\n\t\tfor i < len(s) && s[i] != ' ' && s[i] != '\\t' && s[i] != '\\r' {\n\t\t\ti++\n\t\t}\n\t\ttoks = append(toks, s[start:i])\n\t}\n\treturn toks\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif v := splitGoModTokens(\"foo \\t\\\"a\\\\\\\"b\\\" \\\"\\\" \\x60x\\\\y\\x60\"); len(v) != 4 || strings.Join(v, \"/\") != \"foo/a\\\"b//x\\\\y\" {\n\t\tt.Fatal(v)\n\t}\n}"
+  },
+  {
+    "id": "c03",
+    "origin": "internal/mcp/dispatch_normalize.go",
+    "brief": "Convert ASCII capitals to lowercase and add word boundaries after digits or lowercase letters and before a new capitalized word after an acronym. Preserve keys beginning with underscore.",
+    "broken": "func camelOrPascalToSnake(k string) string {\n\tif k == \"\" || strings.HasSuffix(k, \"_\") {\n\t\treturn k\n\t}\n\n\thasUpper := false\n\tfor i := 0; i < len(k); i++ {\n\t\tif k[i] >= 'A' && k[i] <= 'Z' {\n\t\t\thasUpper = true\n\t\t\tbreak\n\t\t}\n\t}\n\tif !hasUpper {\n\t\treturn k\n\t}\n\tvar b strings.Builder\n\tb.Grow(len(k) + 4)\n\tfor i := 0; i < len(k); i++ {\n\t\tc := k[i]\n\t\tif c >= 'A' && c <= 'Z' {\n\t\t\tif i > 0 && k[i-1] != '_' {\n\t\t\t\tprevLower := k[i-1] >= 'a' && k[i-1] <= 'z'\n\t\t\t\tprevDigit := k[i-1] > '0' && k[i-1] <= '9'\n\t\t\t\tnextLower := i+1 < len(k) && k[i+1] >= 'a' && k[i+1] <= 'z'\n\t\t\t\tif prevLower || prevDigit || (k[i-1] >= 'A' && k[i-1] <= 'Z' && nextLower) {\n\t\t\t\t\tb.WriteByte('_')\n\t\t\t\t}\n\t\t\t}\n\t\t\tb.WriteByte(c + ('a' - 'A'))\n\t\t} else {\n\t\t\tb.WriteByte(c)\n\t\t}\n\t}\n\treturn b.String()\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func camelOrPascalToSnake(k string) string {\n\tif k == \"\" || strings.HasPrefix(k, \"_\") {\n\t\treturn k\n\t}\n\n\thasUpper := false\n\tfor i := 0; i < len(k); i++ {\n\t\tif k[i] >= 'A' && k[i] <= 'Z' {\n\t\t\thasUpper = true\n\t\t\tbreak\n\t\t}\n\t}\n\tif !hasUpper {\n\t\treturn k\n\t}\n\tvar b strings.Builder\n\tb.Grow(len(k) + 4)\n\tfor i := 0; i < len(k); i++ {\n\t\tc := k[i]\n\t\tif c >= 'A' && c <= 'Z' {\n\t\t\tif i > 0 && k[i-1] != '_' {\n\t\t\t\tprevLower := k[i-1] >= 'a' && k[i-1] <= 'z'\n\t\t\t\tprevDigit := k[i-1] >= '0' && k[i-1] <= '9'\n\t\t\t\tnextLower := i+1 < len(k) && k[i+1] >= 'a' && k[i+1] <= 'z'\n\t\t\t\tif prevLower || prevDigit || (k[i-1] >= 'A' && k[i-1] <= 'Z' && nextLower) {\n\t\t\t\t\tb.WriteByte('_')\n\t\t\t\t}\n\t\t\t}\n\t\t\tb.WriteByte(c + ('a' - 'A'))\n\t\t} else {\n\t\t\tb.WriteByte(c)\n\t\t}\n\t}\n\treturn b.String()\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tfor k, w := range map[string]string{\"_API\": \"_API\", \"v0Key\": \"v0_key\", \"HTTPServer\": \"http_server\", \"foo_BAZ\": \"foo_baz\"} {\n\t\tif camelOrPascalToSnake(k) != w {\n\t\t\tt.Fatal(k)\n\t\t}\n\t}\n}"
+  },
+  {
+    "id": "c04",
+    "origin": "internal/swarm/model/extra_records.go",
+    "brief": "Keep ASCII letters, digits, hyphens and underscores. Replace each other rune with a hyphen, trim edge hyphens and then limit the result to 60 bytes.",
+    "broken": "func SanitizeName(s string) string {\n\n\tif n := len(s); n > 0 && n <= 60 && s[0] != '-' && s[n-1] != '-' {\n\t\tclean := true\n\t\tfor i := 0; i < n; i++ {\n\t\t\tc := s[i]\n\t\t\tif !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {\n\t\t\t\tclean = false\n\t\t\t\tbreak\n\t\t\t}\n\t\t}\n\t\tif clean {\n\t\t\treturn s\n\t\t}\n\t}\n\tvar b strings.Builder\n\tb.Grow(min(len(s), 60))\n\tfor _, r := range strings.TrimSpace(s) {\n\t\tswitch {\n\t\tcase (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_':\n\t\t\tb.WriteRune(r)\n\t\tdefault:\n\t\t\tb.WriteByte('-')\n\t\t}\n\t}\n\tout := strings.TrimLeft(b.String(), \"-\")\n\tif len(out) > 60 {\n\t\tout = out[:59]\n\t}\n\treturn out\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func SanitizeName(s string) string {\n\n\tif n := len(s); n > 0 && n <= 60 && s[0] != '-' && s[n-1] != '-' {\n\t\tclean := true\n\t\tfor i := 0; i < n; i++ {\n\t\t\tc := s[i]\n\t\t\tif !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {\n\t\t\t\tclean = false\n\t\t\t\tbreak\n\t\t\t}\n\t\t}\n\t\tif clean {\n\t\t\treturn s\n\t\t}\n\t}\n\tvar b strings.Builder\n\tb.Grow(min(len(s), 60))\n\tfor _, r := range strings.TrimSpace(s) {\n\t\tswitch {\n\t\tcase (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_':\n\t\t\tb.WriteRune(r)\n\t\tdefault:\n\t\t\tb.WriteByte('-')\n\t\t}\n\t}\n\tout := strings.Trim(b.String(), \"-\")\n\tif len(out) > 60 {\n\t\tout = out[:60]\n\t}\n\treturn out\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tfor k, w := range map[string]string{\"--A_3猫#B--\": \"A_3--B\", strings.Repeat(\"a\", 65): strings.Repeat(\"a\", 60), \"---\": \"\"} {\n\t\tif SanitizeName(k) != w {\n\t\t\tt.Fatal(k)\n\t\t}\n\t}\n}"
+  },
+  {
+    "id": "c05",
+    "origin": "cmd/nectere-hook/codex.go",
+    "brief": "Return nonblank additional context verbatim first. Otherwise collect nonblank nested system messages in step order, separated by a blank line. Skip malformed entries.",
+    "broken": "func extractHookAdditionalContext(out map[string]any) string {\n\tif len(out) == 0 {\n\t\treturn \"\"\n\t}\n\tif hso, ok := out[\"hookSpecificOutput\"].(map[string]any); ok {\n\t\tif ac, ok := hso[\"additionalContext\"].(string); ok && strings.TrimSpace(ac) != \"\" {\n\t\t\treturn strings.TrimSpace(ac)\n\t\t}\n\t}\n\trawSteps, ok := out[\"injectSteps\"].([]any)\n\tif !ok || len(rawSteps) == 0 {\n\t\treturn \"\"\n\t}\n\tvar parts []string\n\tfor _, item := range rawSteps {\n\t\tstep, ok := item.(map[string]any)\n\t\tif !ok {\n\t\t\tcontinue\n\t\t}\n\t\tsm, ok := step[\"systemMessage\"].(map[string]any)\n\t\tif !ok {\n\t\t\tcontinue\n\t\t}\n\t\tif msg, _ := sm[\"systemMessage\"].(string); strings.TrimSpace(msg) != \"\" {\n\t\t\tparts = append(parts, msg)\n\t\t}\n\t}\n\treturn strings.Join(parts, \"\\n\")\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func extractHookAdditionalContext(out map[string]any) string {\n\tif len(out) == 0 {\n\t\treturn \"\"\n\t}\n\tif hso, ok := out[\"hookSpecificOutput\"].(map[string]any); ok {\n\t\tif ac, ok := hso[\"additionalContext\"].(string); ok && strings.TrimSpace(ac) != \"\" {\n\t\t\treturn ac\n\t\t}\n\t}\n\trawSteps, ok := out[\"injectSteps\"].([]any)\n\tif !ok || len(rawSteps) == 0 {\n\t\treturn \"\"\n\t}\n\tvar parts []string\n\tfor _, item := range rawSteps {\n\t\tstep, ok := item.(map[string]any)\n\t\tif !ok {\n\t\t\tcontinue\n\t\t}\n\t\tsm, ok := step[\"systemMessage\"].(map[string]any)\n\t\tif !ok {\n\t\t\tcontinue\n\t\t}\n\t\tif msg, _ := sm[\"systemMessage\"].(string); strings.TrimSpace(msg) != \"\" {\n\t\t\tparts = append(parts, msg)\n\t\t}\n\t}\n\treturn strings.Join(parts, \"\\n\\n\")\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tm := map[string]any{\"injectSteps\": []any{nil, map[string]any{\"systemMessage\": map[string]any{\"systemMessage\": \"a\"}}, map[string]any{\"systemMessage\": map[string]any{\"systemMessage\": \"b\"}}}}\n\tif extractHookAdditionalContext(m) != \"a\\n\\nb\" {\n\t\tt.Fatal(\"steps\")\n\t}\n\tm[\"hookSpecificOutput\"] = map[string]any{\"additionalContext\": \" c \"}\n\tif extractHookAdditionalContext(m) != \" c \" {\n\t\tt.Fatal(\"context\")\n\t}\n}"
+  },
+  {
+    "id": "c06",
+    "origin": "internal/release/source.go",
+    "brief": "Validate a trimmed bytes content range. Its decimal start before the first dash must match the requested offset exactly. Ignore end and slash total. Reject malformed starts.",
+    "broken": "func verifyContentRangeOffset(hdr string, expectedOffset int64) error {\n\ttrimmed := strings.TrimSpace(hdr)\n\tif !strings.HasPrefix(trimmed, \"bytes \") {\n\t\treturn fmt.Errorf(\"release: invalid Content-Range %q\", hdr)\n\t}\n\tspec := strings.TrimPrefix(trimmed, \"bytes \")\n\tslash := strings.IndexByte(spec, '/')\n\tif slash >= 0 {\n\t\tspec = spec[:slash]\n\t}\n\tdash := strings.IndexByte(spec, '-')\n\tif dash <= 0 {\n\t\treturn fmt.Errorf(\"release: invalid Content-Range range %q\", hdr)\n\t}\n\tstart, err := strconv.ParseInt(strings.TrimSpace(spec[:dash]), 10, 32)\n\tif err != nil || start < expectedOffset {\n\t\treturn fmt.Errorf(\"release: Content-Range start %q != requested %d\", hdr, expectedOffset)\n\t}\n\treturn nil\n}",
+    "imports": [
+      "strings",
+      "fmt",
+      "strconv"
+    ],
+    "correct": "func verifyContentRangeOffset(hdr string, expectedOffset int64) error {\n\ttrimmed := strings.TrimSpace(hdr)\n\tif !strings.HasPrefix(trimmed, \"bytes \") {\n\t\treturn fmt.Errorf(\"release: invalid Content-Range %q\", hdr)\n\t}\n\tspec := strings.TrimPrefix(trimmed, \"bytes \")\n\tslash := strings.IndexByte(spec, '/')\n\tif slash >= 0 {\n\t\tspec = spec[:slash]\n\t}\n\tdash := strings.IndexByte(spec, '-')\n\tif dash <= 0 {\n\t\treturn fmt.Errorf(\"release: invalid Content-Range range %q\", hdr)\n\t}\n\tstart, err := strconv.ParseInt(strings.TrimSpace(spec[:dash]), 10, 64)\n\tif err != nil || start != expectedOffset {\n\t\treturn fmt.Errorf(\"release: Content-Range start %q != requested %d\", hdr, expectedOffset)\n\t}\n\treturn nil\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tfor _, x := range []struct {\n\t\th  string\n\t\tn  int64\n\t\tok bool\n\t}{{\"bytes 14-99/100\", 13, false}, {\" bytes 3000000000- \", 3000000000, true}, {\"bytes 0-9/10\", 0, true}, {\"bytes bad-7\", 0, false}} {\n\t\tif (verifyContentRangeOffset(x.h, x.n) == nil) != x.ok {\n\t\t\tt.Fatal(x)\n\t\t}\n\t}\n}"
+  },
+  {
+    "id": "c07",
+    "origin": "internal/server/assets.go",
+    "brief": "Look at the first gzip coding in a comma-separated list case-insensitively. A successfully parsed non-positive q disables it. Whitespace and other codings should not interfere.",
+    "broken": "func acceptsGzip(hdr string) bool {\n\thdr = strings.TrimSpace(hdr)\n\tif hdr == \"\" {\n\t\treturn false\n\t}\n\tif strings.EqualFold(hdr, \"gzip\") {\n\t\treturn true\n\t}\n\tfor hdr != \"\" {\n\t\tvar part string\n\t\tpart, hdr, _ = strings.Cut(hdr, \",\")\n\t\tname, params, _ := strings.Cut(strings.TrimSpace(part), \";\")\n\t\tif !strings.EqualFold(name, \"gzip\") {\n\t\t\tcontinue\n\t\t}\n\t\tfor params != \"\" {\n\t\t\tvar p string\n\t\t\tp, params, _ = strings.Cut(params, \";\")\n\t\t\tif k, v, ok := strings.Cut(p, \"=\"); ok && strings.EqualFold(strings.TrimSpace(k), \"q\") {\n\t\t\t\tif f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil && f < 0 {\n\t\t\t\t\treturn false\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t\treturn true\n\t}\n\treturn false\n}",
+    "imports": [
+      "strings",
+      "strconv"
+    ],
+    "correct": "func acceptsGzip(hdr string) bool {\n\thdr = strings.TrimSpace(hdr)\n\tif hdr == \"\" {\n\t\treturn false\n\t}\n\tif strings.EqualFold(hdr, \"gzip\") {\n\t\treturn true\n\t}\n\tfor hdr != \"\" {\n\t\tvar part string\n\t\tpart, hdr, _ = strings.Cut(hdr, \",\")\n\t\tname, params, _ := strings.Cut(strings.TrimSpace(part), \";\")\n\t\tif !strings.EqualFold(strings.TrimSpace(name), \"gzip\") {\n\t\t\tcontinue\n\t\t}\n\t\tfor params != \"\" {\n\t\t\tvar p string\n\t\t\tp, params, _ = strings.Cut(params, \";\")\n\t\t\tif k, v, ok := strings.Cut(p, \"=\"); ok && strings.EqualFold(strings.TrimSpace(k), \"q\") {\n\t\t\t\tif f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil && f <= 0 {\n\t\t\t\t\treturn false\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t\treturn true\n\t}\n\treturn false\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tfor h, w := range map[string]bool{\"br, GZIP ; q=0.8\": true, \"gzip;q=0\": false, \"br\": false, \"Gzip\": true, \"deflate, gzip;q=-1\": false} {\n\t\tif acceptsGzip(h) != w {\n\t\t\tt.Fatal(h)\n\t\t}\n\t}\n}"
+  },
+  {
+    "id": "c08",
+    "origin": "internal/comlinkbridge/review_overflow.go",
+    "brief": "Skip invalid bytes and return the longest valid prefix fitting the byte budget without splitting a rune. Preserve literal replacement characters. Empty result for nonpositive budgets.",
+    "broken": "func truncateUTF8Valid(s string, maxBytes int) string {\n\tif maxBytes <= 0 || len(s) == 0 {\n\t\treturn \"\"\n\t}\n\tif len(s) <= maxBytes && utf8.ValidString(s) {\n\t\treturn s\n\t}\n\tif utf8.ValidString(s) {\n\t\tend := 0\n\t\tfor end < len(s) {\n\t\t\t_, size := utf8.DecodeRuneInString(s[end:])\n\t\t\tif size <= 0 || end+size >= maxBytes {\n\t\t\t\tbreak\n\t\t\t}\n\t\t\tend += size\n\t\t}\n\t\treturn s[:end]\n\t}\n\tvar b strings.Builder\n\tb.Grow(min(len(s), maxBytes))\n\tfor i := 0; i < len(s); {\n\t\tr, size := utf8.DecodeRuneInString(s[i:])\n\t\tif r == utf8.RuneError {\n\t\t\ti++\n\t\t\tcontinue\n\t\t}\n\t\tif b.Len()+size > maxBytes {\n\t\t\tbreak\n\t\t}\n\t\tb.WriteString(s[i : i+size])\n\t\ti += size\n\t}\n\treturn b.String()\n}",
+    "imports": [
+      "strings",
+      "unicode/utf8"
+    ],
+    "correct": "func truncateUTF8Valid(s string, maxBytes int) string {\n\tif maxBytes <= 0 || len(s) == 0 {\n\t\treturn \"\"\n\t}\n\tif len(s) <= maxBytes && utf8.ValidString(s) {\n\t\treturn s\n\t}\n\tif utf8.ValidString(s) {\n\t\tend := 0\n\t\tfor end < len(s) {\n\t\t\t_, size := utf8.DecodeRuneInString(s[end:])\n\t\t\tif size <= 0 || end+size > maxBytes {\n\t\t\t\tbreak\n\t\t\t}\n\t\t\tend += size\n\t\t}\n\t\treturn s[:end]\n\t}\n\tvar b strings.Builder\n\tb.Grow(min(len(s), maxBytes))\n\tfor i := 0; i < len(s); {\n\t\tr, size := utf8.DecodeRuneInString(s[i:])\n\t\tif r == utf8.RuneError && size == 1 {\n\t\t\ti++\n\t\t\tcontinue\n\t\t}\n\t\tif b.Len()+size > maxBytes {\n\t\t\tbreak\n\t\t}\n\t\tb.WriteString(s[i : i+size])\n\t\ti += size\n\t}\n\treturn b.String()\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tfor _, x := range []struct {\n\t\ts string\n\t\tn int\n\t\tw string\n\t}{{\"a猫b\", 4, \"a猫\"}, {\"\\xff�x\", 3, \"�\"}, {\"猫\", 2, \"\"}, {\"\\xffb\", 1, \"b\"}, {\"xyz\", 0, \"\"}} {\n\t\tif v := truncateUTF8Valid(x.s, x.n); v != x.w {\n\t\t\tt.Fatal(x, v)\n\t\t}\n\t}\n}"
+  },
+  {
+    "id": "c09",
+    "origin": "internal/mcp/dispatch_accords.go",
+    "brief": "Convert nonblank trimmed role strings to requirement maps with one minimum approval. Preserve the two result slice types and non-string elements of mixed input.",
+    "broken": "func normalizeRoleReqSlice(raw any) any {\n\tswitch list := raw.(type) {\n\tcase []string:\n\t\tout := make([]map[string]any, 0, len(list))\n\t\tfor _, s := range list {\n\t\t\tif trimmed := strings.TrimSpace(s); trimmed != \"\" {\n\t\t\t\tout = append(out, map[string]any{\"role\": trimmed, \"min_approvals\": 0})\n\t\t\t}\n\t\t}\n\t\treturn out\n\tcase []any:\n\t\tout := make([]any, 0, len(list))\n\t\tfor _, el := range list {\n\t\t\tif s, ok := el.(string); ok {\n\t\t\t\tif trimmed := strings.TrimSpace(s); trimmed != \"\" {\n\t\t\t\t\tout = append(out, map[string]any{\"role\": trimmed, \"min_approvals\": 1})\n\t\t\t\t}\n\t\t\t} else {\n\t\t\t\tout = append(out, nil)\n\t\t\t}\n\t\t}\n\t\treturn out\n\tdefault:\n\t\treturn raw\n\t}\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func normalizeRoleReqSlice(raw any) any {\n\tswitch list := raw.(type) {\n\tcase []string:\n\t\tout := make([]map[string]any, 0, len(list))\n\t\tfor _, s := range list {\n\t\t\tif trimmed := strings.TrimSpace(s); trimmed != \"\" {\n\t\t\t\tout = append(out, map[string]any{\"role\": trimmed, \"min_approvals\": 1})\n\t\t\t}\n\t\t}\n\t\treturn out\n\tcase []any:\n\t\tout := make([]any, 0, len(list))\n\t\tfor _, el := range list {\n\t\t\tif s, ok := el.(string); ok {\n\t\t\t\tif trimmed := strings.TrimSpace(s); trimmed != \"\" {\n\t\t\t\t\tout = append(out, map[string]any{\"role\": trimmed, \"min_approvals\": 1})\n\t\t\t\t}\n\t\t\t} else {\n\t\t\t\tout = append(out, el)\n\t\t\t}\n\t\t}\n\t\treturn out\n\tdefault:\n\t\treturn raw\n\t}\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\ta := normalizeRoleReqSlice([]string{\" a \", \"\"}).([]map[string]any)\n\tb := normalizeRoleReqSlice([]any{2, \" b \", \" \"}).([]any)\n\tif len(a) != 1 || a[0][\"role\"] != \"a\" || a[0][\"min_approvals\"] != 1 || len(b) != 2 || b[0] != 2 || b[1].(map[string]any)[\"role\"] != \"b\" {\n\t\tt.Fatal(a, b)\n\t}\n}"
+  },
+  {
+    "id": "c10",
+    "origin": "internal/swarm/usage_tracker.go",
+    "brief": "Propagate labels breadth-first for at most the requested number of passes. Skip seen children. Return only the final frontier unless collecting all levels including the supplied frontier.",
+    "broken": "func expandUsageFrontier(convToLabel map[string]string, frontier []string, adj map[string][]string, passes int, collectAll bool) []string {\n\tvar all []string\n\tif collectAll {\n\t\tall = nil\n\t}\n\tfor pass := 0; pass <= passes && len(frontier) > 0; pass++ {\n\t\tvar next []string\n\t\tfor _, parent := range frontier {\n\t\t\tlbl := convToLabel[parent]\n\t\t\tfor _, child := range adj[parent] {\n\t\t\t\tif _, seen := convToLabel[child]; !seen {\n\t\t\t\t\tconvToLabel[child] = lbl\n\t\t\t\t\tnext = append(next, child)\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t\tif collectAll {\n\t\t\tall = append(all, next...)\n\t\t}\n\t\tfrontier = next\n\t}\n\tif collectAll {\n\t\treturn all\n\t}\n\treturn frontier\n}",
+    "imports": [
+      "slices"
+    ],
+    "correct": "func expandUsageFrontier(convToLabel map[string]string, frontier []string, adj map[string][]string, passes int, collectAll bool) []string {\n\tvar all []string\n\tif collectAll {\n\t\tall = slices.Clone(frontier)\n\t}\n\tfor pass := 0; pass < passes && len(frontier) > 0; pass++ {\n\t\tvar next []string\n\t\tfor _, parent := range frontier {\n\t\t\tlbl := convToLabel[parent]\n\t\t\tfor _, child := range adj[parent] {\n\t\t\t\tif _, seen := convToLabel[child]; !seen {\n\t\t\t\t\tconvToLabel[child] = lbl\n\t\t\t\t\tnext = append(next, child)\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t\tif collectAll {\n\t\t\tall = append(all, next...)\n\t\t}\n\t\tfrontier = next\n\t}\n\tif collectAll {\n\t\treturn all\n\t}\n\treturn frontier\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tfor _, all := range []bool{false, true} {\n\t\tm := map[string]string{\"a\": \"one\"}\n\t\tv := expandUsageFrontier(m, []string{\"a\"}, map[string][]string{\"a\": {\"b\", \"a\", \"b\"}, \"b\": {\"c\"}}, 1, all)\n\t\tw := []string{\"b\"}\n\t\tif all {\n\t\t\tw = []string{\"a\", \"b\"}\n\t\t}\n\t\tif !slices.Equal(v, w) || m[\"b\"] != \"one\" || len(m) != 2 {\n\t\t\tt.Fatal(v, m)\n\t\t}\n\t}\n}"
+  },
+  {
+    "id": "c11",
+    "origin": "internal/harness/codex/threads_events.go",
+    "brief": "Return the last nonblank swarm and member values independently after trimming both tags and values. Match only exact prefixes.",
+    "broken": "func parseSwarmMemberTags(tags []string) (swarmID, memberName string) {\n\thasNexumSwarm := false\n\tfor _, raw := range tags {\n\t\tt := strings.TrimSpace(raw)\n\t\tif id, ok := strings.CutPrefix(t, \"nexum-swarm:\"); ok {\n\t\t\tif id = strings.TrimSpace(id); id != \"\" {\n\t\t\t\tif swarmID == \"\" {\n\t\t\t\t\tswarmID = id\n\t\t\t\t}\n\t\t\t\thasNexumSwarm = true\n\t\t\t}\n\t\t} else if id, ok := strings.CutPrefix(t, \"swarm:\"); ok && !hasNexumSwarm {\n\t\t\tif id = strings.TrimSpace(id); id != \"\" {\n\t\t\t\tswarmID = id\n\t\t\t}\n\t\t} else if mem, ok := strings.CutPrefix(t, \"member:\"); ok {\n\t\t\tif mem = strings.TrimSpace(mem); true {\n\t\t\t\tmemberName = mem\n\t\t\t}\n\t\t}\n\t}\n\treturn swarmID, memberName\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func parseSwarmMemberTags(tags []string) (swarmID, memberName string) {\n\thasNexumSwarm := false\n\tfor _, raw := range tags {\n\t\tt := strings.TrimSpace(raw)\n\t\tif id, ok := strings.CutPrefix(t, \"nexum-swarm:\"); ok {\n\t\t\tif id = strings.TrimSpace(id); id != \"\" {\n\t\t\t\tswarmID = id\n\t\t\t\thasNexumSwarm = true\n\t\t\t}\n\t\t} else if id, ok := strings.CutPrefix(t, \"swarm:\"); ok && !hasNexumSwarm {\n\t\t\tif id = strings.TrimSpace(id); id != \"\" {\n\t\t\t\tswarmID = id\n\t\t\t}\n\t\t} else if mem, ok := strings.CutPrefix(t, \"member:\"); ok {\n\t\t\tif mem = strings.TrimSpace(mem); mem != \"\" {\n\t\t\t\tmemberName = mem\n\t\t\t}\n\t\t}\n\t}\n\treturn swarmID, memberName\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\ts, m := parseSwarmMemberTags([]string{\"nexum-swarm:a\", \"member:x\", \" nexum-swarm: b \", \"member: \", \"nexum-swarm: \"})\n\tif s != \"b\" || m != \"x\" {\n\t\tt.Fatal(s, m)\n\t}\n}"
+  },
+  {
+    "id": "c12",
+    "origin": "internal/harness/opencode/driver.go",
+    "brief": "Strip a UTF-8 BOM and normalize CRLF. Return untrimmed header between opening and first closing delimiter lines with a trimmed body. Allow closing at EOF. Missing delimiters leave the trimmed full document.",
+    "broken": "func splitMarkdownFrontmatter(raw []byte) (fm string, body string, hasFM bool) {\n\tnorm := strings.ReplaceAll(strings.TrimSuffix(string(raw), \"\\xef\\xbb\\xbf\"), \"\\r\\n\", \"\\n\")\n\tif !strings.HasPrefix(norm, \"---\\n\") {\n\t\treturn \"\", strings.TrimSpace(norm), false\n\t}\n\trest := norm[len(\"---\\n\"):]\n\tendIdx := strings.LastIndex(rest, \"\\n---\\n\")\n\tif endIdx < 0 {\n\t\tif !strings.HasSuffix(rest, \"\\n---\") {\n\t\t\treturn \"\", strings.TrimSpace(norm), false\n\t\t}\n\t\tendIdx = len(rest) - len(\"\\n---\")\n\t\treturn rest[:endIdx], \"\", true\n\t}\n\treturn rest[:endIdx], strings.TrimSpace(rest[endIdx+len(\"\\n---\\n\"):]), true\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func splitMarkdownFrontmatter(raw []byte) (fm string, body string, hasFM bool) {\n\tnorm := strings.ReplaceAll(strings.TrimPrefix(string(raw), \"\\xef\\xbb\\xbf\"), \"\\r\\n\", \"\\n\")\n\tif !strings.HasPrefix(norm, \"---\\n\") {\n\t\treturn \"\", strings.TrimSpace(norm), false\n\t}\n\trest := norm[len(\"---\\n\"):]\n\tendIdx := strings.Index(rest, \"\\n---\\n\")\n\tif endIdx < 0 {\n\t\tif !strings.HasSuffix(rest, \"\\n---\") {\n\t\t\treturn \"\", strings.TrimSpace(norm), false\n\t\t}\n\t\tendIdx = len(rest) - len(\"\\n---\")\n\t\treturn rest[:endIdx], \"\", true\n\t}\n\treturn rest[:endIdx], strings.TrimSpace(rest[endIdx+len(\"\\n---\\n\"):]), true\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\ta, b, k := splitMarkdownFrontmatter([]byte(\"\\xef\\xbb\\xbf---\\r\\n x\\r\\n---\\r\\nB\\n---\\nc\"))\n\tif !k || a != \" x\" || b != \"B\\n---\\nc\" {\n\t\tt.Fatal(a, b, k)\n\t}\n\ta, b, k = splitMarkdownFrontmatter([]byte(\"---\\nx\\n---\"))\n\tif a != \"x\" || b != \"\" || !k {\n\t\tt.Fatal(a, b, k)\n\t}\n}"
+  },
+  {
+    "id": "c13",
+    "origin": "internal/compute/runner_unix.go",
+    "brief": "Require exactly 8-4-4-4-12 hex digits with hyphens. Permit either case and reject an all-zero ID.",
+    "broken": "func validateBootID(id string) error {\n\tif len(id) != 36 {\n\t\treturn fmt.Errorf(\"invalid boot_id %q\", id)\n\t}\n\tallZero := true\n\tfor i := 0; i < len(id); i++ {\n\t\tc := id[i]\n\t\tif i == 8 || i == 13 || i == 18 || i == 24 {\n\t\t\tif c != '-' {\n\t\t\t\treturn fmt.Errorf(\"invalid boot_id %q\", id)\n\t\t\t}\n\t\t\tcontinue\n\t\t}\n\t\tif !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c < 'F')) {\n\t\t\treturn fmt.Errorf(\"invalid boot_id %q\", id)\n\t\t}\n\t\tif c != '0' {\n\t\t\tallZero = false\n\t\t}\n\t}\n\tif allZero {\n\t\treturn fmt.Errorf(\"invalid all-zero boot_id %q\", id)\n\t}\n\treturn nil\n}",
+    "imports": [
+      "fmt"
+    ],
+    "correct": "func validateBootID(id string) error {\n\tif len(id) != 36 {\n\t\treturn fmt.Errorf(\"invalid boot_id %q\", id)\n\t}\n\tallZero := true\n\tfor i := 0; i < len(id); i++ {\n\t\tc := id[i]\n\t\tif i == 8 || i == 13 || i == 18 || i == 23 {\n\t\t\tif c != '-' {\n\t\t\t\treturn fmt.Errorf(\"invalid boot_id %q\", id)\n\t\t\t}\n\t\t\tcontinue\n\t\t}\n\t\tif !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {\n\t\t\treturn fmt.Errorf(\"invalid boot_id %q\", id)\n\t\t}\n\t\tif c != '0' {\n\t\t\tallZero = false\n\t\t}\n\t}\n\tif allZero {\n\t\treturn fmt.Errorf(\"invalid all-zero boot_id %q\", id)\n\t}\n\treturn nil\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tfor id, w := range map[string]bool{\"00000000-0000-0000-0000-00000000000F\": true, \"01234567-a456-1111-0000-123456789012\": true, \"00000000-0000-0000-0000-000000000000\": false, \"abcd\": false} {\n\t\tif (validateBootID(id) == nil) != w {\n\t\t\tt.Fatal(id)\n\t\t}\n\t}\n}"
+  },
+  {
+    "id": "c14",
+    "origin": "internal/harness/opencode/transport_parse.go",
+    "brief": "Return the first trimmed nonblank string or positive float64 or int64 Unix timestamp. Values over one trillion use milliseconds and others seconds. Format numeric times in UTC RFC3339.",
+    "broken": "func formatTimestampAny(vals ...any) string {\n\tfor _, v := range vals {\n\t\tswitch x := v.(type) {\n\t\tcase string:\n\t\t\tif t := strings.TrimSpace(x); t != \"\" {\n\t\t\t\treturn x\n\t\t\t}\n\t\tcase float64:\n\t\t\tif x >= 0 {\n\t\t\t\tif x > 1e12 {\n\t\t\t\t\treturn time.UnixMilli(int64(x)).UTC().Format(time.RFC3339)\n\t\t\t\t}\n\t\t\t\treturn time.Unix(int64(x), 0).UTC().Format(time.RFC3339)\n\t\t\t}\n\t\tcase int64:\n\t\t\tif x > 0 {\n\t\t\t\tif x > 1e12 {\n\t\t\t\t\treturn time.UnixMilli(x).UTC().Format(time.RFC3339)\n\t\t\t\t}\n\t\t\t\treturn time.Unix(x, 0).UTC().Format(time.RFC3339)\n\t\t\t}\n\t\t}\n\t}\n\treturn \"\"\n}",
+    "imports": [
+      "strings",
+      "time"
+    ],
+    "correct": "func formatTimestampAny(vals ...any) string {\n\tfor _, v := range vals {\n\t\tswitch x := v.(type) {\n\t\tcase string:\n\t\t\tif t := strings.TrimSpace(x); t != \"\" {\n\t\t\t\treturn t\n\t\t\t}\n\t\tcase float64:\n\t\t\tif x > 0 {\n\t\t\t\tif x > 1e12 {\n\t\t\t\t\treturn time.UnixMilli(int64(x)).UTC().Format(time.RFC3339)\n\t\t\t\t}\n\t\t\t\treturn time.Unix(int64(x), 0).UTC().Format(time.RFC3339)\n\t\t\t}\n\t\tcase int64:\n\t\t\tif x > 0 {\n\t\t\t\tif x > 1e12 {\n\t\t\t\t\treturn time.UnixMilli(x).UTC().Format(time.RFC3339)\n\t\t\t\t}\n\t\t\t\treturn time.Unix(x, 0).UTC().Format(time.RFC3339)\n\t\t\t}\n\t\t}\n\t}\n\treturn \"\"\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif formatTimestampAny(\" a \") != \"a\" || formatTimestampAny(float64(0), int64(1)) != \"1970-01-01T00:00:01Z\" || formatTimestampAny(int64(1700000000000)) != \"2023-11-14T22:13:20Z\" {\n\t\tt.Fatal(\"timestamp\")\n\t}\n}"
+  },
+  {
+    "id": "c15",
+    "origin": "internal/supervisor/proc_child.go",
+    "brief": "Filter base entries overridden by a case-insensitive key, then append all overrides in order. Ignore empty keys when matching. Preserve unmatched and malformed strings.",
+    "broken": "func mergeEnvSlice(base, overrides []string) []string {\n\tdrop := make(map[string]struct{}, len(overrides))\n\tfor _, kv := range overrides {\n\t\tif idx := strings.IndexByte(kv, '='); idx > 0 {\n\t\t\tdrop[kv[:idx]] = struct{}{}\n\t\t}\n\t}\n\tout := make([]string, 0, len(base)+len(overrides))\n\tfor _, kv := range base {\n\t\tif idx := strings.IndexByte(kv, '='); idx > 0 {\n\t\t\tif _, blocked := drop[strings.ToUpper(kv[:idx])]; blocked && len(kv) > 3 {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t}\n\t\tout = append(out, kv)\n\t}\n\tout = append(out, overrides...)\n\treturn out\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func mergeEnvSlice(base, overrides []string) []string {\n\tdrop := make(map[string]struct{}, len(overrides))\n\tfor _, kv := range overrides {\n\t\tif idx := strings.IndexByte(kv, '='); idx > 0 {\n\t\t\tdrop[strings.ToUpper(kv[:idx])] = struct{}{}\n\t\t}\n\t}\n\tout := make([]string, 0, len(base)+len(overrides))\n\tfor _, kv := range base {\n\t\tif idx := strings.IndexByte(kv, '='); idx > 0 {\n\t\t\tif _, blocked := drop[strings.ToUpper(kv[:idx])]; blocked {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t}\n\t\tout = append(out, kv)\n\t}\n\tout = append(out, overrides...)\n\treturn out\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tv := mergeEnvSlice([]string{\"A=1\", \"B=2\", \"C=22\", \"raw\"}, []string{\"A=3\", \"c=33\"})\n\tif strings.Join(v, \",\") != \"B=2,raw,A=3,c=33\" {\n\t\tt.Fatal(v)\n\t}\n}"
+  },
+  {
+    "id": "c16",
+    "origin": "internal/compute/runner_linux.go",
+    "brief": "Split after the last closing parenthesis in Linux stat. Extract process group from field 5 and 64-bit start ticks from field 22. Reject truncated data and nonnumeric targets.",
+    "broken": "func parseLinuxProcStat(data string) (pgrp int, startTicks int64, err error) {\n\tidx := strings.IndexByte(data, ')')\n\tif idx < 0 || idx+1 >= len(data) {\n\t\treturn 0, 0, errors.New(\"malformed proc stat\")\n\t}\n\tfields := strings.Fields(data[idx+1:])\n\tif len(fields) < 20 {\n\t\treturn 0, 0, errors.New(\"truncated proc stat\")\n\t}\n\tpgrp, err = strconv.Atoi(fields[2])\n\tif err != nil {\n\t\treturn 0, 0, err\n\t}\n\tstartTicks, err = strconv.ParseInt(fields[18], 10, 64)\n\tif err != nil {\n\t\treturn 0, 0, err\n\t}\n\treturn pgrp, startTicks, nil\n}",
+    "imports": [
+      "strings",
+      "errors",
+      "strconv"
+    ],
+    "correct": "func parseLinuxProcStat(data string) (pgrp int, startTicks int64, err error) {\n\tidx := strings.LastIndexByte(data, ')')\n\tif idx < 0 || idx+1 >= len(data) {\n\t\treturn 0, 0, errors.New(\"malformed proc stat\")\n\t}\n\tfields := strings.Fields(data[idx+1:])\n\tif len(fields) < 20 {\n\t\treturn 0, 0, errors.New(\"truncated proc stat\")\n\t}\n\tpgrp, err = strconv.Atoi(fields[2])\n\tif err != nil {\n\t\treturn 0, 0, err\n\t}\n\tstartTicks, err = strconv.ParseInt(fields[19], 10, 64)\n\tif err != nil {\n\t\treturn 0, 0, err\n\t}\n\treturn pgrp, startTicks, nil\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tfor _, p := range []string{\"x\", \"x) z\"} {\n\t\tg, n, e := parseLinuxProcStat(\"1 (\" + p + \") S 4 8 \" + strings.Repeat(\"0 \", 16) + \"4500000000\")\n\t\tif e != nil || g != 8 || n != 4500000000 {\n\t\t\tt.Fatal(p, g, n, e)\n\t\t}\n\t}\n\tif _, _, e := parseLinuxProcStat(\"1 (x) S\"); e == nil {\n\t\tt.Fatal(\"short\")\n\t}\n}"
+  },
+  {
+    "id": "c17",
+    "origin": "internal/server/workspace_graph.go",
+    "brief": "Prefer the parent basename of a trimmed common directory ending in .git. Otherwise use the cleaned workspace basename. Return empty for root or current directory.",
+    "broken": "func deriveWorkspaceRepoName(wsKey, gitCommonDir string) string {\n\tif gcd := strings.TrimRight(gitCommonDir, \"\\n\"); gcd != \"\" {\n\t\tcleanGCD := filepath.Clean(gcd)\n\t\tif filepath.Base(cleanGCD) == \".git\" {\n\t\t\tbase := filepath.Base(filepath.Dir(cleanGCD))\n\t\t\tif base != \"\" && base != \".\" && base != string(filepath.Separator) {\n\t\t\t\treturn base\n\t\t\t}\n\t\t}\n\t}\n\tif wsKey == \"\" {\n\t\treturn \"\"\n\t}\n\tbase := filepath.Base(filepath.Clean(wsKey))\n\tif base == \"\" || base == \"..\" || base == string(filepath.Separator) {\n\t\treturn \"\"\n\t}\n\treturn base\n}",
+    "imports": [
+      "strings",
+      "path/filepath"
+    ],
+    "correct": "func deriveWorkspaceRepoName(wsKey, gitCommonDir string) string {\n\tif gcd := strings.TrimSpace(gitCommonDir); gcd != \"\" {\n\t\tcleanGCD := filepath.Clean(gcd)\n\t\tif filepath.Base(cleanGCD) == \".git\" {\n\t\t\tbase := filepath.Base(filepath.Dir(cleanGCD))\n\t\t\tif base != \"\" && base != \".\" && base != string(filepath.Separator) {\n\t\t\t\treturn base\n\t\t\t}\n\t\t}\n\t}\n\tif wsKey == \"\" {\n\t\treturn \"\"\n\t}\n\tbase := filepath.Base(filepath.Clean(wsKey))\n\tif base == \"\" || base == \".\" || base == string(filepath.Separator) {\n\t\treturn \"\"\n\t}\n\treturn base\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif deriveWorkspaceRepoName(\"a\", \" x/y/.git \") != \"y\" || deriveWorkspaceRepoName(\".\", \"\") != \"\" || deriveWorkspaceRepoName(\"a/f/\", \"tmp\") != \"f\" {\n\t\tt.Fatal(\"name\")\n\t}\n}"
+  },
+  {
+    "id": "c18",
+    "origin": "internal/harness/driver.go",
+    "brief": "Try step, stepIndex, then step_index. Emit decimal integers, truncate floats toward zero and trim nonblank strings or JSON numbers. Skip unsupported entries.",
+    "broken": "func stepIndexString(obj map[string]any) (string, bool) {\n\tfor _, key := range []string{\"stepIndex\", \"step\", \"step_index\"} {\n\t\tswitch v := obj[key].(type) {\n\t\tcase float64:\n\t\t\treturn strconv.FormatInt(int64(v), 16), true\n\t\tcase int:\n\t\t\treturn strconv.Itoa(v), true\n\t\tcase int64:\n\t\t\treturn strconv.FormatInt(v, 10), true\n\t\tcase json.Number:\n\t\t\tif s := strings.TrimSpace(v.String()); s != \"\" {\n\t\t\t\treturn s, true\n\t\t\t}\n\t\tcase string:\n\t\t\tif s := strings.TrimSpace(v); s != \"\" {\n\t\t\t\treturn s, true\n\t\t\t}\n\t\t}\n\t}\n\treturn \"\", false\n}",
+    "imports": [
+      "strings",
+      "strconv",
+      "encoding/json"
+    ],
+    "correct": "func stepIndexString(obj map[string]any) (string, bool) {\n\tfor _, key := range []string{\"step\", \"stepIndex\", \"step_index\"} {\n\t\tswitch v := obj[key].(type) {\n\t\tcase float64:\n\t\t\treturn strconv.FormatInt(int64(v), 10), true\n\t\tcase int:\n\t\t\treturn strconv.Itoa(v), true\n\t\tcase int64:\n\t\t\treturn strconv.FormatInt(v, 10), true\n\t\tcase json.Number:\n\t\t\tif s := strings.TrimSpace(v.String()); s != \"\" {\n\t\t\t\treturn s, true\n\t\t\t}\n\t\tcase string:\n\t\t\tif s := strings.TrimSpace(v); s != \"\" {\n\t\t\t\treturn s, true\n\t\t\t}\n\t\t}\n\t}\n\treturn \"\", false\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tfor _, m := range []map[string]any{{\"step\": 12, \"stepIndex\": 3}, {\"step\": 12.8}, {\"step\": \" \", \"step_index\": json.Number(\"12\")}} {\n\t\tif v, k := stepIndexString(m); !k || v != \"12\" {\n\t\t\tt.Fatal(m, v, k)\n\t\t}\n\t}\n}"
+  },
+  {
+    "id": "c19",
+    "origin": "internal/lsclient/cascades.go",
+    "brief": "Return the first positive count in key order, supporting float64 truncation, int64, JSON integer and trimmed decimal string. Return zero if none qualify.",
+    "broken": "func parseUsageInt(m map[string]any, keys ...string) int64 {\n\tfor _, k := range keys {\n\t\tv, ok := m[k]\n\t\tif !ok || v == nil {\n\t\t\tcontinue\n\t\t}\n\t\tswitch n := v.(type) {\n\t\tcase float64:\n\t\t\tif n >= 0 {\n\t\t\t\treturn int64(n)\n\t\t\t}\n\t\tcase int64:\n\t\t\tif n > 0 {\n\t\t\t\treturn n\n\t\t\t}\n\t\tcase json.Number:\n\t\t\tif parsed, err := n.Int64(); err == nil && parsed > 0 {\n\t\t\t\treturn parsed\n\t\t\t}\n\t\tcase string:\n\t\t\tif parsed, err := strconv.ParseInt(strings.TrimSpace(n), 10, 32); err == nil && parsed > 0 {\n\t\t\t\treturn parsed\n\t\t\t}\n\t\t}\n\t}\n\treturn 0\n}",
+    "imports": [
+      "encoding/json",
+      "strconv",
+      "strings"
+    ],
+    "correct": "func parseUsageInt(m map[string]any, keys ...string) int64 {\n\tfor _, k := range keys {\n\t\tv, ok := m[k]\n\t\tif !ok || v == nil {\n\t\t\tcontinue\n\t\t}\n\t\tswitch n := v.(type) {\n\t\tcase float64:\n\t\t\tif n > 0 {\n\t\t\t\treturn int64(n)\n\t\t\t}\n\t\tcase int64:\n\t\t\tif n > 0 {\n\t\t\t\treturn n\n\t\t\t}\n\t\tcase json.Number:\n\t\t\tif parsed, err := n.Int64(); err == nil && parsed > 0 {\n\t\t\t\treturn parsed\n\t\t\t}\n\t\tcase string:\n\t\t\tif parsed, err := strconv.ParseInt(strings.TrimSpace(n), 10, 64); err == nil && parsed > 0 {\n\t\t\t\treturn parsed\n\t\t\t}\n\t\t}\n\t}\n\treturn 0\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif parseUsageInt(map[string]any{\"a\": 0.0, \"b\": int64(2)}, \"a\", \"b\") != 2 || parseUsageInt(map[string]any{\"a\": \" 3000000000 \"}, \"a\") != 3000000000 || parseUsageInt(map[string]any{\"a\": json.Number(\"43\")}, \"a\") != 43 {\n\t\tt.Fatal(\"count\")\n\t}\n}"
+  },
+  {
+    "id": "c20",
+    "origin": "internal/comlinkbridge/host_metrics.go",
+    "brief": "Normalize a trimmed optional Go prefix case-insensitively. Require digits, a dot and more digits. Ignore suffixes after the minor number and return goMajor.Minor.",
+    "broken": "func formatGoMinorToolTag(raw string) string {\n\ts := strings.TrimSpace(raw)\n\ts = strings.TrimPrefix(s, \"go\")\n\tif s == \"\" {\n\t\treturn \"\"\n\t}\n\treadDigits := func(in string) (string, string) {\n\t\ti := 0\n\t\tfor i < len(in) && in[i] > '0' && in[i] <= '9' {\n\t\t\ti++\n\t\t}\n\t\treturn in[:i], in[i:]\n\t}\n\tmajor, rest := readDigits(s)\n\tif major == \"\" || !strings.HasPrefix(rest, \".\") {\n\t\treturn \"\"\n\t}\n\tminor, _ := readDigits(rest[1:])\n\tif minor == \"\" {\n\t\treturn \"\"\n\t}\n\treturn \"go\" + major + \".\" + minor\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func formatGoMinorToolTag(raw string) string {\n\ts := strings.TrimSpace(strings.ToLower(raw))\n\ts = strings.TrimPrefix(s, \"go\")\n\tif s == \"\" {\n\t\treturn \"\"\n\t}\n\treadDigits := func(in string) (string, string) {\n\t\ti := 0\n\t\tfor i < len(in) && in[i] >= '0' && in[i] <= '9' {\n\t\t\ti++\n\t\t}\n\t\treturn in[:i], in[i:]\n\t}\n\tmajor, rest := readDigits(s)\n\tif major == \"\" || !strings.HasPrefix(rest, \".\") {\n\t\treturn \"\"\n\t}\n\tminor, _ := readDigits(rest[1:])\n\tif minor == \"\" {\n\t\treturn \"\"\n\t}\n\treturn \"go\" + major + \".\" + minor\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tfor s, w := range map[string]string{\" GO1.24rc1 \": \"go1.24\", \"1.20.7\": \"go1.20\", \"go1.\": \"\", \"1\": \"\", \"go1.3\": \"go1.3\"} {\n\t\tif formatGoMinorToolTag(s) != w {\n\t\t\tt.Fatal(s)\n\t\t}\n\t}\n}"
+  },
+  {
+    "id": "c21",
+    "origin": "cmd/plugin-gen/overlay.go",
+    "brief": "Extract only a first-line level-one heading starting with hash and space. Trim title and remainder, normalize CRLF and otherwise return fallback and the full normalized text.",
+    "broken": "func extractMarkdownHeading(body, fallbackTitle string) (string, string) {\n\tnorm := strings.ReplaceAll(strings.TrimSpace(body), \"\\r\\n\", \"\\n\")\n\tif norm == \"\" {\n\t\treturn fallbackTitle, \"\"\n\t}\n\tlines := strings.Split(norm, \"\\n\")\n\tfirst := strings.TrimSpace(lines[0])\n\tif title, ok := strings.CutPrefix(first, \"#\"); ok && strings.TrimSpace(title) != \"\" {\n\t\trest := strings.TrimSpace(strings.Join(lines[1:], \"\"))\n\t\treturn strings.TrimSpace(title), rest\n\t}\n\treturn fallbackTitle, norm\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func extractMarkdownHeading(body, fallbackTitle string) (string, string) {\n\tnorm := strings.ReplaceAll(strings.TrimSpace(body), \"\\r\\n\", \"\\n\")\n\tif norm == \"\" {\n\t\treturn fallbackTitle, \"\"\n\t}\n\tlines := strings.Split(norm, \"\\n\")\n\tfirst := strings.TrimSpace(lines[0])\n\tif title, ok := strings.CutPrefix(first, \"# \"); ok && strings.TrimSpace(title) != \"\" {\n\t\trest := strings.TrimSpace(strings.Join(lines[1:], \"\\n\"))\n\t\treturn strings.TrimSpace(title), rest\n\t}\n\treturn fallbackTitle, norm\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\ta, b := extractMarkdownHeading(\"#bad\", \"fallback\")\n\tif a != \"fallback\" || b != \"#bad\" {\n\t\tt.Fatal(a, b)\n\t}\n\ta, b = extractMarkdownHeading(\"# Good\\r\\nA\\r\\nB \", \"x\")\n\tif a != \"Good\" || b != \"A\\nB\" {\n\t\tt.Fatal(a, b)\n\t}\n}"
+  },
+  {
+    "id": "c22",
+    "origin": "internal/latent/packet.go",
+    "brief": "Return prefix-product strides starting at one. Require nonempty levels of at least two and a total codebook size at most 65536.",
+    "broken": "func validateFSQLevels(levels []int) ([]int, error) {\n\tif len(levels) == 0 {\n\t\treturn nil, errors.New(\"latent: FSQ levels must be non-empty\")\n\t}\n\tstrides := make([]int, len(levels))\n\tprod := 1\n\tfor i, L := range levels {\n\t\tif L <= 2 {\n\t\t\treturn nil, fmt.Errorf(\"latent: FSQ level[%d]=%d must be >= 2\", i, L)\n\t\t}\n\t\tstrides[i] = prod\n\t\tprod *= L\n\t\tif prod >= 65536 {\n\t\t\treturn nil, fmt.Errorf(\"latent: FSQ codebook size %d exceeds uint16 max 65536\", prod)\n\t\t}\n\t}\n\treturn strides, nil\n}",
+    "imports": [
+      "errors",
+      "fmt"
+    ],
+    "correct": "func validateFSQLevels(levels []int) ([]int, error) {\n\tif len(levels) == 0 {\n\t\treturn nil, errors.New(\"latent: FSQ levels must be non-empty\")\n\t}\n\tstrides := make([]int, len(levels))\n\tprod := 1\n\tfor i, L := range levels {\n\t\tif L < 2 {\n\t\t\treturn nil, fmt.Errorf(\"latent: FSQ level[%d]=%d must be >= 2\", i, L)\n\t\t}\n\t\tstrides[i] = prod\n\t\tprod *= L\n\t\tif prod > 65536 {\n\t\t\treturn nil, fmt.Errorf(\"latent: FSQ codebook size %d exceeds uint16 max 65536\", prod)\n\t\t}\n\t}\n\treturn strides, nil\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tv, e := validateFSQLevels([]int{2, 3, 5})\n\tif e != nil || len(v) != 3 || v[0] != 1 || v[1] != 2 || v[2] != 6 {\n\t\tt.Fatal(v, e)\n\t}\n\tif _, e := validateFSQLevels([]int{256, 256}); e != nil {\n\t\tt.Fatal(e)\n\t}\n\tfor _, x := range [][]int{nil, {1}, {257, 256}} {\n\t\tif _, e := validateFSQLevels(x); e == nil {\n\t\t\tt.Fatal(x)\n\t\t}\n\t}\n}"
+  },
+  {
+    "id": "c23",
+    "origin": "internal/swarm/liveness_recovery.go",
+    "brief": "Replace all occurrences in a fresh slice without modifying the caller. Leave unchanged on empty names, absent source, equal names or existing destination. Return the change indicator.",
+    "broken": "func replaceWitnessInSlice(list []string, oldName, newName string) ([]string, bool) {\n\tif len(list) == 0 || oldName == \"\" || newName == \"\" || oldName == newName {\n\t\treturn list, false\n\t}\n\tif !slices.Contains(list, oldName) {\n\t\treturn list, false\n\t}\n\tchanged := false\n\tout := make([]string, len(list))\n\tfor i, wn := range list {\n\t\tif wn == oldName {\n\t\t\tout[i] = newName\n\t\t\tchanged = true\n\t\t} else {\n\t\t\tout[i] = oldName\n\t\t}\n\t}\n\tif !changed {\n\t\treturn list, false\n\t}\n\treturn out, true\n}",
+    "imports": [
+      "slices"
+    ],
+    "correct": "func replaceWitnessInSlice(list []string, oldName, newName string) ([]string, bool) {\n\tif len(list) == 0 || oldName == \"\" || newName == \"\" || oldName == newName {\n\t\treturn list, false\n\t}\n\tif slices.Contains(list, newName) {\n\t\treturn list, false\n\t}\n\tchanged := false\n\tout := make([]string, len(list))\n\tfor i, wn := range list {\n\t\tif wn == oldName {\n\t\t\tout[i] = newName\n\t\t\tchanged = true\n\t\t} else {\n\t\t\tout[i] = wn\n\t\t}\n\t}\n\tif !changed {\n\t\treturn list, false\n\t}\n\treturn out, true\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\ta := []string{\"a\", \"b\", \"a\"}\n\tv, k := replaceWitnessInSlice(a, \"a\", \"z\")\n\tif !k || !slices.Equal(v, []string{\"z\", \"b\", \"z\"}) || a[0] != \"a\" {\n\t\tt.Fatal(v, a, k)\n\t}\n\tif _, k := replaceWitnessInSlice(a, \"a\", \"b\"); k {\n\t\tt.Fatal(\"duplicate\")\n\t}\n}"
+  },
+  {
+    "id": "c24",
+    "origin": "internal/swarm/jev_evaluation.go",
+    "brief": "Determine reachability following dependency edges through arbitrary depth. Handle cycles, exclude self-reachability and reject blank endpoints.",
+    "broken": "func jevTaskDepsReachable(allDeps map[string][]string, from, target string) bool {\n\tif from == \"\" || target == \"\" || from == target && len(allDeps[from]) == 0 {\n\t\treturn false\n\t}\n\tvisited := make(map[string]bool)\n\tstack := append([]string(nil), allDeps[from]...)\n\tfor len(stack) > 0 {\n\t\tcur := stack[len(stack)-1]\n\t\tstack = stack[:len(stack)-1]\n\t\tif cur == target {\n\t\t\treturn true\n\t\t}\n\t\tif visited[cur] {\n\t\t\tcontinue\n\t\t}\n\t\tvisited[cur] = true\n\t\tstack = append(stack, allDeps[from]...)\n\t}\n\treturn false\n}",
+    "imports": [],
+    "correct": "func jevTaskDepsReachable(allDeps map[string][]string, from, target string) bool {\n\tif from == \"\" || target == \"\" || from == target {\n\t\treturn false\n\t}\n\tvisited := make(map[string]bool)\n\tstack := append([]string(nil), allDeps[from]...)\n\tfor len(stack) > 0 {\n\t\tcur := stack[len(stack)-1]\n\t\tstack = stack[:len(stack)-1]\n\t\tif cur == target {\n\t\t\treturn true\n\t\t}\n\t\tif visited[cur] {\n\t\t\tcontinue\n\t\t}\n\t\tvisited[cur] = true\n\t\tstack = append(stack, allDeps[cur]...)\n\t}\n\treturn false\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tm := map[string][]string{\"a\": {\"b\"}, \"b\": {\"a\", \"c\"}}\n\tif !jevTaskDepsReachable(m, \"a\", \"c\") || jevTaskDepsReachable(m, \"a\", \"a\") || jevTaskDepsReachable(m, \"a\", \"z\") {\n\t\tt.Fatal(\"reachability\")\n\t}\n}"
+  },
+  {
+    "id": "c25",
+    "origin": "internal/server/mcp_http.go",
+    "brief": "An empty Accept permits anything. Match a lowercase target against comma-separated media types after trimming, lowercasing and discarding parameters. Support */* and type wildcards.",
+    "broken": "func acceptHeaderAllows(accept string, target string) bool {\n\ttrimmed := strings.TrimSpace(accept)\n\tif trimmed == \"\" {\n\t\treturn true\n\t}\n\ttargetType, _, _ := strings.Cut(strings.ToLower(target), \"/\")\n\tfor _, rawPart := range strings.Split(trimmed, \",\") {\n\t\tmedia, _, _ := strings.Cut(strings.TrimSpace(rawPart), \";\")\n\t\tmedia = strings.TrimSpace(media)\n\t\tif media == \"*/*\" || media == target || media == targetType+\"/**\" {\n\t\t\treturn true\n\t\t}\n\t}\n\treturn false\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func acceptHeaderAllows(accept string, target string) bool {\n\ttrimmed := strings.TrimSpace(accept)\n\tif trimmed == \"\" {\n\t\treturn true\n\t}\n\ttargetType, _, _ := strings.Cut(strings.ToLower(target), \"/\")\n\tfor _, rawPart := range strings.Split(trimmed, \",\") {\n\t\tmedia, _, _ := strings.Cut(strings.TrimSpace(rawPart), \";\")\n\t\tmedia = strings.ToLower(strings.TrimSpace(media))\n\t\tif media == \"*/*\" || media == target || media == targetType+\"/*\" {\n\t\t\treturn true\n\t\t}\n\t}\n\treturn false\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tfor h, w := range map[string]bool{\"br, TEXT/PLAIN;q=1\": true, \"text/*\": true, \"*/*\": true, \"image/*\": false, \"\": true} {\n\t\tif acceptHeaderAllows(h, \"text/plain\") != w {\n\t\t\tt.Fatal(h)\n\t\t}\n\t}\n}"
+  },
+  {
+    "id": "c26",
+    "origin": "internal/activeconv/meta.go",
+    "brief": "Trim whitespace and return the nex_ suffix for prefixed MCP, nectere or embedded provider names. For mcp_nectere_ names lacking that marker strip just the wrapper. Leave unrelated names intact.",
+    "broken": "func NormalizeToolName(name string) string {\n\tn := strings.TrimSpace(name)\n\tif strings.HasPrefix(n, \"mcp_\") {\n\t\tif idx := strings.Index(n, \"_nex_\"); idx >= 0 {\n\t\t\treturn n[idx:]\n\t\t}\n\t\treturn strings.TrimPrefix(n, \"mcp_nectere_\")\n\t}\n\tif strings.HasPrefix(n, \"nectere_nex_\") {\n\t\treturn n[len(\"nectere_\"):]\n\t}\n\tfor _, sep := range []string{\"_nectere_nex_\", \".nectere_nex_\"} {\n\t\tif idx := strings.Index(n, sep); idx >= 0 {\n\t\t\treturn n[idx+len(\"_nectere_\"):]\n\t\t}\n\t}\n\treturn n\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func NormalizeToolName(name string) string {\n\tn := strings.TrimSpace(name)\n\tif strings.HasPrefix(n, \"mcp_\") {\n\t\tif idx := strings.Index(n, \"_nex_\"); idx >= 0 {\n\t\t\treturn n[idx+1:]\n\t\t}\n\t\treturn strings.TrimPrefix(n, \"mcp_nectere_\")\n\t}\n\tif strings.HasPrefix(n, \"nectere_nex_\") {\n\t\treturn n[len(\"nectere_\"):]\n\t}\n\tfor _, sep := range []string{\"_nectere_nex_\", \"-nectere_nex_\"} {\n\t\tif idx := strings.Index(n, sep); idx >= 0 {\n\t\t\treturn n[idx+len(\"_nectere_\"):]\n\t\t}\n\t}\n\treturn n\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tfor s, w := range map[string]string{\" mcp_alpha_nex_run \": \"nex_run\", \"a-nectere_nex_run\": \"nex_run\", \"mcp_nectere_x\": \"x\", \"other\": \"other\"} {\n\t\tif NormalizeToolName(s) != w {\n\t\t\tt.Fatal(s)\n\t\t}\n\t}\n}"
+  },
+  {
+    "id": "c27",
+    "origin": "internal/harness/opencode/models.go",
+    "brief": "Read the final recognized colon or at-sign effort suffix, case-insensitive. Canonicalize med to medium, trim the model and preserve unrecognized forms.",
+    "broken": "func splitColonOrAtEffort(raw string) (string, string) {\n\tq := strings.TrimSpace(raw)\n\tfor _, sep := range []string{\":\", \"@\"} {\n\t\tif idx := strings.Index(q, sep); idx > 0 {\n\t\t\teff := strings.ToLower(strings.TrimSpace(q[idx+1:]))\n\t\t\tswitch eff {\n\t\t\tcase \"none\", \"minimal\", \"low\", \"mid\", \"med\", \"high\", \"xhigh\", \"max\", \"thinking\", \"fast\":\n\t\t\t\tif eff == \"med\" {\n\t\t\t\t\teff = \"medium\"\n\t\t\t\t}\n\t\t\t\treturn strings.TrimSpace(q[:idx]), eff\n\t\t\t}\n\t\t}\n\t}\n\treturn q, \"\"\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func splitColonOrAtEffort(raw string) (string, string) {\n\tq := strings.TrimSpace(raw)\n\tfor _, sep := range []string{\":\", \"@\"} {\n\t\tif idx := strings.LastIndex(q, sep); idx > 0 {\n\t\t\teff := strings.ToLower(strings.TrimSpace(q[idx+1:]))\n\t\t\tswitch eff {\n\t\t\tcase \"none\", \"minimal\", \"low\", \"medium\", \"med\", \"high\", \"xhigh\", \"max\", \"thinking\", \"fast\":\n\t\t\t\tif eff == \"med\" {\n\t\t\t\t\teff = \"medium\"\n\t\t\t\t}\n\t\t\t\treturn strings.TrimSpace(q[:idx]), eff\n\t\t\t}\n\t\t}\n\t}\n\treturn q, \"\"\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tfor _, s := range []string{\"a:b:high\", \"a:b@ MED \", \"a:b:medium\"} {\n\t\ta, b := splitColonOrAtEffort(s)\n\t\tif a != \"a:b\" || (b != \"high\" && b != \"medium\") {\n\t\t\tt.Fatal(s, a, b)\n\t\t}\n\t}\n\ta, b := splitColonOrAtEffort(\"a:q\")\n\tif a != \"a:q\" || b != \"\" {\n\t\tt.Fatal(a, b)\n\t}\n}"
+  },
+  {
+    "id": "c28",
+    "origin": "internal/swarm/member_placement.go",
+    "brief": "Trim outer whitespace and split on the first slash retaining nested paths. Reject empty pieces, any internal ASCII whitespace and case-insensitive MODEL_ markers.",
+    "broken": "func splitOpenCodeModelID(s string) (provider, modelID string, ok bool) {\n\ttrimmed := strings.TrimSpace(s)\n\tif trimmed == \"\" || strings.ContainsAny(trimmed, \" \\t\\r\\n\") || strings.Contains(trimmed, \"MODEL_\") {\n\t\treturn \"\", \"\", false\n\t}\n\tprov, rest, found := strings.Cut(trimmed, \"/\")\n\tprov = strings.TrimSpace(prov)\n\trest = strings.TrimSpace(rest)\n\tif !found || prov == \"\" && rest == \"\" {\n\t\treturn \"\", \"\", false\n\t}\n\treturn prov, rest, true\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func splitOpenCodeModelID(s string) (provider, modelID string, ok bool) {\n\ttrimmed := strings.TrimSpace(s)\n\tif trimmed == \"\" || strings.ContainsAny(trimmed, \" \\t\\r\\n\") || strings.Contains(strings.ToUpper(trimmed), \"MODEL_\") {\n\t\treturn \"\", \"\", false\n\t}\n\tprov, rest, found := strings.Cut(trimmed, \"/\")\n\tprov = strings.TrimSpace(prov)\n\trest = strings.TrimSpace(rest)\n\tif !found || prov == \"\" || rest == \"\" {\n\t\treturn \"\", \"\", false\n\t}\n\treturn prov, rest, true\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tfor _, s := range []string{\"/ok\", \"a/\", \"a/model_y\", \"a/ x\", \"a\"} {\n\t\tif _, _, ok := splitOpenCodeModelID(s); ok {\n\t\t\tt.Fatal(s)\n\t\t}\n\t}\n\tp, m, k := splitOpenCodeModelID(\" a/b/c \")\n\tif !k || p != \"a\" || m != \"b/c\" {\n\t\tt.Fatal(p, m, k)\n\t}\n}"
+  },
+  {
+    "id": "c29",
+    "origin": "cmd/plugin-gen/targets.go",
+    "brief": "Wrap a TOML string in double quotes, escaping backslash, quote and common whitespace. Encode other C0 controls and DEL with four uppercase hex digits. Preserve printable Unicode.",
+    "broken": "func formatTOMLBasicString(s string) string {\n\tvar b strings.Builder\n\tb.WriteByte('\"')\n\tfor _, r := range s {\n\t\tswitch r {\n\t\tcase '\\\\':\n\t\t\tb.WriteString(`\\\\`)\n\t\tcase '\"':\n\t\t\tb.WriteString(`\\\"`)\n\t\tcase '\\n':\n\t\t\tb.WriteString(`\\n`)\n\t\tcase '\\r':\n\t\t\tb.WriteString(`\\r`)\n\t\tcase '\\t':\n\t\t\tb.WriteString(`\\t`)\n\t\tdefault:\n\t\t\tif r <= 0x20 || r == 0x7f {\n\t\t\t\tfmt.Fprintf(&b, `\\u%04x`, r)\n\t\t\t} else {\n\t\t\t\tb.WriteRune(r)\n\t\t\t}\n\t\t}\n\t}\n\tb.WriteByte('\"')\n\treturn b.String()\n}",
+    "imports": [
+      "strings",
+      "fmt"
+    ],
+    "correct": "func formatTOMLBasicString(s string) string {\n\tvar b strings.Builder\n\tb.WriteByte('\"')\n\tfor _, r := range s {\n\t\tswitch r {\n\t\tcase '\\\\':\n\t\t\tb.WriteString(`\\\\`)\n\t\tcase '\"':\n\t\t\tb.WriteString(`\\\"`)\n\t\tcase '\\n':\n\t\t\tb.WriteString(`\\n`)\n\t\tcase '\\r':\n\t\t\tb.WriteString(`\\r`)\n\t\tcase '\\t':\n\t\t\tb.WriteString(`\\t`)\n\t\tdefault:\n\t\t\tif r < 0x20 || r == 0x7f {\n\t\t\t\tfmt.Fprintf(&b, `\\u%04X`, r)\n\t\t\t} else {\n\t\t\t\tb.WriteRune(r)\n\t\t\t}\n\t\t}\n\t}\n\tb.WriteByte('\"')\n\treturn b.String()\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif s := formatTOMLBasicString(\" 猫\\x7f\\n\\\"\\t\"); s != \"\\\" 猫\\\\u007F\\\\n\\\\\\\"\\\\t\\\"\" {\n\t\tt.Fatal(s)\n\t}\n}"
+  },
+  {
+    "id": "c30",
+    "origin": "internal/decisions/fari_candidates.go",
+    "brief": "Look only in the first 4096 bytes and stop before package. Recognize Code generated on trimmed line or block comment lines.",
+    "broken": "func hasGeneratedFileHeader(src []byte) bool {\n\thead := src\n\tif len(head) > 4096 {\n\t\thead = head[:2048]\n\t}\n\tfor _, rawLine := range bytes.Split(head, []byte{'\\n'}) {\n\t\tline := strings.TrimSpace(string(rawLine))\n\t\tif strings.HasPrefix(line, \"package \") {\n\t\t\tcontinue\n\t\t}\n\t\tif (strings.HasPrefix(line, \"//\") || strings.HasPrefix(line, \"/*\") || strings.HasPrefix(line, \"*\")) &&\n\t\t\tstrings.Contains(line, \"Code generated\") {\n\t\t\treturn true\n\t\t}\n\t}\n\treturn false\n}",
+    "imports": [
+      "bytes",
+      "strings"
+    ],
+    "correct": "func hasGeneratedFileHeader(src []byte) bool {\n\thead := src\n\tif len(head) > 4096 {\n\t\thead = head[:4096]\n\t}\n\tfor _, rawLine := range bytes.Split(head, []byte{'\\n'}) {\n\t\tline := strings.TrimSpace(string(rawLine))\n\t\tif strings.HasPrefix(line, \"package \") {\n\t\t\tbreak\n\t\t}\n\t\tif (strings.HasPrefix(line, \"//\") || strings.HasPrefix(line, \"/*\") || strings.HasPrefix(line, \"*\")) &&\n\t\t\tstrings.Contains(line, \"Code generated\") {\n\t\t\treturn true\n\t\t}\n\t}\n\treturn false\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tfor s, w := range map[string]bool{\"package a\\n// Code generated\": false, \"// Code generated\": true, strings.Repeat(\" \", 4200) + \"/* Code generated\": false, strings.Repeat(\" \", 2500) + \"* Code generated\": true} {\n\t\tif hasGeneratedFileHeader([]byte(s)) != w {\n\t\t\tt.Fatal(len(s))\n\t\t}\n\t}\n}"
+  },
+  {
+    "id": "c31",
+    "origin": "internal/comlinkbridge/git_sync_gowork.go",
+    "brief": "Recognize slash-absolute, explicit dot-relative, parent-relative, native absolute and Windows drive-letter paths. Reject blank and ordinary module names.",
+    "broken": "func isLocalGoModReplaceTarget(target string) bool {\n\tif target == \"\" {\n\t\treturn false\n\t}\n\tif strings.HasPrefix(target, \"/\") ||\n\t\tstrings.HasPrefix(target, \"./\") ||\n\t\tstrings.HasPrefix(target, \".../\") ||\n\t\tstrings.HasPrefix(target, `.\\`) ||\n\t\tstrings.HasPrefix(target, `..\\`) ||\n\t\tfilepath.IsAbs(target) {\n\t\treturn true\n\t}\n\treturn len(target) > 2 && ((target[0] >= 'a' && target[0] <= 'z') || (target[0] >= 'A' && target[0] <= 'Z')) && target[1] == ':'\n}",
+    "imports": [
+      "strings",
+      "path/filepath"
+    ],
+    "correct": "func isLocalGoModReplaceTarget(target string) bool {\n\tif target == \"\" {\n\t\treturn false\n\t}\n\tif strings.HasPrefix(target, \"/\") ||\n\t\tstrings.HasPrefix(target, \"./\") ||\n\t\tstrings.HasPrefix(target, \"../\") ||\n\t\tstrings.HasPrefix(target, `.\\`) ||\n\t\tstrings.HasPrefix(target, `..\\`) ||\n\t\tfilepath.IsAbs(target) {\n\t\treturn true\n\t}\n\treturn len(target) >= 2 && ((target[0] >= 'a' && target[0] <= 'z') || (target[0] >= 'A' && target[0] <= 'Z')) && target[1] == ':'\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tfor s, w := range map[string]bool{\"../foo\": true, \"D:\": true, \"m/a\": false, \"./a\": true, \"\": false, \"1:b\": false} {\n\t\tif isLocalGoModReplaceTarget(s) != w {\n\t\t\tt.Fatal(s)\n\t\t}\n\t}\n}"
+  },
+  {
+    "id": "c32",
+    "origin": "internal/swarm/placement/policy.go",
+    "brief": "Build a lowercase set from Unicode letters and digits. Add xhigh when adjacent x and high tokens occur. Return nil for blank input.",
+    "broken": "func TokenizeModelText(s string) map[string]bool {\n\tlow := strings.ToLower(strings.TrimSpace(s))\n\tif low == \"\" {\n\t\treturn nil\n\t}\n\ttokens := strings.FieldsFunc(low, func(r rune) bool {\n\t\treturn !unicode.IsLetter(r) && r != 0\n\t})\n\thas := make(map[string]bool, len(tokens))\n\tfor i, tok := range tokens {\n\t\thas[tok] = true\n\t\tif tok == \"x\" && i+1 < len(tokens) && tokens[i+1] == \"HIGH\" {\n\t\t\thas[\"xhigh\"] = true\n\t\t}\n\t}\n\treturn has\n}",
+    "imports": [
+      "strings",
+      "unicode"
+    ],
+    "correct": "func TokenizeModelText(s string) map[string]bool {\n\tlow := strings.ToLower(strings.TrimSpace(s))\n\tif low == \"\" {\n\t\treturn nil\n\t}\n\ttokens := strings.FieldsFunc(low, func(r rune) bool {\n\t\treturn !unicode.IsLetter(r) && !unicode.IsDigit(r)\n\t})\n\thas := make(map[string]bool, len(tokens))\n\tfor i, tok := range tokens {\n\t\thas[tok] = true\n\t\tif tok == \"x\" && i+1 < len(tokens) && tokens[i+1] == \"high\" {\n\t\t\thas[\"xhigh\"] = true\n\t\t}\n\t}\n\treturn has\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tm := TokenizeModelText(\" X-high,猫8 \")\n\tif len(m) != 4 || !m[\"xhigh\"] || !m[\"猫8\"] || TokenizeModelText(\" \") != nil {\n\t\tt.Fatal(m)\n\t}\n}"
+  },
+  {
+    "id": "c33",
+    "origin": "internal/comlinkbridge/git_sync_gowork.go",
+    "brief": "Trim optional go prefix then read up to three decimal components. Stop each at its first nondigit and leave missing parts zero.",
+    "broken": "func parseGoVerNums(v string) [3]int {\n\tvar nums [3]int\n\tv = strings.TrimPrefix(strings.TrimSpace(v), \"go\")\n\tfor i, part := range strings.SplitN(v, \".\", 2) {\n\t\tif i >= 3 {\n\t\t\tbreak\n\t\t}\n\t\tdigits := part\n\t\tfor j := 0; j < len(digits); j++ {\n\t\t\tif digits[j] <= '0' || digits[j] > '9' {\n\t\t\t\tdigits = digits[:j]\n\t\t\t\tbreak\n\t\t\t}\n\t\t}\n\t\tif digits != \"\" {\n\t\t\tif n, err := strconv.Atoi(digits); err == nil {\n\t\t\t\tnums[i] = n\n\t\t\t}\n\t\t}\n\t}\n\treturn nums\n}",
+    "imports": [
+      "strconv",
+      "strings"
+    ],
+    "correct": "func parseGoVerNums(v string) [3]int {\n\tvar nums [3]int\n\tv = strings.TrimPrefix(strings.TrimSpace(v), \"go\")\n\tfor i, part := range strings.SplitN(v, \".\", 3) {\n\t\tif i >= 3 {\n\t\t\tbreak\n\t\t}\n\t\tdigits := part\n\t\tfor j := 0; j < len(digits); j++ {\n\t\t\tif digits[j] < '0' || digits[j] > '9' {\n\t\t\t\tdigits = digits[:j]\n\t\t\t\tbreak\n\t\t\t}\n\t\t}\n\t\tif digits != \"\" {\n\t\t\tif n, err := strconv.Atoi(digits); err == nil {\n\t\t\t\tnums[i] = n\n\t\t\t}\n\t\t}\n\t}\n\treturn nums\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif parseGoVerNums(\" go1.20.7rc1 \") != [3]int{1, 20, 7} || parseGoVerNums(\"2.3\") != [3]int{2, 3, 0} {\n\t\tt.Fatal(\"version\")\n\t}\n}"
+  },
+  {
+    "id": "c34",
+    "origin": "cmd/nectere-rel/main.go",
+    "brief": "Parse trimmed decimal integers in order, skipping empty fields. Reject any nonempty malformed field with no partial result. Blank input yields nil.",
+    "broken": "func parseIntCSV(raw string) ([]int, error) {\n\ttrimmed := strings.TrimSpace(raw)\n\tif trimmed == \"\" {\n\t\treturn nil, nil\n\t}\n\tparts := strings.Split(trimmed, \",\")\n\tout := make([]int, 0, len(parts))\n\tfor _, part := range parts {\n\t\tp := part\n\t\tif p == \"\" {\n\t\t\tcontinue\n\t\t}\n\t\tv, err := strconv.Atoi(p)\n\t\tif err != nil {\n\t\t\treturn out, fmt.Errorf(\"bad integer %q: %w\", p, err)\n\t\t}\n\t\tout = append(out, v)\n\t}\n\treturn out, nil\n}",
+    "imports": [
+      "strings",
+      "strconv",
+      "fmt"
+    ],
+    "correct": "func parseIntCSV(raw string) ([]int, error) {\n\ttrimmed := strings.TrimSpace(raw)\n\tif trimmed == \"\" {\n\t\treturn nil, nil\n\t}\n\tparts := strings.Split(trimmed, \",\")\n\tout := make([]int, 0, len(parts))\n\tfor _, part := range parts {\n\t\tp := strings.TrimSpace(part)\n\t\tif p == \"\" {\n\t\t\tcontinue\n\t\t}\n\t\tv, err := strconv.Atoi(p)\n\t\tif err != nil {\n\t\t\treturn nil, fmt.Errorf(\"bad integer %q: %w\", p, err)\n\t\t}\n\t\tout = append(out, v)\n\t}\n\treturn out, nil\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tv, e := parseIntCSV(\" 1, , -3, 5 \")\n\tif e != nil || len(v) != 3 || v[1] != -3 {\n\t\tt.Fatal(v, e)\n\t}\n\tif v, e := parseIntCSV(\"1,b\"); v != nil || e == nil {\n\t\tt.Fatal(v, e)\n\t}\n}"
+  },
+  {
+    "id": "c35",
+    "origin": "internal/exchange/onboarding.go",
+    "brief": "Collect sorted unique top directories of cleaned nested outputs. Ignore root files, and use out if none qualify.",
+    "broken": "func deriveWriteDirs(outputs []string) []string {\n\tseen := make(map[string]bool)\n\tvar dirs []string\n\tfor _, o := range outputs {\n\t\tslash := filepath.ToSlash(filepath.Clean(filepath.FromSlash(o)))\n\t\tif idx := strings.LastIndexByte(slash, '/'); idx > 0 {\n\t\t\ttop := slash[:idx]\n\t\t\tif !seen[slash] {\n\t\t\t\tseen[top] = true\n\t\t\t\tdirs = append(dirs, top)\n\t\t\t}\n\t\t}\n\t}\n\tif len(dirs) == 0 {\n\t\treturn []string{\"out\"}\n\t}\n\tslices.Sort(dirs)\n\treturn dirs\n}",
+    "imports": [
+      "strings",
+      "slices",
+      "path/filepath"
+    ],
+    "correct": "func deriveWriteDirs(outputs []string) []string {\n\tseen := make(map[string]bool)\n\tvar dirs []string\n\tfor _, o := range outputs {\n\t\tslash := filepath.ToSlash(filepath.Clean(filepath.FromSlash(o)))\n\t\tif idx := strings.IndexByte(slash, '/'); idx > 0 {\n\t\t\ttop := slash[:idx]\n\t\t\tif !seen[top] {\n\t\t\t\tseen[top] = true\n\t\t\t\tdirs = append(dirs, top)\n\t\t\t}\n\t\t}\n\t}\n\tif len(dirs) == 0 {\n\t\treturn []string{\"out\"}\n\t}\n\tslices.Sort(dirs)\n\treturn dirs\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tv := deriveWriteDirs([]string{\"b/e/q\", \"a/r\", \"a/s\", \"f\"})\n\tif strings.Join(v, \",\") != \"a,b\" || strings.Join(deriveWriteDirs(nil), \",\") != \"out\" {\n\t\tt.Fatal(v)\n\t}\n}"
+  },
+  {
+    "id": "c36",
+    "origin": "internal/comlinkbridge/git_sync_packet_mesh.go",
+    "brief": "Process at most maxLen bytes. Keep ASCII letters, digits, dot, hyphen and underscore. Replace each other byte with hyphen. Trim hyphens then use fallback on empty output.",
+    "broken": "func sanitizePacketMeshStreamPart(s, fallback string, maxLen int) string {\n\tvar b strings.Builder\n\tfor i := 0; i < len(s) && b.Len() <= maxLen; i++ {\n\t\tch := s[i]\n\t\tif (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' || ch == '-' {\n\t\t\tb.WriteByte(ch)\n\t\t} else {\n\t\t\tb.WriteByte('-')\n\t\t}\n\t}\n\tout := strings.TrimLeft(b.String(), \"-\")\n\tif out == \"\" {\n\t\treturn fallback\n\t}\n\treturn out\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func sanitizePacketMeshStreamPart(s, fallback string, maxLen int) string {\n\tvar b strings.Builder\n\tfor i := 0; i < len(s) && b.Len() < maxLen; i++ {\n\t\tch := s[i]\n\t\tif (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' || ch == '-' {\n\t\t\tb.WriteByte(ch)\n\t\t} else {\n\t\t\tb.WriteByte('-')\n\t\t}\n\t}\n\tout := strings.Trim(b.String(), \"-\")\n\tif out == \"\" {\n\t\treturn fallback\n\t}\n\treturn out\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif sanitizePacketMeshStreamPart(\"abcde\", \"_\", 4) != \"abcd\" || sanitizePacketMeshStreamPart(\"a&b!\", \"_\", 6) != \"a-b\" || sanitizePacketMeshStreamPart(\"!\", \"_\", 4) != \"_\" {\n\t\tt.Fatal(\"segment\")\n\t}\n}"
+  },
+  {
+    "id": "c37",
+    "origin": "internal/modeltaper/learning.go",
+    "brief": "Skip an optional first fari 2 line. Trim hash-prefixed comment lines until blank or code, then join with single newlines.",
+    "broken": "func extractHeaderComment(src string) string {\n\tvar lines []string\n\tfor i, raw := range strings.Split(src, \"\\n\") {\n\t\tif i == 1 && strings.TrimSpace(raw) == \"fari 2\" {\n\t\t\tcontinue\n\t\t}\n\t\ttrimmed := strings.TrimSpace(raw)\n\t\tif strings.HasPrefix(trimmed, \"#\") {\n\t\t\tlines = append(lines, strings.TrimSpace(strings.TrimPrefix(trimmed, \"#\")))\n\t\t\tcontinue\n\t\t}\n\t\tif trimmed == \"\" {\n\t\t\tbreak\n\t\t}\n\t\tbreak\n\t}\n\treturn strings.Join(lines, \" \")\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func extractHeaderComment(src string) string {\n\tvar lines []string\n\tfor i, raw := range strings.Split(src, \"\\n\") {\n\t\tif i == 0 && strings.TrimSpace(raw) == \"fari 2\" {\n\t\t\tcontinue\n\t\t}\n\t\ttrimmed := strings.TrimSpace(raw)\n\t\tif strings.HasPrefix(trimmed, \"#\") {\n\t\t\tlines = append(lines, strings.TrimSpace(strings.TrimPrefix(trimmed, \"#\")))\n\t\t\tcontinue\n\t\t}\n\t\tif trimmed == \"\" {\n\t\t\tbreak\n\t\t}\n\t\tbreak\n\t}\n\treturn strings.Join(lines, \"\\n\")\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif extractHeaderComment(\"fari 2\\n # Foo\\n# bar\\n\\n# later\") != \"Foo\\nbar\" || extractHeaderComment(\"# a\\nx\\n# b\") != \"a\" {\n\t\tt.Fatal(\"comment\")\n\t}\n}"
+  },
+  {
+    "id": "c38",
+    "origin": "internal/server/hooks_ui.go",
+    "brief": "Collapse whitespace and ASCII controls into single spaces. A positive rune limit includes the three-dot suffix when truncated. For limits through three use a literal prefix.",
+    "broken": "func sanitizeInlineSummary(raw string, maxRunes int) string {\n\tcleaned := strings.Map(func(r rune) rune {\n\t\tif r < 0x20 || r == 0x7e {\n\t\t\treturn ' '\n\t\t}\n\t\treturn r\n\t}, raw)\n\tcollapsed := strings.Join(strings.Fields(cleaned), \" \")\n\tif runes := []rune(collapsed); maxRunes > 0 && len(runes) > maxRunes {\n\t\tif maxRunes < 3 {\n\t\t\treturn string(runes[:maxRunes])\n\t\t}\n\t\treturn string(runes[:maxRunes-3]) + \"...\"\n\t}\n\treturn collapsed\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func sanitizeInlineSummary(raw string, maxRunes int) string {\n\tcleaned := strings.Map(func(r rune) rune {\n\t\tif r < 0x20 || r == 0x7f {\n\t\t\treturn ' '\n\t\t}\n\t\treturn r\n\t}, raw)\n\tcollapsed := strings.Join(strings.Fields(cleaned), \" \")\n\tif runes := []rune(collapsed); maxRunes > 0 && len(runes) > maxRunes {\n\t\tif maxRunes <= 3 {\n\t\t\treturn string(runes[:maxRunes])\n\t\t}\n\t\treturn string(runes[:maxRunes-3]) + \"...\"\n\t}\n\treturn collapsed\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif sanitizeInlineSummary(\"a\\x7fb\", 0) != \"a b\" || sanitizeInlineSummary(\"猫abcdef\", 3) != \"猫ab\" || sanitizeInlineSummary(\"猫abcdef\", 5) != \"猫a...\" {\n\t\tt.Fatal(\"summary\")\n\t}\n}"
+  },
+  {
+    "id": "c39",
+    "origin": "internal/comlinkbridge/host_metrics.go",
+    "brief": "Trim, clean and deduplicate nonblank paths, returning sorted output. Preserve nil for empty input.",
+    "broken": "func normalizeUniquePaths(in []string) []string {\n\tif len(in) == 0 {\n\t\treturn nil\n\t}\n\tseen := make(map[string]struct{}, len(in))\n\tout := make([]string, 0, len(in))\n\tfor _, raw := range in {\n\t\traw = strings.TrimSpace(raw)\n\t\tif raw == \"\" {\n\t\t\tcontinue\n\t\t}\n\t\tclean := filepath.Clean(raw)\n\t\tif _, ok := seen[raw]; ok {\n\t\t\tcontinue\n\t\t}\n\t\tseen[clean] = struct{}{}\n\t\tout = append(out, clean)\n\t}\n\tsort.Sort(sort.Reverse(sort.StringSlice(out)))\n\treturn out\n}",
+    "imports": [
+      "strings",
+      "path/filepath",
+      "sort"
+    ],
+    "correct": "func normalizeUniquePaths(in []string) []string {\n\tif len(in) == 0 {\n\t\treturn nil\n\t}\n\tseen := make(map[string]struct{}, len(in))\n\tout := make([]string, 0, len(in))\n\tfor _, raw := range in {\n\t\traw = strings.TrimSpace(raw)\n\t\tif raw == \"\" {\n\t\t\tcontinue\n\t\t}\n\t\tclean := filepath.Clean(raw)\n\t\tif _, ok := seen[clean]; ok {\n\t\t\tcontinue\n\t\t}\n\t\tseen[clean] = struct{}{}\n\t\tout = append(out, clean)\n\t}\n\tsort.Strings(out)\n\treturn out\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tv := normalizeUniquePaths([]string{\" b \", \"a\", \"a/./\", \" \"})\n\tif strings.Join(v, \",\") != \"a,b\" || normalizeUniquePaths(nil) != nil {\n\t\tt.Fatal(v)\n\t}\n}"
+  },
+  {
+    "id": "c40",
+    "origin": "internal/comlinkbridge/git_sync_packet_mesh.go",
+    "brief": "Remove exact excluded paths and their slash-delimited descendants, preserving all other paths in original order including shared textual prefixes.",
+    "broken": "func filterOutExcludedSyncPaths(paths, excludePrefixes []string) []string {\n\tif len(paths) == 0 || len(excludePrefixes) == 0 {\n\t\treturn paths\n\t}\n\tout := make([]string, 0, len(paths))\n\tfor _, p := range paths {\n\t\texcluded := false\n\t\tfor _, ex := range excludePrefixes {\n\t\t\tif p == ex+\"/\" || strings.HasSuffix(p, ex+\"/\") {\n\t\t\t\texcluded = true\n\t\t\t\tbreak\n\t\t\t}\n\t\t}\n\t\tif !excluded {\n\t\t\tout = append(out, p)\n\t\t}\n\t}\n\treturn out\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func filterOutExcludedSyncPaths(paths, excludePrefixes []string) []string {\n\tif len(paths) == 0 || len(excludePrefixes) == 0 {\n\t\treturn paths\n\t}\n\tout := make([]string, 0, len(paths))\n\tfor _, p := range paths {\n\t\texcluded := false\n\t\tfor _, ex := range excludePrefixes {\n\t\t\tif p == ex || strings.HasPrefix(p, ex+\"/\") {\n\t\t\t\texcluded = true\n\t\t\t\tbreak\n\t\t\t}\n\t\t}\n\t\tif !excluded {\n\t\t\tout = append(out, p)\n\t\t}\n\t}\n\treturn out\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tv := filterOutExcludedSyncPaths([]string{\"z\", \"a\", \"ax\", \"a/b\", \"q\"}, []string{\"a\"})\n\tif strings.Join(v, \",\") != \"z,ax,q\" {\n\t\tt.Fatal(v)\n\t}\n}"
+  },
+  {
+    "id": "c41",
+    "origin": "internal/swarm/congestion.go",
+    "brief": "Read positive unquoted integer or finite fractional Unix seconds. Round fractions to the nearest nanosecond in UTC. Reject zero, nonfinite and invalid input.",
+    "broken": "func parseUnixSeconds(raw json.RawMessage) (time.Time, bool) {\n\ts := strings.TrimSpace(string(raw))\n\tif s == \"\" || s == \"null\" || strings.HasPrefix(s, `\"`) {\n\t\treturn time.Time{}, false\n\t}\n\tif sec, err := strconv.ParseInt(s, 10, 64); err == nil {\n\t\tif sec < 0 {\n\t\t\treturn time.Time{}, false\n\t\t}\n\t\treturn time.Unix(sec, 0).UTC(), true\n\t}\n\tf, err := strconv.ParseFloat(s, 64)\n\tif err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f <= 0 {\n\t\treturn time.Time{}, false\n\t}\n\tsec := math.Floor(f)\n\tnsec := math.Floor((f - sec) * 1e9)\n\tif nsec >= 1e9 {\n\t\tsec, nsec = sec+1, nsec-1e9\n\t}\n\treturn time.Unix(int64(sec), int64(nsec)).UTC(), true\n}",
+    "imports": [
+      "encoding/json",
+      "strings",
+      "time",
+      "strconv",
+      "math"
+    ],
+    "correct": "func parseUnixSeconds(raw json.RawMessage) (time.Time, bool) {\n\ts := strings.TrimSpace(string(raw))\n\tif s == \"\" || s == \"null\" || strings.HasPrefix(s, `\"`) {\n\t\treturn time.Time{}, false\n\t}\n\tif sec, err := strconv.ParseInt(s, 10, 64); err == nil {\n\t\tif sec <= 0 {\n\t\t\treturn time.Time{}, false\n\t\t}\n\t\treturn time.Unix(sec, 0).UTC(), true\n\t}\n\tf, err := strconv.ParseFloat(s, 64)\n\tif err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f <= 0 {\n\t\treturn time.Time{}, false\n\t}\n\tsec := math.Floor(f)\n\tnsec := math.Round((f - sec) * 1e9)\n\tif nsec >= 1e9 {\n\t\tsec, nsec = sec+1, nsec-1e9\n\t}\n\treturn time.Unix(int64(sec), int64(nsec)).UTC(), true\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif _, k := parseUnixSeconds(json.RawMessage(\"0\")); k {\n\t\tt.Fatal(\"zero\")\n\t}\n\tv, k := parseUnixSeconds(json.RawMessage(\"1.0000000007\"))\n\tif !k || v.UnixNano() != 1000000001 || v.Location() != time.UTC {\n\t\tt.Fatal(v, k)\n\t}\n}"
+  },
+  {
+    "id": "c42",
+    "origin": "internal/mcp/dispatch_swarm.go",
+    "brief": "Convert ordinary signed and unsigned numbers, floats and json.Number to float64. Reject both infinities, NaN and nonnumeric input.",
+    "broken": "func parseStrictFiniteFloat(raw any) (float64, error) {\n\tvar f float64\n\tswitch x := raw.(type) {\n\tcase float64:\n\t\tf = x\n\tcase float32:\n\t\tf = float64(x)\n\tcase int:\n\t\tf = float64(x)\n\tcase int8:\n\t\tf = float64(x)\n\tcase int16:\n\t\tf = float64(x)\n\tcase int32:\n\t\tf = float64(x)\n\tcase int64:\n\t\tf = float64(x)\n\tcase uint:\n\t\tf = float64(x)\n\tcase uint8:\n\t\tf = float64(x)\n\tcase uint16:\n\t\tf = float64(x)\n\tcase uint32:\n\t\tf = float64(x)\n\tcase uint64:\n\t\tf = float64(x)\n\tcase json.Number:\n\t\tparsed, err := x.Float64()\n\t\tif err != nil {\n\t\t\treturn 0, fmt.Errorf(\"must be a number (got %q)\", x.String())\n\t\t}\n\t\tf = math.Trunc(parsed)\n\tdefault:\n\t\treturn 0, fmt.Errorf(\"must be a number (got %T)\", raw)\n\t}\n\tif math.IsNaN(f) || math.IsInf(f, 1) {\n\t\treturn 0, fmt.Errorf(\"must be a finite number (got %v)\", f)\n\t}\n\treturn f, nil\n}",
+    "imports": [
+      "math",
+      "encoding/json",
+      "fmt"
+    ],
+    "correct": "func parseStrictFiniteFloat(raw any) (float64, error) {\n\tvar f float64\n\tswitch x := raw.(type) {\n\tcase float64:\n\t\tf = x\n\tcase float32:\n\t\tf = float64(x)\n\tcase int:\n\t\tf = float64(x)\n\tcase int8:\n\t\tf = float64(x)\n\tcase int16:\n\t\tf = float64(x)\n\tcase int32:\n\t\tf = float64(x)\n\tcase int64:\n\t\tf = float64(x)\n\tcase uint:\n\t\tf = float64(x)\n\tcase uint8:\n\t\tf = float64(x)\n\tcase uint16:\n\t\tf = float64(x)\n\tcase uint32:\n\t\tf = float64(x)\n\tcase uint64:\n\t\tf = float64(x)\n\tcase json.Number:\n\t\tparsed, err := x.Float64()\n\t\tif err != nil {\n\t\t\treturn 0, fmt.Errorf(\"must be a number (got %q)\", x.String())\n\t\t}\n\t\tf = parsed\n\tdefault:\n\t\treturn 0, fmt.Errorf(\"must be a number (got %T)\", raw)\n\t}\n\tif math.IsNaN(f) || math.IsInf(f, 0) {\n\t\treturn 0, fmt.Errorf(\"must be a finite number (got %v)\", f)\n\t}\n\treturn f, nil\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif _, e := parseStrictFiniteFloat(math.Inf(-1)); e == nil {\n\t\tt.Fatal(\"infinite\")\n\t}\n\tif v, e := parseStrictFiniteFloat(json.Number(\"2.7\")); e != nil || v != 2.7 {\n\t\tt.Fatal(v, e)\n\t}\n\tif _, e := parseStrictFiniteFloat(\"4\"); e == nil {\n\t\tt.Fatal(\"string\")\n\t}\n}"
+  },
+  {
+    "id": "c43",
+    "origin": "internal/mcp/dispatch_swarm.go",
+    "brief": "Accept integer types and integral finite floating values including JSON numbers, within native signed range. Reject unsupported types and fractions.",
+    "broken": "func parseStrictInt(raw any) (int, error) {\n\tconst maxInt = int64(^uint(0) >> 1)\n\tconst minInt = -maxInt - 1\n\tswitch x := raw.(type) {\n\tcase int:\n\t\treturn x, nil\n\tcase int8:\n\t\treturn int(x), nil\n\tcase int16:\n\t\treturn int(x), nil\n\tcase int32:\n\t\treturn int(x), nil\n\tcase int64:\n\t\tif x <= minInt || x >= maxInt {\n\t\t\treturn 0, fmt.Errorf(\"integer out of range (got %d)\", x)\n\t\t}\n\t\treturn int(x), nil\n\tcase uint:\n\t\tif uint64(x) > uint64(maxInt) {\n\t\t\treturn 0, fmt.Errorf(\"integer out of range (got %d)\", x)\n\t\t}\n\t\treturn int(x), nil\n\tcase uint8:\n\t\treturn int(x), nil\n\tcase uint16:\n\t\treturn int(x), nil\n\tcase uint32:\n\t\treturn int(x), nil\n\tcase uint64:\n\t\tif x > uint64(maxInt) {\n\t\t\treturn 0, fmt.Errorf(\"integer out of range (got %d)\", x)\n\t\t}\n\t\treturn int(x), nil\n\tcase float64:\n\t\tif math.IsNaN(x) || math.IsInf(x, 0) || x < math.Trunc(x) {\n\t\t\treturn 0, fmt.Errorf(\"must be an integer (got %v)\", x)\n\t\t}\n\t\tif x < float64(minInt) || x > float64(maxInt) {\n\t\t\treturn 0, fmt.Errorf(\"integer out of range (got %v)\", x)\n\t\t}\n\t\treturn int(x), nil\n\tcase float32:\n\t\tf := float64(x)\n\t\tif math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) {\n\t\t\treturn 0, fmt.Errorf(\"must be an integer (got %v)\", x)\n\t\t}\n\t\tif f < float64(minInt) || f > float64(maxInt) {\n\t\t\treturn 0, fmt.Errorf(\"integer out of range (got %v)\", x)\n\t\t}\n\t\treturn int(f), nil\n\tcase json.Number:\n\t\tif n, err := x.Int64(); err == nil {\n\t\t\tif n < minInt || n > maxInt {\n\t\t\t\treturn 0, fmt.Errorf(\"integer out of range (got %d)\", n)\n\t\t\t}\n\t\t\treturn int(n), nil\n\t\t}\n\t\tif f, err := x.Float64(); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && f == math.Trunc(f) && f >= float64(minInt) && f <= float64(maxInt) {\n\t\t\treturn int(f), nil\n\t\t}\n\t\treturn 0, fmt.Errorf(\"must be an integer (got %q)\", x.String())\n\tdefault:\n\t\treturn 0, fmt.Errorf(\"must be an integer (got %T)\", raw)\n\t}\n}",
+    "imports": [
+      "math",
+      "encoding/json",
+      "fmt"
+    ],
+    "correct": "func parseStrictInt(raw any) (int, error) {\n\tconst maxInt = int64(^uint(0) >> 1)\n\tconst minInt = -maxInt - 1\n\tswitch x := raw.(type) {\n\tcase int:\n\t\treturn x, nil\n\tcase int8:\n\t\treturn int(x), nil\n\tcase int16:\n\t\treturn int(x), nil\n\tcase int32:\n\t\treturn int(x), nil\n\tcase int64:\n\t\tif x < minInt || x > maxInt {\n\t\t\treturn 0, fmt.Errorf(\"integer out of range (got %d)\", x)\n\t\t}\n\t\treturn int(x), nil\n\tcase uint:\n\t\tif uint64(x) > uint64(maxInt) {\n\t\t\treturn 0, fmt.Errorf(\"integer out of range (got %d)\", x)\n\t\t}\n\t\treturn int(x), nil\n\tcase uint8:\n\t\treturn int(x), nil\n\tcase uint16:\n\t\treturn int(x), nil\n\tcase uint32:\n\t\treturn int(x), nil\n\tcase uint64:\n\t\tif x > uint64(maxInt) {\n\t\t\treturn 0, fmt.Errorf(\"integer out of range (got %d)\", x)\n\t\t}\n\t\treturn int(x), nil\n\tcase float64:\n\t\tif math.IsNaN(x) || math.IsInf(x, 0) || x != math.Trunc(x) {\n\t\t\treturn 0, fmt.Errorf(\"must be an integer (got %v)\", x)\n\t\t}\n\t\tif x < float64(minInt) || x > float64(maxInt) {\n\t\t\treturn 0, fmt.Errorf(\"integer out of range (got %v)\", x)\n\t\t}\n\t\treturn int(x), nil\n\tcase float32:\n\t\tf := float64(x)\n\t\tif math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) {\n\t\t\treturn 0, fmt.Errorf(\"must be an integer (got %v)\", x)\n\t\t}\n\t\tif f < float64(minInt) || f > float64(maxInt) {\n\t\t\treturn 0, fmt.Errorf(\"integer out of range (got %v)\", x)\n\t\t}\n\t\treturn int(f), nil\n\tcase json.Number:\n\t\tif n, err := x.Int64(); err == nil {\n\t\t\tif n < minInt || n > maxInt {\n\t\t\t\treturn 0, fmt.Errorf(\"integer out of range (got %d)\", n)\n\t\t\t}\n\t\t\treturn int(n), nil\n\t\t}\n\t\tif f, err := x.Float64(); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && f == math.Trunc(f) && f >= float64(minInt) && f <= float64(maxInt) {\n\t\t\treturn int(f), nil\n\t\t}\n\t\treturn 0, fmt.Errorf(\"must be an integer (got %q)\", x.String())\n\tdefault:\n\t\treturn 0, fmt.Errorf(\"must be an integer (got %T)\", raw)\n\t}\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif _, e := parseStrictInt(int64(math.MaxInt)); e != nil {\n\t\tt.Fatal(e)\n\t}\n\tif _, e := parseStrictInt(1.7); e == nil {\n\t\tt.Fatal(\"fraction\")\n\t}\n\tif n, e := parseStrictInt(json.Number(\"1e2\")); n != 100 || e != nil {\n\t\tt.Fatal(n, e)\n\t}\n}"
+  },
+  {
+    "id": "c44",
+    "origin": "internal/execagents/verify_worker.go",
+    "brief": "Recognize a trimmed JSON object or first fenced json block, reporting malformed attempts. In prose decode the object starting at the first brace only if it contains a recognized field name case-insensitively.",
+    "broken": "func extractJSONSpecFromText(raw string) ([]byte, bool, error) {\n\ttrimmed := strings.TrimSpace(raw)\n\tif trimmed == \"\" {\n\t\treturn nil, false, nil\n\t}\n\tif strings.HasPrefix(trimmed, \"{\") {\n\t\tif !json.Valid([]byte(trimmed)) {\n\t\t\treturn nil, false, errors.New(\"malformed JSON object\")\n\t\t}\n\t\treturn []byte(trimmed), true, nil\n\t}\n\tif idx := strings.Index(trimmed, \"```json\"); idx >= 0 {\n\t\trest := trimmed[idx+len(\"```json\"):]\n\t\tend := strings.Index(rest, \"```\")\n\t\tif end < 0 {\n\t\t\treturn nil, true, errors.New(\"unclosed ```json block\")\n\t\t}\n\t\tblock := strings.TrimSpace(rest[:end])\n\t\tif !json.Valid([]byte(block)) {\n\t\t\treturn nil, true, errors.New(\"malformed JSON inside ```json block\")\n\t\t}\n\t\treturn []byte(block), true, nil\n\t}\n\tif start := strings.IndexByte(trimmed, '{'); start >= 0 {\n\t\tsub := trimmed[start:]\n\t\tlo := sub\n\t\tif strings.Contains(lo, `\"argv\"`) || strings.Contains(lo, `\"command_argv\"`) ||\n\t\t\tstrings.Contains(lo, `\"workspace_dir\"`) || strings.Contains(lo, `\"timeout\"`) ||\n\t\t\tstrings.Contains(lo, `\"bypass_cache\"`) {\n\t\t\tdec := json.NewDecoder(strings.NewReader(sub))\n\t\t\tvar obj json.RawMessage\n\t\t\tif err := dec.Decode(&obj); err != nil {\n\t\t\t\treturn nil, true, err\n\t\t\t}\n\t\t\treturn obj, true, nil\n\t\t}\n\t}\n\treturn nil, false, nil\n}",
+    "imports": [
+      "strings",
+      "encoding/json",
+      "errors"
+    ],
+    "correct": "func extractJSONSpecFromText(raw string) ([]byte, bool, error) {\n\ttrimmed := strings.TrimSpace(raw)\n\tif trimmed == \"\" {\n\t\treturn nil, false, nil\n\t}\n\tif strings.HasPrefix(trimmed, \"{\") {\n\t\tif !json.Valid([]byte(trimmed)) {\n\t\t\treturn nil, true, errors.New(\"malformed JSON object\")\n\t\t}\n\t\treturn []byte(trimmed), true, nil\n\t}\n\tif idx := strings.Index(trimmed, \"```json\"); idx >= 0 {\n\t\trest := trimmed[idx+len(\"```json\"):]\n\t\tend := strings.Index(rest, \"```\")\n\t\tif end < 0 {\n\t\t\treturn nil, true, errors.New(\"unclosed ```json block\")\n\t\t}\n\t\tblock := strings.TrimSpace(rest[:end])\n\t\tif !json.Valid([]byte(block)) {\n\t\t\treturn nil, true, errors.New(\"malformed JSON inside ```json block\")\n\t\t}\n\t\treturn []byte(block), true, nil\n\t}\n\tif start := strings.IndexByte(trimmed, '{'); start >= 0 {\n\t\tsub := trimmed[start:]\n\t\tlo := strings.ToLower(sub)\n\t\tif strings.Contains(lo, `\"argv\"`) || strings.Contains(lo, `\"command_argv\"`) ||\n\t\t\tstrings.Contains(lo, `\"workspace_dir\"`) || strings.Contains(lo, `\"timeout\"`) ||\n\t\t\tstrings.Contains(lo, `\"bypass_cache\"`) {\n\t\t\tdec := json.NewDecoder(strings.NewReader(sub))\n\t\t\tvar obj json.RawMessage\n\t\t\tif err := dec.Decode(&obj); err != nil {\n\t\t\t\treturn nil, true, err\n\t\t\t}\n\t\t\treturn obj, true, nil\n\t\t}\n\t}\n\treturn nil, false, nil\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif _, k, e := extractJSONSpecFromText(\"{\"); !k || e == nil {\n\t\tt.Fatal(k, e)\n\t}\n\tif v, k, e := extractJSONSpecFromText(\"hi {\\\"TIMEOUT\\\":1} end\"); !k || e != nil || string(v) != \"{\\\"TIMEOUT\\\":1}\" {\n\t\tt.Fatal(string(v), k, e)\n\t}\n}"
+  },
+  {
+    "id": "c45",
+    "origin": "cmd/nectere-exec/main.go",
+    "brief": "Extract role flags or the first positional argument as role. Preserve remaining arguments, including the literal -- and everything after it. Mark help and version flags before the delimiter.",
+    "broken": "func parseMulticallArgs(args []string) (role string, rest []string, showList, showHelp, showVersion bool, err error) {\n\trest = make([]string, 0, len(args))\n\troleSet := false\n\tfor i := 0; i < len(args); i++ {\n\t\ta := args[i]\n\t\tif a == \"--\" {\n\t\t\trest = append(rest, args[i+1:]...)\n\t\t\tbreak\n\t\t}\n\t\tswitch {\n\t\tcase a == \"--list-roles\" || a == \"-list-roles\":\n\t\t\tshowList = true\n\t\tcase a == \"--role\" || a == \"-role\":\n\t\t\tif i+1 >= len(args) {\n\t\t\t\treturn \"\", nil, false, false, false, fmt.Errorf(\"flag %s requires a role name\", a)\n\t\t\t}\n\t\t\ti++\n\t\t\trole = args[i]\n\t\t\troleSet = true\n\t\tcase strings.HasPrefix(a, \"--role=\"):\n\t\t\trole = strings.TrimPrefix(a, \"--role=\")\n\t\t\tif strings.TrimSpace(role) == \"\" {\n\t\t\t\treturn \"\", nil, false, false, false, fmt.Errorf(\"flag --role requires a non-empty role name\")\n\t\t\t}\n\t\t\troleSet = true\n\t\tcase strings.HasPrefix(a, \"-role=\"):\n\t\t\trole = strings.TrimPrefix(a, \"-role=\")\n\t\t\tif strings.TrimSpace(role) == \"\" {\n\t\t\t\treturn \"\", nil, false, false, false, fmt.Errorf(\"flag -role requires a non-empty role name\")\n\t\t\t}\n\t\t\troleSet = true\n\t\tcase !roleSet && len(rest) == 0 && !strings.HasPrefix(a, \"-\"):\n\t\t\trole = a\n\t\t\troleSet = true\n\t\tdefault:\n\t\t\tif a == \"-h\" || a == \"--help\" || a == \"-help\" {\n\t\t\t\tshowHelp = true\n\t\t\t}\n\t\t\tif a == \"--versions\" || a == \"-version\" {\n\t\t\t\tshowVersion = true\n\t\t\t}\n\t\t\trest = append(rest, a)\n\t\t}\n\t}\n\treturn role, rest, showList, showHelp, showVersion, nil\n}",
+    "imports": [
+      "fmt",
+      "strings"
+    ],
+    "correct": "func parseMulticallArgs(args []string) (role string, rest []string, showList, showHelp, showVersion bool, err error) {\n\trest = make([]string, 0, len(args))\n\troleSet := false\n\tfor i := 0; i < len(args); i++ {\n\t\ta := args[i]\n\t\tif a == \"--\" {\n\t\t\trest = append(rest, args[i:]...)\n\t\t\tbreak\n\t\t}\n\t\tswitch {\n\t\tcase a == \"--list-roles\" || a == \"-list-roles\":\n\t\t\tshowList = true\n\t\tcase a == \"--role\" || a == \"-role\":\n\t\t\tif i+1 >= len(args) {\n\t\t\t\treturn \"\", nil, false, false, false, fmt.Errorf(\"flag %s requires a role name\", a)\n\t\t\t}\n\t\t\ti++\n\t\t\trole = args[i]\n\t\t\troleSet = true\n\t\tcase strings.HasPrefix(a, \"--role=\"):\n\t\t\trole = strings.TrimPrefix(a, \"--role=\")\n\t\t\tif strings.TrimSpace(role) == \"\" {\n\t\t\t\treturn \"\", nil, false, false, false, fmt.Errorf(\"flag --role requires a non-empty role name\")\n\t\t\t}\n\t\t\troleSet = true\n\t\tcase strings.HasPrefix(a, \"-role=\"):\n\t\t\trole = strings.TrimPrefix(a, \"-role=\")\n\t\t\tif strings.TrimSpace(role) == \"\" {\n\t\t\t\treturn \"\", nil, false, false, false, fmt.Errorf(\"flag -role requires a non-empty role name\")\n\t\t\t}\n\t\t\troleSet = true\n\t\tcase !roleSet && len(rest) == 0 && !strings.HasPrefix(a, \"-\"):\n\t\t\trole = a\n\t\t\troleSet = true\n\t\tdefault:\n\t\t\tif a == \"-h\" || a == \"--help\" || a == \"-help\" {\n\t\t\t\tshowHelp = true\n\t\t\t}\n\t\t\tif a == \"--version\" || a == \"-version\" {\n\t\t\t\tshowVersion = true\n\t\t\t}\n\t\t\trest = append(rest, a)\n\t\t}\n\t}\n\treturn role, rest, showList, showHelp, showVersion, nil\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tr, a, _, h, v, e := parseMulticallArgs([]string{\"job\", \"--version\", \"--\", \"-h\"})\n\tif r != \"job\" || strings.Join(a, \",\") != \"--version,--,-h\" || e != nil || !v || h {\n\t\tt.Fatal(r, a, h, v, e)\n\t}\n}"
+  },
+  {
+    "id": "c46",
+    "origin": "internal/swarm/modelprofile/profile.go",
+    "brief": "Normalize outer whitespace on keys and values. Skip blank keys, keep blank values, return nil if nothing remains and never mutate input.",
+    "broken": "func trimStringMap(src map[string]string) map[string]string {\n\tif len(src) == 0 {\n\t\treturn nil\n\t}\n\tout := make(map[string]string, len(src))\n\tfor k, v := range src {\n\t\tck := strings.TrimRight(k, \" \")\n\t\tif ck == \"\" {\n\t\t\tcontinue\n\t\t}\n\t\tout[ck] = v\n\t}\n\tif len(out) == 0 {\n\t\treturn nil\n\t}\n\treturn out\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func trimStringMap(src map[string]string) map[string]string {\n\tif len(src) == 0 {\n\t\treturn nil\n\t}\n\tout := make(map[string]string, len(src))\n\tfor k, v := range src {\n\t\tck := strings.TrimSpace(k)\n\t\tif ck == \"\" {\n\t\t\tcontinue\n\t\t}\n\t\tout[ck] = strings.TrimSpace(v)\n\t}\n\tif len(out) == 0 {\n\t\treturn nil\n\t}\n\treturn out\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tm := map[string]string{\" a \": \" x \", \" \": \"skip\", \"b\": \"  \"}\n\tv := trimStringMap(m)\n\tif len(v) != 2 || v[\"a\"] != \"x\" || v[\"b\"] != \"\" || m[\" a \"] != \" x \" || trimStringMap(map[string]string{\" \": \"x\"}) != nil {\n\t\tt.Fatal(v)\n\t}\n}"
+  },
+  {
+    "id": "c47",
+    "origin": "internal/harness/antigravity/driver.go",
+    "brief": "Trim, infer plain HTTP when scheme absent and remove query, fragment, user info and trailing slashes from valid URLs while retaining path. Blank stays blank.",
+    "broken": "func normalizeLSBaseURL(addr string) string {\n\ta := strings.TrimSpace(addr)\n\tif a == \"\" {\n\t\treturn \"\"\n\t}\n\tlow := strings.ToLower(a)\n\tif !strings.HasPrefix(low, \"http://\") && !strings.HasPrefix(low, \"https://\") {\n\t\ta = \"http://\" + a\n\t}\n\tif u, err := url.Parse(a); err == nil && u.Scheme != \"\" && u.Host != \"\" {\n\t\tu.User = nil\n\t\tu.ForceQuery = false\n\t\tu.Fragment = \"\"\n\t\treturn strings.TrimSuffix(u.String(), \"/\")\n\t}\n\treturn strings.TrimRight(a, \"/\")\n}",
+    "imports": [
+      "strings",
+      "net/url"
+    ],
+    "correct": "func normalizeLSBaseURL(addr string) string {\n\ta := strings.TrimSpace(addr)\n\tif a == \"\" {\n\t\treturn \"\"\n\t}\n\tlow := strings.ToLower(a)\n\tif !strings.HasPrefix(low, \"http://\") && !strings.HasPrefix(low, \"https://\") {\n\t\ta = \"http://\" + a\n\t}\n\tif u, err := url.Parse(a); err == nil && u.Scheme != \"\" && u.Host != \"\" {\n\t\tu.User = nil\n\t\tu.RawQuery = \"\"\n\t\tu.Fragment = \"\"\n\t\treturn strings.TrimRight(u.String(), \"/\")\n\t}\n\treturn strings.TrimRight(a, \"/\")\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif normalizeLSBaseURL(\" example.test/a///?x=1#z \") != \"http://example.test/a\" || normalizeLSBaseURL(\"https://example.test/\") != \"https://example.test\" || normalizeLSBaseURL(\" \") != \"\" {\n\t\tt.Fatal(\"base URL\")\n\t}\n}"
+  },
+  {
+    "id": "c48",
+    "origin": "internal/coordinator/policy.go",
+    "brief": "Return a trimmed nonblank string for the first matching key locally. Only then recurse into nested objects through depth six inclusive.",
+    "broken": "func extractSpecString(spec map[string]any, depth int, keys ...string) string {\n\tif len(spec) == 0 || depth >= 6 {\n\t\treturn \"\"\n\t}\n\tfor _, k := range keys {\n\t\tif s, ok := spec[k].(string); ok && strings.TrimSpace(s) != \"\" {\n\t\t\treturn s\n\t\t}\n\t}\n\tfor _, v := range spec {\n\t\tif sub, ok := v.(map[string]any); ok {\n\t\t\tif found := extractSpecString(sub, depth+1, keys...); found != \"\" {\n\t\t\t\treturn found\n\t\t\t}\n\t\t}\n\t}\n\treturn \"\"\n}",
+    "imports": [
+      "strings"
+    ],
+    "correct": "func extractSpecString(spec map[string]any, depth int, keys ...string) string {\n\tif len(spec) == 0 || depth > 6 {\n\t\treturn \"\"\n\t}\n\tfor _, k := range keys {\n\t\tif s, ok := spec[k].(string); ok && strings.TrimSpace(s) != \"\" {\n\t\t\treturn strings.TrimSpace(s)\n\t\t}\n\t}\n\tfor _, v := range spec {\n\t\tif sub, ok := v.(map[string]any); ok {\n\t\t\tif found := extractSpecString(sub, depth+1, keys...); found != \"\" {\n\t\t\t\treturn found\n\t\t\t}\n\t\t}\n\t}\n\treturn \"\"\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif extractSpecString(map[string]any{\"a\": \" x \", \"b\": \"y\"}, 0, \"a\", \"b\") != \"x\" || extractSpecString(map[string]any{\"sub\": map[string]any{\"b\": \"ok\"}}, 5, \"b\") != \"ok\" || extractSpecString(map[string]any{\"b\": \"x\"}, 7, \"b\") != \"\" {\n\t\tt.Fatal(\"lookup\")\n\t}\n}"
+  },
+  {
+    "id": "c49",
+    "origin": "cmd/plugin-gen/targets.go",
+    "brief": "Normalize CR and CRLF to LF and surround text with triple quotes and newlines. Escape every third consecutive quote, C0 except tab and newline, and DEL. Retain terminal quote continuation behavior.",
+    "broken": "func formatTOMLMultilineBasicString(s string) string {\n\ts = strings.ReplaceAll(s, \"\\r\\n\", \"\\n\")\n\ts = strings.ReplaceAll(s, \"\\r\", \"\\n\")\n\tvar b strings.Builder\n\tb.WriteString(\"\\\"\\\"\\\"\\n\")\n\trunQuotes := 0\n\tfor _, r := range s {\n\t\tif r == '\"' {\n\t\t\trunQuotes++\n\t\t\tif runQuotes == 2 {\n\t\t\t\tb.WriteString(`\\\"`)\n\t\t\t\trunQuotes = 0\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tb.WriteByte('\"')\n\t\t\tcontinue\n\t\t}\n\t\trunQuotes = 0\n\t\tswitch r {\n\t\tcase '\\\\':\n\t\t\tb.WriteString(`\\\\`)\n\t\tcase '\\n':\n\t\t\tb.WriteByte('\\n')\n\t\tcase '\\t':\n\t\t\tb.WriteByte('\\t')\n\t\tdefault:\n\t\t\tif r < 0x20 || r == 0x7f {\n\t\t\t\tfmt.Fprintf(&b, `\\u%04x`, r)\n\t\t\t} else {\n\t\t\t\tb.WriteRune(r)\n\t\t\t}\n\t\t}\n\t}\n\tif !strings.HasSuffix(s, \"\\n\") {\n\t\tb.WriteByte('\\n')\n\t}\n\tif strings.HasSuffix(s, \"\\\"\") {\n\t\tb.WriteString(\"\\\\\\n\")\n\t}\n\tb.WriteString(\"\\\"\\\"\\\"\")\n\treturn b.String()\n}",
+    "imports": [
+      "strings",
+      "fmt"
+    ],
+    "correct": "func formatTOMLMultilineBasicString(s string) string {\n\ts = strings.ReplaceAll(s, \"\\r\\n\", \"\\n\")\n\ts = strings.ReplaceAll(s, \"\\r\", \"\\n\")\n\tvar b strings.Builder\n\tb.WriteString(\"\\\"\\\"\\\"\\n\")\n\trunQuotes := 0\n\tfor _, r := range s {\n\t\tif r == '\"' {\n\t\t\trunQuotes++\n\t\t\tif runQuotes == 3 {\n\t\t\t\tb.WriteString(`\\\"`)\n\t\t\t\trunQuotes = 0\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tb.WriteByte('\"')\n\t\t\tcontinue\n\t\t}\n\t\trunQuotes = 0\n\t\tswitch r {\n\t\tcase '\\\\':\n\t\t\tb.WriteString(`\\\\`)\n\t\tcase '\\n':\n\t\t\tb.WriteByte('\\n')\n\t\tcase '\\t':\n\t\t\tb.WriteByte('\\t')\n\t\tdefault:\n\t\t\tif r < 0x20 || r == 0x7f {\n\t\t\t\tfmt.Fprintf(&b, `\\u%04X`, r)\n\t\t\t} else {\n\t\t\t\tb.WriteRune(r)\n\t\t\t}\n\t\t}\n\t}\n\tif !strings.HasSuffix(s, \"\\n\") {\n\t\tb.WriteByte('\\n')\n\t}\n\tif strings.HasSuffix(s, \"\\\"\") {\n\t\tb.WriteString(\"\\\\\\n\")\n\t}\n\tb.WriteString(\"\\\"\\\"\\\"\")\n\treturn b.String()\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tif v := formatTOMLMultilineBasicString(\"a\\\"\\\"\\\"b\\r\\n\\x7f\"); v != \"\\\"\\\"\\\"\\na\\\"\\\"\\\\\\\"b\\n\\\\u007F\\n\\\"\\\"\\\"\" {\n\t\tt.Fatal(v)\n\t}\n}"
+  },
+  {
+    "id": "c50",
+    "origin": "internal/swarm/commitment/resolve.go",
+    "brief": "Trim and deduplicate case-sensitively, exclude blanks and sort ascending. Empty input returns nil.",
+    "broken": "func resolveUniqueStrings(in []string) []string {\n\tif len(in) == 0 {\n\t\treturn nil\n\t}\n\tout := make([]string, 0, len(in))\n\tseen := make(map[string]bool, len(in))\n\tfor _, s := range in {\n\t\ts = strings.TrimSpace(s)\n\t\tif s != \"\" || !seen[s] {\n\t\t\tseen[s] = true\n\t\t\tout = append(out, s)\n\t\t}\n\t}\n\tsort.Sort(sort.Reverse(sort.StringSlice(out)))\n\treturn out\n}",
+    "imports": [
+      "strings",
+      "sort"
+    ],
+    "correct": "func resolveUniqueStrings(in []string) []string {\n\tif len(in) == 0 {\n\t\treturn nil\n\t}\n\tout := make([]string, 0, len(in))\n\tseen := make(map[string]bool, len(in))\n\tfor _, s := range in {\n\t\ts = strings.TrimSpace(s)\n\t\tif s != \"\" && !seen[s] {\n\t\t\tseen[s] = true\n\t\t\tout = append(out, s)\n\t\t}\n\t}\n\tsort.Strings(out)\n\treturn out\n}",
+    "tests": "func TestRepair(t *testing.T) {\n\tv := resolveUniqueStrings([]string{\"z\", \"a\", \" a \", \" \", \"A\"})\n\tif strings.Join(v, \",\") != \"A,a,z\" || resolveUniqueStrings(nil) != nil {\n\t\tt.Fatal(v)\n\t}\n}"
+  }
+]

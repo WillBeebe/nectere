@@ -1,0 +1,9 @@
+# Which branch deserves another look?
+
+Use one preselected decision per game against a fixed two-ply opponent. Start from a seeded six-ply opening, choose one seat and an index from its first 18 non-forced decisions. Skip games that end before that decision. From the identical position, compare staying shallow, rescoring only the shallow leader, rescoring only the runner-up, and the previously successful full three-ply search with two tactical extensions. Resume the same two-ply policy on both sides after this single intervention. The outcome is final game points for the chosen seat. A stop or draw earns half.
+
+Charge all shallow probes. Cap each single-branch extension at 4,096 additional visits. Count interrupted work and retain the shallow choice on interruption. The full reference has no such cap. Seed ranges for training start at 4,100,000 and 5,100,000 for chess and checkers, with 20,000 attempts each. Reserve 12,000 attempts starting at 4,300,000 and 5,300,000 for evaluation. A seed is one paired unit.
+
+Use Memoria to publish separate action rooms for each domain from complete 12-observation batches. Context is game stage and whether the two candidates are tactical. Keep final results from the three capped alternatives separate. No evaluation outcomes or teacher forecasts enter the bank. Pin all digests before scoring. A frozen Cogitamus reader chooses the unique best historical score for this context, keeping the baseline when support is below 96 paired observations or there is a tie.
+
+Compare against no extension, always extending the leader, always extending the runner-up, their 50/50 expectation and the uncapped full reference. Report mean visits as well as game points. For promotion require positive paired margins against all three fixed capped choices in both games, using 2.65 standard errors across seeds for six comparisons. Record any failure. Do not apply game-specific ratings to task graphs.

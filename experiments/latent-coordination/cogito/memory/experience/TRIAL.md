@@ -1,5 +1,7 @@
 # Does assisted routing change actual work?
 
+The [adaptive coding study](adaptive/README.md) compares a combined policy with forecast-only controls. Follow its [run guide](adaptive/RUN.md) to keep the two risk bands, ten-root waves and old grade history distinct.
+
 The [100-swarm Go repair study](coding/README.md) measures independent patch proposals with regression tests, witness reviews and rework. Its population is separate from the setup pilot below.
 
 The [harder repair study](rework/README.md) freezes a rework predictor trained on those 100 outcomes. Its separate `rework-trial` mode can increase effort before a submission. Use a fresh directory for each study. The activation below describes the original duration policy.

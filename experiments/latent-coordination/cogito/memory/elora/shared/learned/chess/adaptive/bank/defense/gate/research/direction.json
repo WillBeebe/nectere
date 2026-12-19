@@ -1,0 +1,206 @@
+{
+  "family": "rest",
+  "screen": {
+    "gate": {
+      "calls": 1181,
+      "draws": 14,
+      "eligible": 4530,
+      "games": 256,
+      "losses": 211,
+      "max_game_nodes": 1629606,
+      "nodes": 300043723,
+      "points": 38.0,
+      "rate": 0.2607064017660044,
+      "stops": 0,
+      "vs_gate": {
+        "draw_delta_pp": {
+          "estimate_pct": 0.0,
+          "opening_95_pct": [
+            0.0,
+            0.0
+          ]
+        },
+        "draws_to_losses": 0,
+        "gained_wins": 0,
+        "losses_to_draws": 0,
+        "retained_wins": 31,
+        "score_delta_pp": {
+          "estimate_pct": 0.0,
+          "opening_95_pct": [
+            0.0,
+            0.0
+          ]
+        },
+        "transitions": {
+          "draw": {
+            "draw": 14,
+            "loss": 0,
+            "stop": 0,
+            "win": 0
+          },
+          "loss": {
+            "draw": 0,
+            "loss": 211,
+            "stop": 0,
+            "win": 0
+          },
+          "stop": {
+            "draw": 0,
+            "loss": 0,
+            "stop": 0,
+            "win": 0
+          },
+          "win": {
+            "draw": 0,
+            "loss": 0,
+            "stop": 0,
+            "win": 31
+          }
+        },
+        "win_delta_pp": {
+          "estimate_pct": 0.0,
+          "opening_95_pct": [
+            0.0,
+            0.0
+          ]
+        },
+        "wins_lost": 0
+      },
+      "wins": 31
+    },
+    "hold4": {
+      "calls": 1936,
+      "draws": 13,
+      "eligible": 4375,
+      "games": 256,
+      "losses": 212,
+      "max_game_nodes": 1608352,
+      "nodes": 299465730,
+      "points": 37.5,
+      "rate": 0.4425142857142857,
+      "stops": 0,
+      "vs_gate": {
+        "draw_delta_pp": {
+          "estimate_pct": -0.391,
+          "opening_95_pct": [
+            -1.733,
+            0.952
+          ]
+        },
+        "draws_to_losses": 2,
+        "gained_wins": 0,
+        "losses_to_draws": 1,
+        "retained_wins": 31,
+        "score_delta_pp": {
+          "estimate_pct": -0.195,
+          "opening_95_pct": [
+            -0.867,
+            0.476
+          ]
+        },
+        "transitions": {
+          "draw": {
+            "draw": 12,
+            "loss": 2,
+            "stop": 0,
+            "win": 0
+          },
+          "loss": {
+            "draw": 1,
+            "loss": 210,
+            "stop": 0,
+            "win": 0
+          },
+          "stop": {
+            "draw": 0,
+            "loss": 0,
+            "stop": 0,
+            "win": 0
+          },
+          "win": {
+            "draw": 0,
+            "loss": 0,
+            "stop": 0,
+            "win": 31
+          }
+        },
+        "win_delta_pp": {
+          "estimate_pct": 0.0,
+          "opening_95_pct": [
+            0.0,
+            0.0
+          ]
+        },
+        "wins_lost": 0
+      },
+      "wins": 31
+    },
+    "rest4": {
+      "calls": 490,
+      "draws": 13,
+      "eligible": 4460,
+      "games": 256,
+      "losses": 212,
+      "max_game_nodes": 1639189,
+      "nodes": 300096168,
+      "points": 37.5,
+      "rate": 0.10986547085201794,
+      "stops": 0,
+      "vs_gate": {
+        "draw_delta_pp": {
+          "estimate_pct": -0.391,
+          "opening_95_pct": [
+            -1.733,
+            0.952
+          ]
+        },
+        "draws_to_losses": 2,
+        "gained_wins": 0,
+        "losses_to_draws": 1,
+        "retained_wins": 31,
+        "score_delta_pp": {
+          "estimate_pct": -0.195,
+          "opening_95_pct": [
+            -0.867,
+            0.476
+          ]
+        },
+        "transitions": {
+          "draw": {
+            "draw": 12,
+            "loss": 2,
+            "stop": 0,
+            "win": 0
+          },
+          "loss": {
+            "draw": 1,
+            "loss": 210,
+            "stop": 0,
+            "win": 0
+          },
+          "stop": {
+            "draw": 0,
+            "loss": 0,
+            "stop": 0,
+            "win": 0
+          },
+          "win": {
+            "draw": 0,
+            "loss": 0,
+            "stop": 0,
+            "win": 31
+          }
+        },
+        "win_delta_pp": {
+          "estimate_pct": 0.0,
+          "opening_95_pct": [
+            0.0,
+            0.0
+          ]
+        },
+        "wins_lost": 0
+      },
+      "wins": 31
+    }
+  }
+}

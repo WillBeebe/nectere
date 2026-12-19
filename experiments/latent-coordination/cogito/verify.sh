@@ -1,11 +1,25 @@
 #!/usr/bin/env bash
-# Cold repeat of both local pilots. Work in temporary copies to protect saved models.
+# Use --native for Go and Fari only. The default also runs both original pilots.
 set -euo pipefail
 cd "$(dirname "$0")"
 umask 077
+if [[ $# -gt 1 || ( $# -eq 1 && ${1:-} != --native ) ]]; then
+    echo "usage: $0 [--native]" >&2
+    exit 2
+fi
+export GOPROXY=off
+branch=./memory/elora/shared/learned/transfer/imagination
+CGO_ENABLED=0 go run -mod=readonly ./promotions
+if [[ ${1:-} == --native ]]; then
+    export CGO_ENABLED=0
+    packages=(./promotions ./continuum/... "$branch/reader" "$branch/replay" ./lessons/replaygraphs ./lessons/start/... ./memory/experience/... ./generics/scale ../../../internal/cogitamus/... ../../../cogitamus/...)
+    go test -count=1 -mod=readonly "${packages[@]}"
+    go vet -mod=readonly "${packages[@]}"
+    go run -mod=readonly ./lessons/start
+    exit 0
+fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-export GOPROXY=off
 go test -race -mod=readonly ./wire ./probe
 go vet -mod=readonly ./wire ./probe
 go build -mod=readonly -o "$work/wire" ./wire

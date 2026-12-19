@@ -1,0 +1,690 @@
+[
+  {
+    "name": "parseByteLimit",
+    "imports": [
+      "strings",
+      "math",
+      "strconv"
+    ],
+    "brief": "Parse trimmed binary unit sizes case-insensitively. Off aliases disable the cap. Reject non-positive sized quantities. Positive multiplication overflow saturates without disabling.",
+    "first": "1 << 30",
+    "repl1": "1 << 20",
+    "second": "n <= 0",
+    "repl2": "n < 0",
+    "test": "for _,x:=range []struct{i string;b int64;o,k bool}{{\" 2 GiB \",2<<30,false,true},{\"0kb\",0,false,false},{\"0\",math.MaxInt64,true,true},{\"7k\",7168,false,true},{\"9223372036854775807m\",math.MaxInt64,false,true}}{if b,o,k:=parseByteLimit(x.i);b!=x.b||o!=x.o||k!=x.k{t.Fatal(x.i)}}",
+    "origin": "cmd/dag-runner/memlimit.go"
+  },
+  {
+    "name": "splitGoModTokens",
+    "imports": [
+      "strings"
+    ],
+    "brief": "Separate unquoted tokens on space, tab or carriage return. Both raw and double quotes group words and may be empty. Only double quotes support backslash escaping the following byte.",
+    "first": "q == '\"'",
+    "repl1": "q != '\"'",
+    "second": "append(toks, \"\")",
+    "repl2": "append(toks, \" \")",
+    "test": "if v:=splitGoModTokens(\"foo \\t\\\"a\\\\\\\"b\\\" \\\"\\\" \\x60x\\\\y\\x60\");len(v)!=4||strings.Join(v,\"/\")!=\"foo/a\\\"b//x\\\\y\"{t.Fatal(v)}",
+    "origin": "internal/comlinkbridge/git_sync_gowork.go"
+  },
+  {
+    "name": "camelOrPascalToSnake",
+    "imports": [
+      "strings"
+    ],
+    "brief": "Convert ASCII capitals to lowercase and add word boundaries after digits or lowercase letters and before a new capitalized word after an acronym. Preserve keys beginning with underscore.",
+    "first": "HasPrefix(k, \"_\")",
+    "repl1": "HasSuffix(k, \"_\")",
+    "second": "k[i-1] >= '0'",
+    "repl2": "k[i-1] > '0'",
+    "test": "for k,w:=range map[string]string{\"_API\":\"_API\",\"v0Key\":\"v0_key\",\"HTTPServer\":\"http_server\",\"foo_BAZ\":\"foo_baz\"}{if camelOrPascalToSnake(k)!=w{t.Fatal(k)}}",
+    "origin": "internal/mcp/dispatch_normalize.go"
+  },
+  {
+    "name": "SanitizeName",
+    "imports": [
+      "strings"
+    ],
+    "brief": "Keep ASCII letters, digits, hyphens and underscores. Replace each other rune with a hyphen, trim edge hyphens and then limit the result to 60 bytes.",
+    "first": "out[:60]",
+    "repl1": "out[:59]",
+    "second": "strings.Trim(b.String(), \"-\")",
+    "repl2": "strings.TrimLeft(b.String(), \"-\")",
+    "test": "for k,w:=range map[string]string{\"--A_3猫#B--\":\"A_3--B\",strings.Repeat(\"a\",65):strings.Repeat(\"a\",60),\"---\":\"\"}{if SanitizeName(k)!=w{t.Fatal(k)}}",
+    "origin": "internal/swarm/model/extra_records.go"
+  },
+  {
+    "name": "extractHookAdditionalContext",
+    "imports": [
+      "strings"
+    ],
+    "brief": "Return nonblank additional context verbatim first. Otherwise collect nonblank nested system messages in step order, separated by a blank line. Skip malformed entries.",
+    "first": "return ac",
+    "repl1": "return strings.TrimSpace(ac)",
+    "second": "\"\\n\\n\"",
+    "repl2": "\"\\n\"",
+    "test": "m:=map[string]any{\"injectSteps\":[]any{nil,map[string]any{\"systemMessage\":map[string]any{\"systemMessage\":\"a\"}},map[string]any{\"systemMessage\":map[string]any{\"systemMessage\":\"b\"}}}};if extractHookAdditionalContext(m)!=\"a\\n\\nb\"{t.Fatal(\"steps\")};m[\"hookSpecificOutput\"]=map[string]any{\"additionalContext\":\" c \"};if extractHookAdditionalContext(m)!=\" c \"{t.Fatal(\"context\")}",
+    "origin": "cmd/nectere-hook/codex.go"
+  },
+  {
+    "name": "verifyContentRangeOffset",
+    "imports": [
+      "strings",
+      "fmt",
+      "strconv"
+    ],
+    "brief": "Validate a trimmed bytes content range. Its decimal start before the first dash must match the requested offset exactly. Ignore end and slash total. Reject malformed starts.",
+    "first": "start != expectedOffset",
+    "repl1": "start < expectedOffset",
+    "second": "10, 64",
+    "repl2": "10, 32",
+    "test": "for _,x:=range []struct{h string;n int64;ok bool}{{\"bytes 14-99/100\",13,false},{\" bytes 3000000000- \",3000000000,true},{\"bytes 0-9/10\",0,true},{\"bytes bad-7\",0,false}}{if (verifyContentRangeOffset(x.h,x.n)==nil)!=x.ok{t.Fatal(x)}}",
+    "origin": "internal/release/source.go"
+  },
+  {
+    "name": "acceptsGzip",
+    "imports": [
+      "strings",
+      "strconv"
+    ],
+    "brief": "Look at the first gzip coding in a comma-separated list case-insensitively. A successfully parsed non-positive q disables it. Whitespace and other codings should not interfere.",
+    "first": "f <= 0",
+    "repl1": "f < 0",
+    "second": "strings.TrimSpace(name)",
+    "repl2": "name",
+    "test": "for h,w:=range map[string]bool{\"br, GZIP ; q=0.8\":true,\"gzip;q=0\":false,\"br\":false,\"Gzip\":true,\"deflate, gzip;q=-1\":false}{if acceptsGzip(h)!=w{t.Fatal(h)}}",
+    "origin": "internal/server/assets.go"
+  },
+  {
+    "name": "truncateUTF8Valid",
+    "imports": [
+      "strings",
+      "unicode/utf8"
+    ],
+    "brief": "Skip invalid bytes and return the longest valid prefix fitting the byte budget without splitting a rune. Preserve literal replacement characters. Empty result for nonpositive budgets.",
+    "first": "end+size > maxBytes",
+    "repl1": "end+size >= maxBytes",
+    "second": "r == utf8.RuneError && size == 1",
+    "repl2": "r == utf8.RuneError",
+    "test": "for _,x:=range []struct{s string;n int;w string}{{\"a猫b\",4,\"a猫\"},{\"\\xff�x\",3,\"�\"},{\"猫\",2,\"\"},{\"\\xffb\",1,\"b\"},{\"xyz\",0,\"\"}}{if v:=truncateUTF8Valid(x.s,x.n);v!=x.w{t.Fatal(x,v)}}",
+    "origin": "internal/comlinkbridge/review_overflow.go"
+  },
+  {
+    "name": "normalizeRoleReqSlice",
+    "imports": [
+      "strings"
+    ],
+    "brief": "Convert nonblank trimmed role strings to requirement maps with one minimum approval. Preserve the two result slice types and non-string elements of mixed input.",
+    "first": "\"min_approvals\": 1",
+    "repl1": "\"min_approvals\": 0",
+    "second": "append(out, el)",
+    "repl2": "append(out, nil)",
+    "test": "a:=normalizeRoleReqSlice([]string{\" a \",\"\"}).([]map[string]any);b:=normalizeRoleReqSlice([]any{2,\" b \",\" \"}).([]any);if len(a)!=1||a[0][\"role\"]!=\"a\"||a[0][\"min_approvals\"]!=1||len(b)!=2||b[0]!=2||b[1].(map[string]any)[\"role\"]!=\"b\"{t.Fatal(a,b)}",
+    "origin": "internal/mcp/dispatch_accords.go"
+  },
+  {
+    "name": "expandUsageFrontier",
+    "imports": [
+      "slices"
+    ],
+    "brief": "Propagate labels breadth-first for at most the requested number of passes. Skip seen children. Return only the final frontier unless collecting all levels including the supplied frontier.",
+    "first": "pass < passes",
+    "repl1": "pass <= passes",
+    "second": "all = slices.Clone(frontier)",
+    "repl2": "all = nil",
+    "test": "for _,all:=range []bool{false,true}{m:=map[string]string{\"a\":\"one\"};v:=expandUsageFrontier(m,[]string{\"a\"},map[string][]string{\"a\":{\"b\",\"a\",\"b\"},\"b\":{\"c\"}},1,all);w:=[]string{\"b\"};if all{w=[]string{\"a\",\"b\"}};if !slices.Equal(v,w)||m[\"b\"]!=\"one\"||len(m)!=2{t.Fatal(v,m)}}",
+    "origin": "internal/swarm/usage_tracker.go"
+  },
+  {
+    "name": "parseSwarmMemberTags",
+    "imports": [
+      "strings"
+    ],
+    "brief": "Return the last nonblank swarm and member values independently after trimming both tags and values. Match only exact prefixes.",
+    "first": "swarmID = id",
+    "repl1": "if swarmID==\"\"{swarmID=id}",
+    "second": "if mem = strings.TrimSpace(mem); mem != \"\"",
+    "repl2": "if mem = strings.TrimSpace(mem); true",
+    "test": "s,m:=parseSwarmMemberTags([]string{\"nexum-swarm:a\",\"member:x\",\" nexum-swarm: b \",\"member: \",\"nexum-swarm: \"});if s!=\"b\"||m!=\"x\"{t.Fatal(s,m)}",
+    "origin": "internal/harness/codex/threads_events.go"
+  },
+  {
+    "name": "splitMarkdownFrontmatter",
+    "imports": [
+      "strings"
+    ],
+    "brief": "Strip a UTF-8 BOM and normalize CRLF. Return untrimmed header between opening and first closing delimiter lines with a trimmed body. Allow closing at EOF. Missing delimiters leave the trimmed full document.",
+    "first": "strings.TrimPrefix",
+    "repl1": "strings.TrimSuffix",
+    "second": "strings.Index(rest",
+    "repl2": "strings.LastIndex(rest",
+    "test": "a,b,k:=splitMarkdownFrontmatter([]byte(\"\\xef\\xbb\\xbf---\\r\\n x\\r\\n---\\r\\nB\\n---\\nc\"));if !k||a!=\" x\"||b!=\"B\\n---\\nc\"{t.Fatal(a,b,k)};a,b,k=splitMarkdownFrontmatter([]byte(\"---\\nx\\n---\"));if a!=\"x\"||b!=\"\"||!k{t.Fatal(a,b,k)}",
+    "origin": "internal/harness/opencode/driver.go"
+  },
+  {
+    "name": "validateBootID",
+    "imports": [
+      "fmt"
+    ],
+    "brief": "Require exactly 8-4-4-4-12 hex digits with hyphens. Permit either case and reject an all-zero ID.",
+    "first": "i == 23",
+    "repl1": "i == 24",
+    "second": "c <= 'F'",
+    "repl2": "c < 'F'",
+    "test": "for id,w:=range map[string]bool{\"00000000-0000-0000-0000-00000000000F\":true,\"01234567-a456-1111-0000-123456789012\":true,\"00000000-0000-0000-0000-000000000000\":false,\"abcd\":false}{if (validateBootID(id)==nil)!=w{t.Fatal(id)}}",
+    "origin": "internal/compute/runner_unix.go"
+  },
+  {
+    "name": "formatTimestampAny",
+    "imports": [
+      "strings",
+      "time"
+    ],
+    "brief": "Return the first trimmed nonblank string or positive float64 or int64 Unix timestamp. Values over one trillion use milliseconds and others seconds. Format numeric times in UTC RFC3339.",
+    "first": "return t",
+    "repl1": "return x",
+    "second": "if x > 0",
+    "repl2": "if x >= 0",
+    "test": "if formatTimestampAny(\" a \")!=\"a\"||formatTimestampAny(float64(0),int64(1))!=\"1970-01-01T00:00:01Z\"||formatTimestampAny(int64(1700000000000))!=\"2023-11-14T22:13:20Z\"{t.Fatal(\"timestamp\")}",
+    "origin": "internal/harness/opencode/transport_parse.go"
+  },
+  {
+    "name": "mergeEnvSlice",
+    "imports": [
+      "strings"
+    ],
+    "brief": "Filter base entries overridden by a case-insensitive key, then append all overrides in order. Ignore empty keys when matching. Preserve unmatched and malformed strings.",
+    "first": "strings.ToUpper(kv[:idx])",
+    "repl1": "kv[:idx]",
+    "second": "drop[strings.ToUpper(kv[:idx])]; blocked",
+    "repl2": "drop[strings.ToUpper(kv[:idx])]; blocked && len(kv)>3",
+    "test": "v:=mergeEnvSlice([]string{\"A=1\",\"B=2\",\"C=22\",\"raw\"},[]string{\"A=3\",\"c=33\"});if strings.Join(v,\",\")!=\"B=2,raw,A=3,c=33\"{t.Fatal(v)}",
+    "origin": "internal/supervisor/proc_child.go"
+  },
+  {
+    "name": "parseLinuxProcStat",
+    "imports": [
+      "strings",
+      "errors",
+      "strconv"
+    ],
+    "brief": "Split after the last closing parenthesis in Linux stat. Extract process group from field 5 and 64-bit start ticks from field 22. Reject truncated data and nonnumeric targets.",
+    "first": "LastIndexByte",
+    "repl1": "IndexByte",
+    "second": "fields[19]",
+    "repl2": "fields[18]",
+    "test": "for _,p:=range []string{\"x\",\"x) z\"}{g,n,e:=parseLinuxProcStat(\"1 (\"+p+\") S 4 8 \"+strings.Repeat(\"0 \",16)+\"4500000000\");if e!=nil||g!=8||n!=4500000000{t.Fatal(p,g,n,e)}};if _,_,e:=parseLinuxProcStat(\"1 (x) S\");e==nil{t.Fatal(\"short\")}",
+    "origin": "internal/compute/runner_linux.go"
+  },
+  {
+    "name": "deriveWorkspaceRepoName",
+    "imports": [
+      "strings",
+      "path/filepath"
+    ],
+    "brief": "Prefer the parent basename of a trimmed common directory ending in .git. Otherwise use the cleaned workspace basename. Return empty for root or current directory.",
+    "first": "strings.TrimSpace(gitCommonDir)",
+    "repl1": "strings.TrimRight(gitCommonDir,\"\\n\")",
+    "second": "base == \".\"",
+    "repl2": "base == \"..\"",
+    "test": "if deriveWorkspaceRepoName(\"a\",\" x/y/.git \")!=\"y\"||deriveWorkspaceRepoName(\".\",\"\")!=\"\"||deriveWorkspaceRepoName(\"a/f/\",\"tmp\")!=\"f\"{t.Fatal(\"name\")}",
+    "origin": "internal/server/workspace_graph.go"
+  },
+  {
+    "name": "stepIndexString",
+    "imports": [
+      "strings",
+      "strconv",
+      "encoding/json"
+    ],
+    "brief": "Try step, stepIndex, then step_index. Emit decimal integers, truncate floats toward zero and trim nonblank strings or JSON numbers. Skip unsupported entries.",
+    "first": "\"step\", \"stepIndex\"",
+    "repl1": "\"stepIndex\", \"step\"",
+    "second": "int64(v), 10",
+    "repl2": "int64(v), 16",
+    "test": "for _,m:=range []map[string]any{{\"step\":12,\"stepIndex\":3},{\"step\":12.8},{\"step\":\" \",\"step_index\":json.Number(\"12\")}}{if v,k:=stepIndexString(m);!k||v!=\"12\"{t.Fatal(m,v,k)}}",
+    "origin": "internal/harness/driver.go"
+  },
+  {
+    "name": "parseUsageInt",
+    "imports": [
+      "encoding/json",
+      "strconv",
+      "strings"
+    ],
+    "brief": "Return the first positive count in key order, supporting float64 truncation, int64, JSON integer and trimmed decimal string. Return zero if none qualify.",
+    "first": "if n > 0",
+    "repl1": "if n >= 0",
+    "second": "10, 64",
+    "repl2": "10, 32",
+    "test": "if parseUsageInt(map[string]any{\"a\":0.0,\"b\":int64(2)},\"a\",\"b\")!=2||parseUsageInt(map[string]any{\"a\":\" 3000000000 \"},\"a\")!=3000000000||parseUsageInt(map[string]any{\"a\":json.Number(\"43\")},\"a\")!=43{t.Fatal(\"count\")}",
+    "origin": "internal/lsclient/cascades.go"
+  },
+  {
+    "name": "formatGoMinorToolTag",
+    "imports": [
+      "strings"
+    ],
+    "brief": "Normalize a trimmed optional Go prefix case-insensitively. Require digits, a dot and more digits. Ignore suffixes after the minor number and return goMajor.Minor.",
+    "first": "strings.ToLower(raw)",
+    "repl1": "raw",
+    "second": "in[i] >= '0'",
+    "repl2": "in[i] > '0'",
+    "test": "for s,w:=range map[string]string{\" GO1.24rc1 \":\"go1.24\",\"1.20.7\":\"go1.20\",\"go1.\":\"\",\"1\":\"\",\"go1.3\":\"go1.3\"}{if formatGoMinorToolTag(s)!=w{t.Fatal(s)}}",
+    "origin": "internal/comlinkbridge/host_metrics.go"
+  },
+  {
+    "name": "extractMarkdownHeading",
+    "imports": [
+      "strings"
+    ],
+    "brief": "Extract only a first-line level-one heading starting with hash and space. Trim title and remainder, normalize CRLF and otherwise return fallback and the full normalized text.",
+    "first": "strings.CutPrefix(first, \"# \")",
+    "repl1": "strings.CutPrefix(first, \"#\")",
+    "second": "strings.Join(lines[1:], \"\\n\")",
+    "repl2": "strings.Join(lines[1:], \"\")",
+    "test": "a,b:=extractMarkdownHeading(\"#bad\",\"fallback\");if a!=\"fallback\"||b!=\"#bad\"{t.Fatal(a,b)};a,b=extractMarkdownHeading(\"# Good\\r\\nA\\r\\nB \",\"x\");if a!=\"Good\"||b!=\"A\\nB\"{t.Fatal(a,b)}",
+    "origin": "cmd/plugin-gen/overlay.go"
+  },
+  {
+    "name": "validateFSQLevels",
+    "imports": [
+      "errors",
+      "fmt"
+    ],
+    "brief": "Return prefix-product strides starting at one. Require nonempty levels of at least two and a total codebook size at most 65536.",
+    "first": "L < 2",
+    "repl1": "L <= 2",
+    "second": "prod > 65536",
+    "repl2": "prod >= 65536",
+    "test": "v,e:=validateFSQLevels([]int{2,3,5});if e!=nil||len(v)!=3||v[0]!=1||v[1]!=2||v[2]!=6{t.Fatal(v,e)};if _,e:=validateFSQLevels([]int{256,256});e!=nil{t.Fatal(e)};for _,x:=range [][]int{nil,{1},{257,256}}{if _,e:=validateFSQLevels(x);e==nil{t.Fatal(x)}}",
+    "origin": "internal/latent/packet.go"
+  },
+  {
+    "name": "replaceWitnessInSlice",
+    "imports": [
+      "slices"
+    ],
+    "brief": "Replace all occurrences in a fresh slice without modifying the caller. Leave unchanged on empty names, absent source, equal names or existing destination. Return the change indicator.",
+    "first": "slices.Contains(list, newName)",
+    "repl1": "!slices.Contains(list, oldName)",
+    "second": "out[i] = wn",
+    "repl2": "out[i] = oldName",
+    "test": "a:=[]string{\"a\",\"b\",\"a\"};v,k:=replaceWitnessInSlice(a,\"a\",\"z\");if !k||!slices.Equal(v,[]string{\"z\",\"b\",\"z\"})||a[0]!=\"a\"{t.Fatal(v,a,k)};if _,k:=replaceWitnessInSlice(a,\"a\",\"b\");k{t.Fatal(\"duplicate\")}",
+    "origin": "internal/swarm/liveness_recovery.go"
+  },
+  {
+    "name": "jevTaskDepsReachable",
+    "imports": [],
+    "brief": "Determine reachability following dependency edges through arbitrary depth. Handle cycles, exclude self-reachability and reject blank endpoints.",
+    "first": "from == target",
+    "repl1": "from == target && len(allDeps[from]) == 0",
+    "second": "allDeps[cur]...",
+    "repl2": "allDeps[from]...",
+    "test": "m:=map[string][]string{\"a\":{\"b\"},\"b\":{\"a\",\"c\"}};if !jevTaskDepsReachable(m,\"a\",\"c\")||jevTaskDepsReachable(m,\"a\",\"a\")||jevTaskDepsReachable(m,\"a\",\"z\"){t.Fatal(\"reachability\")}",
+    "origin": "internal/swarm/jev_evaluation.go"
+  },
+  {
+    "name": "acceptHeaderAllows",
+    "imports": [
+      "strings"
+    ],
+    "brief": "An empty Accept permits anything. Match a lowercase target against comma-separated media types after trimming, lowercasing and discarding parameters. Support */* and type wildcards.",
+    "first": "strings.ToLower(strings.TrimSpace(media))",
+    "repl1": "strings.TrimSpace(media)",
+    "second": "targetType+\"/*\"",
+    "repl2": "targetType+\"/**\"",
+    "test": "for h,w:=range map[string]bool{\"br, TEXT/PLAIN;q=1\":true,\"text/*\":true,\"*/*\":true,\"image/*\":false,\"\":true}{if acceptHeaderAllows(h,\"text/plain\")!=w{t.Fatal(h)}}",
+    "origin": "internal/server/mcp_http.go"
+  },
+  {
+    "name": "NormalizeToolName",
+    "imports": [
+      "strings"
+    ],
+    "brief": "Trim whitespace and return the nex_ suffix for prefixed MCP, nectere or embedded provider names. For mcp_nectere_ names lacking that marker strip just the wrapper. Leave unrelated names intact.",
+    "first": "n[idx+1:]",
+    "repl1": "n[idx:]",
+    "second": "\"-nectere_nex_\"",
+    "repl2": "\".nectere_nex_\"",
+    "test": "for s,w:=range map[string]string{\" mcp_alpha_nex_run \":\"nex_run\",\"a-nectere_nex_run\":\"nex_run\",\"mcp_nectere_x\":\"x\",\"other\":\"other\"}{if NormalizeToolName(s)!=w{t.Fatal(s)}}",
+    "origin": "internal/activeconv/meta.go"
+  },
+  {
+    "name": "splitColonOrAtEffort",
+    "imports": [
+      "strings"
+    ],
+    "brief": "Read the final recognized colon or at-sign effort suffix, case-insensitive. Canonicalize med to medium, trim the model and preserve unrecognized forms.",
+    "first": "strings.LastIndex",
+    "repl1": "strings.Index",
+    "second": "\"medium\"",
+    "repl2": "\"mid\"",
+    "test": "for _,s:=range []string{\"a:b:high\",\"a:b@ MED \",\"a:b:medium\"}{a,b:=splitColonOrAtEffort(s);if a!=\"a:b\"||(b!=\"high\"&&b!=\"medium\"){t.Fatal(s,a,b)}};a,b:=splitColonOrAtEffort(\"a:q\");if a!=\"a:q\"||b!=\"\"{t.Fatal(a,b)}",
+    "origin": "internal/harness/opencode/models.go"
+  },
+  {
+    "name": "splitOpenCodeModelID",
+    "imports": [
+      "strings"
+    ],
+    "brief": "Trim outer whitespace and split on the first slash retaining nested paths. Reject empty pieces, any internal ASCII whitespace and case-insensitive MODEL_ markers.",
+    "first": "strings.ToUpper(trimmed)",
+    "repl1": "trimmed",
+    "second": "prov == \"\" || rest == \"\"",
+    "repl2": "prov == \"\" && rest == \"\"",
+    "test": "for _,s:=range []string{\"/ok\",\"a/\",\"a/model_y\",\"a/ x\",\"a\"}{if _,_,ok:=splitOpenCodeModelID(s);ok{t.Fatal(s)}};p,m,k:=splitOpenCodeModelID(\" a/b/c \");if !k||p!=\"a\"||m!=\"b/c\"{t.Fatal(p,m,k)}",
+    "origin": "internal/swarm/member_placement.go"
+  },
+  {
+    "name": "formatTOMLBasicString",
+    "imports": [
+      "strings",
+      "fmt"
+    ],
+    "brief": "Wrap a TOML string in double quotes, escaping backslash, quote and common whitespace. Encode other C0 controls and DEL with four uppercase hex digits. Preserve printable Unicode.",
+    "first": "r < 0x20",
+    "repl1": "r <= 0x20",
+    "second": "%04X",
+    "repl2": "%04x",
+    "test": "if s:=formatTOMLBasicString(\" 猫\\x7f\\n\\\"\\t\");s!=\"\\\" 猫\\\\u007F\\\\n\\\\\\\"\\\\t\\\"\"{t.Fatal(s)}",
+    "origin": "cmd/plugin-gen/targets.go"
+  },
+  {
+    "name": "hasGeneratedFileHeader",
+    "imports": [
+      "bytes",
+      "strings"
+    ],
+    "brief": "Look only in the first 4096 bytes and stop before package. Recognize Code generated on trimmed line or block comment lines.",
+    "first": "head[:4096]",
+    "repl1": "head[:2048]",
+    "second": "break",
+    "repl2": "continue",
+    "test": "for s,w:=range map[string]bool{\"package a\\n// Code generated\":false,\"// Code generated\":true,strings.Repeat(\" \",4200)+\"/* Code generated\":false,strings.Repeat(\" \",2500)+\"* Code generated\":true}{if hasGeneratedFileHeader([]byte(s))!=w{t.Fatal(len(s))}}",
+    "origin": "internal/decisions/fari_candidates.go"
+  },
+  {
+    "name": "isLocalGoModReplaceTarget",
+    "imports": [
+      "strings",
+      "path/filepath"
+    ],
+    "brief": "Recognize slash-absolute, explicit dot-relative, parent-relative, native absolute and Windows drive-letter paths. Reject blank and ordinary module names.",
+    "first": "\"../\"",
+    "repl1": "\".../\"",
+    "second": "len(target) >= 2",
+    "repl2": "len(target) > 2",
+    "test": "for s,w:=range map[string]bool{\"../foo\":true,\"D:\":true,\"m/a\":false,\"./a\":true,\"\":false,\"1:b\":false}{if isLocalGoModReplaceTarget(s)!=w{t.Fatal(s)}}",
+    "origin": "internal/comlinkbridge/git_sync_gowork.go"
+  },
+  {
+    "name": "TokenizeModelText",
+    "imports": [
+      "strings",
+      "unicode"
+    ],
+    "brief": "Build a lowercase set from Unicode letters and digits. Add xhigh when adjacent x and high tokens occur. Return nil for blank input.",
+    "first": "!unicode.IsDigit(r)",
+    "repl1": "r != 0",
+    "second": "tokens[i+1] == \"high\"",
+    "repl2": "tokens[i+1] == \"HIGH\"",
+    "test": "m:=TokenizeModelText(\" X-high,猫8 \");if len(m)!=4||!m[\"xhigh\"]||!m[\"猫8\"]||TokenizeModelText(\" \")!=nil{t.Fatal(m)}",
+    "origin": "internal/swarm/placement/policy.go"
+  },
+  {
+    "name": "parseGoVerNums",
+    "imports": [
+      "strconv",
+      "strings"
+    ],
+    "brief": "Trim optional go prefix then read up to three decimal components. Stop each at its first nondigit and leave missing parts zero.",
+    "first": "SplitN(v, \".\", 3)",
+    "repl1": "SplitN(v, \".\", 2)",
+    "second": "digits[j] < '0'",
+    "repl2": "digits[j] <= '0'",
+    "test": "if parseGoVerNums(\" go1.20.7rc1 \")!=[3]int{1,20,7}||parseGoVerNums(\"2.3\")!=[3]int{2,3,0}{t.Fatal(\"version\")}",
+    "origin": "internal/comlinkbridge/git_sync_gowork.go"
+  },
+  {
+    "name": "parseIntCSV",
+    "imports": [
+      "strings",
+      "strconv",
+      "fmt"
+    ],
+    "brief": "Parse trimmed decimal integers in order, skipping empty fields. Reject any nonempty malformed field with no partial result. Blank input yields nil.",
+    "first": "strings.TrimSpace(part)",
+    "repl1": "part",
+    "second": "return nil, fmt.Errorf",
+    "repl2": "return out, fmt.Errorf",
+    "test": "v,e:=parseIntCSV(\" 1, , -3, 5 \");if e!=nil||len(v)!=3||v[1]!=-3{t.Fatal(v,e)};if v,e:=parseIntCSV(\"1,b\");v!=nil||e==nil{t.Fatal(v,e)}",
+    "origin": "cmd/nectere-rel/main.go"
+  },
+  {
+    "name": "deriveWriteDirs",
+    "imports": [
+      "strings",
+      "slices",
+      "path/filepath"
+    ],
+    "brief": "Collect sorted unique top directories of cleaned nested outputs. Ignore root files, and use out if none qualify.",
+    "first": "strings.IndexByte",
+    "repl1": "strings.LastIndexByte",
+    "second": "if !seen[top]",
+    "repl2": "if !seen[slash]",
+    "test": "v:=deriveWriteDirs([]string{\"b/e/q\",\"a/r\",\"a/s\",\"f\"});if strings.Join(v,\",\")!=\"a,b\"||strings.Join(deriveWriteDirs(nil),\",\")!=\"out\"{t.Fatal(v)}",
+    "origin": "internal/exchange/onboarding.go"
+  },
+  {
+    "name": "sanitizePacketMeshStreamPart",
+    "imports": [
+      "strings"
+    ],
+    "brief": "Process at most maxLen bytes. Keep ASCII letters, digits, dot, hyphen and underscore. Replace each other byte with hyphen. Trim hyphens then use fallback on empty output.",
+    "first": "b.Len() < maxLen",
+    "repl1": "b.Len() <= maxLen",
+    "second": "strings.Trim(b.String()",
+    "repl2": "strings.TrimLeft(b.String()",
+    "test": "if sanitizePacketMeshStreamPart(\"abcde\",\"_\",4)!=\"abcd\"||sanitizePacketMeshStreamPart(\"a&b!\",\"_\",6)!=\"a-b\"||sanitizePacketMeshStreamPart(\"!\",\"_\",4)!=\"_\"{t.Fatal(\"segment\")}",
+    "origin": "internal/comlinkbridge/git_sync_packet_mesh.go"
+  },
+  {
+    "name": "extractHeaderComment",
+    "imports": [
+      "strings"
+    ],
+    "brief": "Skip an optional first fari 2 line. Trim hash-prefixed comment lines until blank or code, then join with single newlines.",
+    "first": "i == 0",
+    "repl1": "i == 1",
+    "second": "strings.Join(lines, \"\\n\")",
+    "repl2": "strings.Join(lines, \" \")",
+    "test": "if extractHeaderComment(\"fari 2\\n # Foo\\n# bar\\n\\n# later\")!=\"Foo\\nbar\"||extractHeaderComment(\"# a\\nx\\n# b\")!=\"a\"{t.Fatal(\"comment\")}",
+    "origin": "internal/modeltaper/learning.go"
+  },
+  {
+    "name": "sanitizeInlineSummary",
+    "imports": [
+      "strings"
+    ],
+    "brief": "Collapse whitespace and ASCII controls into single spaces. A positive rune limit includes the three-dot suffix when truncated. For limits through three use a literal prefix.",
+    "first": "r == 0x7f",
+    "repl1": "r == 0x7e",
+    "second": "maxRunes <= 3",
+    "repl2": "maxRunes < 3",
+    "test": "if sanitizeInlineSummary(\"a\\x7fb\",0)!=\"a b\"||sanitizeInlineSummary(\"猫abcdef\",3)!=\"猫ab\"||sanitizeInlineSummary(\"猫abcdef\",5)!=\"猫a...\"{t.Fatal(\"summary\")}",
+    "origin": "internal/server/hooks_ui.go"
+  },
+  {
+    "name": "normalizeUniquePaths",
+    "imports": [
+      "strings",
+      "path/filepath",
+      "sort"
+    ],
+    "brief": "Trim, clean and deduplicate nonblank paths, returning sorted output. Preserve nil for empty input.",
+    "first": "seen[clean]",
+    "repl1": "seen[raw]",
+    "second": "sort.Strings(out)",
+    "repl2": "sort.Sort(sort.Reverse(sort.StringSlice(out)))",
+    "test": "v:=normalizeUniquePaths([]string{\" b \",\"a\",\"a/./\",\" \"});if strings.Join(v,\",\")!=\"a,b\"||normalizeUniquePaths(nil)!=nil{t.Fatal(v)}",
+    "origin": "internal/comlinkbridge/host_metrics.go"
+  },
+  {
+    "name": "filterOutExcludedSyncPaths",
+    "imports": [
+      "strings"
+    ],
+    "brief": "Remove exact excluded paths and their slash-delimited descendants, preserving all other paths in original order including shared textual prefixes.",
+    "first": "p == ex",
+    "repl1": "p == ex+\"/\"",
+    "second": "strings.HasPrefix(p, ex+\"/\")",
+    "repl2": "strings.HasSuffix(p, ex+\"/\")",
+    "test": "v:=filterOutExcludedSyncPaths([]string{\"z\",\"a\",\"ax\",\"a/b\",\"q\"},[]string{\"a\"});if strings.Join(v,\",\")!=\"z,ax,q\"{t.Fatal(v)}",
+    "origin": "internal/comlinkbridge/git_sync_packet_mesh.go"
+  },
+  {
+    "name": "parseUnixSeconds",
+    "imports": [
+      "encoding/json",
+      "strings",
+      "time",
+      "strconv",
+      "math"
+    ],
+    "brief": "Read positive unquoted integer or finite fractional Unix seconds. Round fractions to the nearest nanosecond in UTC. Reject zero, nonfinite and invalid input.",
+    "first": "sec <= 0",
+    "repl1": "sec < 0",
+    "second": "math.Round",
+    "repl2": "math.Floor",
+    "test": "if _,k:=parseUnixSeconds(json.RawMessage(\"0\"));k{t.Fatal(\"zero\")};v,k:=parseUnixSeconds(json.RawMessage(\"1.0000000007\"));if !k||v.UnixNano()!=1000000001||v.Location()!=time.UTC{t.Fatal(v,k)}",
+    "origin": "internal/swarm/congestion.go"
+  },
+  {
+    "name": "parseStrictFiniteFloat",
+    "imports": [
+      "math",
+      "encoding/json",
+      "fmt"
+    ],
+    "brief": "Convert ordinary signed and unsigned numbers, floats and json.Number to float64. Reject both infinities, NaN and nonnumeric input.",
+    "first": "math.IsInf(f, 0)",
+    "repl1": "math.IsInf(f, 1)",
+    "second": "f = parsed",
+    "repl2": "f = math.Trunc(parsed)",
+    "test": "if _,e:=parseStrictFiniteFloat(math.Inf(-1));e==nil{t.Fatal(\"infinite\")};if v,e:=parseStrictFiniteFloat(json.Number(\"2.7\"));e!=nil||v!=2.7{t.Fatal(v,e)};if _,e:=parseStrictFiniteFloat(\"4\");e==nil{t.Fatal(\"string\")}",
+    "origin": "internal/mcp/dispatch_swarm.go"
+  },
+  {
+    "name": "parseStrictInt",
+    "imports": [
+      "math",
+      "encoding/json",
+      "fmt"
+    ],
+    "brief": "Accept integer types and integral finite floating values including JSON numbers, within native signed range. Reject unsupported types and fractions.",
+    "first": "x < minInt || x > maxInt",
+    "repl1": "x <= minInt || x >= maxInt",
+    "second": "x != math.Trunc(x)",
+    "repl2": "x < math.Trunc(x)",
+    "test": "if _,e:=parseStrictInt(int64(math.MaxInt));e!=nil{t.Fatal(e)};if _,e:=parseStrictInt(1.7);e==nil{t.Fatal(\"fraction\")};if n,e:=parseStrictInt(json.Number(\"1e2\"));n!=100||e!=nil{t.Fatal(n,e)}",
+    "origin": "internal/mcp/dispatch_swarm.go"
+  },
+  {
+    "name": "extractJSONSpecFromText",
+    "imports": [
+      "strings",
+      "encoding/json",
+      "errors"
+    ],
+    "brief": "Recognize a trimmed JSON object or first fenced json block, reporting malformed attempts. In prose decode the object starting at the first brace only if it contains a recognized field name case-insensitively.",
+    "first": "strings.ToLower(sub)",
+    "repl1": "sub",
+    "second": "return nil, true, errors.New(\"malformed JSON object\")",
+    "repl2": "return nil, false, errors.New(\"malformed JSON object\")",
+    "test": "if _,k,e:=extractJSONSpecFromText(\"{\");!k||e==nil{t.Fatal(k,e)};if v,k,e:=extractJSONSpecFromText(\"hi {\\\"TIMEOUT\\\":1} end\");!k||e!=nil||string(v)!=\"{\\\"TIMEOUT\\\":1}\"{t.Fatal(string(v),k,e)}",
+    "origin": "internal/execagents/verify_worker.go"
+  },
+  {
+    "name": "parseMulticallArgs",
+    "imports": [
+      "fmt",
+      "strings"
+    ],
+    "brief": "Extract role flags or the first positional argument as role. Preserve remaining arguments, including the literal -- and everything after it. Mark help and version flags before the delimiter.",
+    "first": "args[i:]...",
+    "repl1": "args[i+1:]...",
+    "second": "a == \"--version\"",
+    "repl2": "a == \"--versions\"",
+    "test": "r,a,_,h,v,e:=parseMulticallArgs([]string{\"job\",\"--version\",\"--\",\"-h\"});if r!=\"job\"||strings.Join(a,\",\")!=\"--version,--,-h\"||e!=nil||!v||h{t.Fatal(r,a,h,v,e)}",
+    "origin": "cmd/nectere-exec/main.go"
+  },
+  {
+    "name": "trimStringMap",
+    "imports": [
+      "strings"
+    ],
+    "brief": "Normalize outer whitespace on keys and values. Skip blank keys, keep blank values, return nil if nothing remains and never mutate input.",
+    "first": "ck := strings.TrimSpace(k)",
+    "repl1": "ck := strings.TrimRight(k,\" \")",
+    "second": "strings.TrimSpace(v)",
+    "repl2": "v",
+    "test": "m:=map[string]string{\" a \":\" x \",\" \":\"skip\",\"b\":\"  \"};v:=trimStringMap(m);if len(v)!=2||v[\"a\"]!=\"x\"||v[\"b\"]!=\"\"||m[\" a \"]!=\" x \"||trimStringMap(map[string]string{\" \":\"x\"})!=nil{t.Fatal(v)}",
+    "origin": "internal/swarm/modelprofile/profile.go"
+  },
+  {
+    "name": "normalizeLSBaseURL",
+    "imports": [
+      "strings",
+      "net/url"
+    ],
+    "brief": "Trim, infer plain HTTP when scheme absent and remove query, fragment, user info and trailing slashes from valid URLs while retaining path. Blank stays blank.",
+    "first": "u.RawQuery = \"\"",
+    "repl1": "u.ForceQuery = false",
+    "second": "strings.TrimRight(u.String(), \"/\")",
+    "repl2": "strings.TrimSuffix(u.String(), \"/\")",
+    "test": "if normalizeLSBaseURL(\" example.test/a///?x=1#z \")!=\"http://example.test/a\"||normalizeLSBaseURL(\"https://example.test/\")!=\"https://example.test\"||normalizeLSBaseURL(\" \")!=\"\"{t.Fatal(\"base URL\")}",
+    "origin": "internal/harness/antigravity/driver.go"
+  },
+  {
+    "name": "extractSpecString",
+    "imports": [
+      "strings"
+    ],
+    "brief": "Return a trimmed nonblank string for the first matching key locally. Only then recurse into nested objects through depth six inclusive.",
+    "first": "depth > 6",
+    "repl1": "depth >= 6",
+    "second": "return strings.TrimSpace(s)",
+    "repl2": "return s",
+    "test": "if extractSpecString(map[string]any{\"a\":\" x \",\"b\":\"y\"},0,\"a\",\"b\")!=\"x\"||extractSpecString(map[string]any{\"sub\":map[string]any{\"b\":\"ok\"}},5,\"b\")!=\"ok\"||extractSpecString(map[string]any{\"b\":\"x\"},7,\"b\")!=\"\"{t.Fatal(\"lookup\")}",
+    "origin": "internal/coordinator/policy.go"
+  },
+  {
+    "name": "formatTOMLMultilineBasicString",
+    "imports": [
+      "strings",
+      "fmt"
+    ],
+    "brief": "Normalize CR and CRLF to LF and surround text with triple quotes and newlines. Escape every third consecutive quote, C0 except tab and newline, and DEL. Retain terminal quote continuation behavior.",
+    "first": "runQuotes == 3",
+    "repl1": "runQuotes == 2",
+    "second": "%04X",
+    "repl2": "%04x",
+    "test": "if v:=formatTOMLMultilineBasicString(\"a\\\"\\\"\\\"b\\r\\n\\x7f\");v!=\"\\\"\\\"\\\"\\na\\\"\\\"\\\\\\\"b\\n\\\\u007F\\n\\\"\\\"\\\"\"{t.Fatal(v)}",
+    "origin": "cmd/plugin-gen/targets.go"
+  },
+  {
+    "name": "resolveUniqueStrings",
+    "imports": [
+      "strings",
+      "sort"
+    ],
+    "brief": "Trim and deduplicate case-sensitively, exclude blanks and sort ascending. Empty input returns nil.",
+    "first": "s != \"\" && !seen[s]",
+    "repl1": "s != \"\" || !seen[s]",
+    "second": "sort.Strings(out)",
+    "repl2": "sort.Sort(sort.Reverse(sort.StringSlice(out)))",
+    "test": "v:=resolveUniqueStrings([]string{\"z\",\"a\",\" a \",\" \",\"A\"});if strings.Join(v,\",\")!=\"A,a,z\"||resolveUniqueStrings(nil)!=nil{t.Fatal(v)}",
+    "origin": "internal/swarm/commitment/resolve.go"
+  }
+]

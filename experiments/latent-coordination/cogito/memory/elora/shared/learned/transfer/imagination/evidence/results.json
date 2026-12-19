@@ -1,0 +1,446 @@
+{
+  "checkers": {
+    "attempted": 12000,
+    "by_action": {
+      "base": 16,
+      "leader": 8920,
+      "runner": 2765
+    },
+    "by_stage": {
+      "early": {
+        "base": 0,
+        "leader": 8920,
+        "runner": 91
+      },
+      "late": {
+        "base": 16,
+        "leader": 0,
+        "runner": 0
+      },
+      "middle": {
+        "base": 0,
+        "leader": 0,
+        "runner": 2674
+      }
+    },
+    "contexts": [
+      5896,
+      91,
+      3024,
+      1419,
+      119,
+      1136,
+      12,
+      0,
+      4
+    ],
+    "memory_minus": {
+      "base": {
+        "better": 587,
+        "interval_pp": [
+          -0.3187316681494557,
+          0.48965723006724055
+        ],
+        "margin_pp": 0.4041944491083481,
+        "pp": 0.08546278095889241,
+        "tied": 10556,
+        "worse": 558
+      },
+      "blind_runner": {
+        "better": 639,
+        "interval_pp": [
+          -0.16160210914983736,
+          0.6658325168073025
+        ],
+        "margin_pp": 0.41371731297856995,
+        "pp": 0.2521152038287326,
+        "tied": 10492,
+        "worse": 570
+      },
+      "coin": {
+        "better": 896,
+        "interval_pp": [
+          -0.22965286717835118,
+          0.276657396705742
+        ],
+        "margin_pp": 0.2531551319420466,
+        "pp": 0.02350226476369541,
+        "tied": 9927,
+        "worse": 878
+      },
+      "full": {
+        "better": 983,
+        "interval_pp": [
+          -1.3369851509047153,
+          -0.235530018738905
+        ],
+        "margin_pp": 0.5507275660829052,
+        "pp": -0.7862575848218102,
+        "tied": 9588,
+        "worse": 1130
+      },
+      "leader": {
+        "better": 147,
+        "interval_pp": [
+          -0.047922948536003374,
+          0.32140384760445906
+        ],
+        "margin_pp": 0.18466339807023122,
+        "pp": 0.13674044953422784,
+        "tied": 11438,
+        "worse": 116
+      },
+      "replace_runner": {
+        "better": 180,
+        "interval_pp": [
+          0.09258642827336253,
+          0.48001420415121665
+        ],
+        "margin_pp": 0.19371388793892705,
+        "pp": 0.2863003162122896,
+        "tied": 11408,
+        "worse": 113
+      },
+      "runner": {
+        "better": 749,
+        "interval_pp": [
+          -0.5611537631647618,
+          0.38168192315108773
+        ],
+        "margin_pp": 0.4714178431579248,
+        "pp": -0.08973592000683703,
+        "tied": 10190,
+        "worse": 762
+      },
+      "unconditional_runner": {
+        "better": 1113,
+        "interval_pp": [
+          0.8118486102223951,
+          1.8545901556950475
+        ],
+        "margin_pp": 0.5213707727363263,
+        "pp": 1.3332193829587213,
+        "tied": 9771,
+        "worse": 817
+      }
+    },
+    "passed": false,
+    "policies": {
+      "base": {
+        "capped": 0,
+        "draws_or_stops": 8960,
+        "losses": 1395,
+        "mean_visits": 33.72104948295018,
+        "points": 5826.0,
+        "score_pct": 49.790616186650716,
+        "visits": 394570,
+        "wins": 1346
+      },
+      "blind_runner": {
+        "capped": 0,
+        "draws_or_stops": 8917,
+        "losses": 1436,
+        "mean_visits": 33.72104948295018,
+        "points": 5806.5,
+        "score_pct": 49.62396376378088,
+        "visits": 394570,
+        "wins": 1348
+      },
+      "coin": {
+        "capped": 0.0,
+        "draws_or_stops": 8984.5,
+        "losses": 1375.5,
+        "mean_visits": 66.29911973335612,
+        "points": 5833.25,
+        "score_pct": 49.852576702845916,
+        "visits": 775766.0,
+        "wins": 1341.0
+      },
+      "full": {
+        "capped": 0,
+        "draws_or_stops": 9156,
+        "losses": 1195,
+        "mean_visits": 117.0754636355867,
+        "points": 5928.0,
+        "score_pct": 50.66233655243142,
+        "visits": 1369900,
+        "wins": 1350
+      },
+      "leader": {
+        "capped": 0,
+        "draws_or_stops": 8990,
+        "losses": 1386,
+        "mean_visits": 68.58909494914964,
+        "points": 5820.0,
+        "score_pct": 49.73933851807538,
+        "visits": 802561,
+        "wins": 1325
+      },
+      "memory": {
+        "capped": 0,
+        "draws_or_stops": 8974,
+        "losses": 1378,
+        "mean_visits": 67.14263738142039,
+        "points": 5836.0,
+        "score_pct": 49.87607896760961,
+        "visits": 785636,
+        "wins": 1349
+      },
+      "replace_runner": {
+        "capped": 0,
+        "draws_or_stops": 8951,
+        "losses": 1423,
+        "mean_visits": 61.17827536108025,
+        "points": 5802.5,
+        "score_pct": 49.58977865139732,
+        "visits": 715847,
+        "wins": 1327
+      },
+      "runner": {
+        "capped": 0,
+        "draws_or_stops": 8979,
+        "losses": 1365,
+        "mean_visits": 64.0091445175626,
+        "points": 5846.5,
+        "score_pct": 49.965814887616446,
+        "visits": 748971,
+        "wins": 1357
+      },
+      "unconditional_runner": {
+        "capped": 0,
+        "draws_or_stops": 8972,
+        "losses": 1535,
+        "mean_visits": 33.72104948295018,
+        "points": 5680.0,
+        "score_pct": 48.542859584650884,
+        "visits": 394570,
+        "wins": 1194
+      }
+    },
+    "reached": 11701,
+    "unreached": 299
+  },
+  "chess": {
+    "attempted": 12000,
+    "by_action": {
+      "base": 0,
+      "leader": 891,
+      "runner": 9977
+    },
+    "by_stage": {
+      "early": {
+        "base": 0,
+        "leader": 0,
+        "runner": 9718
+      },
+      "late": {
+        "base": 0,
+        "leader": 0,
+        "runner": 0
+      },
+      "middle": {
+        "base": 0,
+        "leader": 891,
+        "runner": 259
+      }
+    },
+    "contexts": [
+      7057,
+      1521,
+      1140,
+      603,
+      259,
+      288,
+      0,
+      0,
+      0
+    ],
+    "memory_minus": {
+      "base": {
+        "better": 1960,
+        "interval_pp": [
+          -0.9383444117463169,
+          1.2419881364426733
+        ],
+        "margin_pp": 1.090166274094495,
+        "pp": 0.15182186234817813,
+        "tied": 7001,
+        "worse": 1907
+      },
+      "blind_runner": {
+        "better": 540,
+        "interval_pp": [
+          0.10205240199624621,
+          1.2045357466971653
+        ],
+        "margin_pp": 0.5512416723504596,
+        "pp": 0.6532940743467058,
+        "tied": 9884,
+        "worse": 444
+      },
+      "coin": {
+        "better": 2094,
+        "interval_pp": [
+          -0.5582690751695115,
+          0.5720710626557096
+        ],
+        "margin_pp": 0.5651700689126106,
+        "pp": 0.006900993743099007,
+        "tied": 6716,
+        "worse": 2058
+      },
+      "full": {
+        "better": 2197,
+        "interval_pp": [
+          -4.2931410297918875,
+          -1.8533440640616268
+        ],
+        "margin_pp": 1.2198984828651305,
+        "pp": -3.0732425469267572,
+        "tied": 6036,
+        "worse": 2635
+      },
+      "leader": {
+        "better": 1948,
+        "interval_pp": [
+          -1.0174468607653973,
+          1.164668060618176
+        ],
+        "margin_pp": 1.0910574606917867,
+        "pp": 0.0736105999263894,
+        "tied": 7015,
+        "worse": 1905
+      },
+      "replace_runner": {
+        "better": 532,
+        "interval_pp": [
+          0.08579738927003455,
+          1.1839854594601826
+        ],
+        "margin_pp": 0.549094035095074,
+        "pp": 0.6348914243651086,
+        "tied": 9897,
+        "worse": 439
+      },
+      "runner": {
+        "better": 146,
+        "interval_pp": [
+          -0.35520115567124316,
+          0.2355839307908604
+        ],
+        "margin_pp": 0.2953925432310518,
+        "pp": -0.05980861244019139,
+        "tied": 10569,
+        "worse": 153
+      },
+      "unconditional_runner": {
+        "better": 718,
+        "interval_pp": [
+          0.07247918385378727,
+          1.3537261897200075
+        ],
+        "margin_pp": 0.6406235029331101,
+        "pp": 0.7131026867868974,
+        "tied": 9536,
+        "worse": 614
+      }
+    },
+    "passed": false,
+    "policies": {
+      "base": {
+        "capped": 0,
+        "draws_or_stops": 3163,
+        "losses": 3845,
+        "mean_visits": 1034.1382959146117,
+        "points": 5441.5,
+        "score_pct": 50.069009937430984,
+        "visits": 11239015,
+        "wins": 3860
+      },
+      "blind_runner": {
+        "capped": 0,
+        "draws_or_stops": 3064,
+        "losses": 3949,
+        "mean_visits": 1034.1382959146117,
+        "points": 5387.0,
+        "score_pct": 49.567537725432466,
+        "visits": 11239015,
+        "wins": 3855
+      },
+      "coin": {
+        "capped": 0.5,
+        "draws_or_stops": 3123.5,
+        "losses": 3849.0,
+        "mean_visits": 1572.0243375046007,
+        "points": 5457.25,
+        "score_pct": 50.21393080603607,
+        "visits": 17084760.5,
+        "wins": 3895.5
+      },
+      "full": {
+        "capped": 0,
+        "draws_or_stops": 3046,
+        "losses": 3553,
+        "mean_visits": 4157.474144276775,
+        "points": 5792.0,
+        "score_pct": 53.29407434670592,
+        "visits": 45183429,
+        "wins": 4269
+      },
+      "leader": {
+        "capped": 0,
+        "draws_or_stops": 3156,
+        "losses": 3840,
+        "mean_visits": 1564.7308612440193,
+        "points": 5450.0,
+        "score_pct": 50.14722119985278,
+        "visits": 17005495,
+        "wins": 3872
+      },
+      "memory": {
+        "capped": 1,
+        "draws_or_stops": 3086,
+        "losses": 3867,
+        "mean_visits": 1580.287817445712,
+        "points": 5458.0,
+        "score_pct": 50.22083179977916,
+        "visits": 17174568,
+        "wins": 3915
+      },
+      "replace_runner": {
+        "capped": 0,
+        "draws_or_stops": 3060,
+        "losses": 3949,
+        "mean_visits": 1087.5766470371734,
+        "points": 5389.0,
+        "score_pct": 49.58594037541406,
+        "visits": 11819783,
+        "wins": 3859
+      },
+      "runner": {
+        "capped": 1,
+        "draws_or_stops": 3091,
+        "losses": 3858,
+        "mean_visits": 1579.317813765182,
+        "points": 5464.5,
+        "score_pct": 50.280640412219356,
+        "visits": 17164026,
+        "wins": 3919
+      },
+      "unconditional_runner": {
+        "capped": 0,
+        "draws_or_stops": 3061,
+        "losses": 3957,
+        "mean_visits": 1034.1382959146117,
+        "points": 5380.5,
+        "score_pct": 49.50772911299227,
+        "visits": 11239015,
+        "wins": 3850
+      }
+    },
+    "reached": 10868,
+    "unreached": 1132
+  },
+  "critical_se": 2.65,
+  "promote": false
+}

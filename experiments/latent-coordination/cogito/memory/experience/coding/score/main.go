@@ -24,7 +24,9 @@ type root struct {
 	Members  map[string]experience.Outcome
 }
 type obs struct {
-	ReworkDecision                                                                     *decision `json:",omitempty"`
+	FinalSpecificationDefect                                                           bool              `json:",omitempty"`
+	AdaptiveDecision                                                                   *adaptiveDecision `json:",omitempty"`
+	ReworkDecision                                                                     *decision         `json:",omitempty"`
 	Pair                                                                               int
 	Case, Arm                                                                          string
 	Prior                                                                              int
@@ -34,6 +36,12 @@ type obs struct {
 	Wall, FirstReport, Worker, Review                                                  float64
 	Predicted                                                                          [3]float64
 	RollingBrier, FrozenBrier                                                          float64
+}
+
+type adaptiveDecision struct {
+	Lane                                  string
+	Checks, RiskPPM, FourBPS, AdaptiveBPS int
+	Mode                                  string
 }
 
 // Optional first-claim receipt for the subsequent rework campaign.
@@ -109,6 +117,16 @@ func record(n int, r root, frozen *[3]float64, verify bool) obs {
 		check(err)
 		x.ReworkDecision = &decision{v, p, flag, event.Meta["rework_check"] == "true", event.Meta["rework_effort_requested"] == "true"}
 	}
+	if mode := event.Meta["adaptive_mode"]; mode != "" {
+		number := func(name string) int {
+			n, err := strconv.Atoi(event.Meta[name])
+			check(err)
+			return n
+		}
+		require((event.Meta["adaptive_focus"] == "true") == (r.Arm == experience.AssistArm), "incorrect focus exposure")
+		require(o.RepairLane == event.Meta["adaptive_lane"] && o.RepairLane != "", "missing lane")
+		x.AdaptiveDecision = &adaptiveDecision{o.RepairLane, number("adaptive_n"), number("adaptive_risk_ppm"), number("adaptive_four_bps"), number("adaptive_hazard_bps"), mode}
+	}
 	for i, k := range []string{"under_60s", "60_to_299s", "300s_or_more"} {
 		x.Predicted[i], e = strconv.ParseFloat(event.Meta["duration_p_"+k], 64)
 		check(e)
@@ -135,6 +153,16 @@ func record(n int, r root, frozen *[3]float64, verify bool) obs {
 		x.SignedChecks = proof.Count
 	}
 	if !x.Completed {
+		if x.AdaptiveDecision != nil && len(receipts) != x.Generations {
+			// A final specification objection can replace a code submission.
+			// It cannot earn acceptance or count as a failed regression test.
+			var last struct{ Meta map[string]string }
+			check(db.QueryRow("SELECT entry_json FROM board_entries WHERE action='work_reported' ORDER BY seq DESC LIMIT 1").Scan(&b))
+			check(json.Unmarshal(b, &last))
+			require(len(receipts) == x.Generations-1 && x.Generations == 3 && last.Meta["outcome"] == "specification_defect_reported" &&
+				last.Meta["slot"] == "partial" && len(task.Reviews) == 1 && task.Reviews[0].Witness == "witness" && task.Reviews[0].Dissent, "unexplained missing grade")
+			x.FinalSpecificationDefect = true
+		}
 		return x
 	}
 	require(len(receipts) == x.Generations && score.Pass && o.Accepted == 1 && task.Status == "accepted", "missing acceptance or passing grade")

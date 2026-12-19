@@ -1,0 +1,50 @@
+{
+  "fresh": {
+    "awake": 8363,
+    "diverged": 545,
+    "eligible": 35304,
+    "forced": 8711,
+    "games": 2048,
+    "nodes": 2347076060,
+    "overrides": 4383,
+    "plies": 235533,
+    "prefixes": 1536,
+    "reused": 0
+  },
+  "screen": {
+    "awake": 2426,
+    "diverged": 162,
+    "eligible": 8835,
+    "forced": 2891,
+    "games": 512,
+    "nodes": 599561898,
+    "overrides": 1421,
+    "plies": 59700,
+    "prefixes": 512,
+    "reused": 350
+  },
+  "target": {
+    "awake": 3176,
+    "diverged": 179,
+    "eligible": 10007,
+    "forced": 4795,
+    "games": 512,
+    "nodes": 604086456,
+    "overrides": 2353,
+    "plies": 62314,
+    "prefixes": 512,
+    "reused": 333
+  },
+  "tune": {
+    "awake": 3147,
+    "diverged": 422,
+    "eligible": 25965,
+    "forced": 8579,
+    "games": 1536,
+    "nodes": 1750347929,
+    "overrides": 4085,
+    "plies": 174825,
+    "prefixes": 1536,
+    "reused": 1114
+  }
+}

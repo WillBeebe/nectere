@@ -1,0 +1,44 @@
+{
+  "chess": {
+    "reached": 18078,
+    "retained": 18072,
+    "rooms": [
+      {
+        "room": "branch_v1_chess_base",
+        "first": "d5113f25a47b086d4631c602085da3f987dda8b3a7cd3f9d0c2a1e78913707c9",
+        "version": "f2ca6ddb3f765e64a798ef268e9362aff0f48e10fa7fa23deaf06861665309b3"
+      },
+      {
+        "room": "branch_v1_chess_leader",
+        "first": "b2ddae16693741948e53e466564dec266d4bf665c375b14e488e394f4957f86e",
+        "version": "948ef913d141dac558cb3c4678872c21a938cbf2b1ca8ded199d9c199b9d2bad"
+      },
+      {
+        "room": "branch_v1_chess_runner",
+        "first": "dc9039558e687986f36cfb00ab1d8f6c7758a0f750d4552d1c8bb4fa2a8ce490",
+        "version": "d0f1c42ea4cb2b4465cb0c11388edd4a5945d29dff3b7ad0dfa109d339407468"
+      }
+    ]
+  },
+  "checkers": {
+    "reached": 19477,
+    "retained": 19476,
+    "rooms": [
+      {
+        "room": "branch_v1_checkers_base",
+        "first": "e40df0ef809790cd8ae97a98b968d4a89a91ccfc6bf0c42e2b3c5a59e4b68719",
+        "version": "b71cea586953497bc9f0eeb9d2527c6c9ce2c831de216960e0ee483b7f57e673"
+      },
+      {
+        "room": "branch_v1_checkers_leader",
+        "first": "4991d93133a5556b82fbfab889cc399e52e1d88abbabe5fde912eccbc2ee4232",
+        "version": "9114412098005390c8385937732000a8a1eafff07649d7dea58805904bf5d4cc"
+      },
+      {
+        "room": "branch_v1_checkers_runner",
+        "first": "192e1ff6d1ee6e521f6bbb502d9b64e04d7474a707b7a38843bc0f1670cf94d0",
+        "version": "9028d447b4837334365d5cd53625d47d81d58f8e84b641f624391c6308f06ac7"
+      }
+    ]
+  }
+}

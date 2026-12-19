@@ -1,0 +1,452 @@
+{
+  "final_entries": 414,
+  "live": {
+    "Arm": "hybrid",
+    "Batches": 46,
+    "CallMS": 3485.7308849999986,
+    "Consultations": 17421,
+    "Hits": 17160,
+    "Losses": 454,
+    "MS": 3733.70174,
+    "Overrides": 5070,
+    "Plies": 125947,
+    "Queries": 238,
+    "Seed": 95101,
+    "Stops": 255,
+    "Wins": 291
+  },
+  "repeated": {
+    "baseline": {
+      "Consultations": 52982,
+      "Hits": 0,
+      "Losses": 1136,
+      "Overrides": 0,
+      "Plies": 391189,
+      "Queries": 0,
+      "Stops": 738,
+      "Wins": 1126,
+      "median_ms": 267.06777,
+      "win_difference": {
+        "early": {
+          "approx95pp": [
+            3.07,
+            7.53
+          ],
+          "minus": 508,
+          "plus": 667,
+          "pp": 5.3
+        },
+        "exact": {
+          "approx95pp": [
+            -9.16,
+            -5.84
+          ],
+          "minus": 444,
+          "plus": 219,
+          "pp": -7.5
+        },
+        "frozen": {
+          "approx95pp": [
+            4.13,
+            8.61
+          ],
+          "minus": 498,
+          "plus": 689,
+          "pp": 6.37
+        },
+        "rule": {
+          "approx95pp": [
+            3.46,
+            7.88
+          ],
+          "minus": 491,
+          "plus": 661,
+          "pp": 5.67
+        }
+      },
+      "win_pct": 37.53
+    },
+    "early": {
+      "Consultations": 53271,
+      "Hits": 42812,
+      "Losses": 1311,
+      "Overrides": 11746,
+      "Plies": 387089,
+      "Queries": 0,
+      "Stops": 722,
+      "Wins": 967,
+      "median_ms": 259.890808,
+      "win_difference": {
+        "baseline": {
+          "approx95pp": [
+            -7.53,
+            -3.07
+          ],
+          "minus": 667,
+          "plus": 508,
+          "pp": -5.3
+        },
+        "exact": {
+          "approx95pp": [
+            -15.03,
+            -10.57
+          ],
+          "minus": 799,
+          "plus": 415,
+          "pp": -12.8
+        },
+        "frozen": {
+          "approx95pp": [
+            -0.44,
+            2.58
+          ],
+          "minus": 251,
+          "plus": 283,
+          "pp": 1.07
+        },
+        "rule": {
+          "approx95pp": [
+            -1.32,
+            2.05
+          ],
+          "minus": 328,
+          "plus": 339,
+          "pp": 0.37
+        }
+      },
+      "win_pct": 32.23
+    },
+    "exact": {
+      "Consultations": 54310,
+      "Hits": 0,
+      "Losses": 960,
+      "Overrides": 2846,
+      "Plies": 397738,
+      "Queries": 0,
+      "Stops": 689,
+      "Wins": 1351,
+      "median_ms": 310.365111,
+      "win_difference": {
+        "baseline": {
+          "approx95pp": [
+            5.84,
+            9.16
+          ],
+          "minus": 219,
+          "plus": 444,
+          "pp": 7.5
+        },
+        "early": {
+          "approx95pp": [
+            10.57,
+            15.03
+          ],
+          "minus": 415,
+          "plus": 799,
+          "pp": 12.8
+        },
+        "frozen": {
+          "approx95pp": [
+            11.63,
+            16.1
+          ],
+          "minus": 406,
+          "plus": 822,
+          "pp": 13.87
+        },
+        "rule": {
+          "approx95pp": [
+            10.92,
+            15.42
+          ],
+          "minus": 421,
+          "plus": 816,
+          "pp": 13.17
+        }
+      },
+      "win_pct": 45.03
+    },
+    "frozen": {
+      "Consultations": 52926,
+      "Hits": 52782,
+      "Losses": 1381,
+      "Overrides": 15081,
+      "Plies": 382315,
+      "Queries": 0,
+      "Stops": 684,
+      "Wins": 935,
+      "median_ms": 267.09101,
+      "win_difference": {
+        "baseline": {
+          "approx95pp": [
+            -8.61,
+            -4.13
+          ],
+          "minus": 689,
+          "plus": 498,
+          "pp": -6.37
+        },
+        "early": {
+          "approx95pp": [
+            -2.58,
+            0.44
+          ],
+          "minus": 283,
+          "plus": 251,
+          "pp": -1.07
+        },
+        "exact": {
+          "approx95pp": [
+            -16.1,
+            -11.63
+          ],
+          "minus": 822,
+          "plus": 406,
+          "pp": -13.87
+        },
+        "rule": {
+          "approx95pp": [
+            -2.08,
+            0.68
+          ],
+          "minus": 232,
+          "plus": 211,
+          "pp": -0.7
+        }
+      },
+      "win_pct": 31.17
+    },
+    "rule": {
+      "Consultations": 53373,
+      "Hits": 0,
+      "Losses": 1354,
+      "Overrides": 13422,
+      "Plies": 385013,
+      "Queries": 0,
+      "Stops": 690,
+      "Wins": 956,
+      "median_ms": 269.406214,
+      "win_difference": {
+        "baseline": {
+          "approx95pp": [
+            -7.88,
+            -3.46
+          ],
+          "minus": 661,
+          "plus": 491,
+          "pp": -5.67
+        },
+        "early": {
+          "approx95pp": [
+            -2.05,
+            1.32
+          ],
+          "minus": 339,
+          "plus": 328,
+          "pp": -0.37
+        },
+        "exact": {
+          "approx95pp": [
+            -15.42,
+            -10.92
+          ],
+          "minus": 816,
+          "plus": 421,
+          "pp": -13.17
+        },
+        "frozen": {
+          "approx95pp": [
+            -0.68,
+            2.08
+          ],
+          "minus": 211,
+          "plus": 232,
+          "pp": 0.7
+        }
+      },
+      "win_pct": 31.87
+    }
+  },
+  "replayed": {
+    "Arm": "frozen",
+    "Batches": 0,
+    "CallMS": 31.885258999999984,
+    "Consultations": 17421,
+    "Hits": 17421,
+    "Losses": 454,
+    "MS": 261.100336,
+    "Overrides": 5070,
+    "Plies": 125947,
+    "Queries": 0,
+    "Seed": 95101,
+    "Stops": 255,
+    "Wins": 291
+  },
+  "safeguard": {
+    "baseline": {
+      "Consultations": 52843,
+      "Hits": 0,
+      "Losses": 1079,
+      "Overrides": 0,
+      "Plies": 390174,
+      "Queries": 0,
+      "Stops": 727,
+      "Wins": 1194,
+      "median_ms": 278.197374,
+      "win_difference": {
+        "exact": {
+          "approx95pp": [
+            -6.36,
+            -2.91
+          ],
+          "minus": 420,
+          "plus": 281,
+          "pp": -4.63
+        },
+        "frozen": {
+          "approx95pp": [
+            6.41,
+            10.86
+          ],
+          "minus": 460,
+          "plus": 719,
+          "pp": 8.63
+        },
+        "guard": {
+          "approx95pp": [
+            -4.72,
+            -1.68
+          ],
+          "minus": 320,
+          "plus": 224,
+          "pp": -3.2
+        }
+      },
+      "win_pct": 39.8
+    },
+    "exact": {
+      "Consultations": 53963,
+      "Hits": 0,
+      "Losses": 954,
+      "Overrides": 2800,
+      "Plies": 398106,
+      "Queries": 0,
+      "Stops": 713,
+      "Wins": 1333,
+      "median_ms": 320.810742,
+      "win_difference": {
+        "baseline": {
+          "approx95pp": [
+            2.91,
+            6.36
+          ],
+          "minus": 281,
+          "plus": 420,
+          "pp": 4.63
+        },
+        "frozen": {
+          "approx95pp": [
+            10.99,
+            15.54
+          ],
+          "minus": 432,
+          "plus": 830,
+          "pp": 13.27
+        },
+        "guard": {
+          "approx95pp": [
+            0.4,
+            2.46
+          ],
+          "minus": 103,
+          "plus": 146,
+          "pp": 1.43
+        }
+      },
+      "win_pct": 44.43
+    },
+    "frozen": {
+      "Consultations": 52219,
+      "Hits": 52073,
+      "Losses": 1362,
+      "Overrides": 15090,
+      "Plies": 369492,
+      "Queries": 0,
+      "Stops": 703,
+      "Wins": 935,
+      "median_ms": 266.582467,
+      "win_difference": {
+        "baseline": {
+          "approx95pp": [
+            -10.86,
+            -6.41
+          ],
+          "minus": 719,
+          "plus": 460,
+          "pp": -8.63
+        },
+        "exact": {
+          "approx95pp": [
+            -15.54,
+            -10.99
+          ],
+          "minus": 830,
+          "plus": 432,
+          "pp": -13.27
+        },
+        "guard": {
+          "approx95pp": [
+            -14.07,
+            -9.6
+          ],
+          "minus": 783,
+          "plus": 428,
+          "pp": -11.83
+        }
+      },
+      "win_pct": 31.17
+    },
+    "guard": {
+      "Consultations": 53664,
+      "Hits": 53479,
+      "Losses": 980,
+      "Overrides": 2009,
+      "Plies": 398488,
+      "Queries": 0,
+      "Stops": 730,
+      "Wins": 1290,
+      "median_ms": 299.482028,
+      "win_difference": {
+        "baseline": {
+          "approx95pp": [
+            1.68,
+            4.72
+          ],
+          "minus": 224,
+          "plus": 320,
+          "pp": 3.2
+        },
+        "exact": {
+          "approx95pp": [
+            -2.46,
+            -0.4
+          ],
+          "minus": 146,
+          "plus": 103,
+          "pp": -1.43
+        },
+        "frozen": {
+          "approx95pp": [
+            9.6,
+            14.07
+          ],
+          "minus": 428,
+          "plus": 783,
+          "pp": 11.83
+        }
+      },
+      "win_pct": 43.0
+    }
+  },
+  "start_entries": 176
+}

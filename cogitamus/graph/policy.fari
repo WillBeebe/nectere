@@ -1,0 +1,18 @@
+fari 4
+# Saturate at two.
+type Matches = Range<0,2>
+choice Response
+    Follow
+    Ask
+    Abstain
+end
+
+# A verified path ID is meaningful only in its agreed role order.
+decision resolve(compatible: Bool, candidates: Matches) -> Response ! {}
+    return match compatible | candidates
+        false | _ -> Abstain
+        true  | 0 -> Abstain
+        true  | 1 -> Follow
+        _     | _ -> Ask
+    end
+end

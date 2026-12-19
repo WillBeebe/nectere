@@ -744,6 +744,8 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 		actionPrompt += rec.VerificationInstructions() + rec.ModelGuide.Prompt()
 		if claimBoardMeta["rework_check"] == "true" {
 			actionPrompt += "\nBefore the first submission, make a separate correctness pass. Trace a boundary case and a counterexample to your proposed fix. Check the entire contract for another independent defect, then verify Go syntax, supplied imports and unchanged behavior. Correct any issue before reporting. Submit only the requested artifact."
+		} else if claimBoardMeta["adaptive_focus"] == "true" {
+			actionPrompt += "\nTrace the most failure-prone boundary through the complete fix. Stop once each independent requirement is satisfied and the declarations use the supplied imports. Return only the requested artifact."
 		}
 		wake = &wakeRequest{
 			swarmID:      ls.aggregate.SwarmID(),

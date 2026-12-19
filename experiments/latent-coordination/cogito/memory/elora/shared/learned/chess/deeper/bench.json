@@ -1,0 +1,54 @@
+{
+  "fen": "rnbqkbnr/p1p1pp1p/1p1p2p1/8/1P2P3/6P1/P1PP1P1P/RNBQKBNR w KQkq - 0 4",
+  "rows": [
+    {
+      "depth": 4,
+      "move": "b1c3",
+      "score": 28,
+      "nodes": 8561,
+      "elapsed": 0.13260729098692536
+    },
+    {
+      "depth": 5,
+      "move": "c1b2",
+      "score": 77,
+      "nodes": 60188,
+      "elapsed": 0.0075525830034166574
+    },
+    {
+      "depth": 6,
+      "move": "b1c3",
+      "score": 28,
+      "nodes": 296233,
+      "elapsed": 0.03705441701458767
+    },
+    {
+      "depth": 7,
+      "move": "c1b2",
+      "score": 75,
+      "nodes": 1519038,
+      "elapsed": 0.17152658296981826
+    },
+    {
+      "depth": 8,
+      "move": "b1c3",
+      "score": 12,
+      "nodes": 5796011,
+      "elapsed": 0.7101928329793736
+    },
+    {
+      "depth": 9,
+      "move": "c1b2",
+      "score": 78,
+      "nodes": 35415682,
+      "elapsed": 3.7983542500296608
+    },
+    {
+      "depth": 10,
+      "move": "d2d4",
+      "score": -3,
+      "nodes": 226425116,
+      "elapsed": 27.729939292010386
+    }
+  ]
+}

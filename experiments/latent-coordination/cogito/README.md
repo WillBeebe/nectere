@@ -1,5 +1,15 @@
 # Cogito & Cogitamus
 
+[Adaptive forgetting and 100 paired coding swarms](memory/experience/adaptive/README.md)
+
+[Shared Go and Fari libraries](../../../cogitamus/README.md) · [Check all three experiment registers](../../../cogitamus/verify.sh)
+
+[Learning task durations across swarms](memory/experience/README.md) · [Go and Fari runtime settings](../../../docs/experiments.md#learning-from-completed-swarms)
+
+[Experiment decisions and shared baselines](PROMOTIONS.md) · [Memoria reader and replay](memory/elora/shared/learned/transfer/imagination/README.md) · [Measuring planner refinements](memory/refinements/README.md)
+
+Run `./verify.sh --native` here with Go 1.26 and the module cache populated. It checks the registered studies, reproduces the frozen game scores, refits the graph readers, checks the swarm trials and trains a [task-start candidate](lessons/start/README.md) against the signed Fari router. This path needs no Python, Node, GPU, live daemon or paid inference. The original research pilots still use their historical toolchain with `./verify.sh`.
+
 **The first $100 · Local pilots, dialogue and decision trials complete**
 
 [Talk to Cogito on this Mac](http://127.0.0.1:8177/) · [Turn timing and memory results](live/when/README.md) · [Streaming voice and A100 results](live/README.md) · [349,524 shared paths](generics/scale/README.md)
