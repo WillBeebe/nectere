@@ -1,0 +1,81 @@
+{
+  "gate": {
+    "awake": 6292,
+    "eligible": 20358,
+    "games": 1024,
+    "nodes": 1179025674,
+    "plies": 123046,
+    "reused": 0
+  },
+  "release": {
+    "awake": 1742,
+    "diverged": 310,
+    "eligible": 19148,
+    "games": 1024,
+    "interventions": 334,
+    "nodes": 1177496907,
+    "overrides": 3977,
+    "plies": 120594,
+    "prefixes": 1024,
+    "rest_diverged": 334,
+    "reused": 714
+  },
+  "rest8": {
+    "awake": 1389,
+    "diverged": 334,
+    "eligible": 18971,
+    "forced": 9197,
+    "games": 1024,
+    "nodes": 1176889279,
+    "overrides": 4233,
+    "plies": 120262,
+    "prefixes": 1024,
+    "reused": 690
+  },
+  "skip": {
+    "awake": 5584,
+    "diverged": 334,
+    "eligible": 19893,
+    "games": 1024,
+    "interventions": 334,
+    "nodes": 1178341795,
+    "overrides": 334,
+    "plies": 122124,
+    "prefixes": 1024,
+    "rest_diverged": 309,
+    "reused": 690
+  },
+  "thin0": {
+    "awake": 1423,
+    "diverged": 367,
+    "eligible": 19809,
+    "games": 1024,
+    "nodes": 1178993667,
+    "overrides": 4397,
+    "plies": 121869,
+    "prefixes": 1024,
+    "reused": 657
+  },
+  "thin1": {
+    "awake": 1412,
+    "diverged": 368,
+    "eligible": 19315,
+    "games": 1024,
+    "nodes": 1177823709,
+    "overrides": 4269,
+    "plies": 120954,
+    "prefixes": 1024,
+    "reused": 656
+  },
+  "thin2": {
+    "awake": 1504,
+    "diverged": 363,
+    "eligible": 20024,
+    "games": 1024,
+    "nodes": 1179104984,
+    "overrides": 4442,
+    "plies": 122379,
+    "prefixes": 1024,
+    "reused": 661
+  }
+}

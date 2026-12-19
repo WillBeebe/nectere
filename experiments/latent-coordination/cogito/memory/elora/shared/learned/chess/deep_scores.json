@@ -1,0 +1,62 @@
+{
+  "deep": {
+    "changed": 0,
+    "eligible": 0,
+    "endings": {
+      "CAP": 26,
+      "CHECKMATE": 474,
+      "THREEFOLD": 12
+    },
+    "hits": 0,
+    "losses": 427,
+    "nodes": 635671799,
+    "nodes_per_decision": 32215.27,
+    "positions": 19732,
+    "root_choices": 450319,
+    "stops": 38,
+    "wall_seconds": 30.99,
+    "win_rate": {
+      "estimate_pct": 9.18,
+      "opening_95_pct": [
+        6.792,
+        11.568
+      ]
+    },
+    "wins": 47
+  },
+  "deep_minus_search": {
+    "estimate_pct": 0.586,
+    "fewer": 9,
+    "more": 12,
+    "opening_95_pct": [
+      -1.179,
+      2.351
+    ]
+  },
+  "search": {
+    "changed": 0,
+    "eligible": 0,
+    "endings": {
+      "CAP": 10,
+      "CHECKMATE": 493,
+      "THREEFOLD": 9
+    },
+    "hits": 0,
+    "losses": 449,
+    "nodes": 31985343,
+    "nodes_per_decision": 1787.29,
+    "positions": 17896,
+    "root_choices": 424074,
+    "stops": 19,
+    "wall_seconds": 8.621,
+    "win_rate": {
+      "estimate_pct": 8.594,
+      "opening_95_pct": [
+        6.267,
+        10.921
+      ]
+    },
+    "wins": 44
+  },
+  "verified_plies": 42730
+}

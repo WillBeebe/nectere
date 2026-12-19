@@ -1,0 +1,294 @@
+{
+  "original": {
+    "drew_when_both_lost": [
+      {
+        "opening": 457,
+        "white": true
+      },
+      {
+        "opening": 464,
+        "white": true
+      }
+    ],
+    "lost_when_both_drew": [
+      {
+        "opening": 498,
+        "white": true
+      },
+      {
+        "opening": 505,
+        "white": false
+      }
+    ],
+    "prefixes_checked": 256,
+    "routing": {
+      "gate": {
+        "both_used": 94,
+        "calls": 1189,
+        "different_line_from_guard": 116,
+        "different_line_from_pace": 70,
+        "eligible": 4734,
+        "games": 256,
+        "never_woke": 160,
+        "target_increased": 110,
+        "target_reduced": 939,
+        "wake_pct": 25.116180819602874
+      },
+      "random": {
+        "both_used": 132,
+        "calls": 1181,
+        "different_line_from_guard": 113,
+        "different_line_from_pace": 87,
+        "eligible": 4795,
+        "games": 256,
+        "never_woke": 123,
+        "target_increased": 42,
+        "target_reduced": 1079,
+        "wake_pct": 24.629822732012514
+      }
+    }
+  },
+  "pooled": {
+    "drew_when_both_lost": [
+      {
+        "opening": 457,
+        "white": true
+      },
+      {
+        "opening": 464,
+        "white": true
+      },
+      {
+        "opening": 651,
+        "white": true
+      },
+      {
+        "opening": 693,
+        "white": true
+      },
+      {
+        "opening": 708,
+        "white": true
+      },
+      {
+        "opening": 726,
+        "white": true
+      },
+      {
+        "opening": 759,
+        "white": true
+      },
+      {
+        "opening": 770,
+        "white": true
+      },
+      {
+        "opening": 782,
+        "white": false
+      },
+      {
+        "opening": 795,
+        "white": false
+      },
+      {
+        "opening": 856,
+        "white": false
+      }
+    ],
+    "lost_when_both_drew": [
+      {
+        "opening": 498,
+        "white": true
+      },
+      {
+        "opening": 505,
+        "white": false
+      },
+      {
+        "opening": 716,
+        "white": false
+      },
+      {
+        "opening": 905,
+        "white": true
+      },
+      {
+        "opening": 934,
+        "white": false
+      }
+    ],
+    "prefixes_checked": 1024,
+    "routing": {
+      "gate": {
+        "both_used": 358,
+        "calls": 4719,
+        "different_line_from_guard": 438,
+        "different_line_from_pace": 272,
+        "eligible": 17986,
+        "games": 1024,
+        "never_woke": 663,
+        "target_increased": 417,
+        "target_reduced": 3598,
+        "wake_pct": 26.237073279217167
+      },
+      "random": {
+        "both_used": 500,
+        "calls": 4490,
+        "different_line_from_guard": 437,
+        "different_line_from_pace": 329,
+        "eligible": 17941,
+        "games": 1024,
+        "never_woke": 519,
+        "target_increased": 167,
+        "target_reduced": 4016,
+        "wake_pct": 25.026475670252495
+      }
+    }
+  },
+  "second": {
+    "drew_when_both_lost": [
+      {
+        "opening": 651,
+        "white": true
+      },
+      {
+        "opening": 693,
+        "white": true
+      }
+    ],
+    "lost_when_both_drew": [],
+    "prefixes_checked": 256,
+    "routing": {
+      "gate": {
+        "both_used": 92,
+        "calls": 1181,
+        "different_line_from_guard": 117,
+        "different_line_from_pace": 64,
+        "eligible": 4530,
+        "games": 256,
+        "never_woke": 163,
+        "target_increased": 131,
+        "target_reduced": 854,
+        "wake_pct": 26.070640176600442
+      },
+      "random": {
+        "both_used": 134,
+        "calls": 1036,
+        "different_line_from_guard": 116,
+        "different_line_from_pace": 89,
+        "eligible": 4193,
+        "games": 256,
+        "never_woke": 120,
+        "target_increased": 55,
+        "target_reduced": 896,
+        "wake_pct": 24.707846410684475
+      }
+    }
+  },
+  "third": {
+    "drew_when_both_lost": [
+      {
+        "opening": 708,
+        "white": true
+      },
+      {
+        "opening": 726,
+        "white": true
+      },
+      {
+        "opening": 759,
+        "white": true
+      },
+      {
+        "opening": 770,
+        "white": true
+      },
+      {
+        "opening": 782,
+        "white": false
+      },
+      {
+        "opening": 795,
+        "white": false
+      }
+    ],
+    "lost_when_both_drew": [
+      {
+        "opening": 716,
+        "white": false
+      }
+    ],
+    "prefixes_checked": 256,
+    "routing": {
+      "gate": {
+        "both_used": 88,
+        "calls": 1151,
+        "different_line_from_guard": 101,
+        "different_line_from_pace": 68,
+        "eligible": 4588,
+        "games": 256,
+        "never_woke": 168,
+        "target_increased": 87,
+        "target_reduced": 900,
+        "wake_pct": 25.0871839581517
+      },
+      "random": {
+        "both_used": 116,
+        "calls": 1073,
+        "different_line_from_guard": 100,
+        "different_line_from_pace": 78,
+        "eligible": 4255,
+        "games": 256,
+        "never_woke": 139,
+        "target_increased": 43,
+        "target_reduced": 961,
+        "wake_pct": 25.217391304347824
+      }
+    }
+  },
+  "unseen": {
+    "drew_when_both_lost": [
+      {
+        "opening": 856,
+        "white": false
+      }
+    ],
+    "lost_when_both_drew": [
+      {
+        "opening": 905,
+        "white": true
+      },
+      {
+        "opening": 934,
+        "white": false
+      }
+    ],
+    "prefixes_checked": 256,
+    "routing": {
+      "gate": {
+        "both_used": 84,
+        "calls": 1198,
+        "different_line_from_guard": 104,
+        "different_line_from_pace": 70,
+        "eligible": 4134,
+        "games": 256,
+        "never_woke": 172,
+        "target_increased": 89,
+        "target_reduced": 905,
+        "wake_pct": 28.979196903725207
+      },
+      "random": {
+        "both_used": 118,
+        "calls": 1200,
+        "different_line_from_guard": 108,
+        "different_line_from_pace": 75,
+        "eligible": 4698,
+        "games": 256,
+        "never_woke": 137,
+        "target_increased": 27,
+        "target_reduced": 1080,
+        "wake_pct": 25.54278416347382
+      }
+    }
+  }
+}

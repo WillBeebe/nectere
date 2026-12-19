@@ -1,0 +1,24 @@
+fari 4
+type Overlap = Range<0,8>
+choice Strategy
+    Decay
+    Learned
+    Pattern
+    Keep
+end
+
+# Exploratory controls. Use the successor of the most recent matching profile.
+export refrain similar(common: Overlap) -> Bool ! {}
+    return common >= 4
+end
+
+# Go computes discounted net hits separately for the four strategies.
+# The first maximum wins a tie. No current requests enter this choice.
+decision choose(decay_best: Bool, learned_best: Bool, pattern_best: Bool) -> Strategy ! {}
+    return match decay_best | learned_best | pattern_best
+        true  | _    | _    -> Decay
+        false | true | _    -> Learned
+        false | false | true -> Pattern
+        _     | _    | _    -> Keep
+    end
+end

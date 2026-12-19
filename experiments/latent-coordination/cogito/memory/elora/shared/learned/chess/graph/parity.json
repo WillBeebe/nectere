@@ -1,0 +1,20 @@
+{
+  "2": {
+    "verified": 308,
+    "reference_nodes": 597735,
+    "exact_table_nodes": 94227,
+    "exact_no_table_nodes": 98855
+  },
+  "3": {
+    "verified": 308,
+    "reference_nodes": 10158661,
+    "exact_table_nodes": 538063,
+    "exact_no_table_nodes": 601568
+  },
+  "4": {
+    "verified": 38,
+    "reference_nodes": 12152588,
+    "exact_table_nodes": 257213,
+    "exact_no_table_nodes": 323091
+  }
+}

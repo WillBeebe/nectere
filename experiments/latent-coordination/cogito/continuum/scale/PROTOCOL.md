@@ -1,0 +1,15 @@
+# Does widening a spoken-memory parser help?
+
+Compare three frozen parsers on the same single-clause inputs. The first is the existing [intent network plus grammar](../../../../../cogitamus/meaning). The two new models learn the operation and four copied fields in one pass. The network uses eight residual blocks. Each shifts a quarter of its channels left and another quarter right before applying a feed-forward layer. Training uses a CUDA adapter. The shared [Go predictor](../../../../../cogitamus/frames) runs without a GPU, Python or cgo. A [Fari 4 decision](policy.fari) marks structurally complete predictions with intent scores of at least 0.8 for review. This score says nothing about whether the copied words are correct. No path in the experiment can write to a memory graph.
+
+## Comparison
+
+* One agent prepared the [panel](heldout.jsonl) independently of the [training generator](corpus). The panel has 40 familiar cases, 32 paraphrases, 24 corrections, 14 unfinished requests and 26 unsupported controls. The cases are designed probes, not a random sample of conversation. The group split deliberately stresses the existing grammar.
+* Fit the vocabulary only on generated training data. Exclude normalized exact panel matches before training. The same 131,072 retained rows, 529 vocabulary entries, batch order, masking, two epochs and 1,024 optimizer steps are used at both sizes. Width, hidden size and peak learning rate differ. One seed and different learning rates limit attribution to parameter count.
+* The input is up to 32 English word tokens, with simple contraction handling and a shared unknown ID. There are 15 operations including abstention. Word tags are none, subject, object, extra or time. Evaluation requires an exact operation and case-insensitive agreement on all four fields. Unknown targets require empty fields too. Keep raw errors separate from eligibility for preview. Count any proposed mutation on a negative case, including forget, undo and confirmation. Even a gated proposal never executes.
+* Replay the same prompts through eSpeak NG and Kokoro, rotating three voices in order. Each waveform is resampled to mono 16 kHz and passed through the local Zipformer on a fresh stream. Score against the original labels with no transcript repairs. The second voice test was added after seeing eSpeak recognition errors. Keep both. Collect serial warm model times on the Mac after three warmups, including tokenization and decoding. Loading, transcription, networking and speech output are excluded.
+* Keep the original voice lab unchanged. Treat language coverage and false actions as distinct outcomes. No threshold was validated for live use. This study cannot establish scaling to 500M, open conversation, long-term memory or human microphone accuracy.
+
+## Recorded outcomes
+
+[Results](results.json) include the checkpoint digests, training configuration, per-group counts, paired disagreements and timing. [Replay instructions and interpretation](README.md) describe the local instrument. These are exploratory measurements. Test any router or revised thresholds on a fresh panel.

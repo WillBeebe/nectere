@@ -1,0 +1,26 @@
+{
+  "cost": {
+    "sampled_stops": 256,
+    "incomplete": 195,
+    "complete": 61,
+    "changed": 13,
+    "improved": 2,
+    "worse": 0,
+    "same_estimate": 59,
+    "additional_nodes": 5473896,
+    "wasted_nodes": 4166829,
+    "mean_gain_counting_timeouts_as_zero": 0.00048632812499999994
+  },
+  "learned": {
+    "sampled_stops": 256,
+    "incomplete": 129,
+    "complete": 127,
+    "changed": 31,
+    "improved": 2,
+    "worse": 2,
+    "same_estimate": 123,
+    "additional_nodes": 6670366,
+    "wasted_nodes": 3404513,
+    "mean_gain_counting_timeouts_as_zero": -9.765625000000266e-06
+  }
+}

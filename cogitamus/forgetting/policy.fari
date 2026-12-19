@@ -1,0 +1,8 @@
+fari 4
+type Millionths = Range<0,1000000>
+
+# Strict threshold on the rounded forecast from a prior prefix.
+# A tie keeps the ordinary decision. A cold start never requests work.
+export refrain check(observed: Bool, risk: Millionths) -> Bool ! {}
+    return observed and risk > 500000
+end

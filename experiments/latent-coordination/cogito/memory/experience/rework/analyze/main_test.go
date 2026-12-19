@@ -8,6 +8,21 @@ import (
 )
 
 func val[T any](x T) *T { return &x }
+func TestCountSwap(t *testing.T) {
+	for _, tc := range []struct {
+		d    []int
+		want float64
+	}{
+		{[]int{0, 0}, 1},
+		{[]int{-1, 1}, 1},
+		{[]int{-1, -1, 0, -1, -1}, 0.125},
+		{[]int{1, 2}, 0.5},
+	} {
+		if got := countSwap(tc.d); got != tc.want {
+			t.Fatalf("%v: got %v, want %v", tc.d, got, tc.want)
+		}
+	}
+}
 func synthetic() ([]observation, []prediction) {
 	var rows []observation
 	var forecasts []prediction

@@ -1,0 +1,26 @@
+fari 4
+# The three actions have equal support. Scores count half-points.
+type Count = Range<0,20000>
+type Points = Range<0,40000>
+
+record Position
+    support : Count
+    base    : Points
+    leader  : Points
+    runner  : Points
+end
+
+choice Action
+    Keep
+    DeepenLeader
+    DeepenRunner
+end
+
+decision select_branch(p: Position) -> Action ! {}
+    return match p.support < 96 | p.leader > p.base and p.leader > p.runner | p.runner > p.base and p.runner > p.leader
+        true | _    | _    -> Keep
+        _    | true | _    -> DeepenLeader
+        _    | _    | true -> DeepenRunner
+        _    | _    | _    -> Keep
+    end
+end

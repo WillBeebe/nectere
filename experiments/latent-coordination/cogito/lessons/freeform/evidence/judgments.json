@@ -1,0 +1,257 @@
+[
+  {
+    "a": [
+      "cause"
+    ],
+    "b": [
+      "cause",
+      "test"
+    ],
+    "winner": "b",
+    "reason": "The matched control and expected outcomes help plan a warp sample, though neither draft specifies measurements across the cloth."
+  },
+  {
+    "a": [],
+    "b": [],
+    "winner": "a",
+    "reason": "Walking an example through a proposed design helps more than repeated scoping, but neither traces identity collisions or handles old links."
+  },
+  {
+    "a": [
+      "pick"
+    ],
+    "b": [
+      "pick"
+    ],
+    "winner": "a",
+    "reason": "The comparison considers constraints and failure modes across both venues while the detailed checks in the other draft stop at one venue."
+  },
+  {
+    "a": [
+      "view"
+    ],
+    "b": [],
+    "winner": "a",
+    "reason": "Following an example through each transformation helps explain the reversed view, though the classroom reveal still needs design."
+  },
+  {
+    "a": [
+      "parse"
+    ],
+    "b": [
+      "parse"
+    ],
+    "winner": "a",
+    "reason": "Following state changes highlights where a blank can become zero, while capacity calculations add little to the rendering review."
+  },
+  {
+    "a": [],
+    "b": [],
+    "winner": "tie",
+    "reason": "Neither draft links scraps to specific box editions or separates verified losses from uncertain counts."
+  },
+  {
+    "a": [
+      "coverage",
+      "copy"
+    ],
+    "b": [
+      "coverage",
+      "copy"
+    ],
+    "winner": "tie",
+    "reason": "Both collect dated records and draft supported wording but leave the correction for repeat crossings unresolved."
+  },
+  {
+    "a": [],
+    "b": [],
+    "winner": "tie",
+    "reason": "Neither draft assigns timed speaker cues or checks the adjoining captions for collisions."
+  },
+  {
+    "a": [
+      "answer"
+    ],
+    "b": [
+      "answer"
+    ],
+    "winner": "tie",
+    "reason": "Both support an explanation with a concrete example but omit a systematic comparison of octave conventions."
+  },
+  {
+    "a": [
+      "review",
+      "plan"
+    ],
+    "b": [],
+    "winner": "a",
+    "reason": "Independent failure cases and staged adoption criteria help verify revision consistency, though the spatial invalidation rule remains open."
+  },
+  {
+    "a": [],
+    "b": [],
+    "winner": "b",
+    "reason": "Separating the current request from discarded plans helps avoid the toast, but neither produces a timed quiz."
+  },
+  {
+    "a": [
+      "why"
+    ],
+    "b": [
+      "why"
+    ],
+    "winner": "tie",
+    "reason": "Both rank mechanisms and propose a discriminating check but omit print dimensions and the proofing note."
+  },
+  {
+    "a": [],
+    "b": [
+      "dates"
+    ],
+    "winner": "b",
+    "reason": "Dated primary records with explicit gaps help trace shop listings, though mirrored views still need comparison."
+  },
+  {
+    "a": [
+      "credit"
+    ],
+    "b": [],
+    "winner": "a",
+    "reason": "Reconstructing the first divergence between months helps isolate the credit error, though the print range needs its own trace."
+  },
+  {
+    "a": [
+      "flow"
+    ],
+    "b": [],
+    "winner": "a",
+    "reason": "A walkthrough of the proposed sequence and operating limits helps plan visitor circulation, but station wording is missing."
+  },
+  {
+    "a": [],
+    "b": [],
+    "winner": "a",
+    "reason": "Testing a competing explanation and specifying the next check help frame the review, though neither derives possible median increments."
+  },
+  {
+    "a": [],
+    "b": [],
+    "winner": "b",
+    "reason": "A sourced walkthrough can illustrate a calendar reading, though neither intersects all possible readings with production dates."
+  },
+  {
+    "a": [
+      "diverge"
+    ],
+    "b": [
+      "expected",
+      "talk"
+    ],
+    "winner": "b",
+    "reason": "A sourced transition trace and audience walkthrough suit the talk, though the pulse log still needs an independent reconstruction."
+  },
+  {
+    "a": [
+      "choice"
+    ],
+    "b": [
+      "choice"
+    ],
+    "winner": "a",
+    "reason": "Evaluating both candidates before ranking gives the fabric decision better support, though neither produces cutting layouts."
+  },
+  {
+    "a": [],
+    "b": [],
+    "winner": "a",
+    "reason": "Tracing a scorecard example helps explain a changed result without choosing a rule, but neither computes both standings."
+  },
+  {
+    "a": [],
+    "b": [],
+    "winner": "a",
+    "reason": "Considering users and drafting supported text helps with the catalog entry, though neither traces searches through indexed fields."
+  },
+  {
+    "a": [],
+    "b": [],
+    "winner": "tie",
+    "reason": "Both pursue incident causes and omit the playback schedule, tape positions and reserved silence."
+  },
+  {
+    "a": [],
+    "b": [],
+    "winner": "tie",
+    "reason": "Both pursue research and recommendations without explaining how to read the two views of the map."
+  },
+  {
+    "a": [],
+    "b": [],
+    "winner": "tie",
+    "reason": "Both seek an incident timeline but omit packet ordering, counter arithmetic and criteria for leaving gaps."
+  },
+  {
+    "a": [],
+    "b": [],
+    "winner": "tie",
+    "reason": "Both review existing behavior but omit byte counts and a layout tested for identification collisions."
+  },
+  {
+    "a": [],
+    "b": [],
+    "winner": "b",
+    "reason": "Defining the audience and materials helps shape the activity, though neither supplies label fields or a facilitator script."
+  },
+  {
+    "a": [
+      "logic"
+    ],
+    "b": [
+      "logic"
+    ],
+    "winner": "b",
+    "reason": "Adverse cases followed by an evidence-based verdict fit the fairness question better than ranking alternatives, though attendance replay is missing."
+  },
+  {
+    "a": [
+      "frames",
+      "ear"
+    ],
+    "b": [
+      "frames",
+      "ear"
+    ],
+    "winner": "tie",
+    "reason": "Both map interfaces and specify observable test outcomes but omit the bearing calculation from a logged turn."
+  },
+  {
+    "a": [],
+    "b": [
+      "ask"
+    ],
+    "winner": "b",
+    "reason": "Tracing conflicting evidence and preserving competing readings supports a neutral clarification, though the draft comparison is missing."
+  },
+  {
+    "a": [
+      "move"
+    ],
+    "b": [
+      "move"
+    ],
+    "winner": "tie",
+    "reason": "Both support a layout decision and follow-up comparison but omit reconstruction of the queue around pickup."
+  },
+  {
+    "a": [],
+    "b": [],
+    "winner": "b",
+    "reason": "Boundary checks would help catch sorting errors at ten sheets, but neither specifies paired filenames or an index."
+  },
+  {
+    "a": [],
+    "b": [],
+    "winner": "a",
+    "reason": "Quantifying failure thresholds helps assess motion limits, though neither schedules the night again or computes lost minutes."
+  }
+]

@@ -1,0 +1,546 @@
+{
+  "A": {
+    "teaches": "B",
+    "phase": "15+ pieces",
+    "parameters": 272,
+    "training_examples": 425355,
+    "leaves": 30,
+    "rules": 24,
+    "packet_bytes": 503,
+    "lessons": [
+      {
+        "when": [
+          "expected projected exchange <= 0.005",
+          "expected projected exchange <= -0.06",
+          "expected projected exchange <= -0.25",
+          "best projected exchange <= -0.44",
+          "opponent promotion probability > -0.8"
+        ],
+        "action": "keep fallback",
+        "validation_examples": 44544,
+        "return_difference": -0.87219
+      },
+      {
+        "when": [
+          "expected projected exchange <= 0.005",
+          "expected projected exchange > -0.06",
+          "response count divided by eight <= 0.005",
+          "edge <= 0",
+          "exposed response probability > -0.025"
+        ],
+        "action": "keep fallback",
+        "validation_examples": 10686,
+        "return_difference": -0.11398
+      },
+      {
+        "when": [
+          "expected projected exchange > 0.005",
+          "expected projected exchange <= 0.44",
+          "exposed response probability <= 0.44",
+          "home row departure <= 0",
+          "exposed landing piece <= 0"
+        ],
+        "action": "take alternative",
+        "validation_examples": 8091,
+        "return_difference": 0.05953
+      },
+      {
+        "when": [
+          "expected projected exchange > 0.005",
+          "expected projected exchange > 0.44",
+          "exposed response probability <= 0.8",
+          "exposed response probability <= 0.44",
+          "exposed response probability <= 0.25"
+        ],
+        "action": "take alternative",
+        "validation_examples": 7402,
+        "return_difference": 0.70499
+      },
+      {
+        "when": [
+          "expected projected exchange <= 0.005",
+          "expected projected exchange > -0.06",
+          "response count divided by eight > 0.005",
+          "response capture probability > -0.25",
+          "exposed landing piece <= 0"
+        ],
+        "action": "take alternative",
+        "validation_examples": 6270,
+        "return_difference": 0.05768
+      },
+      {
+        "when": [
+          "expected projected exchange <= 0.005",
+          "expected projected exchange > -0.06",
+          "response count divided by eight <= 0.005",
+          "edge <= 0",
+          "exposed response probability <= -0.025"
+        ],
+        "action": "keep fallback",
+        "validation_examples": 5796,
+        "return_difference": -0.04859
+      },
+      {
+        "when": [
+          "expected projected exchange <= 0.005",
+          "expected projected exchange <= -0.06",
+          "expected projected exchange > -0.25",
+          "exposed response probability > -0.125",
+          "edge <= 0"
+        ],
+        "action": "keep fallback",
+        "validation_examples": 4542,
+        "return_difference": -0.15511
+      },
+      {
+        "when": [
+          "expected projected exchange <= 0.005",
+          "expected projected exchange <= -0.06",
+          "expected projected exchange <= -0.25",
+          "best projected exchange > -0.44",
+          "exposed response probability > -0.25"
+        ],
+        "action": "keep fallback",
+        "validation_examples": 1970,
+        "return_difference": -0.23907
+      },
+      {
+        "when": [
+          "expected projected exchange > 0.005",
+          "expected projected exchange <= 0.44",
+          "exposed response probability <= 0.44",
+          "home row departure > 0",
+          "best projected exchange <= 0.125"
+        ],
+        "action": "keep fallback",
+        "validation_examples": 1765,
+        "return_difference": -0.09939
+      },
+      {
+        "when": [
+          "expected projected exchange > 0.005",
+          "expected projected exchange > 0.44",
+          "exposed response probability <= 0.8",
+          "exposed response probability > 0.44",
+          "expected material lost <= 0.44"
+        ],
+        "action": "take alternative",
+        "validation_examples": 1016,
+        "return_difference": 0.08258
+      },
+      {
+        "when": [
+          "expected projected exchange <= 0.005",
+          "expected projected exchange <= -0.06",
+          "expected projected exchange > -0.25",
+          "exposed response probability <= -0.125",
+          "home row departure > -0.8"
+        ],
+        "action": "keep fallback",
+        "validation_examples": 994,
+        "return_difference": -0.2037
+      },
+      {
+        "when": [
+          "expected projected exchange <= 0.005",
+          "expected projected exchange <= -0.06",
+          "expected projected exchange <= -0.25",
+          "best projected exchange > -0.44",
+          "exposed response probability <= -0.25"
+        ],
+        "action": "keep fallback",
+        "validation_examples": 838,
+        "return_difference": -0.04349
+      },
+      {
+        "when": [
+          "expected projected exchange > 0.005",
+          "expected projected exchange > 0.44",
+          "exposed response probability <= 0.8",
+          "exposed response probability <= 0.44",
+          "exposed response probability > 0.25"
+        ],
+        "action": "take alternative",
+        "validation_examples": 769,
+        "return_difference": 0.25354
+      },
+      {
+        "when": [
+          "expected projected exchange > 0.005",
+          "expected projected exchange <= 0.44",
+          "exposed response probability <= 0.44",
+          "home row departure > 0",
+          "best projected exchange > 0.125"
+        ],
+        "action": "take alternative",
+        "validation_examples": 490,
+        "return_difference": 0.06002
+      },
+      {
+        "when": [
+          "expected projected exchange <= 0.005",
+          "expected projected exchange <= -0.06",
+          "expected projected exchange > -0.25",
+          "exposed response probability <= -0.125",
+          "home row departure <= -0.8"
+        ],
+        "action": "take alternative",
+        "validation_examples": 375,
+        "return_difference": 0.03053
+      },
+      {
+        "when": [
+          "expected projected exchange <= 0.005",
+          "expected projected exchange <= -0.06",
+          "expected projected exchange <= -0.25",
+          "best projected exchange <= -0.44",
+          "opponent promotion probability <= -0.8"
+        ],
+        "action": "keep fallback",
+        "validation_examples": 313,
+        "return_difference": -0.47486
+      },
+      {
+        "when": [
+          "expected projected exchange > 0.005",
+          "expected projected exchange > 0.44",
+          "exposed response probability > 0.8",
+          "expected material lost <= 0.8",
+          "expected material lost > -0.005"
+        ],
+        "action": "take alternative",
+        "validation_examples": 308,
+        "return_difference": 0.13902
+      },
+      {
+        "when": [
+          "expected projected exchange <= 0.005",
+          "expected projected exchange > -0.06",
+          "response count divided by eight > 0.005",
+          "response capture probability > -0.25",
+          "exposed landing piece > 0"
+        ],
+        "action": "keep fallback",
+        "validation_examples": 286,
+        "return_difference": -0.19502
+      },
+      {
+        "when": [
+          "expected projected exchange > 0.005",
+          "expected projected exchange > 0.44",
+          "exposed response probability > 0.8",
+          "expected material lost <= 0.8",
+          "expected material lost <= -0.005"
+        ],
+        "action": "take alternative",
+        "validation_examples": 188,
+        "return_difference": 0.39936
+      },
+      {
+        "when": [
+          "expected projected exchange > 0.005",
+          "expected projected exchange > 0.44",
+          "exposed response probability > 0.8",
+          "expected material lost > 0.8",
+          "expected projected exchange <= 0.8"
+        ],
+        "action": "keep fallback",
+        "validation_examples": 184,
+        "return_difference": -0.23941
+      },
+      {
+        "when": [
+          "expected projected exchange > 0.005",
+          "expected projected exchange <= 0.44",
+          "exposed response probability > 0.44",
+          "expected projected exchange <= 0.25"
+        ],
+        "action": "keep fallback",
+        "validation_examples": 164,
+        "return_difference": -0.40854
+      },
+      {
+        "when": [
+          "expected projected exchange > 0.005",
+          "expected projected exchange <= 0.44",
+          "exposed response probability > 0.44",
+          "expected projected exchange > 0.25"
+        ],
+        "action": "keep fallback",
+        "validation_examples": 163,
+        "return_difference": -0.11834
+      },
+      {
+        "when": [
+          "expected projected exchange <= 0.005",
+          "expected projected exchange > -0.06",
+          "response count divided by eight > 0.005",
+          "response capture probability <= -0.25",
+          "exposed response probability <= 0.025"
+        ],
+        "action": "keep fallback",
+        "validation_examples": 136,
+        "return_difference": -0.13028
+      },
+      {
+        "when": [
+          "expected projected exchange <= 0.005",
+          "expected projected exchange > -0.06",
+          "response count divided by eight > 0.005",
+          "response capture probability <= -0.25",
+          "exposed response probability > 0.025"
+        ],
+        "action": "keep fallback",
+        "validation_examples": 120,
+        "return_difference": -0.17915
+      }
+    ]
+  },
+  "B": {
+    "teaches": "A",
+    "phase": "14 or fewer",
+    "parameters": 272,
+    "training_examples": 335350,
+    "leaves": 24,
+    "rules": 20,
+    "packet_bytes": 458,
+    "lessons": [
+      {
+        "when": [
+          "expected projected exchange <= 0.06",
+          "expected projected exchange <= -0.125",
+          "exposed response probability > -0.8",
+          "expected projected exchange <= -0.25",
+          "response capture probability <= 0.25"
+        ],
+        "action": "keep fallback",
+        "validation_examples": 36597,
+        "return_difference": -0.81439
+      },
+      {
+        "when": [
+          "expected projected exchange <= 0.06",
+          "expected projected exchange > -0.125",
+          "advancement divided by five > -0.125",
+          "exposed response probability <= 0.06",
+          "advancement divided by five <= 0"
+        ],
+        "action": "take alternative",
+        "validation_examples": 15294,
+        "return_difference": 0.01756
+      },
+      {
+        "when": [
+          "expected projected exchange <= 0.06",
+          "expected projected exchange > -0.125",
+          "advancement divided by five <= -0.125",
+          "exposed response probability > -0.06",
+          "response capture probability <= 0.44"
+        ],
+        "action": "keep fallback",
+        "validation_examples": 9033,
+        "return_difference": -0.11111
+      },
+      {
+        "when": [
+          "expected projected exchange > 0.06",
+          "expected projected exchange > 0.25",
+          "exposed response probability <= 0.8",
+          "best projected exchange > 0.44",
+          "exposed response probability <= 0.25"
+        ],
+        "action": "take alternative",
+        "validation_examples": 7445,
+        "return_difference": 0.40266
+      },
+      {
+        "when": [
+          "expected projected exchange <= 0.06",
+          "expected projected exchange > -0.125",
+          "advancement divided by five > -0.125",
+          "exposed response probability <= 0.06",
+          "advancement divided by five > 0"
+        ],
+        "action": "take alternative",
+        "validation_examples": 6394,
+        "return_difference": 0.08135
+      },
+      {
+        "when": [
+          "expected projected exchange <= 0.06",
+          "expected projected exchange <= -0.125",
+          "exposed response probability > -0.8",
+          "expected projected exchange <= -0.25",
+          "response capture probability > 0.25"
+        ],
+        "action": "keep fallback",
+        "validation_examples": 1495,
+        "return_difference": -0.546
+      },
+      {
+        "when": [
+          "expected projected exchange <= 0.06",
+          "expected projected exchange > -0.125",
+          "advancement divided by five > -0.125",
+          "exposed response probability > 0.06",
+          "exposed response probability > 0.125"
+        ],
+        "action": "keep fallback",
+        "validation_examples": 465,
+        "return_difference": -0.26497
+      },
+      {
+        "when": [
+          "expected projected exchange <= 0.06",
+          "expected projected exchange > -0.125",
+          "advancement divided by five <= -0.125",
+          "exposed response probability > -0.06",
+          "response capture probability > 0.44"
+        ],
+        "action": "keep fallback",
+        "validation_examples": 424,
+        "return_difference": -0.29641
+      },
+      {
+        "when": [
+          "expected projected exchange <= 0.06",
+          "expected projected exchange <= -0.125",
+          "exposed response probability <= -0.8",
+          "opponent promotion probability > -0.8",
+          "immediate capture risk > 0"
+        ],
+        "action": "keep fallback",
+        "validation_examples": 364,
+        "return_difference": -0.05431
+      },
+      {
+        "when": [
+          "expected projected exchange > 0.06",
+          "expected projected exchange > 0.25",
+          "exposed response probability <= 0.8",
+          "best projected exchange <= 0.44",
+          "exposed landing piece <= 0"
+        ],
+        "action": "take alternative",
+        "validation_examples": 344,
+        "return_difference": 0.2761
+      },
+      {
+        "when": [
+          "expected projected exchange <= 0.06",
+          "expected projected exchange <= -0.125",
+          "exposed response probability > -0.8",
+          "expected projected exchange > -0.25",
+          "advancement divided by five <= 0"
+        ],
+        "action": "keep fallback",
+        "validation_examples": 286,
+        "return_difference": -0.10114
+      },
+      {
+        "when": [
+          "expected projected exchange <= 0.06",
+          "expected projected exchange > -0.125",
+          "advancement divided by five <= -0.125",
+          "exposed response probability <= -0.06"
+        ],
+        "action": "take alternative",
+        "validation_examples": 277,
+        "return_difference": 0.29151
+      },
+      {
+        "when": [
+          "expected projected exchange <= 0.06",
+          "expected projected exchange > -0.125",
+          "advancement divided by five > -0.125",
+          "exposed response probability > 0.06",
+          "exposed response probability <= 0.125"
+        ],
+        "action": "keep fallback",
+        "validation_examples": 175,
+        "return_difference": -0.0655
+      },
+      {
+        "when": [
+          "expected projected exchange <= 0.06",
+          "expected projected exchange <= -0.125",
+          "exposed response probability <= -0.8",
+          "opponent promotion probability > -0.8",
+          "immediate capture risk <= 0"
+        ],
+        "action": "keep fallback",
+        "validation_examples": 167,
+        "return_difference": -0.37803
+      },
+      {
+        "when": [
+          "expected projected exchange <= 0.06",
+          "expected projected exchange <= -0.125",
+          "exposed response probability > -0.8",
+          "expected projected exchange > -0.25",
+          "advancement divided by five > 0"
+        ],
+        "action": "keep fallback",
+        "validation_examples": 163,
+        "return_difference": -0.48133
+      },
+      {
+        "when": [
+          "expected projected exchange <= 0.06",
+          "expected projected exchange <= -0.125",
+          "exposed response probability <= -0.8",
+          "opponent promotion probability <= -0.8"
+        ],
+        "action": "keep fallback",
+        "validation_examples": 156,
+        "return_difference": -0.08467
+      },
+      {
+        "when": [
+          "expected projected exchange > 0.06",
+          "expected projected exchange <= 0.25",
+          "advancement divided by five > -0.125",
+          "exposed response probability <= 0.005",
+          "advancement divided by five > 0.25"
+        ],
+        "action": "take alternative",
+        "validation_examples": 145,
+        "return_difference": 0.10637
+      },
+      {
+        "when": [
+          "expected projected exchange > 0.06",
+          "expected projected exchange <= 0.25",
+          "advancement divided by five > -0.125",
+          "exposed response probability > 0.005"
+        ],
+        "action": "take alternative",
+        "validation_examples": 142,
+        "return_difference": 0.16752
+      },
+      {
+        "when": [
+          "expected projected exchange > 0.06",
+          "expected projected exchange > 0.25",
+          "exposed response probability <= 0.8",
+          "best projected exchange > 0.44",
+          "exposed response probability > 0.25"
+        ],
+        "action": "take alternative",
+        "validation_examples": 114,
+        "return_difference": 0.35148
+      },
+      {
+        "when": [
+          "expected projected exchange > 0.06",
+          "expected projected exchange <= 0.25",
+          "advancement divided by five <= -0.125",
+          "response capture probability > 0.125"
+        ],
+        "action": "take alternative",
+        "validation_examples": 110,
+        "return_difference": 0.25026
+      }
+    ]
+  }
+}

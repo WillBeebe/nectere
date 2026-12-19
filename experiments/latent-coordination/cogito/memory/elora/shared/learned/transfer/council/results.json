@@ -1,0 +1,244 @@
+{
+  "checkers": {
+    "comparisons": {
+      "adjusted_minus_rotated": {
+        "interval_pp": [
+          -0.7149700959341249,
+          0.4849700959341249
+        ],
+        "pp": -0.11499999999999999
+      },
+      "adjusted_minus_solo10": {
+        "interval_pp": [
+          -1.0720510799155987,
+          0.06205107991559866
+        ],
+        "pp": -0.505
+      },
+      "equal_minus_solo10": {
+        "interval_pp": [
+          -7.191626607669041,
+          -5.44837339233096
+        ],
+        "pp": -6.32
+      },
+      "trust_minus_solo10": {
+        "interval_pp": [
+          -2.462592279141266,
+          -1.347407720858734
+        ],
+        "pp": -1.905
+      },
+      "trust_minus_solo40": {
+        "interval_pp": [
+          -2.9844230483099192,
+          -1.7355769516900803
+        ],
+        "pp": -2.36
+      },
+      "vote_minus_always": {
+        "interval_pp": [
+          0.0,
+          0.0
+        ],
+        "pp": 0.0
+      }
+    },
+    "players": {
+      "adjusted": {
+        "choices": 113194,
+        "draw": 1777,
+        "loss": 774,
+        "planned": 96559,
+        "planning_pct": 85.30399137763486,
+        "score_pct": 83.375,
+        "win": 7449
+      },
+      "always": {
+        "choices": 113220,
+        "draw": 2320,
+        "loss": 134,
+        "planned": 113220,
+        "planning_pct": 100.0,
+        "score_pct": 87.06,
+        "win": 7546
+      },
+      "equal": {
+        "choices": 110927,
+        "draw": 1474,
+        "loss": 1507,
+        "planned": 84038,
+        "planning_pct": 75.75973387903757,
+        "score_pct": 77.56,
+        "win": 7019
+      },
+      "rotated": {
+        "choices": 112854,
+        "draw": 1730,
+        "loss": 786,
+        "planned": 95444,
+        "planning_pct": 84.5729881085296,
+        "score_pct": 83.49,
+        "win": 7484
+      },
+      "solo10": {
+        "choices": 113954,
+        "draw": 1774,
+        "loss": 725,
+        "planned": 96261,
+        "planning_pct": 84.47355950646752,
+        "score_pct": 83.88,
+        "win": 7501
+      },
+      "solo40": {
+        "choices": 113774,
+        "draw": 1813,
+        "loss": 660,
+        "planned": 97642,
+        "planning_pct": 85.8210135883418,
+        "score_pct": 84.33500000000001,
+        "win": 7527
+      },
+      "trust": {
+        "choices": 112429,
+        "draw": 1649,
+        "loss": 978,
+        "planned": 92917,
+        "planning_pct": 82.64504709638972,
+        "score_pct": 81.975,
+        "win": 7373
+      },
+      "vote": {
+        "choices": 113220,
+        "draw": 2320,
+        "loss": 134,
+        "planned": 113220,
+        "planning_pct": 100.0,
+        "score_pct": 87.06,
+        "win": 7546
+      }
+    }
+  },
+  "chess": {
+    "comparisons": {
+      "adjusted_minus_rotated": {
+        "interval_pp": [
+          0.07380806972013154,
+          1.6361919302798684
+        ],
+        "pp": 0.855
+      },
+      "adjusted_minus_solo10": {
+        "interval_pp": [
+          0.608300571468163,
+          1.9616994285318374
+        ],
+        "pp": 1.2850000000000001
+      },
+      "equal_minus_solo10": {
+        "interval_pp": [
+          -1.4722871347831186,
+          0.02228713478311828
+        ],
+        "pp": -0.7250000000000001
+      },
+      "trust_minus_solo10": {
+        "interval_pp": [
+          0.8957349695983697,
+          2.3042650304016306
+        ],
+        "pp": 1.6
+      },
+      "trust_minus_solo40": {
+        "interval_pp": [
+          0.8013399502096641,
+          2.1986600497903357
+        ],
+        "pp": 1.5
+      },
+      "vote_minus_always": {
+        "interval_pp": [
+          0.0,
+          0.0
+        ],
+        "pp": 0.0
+      }
+    },
+    "players": {
+      "adjusted": {
+        "choices": 144691,
+        "draw": 1194,
+        "loss": 1873,
+        "planned": 110743,
+        "planning_pct": 76.53758699573574,
+        "score_pct": 75.3,
+        "win": 6933
+      },
+      "always": {
+        "cap": 1,
+        "choices": 134815,
+        "draw": 667,
+        "loss": 646,
+        "planned": 134815,
+        "planning_pct": 100.0,
+        "score_pct": 90.2,
+        "win": 8686
+      },
+      "equal": {
+        "choices": 146640,
+        "draw": 1150,
+        "loss": 2096,
+        "planned": 111095,
+        "planning_pct": 75.76036552100382,
+        "score_pct": 73.29,
+        "win": 6754
+      },
+      "rotated": {
+        "choices": 144454,
+        "draw": 1189,
+        "loss": 1961,
+        "planned": 110118,
+        "planning_pct": 76.23049552106554,
+        "score_pct": 74.445,
+        "win": 6850
+      },
+      "solo10": {
+        "choices": 145546,
+        "draw": 1187,
+        "loss": 2005,
+        "planned": 110306,
+        "planning_pct": 75.78772346886895,
+        "score_pct": 74.015,
+        "win": 6808
+      },
+      "solo40": {
+        "choices": 145436,
+        "draw": 1187,
+        "loss": 1995,
+        "planned": 110477,
+        "planning_pct": 75.96262273439864,
+        "score_pct": 74.115,
+        "win": 6818
+      },
+      "trust": {
+        "choices": 144899,
+        "draw": 1191,
+        "loss": 1843,
+        "planned": 111613,
+        "planning_pct": 77.02813684014383,
+        "score_pct": 75.615,
+        "win": 6966
+      },
+      "vote": {
+        "cap": 1,
+        "choices": 134815,
+        "draw": 667,
+        "loss": 646,
+        "planned": 134815,
+        "planning_pct": 100.0,
+        "score_pct": 90.2,
+        "win": 8686
+      }
+    }
+  }
+}

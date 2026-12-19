@@ -1,0 +1,9 @@
+fari 4
+type QuietMS = Range<0,1600>
+type WaitMS = Range<20,1600>
+
+# Partial requests wait through pauses. Always ask the recognizer for
+# its final hypothesis before acting, even on an incomplete timeout.
+export refrain endpoint(complete: Bool, quiet: QuietMS, delay: WaitMS) -> Bool ! {}
+    return quiet >= 1600 or (complete and quiet >= delay)
+end

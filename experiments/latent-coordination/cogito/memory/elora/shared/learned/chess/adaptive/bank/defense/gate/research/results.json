@@ -1,0 +1,816 @@
+{
+  "decision": {
+    "next_question": "Does the gain replicate on a new opening distribution?",
+    "promote": true,
+    "question": 1,
+    "requirements": {
+      "kept_wins": true,
+      "lower_above_zero": true,
+      "tuning_passed": true
+    },
+    "retain": "rest8"
+  },
+  "fresh": {
+    "gate": {
+      "calls": 2413,
+      "draws": 15,
+      "eligible": 8683,
+      "games": 512,
+      "losses": 426,
+      "max_game_nodes": 1651962,
+      "nodes": 586490629,
+      "points": 78.5,
+      "rate": 0.2778993435448578,
+      "stops": 0,
+      "vs_gate": {
+        "draw_delta_pp": {
+          "estimate_pct": 0.0,
+          "opening_95_pct": [
+            0.0,
+            0.0
+          ]
+        },
+        "draws_to_losses": 0,
+        "gained_wins": 0,
+        "losses_to_draws": 0,
+        "retained_wins": 71,
+        "score_delta_pp": {
+          "estimate_pct": 0.0,
+          "opening_95_pct": [
+            0.0,
+            0.0
+          ]
+        },
+        "transitions": {
+          "draw": {
+            "draw": 15,
+            "loss": 0,
+            "stop": 0,
+            "win": 0
+          },
+          "loss": {
+            "draw": 0,
+            "loss": 426,
+            "stop": 0,
+            "win": 0
+          },
+          "stop": {
+            "draw": 0,
+            "loss": 0,
+            "stop": 0,
+            "win": 0
+          },
+          "win": {
+            "draw": 0,
+            "loss": 0,
+            "stop": 0,
+            "win": 71
+          }
+        },
+        "win_delta_pp": {
+          "estimate_pct": 0.0,
+          "opening_95_pct": [
+            0.0,
+            0.0
+          ]
+        },
+        "wins_lost": 0
+      },
+      "wins": 71
+    },
+    "hold8": {
+      "calls": 4647,
+      "draws": 20,
+      "eligible": 8669,
+      "games": 512,
+      "losses": 421,
+      "max_game_nodes": 1622325,
+      "nodes": 585298483,
+      "points": 81.0,
+      "rate": 0.5360479870804015,
+      "stops": 0,
+      "vs_gate": {
+        "draw_delta_pp": {
+          "estimate_pct": 0.977,
+          "opening_95_pct": [
+            -0.415,
+            2.368
+          ]
+        },
+        "draws_to_losses": 4,
+        "gained_wins": 0,
+        "losses_to_draws": 9,
+        "retained_wins": 71,
+        "score_delta_pp": {
+          "estimate_pct": 0.488,
+          "opening_95_pct": [
+            -0.207,
+            1.184
+          ]
+        },
+        "transitions": {
+          "draw": {
+            "draw": 11,
+            "loss": 4,
+            "stop": 0,
+            "win": 0
+          },
+          "loss": {
+            "draw": 9,
+            "loss": 417,
+            "stop": 0,
+            "win": 0
+          },
+          "stop": {
+            "draw": 0,
+            "loss": 0,
+            "stop": 0,
+            "win": 0
+          },
+          "win": {
+            "draw": 0,
+            "loss": 0,
+            "stop": 0,
+            "win": 71
+          }
+        },
+        "win_delta_pp": {
+          "estimate_pct": 0.0,
+          "opening_95_pct": [
+            0.0,
+            0.0
+          ]
+        },
+        "wins_lost": 0
+      },
+      "wins": 71
+    },
+    "matched": {
+      "calls": 605,
+      "draws": 22,
+      "eligible": 8782,
+      "games": 512,
+      "losses": 418,
+      "max_game_nodes": 1641978,
+      "nodes": 587405665,
+      "points": 83.0,
+      "rate": 0.06889091323161012,
+      "stops": 0,
+      "vs_gate": {
+        "draw_delta_pp": {
+          "estimate_pct": 1.367,
+          "opening_95_pct": [
+            -0.019,
+            2.753
+          ]
+        },
+        "draws_to_losses": 2,
+        "gained_wins": 1,
+        "losses_to_draws": 9,
+        "retained_wins": 71,
+        "score_delta_pp": {
+          "estimate_pct": 0.879,
+          "opening_95_pct": [
+            0.088,
+            1.67
+          ]
+        },
+        "transitions": {
+          "draw": {
+            "draw": 13,
+            "loss": 2,
+            "stop": 0,
+            "win": 0
+          },
+          "loss": {
+            "draw": 9,
+            "loss": 416,
+            "stop": 0,
+            "win": 1
+          },
+          "stop": {
+            "draw": 0,
+            "loss": 0,
+            "stop": 0,
+            "win": 0
+          },
+          "win": {
+            "draw": 0,
+            "loss": 0,
+            "stop": 0,
+            "win": 71
+          }
+        },
+        "win_delta_pp": {
+          "estimate_pct": 0.195,
+          "opening_95_pct": [
+            -0.191,
+            0.582
+          ]
+        },
+        "wins_lost": 0
+      },
+      "wins": 72
+    },
+    "rest8": {
+      "calls": 698,
+      "draws": 25,
+      "eligible": 9170,
+      "games": 512,
+      "losses": 416,
+      "max_game_nodes": 1667594,
+      "nodes": 587881283,
+      "points": 83.5,
+      "rate": 0.07611777535441658,
+      "stops": 0,
+      "vs_gate": {
+        "draw_delta_pp": {
+          "estimate_pct": 1.953,
+          "opening_95_pct": [
+            0.524,
+            3.382
+          ]
+        },
+        "draws_to_losses": 2,
+        "gained_wins": 0,
+        "losses_to_draws": 12,
+        "retained_wins": 71,
+        "score_delta_pp": {
+          "estimate_pct": 0.977,
+          "opening_95_pct": [
+            0.262,
+            1.691
+          ]
+        },
+        "transitions": {
+          "draw": {
+            "draw": 13,
+            "loss": 2,
+            "stop": 0,
+            "win": 0
+          },
+          "loss": {
+            "draw": 12,
+            "loss": 414,
+            "stop": 0,
+            "win": 0
+          },
+          "stop": {
+            "draw": 0,
+            "loss": 0,
+            "stop": 0,
+            "win": 0
+          },
+          "win": {
+            "draw": 0,
+            "loss": 0,
+            "stop": 0,
+            "win": 71
+          }
+        },
+        "win_delta_pp": {
+          "estimate_pct": 0.0,
+          "opening_95_pct": [
+            0.0,
+            0.0
+          ]
+        },
+        "wins_lost": 0
+      },
+      "wins": 71
+    }
+  },
+  "target": {
+    "gate": {
+      "calls": 1189,
+      "draws": 11,
+      "eligible": 4734,
+      "games": 256,
+      "losses": 207,
+      "max_game_nodes": 1624650,
+      "nodes": 301870067,
+      "points": 43.5,
+      "rate": 0.25116180819602874,
+      "reference_draws": {
+        "games": [
+          {
+            "opening": 453,
+            "outcome": "loss",
+            "white": true
+          },
+          {
+            "opening": 455,
+            "outcome": "loss",
+            "white": false
+          },
+          {
+            "opening": 459,
+            "outcome": "loss",
+            "white": false
+          },
+          {
+            "opening": 460,
+            "outcome": "loss",
+            "white": false
+          },
+          {
+            "opening": 464,
+            "outcome": "draw",
+            "white": true
+          },
+          {
+            "opening": 469,
+            "outcome": "loss",
+            "white": false
+          },
+          {
+            "opening": 471,
+            "outcome": "draw",
+            "white": true
+          },
+          {
+            "opening": 479,
+            "outcome": "loss",
+            "white": true
+          },
+          {
+            "opening": 484,
+            "outcome": "loss",
+            "white": false
+          },
+          {
+            "opening": 491,
+            "outcome": "draw",
+            "white": true
+          },
+          {
+            "opening": 496,
+            "outcome": "loss",
+            "white": true
+          },
+          {
+            "opening": 500,
+            "outcome": "loss",
+            "white": true
+          },
+          {
+            "opening": 505,
+            "outcome": "loss",
+            "white": false
+          },
+          {
+            "opening": 520,
+            "outcome": "draw",
+            "white": false
+          },
+          {
+            "opening": 539,
+            "outcome": "loss",
+            "white": true
+          },
+          {
+            "opening": 547,
+            "outcome": "loss",
+            "white": false
+          },
+          {
+            "opening": 552,
+            "outcome": "draw",
+            "white": false
+          },
+          {
+            "opening": 565,
+            "outcome": "draw",
+            "white": true
+          },
+          {
+            "opening": 567,
+            "outcome": "draw",
+            "white": true
+          },
+          {
+            "opening": 569,
+            "outcome": "loss",
+            "white": false
+          }
+        ],
+        "kept_draws": 7,
+        "lost": 13,
+        "stops": 0,
+        "total": 20,
+        "upgraded_to_win": 0
+      },
+      "retained_original_wins": 38,
+      "stops": 0,
+      "vs_gate": {
+        "draw_delta_pp": {
+          "estimate_pct": 0.0,
+          "opening_95_pct": [
+            0.0,
+            0.0
+          ]
+        },
+        "draws_to_losses": 0,
+        "gained_wins": 0,
+        "losses_to_draws": 0,
+        "retained_wins": 38,
+        "score_delta_pp": {
+          "estimate_pct": 0.0,
+          "opening_95_pct": [
+            0.0,
+            0.0
+          ]
+        },
+        "transitions": {
+          "draw": {
+            "draw": 11,
+            "loss": 0,
+            "stop": 0,
+            "win": 0
+          },
+          "loss": {
+            "draw": 0,
+            "loss": 207,
+            "stop": 0,
+            "win": 0
+          },
+          "stop": {
+            "draw": 0,
+            "loss": 0,
+            "stop": 0,
+            "win": 0
+          },
+          "win": {
+            "draw": 0,
+            "loss": 0,
+            "stop": 0,
+            "win": 38
+          }
+        },
+        "win_delta_pp": {
+          "estimate_pct": 0.0,
+          "opening_95_pct": [
+            0.0,
+            0.0
+          ]
+        },
+        "wins_lost": 0
+      },
+      "wins": 38
+    },
+    "hold8": {
+      "calls": 2823,
+      "draws": 15,
+      "eligible": 5117,
+      "games": 256,
+      "losses": 203,
+      "max_game_nodes": 1637289,
+      "nodes": 301808161,
+      "points": 45.5,
+      "rate": 0.5516904436193082,
+      "reference_draws": {
+        "games": [
+          {
+            "opening": 453,
+            "outcome": "loss",
+            "white": true
+          },
+          {
+            "opening": 455,
+            "outcome": "loss",
+            "white": false
+          },
+          {
+            "opening": 459,
+            "outcome": "loss",
+            "white": false
+          },
+          {
+            "opening": 460,
+            "outcome": "loss",
+            "white": false
+          },
+          {
+            "opening": 464,
+            "outcome": "loss",
+            "white": true
+          },
+          {
+            "opening": 469,
+            "outcome": "loss",
+            "white": false
+          },
+          {
+            "opening": 471,
+            "outcome": "draw",
+            "white": true
+          },
+          {
+            "opening": 479,
+            "outcome": "loss",
+            "white": true
+          },
+          {
+            "opening": 484,
+            "outcome": "draw",
+            "white": false
+          },
+          {
+            "opening": 491,
+            "outcome": "loss",
+            "white": true
+          },
+          {
+            "opening": 496,
+            "outcome": "loss",
+            "white": true
+          },
+          {
+            "opening": 500,
+            "outcome": "loss",
+            "white": true
+          },
+          {
+            "opening": 505,
+            "outcome": "loss",
+            "white": false
+          },
+          {
+            "opening": 520,
+            "outcome": "draw",
+            "white": false
+          },
+          {
+            "opening": 539,
+            "outcome": "loss",
+            "white": true
+          },
+          {
+            "opening": 547,
+            "outcome": "loss",
+            "white": false
+          },
+          {
+            "opening": 552,
+            "outcome": "draw",
+            "white": false
+          },
+          {
+            "opening": 565,
+            "outcome": "draw",
+            "white": true
+          },
+          {
+            "opening": 567,
+            "outcome": "draw",
+            "white": true
+          },
+          {
+            "opening": 569,
+            "outcome": "draw",
+            "white": false
+          }
+        ],
+        "kept_draws": 7,
+        "lost": 13,
+        "stops": 0,
+        "total": 20,
+        "upgraded_to_win": 0
+      },
+      "retained_original_wins": 38,
+      "stops": 0,
+      "vs_gate": {
+        "draw_delta_pp": {
+          "estimate_pct": 1.562,
+          "opening_95_pct": [
+            -1.328,
+            4.453
+          ]
+        },
+        "draws_to_losses": 5,
+        "gained_wins": 0,
+        "losses_to_draws": 9,
+        "retained_wins": 38,
+        "score_delta_pp": {
+          "estimate_pct": 0.781,
+          "opening_95_pct": [
+            -0.664,
+            2.227
+          ]
+        },
+        "transitions": {
+          "draw": {
+            "draw": 6,
+            "loss": 5,
+            "stop": 0,
+            "win": 0
+          },
+          "loss": {
+            "draw": 9,
+            "loss": 198,
+            "stop": 0,
+            "win": 0
+          },
+          "stop": {
+            "draw": 0,
+            "loss": 0,
+            "stop": 0,
+            "win": 0
+          },
+          "win": {
+            "draw": 0,
+            "loss": 0,
+            "stop": 0,
+            "win": 38
+          }
+        },
+        "win_delta_pp": {
+          "estimate_pct": 0.0,
+          "opening_95_pct": [
+            0.0,
+            0.0
+          ]
+        },
+        "wins_lost": 0
+      },
+      "wins": 38
+    },
+    "rest8": {
+      "calls": 353,
+      "draws": 12,
+      "eligible": 4890,
+      "games": 256,
+      "losses": 206,
+      "max_game_nodes": 1643045,
+      "nodes": 302278295,
+      "points": 44.0,
+      "rate": 0.0721881390593047,
+      "reference_draws": {
+        "games": [
+          {
+            "opening": 453,
+            "outcome": "loss",
+            "white": true
+          },
+          {
+            "opening": 455,
+            "outcome": "loss",
+            "white": false
+          },
+          {
+            "opening": 459,
+            "outcome": "loss",
+            "white": false
+          },
+          {
+            "opening": 460,
+            "outcome": "loss",
+            "white": false
+          },
+          {
+            "opening": 464,
+            "outcome": "loss",
+            "white": true
+          },
+          {
+            "opening": 469,
+            "outcome": "loss",
+            "white": false
+          },
+          {
+            "opening": 471,
+            "outcome": "draw",
+            "white": true
+          },
+          {
+            "opening": 479,
+            "outcome": "loss",
+            "white": true
+          },
+          {
+            "opening": 484,
+            "outcome": "loss",
+            "white": false
+          },
+          {
+            "opening": 491,
+            "outcome": "draw",
+            "white": true
+          },
+          {
+            "opening": 496,
+            "outcome": "loss",
+            "white": true
+          },
+          {
+            "opening": 500,
+            "outcome": "loss",
+            "white": true
+          },
+          {
+            "opening": 505,
+            "outcome": "draw",
+            "white": false
+          },
+          {
+            "opening": 520,
+            "outcome": "draw",
+            "white": false
+          },
+          {
+            "opening": 539,
+            "outcome": "loss",
+            "white": true
+          },
+          {
+            "opening": 547,
+            "outcome": "loss",
+            "white": false
+          },
+          {
+            "opening": 552,
+            "outcome": "draw",
+            "white": false
+          },
+          {
+            "opening": 565,
+            "outcome": "draw",
+            "white": true
+          },
+          {
+            "opening": 567,
+            "outcome": "draw",
+            "white": true
+          },
+          {
+            "opening": 569,
+            "outcome": "draw",
+            "white": false
+          }
+        ],
+        "kept_draws": 8,
+        "lost": 12,
+        "stops": 0,
+        "total": 20,
+        "upgraded_to_win": 0
+      },
+      "retained_original_wins": 38,
+      "stops": 0,
+      "vs_gate": {
+        "draw_delta_pp": {
+          "estimate_pct": 0.391,
+          "opening_95_pct": [
+            -1.343,
+            2.125
+          ]
+        },
+        "draws_to_losses": 2,
+        "gained_wins": 0,
+        "losses_to_draws": 3,
+        "retained_wins": 38,
+        "score_delta_pp": {
+          "estimate_pct": 0.195,
+          "opening_95_pct": [
+            -0.672,
+            1.062
+          ]
+        },
+        "transitions": {
+          "draw": {
+            "draw": 9,
+            "loss": 2,
+            "stop": 0,
+            "win": 0
+          },
+          "loss": {
+            "draw": 3,
+            "loss": 204,
+            "stop": 0,
+            "win": 0
+          },
+          "stop": {
+            "draw": 0,
+            "loss": 0,
+            "stop": 0,
+            "win": 0
+          },
+          "win": {
+            "draw": 0,
+            "loss": 0,
+            "stop": 0,
+            "win": 38
+          }
+        },
+        "win_delta_pp": {
+          "estimate_pct": 0.0,
+          "opening_95_pct": [
+            0.0,
+            0.0
+          ]
+        },
+        "wins_lost": 0
+      },
+      "wins": 38
+    }
+  }
+}

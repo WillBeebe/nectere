@@ -1,0 +1,723 @@
+package repair
+
+func TestSupplementC01(t *testing.T) {
+	for _, x := range []struct {
+		in string
+		n  int64
+	}{{" 15 ", 15}, {"2 b", 2}, {"17KB", 17 << 10}, {"3 MiB", 3 << 20}, {"1G", 1 << 30}, {" 8 gB ", 8 << 30}, {"9007199254740992K", math.MaxInt64}} {
+		n, off, ok := parseByteLimit(x.in)
+		if n != x.n || off || !ok {
+			t.Fatalf("amount %q", x.in)
+		}
+	}
+	for _, s := range []string{"MAX", "0", " none ", "Off"} {
+		if _, off, ok := parseByteLimit(s); !off || !ok {
+			t.Fatal(s)
+		}
+	}
+	for _, s := range []string{"", "-9m", "0MiB", "3.5G", "5L"} {
+		if _, _, ok := parseByteLimit(s); ok {
+			t.Fatal(s)
+		}
+	}
+}
+
+func TestSupplementC02(t *testing.T) {
+	for _, x := range []struct {
+		s string
+		w []string
+	}{
+		{"   \r\t ", nil},
+		{"   a\tb\rc   ", []string{"a", "b", "c"}},
+		{"\x60\x60 \"\" \"two\twords\" \x60a b\x60", []string{"", "", "two\twords", "a b"}},
+		{"\"a\\\\b\" \"a\\tb\" \x60a\\tb\x60 next", []string{"a\\b", "atb", "a\\tb", "next"}},
+	} {
+		v := splitGoModTokens(x.s)
+		if len(v) != len(x.w) {
+			t.Fatal(x.s, v)
+		}
+		for i := range v {
+			if v[i] != x.w[i] {
+				t.Fatal(x.s, i, v)
+			}
+		}
+	}
+}
+
+func TestSupplementC03(t *testing.T) {
+	for _, x := range [][2]string{{"", ""}, {"Already", "already"}, {"Foo2ABC9X", "foo2_abc9_x"}, {"HTTP2JSONValue", "http2_json_value"}, {"_TwoWords", "_TwoWords"}, {"A_Z", "a_z"}, {"zASCIIZone", "z_ascii_zone"}, {"plainKeyX", "plain_key_x"}} {
+		if v := camelOrPascalToSnake(x[0]); v != x[1] {
+			t.Fatal(x[0], v)
+		}
+	}
+}
+
+func TestSupplementC04(t *testing.T) {
+	for _, x := range [][2]string{{"---Z_0---", "Z_0"}, {" a!🐱b ", "a--b"}, {"π_π", "_"}, {"x--z", "x--z"}, {"   ", ""}} {
+		if v := SanitizeName(x[0]); v != x[1] {
+			t.Fatal(x[0], v)
+		}
+	}
+	for n := 58; n <= 63; n++ {
+		s := strings.Repeat("B", n)
+		for _, in := range []string{s, "?" + s + "-"} {
+			if v := SanitizeName(in); v != s[:min(60, n)] {
+				t.Fatal(n, v)
+			}
+		}
+	}
+}
+
+func TestSupplementC05(t *testing.T) {
+	type box = map[string]any
+	msg := func(v any) any { return box{"systemMessage": box{"systemMessage": v}} }
+	if extractHookAdditionalContext(nil) != "" {
+		t.Fatal("nil")
+	}
+	out := box{"hookSpecificOutput": box{"additionalContext": " \n "}, "injectSteps": []any{msg(" first "), msg(" "), 42, msg(9), box{"systemMessage": "malformed"}, msg("last")}}
+	if v := extractHookAdditionalContext(out); v != " first \n\nlast" {
+		t.Fatalf("fallback %q", v)
+	}
+	out["hookSpecificOutput"] = box{"additionalContext": "\tpreferred\n"}
+	if v := extractHookAdditionalContext(out); v != "\tpreferred\n" {
+		t.Fatalf("primary %q", v)
+	}
+}
+
+func TestSupplementC06(t *testing.T) {
+	for _, x := range []struct {
+		h  string
+		n  int64
+		ok bool
+	}{{" bytes 42-83/100 ", 42, true}, {"bytes 42-83/100", 43, false}, {"bytes 42-83/100", 41, false}, {"bytes 4000000001-4000000009/5000000000", 4000000001, true}, {"bits 5-8/20", 5, false}, {"bytes 10/12", 10, false}, {"bytes 7z-9/12", 7, false}, {"bytes -5/12", 0, false}} {
+		if (verifyContentRangeOffset(x.h, x.n) == nil) != x.ok {
+			t.Fatal(x)
+		}
+	}
+}
+
+func TestSupplementC07(t *testing.T) {
+	for _, x := range []struct {
+		h  string
+		ok bool
+	}{{"", false}, {"  GZIP  ", true}, {"gzip;q=0,gzip;q=1", false}, {"br;q=0, GzIp ; a=x; Q = 0.25, gzip;q=0", true}, {"gzip ; Q = -0.5", false}, {"compress, ungzip, br", false}, {"br;note=gzip", false}, {"gzip;q=0.0001", true}} {
+		if acceptsGzip(x.h) != x.ok {
+			t.Fatal(x.h)
+		}
+	}
+}
+
+func TestSupplementC08(t *testing.T) {
+	for _, in := range []string{"x¢猫🦊�z", "x\xff¢\xfe猫🦊�z"} {
+		clean := "x¢猫🦊�z"
+		for n := -2; n <= len(in)+2; n++ {
+			w := ""
+			for _, r := range clean {
+				if len(w)+utf8.RuneLen(r) > n {
+					break
+				}
+				w += string(r)
+			}
+			if v := truncateUTF8Valid(in, n); v != w {
+				t.Fatalf("budget %d gave %q, want %q", n, v, w)
+			}
+		}
+	}
+}
+
+func TestSupplementC09(t *testing.T) {
+	type entry = map[string]any
+	a, ok := normalizeRoleReqSlice([]string{" ", "peer", " \treviewer", "peer  "}).([]entry)
+	if !ok || len(a) != 3 {
+		t.Fatal("string slice", a)
+	}
+	for i, w := range []string{"peer", "reviewer", "peer"} {
+		if a[i]["role"] != w || a[i]["min_approvals"] != 1 {
+			t.Fatal(a)
+		}
+	}
+	b, ok := normalizeRoleReqSlice([]any{nil, "   ", " lead ", entry{"min_approvals": 3}, false}).([]any)
+	if !ok || len(b) != 4 || b[0] != nil || b[3] != false {
+		t.Fatal("mixed", b)
+	}
+	if x, ok := b[1].(entry); !ok || x["role"] != "lead" || x["min_approvals"] != 1 {
+		t.Fatal("converted role")
+	}
+	if x, ok := b[2].(entry); !ok || x["min_approvals"] != 3 {
+		t.Fatal("existing map")
+	}
+}
+
+func TestSupplementC10(t *testing.T) {
+	g := map[string][]string{"a": {"b", "f"}, "b": {"a", "c"}, "c": {"b", "d"}}
+	for n := 0; n <= 4; n++ {
+		for _, all := range []bool{false, true} {
+			labels := map[string]string{"a": "x", "f": "keep"}
+			v := expandUsageFrontier(labels, []string{"a"}, g, n, all)
+			seq := []string{"a", "b", "c", "d"}
+			w := seq[:min(n+1, len(seq))]
+			if !all {
+				w = w[min(n, len(w)):]
+			}
+			if !slices.Equal(v, w) || labels["f"] != "keep" || len(labels) != min(n+2, 5) {
+				t.Fatal(n, all, v, labels)
+			}
+			for _, key := range seq[:min(n+1, 4)] {
+				if labels[key] != "x" {
+					t.Fatal(key, labels)
+				}
+			}
+		}
+	}
+}
+
+func TestSupplementC11(t *testing.T) {
+	tags := []string{"other:x", " member: early ", "nexum-swarm: first", "Member:bad", "member:\tchosen name  ", "nexum-swarm:   ", "member:", "prenexum-swarm:ignored"}
+	if s, m := parseSwarmMemberTags(tags); s != "first" || m != "chosen name" {
+		t.Fatal(s, m)
+	}
+	if s, m := parseSwarmMemberTags([]string{"member:solo"}); s != "" || m != "solo" {
+		t.Fatal(s, m)
+	}
+}
+
+func TestSupplementC12(t *testing.T) {
+	for _, x := range []struct {
+		src, fm, body string
+		ok            bool
+	}{{"\xef\xbb\xbfPlain\r\n text ", "", "Plain\n text", false}, {"---\n a: 2 \n---\n body ", " a: 2 ", "body", true}, {"---\nkey\n--", "", "---\nkey\n--", false}, {"---\r\np: x\r\n---", "p: x", "", true}, {"abc\n---\nxyz", "", "abc\n---\nxyz", false}} {
+		a, b, k := splitMarkdownFrontmatter([]byte(x.src))
+		if a != x.fm || b != x.body || k != x.ok {
+			t.Fatal(x, a, b, k)
+		}
+	}
+}
+
+func TestSupplementC13(t *testing.T) {
+	id := "01234567-89AB-cdef-0123-Fedcba987654"
+	if validateBootID(id) != nil {
+		t.Fatal("mixed-case")
+	}
+	for i := range id {
+		b := []byte(id)
+		if b[i] == '-' {
+			b[i] = '0'
+		} else {
+			b[i] = 'g'
+		}
+		if validateBootID(string(b)) == nil {
+			t.Fatal("position", i)
+		}
+	}
+	if validateBootID("00000000-0000-0000-0000-000000000001") != nil || validateBootID(id+"0") == nil {
+		t.Fatal("length or final digit")
+	}
+}
+
+func TestSupplementC14(t *testing.T) {
+	if formatTimestampAny(nil, "  ", int64(0), -5.0, " \ttext\n ", int64(10)) != "text" {
+		t.Fatal("priority")
+	}
+	for _, v := range []any{float64(1700000000), int64(1700000000), float64(1700000000000), int64(1700000000000)} {
+		if got := formatTimestampAny(v, "unused"); got != "2023-11-14T22:13:20Z" {
+			t.Fatal(v, got)
+		}
+	}
+	if formatTimestampAny(int64(-1), 0.0, " ") != "" {
+		t.Fatal("missing")
+	}
+}
+
+func TestSupplementC15(t *testing.T) {
+	base := []string{"long=1", "A=x", "a=old", "raw", "=x", "Z=old=more", "short"}
+	over := []string{"LoNg=2", "=y", "A=", "a=final", "Z=3=4", "other"}
+	if v := mergeEnvSlice(base, over); strings.Join(v, "|") != "raw|=x|short|LoNg=2|=y|A=|a=final|Z=3=4|other" {
+		t.Fatal(v)
+	}
+	if v := mergeEnvSlice([]string{"X=", "Y=q"}, []string{"x=2"}); strings.Join(v, "|") != "Y=q|x=2" {
+		t.Fatal(v)
+	}
+}
+
+func TestSupplementC16(t *testing.T) {
+	line := func(pg, stamp string) string {
+		return "981 (process ) label) R 55 " + pg + " " + strings.Repeat("1 ", 16) + stamp + " 9123"
+	}
+	if pg, ts, e := parseLinuxProcStat(line("123", "8765432109")); e != nil || pg != 123 || ts != 8765432109 {
+		t.Fatal(pg, ts, e)
+	}
+	for _, s := range []string{line("x", "8"), line("40", "?"), "2 (name) T 7 9 " + strings.Repeat("1 ", 16)} {
+		if _, _, e := parseLinuxProcStat(s); e == nil {
+			t.Fatal(s)
+		}
+	}
+}
+
+func TestSupplementC17(t *testing.T) {
+	for _, x := range [][3]string{{"one/two", "   work/name/.git\t", "name"}, {"x/y/z/..", "elsewhere/meta", "y"}, {"./", "", ""}, {"", "", ""}, {"/", "", ""}, {"folder", "  ", "folder"}, {"x", "team/repo/.git/", "repo"}} {
+		if v := deriveWorkspaceRepoName(x[0], x[1]); v != x[2] {
+			t.Fatal(x, v)
+		}
+	}
+}
+
+func TestSupplementC18(t *testing.T) {
+	for _, x := range []struct {
+		obj map[string]any
+		w   string
+	}{
+		{map[string]any{"step": -27.75, "stepIndex": "late"}, "-27"},
+		{map[string]any{"step": false, "stepIndex": " \t005 ", "step_index": 99}, "005"},
+		{map[string]any{"step": "", "stepIndex": nil, "step_index": int64(5000000000)}, "5000000000"},
+		{map[string]any{"step": json.Number(" 42 ")}, "42"},
+		{map[string]any{"step": 0}, "0"},
+	} {
+		if v, k := stepIndexString(x.obj); !k || v != x.w {
+			t.Fatal(v, k)
+		}
+	}
+	if _, k := stepIndexString(map[string]any{"step": " ", "step_index": true}); k {
+		t.Fatal("absent")
+	}
+}
+
+func TestSupplementC19(t *testing.T) {
+	m := map[string]any{"a": -3.6, "b": int64(-1), "c": json.Number("5.2"), "d": " 09 ", "e": 12.9, "f": json.Number("19"), "g": int64(27)}
+	for _, x := range []struct {
+		k []string
+		w int64
+	}{{[]string{"a", "b", "c", "d", "e"}, 9}, {[]string{"n", "e", "f"}, 12}, {[]string{"a", "b", "c"}, 0}, {[]string{"f", "g"}, 19}, {[]string{"g", "a"}, 27}} {
+		if v := parseUsageInt(m, x.k...); v != x.w {
+			t.Fatal(x, v)
+		}
+	}
+}
+
+func TestSupplementC20(t *testing.T) {
+	for _, x := range [][2]string{{" Go1.0beta ", "go1.0"}, {"GO2.40", "go2.40"}, {" 1.33.11 ", "go1.33"}, {"go.8", ""}, {"Go2-8", ""}, {"go9.alpha", ""}, {"build1.2", ""}} {
+		if v := formatGoMinorToolTag(x[0]); v != x[1] {
+			t.Fatal(x, v)
+		}
+	}
+}
+
+func TestSupplementC21(t *testing.T) {
+	for _, x := range [][3]string{{" #  Title  \n\nBody\r\nNext\n", "Title", "Body\nNext"}, {"## Heading\nBody", "fallback", "## Heading\nBody"}, {"plain\r\n# later", "fallback", "plain\n# later"}, {"# One", "One", ""}, {" \n ", "fallback", ""}} {
+		h, r := extractMarkdownHeading(x[0], "fallback")
+		if h != x[1] || r != x[2] {
+			t.Fatal(x, h, r)
+		}
+	}
+}
+
+func TestSupplementC22(t *testing.T) {
+	v, e := validateFSQLevels([]int{4, 4, 4, 4, 4, 4, 4, 4})
+	if e != nil || len(v) != 8 {
+		t.Fatal(v, e)
+	}
+	for i, n := range v {
+		if n != 1<<(2*i) {
+			t.Fatal(v)
+		}
+	}
+	for _, x := range [][]int{{65537}, {9, 0}, {3, 4, -1}, {256, 255, 2}} {
+		if _, e := validateFSQLevels(x); e == nil {
+			t.Fatal(x)
+		}
+	}
+	if v, e := validateFSQLevels([]int{65536}); e != nil || len(v) != 1 || v[0] != 1 {
+		t.Fatal(v, e)
+	}
+}
+
+func TestSupplementC23(t *testing.T) {
+	base := []string{"left", "old", "right", "old"}
+	orig := slices.Clone(base)
+	for _, pair := range [][2]string{{"old", "left"}, {"old", ""}, {"", "free"}, {"old", "old"}, {"absent", "free"}} {
+		if v, k := replaceWitnessInSlice(base, pair[0], pair[1]); k || !slices.Equal(v, orig) || !slices.Equal(base, orig) {
+			t.Fatal(pair)
+		}
+	}
+	v, k := replaceWitnessInSlice(base, "old", "new")
+	if !k || !slices.Equal(v, []string{"left", "new", "right", "new"}) || !slices.Equal(base, orig) {
+		t.Fatal(v, base)
+	}
+	v[0] = "changed"
+	if !slices.Equal(base, orig) {
+		t.Fatal("alias")
+	}
+}
+
+func TestSupplementC24(t *testing.T) {
+	nodes := [3]string{"p", "q", "r"}
+	for mask := 0; mask < 64; mask++ {
+		g := map[string][]string{}
+		var edge [3][3]bool
+		bit := 0
+		for i, a := range nodes {
+			for j, b := range nodes {
+				if i == j {
+					continue
+				}
+				if mask&(1<<bit) != 0 {
+					edge[i][j] = true
+					g[a] = append(g[a], b)
+				}
+				bit++
+			}
+		}
+		for i, a := range nodes {
+			for j, b := range nodes {
+				w := i != j && (edge[i][j] || edge[i][3-i-j] && edge[3-i-j][j])
+				if jevTaskDepsReachable(g, a, b) != w {
+					t.Fatal(mask, a, b, w)
+				}
+			}
+		}
+	}
+	g := map[string][]string{"": {"x"}, "x": {""}}
+	if jevTaskDepsReachable(g, "", "x") || jevTaskDepsReachable(g, "x", "") {
+		t.Fatal("blank endpoint")
+	}
+}
+
+func TestSupplementC25(t *testing.T) {
+	for _, x := range []struct {
+		h string
+		w bool
+	}{{"  ", true}, {"text/*, application/*; q=0.1", true}, {"text/*,image/png", false}, {" APPLICATION/JSON ;charset=utf-8", true}, {"application/jsonl", false}, {"text/plain, */*;q=1", true}, {"application/xml,application/json", true}} {
+		if acceptHeaderAllows(x.h, "application/json") != x.w {
+			t.Fatal(x)
+		}
+	}
+}
+
+func TestSupplementC26(t *testing.T) {
+	for _, x := range [][2]string{{"mcp_server_nex_action", "nex_action"}, {"mcp_nectere_tool", "tool"}, {"client_nectere_nex_run", "nex_run"}, {"client-nectere_nex_run", "nex_run"}, {" nectere_nex_read ", "nex_read"}, {"  nex_plain ", "nex_plain"}, {"other_tool", "other_tool"}} {
+		if v := NormalizeToolName(x[0]); v != x[1] {
+			t.Fatal(x, v)
+		}
+	}
+}
+
+func TestSupplementC27(t *testing.T) {
+	for _, x := range [][3]string{{"a@b@MED", "a@b", "medium"}, {"  model : MeD ", "model", "medium"}, {"m:foo:HIGH", "m:foo", "high"}, {"x:low@fast", "x:low", "fast"}, {" m:other ", "m:other", ""}, {"x@minimal", "x", "minimal"}, {"plain", "plain", ""}} {
+		a, b := splitColonOrAtEffort(x[0])
+		if a != x[1] || b != x[2] {
+			t.Fatal(x, a, b)
+		}
+	}
+}
+
+func TestSupplementC28(t *testing.T) {
+	for _, s := range []string{"mODEL_a/x", "x/alpha/MoDeL_tag", "a\tb/c", " p/q r ", "/x", "x/", "/", "alone"} {
+		if _, _, k := splitOpenCodeModelID(s); k {
+			t.Fatal(s)
+		}
+	}
+	p, m, k := splitOpenCodeModelID("\t Vendor/Family/Size \n")
+	if !k || p != "Vendor" || m != "Family/Size" {
+		t.Fatal(p, m, k)
+	}
+}
+
+func TestSupplementC29(t *testing.T) {
+	for i := 0; i < 128; i++ {
+		w := string(rune(i))
+		switch i {
+		case 9:
+			w = "\\t"
+		case 10:
+			w = "\\n"
+		case 13:
+			w = "\\r"
+		case 34:
+			w = "\\\""
+		case 92:
+			w = "\\\\"
+		default:
+			if i < 32 || i == 127 {
+				w = fmt.Sprintf("\\u%04X", i)
+			}
+		}
+		if s := formatTOMLBasicString("猫" + string(rune(i)) + "Z"); s != "\"猫"+w+"Z\"" {
+			t.Fatal(i, s)
+		}
+	}
+	if formatTOMLBasicString("") != "\"\"" {
+		t.Fatal("empty")
+	}
+}
+
+func TestSupplementC30(t *testing.T) {
+	for _, x := range []struct {
+		s string
+		w bool
+	}{
+		{"\t/* Code generated by tool */\npackage demo", true}, {"// nothing\n package demo\n// Code generated", false},
+		{"not comment Code generated", false}, {"// code generation", false},
+		{strings.Repeat("\n", 3000) + "// Code generated by example\n", true},
+		{strings.Repeat("\n", 4096) + "// Code generated by example\n", false},
+	} {
+		if hasGeneratedFileHeader([]byte(x.s)) != x.w {
+			t.Fatal(len(x.s), x.w)
+		}
+	}
+}
+
+func TestSupplementC31(t *testing.T) {
+	for _, s := range []string{"/lib/mod", "../foo", "./local", "..\\path", ".\\path", "z:/root", "A:\\project", "C:"} {
+		if !isLocalGoModReplaceTarget(s) {
+			t.Fatal(s)
+		}
+	}
+	for _, s := range []string{"", "example.org/pkg", "3:lib", "a/b", "v1.2.3"} {
+		if isLocalGoModReplaceTarget(s) {
+			t.Fatal(s)
+		}
+	}
+}
+
+func TestSupplementC32(t *testing.T) {
+	v := TokenizeModelText(" Å3+猫６ / X_high , Å3 ")
+	if len(v) != 5 || !v["å3"] || !v["猫６"] || !v["x"] || !v["high"] || !v["xhigh"] {
+		t.Fatal(v)
+	}
+	if TokenizeModelText("high+x")["xhigh"] || TokenizeModelText("X m high")["xhigh"] || TokenizeModelText(" \n") != nil {
+		t.Fatal("adjacency or blank")
+	}
+}
+
+func TestSupplementC33(t *testing.T) {
+	for _, x := range []struct {
+		s string
+		v [3]int
+	}{{" go3.4.15beta2 ", [3]int{3, 4, 15}}, {"go1.0", [3]int{1, 0, 0}}, {"2.12a.7.9", [3]int{2, 12, 7}}, {"10..20", [3]int{10, 0, 20}}, {"go", [3]int{}}} {
+		if v := parseGoVerNums(x.s); v != x.v {
+			t.Fatal(x.s, v)
+		}
+	}
+}
+
+func TestSupplementC34(t *testing.T) {
+	a, e := parseIntCSV(" -8,\t +2 ,, 0, 09, -8,")
+	if e != nil || len(a) != 5 || a[0] != -8 || a[1] != 2 || a[2] != 0 || a[3] != 9 || a[4] != -8 {
+		t.Fatal(a, e)
+	}
+	for _, s := range []string{"bad", "1,2,4.1", "1,0x10,4", "1,2,9223372036854775808"} {
+		if v, e := parseIntCSV(s); v != nil || e == nil {
+			t.Fatal(s, v, e)
+		}
+	}
+	if v, e := parseIntCSV(" \t "); v != nil || e != nil {
+		t.Fatal(v, e)
+	}
+}
+
+func TestSupplementC35(t *testing.T) {
+	for _, x := range []struct{ in, w []string }{{[]string{"single", "plain.txt"}, []string{"out"}}, {[]string{"z/nested/p", "a/../b/f", "a/q", "z/x", "top", "a/y"}, []string{"a", "b", "z"}}, {nil, []string{"out"}}} {
+		if v := deriveWriteDirs(x.in); !slices.Equal(v, x.w) {
+			t.Fatal(x.in, v)
+		}
+	}
+}
+
+func TestSupplementC36(t *testing.T) {
+	for _, x := range []struct {
+		s string
+		n int
+		w string
+	}{{"hello", 0, "none"}, {"---", 3, "none"}, {"-a-b", 3, "a"}, {"a🐱b", 6, "a----b"}, {"A_0.Z-!", 6, "A_0.Z"}, {"a/b.c", 5, "a-b.c"}, {"abcd", 2, "ab"}} {
+		if v := sanitizePacketMeshStreamPart(x.s, "none", x.n); v != x.w {
+			t.Fatal(x, v)
+		}
+	}
+}
+
+func TestSupplementC37(t *testing.T) {
+	for _, x := range [][2]string{{" fari 2 \r\n  #  title \r\n#detail\r\ncode\n# later", "title\ndetail"}, {"#only\n\n# next", "only"}, {"code\n#later", ""}, {"# outer\n# inner\n# end", "outer\ninner\nend"}, {"fari 2\n\n# late", ""}, {"# standalone", "standalone"}} {
+		if v := extractHeaderComment(x[0]); v != x[1] {
+			t.Fatal(x, v)
+		}
+	}
+}
+
+func TestSupplementC38(t *testing.T) {
+	for _, x := range []struct {
+		s string
+		n int
+		w string
+	}{{"  α\tβ\x1fγ\x7f δ ", 0, "α β γ δ"}, {"🦊🐱abcd", 1, "🦊"}, {"🦊🐱abcd", 3, "🦊🐱a"}, {"🦊🐱abcd", 4, "🦊..."}, {"🦊🐱abcd", 6, "🦊🐱abcd"}, {"a  b\tc", 5, "a b c"}, {"!~!", 0, "!~!"}} {
+		if v := sanitizeInlineSummary(x.s, x.n); v != x.w {
+			t.Fatal(x, v)
+		}
+	}
+}
+
+func TestSupplementC39(t *testing.T) {
+	v := normalizeUniquePaths([]string{" d/x/../a ", "./z", "./b//c", "b/c ", "d/a/", "z", "", "  "})
+	if len(v) != 3 || v[0] != "b/c" || v[1] != "d/a" || v[2] != "z" {
+		t.Fatal(v)
+	}
+	if normalizeUniquePaths(nil) != nil {
+		t.Fatal("nil")
+	}
+}
+
+func TestSupplementC40(t *testing.T) {
+	v := filterOutExcludedSyncPaths([]string{"pkg", "pkg2", "a/pkg", "pkg/b/c", "other/y", "other", "zz", "pkg2", "pkg/sub", "zz/child"}, []string{"pkg", "other"})
+	if strings.Join(v, "|") != "pkg2|a/pkg|zz|pkg2|zz/child" {
+		t.Fatal(v)
+	}
+	if v := filterOutExcludedSyncPaths([]string{"a", "a/file"}, nil); strings.Join(v, ",") != "a,a/file" {
+		t.Fatal(v)
+	}
+}
+
+func TestSupplementC41(t *testing.T) {
+	for _, x := range []struct {
+		s   string
+		sec int64
+		ns  int
+	}{{" 3000000001 ", 3000000001, 0}, {"12.875", 12, 875000000}, {"0.0000000014", 0, 1}, {"4.9999999999", 5, 0}, {"5e-1", 0, 500000000}} {
+		v, k := parseUnixSeconds(json.RawMessage(x.s))
+		if !k || v.Unix() != x.sec || v.Nanosecond() != x.ns || v.Location() != time.UTC {
+			t.Fatal(x, v, k)
+		}
+	}
+	for _, s := range []string{"null", "\"1\"", "-1.25", "0.0", "NaN", "-Inf", "+Inf", "bad"} {
+		if _, k := parseUnixSeconds(json.RawMessage(s)); k {
+			t.Fatal(s)
+		}
+	}
+}
+
+func TestSupplementC42(t *testing.T) {
+	for _, x := range []struct {
+		raw any
+		w   float64
+	}{{int(-4), -4}, {int8(-9), -9}, {int16(-19), -19}, {int32(-29), -29}, {int64(-49), -49}, {uint(7), 7}, {uint8(8), 8}, {uint16(16), 16}, {uint32(32), 32}, {uint64(64), 64}, {float32(2.25), 2.25}, {-.75, -.75}, {json.Number("-125e-2"), -1.25}} {
+		if v, e := parseStrictFiniteFloat(x.raw); e != nil || v != x.w {
+			t.Fatal(x, v, e)
+		}
+	}
+	for _, x := range []any{true, "5", nil, math.Inf(1), math.Inf(-1), math.NaN(), json.Number("invalid")} {
+		if _, e := parseStrictFiniteFloat(x); e == nil {
+			t.Fatal(x)
+		}
+	}
+}
+
+func TestSupplementC43(t *testing.T) {
+	for _, x := range []struct {
+		raw any
+		w   int
+	}{{int64(math.MinInt), math.MinInt}, {int64(math.MaxInt), math.MaxInt}, {uint64(math.MaxInt), math.MaxInt}, {float32(-4), -4}, {17.0, 17}, {json.Number("-2.0"), -2}, {json.Number("34"), 34}, {int8(-1), -1}, {uint16(14), 14}} {
+		if v, e := parseStrictInt(x.raw); e != nil || v != x.w {
+			t.Fatal(x, v, e)
+		}
+	}
+	for _, x := range []any{"7", nil, float32(-2.75), -2.75, math.Inf(1), math.NaN(), uint64(math.MaxUint64), json.Number("0.125")} {
+		if _, e := parseStrictInt(x); e == nil {
+			t.Fatal(x)
+		}
+	}
+}
+
+func TestSupplementC44(t *testing.T) {
+	fence := strings.Repeat("\x60", 3)
+	for _, s := range []string{"  {\"timeout\":4} \n", "Intro " + fence + "json\n {\"timeout\":4} \n" + fence + "\npost", "Narrative {\"timeout\":4} and more"} {
+		v, k, e := extractJSONSpecFromText(s)
+		var x struct{ Timeout int }
+		if e != nil || !k || json.Unmarshal(v, &x) != nil || x.Timeout != 4 {
+			t.Fatal(s, k, e)
+		}
+	}
+	for _, s := range []string{"{no}", fence + "json {", fence + "json\nbad\n" + fence} {
+		if _, k, e := extractJSONSpecFromText(s); !k || e == nil {
+			t.Fatal(s, k, e)
+		}
+	}
+	if _, k, e := extractJSONSpecFromText("no spec here"); k || e != nil {
+		t.Fatal("plain text")
+	}
+}
+
+func TestSupplementC45(t *testing.T) {
+	r, a, l, h, v, e := parseMulticallArgs([]string{"--role=writer", "--list-roles", "-h", "--version", "--", "--role=other", "tail"})
+	if e != nil || r != "writer" || !l || !h || !v || strings.Join(a, ",") != "-h,--version,--,--role=other,tail" {
+		t.Fatal(r, a, l, h, v, e)
+	}
+	r, a, l, h, v, e = parseMulticallArgs([]string{"-role", "agent", "aa", "bb", "--", "--help", "--version"})
+	if e != nil || r != "agent" || l || h || v || strings.Join(a, ",") != "aa,bb,--,--help,--version" {
+		t.Fatal(r, a, l, h, v, e)
+	}
+	if _, _, _, _, _, e := parseMulticallArgs([]string{"--role"}); e == nil {
+		t.Fatal("missing role")
+	}
+}
+
+func TestSupplementC46(t *testing.T) {
+	in := map[string]string{"\nA\t": "  one  two  ", " B": "\n\n", "  ": "drop"}
+	out := trimStringMap(in)
+	b, ok := out["B"]
+	if len(out) != 2 || out["A"] != "one  two" || !ok || b != "" {
+		t.Fatal(out)
+	}
+	out["B"] = "different"
+	if len(in) != 3 || in[" B"] != "\n\n" || in["\nA\t"] != "  one  two  " {
+		t.Fatal("mutation")
+	}
+	if trimStringMap(nil) != nil || trimStringMap(map[string]string{" ": "a"}) != nil {
+		t.Fatal("blank")
+	}
+}
+
+func TestSupplementC47(t *testing.T) {
+	for _, x := range [][2]string{{"  host.test:8080/a/b///  ", "http://host.test:8080/a/b"}, {"https://example.test/a/?k=v#part", "https://example.test/a"}, {"http://guest@host.test/abc/def//", "http://host.test/abc/def"}, {"https://example.test///", "https://example.test"}, {"\t", ""}} {
+		if v := normalizeLSBaseURL(x[0]); v != x[1] {
+			t.Fatal(x, v)
+		}
+	}
+}
+
+func TestSupplementC48(t *testing.T) {
+	type obj = map[string]any
+	data := obj{"a": " ", "b": " local  value ", "child": obj{"a": "nested"}}
+	if v := extractSpecString(data, 0, "a", "b"); v != "local  value" {
+		t.Fatal(v)
+	}
+	data = obj{"b": "second", "a": " first "}
+	if v := extractSpecString(data, 0, "a", "b"); v != "first" {
+		t.Fatal(v)
+	}
+	for depth := 1; depth <= 7; depth++ {
+		data = obj{"child": data}
+		want := "first"
+		if depth > 6 {
+			want = ""
+		}
+		if v := extractSpecString(data, 0, "a", "b"); v != want {
+			t.Fatal(depth, v)
+		}
+	}
+}
+
+func TestSupplementC49(t *testing.T) {
+	q := strings.Repeat("\"", 3)
+	for _, x := range [][2]string{{"x\ry\r\nz", "x\ny\nz\n"}, {"a\"\"b", "a\"\"b\n"}, {"a" + q + q + "b", "a\"\"\\\"\"\"\\\"b\n"}, {"雪\t\\\x0e\x7f", "雪\t\\\\\\u000E\\u007F\n"}, {"a\"", "a\"\n\\\n"}} {
+		if v := formatTOMLMultilineBasicString(x[0]); v != q+"\n"+x[1]+q {
+			t.Fatalf("input %q got %q", x[0], v)
+		}
+	}
+}
+
+func TestSupplementC50(t *testing.T) {
+	v := resolveUniqueStrings([]string{"Beta", "z", "  α  ", " \t", "Alpha", "Alpha ", "alpha", "\nBeta", " α "})
+	if len(v) != 5 || strings.Join(v, ",") != "Alpha,Beta,alpha,z,α" {
+		t.Fatal(v)
+	}
+	if resolveUniqueStrings(nil) != nil || resolveUniqueStrings([]string{}) != nil {
+		t.Fatal("empty")
+	}
+}

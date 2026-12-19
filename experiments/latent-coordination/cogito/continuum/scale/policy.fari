@@ -1,0 +1,7 @@
+fari 4
+type Score = Range<0,1000>
+
+# Eligibility for a read-only preview. This never authorizes a write.
+export refrain preview(complete: Bool, score: Score) -> Bool ! {}
+    return complete and score >= 800
+end

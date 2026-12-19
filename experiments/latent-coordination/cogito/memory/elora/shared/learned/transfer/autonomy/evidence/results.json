@@ -1,0 +1,1574 @@
+{
+  "checkers": {
+    "mixed": {
+      "arms": {
+        "adapt": {
+          "called_pct": 0.0,
+          "calls": 0,
+          "disagreements": 82900,
+          "draws": 694,
+          "extended_pct": 24.49836736765527,
+          "forcing": 51210,
+          "losses": 81,
+          "mean_plies": 67.0073,
+          "mean_visits": 906.6664,
+          "planning": 0,
+          "points": 9572.0,
+          "score_pct": 95.72,
+          "stops": 0,
+          "sum_visits": 9066664,
+          "three": 6711,
+          "turns_logged": 236428,
+          "wins": 9225
+        },
+        "ask": {
+          "called_pct": 34.56689277977057,
+          "calls": 38932,
+          "disagreements": 112628,
+          "draws": 1772,
+          "extended_pct": 0.0,
+          "forcing": 0,
+          "losses": 825,
+          "mean_plies": 82.9717,
+          "mean_visits": 893.9194,
+          "planning": 94693,
+          "points": 8289.0,
+          "score_pct": 82.89,
+          "stops": 0,
+          "sum_visits": 8939194,
+          "three": 0,
+          "turns_logged": 112628,
+          "wins": 7403
+        },
+        "coin": {
+          "called_pct": 30.34663120567376,
+          "calls": 34231,
+          "disagreements": 112800,
+          "draws": 1800,
+          "extended_pct": 0.0,
+          "forcing": 0,
+          "losses": 883,
+          "mean_plies": 82.8263,
+          "mean_visits": 892.1135,
+          "planning": 94634,
+          "points": 8217.0,
+          "score_pct": 82.17,
+          "stops": 0,
+          "sum_visits": 8921135,
+          "three": 0,
+          "turns_logged": 112800,
+          "wins": 7317
+        },
+        "force": {
+          "called_pct": null,
+          "calls": 0,
+          "disagreements": 0,
+          "draws": 409,
+          "extended_pct": null,
+          "forcing": 0,
+          "losses": 38,
+          "mean_plies": 62.1444,
+          "mean_visits": 804.4197,
+          "planning": 0,
+          "points": 9757.5,
+          "score_pct": 97.575,
+          "stops": 0,
+          "sum_visits": 8044197,
+          "three": 0,
+          "turns_logged": 0,
+          "wins": 9553
+        },
+        "home": {
+          "called_pct": 0.0,
+          "calls": 0,
+          "disagreements": 113031,
+          "draws": 1830,
+          "extended_pct": 0.0,
+          "forcing": 0,
+          "losses": 800,
+          "mean_plies": 82.9754,
+          "mean_visits": 895.1311,
+          "planning": 95392,
+          "points": 8285.0,
+          "score_pct": 82.85,
+          "stops": 0,
+          "sum_visits": 8951311,
+          "three": 0,
+          "turns_logged": 113031,
+          "wins": 7370
+        },
+        "lottery": {
+          "called_pct": 0.0,
+          "calls": 0,
+          "disagreements": 86312,
+          "draws": 706,
+          "extended_pct": 26.536641148629332,
+          "forcing": 53278,
+          "losses": 73,
+          "mean_plies": 70.1449,
+          "mean_visits": 1083.6302,
+          "planning": 0,
+          "points": 9574.0,
+          "score_pct": 95.74000000000001,
+          "stops": 0,
+          "sum_visits": 10836302,
+          "three": 13554,
+          "turns_logged": 251848,
+          "wins": 9221
+        },
+        "more": {
+          "called_pct": 0.0,
+          "calls": 0,
+          "disagreements": 113030,
+          "draws": 1861,
+          "extended_pct": 0.0,
+          "forcing": 0,
+          "losses": 717,
+          "mean_plies": 82.8466,
+          "mean_visits": 894.4871,
+          "planning": 96901,
+          "points": 8352.5,
+          "score_pct": 83.525,
+          "stops": 0,
+          "sum_visits": 8944871,
+          "three": 0,
+          "turns_logged": 113030,
+          "wins": 7422
+        },
+        "order": {
+          "called_pct": null,
+          "calls": 0,
+          "disagreements": 0,
+          "draws": 2319,
+          "extended_pct": null,
+          "forcing": 0,
+          "losses": 133,
+          "mean_plies": 78.744,
+          "mean_visits": 710.5715,
+          "planning": 0,
+          "points": 8707.5,
+          "score_pct": 87.075,
+          "stops": 0,
+          "sum_visits": 7105715,
+          "three": 0,
+          "turns_logged": 0,
+          "wins": 7548
+        },
+        "plan": {
+          "called_pct": 0.0,
+          "calls": 0,
+          "disagreements": 113125,
+          "draws": 2319,
+          "extended_pct": 0.0,
+          "forcing": 0,
+          "losses": 133,
+          "mean_plies": 78.744,
+          "mean_visits": 844.3698,
+          "planning": 113125,
+          "points": 8707.5,
+          "score_pct": 87.075,
+          "stops": 0,
+          "sum_visits": 8443698,
+          "three": 0,
+          "turns_logged": 113125,
+          "wins": 7548
+        },
+        "three": {
+          "called_pct": null,
+          "calls": 0,
+          "disagreements": 0,
+          "draws": 49,
+          "extended_pct": null,
+          "forcing": 0,
+          "losses": 38,
+          "mean_plies": 59.5315,
+          "mean_visits": 2192.1409,
+          "planning": 0,
+          "points": 9937.5,
+          "score_pct": 99.375,
+          "stops": 0,
+          "sum_visits": 21921409,
+          "three": 0,
+          "turns_logged": 0,
+          "wins": 9913
+        },
+        "trust": {
+          "called_pct": 100.0,
+          "calls": 111730,
+          "disagreements": 111730,
+          "draws": 1665,
+          "extended_pct": 0.0,
+          "forcing": 0,
+          "losses": 1102,
+          "mean_plies": 82.6085,
+          "mean_visits": 886.8119,
+          "planning": 92306,
+          "points": 8065.5,
+          "score_pct": 80.655,
+          "stops": 0,
+          "sum_visits": 8868119,
+          "three": 0,
+          "turns_logged": 111730,
+          "wins": 7233
+        }
+      },
+      "effects": {
+        "adapt_vs_lottery": {
+          "better": 636,
+          "interval_pp": [
+            -0.6020267380668735,
+            0.5620267380668734
+          ],
+          "pp": -0.02,
+          "worse": 633
+        },
+        "adapt_vs_plan": {
+          "better": 1864,
+          "interval_pp": [
+            7.902118927918168,
+            9.38788107208183
+          ],
+          "pp": 8.645,
+          "worse": 409
+        },
+        "ask_vs_coin": {
+          "better": 299,
+          "interval_pp": [
+            0.2803799345339295,
+            1.1596200654660704
+          ],
+          "pp": 0.72,
+          "worse": 193
+        },
+        "ask_vs_home": {
+          "better": 219,
+          "interval_pp": [
+            -0.35502493609901137,
+            0.43502493609901133
+          ],
+          "pp": 0.04,
+          "worse": 199
+        },
+        "ask_vs_more": {
+          "better": 367,
+          "interval_pp": [
+            -1.1725104898560965,
+            -0.09748951014390339
+          ],
+          "pp": -0.635,
+          "worse": 425
+        },
+        "ask_vs_trust": {
+          "better": 481,
+          "interval_pp": [
+            1.7001834960114004,
+            2.7698165039885994
+          ],
+          "pp": 2.235,
+          "worse": 212
+        },
+        "force_vs_plan": {
+          "better": 1999,
+          "interval_pp": [
+            9.79130228553346,
+            11.20869771446654
+          ],
+          "pp": 10.5,
+          "worse": 239
+        },
+        "three_vs_plan": {
+          "better": 2133,
+          "interval_pp": [
+            11.636493158840354,
+            12.963506841159647
+          ],
+          "pp": 12.3,
+          "worse": 53
+        }
+      },
+      "seeds": 5000
+    },
+    "planner": {
+      "arms": {
+        "adapt": {
+          "called_pct": 0.0,
+          "calls": 0,
+          "disagreements": 181975,
+          "draws": 5809,
+          "extended_pct": 27.258558570715316,
+          "forcing": 92268,
+          "losses": 735,
+          "mean_plies": 105.4217,
+          "mean_visits": 1824.4526,
+          "planning": 0,
+          "points": 6360.5,
+          "score_pct": 63.605000000000004,
+          "stops": 0,
+          "sum_visits": 18244526,
+          "three": 28935,
+          "turns_logged": 444642,
+          "wins": 3456
+        },
+        "ask": {
+          "called_pct": 28.587336596912152,
+          "calls": 53141,
+          "disagreements": 185890,
+          "draws": 5674,
+          "extended_pct": 0.0,
+          "forcing": 0,
+          "losses": 3717,
+          "mean_plies": 104.8115,
+          "mean_visits": 1251.5126,
+          "planning": 157011,
+          "points": 3446.0,
+          "score_pct": 34.46,
+          "stops": 0,
+          "sum_visits": 12515126,
+          "three": 0,
+          "turns_logged": 185890,
+          "wins": 609
+        },
+        "coin": {
+          "called_pct": 30.665566257995156,
+          "calls": 56478,
+          "disagreements": 184174,
+          "draws": 5485,
+          "extended_pct": 0.0,
+          "forcing": 0,
+          "losses": 3921,
+          "mean_plies": 104.1699,
+          "mean_visits": 1241.7993,
+          "planning": 154391,
+          "points": 3336.5,
+          "score_pct": 33.365,
+          "stops": 0,
+          "sum_visits": 12417993,
+          "three": 0,
+          "turns_logged": 184174,
+          "wins": 594
+        },
+        "force": {
+          "called_pct": null,
+          "calls": 0,
+          "disagreements": 0,
+          "draws": 4609,
+          "extended_pct": null,
+          "forcing": 0,
+          "losses": 407,
+          "mean_plies": 100.594,
+          "mean_visits": 1564.7911,
+          "planning": 0,
+          "points": 7288.5,
+          "score_pct": 72.885,
+          "stops": 0,
+          "sum_visits": 15647911,
+          "three": 0,
+          "turns_logged": 0,
+          "wins": 4984
+        },
+        "home": {
+          "called_pct": 0.0,
+          "calls": 0,
+          "disagreements": 185773,
+          "draws": 5651,
+          "extended_pct": 0.0,
+          "forcing": 0,
+          "losses": 3764,
+          "mean_plies": 104.6614,
+          "mean_visits": 1249.5612,
+          "planning": 156591,
+          "points": 3410.5,
+          "score_pct": 34.105000000000004,
+          "stops": 0,
+          "sum_visits": 12495612,
+          "three": 0,
+          "turns_logged": 185773,
+          "wins": 585
+        },
+        "lottery": {
+          "called_pct": 0.0,
+          "calls": 0,
+          "disagreements": 199755,
+          "draws": 5944,
+          "extended_pct": 26.607741724521574,
+          "forcing": 106409,
+          "losses": 776,
+          "mean_plies": 116.9661,
+          "mean_visits": 2253.5801,
+          "planning": 0,
+          "points": 6252.0,
+          "score_pct": 62.519999999999996,
+          "stops": 0,
+          "sum_visits": 22535801,
+          "three": 27040,
+          "turns_logged": 501542,
+          "wins": 3280
+        },
+        "more": {
+          "called_pct": 0.0,
+          "calls": 0,
+          "disagreements": 189291,
+          "draws": 5801,
+          "extended_pct": 0.0,
+          "forcing": 0,
+          "losses": 3562,
+          "mean_plies": 105.6298,
+          "mean_visits": 1264.0848,
+          "planning": 162347,
+          "points": 3537.5,
+          "score_pct": 35.375,
+          "stops": 0,
+          "sum_visits": 12640848,
+          "three": 0,
+          "turns_logged": 189291,
+          "wins": 637
+        },
+        "order": {
+          "called_pct": null,
+          "calls": 0,
+          "disagreements": 0,
+          "draws": 7574,
+          "extended_pct": null,
+          "forcing": 0,
+          "losses": 1213,
+          "mean_plies": 103.1954,
+          "mean_visits": 1030.5474,
+          "planning": 0,
+          "points": 5000.0,
+          "score_pct": 50.0,
+          "stops": 0,
+          "sum_visits": 10305474,
+          "three": 0,
+          "turns_logged": 0,
+          "wins": 1213
+        },
+        "plan": {
+          "called_pct": 0.0,
+          "calls": 0,
+          "disagreements": 206905,
+          "draws": 7574,
+          "extended_pct": 0.0,
+          "forcing": 0,
+          "losses": 1213,
+          "mean_plies": 103.1954,
+          "mean_visits": 1230.9464,
+          "planning": 206905,
+          "points": 5000.0,
+          "score_pct": 50.0,
+          "stops": 0,
+          "sum_visits": 12309464,
+          "three": 0,
+          "turns_logged": 206905,
+          "wins": 1213
+        },
+        "three": {
+          "called_pct": null,
+          "calls": 0,
+          "disagreements": 0,
+          "draws": 2606,
+          "extended_pct": null,
+          "forcing": 0,
+          "losses": 371,
+          "mean_plies": 100.8028,
+          "mean_visits": 5031.6816,
+          "planning": 0,
+          "points": 8326.0,
+          "score_pct": 83.26,
+          "stops": 0,
+          "sum_visits": 50316816,
+          "three": 0,
+          "turns_logged": 0,
+          "wins": 7023
+        },
+        "trust": {
+          "called_pct": 100.0,
+          "calls": 180166,
+          "disagreements": 180166,
+          "draws": 5215,
+          "extended_pct": 0.0,
+          "forcing": 0,
+          "losses": 4194,
+          "mean_plies": 102.5575,
+          "mean_visits": 1218.5057,
+          "planning": 149364,
+          "points": 3198.5,
+          "score_pct": 31.985000000000003,
+          "stops": 0,
+          "sum_visits": 12185057,
+          "three": 0,
+          "turns_logged": 180166,
+          "wins": 591
+        }
+      },
+      "effects": {
+        "adapt_vs_lottery": {
+          "better": 1698,
+          "interval_pp": [
+            -0.02928472002781124,
+            2.199284720027811
+          ],
+          "pp": 1.085,
+          "worse": 1540
+        },
+        "adapt_vs_plan": {
+          "better": 2603,
+          "interval_pp": [
+            12.81342767219285,
+            14.396572327807151
+          ],
+          "pp": 13.605,
+          "worse": 400
+        },
+        "ask_vs_coin": {
+          "better": 406,
+          "interval_pp": [
+            0.7220767597096827,
+            1.4679232402903173
+          ],
+          "pp": 1.095,
+          "worse": 206
+        },
+        "ask_vs_home": {
+          "better": 227,
+          "interval_pp": [
+            0.06130688818294411,
+            0.648693111817056
+          ],
+          "pp": 0.35500000000000004,
+          "worse": 160
+        },
+        "ask_vs_more": {
+          "better": 469,
+          "interval_pp": [
+            -1.430643684031693,
+            -0.3993563159683071
+          ],
+          "pp": -0.915,
+          "worse": 626
+        },
+        "ask_vs_trust": {
+          "better": 721,
+          "interval_pp": [
+            2.0076813749276967,
+            2.9423186250723035
+          ],
+          "pp": 2.475,
+          "worse": 260
+        },
+        "force_vs_plan": {
+          "better": 3545,
+          "interval_pp": [
+            22.090586882258147,
+            23.67941311774185
+          ],
+          "pp": 22.884999999999998,
+          "worse": 183
+        },
+        "three_vs_plan": {
+          "better": 4305,
+          "interval_pp": [
+            32.50002194997006,
+            34.019978050029934
+          ],
+          "pp": 33.26,
+          "worse": 99
+        }
+      },
+      "seeds": 5000
+    },
+    "vs_combo": {
+      "arms": {
+        "four": {
+          "called_pct": null,
+          "calls": 0,
+          "disagreements": 0,
+          "draws": 1256,
+          "extended_pct": null,
+          "forcing": 0,
+          "losses": 433,
+          "mean_plies": 114.441,
+          "mean_visits": 14909.665,
+          "planning": 0,
+          "points": 939.0,
+          "score_pct": 46.949999999999996,
+          "stops": 0,
+          "sum_visits": 29819330,
+          "three": 0,
+          "turns_logged": 0,
+          "wins": 311
+        }
+      },
+      "effects": {
+        "four_vs_even": {
+          "better": 215,
+          "interval_pp": [
+            -4.891156771776444,
+            -1.2088432282235553
+          ],
+          "pp": -3.05,
+          "worse": 311
+        }
+      },
+      "seeds": 1000
+    },
+    "vs_force": {
+      "arms": {
+        "combo": {
+          "called_pct": null,
+          "calls": 0,
+          "disagreements": 0,
+          "draws": 830,
+          "extended_pct": null,
+          "forcing": 0,
+          "losses": 137,
+          "mean_plies": 108.2665,
+          "mean_visits": 6642.6175,
+          "planning": 0,
+          "points": 1448.0,
+          "score_pct": 72.39999999999999,
+          "stops": 0,
+          "sum_visits": 13285235,
+          "three": 0,
+          "turns_logged": 0,
+          "wins": 1033
+        },
+        "four": {
+          "called_pct": null,
+          "calls": 0,
+          "disagreements": 0,
+          "draws": 1028,
+          "extended_pct": null,
+          "forcing": 0,
+          "losses": 130,
+          "mean_plies": 103.5585,
+          "mean_visits": 13240.4305,
+          "planning": 0,
+          "points": 1356.0,
+          "score_pct": 67.80000000000001,
+          "stops": 0,
+          "sum_visits": 26480861,
+          "three": 0,
+          "turns_logged": 0,
+          "wins": 842
+        }
+      },
+      "effects": {
+        "combo_vs_even": {
+          "better": 693,
+          "interval_pp": [
+            20.508815667847745,
+            24.29118433215226
+          ],
+          "pp": 22.400000000000002,
+          "worse": 56
+        },
+        "four_vs_even": {
+          "better": 603,
+          "interval_pp": [
+            15.96158923138648,
+            19.63841076861352
+          ],
+          "pp": 17.8,
+          "worse": 65
+        }
+      },
+      "seeds": 1000
+    },
+    "vs_three": {
+      "arms": {
+        "combo": {
+          "called_pct": null,
+          "calls": 0,
+          "disagreements": 0,
+          "draws": 440,
+          "extended_pct": null,
+          "forcing": 0,
+          "losses": 209,
+          "mean_plies": 88.1145,
+          "mean_visits": 4019.316,
+          "planning": 0,
+          "points": 1571.0,
+          "score_pct": 78.55,
+          "stops": 0,
+          "sum_visits": 8038632,
+          "three": 0,
+          "turns_logged": 0,
+          "wins": 1351
+        },
+        "force": {
+          "called_pct": null,
+          "calls": 0,
+          "disagreements": 0,
+          "draws": 445,
+          "extended_pct": null,
+          "forcing": 0,
+          "losses": 621,
+          "mean_plies": 95.1135,
+          "mean_visits": 1168.365,
+          "planning": 0,
+          "points": 1156.5,
+          "score_pct": 57.825,
+          "stops": 0,
+          "sum_visits": 2336730,
+          "three": 0,
+          "turns_logged": 0,
+          "wins": 934
+        },
+        "four": {
+          "called_pct": null,
+          "calls": 0,
+          "disagreements": 0,
+          "draws": 665,
+          "extended_pct": null,
+          "forcing": 0,
+          "losses": 173,
+          "mean_plies": 99.001,
+          "mean_visits": 10856.643,
+          "planning": 0,
+          "points": 1494.5,
+          "score_pct": 74.725,
+          "stops": 0,
+          "sum_visits": 21713286,
+          "three": 0,
+          "turns_logged": 0,
+          "wins": 1162
+        }
+      },
+      "effects": {
+        "combo_vs_even": {
+          "better": 751,
+          "interval_pp": [
+            26.566838551874977,
+            30.533161448125018
+          ],
+          "pp": 28.549999999999997,
+          "worse": 38
+        },
+        "force_vs_even": {
+          "better": 409,
+          "interval_pp": [
+            5.17379635245031,
+            10.47620364754969
+          ],
+          "pp": 7.825,
+          "worse": 231
+        },
+        "four_vs_even": {
+          "better": 715,
+          "interval_pp": [
+            22.76292027255342,
+            26.687079727446584
+          ],
+          "pp": 24.725,
+          "worse": 49
+        }
+      },
+      "seeds": 1000
+    }
+  },
+  "chess": {
+    "mixed": {
+      "arms": {
+        "adapt": {
+          "called_pct": 0.0,
+          "calls": 0,
+          "disagreements": 128764,
+          "draws": 534,
+          "extended_pct": 22.63916313069781,
+          "forcing": 39383,
+          "losses": 246,
+          "mean_plies": 53.3409,
+          "mean_visits": 11199.7795,
+          "planning": 0,
+          "points": 9487.0,
+          "score_pct": 94.87,
+          "stops": 0,
+          "sum_visits": 111997795,
+          "three": 14505,
+          "turns_logged": 238030,
+          "wins": 9220
+        },
+        "ask": {
+          "called_pct": 73.595540629436,
+          "calls": 106283,
+          "disagreements": 144415,
+          "draws": 1065,
+          "extended_pct": 0.0,
+          "forcing": 0,
+          "losses": 1854,
+          "mean_plies": 64.5325,
+          "mean_visits": 7504.3354,
+          "planning": 112803,
+          "points": 7613.5,
+          "score_pct": 76.13499999999999,
+          "stops": 0,
+          "sum_visits": 75043354,
+          "three": 0,
+          "turns_logged": 144415,
+          "wins": 7081
+        },
+        "coin": {
+          "called_pct": 83.08759996958574,
+          "calls": 120202,
+          "disagreements": 144669,
+          "draws": 1149,
+          "extended_pct": 0.0,
+          "forcing": 0,
+          "losses": 1935,
+          "mean_plies": 65.0427,
+          "mean_visits": 7513.5293,
+          "planning": 110661,
+          "points": 7490.5,
+          "score_pct": 74.905,
+          "stops": 0,
+          "sum_visits": 75135293,
+          "three": 0,
+          "turns_logged": 144669,
+          "wins": 6916
+        },
+        "fast": {
+          "called_pct": null,
+          "calls": 0,
+          "disagreements": 0,
+          "draws": 637,
+          "extended_pct": null,
+          "forcing": 0,
+          "losses": 642,
+          "mean_plies": 54.0146,
+          "mean_visits": 4154.5379,
+          "planning": 0,
+          "points": 9039.5,
+          "score_pct": 90.39500000000001,
+          "stops": 0,
+          "sum_visits": 41545379,
+          "three": 0,
+          "turns_logged": 0,
+          "wins": 8721
+        },
+        "force": {
+          "called_pct": null,
+          "calls": 0,
+          "disagreements": 0,
+          "draws": 7,
+          "extended_pct": null,
+          "forcing": 0,
+          "losses": 37,
+          "mean_plies": 55.1537,
+          "mean_visits": 9757.6654,
+          "planning": 0,
+          "points": 9874.5,
+          "score_pct": 98.745,
+          "stops": 170,
+          "sum_visits": 97576654,
+          "three": 0,
+          "turns_logged": 0,
+          "wins": 9786
+        },
+        "home": {
+          "called_pct": 0.0,
+          "calls": 0,
+          "disagreements": 144521,
+          "draws": 1150,
+          "extended_pct": 0.0,
+          "forcing": 0,
+          "losses": 2067,
+          "mean_plies": 65.4598,
+          "mean_visits": 7533.097,
+          "planning": 109131,
+          "points": 7358.0,
+          "score_pct": 73.58,
+          "stops": 0,
+          "sum_visits": 75330970,
+          "three": 0,
+          "turns_logged": 144521,
+          "wins": 6783
+        },
+        "lottery": {
+          "called_pct": 0.0,
+          "calls": 0,
+          "disagreements": 123722,
+          "draws": 247,
+          "extended_pct": 27.662173528951783,
+          "forcing": 49817,
+          "losses": 395,
+          "mean_plies": 53.0661,
+          "mean_visits": 12540.6023,
+          "planning": 0,
+          "points": 9481.5,
+          "score_pct": 94.815,
+          "stops": 0,
+          "sum_visits": 125406023,
+          "three": 15627,
+          "turns_logged": 236583,
+          "wins": 9358
+        },
+        "more": {
+          "called_pct": 0.0,
+          "calls": 0,
+          "disagreements": 144200,
+          "draws": 1113,
+          "extended_pct": 0.0,
+          "forcing": 0,
+          "losses": 2019,
+          "mean_plies": 65.1391,
+          "mean_visits": 7519.0976,
+          "planning": 109303,
+          "points": 7424.5,
+          "score_pct": 74.245,
+          "stops": 0,
+          "sum_visits": 75190976,
+          "three": 0,
+          "turns_logged": 144200,
+          "wins": 6868
+        },
+        "order": {
+          "called_pct": null,
+          "calls": 0,
+          "disagreements": 0,
+          "draws": 637,
+          "extended_pct": null,
+          "forcing": 0,
+          "losses": 642,
+          "mean_plies": 54.0146,
+          "mean_visits": 3687.7354,
+          "planning": 0,
+          "points": 9039.5,
+          "score_pct": 90.39500000000001,
+          "stops": 0,
+          "sum_visits": 36877354,
+          "three": 0,
+          "turns_logged": 0,
+          "wins": 8721
+        },
+        "plan": {
+          "called_pct": 0.0,
+          "calls": 0,
+          "disagreements": 133852,
+          "draws": 637,
+          "extended_pct": 0.0,
+          "forcing": 0,
+          "losses": 642,
+          "mean_plies": 54.0146,
+          "mean_visits": 7144.416,
+          "planning": 133852,
+          "points": 9039.5,
+          "score_pct": 90.39500000000001,
+          "stops": 0,
+          "sum_visits": 71444160,
+          "three": 0,
+          "turns_logged": 133852,
+          "wins": 8721
+        },
+        "three": {
+          "called_pct": null,
+          "calls": 0,
+          "disagreements": 0,
+          "draws": 12,
+          "extended_pct": null,
+          "forcing": 0,
+          "losses": 43,
+          "mean_plies": 51.0611,
+          "mean_visits": 54641.4828,
+          "planning": 0,
+          "points": 9951.0,
+          "score_pct": 99.51,
+          "stops": 0,
+          "sum_visits": 546414828,
+          "three": 0,
+          "turns_logged": 0,
+          "wins": 9945
+        },
+        "trust": {
+          "called_pct": 100.0,
+          "calls": 144118,
+          "disagreements": 144118,
+          "draws": 1135,
+          "extended_pct": 0.0,
+          "forcing": 0,
+          "losses": 1902,
+          "mean_plies": 64.7499,
+          "mean_visits": 7501.8451,
+          "planning": 110649,
+          "points": 7530.5,
+          "score_pct": 75.305,
+          "stops": 0,
+          "sum_visits": 75018451,
+          "three": 0,
+          "turns_logged": 144118,
+          "wins": 6963
+        }
+      },
+      "effects": {
+        "adapt_vs_lottery": {
+          "better": 487,
+          "interval_pp": [
+            -0.648000781521446,
+            0.7580007815214461
+          ],
+          "pp": 0.055,
+          "worse": 576
+        },
+        "adapt_vs_plan": {
+          "better": 967,
+          "interval_pp": [
+            3.663305729034691,
+            5.286694270965308
+          ],
+          "pp": 4.475,
+          "worse": 454
+        },
+        "ask_vs_coin": {
+          "better": 386,
+          "interval_pp": [
+            0.7631216776572565,
+            1.6968783223427435
+          ],
+          "pp": 1.23,
+          "worse": 212
+        },
+        "ask_vs_home": {
+          "better": 752,
+          "interval_pp": [
+            1.7905728114559785,
+            3.319427188544022
+          ],
+          "pp": 2.555,
+          "worse": 458
+        },
+        "ask_vs_more": {
+          "better": 717,
+          "interval_pp": [
+            1.1249771250479892,
+            2.655022874952011
+          ],
+          "pp": 1.8900000000000001,
+          "worse": 493
+        },
+        "ask_vs_trust": {
+          "better": 284,
+          "interval_pp": [
+            0.48235653897247105,
+            1.1776434610275288
+          ],
+          "pp": 0.83,
+          "worse": 143
+        },
+        "force_vs_plan": {
+          "better": 1163,
+          "interval_pp": [
+            7.587184493144312,
+            9.112815506855688
+          ],
+          "pp": 8.35,
+          "worse": 151
+        },
+        "three_vs_plan": {
+          "better": 1176,
+          "interval_pp": [
+            8.377518963731426,
+            9.852481036268575
+          ],
+          "pp": 9.115,
+          "worse": 20
+        }
+      },
+      "seeds": 5000
+    },
+    "planner": {
+      "arms": {
+        "adapt": {
+          "called_pct": 0.0,
+          "calls": 0,
+          "disagreements": 189674,
+          "draws": 2384,
+          "extended_pct": 30.749390031369817,
+          "forcing": 69007,
+          "losses": 2057,
+          "mean_plies": 64.0576,
+          "mean_visits": 18398.4102,
+          "planning": 0,
+          "points": 6748.0,
+          "score_pct": 67.47999999999999,
+          "stops": 6,
+          "sum_visits": 183984102,
+          "three": 19213,
+          "turns_logged": 286900,
+          "wins": 5553
+        },
+        "ask": {
+          "called_pct": 92.02046138954614,
+          "calls": 136897,
+          "disagreements": 148768,
+          "draws": 1405,
+          "extended_pct": 0.0,
+          "forcing": 0,
+          "losses": 7131,
+          "mean_plies": 57.4455,
+          "mean_visits": 9667.2582,
+          "planning": 115745,
+          "points": 2166.0,
+          "score_pct": 21.66,
+          "stops": 1,
+          "sum_visits": 96672582,
+          "three": 0,
+          "turns_logged": 148768,
+          "wins": 1463
+        },
+        "coin": {
+          "called_pct": 83.20892749785527,
+          "calls": 123180,
+          "disagreements": 148037,
+          "draws": 1346,
+          "extended_pct": 0.0,
+          "forcing": 0,
+          "losses": 7244,
+          "mean_plies": 57.4318,
+          "mean_visits": 9643.9406,
+          "planning": 113979,
+          "points": 2082.5,
+          "score_pct": 20.825,
+          "stops": 1,
+          "sum_visits": 96439406,
+          "three": 0,
+          "turns_logged": 148037,
+          "wins": 1409
+        },
+        "fast": {
+          "called_pct": null,
+          "calls": 0,
+          "disagreements": 0,
+          "draws": 2674,
+          "extended_pct": null,
+          "forcing": 0,
+          "losses": 3662,
+          "mean_plies": 60.839,
+          "mean_visits": 6643.8958,
+          "planning": 0,
+          "points": 5000.0,
+          "score_pct": 50.0,
+          "stops": 2,
+          "sum_visits": 66438958,
+          "three": 0,
+          "turns_logged": 0,
+          "wins": 3662
+        },
+        "force": {
+          "called_pct": null,
+          "calls": 0,
+          "disagreements": 0,
+          "draws": 550,
+          "extended_pct": null,
+          "forcing": 0,
+          "losses": 176,
+          "mean_plies": 70.4285,
+          "mean_visits": 16692.9383,
+          "planning": 0,
+          "points": 9489.5,
+          "score_pct": 94.895,
+          "stops": 119,
+          "sum_visits": 166929383,
+          "three": 0,
+          "turns_logged": 0,
+          "wins": 9155
+        },
+        "home": {
+          "called_pct": 0.0,
+          "calls": 0,
+          "disagreements": 145113,
+          "draws": 1178,
+          "extended_pct": 0.0,
+          "forcing": 0,
+          "losses": 7495,
+          "mean_plies": 57.0981,
+          "mean_visits": 9471.9394,
+          "planning": 107988,
+          "points": 1915.5,
+          "score_pct": 19.155,
+          "stops": 1,
+          "sum_visits": 94719394,
+          "three": 0,
+          "turns_logged": 145113,
+          "wins": 1326
+        },
+        "lottery": {
+          "called_pct": 0.0,
+          "calls": 0,
+          "disagreements": 181231,
+          "draws": 1655,
+          "extended_pct": 27.602321603652733,
+          "forcing": 58751,
+          "losses": 2486,
+          "mean_plies": 62.5531,
+          "mean_visits": 18600.7357,
+          "planning": 0,
+          "points": 6686.0,
+          "score_pct": 66.86,
+          "stops": 1,
+          "sum_visits": 186007357,
+          "three": 18387,
+          "turns_logged": 279462,
+          "wins": 5858
+        },
+        "more": {
+          "called_pct": 0.0,
+          "calls": 0,
+          "disagreements": 144474,
+          "draws": 1234,
+          "extended_pct": 0.0,
+          "forcing": 0,
+          "losses": 7435,
+          "mean_plies": 56.8787,
+          "mean_visits": 9459.3192,
+          "planning": 107472,
+          "points": 1948.0,
+          "score_pct": 19.48,
+          "stops": 0,
+          "sum_visits": 94593192,
+          "three": 0,
+          "turns_logged": 144474,
+          "wins": 1331
+        },
+        "order": {
+          "called_pct": null,
+          "calls": 0,
+          "disagreements": 0,
+          "draws": 2674,
+          "extended_pct": null,
+          "forcing": 0,
+          "losses": 3662,
+          "mean_plies": 60.839,
+          "mean_visits": 5373.5074,
+          "planning": 0,
+          "points": 5000.0,
+          "score_pct": 50.0,
+          "stops": 2,
+          "sum_visits": 53735074,
+          "three": 0,
+          "turns_logged": 0,
+          "wins": 3662
+        },
+        "plan": {
+          "called_pct": 0.0,
+          "calls": 0,
+          "disagreements": 185043,
+          "draws": 2674,
+          "extended_pct": 0.0,
+          "forcing": 0,
+          "losses": 3662,
+          "mean_plies": 60.839,
+          "mean_visits": 11637.8271,
+          "planning": 185043,
+          "points": 5000.0,
+          "score_pct": 50.0,
+          "stops": 2,
+          "sum_visits": 116378271,
+          "three": 0,
+          "turns_logged": 185043,
+          "wins": 3662
+        },
+        "three": {
+          "called_pct": null,
+          "calls": 0,
+          "disagreements": 0,
+          "draws": 168,
+          "extended_pct": null,
+          "forcing": 0,
+          "losses": 220,
+          "mean_plies": 60.6756,
+          "mean_visits": 67540.1825,
+          "planning": 0,
+          "points": 9692.5,
+          "score_pct": 96.925,
+          "stops": 7,
+          "sum_visits": 675401825,
+          "three": 0,
+          "turns_logged": 0,
+          "wins": 9605
+        },
+        "trust": {
+          "called_pct": 100.0,
+          "calls": 148529,
+          "disagreements": 148529,
+          "draws": 1385,
+          "extended_pct": 0.0,
+          "forcing": 0,
+          "losses": 7179,
+          "mean_plies": 57.4003,
+          "mean_visits": 9665.4133,
+          "planning": 115169,
+          "points": 2128.0,
+          "score_pct": 21.279999999999998,
+          "stops": 1,
+          "sum_visits": 96654133,
+          "three": 0,
+          "turns_logged": 148529,
+          "wins": 1435
+        }
+      },
+      "effects": {
+        "adapt_vs_lottery": {
+          "better": 1797,
+          "interval_pp": [
+            -0.8980336445643112,
+            2.1380336445643113
+          ],
+          "pp": 0.62,
+          "worse": 1738
+        },
+        "adapt_vs_plan": {
+          "better": 2828,
+          "interval_pp": [
+            16.386312566022337,
+            18.573687433977664
+          ],
+          "pp": 17.48,
+          "worse": 657
+        },
+        "ask_vs_coin": {
+          "better": 235,
+          "interval_pp": [
+            0.45530066431832744,
+            1.2146993356816724
+          ],
+          "pp": 0.835,
+          "worse": 115
+        },
+        "ask_vs_home": {
+          "better": 754,
+          "interval_pp": [
+            1.7898587229020815,
+            3.2201412770979183
+          ],
+          "pp": 2.505,
+          "worse": 430
+        },
+        "ask_vs_more": {
+          "better": 795,
+          "interval_pp": [
+            1.420047539415478,
+            2.9399524605845224
+          ],
+          "pp": 2.18,
+          "worse": 488
+        },
+        "ask_vs_trust": {
+          "better": 81,
+          "interval_pp": [
+            0.18058702673401272,
+            0.5794129732659873
+          ],
+          "pp": 0.38,
+          "worse": 27
+        },
+        "force_vs_plan": {
+          "better": 4797,
+          "interval_pp": [
+            44.39987441727524,
+            45.390125582724764
+          ],
+          "pp": 44.895,
+          "worse": 8
+        },
+        "three_vs_plan": {
+          "better": 4778,
+          "interval_pp": [
+            46.48415484703835,
+            47.36584515296165
+          ],
+          "pp": 46.925,
+          "worse": 2
+        }
+      },
+      "seeds": 5000
+    },
+    "vs_combo": {
+      "arms": {
+        "four": {
+          "called_pct": null,
+          "calls": 0,
+          "disagreements": 0,
+          "draws": 223,
+          "extended_pct": null,
+          "forcing": 0,
+          "losses": 1081,
+          "mean_plies": 120.6645,
+          "mean_visits": 507442.3535,
+          "planning": 0,
+          "points": 672.0,
+          "score_pct": 33.6,
+          "stops": 271,
+          "sum_visits": 1014884707,
+          "three": 0,
+          "turns_logged": 0,
+          "wins": 425
+        }
+      },
+      "effects": {
+        "four_vs_even": {
+          "better": 129,
+          "interval_pp": [
+            -18.82372193702744,
+            -13.976278062972565
+          ],
+          "pp": -16.400000000000002,
+          "worse": 536
+        }
+      },
+      "seeds": 1000
+    },
+    "vs_force": {
+      "arms": {
+        "combo": {
+          "called_pct": null,
+          "calls": 0,
+          "disagreements": 0,
+          "draws": 95,
+          "extended_pct": null,
+          "forcing": 0,
+          "losses": 153,
+          "mean_plies": 118.101,
+          "mean_visits": 184658.2895,
+          "planning": 0,
+          "points": 1627.5,
+          "score_pct": 81.375,
+          "stops": 344,
+          "sum_visits": 369316579,
+          "three": 0,
+          "turns_logged": 0,
+          "wins": 1408
+        },
+        "four": {
+          "called_pct": null,
+          "calls": 0,
+          "disagreements": 0,
+          "draws": 281,
+          "extended_pct": null,
+          "forcing": 0,
+          "losses": 404,
+          "mean_plies": 129.1375,
+          "mean_visits": 556993.0315,
+          "planning": 0,
+          "points": 1295.5,
+          "score_pct": 64.775,
+          "stops": 320,
+          "sum_visits": 1113986063,
+          "three": 0,
+          "turns_logged": 0,
+          "wins": 995
+        }
+      },
+      "effects": {
+        "combo_vs_even": {
+          "better": 803,
+          "interval_pp": [
+            29.457043781506975,
+            33.29295621849302
+          ],
+          "pp": 31.374999999999996,
+          "worse": 37
+        },
+        "four_vs_even": {
+          "better": 537,
+          "interval_pp": [
+            12.359330618946672,
+            17.190669381053326
+          ],
+          "pp": 14.774999999999999,
+          "worse": 150
+        }
+      },
+      "seeds": 1000
+    },
+    "vs_three": {
+      "arms": {
+        "combo": {
+          "called_pct": null,
+          "calls": 0,
+          "disagreements": 0,
+          "draws": 54,
+          "extended_pct": null,
+          "forcing": 0,
+          "losses": 97,
+          "mean_plies": 115.915,
+          "mean_visits": 175832.771,
+          "planning": 0,
+          "points": 1701.5,
+          "score_pct": 85.075,
+          "stops": 349,
+          "sum_visits": 351665542,
+          "three": 0,
+          "turns_logged": 0,
+          "wins": 1500
+        },
+        "force": {
+          "called_pct": null,
+          "calls": 0,
+          "disagreements": 0,
+          "draws": 98,
+          "extended_pct": null,
+          "forcing": 0,
+          "losses": 463,
+          "mean_plies": 124.5195,
+          "mean_visits": 28990.63,
+          "planning": 0,
+          "points": 1414.5,
+          "score_pct": 70.72500000000001,
+          "stops": 147,
+          "sum_visits": 57981260,
+          "three": 0,
+          "turns_logged": 0,
+          "wins": 1292
+        },
+        "four": {
+          "called_pct": null,
+          "calls": 0,
+          "disagreements": 0,
+          "draws": 86,
+          "extended_pct": null,
+          "forcing": 0,
+          "losses": 149,
+          "mean_plies": 132.0285,
+          "mean_visits": 492290.9215,
+          "planning": 0,
+          "points": 1581.0,
+          "score_pct": 79.05,
+          "stops": 454,
+          "sum_visits": 984581843,
+          "three": 0,
+          "turns_logged": 0,
+          "wins": 1311
+        }
+      },
+      "effects": {
+        "combo_vs_even": {
+          "better": 871,
+          "interval_pp": [
+            33.36724934129355,
+            36.782750658706455
+          ],
+          "pp": 35.075,
+          "worse": 24
+        },
+        "force_vs_even": {
+          "better": 573,
+          "interval_pp": [
+            18.127315056234288,
+            23.322684943765708
+          ],
+          "pp": 20.724999999999998,
+          "worse": 107
+        },
+        "four_vs_even": {
+          "better": 787,
+          "interval_pp": [
+            27.08932444074787,
+            31.010675559252125
+          ],
+          "pp": 29.049999999999997,
+          "worse": 51
+        }
+      },
+      "seeds": 1000
+    }
+  }
+}

@@ -1,0 +1,55 @@
+{
+  "arms": {
+    "gate": {
+      "asleep": 13267,
+      "awake": 4719,
+      "decisions": 56335,
+      "eligible": 17986,
+      "games": 1024,
+      "games_without_route": 455,
+      "nodes": 1184925393,
+      "pass_checks": 190523,
+      "sampled": 569,
+      "sampled_asleep": 460,
+      "sampled_awake": 109,
+      "target_changed": 4015
+    },
+    "random": {
+      "asleep": 13451,
+      "awake": 4490,
+      "decisions": 56233,
+      "eligible": 17941,
+      "games": 1024,
+      "games_without_route": 455,
+      "nodes": 1183807619,
+      "pass_checks": 189968,
+      "sampled": 569,
+      "sampled_asleep": 426,
+      "sampled_awake": 143,
+      "target_changed": 4183
+    }
+  },
+  "inputs": {
+    "calibration_ids": [
+      401,
+      448
+    ],
+    "distinct_starting_boards": 768,
+    "input_sha256": "d731474c4e1122a69bd9eb1b7a2692c2ba6168eb561d6cfccd80630b609d4993",
+    "packet_sha256": "c70d41c56b1a0f44ca9fa618d2e29757f4bebb4b0488e3e19cd5d617e13108ec",
+    "rows": {
+      "calibration": 931,
+      "fit": 4332
+    },
+    "test_ids": [
+      449,
+      960
+    ],
+    "training_ids": [
+      193,
+      400
+    ]
+  },
+  "scope": "All ledger, route and pass rules. One full inference and move replay for every game with an eligible turn.",
+  "seed": 714295
+}

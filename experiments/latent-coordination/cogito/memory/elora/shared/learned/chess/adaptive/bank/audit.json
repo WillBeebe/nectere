@@ -1,0 +1,545 @@
+{
+  "seed": 592017,
+  "inputs": {
+    "training_positions": 6140,
+    "training_samples": 34781,
+    "training_openings": 192,
+    "primary_openings": 128,
+    "fresh_openings": 128,
+    "shared_start_boards": 0,
+    "packet_sha256": "73d76d794948720337f062f7f375624be0fd86cfb3bd3ecef395322445558fe9",
+    "input_sha256": "5546d4f7dbd0c9ec2b58a3a88c4b53bb189efffaf76d2eab20a9d393a825238f"
+  },
+  "historical": {
+    "uniform": {
+      "turns": 32,
+      "sample": [
+        {
+          "opening": 530,
+          "white": true,
+          "turn": 98
+        },
+        {
+          "opening": 520,
+          "white": true,
+          "turn": 2
+        },
+        {
+          "opening": 452,
+          "white": true,
+          "turn": 18
+        },
+        {
+          "opening": 476,
+          "white": true,
+          "turn": 3
+        },
+        {
+          "opening": 500,
+          "white": true,
+          "turn": 38
+        },
+        {
+          "opening": 537,
+          "white": true,
+          "turn": 15
+        },
+        {
+          "opening": 575,
+          "white": true,
+          "turn": 28
+        },
+        {
+          "opening": 516,
+          "white": true,
+          "turn": 29
+        },
+        {
+          "opening": 477,
+          "white": true,
+          "turn": 10
+        },
+        {
+          "opening": 453,
+          "white": true,
+          "turn": 25
+        },
+        {
+          "opening": 460,
+          "white": true,
+          "turn": 3
+        },
+        {
+          "opening": 510,
+          "white": true,
+          "turn": 114
+        },
+        {
+          "opening": 480,
+          "white": true,
+          "turn": 13
+        },
+        {
+          "opening": 481,
+          "white": true,
+          "turn": 2
+        },
+        {
+          "opening": 571,
+          "white": true,
+          "turn": 39
+        },
+        {
+          "opening": 557,
+          "white": true,
+          "turn": 29
+        },
+        {
+          "opening": 541,
+          "white": false,
+          "turn": 7
+        },
+        {
+          "opening": 505,
+          "white": false,
+          "turn": 80
+        },
+        {
+          "opening": 494,
+          "white": false,
+          "turn": 6
+        },
+        {
+          "opening": 544,
+          "white": false,
+          "turn": 11
+        },
+        {
+          "opening": 553,
+          "white": false,
+          "turn": 3
+        },
+        {
+          "opening": 528,
+          "white": false,
+          "turn": 1
+        },
+        {
+          "opening": 537,
+          "white": false,
+          "turn": 124
+        },
+        {
+          "opening": 491,
+          "white": false,
+          "turn": 12
+        },
+        {
+          "opening": 476,
+          "white": false,
+          "turn": 2
+        },
+        {
+          "opening": 462,
+          "white": false,
+          "turn": 25
+        },
+        {
+          "opening": 485,
+          "white": false,
+          "turn": 89
+        },
+        {
+          "opening": 554,
+          "white": false,
+          "turn": 5
+        },
+        {
+          "opening": 479,
+          "white": false,
+          "turn": 5
+        },
+        {
+          "opening": 510,
+          "white": false,
+          "turn": 16
+        },
+        {
+          "opening": 572,
+          "white": false,
+          "turn": 28
+        },
+        {
+          "opening": 500,
+          "white": false,
+          "turn": 15
+        }
+      ]
+    },
+    "always_deep": {
+      "turns": 32,
+      "sample": [
+        {
+          "opening": 521,
+          "white": true,
+          "turn": 123
+        },
+        {
+          "opening": 576,
+          "white": true,
+          "turn": 21
+        },
+        {
+          "opening": 559,
+          "white": true,
+          "turn": 51
+        },
+        {
+          "opening": 470,
+          "white": true,
+          "turn": 133
+        },
+        {
+          "opening": 462,
+          "white": true,
+          "turn": 13
+        },
+        {
+          "opening": 522,
+          "white": true,
+          "turn": 115
+        },
+        {
+          "opening": 504,
+          "white": true,
+          "turn": 18
+        },
+        {
+          "opening": 517,
+          "white": true,
+          "turn": 70
+        },
+        {
+          "opening": 547,
+          "white": true,
+          "turn": 9
+        },
+        {
+          "opening": 485,
+          "white": true,
+          "turn": 31
+        },
+        {
+          "opening": 553,
+          "white": true,
+          "turn": 180
+        },
+        {
+          "opening": 506,
+          "white": true,
+          "turn": 51
+        },
+        {
+          "opening": 552,
+          "white": true,
+          "turn": 11
+        },
+        {
+          "opening": 454,
+          "white": true,
+          "turn": 38
+        },
+        {
+          "opening": 460,
+          "white": true,
+          "turn": 57
+        },
+        {
+          "opening": 481,
+          "white": true,
+          "turn": 25
+        },
+        {
+          "opening": 489,
+          "white": false,
+          "turn": 52
+        },
+        {
+          "opening": 501,
+          "white": false,
+          "turn": 42
+        },
+        {
+          "opening": 549,
+          "white": false,
+          "turn": 7
+        },
+        {
+          "opening": 567,
+          "white": false,
+          "turn": 19
+        },
+        {
+          "opening": 483,
+          "white": false,
+          "turn": 42
+        },
+        {
+          "opening": 550,
+          "white": false,
+          "turn": 2
+        },
+        {
+          "opening": 498,
+          "white": false,
+          "turn": 19
+        },
+        {
+          "opening": 576,
+          "white": false,
+          "turn": 8
+        },
+        {
+          "opening": 564,
+          "white": false,
+          "turn": 61
+        },
+        {
+          "opening": 543,
+          "white": false,
+          "turn": 67
+        },
+        {
+          "opening": 574,
+          "white": false,
+          "turn": 88
+        },
+        {
+          "opening": 539,
+          "white": false,
+          "turn": 8
+        },
+        {
+          "opening": 456,
+          "white": false,
+          "turn": 6
+        },
+        {
+          "opening": 469,
+          "white": false,
+          "turn": 3
+        },
+        {
+          "opening": 531,
+          "white": false,
+          "turn": 27
+        },
+        {
+          "opening": 482,
+          "white": false,
+          "turn": 9
+        }
+      ]
+    }
+  },
+  "banked": {
+    "games": 24,
+    "turns": 288,
+    "decisions": 673,
+    "stops": 181,
+    "sample": [
+      {
+        "arm": "learned",
+        "opening": 478,
+        "white": true,
+        "turns": 12,
+        "decisions": 43,
+        "stops": 12
+      },
+      {
+        "arm": "learned",
+        "opening": 508,
+        "white": true,
+        "turns": 12,
+        "decisions": 48,
+        "stops": 12
+      },
+      {
+        "arm": "learned",
+        "opening": 491,
+        "white": true,
+        "turns": 12,
+        "decisions": 49,
+        "stops": 12
+      },
+      {
+        "arm": "learned",
+        "opening": 553,
+        "white": true,
+        "turns": 12,
+        "decisions": 37,
+        "stops": 9
+      },
+      {
+        "arm": "learned",
+        "opening": 503,
+        "white": false,
+        "turns": 12,
+        "decisions": 41,
+        "stops": 12
+      },
+      {
+        "arm": "learned",
+        "opening": 455,
+        "white": false,
+        "turns": 12,
+        "decisions": 43,
+        "stops": 12
+      },
+      {
+        "arm": "learned",
+        "opening": 513,
+        "white": false,
+        "turns": 12,
+        "decisions": 36,
+        "stops": 11
+      },
+      {
+        "arm": "learned",
+        "opening": 467,
+        "white": false,
+        "turns": 12,
+        "decisions": 49,
+        "stops": 12
+      },
+      {
+        "arm": "cost",
+        "opening": 535,
+        "white": true,
+        "turns": 12,
+        "decisions": 45,
+        "stops": 12
+      },
+      {
+        "arm": "cost",
+        "opening": 550,
+        "white": true,
+        "turns": 12,
+        "decisions": 37,
+        "stops": 12
+      },
+      {
+        "arm": "cost",
+        "opening": 501,
+        "white": true,
+        "turns": 12,
+        "decisions": 41,
+        "stops": 12
+      },
+      {
+        "arm": "cost",
+        "opening": 510,
+        "white": true,
+        "turns": 12,
+        "decisions": 35,
+        "stops": 10
+      },
+      {
+        "arm": "cost",
+        "opening": 450,
+        "white": false,
+        "turns": 12,
+        "decisions": 42,
+        "stops": 11
+      },
+      {
+        "arm": "cost",
+        "opening": 456,
+        "white": false,
+        "turns": 12,
+        "decisions": 36,
+        "stops": 9
+      },
+      {
+        "arm": "cost",
+        "opening": 520,
+        "white": false,
+        "turns": 12,
+        "decisions": 38,
+        "stops": 12
+      },
+      {
+        "arm": "cost",
+        "opening": 469,
+        "white": false,
+        "turns": 12,
+        "decisions": 53,
+        "stops": 11
+      },
+      {
+        "arm": "carry",
+        "opening": 539,
+        "white": true,
+        "turns": 12,
+        "decisions": 0,
+        "stops": 0
+      },
+      {
+        "arm": "carry",
+        "opening": 514,
+        "white": true,
+        "turns": 12,
+        "decisions": 0,
+        "stops": 0
+      },
+      {
+        "arm": "carry",
+        "opening": 490,
+        "white": true,
+        "turns": 12,
+        "decisions": 0,
+        "stops": 0
+      },
+      {
+        "arm": "carry",
+        "opening": 455,
+        "white": true,
+        "turns": 12,
+        "decisions": 0,
+        "stops": 0
+      },
+      {
+        "arm": "carry",
+        "opening": 536,
+        "white": false,
+        "turns": 12,
+        "decisions": 0,
+        "stops": 0
+      },
+      {
+        "arm": "carry",
+        "opening": 499,
+        "white": false,
+        "turns": 12,
+        "decisions": 0,
+        "stops": 0
+      },
+      {
+        "arm": "carry",
+        "opening": 519,
+        "white": false,
+        "turns": 12,
+        "decisions": 0,
+        "stops": 0
+      },
+      {
+        "arm": "carry",
+        "opening": 460,
+        "white": false,
+        "turns": 12,
+        "decisions": 0,
+        "stops": 0
+      }
+    ]
+  }
+}

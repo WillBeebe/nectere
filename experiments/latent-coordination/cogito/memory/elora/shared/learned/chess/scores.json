@@ -1,0 +1,276 @@
+{
+  "games": 4608,
+  "opponents": {
+    "greedy": {
+      "greedy": {
+        "changed": 0,
+        "eligible": 0,
+        "endings": {
+          "CHECKMATE": 298,
+          "INSUFFICIENT_MATERIAL": 70,
+          "THREEFOLD": 144
+        },
+        "hits": 0,
+        "losses": 149,
+        "nodes": 339911,
+        "positions": 15254,
+        "root_choices": 339911,
+        "stops": 214,
+        "win_rate": {
+          "estimate_pct": 29.102,
+          "opening_95_pct": [
+            26.059,
+            32.144
+          ]
+        },
+        "wins": 149
+      },
+      "search": {
+        "changed": 0,
+        "eligible": 0,
+        "endings": {
+          "CHECKMATE": 479,
+          "THREEFOLD": 33
+        },
+        "hits": 0,
+        "losses": 0,
+        "nodes": 19193145,
+        "positions": 10356,
+        "root_choices": 370352,
+        "stops": 33,
+        "win_rate": {
+          "estimate_pct": 93.555,
+          "opening_95_pct": [
+            91.417,
+            95.692
+          ]
+        },
+        "wins": 479
+      },
+      "search_minus_greedy": {
+        "estimate_pct": 64.453,
+        "fewer": 11,
+        "more": 341,
+        "opening_95_pct": [
+          60.586,
+          68.32
+        ]
+      },
+      "taught": {
+        "changed": 777,
+        "eligible": 5519,
+        "endings": {
+          "CHECKMATE": 481,
+          "THREEFOLD": 31
+        },
+        "hits": 5101,
+        "losses": 0,
+        "nodes": 20194611,
+        "positions": 10575,
+        "root_choices": 390912,
+        "stops": 31,
+        "win_rate": {
+          "estimate_pct": 93.945,
+          "opening_95_pct": [
+            91.79,
+            96.1
+          ]
+        },
+        "wins": 481
+      },
+      "taught_minus_search": {
+        "estimate_pct": 0.391,
+        "fewer": 18,
+        "more": 20,
+        "opening_95_pct": [
+          -1.985,
+          2.767
+        ]
+      }
+    },
+    "sf1024": {
+      "greedy": {
+        "changed": 0,
+        "eligible": 0,
+        "endings": {
+          "CAP": 2,
+          "CHECKMATE": 510
+        },
+        "hits": 0,
+        "losses": 510,
+        "nodes": 176122,
+        "positions": 10298,
+        "root_choices": 176122,
+        "stops": 2,
+        "win_rate": {
+          "estimate_pct": 0.0,
+          "opening_95_pct": [
+            0.0,
+            0.0
+          ]
+        },
+        "wins": 0
+      },
+      "search": {
+        "changed": 0,
+        "eligible": 0,
+        "endings": {
+          "CAP": 10,
+          "CHECKMATE": 493,
+          "THREEFOLD": 9
+        },
+        "hits": 0,
+        "losses": 449,
+        "nodes": 31985343,
+        "positions": 17896,
+        "root_choices": 424074,
+        "stops": 19,
+        "win_rate": {
+          "estimate_pct": 8.594,
+          "opening_95_pct": [
+            6.267,
+            10.921
+          ]
+        },
+        "wins": 44
+      },
+      "search_minus_greedy": {
+        "estimate_pct": 8.594,
+        "fewer": 0,
+        "more": 44,
+        "opening_95_pct": [
+          6.267,
+          10.921
+        ]
+      },
+      "taught": {
+        "changed": 1130,
+        "eligible": 9991,
+        "endings": {
+          "CAP": 6,
+          "CHECKMATE": 501,
+          "THREEFOLD": 5
+        },
+        "hits": 8629,
+        "losses": 456,
+        "nodes": 31530604,
+        "positions": 17317,
+        "root_choices": 412034,
+        "stops": 11,
+        "win_rate": {
+          "estimate_pct": 8.789,
+          "opening_95_pct": [
+            6.441,
+            11.137
+          ]
+        },
+        "wins": 45
+      },
+      "taught_minus_search": {
+        "estimate_pct": 0.195,
+        "fewer": 6,
+        "more": 7,
+        "opening_95_pct": [
+          -1.194,
+          1.585
+        ]
+      }
+    },
+    "sf64": {
+      "greedy": {
+        "changed": 0,
+        "eligible": 0,
+        "endings": {
+          "CAP": 31,
+          "CHECKMATE": 476,
+          "STALEMATE": 3,
+          "THREEFOLD": 2
+        },
+        "hits": 0,
+        "losses": 468,
+        "nodes": 233221,
+        "positions": 16895,
+        "root_choices": 233221,
+        "stops": 36,
+        "win_rate": {
+          "estimate_pct": 1.562,
+          "opening_95_pct": [
+            0.489,
+            2.636
+          ]
+        },
+        "wins": 8
+      },
+      "search": {
+        "changed": 0,
+        "eligible": 0,
+        "endings": {
+          "CAP": 116,
+          "CHECKMATE": 386,
+          "STALEMATE": 2,
+          "THREEFOLD": 8
+        },
+        "hits": 0,
+        "losses": 314,
+        "nodes": 41082139,
+        "positions": 25771,
+        "root_choices": 524034,
+        "stops": 126,
+        "win_rate": {
+          "estimate_pct": 14.062,
+          "opening_95_pct": [
+            11.289,
+            16.836
+          ]
+        },
+        "wins": 72
+      },
+      "search_minus_greedy": {
+        "estimate_pct": 12.5,
+        "fewer": 1,
+        "more": 65,
+        "opening_95_pct": [
+          9.774,
+          15.226
+        ]
+      },
+      "taught": {
+        "changed": 1315,
+        "eligible": 14833,
+        "endings": {
+          "CAP": 113,
+          "CHECKMATE": 387,
+          "STALEMATE": 2,
+          "THREEFOLD": 10
+        },
+        "hits": 11011,
+        "losses": 315,
+        "nodes": 42136823,
+        "positions": 25366,
+        "root_choices": 531823,
+        "stops": 125,
+        "win_rate": {
+          "estimate_pct": 14.062,
+          "opening_95_pct": [
+            11.133,
+            16.992
+          ]
+        },
+        "wins": 72
+      },
+      "taught_minus_search": {
+        "estimate_pct": 0.0,
+        "fewer": 15,
+        "more": 15,
+        "opening_95_pct": [
+          -2.112,
+          2.112
+        ]
+      }
+    }
+  },
+  "plies": 327746,
+  "rules": 93,
+  "training_games": 192,
+  "training_plies": 26276
+}

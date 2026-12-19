@@ -1,0 +1,17 @@
+fari 4
+# Difficulty is the signed prior shifted by two. Pressure counts the
+# thresholds crossed after adding the prior to the workload.
+type Profile = Range<0,3>
+type Rank = Range<0,4>
+export refrain label(rank: Rank, difficulty: Rank, retry: Bool, pressure: Profile) -> Profile ! {}
+    return match difficulty | rank | retry | pressure
+        4 | _ | _     | _ -> 3
+        _ | 4 | _     | _ -> 3
+        _ | _ | _     | 3 -> 3
+        _ | 3 | _     | _ -> 2
+        _ | _ | true  | _ -> 2
+        _ | _ | _     | 2 -> 2
+        _ | 1 | _     | 0 -> 0
+        _ | _ | _     | _ -> 1
+    end
+end

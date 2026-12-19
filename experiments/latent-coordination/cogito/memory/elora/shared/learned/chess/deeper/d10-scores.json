@@ -1,0 +1,14 @@
+{
+  "wins": 7,
+  "losses": 9,
+  "stops": 16,
+  "nodes": 4450592511,
+  "seconds": 726.0599872947787,
+  "hits": 1439729737,
+  "cuts": 611241967,
+  "choices": 8817,
+  "decisions": 832,
+  "plies": 1665,
+  "depth": 10,
+  "nodes_per_decision": 5349269.844951923
+}

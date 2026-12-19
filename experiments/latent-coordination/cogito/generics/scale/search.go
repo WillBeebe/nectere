@@ -1,34 +1,20 @@
 // Package main tests exact inference of an unknown composition of permutations.
 package main
 
+import paths "github.com/WillBeebe/nectere/cogitamus/graph"
+
 const (
 	roles    = 4
 	nodes    = 16
-	maxDepth = 9 // Bound the exhaustive reference's work. The stress teacher can take one more hop.
+	maxDepth = paths.MaxDepth // Bound the exhaustive reference's work. The stress teacher can take one more hop.
 )
 
 type vector [nodes]uint8
 type graph [roles]vector
 type matches struct{ Count, First int }
 
-// Order by length, then lexicographic role sequence, matching induce.py.
-func size(depth int) int {
-	return (1<<(2*(depth+1)) - 4) / 3
-}
-
-func program(id int) []int {
-	d := 1
-	for id >= size(d) {
-		d++
-	}
-	id -= size(d - 1)
-	out := make([]int, d)
-	for i := d - 1; i >= 0; i-- {
-		out[i] = id & 3
-		id >>= 2
-	}
-	return out
-}
+func size(depth int) int   { return paths.Size(depth) }
+func program(id int) []int { return paths.Program(id) }
 
 func apply(g *graph, path []int, v uint8) uint8 {
 	for _, r := range path {

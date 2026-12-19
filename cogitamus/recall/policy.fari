@@ -1,0 +1,20 @@
+fari 4
+
+# A spoken hypothesis is never authority to publish to another mind.
+choice Action
+    Decline
+    Clarify
+    Commit
+end
+
+decision apply(valid: Bool, hypothetical: Bool, peer: Bool, verified: Bool, uncertain: Bool, conflict: Bool) -> Action ! {}
+    return match valid | hypothetical | peer | verified | uncertain | conflict
+        false | _ | _ | _ | _ | _ -> Decline
+        _ | true | _ | _ | _ | _ -> Decline
+        _ | _ | true | false | _ | _ -> Decline
+        _ | _ | true | _ | _ | true -> Decline
+        _ | _ | _ | _ | true | _ -> Clarify
+        _ | _ | _ | _ | _ | true -> Clarify
+        _ | _ | _ | _ | _ | _ -> Commit
+    end
+end

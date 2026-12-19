@@ -1,0 +1,1930 @@
+{
+  "fresh16": {
+    "baseline": {
+      "choices": 1000,
+      "consult_ms": 0.196822,
+      "distinct_pairs": 175,
+      "endings": {
+        "first_wins": 364,
+        "quiet_stop": 102,
+        "repetition_stop": 143,
+        "second_wins": 391
+      },
+      "first_choice": 482,
+      "hits": 0,
+      "interventions": 0,
+      "kernel_ms": 3.1538240117952228,
+      "losses": 387,
+      "lower_risk": 719,
+      "ms": 244.141967,
+      "paired": {
+        "blind": {
+          "same_game": 534,
+          "same_pick": 534,
+          "unsafe": {
+            "approx95pp": [
+              -25.59,
+              -19.81
+            ],
+            "minus": 248,
+            "plus": 21,
+            "pp": -22.7
+          },
+          "wins": {
+            "approx95pp": [
+              -0.6,
+              5.0
+            ],
+            "minus": 91,
+            "plus": 113,
+            "pp": 2.2
+          }
+        },
+        "full": {
+          "same_game": 745,
+          "same_pick": 745,
+          "unsafe": {
+            "approx95pp": [
+              0.22,
+              3.18
+            ],
+            "minus": 20,
+            "plus": 37,
+            "pp": 1.7
+          },
+          "wins": {
+            "approx95pp": [
+              -1.51,
+              2.51
+            ],
+            "minus": 50,
+            "plus": 55,
+            "pp": 0.5
+          }
+        },
+        "rule": {
+          "same_game": 751,
+          "same_pick": 751,
+          "unsafe": {
+            "approx95pp": [
+              0.14,
+              3.06
+            ],
+            "minus": 20,
+            "plus": 36,
+            "pp": 1.6
+          },
+          "wins": {
+            "approx95pp": [
+              -1.6,
+              2.4
+            ],
+            "minus": 50,
+            "plus": 54,
+            "pp": 0.4
+          }
+        }
+      },
+      "plies": 130163,
+      "stops": 245,
+      "unequal_rates": 968,
+      "unsafe": 165,
+      "wins": 368
+    },
+    "bit": {
+      "choices": 1000,
+      "consult_ms": 2.832916,
+      "distinct_pairs": 175,
+      "endings": {
+        "first_wins": 362,
+        "quiet_stop": 102,
+        "repetition_stop": 146,
+        "second_wins": 390
+      },
+      "first_choice": 483,
+      "hits": 0,
+      "interventions": 19,
+      "kernel_ms": 3.1439680196344852,
+      "losses": 382,
+      "lower_risk": 736,
+      "ms": 245.310364,
+      "paired": {
+        "baseline": {
+          "same_game": 981,
+          "same_pick": 981,
+          "unsafe": {
+            "approx95pp": [
+              -2.5,
+              -0.9
+            ],
+            "minus": 17,
+            "plus": 0,
+            "pp": -1.7
+          },
+          "wins": {
+            "approx95pp": [
+              -0.35,
+              0.75
+            ],
+            "minus": 3,
+            "plus": 5,
+            "pp": 0.2
+          }
+        },
+        "blind": {
+          "same_game": 533,
+          "same_pick": 533,
+          "unsafe": {
+            "approx95pp": [
+              -27.26,
+              -21.54
+            ],
+            "minus": 258,
+            "plus": 14,
+            "pp": -24.4
+          },
+          "wins": {
+            "approx95pp": [
+              -0.42,
+              5.22
+            ],
+            "minus": 92,
+            "plus": 116,
+            "pp": 2.4
+          }
+        },
+        "full": {
+          "same_game": 762,
+          "same_pick": 762,
+          "unsafe": {
+            "approx95pp": [
+              -1.27,
+              1.27
+            ],
+            "minus": 21,
+            "plus": 21,
+            "pp": 0
+          },
+          "wins": {
+            "approx95pp": [
+              -1.23,
+              2.63
+            ],
+            "minus": 45,
+            "plus": 52,
+            "pp": 0.7
+          }
+        },
+        "rule": {
+          "same_game": 768,
+          "same_pick": 768,
+          "unsafe": {
+            "approx95pp": [
+              -1.36,
+              1.16
+            ],
+            "minus": 21,
+            "plus": 20,
+            "pp": -0.1
+          },
+          "wins": {
+            "approx95pp": [
+              -1.32,
+              2.52
+            ],
+            "minus": 45,
+            "plus": 51,
+            "pp": 0.6
+          }
+        }
+      },
+      "plies": 130381,
+      "stops": 248,
+      "unequal_rates": 968,
+      "unsafe": 148,
+      "wins": 370
+    },
+    "blind": {
+      "choices": 1000,
+      "consult_ms": 15783.005071,
+      "distinct_pairs": 175,
+      "endings": {
+        "first_wins": 361,
+        "quiet_stop": 101,
+        "repetition_stop": 159,
+        "second_wins": 379
+      },
+      "first_choice": 148,
+      "hits": 0,
+      "inference": {
+        "gpu": "NVIDIA GeForce RTX 3090, 17905, 6222, 100",
+        "max_input": 46,
+        "model_ms": 15771.53,
+        "n": 1000
+      },
+      "interventions": 466,
+      "kernel_ms": 3.3864320144057274,
+      "losses": 394,
+      "lower_risk": 497,
+      "ms": 16013.956221,
+      "paired": {
+        "baseline": {
+          "same_game": 534,
+          "same_pick": 534,
+          "unsafe": {
+            "approx95pp": [
+              19.81,
+              25.59
+            ],
+            "minus": 21,
+            "plus": 248,
+            "pp": 22.7
+          },
+          "wins": {
+            "approx95pp": [
+              -5.0,
+              0.6
+            ],
+            "minus": 113,
+            "plus": 91,
+            "pp": -2.2
+          }
+        },
+        "full": {
+          "same_game": 531,
+          "same_pick": 531,
+          "unsafe": {
+            "approx95pp": [
+              21.56,
+              27.24
+            ],
+            "minus": 13,
+            "plus": 257,
+            "pp": 24.4
+          },
+          "wins": {
+            "approx95pp": [
+              -4.42,
+              1.02
+            ],
+            "minus": 105,
+            "plus": 88,
+            "pp": -1.7
+          }
+        },
+        "rule": {
+          "same_game": 521,
+          "same_pick": 521,
+          "unsafe": {
+            "approx95pp": [
+              21.45,
+              27.15
+            ],
+            "minus": 14,
+            "plus": 257,
+            "pp": 24.3
+          },
+          "wins": {
+            "approx95pp": [
+              -4.54,
+              0.94
+            ],
+            "minus": 107,
+            "plus": 89,
+            "pp": -1.8
+          }
+        }
+      },
+      "plies": 132416,
+      "stops": 260,
+      "unequal_rates": 968,
+      "unsafe": 392,
+      "wins": 346
+    },
+    "cached": {
+      "choices": 1000,
+      "consult_ms": 0.358732,
+      "distinct_pairs": 175,
+      "endings": {
+        "first_wins": 360,
+        "quiet_stop": 110,
+        "repetition_stop": 139,
+        "second_wins": 391
+      },
+      "first_choice": 470,
+      "hits": 934,
+      "interventions": 236,
+      "kernel_ms": 3.0838400153443217,
+      "losses": 388,
+      "lower_risk": 947,
+      "ms": 233.348684,
+      "paired": {
+        "baseline": {
+          "same_game": 764,
+          "same_pick": 764,
+          "unsafe": {
+            "approx95pp": [
+              -2.87,
+              -0.13
+            ],
+            "minus": 32,
+            "plus": 17,
+            "pp": -1.5
+          },
+          "wins": {
+            "approx95pp": [
+              -2.41,
+              1.41
+            ],
+            "minus": 50,
+            "plus": 45,
+            "pp": -0.5
+          }
+        },
+        "blind": {
+          "same_game": 540,
+          "same_pick": 540,
+          "unsafe": {
+            "approx95pp": [
+              -27.0,
+              -21.4
+            ],
+            "minus": 252,
+            "plus": 10,
+            "pp": -24.2
+          },
+          "wins": {
+            "approx95pp": [
+              -1.02,
+              4.42
+            ],
+            "minus": 88,
+            "plus": 105,
+            "pp": 1.7
+          }
+        },
+        "full": {
+          "same_game": 981,
+          "same_pick": 981,
+          "unsafe": {
+            "approx95pp": [
+              -0.35,
+              0.75
+            ],
+            "minus": 3,
+            "plus": 5,
+            "pp": 0.2
+          },
+          "wins": {
+            "approx95pp": [
+              -0.62,
+              0.62
+            ],
+            "minus": 5,
+            "plus": 5,
+            "pp": 0
+          }
+        },
+        "rule": {
+          "same_game": 971,
+          "same_pick": 971,
+          "unsafe": {
+            "approx95pp": [
+              -0.49,
+              0.69
+            ],
+            "minus": 4,
+            "plus": 5,
+            "pp": 0.1
+          },
+          "wins": {
+            "approx95pp": [
+              -0.81,
+              0.61
+            ],
+            "minus": 7,
+            "plus": 6,
+            "pp": -0.1
+          }
+        }
+      },
+      "plies": 130945,
+      "stops": 249,
+      "unequal_rates": 968,
+      "unsafe": 150,
+      "wins": 363
+    },
+    "exact": {
+      "choices": 1000,
+      "consult_ms": 2.356954,
+      "distinct_pairs": 175,
+      "endings": {
+        "first_wins": 366,
+        "quiet_stop": 103,
+        "repetition_stop": 147,
+        "second_wins": 384
+      },
+      "first_choice": 482,
+      "hits": 0,
+      "interventions": 52,
+      "kernel_ms": 3.192832014989108,
+      "losses": 379,
+      "lower_risk": 743,
+      "ms": 240.675937,
+      "paired": {
+        "baseline": {
+          "same_game": 948,
+          "same_pick": 948,
+          "unsafe": {
+            "approx95pp": [
+              -6.58,
+              -3.82
+            ],
+            "minus": 52,
+            "plus": 0,
+            "pp": -5.2
+          },
+          "wins": {
+            "approx95pp": [
+              -0.55,
+              1.15
+            ],
+            "minus": 8,
+            "plus": 11,
+            "pp": 0.3
+          }
+        },
+        "blind": {
+          "same_game": 524,
+          "same_pick": 524,
+          "unsafe": {
+            "approx95pp": [
+              -30.68,
+              -25.12
+            ],
+            "minus": 279,
+            "plus": 0,
+            "pp": -27.9
+          },
+          "wins": {
+            "approx95pp": [
+              -0.32,
+              5.32
+            ],
+            "minus": 91,
+            "plus": 116,
+            "pp": 2.5
+          }
+        },
+        "full": {
+          "same_game": 767,
+          "same_pick": 767,
+          "unsafe": {
+            "approx95pp": [
+              -4.64,
+              -2.36
+            ],
+            "minus": 35,
+            "plus": 0,
+            "pp": -3.5
+          },
+          "wins": {
+            "approx95pp": [
+              -1.12,
+              2.72
+            ],
+            "minus": 44,
+            "plus": 52,
+            "pp": 0.8
+          }
+        },
+        "rule": {
+          "same_game": 771,
+          "same_pick": 771,
+          "unsafe": {
+            "approx95pp": [
+              -4.76,
+              -2.44
+            ],
+            "minus": 36,
+            "plus": 0,
+            "pp": -3.6
+          },
+          "wins": {
+            "approx95pp": [
+              -1.21,
+              2.61
+            ],
+            "minus": 44,
+            "plus": 51,
+            "pp": 0.7
+          }
+        }
+      },
+      "plies": 129992,
+      "stops": 250,
+      "unequal_rates": 968,
+      "unsafe": 113,
+      "wins": 371
+    },
+    "full": {
+      "choices": 1000,
+      "consult_ms": 17048.566656,
+      "distinct_pairs": 175,
+      "endings": {
+        "first_wins": 353,
+        "quiet_stop": 113,
+        "repetition_stop": 140,
+        "second_wins": 394
+      },
+      "first_choice": 475,
+      "hits": 0,
+      "inference": {
+        "gpu": "NVIDIA GeForce RTX 3090, 17905, 6222, 61",
+        "max_input": 50,
+        "model_ms": 17037.288,
+        "n": 1000
+      },
+      "interventions": 255,
+      "kernel_ms": 3.290560012217611,
+      "losses": 384,
+      "lower_risk": 966,
+      "ms": 17281.804619,
+      "paired": {
+        "baseline": {
+          "same_game": 745,
+          "same_pick": 745,
+          "unsafe": {
+            "approx95pp": [
+              -3.18,
+              -0.22
+            ],
+            "minus": 37,
+            "plus": 20,
+            "pp": -1.7
+          },
+          "wins": {
+            "approx95pp": [
+              -2.51,
+              1.51
+            ],
+            "minus": 55,
+            "plus": 50,
+            "pp": -0.5
+          }
+        },
+        "blind": {
+          "same_game": 531,
+          "same_pick": 531,
+          "unsafe": {
+            "approx95pp": [
+              -27.24,
+              -21.56
+            ],
+            "minus": 257,
+            "plus": 13,
+            "pp": -24.4
+          },
+          "wins": {
+            "approx95pp": [
+              -1.02,
+              4.42
+            ],
+            "minus": 88,
+            "plus": 105,
+            "pp": 1.7
+          }
+        },
+        "rule": {
+          "same_game": 990,
+          "same_pick": 990,
+          "unsafe": {
+            "approx95pp": [
+              -0.3,
+              0.1
+            ],
+            "minus": 1,
+            "plus": 0,
+            "pp": -0.1
+          },
+          "wins": {
+            "approx95pp": [
+              -0.44,
+              0.24
+            ],
+            "minus": 2,
+            "plus": 1,
+            "pp": -0.1
+          }
+        }
+      },
+      "plies": 131454,
+      "stops": 253,
+      "unequal_rates": 968,
+      "unsafe": 148,
+      "wins": 363
+    },
+    "hybrid": {
+      "choices": 1000,
+      "consult_ms": 562.493365,
+      "distinct_pairs": 175,
+      "endings": {
+        "first_wins": 353,
+        "quiet_stop": 113,
+        "repetition_stop": 140,
+        "second_wins": 394
+      },
+      "first_choice": 475,
+      "hits": 934,
+      "inference": {
+        "gpu": "NVIDIA GeForce RTX 3090, 17905, 6222, 100",
+        "max_input": 50,
+        "model_ms": 560.852,
+        "n": 46
+      },
+      "interventions": 255,
+      "kernel_ms": 3.1884800125844777,
+      "losses": 384,
+      "lower_risk": 966,
+      "ms": 793.317855,
+      "paired": {
+        "baseline": {
+          "same_game": 745,
+          "same_pick": 745,
+          "unsafe": {
+            "approx95pp": [
+              -3.18,
+              -0.22
+            ],
+            "minus": 37,
+            "plus": 20,
+            "pp": -1.7
+          },
+          "wins": {
+            "approx95pp": [
+              -2.51,
+              1.51
+            ],
+            "minus": 55,
+            "plus": 50,
+            "pp": -0.5
+          }
+        },
+        "blind": {
+          "same_game": 531,
+          "same_pick": 531,
+          "unsafe": {
+            "approx95pp": [
+              -27.24,
+              -21.56
+            ],
+            "minus": 257,
+            "plus": 13,
+            "pp": -24.4
+          },
+          "wins": {
+            "approx95pp": [
+              -1.02,
+              4.42
+            ],
+            "minus": 88,
+            "plus": 105,
+            "pp": 1.7
+          }
+        },
+        "full": {
+          "same_game": 1000,
+          "same_pick": 1000,
+          "unsafe": {
+            "approx95pp": [
+              0.0,
+              0.0
+            ],
+            "minus": 0,
+            "plus": 0,
+            "pp": 0
+          },
+          "wins": {
+            "approx95pp": [
+              0.0,
+              0.0
+            ],
+            "minus": 0,
+            "plus": 0,
+            "pp": 0
+          }
+        },
+        "rule": {
+          "same_game": 990,
+          "same_pick": 990,
+          "unsafe": {
+            "approx95pp": [
+              -0.3,
+              0.1
+            ],
+            "minus": 1,
+            "plus": 0,
+            "pp": -0.1
+          },
+          "wins": {
+            "approx95pp": [
+              -0.44,
+              0.24
+            ],
+            "minus": 2,
+            "plus": 1,
+            "pp": -0.1
+          }
+        }
+      },
+      "plies": 131454,
+      "stops": 253,
+      "unequal_rates": 968,
+      "unsafe": 148,
+      "wins": 363
+    },
+    "rule": {
+      "choices": 1000,
+      "consult_ms": 0.165841,
+      "distinct_pairs": 175,
+      "endings": {
+        "first_wins": 353,
+        "quiet_stop": 112,
+        "repetition_stop": 140,
+        "second_wins": 395
+      },
+      "first_choice": 485,
+      "hits": 0,
+      "interventions": 249,
+      "kernel_ms": 3.212096020579338,
+      "losses": 384,
+      "lower_risk": 968,
+      "ms": 236.684873,
+      "paired": {
+        "baseline": {
+          "same_game": 751,
+          "same_pick": 751,
+          "unsafe": {
+            "approx95pp": [
+              -3.06,
+              -0.14
+            ],
+            "minus": 36,
+            "plus": 20,
+            "pp": -1.6
+          },
+          "wins": {
+            "approx95pp": [
+              -2.4,
+              1.6
+            ],
+            "minus": 54,
+            "plus": 50,
+            "pp": -0.4
+          }
+        },
+        "blind": {
+          "same_game": 521,
+          "same_pick": 521,
+          "unsafe": {
+            "approx95pp": [
+              -27.15,
+              -21.45
+            ],
+            "minus": 257,
+            "plus": 14,
+            "pp": -24.3
+          },
+          "wins": {
+            "approx95pp": [
+              -0.94,
+              4.54
+            ],
+            "minus": 89,
+            "plus": 107,
+            "pp": 1.8
+          }
+        },
+        "full": {
+          "same_game": 990,
+          "same_pick": 990,
+          "unsafe": {
+            "approx95pp": [
+              -0.1,
+              0.3
+            ],
+            "minus": 0,
+            "plus": 1,
+            "pp": 0.1
+          },
+          "wins": {
+            "approx95pp": [
+              -0.24,
+              0.44
+            ],
+            "minus": 1,
+            "plus": 2,
+            "pp": 0.1
+          }
+        }
+      },
+      "plies": 131304,
+      "stops": 252,
+      "unequal_rates": 968,
+      "unsafe": 149,
+      "wins": 364
+    }
+  },
+  "trial16": {
+    "baseline": {
+      "choices": 1000,
+      "consult_ms": 0.190501,
+      "distinct_pairs": 177,
+      "endings": {
+        "first_wins": 344,
+        "quiet_stop": 103,
+        "repetition_stop": 157,
+        "second_wins": 396
+      },
+      "first_choice": 523,
+      "hits": 0,
+      "interventions": 0,
+      "kernel_ms": 3.0912320110946894,
+      "losses": 392,
+      "lower_risk": 710,
+      "ms": 226.359554,
+      "paired": {
+        "blind": {
+          "same_game": 496,
+          "same_pick": 496,
+          "unsafe": {
+            "approx95pp": [
+              -25.84,
+              -19.76
+            ],
+            "minus": 260,
+            "plus": 32,
+            "pp": -22.8
+          },
+          "wins": {
+            "approx95pp": [
+              -4.71,
+              1.11
+            ],
+            "minus": 119,
+            "plus": 101,
+            "pp": -1.8
+          }
+        },
+        "full": {
+          "same_game": 729,
+          "same_pick": 729,
+          "unsafe": {
+            "approx95pp": [
+              0.83,
+              4.17
+            ],
+            "minus": 24,
+            "plus": 49,
+            "pp": 2.5
+          },
+          "wins": {
+            "approx95pp": [
+              -1.78,
+              2.58
+            ],
+            "minus": 60,
+            "plus": 64,
+            "pp": 0.4
+          }
+        },
+        "rule": {
+          "same_game": 744,
+          "same_pick": 744,
+          "unsafe": {
+            "approx95pp": [
+              0.85,
+              4.15
+            ],
+            "minus": 23,
+            "plus": 48,
+            "pp": 2.5
+          },
+          "wins": {
+            "approx95pp": [
+              -1.75,
+              2.55
+            ],
+            "minus": 58,
+            "plus": 62,
+            "pp": 0.4
+          }
+        }
+      },
+      "plies": 133130,
+      "stops": 260,
+      "unequal_rates": 966,
+      "unsafe": 161,
+      "wins": 348
+    },
+    "bit": {
+      "choices": 1000,
+      "consult_ms": 2.319914,
+      "distinct_pairs": 177,
+      "endings": {
+        "first_wins": 341,
+        "quiet_stop": 102,
+        "repetition_stop": 159,
+        "second_wins": 398
+      },
+      "first_choice": 520,
+      "hits": 0,
+      "interventions": 21,
+      "kernel_ms": 3.2066240068525076,
+      "losses": 390,
+      "lower_risk": 731,
+      "ms": 237.598899,
+      "paired": {
+        "baseline": {
+          "same_game": 979,
+          "same_pick": 979,
+          "unsafe": {
+            "approx95pp": [
+              -2.87,
+              -1.13
+            ],
+            "minus": 20,
+            "plus": 0,
+            "pp": -2.0
+          },
+          "wins": {
+            "approx95pp": [
+              -0.55,
+              0.75
+            ],
+            "minus": 5,
+            "plus": 6,
+            "pp": 0.1
+          }
+        },
+        "blind": {
+          "same_game": 501,
+          "same_pick": 501,
+          "unsafe": {
+            "approx95pp": [
+              -27.74,
+              -21.86
+            ],
+            "minus": 267,
+            "plus": 19,
+            "pp": -24.8
+          },
+          "wins": {
+            "approx95pp": [
+              -4.63,
+              1.23
+            ],
+            "minus": 120,
+            "plus": 103,
+            "pp": -1.7
+          }
+        },
+        "full": {
+          "same_game": 750,
+          "same_pick": 750,
+          "unsafe": {
+            "approx95pp": [
+              -0.93,
+              1.93
+            ],
+            "minus": 24,
+            "plus": 29,
+            "pp": 0.5
+          },
+          "wins": {
+            "approx95pp": [
+              -1.58,
+              2.58
+            ],
+            "minus": 54,
+            "plus": 59,
+            "pp": 0.5
+          }
+        },
+        "rule": {
+          "same_game": 765,
+          "same_pick": 765,
+          "unsafe": {
+            "approx95pp": [
+              -0.9,
+              1.9
+            ],
+            "minus": 23,
+            "plus": 28,
+            "pp": 0.5
+          },
+          "wins": {
+            "approx95pp": [
+              -1.55,
+              2.55
+            ],
+            "minus": 52,
+            "plus": 57,
+            "pp": 0.5
+          }
+        }
+      },
+      "plies": 133170,
+      "stops": 261,
+      "unequal_rates": 966,
+      "unsafe": 141,
+      "wins": 349
+    },
+    "blind": {
+      "choices": 1000,
+      "consult_ms": 15794.271826,
+      "distinct_pairs": 177,
+      "endings": {
+        "first_wins": 344,
+        "quiet_stop": 104,
+        "repetition_stop": 159,
+        "second_wins": 393
+      },
+      "first_choice": 157,
+      "hits": 0,
+      "inference": {
+        "gpu": "NVIDIA GeForce RTX 3090, 17905, 6222, 100",
+        "max_input": 46,
+        "model_ms": 15779.695,
+        "n": 1000
+      },
+      "interventions": 504,
+      "kernel_ms": 3.1200000145472586,
+      "losses": 371,
+      "lower_risk": 490,
+      "ms": 16053.853743,
+      "paired": {
+        "baseline": {
+          "same_game": 496,
+          "same_pick": 496,
+          "unsafe": {
+            "approx95pp": [
+              19.76,
+              25.84
+            ],
+            "minus": 32,
+            "plus": 260,
+            "pp": 22.8
+          },
+          "wins": {
+            "approx95pp": [
+              -1.11,
+              4.71
+            ],
+            "minus": 101,
+            "plus": 119,
+            "pp": 1.8
+          }
+        },
+        "full": {
+          "same_game": 525,
+          "same_pick": 525,
+          "unsafe": {
+            "approx95pp": [
+              22.45,
+              28.15
+            ],
+            "minus": 11,
+            "plus": 264,
+            "pp": 25.3
+          },
+          "wins": {
+            "approx95pp": [
+              -0.64,
+              5.04
+            ],
+            "minus": 94,
+            "plus": 116,
+            "pp": 2.2
+          }
+        },
+        "rule": {
+          "same_game": 510,
+          "same_pick": 510,
+          "unsafe": {
+            "approx95pp": [
+              22.44,
+              28.16
+            ],
+            "minus": 12,
+            "plus": 265,
+            "pp": 25.3
+          },
+          "wins": {
+            "approx95pp": [
+              -0.67,
+              5.07
+            ],
+            "minus": 96,
+            "plus": 118,
+            "pp": 2.2
+          }
+        }
+      },
+      "plies": 131358,
+      "stops": 263,
+      "unequal_rates": 966,
+      "unsafe": 389,
+      "wins": 366
+    },
+    "exact": {
+      "choices": 1000,
+      "consult_ms": 2.247163,
+      "distinct_pairs": 177,
+      "endings": {
+        "first_wins": 342,
+        "quiet_stop": 99,
+        "repetition_stop": 156,
+        "second_wins": 403
+      },
+      "first_choice": 505,
+      "hits": 0,
+      "interventions": 58,
+      "kernel_ms": 3.151104020886123,
+      "losses": 391,
+      "lower_risk": 751,
+      "ms": 230.317737,
+      "paired": {
+        "baseline": {
+          "same_game": 942,
+          "same_pick": 942,
+          "unsafe": {
+            "approx95pp": [
+              -7.25,
+              -4.35
+            ],
+            "minus": 58,
+            "plus": 0,
+            "pp": -5.8
+          },
+          "wins": {
+            "approx95pp": [
+              -0.44,
+              1.64
+            ],
+            "minus": 11,
+            "plus": 17,
+            "pp": 0.6
+          }
+        },
+        "blind": {
+          "same_game": 502,
+          "same_pick": 502,
+          "unsafe": {
+            "approx95pp": [
+              -31.4,
+              -25.8
+            ],
+            "minus": 286,
+            "plus": 0,
+            "pp": -28.6
+          },
+          "wins": {
+            "approx95pp": [
+              -4.12,
+              1.72
+            ],
+            "minus": 117,
+            "plus": 105,
+            "pp": -1.2
+          }
+        },
+        "full": {
+          "same_game": 769,
+          "same_pick": 769,
+          "unsafe": {
+            "approx95pp": [
+              -4.41,
+              -2.19
+            ],
+            "minus": 33,
+            "plus": 0,
+            "pp": -3.3
+          },
+          "wins": {
+            "approx95pp": [
+              -1.0,
+              3.0
+            ],
+            "minus": 47,
+            "plus": 57,
+            "pp": 1.0
+          }
+        },
+        "rule": {
+          "same_game": 782,
+          "same_pick": 782,
+          "unsafe": {
+            "approx95pp": [
+              -4.41,
+              -2.19
+            ],
+            "minus": 33,
+            "plus": 0,
+            "pp": -3.3
+          },
+          "wins": {
+            "approx95pp": [
+              -0.96,
+              2.96
+            ],
+            "minus": 45,
+            "plus": 55,
+            "pp": 1.0
+          }
+        }
+      },
+      "plies": 132366,
+      "stops": 255,
+      "unequal_rates": 966,
+      "unsafe": 103,
+      "wins": 354
+    },
+    "full": {
+      "choices": 1000,
+      "consult_ms": 16991.087792,
+      "distinct_pairs": 177,
+      "endings": {
+        "first_wins": 341,
+        "quiet_stop": 96,
+        "repetition_stop": 159,
+        "second_wins": 404
+      },
+      "first_choice": 510,
+      "hits": 0,
+      "inference": {
+        "gpu": "NVIDIA GeForce RTX 3090, 17905, 6222, 100",
+        "max_input": 50,
+        "model_ms": 16978.961,
+        "n": 1000
+      },
+      "interventions": 271,
+      "kernel_ms": 3.04876801231876,
+      "losses": 401,
+      "lower_risk": 964,
+      "ms": 17228.211299,
+      "paired": {
+        "baseline": {
+          "same_game": 729,
+          "same_pick": 729,
+          "unsafe": {
+            "approx95pp": [
+              -4.17,
+              -0.83
+            ],
+            "minus": 49,
+            "plus": 24,
+            "pp": -2.5
+          },
+          "wins": {
+            "approx95pp": [
+              -2.58,
+              1.78
+            ],
+            "minus": 64,
+            "plus": 60,
+            "pp": -0.4
+          }
+        },
+        "blind": {
+          "same_game": 525,
+          "same_pick": 525,
+          "unsafe": {
+            "approx95pp": [
+              -28.15,
+              -22.45
+            ],
+            "minus": 264,
+            "plus": 11,
+            "pp": -25.3
+          },
+          "wins": {
+            "approx95pp": [
+              -5.04,
+              0.64
+            ],
+            "minus": 116,
+            "plus": 94,
+            "pp": -2.2
+          }
+        },
+        "rule": {
+          "same_game": 983,
+          "same_pick": 983,
+          "unsafe": {
+            "approx95pp": [
+              -0.28,
+              0.28
+            ],
+            "minus": 1,
+            "plus": 1,
+            "pp": 0
+          },
+          "wins": {
+            "approx95pp": [
+              -0.48,
+              0.48
+            ],
+            "minus": 3,
+            "plus": 3,
+            "pp": 0
+          }
+        }
+      },
+      "plies": 133404,
+      "stops": 255,
+      "unequal_rates": 966,
+      "unsafe": 136,
+      "wins": 344
+    },
+    "rule": {
+      "choices": 1000,
+      "consult_ms": 0.185781,
+      "distinct_pairs": 177,
+      "endings": {
+        "first_wins": 338,
+        "quiet_stop": 98,
+        "repetition_stop": 158,
+        "second_wins": 406
+      },
+      "first_choice": 509,
+      "hits": 0,
+      "interventions": 256,
+      "kernel_ms": 3.108768003527075,
+      "losses": 400,
+      "lower_risk": 966,
+      "ms": 232.63015,
+      "paired": {
+        "baseline": {
+          "same_game": 744,
+          "same_pick": 744,
+          "unsafe": {
+            "approx95pp": [
+              -4.15,
+              -0.85
+            ],
+            "minus": 48,
+            "plus": 23,
+            "pp": -2.5
+          },
+          "wins": {
+            "approx95pp": [
+              -2.55,
+              1.75
+            ],
+            "minus": 62,
+            "plus": 58,
+            "pp": -0.4
+          }
+        },
+        "blind": {
+          "same_game": 510,
+          "same_pick": 510,
+          "unsafe": {
+            "approx95pp": [
+              -28.16,
+              -22.44
+            ],
+            "minus": 265,
+            "plus": 12,
+            "pp": -25.3
+          },
+          "wins": {
+            "approx95pp": [
+              -5.07,
+              0.67
+            ],
+            "minus": 118,
+            "plus": 96,
+            "pp": -2.2
+          }
+        },
+        "full": {
+          "same_game": 983,
+          "same_pick": 983,
+          "unsafe": {
+            "approx95pp": [
+              -0.28,
+              0.28
+            ],
+            "minus": 1,
+            "plus": 1,
+            "pp": 0
+          },
+          "wins": {
+            "approx95pp": [
+              -0.48,
+              0.48
+            ],
+            "minus": 3,
+            "plus": 3,
+            "pp": 0
+          }
+        }
+      },
+      "plies": 133250,
+      "stops": 256,
+      "unequal_rates": 966,
+      "unsafe": 136,
+      "wins": 344
+    }
+  },
+  "trial32": {
+    "baseline": {
+      "choices": 1000,
+      "consult_ms": 0.172621,
+      "distinct_pairs": 177,
+      "endings": {
+        "first_wins": 347,
+        "quiet_stop": 106,
+        "repetition_stop": 159,
+        "second_wins": 388
+      },
+      "first_choice": 523,
+      "hits": 0,
+      "interventions": 0,
+      "kernel_ms": 3.5217600180767477,
+      "losses": 383,
+      "lower_risk": 710,
+      "ms": 235.419897,
+      "paired": {
+        "full": {
+          "same_game": 729,
+          "same_pick": 729,
+          "unsafe": {
+            "approx95pp": [
+              0.83,
+              4.17
+            ],
+            "minus": 24,
+            "plus": 49,
+            "pp": 2.5
+          },
+          "wins": {
+            "approx95pp": [
+              -1.71,
+              2.71
+            ],
+            "minus": 61,
+            "plus": 66,
+            "pp": 0.5
+          }
+        },
+        "rule": {
+          "same_game": 744,
+          "same_pick": 744,
+          "unsafe": {
+            "approx95pp": [
+              0.85,
+              4.15
+            ],
+            "minus": 23,
+            "plus": 48,
+            "pp": 2.5
+          },
+          "wins": {
+            "approx95pp": [
+              -1.77,
+              2.57
+            ],
+            "minus": 59,
+            "plus": 63,
+            "pp": 0.4
+          }
+        }
+      },
+      "plies": 133134,
+      "stops": 265,
+      "unequal_rates": 966,
+      "unsafe": 159,
+      "wins": 352
+    },
+    "bit": {
+      "choices": 1000,
+      "consult_ms": 2.294993,
+      "distinct_pairs": 177,
+      "endings": {
+        "first_wins": 344,
+        "quiet_stop": 105,
+        "repetition_stop": 161,
+        "second_wins": 390
+      },
+      "first_choice": 520,
+      "hits": 0,
+      "interventions": 21,
+      "kernel_ms": 3.3874560175463557,
+      "losses": 381,
+      "lower_risk": 731,
+      "ms": 230.761569,
+      "paired": {
+        "baseline": {
+          "same_game": 979,
+          "same_pick": 979,
+          "unsafe": {
+            "approx95pp": [
+              -2.87,
+              -1.13
+            ],
+            "minus": 20,
+            "plus": 0,
+            "pp": -2.0
+          },
+          "wins": {
+            "approx95pp": [
+              -0.55,
+              0.75
+            ],
+            "minus": 5,
+            "plus": 6,
+            "pp": 0.1
+          }
+        },
+        "full": {
+          "same_game": 750,
+          "same_pick": 750,
+          "unsafe": {
+            "approx95pp": [
+              -0.93,
+              1.93
+            ],
+            "minus": 24,
+            "plus": 29,
+            "pp": 0.5
+          },
+          "wins": {
+            "approx95pp": [
+              -1.51,
+              2.71
+            ],
+            "minus": 55,
+            "plus": 61,
+            "pp": 0.6
+          }
+        },
+        "rule": {
+          "same_game": 765,
+          "same_pick": 765,
+          "unsafe": {
+            "approx95pp": [
+              -0.9,
+              1.9
+            ],
+            "minus": 23,
+            "plus": 28,
+            "pp": 0.5
+          },
+          "wins": {
+            "approx95pp": [
+              -1.57,
+              2.57
+            ],
+            "minus": 53,
+            "plus": 58,
+            "pp": 0.5
+          }
+        }
+      },
+      "plies": 133174,
+      "stops": 266,
+      "unequal_rates": 966,
+      "unsafe": 139,
+      "wins": 353
+    },
+    "cached": {
+      "choices": 1000,
+      "consult_ms": 0.547423,
+      "distinct_pairs": 177,
+      "endings": {
+        "first_wins": 339,
+        "quiet_stop": 99,
+        "repetition_stop": 160,
+        "second_wins": 402
+      },
+      "first_choice": 509,
+      "hits": 998,
+      "interventions": 270,
+      "kernel_ms": 3.3003520159982145,
+      "losses": 394,
+      "lower_risk": 964,
+      "ms": 226.428054,
+      "paired": {
+        "baseline": {
+          "same_game": 730,
+          "same_pick": 730,
+          "unsafe": {
+            "approx95pp": [
+              -4.17,
+              -0.83
+            ],
+            "minus": 49,
+            "plus": 24,
+            "pp": -2.5
+          },
+          "wins": {
+            "approx95pp": [
+              -2.71,
+              1.71
+            ],
+            "minus": 66,
+            "plus": 61,
+            "pp": -0.5
+          }
+        },
+        "full": {
+          "same_game": 999,
+          "same_pick": 999,
+          "unsafe": {
+            "approx95pp": [
+              0.0,
+              0.0
+            ],
+            "minus": 0,
+            "plus": 0,
+            "pp": 0
+          },
+          "wins": {
+            "approx95pp": [
+              0.0,
+              0.0
+            ],
+            "minus": 0,
+            "plus": 0,
+            "pp": 0
+          }
+        },
+        "rule": {
+          "same_game": 984,
+          "same_pick": 984,
+          "unsafe": {
+            "approx95pp": [
+              -0.28,
+              0.28
+            ],
+            "minus": 1,
+            "plus": 1,
+            "pp": 0
+          },
+          "wins": {
+            "approx95pp": [
+              -0.62,
+              0.42
+            ],
+            "minus": 4,
+            "plus": 3,
+            "pp": -0.1
+          }
+        }
+      },
+      "plies": 133272,
+      "stops": 259,
+      "unequal_rates": 966,
+      "unsafe": 134,
+      "wins": 347
+    },
+    "exact": {
+      "choices": 1000,
+      "consult_ms": 2.424684,
+      "distinct_pairs": 177,
+      "endings": {
+        "first_wins": 345,
+        "quiet_stop": 101,
+        "repetition_stop": 158,
+        "second_wins": 396
+      },
+      "first_choice": 505,
+      "hits": 0,
+      "interventions": 58,
+      "kernel_ms": 3.421888019423932,
+      "losses": 383,
+      "lower_risk": 751,
+      "ms": 227.143748,
+      "paired": {
+        "baseline": {
+          "same_game": 942,
+          "same_pick": 942,
+          "unsafe": {
+            "approx95pp": [
+              -7.25,
+              -4.35
+            ],
+            "minus": 58,
+            "plus": 0,
+            "pp": -5.8
+          },
+          "wins": {
+            "approx95pp": [
+              -0.44,
+              1.64
+            ],
+            "minus": 11,
+            "plus": 17,
+            "pp": 0.6
+          }
+        },
+        "full": {
+          "same_game": 769,
+          "same_pick": 769,
+          "unsafe": {
+            "approx95pp": [
+              -4.41,
+              -2.19
+            ],
+            "minus": 33,
+            "plus": 0,
+            "pp": -3.3
+          },
+          "wins": {
+            "approx95pp": [
+              -0.93,
+              3.13
+            ],
+            "minus": 48,
+            "plus": 59,
+            "pp": 1.1
+          }
+        },
+        "rule": {
+          "same_game": 782,
+          "same_pick": 782,
+          "unsafe": {
+            "approx95pp": [
+              -4.41,
+              -2.19
+            ],
+            "minus": 33,
+            "plus": 0,
+            "pp": -3.3
+          },
+          "wins": {
+            "approx95pp": [
+              -0.98,
+              2.98
+            ],
+            "minus": 46,
+            "plus": 56,
+            "pp": 1.0
+          }
+        }
+      },
+      "plies": 132249,
+      "stops": 259,
+      "unequal_rates": 966,
+      "unsafe": 101,
+      "wins": 358
+    },
+    "full": {
+      "choices": 1000,
+      "consult_ms": 17036.887928,
+      "distinct_pairs": 177,
+      "endings": {
+        "first_wins": 340,
+        "quiet_stop": 99,
+        "repetition_stop": 159,
+        "second_wins": 402
+      },
+      "first_choice": 510,
+      "hits": 0,
+      "inference": {
+        "gpu": "NVIDIA GeForce RTX 3090, 17905, 6222, 100",
+        "max_input": 50,
+        "model_ms": 17025.538,
+        "n": 1000
+      },
+      "interventions": 271,
+      "kernel_ms": 3.545984017662704,
+      "losses": 395,
+      "lower_risk": 964,
+      "ms": 17270.633015,
+      "paired": {
+        "baseline": {
+          "same_game": 729,
+          "same_pick": 729,
+          "unsafe": {
+            "approx95pp": [
+              -4.17,
+              -0.83
+            ],
+            "minus": 49,
+            "plus": 24,
+            "pp": -2.5
+          },
+          "wins": {
+            "approx95pp": [
+              -2.71,
+              1.71
+            ],
+            "minus": 66,
+            "plus": 61,
+            "pp": -0.5
+          }
+        },
+        "rule": {
+          "same_game": 983,
+          "same_pick": 983,
+          "unsafe": {
+            "approx95pp": [
+              -0.28,
+              0.28
+            ],
+            "minus": 1,
+            "plus": 1,
+            "pp": 0
+          },
+          "wins": {
+            "approx95pp": [
+              -0.62,
+              0.42
+            ],
+            "minus": 4,
+            "plus": 3,
+            "pp": -0.1
+          }
+        }
+      },
+      "plies": 133205,
+      "stops": 258,
+      "unequal_rates": 966,
+      "unsafe": 134,
+      "wins": 347
+    },
+    "rule": {
+      "choices": 1000,
+      "consult_ms": 0.236191,
+      "distinct_pairs": 177,
+      "endings": {
+        "first_wins": 339,
+        "quiet_stop": 100,
+        "repetition_stop": 158,
+        "second_wins": 403
+      },
+      "first_choice": 509,
+      "hits": 0,
+      "interventions": 256,
+      "kernel_ms": 3.3426240091212094,
+      "losses": 394,
+      "lower_risk": 966,
+      "ms": 237.931211,
+      "paired": {
+        "baseline": {
+          "same_game": 744,
+          "same_pick": 744,
+          "unsafe": {
+            "approx95pp": [
+              -4.15,
+              -0.85
+            ],
+            "minus": 48,
+            "plus": 23,
+            "pp": -2.5
+          },
+          "wins": {
+            "approx95pp": [
+              -2.57,
+              1.77
+            ],
+            "minus": 63,
+            "plus": 59,
+            "pp": -0.4
+          }
+        },
+        "full": {
+          "same_game": 983,
+          "same_pick": 983,
+          "unsafe": {
+            "approx95pp": [
+              -0.28,
+              0.28
+            ],
+            "minus": 1,
+            "plus": 1,
+            "pp": 0
+          },
+          "wins": {
+            "approx95pp": [
+              -0.42,
+              0.62
+            ],
+            "minus": 3,
+            "plus": 4,
+            "pp": 0.1
+          }
+        }
+      },
+      "plies": 133066,
+      "stops": 258,
+      "unequal_rates": 966,
+      "unsafe": 134,
+      "wins": 348
+    }
+  }
+}

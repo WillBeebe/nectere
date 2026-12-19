@@ -1,0 +1,1170 @@
+{
+  "budget": {
+    "high": 106496,
+    "low": 8192,
+    "nodes_per_four_turns": 131072,
+    "uniform": 32768
+  },
+  "combined": {
+    "arms": {
+      "adaptive": {
+        "allowed_nodes": 466706432,
+        "below_cap": 908,
+        "by_allowance": {
+          "8192": {
+            "changed_from_probe": 0,
+            "decisions": 10990,
+            "depth_10_plus": 16,
+            "depth_14": 9,
+            "mean_depth": 4.622,
+            "nodes": 85160438
+          },
+          "106496": {
+            "changed_from_probe": 1839,
+            "decisions": 3537,
+            "depth_10_plus": 368,
+            "depth_14": 4,
+            "mean_depth": 7.382,
+            "nodes": 353101783
+          }
+        },
+        "changed_from_probe": 1839,
+        "decisions": 14527,
+        "depth_10_plus": 384,
+        "depth_counts": {
+          "0": 475,
+          "1": 43,
+          "2": 85,
+          "3": 1142,
+          "4": 3664,
+          "5": 3238,
+          "6": 2202,
+          "7": 1787,
+          "8": 930,
+          "9": 577,
+          "10": 232,
+          "11": 103,
+          "12": 32,
+          "13": 4,
+          "14": 13
+        },
+        "draws": 13,
+        "elapsed_mean_ms": 7.96741,
+        "elapsed_p50_ms": 2.76571,
+        "elapsed_p95_ms": 28.65217,
+        "endings": {
+          "CHECKMATE": 243,
+          "FIFTY": 9,
+          "THREEFOLD": 4
+        },
+        "extra_allocations": 3537,
+        "full_blocks": 3535,
+        "games": 256,
+        "high_by_slot": {
+          "1": 629,
+          "2": 427,
+          "3": 638,
+          "4": 1843
+        },
+        "high_no_added_depth": 167,
+        "losses": 212,
+        "mean_depth": 5.294,
+        "mean_depth_at_high": 7.382,
+        "mean_nodes": 30168.8,
+        "nodes": 438262221,
+        "partial_blocks": 196,
+        "score": {
+          "estimate_pct": 14.648,
+          "opening_95_pct": [
+            10.671,
+            18.626
+          ]
+        },
+        "stops": 0,
+        "waste_nodes": 151703700,
+        "win_rate": {
+          "estimate_pct": 12.109,
+          "opening_95_pct": [
+            8.348,
+            15.871
+          ]
+        },
+        "wins": 31
+      },
+      "random": {
+        "allowed_nodes": 467845120,
+        "below_cap": 914,
+        "by_allowance": {
+          "8192": {
+            "changed_from_probe": 0,
+            "decisions": 10687,
+            "depth_10_plus": 7,
+            "depth_14": 6,
+            "mean_depth": 4.55,
+            "nodes": 82892443
+          },
+          "106496": {
+            "changed_from_probe": 1753,
+            "decisions": 3571,
+            "depth_10_plus": 348,
+            "depth_14": 6,
+            "mean_depth": 7.403,
+            "nodes": 352336391
+          }
+        },
+        "changed_from_probe": 1753,
+        "decisions": 14258,
+        "depth_10_plus": 355,
+        "depth_counts": {
+          "0": 504,
+          "1": 39,
+          "2": 79,
+          "3": 1328,
+          "4": 3494,
+          "5": 3095,
+          "6": 2133,
+          "7": 1632,
+          "8": 923,
+          "9": 676,
+          "10": 235,
+          "11": 79,
+          "12": 27,
+          "13": 2,
+          "14": 12
+        },
+        "draws": 10,
+        "elapsed_mean_ms": 8.02647,
+        "elapsed_p50_ms": 2.69492,
+        "elapsed_p95_ms": 28.68771,
+        "endings": {
+          "CHECKMATE": 246,
+          "FIFTY": 6,
+          "INSUFFICIENT_MATERIAL": 1,
+          "THREEFOLD": 3
+        },
+        "extra_allocations": 3571,
+        "full_blocks": 3464,
+        "games": 256,
+        "high_by_slot": {
+          "1": 942,
+          "2": 921,
+          "3": 896,
+          "4": 812
+        },
+        "high_no_added_depth": 230,
+        "losses": 219,
+        "mean_depth": 5.264,
+        "mean_depth_at_high": 7.403,
+        "mean_nodes": 30525.24,
+        "nodes": 435228834,
+        "partial_blocks": 196,
+        "score": {
+          "estimate_pct": 12.5,
+          "opening_95_pct": [
+            8.901,
+            16.099
+          ]
+        },
+        "stops": 0,
+        "waste_nodes": 147500767,
+        "win_rate": {
+          "estimate_pct": 10.547,
+          "opening_95_pct": [
+            6.965,
+            14.129
+          ]
+        },
+        "wins": 27
+      },
+      "uniform": {
+        "allowed_nodes": 460423168,
+        "below_cap": 1017,
+        "by_allowance": {
+          "32768": {
+            "changed_from_probe": 5854,
+            "decisions": 14051,
+            "depth_10_plus": 249,
+            "depth_14": 19,
+            "mean_depth": 6.022,
+            "nodes": 430847247
+          }
+        },
+        "changed_from_probe": 5854,
+        "decisions": 14051,
+        "depth_10_plus": 249,
+        "depth_counts": {
+          "0": 479,
+          "1": 45,
+          "2": 92,
+          "3": 31,
+          "4": 704,
+          "5": 3707,
+          "6": 3500,
+          "7": 3276,
+          "8": 1324,
+          "9": 644,
+          "10": 188,
+          "11": 35,
+          "12": 5,
+          "13": 2,
+          "14": 19
+        },
+        "draws": 22,
+        "elapsed_mean_ms": 8.34217,
+        "elapsed_p50_ms": 8.5085,
+        "elapsed_p95_ms": 10.86933,
+        "endings": {
+          "CHECKMATE": 234,
+          "FIFTY": 10,
+          "THREEFOLD": 12
+        },
+        "extra_allocations": 0,
+        "full_blocks": 3412,
+        "games": 256,
+        "high_by_slot": {},
+        "high_no_added_depth": 0,
+        "losses": 201,
+        "mean_depth": 6.022,
+        "mean_depth_at_high": null,
+        "mean_nodes": 30663.1,
+        "nodes": 430847247,
+        "partial_blocks": 192,
+        "score": {
+          "estimate_pct": 17.188,
+          "opening_95_pct": [
+            13.202,
+            21.173
+          ]
+        },
+        "stops": 0,
+        "waste_nodes": 150760861,
+        "win_rate": {
+          "estimate_pct": 12.891,
+          "opening_95_pct": [
+            9.05,
+            16.731
+          ]
+        },
+        "wins": 33
+      },
+      "volatility": {
+        "allowed_nodes": 414236672,
+        "below_cap": 930,
+        "by_allowance": {
+          "8192": {
+            "changed_from_probe": 0,
+            "decisions": 9759,
+            "depth_10_plus": 10,
+            "depth_14": 7,
+            "mean_depth": 4.404,
+            "nodes": 74445396
+          },
+          "106496": {
+            "changed_from_probe": 1645,
+            "decisions": 3139,
+            "depth_10_plus": 267,
+            "depth_14": 4,
+            "mean_depth": 7.35,
+            "nodes": 317206860
+          }
+        },
+        "changed_from_probe": 1645,
+        "decisions": 12898,
+        "depth_10_plus": 277,
+        "depth_counts": {
+          "0": 495,
+          "1": 39,
+          "2": 82,
+          "3": 1305,
+          "4": 3376,
+          "5": 2831,
+          "6": 1774,
+          "7": 1502,
+          "8": 771,
+          "9": 446,
+          "10": 171,
+          "11": 74,
+          "12": 19,
+          "13": 2,
+          "14": 11
+        },
+        "draws": 9,
+        "elapsed_mean_ms": 8.05173,
+        "elapsed_p50_ms": 2.73627,
+        "elapsed_p95_ms": 28.79862,
+        "endings": {
+          "CHECKMATE": 247,
+          "FIFTY": 6,
+          "THREEFOLD": 3
+        },
+        "extra_allocations": 3139,
+        "full_blocks": 3132,
+        "games": 256,
+        "high_by_slot": {
+          "1": 897,
+          "2": 587,
+          "3": 515,
+          "4": 1140
+        },
+        "high_no_added_depth": 107,
+        "losses": 218,
+        "mean_depth": 5.121,
+        "mean_depth_at_high": 7.35,
+        "mean_nodes": 30365.35,
+        "nodes": 391652256,
+        "partial_blocks": 187,
+        "score": {
+          "estimate_pct": 13.086,
+          "opening_95_pct": [
+            9.325,
+            16.847
+          ]
+        },
+        "stops": 0,
+        "waste_nodes": 135326131,
+        "win_rate": {
+          "estimate_pct": 11.328,
+          "opening_95_pct": [
+            7.653,
+            15.004
+          ]
+        },
+        "wins": 29
+      }
+    },
+    "first_opening": 449,
+    "last_opening": 576,
+    "openings": 128,
+    "paired": {
+      "adaptive_minus_random": {
+        "fewer": 5,
+        "more": 9,
+        "score_delta_pp": {
+          "estimate_pct": 2.148,
+          "opening_95_pct": [
+            -0.957,
+            5.254
+          ]
+        },
+        "win_delta_pp": {
+          "estimate_pct": 1.562,
+          "opening_95_pct": [
+            -1.328,
+            4.453
+          ]
+        }
+      },
+      "adaptive_minus_uniform": {
+        "fewer": 12,
+        "more": 10,
+        "score_delta_pp": {
+          "estimate_pct": -2.539,
+          "opening_95_pct": [
+            -6.214,
+            1.136
+          ]
+        },
+        "win_delta_pp": {
+          "estimate_pct": -0.781,
+          "opening_95_pct": [
+            -4.419,
+            2.856
+          ]
+        }
+      },
+      "adaptive_minus_volatility": {
+        "fewer": 5,
+        "more": 7,
+        "score_delta_pp": {
+          "estimate_pct": 1.562,
+          "opening_95_pct": [
+            -1.626,
+            4.751
+          ]
+        },
+        "win_delta_pp": {
+          "estimate_pct": 0.781,
+          "opening_95_pct": [
+            -1.904,
+            3.466
+          ]
+        }
+      }
+    }
+  },
+  "first": {
+    "arms": {
+      "adaptive": {
+        "allowed_nodes": 242728960,
+        "below_cap": 478,
+        "by_allowance": {
+          "8192": {
+            "changed_from_probe": 0,
+            "decisions": 5710,
+            "depth_10_plus": 8,
+            "depth_14": 4,
+            "mean_depth": 4.672,
+            "nodes": 44290450
+          },
+          "106496": {
+            "changed_from_probe": 922,
+            "decisions": 1840,
+            "depth_10_plus": 216,
+            "depth_14": 4,
+            "mean_depth": 7.435,
+            "nodes": 183237764
+          }
+        },
+        "changed_from_probe": 922,
+        "decisions": 7550,
+        "depth_10_plus": 224,
+        "depth_counts": {
+          "0": 234,
+          "1": 27,
+          "2": 36,
+          "3": 532,
+          "4": 1931,
+          "5": 1674,
+          "6": 1129,
+          "7": 975,
+          "8": 496,
+          "9": 292,
+          "10": 132,
+          "11": 66,
+          "12": 16,
+          "13": 2,
+          "14": 8
+        },
+        "draws": 7,
+        "elapsed_mean_ms": 8.14569,
+        "elapsed_p50_ms": 2.7686,
+        "elapsed_p95_ms": 28.48825,
+        "endings": {
+          "CHECKMATE": 121,
+          "FIFTY": 5,
+          "THREEFOLD": 2
+        },
+        "extra_allocations": 1840,
+        "full_blocks": 1839,
+        "games": 128,
+        "high_by_slot": {
+          "1": 281,
+          "2": 210,
+          "3": 362,
+          "4": 987
+        },
+        "high_no_added_depth": 87,
+        "losses": 101,
+        "mean_depth": 5.346,
+        "mean_depth_at_high": 7.435,
+        "mean_nodes": 30136.19,
+        "nodes": 227528214,
+        "partial_blocks": 96,
+        "score": {
+          "estimate_pct": 18.359,
+          "opening_95_pct": [
+            12.238,
+            24.48
+          ]
+        },
+        "stops": 0,
+        "waste_nodes": 78383371,
+        "win_rate": {
+          "estimate_pct": 15.625,
+          "opening_95_pct": [
+            9.788,
+            21.462
+          ]
+        },
+        "wins": 20
+      },
+      "random": {
+        "allowed_nodes": 227270656,
+        "below_cap": 445,
+        "by_allowance": {
+          "8192": {
+            "changed_from_probe": 0,
+            "decisions": 5201,
+            "depth_10_plus": 5,
+            "depth_14": 5,
+            "mean_depth": 4.587,
+            "nodes": 40423096
+          },
+          "106496": {
+            "changed_from_probe": 837,
+            "decisions": 1734,
+            "depth_10_plus": 173,
+            "depth_14": 3,
+            "mean_depth": 7.415,
+            "nodes": 170886468
+          }
+        },
+        "changed_from_probe": 837,
+        "decisions": 6935,
+        "depth_10_plus": 178,
+        "depth_counts": {
+          "0": 232,
+          "1": 23,
+          "2": 34,
+          "3": 636,
+          "4": 1707,
+          "5": 1460,
+          "6": 1063,
+          "7": 815,
+          "8": 457,
+          "9": 330,
+          "10": 120,
+          "11": 37,
+          "12": 11,
+          "13": 2,
+          "14": 8
+        },
+        "draws": 6,
+        "elapsed_mean_ms": 8.2507,
+        "elapsed_p50_ms": 2.70471,
+        "elapsed_p95_ms": 28.54492,
+        "endings": {
+          "CHECKMATE": 122,
+          "FIFTY": 3,
+          "INSUFFICIENT_MATERIAL": 1,
+          "THREEFOLD": 2
+        },
+        "extra_allocations": 1734,
+        "full_blocks": 1684,
+        "games": 128,
+        "high_by_slot": {
+          "1": 462,
+          "2": 447,
+          "3": 408,
+          "4": 417
+        },
+        "high_no_added_depth": 113,
+        "losses": 105,
+        "mean_depth": 5.294,
+        "mean_depth_at_high": 7.415,
+        "mean_nodes": 30470.02,
+        "nodes": 211309564,
+        "partial_blocks": 96,
+        "score": {
+          "estimate_pct": 15.625,
+          "opening_95_pct": [
+            10.116,
+            21.134
+          ]
+        },
+        "stops": 0,
+        "waste_nodes": 71593219,
+        "win_rate": {
+          "estimate_pct": 13.281,
+          "opening_95_pct": [
+            7.72,
+            18.843
+          ]
+        },
+        "wins": 17
+      },
+      "uniform": {
+        "allowed_nodes": 242057216,
+        "below_cap": 539,
+        "by_allowance": {
+          "32768": {
+            "changed_from_probe": 3093,
+            "decisions": 7387,
+            "depth_10_plus": 142,
+            "depth_14": 13,
+            "mean_depth": 6.07,
+            "nodes": 226431855
+          }
+        },
+        "changed_from_probe": 3093,
+        "decisions": 7387,
+        "depth_10_plus": 142,
+        "depth_counts": {
+          "0": 248,
+          "1": 27,
+          "2": 44,
+          "3": 20,
+          "4": 362,
+          "5": 1834,
+          "6": 1858,
+          "7": 1770,
+          "8": 730,
+          "9": 352,
+          "10": 104,
+          "11": 22,
+          "12": 2,
+          "13": 1,
+          "14": 13
+        },
+        "draws": 12,
+        "elapsed_mean_ms": 8.5081,
+        "elapsed_p50_ms": 8.36825,
+        "elapsed_p95_ms": 11.17575,
+        "endings": {
+          "CHECKMATE": 116,
+          "FIFTY": 6,
+          "THREEFOLD": 6
+        },
+        "extra_allocations": 0,
+        "full_blocks": 1796,
+        "games": 128,
+        "high_by_slot": {},
+        "high_no_added_depth": 0,
+        "losses": 96,
+        "mean_depth": 6.07,
+        "mean_depth_at_high": null,
+        "mean_nodes": 30652.75,
+        "nodes": 226431855,
+        "partial_blocks": 95,
+        "score": {
+          "estimate_pct": 20.312,
+          "opening_95_pct": [
+            14.128,
+            26.497
+          ]
+        },
+        "stops": 0,
+        "waste_nodes": 79206457,
+        "win_rate": {
+          "estimate_pct": 15.625,
+          "opening_95_pct": [
+            9.788,
+            21.462
+          ]
+        },
+        "wins": 20
+      },
+      "volatility": {
+        "allowed_nodes": 204734464,
+        "below_cap": 430,
+        "by_allowance": {
+          "8192": {
+            "changed_from_probe": 0,
+            "decisions": 4829,
+            "depth_10_plus": 1,
+            "depth_14": 1,
+            "mean_depth": 4.396,
+            "nodes": 37055427
+          },
+          "106496": {
+            "changed_from_probe": 818,
+            "decisions": 1551,
+            "depth_10_plus": 131,
+            "depth_14": 1,
+            "mean_depth": 7.354,
+            "nodes": 156761208
+          }
+        },
+        "changed_from_probe": 818,
+        "decisions": 6380,
+        "depth_10_plus": 132,
+        "depth_counts": {
+          "0": 221,
+          "1": 25,
+          "2": 43,
+          "3": 626,
+          "4": 1751,
+          "5": 1394,
+          "6": 851,
+          "7": 741,
+          "8": 373,
+          "9": 223,
+          "10": 82,
+          "11": 37,
+          "12": 11,
+          "14": 2
+        },
+        "draws": 3,
+        "elapsed_mean_ms": 8.28952,
+        "elapsed_p50_ms": 2.75357,
+        "elapsed_p95_ms": 28.947,
+        "endings": {
+          "CHECKMATE": 125,
+          "FIFTY": 1,
+          "THREEFOLD": 2
+        },
+        "extra_allocations": 1551,
+        "full_blocks": 1548,
+        "games": 128,
+        "high_by_slot": {
+          "1": 428,
+          "2": 311,
+          "3": 251,
+          "4": 561
+        },
+        "high_no_added_depth": 53,
+        "losses": 105,
+        "mean_depth": 5.115,
+        "mean_depth_at_high": 7.354,
+        "mean_nodes": 30378.78,
+        "nodes": 193816635,
+        "partial_blocks": 94,
+        "score": {
+          "estimate_pct": 16.797,
+          "opening_95_pct": [
+            10.797,
+            22.796
+          ]
+        },
+        "stops": 0,
+        "waste_nodes": 66609378,
+        "win_rate": {
+          "estimate_pct": 15.625,
+          "opening_95_pct": [
+            9.788,
+            21.462
+          ]
+        },
+        "wins": 20
+      }
+    },
+    "first_opening": 449,
+    "last_opening": 512,
+    "openings": 64,
+    "paired": {
+      "adaptive_minus_random": {
+        "fewer": 3,
+        "more": 6,
+        "score_delta_pp": {
+          "estimate_pct": 2.734,
+          "opening_95_pct": [
+            -2.003,
+            7.472
+          ]
+        },
+        "win_delta_pp": {
+          "estimate_pct": 2.344,
+          "opening_95_pct": [
+            -2.341,
+            7.029
+          ]
+        }
+      },
+      "adaptive_minus_uniform": {
+        "fewer": 7,
+        "more": 7,
+        "score_delta_pp": {
+          "estimate_pct": -1.953,
+          "opening_95_pct": [
+            -7.769,
+            3.863
+          ]
+        },
+        "win_delta_pp": {
+          "estimate_pct": 0.0,
+          "opening_95_pct": [
+            -5.89,
+            5.89
+          ]
+        }
+      },
+      "adaptive_minus_volatility": {
+        "fewer": 4,
+        "more": 4,
+        "score_delta_pp": {
+          "estimate_pct": 1.562,
+          "opening_95_pct": [
+            -3.4,
+            6.525
+          ]
+        },
+        "win_delta_pp": {
+          "estimate_pct": 0.0,
+          "opening_95_pct": [
+            -4.452,
+            4.452
+          ]
+        }
+      }
+    }
+  },
+  "games": 1024,
+  "method": "Mean of two colors per opening, paired Student t 95% intervals. Score credits draws and capped games 0.5. Only CAP is a stop.",
+  "second": {
+    "arms": {
+      "adaptive": {
+        "allowed_nodes": 223977472,
+        "below_cap": 430,
+        "by_allowance": {
+          "8192": {
+            "changed_from_probe": 0,
+            "decisions": 5280,
+            "depth_10_plus": 8,
+            "depth_14": 5,
+            "mean_depth": 4.569,
+            "nodes": 40869988
+          },
+          "106496": {
+            "changed_from_probe": 917,
+            "decisions": 1697,
+            "depth_10_plus": 152,
+            "depth_14": 0,
+            "mean_depth": 7.324,
+            "nodes": 169864019
+          }
+        },
+        "changed_from_probe": 917,
+        "decisions": 6977,
+        "depth_10_plus": 160,
+        "depth_counts": {
+          "0": 241,
+          "1": 16,
+          "2": 49,
+          "3": 610,
+          "4": 1733,
+          "5": 1564,
+          "6": 1073,
+          "7": 812,
+          "8": 434,
+          "9": 285,
+          "10": 100,
+          "11": 37,
+          "12": 16,
+          "13": 2,
+          "14": 5
+        },
+        "draws": 6,
+        "elapsed_mean_ms": 7.77449,
+        "elapsed_p50_ms": 2.76367,
+        "elapsed_p95_ms": 28.80879,
+        "endings": {
+          "CHECKMATE": 122,
+          "FIFTY": 4,
+          "THREEFOLD": 2
+        },
+        "extra_allocations": 1697,
+        "full_blocks": 1696,
+        "games": 128,
+        "high_by_slot": {
+          "1": 348,
+          "2": 217,
+          "3": 276,
+          "4": 856
+        },
+        "high_no_added_depth": 80,
+        "losses": 111,
+        "mean_depth": 5.239,
+        "mean_depth_at_high": 7.324,
+        "mean_nodes": 30204.1,
+        "nodes": 210734007,
+        "partial_blocks": 100,
+        "score": {
+          "estimate_pct": 10.938,
+          "opening_95_pct": [
+            5.852,
+            16.023
+          ]
+        },
+        "stops": 0,
+        "waste_nodes": 73320329,
+        "win_rate": {
+          "estimate_pct": 8.594,
+          "opening_95_pct": [
+            3.843,
+            13.345
+          ]
+        },
+        "wins": 11
+      },
+      "random": {
+        "allowed_nodes": 240574464,
+        "below_cap": 469,
+        "by_allowance": {
+          "8192": {
+            "changed_from_probe": 0,
+            "decisions": 5486,
+            "depth_10_plus": 2,
+            "depth_14": 1,
+            "mean_depth": 4.515,
+            "nodes": 42469347
+          },
+          "106496": {
+            "changed_from_probe": 916,
+            "decisions": 1837,
+            "depth_10_plus": 175,
+            "depth_14": 3,
+            "mean_depth": 7.391,
+            "nodes": 181449923
+          }
+        },
+        "changed_from_probe": 916,
+        "decisions": 7323,
+        "depth_10_plus": 177,
+        "depth_counts": {
+          "0": 272,
+          "1": 16,
+          "2": 45,
+          "3": 692,
+          "4": 1787,
+          "5": 1635,
+          "6": 1070,
+          "7": 817,
+          "8": 466,
+          "9": 346,
+          "10": 115,
+          "11": 42,
+          "12": 16,
+          "14": 4
+        },
+        "draws": 4,
+        "elapsed_mean_ms": 7.81412,
+        "elapsed_p50_ms": 2.68654,
+        "elapsed_p95_ms": 28.77971,
+        "endings": {
+          "CHECKMATE": 124,
+          "FIFTY": 3,
+          "THREEFOLD": 1
+        },
+        "extra_allocations": 1837,
+        "full_blocks": 1780,
+        "games": 128,
+        "high_by_slot": {
+          "1": 480,
+          "2": 474,
+          "3": 488,
+          "4": 395
+        },
+        "high_no_added_depth": 117,
+        "losses": 114,
+        "mean_depth": 5.236,
+        "mean_depth_at_high": 7.391,
+        "mean_nodes": 30577.53,
+        "nodes": 223919270,
+        "partial_blocks": 100,
+        "score": {
+          "estimate_pct": 9.375,
+          "opening_95_pct": [
+            4.719,
+            14.031
+          ]
+        },
+        "stops": 0,
+        "waste_nodes": 75907548,
+        "win_rate": {
+          "estimate_pct": 7.812,
+          "opening_95_pct": [
+            3.24,
+            12.385
+          ]
+        },
+        "wins": 10
+      },
+      "uniform": {
+        "allowed_nodes": 218365952,
+        "below_cap": 478,
+        "by_allowance": {
+          "32768": {
+            "changed_from_probe": 2761,
+            "decisions": 6664,
+            "depth_10_plus": 107,
+            "depth_14": 6,
+            "mean_depth": 5.968,
+            "nodes": 204415392
+          }
+        },
+        "changed_from_probe": 2761,
+        "decisions": 6664,
+        "depth_10_plus": 107,
+        "depth_counts": {
+          "0": 231,
+          "1": 18,
+          "2": 48,
+          "3": 11,
+          "4": 342,
+          "5": 1873,
+          "6": 1642,
+          "7": 1506,
+          "8": 594,
+          "9": 292,
+          "10": 84,
+          "11": 13,
+          "12": 3,
+          "13": 1,
+          "14": 6
+        },
+        "draws": 10,
+        "elapsed_mean_ms": 8.15823,
+        "elapsed_p50_ms": 8.65237,
+        "elapsed_p95_ms": 10.63025,
+        "endings": {
+          "CHECKMATE": 118,
+          "FIFTY": 4,
+          "THREEFOLD": 6
+        },
+        "extra_allocations": 0,
+        "full_blocks": 1616,
+        "games": 128,
+        "high_by_slot": {},
+        "high_no_added_depth": 0,
+        "losses": 105,
+        "mean_depth": 5.968,
+        "mean_depth_at_high": null,
+        "mean_nodes": 30674.58,
+        "nodes": 204415392,
+        "partial_blocks": 97,
+        "score": {
+          "estimate_pct": 14.062,
+          "opening_95_pct": [
+            8.977,
+            19.148
+          ]
+        },
+        "stops": 0,
+        "waste_nodes": 71554404,
+        "win_rate": {
+          "estimate_pct": 10.156,
+          "opening_95_pct": [
+            5.09,
+            15.223
+          ]
+        },
+        "wins": 13
+      },
+      "volatility": {
+        "allowed_nodes": 209502208,
+        "below_cap": 500,
+        "by_allowance": {
+          "8192": {
+            "changed_from_probe": 0,
+            "decisions": 4930,
+            "depth_10_plus": 9,
+            "depth_14": 6,
+            "mean_depth": 4.411,
+            "nodes": 37389969
+          },
+          "106496": {
+            "changed_from_probe": 827,
+            "decisions": 1588,
+            "depth_10_plus": 136,
+            "depth_14": 3,
+            "mean_depth": 7.347,
+            "nodes": 160445652
+          }
+        },
+        "changed_from_probe": 827,
+        "decisions": 6518,
+        "depth_10_plus": 145,
+        "depth_counts": {
+          "0": 274,
+          "1": 14,
+          "2": 39,
+          "3": 679,
+          "4": 1625,
+          "5": 1437,
+          "6": 923,
+          "7": 761,
+          "8": 398,
+          "9": 223,
+          "10": 89,
+          "11": 37,
+          "12": 8,
+          "13": 2,
+          "14": 9
+        },
+        "draws": 6,
+        "elapsed_mean_ms": 7.81898,
+        "elapsed_p50_ms": 2.71943,
+        "elapsed_p95_ms": 28.699,
+        "endings": {
+          "CHECKMATE": 122,
+          "FIFTY": 5,
+          "THREEFOLD": 1
+        },
+        "extra_allocations": 1588,
+        "full_blocks": 1584,
+        "games": 128,
+        "high_by_slot": {
+          "1": 469,
+          "2": 276,
+          "3": 264,
+          "4": 579
+        },
+        "high_no_added_depth": 54,
+        "losses": 113,
+        "mean_depth": 5.127,
+        "mean_depth_at_high": 7.347,
+        "mean_nodes": 30352.2,
+        "nodes": 197835621,
+        "partial_blocks": 93,
+        "score": {
+          "estimate_pct": 9.375,
+          "opening_95_pct": [
+            4.854,
+            13.896
+          ]
+        },
+        "stops": 0,
+        "waste_nodes": 68716753,
+        "win_rate": {
+          "estimate_pct": 7.031,
+          "opening_95_pct": [
+            2.654,
+            11.409
+          ]
+        },
+        "wins": 9
+      }
+    },
+    "first_opening": 513,
+    "last_opening": 576,
+    "openings": 64,
+    "paired": {
+      "adaptive_minus_random": {
+        "fewer": 2,
+        "more": 3,
+        "score_delta_pp": {
+          "estimate_pct": 1.562,
+          "opening_95_pct": [
+            -2.583,
+            5.708
+          ]
+        },
+        "win_delta_pp": {
+          "estimate_pct": 0.781,
+          "opening_95_pct": [
+            -2.733,
+            4.295
+          ]
+        }
+      },
+      "adaptive_minus_uniform": {
+        "fewer": 5,
+        "more": 3,
+        "score_delta_pp": {
+          "estimate_pct": -3.125,
+          "opening_95_pct": [
+            -7.781,
+            1.531
+          ]
+        },
+        "win_delta_pp": {
+          "estimate_pct": -1.562,
+          "opening_95_pct": [
+            -5.997,
+            2.872
+          ]
+        }
+      },
+      "adaptive_minus_volatility": {
+        "fewer": 1,
+        "more": 3,
+        "score_delta_pp": {
+          "estimate_pct": 1.562,
+          "opening_95_pct": [
+            -2.583,
+            5.708
+          ]
+        },
+        "win_delta_pp": {
+          "estimate_pct": 1.562,
+          "opening_95_pct": [
+            -1.561,
+            4.686
+          ]
+        }
+      }
+    }
+  },
+  "unverified_early_stops": 0,
+  "verified_plies": 117972
+}

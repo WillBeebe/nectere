@@ -1,0 +1,754 @@
+{
+  "model": "a2922962f1b7c1df2e4052d33bebbe62282142177239a50f39c64c285a7ccaa5",
+  "source": "lab",
+  "timing": "Milliseconds from input start. Delays from end of VAD speech, voice to scheduled onset. Worker times in microseconds.",
+  "turns": [
+    {
+      "source": "Synthetic · Lumen",
+      "targets": [
+        "atlas",
+        "lumen",
+        "nova"
+      ],
+      "recordedAt": "2026-12-19T08:53:26.324Z",
+      "revisions": [
+        {
+          "at": 743,
+          "text": "my",
+          "final": false,
+          "panelUs": 153,
+          "reactions": [
+            {
+              "mind": "atlas",
+              "op": "unknown",
+              "answer": "I'm not sure what you mean yet.",
+              "score": 0,
+              "us": 12,
+              "count": 0
+            },
+            {
+              "mind": "lumen",
+              "op": "unknown",
+              "answer": "I'm not sure what you mean yet.",
+              "score": 0,
+              "us": 8,
+              "count": 0
+            },
+            {
+              "mind": "nova",
+              "op": "unknown",
+              "answer": "I'm not sure what you mean yet.",
+              "score": 0,
+              "us": 83,
+              "count": 0
+            }
+          ]
+        },
+        {
+          "at": 1063,
+          "text": "my keys are",
+          "final": false,
+          "panelUs": 93,
+          "reactions": [
+            {
+              "mind": "atlas",
+              "op": "unknown",
+              "answer": "I'm not sure what you mean yet.",
+              "score": 0,
+              "us": 38,
+              "count": 0
+            },
+            {
+              "mind": "lumen",
+              "op": "unknown",
+              "answer": "I'm not sure what you mean yet.",
+              "score": 0,
+              "us": 19,
+              "count": 0
+            },
+            {
+              "mind": "nova",
+              "op": "unknown",
+              "answer": "I'm not sure what you mean yet.",
+              "score": 0,
+              "us": 60,
+              "count": 0
+            }
+          ]
+        },
+        {
+          "at": 1383,
+          "text": "my keys are in the",
+          "final": false,
+          "panelUs": 124,
+          "reactions": [
+            {
+              "mind": "atlas",
+              "op": "unknown",
+              "answer": "I'm not sure what you mean yet.",
+              "score": 0,
+              "us": 64,
+              "count": 0
+            },
+            {
+              "mind": "lumen",
+              "op": "unknown",
+              "answer": "I'm not sure what you mean yet.",
+              "score": 0,
+              "us": 35,
+              "count": 0
+            },
+            {
+              "mind": "nova",
+              "op": "unknown",
+              "answer": "I'm not sure what you mean yet.",
+              "score": 0,
+              "us": 76,
+              "count": 0
+            }
+          ]
+        },
+        {
+          "at": 1704,
+          "text": "my keys are in the green",
+          "final": false,
+          "panelUs": 159,
+          "reactions": [
+            {
+              "mind": "atlas",
+              "op": "save",
+              "answer": "The keys are in the green.",
+              "score": 0.9993073505697686,
+              "us": 59,
+              "count": 0
+            },
+            {
+              "mind": "lumen",
+              "op": "save",
+              "answer": "The keys are in the green.",
+              "score": 0.9993073505697686,
+              "us": 45,
+              "count": 0
+            },
+            {
+              "mind": "nova",
+              "op": "save",
+              "answer": "The keys are in the green.",
+              "score": 0.9993073505697686,
+              "us": 101,
+              "count": 0
+            }
+          ]
+        },
+        {
+          "at": 2024,
+          "text": "my keys are in the green bag",
+          "final": false,
+          "panelUs": 157,
+          "reactions": [
+            {
+              "mind": "atlas",
+              "op": "save",
+              "answer": "The keys are in the green bag.",
+              "score": 0.9993073505697686,
+              "us": 36,
+              "count": 0
+            },
+            {
+              "mind": "lumen",
+              "op": "save",
+              "answer": "The keys are in the green bag.",
+              "score": 0.9993073505697686,
+              "us": 31,
+              "count": 0
+            },
+            {
+              "mind": "nova",
+              "op": "save",
+              "answer": "The keys are in the green bag.",
+              "score": 0.9993073505697686,
+              "us": 73,
+              "count": 0
+            }
+          ]
+        },
+        {
+          "at": 2342,
+          "text": "my keys are in the green bag and",
+          "final": false,
+          "panelUs": 217,
+          "reactions": [
+            {
+              "mind": "atlas",
+              "op": "unknown",
+              "answer": "I'm not sure what you mean yet.",
+              "score": 0,
+              "us": 29,
+              "count": 0
+            },
+            {
+              "mind": "lumen",
+              "op": "unknown",
+              "answer": "I'm not sure what you mean yet.",
+              "score": 0,
+              "us": 108,
+              "count": 0
+            },
+            {
+              "mind": "nova",
+              "op": "unknown",
+              "answer": "I'm not sure what you mean yet.",
+              "score": 0,
+              "us": 61,
+              "count": 0
+            }
+          ]
+        },
+        {
+          "at": 2663,
+          "text": "my keys are in the green bag and the gre",
+          "final": false,
+          "panelUs": 213,
+          "reactions": [
+            {
+              "mind": "atlas",
+              "op": "clarify",
+              "answer": "I couldn't save the whole sequence. Please tell me one fact at a time.",
+              "score": 0,
+              "us": 110,
+              "count": 0
+            },
+            {
+              "mind": "lumen",
+              "op": "clarify",
+              "answer": "I couldn't save the whole sequence. Please tell me one fact at a time.",
+              "score": 0,
+              "us": 86,
+              "count": 0
+            },
+            {
+              "mind": "nova",
+              "op": "clarify",
+              "answer": "I couldn't save the whole sequence. Please tell me one fact at a time.",
+              "score": 0,
+              "us": 142,
+              "count": 0
+            }
+          ]
+        },
+        {
+          "at": 2985,
+          "text": "my keys are in the green bag and the green ba",
+          "final": false,
+          "panelUs": 296,
+          "reactions": [
+            {
+              "mind": "atlas",
+              "op": "clarify",
+              "answer": "I couldn't save the whole sequence. Please tell me one fact at a time.",
+              "score": 0,
+              "us": 102,
+              "count": 0
+            },
+            {
+              "mind": "lumen",
+              "op": "clarify",
+              "answer": "I couldn't save the whole sequence. Please tell me one fact at a time.",
+              "score": 0,
+              "us": 73,
+              "count": 0
+            },
+            {
+              "mind": "nova",
+              "op": "clarify",
+              "answer": "I couldn't save the whole sequence. Please tell me one fact at a time.",
+              "score": 0,
+              "us": 161,
+              "count": 0
+            }
+          ]
+        },
+        {
+          "at": 3302,
+          "text": "my keys are in the green bag and the green bag is",
+          "final": false,
+          "panelUs": 254,
+          "reactions": [
+            {
+              "mind": "atlas",
+              "op": "clarify",
+              "answer": "I couldn't save the whole sequence. Please tell me one fact at a time.",
+              "score": 0,
+              "us": 110,
+              "count": 0
+            },
+            {
+              "mind": "lumen",
+              "op": "clarify",
+              "answer": "I couldn't save the whole sequence. Please tell me one fact at a time.",
+              "score": 0,
+              "us": 79,
+              "count": 0
+            },
+            {
+              "mind": "nova",
+              "op": "clarify",
+              "answer": "I couldn't save the whole sequence. Please tell me one fact at a time.",
+              "score": 0,
+              "us": 148,
+              "count": 0
+            }
+          ]
+        },
+        {
+          "at": 3622,
+          "text": "my keys are in the green bag and the green bag is in the",
+          "final": false,
+          "panelUs": 279,
+          "reactions": [
+            {
+              "mind": "atlas",
+              "op": "clarify",
+              "answer": "I couldn't save the whole sequence. Please tell me one fact at a time.",
+              "score": 0,
+              "us": 162,
+              "count": 0
+            },
+            {
+              "mind": "lumen",
+              "op": "clarify",
+              "answer": "I couldn't save the whole sequence. Please tell me one fact at a time.",
+              "score": 0,
+              "us": 121,
+              "count": 0
+            },
+            {
+              "mind": "nova",
+              "op": "clarify",
+              "answer": "I couldn't save the whole sequence. Please tell me one fact at a time.",
+              "score": 0,
+              "us": 151,
+              "count": 0
+            }
+          ]
+        },
+        {
+          "at": 3724,
+          "text": "my keys are in the green bag and the green bag is in the car",
+          "final": true,
+          "panelUs": 390,
+          "reactions": [
+            {
+              "mind": "atlas",
+              "op": "save",
+              "answer": "The keys are in the green bag. The green bag is in the car.",
+              "score": 0,
+              "us": 115,
+              "count": 2
+            },
+            {
+              "mind": "lumen",
+              "op": "save",
+              "answer": "The keys are in the green bag. The green bag is in the car.",
+              "score": 0,
+              "us": 99,
+              "count": 2
+            },
+            {
+              "mind": "nova",
+              "op": "save",
+              "answer": "The keys are in the green bag. The green bag is in the car.",
+              "score": 0,
+              "us": 158,
+              "count": 2
+            }
+          ]
+        }
+      ],
+      "packets": [
+        {
+          "at": 84,
+          "rtt": 2,
+          "audioMs": 80,
+          "recognitionUs": 773,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 166,
+          "rtt": 5,
+          "audioMs": 160,
+          "recognitionUs": 3354,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 243,
+          "rtt": 2,
+          "audioMs": 240,
+          "recognitionUs": 582,
+          "quiet": 40,
+          "final": false
+        },
+        {
+          "at": 324,
+          "rtt": 2,
+          "audioMs": 320,
+          "recognitionUs": 583,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 424,
+          "rtt": 21,
+          "audioMs": 400,
+          "recognitionUs": 19938,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 486,
+          "rtt": 4,
+          "audioMs": 480,
+          "recognitionUs": 619,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 562,
+          "rtt": 2,
+          "audioMs": 560,
+          "recognitionUs": 577,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 643,
+          "rtt": 2,
+          "audioMs": 640,
+          "recognitionUs": 707,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 743,
+          "rtt": 22,
+          "audioMs": 720,
+          "recognitionUs": 20896,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 809,
+          "rtt": 8,
+          "audioMs": 800,
+          "recognitionUs": 570,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 893,
+          "rtt": 11,
+          "audioMs": 880,
+          "recognitionUs": 620,
+          "quiet": 20,
+          "final": false
+        },
+        {
+          "at": 963,
+          "rtt": 2,
+          "audioMs": 960,
+          "recognitionUs": 548,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 1063,
+          "rtt": 22,
+          "audioMs": 1040,
+          "recognitionUs": 20627,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 1124,
+          "rtt": 3,
+          "audioMs": 1120,
+          "recognitionUs": 981,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 1204,
+          "rtt": 2,
+          "audioMs": 1200,
+          "recognitionUs": 601,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 1282,
+          "rtt": 2,
+          "audioMs": 1280,
+          "recognitionUs": 569,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 1383,
+          "rtt": 22,
+          "audioMs": 1360,
+          "recognitionUs": 20574,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 1441,
+          "rtt": 2,
+          "audioMs": 1440,
+          "recognitionUs": 582,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 1523,
+          "rtt": 2,
+          "audioMs": 1520,
+          "recognitionUs": 557,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 1604,
+          "rtt": 2,
+          "audioMs": 1600,
+          "recognitionUs": 666,
+          "quiet": 60,
+          "final": false
+        },
+        {
+          "at": 1704,
+          "rtt": 21,
+          "audioMs": 1680,
+          "recognitionUs": 19842,
+          "quiet": 140,
+          "final": false
+        },
+        {
+          "at": 1762,
+          "rtt": 2,
+          "audioMs": 1760,
+          "recognitionUs": 483,
+          "quiet": 220,
+          "final": false
+        },
+        {
+          "at": 1846,
+          "rtt": 5,
+          "audioMs": 1840,
+          "recognitionUs": 916,
+          "quiet": 300,
+          "final": false
+        },
+        {
+          "at": 1923,
+          "rtt": 2,
+          "audioMs": 1920,
+          "recognitionUs": 558,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 2024,
+          "rtt": 22,
+          "audioMs": 2000,
+          "recognitionUs": 19434,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 2084,
+          "rtt": 2,
+          "audioMs": 2080,
+          "recognitionUs": 601,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 2166,
+          "rtt": 5,
+          "audioMs": 2160,
+          "recognitionUs": 768,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 2243,
+          "rtt": 2,
+          "audioMs": 2240,
+          "recognitionUs": 653,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 2342,
+          "rtt": 22,
+          "audioMs": 2320,
+          "recognitionUs": 20477,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 2403,
+          "rtt": 2,
+          "audioMs": 2400,
+          "recognitionUs": 579,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 2483,
+          "rtt": 2,
+          "audioMs": 2480,
+          "recognitionUs": 557,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 2561,
+          "rtt": 2,
+          "audioMs": 2560,
+          "recognitionUs": 589,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 2663,
+          "rtt": 21,
+          "audioMs": 2640,
+          "recognitionUs": 19905,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 2724,
+          "rtt": 2,
+          "audioMs": 2720,
+          "recognitionUs": 580,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 2806,
+          "rtt": 3,
+          "audioMs": 2800,
+          "recognitionUs": 571,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 2884,
+          "rtt": 2,
+          "audioMs": 2880,
+          "recognitionUs": 563,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 2985,
+          "rtt": 24,
+          "audioMs": 2960,
+          "recognitionUs": 22078,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 3042,
+          "rtt": 2,
+          "audioMs": 3040,
+          "recognitionUs": 609,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 3123,
+          "rtt": 2,
+          "audioMs": 3120,
+          "recognitionUs": 806,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 3202,
+          "rtt": 2,
+          "audioMs": 3200,
+          "recognitionUs": 563,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 3302,
+          "rtt": 21,
+          "audioMs": 3280,
+          "recognitionUs": 19467,
+          "quiet": 0,
+          "final": false
+        },
+        {
+          "at": 3364,
+          "rtt": 2,
+          "audioMs": 3360,
+          "recognitionUs": 614,
+          "quiet": 20,
+          "final": false
+        },
+        {
+          "at": 3442,
+          "rtt": 2,
+          "audioMs": 3440,
+          "recognitionUs": 571,
+          "quiet": 100,
+          "final": false
+        },
+        {
+          "at": 3524,
+          "rtt": 2,
+          "audioMs": 3520,
+          "recognitionUs": 512,
+          "quiet": 180,
+          "final": false
+        },
+        {
+          "at": 3622,
+          "rtt": 22,
+          "audioMs": 3600,
+          "recognitionUs": 19784,
+          "quiet": 260,
+          "final": false
+        },
+        {
+          "at": 3683,
+          "rtt": 2,
+          "audioMs": 3680,
+          "recognitionUs": 488,
+          "quiet": 340,
+          "final": false
+        },
+        {
+          "at": 3724,
+          "rtt": 41,
+          "audioMs": 3680,
+          "recognitionUs": 39963,
+          "quiet": 340,
+          "final": true
+        }
+      ],
+      "pauseMs": 160,
+      "speechEnd": 3340,
+      "firstWords": 743,
+      "firstMeaning": 1704,
+      "text": "my keys are in the green bag and the green bag is in the car",
+      "finalDelay": 384
+    }
+  ]
+}

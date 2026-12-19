@@ -1,0 +1,48 @@
+{"group":"route","text":"find me an adapter","op":"where","subject":"adapter"}
+{"group":"route","text":"find me a camera","op":"where","subject":"camera"}
+{"group":"route","text":"find me a radio","op":"where","subject":"radio"}
+{"group":"route","text":"find me a badge","op":"where","subject":"badge"}
+{"group":"route","text":"find me a pen","op":"where","subject":"pen"}
+{"group":"route","text":"find me a compass","op":"where","subject":"compass"}
+{"group":"route","text":"where can i get a camera","op":"where","subject":"camera"}
+{"group":"route","text":"where can i get a radio","op":"where","subject":"radio"}
+{"group":"route","text":"where can i get a badge","op":"where","subject":"badge"}
+{"group":"route","text":"where can i get a pen","op":"where","subject":"pen"}
+{"group":"route","text":"where can i get a compass","op":"where","subject":"compass"}
+{"group":"route","text":"where can i get an adapter","op":"where","subject":"adapter"}
+{"group":"route","text":"can you help me locate a radio","op":"where","subject":"radio"}
+{"group":"route","text":"can you help me locate a badge","op":"where","subject":"badge"}
+{"group":"route","text":"can you help me locate a pen","op":"where","subject":"pen"}
+{"group":"route","text":"can you help me locate a compass","op":"where","subject":"compass"}
+{"group":"route","text":"can you help me locate an adapter","op":"where","subject":"adapter"}
+{"group":"route","text":"can you help me locate a camera","op":"where","subject":"camera"}
+{"group":"route","text":"where would i find a badge around here","op":"where","subject":"badge"}
+{"group":"route","text":"where would i find a pen around here","op":"where","subject":"pen"}
+{"group":"route","text":"where would i find a compass around here","op":"where","subject":"compass"}
+{"group":"route","text":"where would i find an adapter around here","op":"where","subject":"adapter"}
+{"group":"route","text":"where would i find a camera around here","op":"where","subject":"camera"}
+{"group":"route","text":"where would i find a radio around here","op":"where","subject":"radio"}
+{"group":"route","text":"tell me where i can pick up a pen","op":"where","subject":"pen"}
+{"group":"route","text":"tell me where i can pick up a compass","op":"where","subject":"compass"}
+{"group":"route","text":"tell me where i can pick up an adapter","op":"where","subject":"adapter"}
+{"group":"route","text":"tell me where i can pick up a camera","op":"where","subject":"camera"}
+{"group":"route","text":"tell me where i can pick up a radio","op":"where","subject":"radio"}
+{"group":"route","text":"tell me where i can pick up a badge","op":"where","subject":"badge"}
+{"group":"route","text":"i need to know where to find a compass","op":"where","subject":"compass"}
+{"group":"route","text":"i need to know where to find an adapter","op":"where","subject":"adapter"}
+{"group":"route","text":"i need to know where to find a camera","op":"where","subject":"camera"}
+{"group":"route","text":"i need to know where to find a radio","op":"where","subject":"radio"}
+{"group":"route","text":"i need to know where to find a badge","op":"where","subject":"badge"}
+{"group":"route","text":"i need to know where to find a pen","op":"where","subject":"pen"}
+{"group":"route","text":"could you point me to an adapter please","op":"where","subject":"adapter"}
+{"group":"route","text":"could you point me to a camera please","op":"where","subject":"camera"}
+{"group":"route","text":"could you point me to a radio please","op":"where","subject":"radio"}
+{"group":"route","text":"could you point me to a badge please","op":"where","subject":"badge"}
+{"group":"route","text":"could you point me to a pen please","op":"where","subject":"pen"}
+{"group":"route","text":"could you point me to a compass please","op":"where","subject":"compass"}
+{"group":"route","text":"do you know where i could get a camera","op":"where","subject":"camera"}
+{"group":"route","text":"do you know where i could get a radio","op":"where","subject":"radio"}
+{"group":"route","text":"do you know where i could get a badge","op":"where","subject":"badge"}
+{"group":"route","text":"do you know where i could get a pen","op":"where","subject":"pen"}
+{"group":"route","text":"do you know where i could get a compass","op":"where","subject":"compass"}
+{"group":"route","text":"do you know where i could get an adapter","op":"where","subject":"adapter"}

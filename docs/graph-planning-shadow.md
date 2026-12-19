@@ -47,5 +47,5 @@ One hundred thousand idle readers with their own identities and readout arrays a
 Reproduce the fit from the retained cells from the repository root.
 
 ```sh
-experiments/latent-coordination/cogito/local.sh lessons/train_shadow_round.py --verify lessons/shadow_round2.json
+CGO_ENABLED=0 go test -count=1 -v ./internal/cogitamus -run '^TestExplorerRefit$'
 ```

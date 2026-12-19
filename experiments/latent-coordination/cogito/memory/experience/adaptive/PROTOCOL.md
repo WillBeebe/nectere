@@ -1,0 +1,13 @@
+# A bundled routing trial with adaptive forgetting
+
+Written before enrollment. Test whether assistance reduces rework and elapsed time on 50 new repair pairs, preserving acceptance. Keep all 100 assignments. Each pair receives the same broken declarations, brief and hidden tests. Each of ten waves has five pairs. Consecutive roots receive complementary assignments using the existing trial lottery. Wait for a whole wave before starting another. The judge preflights both variants of all 50 tasks. A named witness and passing offline tests are required for acceptance. No changes to actual source files.
+
+## Comparison
+
+Both arms use the base start router, verified patches and the same renewal limits as the prior coding trial. Both record predictions. Only assistance can change the worker's first turn. The duration room starts at 480 published observations and eight pending. The frozen rework classifier is unchanged. The two risk bands start with the latest 16 eligible ordinary-arm first grades each from the harder repair trial. Use baseline outcomes from earlier closed waves only, in enrollment order. A first-pass acceptance counts as agreement and rework as disagreement. Skip missing grades, infrastructure retries and unsettled cases. Keep assisted grades out of these tapes. Full observations remain available for audit.
+
+Apply the frozen three-state model at commit `27a62ed` to each band's latest 16 grades. Its disagreement estimate is a transfer hypothesis. The 8% rework flag or a disagreement estimate above 50% triggers a separate correctness check and requests one effort step up. With at least four grades and disagreement above 15% request a separate check even below the guard. At or below 15%, with at least four grades, an eligible short read-only task can request one step down. The existing duration policy controls short and long forecasts and model floors. A long forecast may raise effort once. Remaining assisted first turns receive a focused boundary prompt and a stop rule. Retries retain the same rules in both arms.
+
+## Endpoints
+
+Report accepted counts, total additional rounds and percent reduction relative to ordinary, first-pass acceptance, root-to-terminal time with one hour assigned to noncompletions, and paired wall and worker time for mutually completed repairs. Report by ten pairs, including the initial wave. Include paired uncertainty and wave sensitivity. A lower completion count precludes calling the bundle an unqualified win. Keep the bundle opt-in regardless of outcome. This design measures the package, with no estimate of the separate effect of forgetting. New functions have seeded defects and local regression suites. Generalization to production tasks requires separate evidence.

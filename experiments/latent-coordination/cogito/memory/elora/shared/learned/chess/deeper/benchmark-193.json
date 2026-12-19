@@ -1,0 +1,76 @@
+{
+  "moves": "g2g3 g7g6 b2b4 b7b6 e2e4 d7d6",
+  "fen": "rnbqkbnr/p1p1pp1p/1p1p2p1/8/1P2P3/6P1/P1PP1P1P/RNBQKBNR w KQkq - 0 4",
+  "runs": [
+    {
+      "move": "b1c3",
+      "score": 28,
+      "nodes": 8561,
+      "seconds": 0.0072340830229222775,
+      "hits": 356,
+      "cuts": 2050,
+      "choices": 32,
+      "depth": 4
+    },
+    {
+      "move": "c1b2",
+      "score": 77,
+      "nodes": 60188,
+      "seconds": 0.01142749999416992,
+      "hits": 1913,
+      "cuts": 8612,
+      "choices": 32,
+      "depth": 5
+    },
+    {
+      "move": "b1c3",
+      "score": 28,
+      "nodes": 296233,
+      "seconds": 0.06090429099276662,
+      "hits": 16784,
+      "cuts": 68429,
+      "choices": 32,
+      "depth": 6
+    },
+    {
+      "move": "c1b2",
+      "score": 75,
+      "nodes": 1519038,
+      "seconds": 0.2853580839582719,
+      "hits": 52155,
+      "cuts": 229156,
+      "choices": 32,
+      "depth": 7
+    },
+    {
+      "move": "b1c3",
+      "score": 12,
+      "nodes": 5796011,
+      "seconds": 1.2927927920245565,
+      "hits": 391412,
+      "cuts": 1292790,
+      "choices": 32,
+      "depth": 8
+    },
+    {
+      "move": "c1b2",
+      "score": 78,
+      "nodes": 35415682,
+      "seconds": 7.369808999996167,
+      "hits": 1463315,
+      "cuts": 5565392,
+      "choices": 32,
+      "depth": 9
+    },
+    {
+      "move": "d2d4",
+      "score": -3,
+      "nodes": 226425116,
+      "seconds": 54.74517729197396,
+      "hits": 14500866,
+      "cuts": 42216925,
+      "choices": 32,
+      "depth": 10
+    }
+  ]
+}

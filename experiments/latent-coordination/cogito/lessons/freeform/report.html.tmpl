@@ -1,0 +1,704 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Can a planner learn from edits? · Cogitamus graph lab</title>
+<style>
+:root {
+  --paper:#f6f5ee; --card:#fffef9; --ink:#142f2d; --muted:#506361; --line:#cbd4cb;
+  --green:#006954; --mint:#e1f2e9; --rust:#a2421e; --blue:#335999;
+  --display:Georgia,'Times New Roman',serif;
+  --mono:'SFMono-Regular',Consolas,'Liberation Mono',monospace;
+}
+* {box-sizing:border-box}
+body {margin:auto;width:min(92%,1310px);background:var(--paper);color:var(--ink);font:16px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif}
+h1,h2,h3,p,figure {margin:0}
+h1,h2,h3 {font:400 38px/1.1 var(--display);letter-spacing:-.04em;text-wrap:balance}
+h1 {font-size:clamp(50px,5.1vw,76px);letter-spacing:-.055em;line-height:1}
+em,a {color:var(--green)}
+a {text-underline-offset:4px}
+button,select,summary {font:inherit;color:inherit;cursor:pointer}
+button,select {font-size:14px;border:1px solid #b6c3b9;border-radius:6px;background:var(--card);height:42px;padding:0 11px}
+button:hover,select:hover {border-color:var(--ink)}
+button:disabled {opacity:.45;cursor:default}
+:focus-visible {outline:3px solid #cf6408;outline-offset:3px}
+.row {display:flex;align-items:center;gap:12px}
+.spread {justify-content:space-between}
+.label {font:600 11px/1.4 var(--mono);letter-spacing:.09em;text-transform:uppercase;color:var(--muted)}
+.small {font-size:14px;color:var(--muted)}
+.mast {height:68px;border-bottom:1px solid var(--line)}
+.brand {font:600 22px var(--display);letter-spacing:-.04em}
+.brand svg {width:38px;fill:none;stroke:var(--green);stroke-width:2.2}
+.brand span {border-left:1px solid var(--line);padding-left:16px}
+nav {font-size:14px;font-weight:550}
+nav a {margin-left:24px;text-decoration:none;color:inherit}
+nav a:hover {text-decoration:underline}
+.hero {display:grid;grid-template-columns:1fr 1.08fr;gap:5%;align-items:center;padding:32px 0}
+.hero p {max-width:59ch;color:var(--muted);margin-top:14px;font-size:clamp(16px,1.25vw,18px)}
+.readout {background:#143d38;color:var(--card);padding:22px 26px;border-radius:10px}
+.readout .label {color:#bbdcd1}
+.readout .row {flex-wrap:wrap;gap:6px}
+#verdict {font-size:14px;font-weight:600}
+.pass {color:#99f0c4}
+.fail {color:#ffbd92}
+.gauges {display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:16px 0;color:#d3e8de;font-size:14px;line-height:1.25}
+.gauges b {display:block;font:400 clamp(34px,3.3vw,52px)/1.3 var(--display);letter-spacing:-.045em;color:var(--card);font-variant-numeric:tabular-nums}
+.gauges small {font-size:.52em;letter-spacing:-.025em}
+.gauges span {font:12px var(--mono)}
+#interval {border-top:1px solid #476862;padding-top:12px;font-size:14px;color:#e2eee9}
+#plans {border-block:1px solid var(--ink);padding:16px 0 24px}
+.tools,.picker,.key {flex-wrap:wrap}
+.tools h2 {font-size:30px}
+.picker {gap:7px}
+.picker select {font-weight:550}
+#model {background:#143d38;color:white;border-color:#143d38}
+.picker button {width:42px;font-size:20px;line-height:1;padding:0}
+#bars {display:grid;grid-template-columns:repeat(32,minmax(0,1fr));gap:4px;margin:12px 0 6px}
+#bars button {position:relative;height:66px;display:flex;align-items:end;justify-content:center;padding:0 0 4px;border-color:transparent;background:transparent;border-radius:4px;font:12px var(--mono);color:var(--muted)}
+#bars button:hover {background:#e1e8de}
+#bars button[aria-pressed=true],#bars button[aria-pressed=true]:hover {background:var(--ink);color:white}
+#bars i {position:absolute;inset:6px 16% 22px;background:#e3e7df;border-radius:2px}
+#bars b {position:absolute;bottom:0;left:0;width:100%;background:#68a997;border-radius:2px}
+#bars s {position:absolute;left:-8%;width:116%;border-top:2px solid var(--ink)}
+#bars [aria-pressed=true] i {background:#385d56}
+#bars [aria-pressed=true] b {background:#92e1be}
+#bars [aria-pressed=true] s {border-color:white}
+.bar-key {display:flex;align-items:center;flex-wrap:wrap;gap:6px 18px;font-size:13px;color:var(--muted)}
+.bar-key span::before,.key span::before {content:"";display:inline-block;width:16px;vertical-align:middle;margin-right:6px;border-top:2px solid}
+.bar-key span:first-child::before {border-top:9px solid #68a997}
+.bar-key span:last-child::before {color:var(--ink)}
+.prompt {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4%;border-top:1px solid var(--line);margin-top:13px;padding:19px 0}
+#position {color:var(--green)}
+#goal {font-size:clamp(23px,2vw,30px);letter-spacing:-.023em;line-height:1.24;margin:5px 0;overflow-wrap:anywhere}
+#constraints {overflow-wrap:anywhere}
+#score {padding-left:22px;border-left:1px solid var(--line);font-size:14px;color:var(--muted)}
+#score div {display:flex;justify-content:space-between;gap:24px}
+#score b {font:600 14px/1.5 var(--mono);color:var(--ink)}
+#score div:first-child,#score div:first-child b {color:var(--green);font-weight:600}
+.key {font-size:13px;color:var(--muted);gap:6px 18px;margin-bottom:10px}
+.key span {color:var(--green)}
+.key .extra {color:var(--rust)}
+.key .missing {color:var(--blue)}
+.key .extra::before,.key .missing::before {border-top-style:dashed}
+.key p {margin-left:auto}
+.pair {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.plan {display:flex;flex-direction:column;background:var(--card);border:1px solid var(--line);border-radius:9px;overflow:hidden}
+.plan header {padding:14px 18px;border-bottom:1px solid var(--line);flex-wrap:wrap;gap:4px}
+.plan h3 {font-size:23px;letter-spacing:-.025em}
+.plan header p {font-size:13px}
+.plot {flex:1;display:grid;align-items:center;overflow:auto;min-height:164px;background:radial-gradient(#dae1d8 .9px,transparent .9px) center/14px 14px}
+.dag {position:relative;margin:auto}
+.dag svg {position:absolute;inset:0}
+.dag path {stroke-width:1.9;fill:none;stroke:var(--green)}
+.dag .extra {stroke:var(--rust);stroke-dasharray:5 3}
+.dag .missing {stroke:var(--blue);stroke-dasharray:5 3}
+.dag .linked {stroke-width:3}
+.node {--accent:var(--green);--tint:var(--mint);position:absolute;display:flex;align-items:center;justify-content:center;gap:7px;width:122px;height:40px;background:var(--card);border:1.5px solid var(--accent);font-weight:600;color:var(--accent);box-shadow:0 2px 0 #172b2b10;padding:0}
+.node small {font:12px var(--mono)}
+.node.extra {--accent:var(--rust);--tint:#fcebdd;border-style:dashed}
+.node.missing {--accent:var(--blue);--tint:#eaf0fc;border-style:dashed}
+.node:hover {background:var(--tint)}
+.node[aria-pressed=true] {background:var(--accent);color:white;border-style:solid}
+.brief {border-top:1px solid var(--line);padding:14px 18px 18px;overflow-wrap:anywhere;font-size:15px}
+.brief p+p {margin-top:6px}
+.brief .label {color:var(--green);text-transform:none;letter-spacing:.035em;font-size:12px}
+.brief .extra {color:var(--rust)}
+.brief .missing {color:var(--blue)}
+.brief strong {font-weight:600}
+.brief .small {line-height:1.45}
+details {margin-top:14px}
+summary {width:fit-content;color:var(--green);font-size:15px;font-weight:600}
+#all {margin-top:12px}
+#all .pair {background:var(--card)}
+#all .brief {height:auto!important}
+#ruling {margin-top:16px;padding:16px 20px;background:#e8ede5;border-left:3px solid var(--green);font-size:15px;overflow-wrap:anywhere}
+#ruling p+p {margin-top:5px}
+.section {display:grid;grid-template-columns:1fr minmax(0,1.6fr);gap:5%;padding:32px 0;border-bottom:1px solid var(--line);align-items:start}
+.section h2 {font-size:clamp(30px,3vw,40px)}
+.section p {margin-top:12px;color:var(--muted)}
+.section strong {font-weight:600;color:var(--ink)}
+.table-wrap {overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:9px}
+table {width:100%;border-collapse:collapse;font-size:14px;text-align:right}
+th,td {padding:12px 14px;border-bottom:1px solid var(--line);white-space:nowrap}
+th {font-weight:550}
+th:first-child {text-align:left}
+td {font:14px var(--mono)}
+thead {font-size:13px;color:var(--muted)}
+tr:last-child td,tr:last-child th[scope=row] {border-bottom:0}
+tr.best>* {font-weight:600;background:var(--mint);color:var(--green)}
+.section .label {margin-bottom:6px;color:var(--green)}
+#method p:first-child {margin-top:0}
+footer {padding:18px 0 34px}
+[hidden] {display:none!important}
+@media(max-width:1050px) {
+  .hero {gap:3%;grid-template-columns:1fr 1.15fr}
+  .readout {padding:18px}
+  .section {grid-template-columns:1fr;gap:18px}
+  .pair {gap:10px}
+  .key p {margin-left:0}
+  #bars {grid-template-columns:repeat(16,minmax(0,1fr))}
+  .tools h2 {font-size:27px}
+}
+@media(max-width:800px) {
+  .hero {grid-template-columns:1fr;padding:22px 0;gap:18px}
+  .hero p {max-width:68ch;margin-top:10px}
+  h1 {font-size:clamp(40px,8.2vw,55px)}
+  .mast {height:60px}
+  .brand {font-size:19px;gap:7px}
+  .brand svg {width:32px}
+  .brand span {display:none}
+  nav a {margin-left:14px;font-size:13px}
+  .picker {width:100%}
+  .picker select {flex:1;min-width:0}
+  .prompt {grid-template-columns:1fr;gap:10px;padding:16px 0}
+  #score {display:flex;gap:6px 17px;flex-wrap:wrap;border:0;padding:0}
+  #score div {gap:6px}
+  .section {padding:24px 0}
+  .pair {grid-template-columns:minmax(0,1fr)}
+  .brief {min-height:0!important}
+  .plan header,.brief {padding:13px}
+  .key {gap:6px 10px}
+  .key p {width:100%}
+  #all .pair {gap:0}
+  #all .pair+.pair {margin-top:16px}
+}
+@media(max-width:540px) {
+  .gauges {font-size:13px;gap:5px}
+  .gauges b {font-size:clamp(25px,7.6vw,34px)}
+  .gauges span {font-size:11px}
+  #interval,#verdict {font-size:13px}
+  .readout {padding:15px}
+  #bars {grid-template-columns:repeat(8,minmax(0,1fr));gap:2px}
+  #bars button {height:48px}
+  #bars i {inset:5px 21% 21px}
+  .picker {display:grid;grid-template-columns:minmax(0,1fr) 42px 42px}
+  #model {grid-column:1/-1}
+  #score,#score b {font-size:13px}
+  th,td {padding:10px;font-size:13px}
+  th:first-child {position:sticky;left:0;background:var(--card)}
+  tr.best th:first-child {background:var(--mint)}
+  nav a:first-child {display:none}
+}
+</style>
+</head>
+<body id="top">
+<header class="mast row spread">
+  <div class="brand row">
+    <svg viewBox="0 0 40 36" aria-hidden="true">
+      <path d="M6 6C22 6 15 18 31 18M6 30C22 30 15 18 31 18M7 18H31"/>
+      <circle cx="6" cy="6" r="4"/><circle cx="6" cy="18" r="4"/><circle cx="6" cy="30" r="4"/>
+      <circle cx="33" cy="18" r="5" fill="#006954"/>
+    </svg>
+    Cogitamus <span class="label">Graph lab</span>
+  </div>
+  <nav aria-label="Sections"><a href="#plans">Plans</a><a href="#results">Scores</a><a href="#timing">Timing</a><a href="#method">Method</a></nav>
+</header>
+<main>
+  <section class="hero">
+    <div>
+      <h1>Can a planner <em>learn from edits?</em></h1>
+      <p>After 64 demonstrations and 44 corrected drafts, Cogitamus could propose work in under a millisecond. On 32 unfamiliar requests, it recovered just 9 of 95 dependencies.</p>
+    </div>
+    <div class="readout">
+      <div class="row spread"><div class="label" id="panel"></div><div id="verdict"></div></div>
+      <div class="gauges">
+        <div>Pooled score<b id="pooled"></b><span id="target"></span></div>
+        <div>Exact graphs<b id="exact"></b><span id="rate"></span></div>
+        <div>Warm p95<b id="warm"></b><span id="limit"></span></div>
+      </div>
+      <div id="interval"></div>
+    </div>
+  </section>
+  <section id="plans" aria-labelledby="plans-title">
+    <div class="row spread tools">
+      <h2 id="plans-title">Compare the plans</h2>
+      <div class="picker row">
+        <select id="model" aria-label="Choose a planner"></select>
+        <select id="filter" aria-label="Filter requests"></select>
+        <button id="prev" aria-label="Previous request">←</button>
+        <button id="next" aria-label="Next request">→</button>
+      </div>
+    </div>
+    <div id="bars" role="group" aria-label="Choose a request by its original number"></div>
+    <div class="bar-key"><span id="bar-title"></span><span>Previous release</span></div>
+    <div class="prompt" aria-live="polite" aria-atomic="true">
+      <div>
+        <div class="label" id="position"></div>
+        <h3 id="goal"></h3>
+        <p id="constraints" class="small"></p>
+      </div>
+      <div id="score"></div>
+    </div>
+    <div class="key row">
+      <span>Matched</span><span class="extra">Extra in draft</span><span class="missing">Missing from draft</span>
+      <p>Select a task to inspect its brief. Arrows lead from prerequisites to tasks.</p>
+    </div>
+    <div class="pair" id="graphs">
+      <article class="plan">
+        <header class="row spread"><h3 id="draft-name"></h3><p id="draft-count" class="small"></p></header>
+        <div id="draft" class="plot" role="group" aria-label="Draft dependencies"></div>
+        <div id="draft-detail" class="brief" aria-live="polite"></div>
+      </article>
+      <article class="plan">
+        <header class="row spread"><h3>Coordinator reference</h3><p id="ref-count" class="small"></p></header>
+        <div id="ref" class="plot" role="group" aria-label="Reference dependencies"></div>
+        <div id="ref-detail" class="brief" aria-live="polite"></div>
+      </article>
+    </div>
+    <details><summary>All assignments and acceptance criteria</summary><div id="all"></div></details>
+    <aside id="ruling" hidden></aside>
+  </section>
+  <section class="section" id="results">
+    <div>
+      <div class="label">Structural agreement</div>
+      <h2>How much changed?</h2>
+      <p id="delta"></p><p id="ablation"></p>
+    </div>
+    <div>
+      <div class="table-wrap" role="region" aria-label="Pooled scores" tabindex="0">
+        <table>
+          <thead><tr><th>Planner</th><th>Role F1</th><th>Link F1</th><th>Score</th><th>Exact</th></tr></thead>
+          <tbody id="totals"></tbody>
+        </table>
+      </div>
+      <p id="counts" class="small"></p>
+      <p class="small">A second coordinator received only the requests and the role vocabulary. Its score measures agreement between two independent plans. Select “Second coordinator” above to compare them directly.</p>
+      <p class="small">The fixed prior uses the training distribution. The model without corrections omits all 44 corrected drafts. The 95% intervals use 5,000 paired bootstrap samples of the requests.</p>
+    </div>
+  </section>
+  <section class="section" id="diagnosis">
+    <div><div class="label">Error analysis</div><h2>Where did the links go?</h2>
+      <p>On @@NONE@@ of 32 requests, the student recovered no direct links. Only @@AVAILABLE@@ of the 95 reference links had both endpoints in its draft under the frozen task alignment.</p>
+    </div>
+    <div>
+      <p><strong>The roles were already different.</strong> The student proposed 25 scoping tasks and just one repair. The coordinator proposed 10 and 6. Rewiring the existing tasks alone would leave most of the gap.</p>
+      <p><strong>The requests also got longer.</strong> Training goals spanned 12–33 words. Every test goal was longer, spanning 43–65 words. All 136 student briefs clipped the quoted request. The signed goal retained the full text.</p>
+      <p class="small">The new requests changed subject, length and complexity together. This panel cannot isolate those effects. In an exploratory check, a separate coordinator shortened the same requests without seeing the answers. The frozen student scored @@SHORT@@ against the original references.</p>
+    </div>
+  </section>
+  <section id="review" class="section" hidden>
+    <div>
+      <div class="label">Blind review</div>
+      <h2>Which work looked usable?</h2>
+      <p id="preferences"></p>
+    </div>
+    <div>
+      <div class="table-wrap" role="region" aria-label="Coordinator review" tabindex="0">
+        <table>
+          <thead><tr><th>Planner</th><th>Preferred</th><th>Tasks covered</th><th>Coverage</th></tr></thead>
+          <tbody id="judgments"></tbody>
+        </table>
+      </div>
+      <p class="small">One coordinator reviewed anonymous pairs of drafts and judged which reference tasks they covered. These judgments are subjective. Stylistic clues can reveal the planner. No worker carried out the assignments.</p>
+    </div>
+  </section>
+  <section class="section" id="timing">
+    <div>
+      <div class="label">Time to assignments</div>
+      <h2>How fast was the draft?</h2>
+      <p id="first"></p>
+      <p id="signed-result"></p>
+    </div>
+    <div>
+      <div class="table-wrap" role="region" aria-label="Latency measurements" tabindex="0">
+        <table>
+          <thead><tr><th>Path</th><th>Runs</th><th>p50</th><th>p95</th></tr></thead>
+          <tbody id="times"></tbody>
+        </table>
+      </div>
+      <p class="small">Warm runs measure the Go call from goal and constraints to assignments, including IDs and dependencies. They exclude loading, training, storage and scoring. Percentiles use nearest rank.</p>
+      <p class="small" id="signed-note">The signed path runs on an already started daemon and includes authentication, MCP swarm creation, signing, readiness and response decoding. All 96 calls returned the expected graph and verified successfully. Only 31 finished under 100 ms. Graph checks and proof verification follow the timed call.</p>
+    </div>
+  </section>
+  <section id="families" class="section">
+    <div>
+      <div class="label">Exploratory · Development only</div>
+      <h2>Does a familiar problem help?</h2>
+      <p>We revisited the 44 earlier drafts. Each prediction excluded its own correction. Keeping related examples helped on design requests and hurt on comparisons.</p>
+    </div>
+    <div>
+      <div class="table-wrap" role="region" aria-label="Development results" tabindex="0">
+        <table><thead><tr><th>Requests</th><th>No edits</th><th>Other families</th><th>All other edits</th></tr></thead><tbody id="family-scores"></tbody></table>
+      </div>
+      <p class="small">All fits include 64 demonstrations. The middle column of scores excludes corrections from the current family. The final column includes all 43 remaining corrections. The training sets overlap and differ in size.</p>
+    </div>
+  </section>
+  <section id="method" class="section">
+    <div><div class="label">Method &amp; limits</div><h2>What earns credit?</h2></div>
+    <div>
+      <p><strong>One independent plan per request.</strong> A separate coordinator wrote synthetic requests and drew each reference from scratch. The planner and evaluation rules were frozen before inspection. The student fit used only 64 demonstrations and 44 corrected drafts. The earlier 36 graph references were for development.</p>
+      <p><strong>Roles and direct links count equally.</strong> Each task can pair with one task of the same role. Purpose word overlap breaks ties without looking at dependencies. Paired tasks share a number in the diagrams. A link matches when its endpoints align in the same direction. An exact graph matches every role and direct link, with no extras.</p>
+      <p><strong>The score pools counts across requests.</strong> For roles and links separately, F1 equals twice the number of matches divided by the combined draft and reference counts. The final score averages those two F1 values. The target requires a pooled score of at least 75% and a warm local p95 below 100 ms.</p>
+      <p><strong>Other plans can work.</strong> Structural agreement leaves the meaning of each assignment and the quality of its acceptance criteria largely untested. This small panel cannot establish performance on real projects.</p>
+    </div>
+  </section>
+</main>
+<footer class="row spread small"><span>Cogitamus · Free-form planning</span><a href="#top">Back to top ↑</a></footer>
+<noscript>Enable JavaScript to explore this offline report.</noscript>
+<script id="results-data" type="application/json">@@RESULTS@@</script>
+<script id="timing-data" type="application/json">@@TIMING@@</script>
+<script id="families-data" type="application/json">@@FAMILIES@@</script>
+<script id="second-data" type="application/json">@@SECOND@@</script>
+<script id="review-data" type="application/json">@@REVIEW@@</script>
+<script>
+'use strict';
+const el = id => document.getElementById(id);
+const data = id => JSON.parse(el(id + '-data').textContent);
+const {summary, cases, ci, delta_ci, correction_delta_ci} = data('results');
+const {local, signed, fit_ms, first_ms} = data('timing');
+const review = data('review');
+const second = data('second');
+summary.second = second.summary;
+second.cases.forEach(({tasks, score, alignment},i) => {
+  cases[i].second = tasks;
+  cases[i].scores.second = score;
+  cases[i].alignment.second = alignment;
+});
+const names = {student:'Local student', baseline:'Previous release', prior:'Fixed prior', school:'Without corrections', second:'Second coordinator'};
+const {student, baseline, school} = summary;
+const count = cases.length;
+const pct = x => (100 * x).toFixed((x < .75 && x >= .7495) || (x < .8 && x >= .7995) ? 3 : 1) + '%';
+const points = x => (x > 0 ? '+' : '') + (100 * x).toFixed(1);
+const duration = x => x < 100 && x >= 99.95 ? '<100' : x.toFixed(x < 1 ? 2 : 1);
+const ms = x => duration(x) + ' ms';
+const number = i => String(i + 1).padStart(2, '0');
+const text = (id, value) => { el(id).textContent = value; };
+function append(parent, tag, value, cls) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (value != null) node.textContent = value;
+  parent.append(node);
+  return node;
+}
+function tableRow(id, label, cells, highlight = false) {
+  const row = append(el(id), 'tr', null, highlight ? 'best' : '');
+  append(row, 'th', label).scope = 'row';
+  for (const cell of cells) append(row, 'td', cell);
+}
+function overview() {
+  const quality = student.score >= .75, fast = local.p95 < 100;
+  text('panel', count + ' held-out requests');
+  text('verdict', quality && fast ? 'Both targets met' : quality ? 'Latency target missed' :
+    fast ? 'Score target missed' : 'Both targets missed');
+  el('verdict').className = quality && fast ? 'pass' : 'fail';
+  text('pooled', pct(student.score));
+  text('target', 'Goal ≥ 75%');
+  text('exact', student.exact + '/' + count);
+  text('rate', pct(student.exact / count) + ' exact');
+  text('warm', duration(local.p95));
+  append(el('warm'), 'small', ' ms');
+  text('limit', 'Goal < 100 ms');
+  text('interval', 'Student score · 95% interval ' + ci.map(pct).join(' to ') +
+    '. ' + (student.score >= .8 ? 'Reached' : 'Below') + ' the 80% benchmark.');
+  for (const id of ['baseline', 'prior', 'school', 'student', 'second']) {
+    const m = summary[id];
+    tableRow('totals', names[id], [pct(m.role_f1), pct(m.edge_f1), pct(m.score), m.exact + '/' + count], id === 'student');
+  }
+  const families = data('families');
+  for (const [name, group] of Object.entries({...families.by_family, All:families.pooled})) {
+    tableRow('family-scores', name[0].toUpperCase()+name.slice(1)+' · '+group.prompts,
+      ['school_only','leave_one_family_out','leave_one_prompt_out'].map(k => pct(group[k].score)), name === 'All');
+  }
+  const change = student.score - baseline.score;
+  const gap = baseline.score < 1 ? (change < 0 ? ' The remaining gap to 100% grew by ' :
+    ' The student closed ') + pct(Math.abs(change) / (1 - baseline.score)) +
+    (change < 0 ? '.' : ' of the previous release’s gap to 100%.') : '';
+  text('delta', 'The student scored ' + points(change) + ' percentage points relative to the previous release' +
+    ' (95% interval ' + delta_ci.map(points).join(' to ') + ' points).' + gap);
+  const correctionInterval = correction_delta_ci ? ' (95% interval ' +
+    correction_delta_ci.map(points).join(' to ') + ' points)' : '';
+  text('ablation', 'Including the 44 corrections changed the pooled score by ' +
+    points(student.score - school.score) + ' percentage points' + correctionInterval + '.');
+  if (correction_delta_ci?.[0] <= 0 && correction_delta_ci[1] >= 0) {
+    el('ablation').append(' The interval includes zero, so the effect of corrections remains uncertain.');
+  }
+  text('counts', 'The student matched ' + student.roles + ' of ' + student.expected + ' reference tasks and ' +
+    student.links + ' of ' + student.want_edges + ' direct links. It proposed ' + student.predicted +
+    ' tasks and ' + student.got_edges + ' links.');
+  if (review) {
+    el('review').hidden = false;
+    const wins = key => review.cases.filter(r => r.winner === key).length;
+    for (const key of ['baseline', 'student']) {
+      tableRow('judgments', names[key], [wins(key) + '/' + count, review[key] + '/' + review.total,
+        pct(review[key] / review.total)], key === 'student');
+    }
+    text('preferences', 'The reviewer preferred the student on ' + wins('student') +
+      ' requests and the previous release on ' + wins('baseline') + '. Ties accounted for ' + wins('tie') +
+      '. Select any request above to read the decision.');
+  }
+  tableRow('times', 'Warm local', [local.n, ms(local.p50), ms(local.p95)]);
+  text('first', 'Fitting took ' + ms(fit_ms) + '. The first local call took ' + ms(first_ms) +
+    '. The warm p95 ' + (fast ? 'met' : 'missed') + ' the 100 ms target.');
+  if (signed) tableRow('times', 'Signed local', [signed.n, ms(signed.p50), ms(signed.p95)]);
+  text('signed-result', signed ? 'The signed p95 ' + (signed.p95 < 100 ? 'met' : 'missed') +
+    ' the latency target.' : 'Signed timing was unavailable.');
+  el('signed-note').hidden = !signed;
+}
+
+let model = 'student', current = 0, visible = [], selected;
+const filters = {
+  'All requests': () => true,
+  'Missing tasks': m => m.roles < m.expected,
+  'Extra tasks': m => m.roles < m.predicted,
+  'Missing links': m => m.links < m.want_edges,
+  'Extra links': m => m.links < m.got_edges,
+  'Exact graphs': m => !!m.exact
+};
+function updateCases() {
+  const previous = el('filter').value;
+  el('filter').replaceChildren();
+  const choices = {};
+  for (const [name, keep] of Object.entries(filters)) {
+    const indices = cases.map((_, i) => i).filter(i => keep(cases[i].scores[model]));
+    choices[name] = indices;
+    const option = new Option(name + ' · ' + indices.length, name);
+    option.disabled = !indices.length;
+    el('filter').add(option);
+  }
+  if (choices[previous]?.length) el('filter').value = previous;
+  visible = choices[el('filter').value];
+  el('prev').disabled = el('next').disabled = visible.length < 2;
+  el('bars').replaceChildren();
+  for (const i of visible) {
+    const {scores, goal} = cases[i];
+    const b = append(el('bars'), 'button', number(i));
+    b.title = number(i) + ' · ' + pct(scores[model].score) + ' · ' + goal;
+    b.setAttribute('aria-label', b.title);
+    b.onclick = () => showCase(i);
+    const rail = append(b, 'i');
+    append(rail, 'b').style.height = pct(scores[model].score);
+    append(rail, 's').style.bottom = pct(scores.baseline.score);
+  }
+  text('bar-title', names[model] + ' score by request');
+  showCase(visible.includes(current) ? current : visible[0]);
+}
+
+// Common keys are one-based reference positions. A negative key belongs to the draft only.
+function graph(tasks, keys) {
+  const nodes = tasks.map((task, i) => ({task, key:keys[i], incoming:[], outgoing:[]}));
+  const ids = new Map(nodes.map(n => [n.task.id, n]));
+  const edges = [];
+  for (const to of nodes) {
+    for (const id of to.task.depends_on || []) {
+      const from = ids.get(id);
+      const edge = {from, to, key:from.key + '/' + to.key};
+      from.outgoing.push(edge);
+      to.incoming.push(edge);
+      edges.push(edge);
+    }
+  }
+  return {nodes, edges};
+}
+function compare(a, b, mismatch) {
+  const keys = new Set(b.nodes.map(n => n.key));
+  const links = new Set(b.edges.map(e => e.key));
+  for (const n of a.nodes) n.kind = keys.has(n.key) ? 'matched' : mismatch;
+  for (const e of a.edges) e.kind = links.has(e.key) ? 'matched' : mismatch;
+}
+
+// Reserve a narrow lane through each intervening layer for links that skip a rank.
+function layout({nodes, edges}, available) {
+  function rank(node) {
+    return node.layer ??= Math.max(0, ...node.incoming.map(e => rank(e.from) + 1));
+  }
+  const layers = [];
+  for (const node of nodes) (layers[rank(node)] ??= []).push(node);
+  for (const layer of layers) layer.forEach((n, i) => { n.order = (i + .5) / layer.length; });
+  for (const e of edges) {
+    const {from, to} = e;
+    e.route = [from];
+    for (let i = from.layer + 1; i < to.layer; i++) {
+      const fraction = (i - from.layer) / (to.layer - from.layer);
+      const point = {order:from.order + (to.order - from.order) * fraction};
+      layers[i].push(point);
+      e.route.push(point);
+    }
+    e.route.push(to);
+  }
+  const wide = layers.length <= 3 && layers.length * 166 <= available &&
+    layers.some(layer => layer.length >= 3);
+  const size = wide ? 40 : 122, length = wide ? 122 : 40, step = length + 44;
+  const space = item => item.task ? size + 14 : 22;
+  const breadth = layer => layer.reduce((total, n) => total + space(n), 0);
+  const cross = Math.max(130, ...layers.map(breadth)) + 18;
+  const flow = Math.max(step, layers.length * step);
+  const xy = (u, v) => wide ? [v, u] : [u, v];
+  layers.forEach((layer, i) => {
+    let start = (cross - breadth(layer)) / 2;
+    for (const n of layer.sort((a, b) => a.order - b.order)) {
+      n.u = start + space(n) / 2;
+      n.v = (i + .5) * step;
+      [n.x, n.y] = xy(n.u, n.v);
+      start += space(n);
+    }
+  });
+  for (const n of nodes) {
+    n.incoming.sort((a,b) => a.from.u - b.from.u);
+    n.outgoing.sort((a,b) => a.to.u - b.to.u);
+  }
+  function port(list, edge) {
+    return (list.indexOf(edge) - (list.length - 1) / 2) * Math.min(12, (size - 10) / list.length);
+  }
+  for (const e of edges) {
+    let u = e.from.u + port(e.from.outgoing, e), v = e.from.v + length / 2;
+    let path = 'M' + xy(u, v);
+    for (const point of e.route.slice(1)) {
+      const nextU = point.u + (point.task ? port(point.incoming, e) : 0);
+      const nextV = point.v - length / 2 - 2;
+      const mid = (v + nextV) / 2;
+      path += ' C' + xy(u, mid) + ' ' + xy(nextU, mid) + ' ' + xy(nextU, nextV);
+      u = nextU;
+      v = point.v + length / 2;
+      if (!point.task) path += ' L' + xy(u, v);
+    }
+    e.path = path;
+  }
+  return xy(cross, flow);
+}
+function svg(parent, tag, attrs) {
+  const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+  parent.append(node);
+  return node;
+}
+function draw(id, g) {
+  const plot = el(id);
+  plot.replaceChildren();
+  plot.scrollLeft = 0;
+  const [width, height] = layout(g, plot.clientWidth);
+  const dag = append(plot, 'div', null, 'dag');
+  dag.style.width = width + 'px';
+  dag.style.height = height + 'px';
+  const lines = svg(dag, 'svg', {width, height, 'aria-hidden':'true'});
+  const defs = svg(lines, 'defs', {});
+  for (const kind of ['matched', 'missing', 'extra']) {
+    const marker = svg(defs, 'marker', {id:id + '-' + kind, orient:'auto', refX:8, refY:4,
+      markerWidth:9, markerHeight:8, markerUnits:'userSpaceOnUse'});
+    const color = {matched:'green', missing:'blue', extra:'rust'}[kind];
+    svg(marker, 'polygon', {points:'0,0 9,4 0,8', fill:'var(--' + color + ')'});
+  }
+  for (const e of g.edges) {
+    e.line = svg(lines, 'path', {d:e.path, class:e.kind, 'marker-end':'url(#' + id + '-' + e.kind + ')'});
+  }
+  for (const n of g.nodes) {
+    const b = append(dag, 'button', null, 'node ' + n.kind);
+    n.button = b;
+    b.style.left = (n.x - 61) + 'px';
+    b.style.top = (n.y - 20) + 'px';
+    append(b, 'small', n.key > 0 ? number(n.key - 1) : '+' + Math.abs(n.key));
+    append(b, 'span', n.task.role);
+    b.title = n.task.id + ' · ' + n.task.purpose;
+    b.setAttribute('aria-label', n.kind + ' ' + n.task.role + ', ' + b.title);
+    b.onclick = () => inspect(n.key);
+  }
+  if (!g.nodes.length) append(dag, 'p', 'No assignments', 'small');
+}
+
+let draft, reference;
+function brief(box, node, title) {
+  box.replaceChildren();
+  if (!node) {
+    append(box, 'p', title, 'label');
+    append(box, 'p', 'No corresponding task under the role alignment.', 'small');
+    return;
+  }
+  const {task, kind} = node;
+  append(box, 'p', title + ' · ' + task.id + ' · ' + task.role, 'label ' + kind);
+  append(box, 'p', task.purpose);
+  const accept = append(box, 'p', null, 'small');
+  append(accept, 'strong', 'Acceptance ');
+  accept.append(task.acceptance || 'Unspecified');
+  const deps = append(box, 'p', null, 'small');
+  append(deps, 'strong', 'Prerequisites ');
+  deps.append((task.depends_on || []).join(', ') || 'None');
+}
+function inspect(key) {
+  selected = key;
+  for (const [id, g] of [['draft', draft], ['ref', reference]]) {
+    for (const n of g.nodes) n.button.setAttribute('aria-pressed', n.key === key);
+    for (const e of g.edges) e.line.classList.toggle('linked', e.from.key === key || e.to.key === key);
+    const n = g.nodes.find(n => n.key === key);
+    const title = n ? {matched:'Matched role', missing:'Missing from draft', extra:'Extra in draft'}[n.kind] :
+      id === 'draft' ? 'Missing from draft' : 'Extra in draft';
+    brief(el(id + '-detail'), n, title);
+  }
+  const boxes = [el('draft-detail'), el('ref-detail')];
+  boxes.forEach(b => b.style.minHeight = '');
+  const height = Math.max(...boxes.map(b => b.offsetHeight));
+  boxes.forEach(b => b.style.minHeight = height + 'px');
+}
+function drawPlans() {
+  draw('draft', draft);
+  draw('ref', reference);
+  inspect(selected);
+}
+function ruling(entry) {
+  const box = el('ruling');
+  box.hidden = !entry;
+  if (!entry) return;
+  box.replaceChildren();
+  const verdict = entry.winner === 'tie' ? 'Tie' : names[entry.winner] + ' preferred';
+  append(box, 'p', 'Blind review · Student vs previous release · ' + verdict, 'label');
+  append(box, 'p', entry.reason);
+  const kept = key => (entry[key] || []).join(', ') || 'none';
+  append(box, 'p', 'Reference tasks credited to the student · ' + kept('student'), 'small');
+  append(box, 'p', 'Reference tasks credited to the previous release · ' + kept('baseline'), 'small');
+}
+function showCase(i) {
+  current = i;
+  const c = cases[i], m = c.scores[model];
+  for (const [j, button] of Array.from(el('bars').children).entries()) {
+    button.setAttribute('aria-pressed', visible[j] === current);
+  }
+  text('position', 'Request ' + number(i) + ' / ' + count + ' · ' + (m.exact ? 'Exact graph' : 'Graph differs'));
+  text('goal', c.goal);
+  text('constraints', c.constraints ? 'Constraints · ' + c.constraints : '');
+  el('score').replaceChildren();
+  for (const [label, score] of [['Score', m.score], ['Role F1', m.role_f1], ['Link F1', m.edge_f1]]) {
+    append(append(el('score'), 'div', label), 'b', pct(score));
+  }
+  text('draft-name', names[model]);
+  draft = graph(c[model], c.alignment[model].map((ref, j) => ref || -j - 1));
+  reference = graph(c.reference, c.reference.map((_, j) => j + 1));
+  compare(draft, reference, 'extra');
+  compare(reference, draft, 'missing');
+  const tally = (g, kind) => {
+    const tasks = g.nodes.filter(n => n.kind === kind).length;
+    const links = g.edges.filter(e => e.kind === kind).length;
+    return tasks + ' ' + kind + ' task' + (tasks === 1 ? '' : 's') + ' · ' +
+      links + ' ' + kind + ' link' + (links === 1 ? '' : 's');
+  };
+  text('draft-count', tally(draft, 'extra'));
+  text('ref-count', tally(reference, 'missing'));
+  selected = draft.nodes.find(n => n.key > 0)?.key ?? reference.nodes[0]?.key ?? draft.nodes[0]?.key;
+  drawPlans();
+  el('all').replaceChildren();
+  const keys = new Set([...reference.nodes, ...draft.nodes].map(n => n.key));
+  for (const key of keys) {
+    const pair = append(el('all'), 'div', null, 'pair');
+    brief(append(pair, 'div', null, 'brief'), draft.nodes.find(n => n.key === key), names[model]);
+    brief(append(pair, 'div', null, 'brief'), reference.nodes.find(n => n.key === key), 'Reference');
+  }
+  ruling(model === 'student' || model === 'baseline' ? review?.cases[i] : null);
+}
+overview();
+for (const [id, name] of Object.entries(names)) el('model').add(new Option(name, id));
+el('model').onchange = event => { model = event.target.value; updateCases(); };
+el('filter').onchange = updateCases;
+function step(offset) {
+  showCase(visible[(visible.indexOf(current) + offset + visible.length) % visible.length]);
+}
+el('prev').onclick = () => step(-1);
+el('next').onclick = () => step(1);
+updateCases();
+let lastWidth = el('draft').clientWidth;
+window.addEventListener('resize', () => {
+  if (lastWidth === el('draft').clientWidth) return;
+  lastWidth = el('draft').clientWidth;
+  drawPlans();
+});
+</script>
+</body>
+</html>

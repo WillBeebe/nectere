@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0e1015">
+  <title>Model comparison · Cogitamus</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <div class="brand">
+      <svg aria-hidden="true" viewBox="0 0 42 42" width="36" height="36">
+        <rect width="42" height="42" fill="#171920" rx="12"/>
+        <g fill="none" stroke="#ffb990" stroke-width="1.9" transform="rotate(35 21 21)">
+          <ellipse cx="21" cy="21" rx="17" ry="9"/>
+          <ellipse cx="21" cy="21" rx="9" ry="17"/>
+          <circle cx="21" cy="21" r="17"/>
+        </g>
+      </svg>
+      Cogitamus <span>Voice lab</span>
+    </div>
+    <span class="mode">Read-only research</span>
+  </div>
+</header>
+<main class="wrap">
+  <section class="studio" aria-labelledby="title">
+    <canvas id="scope" aria-hidden="true"></canvas>
+    <h1 id="title">One thought, <em>three models</em></h1>
+    <p>Speak or type one clause. Compare the proposed operations without changing memory.</p>
+    <form id="compare" autocomplete="off">
+      <input id="text" type="text" maxlength="240" required aria-label="One English clause" placeholder="My keys are in the green bag" enterkeyhint="go">
+      <button id="send" type="submit">Compare</button>
+      <button id="record" type="button" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <g class="mic"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4m-3 0h6"/></g>
+          <rect class="stop" x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/>
+        </svg>
+        <span>Start talking</span>
+      </button>
+    </form>
+    <div id="examples" aria-label="Examples">
+      <span>Try</span>
+      <button data-text="my keys are in the blue bag no actually in the green bag">A correction</button>
+      <button data-text="my keys are in the">An unfinished thought</button>
+      <button data-text="where are my keys">A question</button>
+    </div>
+    <p id="status" role="status">Recording stops after 12 seconds or when you finish.</p>
+  </section>
+  <section aria-labelledby="results">
+    <div class="heading">
+      <h2 id="results">Model outputs</h2>
+      <span id="source"></span>
+    </div>
+    <p id="transcript" hidden></p>
+    <div id="models"></div>
+    <p class="note">Times measure each model’s processing. Speech recognition is timed separately. An uncertain proposal needs review.</p>
+  </section>
+</main>
+<template id="card">
+  <article>
+    <div class="heading"><h3></h3><span class="time"></span></div>
+    <div class="operation"><strong></strong><span></span></div>
+    <dl>
+      <dt>Subject</dt><dd></dd>
+      <dt>Object</dt><dd></dd>
+      <dt>Extra</dt><dd></dd>
+      <dt>Time</dt><dd></dd>
+    </dl>
+  </article>
+</template>
+</body>
+</html>

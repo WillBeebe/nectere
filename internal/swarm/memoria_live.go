@@ -15,20 +15,22 @@ import (
 // Each manager has one publisher per data directory. Child readers share
 // their root's version. Only terminal root tasks supply training outcomes.
 type swarmMemory struct {
-	store  *experience.Store
-	dir    string
-	assist bool
-	trial  bool
-	rework bool
+	store    *experience.Store
+	dir      string
+	assist   bool
+	trial    bool
+	rework   bool
+	adaptive bool
 }
 
 func newSwarmMemory(dir string) *swarmMemory {
 	mode := os.Getenv("NECTERE_COGITAMUS_MEMORIA")
-	if dir == "" || isBenchmarkJevEnv() || (mode != "" && mode != "forecast" && mode != "assist" && mode != "trial" && mode != "rework-trial") {
+	adaptive := mode == "adaptive-trial"
+	if dir == "" || isBenchmarkJevEnv() || (mode != "" && mode != "forecast" && mode != "assist" && mode != "trial" && mode != "rework-trial" && !adaptive) {
 		return nil
 	}
 	path := filepath.Join(dir, "memoria", experience.Room)
-	return &swarmMemory{store: experience.NewStore(path), dir: path, assist: mode == "assist", trial: mode == "trial" || mode == "rework-trial", rework: mode == "rework-trial"}
+	return &swarmMemory{store: experience.NewStore(path), dir: path, assist: mode == "assist", trial: mode == "trial" || mode == "rework-trial" || adaptive, rework: mode == "rework-trial" || adaptive, adaptive: adaptive}
 }
 
 // Backfill once, after existing active swarms have been pinned. A failed

@@ -1,0 +1,37 @@
+{
+  "CasesSHA256": "8c59a0b3ac950de7718793a546e38a409d411c9ab0ac55193fbcff1c19a25960",
+  "Arms": {
+    "assist": {
+      "Submissions": 63,
+      "SpecificationObjections": 0,
+      "Assigned": 50,
+      "Accepted": 49,
+      "FirstPassed": 45,
+      "FirstPassedWithProbes": 44,
+      "AcceptedPassedWithProbes": 48
+    },
+    "forecast": {
+      "Submissions": 61,
+      "SpecificationObjections": 1,
+      "Assigned": 50,
+      "Accepted": 49,
+      "FirstPassed": 46,
+      "FirstPassedWithProbes": 45,
+      "AcceptedPassedWithProbes": 48
+    }
+  },
+  "AdditionalFailures": [
+    {
+      "Case": "c21",
+      "Arm": "assist",
+      "Generation": 1,
+      "FinalAccepted": true
+    },
+    {
+      "Case": "c21",
+      "Arm": "forecast",
+      "Generation": 1,
+      "FinalAccepted": true
+    }
+  ]
+}

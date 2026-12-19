@@ -1,0 +1,21 @@
+Opening,Color,Uncapped,Previous hard cap,Pacing,Defender,Random,Learned switch,Switch ending,Node visits,Decision count,Eligible,Wakes,Draws from 16 alternative schedules
+453,White,draw,loss,loss,loss,loss,loss,CHECKMATE,1438470,86,39,23,0
+455,Black,draw,loss,loss,loss,loss,loss,CHECKMATE,1393614,61,18,2,0
+459,Black,draw,loss,loss,loss,loss,loss,CHECKMATE,1415184,81,38,4,1
+460,Black,draw,loss,loss,loss,loss,loss,CHECKMATE,1428595,79,33,16,4
+464,White,draw,loss,loss,loss,loss,draw,FIFTY,1551862,127,84,43,1
+469,Black,draw,loss,loss,loss,loss,loss,CHECKMATE,1359025,57,12,6,1
+471,White,draw,draw,draw,draw,draw,draw,THREEFOLD,1065273,34,0,0,16
+479,White,draw,loss,loss,loss,loss,loss,CHECKMATE,1596185,138,90,3,0
+484,Black,draw,loss,loss,draw,loss,loss,CHECKMATE,1535813,119,75,32,1
+491,White,draw,loss,draw,draw,loss,draw,FIFTY,1573072,136,94,21,1
+496,White,draw,loss,loss,loss,loss,loss,CHECKMATE,1485558,97,53,17,2
+500,White,draw,loss,loss,loss,loss,loss,CHECKMATE,1422646,67,22,1,1
+505,Black,draw,loss,draw,draw,loss,loss,CHECKMATE,1433202,82,38,14,4
+520,Black,draw,loss,draw,loss,loss,draw,FIFTY,1554163,135,91,34,6
+539,White,draw,loss,loss,loss,loss,loss,CHECKMATE,1448176,86,41,16,2
+547,Black,draw,loss,loss,loss,loss,loss,CHECKMATE,1484175,101,58,5,0
+552,Black,draw,draw,draw,draw,draw,draw,THREEFOLD,491520,15,0,0,16
+565,White,draw,loss,draw,draw,loss,draw,FIFTY,1575197,142,100,67,0
+567,White,draw,draw,draw,draw,draw,draw,THREEFOLD,1116245,36,0,0,16
+569,Black,draw,loss,loss,draw,draw,loss,CHECKMATE,1559264,125,72,9,6

@@ -1,0 +1,321 @@
+// Voice lab is an isolated, ephemeral local instrument for comparing
+// incrementally decoded speech against three independent conversations.
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"embed"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/WillBeebe/nectere/cogitamus/meaning"
+	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/continuum/quickvoice"
+	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/continuum/roundtable"
+	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/continuum/voice"
+)
+
+//go:embed web
+var assets embed.FS
+var minds = []string{"atlas", "lumen", "nova"}
+
+type speech interface {
+	Feed(string, []byte, bool) (voice.Partial, error)
+	Discard(string) error
+	Speak(string, string) ([]byte, error)
+}
+type lab struct {
+	engine speech
+	online atomic.Bool
+	fast   atomic.Bool
+	mu     sync.Mutex
+	rooms  map[string]*room
+}
+type room struct {
+	mu                sync.Mutex
+	panel             *roundtable.Panel
+	active            string
+	last              time.Time
+	seq, bytes, turns int
+	targets           []string
+	previous          string
+}
+type update struct {
+	Transcript string                `json:"transcript"`
+	Voiced     bool                  `json:"voiced"`
+	Quiet      int                   `json:"quiet"`
+	Final      bool                  `json:"final"`
+	AudioMS    int                   `json:"audioMs"`
+	ASR        int64                 `json:"recognitionUs"`
+	Reactions  []roundtable.Reaction `json:"reactions,omitempty"`
+	Graph      int64                 `json:"panelUs,omitempty"`
+}
+
+func jsonReply(w http.ResponseWriter, data any) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(data)
+}
+func valid(ids []string) bool {
+	if len(ids) < 1 || len(ids) > len(minds) {
+		return false
+	}
+	for i, id := range ids {
+		if !slices.Contains(minds, id) || slices.Contains(ids[:i], id) {
+			return false
+		}
+	}
+	return true
+}
+func (l *lab) room(w http.ResponseWriter, r *http.Request) (*room, bool) {
+	id := r.Header.Get("X-Room")
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if r.URL.Path == "/open" {
+		if len(l.rooms) >= 48 {
+			http.Error(w, "Too many open labs. Reset a lab or wait for idle labs to close.", 429)
+			return nil, false
+		}
+		id = rand.Text()
+		l.rooms[id] = &room{panel: roundtable.New(), last: time.Now()}
+		jsonReply(w, map[string]string{"room": id, "model": meaning.Fingerprint()})
+		return nil, false
+	}
+	s := l.rooms[id]
+	if s == nil {
+		http.Error(w, "This lab expired. Reload to start a new one.", 410)
+		return nil, false
+	}
+	s.last = time.Now()
+	if r.URL.Path == "/close" {
+		delete(l.rooms, id)
+	}
+	return s, true
+}
+func (l *lab) reap(now time.Time) {
+	l.mu.Lock()
+	var idle []*room
+	for id, s := range l.rooms {
+		if now.Sub(s.last) > time.Hour {
+			delete(l.rooms, id)
+			idle = append(idle, s)
+		}
+	}
+	l.mu.Unlock()
+	for _, s := range idle {
+		s.mu.Lock()
+		s.stop(l.engine)
+		s.mu.Unlock()
+	}
+}
+func (s *room) stop(e speech) {
+	if s.active != "" && s.bytes > 0 {
+		_ = e.Discard(s.active)
+	}
+	s.active = ""
+	s.previous = ""
+	s.bytes = 0
+	s.seq = 0
+}
+func (l *lab) process(w http.ResponseWriter, r *http.Request) {
+	s, ok := l.room(w, r)
+	if !ok {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch r.URL.Path {
+	case "/close", "/reset":
+		s.stop(l.engine)
+		s.panel.Reset()
+		s.turns = 0
+		jsonReply(w, s.panel.Counts())
+		return
+	case "/start":
+		if s.turns >= 1000 {
+			http.Error(w, "Reset the lab after 1,000 turns.", 409)
+			return
+		}
+		ids := strings.Split(r.Header.Get("X-Targets"), ",")
+		if !valid(ids) {
+			http.Error(w, "Select at least one mind.", 400)
+			return
+		}
+		if s.active != "" {
+			http.Error(w, "Another turn is still running.", 409)
+			return
+		}
+		s.targets = ids
+		s.active = rand.Text()
+		jsonReply(w, map[string]string{"stream": s.active})
+		return
+	}
+	if s.active == "" || s.active != r.Header.Get("X-Stream") {
+		http.Error(w, "Stale microphone turn.", 409)
+		return
+	}
+	if r.URL.Path == "/cancel" {
+		s.stop(l.engine)
+		jsonReply(w, s.panel.Counts())
+		return
+	}
+	if r.Header.Get("X-Sequence") != strconv.Itoa(s.seq) {
+		http.Error(w, "Out-of-order audio.", 409)
+		return
+	}
+	final := r.URL.Path == "/finish"
+	pcm, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 32000))
+	if err != nil || len(pcm)%640 != 0 || !final && len(pcm) == 0 || s.bytes+len(pcm) > 60*32000 || len(pcm)+s.bytes == 0 {
+		http.Error(w, "Expected up to a minute of whole 20 ms frames.", 400)
+		return
+	}
+	start := time.Now()
+	s.bytes += len(pcm)
+	s.seq++
+	p, err := l.engine.Feed(s.active, pcm, final)
+	us := time.Since(start).Microseconds()
+	if err != nil {
+		s.stop(l.engine)
+		http.Error(w, "Speech stream interrupted. Try a new turn.", 503)
+		return
+	}
+	if !p.Voiced {
+		p.Text = ""
+	}
+	packet := update{Transcript: p.Text, Voiced: p.Voiced, Quiet: p.QuietMS, AudioMS: s.bytes / 32, Final: final, ASR: us}
+	if final {
+		s.active = ""
+	}
+	if p.Text != "" && (final || p.Text != s.previous) {
+		t := time.Now()
+		packet.Reactions, err = s.panel.React(voice.Normalize(p.Text), s.targets, final)
+		packet.Graph = time.Since(t).Microseconds()
+		if err != nil {
+			s.stop(l.engine)
+			http.Error(w, "Please try a shorter utterance.", 400)
+			return
+		}
+		if final {
+			s.turns++
+		}
+	}
+	s.previous = p.Text
+	if final {
+		s.stop(l.engine)
+	}
+	jsonReply(w, packet)
+}
+func (l *lab) speak(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Text, Mind string
+		Natural    bool
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&req) != nil || dec.Decode(&struct{}{}) != io.EOF || !slices.Contains(minds, req.Mind) || strings.TrimSpace(req.Text) == "" || len([]rune(req.Text)) > 300 {
+		http.Error(w, "Expected 1–300 characters of speech.", 400)
+		return
+	}
+	var wav []byte
+	var err error
+	if !req.Natural {
+		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+		defer cancel()
+		wav, err = quickvoice.Speak(ctx, req.Text, req.Mind)
+	}
+	if req.Natural || err != nil {
+		wav, err = l.engine.Speak(req.Text, req.Mind)
+	}
+	if err != nil {
+		http.Error(w, "Voice unavailable. Read the live cards or try again.", 503)
+		return
+	}
+	w.Header().Set("Content-Type", "audio/wav")
+	w.Write(wav)
+}
+func (l *lab) handler(host string) http.Handler {
+	files, _ := fs.Sub(assets, "web")
+	mux := http.NewServeMux()
+	mux.Handle("GET /", http.FileServerFS(files))
+	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
+		jsonReply(w, map[string]bool{"ready": l.online.Load(), "fast": l.fast.Load()})
+	})
+	for _, p := range []string{"open", "close", "reset", "start", "chunk", "finish", "cancel"} {
+		mux.HandleFunc("POST /"+p, l.process)
+	}
+	mux.HandleFunc("POST /speak", l.speak)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Permissions-Policy", "microphone=(self), camera=()")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'")
+		if r.Host != host || (r.Header.Get("Origin") != "" && r.Header.Get("Origin") != "http://"+host) || (r.Method == "POST" && r.Header.Get("X-Continuum") != "1") {
+			http.Error(w, "Local requests only.", 403)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+func main() {
+	port := flag.Uint("port", 8179, "loopback port")
+	flag.Parse()
+	host := fmt.Sprintf("127.0.0.1:%d", *port)
+	e := voice.NewStreaming()
+	defer e.Close()
+	defer quickvoice.Close()
+	l := &lab{engine: e, rooms: map[string]*room{}}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go func() {
+		for {
+			if err := e.Start(); err == nil {
+				l.online.Store(true)
+				log.Print("Speech ready")
+				return
+			}
+			log.Print("Speech unavailable. Check the voice environment and model cache.")
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(20 * time.Second):
+			}
+		}
+	}()
+	go func() {
+		err := quickvoice.Warm(ctx)
+		l.fast.Store(err == nil)
+		log.Printf("Fast voice ready = %t", err == nil)
+	}()
+	srv := &http.Server{Addr: host, Handler: l.handler(host), ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 70 * time.Second, MaxHeaderBytes: 8192}
+	go func() {
+		tick := time.NewTicker(time.Minute)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				srv.Close()
+				return
+			case now := <-tick.C:
+				l.reap(now)
+			}
+		}
+	}()
+	log.Printf("Cogitamus voice lab on http://%s", host)
+	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
+		log.Fatal(err)
+	}
+}

@@ -23,6 +23,8 @@ Set `NECTERE_COGITAMUS_MEMORIA` before starting the manager.
 | Value | Behavior |
 |---|---|
 | Unset or `forecast` | Learn and log probabilities on first claim. Model selection stays unchanged. |
+| `rework-trial` | Run the [frozen rework guard](../experiments/latent-coordination/cogito/memory/experience/rework/README.md). Only flagged assisted first claims request a separate correctness pass and increased effort. |
+| `adaptive-trial` | Run the [paired adaptive study](../experiments/latent-coordination/cogito/memory/experience/adaptive/RUN.md). Combine the guard with short-task pacing, focused checks and recent independent grades. Use a dedicated directory and settled waves of ten roots. |
 | `trial` | Run the [paired routing trial](../experiments/latent-coordination/cogito/memory/experience/TRIAL.md). Half of eligible new roots receive duration assistance, including a one-step reduction for likely short read-only work. Inspect `dag-ctl exp memoria-trial --data-dir DIR` for elapsed time, rework, completion, and actual exposure. |
 | `assist` | Also raise the resident controller's graph difficulty prior by one, capped at +2, for new tasks with at least 24 matching observations and a predicted probability of at least 65% of taking five minutes or longer. Existing policy and budget limits still apply. |
 | `off` or unrecognized | Disable this learning path and its forecasts. |
@@ -54,18 +56,18 @@ The controller exchanges signed Fari v1 token frames between independent in-memo
 
 **Graph exploration.** A worker evaluation snapshots up to eight declared dependencies and up to six upstream names per dependency. Three readers share the listener encoder. Each has a separately trained 25-parameter readout and a separate Fari identity. They vote concurrently on the next dependency to inspect. The earliest candidate wins ties. Each of up to three visits updates the set of seen nodes before the next vote. The host reads rework evidence from the selected task record. Within a task generation it retains the latest 32 distinct upstream names and revalidates remembered rework against the current frontier.
 
-**Start router.** The 1,040-byte network has 11 inputs, 16 hidden units and four output scores. It learned an authored policy on synthetic examples. A high score expresses agreement with those examples. Worker success and savings require separate measurements. Run `bash experiments/latent-coordination/cogito/local.sh lessons/train_start.py --verify` to check the checkpoint, or `go test ./internal/decisions -run '^$' -bench BenchmarkResidentRouting` to measure the signed decision calls.
+**Start router.** The 1,040-byte network has 11 inputs, 16 hidden units and four output scores. It learned an authored policy on synthetic examples. Worker success and savings require separate measurements. The [native trainer](../experiments/latent-coordination/cogito/lessons/start/main.go) uses a new deterministic split, labels authored in Fari 4 and a Go optimizer. It compares all 12,500 decisions to the frozen router. The [original trainer](../experiments/latent-coordination/cogito/lessons/train_start.py) remains available for byte-level checks of the historical weights.
 
 **Training and replay.** Each reader saw 512 synthetic dependency graphs and 4,096 branch visits. Training folded those visits into 28 occupied cells per reader, keeping visit counts and total new nodes discovered. Refitting from those cells reproduced the same 300 bytes of readout weights. Together with the 9,836-byte listener checkpoint, the models occupy 10,136 bytes of embedded weights. The training distribution and the telemetry-to-lesson mappings are experimental.
 
 Across 1,024 held-out synthetic graphs, three visits found 11,084 distinct nodes summed across graphs. Visiting the first three branches found 7,366, and exact greedy selection found 11,083. This measures graph coverage. Production rollout quality, cost savings and completion rates require outcomes from comparable live cohorts.
 
-Run from the repository root to train, refit from compact memory, replay saved swarm graphs, or benchmark the signed in-process path.
+Run from the repository root to train a candidate start router, refit graph readers from compact memory, replay saved graphs or benchmark the signed in-process path. The graph replay expects checkpointed SQLite snapshots without pending writes. It reports only aggregate counts and separates swarms that share a database.
 
 ```sh
-bash experiments/latent-coordination/cogito/local.sh lessons/train_explorers.py
-bash experiments/latent-coordination/cogito/local.sh lessons/train_explorers.py --from-memory
-bash experiments/latent-coordination/cogito/local.sh lessons/replay_graphs.py /absolute/path/to/swarms
+CGO_ENABLED=0 go run ./experiments/latent-coordination/cogito/lessons/start
+CGO_ENABLED=0 go test -count=1 -v ./internal/cogitamus -run '^TestExplorerRefit$'
+CGO_ENABLED=0 go run ./experiments/latent-coordination/cogito/lessons/replaygraphs /absolute/path/to/swarms
 go test ./internal/cogitamus -bench 'Benchmark(Fari|Listener)' -benchmem
 ```
 

@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d1016">
+<title>Cogitamus · Voice</title>
+<link rel="icon" type="image/svg+xml" href="/icon.svg">
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" type="module"></script>
+</head>
+<body data-mind="atlas">
+<svg aria-hidden="true" class="defs" xmlns="http://www.w3.org/2000/svg"><defs>
+<symbol id="memory" viewBox="0 0 24 24"><circle cx="5" cy="12" r="3"/><circle cx="17" cy="5" r="3"/><circle cx="17" cy="19" r="3"/><path d="m8 10 6-4m-6 8 6 4m3-10v8"/></symbol>
+<symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+<symbol id="mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4m-3 0h6"/></symbol>
+<symbol id="arrow" viewBox="0 0 24 24"><path d="M12 20V4M5 11l7-7 7 7"/></symbol>
+<symbol id="go" viewBox="0 0 24 24"><path d="M4 12h16M13 5l7 7-7 7"/></symbol>
+<symbol id="sound" viewBox="0 0 24 24"><path d="M11 4 5 9H2v6h3l6 5zM15 9q3 3 0 6M18 5q7 7 0 14"/></symbol>
+<symbol id="mute" viewBox="0 0 24 24"><path d="M11 4 5 9H2v6h3l6 5zM16 9l6 6m0-6-6 6"/></symbol>
+<symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12m0-12L6 18"/></symbol>
+<symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></symbol>
+<symbol id="square" viewBox="0 0 24 24"><rect x="5" y="5" height="14" width="14" rx="2" fill="currentColor"/></symbol>
+<symbol id="play" viewBox="0 0 24 24"><path d="m7 4 13 8-13 8z"/></symbol>
+<symbol id="trash" viewBox="0 0 24 24"><path d="M3 6h18m-12 0V3h6v3m-10 0 1 15h12l1-15m-9 4v7m4-7v7"/></symbol>
+</defs></svg>
+<header>
+ <div class="brand"><svg viewBox="0 0 42 42" aria-hidden="true"><g transform="rotate(35 21 21)"><ellipse cx="21" cy="21" rx="17" ry="9"/><ellipse cx="21" cy="21" rx="9" ry="17"/><circle cx="21" cy="21" r="17"/></g></svg>Cogitamus</div>
+ <nav aria-label="Choose a mind"><button id="atlas" aria-pressed="true"><span class="marble"></span>Atlas</button><button id="lumen" aria-pressed="false"><span class="marble"></span>Lumen</button></nav>
+ <div class="tools">
+ <button class="icon" id="new" aria-label="New conversation" title="New conversation · Keep saved memories"><svg><use href="#plus"/></svg></button>
+ <button class="icon" id="volume" aria-pressed="true" aria-label="Spoken replies" title="Spoken replies"><svg><use href="#sound"/></svg></button>
+ <button class="panel" id="toggle" aria-controls="panel" aria-expanded="false" aria-label="Memories"><svg><use href="#memory"/></svg><span>Memory</span><span id="count">0</span></button>
+ </div>
+</header>
+<main>
+ <section id="stage" aria-label="Conversation">
+  <div class="status" id="status" role="status">Connecting</div>
+  <div id="intro">
+   <div class="aura"><canvas id="orb" width="800" height="800"></canvas></div>
+   <h1>Talk to <em class="name">Atlas</em></h1>
+   <p>Tell me something to remember, or ask me a question.</p>
+  </div>
+  <div id="log" role="log" aria-label="Messages" hidden></div>
+  <div id="controls">
+   <div id="examples"><button>My keys are in the blue bag.</button><button>The blue bag is in the car.</button></div>
+   <div id="notice" role="status"></div>
+   <form id="composer">
+    <button type="button" id="record"><svg><use href="#mic"/></svg><span>Talk</span></button>
+    <input id="text" type="text" maxlength="900" placeholder="Message Atlas" autocomplete="off" aria-label="Message">
+    <button type="submit" id="send" class="icon" aria-label="Send"><svg><use href="#arrow"/></svg></button>
+   </form>
+   <div id="options">
+    <button id="demo" title="Listen to the synthetic passport conversation"><svg><use href="#play"/></svg><span>Example</span></button>
+    <label><input type="checkbox" id="continuous"><span></span>Hands-free</label>
+    <label><input type="checkbox" id="review"><span></span>Review speech</label>
+   </div>
+  </div>
+ </section>
+ <aside id="panel" aria-label="Memories" hidden>
+  <div class="title"><h2><span class="name">Atlas</span>’s memory</h2><button class="icon" id="hide" aria-label="Close memories"><svg><use href="#close"/></svg></button></div>
+  <p id="explain"></p>
+  <div id="cards"></div>
+  <div class="device"><svg><use href="#lock"/></svg><div>Stored on this Mac<div id="models"></div></div></div>
+ </aside>
+</main>
+<dialog id="confirm"><h2></h2><p></p><div><button id="cancel">Cancel</button><button id="approve">Continue</button></div></dialog>
+</body></html>

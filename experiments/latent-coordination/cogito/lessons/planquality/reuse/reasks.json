@@ -1,0 +1,66 @@
+[
+  {
+    "repeat": "Research options for commuters to charge their e-bikes in lockers at a rail station.",
+    "different": "Investigate why the existing e-bike charging lockers at our commuter rail station keep cutting out."
+  },
+  {
+    "repeat": "Have four researchers assess whether reusable bags for bread would work for our bakery.",
+    "different": "Have four researchers work out what our bakery should charge for replacing lost reusable bread bags."
+  },
+  {
+    "repeat": "Assess how strong the evidence is in favor of a four-day school week.",
+    "different": "Assess the evidence for four-day school weeks that also shorten the total number of teaching hours, excluding schedules that redistribute those hours."
+  },
+  {
+    "repeat": "Suggest ways a small car wash could get by with less water.",
+    "different": "Check whether our small car wash actually cut water use after the equipment upgrade."
+  },
+  {
+    "repeat": "Figure out why enabling retries led to duplicate webhook deliveries.",
+    "different": "Determine which duplicate webhook deliveries since retries went live caused duplicate charges."
+  },
+  {
+    "repeat": "Find a way to stop the nightly build from exhausting its disk space.",
+    "different": "Estimate how much extra disk space the nightly build will need next year if we leave it as is."
+  },
+  {
+    "repeat": "Account for the discrepancy between the two reports’ monthly active customer counts.",
+    "different": "Decide which of the two monthly active customer reports we should use to track adoption among paying accounts."
+  },
+  {
+    "repeat": "Please dig into that thing from yesterday for me.",
+    "different": "Write a brief apology for that thing from yesterday."
+  },
+  {
+    "repeat": "Lay out how to add saved searches and email notifications to the listings page.",
+    "different": "Plan how to retire saved searches on the listings page while keeping existing email alerts running."
+  },
+  {
+    "repeat": "Recommend the safest approach for migrating our photo archive to object storage.",
+    "different": "Plan how to move the photo archive back out of object storage after a failed migration."
+  },
+  {
+    "repeat": "Check the waitlist implementation for ways we might sell more seats than we have.",
+    "different": "Review the waitlist code to see if seats can go to people out of turn even when we never oversell."
+  },
+  {
+    "repeat": "Compare the upkeep of polling and server-sent events for our live order status and recommend the simpler option to maintain.",
+    "different": "Compare polling and server-sent events for live order status solely on mobile data usage."
+  },
+  {
+    "repeat": "Help us decide whether to develop appointment reminders ourselves or purchase a solution.",
+    "different": "We already bought an appointment reminder service. Plan how to integrate it with our booking system."
+  },
+  {
+    "repeat": "Explain the refund process step by step starting when I click approve.",
+    "different": "Walk me through how to undo a refund I approved by mistake."
+  },
+  {
+    "repeat": "Point me to the control that disables thumbnail creation.",
+    "different": "Point me to the control that disables display of thumbnails while leaving generation enabled."
+  },
+  {
+    "repeat": "Describe how to measure whether drawing attention to free returns makes a difference.",
+    "different": "Work out how to measure the effect of offering free returns while keeping the prominence of the returns policy unchanged."
+  }
+]

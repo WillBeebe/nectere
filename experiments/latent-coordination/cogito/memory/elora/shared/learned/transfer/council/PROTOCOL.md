@@ -1,0 +1,7 @@
+# Peer advice without pooling
+
+Freeze four specialists separately after 10,000 games each. In each of nine shared situations, ask every specialist for its estimated advantage of planning, its preferred action and its evidence on both actions. Send numeric replies only. Give the home specialist the final decision. The advice concerns choice of heuristic. Legal moves and board states stay local.
+
+Use the 30,000 additional games per target from the earlier experiment to measure how well each peer predicts the target's planning advantage by situation. Discount uncertain peers. Give the home specialist half the weight and split the rest by reliability. A second version adjusts the overall planning tendency to match the home specialist on the historical context mix. A placebo rotates each peer's replies by four contexts, fits the same trust rule and matches the same overall rate. Freeze all tables before seeing any new outcomes.
+
+Run 5,000 new seeds per target in both seats. Compare a 10,000-game home specialist, average probability, learned trust, rate-adjusted trust, rotated placebo, 40,000-game home specialist, majority vote and always planning against the same 50/50 reference. The two main comparisons per game are learned trust versus 40,000 own games, and adjusted trust versus adjusted placebo. Use paired score intervals across seeds with 2.52 standard errors. All other contrasts are exploratory. A vote agreeing with a constant policy provides no evidence for useful communication.

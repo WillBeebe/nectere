@@ -1,0 +1,236 @@
+{
+  "checkers": {
+    "effects": {
+      "foreign30_minus_empty": {
+        "better": 2858,
+        "interval_pp": [
+          21.06207338172528,
+          22.93792661827472
+        ],
+        "pp": 22.0,
+        "tied": 1801,
+        "worse": 341
+      },
+      "own10_minus_empty": {
+        "better": 4076,
+        "interval_pp": [
+          32.2799473609959,
+          33.7700526390041
+        ],
+        "pp": 33.025,
+        "tied": 798,
+        "worse": 126
+      },
+      "own40_minus_own10": {
+        "better": 412,
+        "interval_pp": [
+          0.4286102512808429,
+          1.3213897487191573
+        ],
+        "pp": 0.8750000000000001,
+        "tied": 4300,
+        "worse": 288
+      },
+      "shared40_minus_empty": {
+        "better": 3315,
+        "interval_pp": [
+          25.618523082470244,
+          27.39147691752976
+        ],
+        "pp": 26.505000000000003,
+        "tied": 1424,
+        "worse": 261
+      },
+      "shared40_minus_own10": {
+        "better": 799,
+        "interval_pp": [
+          -7.413527699356826,
+          -5.626472300643173
+        ],
+        "pp": -6.52,
+        "tied": 2690,
+        "worse": 1511
+      },
+      "shared40_minus_own40": {
+        "better": 817,
+        "interval_pp": [
+          -8.329492990234684,
+          -6.460507009765317
+        ],
+        "pp": -7.3950000000000005,
+        "tied": 2562,
+        "worse": 1621
+      }
+    },
+    "games": {
+      "empty": {
+        "choices": 95683,
+        "draw": 788,
+        "loss": 4606,
+        "planned": 48032,
+        "planning_pct": 50.19909492804364,
+        "plies": 772716,
+        "score_pct": 50.0,
+        "win": 4606
+      },
+      "foreign30": {
+        "choices": 108613,
+        "draw": 1380,
+        "loss": 2110,
+        "planned": 77233,
+        "planning_pct": 71.10843085081896,
+        "plies": 829251,
+        "score_pct": 72.0,
+        "win": 6510
+      },
+      "own10": {
+        "choices": 113253,
+        "draw": 1885,
+        "loss": 755,
+        "planned": 95778,
+        "planning_pct": 84.56994516701545,
+        "plies": 830750,
+        "score_pct": 83.025,
+        "win": 7360
+      },
+      "own40": {
+        "choices": 112696,
+        "draw": 1854,
+        "loss": 683,
+        "planned": 96701,
+        "planning_pct": 85.80694966990842,
+        "plies": 826130,
+        "score_pct": 83.89999999999999,
+        "win": 7463
+      },
+      "shared40": {
+        "choices": 111002,
+        "draw": 1507,
+        "loss": 1596,
+        "planned": 83780,
+        "planning_pct": 75.47611754743158,
+        "plies": 836048,
+        "score_pct": 76.505,
+        "win": 6897
+      }
+    },
+    "positive_transfer": false
+  },
+  "chess": {
+    "effects": {
+      "foreign30_minus_empty": {
+        "better": 2852,
+        "interval_pp": [
+          20.893912236265734,
+          22.80608776373427
+        ],
+        "pp": 21.85,
+        "tied": 1826,
+        "worse": 322
+      },
+      "own10_minus_empty": {
+        "better": 3014,
+        "interval_pp": [
+          22.971478786633003,
+          24.878521213366998
+        ],
+        "pp": 23.925,
+        "tied": 1688,
+        "worse": 298
+      },
+      "own40_minus_own10": {
+        "better": 373,
+        "interval_pp": [
+          -0.583169452825632,
+          0.503169452825632
+        ],
+        "pp": -0.04,
+        "tied": 4260,
+        "worse": 367
+      },
+      "shared40_minus_empty": {
+        "better": 2908,
+        "interval_pp": [
+          21.50435822145956,
+          23.425641778540438
+        ],
+        "pp": 22.465,
+        "tied": 1766,
+        "worse": 326
+      },
+      "shared40_minus_own10": {
+        "better": 727,
+        "interval_pp": [
+          -2.2718720371542194,
+          -0.6481279628457803
+        ],
+        "pp": -1.46,
+        "tied": 3372,
+        "worse": 901
+      },
+      "shared40_minus_own40": {
+        "better": 636,
+        "interval_pp": [
+          -2.1549753250509074,
+          -0.6850246749490929
+        ],
+        "pp": -1.4200000000000002,
+        "tied": 3571,
+        "worse": 793
+      }
+    },
+    "games": {
+      "empty": {
+        "choices": 137811,
+        "draw": 2018,
+        "loss": 3991,
+        "planned": 69006,
+        "planning_pct": 50.07292596382001,
+        "plies": 699068,
+        "score_pct": 50.0,
+        "win": 3991
+      },
+      "foreign30": {
+        "choices": 147660,
+        "draw": 1194,
+        "loss": 2218,
+        "planned": 110447,
+        "planning_pct": 74.79818501963972,
+        "plies": 670754,
+        "score_pct": 71.85000000000001,
+        "win": 6588
+      },
+      "own10": {
+        "choices": 145800,
+        "draw": 1113,
+        "loss": 2051,
+        "planned": 110725,
+        "planning_pct": 75.94307270233196,
+        "plies": 656132,
+        "score_pct": 73.925,
+        "win": 6836
+      },
+      "own40": {
+        "choices": 145890,
+        "draw": 1107,
+        "loss": 2058,
+        "planned": 111139,
+        "planning_pct": 76.17999862910412,
+        "plies": 655368,
+        "score_pct": 73.885,
+        "win": 6835
+      },
+      "shared40": {
+        "choices": 146631,
+        "draw": 1157,
+        "loss": 2175,
+        "planned": 110129,
+        "planning_pct": 75.10621901235073,
+        "plies": 665875,
+        "score_pct": 72.465,
+        "win": 6668
+      }
+    },
+    "positive_transfer": false
+  }
+}

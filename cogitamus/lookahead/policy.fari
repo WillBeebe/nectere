@@ -1,0 +1,24 @@
+fari 4
+
+# A learned priority may only choose the next edge to inspect.
+choice Decision
+    Discard
+    Extend
+    Answer
+end
+
+decision step(valid: Bool, loop: Bool, place: Bool, arrived: Bool) -> Decision ! {}
+    return match valid | loop | place | arrived
+        false | _ | _ | _ -> Discard
+        _ | true | _ | _ -> Discard
+        true | false | true | true -> Answer
+        true | false | true | false -> Discard
+        _ | _ | _ | _ -> Extend
+    end
+end
+
+# Reserve two turns per eight for matching the local success rates.
+type Phase = Range<0,7>
+export refrain use_model(phase: Phase, ahead: Bool) -> Bool ! {}
+    return phase == 1 or (phase >= 2 and ahead)
+end

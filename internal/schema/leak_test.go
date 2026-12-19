@@ -1,7 +1,10 @@
 package schema_test
 
 import (
+	"bytes"
+	"compress/gzip"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -12,6 +15,7 @@ import (
 	"strings"
 	"testing"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
 )
@@ -356,12 +360,16 @@ func scanLineForPublicHygiene(rel string, lineNum int, rawLine string, isContent
 		}
 
 		modelContext := make(map[string]bool)
-		for _, m := range codenameModelContextRe.FindAllStringSubmatch(lower, -1) {
-			text := m[1] + m[2] + m[3] // exactly one alternative captured
-			record(ruleModelCodename, text)
-			for _, name := range internalCodenames {
-				if strings.Contains(text, name) {
-					modelContext[name] = true
+		// Every alternative contains a literal codename. Avoid running the
+		// context regexp across large numeric evidence without one.
+		if slices.ContainsFunc(internalCodenames, func(name string) bool { return strings.Contains(lower, name) }) {
+			for _, m := range codenameModelContextRe.FindAllStringSubmatch(lower, -1) {
+				text := m[1] + m[2] + m[3] // exactly one alternative captured
+				record(ruleModelCodename, text)
+				for _, name := range internalCodenames {
+					if strings.Contains(text, name) {
+						modelContext[name] = true
+					}
 				}
 			}
 		}
@@ -379,9 +387,11 @@ func scanLineForPublicHygiene(rel string, lineNum int, rawLine string, isContent
 			record(ruleCodename, name)
 		}
 
-		for _, m := range absUserHomePathRe.FindAllStringSubmatch(cand, -1) {
-			if !isAllowedExampleHomePath(rel, m[1]) {
-				record(ruleHomePath, m[1])
+		if strings.Contains(cand, "/Users/") || strings.Contains(cand, "/home/") {
+			for _, m := range absUserHomePathRe.FindAllStringSubmatch(cand, -1) {
+				if !isAllowedExampleHomePath(rel, m[1]) {
+					record(ruleHomePath, m[1])
+				}
 			}
 		}
 		if !wireOK {
@@ -439,6 +449,96 @@ func scanPathForPublicHygiene(rel string) []string {
 	res := hygieneResult{vocabHits: make(map[string]int)}
 	scanLineForPublicHygiene(rel, 0, rel, false, &res)
 	return res.findings
+}
+
+// Compressed bytes can coincidentally spell forbidden words and mask real
+// text. Scan gzip text and all member metadata. Reject damaged or oversized
+// files instead of accepting an incomplete scan.
+func hygieneContent(rel string, raw []byte) (string, error) {
+	if !strings.HasSuffix(strings.ToLower(rel), ".gz") && !bytes.HasPrefix(raw, []byte{0x1f, 0x8b, 0x08}) {
+		return string(raw), nil
+	}
+	const limit = 64 << 20
+	in := bytes.NewReader(raw)
+	var body, headers strings.Builder
+	for {
+		z, err := gzip.NewReader(in)
+		if err != nil {
+			return "", err
+		}
+		z.Multistream(false)
+		fmt.Fprintf(&headers, "\n%s\n%s\n%s", z.Name, z.Comment, z.Extra)
+		budget := int64(limit - headers.Len() - body.Len())
+		if budget < 0 {
+			z.Close()
+			return "", fmt.Errorf("expanded %s exceeds %d bytes", rel, limit)
+		}
+		n, err := io.Copy(&body, io.LimitReader(z, budget+1))
+		closeErr := z.Close()
+		if err != nil {
+			return "", err
+		}
+		if closeErr != nil {
+			return "", closeErr
+		}
+		if n > budget {
+			return "", fmt.Errorf("expanded %s exceeds %d bytes", rel, limit)
+		}
+		if in.Len() == 0 {
+			break
+		}
+	}
+	// Numeric binary traces are opaque byte streams. Keep the original
+	// on-disk binary scan as well as the decoded header checks for them.
+	if !utf8.ValidString(body.String()) || strings.IndexByte(body.String(), 0) >= 0 {
+		return string(raw) + headers.String(), nil
+	}
+	body.WriteString(headers.String())
+	return body.String(), nil
+}
+
+func TestHygieneGzip(t *testing.T) {
+	var b bytes.Buffer
+	for _, text := range []string{"project", " M503"} {
+		z := gzip.NewWriter(&b)
+		z.Name = "source"
+		z.Comment = "M367"
+		z.Extra = []byte("M198")
+		if _, err := io.WriteString(z, text); err != nil {
+			t.Fatal(err)
+		}
+		if err := z.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, file := range []string{"results.json.gz", "archive.bin"} {
+		content, err := hygieneContent(file, b.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		hits := strings.Join(scanContentForPublicHygiene(file, content), "\n")
+		for _, want := range []string{"M503", "M367", "M198"} {
+			if !strings.Contains(hits, want) {
+				t.Fatalf("missing %q in %v", want, hits)
+			}
+		}
+	}
+	var binary bytes.Buffer
+	z := gzip.NewWriter(&binary)
+	z.Comment = "binary metadata"
+	if _, err := z.Write([]byte{0, 1, 2, 255}); err != nil {
+		t.Fatal(err)
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := hygieneContent("trace.bin.gz", binary.Bytes())
+	if err != nil || !strings.HasPrefix(got, binary.String()) || !strings.Contains(got[len(binary.String()):], "binary metadata") {
+		t.Fatalf("binary scan lost data: %v", err)
+	}
+	if _, err := hygieneContent("broken.gz", b.Bytes()[:b.Len()-1]); err == nil {
+		t.Fatal("accepted truncated stream")
+	}
 }
 
 // TestNoInternalLeaks is the permanent public-repository hygiene gate. It walks
@@ -503,7 +603,10 @@ func TestNoInternalLeaks(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			content = string(raw)
+			content, err = hygieneContent(rel, raw)
+			if err != nil {
+				return fmt.Errorf("reading %s: %w", rel, err)
+			}
 		default:
 			return nil
 		}

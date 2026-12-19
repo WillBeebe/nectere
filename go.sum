@@ -8,6 +8,8 @@ github.com/WillBeebe/forum v0.0.0-20261213220523-8840e4b6371b h1:VtH4AwnlJt2JGyt
 github.com/WillBeebe/forum v0.0.0-20261213220523-8840e4b6371b/go.mod h1:clRXgVVqr2Lj3qxqVHNawm1IVxPmW+lLBWF03X1IQU0=
 github.com/WillBeebe/instantia v0.1.0 h1:yBl+IAfYJFRf4NBKWPtxroackDu5p+OjkVtrNFyxq/s=
 github.com/WillBeebe/instantia v0.1.0/go.mod h1:geupxO6FvgfJi03bG2VprdwUBv3qZ3LNVY+S+qyZago=
+github.com/WillBeebe/memoria v0.0.0-20261219144409-3cef88b488bc h1:UjyYA8wzdgyWwZYLKfX3OeunEWFjzVvKUvAHhnpJG3Y=
+github.com/WillBeebe/memoria v0.0.0-20261219144409-3cef88b488bc/go.mod h1:TfWytuMo+p6R+0d0Fd/tXbWElkLdm1F+NgFH6rNTPWY=
 github.com/WillBeebe/nectere-extensions v1.0.1 h1:WKDg7tiS5CjKqYprkzvEm6TDdaX4qgVnePbxqitDD4c=
 github.com/WillBeebe/nectere-extensions v1.0.1/go.mod h1:6KzD3lqUuXzYYvxAfzWcYU8g1TLALhmdyVmi2AVDyjA=
 github.com/WillBeebe/nexum/v3 v3.5.1-0.20261218065237-0803000bdab0 h1:3CViZELBkzvtgISxvaoxLzaXtjdrMEOwtKUs4xJjiVA=

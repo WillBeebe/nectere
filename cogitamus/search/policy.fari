@@ -1,0 +1,73 @@
+fari 4
+# Calibrated thresholds apply to the original workloads only.
+type Count = Range<0,1000000000>
+type Turn = Range<0,252>
+type Margin = Range<0,235>
+
+# Soft targets govern starting a pass. The ledger governs spending.
+export refrain pass_margin(high: Bool, medium: Bool, weak: Bool) -> Margin ! {}
+    return match high | medium | weak
+        true | _    | _    -> 110
+        _    | true | _    -> 128
+        _    | _    | true -> 235
+        _    | _    | _    -> 165
+    end
+end
+
+export refrain wake(turn: Turn, probed: Bool, eligible: Bool) -> Bool ! {}
+    return turn >= 42 and probed and eligible
+end
+
+# Store outcomes for affected situations only, with independent pruning games.
+export refrain draft(support: Count, improved: Bool) -> Bool ! {}
+    return support >= 120 and improved
+end
+
+export refrain keep(support: Count, improved: Bool, cleared_margin: Bool) -> Bool ! {}
+    return support >= 60 and improved and cleared_margin
+end
+
+# A validated peer can explicitly recommend keeping the base move.
+export refrain publish(support: Count, agrees: Bool, cleared_margin: Bool) -> Bool ! {}
+    return support >= 40 and agrees and cleared_margin
+end
+
+# Discovery nominates a slot. A new panel validates the whole packet.
+export refrain nominate(changes: Count, cleared_margin: Bool) -> Bool ! {}
+    return changes >= 10 and cleared_margin
+end
+
+export refrain adopt(fixed_loss: Count, champion_loss: Count, cleared_margin: Bool) -> Bool ! {}
+    return fixed_loss <= 20 and champion_loss <= 20 and cleared_margin
+end
+
+# Consult before looking up the recommendation.
+export refrain ask(disagree: Bool, positive: Bool) -> Bool ! {}
+    return disagree and positive
+end
+
+choice Verdict
+    Insufficient
+    Unresolved
+    Supported
+    Contradicted
+end
+
+export refrain replicate(adequate: Bool, any_negative: Bool, all_positive: Bool) -> Verdict ! {}
+    return match adequate | any_negative | all_positive
+        false | _    | _    -> Insufficient
+        _     | true | _    -> Contradicted
+        _     | _    | true -> Supported
+        _     | _    | _    -> Unresolved
+    end
+end
+
+# With equal positive net value the controller chose the forcing extension.
+type OptionCode = Range<0,2>
+export refrain extension(deepen: Bool, forcing: Bool, prefer_deep: Bool) -> OptionCode ! {}
+    return match deepen | forcing | prefer_deep
+        true | _    | true -> 1
+        _    | true | _    -> 2
+        _    | _    | _    -> 0
+    end
+end

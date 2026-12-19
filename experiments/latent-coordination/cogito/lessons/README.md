@@ -53,6 +53,18 @@ All runs agreed. The wrong-answer control swaps the observed label after verific
 
 **Decision.** Keep the exact solver on this family. Next test whether a model can discover *which* joint example to request when the interaction varies and no universal probe exists. Charge it for asking, and include a fixed policy with the same information. This is the bridge to [Cogito's one-question task](../patch/README.md).
 
-## Reproduce
+## Refit graph readers with Go and Fari
+
+The three graph readers share the frozen seed-109 listener encoder. Each reader compressed 4,096 branch visits into 28 [cells](explorer_memory.json). Run the [native refit](../../../../internal/cogitamus/explore_refit_test.go) from the repository root.
+
+```sh
+CGO_ENABLED=0 go test -count=1 -v ./internal/cogitamus -run '^TestExplorerRefit$'
+```
+
+The fit uses only the counts and total reward for each pair of degree and known neighbors. It checks all 300 readout bytes against the embedded checkpoint, then compares each reader's choices with signed Fari replies on every ordered pair of cells, including ties. It separately rebuilds the [three shadow candidates and first-pass acceptance model](shadow_round2.json) without deploying them. Append `-args -explorer-out="$PWD/candidate.f32"` to save the three verified reader weights to a new file. The command refuses to replace an existing file.
+
+This checks the saved observations. The [original study](train_explorers.py) also generates synthetic graphs and measures held-out coverage.
+
+## Reproduce the original lesson pilots
 
 Run `./verify.sh` from the parent folder with Go dependencies, Python 3.12 and uv packages cached. The script trains clean copies in a temporary directory, checks weight digests, runs the signed exchanges and diffs every result. It uses one CPU thread for training. [Training metadata](train.jsonl) and the per-run hashes in the result files pin the network states. Only local, synthetic data and temporary identities were used. No phone, network, API or commercial service was benchmarked.

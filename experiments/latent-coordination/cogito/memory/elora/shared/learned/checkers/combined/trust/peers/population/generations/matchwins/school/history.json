@@ -1,0 +1,684 @@
+{
+  "generations": [
+    {
+      "generation": 1,
+      "level": 0,
+      "checkpoint": "ec49d6b47d90027ecb4ef64ce6a512aa9e719f87ff22e76a39d04a74f427a56f",
+      "heads": 1000,
+      "games_per_head": 192,
+      "self_games": 128000,
+      "ladder_games": 64000,
+      "samples": 2853364,
+      "min_samples": 2488,
+      "max_samples": 3249,
+      "self_seed_range": [
+        1101001,
+        1101128
+      ],
+      "ladder_seed_range": [
+        1101129,
+        1101192
+      ],
+      "discovery_pairs": 12000,
+      "slot_assignments": 288000,
+      "visited": 157315,
+      "validation_pairs": 8000,
+      "proposed": 175,
+      "accepted": 0,
+      "pruned": 0,
+      "surviving": 1470,
+      "teachers": 1000,
+      "by_birth": [
+        1470,
+        0
+      ],
+      "gate": {
+        "passed": false,
+        "net": -58,
+        "discordant": 538,
+        "fixed": {
+          "pairs": 4000,
+          "keep_wins": 2414,
+          "draft_wins": 2384,
+          "gained": 119,
+          "lost": 149,
+          "net": -30
+        },
+        "champion": {
+          "pairs": 4000,
+          "keep_wins": 1350,
+          "draft_wins": 1322,
+          "gained": 121,
+          "lost": 149,
+          "net": -28
+        }
+      },
+      "packets": {
+        "Parent": "dafbd2b073de65df62d196894f7d98e8870499fd3d1e4a639bfbe14eea08a417",
+        "Challenger": "df211b0d9d649370d13f58e972e791b2b8b14b45a39da11a9da1f49f8646d4da",
+        "Draft": "4ac85562d7d865ea71d7f46f3da6d1a24f41976572b08c1c101fcde72c837d2d",
+        "Winner": "3c71824626dcea12f36382c90da7a06b0410c6b61bcfadaa13b375d73023f72d"
+      },
+      "packet_bytes": 411162
+    },
+    {
+      "generation": 2,
+      "level": 1,
+      "checkpoint": "51328f2d7ade65bfb8510cda811023ac9c547d1be2eef59fe49371bc964f077e",
+      "heads": 1000,
+      "games_per_head": 192,
+      "self_games": 128000,
+      "ladder_games": 64000,
+      "samples": 2857482,
+      "min_samples": 2462,
+      "max_samples": 3247,
+      "self_seed_range": [
+        1102001,
+        1102128
+      ],
+      "ladder_seed_range": [
+        1102129,
+        1102192
+      ],
+      "discovery_pairs": 12000,
+      "slot_assignments": 288000,
+      "visited": 157832,
+      "validation_pairs": 8000,
+      "proposed": 185,
+      "accepted": 0,
+      "pruned": 0,
+      "surviving": 1470,
+      "teachers": 1000,
+      "by_birth": [
+        1470,
+        0,
+        0
+      ],
+      "gate": {
+        "passed": false,
+        "net": 4,
+        "discordant": 582,
+        "fixed": {
+          "pairs": 4000,
+          "keep_wins": 2469,
+          "draft_wins": 2489,
+          "gained": 165,
+          "lost": 145,
+          "net": 20
+        },
+        "champion": {
+          "pairs": 4000,
+          "keep_wins": 1391,
+          "draft_wins": 1375,
+          "gained": 128,
+          "lost": 144,
+          "net": -16
+        }
+      },
+      "packets": {
+        "Parent": "3c71824626dcea12f36382c90da7a06b0410c6b61bcfadaa13b375d73023f72d",
+        "Challenger": "3a0b1ce3053e51a2b55f84d7e8dc94f84fbe7bb98fb879de5c765ce644a54c89",
+        "Draft": "1af72d313b0f99ab178f7db6b2b52f6eee299e3c44564eb8c05ef2471119c48a",
+        "Winner": "3c71824626dcea12f36382c90da7a06b0410c6b61bcfadaa13b375d73023f72d"
+      },
+      "packet_bytes": 411162
+    },
+    {
+      "generation": 3,
+      "level": 2,
+      "checkpoint": "0e73d1cc2f9e607cd8a921658dc3e7cbf04d60e009f63517c6ecb923334c8955",
+      "heads": 1000,
+      "games_per_head": 192,
+      "self_games": 128000,
+      "ladder_games": 64000,
+      "samples": 2856865,
+      "min_samples": 2471,
+      "max_samples": 3225,
+      "self_seed_range": [
+        1103001,
+        1103128
+      ],
+      "ladder_seed_range": [
+        1103129,
+        1103192
+      ],
+      "discovery_pairs": 12000,
+      "slot_assignments": 288000,
+      "visited": 157503,
+      "validation_pairs": 8000,
+      "proposed": 172,
+      "accepted": 0,
+      "pruned": 0,
+      "surviving": 1470,
+      "teachers": 1000,
+      "by_birth": [
+        1470,
+        0,
+        0,
+        0
+      ],
+      "gate": {
+        "passed": false,
+        "net": 8,
+        "discordant": 564,
+        "fixed": {
+          "pairs": 4000,
+          "keep_wins": 2487,
+          "draft_wins": 2471,
+          "gained": 118,
+          "lost": 134,
+          "net": -16
+        },
+        "champion": {
+          "pairs": 4000,
+          "keep_wins": 1370,
+          "draft_wins": 1394,
+          "gained": 168,
+          "lost": 144,
+          "net": 24
+        }
+      },
+      "packets": {
+        "Parent": "3c71824626dcea12f36382c90da7a06b0410c6b61bcfadaa13b375d73023f72d",
+        "Challenger": "67ce818c3d2d080274ff3a76d4f9725255a312b02e5ef9ce42f7be79b32073e0",
+        "Draft": "73093c0dc448fd94e0386e70b8177a997e393ac13b07cd2ecbab0a3f4118e4b9",
+        "Winner": "3c71824626dcea12f36382c90da7a06b0410c6b61bcfadaa13b375d73023f72d"
+      },
+      "packet_bytes": 411162
+    },
+    {
+      "generation": 4,
+      "level": 3,
+      "checkpoint": "b62d63da0f86dac99aee664149410c8364cf06aa2be74c3afaf32ed06c491753",
+      "heads": 1000,
+      "games_per_head": 192,
+      "self_games": 128000,
+      "ladder_games": 64000,
+      "samples": 2862526,
+      "min_samples": 2481,
+      "max_samples": 3265,
+      "self_seed_range": [
+        1104001,
+        1104128
+      ],
+      "ladder_seed_range": [
+        1104129,
+        1104192
+      ],
+      "discovery_pairs": 12000,
+      "slot_assignments": 288000,
+      "visited": 156962,
+      "validation_pairs": 8000,
+      "proposed": 150,
+      "accepted": 0,
+      "pruned": 0,
+      "surviving": 1470,
+      "teachers": 1000,
+      "by_birth": [
+        1470,
+        0,
+        0,
+        0,
+        0
+      ],
+      "gate": {
+        "passed": false,
+        "net": -4,
+        "discordant": 548,
+        "fixed": {
+          "pairs": 4000,
+          "keep_wins": 2466,
+          "draft_wins": 2476,
+          "gained": 151,
+          "lost": 141,
+          "net": 10
+        },
+        "champion": {
+          "pairs": 4000,
+          "keep_wins": 1410,
+          "draft_wins": 1396,
+          "gained": 121,
+          "lost": 135,
+          "net": -14
+        }
+      },
+      "packets": {
+        "Parent": "3c71824626dcea12f36382c90da7a06b0410c6b61bcfadaa13b375d73023f72d",
+        "Challenger": "9f5463e646ef4389a53c279db7961c50a0f2522ef01daf49555de7d1d3d5b065",
+        "Draft": "7977961d753fc8ec55df2b5c0c110f453a7511c0419fa86c95019d98a4e32807",
+        "Winner": "3c71824626dcea12f36382c90da7a06b0410c6b61bcfadaa13b375d73023f72d"
+      },
+      "packet_bytes": 411162
+    },
+    {
+      "generation": 5,
+      "level": 4,
+      "checkpoint": "3ab5aa015daab3b8806bdd4efc339f5dfe24f7112c6e9419a5e71a27175d45c5",
+      "heads": 1000,
+      "games_per_head": 192,
+      "self_games": 128000,
+      "ladder_games": 64000,
+      "samples": 2865921,
+      "min_samples": 2457,
+      "max_samples": 3266,
+      "self_seed_range": [
+        1105001,
+        1105128
+      ],
+      "ladder_seed_range": [
+        1105129,
+        1105192
+      ],
+      "discovery_pairs": 12000,
+      "slot_assignments": 288000,
+      "visited": 157493,
+      "validation_pairs": 8000,
+      "proposed": 173,
+      "accepted": 0,
+      "pruned": 0,
+      "surviving": 1470,
+      "teachers": 1000,
+      "by_birth": [
+        1470,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "gate": {
+        "passed": false,
+        "net": 12,
+        "discordant": 538,
+        "fixed": {
+          "pairs": 4000,
+          "keep_wins": 2419,
+          "draft_wins": 2418,
+          "gained": 145,
+          "lost": 146,
+          "net": -1
+        },
+        "champion": {
+          "pairs": 4000,
+          "keep_wins": 1352,
+          "draft_wins": 1365,
+          "gained": 130,
+          "lost": 117,
+          "net": 13
+        }
+      },
+      "packets": {
+        "Parent": "3c71824626dcea12f36382c90da7a06b0410c6b61bcfadaa13b375d73023f72d",
+        "Challenger": "c5f182f0bfe499c7f51ed49dec993836472bf52be07cf06f15d8a9e75bd6daa2",
+        "Draft": "d58b9c53ccc1c67841f5a5133aa789198aa395100e544bce95509759eafac56b",
+        "Winner": "3c71824626dcea12f36382c90da7a06b0410c6b61bcfadaa13b375d73023f72d"
+      },
+      "packet_bytes": 411162
+    },
+    {
+      "generation": 6,
+      "level": 5,
+      "checkpoint": "b5b827dede3bbd4c2cd09b6b58a628d4e4a9e378c9476b16a883714a46d4bc48",
+      "heads": 1000,
+      "games_per_head": 192,
+      "self_games": 128000,
+      "ladder_games": 64000,
+      "samples": 2866575,
+      "min_samples": 2456,
+      "max_samples": 3247,
+      "self_seed_range": [
+        1106001,
+        1106128
+      ],
+      "ladder_seed_range": [
+        1106129,
+        1106192
+      ],
+      "discovery_pairs": 12000,
+      "slot_assignments": 288000,
+      "visited": 157826,
+      "validation_pairs": 8000,
+      "proposed": 168,
+      "accepted": 0,
+      "pruned": 0,
+      "surviving": 1470,
+      "teachers": 1000,
+      "by_birth": [
+        1470,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "gate": {
+        "passed": false,
+        "net": -25,
+        "discordant": 699,
+        "fixed": {
+          "pairs": 4000,
+          "keep_wins": 2474,
+          "draft_wins": 2430,
+          "gained": 146,
+          "lost": 190,
+          "net": -44
+        },
+        "champion": {
+          "pairs": 4000,
+          "keep_wins": 1366,
+          "draft_wins": 1385,
+          "gained": 191,
+          "lost": 172,
+          "net": 19
+        }
+      },
+      "packets": {
+        "Parent": "3c71824626dcea12f36382c90da7a06b0410c6b61bcfadaa13b375d73023f72d",
+        "Challenger": "89101df7bd794ced82a8fda2084997d0523c2afac3e63a91aae215bca57e0b8c",
+        "Draft": "a5bbf310a165588411c59c37f8b4e59dbc550e90b5ec8610e10623baa454b2c9",
+        "Winner": "3c71824626dcea12f36382c90da7a06b0410c6b61bcfadaa13b375d73023f72d"
+      },
+      "packet_bytes": 411162
+    },
+    {
+      "generation": 7,
+      "level": 6,
+      "checkpoint": "18c25a9d82edfbb7db9384b5f490bd13fe15b0fa58873bf0ae6e2460253f5f15",
+      "heads": 1000,
+      "games_per_head": 192,
+      "self_games": 128000,
+      "ladder_games": 64000,
+      "samples": 2868768,
+      "min_samples": 2486,
+      "max_samples": 3280,
+      "self_seed_range": [
+        1107001,
+        1107128
+      ],
+      "ladder_seed_range": [
+        1107129,
+        1107192
+      ],
+      "discovery_pairs": 12000,
+      "slot_assignments": 288000,
+      "visited": 158089,
+      "validation_pairs": 8000,
+      "proposed": 172,
+      "accepted": 0,
+      "pruned": 0,
+      "surviving": 1470,
+      "teachers": 1000,
+      "by_birth": [
+        1470,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "gate": {
+        "passed": false,
+        "net": 14,
+        "discordant": 556,
+        "fixed": {
+          "pairs": 4000,
+          "keep_wins": 2448,
+          "draft_wins": 2455,
+          "gained": 139,
+          "lost": 132,
+          "net": 7
+        },
+        "champion": {
+          "pairs": 4000,
+          "keep_wins": 1390,
+          "draft_wins": 1397,
+          "gained": 146,
+          "lost": 139,
+          "net": 7
+        }
+      },
+      "packets": {
+        "Parent": "3c71824626dcea12f36382c90da7a06b0410c6b61bcfadaa13b375d73023f72d",
+        "Challenger": "783318d1ca5ee67b49ae14cda85251e60dae20f24fdb9485a41e1fd8d7c844ac",
+        "Draft": "9e047f35b0bbe17d0b96ca72b6963ccf6e446c2a9cf691ce60034170d83234c4",
+        "Winner": "3c71824626dcea12f36382c90da7a06b0410c6b61bcfadaa13b375d73023f72d"
+      },
+      "packet_bytes": 411162
+    },
+    {
+      "generation": 8,
+      "level": 7,
+      "checkpoint": "7d8900709cfed426b1c4d819165597fa4ea70b09cfb44c340794d895cd723f2f",
+      "heads": 1000,
+      "games_per_head": 192,
+      "self_games": 128000,
+      "ladder_games": 64000,
+      "samples": 2868045,
+      "min_samples": 2496,
+      "max_samples": 3279,
+      "self_seed_range": [
+        1108001,
+        1108128
+      ],
+      "ladder_seed_range": [
+        1108129,
+        1108192
+      ],
+      "discovery_pairs": 12000,
+      "slot_assignments": 288000,
+      "visited": 158253,
+      "validation_pairs": 8000,
+      "proposed": 185,
+      "accepted": 0,
+      "pruned": 0,
+      "surviving": 1470,
+      "teachers": 1000,
+      "by_birth": [
+        1470,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "gate": {
+        "passed": false,
+        "net": -14,
+        "discordant": 562,
+        "fixed": {
+          "pairs": 4000,
+          "keep_wins": 2520,
+          "draft_wins": 2486,
+          "gained": 127,
+          "lost": 161,
+          "net": -34
+        },
+        "champion": {
+          "pairs": 4000,
+          "keep_wins": 1395,
+          "draft_wins": 1415,
+          "gained": 147,
+          "lost": 127,
+          "net": 20
+        }
+      },
+      "packets": {
+        "Parent": "3c71824626dcea12f36382c90da7a06b0410c6b61bcfadaa13b375d73023f72d",
+        "Challenger": "76fbab199611e3ba236c4975b7d04dd48f77b2359f4ecacafcc68ea0fea3993e",
+        "Draft": "912e94479662aaa074043763949f8490c0f97400dd43f5e7cb3128a7e3fb9230",
+        "Winner": "3c71824626dcea12f36382c90da7a06b0410c6b61bcfadaa13b375d73023f72d"
+      },
+      "packet_bytes": 411162
+    },
+    {
+      "generation": 9,
+      "level": 8,
+      "checkpoint": "7bfc42473669d06b4ed2281c616bf1d1444de945e49764491396257f60747b30",
+      "heads": 1000,
+      "games_per_head": 192,
+      "self_games": 128000,
+      "ladder_games": 64000,
+      "samples": 2868634,
+      "min_samples": 2501,
+      "max_samples": 3272,
+      "self_seed_range": [
+        1109001,
+        1109128
+      ],
+      "ladder_seed_range": [
+        1109129,
+        1109192
+      ],
+      "discovery_pairs": 12000,
+      "slot_assignments": 288000,
+      "visited": 157345,
+      "validation_pairs": 8000,
+      "proposed": 194,
+      "accepted": 0,
+      "pruned": 0,
+      "surviving": 1470,
+      "teachers": 1000,
+      "by_birth": [
+        1470,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "gate": {
+        "passed": false,
+        "net": 19,
+        "discordant": 709,
+        "fixed": {
+          "pairs": 4000,
+          "keep_wins": 2478,
+          "draft_wins": 2490,
+          "gained": 184,
+          "lost": 172,
+          "net": 12
+        },
+        "champion": {
+          "pairs": 4000,
+          "keep_wins": 1388,
+          "draft_wins": 1395,
+          "gained": 180,
+          "lost": 173,
+          "net": 7
+        }
+      },
+      "packets": {
+        "Parent": "3c71824626dcea12f36382c90da7a06b0410c6b61bcfadaa13b375d73023f72d",
+        "Challenger": "27a0d48f940917bfca298dc1e3e2206c6809bee9804949fb8ff10eb7eb95aef6",
+        "Draft": "9814f9be163e80e2408ba076a85077508c3012fed267fd6acb6e6f487a8a8b06",
+        "Winner": "3c71824626dcea12f36382c90da7a06b0410c6b61bcfadaa13b375d73023f72d"
+      },
+      "packet_bytes": 411162
+    },
+    {
+      "generation": 10,
+      "level": 9,
+      "checkpoint": "eb843ccd688ee27803da7c61690ceb82213b293f37c1a5e8dd59b429ae1bb5b8",
+      "heads": 1000,
+      "games_per_head": 192,
+      "self_games": 128000,
+      "ladder_games": 64000,
+      "samples": 2870295,
+      "min_samples": 2443,
+      "max_samples": 3258,
+      "self_seed_range": [
+        1110001,
+        1110128
+      ],
+      "ladder_seed_range": [
+        1110129,
+        1110192
+      ],
+      "discovery_pairs": 12000,
+      "slot_assignments": 288000,
+      "visited": 158675,
+      "validation_pairs": 8000,
+      "proposed": 168,
+      "accepted": 0,
+      "pruned": 0,
+      "surviving": 1470,
+      "teachers": 1000,
+      "by_birth": [
+        1470,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "gate": {
+        "passed": false,
+        "net": -2,
+        "discordant": 612,
+        "fixed": {
+          "pairs": 4000,
+          "keep_wins": 2481,
+          "draft_wins": 2471,
+          "gained": 132,
+          "lost": 142,
+          "net": -10
+        },
+        "champion": {
+          "pairs": 4000,
+          "keep_wins": 1365,
+          "draft_wins": 1373,
+          "gained": 173,
+          "lost": 165,
+          "net": 8
+        }
+      },
+      "packets": {
+        "Parent": "3c71824626dcea12f36382c90da7a06b0410c6b61bcfadaa13b375d73023f72d",
+        "Challenger": "4306fd32b0fa299ca7af188dd8665d95cca6b271f914b3e1fc3ebdebf33c1c47",
+        "Draft": "ec865b1e07db0cb928a8ec6aa9a87100e0067a54bf066bf11ae22e711ab7b2b7",
+        "Winner": "3c71824626dcea12f36382c90da7a06b0410c6b61bcfadaa13b375d73023f72d"
+      },
+      "packet_bytes": 411162
+    }
+  ],
+  "totals": {
+    "heads": 10000,
+    "samples": 28638475,
+    "self_games": 1280000,
+    "ladder_games": 640000,
+    "discovery_pairs": 120000,
+    "slot_assignments": 2880000,
+    "visited": 1577293,
+    "validation_pairs": 80000,
+    "proposed": 1742,
+    "accepted": 0,
+    "pruned": 0,
+    "distinct_heads": 10000,
+    "gates_passed": 0,
+    "training_games": 1920000,
+    "final_initial_rules": 1470
+  },
+  "slots": 1470,
+  "notes": [
+    "Training counts use 192 complete batches per generation with one permanent lane per learner.",
+    "Discovery slots and side assignments were regenerated, checking every challenger against its recipient.",
+    "Credits use the recorded union of visited groups and paired wins. Gate results use the recorded validation wins.",
+    "The logs do not include move traces to replay training, discovery visits or validation decisions.",
+    "By birth counts start with the original packet. Accepted and pruned count rule assignments, not unique people."
+  ]
+}

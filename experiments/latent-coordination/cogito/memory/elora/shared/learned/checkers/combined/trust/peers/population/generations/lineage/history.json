@@ -1,0 +1,739 @@
+{
+  "generations": [
+    {
+      "generation": 1,
+      "level": 0,
+      "heads": 1000,
+      "checkpoint": "d0be6cba548500a2d20e301acead69a52390c1f2d2514b195f8c2e4bfb9a1231",
+      "self_games": 16000,
+      "ladder_games": 8000,
+      "samples": 357651,
+      "min_samples": 279,
+      "max_samples": 439,
+      "training_seed_range": [
+        501001,
+        501024
+      ],
+      "probe_games": 6000,
+      "probe_samples": 93090,
+      "diagnostic_seeds": [
+        501201,
+        501202
+      ],
+      "fixed": {
+        "games": 2000,
+        "wins": 1188,
+        "win_pct": 59.4,
+        "losses": 359,
+        "stops": 453,
+        "changed": 5427,
+        "eligible": 34113,
+        "median_ms": 1122.271
+      },
+      "ladder": {
+        "games": 2000,
+        "wins": 1188,
+        "win_pct": 59.4,
+        "losses": 359,
+        "stops": 453,
+        "changed": 5427,
+        "eligible": 34113,
+        "median_ms": 1142.929
+      },
+      "lessons": {
+        "inherited": 1470,
+        "survived": 381,
+        "pruned": 1089,
+        "offered": 2000,
+        "added": 195,
+        "rejected": 1805,
+        "retained": 576,
+        "teachers": 510,
+        "by_birth": [
+          381,
+          195
+        ],
+        "by_age": [
+          195,
+          381
+        ],
+        "bytes": 161667,
+        "sha256": "5564608752327967f51425cab1627840c6f004b97ebb0fbf6bc466aa62de6af7"
+      }
+    },
+    {
+      "generation": 2,
+      "level": 1,
+      "heads": 1000,
+      "checkpoint": "44960550551854080e31c23c2cc334a8d280ddd37dd25cbc94450818883f10b5",
+      "self_games": 16000,
+      "ladder_games": 8000,
+      "samples": 354970,
+      "min_samples": 277,
+      "max_samples": 439,
+      "training_seed_range": [
+        502001,
+        502024
+      ],
+      "probe_games": 6000,
+      "probe_samples": 93315,
+      "diagnostic_seeds": [
+        502201,
+        502202
+      ],
+      "fixed": {
+        "games": 2000,
+        "wins": 1236,
+        "win_pct": 61.8,
+        "losses": 297,
+        "stops": 467,
+        "changed": 5541,
+        "eligible": 33835,
+        "median_ms": 1147.212
+      },
+      "ladder": {
+        "games": 2000,
+        "wins": 1150,
+        "win_pct": 57.5,
+        "losses": 357,
+        "stops": 493,
+        "changed": 5644,
+        "eligible": 34445,
+        "median_ms": 1149.052
+      },
+      "lessons": {
+        "inherited": 576,
+        "survived": 272,
+        "pruned": 304,
+        "offered": 2000,
+        "added": 304,
+        "rejected": 1696,
+        "retained": 576,
+        "teachers": 535,
+        "by_birth": [
+          204,
+          68,
+          304
+        ],
+        "by_age": [
+          304,
+          68,
+          204
+        ],
+        "bytes": 161400,
+        "sha256": "db293e0ade90163202f3829fb8a8d74e12f49164bd25a9b9bdb41e4586c14d59"
+      }
+    },
+    {
+      "generation": 3,
+      "level": 2,
+      "heads": 1000,
+      "checkpoint": "9d7194273188b0647cb43d20f0d8ee2c8be4e3e545c397d0efff7dbe0fe7eac6",
+      "self_games": 16000,
+      "ladder_games": 8000,
+      "samples": 353465,
+      "min_samples": 265,
+      "max_samples": 450,
+      "training_seed_range": [
+        503001,
+        503024
+      ],
+      "probe_games": 6000,
+      "probe_samples": 93184,
+      "diagnostic_seeds": [
+        503201,
+        503202
+      ],
+      "fixed": {
+        "games": 2000,
+        "wins": 1214,
+        "win_pct": 60.7,
+        "losses": 304,
+        "stops": 482,
+        "changed": 5545,
+        "eligible": 34298,
+        "median_ms": 1152.516
+      },
+      "ladder": {
+        "games": 2000,
+        "wins": 1086,
+        "win_pct": 54.3,
+        "losses": 393,
+        "stops": 521,
+        "changed": 5705,
+        "eligible": 35202,
+        "median_ms": 1266.256
+      },
+      "lessons": {
+        "inherited": 576,
+        "survived": 275,
+        "pruned": 301,
+        "offered": 2000,
+        "added": 301,
+        "rejected": 1699,
+        "retained": 576,
+        "teachers": 543,
+        "by_birth": [
+          138,
+          31,
+          106,
+          301
+        ],
+        "by_age": [
+          301,
+          106,
+          31,
+          138
+        ],
+        "bytes": 161502,
+        "sha256": "f12028489f796823de12e3d7816dc56149c67b0e1381766f05e289b463d3d744"
+      }
+    },
+    {
+      "generation": 4,
+      "level": 3,
+      "heads": 1000,
+      "checkpoint": "aee960c2b4f6af199033e8f394e54db66bf44e46bda8d8e01861f3938fbd4bcb",
+      "self_games": 16000,
+      "ladder_games": 8000,
+      "samples": 354659,
+      "min_samples": 271,
+      "max_samples": 439,
+      "training_seed_range": [
+        504001,
+        504024
+      ],
+      "probe_games": 6000,
+      "probe_samples": 92860,
+      "diagnostic_seeds": [
+        504201,
+        504202
+      ],
+      "fixed": {
+        "games": 2000,
+        "wins": 1196,
+        "win_pct": 59.8,
+        "losses": 297,
+        "stops": 507,
+        "changed": 5662,
+        "eligible": 34190,
+        "median_ms": 1172.137
+      },
+      "ladder": {
+        "games": 2000,
+        "wins": 1029,
+        "win_pct": 51.45,
+        "losses": 423,
+        "stops": 548,
+        "changed": 5805,
+        "eligible": 35661,
+        "median_ms": 1263.315
+      },
+      "lessons": {
+        "inherited": 576,
+        "survived": 278,
+        "pruned": 298,
+        "offered": 2000,
+        "added": 298,
+        "rejected": 1702,
+        "retained": 576,
+        "teachers": 545,
+        "by_birth": [
+          94,
+          18,
+          46,
+          120,
+          298
+        ],
+        "by_age": [
+          298,
+          120,
+          46,
+          18,
+          94
+        ],
+        "bytes": 161355,
+        "sha256": "47ce042c6f7af7be6c4ce31147921a9af4634caac5bea1161012b98ce75152f5"
+      }
+    },
+    {
+      "generation": 5,
+      "level": 4,
+      "heads": 1000,
+      "checkpoint": "da0e93d5d1823c77b944b8e20d8298ec3abdbdb4d3d6df98e9924389a44b3859",
+      "self_games": 16000,
+      "ladder_games": 8000,
+      "samples": 354596,
+      "min_samples": 279,
+      "max_samples": 437,
+      "training_seed_range": [
+        505001,
+        505024
+      ],
+      "probe_games": 6000,
+      "probe_samples": 92506,
+      "diagnostic_seeds": [
+        505201,
+        505202
+      ],
+      "fixed": {
+        "games": 2000,
+        "wins": 1182,
+        "win_pct": 59.1,
+        "losses": 354,
+        "stops": 464,
+        "changed": 5489,
+        "eligible": 34718,
+        "median_ms": 317.999
+      },
+      "ladder": {
+        "games": 2000,
+        "wins": 939,
+        "win_pct": 46.95,
+        "losses": 490,
+        "stops": 571,
+        "changed": 5711,
+        "eligible": 36290,
+        "median_ms": 385.687
+      },
+      "lessons": {
+        "inherited": 576,
+        "survived": 261,
+        "pruned": 315,
+        "offered": 2000,
+        "added": 315,
+        "rejected": 1685,
+        "retained": 576,
+        "teachers": 549,
+        "by_birth": [
+          62,
+          11,
+          27,
+          46,
+          115,
+          315
+        ],
+        "by_age": [
+          315,
+          115,
+          46,
+          27,
+          11,
+          62
+        ],
+        "bytes": 161283,
+        "sha256": "69679043c5c66fbc9369dd2ed5e5b877f6f0bcb30a7be56550e85b6112e2aff0"
+      }
+    },
+    {
+      "generation": 6,
+      "level": 5,
+      "heads": 1000,
+      "checkpoint": "632c3e68a34bdff8fa30f355a338d1d2c1dfd7da041ba907293dd4ed615fdc7c",
+      "self_games": 16000,
+      "ladder_games": 8000,
+      "samples": 353817,
+      "min_samples": 267,
+      "max_samples": 440,
+      "training_seed_range": [
+        506001,
+        506024
+      ],
+      "probe_games": 6000,
+      "probe_samples": 92778,
+      "diagnostic_seeds": [
+        506201,
+        506202
+      ],
+      "fixed": {
+        "games": 2000,
+        "wins": 1174,
+        "win_pct": 58.7,
+        "losses": 352,
+        "stops": 474,
+        "changed": 5565,
+        "eligible": 33789,
+        "median_ms": 309.726
+      },
+      "ladder": {
+        "games": 2000,
+        "wins": 894,
+        "win_pct": 44.7,
+        "losses": 515,
+        "stops": 591,
+        "changed": 5900,
+        "eligible": 36353,
+        "median_ms": 399.799
+      },
+      "lessons": {
+        "inherited": 576,
+        "survived": 276,
+        "pruned": 300,
+        "offered": 2000,
+        "added": 300,
+        "rejected": 1700,
+        "retained": 576,
+        "teachers": 542,
+        "by_birth": [
+          40,
+          7,
+          16,
+          28,
+          53,
+          132,
+          300
+        ],
+        "by_age": [
+          300,
+          132,
+          53,
+          28,
+          16,
+          7,
+          40
+        ],
+        "bytes": 161138,
+        "sha256": "cbb680ad4f8e0ed64147db6e26e5f04654f39b9832d9443309d524c7696db3b6"
+      }
+    },
+    {
+      "generation": 7,
+      "level": 6,
+      "heads": 1000,
+      "checkpoint": "a4b0e11656d94260dba3f633511508f8eeb31d96de46e33315ded518097b6796",
+      "self_games": 16000,
+      "ladder_games": 8000,
+      "samples": 353057,
+      "min_samples": 276,
+      "max_samples": 440,
+      "training_seed_range": [
+        507001,
+        507024
+      ],
+      "probe_games": 6000,
+      "probe_samples": 92726,
+      "diagnostic_seeds": [
+        507201,
+        507202
+      ],
+      "fixed": {
+        "games": 2000,
+        "wins": 1143,
+        "win_pct": 57.15,
+        "losses": 376,
+        "stops": 481,
+        "changed": 5700,
+        "eligible": 34325,
+        "median_ms": 320.341
+      },
+      "ladder": {
+        "games": 2000,
+        "wins": 784,
+        "win_pct": 39.2,
+        "losses": 568,
+        "stops": 648,
+        "changed": 6057,
+        "eligible": 36953,
+        "median_ms": 411.96
+      },
+      "lessons": {
+        "inherited": 576,
+        "survived": 258,
+        "pruned": 318,
+        "offered": 2000,
+        "added": 318,
+        "rejected": 1682,
+        "retained": 576,
+        "teachers": 548,
+        "by_birth": [
+          36,
+          6,
+          10,
+          13,
+          27,
+          61,
+          105,
+          318
+        ],
+        "by_age": [
+          318,
+          105,
+          61,
+          27,
+          13,
+          10,
+          6,
+          36
+        ],
+        "bytes": 161005,
+        "sha256": "39acf1fcd90226b235813b43b7d102a2f36175b6bc9f3f70ede89dacd958e100"
+      }
+    },
+    {
+      "generation": 8,
+      "level": 7,
+      "heads": 1000,
+      "checkpoint": "1318c4f983f782e053b40ea5fea5fe8da70ea63c8606a93dc9cdbe93e9dd3fef",
+      "self_games": 16000,
+      "ladder_games": 8000,
+      "samples": 353836,
+      "min_samples": 273,
+      "max_samples": 447,
+      "training_seed_range": [
+        508001,
+        508024
+      ],
+      "probe_games": 6000,
+      "probe_samples": 92612,
+      "diagnostic_seeds": [
+        508201,
+        508202
+      ],
+      "fixed": {
+        "games": 2000,
+        "wins": 1162,
+        "win_pct": 58.1,
+        "losses": 332,
+        "stops": 506,
+        "changed": 5492,
+        "eligible": 34171,
+        "median_ms": 415.023
+      },
+      "ladder": {
+        "games": 2000,
+        "wins": 733,
+        "win_pct": 36.65,
+        "losses": 602,
+        "stops": 665,
+        "changed": 5860,
+        "eligible": 37072,
+        "median_ms": 607.101
+      },
+      "lessons": {
+        "inherited": 576,
+        "survived": 256,
+        "pruned": 320,
+        "offered": 2000,
+        "added": 320,
+        "rejected": 1680,
+        "retained": 576,
+        "teachers": 547,
+        "by_birth": [
+          25,
+          5,
+          9,
+          11,
+          11,
+          28,
+          46,
+          121,
+          320
+        ],
+        "by_age": [
+          320,
+          121,
+          46,
+          28,
+          11,
+          11,
+          9,
+          5,
+          25
+        ],
+        "bytes": 161195,
+        "sha256": "d61ca0dc6affba49542958629e2e4ab45e2b0f86839e3e7adb23b848d11392dd"
+      }
+    },
+    {
+      "generation": 9,
+      "level": 8,
+      "heads": 1000,
+      "checkpoint": "7e8c1a74e9cee00ea52459db23d952d4de5aea1ee212b1000477b9553c06bcb2",
+      "self_games": 16000,
+      "ladder_games": 8000,
+      "samples": 353367,
+      "min_samples": 269,
+      "max_samples": 459,
+      "training_seed_range": [
+        509001,
+        509024
+      ],
+      "probe_games": 6000,
+      "probe_samples": 91914,
+      "diagnostic_seeds": [
+        509201,
+        509202
+      ],
+      "fixed": {
+        "games": 2000,
+        "wins": 1135,
+        "win_pct": 56.75,
+        "losses": 344,
+        "stops": 521,
+        "changed": 5636,
+        "eligible": 34489,
+        "median_ms": 417.405
+      },
+      "ladder": {
+        "games": 2000,
+        "wins": 676,
+        "win_pct": 33.8,
+        "losses": 687,
+        "stops": 637,
+        "changed": 5824,
+        "eligible": 37137,
+        "median_ms": 568.712
+      },
+      "lessons": {
+        "inherited": 576,
+        "survived": 257,
+        "pruned": 319,
+        "offered": 2000,
+        "added": 319,
+        "rejected": 1681,
+        "retained": 576,
+        "teachers": 542,
+        "by_birth": [
+          15,
+          4,
+          7,
+          8,
+          7,
+          17,
+          24,
+          57,
+          118,
+          319
+        ],
+        "by_age": [
+          319,
+          118,
+          57,
+          24,
+          17,
+          7,
+          8,
+          7,
+          4,
+          15
+        ],
+        "bytes": 161048,
+        "sha256": "39d680311a584393592d0b35fe0791ff8632aa4e21b8285f3795e858ea89d030"
+      }
+    },
+    {
+      "generation": 10,
+      "level": 9,
+      "heads": 1000,
+      "checkpoint": "47475142acb0ef7f379f8c0de643d35a0361e288ab1b8bf1b05a117148b1bf39",
+      "self_games": 16000,
+      "ladder_games": 8000,
+      "samples": 353645,
+      "min_samples": 272,
+      "max_samples": 439,
+      "training_seed_range": [
+        510001,
+        510024
+      ],
+      "probe_games": 6000,
+      "probe_samples": 91737,
+      "diagnostic_seeds": [
+        510201,
+        510202
+      ],
+      "fixed": {
+        "games": 2000,
+        "wins": 1169,
+        "win_pct": 58.45,
+        "losses": 317,
+        "stops": 514,
+        "changed": 5871,
+        "eligible": 34001,
+        "median_ms": 417.769
+      },
+      "ladder": {
+        "games": 2000,
+        "wins": 618,
+        "win_pct": 30.9,
+        "losses": 694,
+        "stops": 688,
+        "changed": 6158,
+        "eligible": 37203,
+        "median_ms": 648.457
+      },
+      "lessons": {
+        "inherited": 576,
+        "survived": 262,
+        "pruned": 314,
+        "offered": 2000,
+        "added": 314,
+        "rejected": 1686,
+        "retained": 576,
+        "teachers": 553,
+        "by_birth": [
+          11,
+          4,
+          6,
+          6,
+          4,
+          13,
+          12,
+          30,
+          54,
+          122,
+          314
+        ],
+        "by_age": [
+          314,
+          122,
+          54,
+          30,
+          12,
+          13,
+          4,
+          6,
+          6,
+          4,
+          11
+        ],
+        "bytes": 160944,
+        "sha256": "2a4f7fedda1aaf5af0f8504799ec754499777d1958e14a1e96428dceefb557cd"
+      }
+    }
+  ],
+  "cold": {
+    "generation": 10,
+    "level": 9,
+    "heads": 1000,
+    "checkpoint": "5de8c3b3541ea324097db056e37a7f5024302eefe9af97bde8aeaff96b67a69a",
+    "self_games": 16000,
+    "ladder_games": 8000,
+    "samples": 359023,
+    "min_samples": 264,
+    "max_samples": 451,
+    "training_seed_range": [
+      510001,
+      510024
+    ]
+  },
+  "totals": {
+    "heads": 10000,
+    "self_games": 160000,
+    "ladder_games": 80000,
+    "samples": 3543063,
+    "probe_games": 60000,
+    "probe_samples": 926722,
+    "offered": 20000,
+    "added": 2984,
+    "rejected": 17016,
+    "pruned": 3878
+  },
+  "distinct_heads_including_cold": 11000,
+  "initial_packet": "dafbd2b073de65df62d196894f7d98e8870499fd3d1e4a639bfbe14eea08a417",
+  "notes": [
+    "Totals exclude the separate cold control, which reuses generation 10 seeds.",
+    "Each by_age array starts with new rules. Each by_birth array starts at generation zero.",
+    "Selection ranks use saved A and B scores. Every retained coefficient matches its FARI packet.",
+    "Diagnostics use batch counts. The fixed and ladder games share seeds, and stops count as zero wins."
+  ]
+}

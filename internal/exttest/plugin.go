@@ -21,6 +21,13 @@ import (
 // can substitute trust roots in a distributed installation.
 func Plugin(t *testing.T, host string) string {
 	t.Helper()
+	return PluginWithOverlay(t, host, nil)
+}
+
+// PluginWithOverlay compiles additional or replacement Go sources into the
+// disposable plugin. Keys are repository-relative paths, values are Go source.
+func PluginWithOverlay(t *testing.T, host string, sources map[string]string) string {
+	t.Helper()
 	root, scratch := t.TempDir(), t.TempDir()
 	repo, err := filepath.Abs("../..")
 	if err != nil {
@@ -41,8 +48,17 @@ func Plugin(t *testing.T, host string) string {
 	}
 	original, replacement := filepath.Join(repo, "internal/extension/key.go"), filepath.Join(scratch, "key.go")
 	write(replacement, fmt.Appendf(nil, "package extension\nconst PublicKey = \"%x\"\n", pub))
+	files := map[string]string{original: replacement}
+	for path, source := range sources {
+		target := filepath.Join(repo, path)
+		if !filepath.IsLocal(path) || files[target] != "" {
+			t.Fatalf("invalid plugin overlay path %q", path)
+		}
+		files[target] = filepath.Join(scratch, "src", path)
+		write(files[target], []byte(source))
+	}
 	overlay := filepath.Join(scratch, "overlay.json")
-	write(overlay, extension.Format(map[string]any{"Replace": map[string]string{original: replacement}}))
+	write(overlay, extension.Format(map[string]any{"Replace": files}))
 	build := func(dest, pkg string) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)

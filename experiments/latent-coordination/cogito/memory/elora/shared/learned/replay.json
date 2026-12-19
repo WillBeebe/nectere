@@ -1,0 +1,197 @@
+{
+  "results": {
+    "steady": {
+      "decay": {
+        "hits": 550963,
+        "builds": 5318,
+        "pruned": 2,
+        "refreshed": 2916,
+        "queries": 750000,
+        "net_pct": 72.75266666666667
+      },
+      "learned": {
+        "hits": 543464,
+        "builds": 6081,
+        "pruned": 803,
+        "refreshed": 2878,
+        "queries": 750000,
+        "net_pct": 71.65106666666667
+      },
+      "pattern": {
+        "hits": 549434,
+        "builds": 5628,
+        "pruned": 329,
+        "refreshed": 2899,
+        "queries": 750000,
+        "net_pct": 72.50746666666667
+      },
+      "selector": {
+        "hits": 550963,
+        "builds": 5318,
+        "pruned": 2,
+        "refreshed": 2916,
+        "queries": 750000,
+        "net_pct": 72.75266666666667
+      }
+    },
+    "all": {
+      "decay": {
+        "hits": 1033799,
+        "builds": 111949,
+        "pruned": 102636,
+        "refreshed": 6913,
+        "queries": 3000000,
+        "net_pct": 30.72833333333333
+      },
+      "learned": {
+        "hits": 1473135,
+        "builds": 120575,
+        "pruned": 111806,
+        "refreshed": 6369,
+        "queries": 3000000,
+        "net_pct": 45.08533333333333
+      },
+      "pattern": {
+        "hits": 1528015,
+        "builds": 134101,
+        "pruned": 126021,
+        "refreshed": 5680,
+        "queries": 3000000,
+        "net_pct": 46.4638
+      },
+      "selector": {
+        "hits": 1497904,
+        "builds": 82765,
+        "pruned": 71828,
+        "refreshed": 8537,
+        "queries": 3000000,
+        "net_pct": 47.1713
+      }
+    },
+    "cyclic": {
+      "decay": {
+        "hits": 22594,
+        "builds": 49202,
+        "pruned": 48637,
+        "refreshed": 565,
+        "queries": 750000,
+        "net_pct": -3.5477333333333334
+      },
+      "learned": {
+        "hits": 472380,
+        "builds": 52524,
+        "pruned": 52137,
+        "refreshed": 387,
+        "queries": 750000,
+        "net_pct": 55.9808
+      },
+      "pattern": {
+        "hits": 471920,
+        "builds": 57127,
+        "pruned": 56994,
+        "refreshed": 133,
+        "queries": 750000,
+        "net_pct": 55.305733333333336
+      },
+      "selector": {
+        "hits": 458191,
+        "builds": 49682,
+        "pruned": 49110,
+        "refreshed": 572,
+        "queries": 750000,
+        "net_pct": 54.467866666666666
+      }
+    },
+    "shifting": {
+      "decay": {
+        "hits": 413857,
+        "builds": 16432,
+        "pruned": 14058,
+        "refreshed": 2374,
+        "queries": 750000,
+        "net_pct": 52.99
+      },
+      "learned": {
+        "hits": 411020,
+        "builds": 21447,
+        "pruned": 19380,
+        "refreshed": 2067,
+        "queries": 750000,
+        "net_pct": 51.94306666666667
+      },
+      "pattern": {
+        "hits": 460393,
+        "builds": 16977,
+        "pruned": 14631,
+        "refreshed": 2346,
+        "queries": 750000,
+        "net_pct": 59.12213333333333
+      },
+      "selector": {
+        "hits": 442098,
+        "builds": 18791,
+        "pruned": 16559,
+        "refreshed": 2232,
+        "queries": 750000,
+        "net_pct": 56.440933333333334
+      }
+    },
+    "uniform": {
+      "decay": {
+        "hits": 46385,
+        "builds": 40997,
+        "pruned": 39939,
+        "refreshed": 1058,
+        "queries": 750000,
+        "net_pct": 0.7184
+      },
+      "learned": {
+        "hits": 46271,
+        "builds": 40523,
+        "pruned": 39486,
+        "refreshed": 1037,
+        "queries": 750000,
+        "net_pct": 0.7664
+      },
+      "pattern": {
+        "hits": 46268,
+        "builds": 54369,
+        "pruned": 54067,
+        "refreshed": 302,
+        "queries": 750000,
+        "net_pct": -1.0801333333333334
+      },
+      "selector": {
+        "hits": 46652,
+        "builds": 8974,
+        "pruned": 6157,
+        "refreshed": 2817,
+        "queries": 750000,
+        "net_pct": 5.023733333333333
+      }
+    }
+  },
+  "selections": {
+    "steady": {
+      "decay": 7500
+    },
+    "cyclic": {
+      "decay": 603,
+      "keep": 768,
+      "learned": 4744,
+      "pattern": 1385
+    },
+    "shifting": {
+      "pattern": 6786,
+      "learned": 711,
+      "decay": 2,
+      "keep": 1
+    },
+    "uniform": {
+      "pattern": 580,
+      "learned": 187,
+      "decay": 480,
+      "keep": 6253
+    }
+  }
+}

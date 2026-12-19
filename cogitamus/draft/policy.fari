@@ -1,0 +1,16 @@
+fari 4
+choice Action
+    Finish
+    Wait
+    Call
+end
+# Net gains include token cost and consultation fee. Keep a tied local
+# answer. A tie between useful alternatives favors one more local step.
+decision next(active: Bool, has_next: Bool, wait_gain: Bool, call_gain: Bool, call_better: Bool) -> Action ! {}
+    return match active and has_next and wait_gain | call_gain | call_better
+        true  | true | true -> Call
+        true  | _    | _    -> Wait
+        false | true | _    -> Call
+        _     | _    | _    -> Finish
+    end
+end

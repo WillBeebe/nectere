@@ -1,0 +1,51 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/continuum/scale
+cpu: Apple M4
+BenchmarkVoiceRoutes/depth_8-6         	   26880	      5402 ns/op	         4.700 reads/op	    3402 B/op	      85 allocs/op
+BenchmarkVoiceRoutes/depth_8-6         	   26880	      5063 ns/op	         4.700 reads/op	    3402 B/op	      85 allocs/op
+BenchmarkVoiceRoutes/depth_8-6         	   26880	      5194 ns/op	         4.700 reads/op	    3402 B/op	      85 allocs/op
+BenchmarkVoiceRoutes/depth_8-6         	   26880	      4986 ns/op	         4.700 reads/op	    3402 B/op	      85 allocs/op
+BenchmarkVoiceRoutes/depth_8-6         	   26880	      4686 ns/op	         4.700 reads/op	    3402 B/op	      85 allocs/op
+BenchmarkVoiceRoutes/hand_8-6          	   26880	      4708 ns/op	         4.714 reads/op	    3371 B/op	      85 allocs/op
+BenchmarkVoiceRoutes/hand_8-6          	   26880	      4530 ns/op	         4.714 reads/op	    3371 B/op	      85 allocs/op
+BenchmarkVoiceRoutes/hand_8-6          	   26880	      4616 ns/op	         4.714 reads/op	    3371 B/op	      85 allocs/op
+BenchmarkVoiceRoutes/hand_8-6          	   26880	      4713 ns/op	         4.714 reads/op	    3371 B/op	      85 allocs/op
+BenchmarkVoiceRoutes/hand_8-6          	   26880	      4493 ns/op	         4.714 reads/op	    3371 B/op	      85 allocs/op
+BenchmarkVoiceRoutes/future_8-6        	   26880	     10432 ns/op	         4.654 reads/op	    3354 B/op	      84 allocs/op
+BenchmarkVoiceRoutes/future_8-6        	   26880	      9931 ns/op	         4.654 reads/op	    3354 B/op	      84 allocs/op
+BenchmarkVoiceRoutes/future_8-6        	   26880	      9763 ns/op	         4.654 reads/op	    3354 B/op	      84 allocs/op
+BenchmarkVoiceRoutes/future_8-6        	   26880	     10403 ns/op	         4.654 reads/op	    3354 B/op	      84 allocs/op
+BenchmarkVoiceRoutes/future_8-6        	   26880	     12149 ns/op	         4.654 reads/op	    3354 B/op	      84 allocs/op
+BenchmarkVoiceRoutes/depth_16-6        	   26880	      6681 ns/op	         7.459 reads/op	    4830 B/op	     125 allocs/op
+BenchmarkVoiceRoutes/depth_16-6        	   26880	      6575 ns/op	         7.459 reads/op	    4830 B/op	     125 allocs/op
+BenchmarkVoiceRoutes/depth_16-6        	   26880	      7019 ns/op	         7.459 reads/op	    4830 B/op	     125 allocs/op
+BenchmarkVoiceRoutes/depth_16-6        	   26880	      7533 ns/op	         7.459 reads/op	    4830 B/op	     125 allocs/op
+BenchmarkVoiceRoutes/depth_16-6        	   26880	      6851 ns/op	         7.459 reads/op	    4830 B/op	     125 allocs/op
+BenchmarkVoiceRoutes/hand_16-6         	   26880	      7954 ns/op	         7.237 reads/op	    4756 B/op	     123 allocs/op
+BenchmarkVoiceRoutes/hand_16-6         	   26880	      7772 ns/op	         7.237 reads/op	    4756 B/op	     123 allocs/op
+BenchmarkVoiceRoutes/hand_16-6         	   26880	      8094 ns/op	         7.237 reads/op	    4756 B/op	     123 allocs/op
+BenchmarkVoiceRoutes/hand_16-6         	   26880	      7906 ns/op	         7.237 reads/op	    4756 B/op	     123 allocs/op
+BenchmarkVoiceRoutes/hand_16-6         	   26880	      6963 ns/op	         7.237 reads/op	    4756 B/op	     123 allocs/op
+BenchmarkVoiceRoutes/future_16-6       	   26880	     13943 ns/op	         7.128 reads/op	    4659 B/op	     121 allocs/op
+BenchmarkVoiceRoutes/future_16-6       	   26880	     13934 ns/op	         7.128 reads/op	    4659 B/op	     121 allocs/op
+BenchmarkVoiceRoutes/future_16-6       	   26880	     13529 ns/op	         7.128 reads/op	    4659 B/op	     121 allocs/op
+BenchmarkVoiceRoutes/future_16-6       	   26880	     13670 ns/op	         7.128 reads/op	    4659 B/op	     121 allocs/op
+BenchmarkVoiceRoutes/future_16-6       	   26880	     13812 ns/op	         7.128 reads/op	    4659 B/op	     121 allocs/op
+BenchmarkVoiceRoutes/depth_32-6        	   26880	      7466 ns/op	         8.588 reads/op	    5427 B/op	     142 allocs/op
+BenchmarkVoiceRoutes/depth_32-6        	   26880	      7389 ns/op	         8.588 reads/op	    5427 B/op	     142 allocs/op
+BenchmarkVoiceRoutes/depth_32-6        	   26880	      7465 ns/op	         8.588 reads/op	    5427 B/op	     142 allocs/op
+BenchmarkVoiceRoutes/depth_32-6        	   26880	      7560 ns/op	         8.588 reads/op	    5427 B/op	     142 allocs/op
+BenchmarkVoiceRoutes/depth_32-6        	   26880	      7639 ns/op	         8.588 reads/op	    5427 B/op	     142 allocs/op
+BenchmarkVoiceRoutes/hand_32-6         	   26880	      7574 ns/op	         8.212 reads/op	    5247 B/op	     137 allocs/op
+BenchmarkVoiceRoutes/hand_32-6         	   26880	      7275 ns/op	         8.212 reads/op	    5247 B/op	     137 allocs/op
+BenchmarkVoiceRoutes/hand_32-6         	   26880	      7557 ns/op	         8.212 reads/op	    5247 B/op	     137 allocs/op
+BenchmarkVoiceRoutes/hand_32-6         	   26880	      9087 ns/op	         8.212 reads/op	    5247 B/op	     137 allocs/op
+BenchmarkVoiceRoutes/hand_32-6         	   26880	      8603 ns/op	         8.212 reads/op	    5247 B/op	     137 allocs/op
+BenchmarkVoiceRoutes/future_32-6       	   26880	     15236 ns/op	         8.079 reads/op	    5164 B/op	     135 allocs/op
+BenchmarkVoiceRoutes/future_32-6       	   26880	     14963 ns/op	         8.079 reads/op	    5164 B/op	     135 allocs/op
+BenchmarkVoiceRoutes/future_32-6       	   26880	     15329 ns/op	         8.079 reads/op	    5164 B/op	     135 allocs/op
+BenchmarkVoiceRoutes/future_32-6       	   26880	     15444 ns/op	         8.079 reads/op	    5164 B/op	     135 allocs/op
+BenchmarkVoiceRoutes/future_32-6       	   26880	     15374 ns/op	         8.079 reads/op	    5164 B/op	     135 allocs/op
+PASS
+ok  	github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/continuum/scale	12.265s

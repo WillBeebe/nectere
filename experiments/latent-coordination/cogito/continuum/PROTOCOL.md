@@ -1,0 +1,7 @@
+# Can a missing fact complete an independent chain?
+
+Freeze the transcript parser before running this check. Use the same weights and a fresh local room per story, without a dialogue decoder or speech model. Record a failure for any unexpected abstention, missing literal, wrong answer, unrequested transfer or changed fingerprint. Keep all failures. Treat the check as a regression fixture, including if every case passes.
+
+Construct 100 synthetic text stories by pairing ten item names and ten containers. Atlas hears where the item is plus one unrelated private fact. Lumen independently learns a holder for the container and where that person is. Ask Lumen for the item's location before transfer. It should abstain. Transfer only the item fact over the local signed Fari channel. Open the banks from disk and use a new conversation. Require the ordered three-edge path to the correct place and source on each edge. Require that the unrelated fact is absent. Simulate moving the container, check the real location again, then correct the holder's location. Check that this changes the final path without a second lesson.
+
+Count closed successes across all stages, listing each failed story and its first failure. This is a test of composing facts under a small grammar, with repeated sentence shapes and changing literal names. It cannot measure spontaneous language comprehension or establish an improvement factor. Separately record any browser, real-model and voice checks. No human transcripts enter this fixture.

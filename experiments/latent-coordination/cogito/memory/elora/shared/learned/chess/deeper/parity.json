@@ -1,0 +1,17 @@
+{
+  "2": {
+    "positions": 308,
+    "original_nodes": 597735,
+    "optimized_nodes": 94227
+  },
+  "3": {
+    "positions": 308,
+    "original_nodes": 10158661,
+    "optimized_nodes": 538259
+  },
+  "4": {
+    "positions": 38,
+    "original_nodes": 12152588,
+    "optimized_nodes": 257332
+  }
+}

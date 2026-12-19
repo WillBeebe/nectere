@@ -48,6 +48,7 @@ type effect struct {
 	ReworkDifference95                                            *[2]float64
 	ForecastOnlyReworked, AssistOnlyReworked                      int
 	McNemarP                                                      *float64
+	CountSwapP                                                    *float64
 	TargetReached                                                 *bool
 }
 type accuracy struct {
@@ -129,6 +130,33 @@ func mcnemar(a, b int) float64 {
 	return min(1, 2*tail)
 }
 
+// Exploratory paired randomization test on the primary count. Under
+// exchangeability, reversing a pair flips its difference with probability
+// one half. At most two retries per arm keep the support small.
+func countSwap(deltas []int) float64 {
+	dist := map[int]float64{0: 1}
+	total := 0
+	for _, d := range deltas {
+		if d == 0 {
+			continue
+		}
+		total += d
+		next := make(map[int]float64)
+		for x, p := range dist {
+			next[x+d] += p / 2
+			next[x-d] += p / 2
+		}
+		dist = next
+	}
+	var tail float64
+	for sum, p := range dist {
+		if math.Abs(float64(sum)) >= math.Abs(float64(total)) {
+			tail += p
+		}
+	}
+	return tail
+}
+
 func compare(ps []pair, complete bool) effect {
 	e := effect{Pairs: len(ps)}
 	if len(ps) == 0 {
@@ -167,6 +195,8 @@ func compare(ps []pair, complete bool) effect {
 	}
 	pv := mcnemar(e.ForecastOnlyReworked, e.AssistOnlyReworked)
 	e.McNemarP = &pv
+	countP := countSwap(deltas)
+	e.CountSwapP = &countP
 	if complete {
 		ok := f > 0 && 2*a <= f && e.Assist.Completed >= e.Forecast.Completed
 		e.TargetReached = &ok
@@ -265,7 +295,7 @@ func analyze(obs []observation, pred []prediction) (report, error) {
 		o := &obs[i]
 		if o.Pair < 1 || o.Pair > pairs || risks[o.Case].ID == "" ||
 			o.Completed == nil || o.FirstPass == nil || o.Reworks == nil ||
-			*o.Reworks < 0 || o.FailedTests < 0 || o.EffortRequests < 0 || o.InfraRetries < 0 ||
+			*o.Reworks < 0 || *o.Reworks > 2 || o.FailedTests < 0 || o.EffortRequests < 0 || o.InfraRetries < 0 ||
 			o.Wall == nil || *o.Wall < 0 || (*o.FirstPass && *o.Reworks != 0) {
 			return out, fmt.Errorf("invalid observation %d", i+1)
 		}

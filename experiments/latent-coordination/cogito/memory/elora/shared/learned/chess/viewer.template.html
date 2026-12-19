@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cogitamus · Chess match replay</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f4ed;color:#1b342f;font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{max-width:1100px;margin:0 auto;padding:26px clamp(14px,4vw,45px) 38px}
+header,.line,.tabs,.filters,.nav,.labels{display:flex;align-items:center;gap:12px;justify-content:space-between}
+header{padding-bottom:16px;border-bottom:1px solid #c9d1c7}
+.brand{letter-spacing:.16em;font-weight:780;font-size:13px}.number,small,.eyebrow{font-size:12px;color:#58716b}.eyebrow{font-weight:700;text-transform:uppercase;letter-spacing:.12em}
+h1,h2,p{margin:0}h1{font:normal clamp(32px,4.2vw,46px)/1.15 Georgia,serif;letter-spacing:-.04em;margin:22px 0 8px}h2{font:normal 25px Georgia,serif;letter-spacing:-.02em}
+p{color:#435d56}button,select{color:inherit;background:#fffef9;border:1px solid #ccd3c8;border-radius:8px;padding:9px 11px;font:inherit;font-weight:560;cursor:pointer;max-width:100%}button:hover:not(:disabled),select:hover{border-color:#24745e;background:#e3efe5}button:focus-visible,select:focus-visible{outline:3px solid #dd9638}button:disabled{opacity:.45;cursor:default}button.on{background:#184a3d;color:#fff;border-color:#184a3d}button.on:hover:not(:disabled){background:#22634f}
+.filters{margin:22px 0 16px;display:grid;grid-template-columns:2.3fr 1fr 1fr 1.45fr}label{display:grid;gap:5px}label span{font-size:12px;font-weight:650}
+.content{display:grid;grid-template-columns:minmax(340px,1.12fr) minmax(350px,1fr);gap:clamp(20px,3vw,38px);align-items:start}
+#board{display:grid;grid-template-columns:repeat(8,1fr);aspect-ratio:1;border-radius:10px;overflow:hidden;background:#dfdfcc;box-shadow:0 3px 6px #1233;container-type:inline-size}
+.sq{position:relative;display:grid;place-items:center;line-height:1;aspect-ratio:1;background:#eceddc}.sq.dark{background:#709489}.sq.last{background:#eed583}.sq.dark.last{background:#c7a74b}.sq.mark{box-shadow:inset 0 0 0 4px #e39032}
+.sq i{font:normal 10.1cqw/1 "Apple Symbols","DejaVu Sans","Segoe UI Symbol",serif;color:#102e2a}
+.sq i.white{color:#fffdf4;-webkit-text-stroke:0.29cqw #213832;filter:drop-shadow(0 1px 1px #16352b66)}
+.axis{position:absolute;left:3px;top:3px;font-size:1.9cqw;font-weight:bold;color:#43685c}.file{inset:auto 3px 3px auto}.dark .axis{color:#eef0dd}
+.nav{gap:6px;margin:12px 0 4px}.nav button{min-width:37px;padding:7px 10px}input{width:100%;min-width:50px;accent-color:#1e684f}#step{font-variant-numeric:tabular-nums;font-size:13px}.labels{margin:8px 0;font-size:13px}
+.tabs{gap:4px;margin-bottom:14px}.tabs button{flex:1;white-space:nowrap;font-size:14px}
+aside{min-width:0}.box{background:#fffef9;border:1px solid #d7dbcf;border-radius:12px;padding:15px 18px;margin:12px 0}
+#result{font-size:13px;padding:3px 10px;background:#e1ede2;border-radius:20px;font-weight:650}.numbers{font-variant-numeric:tabular-nums}
+table{width:100%;border-collapse:collapse;margin:10px 0;font-size:13px;font-variant-numeric:tabular-nums}th,td{padding:5px 3px;text-align:right;border-bottom:1px solid #e2e6dd}th{font-weight:550;color:#586e66}th:first-child,td:first-child{text-align:left}td strong{font-size:16px}
+#jump{width:100%;font-size:14px;padding:7px;margin-top:10px}#explain,#note{font-size:13px}#moves{height:150px;overflow:auto;display:grid;grid-template-columns:35px 1fr 1fr;align-items:center;gap:2px;margin-top:9px;scrollbar-width:thin}#moves button{border:0;padding:3px 8px;text-align:left;font-variant-numeric:tabular-nums;font-size:14px;border-radius:4px}#moves small{text-align:center}.fork{box-shadow:inset 3px 0 #e39032}footer{border-top:1px solid #ccd3c8;padding-top:14px;font-size:13px;color:#506a62}
+@media(max-width:780px){main{max-width:590px;padding-top:16px}.content{grid-template-columns:1fr;gap:10px}.filters{grid-template-columns:1fr 1fr;gap:10px}.filters select{width:100%;font-size:14px}.brand{font-size:11px}.tabs button{padding:9px 5px}#moves{height:125px}}
+</style></head>
+<body><main>
+<header><div class="brand">COGITAMUS &nbsp; / &nbsp; CHESS</div><div class="number">4,608 games · 256 openings</div></header>
+<h1>When did memory change a move?</h1>
+<p>Replay the same opening with three policies. The first example is a win with FARI and a loss without it.</p>
+<div class="filters">
+<label><span>Opponent</span><select id="opp"><option value="sf1024">Stockfish 19 · 1,024 nodes</option><option value="sf64">Stockfish 19 · 64 nodes</option><option value="greedy">Greedy player</option></select></label>
+<label><span>Opening ID</span><select id="opening"></select></label>
+<label><span>Player color</span><select id="side"><option value="w">White</option><option value="b">Black</option></select></label>
+<label><span>Matched examples</span><select id="example"><option value="">Choose a case</option><option value="better">Better with FARI</option><option value="worse">Worse with FARI</option><option value="same">Same outcome</option></select></label>
+</div>
+<div class="content">
+<section>
+<div id="board" aria-label="Chess position, White at bottom"></div>
+<div class="nav"><button id="start" title="Starting position">⇤</button><button id="back" title="Previous move">←</button><input type="range" aria-label="Move" id="slider" min="0" value="0"><button id="next" title="Next move">→</button><button id="end" title="Final position">⇥</button></div>
+<div class="labels"><span id="step"></span><span id="turn"></span></div>
+</section>
+<aside>
+<div class="tabs"><button data-mode="greedy">Greedy</button><button data-mode="search">Lookahead</button><button data-mode="taught">+ FARI</button></div>
+<div class="line"><h2 id="score"></h2><span id="result"></span></div>
+<p id="note"></p>
+<div class="box">
+<div class="eyebrow">First difference with FARI</div>
+<div id="difference"></div><p id="explain"></p>
+<button id="jump">View this decision</button>
+</div>
+<div class="box"><div class="line"><div class="eyebrow">Moves</div><small>First 6 half-moves supplied</small></div><div id="moves"></div></div>
+</aside>
+</div>
+<footer>All outcomes are from the selected player's perspective. Each rate includes 512 games against the selected opponent. The two-ply player extends tactical lines by up to two more turns. FARI stores 93 learned score adjustments. Stockfish's limits are per move. A single game illustrates a difference and cannot establish that a lesson improves average play.</footer>
+</main>
+<script id="records" type="application/json">__GAMES__</script>
+<script>
+const $=id=>document.getElementById(id);
+const {games,initial}=JSON.parse($('records').textContent);
+const symbols={p:'♟︎',r:'♜',n:'♞',b:'♝',q:'♛',k:'♚'};
+let mode='taught', ply=0, group, line, san, key, choices=[];
+for(let i=193;i<=448;i++)$('opening').add(new Option(i,i));
+function square(s){return (8-Number(s[1]))*8+s.charCodeAt(0)-97}
+function boardAt(moves,n){
+ const p=Array.from('rnbqkbnrpppppppp................................PPPPPPPPRNBQKBNR');
+ for(let i=0;i<n;i++){
+  const m=moves[i],a=square(m),b=square(m.slice(2)),u=p[a],low=u.toLowerCase();
+  if(low==='p'&&p[b]==='.'&&a%8!==b%8)p[b+(u==='P'?8:-8)]='.';
+  if(low==='k'&&Math.abs(a-b)===2){const rook=b>a?a+3:a-4;p[(a+b)/2]=p[rook];p[rook]='.'}
+  p[b]=m.length===5?(u==='P'?m[4].toUpperCase():m[4]):u;p[a]='.';
+ }
+ return p
+}
+function show(n){
+ ply=Math.max(0,Math.min(n,line.length));
+ const p=boardAt(line,ply),m=ply?line[ply-1]:'',atFork=mode!=='greedy'&&group.fork&&ply===group.fork.ply+1;
+ $('board').innerHTML=p.map((u,i)=>{
+  const r=Math.floor(i/8),c=i%8,lit=m&&(square(m)===i||square(m.slice(2))===i),white=u!=='.'&&u===u.toUpperCase();
+  return '<div class="sq'+((r+c)%2?' dark':'')+(lit?' last':'')+(lit&&atFork?' mark':'')+'">'+
+   (c?'':'<span class="axis">'+(8-r)+'</span>')+(r===7?'<span class="axis file">'+String.fromCharCode(97+c)+'</span>':'')+
+   (u==='.'?'':'<i class="'+(white?'white':'')+'">'+symbols[u.toLowerCase()]+'</i>')+'</div>'
+ }).join('');
+ $('slider').value=ply;
+ $('step').textContent=ply?Math.ceil(ply/2)+(ply%2?'. ':'… ')+san[ply-1]+'  ·  '+ply+' / '+line.length:'Starting position';
+ $('turn').textContent=ply===line.length?group[mode].t.replaceAll('_',' ').toLowerCase():(ply%2?'Black':'White')+' to move';
+ $('start').disabled=$('back').disabled=ply===0;
+ $('next').disabled=$('end').disabled=ply===line.length;
+ const list=$('moves');list.querySelectorAll('button').forEach((b,i)=>b.classList.toggle('on',i+1===ply));
+ const cur=list.querySelector('.on');list.scrollTop=cur?cur.offsetTop-list.firstElementChild.offsetTop-55:0;
+}
+function switchMode(v,n){
+ mode=v;const g=group[mode];line=g.m.split(' ');san=g.s.split(' ');
+ $('slider').max=line.length;
+ for(const b of document.querySelectorAll('[data-mode]'))b.classList.toggle('on',b.dataset.mode===mode);
+ $('moves').innerHTML=san.map((m,i)=>(i%2?'':'<small>'+((i/2)+1)+'</small>')+'<button data-ply="'+(i+1)+'" class="'+(mode!=='greedy'&&group.fork?.ply===i?'fork':'')+'">'+m+'</button>').join('');
+ const matches=Object.keys(games).filter(x=>x.startsWith($('opp').value+'-')).map(k=>games[k][mode]);
+ const wins=matches.filter(x=>x.r===1).length;
+ $('score').textContent=wins+' / '+matches.length+' wins';
+ $('note').textContent=(wins*100/matches.length).toFixed(2)+'% overall · '+g.n.toLocaleString('en-US')+' nodes in this game';
+ $('result').textContent=['Loss','Draw or stop','Win'][g.r+1];
+ const f=group.fork;
+ if(f){
+  $('difference').innerHTML='<table><thead><tr><th>Move</th><th>Search</th><th>FARI</th><th>Sum</th></tr></thead><tbody>'+f.actions.map(([m,x,y])=>'<tr><td><strong>'+m+'</strong></td><td>'+x+'</td><td>'+(y>0?'+':'')+y+'</td><td>'+(x+y)+'</td></tr>').join('')+'</tbody></table>';
+  $('explain').textContent='On turn '+(Math.floor(f.ply/2)+1)+', lookahead chose '+f.actions[0][0]+'. Memory favored '+f.actions[1][0]+'. Scores use centipawns from the moving side.';
+ }else{
+  $('difference').innerHTML='';$('explain').textContent='No verified advice-induced split in this pair.';
+ }
+ $('jump').disabled=!f;
+ show(n);
+}
+function select(k){
+ key=k;group=games[k];const [opp,num,color]=k.split('-');
+ $('opp').value=opp;$('opening').value=num;$('side').value=color;
+ switchMode(mode,group.fork?group.fork.ply+1:6);
+}
+for(const id of ['opp','opening','side'])$(id).onchange=()=>select([$('opp').value,$('opening').value,$('side').value].join('-'));
+$('example').onchange=()=>{
+ const target={better:1,worse:-1,same:0}[$('example').value];
+ $('example').value='';if(target===undefined)return;
+ const keys=Object.keys(games),start=keys.indexOf(key);
+ choices=keys.slice(start+1).concat(keys.slice(0,start+1)).filter(k=>games[k].fork&&Math.sign(games[k].taught.r-games[k].search.r)===target);
+ const match=choices.find(k=>k.startsWith($('opp').value+'-'))||choices[0];
+ if(match){mode='taught';select(match)}
+};
+document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>switchMode(b.dataset.mode,ply));
+$('jump').onclick=()=>switchMode(mode==='greedy'?'taught':mode,group.fork.ply+1);
+$('moves').onclick=e=>{if(e.target.dataset.ply)show(+e.target.dataset.ply)};
+$('start').onclick=()=>show(0);$('back').onclick=()=>show(ply-1);
+$('end').onclick=()=>show(line.length);$('next').onclick=()=>show(ply+1);
+$('slider').oninput=e=>show(+e.target.value);
+document.addEventListener('keydown',e=>{if(!['SELECT','INPUT'].includes(e.target.tagName)&&['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();show(ply+(e.key==='ArrowLeft'?-1:1))}});
+select(initial);
+</script></body></html>

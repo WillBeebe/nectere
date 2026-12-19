@@ -1,0 +1,137 @@
+[
+  {
+    "pause": 160,
+    "text": "my keys are in the green bag",
+    "end": 1580,
+    "first": 733,
+    "firstMeaning": 1697,
+    "final": 217,
+    "voice": 241,
+    "graphUs": 128,
+    "ops": [
+      "save",
+      "save",
+      "save"
+    ]
+  },
+  {
+    "pause": 320,
+    "text": "my keys are in the green bag",
+    "end": 1580,
+    "first": 735,
+    "firstMeaning": 1695,
+    "final": 367,
+    "voice": 387,
+    "graphUs": 110,
+    "ops": [
+      "save",
+      "save",
+      "save"
+    ]
+  },
+  {
+    "pause": 640,
+    "text": "my keys are in the green bag",
+    "end": 1580,
+    "first": 738,
+    "firstMeaning": 1701,
+    "final": 695,
+    "voice": 715,
+    "graphUs": 180,
+    "ops": [
+      "save",
+      "save",
+      "save"
+    ]
+  },
+  {
+    "pause": 320,
+    "text": "my keys are in the green bag",
+    "end": 1580,
+    "first": 731,
+    "firstMeaning": 1697,
+    "final": 370,
+    "voice": 390,
+    "graphUs": 166,
+    "ops": [
+      "save",
+      "save",
+      "save"
+    ]
+  },
+  {
+    "pause": 640,
+    "text": "my keys are in the green bag",
+    "end": 1560,
+    "first": 736,
+    "firstMeaning": 1695,
+    "final": 719,
+    "voice": 741,
+    "graphUs": 133,
+    "ops": [
+      "save",
+      "save",
+      "save"
+    ]
+  },
+  {
+    "pause": 160,
+    "text": "my keys are in the green bag",
+    "end": 1580,
+    "first": 733,
+    "firstMeaning": 1694,
+    "final": 206,
+    "voice": 226,
+    "graphUs": 110,
+    "ops": [
+      "save",
+      "save",
+      "save"
+    ]
+  },
+  {
+    "pause": 640,
+    "text": "my keys are in the green bag",
+    "end": 1580,
+    "first": 736,
+    "firstMeaning": 1694,
+    "final": 695,
+    "voice": 717,
+    "graphUs": 124,
+    "ops": [
+      "save",
+      "save",
+      "save"
+    ]
+  },
+  {
+    "pause": 160,
+    "text": "my keys are in the green bag",
+    "end": 1580,
+    "first": 735,
+    "firstMeaning": 1693,
+    "final": 265,
+    "voice": 285,
+    "graphUs": 117,
+    "ops": [
+      "save",
+      "save",
+      "save"
+    ]
+  },
+  {
+    "pause": 320,
+    "text": "my keys are in the green bag",
+    "end": 1580,
+    "first": 740,
+    "firstMeaning": 1697,
+    "final": 376,
+    "voice": 396,
+    "graphUs": 116,
+    "ops": [
+      "save",
+      "save",
+      "save"
+    ]
+  }
+]

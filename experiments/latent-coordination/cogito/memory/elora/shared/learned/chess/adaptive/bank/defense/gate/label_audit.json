@@ -1,0 +1,16 @@
+{
+  "calibration": 931,
+  "calibration_awake": 233,
+  "continuation_plies": 261474,
+  "different_cost": 3142,
+  "different_move": 1269,
+  "eligible": 8004,
+  "examples": 5263,
+  "fit": 4332,
+  "forks": 2132,
+  "identical": 3131,
+  "projection_checks": 170,
+  "result_changes": 112,
+  "state_games": 512,
+  "state_plies": 56622
+}

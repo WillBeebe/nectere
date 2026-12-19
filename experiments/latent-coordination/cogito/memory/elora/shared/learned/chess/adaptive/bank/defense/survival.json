@@ -1,0 +1,46 @@
+{
+  "seed": 753094,
+  "epochs": 140,
+  "dimensions": [
+    34,
+    16,
+    4
+  ],
+  "parameters": 628,
+  "packet_bytes": 10624,
+  "packet_sha256": "d030e8f397124109196e1299c5cb5f0a7d1e44cb0a4071b372380647713c5ec2",
+  "input_sha256": "692f3c20403aa38fa0cfb1761c66d3297930b8a9267c0c572fb282051d15784b",
+  "metrics_unit": "Positions from decision 16 onward. Remaining turns include this turn.",
+  "fit": {
+    "games": 416,
+    "openings": 208,
+    "wins": 61,
+    "draws": 29,
+    "positions": 18242,
+    "win_rate": 0.04336147352264006,
+    "draw_rate": 0.1602346233965574,
+    "predicted_win": 0.04332185245477202,
+    "predicted_draw": 0.16132700161054564,
+    "win_brier": 0.005031176572022354,
+    "draw_brier": 0.058551459439877246,
+    "actual_turns": 40.07548514417279,
+    "predicted_turns": 40.414636094323214,
+    "turns_mae": 20.489355789176866
+  },
+  "calibration": {
+    "games": 96,
+    "openings": 48,
+    "wins": 17,
+    "draws": 5,
+    "positions": 4094,
+    "win_rate": 0.041768441621885685,
+    "draw_rate": 0.1409379579872985,
+    "predicted_win": 0.04304483657460796,
+    "predicted_draw": 0.1480527074649625,
+    "win_brier": 0.0007957489162986115,
+    "draw_brier": 0.09972339458514651,
+    "actual_turns": 37.92085979482169,
+    "predicted_turns": 40.86778947377686,
+    "turns_mae": 22.624006156522835
+  }
+}

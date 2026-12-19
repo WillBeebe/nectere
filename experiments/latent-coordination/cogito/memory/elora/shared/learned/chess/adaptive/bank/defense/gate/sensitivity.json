@@ -1,0 +1,316 @@
+{
+  "positions": 20,
+  "repetitions": 16,
+  "verified_plies": 56437,
+  "games": 320,
+  "draws": 78,
+  "wins": 0,
+  "stops": 0,
+  "fixed_held": 9,
+  "any_draw": 15,
+  "won_or_drew": 15,
+  "every_draw": 3,
+  "any_draw_when_both_lost": 7,
+  "cases": [
+    {
+      "opening": 453,
+      "white": true,
+      "reference": {
+        "strict": "loss",
+        "pace": "loss",
+        "guard": "loss",
+        "gate": "loss",
+        "random": "loss"
+      },
+      "draws": 0,
+      "wins": 0,
+      "losses": 16,
+      "stops": 0
+    },
+    {
+      "opening": 455,
+      "white": false,
+      "reference": {
+        "strict": "loss",
+        "pace": "loss",
+        "guard": "loss",
+        "gate": "loss",
+        "random": "loss"
+      },
+      "draws": 0,
+      "wins": 0,
+      "losses": 16,
+      "stops": 0
+    },
+    {
+      "opening": 459,
+      "white": false,
+      "reference": {
+        "strict": "loss",
+        "pace": "loss",
+        "guard": "loss",
+        "gate": "loss",
+        "random": "loss"
+      },
+      "draws": 1,
+      "wins": 0,
+      "losses": 15,
+      "stops": 0
+    },
+    {
+      "opening": 460,
+      "white": false,
+      "reference": {
+        "strict": "loss",
+        "pace": "loss",
+        "guard": "loss",
+        "gate": "loss",
+        "random": "loss"
+      },
+      "draws": 4,
+      "wins": 0,
+      "losses": 12,
+      "stops": 0
+    },
+    {
+      "opening": 464,
+      "white": true,
+      "reference": {
+        "strict": "loss",
+        "pace": "loss",
+        "guard": "loss",
+        "gate": "draw",
+        "random": "loss"
+      },
+      "draws": 1,
+      "wins": 0,
+      "losses": 15,
+      "stops": 0
+    },
+    {
+      "opening": 469,
+      "white": false,
+      "reference": {
+        "strict": "loss",
+        "pace": "loss",
+        "guard": "loss",
+        "gate": "loss",
+        "random": "loss"
+      },
+      "draws": 1,
+      "wins": 0,
+      "losses": 15,
+      "stops": 0
+    },
+    {
+      "opening": 471,
+      "white": true,
+      "reference": {
+        "strict": "draw",
+        "pace": "draw",
+        "guard": "draw",
+        "gate": "draw",
+        "random": "draw"
+      },
+      "draws": 16,
+      "wins": 0,
+      "losses": 0,
+      "stops": 0
+    },
+    {
+      "opening": 479,
+      "white": true,
+      "reference": {
+        "strict": "loss",
+        "pace": "loss",
+        "guard": "loss",
+        "gate": "loss",
+        "random": "loss"
+      },
+      "draws": 0,
+      "wins": 0,
+      "losses": 16,
+      "stops": 0
+    },
+    {
+      "opening": 484,
+      "white": false,
+      "reference": {
+        "strict": "loss",
+        "pace": "loss",
+        "guard": "draw",
+        "gate": "loss",
+        "random": "loss"
+      },
+      "draws": 1,
+      "wins": 0,
+      "losses": 15,
+      "stops": 0
+    },
+    {
+      "opening": 491,
+      "white": true,
+      "reference": {
+        "strict": "loss",
+        "pace": "draw",
+        "guard": "draw",
+        "gate": "draw",
+        "random": "loss"
+      },
+      "draws": 1,
+      "wins": 0,
+      "losses": 15,
+      "stops": 0
+    },
+    {
+      "opening": 496,
+      "white": true,
+      "reference": {
+        "strict": "loss",
+        "pace": "loss",
+        "guard": "loss",
+        "gate": "loss",
+        "random": "loss"
+      },
+      "draws": 2,
+      "wins": 0,
+      "losses": 14,
+      "stops": 0
+    },
+    {
+      "opening": 500,
+      "white": true,
+      "reference": {
+        "strict": "loss",
+        "pace": "loss",
+        "guard": "loss",
+        "gate": "loss",
+        "random": "loss"
+      },
+      "draws": 1,
+      "wins": 0,
+      "losses": 15,
+      "stops": 0
+    },
+    {
+      "opening": 505,
+      "white": false,
+      "reference": {
+        "strict": "loss",
+        "pace": "draw",
+        "guard": "draw",
+        "gate": "loss",
+        "random": "loss"
+      },
+      "draws": 4,
+      "wins": 0,
+      "losses": 12,
+      "stops": 0
+    },
+    {
+      "opening": 520,
+      "white": false,
+      "reference": {
+        "strict": "loss",
+        "pace": "draw",
+        "guard": "loss",
+        "gate": "draw",
+        "random": "loss"
+      },
+      "draws": 6,
+      "wins": 0,
+      "losses": 10,
+      "stops": 0
+    },
+    {
+      "opening": 539,
+      "white": true,
+      "reference": {
+        "strict": "loss",
+        "pace": "loss",
+        "guard": "loss",
+        "gate": "loss",
+        "random": "loss"
+      },
+      "draws": 2,
+      "wins": 0,
+      "losses": 14,
+      "stops": 0
+    },
+    {
+      "opening": 547,
+      "white": false,
+      "reference": {
+        "strict": "loss",
+        "pace": "loss",
+        "guard": "loss",
+        "gate": "loss",
+        "random": "loss"
+      },
+      "draws": 0,
+      "wins": 0,
+      "losses": 16,
+      "stops": 0
+    },
+    {
+      "opening": 552,
+      "white": false,
+      "reference": {
+        "strict": "draw",
+        "pace": "draw",
+        "guard": "draw",
+        "gate": "draw",
+        "random": "draw"
+      },
+      "draws": 16,
+      "wins": 0,
+      "losses": 0,
+      "stops": 0
+    },
+    {
+      "opening": 565,
+      "white": true,
+      "reference": {
+        "strict": "loss",
+        "pace": "draw",
+        "guard": "draw",
+        "gate": "draw",
+        "random": "loss"
+      },
+      "draws": 0,
+      "wins": 0,
+      "losses": 16,
+      "stops": 0
+    },
+    {
+      "opening": 567,
+      "white": true,
+      "reference": {
+        "strict": "draw",
+        "pace": "draw",
+        "guard": "draw",
+        "gate": "draw",
+        "random": "draw"
+      },
+      "draws": 16,
+      "wins": 0,
+      "losses": 0,
+      "stops": 0
+    },
+    {
+      "opening": 569,
+      "white": false,
+      "reference": {
+        "strict": "loss",
+        "pace": "loss",
+        "guard": "draw",
+        "gate": "loss",
+        "random": "draw"
+      },
+      "draws": 6,
+      "wins": 0,
+      "losses": 10,
+      "stops": 0
+    }
+  ]
+}

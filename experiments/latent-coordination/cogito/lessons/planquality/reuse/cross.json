@@ -1,0 +1,226 @@
+[
+  {
+    "source": 0,
+    "kind": "repeat",
+    "index": 0,
+    "similarity": 0.9359973669052124,
+    "margin": 0.9357462525367737
+  },
+  {
+    "source": 0,
+    "kind": "different",
+    "index": 0,
+    "similarity": 0.9393952488899231,
+    "margin": 0.9391422867774963
+  },
+  {
+    "source": 1,
+    "kind": "repeat",
+    "index": 1,
+    "similarity": 0.8716148734092712,
+    "margin": 0.8713575005531311
+  },
+  {
+    "source": 1,
+    "kind": "different",
+    "index": 1,
+    "similarity": 0.9479314088821411,
+    "margin": 0.9476744532585144
+  },
+  {
+    "source": 2,
+    "kind": "repeat",
+    "index": 2,
+    "similarity": 0.9856305718421936,
+    "margin": 0.9853804111480713
+  },
+  {
+    "source": 2,
+    "kind": "different",
+    "index": 2,
+    "similarity": 0.9359755516052246,
+    "margin": 0.9357218146324158
+  },
+  {
+    "source": 3,
+    "kind": "repeat",
+    "index": 3,
+    "similarity": 0.9415356516838074,
+    "margin": 0.9412909150123596
+  },
+  {
+    "source": 3,
+    "kind": "different",
+    "index": 3,
+    "similarity": 0.027164973318576813,
+    "margin": 0.026920292526483536
+  },
+  {
+    "source": 4,
+    "kind": "repeat",
+    "index": 4,
+    "similarity": 0.00434264587238431,
+    "margin": 0.004073725547641516
+  },
+  {
+    "source": 4,
+    "kind": "different",
+    "index": 33,
+    "similarity": 0.0006224834942258894,
+    "margin": 0.00017516702064312994
+  },
+  {
+    "source": 5,
+    "kind": "repeat",
+    "index": 5,
+    "similarity": 0.9835721850395203,
+    "margin": 0.9832571744918823
+  },
+  {
+    "source": 5,
+    "kind": "different",
+    "index": 5,
+    "similarity": 0.014168962836265564,
+    "margin": 0.013926856219768524
+  },
+  {
+    "source": 6,
+    "kind": "repeat",
+    "index": 6,
+    "similarity": 0.1632186770439148,
+    "margin": 0.1629636585712433
+  },
+  {
+    "source": 6,
+    "kind": "different",
+    "index": 6,
+    "similarity": 0.011514437384903431,
+    "margin": 0.011249691247940063
+  },
+  {
+    "source": 7,
+    "kind": "repeat",
+    "index": 7,
+    "similarity": 0.6385951638221741,
+    "margin": 0.6383180022239685
+  },
+  {
+    "source": 7,
+    "kind": "different",
+    "index": 7,
+    "similarity": 0.007836364209651947,
+    "margin": 0.007597636431455612
+  },
+  {
+    "source": 8,
+    "kind": "repeat",
+    "index": 8,
+    "similarity": 0.8814466595649719,
+    "margin": 0.881205141544342
+  },
+  {
+    "source": 8,
+    "kind": "different",
+    "index": 8,
+    "similarity": 0.9065215587615967,
+    "margin": 0.9062820076942444
+  },
+  {
+    "source": 9,
+    "kind": "repeat",
+    "index": 9,
+    "similarity": 0.9732646346092224,
+    "margin": 0.9730103015899658
+  },
+  {
+    "source": 9,
+    "kind": "different",
+    "index": 9,
+    "similarity": 0.04686839506030083,
+    "margin": 0.04661637917160988
+  },
+  {
+    "source": 10,
+    "kind": "repeat",
+    "index": 10,
+    "similarity": 0.8092612624168396,
+    "margin": 0.8090156316757202
+  },
+  {
+    "source": 10,
+    "kind": "different",
+    "index": 10,
+    "similarity": 0.14669309556484222,
+    "margin": 0.14644622802734375
+  },
+  {
+    "source": 11,
+    "kind": "repeat",
+    "index": 11,
+    "similarity": 0.9395443201065063,
+    "margin": 0.939301609992981
+  },
+  {
+    "source": 11,
+    "kind": "different",
+    "index": 11,
+    "similarity": 0.0040236953645944595,
+    "margin": 0.0037485144566744566
+  },
+  {
+    "source": 12,
+    "kind": "repeat",
+    "index": 12,
+    "similarity": 0.010950401425361633,
+    "margin": 0.010707537643611431
+  },
+  {
+    "source": 12,
+    "kind": "different",
+    "index": 12,
+    "similarity": 0.0010723450686782598,
+    "margin": 0.0008238924201577902
+  },
+  {
+    "source": 13,
+    "kind": "repeat",
+    "index": 13,
+    "similarity": 0.7731547355651855,
+    "margin": 0.7729070782661438
+  },
+  {
+    "source": 13,
+    "kind": "different",
+    "index": 13,
+    "similarity": 0.8314443230628967,
+    "margin": 0.8312050104141235
+  },
+  {
+    "source": 14,
+    "kind": "repeat",
+    "index": 14,
+    "similarity": 0.48357954621315,
+    "margin": 0.483295738697052
+  },
+  {
+    "source": 14,
+    "kind": "different",
+    "index": 14,
+    "similarity": 0.000726145226508379,
+    "margin": 0.00048498716205358505
+  },
+  {
+    "source": 15,
+    "kind": "repeat",
+    "index": 15,
+    "similarity": 0.9811363816261292,
+    "margin": 0.9808983206748962
+  },
+  {
+    "source": 15,
+    "kind": "different",
+    "index": 15,
+    "similarity": 0.09251523017883301,
+    "margin": 0.09225957095623016
+  }
+]

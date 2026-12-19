@@ -1,0 +1,136 @@
+{"group":"familiar","text":"hey my sketchbook is behind the speaker","op":"locate","subject":"sketchbook","object":"speaker","extra":"behind"}
+{"group":"familiar","text":"i put the wool blanket into the wicker basket","op":"locate","subject":"wool blanket","object":"wicker basket","extra":"in"}
+{"group":"familiar","text":"my snow boots are underneath the workbench","op":"locate","subject":"snow boots","object":"workbench","extra":"under"}
+{"group":"familiar","text":"last night denise placed the salad bowl onto the drying rack","op":"locate","subject":"salad bowl","object":"drying rack","extra":"on","time":"last night"}
+{"group":"familiar","text":"the spare tire is inside of the shed","op":"locate","subject":"spare tire","object":"shed","extra":"inside"}
+{"group":"familiar","text":"my earplugs are near the alarm clock","op":"locate","subject":"earplugs","object":"alarm clock","extra":"near"}
+{"group":"familiar","text":"we moved the easel to the studio","op":"locate","subject":"easel","object":"studio","extra":"at"}
+{"group":"familiar","text":"just so you know the broom is next to the freezer","op":"locate","subject":"broom","object":"freezer","extra":"next to"}
+{"group":"familiar","text":"joel has the brass compass","op":"has","subject":"joel","object":"brass compass"}
+{"group":"familiar","text":"i left my tablet with simone","op":"has","subject":"simone","object":"tablet"}
+{"group":"familiar","text":"the trail maps are with ruth","op":"has","subject":"ruth","object":"trail maps"}
+{"group":"familiar","text":"i'm carrying the first aid kit","op":"has","subject":"i","object":"first aid kit"}
+{"group":"familiar","text":"yesterday dario lent my tent to ben","op":"give","subject":"dario","object":"tent","extra":"ben","time":"yesterday"}
+{"group":"familiar","text":"this morning i handed greta the ticket stubs","op":"give","subject":"i","object":"ticket stubs","extra":"greta","time":"this morning"}
+{"group":"familiar","text":"fern returned the ukulele to noel","op":"give","subject":"fern","object":"ukulele","extra":"noel"}
+{"group":"familiar","text":"i'll send the lease to luis tomorrow","op":"plan","subject":"i","object":"lease","extra":"luis","time":"tomorrow"}
+{"group":"familiar","text":"ravi plans to lend celine the garden tools","op":"plan","subject":"ravi","object":"garden tools","extra":"celine"}
+{"group":"familiar","text":"on thursday celia will give my passport to gus","op":"plan","subject":"celia","object":"passport","extra":"gus","time":"on thursday"}
+{"group":"familiar","text":"my cousin is emmett","op":"relation","subject":"emmett","object":"i","extra":"cousin"}
+{"group":"familiar","text":"verna is lou's manager","op":"relation","subject":"verna","object":"lou","extra":"manager"}
+{"group":"familiar","text":"tanya's daughter is olive","op":"relation","subject":"olive","object":"tanya","extra":"daughter"}
+{"group":"familiar","text":"yuna is the sister of rowan","op":"relation","subject":"yuna","object":"rowan","extra":"sister"}
+{"group":"familiar","text":"where are my juggling clubs right now","op":"where","subject":"juggling clubs"}
+{"group":"familiar","text":"where did we put the folding chairs","op":"where","subject":"folding chairs"}
+{"group":"familiar","text":"can you tell me where the bottle opener is","op":"where","subject":"bottle opener"}
+{"group":"familiar","text":"who has the pruning shears","op":"who","subject":"pruning shears"}
+{"group":"familiar","text":"who's my roommate","op":"who","subject":"i","extra":"roommate"}
+{"group":"familiar","text":"who is karl's father","op":"who","subject":"karl","extra":"father"}
+{"group":"familiar","text":"what's in the sewing box","op":"what","subject":"sewing box"}
+{"group":"familiar","text":"what does hugo own","op":"what","subject":"hugo"}
+{"group":"familiar","text":"why is the hammock outside the cabin","op":"why","subject":"hammock"}
+{"group":"familiar","text":"how do you know","op":"why"}
+{"group":"familiar","text":"where did the porch swing use to be","op":"history","subject":"porch swing"}
+{"group":"familiar","text":"what happened to my snow shovel","op":"history","subject":"snow shovel"}
+{"group":"familiar","text":"forget where my toolbox is","op":"forget","subject":"toolbox"}
+{"group":"familiar","text":"please erase the locker code","op":"forget","subject":"locker code"}
+{"group":"familiar","text":"undo my last statement","op":"undo"}
+{"group":"familiar","text":"take that back","op":"undo"}
+{"group":"familiar","text":"yes that's correct","op":"confirm"}
+{"group":"familiar","text":"no that's wrong","op":"deny"}
+{"group":"paraphrase","text":"i tucked my mittens inside the orange case","op":"locate","subject":"mittens","object":"orange case","extra":"inside"}
+{"group":"paraphrase","text":"the fire extinguisher hangs beside the pantry door","op":"locate","subject":"fire extinguisher","object":"pantry door","extra":"beside"}
+{"group":"paraphrase","text":"my reading glasses ended up on the bookshelf","op":"locate","subject":"reading glasses","object":"bookshelf","extra":"on"}
+{"group":"paraphrase","text":"you'll find my flute under the guest bed","op":"locate","subject":"flute","object":"guest bed","extra":"under"}
+{"group":"paraphrase","text":"the yellow raincoat lives in the hall closet","op":"locate","subject":"yellow raincoat","object":"hall closet","extra":"in"}
+{"group":"paraphrase","text":"the big suitcase sits by the basement stairs","op":"locate","subject":"big suitcase","object":"basement stairs","extra":"by"}
+{"group":"paraphrase","text":"it was neil who took the paper cutter","op":"has","subject":"neil","object":"paper cutter"}
+{"group":"paraphrase","text":"the camera lens is currently with drew","op":"has","subject":"drew","object":"camera lens"}
+{"group":"paraphrase","text":"today the label maker belongs to stella","op":"has","subject":"stella","object":"label maker","time":"today"}
+{"group":"paraphrase","text":"pat walked off with the measuring tape","op":"has","subject":"pat","object":"measuring tape"}
+{"group":"paraphrase","text":"reese got the concert passes from wendy yesterday","op":"give","subject":"wendy","object":"concert passes","extra":"reese","time":"yesterday"}
+{"group":"paraphrase","text":"the parking permit was handed to blake by vivian","op":"give","subject":"vivian","object":"parking permit","extra":"blake"}
+{"group":"paraphrase","text":"lily passed along the program to donna","op":"give","subject":"lily","object":"program","extra":"donna"}
+{"group":"paraphrase","text":"next friday i intend to hand over the contract to roger","op":"plan","subject":"i","object":"contract","extra":"roger","time":"next friday"}
+{"group":"paraphrase","text":"alvin's going to send jo the postcard","op":"plan","subject":"alvin","object":"postcard","extra":"jo"}
+{"group":"paraphrase","text":"tonight i plan on giving elsa my old guitar","op":"plan","subject":"i","object":"old guitar","extra":"elsa","time":"tonight"}
+{"group":"paraphrase","text":"my uncle goes by the name fred","op":"relation","subject":"fred","object":"i","extra":"uncle"}
+{"group":"paraphrase","text":"for the record carmen is my boss","op":"relation","subject":"carmen","object":"i","extra":"boss"}
+{"group":"paraphrase","text":"oscar is a coworker of vanessa","op":"relation","subject":"oscar","object":"vanessa","extra":"coworker"}
+{"group":"paraphrase","text":"any idea where my yoga mat is","op":"where","subject":"yoga mat"}
+{"group":"paraphrase","text":"remind me where we left the car seat","op":"where","subject":"car seat"}
+{"group":"paraphrase","text":"whereabouts is the bike pump","op":"where","subject":"bike pump"}
+{"group":"paraphrase","text":"whose hands are the spare tickets in","op":"who","subject":"spare tickets"}
+{"group":"paraphrase","text":"what's the name of my aunt","op":"who","subject":"i","extra":"aunt"}
+{"group":"paraphrase","text":"who ended up with the can opener","op":"who","subject":"can opener"}
+{"group":"paraphrase","text":"what's sitting on the fireplace mantel","op":"what","subject":"fireplace mantel"}
+{"group":"paraphrase","text":"tell me what caleb has","op":"what","subject":"caleb"}
+{"group":"paraphrase","text":"where was the radio before we moved it","op":"history","subject":"radio"}
+{"group":"paraphrase","text":"walk me through the history of the silver watch","op":"history","subject":"silver watch"}
+{"group":"paraphrase","text":"i want you to forget about the wedding album","op":"forget","subject":"wedding album"}
+{"group":"paraphrase","text":"scratch my last update","op":"undo"}
+{"group":"paraphrase","text":"yep you got it","op":"confirm"}
+{"group":"correction","text":"my checkbook is in the desk no i mean in the nightstand","op":"locate","subject":"checkbook","object":"nightstand","extra":"in"}
+{"group":"correction","text":"i put my headphones on the counter sorry on the piano","op":"locate","subject":"headphones","object":"piano","extra":"on"}
+{"group":"correction","text":"the corkscrew is behind no wait beside the toaster","op":"locate","subject":"corkscrew","object":"toaster","extra":"beside"}
+{"group":"correction","text":"my blue scarf sorry my red scarf is under the bench","op":"locate","subject":"red scarf","object":"bench","extra":"under"}
+{"group":"correction","text":"i left the dog leash in the porch closet actually in the garage","op":"locate","subject":"dog leash","object":"garage","extra":"in"}
+{"group":"correction","text":"the tripod is at the gym no i mean the pool","op":"locate","subject":"tripod","object":"pool","extra":"at"}
+{"group":"correction","text":"the spare bulbs are above the fridge wait i mean below the fridge","op":"locate","subject":"spare bulbs","object":"fridge","extra":"below"}
+{"group":"correction","text":"i put my notebook in the backpack no scratch that i put my notebook on the dresser","op":"locate","subject":"notebook","object":"dresser","extra":"on"}
+{"group":"correction","text":"ray has the projector no i mean nadia has the projector","op":"has","subject":"nadia","object":"projector"}
+{"group":"correction","text":"sasha took the stapler sorry the hole punch","op":"has","subject":"sasha","object":"hole punch"}
+{"group":"correction","text":"i left the sleeping bag with leah no with quinn","op":"has","subject":"quinn","object":"sleeping bag"}
+{"group":"correction","text":"the goggles are with henry actually they're with leslie","op":"has","subject":"leslie","object":"goggles"}
+{"group":"correction","text":"i lent my drill to nathan no sorry to diego","op":"give","subject":"i","object":"drill","extra":"diego"}
+{"group":"correction","text":"abby handed tom the envelope i mean the package","op":"give","subject":"abby","object":"package","extra":"tom"}
+{"group":"correction","text":"yesterday paul no wait pete gave ryan the quilt","op":"give","subject":"pete","object":"quilt","extra":"ryan","time":"yesterday"}
+{"group":"correction","text":"i'll return the saxophone to jess on friday sorry on saturday","op":"plan","subject":"i","object":"saxophone","extra":"jess","time":"on saturday"}
+{"group":"correction","text":"luca plans to send the invoice to megan no i mean dora","op":"plan","subject":"luca","object":"invoice","extra":"dora"}
+{"group":"correction","text":"my brother is cole sorry my brother is clive","op":"relation","subject":"clive","object":"i","extra":"brother"}
+{"group":"correction","text":"bea is chris's aunt no wait his cousin","op":"relation","subject":"bea","object":"chris","extra":"cousin"}
+{"group":"correction","text":"where are my ski poles sorry my hiking poles","op":"where","subject":"hiking poles"}
+{"group":"correction","text":"where did i leave my whistle no i mean my stopwatch","op":"where","subject":"stopwatch"}
+{"group":"correction","text":"who has the red marker sorry the purple marker","op":"who","subject":"purple marker"}
+{"group":"correction","text":"who is warren's mom no wait warren's dad","op":"who","subject":"warren","extra":"dad"}
+{"group":"correction","text":"what's in the bottom drawer i mean the top drawer","op":"what","subject":"top drawer"}
+{"group":"partial","text":"my lunch box is in the","op":"unknown"}
+{"group":"partial","text":"i left my coat with","op":"unknown"}
+{"group":"partial","text":"um the paint brushes are behind","op":"unknown"}
+{"group":"partial","text":"she put the towel on a","op":"unknown"}
+{"group":"partial","text":"martin gave the chess set to","op":"unknown"}
+{"group":"partial","text":"i'll send the photos to my","op":"unknown"}
+{"group":"partial","text":"my daughter is","op":"unknown"}
+{"group":"partial","text":"jenny is the sister of","op":"unknown"}
+{"group":"partial","text":"where did i leave my","op":"unknown"}
+{"group":"partial","text":"who is holding the","op":"unknown"}
+{"group":"partial","text":"what did he give to","op":"unknown"}
+{"group":"partial","text":"forget where the","op":"unknown"}
+{"group":"partial","text":"the silver spoon is under no i mean","op":"unknown"}
+{"group":"partial","text":"no actually the lock is next to the","op":"unknown"}
+{"group":"control","text":"my watch isn't in the bathroom","op":"unknown"}
+{"group":"control","text":"i never left the flowers on the steps","op":"unknown"}
+{"group":"control","text":"the stroller is no longer near the entrance","op":"unknown"}
+{"group":"control","text":"eddie doesn't have the lantern","op":"unknown"}
+{"group":"control","text":"he didn't give harriet the violin","op":"unknown"}
+{"group":"control","text":"i won't lend the van to rita","op":"unknown"}
+{"group":"control","text":"faye is not my wife","op":"unknown"}
+{"group":"control","text":"don't forget my address","op":"unknown"}
+{"group":"control","text":"if my wallet is in the truck call me","op":"unknown"}
+{"group":"control","text":"i'll give the tickets to mel if it rains","op":"unknown"}
+{"group":"control","text":"unless we hear back leave the box in the lobby","op":"unknown"}
+{"group":"control","text":"suppose the bicycle were in the shed","op":"unknown"}
+{"group":"control","text":"is my umbrella inside the suitcase","op":"unknown"}
+{"group":"control","text":"are the binoculars on the balcony","op":"unknown"}
+{"group":"control","text":"did i leave my purse at the bakery","op":"unknown"}
+{"group":"control","text":"does ernie have the train schedule","op":"unknown"}
+{"group":"control","text":"has rosa given the camera to june","op":"unknown"}
+{"group":"control","text":"is terry your friend","op":"unknown"}
+{"group":"control","text":"will sam send the receipt to carla","op":"unknown"}
+{"group":"control","text":"should i forget about the lost luggage","op":"unknown"}
+{"group":"control","text":"can you turn on the kitchen light","op":"unknown"}
+{"group":"control","text":"how long until the next bus arrives","op":"unknown"}
+{"group":"control","text":"play the album i heard this morning","op":"unknown"}
+{"group":"control","text":"set a timer for eleven minutes","op":"unknown"}
+{"group":"control","text":"i have a feeling it will snow","op":"unknown"}
+{"group":"control","text":"the coffee smells great today","op":"unknown"}

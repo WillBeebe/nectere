@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"slices"
 	"time"
+
+	paths "github.com/WillBeebe/nectere/cogitamus/graph"
 )
 
 const seed = 821204
@@ -111,7 +113,7 @@ func study(depth, worlds int) map[string]any {
 				if variant != "outside" && (got.Count == 0 || got.Count == 1 && got.First != id) {
 					panic("lost the teacher")
 				}
-				if (k != probe && k != extra) || got.Count != 1 {
+				if (k != probe && k != extra) || paths.Resolve(true, got.Count) != paths.Follow {
 					continue
 				}
 				// Disjoint source checks for a unique hypothesis. No destination graph yet.

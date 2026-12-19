@@ -63,6 +63,9 @@ func (m *Manager) memoryWakeModelLocked(ls *liveSwarm, t *TaskRecord, member *Me
 		meta["rework_model"] = rework.Version()
 		meta["rework_risk_bps"] = strconv.Itoa(risk)
 		meta["rework_flag"] = strconv.FormatBool(flag)
+		if m.memory.adaptive {
+			return m.adaptiveRepairLocked(ls, t, current, flag, meta)
+		}
 		if !flag || ls.memoryArm != experience.AssistArm {
 			return current
 		}
@@ -188,6 +191,9 @@ func (m *Manager) finishMemoryTrial(ls *liveSwarm, s *SwarmSnapshot) {
 			}
 			if e.Meta["duration_start_evaluated"] == "true" {
 				out.Evaluated++
+			}
+			if m.memory.adaptive && e.Meta["adaptive_lane"] != "" {
+				out.RepairLane = e.Meta["adaptive_lane"]
 			}
 			if e.Meta["duration_prior_raised"] == "true" {
 				out.Raised++
