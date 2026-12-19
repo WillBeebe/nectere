@@ -357,7 +357,18 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 	} else if d.cfg.ExecTokenResolver != nil {
 		execToken = strings.TrimSpace(d.cfg.ExecTokenResolver(convID))
 	}
-	workerConfigDir, scopeErr := d.prepareWorkerConfigDir(convID, execToken, mcpURL)
+	// A conversation that is not (yet) a swarm member, such as one started
+	// from the dashboard, has no exec token. Authenticate it as the
+	// conversation itself so it can reach /mcp, for example to call
+	// nex_swarm_init.
+	convAuth := false
+	if execToken == "" && fariScope == "" && !remoteOnly && strings.TrimSpace(mcpURL) != "" {
+		if env := d.convAuthEnv(convID); env != nil {
+			extraEnv = env
+			convAuth = true
+		}
+	}
+	workerConfigDir, scopeErr := d.prepareWorkerConfigDir(convID, execToken, mcpURL, convAuth)
 	if scopeErr != nil {
 		releaseBusyOnErr()
 		return scopeErr
