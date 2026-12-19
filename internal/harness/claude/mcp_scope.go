@@ -42,6 +42,21 @@ func (d *Driver) convAuthEnv(convID string) map[string]string {
 	}
 }
 
+// hasScopedMemberTag reports whether tags mark a swarm member or remote child
+// coordinator that must authenticate only with its own scoped exec token (never
+// falling back to the sidecar bearer token if the exec token is missing or revoked).
+func hasScopedMemberTag(tags []string) bool {
+	for _, raw := range tags {
+		t := strings.ToLower(strings.TrimSpace(raw))
+		if strings.HasPrefix(t, "member:") ||
+			strings.HasPrefix(t, "nexum-swarm:") ||
+			t == "comlink-remote-child-coordinator" {
+			return true
+		}
+	}
+	return false
+}
+
 func (d *Driver) workerConfigRoot() string {
 	base := firstNonEmpty(strings.TrimSpace(d.cfg.DataDir), strings.TrimSpace(d.cfg.PluginDataDir))
 	if base == "" {

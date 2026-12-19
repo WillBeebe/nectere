@@ -451,7 +451,7 @@ func TestBuildDriverConfig_ApprovalPolicyOptionsAndExecTokenResolver(t *testing.
 	drReq(t, cfg.ClaudeBin == "/usr/local/bin/claude", "ClaudeBin=%q", cfg.ClaudeBin)
 	drReq(t, cfg.OpenCodeBin == "/usr/local/bin/opencode", "OpenCodeBin=%q", cfg.OpenCodeBin)
 	drReq(t, cfg.ApprovalPolicy == "allow", "ApprovalPolicy=%q", cfg.ApprovalPolicy)
-	drReq(t, cfg.AuthToken == "", "non-codex AuthToken should be empty, got %q", cfg.AuthToken)
+	drReq(t, cfg.AuthToken == "", "non-codex/claude AuthToken should be empty, got %q", cfg.AuthToken)
 	drReq(t, cfg.Options["hmac_key"] == "hmac-1" &&
 		cfg.Options["claude_bin"] == "/usr/local/bin/claude" &&
 		cfg.Options["claude_effort"] == "high" &&
@@ -467,9 +467,13 @@ func TestBuildDriverConfig_ApprovalPolicyOptionsAndExecTokenResolver(t *testing.
 	drReq(t, attachOpts["opencode_url"] == "http://127.0.0.1:4096" && attachOpts["opencode_attach"] == "http://127.0.0.1:4097",
 		"attach override opts: %#v", attachOpts)
 
-	// Codex receives bearer AuthToken; ExecTokenResolver is nil-safe before and after swarmMgrRef store.
+	// Codex and Claude receive bearer AuthToken (Claude uses it only for
+	// non-member conversation auth when ExecTokenResolver returns "").
 	codexCfg := buildDriverConfig(harness.HostCodex, "/root", "/data", "/pdata", "/agents", "http://127.0.0.1:18080/mcp", "tok-codex", "hmac-1", &smRef)
 	drReq(t, codexCfg.AuthToken == "tok-codex", "codex AuthToken=%q", codexCfg.AuthToken)
+	claudeCfg := buildDriverConfig(harness.HostClaude, "/root", "/data", "/pdata", "/agents", "http://127.0.0.1:18080/mcp", "tok-claude", "hmac-1", &smRef)
+	drReq(t, claudeCfg.AuthToken == "tok-claude", "claude AuthToken=%q", claudeCfg.AuthToken)
+	drReq(t, claudeCfg.Options["hmac_key"] == "hmac-1", "claude hmac_key=%v", claudeCfg.Options["hmac_key"])
 	drReq(t, cfg.ExecTokenResolver != nil && cfg.ExecTokenResolver("conv-missing") == "", "ExecTokenResolver before store")
 
 	dataDir := t.TempDir()

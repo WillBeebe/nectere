@@ -27,6 +27,7 @@ type sessionState struct {
 	workDir          string
 	readOnly         bool
 	remoteOnly       bool
+	scopedMember     bool
 	fariScope        string
 	instructions     string
 	instructionsSent bool
@@ -208,6 +209,7 @@ func (d *Driver) StartCascade(ctx context.Context, params lsclient.StartCascadeP
 	st.workDir = firstNonEmpty(workDir, st.workDir)
 	st.readOnly = readOnly
 	st.remoteOnly = harness.RemoteOnly(params.Tags)
+	st.scopedMember = hasScopedMemberTag(params.Tags)
 	st.fariScope = harness.FariTaskScope(params.Tags)
 	st.instructions = firstNonEmpty(instructions, st.instructions)
 	st.title = firstNonEmpty(params.Title, st.title)
@@ -248,11 +250,13 @@ func (d *Driver) ForkCascade(ctx context.Context, parentID string, params lsclie
 	rootID := parent
 	inheritedWorkDir := ""
 	inheritedModel := ""
+	inheritedScopedMember := false
 	if pSt, ok := d.sessions[parent]; ok && pSt != nil {
 		parentCLIID = firstNonEmpty(pSt.cliSessionID, parent)
 		rootID = firstNonEmpty(pSt.rootID, parent)
 		inheritedWorkDir = pSt.workDir
 		inheritedModel = pSt.model
+		inheritedScopedMember = pSt.scopedMember
 	}
 	workDir := firstNonEmpty(reqWorkDir, inheritedWorkDir, d.cfg.WorkspaceDir)
 	model := firstNonEmpty(reqModel, inheritedModel)
@@ -270,6 +274,7 @@ func (d *Driver) ForkCascade(ctx context.Context, parentID string, params lsclie
 	st.workDir = firstNonEmpty(workDir, st.workDir)
 	st.readOnly = readOnly
 	st.remoteOnly = harness.RemoteOnly(params.Tags)
+	st.scopedMember = inheritedScopedMember || hasScopedMemberTag(params.Tags)
 	st.fariScope = harness.FariTaskScope(params.Tags)
 	st.instructions = firstNonEmpty(instructions, st.instructions)
 	st.title = firstNonEmpty(params.Title, st.title)
@@ -303,6 +308,8 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 	}
 
 	var remoteOnly bool
+	var scopedMember bool
+	var sessionReadOnly bool
 	var fariScope string
 	// Per-session turn serialization: wait until any active turn on convID finishes.
 	for {
@@ -315,6 +322,8 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 		if !st.turnBusy {
 			st.turnBusy = true
 			remoteOnly = st.remoteOnly
+			scopedMember = st.scopedMember
+			sessionReadOnly = st.readOnly
 			fariScope = st.fariScope
 			d.mu.Unlock()
 			break
@@ -360,9 +369,10 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 	// A conversation that is not (yet) a swarm member, such as one started
 	// from the dashboard, has no exec token. Authenticate it as the
 	// conversation itself so it can reach /mcp, for example to call
-	// nex_swarm_init.
+	// nex_swarm_init. Never fall back to the sidecar token for scoped swarm
+	// members (e.g. after exec-token revocation) or read-only sessions.
 	convAuth := false
-	if execToken == "" && fariScope == "" && !remoteOnly && strings.TrimSpace(mcpURL) != "" {
+	if execToken == "" && fariScope == "" && !remoteOnly && !scopedMember && !sessionReadOnly && !isStrictPolicy(d.cfg.ApprovalPolicy) && strings.TrimSpace(mcpURL) != "" {
 		if env := d.convAuthEnv(convID); env != nil {
 			extraEnv = env
 			convAuth = true
