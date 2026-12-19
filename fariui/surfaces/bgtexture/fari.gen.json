@@ -1,0 +1,11 @@
+{
+  "package": "bgtexture",
+  "programs": [
+    {
+      "source": "bg_texture.fari",
+      "target": "go_html",
+      "abi": "fari.html/2",
+      "output": "bg_texture_gen.go"
+    }
+  ]
+}

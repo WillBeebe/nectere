@@ -1,0 +1,35 @@
+fari 4
+
+choice Pack
+    Elemental
+    Elements
+    Text
+end
+
+choice Intent
+    PickElemental
+    PickElements
+    PickText
+end
+
+record Model
+    elemental : Bool
+    elements : Bool
+    text_pack : Bool
+end
+
+decision update(state: Pack, event: Intent) -> Pack ! {}
+    return match state | event
+        _ | PickElemental -> Elemental
+        _ | PickElements -> Elements
+        _ | PickText -> Text
+    end
+end
+
+export surface icon_pack(m: Model) emits Intent using update from Elemental
+    group(class="segmented", label="Model icon pack")
+        button(class=classes("seg-btn", flag(m.elemental, "active")), label="Elemental", text="Elemental", pressed=m.elemental, activate=PickElemental)
+        button(class=classes("seg-btn", flag(m.elements, "active")), label="Elements", text="Elements", pressed=m.elements, activate=PickElements)
+        button(class=classes("seg-btn", flag(m.text_pack, "active")), label="Text", text="Text", pressed=m.text_pack, activate=PickText)
+    end
+end

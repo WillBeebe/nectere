@@ -1,0 +1,30 @@
+fari 4
+
+choice Orient
+    TD
+    LR
+end
+
+choice Intent
+    PickTD
+    PickLR
+end
+
+record Model
+    td : Bool
+    lr : Bool
+end
+
+decision update(state: Orient, event: Intent) -> Orient ! {}
+    return match state | event
+        _ | PickTD -> TD
+        _ | PickLR -> LR
+    end
+end
+
+export surface orientation_picker(m: Model) emits Intent using update from TD
+    group(class="segmented", label="Graph orientation")
+        button(class=classes("seg-btn", flag(m.td, "active")), label="Top to down", text="Top-down", pressed=m.td, activate=PickTD)
+        button(class=classes("seg-btn", flag(m.lr, "active")), label="Left to right", text="Left-right", pressed=m.lr, activate=PickLR)
+    end
+end

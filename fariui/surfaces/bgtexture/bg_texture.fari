@@ -1,0 +1,70 @@
+fari 4
+
+choice Texture
+    Strokes
+    Ascii
+    Braille
+    Hex
+    Katakana
+    Circuit
+    Halftone
+    Blocks
+    Runes
+    Topo
+end
+
+choice Intent
+    PickStrokes
+    PickAscii
+    PickBraille
+    PickHex
+    PickKatakana
+    PickCircuit
+    PickHalftone
+    PickBlocks
+    PickRunes
+    PickTopo
+end
+
+record Model
+    strokes : Bool
+    ascii : Bool
+    braille : Bool
+    hex : Bool
+    katakana : Bool
+    circuit : Bool
+    halftone : Bool
+    blocks : Bool
+    runes : Bool
+    topo : Bool
+end
+
+decision update(state: Texture, event: Intent) -> Texture ! {}
+    return match state | event
+        _ | PickStrokes -> Strokes
+        _ | PickAscii -> Ascii
+        _ | PickBraille -> Braille
+        _ | PickHex -> Hex
+        _ | PickKatakana -> Katakana
+        _ | PickCircuit -> Circuit
+        _ | PickHalftone -> Halftone
+        _ | PickBlocks -> Blocks
+        _ | PickRunes -> Runes
+        _ | PickTopo -> Topo
+    end
+end
+
+export surface bg_texture(m: Model) emits Intent using update from Strokes
+    group(class=classes("segmented", "graph-tex-grid"), label="Graph background texture")
+        button(class=classes("seg-btn", "tex-glyph-strokes", flag(m.strokes, "active")), label="Strokes", text="Strokes", pressed=m.strokes, activate=PickStrokes)
+        button(class=classes("seg-btn", "tex-glyph-ascii", flag(m.ascii, "active")), label="ASCII", text="ASCII", pressed=m.ascii, activate=PickAscii)
+        button(class=classes("seg-btn", "tex-glyph-braille", flag(m.braille, "active")), label="Braille", text="Braille", pressed=m.braille, activate=PickBraille)
+        button(class=classes("seg-btn", "tex-glyph-hex", flag(m.hex, "active")), label="Hex", text="Hex", pressed=m.hex, activate=PickHex)
+        button(class=classes("seg-btn", "tex-glyph-katakana", flag(m.katakana, "active")), label="Katakana", text="Katakana", pressed=m.katakana, activate=PickKatakana)
+        button(class=classes("seg-btn", "tex-glyph-circuit", flag(m.circuit, "active")), label="Circuit", text="Circuit", pressed=m.circuit, activate=PickCircuit)
+        button(class=classes("seg-btn", "tex-glyph-halftone", flag(m.halftone, "active")), label="Halftone", text="Halftone", pressed=m.halftone, activate=PickHalftone)
+        button(class=classes("seg-btn", "tex-glyph-blocks", flag(m.blocks, "active")), label="Blocks", text="Blocks", pressed=m.blocks, activate=PickBlocks)
+        button(class=classes("seg-btn", "tex-glyph-runes", flag(m.runes, "active")), label="Runes", text="Runes", pressed=m.runes, activate=PickRunes)
+        button(class=classes("seg-btn", "tex-glyph-topo", flag(m.topo, "active")), label="Topo", text="Topo", pressed=m.topo, activate=PickTopo)
+    end
+end

@@ -1,0 +1,11 @@
+{
+  "package": "scalepicker",
+  "programs": [
+    {
+      "source": "scale_picker.fari",
+      "target": "go_html",
+      "abi": "fari.html/2",
+      "output": "scale_picker_gen.go"
+    }
+  ]
+}
