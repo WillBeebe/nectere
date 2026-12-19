@@ -123,3 +123,57 @@ func BenchmarkDiscussion(b *testing.B) {
 		}
 	})
 }
+
+func TestGateOnlyContactsAnInvitedSpecialist(t *testing.T) {
+	ctx := t.Context()
+	pair, err := New(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pair.Close()
+	room := n.NewRoom()
+	for i := range room.Counts {
+		room.Counts[i][0][1] = 200
+		room.Counts[i][1][6] = 200
+	}
+	m, err := room.Freeze()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := p.New(m, 37, p.ConfirmedCouncil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An unavailable transport is irrelevant to solo decisions. The first
+	// invitation must stop rather than issue an unreviewed recommendation.
+	if err := pair.wire.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for tick := uint64(1); tick <= 100; tick++ {
+		d, before, err := r.Advice(0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _, err = pair.Choose(ctx, r, 0)
+		if d.Consult {
+			_, after, e := r.Advice(0)
+			if err == nil || e != nil || after != before || r.Last() != tick-1 || pair.turn != 1 {
+				t.Fatal("unconfirmed decision advanced the stream")
+			}
+			return
+		}
+		if err != nil || pair.turn != 0 {
+			t.Fatal("consulted during solo selection", tick, err)
+		}
+		peer := 16
+		if tick > 20 && tick <= 40 || tick > 60 && tick <= 80 {
+			peer = 84
+		}
+		var late [n.Leaves]uint8
+		late[0], late[peer*n.Branch] = n.Nodes, n.Nodes
+		if _, err := r.Practice(tick, late[:], nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Fatal("expected a real consultation")
+}

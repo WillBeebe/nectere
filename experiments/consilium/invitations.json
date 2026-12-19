@@ -1,0 +1,1085 @@
+[
+  {
+    "Strategy": "solo",
+    "Windows": 360,
+    "Searches": 37,
+    "Calls": 0,
+    "Matches": 205,
+    "Trace": [
+      {
+        "Tick": 1,
+        "Peer": 16,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 29,
+        "Peer": 16,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 30,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 49,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 50,
+        "Peer": 16,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 69,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 89,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 90,
+        "Peer": 16,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 91,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 109,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 110,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 129,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 130,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 131,
+        "Peer": 16,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 149,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 150,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 169,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 170,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 171,
+        "Peer": 16,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 189,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 190,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 209,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 229,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 230,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 249,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 250,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 251,
+        "Peer": 16,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 269,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 270,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 289,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 290,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 291,
+        "Peer": 16,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 309,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 310,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 329,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 349,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 350,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      }
+    ]
+  },
+  {
+    "Strategy": "always",
+    "Windows": 360,
+    "Searches": 33,
+    "Calls": 33,
+    "Matches": 209,
+    "Trace": [
+      {
+        "Tick": 1,
+        "Peer": 16,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 29,
+        "Peer": 16,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 30,
+        "Peer": 84,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 49,
+        "Peer": 16,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 69,
+        "Peer": 84,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 89,
+        "Peer": 16,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 90,
+        "Peer": 84,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 91,
+        "Peer": 127,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 109,
+        "Peer": 84,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 129,
+        "Peer": 127,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 130,
+        "Peer": 84,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 131,
+        "Peer": 16,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 149,
+        "Peer": 127,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 150,
+        "Peer": 84,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 169,
+        "Peer": 127,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 170,
+        "Peer": 84,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 171,
+        "Peer": 16,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 189,
+        "Peer": 127,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 190,
+        "Peer": 84,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 209,
+        "Peer": 127,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 229,
+        "Peer": 84,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 249,
+        "Peer": 127,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 250,
+        "Peer": 84,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 251,
+        "Peer": 16,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 269,
+        "Peer": 127,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 270,
+        "Peer": 84,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 289,
+        "Peer": 127,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 290,
+        "Peer": 84,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 291,
+        "Peer": 16,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 309,
+        "Peer": 127,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 310,
+        "Peer": 84,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 329,
+        "Peer": 127,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 349,
+        "Peer": 84,
+        "Call": true,
+        "Cached": false
+      }
+    ]
+  },
+  {
+    "Strategy": "cached",
+    "Windows": 360,
+    "Searches": 33,
+    "Calls": 5,
+    "Matches": 209,
+    "Trace": [
+      {
+        "Tick": 1,
+        "Peer": 16,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 29,
+        "Peer": 16,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 30,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 49,
+        "Peer": 16,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 69,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 89,
+        "Peer": 16,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 90,
+        "Peer": 84,
+        "Call": false,
+        "Cached": true
+      },
+      {
+        "Tick": 91,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 109,
+        "Peer": 84,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 129,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 130,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 131,
+        "Peer": 16,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 149,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 150,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 169,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 170,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 171,
+        "Peer": 16,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 189,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 190,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 209,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 229,
+        "Peer": 84,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 249,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 250,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 251,
+        "Peer": 16,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 269,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 270,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 289,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 290,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 291,
+        "Peer": 16,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 309,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 310,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 329,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 349,
+        "Peer": 84,
+        "Call": true,
+        "Cached": false
+      }
+    ]
+  },
+  {
+    "Strategy": "first-reply",
+    "Windows": 360,
+    "Searches": 35,
+    "Calls": 3,
+    "Matches": 207,
+    "Trace": [
+      {
+        "Tick": 1,
+        "Peer": 16,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 29,
+        "Peer": 16,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 30,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 49,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 50,
+        "Peer": 16,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 69,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 89,
+        "Peer": 16,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 90,
+        "Peer": 84,
+        "Call": false,
+        "Cached": true
+      },
+      {
+        "Tick": 91,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 109,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 110,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 129,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 130,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 131,
+        "Peer": 16,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 149,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 150,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 169,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 170,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 171,
+        "Peer": 16,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 189,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 190,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 209,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 229,
+        "Peer": 84,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 249,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 250,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 251,
+        "Peer": 16,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 269,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 270,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 289,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 290,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 291,
+        "Peer": 16,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 309,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 310,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 329,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 349,
+        "Peer": 84,
+        "Call": true,
+        "Cached": false
+      }
+    ]
+  },
+  {
+    "Strategy": "confirmed",
+    "Windows": 360,
+    "Searches": 35,
+    "Calls": 3,
+    "Matches": 207,
+    "Trace": [
+      {
+        "Tick": 1,
+        "Peer": 16,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 29,
+        "Peer": 16,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 30,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 49,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 50,
+        "Peer": 16,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 69,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 89,
+        "Peer": 16,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 90,
+        "Peer": 84,
+        "Call": false,
+        "Cached": true
+      },
+      {
+        "Tick": 91,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 109,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 110,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 129,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 130,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 131,
+        "Peer": 16,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 149,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 150,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 169,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 170,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 171,
+        "Peer": 16,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 189,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 190,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 209,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 229,
+        "Peer": 84,
+        "Call": true,
+        "Cached": false
+      },
+      {
+        "Tick": 249,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 250,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 251,
+        "Peer": 16,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 269,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 270,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 289,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 290,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 291,
+        "Peer": 16,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 309,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 310,
+        "Peer": 84,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 329,
+        "Peer": 127,
+        "Call": false,
+        "Cached": false
+      },
+      {
+        "Tick": 349,
+        "Peer": 84,
+        "Call": true,
+        "Cached": false
+      }
+    ]
+  }
+]

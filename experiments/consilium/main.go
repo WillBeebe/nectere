@@ -44,13 +44,17 @@ func fixture(m *n.Model) ([3]int, error) {
 	return ids, nil
 }
 
-func exercise(ctx context.Context, dir string) (out report, err error) {
+func fixtureModel() (*n.Model, error) {
 	room := n.NewRoom()
 	for i := range room.Counts {
 		room.Counts[i][0][1] = 200
 		room.Counts[i][1][6] = 200
 	}
-	model, err := room.Freeze()
+	return room.Freeze()
+}
+
+func exercise(ctx context.Context, dir string) (out report, err error) {
+	model, err := fixtureModel()
 	if err != nil {
 		return out, err
 	}
@@ -134,7 +138,15 @@ func run() error {
 		return err
 	}
 	defer os.RemoveAll(dir)
-	out, err := exercise(context.Background(), dir)
+	var out any
+	switch {
+	case len(os.Args) == 1:
+		out, err = exercise(context.Background(), dir)
+	case len(os.Args) == 2 && os.Args[1] == "-invite":
+		out, err = compare(context.Background(), dir)
+	default:
+		return errors.New("usage: consilium [-invite]")
+	}
 	if err != nil {
 		return err
 	}

@@ -19,3 +19,17 @@ A local 150-turn microbenchmark on Apple M4 measured about 8.42 ms and 429 KB al
 ## Did collaboration improve detection?
 
 [Memoria's separate simulation](https://github.com/WillBeebe/memoria/blob/3cef88b488bcf5f33f4fba8182510cbd6d1489ed/neighborhood/partners/balance.md) runs the same decisions directly without board I/O. In eight networks of 128 groups, the responsive solo reader detected 5,965 of 12,800 injected incidents, the council 5,891 and fixed spacing 5,864. All three had zero ordinary root alerts in this sample. The extra specialist did not improve on responsive solo. This is a hard choice between hand-authored proposals with learned local pacing. General language-model collaboration and live scheduling remain untested.
+
+## When is a second opinion worth it?
+
+Run `go run ./experiments/consilium -invite` to replay [the invitation trace](invitations.json). It repeats the scripted six states three times. For the focal group, `Pair.Choose` reads the local invitation plan before the observation. Only an invitation leads to the two-board conversation. A failed exchange stops that decision. The next practice call alone updates memory. Cached choices continue the same archive pass without another discussion.
+
+| Strategy | Searches | Actual conversations | Focal matches / 360 |
+|---|---:|---:|---:|
+| Solo | 37 | 0 | 205 |
+| Always | 33 | 33 | 209 |
+| Cached | 33 | 5 | 209 |
+| First reply | 35 | 3 | 207 |
+| Confirmed | 35 | 3 | 207 |
+
+At tick 89 the confirmed reader invited a challenge. At tick 90 it continued the order locally. Both learned rules settled on the same three invitations here. The two outcomes differ in the [larger simulation](https://fari.fyi/memoria/invite.html). On fresh streams, waiting for full confidence saved consultations but did not beat both endpoints. Caching preserved every choice of the always-consult policy. The fixture exercises delivery and the simulation measures root alerts. Neither estimates performance with independent language models.

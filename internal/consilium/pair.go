@@ -147,3 +147,25 @@ func (p *Pair) Discuss(ctx context.Context, r *partners.Reader, group int) (Deci
 	}
 	return Decision{offer, response.Reply, peer}, nil
 }
+
+// Choose uses one reader's evidence before the current observation is
+// available. Cached and solo choices never post to the boards. A requested
+// exchange must succeed before the caller can act on its result.
+func (p *Pair) Choose(ctx context.Context, r *partners.Reader, group int) (int, partners.Invitation, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, partners.Invitation{}, err
+	}
+	if p == nil || p.manager == nil || r == nil {
+		return 0, partners.Invitation{}, errors.New("consilium: inactive pair or missing reader")
+	}
+	plan, _, err := r.Advice(group)
+	if err != nil {
+		return 0, partners.Invitation{}, err
+	}
+	if plan.Consult {
+		d, err := p.Discuss(ctx, r, group)
+		return d.Peer, plan, err
+	}
+	choice, err := r.Next(group)
+	return choice.Peer, plan, err
+}
