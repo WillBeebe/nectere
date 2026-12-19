@@ -1,4 +1,5 @@
 import {signal} from './signal.js'
+import {SpeechPCM,pcm16} from './pcm.js'
 
 const $=id=>document.getElementById(id)
 const wave=signal($('visual'))
@@ -159,12 +160,19 @@ function cancel(){
  job.bail?.(new Error('Cancelled'))
 }
 function check(job){if(job.cancelled)throw Error('Cancelled')}
+function audioContext(){
+ try{return new AudioContext({sampleRate:16000})}
+ catch(err){
+  if(err.name!=='NotSupportedError'&&err.name!=='RangeError')throw err
+  return new AudioContext()
+ }
+}
 async function run(fn){
  if(task||!ready)return
  const job=task={phase:'starting'}
  controls()
  try{
-  ctx??=new AudioContext({sampleRate:16000})
+  ctx??=audioContext()
   await ctx.resume()
   check(job);await fn(job)
  }catch(err){
@@ -293,18 +301,20 @@ async function answer(job,turn,mode){
 
 async function microphone(job){
  if(!navigator.mediaDevices?.getUserMedia)throw Error('Microphone unavailable. Open the lab over HTTPS or use an example.')
- if(ctx.sampleRate!==16000)throw Error('This browser does not support a 16 kHz audio context.')
  if(!microphone.loaded){await ctx.audioWorklet.addModule('./mic.js');microphone.loaded=true}
  do{
   check(job);hint('Opening microphone…')
   const input=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true}})
-  const src=ctx.createMediaStreamSource(input)
-  const node=new AudioWorkletNode(ctx,'pcm')
+  let src,node
   job.mic=()=>{
-   node.port.onmessage=null;src.disconnect();node.disconnect()
-   input.getTracks().forEach(t=>t.stop());job.mic=null
+   job.mic=null
+   input.getTracks().forEach(t=>t.stop())
+   if(node)node.port.onmessage=null
+   src?.disconnect();node?.disconnect()
   }
   check(job)
+  src=ctx.createMediaStreamSource(input)
+  node=new AudioWorkletNode(ctx,'pcm')
   const out=await startTurn(job,lab.selected,'Microphone')
   let count=0,group=new Int16Array(1280),pos=0
   job.phase='record';controls();hint('Listening · pause to send or press Finish turn')
@@ -339,12 +349,15 @@ async function clip(job,buffer,targets,source,mode){
  check(job)
  if(buffer.duration>59||buffer.duration<.1)throw Error('Choose a clip between 0.1 and 59 seconds.')
  const out=await startTurn(job,targets,source)
- const length=buffer.length
+ const length=Math.ceil(buffer.length*16000/buffer.sampleRate)
  const pcm=new Int16Array(Math.ceil(length/1280)*1280)
+ let pos=0
+ const mono=new Float32Array(buffer.length)
  for(let ch=0;ch<buffer.numberOfChannels;ch++){
   const samples=buffer.getChannelData(ch)
-  for(let i=0;i<length;i++)pcm[i]+=Math.round(Math.min(1,Math.max(-1,samples[i]))*32767/buffer.numberOfChannels)
+  for(let i=0;i<samples.length;i++)mono[i]+=samples[i]/buffer.numberOfChannels
  }
+ new SpeechPCM(buffer.sampleRate,v=>{pcm[pos++]=pcm16(v)}).push(mono)
  job.phase='playing';controls()
  const done=playback(job,buffer)
  job.started=now()

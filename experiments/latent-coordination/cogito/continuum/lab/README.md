@@ -65,11 +65,14 @@ Start `./run.sh` from this directory using the [local speech setup](../voice/REA
 ```sh
 go test -race -count=1 -mod=readonly . ../roundtable ../voice ../quickvoice
 go vet -mod=readonly . ../roundtable ../voice ../quickvoice
+node --test pcm.test.mjs
 ```
 
 The [streaming adapter](../voice/stream_test.go) also has optional real-model checks using synthesized speech. The browser sends 16 kHz mono PCM16 in 80 ms packets and combines queued packets when the network falls behind. The service rejects missing or reordered packets. Each new hypothesis is evaluated on a snapshot and discarded. Only the final request can commit.
 
 ## Optional private HTTPS
+
+The browser requests 16 kHz audio. On devices that require their native audio clock, the microphone worklet and clip player convert input to 16 kHz with a common streaming converter. The tests check the time base, frame boundaries and amplitude at 16, 44.1 and 48 kHz. Device permissions and acoustic behavior still need a real phone check.
 
 The default accepts only local requests. For a trusted single-user machine, put Tailscale Serve directly in front of the loopback listener on a dedicated, unused HTTPS port. Set `COGITAMUS_SERVE_LOGIN` to the permitted account login and pass `-serve-origin` with the exact HTTPS origin, including its port and no trailing slash. Private mode requires the Serve identity header on every request and checks the browser origin on writes. It trusts the local machine and depends on Serve replacing client identity headers. Keep the listener on loopback. Never use Funnel or a generic forwarding proxy for this configuration.
 
