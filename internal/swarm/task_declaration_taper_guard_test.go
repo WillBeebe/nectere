@@ -10,6 +10,7 @@ import (
 )
 
 func TestCreateTasksBatch_CostRouterTaperGuard(t *testing.T) {
+	t.Setenv("NECTERE_COGITAMUS_COST_ROUTER", "0") // Exercise the transport backend.
 	cases := []struct {
 		name          string
 		mode          string
@@ -143,6 +144,7 @@ func TestCreateTasksBatch_CostRouterTaperGuard(t *testing.T) {
 }
 
 func TestCreateTasksBatch_CostRouterTaperGuard_NoShadowSubmitWhenSuppressed(t *testing.T) {
+	t.Setenv("NECTERE_COGITAMUS_COST_ROUTER", "0") // Exercise the transport backend.
 	var calls atomic.Int32
 	shadowOnlyRunner := newTestDecisionRunner(t, &mockDecisionTransport{
 		fn: func(ctx context.Context, req decisions.CreateDecisionRequest) (decisions.CreateDecisionResponse, error) {

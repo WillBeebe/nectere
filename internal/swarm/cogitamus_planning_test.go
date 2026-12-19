@@ -383,7 +383,7 @@ func TestCogitamusRefinementPause(t *testing.T) {
 }
 
 func TestDefaultPlanStaysLocal(t *testing.T) {
-	for _, mode := range []string{"", "1", "shadow"} {
+	for _, mode := range []string{"", "0", "1", "shadow"} {
 		t.Run("cost_"+mode, func(t *testing.T) {
 			t.Setenv("NECTERE_COGITAMUS_COST_ROUTER", mode)
 			var mu sync.Mutex
@@ -410,7 +410,7 @@ func TestDefaultPlanStaysLocal(t *testing.T) {
 			if n := countCalls(); n != 0 || len(s.Tasks) < 2 || len(s.Members) != 1 || s.AutoDispatch {
 				t.Fatalf("default spawned work or submitted a paid hook: %d requests, %d tasks, %d members", n, len(s.Tasks), len(s.Members))
 			}
-			if mode != "" {
+			if mode != "0" {
 				rows, err := runner.Store().ListJoinedEvaluations(ctx, decisions.ScorecardFilter{Hook: decisions.HookCostRouter})
 				noErr(t, err, "read local observations")
 				if len(rows) == 0 || rows[0].Observation.Model != cogitamus.CostModelID() {

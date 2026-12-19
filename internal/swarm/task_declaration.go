@@ -70,6 +70,7 @@ type CreateTaskRequest struct {
 	CounterexampleSHA256 string            `json:"counterexample_sha256,omitempty"`
 	Scope                string            `json:"scope,omitempty"`
 	CostTier             string            `json:"cost_tier,omitempty"`         // trivial | standard | complex | critical
+	AutoCostTier         bool              `json:"-"`                           // MCP inferred this floor from an untagged task.
 	HeavyCompute         *bool             `json:"heavy_compute,omitempty"`     // optional override; nil infers from name/purpose/tags
 	RequiredAgent        string            `json:"required_agent,omitempty"`    // restrict auto-dispatch & next_ready steals to this agent archetype
 	ReserveForAgent      string            `json:"reserve_for_agent,omitempty"` // alias for required_agent
@@ -137,6 +138,13 @@ type taskCostEvaluation struct {
 	upgrade    string
 }
 
+// The resident model may raise an automatic MCP floor or the draft planner's
+// standard floor. Legacy transports only receive tasks with no assigned tier.
+func (req *CreateTaskRequest) canRouteCostTier(planned, resident bool) bool {
+	tier := NormalizeCostTier(req.CostTier)
+	return tier == "" || resident && (req.AutoCostTier || planned && tier == CostTierStandard)
+}
+
 func (m *Manager) evaluateCreateTaskCostTiers(swarmID string, reqs []CreateTaskRequest, planned bool) []taskCostEvaluation {
 	if m == nil || len(reqs) == 0 {
 		return nil
@@ -151,10 +159,7 @@ func (m *Manager) evaluateCreateTaskCostTiers(swarmID string, reqs []CreateTaskR
 	}
 	var untagged []int
 	for i := range reqs {
-		tier := NormalizeCostTier(reqs[i].CostTier)
-		// The internal planner authors a standard floor. User-specified
-		// tiers, including standard, never enter this upgrade path.
-		if (tier == "" || (planned && mode != "" && tier == CostTierStandard)) && strings.TrimSpace(reqs[i].Purpose) != "" {
+		if reqs[i].canRouteCostTier(planned, mode != "") && strings.TrimSpace(reqs[i].Purpose) != "" {
 			untagged = append(untagged, i)
 		}
 	}
@@ -168,7 +173,10 @@ func (m *Manager) evaluateCreateTaskCostTiers(swarmID string, reqs []CreateTaskR
 		if name == "" {
 			name = req.Name
 		}
-		baseline := SuggestAutoTaskCostTier(name, req.Purpose, req.ReadOnly)
+		baseline := NormalizeCostTier(req.CostTier)
+		if baseline == "" {
+			baseline = SuggestAutoTaskCostTier(name, req.Purpose, req.ReadOnly)
+		}
 		if planned && mode != "" {
 			baseline = CostTierStandard
 		}
@@ -342,11 +350,11 @@ func (m *Manager) createTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 			dissentPolicy = "block_fast"
 		}
 		costTier := NormalizeCostTier(req.CostTier)
-		if costTier == "" && !req.ReadOnly && (rawDirGlob || HasMultiFileOwnedScope(cleanOwned)) &&
+		if (costTier == "" || req.AutoCostTier) && !req.ReadOnly && (rawDirGlob || HasMultiFileOwnedScope(cleanOwned)) &&
 			HasConcurrencySignal(name, req.Purpose, "", capTags, cleanOwned, req.OwnedPaths) {
 			costTier = CostTierComplex
 		}
-		if idx < len(evaluatedTiers) && (NormalizeCostTier(req.CostTier) == "" || (plan != nil && evaluatedTiers[idx].localMode != "" && costTier == CostTierStandard)) {
+		if idx < len(evaluatedTiers) && req.canRouteCostTier(plan != nil, evaluatedTiers[idx].localMode != "") {
 			ev := evaluatedTiers[idx]
 			upgrade := ev.upgrade
 			if capRank := ls.maxCostTierRankLocked(); ev.localMode != "" && upgrade != "" && capRank > 0 && CostTierRank(upgrade) > capRank {
@@ -528,7 +536,11 @@ func (m *Manager) createTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 	}
 
 	// Anchor all ready tasks into Nexum GoalStore in chunked PlanRevisions (<= 256 tasks/rev).
-	registered, regErr := m.tryRegisterTasksInPlanLocked(ls, staged)
+	prefix := ls.plannerEditPrefix(caller)
+	if plan != nil {
+		prefix = plan.draftPrefix
+	}
+	registered, regErr := m.registerTaskBatchLocked(ls, staged, prefix)
 	if regErr != nil {
 		// Chunk-safe rollback: preserve any tasks ALREADY anchored into GoalStore so persisted state
 		// stays 100% consistent with GoalStore, and only roll back uncommitted tasks!
@@ -662,12 +674,23 @@ func (ls *liveSwarm) resolvePinnedDepsLocked(rec *TaskRecord) ([]nex.TaskDepende
 	return pinned, ready, err
 }
 
+func taskNonce(rec *TaskRecord) string {
+	if rec.SpecRevision > 0 {
+		return sanitizeName(fmt.Sprintf("task-%s-r%d", rec.Name, rec.SpecRevision))
+	}
+	return sanitizeName("task-" + rec.Name)
+}
+
 // tryRegisterTasksInPlanLocked anchors unregistered tasks into Nexum GoalStore in
 // topological order and <=256-task PlanRevisions. Tasks whose upstreams are already
 // finalized pin concrete TaskDependencies directly; tasks with unfinalized upstreams
 // anchor upfront with Nexum PlannedDependencies (binding exact upstream TaskIDs so
 // the full multi-layer DAG lands in one PlanRevision and resolves pins at Claim time).
 func (m *Manager) tryRegisterTasksInPlanLocked(ls *liveSwarm, recs []*TaskRecord) ([]*TaskRecord, error) {
+	return m.registerTaskBatchLocked(ls, recs, "")
+}
+
+func (m *Manager) registerTaskBatchLocked(ls *liveSwarm, recs []*TaskRecord, prefix string) ([]*TaskRecord, error) {
 	type readyItem struct {
 		rec     *TaskRecord
 		spec    nex.TaskSpec
@@ -758,13 +781,9 @@ func (m *Manager) tryRegisterTasksInPlanLocked(ls *liveSwarm, recs []*TaskRecord
 
 		gateDeps := ls.aggregate.Accords().BuildNexGateDependencies(rec)
 
-		nonce := sanitizeName("task-" + rec.Name)
-		if rec.SpecRevision > 0 {
-			nonce = sanitizeName(fmt.Sprintf("task-%s-r%d", rec.Name, rec.SpecRevision))
-		}
 		taskSpec := nex.TaskSpec{
 			GoalID:              ls.aggregate.NexumGoalID(),
-			Nonce:               nonce,
+			Nonce:               taskNonce(rec),
 			Purpose:             truncateText(rec.Purpose, 240),
 			Scope:               rec.Scope,
 			Authority:           coordPub,
@@ -812,7 +831,7 @@ func (m *Manager) tryRegisterTasksInPlanLocked(ls *liveSwarm, recs []*TaskRecord
 			GoalID:    ls.aggregate.NexumGoalID(),
 			Head:      ls.aggregate.NexumPlanHead(),
 			Planner:   coordPub.ID(),
-			RequestID: reqID,
+			RequestID: plannerRequestID(prefix, reqID),
 			Tasks:     specs,
 		}
 		newHead, err := stores.Goals.Apply(rev, nex.Sign(coordID, nex.PlanSignatureDomain, rev))

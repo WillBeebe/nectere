@@ -291,6 +291,7 @@ func newDynamicModelController(mgr *Manager) *dynamicModelController {
 	}
 	pol := normalizeControllerPolicy(DynamicModelPolicyFromEnv())
 	c.policyPtr.Store(&pol)
+	c.residentDefault.Store(true)
 	return c
 }
 
@@ -342,9 +343,8 @@ func (c *dynamicModelController) effectivePolicyLocked(ls *liveSwarm) DynamicMod
 	return p
 }
 
-// SetResidentTaperDefault selects resident inference for manually planned
-// swarms as well. The daemon enables this at startup. Embedded managers
-// retain the previous choice for manual swarms unless explicitly configured.
+// SetResidentTaperDefault selects the backend for manually planned swarms.
+// New managers use resident inference. Explicit environment overrides win.
 func (m *Manager) SetResidentTaperDefault(enabled bool) {
 	if m != nil && m.dynamicModel != nil {
 		m.dynamicModel.residentDefault.Store(enabled)

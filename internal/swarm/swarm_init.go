@@ -185,9 +185,10 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 	}
 
 	var plan []cogitamus.PlanTask
+	var draft plannerDraft
 	goalPurpose := truncateText(req.GoalPurpose, 240)
 	if req.Planner != "" {
-		plan, err = cogitamus.PlanWithConstraints(req.GoalPurpose, req.Constraints)
+		plan, draft, err = m.initialPlannerDraft(req)
 		if err != nil {
 			return nil, err
 		}
@@ -478,7 +479,7 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 	m.jevOnInitSwarm(snap)
 
 	if req.Planner != "" {
-		return m.commitInitialPlan(snap, plan, started, useDefault)
+		return m.commitInitialPlan(snap, plan, started, useDefault, draft)
 	}
 	return snap, nil
 }

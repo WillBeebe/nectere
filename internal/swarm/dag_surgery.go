@@ -412,7 +412,12 @@ func (m *Manager) applySurgeryPlanRevisionsLocked(ls *liveSwarm, candidateNames 
 			specs[i] = item.Spec
 		}
 		nextHeight := ls.aggregate.Height() + 1
-		reqID := sanitizeName(fmt.Sprintf("%s-%s-h%d-b%d", nonEmpty(reqTag, "surgery"), chunk[0].TaskName, nextHeight, ls.aggregate.BoardSeq()+1))
+		request := fmt.Sprintf("%s-%s-h%d-b%d", nonEmpty(reqTag, "surgery"), chunk[0].TaskName, nextHeight, ls.aggregate.BoardSeq()+1)
+		reqID := sanitizeName(request)
+		if strings.HasPrefix(reqTag, plannerEditPrefix) {
+			// Preserve the revision and board counters even for long task names.
+			reqID = plannerRequestID(plannerEditPrefix, request)
+		}
 		rev := nex.PlanRevision{
 			GoalID:    ls.aggregate.NexumGoalID(),
 			Head:      ls.aggregate.NexumPlanHead(),

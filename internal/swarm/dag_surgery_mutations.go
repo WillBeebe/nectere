@@ -320,7 +320,7 @@ func (m *Manager) splitTaskWithPreview(req SplitTaskRequest) (*DagSurgeryPreview
 		}
 	} else {
 		var regErr error
-		appliedNames, appliedRecs, regErr = m.applySurgeryPlanRevisionsLocked(ls, anchorCandidates, reanchorSet, "split-"+parentName)
+		appliedNames, appliedRecs, regErr = m.applySurgeryPlanRevisionsLocked(ls, anchorCandidates, reanchorSet, ls.plannerEditPrefix(caller)+"split-"+parentName)
 		if regErr != nil {
 			tx.rollbackLocked(appliedNames)
 			ls.mu.Unlock()
@@ -535,7 +535,7 @@ func (m *Manager) rewireTaskWithPreview(req RewireTaskRequest) (*DagSurgeryPrevi
 			for _, name := range expanded {
 				reanchorSet[name] = true
 			}
-			appliedNames, _, pErr := m.applySurgeryPlanRevisionsLocked(ls, expanded, reanchorSet, "rewire-"+taskName)
+			appliedNames, _, pErr := m.applySurgeryPlanRevisionsLocked(ls, expanded, reanchorSet, ls.plannerEditPrefix(caller)+"rewire-"+taskName)
 			committed = appliedNames
 			if pErr != nil {
 				tx.rollbackLocked(committed)
@@ -563,7 +563,7 @@ func (m *Manager) rewireTaskWithPreview(req RewireTaskRequest) (*DagSurgeryPrevi
 						reanchorSet[name] = true
 					}
 				}
-				appliedNames, _, pErr := m.applySurgeryPlanRevisionsLocked(ls, expanded, reanchorSet, "rewire-"+taskName)
+				appliedNames, _, pErr := m.applySurgeryPlanRevisionsLocked(ls, expanded, reanchorSet, ls.plannerEditPrefix(caller)+"rewire-"+taskName)
 				committed = appliedNames
 				if pErr != nil {
 					tx.rollbackLocked(committed)
@@ -806,7 +806,7 @@ func (m *Manager) updateTaskWithPreview(req UpdateTaskRequest) (*DagSurgeryPrevi
 			for _, name := range expanded {
 				reanchorSet[name] = true
 			}
-			appliedNames, _, pErr := m.applySurgeryPlanRevisionsLocked(ls, expanded, reanchorSet, "update-"+taskName)
+			appliedNames, _, pErr := m.applySurgeryPlanRevisionsLocked(ls, expanded, reanchorSet, ls.plannerEditPrefix(caller)+"update-"+taskName)
 			committed = appliedNames
 			if pErr != nil {
 				tx.rollbackLocked(committed)

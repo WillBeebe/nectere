@@ -21,7 +21,9 @@ func exerciseLocalTaper(t *testing.T, store bool) {
 		transport = tr
 	}
 	h, tls, runner := newTaperTestHarness(t, transport)
-	h.mgr.SetResidentTaperDefault(true)
+	if store {
+		h.mgr.SetResidentTaperDefault(true)
+	}
 	f := h.initSwarm("conv-cogitamus", "Local listener", "Evaluate a taper", func(r *InitSwarmRequest) {
 		r.AutoDispatch = boolPtr(false)
 		r.DynamicModelPolicy = testTaperPolicy(func(p *DynamicModelPolicy) {

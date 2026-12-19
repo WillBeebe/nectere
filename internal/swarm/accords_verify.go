@@ -27,6 +27,10 @@ func taskResultProtocolID(t *TaskRecord) string {
 // Uses ref-counted acquireSwarmStores so terminal child DBs lazily reopen and
 // release cleanly on return.
 func (m *Manager) VerifySwarmProofs(swarmID string, includeRawJSON bool) (*SwarmProofReport, error) {
+	return m.verifySwarmProofs(swarmID, includeRawJSON, nil)
+}
+
+func (m *Manager) verifySwarmProofs(swarmID string, includeRawJSON bool, verifiedPlan *nex.GoalPlan) (*SwarmProofReport, error) {
 	ls, err := m.getLiveShallow(swarmID)
 	if err != nil {
 		return nil, err
@@ -275,7 +279,7 @@ func (m *Manager) VerifySwarmProofs(swarmID string, includeRawJSON bool) (*Swarm
 		report.TotalChecked++
 	}
 
-	planItem := verifySwarmGoalPlan(stores, snap)
+	planItem := verifySwarmGoalPlan(stores, snap, verifiedPlan)
 	if !planItem.Verified {
 		report.AllVerified = false
 	} else {
@@ -287,7 +291,7 @@ func (m *Manager) VerifySwarmProofs(swarmID string, includeRawJSON bool) (*Swarm
 	return report, nil
 }
 
-func verifySwarmGoalPlan(stores *NexumStores, snap *SwarmSnapshot) ProofVerificationItem {
+func verifySwarmGoalPlan(stores *NexumStores, snap *SwarmSnapshot, verifiedPlan *nex.GoalPlan) ProofVerificationItem {
 	item := ProofVerificationItem{
 		Kind:    "goal_plan",
 		Name:    "goal_plan",
@@ -359,6 +363,9 @@ func verifySwarmGoalPlan(stores *NexumStores, snap *SwarmSnapshot) ProofVerifica
 			item.Error = fmt.Sprintf("accord %q (%s) not anchored in GoalPlan revisions", ac.GateID, ac.AccordID)
 			return item
 		}
+	}
+	if verifiedPlan != nil {
+		*verifiedPlan = plan
 	}
 	item.Verified = true
 	return item

@@ -544,7 +544,7 @@ func TestComposableMeshMCP_SwarmInitHostPeerJoinAndTransparentProxy(t *testing.T
 }
 
 func TestComposableMeshMCP_DecisionEvalAndSwarmTrackHooks(t *testing.T) {
-	t.Parallel()
+	t.Setenv("NECTERE_COGITAMUS_COST_ROUTER", "0") // Exercise the transport backend.
 	h := newMCPExtHarness(t, true, nil)
 	deval := &cmRemoteDecisionMock{}
 	h.Mgr.SetRemoteDecisionEvaluator(deval)

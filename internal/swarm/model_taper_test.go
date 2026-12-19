@@ -331,6 +331,9 @@ func newTaperTestHarness(t *testing.T, tr decisions.Transport) (*testHarness, *t
 	}
 	var runner *decisions.ShadowRunner
 	if tr != nil {
+		// These fixtures supply scripted transport responses. Select that
+		// backend explicitly unless the test overrides it.
+		mgr.SetResidentTaperDefault(false)
 		runner = newTestJevRunner(t, tr)
 		mgr.SetJevRunner(runner)
 	}

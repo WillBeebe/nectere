@@ -114,6 +114,7 @@ func countAdvisories(t *testing.T, f *swarmFixture) int {
 }
 
 func TestDecisionsBridge_EvaluateCostTier_LocalRemoteAndFailOpen(t *testing.T) {
+	t.Setenv("NECTERE_COGITAMUS_COST_ROUTER", "0") // Exercise the transport backend.
 	ctx := context.Background()
 	h := newTestHarness(t, withTiming(15*time.Millisecond, 10*time.Millisecond))
 	mgr := h.mgr

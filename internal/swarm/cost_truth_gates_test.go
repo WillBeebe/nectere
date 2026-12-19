@@ -274,6 +274,7 @@ func TestCostTruth_MidTaskSwitchPreSendUsageSnapshotOrdering(t *testing.T) {
 		},
 	}
 	mgr := newCascadeMgr(t, ols)
+	mgr.SetResidentTaperDefault(false) // Exercise the scripted switch response.
 	mgr.SetTimingForTests(20*time.Millisecond, 10*time.Millisecond)
 	mgr.watchdog.SetActiveStallTimeout(2 * time.Minute)
 	mgr.dynamicModel.safeStepGraceTimeout = 120 * time.Millisecond

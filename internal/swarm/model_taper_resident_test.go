@@ -21,13 +21,15 @@ func TestResidentTaperOverrides(t *testing.T) {
 		if err != nil || ls == nil {
 			t.Fatal(err)
 		}
-		for _, cost := range []string{"", "1", "shadow"} {
+		for cost, costMode := range map[string]string{"": "1", "1": "1", "shadow": "shadow", "0": ""} {
 			t.Setenv("NECTERE_COGITAMUS_COST_ROUTER", cost)
 			for _, tc := range []struct {
 				controller, taper string
 				resident, shadow  bool
 			}{
-				{"", "", planner == PlannerCogitamus, false},
+				{"", "", true, false},
+				{"", "typo", true, false},
+				{"0", "", false, false},
 				{"", "1", true, false},
 				{"0", "shadow", true, true},
 				{"1", "0", false, false},
@@ -44,7 +46,7 @@ func TestResidentTaperOverrides(t *testing.T) {
 				ls.mu.RUnlock()
 				if backend.Resident != tc.resident || (policy.Mode == TaperModeShadow) != tc.shadow ||
 					policy.StartRoutingEnabled || h.mgr.costRouterSuppressedByTaper(f.id) ||
-					decisions.CogitamusCostMode() != cost || decisions.CogitamusShadowOnly() != (tc.controller == "shadow") ||
+					decisions.CogitamusCostMode() != costMode || decisions.CogitamusShadowOnly() != (tc.controller == "shadow") ||
 					decisions.CogitamusEnabled() != (tc.controller == "1" || tc.controller == "shadow") {
 					t.Fatalf("planner=%q cost=%q %+v: resident=%t mode=%s", planner, cost, tc, backend.Resident, policy.Mode)
 				}

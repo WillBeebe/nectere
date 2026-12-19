@@ -9,12 +9,17 @@ import (
 )
 
 // CogitamusCostMode is independent of the planner and taper controller.
+// Only an explicit opt-out may route task text through legacy transports.
+// Unknown settings keep observations local without changing task tiers.
 func CogitamusCostMode() string {
-	switch mode := os.Getenv("NECTERE_COGITAMUS_COST_ROUTER"); mode {
-	case "1", "shadow":
-		return mode
+	switch os.Getenv("NECTERE_COGITAMUS_COST_ROUTER") {
+	case "", "1":
+		return "1"
+	case "0", "off", "false":
+		return ""
+	default:
+		return "shadow"
 	}
-	return ""
 }
 
 // EvaluateCogitamusCost uses the same signed prediction and optional local

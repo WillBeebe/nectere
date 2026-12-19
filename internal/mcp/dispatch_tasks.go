@@ -52,34 +52,25 @@ func (e *Executor) dispatchTaskCreate(swarmID, callerConvID string, args map[str
 			return nil, "", err
 		}
 		if len(batchWrap.Tasks) > 0 {
-			autoAssigned := make([]string, len(batchWrap.Tasks))
 			for i := range batchWrap.Tasks {
 				if i < len(explicitHeavyPtrs) && explicitHeavyPtrs[i] != nil {
 					batchWrap.Tasks[i].HeavyCompute = explicitHeavyPtrs[i]
 				}
-				autoAssigned[i] = autoAssignTaskCostTier(&batchWrap.Tasks[i])
+				batchWrap.Tasks[i].AutoCostTier = autoAssignTaskCostTier(&batchWrap.Tasks[i])
 			}
 			recs, err := e.Swarms.CreateTasksBatch(swarmID, callerConvID, batchWrap.Tasks)
 			if err != nil {
 				return nil, "", err
 			}
 			readyCount := 0
-			var suggestedLite []string
-			var autoStandard []string
+			automatic := make(map[string][]string)
 			var heavyTasks []string
 			for i, r := range recs {
 				if r.Status == swarm.TaskStatusUnclaimed {
 					readyCount++
 				}
-				var assigned string
-				if i < len(autoAssigned) {
-					assigned = autoAssigned[i]
-				}
-				switch {
-				case assigned == swarm.CostTierTrivial || (strings.TrimSpace(r.CostTier) == "" && swarm.SuggestLiteCostTier(r.Name, r.Purpose)):
-					suggestedLite = append(suggestedLite, r.Name)
-				case assigned == swarm.CostTierStandard:
-					autoStandard = append(autoStandard, r.Name)
+				if i < len(batchWrap.Tasks) && batchWrap.Tasks[i].AutoCostTier && r.CostTier != "" {
+					automatic[r.CostTier] = append(automatic[r.CostTier], r.Name)
 				}
 				if r.HeavyCompute {
 					heavyTasks = append(heavyTasks, r.Name)
@@ -88,15 +79,21 @@ func (e *Executor) dispatchTaskCreate(swarmID, callerConvID string, args map[str
 			txt := fmt.Sprintf("Batch created **%d** Nexum tasks (%d ready, %d waiting_deps/gate): `%s` .. `%s`",
 				len(recs), readyCount, len(recs)-readyCount, recs[0].Name, recs[len(recs)-1].Name)
 			out := map[string]any{"count": len(recs), "tasks": recs}
-			if len(suggestedLite) > 0 {
+			if suggestedLite := automatic[swarm.CostTierTrivial]; len(suggestedLite) > 0 {
 				txt += fmt.Sprintf("\nAdvisory: suggested and auto-assigned `cost_tier=\"trivial\"` (`flash-lite`) for %d untagged task(s): %s",
 					len(suggestedLite), strings.Join(suggestedLite, ", "))
 				out["suggested_lite_tasks"] = suggestedLite
 			}
-			if len(autoStandard) > 0 {
+			if autoStandard := automatic[swarm.CostTierStandard]; len(autoStandard) > 0 {
 				txt += fmt.Sprintf("\nAuto-assigned `cost_tier=\"standard\"` (`flash-next`) for %d untagged task(s): %s",
 					len(autoStandard), strings.Join(autoStandard, ", "))
 				out["auto_standard_tasks"] = autoStandard
+			}
+			for _, tier := range []string{swarm.CostTierComplex, swarm.CostTierCritical} {
+				if names := automatic[tier]; len(names) > 0 {
+					txt += fmt.Sprintf("\nAuto-assigned `cost_tier=%q` for %d untagged task(s): %s", tier, len(names), strings.Join(names, ", "))
+					out["auto_"+tier+"_tasks"] = names
+				}
 			}
 			if len(heavyTasks) > 0 {
 				txt += fmt.Sprintf("\nMode A `heavy_compute=true` flagged for %d task(s): %s",
@@ -116,7 +113,7 @@ func (e *Executor) dispatchTaskCreate(swarmID, callerConvID string, args map[str
 	}
 	req.SwarmID = swarmID
 	req.CallerConvID = callerConvID
-	autoTier := autoAssignTaskCostTier(&req)
+	req.AutoCostTier = autoAssignTaskCostTier(&req)
 	rec, err := e.Swarms.CreateTask(req)
 	if err != nil {
 		return nil, "", err
@@ -134,26 +131,26 @@ func (e *Executor) dispatchTaskCreate(swarmID, callerConvID string, args map[str
 		txt += " [heavy_compute=false]"
 	}
 	switch {
-	case autoTier == swarm.CostTierTrivial || (strings.TrimSpace(rec.CostTier) == "" && swarm.SuggestLiteCostTier(rec.Name, rec.Purpose)):
+	case req.AutoCostTier && rec.CostTier == swarm.CostTierTrivial:
 		txt += "\nAdvisory: suggested and auto-assigned `cost_tier=\"trivial\"` (`flash-lite`)."
-	case autoTier == swarm.CostTierStandard:
+	case req.AutoCostTier && rec.CostTier == swarm.CostTierStandard:
 		txt += "\nAuto-assigned `cost_tier=\"standard\"` (`flash-next`)."
+	case req.AutoCostTier && rec.CostTier != "":
+		txt += fmt.Sprintf("\nAuto-assigned `cost_tier=%q`.", rec.CostTier)
 	}
 	return rec, withAdvice(txt), nil
 }
 
-// autoAssignTaskCostTier auto-classifies an unset ("" or "auto") CostTier on req
-// via swarm.SuggestAutoTaskCostTier before task creation, returning the auto-assigned
-// canonical tier ("trivial" or "standard") or "" when CostTier was explicit or unclassified.
-func autoAssignTaskCostTier(req *swarm.CreateTaskRequest) string {
+// Preserve automatic provenance even when the classifier cannot suggest a
+// floor. Advisories use the actual assigned tier after routing and caps.
+func autoAssignTaskCostTier(req *swarm.CreateTaskRequest) bool {
 	if req == nil || swarm.NormalizeCostTier(req.CostTier) != "" {
-		return ""
+		return false
 	}
-	tier := swarm.NormalizeCostTier(swarm.SuggestAutoTaskCostTier(req.Name, req.Purpose, req.ReadOnly))
-	if tier != "" {
+	if tier := swarm.SuggestAutoTaskCostTier(req.Name, req.Purpose, req.ReadOnly); tier != "" {
 		req.CostTier = tier
 	}
-	return tier
+	return true
 }
 
 func (e *Executor) dispatchTaskClaim(swarmID, callerConvID string, args map[string]any) (any, string, error) {

@@ -10,10 +10,13 @@ import (
 
 func TestCogitamusCostIndependent(t *testing.T) {
 	t.Setenv("NECTERE_COGITAMUS_CONTROLLER", "1")
-	for _, mode := range []string{"", "0", "enabled", "1", "shadow"} {
+	for mode, want := range map[string]string{
+		"": "1", "1": "1", "shadow": "shadow", "enabled": "shadow",
+		"0": "", "off": "", "false": "",
+	} {
 		t.Setenv("NECTERE_COGITAMUS_COST_ROUTER", mode)
-		if (CogitamusCostMode() != "") != (mode == "1" || mode == "shadow") {
-			t.Fatal("mode", mode)
+		if got := CogitamusCostMode(); got != want {
+			t.Fatalf("mode %q: got %q, want %q", mode, got, want)
 		}
 	}
 	in := CostRouterInput{Purpose: "Investigate a worker shutdown race"}

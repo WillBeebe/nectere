@@ -38,6 +38,8 @@ func newAnnealHarness(t *testing.T) (*testHarness, *annealLS) {
 	als := &annealLS{testFakeLS: newTestFakeLS(), extraResolve: make(map[string]lsclient.ResolvedModel)}
 	als.setModels(makeCatalogWith(time.Now().UTC(), map[string]float64{synthBucketAlpha: 95}))
 	mgr := newCascadeMgr(t, als)
+	// Active tapering takes precedence over the legacy annealing ladder.
+	mgr.SetDynamicModelPolicy(&DynamicModelPolicy{Mode: TaperModeOff})
 	mgr.SetTimingForTests(20*time.Millisecond, 10*time.Millisecond)
 	return &testHarness{t: t, ctx: context.Background(), ls: als.testFakeLS, mgr: mgr}, als
 }

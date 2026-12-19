@@ -76,6 +76,7 @@ var errStalePlan = errors.New("automatic plan no longer matches the active swarm
 type planRevision struct {
 	base, after *SwarmSnapshot
 	localOnly   bool
+	draftPrefix string
 }
 
 func (r *planRevision) current(ls *liveSwarm) bool {
@@ -129,8 +130,8 @@ func (m *Manager) commitPlanRevision(rev *planRevision, tasks []cogitamus.PlanTa
 	return rev.after, nil
 }
 
-func (m *Manager) commitInitialPlan(root *SwarmSnapshot, tasks []cogitamus.PlanTask, started time.Time, localOnly bool) (*SwarmSnapshot, error) {
-	snap, err := m.commitPlanRevision(&planRevision{base: root, localOnly: localOnly}, tasks)
+func (m *Manager) commitInitialPlan(root *SwarmSnapshot, tasks []cogitamus.PlanTask, started time.Time, localOnly bool, draft plannerDraft) (*SwarmSnapshot, error) {
+	snap, err := m.commitPlanRevision(&planRevision{base: root, localOnly: localOnly, draftPrefix: draft.prefix}, tasks)
 	if err == nil {
 		var ready []string
 		ready, err = m.ReadyTasks(root.SwarmID)
@@ -141,6 +142,9 @@ func (m *Manager) commitInitialPlan(root *SwarmSnapshot, tasks []cogitamus.PlanT
 	telemetry.Default().GraphLaunch.SignedPlan(time.Since(started), err == nil)
 	if err != nil {
 		return nil, fmt.Errorf("swarm %s already exists, inspect its plan before retrying: %w", root.SwarmID, err)
+	}
+	if draft.outcome != "" {
+		telemetry.Default().GraphLaunch.ObservePlannerDraft(draft.outcome)
 	}
 	if root.RefinePlan {
 		// The caller owns the returned snapshot and may mutate it after return.

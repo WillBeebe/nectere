@@ -59,6 +59,7 @@ func TestUpwardCostTierOverride_Matrix(t *testing.T) {
 }
 
 func TestCreateTasksBatch_UntaggedCostRoutingStrictlyUpwardOnly(t *testing.T) {
+	t.Setenv("NECTERE_COGITAMUS_COST_ROUTER", "0") // Exercise the transport backend.
 	predictions := map[string]string{
 		"t_std_down":     CostTierTrivial,
 		"t_std_eq":       CostTierStandard,
@@ -238,6 +239,7 @@ func TestCreateTasksBatch_UntaggedCostRoutingStrictlyUpwardOnly(t *testing.T) {
 }
 
 func TestCreateTasksBatch_UntaggedCostRoutingPreservesModesAndEvaluateCostTierAPI(t *testing.T) {
+	t.Setenv("NECTERE_COGITAMUS_COST_ROUTER", "0") // Exercise the transport backend.
 	t.Run("disabled_mode", func(t *testing.T) {
 		h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
 		defer h.mgr.Close()
@@ -307,6 +309,7 @@ func TestCreateTasksBatch_UntaggedCostRoutingPreservesModesAndEvaluateCostTierAP
 }
 
 func TestCreateTasksBatch_SharedCostRouterCorrelatesOnce(t *testing.T) {
+	t.Setenv("NECTERE_COGITAMUS_COST_ROUTER", "0") // Exercise the transport backend.
 	for _, tc := range []struct {
 		name, source  string
 		shadow, gated bool

@@ -362,6 +362,7 @@ func TestEscalationJump_Gen1ToGen2BlockingDissentAutoRework(t *testing.T) {
 		h := newCascadeHarness(t)
 		h.ls.setModels(makeCatalogWith(time.Now(), nil))
 		f := h.initSwarm("conv-esc-reheat", "Reheat And Jump", "Reheat then ceiling", func(r *InitSwarmRequest) {
+			r.DynamicModelPolicy = &DynamicModelPolicy{Mode: TaperModeOff} // Exercise legacy annealing.
 			r.AutoSettle, r.AutoEscalate, r.MaxAutoRework = true, boolPtr(true), 2
 			r.AutoDispatch = boolPtr(false)
 			r.AnnealingMode = AnnealingModeBalanced

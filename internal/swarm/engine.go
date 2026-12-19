@@ -17,6 +17,7 @@ import (
 	"github.com/WillBeebe/nectere/fari"
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/codevents"
+	"github.com/WillBeebe/nectere/internal/cogitamus"
 	"github.com/WillBeebe/nectere/internal/cogitamus/experience"
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/execauth"
@@ -191,7 +192,8 @@ type archiveTranscriptJob struct {
 // Nexum stores, member key vaults, content-addressed artifacts, git worktrees,
 // event-driven wake router, coalesced async persistence flusher, and Zero-HITL watchdog.
 type Manager struct {
-	memory *swarmMemory
+	memory         *swarmMemory
+	plannerLessons *cogitamus.LessonStore
 	// Pointer-containing fields first so Go GC skips the scalar/mutex/atomic tail.
 	v3Accords                 atomic.Pointer[v3.V3AccordManager]
 	localAuthoritySharesOwner atomic.Pointer[v3.LocalAuthorityShares]
@@ -685,6 +687,7 @@ func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBac
 	maxLocal := MaxLocalActiveFromEnv()
 	m := &Manager{
 		memory:            newSwarmMemory(dataDir),
+		plannerLessons:    cogitamus.NewLessonStore(dataDir),
 		ls:                ls,
 		hostRuntime:       host.New(ls),
 		dataDir:           dataDir,

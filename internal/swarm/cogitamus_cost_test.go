@@ -12,7 +12,7 @@ import (
 )
 
 func TestCogitamusCostStandalone(t *testing.T) {
-	t.Setenv("NECTERE_COGITAMUS_COST_ROUTER", "1")
+	t.Setenv("NECTERE_COGITAMUS_COST_ROUTER", "")
 	h := newTestHarness(t, withStoppedWatchdog())
 	defer h.mgr.Close()
 	var called atomic.Bool
@@ -42,13 +42,17 @@ func TestCogitamusCostStandalone(t *testing.T) {
 	if d := h.mgr.EvaluateCostTier(t.Context(), "isolated", in); d.Applied || d.Source != "isolated:replay" {
 		t.Fatal("isolated", d)
 	}
+	t.Setenv("NECTERE_COGITAMUS_COST_ROUTER", "typo")
+	if d := h.mgr.EvaluateCostTier(t.Context(), "live", in); d.Applied || d.Source != "shadow_only" || d.UsedModel != cogitamus.CostModelID() {
+		t.Fatal("malformed setting should only observe locally", d)
+	}
 	if called.Load() {
 		t.Fatal("external cost call")
 	}
 }
 
 func TestCogitamusCostPlannerFloor(t *testing.T) {
-	for _, mode := range []string{"", "shadow", "1"} {
+	for _, mode := range []string{"", "shadow", "1", "0", "typo"} {
 		t.Run("mode_"+mode, func(t *testing.T) {
 			t.Setenv("NECTERE_COGITAMUS_COST_ROUTER", mode)
 			h := newTestHarness(t, withStoppedWatchdog())
@@ -67,15 +71,16 @@ func TestCogitamusCostPlannerFloor(t *testing.T) {
 			})
 			noErr(t, err, "plan")
 			want := CostTierStandard
-			if mode == "1" {
+			active := mode == "" || mode == "1"
+			if active {
 				want = CostTierComplex
 			}
 			wantEq(t, got.Tasks["boundary"].CostTier, want, "planner cap and shadow")
 			for _, task := range []string{"files", "unknown"} {
 				wantEq(t, got.Tasks[task].CostTier, CostTierStandard, "planner floor")
 			}
-			wantEq(t, h.mgr.CanJevRouteCostTier(f.id), mode == "1", "routing available")
-			if mode == "shadow" {
+			wantEq(t, h.mgr.CanJevRouteCostTier(f.id), active, "routing available")
+			if mode == "shadow" || mode == "typo" {
 				counters := h.mgr.DecisionsTelemetry().BySourceHook[DecisionTrafficSourceLive][decisions.HookCostRouter]
 				if counters.Evaluated == 0 || counters.Applied != 0 {
 					t.Fatalf("missing standalone shadow evidence %+v", counters)
@@ -83,7 +88,7 @@ func TestCogitamusCostPlannerFloor(t *testing.T) {
 			}
 			out := f.tasks(CreateTaskRequest{Name: "explicit", Purpose: high, CostTier: CostTierStandard}, CreateTaskRequest{Name: "auto", Purpose: high})
 			wantEq(t, out[0].CostTier, CostTierStandard, "user tier")
-			if mode != "1" {
+			if !active {
 				want = ""
 			}
 			wantEq(t, out[1].CostTier, want, "automatic cap")
@@ -94,7 +99,7 @@ func TestCogitamusCostPlannerFloor(t *testing.T) {
 func TestCogitamusCostSharedObservation(t *testing.T) {
 	for _, gate := range []string{"active", "shadow", "inactive", "accuracy"} {
 		t.Run(gate, func(t *testing.T) {
-			t.Setenv("NECTERE_COGITAMUS_COST_ROUTER", "1")
+			t.Setenv("NECTERE_COGITAMUS_COST_ROUTER", "")
 			if gate == "shadow" {
 				t.Setenv("NECTERE_COGITAMUS_COST_ROUTER", "shadow")
 			}
