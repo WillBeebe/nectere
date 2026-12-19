@@ -1,0 +1,73 @@
+{
+  "Windows": 120,
+  "Questions": 120,
+  "Turns": 9,
+  "Changes": 4,
+  "Matches": 77,
+  "SoloMatches": 75,
+  "Trace": [
+    {
+      "Tick": 1,
+      "Proposed": 16,
+      "Selected": 16,
+      "Challenged": false,
+      "Changed": false
+    },
+    {
+      "Tick": 29,
+      "Proposed": 16,
+      "Selected": 16,
+      "Challenged": true,
+      "Changed": false
+    },
+    {
+      "Tick": 30,
+      "Proposed": 84,
+      "Selected": 84,
+      "Challenged": false,
+      "Changed": false
+    },
+    {
+      "Tick": 49,
+      "Proposed": 84,
+      "Selected": 16,
+      "Challenged": true,
+      "Changed": true
+    },
+    {
+      "Tick": 69,
+      "Proposed": 84,
+      "Selected": 84,
+      "Challenged": false,
+      "Changed": false
+    },
+    {
+      "Tick": 89,
+      "Proposed": 84,
+      "Selected": 16,
+      "Challenged": true,
+      "Changed": true
+    },
+    {
+      "Tick": 90,
+      "Proposed": 16,
+      "Selected": 84,
+      "Challenged": true,
+      "Changed": true
+    },
+    {
+      "Tick": 91,
+      "Proposed": 127,
+      "Selected": 127,
+      "Challenged": false,
+      "Changed": false
+    },
+    {
+      "Tick": 109,
+      "Proposed": 127,
+      "Selected": 84,
+      "Challenged": true,
+      "Changed": true
+    }
+  ]
+}
