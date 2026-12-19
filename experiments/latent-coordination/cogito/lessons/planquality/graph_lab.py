@@ -13,6 +13,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 
 HERE = Path(__file__).resolve().parent
@@ -58,6 +59,34 @@ def comparison(split, args):
     return {"items": items, "scores": {**current["scores"], "previous": previous["scores"]["planner"]}}
 
 
+def review(panel):
+    """Decode only the two drafts assessed for each fresh goal."""
+    key = json.loads((HERE / "testdata/review-key.json").read_bytes())
+    raw = (HERE / "testdata/review-reading.json").read_bytes()
+    items = panel["items"]
+    graphs = [[x["goal"], x["constraints"], x["reference"], x["local"]["planner"],
+               x["previous"]["planner"]] for x in items]
+    packed = json.dumps(graphs, sort_keys=True, separators=(",", ":")).encode()
+    if sha256(raw).hexdigest() != key["reading_sha256"] or sha256(packed).hexdigest() != key["graphs_sha256"]:
+        raise ValueError("The review must stay paired with the exact drafts that were judged")
+    rows = zip(items, json.loads(raw), key["revised_by_case"], strict=True)
+    for number, (item, row, revised) in enumerate(rows, 1):
+        if row["number"] != number or revised not in ("A", "B") or row["preference"] not in ("A", "B", "tie"):
+            raise ValueError(f"Invalid review key at goal {number}")
+        prior = "B" if revised == "A" else "A"
+        names = {revised: "The revised planner", prior: "The prior planner"}
+        ids = {task["id"] for task in item["reference"]}
+        for arm in names:
+            if len(set(row[arm])) != len(row[arm]) or not ids.issuperset(row[arm]):
+                raise ValueError(f"Unknown or duplicate reference credit at goal {number}")
+        item["review"] = {
+            "revised": revised, "prior": prior,
+            "winner": {revised: "Revised", prior: "Prior", "tie": "Tie"}[row["preference"]],
+            "local": row[revised], "previous": row[prior],
+            "reason": re.sub(r"\b[AB]\b", lambda m: names[m[0]], row["reason"]),
+        }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", type=Path, required=True)
@@ -67,6 +96,7 @@ def main():
     before, rest = PAGE.read_text(encoding="utf-8").split('<script type="application/json" id="graphs">', 1)
     _, after = rest.split("</script>", 1)
     panels = {name: comparison(name, args) for name in SPLITS}
+    review(panels["replication"])
     data = json.dumps(panels, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     data = data.replace("<", r"\u003c").replace(">", r"\u003e").replace("&", r"\u0026")
     rendered = before + '<script type="application/json" id="graphs">\n' + data + "\n</script>" + after

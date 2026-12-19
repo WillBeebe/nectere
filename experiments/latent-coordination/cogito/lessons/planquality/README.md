@@ -1,6 +1,6 @@
 # First-draft graph quality
 
-[Explore the teacher and local graphs](graph-lab.html) · [Blind comparisons and replay](#teacher-comparisons)
+[Explore the teacher and local graphs](graph-lab.html) · [Blind comparisons](#teacher-comparisons) · [Coordinator review](#blind-coordinator-review) · [Replay](#regenerate-the-page)
 
 Run the offline comparison and allocation benchmark from the repository root.
 
@@ -93,6 +93,22 @@ Open [graph-lab.html](graph-lab.html) in a browser. It works offline, includes a
 The first eight goals informed development. The first planner was frozen before scoring the following twelve. Those results then informed a revision, measured on sixteen different goals after a second freeze. The blind panels differ in difficulty and content. Compare each planner with its controls on the same goals. These public fixtures can now serve as regression cases.
 
 On the fresh set the revised planner and the teacher each proposed 62 tasks. The scorer paired 36 roles and matched 15 of 54 reference links among 56 proposed links. Replacing those dependencies with a chain scored 0.2000 link F1. The fixed graph scored slightly better on purpose overlap at 0.1586. Matching a graph can still conceal differences in the work assigned. In the charging locker example the teacher names site and maintenance questions while the local planner asks for more general evidence. These are proposed tasks without execution or outcome labels.
+
+### Blind coordinator review
+
+In a separate comparison, one teacher judge reviewed the same 16 fresh goals and their constraints. Each pair contained the revised draft and the prior v1.23.1 draft. The judge saw anonymous A and B labels with the assignment randomized for each goal. The judge chose a preferred draft or a tie and credited reference tasks only where an assignment covered the core work well enough for a worker to proceed without major rewriting. A generic role or restating a constraint earned no credit.
+
+| Measure | Revised | Prior v1.23.1 |
+|---|---:|---:|
+| Preferred draft | 12/16 | 3/16 |
+| Reference tasks covered without major rewriting | 11/62 | 0/62 |
+| Goals with at least one reusable assignment | 8/16 | 0/16 |
+
+The remaining comparison tied. On four of the revised planner’s 12 wins, neither draft earned any reusable assignments. In the charging locker case, the revised planner matched all four roles and all four links. The judge preferred its parallel research structure but still wanted work on rider demand, site conditions, operating evidence and the pilot decision. The refund walkthrough earned credit for both reference tasks despite an unnecessary concurrency investigation.
+
+The [graph explorer](graph-lab.html#review) shows the reasoning and credited reference briefs. The [anonymous decisions](testdata/review-reading.json) retain the original wording. Each A or B array lists credited IDs from the corresponding [fresh reference graph](testdata/teacher-replication.json). The [assignment key](testdata/review-key.json) records the revised label in case order. The other label is the prior release. The generator checks both artifact digests, decodes the labels and verifies the IDs against each case. The graph digest covers the ordered goals, constraints, reference tasks and both sets of planner tasks.
+
+These judgments came from a single reviewer on one small panel. Version names were hidden, but style can reveal which draft is which. The exercise measured perceived readiness. No worker executed a task and no second judge checked agreement. Rebuilding the page replays the recorded review without asking for new judgments.
 
 ### Regenerate the page
 
