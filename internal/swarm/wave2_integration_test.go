@@ -101,7 +101,7 @@ func TestWave2Integration_NX4_NX5_NX6_SubLeaseBudgetSteerReadDBAndPrefixSteal(t 
 	mgr, token, coordConv := w2NewMgr(t, nil, dir, backend), "w2-nx456-token", "conv-w2-nx456-coord"
 	exec := &mcp.Executor{Swarms: mgr, Token: token}
 	rootID := w2CallMCP(t, exec, token, coordConv, "nex_swarm_init", map[string]any{
-		"title": "Wave2 NX456 Split ReadDB Swarm", "goal_purpose": "Exercise NX-4/NX-5/NX-6 & AllowPrefixStealAfterSec",
+		"planner": "manual", "title": "Wave2 NX456 Split ReadDB Swarm", "goal_purpose": "Exercise NX-4/NX-5/NX-6 & AllowPrefixStealAfterSec",
 		"allow_prefix_steal_after_sec": 1, "constitutional_l0": "Never exfiltrate secrets or mutate Layer 0",
 		"recursion_policy": map[string]any{"max_depth": 3, "allow_parallel_branches": true}, "tree_budget": map[string]any{"max_tokens": 100000},
 	}, false, "").StructuredContent.(*swarm.SwarmSnapshot).SwarmID

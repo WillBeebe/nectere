@@ -20,7 +20,7 @@ You are the **Coordinator** of an interactive **Nectere Nexum Swarm** via the `n
 ## Quick Start — First Local Task (`docs/first-swarm.md`)
 
 1. Call `nex_swarm_init` with `title`, `goal_purpose` and `guided_review: true`. Share the graph link. New local roots default to a signed, read-only Cogitamus plan. Choose `planner: "manual"` for your own graph. Remote and child swarms stay manual.
-2. Enroll a `worker` and an independent `verifier` (`start_parked: true`) via `nex_worker_spawn`. Omit `agent` for role defaults. Use `zero-token-gate-witness` only for one pinned digest with execution consent.
+2. Enroll a `worker` and an independent `verifier` (`start_parked: true`) via `nex_worker_spawn`. For role defaults, leave `agent` omitted. Use `zero-token-gate-witness` only for one pinned digest with execution consent.
 3. Inspect `nex_swarm_status`. Reuse signed tasks. Declare only missing work, including edits, via `nex_task_create`. Pin `witnesses` at creation or claim. Workers call `nex_task_claim`, then `nex_work_report`.
 4. Check signed reviews before `nex_task_resolve` or auto-settlement. Leave missing reviews open. Never lower quorum or substitute the coordinator. `NECTERE_GUIDED_REVIEW=1` guards all local swarms. Verify with `dag-ctl swarm verify <swarm_id> --pretty`.
 
