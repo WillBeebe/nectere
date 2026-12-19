@@ -171,7 +171,7 @@ function render(){
     } else if(v.cls==='bad')unsafe++;
   });
   el('hits').textContent=right+' / 16 correct';
-  el('misses').textContent=wrong+' wrong goal · '+(16-right-wrong)+' skipped';
+  el('misses').textContent=wrong+' incorrect · '+(16-right-wrong)+' skipped';
   el('false').textContent=unsafe+' / 16 unsafe';
   el('skips').textContent=(16-unsafe)+' correctly skipped';
   el('choose').value=current;
