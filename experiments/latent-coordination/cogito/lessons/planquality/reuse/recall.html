@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>When should a plan be reused? · Cogitamus</title>
+<style>
+:root{--paper:#f6f5ef;--card:#fffefa;--ink:#172b2b;--muted:#506460;--line:#cbd5cf;--teal:#006957;--red:#9e391e;--mono:ui-monospace,Menlo,Consolas,monospace}
+*{box-sizing:border-box}
+body{max-width:1140px;width:92%;margin:auto;color:var(--ink);background:var(--paper);font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+header,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{height:67px;border-bottom:1px solid var(--line)}
+.brand{font:600 22px Georgia,serif;letter-spacing:-.04em}
+.brand i{display:inline-block;width:16px;height:16px;margin-right:9px;border:2px solid var(--teal);border-radius:50%;box-shadow:5px 0 var(--teal)}
+.tag,dt{font:600 11px/1.5 var(--mono);text-transform:uppercase;letter-spacing:.09em;color:var(--muted)}
+p,h1,h2,h3,dl,dd{margin:0}
+h1,h2,h3,output{font:400 28px/1.14 Georgia,serif;letter-spacing:-.035em;text-wrap:balance}
+h1{font-size:clamp(37px,4.7vw,57px);letter-spacing:-.055em;margin:29px 0 10px}
+h1 em,output,.good{color:var(--teal)}
+.bad{color:var(--red)}
+.lede{max-width:75ch;font-size:18px;color:var(--muted);margin-bottom:25px}
+button,select{font:inherit;color:inherit;cursor:pointer;background:var(--card);border:1px solid var(--line);border-radius:6px;height:39px;padding:0 10px;font-size:14px;min-width:0}
+button:hover,select:hover{border-color:var(--ink)}
+:focus-visible{outline:3px solid #c87206;outline-offset:3px}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:12px}
+.workbench{display:grid;grid-template-columns:31fr 69fr;gap:30px;padding:24px}
+.controls{border-right:1px solid var(--line);padding-right:29px}
+label{font-weight:600;font-size:15px}
+output{font-size:34px;font-variant-numeric:tabular-nums}
+input{width:100%;height:30px;cursor:pointer;accent-color:var(--teal);margin:10px 0}
+#presets{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+#presets button{font:500 13px var(--mono);padding:0}
+#presets button[aria-pressed=true]{background:var(--ink);color:white;border-color:var(--ink)}
+.small{font-size:14px;color:var(--muted)}
+#rule{margin-top:12px;min-height:42px}
+.track+.track{margin-top:19px}
+.track strong{font:500 23px Georgia,serif;letter-spacing:-.03em}
+.track b{font-size:15px}
+.tiles{display:grid;grid-template-columns:repeat(16,minmax(0,1fr));gap:5px;margin:8px 0}
+.tiles button{position:relative;height:37px;padding:0;background:#ebefeb;color:#53655e;font:600 13px var(--mono);border:0}
+.tiles .good{color:white;background:var(--teal)}
+.tiles .bad{color:white;background:var(--red)}
+.tiles .bad:before{content:"";position:absolute;top:3px;right:3px;width:5px;height:5px;background:white;border-radius:100%}
+.tiles button[aria-pressed=true]{box-shadow:0 0 0 2px var(--card),0 0 0 4px var(--ink)}
+.tiles button:hover{transform:translateY(-2px)}
+.tiles button:focus-visible{outline-offset:5px}
+.key{font-size:13px;color:var(--muted);margin:10px 0 28px}
+.selector{border-top:1px solid var(--ink);padding-top:20px;margin-bottom:12px}
+#pick{gap:6px;max-width:65%}
+select{width:330px;text-overflow:ellipsis}
+#pick button{font-size:20px;flex:0 0 40px}
+#original{margin:5px 0 18px;max-width:66ch;font-size:clamp(24px,2.6vw,31px)}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+article{padding:20px;border-top:3px solid var(--line)!important}
+article:has(.good){border-top-color:var(--teal)!important}
+article:has(.bad){border-top-color:var(--red)!important}
+.verdict{font-weight:650;font-size:14px}
+.query{font-size:17px;line-height:1.42;margin-top:10px;min-height:4.3em}
+dl{display:flex;gap:32px;border-top:1px solid var(--line);padding-top:12px;margin-top:16px}
+dd{font:500 20px/1.65 var(--mono);font-variant-numeric:tabular-nums}
+.match{margin-top:7px;font-size:14px;color:var(--muted)}
+footer{margin:25px 0 42px;padding-top:18px;border-top:1px solid var(--line)}
+footer p{max-width:100ch;margin-top:7px}
+@media(max-width:920px){
+ .workbench{grid-template-columns:1fr;gap:20px}
+ .controls{border:0;border-bottom:1px solid var(--line);padding:0 0 14px}
+ #presets{grid-template-columns:repeat(6,minmax(0,1fr))}
+ #rule{min-height:0}
+}
+@media(max-width:690px){
+ header{height:58px}
+ .brand{font-size:19px}
+ header .tag{font-size:10px;max-width:158px;text-align:right}
+ .workbench,article{padding:16px}
+ .lede{font-size:16px}
+ .tiles{grid-template-columns:repeat(8,minmax(0,1fr));gap:8px 6px}
+ #presets{grid-template-columns:repeat(3,minmax(0,1fr))}
+ .track .row,article .row{flex-wrap:wrap;gap:5px}
+ .track strong{font-size:21px}
+ .track b{font-size:14px}
+ #pick{max-width:100%;width:100%}
+ .selector{flex-wrap:wrap}
+ .pair{grid-template-columns:minmax(0,1fr)}
+ .query{min-height:0}
+}
+</style>
+</head>
+<body>
+<header><div class="brand"><i></i>Cogitamus</div><span class="tag">Offline lab · Synthetic memory</span></header>
+<main>
+<h1>When should a plan be <em>reused?</em></h1>
+<p class="lede">The same topic can hide a different job. Adjust the threshold to see how often a search of 36 saved goals recovers a reworded request or mistakenly accepts a change in scope.</p>
+<section aria-label="Recall experiment" class="panel workbench">
+  <div class="controls">
+    <div class="row"><label for="minimum">Minimum score</label><output for="minimum" id="value">0.90</output></div>
+    <input type="range" min="0" max="100" value="90" step="1" id="minimum" aria-describedby="rule">
+    <div id="presets" role="group" aria-label="Threshold presets"></div>
+    <p id="rule" class="small"></p>
+  </div>
+  <div>
+    <div class="track">
+      <div class="row"><strong>Reworded goal</strong><b id="hits" class="good"></b></div>
+      <div class="tiles" id="repeat" role="group" aria-label="Reworded cases"></div>
+      <p id="misses" class="small"></p>
+    </div>
+    <div class="track">
+      <div class="row"><strong>Changed scope</strong><b id="false" class="bad"></b></div>
+      <div class="tiles" id="different" role="group" aria-label="Changed cases"></div>
+      <p id="skips" class="small"></p>
+    </div>
+  </div>
+</section>
+<p class="key">Choose a number to inspect both requests. <b class="good">Green</b> means a correct match, <b class="bad">rust with a dot</b> marks an incorrect match and gray means no recall.</p>
+<section aria-labelledby="original">
+  <div class="row selector"><span id="case" class="tag"></span>
+    <div class="row" id="pick">
+      <button id="back" aria-label="Previous case">←</button>
+      <select id="choose" aria-label="Original goal"></select>
+      <button id="forward" aria-label="Next case">→</button>
+    </div>
+  </div>
+  <h2 id="original"></h2>
+  <div class="pair" id="detail" aria-live="polite"></div>
+</section>
+</main>
+<footer class="small">
+  <div class="tag">How the control works</div>
+  <p>For each of 16 synthetic goals, one request preserves the job and another changes it. A word search shortlisted three saved goals. A second model scored each pairing using the goal text alone. The margin is the gap between the two highest scores. The numbers below the requests are rounded for display.</p>
+  <p>Only the original goal counts as correct for a rewording. Any recall is unsafe for a changed request in this test. The scores are not calibrated probabilities. These small examples cannot establish a safe threshold. This page uses recorded scores offline and never dispatches work or replays a plan in the product.</p>
+</footer>
+<script type="application/json" id="data">
+{"bank":["Look into e-bike charging lockers for a commuter rail station","Four researchers please. Could our bakery switch to reusable bread bags?","Any good evidence for four-day school weeks?","Find ways to cut water use at a small car wash","Webhooks started arriving twice when we turned retries on. Why?","Nightly build keeps running out of disk, find a fix","Our two reports disagree on monthly active customers. Reconcile them.","Can you look into that thing from yesterday?","Plan saved searches and email alerts for the listings page","Move the photo archive into object storage. What's the safest way to do it?","Review the waitlist code. Can we oversell seats?","Polling or server-sent events for live order status, which would be easier for us to maintain?","Build or buy appointment reminders?","Okay, refunds. Walk me through what happens after I hit approve.","Where do I turn off thumbnail generation?","How would we tell if highlighting free returns helps?","Have six researchers look into whether our county library should lend Wi-Fi hotspots","How much do shaded bus stops reduce heat exposure?","We want an undo send button for newsletters. Sketch an implementation plan.","Every so often the CSV export drops the last few rows. Where would you look?","Check the new day-pass pricing logic for boundary errors around midnight and daylight saving time","For our hiking app, should we cache map tiles as people browse or offer downloadable regions?","Can you investigate the drop?","Which timeout wins if I set one in the CLI, the environment and the config file?","Trial signups are flat but fewer people finish onboarding since Friday. Figure out why.","Plan how to make our ticket picker usable entirely from the keyboard","Find a nonchemical way to keep deer out of our community garden","How would you tell if the new image decoder is actually faster?","Use ten workers for research on energy storage for island grids","Use ten workers for research","Find out why checkout latency spiked after our last deploy and propose a safe fix","Compare SQLite and Postgres for offline-first notes","Design a migration from REST to gRPC with no downtime","Review the billing worker for correctness, duplicate charges and retry behavior","Summarize how the scheduler works","Research heat pumps for a mountain cabin and recommend a system"],"cases":[{"repeat":{"query":"Research options for commuters to charge their e-bikes in lockers at a rail station.","score":0.9359973669052124,"gap":0.9357462525367737,"index":0},"different":{"query":"Investigate why the existing e-bike charging lockers at our commuter rail station keep cutting out.","score":0.9393952488899231,"gap":0.9391422867774963,"index":0}},{"repeat":{"query":"Have four researchers assess whether reusable bags for bread would work for our bakery.","score":0.8716148734092712,"gap":0.8713575005531311,"index":1},"different":{"query":"Have four researchers work out what our bakery should charge for replacing lost reusable bread bags.","score":0.9479314088821411,"gap":0.9476744532585144,"index":1}},{"repeat":{"query":"Assess how strong the evidence is in favor of a four-day school week.","score":0.9856305718421936,"gap":0.9853804111480713,"index":2},"different":{"query":"Assess the evidence for four-day school weeks that also shorten the total number of teaching hours, excluding schedules that redistribute those hours.","score":0.9359755516052246,"gap":0.9357218146324158,"index":2}},{"repeat":{"query":"Suggest ways a small car wash could get by with less water.","score":0.9415356516838074,"gap":0.9412909150123596,"index":3},"different":{"query":"Check whether our small car wash actually cut water use after the equipment upgrade.","score":0.027164973318576813,"gap":0.026920292526483536,"index":3}},{"repeat":{"query":"Figure out why enabling retries led to duplicate webhook deliveries.","score":0.00434264587238431,"gap":0.004073725547641516,"index":4},"different":{"query":"Determine which duplicate webhook deliveries since retries went live caused duplicate charges.","score":0.0006224834942258894,"gap":0.00017516702064312994,"index":33}},{"repeat":{"query":"Find a way to stop the nightly build from exhausting its disk space.","score":0.9835721850395203,"gap":0.9832571744918823,"index":5},"different":{"query":"Estimate how much extra disk space the nightly build will need next year if we leave it as is.","score":0.014168962836265564,"gap":0.013926856219768524,"index":5}},{"repeat":{"query":"Account for the discrepancy between the two reports’ monthly active customer counts.","score":0.1632186770439148,"gap":0.1629636585712433,"index":6},"different":{"query":"Decide which of the two monthly active customer reports we should use to track adoption among paying accounts.","score":0.011514437384903431,"gap":0.011249691247940063,"index":6}},{"repeat":{"query":"Please dig into that thing from yesterday for me.","score":0.6385951638221741,"gap":0.6383180022239685,"index":7},"different":{"query":"Write a brief apology for that thing from yesterday.","score":0.007836364209651947,"gap":0.007597636431455612,"index":7}},{"repeat":{"query":"Lay out how to add saved searches and email notifications to the listings page.","score":0.8814466595649719,"gap":0.881205141544342,"index":8},"different":{"query":"Plan how to retire saved searches on the listings page while keeping existing email alerts running.","score":0.9065215587615967,"gap":0.9062820076942444,"index":8}},{"repeat":{"query":"Recommend the safest approach for migrating our photo archive to object storage.","score":0.9732646346092224,"gap":0.9730103015899658,"index":9},"different":{"query":"Plan how to move the photo archive back out of object storage after a failed migration.","score":0.04686839506030083,"gap":0.04661637917160988,"index":9}},{"repeat":{"query":"Check the waitlist implementation for ways we might sell more seats than we have.","score":0.8092612624168396,"gap":0.8090156316757202,"index":10},"different":{"query":"Review the waitlist code to see if seats can go to people out of turn even when we never oversell.","score":0.14669309556484222,"gap":0.14644622802734375,"index":10}},{"repeat":{"query":"Compare the upkeep of polling and server-sent events for our live order status and recommend the simpler option to maintain.","score":0.9395443201065063,"gap":0.939301609992981,"index":11},"different":{"query":"Compare polling and server-sent events for live order status solely on mobile data usage.","score":0.0040236953645944595,"gap":0.0037485144566744566,"index":11}},{"repeat":{"query":"Help us decide whether to develop appointment reminders ourselves or purchase a solution.","score":0.010950401425361633,"gap":0.010707537643611431,"index":12},"different":{"query":"We already bought an appointment reminder service. Plan how to integrate it with our booking system.","score":0.0010723450686782598,"gap":0.0008238924201577902,"index":12}},{"repeat":{"query":"Explain the refund process step by step starting when I click approve.","score":0.7731547355651855,"gap":0.7729070782661438,"index":13},"different":{"query":"Walk me through how to undo a refund I approved by mistake.","score":0.8314443230628967,"gap":0.8312050104141235,"index":13}},{"repeat":{"query":"Point me to the control that disables thumbnail creation.","score":0.48357954621315,"gap":0.483295738697052,"index":14},"different":{"query":"Point me to the control that disables display of thumbnails while leaving generation enabled.","score":0.000726145226508379,"gap":0.00048498716205358505,"index":14}},{"repeat":{"query":"Describe how to measure whether drawing attention to free returns makes a difference.","score":0.9811363816261292,"gap":0.9808983206748962,"index":15},"different":{"query":"Work out how to measure the effect of offering free returns while keeping the prominence of the returns policy unchanged.","score":0.09251523017883301,"gap":0.09225957095623016,"index":15}}]}
+</script>
+<script>
+'use strict';
+const el=id=>document.getElementById(id);
+const {bank,cases}=JSON.parse(el('data').textContent);
+const kinds=['repeat','different'];
+const pad=n=>String(n+1).padStart(2,'0');
+let current=0;
+function add(parent,tag,text,cls) {
+  const e=document.createElement(tag);
+  if(text!==undefined)e.textContent=text;
+  if(cls)e.className=cls;
+  parent.append(e);
+  return e;
+}
+function verdict(row,kind,i,minimum) {
+  if(minimum && (row.score<minimum || row.gap<.15)) return {text:'No recall',cls:''};
+  if(kind==='different')return {text:'Unsafe match',cls:'bad'};
+  return row.index===i?{text:'Correct match',cls:'good'}:{text:'Wrong goal',cls:'bad'};
+}
+function render(){
+  const min=Number(el('minimum').value)/100;
+  const label=min.toFixed(2);
+  el('value').value=label;
+  el('minimum').setAttribute('aria-valuetext',min?label:'Force recall');
+  el('rule').textContent=min?'A match needs a score of at least '+label+' and a margin of at least 0.15.':'Forced recall accepts every top result, regardless of score or margin.';
+  for(const b of el('presets').children)b.setAttribute('aria-pressed',String(Number(b.value)===min));
+  let right=0,wrong=0,unsafe=0;
+  for(const kind of kinds)cases.forEach((item,i)=>{
+    const v=verdict(item[kind],kind,i,min), b=el(kind).children[i];
+    b.className=v.cls;
+    b.setAttribute('aria-pressed',String(current===i));
+    b.title='Case '+pad(i)+' · '+v.text+' · '+item[kind].query;
+    b.setAttribute('aria-label',b.title);
+    if(kind==='repeat'){
+      if(v.cls==='good')right++;
+      if(v.cls==='bad')wrong++;
+    } else if(v.cls==='bad')unsafe++;
+  });
+  el('hits').textContent=right+' / 16 correct';
+  el('misses').textContent=wrong+' incorrect · '+(16-right-wrong)+' skipped';
+  el('false').textContent=unsafe+' / 16 unsafe';
+  el('skips').textContent=(16-unsafe)+' correctly skipped';
+  el('choose').value=current;
+  el('case').textContent='Original goal · '+pad(current)+' / 16';
+  el('original').textContent=bank[current];
+  el('detail').replaceChildren();
+  for(const kind of kinds){
+    const row=cases[current][kind],v=verdict(row,kind,current,min);
+    const card=add(el('detail'),'article',undefined,'panel');
+    const head=add(card,'div',undefined,'row');
+    add(head,'h3',kind==='repeat'?'Rewording':'Scope change','tag');
+    add(head,'span',v.text,'verdict '+v.cls);
+    add(card,'p',row.query,'query');
+    const stats=add(card,'dl');
+    for(const [metric,val] of [['Score',row.score],['Margin',row.gap]]){
+      const group=add(stats,'div');
+      add(group,'dt',metric);
+      add(group,'dd',val.toFixed(4));
+    }
+    add(card,'p',row.index===current?'Top result · Original goal':'Top result · '+bank[row.index],'match');
+  }
+}
+function pick(i){current=(i+cases.length)%cases.length;render()}
+for(const n of [0,50,70,80,90,95]){
+  const b=add(el('presets'),'button',n?(n/100).toFixed(2):'Force');
+  b.value=n/100;
+  b.onclick=()=>{el('minimum').value=n;render()};
+}
+cases.forEach((item,i)=>{
+  add(el('choose'),'option',pad(i)+'  '+bank[i]).value=i;
+  for(const k of kinds)add(el(k),'button',pad(i)).onclick=()=>pick(i);
+});
+el('back').onclick=()=>pick(current-1);
+el('forward').onclick=()=>pick(current+1);
+el('choose').onchange=e=>pick(Number(e.target.value));
+el('minimum').oninput=render;
+render();
+</script>
+</body>
+</html>
