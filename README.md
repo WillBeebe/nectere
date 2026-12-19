@@ -206,6 +206,8 @@ Cost-tier and taper decisions also use local Cogitamus/Fari by default. The coor
 
 Read the [planner guide](docs/cogitamus-planning.md) for routing controls and limits, or [compare local graphs with independent plans](experiments/latent-coordination/cogito/lessons/planquality/README.md). The [free-form transfer lab](experiments/latent-coordination/cogito/lessons/freeform/README.md) measures how well a separate experimental planner applies corrections to unfamiliar requests.
 
+[Consilium](experiments/consilium/README.md) runs two local Nectere swarms in one process. They exchange proposals and choose one distant peer to ask. The experiment compares this pair with a solo reader that learns when to try a familiar contact.
+
 ## Optional Ecosystem Tools
 
 Local swarms need no extra services or sibling installs—Nectere embeds [Nexum](https://github.com/WillBeebe/nexum) and ships pinned [signed extensions](docs/EXTENSIONS.md) out of the box. When you need multi-machine execution ([Comlink](https://comlink.fyi)), reproducible-build verification, [signed Instantia checks](docs/COOPERATION_CLI.md#require-a-behavioral-check), cross-lab aggregation, peer discovery, or offline worker standing ([Fides](docs/FIDES.md)), see **[docs/ecosystem.md](docs/ecosystem.md)** for optional ContainerLabs tools organized by job.
