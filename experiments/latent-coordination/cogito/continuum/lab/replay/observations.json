@@ -1,0 +1,368 @@
+{
+  "date": "2026-12-19",
+  "model": "a2922962f1b7c1df2e4052d33bebbe62282142177239a50f39c64c285a7ccaa5",
+  "input": "../web/sample0.wav",
+  "protocol": "Headless Chrome with a simulated 48 kHz microphone using the same synthetic sentence and two seconds of appended silence. Each trial reloaded the page to start an empty room with all three listeners and the first voice. The endpoint pause was 160 ms. Private HTTPS trials preceded loopback trials. Times start at the last frame marked active. Voice ends at scheduled playback above the 1% amplitude threshold. Physical playback excluded.",
+  "limits": "Three trials per voice and host. Uncontrolled system load. One synthetic English speaker and sentence. No human accuracy estimate. Edited audio replay includes separate turns and synthesized replies.",
+  "browser": {
+    "privateHTTPS": [
+      {
+        "voice": "fast",
+        "exact": true,
+        "savedBy": 3,
+        "finalMs": 245,
+        "voiceMs": 300
+      },
+      {
+        "voice": "natural",
+        "exact": true,
+        "savedBy": 3,
+        "finalMs": 245,
+        "voiceMs": 1075
+      },
+      {
+        "voice": "natural",
+        "exact": true,
+        "savedBy": 3,
+        "finalMs": 244,
+        "voiceMs": 1053
+      },
+      {
+        "voice": "fast",
+        "exact": true,
+        "savedBy": 3,
+        "finalMs": 248,
+        "voiceMs": 320
+      },
+      {
+        "voice": "fast",
+        "exact": true,
+        "savedBy": 3,
+        "finalMs": 248,
+        "voiceMs": 391
+      },
+      {
+        "voice": "natural",
+        "exact": true,
+        "savedBy": 3,
+        "finalMs": 246,
+        "voiceMs": 1038
+      }
+    ],
+    "loopback": [
+      {
+        "voice": "fast",
+        "exact": true,
+        "savedBy": 3,
+        "finalMs": 221,
+        "voiceMs": 252
+      },
+      {
+        "voice": "natural",
+        "exact": true,
+        "savedBy": 3,
+        "finalMs": 224,
+        "voiceMs": 1563
+      },
+      {
+        "voice": "natural",
+        "exact": true,
+        "savedBy": 3,
+        "finalMs": 255,
+        "voiceMs": 5023
+      },
+      {
+        "voice": "fast",
+        "exact": true,
+        "savedBy": 3,
+        "finalMs": 627,
+        "voiceMs": 651
+      },
+      {
+        "voice": "fast",
+        "exact": true,
+        "savedBy": 3,
+        "finalMs": 256,
+        "voiceMs": 288
+      },
+      {
+        "voice": "natural",
+        "exact": true,
+        "savedBy": 3,
+        "finalMs": 235,
+        "voiceMs": 2380
+      }
+    ]
+  },
+  "conversation": [
+    {
+      "step": "green",
+      "input": "my keys are in the green bag",
+      "listeners": [
+        "atlas",
+        "lumen"
+      ],
+      "answers": [
+        {
+          "mind": "atlas",
+          "op": "save",
+          "answer": "The keys are in the green bag.",
+          "count": 1
+        },
+        {
+          "mind": "lumen",
+          "op": "save",
+          "answer": "The keys are in the green bag.",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "step": "car",
+      "input": "actually the bag is in the car",
+      "listeners": [
+        "atlas"
+      ],
+      "answers": [
+        {
+          "mind": "atlas",
+          "op": "save",
+          "answer": "The green bag is in the car.",
+          "count": 2
+        }
+      ]
+    },
+    {
+      "step": "where",
+      "input": "where are my keys",
+      "listeners": [
+        "atlas",
+        "lumen",
+        "nova"
+      ],
+      "answers": [
+        {
+          "mind": "atlas",
+          "op": "where",
+          "answer": "The keys are in the green bag. The green bag is in the car.",
+          "count": 2
+        },
+        {
+          "mind": "lumen",
+          "op": "where",
+          "answer": "The keys are in the green bag.",
+          "count": 1
+        },
+        {
+          "mind": "nova",
+          "op": "unknown",
+          "answer": "I don't know that yet.",
+          "count": 0
+        }
+      ]
+    },
+    {
+      "step": "how",
+      "input": "how do you know",
+      "listeners": [
+        "atlas",
+        "lumen",
+        "nova"
+      ],
+      "answers": [
+        {
+          "mind": "atlas",
+          "op": "why",
+          "answer": "You told me that the keys are in the green bag. You told me that the green bag is in the car.",
+          "count": 2
+        },
+        {
+          "mind": "lumen",
+          "op": "why",
+          "answer": "You told me that the keys are in the green bag.",
+          "count": 1
+        },
+        {
+          "mind": "nova",
+          "op": "unknown",
+          "answer": "I don't have a memory to point to for that.",
+          "count": 0
+        }
+      ]
+    },
+    {
+      "step": "probe0name",
+      "input": "these are the keys",
+      "listeners": [
+        "atlas",
+        "lumen",
+        "nova"
+      ],
+      "answers": [
+        {
+          "mind": "atlas",
+          "op": "clarify",
+          "answer": "Where are the keys?",
+          "count": 0
+        },
+        {
+          "mind": "lumen",
+          "op": "clarify",
+          "answer": "Where are the keys?",
+          "count": 0
+        },
+        {
+          "mind": "nova",
+          "op": "clarify",
+          "answer": "Where are the keys?",
+          "count": 0
+        }
+      ]
+    },
+    {
+      "step": "probe0location",
+      "input": "in the green bag",
+      "listeners": [
+        "atlas",
+        "lumen",
+        "nova"
+      ],
+      "answers": [
+        {
+          "mind": "atlas",
+          "op": "save",
+          "answer": "The keys are in the green bag.",
+          "count": 1
+        },
+        {
+          "mind": "lumen",
+          "op": "save",
+          "answer": "The keys are in the green bag.",
+          "count": 1
+        },
+        {
+          "mind": "nova",
+          "op": "save",
+          "answer": "The keys are in the green bag.",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "step": "probe0question",
+      "input": "where are they",
+      "listeners": [
+        "atlas",
+        "lumen",
+        "nova"
+      ],
+      "answers": [
+        {
+          "mind": "atlas",
+          "op": "where",
+          "answer": "The keys are in the green bag.",
+          "count": 1
+        },
+        {
+          "mind": "lumen",
+          "op": "where",
+          "answer": "The keys are in the green bag.",
+          "count": 1
+        },
+        {
+          "mind": "nova",
+          "op": "where",
+          "answer": "The keys are in the green bag.",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "step": "probe1name",
+      "input": "those are the keys",
+      "listeners": [
+        "atlas",
+        "lumen",
+        "nova"
+      ],
+      "answers": [
+        {
+          "mind": "atlas",
+          "op": "clarify",
+          "answer": "Where are the keys?",
+          "count": 0
+        },
+        {
+          "mind": "lumen",
+          "op": "clarify",
+          "answer": "Where are the keys?",
+          "count": 0
+        },
+        {
+          "mind": "nova",
+          "op": "clarify",
+          "answer": "Where are the keys?",
+          "count": 0
+        }
+      ]
+    },
+    {
+      "step": "probe1location",
+      "input": "they are in the red box",
+      "listeners": [
+        "atlas",
+        "lumen",
+        "nova"
+      ],
+      "answers": [
+        {
+          "mind": "atlas",
+          "op": "save",
+          "answer": "The keys are in the red box.",
+          "count": 1
+        },
+        {
+          "mind": "lumen",
+          "op": "save",
+          "answer": "The keys are in the red box.",
+          "count": 1
+        },
+        {
+          "mind": "nova",
+          "op": "save",
+          "answer": "The keys are in the red box.",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "step": "probe1question",
+      "input": "where are they",
+      "listeners": [
+        "atlas",
+        "lumen",
+        "nova"
+      ],
+      "answers": [
+        {
+          "mind": "atlas",
+          "op": "where",
+          "answer": "The keys are in the red box.",
+          "count": 1
+        },
+        {
+          "mind": "lumen",
+          "op": "where",
+          "answer": "The keys are in the red box.",
+          "count": 1
+        },
+        {
+          "mind": "nova",
+          "op": "where",
+          "answer": "The keys are in the red box.",
+          "count": 1
+        }
+      ]
+    }
+  ]
+}

@@ -18,6 +18,57 @@ import (
 
 const testHost = "127.0.0.1:8179"
 
+func TestPrivateServe(t *testing.T) {
+	const host = "voice.example:8443"
+	const origin = "https://" + host
+	const login = "listener@example.org"
+	for _, bad := range []string{"http://" + host, origin + "/", origin + "?a", origin + "#more", "https://user@" + host, "https://"} {
+		if _, err := privateServe(bad, login); err == nil {
+			t.Errorf("accepted invalid origin %q", bad)
+		}
+	}
+	if _, err := privateServe(origin, ""); err == nil {
+		t.Fatal("accepted a missing login")
+	}
+	p, err := privateServe(origin, login)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, c := fresh()
+	check := func(method, authority, from, user string, want int) {
+		t.Helper()
+		path := "/status"
+		if method == "POST" {
+			path = "/open"
+		}
+		r := httptest.NewRequest(method, "https://"+authority+path, nil)
+		r.Header.Set("X-Continuum", "1")
+		if from != "" {
+			r.Header.Set("Origin", from)
+		}
+		if user != "" {
+			r.Header.Set("Tailscale-User-Login", user)
+		}
+		w := httptest.NewRecorder()
+		c.handler.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Errorf("%s %s from %q user %q got %d, want %d", method, authority, from, user, w.Code, want)
+		}
+	}
+	check("GET", host, "", login, 403)
+	l.remote = p
+	check("GET", host, "", login, 200)
+	check("GET", host, "", "", 403)
+	check("GET", testHost, "", login, 403)
+	check("POST", host, "", login, 403)
+	check("POST", host, "https://other.example", login, 403)
+	check("POST", host, origin, "other@example.org", 403)
+	check("POST", host, origin, login, 200)
+	if len(l.rooms) != 1 {
+		t.Fatal("access checks must run before allocating a room")
+	}
+}
+
 type fakeSpeech struct {
 	next              voice.Partial
 	calls             int

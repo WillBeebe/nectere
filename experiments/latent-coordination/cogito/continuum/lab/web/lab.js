@@ -24,7 +24,7 @@ function caption(text){
  $('words').textContent=text.length>180?'…'+text.slice(-179):text
 }
 async function request(path,room,body,headers={}){
- const response=await fetch('/'+path,{method:'POST',headers:{'X-Continuum':'1','X-Room':room||'',...headers},body,keepalive:path==='close'})
+ const response=await fetch('./'+path,{method:'POST',headers:{'X-Continuum':'1','X-Room':room||'',...headers},body,keepalive:path==='close'})
  if(!response.ok)throw Error((await response.text()).trim().slice(0,165))
  return path==='speak'?response.arrayBuffer():response.json()
 }
@@ -37,10 +37,10 @@ let personal,lab,example,ctx,ready=false,task=null,lastSample=null
 function controls(){
  const active=Boolean(task)
  $('actions').hidden=false
- $('example').hidden=$('create').hidden=active
+ $('example').hidden=$('chain').hidden=$('create').hidden=active
  $('interrupt').hidden=task?.phase!=='record'
  $('talk').disabled=!ready
- for(const id of ['example','create','reset','generate','filebtn'])$(id).disabled=active||!ready
+ for(const id of ['example','chain','create','reset','generate','filebtn'])$(id).disabled=active||!ready
  $('return').hidden=lab!==example||active||!example
  $('wav').disabled=!lastSample
  $('studio').hidden=active||$('create').getAttribute('aria-pressed')!=='true'
@@ -78,7 +78,7 @@ function show(reactions,final){
   c.text.classList.remove('waiting')
   c.tag.textContent=final?(op[r.op]||label(r.op)):r.op==='unknown'?'Listening':'Tentative'
   c.cost.textContent=formatUs(r.us)
-  c.cost.title='Local graph and intent time only'+(r.score?' · intent score '+Math.round(100*r.score)+'%':'')
+  c.cost.title='Graph and intent time only'+(r.score?' · intent score '+Math.round(100*r.score)+'%':'')
   c.container.classList.toggle('reacting',!final)
   if(final){
    lab.counts[r.mind]=r.count
@@ -108,7 +108,7 @@ function buildCards(){
   head.append(select)
   const text=element('div','Waiting for speech','answer waiting')
   const sub=element('div','','sub'),tag=element('b','Ready'),cost=element('code')
-  const play=element('button');play.append(icon('voice'));play.setAttribute('aria-label','Hear '+label(id))
+  const play=element('button');play.append(icon('voiceIcon'));play.setAttribute('aria-label','Hear '+label(id))
   play.onclick=()=>run(async job=>{await replyVoice(job,cards[id].response);hint('Played '+label(id)+'’s last answer.')})
   sub.append(tag,cost,play)
   container.append(head,text,sub)
@@ -147,7 +147,7 @@ function restore(){
  if(!latest&&lab.selected.length<3)$('words').querySelector('em').textContent=lab.selected.map(label).join(' & ')
  if(latest){timings(latest);show(latest.revisions.at(-1).reactions,true)}
  else $('timing').hidden=true
- $('listeners').textContent=lab===example?'Example panel':'Listening panel'
+ $('listeners').textContent=lab===example?lab.title:'Listening panel'
  renderLog();controls()
 }
 function cancel(){
@@ -178,10 +178,10 @@ async function run(fn){
   task=null;wave.idle();restore()
  }
 }
-async function speak(text,mind,natural){
+async function speak(text,mind,natural,saveInput=false){
  const trimmed=Array.from(text).slice(0,300).join('')
  const bytes=await request('speak',lab.room,JSON.stringify({text:trimmed,mind,natural}),{'Content-Type':'application/json'})
- if(natural)lastSample=new Blob([bytes],{type:'audio/wav'})
+ if(saveInput)lastSample=new Blob([bytes],{type:'audio/wav'})
  return ctx.decodeAudioData(bytes)
 }
 function playback(job,audio){
@@ -195,7 +195,7 @@ async function replyVoice(job,r,turn){
  if(!r)return
  job.phase='playback';controls()
  hint(label(r.mind)+' is answering…')
- const buf=await speak(r.answer,r.mind,false)
+ const buf=await speak(r.answer,r.mind,$('voice').value==='natural')
  check(job)
  const end=playback(job,buf)
  if(turn&&turn.voiceDelay==null){
@@ -204,7 +204,9 @@ async function replyVoice(job,r,turn){
   if(onset>=0)turn.voiceDelay=Math.round(now()-job.started-turn.speechEnd+1000*onset/buf.sampleRate)
   timings(turn)
  }
- await end
+ const card=cards[r.mind].container
+ card.classList.add('speaking')
+ try{await end}finally{card.classList.remove('speaking')}
  check(job)
 }
 
@@ -250,9 +252,27 @@ async function startTurn(job,targets,source){
    job.finish()
   }
  }
+ // Send each 80 ms packet immediately when possible. If a request is still
+ // in flight, batch only unsent audio. Keep mic batches within the pause
+ // window so an old queue can be dropped as soon as a boundary is detected.
+ const batchLimit=16*(source==='Microphone'?Math.min(turn.pauseMs,320):960)
+ let queued=null
  return {
   push(data){
-   chain=chain.then(()=>send(data,false)).catch(e=>{failed??=e;job.bail?.(e)})
+   if(sealed||failed)return
+   if(queued&&queued.length+data.length<=batchLimit){
+    queued.parts.push(data);queued.length+=data.length
+    return
+   }
+   const block=queued={parts:[data],length:data.length}
+   chain=chain.then(()=>{
+    if(queued===block)queued=null
+    if(block.parts.length===1)return send(data,false)
+    const joined=new Int16Array(block.length)
+    let offset=0
+    for(const part of block.parts){joined.set(part,offset);offset+=part.length}
+    return send(joined,false)
+   }).catch(e=>{failed??=e;job.bail?.(e)})
   },
   async end(){
    await chain
@@ -272,9 +292,9 @@ async function answer(job,turn,mode){
 }
 
 async function microphone(job){
- if(!navigator.mediaDevices?.getUserMedia)throw Error('This browser cannot access the microphone. Try Chrome on this Mac.')
+ if(!navigator.mediaDevices?.getUserMedia)throw Error('Microphone unavailable. Open the lab over HTTPS or use an example.')
  if(ctx.sampleRate!==16000)throw Error('This browser does not support a 16 kHz audio context.')
- if(!microphone.loaded){await ctx.audioWorklet.addModule('/mic.js');microphone.loaded=true}
+ if(!microphone.loaded){await ctx.audioWorklet.addModule('./mic.js');microphone.loaded=true}
  do{
   check(job);hint('Opening microphone…')
   const input=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true}})
@@ -339,25 +359,37 @@ async function clip(job,buffer,targets,source,mode){
  const turn=await out.end()
  await answer(job,turn,mode)
 }
-async function demo(job){
+async function demo(job,chain=false){
  hint('Preparing the three-turn example…')
  if(!example)example=await openLab()
  else{await request('reset',example.room);example.turns=[];example.counts={atlas:0,lumen:0,nova:0}}
+ example.title=chain?'Follow the keys':'Example panel'
+ example.selected=[...minds]
  check(job);lab=example;restore()
- const instructions=['1 of 3 · Only Atlas hears this fact','2 of 3 · Only Lumen hears this fact','3 of 3 · All three hear the same question']
- for(let i=0;i<3;i++){
-  const data=await (await fetch('/sample'+i+'.wav')).arrayBuffer()
-  const buf=await ctx.decodeAudioData(data)
-  const mode=$('speaker').value==='off'||i<2?'off':'all'
-  await clip(job,buf,i<2?[minds[i]]:minds,instructions[i],mode)
-  if(i<2)await new Promise(r=>setTimeout(r,490))
+ const steps=chain?[
+  ['sample0',['atlas','lumen'],'Atlas and Lumen hear where the keys are'],
+  ['car',['atlas'],'Only Atlas hears where the bag is']
+ ]:[
+  ['sample0',['atlas'],'Only Atlas hears this fact'],
+  ['sample1',['lumen'],'Only Lumen hears this fact']
+ ]
+ steps.push(['sample2',minds,'All three hear the same question'])
+ for(const [i,[file,targets,title]] of steps.entries()){
+  const response=await fetch('./'+file+'.wav')
+  if(!response.ok)throw Error('Example audio unavailable. Please try again.')
+  const buf=await ctx.decodeAudioData(await response.arrayBuffer())
+  const last=i===steps.length-1
+  const mode=last&&$('speaker').value!=='off'?'all':'off'
+  await clip(job,buf,targets,(i+1)+' of '+steps.length+' · '+title,mode)
+  if(!last)await new Promise(r=>setTimeout(r,490))
   check(job)
  }
- hint('Same question, different memories. Nova never heard either fact.')
+ hint(chain?'Atlas heard both clues. Lumen heard one. Nova heard only the question. Try “How do you know?”':'Same question, different memories. Nova never heard either fact.')
 }
 $('talk').onclick=()=>{if(task?.phase==='record')task.finish();else if(task)cancel();else run(microphone)}
 $('interrupt').onclick=cancel
 $('example').onclick=()=>run(demo)
+$('chain').onclick=()=>run(job=>demo(job,true))
 $('return').onclick=()=>{lab=personal;restore();hint('Back in your original test session.')}
 $('create').onclick=()=>{
  const on=$('create').getAttribute('aria-pressed')!=='true'
@@ -370,8 +402,8 @@ $('studio').onsubmit=e=>{
  const text=$('line').value.trim(),mind=$('reader').value
  if(text)run(async job=>{
   lastSample=null
-  hint('Synthesizing locally…')
-  const buffer=await speak(text,mind,true)
+  hint('Generating speech…')
+  const buffer=await speak(text,mind,true,true)
   await clip(job,buffer,lab.selected,'Synthetic · '+label(mind),$('speaker').value)
  })
 }
@@ -388,7 +420,7 @@ $('file').onchange=()=>{
  if(file.size>16*1024*1024){hint('Please choose a file smaller than 16 MB.',true);return}
  run(async job=>{
   const buffer=await ctx.decodeAudioData(await file.arrayBuffer())
-  await clip(job,buffer,lab.selected,'Local clip',$('speaker').value)
+  await clip(job,buffer,lab.selected,'Uploaded clip',$('speaker').value)
  })
 }
 $('reset').onclick=()=>{$('clear').returnValue='';$('clear').showModal()}
@@ -414,13 +446,13 @@ async function boot(){
  buildCards();controls()
  try{
   lab=personal=await openLab()
-  while(!(await (await fetch('/status')).json()).ready){
-   hint('Warming up the speech models on this Mac…')
+  while(!(await (await fetch('./status')).json()).ready){
+   hint('Warming up the speech models…')
    await new Promise(r=>setTimeout(r,1400))
   }
-  ready=true;$('local').textContent='On this Mac';$('local').classList.add('ready')
+  ready=true;$('local').textContent='Speech ready';$('local').classList.add('ready')
   hint('Speak once and compare what each mind understands.')
   restore()
- }catch(err){hint('Could not connect to the local lab. Reload to try again.',true)}
+ }catch(err){hint('Could not connect to the lab. Reload to try again.',true)}
 }
 boot()

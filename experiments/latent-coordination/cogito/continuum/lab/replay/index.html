@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Follow the keys · Cogitamus</title>
+<meta name="theme-color" content="#0e1015">
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--mint:#a3f0d6;--peach:#ffb486;--violet:#c0b1ff;--muted:#afb4bf;--border:#ffffff1f}
+body{margin:0;font:16px/1.5 system-ui,sans-serif;color:#faf9f5;background:radial-gradient(ellipse at 48% 0,#18232b,transparent 65%),#0e1015}
+main{max-width:870px;margin:auto;padding:32px 24px 55px}
+header,.flex,nav,.player,.play{display:flex;align-items:center}
+header,.flex{justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{font-size:14px;color:var(--muted)}
+header strong{font-size:18px;letter-spacing:-.04em;color:#fff}
+header strong::before{content:"";display:inline-block;border:1px solid var(--peach);border-radius:50%;width:13px;height:13px;margin-right:10px;box-shadow:4px -2px 0 -1px #151a20,4px -2px 0 0 var(--peach)}
+h1{font-size:clamp(42px,7vw,66px);line-height:1;letter-spacing:-.065em;font-weight:530;margin:34px 0 16px}
+em{font-family:Georgia,serif;font-weight:450;color:var(--mint)}
+p{color:var(--muted);margin:0 0 18px}
+button{background:none;border:0;font:inherit;color:inherit;cursor:pointer}
+button:focus-visible,input:focus-visible{outline:2px solid var(--mint);outline-offset:2px}
+nav{padding:4px;border-radius:60px;background:#0d1015;border:1px solid var(--border)}
+nav button{font-size:14px;padding:6px 16px;border-radius:50px;color:var(--muted)}
+nav button[aria-pressed=true]{background:#29373b;color:var(--mint)}
+.player{gap:16px;padding:18px 20px;background:#1a2027;border:1px solid var(--border);border-radius:22px;margin:7px 0 18px}
+.play{width:50px;height:50px;justify-content:center;flex-shrink:0;background:var(--mint);color:#0d1015;border-radius:50%}
+.play svg{width:22px;fill:currentColor}
+input{min-width:0;flex:1;accent-color:var(--mint);cursor:pointer}
+output{font-variant-numeric:tabular-nums;font-size:13px;color:var(--muted)}
+section{display:grid;gap:2px}
+section button{display:grid;gap:12px;grid-template-columns:80px 1fr;text-align:left;align-items:baseline;padding:10px 16px;border-radius:14px}
+section button:is(:hover,[aria-current=true]){background:#ffffff0d}
+section button[aria-current=true]{box-shadow:inset 3px 0 0 currentColor}
+section b{font-size:14px;font-weight:600}
+section span{color:#f7f6f2}
+.atlas{color:var(--peach)}.lumen{color:var(--mint)}.nova{color:var(--violet)}.input{color:var(--muted)}
+aside{border-top:1px solid var(--border);margin-top:22px;padding-top:18px}
+aside p,small{display:block;color:var(--muted);font-size:14px}
+a{color:var(--mint)}
+@media(max-width:600px){main{padding:20px 16px}nav{margin:0 0 12px}.player{padding:12px;gap:9px}.play{width:42px;height:42px}section button{grid-template-columns:54px 1fr;padding:9px 12px;gap:8px}header{font-size:13px}}
+</style>
+</head>
+<body>
+<main>
+<header><strong>Cogitamus</strong><span>Voice lab &nbsp; / &nbsp; Three listeners</span></header>
+<div class="flex">
+<h1>Follow <em>the keys</em></h1>
+<nav aria-label="Reply voice"><button aria-pressed="true" data-mode="natural">Natural</button><button aria-pressed="false" data-mode="fast">Fast</button></nav>
+</div>
+<p>Atlas heard both clues. Lumen heard only the first. Nova came in for the question. Select any line to hear it.</p>
+<audio id="natural" preload="metadata" src="natural.mp3"></audio>
+<audio id="fast" preload="metadata" src="fast.mp3"></audio>
+<div class="player">
+<button class="play" aria-label="Play"><svg viewBox="0 0 24 24"><path d="M6 3L21 12L6 21Z"/></svg></button>
+<input aria-label="Playback position" type="range" min="0" max="100" value="0" step=".01">
+<output>0:00 / 0:20</output>
+</div>
+<section aria-label="Replay transcript">
+<button class="input"><b>Prompt</b><span>My keys are in the green bag.</span></button>
+<button class="atlas"><b>Atlas</b><span>The keys are in the green bag.</span></button>
+<button class="input"><b>Prompt</b><span>Actually, the bag is in the car.</span></button>
+<button class="atlas"><b>Atlas</b><span>The green bag is in the car.</span></button>
+<button class="input"><b>Prompt</b><span>Where are my keys?</span></button>
+<button class="atlas"><b>Atlas</b><span>The keys are in the green bag. The green bag is in the car.</span></button>
+<button class="lumen"><b>Lumen</b><span>The keys are in the green bag.</span></button>
+<button class="nova"><b>Nova</b><span>I don’t know that yet.</span></button>
+</section>
+<aside>
+<p id="measure"></p>
+<small>The prompts are synthetic. The answers came from three independent memories. Pauses were edited for listening. The timing comparison used a separate simulated microphone test with three trials per voice.</small>
+<p id="error" role="alert"></p>
+</aside>
+</main>
+<script>
+const marks={natural:[0,2.107,4.844,7.164,9.88,11.413,15.875,18.003],fast:[0,2.107,4.055,6.375,8.306,9.839,13.212,14.994]}
+const lines=[...document.querySelectorAll('section button')],choices=[...document.querySelectorAll('nav button')]
+const play=document.querySelector('.play'),seek=document.querySelector('input'),elapsed=document.querySelector('output')
+let audio=document.querySelector('audio')
+const time=t=>Math.floor(t/60)+':'+String(Math.floor(t)%60).padStart(2,'0')
+const line=()=>marks[audio.id].findLastIndex(mark=>mark<=audio.currentTime)
+function paint(){
+ const total=audio.duration|| (audio.id==='fast'?16.73:20.45)
+ elapsed.value=time(audio.currentTime)+' / '+time(total)
+ seek.value=100*audio.currentTime/total
+ play.setAttribute('aria-label',audio.paused?'Play':'Pause')
+ play.querySelector('path').setAttribute('d',audio.paused?'M6 3L21 12L6 21Z':'M5 3H10V21H5Z M14 3H19V21H14Z')
+ const current=audio.ended?-1:line()
+ lines.forEach((button,i)=>button.setAttribute('aria-current',i===current))
+}
+function start(){
+ audio.play().catch(e=>{if(e.name!=='AbortError')document.querySelector('#error').textContent='Could not play this recording. Check that both MP3 files are available.'})
+}
+function select(mode){
+ const current=line(),wasPlaying=!audio.paused
+ audio.pause()
+ audio=document.getElementById(mode)
+ audio.currentTime=marks[mode][Math.max(0,current)]
+ choices.forEach(b=>b.setAttribute('aria-pressed',b.dataset.mode===mode))
+ document.querySelector('#measure').textContent=(mode==='natural'?'Kokoro · 1.05 seconds':'eSpeak NG · 320 ms')+' median from detected speech end to scheduled voice onset over private HTTPS.'
+ if(wasPlaying)start()
+ paint()
+}
+for(const a of document.querySelectorAll('audio'))for(const event of ['loadedmetadata','timeupdate','pause','play','ended'])a.addEventListener(event,paint)
+play.onclick=()=>audio.paused?start():audio.pause()
+seek.oninput=()=>{if(audio.duration)audio.currentTime=audio.duration*seek.value/100}
+choices.forEach(b=>b.onclick=()=>select(b.dataset.mode))
+lines.forEach((b,i)=>b.onclick=()=>{audio.currentTime=marks[audio.id][i];start()})
+select('natural')
+</script>
+</body>
+</html>

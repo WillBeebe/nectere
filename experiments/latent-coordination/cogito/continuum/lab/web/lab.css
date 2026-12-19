@@ -58,4 +58,22 @@ body:has(#timing:not([hidden])) #stage{padding-bottom:24px}
 body:has(#timing:not([hidden])) #actions{margin-top:17px}
 #studio{max-width:850px}
 #studio #wav{gap:5px}
+#privacy{margin:12px auto 0;color:var(--muted);font-size:13px;line-height:1.45;text-wrap:balance}
+#chain svg{color:var(--peach)}
+article.speaking{border-color:var(--c);box-shadow:0 0 24px -6px rgba(var(--rgb),.22)}
+article.speaking .sub button{opacity:1}
+#options label{white-space:nowrap}
+@media(max-width:880px){
+ #comparison .belt{display:block}
+ #listeners{display:none}
+ #options{justify-content:space-between}
+ #actions button,#actions .primary{padding-inline:15px}
+}
+@media(max-width:660px){
+ #options{display:grid;grid-template-columns:1fr 1fr;gap:8px 18px}
+ #options label{justify-content:space-between}
+ #options select{width:min(24vw,105px);max-width:none}
+ #actions:has(#chain:not([hidden])){display:grid;grid-template-columns:1fr 1fr;max-width:366px;margin-inline:auto}
+ #privacy{font-size:12px;max-width:380px;margin-top:10px}
+}
 @media(max-width:720px){#studio button,#studio select{font-size:12px;white-space:nowrap;padding:8px 6px}#wav svg{display:none} #actions{min-height:44px} #return{margin-top:6px}footer{font-size:10px}}

@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"slices"
@@ -39,12 +40,49 @@ type speech interface {
 	Speak(string, string) ([]byte, error)
 }
 type lab struct {
+	remote *privateOrigin
 	engine speech
 	online atomic.Bool
 	fast   atomic.Bool
 	mu     sync.Mutex
 	rooms  map[string]*room
 }
+
+// privateOrigin is only for a single Tailscale Serve proxy on this host.
+// Serve removes incoming identity headers and sets the authenticated login.
+// The listener must remain on loopback. Never enable this behind a generic proxy.
+type privateOrigin struct {
+	host, login string
+}
+
+func privateServe(origin, login string) (*privateOrigin, error) {
+	if origin == "" {
+		return nil, nil
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || origin != "https://"+u.Host ||
+		login == "" || strings.TrimSpace(login) != login {
+		return nil, fmt.Errorf("private serving requires a bare HTTPS origin and COGITAMUS_SERVE_LOGIN")
+	}
+	return &privateOrigin{host: u.Host, login: login}, nil
+}
+
+func (l *lab) allowed(r *http.Request, host string) bool {
+	origin := "http://" + host
+	if p := l.remote; p != nil {
+		ids := r.Header.Values("Tailscale-User-Login")
+		if len(ids) != 1 || ids[0] != p.login {
+			return false
+		}
+		host, origin = p.host, "https://"+p.host
+	}
+	from := r.Header.Values("Origin")
+	if r.Host != host || len(from) > 1 || len(from) == 1 && from[0] != origin {
+		return false
+	}
+	return r.Method != http.MethodPost || r.Header.Get("X-Continuum") == "1" && (l.remote == nil || len(from) == 1)
+}
+
 type room struct {
 	mu                sync.Mutex
 	panel             *roundtable.Panel
@@ -263,8 +301,8 @@ func (l *lab) handler(host string) http.Handler {
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Permissions-Policy", "microphone=(self), camera=()")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'")
-		if r.Host != host || (r.Header.Get("Origin") != "" && r.Header.Get("Origin") != "http://"+host) || (r.Method == "POST" && r.Header.Get("X-Continuum") != "1") {
-			http.Error(w, "Local requests only.", 403)
+		if !l.allowed(r, host) {
+			http.Error(w, "Voice lab access denied.", 403)
 			return
 		}
 		mux.ServeHTTP(w, r)
@@ -272,12 +310,17 @@ func (l *lab) handler(host string) http.Handler {
 }
 func main() {
 	port := flag.Uint("port", 8179, "loopback port")
+	origin := flag.String("serve-origin", "", "private HTTPS origin via Tailscale Serve (requires COGITAMUS_SERVE_LOGIN)")
 	flag.Parse()
+	remote, err := privateServe(*origin, os.Getenv("COGITAMUS_SERVE_LOGIN"))
+	if err != nil {
+		log.Fatal(err)
+	}
 	host := fmt.Sprintf("127.0.0.1:%d", *port)
 	e := voice.NewStreaming()
 	defer e.Close()
 	defer quickvoice.Close()
-	l := &lab{engine: e, rooms: map[string]*room{}}
+	l := &lab{remote: remote, engine: e, rooms: map[string]*room{}}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go func() {

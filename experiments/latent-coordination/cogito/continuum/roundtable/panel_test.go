@@ -9,6 +9,19 @@ import (
 	"github.com/WillBeebe/nectere/cogitamus/meaning"
 )
 
+func TestSpokenTopicStaysWithItsListeners(t *testing.T) {
+	p := New()
+	react(t, p, false, "These are the keys", "nova")
+	react(t, p, true, "Those are the keys", "atlas", "lumen")
+	react(t, p, false, "In the red box", "atlas")
+	react(t, p, true, "In the green bag", "atlas", "nova")
+	react(t, p, true, "On the desk", "lumen")
+	r := react(t, p, true, "Where are my keys?", "atlas", "lumen", "nova")
+	if !strings.Contains(r[0].Answer, "green bag") || !strings.Contains(r[1].Answer, "desk") || r[2].Op != "unknown" || r[2].Count != 0 {
+		t.Fatal(r)
+	}
+}
+
 func react(t *testing.T, p *Panel, commit bool, text string, targets ...string) []Reaction {
 	t.Helper()
 	results, err := p.React(text, targets, commit)

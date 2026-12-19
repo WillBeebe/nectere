@@ -31,7 +31,7 @@ var ids = [...]string{"atlas", "lumen", "nova"}
 
 type mind struct {
 	bank    recall.Bank
-	session recall.Session
+	session recall.SpokenSession
 	count   int
 }
 

@@ -1,14 +1,20 @@
 # Cogitamus voice lab
 
+[Listen to both voices](replay/index.html) or open the [natural](replay/natural.mp3) and [fast](replay/fast.mp3) recordings. The offline player lets you switch voices at the current line. It uses the actual answers to synthetic speech, with edited pauses.
+
+Choose **Follow the keys** for a live comparison. Atlas and Lumen hear the first clue. Only Atlas hears that the bag is in the car. Everyone hears the question. After the replies, try asking “How do you know?” to compare the evidence each listener can cite. Choose **Return to my session** for your original panel.
+
 [Open on this Mac](http://127.0.0.1:8179/) and press **Run example**. Atlas hears “My keys are in the green bag.” Lumen hears “My keys are in the red box.” Nova hears neither. All three hear the same question. Their answers are computed live from the audio. The three packaged inputs are synthetic speech, with no recorded responses. The example plays all three replies in sequence unless **Hear** is set to **None**. Use **Return to my session** to recover your own panel.
 
 ## Record a turn
+
+Try “These are my keys.” The selected minds ask where the keys are. Reply “In the green bag.” Then ask “Where are they?” This [spoken turn adapter](../../../../../cogitamus/recall/spoken.go) recognizes a short English introduction and a location fragment on the next turn. The introduction changes the topic without saving a fact. The ordinary parser, reference resolution and Fari policy handle the location. Use distinctive names like “house keys” and “car keys” for two objects. The lab has no camera or pointing input.
 
 Choose listeners using the checks on their cards. Press **Start talking** and wait for the microphone indicator. Say “My keys are in the green bag.” Leave Atlas selected and pause the other two. Say “Actually, the bag is in the car.” Select everyone and ask where the keys are. Try “How do you know?” Watch for tentative answers while speaking. A short prefix can be wrong. Only the recognizer’s final transcript can change the selected memories.
 
 **Pause** controls how much detected silence ends a live microphone turn. Start at 160 ms for quick responses. Increase it for deliberate pauses or corrections. Press **Finish turn** to end early or Escape to cancel. **Hands-free** automatically reopens the microphone after the last spoken reply. A microphone turn ends after at most a minute. Only the first selected mind speaks by default. Play the others individually with their speaker buttons, or choose **All in turn**. The models evaluate in parallel and replies play in order.
 
-**Make audio** generates a synthetic utterance locally with Kokoro. Choose the input voice, edit the sentence, and press **Play & test**. Download the last generated input via **WAV**. **Open clip** accepts a browser-decodable audio file up to 16 MB and 59 seconds. Both paths play the whole input in real time before finishing the turn, so trailing silence in a file counts toward delay. Only sound enters the recognizer. Fast replies use [local formant speech](../quickvoice/README.md), which sounds more robotic than Kokoro.
+**Make audio** generates a synthetic utterance on the lab host with Kokoro. Choose the input voice, edit the sentence, and press **Play & test**. Download the last generated input via **WAV**. **Open clip** accepts a browser-decodable audio file up to 16 MB and 59 seconds. Both paths play the whole input in real time before finishing the turn, so trailing silence in a file counts toward delay. Only sound enters the recognizer. **Voice** selects [formant speech](../quickvoice/README.md) for fast replies or Kokoro for more natural speech.
 
 ## Inspect a turn
 
@@ -19,7 +25,20 @@ Open the session log to inspect successive transcripts and individual answers. *
 - **Final after speech** ends when the browser receives the final reactions. **Voice after speech** ends at the scheduled onset of the first reply, including its leading silence up to the first sample above 1% amplitude. Both start at the last frame marked active by the voice detector. They exclude physical output latency and can miss acoustic or microphone delays.
 - **Card time** covers one worker’s snapshot, intent, grammar and graph operation. The exported `panelUs` includes the parallel work and coordination. Neither includes speech recognition, network, rendering or playback. The export also separates per-packet recognition and round trip timings.
 
-## Local replay
+## Comparing private HTTPS with loopback
+
+The [trial record](replay/observations.json) covers 12 fresh browser sessions. The same Chrome client sent the synthetic green-bag clip through a simulated microphone. All 12 transcripts matched and all three listeners saved the fact in each room. We used a 160 ms pause and recorded the first reply. The browser used a fresh room for each trial, with voices in the order fast, natural, natural, fast, fast, natural on each host.
+
+| Host | Voice | Median final | Median scheduled voice | Scheduled voice range |
+|---|---|---:|---:|---:|
+| Private HTTPS | Fast | 248 ms | 320 ms | 300–391 ms |
+| Loopback | Fast | 256 ms | 288 ms | 252–651 ms |
+| Private HTTPS | Natural | 245 ms | 1,053 ms | 1,038–1,075 ms |
+| Loopback | Natural | 235 ms | 2,380 ms | 1,563–5,023 ms |
+
+One synthetic sentence and three trials per condition cannot establish speed or accuracy for spontaneous speech. The hosts had different hardware and uncontrolled load. Private HTTPS trials ran first. The two recordings in the player come from a separate replay with 280 ms inserted before each reply and 540 ms after each turn. The two statements each include one acknowledgement. The final question includes all three answers.
+
+## Original local replay
 
 A headless Chrome run used the [same synthetic input](web/sample0.wav) on this Mac for every turn. To reproduce the input, use `ffmpeg -i web/sample0.wav -af apad=pad_dur=2 -ar 48000 green.wav`. Start a temporary browser with a simulated microphone and that WAV. In a fresh tab for each turn, use all three listeners and the first spoken reply. The pause order in milliseconds was 160, 320, 640, 320, 640, 160, 640, 160, 320. Repeat with a broader set of real speakers before choosing a production default.
 
@@ -48,4 +67,10 @@ go test -race -count=1 -mod=readonly . ../roundtable ../voice ../quickvoice
 go vet -mod=readonly . ../roundtable ../voice ../quickvoice
 ```
 
-The [streaming adapter](../voice/stream_test.go) also has optional real-model checks using synthesized speech. The browser sends 16 kHz mono PCM16 in 80 ms packets. The service rejects missing or reordered packets. Each new hypothesis is evaluated on a snapshot and discarded. Only the final request can commit.
+The [streaming adapter](../voice/stream_test.go) also has optional real-model checks using synthesized speech. The browser sends 16 kHz mono PCM16 in 80 ms packets and combines queued packets when the network falls behind. The service rejects missing or reordered packets. Each new hypothesis is evaluated on a snapshot and discarded. Only the final request can commit.
+
+## Optional private HTTPS
+
+The default accepts only local requests. For a trusted single-user machine, put Tailscale Serve directly in front of the loopback listener on a dedicated, unused HTTPS port. Set `COGITAMUS_SERVE_LOGIN` to the permitted account login and pass `-serve-origin` with the exact HTTPS origin, including its port and no trailing slash. Private mode requires the Serve identity header on every request and checks the browser origin on writes. It trusts the local machine and depends on Serve replacing client identity headers. Keep the listener on loopback. Never use Funnel or a generic forwarding proxy for this configuration.
+
+For a relocated binary, set `VOICE_PYTHON` to the interpreter, `COGITAMUS` to the speech checkout containing `lab/talk`, `COGITAMUS_VOICE_DIR` to the six verified model files and `COGITO_LIVE_SPEECH` to the absolute path of [live/speech.py](../../live/speech.py). Microphone audio and test clips go to that machine. The browser requests microphone access only when a microphone turn starts.
