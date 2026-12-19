@@ -842,6 +842,7 @@ function mkEl(tagName, id = '', cls = '') {
     set textContent(v) { el._text = String(v ?? ''); },
     setAttribute(k, v) { attrs[k] = String(v); },
     getAttribute(k) { return attrs[k] ?? null; },
+    removeAttribute(k) { delete attrs[k]; },
     addEventListener(ev, fn) { if (!listeners.has(ev)) listeners.set(ev, []); listeners.get(ev).push(fn); },
     removeEventListener(ev, fn) { const arr = listeners.get(ev); if (arr) { const i = arr.indexOf(fn); if (i >= 0) arr.splice(i, 1); } },
     dispatchEvent(e = {}) {

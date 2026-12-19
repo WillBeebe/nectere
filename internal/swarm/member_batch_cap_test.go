@@ -31,13 +31,14 @@ func TestSpawnMemberBatch_CoalescesFlushesOffLock(t *testing.T) {
 	t.Setenv(EnvSQLDriver, "sqlite")
 	t.Setenv(EnvSyncFlush, "")
 
-	h := newTestHarness(t)
+	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
 	f := h.initSwarm("conv-batch-coalesce", "Batch Flush Coalesce", "Verify SpawnMemberBatch and SpawnMembersMixed coalesce flushes off-lock")
 	ls, err := h.mgr.getLiveShallow(f.id)
 	noErr(t, err, "getLiveShallow")
 
-	// Flush init state first, then wrap stateStore to count SaveDirty calls during batch spawns.
-	h.mgr.FlushDirty()
+	// Isolate the batch's own flush. An unrelated background reader can
+	// otherwise make TryLock fail even after the writer released ls.mu.
+	stopSurgeryFixtureBackground(t, h.mgr)
 	ls.mu.Lock()
 	counter := &batchFlushCounterStore{SwarmStateStore: ls.stateStore, ls: ls}
 	ls.stateStore = counter

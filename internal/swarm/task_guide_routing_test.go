@@ -69,9 +69,12 @@ func TestGuideRoutingRejectsWarmImplementation(t *testing.T) {
 func TestGuideRoutingPrefersWorkWithinAllowedQueue(t *testing.T) {
 	f := guideRoutingFixture(t)
 	addGuideWorker(f, "reader", "review-specialist", true)
-	f.task("patch", "Implement handler")
-	f.task("outline", "Plan rollout", roTask)
-	f.task("inspect", "Review patch", roTask)
+	// Hold the cost gate constant. Automatic routing can classify a review
+	// as critical, which would exclude it from this standard worker's queue.
+	standard := func(r *CreateTaskRequest) { r.CostTier = CostTierStandard }
+	f.task("patch", "Implement handler", standard)
+	f.task("outline", "Plan rollout", standard, roTask)
+	f.task("inspect", "Review patch", standard, roTask)
 	ls := f.live()
 	ls.mu.Lock()
 	best := f.mgr.findAutoDispatchTaskForWorkerLocked(ls, ls.aggregate.Member("reader"))

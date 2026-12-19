@@ -16,6 +16,29 @@ func exemplar(goal, role string) Lesson {
 		{"b", "explain", "old conclusion", "old requirements", []string{"a"}},
 	}}
 }
+func TestEquivalentSiblingEdits(t *testing.T) {
+	// Two identical parallel tasks. Replacing either yields the same DAG.
+	const scope, survey, measure, explain = 0, 1, 5, 8
+	draft := graph{N: 4, Role: [maxNodes]uint8{scope, survey, survey, explain}, In: [maxNodes]uint16{0, 1, 1, 6}}
+	a, b := draft, draft
+	a.Role[1], b.Role[2] = measure, measure
+	if !reflect.DeepEqual(a.tokens(), b.tokens()) {
+		t.Fatal("equivalent graphs must accumulate evidence in the same order")
+	}
+	p := forecast{size: 4, links: 4, mass: 1}
+	for _, id := range a.tokens().Arcs {
+		p.arcs[id] = 1
+	}
+	p.nodes[scope*maxNodes], p.nodes[explain*maxNodes] = 1, 1
+	for _, want := range []graph{a, b} {
+		p.nodes[int(want.Role[1])*maxNodes] = .4
+		p.nodes[int(want.Role[2])*maxNodes] = .7
+		if got := p.revise(draft); got != want {
+			t.Fatalf("got %v, want less certain sibling first %v", got, want)
+		}
+	}
+}
+
 func TestNewSubjectLearnsTheCorrectedStructure(t *testing.T) {
 	var answers []string
 	for _, role := range []string{"survey", "measure"} {

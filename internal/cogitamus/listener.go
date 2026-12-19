@@ -54,6 +54,16 @@ func dot(w, x []float32, bias float32) float32 {
 	return bias
 }
 
+// The archived explorer heads were fit to this encoder with fused
+// multiply-adds. Make each step explicit so refits and live reads see
+// the same features even when the compiler does not fuse float32 ops.
+func encoderDot(w, x []float32, bias float32) float32 {
+	for i, v := range w {
+		bias = float32(math.FMA(float64(v), float64(x[i]), float64(bias)))
+	}
+	return bias
+}
+
 // A pair of (x, y, label) triples in the Cogitamus Fari teach vocabulary.
 type lessonPair [2][3]uint16
 
@@ -74,10 +84,10 @@ func (n *network) encode(coord int, examples lessonPair, sum *[24]float32) {
 	x[8] = 1
 	var hidden [32]float32
 	for i, w := range n.Encode1 {
-		hidden[i] = max(0, dot(w[:], x[:], n.Bias1[i]))
+		hidden[i] = max(0, encoderDot(w[:], x[:], n.Bias1[i]))
 	}
 	for i, w := range n.Encode2 {
-		sum[i] += max(0, dot(w[:], hidden[:], n.Bias2[i]))
+		sum[i] += max(0, encoderDot(w[:], hidden[:], n.Bias2[i]))
 	}
 }
 

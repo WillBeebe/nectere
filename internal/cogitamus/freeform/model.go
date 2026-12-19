@@ -131,6 +131,11 @@ func (g graph) tokens() symbols {
 			}
 		}
 	}
+	// Equivalent DAGs can list independent tasks in different orders.
+	// Accumulate their evidence in a canonical order so rounding cannot
+	// decide which proposal wins a tie. Leave the task order untouched.
+	slices.Sort(s.Nodes[:g.N])
+	slices.Sort(s.Arcs)
 	return s
 }
 
@@ -292,6 +297,22 @@ func (p *forecast) condition(f features, g graph) {
 	p.links += w * float64(len(s.Arcs))
 }
 
+// When edits differ only in sibling order, surface the less certain role
+// first for review. Use support for the role appearing at all (occurrence
+// zero). Keep the original tie order for distinct plans.
+func (p *forecast) preferUncertainSibling(a, b graph) bool {
+	x, y := a.tokens(), b.tokens()
+	if x.Nodes != y.Nodes || !slices.Equal(x.Arcs, y.Arcs) {
+		return false
+	}
+	for i := 0; i < a.N; i++ {
+		if a.Role[i] != b.Role[i] {
+			return p.nodes[int(a.Role[i])*maxNodes] < p.nodes[int(b.Role[i])*maxNodes]
+		}
+	}
+	return false
+}
+
 // Two small edit passes let the model recombine evidence from separate
 // teachers. An edit must improve the expected score by a margin and keep
 // every task on a path to the final deliverable.
@@ -302,7 +323,8 @@ func (p *forecast) revise(g graph) graph {
 			if !h.connected() {
 				return
 			}
-			if v := p.value(h, h.tokens()); v > best {
+			v := p.value(h, h.tokens())
+			if v > best || (v == best && next != g && p.preferUncertainSibling(h, next)) {
 				best, next = v, h
 			}
 		}

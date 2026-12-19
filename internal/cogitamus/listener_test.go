@@ -7,6 +7,16 @@ import (
 	"testing"
 )
 
+func TestEncoderDotKeepsProductResidual(t *testing.T) {
+	// Rounding the product to float32 before adding the bias loses the
+	// entire residual on targets without implicit multiply-add fusion.
+	const epsilon = 0x1p-23
+	got := encoderDot([]float32{1 + epsilon}, []float32{1 - epsilon}, -1)
+	if got != -epsilon*epsilon {
+		t.Fatalf("encoder residual = %g, want %g", got, -epsilon*epsilon)
+	}
+}
+
 func TestListenerReference(t *testing.T) {
 	// Reference logits from lessons/export_listener.py, before softmax.
 	for _, tc := range []struct {
