@@ -11,3 +11,9 @@ The primary panel contains 32 synthetic requests written by a separate expert co
 **Development only.** The previous release and the fixed training prior are controls. Use newly corrected graphs from the earlier public free-form panel, independent new teacher demonstrations, and prior public graph references for development. Score the full model with the 44 corrections removed as an ablation. Never use the sealed prompts for fitting, retrieval, choosing parameters, early stopping, or crafting language rules. Check normalized prompts for duplicate training requests. Prior exposure during foundation-model training is unknowable.
 
 **Memory.** Store observed development and sealed comparisons in different, immutable Memoria rooms. Forecasts and predictions are separate artifacts. Never feed sealed evaluation data back into the student. An offline result alone cannot change a user's live routing policy.
+
+## Freeze manifest
+
+The unopened panel's SHA-256 is `9851efecf680d2580f50f498f29be4cfcd52f5244153ba31bc5990c1a2449216`. The 64 demonstrations and 44 corrections are the only teacher inputs to the new fit. Development includes the original 36 reference graphs and eight interleaved training folds. Paired intervals use 5,000 prompt draws with seed 1. The ablation delta is full minus demonstrations alone.
+
+A separate coordinator reviews pairs with remapped IDs and balanced randomized positions. Credit a reference assignment at most once per alternative if the work and acceptance criteria could be retained with only small edits. Prefer the more useful draft overall, allowing ties. Separately, give another coordinator just the same requests and role vocabulary. Measure agreement between that independent decomposition and the original reference to help interpret the scale. Both are descriptive secondary comparisons.

@@ -1,0 +1,47 @@
+fari 4
+
+# Caller-requested counts and missing topics keep their dedicated handling.
+# Acceptance requires a bounded, fully connected graph and an available student.
+choice Route
+    Original
+    Student
+end
+decision choose(reserved: Bool, trained: Bool, connected: Bool, bounded: Bool) -> Route ! {}
+    return match reserved | trained | connected | bounded
+        false | true | true | true -> Student
+        _ | _ | _ | _ -> Original
+    end
+end
+
+# When one role is split into several assignments, preserve its occurrence.
+choice Input
+    Ignore
+    Prerequisite
+    Invalid
+end
+decision resolve(present: Bool, earlier: Bool) -> Input ! {}
+    return match present | earlier
+        false | _ -> Ignore
+        true | true -> Prerequisite
+        true | false -> Invalid
+    end
+end
+
+# Weight of the release draft in the structural forecast. A two-task
+# explanation is weak evidence for a choice between alternatives.
+choice Support
+    Conflict
+    Strong
+    Sequence
+    Moderate
+    Weak
+end
+decision supportFor(conflict: Bool, strong: Bool, sequence: Bool, moderate: Bool) -> Support ! {}
+    return match conflict | strong | sequence | moderate
+        true | _ | _ | _ -> Conflict
+        false | true | _ | _ -> Strong
+        false | false | true | _ -> Sequence
+        false | false | false | true -> Moderate
+        _ | _ | _ | _ -> Weak
+    end
+end

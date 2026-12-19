@@ -1,0 +1,2230 @@
+[
+  {
+    "goal": "I keep missing the 8:10 bus. Would biking the whole way actually save time over taking the train?",
+    "constraints": "Assume a 9 am start and include locking up.",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "scope",
+        "purpose": "Identify endpoints and the morning departure window",
+        "acceptance": "Missing location and arrival assumptions are explicit",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "measure",
+        "purpose": "Estimate door-to-desk cycling time",
+        "acceptance": "Route grade, bike parking and a delay margin count",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "measure",
+        "purpose": "Estimate train commute duration",
+        "acceptance": "Includes station walks, waits and a missed train scenario",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "d",
+        "role": "compare",
+        "purpose": "Weigh typical times and late arrival risk",
+        "acceptance": "Shows when each option gets to work by nine",
+        "depends_on": [
+          "b",
+          "c"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Is a queue worth it here or can the handler keep sending receipts inline? Take a look at the traces.",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "survey",
+        "purpose": "Follow receipt delivery from checkout to acknowledgement",
+        "acceptance": "Maps blocking calls and current retry behavior",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "measure",
+        "purpose": "Quantify receipt delays in supplied traces",
+        "acceptance": "Reports latency percentiles and timeouts with sample size",
+        "depends_on": []
+      },
+      {
+        "id": "c",
+        "role": "design",
+        "purpose": "Outline a durable queued path",
+        "acceptance": "Covers duplicate events and worker failures",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "d",
+        "role": "compare",
+        "purpose": "Assess synchronous and queued delivery",
+        "acceptance": "Recommendation ties observed delays to reliability and operating cost",
+        "depends_on": [
+          "a",
+          "b",
+          "c"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Help me pick between the two rehearsal spaces. The quieter one is twice as far away.",
+    "constraints": "We need wheelchair access, and nobody wants to carry a bass upstairs.",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "validate",
+        "purpose": "Screen each listing for accessible load-in",
+        "acceptance": "Flags unknown entrances, lifts and step-free routes",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "survey",
+        "purpose": "Extract noise restrictions and rehearsal hours",
+        "acceptance": "Separates written rules from subjective noise reports",
+        "depends_on": []
+      },
+      {
+        "id": "c",
+        "role": "compare",
+        "purpose": "Balance travel and sound isolation for viable rooms",
+        "acceptance": "Identifies a preferred space and any checks before booking",
+        "depends_on": [
+          "a",
+          "b"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "We're down to a used laser printer and keeping the copy shop. Where's the break-even point?",
+    "constraints": "About 90 pages a month, mostly black and white.",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "measure",
+        "purpose": "Calculate effective shop cost per page",
+        "acceptance": "Includes order minimums and color mix",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "measure",
+        "purpose": "Estimate printer ownership costs",
+        "acceptance": "Separates purchase price, consumables and likely maintenance",
+        "depends_on": []
+      },
+      {
+        "id": "c",
+        "role": "compare",
+        "purpose": "Solve for crossover volume and payback time",
+        "acceptance": "Reports sensitivity to toner life at 90 pages per month",
+        "depends_on": [
+          "a",
+          "b"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Should our little app bundle the town map or fetch tiles on demand? Folks often open it on the ferry.",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "scope",
+        "purpose": "Establish coverage, zoom levels and offline expectations",
+        "acceptance": "Lists must-work views and unknown connectivity gaps",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "survey",
+        "purpose": "Check available map formats and reuse terms",
+        "acceptance": "Identifies which sources permit offline storage",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "measure",
+        "purpose": "Estimate download size for the required area",
+        "acceptance": "Shows tile count and bytes across plausible zoom ranges",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "d",
+        "role": "compare",
+        "purpose": "Evaluate bundling against live fetching",
+        "acceptance": "Addresses stale maps, first use offline and size limits",
+        "depends_on": [
+          "b",
+          "c"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "My sister says the early train is the obvious choice. Can you sanity check that against driving to the matinee?",
+    "constraints": "Three of us, one railcard, back by 7.",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "survey",
+        "purpose": "Find outbound and return rail options",
+        "acceptance": "Includes theater transfers and railcard eligibility",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "measure",
+        "purpose": "Estimate driving time and shared expenses",
+        "acceptance": "Includes parking, event traffic and walking time",
+        "depends_on": []
+      },
+      {
+        "id": "c",
+        "role": "compare",
+        "purpose": "Compare feasible trips for three",
+        "acceptance": "States cost difference and latest safe departure for each",
+        "depends_on": [
+          "a",
+          "b"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "We could keep the current index or switch to the covering one in the proposal. What would you do, based on these query plans?",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "diagnose",
+        "purpose": "Trace expensive plan nodes to the index choice",
+        "acceptance": "Identifies heap reads and row estimate errors",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "measure",
+        "purpose": "Estimate storage and write amplification",
+        "acceptance": "Uses table size and mutation volume with labeled gaps",
+        "depends_on": []
+      },
+      {
+        "id": "c",
+        "role": "compare",
+        "purpose": "Judge the proposed index across the workload",
+        "acceptance": "Balances read savings and write cost with confidence limits",
+        "depends_on": [
+          "a",
+          "b"
+        ]
+      },
+      {
+        "id": "d",
+        "role": "validate",
+        "purpose": "Check the recommendation on atypical queries",
+        "acceptance": "Calls out filters or sort orders that change the choice",
+        "depends_on": [
+          "c"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Which of these two course syllabi will get me building a simple synth sooner? I know chords but barely code.",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "survey",
+        "purpose": "Locate the first runnable audio project in each course",
+        "acceptance": "Lists prerequisites and preceding exercises",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "compare",
+        "purpose": "Estimate time to an editable synthesizer",
+        "acceptance": "Accounts for programming gaps and hands-on practice",
+        "depends_on": [
+          "a"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "I have to choose a date for the block party from the poll. A high vote count won't help if all the volunteers are busy.",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "scope",
+        "purpose": "Identify staffing needs and possible dates",
+        "acceptance": "Distinguishes essential jobs from extra help",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "measure",
+        "purpose": "Count unique household votes by date",
+        "acceptance": "Handles duplicate votes and tentative responses",
+        "depends_on": []
+      },
+      {
+        "id": "c",
+        "role": "validate",
+        "purpose": "Check volunteer coverage against shifts",
+        "acceptance": "Shows uncovered roles and conflicting commitments",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "d",
+        "role": "compare",
+        "purpose": "Rank staffed dates by turnout",
+        "acceptance": "Names a fallback or explains the smallest staffing gap",
+        "depends_on": [
+          "b",
+          "c"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Do we keep our weekly digest as one long email? A few people want topic-specific editions.",
+    "constraints": "Only use this quarter's survey and read counts.",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "measure",
+        "purpose": "Summarize topic overlap among survey respondents",
+        "acceptance": "Counts multi-topic readers and nonresponses",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "measure",
+        "purpose": "Calculate engagement by section where possible",
+        "acceptance": "Clarifies what the available read counts can establish",
+        "depends_on": []
+      },
+      {
+        "id": "c",
+        "role": "compare",
+        "purpose": "Weigh single and split editions",
+        "acceptance": "Distinguishes evidence for reader preferences from likely effects",
+        "depends_on": [
+          "a",
+          "b"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "I'm tempted by the folding table, but could two narrow desks work better for our craft room?",
+    "constraints": "Use the floor plan and leave the closet usable.",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "scope",
+        "purpose": "Mark usable floor area and door swings",
+        "acceptance": "Plan dimensions include closet clearance",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "design",
+        "purpose": "Lay out the folding table open and stored",
+        "acceptance": "Shows working clearance and storage footprint",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "design",
+        "purpose": "Lay out a pair of narrow desks",
+        "acceptance": "Shows chair space and access to supplies",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "d",
+        "role": "compare",
+        "purpose": "Choose a layout for shared projects",
+        "acceptance": "Compares usable surface and closet access in both layouts",
+        "depends_on": [
+          "b",
+          "c"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Can we stop maintaining a separate command line parser and use the standard library without breaking old scripts?",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "survey",
+        "purpose": "Inventory accepted invocations from docs and fixtures",
+        "acceptance": "Captures aliases, flag order and exit behavior",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "compare",
+        "purpose": "Map existing semantics to built-in parser behavior",
+        "acceptance": "Lists equivalent cases and compatibility gaps",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "design",
+        "purpose": "Sketch the smallest compatibility layer",
+        "acceptance": "Each divergence has a handling rule or explicit blocker",
+        "depends_on": [
+          "b"
+        ]
+      },
+      {
+        "id": "d",
+        "role": "synthesize",
+        "purpose": "Recommend migration or retention",
+        "acceptance": "Explains remaining script risk and maintenance tradeoffs",
+        "depends_on": [
+          "b",
+          "c"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "It's either the monthly pottery pass or drop-ins again. Which makes sense if I travel every third week?",
+    "constraints": "The pass excludes firing. Use the attached price sheet.",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "measure",
+        "purpose": "Work out per-visit and fixed charges",
+        "acceptance": "Includes firing and any clay or shelf fees",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "compare",
+        "purpose": "Find the visit threshold for the pass",
+        "acceptance": "Shows attainable savings with travel and missed sessions",
+        "depends_on": [
+          "a"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "We have three different ways of naming the same event in these specs. Which one should become canonical?",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "survey",
+        "purpose": "Collect event names and consumer references",
+        "acceptance": "Each spelling links to its producers and readers",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "validate",
+        "purpose": "Check whether payloads describe the same occurrence",
+        "acceptance": "Distinguishes lifecycle differences from synonyms",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "compare",
+        "purpose": "Evaluate candidate names against existing usage",
+        "acceptance": "Flags ambiguity and counts consumers affected",
+        "depends_on": [
+          "a",
+          "b"
+        ]
+      },
+      {
+        "id": "d",
+        "role": "design",
+        "purpose": "Outline a transition for old event names",
+        "acceptance": "Specifies alias handling and retirement criteria",
+        "depends_on": [
+          "c"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Would the community garden get more from a second pickup window or an extra delivery route? Look at last month's missed collections.",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "diagnose",
+        "purpose": "Group missed collections by stated cause",
+        "acceptance": "Separates timing issues from transport barriers and unknowns",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "measure",
+        "purpose": "Estimate available volunteer hours and route capacity",
+        "acceptance": "Shows shift and travel limits from the logs",
+        "depends_on": []
+      },
+      {
+        "id": "c",
+        "role": "compare",
+        "purpose": "Estimate additional households served by each option",
+        "acceptance": "Avoids double counting and reports uncertain demand",
+        "depends_on": [
+          "a",
+          "b"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "In the draft report, is the scatterplot doing any more work than the table? I only have room for one.",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "scope",
+        "purpose": "Identify the main claim the display must support",
+        "acceptance": "Names the relevant variables and reader question",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "compare",
+        "purpose": "Test what each display lets a reader see",
+        "acceptance": "Recommends one based on trends, outliers and exact value needs",
+        "depends_on": [
+          "a"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "The exported CSV looks fine until someone opens it in a spreadsheet and half the item codes change. What gives?",
+    "constraints": "Don't touch the source data.",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "survey",
+        "purpose": "Compare raw export rows with the displayed cells",
+        "acceptance": "Shows representative codes before and after opening",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "diagnose",
+        "purpose": "Locate where type conversion occurs",
+        "acceptance": "Checks leading zeros, long integers and date-like strings",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "repair",
+        "purpose": "Describe a lossless import procedure",
+        "acceptance": "Explains how to verify exact codes against the raw export",
+        "depends_on": [
+          "b"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Any clue why the sourdough spreads into a pancake after proofing? Here's my baking log.",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "measure",
+        "purpose": "Normalize dough hydration and proof duration",
+        "acceptance": "Includes starter flour and water plus temperature notes",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "survey",
+        "purpose": "Trace shaping and dough strength cues across bakes",
+        "acceptance": "Identifies folds, slackness and missing observations",
+        "depends_on": []
+      },
+      {
+        "id": "c",
+        "role": "diagnose",
+        "purpose": "Distinguish excess proofing from weak structure",
+        "acceptance": "Ranks causes using the strongest differences across bakes",
+        "depends_on": [
+          "a",
+          "b"
+        ]
+      },
+      {
+        "id": "d",
+        "role": "design",
+        "purpose": "Suggest one controlled change for the next loaf",
+        "acceptance": "Holds other factors fixed and defines a visible success sign",
+        "depends_on": [
+          "c"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Ever since we enabled batching, the dashboard totals jump around just after midnight. Find out if the job is losing rows.",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "scope",
+        "purpose": "Map event time, batch boundaries and chart time zone",
+        "acceptance": "Shows how a row gets assigned to a day",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "measure",
+        "purpose": "Reconcile source and reported counts across midnight",
+        "acceptance": "Tracks unique row IDs and late arrivals by window",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "survey",
+        "purpose": "Inspect retry and watermark rules",
+        "acceptance": "Identifies partial batch and replay behavior",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "d",
+        "role": "diagnose",
+        "purpose": "Determine whether missing totals reflect loss or lag",
+        "acceptance": "Supports conclusion with row examples and unresolved gaps",
+        "depends_on": [
+          "b",
+          "c"
+        ]
+      },
+      {
+        "id": "e",
+        "role": "repair",
+        "purpose": "Propose a correction at the implicated boundary",
+        "acceptance": "Includes a midnight replay case and expected totals",
+        "depends_on": [
+          "d"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "My phone pictures turn sideways in the family album but only the little previews. Where should I look?",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "survey",
+        "purpose": "Trace thumbnail creation and display steps",
+        "acceptance": "Identifies which step reads orientation metadata",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "diagnose",
+        "purpose": "Contrast full image and preview rotation",
+        "acceptance": "Explains how to distinguish stripped tags from double rotation",
+        "depends_on": [
+          "a"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "The new volunteer rota somehow puts Lee on every Saturday. The rules say weekends should rotate.",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "survey",
+        "purpose": "Extract eligibility, exclusions and assignment order",
+        "acceptance": "Shows which volunteers qualify for each Saturday",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "measure",
+        "purpose": "Count Saturday shifts relative to availability",
+        "acceptance": "Compares assignments across eligible volunteers",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "diagnose",
+        "purpose": "Trace repeated selections to a scheduling rule",
+        "acceptance": "Checks tie breaks and whether prior shifts carry forward",
+        "depends_on": [
+          "a",
+          "b"
+        ]
+      },
+      {
+        "id": "d",
+        "role": "repair",
+        "purpose": "Suggest a fair tie break if the pool allows one",
+        "acceptance": "Preserves hard exclusions and gives a sample rotation",
+        "depends_on": [
+          "c"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Our build passes in a clean checkout and fails on the second run. Can you narrow it down from the logs?",
+    "constraints": "No rebuilds or file changes.",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "compare",
+        "purpose": "Find the earliest divergence between run logs",
+        "acceptance": "Separates the first new error from downstream failures",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "survey",
+        "purpose": "Identify generated files and cached inputs",
+        "acceptance": "Maps outputs reused by subsequent build steps",
+        "depends_on": []
+      },
+      {
+        "id": "c",
+        "role": "diagnose",
+        "purpose": "Link persistent state to the repeat failure",
+        "acceptance": "Cites matching paths and distinguishes plausible alternatives",
+        "depends_on": [
+          "a",
+          "b"
+        ]
+      },
+      {
+        "id": "d",
+        "role": "validate",
+        "purpose": "Check the theory against logged step order",
+        "acceptance": "Lists contradictory evidence or a missing observation",
+        "depends_on": [
+          "c"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "How come the music and captions drift apart toward the end of this cut? They line up in the intro.",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "measure",
+        "purpose": "Measure timing offsets at several cue points",
+        "acceptance": "Records elapsed time and caption offset in matching units",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "survey",
+        "purpose": "Check project and export timing metadata",
+        "acceptance": "Notes frame rate conversion and audio sample rates",
+        "depends_on": []
+      },
+      {
+        "id": "c",
+        "role": "diagnose",
+        "purpose": "Test constant drift versus sudden discontinuities",
+        "acceptance": "Matches offset pattern to likely timing causes",
+        "depends_on": [
+          "a",
+          "b"
+        ]
+      },
+      {
+        "id": "d",
+        "role": "repair",
+        "purpose": "Propose a retiming approach for the observed pattern",
+        "acceptance": "Includes end and midpoint sync checks",
+        "depends_on": [
+          "c"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "I'm sure I returned everything. Why does the library export still show four loans against my account?",
+    "constraints": "Use just these two statements.",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "compare",
+        "purpose": "Match loan identifiers to return records",
+        "acceptance": "Lists unmatched items and statement cutoff dates",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "diagnose",
+        "purpose": "Explain each apparently active loan",
+        "acceptance": "Separates timing differences from unresolved records",
+        "depends_on": [
+          "a"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Every second page of the zine has a huge inner margin after printing. Is it my PDF or the duplex setting?",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "measure",
+        "purpose": "Compare PDF page boxes and content offsets by parity",
+        "acceptance": "Reports left and right whitespace on facing pages",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "survey",
+        "purpose": "Read the print preset for binding and scaling options",
+        "acceptance": "Captures flip edge, booklet mode and centering",
+        "depends_on": []
+      },
+      {
+        "id": "c",
+        "role": "diagnose",
+        "purpose": "Locate the source of the alternating gutter",
+        "acceptance": "Connects the physical page pattern to PDF or printer settings",
+        "depends_on": [
+          "a",
+          "b"
+        ]
+      },
+      {
+        "id": "d",
+        "role": "repair",
+        "purpose": "Recommend a minimal layout or preset adjustment",
+        "acceptance": "Gives a two-sheet check for correct binding alignment",
+        "depends_on": [
+          "c"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "The search bar finds cafes but misses café. I thought we fixed accents last month.",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "survey",
+        "purpose": "Trace query normalization and indexing rules",
+        "acceptance": "Lists transformations on both sides of lookup",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "compare",
+        "purpose": "Walk composed and decomposed spelling examples through lookup",
+        "acceptance": "Shows exact points where equivalent spellings diverge",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "diagnose",
+        "purpose": "Distinguish a normalization mismatch from stale indexed text",
+        "acceptance": "Explains which evidence supports each cause",
+        "depends_on": [
+          "b"
+        ]
+      },
+      {
+        "id": "d",
+        "role": "repair",
+        "purpose": "Outline a compatible correction",
+        "acceptance": "Addresses existing records and preserves original display text",
+        "depends_on": [
+          "c"
+        ]
+      },
+      {
+        "id": "e",
+        "role": "validate",
+        "purpose": "Check proposed rules on contrasting word pairs",
+        "acceptance": "Flags unintended matches and expected accent behavior",
+        "depends_on": [
+          "d"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Our tomato starts lean toward the window even with the lamp on. Do the photos tell you why?",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "survey",
+        "purpose": "Identify lean direction, lamp position and shading",
+        "acceptance": "Separates visible features from assumptions about brightness",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "diagnose",
+        "purpose": "Explain uneven light as a possible cause",
+        "acceptance": "Notes other plausible causes and limits of photos",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "design",
+        "purpose": "Suggest a simple comparison using two trays",
+        "acceptance": "Changes one light variable and tracks new growth direction",
+        "depends_on": [
+          "b"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "We're getting duplicate reminder emails. Can you trace one through these logs and suggest how we'd know the fix held?",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "survey",
+        "purpose": "Select a duplicate pair and correlate delivery identifiers",
+        "acceptance": "Links both messages to the intended reminder",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "diagnose",
+        "purpose": "Reconstruct scheduler, retry and delivery events",
+        "acceptance": "Identifies the earliest duplicate operation or evidence gap",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "repair",
+        "purpose": "Propose a repeat-safe delivery rule",
+        "acceptance": "Specifies identity and behavior after uncertain delivery",
+        "depends_on": [
+          "b"
+        ]
+      },
+      {
+        "id": "d",
+        "role": "design",
+        "purpose": "Define regression and monitoring checks",
+        "acceptance": "Covers retries, legitimate repeats and duplicate rate",
+        "depends_on": [
+          "c"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "The survey says 118% of people chose a favorite. Before I send it back, figure out what's going on.",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "scope",
+        "purpose": "Check question wording and response controls",
+        "acceptance": "Establishes whether multiple favorites were allowed",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "measure",
+        "purpose": "Recompute shares from the response sheet",
+        "acceptance": "Shows selections, unique respondents, blanks and denominator",
+        "depends_on": []
+      },
+      {
+        "id": "c",
+        "role": "diagnose",
+        "purpose": "Account for the excess percentage",
+        "acceptance": "Quantifies contributions of overlap, rounding or counting errors",
+        "depends_on": [
+          "a",
+          "b"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "The test suite has slowed to a crawl since Tuesday. Which part would you look at first?",
+    "constraints": "These are archived run reports. Don't run anything.",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "compare",
+        "purpose": "Match before and after jobs by runner and suite",
+        "acceptance": "Identifies comparable runs and workload changes",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "measure",
+        "purpose": "Break elapsed time into setup and test phases",
+        "acceptance": "Ranks phase deltas and accounts for concurrency",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "survey",
+        "purpose": "Review changes around the slowdown",
+        "acceptance": "Maps likely changes to affected jobs",
+        "depends_on": []
+      },
+      {
+        "id": "d",
+        "role": "diagnose",
+        "purpose": "Prioritize the first investigation",
+        "acceptance": "Connects the largest repeatable delay to a testable cause",
+        "depends_on": [
+          "b",
+          "c"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Why do the same four songs keep disappearing from my offline mix when there's plenty of space?",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "survey",
+        "purpose": "Compare missing tracks with retained ones",
+        "acceptance": "Notes format, source, duration and availability flags",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "diagnose",
+        "purpose": "Trace common exclusions in the sync report",
+        "acceptance": "Checks eligibility, transfer errors and storage thresholds",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "explain",
+        "purpose": "Summarize the best-supported reason",
+        "acceptance": "Gives a distinguishing check if the report is inconclusive",
+        "depends_on": [
+          "b"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "My knitting chart leaves me two stitches short by row twelve. Could you work backwards from there?",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "measure",
+        "purpose": "Count increases, decreases and repeats per row",
+        "acceptance": "Lists expected stitch counts through row twelve",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "diagnose",
+        "purpose": "Find the first inconsistent row or repeat",
+        "acceptance": "Explains whether the discrepancy accumulates or appears at once",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "repair",
+        "purpose": "Propose a chart clarification or count adjustment",
+        "acceptance": "Shows how the corrected count fits the next repeat",
+        "depends_on": [
+          "b"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Read this migration proposal like someone who'll be on call during the cutover. What should worry us?",
+    "constraints": "Review only. Focus on downtime and rollback.",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "survey",
+        "purpose": "Map rollout stages and live data writers",
+        "acceptance": "Names the last reversible step and simultaneous versions",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "validate",
+        "purpose": "Trace reads and writes during each transition",
+        "acceptance": "Identifies unavailable paths and risks of mixed versions",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "validate",
+        "purpose": "Walk through rollback after partial completion",
+        "acceptance": "Checks recovery of writes made during cutover",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "d",
+        "role": "synthesize",
+        "purpose": "Prioritize operational review comments",
+        "acceptance": "Each blocker has a scenario, impact and missing safeguard",
+        "depends_on": [
+          "b",
+          "c"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Would a first-time visitor know where to go from this festival map? Highlight anything that needs rethinking.",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "scope",
+        "purpose": "Pick common arrival points and destinations",
+        "acceptance": "Includes entrance, stage, toilets and exit",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "validate",
+        "purpose": "Follow routes using only printed cues",
+        "acceptance": "Records missing turns, confusing symbols and dead ends",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "survey",
+        "purpose": "Inspect legend and label readability",
+        "acceptance": "Identifies ambiguous icons and low contrast at print size",
+        "depends_on": []
+      },
+      {
+        "id": "d",
+        "role": "synthesize",
+        "purpose": "Order fixes by likely visitor confusion",
+        "acceptance": "Gives map locations and concrete edits",
+        "depends_on": [
+          "b",
+          "c"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Sketch a way to let a small team review translations before release. We have no dedicated project manager.",
+    "constraints": "Keep existing file formats.",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "survey",
+        "purpose": "Trace string changes through the current release process",
+        "acceptance": "Identifies files, owners and publication point",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "design",
+        "purpose": "Define reviewer assignment and approval states",
+        "acceptance": "Covers stale approvals and unavailable reviewers",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "design",
+        "purpose": "Specify checks for changed translations",
+        "acceptance": "Handles missing keys, placeholders and fallback text",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "d",
+        "role": "validate",
+        "purpose": "Walk a late translation correction through release",
+        "acceptance": "Shows who acts and what keeps outdated text from shipping",
+        "depends_on": [
+          "b",
+          "c"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Can you give this grant abstract a tough read? I'm worried we promise more than the pilot shows.",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "survey",
+        "purpose": "Pair outcome claims with pilot observations",
+        "acceptance": "Flags unsupported numbers and causal claims",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "validate",
+        "purpose": "Check generalizations against sample and follow-up",
+        "acceptance": "Names population and duration limits for each claim",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "repair",
+        "purpose": "Draft narrower wording where needed",
+        "acceptance": "Keeps the proposed work distinct from demonstrated results",
+        "depends_on": [
+          "b"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Plan a quiet Sunday itinerary for my parents from these museum listings. Dad loves trains and Mum wants a long lunch.",
+    "constraints": "No more than ten minutes walking at a stretch.",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "survey",
+        "purpose": "Find Sunday exhibits and last admission times",
+        "acceptance": "Highlights rail collections and timed tickets",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "survey",
+        "purpose": "Identify lunch options and nearby transit stops",
+        "acceptance": "Notes opening hours, seating and walk distances",
+        "depends_on": []
+      },
+      {
+        "id": "c",
+        "role": "design",
+        "purpose": "Sequence a relaxed visit with a long meal",
+        "acceptance": "Includes travel buffers and an optional early finish",
+        "depends_on": [
+          "a",
+          "b"
+        ]
+      },
+      {
+        "id": "d",
+        "role": "validate",
+        "purpose": "Check each leg against the walking limit",
+        "acceptance": "Flags unverified transfers and any admission conflicts",
+        "depends_on": [
+          "c"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Take a look at this patch for the paginator. I'm mostly worried about a row showing up twice when sorting by price.",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "survey",
+        "purpose": "Trace ordering and cursor construction in the diff",
+        "acceptance": "Identifies all sort keys and cursor fields",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "validate",
+        "purpose": "Simulate a page boundary with equal prices",
+        "acceptance": "Shows exact row order across consecutive pages",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "validate",
+        "purpose": "Check behavior when prices change between reads",
+        "acceptance": "Distinguishes supported guarantees from snapshot assumptions",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "d",
+        "role": "synthesize",
+        "purpose": "Report duplicate or skipped row findings",
+        "acceptance": "Includes minimal examples and relevant diff locations",
+        "depends_on": [
+          "b",
+          "c"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "How could we run a neighborhood tool swap out of one garage for an afternoon? I'd like an actual flow, including leftovers.",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "scope",
+        "purpose": "Estimate space, helpers and item volume",
+        "acceptance": "Records assumptions about capacity and donated items",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "design",
+        "purpose": "Lay out intake, browsing and collection areas",
+        "acceptance": "Shows how people and bulky tools move through the garage",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "design",
+        "purpose": "Set matching and leftover rules",
+        "acceptance": "Covers unclaimed items, consent and closing time",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "d",
+        "role": "synthesize",
+        "purpose": "Build a shift plan from setup through cleanup",
+        "acceptance": "Assigns stations and handoffs for a sample afternoon",
+        "depends_on": [
+          "b",
+          "c"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Does this onboarding guide still make sense now that the settings panel moved?",
+    "constraints": "Check against the screenshots. Don't rewrite the whole guide.",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "compare",
+        "purpose": "Match guide steps to visible navigation labels",
+        "acceptance": "Cites mismatches and unverifiable screens",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "repair",
+        "purpose": "Draft replacements for affected directions",
+        "acceptance": "Preserves working steps and uses exact interface labels",
+        "depends_on": [
+          "a"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "We need a way to pause a long import overnight and pick up again in the morning. Can you draw up a small design?",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "scope",
+        "purpose": "Identify safe interruption points in the import",
+        "acceptance": "Defines completed work, in-flight rows and input identity",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "design",
+        "purpose": "Specify pause and resume state transitions",
+        "acceptance": "Covers cancellation, restart and repeated resume requests",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "design",
+        "purpose": "Define durable checkpoint contents and boundaries",
+        "acceptance": "Links persisted progress to committed rows",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "d",
+        "role": "validate",
+        "purpose": "Replay stops around checkpoint writes on paper",
+        "acceptance": "Checks for skipped or repeated records after restart",
+        "depends_on": [
+          "b",
+          "c"
+        ]
+      },
+      {
+        "id": "e",
+        "role": "synthesize",
+        "purpose": "Summarize the design and unresolved guarantees",
+        "acceptance": "Documents operator controls and failure handling",
+        "depends_on": [
+          "b",
+          "c",
+          "d"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Look over the rehearsal schedule before I share it. I suspect the same piano is booked in two rooms.",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "survey",
+        "purpose": "Extract piano requirements and room assignments",
+        "acceptance": "Maps rehearsal intervals to specific instruments",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "validate",
+        "purpose": "Find overlapping bookings and impossible moves",
+        "acceptance": "Includes move time and cites conflicting slots",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "repair",
+        "purpose": "Suggest minimal schedule changes for conflicts",
+        "acceptance": "Keeps performer availability and room capacity intact",
+        "depends_on": [
+          "b"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Help me think through a library display about local rivers for kids who can't read much yet.",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "design",
+        "purpose": "Choose a visual story from source to sea",
+        "acceptance": "Uses familiar local landmarks and minimal text",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "design",
+        "purpose": "Sketch hands-on stations along the river story",
+        "acceptance": "Each station conveys one idea without written instructions",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "validate",
+        "purpose": "Walk through the display from a child's perspective",
+        "acceptance": "Checks reach, visual cues and independent use",
+        "depends_on": [
+          "b"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Could you review our dashboard mockup for misleading signals? Our team tends to read red as an outage.",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "survey",
+        "purpose": "Catalog colors, legends and alert thresholds",
+        "acceptance": "Lists the condition each red element represents",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "validate",
+        "purpose": "Test visual signals against sample service states",
+        "acceptance": "Flags false alarms and hidden outages",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "design",
+        "purpose": "Suggest clearer labels and noncolor cues",
+        "acceptance": "Separates warnings, missing data and active incidents",
+        "depends_on": [
+          "b"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "We want to stage a short reading of these stories in 40 minutes, transitions included. Can you shape a running order?",
+    "constraints": "Each of the five readers needs a part.",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "measure",
+        "purpose": "Estimate speaking time for each selection",
+        "acceptance": "Uses word counts and a stated range of reading speeds",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "survey",
+        "purpose": "Identify natural excerpt boundaries and voices",
+        "acceptance": "Notes standalone scenes and parts suitable for sharing",
+        "depends_on": []
+      },
+      {
+        "id": "c",
+        "role": "design",
+        "purpose": "Arrange selections and assign readers",
+        "acceptance": "Shows five parts, cuts and transition times",
+        "depends_on": [
+          "a",
+          "b"
+        ]
+      },
+      {
+        "id": "d",
+        "role": "validate",
+        "purpose": "Stress test the running order at a slower pace",
+        "acceptance": "Identifies a backup cut if the reading overruns",
+        "depends_on": [
+          "c"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Is there anything in this new error handling that will make it harder for callers to recover? Leave the code alone.",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "survey",
+        "purpose": "Map changed error returns to caller branches",
+        "acceptance": "Captures wrapped causes and public error types",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "compare",
+        "purpose": "Contrast old and new recovery behavior",
+        "acceptance": "Identifies lost retries, fallback changes and unaffected paths",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "synthesize",
+        "purpose": "Write actionable review notes",
+        "acceptance": "Prioritizes confirmed regressions with caller examples",
+        "depends_on": [
+          "b"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Draft a phased plan to move our photo archive off the old laptop. I need to preserve album order and captions.",
+    "constraints": "No transfers yet.",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "survey",
+        "purpose": "Inventory originals and album metadata sources",
+        "acceptance": "Identifies where captions, edits and ordering live",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "design",
+        "purpose": "Plan a small representative trial export",
+        "acceptance": "Includes shared photos, missing dates and custom album order",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "design",
+        "purpose": "Specify round-trip checks for the trial",
+        "acceptance": "Compares file counts, captions and ordered album membership",
+        "depends_on": [
+          "b"
+        ]
+      },
+      {
+        "id": "d",
+        "role": "design",
+        "purpose": "Stage remaining batches with recovery points",
+        "acceptance": "Defines stop conditions and keeps originals available",
+        "depends_on": [
+          "c"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Can you audit the scoring rubric for our poster contest? Two judges gave opposite scores to the same entry.",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "compare",
+        "purpose": "Align judges' comments with rubric criteria",
+        "acceptance": "Localizes disagreements to specific score bands",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "diagnose",
+        "purpose": "Identify ambiguous anchors or overlapping criteria",
+        "acceptance": "Distinguishes rubric flaws from taste differences",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "repair",
+        "purpose": "Propose revised anchors for contested bands",
+        "acceptance": "Gives observable examples without changing point totals",
+        "depends_on": [
+          "b"
+        ]
+      },
+      {
+        "id": "d",
+        "role": "validate",
+        "purpose": "Reapply proposed anchors to the disputed comments",
+        "acceptance": "Notes remaining room for reasonable disagreement",
+        "depends_on": [
+          "c"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Can you pull together what we actually know about when the old mill closed? These clippings disagree.",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "survey",
+        "purpose": "Extract dates, sources and quoted witnesses",
+        "acceptance": "Distinguishes publication dates from reported events",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "compare",
+        "purpose": "Reconcile accounts by closure milestone",
+        "acceptance": "Separates last production, staff departures and demolition",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "synthesize",
+        "purpose": "Write a short evidence-based chronology",
+        "acceptance": "Attributes disputed dates and leaves genuine gaps open",
+        "depends_on": [
+          "b"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "What fraction of our support backlog has been sitting for over a month? Break it out by team and show me how you counted.",
+    "constraints": "Use the Friday export.",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "scope",
+        "purpose": "Define open tickets and the age cutoff",
+        "acceptance": "Specifies reference date, reopened tickets and month convention",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "measure",
+        "purpose": "Compute aged counts and shares by team",
+        "acceptance": "Shows numerators, denominators and unassigned tickets",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "validate",
+        "purpose": "Reconcile team totals to unique open tickets",
+        "acceptance": "Checks duplicated IDs and missing dates",
+        "depends_on": [
+          "b"
+        ]
+      },
+      {
+        "id": "d",
+        "role": "explain",
+        "purpose": "Describe the calculation and any exclusions",
+        "acceptance": "Includes a worked ticket and limitations",
+        "depends_on": [
+          "b",
+          "c"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "I have to explain to a new hire why a write can succeed and the next read still looks old. Give me a tiny example.",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "explain",
+        "purpose": "Trace a write and a read across two replicas",
+        "acceptance": "Names acknowledgement and replication timing",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "design",
+        "purpose": "Construct a three-event timeline with concrete values",
+        "acceptance": "Shows the returned value before and after catch-up",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "synthesize",
+        "purpose": "Draft the onboarding explanation",
+        "acceptance": "Connects the example to read consistency guarantees",
+        "depends_on": [
+          "a",
+          "b"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Could you turn this messy voice note into a polite message to my downstairs neighbor about the piano lessons?",
+    "constraints": "Just a draft, under 100 words. Offer two time windows.",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "survey",
+        "purpose": "Extract scheduling details and the request",
+        "acceptance": "Finds two offered windows or marks missing times",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "synthesize",
+        "purpose": "Write a friendly note inviting feedback",
+        "acceptance": "Under 100 words with both alternatives and no invented commitments",
+        "depends_on": [
+          "a"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "I'm curious whether our afternoon workshops fill up faster than the morning ones, or just have fewer seats.",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "measure",
+        "purpose": "Calculate capacity and registration pace per session",
+        "acceptance": "Uses elapsed time since booking opened and seat counts",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "scope",
+        "purpose": "Identify comparable sessions and booking periods",
+        "acceptance": "Groups by topic, day and registration window",
+        "depends_on": []
+      },
+      {
+        "id": "c",
+        "role": "compare",
+        "purpose": "Contrast raw signup rates and time to capacity",
+        "acceptance": "Accounts for sessions that never filled",
+        "depends_on": [
+          "a",
+          "b"
+        ]
+      },
+      {
+        "id": "d",
+        "role": "explain",
+        "purpose": "Summarize what the data says about demand",
+        "acceptance": "Separates smaller room effects from faster registration",
+        "depends_on": [
+          "c"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Find out how three local archives describe the same waterfront strike. I'd love a paragraph on whose voices are missing.",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "survey",
+        "purpose": "Locate three archival accounts of the strike",
+        "acceptance": "Records provenance, date and citation for each",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "compare",
+        "purpose": "Map perspectives represented in the accounts",
+        "acceptance": "Distinguishes direct testimony from reported views",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "synthesize",
+        "purpose": "Write a paragraph on gaps in representation",
+        "acceptance": "Supports omissions from the selected accounts and limits the claim",
+        "depends_on": [
+          "b"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "How much space could I get back from exact duplicate videos in this inventory? I'm wary of files with the same name.",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "validate",
+        "purpose": "Check available file identity and size fields",
+        "acceptance": "Flags incomplete records and shared physical files",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "measure",
+        "purpose": "Calculate redundant bytes with one copy retained",
+        "acceptance": "Groups only verified duplicates and excludes shared storage",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "explain",
+        "purpose": "Summarize recoverable space and uncertain matches",
+        "acceptance": "Distinguishes confirmed savings from name-only candidates",
+        "depends_on": [
+          "b"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "These release notes are all ticket numbers. Write something a busy store manager would care about.",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "survey",
+        "purpose": "Identify changes that affect daily store tasks",
+        "acceptance": "Links user-visible behavior to tickets and flags unclear impact",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "synthesize",
+        "purpose": "Draft plain-language notes by store activity",
+        "acceptance": "Leads with required actions and omits internal jargon",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "validate",
+        "purpose": "Check the notes against ticket evidence",
+        "acceptance": "Catches invented benefits, missing caveats and unsupported deadlines",
+        "depends_on": [
+          "a",
+          "b"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Why do the shadows in these two courtyard photos point different ways if both were taken at noon?",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "survey",
+        "purpose": "Extract photo dates, orientation and clock details",
+        "acceptance": "Separates image rotation from compass direction",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "diagnose",
+        "purpose": "Assess seasonal, clock and camera effects",
+        "acceptance": "Identifies plausible explanations and missing location evidence",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "explain",
+        "purpose": "Describe the geometry in everyday terms",
+        "acceptance": "Relates clock noon to the sun's position and photo viewpoint",
+        "depends_on": [
+          "b"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "I want a reading list on community radio history. Can you find a few accessible starting points and one primary source?",
+    "constraints": "Free to read, with a focus on rural stations.",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "survey",
+        "purpose": "Find introductory histories covering rural stations",
+        "acceptance": "Records source scope, author and reading level",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "survey",
+        "purpose": "Locate a firsthand account or station record",
+        "acceptance": "Documents date, location and provenance",
+        "depends_on": []
+      },
+      {
+        "id": "c",
+        "role": "validate",
+        "purpose": "Check full text access and relevance",
+        "acceptance": "Confirms free availability and rural coverage",
+        "depends_on": [
+          "a",
+          "b"
+        ]
+      },
+      {
+        "id": "d",
+        "role": "synthesize",
+        "purpose": "Order the readings for a newcomer",
+        "acceptance": "Annotates each selection and labels the primary source",
+        "depends_on": [
+          "c"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Here are the last six race splits. How consistent was my pace once the first kilometer was out of the way?",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "measure",
+        "purpose": "Convert splits after kilometer one to comparable pace",
+        "acceptance": "Accounts for partial distances and cumulative timestamps",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "measure",
+        "purpose": "Summarize pace spread and trend",
+        "acceptance": "Reports typical pace, range and largest change with units",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "explain",
+        "purpose": "Describe consistency across the retained splits",
+        "acceptance": "Identifies any standout segment and the small sample limit",
+        "depends_on": [
+          "b"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Could you make a one-page handout on recursion for people comfortable with loops? Use nested folders as the example.",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "design",
+        "purpose": "Build a small folder tree and stopping case",
+        "acceptance": "Includes an empty folder and a nested file",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "explain",
+        "purpose": "Trace recursive traversal beside an explicit stack",
+        "acceptance": "Shows matching visits and when calls return",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "synthesize",
+        "purpose": "Draft a one-page teaching handout",
+        "acceptance": "Includes a compact trace and a practice question with answer",
+        "depends_on": [
+          "a",
+          "b"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "I can't tell whether our podcast got louder this season. The platforms report different numbers.",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "survey",
+        "purpose": "Check how each platform defines its audio metrics",
+        "acceptance": "Distinguishes peaks, integrated loudness and normalized playback",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "measure",
+        "purpose": "Compute season summaries for comparable measurements",
+        "acceptance": "Shows units, episode coverage and missing values",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "compare",
+        "purpose": "Evaluate the change across seasons",
+        "acceptance": "Quantifies difference and identifies platform effects",
+        "depends_on": [
+          "b"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Please weave these interview excerpts into a brief exhibit label about the ferry crews. Keep one exact quote.",
+    "constraints": "Maximum 75 words, and don't merge speakers.",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "survey",
+        "purpose": "Select a representative crew quote with context",
+        "acceptance": "Records speaker and exact source passage",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "synthesize",
+        "purpose": "Draft a short label centered on crew experience",
+        "acceptance": "Uses one attributed quotation and stays within 75 words",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "validate",
+        "purpose": "Check quote fidelity and attribution",
+        "acceptance": "Verifies wording, speaker and supporting context",
+        "depends_on": [
+          "a",
+          "b"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Can you dig into whether our town used to have a streetcar line on Pine Street? Old maps call it something else.",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "survey",
+        "purpose": "Trace Pine Street names across historical maps",
+        "acceptance": "Matches intersections and dates to confirm the same corridor",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "survey",
+        "purpose": "Find route maps, timetables or service notices",
+        "acceptance": "Records operating dates and route descriptions",
+        "depends_on": []
+      },
+      {
+        "id": "c",
+        "role": "compare",
+        "purpose": "Align route evidence with the renamed street",
+        "acceptance": "Separates proposed tracks from actual passenger service",
+        "depends_on": [
+          "a",
+          "b"
+        ]
+      },
+      {
+        "id": "d",
+        "role": "synthesize",
+        "purpose": "Give a sourced answer on service along Pine",
+        "acceptance": "States time period, confidence and any conflicting records",
+        "depends_on": [
+          "c"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Give me a short explanation for the team of why our average page load improved while the slowest customers got worse. Include numbers from the report.",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "a",
+        "role": "measure",
+        "purpose": "Extract mean and upper percentile changes",
+        "acceptance": "Matches date ranges, traffic volumes and units",
+        "depends_on": []
+      },
+      {
+        "id": "b",
+        "role": "diagnose",
+        "purpose": "Investigate how the latency distribution shifted",
+        "acceptance": "Checks segment mix and slow requests against the aggregate",
+        "depends_on": [
+          "a"
+        ]
+      },
+      {
+        "id": "c",
+        "role": "explain",
+        "purpose": "Draft a concise team update using report figures",
+        "acceptance": "Explains both trends and labels unverified causes",
+        "depends_on": [
+          "a",
+          "b"
+        ]
+      }
+    ]
+  }
+]
