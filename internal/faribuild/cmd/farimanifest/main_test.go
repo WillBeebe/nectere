@@ -46,9 +46,16 @@ func TestBuildIncludesSharedAndServerSurfaces(t *testing.T) {
 		t.Fatalf("unexpected http_plans: %#v", m.HTTPPlans)
 	}
 	want := []string{
-		"bg_texture", "bg_theme", "icon_pack", "member_filter",
-		"orientation_picker", "scale_picker", "style_picker",
-		"task_links", "task_steps", "theme_picker",
+		"bg_texture", "bg_theme", "classic_scheme", "example_card",
+		"icon_pack", "kpi_strip", "layout_toggle", "member_filter",
+		"orientation_picker", "prompt_tabs", "scale_picker", "sort_bar",
+		"style_picker", "task_links", "task_steps", "theme_picker",
+	}
+	if !slicesContains(m.SharedStylesheets, "fariui/showcase-aurora.css") {
+		t.Errorf("expected fariui/showcase-aurora.css in shared_stylesheets, got %#v", m.SharedStylesheets)
+	}
+	if !slicesContains(m.ThemeSources, "fariui/themes/showcase.fari") {
+		t.Errorf("expected fariui/themes/showcase.fari in theme_sources, got %#v", m.ThemeSources)
 	}
 	for _, name := range want {
 		raw, ok := b.Plans[name]

@@ -45,6 +45,7 @@ generate-fari-ui check-fari-ui:
 	go run ./internal/faribuild/cmd/faricss -faric "$$compiler" $(if $(filter check-fari-ui,$@),-check) -o internal/server/assets/styles.css internal/server/styles; \
 	go run ./internal/faribuild/cmd/faricss -faric "$$compiler" $(if $(filter check-fari-ui,$@),-check) -o internal/server/assets/plan.css internal/server/styles/plan; \
 	go run ./internal/faribuild/cmd/faricss -faric "$$compiler" $(if $(filter check-fari-ui,$@),-check); \
+	go run ./internal/faribuild/cmd/faricss -faric "$$compiler" $(if $(filter check-fari-ui,$@),-check) -o fariui/showcase-aurora.css fariui/themes/showcase.fari; \
 	go run ./internal/faribuild/cmd/farimotion -faric "$$compiler" $(if $(filter check-fari-ui,$@),-check); \
 	go run ./internal/faribuild/cmd/farimanifest $(if $(filter check-fari-ui,$@),-check) -v
 
@@ -61,6 +62,7 @@ sync-fari check-fari:
 	go run ./internal/faribuild/cmd/faricss -faric "$$compiler" $(if $(filter check-fari,$@),-check) -o internal/server/assets/styles.css internal/server/styles; \
 	go run ./internal/faribuild/cmd/faricss -faric "$$compiler" $(if $(filter check-fari,$@),-check) -o internal/server/assets/plan.css internal/server/styles/plan; \
 	go run ./internal/faribuild/cmd/faricss -faric "$$compiler" $(if $(filter check-fari,$@),-check); \
+	go run ./internal/faribuild/cmd/faricss -faric "$$compiler" $(if $(filter check-fari,$@),-check) -o fariui/showcase-aurora.css fariui/themes/showcase.fari; \
 	go run ./internal/faribuild/cmd/farimotion -faric "$$compiler" $(if $(filter check-fari,$@),-check); \
 	go run ./internal/faribuild/cmd/farigen -faric "$$compiler" $(if $(filter check-fari,$@),-check) -v .; \
 	go run ./internal/faribuild/cmd/farimanifest $(if $(filter check-fari,$@),-check) -v; \

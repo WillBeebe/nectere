@@ -1,0 +1,35 @@
+fari 4
+
+choice Scheme
+    Dark
+    Light
+    Auto
+end
+
+choice Intent
+    PickDark
+    PickLight
+    PickAuto
+end
+
+record Model
+    dark : Bool
+    light : Bool
+    auto_scheme : Bool
+end
+
+decision update(state: Scheme, event: Intent) -> Scheme ! {}
+    return match state | event
+        _ | PickDark -> Dark
+        _ | PickLight -> Light
+        _ | PickAuto -> Auto
+    end
+end
+
+export surface classic_scheme(m: Model) emits Intent using update from Dark
+    group(class="segmented", label="Classic color scheme")
+        button(class=classes("seg-btn", flag(m.dark, "active")), label="Dark", text="Dark", pressed=m.dark, activate=PickDark)
+        button(class=classes("seg-btn", flag(m.light, "active")), label="Light", text="Light", pressed=m.light, activate=PickLight)
+        button(class=classes("seg-btn", flag(m.auto_scheme, "active")), label="Auto", text="Auto", pressed=m.auto_scheme, activate=PickAuto)
+    end
+end

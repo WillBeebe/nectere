@@ -1,0 +1,45 @@
+fari 4
+
+choice SortKey
+    Featured
+    Complex
+    Newest
+    Chatter
+    Agents
+end
+
+choice Intent
+    PickFeatured
+    PickComplex
+    PickNewest
+    PickChatter
+    PickAgents
+end
+
+record Model
+    featured : Bool
+    complex : Bool
+    newest : Bool
+    chatter : Bool
+    agents : Bool
+end
+
+decision update(state: SortKey, event: Intent) -> SortKey ! {}
+    return match state | event
+        _ | PickFeatured -> Featured
+        _ | PickComplex -> Complex
+        _ | PickNewest -> Newest
+        _ | PickChatter -> Chatter
+        _ | PickAgents -> Agents
+    end
+end
+
+export surface sort_bar(m: Model) emits Intent using update from Featured
+    group(class="nx-sort-group", label="Sort examples")
+        button(class=classes("nx-sort-btn", flag(m.featured, "active")), label="Featured", text="Featured", pressed=m.featured, activate=PickFeatured)
+        button(class=classes("nx-sort-btn", flag(m.complex, "active")), label="Most Complex", text="Most Complex", pressed=m.complex, activate=PickComplex)
+        button(class=classes("nx-sort-btn", flag(m.newest, "active")), label="Newest", text="Newest", pressed=m.newest, activate=PickNewest)
+        button(class=classes("nx-sort-btn", flag(m.chatter, "active")), label="Most Active", text="Most Active", pressed=m.chatter, activate=PickChatter)
+        button(class=classes("nx-sort-btn", flag(m.agents, "active")), label="Most Agents", text="Most Agents", pressed=m.agents, activate=PickAgents)
+    end
+end

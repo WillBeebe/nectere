@@ -1,0 +1,11 @@
+{
+  "package": "examplecard",
+  "programs": [
+    {
+      "source": "example_card.fari",
+      "target": "go_html",
+      "abi": "fari.html/2",
+      "output": "example_card_gen.go"
+    }
+  ]
+}

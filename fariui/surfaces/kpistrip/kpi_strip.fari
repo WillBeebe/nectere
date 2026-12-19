@@ -1,0 +1,30 @@
+fari 4
+
+record Kpi
+    key : Ascii<1,32>
+    val : Utf8<1,48>
+    caption : Utf8<1,48>
+end
+
+record Model
+    items : Window<Kpi,8>
+end
+
+choice Intent
+    Noop
+end
+
+component kpi_pill(k: Kpi)
+    group(class="nx-pill-kpi", label=k.caption)
+        text(class="nx-pill-kpi-val", value=k.val)
+        text(class="nx-pill-kpi-lbl", value=k.caption)
+    end
+end
+
+export surface kpi_strip(m: Model) emits Intent
+    group(class=classes("examples-kpi-row", "tnum"), label="Archive summary metrics")
+        each k in m.items key k.key
+            use kpi_pill(k)
+        end
+    end
+end

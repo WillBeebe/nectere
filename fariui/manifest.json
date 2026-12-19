@@ -176,6 +176,7 @@
     }
   ],
   "theme_sources": [
+    "fariui/themes/showcase.fari",
     "internal/server/themes/aurora.fari",
     "internal/server/themes/backdrop.fari",
     "internal/server/themes/graph.fari",
@@ -200,6 +201,9 @@
     "internal/server/styles/14_scale.fari",
     "internal/server/styles/plan/plan.fari"
   ],
+  "shared_stylesheets": [
+    "fariui/showcase-aurora.css"
+  ],
   "surfaces": [
     {
       "name": "bg_texture",
@@ -222,6 +226,26 @@
       "role": "shared_control"
     },
     {
+      "name": "classic_scheme",
+      "package": "classicscheme",
+      "go_dir": "fariui/surfaces/classicscheme",
+      "source": "fariui/surfaces/classicscheme/classic_scheme.fari",
+      "abi": "fari.html/2",
+      "contract_sha256": "6369b52ee1fda8130f67119bb072929325e4d16243cf16364884e52042edf407",
+      "source_sha256": "7ca4cc405f2f2f07f1bc884d6a734816a322a25412068f3ce5522082f832e251",
+      "role": "shared_control"
+    },
+    {
+      "name": "example_card",
+      "package": "examplecard",
+      "go_dir": "fariui/surfaces/examplecard",
+      "source": "fariui/surfaces/examplecard/example_card.fari",
+      "abi": "fari.html/2",
+      "contract_sha256": "eff770271fcafc06783549ee63413c401c7edbe3b284c5ecdfcef3b7d2082b40",
+      "source_sha256": "26c0499b1eccaac49c046a6514031340a39b0e41c3eab5fbd29247059f4889ed",
+      "role": "shared_control"
+    },
+    {
       "name": "icon_pack",
       "package": "iconpack",
       "go_dir": "fariui/surfaces/iconpack",
@@ -229,6 +253,26 @@
       "abi": "fari.html/2",
       "contract_sha256": "9189c81d4f931c226c9eef6d1c438d2597cfaf0aef09412e693d0a18a719eeec",
       "source_sha256": "15f23f48904e1a138ed79bbb2719531b16e9605de598b34c5277bad0089fbaab",
+      "role": "shared_control"
+    },
+    {
+      "name": "kpi_strip",
+      "package": "kpistrip",
+      "go_dir": "fariui/surfaces/kpistrip",
+      "source": "fariui/surfaces/kpistrip/kpi_strip.fari",
+      "abi": "fari.html/1",
+      "contract_sha256": "47d47a5b4b98deb62c395380a01055ef041b61ecbb8ae30a8361301fbcc2c9c6",
+      "source_sha256": "e3c3e58b7b658e2312a995feea7b6f2892d5b032e3f9d9946289c0a02c01a380",
+      "role": "shared_control"
+    },
+    {
+      "name": "layout_toggle",
+      "package": "layouttoggle",
+      "go_dir": "fariui/surfaces/layouttoggle",
+      "source": "fariui/surfaces/layouttoggle/layout_toggle.fari",
+      "abi": "fari.html/2",
+      "contract_sha256": "979a7836268278c06c9122275360f2df75bf8323f0b57af74640b60532f68351",
+      "source_sha256": "77d5651904945d67b7927116a075e938d558afb41ee5ce3b38f0d47fe00e7f12",
       "role": "shared_control"
     },
     {
@@ -252,6 +296,16 @@
       "role": "shared_control"
     },
     {
+      "name": "prompt_tabs",
+      "package": "prompttabs",
+      "go_dir": "fariui/surfaces/prompttabs",
+      "source": "fariui/surfaces/prompttabs/prompt_tabs.fari",
+      "abi": "fari.html/2",
+      "contract_sha256": "9860a5931bfaecc4286f9ebc843eefee426654772e6ab96f47d0032901400a6a",
+      "source_sha256": "091920b8aa426675344c16fb34b76638a445ce6048a273670502a7a304f70cee",
+      "role": "shared_control"
+    },
+    {
       "name": "scale_picker",
       "package": "scalepicker",
       "go_dir": "fariui/surfaces/scalepicker",
@@ -259,6 +313,16 @@
       "abi": "fari.html/2",
       "contract_sha256": "f402d3fdfc7cd5727507d549963a7e562782cae2aeb0f6d67e92584cef73e24f",
       "source_sha256": "d7ba67727e681c4b2228822801cec6265b530830d0db2ae3686801d3cd5c59a0",
+      "role": "shared_control"
+    },
+    {
+      "name": "sort_bar",
+      "package": "sortbar",
+      "go_dir": "fariui/surfaces/sortbar",
+      "source": "fariui/surfaces/sortbar/sort_bar.fari",
+      "abi": "fari.html/2",
+      "contract_sha256": "06734ab43ec8ac177aa087d00c7c15257d74d0f89958d5a76f2a1d164c4f885e",
+      "source_sha256": "1d88ffb87acf0654f22ecf0d1ca47de240ec0b4c7e8c38c99e2b42fad8e3133e",
       "role": "shared_control"
     },
     {

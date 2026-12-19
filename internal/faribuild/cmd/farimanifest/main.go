@@ -40,10 +40,11 @@ type Manifest struct {
 	StaticAssets     []string            `json:"static_assets"`
 	ControlPlans     map[string]string   `json:"control_plans"`
 	TaskLinksSurface string              `json:"task_links_surface,omitempty"`
-	HTTPPlans        []HTTPPlan          `json:"http_plans"`
-	ThemeSources     []string            `json:"theme_sources"`
-	StyleSources     []string            `json:"style_sources,omitempty"`
-	Surfaces         []SurfaceEntry      `json:"surfaces"`
+	HTTPPlans         []HTTPPlan          `json:"http_plans"`
+	ThemeSources      []string            `json:"theme_sources"`
+	StyleSources      []string            `json:"style_sources,omitempty"`
+	SharedStylesheets []string            `json:"shared_stylesheets,omitempty"`
+	Surfaces          []SurfaceEntry      `json:"surfaces"`
 }
 
 type HTTPPlan struct {
@@ -301,8 +302,13 @@ func build(root string) (*Manifest, *PlansBundle, error) {
 		}
 	}
 
-	themes := collectFariFiles(root, filepath.Join(root, "internal", "server", "themes"))
+	themes := append(
+		collectFariFiles(root, filepath.Join(root, "internal", "server", "themes")),
+		collectFariFiles(root, filepath.Join(root, "fariui", "themes"))...,
+	)
+	sort.Strings(themes)
 	styles := collectFariFiles(root, filepath.Join(root, "internal", "server", "styles"))
+	sharedCSS := collectCSSFiles(root, filepath.Join(root, "fariui"))
 
 	runtimeMods := []string{}
 	for _, candidate := range []string{"js/03_fari_surface.js", "js/03_fari_application.js"} {
@@ -328,17 +334,18 @@ func build(root string) (*Manifest, *PlansBundle, error) {
 	}
 
 	m := &Manifest{
-		SchemaVersion:    1,
-		RuntimeModules:   runtimeMods,
-		AppJSManifest:    appJS,
-		AppJSChunks:      chunks,
-		StaticAssets:     staticAssets,
-		ControlPlans:     controlPlans,
-		TaskLinksSurface: taskLinksSurface,
-		HTTPPlans:        httpPlans,
-		ThemeSources:     themes,
-		StyleSources:     styles,
-		Surfaces:         surfaces,
+		SchemaVersion:     1,
+		RuntimeModules:    runtimeMods,
+		AppJSManifest:     appJS,
+		AppJSChunks:       chunks,
+		StaticAssets:      staticAssets,
+		ControlPlans:      controlPlans,
+		TaskLinksSurface:  taskLinksSurface,
+		HTTPPlans:         httpPlans,
+		ThemeSources:      themes,
+		StyleSources:      styles,
+		SharedStylesheets: sharedCSS,
+		Surfaces:          surfaces,
 	}
 	return m, bundle, nil
 }
@@ -401,6 +408,24 @@ func collectFariFiles(repoRoot, dir string) []string {
 		}
 		return nil
 	})
+	sort.Strings(out)
+	return out
+}
+
+func collectCSSFiles(repoRoot, dir string) []string {
+	var out []string
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return out
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || filepath.Ext(entry.Name()) != ".css" {
+			continue
+		}
+		if rel, rerr := filepath.Rel(repoRoot, filepath.Join(dir, entry.Name())); rerr == nil {
+			out = append(out, filepath.ToSlash(rel))
+		}
+	}
 	sort.Strings(out)
 	return out
 }

@@ -1,0 +1,104 @@
+fari 4
+
+choice CardState
+    Collapsed
+    Expanded
+end
+
+choice Intent
+    ToggleExpand
+    CopyPrompt
+    OpenGraph
+    OpenTeam
+end
+
+record Model
+    is_card : Bool
+    is_row : Bool
+    title : Utf8<1,160>
+    verified_label : Utf8<1,64>
+    has_verified : Bool
+    badge_label : Utf8<1,32>
+    show_badge : Bool
+    is_child : Bool
+    meta_line : Utf8<1,128>
+    prompt_snippet : Utf8<1,256>
+    can_expand : Bool
+    expanded : Bool
+    copied : Bool
+    has_tasks : Bool
+    percent : Range<0,100>
+    progress_label : Utf8<1,64>
+    dag_label : Utf8<1,96>
+    dag_meta : Utf8<1,96>
+    show_team : Bool
+    compact_copy : Utf8<1,24>
+    row_copy : Utf8<1,32>
+    expand_text : Ascii<1,16>
+end
+
+decision update(state: CardState, event: Intent) -> CardState ! {}
+    return match state | event
+        Collapsed | ToggleExpand -> Expanded
+        Expanded | ToggleExpand -> Collapsed
+        _ | _ -> state
+    end
+end
+
+export surface example_card(m: Model) emits Intent using update from Collapsed
+    group(class="nx-fc-top", label="Example summary")
+        group(class="nx-fc-head", label="Example header")
+            group(class="example-meta-row", label="Run metadata")
+                when m.has_verified
+                    text(class=classes("nx-verified-pill", "tnum"), value=m.verified_label)
+                end
+                when m.show_badge
+                    text(class="nx-status-pill", value=m.badge_label)
+                end
+                when m.is_child
+                    text(class="nx-status-pill", value="sub-swarm")
+                end
+                text(class=classes("nx-fc-meta", "tnum"), value=m.meta_line)
+            end
+            text(class="example-card-title", value=m.title)
+        end
+        when m.is_card
+            button(class=classes("nx-btn-ghost", "nx-btn-xs", "example-card-copy-btn", "nx-fc-copy-icon", flag(m.copied, "is-copied")), label="Copy prompt", title="Copy prompt", text=m.compact_copy, pressed=m.copied, activate=CopyPrompt)
+        end
+    end
+
+    group(class="nx-fc-prompt", label="Triggering prompt")
+        text(class=classes("example-prompt-quote", flag(m.expanded, "is-expanded-hidden")), value=m.prompt_snippet)
+        when m.can_expand
+            button(class="example-expand-btn", label=m.expand_text, text=m.expand_text, pressed=m.expanded, activate=ToggleExpand)
+        end
+    end
+
+    group(class="nx-fc-dag-head", label="Execution graph summary")
+        group(class="example-dag-head", label="Graph dimensions")
+            text(class="example-dag-mono", value=m.dag_label)
+            text(class="tnum", value=m.dag_meta)
+        end
+        when m.has_tasks
+            progress(class="nx-fc-bar", label=m.progress_label, value=m.percent, max=100)
+        end
+    end
+
+    when m.is_card
+        group(class=classes("nx-fc-actions", "example-card-links"), label="Card actions")
+            when m.show_team
+                button(class=classes("nx-fc-link-btn", "example-link-muted"), label="Open team roster", text="Team", activate=OpenTeam)
+            end
+            button(class=classes("nx-fc-link-btn", "nx-fc-link-primary", "example-link-primary", "nx-fc-open-arrow"), label="Open swarm graph", text="Open Graph", activate=OpenGraph)
+        end
+    end
+    when m.is_row
+        group(class=classes("nx-fc-actions", "example-row-actions"), label="Row actions")
+            button(class=classes("nx-btn-primary", "nx-btn-sm", "nx-fc-open-arrow"), label="Open swarm graph", text="Open Graph", activate=OpenGraph)
+            button(class=classes("nx-btn-ghost", "nx-btn-sm", "nx-fc-copy-icon", flag(m.copied, "is-copied")), label="Copy prompt", text=m.row_copy, pressed=m.copied, activate=CopyPrompt)
+            when m.show_team
+                button(class=classes("nx-fc-link-btn", "example-link-muted", "nx-fc-row-team"), label="Open team roster", text="Team", activate=OpenTeam)
+            end
+        end
+    end
+end

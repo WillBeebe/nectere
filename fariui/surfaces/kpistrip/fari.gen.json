@@ -1,0 +1,11 @@
+{
+  "package": "kpistrip",
+  "programs": [
+    {
+      "source": "kpi_strip.fari",
+      "target": "go_html",
+      "abi": "fari.html/1",
+      "output": "kpi_strip_gen.go"
+    }
+  ]
+}
