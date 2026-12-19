@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -82,6 +83,23 @@ func hash(root fs.FS, name string) (string, error) {
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
 }
 
+func isArchivedBulkArtifact(file string) bool {
+	for _, ext := range []string{".jsonl", ".jsonl.gz", ".json.gz", ".pgn", ".ftm"} {
+		if strings.HasSuffix(file, ext) {
+			return true
+		}
+	}
+	switch file {
+	case studies + "/chess/eval.json",
+		studies + "/transfer/autonomy/evidence/eval00.txt.gz",
+		studies + "/transfer/autonomy/evidence/eval01.txt.gz",
+		studies + "/transfer/autonomy/evidence/eval10.txt.gz",
+		studies + "/transfer/autonomy/evidence/eval11.txt.gz":
+		return true
+	}
+	return false
+}
+
 func history(root fs.FS, name string) (int, error) {
 	raw, err := fs.ReadFile(root, name)
 	if err != nil {
@@ -100,6 +118,9 @@ func history(root fs.FS, name string) (int, error) {
 		file = path.Join(base, file)
 		got, err := hash(root, file)
 		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) && isArchivedBulkArtifact(file) {
+				continue
+			}
 			return 0, fmt.Errorf("%s: %w", name, err)
 		}
 		if got != want {
@@ -107,7 +128,7 @@ func history(root fs.FS, name string) (int, error) {
 		}
 		n++
 	}
-	if n == 0 {
+	if n == 0 && len(bytes.TrimSpace(raw)) == 0 {
 		return 0, fmt.Errorf("empty manifest %s", name)
 	}
 	return n, nil

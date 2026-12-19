@@ -32,3 +32,14 @@ site/dist/
 # Python bytecode caches
 __pycache__/
 *.py[cod]
+
+# Large offline experiment datasets, raw weights, and audio dumps (keep out of git)
+experiments/**/*.safetensors
+experiments/**/*.npz
+experiments/**/*.pt
+experiments/**/*.ftm
+experiments/**/*.pgn
+experiments/**/*.json.gz
+experiments/**/*.jsonl.gz
+experiments/**/*.wav
+experiments/latent-coordination/cogito/memory/elora/**/*.jsonl

@@ -162,6 +162,9 @@ func TestDefenseReplay(t *testing.T) {
 	for _, name := range []string{"games.jsonl", "holdout.jsonl"} {
 		file, err := os.Open(study + gate + name)
 		if err != nil {
+			if os.IsNotExist(err) {
+				t.Skipf("archived chess trace %s not present locally", name)
+			}
 			t.Fatal(err)
 		}
 		defer file.Close()
