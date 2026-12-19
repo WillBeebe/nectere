@@ -372,7 +372,7 @@ const makeEl = (id, cls) => {
   return el;
 };
 const dom = {};
-for (const id of ["freshness-btn", "freshness-dot", "freshness-label", "freshness-mesh-badge", "freshness-popover", "freshness-popover-body", "freshness-mesh-section", "freshness-mesh-summary", "freshness-mesh-alert", "freshness-mesh-peers", "btn-popover-refresh-creds", "connection-banner", "connection-banner-text", "btn-refresh-creds", "btn-retry-connection", "mesh-pol-auto", "mesh-pol-prefer", "mesh-pol-local", "mesh-pol-mesh-only"]) {
+for (const id of ["freshness-btn", "freshness-dot", "freshness-label", "freshness-mesh-badge", "freshness-popover", "freshness-popover-body", "freshness-mesh-section", "freshness-mesh-summary", "freshness-mesh-peers", "btn-popover-refresh-creds", "connection-banner", "connection-banner-text", "btn-refresh-creds", "btn-retry-connection", "mesh-pol-auto", "mesh-pol-prefer", "mesh-pol-local", "mesh-pol-mesh-only"]) {
   dom[id] = makeEl(id, "");
 }
 dom["mesh-pol-auto"].dataset.prefMeshPolicy = "auto_resource";

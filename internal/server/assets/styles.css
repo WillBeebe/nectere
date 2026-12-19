@@ -255,7 +255,7 @@ body, .muted-text, .topic-title, .empty-title, .empty-hint, .q-fieldset, .q-prom
 .topic-header, .details-drawer, .blocker-region, .inline-banner, .subtabs, .goal-caption, .goal-expanded, .control-row, .topbar, .disclosure-section, .disclosure-summary {
   flex: 0 0 auto;
 }
-.freshness-btn, .mesh-badge, button, .compact-search, label, .switcher-caret, .goal-inline-btn, .breadcrumb-strip, .crumb-btn, .crumb-current, .crumb-sep, .tree-toggle, .tree-branch-mark, .mesh-summary-head, .mesh-alert, .mesh-peer-label, .mesh-peer-id, .mesh-peer-state, .legend-popover, .popover-head, .menu-prefs-label, .empty-hint, .inline-banner, .q-pager-meta, .q-dot, .q-hint, .q-opt, .q-num, .q-other-input, .q-free-input, .blocker-detail, .blocker-controls input[type="text"], .blocker-validation, .goal-caption, .goal-expanded, .summary-meta, .token-chip, .token-totals, .token-table, .inspector-callout, .kv-grid, .path-chip, .sub-heading, .output-pre, .graph-empty, .gc-btn, .list-group-label, .flat-row-sub, .flat-row-right, .pill, .board-author, .board-time, .member-role, .member-sub-line, .model-select, .disclosure-summary, .disclosure-link, .event-row, .event-detail, .toast, .peers-chip, .peers-drawer-meta, .peer-card-meta, .peers-none-inline, .peer-card-goal, .peers-section-label, .peers-event-head, .peers-event-body, .peers-select, .peers-input, .count-tag {
+.freshness-btn, .mesh-badge, button, .compact-search, label, .switcher-caret, .goal-inline-btn, .breadcrumb-strip, .crumb-btn, .crumb-current, .crumb-sep, .tree-toggle, .tree-branch-mark, .mesh-summary-head, .mesh-peer-label, .mesh-peer-id, .mesh-peer-state, .legend-popover, .popover-head, .menu-prefs-label, .empty-hint, .inline-banner, .q-pager-meta, .q-dot, .q-hint, .q-opt, .q-num, .q-other-input, .q-free-input, .blocker-detail, .blocker-controls input[type="text"], .blocker-validation, .goal-caption, .goal-expanded, .summary-meta, .token-chip, .token-totals, .token-table, .inspector-callout, .kv-grid, .path-chip, .sub-heading, .output-pre, .graph-empty, .gc-btn, .list-group-label, .flat-row-sub, .flat-row-right, .pill, .board-author, .board-time, .member-role, .member-sub-line, .model-select, .disclosure-summary, .disclosure-link, .event-row, .event-detail, .toast, .peers-chip, .peers-drawer-meta, .peer-card-meta, .peers-none-inline, .peer-card-goal, .peers-section-label, .peers-event-head, .peers-event-body, .peers-select, .peers-input, .count-tag {
   font-size: calc(var(--text-xs) * var(--ui-scale));
 }
 body, .btn-icon, select, input[type="text"], input[type="search"], textarea, .blocker-head, .q-prompt, .flat-row-title, .member-name, .modal-body, .inspector-title {
@@ -288,7 +288,7 @@ body, .btn-icon, select, input[type="text"], input[type="search"], textarea, .bl
 .mesh-section, .popover-foot, .menu-prefs-group, .token-table, .disclosure-section, .details-drawer {
   border-top: 1px solid var(--line);
 }
-.segmented, button, select, input[type="text"], input[type="search"], textarea, .compact-search, .title-switcher, .mesh-alert, .mesh-peer-row, .inline-banner, .blocker-card, .q-list, .inspector-callout, .output-pre, .graph-controls, .peers-overlap-item, .peers-event, .peers-select, .peers-input {
+.segmented, button, select, input[type="text"], input[type="search"], textarea, .compact-search, .title-switcher, .mesh-peer-row, .inline-banner, .blocker-card, .q-list, .inspector-callout, .output-pre, .graph-controls, .peers-overlap-item, .peers-event, .peers-select, .peers-input {
   border-radius: var(--radius-sm);
 }
 .seg-btn, .crumb-btn, .tree-toggle, .menu-item, .path-chip, .gc-btn {
@@ -778,15 +778,6 @@ input::placeholder, textarea::placeholder, .peers-input::placeholder {
   background: color-mix(in srgb, var(--plasma-slider-hue) 18%, var(--surface-card));
   border-color: color-mix(in srgb, var(--plasma-slider-hue) 52%, transparent);
   color: var(--ink-fg);
-}
-.mesh-alert {
-  padding: 6px var(--sp-2);
-  border-left: 3px solid var(--warn-hue);
-  background: var(--warn-tint);
-  color: var(--warn-fg);
-  line-height: 1.35;
-  word-break: break-word;
-  flex-shrink: 0;
 }
 .mesh-peers-list {
   flex: 0 1 auto;
@@ -4502,7 +4493,7 @@ html[data-plasma-boost="1"] .el-badge[data-model-tone]:not(.is-gyro) {
 .btn-ok-soft:hover:not(:disabled) {
   background: color-mix(in srgb, var(--ok-hue) 20%, var(--surface-card));
 }
-.inline-banner.err, .mesh-alert.err {
+.inline-banner.err {
   border-left-color: var(--err-hue);
   background: var(--err-tint);
   color: var(--err-fg);

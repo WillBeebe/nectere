@@ -59,10 +59,10 @@ func TestComlinkUI_EmbeddedAssetContracts(t *testing.T) {
 		label, path string
 		wants       []string
 	}{
-		{"index.html", "/", []string{`id="app-topbar"`, `id="freshness-anchor"`, `id="freshness-btn"`, `id="freshness-mesh-badge"`, `id="freshness-popover"`, `id="freshness-mesh-section"`, `id="freshness-mesh-summary"`, `id="freshness-mesh-alert"`, `id="freshness-mesh-peers"`, `id="btn-popover-refresh-creds"`, `id="connection-banner"`, `id="btn-refresh-creds"`, `id="swarm-hero-actions"`, `id="swarm-switcher-bar"`, `id="sw-inspector-head"`, `id="sw-detail-status-pill"`, `id="sw-detail-hmetrics"`}},
+		{"index.html", "/", []string{`id="app-topbar"`, `id="freshness-anchor"`, `id="freshness-btn"`, `id="freshness-mesh-badge"`, `id="freshness-popover"`, `id="freshness-mesh-section"`, `id="freshness-mesh-summary"`, `id="freshness-mesh-peers"`, `id="btn-popover-refresh-creds"`, `id="connection-banner"`, `id="btn-refresh-creds"`, `id="swarm-hero-actions"`, `id="swarm-switcher-bar"`, `id="sw-inspector-head"`, `id="sw-detail-status-pill"`, `id="sw-detail-hmetrics"`}},
 		{"app.js", "/app.js", []string{"/api/mcp/call", "nex_federation_peers", "include_offline", "structuredContent", "refreshFederationPeers", "renderFederationMesh", "computeFederationSummary", "syncConnectionBanner", "isCredentialErrorText", "isPeerDegraded", "isPeerAuthError", "supports_git_ref_remote", "dual_lane_enabled", "dual_lane_active", "rtt_ms", "free_slots", "max_local_workers", "peer_short_id", "host_label", "profile_name", "role_hint", "btn-popover-refresh-creds", "btn-refresh-creds", "requestCredentialRefresh"}},
 		{"preload.js", "/preload.js", []string{"request-credential-refresh"}},
-		{"styles.css", "/styles.css", []string{".mesh-badge", ".freshness-btn .mesh-badge", "#freshness-popover.has-mesh", ".mesh-section", ".mesh-summary", ".mesh-summary-head", ".mesh-summary-caps", ".mesh-alert", ".mesh-peers-list", ".mesh-peer-row", ".mesh-peer-top", ".mesh-peer-label", ".mesh-peer-id", ".mesh-peer-state", ".mesh-peer-meta", ".switcher-triage-bar", ".filter-chip", ".switcher-card-top", ".run-picker-item.is-err", ".stripe-card", ".h-metrics", ".el-badge", ".board-step-bar.is-mini", ".dock-prog-bar", ".dock-prog-seg", ".dock-prog-rail", ".dock-prog-ball", ".dock-task-accent"}},
+		{"styles.css", "/styles.css", []string{".mesh-badge", ".freshness-btn .mesh-badge", "#freshness-popover.has-mesh", ".mesh-section", ".mesh-summary", ".mesh-summary-head", ".mesh-summary-caps", ".mesh-peers-list", ".mesh-peer-row", ".mesh-peer-top", ".mesh-peer-label", ".mesh-peer-id", ".mesh-peer-state", ".mesh-peer-meta", ".switcher-triage-bar", ".filter-chip", ".switcher-card-top", ".run-picker-item.is-err", ".stripe-card", ".h-metrics", ".el-badge", ".board-step-bar.is-mini", ".dock-prog-bar", ".dock-prog-seg", ".dock-prog-rail", ".dock-prog-ball", ".dock-task-accent"}},
 	} {
 		txt := fetchLiveText(t, ts.URL, tc.path)
 		assertContainsAll(t, tc.label, txt, tc.wants...)
@@ -150,7 +150,7 @@ for (const [id, cls] of [
   ['freshness-btn', 'freshness-btn'], ['freshness-dot', 'status-dot muted'], ['freshness-label', 'freshness-label tnum'],
   ['freshness-mesh-badge', 'mesh-badge tnum hidden'], ['freshness-popover', 'popover hidden'],
   ['freshness-popover-body', 'popover-body muted-text'], ['freshness-mesh-section', 'mesh-section hidden'],
-  ['freshness-mesh-summary', 'mesh-summary'], ['freshness-mesh-alert', 'mesh-alert hidden'],
+  ['freshness-mesh-summary', 'mesh-summary'],
   ['freshness-mesh-peers', 'mesh-peers-list'], ['btn-popover-refresh-creds', 'btn-primary btn-sm hidden'],
   ['btn-manual-sync', 'btn-ghost btn-sm'], ['connection-banner', 'inline-banner err hidden'],
   ['connection-banner-text', ''], ['btn-refresh-creds', 'btn-primary btn-sm hidden'], ['btn-retry-connection', 'btn-secondary btn-sm'],
@@ -206,24 +206,20 @@ assertHidden('healthy', 'btn-popover-refresh-creds', 'connection-banner');
 nextFetchHandler = () => mkMesh([{ ...mkAlpha(), supports_git_ref_remote: true }, { peer_number: 'mother00beta000011112222', peer_short_id: 'mother00beta0000', profile_name: 'laptop-edge', online: false, state: 'reconnecting', hello_verified: false, ineligible_reason: 'auth_expired', free_slots: 0, max_local_workers: 8, rtt_ms: 85 }], true, 1);
 await N.refreshFederationPeers(true);
 assert(domIds['freshness-mesh-badge'].textContent === 'Mesh 1/2' && domIds['freshness-mesh-badge'].classList.contains('is-err'), 'degraded badge');
-assertShown('degraded', 'btn-popover-refresh-creds', 'connection-banner', 'btn-refresh-creds');
-domIds['btn-popover-refresh-creds'].dispatchClick(); domIds['btn-refresh-creds'].dispatchClick();
+assertShown('degraded', 'btn-popover-refresh-creds');
+assertHidden('degraded mesh never pops banner', 'connection-banner', 'btn-refresh-creds');
+domIds['btn-popover-refresh-creds'].dispatchClick();
+assert(credRefreshCalls === 1, 'popover refresh call');
+N.ui.setAuthExpired(true);
+assertShown('local auth expiry still shows banner', 'connection-banner', 'btn-refresh-creds');
+domIds['btn-refresh-creds'].dispatchClick();
 assert(credRefreshCalls === 2, '2 refresh calls');
+N.ui.setAuthExpired(false);
 
 nextFetchHandler = () => mkMesh([mkAlpha(), { peer_number: 'mother00gamma00011112222', peer_short_id: 'mother00gamma000', profile_name: 'desk-linux', online: false, state: 'offline', ineligible_reason: 'no_circuit', free_slots: 0, max_local_workers: 8 }], false, 1);
 await N.refreshFederationPeers(true);
-assert(domIds['freshness-mesh-badge'].textContent === 'Mesh 1/2' && domIds['freshness-mesh-badge'].classList.contains('is-warn') && domIds['connection-banner'].classList.contains('warn'), 'offline warn');
-assertShown('offline', 'connection-banner');
-assertHidden('offline hides cred refresh', 'btn-popover-refresh-creds', 'btn-refresh-creds');
-assert(domIds['connection-banner-text'].textContent.includes('Check that remote peers are running and reachable.'), 'generic offline hint');
-assert(domIds['freshness-mesh-alert'].textContent.includes('Check that remote peers are running and reachable.'), 'generic popover hint');
-assert(!/fido2|\bssh\b/i.test(domIds['connection-banner-text'].textContent + ' ' + domIds['freshness-mesh-alert'].textContent), 'no transport-specific cred hint in default UI');
-
-N.state.health = { ls_connected: true, mesh_degraded_hint: 'Check custom VPN session.' };
-N.ui.renderFederationMesh();
-N.ui.syncConnectionBanner();
-assert(domIds['connection-banner-text'].textContent.includes('Check custom VPN session.'), 'overlay banner hint');
-assert(domIds['freshness-mesh-alert'].textContent.includes('Check custom VPN session.'), 'overlay popover hint');
+assert(domIds['freshness-mesh-badge'].textContent === 'Mesh 1/2' && domIds['freshness-mesh-badge'].classList.contains('is-warn'), 'offline warn badge');
+assertHidden('offline hides banner and cred refresh', 'connection-banner', 'btn-popover-refresh-creds', 'btn-refresh-creds');
 
 // Bridge lifecycle states: connecting, reconnecting, unavailable, and credential error in last_error.
 N.state.health = { ls_connected: true };
@@ -239,24 +235,26 @@ assertHidden('connecting hides cred refresh and banner', 'btn-popover-refresh-cr
 
 nextFetchHandler = () => Promise.resolve({ isError: false, structuredContent: { configured: true, bridge_state: 'reconnecting', reconnect_attempt: 3, last_error: 'dial timeout', next_retry_at: '2026-12-15T04:20:00Z', count: 0, eligible_count: 0, peers: [] } });
 await N.refreshFederationPeers(true);
-assertShown('reconnecting', 'freshness-mesh-badge', 'freshness-mesh-section', 'connection-banner');
+assertShown('reconnecting', 'freshness-mesh-badge', 'freshness-mesh-section');
 assert(domIds['freshness-mesh-badge'].textContent.includes('reconnecting') && domIds['freshness-mesh-badge'].classList.contains('is-warn'), 'reconnecting badge');
-assert(domIds['connection-banner'].classList.contains('warn') && domIds['connection-banner-text'].textContent.includes('attempt 3') && domIds['connection-banner-text'].textContent.includes('dial timeout'), 'reconnecting banner: ' + domIds['connection-banner-text'].textContent);
+assert(domIds['freshness-mesh-peers'].innerHTML.includes('Comlink bridge reconnecting') && domIds['freshness-mesh-peers'].innerHTML.includes('attempt 3'), 'reconnecting empty peers text: ' + domIds['freshness-mesh-peers'].innerHTML);
 assert(summary().needsCredRefresh === false, 'non-auth reconnecting does not request cred refresh');
-assertHidden('reconnecting non-auth hides cred refresh', 'btn-popover-refresh-creds', 'btn-refresh-creds');
+assertHidden('reconnecting non-auth hides banner and cred refresh', 'connection-banner', 'btn-popover-refresh-creds', 'btn-refresh-creds');
 
 nextFetchHandler = () => Promise.resolve({ isError: false, structuredContent: { configured: true, bridge_state: 'unavailable', last_error: 'connection refused', count: 0, eligible_count: 0, peers: [] } });
 await N.refreshFederationPeers(true);
-assertShown('unavailable', 'freshness-mesh-badge', 'freshness-mesh-section', 'connection-banner');
+assertShown('unavailable', 'freshness-mesh-badge', 'freshness-mesh-section');
 assert(domIds['freshness-mesh-badge'].textContent.includes('unavailable') && domIds['freshness-mesh-badge'].classList.contains('is-err'), 'unavailable badge');
-assert(domIds['connection-banner'].classList.contains('err') && domIds['connection-banner-text'].textContent.includes('connection refused'), 'unavailable banner: ' + domIds['connection-banner-text'].textContent);
+assert(domIds['freshness-mesh-peers'].innerHTML.includes('Comlink bridge unavailable.'), 'unavailable empty peers text: ' + domIds['freshness-mesh-peers'].innerHTML);
 assert(summary().needsCredRefresh === false, 'non-auth unavailable does not request cred refresh');
+assertHidden('unavailable hides banner', 'connection-banner');
 
 nextFetchHandler = () => Promise.resolve({ isError: false, structuredContent: { configured: true, bridge_state: 'unavailable', last_error: 'auth_err: cert expired at file:///projects/example/key.pem', count: 0, eligible_count: 0, peers: [] } });
 await N.refreshFederationPeers(true);
 assert(summary().needsCredRefresh === true, 'credential error in last_error sets needsCredRefresh');
-assertShown('auth last_error shows cred refresh', 'btn-popover-refresh-creds', 'btn-refresh-creds', 'connection-banner');
-assert(!domIds['connection-banner-text'].textContent.includes('file:///projects/example'), 'last_error paths redacted in banner');
+assertShown('auth last_error shows popover cred refresh', 'btn-popover-refresh-creds');
+assertHidden('auth last_error hides banner', 'connection-banner', 'btn-refresh-creds');
+assert(!domIds['freshness-mesh-badge'].title.includes('file:///projects/example'), 'last_error paths redacted in badge title');
 
 nextFetchHandler = () => Promise.resolve({ isError: false, structuredContent: { configured: false, count: 0, eligible_count: 0, peers: [] } });
 await N.refreshFederationPeers(true);

@@ -117,7 +117,7 @@ rule ".topic-header, .details-drawer, .blocker-region, .inline-banner, .subtabs,
   flex = "0 0 auto"
 end
 
-rule ".freshness-btn, .mesh-badge, button, .compact-search, label, .switcher-caret, .goal-inline-btn, .breadcrumb-strip, .crumb-btn, .crumb-current, .crumb-sep, .tree-toggle, .tree-branch-mark, .mesh-summary-head, .mesh-alert, .mesh-peer-label, .mesh-peer-id, .mesh-peer-state, .legend-popover, .popover-head, .menu-prefs-label, .empty-hint, .inline-banner, .q-pager-meta, .q-dot, .q-hint, .q-opt, .q-num, .q-other-input, .q-free-input, .blocker-detail, .blocker-controls input[type=\"text\"], .blocker-validation, .goal-caption, .goal-expanded, .summary-meta, .token-chip, .token-totals, .token-table, .inspector-callout, .kv-grid, .path-chip, .sub-heading, .output-pre, .graph-empty, .gc-btn, .list-group-label, .flat-row-sub, .flat-row-right, .pill, .board-author, .board-time, .member-role, .member-sub-line, .model-select, .disclosure-summary, .disclosure-link, .event-row, .event-detail, .toast, .peers-chip, .peers-drawer-meta, .peer-card-meta, .peers-none-inline, .peer-card-goal, .peers-section-label, .peers-event-head, .peers-event-body, .peers-select, .peers-input, .count-tag"
+rule ".freshness-btn, .mesh-badge, button, .compact-search, label, .switcher-caret, .goal-inline-btn, .breadcrumb-strip, .crumb-btn, .crumb-current, .crumb-sep, .tree-toggle, .tree-branch-mark, .mesh-summary-head, .mesh-peer-label, .mesh-peer-id, .mesh-peer-state, .legend-popover, .popover-head, .menu-prefs-label, .empty-hint, .inline-banner, .q-pager-meta, .q-dot, .q-hint, .q-opt, .q-num, .q-other-input, .q-free-input, .blocker-detail, .blocker-controls input[type=\"text\"], .blocker-validation, .goal-caption, .goal-expanded, .summary-meta, .token-chip, .token-totals, .token-table, .inspector-callout, .kv-grid, .path-chip, .sub-heading, .output-pre, .graph-empty, .gc-btn, .list-group-label, .flat-row-sub, .flat-row-right, .pill, .board-author, .board-time, .member-role, .member-sub-line, .model-select, .disclosure-summary, .disclosure-link, .event-row, .event-detail, .toast, .peers-chip, .peers-drawer-meta, .peer-card-meta, .peers-none-inline, .peer-card-goal, .peers-section-label, .peers-event-head, .peers-event-body, .peers-select, .peers-input, .count-tag"
   font_size = "calc(var(--text-xs) * var(--ui-scale))"
 end
 
@@ -161,7 +161,7 @@ rule ".mesh-section, .popover-foot, .menu-prefs-group, .token-table, .disclosure
   border_top = "1px solid var(--line)"
 end
 
-rule ".segmented, button, select, input[type=\"text\"], input[type=\"search\"], textarea, .compact-search, .title-switcher, .mesh-alert, .mesh-peer-row, .inline-banner, .blocker-card, .q-list, .inspector-callout, .output-pre, .graph-controls, .peers-overlap-item, .peers-event, .peers-select, .peers-input"
+rule ".segmented, button, select, input[type=\"text\"], input[type=\"search\"], textarea, .compact-search, .title-switcher, .mesh-peer-row, .inline-banner, .blocker-card, .q-list, .inspector-callout, .output-pre, .graph-controls, .peers-overlap-item, .peers-event, .peers-select, .peers-input"
   border_radius = "var(--radius-sm)"
 end
 

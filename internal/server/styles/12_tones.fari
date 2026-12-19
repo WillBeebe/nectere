@@ -29,7 +29,7 @@ rule ".btn-ok-soft:hover:not(:disabled)"
   background = "color-mix(in srgb, var(--ok-hue) 20%, var(--surface-card))"
 end
 
-rule ".inline-banner.err, .mesh-alert.err"
+rule ".inline-banner.err"
   border_left_color = "var(--err-hue)"
   background = "var(--err-tint)"
   color = "var(--err-fg)"

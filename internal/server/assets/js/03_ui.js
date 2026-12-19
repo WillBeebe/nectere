@@ -133,10 +133,6 @@
     };
   }
 
-  function getMeshDegradedHint() {
-    return String(getHealthSlice().data?.mesh_degraded_hint || '').trim();
-  }
-
   function isCredentialErrorText(msg) {
     const text = String(msg || '').trim();
     if (!text) return false;
@@ -265,33 +261,16 @@
     return state === 'connecting' || state === 'reconnecting' || state === 'unavailable';
   }
 
-  function describeMeshDegradation(mesh) {
-    if (mesh.errText) return redactPaths(mesh.errText);
-    if (mesh.lastError) return redactPaths(mesh.lastError);
-    const details = mesh.degradedPeers.slice(0, 2).map((p) => {
-      const name = formatPeerDisplayName(p).primary;
-      const reason = String(p.ineligible_reason || p.state || 'offline').replace(/_/g, ' ').trim();
-      return `${name}: ${reason}`;
-    });
-    if (mesh.degradedPeers.length > 2) {
-      details.push(`+${mesh.degradedPeers.length - 2} more`);
-    }
-    return details.join(', ');
-  }
-
-  function formatBridgeStatusText(mesh, detail, hint) {
+  function formatBridgeStatusText(mesh) {
     if (mesh.bridgeState === 'connecting') return 'Comlink bridge is connecting…';
     if (mesh.bridgeState === 'reconnecting') {
       const parts = [
         mesh.reconnectAttempt > 0 ? `attempt ${mesh.reconnectAttempt}` : '',
-        detail || '',
         mesh.nextRetryAt ? `next retry ${mesh.nextRetryAt}` : '',
       ].filter(Boolean);
       return `Comlink bridge reconnecting${parts.length ? ` (${parts.join(', ')})` : ''}.`;
     }
-    if (mesh.bridgeState === 'unavailable') {
-      return `Comlink bridge unavailable${detail ? ` (${detail})` : ''}.${hint ? ` ${hint}` : ''}`;
-    }
+    if (mesh.bridgeState === 'unavailable') return 'Comlink bridge unavailable.';
     return '';
   }
 
@@ -303,7 +282,6 @@
     if (!banner || !text) return;
 
     const { authExpired, outageMessage } = getHealthSlice();
-    const mesh = computeFederationSummary();
 
     if (authExpired) {
       banner.className = 'inline-banner err';
@@ -316,34 +294,13 @@
     if (outageMessage) {
       banner.className = 'inline-banner err';
       text.textContent = outageMessage;
-      refreshBtn?.classList.toggle('hidden', !(mesh.needsCredRefresh || isCredentialErrorText(outageMessage)));
-      retryBtn?.classList.remove('hidden');
-      banner.classList.remove('hidden');
-      return;
-    }
-    if (mesh.degraded || (!mesh.configured && isCredentialErrorText(mesh.errText))) {
-      const detail = describeMeshDegradation(mesh);
-      const isErr = mesh.hasAuthError || mesh.bridgeState === 'unavailable' || (mesh.totalCount > 0 && mesh.onlineCount === 0);
-      banner.className = isErr ? 'inline-banner err' : 'inline-banner warn';
-      if (mesh.hasAuthError) {
-        text.textContent = detail
-          ? `Comlink mesh credential or circuit auth error (${detail}). Refresh credentials to restore remote peers.`
-          : 'Comlink mesh credential or circuit auth error. Refresh credentials to restore remote peers.';
-      } else if (mesh.bridgeState === 'reconnecting' || mesh.bridgeState === 'unavailable') {
-        const hint = getMeshDegradedHint() || 'Check that remote peers are running and reachable.';
-        text.textContent = formatBridgeStatusText(mesh, detail, hint);
-      } else {
-        const hint = getMeshDegradedHint() || 'Check that remote peers are running and reachable.';
-        text.textContent = detail
-          ? `Comlink mesh degraded: ${mesh.onlineCount}/${mesh.totalCount} peers online (${detail}). ${hint}`
-          : `Comlink mesh degraded: ${mesh.onlineCount}/${mesh.totalCount} peers online. ${hint}`;
-      }
-      refreshBtn?.classList.toggle('hidden', !mesh.needsCredRefresh);
+      refreshBtn?.classList.toggle('hidden', !isCredentialErrorText(outageMessage));
       retryBtn?.classList.remove('hidden');
       banner.classList.remove('hidden');
       return;
     }
     refreshBtn?.classList.add('hidden');
+    retryBtn?.classList.add('hidden');
     banner.className = 'inline-banner err hidden';
   }
 
@@ -373,13 +330,11 @@
   }
 
   function renderFederationMesh() {
-    const { authExpired } = getHealthSlice();
     const mesh = computeFederationSummary();
     const badge = qs('freshness-mesh-badge');
     const popover = qs('freshness-popover');
     const section = qs('freshness-mesh-section');
     const summaryEl = qs('freshness-mesh-summary');
-    const alertEl = qs('freshness-mesh-alert');
     const peersEl = qs('freshness-mesh-peers');
     const popCredBtn = qs('btn-popover-refresh-creds');
 
@@ -396,10 +351,6 @@
       if (section) section.classList.add('hidden');
       if (popover) popover.classList.remove('has-mesh');
       if (summaryEl) clearHtml(summaryEl);
-      if (alertEl) {
-        alertEl.className = 'mesh-alert hidden';
-        alertEl.textContent = '';
-      }
       if (peersEl) clearHtml(peersEl);
       return;
     }
@@ -496,23 +447,6 @@
       bindMeshPolicyControls(summaryEl);
     }
 
-    if (alertEl) {
-      const { authExpired } = getHealthSlice();
-      if (!authExpired && (mesh.errText || mesh.degraded || mesh.isBridgeConnecting)) {
-        const detail = describeMeshDegradation(mesh);
-        const hint = getMeshDegradedHint() || 'Check that remote peers are running and reachable.';
-        alertEl.className = `mesh-alert ${isErr ? 'err' : 'warn'}`;
-        alertEl.textContent = mesh.hasAuthError
-          ? (detail ? `Auth/credential issue (${detail}) — refresh credentials.` : 'Auth/credential issue on Comlink mesh — refresh credentials.')
-          : (hasBridgeState
-            ? formatBridgeStatusText(mesh, detail, hint)
-            : (detail ? `Degraded peers (${detail}) — ${hint}` : `Comlink peers degraded or offline — ${hint}`));
-      } else {
-        alertEl.className = 'mesh-alert hidden';
-        alertEl.textContent = '';
-      }
-    }
-
     if (peersEl) {
       if (popover && popover.classList.contains('hidden')) {
         if (!uiDomKeyCache || uiDomKeyCache.has(peersEl)) clearHtml(peersEl);
@@ -528,7 +462,7 @@
         return (Number(a?.rtt_ms || 0) || 9999) - (Number(b?.rtt_ms || 0) || 9999);
       });
       const nextPeersHtml = !sortedPeers.length
-        ? `<div class="muted-text">${esc(hasBridgeState ? formatBridgeStatusText(mesh, '', '') : 'No federation peers configured in directory yet.')}</div>`
+        ? `<div class="muted-text">${esc(hasBridgeState ? formatBridgeStatusText(mesh) : 'No federation peers configured in directory yet.')}</div>`
         : sortedPeers.map((p) => {
           const online = isPeerOnline(p);
           const peerAuthErr = isPeerAuthError(p);

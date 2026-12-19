@@ -34,7 +34,6 @@ import (
 	"github.com/WillBeebe/nectere/internal/schema"
 	"github.com/WillBeebe/nectere/internal/server/surfaces/tasksteps"
 	"github.com/WillBeebe/nectere/internal/swarm"
-	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
 	"github.com/WillBeebe/nectere/internal/worktree"
 )
 
@@ -1001,9 +1000,6 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	if mode == "steps" || mode == "compare" {
 		payload["fari_ui"] = map[string]string{"mode": mode, "steps_sha256": tasksteps.FariContractSHA256}
-	}
-	if hint := modelprofile.Active().MeshDegradedHint; hint != "" {
-		payload["mesh_degraded_hint"] = hint
 	}
 	if s.cfg.ComlinkStatus != nil {
 		st := s.cfg.ComlinkStatus()

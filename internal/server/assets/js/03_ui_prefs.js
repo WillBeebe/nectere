@@ -817,7 +817,6 @@
         snapKey: meshSnapKey(s.mesh.snap),
         error: s.mesh.error,
         authExpired: s.health.authExpired,
-        meshDegradedHint: s.health.data?.mesh_degraded_hint || '',
         meshPlacementPolicy: s.prefs.meshPlacementPolicy,
         progressStyle: s.prefs.progressStyle,
         graphBgTheme: s.prefs.graphBgTheme,
@@ -844,9 +843,6 @@
       (s) => ({
         authExpired: s.health.authExpired,
         outageMessage: s.health.outageMessage,
-        meshDegradedHint: s.health.data?.mesh_degraded_hint || '',
-        meshSnapKey: meshSnapKey(s.mesh.snap),
-        meshError: s.mesh.error,
       }),
       () => syncConnectionBanner(),
       eq

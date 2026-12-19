@@ -1472,7 +1472,7 @@ for (const id of [
   'members-list', 'members-toolbar', 'mem-filter-text',
   'btn-sw-tokens', 'sw-tokens-popover',
   'freshness-anchor', 'app-topbar', 'connection-banner', 'connection-banner-text',
-  'freshness-mesh-badge', 'freshness-mesh-section', 'freshness-mesh-summary', 'freshness-mesh-alert', 'freshness-mesh-peers',
+  'freshness-mesh-badge', 'freshness-mesh-section', 'freshness-mesh-summary', 'freshness-mesh-peers',
   'freshness-popover', 'btn-popover-refresh-creds', 'outage-banner', 'outage-text', 'last-sync-text',
   'swarm-svg', 'swarm-graph-box', 'swarm-graph-empty',
 ]) ensureEl(id);
