@@ -153,6 +153,7 @@ func evaluate(rows []ff.Lesson) result {
 }
 
 func main() {
+	render := flag.Bool("report", false, "render the held-out report from saved evidence")
 	timing := flag.Bool("time", false, "measure local planner in a fresh process")
 	read := flag.String("blind", "", "optional directory for separate review packets")
 	dev := flag.Bool("dev", false, "use previous public examples for development")
@@ -160,6 +161,10 @@ func main() {
 	flag.Parse()
 	if flag.NArg() != 0 {
 		panic("unexpected arguments")
+	}
+	if *render {
+		report(*out)
+		return
 	}
 	rows := panel(*dev)
 	if *timing {

@@ -199,7 +199,7 @@ footer {padding:18px 0 34px}
   <section class="hero">
     <div>
       <h1>Can a planner <em>learn from edits?</em></h1>
-      <p>A local planner studied 64 demonstrations and 44 corrected drafts. On unfamiliar requests, how closely did its tasks and dependencies match an independent coordinator’s plans?</p>
+      <p>After 64 demonstrations and 44 corrected drafts, Cogitamus could propose work in under a millisecond. On 32 unfamiliar requests, it recovered just 9 of 95 dependencies.</p>
     </div>
     <div class="readout">
       <div class="row spread"><div class="label" id="panel"></div><div id="verdict"></div></div>
@@ -264,7 +264,18 @@ footer {padding:18px 0 34px}
         </table>
       </div>
       <p id="counts" class="small"></p>
+      <p class="small">A second coordinator received only the requests and the role vocabulary. Its score measures agreement between two independent plans. Select “Second coordinator” above to compare them directly.</p>
       <p class="small">The fixed prior uses the training distribution. The model without corrections omits all 44 corrected drafts. The 95% intervals use 5,000 paired bootstrap samples of the requests.</p>
+    </div>
+  </section>
+  <section class="section" id="diagnosis">
+    <div><div class="label">Error analysis</div><h2>Where did the links go?</h2>
+      <p>On @@NONE@@ of 32 requests, the student recovered no direct links. Only @@AVAILABLE@@ of the 95 reference links had both endpoints in its draft under the frozen task alignment.</p>
+    </div>
+    <div>
+      <p><strong>The roles were already different.</strong> The student proposed 25 scoping tasks and just one repair. The coordinator proposed 10 and 6. Rewiring the existing tasks alone would leave most of the gap.</p>
+      <p><strong>The requests also got longer.</strong> Training goals spanned 12–33 words. Every test goal was longer, spanning 43–65 words. All 136 student briefs clipped the quoted request. The signed goal retained the full text.</p>
+      <p class="small">The new requests changed subject, length and complexity together. This panel cannot isolate those effects. In an exploratory check, a separate coordinator shortened the same requests without seeing the answers. The frozen student scored @@SHORT@@ against the original references.</p>
     </div>
   </section>
   <section id="review" class="section" hidden>
@@ -298,13 +309,26 @@ footer {padding:18px 0 34px}
         </table>
       </div>
       <p class="small">Warm runs measure the Go call from goal and constraints to assignments, including IDs and dependencies. They exclude loading, training, storage and scoring. Percentiles use nearest rank.</p>
-      <p class="small" id="signed-note">The separate signed path includes MCP initialization, authentication, signing, readiness and response decoding. Graph checks and proof verification follow the timed call.</p>
+      <p class="small" id="signed-note">The signed path runs on an already started daemon and includes authentication, MCP swarm creation, signing, readiness and response decoding. All 96 calls returned the expected graph and verified successfully. Only 31 finished under 100 ms. Graph checks and proof verification follow the timed call.</p>
+    </div>
+  </section>
+  <section id="families" class="section">
+    <div>
+      <div class="label">Exploratory · Development only</div>
+      <h2>Does a familiar problem help?</h2>
+      <p>We revisited the 44 earlier drafts. Each prediction excluded its own correction. Keeping related examples helped on design requests and hurt on comparisons.</p>
+    </div>
+    <div>
+      <div class="table-wrap" role="region" aria-label="Development results" tabindex="0">
+        <table><thead><tr><th>Requests</th><th>No edits</th><th>Other families</th><th>All other edits</th></tr></thead><tbody id="family-scores"></tbody></table>
+      </div>
+      <p class="small">All fits include 64 demonstrations. The middle column of scores excludes corrections from the current family. The final column includes all 43 remaining corrections. The training sets overlap and differ in size.</p>
     </div>
   </section>
   <section id="method" class="section">
     <div><div class="label">Method &amp; limits</div><h2>What earns credit?</h2></div>
     <div>
-      <p><strong>One independent plan per request.</strong> A separate coordinator wrote synthetic requests and drew each reference from scratch. The planner and evaluation rules were frozen before inspection. Training included earlier public examples alongside the new demonstrations and corrections.</p>
+      <p><strong>One independent plan per request.</strong> A separate coordinator wrote synthetic requests and drew each reference from scratch. The planner and evaluation rules were frozen before inspection. The student fit used only 64 demonstrations and 44 corrected drafts. The earlier 36 graph references were for development.</p>
       <p><strong>Roles and direct links count equally.</strong> Each task can pair with one task of the same role. Purpose word overlap breaks ties without looking at dependencies. Paired tasks share a number in the diagrams. A link matches when its endpoints align in the same direction. An exact graph matches every role and direct link, with no extras.</p>
       <p><strong>The score pools counts across requests.</strong> For roles and links separately, F1 equals twice the number of matches divided by the combined draft and reference counts. The final score averages those two F1 values. The target requires a pooled score of at least 75% and a warm local p95 below 100 ms.</p>
       <p><strong>Other plans can work.</strong> Structural agreement leaves the meaning of each assignment and the quality of its acceptance criteria largely untested. This small panel cannot establish performance on real projects.</p>
@@ -315,6 +339,8 @@ footer {padding:18px 0 34px}
 <noscript>Enable JavaScript to explore this offline report.</noscript>
 <script id="results-data" type="application/json">@@RESULTS@@</script>
 <script id="timing-data" type="application/json">@@TIMING@@</script>
+<script id="families-data" type="application/json">@@FAMILIES@@</script>
+<script id="second-data" type="application/json">@@SECOND@@</script>
 <script id="review-data" type="application/json">@@REVIEW@@</script>
 <script>
 'use strict';
@@ -323,12 +349,19 @@ const data = id => JSON.parse(el(id + '-data').textContent);
 const {summary, cases, ci, delta_ci, correction_delta_ci} = data('results');
 const {local, signed, fit_ms, first_ms} = data('timing');
 const review = data('review');
-const names = {student:'Local student', baseline:'Previous release', prior:'Fixed prior', school:'Without corrections'};
+const second = data('second');
+summary.second = second.summary;
+second.cases.forEach(({tasks, score, alignment},i) => {
+  cases[i].second = tasks;
+  cases[i].scores.second = score;
+  cases[i].alignment.second = alignment;
+});
+const names = {student:'Local student', baseline:'Previous release', prior:'Fixed prior', school:'Without corrections', second:'Second coordinator'};
 const {student, baseline, school} = summary;
 const count = cases.length;
 const pct = x => (100 * x).toFixed((x < .75 && x >= .7495) || (x < .8 && x >= .7995) ? 3 : 1) + '%';
 const points = x => (x > 0 ? '+' : '') + (100 * x).toFixed(1);
-const duration = x => x < 100 && x >= 99.95 ? '<100' : +x.toPrecision(4);
+const duration = x => x < 100 && x >= 99.95 ? '<100' : x.toFixed(x < 1 ? 2 : 1);
 const ms = x => duration(x) + ' ms';
 const number = i => String(i + 1).padStart(2, '0');
 const text = (id, value) => { el(id).textContent = value; };
@@ -359,9 +392,14 @@ function overview() {
   text('limit', 'Goal < 100 ms');
   text('interval', 'Student score · 95% interval ' + ci.map(pct).join(' to ') +
     '. ' + (student.score >= .8 ? 'Reached' : 'Below') + ' the 80% benchmark.');
-  for (const id of ['baseline', 'prior', 'school', 'student']) {
+  for (const id of ['baseline', 'prior', 'school', 'student', 'second']) {
     const m = summary[id];
     tableRow('totals', names[id], [pct(m.role_f1), pct(m.edge_f1), pct(m.score), m.exact + '/' + count], id === 'student');
+  }
+  const families = data('families');
+  for (const [name, group] of Object.entries({...families.by_family, All:families.pooled})) {
+    tableRow('family-scores', name[0].toUpperCase()+name.slice(1)+' · '+group.prompts,
+      ['school_only','leave_one_family_out','leave_one_prompt_out'].map(k => pct(group[k].score)), name === 'All');
   }
   const change = student.score - baseline.score;
   const gap = baseline.score < 1 ? (change < 0 ? ' The remaining gap to 100% grew by ' :
@@ -643,7 +681,7 @@ function showCase(i) {
     brief(append(pair, 'div', null, 'brief'), draft.nodes.find(n => n.key === key), names[model]);
     brief(append(pair, 'div', null, 'brief'), reference.nodes.find(n => n.key === key), 'Reference');
   }
-  ruling(review?.cases[i]);
+  ruling(model === 'student' || model === 'baseline' ? review?.cases[i] : null);
 }
 overview();
 for (const [id, name] of Object.entries(names)) el('model').add(new Option(name, id));

@@ -1,0 +1,251 @@
+{
+  "by_family": {
+    "compare": {
+      "prompts": 8,
+      "school_only": {
+        "role_f1": 0.7301587301587301,
+        "edge_f1": 0.41379310344827586,
+        "score": 0.571975916803503,
+        "exact": 0,
+        "roles": 23,
+        "links": 12,
+        "expected": 32,
+        "predicted": 31,
+        "want_edges": 30,
+        "got_edges": 28
+      },
+      "leave_one_family_out": {
+        "role_f1": 0.7619047619047619,
+        "edge_f1": 0.5423728813559322,
+        "score": 0.652138821630347,
+        "exact": 1,
+        "roles": 24,
+        "links": 16,
+        "expected": 32,
+        "predicted": 31,
+        "want_edges": 30,
+        "got_edges": 29
+      },
+      "leave_one_prompt_out": {
+        "role_f1": 0.7301587301587301,
+        "edge_f1": 0.4482758620689655,
+        "score": 0.5892172961138478,
+        "exact": 0,
+        "roles": 23,
+        "links": 13,
+        "expected": 32,
+        "predicted": 31,
+        "want_edges": 30,
+        "got_edges": 28
+      }
+    },
+    "design": {
+      "prompts": 8,
+      "school_only": {
+        "role_f1": 0.6666666666666666,
+        "edge_f1": 0.08888888888888889,
+        "score": 0.37777777777777777,
+        "exact": 0,
+        "roles": 20,
+        "links": 2,
+        "expected": 30,
+        "predicted": 30,
+        "want_edges": 22,
+        "got_edges": 23
+      },
+      "leave_one_family_out": {
+        "role_f1": 0.6774193548387096,
+        "edge_f1": 0.125,
+        "score": 0.4012096774193548,
+        "exact": 0,
+        "roles": 21,
+        "links": 3,
+        "expected": 30,
+        "predicted": 32,
+        "want_edges": 22,
+        "got_edges": 26
+      },
+      "leave_one_prompt_out": {
+        "role_f1": 0.967741935483871,
+        "edge_f1": 0.6415094339622641,
+        "score": 0.8046256847230675,
+        "exact": 2,
+        "roles": 30,
+        "links": 17,
+        "expected": 30,
+        "predicted": 32,
+        "want_edges": 22,
+        "got_edges": 31
+      }
+    },
+    "research": {
+      "prompts": 8,
+      "school_only": {
+        "role_f1": 0.6349206349206349,
+        "edge_f1": 0.19230769230769232,
+        "score": 0.4136141636141636,
+        "exact": 0,
+        "roles": 20,
+        "links": 5,
+        "expected": 30,
+        "predicted": 33,
+        "want_edges": 22,
+        "got_edges": 30
+      },
+      "leave_one_family_out": {
+        "role_f1": 0.6349206349206349,
+        "edge_f1": 0.23529411764705882,
+        "score": 0.4351073762838469,
+        "exact": 0,
+        "roles": 20,
+        "links": 6,
+        "expected": 30,
+        "predicted": 33,
+        "want_edges": 22,
+        "got_edges": 29
+      },
+      "leave_one_prompt_out": {
+        "role_f1": 0.7619047619047619,
+        "edge_f1": 0.52,
+        "score": 0.6409523809523809,
+        "exact": 1,
+        "roles": 24,
+        "links": 13,
+        "expected": 30,
+        "predicted": 33,
+        "want_edges": 22,
+        "got_edges": 28
+      }
+    },
+    "review": {
+      "prompts": 8,
+      "school_only": {
+        "role_f1": 0.5538461538461539,
+        "edge_f1": 0.2692307692307692,
+        "score": 0.4115384615384615,
+        "exact": 0,
+        "roles": 18,
+        "links": 7,
+        "expected": 31,
+        "predicted": 34,
+        "want_edges": 23,
+        "got_edges": 29
+      },
+      "leave_one_family_out": {
+        "role_f1": 0.5151515151515151,
+        "edge_f1": 0.2222222222222222,
+        "score": 0.3686868686868687,
+        "exact": 0,
+        "roles": 17,
+        "links": 6,
+        "expected": 31,
+        "predicted": 35,
+        "want_edges": 23,
+        "got_edges": 31
+      },
+      "leave_one_prompt_out": {
+        "role_f1": 0.6666666666666666,
+        "edge_f1": 0.4074074074074074,
+        "score": 0.537037037037037,
+        "exact": 1,
+        "roles": 22,
+        "links": 11,
+        "expected": 31,
+        "predicted": 35,
+        "want_edges": 23,
+        "got_edges": 31
+      }
+    },
+    "unrelated": {
+      "prompts": 12,
+      "school_only": {
+        "role_f1": 0.5301204819277109,
+        "edge_f1": 0.34285714285714286,
+        "score": 0.4364888123924269,
+        "exact": 1,
+        "roles": 22,
+        "links": 12,
+        "expected": 33,
+        "predicted": 50,
+        "want_edges": 23,
+        "got_edges": 47
+      },
+      "leave_one_family_out": {
+        "role_f1": 0.627906976744186,
+        "edge_f1": 0.37333333333333335,
+        "score": 0.5006201550387597,
+        "exact": 1,
+        "roles": 27,
+        "links": 14,
+        "expected": 33,
+        "predicted": 53,
+        "want_edges": 23,
+        "got_edges": 52
+      },
+      "leave_one_prompt_out": {
+        "role_f1": 0.6511627906976745,
+        "edge_f1": 0.44155844155844154,
+        "score": 0.546360616128058,
+        "exact": 2,
+        "roles": 28,
+        "links": 17,
+        "expected": 33,
+        "predicted": 53,
+        "want_edges": 23,
+        "got_edges": 54
+      }
+    }
+  },
+  "folds": "All fits include 64 school lessons. Omit all 44 corrections, the target family, or the target prompt. The unrelated group is heterogeneous.",
+  "paired_score_delta_95": {
+    "leave_one_family_out_minus_school": [
+      -0.019668332812662725,
+      0.08763457876903791
+    ],
+    "leave_one_prompt_out_minus_leave_one_family_out": [
+      0.060762030158707514,
+      0.22144514552194977
+    ],
+    "method": "Descriptive paired prompt bootstrap conditional on fitted folds. Training sets overlap and family folds have fewer examples."
+  },
+  "pooled": {
+    "prompts": 44,
+    "school_only": {
+      "role_f1": 0.6167664670658682,
+      "edge_f1": 0.2743682310469314,
+      "score": 0.44556734905639983,
+      "exact": 1,
+      "roles": 103,
+      "links": 38,
+      "expected": 156,
+      "predicted": 178,
+      "want_edges": 120,
+      "got_edges": 157
+    },
+    "leave_one_family_out": {
+      "role_f1": 0.6411764705882353,
+      "edge_f1": 0.313588850174216,
+      "score": 0.4773826603812257,
+      "exact": 2,
+      "roles": 109,
+      "links": 45,
+      "expected": 156,
+      "predicted": 184,
+      "want_edges": 120,
+      "got_edges": 167
+    },
+    "leave_one_prompt_out": {
+      "role_f1": 0.7470588235294118,
+      "edge_f1": 0.4863013698630137,
+      "score": 0.6166800966962127,
+      "exact": 6,
+      "roles": 127,
+      "links": 71,
+      "expected": 156,
+      "predicted": 184,
+      "want_edges": 120,
+      "got_edges": 172
+    }
+  },
+  "scope": "Post-hoc development diagnostic on training data only. Each prediction excludes its own correction."
+}

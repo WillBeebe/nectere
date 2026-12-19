@@ -1,0 +1,1844 @@
+{
+  "summary": {
+    "role_f1": 0.5060240963855421,
+    "edge_f1": 0.11320754716981132,
+    "score": 0.3096158217776767,
+    "exact": 0,
+    "roles": 63,
+    "links": 12,
+    "expected": 119,
+    "predicted": 130,
+    "want_edges": 95,
+    "got_edges": 117
+  },
+  "delta_ci": [
+    -0.01567832023669946,
+    0.09659716166398188
+  ],
+  "shortest": 19,
+  "longest": 31,
+  "cases": [
+    {
+      "tasks": [
+        {
+          "id": "cg_01_survey",
+          "role": "survey",
+          "purpose": "Read only. Map the existing process and where its constraints apply for “Using my drawdown, notes and ruler photos, would a temple address loom two’s tea towel checks curving after washing despite looking straight under…”",
+          "acceptance": "Trace one complete example through the supplied material. Cite the interfaces, users, handoffs and gaps. Limits: I'd happily sacrifice a foot of the remaining warp to settle this.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_02_compare",
+          "role": "compare",
+          "purpose": "Read only. Rank viable alternatives under the stated constraints for “Using my drawdown, notes and ruler photos, would a temple address loom two’s tea towel checks curving after washing despite looking straight under te…”",
+          "acceptance": "Use the same criteria for each option, cite decisive evidence and identify the assumption that would reverse the choice. Limits: I'd happily sacrifice a foot of the remaining warp to settle this.",
+          "depends_on": [
+            "cg_01_survey"
+          ]
+        },
+        {
+          "id": "cg_03_diagnose",
+          "role": "diagnose",
+          "purpose": "Read only. Isolate the earliest cause consistent with the symptoms for “Using my drawdown, notes and ruler photos, would a temple address loom two’s tea towel checks curving after washing despite looking straight under…”",
+          "acceptance": "Rank competing causes against the observed sequence. Give a discriminating check and its expected outcome for each. Limits: I'd happily sacrifice a foot of the remaining warp to settle this.",
+          "depends_on": [
+            "cg_02_compare"
+          ]
+        },
+        {
+          "id": "cg_04_repair",
+          "role": "repair",
+          "purpose": "Read only. Propose the smallest change that addresses the demonstrated cause for “Using my drawdown, notes and ruler photos, would a temple address loom two’s tea towel checks curving after washing despite looking strai…”",
+          "acceptance": "Link each proposed edit to the failing case. Give a regression check, risks and a reversible fallback. Limits: I'd happily sacrifice a foot of the remaining warp to settle this.",
+          "depends_on": [
+            "cg_03_diagnose"
+          ]
+        },
+        {
+          "id": "cg_05_validate",
+          "role": "validate",
+          "purpose": "Read only. Test each requirement against the proposed work for “Using my drawdown, notes and ruler photos, would a temple address loom two’s tea towel checks curving after washing despite looking straight under tension?”",
+          "acceptance": "Give concrete inputs, expected outcomes and failures, including a boundary case. Cite the evidence for each verdict. Limits: I'd happily sacrifice a foot of the remaining warp to settle this.",
+          "depends_on": [
+            "cg_01_survey",
+            "cg_04_repair"
+          ]
+        }
+      ],
+      "score": {
+        "role_f1": 0.4444444444444444,
+        "edge_f1": 0,
+        "score": 0.2222222222222222,
+        "exact": 0,
+        "roles": 2,
+        "links": 0,
+        "expected": 4,
+        "predicted": 5,
+        "want_edges": 3,
+        "got_edges": 5
+      },
+      "alignment": [
+        2,
+        0,
+        3,
+        0,
+        0
+      ]
+    },
+    {
+      "tasks": [
+        {
+          "id": "cg_01_measure",
+          "role": "measure",
+          "purpose": "Read only. Measure the difference between affected and unaffected cases for “Trace the sample language archive export through the importer. What smallest correction separates both Jos and reunites the third speaker’s pa…”",
+          "acceptance": "Compare equivalent periods and populations. Report frequency, size, timing and the first change outside normal variation. Limits: Review only. Old public URLs must remain useful.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_02_survey",
+          "role": "survey",
+          "purpose": "Read only. Reconstruct expected and observed behavior around the first divergence for “Trace the sample language archive export through the importer. What smallest correction separates both Jos and reunites the third spea…”",
+          "acceptance": "Cite the records, sequence of changes, last good example and first bad example. Flag gaps and affected cases. Limits: Review only. Old public URLs must remain useful.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_03_diagnose",
+          "role": "diagnose",
+          "purpose": "Read only. Isolate the earliest cause consistent with the symptoms for “Trace the sample language archive export through the importer. What smallest correction separates both Jos and reunites the third speaker’s pages w…”",
+          "acceptance": "Rank competing causes against the observed sequence. Give a discriminating check and its expected outcome for each. Limits: Review only. Old public URLs must remain useful.",
+          "depends_on": [
+            "cg_01_measure",
+            "cg_02_survey"
+          ]
+        },
+        {
+          "id": "cg_04_repair",
+          "role": "repair",
+          "purpose": "Read only. Propose the smallest change that addresses the demonstrated cause for “Trace the sample language archive export through the importer. What smallest correction separates both Jos and reunites the third speaker…”",
+          "acceptance": "Link each proposed edit to the failing case. Give a regression check, risks and a reversible fallback. Limits: Review only. Old public URLs must remain useful.",
+          "depends_on": [
+            "cg_03_diagnose"
+          ]
+        }
+      ],
+      "score": {
+        "role_f1": 0.75,
+        "edge_f1": 0.3333333333333333,
+        "score": 0.5416666666666666,
+        "exact": 0,
+        "roles": 3,
+        "links": 1,
+        "expected": 4,
+        "predicted": 4,
+        "want_edges": 3,
+        "got_edges": 3
+      },
+      "alignment": [
+        0,
+        2,
+        1,
+        3
+      ]
+    },
+    {
+      "tasks": [
+        {
+          "id": "cg_01_scope",
+          "role": "scope",
+          "purpose": "Read only. Separate the current question from background and settled decisions for “Compare the planetarium and old carpet showroom for our dawn chorus listening party using riders, quotes and plans. Consider free showroo…”",
+          "acceptance": "Identify the deliverable, audience and nonnegotiable limits. Name any missing fact that prevents a decision. Limits: Fifty seated listeners, two wheelchair places among them, four matched playback channel…",
+          "depends_on": null
+        },
+        {
+          "id": "cg_02_survey",
+          "role": "survey",
+          "purpose": "Read only. Check the first option against the stated requirements for “Compare the planetarium and old carpet showroom for our dawn chorus listening party using riders, quotes and plans. Consider free showroom rent if we…”",
+          "acceptance": "Cite primary evidence for availability, exclusions and applicable terms. Mark each requirement satisfied, blocked or unknown. Limits: Fifty seated listeners, two wheelchair places among them, four matched playback channel…",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_03_measure",
+          "role": "measure",
+          "purpose": "Read only. Quantify the first option under matching conditions for “Compare the planetarium and old carpet showroom for our dawn chorus listening party using riders, quotes and plans. Consider free showroom rent if we fin…”",
+          "acceptance": "Show inputs and units, typical and adverse cases and the threshold at which this option fails. Label estimates. Limits: Fifty seated listeners, two wheelchair places among them, four matched playback channel…",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_04_compare",
+          "role": "compare",
+          "purpose": "Read only. Rank viable alternatives under the stated constraints for “Compare the planetarium and old carpet showroom for our dawn chorus listening party using riders, quotes and plans. Consider free showroom rent if we f…”",
+          "acceptance": "Use the same criteria for each option, cite decisive evidence and identify the assumption that would reverse the choice. Limits: Fifty seated listeners, two wheelchair places among them, four matched playback channel…",
+          "depends_on": [
+            "cg_02_survey",
+            "cg_03_measure"
+          ]
+        }
+      ],
+      "score": {
+        "role_f1": 0.5714285714285714,
+        "edge_f1": 0.3333333333333333,
+        "score": 0.45238095238095233,
+        "exact": 0,
+        "roles": 2,
+        "links": 1,
+        "expected": 3,
+        "predicted": 4,
+        "want_edges": 2,
+        "got_edges": 4
+      },
+      "alignment": [
+        0,
+        0,
+        2,
+        3
+      ]
+    },
+    {
+      "tasks": [
+        {
+          "id": "cg_01_explain",
+          "role": "explain",
+          "purpose": "Read only. Write the explanation for the intended reader for “Explain why the cardboard sky dome’s Big Dipper looks backwards inside but correct outside. Show the class how to demonstrate this with one index card.”",
+          "acceptance": "Use one concrete example to connect the mechanism to the result. State the evidence and where the explanation stops.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_02_design",
+          "role": "design",
+          "purpose": "Read only. Lay out a feasible design from inputs through handoff for “Explain why the cardboard sky dome’s Big Dipper looks backwards inside but correct outside. Show the class how to demonstrate this with one index card.”",
+          "acceptance": "Name components, order, operating limits and dependencies. Walk a concrete example through the proposed design.",
+          "depends_on": [
+            "cg_01_explain"
+          ]
+        },
+        {
+          "id": "cg_03_synthesize",
+          "role": "synthesize",
+          "purpose": "Read only. Resolve the original question using the preceding findings for “Explain why the cardboard sky dome’s Big Dipper looks backwards inside but correct outside. Show the class how to demonstrate this with one inde…”",
+          "acceptance": "Give the answer, decisive evidence, unresolved uncertainty and the smallest next action that could change the decision.",
+          "depends_on": [
+            "cg_01_explain",
+            "cg_02_design"
+          ]
+        }
+      ],
+      "score": {
+        "role_f1": 0.4,
+        "edge_f1": 0,
+        "score": 0.2,
+        "exact": 0,
+        "roles": 1,
+        "links": 0,
+        "expected": 2,
+        "predicted": 3,
+        "want_edges": 1,
+        "got_edges": 3
+      },
+      "alignment": [
+        2,
+        0,
+        0
+      ]
+    },
+    {
+      "tasks": [
+        {
+          "id": "cg_01_survey",
+          "role": "survey",
+          "purpose": "Read only. Check the first option against the stated requirements for “Review the tide decoder and plotter. How can empty CSV cells show gaps at 06:00 instead of connecting lines and 0.00 tooltips while preserving genuine…”",
+          "acceptance": "Cite primary evidence for availability, exclusions and applicable terms. Mark each requirement satisfied, blocked or unknown. Limits: We can't change the feed contract.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_02_measure",
+          "role": "measure",
+          "purpose": "Read only. Quantify the first option under matching conditions for “Review the tide decoder and plotter. How can empty CSV cells show gaps at 06:00 instead of connecting lines and 0.00 tooltips while preserving genuine ze…”",
+          "acceptance": "Show inputs and units, typical and adverse cases and the threshold at which this option fails. Label estimates. Limits: We can't change the feed contract.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_03_compare",
+          "role": "compare",
+          "purpose": "Read only. Rank viable alternatives under the stated constraints for “Review the tide decoder and plotter. How can empty CSV cells show gaps at 06:00 instead of connecting lines and 0.00 tooltips while preserving genuine…”",
+          "acceptance": "Use the same criteria for each option, cite decisive evidence and identify the assumption that would reverse the choice. Limits: We can't change the feed contract.",
+          "depends_on": [
+            "cg_01_survey",
+            "cg_02_measure"
+          ]
+        }
+      ],
+      "score": {
+        "role_f1": 0,
+        "edge_f1": 0,
+        "score": 0,
+        "exact": 0,
+        "roles": 0,
+        "links": 0,
+        "expected": 4,
+        "predicted": 3,
+        "want_edges": 3,
+        "got_edges": 2
+      },
+      "alignment": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "tasks": [
+        {
+          "id": "cg_01_scope",
+          "role": "scope",
+          "purpose": "Read only. Separate the current question from background and settled decisions for “Use the photos and scraps to identify which puzzle cupboard boxes need missing-piece warnings. Leave unopened puzzles alone.”",
+          "acceptance": "Identify the deliverable, audience and nonnegotiable limits. Name any missing fact that prevents a decision. Limits: Don't mark a puzzle incomplete just because a piece count is approximate.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_02_measure",
+          "role": "measure",
+          "purpose": "Read only. Measure the difference between affected and unaffected cases for “Use the photos and scraps to identify which puzzle cupboard boxes need missing-piece warnings. Leave unopened puzzles alone.”",
+          "acceptance": "Compare equivalent periods and populations. Report frequency, size, timing and the first change outside normal variation. Limits: Don't mark a puzzle incomplete just because a piece count is approximate.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_03_survey",
+          "role": "survey",
+          "purpose": "Read only. Reconstruct expected and observed behavior around the first divergence for “Use the photos and scraps to identify which puzzle cupboard boxes need missing-piece warnings. Leave unopened puzzles alone.”",
+          "acceptance": "Cite the records, sequence of changes, last good example and first bad example. Flag gaps and affected cases. Limits: Don't mark a puzzle incomplete just because a piece count is approximate.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_04_diagnose",
+          "role": "diagnose",
+          "purpose": "Read only. Isolate the earliest cause consistent with the symptoms for “Use the photos and scraps to identify which puzzle cupboard boxes need missing-piece warnings. Leave unopened puzzles alone.”",
+          "acceptance": "Rank competing causes against the observed sequence. Give a discriminating check and its expected outcome for each. Limits: Don't mark a puzzle incomplete just because a piece count is approximate.",
+          "depends_on": [
+            "cg_02_measure",
+            "cg_03_survey"
+          ]
+        },
+        {
+          "id": "cg_05_repair",
+          "role": "repair",
+          "purpose": "Read only. Propose the smallest change that addresses the demonstrated cause for “Use the photos and scraps to identify which puzzle cupboard boxes need missing-piece warnings. Leave unopened puzzles alone.”",
+          "acceptance": "Link each proposed edit to the failing case. Give a regression check, risks and a reversible fallback. Limits: Don't mark a puzzle incomplete just because a piece count is approximate.",
+          "depends_on": [
+            "cg_04_diagnose"
+          ]
+        }
+      ],
+      "score": {
+        "role_f1": 0.25,
+        "edge_f1": 0,
+        "score": 0.125,
+        "exact": 0,
+        "roles": 1,
+        "links": 0,
+        "expected": 3,
+        "predicted": 5,
+        "want_edges": 2,
+        "got_edges": 4
+      },
+      "alignment": [
+        0,
+        0,
+        1,
+        0,
+        0
+      ]
+    },
+    {
+      "tasks": [
+        {
+          "id": "cg_01_scope",
+          "role": "scope",
+          "purpose": "Read only. Set the units, time window and decision threshold for “Can our annual report claim ferry bike boardings doubled? Compare last spring’s clicker sheets with this spring’s scanner counts, which include people…”",
+          "acceptance": "Specify the population, baseline, required margin and missing inputs. State which assumptions could reverse the answer. Limits: The board wants a defensible sentence even if the headline has to go.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_02_survey",
+          "role": "survey",
+          "purpose": "Read only. Check the first option against the stated requirements for “Can our annual report claim ferry bike boardings doubled? Compare last spring’s clicker sheets with this spring’s scanner counts, which include pe…”",
+          "acceptance": "Cite primary evidence for availability, exclusions and applicable terms. Mark each requirement satisfied, blocked or unknown. Limits: The board wants a defensible sentence even if the headline has to go.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_03_measure",
+          "role": "measure",
+          "purpose": "Read only. Quantify the first option under matching conditions for “Can our annual report claim ferry bike boardings doubled? Compare last spring’s clicker sheets with this spring’s scanner counts, which include peopl…”",
+          "acceptance": "Show inputs and units, typical and adverse cases and the threshold at which this option fails. Label estimates. Limits: The board wants a defensible sentence even if the headline has to go.",
+          "depends_on": [
+            "cg_02_survey"
+          ]
+        },
+        {
+          "id": "cg_04_compare",
+          "role": "compare",
+          "purpose": "Read only. Rank viable alternatives under the stated constraints for “Can our annual report claim ferry bike boardings doubled? Compare last spring’s clicker sheets with this spring’s scanner counts, which include peo…”",
+          "acceptance": "Use the same criteria for each option, cite decisive evidence and identify the assumption that would reverse the choice. Limits: The board wants a defensible sentence even if the headline has to go.",
+          "depends_on": [
+            "cg_03_measure"
+          ]
+        }
+      ],
+      "score": {
+        "role_f1": 0.6666666666666666,
+        "edge_f1": 0.2857142857142857,
+        "score": 0.47619047619047616,
+        "exact": 0,
+        "roles": 3,
+        "links": 1,
+        "expected": 5,
+        "predicted": 4,
+        "want_edges": 4,
+        "got_edges": 3
+      },
+      "alignment": [
+        1,
+        2,
+        3,
+        0
+      ]
+    },
+    {
+      "tasks": [
+        {
+          "id": "cg_01_scope",
+          "role": "scope",
+          "purpose": "Read only. Define the decision and operating conditions for “Use the rehearsal transcript and timecoded captions to revise the poetry festival cue sheet only where the second poet answers midline and sounds like the first.”",
+          "acceptance": "Identify who will use the result, the required outcome, hard limits and assumptions that could reverse the decision. Limits: Two lines on screen at most. Keep the poets' words intact.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_02_scope",
+          "role": "scope",
+          "purpose": "Read only. Trace one operation across state changes and handoffs for “Use the rehearsal transcript and timecoded captions to revise the poetry festival cue sheet only where the second poet answers midline and sounds like…”",
+          "acceptance": "Locate entry, validation, persistence, external effects and acknowledgement. Mark boundaries where progress can be lost. Limits: Two lines on screen at most. Keep the poets' words intact.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_03_validate",
+          "role": "validate",
+          "purpose": "Read only. Define readiness checks and rollback thresholds for “Use the rehearsal transcript and timecoded captions to revise the poetry festival cue sheet only where the second poet answers midline and sounds like the fi…”",
+          "acceptance": "Specify comparison inputs, failure cases, acceptance thresholds and the observation that should stop rollout. Limits: Two lines on screen at most. Keep the poets' words intact.",
+          "depends_on": [
+            "cg_02_scope"
+          ]
+        },
+        {
+          "id": "cg_04_explain",
+          "role": "explain",
+          "purpose": "Read only. Draft a clear explanation for “Use the rehearsal transcript and timecoded captions to revise the poetry festival cue sheet only where the second poet answers midline and sounds like the first.”",
+          "acceptance": "Provide an audience-appropriate draft, a concrete example and support for factual claims. Limits: Two lines on screen at most. Keep the poets' words intact.",
+          "depends_on": [
+            "cg_03_validate"
+          ]
+        }
+      ],
+      "score": {
+        "role_f1": 0.2857142857142857,
+        "edge_f1": 0,
+        "score": 0.14285714285714285,
+        "exact": 0,
+        "roles": 1,
+        "links": 0,
+        "expected": 3,
+        "predicted": 4,
+        "want_edges": 2,
+        "got_edges": 3
+      },
+      "alignment": [
+        0,
+        0,
+        3,
+        0
+      ]
+    },
+    {
+      "tasks": [
+        {
+          "id": "cg_01_survey",
+          "role": "survey",
+          "purpose": "Read only. Map relevant evidence and dependencies for “Identify the brass band part marked “in Es” and pencilled “bass?” using the first-page scan and concert-pitch piano reduction”",
+          "acceptance": "Cite sources or locations, identify dependencies and state what remains unknown. Limits: Please show the reasoning in notes I can play at a keyboard.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_02_explain",
+          "role": "explain",
+          "purpose": "Read only. Draft a clear explanation for “Explain the apparent ninth at bar 19.”",
+          "acceptance": "Provide an audience-appropriate draft, a concrete example and support for factual claims. Limits: Please show the reasoning in notes I can play at a keyboard.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_03_synthesize",
+          "role": "synthesize",
+          "purpose": "Read only. Reconcile findings into a recommendation for “Identify the brass band part marked “in Es” and pencilled “bass?” using the first-page scan and concert-pitch piano reduction. Explain the apparent ninth at…”",
+          "acceptance": "Use the available evidence, preserve disagreements and identify a concrete next step. Limits: Please show the reasoning in notes I can play at a keyboard.",
+          "depends_on": [
+            "cg_01_survey",
+            "cg_02_explain"
+          ]
+        }
+      ],
+      "score": {
+        "role_f1": 0.6666666666666666,
+        "edge_f1": 0,
+        "score": 0.3333333333333333,
+        "exact": 0,
+        "roles": 2,
+        "links": 0,
+        "expected": 3,
+        "predicted": 3,
+        "want_edges": 2,
+        "got_edges": 2
+      },
+      "alignment": [
+        1,
+        3,
+        0
+      ]
+    },
+    {
+      "tasks": [
+        {
+          "id": "cg_01_scope",
+          "role": "scope",
+          "purpose": "Read only. Set the units, time window and decision threshold for “Using pipeline notes, last week’s edit log and timings, sketch how to replace nightly countywide map tile builds with selective invalidation covering lab…”",
+          "acceptance": "Specify the population, baseline, required margin and missing inputs. State which assumptions could reverse the answer. Limits: Clients must never see a mixture of revisions during a refresh. No prototype yet.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_02_design",
+          "role": "design",
+          "purpose": "Read only. Lay out a feasible design from inputs through handoff for “Using pipeline notes, last week’s edit log and timings, sketch how to replace nightly countywide map tile builds with selective invalidation covering…”",
+          "acceptance": "Name components, order, operating limits and dependencies. Walk a concrete example through the proposed design. Limits: Clients must never see a mixture of revisions during a refresh. No prototype yet.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_03_measure",
+          "role": "measure",
+          "purpose": "Read only. Measure the difference between affected and unaffected cases for “Using pipeline notes, last week’s edit log and timings, sketch how to replace nightly countywide map tile builds with selective invalidation c…”",
+          "acceptance": "Compare equivalent periods and populations. Report frequency, size, timing and the first change outside normal variation. Limits: Clients must never see a mixture of revisions during a refresh. No prototype yet.",
+          "depends_on": [
+            "cg_02_design"
+          ]
+        },
+        {
+          "id": "cg_04_validate",
+          "role": "validate",
+          "purpose": "Read only. Check the suspected failure against a matched control for “Using pipeline notes, last week’s edit log and timings, sketch how to replace nightly countywide map tile builds with selective invalidation covering…”",
+          "acceptance": "Specify a minimal reproduction, expected result and independent check that would rule out recurrence or expose a regression. Limits: Clients must never see a mixture of revisions during a refresh. No prototype yet.",
+          "depends_on": [
+            "cg_03_measure"
+          ]
+        }
+      ],
+      "score": {
+        "role_f1": 0.5454545454545454,
+        "edge_f1": 0.2,
+        "score": 0.3727272727272727,
+        "exact": 0,
+        "roles": 3,
+        "links": 1,
+        "expected": 7,
+        "predicted": 4,
+        "want_edges": 7,
+        "got_edges": 3
+      },
+      "alignment": [
+        0,
+        3,
+        5,
+        6
+      ]
+    },
+    {
+      "tasks": [
+        {
+          "id": "cg_01_scope",
+          "role": "scope",
+          "purpose": "Read only. Separate the current question from background and settled decisions for “Turn six family anecdotes into an anniversary radio quiz round where Nana and Pop each tell endings without having to remember dates publ…”",
+          "acceptance": "Identify the deliverable, audience and nonnegotiable limits. Name any missing fact that prevents a decision. Limits: Four minutes total. The twins' adoption story is off the table.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_02_survey",
+          "role": "survey",
+          "purpose": "Read only. Locate primary evidence for the requested claims for “Turn six family anecdotes into an anniversary radio quiz round where Nana and Pop each tell endings without having to remember dates publicly.”",
+          "acceptance": "Cite dated records and link each claim to the passage or observation that supports it. Identify missing sources. Limits: Four minutes total. The twins' adoption story is off the table.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_03_measure",
+          "role": "measure",
+          "purpose": "Read only. Compute the requested quantity from source data for “Turn six family anecdotes into an anniversary radio quiz round where Nana and Pop each tell endings without having to remember dates publicly.”",
+          "acceptance": "Show the formula, inputs, units, denominator, time window and uncertainty. Separate observed values from estimates. Limits: Four minutes total. The twins' adoption story is off the table.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_04_compare",
+          "role": "compare",
+          "purpose": "Read only. Rank viable alternatives under the stated constraints for “Turn six family anecdotes into an anniversary radio quiz round where Nana and Pop each tell endings without having to remember dates publicly.”",
+          "acceptance": "Use the same criteria for each option, cite decisive evidence and identify the assumption that would reverse the choice. Limits: Four minutes total. The twins' adoption story is off the table.",
+          "depends_on": [
+            "cg_02_survey",
+            "cg_03_measure"
+          ]
+        }
+      ],
+      "score": {
+        "role_f1": 0.3333333333333333,
+        "edge_f1": 0,
+        "score": 0.16666666666666666,
+        "exact": 0,
+        "roles": 1,
+        "links": 0,
+        "expected": 2,
+        "predicted": 4,
+        "want_edges": 1,
+        "got_edges": 4
+      },
+      "alignment": [
+        1,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "tasks": [
+        {
+          "id": "cg_01_scope",
+          "role": "scope",
+          "purpose": "Read only. Set the units, time window and decision threshold for “Use the SVG and publisher’s specifications to write lab illustrators a preflight note explaining why thin kiln cross-section rings disappear only at two-…”",
+          "acceptance": "Specify the population, baseline, required margin and missing inputs. State which assumptions could reverse the answer.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_02_measure",
+          "role": "measure",
+          "purpose": "Read only. Measure the difference between affected and unaffected cases for “Use the SVG and publisher’s specifications to write lab illustrators a preflight note explaining why thin kiln cross-section rings disappear o…”",
+          "acceptance": "Compare equivalent periods and populations. Report frequency, size, timing and the first change outside normal variation.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_03_survey",
+          "role": "survey",
+          "purpose": "Read only. Reconstruct expected and observed behavior around the first divergence for “Use the SVG and publisher’s specifications to write lab illustrators a preflight note explaining why thin kiln cross-section rings d…”",
+          "acceptance": "Cite the records, sequence of changes, last good example and first bad example. Flag gaps and affected cases.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_04_diagnose",
+          "role": "diagnose",
+          "purpose": "Read only. Isolate the earliest cause consistent with the symptoms for “Use the SVG and publisher’s specifications to write lab illustrators a preflight note explaining why thin kiln cross-section rings disappear only a…”",
+          "acceptance": "Rank competing causes against the observed sequence. Give a discriminating check and its expected outcome for each.",
+          "depends_on": [
+            "cg_02_measure",
+            "cg_03_survey"
+          ]
+        },
+        {
+          "id": "cg_05_validate",
+          "role": "validate",
+          "purpose": "Read only. Check the suspected failure against a matched control for “Use the SVG and publisher’s specifications to write lab illustrators a preflight note explaining why thin kiln cross-section rings disappear only at…”",
+          "acceptance": "Specify a minimal reproduction, expected result and independent check that would rule out recurrence or expose a regression.",
+          "depends_on": [
+            "cg_04_diagnose"
+          ]
+        }
+      ],
+      "score": {
+        "role_f1": 0.6666666666666666,
+        "edge_f1": 0.5,
+        "score": 0.5833333333333333,
+        "exact": 0,
+        "roles": 3,
+        "links": 2,
+        "expected": 4,
+        "predicted": 5,
+        "want_edges": 3,
+        "got_edges": 5
+      },
+      "alignment": [
+        0,
+        1,
+        2,
+        3,
+        0
+      ]
+    },
+    {
+      "tasks": [
+        {
+          "id": "cg_01_compare",
+          "role": "compare",
+          "purpose": "Read only. Rank viable alternatives under the stated constraints for “Use scans and street directories to assess whether three postcards show one corner before and after tram track removal, considering changing drugstore…”",
+          "acceptance": "Use the same criteria for each option, cite decisive evidence and identify the assumption that would reverse the choice. Limits: Don't use postmark year as a photo date.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_02_measure",
+          "role": "measure",
+          "purpose": "Read only. Compute the requested quantity from source data for “Use scans and street directories to assess whether three postcards show one corner before and after tram track removal, considering changing drugstore names…”",
+          "acceptance": "Show the formula, inputs, units, denominator, time window and uncertainty. Separate observed values from estimates. Limits: Don't use postmark year as a photo date.",
+          "depends_on": [
+            "cg_01_compare"
+          ]
+        },
+        {
+          "id": "cg_03_survey",
+          "role": "survey",
+          "purpose": "Read only. Map the existing process and where its constraints apply for “Use scans and street directories to assess whether three postcards show one corner before and after tram track removal, considering changing drugsto…”",
+          "acceptance": "Trace one complete example through the supplied material. Cite the interfaces, users, handoffs and gaps. Limits: Don't use postmark year as a photo date.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_04_diagnose",
+          "role": "diagnose",
+          "purpose": "Read only. Isolate the earliest cause consistent with the symptoms for “Use scans and street directories to assess whether three postcards show one corner before and after tram track removal, considering changing drugstor…”",
+          "acceptance": "Rank competing causes against the observed sequence. Give a discriminating check and its expected outcome for each. Limits: Don't use postmark year as a photo date.",
+          "depends_on": [
+            "cg_02_measure",
+            "cg_03_survey"
+          ]
+        }
+      ],
+      "score": {
+        "role_f1": 0.5714285714285714,
+        "edge_f1": 0,
+        "score": 0.2857142857142857,
+        "exact": 0,
+        "roles": 2,
+        "links": 0,
+        "expected": 3,
+        "predicted": 4,
+        "want_edges": 2,
+        "got_edges": 3
+      },
+      "alignment": [
+        1,
+        0,
+        2,
+        0
+      ]
+    },
+    {
+      "tasks": [
+        {
+          "id": "cg_01_survey",
+          "role": "survey",
+          "purpose": "Read only. Reconstruct expected and observed behavior around the first divergence for “Is copying the pottery wheel workbook for June safe? April’s copy to May added three evening credits for one member and lost Friday…”",
+          "acceptance": "Cite the records, sequence of changes, last good example and first bad example. Flag gaps and affected cases. Limits: We have to keep the version that opens in the community center's old office suite. Plea…",
+          "depends_on": null
+        },
+        {
+          "id": "cg_02_diagnose",
+          "role": "diagnose",
+          "purpose": "Read only. Isolate the earliest cause consistent with the symptoms for “Is copying the pottery wheel workbook for June safe? April’s copy to May added three evening credits for one member and lost Friday’s class in pr…”",
+          "acceptance": "Rank competing causes against the observed sequence. Give a discriminating check and its expected outcome for each. Limits: We have to keep the version that opens in the community center's old office suite. Plea…",
+          "depends_on": [
+            "cg_01_survey"
+          ]
+        },
+        {
+          "id": "cg_03_validate",
+          "role": "validate",
+          "purpose": "Read only. Check the suspected failure against a matched control for “Is copying the pottery wheel workbook for June safe? April’s copy to May added three evening credits for one member and lost Friday’s class in print.”",
+          "acceptance": "Specify a minimal reproduction, expected result and independent check that would rule out recurrence or expose a regression. Limits: We have to keep the version that opens in the community center's old office suite. Plea…",
+          "depends_on": [
+            "cg_01_survey",
+            "cg_02_diagnose"
+          ]
+        },
+        {
+          "id": "cg_04_synthesize",
+          "role": "synthesize",
+          "purpose": "Read only. Produce the requested text using the supported findings for “Is copying the pottery wheel workbook for June safe? April’s copy to May added three evening credits for one member and lost Friday’s class in pr…”",
+          "acceptance": "Deliver the finished wording in the requested format. Preserve qualifications and separate unsupported details. Limits: We have to keep the version that opens in the community center's old office suite. Plea…",
+          "depends_on": [
+            "cg_03_validate"
+          ]
+        }
+      ],
+      "score": {
+        "role_f1": 0.5,
+        "edge_f1": 0,
+        "score": 0.25,
+        "exact": 0,
+        "roles": 2,
+        "links": 0,
+        "expected": 4,
+        "predicted": 4,
+        "want_edges": 3,
+        "got_edges": 4
+      },
+      "alignment": [
+        0,
+        1,
+        4,
+        0
+      ]
+    },
+    {
+      "tasks": [
+        {
+          "id": "cg_01_scope",
+          "role": "scope",
+          "purpose": "Read only. Separate the current question from background and settled decisions for “Plan visitor flow and card content for a silent mushroom-dye demo using the script and floor sketch, with four stations, one expert and e…”",
+          "acceptance": "Identify the deliverable, audience and nonnegotiable limits. Name any missing fact that prevents a decision. Limits: Visitors observe only. Nothing can be fastened to the walls.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_02_design",
+          "role": "design",
+          "purpose": "Read only. Lay out a feasible design from inputs through handoff for “Plan visitor flow and card content for a silent mushroom-dye demo using the script and floor sketch, with four stations, one expert and eighteen drop-i…”",
+          "acceptance": "Name components, order, operating limits and dependencies. Walk a concrete example through the proposed design. Limits: Visitors observe only. Nothing can be fastened to the walls.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_03_measure",
+          "role": "measure",
+          "purpose": "Read only. Measure the difference between affected and unaffected cases for “Plan visitor flow and card content for a silent mushroom-dye demo using the script and floor sketch, with four stations, one expert and eighteen…”",
+          "acceptance": "Compare equivalent periods and populations. Report frequency, size, timing and the first change outside normal variation. Limits: Visitors observe only. Nothing can be fastened to the walls.",
+          "depends_on": [
+            "cg_02_design"
+          ]
+        },
+        {
+          "id": "cg_04_validate",
+          "role": "validate",
+          "purpose": "Read only. Check the suspected failure against a matched control for “Plan visitor flow and card content for a silent mushroom-dye demo using the script and floor sketch, with four stations, one expert and eighteen drop-i…”",
+          "acceptance": "Specify a minimal reproduction, expected result and independent check that would rule out recurrence or expose a regression. Limits: Visitors observe only. Nothing can be fastened to the walls.",
+          "depends_on": [
+            "cg_03_measure"
+          ]
+        }
+      ],
+      "score": {
+        "role_f1": 0.2857142857142857,
+        "edge_f1": 0,
+        "score": 0.14285714285714285,
+        "exact": 0,
+        "roles": 1,
+        "links": 0,
+        "expected": 3,
+        "predicted": 4,
+        "want_edges": 3,
+        "got_edges": 3
+      },
+      "alignment": [
+        0,
+        2,
+        0,
+        0
+      ]
+    },
+    {
+      "tasks": [
+        {
+          "id": "cg_01_scope",
+          "role": "scope",
+          "purpose": "Read only. Set the units, time window and decision threshold for “Using the notebook, metric definition and figure table, is six distinct robustness plot heights suspicious or expected for medians of 50 reruns per dropout…”",
+          "acceptance": "Specify the population, baseline, required margin and missing inputs. State which assumptions could reverse the answer. Limits: I need one pointed reviewer comment if there's an issue. No speculation about intent.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_02_survey",
+          "role": "survey",
+          "purpose": "Read only. Check the first option against the stated requirements for “Using the notebook, metric definition and figure table, is six distinct robustness plot heights suspicious or expected for medians of 50 reruns per dr…”",
+          "acceptance": "Cite primary evidence for availability, exclusions and applicable terms. Mark each requirement satisfied, blocked or unknown. Limits: I need one pointed reviewer comment if there's an issue. No speculation about intent.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_03_measure",
+          "role": "measure",
+          "purpose": "Read only. Quantify the first option under matching conditions for “Using the notebook, metric definition and figure table, is six distinct robustness plot heights suspicious or expected for medians of 50 reruns per dropo…”",
+          "acceptance": "Show inputs and units, typical and adverse cases and the threshold at which this option fails. Label estimates. Limits: I need one pointed reviewer comment if there's an issue. No speculation about intent.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_04_compare",
+          "role": "compare",
+          "purpose": "Read only. Rank viable alternatives under the stated constraints for “Using the notebook, metric definition and figure table, is six distinct robustness plot heights suspicious or expected for medians of 50 reruns per dro…”",
+          "acceptance": "Use the same criteria for each option, cite decisive evidence and identify the assumption that would reverse the choice. Limits: I need one pointed reviewer comment if there's an issue. No speculation about intent.",
+          "depends_on": [
+            "cg_02_survey",
+            "cg_03_measure"
+          ]
+        }
+      ],
+      "score": {
+        "role_f1": 0.5,
+        "edge_f1": 0,
+        "score": 0.25,
+        "exact": 0,
+        "roles": 2,
+        "links": 0,
+        "expected": 4,
+        "predicted": 4,
+        "want_edges": 3,
+        "got_edges": 4
+      },
+      "alignment": [
+        0,
+        2,
+        1,
+        0
+      ]
+    },
+    {
+      "tasks": [
+        {
+          "id": "cg_01_scope",
+          "role": "scope",
+          "purpose": "Read only. Define success and constraints for “Do “next Sunday fortnight” and “when the clocks go back” uniquely date Grandma’s 1978 cookery show recording? Check station logs, local almanac and both letters.”",
+          "acceptance": "State the desired observable outcome, explicit constraints and unresolved assumptions.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_02_validate",
+          "role": "validate",
+          "purpose": "Read only. Derive independent acceptance checks for “Do “next Sunday fortnight” and “when the clocks go back” uniquely date Grandma’s 1978 cookery show recording? Check station logs, local almanac and both letters.”",
+          "acceptance": "List normal and adverse cases, inputs, expected outcomes and observable failures.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_03_validate",
+          "role": "validate",
+          "purpose": "Read only. Check claims against independent evidence for “Do “next Sunday fortnight” and “when the clocks go back” uniquely date Grandma’s 1978 cookery show recording? Check station logs, local almanac and both…”",
+          "acceptance": "Trace claims to their original evidence, flag shared sources and contradictions, and identify a falsifying observation.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_04_synthesize",
+          "role": "synthesize",
+          "purpose": "Read only. Reconcile findings into a recommendation for “Do “next Sunday fortnight” and “when the clocks go back” uniquely date Grandma’s 1978 cookery show recording? Check station logs, local almanac and both l…”",
+          "acceptance": "Use the available evidence, preserve disagreements and identify a concrete next step.",
+          "depends_on": [
+            "cg_02_validate",
+            "cg_03_validate"
+          ]
+        }
+      ],
+      "score": {
+        "role_f1": 0.2857142857142857,
+        "edge_f1": 0,
+        "score": 0.14285714285714285,
+        "exact": 0,
+        "roles": 1,
+        "links": 0,
+        "expected": 3,
+        "predicted": 4,
+        "want_edges": 2,
+        "got_edges": 4
+      },
+      "alignment": [
+        1,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "tasks": [
+        {
+          "id": "cg_01_measure",
+          "role": "measure",
+          "purpose": "Read only. Measure the difference between affected and unaffected cases for “Dry-run “PLATFORM 11” through the museum flip board’s state table and pulse log for my talk. Explain the last two drums stopping one chara…”",
+          "acceptance": "Compare equivalent periods and populations. Report frequency, size, timing and the first change outside normal variation.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_02_survey",
+          "role": "survey",
+          "purpose": "Read only. Reconstruct expected and observed behavior around the first divergence for “Dry-run “PLATFORM 11” through the museum flip board’s state table and pulse log for my talk. Explain the last two drums stopping…”",
+          "acceptance": "Cite the records, sequence of changes, last good example and first bad example. Flag gaps and affected cases.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_03_validate",
+          "role": "validate",
+          "purpose": "Read only. Check the suspected failure against a matched control for “Dry-run “PLATFORM 11” through the museum flip board’s state table and pulse log for my talk. Explain the last two drums stopping one character sh…”",
+          "acceptance": "Specify a minimal reproduction, expected result and independent check that would rule out recurrence or expose a regression.",
+          "depends_on": [
+            "cg_01_measure",
+            "cg_02_survey"
+          ]
+        },
+        {
+          "id": "cg_04_explain",
+          "role": "explain",
+          "purpose": "Read only. Write the explanation for the intended reader for “Dry-run “PLATFORM 11” through the museum flip board’s state table and pulse log for my talk. Explain the last two drums stopping one character short with…”",
+          "acceptance": "Use one concrete example to connect the mechanism to the result. State the evidence and where the explanation stops.",
+          "depends_on": [
+            "cg_03_validate"
+          ]
+        }
+      ],
+      "score": {
+        "role_f1": 0.75,
+        "edge_f1": 0,
+        "score": 0.375,
+        "exact": 0,
+        "roles": 3,
+        "links": 0,
+        "expected": 4,
+        "predicted": 4,
+        "want_edges": 3,
+        "got_edges": 3
+      },
+      "alignment": [
+        1,
+        2,
+        0,
+        4
+      ]
+    },
+    {
+      "tasks": [
+        {
+          "id": "cg_01_scope",
+          "role": "scope",
+          "purpose": "Read only. Set the units, time window and decision threshold for “Using measurements, photos and pattern pieces, should I cut moth-damaged green curtains or checked remnants for a jacket whose chevrons must meet across th…”",
+          "acceptance": "Specify the population, baseline, required margin and missing inputs. State which assumptions could reverse the answer. Limits: The nap has to run down and I can't piece the sleeves.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_02_survey",
+          "role": "survey",
+          "purpose": "Read only. Check the first option against the stated requirements for “Using measurements, photos and pattern pieces, should I cut moth-damaged green curtains or checked remnants for a jacket whose chevrons must meet acro…”",
+          "acceptance": "Cite primary evidence for availability, exclusions and applicable terms. Mark each requirement satisfied, blocked or unknown. Limits: The nap has to run down and I can't piece the sleeves.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_03_measure",
+          "role": "measure",
+          "purpose": "Read only. Quantify the first option under matching conditions for “Using measurements, photos and pattern pieces, should I cut moth-damaged green curtains or checked remnants for a jacket whose chevrons must meet across…”",
+          "acceptance": "Show inputs and units, typical and adverse cases and the threshold at which this option fails. Label estimates. Limits: The nap has to run down and I can't piece the sleeves.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_04_compare",
+          "role": "compare",
+          "purpose": "Read only. Rank viable alternatives under the stated constraints for “Using measurements, photos and pattern pieces, should I cut moth-damaged green curtains or checked remnants for a jacket whose chevrons must meet acros…”",
+          "acceptance": "Use the same criteria for each option, cite decisive evidence and identify the assumption that would reverse the choice. Limits: The nap has to run down and I can't piece the sleeves.",
+          "depends_on": [
+            "cg_02_survey",
+            "cg_03_measure"
+          ]
+        }
+      ],
+      "score": {
+        "role_f1": 0.75,
+        "edge_f1": 0,
+        "score": 0.375,
+        "exact": 0,
+        "roles": 3,
+        "links": 0,
+        "expected": 4,
+        "predicted": 4,
+        "want_edges": 3,
+        "got_edges": 4
+      },
+      "alignment": [
+        1,
+        0,
+        2,
+        4
+      ]
+    },
+    {
+      "tasks": [
+        {
+          "id": "cg_01_scope",
+          "role": "scope",
+          "purpose": "Read only. Separate the current question from background and settled decisions for “Rank the pub quiz teams from the scorecards under both “closest without going over” and “smallest absolute error” without choosin…”",
+          "acceptance": "Identify the deliverable, audience and nonnegotiable limits. Name any missing fact that prevents a decision. Limits: Use the printed tie procedure in both versions.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_02_measure",
+          "role": "measure",
+          "purpose": "Read only. Measure the difference between affected and unaffected cases for “Rank the pub quiz teams from the scorecards under both “closest without going over” and “smallest absolute error” without choosing which…”",
+          "acceptance": "Compare equivalent periods and populations. Report frequency, size, timing and the first change outside normal variation. Limits: Use the printed tie procedure in both versions.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_03_survey",
+          "role": "survey",
+          "purpose": "Read only. Reconstruct expected and observed behavior around the first divergence for “Rank the pub quiz teams from the scorecards under both “closest without going over” and “smallest absolute error” without choo…”",
+          "acceptance": "Cite the records, sequence of changes, last good example and first bad example. Flag gaps and affected cases. Limits: Use the printed tie procedure in both versions.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_04_diagnose",
+          "role": "diagnose",
+          "purpose": "Read only. Isolate the earliest cause consistent with the symptoms for “Rank the pub quiz teams from the scorecards under both “closest without going over” and “smallest absolute error” without choosing which rule…”",
+          "acceptance": "Rank competing causes against the observed sequence. Give a discriminating check and its expected outcome for each. Limits: Use the printed tie procedure in both versions.",
+          "depends_on": [
+            "cg_02_measure",
+            "cg_03_survey"
+          ]
+        },
+        {
+          "id": "cg_05_validate",
+          "role": "validate",
+          "purpose": "Read only. Check the suspected failure against a matched control for “Rank the pub quiz teams from the scorecards under both “closest without going over” and “smallest absolute error” without choosing which rule a…”",
+          "acceptance": "Specify a minimal reproduction, expected result and independent check that would rule out recurrence or expose a regression. Limits: Use the printed tie procedure in both versions.",
+          "depends_on": [
+            "cg_04_diagnose"
+          ]
+        }
+      ],
+      "score": {
+        "role_f1": 0.2222222222222222,
+        "edge_f1": 0,
+        "score": 0.1111111111111111,
+        "exact": 0,
+        "roles": 1,
+        "links": 0,
+        "expected": 4,
+        "predicted": 5,
+        "want_edges": 4,
+        "got_edges": 5
+      },
+      "alignment": [
+        0,
+        3,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "tasks": [
+        {
+          "id": "cg_01_scope",
+          "role": "scope",
+          "purpose": "Read only. Separate the current question from background and settled decisions for “What catalog changes would let people find the upstairs bakery flood interview by “flour tide” or the interviewee’s maiden name wit…”",
+          "acceptance": "Identify the deliverable, audience and nonnegotiable limits. Name any missing fact that prevents a decision. Limits: The public catalog indexes subjects and summary text only. Keep family names that were…",
+          "depends_on": null
+        },
+        {
+          "id": "cg_02_survey",
+          "role": "survey",
+          "purpose": "Read only. Check the first option against the stated requirements for “What catalog changes would let people find the upstairs bakery flood interview by “flour tide” or the interviewee’s maiden name without renaming…”",
+          "acceptance": "Cite primary evidence for availability, exclusions and applicable terms. Mark each requirement satisfied, blocked or unknown. Limits: The public catalog indexes subjects and summary text only. Keep family names that were…",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_03_measure",
+          "role": "measure",
+          "purpose": "Read only. Quantify the first option under matching conditions for “What catalog changes would let people find the upstairs bakery flood interview by “flour tide” or the interviewee’s maiden name without renaming it?”",
+          "acceptance": "Show inputs and units, typical and adverse cases and the threshold at which this option fails. Label estimates. Limits: The public catalog indexes subjects and summary text only. Keep family names that were…",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_04_compare",
+          "role": "compare",
+          "purpose": "Read only. Rank viable alternatives under the stated constraints for “What catalog changes would let people find the upstairs bakery flood interview by “flour tide” or the interviewee’s maiden name without renaming it?”",
+          "acceptance": "Use the same criteria for each option, cite decisive evidence and identify the assumption that would reverse the choice. Limits: The public catalog indexes subjects and summary text only. Keep family names that were…",
+          "depends_on": [
+            "cg_02_survey",
+            "cg_03_measure"
+          ]
+        }
+      ],
+      "score": {
+        "role_f1": 0.2857142857142857,
+        "edge_f1": 0,
+        "score": 0.14285714285714285,
+        "exact": 0,
+        "roles": 1,
+        "links": 0,
+        "expected": 3,
+        "predicted": 4,
+        "want_edges": 2,
+        "got_edges": 4
+      },
+      "alignment": [
+        0,
+        2,
+        0,
+        0
+      ]
+    },
+    {
+      "tasks": [
+        {
+          "id": "cg_01_measure",
+          "role": "measure",
+          "purpose": "Read only. Measure the difference between affected and unaffected cases for “Order the listed road-trip cassettes for one deck so spoken interludes coincide with rest stops. Flipping is fine, avoid winding and keep the be…”",
+          "acceptance": "Compare equivalent periods and populations. Report frequency, size, timing and the first change outside normal variation. Limits: All tapes start at side A. The route sheet gives a ten-minute window for each stop.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_02_survey",
+          "role": "survey",
+          "purpose": "Read only. Reconstruct expected and observed behavior around the first divergence for “Order the listed road-trip cassettes for one deck so spoken interludes coincide with rest stops. Flipping is fine, avoid winding and k…”",
+          "acceptance": "Cite the records, sequence of changes, last good example and first bad example. Flag gaps and affected cases. Limits: All tapes start at side A. The route sheet gives a ten-minute window for each stop.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_03_diagnose",
+          "role": "diagnose",
+          "purpose": "Read only. Isolate the earliest cause consistent with the symptoms for “Order the listed road-trip cassettes for one deck so spoken interludes coincide with rest stops. Flipping is fine, avoid winding and keep the beach s…”",
+          "acceptance": "Rank competing causes against the observed sequence. Give a discriminating check and its expected outcome for each. Limits: All tapes start at side A. The route sheet gives a ten-minute window for each stop.",
+          "depends_on": [
+            "cg_01_measure",
+            "cg_02_survey"
+          ]
+        },
+        {
+          "id": "cg_04_repair",
+          "role": "repair",
+          "purpose": "Read only. Propose the smallest change that addresses the demonstrated cause for “Order the listed road-trip cassettes for one deck so spoken interludes coincide with rest stops. Flipping is fine, avoid winding and keep t…”",
+          "acceptance": "Link each proposed edit to the failing case. Give a regression check, risks and a reversible fallback. Limits: All tapes start at side A. The route sheet gives a ten-minute window for each stop.",
+          "depends_on": [
+            "cg_03_diagnose"
+          ]
+        }
+      ],
+      "score": {
+        "role_f1": 0.5,
+        "edge_f1": 0,
+        "score": 0.25,
+        "exact": 0,
+        "roles": 2,
+        "links": 0,
+        "expected": 4,
+        "predicted": 4,
+        "want_edges": 3,
+        "got_edges": 3
+      },
+      "alignment": [
+        1,
+        2,
+        0,
+        0
+      ]
+    },
+    {
+      "tasks": [
+        {
+          "id": "cg_01_scope",
+          "role": "scope",
+          "purpose": "Read only. Define the decision and operating conditions for “Give a new volunteer two paragraphs explaining the cave map’s north arrow pointing at lettering and uphill blue line using the legend and long section. Avoid…”",
+          "acceptance": "Identify who will use the result, the required outcome, hard limits and assumptions that could reverse the decision.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_02_survey",
+          "role": "survey",
+          "purpose": "Read only. Inventory viable approaches and precedents for “Give a new volunteer two paragraphs explaining the cave map’s north arrow pointing at lettering and uphill blue line using the legend and long section. Avoid ro…”",
+          "acceptance": "Describe credible alternatives, where each has been used and which requirements it can meet.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_03_measure",
+          "role": "measure",
+          "purpose": "Read only. Compare lifecycle costs and resource needs for “Give a new volunteer two paragraphs explaining the cave map’s north arrow pointing at lettering and uphill blue line using the legend and long section. Avoid ro…”",
+          "acceptance": "Use comparable units, include setup and operating costs, give ranges and identify the assumption with greatest leverage.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_04_compare",
+          "role": "compare",
+          "purpose": "Read only. Rank viable options against common criteria for “Give a new volunteer two paragraphs explaining the cave map’s north arrow pointing at lettering and uphill blue line using the legend and long section. Avoid r…”",
+          "acceptance": "Build an evidence-backed comparison, rule out infeasible choices and show how the ranking changes under uncertain assumptions.",
+          "depends_on": [
+            "cg_02_survey",
+            "cg_03_measure"
+          ]
+        },
+        {
+          "id": "cg_05_synthesize",
+          "role": "synthesize",
+          "purpose": "Read only. Reconcile evidence into a decision brief for “Give a new volunteer two paragraphs explaining the cave map’s north arrow pointing at lettering and uphill blue line using the legend and long section. Avoid rout…”",
+          "acceptance": "Give a conditional recommendation, cite supporting findings, preserve dissent and name the most useful next check.",
+          "depends_on": [
+            "cg_04_compare"
+          ]
+        }
+      ],
+      "score": {
+        "role_f1": 0.2857142857142857,
+        "edge_f1": 0,
+        "score": 0.14285714285714285,
+        "exact": 0,
+        "roles": 1,
+        "links": 0,
+        "expected": 2,
+        "predicted": 5,
+        "want_edges": 1,
+        "got_edges": 5
+      },
+      "alignment": [
+        0,
+        1,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "tasks": [
+        {
+          "id": "cg_01_survey",
+          "role": "survey",
+          "purpose": "Read only. Locate primary evidence for the requested claims for “Can we salvage last month’s gust chart from packet dumps and the current reducer given cumulative anemometer tips, out-of-order packets and apparent wind…”",
+          "acceptance": "Cite dated records and link each claim to the passage or observation that supports it. Identify missing sources. Limits: There is no second sensor at the site. I'd rather leave a hole than manufacture a gust.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_02_measure",
+          "role": "measure",
+          "purpose": "Read only. Calculate demand against available capacity over the full interval for “Can we salvage last month’s gust chart from packet dumps and the current reducer given cumulative anemometer tips, out-of-order packets…”",
+          "acceptance": "Itemize usage, frequency and losses in consistent units. Show the remaining margin under typical and worst credible conditions. Limits: There is no second sensor at the site. I'd rather leave a hole than manufacture a gust.",
+          "depends_on": [
+            "cg_01_survey"
+          ]
+        },
+        {
+          "id": "cg_03_diagnose",
+          "role": "diagnose",
+          "purpose": "Read only. Isolate the earliest cause consistent with the symptoms for “Can we salvage last month’s gust chart from packet dumps and the current reducer given cumulative anemometer tips, out-of-order packets and apparen…”",
+          "acceptance": "Rank competing causes against the observed sequence. Give a discriminating check and its expected outcome for each. Limits: There is no second sensor at the site. I'd rather leave a hole than manufacture a gust.",
+          "depends_on": [
+            "cg_01_survey",
+            "cg_02_measure"
+          ]
+        },
+        {
+          "id": "cg_04_repair",
+          "role": "repair",
+          "purpose": "Read only. Propose the smallest change that addresses the demonstrated cause for “Can we salvage last month’s gust chart from packet dumps and the current reducer given cumulative anemometer tips, out-of-order packets a…”",
+          "acceptance": "Link each proposed edit to the failing case. Give a regression check, risks and a reversible fallback. Limits: There is no second sensor at the site. I'd rather leave a hole than manufacture a gust.",
+          "depends_on": [
+            "cg_03_diagnose"
+          ]
+        }
+      ],
+      "score": {
+        "role_f1": 0.8,
+        "edge_f1": 0.6,
+        "score": 0.7,
+        "exact": 0,
+        "roles": 4,
+        "links": 3,
+        "expected": 6,
+        "predicted": 4,
+        "want_edges": 6,
+        "got_edges": 4
+      },
+      "alignment": [
+        2,
+        5,
+        3,
+        4
+      ]
+    },
+    {
+      "tasks": [
+        {
+          "id": "cg_01_scope",
+          "role": "scope",
+          "purpose": "Read only. Set the units, time window and decision threshold for “Use the string table and printer manual to propose English and Welsh bakery labels that retain dough identification after the lot number despite possible b…”",
+          "acceptance": "Specify the population, baseline, required margin and missing inputs. State which assumptions could reverse the answer. Limits: Keep the lot code verbatim and make the dough distinguishable without color. No firmwar…",
+          "depends_on": null
+        },
+        {
+          "id": "cg_02_design",
+          "role": "design",
+          "purpose": "Read only. Lay out a feasible design from inputs through handoff for “Use the string table and printer manual to propose English and Welsh bakery labels that retain dough identification after the lot number despite possib…”",
+          "acceptance": "Name components, order, operating limits and dependencies. Walk a concrete example through the proposed design. Limits: Keep the lot code verbatim and make the dough distinguishable without color. No firmwar…",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_03_measure",
+          "role": "measure",
+          "purpose": "Read only. Calculate demand against available capacity over the full interval for “Use the string table and printer manual to propose English and Welsh bakery labels that retain dough identification after the lot number d…”",
+          "acceptance": "Itemize usage, frequency and losses in consistent units. Show the remaining margin under typical and worst credible conditions. Limits: Keep the lot code verbatim and make the dough distinguishable without color. No firmwar…",
+          "depends_on": [
+            "cg_02_design"
+          ]
+        },
+        {
+          "id": "cg_04_validate",
+          "role": "validate",
+          "purpose": "Read only. Test the proposed result against the limiting conditions for “Use the string table and printer manual to propose English and Welsh bakery labels that retain dough identification after the lot number despite pos…”",
+          "acceptance": "Calculate the margin at the critical boundary, show an adverse case and state a falsifiable pass criterion. Limits: Keep the lot code verbatim and make the dough distinguishable without color. No firmwar…",
+          "depends_on": [
+            "cg_02_design",
+            "cg_03_measure"
+          ]
+        }
+      ],
+      "score": {
+        "role_f1": 0.75,
+        "edge_f1": 0.2857142857142857,
+        "score": 0.5178571428571428,
+        "exact": 0,
+        "roles": 3,
+        "links": 1,
+        "expected": 4,
+        "predicted": 4,
+        "want_edges": 3,
+        "got_edges": 4
+      },
+      "alignment": [
+        0,
+        3,
+        2,
+        4
+      ]
+    },
+    {
+      "tasks": [
+        {
+          "id": "cg_01_scope",
+          "role": "scope",
+          "purpose": "Read only. Set the units, time window and decision threshold for “Design a five-minute seed swap opener where children and experienced growers each produce a useful envelope label even when they don’t know the variety.”",
+          "acceptance": "Specify the population, baseline, required margin and missing inputs. State which assumptions could reverse the answer. Limits: We have pencils, envelopes and a chalkboard. Nobody should have to give their address.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_02_design",
+          "role": "design",
+          "purpose": "Read only. Lay out a feasible design from inputs through handoff for “Design a five-minute seed swap opener where children and experienced growers each produce a useful envelope label even when they don’t know the variety.”",
+          "acceptance": "Name components, order, operating limits and dependencies. Walk a concrete example through the proposed design. Limits: We have pencils, envelopes and a chalkboard. Nobody should have to give their address.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_03_measure",
+          "role": "measure",
+          "purpose": "Read only. Calculate demand against available capacity over the full interval for “Design a five-minute seed swap opener where children and experienced growers each produce a useful envelope label even when they don’t k…”",
+          "acceptance": "Itemize usage, frequency and losses in consistent units. Show the remaining margin under typical and worst credible conditions. Limits: We have pencils, envelopes and a chalkboard. Nobody should have to give their address.",
+          "depends_on": [
+            "cg_02_design"
+          ]
+        },
+        {
+          "id": "cg_04_validate",
+          "role": "validate",
+          "purpose": "Read only. Test the proposed result against the limiting conditions for “Design a five-minute seed swap opener where children and experienced growers each produce a useful envelope label even when they don’t know the va…”",
+          "acceptance": "Calculate the margin at the critical boundary, show an adverse case and state a falsifiable pass criterion. Limits: We have pencils, envelopes and a chalkboard. Nobody should have to give their address.",
+          "depends_on": [
+            "cg_02_design",
+            "cg_03_measure"
+          ]
+        }
+      ],
+      "score": {
+        "role_f1": 0.6666666666666666,
+        "edge_f1": 0.4,
+        "score": 0.5333333333333333,
+        "exact": 0,
+        "roles": 2,
+        "links": 1,
+        "expected": 2,
+        "predicted": 4,
+        "want_edges": 1,
+        "got_edges": 4
+      },
+      "alignment": [
+        1,
+        2,
+        0,
+        0
+      ]
+    },
+    {
+      "tasks": [
+        {
+          "id": "cg_01_survey",
+          "role": "survey",
+          "purpose": "Read only. Reconstruct expected and observed behavior around the first divergence for “Check the lunchtime drop-in ladder rules and three attendance sheets. Can anyone sit twice while another plays three straight, especia…”",
+          "acceptance": "Cite the records, sequence of changes, last good example and first bad example. Flag gaps and affected cases. Limits: I'd prefer a short counterexample if the promise is too strong.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_02_diagnose",
+          "role": "diagnose",
+          "purpose": "Read only. Isolate the earliest cause consistent with the symptoms for “Check the lunchtime drop-in ladder rules and three attendance sheets. Can anyone sit twice while another plays three straight, especially with odd at…”",
+          "acceptance": "Rank competing causes against the observed sequence. Give a discriminating check and its expected outcome for each. Limits: I'd prefer a short counterexample if the promise is too strong.",
+          "depends_on": [
+            "cg_01_survey"
+          ]
+        },
+        {
+          "id": "cg_03_validate",
+          "role": "validate",
+          "purpose": "Read only. Check the suspected failure against a matched control for “Check the lunchtime drop-in ladder rules and three attendance sheets. Can anyone sit twice while another plays three straight, especially with odd atte…”",
+          "acceptance": "Specify a minimal reproduction, expected result and independent check that would rule out recurrence or expose a regression. Limits: I'd prefer a short counterexample if the promise is too strong.",
+          "depends_on": [
+            "cg_01_survey",
+            "cg_02_diagnose"
+          ]
+        },
+        {
+          "id": "cg_04_synthesize",
+          "role": "synthesize",
+          "purpose": "Read only. Resolve the original question using the preceding findings for “Check the lunchtime drop-in ladder rules and three attendance sheets. Can anyone sit twice while another plays three straight, especially with odd…”",
+          "acceptance": "Give the answer, decisive evidence, unresolved uncertainty and the smallest next action that could change the decision. Limits: I'd prefer a short counterexample if the promise is too strong.",
+          "depends_on": [
+            "cg_03_validate"
+          ]
+        }
+      ],
+      "score": {
+        "role_f1": 0.25,
+        "edge_f1": 0,
+        "score": 0.125,
+        "exact": 0,
+        "roles": 1,
+        "links": 0,
+        "expected": 4,
+        "predicted": 4,
+        "want_edges": 4,
+        "got_edges": 4
+      },
+      "alignment": [
+        0,
+        0,
+        2,
+        0
+      ]
+    },
+    {
+      "tasks": [
+        {
+          "id": "cg_01_scope",
+          "role": "scope",
+          "purpose": "Read only. Separate the current question from background and settled decisions for “Use orientation logs and audio graph snippets to identify where to investigate whale song following heads instead of staying by the tank.…”",
+          "acceptance": "Identify the deliverable, audience and nonnegotiable limits. Name any missing fact that prevents a decision. Limits: They can use the existing headset and a swivel chair, nothing else.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_02_survey",
+          "role": "survey",
+          "purpose": "Read only. Check the first option against the stated requirements for “Use orientation logs and audio graph snippets to identify where to investigate whale song following heads instead of staying by the tank. Suggest a pr…”",
+          "acceptance": "Cite primary evidence for availability, exclusions and applicable terms. Mark each requirement satisfied, blocked or unknown. Limits: They can use the existing headset and a swivel chair, nothing else.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_03_measure",
+          "role": "measure",
+          "purpose": "Read only. Quantify the first option under matching conditions for “Use orientation logs and audio graph snippets to identify where to investigate whale song following heads instead of staying by the tank. Suggest a preop…”",
+          "acceptance": "Show inputs and units, typical and adverse cases and the threshold at which this option fails. Label estimates. Limits: They can use the existing headset and a swivel chair, nothing else.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_04_compare",
+          "role": "compare",
+          "purpose": "Read only. Rank viable alternatives under the stated constraints for “Use orientation logs and audio graph snippets to identify where to investigate whale song following heads instead of staying by the tank. Suggest a pre…”",
+          "acceptance": "Use the same criteria for each option, cite decisive evidence and identify the assumption that would reverse the choice. Limits: They can use the existing headset and a swivel chair, nothing else.",
+          "depends_on": [
+            "cg_02_survey",
+            "cg_03_measure"
+          ]
+        }
+      ],
+      "score": {
+        "role_f1": 0.5,
+        "edge_f1": 0,
+        "score": 0.25,
+        "exact": 0,
+        "roles": 2,
+        "links": 0,
+        "expected": 4,
+        "predicted": 4,
+        "want_edges": 3,
+        "got_edges": 4
+      },
+      "alignment": [
+        0,
+        1,
+        2,
+        0
+      ]
+    },
+    {
+      "tasks": [
+        {
+          "id": "cg_01_scope",
+          "role": "scope",
+          "purpose": "Read only. Separate the current question from background and settled decisions for “Use both walking-tour drafts and margin notes to interpret “put the river back in” as restoring the paragraph or following the towpat…”",
+          "acceptance": "Identify the deliverable, audience and nonnegotiable limits. Name any missing fact that prevents a decision. Limits: No rewrite until we've heard from her.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_02_survey",
+          "role": "survey",
+          "purpose": "Read only. Check the first option against the stated requirements for “Use both walking-tour drafts and margin notes to interpret “put the river back in” as restoring the paragraph or following the towpath. Give one c…”",
+          "acceptance": "Cite primary evidence for availability, exclusions and applicable terms. Mark each requirement satisfied, blocked or unknown. Limits: No rewrite until we've heard from her.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_03_measure",
+          "role": "measure",
+          "purpose": "Read only. Quantify the first option under matching conditions for “Use both walking-tour drafts and margin notes to interpret “put the river back in” as restoring the paragraph or following the towpath. Give one clar…”",
+          "acceptance": "Show inputs and units, typical and adverse cases and the threshold at which this option fails. Label estimates. Limits: No rewrite until we've heard from her.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_04_compare",
+          "role": "compare",
+          "purpose": "Read only. Rank viable alternatives under the stated constraints for “Use both walking-tour drafts and margin notes to interpret “put the river back in” as restoring the paragraph or following the towpath. Give one cl…”",
+          "acceptance": "Use the same criteria for each option, cite decisive evidence and identify the assumption that would reverse the choice. Limits: No rewrite until we've heard from her.",
+          "depends_on": [
+            "cg_02_survey",
+            "cg_03_measure"
+          ]
+        }
+      ],
+      "score": {
+        "role_f1": 0.5714285714285714,
+        "edge_f1": 0,
+        "score": 0.2857142857142857,
+        "exact": 0,
+        "roles": 2,
+        "links": 0,
+        "expected": 3,
+        "predicted": 4,
+        "want_edges": 2,
+        "got_edges": 3
+      },
+      "alignment": [
+        0,
+        2,
+        0,
+        1
+      ]
+    },
+    {
+      "tasks": [
+        {
+          "id": "cg_01_scope",
+          "role": "scope",
+          "purpose": "Read only. Set the units, time window and decision threshold for “Before moving another bench, reconcile faster packing with slower shipping using Friday’s time study, order mix and scans, considering trainees gift-wrap…”",
+          "acceptance": "Specify the population, baseline, required margin and missing inputs. State which assumptions could reverse the answer. Limits: I'm after a decision about the layout. Don't rank individual packers.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_02_survey",
+          "role": "survey",
+          "purpose": "Read only. Locate primary evidence for the requested claims for “Before moving another bench, reconcile faster packing with slower shipping using Friday’s time study, order mix and scans, considering trainees gift-wrapp…”",
+          "acceptance": "Cite dated records and link each claim to the passage or observation that supports it. Identify missing sources. Limits: I'm after a decision about the layout. Don't rank individual packers.",
+          "depends_on": null
+        },
+        {
+          "id": "cg_03_measure",
+          "role": "measure",
+          "purpose": "Read only. Compute the requested quantity from source data for “Before moving another bench, reconcile faster packing with slower shipping using Friday’s time study, order mix and scans, considering trainees gift-wrappi…”",
+          "acceptance": "Show the formula, inputs, units, denominator, time window and uncertainty. Separate observed values from estimates. Limits: I'm after a decision about the layout. Don't rank individual packers.",
+          "depends_on": [
+            "cg_01_scope",
+            "cg_02_survey"
+          ]
+        },
+        {
+          "id": "cg_04_synthesize",
+          "role": "synthesize",
+          "purpose": "Read only. Resolve the original question using the preceding findings for “Before moving another bench, reconcile faster packing with slower shipping using Friday’s time study, order mix and scans, considering trainees…”",
+          "acceptance": "Give the answer, decisive evidence, unresolved uncertainty and the smallest next action that could change the decision. Limits: I'm after a decision about the layout. Don't rank individual packers.",
+          "depends_on": [
+            "cg_03_measure"
+          ]
+        }
+      ],
+      "score": {
+        "role_f1": 0.6666666666666666,
+        "edge_f1": 0.2857142857142857,
+        "score": 0.47619047619047616,
+        "exact": 0,
+        "roles": 3,
+        "links": 1,
+        "expected": 5,
+        "predicted": 4,
+        "want_edges": 4,
+        "got_edges": 3
+      },
+      "alignment": [
+        1,
+        0,
+        3,
+        5
+      ]
+    },
+    {
+      "tasks": [
+        {
+          "id": "cg_01_scope",
+          "role": "scope",
+          "purpose": "Read only. Set the units, time window and decision threshold for “How should I number my uncle’s lino print scans to recover drawer order without assuming edition size from AP, fractions or a tiny 7 within the image?”",
+          "acceptance": "Specify the population, baseline, required margin and missing inputs. State which assumptions could reverse the answer. Limits: The flatbed saves one file for the front and another for the back. I'd like names that…",
+          "depends_on": null
+        },
+        {
+          "id": "cg_02_survey",
+          "role": "survey",
+          "purpose": "Read only. Check the first option against the stated requirements for “How should I number my uncle’s lino print scans to recover drawer order without assuming edition size from AP, fractions or a tiny 7 within the image?”",
+          "acceptance": "Cite primary evidence for availability, exclusions and applicable terms. Mark each requirement satisfied, blocked or unknown. Limits: The flatbed saves one file for the front and another for the back. I'd like names that…",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_03_measure",
+          "role": "measure",
+          "purpose": "Read only. Quantify the first option under matching conditions for “How should I number my uncle’s lino print scans to recover drawer order without assuming edition size from AP, fractions or a tiny 7 within the image?”",
+          "acceptance": "Show inputs and units, typical and adverse cases and the threshold at which this option fails. Label estimates. Limits: The flatbed saves one file for the front and another for the back. I'd like names that…",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_04_compare",
+          "role": "compare",
+          "purpose": "Read only. Rank viable alternatives under the stated constraints for “How should I number my uncle’s lino print scans to recover drawer order without assuming edition size from AP, fractions or a tiny 7 within the image?”",
+          "acceptance": "Use the same criteria for each option, cite decisive evidence and identify the assumption that would reverse the choice. Limits: The flatbed saves one file for the front and another for the back. I'd like names that…",
+          "depends_on": [
+            "cg_02_survey",
+            "cg_03_measure"
+          ]
+        }
+      ],
+      "score": {
+        "role_f1": 0.3333333333333333,
+        "edge_f1": 0,
+        "score": 0.16666666666666666,
+        "exact": 0,
+        "roles": 1,
+        "links": 0,
+        "expected": 2,
+        "predicted": 4,
+        "want_edges": 1,
+        "got_edges": 4
+      },
+      "alignment": [
+        1,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "tasks": [
+        {
+          "id": "cg_01_scope",
+          "role": "scope",
+          "purpose": "Read only. Set the units, time window and decision threshold for “Using candidate scores, slit motion limits and pseudocode, sketch a telescope scheduling rule avoiding targets slipping behind the dome slit. Show that nig…”",
+          "acceptance": "Specify the population, baseline, required margin and missing inputs. State which assumptions could reverse the answer. Limits: Keep the current science priorities intact. The dome operator won't accept a plan that…",
+          "depends_on": null
+        },
+        {
+          "id": "cg_02_design",
+          "role": "design",
+          "purpose": "Read only. Lay out a feasible design from inputs through handoff for “Using candidate scores, slit motion limits and pseudocode, sketch a telescope scheduling rule avoiding targets slipping behind the dome slit. Show that…”",
+          "acceptance": "Name components, order, operating limits and dependencies. Walk a concrete example through the proposed design. Limits: Keep the current science priorities intact. The dome operator won't accept a plan that…",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_03_measure",
+          "role": "measure",
+          "purpose": "Read only. Calculate demand against available capacity over the full interval for “Using candidate scores, slit motion limits and pseudocode, sketch a telescope scheduling rule avoiding targets slipping behind the dome sl…”",
+          "acceptance": "Itemize usage, frequency and losses in consistent units. Show the remaining margin under typical and worst credible conditions. Limits: Keep the current science priorities intact. The dome operator won't accept a plan that…",
+          "depends_on": [
+            "cg_02_design"
+          ]
+        },
+        {
+          "id": "cg_04_validate",
+          "role": "validate",
+          "purpose": "Read only. Test the proposed result against the limiting conditions for “Using candidate scores, slit motion limits and pseudocode, sketch a telescope scheduling rule avoiding targets slipping behind the dome slit. Show t…”",
+          "acceptance": "Calculate the margin at the critical boundary, show an adverse case and state a falsifiable pass criterion. Limits: Keep the current science priorities intact. The dome operator won't accept a plan that…",
+          "depends_on": [
+            "cg_02_design",
+            "cg_03_measure"
+          ]
+        }
+      ],
+      "score": {
+        "role_f1": 0.7272727272727273,
+        "edge_f1": 0,
+        "score": 0.36363636363636365,
+        "exact": 0,
+        "roles": 4,
+        "links": 0,
+        "expected": 7,
+        "predicted": 4,
+        "want_edges": 9,
+        "got_edges": 4
+      },
+      "alignment": [
+        1,
+        4,
+        2,
+        6
+      ]
+    }
+  ]
+}
