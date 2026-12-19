@@ -91,6 +91,7 @@ type client struct {
 	handler               http.Handler
 	speech                *fakeSpeech
 	room, stream, targets string
+	input, mode           string
 }
 
 func fresh() (*lab, client) {
@@ -107,6 +108,8 @@ func (c client) post(t *testing.T, path string, seq int, body []byte, status int
 	r.Header.Set("X-Room", c.room)
 	r.Header.Set("X-Stream", c.stream)
 	r.Header.Set("X-Targets", c.targets)
+	r.Header.Set("X-Input", c.input)
+	r.Header.Set("X-Recognition", c.mode)
 	r.Header.Set("X-Sequence", strconv.Itoa(seq))
 	w := httptest.NewRecorder()
 	c.handler.ServeHTTP(w, r)

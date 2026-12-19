@@ -1,5 +1,6 @@
 import {signal} from './signal.js'
 import {SpeechPCM,pcm16} from './pcm.js'
+import {atEndpoint,recordMicrophone} from './capture.js'
 
 const $=id=>document.getElementById(id)
 // Fari exposes these two CSS properties as tokens until faric supports them directly.
@@ -27,15 +28,15 @@ function caption(text){
  $('words').className=text.length>92?'live long':'live'
  $('words').textContent=text.length>180?'…'+text.slice(-179):text
 }
-async function request(path,room,body,headers={}){
- const response=await fetch('./'+path,{method:'POST',headers:{'X-Continuum':'1','X-Room':room||'',...headers},body,keepalive:path==='close'})
+async function request(path,room,body,headers={},signal){
+ const response=await fetch('./'+path,{method:'POST',headers:{'X-Continuum':'1','X-Room':room||'',...headers},body,signal,keepalive:path==='close'})
  if(!response.ok)throw Error((await response.text()).trim().slice(0,165))
  return path==='speak'?response.arrayBuffer():response.json()
 }
 async function openLab(){
- const {room,model}=await request('open')
+ const {room,model,recognizer,provider}=await request('open')
  $('model').textContent=model.slice(0,8)
- return {room,model,selected:[...minds],counts:{atlas:0,lumen:0,nova:0},turns:[]}
+ return {room,model,recognizer,provider,selected:[...minds],counts:{atlas:0,lumen:0,nova:0},turns:[]}
 }
 let personal,lab,example,ctx,ready=false,task=null,lastSample=null
 function controls(){
@@ -44,6 +45,7 @@ function controls(){
  $('example').hidden=$('chain').hidden=$('create').hidden=active
  $('interrupt').hidden=task?.phase!=='record'
  $('talk').disabled=!ready
+ $('recognition').disabled=active||!ready
  for(const id of ['example','chain','create','reset','generate','filebtn'])$(id).disabled=active||!ready
  $('return').hidden=lab!==example||active||!example
  $('wav').disabled=!lastSample
@@ -158,25 +160,20 @@ function cancel(){
  const job=task
  if(!job)return
  job.cancelled=true
- job.mic?.()
+ job.controller.abort()
  job.player?.stop()
  job.bail?.(new Error('Cancelled'))
 }
 function check(job){if(job.cancelled)throw Error('Cancelled')}
-function audioContext(){
- try{return new AudioContext({sampleRate:16000})}
- catch(err){
-  if(err.name!=='NotSupportedError'&&err.name!=='RangeError')throw err
-  return new AudioContext()
- }
-}
 async function run(fn){
  if(task||!ready)return
- const job=task={phase:'starting'}
+ const job=task={phase:'starting',controller:new AbortController()}
  controls()
  try{
-  ctx??=audioContext()
-  await ctx.resume()
+  // Let the browser choose the hardware clock. Both input paths resample
+  // explicitly. Microphone access and context resume share the same tap.
+  if(!ctx||ctx.state==='closed')ctx=new AudioContext()
+  if(fn!==microphone)await ctx.resume()
   check(job);await fn(job)
  }catch(err){
   if(job.cancelled)hint('Stopped. Only completed turns stay in the log.')
@@ -184,7 +181,6 @@ async function run(fn){
   else if(err.name==='NotFoundError')hint('No microphone found. Make audio or run the example instead.',true)
   else hint(err.message||'Audio unavailable. Try again.',true)
  }finally{
-  job.mic?.()
   if(job.stream)await request('cancel',job.room,null,{'X-Stream':job.stream}).catch(()=>{})
   task=null;wave.idle();restore()
  }
@@ -227,22 +223,24 @@ async function startTurn(job,targets,source){
  job.room=lab.room;job.phase='starting'
  prepare(targets);controls();caption('Listening…');hint(source)
  $('timing').hidden=true
- const {stream}=await request('start',job.room,null,{'X-Targets':targets.join(',')})
+ const headers={'X-Targets':targets.join(',')}
+ if(source==='Microphone'){
+  headers['X-Input']='microphone'
+  headers['X-Recognition']=$('recognition').value
+ }
+ const {stream}=await request('start',job.room,null,headers)
  job.stream=stream;check(job)
- job.started=now()
+ if(source!=='Microphone')job.started=now()
  const turn={source,targets:[...targets],recordedAt:new Date().toISOString(),revisions:[],packets:[],pauseMs:Number($('delay').value)}
- let seq=0,previous='',chain=Promise.resolve(),failed=null,sealed=false
+ let seq=0,previous='',chain=Promise.resolve(),failed=null
  async function send(data,final){
   check(job)
   if(failed)throw failed
-  // Under load, later audio may already be queued by the time VAD declares
-  // a boundary. Keep the completed turn independent of the next sentence.
-  if(sealed&&!final)return
   const sent=now()
-  const p=await request(final?'finish':'chunk',job.room,data,{'X-Stream':stream,'X-Sequence':String(seq++)})
+  const p=await request(final?'finish':'chunk',job.room,data,{'X-Stream':stream,'X-Sequence':String(seq++)},job.controller.signal)
   const at=Math.round(now()-job.started)
   if(final)job.stream=null
-  if(!final)check(job)
+  check(job)
   if(p.voiced)turn.speechEnd=Math.max(0,p.audioMs-p.quiet)
   turn.packets.push({at,rtt:Math.round(now()-sent),audioMs:p.audioMs,recognitionUs:p.recognitionUs,quiet:p.quiet,final})
   if(p.transcript!==previous||final){
@@ -254,23 +252,21 @@ async function startTurn(job,targets,source){
    caption(p.transcript);show(p.reactions,final)
    if(!final)hint('Tentative · '+source+' · '+targets.length+' listening')
    if(final){
+    turn.recognizer=p.recognizer;turn.language=p.language
     turn.text=p.transcript;turn.finalDelay=Math.round(at-turn.speechEnd)
     lab.turns.push(turn);timings(turn);renderLog()
    }
   }
-  if(!final&&p.voiced&&p.quiet>=turn.pauseMs&&job.phase==='record'){
-   sealed=true
-   job.finish()
-  }
+  if(!final&&job.phase==='record'&&atEndpoint(p,turn.pauseMs,job.capturedMs))job.finish()
  }
  // Send each 80 ms packet immediately when possible. If a request is still
- // in flight, batch only unsent audio. Keep mic batches within the pause
- // window so an old queue can be dropped as soon as a boundary is detected.
- const batchLimit=16*(source==='Microphone'?Math.min(turn.pauseMs,320):960)
+ // in flight, batch only unsent audio. Drain every captured frame before
+ // finalization, including speech that arrived after an older VAD decision.
+ const batchLimit=16*960
  let queued=null
  return {
   push(data){
-   if(sealed||failed)return
+   if(failed)return
    if(queued&&queued.length+data.length<=batchLimit){
     queued.parts.push(data);queued.length+=data.length
     return
@@ -299,48 +295,32 @@ async function answer(job,turn,mode){
  const replies=turn.revisions.at(-1).reactions
  if(mode==='first')await replyVoice(job,replies[0],turn)
  if(mode==='all')for(const r of replies)await replyVoice(job,r,turn)
- hint('Final · '+turn.revisions.length+' transcript '+(turn.revisions.length===1?'version':'versions')+' · graph times shown per mind')
+ hint((turn.recognizer||'Final')+' · '+turn.revisions.length+' transcript '+(turn.revisions.length===1?'version':'versions')+' · graph times shown per mind')
 }
 
 async function microphone(job){
- if(!navigator.mediaDevices?.getUserMedia)throw Error('Microphone unavailable. Open the lab over HTTPS or use an example.')
- if(!microphone.loaded){await ctx.audioWorklet.addModule('./mic.js');microphone.loaded=true}
  do{
-  check(job);hint('Opening microphone…')
-  const input=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true}})
-  let src,node
-  job.mic=()=>{
-   job.mic=null
-   input.getTracks().forEach(t=>t.stop())
-   if(node)node.port.onmessage=null
-   src?.disconnect();node?.disconnect()
-  }
-  check(job)
-  src=ctx.createMediaStreamSource(input)
-  node=new AudioWorkletNode(ctx,'pcm')
-  const out=await startTurn(job,lab.selected,'Microphone')
-  let count=0,group=new Int16Array(1280),pos=0
-  job.phase='record';controls();hint('Listening · pause to send or press Finish turn')
-  await new Promise((resolve,reject)=>{
-   job.bail=reject
-   job.finish=()=>{
-    if(job.phase!=='record')return
-    job.phase='ending';controls();job.mic()
-    if(!count){reject(Error('Wait for the microphone to open before finishing.'));return}
-    if(pos)out.push(group.slice(0,pos))
-    resolve()
-   }
-   node.port.onmessage=({data})=>{
-    if(job.phase!=='record')return
-    if(!count)job.started=now()-20
-    count++
-    wave.feed(data);group.set(data,pos);pos+=data.length
-    if(pos===1280){out.push(group);group=new Int16Array(1280);pos=0}
-    if(count===2996)job.finish()
-   }
-   src.connect(node);node.connect(ctx.destination)
+  check(job);job.phase='starting';controls();hint('Opening microphone…')
+  const recording=recordMicrophone(ctx,()=>{
+   job.started=now()-20
+   const opening=startTurn(job,lab.selected,'Microphone')
+   job.phase='record';controls()
+   hint(Number($('delay').value)?'Listening · pause to send or press Finish turn':'Listening · press Finish turn to send')
+   return opening
+  },(frame,elapsed,signal)=>{
+   job.capturedMs=elapsed
+   wave.feed(frame)
+   if(elapsed===3000&&!signal)hint('No microphone signal yet. Check your input or unmute it.',true)
   })
-  job.bail=null
+  job.bail=recording.cancel
+  job.finish=()=>{
+   if(job.phase!=='record')return
+   job.phase='ending';controls();recording.finish()
+  }
+  let out
+  try{out=await recording.done}finally{job.bail=job.finish=null}
+  check(job)
+  job.phase='ending';controls();hint('Transcribing the full sentence…')
   const turn=await out.end()
   await answer(job,turn,$('speaker').value)
  }while($('auto').checked&&!job.cancelled)
@@ -451,23 +431,33 @@ $('export').onclick=()=>{
  const payload={model:lab.model,source:lab===example?'example':'lab',timing:'Milliseconds from input start. Delays from end of VAD speech, voice to scheduled onset. Worker times in microseconds.',turns:lab.turns}
  download(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}),'cogitamus-'+Date.now()+'.json')
 }
-$('delay').onchange=()=>{if(!task)hint('Microphone pause set to '+$('delay').value+' ms. A longer pause gives you more time to correct yourself.')}
+$('delay').onchange=()=>{if(!task)hint(Number($('delay').value)?'Microphone pause set to '+$('delay').value+' ms. A longer pause gives you more time to correct yourself.':'Press Finish turn when you’re done speaking. The one-minute limit still applies.')}
 document.addEventListener('keydown',e=>{if(e.key==='Escape')cancel()})
 document.addEventListener('visibilitychange',()=>{if(document.hidden)cancel()})
 addEventListener('pagehide',event=>{
  cancel()
  if(!event.persisted)for(const room of [personal?.room,example?.room])if(room)request('close',room).catch(()=>{})
 })
+function privacy(){
+ const external=$('recognition').value==='api'
+ $('privacy').textContent=external?
+  'Microphone turns also go to '+personal.provider+' for transcription and may incur charges. Examples stay on the lab server.':
+  (personal.recognizer==='Parakeet'?'Silero detects speech. Parakeet transcribes each turn. ':'')+'Audio stays on the lab server. Examples use synthetic speech.'
+}
+$('recognition').onchange=privacy
 async function boot(){
  buildCards();controls()
  try{
   lab=personal=await openLab()
+  $('recognition').value='local'
+  $('providerChoice').hidden=!personal.provider
+  privacy()
   while(!(await (await fetch('./status')).json()).ready){
    hint('Warming up the speech models…')
    await new Promise(r=>setTimeout(r,1400))
   }
   ready=true;$('local').textContent='Speech ready';$('local').classList.add('ready')
-  hint('Speak once and compare what each mind understands.')
+  hint('Tap Start talking, then say “These are my keys.”')
   restore()
  }catch(err){hint('Could not connect to the lab. Reload to try again.',true)}
 }

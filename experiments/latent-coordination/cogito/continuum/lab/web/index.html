@@ -53,7 +53,8 @@
    <h2 id="listeners">Listening panel</h2>
    <div id="options">
     <label><input type="checkbox" id="auto"><i></i>Hands-free</label>
-    <label>Pause <select id="delay" aria-label="Pause before answering"><option value="160" selected>160 ms</option><option value="320">320 ms</option><option value="640">640 ms</option><option value="1000">1 s</option></select></label>
+    <label id="providerChoice" hidden>Speech <select id="recognition" aria-label="Microphone transcription"><option value="local" selected>Local</option><option value="api">External API</option></select></label>
+    <label>Pause <select id="delay" aria-label="Pause before answering"><option value="160">160 ms</option><option value="320">320 ms</option><option value="640">640 ms</option><option value="800">800 ms</option><option value="1000">1 s</option><option value="1600" selected>1.6 s</option><option value="0">Manual</option></select></label>
     <label>Hear <select id="speaker" aria-label="Spoken responses"><option value="first">First selected</option><option value="all">All in turn</option><option value="off">None</option></select></label>
     <label>Voice <select id="voice" aria-label="Reply voice"><option value="fast">Fast</option><option value="natural">Natural</option></select></label>
    </div>

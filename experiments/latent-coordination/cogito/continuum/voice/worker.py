@@ -11,6 +11,79 @@ VOICES = {"atlas": "am_michael", "lumen": "af_heart", "nova": "af_nova"}
 streams = {}
 
 
+class English:
+    """Resident models shared under the existing single worker slot."""
+
+    def __init__(self, directory):
+        import onnxruntime as ort
+        import sherpa_onnx
+        config = ort.SessionOptions()
+        config.intra_op_num_threads = 1
+        config.inter_op_num_threads = 1
+        self.detector = ort.InferenceSession(
+            str(directory / "silero_vad.onnx"), config, providers=["CPUExecutionProvider"])
+        path = directory / "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
+        self.asr = sherpa_onnx.OfflineRecognizer.from_transducer(
+            encoder=str(path / "encoder.int8.onnx"), decoder=str(path / "decoder.int8.onnx"),
+            joiner=str(path / "joiner.int8.onnx"), tokens=str(path / "tokens.txt"),
+            num_threads=4, model_type="nemo_transducer")
+
+    def decode(self, samples):
+        stream = self.asr.create_stream()
+        stream.accept_waveform(16000, samples)
+        self.asr.decode_stream(stream)
+        return stream.result.text.strip()
+
+
+class EnglishTurn:
+    """Per-stream detector state. The fast model supplies previews only."""
+
+    def __init__(self, models, preview):
+        import numpy as np
+        self.models = models
+        self.preview = preview
+        self.h = np.zeros((2, 1, 64), dtype=np.float32)
+        self.c = np.zeros_like(self.h)
+        self.pcm = bytearray()
+        self.cursor = self.last_voice = self.votes = 0
+        self.voiced = False
+
+    @property
+    def silence_ms(self):
+        return (len(self.pcm) - self.last_voice) // 32
+
+    def detect(self, flush=False):
+        import numpy as np
+        # The pinned Silero model consumes new 32 ms windows, independent of HTTP batching.
+        # Right padding on flush does not count toward turn duration.
+        while self.cursor + 1024 <= len(self.pcm) or (flush and self.cursor < len(self.pcm)):
+            block = self.pcm[self.cursor:self.cursor + 1024]
+            self.cursor += len(block)
+            x = np.frombuffer(block.ljust(1024, b"\0"), dtype="<i2").astype(np.float32) / 32768
+            prob, self.h, self.c = self.models.detector.run(
+                None, {"x": x.reshape(1, -1), "h": self.h, "c": self.c})
+            active = prob.item() >= (0.35 if self.voiced else 0.5)
+            self.votes = ((self.votes << 1) | int(active)) & 31
+            if active:
+                self.last_voice = self.cursor
+                if self.votes.bit_count() >= 3:
+                    self.voiced = True
+
+    def feed(self, pcm):
+        self.pcm.extend(pcm)
+        self.detect()
+        text = self.preview.feed(pcm)
+        return text if self.voiced else ""
+
+    def finish(self):
+        import numpy as np
+        self.detect(flush=True)
+        if not self.voiced:
+            return ""
+        samples = np.frombuffer(self.pcm, dtype="<i2").astype(np.float32) / 32768
+        return self.models.decode(samples)
+
+
 def initialize():
     primary, fallback = map(Path, sys.argv[1:3])
     source = primary if (primary / "speech.py").is_file() else fallback
@@ -46,6 +119,15 @@ def initialize():
     stream = live.Stream(model)
     stream.feed(bytes(32000))
     stream.finish()
+    directory = os.getenv("COGITAMUS_SPEECH_MODELS")
+    if directory and "--streaming" in sys.argv[3:]:
+        import numpy as np
+        models = English(Path(directory))
+        turn = EnglishTurn(models, live.Stream(model))
+        turn.feed(bytes(32000))
+        turn.finish()
+        models.decode(np.zeros(16000, dtype=np.float32))
+        return model, lambda engine: EnglishTurn(models, live.Stream(engine))
     return model, live.Stream
 
 

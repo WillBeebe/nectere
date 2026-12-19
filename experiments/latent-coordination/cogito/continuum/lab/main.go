@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/cogitamus/meaning"
+	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/continuum/lab/transcriber"
 	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/continuum/quickvoice"
 	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/continuum/roundtable"
 	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/continuum/voice"
@@ -40,12 +41,15 @@ type speech interface {
 	Speak(string, string) ([]byte, error)
 }
 type lab struct {
-	remote *privateOrigin
-	engine speech
-	online atomic.Bool
-	fast   atomic.Bool
-	mu     sync.Mutex
-	rooms  map[string]*room
+	remote       *privateOrigin
+	engine       speech
+	localName    string
+	provider     finalRecognizer
+	providerHost string
+	online       atomic.Bool
+	fast         atomic.Bool
+	mu           sync.Mutex
+	rooms        map[string]*room
 }
 
 // privateOrigin is only for a single Tailscale Serve proxy on this host.
@@ -91,8 +95,11 @@ type room struct {
 	seq, bytes, turns int
 	targets           []string
 	previous          string
+	mic               *microphone
 }
 type update struct {
+	Recognizer string                `json:"recognizer,omitempty"`
+	Language   string                `json:"language,omitempty"`
 	Transcript string                `json:"transcript"`
 	Voiced     bool                  `json:"voiced"`
 	Quiet      int                   `json:"quiet"`
@@ -129,7 +136,7 @@ func (l *lab) room(w http.ResponseWriter, r *http.Request) (*room, bool) {
 		}
 		id = rand.Text()
 		l.rooms[id] = &room{panel: roundtable.New(), last: time.Now()}
-		jsonReply(w, map[string]string{"room": id, "model": meaning.Fingerprint()})
+		jsonReply(w, map[string]string{"room": id, "model": meaning.Fingerprint(), "recognizer": l.localName, "provider": l.providerHost})
 		return nil, false
 	}
 	s := l.rooms[id]
@@ -164,6 +171,7 @@ func (s *room) stop(e speech) {
 		_ = e.Discard(s.active)
 	}
 	s.active = ""
+	s.mic = nil
 	s.previous = ""
 	s.bytes = 0
 	s.seq = 0
@@ -196,6 +204,18 @@ func (l *lab) process(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Another turn is still running.", 409)
 			return
 		}
+		input, mode := r.Header.Get("X-Input"), r.Header.Get("X-Recognition")
+		if input != "" && input != "microphone" || mode != "" && mode != "local" && mode != "api" {
+			http.Error(w, "Unsupported audio input.", 400)
+			return
+		}
+		if mode == "api" && (input != "microphone" || l.provider == nil) {
+			http.Error(w, "External transcription is unavailable. Choose local speech.", 400)
+			return
+		}
+		if input == "microphone" {
+			s.mic = &microphone{remote: mode == "api"}
+		}
 		s.targets = ids
 		s.active = rand.Text()
 		jsonReply(w, map[string]string{"stream": s.active})
@@ -223,19 +243,40 @@ func (l *lab) process(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	s.bytes += len(pcm)
 	s.seq++
+	if s.mic != nil {
+		s.mic.prepare(pcm)
+	}
 	p, err := l.engine.Feed(s.active, pcm, final)
-	us := time.Since(start).Microseconds()
 	if err != nil {
 		s.stop(l.engine)
 		http.Error(w, "Speech stream interrupted. Try a new turn.", 503)
 		return
 	}
+	recognizer := l.localName
 	if !p.Voiced {
 		p.Text = ""
+	} else if final && s.mic != nil && s.mic.remote {
+		// Only explicitly opted-in microphone turns leave the service. No
+		// partials, synthetic examples, or conversation context are sent.
+		p.Text, err = l.provider.Transcribe(r.Context(), s.mic.pcm)
+		if err != nil {
+			s.stop(l.engine)
+			http.Error(w, "Transcription failed. No memory changed. Try local speech.", 502)
+			return
+		}
+		recognizer = "api"
+	}
+	p.Text = transcript(p.Text)
+	us := time.Since(start).Microseconds()
+	if r.Context().Err() != nil {
+		s.stop(l.engine)
+		return
 	}
 	packet := update{Transcript: p.Text, Voiced: p.Voiced, Quiet: p.QuietMS, AudioMS: s.bytes / 32, Final: final, ASR: us}
 	if final {
 		s.active = ""
+		packet.Recognizer = recognizer
+		packet.Language = "en"
 	}
 	if p.Text != "" && (final || p.Text != s.previous) {
 		t := time.Now()
@@ -321,6 +362,18 @@ func main() {
 	defer e.Close()
 	defer quickvoice.Close()
 	l := &lab{remote: remote, engine: e, rooms: map[string]*room{}}
+	l.localName = "Zipformer"
+	if os.Getenv("COGITAMUS_SPEECH_MODELS") != "" {
+		l.localName = "Parakeet"
+	}
+	if endpoint := os.Getenv("COGITAMUS_TRANSCRIPTION_URL"); endpoint != "" {
+		client, err := transcriber.New(endpoint, os.Getenv("COGITAMUS_TRANSCRIPTION_TOKEN"), os.Getenv("COGITAMUS_TRANSCRIPTION_MODEL"))
+		if err != nil {
+			log.Fatal("Check transcription service configuration.")
+		}
+		u, _ := url.Parse(endpoint)
+		l.provider, l.providerHost = client, u.Hostname()
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go func() {
