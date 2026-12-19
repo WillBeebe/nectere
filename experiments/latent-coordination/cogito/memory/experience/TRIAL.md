@@ -1,5 +1,7 @@
 # Does assisted routing change actual work?
 
+The [graph reader comparison](readers/README.md) measures 100 repair swarms with verified prerequisites and reader guidance before the repair claim. Use its [isolated setup](readers/RUN.md) to keep other routing policies disabled.
+
 The [adaptive coding study](adaptive/README.md) compares a combined policy with forecast-only controls. Follow its [run guide](adaptive/RUN.md) to keep the two risk bands, ten-root waves and old grade history distinct.
 
 The [100-swarm Go repair study](coding/README.md) measures independent patch proposals with regression tests, witness reviews and rework. Its population is separate from the setup pilot below.

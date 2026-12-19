@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/WillBeebe/nectere/internal/cogitamus"
 	"github.com/WillBeebe/nectere/internal/swarm"
 )
 
@@ -45,6 +46,9 @@ func TestCogitamusInit(t *testing.T) {
 
 func TestMCPLocalRootPlannerDefault(t *testing.T) {
 	h := newMCPTestHarness(t)
+	t.Setenv("NECTERE_COGITAMUS_CONTROLLER", "")
+	t.Setenv("NECTERE_COGITAMUS_TAPER", "")
+	before := cogitamus.Stats().SwarmGraph
 	const goal = "Compare local storage and plan a library catalog"
 	const constraints = "Support offline use"
 	args := map[string]any{"goal_purpose": goal, "constraints": constraints, "guided_review": true}
@@ -52,6 +56,10 @@ func TestMCPLocalRootPlannerDefault(t *testing.T) {
 	snap := out.StructuredContent.(*swarm.SwarmSnapshot)
 	if snap.Planner != swarm.PlannerCogitamus || len(snap.Tasks) < 2 || snap.NexumGoalID == snap.NexumPlanHead || !strings.Contains(firstTextBlock(out.Content), snap.NexumPlanHead) {
 		t.Fatal("missing signed default plan")
+	}
+	after := cogitamus.Stats().SwarmGraph
+	if !strings.Contains(firstTextBlock(out.Content), "Review the dependencies of") || after.Traversals <= before.Traversals || after.SettledPairs+after.ThirdReads <= before.SettledPairs+before.ThirdReads {
+		t.Fatalf("missing dependency review from resident readers: before=%+v after=%+v", before, after)
 	}
 	if snap.Constraints != constraints || !snap.GuidedReview || snap.RefinePlan || snap.RefinementPasses != 0 || len(snap.Members) != 1 {
 		t.Fatal("planning lost constraints, changed review, or launched workers")

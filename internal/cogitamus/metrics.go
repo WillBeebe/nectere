@@ -18,6 +18,16 @@ var readersInFlight atomic.Int64
 var peakInFlight atomic.Int64
 var voteRounds atomic.Uint64
 var dividedVotes atomic.Uint64
+var settledPairs, thirdReads, swarmTraversals, swarmBranches atomic.Uint64
+
+type SwarmGraphStats struct {
+	BranchLimit  int    `json:"branch_limit"`
+	Traversals   uint64 `json:"traversals"`
+	Branches     uint64 `json:"branches"`
+	SettledPairs uint64 `json:"settled_pairs"`
+	ThirdReads   uint64 `json:"third_reads"`
+}
+
 var nativeKeepComparisons [4]atomic.Uint64
 
 // ObserveNativeKeep records the resident model's recommendation at a Codex
@@ -45,6 +55,7 @@ type OperationStats struct {
 }
 
 type RuntimeStats struct {
+	SwarmGraph            SwarmGraphStats           `json:"swarm_graph"`
 	NativeKeepComparisons map[string]uint64         `json:"codex_native_keep_comparisons"`
 	Operations            map[string]OperationStats `json:"operations"`
 	ListenerWeightBytes   int                       `json:"listener_weight_bytes"`
@@ -93,6 +104,13 @@ func Stats() RuntimeStats {
 		PeakInFlight:        peakInFlight.Load(),
 		VoteRounds:          voteRounds.Load(),
 		DividedVotes:        dividedVotes.Load(),
+		SwarmGraph: SwarmGraphStats{
+			BranchLimit:  MaxSwarmBranches,
+			Traversals:   swarmTraversals.Load(),
+			Branches:     swarmBranches.Load(),
+			SettledPairs: settledPairs.Load(),
+			ThirdReads:   thirdReads.Load(),
+		},
 	}
 	s.NativeKeepComparisons = make(map[string]uint64, len(nativeKeepComparisons))
 	for i, action := range []string{"keep", "taper_thinking", "taper_model", "escalate"} {

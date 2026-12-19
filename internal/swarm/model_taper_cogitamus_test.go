@@ -37,11 +37,12 @@ func exerciseLocalTaper(t *testing.T, store bool) {
 	source := spawnParked(f, "source", RoleWorker, "pro-next")
 	f.task("schema", "Publish a schema")
 	f.task("contract", "Verify the schema", func(r *CreateTaskRequest) { r.DependsOn = []PendingTaskDep{{TaskName: "schema"}} })
+	f.task("second", "Review the other endpoint")
 	f.task("t_local", "Apply and verify an edit", func(r *CreateTaskRequest) {
 		r.OwnedPaths = []string{"pkg/m.go"}
-		r.DependsOn = []PendingTaskDep{{TaskName: "contract"}}
+		r.DependsOn = []PendingTaskDep{{TaskName: "contract"}, {TaskName: "second"}}
 	})
-	for _, name := range []string{"schema", "contract"} {
+	for _, name := range []string{"schema", "contract", "second"} {
 		f.claim(name, source.Name)
 		f.complete(name, source.Name, "v1", "verified")
 	}
@@ -52,6 +53,7 @@ func exerciseLocalTaper(t *testing.T, store bool) {
 		Status: "CASCADE_RUN_STATUS_RUNNING", StepCount: 12, EditSteps: 2, CommandSteps: 2,
 		Usage: &lsclient.TokenUsage{ModelCalls: 4, InputTokens: 2000, OutputTokens: 500},
 	})
+	before := cogitamus.Stats().SwarmGraph
 	sw, act, err := h.mgr.dynamicModel.MaybeEvaluateMidTaskTaper(h.ctx, f.id, "t_local", w.Name)
 	if err != nil || !sw || act != "taper_model" {
 		t.Fatalf("switch=%t action=%q err=%v", sw, act, err)
@@ -61,6 +63,9 @@ func exerciseLocalTaper(t *testing.T, store bool) {
 	trial := controller.trials[taperTaskKey{swarmID: f.id, taskName: "t_local"}]
 	explored := trial != nil && slices.Contains(trial.GraphMemory.Seen, "schema")
 	controller.mu.Unlock()
+	if after := cogitamus.Stats().SwarmGraph; after.SettledPairs <= before.SettledPairs {
+		t.Fatalf("missing verified reader pair: before=%+v after=%+v", before, after)
+	}
 	if !explored {
 		t.Fatal("graph readers did not visit the declared dependency")
 	}

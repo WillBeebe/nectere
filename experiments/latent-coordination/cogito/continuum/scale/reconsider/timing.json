@@ -1,0 +1,34 @@
+{
+  "parameters": 1000379924,
+  "gpu": "NVIDIA H100 80GB HBM3",
+  "torch": "2.8.0+cu128",
+  "dtype": "bfloat16",
+  "precision_softmax": "float32",
+  "weights_sha256": "f64b89ebc8e70d210e9de78dea3204e1c7d908ec2cffd84b12f34edeb438cff1",
+  "inputs_sha256": "cf837cf08ba01825a8febe34f41742170fd03a0a28657ddc1d95bbe9b5864386",
+  "scores_sha256": "c88e5bff4e4c74686c712b959629a12f42f46c7bc97c38548c9cf24e0e60d4c1",
+  "rows": 9023,
+  "batch": 64,
+  "pad_to": 32,
+  "timings": [
+    {
+      "batch": 1,
+      "n": 100,
+      "p50_us": 1401.969,
+      "p95_us": 1409.207
+    },
+    {
+      "batch": 64,
+      "n": 30,
+      "p50_us": 7265.096,
+      "p95_us": 7295.123
+    },
+    {
+      "batch": 100,
+      "n": 30,
+      "p50_us": 12496.162,
+      "p95_us": 12543.749
+    }
+  ],
+  "peak_bytes": 2357265408
+}

@@ -1,0 +1,98 @@
+{
+  "Overall": {
+    "UniformOld": {
+      "Cases": 25.83928571428572,
+      "Lines": 28.464285714285715
+    },
+    "UniformNew": {
+      "Cases": 25.336363636363636,
+      "Lines": 28.381818181818172
+    },
+    "Pairs": 50,
+    "DistinctSeedLines": 99,
+    "OldCandidates": {
+      "Cases": 41,
+      "Lines": 54
+    },
+    "AllCandidates": {
+      "Cases": 44,
+      "Lines": 64
+    },
+    "OldSelected": {
+      "Cases": 32,
+      "Lines": 36
+    },
+    "NewSelected": {
+      "Cases": 33,
+      "Lines": 40
+    },
+    "Both": 30,
+    "OldOnly": 2,
+    "NewOnly": 3,
+    "Neither": 15
+  },
+  "SixSites": {
+    "UniformOld": {
+      "Cases": 13.5,
+      "Lines": 15.25
+    },
+    "UniformNew": {
+      "Cases": 13.5,
+      "Lines": 15.25
+    },
+    "Pairs": 25,
+    "DistinctSeedLines": 50,
+    "OldCandidates": {
+      "Cases": 21,
+      "Lines": 29
+    },
+    "AllCandidates": {
+      "Cases": 21,
+      "Lines": 29
+    },
+    "OldSelected": {
+      "Cases": 15,
+      "Lines": 18
+    },
+    "NewSelected": {
+      "Cases": 15,
+      "Lines": 18
+    },
+    "Both": 15,
+    "OldOnly": 0,
+    "NewOnly": 0,
+    "Neither": 10
+  },
+  "TwelveSites": {
+    "UniformOld": {
+      "Cases": 12.339285714285714,
+      "Lines": 13.214285714285712
+    },
+    "UniformNew": {
+      "Cases": 11.836363636363636,
+      "Lines": 13.131818181818183
+    },
+    "Pairs": 25,
+    "DistinctSeedLines": 49,
+    "OldCandidates": {
+      "Cases": 20,
+      "Lines": 25
+    },
+    "AllCandidates": {
+      "Cases": 23,
+      "Lines": 35
+    },
+    "OldSelected": {
+      "Cases": 17,
+      "Lines": 18
+    },
+    "NewSelected": {
+      "Cases": 18,
+      "Lines": 22
+    },
+    "Both": 15,
+    "OldOnly": 2,
+    "NewOnly": 3,
+    "Neither": 5
+  }
+}

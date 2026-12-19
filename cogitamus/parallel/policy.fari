@@ -1,0 +1,21 @@
+fari 4
+
+# Pair agreement includes agreement to abstain. Never search after
+# three different votes, even if a graph path appears promising.
+choice Choice
+    Clarify
+    First
+    Second
+end
+
+decision quorum(allowed: Bool, ab: Bool, ac: Bool, bc: Bool, unanimous: Bool) -> Choice ! {}
+    return match allowed | ab | ac | bc | unanimous
+        false | _ | _ | _ | _ -> Clarify
+        _ | true | true | true | _ -> First
+        _ | _ | _ | _ | true -> Clarify
+        _ | true | _ | _ | _ -> First
+        _ | _ | true | _ | _ -> First
+        _ | _ | _ | true | _ -> Second
+        _ | _ | _ | _ | _ -> Clarify
+    end
+end

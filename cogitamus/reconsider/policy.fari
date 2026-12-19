@@ -1,0 +1,26 @@
+fari 4
+type Score = Range<0,1000>
+
+choice Action
+    Clarify
+    Keep
+    Reconsider
+end
+
+# Choose at most one meaning before any location reads. The caller owns
+# authorization. The model can neither grant it nor bypass verification.
+decision choose(allowed: Bool, agreed: Bool, best: Score, lead: Score, strict: Bool) -> Action ! {}
+    return match allowed | best >= 500 | lead >= 200 | strict and best < 900 | agreed
+        false | _ | _ | _ | _ -> Clarify
+        _ | false | _ | _ | _ -> Clarify
+        _ | _ | false | _ | _ -> Clarify
+        _ | _ | _ | true | _ -> Clarify
+        _ | _ | _ | _ | true -> Keep
+        _ | _ | _ | _ | _ -> Reconsider
+    end
+end
+
+# A third reader can change the majority only on disagreement.
+export refrain consult(allowed: Bool, agreed: Bool) -> Bool ! {}
+    return allowed and agreed == false
+end

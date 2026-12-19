@@ -1,0 +1,366 @@
+{
+  "128": {
+    "selected": 1,
+    "calibration": [
+      {
+        "width": 1,
+        "solvable": 409,
+        "verified": 398,
+        "reads": 34776,
+        "rounds": 34776
+      },
+      {
+        "width": 2,
+        "solvable": 409,
+        "verified": 393,
+        "reads": 36112,
+        "rounds": 18062
+      },
+      {
+        "width": 4,
+        "solvable": 409,
+        "verified": 390,
+        "reads": 38752,
+        "rounds": 9704
+      },
+      {
+        "width": 8,
+        "solvable": 409,
+        "verified": 381,
+        "reads": 44262,
+        "rounds": 5598
+      },
+      {
+        "width": 12,
+        "solvable": 409,
+        "verified": 374,
+        "reads": 49930,
+        "rounds": 4266
+      },
+      {
+        "width": 24,
+        "solvable": 409,
+        "verified": 257,
+        "reads": 61861,
+        "rounds": 2895
+      }
+    ],
+    "test": [
+      {
+        "width": 1,
+        "solvable": 822,
+        "verified": 792,
+        "reads": 66711,
+        "rounds": 66711
+      },
+      {
+        "width": 2,
+        "solvable": 822,
+        "verified": 787,
+        "reads": 69417,
+        "rounds": 34716
+      },
+      {
+        "width": 4,
+        "solvable": 822,
+        "verified": 784,
+        "reads": 75143,
+        "rounds": 18811
+      },
+      {
+        "width": 8,
+        "solvable": 822,
+        "verified": 770,
+        "reads": 86479,
+        "rounds": 10930
+      },
+      {
+        "width": 12,
+        "solvable": 822,
+        "verified": 762,
+        "reads": 97876,
+        "rounds": 8372
+      },
+      {
+        "width": 24,
+        "solvable": 822,
+        "verified": 550,
+        "reads": 123076,
+        "rounds": 5761
+      }
+    ]
+  },
+  "192": {
+    "selected": 24,
+    "calibration": [
+      {
+        "width": 1,
+        "solvable": 409,
+        "verified": 409,
+        "reads": 36630,
+        "rounds": 36630
+      },
+      {
+        "width": 2,
+        "solvable": 409,
+        "verified": 409,
+        "reads": 38012,
+        "rounds": 19143
+      },
+      {
+        "width": 4,
+        "solvable": 409,
+        "verified": 409,
+        "reads": 40742,
+        "rounds": 10434
+      },
+      {
+        "width": 8,
+        "solvable": 409,
+        "verified": 409,
+        "reads": 46374,
+        "rounds": 6137
+      },
+      {
+        "width": 12,
+        "solvable": 409,
+        "verified": 409,
+        "reads": 52192,
+        "rounds": 4734
+      },
+      {
+        "width": 24,
+        "solvable": 409,
+        "verified": 409,
+        "reads": 66332,
+        "rounds": 3275
+      }
+    ],
+    "test": [
+      {
+        "width": 1,
+        "solvable": 822,
+        "verified": 822,
+        "reads": 70308,
+        "rounds": 70308
+      },
+      {
+        "width": 2,
+        "solvable": 822,
+        "verified": 822,
+        "reads": 73067,
+        "rounds": 36834
+      },
+      {
+        "width": 4,
+        "solvable": 822,
+        "verified": 822,
+        "reads": 78894,
+        "rounds": 20213
+      },
+      {
+        "width": 8,
+        "solvable": 822,
+        "verified": 822,
+        "reads": 90437,
+        "rounds": 11959
+      },
+      {
+        "width": 12,
+        "solvable": 822,
+        "verified": 822,
+        "reads": 102038,
+        "rounds": 9257
+      },
+      {
+        "width": 24,
+        "solvable": 822,
+        "verified": 822,
+        "reads": 131353,
+        "rounds": 6457
+      }
+    ]
+  },
+  "32": {
+    "selected": 1,
+    "calibration": [
+      {
+        "width": 1,
+        "solvable": 409,
+        "verified": 148,
+        "reads": 14518,
+        "rounds": 14518
+      },
+      {
+        "width": 2,
+        "solvable": 409,
+        "verified": 130,
+        "reads": 15028,
+        "rounds": 7514
+      },
+      {
+        "width": 4,
+        "solvable": 409,
+        "verified": 94,
+        "reads": 15852,
+        "rounds": 3963
+      },
+      {
+        "width": 8,
+        "solvable": 409,
+        "verified": 16,
+        "reads": 16384,
+        "rounds": 2048
+      },
+      {
+        "width": 12,
+        "solvable": 409,
+        "verified": 0,
+        "reads": 16384,
+        "rounds": 1536
+      },
+      {
+        "width": 24,
+        "solvable": 409,
+        "verified": 0,
+        "reads": 16384,
+        "rounds": 1024
+      }
+    ],
+    "test": [
+      {
+        "width": 1,
+        "solvable": 822,
+        "verified": 317,
+        "reads": 28227,
+        "rounds": 28227
+      },
+      {
+        "width": 2,
+        "solvable": 822,
+        "verified": 282,
+        "reads": 29328,
+        "rounds": 14664
+      },
+      {
+        "width": 4,
+        "solvable": 822,
+        "verified": 223,
+        "reads": 31396,
+        "rounds": 7849
+      },
+      {
+        "width": 8,
+        "solvable": 822,
+        "verified": 37,
+        "reads": 32768,
+        "rounds": 4096
+      },
+      {
+        "width": 12,
+        "solvable": 822,
+        "verified": 0,
+        "reads": 32768,
+        "rounds": 3072
+      },
+      {
+        "width": 24,
+        "solvable": 822,
+        "verified": 0,
+        "reads": 32768,
+        "rounds": 2048
+      }
+    ]
+  },
+  "64": {
+    "selected": 1,
+    "calibration": [
+      {
+        "width": 1,
+        "solvable": 409,
+        "verified": 286,
+        "reads": 24142,
+        "rounds": 24142
+      },
+      {
+        "width": 2,
+        "solvable": 409,
+        "verified": 273,
+        "reads": 25186,
+        "rounds": 12593
+      },
+      {
+        "width": 4,
+        "solvable": 409,
+        "verified": 250,
+        "reads": 27124,
+        "rounds": 6781
+      },
+      {
+        "width": 8,
+        "solvable": 409,
+        "verified": 195,
+        "reads": 30648,
+        "rounds": 3831
+      },
+      {
+        "width": 12,
+        "solvable": 409,
+        "verified": 120,
+        "reads": 32212,
+        "rounds": 2977
+      },
+      {
+        "width": 24,
+        "solvable": 409,
+        "verified": 0,
+        "reads": 32768,
+        "rounds": 1536
+      }
+    ],
+    "test": [
+      {
+        "width": 1,
+        "solvable": 822,
+        "verified": 578,
+        "reads": 46675,
+        "rounds": 46675
+      },
+      {
+        "width": 2,
+        "solvable": 822,
+        "verified": 559,
+        "reads": 48768,
+        "rounds": 24384
+      },
+      {
+        "width": 4,
+        "solvable": 822,
+        "verified": 515,
+        "reads": 52920,
+        "rounds": 13230
+      },
+      {
+        "width": 8,
+        "solvable": 822,
+        "verified": 417,
+        "reads": 60272,
+        "rounds": 7534
+      },
+      {
+        "width": 12,
+        "solvable": 822,
+        "verified": 291,
+        "reads": 64140,
+        "rounds": 5911
+      },
+      {
+        "width": 24,
+        "solvable": 822,
+        "verified": 0,
+        "reads": 65536,
+        "rounds": 3072
+      }
+    ]
+  }
+}

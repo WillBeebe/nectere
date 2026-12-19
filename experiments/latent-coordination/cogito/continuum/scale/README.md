@@ -1,5 +1,9 @@
 # A 20.2M spoken-memory parser
 
+See [parallel queries and competing memory paths](parallel/README.md) for the three small Go classifiers, a 24-path search and measurements of 10,000 mixed requests.
+
+The [reconsideration study](reconsider/README.md) compares the 1B BF16 parser with a small Go classifier at 32, 64 and 128 total graph reads.
+
 See [richer speech training and graph search](../lookahead/README.md) for six matched parser runs, replayable speech tests and the limits of learned lookahead.
 
 See the [billion-parameter follow-up](billion/README.md) for matched training repeats, recognition limits and 100-request GPU batches.

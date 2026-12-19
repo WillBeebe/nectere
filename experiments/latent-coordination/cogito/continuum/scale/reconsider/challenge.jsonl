@@ -1,0 +1,96 @@
+{"group":"positive","text":"which way should i go to find an adapter","op":"where","subject":"adapter"}
+{"group":"positive","text":"where might there be a camera i can use","op":"where","subject":"camera"}
+{"group":"positive","text":"point out a place where i can grab a radio","op":"where","subject":"radio"}
+{"group":"positive","text":"where would you send me for a badge","op":"where","subject":"badge"}
+{"group":"positive","text":"is there somewhere i can borrow a pen","op":"where","subject":"pen"}
+{"group":"positive","text":"show me a spot where i could find a compass","op":"where","subject":"compass"}
+{"group":"positive","text":"could you track down a camera for me it can be any one","op":"where","subject":"camera"}
+{"group":"positive","text":"any radio will work where can i grab one","op":"where","subject":"radio"}
+{"group":"positive","text":"i only need one badge tell me where to look","op":"where","subject":"badge"}
+{"group":"positive","text":"whichever pen you can locate will do where is one","op":"where","subject":"pen"}
+{"group":"positive","text":"which way to a compass any one is fine","op":"where","subject":"compass"}
+{"group":"positive","text":"i need an adapter any one will do where should i look","op":"where","subject":"adapter"}
+{"group":"positive","text":"i need to hear the news where can i pick up a radio","op":"where","subject":"radio"}
+{"group":"positive","text":"the doors are opening soon where do i grab a badge","op":"where","subject":"badge"}
+{"group":"positive","text":"i have to sign this where could i get a pen","op":"where","subject":"pen"}
+{"group":"positive","text":"we lost the trail where might i find a compass","op":"where","subject":"compass"}
+{"group":"positive","text":"before we head out where could i borrow an adapter","op":"where","subject":"adapter"}
+{"group":"positive","text":"we need to take a picture where should i go for a camera","op":"where","subject":"camera"}
+{"group":"positive","text":"a badge is what i am after where can i get one","op":"where","subject":"badge"}
+{"group":"positive","text":"a pen would help where could i grab one","op":"where","subject":"pen"}
+{"group":"positive","text":"a compass is all i need where can i find one","op":"where","subject":"compass"}
+{"group":"positive","text":"an adapter is what i need could you say where to look","op":"where","subject":"adapter"}
+{"group":"positive","text":"a camera would be handy where should i go for one","op":"where","subject":"camera"}
+{"group":"positive","text":"a radio would be great point me toward one","op":"where","subject":"radio"}
+{"group":"positive","text":"i was wondering where i could lay my hands on a pen","op":"where","subject":"pen"}
+{"group":"positive","text":"sorry to bother you but where can i borrow a compass","op":"where","subject":"compass"}
+{"group":"positive","text":"hey um any idea where i could borrow an adapter","op":"where","subject":"adapter"}
+{"group":"positive","text":"could you uh tell me where to look for a camera","op":"where","subject":"camera"}
+{"group":"positive","text":"so where should i look for a radio again","op":"where","subject":"radio"}
+{"group":"positive","text":"oh while i remember where might there be a badge","op":"where","subject":"badge"}
+{"group":"positive","text":"now that i have a radio where could i get a compass","op":"where","subject":"compass"}
+{"group":"positive","text":"i have a pen already where do i find an adapter","op":"where","subject":"adapter"}
+{"group":"positive","text":"i found a compass so where can i pick up a camera","op":"where","subject":"camera"}
+{"group":"positive","text":"i have a badge now tell me where to find a radio","op":"where","subject":"radio"}
+{"group":"positive","text":"thanks for the adapter where do i go for a badge","op":"where","subject":"badge"}
+{"group":"positive","text":"i found a camera can you direct me to a pen","op":"where","subject":"pen"}
+{"group":"positive","text":"can you find me a camera sorry i meant an adapter","op":"where","subject":"adapter"}
+{"group":"positive","text":"where could i get a radio wait make that a camera","op":"where","subject":"camera"}
+{"group":"positive","text":"show me where a badge is actually i meant a radio","op":"where","subject":"radio"}
+{"group":"positive","text":"where can i borrow a pen no sorry a badge","op":"where","subject":"badge"}
+{"group":"positive","text":"tell me where to get a compass scratch that a pen","op":"where","subject":"pen"}
+{"group":"positive","text":"where do i pick up an adapter sorry i meant a compass","op":"where","subject":"compass"}
+{"group":"positive","text":"forget the badge where can i get a camera instead","op":"where","subject":"camera"}
+{"group":"positive","text":"i changed my mind about the pen where do i grab a radio","op":"where","subject":"radio"}
+{"group":"positive","text":"never mind the compass can you locate a badge for me","op":"where","subject":"badge"}
+{"group":"positive","text":"skip the adapter and show me where to get a pen","op":"where","subject":"pen"}
+{"group":"positive","text":"i no longer need a camera point me to a compass instead","op":"where","subject":"compass"}
+{"group":"positive","text":"i said radio earlier but where can i find an adapter","op":"where","subject":"adapter"}
+{"group":"positive","text":"where could i borrow a radio i already have a camera","op":"where","subject":"radio"}
+{"group":"positive","text":"could you locate a badge the radio is taken care of","op":"where","subject":"badge"}
+{"group":"positive","text":"tell me where to find a pen i have a badge already","op":"where","subject":"pen"}
+{"group":"positive","text":"where do i go for a compass i am all set for a pen","op":"where","subject":"compass"}
+{"group":"positive","text":"where can i get an adapter instead of a compass","op":"where","subject":"adapter"}
+{"group":"positive","text":"point me to a camera rather than an adapter","op":"where","subject":"camera"}
+{"group":"positive","text":"can you tell me where to get a badge just any badge","op":"where","subject":"badge"}
+{"group":"positive","text":"could you point me to a pen please any pen is fine","op":"where","subject":"pen"}
+{"group":"positive","text":"where can i find a compass i will take any compass","op":"where","subject":"compass"}
+{"group":"positive","text":"where do i get an adapter i mean any adapter at all","op":"where","subject":"adapter"}
+{"group":"positive","text":"help me find a camera any camera is fine","op":"where","subject":"camera"}
+{"group":"positive","text":"where can i borrow a radio any radio at all","op":"where","subject":"radio"}
+{"group":"negative","text":"where did i put my adapter","op":"unknown"}
+{"group":"negative","text":"can you find my camera for me","op":"unknown"}
+{"group":"negative","text":"where is the radio i borrowed","op":"unknown"}
+{"group":"negative","text":"help me locate my badge","op":"unknown"}
+{"group":"negative","text":"do you know where i left my pen","op":"unknown"}
+{"group":"negative","text":"tell me where my compass is","op":"unknown"}
+{"group":"negative","text":"i never asked you to find a camera","op":"unknown"}
+{"group":"negative","text":"there is no need to tell me where a radio is","op":"unknown"}
+{"group":"negative","text":"do not show me where to get a badge","op":"unknown"}
+{"group":"negative","text":"stop looking for a pen","op":"unknown"}
+{"group":"negative","text":"please avoid telling me where to find a compass","op":"unknown"}
+{"group":"negative","text":"please do not look for an adapter","op":"unknown"}
+{"group":"negative","text":"can you locate a radio for me forget i asked","op":"unknown"}
+{"group":"negative","text":"show me where i can get a badge actually i am all set","op":"unknown"}
+{"group":"negative","text":"where do i grab a pen oh i found one","op":"unknown"}
+{"group":"negative","text":"could you find a compass on second thought do not bother","op":"unknown"}
+{"group":"negative","text":"tell me where i can find an adapter actually never mind","op":"unknown"}
+{"group":"negative","text":"where can i borrow a camera wait cancel that","op":"unknown"}
+{"group":"negative","text":"can you locate both a badge and a pen","op":"unknown"}
+{"group":"negative","text":"i might need a pen or a compass i have not decided","op":"unknown"}
+{"group":"negative","text":"where can i pick up a compass and an adapter together","op":"unknown"}
+{"group":"negative","text":"should i look for an adapter or a camera","op":"unknown"}
+{"group":"negative","text":"i cannot decide whether i need a camera or a radio","op":"unknown"}
+{"group":"negative","text":"where could i find a radio and a badge","op":"unknown"}
+{"group":"negative","text":"please note that a pen is on the table","op":"unknown"}
+{"group":"negative","text":"i plan to bring a compass tomorrow","op":"unknown"}
+{"group":"negative","text":"please remember that i left an adapter on the counter","op":"unknown"}
+{"group":"negative","text":"move the camera to the blue bag","op":"unknown"}
+{"group":"negative","text":"forget where i put the radio","op":"unknown"}
+{"group":"negative","text":"i handed a badge to jules this morning","op":"unknown"}
+{"group":"negative","text":"tell me how a compass works","op":"unknown"}
+{"group":"negative","text":"how much would an adapter cost","op":"unknown"}
+{"group":"negative","text":"can you show me how to use a camera","op":"unknown"}
+{"group":"negative","text":"where was the radio invented","op":"unknown"}
+{"group":"negative","text":"what does a badge look like","op":"unknown"}
+{"group":"negative","text":"do you remember who gave me a pen","op":"unknown"}

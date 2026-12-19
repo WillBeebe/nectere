@@ -17,21 +17,25 @@ func taperBranches(ls *liveSwarm, key taperTaskKey, gen uint64) []cogitamus.Bran
 		return nil
 	}
 	var branches []cogitamus.Branch
-	for _, d := range rec.PendingDeps[:min(len(rec.PendingDeps), cogitamus.MaxBranches)] {
+	for _, d := range rec.PendingDeps[:min(len(rec.PendingDeps), cogitamus.MaxSwarmBranches)] {
 		up := ls.aggregate.Task(nonEmpty(d.TaskName, d.Input))
 		if up == nil || up == rec || slices.ContainsFunc(branches, func(b cogitamus.Branch) bool { return b.Name == up.Name }) {
 			continue
 		}
-		branch := cogitamus.Branch{Name: up.Name, Reworked: up.CodeReworkCount > 0}
-		for _, other := range up.PendingDeps[:min(len(up.PendingDeps), cogitamus.MaxNeighbors)] {
-			name := nonEmpty(other.TaskName, other.Input)
-			if name != "" && !slices.Contains(branch.Neighbors, name) {
-				branch.Neighbors = append(branch.Neighbors, name)
-			}
-		}
-		branches = append(branches, branch)
+		branches = append(branches, dependencyBranch(up))
 	}
 	return branches
+}
+
+func dependencyBranch(up *TaskRecord) cogitamus.Branch {
+	branch := cogitamus.Branch{Name: up.Name, Reworked: up.CodeReworkCount > 0}
+	for _, other := range up.PendingDeps[:min(len(up.PendingDeps), cogitamus.MaxNeighbors)] {
+		name := nonEmpty(other.TaskName, other.Input)
+		if name != "" && !slices.Contains(branch.Neighbors, name) {
+			branch.Neighbors = append(branch.Neighbors, name)
+		}
+	}
+	return branch
 }
 
 func (c *dynamicModelController) exploreTaperDependencies(ctx context.Context, ls *liveSwarm, key taperTaskKey, gen uint64) (bool, error) {
@@ -47,7 +51,7 @@ func (c *dynamicModelController) exploreTaperDependencies(ctx context.Context, l
 	}
 	prior := trial.GraphMemory // Explore treats this snapshot as immutable.
 	c.mu.Unlock()
-	memory, rework, err := cogitamus.Explore(branches, prior)
+	memory, rework, err := cogitamus.ExploreSwarm(ctx, branches, prior)
 	if err != nil {
 		return false, err
 	}

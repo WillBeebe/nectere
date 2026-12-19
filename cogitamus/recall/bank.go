@@ -37,9 +37,18 @@ type Bank struct {
 
 func (b Bank) Clone() Bank { b.Log = slices.Clone(b.Log); return b }
 
-func key(s string) string {
-	return strings.Join(strings.Fields(strings.ToLower(strings.ReplaceAll(s, "’", "'"))), " ")
+// CanonicalName normalizes a lookup name once, with no allocation for
+// printable lower-case ASCII names that already have canonical spacing.
+func CanonicalName(s string) string {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < ' ' || c > 126 || c >= 'A' && c <= 'Z' || c == ' ' && (i == 0 || i+1 == len(s) || s[i-1] == ' ') {
+			return strings.Join(strings.Fields(strings.ToLower(strings.ReplaceAll(s, "’", "'"))), " ")
+		}
+	}
+	return s
 }
+func key(s string) string { return CanonicalName(s) }
 func position(v string) bool {
 	switch v {
 	case "in", "on", "near", "under", "over", "above", "below", "by", "beside", "next to", "behind", "at", "with", "inside", "outside", "between", "in front of", "against":

@@ -1,12 +1,14 @@
 package cogitamus
 
 import (
+	"context"
 	_ "embed"
 	"errors"
 	"math"
-	"slices"
 	"sync"
 
+	"github.com/WillBeebe/nectere/cogitamus/lookahead"
+	panel "github.com/WillBeebe/nectere/cogitamus/parallel"
 	"github.com/WillBeebe/nectere/internal/telemetry"
 )
 
@@ -21,25 +23,14 @@ var graphHeads = sync.OnceValue(func() *[3][25]float32 {
 })
 
 const (
-	MaxBranches   = 8
-	MaxNeighbors  = 6
-	maxRemembered = 32
+	MaxBranches      = 8 // original replay protocol
+	MaxSwarmBranches = lookahead.MaxLanes
+	MaxNeighbors     = lookahead.MaxNeighbors
+	maxRemembered    = lookahead.MaxRemembered
 )
 
-// Branch contains a bounded snapshot. Only the host sees names and outcomes.
-// Each reader gets (degree, already seen neighbors) for remaining candidates.
-type Branch struct {
-	Name      string
-	Neighbors []string
-	Reworked  bool
-}
-
-// Memory is scoped to one task generation. Rework facts are retained only
-// while the corresponding dependency is still present and confirms the fact.
-type Memory struct {
-	Seen     []string
-	Reworked []string
-}
+type Branch = lookahead.Branch
+type Memory = lookahead.Memory
 
 func rankBranches(reader int, pairs []uint16) (int, error) {
 	heads := graphHeads()
@@ -50,7 +41,7 @@ func rankBranches(reader int, pairs []uint16) (int, error) {
 }
 
 func rankWithHead(head [25]float32, pairs []uint16) (int, error) {
-	if len(pairs) == 0 || len(pairs)%2 != 0 || len(pairs) > 2*MaxBranches {
+	if len(pairs) == 0 || len(pairs)%2 != 0 || len(pairs) > 2*MaxSwarmBranches {
 		return 0, errors.New("cogitamus: invalid graph frontier")
 	}
 	n := listener()
@@ -78,100 +69,132 @@ func rankWithHead(head [25]float32, pairs []uint16) (int, error) {
 	return best, nil
 }
 
-// Three independent readers vote on the same frontier. All three calls finish
-// before the next probe so goroutine scheduling cannot change the selection.
+// The historical control consults all readers in every contested round.
 func chooseBranch(req []uint16, count int) (int, error) {
-	var votes [3]int
-	var errs [3]error
-	var wg sync.WaitGroup
-	for i := range votes {
-		wg.Go(func() {
-			f, err := consult(i+1, req)
-			if err != nil {
-				errs[i] = err
-				return
+	return voteBranch(context.Background(), req, count, false, nil)
+}
+
+// ReviewReceipt is owned by one invocation, including when other swarms
+// vote concurrently. Frames identify verified replies, in reader order.
+type ReviewReceipt struct {
+	Considered                            int
+	Rounds, Calls, Divided, Third, Errors int
+	Frames                                []string
+	Focus                                 []string
+}
+
+func voteBranch(ctx context.Context, req []uint16, count int, adaptive bool, receipt *ReviewReceipt) (int, error) {
+	var frames [3]string
+	var called [3]bool
+	b, err := panel.Collect(ctx, true, adaptive, true, func(i int) (int, error) {
+		called[i] = true
+		f, err := consult(i+1, req)
+		if err != nil {
+			return 0, err
+		}
+		if len(f.Tokens) != 2 || f.Tokens[0] != exploreOp || int(f.Tokens[1]) >= count {
+			return 0, errors.New("cogitamus: invalid graph choice")
+		}
+		frames[i] = f.ID
+		return int(f.Tokens[1]), nil
+	})
+	if receipt != nil {
+		receipt.Rounds++
+		for i, ok := range called {
+			if ok {
+				receipt.Calls++
 			}
-			if len(f.Tokens) != 2 || f.Tokens[0] != exploreOp || int(f.Tokens[1]) >= count {
-				errs[i] = errors.New("cogitamus: invalid graph choice")
-				return
+			if frames[i] != "" {
+				receipt.Frames = append(receipt.Frames, frames[i])
 			}
-			votes[i] = int(f.Tokens[1])
-		})
+		}
+		if adaptive && called[2] {
+			receipt.Third++
+		}
+		if err == nil && (b.Votes[0] != b.Votes[1] || b.Calls == 3 && b.Votes[1] != b.Votes[2]) {
+			receipt.Divided++
+		}
 	}
-	wg.Wait()
-	if err := errors.Join(errs[:]...); err != nil {
+	if err != nil {
 		return 0, err
+	}
+	slot, ok := b.Winner(false)
+	if !ok {
+		// Only graph slots have a stable tie-break. A split does not
+		// authorize an ambiguous speech request.
+		if b.Calls != 3 || b.Votes[0] == b.Votes[1] || b.Votes[1] == b.Votes[2] || b.Votes[0] == b.Votes[2] {
+			return 0, errors.New("cogitamus: invalid graph quorum")
+		}
+		slot = min(b.Votes[0], b.Votes[1], b.Votes[2])
 	}
 	if !telemetry.IsDisabled() {
 		voteRounds.Add(1)
-		if votes[0] != votes[1] || votes[1] != votes[2] {
+		if b.Votes[0] != b.Votes[1] || b.Calls == 3 && b.Votes[1] != b.Votes[2] {
 			dividedVotes.Add(1)
 		}
+		if adaptive {
+			if b.Calls == 2 {
+				settledPairs.Add(1)
+			} else {
+				thirdReads.Add(1)
+			}
+		}
 	}
-	var tally [MaxBranches]int
-	for _, slot := range votes {
-		tally[slot]++
-	}
-	return slices.Index(tally[:count], slices.Max(tally[:count])), nil
+	return slot, nil
 }
 
-// Explore visits up to three distinct branches. The readers' verified replies
-// drive the traversal; only observed rework, never a predicted score, is
-// evidence for the taper. Retain recent distinct node names for the next pass.
+// Explore retains the original eight-branch, three-reader replay protocol.
 func Explore(branches []Branch, prior Memory) (Memory, bool, error) {
-	if len(branches) > MaxBranches || len(prior.Seen) > maxRemembered || len(prior.Reworked) > MaxBranches {
+	if len(branches) > MaxBranches || len(prior.Reworked) > MaxBranches {
 		return Memory{}, false, errors.New("cogitamus: graph budget exceeded")
 	}
-	frontier := slices.Clone(branches)
-	memory := slices.Clone(prior.Seen)
-	remember := func(name string) {
-		if i := slices.Index(memory, name); i >= 0 {
-			memory = slices.Delete(memory, i, i+1)
-		}
-		memory = append(memory, name)
+	result, err := traverse(context.Background(), branches, prior, false)
+	return result.Memory, len(result.Memory.Reworked) > 0, err
+}
+
+// ExploreSwarm considers up to 24 branches with a fixed three-visit budget.
+// Agreement of the first two verified frames already determines the majority.
+func ExploreSwarm(ctx context.Context, branches []Branch, prior Memory) (Memory, bool, error) {
+	result, err := traverse(ctx, branches, prior, true)
+	return result.Memory, len(result.Memory.Reworked) > 0, err
+}
+
+// ReviewFocus returns advisory review priorities for an already signed plan.
+func ReviewFocus(ctx context.Context, branches []Branch) ([]string, error) {
+	result, err := traverse(ctx, branches, Memory{}, true)
+	return result.Focus, err
+}
+
+// ReviewWithReceipt applies the same signed readers as the swarm planner.
+// Both arms receive the same ordered graph. The original policy can
+// inspect only the first eight branches and always consults all readers.
+func ReviewWithReceipt(ctx context.Context, branches []Branch, adaptive bool) (ReviewReceipt, error) {
+	limit := MaxBranches
+	if adaptive {
+		limit = MaxSwarmBranches
 	}
-	var reworked []string
-	for _, b := range branches {
-		if len(b.Neighbors) > MaxNeighbors {
-			return Memory{}, false, errors.New("cogitamus: too many branch neighbors")
-		}
-		if b.Reworked && slices.Contains(prior.Reworked, b.Name) {
-			reworked = append(reworked, b.Name)
-		}
+	branches = branches[:min(limit, len(branches))]
+	r := ReviewReceipt{Considered: len(branches)}
+	result, err := traverseWithReceipt(ctx, branches, Memory{}, adaptive, &r)
+	if err != nil {
+		r.Errors++
+		return r, err
 	}
-	for visit := 0; visit < 3 && len(frontier) > 0; visit++ {
-		// A sole remaining branch needs no signed vote.
-		i := 0
-		if len(frontier) > 1 {
-			req := []uint16{exploreOp}
-			for _, b := range frontier {
-				known := 0
-				for _, name := range b.Neighbors {
-					if slices.Contains(memory, name) {
-						known++
-					}
-				}
-				req = append(req, uint16(len(b.Neighbors)), uint16(known))
-			}
-			var err error
-			i, err = chooseBranch(req, len(frontier))
-			if err != nil {
-				return Memory{}, false, err
-			}
-		}
-		b := frontier[i]
-		if b.Reworked && !slices.Contains(reworked, b.Name) {
-			reworked = append(reworked, b.Name)
-		}
-		for _, name := range b.Neighbors {
-			remember(name)
-		}
-		frontier = slices.Delete(frontier, i, i+1)
+	r.Focus = result.Focus
+	return r, nil
+}
+
+func traverse(ctx context.Context, branches []Branch, prior Memory, adaptive bool) (lookahead.Traversal, error) {
+	return traverseWithReceipt(ctx, branches, prior, adaptive, nil)
+}
+
+func traverseWithReceipt(ctx context.Context, branches []Branch, prior Memory, adaptive bool, receipt *ReviewReceipt) (lookahead.Traversal, error) {
+	result, err := lookahead.Dependencies(ctx, branches, prior, func(pairs []uint16) (int, error) {
+		return voteBranch(ctx, append([]uint16{exploreOp}, pairs...), len(pairs)/2, adaptive, receipt)
+	})
+	if adaptive && err == nil && len(branches) > 0 && !telemetry.IsDisabled() {
+		swarmTraversals.Add(1)
+		swarmBranches.Add(uint64(len(branches)))
 	}
-	// Trim after the last probe so later readers share everything that was
-	// known at the start of this pass, even when the retained memory is full.
-	if len(memory) > maxRemembered {
-		memory = slices.Clone(memory[len(memory)-maxRemembered:])
-	}
-	return Memory{Seen: memory, Reworked: reworked}, len(reworked) > 0, nil
+	return result, err
 }

@@ -1,0 +1,2303 @@
+{
+  "canonical": {
+    "adapter": {
+      "op": "where",
+      "subject": "adapter",
+      "confidence": 0.9999719858169556
+    },
+    "apron": {
+      "op": "where",
+      "subject": "apron",
+      "confidence": 0.9999719858169556
+    },
+    "backpack": {
+      "op": "where",
+      "subject": "backpack",
+      "confidence": 0.9999873638153076
+    },
+    "badge": {
+      "op": "where",
+      "subject": "badge",
+      "confidence": 0.9999788999557495
+    },
+    "blanket": {
+      "op": "where",
+      "subject": "blanket",
+      "confidence": 0.9999719858169556
+    },
+    "book": {
+      "op": "where",
+      "subject": "book",
+      "confidence": 0.9999880790710449
+    },
+    "bottle": {
+      "op": "where",
+      "subject": "bottle",
+      "confidence": 0.9999901056289673
+    },
+    "brush": {
+      "op": "where",
+      "subject": "brush",
+      "confidence": 0.9999719858169556
+    },
+    "cable": {
+      "op": "where",
+      "subject": "cable",
+      "confidence": 0.9999719858169556
+    },
+    "camera": {
+      "op": "where",
+      "subject": "camera",
+      "confidence": 0.9999895095825195
+    },
+    "charger": {
+      "op": "where",
+      "subject": "charger",
+      "confidence": 0.999985933303833
+    },
+    "compass": {
+      "op": "where",
+      "subject": "compass",
+      "confidence": 0.9999719858169556
+    },
+    "cup": {
+      "op": "where",
+      "subject": "cup",
+      "confidence": 0.9999842643737793
+    },
+    "envelope": {
+      "op": "where",
+      "subject": "envelope",
+      "confidence": 0.9999827146530151
+    },
+    "eraser": {
+      "op": "where",
+      "subject": "eraser",
+      "confidence": 0.9999719858169556
+    },
+    "flashlight": {
+      "op": "where",
+      "subject": "flashlight",
+      "confidence": 0.9999866485595703
+    },
+    "folder": {
+      "op": "where",
+      "subject": "folder",
+      "confidence": 0.999985933303833
+    },
+    "helmet": {
+      "op": "where",
+      "subject": "helmet",
+      "confidence": 0.9999825954437256
+    },
+    "key": {
+      "op": "where",
+      "subject": "key",
+      "confidence": 0.9999873638153076
+    },
+    "knife": {
+      "op": "where",
+      "subject": "knife",
+      "confidence": 0.9999719858169556
+    },
+    "map": {
+      "op": "where",
+      "subject": "map",
+      "confidence": 0.9999868869781494
+    },
+    "marker": {
+      "op": "where",
+      "subject": "marker",
+      "confidence": 0.9999719858169556
+    },
+    "mirror": {
+      "op": "where",
+      "subject": "mirror",
+      "confidence": 0.9999719858169556
+    },
+    "mug": {
+      "op": "where",
+      "subject": "mug",
+      "confidence": 0.9999862909317017
+    },
+    "notebook": {
+      "op": "where",
+      "subject": "notebook",
+      "confidence": 0.999984860420227
+    },
+    "pen": {
+      "op": "where",
+      "subject": "pen",
+      "confidence": 0.9999834299087524
+    },
+    "pencil": {
+      "op": "where",
+      "subject": "pencil",
+      "confidence": 0.9999719858169556
+    },
+    "phone": {
+      "op": "where",
+      "subject": "phone",
+      "confidence": 0.9999823570251465
+    },
+    "radio": {
+      "op": "where",
+      "subject": "radio",
+      "confidence": 0.9999780654907227
+    },
+    "scarf": {
+      "op": "where",
+      "subject": "scarf",
+      "confidence": 0.9999819993972778
+    },
+    "spoon": {
+      "op": "where",
+      "subject": "spoon",
+      "confidence": 0.9999719858169556
+    },
+    "stapler": {
+      "op": "where",
+      "subject": "stapler",
+      "confidence": 0.9999719858169556
+    },
+    "sweater": {
+      "op": "where",
+      "subject": "sweater",
+      "confidence": 0.9999817609786987
+    },
+    "tablet": {
+      "op": "where",
+      "subject": "tablet",
+      "confidence": 0.9999910593032837
+    },
+    "ticket": {
+      "op": "where",
+      "subject": "ticket",
+      "confidence": 0.999984622001648
+    },
+    "towel": {
+      "op": "where",
+      "subject": "towel",
+      "confidence": 0.9999839067459106
+    },
+    "umbrella": {
+      "op": "where",
+      "subject": "umbrella",
+      "confidence": 0.9999837875366211
+    },
+    "wallet": {
+      "op": "where",
+      "subject": "wallet",
+      "confidence": 0.9999791383743286
+    },
+    "watch": {
+      "op": "where",
+      "subject": "watch",
+      "confidence": 0.999977707862854
+    }
+  },
+  "challenge_seed": 917561,
+  "challenge_wer": {
+    "edits": 40,
+    "words": 947,
+    "rate": 0.042238648363252376
+  },
+  "digests": {
+    "PLAN.md": "1431af4730ea60a1ac8f3b599a52e90d232f933f77cae0aff2dcb55d932a19c2",
+    "cases.json": "ff80b045c5e252865a53a54ebd377f93bb8ee818b87bafbfe6cc62a0b777e0e9",
+    "challenge.jsonl": "982b040e9950f8f8bd195214aa3d166e6765f8825f459346e12f24761a4e33ff",
+    "challenge_kokoro.jsonl": "392217336d76b43bed99b4dd67d1815854e59b86339bbf2da477f3cc36b79ce5",
+    "gate.json": "85ee3b1fdc75db417a45d894ce7a19d71d6c3bd66443a673ce94f27c3a8b1cf5",
+    "graph": "8cffda6c3ad4d788e62ce6eaa0002d27ba9a3da86ab06330667c0d9d0d6cfe8e",
+    "original_clean": "a224ce290b77b687f2905547bc6d9f6fe7b0d7afba98aed48be9a826706e9fa7",
+    "original_voice": "31610951c27db4ac66a8f732dfb4c6c753133d44a961948fc68fe196ff49ed46",
+    "text.json": "065d796d0d47886ce6ee9f3fb0db4e23dc3eda4873054a071963222ac49ee897",
+    "timing.json": "abe035af99aa8a31f428da95222461896ec87862085da87948b145cf43c05551"
+  },
+  "graph": {
+    "challenge_clean": {
+      "128": {
+        "learned": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 1160,
+          "wrong_item": 130,
+          "negative": 1152,
+          "false_answers": 79,
+          "reads": 20171,
+          "max_reads": 30,
+          "gains_over_raw": 1026,
+          "losses_from_raw": 47
+        },
+        "oracle": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 1545,
+          "wrong_item": 0,
+          "negative": 1152,
+          "false_answers": 0,
+          "reads": 22661,
+          "max_reads": 30,
+          "gains_over_raw": 1364,
+          "losses_from_raw": 0
+        },
+        "raw": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 181,
+          "wrong_item": 24,
+          "negative": 1152,
+          "false_answers": 153,
+          "reads": 5297,
+          "max_reads": 28,
+          "gains_over_raw": 0,
+          "losses_from_raw": 0
+        },
+        "strict": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 937,
+          "wrong_item": 106,
+          "negative": 1152,
+          "false_answers": 50,
+          "reads": 15979,
+          "max_reads": 28,
+          "gains_over_raw": 803,
+          "losses_from_raw": 47
+        },
+        "text": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 1185,
+          "wrong_item": 130,
+          "negative": 1152,
+          "false_answers": 79,
+          "reads": 20532,
+          "max_reads": 30,
+          "gains_over_raw": 1051,
+          "losses_from_raw": 47
+        },
+        "unique": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 920,
+          "wrong_item": 0,
+          "negative": 1152,
+          "false_answers": 766,
+          "reads": 25220,
+          "max_reads": 30,
+          "gains_over_raw": 792,
+          "losses_from_raw": 53
+        }
+      },
+      "32": {
+        "learned": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 1160,
+          "wrong_item": 130,
+          "negative": 1152,
+          "false_answers": 79,
+          "reads": 20171,
+          "max_reads": 30,
+          "gains_over_raw": 1026,
+          "losses_from_raw": 47
+        },
+        "oracle": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 1545,
+          "wrong_item": 0,
+          "negative": 1152,
+          "false_answers": 0,
+          "reads": 22661,
+          "max_reads": 30,
+          "gains_over_raw": 1364,
+          "losses_from_raw": 0
+        },
+        "raw": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 181,
+          "wrong_item": 24,
+          "negative": 1152,
+          "false_answers": 153,
+          "reads": 5297,
+          "max_reads": 28,
+          "gains_over_raw": 0,
+          "losses_from_raw": 0
+        },
+        "strict": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 937,
+          "wrong_item": 106,
+          "negative": 1152,
+          "false_answers": 50,
+          "reads": 15979,
+          "max_reads": 28,
+          "gains_over_raw": 803,
+          "losses_from_raw": 47
+        },
+        "text": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 1185,
+          "wrong_item": 130,
+          "negative": 1152,
+          "false_answers": 79,
+          "reads": 20532,
+          "max_reads": 30,
+          "gains_over_raw": 1051,
+          "losses_from_raw": 47
+        },
+        "unique": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 920,
+          "wrong_item": 0,
+          "negative": 1152,
+          "false_answers": 766,
+          "reads": 25220,
+          "max_reads": 30,
+          "gains_over_raw": 792,
+          "losses_from_raw": 53
+        }
+      },
+      "64": {
+        "learned": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 1160,
+          "wrong_item": 130,
+          "negative": 1152,
+          "false_answers": 79,
+          "reads": 20171,
+          "max_reads": 30,
+          "gains_over_raw": 1026,
+          "losses_from_raw": 47
+        },
+        "oracle": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 1545,
+          "wrong_item": 0,
+          "negative": 1152,
+          "false_answers": 0,
+          "reads": 22661,
+          "max_reads": 30,
+          "gains_over_raw": 1364,
+          "losses_from_raw": 0
+        },
+        "raw": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 181,
+          "wrong_item": 24,
+          "negative": 1152,
+          "false_answers": 153,
+          "reads": 5297,
+          "max_reads": 28,
+          "gains_over_raw": 0,
+          "losses_from_raw": 0
+        },
+        "strict": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 937,
+          "wrong_item": 106,
+          "negative": 1152,
+          "false_answers": 50,
+          "reads": 15979,
+          "max_reads": 28,
+          "gains_over_raw": 803,
+          "losses_from_raw": 47
+        },
+        "text": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 1185,
+          "wrong_item": 130,
+          "negative": 1152,
+          "false_answers": 79,
+          "reads": 20532,
+          "max_reads": 30,
+          "gains_over_raw": 1051,
+          "losses_from_raw": 47
+        },
+        "unique": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 920,
+          "wrong_item": 0,
+          "negative": 1152,
+          "false_answers": 766,
+          "reads": 25220,
+          "max_reads": 30,
+          "gains_over_raw": 792,
+          "losses_from_raw": 53
+        }
+      }
+    },
+    "challenge_voice": {
+      "128": {
+        "learned": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 1003,
+          "wrong_item": 106,
+          "negative": 1152,
+          "false_answers": 106,
+          "reads": 17834,
+          "max_reads": 30,
+          "gains_over_raw": 923,
+          "losses_from_raw": 47
+        },
+        "oracle": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 1545,
+          "wrong_item": 0,
+          "negative": 1152,
+          "false_answers": 0,
+          "reads": 22661,
+          "max_reads": 30,
+          "gains_over_raw": 1418,
+          "losses_from_raw": 0
+        },
+        "raw": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 127,
+          "wrong_item": 24,
+          "negative": 1152,
+          "false_answers": 179,
+          "reads": 4991,
+          "max_reads": 28,
+          "gains_over_raw": 0,
+          "losses_from_raw": 0
+        },
+        "strict": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 804,
+          "wrong_item": 106,
+          "negative": 1152,
+          "false_answers": 50,
+          "reads": 14075,
+          "max_reads": 28,
+          "gains_over_raw": 724,
+          "losses_from_raw": 47
+        },
+        "text": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 1026,
+          "wrong_item": 134,
+          "negative": 1152,
+          "false_answers": 106,
+          "reads": 18617,
+          "max_reads": 30,
+          "gains_over_raw": 946,
+          "losses_from_raw": 47
+        },
+        "unique": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 833,
+          "wrong_item": 79,
+          "negative": 1152,
+          "false_answers": 766,
+          "reads": 25369,
+          "max_reads": 30,
+          "gains_over_raw": 706,
+          "losses_from_raw": 0
+        }
+      },
+      "32": {
+        "learned": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 1003,
+          "wrong_item": 106,
+          "negative": 1152,
+          "false_answers": 106,
+          "reads": 17834,
+          "max_reads": 30,
+          "gains_over_raw": 923,
+          "losses_from_raw": 47
+        },
+        "oracle": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 1545,
+          "wrong_item": 0,
+          "negative": 1152,
+          "false_answers": 0,
+          "reads": 22661,
+          "max_reads": 30,
+          "gains_over_raw": 1418,
+          "losses_from_raw": 0
+        },
+        "raw": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 127,
+          "wrong_item": 24,
+          "negative": 1152,
+          "false_answers": 179,
+          "reads": 4991,
+          "max_reads": 28,
+          "gains_over_raw": 0,
+          "losses_from_raw": 0
+        },
+        "strict": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 804,
+          "wrong_item": 106,
+          "negative": 1152,
+          "false_answers": 50,
+          "reads": 14075,
+          "max_reads": 28,
+          "gains_over_raw": 724,
+          "losses_from_raw": 47
+        },
+        "text": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 1026,
+          "wrong_item": 134,
+          "negative": 1152,
+          "false_answers": 106,
+          "reads": 18617,
+          "max_reads": 30,
+          "gains_over_raw": 946,
+          "losses_from_raw": 47
+        },
+        "unique": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 833,
+          "wrong_item": 79,
+          "negative": 1152,
+          "false_answers": 766,
+          "reads": 25369,
+          "max_reads": 30,
+          "gains_over_raw": 706,
+          "losses_from_raw": 0
+        }
+      },
+      "64": {
+        "learned": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 1003,
+          "wrong_item": 106,
+          "negative": 1152,
+          "false_answers": 106,
+          "reads": 17834,
+          "max_reads": 30,
+          "gains_over_raw": 923,
+          "losses_from_raw": 47
+        },
+        "oracle": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 1545,
+          "wrong_item": 0,
+          "negative": 1152,
+          "false_answers": 0,
+          "reads": 22661,
+          "max_reads": 30,
+          "gains_over_raw": 1418,
+          "losses_from_raw": 0
+        },
+        "raw": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 127,
+          "wrong_item": 24,
+          "negative": 1152,
+          "false_answers": 179,
+          "reads": 4991,
+          "max_reads": 28,
+          "gains_over_raw": 0,
+          "losses_from_raw": 0
+        },
+        "strict": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 804,
+          "wrong_item": 106,
+          "negative": 1152,
+          "false_answers": 50,
+          "reads": 14075,
+          "max_reads": 28,
+          "gains_over_raw": 724,
+          "losses_from_raw": 47
+        },
+        "text": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 1026,
+          "wrong_item": 134,
+          "negative": 1152,
+          "false_answers": 106,
+          "reads": 18617,
+          "max_reads": 30,
+          "gains_over_raw": 946,
+          "losses_from_raw": 47
+        },
+        "unique": {
+          "positive": 1920,
+          "solvable": 1545,
+          "verified": 833,
+          "wrong_item": 79,
+          "negative": 1152,
+          "false_answers": 766,
+          "reads": 25369,
+          "max_reads": 30,
+          "gains_over_raw": 706,
+          "losses_from_raw": 0
+        }
+      }
+    },
+    "challenge_voice_deep": {
+      "128": {
+        "learned": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 1060,
+          "wrong_item": 110,
+          "negative": 1152,
+          "false_answers": 112,
+          "reads": 27778,
+          "max_reads": 46,
+          "gains_over_raw": 978,
+          "losses_from_raw": 54
+        },
+        "oracle": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 1620,
+          "wrong_item": 0,
+          "negative": 1152,
+          "false_answers": 0,
+          "reads": 35590,
+          "max_reads": 46,
+          "gains_over_raw": 1484,
+          "losses_from_raw": 0
+        },
+        "raw": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 136,
+          "wrong_item": 25,
+          "negative": 1152,
+          "false_answers": 190,
+          "reads": 7540,
+          "max_reads": 46,
+          "gains_over_raw": 0,
+          "losses_from_raw": 0
+        },
+        "strict": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 848,
+          "wrong_item": 110,
+          "negative": 1152,
+          "false_answers": 58,
+          "reads": 21875,
+          "max_reads": 46,
+          "gains_over_raw": 766,
+          "losses_from_raw": 54
+        },
+        "text": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 1089,
+          "wrong_item": 135,
+          "negative": 1152,
+          "false_answers": 112,
+          "reads": 29007,
+          "max_reads": 46,
+          "gains_over_raw": 1007,
+          "losses_from_raw": 54
+        },
+        "unique": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 895,
+          "wrong_item": 81,
+          "negative": 1152,
+          "false_answers": 813,
+          "reads": 38973,
+          "max_reads": 46,
+          "gains_over_raw": 759,
+          "losses_from_raw": 0
+        }
+      },
+      "32": {
+        "learned": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 1026,
+          "wrong_item": 107,
+          "negative": 1152,
+          "false_answers": 109,
+          "reads": 26437,
+          "max_reads": 32,
+          "gains_over_raw": 946,
+          "losses_from_raw": 54
+        },
+        "oracle": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 1570,
+          "wrong_item": 0,
+          "negative": 1152,
+          "false_answers": 0,
+          "reads": 33830,
+          "max_reads": 32,
+          "gains_over_raw": 1436,
+          "losses_from_raw": 0
+        },
+        "raw": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 134,
+          "wrong_item": 24,
+          "negative": 1152,
+          "false_answers": 184,
+          "reads": 7180,
+          "max_reads": 32,
+          "gains_over_raw": 0,
+          "losses_from_raw": 0
+        },
+        "strict": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 820,
+          "wrong_item": 107,
+          "negative": 1152,
+          "false_answers": 56,
+          "reads": 20847,
+          "max_reads": 32,
+          "gains_over_raw": 740,
+          "losses_from_raw": 54
+        },
+        "text": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 1054,
+          "wrong_item": 131,
+          "negative": 1152,
+          "false_answers": 109,
+          "reads": 27629,
+          "max_reads": 32,
+          "gains_over_raw": 974,
+          "losses_from_raw": 54
+        },
+        "unique": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 869,
+          "wrong_item": 78,
+          "negative": 1152,
+          "false_answers": 788,
+          "reads": 37195,
+          "max_reads": 32,
+          "gains_over_raw": 735,
+          "losses_from_raw": 0
+        }
+      },
+      "64": {
+        "learned": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 1060,
+          "wrong_item": 110,
+          "negative": 1152,
+          "false_answers": 112,
+          "reads": 27778,
+          "max_reads": 46,
+          "gains_over_raw": 978,
+          "losses_from_raw": 54
+        },
+        "oracle": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 1620,
+          "wrong_item": 0,
+          "negative": 1152,
+          "false_answers": 0,
+          "reads": 35590,
+          "max_reads": 46,
+          "gains_over_raw": 1484,
+          "losses_from_raw": 0
+        },
+        "raw": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 136,
+          "wrong_item": 25,
+          "negative": 1152,
+          "false_answers": 190,
+          "reads": 7540,
+          "max_reads": 46,
+          "gains_over_raw": 0,
+          "losses_from_raw": 0
+        },
+        "strict": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 848,
+          "wrong_item": 110,
+          "negative": 1152,
+          "false_answers": 58,
+          "reads": 21875,
+          "max_reads": 46,
+          "gains_over_raw": 766,
+          "losses_from_raw": 54
+        },
+        "text": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 1089,
+          "wrong_item": 135,
+          "negative": 1152,
+          "false_answers": 112,
+          "reads": 29007,
+          "max_reads": 46,
+          "gains_over_raw": 1007,
+          "losses_from_raw": 54
+        },
+        "unique": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 895,
+          "wrong_item": 81,
+          "negative": 1152,
+          "false_answers": 813,
+          "reads": 38973,
+          "max_reads": 46,
+          "gains_over_raw": 759,
+          "losses_from_raw": 0
+        }
+      }
+    },
+    "challenge_voice_wide": {
+      "128": {
+        "learned": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 1029,
+          "wrong_item": 108,
+          "negative": 1152,
+          "false_answers": 111,
+          "reads": 93426,
+          "max_reads": 128,
+          "gains_over_raw": 949,
+          "losses_from_raw": 54
+        },
+        "oracle": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 1570,
+          "wrong_item": 0,
+          "negative": 1152,
+          "false_answers": 0,
+          "reads": 120660,
+          "max_reads": 128,
+          "gains_over_raw": 1436,
+          "losses_from_raw": 0
+        },
+        "raw": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 134,
+          "wrong_item": 23,
+          "negative": 1152,
+          "false_answers": 184,
+          "reads": 25442,
+          "max_reads": 128,
+          "gains_over_raw": 0,
+          "losses_from_raw": 0
+        },
+        "strict": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 824,
+          "wrong_item": 108,
+          "negative": 1152,
+          "false_answers": 58,
+          "reads": 72909,
+          "max_reads": 128,
+          "gains_over_raw": 744,
+          "losses_from_raw": 54
+        },
+        "text": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 1058,
+          "wrong_item": 131,
+          "negative": 1152,
+          "false_answers": 111,
+          "reads": 97484,
+          "max_reads": 128,
+          "gains_over_raw": 978,
+          "losses_from_raw": 54
+        },
+        "unique": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 869,
+          "wrong_item": 78,
+          "negative": 1152,
+          "false_answers": 789,
+          "reads": 131258,
+          "max_reads": 128,
+          "gains_over_raw": 735,
+          "losses_from_raw": 0
+        }
+      },
+      "32": {
+        "learned": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 408,
+          "wrong_item": 43,
+          "negative": 1152,
+          "false_answers": 49,
+          "reads": 41595,
+          "max_reads": 32,
+          "gains_over_raw": 374,
+          "losses_from_raw": 22
+        },
+        "oracle": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 610,
+          "wrong_item": 0,
+          "negative": 1152,
+          "false_answers": 0,
+          "reads": 53170,
+          "max_reads": 32,
+          "gains_over_raw": 554,
+          "losses_from_raw": 0
+        },
+        "raw": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 56,
+          "wrong_item": 8,
+          "negative": 1152,
+          "false_answers": 74,
+          "reads": 11366,
+          "max_reads": 32,
+          "gains_over_raw": 0,
+          "losses_from_raw": 0
+        },
+        "strict": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 336,
+          "wrong_item": 43,
+          "negative": 1152,
+          "false_answers": 28,
+          "reads": 32619,
+          "max_reads": 32,
+          "gains_over_raw": 302,
+          "losses_from_raw": 22
+        },
+        "text": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 422,
+          "wrong_item": 51,
+          "negative": 1152,
+          "false_answers": 49,
+          "reads": 43348,
+          "max_reads": 32,
+          "gains_over_raw": 388,
+          "losses_from_raw": 22
+        },
+        "unique": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 357,
+          "wrong_item": 32,
+          "negative": 1152,
+          "false_answers": 314,
+          "reads": 58019,
+          "max_reads": 32,
+          "gains_over_raw": 301,
+          "losses_from_raw": 0
+        }
+      },
+      "64": {
+        "learned": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 739,
+          "wrong_item": 81,
+          "negative": 1152,
+          "false_answers": 80,
+          "reads": 67779,
+          "max_reads": 64,
+          "gains_over_raw": 679,
+          "losses_from_raw": 46
+        },
+        "oracle": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 1140,
+          "wrong_item": 0,
+          "negative": 1152,
+          "false_answers": 0,
+          "reads": 87130,
+          "max_reads": 64,
+          "gains_over_raw": 1034,
+          "losses_from_raw": 0
+        },
+        "raw": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 106,
+          "wrong_item": 16,
+          "negative": 1152,
+          "false_answers": 134,
+          "reads": 18477,
+          "max_reads": 64,
+          "gains_over_raw": 0,
+          "losses_from_raw": 0
+        },
+        "strict": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 588,
+          "wrong_item": 81,
+          "negative": 1152,
+          "false_answers": 40,
+          "reads": 53013,
+          "max_reads": 64,
+          "gains_over_raw": 528,
+          "losses_from_raw": 46
+        },
+        "text": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 759,
+          "wrong_item": 97,
+          "negative": 1152,
+          "false_answers": 80,
+          "reads": 70682,
+          "max_reads": 64,
+          "gains_over_raw": 699,
+          "losses_from_raw": 46
+        },
+        "unique": {
+          "positive": 1920,
+          "solvable": 1620,
+          "verified": 635,
+          "wrong_item": 53,
+          "negative": 1152,
+          "false_answers": 572,
+          "reads": 94808,
+          "max_reads": 64,
+          "gains_over_raw": 529,
+          "losses_from_raw": 0
+        }
+      }
+    },
+    "original_clean": {
+      "128": {
+        "learned": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 1071,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 15812,
+          "max_reads": 30,
+          "gains_over_raw": 845,
+          "losses_from_raw": 0
+        },
+        "oracle": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 1071,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 15812,
+          "max_reads": 30,
+          "gains_over_raw": 845,
+          "losses_from_raw": 0
+        },
+        "raw": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 226,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 3479,
+          "max_reads": 28,
+          "gains_over_raw": 0,
+          "losses_from_raw": 0
+        },
+        "strict": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 1044,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 15459,
+          "max_reads": 30,
+          "gains_over_raw": 818,
+          "losses_from_raw": 0
+        },
+        "text": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 1071,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 15812,
+          "max_reads": 30,
+          "gains_over_raw": 845,
+          "losses_from_raw": 0
+        },
+        "unique": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 1071,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 15812,
+          "max_reads": 30,
+          "gains_over_raw": 845,
+          "losses_from_raw": 0
+        }
+      },
+      "32": {
+        "learned": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 1071,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 15812,
+          "max_reads": 30,
+          "gains_over_raw": 845,
+          "losses_from_raw": 0
+        },
+        "oracle": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 1071,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 15812,
+          "max_reads": 30,
+          "gains_over_raw": 845,
+          "losses_from_raw": 0
+        },
+        "raw": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 226,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 3479,
+          "max_reads": 28,
+          "gains_over_raw": 0,
+          "losses_from_raw": 0
+        },
+        "strict": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 1044,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 15459,
+          "max_reads": 30,
+          "gains_over_raw": 818,
+          "losses_from_raw": 0
+        },
+        "text": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 1071,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 15812,
+          "max_reads": 30,
+          "gains_over_raw": 845,
+          "losses_from_raw": 0
+        },
+        "unique": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 1071,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 15812,
+          "max_reads": 30,
+          "gains_over_raw": 845,
+          "losses_from_raw": 0
+        }
+      },
+      "64": {
+        "learned": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 1071,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 15812,
+          "max_reads": 30,
+          "gains_over_raw": 845,
+          "losses_from_raw": 0
+        },
+        "oracle": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 1071,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 15812,
+          "max_reads": 30,
+          "gains_over_raw": 845,
+          "losses_from_raw": 0
+        },
+        "raw": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 226,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 3479,
+          "max_reads": 28,
+          "gains_over_raw": 0,
+          "losses_from_raw": 0
+        },
+        "strict": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 1044,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 15459,
+          "max_reads": 30,
+          "gains_over_raw": 818,
+          "losses_from_raw": 0
+        },
+        "text": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 1071,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 15812,
+          "max_reads": 30,
+          "gains_over_raw": 845,
+          "losses_from_raw": 0
+        },
+        "unique": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 1071,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 15812,
+          "max_reads": 30,
+          "gains_over_raw": 845,
+          "losses_from_raw": 0
+        }
+      }
+    },
+    "original_voice": {
+      "128": {
+        "learned": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 989,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 14695,
+          "max_reads": 30,
+          "gains_over_raw": 769,
+          "losses_from_raw": 0
+        },
+        "oracle": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 1071,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 15812,
+          "max_reads": 30,
+          "gains_over_raw": 851,
+          "losses_from_raw": 0
+        },
+        "raw": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 220,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 3545,
+          "max_reads": 28,
+          "gains_over_raw": 0,
+          "losses_from_raw": 0
+        },
+        "strict": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 962,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 14342,
+          "max_reads": 30,
+          "gains_over_raw": 742,
+          "losses_from_raw": 0
+        },
+        "text": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 989,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 14695,
+          "max_reads": 30,
+          "gains_over_raw": 769,
+          "losses_from_raw": 0
+        },
+        "unique": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 963,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 14298,
+          "max_reads": 30,
+          "gains_over_raw": 743,
+          "losses_from_raw": 0
+        }
+      },
+      "32": {
+        "learned": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 989,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 14695,
+          "max_reads": 30,
+          "gains_over_raw": 769,
+          "losses_from_raw": 0
+        },
+        "oracle": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 1071,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 15812,
+          "max_reads": 30,
+          "gains_over_raw": 851,
+          "losses_from_raw": 0
+        },
+        "raw": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 220,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 3545,
+          "max_reads": 28,
+          "gains_over_raw": 0,
+          "losses_from_raw": 0
+        },
+        "strict": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 962,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 14342,
+          "max_reads": 30,
+          "gains_over_raw": 742,
+          "losses_from_raw": 0
+        },
+        "text": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 989,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 14695,
+          "max_reads": 30,
+          "gains_over_raw": 769,
+          "losses_from_raw": 0
+        },
+        "unique": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 963,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 14298,
+          "max_reads": 30,
+          "gains_over_raw": 743,
+          "losses_from_raw": 0
+        }
+      },
+      "64": {
+        "learned": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 989,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 14695,
+          "max_reads": 30,
+          "gains_over_raw": 769,
+          "losses_from_raw": 0
+        },
+        "oracle": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 1071,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 15812,
+          "max_reads": 30,
+          "gains_over_raw": 851,
+          "losses_from_raw": 0
+        },
+        "raw": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 220,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 3545,
+          "max_reads": 28,
+          "gains_over_raw": 0,
+          "losses_from_raw": 0
+        },
+        "strict": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 962,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 14342,
+          "max_reads": 30,
+          "gains_over_raw": 742,
+          "losses_from_raw": 0
+        },
+        "text": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 989,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 14695,
+          "max_reads": 30,
+          "gains_over_raw": 769,
+          "losses_from_raw": 0
+        },
+        "unique": {
+          "positive": 1344,
+          "solvable": 1071,
+          "verified": 963,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 14298,
+          "max_reads": 30,
+          "gains_over_raw": 743,
+          "losses_from_raw": 0
+        }
+      }
+    },
+    "original_voice_deep": {
+      "128": {
+        "learned": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 1056,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 23038,
+          "max_reads": 46,
+          "gains_over_raw": 819,
+          "losses_from_raw": 0
+        },
+        "oracle": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 1134,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 24913,
+          "max_reads": 46,
+          "gains_over_raw": 897,
+          "losses_from_raw": 0
+        },
+        "raw": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 237,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 5369,
+          "max_reads": 46,
+          "gains_over_raw": 0,
+          "losses_from_raw": 0
+        },
+        "strict": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 1027,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 22446,
+          "max_reads": 46,
+          "gains_over_raw": 790,
+          "losses_from_raw": 0
+        },
+        "text": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 1056,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 23038,
+          "max_reads": 46,
+          "gains_over_raw": 819,
+          "losses_from_raw": 0
+        },
+        "unique": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 1027,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 22446,
+          "max_reads": 46,
+          "gains_over_raw": 790,
+          "losses_from_raw": 0
+        }
+      },
+      "32": {
+        "learned": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 1024,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 21968,
+          "max_reads": 32,
+          "gains_over_raw": 794,
+          "losses_from_raw": 0
+        },
+        "oracle": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 1099,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 23681,
+          "max_reads": 32,
+          "gains_over_raw": 869,
+          "losses_from_raw": 0
+        },
+        "raw": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 230,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 5104,
+          "max_reads": 32,
+          "gains_over_raw": 0,
+          "losses_from_raw": 0
+        },
+        "strict": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 996,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 21391,
+          "max_reads": 32,
+          "gains_over_raw": 766,
+          "losses_from_raw": 0
+        },
+        "text": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 1024,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 21968,
+          "max_reads": 32,
+          "gains_over_raw": 794,
+          "losses_from_raw": 0
+        },
+        "unique": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 996,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 21391,
+          "max_reads": 32,
+          "gains_over_raw": 766,
+          "losses_from_raw": 0
+        }
+      },
+      "64": {
+        "learned": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 1056,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 23038,
+          "max_reads": 46,
+          "gains_over_raw": 819,
+          "losses_from_raw": 0
+        },
+        "oracle": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 1134,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 24913,
+          "max_reads": 46,
+          "gains_over_raw": 897,
+          "losses_from_raw": 0
+        },
+        "raw": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 237,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 5369,
+          "max_reads": 46,
+          "gains_over_raw": 0,
+          "losses_from_raw": 0
+        },
+        "strict": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 1027,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 22446,
+          "max_reads": 46,
+          "gains_over_raw": 790,
+          "losses_from_raw": 0
+        },
+        "text": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 1056,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 23038,
+          "max_reads": 46,
+          "gains_over_raw": 819,
+          "losses_from_raw": 0
+        },
+        "unique": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 1027,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 22446,
+          "max_reads": 46,
+          "gains_over_raw": 790,
+          "losses_from_raw": 0
+        }
+      }
+    },
+    "original_voice_wide": {
+      "128": {
+        "learned": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 1024,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 77676,
+          "max_reads": 128,
+          "gains_over_raw": 797,
+          "losses_from_raw": 0
+        },
+        "oracle": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 1099,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 84462,
+          "max_reads": 128,
+          "gains_over_raw": 872,
+          "losses_from_raw": 0
+        },
+        "raw": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 227,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 18638,
+          "max_reads": 128,
+          "gains_over_raw": 0,
+          "losses_from_raw": 0
+        },
+        "strict": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 995,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 75844,
+          "max_reads": 128,
+          "gains_over_raw": 768,
+          "losses_from_raw": 0
+        },
+        "text": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 1024,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 77676,
+          "max_reads": 128,
+          "gains_over_raw": 797,
+          "losses_from_raw": 0
+        },
+        "unique": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 995,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 75844,
+          "max_reads": 128,
+          "gains_over_raw": 768,
+          "losses_from_raw": 0
+        }
+      },
+      "32": {
+        "learned": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 412,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 34300,
+          "max_reads": 32,
+          "gains_over_raw": 328,
+          "losses_from_raw": 0
+        },
+        "oracle": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 427,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 37219,
+          "max_reads": 32,
+          "gains_over_raw": 343,
+          "losses_from_raw": 0
+        },
+        "raw": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 84,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 7943,
+          "max_reads": 32,
+          "gains_over_raw": 0,
+          "losses_from_raw": 0
+        },
+        "strict": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 398,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 33419,
+          "max_reads": 32,
+          "gains_over_raw": 314,
+          "losses_from_raw": 0
+        },
+        "text": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 412,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 34300,
+          "max_reads": 32,
+          "gains_over_raw": 328,
+          "losses_from_raw": 0
+        },
+        "unique": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 398,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 33419,
+          "max_reads": 32,
+          "gains_over_raw": 314,
+          "losses_from_raw": 0
+        }
+      },
+      "64": {
+        "learned": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 744,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 56086,
+          "max_reads": 64,
+          "gains_over_raw": 578,
+          "losses_from_raw": 0
+        },
+        "oracle": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 798,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 60991,
+          "max_reads": 64,
+          "gains_over_raw": 632,
+          "losses_from_raw": 0
+        },
+        "raw": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 166,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 13212,
+          "max_reads": 64,
+          "gains_over_raw": 0,
+          "losses_from_raw": 0
+        },
+        "strict": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 724,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 54700,
+          "max_reads": 64,
+          "gains_over_raw": 558,
+          "losses_from_raw": 0
+        },
+        "text": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 744,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 56086,
+          "max_reads": 64,
+          "gains_over_raw": 578,
+          "losses_from_raw": 0
+        },
+        "unique": {
+          "positive": 1344,
+          "solvable": 1134,
+          "verified": 724,
+          "wrong_item": 0,
+          "negative": 0,
+          "false_answers": 0,
+          "reads": 54700,
+          "max_reads": 64,
+          "gains_over_raw": 558,
+          "losses_from_raw": 0
+        }
+      }
+    }
+  },
+  "heldout": 2048,
+  "language": {
+    "challenge_clean": {
+      "learned": {
+        "positive": 60,
+        "exact": 45,
+        "wrong": 5,
+        "declined": 10,
+        "negative": 36,
+        "false_requests": 3,
+        "retries": 47,
+        "gained_over_raw": 40,
+        "lost_from_raw": 2
+      },
+      "raw": {
+        "positive": 60,
+        "exact": 7,
+        "wrong": 1,
+        "declined": 52,
+        "negative": 36,
+        "false_requests": 6,
+        "retries": 0,
+        "gained_over_raw": 0,
+        "lost_from_raw": 0
+      },
+      "strict": {
+        "positive": 60,
+        "exact": 36,
+        "wrong": 4,
+        "declined": 20,
+        "negative": 36,
+        "false_requests": 2,
+        "retries": 37,
+        "gained_over_raw": 31,
+        "lost_from_raw": 2
+      },
+      "text": {
+        "positive": 60,
+        "exact": 46,
+        "wrong": 5,
+        "declined": 9,
+        "negative": 36,
+        "false_requests": 3,
+        "retries": 0,
+        "gained_over_raw": 41,
+        "lost_from_raw": 2
+      },
+      "unique": {
+        "positive": 60,
+        "exact": 36,
+        "wrong": 0,
+        "declined": 24,
+        "negative": 36,
+        "false_requests": 30,
+        "retries": 0,
+        "gained_over_raw": 31,
+        "lost_from_raw": 2
+      }
+    },
+    "challenge_voice": {
+      "learned": {
+        "positive": 60,
+        "exact": 39,
+        "wrong": 4,
+        "declined": 17,
+        "negative": 36,
+        "false_requests": 4,
+        "retries": 44,
+        "gained_over_raw": 36,
+        "lost_from_raw": 2
+      },
+      "raw": {
+        "positive": 60,
+        "exact": 5,
+        "wrong": 1,
+        "declined": 54,
+        "negative": 36,
+        "false_requests": 7,
+        "retries": 0,
+        "gained_over_raw": 0,
+        "lost_from_raw": 0
+      },
+      "strict": {
+        "positive": 60,
+        "exact": 31,
+        "wrong": 4,
+        "declined": 25,
+        "negative": 36,
+        "false_requests": 2,
+        "retries": 34,
+        "gained_over_raw": 28,
+        "lost_from_raw": 2
+      },
+      "text": {
+        "positive": 60,
+        "exact": 40,
+        "wrong": 5,
+        "declined": 15,
+        "negative": 36,
+        "false_requests": 4,
+        "retries": 0,
+        "gained_over_raw": 37,
+        "lost_from_raw": 2
+      },
+      "unique": {
+        "positive": 60,
+        "exact": 33,
+        "wrong": 3,
+        "declined": 24,
+        "negative": 36,
+        "false_requests": 30,
+        "retries": 0,
+        "gained_over_raw": 28,
+        "lost_from_raw": 0
+      }
+    },
+    "original_clean": {
+      "learned": {
+        "positive": 42,
+        "exact": 42,
+        "wrong": 0,
+        "declined": 0,
+        "negative": 0,
+        "false_requests": 0,
+        "retries": 33,
+        "gained_over_raw": 33,
+        "lost_from_raw": 0
+      },
+      "raw": {
+        "positive": 42,
+        "exact": 9,
+        "wrong": 0,
+        "declined": 33,
+        "negative": 0,
+        "false_requests": 0,
+        "retries": 0,
+        "gained_over_raw": 0,
+        "lost_from_raw": 0
+      },
+      "strict": {
+        "positive": 42,
+        "exact": 41,
+        "wrong": 0,
+        "declined": 1,
+        "negative": 0,
+        "false_requests": 0,
+        "retries": 32,
+        "gained_over_raw": 32,
+        "lost_from_raw": 0
+      },
+      "text": {
+        "positive": 42,
+        "exact": 42,
+        "wrong": 0,
+        "declined": 0,
+        "negative": 0,
+        "false_requests": 0,
+        "retries": 0,
+        "gained_over_raw": 33,
+        "lost_from_raw": 0
+      },
+      "unique": {
+        "positive": 42,
+        "exact": 42,
+        "wrong": 0,
+        "declined": 0,
+        "negative": 0,
+        "false_requests": 0,
+        "retries": 0,
+        "gained_over_raw": 33,
+        "lost_from_raw": 0
+      }
+    },
+    "original_voice": {
+      "learned": {
+        "positive": 42,
+        "exact": 39,
+        "wrong": 0,
+        "declined": 3,
+        "negative": 0,
+        "false_requests": 0,
+        "retries": 30,
+        "gained_over_raw": 30,
+        "lost_from_raw": 0
+      },
+      "raw": {
+        "positive": 42,
+        "exact": 9,
+        "wrong": 0,
+        "declined": 33,
+        "negative": 0,
+        "false_requests": 0,
+        "retries": 0,
+        "gained_over_raw": 0,
+        "lost_from_raw": 0
+      },
+      "strict": {
+        "positive": 42,
+        "exact": 38,
+        "wrong": 0,
+        "declined": 4,
+        "negative": 0,
+        "false_requests": 0,
+        "retries": 29,
+        "gained_over_raw": 29,
+        "lost_from_raw": 0
+      },
+      "text": {
+        "positive": 42,
+        "exact": 39,
+        "wrong": 0,
+        "declined": 3,
+        "negative": 0,
+        "false_requests": 0,
+        "retries": 0,
+        "gained_over_raw": 30,
+        "lost_from_raw": 0
+      },
+      "unique": {
+        "positive": 42,
+        "exact": 38,
+        "wrong": 0,
+        "declined": 4,
+        "negative": 0,
+        "false_requests": 0,
+        "retries": 0,
+        "gained_over_raw": 29,
+        "lost_from_raw": 0
+      }
+    },
+    "validation": {
+      "learned": {
+        "positive": 1024,
+        "exact": 1024,
+        "wrong": 0,
+        "declined": 0,
+        "negative": 1024,
+        "false_requests": 0,
+        "retries": 787,
+        "gained_over_raw": 787,
+        "lost_from_raw": 0
+      },
+      "raw": {
+        "positive": 1024,
+        "exact": 237,
+        "wrong": 1,
+        "declined": 786,
+        "negative": 1024,
+        "false_requests": 146,
+        "retries": 0,
+        "gained_over_raw": 0,
+        "lost_from_raw": 0
+      },
+      "strict": {
+        "positive": 1024,
+        "exact": 1024,
+        "wrong": 0,
+        "declined": 0,
+        "negative": 1024,
+        "false_requests": 0,
+        "retries": 787,
+        "gained_over_raw": 787,
+        "lost_from_raw": 0
+      },
+      "text": {
+        "positive": 1024,
+        "exact": 1024,
+        "wrong": 0,
+        "declined": 0,
+        "negative": 1024,
+        "false_requests": 0,
+        "retries": 0,
+        "gained_over_raw": 787,
+        "lost_from_raw": 0
+      },
+      "unique": {
+        "positive": 1024,
+        "exact": 601,
+        "wrong": 0,
+        "declined": 423,
+        "negative": 1024,
+        "false_requests": 764,
+        "retries": 0,
+        "gained_over_raw": 398,
+        "lost_from_raw": 34
+      }
+    }
+  },
+  "prior_matches": 504,
+  "seed": 731,
+  "stress_seed": 642571,
+  "training": 6144
+}

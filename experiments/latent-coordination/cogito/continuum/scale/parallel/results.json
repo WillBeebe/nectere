@@ -1,0 +1,4059 @@
+{
+  "calibration_n": 512,
+  "calibration_seed": 830157,
+  "digests": {
+    "../lookahead/future.json": "8cffda6c3ad4d788e62ce6eaa0002d27ba9a3da86ab06330667c0d9d0d6cfe8e",
+    "experience/routes.jsonl": "a224ce290b77b687f2905547bc6d9f6fe7b0d7afba98aed48be9a826706e9fa7",
+    "experience/routes_kokoro.jsonl": "31610951c27db4ac66a8f732dfb4c6c753133d44a961948fc68fe196ff49ed46",
+    "experts.json": "6a2e17e53ffe55ba64864e1386bb1e8104629f00394ac7e36910bf0ef943844c",
+    "parallel/PLAN.md": "969355481d24e09f16e8e7ac63ffe7f8ba722969fe2d0afd1e467259d654358e",
+    "parallel/fresh.jsonl": "4ec8c01aa1800043a35b9ed1b566914c504708a86e03b30fb8284e877abdce60",
+    "parallel/fresh_kokoro.jsonl": "5816549d23216975463cac02a387bd2109c70b39826746d29f6fa303de35fdfe",
+    "reconsider/challenge.jsonl": "982b040e9950f8f8bd195214aa3d166e6765f8825f459346e12f24761a4e33ff",
+    "reconsider/challenge_kokoro.jsonl": "392217336d76b43bed99b4dd67d1815854e59b86339bbf2da477f3cc36b79ce5",
+    "reconsider/text.json": "065d796d0d47886ce6ee9f3fb0db4e23dc3eda4873054a071963222ac49ee897",
+    "votes.json": "64f25be799c77415c27fc6dca8318a28aec4ab7fe2766a177ea65c8e70d58083",
+    "widths.json": "999d71300987935f74f668bde380f7749a98e3621d5689ab3be28dbcd744a39b"
+  },
+  "earlier_wide_seed": 642571,
+  "fresh_rooms_seed": 99731,
+  "fresh_wide_seed": 730115,
+  "graph": {
+    "fresh_ordinary": {
+      "128": {
+        "1": {
+          "context": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 677,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 51,
+            "reads": 10736,
+            "max_reads": 29,
+            "rounds": 10736
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 1002,
+            "wrong": 52,
+            "negative": 1152,
+            "false_replies": 28,
+            "reads": 15971,
+            "max_reads": 29,
+            "rounds": 15971
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 851,
+            "wrong": 52,
+            "negative": 1152,
+            "false_replies": 79,
+            "reads": 14560,
+            "max_reads": 29,
+            "rounds": 14560
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 1565,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 22336,
+            "max_reads": 29,
+            "rounds": 22336
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 773,
+            "wrong": 110,
+            "negative": 1152,
+            "false_replies": 238,
+            "reads": 16238,
+            "max_reads": 29,
+            "rounds": 16238
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 493,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 7298,
+            "max_reads": 28,
+            "rounds": 7298
+          }
+        },
+        "24": {
+          "context": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 677,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 51,
+            "reads": 16621,
+            "max_reads": 29,
+            "rounds": 3315
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 1002,
+            "wrong": 52,
+            "negative": 1152,
+            "false_replies": 28,
+            "reads": 24546,
+            "max_reads": 29,
+            "rounds": 4924
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 851,
+            "wrong": 52,
+            "negative": 1152,
+            "false_replies": 79,
+            "reads": 22439,
+            "max_reads": 29,
+            "rounds": 4497
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 1565,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 34966,
+            "max_reads": 29,
+            "rounds": 6976
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 773,
+            "wrong": 110,
+            "negative": 1152,
+            "false_replies": 238,
+            "reads": 25321,
+            "max_reads": 30,
+            "rounds": 5078
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 493,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 11251,
+            "max_reads": 28,
+            "rounds": 2253
+          }
+        },
+        "4": {
+          "context": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 677,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 51,
+            "reads": 14798,
+            "max_reads": 29,
+            "rounds": 4048
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 1002,
+            "wrong": 52,
+            "negative": 1152,
+            "false_replies": 28,
+            "reads": 21898,
+            "max_reads": 29,
+            "rounds": 6020
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 851,
+            "wrong": 52,
+            "negative": 1152,
+            "false_replies": 79,
+            "reads": 20003,
+            "max_reads": 29,
+            "rounds": 5493
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 1565,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 31046,
+            "max_reads": 29,
+            "rounds": 8492
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 773,
+            "wrong": 110,
+            "negative": 1152,
+            "false_replies": 238,
+            "reads": 22544,
+            "max_reads": 29,
+            "rounds": 6171
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 493,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 10066,
+            "max_reads": 28,
+            "rounds": 2747
+          }
+        }
+      },
+      "192": {
+        "1": {
+          "context": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 677,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 51,
+            "reads": 10736,
+            "max_reads": 29,
+            "rounds": 10736
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 1002,
+            "wrong": 52,
+            "negative": 1152,
+            "false_replies": 28,
+            "reads": 15971,
+            "max_reads": 29,
+            "rounds": 15971
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 851,
+            "wrong": 52,
+            "negative": 1152,
+            "false_replies": 79,
+            "reads": 14560,
+            "max_reads": 29,
+            "rounds": 14560
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 1565,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 22336,
+            "max_reads": 29,
+            "rounds": 22336
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 773,
+            "wrong": 110,
+            "negative": 1152,
+            "false_replies": 238,
+            "reads": 16238,
+            "max_reads": 29,
+            "rounds": 16238
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 493,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 7298,
+            "max_reads": 28,
+            "rounds": 7298
+          }
+        },
+        "24": {
+          "context": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 677,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 51,
+            "reads": 16621,
+            "max_reads": 29,
+            "rounds": 3315
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 1002,
+            "wrong": 52,
+            "negative": 1152,
+            "false_replies": 28,
+            "reads": 24546,
+            "max_reads": 29,
+            "rounds": 4924
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 851,
+            "wrong": 52,
+            "negative": 1152,
+            "false_replies": 79,
+            "reads": 22439,
+            "max_reads": 29,
+            "rounds": 4497
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 1565,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 34966,
+            "max_reads": 29,
+            "rounds": 6976
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 773,
+            "wrong": 110,
+            "negative": 1152,
+            "false_replies": 238,
+            "reads": 25321,
+            "max_reads": 30,
+            "rounds": 5078
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 493,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 11251,
+            "max_reads": 28,
+            "rounds": 2253
+          }
+        },
+        "4": {
+          "context": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 677,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 51,
+            "reads": 14798,
+            "max_reads": 29,
+            "rounds": 4048
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 1002,
+            "wrong": 52,
+            "negative": 1152,
+            "false_replies": 28,
+            "reads": 21898,
+            "max_reads": 29,
+            "rounds": 6020
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 851,
+            "wrong": 52,
+            "negative": 1152,
+            "false_replies": 79,
+            "reads": 20003,
+            "max_reads": 29,
+            "rounds": 5493
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 1565,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 31046,
+            "max_reads": 29,
+            "rounds": 8492
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 773,
+            "wrong": 110,
+            "negative": 1152,
+            "false_replies": 238,
+            "reads": 22544,
+            "max_reads": 29,
+            "rounds": 6171
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 493,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 10066,
+            "max_reads": 28,
+            "rounds": 2747
+          }
+        }
+      },
+      "32": {
+        "1": {
+          "context": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 677,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 51,
+            "reads": 10736,
+            "max_reads": 29,
+            "rounds": 10736
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 1002,
+            "wrong": 52,
+            "negative": 1152,
+            "false_replies": 28,
+            "reads": 15971,
+            "max_reads": 29,
+            "rounds": 15971
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 851,
+            "wrong": 52,
+            "negative": 1152,
+            "false_replies": 79,
+            "reads": 14560,
+            "max_reads": 29,
+            "rounds": 14560
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 1565,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 22336,
+            "max_reads": 29,
+            "rounds": 22336
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 773,
+            "wrong": 110,
+            "negative": 1152,
+            "false_replies": 238,
+            "reads": 16238,
+            "max_reads": 29,
+            "rounds": 16238
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 493,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 7298,
+            "max_reads": 28,
+            "rounds": 7298
+          }
+        },
+        "24": {
+          "context": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 677,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 51,
+            "reads": 16621,
+            "max_reads": 29,
+            "rounds": 3315
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 1002,
+            "wrong": 52,
+            "negative": 1152,
+            "false_replies": 28,
+            "reads": 24546,
+            "max_reads": 29,
+            "rounds": 4924
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 851,
+            "wrong": 52,
+            "negative": 1152,
+            "false_replies": 79,
+            "reads": 22439,
+            "max_reads": 29,
+            "rounds": 4497
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 1565,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 34966,
+            "max_reads": 29,
+            "rounds": 6976
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 773,
+            "wrong": 110,
+            "negative": 1152,
+            "false_replies": 238,
+            "reads": 25321,
+            "max_reads": 30,
+            "rounds": 5078
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 493,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 11251,
+            "max_reads": 28,
+            "rounds": 2253
+          }
+        },
+        "4": {
+          "context": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 677,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 51,
+            "reads": 14798,
+            "max_reads": 29,
+            "rounds": 4048
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 1002,
+            "wrong": 52,
+            "negative": 1152,
+            "false_replies": 28,
+            "reads": 21898,
+            "max_reads": 29,
+            "rounds": 6020
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 851,
+            "wrong": 52,
+            "negative": 1152,
+            "false_replies": 79,
+            "reads": 20003,
+            "max_reads": 29,
+            "rounds": 5493
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 1565,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 31046,
+            "max_reads": 29,
+            "rounds": 8492
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 773,
+            "wrong": 110,
+            "negative": 1152,
+            "false_replies": 238,
+            "reads": 22544,
+            "max_reads": 29,
+            "rounds": 6171
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 493,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 10066,
+            "max_reads": 28,
+            "rounds": 2747
+          }
+        }
+      },
+      "64": {
+        "1": {
+          "context": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 677,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 51,
+            "reads": 10736,
+            "max_reads": 29,
+            "rounds": 10736
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 1002,
+            "wrong": 52,
+            "negative": 1152,
+            "false_replies": 28,
+            "reads": 15971,
+            "max_reads": 29,
+            "rounds": 15971
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 851,
+            "wrong": 52,
+            "negative": 1152,
+            "false_replies": 79,
+            "reads": 14560,
+            "max_reads": 29,
+            "rounds": 14560
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 1565,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 22336,
+            "max_reads": 29,
+            "rounds": 22336
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 773,
+            "wrong": 110,
+            "negative": 1152,
+            "false_replies": 238,
+            "reads": 16238,
+            "max_reads": 29,
+            "rounds": 16238
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 493,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 7298,
+            "max_reads": 28,
+            "rounds": 7298
+          }
+        },
+        "24": {
+          "context": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 677,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 51,
+            "reads": 16621,
+            "max_reads": 29,
+            "rounds": 3315
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 1002,
+            "wrong": 52,
+            "negative": 1152,
+            "false_replies": 28,
+            "reads": 24546,
+            "max_reads": 29,
+            "rounds": 4924
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 851,
+            "wrong": 52,
+            "negative": 1152,
+            "false_replies": 79,
+            "reads": 22439,
+            "max_reads": 29,
+            "rounds": 4497
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 1565,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 34966,
+            "max_reads": 29,
+            "rounds": 6976
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 773,
+            "wrong": 110,
+            "negative": 1152,
+            "false_replies": 238,
+            "reads": 25321,
+            "max_reads": 30,
+            "rounds": 5078
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 493,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 11251,
+            "max_reads": 28,
+            "rounds": 2253
+          }
+        },
+        "4": {
+          "context": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 677,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 51,
+            "reads": 14798,
+            "max_reads": 29,
+            "rounds": 4048
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 1002,
+            "wrong": 52,
+            "negative": 1152,
+            "false_replies": 28,
+            "reads": 21898,
+            "max_reads": 29,
+            "rounds": 6020
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 851,
+            "wrong": 52,
+            "negative": 1152,
+            "false_replies": 79,
+            "reads": 20003,
+            "max_reads": 29,
+            "rounds": 5493
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 1565,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 31046,
+            "max_reads": 29,
+            "rounds": 8492
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 773,
+            "wrong": 110,
+            "negative": 1152,
+            "false_replies": 238,
+            "reads": 22544,
+            "max_reads": 29,
+            "rounds": 6171
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1565,
+            "correct": 493,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 10066,
+            "max_reads": 28,
+            "rounds": 2747
+          }
+        }
+      }
+    },
+    "fresh_wide": {
+      "128": {
+        "1": {
+          "context": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 634,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 49,
+            "reads": 60429,
+            "max_reads": 128,
+            "rounds": 60429
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 958,
+            "wrong": 53,
+            "negative": 1152,
+            "false_replies": 25,
+            "reads": 89440,
+            "max_reads": 128,
+            "rounds": 89440
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 803,
+            "wrong": 53,
+            "negative": 1152,
+            "false_replies": 74,
+            "reads": 81601,
+            "max_reads": 128,
+            "rounds": 81601
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 1460,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 130740,
+            "max_reads": 128,
+            "rounds": 130740
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 730,
+            "wrong": 103,
+            "negative": 1152,
+            "false_replies": 217,
+            "reads": 92372,
+            "max_reads": 128,
+            "rounds": 92372
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 467,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 40169,
+            "max_reads": 128,
+            "rounds": 40169
+          }
+        },
+        "24": {
+          "context": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 444,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 36,
+            "reads": 106968,
+            "max_reads": 128,
+            "rounds": 4995
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 666,
+            "wrong": 32,
+            "negative": 1152,
+            "false_replies": 19,
+            "reads": 159847,
+            "max_reads": 128,
+            "rounds": 7476
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 562,
+            "wrong": 32,
+            "negative": 1152,
+            "false_replies": 55,
+            "reads": 145055,
+            "max_reads": 128,
+            "rounds": 6782
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 990,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 229330,
+            "max_reads": 128,
+            "rounds": 10700
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 512,
+            "wrong": 70,
+            "negative": 1152,
+            "false_replies": 154,
+            "reads": 163960,
+            "max_reads": 128,
+            "rounds": 7661
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 336,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 72305,
+            "max_reads": 128,
+            "rounds": 3375
+          }
+        },
+        "4": {
+          "context": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 618,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 48,
+            "reads": 67648,
+            "max_reads": 128,
+            "rounds": 16958
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 932,
+            "wrong": 50,
+            "negative": 1152,
+            "false_replies": 24,
+            "reads": 100312,
+            "max_reads": 128,
+            "rounds": 25142
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 784,
+            "wrong": 50,
+            "negative": 1152,
+            "false_replies": 72,
+            "reads": 91396,
+            "max_reads": 128,
+            "rounds": 22911
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 1420,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 146480,
+            "max_reads": 128,
+            "rounds": 36700
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 714,
+            "wrong": 98,
+            "negative": 1152,
+            "false_replies": 212,
+            "reads": 103412,
+            "max_reads": 128,
+            "rounds": 25917
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 456,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 45032,
+            "max_reads": 128,
+            "rounds": 11287
+          }
+        }
+      },
+      "192": {
+        "1": {
+          "context": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 654,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 50,
+            "reads": 63580,
+            "max_reads": 159,
+            "rounds": 63580
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 989,
+            "wrong": 54,
+            "negative": 1152,
+            "false_replies": 26,
+            "reads": 94013,
+            "max_reads": 159,
+            "rounds": 94013
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 829,
+            "wrong": 54,
+            "negative": 1152,
+            "false_replies": 76,
+            "reads": 85789,
+            "max_reads": 159,
+            "rounds": 85789
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 1510,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 137830,
+            "max_reads": 159,
+            "rounds": 137830
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 754,
+            "wrong": 106,
+            "negative": 1152,
+            "false_replies": 224,
+            "reads": 97277,
+            "max_reads": 159,
+            "rounds": 97277
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 481,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 42328,
+            "max_reads": 159,
+            "rounds": 42328
+          }
+        },
+        "24": {
+          "context": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 654,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 50,
+            "reads": 114262,
+            "max_reads": 162,
+            "rounds": 5632
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 989,
+            "wrong": 54,
+            "negative": 1152,
+            "false_replies": 26,
+            "reads": 170839,
+            "max_reads": 162,
+            "rounds": 8425
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 829,
+            "wrong": 54,
+            "negative": 1152,
+            "false_replies": 76,
+            "reads": 154949,
+            "max_reads": 162,
+            "rounds": 7642
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 1510,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 245730,
+            "max_reads": 162,
+            "rounds": 12150
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 754,
+            "wrong": 106,
+            "negative": 1152,
+            "false_replies": 224,
+            "reads": 175173,
+            "max_reads": 162,
+            "rounds": 8631
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 481,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 77111,
+            "max_reads": 162,
+            "rounds": 3783
+          }
+        },
+        "4": {
+          "context": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 654,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 50,
+            "reads": 70936,
+            "max_reads": 159,
+            "rounds": 18171
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 989,
+            "wrong": 54,
+            "negative": 1152,
+            "false_replies": 26,
+            "reads": 105134,
+            "max_reads": 159,
+            "rounds": 26927
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 829,
+            "wrong": 54,
+            "negative": 1152,
+            "false_replies": 76,
+            "reads": 95790,
+            "max_reads": 159,
+            "rounds": 24538
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 1510,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 153860,
+            "max_reads": 159,
+            "rounds": 39390
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 754,
+            "wrong": 106,
+            "negative": 1152,
+            "false_replies": 224,
+            "reads": 108529,
+            "max_reads": 159,
+            "rounds": 27797
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 481,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 47281,
+            "max_reads": 159,
+            "rounds": 12109
+          }
+        }
+      },
+      "32": {
+        "1": {
+          "context": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 250,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 22,
+            "reads": 24714,
+            "max_reads": 32,
+            "rounds": 24714
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 374,
+            "wrong": 22,
+            "negative": 1152,
+            "false_replies": 8,
+            "reads": 37049,
+            "max_reads": 32,
+            "rounds": 37049
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 317,
+            "wrong": 22,
+            "negative": 1152,
+            "false_replies": 30,
+            "reads": 33538,
+            "max_reads": 32,
+            "rounds": 33538
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 560,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 53150,
+            "max_reads": 32,
+            "rounds": 53150
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 289,
+            "wrong": 38,
+            "negative": 1152,
+            "false_replies": 85,
+            "reads": 37988,
+            "max_reads": 32,
+            "rounds": 37988
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 187,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 16718,
+            "max_reads": 32,
+            "rounds": 16718
+          }
+        },
+        "24": {
+          "context": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 28672,
+            "max_reads": 32,
+            "rounds": 1792
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 43008,
+            "max_reads": 32,
+            "rounds": 2688
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 38912,
+            "max_reads": 32,
+            "rounds": 2432
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 61440,
+            "max_reads": 32,
+            "rounds": 3840
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 44032,
+            "max_reads": 32,
+            "rounds": 2752
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 19456,
+            "max_reads": 32,
+            "rounds": 1216
+          }
+        },
+        "4": {
+          "context": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 170,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 14,
+            "reads": 27188,
+            "max_reads": 32,
+            "rounds": 6797
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 257,
+            "wrong": 14,
+            "negative": 1152,
+            "false_replies": 7,
+            "reads": 40812,
+            "max_reads": 32,
+            "rounds": 10203
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 215,
+            "wrong": 14,
+            "negative": 1152,
+            "false_replies": 21,
+            "reads": 36912,
+            "max_reads": 32,
+            "rounds": 9228
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 380,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 58520,
+            "max_reads": 32,
+            "rounds": 14630
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 196,
+            "wrong": 28,
+            "negative": 1152,
+            "false_replies": 58,
+            "reads": 41828,
+            "max_reads": 32,
+            "rounds": 10457
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 129,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 18440,
+            "max_reads": 32,
+            "rounds": 4610
+          }
+        }
+      },
+      "64": {
+        "1": {
+          "context": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 443,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 34,
+            "reads": 41478,
+            "max_reads": 64,
+            "rounds": 41478
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 688,
+            "wrong": 37,
+            "negative": 1152,
+            "false_replies": 20,
+            "reads": 61826,
+            "max_reads": 64,
+            "rounds": 61826
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 566,
+            "wrong": 37,
+            "negative": 1152,
+            "false_replies": 54,
+            "reads": 56149,
+            "max_reads": 64,
+            "rounds": 56149
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 1010,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 89500,
+            "max_reads": 64,
+            "rounds": 89500
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 521,
+            "wrong": 77,
+            "negative": 1152,
+            "false_replies": 148,
+            "reads": 63532,
+            "max_reads": 64,
+            "rounds": 63532
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 338,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 27771,
+            "max_reads": 64,
+            "rounds": 27771
+          }
+        },
+        "24": {
+          "context": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 57344,
+            "max_reads": 64,
+            "rounds": 2688
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 86016,
+            "max_reads": 64,
+            "rounds": 4032
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 77824,
+            "max_reads": 64,
+            "rounds": 3648
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 122880,
+            "max_reads": 64,
+            "rounds": 5760
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 88064,
+            "max_reads": 64,
+            "rounds": 4128
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 38912,
+            "max_reads": 64,
+            "rounds": 1824
+          }
+        },
+        "4": {
+          "context": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 385,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 29,
+            "reads": 46476,
+            "max_reads": 64,
+            "rounds": 11619
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 597,
+            "wrong": 30,
+            "negative": 1152,
+            "false_replies": 17,
+            "reads": 69532,
+            "max_reads": 64,
+            "rounds": 17383
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 494,
+            "wrong": 30,
+            "negative": 1152,
+            "false_replies": 46,
+            "reads": 62988,
+            "max_reads": 64,
+            "rounds": 15747
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 880,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 100440,
+            "max_reads": 64,
+            "rounds": 25110
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 457,
+            "wrong": 64,
+            "negative": 1152,
+            "false_replies": 129,
+            "reads": 71332,
+            "max_reads": 64,
+            "rounds": 17833
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1510,
+            "correct": 294,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 31264,
+            "max_reads": 64,
+            "rounds": 7816
+          }
+        }
+      }
+    },
+    "hard_wide": {
+      "128": {
+        "1": {
+          "context": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 1003,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 29,
+            "reads": 77791,
+            "max_reads": 128,
+            "rounds": 77791
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 1156,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 27,
+            "reads": 89992,
+            "max_reads": 128,
+            "rounds": 89992
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 1157,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 29,
+            "reads": 90172,
+            "max_reads": 128,
+            "rounds": 90172
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 1570,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 120660,
+            "max_reads": 128,
+            "rounds": 120660
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 1058,
+            "wrong": 131,
+            "negative": 1152,
+            "false_replies": 111,
+            "reads": 97484,
+            "max_reads": 128,
+            "rounds": 97484
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 742,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 55770,
+            "max_reads": 128,
+            "rounds": 55770
+          }
+        },
+        "24": {
+          "context": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 672,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 19,
+            "reads": 149494,
+            "max_reads": 128,
+            "rounds": 7010
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 779,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 16,
+            "reads": 172525,
+            "max_reads": 128,
+            "rounds": 8085
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 777,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 19,
+            "reads": 172519,
+            "max_reads": 128,
+            "rounds": 8087
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 1080,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 230330,
+            "max_reads": 128,
+            "rounds": 10790
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 714,
+            "wrong": 92,
+            "negative": 1152,
+            "false_replies": 77,
+            "reads": 188084,
+            "max_reads": 128,
+            "rounds": 8824
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 489,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 107330,
+            "max_reads": 128,
+            "rounds": 5040
+          }
+        },
+        "4": {
+          "context": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 990,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 29,
+            "reads": 88436,
+            "max_reads": 128,
+            "rounds": 22133
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 1140,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 27,
+            "reads": 102312,
+            "max_reads": 128,
+            "rounds": 25610
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 1141,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 29,
+            "reads": 102420,
+            "max_reads": 128,
+            "rounds": 25635
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 1550,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 136840,
+            "max_reads": 128,
+            "rounds": 34250
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 1044,
+            "wrong": 130,
+            "negative": 1152,
+            "false_replies": 110,
+            "reads": 110820,
+            "max_reads": 128,
+            "rounds": 27735
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 733,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 63448,
+            "max_reads": 128,
+            "rounds": 15882
+          }
+        }
+      },
+      "192": {
+        "1": {
+          "context": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 1034,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 29,
+            "reads": 81403,
+            "max_reads": 157,
+            "rounds": 81403
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 1193,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 28,
+            "reads": 94256,
+            "max_reads": 157,
+            "rounds": 94256
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 1194,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 29,
+            "reads": 94393,
+            "max_reads": 157,
+            "rounds": 94393
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 1620,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 126490,
+            "max_reads": 157,
+            "rounds": 126490
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 1089,
+            "wrong": 135,
+            "negative": 1152,
+            "false_replies": 112,
+            "reads": 102003,
+            "max_reads": 157,
+            "rounds": 102003
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 765,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 58331,
+            "max_reads": 157,
+            "rounds": 58331
+          }
+        },
+        "24": {
+          "context": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 1034,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 29,
+            "reads": 159169,
+            "max_reads": 158,
+            "rounds": 7823
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 1193,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 28,
+            "reads": 183871,
+            "max_reads": 158,
+            "rounds": 9024
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 1194,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 29,
+            "reads": 183752,
+            "max_reads": 158,
+            "rounds": 9026
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 1620,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 245020,
+            "max_reads": 158,
+            "rounds": 12010
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 1089,
+            "wrong": 135,
+            "negative": 1152,
+            "false_replies": 112,
+            "reads": 200068,
+            "max_reads": 158,
+            "rounds": 9822
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 765,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 114368,
+            "max_reads": 158,
+            "rounds": 5631
+          }
+        },
+        "4": {
+          "context": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 1034,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 29,
+            "reads": 92254,
+            "max_reads": 157,
+            "rounds": 23522
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 1193,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 28,
+            "reads": 106836,
+            "max_reads": 157,
+            "rounds": 27267
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 1194,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 29,
+            "reads": 106897,
+            "max_reads": 157,
+            "rounds": 27269
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 1620,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 143010,
+            "max_reads": 157,
+            "rounds": 36510
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 1089,
+            "wrong": 135,
+            "negative": 1152,
+            "false_replies": 112,
+            "reads": 115597,
+            "max_reads": 157,
+            "rounds": 29480
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 765,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 66163,
+            "max_reads": 157,
+            "rounds": 16867
+          }
+        }
+      },
+      "32": {
+        "1": {
+          "context": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 400,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 14,
+            "reads": 34455,
+            "max_reads": 32,
+            "rounds": 34455
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 459,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 13,
+            "reads": 39631,
+            "max_reads": 32,
+            "rounds": 39631
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 457,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 14,
+            "reads": 39775,
+            "max_reads": 32,
+            "rounds": 39775
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 610,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 53170,
+            "max_reads": 32,
+            "rounds": 53170
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 422,
+            "wrong": 51,
+            "negative": 1152,
+            "false_replies": 49,
+            "reads": 43348,
+            "max_reads": 32,
+            "rounds": 43348
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 305,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 24604,
+            "max_reads": 32,
+            "rounds": 24604
+          }
+        },
+        "24": {
+          "context": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 39936,
+            "max_reads": 32,
+            "rounds": 2496
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 46080,
+            "max_reads": 32,
+            "rounds": 2880
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 46080,
+            "max_reads": 32,
+            "rounds": 2880
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 61440,
+            "max_reads": 32,
+            "rounds": 3840
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 50176,
+            "max_reads": 32,
+            "rounds": 3136
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 28672,
+            "max_reads": 32,
+            "rounds": 1792
+          }
+        },
+        "4": {
+          "context": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 240,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 6,
+            "reads": 38488,
+            "max_reads": 32,
+            "rounds": 9622
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 282,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 8,
+            "reads": 44264,
+            "max_reads": 32,
+            "rounds": 11066
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 278,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 6,
+            "reads": 44356,
+            "max_reads": 32,
+            "rounds": 11089
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 380,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 59080,
+            "max_reads": 32,
+            "rounds": 14770
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 251,
+            "wrong": 32,
+            "negative": 1152,
+            "false_replies": 25,
+            "reads": 48340,
+            "max_reads": 32,
+            "rounds": 12085
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 181,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 27616,
+            "max_reads": 32,
+            "rounds": 6904
+          }
+        }
+      },
+      "64": {
+        "1": {
+          "context": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 719,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 20,
+            "reads": 56296,
+            "max_reads": 64,
+            "rounds": 56296
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 832,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 20,
+            "reads": 64868,
+            "max_reads": 64,
+            "rounds": 64868
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 830,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 20,
+            "reads": 65100,
+            "max_reads": 64,
+            "rounds": 65100
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 1140,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 87130,
+            "max_reads": 64,
+            "rounds": 87130
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 759,
+            "wrong": 97,
+            "negative": 1152,
+            "false_replies": 80,
+            "reads": 70682,
+            "max_reads": 64,
+            "rounds": 70682
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 526,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 40229,
+            "max_reads": 64,
+            "rounds": 40229
+          }
+        },
+        "24": {
+          "context": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 79872,
+            "max_reads": 64,
+            "rounds": 3744
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 92160,
+            "max_reads": 64,
+            "rounds": 4320
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 92160,
+            "max_reads": 64,
+            "rounds": 4320
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 122880,
+            "max_reads": 64,
+            "rounds": 5760
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 100352,
+            "max_reads": 64,
+            "rounds": 4704
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 57344,
+            "max_reads": 64,
+            "rounds": 2688
+          }
+        },
+        "4": {
+          "context": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 626,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 18,
+            "reads": 64312,
+            "max_reads": 64,
+            "rounds": 16078
+          },
+          "contrast": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 722,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 20,
+            "reads": 74096,
+            "max_reads": 64,
+            "rounds": 18524
+          },
+          "majority": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 720,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 18,
+            "reads": 74284,
+            "max_reads": 64,
+            "rounds": 18571
+          },
+          "oracle": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 980,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 99200,
+            "max_reads": 64,
+            "rounds": 24800
+          },
+          "original": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 657,
+            "wrong": 84,
+            "negative": 1152,
+            "false_replies": 69,
+            "reads": 80744,
+            "max_reads": 64,
+            "rounds": 20186
+          },
+          "unanimous": {
+            "positive": 1920,
+            "possible": 1620,
+            "correct": 463,
+            "wrong": 0,
+            "negative": 1152,
+            "false_replies": 0,
+            "reads": 46036,
+            "max_reads": 64,
+            "rounds": 11509
+          }
+        }
+      }
+    },
+    "original_wide": {
+      "128": {
+        "1": {
+          "context": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 1049,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 79938,
+            "max_reads": 128,
+            "rounds": 79938
+          },
+          "contrast": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 1049,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 79938,
+            "max_reads": 128,
+            "rounds": 79938
+          },
+          "majority": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 1049,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 79938,
+            "max_reads": 128,
+            "rounds": 79938
+          },
+          "oracle": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 1099,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 84462,
+            "max_reads": 128,
+            "rounds": 84462
+          },
+          "original": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 1024,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 77676,
+            "max_reads": 128,
+            "rounds": 77676
+          },
+          "unanimous": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 1024,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 77676,
+            "max_reads": 128,
+            "rounds": 77676
+          }
+        },
+        "24": {
+          "context": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 720,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 153621,
+            "max_reads": 128,
+            "rounds": 7203
+          },
+          "contrast": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 720,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 153621,
+            "max_reads": 128,
+            "rounds": 7203
+          },
+          "majority": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 720,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 153621,
+            "max_reads": 128,
+            "rounds": 7203
+          },
+          "oracle": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 756,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 161231,
+            "max_reads": 128,
+            "rounds": 7553
+          },
+          "original": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 702,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 149816,
+            "max_reads": 128,
+            "rounds": 7028
+          },
+          "unanimous": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 702,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 149816,
+            "max_reads": 128,
+            "rounds": 7028
+          }
+        },
+        "4": {
+          "context": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 1037,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 90796,
+            "max_reads": 128,
+            "rounds": 22727
+          },
+          "contrast": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 1037,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 90796,
+            "max_reads": 128,
+            "rounds": 22727
+          },
+          "majority": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 1037,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 90796,
+            "max_reads": 128,
+            "rounds": 22727
+          },
+          "oracle": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 1085,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 95788,
+            "max_reads": 128,
+            "rounds": 23975
+          },
+          "original": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 1013,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 88300,
+            "max_reads": 128,
+            "rounds": 22103
+          },
+          "unanimous": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 1013,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 88300,
+            "max_reads": 128,
+            "rounds": 22103
+          }
+        }
+      },
+      "192": {
+        "1": {
+          "context": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 1082,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 83801,
+            "max_reads": 157,
+            "rounds": 83801
+          },
+          "contrast": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 1082,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 83801,
+            "max_reads": 157,
+            "rounds": 83801
+          },
+          "majority": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 1082,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 83801,
+            "max_reads": 157,
+            "rounds": 83801
+          },
+          "oracle": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 1134,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 88543,
+            "max_reads": 157,
+            "rounds": 88543
+          },
+          "original": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 1056,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 81430,
+            "max_reads": 157,
+            "rounds": 81430
+          },
+          "unanimous": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 1056,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 81430,
+            "max_reads": 157,
+            "rounds": 81430
+          }
+        },
+        "24": {
+          "context": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 1082,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 163424,
+            "max_reads": 158,
+            "rounds": 8013
+          },
+          "contrast": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 1082,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 163424,
+            "max_reads": 158,
+            "rounds": 8013
+          },
+          "majority": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 1082,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 163424,
+            "max_reads": 158,
+            "rounds": 8013
+          },
+          "oracle": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 1134,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 171514,
+            "max_reads": 158,
+            "rounds": 8407
+          },
+          "original": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 1056,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 159379,
+            "max_reads": 158,
+            "rounds": 7816
+          },
+          "unanimous": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 1056,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 159379,
+            "max_reads": 158,
+            "rounds": 7816
+          }
+        },
+        "4": {
+          "context": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 1082,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 94877,
+            "max_reads": 157,
+            "rounds": 24221
+          },
+          "contrast": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 1082,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 94877,
+            "max_reads": 157,
+            "rounds": 24221
+          },
+          "majority": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 1082,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 94877,
+            "max_reads": 157,
+            "rounds": 24221
+          },
+          "oracle": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 1134,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 100107,
+            "max_reads": 157,
+            "rounds": 25557
+          },
+          "original": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 1056,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 92262,
+            "max_reads": 157,
+            "rounds": 23553
+          },
+          "unanimous": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 1056,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 92262,
+            "max_reads": 157,
+            "rounds": 23553
+          }
+        }
+      },
+      "32": {
+        "1": {
+          "context": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 417,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 35273,
+            "max_reads": 32,
+            "rounds": 35273
+          },
+          "contrast": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 417,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 35273,
+            "max_reads": 32,
+            "rounds": 35273
+          },
+          "majority": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 417,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 35273,
+            "max_reads": 32,
+            "rounds": 35273
+          },
+          "oracle": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 427,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 37219,
+            "max_reads": 32,
+            "rounds": 37219
+          },
+          "original": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 412,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 34300,
+            "max_reads": 32,
+            "rounds": 34300
+          },
+          "unanimous": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 412,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 34300,
+            "max_reads": 32,
+            "rounds": 34300
+          }
+        },
+        "24": {
+          "context": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 40960,
+            "max_reads": 32,
+            "rounds": 2560
+          },
+          "contrast": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 40960,
+            "max_reads": 32,
+            "rounds": 2560
+          },
+          "majority": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 40960,
+            "max_reads": 32,
+            "rounds": 2560
+          },
+          "oracle": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 43008,
+            "max_reads": 32,
+            "rounds": 2688
+          },
+          "original": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 39936,
+            "max_reads": 32,
+            "rounds": 2496
+          },
+          "unanimous": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 39936,
+            "max_reads": 32,
+            "rounds": 2496
+          }
+        },
+        "4": {
+          "context": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 260,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 39356,
+            "max_reads": 32,
+            "rounds": 9839
+          },
+          "contrast": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 260,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 39356,
+            "max_reads": 32,
+            "rounds": 9839
+          },
+          "majority": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 260,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 39356,
+            "max_reads": 32,
+            "rounds": 9839
+          },
+          "oracle": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 266,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 41356,
+            "max_reads": 32,
+            "rounds": 10339
+          },
+          "original": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 257,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 38356,
+            "max_reads": 32,
+            "rounds": 9589
+          },
+          "unanimous": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 257,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 38356,
+            "max_reads": 32,
+            "rounds": 9589
+          }
+        }
+      },
+      "64": {
+        "1": {
+          "context": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 762,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 57721,
+            "max_reads": 64,
+            "rounds": 57721
+          },
+          "contrast": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 762,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 57721,
+            "max_reads": 64,
+            "rounds": 57721
+          },
+          "majority": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 762,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 57721,
+            "max_reads": 64,
+            "rounds": 57721
+          },
+          "oracle": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 798,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 60991,
+            "max_reads": 64,
+            "rounds": 60991
+          },
+          "original": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 744,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 56086,
+            "max_reads": 64,
+            "rounds": 56086
+          },
+          "unanimous": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 744,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 56086,
+            "max_reads": 64,
+            "rounds": 56086
+          }
+        },
+        "24": {
+          "context": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 81920,
+            "max_reads": 64,
+            "rounds": 3840
+          },
+          "contrast": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 81920,
+            "max_reads": 64,
+            "rounds": 3840
+          },
+          "majority": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 81920,
+            "max_reads": 64,
+            "rounds": 3840
+          },
+          "oracle": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 86016,
+            "max_reads": 64,
+            "rounds": 4032
+          },
+          "original": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 79872,
+            "max_reads": 64,
+            "rounds": 3744
+          },
+          "unanimous": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 0,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 79872,
+            "max_reads": 64,
+            "rounds": 3744
+          }
+        },
+        "4": {
+          "context": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 660,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 65864,
+            "max_reads": 64,
+            "rounds": 16466
+          },
+          "contrast": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 660,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 65864,
+            "max_reads": 64,
+            "rounds": 16466
+          },
+          "majority": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 660,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 65864,
+            "max_reads": 64,
+            "rounds": 16466
+          },
+          "oracle": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 686,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 69440,
+            "max_reads": 64,
+            "rounds": 17360
+          },
+          "original": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 647,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 64076,
+            "max_reads": 64,
+            "rounds": 16019
+          },
+          "unanimous": {
+            "positive": 1344,
+            "possible": 1134,
+            "correct": 647,
+            "wrong": 0,
+            "negative": 0,
+            "false_replies": 0,
+            "reads": 64076,
+            "max_reads": 64,
+            "rounds": 16019
+          }
+        }
+      }
+    }
+  },
+  "queries": {
+    "fresh_clean": {
+      "context": {
+        "positive": 60,
+        "exact": 29,
+        "wrong": 0,
+        "declined": 31,
+        "negative": 36,
+        "false_requests": 2,
+        "retries": 0,
+        "gained_over_raw": 7,
+        "lost_from_raw": 9
+      },
+      "contrast": {
+        "positive": 60,
+        "exact": 44,
+        "wrong": 2,
+        "declined": 14,
+        "negative": 36,
+        "false_requests": 1,
+        "retries": 0,
+        "gained_over_raw": 16,
+        "lost_from_raw": 3
+      },
+      "majority": {
+        "positive": 60,
+        "exact": 36,
+        "wrong": 2,
+        "declined": 22,
+        "negative": 36,
+        "false_requests": 3,
+        "retries": 0,
+        "gained_over_raw": 6,
+        "lost_from_raw": 1
+      },
+      "original": {
+        "positive": 60,
+        "exact": 31,
+        "wrong": 5,
+        "declined": 24,
+        "negative": 36,
+        "false_requests": 9,
+        "retries": 0,
+        "gained_over_raw": 0,
+        "lost_from_raw": 0
+      },
+      "unanimous": {
+        "positive": 60,
+        "exact": 20,
+        "wrong": 0,
+        "declined": 40,
+        "negative": 36,
+        "false_requests": 0,
+        "retries": 0,
+        "gained_over_raw": 0,
+        "lost_from_raw": 11
+      }
+    },
+    "fresh_voice": {
+      "context": {
+        "positive": 60,
+        "exact": 26,
+        "wrong": 0,
+        "declined": 34,
+        "negative": 36,
+        "false_requests": 2,
+        "retries": 0,
+        "gained_over_raw": 5,
+        "lost_from_raw": 9
+      },
+      "contrast": {
+        "positive": 60,
+        "exact": 39,
+        "wrong": 2,
+        "declined": 19,
+        "negative": 36,
+        "false_requests": 1,
+        "retries": 0,
+        "gained_over_raw": 13,
+        "lost_from_raw": 4
+      },
+      "majority": {
+        "positive": 60,
+        "exact": 33,
+        "wrong": 2,
+        "declined": 25,
+        "negative": 36,
+        "false_requests": 3,
+        "retries": 0,
+        "gained_over_raw": 5,
+        "lost_from_raw": 2
+      },
+      "original": {
+        "positive": 60,
+        "exact": 30,
+        "wrong": 4,
+        "declined": 26,
+        "negative": 36,
+        "false_requests": 9,
+        "retries": 0,
+        "gained_over_raw": 0,
+        "lost_from_raw": 0
+      },
+      "unanimous": {
+        "positive": 60,
+        "exact": 19,
+        "wrong": 0,
+        "declined": 41,
+        "negative": 36,
+        "false_requests": 0,
+        "retries": 0,
+        "gained_over_raw": 0,
+        "lost_from_raw": 11
+      }
+    },
+    "hard_clean": {
+      "context": {
+        "positive": 60,
+        "exact": 44,
+        "wrong": 0,
+        "declined": 16,
+        "negative": 36,
+        "false_requests": 1,
+        "retries": 0,
+        "gained_over_raw": 8,
+        "lost_from_raw": 10
+      },
+      "contrast": {
+        "positive": 60,
+        "exact": 51,
+        "wrong": 0,
+        "declined": 9,
+        "negative": 36,
+        "false_requests": 1,
+        "retries": 0,
+        "gained_over_raw": 10,
+        "lost_from_raw": 5
+      },
+      "majority": {
+        "positive": 60,
+        "exact": 51,
+        "wrong": 0,
+        "declined": 9,
+        "negative": 36,
+        "false_requests": 1,
+        "retries": 0,
+        "gained_over_raw": 8,
+        "lost_from_raw": 3
+      },
+      "original": {
+        "positive": 60,
+        "exact": 46,
+        "wrong": 5,
+        "declined": 9,
+        "negative": 36,
+        "false_requests": 3,
+        "retries": 0,
+        "gained_over_raw": 0,
+        "lost_from_raw": 0
+      },
+      "unanimous": {
+        "positive": 60,
+        "exact": 34,
+        "wrong": 0,
+        "declined": 26,
+        "negative": 36,
+        "false_requests": 0,
+        "retries": 0,
+        "gained_over_raw": 0,
+        "lost_from_raw": 12
+      }
+    },
+    "hard_voice": {
+      "context": {
+        "positive": 60,
+        "exact": 38,
+        "wrong": 0,
+        "declined": 22,
+        "negative": 36,
+        "false_requests": 1,
+        "retries": 0,
+        "gained_over_raw": 7,
+        "lost_from_raw": 9
+      },
+      "contrast": {
+        "positive": 60,
+        "exact": 44,
+        "wrong": 0,
+        "declined": 16,
+        "negative": 36,
+        "false_requests": 1,
+        "retries": 0,
+        "gained_over_raw": 10,
+        "lost_from_raw": 6
+      },
+      "majority": {
+        "positive": 60,
+        "exact": 44,
+        "wrong": 0,
+        "declined": 16,
+        "negative": 36,
+        "false_requests": 1,
+        "retries": 0,
+        "gained_over_raw": 7,
+        "lost_from_raw": 3
+      },
+      "original": {
+        "positive": 60,
+        "exact": 40,
+        "wrong": 5,
+        "declined": 15,
+        "negative": 36,
+        "false_requests": 4,
+        "retries": 0,
+        "gained_over_raw": 0,
+        "lost_from_raw": 0
+      },
+      "unanimous": {
+        "positive": 60,
+        "exact": 28,
+        "wrong": 0,
+        "declined": 32,
+        "negative": 36,
+        "false_requests": 0,
+        "retries": 0,
+        "gained_over_raw": 0,
+        "lost_from_raw": 12
+      }
+    },
+    "original_clean": {
+      "context": {
+        "positive": 42,
+        "exact": 42,
+        "wrong": 0,
+        "declined": 0,
+        "negative": 0,
+        "false_requests": 0,
+        "retries": 0,
+        "gained_over_raw": 0,
+        "lost_from_raw": 0
+      },
+      "contrast": {
+        "positive": 42,
+        "exact": 42,
+        "wrong": 0,
+        "declined": 0,
+        "negative": 0,
+        "false_requests": 0,
+        "retries": 0,
+        "gained_over_raw": 0,
+        "lost_from_raw": 0
+      },
+      "majority": {
+        "positive": 42,
+        "exact": 42,
+        "wrong": 0,
+        "declined": 0,
+        "negative": 0,
+        "false_requests": 0,
+        "retries": 0,
+        "gained_over_raw": 0,
+        "lost_from_raw": 0
+      },
+      "original": {
+        "positive": 42,
+        "exact": 42,
+        "wrong": 0,
+        "declined": 0,
+        "negative": 0,
+        "false_requests": 0,
+        "retries": 0,
+        "gained_over_raw": 0,
+        "lost_from_raw": 0
+      },
+      "unanimous": {
+        "positive": 42,
+        "exact": 42,
+        "wrong": 0,
+        "declined": 0,
+        "negative": 0,
+        "false_requests": 0,
+        "retries": 0,
+        "gained_over_raw": 0,
+        "lost_from_raw": 0
+      }
+    },
+    "original_voice": {
+      "context": {
+        "positive": 42,
+        "exact": 40,
+        "wrong": 0,
+        "declined": 2,
+        "negative": 0,
+        "false_requests": 0,
+        "retries": 0,
+        "gained_over_raw": 1,
+        "lost_from_raw": 0
+      },
+      "contrast": {
+        "positive": 42,
+        "exact": 40,
+        "wrong": 0,
+        "declined": 2,
+        "negative": 0,
+        "false_requests": 0,
+        "retries": 0,
+        "gained_over_raw": 1,
+        "lost_from_raw": 0
+      },
+      "majority": {
+        "positive": 42,
+        "exact": 40,
+        "wrong": 0,
+        "declined": 2,
+        "negative": 0,
+        "false_requests": 0,
+        "retries": 0,
+        "gained_over_raw": 1,
+        "lost_from_raw": 0
+      },
+      "original": {
+        "positive": 42,
+        "exact": 39,
+        "wrong": 0,
+        "declined": 3,
+        "negative": 0,
+        "false_requests": 0,
+        "retries": 0,
+        "gained_over_raw": 0,
+        "lost_from_raw": 0
+      },
+      "unanimous": {
+        "positive": 42,
+        "exact": 39,
+        "wrong": 0,
+        "declined": 3,
+        "negative": 0,
+        "false_requests": 0,
+        "retries": 0,
+        "gained_over_raw": 0,
+        "lost_from_raw": 0
+      }
+    }
+  },
+  "query_seed": 97591,
+  "test_n": 1024,
+  "test_seed": 579231,
+  "third_calls": {
+    "fresh_clean": 26,
+    "fresh_voice": 22,
+    "hard_clean": 13,
+    "hard_voice": 14,
+    "original_clean": 0,
+    "original_voice": 0
+  },
+  "train_size": 12288,
+  "weights": [
+    1735,
+    3360,
+    773
+  ],
+  "wer": {
+    "edits": 67,
+    "words": 1161,
+    "rate": 0.05770887166236004
+  },
+  "widths": {
+    "128": {
+      "selected": 1,
+      "calibration": [
+        {
+          "width": 1,
+          "solvable": 409,
+          "verified": 398,
+          "reads": 34776,
+          "rounds": 34776
+        },
+        {
+          "width": 2,
+          "solvable": 409,
+          "verified": 393,
+          "reads": 36112,
+          "rounds": 18062
+        },
+        {
+          "width": 4,
+          "solvable": 409,
+          "verified": 390,
+          "reads": 38752,
+          "rounds": 9704
+        },
+        {
+          "width": 8,
+          "solvable": 409,
+          "verified": 381,
+          "reads": 44262,
+          "rounds": 5598
+        },
+        {
+          "width": 12,
+          "solvable": 409,
+          "verified": 374,
+          "reads": 49930,
+          "rounds": 4266
+        },
+        {
+          "width": 24,
+          "solvable": 409,
+          "verified": 257,
+          "reads": 61861,
+          "rounds": 2895
+        }
+      ],
+      "test": [
+        {
+          "width": 1,
+          "solvable": 822,
+          "verified": 792,
+          "reads": 66711,
+          "rounds": 66711
+        },
+        {
+          "width": 2,
+          "solvable": 822,
+          "verified": 787,
+          "reads": 69417,
+          "rounds": 34716
+        },
+        {
+          "width": 4,
+          "solvable": 822,
+          "verified": 784,
+          "reads": 75143,
+          "rounds": 18811
+        },
+        {
+          "width": 8,
+          "solvable": 822,
+          "verified": 770,
+          "reads": 86479,
+          "rounds": 10930
+        },
+        {
+          "width": 12,
+          "solvable": 822,
+          "verified": 762,
+          "reads": 97876,
+          "rounds": 8372
+        },
+        {
+          "width": 24,
+          "solvable": 822,
+          "verified": 550,
+          "reads": 123076,
+          "rounds": 5761
+        }
+      ]
+    },
+    "192": {
+      "selected": 24,
+      "calibration": [
+        {
+          "width": 1,
+          "solvable": 409,
+          "verified": 409,
+          "reads": 36630,
+          "rounds": 36630
+        },
+        {
+          "width": 2,
+          "solvable": 409,
+          "verified": 409,
+          "reads": 38012,
+          "rounds": 19143
+        },
+        {
+          "width": 4,
+          "solvable": 409,
+          "verified": 409,
+          "reads": 40742,
+          "rounds": 10434
+        },
+        {
+          "width": 8,
+          "solvable": 409,
+          "verified": 409,
+          "reads": 46374,
+          "rounds": 6137
+        },
+        {
+          "width": 12,
+          "solvable": 409,
+          "verified": 409,
+          "reads": 52192,
+          "rounds": 4734
+        },
+        {
+          "width": 24,
+          "solvable": 409,
+          "verified": 409,
+          "reads": 66332,
+          "rounds": 3275
+        }
+      ],
+      "test": [
+        {
+          "width": 1,
+          "solvable": 822,
+          "verified": 822,
+          "reads": 70308,
+          "rounds": 70308
+        },
+        {
+          "width": 2,
+          "solvable": 822,
+          "verified": 822,
+          "reads": 73067,
+          "rounds": 36834
+        },
+        {
+          "width": 4,
+          "solvable": 822,
+          "verified": 822,
+          "reads": 78894,
+          "rounds": 20213
+        },
+        {
+          "width": 8,
+          "solvable": 822,
+          "verified": 822,
+          "reads": 90437,
+          "rounds": 11959
+        },
+        {
+          "width": 12,
+          "solvable": 822,
+          "verified": 822,
+          "reads": 102038,
+          "rounds": 9257
+        },
+        {
+          "width": 24,
+          "solvable": 822,
+          "verified": 822,
+          "reads": 131353,
+          "rounds": 6457
+        }
+      ]
+    },
+    "32": {
+      "selected": 1,
+      "calibration": [
+        {
+          "width": 1,
+          "solvable": 409,
+          "verified": 148,
+          "reads": 14518,
+          "rounds": 14518
+        },
+        {
+          "width": 2,
+          "solvable": 409,
+          "verified": 130,
+          "reads": 15028,
+          "rounds": 7514
+        },
+        {
+          "width": 4,
+          "solvable": 409,
+          "verified": 94,
+          "reads": 15852,
+          "rounds": 3963
+        },
+        {
+          "width": 8,
+          "solvable": 409,
+          "verified": 16,
+          "reads": 16384,
+          "rounds": 2048
+        },
+        {
+          "width": 12,
+          "solvable": 409,
+          "verified": 0,
+          "reads": 16384,
+          "rounds": 1536
+        },
+        {
+          "width": 24,
+          "solvable": 409,
+          "verified": 0,
+          "reads": 16384,
+          "rounds": 1024
+        }
+      ],
+      "test": [
+        {
+          "width": 1,
+          "solvable": 822,
+          "verified": 317,
+          "reads": 28227,
+          "rounds": 28227
+        },
+        {
+          "width": 2,
+          "solvable": 822,
+          "verified": 282,
+          "reads": 29328,
+          "rounds": 14664
+        },
+        {
+          "width": 4,
+          "solvable": 822,
+          "verified": 223,
+          "reads": 31396,
+          "rounds": 7849
+        },
+        {
+          "width": 8,
+          "solvable": 822,
+          "verified": 37,
+          "reads": 32768,
+          "rounds": 4096
+        },
+        {
+          "width": 12,
+          "solvable": 822,
+          "verified": 0,
+          "reads": 32768,
+          "rounds": 3072
+        },
+        {
+          "width": 24,
+          "solvable": 822,
+          "verified": 0,
+          "reads": 32768,
+          "rounds": 2048
+        }
+      ]
+    },
+    "64": {
+      "selected": 1,
+      "calibration": [
+        {
+          "width": 1,
+          "solvable": 409,
+          "verified": 286,
+          "reads": 24142,
+          "rounds": 24142
+        },
+        {
+          "width": 2,
+          "solvable": 409,
+          "verified": 273,
+          "reads": 25186,
+          "rounds": 12593
+        },
+        {
+          "width": 4,
+          "solvable": 409,
+          "verified": 250,
+          "reads": 27124,
+          "rounds": 6781
+        },
+        {
+          "width": 8,
+          "solvable": 409,
+          "verified": 195,
+          "reads": 30648,
+          "rounds": 3831
+        },
+        {
+          "width": 12,
+          "solvable": 409,
+          "verified": 120,
+          "reads": 32212,
+          "rounds": 2977
+        },
+        {
+          "width": 24,
+          "solvable": 409,
+          "verified": 0,
+          "reads": 32768,
+          "rounds": 1536
+        }
+      ],
+      "test": [
+        {
+          "width": 1,
+          "solvable": 822,
+          "verified": 578,
+          "reads": 46675,
+          "rounds": 46675
+        },
+        {
+          "width": 2,
+          "solvable": 822,
+          "verified": 559,
+          "reads": 48768,
+          "rounds": 24384
+        },
+        {
+          "width": 4,
+          "solvable": 822,
+          "verified": 515,
+          "reads": 52920,
+          "rounds": 13230
+        },
+        {
+          "width": 8,
+          "solvable": 822,
+          "verified": 417,
+          "reads": 60272,
+          "rounds": 7534
+        },
+        {
+          "width": 12,
+          "solvable": 822,
+          "verified": 291,
+          "reads": 64140,
+          "rounds": 5911
+        },
+        {
+          "width": 24,
+          "solvable": 822,
+          "verified": 0,
+          "reads": 65536,
+          "rounds": 3072
+        }
+      ]
+    }
+  }
+}

@@ -4,8 +4,6 @@
 package lookahead
 
 import (
-	"strings"
-
 	"github.com/WillBeebe/nectere/cogitamus/lookahead/internal/policy"
 	"github.com/WillBeebe/nectere/cogitamus/recall"
 )
@@ -61,7 +59,7 @@ func Evidence(o Observed, _ int) float64 {
 }
 
 func norm(s string) string {
-	return strings.Join(strings.Fields(strings.ToLower(strings.ReplaceAll(s, "’", "'"))), " ")
+	return recall.CanonicalName(s)
 }
 func (p Problem) targets() map[string]bool {
 	s := map[string]bool{}

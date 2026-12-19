@@ -23,10 +23,22 @@ func verify(dir string, names ...string) map[string]int {
 func main() {
 	dir := flag.String("dir", "checkpoints", "training and checkpoint directory")
 	model := flag.String("model", "large", "baseline, small, large or billion")
-	task := flag.String("task", "verify", "experience-routes, experience-score, experience-prepare, prepare, verify, score, serve, predict, billion-inputs, billion-verify, billion-local, billion-score or billion-report")
+	task := flag.String("task", "verify", "parallel-load, parallel-time, parallel-score, parallel-paths, reconsider-score, reconsider-prepare, experience-routes, experience-score, experience-prepare, prepare, verify, score, serve, predict, billion-inputs, billion-verify, billion-local, billion-score or billion-report")
 	port := flag.Int("port", 8180, "loopback comparison port")
 	flag.Parse()
 	switch *task {
+	case "parallel-load":
+		loadPanel(*dir)
+	case "parallel-time":
+		timePanel(*dir)
+	case "parallel-score":
+		parallelStudy(*dir)
+	case "parallel-paths":
+		laneStudy(*dir)
+	case "reconsider-score":
+		reviewStudy(*dir)
+	case "reconsider-prepare":
+		reviewPrepare(*dir)
 	case "experience-routes":
 		routeStudy(*dir)
 	case "experience-score":

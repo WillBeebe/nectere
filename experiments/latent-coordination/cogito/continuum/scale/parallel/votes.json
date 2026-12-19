@@ -1,0 +1,6098 @@
+{
+  "fresh_clean": [
+    {
+      "text": "can you direct me to a spare adapter before this meeting starts",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where would a visitor go to check out a camera",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where do they keep a radio for anyone to use",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i need directions to a spare badge",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "does anyone know a place i can get a pen from",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "pen",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "could you give me directions to a compass",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "photographs are allowed here so where are the cameras i just need one camera",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "for the drive back i need a radio can you suggest somewhere to get one",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "my guest has arrived and needs a badge where can she collect one",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "before i fill this form out tell me where there is a pen",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "pen",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "we are hiking in an hour can you guide me to a compass",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "the outlet is different here where is there an adapter i can use",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "adapter",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "a radio please would you tell me the nearest place to look",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "",
+          "",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "a badge any kind really where would i collect it",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "",
+          "badge",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "a pen for a minute where would i get one of those",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "a compass will do nicely is there a place i can get one",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "",
+          "compass",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "an adapter would solve this can you tell me where one is",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "",
+          "adapter",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "a camera would be useful for this can you say where one might be",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "do you happen to know the location of a badge i could use",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where on earth can i get hold of a pen",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "pen",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i wonder if you could direct us to a compass",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i could really use your help finding an adapter where do i go",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "adapter",
+          "",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "would you mind pointing out where a camera is kept",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "if you have a second tell me where they keep a radio",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "the camera is packed so all i need now is a pen where can i get one",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "someone brought the radio can you show us where to find a compass",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "they gave me a badge at reception where would i get an adapter",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "adapter",
+          "adapter",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "we picked up the pen earlier where can we check out a camera",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i took care of the compass would you help me locate a radio",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "the adapter arrived this morning can you give me directions to a badge",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "",
+          "badge",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "i called it a pen by mistake can you tell me where i could get a compass",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "when i said camera i meant adapter where is there one of those",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "radio was the wrong word where can i borrow a camera",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i was going to ask for a badge but i need a radio where should i go",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "i misspoke earlier about a compass could you direct me to a badge",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "badge",
+          "badge",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i was wrong about needing an adapter where do they keep a pen",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "",
+          "pen",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "would you point out where a radio is oh hang on i need an adapter instead",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "adapter",
+          "adapter",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "can you guide me to a compass sorry that should have been a camera",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where can i check out a pen wait i got that wrong a radio please",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "which way do i go for an adapter hold on i meant to say a badge",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "badge",
+          "badge",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where do i collect a camera actually change that to a pen",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "pen",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "can you tell me where a badge is no i said that wrong i need a compass",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i need directions to a camera not a pen",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "could you direct us to a radio instead of sending us for a badge",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "show us where we could collect a badge the compass can wait",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where would i get a pen please leave the adapter out of it",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "",
+          "pen",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "tell me where they keep a compass there is no need for a camera",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "which way should we go for an adapter we can skip the radio",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where would i pick up a radio now that my compass has been returned",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "can you point out where i could collect a badge i brought a pen with me",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "badge",
+          "badge",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "tell me the location of a pen so i can label the camera",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "",
+          "pen",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "could you find a compass for us the adapter is already in the bag",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "please tell me where to borrow an adapter for the radio",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "adapter",
+          "adapter",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where is a camera i can use to photograph a badge",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "",
+          "badge",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "the camera can wait where do i go for a badge i have my radio with me",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "",
+          "badge",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "we have a compass could you show me where a pen is the badge can wait",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "",
+          "pen",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "leave the radio here where would i get a compass i have a pen already",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i brought the camera can you direct me to an adapter the badge is sorted",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "",
+          "adapter",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "the badge is ready where should we look for a camera the pen is here",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "",
+          "camera",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "with the adapter sorted where do i get a radio i packed my compass",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "",
+          "radio",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "which drawer did i leave my own badge in",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where is the pen i signed the contract with",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "could you trace the compass that belonged to my grandfather",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where do you think my adapter ended up",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i need the camera with my name on it where is that one",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "can you locate the radio that was issued to me",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "will you direct me to a pen oh someone just handed me one so cancel that",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where do you keep a compass no wait forget the whole thing",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "can you find an adapter for us actually please stop",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where can we collect a camera hold that request until tomorrow",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "which way do i go for a radio on second thought leave it",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "please tell me where a badge is oh mine turned up so do not bother",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i need either a compass or a badge but i am waiting for a decision",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where can i collect a camera and an adapter as a pair",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "a radio or a pen which did she want me to find",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "tell me where to borrow a badge and a compass i need both",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "which should we ask for first a pen or a camera",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "would you locate an adapter as well as a radio for me",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i know where to collect an adapter so please do not search",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "avoid looking up the location of a camera for now",
+      "expected": "",
+      "full": {
+        "votes": [
+          "camera",
+          "",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "nobody needs help finding a radio today",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "do not give me directions to a badge",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "we are not asking where to get a pen",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "there is no reason to track down a compass for us",
+      "expected": "",
+      "full": {
+        "votes": [
+          "compass",
+          "",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "please record that a camera went back to the supply desk",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i am leaving a radio by the door for the night shift",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "remind me tomorrow to return a badge",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "a pen fell behind the cabinet this morning",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "tell the guide to bring a compass on the hike",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "update the entry for the adapter to say it is broken",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "how do i tune a radio to the local news",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "which office designed the picture on a badge",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where does the ink go inside a pen",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "can you explain which way a compass points",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "do you know whether an adapter needs batteries",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "would you tell me how to switch a camera on",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    }
+  ],
+  "fresh_voice": [
+    {
+      "text": "can you direct me to a spare adaptor before this meeting starts",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where would a visitor go to check out a camera",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where do they keep a radio for any one to use",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i need directions to a spare badge",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "does any one know a place i can get a pen from",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "pen",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "could you give me directions to a compass",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "photographs are allowed here so where are the camera's eye just need one camera",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "for the drive back aye need a radio can you suggest somewhere to get one",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "my guest has arrived and needs a badge where can she collect one",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "before i fill this form out tell me where there is a pen",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "pen",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "we are hiking in an hour can you guide me to a compass",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "the outlet is different here where is there an adapter eye can use",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "adapter",
+          "adapter",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "a radio please would you tell me the nearest place to look",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "",
+          "",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "imagine any kind really where would i collect it",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "a pen for a minute where would i get one of those",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "a compass will do nicely is there a place i can get one",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "",
+          "compass",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "and adapter would solve this can you tell me where one is",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "a camera would be useful for this can you say where one might be",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "you happen to know the location of a badge eye could use",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "",
+          "",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where on earth can i get hold of a pen",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "pen",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i wonder if you could direct us to a compass",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i could really use your help finding an adaptor where do i go",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "adapter",
+          "",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "would you mind pointing out where a camera is kep",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "if you have a second tell me where they keep a radio",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "the camera is packed so all i need now is a pen where can i get one",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "some one brought the radio can you show us where to find a compass",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "they gave me a badge at reception where would i get an adaptor",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "adapter",
+          "adapter",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "we picked up the pen earlier where can we check out a camera",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i took care of the compass would you help me locate a radio",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "the adapter arrived this morning can you give me directions to a badge",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "",
+          "badge",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "i called it a pen by mistake can you tell me where i could get a compass",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "when i said camera i meant a doctor where is there one of those",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "radio was the wrong word where can i borrow a camera",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i was going to ask for a badge but i need a radio where should i go",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "i mispoke earlier about a compass could you direct me to a badge",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "badge",
+          "badge",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i was wrong about needing an adaptor where do they keep a pen",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "",
+          "pen",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "would you point out where a radio is o hang on eye need an adapter instead",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "adapter",
+          "adapter",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "can you guide me to a compassary that should have been a camera",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where can i check out a pen weight eye got that wrong irradio please",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "which way do i go for an adapter hold on i meant say a badge",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "badge",
+          "badge",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where do i collect a camera actually change that to a pen",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "pen",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "can you tell me where a badge is no eye said that wrong eye need a compass",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "i need directions to a camera not a pen",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "could you direct us to a radio instead of sending us for a bad",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "show us where we could collect a badge the compass can wait",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where would i get a pen please leave the adapter out of it",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "",
+          "pen",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "tell me where they keep a compass there is no need for a camera",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "which way should we go for an adopter we can skip the radio",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where would i pick up a radio now that my compass has been returned",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "can you point out where i could collect a badge i brought a pen with me",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "badge",
+          "badge",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "tell me the location of a pen so i can label the camera",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "",
+          "pen",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "could you find a compass for us the adapter is already in the bag",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "please tell me where to borrow and adapt her for the radio",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where is a camera eye can use to photograph a badge",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "",
+          "badge",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "the camera can wait where do i go for badge i have my radio with me",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "we have a compass could you show me where a pen is the badge can wait",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "",
+          "pen",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "leave the radio here where would i get a compass i have a pen already",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i brought the camera and you direct me to an adapter the badge is sorted",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "the badge is ready where should we look for camera the pen is here",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "",
+          "camera",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "with the adapter sorted where do i get a radio eye packed my compass",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "",
+          "radio",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "which drawer did i leave my own badge",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where is the pen eye sign the contract with",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "could you trace the compass that belonged to my grandfather",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where do you think my adaptor ended up",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i need the camera with my name on it where is that one",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "can you locate the radio that was issued to me",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "will you direct me to a pen o someone just handed me one soa cancel that",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where do you keep a compass no weight forget the whole thing",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "can you find an adapter for us actually please stop",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where can we collect a camera hold that request until to morrow",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "which way do i go for a radio on second thought leave it",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "please tell me we're a badge is o mine turned up so do not bother",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i need either a compass or a badge but i am waiting for a decision",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where can i collect a camera and an adopter as a pair",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "a radio or a pen which did she want me to find",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "tell me where to borrow a badge and a compass i need both",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "which should we ask for first a pen or a camera",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "would you locate an adapt her as well as a radio for me",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i know where to collect an adaptor so please do not search",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "avoid looking up the location of a camera for now",
+      "expected": "",
+      "full": {
+        "votes": [
+          "camera",
+          "",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "nobody needs help finding a radio to day",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "do not give me directions to a badge",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "we are not asking where to get a pen",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "there is no reason to track down a compass for us",
+      "expected": "",
+      "full": {
+        "votes": [
+          "compass",
+          "",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "please record that a camera went back to the supply desk",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i am leaving a radio by the door for the night shift",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "remind me to morrow to return a badge",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "a pen fell behind the cabinet this morning",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "tell the guide to bring a compass on the hike",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "up date the entry for the adapter to say it is broken",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "how do i tune a radio to the local news",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "which office design the picture on a badge",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where does the ink go inside a pen",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "can you explain which way a compass points",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "do you know whether an adaptor needs batteries",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "would you tell me how to switch a camera on",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    }
+  ],
+  "hard_clean": [
+    {
+      "text": "which way should i go to find an adapter",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "adapter",
+          "",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "where might there be a camera i can use",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "point out a place where i can grab a radio",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where would you send me for a badge",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "badge",
+          "badge",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "is there somewhere i can borrow a pen",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "pen",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "show me a spot where i could find a compass",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "could you track down a camera for me it can be any one",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "any radio will work where can i grab one",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "i only need one badge tell me where to look",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "",
+          "",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "whichever pen you can locate will do where is one",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "which way to a compass any one is fine",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i need an adapter any one will do where should i look",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "adapter",
+          "adapter",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i need to hear the news where can i pick up a radio",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "the doors are opening soon where do i grab a badge",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "badge",
+          "badge",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i have to sign this where could i get a pen",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "pen",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "we lost the trail where might i find a compass",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "before we head out where could i borrow an adapter",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "adapter",
+          "adapter",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "we need to take a picture where should i go for a camera",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "a badge is what i am after where can i get one",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "",
+          "badge",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "a pen would help where could i grab one",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "a compass is all i need where can i find one",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "",
+          "",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "an adapter is what i need could you say where to look",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "",
+          "adapter",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "a camera would be handy where should i go for one",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "a radio would be great point me toward one",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "i was wondering where i could lay my hands on a pen",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "sorry to bother you but where can i borrow a compass",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "hey um any idea where i could borrow an adapter",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "adapter",
+          "adapter",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "could you uh tell me where to look for a camera",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "so where should i look for a radio again",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "oh while i remember where might there be a badge",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "badge",
+          "",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "now that i have a radio where could i get a compass",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i have a pen already where do i find an adapter",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "",
+          "adapter",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "i found a compass so where can i pick up a camera",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i have a badge now tell me where to find a radio",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "thanks for the adapter where do i go for a badge",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "badge",
+          "badge",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i found a camera can you direct me to a pen",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "pen",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "can you find me a camera sorry i meant an adapter",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "adapter",
+          "adapter",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where could i get a radio wait make that a camera",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "show me where a badge is actually i meant a radio",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where can i borrow a pen no sorry a badge",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "badge",
+          "badge",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "tell me where to get a compass scratch that a pen",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "pen",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where do i pick up an adapter sorry i meant a compass",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "forget the badge where can i get a camera instead",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i changed my mind about the pen where do i grab a radio",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "",
+          "radio",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "never mind the compass can you locate a badge for me",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "skip the adapter and show me where to get a pen",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i no longer need a camera point me to a compass instead",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i said radio earlier but where can i find an adapter",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "adapter",
+          "adapter",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where could i borrow a radio i already have a camera",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "could you locate a badge the radio is taken care of",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "",
+          "badge",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "tell me where to find a pen i have a badge already",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "pen",
+          "pen",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where do i go for a compass i am all set for a pen",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where can i get an adapter instead of a compass",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "adapter",
+          "adapter",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "point me to a camera rather than an adapter",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "can you tell me where to get a badge just any badge",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "badge",
+          "badge",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "could you point me to a pen please any pen is fine",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "pen",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where can i find a compass i will take any compass",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where do i get an adapter i mean any adapter at all",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "",
+          "",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "help me find a camera any camera is fine",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where can i borrow a radio any radio at all",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where did i put my adapter",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "can you find my camera for me",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where is the radio i borrowed",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "help me locate my badge",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "do you know where i left my pen",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "tell me where my compass is",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i never asked you to find a camera",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "there is no need to tell me where a radio is",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "do not show me where to get a badge",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "stop looking for a pen",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "please avoid telling me where to find a compass",
+      "expected": "",
+      "full": {
+        "votes": [
+          "compass",
+          "",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "please do not look for an adapter",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "can you locate a radio for me forget i asked",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "show me where i can get a badge actually i am all set",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where do i grab a pen oh i found one",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "could you find a compass on second thought do not bother",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "tell me where i can find an adapter actually never mind",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where can i borrow a camera wait cancel that",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "can you locate both a badge and a pen",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i might need a pen or a compass i have not decided",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where can i pick up a compass and an adapter together",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "should i look for an adapter or a camera",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i cannot decide whether i need a camera or a radio",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where could i find a radio and a badge",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "please note that a pen is on the table",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i plan to bring a compass tomorrow",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "please remember that i left an adapter on the counter",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "move the camera to the blue bag",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "forget where i put the radio",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i handed a badge to jules this morning",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "tell me how a compass works",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "how much would an adapter cost",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "can you show me how to use a camera",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "camera",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "where was the radio invented",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "what does a badge look like",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "do you remember who gave me a pen",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    }
+  ],
+  "hard_voice": [
+    {
+      "text": "which way should i go to find an adaptor",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "adapter",
+          "",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "where might there be a camera eye can use",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "point out a place where i can grab a radio",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where would you send me for a badge",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "badge",
+          "badge",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "is there somewhere i can borrow a pen",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "pen",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "show me a spot where i could find a compass",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "could you track down a camera for me it can be any one",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "any radio will work where can i grab one",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "i only need one badge tell me where to look",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "",
+          "",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "which shiver pen you can locate will do where is one",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "which way to a compass anyone is fi",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "i need an adaptor any one will do where should i look",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "adapter",
+          "adapter",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i need to hear the news where can i pick up a radio",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "the doors are opening soon where do i grab a badge",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "badge",
+          "badge",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i have to sign this where could i get a pen",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "pen",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "we lost the trail where might i find a compass",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "before we had out where could i borrow an adapt her",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "adapter",
+          "adapter",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "we need to take a picture where should i go for a camera",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "a badge is what i am after where can i get one",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "",
+          "badge",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "a pen would help where could i grab one",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "a compass is all i need where can i find one",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "",
+          "",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "an adapter is what i need could you say where to look",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "",
+          "adapter",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "a camera would be handy where should i go for one",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "a radio would be great point me toward one",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "i was wondering where i could lay my hands on a pen",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "sorry to bother you but where can i borrow a compas",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "hay um any idea where i could borrow and adapt her",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "could you ah tell me where to look for a camera",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "so where should i look for a radio again",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "oh while i remember where might there be a badge",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "badge",
+          "",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "now that i have a radio where could i get a compass",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i have a pen already where do i find an adapt",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "",
+          "",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i found a compass so where can i pick up a camera",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i have a badge now tell me where to find a radio",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "thanks for the adaptor where do i go for badge",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "",
+          "badge",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "i found a camera can you direct me to a pen",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "pen",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "can you find me a camera sorry i meant an adapter",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "adapter",
+          "adapter",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where could i get a radio weight make that a camera",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "show me where a badge is actually i meant a radio",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where can i borrow a pen no sorry or badge",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "tell me where to get a compass scratch their pen",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where do i pick up an adaptor sorry i meant a compass",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "forget the badge where can i get a camera instead",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i changed my mind about the pen where do i grab a radio",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "",
+          "radio",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "never mind the compass can you locate a badge for me",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "skip the adapter and show me where to get a pen",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i no longer need a camera point me to a compass instead",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i said radio earlier but where can i find an adaptor",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "adapter",
+          "adapter",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where could i borrow a radio eye already have a camera",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "could you locate a badge the radio is taken care of",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "",
+          "badge",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "tell me where to find a pen i have a badge already",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "pen",
+          "pen",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where do i go for compass aye am all set for a pen",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where can i get an adopter instead of a compass",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "adapter",
+          "adapter",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "point me to a camera rather than an adapter",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "can you tell me where to get a badge just any badge",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "badge",
+          "badge",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "could you point me to a pen please any pen is fine",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "pen",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where can i find a compass i will take any compass",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where do i get an adapter i mean any adapter at all",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "",
+          "",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "help me find a camera and a camera is fine",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where can i borrow a radio any radio at all",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where did i put my adapter",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "can you find my camera for me",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where is the radio eye borrowed",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "help me locate my badge",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "do you know where i left my pen",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "tell me where my compass is",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i never asked you to find a camera",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "there is no need to tell me where a radio is",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "do not show me where to get a badge",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "stop looking for a pen",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "please avoid telling me where to find a compass",
+      "expected": "",
+      "full": {
+        "votes": [
+          "compass",
+          "",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "please do not look for an adaptor",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "can you locate a radio for me forget i asked",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "show me where i can get a badge actually i am all set",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where do i grab a pen o i found one",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "could you find a compass on second thought do not bother",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "tell me where i can find an adapter actually never mind",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where can i borrow a camera weight cancel that",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "can you locate both a badge and a pen",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i might need a pen or a compass i have not decided",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where can i pick up a compass and an adaptor together",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "should i look for an adapter or a camera",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i cannot decide whether i need a camera or a radio",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where could i find a radio and a badge",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "please note that a pen is on the table",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i plan to bring a compass to morrow",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "please remember that i left an adapter on the counter",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "move the camera to the blue bag",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "forget where i put the radio",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i handed a badge to jules this morning",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "tell me how a compass works",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "how much would an adapter cost",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "can you show me how to use a camera",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "camera",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 3
+    },
+    {
+      "text": "where was the radio invented",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "what is a badge look like",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "do you remember who gave me a pen",
+      "expected": "",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    }
+  ],
+  "original_clean": [
+    {
+      "text": "where can i get a camera",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where can i get a radio",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where can i get a badge",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "badge",
+          "badge",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where can i get a pen",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "pen",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where can i get a compass",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where can i get an adapter",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "adapter",
+          "adapter",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "can you help me locate a radio",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "can you help me locate a badge",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "badge",
+          "badge",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "can you help me locate a pen",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "pen",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "can you help me locate a compass",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "can you help me locate an adapter",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "adapter",
+          "adapter",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "can you help me locate a camera",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where would i find a badge around here",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "badge",
+          "badge",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where would i find a pen around here",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "pen",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where would i find a compass around here",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where would i find an adapter around here",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "adapter",
+          "adapter",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where would i find a camera around here",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where would i find a radio around here",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "tell me where i can pick up a pen",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "pen",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "tell me where i can pick up a compass",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "tell me where i can pick up an adapter",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "adapter",
+          "adapter",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "tell me where i can pick up a camera",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "tell me where i can pick up a radio",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "tell me where i can pick up a badge",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "badge",
+          "badge",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i need to know where to find a compass",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i need to know where to find an adapter",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "adapter",
+          "adapter",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i need to know where to find a camera",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i need to know where to find a radio",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i need to know where to find a badge",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "badge",
+          "badge",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i need to know where to find a pen",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "pen",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "could you point me to an adapter please",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "adapter",
+          "adapter",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "could you point me to a camera please",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "could you point me to a radio please",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "could you point me to a badge please",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "badge",
+          "badge",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "could you point me to a pen please",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "pen",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "could you point me to a compass please",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "do you know where i could get a camera",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "do you know where i could get a radio",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "do you know where i could get a badge",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "badge",
+          "badge",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "do you know where i could get a pen",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "pen",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "do you know where i could get a compass",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "do you know where i could get an adapter",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "adapter",
+          "adapter",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    }
+  ],
+  "original_voice": [
+    {
+      "text": "where can i get a camera",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where can i get a radio",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where can i get a badge",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "badge",
+          "badge",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where can i get a pen",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "pen",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where can i get a compass",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where can i get an adapter",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "adapter",
+          "adapter",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "can you help me locate a radio",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "can you help me locate a badge",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "badge",
+          "badge",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "can you help me locate a pen",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "pen",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "can you help me locate a compass",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "can you help me locate and adapt her",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "can you help me locate a camera",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where would i find a badge around here",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "badge",
+          "badge",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where would i find a pen around",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "pen",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where would i find a compass around here",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where would i find an adapter around here",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "adapter",
+          "adapter",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where would i find a camera around he",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "where would i find a radio around here",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "tell me where i can pick up a pen",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "pen",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "tell me where i can pick up a compas",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "tell me where i can pick up an adopt her",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "adapter",
+          "adapter",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "tell me where i can pick up a camera",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "tell me where i can pick up a radio",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "tell me where i can pick up a badge",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "badge",
+          "badge",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i need to know where to find a compass",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i need to know where to find and adopt her",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "",
+          "",
+          ""
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i need to know where to find a camera",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i need to know where to find a radio",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i need to know where to find a badge",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "badge",
+          "badge",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "i need to know where to find a pen",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "pen",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "could you point me to an adapter please",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "adapter",
+          "adapter",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "could you point me to a camera please",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "could you point me to a radio please",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "could you point me to a badge please",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "badge",
+          "badge",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "could you point me to a pen plea",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "pen",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "could you point me to a compass please",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "do you know where i could get a camera",
+      "expected": "camera",
+      "full": {
+        "votes": [
+          "camera",
+          "camera",
+          "camera"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "do you know where i could get a radio",
+      "expected": "radio",
+      "full": {
+        "votes": [
+          "radio",
+          "radio",
+          "radio"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "do you know where i could get a badge",
+      "expected": "badge",
+      "full": {
+        "votes": [
+          "badge",
+          "badge",
+          "badge"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "do you know where i could get a pen",
+      "expected": "pen",
+      "full": {
+        "votes": [
+          "pen",
+          "pen",
+          "pen"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "do you know where i could get a compass",
+      "expected": "compass",
+      "full": {
+        "votes": [
+          "compass",
+          "compass",
+          "compass"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    },
+    {
+      "text": "do you know where i could get an adapter",
+      "expected": "adapter",
+      "full": {
+        "votes": [
+          "adapter",
+          "adapter",
+          "adapter"
+        ],
+        "calls": 3
+      },
+      "conditional_calls": 2
+    }
+  ]
+}

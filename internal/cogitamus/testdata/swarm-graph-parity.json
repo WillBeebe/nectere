@@ -1,0 +1,15 @@
+{
+  "test": "TestSwarmGraphParity",
+  "replay": "go test -count=1 -v ./internal/cogitamus -run '^TestSwarmGraphParity$'",
+  "scope": "Deterministic synthetic dependency graphs of width 1 through 8. Same frozen heads, snapshot, visit budget and initial memory for both methods.",
+  "control": "Three concurrent signed Fari calls per contested visit",
+  "candidate": "Two concurrent signed Fari calls, with the third reader consulted only on disagreement",
+  "traversals": 128,
+  "matched_memory_and_rework": 128,
+  "contested_visits": 288,
+  "settled_pairs": 286,
+  "third_reads": 2,
+  "control_signed_calls": 864,
+  "candidate_signed_calls": 578,
+  "limits": "Control and candidate share traversal logic. This checks conditional voting and its cost in signed exchanges. It does not establish coverage at width 24, live latency, worker outcomes or speech quality."
+}

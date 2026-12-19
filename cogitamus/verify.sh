@@ -50,7 +50,9 @@ if [[ ${1:-} == --full ]]; then
         check_fari "$MEMORIA/routing" rules policy
         check_fari "$root/experiments/latent-coordination/cogito/continuum/scale" policy policy
         check_fari "$root/cogitamus/lookahead" policy policy
-        echo "All fourteen Fari sources match their generated Go."
+        check_fari "$root/cogitamus/reconsider" policy policy
+        check_fari "$root/cogitamus/parallel" policy policy
+        echo "All sixteen Fari sources match their generated Go."
     fi
     "$root/experiments/latent-coordination/cogito/verify.sh" --native
     (

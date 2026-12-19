@@ -49,7 +49,7 @@ func (c *dynamicModelController) observeCodexTaper(ctx context.Context, ls *live
 		return false, "", nil
 	}
 	branches := taperBranches(ls, key, generation)
-	_, in.GraphReworkObserved, err = cogitamus.Explore(branches, cogitamus.Memory{})
+	_, in.GraphReworkObserved, err = cogitamus.ExploreSwarm(ctx, branches, cogitamus.Memory{})
 	if err != nil {
 		return false, "", err
 	}

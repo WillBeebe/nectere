@@ -43,6 +43,13 @@ func (e *Executor) dispatchSwarmInit(ctx context.Context, callerConvID, callerRo
 		snap.SwarmID, snap.Title, snap.NexumGoalID, snap.PermissionPolicy, snap.AutoSettle, snap.AutoDispatch, snap.AutoEscalate, snap.MaxAutoRework, snap.InfraRetryBudget)
 	if snap.Planner == swarm.PlannerCogitamus {
 		txt += fmt.Sprintf("\n- **Cogitamus** proposed the graph. The coordinator signed %d tasks at plan head `%s`. Background refinement pass limit `%d`. Check nex_swarm_status before adding tasks. Enroll workers and independent verifiers to execute.", len(snap.Tasks), snap.NexumPlanHead, snap.RefinementPasses)
+		if focus := swarm.PlanReviewFocus(ctx, snap); len(focus) != 0 {
+			var names []string
+			for _, name := range focus {
+				names = append(names, fmt.Sprintf("%q", name))
+			}
+			txt += "\n- Review the dependencies of " + strings.Join(names, ", ") + " first. This suggestion leaves execution order unchanged."
+		}
 	}
 	if driver, ok := e.LS.(interface{ DriverMeta() harness.Meta }); ok && driver.DriverMeta().Capabilities.SupportsAuxPane {
 		txt += "\n- **Live UI:** [Open Nectere Board](" + AuxPaneURI(snap.SwarmID) + ")"

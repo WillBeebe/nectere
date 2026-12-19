@@ -1,0 +1,852 @@
+{
+  "Stages": {
+    "Old": {
+      "WitnessOnly": 15,
+      "TestsOnly": 7,
+      "BothRejected": 1,
+      "UpstreamRetries": 7,
+      "RepairRetries": 19,
+      "FailedGrades": 8,
+      "FirstGradePassed": 44,
+      "FirstExtendedPassed": 43,
+      "AcceptedExtendedPassed": 45,
+      "VerifiedChecks": 200,
+      "PartialUsage": 0,
+      "ModelCalls": 342,
+      "Input": 28514324,
+      "Cached": 26527757,
+      "Output": 156576
+    },
+    "New": {
+      "WitnessOnly": 13,
+      "TestsOnly": 4,
+      "BothRejected": 5,
+      "UpstreamRetries": 2,
+      "RepairRetries": 19,
+      "FailedGrades": 9,
+      "FirstGradePassed": 44,
+      "FirstExtendedPassed": 42,
+      "AcceptedExtendedPassed": 45,
+      "VerifiedChecks": 200,
+      "PartialUsage": 0,
+      "ModelCalls": 339,
+      "Input": 28183353,
+      "Cached": 26328048,
+      "Output": 152354
+    },
+    "RepairRetries": {
+      "Pairs": 50,
+      "OldMean": 0.38,
+      "NewMean": 0.38,
+      "OldMinusNew": 0,
+      "ReductionPct": 0,
+      "OldMinusNew95": [
+        -0.12,
+        0.12
+      ]
+    },
+    "MatchedCompletions": {
+      "BeforeClaimSeconds": {
+        "Pairs": 45,
+        "OldMean": 38.4124126,
+        "NewMean": 38.006458511111106,
+        "OldMinusNew": 0.40595408888888895,
+        "ReductionPct": 1.0568304915294202,
+        "OldMinusNew95": [
+          -1.2250414666666671,
+          2.0424673333333327
+        ]
+      },
+      "RepairSeconds": {
+        "Pairs": 45,
+        "OldMean": 32.20221726666666,
+        "NewMean": 31.564531,
+        "OldMinusNew": 0.6376862666666667,
+        "ReductionPct": 1.9802557736505682,
+        "OldMinusNew95": [
+          -2.4306673111111117,
+          3.7943881555555548
+        ]
+      },
+      "RepairRetries": {
+        "Pairs": 45,
+        "OldMean": 0.2222222222222222,
+        "NewMean": 0.2222222222222222,
+        "OldMinusNew": 0,
+        "ReductionPct": 0,
+        "OldMinusNew95": [
+          -0.1111111111111111,
+          0.1111111111111111
+        ]
+      },
+      "OldRetries": 10,
+      "NewRetries": 10
+    },
+    "ChangedAdvice": {
+      "BeforeClaimSeconds": {
+        "Pairs": 16,
+        "OldMean": 37.8222409375,
+        "NewMean": 37.2149673125,
+        "OldMinusNew": 0.6072736249999997,
+        "ReductionPct": 1.6055992716124337,
+        "OldMinusNew95": [
+          -1.8274161875000017,
+          3.2071718749999967
+        ]
+      },
+      "RepairSeconds": {
+        "Pairs": 16,
+        "OldMean": 29.924336625,
+        "NewMean": 26.328802000000003,
+        "OldMinusNew": 3.5955346249999987,
+        "ReductionPct": 12.015419656775762,
+        "OldMinusNew95": [
+          -0.3471531250000006,
+          8.6208394375
+        ]
+      },
+      "RepairRetries": {
+        "Pairs": 16,
+        "OldMean": 0.1875,
+        "NewMean": 0.0625,
+        "OldMinusNew": 0.125,
+        "ReductionPct": 66.66666666666667,
+        "OldMinusNew95": [
+          0,
+          0.3125
+        ]
+      },
+      "OldRetries": 3,
+      "NewRetries": 1
+    },
+    "UnchangedAdvice": {
+      "BeforeClaimSeconds": {
+        "Pairs": 29,
+        "OldMean": 38.738024551724145,
+        "NewMean": 38.44314331034482,
+        "OldMinusNew": 0.29488124137931065,
+        "ReductionPct": 0.7612190987838747,
+        "OldMinusNew95": [
+          -1.7242589310344834,
+          2.4965685517241374
+        ]
+      },
+      "RepairSeconds": {
+        "Pairs": 29,
+        "OldMean": 33.458979,
+        "NewMean": 34.45320906896551,
+        "OldMinusNew": -0.9942300689655172,
+        "ReductionPct": -2.971489563281406,
+        "OldMinusNew95": [
+          -5.137660586206897,
+          2.907653655172415
+        ]
+      },
+      "RepairRetries": {
+        "Pairs": 29,
+        "OldMean": 0.2413793103448276,
+        "NewMean": 0.3103448275862069,
+        "OldMinusNew": -0.06896551724137931,
+        "ReductionPct": -28.57142857142857,
+        "OldMinusNew95": [
+          -0.20689655172413793,
+          0.06896551724137931
+        ]
+      },
+      "OldRetries": 7,
+      "NewRetries": 9
+    }
+  },
+  "AllVerified": true,
+  "HorizonSeconds": 300,
+  "Overall": {
+    "Old": {
+      "Assigned": 50,
+      "Completed": 46,
+      "FirstPass": 30,
+      "Reworked": 20,
+      "Reworks": 26,
+      "Exposed": 50,
+      "NoCalls": 0,
+      "Calls": 450,
+      "Third": 0,
+      "Errors": 0,
+      "Verified": 50,
+      "ReportedTokens": 28670900,
+      "TokenReports": 50
+    },
+    "New": {
+      "Assigned": 50,
+      "Completed": 47,
+      "FirstPass": 35,
+      "Reworked": 15,
+      "Reworks": 21,
+      "Exposed": 50,
+      "NoCalls": 0,
+      "Calls": 300,
+      "Third": 0,
+      "Errors": 0,
+      "Verified": 50,
+      "ReportedTokens": 28335707,
+      "TokenReports": 50
+    },
+    "BothExposed": 50,
+    "ChangedAdvice": 17,
+    "BothCompleted": 45,
+    "NewFasterMatched": 23,
+    "OldOnlyCompleted": 1,
+    "NewOnlyCompleted": 2,
+    "CompletionMcNemarP": 1,
+    "OldOnlyReworked": 6,
+    "NewOnlyReworked": 1,
+    "AnyReworkMcNemarP": 0.125,
+    "ChargedSeconds": {
+      "Pairs": 50,
+      "OldMean": 89.95697088000001,
+      "NewMean": 86.46755636000002,
+      "OldMinusNew": 3.4894145199999995,
+      "ReductionPct": 3.878981790810606,
+      "OldMinusNew95": [
+        -8.294417819999996,
+        15.646502199999997
+      ]
+    },
+    "MatchedSeconds": {
+      "Pairs": 45,
+      "OldMean": 70.61462986666668,
+      "NewMean": 69.57098951111111,
+      "OldMinusNew": 1.0436403555555553,
+      "ReductionPct": 1.4779378685778557,
+      "OldMinusNew95": [
+        -2.6178335333333336,
+        4.734220488888887
+      ]
+    },
+    "ReworksPerAssignment": {
+      "Pairs": 50,
+      "OldMean": 0.52,
+      "NewMean": 0.42,
+      "OldMinusNew": 0.1,
+      "ReductionPct": 19.23076923076923,
+      "OldMinusNew95": [
+        -0.04,
+        0.24
+      ]
+    },
+    "CallsPerAssignment": {
+      "Pairs": 50,
+      "OldMean": 9,
+      "NewMean": 6,
+      "OldMinusNew": 3,
+      "ReductionPct": 33.333333333333336,
+      "OldMinusNew95": [
+        3,
+        3
+      ]
+    }
+  },
+  "WidthAtMost8": {
+    "Old": {
+      "Assigned": 25,
+      "Completed": 23,
+      "FirstPass": 13,
+      "Reworked": 12,
+      "Reworks": 15,
+      "Exposed": 25,
+      "NoCalls": 0,
+      "Calls": 225,
+      "Third": 0,
+      "Errors": 0,
+      "Verified": 25,
+      "ReportedTokens": 14818264,
+      "TokenReports": 25
+    },
+    "New": {
+      "Assigned": 25,
+      "Completed": 23,
+      "FirstPass": 14,
+      "Reworked": 11,
+      "Reworks": 15,
+      "Exposed": 25,
+      "NoCalls": 0,
+      "Calls": 150,
+      "Third": 0,
+      "Errors": 0,
+      "Verified": 25,
+      "ReportedTokens": 14646106,
+      "TokenReports": 25
+    },
+    "BothExposed": 25,
+    "ChangedAdvice": 0,
+    "BothCompleted": 22,
+    "NewFasterMatched": 12,
+    "OldOnlyCompleted": 1,
+    "NewOnlyCompleted": 1,
+    "CompletionMcNemarP": 1,
+    "OldOnlyReworked": 2,
+    "NewOnlyReworked": 1,
+    "AnyReworkMcNemarP": 1,
+    "ChargedSeconds": {
+      "Pairs": 25,
+      "OldMean": 92.97495611999999,
+      "NewMean": 93.29548199999999,
+      "OldMinusNew": -0.3205258800000007,
+      "ReductionPct": -0.34474431973520653,
+      "OldMinusNew95": [
+        -22.451704960000008,
+        23.027104279999993
+      ]
+    },
+    "MatchedSeconds": {
+      "Pairs": 22,
+      "OldMean": 72.91744104545455,
+      "NewMean": 74.65045731818181,
+      "OldMinusNew": -1.733016272727273,
+      "ReductionPct": -2.3766827906741304,
+      "OldMinusNew95": [
+        -7.726838090909085,
+        3.854194818181817
+      ]
+    },
+    "ReworksPerAssignment": {
+      "Pairs": 25,
+      "OldMean": 0.6,
+      "NewMean": 0.6,
+      "OldMinusNew": 0,
+      "ReductionPct": 0,
+      "OldMinusNew95": [
+        -0.24,
+        0.24
+      ]
+    },
+    "CallsPerAssignment": {
+      "Pairs": 25,
+      "OldMean": 9,
+      "NewMean": 6,
+      "OldMinusNew": 3,
+      "ReductionPct": 33.333333333333336,
+      "OldMinusNew95": [
+        3,
+        3
+      ]
+    }
+  },
+  "WidthOver8": {
+    "Old": {
+      "Assigned": 25,
+      "Completed": 23,
+      "FirstPass": 17,
+      "Reworked": 8,
+      "Reworks": 11,
+      "Exposed": 25,
+      "NoCalls": 0,
+      "Calls": 225,
+      "Third": 0,
+      "Errors": 0,
+      "Verified": 25,
+      "ReportedTokens": 13852636,
+      "TokenReports": 25
+    },
+    "New": {
+      "Assigned": 25,
+      "Completed": 24,
+      "FirstPass": 21,
+      "Reworked": 4,
+      "Reworks": 6,
+      "Exposed": 25,
+      "NoCalls": 0,
+      "Calls": 150,
+      "Third": 0,
+      "Errors": 0,
+      "Verified": 25,
+      "ReportedTokens": 13689601,
+      "TokenReports": 25
+    },
+    "BothExposed": 25,
+    "ChangedAdvice": 17,
+    "BothCompleted": 23,
+    "NewFasterMatched": 11,
+    "OldOnlyCompleted": 0,
+    "NewOnlyCompleted": 1,
+    "CompletionMcNemarP": 1,
+    "OldOnlyReworked": 4,
+    "NewOnlyReworked": 0,
+    "AnyReworkMcNemarP": 0.125,
+    "ChargedSeconds": {
+      "Pairs": 25,
+      "OldMean": 86.93898564,
+      "NewMean": 79.63963072,
+      "OldMinusNew": 7.299354920000001,
+      "ReductionPct": 8.395951328700136,
+      "OldMinusNew95": [
+        0.4324269599999997,
+        16.71007632
+      ]
+    },
+    "MatchedSeconds": {
+      "Pairs": 23,
+      "OldMean": 68.41194091304347,
+      "NewMean": 64.71236813043478,
+      "OldMinusNew": 3.699572782608695,
+      "ReductionPct": 5.407788075054207,
+      "OldMinusNew95": [
+        -0.6457293913043485,
+        8.62006091304348
+      ]
+    },
+    "ReworksPerAssignment": {
+      "Pairs": 25,
+      "OldMean": 0.44,
+      "NewMean": 0.24,
+      "OldMinusNew": 0.2,
+      "ReductionPct": 45.45454545454545,
+      "OldMinusNew95": [
+        0.04,
+        0.36
+      ]
+    },
+    "CallsPerAssignment": {
+      "Pairs": 25,
+      "OldMean": 9,
+      "NewMean": 6,
+      "OldMinusNew": 3,
+      "ReductionPct": 33.333333333333336,
+      "OldMinusNew95": [
+        3,
+        3
+      ]
+    }
+  },
+  "Batches": [
+    {
+      "Old": {
+        "Assigned": 10,
+        "Completed": 10,
+        "FirstPass": 8,
+        "Reworked": 2,
+        "Reworks": 2,
+        "Exposed": 10,
+        "NoCalls": 0,
+        "Calls": 90,
+        "Third": 0,
+        "Errors": 0,
+        "Verified": 10,
+        "ReportedTokens": 5371119,
+        "TokenReports": 10
+      },
+      "New": {
+        "Assigned": 10,
+        "Completed": 10,
+        "FirstPass": 10,
+        "Reworked": 0,
+        "Reworks": 0,
+        "Exposed": 10,
+        "NoCalls": 0,
+        "Calls": 60,
+        "Third": 0,
+        "Errors": 0,
+        "Verified": 10,
+        "ReportedTokens": 5128730,
+        "TokenReports": 10
+      },
+      "BothExposed": 10,
+      "ChangedAdvice": 5,
+      "BothCompleted": 10,
+      "NewFasterMatched": 5,
+      "OldOnlyCompleted": 0,
+      "NewOnlyCompleted": 0,
+      "CompletionMcNemarP": 1,
+      "OldOnlyReworked": 2,
+      "NewOnlyReworked": 0,
+      "AnyReworkMcNemarP": 0.5,
+      "ChargedSeconds": {
+        "Pairs": 10,
+        "OldMean": 66.5926572,
+        "NewMean": 63.3070655,
+        "OldMinusNew": 3.285591699999999,
+        "ReductionPct": 4.933864840581851,
+        "OldMinusNew95": [
+          -1.3257689000000012,
+          10.4884709
+        ]
+      },
+      "MatchedSeconds": {
+        "Pairs": 10,
+        "OldMean": 66.5926572,
+        "NewMean": 63.3070655,
+        "OldMinusNew": 3.285591699999999,
+        "ReductionPct": 4.933864840581851,
+        "OldMinusNew95": [
+          -1.3257689000000012,
+          10.4884709
+        ]
+      },
+      "ReworksPerAssignment": {
+        "Pairs": 10,
+        "OldMean": 0.2,
+        "NewMean": 0,
+        "OldMinusNew": 0.2,
+        "ReductionPct": 100,
+        "OldMinusNew95": [
+          0,
+          0.5
+        ]
+      },
+      "CallsPerAssignment": {
+        "Pairs": 10,
+        "OldMean": 9,
+        "NewMean": 6,
+        "OldMinusNew": 3,
+        "ReductionPct": 33.333333333333336,
+        "OldMinusNew95": [
+          3,
+          3
+        ]
+      }
+    },
+    {
+      "Old": {
+        "Assigned": 10,
+        "Completed": 10,
+        "FirstPass": 4,
+        "Reworked": 6,
+        "Reworks": 7,
+        "Exposed": 10,
+        "NoCalls": 0,
+        "Calls": 90,
+        "Third": 0,
+        "Errors": 0,
+        "Verified": 10,
+        "ReportedTokens": 5929338,
+        "TokenReports": 10
+      },
+      "New": {
+        "Assigned": 10,
+        "Completed": 10,
+        "FirstPass": 6,
+        "Reworked": 4,
+        "Reworks": 4,
+        "Exposed": 10,
+        "NoCalls": 0,
+        "Calls": 60,
+        "Third": 0,
+        "Errors": 0,
+        "Verified": 10,
+        "ReportedTokens": 5656554,
+        "TokenReports": 10
+      },
+      "BothExposed": 10,
+      "ChangedAdvice": 2,
+      "BothCompleted": 10,
+      "NewFasterMatched": 4,
+      "OldOnlyCompleted": 0,
+      "NewOnlyCompleted": 0,
+      "CompletionMcNemarP": 1,
+      "OldOnlyReworked": 2,
+      "NewOnlyReworked": 0,
+      "AnyReworkMcNemarP": 0.5,
+      "ChargedSeconds": {
+        "Pairs": 10,
+        "OldMean": 73.81400599999998,
+        "NewMean": 70.9124179,
+        "OldMinusNew": 2.9015881,
+        "ReductionPct": 3.930945165067997,
+        "OldMinusNew95": [
+          -3.487861499999999,
+          10.3388034
+        ]
+      },
+      "MatchedSeconds": {
+        "Pairs": 10,
+        "OldMean": 73.81400599999998,
+        "NewMean": 70.9124179,
+        "OldMinusNew": 2.9015881,
+        "ReductionPct": 3.930945165067997,
+        "OldMinusNew95": [
+          -3.487861499999999,
+          10.3388034
+        ]
+      },
+      "ReworksPerAssignment": {
+        "Pairs": 10,
+        "OldMean": 0.7,
+        "NewMean": 0.4,
+        "OldMinusNew": 0.3,
+        "ReductionPct": 42.85714285714286,
+        "OldMinusNew95": [
+          0,
+          0.6
+        ]
+      },
+      "CallsPerAssignment": {
+        "Pairs": 10,
+        "OldMean": 9,
+        "NewMean": 6,
+        "OldMinusNew": 3,
+        "ReductionPct": 33.333333333333336,
+        "OldMinusNew95": [
+          3,
+          3
+        ]
+      }
+    },
+    {
+      "Old": {
+        "Assigned": 10,
+        "Completed": 8,
+        "FirstPass": 6,
+        "Reworked": 4,
+        "Reworks": 6,
+        "Exposed": 10,
+        "NoCalls": 0,
+        "Calls": 90,
+        "Third": 0,
+        "Errors": 0,
+        "Verified": 10,
+        "ReportedTokens": 5608114,
+        "TokenReports": 10
+      },
+      "New": {
+        "Assigned": 10,
+        "Completed": 9,
+        "FirstPass": 6,
+        "Reworked": 4,
+        "Reworks": 7,
+        "Exposed": 10,
+        "NoCalls": 0,
+        "Calls": 60,
+        "Third": 0,
+        "Errors": 0,
+        "Verified": 10,
+        "ReportedTokens": 5934670,
+        "TokenReports": 10
+      },
+      "BothExposed": 10,
+      "ChangedAdvice": 2,
+      "BothCompleted": 8,
+      "NewFasterMatched": 6,
+      "OldOnlyCompleted": 0,
+      "NewOnlyCompleted": 1,
+      "CompletionMcNemarP": 1,
+      "OldOnlyReworked": 1,
+      "NewOnlyReworked": 1,
+      "AnyReworkMcNemarP": 1,
+      "ChargedSeconds": {
+        "Pairs": 10,
+        "OldMean": 119.77301299999999,
+        "NewMean": 109.2969437,
+        "OldMinusNew": 10.4760693,
+        "ReductionPct": 8.74660245876924,
+        "OldMinusNew95": [
+          -6.674053400000003,
+          32.910303899999995
+        ]
+      },
+      "MatchedSeconds": {
+        "Pairs": 8,
+        "OldMean": 74.71626624999999,
+        "NewMean": 73.79539199999999,
+        "OldMinusNew": 0.9208742499999998,
+        "ReductionPct": 1.232495005731098,
+        "OldMinusNew95": [
+          -11.286145000000005,
+          10.920267000000003
+        ]
+      },
+      "ReworksPerAssignment": {
+        "Pairs": 10,
+        "OldMean": 0.6,
+        "NewMean": 0.7,
+        "OldMinusNew": -0.1,
+        "ReductionPct": -16.666666666666668,
+        "OldMinusNew95": [
+          -0.4,
+          0.2
+        ]
+      },
+      "CallsPerAssignment": {
+        "Pairs": 10,
+        "OldMean": 9,
+        "NewMean": 6,
+        "OldMinusNew": 3,
+        "ReductionPct": 33.333333333333336,
+        "OldMinusNew95": [
+          3,
+          3
+        ]
+      }
+    },
+    {
+      "Old": {
+        "Assigned": 10,
+        "Completed": 9,
+        "FirstPass": 7,
+        "Reworked": 3,
+        "Reworks": 5,
+        "Exposed": 10,
+        "NoCalls": 0,
+        "Calls": 90,
+        "Third": 0,
+        "Errors": 0,
+        "Verified": 10,
+        "ReportedTokens": 5659810,
+        "TokenReports": 10
+      },
+      "New": {
+        "Assigned": 10,
+        "Completed": 10,
+        "FirstPass": 8,
+        "Reworked": 2,
+        "Reworks": 2,
+        "Exposed": 10,
+        "NoCalls": 0,
+        "Calls": 60,
+        "Third": 0,
+        "Errors": 0,
+        "Verified": 10,
+        "ReportedTokens": 5321753,
+        "TokenReports": 10
+      },
+      "BothExposed": 10,
+      "ChangedAdvice": 3,
+      "BothCompleted": 9,
+      "NewFasterMatched": 3,
+      "OldOnlyCompleted": 0,
+      "NewOnlyCompleted": 1,
+      "CompletionMcNemarP": 1,
+      "OldOnlyReworked": 1,
+      "NewOnlyReworked": 0,
+      "AnyReworkMcNemarP": 1,
+      "ChargedSeconds": {
+        "Pairs": 10,
+        "OldMean": 86.38672759999999,
+        "NewMean": 64.0693845,
+        "OldMinusNew": 22.3173431,
+        "ReductionPct": 25.834226761473023,
+        "OldMinusNew95": [
+          -3.4000642000000014,
+          66.5387084
+        ]
+      },
+      "MatchedSeconds": {
+        "Pairs": 9,
+        "OldMean": 62.65191955555555,
+        "NewMean": 61.179650666666674,
+        "OldMinusNew": 1.4722688888888864,
+        "ReductionPct": 2.3499182456546706,
+        "OldMinusNew95": [
+          -5.142233777777779,
+          9.799480666666662
+        ]
+      },
+      "ReworksPerAssignment": {
+        "Pairs": 10,
+        "OldMean": 0.5,
+        "NewMean": 0.2,
+        "OldMinusNew": 0.3,
+        "ReductionPct": 60,
+        "OldMinusNew95": [
+          0.1,
+          0.6
+        ]
+      },
+      "CallsPerAssignment": {
+        "Pairs": 10,
+        "OldMean": 9,
+        "NewMean": 6,
+        "OldMinusNew": 3,
+        "ReductionPct": 33.333333333333336,
+        "OldMinusNew95": [
+          3,
+          3
+        ]
+      }
+    },
+    {
+      "Old": {
+        "Assigned": 10,
+        "Completed": 9,
+        "FirstPass": 5,
+        "Reworked": 5,
+        "Reworks": 6,
+        "Exposed": 10,
+        "NoCalls": 0,
+        "Calls": 90,
+        "Third": 0,
+        "Errors": 0,
+        "Verified": 10,
+        "ReportedTokens": 6102519,
+        "TokenReports": 10
+      },
+      "New": {
+        "Assigned": 10,
+        "Completed": 8,
+        "FirstPass": 5,
+        "Reworked": 5,
+        "Reworks": 8,
+        "Exposed": 10,
+        "NoCalls": 0,
+        "Calls": 60,
+        "Third": 0,
+        "Errors": 0,
+        "Verified": 10,
+        "ReportedTokens": 6294000,
+        "TokenReports": 10
+      },
+      "BothExposed": 10,
+      "ChangedAdvice": 5,
+      "BothCompleted": 8,
+      "NewFasterMatched": 5,
+      "OldOnlyCompleted": 1,
+      "NewOnlyCompleted": 0,
+      "CompletionMcNemarP": 1,
+      "OldOnlyReworked": 0,
+      "NewOnlyReworked": 0,
+      "AnyReworkMcNemarP": 1,
+      "ChargedSeconds": {
+        "Pairs": 10,
+        "OldMean": 103.21845060000001,
+        "NewMean": 124.7519702,
+        "OldMinusNew": -21.533519599999998,
+        "ReductionPct": -20.86208374067572,
+        "OldMinusNew95": [
+          -58.864123799999994,
+          1.6951571
+        ]
+      },
+      "MatchedSeconds": {
+        "Pairs": 8,
+        "OldMean": 76.49928825,
+        "NewMean": 80.93996274999999,
+        "OldMinusNew": -4.440674499999997,
+        "ReductionPct": -5.804857275910664,
+        "OldMinusNew95": [
+          -14.513760874999996,
+          3.344914499999999
+        ]
+      },
+      "ReworksPerAssignment": {
+        "Pairs": 10,
+        "OldMean": 0.6,
+        "NewMean": 0.8,
+        "OldMinusNew": -0.2,
+        "ReductionPct": -33.333333333333336,
+        "OldMinusNew95": [
+          -0.5,
+          0
+        ]
+      },
+      "CallsPerAssignment": {
+        "Pairs": 10,
+        "OldMean": 9,
+        "NewMean": 6,
+        "OldMinusNew": 3,
+        "ReductionPct": 33.333333333333336,
+        "OldMinusNew95": [
+          3,
+          3
+        ]
+      }
+    }
+  ]
+}
