@@ -1,0 +1,306 @@
+fari 4
+export stylesheet base_lists
+
+# Lists and members
+
+rule ".list-group-label"
+  padding = "var(--sp-2) 0 var(--sp-1)"
+end
+
+rule ".flat-row"
+  padding = "var(--sp-2) var(--sp-1)"
+  transition = "background-color 0.1s ease"
+end
+
+rule ".flat-row.selected"
+  background = "var(--info-tint)"
+end
+
+rule ".flat-row.is-bypassed, .flat-row.is-ghost, .flat-row.is-skipped, .flat-row.is-cancelled, .flat-row.is-superseded, .ghost-card"
+  opacity = "0.58"
+  transition = "opacity 0.14s ease, background-color 0.1s ease, border-color 0.12s ease"
+end
+
+rule ".flat-row.is-ghost, .ghost-card"
+  border = "1px dashed var(--line)"
+  border_radius = "var(--radius-sm)"
+end
+
+rule ".flat-row.is-bypassed:hover, .flat-row.is-bypassed.selected, .flat-row.is-ghost:hover, .flat-row.is-ghost.selected, .flat-row.is-skipped:hover, .flat-row.is-skipped.selected, .flat-row.is-cancelled:hover, .flat-row.is-cancelled.selected, .flat-row.is-superseded:hover, .flat-row.is-superseded.selected, .ghost-card:hover, .ghost-card.selected"
+  opacity = "0.9"
+end
+
+rule ".flat-row:is(.is-bypassed, .is-ghost, .is-skipped, .is-cancelled, .is-superseded) .flat-row-title, .ghost-card .ghost-card-title"
+  text_decoration = "line-through"
+  color = "var(--ink-muted)"
+end
+
+rule ".flat-row-lead"
+  gap = "var(--sp-2)"
+  flex = "1"
+end
+
+rule ".flat-row-main, .member-summary-main"
+  gap = "1px"
+  flex = "1"
+end
+
+rule ".pill"
+  gap = "var(--sp-1)"
+  padding = "calc(2px * var(--ui-scale)) var(--sp-2)"
+  border = "1px solid transparent"
+end
+
+rule ".pill-ok"
+  background = "color-mix(in srgb, #22c55e 14%, transparent)"
+  color = "color-mix(in srgb, #22c55e 80%, var(--ink-fg))"
+  border_color = "color-mix(in srgb, #22c55e 34%, transparent)"
+end
+
+rule ".pill-warn"
+  background = "color-mix(in srgb, #f59e0b 15%, transparent)"
+  color = "color-mix(in srgb, #f59e0b 82%, var(--ink-fg))"
+  border_color = "color-mix(in srgb, #f59e0b 36%, transparent)"
+end
+
+rule ".pill-err"
+  background = "color-mix(in srgb, #ef4444 15%, transparent)"
+  color = "color-mix(in srgb, #ef4444 82%, var(--ink-fg))"
+  border_color = "color-mix(in srgb, #ef4444 36%, transparent)"
+end
+
+rule ".pill-info"
+  background = "color-mix(in srgb, #4f8cff 15%, transparent)"
+  color = "color-mix(in srgb, #4f8cff 82%, var(--ink-fg))"
+  border_color = "color-mix(in srgb, #4f8cff 36%, transparent)"
+end
+
+rule ".pill-sealed"
+  background = "color-mix(in srgb, #a855f7 15%, transparent)"
+  color = "color-mix(in srgb, #a855f7 82%, var(--ink-fg))"
+  border_color = "color-mix(in srgb, #a855f7 36%, transparent)"
+end
+
+rule ".pill-superseded"
+  background = "var(--superseded-tint)"
+  color = "var(--superseded-fg)"
+  border = "1px solid var(--superseded-border)"
+end
+
+rule ".pill-bypassed, .pill-ghost, .pill-skipped, .pill-cancelled"
+  background = "var(--surface-secondary)"
+  color = "var(--ink-muted)"
+  border = "1px dashed var(--line)"
+end
+
+rule ".pill-hold, .pill-waiting-hold, .pill[data-status=\"waiting_hold\"]"
+  background = "color-mix(in srgb, var(--warn-hue) 10%, var(--surface-secondary))"
+  color = "var(--ink-secondary)"
+  border = "1px solid color-mix(in srgb, var(--warn-hue) 34%, var(--line))"
+end
+
+rule ".h-metrics"
+  display = "flex"
+  flex_wrap = "wrap"
+  align_items = "center"
+  gap = "calc(2px * var(--ui-scale)) 0"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  color = "var(--ink-muted)"
+end
+
+rule ".h-metrics > span, .h-metrics > button.h-metric-btn"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "calc(5px * var(--ui-scale))"
+  padding = "0 calc(9px * var(--ui-scale))"
+  border_right = "1px solid var(--line)"
+  white_space = "nowrap"
+end
+
+rule ".h-metrics > button.h-metric-btn"
+  min_height = "calc(20px * var(--ui-scale))"
+  border_top = "none"
+  border_bottom = "none"
+  border_left = "none"
+  border_radius = "0"
+  background = "transparent"
+  color = "var(--info-fg)"
+  font_weight = "500"
+end
+
+rule ".h-metrics > button.h-metric-btn:hover"
+  color = "var(--ink-fg)"
+  text_decoration = "underline"
+end
+
+rule ".h-metrics > :first-child"
+  padding_left = "0"
+end
+
+rule ".h-metrics > :last-child"
+  border_right = "none"
+  padding_right = "0"
+end
+
+rule ".stripe-card"
+  token stripe = "var(--stripe-muted)"
+  position = "relative"
+  flex_shrink = "0"
+  background = "var(--surface-card)"
+  border = "1px solid var(--line-card)"
+  border_radius = "var(--radius-md)"
+  padding = "calc(9px * var(--ui-scale)) var(--sp-3) calc(9px * var(--ui-scale)) calc(15px * var(--ui-scale))"
+  overflow = "hidden"
+  transition = "border-color 0.14s ease, background-color 0.14s ease"
+end
+
+rule ".stripe-card::before"
+  content = "\"\""
+  position = "absolute"
+  left = "0"
+  top = "0"
+  bottom = "0"
+  width = "3.5px"
+  background = "var(--stripe)"
+end
+
+rule ".stripe-card:hover"
+  border_color = "color-mix(in srgb, var(--stripe) 45%, var(--line))"
+end
+
+rule ".stripe-ok"
+  token stripe = "var(--stripe-ok)"
+end
+
+rule ".stripe-active"
+  token stripe = "var(--stripe-active)"
+end
+
+rule ".stripe-warn"
+  token stripe = "var(--stripe-warn)"
+end
+
+rule ".stripe-err"
+  token stripe = "var(--stripe-err)"
+end
+
+rule ".stripe-sealed"
+  token stripe = "var(--stripe-sealed)"
+end
+
+rule ".stripe-muted"
+  token stripe = "var(--stripe-muted)"
+end
+
+rule ".el-badge"
+  display = "inline-flex"
+  align_items = "center"
+  justify_content = "center"
+  min_width = "calc(22px * var(--ui-scale))"
+  height = "calc(22px * var(--ui-scale))"
+  padding = "0 var(--sp-1)"
+  border_radius = "calc(5px * var(--ui-scale))"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  font_weight = "700"
+  flex_shrink = "0"
+  border = "1px solid color-mix(in srgb, var(--model-hue, var(--ink-muted)) 42%, transparent)"
+  background = "color-mix(in srgb, var(--model-hue, var(--ink-muted)) 16%, transparent)"
+  color = "color-mix(in srgb, var(--model-hue, var(--ink-muted)) 78%, var(--ink-fg))"
+end
+
+rule "html[data-plasma-boost=\"1\"] .el-badge[data-model-tone]:not(.is-gyro)"
+  filter = "brightness(var(--plasma-badge-bright)) saturate(var(--plasma-badge-sat))"
+  box_shadow = "0 0 var(--plasma-glow-blur) color-mix(in srgb, var(--model-hue, transparent) var(--plasma-glow-mix), transparent)"
+end
+
+rule ".el-badge.is-text"
+  font_family = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+  font_weight = "600"
+  padding = "0 calc(6px * var(--ui-scale))"
+end
+
+rule ".el-badge.is-gyro"
+  width = "calc(24px * var(--ui-scale))"
+  min_width = "calc(24px * var(--ui-scale))"
+  height = "calc(24px * var(--ui-scale))"
+  padding = "0"
+  border = "none"
+  background = "transparent"
+  overflow = "hidden"
+end
+
+rule ".el-badge.is-gyro[data-model-tone]"
+  box_shadow = "0 0 var(--plasma-glow-blur) color-mix(in srgb, var(--model-hue, transparent) var(--plasma-glow-mix), transparent)"
+end
+
+rule ".gyro-fo"
+  pointer_events = "none"
+  overflow = "visible"
+end
+
+rule ".gyro-atom-canvas"
+  display = "block"
+  width = "100%"
+  height = "100%"
+  border_radius = "5px"
+  pointer_events = "none"
+end
+
+rule ".disclosure-summary::-webkit-details-marker"
+  display = "none"
+end
+
+rule ".board-head"
+  margin_bottom = "1px"
+end
+
+rule ".board-author"
+  font_weight = "650"
+end
+
+rule ".mention"
+  color = "var(--info-fg)"
+end
+
+rule ".member-item.state-killed .member-summary-main"
+  opacity = "0.56"
+end
+
+rule ".member-summary"
+  padding = "0"
+  min_height = "0"
+  transition = "background-color 0.1s ease"
+  gap = "10px"
+end
+
+rule ".member-toggle"
+  flex = "1 1 auto"
+  padding = "0"
+  min_height = "0"
+  color = "inherit"
+  justify_content = "flex-start"
+  text_align = "left"
+  font_weight = "400"
+  gap = "10px"
+end
+
+rule ".member-summary-main"
+  gap = "3px"
+end
+
+rule ".member-role.is-verifier"
+  color = "var(--sealed-fg)"
+end
+
+rule ".member-drawer"
+  margin_top = "var(--sp-2)"
+  padding = "var(--sp-2) var(--sp-2) var(--sp-1) var(--sp-4)"
+  border_top = "1px solid var(--line)"
+  background = "color-mix(in srgb, var(--surface-content) 65%, transparent)"
+  border_radius = "var(--radius-sm)"
+end
+
+rule ".model-select"
+  max_width = "240px"
+end
+end

@@ -1037,7 +1037,7 @@ func TestPanels_Opt6PanelsChromeCssPerf_JSRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read styles.css: %v", err)
 	}
-	css := string(cssBytes)
+	css := strings.Join(strings.Fields(string(cssBytes)), " ")
 	assertContainsAll(t, "styles.css", css,
 		".svg-sprite, .svg-sprite * { animation: none !important; }",
 		"dialog:not([open]) *",

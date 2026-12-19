@@ -1,0 +1,189 @@
+fari 4
+export stylesheet base_tokens
+
+# Base root tokens, standalone fallbacks, and theme reset
+
+rule ":root"
+  token fb_bg = "#111318"
+  token fb_content = "#151820"
+  token fb_card = "#191d26"
+  token fb_secondary = "#202531"
+  token fb_muted = "#272d3b"
+  token fb_fg = "#e8eaed"
+  token fb_muted_fg = "#9aa0a6"
+  token fb_primary = "#4f8cff"
+  token fb_primary_fg = "#ffffff"
+  token fb_border = "#2a303d"
+  token ui_scale = "1"
+  token text_xs = "12px"
+  token text_sm = "calc(12.5px * var(--ui-scale))"
+  token text_base = "calc(13px * var(--ui-scale))"
+  token text_lg = "calc(15px * var(--ui-scale))"
+  token sp_1 = "calc(4px * var(--ui-scale))"
+  token sp_2 = "calc(8px * var(--ui-scale))"
+  token sp_3 = "calc(12px * var(--ui-scale))"
+  token sp_4 = "calc(16px * var(--ui-scale))"
+  token sp_5 = "calc(20px * var(--ui-scale))"
+  token sp_6 = "calc(24px * var(--ui-scale))"
+  token radius_sm = "calc(6px * var(--ui-scale))"
+  token radius_md = "calc(8px * var(--ui-scale))"
+  token radius_lg = "calc(12px * var(--ui-scale))"
+  token radius_pill = "999px"
+  token ok_hue = "#1e8e3e"
+  token warn_hue = "#c96f0a"
+  token err_hue = "#d93025"
+  token sealed_hue = "#7c3aed"
+  token superseded_hue = "#4b8a8e"
+  token stripe_ok = "#22c55e"
+  token stripe_active = "#4f8cff"
+  token stripe_warn = "#f59e0b"
+  token stripe_err = "#ef4444"
+  token stripe_sealed = "#a855f7"
+  token dock_ball_dx = "10px"
+  token surface_bg = "var(--background, var(--fb-bg))"
+  token surface_content = "var(--content, var(--card, var(--fb-content)))"
+  token surface_card = "var(--card, var(--fb-card))"
+  token surface_secondary = "var(--secondary, var(--fb-secondary))"
+  token surface_muted = "var(--muted, var(--fb-muted))"
+  token ink_fg = "var(--foreground, var(--fb-fg))"
+  token ink_secondary = "var(--secondary-foreground, var(--ink-fg))"
+  token ink_muted = "var(--muted-foreground, var(--fb-muted-fg))"
+  token ink_placeholder = "var(--placeholder, var(--ink-muted))"
+  token accent_primary = "var(--primary, var(--fb-primary))"
+  token accent_primary_fg = "var(--primary-foreground, var(--fb-primary-fg))"
+  token accent_subtle = "var(--accent, var(--surface-secondary))"
+  token line = "var(--border, var(--fb-border))"
+  token line_card = "var(--card-border, var(--line))"
+  token ok_fg = "color-mix(in srgb, var(--ok-hue) 68%, var(--ink-fg))"
+  token warn_fg = "color-mix(in srgb, var(--warn-hue) 68%, var(--ink-fg))"
+  token err_fg = "color-mix(in srgb, var(--err-hue) 70%, var(--ink-fg))"
+  token sealed_fg = "color-mix(in srgb, var(--sealed-hue) 66%, var(--ink-fg))"
+  token info_fg = "color-mix(in srgb, var(--accent-primary) 78%, var(--ink-fg))"
+  token superseded_fg = "color-mix(in srgb, var(--superseded-hue) 56%, var(--ink-muted))"
+  token ok_tint = "color-mix(in srgb, var(--ok-hue) 11%, var(--surface-card))"
+  token warn_tint = "color-mix(in srgb, var(--warn-hue) 12%, var(--surface-card))"
+  token err_tint = "color-mix(in srgb, var(--err-hue) 12%, var(--surface-card))"
+  token sealed_tint = "color-mix(in srgb, var(--sealed-hue) 11%, var(--surface-card))"
+  token info_tint = "color-mix(in srgb, var(--accent-primary) 10%, var(--surface-card))"
+  token superseded_tint = "color-mix(in srgb, var(--superseded-hue) 8%, var(--surface-card))"
+  token ok_border = "color-mix(in srgb, var(--ok-hue) 44%, var(--line))"
+  token warn_border = "color-mix(in srgb, var(--warn-hue) 48%, var(--line))"
+  token err_border = "color-mix(in srgb, var(--err-hue) 48%, var(--line))"
+  token sealed_border = "color-mix(in srgb, var(--sealed-hue) 46%, var(--line))"
+  token info_border = "color-mix(in srgb, var(--accent-primary) 52%, var(--line))"
+  token superseded_border = "color-mix(in srgb, var(--superseded-hue) 36%, var(--line))"
+  token stripe_muted = "color-mix(in srgb, var(--ink-muted) 55%, transparent)"
+  token plasma_brightness = "1"
+  token plasma_badge_bright = "1"
+  token plasma_badge_sat = "1"
+  token plasma_glow_blur = "0px"
+  token plasma_glow_mix = "0%"
+  token plasma_mist_opacity = "1"
+  token plasma_slider_hue = "var(--accent-primary)"
+  token cluster_rail_color = "var(--plasma-slider-hue)"
+  token mesh_crown_hue = "var(--plasma-slider-hue)"
+  token slider_pct = "44.44%"
+end
+
+media "(prefers-color-scheme: light)"
+  rule ":root"
+    token fb_bg = "#ffffff"
+    token fb_content = "#f6f7f9"
+    token fb_card = "#ffffff"
+    token fb_secondary = "#eff1f5"
+    token fb_muted = "#e5e8ee"
+    token fb_fg = "#1f2328"
+    token fb_muted_fg = "#59636e"
+    token fb_primary = "#1a73e8"
+    token fb_primary_fg = "#ffffff"
+    token fb_border = "#d8dee4"
+  end
+end
+
+media "(min-width: 1100px)"
+  rule ":root, html[data-ui-scale=\"auto\"]"
+    token ui_scale = "clamp(1, calc(1 + (100vw - 1080px) / 4048px), 1.42)"
+  end
+end
+
+rule "html[data-ui-scale=\"100\"]"
+  token ui_scale = "1"
+end
+
+rule "html[data-ui-scale=\"125\"]"
+  token ui_scale = "1.25"
+end
+
+rule "html[data-ui-scale=\"150\"]"
+  token ui_scale = "1.5"
+end
+
+media "(max-width: 520px)"
+  rule ":root, html[data-ui-scale]"
+    token ui_scale = "1"
+  end
+end
+
+rule "*, *::before, *::after"
+  box_sizing = "border-box"
+end
+
+rule "html, body"
+  height = "100%"
+end
+
+rule "body"
+  font_family = "-apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, sans-serif"
+  background = "var(--surface-bg)"
+  color = "var(--ink-fg)"
+  padding = "0"
+  line_height = "1.45"
+  webkit_font_smoothing = "antialiased"
+  overflow = "hidden"
+end
+
+rule ".svg-sprite"
+  position = "absolute"
+  width = "0"
+  height = "0"
+  overflow = "hidden"
+end
+
+rule ".svg-sprite, .svg-sprite *"
+  animation = "none" important
+end
+
+rule ".sr-only"
+  position = "absolute"
+  width = "1px"
+  height = "1px"
+  padding = "0"
+  margin = "-1px"
+  overflow = "hidden"
+  clip = "rect(0, 0, 0, 0)"
+  white_space = "nowrap"
+  border = "0"
+end
+
+rule ".hidden"
+  display = "none" important
+end
+
+rule ".tnum"
+  font_variant_numeric = "tabular-nums"
+end
+
+rule ".mono, .output-pre, .node-model-text, .dock-task-model-text, .node-host-text, .dock-task-tok.is-host"
+  font_family = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+end
+
+rule ".muted-text"
+  color = "var(--ink-muted)"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+end
+
+rule ":focus-visible"
+  outline = "2px solid var(--accent-primary)"
+  outline_offset = "2px"
+end
+end

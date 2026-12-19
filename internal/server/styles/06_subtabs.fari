@@ -1,0 +1,119 @@
+fari 4
+export stylesheet base_subtabs
+
+# Subtabs, goal caption, and summary strip
+
+rule ".subtabs"
+  display = "flex"
+  gap = "var(--sp-1)"
+  border_bottom = "1px solid var(--line)"
+  margin_bottom = "var(--sp-2)"
+  overflow_x = "auto"
+  overflow_y = "hidden"
+  scrollbar_width = "none"
+end
+
+rule ".subtabs::-webkit-scrollbar"
+  display = "none"
+end
+
+rule ".subtab"
+  min_height = "calc(34px * var(--ui-scale))"
+  padding = "0 var(--sp-3)"
+  border_radius = "0"
+  font_size = "var(--text-sm)"
+end
+
+rule ".subtab:first-child"
+  padding_left = "calc(2px * var(--ui-scale))"
+end
+
+rule ".subtab:hover"
+  color = "var(--ink-fg)"
+end
+
+rule ".subtab.active"
+  color = "var(--ink-fg)"
+  font_weight = "650"
+  box_shadow = "inset 0 calc(-2px * var(--ui-scale)) 0 var(--accent-primary)"
+end
+
+rule ".count-tag"
+  margin_left = "calc(2px * var(--ui-scale))"
+end
+
+rule ".subtab.active .count-tag"
+  color = "var(--info-fg)"
+end
+
+rule ".goal-caption"
+  display = "block"
+  min_height = "calc(22px * var(--ui-scale))"
+  padding = "calc(2px * var(--ui-scale)) 0 var(--sp-2)"
+  font_weight = "400"
+  line_height = "1.4"
+  text_align = "left"
+  justify_content = "flex-start"
+end
+
+rule ".goal-caption:hover"
+  color = "var(--ink-fg)"
+end
+
+rule ".goal-expanded"
+  padding = "var(--sp-2) 0 var(--sp-3)"
+  margin_bottom = "var(--sp-1)"
+  border_bottom = "1px solid var(--line)"
+  color = "var(--ink-secondary)"
+end
+
+rule ".control-row"
+  min_height = "calc(36px * var(--ui-scale))"
+  padding = "var(--sp-1) 0 var(--sp-2)"
+end
+
+rule ".summary-text"
+  color = "var(--ink-secondary)"
+end
+
+rule ".summary-elapsed::before"
+  content = "\"\u00b7 \""
+  color = "var(--ink-muted)"
+end
+
+rule ".token-chip"
+  min_height = "calc(22px * var(--ui-scale))"
+  padding = "0 calc(7px * var(--ui-scale))"
+end
+
+rule ".token-totals"
+  color = "var(--ink-secondary)"
+  margin_bottom = "var(--sp-2)"
+  display = "flex"
+  gap = "4px 10px"
+end
+
+rule ".token-table"
+  display = "grid"
+  grid_template_columns = "minmax(0, 1fr) auto auto auto"
+  gap = "4px 10px"
+  padding_top = "var(--sp-2)"
+end
+
+rule ".token-th"
+  text_align = "right"
+end
+
+rule ".token-th:first-child"
+  text_align = "left"
+end
+
+rule ".token-td-num"
+  text_align = "right"
+  color = "var(--ink-secondary)"
+end
+
+rule ".token-td-num.cache"
+  color = "var(--ok-fg)"
+end
+end

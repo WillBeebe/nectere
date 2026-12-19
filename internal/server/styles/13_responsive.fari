@@ -1,0 +1,396 @@
+fari 4
+export stylesheet base_responsive
+
+# Wide sidebar geometry and reduced motion
+
+media "(min-width: 900px)"
+  rule ".app"
+    padding = "var(--sp-2) var(--sp-4) var(--sp-2)"
+  end
+  rule ".app.has-sheet"
+    padding_bottom = "var(--sp-2)"
+  end
+  rule ".goal-inline-btn:not(.hidden)"
+    display = "block"
+    line_height = "calc(24px * var(--ui-scale))"
+    border_left = "1px solid var(--line)"
+    padding_left = "calc(10px * var(--ui-scale))"
+    margin_left = "calc(2px * var(--ui-scale))"
+    border_radius = "0"
+  end
+  rule ".goal-caption.has-inline-mirror, .sheet-handle"
+    display = "none"
+  end
+  rule ".workspace-split.has-inspector"
+    display = "grid"
+    grid_template_columns = "minmax(0, 1fr) min(calc(380px * var(--ui-scale)), 42vw)"
+    grid_template_rows = "minmax(0, 1fr)"
+    gap = "0"
+    align_items = "stretch"
+  end
+  rule ".workspace-split.has-inspector .workspace-main"
+    padding_right = "0"
+    height = "100%"
+  end
+  rule ".inspector-surface"
+    position = "static"
+    inset = "auto"
+    z_index = "10"
+    height = "100%"
+    max_height = "100%"
+    overflow = "hidden"
+    border_top = "none"
+    border_left = "1px solid var(--line-card)"
+    border_radius = "0"
+    box_shadow = "none"
+    background = "var(--surface-card)"
+    padding = "0"
+  end
+end
+
+keyframes "ws-arc-dash"
+  stop "from"
+    stroke_dashoffset = "0"
+  end
+  stop "to"
+    stroke_dashoffset = "-28"
+  end
+end
+
+rule ":root"
+  token ws_glass_bg = "color-mix(in srgb, var(--surface-card) 78%, transparent)"
+  token ws_glass_strong = "color-mix(in srgb, var(--surface-card) 90%, transparent)"
+  token ws_portal_fill = "color-mix(in srgb, var(--surface-card) 72%, transparent)"
+  token ws_task_fill = "color-mix(in srgb, var(--surface-secondary) 84%, transparent)"
+  token ws_metro_rail_fill = "color-mix(in srgb, var(--surface-secondary) 76%, transparent)"
+  token ws_hover_fill = "color-mix(in srgb, var(--accent-primary) 16%, var(--surface-card))"
+end
+
+rule ".graph-float-left"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "8px"
+  flex_wrap = "wrap"
+  min_width = "0"
+  pointer_events = "auto"
+end
+
+rule ".ws-scope-badge"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "6px"
+  min_height = "28px"
+  max_width = "100%"
+  padding = "3px 10px"
+  border_radius = "var(--radius-pill)"
+  border = "1px solid var(--line-card)"
+  background = "var(--ws-glass-strong)"
+  color = "var(--ink-secondary)"
+  font_size = "12px"
+  font_weight = "500"
+  white_space = "nowrap"
+  overflow = "hidden"
+  text_overflow = "ellipsis"
+end
+
+rule ".ws-scope-badge.has-dirty, .ws-scope-badge.is-warn"
+  border_color = "var(--warn-border)"
+  background = "color-mix(in srgb, var(--warn-tint) 60%, var(--ws-glass-bg))"
+  color = "var(--warn-fg)"
+end
+
+rule ".ws-graph-viewport"
+  position = "relative"
+  width = "100%"
+  height = "100%"
+  min_height = "360px"
+  overflow = "hidden"
+  user_select = "none"
+  touch_action = "none"
+  cursor = "grab"
+  background = "transparent"
+end
+
+rule ".ws-graph-viewport.is-panning"
+  cursor = "grabbing"
+end
+
+rule ".ws-graph-svg"
+  display = "block"
+  width = "100%"
+  height = "100%"
+  overflow = "visible"
+  shape_rendering = "geometricPrecision"
+end
+
+rule ".ws-portal-card"
+  cursor = "pointer"
+  transition = "opacity 0.18s ease, filter 0.18s ease"
+end
+
+rule ".ws-portal-card.is-dimmed, .ws-metro-lane.is-dimmed, .ws-link-arc.is-dimmed"
+  opacity = "0.28"
+end
+
+rule ".ws-portal-glass, .ws-dock-glass, .ws-metro-lane-bg"
+  fill = "var(--ws-portal-fill)"
+end
+
+rule ".ws-metro-header-bg, .ws-metro-rail-bg"
+  fill = "var(--ws-metro-rail-fill)"
+  stroke = "var(--line-card)"
+  stroke_width = "1"
+end
+
+rule ".ws-metro-guide-line"
+  stroke = "var(--line)"
+  stroke_width = "1"
+  opacity = "0.6"
+end
+
+rule ".ws-task-card-bg, .ws-metro-pill-bg, .ws-dock-chip-bg, .ws-mini-empty-box"
+  fill = "var(--ws-task-fill)"
+end
+
+rule ".ws-mini-empty-box"
+  stroke = "var(--line-card)"
+  stroke_dasharray = "4 4"
+end
+
+rule ".ws-portal-title, .ws-task-title, .ws-dock-chip-text, .ws-dive-btn-label"
+  fill = "var(--ink-fg)"
+end
+
+rule ".ws-portal-meta, .ws-dock-title, .ws-metro-col-title"
+  fill = "var(--ink-secondary)"
+end
+
+rule ".ws-wave-label, .ws-svg-muted"
+  fill = "var(--ink-muted)"
+end
+
+rule ".ws-dive-btn"
+  cursor = "pointer"
+end
+
+rule ".ws-dive-btn-bg"
+  fill = "var(--accent-subtle)"
+  stroke = "var(--line-card)"
+  stroke_width = "1"
+  transition = "fill 0.15s ease, stroke 0.15s ease"
+end
+
+rule ".ws-dive-btn:hover .ws-dive-btn-bg, .ws-dive-btn:focus-visible .ws-dive-btn-bg"
+  fill = "var(--ws-hover-fill)"
+  stroke = "var(--accent-primary)"
+end
+
+rule ".ws-dock-chip"
+  cursor = "pointer"
+end
+
+rule ".ws-link-pill-bg"
+  fill = "var(--ws-glass-strong)"
+end
+
+rule ".ws-link-arc.is-bus .ws-link-pill-text"
+  fill = "var(--info-fg)"
+end
+
+rule ".ws-link-arc.is-overlap .ws-link-pill-text"
+  fill = "var(--warn-fg)"
+end
+
+rule ".ws-link-arc.is-lineage .ws-link-pill-text"
+  fill = "var(--sealed-fg)"
+end
+
+rule ".ws-arc-flow"
+  animation = "ws-arc-dash 1.8s linear infinite"
+end
+
+rule ".ws-graph-hud"
+  position = "absolute"
+  left = "12px"
+  right = "12px"
+  bottom = "12px"
+  z_index = "4"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "10px"
+  flex_wrap = "wrap"
+  padding = "6px 12px"
+  border_radius = "var(--radius-md)"
+  border = "1px solid var(--line-card)"
+  background = "var(--ws-glass-strong)"
+  color = "var(--ink-secondary)"
+  font_size = "12px"
+  box_shadow = "0 8px 24px rgba(0, 0, 0, 0.28)"
+  pointer_events = "none"
+end
+
+rule ".ws-graph-hud-stats, .ws-graph-hud-controls"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "6px"
+  flex_wrap = "wrap"
+  pointer_events = "auto"
+end
+
+rule ".ws-hud-chip"
+  display = "inline-flex"
+  align_items = "center"
+  padding = "2px 8px"
+  border_radius = "var(--radius-pill)"
+  border = "1px solid var(--line)"
+  background = "var(--ws-glass-strong)"
+  color = "var(--ink-secondary)"
+  font_size = "12px"
+  white_space = "nowrap"
+end
+
+rule ".ws-hud-chip.is-warn"
+  border_color = "var(--warn-border)"
+  background = "var(--warn-tint)"
+  color = "var(--warn-fg)"
+end
+
+rule ".ws-graph-hud-zoom"
+  min_width = "44px"
+  text_align = "center"
+  font_size = "12px"
+  font_variant_numeric = "tabular-nums"
+  color = "var(--ink-fg)"
+end
+
+rule ".ws-graph-hud-btn"
+  display = "inline-flex"
+  align_items = "center"
+  justify_content = "center"
+  min_height = "26px"
+  padding = "2px 9px"
+  border_radius = "var(--radius-sm)"
+  border = "1px solid var(--line-card)"
+  background = "var(--ws-glass-strong)"
+  color = "var(--ink-fg)"
+  font_size = "12px"
+  font_weight = "600"
+  cursor = "pointer"
+  transition = "background 0.14s ease, border-color 0.14s ease"
+end
+
+rule ".ws-graph-hud-btn:hover"
+  background = "var(--ws-hover-fill)"
+  border_color = "var(--accent-primary)"
+end
+
+rule ".ws-graph-hud-btn.is-focus"
+  border_color = "var(--info-border)"
+  background = "var(--info-tint)"
+  color = "var(--info-fg)"
+end
+
+rule ".ws-graph-empty"
+  position = "absolute"
+  inset = "0"
+  display = "flex"
+  flex_direction = "column"
+  align_items = "center"
+  justify_content = "center"
+  gap = "8px"
+  padding = "24px"
+  text_align = "center"
+  pointer_events = "none"
+end
+
+rule ".ws-graph-empty-title"
+  color = "var(--ink-fg)"
+  font_size = "15px"
+  font_weight = "600"
+end
+
+rule ".ws-graph-empty-sub"
+  color = "var(--ink-secondary)"
+  font_size = "13px"
+  max_width = "420px"
+end
+
+rule ".switcher-ws-graph-btn, .peers-ws-graph-btn, .peers-ov-metro-btn"
+  display = "inline-flex"
+  align_items = "center"
+  justify_content = "center"
+  gap = "6px"
+  min_height = "28px"
+  padding = "4px 11px"
+  border_radius = "var(--radius-pill)"
+  border = "1px solid var(--line-card)"
+  background = "var(--ws-glass-strong)"
+  color = "var(--ink-fg)"
+  font_size = "12px"
+  font_weight = "600"
+  line_height = "1.25"
+  white_space = "nowrap"
+  cursor = "pointer"
+  transition = "background 0.15s ease, border-color 0.15s ease, transform 0.15s ease"
+end
+
+rule ".switcher-ws-graph-btn:hover, .peers-ws-graph-btn:hover"
+  background = "var(--ws-hover-fill)"
+  border_color = "var(--accent-primary)"
+end
+
+rule ".switcher-ws-graph-btn.is-active, .switcher-ws-graph-btn[aria-pressed=\"true\"], .peers-ws-graph-btn.is-active, .peers-ws-graph-btn[aria-pressed=\"true\"]"
+  background = "var(--info-tint)"
+  border_color = "var(--info-border)"
+  color = "var(--info-fg)"
+end
+
+rule ".peers-ov-metro-btn"
+  border_color = "var(--warn-border)"
+  background = "color-mix(in srgb, var(--warn-tint) 65%, var(--ws-glass-bg))"
+  color = "var(--warn-fg)"
+end
+
+rule ".peers-ov-metro-btn:hover"
+  background = "var(--warn-tint)"
+  border_color = "var(--warn-fg)"
+end
+
+media "(max-width: 520px)"
+  rule ".graph-float-left"
+    width = "100%"
+    gap = "6px"
+  end
+  rule ".ws-scope-badge"
+    max_width = "100%"
+    font_size = "12px"
+    padding = "3px 8px"
+  end
+  rule ".ws-graph-hud"
+    left = "8px"
+    right = "8px"
+    bottom = "8px"
+    padding = "6px 8px"
+    gap = "6px"
+  end
+  rule ".ws-graph-hud-stats"
+    max_width = "100%"
+    overflow = "hidden"
+  end
+  rule ".switcher-ws-graph-btn, .peers-ws-graph-btn, .peers-ov-metro-btn"
+    padding = "4px 9px"
+    font_size = "12px"
+  end
+  rule ".graph-tex-grid .seg-btn"
+    padding = "0 var(--sp-1)"
+    gap = "4px"
+    font_size = "12px"
+  end
+  rule ".graph-tex-glyph"
+    width = "16px"
+    min_width = "16px"
+    font_size = "12px"
+  end
+end
+end

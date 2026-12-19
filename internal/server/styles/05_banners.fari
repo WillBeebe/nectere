@@ -1,0 +1,196 @@
+fari 4
+export stylesheet base_banners
+
+# Loading, empty states, and banners
+
+rule ".loading-state"
+  padding = "48px var(--sp-3)"
+  font_size = "var(--text-sm)"
+end
+
+rule ".empty-hero"
+  max_width = "360px"
+  margin = "40px auto"
+  padding = "var(--sp-4) var(--sp-3)"
+  text_align = "center"
+  align_items = "center"
+end
+
+rule ".empty-title"
+  font_size = "var(--text-lg)"
+end
+
+rule ".empty-hint"
+  padding = "var(--sp-3) 0"
+end
+
+rule ".inline-banner"
+  padding = "var(--sp-2) var(--sp-3)"
+  margin_bottom = "var(--sp-3)"
+  border_left = "3px solid var(--line)"
+end
+
+rule ".banner-actions"
+  margin_left = "auto"
+end
+
+rule ".details-drawer"
+  padding = "var(--sp-3) 0"
+  margin_bottom = "var(--sp-3)"
+  border_bottom = "1px solid var(--line)"
+end
+
+rule ".blocker-region"
+  margin_bottom = "var(--sp-3)"
+end
+
+rule ".blocker-card"
+  background = "var(--warn-tint)"
+  border_left = "3px solid var(--warn-hue)"
+  padding = "var(--sp-3)"
+end
+
+rule ".q-pager-meta"
+  gap = "8px"
+end
+
+rule ".q-dots"
+  gap = "4px"
+end
+
+rule ".q-dot"
+  width = "18px"
+  height = "18px"
+  min_height = "18px"
+  padding = "0"
+end
+
+rule ".q-dot-pip"
+  width = "6px"
+  height = "6px"
+  background = "var(--ink-muted)"
+  opacity = "0.45"
+end
+
+rule ".q-dot.is-answered .q-dot-pip"
+  background = "var(--ok-hue)"
+  opacity = "1"
+end
+
+rule ".q-dot.is-skipped .q-dot-pip"
+  background = "var(--ink-muted)"
+  opacity = "0.8"
+end
+
+rule ".q-dot.is-current"
+  border_color = "var(--accent-primary)"
+  background = "var(--info-tint)"
+end
+
+rule ".q-dot.is-current .q-dot-pip"
+  background = "var(--accent-primary)"
+  opacity = "1"
+end
+
+rule ".q-fieldset"
+  border = "none"
+  padding = "0"
+end
+
+rule ".q-prompt"
+  line_height = "1.4"
+  padding = "0"
+end
+
+rule ".q-list"
+  overflow = "hidden"
+end
+
+rule ".q-opt-wrap:last-child, .event-row:last-child"
+  border_bottom = "none"
+end
+
+rule ".q-opt"
+  min_height = "36px"
+  padding = "7px 10px"
+  border_radius = "0"
+  font_weight = "450"
+  line_height = "1.38"
+  justify_content = "flex-start"
+  align_items = "flex-start"
+  text_align = "left"
+  gap = "8px"
+end
+
+rule ".q-opt.is-selected"
+  background = "var(--info-tint)"
+end
+
+rule ".q-opt:focus-visible"
+  outline_offset = "-2px"
+end
+
+rule ".q-indicator"
+  width = "15px"
+  height = "15px"
+  margin_top = "1px"
+  border = "1.4px solid color-mix(in srgb, var(--ink-muted) 72%, var(--line))"
+  transition = "border-color 0.12s ease, background-color 0.12s ease"
+end
+
+rule ".q-indicator.check"
+  border_radius = "3px"
+end
+
+rule ".q-opt.is-selected .q-indicator"
+  border_color = "var(--accent-primary)"
+  background = "var(--accent-primary)"
+  color = "var(--accent-primary-fg)"
+end
+
+rule ".q-indicator.radio .q-ind-mark"
+  width = "5px"
+  height = "5px"
+  background = "currentColor"
+end
+
+rule ".q-num"
+  min_width = "14px"
+  text_align = "right"
+end
+
+rule ".q-opt-text"
+  flex = "1 1 auto"
+  word_break = "break-word"
+end
+
+rule ".q-other-box"
+  padding = "0 10px 8px 33px"
+  background = "var(--info-tint)"
+end
+
+rule ".q-other-input, .q-free-input"
+  min_height = "30px"
+end
+
+rule ".q-foot"
+  padding_top = "2px"
+end
+
+rule ".q-foot-nav"
+  margin_left = "auto"
+end
+
+rule ".blocker-detail, .peers-event-body"
+  color = "var(--ink-secondary)"
+end
+
+rule ".blocker-controls input[type=\"text\"]"
+  flex = "1 1 180px"
+  background = "var(--surface-card)"
+end
+
+rule ".blocker-validation"
+  color = "var(--err-fg)"
+end
+end

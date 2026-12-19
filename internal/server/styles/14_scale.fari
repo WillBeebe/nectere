@@ -1,0 +1,239 @@
+fari 4
+export stylesheet base_scale
+
+# Scale windowing, lazy details, and LOD proxy
+
+rule ".list-window-foot"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "var(--sp-2)"
+  flex_wrap = "wrap"
+  padding = "calc(8px * var(--ui-scale)) calc(10px * var(--ui-scale))"
+  margin_top = "var(--sp-1)"
+  border_top = "1px solid color-mix(in srgb, var(--line-card) 72%, transparent)"
+  background = "color-mix(in srgb, var(--surface-secondary) 45%, transparent)"
+  border_radius = "var(--radius-sm)"
+  font_size = "calc(12px * var(--ui-scale))"
+end
+
+rule ".blocker-window-foot"
+  border_top = "none"
+  border = "1px solid var(--line-card)"
+  background = "var(--surface-card)"
+end
+
+rule ".switcher-window-foot"
+  margin_top = "var(--sp-2)"
+end
+
+rule ".facet-more-btn, .list-more-inline, .board-load-older-btn"
+  font_size = "calc(12px * var(--ui-scale))"
+  padding = "2px calc(8px * var(--ui-scale))"
+  white_space = "nowrap"
+end
+
+rule ".members-role-summary"
+  font_size = "calc(12px * var(--ui-scale))"
+  white_space = "nowrap"
+  margin_left = "auto"
+end
+
+rule ".switcher-triage-chips-row"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "var(--sp-2)"
+  width = "100%"
+end
+
+rule ".switcher-search-wrap"
+  padding = "calc(6px * var(--ui-scale)) calc(8px * var(--ui-scale))"
+  border_bottom = "1px solid color-mix(in srgb, var(--line-card) 75%, transparent)"
+end
+
+rule ".switcher-search-input"
+  width = "100%"
+  font_size = "calc(12.5px * var(--ui-scale))"
+end
+
+rule ".inspector-loading-hint, .member-loading-hint"
+  display = "flex"
+  align_items = "center"
+  gap = "var(--sp-2)"
+  padding = "calc(6px * var(--ui-scale)) calc(10px * var(--ui-scale))"
+  margin_bottom = "var(--sp-2)"
+  border_radius = "var(--radius-sm)"
+  border = "1px solid var(--info-border)"
+  background = "var(--info-tint)"
+  color = "var(--info-fg)"
+  font_size = "calc(12px * var(--ui-scale))"
+  font_weight = "500"
+end
+
+rule ".g-node.is-proxy .node-proxy-bg"
+  fill = "var(--surface-card)"
+  stroke = "var(--line-card)"
+  stroke_width = "1"
+  filter = "none"
+end
+
+rule ".g-node.is-proxy:hover .node-proxy-bg, .g-node.is-proxy.is-selected .node-proxy-bg"
+  stroke = "var(--accent-primary)"
+  stroke_width = "1.5"
+  filter = "none"
+end
+
+rule ".g-node.is-proxy .node-proxy-title"
+  fill = "var(--ink-fg)"
+  font_size = "calc(12px * var(--ui-scale))"
+  font_weight = "600"
+end
+
+rule ".g-node.is-proxy .node-proxy-stripe"
+  pointer_events = "none"
+end
+
+rule ".dag-svg[data-many-edges=\"1\"] .g-edge.is-feeding path, .graph-viewport:is(.is-dragging, [data-interacting=\"1\"]) .g-edge.is-feeding path"
+  animation = "none" important
+  stroke_dasharray = "4 3"
+end
+
+rule ".ws-graph-svg[data-many-edges=\"1\"] .ws-arc-flow, .ws-graph-viewport:is(.is-panning, [data-interacting=\"1\"]) .ws-arc-flow"
+  animation = "none" important
+end
+
+rule ".dag-svg[data-many-edges=\"1\"] :is(.g-node .node-bg, .g-node .node-accent, .g-edge, .node-model-pill, .dock-task-model-badge), .graph-viewport:is(.is-dragging, [data-interacting=\"1\"]) :is(.g-node .node-bg, .g-node .node-accent, .g-edge, .node-model-pill, .dock-task-model-badge)"
+  filter = "none" important
+end
+
+rule ".dag-canvas-layer"
+  position = "sticky"
+  top = "0"
+  left = "0"
+  display = "block"
+  pointer_events = "none"
+  z_index = "1"
+end
+
+rule ".gyro-overlay-canvas"
+  position = "absolute"
+  inset = "0"
+  pointer_events = "none"
+  z_index = "3"
+end
+
+rule ".edge-halo"
+  fill = "none"
+  stroke = "var(--surface-bg)"
+  stroke_width = "5"
+  stroke_linecap = "round"
+  stroke_linejoin = "round"
+  stroke_opacity = "0.88"
+  pointer_events = "none"
+end
+
+rule ".sw-virtual-spacer"
+  width = "100%"
+  pointer_events = "none"
+  flex = "none"
+end
+
+rule ".run-picker-item, .member-item, .flat-row, .mesh-peer-row"
+  content_visibility = "auto"
+  contain_intrinsic_size = "auto 64px"
+  contain = "layout style paint"
+end
+
+rule ".flat-row"
+  contain_intrinsic_size = "auto 48px"
+end
+
+rule "dialog:not([open]) *, dialog:not([open]) *::before, dialog:not([open]) *::after, .hidden *, .hidden *::before, .hidden *::after, .subtab-panel:not(.active) *, .subtab-panel:not(.active) *::before, .subtab-panel:not(.active) *::after"
+  animation = "none" important
+end
+
+rule "html:is([data-ui-paused=\"1\"], [data-host-occluded=\"1\"]) :is( .status-dot.ok, svg.glyph.is-spinning, .dock-prog-ball, .dock-prog-seg, .dock-prog-eq-bar, .dock-prog-charge-fill, .dock-prog-sheen, .node-crown-spark, .node-crown-orb, .node-crown-charge, .node-crown-eq-tier, .ws-arc-flow, .ps-ball, .ps-orb, .board-step-seg.is-work, .ps-eq-p2, .ps-eq-p3, .ps-chg-1, .ps-chg-2, .ps-chg-3 ), html:is([data-ui-paused=\"1\"], [data-host-occluded=\"1\"]) .board-step-seg.is-work::before"
+  animation = "none" important
+end
+
+rule "html:is([data-ui-paused=\"1\"], [data-host-occluded=\"1\"]) .glyph-spinner-arc"
+  animation = "none" important
+  opacity = "0.9"
+end
+
+rule "html:is([data-ui-paused=\"1\"], [data-host-occluded=\"1\"]) .glyph-spinner-static"
+  opacity = "1"
+end
+
+rule "html:is([data-ui-paused=\"1\"], [data-host-occluded=\"1\"]) .g-edge.is-feeding path"
+  animation = "none" important
+  stroke_dasharray = "4 3"
+end
+
+rule "html:is([data-ui-paused=\"1\"], [data-host-occluded=\"1\"]) .g-node.state-echo .node-echo"
+  animation = "none" important
+  opacity = "0" important
+end
+
+rule "html[data-low-power=\"1\"] :is( .status-dot.ok, svg.glyph.is-spinning, .glyph-spinner-arc, .dock-prog-ball, .dock-prog-seg, .dock-prog-eq-bar, .dock-prog-charge-fill, .dock-prog-sheen, .node-crown-spark, .node-crown-orb, .node-crown-charge, .node-crown-eq-tier, .ws-arc-flow, .ps-ball, .ps-orb, .board-step-seg.is-work, .ps-eq-p2, .ps-eq-p3, .ps-chg-1, .ps-chg-2, .ps-chg-3 ), html[data-low-power=\"1\"] .board-step-seg.is-work::before"
+  animation = "none" important
+end
+
+rule "html[data-low-power=\"1\"] .glyph-spinner-static"
+  opacity = "1"
+end
+
+rule "html[data-low-power=\"1\"] .g-edge.is-feeding path"
+  animation = "none" important
+  stroke_dasharray = "4 3"
+end
+
+rule "html[data-low-power=\"1\"] .g-node.state-echo .node-echo"
+  animation = "none" important
+  opacity = "0" important
+end
+
+rule "html[data-low-power=\"1\"] :is( .node-model-pill, .dock-task-model-badge, .el-badge, .g-node .node-bg, .g-node .node-accent, .g-edge, .graph-bg-swatch ), html[data-low-power=\"1\"][data-plasma-boost=\"1\"] :is( .node-model-pill[data-model-tone], .dock-task-model-badge[data-model-tone], .el-badge[data-model-tone], .g-node.is-dense .node-accent )"
+  filter = "none" important
+end
+
+rule "html[data-low-power=\"1\"] :is( .status-dot.ok, .mesh-slot-pip.is-busy, .board-step-bar, .board-step-seg, .ps-pip, .ps-eq-p3, .el-badge, .graph-bg-swatch, .graph-glass-pill, .popover, .inspector-surface, .toast, .modal-dialog ), html[data-low-power=\"1\"] .ps-ball::after, html[data-low-power=\"1\"] .ps-orb::after"
+  box_shadow = "none" important
+end
+
+rule "html[data-low-power=\"1\"] .prefs-slider::-webkit-slider-thumb"
+  box_shadow = "none" important
+end
+
+rule "html[data-low-power=\"1\"] .prefs-slider::-moz-range-thumb"
+  box_shadow = "none" important
+end
+
+media "(prefers-reduced-motion: reduce)"
+  rule ".status-dot.ok, svg.glyph.is-spinning, .dock-prog-ball, .dock-prog-seg, .dock-prog-eq-bar, .dock-prog-charge-fill, .dock-prog-sheen, .node-crown-spark, .node-crown-orb, .node-crown-charge, .node-crown-eq-tier, .ws-arc-flow, .ps-ball, .ps-orb, .board-step-seg.is-work, .board-step-seg.is-work::before, .ps-eq-p2, .ps-eq-p3, .ps-chg-1, .ps-chg-2, .ps-chg-3"
+    animation = "none" important
+  end
+  rule ".glyph-spinner-arc"
+    animation = "none" important
+    opacity = "0.9"
+  end
+  rule ".glyph-spinner-static"
+    opacity = "1"
+  end
+  rule ".g-edge.is-feeding path"
+    animation = "none" important
+    stroke_dasharray = "4 3"
+  end
+  rule ".g-node.state-echo .node-echo"
+    animation = "none" important
+    opacity = "0" important
+  end
+  rule ".dock-chevron, .ws-portal-card, .ws-dive-btn-bg, .switcher-ws-graph-btn, .peers-ws-graph-btn, .peers-ov-metro-btn, .g-node[data-kind=\"cluster\"] .node-cluster-rail, .node-ghost-ring"
+    transition = "none" important
+  end
+  rule "*, *::before, *::after"
+    transition_duration = "0.01ms" important
+  end
+end
+end

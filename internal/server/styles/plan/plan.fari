@@ -1,0 +1,1252 @@
+fari 4
+export stylesheet plan
+
+# Graph-first workspace plan stylesheet
+
+rule "#swarm-status-glyph .swarm-progress-ring"
+  background = "url('/logo.svg') center / 56% no-repeat"
+end
+
+rule ".board-header-shell"
+  padding_block = "6px 9px"
+  gap = "6px"
+end
+
+rule ".board-subtab-row"
+  border = "none"
+  gap = "5px"
+end
+
+rule ".board-metrics"
+  padding = "0"
+end
+
+rule ".board-subtab-actions"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "6px"
+end
+
+rule "#sw-outcome-toggle"
+  padding = "0 6px"
+  color = "var(--ink-muted)"
+end
+
+rule "#sw-outcome-toggle::after"
+  content = "' \u203a'"
+  margin_left = "4px"
+end
+
+rule "#btn-swarm-team"
+  padding = "0 6px"
+  color = "var(--info-fg)"
+end
+
+rule "#sw-ov-orient-pill button"
+  font_size = "var(--text-lg)"
+  min_width = "36px"
+end
+
+rule "#sw-ov-graph-view"
+  min_height = "0"
+  container_type = "inline-size"
+end
+
+container "(width < 452px)"
+  rule "#sw-ov-orient-pill"
+    display = "none"
+  end
+end
+
+rule ".graph-surface[data-living-grid] .g-node.is-dense:not(.is-selected,:hover,.is-ghost) .node-bg"
+  fill = "color-mix(in srgb, var(--surface-card) 94%, transparent)"
+end
+
+rule ".graph-surface .dag-svg .g-edge path:not(.edge-halo)"
+  stroke_width = "2"
+end
+
+rule ".graph-surface .dag-svg .g-edge:not(.is-blocked,.is-issue,.is-bypassed,.is-recovery,.is-feeding) path:not(.edge-halo)"
+  stroke = "var(--ink-fg)"
+  stroke_opacity = ".84"
+end
+
+rule ".graph-surface .dag-svg .g-edge:is([data-edge-kind=\"dispatch\"],[data-edge-kind=\"origin\"]):not(.is-blocked,.is-issue,.is-feeding) path:not(.edge-halo)"
+  stroke_opacity = ".62"
+end
+
+rule ".graph-surface .dag-svg .g-edge.is-feeding path:not(.edge-halo)"
+  stroke = "var(--info-fg)"
+  stroke_width = "2.5"
+end
+
+rule ".graph-surface .dag-svg .g-edge .edge-halo"
+  display = "none"
+end
+
+rule ".graph-surface[data-living-grid]:not([data-living-grid=\"off\"]) .dag-svg .g-edge .edge-halo"
+  display = "inline"
+  fill = "none"
+  stroke = "var(--surface-bg)"
+  stroke_width = "5"
+  stroke_linecap = "round"
+  stroke_linejoin = "round"
+  stroke_opacity = "0.88"
+  pointer_events = "none"
+end
+
+rule "#swarm-workspace"
+  min_height = "min(420px, 86vh)"
+end
+
+rule ".plan-dialog"
+  width = "min(680px, 95vw)"
+  max_height = "85dvh"
+  box_sizing = "border-box"
+  padding = "16px"
+  background = "var(--surface-content)"
+  color = "var(--ink-fg)"
+  border_radius = "var(--radius-lg)"
+  border = "1px solid var(--line-card)"
+end
+
+rule ".plan-dialog::backdrop"
+  background = "rgb(0 0 0 / .42)"
+end
+
+rule ".plan-dialog-head"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  margin_bottom = "12px"
+end
+
+rule ".plan-dialog-head form"
+  margin = "0 0 0 auto"
+end
+
+rule "#plan-detail[open]"
+  display = "flex"
+  flex_direction = "column"
+  height = "min(720px, 85dvh)"
+end
+
+rule "#plan-detail .subtab-panel"
+  overflow = "auto"
+end
+
+rule "#swarm-empty :is(textarea, input)"
+  border = "1px solid var(--line-card)"
+  border_radius = "10px"
+  background = "var(--surface-bg)"
+  box_sizing = "border-box"
+  color = "var(--ink-fg)"
+  line_height = "1.5"
+  font_family = "inherit"
+  padding = "9px 11px"
+  width = "100%"
+  font_size = "var(--text-base)"
+end
+
+rule "#btn-empty-start-swarm"
+  min_height = "38px"
+  padding_inline = "14px"
+end
+
+media "(pointer: coarse)"
+  rule "#swarm-empty :is(textarea, input)"
+    font_size = "16px"
+  end
+end
+
+media "(max-width: 540px)"
+  rule ".board-subtab-row .board-metrics"
+    width = "auto"
+    padding = "0"
+    gap = "4px"
+  end
+  rule "#swarm-workspace .board-subtab-row"
+    gap = "0 4px"
+  end
+  rule "#swarm-workspace .board-header-shell"
+    padding = "4px 8px 8px"
+  end
+  rule "#sw-summary-agents"
+    display = "none"
+  end
+  rule "#sw-outcome-toggle, #btn-swarm-team"
+    padding = "0"
+  end
+  rule ".graph-float-bar"
+    left = "8px"
+    right = "8px"
+    top = "8px"
+  end
+end
+
+rule "#swarm-empty"
+  display = "flex"
+  flex_direction = "column"
+  flex = "1"
+  min_height = "0"
+  color = "var(--ink-fg)"
+  font_size = "var(--text-base)"
+  gap = "10px"
+end
+
+rule ".example-heading, .start-options, #swarm-empty .empty-actions"
+  display = "flex"
+  gap = "12px"
+  align_items = "center"
+  flex_wrap = "wrap"
+end
+
+rule "#swarm-empty h1"
+  font_size = "var(--text-lg)"
+  margin = "0"
+  font_weight = "600"
+end
+
+rule ".example-heading"
+  gap = "8px"
+end
+
+rule ".example-heading span"
+  color = "var(--ink-muted)"
+  font_size = "var(--text-xs)"
+end
+
+rule ".example-surface"
+  min_height = "min(444px, 62dvh)"
+  border = "1px solid var(--line-card)"
+end
+
+rule "#example-graph-box"
+  padding_top = "0"
+end
+
+rule "#example-graph"
+  margin_inline = "auto"
+end
+
+rule "#example-graph .is-dimmed"
+  opacity = "1"
+end
+
+rule "#swarm-svg .g-node.is-dimmed:not(.is-ghost)"
+  opacity = ".72"
+end
+
+rule ".start-composer"
+  width = "min(700px, 100%)"
+  margin_inline = "auto"
+  position = "relative"
+  flex = "none"
+  display = "flex"
+  flex_direction = "column"
+  gap = "8px"
+  padding = "0 0 4px"
+end
+
+rule ".example-note"
+  line_height = "1.45"
+  padding_block = "2px 7px"
+  color = "var(--ink-muted)"
+end
+
+rule ".example-note strong"
+  color = "var(--info-fg)"
+  margin_right = "5px"
+end
+
+rule ".start-composer label"
+  font_weight = "600"
+end
+
+rule "#swarm-empty textarea"
+  resize = "vertical"
+  min_height = "52px"
+end
+
+rule "#swarm-empty :is(summary, .btn-link)"
+  cursor = "pointer"
+  color = "var(--info-fg)"
+  font_weight = "500"
+end
+
+rule "#start-example"
+  padding = "0"
+end
+
+rule "#start-example:disabled"
+  display = "none"
+end
+
+rule "#swarm-empty .empty-actions"
+  justify_content = "space-between"
+end
+
+rule "#swarm-empty small"
+  color = "var(--ink-muted)"
+  font_size = "var(--text-xs)"
+  line_height = "1.45"
+end
+
+rule "#start-note"
+  flex = "1 1 120px"
+end
+
+rule "#start-text, #start-inventory"
+  position = "absolute"
+  z_index = "12"
+  inset = "auto 0 95px"
+  margin = "0"
+  padding = "15px"
+  max_height = "48dvh"
+  overflow = "auto"
+  border_radius = "var(--radius-md)"
+  background = "var(--surface-card)"
+  border = "1px solid var(--line-card)"
+  box_shadow = "0 10px 24px #0003"
+  font = "inherit"
+  line_height = "1.55"
+  white_space = "pre-wrap"
+  overflow_wrap = "anywhere"
+end
+
+rule "#start-inventory"
+  white_space = "normal"
+end
+
+rule "#start-inventory :is(small, code)"
+  display = "block"
+  margin = "6px 0"
+end
+
+rule "#start-inventory :is(input, .work-profile button)"
+  margin_block = "8px"
+end
+
+media "(max-width: 480px)"
+  rule "#swarm-empty .start-options"
+    gap = "6px 10px"
+    font_size = "var(--text-xs)"
+  end
+  rule "#swarm-empty h1"
+    font_size = "var(--text-base)"
+  end
+  rule ".example-heading img"
+    width = "20px"
+    height = "20px"
+  end
+end
+
+rule "#sw-outcome"
+  flex = "1 1 auto"
+  min_height = "0"
+  overflow = "auto"
+  overflow_wrap = "anywhere"
+  padding = "clamp(14px, 3vw, 30px)"
+  color = "var(--ink-fg)"
+  background = "var(--surface-content)"
+  font_size = "var(--text-base)"
+  line_height = "1.55"
+end
+
+rule "#sw-outcome > *"
+  max_width = "740px"
+  margin_inline = "auto"
+end
+
+rule "#sw-outcome h2"
+  margin = "6px 0 12px"
+  font_size = "clamp(18px, 2.6vw, 24px)"
+  line_height = "1.25"
+  letter_spacing = "-.025em"
+end
+
+rule "#sw-outcome h3"
+  margin = "16px 0 10px"
+  font_size = "var(--text-lg)"
+end
+
+rule "#sw-outcome p"
+  margin = "8px 0 16px"
+  white_space = "pre-wrap"
+end
+
+rule "#sw-outcome .work-label"
+  color = "var(--info-fg)"
+  font_weight = "600"
+  text_transform = "capitalize"
+end
+
+rule "#sw-outcome small, #sw-outcome code"
+  display = "block"
+  font_size = "var(--text-xs)"
+  color = "var(--ink-muted)"
+  white_space = "normal"
+end
+
+rule "#sw-outcome button"
+  max_width = "100%"
+  white_space = "normal"
+  margin = "5px 8px 5px 0"
+end
+
+rule ".work-row, .outcome-actions"
+  display = "flex"
+  align_items = "center"
+  flex_wrap = "wrap"
+  gap = "4px 10px"
+end
+
+rule ".work-row, .work-profile"
+  border_top = "1px solid var(--line)"
+  padding = "11px 0"
+end
+
+rule ".work-row"
+  justify_content = "space-between"
+end
+
+rule ".work-row strong"
+  font_weight = "550"
+end
+
+rule ".work-profile summary"
+  cursor = "pointer"
+  color = "var(--info-fg)"
+  font_weight = "550"
+end
+
+rule ".work-profile[open] summary"
+  margin_bottom = "10px"
+end
+
+rule ".work-advice"
+  background = "var(--surface-secondary)"
+  padding = "14px"
+  border_radius = "var(--radius-lg)"
+  margin_top = "16px"
+end
+
+rule ".work-search"
+  display = "block"
+  margin_block = "16px"
+end
+
+rule ".work-search input"
+  display = "block"
+  width = "100%"
+  margin_top = "8px"
+  color = "inherit"
+  background = "var(--surface-card)"
+  border = "1px solid var(--line)"
+  border_radius = "var(--radius-sm)"
+  padding = "10px"
+end
+
+media "(pointer: coarse)"
+  rule "#sw-outcome button, .work-profile summary"
+    min_height = "44px"
+  end
+  rule ".work-search input"
+    font_size = "16px"
+  end
+end
+
+rule "#sw-outcome [data-patch]"
+  padding = "10px"
+  max_height = "45vh"
+  overflow = "auto"
+  font_size = "var(--text-xs)"
+  white_space = "pre-wrap"
+  overflow_wrap = "anywhere"
+  border = "1px solid var(--line)"
+end
+
+rule "#sw-outcome :is(code, .work-row > *)"
+  min_width = "0"
+  overflow_wrap = "anywhere"
+end
+
+rule "#swarm-more-menu"
+  min_width = "min(calc(232px * var(--ui-scale)), 100vw - 24px)"
+  max_height = "74dvh"
+  overflow = "auto"
+  overscroll_behavior = "contain"
+end
+
+rule "#swarm-more-menu > *"
+  flex_shrink = "0"
+end
+
+rule "#pref-sound-style"
+  width = "100%"
+  min_width = "0"
+  font_size = "var(--text-sm)"
+end
+
+rule ".replay-sound"
+  display = "flex"
+  align_items = "center"
+  gap = "6px"
+  flex = "none"
+  max_width = "100%"
+  font_size = "var(--text-sm)"
+  color = "var(--ink-muted)"
+end
+
+rule "#replay-sound-style"
+  field_sizing = "content"
+  min_width = "0"
+  color = "var(--ink-fg)"
+end
+
+rule ".sound-caption"
+  flex = "none"
+  min_width = "0"
+  box_sizing = "border-box"
+  max_height = "calc(4.5em + 12px)"
+  padding = "6px 10px"
+  overflow = "auto"
+  overscroll_behavior = "contain"
+  scrollbar_width = "thin"
+  white_space = "pre-wrap"
+  overflow_wrap = "anywhere"
+  font_size = "var(--text-base)"
+  line_height = "1.5"
+  border_inline_start = "2px solid var(--info-fg)"
+  border_radius = "var(--radius-sm)"
+  background = "var(--surface-secondary)"
+  color = "var(--ink-fg)"
+  user_select = "text"
+end
+
+rule ".sound-caption mark"
+  background = "var(--accent-primary)"
+  color = "var(--accent-primary-fg)"
+  border_radius = "3px"
+end
+
+rule "#board-actions, #playback-tools, .replay-head, .replay-toolbar, .replay-volume, .replay-summary, .replay-now"
+  display = "flex"
+  align_items = "center"
+  gap = "8px"
+end
+
+rule "#board-actions, .replay-toolbar"
+  flex_wrap = "wrap"
+end
+
+rule "#playback-tools"
+  gap = "3px"
+  flex_wrap = "wrap"
+end
+
+rule "#playback-tools svg, .replay-toolbar svg"
+  width = "16px"
+  height = "16px"
+  stroke = "currentColor"
+  fill = "none"
+  stroke_width = "1.65"
+  stroke_linecap = "round"
+  stroke_linejoin = "round"
+end
+
+rule "#playback-tools button"
+  gap = "5px"
+  padding_inline = "6px"
+end
+
+rule ".topbar #listen-live, #playback-tools [hidden], #replay [hidden]"
+  display = "none"
+end
+
+rule "#listen-ada[data-active=true]"
+  color = "var(--err-fg)"
+end
+
+rule "#listen-ada[data-active=true] svg"
+  display = "none"
+end
+
+rule "#listen-ada[data-active=true]::before"
+  content = "''"
+  width = "7px"
+  height = "7px"
+  border_radius = "50%"
+  background = "currentColor"
+end
+
+rule "#listen-live[aria-pressed=true], #replay [aria-pressed=true]"
+  background = "var(--ok-tint)"
+  color = "var(--ok-fg)"
+  box_shadow = "inset 0 0 0 1px var(--ok-border)"
+end
+
+rule "#replay[open]"
+  token rp_label = "clamp(108px, 28%, 220px)"
+  width = "min(880px, 96vw)"
+  max_height = "92dvh"
+  display = "flex"
+  flex_direction = "column"
+  gap = "14px"
+  padding = "20px"
+  font_size = "var(--text-base)"
+end
+
+rule ".replay-head h2"
+  font_size = "calc(17px * var(--ui-scale))"
+  margin = "0"
+  white_space = "nowrap"
+end
+
+rule ".replay-head form"
+  margin = "0"
+end
+
+rule "#replay-source"
+  min_width = "0"
+  margin_left = "auto"
+  max_width = "68%"
+  text_overflow = "ellipsis"
+end
+
+rule "#replay select"
+  border_radius = "var(--radius-sm)"
+  padding = "5px"
+  font_size = "var(--text-sm)"
+end
+
+rule ".replay-head button"
+  font_size = "22px"
+end
+
+rule ".replay-toolbar"
+  gap = "4px"
+end
+
+rule ".replay-volume"
+  margin_left = "auto"
+end
+
+rule ".replay-toolbar input"
+  width = "88px"
+end
+
+rule "#replay input[type=range]"
+  margin = "0"
+  min_width = "0"
+  accent_color = "var(--accent-primary)"
+  cursor = "pointer"
+end
+
+rule "#replay-play"
+  min_width = "76px"
+  justify_content = "center"
+end
+
+rule "#replay-live::before"
+  content = "''"
+  background = "currentColor"
+  width = "6px"
+  height = "6px"
+  border_radius = "50%"
+  margin_right = "4px"
+end
+
+rule ".replay-summary"
+  justify_content = "space-between"
+  flex_wrap = "wrap"
+  color = "var(--ink-muted)"
+  font_size = "var(--text-sm)"
+end
+
+rule "#replay-clock"
+  font_variant_numeric = "tabular-nums"
+  color = "var(--ink-fg)"
+end
+
+rule ".replay-chart"
+  display = "flex"
+  flex_direction = "column"
+  min_height = "116px"
+  border = "1px solid var(--line-card)"
+  border_radius = "var(--radius-md)"
+  overflow = "hidden"
+  background = "var(--surface-bg)"
+end
+
+rule ".replay-scale, .replay-row"
+  display = "grid"
+  grid_template_columns = "var(--rp-label) minmax(0, 1fr)"
+  padding_inline = "12px 17px"
+end
+
+rule ".replay-scale"
+  min_height = "38px"
+  align_items = "center"
+  font_size = "var(--text-xs)"
+  background = "var(--surface-secondary)"
+end
+
+rule "#replay-seek"
+  width = "calc(100% + 14px)"
+  margin_inline = "-7px" important
+end
+
+rule "#replay-lanes"
+  token rp_view_h = "0px"
+  position = "relative"
+  min_height = "0"
+  overflow = "auto"
+  scrollbar_width = "thin"
+  overscroll_behavior = "contain"
+  contain = "layout style paint"
+end
+
+rule ".replay-row"
+  token rp_color = "var(--ink-muted)"
+  border_top = "1px solid var(--line)"
+  contain = "layout style paint"
+end
+
+rule "#replay [data-kind=running]"
+  token rp_color = "var(--info-fg)"
+end
+
+rule "#replay [data-kind=completed]"
+  token rp_color = "var(--ok-fg)"
+end
+
+rule "#replay [data-kind=failed], #replay [data-kind=cancelled]"
+  token rp_color = "var(--err-fg)"
+end
+
+rule "#replay [data-kind=blocked]"
+  token rp_color = "var(--warn-fg)"
+end
+
+rule "#replay [data-kind=fari]"
+  token rp_color = "var(--sealed-fg)"
+end
+
+rule "#replay [data-kind=skipped], #replay [data-kind=waiting]"
+  token rp_color = "var(--ink-muted)"
+end
+
+rule ".replay-row.current"
+  background = "color-mix(in srgb, var(--rp-color) 8%, transparent)"
+  box_shadow = "inset 3px 0 var(--rp-color)"
+end
+
+rule ".rp-name"
+  padding = "10px 10px 10px 0"
+  display = "grid"
+  gap = "4px"
+end
+
+rule ".rp-name > *"
+  text_overflow = "ellipsis"
+  white_space = "nowrap"
+  overflow = "hidden"
+end
+
+rule ".rp-name strong"
+  font_weight = "560"
+end
+
+rule ".rp-status"
+  font_size = "var(--text-xs)"
+  color = "var(--rp-color)"
+end
+
+rule ".rp-rail"
+  position = "relative"
+  background = "repeating-linear-gradient(90deg, var(--line) 0 1px, transparent 1px 25%)"
+end
+
+rule ".rp-rail::before"
+  content = "''"
+  position = "absolute"
+  pointer_events = "none"
+  inset = "50% 0 auto"
+  height = "1px"
+  background = "var(--line)"
+end
+
+rule ".rp-overlay"
+  position = "sticky"
+  top = "0"
+  height = "0"
+  z_index = "2"
+  pointer_events = "none"
+  display = "grid"
+  grid_template_columns = "var(--rp-label) minmax(0, 1fr)"
+  padding_inline = "12px 17px"
+end
+
+rule ".rp-track"
+  position = "relative"
+  height = "0"
+  overflow = "visible"
+end
+
+rule ".rp-future-veil, .rp-playhead"
+  position = "absolute"
+  top = "0"
+  left = "0"
+  width = "100%"
+  height = "var(--rp-view-h, 0px)"
+  pointer_events = "none"
+  will_change = "transform"
+end
+
+rule ".rp-future-veil"
+  background = "color-mix(in srgb, var(--surface-bg) 68%, transparent)"
+  transform_origin = "right center"
+end
+
+rule ".rp-playhead::before"
+  content = "''"
+  position = "absolute"
+  left = "0"
+  top = "0"
+  bottom = "0"
+  width = "2px"
+  background = "var(--accent-primary)"
+end
+
+rule ".rp-bar"
+  position = "absolute"
+  top = "calc(50% - 4px)"
+  height = "8px"
+  border_radius = "4px"
+  pointer_events = "none"
+  background = "var(--rp-color)"
+  opacity = "0.88"
+end
+
+rule ".rp-bar[data-kind=waiting]"
+  height = "2px"
+  top = "calc(50% - 1px)"
+  opacity = "0.6"
+end
+
+rule ".rp-dot"
+  position = "absolute"
+  top = "50%"
+  z_index = "1"
+  padding = "0"
+  margin = "0"
+  background = "transparent"
+  display = "grid"
+  place_items = "center"
+  transform = "translate(-50%, -50%)"
+  width = "18px"
+  height = "26px"
+  border = "0"
+  cursor = "pointer"
+end
+
+rule ".rp-dot::before"
+  content = "''"
+  width = "7px"
+  height = "7px"
+  border_radius = "50%"
+  background = "var(--surface-bg)"
+  border = "1px solid var(--rp-color)"
+end
+
+rule ".rp-dot[data-kind=fari]::before"
+  border_radius = "2px"
+  transform = "rotate(45deg)"
+end
+
+rule ".rp-dot.past::before"
+  background = "var(--rp-color)"
+end
+
+rule ".rp-dot.current, .rp-dot:focus-visible, .rp-dot:hover"
+  z_index = "3"
+end
+
+rule ".rp-dot.current::before, .rp-dot:hover::before"
+  box_shadow = "0 0 0 5px color-mix(in srgb, var(--rp-color) 24%, transparent)"
+end
+
+rule ".replay-now"
+  min_height = "22px"
+  flex_wrap = "wrap"
+  overflow_wrap = "anywhere"
+end
+
+rule "#replay-time"
+  color = "var(--ink-muted)"
+end
+
+rule "#replay-event"
+  font_weight = "550"
+end
+
+rule "#replay p"
+  margin = "0"
+  line_height = "1.5"
+end
+
+rule "#replay-warning:empty"
+  display = "none"
+end
+
+rule "#replay-warning"
+  color = "var(--warn-fg)"
+end
+
+media "(max-width: 560px)"
+  rule "#replay[open]"
+    padding = "12px"
+    gap = "10px"
+  end
+  rule ".replay-head"
+    flex_wrap = "wrap"
+    justify_content = "space-between"
+  end
+  rule ".replay-head form"
+    margin_left = "auto"
+  end
+  rule ".replay-sound"
+    order = "4"
+  end
+  rule "#replay-source"
+    order = "3"
+    width = "100%"
+    max_width = "none"
+  end
+  rule ".replay-volume"
+    width = "100%"
+    justify_content = "flex-end"
+  end
+  rule ".replay-toolbar input"
+    flex = "1"
+  end
+  rule "#replay-play"
+    min_width = "60px"
+    padding_inline = "8px"
+  end
+  rule ".replay-scale, .replay-row, .rp-overlay"
+    padding_inline = "8px 12px"
+  end
+end
+
+rule "#replay-activity-view, #tape, #tape-player, #tape-setup"
+  display = "flex"
+  flex_direction = "column"
+  gap = "12px"
+  min_height = "0"
+end
+
+rule "#tape, #replay-activity-view"
+  overflow = "auto"
+  overscroll_behavior = "contain"
+end
+
+rule "#tape-player"
+  min_height = "auto"
+end
+
+rule ".topbar #record-live"
+  display = "none"
+end
+
+rule "#record-live, #tape-stop, #tape-delete"
+  color = "var(--err-fg)"
+end
+
+rule "#replay-views, .tape-controls, .evidence-actions"
+  display = "flex"
+  align_items = "center"
+  flex_wrap = "wrap"
+  gap = "6px"
+end
+
+rule "#replay-views"
+  padding_bottom = "8px"
+  border_bottom = "1px solid var(--line)"
+end
+
+rule "#replay-views [aria-pressed=true]"
+  color = "var(--info-fg)"
+  background = "var(--surface-secondary)"
+  box_shadow = "inset 0 -2px var(--info-fg)"
+end
+
+rule "#tape-refresh, #tape-verify, #tape-volume"
+  margin_left = "auto"
+end
+
+rule "#tape-volume"
+  width = "88px"
+end
+
+rule "#tape-position, #tape-call"
+  flex = "1"
+  min_width = "128px"
+  max_width = "100%"
+end
+
+rule "#tape-clock, #tape-sources"
+  font_size = "var(--text-xs)"
+end
+
+rule "#tape-sources"
+  color = "var(--info-fg)"
+end
+
+rule "#tape-sources[data-offline=true]"
+  color = "var(--warn-fg)"
+end
+
+rule "#tape-setup"
+  flex_shrink = "0"
+end
+
+rule "#tape-setup, .tape-readout"
+  padding = "12px"
+  border_radius = "var(--radius-md)"
+  background = "var(--surface-secondary)"
+end
+
+rule "#tape-ada"
+  font_size = "var(--text-sm)"
+end
+
+rule "#tape-ada[open] summary"
+  margin_bottom = "6px"
+end
+
+rule "#tape pre, #tape-symbols"
+  font_size = "var(--text-xs)"
+  margin = "4px 0"
+  white_space = "pre-wrap"
+  overflow_wrap = "anywhere"
+  user_select = "text"
+end
+
+rule "#tape-data"
+  max_height = "20vh"
+  overflow = "auto"
+end
+
+rule "#tape-symbols"
+  display = "flex"
+  justify_content = "center"
+  font_family = "monospace"
+  color = "var(--ink-muted)"
+end
+
+rule "#tape-symbols mark"
+  background = "var(--accent-primary)"
+  color = "white"
+end
+
+rule ".tape-readout"
+  display = "grid"
+  grid_template_columns = "1fr auto"
+  gap = "6px"
+  font_size = "var(--text-sm)"
+end
+
+rule "#tape-now"
+  font_weight = "550"
+  overflow_wrap = "anywhere"
+end
+
+rule "#tape-seek"
+  width = "100%"
+  grid_column = "1/-1"
+end
+
+rule "#tape-events"
+  max_height = "29vh"
+  overflow = "auto"
+  overscroll_behavior = "contain"
+  contain = "layout style paint"
+end
+
+rule ".tape-spacer"
+  width = "100%"
+  pointer_events = "none"
+end
+
+rule ".tape-event"
+  display = "grid"
+  grid_template_columns = "100px 1fr 90px"
+  gap = "8px"
+  border = "0"
+  border_bottom = "1px solid var(--line)"
+  width = "100%"
+  padding = "10px"
+  background = "var(--surface-bg)"
+  text_align = "left"
+  color = "var(--ink-fg)"
+  font_size = "var(--text-sm)"
+  cursor = "pointer"
+  border_radius = "0"
+  contain = "layout style paint"
+end
+
+rule ".tape-event span:first-child, .tape-event span:last-child, #tape-count"
+  font_variant_numeric = "tabular-nums"
+  color = "var(--ink-muted)"
+end
+
+rule ".tape-event span:nth-child(2)"
+  overflow_wrap = "anywhere"
+end
+
+rule ".tape-event[data-call-start]"
+  border_top = "1px solid var(--line-card)"
+end
+
+rule ".tape-event .tape-call"
+  color = "var(--info-fg)"
+  font_size = "var(--text-xs)"
+  font_variant_numeric = "tabular-nums"
+  margin_right = "8px"
+end
+
+rule ".tape-event span:last-child"
+  text_align = "right"
+end
+
+rule ".tape-event:hover"
+  background = "var(--surface-secondary)"
+end
+
+rule ".tape-event[aria-current=true]"
+  box_shadow = "inset 3px 0 var(--info-fg)"
+  background = "color-mix(in srgb, var(--info-fg) 10%, transparent)"
+end
+
+rule "#tape-warning"
+  color = "var(--warn-fg)"
+end
+
+rule "#tape p:empty, #tape-events:empty, .tape-controls:not(:has(> :not([hidden])))"
+  display = "none"
+end
+
+rule "#tape summary, .run-evidence summary"
+  cursor = "pointer"
+end
+
+rule "#tape-privacy, #tape-scope, #tape .tape-controls label, .run-evidence"
+  font_size = "var(--text-xs)"
+end
+
+rule ".evidence-meta, .evidence-result"
+  margin_block = "6px"
+  overflow_wrap = "anywhere"
+end
+
+media "(max-width: 560px)"
+  rule ".tape-event"
+    grid_template_columns = "minmax(0, 1fr) auto"
+    font_size = "var(--text-xs)"
+    padding = "8px"
+  end
+  rule ".tape-event span:nth-child(2)"
+    grid_area = "2 / 1 / 3 / 3"
+  end
+  rule "#tape-volume"
+    flex = "1"
+  end
+end
+
+rule "#replay-flight"
+  flex = "none"
+  border = "1px solid var(--line-card)"
+  background = "var(--surface-secondary)"
+  border_radius = "var(--radius-md)"
+end
+
+rule "#replay-flight summary"
+  cursor = "pointer"
+  font_weight = "600"
+  padding = "10px 12px"
+end
+
+rule "#replay-flight summary span"
+  color = "var(--ink-muted)"
+  font_weight = "400"
+  margin_inline_start = "6px"
+  font_size = "var(--text-xs)"
+end
+
+rule "#flight-body"
+  padding = "0 12px 12px"
+  display = "grid"
+  gap = "8px"
+  font_size = "var(--text-sm)"
+  max_height = "34vh"
+  overflow = "auto"
+end
+
+rule "#flight-body > *"
+  min_width = "0"
+end
+
+rule ".flight-head, .flight-links"
+  display = "flex"
+  flex_wrap = "wrap"
+  align_items = "center"
+  gap = "8px"
+end
+
+rule ".flight-head"
+  justify_content = "space-between"
+end
+
+rule ".flight-metrics"
+  display = "grid"
+  grid_template_columns = "repeat(auto-fit, minmax(110px, 1fr))"
+  gap = "8px"
+end
+
+rule ".flight-metrics > div"
+  display = "grid"
+  overflow_wrap = "anywhere"
+  gap = "3px"
+end
+
+rule ".flight-metrics > .flight-links"
+  display = "flex"
+  grid_column = "1/-1"
+end
+
+rule ".flight-metrics span"
+  color = "var(--ink-muted)"
+  font_size = "var(--text-xs)"
+end
+
+rule ".flight-log"
+  max_height = "14vh"
+  overflow = "auto"
+  scrollbar_width = "thin"
+  border_top = "1px solid var(--line)"
+end
+
+rule ".flight-log button"
+  display = "block"
+  width = "100%"
+  text_align = "left"
+  white_space = "normal"
+  overflow_wrap = "anywhere"
+end
+
+rule "#replay [data-kind=diagnostic]"
+  token rp_color = "var(--warn-fg)"
+end
+end

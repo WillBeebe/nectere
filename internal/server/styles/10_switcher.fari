@@ -1,0 +1,360 @@
+fari 4
+export stylesheet base_switcher
+
+# Swarm switcher, disclosures, modals, and toasts
+
+rule ".disclosure-summary > .count-tag, .peers-event-time"
+  margin_left = "auto"
+end
+
+rule ".runs-list, #swarm-switcher-list"
+  display = "flex"
+  flex_direction = "column"
+  flex = "1 1 auto"
+  min_height = "0"
+  margin_top = "0"
+  overflow_y = "auto"
+  padding = "var(--sp-2)"
+  gap = "calc(6px * var(--ui-scale))"
+end
+
+rule ".run-picker-item"
+  display = "flex"
+  flex_direction = "column"
+  align_items = "stretch"
+  gap = "calc(6px * var(--ui-scale))"
+  border_radius = "var(--radius-md)"
+  padding = "var(--sp-2) calc(10px * var(--ui-scale))"
+  border = "1px solid var(--line)"
+  background = "var(--surface-content)"
+  cursor = "pointer"
+  transition = "background-color 0.12s ease, border-color 0.12s ease"
+end
+
+rule ".run-picker-item:hover"
+  background = "color-mix(in srgb, var(--surface-secondary) 75%, var(--surface-content))"
+end
+
+rule ".run-picker-item.active"
+  background = "var(--info-tint)"
+  border_color = "var(--info-border)"
+end
+
+rule ".run-picker-item.is-err"
+  border_color = "var(--line)"
+  background = "var(--surface-content)"
+end
+
+rule ".run-picker-item.is-err:hover"
+  background = "color-mix(in srgb, var(--surface-secondary) 75%, var(--surface-content))"
+end
+
+rule ".run-picker-item.is-err.active"
+  background = "var(--info-tint)"
+  border_color = "var(--info-border)"
+end
+
+rule ".run-picker-item.is-cancelled, .run-picker-item.is-archived"
+  opacity = "0.58"
+  border_style = "dashed"
+  transition = "opacity 0.14s ease, background-color 0.12s ease, border-color 0.12s ease"
+end
+
+rule ".run-picker-item.is-cancelled:hover, .run-picker-item.is-cancelled.active, .run-picker-item.is-archived:hover, .run-picker-item.is-archived.active"
+  opacity = "0.9"
+end
+
+rule ".board-step-bar.is-paused, .board-step-bar.is-paused *, .board-step-bar.is-paused *::before, .board-step-bar.is-paused *::after"
+  animation = "none" important
+end
+
+rule ".board-step-bar.is-paused .ps-ball, .board-step-bar.is-paused .ps-orb"
+  display = "none" important
+end
+
+rule ".board-step-bar.is-paused .board-step-seg.is-work .ps-eq-p3"
+  background = "color-mix(in srgb, var(--ink-fg) 8%, var(--surface-bg))"
+  box_shadow = "none"
+end
+
+rule ".board-step-bar.is-paused .board-step-seg.is-work .ps-chg-3"
+  opacity = "0.2"
+end
+
+rule ".board-step-bar.is-cancelled"
+  filter = "saturate(0.32) brightness(0.86)"
+end
+
+rule ".switcher-sec-divider"
+  display = "flex"
+  align_items = "center"
+  gap = "calc(6px * var(--ui-scale))"
+  padding = "calc(2px * var(--ui-scale)) calc(2px * var(--ui-scale)) 0"
+  margin_top = "calc(2px * var(--ui-scale))"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  font_weight = "600"
+  color = "var(--ink-muted)"
+  line_height = "1.2"
+  user_select = "none"
+end
+
+rule ".switcher-sec-divider:first-child"
+  margin_top = "0"
+end
+
+rule ".switcher-sec-divider.is-active"
+  color = "var(--ink-fg)"
+end
+
+rule ".switcher-sec-dot"
+  width = "6px"
+  height = "6px"
+  border_radius = "999px"
+  background = "var(--ok-hue)"
+  box_shadow = "0 0 0 2px color-mix(in srgb, var(--ok-hue) 22%, transparent)"
+  flex_shrink = "0"
+end
+
+rule ".switcher-sec-line"
+  flex = "1 1 auto"
+  height = "1px"
+  background = "var(--line)"
+end
+
+rule ".switcher-sec-meta"
+  color = "var(--info-fg)"
+  font_weight = "600"
+  flex_shrink = "0"
+end
+
+rule ".switcher-card-top"
+  gap = "var(--sp-2)"
+end
+
+rule ".switcher-card-left"
+  gap = "var(--sp-2)"
+  flex = "1 1 auto"
+end
+
+rule ".switcher-card-info"
+  display = "flex"
+  flex_direction = "column"
+  gap = "1px"
+  flex = "1 1 auto"
+end
+
+rule ".switcher-card-title"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  font_weight = "600"
+  color = "var(--ink-fg)"
+  line_height = "1.3"
+end
+
+rule ".switcher-card-sub"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  color = "var(--ink-muted)"
+  line_height = "1.3"
+end
+
+rule ".switcher-status-pill"
+  flex_shrink = "0"
+end
+
+rule ".switcher-card-right"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "var(--sp-1)"
+  flex_shrink = "0"
+end
+
+rule ".switcher-archive-btn"
+  display = "inline-flex"
+  align_items = "center"
+  justify_content = "center"
+  min_height = "calc(22px * var(--ui-scale))"
+  padding = "calc(1px * var(--ui-scale)) calc(7px * var(--ui-scale))"
+  border_radius = "var(--radius-sm)"
+  border = "1px solid var(--line)"
+  background = "var(--surface-card)"
+  color = "var(--ink-muted)"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  font_weight = "550"
+  cursor = "pointer"
+  opacity = "0"
+  pointer_events = "none"
+  white_space = "nowrap"
+  flex_shrink = "0"
+  transition = "opacity 0.12s ease, background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease"
+end
+
+rule ".run-picker-item:hover .switcher-archive-btn, .run-picker-item:focus-within .switcher-archive-btn, .run-picker-item.is-archived .switcher-archive-btn, .switcher-archive-btn:focus-visible"
+  opacity = "1"
+  pointer_events = "auto"
+end
+
+rule ".switcher-archive-btn:hover"
+  background = "var(--surface-secondary)"
+  border_color = "color-mix(in srgb, var(--ink-muted) 55%, var(--line))"
+  color = "var(--ink-fg)"
+end
+
+media "(hover: none), (pointer: coarse)"
+  rule ".run-picker-item:not(.is-archived) .switcher-archive-btn, .run-picker-item:not(.is-archived) .switcher-archive-btn:focus-visible"
+    display = "none"
+  end
+end
+
+rule ".switcher-cancelled-stack"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "var(--sp-2)"
+  padding = "calc(5px * var(--ui-scale)) calc(10px * var(--ui-scale))"
+  border_radius = "var(--radius-md)"
+  border = "1px dashed var(--line)"
+  background = "color-mix(in srgb, var(--surface-content) 72%, transparent)"
+  color = "var(--ink-muted)"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  cursor = "pointer"
+  transition = "background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease"
+end
+
+rule ".switcher-cancelled-stack:hover, .switcher-cancelled-stack[aria-expanded=\"true\"]"
+  background = "color-mix(in srgb, var(--surface-secondary) 75%, var(--surface-content))"
+  border_color = "color-mix(in srgb, var(--ink-muted) 45%, var(--line))"
+  color = "var(--ink-fg)"
+end
+
+rule ".switcher-stack-pill, .cancelled-stack-pill"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "var(--sp-1)"
+  padding = "calc(1px * var(--ui-scale)) var(--sp-2)"
+  border_radius = "var(--radius-pill)"
+  border = "1px dashed var(--line)"
+  background = "var(--surface-secondary)"
+  color = "var(--ink-muted)"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  font_weight = "600"
+  font_variant_numeric = "tabular-nums"
+  white_space = "nowrap"
+  flex_shrink = "0"
+end
+
+rule ".switcher-cancelled-stack:hover .switcher-stack-pill, .switcher-stack-pill:hover, .cancelled-stack-pill:hover"
+  color = "var(--ink-fg)"
+  border_color = "color-mix(in srgb, var(--ink-muted) 55%, var(--line))"
+end
+
+rule ".disclosure-section"
+  padding_top = "var(--sp-1)"
+  margin_top = "var(--sp-2)"
+end
+
+rule ".disclosure-section[open]"
+  display = "flex"
+  flex_direction = "column"
+  flex = "0 1 auto"
+  max_height = "40%"
+  min_height = "0"
+  overflow = "hidden"
+end
+
+rule ".disclosure-section[open]::details-content"
+  display = "flex"
+  flex_direction = "column"
+  flex = "1 1 auto"
+  min_height = "0"
+  overflow = "hidden"
+end
+
+rule ".disclosure-summary"
+  min_height = "30px"
+  list_style = "none"
+  user_select = "none"
+  outline_offset = "-2px"
+end
+
+rule ".disclosure-summary::before"
+  content = "\"\u25b8\""
+  transition = "transform 0.12s ease"
+end
+
+rule ".disclosure-summary:hover"
+  color = "var(--ink-fg)"
+end
+
+rule ".disclosure-inline"
+  margin_top = "var(--sp-2)"
+end
+
+rule ".disclosure-link"
+  color = "var(--info-fg)"
+  padding = "2px 0"
+end
+
+rule ".events-list"
+  margin_top = "var(--sp-1)"
+end
+
+rule ".event-row"
+  padding = "var(--sp-2) 0"
+end
+
+rule ".event-detail"
+  margin_top = "3px"
+  line_height = "1.45"
+end
+
+rule ".modal-dialog"
+  padding = "0"
+  width = "min(calc(420px * var(--ui-scale)), 92vw)"
+  box_shadow = "0 16px 40px color-mix(in srgb, #000 42%, transparent)"
+end
+
+rule ".modal-dialog::backdrop"
+  background = "rgba(0, 0, 0, 0.52)"
+end
+
+rule ".modal-content"
+  padding = "var(--sp-4)"
+  gap = "var(--sp-3)"
+end
+
+rule ".modal-title"
+  font_size = "var(--text-lg)"
+  font_weight = "650"
+end
+
+rule ".modal-actions"
+  display = "flex"
+  justify_content = "flex-end"
+  margin_top = "var(--sp-1)"
+end
+
+rule ".toast-region"
+  position = "fixed"
+  bottom = "var(--sp-4)"
+  right = "var(--sp-4)"
+  left = "var(--sp-4)"
+  z_index = "60"
+  align_items = "flex-end"
+end
+
+rule ".toast"
+  pointer_events = "auto"
+  max_width = "min(390px, 100%)"
+  gap = "var(--sp-3)"
+  padding = "var(--sp-2) var(--sp-3)"
+  border_left_width = "3px"
+  box_shadow = "0 8px 24px color-mix(in srgb, #000 28%, transparent)"
+end
+
+rule ".toast.ok"
+  border_left_color = "var(--ok-hue)"
+end
+
+rule ".toast.warn"
+  border_left_color = "var(--warn-hue)"
+end
+end

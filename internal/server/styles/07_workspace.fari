@@ -1,0 +1,325 @@
+fari 4
+export stylesheet base_workspace
+
+# Dual-geometry workspace split
+
+rule ".inspector-surface"
+  position = "fixed"
+  left = "0"
+  right = "0"
+  bottom = "0"
+  z_index = "35"
+  max_height = "58vh"
+  border_top = "1px solid var(--line)"
+  border_radius = "var(--radius-lg) var(--radius-lg) 0 0"
+  box_shadow = "0 -10px 32px color-mix(in srgb, #000 28%, transparent)"
+  padding = "0"
+  overflow = "hidden"
+end
+
+rule ".sheet-handle"
+  width = "32px"
+  height = "3px"
+  background = "var(--line)"
+  margin = "8px auto 2px"
+end
+
+rule ".inspector-head"
+  token stripe = "var(--accent-primary)"
+  position = "relative"
+  padding = "calc(10px * var(--ui-scale)) calc(14px * var(--ui-scale)) calc(10px * var(--ui-scale)) var(--sp-4)"
+  border_bottom = "1px solid var(--line)"
+  margin_bottom = "0"
+end
+
+rule "#sw-inspector-panel .inspector-head::before"
+  content = "\"\""
+  position = "absolute"
+  left = "0"
+  top = "0"
+  bottom = "0"
+  width = "3.5px"
+  background = "var(--stripe)"
+end
+
+rule ".inspector-head-main"
+  min_width = "0"
+  flex = "1 1 auto"
+  display = "flex"
+  flex_direction = "column"
+  gap = "var(--sp-1)"
+end
+
+rule ".inspector-title-row"
+  display = "flex"
+  align_items = "center"
+  gap = "var(--sp-2)"
+  min_width = "0"
+end
+
+rule ".inspector-title"
+  font_weight = "650"
+end
+
+rule ".inspector-body"
+  padding = "var(--sp-3) calc(14px * var(--ui-scale))"
+  display = "flex"
+  flex_direction = "column"
+  gap = "calc(10px * var(--ui-scale))"
+end
+
+rule ".inspector-meta-grid"
+  display = "grid"
+  grid_template_columns = "repeat(2, minmax(0, 1fr))"
+  gap = "calc(10px * var(--ui-scale)) var(--sp-3)"
+end
+
+rule ".inspector-label"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  color = "var(--ink-muted)"
+  margin_bottom = "calc(2px * var(--ui-scale))"
+end
+
+rule ".inspector-val"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  font_weight = "500"
+  color = "var(--ink-fg)"
+  min_width = "0"
+  word_break = "break-word"
+end
+
+rule ".inspector-model-val"
+  display = "flex"
+  align_items = "center"
+  gap = "calc(6px * var(--ui-scale))"
+end
+
+rule ".inspector-pills"
+  display = "flex"
+  flex_wrap = "wrap"
+  gap = "var(--sp-1)"
+end
+
+rule ".inspector-section"
+  display = "flex"
+  flex_direction = "column"
+  gap = "var(--sp-1)"
+  padding_top = "var(--sp-2)"
+  border_top = "1px solid var(--line)"
+end
+
+rule ".inspector-callout"
+  padding = "var(--sp-2) var(--sp-3)"
+  margin_bottom = "var(--sp-3)"
+  border_left = "3px solid var(--err-hue)"
+  background = "var(--err-tint)"
+  color = "var(--err-fg)"
+end
+
+rule ".inspector-callout.info-recovery"
+  border_left_color = "var(--superseded-hue)"
+  background = "var(--superseded-tint)"
+  color = "var(--ink-secondary)"
+end
+
+rule ".inspector-callout.info-bypassed"
+  border_left_color = "var(--line)"
+  background = "var(--surface-secondary)"
+end
+
+rule ".inspector-callout.info-hold"
+  border_left_color = "color-mix(in srgb, var(--warn-hue) 52%, var(--line))"
+  background = "color-mix(in srgb, var(--warn-hue) 8%, var(--surface-secondary))"
+  color = "var(--ink-secondary)"
+end
+
+rule ".inspector-callout.info-ghost"
+  border_left_color = "var(--line)"
+  background = "var(--surface-secondary)"
+  color = "var(--ink-muted)"
+end
+
+rule ".inspector-callout-msg, .peers-input-text"
+  flex = "1 1 180px"
+end
+
+rule ".inspector-tech-actions"
+  margin_top = "var(--sp-2)"
+  display = "flex"
+  justify_content = "flex-start"
+end
+
+rule ".orphan-hint-banner, .inspector-callout.info-orphan"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  flex_wrap = "wrap"
+  gap = "var(--sp-2)"
+  padding = "var(--sp-2) var(--sp-3)"
+  border_radius = "var(--radius-sm)"
+  border = "1px solid color-mix(in srgb, var(--warn-hue) 36%, var(--line))"
+  border_left = "3px solid var(--warn-hue)"
+  background = "var(--warn-tint)"
+  color = "var(--ink-fg)"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  line_height = "1.4"
+end
+
+rule ".orphan-hint-body"
+  display = "flex"
+  flex_direction = "column"
+  gap = "2px"
+  flex = "1 1 180px"
+  min_width = "0"
+end
+
+rule ".orphan-hint-title"
+  font_weight = "600"
+  color = "var(--warn-fg)"
+end
+
+rule ".orphan-hint-meta"
+  color = "var(--ink-secondary)"
+  word_break = "break-word"
+end
+
+rule ".orphan-hint-actions"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "var(--sp-1)"
+  flex_shrink = "0"
+end
+
+rule ".inspector-surgery-bar"
+  display = "flex"
+  flex_direction = "column"
+  gap = "var(--sp-2)"
+  padding_top = "var(--sp-2)"
+  border_top = "1px solid var(--line)"
+end
+
+rule ".inspector-surgery-head"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "var(--sp-2)"
+end
+
+rule ".inspector-surgery-label"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  font_weight = "600"
+  color = "var(--ink-muted)"
+end
+
+rule ".inspector-surgery-actions"
+  display = "flex"
+  flex_wrap = "wrap"
+  align_items = "center"
+  gap = "calc(6px * var(--ui-scale))"
+end
+
+rule ".inspector-surgery-btn"
+  min_height = "calc(26px * var(--ui-scale))"
+  padding = "calc(2px * var(--ui-scale)) calc(9px * var(--ui-scale))"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  font_weight = "550"
+  border_radius = "var(--radius-sm)"
+  border = "1px solid var(--line)"
+  background = "var(--surface-secondary)"
+  color = "var(--ink-fg)"
+end
+
+rule ".inspector-surgery-btn:hover:not(:disabled)"
+  background = "color-mix(in srgb, var(--surface-secondary) 72%, var(--ink-fg) 10%)"
+  border_color = "color-mix(in srgb, var(--ink-muted) 55%, var(--line))"
+end
+
+rule ".inspector-surgery-btn.is-hold"
+  background = "color-mix(in srgb, var(--warn-hue) 10%, var(--surface-secondary))"
+  border_color = "color-mix(in srgb, var(--warn-hue) 34%, var(--line))"
+  color = "var(--ink-fg)"
+end
+
+rule ".inspector-surgery-btn.is-danger"
+  background = "var(--err-tint)"
+  border_color = "var(--err-border)"
+  color = "var(--err-fg)"
+end
+
+rule ".inspector-surgery-btn.is-danger:hover:not(:disabled)"
+  background = "color-mix(in srgb, var(--err-hue) 22%, var(--surface-card))"
+end
+
+rule ".inspector-surgery-form"
+  display = "flex"
+  flex_direction = "column"
+  gap = "6px"
+  padding = "var(--sp-2)"
+  border_radius = "var(--radius-sm)"
+  border = "1px solid var(--line)"
+  background = "var(--surface-content)"
+end
+
+rule ".inspector-surgery-row"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  flex_wrap = "wrap"
+  gap = "var(--sp-2)"
+end
+
+rule ".inspector-surgery-input"
+  width = "100%"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+end
+
+rule ".inspector-surgery-check"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "calc(6px * var(--ui-scale))"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  color = "var(--ink-secondary)"
+  cursor = "pointer"
+end
+
+rule ".kv-grid"
+  display = "grid"
+  grid_template_columns = "92px minmax(0, 1fr)"
+  gap = "6px var(--sp-3)"
+  margin_bottom = "var(--sp-3)"
+end
+
+rule ".kv-v"
+  word_break = "break-word"
+end
+
+rule ".path-chips"
+  display = "flex"
+  gap = "4px"
+  max_width = "100%"
+end
+
+rule ".path-chip"
+  display = "block"
+  max_width = "100%"
+  min_height = "24px"
+  line_height = "24px"
+  padding = "0 7px"
+  color = "var(--info-fg)"
+  text_align = "left"
+end
+
+rule ".sub-heading"
+  margin = "var(--sp-3) 0 var(--sp-1)"
+end
+
+rule ".output-pre"
+  margin = "var(--sp-1) 0 0"
+  background = "var(--surface-content)"
+  padding = "var(--sp-2) var(--sp-3)"
+  white_space = "pre-wrap"
+  word_break = "break-word"
+  line_height = "1.48"
+  max_height = "240px"
+end
+end

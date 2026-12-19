@@ -16,7 +16,7 @@ Aurora keeps the interactive graph background. [Fari tokens](../internal/server/
 
 Run `faric css internal/server/themes/aurora.fari` to preview one file or `faric explain -json internal/server/themes/aurora.fari` to inspect its size and digest. A declaration like `token stripe_active = "#ab98ff"` emits the CSS custom property `--stripe-active`. A declaration like `background_color = "var(--stripe-active)"` reads that property.
 
-Use `make generate-fari-ui` after changes. The [build tool](../internal/faribuild/cmd/faricss) compiles the theme modules in filename order and writes [aurora.css](../internal/server/assets/aurora.css) atomically. Commit the generated asset alongside the sources. Both live and embedded dashboards load `/aurora.css` after the shared base styles. Ordinary builds use the checked-in files. `make check-fari-ui` verifies both the CSS and the surface packages without changing them.
+Use `make generate-fari-ui` after changes. The [build tool](../internal/faribuild/cmd/faricss) compiles [base styles](../internal/server/styles) into [styles.css](../internal/server/assets/styles.css), [plan styles](../internal/server/styles/plan) into [plan.css](../internal/server/assets/plan.css), and the [theme modules](../internal/server/themes) into [aurora.css](../internal/server/assets/aurora.css) in filename order, writing each asset atomically. Zero hand-written CSS remains in `internal/server/assets/`. Commit the generated assets alongside the sources. Both live and embedded dashboards load `/aurora.css` after `/styles.css`. Ordinary builds use the checked-in files. `make check-fari-ui` verifies all generated CSS and the surface packages without changing them.
 
 ## Animate the graph backdrop
 

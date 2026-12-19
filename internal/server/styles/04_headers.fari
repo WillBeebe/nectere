@@ -1,0 +1,691 @@
+fari 4
+export stylesheet base_headers
+
+# Headers, switchers, and popovers
+
+rule ".topic-header"
+  gap = "var(--sp-1)"
+  margin_bottom = "var(--sp-2)"
+end
+
+rule ".topic-header-top"
+  flex_wrap = "wrap"
+  row_gap = "calc(6px * var(--ui-scale))"
+  column_gap = "calc(10px * var(--ui-scale))"
+end
+
+rule ".topic-title-wrap"
+  flex = "1 1 220px"
+  min_width = "0"
+  gap = "calc(6px * var(--ui-scale))"
+end
+
+rule ".topic-title"
+  font_size = "var(--text-lg)"
+  font_weight = "650"
+  letter_spacing = "-0.015em"
+end
+
+rule ".title-switcher"
+  gap = "calc(5px * var(--ui-scale))"
+  min_height = "calc(30px * var(--ui-scale))"
+  flex = "0 1 auto"
+  min_width = "0"
+  max_width = "100%"
+  padding = "0 var(--sp-2) 0 var(--sp-1)"
+  margin_left = "calc(var(--sp-1) * -1)"
+  text_align = "left"
+  overflow = "hidden"
+end
+
+rule ".title-switcher .topic-title"
+  min_width = "0"
+  flex = "0 1 auto"
+  overflow = "hidden"
+  text_overflow = "ellipsis"
+  white_space = "nowrap"
+end
+
+rule "#swarm-v3-badges"
+  flex_shrink = "0"
+end
+
+rule ".goal-inline-btn"
+  display = "none"
+  min_height = "calc(24px * var(--ui-scale))"
+  padding = "0 var(--sp-1)"
+  font_weight = "400"
+  max_width = "48ch"
+  justify_content = "flex-start"
+  flex = "0 1 auto"
+end
+
+rule ".goal-inline-btn:hover"
+  color = "var(--ink-fg)"
+end
+
+rule ".lineage-bar"
+  padding = "calc(2px * var(--ui-scale)) 0"
+end
+
+rule ".breadcrumb-strip, .child-swarm-chip-wrap"
+  gap = "var(--sp-1)"
+end
+
+rule ".crumb-btn"
+  min_height = "calc(24px * var(--ui-scale))"
+  padding = "0 calc(6px * var(--ui-scale))"
+  color = "var(--info-fg)"
+end
+
+rule ".crumb-current"
+  padding = "0 calc(2px * var(--ui-scale))"
+end
+
+rule ".tree-toggle"
+  min_width = "calc(22px * var(--ui-scale))"
+  min_height = "calc(22px * var(--ui-scale))"
+  padding = "0"
+end
+
+rule ".tree-branch-mark"
+  width = "calc(16px * var(--ui-scale))"
+end
+
+rule ".detached-bar"
+  padding_top = "calc(2px * var(--ui-scale))"
+end
+
+rule ".detached-bar.is-remote"
+  color = "var(--info-fg)"
+end
+
+rule ".swarm-host-badge"
+  flex_shrink = "0"
+  max_width = "calc(200px * var(--ui-scale))"
+  overflow = "hidden"
+  text_overflow = "ellipsis"
+  white_space = "nowrap"
+end
+
+rule ".swarm-host-badge.is-local, .switcher-host-pill.is-local"
+  background = "var(--surface-card)"
+  border_color = "var(--line)"
+  color = "var(--ink-muted)"
+end
+
+rule ".switcher-host-pill"
+  margin_left = "0"
+  max_width = "calc(120px * var(--ui-scale))"
+  overflow = "hidden"
+  text_overflow = "ellipsis"
+  white_space = "nowrap"
+  flex_shrink = "0"
+end
+
+rule ".switcher-sync-note"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  white_space = "nowrap"
+  flex_shrink = "0"
+end
+
+rule ".popover-anchor"
+  position = "relative"
+  max_width = "100%"
+end
+
+rule ".popover"
+  position = "absolute"
+  top = "calc(100% + var(--sp-1))"
+  right = "0"
+  z_index = "50"
+  min_width = "calc(196px * var(--ui-scale))"
+  max_width = "min(calc(340px * var(--ui-scale)), calc(100vw - 24px))"
+  box_shadow = "0 10px 28px color-mix(in srgb, #000 24%, transparent)"
+  padding = "var(--sp-1)"
+end
+
+rule "#swarm-switcher-popover, #sw-tokens-popover"
+  left = "0"
+  right = "auto"
+end
+
+rule "#freshness-popover"
+  min_width = "calc(236px * var(--ui-scale))"
+  padding = "var(--sp-3)"
+  max_height = "80vh"
+  display = "flex"
+  flex_direction = "column"
+  overflow = "hidden"
+end
+
+rule "#freshness-popover.hidden"
+  display = "none"
+end
+
+rule "#freshness-popover.has-mesh"
+  width = "min(calc(376px * var(--ui-scale)), calc(100vw - 24px))"
+end
+
+rule ".popover-foot"
+  margin_top = "var(--sp-2)"
+  padding_top = "var(--sp-2)"
+  display = "flex"
+  align_items = "center"
+  justify_content = "flex-end"
+  flex_shrink = "0"
+end
+
+rule ".mesh-section"
+  margin_top = "var(--sp-2)"
+  padding_top = "var(--sp-2)"
+  min_height = "0"
+  flex = "0 1 auto"
+  overflow = "hidden"
+  gap = "var(--sp-2)"
+end
+
+rule ".mesh-summary"
+  gap = "calc(6px * var(--ui-scale))"
+end
+
+rule ".mesh-self-tag"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  color = "var(--ink-muted)"
+  white_space = "nowrap"
+  overflow = "hidden"
+  text_overflow = "ellipsis"
+  max_width = "48%"
+end
+
+rule ".mesh-summary-caps, .mesh-peer-meta"
+  gap = "4px"
+end
+
+rule ".mesh-cap-line"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  color = "var(--ink-muted)"
+  line_height = "1.3"
+end
+
+rule ".mesh-proto-line"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  color = "var(--ink-muted)"
+  opacity = "0.78"
+  line_height = "1.25"
+end
+
+rule ".mesh-policy-seg"
+  display = "grid"
+  grid_template_columns = "repeat(4, minmax(0, 1fr))"
+  gap = "2px"
+  padding = "2px"
+  border_radius = "var(--radius-md)"
+  background = "color-mix(in srgb, var(--surface-bg) 78%, var(--surface-content))"
+  border = "1px solid var(--line)"
+end
+
+rule ".mesh-pol-btn"
+  padding = "calc(3px * var(--ui-scale)) calc(4px * var(--ui-scale))"
+  border_radius = "var(--radius-sm)"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  font_weight = "600"
+  border = "1px solid transparent"
+  background = "transparent"
+  color = "var(--ink-muted)"
+  cursor = "pointer"
+  text_align = "center"
+  transition = "background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease"
+end
+
+rule ".mesh-pol-btn:hover"
+  color = "var(--ink-fg)"
+end
+
+rule ".mesh-pol-btn.active"
+  background = "color-mix(in srgb, var(--plasma-slider-hue) 18%, var(--surface-card))"
+  border_color = "color-mix(in srgb, var(--plasma-slider-hue) 52%, transparent)"
+  color = "var(--ink-fg)"
+end
+
+rule ".mesh-alert"
+  padding = "6px var(--sp-2)"
+  border_left = "3px solid var(--warn-hue)"
+  background = "var(--warn-tint)"
+  color = "var(--warn-fg)"
+  line_height = "1.35"
+  word_break = "break-word"
+  flex_shrink = "0"
+end
+
+rule ".mesh-peers-list"
+  flex = "0 1 auto"
+  min_height = "0"
+  max_height = "none"
+  padding_right = "2px"
+  gap = "calc(7px * var(--ui-scale))"
+end
+
+rule ".mesh-peer-row"
+  background = "var(--surface-content)"
+  border = "1px solid var(--line-card)"
+  padding = "6px var(--sp-2)"
+  gap = "5px"
+end
+
+rule ".mesh-peer-row.is-crown-card"
+  token mesh_crown_hue = "var(--plasma-slider-hue)"
+  position = "relative"
+  padding = "0"
+  gap = "0"
+  border_radius = "var(--radius-md)"
+  border = "1px solid color-mix(in srgb, var(--ink-fg) 10%, var(--line-card))"
+  background = "color-mix(in srgb, var(--surface-content) 88%, var(--surface-bg))"
+  overflow = "hidden"
+  transition = "border-color 0.14s ease, background-color 0.14s ease"
+end
+
+rule ".mesh-peer-row.is-crown-card:hover"
+  border_color = "color-mix(in srgb, var(--mesh-crown-hue) 44%, var(--line-card))"
+end
+
+rule ".mesh-peer-row.is-degraded"
+  token mesh_crown_hue = "var(--stripe-warn)"
+  border_color = "var(--warn-border)"
+  background = "var(--surface-content)"
+end
+
+rule ".mesh-peer-row.is-auth-err"
+  token mesh_crown_hue = "var(--stripe-err)"
+  border_color = "var(--err-border)"
+  background = "var(--surface-content)"
+end
+
+rule ".mesh-slot-crown"
+  display = "grid"
+  grid_template_columns = "repeat(16, minmax(0, 1fr))"
+  gap = "2px"
+  padding = "2.5px 3px"
+  background = "color-mix(in srgb, var(--surface-bg) 82%, transparent)"
+  border_bottom = "1px solid color-mix(in srgb, var(--ink-fg) 8%, transparent)"
+end
+
+rule ".mesh-slot-pip"
+  position = "relative"
+  height = "calc(3.5px * var(--ui-scale))"
+  border_radius = "1.5px"
+  background = "color-mix(in srgb, var(--ink-fg) 10%, transparent)"
+  overflow = "hidden"
+end
+
+rule ".mesh-slot-pip.is-busy"
+  background = "var(--mesh-crown-hue)"
+  box_shadow = "0 0 5px color-mix(in srgb, var(--mesh-crown-hue) 48%, transparent)"
+end
+
+rule ".mesh-slot-pip.is-warn"
+  background = "var(--stripe-warn)"
+end
+
+rule ".mesh-slot-pip.is-down"
+  background = "var(--stripe-err)"
+  opacity = "0.72"
+end
+
+rule ".mesh-slot-crown[data-progress-style=\"studio\"] .mesh-slot-pip.is-busy"
+  background = "linear-gradient(90deg, color-mix(in srgb, var(--mesh-crown-hue) 78%, var(--surface-bg)), var(--mesh-crown-hue))"
+end
+
+rule ".mesh-slot-crown[data-progress-style=\"pulse\"] .mesh-slot-pip.is-busy"
+  border_radius = "999px"
+  background = "color-mix(in srgb, var(--mesh-crown-hue) 34%, transparent)"
+  border = "1px solid var(--mesh-crown-hue)"
+end
+
+rule ".mesh-slot-crown[data-progress-style=\"hatch\"] .mesh-slot-pip.is-busy"
+  background = "repeating-linear-gradient(-45deg, var(--mesh-crown-hue) 0 2.5px, color-mix(in srgb, var(--mesh-crown-hue) 45%, var(--surface-bg)) 2.5px 5px)"
+end
+
+rule ".mesh-slot-crown[data-progress-style=\"equalizer\"] .mesh-slot-pip"
+  height = "calc(7px * var(--ui-scale))"
+  border_radius = "1px"
+  background = "linear-gradient( to top, color-mix(in srgb, var(--ink-fg) 11%, transparent) 0 1.5px, transparent 1.5px 2.5px, color-mix(in srgb, var(--ink-fg) 11%, transparent) 2.5px 4px, transparent 4px 5px, color-mix(in srgb, var(--ink-fg) 11%, transparent) 5px 6.5px, transparent 6.5px )"
+end
+
+rule ".mesh-slot-crown[data-progress-style=\"equalizer\"] .mesh-slot-pip.is-busy"
+  background = "linear-gradient( to top, var(--mesh-crown-hue) 0 1.5px, transparent 1.5px 2.5px, var(--mesh-crown-hue) 2.5px 4px, transparent 4px 5px, var(--mesh-crown-hue) 5px 6.5px, transparent 6.5px )"
+end
+
+rule ".mesh-slot-crown[data-progress-style=\"equalizer\"] .mesh-slot-pip.is-warn"
+  background = "linear-gradient( to top, var(--stripe-warn) 0 1.5px, transparent 1.5px 2.5px, var(--stripe-warn) 2.5px 4px, transparent 4px 5px, color-mix(in srgb, var(--ink-fg) 11%, transparent) 5px 6.5px, transparent 6.5px )"
+end
+
+rule ".mesh-slot-crown[data-progress-style=\"equalizer\"] .mesh-slot-pip.is-down"
+  background = "linear-gradient( to top, var(--stripe-err) 0 1.5px, transparent 1.5px 2.5px, var(--stripe-err) 2.5px 4px, transparent 4px 5px, var(--stripe-err) 5px 6.5px, transparent 6.5px )"
+  opacity = "0.75"
+end
+
+rule ".mesh-slot-crown[data-progress-style=\"charge\"] .mesh-slot-pip.is-busy"
+  background = "linear-gradient( 90deg, var(--mesh-crown-hue) 0 calc(50% - 0.5px), color-mix(in srgb, var(--mesh-crown-hue) 22%, transparent) calc(50% - 0.5px) calc(50% + 0.5px), var(--mesh-crown-hue) calc(50% + 0.5px) 100% )"
+  border = "1px solid color-mix(in srgb, var(--mesh-crown-hue) 62%, transparent)"
+end
+
+rule ".mesh-card-body"
+  position = "relative"
+  display = "flex"
+  flex_direction = "column"
+  gap = "calc(4px * var(--ui-scale))"
+  padding = "calc(7px * var(--ui-scale)) calc(10px * var(--ui-scale)) calc(7px * var(--ui-scale)) calc(13px * var(--ui-scale))"
+end
+
+rule ".mesh-card-edge"
+  position = "absolute"
+  left = "0"
+  top = "0"
+  bottom = "0"
+  width = "3px"
+  background = "var(--mesh-crown-hue)"
+end
+
+rule ".mesh-peer-row.is-crown-card.is-idle .mesh-card-edge"
+  opacity = "0.55"
+end
+
+rule ".mesh-heat-wash"
+  position = "absolute"
+  left = "0"
+  top = "0"
+  bottom = "0"
+  pointer_events = "none"
+  background = "linear-gradient(90deg, color-mix(in srgb, var(--mesh-crown-hue) 18%, transparent), transparent 92%)"
+  opacity = "var(--plasma-mist-opacity)"
+end
+
+rule ".mesh-peer-row.is-crown-card .mesh-peer-top, .mesh-peer-row.is-crown-card .mesh-peer-meta, .mesh-peer-row.is-crown-card .mesh-peer-inelig"
+  position = "relative"
+  z_index = "1"
+end
+
+rule ".mesh-peer-row.is-crown-card .mesh-peer-meta"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  flex_wrap = "nowrap"
+  gap = "var(--sp-2)"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+end
+
+rule ".mesh-peer-slots"
+  color = "var(--ink-fg)"
+  font_weight = "600"
+  white_space = "nowrap"
+end
+
+rule ".mesh-peer-spec"
+  color = "var(--ink-muted)"
+  white_space = "nowrap"
+  overflow = "hidden"
+  text_overflow = "ellipsis"
+end
+
+rule ".mesh-peer-inelig"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  color = "var(--warn-fg)"
+  white_space = "nowrap"
+  overflow = "hidden"
+  text_overflow = "ellipsis"
+end
+
+rule ".mesh-peer-state.tone-info"
+  color = "var(--info-fg)"
+end
+
+rule ".mesh-peer-name"
+  flex = "1 1 auto"
+end
+
+rule ".runs-popover, #swarm-switcher-popover"
+  width = "min(440px, calc(100vw - 16px))"
+  max_width = "calc(100vw - 16px)"
+  max_height = "min(82vh, 760px)"
+  padding = "0"
+  overflow = "hidden"
+  display = "flex"
+  flex_direction = "column"
+end
+
+rule "#swarm-switcher-popover"
+  width = "min(calc(440px * var(--ui-scale)), calc(100vw - 16px))"
+  max_height = "min(84vh, calc(760px * var(--ui-scale)))"
+end
+
+rule ".switcher-triage-bar"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "var(--sp-2)"
+  min_height = "calc(30px * var(--ui-scale))"
+  padding = "calc(5px * var(--ui-scale)) calc(10px * var(--ui-scale))"
+  background = "var(--surface-content)"
+  border_bottom = "1px solid var(--line)"
+  flex = "0 0 auto"
+end
+
+rule ".switcher-chips"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "var(--sp-1)"
+  flex_wrap = "wrap"
+  min_width = "0"
+end
+
+rule ".filter-chip"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "var(--sp-1)"
+  min_height = "calc(22px * var(--ui-scale))"
+  padding = "calc(2px * var(--ui-scale)) var(--sp-2)"
+  border_radius = "999px"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  font_weight = "600"
+  color = "var(--ink-muted)"
+  background = "transparent"
+  border = "1px solid transparent"
+  cursor = "pointer"
+  white_space = "nowrap"
+end
+
+rule ".filter-chip:hover"
+  color = "var(--ink-fg)"
+  background = "color-mix(in srgb, var(--surface-secondary) 70%, transparent)"
+end
+
+rule ".filter-chip.active"
+  background = "var(--info-tint)"
+  color = "var(--info-fg)"
+  border_color = "var(--info-border)"
+end
+
+rule ".filter-chip.is-archived, .filter-chip[data-switcher-filter=\"archived\"]"
+  color = "var(--ink-muted)"
+  border_style = "dashed"
+  border_color = "color-mix(in srgb, var(--line) 85%, transparent)"
+end
+
+rule ".filter-chip.is-archived:hover, .filter-chip[data-switcher-filter=\"archived\"]:hover"
+  color = "var(--ink-fg)"
+  border_color = "var(--line)"
+  background = "color-mix(in srgb, var(--surface-secondary) 70%, transparent)"
+end
+
+rule ".filter-chip.is-archived.active, .filter-chip[data-switcher-filter=\"archived\"].active"
+  background = "var(--surface-secondary)"
+  color = "var(--ink-fg)"
+  border_style = "solid"
+  border_color = "color-mix(in srgb, var(--ink-muted) 55%, var(--line))"
+end
+
+rule ".chip-issue-dot"
+  color = "#ef4444"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  line_height = "1"
+end
+
+rule ".switcher-fleet-agents"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  font_weight = "600"
+  color = "var(--info-fg)"
+  white_space = "nowrap"
+  flex_shrink = "0"
+end
+
+rule ".tokens-popover"
+  width = "min(calc(312px * var(--ui-scale)), calc(100vw - 24px))"
+  padding = "var(--sp-3)"
+end
+
+rule ".legend-popover"
+  top = "auto"
+  bottom = "calc(52px * var(--ui-scale))"
+  right = "var(--sp-4)"
+  min_width = "calc(176px * var(--ui-scale))"
+  padding = "var(--sp-2) var(--sp-3)"
+end
+
+rule ".popover-head"
+  padding = "calc(2px * var(--ui-scale)) var(--sp-2) var(--sp-2)"
+  border_bottom = "1px solid var(--line)"
+end
+
+rule ".popover-body"
+  gap = "var(--sp-1)"
+end
+
+rule ".menu-popover"
+  min_width = "calc(232px * var(--ui-scale))"
+  gap = "calc(2px * var(--ui-scale))"
+end
+
+rule ".menu-prefs-group"
+  margin_top = "var(--sp-1)"
+  padding = "var(--sp-2) var(--sp-2) calc(6px * var(--ui-scale))"
+end
+
+rule ".menu-prefs-label"
+  line_height = "1.2"
+end
+
+rule ".menu-prefs-group .seg-btn"
+  flex = "1 1 auto"
+  white_space = "nowrap"
+end
+
+rule ".menu-prefs-head"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "var(--sp-2)"
+end
+
+rule ".prefs-slider-value"
+  min_height = "calc(22px * var(--ui-scale))"
+  padding = "0 calc(6px * var(--ui-scale))"
+  border = "1px solid transparent"
+  border_radius = "var(--radius-sm)"
+  background = "transparent"
+  color = "var(--ink-muted)"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  font_weight = "600"
+  line_height = "1"
+  cursor = "pointer"
+  transition = "color 120ms ease, background 120ms ease, border-color 120ms ease"
+end
+
+rule ".prefs-slider-value:hover, .prefs-slider-value:focus-visible"
+  color = "var(--ink-fg)"
+  background = "var(--surface-secondary)"
+  border_color = "var(--line)"
+end
+
+rule ".prefs-slider-value.is-custom"
+  color = "var(--plasma-slider-hue)"
+  background = "color-mix(in srgb, var(--plasma-slider-hue) 12%, transparent)"
+  border_color = "color-mix(in srgb, var(--plasma-slider-hue) 38%, var(--line))"
+end
+
+rule ".prefs-slider-wrap"
+  position = "relative"
+  display = "flex"
+  align_items = "center"
+  height = "calc(24px * var(--ui-scale))"
+end
+
+rule ".prefs-slider-wrap::before"
+  content = "\"\""
+  position = "absolute"
+  left = "calc(44.44% - 0.5px)"
+  top = "50%"
+  width = "1px"
+  height = "calc(10px * var(--ui-scale))"
+  transform = "translateY(-50%)"
+  background = "color-mix(in srgb, var(--ink-muted) 52%, transparent)"
+  pointer_events = "none"
+end
+
+rule ".prefs-slider"
+  webkit_appearance = "none"
+  appearance = "none"
+  position = "relative"
+  z_index = "1"
+  width = "100%"
+  height = "calc(4px * var(--ui-scale))"
+  margin = "0"
+  border_radius = "var(--radius-pill)"
+  background = "linear-gradient( to right, var(--plasma-slider-hue) 0%, var(--plasma-slider-hue) var(--slider-pct), color-mix(in srgb, var(--line) 92%, var(--surface-secondary)) var(--slider-pct), color-mix(in srgb, var(--line) 92%, var(--surface-secondary)) 100% )"
+  outline = "none"
+  cursor = "pointer"
+end
+
+rule ".prefs-slider::-webkit-slider-thumb"
+  webkit_appearance = "none"
+  appearance = "none"
+  width = "calc(14px * var(--ui-scale))"
+  height = "calc(14px * var(--ui-scale))"
+  border_radius = "50%"
+  background = "var(--ink-fg)"
+  border = "2px solid var(--plasma-slider-hue)"
+  box_shadow = "0 0 8px color-mix(in srgb, var(--plasma-slider-hue) 55%, transparent)"
+  cursor = "pointer"
+  transition = "transform 100ms ease, box-shadow 120ms ease"
+end
+
+rule ".prefs-slider:hover::-webkit-slider-thumb, .prefs-slider:focus-visible::-webkit-slider-thumb"
+  transform = "scale(1.14)"
+  box_shadow = "0 0 11px color-mix(in srgb, var(--plasma-slider-hue) 78%, transparent)"
+end
+
+rule ".prefs-slider::-moz-range-thumb"
+  width = "calc(14px * var(--ui-scale))"
+  height = "calc(14px * var(--ui-scale))"
+  border_radius = "50%"
+  background = "var(--ink-fg)"
+  border = "2px solid var(--plasma-slider-hue)"
+  box_shadow = "0 0 8px color-mix(in srgb, var(--plasma-slider-hue) 55%, transparent)"
+  cursor = "pointer"
+  transition = "transform 100ms ease, box-shadow 120ms ease"
+end
+
+rule ".menu-item"
+  justify_content = "flex-start"
+  min_height = "calc(32px * var(--ui-scale))"
+  padding = "0 var(--sp-2)"
+end
+
+rule ".menu-item.danger"
+  color = "var(--err-fg)"
+end
+
+rule ".menu-item.danger:hover:not(:disabled)"
+  background = "var(--err-tint)"
+end
+end

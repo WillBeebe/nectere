@@ -1,0 +1,332 @@
+fari 4
+export stylesheet base_peers
+
+# Workspace peers dropdown
+
+rule ".peers-popover-anchor"
+  position = "relative"
+  display = "inline-flex"
+  align_items = "center"
+end
+
+rule ".peers-chip"
+  border = "1px solid var(--info-border)"
+  background = "var(--info-tint)"
+  color = "var(--info-fg)"
+  padding = "2px var(--sp-2)"
+end
+
+rule ".peers-chip.active"
+  background = "var(--accent-subtle)"
+  border_color = "var(--accent-primary)"
+end
+
+rule ".peers-chip:focus-visible, .peers-select:focus-visible, .peers-input:focus-visible, .peers-tab-btn:focus-visible"
+  outline = "2px solid var(--accent-primary)"
+  outline_offset = "1px"
+end
+
+rule ".peers-drawer"
+  gap = "0"
+  max_height = "80vh"
+  overflow = "hidden"
+end
+
+rule ".peers-drawer.hidden"
+  display = "none"
+end
+
+rule ".peers-popover"
+  position = "absolute"
+  top = "calc(100% + 6px)"
+  right = "0"
+  left = "auto"
+  z_index = "60"
+  width = "min(calc(410px * var(--ui-scale)), calc(100vw - 20px))"
+  max_height = "min(76vh, calc(620px * var(--ui-scale)))"
+  padding = "0"
+  display = "flex"
+  flex_direction = "column"
+  overflow = "hidden"
+  border_radius = "var(--radius-lg)"
+  border = "1px solid var(--line-card)"
+  background = "color-mix(in srgb, var(--surface-card) 96%, var(--surface-bg))"
+  box_shadow = "0 16px 42px color-mix(in srgb, #000 42%, transparent)"
+end
+
+rule ".peers-hub-top"
+  display = "flex"
+  flex_direction = "column"
+  gap = "var(--sp-2)"
+  padding = "calc(10px * var(--ui-scale)) var(--sp-3)"
+  border_bottom = "1px solid var(--line)"
+  background = "color-mix(in srgb, var(--surface-content) 88%, var(--surface-card))"
+  flex_shrink = "0"
+end
+
+rule ".peers-drawer-head"
+  margin_bottom = "0"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "var(--sp-2)"
+end
+
+rule ".peers-drawer-title-wrap"
+  display = "flex"
+  align_items = "center"
+  gap = "calc(6px * var(--ui-scale))"
+  min_width = "0"
+  flex = "1 1 auto"
+end
+
+rule ".peers-hub-repo"
+  font_size = "calc(var(--text-sm) * var(--ui-scale))"
+  font_weight = "600"
+  color = "var(--ink-fg)"
+  white_space = "nowrap"
+  overflow = "hidden"
+  text_overflow = "ellipsis"
+end
+
+rule ".peers-hub-status"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  flex_shrink = "0"
+end
+
+rule ".peers-head-icon"
+  width = "calc(24px * var(--ui-scale))"
+  height = "calc(24px * var(--ui-scale))"
+  padding = "0"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+end
+
+rule ".peers-tabs"
+  display = "grid"
+  grid_template_columns = "repeat(3, minmax(0, 1fr))"
+  gap = "2px"
+  padding = "2px"
+  border_radius = "var(--radius-md)"
+  background = "color-mix(in srgb, var(--surface-bg) 78%, var(--surface-content))"
+  border = "1px solid var(--line)"
+end
+
+rule ".peers-tab-btn"
+  padding = "calc(4px * var(--ui-scale)) calc(6px * var(--ui-scale))"
+  border_radius = "var(--radius-sm)"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  font_weight = "600"
+  border = "1px solid transparent"
+  background = "transparent"
+  color = "var(--ink-muted)"
+  cursor = "pointer"
+  white_space = "nowrap"
+  text_align = "center"
+  transition = "background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease"
+end
+
+rule ".peers-tab-btn:hover"
+  color = "var(--ink-fg)"
+end
+
+rule ".peers-tab-btn.active"
+  background = "color-mix(in srgb, var(--accent-primary) 18%, var(--surface-card))"
+  border_color = "color-mix(in srgb, var(--accent-primary) 48%, transparent)"
+  color = "var(--ink-fg)"
+end
+
+rule ".peers-ov-banner"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "var(--sp-2)"
+  padding = "calc(6px * var(--ui-scale)) var(--sp-3)"
+  background = "var(--warn-tint)"
+  border_bottom = "1px solid var(--warn-border)"
+  color = "var(--warn-fg)"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  flex_shrink = "0"
+end
+
+rule ".peers-ov-banner.hidden"
+  display = "none"
+end
+
+rule ".peers-ov-text"
+  min_width = "0"
+  overflow = "hidden"
+  text_overflow = "ellipsis"
+  white_space = "nowrap"
+end
+
+rule ".peers-drawer-body"
+  display = "flex"
+  flex_direction = "column"
+  flex = "1 1 auto"
+  min_height = "0"
+  overflow_y = "auto"
+  padding = "calc(10px * var(--ui-scale))"
+  gap = "var(--sp-2)"
+end
+
+rule ".peers-drawer-body.hidden"
+  display = "none"
+end
+
+rule ".peers-list"
+  display = "flex"
+  flex_direction = "column"
+  gap = "calc(7px * var(--ui-scale))"
+end
+
+rule ".peer-card"
+  position = "relative"
+  border = "1px solid color-mix(in srgb, var(--ink-fg) 10%, var(--line-card))"
+  border_radius = "var(--radius-md)"
+  background = "color-mix(in srgb, var(--surface-content) 86%, var(--surface-bg))"
+  padding = "0"
+  overflow = "hidden"
+  transition = "border-color 0.12s ease, background-color 0.12s ease"
+end
+
+rule ".peer-card:hover"
+  border_color = "color-mix(in srgb, var(--ink-fg) 24%, var(--line-card))"
+  background = "color-mix(in srgb, var(--surface-secondary) 48%, var(--surface-content))"
+end
+
+rule ".peer-card-edge"
+  position = "absolute"
+  left = "0"
+  top = "0"
+  bottom = "0"
+  width = "3px"
+  background = "var(--stripe-active)"
+end
+
+rule ".peer-card.is-swarm .peer-card-edge"
+  background = "var(--stripe-active)"
+end
+
+rule ".peer-card.is-solo .peer-card-edge"
+  background = "var(--stripe-warn)"
+end
+
+rule ".peer-card.is-remote .peer-card-edge"
+  background = "var(--stripe-sealed)"
+end
+
+rule ".peer-card-inner"
+  display = "flex"
+  flex_direction = "column"
+  gap = "calc(5px * var(--ui-scale))"
+  padding = "calc(8px * var(--ui-scale)) calc(10px * var(--ui-scale)) calc(8px * var(--ui-scale)) calc(13px * var(--ui-scale))"
+end
+
+rule ".peer-card-title"
+  font_size = "calc(var(--text-sm) * var(--ui-scale))"
+end
+
+rule ".peer-card-foot"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "var(--sp-2)"
+  min_width = "0"
+end
+
+rule ".peer-card-meta"
+  min_width = "0"
+  overflow = "hidden"
+  text_overflow = "ellipsis"
+  white_space = "nowrap"
+end
+
+rule ".peer-card-right"
+  color = "var(--ink-muted)"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  flex_shrink = "0"
+end
+
+rule ".peer-act-btn"
+  padding = "calc(2px * var(--ui-scale)) calc(8px * var(--ui-scale))"
+  border = "1px solid var(--line)"
+  background = "color-mix(in srgb, var(--surface-secondary) 58%, var(--surface-card))"
+end
+
+rule ".peer-card-goal"
+  color = "var(--ink-secondary)"
+  line_height = "1.4"
+end
+
+rule ".peers-feed"
+  display = "flex"
+  flex_direction = "column"
+  max_height = "none"
+  padding_right = "2px"
+  gap = "0"
+end
+
+rule ".peers-overlap-item"
+  background = "var(--warn-tint)"
+  border = "1px solid var(--warn-border)"
+  padding = "var(--sp-2)"
+end
+
+rule ".peers-event"
+  background = "transparent"
+  border = "none"
+  border_radius = "0"
+  border_bottom = "1px solid color-mix(in srgb, var(--line) 70%, transparent)"
+  padding = "calc(8px * var(--ui-scale)) calc(4px * var(--ui-scale))"
+  gap = "calc(4px * var(--ui-scale))"
+end
+
+rule ".peers-event:last-child"
+  border_bottom = "none"
+end
+
+rule ".peers-event-left"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "calc(6px * var(--ui-scale))"
+  min_width = "0"
+  overflow = "hidden"
+end
+
+rule ".peers-event-sender"
+  font_weight = "600"
+  color = "var(--ink-fg)"
+  overflow = "hidden"
+  text_overflow = "ellipsis"
+  white_space = "nowrap"
+end
+
+rule ".peers-composer"
+  display = "flex"
+  flex_direction = "column"
+  gap = "var(--sp-2)"
+  padding = "var(--sp-3)"
+  background = "var(--surface-card)"
+end
+
+rule ".peers-composer.hidden"
+  display = "none"
+end
+
+rule ".peers-select, .peers-input"
+  padding = "5px var(--sp-2)"
+end
+
+rule ".peers-select"
+  max_width = "100%"
+  flex = "1 1 130px"
+end
+
+rule ".peers-select-intent"
+  flex = "0 1 130px"
+end
+
+rule ".peers-input-paths"
+  flex = "1 1 120px"
+end
+end

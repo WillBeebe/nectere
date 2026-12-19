@@ -1,0 +1,70 @@
+fari 4
+export stylesheet base_tones
+
+# Shared semantic tones, interactions, and scrollbars
+
+rule ".freshness-btn.is-err, .mesh-badge.is-err, .btn-danger-soft"
+  background = "var(--err-tint)"
+  border_color = "var(--err-border)"
+  color = "var(--err-fg)"
+end
+
+rule ".btn-danger-soft:hover:not(:disabled)"
+  background = "color-mix(in srgb, var(--err-hue) 20%, var(--surface-card))"
+end
+
+rule ".mesh-badge.is-warn, .peers-chip.has-overlap"
+  background = "var(--warn-tint)"
+  border_color = "var(--warn-border)"
+  color = "var(--warn-fg)"
+end
+
+rule ".mesh-badge.is-ok, .btn-ok-soft"
+  background = "var(--ok-tint)"
+  border_color = "var(--ok-border)"
+  color = "var(--ok-fg)"
+end
+
+rule ".btn-ok-soft:hover:not(:disabled)"
+  background = "color-mix(in srgb, var(--ok-hue) 20%, var(--surface-card))"
+end
+
+rule ".inline-banner.err, .mesh-alert.err"
+  border_left_color = "var(--err-hue)"
+  background = "var(--err-tint)"
+  color = "var(--err-fg)"
+end
+
+rule ".inline-banner.warn, .inspector-callout.warn"
+  border_left_color = "var(--warn-hue)"
+  background = "var(--warn-tint)"
+  color = "var(--warn-fg)"
+end
+
+rule ".compact-search:focus, .title-switcher:hover, .menu-item:hover:not(:disabled), .q-opt:hover:not(:disabled), .flat-row:hover"
+  background = "var(--surface-secondary)"
+end
+
+rule ".btn-ghost:hover:not(:disabled), .gc-btn:hover"
+  background = "var(--surface-secondary)"
+  color = "var(--ink-fg)"
+end
+
+rule ".crumb-btn:hover, .tree-toggle:hover, .token-chip:hover, .path-chip:hover"
+  background = "var(--surface-muted)"
+  color = "var(--ink-fg)"
+end
+
+rule ".flat-list, .members-list, .inspector-body, .events-list, .runs-list, #swarm-switcher-list, .mesh-peers-list, .peers-feed, .output-pre"
+  overflow_y = "auto"
+end
+
+rule ".graph-viewport"
+  overflow = "auto"
+end
+
+rule ".graph-viewport, .flat-list, .members-list, .inspector-body, .events-list, .runs-list, #swarm-switcher-list, .mesh-peers-list, .peers-feed, .output-pre"
+  scrollbar_width = "thin"
+  scrollbar_color = "var(--line) transparent"
+end
+end

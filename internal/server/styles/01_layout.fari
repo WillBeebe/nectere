@@ -1,0 +1,216 @@
+fari 4
+export stylesheet base_layout
+
+# Shared layout, typography, and surface traits
+
+rule "main, #swarm-workspace, .tab-panel.active, .subtab-panel.active, .workspace-split, .workspace-main, .graph-surface"
+  display = "flex"
+  flex_direction = "column"
+  flex = "1 1 0"
+  min_height = "0"
+end
+
+rule ".graph-viewport"
+  flex = "1 1 0"
+  min_height = "0"
+  overflow = "auto"
+end
+
+rule ".inspector-body, .events-list"
+  flex = "1 1 auto"
+  min_height = "0"
+end
+
+rule ".app, .topic-header, .field, .mesh-section, .mesh-summary, .mesh-peers-list, .mesh-peer-row, .legend-popover, .popover-body, .menu-popover, .menu-prefs-group, .empty-hero, .blocker-region, .blocker-card, .q-fieldset, .q-list, .goal-expanded, .inspector-surface, .flat-row-main, .members-list, .member-summary-main, .member-drawer, .runs-list, .modal-content, .toast-region, .peers-drawer, .peers-drawer-body, .peers-list, .peers-overlap-list, .peers-feed, .peer-card, .peers-section, .peers-overlap-item, .peers-event, .peers-composer"
+  display = "flex"
+  flex_direction = "column"
+end
+
+rule ".topbar, .topic-header-top, .mesh-peer-top, .popover-head, .blocker-head, .inspector-head, .flat-row, .board-head, .member-summary, .switcher-card-top, .event-head, .peer-card-head, .toast, .control-row, .lineage-bar, .inline-banner, .inspector-callout, .q-foot, .mesh-summary-head, .member-actions-row"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "var(--sp-2)"
+end
+
+rule ".topic-title-wrap, .header-actions, .detached-bar, .blocker-head-main, .member-top-line, .flat-row-lead, .flat-row-right, .disclosure-summary, .blocker-controls, .peers-composer-row, .peer-card-title-row, .board-head-left, .summary-meta, .mesh-summary-caps, .mesh-peer-meta, .peers-event-head, .loading-state, .empty-actions, .breadcrumb-strip, .switcher-card-left"
+  display = "flex"
+  align_items = "center"
+end
+
+rule ".segmented, .freshness-btn, .mesh-badge, button, .title-switcher, .popover-anchor, .mesh-summary-title, .mesh-peer-name, .banner-actions, .q-pager-meta, .q-dots, .q-dot, .q-indicator, .q-foot-nav, .inspector-callout-actions, .graph-controls, .leg-item, .pill, .peers-drawer-head-actions, .child-swarm-chip-wrap, .glyph-slot, .tree-branch-mark"
+  display = "inline-flex"
+  align_items = "center"
+end
+
+rule ".glyph, .status-dot, .leg-line, .leg-hex, .disclosure-summary::before, .disclosure-link"
+  display = "inline-block"
+end
+
+rule ".glyph-slot, button, .empty-actions, .loading-state, .q-dot, .q-indicator, .tree-branch-mark"
+  justify_content = "center"
+end
+
+rule ".control-row, .lineage-bar, .inline-banner, .inspector-callout, .q-foot, .mesh-summary-head, .member-actions-row, .blocker-controls, .peers-composer-row, .empty-actions, .breadcrumb-strip, .child-swarm-chip-wrap, .popover-foot, .mesh-summary-caps, .mesh-peer-meta, .summary-meta, .path-chips, .board-head-left, .peers-drawer-title-wrap, .peers-event-head, .token-totals"
+  flex_wrap = "wrap"
+end
+
+rule ".workspace-split, .workspace-main, .field, .topic-header-top, .mesh-peer-top, .topic-title-wrap, .topic-title, .title-switcher, .breadcrumb-strip, .popover-anchor, .mesh-peer-name, .blocker-head-main, .member-top-line, .q-fieldset, .q-opt-text, .summary-meta, .inspector-surface, .inspector-title, .inspector-callout-msg, .peers-input-text, .path-chips, .flat-row-lead, .flat-row-main, .member-summary-main, .board-head-left, .member-toggle, .peers-drawer-title-wrap, .peer-card-title-row, .peers-input-paths, .switcher-card-left, .switcher-card-info"
+  min_width = "0"
+end
+
+rule ".glyph, .glyph-slot, .status-dot, .segmented, .switcher-caret, .tree-toggle, .tree-branch-mark, .header-actions, .mesh-peer-id, .mesh-peer-state, .q-pager-meta, .q-indicator, .q-num, .sheet-handle, .inspector-head, .inspector-callout-actions, .flat-row-right, .peers-drawer-head-actions, .dag-svg"
+  flex_shrink = "0"
+end
+
+rule ".topic-title, .goal-inline-btn, .mesh-peer-label, .inspector-title, .token-td-name, .goal-caption, .flat-row-title, .flat-row-sub, .member-name, .member-sub-line, .path-chip, .peers-drawer-meta, .peer-card-title, .switcher-card-title, .switcher-card-sub"
+  overflow = "hidden"
+  text_overflow = "ellipsis"
+  white_space = "nowrap"
+end
+
+rule ".flat-list"
+  flex = "1 1 0"
+  min_height = "180px"
+  border_top = "1px solid var(--line)"
+end
+
+rule ".members-list"
+  flex = "1 1 0"
+  min_height = "180px"
+  gap = "var(--sp-2)"
+end
+
+rule ".flat-row"
+  min_height = "calc(44px * var(--ui-scale))"
+end
+
+rule ".freshness-btn, .btn-sm, .btn-icon, .compact-search, .blocker-controls input[type=\"text\"], .member-toggle, .model-select, .peers-select, .peers-input"
+  min_height = "calc(28px * var(--ui-scale))"
+end
+
+rule ".app, .topic-input, .menu-prefs-group .segmented, .menu-item, .q-opt, .q-other-input, .q-free-input, .goal-caption, .graph-surface, .graph-viewport"
+  width = "100%"
+end
+
+rule "body, .muted-text, .topic-title, .empty-title, .empty-hint, .q-fieldset, .q-prompt, .inspector-title, .modal-title"
+  margin = "0"
+end
+
+rule ".mesh-section, .loading-state, .empty-hero, .empty-actions, .blocker-region, .blocker-card, .blocker-controls, .detached-bar, .topic-title-wrap, .flat-row-lead, .member-drawer, .disclosure-summary, .modal-actions, .toast-region, .peers-list, .peers-overlap-list, .peers-feed, .peers-composer, .peers-composer-row, .peers-drawer-title-wrap, .peers-drawer-head, .peer-card-title-row, .popover-foot"
+  gap = "var(--sp-2)"
+end
+
+rule ".freshness-btn, .mesh-summary, .mesh-summary-title, .mesh-peers-list, .mesh-peer-name, .legend-popover, .menu-prefs-group, .blocker-head-main, .member-top-line, .q-fieldset, .q-foot-nav, .goal-expanded, .summary-meta, .flat-row-right, .board-head-left"
+  gap = "calc(6px * var(--ui-scale))"
+end
+
+rule ".field, .header-actions, .banner-actions, .inspector-callout-actions, .peer-card, .peers-section, .peers-overlap-item, .peers-event, .peers-event-head, .peers-drawer-head-actions"
+  gap = "var(--sp-1)"
+end
+
+rule ".node-sub, .node-token, .node-model-text, .dock-task-model-text, .subswarm-badge-text, .dock-depth-text, .node-footer-tok, .node-footer-meta, .dock-depth, .dock-sub, .dock-folded-label, .dock-task-tok, .dock-stat, .dock-hdr-tok, .dock-hdr-dur, .dock-task-meta"
+  font_variant_numeric = "tabular-nums"
+end
+
+rule ".topic-header, .details-drawer, .blocker-region, .inline-banner, .subtabs, .goal-caption, .goal-expanded, .control-row, .topbar, .disclosure-section, .disclosure-summary"
+  flex = "0 0 auto"
+end
+
+rule ".freshness-btn, .mesh-badge, button, .compact-search, label, .switcher-caret, .goal-inline-btn, .breadcrumb-strip, .crumb-btn, .crumb-current, .crumb-sep, .tree-toggle, .tree-branch-mark, .mesh-summary-head, .mesh-alert, .mesh-peer-label, .mesh-peer-id, .mesh-peer-state, .legend-popover, .popover-head, .menu-prefs-label, .empty-hint, .inline-banner, .q-pager-meta, .q-dot, .q-hint, .q-opt, .q-num, .q-other-input, .q-free-input, .blocker-detail, .blocker-controls input[type=\"text\"], .blocker-validation, .goal-caption, .goal-expanded, .summary-meta, .token-chip, .token-totals, .token-table, .inspector-callout, .kv-grid, .path-chip, .sub-heading, .output-pre, .graph-empty, .gc-btn, .list-group-label, .flat-row-sub, .flat-row-right, .pill, .board-author, .board-time, .member-role, .member-sub-line, .model-select, .disclosure-summary, .disclosure-link, .event-row, .event-detail, .toast, .peers-chip, .peers-drawer-meta, .peer-card-meta, .peers-none-inline, .peer-card-goal, .peers-section-label, .peers-event-head, .peers-event-body, .peers-select, .peers-input, .count-tag"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+end
+
+rule "body, .btn-icon, select, input[type=\"text\"], input[type=\"search\"], textarea, .blocker-head, .q-prompt, .flat-row-title, .member-name, .modal-body, .inspector-title"
+  font_size = "var(--text-base)"
+end
+
+rule ".seg-btn, .freshness-btn, .mesh-badge, label, .switcher-caret, .goal-inline-btn, .breadcrumb-strip, .crumb-sep, .tree-toggle, .tree-branch-mark, .btn-ghost, .mesh-peer-id, .legend-popover, .popover-head, .menu-prefs-label, .loading-state, .empty-hint, .q-pager-meta, .q-dot, .q-hint, .q-num, .subtab, .count-tag, .goal-caption, .goal-constraints, .summary-meta, .token-chip, .token-th, .inspector-callout.info-bypassed, .kv-k, .sub-heading, .graph-empty, .gc-btn, .list-group-label, .flat-row-sub, .flat-row-right, .pill, .board-time, .member-role, .member-sub-line, .disclosure-summary, .event-detail, .modal-body, .peer-card-meta, .peers-none-inline, .peers-section-label"
+  color = "var(--ink-muted)"
+end
+
+rule ".title-switcher, .mesh-summary-head, .mesh-peer-label, .crumb-current, .blocker-head, .q-prompt, .q-opt, .kv-v, .toast, .peer-card-title, .peers-event-sender, .peers-select, .peers-input, .modal-dialog, select, input[type=\"text\"], input[type=\"search\"], textarea"
+  color = "var(--ink-fg)"
+end
+
+rule ".seg-btn, .btn-link, .menu-item, .q-opt, .subtab, .goal-caption, .member-toggle"
+  border = "none"
+end
+
+rule ".seg-btn, .freshness-btn, .btn-ghost, .btn-link, .compact-search, .title-switcher, .goal-inline-btn, .tree-toggle, .menu-item, .q-opt, .q-indicator, .subtab, .goal-caption, .gc-btn, .member-toggle"
+  background = "transparent"
+end
+
+rule ".freshness-btn"
+  background = "var(--surface-content)"
+end
+
+rule ".segmented, .mesh-badge, .btn-secondary, select, input[type=\"text\"], input[type=\"search\"], textarea, .crumb-btn, .inline-banner, .token-chip, .path-chip, .pill"
+  background = "var(--surface-secondary)"
+end
+
+rule ".popover, .q-dot, .q-list, .q-other-input, .q-free-input, .blocker-controls input[type=\"text\"], .inspector-surface, .dock-stack-layer, .dock-card-bg, .dock-task .dock-task-bg, .dock-task.is-dense .dock-task-bg, .model-select, .modal-dialog, .toast, .peer-card, .peers-select, .peers-input"
+  background = "var(--surface-card)"
+end
+
+rule ".mesh-badge, .btn-secondary, select, input[type=\"text\"], input[type=\"search\"], textarea, .popover, .q-dot, .q-list, .modal-dialog, .toast, .peers-event, .peers-select, .peers-input"
+  border = "1px solid var(--line)"
+end
+
+rule ".mesh-section, .popover-foot, .menu-prefs-group, .token-table, .disclosure-section, .details-drawer"
+  border_top = "1px solid var(--line)"
+end
+
+rule ".segmented, button, select, input[type=\"text\"], input[type=\"search\"], textarea, .compact-search, .title-switcher, .mesh-alert, .mesh-peer-row, .inline-banner, .blocker-card, .q-list, .inspector-callout, .output-pre, .graph-controls, .peers-overlap-item, .peers-event, .peers-select, .peers-input"
+  border_radius = "var(--radius-sm)"
+end
+
+rule ".seg-btn, .crumb-btn, .tree-toggle, .menu-item, .path-chip, .gc-btn"
+  border_radius = "calc(4px * var(--ui-scale))"
+end
+
+rule ".popover, .graph-surface, .modal-dialog, .toast, .peer-card"
+  border_radius = "var(--radius-md)"
+end
+
+rule ".status-dot, .freshness-btn, .mesh-badge, .q-dot, .q-dot-pip, .q-indicator.radio, .q-indicator.radio .q-ind-mark, .token-chip, .sheet-handle, .pill, .peers-chip"
+  border_radius = "var(--radius-pill)"
+end
+
+rule ".seg-btn, button, label, .crumb-current, .mesh-badge, .mesh-peer-label, .mesh-peer-state, .popover-head, .menu-prefs-label, .empty-title, .blocker-head, .q-num, .token-th, .sub-heading, .list-group-label, .board-author, .mention, .member-name, .event-head, .modal-title, .peer-card-title, .peers-section-label, .node-footer-tok, .dock-hdr-tok, .node-host-text, .dock-task-tok.is-host, .dock-title, .dock-drawer-title, .dock-task-title, .subswarm-badge-text, .dock-depth-text, .node-title"
+  font_weight = "600"
+end
+
+rule ".q-prompt, .subtab, .gc-btn, .dock-stat, .flat-row-title, .pill, .disclosure-summary, .disclosure-link, .g-node[data-bucket=\"pending\"] .node-title, .g-node[data-bucket=\"superseded\"] .node-title"
+  font_weight = "550"
+end
+
+rule ".freshness-btn, .crumb-btn, .menu-item, .q-pager-meta, .summary-text, .token-chip, .path-chip, .count-tag, .node-token, .node-model-text, .dock-task-model-text, .node-footer-meta, .dock-hdr-dur, .dock-task-meta, .dock-depth, .edge-label-text, .peers-chip"
+  font_weight = "500"
+end
+
+rule ".q-opt-wrap:last-child, .event-row:last-child"
+  border_bottom = "none"
+end
+
+rule ".flat-row, .q-opt-wrap, .event-row"
+  border_bottom = "1px solid var(--line)"
+end
+
+rule ".freshness-btn, button, .g-node, .g-node .node-hop, .g-node .node-subswarm-badge, .dock-single, .dock-drawer-hdr, .dock-folded-hdr, .dock-folded-row, .dock-task, .dock-hop, .flat-row, .run-picker-item, .disclosure-summary, .disclosure-link"
+  cursor = "pointer"
+end
+
+rule ".freshness-btn, .q-opt-text, .subtab, .board-time, .member-role, .pill, .peers-chip"
+  white_space = "nowrap"
+end
+
+rule ".svg-sprite, .edge-label-group, .g-node .node-echo, .g-node .node-token, .g-node .node-model-pill, .node-wit-pips, .dock-depth-pill, .toast-region"
+  pointer_events = "none"
+end
+
+rule ".inline-banner, .goal-expanded, .blocker-detail, .peers-event-body, .event-detail, .modal-body"
+  white_space = "pre-wrap"
+  word_break = "break-word"
+end
+end
