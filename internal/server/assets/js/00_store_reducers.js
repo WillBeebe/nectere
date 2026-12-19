@@ -72,6 +72,7 @@
       ...prevSum,
       title: sw?.title ?? fallbackPatch?.title ?? prevSum.title,
       status: sw?.status ?? fallbackPatch?.status ?? prevSum.status,
+      ...(sw?.archived !== undefined ? { archived: Boolean(sw.archived) } : (fallbackPatch?.archived !== undefined ? { archived: Boolean(fallbackPatch.archived) } : {})),
       board_seq: fallbackPatch?.board_seq ?? sw?.board_seq ?? prevSum.board_seq,
       member_count: hasMembers ? counts.memberCount : prevSum.member_count,
       ...(hasMembers ? { active_members: counts.activeMembers, working_members: counts.workingMembers } : {}),
@@ -190,6 +191,7 @@
         return syncSwarmSummaryFromDetail(state, sid, null, rawBbCount, {
           title: patch.title ?? prevActive?.title,
           status: patch.status ?? prevActive?.status,
+          archived: patch.archived ?? prevActive?.archived,
           board_seq: delta.board_seq ?? patch.board_seq ?? prevActive?.board_seq,
         }, counts);
       }

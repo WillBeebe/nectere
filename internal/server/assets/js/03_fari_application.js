@@ -15,15 +15,23 @@
       if (!machine.acceptsEvent(key) || typeof effects[key] !== 'function') fail('effect handler');
     }
     const handlers = Object.assign(Object.create(null), effects);
-    let active = true, stagedScope, observedScope, controller = null, running = false, pending = null, surface;
+    let active = true, stagedScope, observedScope, validSignature = null, controller = null, running = false, pending = null, surface;
     const report = error => { if (active && options.onError) options.onError(error); };
-    function snapshot() {
+    function readData() {
       const data = options.read();
       if (!data || typeof data.scope !== 'string') fail('scope');
       changeScope(data.scope);
       machine.validateState(data.state);
-      project(data.model);
       return data;
+    }
+    function validateModel(model) {
+      if (typeof project.validate === 'function') {
+        const snap = project.validate(model, validSignature);
+        validSignature = snap.signature;
+        return snap;
+      }
+      project(model);
+      return model;
     }
     function changeScope(scope) {
       if (scope === observedScope) return;
@@ -33,14 +41,17 @@
       if (controller) controller.abort();
       controller = new AbortController();
     }
+    function stageData(data, retry = true) {
+      const snap = validateModel(data.model);
+      if (!surface.stage(snap)) return false;
+      stagedScope = data.scope;
+      if (retry) pump();
+      return true;
+    }
     function refresh(retry = true) {
       if (!active) return false;
       try {
-        const data = snapshot();
-        if (!surface.stage(data.model)) return false;
-        stagedScope = data.scope;
-        if (retry) pump();
-        return true;
+        return stageData(readData(), retry);
       } catch (error) { report(error); return false; }
     }
     function current(job) {
@@ -68,8 +79,8 @@
     function intent(action) {
       if (!active) return;
       try {
-        const data = snapshot();
-        if (data.scope !== stagedScope) { refresh(); return; }
+        const data = readData();
+        if (data.scope !== stagedScope) { stageData(data, true); return; }
         const next = machine.update(data.state, action);
         options.commit(next, action);
         if (!active) return;
@@ -83,11 +94,12 @@
       } catch (error) { report(error); }
     }
     // Preflight before mounting, so a broken initial adapter cannot erase the host.
-    const initial = snapshot();
+    const initial = readData();
+    const initialSnap = validateModel(initial.model);
     surface = project.mount(host, {
       focusFallback:options.focusFallback, onIntent:intent, onError:report
     });
-    surface.stage(initial.model);
+    surface.stage(initialSnap);
     stagedScope = initial.scope;
     return {
       refresh:() => refresh(),

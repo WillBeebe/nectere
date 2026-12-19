@@ -319,6 +319,23 @@ func TestModelTaperV2_EmpiricalKVCacheLearning(t *testing.T) {
 	)
 	wantTrue(t, evNext.cachePreserved && !evNext.isSingleJump && !evNext.breakEven.BlockedByCacheBust && evNext.target.Enum == synthCodeAlphaHigh,
 		"learned preserved pair skips bust penalty and single-jump: %+v", evNext)
+	wantTrue(t, !evNext.cacheCold && evNext.fariAdvice.State.CacheState == "warm",
+		"warm preserved pair must not be classified as cold in Fari advice: %+v", evNext.fariAdvice.State)
+
+	// Cold preserved pair still reports CacheState="cold" when cache is actually cold.
+	evColdPreserved := h.mgr.dynamicModel.evaluateSwitchCache(
+		h.ctx, polSJ, taperTaskKey{swarmID: f.id, taskName: "t_pres"}, 1,
+		TaperRungRequest{CurrentEnum: synthCodeAlphaXHigh, Role: RoleWorker, Models: models, Now: time.Now().UTC()},
+		ModelExpCategoryThinkingEffort, "alpha",
+		synthCodeAlphaXHigh, "", "alpha-xhigh",
+		TaperRungDecision{Enum: synthCodeAlphaHigh, Alias: "alpha-high", CostRank: 3},
+		4, 0,
+		&lsclient.TokenUsage{LastCallContextTokens: 200_000, LastCallCacheReadTokens: 0, LastCallInputTokens: 200_000, ModelCalls: 2},
+		lsclient.TokenUsage{ThinkingTokens: 100, ModelCalls: 2},
+		2, 1, 0, models, false, false, true,
+	)
+	wantTrue(t, evColdPreserved.cacheCold && evColdPreserved.cachePreserved && evColdPreserved.fariAdvice.State.CacheState == "cold",
+		"cold preserved pair reports cold Fari CacheState: %+v", evColdPreserved.fariAdvice.State)
 
 	// 2. Busted case: callDelta==1 with 0 cache read, 100k uncached input -> preserved=false.
 	w2 := spawnExactTaperable(f, tls, RoleWorker, "w2", "alpha-xhigh", synthCodeAlphaXHigh)

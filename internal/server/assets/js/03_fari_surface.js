@@ -4,6 +4,7 @@
   // Fari HTML dashboard-v1. Only the generated public plan supplies instructions.
   // This host never parses HTML or interprets application data as code.
   const N = (root.__nectere = root.__nectere || {});
+  const prepared = new WeakSet();
   const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
   const plain = x => x && typeof x === 'object' &&
     (Object.getPrototypeOf(x) === Object.prototype || Object.getPrototypeOf(x) === null);
@@ -355,40 +356,93 @@
           const key = path(child, z);
           check(z.startsWith(y + '.') && key.type[0] === 'ascii');
           const body = block(w, child, depth + 1, parent);
+          const rootWindow = x.startsWith('m.') && !x.includes('.', 2) ? x.slice(2) : null;
           return (env, f, out) => {
-            const seen = new Set();
             const rows = items.read(env);
+            if (!rows.length) return;
+            const seen = new Set();
             // Depend on the entire surrounding model, except the window itself.
             // This is deliberately conservative for parent and root references.
-            const context = f.rows && JSON.stringify(env.m, (_, value) => value === rows ? null : value);
+            const context = f.rows && (f.context ??= rootWindow
+              ? JSON.stringify({...env.m, [rootWindow]: null})
+              : JSON.stringify(env.m, (_, value) => value === rows ? null : value));
+            const rebind = (node, state) => {
+              let next = node;
+              if (node.binding) {
+                const slot = f.bindings.length;
+                check(slot < 64 && !f.keys.has(node.binding.key), 'bindings');
+                f.keys.add(node.binding.key);
+                if (node.binding.slot === slot) {
+                  f.bindings.push(node.binding);
+                } else {
+                  const binding = {slot, key: node.binding.key, intent: node.binding.intent};
+                  const nextSlot = String(slot);
+                  state.delta += nextSlot.length - node.attrs['data-fari-slot'].length;
+                  f.bindings.push(binding);
+                  next = {id: node.id, tag: node.tag, attrs: {...node.attrs, 'data-fari-slot': nextSlot},
+                    children: node.children, binding};
+                }
+              }
+              if (node.children?.length) {
+                let kids = null;
+                for (let i = 0; i < node.children.length; i++) {
+                  const c = node.children[i];
+                  const rc = rebind(c, state);
+                  if (rc !== c) {
+                    if (!kids) kids = node.children.slice();
+                    kids[i] = rc;
+                  }
+                }
+                if (kids) {
+                  next = next === node
+                    ? {id: node.id, tag: node.tag, attrs: node.attrs, children: kids}
+                    : {...next, children: kids};
+                }
+              }
+              return next;
+            };
             for (const item of rows) {
               const local = {...env, [y]: item};
               const k = key.read(local);
               check(k.length > 0 && k.length <= 96 && k[0] !== '@' && !seen.has(k), 'key');
               seen.add(k);
               const fingerprint = f.rows && JSON.stringify(item);
-              const slot = f.bindings.length;
+              const startSlot = f.bindings.length;
               const previous = f.previous?.get(k);
-              if (previous && previous.context === context && previous.fingerprint === fingerprint && previous.slot === slot) {
+              if (previous && previous.context === context && previous.fingerprint === fingerprint) {
                 // Only the immediately preceding committed frame is retained.
                 // Rows belong to this mount, so reuse its node and bindings
-                // directly instead of serializing and reparsing every button.
-                const row = previous.row;
-                const restore = node => {
-                  if (node.binding) {
-                    check(f.bindings.length < 64 && !f.keys.has(node.binding.key), 'bindings');
-                    f.keys.add(node.binding.key);
-                    f.bindings.push(node.binding);
+                // directly, cloning only the binding path when a slot shifts.
+                let row = previous.row;
+                let rowSize = previous.size;
+                let cached = previous;
+                if (previous.hasBinding) {
+                  if (previous.slot === startSlot) {
+                    const restore = node => {
+                      if (node.binding) {
+                        check(f.bindings.length < 64 && !f.keys.has(node.binding.key), 'bindings');
+                        f.keys.add(node.binding.key);
+                        f.bindings.push(node.binding);
+                      }
+                      if (node.children) for (const c of node.children) restore(c);
+                    };
+                    restore(row);
+                  } else {
+                    const state = {delta: 0};
+                    row = rebind(row, state);
+                    rowSize += state.delta;
+                    if (row !== previous.row) {
+                      cached = {context, fingerprint, slot: startSlot, row,
+                        size: rowSize, elements: previous.elements, hasBinding: true};
+                    }
                   }
-                  if (node.children) node.children.forEach(restore);
-                };
-                restore(row);
+                }
                 f.elements += previous.elements;
-                f.size += previous.size;
+                f.size += rowSize;
                 check(f.elements <= 80, 'elements');
                 check(f.size <= 262144, 'output size');
                 out.push(row);
-                f.rows.set(k, previous);
+                f.rows.set(k, cached);
                 continue;
               }
               const start = out.length;
@@ -396,8 +450,8 @@
               body(local, f, out, k);
               check(out.length === start + 1, 'iteration');
               out[start].id = k;
-              if (f.rows) f.rows.set(k, {context, fingerprint, slot, row:out[start],
-                size:f.size - size, elements:f.elements - elements});
+              if (f.rows) f.rows.set(k, {context, fingerprint, slot: startSlot, row: out[start],
+                size: f.size - size, elements: f.elements - elements, hasBinding: f.bindings.length > startSlot});
             }
           };
         }
@@ -446,14 +500,17 @@
     }
     const make = block(plan.body, new Map([['m', input]]), 1, '');
     function prepare(model) {
+      if (prepared.has(model)) return model;
       const m = validate(input, model, {left: 8192});
       const signature = JSON.stringify(m);
       check(bytes(signature) <= 262144, 'model size');
-      return {m, signature};
+      const snap = {m, signature};
+      prepared.add(snap);
+      return snap;
     }
     function render({m}, previous) {
       const f = {size:0, elements:0, keys:new Set(), bindings:[], nodes:[], previous,
-        rows:previous ? new Map() : null};
+        rows:previous ? new Map() : null, context:undefined};
       make({m}, f, f.nodes);
       check(f.size <= 262144 && bytes(JSON.stringify(f.bindings)) <= 98304, 'output size');
       return {nodes: f.nodes, bindings: f.bindings, rows:f.rows};
@@ -468,6 +525,11 @@
       const {nodes, bindings} = render(prepare(model));
       return {nodes, bindings};
     };
+    project.validate = (model, knownSignature) => {
+      const snap = prepare(model);
+      if (snap.signature !== knownSignature) render(snap);
+      return snap;
+    };
     project.machine = machine;
     project.mount = (host, options = {}) => mountProgram(host, compiled, options);
     return project;
@@ -479,6 +541,11 @@
     return compiled.machine;
   }
 
+  function bindSubtree(node, bindings) {
+    if (node.binding) bindings.set(node.el, node.binding);
+    if (node.children) for (const child of node.children) bindSubtree(child, bindings);
+  }
+
   // Reconcile within each parent. Never derive a command from DOM attributes:
   // event slots in the markup are only a consistency check for the current frame.
   function update(parent, prev, next, bindings) {
@@ -488,8 +555,8 @@
       const prior = byID.get(n.id);
       const old = prior?.tag === n.tag ? prior : null;
       if (old) byID.delete(n.id);
-      if (old === n && n.children?.length === 0) {
-        if (n.binding) bindings.set(n.el, n.binding);
+      if (old === n) {
+        bindSubtree(n, bindings);
       } else if (n.tag === '#text') {
         n.el = old?.el || document.createTextNode(n.value);
         if (old && old.value !== n.value) n.el.nodeValue = n.value;

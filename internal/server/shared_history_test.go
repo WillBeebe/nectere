@@ -279,7 +279,7 @@ for (const [id, cls] of [
   ['swarm-host-badge', 'pill pill-host swarm-host-badge hidden'], ['swarm-v3-badges', 'meta-row hidden'],
   ['sw-ov-goal-wide', 'hidden'], ['sw-ov-goal', 'hidden'], ['swarm-hero-actions', 'header-actions'],
   ['btn-swarm-peek-coord', 'btn-ghost btn-sm hidden'], ['btn-swarm-peek-origin', 'btn-ghost btn-sm hidden'],
-  ['menu-swarm-prune', 'menu-item hidden'], ['menu-swarm-finish', 'menu-item hidden'],
+  ['menu-swarm-archive', 'menu-item hidden'], ['menu-swarm-prune', 'menu-item hidden'], ['menu-swarm-finish', 'menu-item hidden'],
   ['swarm-lineage-bar', 'lineage-bar hidden'], ['swarm-breadcrumb', 'breadcrumb-strip'], ['btn-prune-branch', 'hidden'],
   ['swarm-detached-bar', 'detached-bar hidden'], ['swarm-detached-text', 'muted-text'], ['btn-follow-chat-inline', 'btn-link'],
   ['swarm-details-drawer', 'details-drawer hidden'], ['swarm-blockers', 'blocker-region hidden'],
@@ -373,8 +373,7 @@ C.renderSwarmSwitcherList();
 const listHtml = domIds['swarm-switcher-list'].innerHTML;
 assert(listHtml.includes('hub-host') && listHtml.includes('edge-host'), 'dropdown shows machine badges: ' + listHtml);
 assert(domIds['swarm-switcher-bar'].innerHTML.includes('Local 1'), 'dropdown shows Local filter chip when remote runs exist');
-assert(listHtml.includes('data-archive-swarm="swm-local"'), 'local run keeps archive button');
-assert(!listHtml.includes('data-archive-swarm="swm-remote"'), 'remote run hides archive button');
+assert(!listHtml.includes('data-archive-swarm') && !listHtml.includes('switcher-archive-btn'), 'switcher dropdown omits inline archive buttons');
 
 // 2. Filter dropdown by machine name.
 const inp = domIds['switcher-filter-text'];
@@ -388,6 +387,7 @@ inp.value = '';
 // 3. View local run: conversation links enabled.
 C.renderSwarm(true);
 assert(!domIds['btn-swarm-peek-coord'].classList.contains('hidden'), 'local run shows Coordinator button');
+assert(!domIds['menu-swarm-archive'].classList.contains('hidden') && domIds['menu-swarm-archive'].textContent === 'Archive swarm', 'local run shows Archive swarm menu item');
 const localCoord = lastGraphModel.nodes.find((n) => n.kind === 'coordinator');
 const localTask = lastGraphModel.nodes.find((n) => n.kind === 'task');
 assert(localCoord && localCoord.convId === 'conv-local-coord' && localCoord.openChatOnSelect === true, 'local coordinator node opens chat');
@@ -405,6 +405,7 @@ if (N.store) {
 C.renderSwarm(true);
 assert(domIds['btn-swarm-peek-coord'].classList.contains('hidden'), 'remote run hides Coordinator button');
 assert(domIds['btn-swarm-peek-origin'].classList.contains('hidden'), 'remote run hides Originating button');
+assert(domIds['menu-swarm-archive'].classList.contains('hidden'), 'remote run hides Archive swarm menu item');
 assert(domIds['menu-swarm-finish'].classList.contains('hidden'), 'remote run hides Complete swarm menu item');
 assert(!domIds['swarm-host-badge'].classList.contains('hidden') && domIds['swarm-host-badge'].textContent.includes('hub-host'), 'header shows remote machine badge');
 assert(!domIds['swarm-detached-bar'].classList.contains('hidden') && domIds['swarm-detached-text'].textContent.includes('hub-host'), 'detached banner shows origin machine');

@@ -24,7 +24,8 @@ assert(calls[0].intent.generation === '9' && calls[0].meta.slot === 1, 'updated 
 labels = 0;
 model.segments.reverse();
 live.stage(model); flush();
-assert(labels === 6, 'changed binding slots recompute');
+assert(labels === 2, 'reordered rows reuse cached projections across slot shifts');
+assert(host.children[1].children[2].getAttribute('data-fari-slot') === '2', 'reordered row slot attribute updated');
 host.children[1].children[2].click();
 assert(calls[1].intent.generation === '9' && calls[1].meta.slot === 2, 'reordered intent');
 labels = 0;

@@ -462,7 +462,7 @@
       if (isActionableAttnSel(a)) attnParts.push(`${a.id}:${a.revision}:${a.decision_state}:${a.member_name || ''}:${a.kind || ''}`);
     }
     return [
-      sw.swarm_id, sw.status || '', sw.title || '', sw.created_at || '', sw.board_seq || 0, sw.outcome?.view_token || '',
+      sw.swarm_id, sw.status || '', sw.archived ? 1 : 0, sw.title || '', sw.created_at || '', sw.board_seq || 0, sw.outcome?.view_token || '',
       sw.is_remote ? 1 : 0, sw.origin_host || '', sw.origin_host_kind || '', sw.history_source || '', sw.synced_at || '',
       sw.coordinator_conversation_id || '', sw.goal_store_mode || '', sw.consensus_mode || '', sw.epoch_height || 0,
       sw.protocol_version || 0, sw.state_root || '', sw.permission_policy || '', sw.default_witness_strategy || '',

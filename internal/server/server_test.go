@@ -208,7 +208,7 @@ func TestServer_EmbeddedUIDistilledContracts(t *testing.T) {
 		"<title>Nectere — nectere</title>", `id="example-graph"`, `id="btn-swarm-peek-coord"`, `id="btn-swarm-peek-origin"`, `id="btn-swarm-team"`,
 		`id="subtab-overview" class="subtab-panel active"`, `id="plan-detail"`, `id="swarm-graph-box"`,
 		`id="freshness-btn"`, `id="swarm-loading"`, `id="swarm-blockers"`, `id="swarm-title"`, `id="btn-swarm-switcher"`,
-		`id="swarm-lineage-bar"`, `id="swarm-breadcrumb"`, `id="btn-prune-branch"`, `id="menu-swarm-prune"`,
+		`id="swarm-lineage-bar"`, `id="swarm-breadcrumb"`, `id="btn-prune-branch"`, `id="menu-swarm-archive"`, `id="menu-swarm-prune"`,
 		`id="confirm-dialog"`, `id="graph-live-region"`, `id="toast-region"`,
 		`data-pref-icon-pack="elements"`, `data-pref-icon-pack="physics"`, `data-pref-icon-pack="text"`,
 		`id="fari-style_picker"`, `id="swarm-switcher-bar"`,
@@ -240,7 +240,6 @@ func TestServer_EmbeddedUIDistilledContracts(t *testing.T) {
 		".node-model-sheen", ".node-model-symbol", ".node-model-orbit",
 		".runs-popover,#swarm-switcher-popover", "width:min(440px,calc(100vw - 16px));", "max-height:min(82vh,760px);",
 		".switcher-triage-bar", ".filter-chip", ".switcher-fleet-agents", ".switcher-card-top", ".run-picker-item.is-err",
-		"@media (hover:none),(pointer:coarse)", ".run-picker-item:not(.is-archived) .switcher-archive-btn",
 		".style-breakout", ".style-studio", ".style-pulse", ".style-equalizer", ".style-hatch", ".style-charge",
 		".stripe-ok", ".stripe-active", ".stripe-warn", ".stripe-err", ".stripe-sealed", ".stripe-muted",
 		".inspector-meta-grid", ".dock-prog-bar", ".dock-prog-seg", ".dock-prog-rail", ".dock-prog-ball", ".dock-task-accent",
@@ -292,8 +291,14 @@ func TestServer_EmbeddedUIDistilledContracts(t *testing.T) {
 		"computeEffectiveProgress", "isGhostStatus", "apiSkipTask", "apiCancelTask", "apiHoldTask", "apiResumeTask", "apiArchiveSwarm",
 		"Skip task", "Also bypass downstream", "Skip as superseded", "Cancel &amp; release leases",
 		"sw-orphan-hint-banner", "Signed receipt", "Superseded by", "Bypassed by",
-		"data-cancel-stack", "data-archive-swarm", "Archived (",
+		"data-cancel-stack", "menu-swarm-archive", "Archive swarm", "Unarchive swarm", "Archived (",
 	)
+	if strings.Contains(stylesCSS, ".switcher-archive-btn") {
+		t.Errorf("styles.css still contains removed .switcher-archive-btn")
+	}
+	if strings.Contains(appJS, "switcher-archive-btn") || strings.Contains(appJS, "data-archive-swarm") {
+		t.Errorf("app.js still contains removed switcher inline archive button")
+	}
 	assertUnauth(t, h, ts.URL, http.MethodGet, "/api/prefs", nil)
 	for _, step := range [][3]string{
 		{http.MethodGet, "", mcp.ModelIconPackElements}, {http.MethodPost, `{"model_icon_pack":"physics"}`, mcp.ModelIconPackPhysics},
@@ -1270,7 +1275,7 @@ runAsync(async () => {
   N.swarm.renderDetailInspector();
   assert(!bodyEl.innerHTML.includes('<img src=x onerror=alert(1)>') && !bodyEl.innerHTML.includes('<script>'), 'ghost reason & receipt actor strictly escaped');
 
-  // 4. Mission Sheet dropdown: effective counts, ×N cancelled folding, hover Archive button + Archived (N) chip
+  // 4. Mission Sheet dropdown: effective counts, ×N cancelled folding, no inline Archive button, Archived (N) chip
   installDirectApi();
   N.state.swarms = [
     {
@@ -1302,22 +1307,46 @@ runAsync(async () => {
   assert(!listEl.innerHTML.includes('data-switch-swarm="swm-c2"'), 'second click folds ×3 cancelled stack back');
 
   const flushTicks = async () => { for (let i = 0; i < 4; i++) await Promise.resolve(); };
-  // Hover Archive button calls N.api.archiveSwarm and moves swarm to Archived (2)
-  const archBtn = listEl.querySelector('[data-archive-swarm="swm-done"]');
-  assert(Boolean(archBtn), 'Archive button rendered on switcher card');
-  archBtn.click();
-  await flushTicks();
-  assert(apiCalls.at(-1)?.fn === 'archiveSwarm' && apiCalls.at(-1)?.id === 'swm-done' && apiCalls.at(-1)?.archived === true, 'Archive button calls N.api.archiveSwarm(id, true)');
-  assert(barEl.innerHTML.includes('Archived (2)') && !listEl.innerHTML.includes('Clean Release'), 'archiving updates Archived (2) chip and hides card from All');
+  // Switcher cards must not render inline Archive/Unarchive buttons (moved to More menu #menu-swarm-archive)
+  assert(!listEl.innerHTML.includes('data-archive-swarm') && !listEl.innerHTML.includes('switcher-archive-btn'), 'switcher cards omit inline Archive button');
 
-  // Switch to Archived (2) chip and verify Unarchive fallback to postJson
+  // Bind More menu click and verify archiving/unarchiving active local swarm via #menu-swarm-archive
+  globalThis.addEventListener ??= noop;
+  globalThis.removeEventListener ??= noop;
+  let popoversClosed = 0;
+  N.ui.closeAllPopovers = () => { popoversClosed += 1; };
+  N.swarm.bindEvents();
+  const doneSwarm = {
+    swarm_id: 'swm-done', title: 'Clean Release', status: 'completed', archived: false,
+    updated_at: '2026-12-11T08:00:00Z', task_order: [], tasks: {}, members: {},
+  };
+  if (N.store) {
+    N.store.dispatch(N.actions.swarmSelected('swm-done'));
+    N.store.dispatch(N.actions.swarmDetailLoaded(doneSwarm, [], { activate: true }));
+  } else {
+    N.state.selectedSwarmId = 'swm-done';
+    N.state.activeSwarm = doneSwarm;
+  }
+  N.swarm.renderChrome();
+  const menuArchBtn = domIds['menu-swarm-archive'];
+  assert(Boolean(menuArchBtn) && !menuArchBtn.classList.contains('hidden') && menuArchBtn.textContent === 'Archive swarm', 'More menu shows Archive swarm for active local swarm');
+  menuArchBtn.dispatchClick();
+  await flushTicks();
+  assert(popoversClosed === 1, 'clicking Archive swarm closes popover menu');
+  assert(apiCalls.at(-1)?.fn === 'archiveSwarm' && apiCalls.at(-1)?.id === 'swm-done' && apiCalls.at(-1)?.archived === true, 'Archive menu item calls N.api.archiveSwarm(id, true)');
+  assert(barEl.innerHTML.includes('Archived (2)') && !listEl.innerHTML.includes('Clean Release'), 'archiving updates Archived (2) chip and hides card from All');
+  assert(menuArchBtn.textContent === 'Unarchive swarm', 'More menu flips to Unarchive swarm after archiving');
+  assert(toasts.at(-1)?.opts?.undoLabel === 'Undo' && typeof toasts.at(-1)?.opts?.onUndo === 'function', 'archive toast exposes Undo action');
+
+  // Switch to Archived (2) chip (still no inline Unarchive button) and verify Unarchive fallback to postJson via More menu
   barEl.querySelector('[data-switcher-filter="archived"]').click();
-  assert(listEl.innerHTML.includes('Old Archived Run') && listEl.innerHTML.includes('Clean Release') && listEl.innerHTML.includes('Unarchive'), 'Archived chip displays archived swarms with Unarchive action');
+  assert(listEl.innerHTML.includes('Old Archived Run') && listEl.innerHTML.includes('Clean Release'), 'Archived chip displays archived swarms');
+  assert(!listEl.innerHTML.includes('data-archive-swarm') && !listEl.innerHTML.includes('switcher-archive-btn'), 'Archived chip omits inline Unarchive button');
   removeDirectApi();
-  listEl.querySelector('[data-archive-swarm="swm-done"]').click();
+  menuArchBtn.dispatchClick();
   await flushTicks();
   assert(postCalls.at(-1)?.url === '/api/swarms/swm-done/archive?view=ui' && postCalls.at(-1)?.body?.archived === false, 'Unarchive falls back to postJson({ archived: false })');
-  assert(barEl.innerHTML.includes('Archived (1)'), 'Unarchiving decrements Archived (1)');
+  assert(barEl.innerHTML.includes('Archived (1)') && menuArchBtn.textContent === 'Archive swarm', 'Unarchiving decrements Archived (1) and restores Archive swarm label');
 });
 `
 	runJSHarness(t, "board_dag_surgery",
@@ -1463,7 +1492,7 @@ for (const id of [
   'swarm-loading', 'swarm-empty', 'swarm-workspace', 'swarm-hero-header', 'swarm-hero-actions',
   'swarm-detached-bar', 'swarm-blockers', 'swarm-details-drawer', 'swarm-lineage-bar', 'swarm-breadcrumb',
   'swarm-v3-badges', 'swarm-title', 'btn-swarm-switcher', 'swarm-switcher-text', 'swarm-switcher-popover',
-  'swarm-switcher-bar', 'swarm-switcher-list', 'swarm-status-glyph', 'menu-swarm-finish',
+  'swarm-switcher-bar', 'swarm-switcher-list', 'swarm-status-glyph', 'menu-swarm-archive', 'menu-swarm-finish',
   'btn-swarm-peek-coord', 'btn-prune-branch', 'menu-swarm-prune', 'menu-swarm-details',
   'sw-summary-text', 'sw-summary-elapsed', 'sw-summary-agents', 'sw-summary-peers', 'sw-step-bar',
   'sw-ov-goal', 'sw-ov-goal-wide', 'sw-ov-goal-expanded', 'sw-ov-graph-view', 'sw-ov-list-view',

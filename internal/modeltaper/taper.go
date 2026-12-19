@@ -233,22 +233,52 @@ func (c *Catalog) ParamsFor(names ...string) Params {
 
 // PairKV looks up the learned warm KV-cache survival status for from -> to,
 // checking the source profile's pair table first, then "default", then returning
-// KVUnknown with ok=false.
+// KVUnknown with ok=false. It checks exact normalized pairs first, then
+// canonicalizes from/to aliases via Match while preserving sub-profile pair keys
+// (such as "opus-high->opus-medium").
 func (c *Catalog) PairKV(from, to string) (KVStatus, string, bool) {
-	key := policy.NormalizePair(from, to)
-	if key == "" {
+	if c == nil {
+		return policy.KVUnknown, "", false
+	}
+	rawKey := policy.NormalizePair(from, to)
+	if rawKey == "" {
 		return policy.KVUnknown, "", false
 	}
 	id := c.Match(from)
+	toID := c.Match(to)
+	keys := make([]string, 0, 4)
+	addKey := func(k string) {
+		if k != "" && !slices.Contains(keys, k) {
+			keys = append(keys, k)
+		}
+	}
+	addKey(rawKey)
+	if toID != "default" {
+		addKey(policy.NormalizePair(from, toID))
+	}
+	if id != "default" {
+		addKey(policy.NormalizePair(id, to))
+	}
+	if id != "default" && toID != "default" {
+		addKey(policy.NormalizePair(id, toID))
+	}
+	lookup := func(t policy.Taper) (KVStatus, string, bool) {
+		for _, k := range keys {
+			if pr, found := t.Pairs[k]; found && pr.Status != policy.KVUnknown {
+				return pr.Status, pr.Reason, true
+			}
+		}
+		return policy.KVUnknown, "", false
+	}
 	if t, ok := c.bundle.Tapers[id]; ok {
-		if pr, found := t.Pairs[key]; found && pr.Status != policy.KVUnknown {
-			return pr.Status, pr.Reason, true
+		if st, reason, found := lookup(t); found {
+			return st, reason, true
 		}
 	}
 	if id != "default" {
 		if def, ok := c.bundle.Tapers["default"]; ok {
-			if pr, found := def.Pairs[key]; found && pr.Status != policy.KVUnknown {
-				return pr.Status, pr.Reason, true
+			if st, reason, found := lookup(def); found {
+				return st, reason, true
 			}
 		}
 	}

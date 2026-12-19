@@ -4030,39 +4030,6 @@ html[data-plasma-boost="1"] .el-badge[data-model-tone]:not(.is-gyro) {
   gap: var(--sp-1);
   flex-shrink: 0;
 }
-.switcher-archive-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: calc(22px * var(--ui-scale));
-  padding: calc(1px * var(--ui-scale)) calc(7px * var(--ui-scale));
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--line);
-  background: var(--surface-card);
-  color: var(--ink-muted);
-  font-size: calc(var(--text-xs) * var(--ui-scale));
-  font-weight: 550;
-  cursor: pointer;
-  opacity: 0;
-  pointer-events: none;
-  white-space: nowrap;
-  flex-shrink: 0;
-  transition: opacity 0.12s ease, background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
-}
-.run-picker-item:hover .switcher-archive-btn, .run-picker-item:focus-within .switcher-archive-btn, .run-picker-item.is-archived .switcher-archive-btn, .switcher-archive-btn:focus-visible {
-  opacity: 1;
-  pointer-events: auto;
-}
-.switcher-archive-btn:hover {
-  background: var(--surface-secondary);
-  border-color: color-mix(in srgb, var(--ink-muted) 55%, var(--line));
-  color: var(--ink-fg);
-}
-@media (hover: none), (pointer: coarse) {
-  .run-picker-item:not(.is-archived) .switcher-archive-btn, .run-picker-item:not(.is-archived) .switcher-archive-btn:focus-visible {
-    display: none;
-  }
-}
 .switcher-cancelled-stack {
   display: flex;
   align-items: center;

@@ -51,7 +51,7 @@
   const { qs, renderTokenPopover } = N.fmt;
   const { hide, delegateClick, bindSeg } = N.dom || {};
   const C = N._swarmInternals;
-  const { isRemoteSwarm, getHistoryMeta, domKeyCache, isGhostStatus, hasStore, dispatch, isStoreSubscribed, getEntry, sortedKeys, subscribeKeyed, ensureUiState, view, toggleSet, isSubTabVisible, accordVoterCount, accordWinner, computeSwarmLineage, usagePayloadSig, ensureGraph, getActiveOrphanHints, effectiveTaskBucket, computeEffectiveProgress, pendingMembersSet, updateSwarmTabTitle, refreshSwarmUsage, resolveRootOrigin, refreshSwarmView, getSwarmScaleCount, adaptiveRefreshDelayMs, cacheInspectedDetail, preserveInspectedDetail, bindVisibilityRefresh, resolveSwitcherTaskBuckets, summarizeSwarmSwitcher, renderSwarmSwitcherList, promptPruneSwarm, renderSwarmDetailsDrawer, renderSubtabBadges, syncSegActiveDom, syncFilterControlsDom, renderSwarmChrome, renderSwarm, blockerContentSig, renderSwarmBlockers, syncGoalCaption, setWsGraphFocus, setWsGraphLayout, openWorkspaceGraph, refreshWorkspaceGraph, scheduleWorkspaceGraphRefresh, setGraphScope, syncOverviewBoardControls, renderSwarmStepBar, renderBoardHeaderBar, renderSwarmOverview } = C;
+  const { isRemoteSwarm, getHistoryMeta, domKeyCache, isGhostStatus, hasStore, dispatch, isStoreSubscribed, getEntry, sortedKeys, subscribeKeyed, ensureUiState, view, toggleSet, isSubTabVisible, accordVoterCount, accordWinner, computeSwarmLineage, usagePayloadSig, ensureGraph, getActiveOrphanHints, effectiveTaskBucket, computeEffectiveProgress, pendingMembersSet, updateSwarmTabTitle, refreshSwarmUsage, resolveRootOrigin, refreshSwarmView, getSwarmScaleCount, adaptiveRefreshDelayMs, cacheInspectedDetail, preserveInspectedDetail, bindVisibilityRefresh, resolveSwitcherTaskBuckets, summarizeSwarmSwitcher, renderSwarmSwitcherList, toggleActiveSwarmArchive, promptPruneSwarm, renderSwarmDetailsDrawer, renderSubtabBadges, syncSegActiveDom, syncFilterControlsDom, renderSwarmChrome, renderSwarm, blockerContentSig, renderSwarmBlockers, syncGoalCaption, setWsGraphFocus, setWsGraphLayout, openWorkspaceGraph, refreshWorkspaceGraph, scheduleWorkspaceGraphRefresh, setGraphScope, syncOverviewBoardControls, renderSwarmStepBar, renderBoardHeaderBar, renderSwarmOverview } = C;
   const renderSwarmDetailInspector = (...a) => C.renderSwarmDetailInspector?.(...a);
   const closeSwarmInspector = (...a) => C.closeSwarmInspector?.(...a);
   const renderSwarmMembers = (...a) => C.renderSwarmMembers?.(...a);
@@ -241,7 +241,7 @@
           sel.selectedItem, ui.swarmDetailsOpen, N.ui?.getProgressStyle?.() || 'breakout',
           (rootId && st.treeByRoot?.[rootId]?.key) || '',
           selectActiveTree(st), selectWorkspaceUris(st), ws.activeReport, ws.workspaces,
-          sw, sw?.board_seq || 0, sw?.updated_at || '', sw?.status || '', sw?.members, sw?.tasks, sw?.accords,
+          sw, sw?.board_seq || 0, sw?.updated_at || '', sw?.status || '', sw?.archived ? 1 : 0, sw?.members, sw?.tasks, sw?.accords,
           st.active?.readyTasks, st.active?.orphanHints, st.active?.effectiveStats
         );
       }, (st) => {
@@ -422,7 +422,7 @@
         const rootId = selectRootSwarmId(st);
         d.push(
           sw.swarm_id, sel.kind, sel.id, item, am,
-          sw.board_seq || 0, sw.updated_at || '', sw.attention,
+          sw.board_seq || 0, sw.updated_at || '', sw.archived ? 1 : 0, sw.attention,
           st.active?.orphanHints, selectActiveUsage(st) || null,
           selectSwarmsSlice(st).childById, selectModels(st),
           N.ui?.getModelIconPack?.() || 'elements',
@@ -449,7 +449,7 @@
             pendingMembersSet(sw).has(item.assignee || '') ? 1 : 0, childCacheRenderSig(sws.childById, item.child_swarm_ids)].join(':')
           : [item.phase, accordWinner(item), accordVoterCount(item), (item.vetoes || []).length, (item.released_rationales || []).length].join(':');
         return {
-          key: [sw.swarm_id, sel.kind, sel.id, extra, usagePayloadSig(usage), modelsContentSig(selectModels(st)),
+          key: [sw.swarm_id, sw.archived ? 1 : 0, sel.kind, sel.id, extra, usagePayloadSig(usage), modelsContentSig(selectModels(st)),
             N.ui?.getModelIconPack?.() || 'elements', treeKey].join('|'),
         };
       }), () => renderSwarmDetailInspector()),
@@ -591,7 +591,7 @@
           renderSwarmDetailsDrawer();
         }
       }],
-      ['btn-prune-branch', 'click', onPrune], ['menu-swarm-prune', 'click', onPrune], ['menu-swarm-finish', 'click', promptFinishActiveSwarm],
+      ['menu-swarm-archive', 'click', toggleActiveSwarmArchive], ['btn-prune-branch', 'click', onPrune], ['menu-swarm-prune', 'click', onPrune], ['menu-swarm-finish', 'click', promptFinishActiveSwarm],
       ['btn-sw-inspector-close', 'click', closeSwarmInspector],
       ['mem-filter-text', 'input', (e) => {
         const val = e?.target?.value ?? qs('mem-filter-text')?.value ?? '';

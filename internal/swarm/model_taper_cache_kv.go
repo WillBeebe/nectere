@@ -805,7 +805,7 @@ func (c *dynamicModelController) evaluateSwitchCache(
 			Direction:    dir,
 			Category:     cat,
 			ContextBin:   taperpolicy.BinContext(ctxTokens),
-			CacheState:   taperpolicy.BinCacheState(cacheCold || cachePreserved),
+			CacheState:   taperpolicy.BinCacheState(cacheCold),
 			RemainingBin: taperpolicy.BinRemaining(remCalls),
 		})
 	} else {

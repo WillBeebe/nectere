@@ -329,6 +329,40 @@ func TestMatchCheckpointFallback(t *testing.T) {
 	}
 }
 
+func TestPairKVAliasCanonicalization(t *testing.T) {
+	c, err := BuiltinCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Alias -> Alias resolves canonical pair "flash->pro-max".
+	if st, _, ok := c.PairKV("flash-next", "pro-next"); !ok || st != policy.KVBust {
+		t.Fatalf("PairKV(flash-next, pro-next) = (%q, %v), want (bust, true)", st, ok)
+	}
+	if st, _, ok := c.PairKV("google/gemini-3.0-flash", "Gemini Pro Max (High)"); !ok || st != policy.KVBust {
+		t.Fatalf("PairKV(google/gemini-3.0-flash, Gemini Pro Max (High)) = (%q, %v), want (bust, true)", st, ok)
+	}
+	// Exact alias + canonicalized target resolves "pro-next->flash".
+	if st, _, ok := c.PairKV("pro-next", "gemini-3-flash"); !ok || st != policy.KVBust {
+		t.Fatalf("PairKV(pro-next, gemini-3-flash) = (%q, %v), want (bust, true)", st, ok)
+	}
+	// Sub-profile exact pair rules still match before canonical ID fallback.
+	if st, _, ok := c.PairKV("opus-high", "opus-medium"); !ok || st != policy.KVBust {
+		t.Fatalf("PairKV(opus-high, opus-medium) = (%q, %v), want (bust, true)", st, ok)
+	}
+	// Empty or nil inputs fail safely without matching default.
+	if st, _, ok := c.PairKV("", "pro-next"); ok || st != policy.KVUnknown {
+		t.Fatalf("PairKV(\"\", pro-next) = (%q, %v), want (unknown, false)", st, ok)
+	}
+	if st, _, ok := c.PairKV("unknown-model", "unknown-other"); ok || st != policy.KVUnknown {
+		t.Fatalf("PairKV(unknown-model, unknown-other) = (%q, %v), want (unknown, false)", st, ok)
+	}
+	var nilCat *Catalog
+	if st, _, ok := nilCat.PairKV("flash", "pro-max"); ok || st != policy.KVUnknown {
+		t.Fatalf("nil Catalog.PairKV = (%q, %v), want (unknown, false)", st, ok)
+	}
+}
+
 func mustRead(t *testing.T, p string) []byte {
 	t.Helper()
 	b, err := os.ReadFile(p)

@@ -8,7 +8,7 @@
   const { qs, trim, esc, formatStatusLabel, formatShortTime, formatDateTime, formatTokens, shortWorkspaceName, redactPaths, glyphIdForBucket, toneForBucket, glyphHtml } = N.fmt;
   const { tag, pill, btnHtml, hide, emptyHint, kvGrid, delegateClick } = N.dom || {};
   const C = N._swarmInternals;
-  const { isRemoteSwarm, swarmHostLabel, getHistoryMeta, updateDetachedBar, domKeyCache, isGhostStatus, apiArchiveSwarm, hasStore, dispatch, isStoreSubscribed, hasFlag, getEntry, sortedKeys, sameDomKey, ensureUiState, view, toggleSet, insertBeforeFirstChild, isSubTabVisible, selectSwarm, computeEffectiveProgress, updateSwarmTabTitle, buildTreePath, resolveRootOrigin, refreshSwarmView, isCancelStackExpanded, toggleCancelStackExpanded, applySwarmSummaryPatch, initDom } = C;
+  const { isRemoteSwarm, swarmHostLabel, getHistoryMeta, updateDetachedBar, domKeyCache, isGhostStatus, apiArchiveSwarm, hasStore, storeState, dispatch, isStoreSubscribed, hasFlag, getEntry, sortedKeys, sameDomKey, ensureUiState, view, toggleSet, insertBeforeFirstChild, isSubTabVisible, selectSwarm, computeEffectiveProgress, updateSwarmTabTitle, buildTreePath, resolveRootOrigin, refreshSwarmView, isCancelStackExpanded, toggleCancelStackExpanded, applySwarmSummaryPatch, initDom } = C;
 
   const SWITCHER_BUCKET_CAP = 48;
   const SWITCHER_ROW_H = 68;
@@ -311,26 +311,64 @@
     };
   }
 
-  async function handleSwitcherArchiveClick(btn) {
-    const sid = btn.dataset?.archiveSwarm;
-    const nextArch = btn.dataset?.archiveNext !== '0';
-    if (!sid || btn.disabled) return;
-    btn.disabled = true;
+  const archiveInFlight = new Set();
+  async function setSwarmArchived(swarmId, archived, opts = {}) {
+    const sid = String(swarmId || '').trim();
+    const nextArch = Boolean(archived);
+    if (!sid || archiveInFlight.has(sid)) return false;
+    archiveInFlight.add(sid);
+    const syncArchiveBtn = () => {
+      const btn = qs('menu-swarm-archive');
+      if (btn) btn.disabled = archiveInFlight.has(view().activeSwarm?.swarm_id || '');
+    };
+    syncArchiveBtn();
     try {
       const resp = await apiArchiveSwarm(sid, nextArch);
       const archivedNow = typeof resp?.archived === 'boolean' ? resp.archived : nextArch;
-      applySwarmSummaryPatch(sid, { archived: archivedNow });
-      if (!hasStore() && C.S.activeSwarm?.swarm_id === sid) {
-        C.S.activeSwarm = { ...C.S.activeSwarm, archived: archivedNow };
+      const stActive = hasStore() ? storeState().active : null;
+      const curActive = view().activeSwarm;
+      const baseSw = (curActive?.swarm_id === sid ? curActive : null) || stActive?.byId?.[sid] || null;
+      if (baseSw && Boolean(baseSw.archived) !== archivedNow) {
+        const patched = { ...baseSw, archived: archivedNow };
+        if (hasStore()) {
+          const isCurrent = curActive?.swarm_id === sid || view().selectedSwarmId === sid;
+          const readyForSid = stActive?.readyById?.[sid] || (curActive?.swarm_id === sid ? stActive?.readyTasks : []) || [];
+          dispatch(N.actions.swarmDetailLoaded(patched, readyForSid, { activate: isCurrent }));
+        } else {
+          C.S.activeSwarm = patched;
+        }
       }
-      const swTitle = (view().swarms || []).find((s) => s.swarm_id === sid)?.title || sid;
-      N.ui?.showToast?.(`${archivedNow ? 'Archived' : 'Restored'} "${swTitle}".`, { variant: 'ok' });
-      renderSwarmSwitcherList();
+      applySwarmSummaryPatch(sid, { archived: archivedNow });
+      const swTitle = (view().swarms || []).find((s) => s.swarm_id === sid)?.title
+        || (curActive?.swarm_id === sid ? curActive.title : '')
+        || sid;
+      const toastOpts = { variant: 'ok' };
+      if (opts.allowUndo !== false) {
+        toastOpts.undoLabel = 'Undo';
+        toastOpts.onUndo = () => setSwarmArchived(sid, !archivedNow, { allowUndo: false, throwOnError: true });
+      }
+      N.ui?.showToast?.(`${archivedNow ? 'Archived' : 'Restored'} "${swTitle}".`, toastOpts);
+      if (!hasStore() || !isStoreSubscribed()) {
+        renderSwarmChrome();
+        if (view().selectedSwarmItem && view().activeSwarm?.swarm_id === sid) C.renderSwarmDetailInspector?.();
+      }
+      if (!qs('swarm-switcher-popover')?.classList?.contains?.('hidden')) renderSwarmSwitcherList();
+      return true;
     } catch (err) {
+      if (opts.throwOnError) throw err;
       N.ui?.showToast?.(redactPaths(err?.message || `Could not ${nextArch ? 'archive' : 'restore'} swarm.`), { variant: 'err' });
+      return false;
     } finally {
-      btn.disabled = false;
+      archiveInFlight.delete(sid);
+      syncArchiveBtn();
     }
+  }
+
+  function toggleActiveSwarmArchive() {
+    N.ui?.closeAllPopovers?.();
+    const sw = view().activeSwarm;
+    if (!sw || isRemoteSwarm(sw)) return Promise.resolve(false);
+    return setSwarmArchived(sw.swarm_id, !Boolean(sw.archived));
   }
 
   function bindSwitcherListControls(list) {
@@ -359,12 +397,6 @@
         }
         return;
       }
-      const archBtn = e?.target?.closest?.('[data-archive-swarm]');
-      if (archBtn) {
-        e.stopPropagation?.();
-        void handleSwitcherArchiveClick(archBtn);
-        return;
-      }
       const stackRow = e?.target?.closest?.('[data-cancel-stack]');
       if (stackRow) {
         const sk = stackRow.dataset?.cancelStack;
@@ -380,7 +412,7 @@
       }
     };
     list.addEventListener?.('keydown', (e) => {
-      if (e?.target?.closest?.('[data-open-ws-graph], [data-archive-swarm], [data-tree-toggle]')) {
+      if (e?.target?.closest?.('[data-open-ws-graph], [data-tree-toggle]')) {
         e.stopPropagation?.();
         return;
       }
@@ -780,10 +812,6 @@
       const hostPill = (showHosts && hostLbl)
         ? pill(`pill-host switcher-host-pill${remote ? ' is-remote' : ' is-local'}`, hostLbl, hostTipParts.join(' · '))
         : '';
-      const archLbl = isArchived ? 'Unarchive' : 'Archive';
-      const archBtn = remote ? '' : btnHtml('btn-ghost btn-sm switcher-archive-btn',
-        `data-archive-swarm="${esc(sw.swarm_id)}" data-archive-next="${isArchived ? '0' : '1'}" title="${archLbl} ${esc(titleText)}" aria-label="${archLbl} ${esc(titleText)}"`,
-        archLbl);
       const cardCls = `run-picker-item${depth > 0 || children.length ? ' tree-row' : ''}${sw.swarm_id === v.selectedSwarmId ? ' active' : ''}${!isCancelled && hasErr ? ' is-err' : ''}${isPaused ? ' is-paused' : ''}${isCancelled ? ' is-cancelled' : ''}${isArchived ? ' is-archived' : ''}${remote ? ' is-remote' : ''}`;
       const indentAttr = depth > 0 ? ` style="margin-left:${Math.min(depth, 5) * 14}px;"` : '';
       return `<div class="${cardCls}" role="button" tabindex="0" data-switch-swarm="${esc(sw.swarm_id)}"${indentAttr}>`
@@ -792,7 +820,7 @@
         + `<div class="switcher-card-title" title="${esc(titleText)}">${esc(titleText)}</div>`
         + `<div class="switcher-card-sub tnum"${agentTip ? ` title="${esc(agentTip)}"` : ''}>${esc(metaLine)}</div>`
         + `</div></div>`
-        + `<div class="switcher-card-right">${archBtn}${hostPill}${pill(`${rightPillCls} switcher-status-pill tnum`, stLbl)}</div>`
+        + `<div class="switcher-card-right">${hostPill}${pill(`${rightPillCls} switcher-status-pill tnum`, stLbl)}</div>`
         + `</div>${barHtml}</div>`;
     };
     const renderUnitHtml = (u) => {
@@ -1012,14 +1040,15 @@
     const l0Exp = swarmDetailsTextExp.has(l0Key);
     const remote = isRemoteSwarm(sw);
     const hostLbl = swarmHostLabel(sw);
-    const sig = `${sw.swarm_id}|${sw.status || ''}|${sw.updated_at || ''}|${sw.nexum_plan_head || ''}|${remote ? 1 : 0}|${hostLbl}|${sw.synced_at || ''}|${swarmDetailsRev}|${loading ? 1 : 0}|${dirLim}|${l0Exp ? 1 : 0}`;
+    const sig = `${sw.swarm_id}|${sw.status || ''}|${sw.archived ? 1 : 0}|${sw.updated_at || ''}|${sw.nexum_plan_head || ''}|${remote ? 1 : 0}|${hostLbl}|${sw.synced_at || ''}|${swarmDetailsRev}|${loading ? 1 : 0}|${dirLim}|${l0Exp ? 1 : 0}`;
     if (sameDomKey(drawer, 'swdetails', sig)) return;
     const strategy = sw.default_witness_strategy
       ? `${sw.default_witness_strategy}${sw.default_witness_count ? ` ×${sw.default_witness_count}` : ''}` : 'manual';
     const showV3 = (sw.protocol_version || 0) >= 3 || sw.goal_store_mode || (sw.consensus_mode && sw.consensus_mode !== 'single');
     const hostMeta = [remote ? 'remote · read-only' : 'local', sw.origin_host_kind || ''].filter(Boolean).join(' · ');
+    const statusText = sw.archived ? `${formatStatusLabel(sw.status || 'active')} · archived` : formatStatusLabel(sw.status || 'active');
     const rows = [
-      ['Status', formatStatusLabel(sw.status || 'active'), false],
+      ['Status', statusText, false],
       hostLbl && ['Machine', hostMeta ? `${hostLbl} (${hostMeta})` : hostLbl, true],
       remote && sw.synced_at && ['Synced', `${formatDateTime(sw.synced_at)}${sw.history_source ? ` (${sw.history_source})` : ''}`, false],
       ['Policy', sw.permission_policy || 'yolo', true],
@@ -1168,6 +1197,8 @@
         for (const id of ['sw-outcome', 'plan-detail']) if (qs(id)?.open) qs(id).close();
       }
       hide('swarm-blockers');
+      hide('menu-swarm-archive');
+      hide('menu-swarm-finish');
       clearSwarmDetailsDrawer();
       C.hideWorkspacePeersUI();
       renderSwarmBreadcrumb(null);
@@ -1208,6 +1239,14 @@
       } else {
         qs('swarm-status-glyph').innerHTML = glyphHtml(glyphIdForBucket(hb), toneForBucket(hb), 14);
       }
+    }
+    const archiveBtn = qs('menu-swarm-archive');
+    hide('menu-swarm-archive', remote);
+    if (archiveBtn && !remote) {
+      const isArchived = Boolean(sw.archived);
+      archiveBtn.textContent = isArchived ? 'Unarchive swarm' : 'Archive swarm';
+      archiveBtn.disabled = archiveInFlight.has(sw.swarm_id);
+      archiveBtn.setAttribute('aria-label', `${isArchived ? 'Unarchive' : 'Archive'} ${titleText}`);
     }
     hide('menu-swarm-finish', remote || sw.status !== 'active');
     const coordConv = remote ? '' : String(sw.coordinator_conversation_id || '').trim();
@@ -1753,6 +1792,6 @@
 
 
   Object.assign(C, {
-    resolveSwitcherTaskBuckets, summarizeSwarmSwitcher, clearSwarmSwitcherList, renderSwarmSwitcherList, renderSwarmBreadcrumb, promptPruneSwarm, renderSwarmHeaderV3Badges, clearSwarmDetailsDrawer, renderSwarmDetailsDrawer, renderSubtabBadges, syncSegActiveDom, syncFilterControlsDom, renderSwarmChrome, renderSwarm, blockerContentSig, renderSwarmBlockers, syncGoalCaption,
+    resolveSwitcherTaskBuckets, summarizeSwarmSwitcher, clearSwarmSwitcherList, renderSwarmSwitcherList, setSwarmArchived, toggleActiveSwarmArchive, renderSwarmBreadcrumb, promptPruneSwarm, renderSwarmHeaderV3Badges, clearSwarmDetailsDrawer, renderSwarmDetailsDrawer, renderSubtabBadges, syncSegActiveDom, syncFilterControlsDom, renderSwarmChrome, renderSwarm, blockerContentSig, renderSwarmBlockers, syncGoalCaption,
   });
 })(window);

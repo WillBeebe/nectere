@@ -167,43 +167,6 @@ rule ".switcher-card-right"
   flex_shrink = "0"
 end
 
-rule ".switcher-archive-btn"
-  display = "inline-flex"
-  align_items = "center"
-  justify_content = "center"
-  min_height = "calc(22px * var(--ui-scale))"
-  padding = "calc(1px * var(--ui-scale)) calc(7px * var(--ui-scale))"
-  border_radius = "var(--radius-sm)"
-  border = "1px solid var(--line)"
-  background = "var(--surface-card)"
-  color = "var(--ink-muted)"
-  font_size = "calc(var(--text-xs) * var(--ui-scale))"
-  font_weight = "550"
-  cursor = "pointer"
-  opacity = "0"
-  pointer_events = "none"
-  white_space = "nowrap"
-  flex_shrink = "0"
-  transition = "opacity 0.12s ease, background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease"
-end
-
-rule ".run-picker-item:hover .switcher-archive-btn, .run-picker-item:focus-within .switcher-archive-btn, .run-picker-item.is-archived .switcher-archive-btn, .switcher-archive-btn:focus-visible"
-  opacity = "1"
-  pointer_events = "auto"
-end
-
-rule ".switcher-archive-btn:hover"
-  background = "var(--surface-secondary)"
-  border_color = "color-mix(in srgb, var(--ink-muted) 55%, var(--line))"
-  color = "var(--ink-fg)"
-end
-
-media "(hover: none), (pointer: coarse)"
-  rule ".run-picker-item:not(.is-archived) .switcher-archive-btn, .run-picker-item:not(.is-archived) .switcher-archive-btn:focus-visible"
-    display = "none"
-  end
-end
-
 rule ".switcher-cancelled-stack"
   display = "flex"
   align_items = "center"
