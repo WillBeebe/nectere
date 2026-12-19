@@ -24,12 +24,19 @@ import (
 var builtins []byte
 
 type (
-	State    = policy.State
-	Advice   = policy.Advice
-	Params   = policy.Params
-	Rule     = policy.Rule
-	PairRule = policy.PairRule
-	KVStatus = policy.KVStatus
+	State     = policy.State
+	Advice    = policy.Advice
+	Params    = policy.Params
+	Rule      = policy.Rule
+	PairRule  = policy.PairRule
+	KVStatus  = policy.KVStatus
+	ModelMode = policy.ModelMode
+)
+
+const (
+	ModelModeActive = policy.ModelModeActive
+	ModelModeShadow = policy.ModelModeShadow
+	ModelModeOff    = policy.ModelModeOff
 )
 
 // Catalog is an immutable, concurrency-safe collection of compiled taper profiles.

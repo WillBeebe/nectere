@@ -308,13 +308,18 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 		seededBB = ls.aggregate.SeededBlackboard()
 	}
 
-	var budgetRemPct float64
+	var (
+		budgetRemPct     float64
+		budgetConfigured bool
+	)
 	if bud := ls.aggregate.Budget(); bud != nil && bud.MaxTokens > 0 {
+		budgetConfigured = true
 		used := bud.UsedTokens
 		if used < bud.MaxTokens {
 			budgetRemPct = 100.0 * float64(bud.MaxTokens-used) / float64(bud.MaxTokens)
 		}
 	}
+	quotaConfigured, quotaRemPct, quotaRecent429s, quotaCongested := c.liveQuotaPressureSnapshot(modelsSnap, curEnum, curLabel, curRequested, c.nowUTC())
 
 	in = decisions.TaskStartRouterInput{
 		SwarmID:              ls.aggregate.SwarmID(),
@@ -330,10 +335,18 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 		ReadPaths:            slices.Clone(rec.ReadPaths),
 		DependsOn:            depNames,
 		BudgetRemainingPct:   budgetRemPct,
+		QuotaRemainingPct:    quotaRemPct,
 		Generation:           rec.Generation,
 		GraphDifficultyPrior: ddpPrior,
 		DownstreamCount:      fanOut,
+		DAGDepth:             dagDepth,
+		SwarmDepth:           swarmDepth,
+		QuotaRecent429s:      quotaRecent429s,
 		ReadOnly:             rec.ReadOnly,
+		BudgetConfigured:     budgetConfigured,
+		QuotaConfigured:      quotaConfigured,
+		QuotaCongested:       quotaCongested,
+		OnCriticalPath:       onCritPath,
 	}
 	// Evaluate complexity from the TASK's own signals (rec.CostTier, OwnedPaths,
 	// multi-package radius, keywords, DDP, fan-out), never inheriting the member's
@@ -451,6 +464,7 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 		chosenConf = res.Observation.Confidence
 	}
 	initDiff, _, _, _ := res.ScoreAnswer("initial_difficulty")
+	expectMidTaskTaper, _, _, _ := res.NoulAnswer("expect_mid_task_taper")
 
 	var target TaperRungDecision
 	shouldSwitch := false
@@ -521,9 +535,10 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 		EvaluatedAt:       c.nowUTC(),
 		TaskGen:           taskGen,
 		InitialDifficulty: initDiff,
-		StartConfidence:   chosenConf,
-		DurationDelta:     durationDelta,
-		ShouldSwitch:      shouldSwitch,
+		StartConfidence:    chosenConf,
+		DurationDelta:      durationDelta,
+		ShouldSwitch:       shouldSwitch,
+		ExpectMidTaskTaper: expectMidTaskTaper,
 	}
 
 	c.mu.Lock()

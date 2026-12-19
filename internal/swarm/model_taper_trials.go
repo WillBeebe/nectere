@@ -144,6 +144,7 @@ func (c *dynamicModelController) onTaskClaimedLocked(ls *liveSwarm, rec *TaskRec
 			existing.InitialDifficulty = prep.InitialDifficulty
 			existing.Notes = prep.Notes
 			existing.StartSwitched = prep.Applied
+			existing.StartExpectedTaper = prep.ExpectMidTaskTaper
 			existing.DurationDelta = prep.DurationDelta
 			if ev, ok := buildStartSwitchEvent(prep, now); ok {
 				existing.InitialModel = prep.AppliedFromModel
@@ -170,6 +171,7 @@ func (c *dynamicModelController) onTaskClaimedLocked(ls *liveSwarm, rec *TaskRec
 				existing.StartDecisionID = prep.StartDecisionID
 				existing.InitialDifficulty = prep.InitialDifficulty
 				existing.StartSwitched = prep.Applied
+				existing.StartExpectedTaper = prep.ExpectMidTaskTaper
 				if existing.Notes == "" {
 					existing.Notes = prep.Notes
 				}

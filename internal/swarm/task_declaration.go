@@ -166,6 +166,27 @@ func (m *Manager) evaluateCreateTaskCostTiers(swarmID string, reqs []CreateTaskR
 	if len(untagged) == 0 {
 		return nil
 	}
+	var (
+		budgetConfigured bool
+		budgetRemPct     float64
+	)
+	m.mu.RLock()
+	lsSnap := m.swarms[swarmID]
+	m.mu.RUnlock()
+	if lsSnap != nil {
+		lsSnap.mu.RLock()
+		if lsSnap.aggregate.Hydrated() {
+			if bud := lsSnap.aggregate.Budget(); bud != nil && bud.MaxTokens > 0 {
+				budgetConfigured = true
+				if bud.UsedTokens < bud.MaxTokens {
+					budgetRemPct = 100.0 * float64(bud.MaxTokens-bud.UsedTokens) / float64(bud.MaxTokens)
+				}
+			}
+		}
+		lsSnap.mu.RUnlock()
+	}
+	quotaConfigured, quotaRemPct, quotaRecent429s, quotaCongested := m.quotaPressureSnapshot(nil, "", "", "", time.Now().UTC())
+
 	tiers := make([]taskCostEvaluation, len(reqs))
 	evalOne := func(idx int) {
 		req := reqs[idx]
@@ -181,7 +202,8 @@ func (m *Manager) evaluateCreateTaskCostTiers(swarmID string, reqs []CreateTaskR
 			baseline = CostTierStandard
 		}
 		tiers[idx].localMode = mode
-		if !req.ReadOnly && (hasRawDirGlobOwnedPath(req.OwnedPaths) || HasMultiFileOwnedScope(req.OwnedPaths)) &&
+		hasDirGlob := hasRawDirGlobOwnedPath(req.OwnedPaths)
+		if !req.ReadOnly && (hasDirGlob || HasMultiFileOwnedScope(req.OwnedPaths)) &&
 			HasConcurrencySignal(name, req.Purpose, "", req.CapabilityTags, req.OwnedPaths) {
 			baseline = CostTierComplex
 		}
@@ -192,7 +214,16 @@ func (m *Manager) evaluateCreateTaskCostTiers(swarmID string, reqs []CreateTaskR
 			Agent:              nonEmpty(normalizeAgentArchetype(req.RequiredAgent), normalizeAgentArchetype(req.ReserveForAgent)),
 			CurrentTier:        baseline,
 			OwnedPaths:         req.OwnedPaths,
+			CapabilityTags:     req.CapabilityTags,
+			BudgetRemainingPct: budgetRemPct,
+			QuotaRemainingPct:  quotaRemPct,
+			DependsOnCount:     len(req.DependsOn),
+			QuotaRecent429s:    quotaRecent429s,
 			ReadOnly:           req.ReadOnly,
+			HasDirGlob:         hasDirGlob,
+			BudgetConfigured:   budgetConfigured,
+			QuotaConfigured:    quotaConfigured,
+			QuotaCongested:     quotaCongested,
 		}, &tiers[idx])
 		if dec.Applied {
 			tiers[idx].upgrade = upwardCostTierOverride(baseline, dec.CostTier)

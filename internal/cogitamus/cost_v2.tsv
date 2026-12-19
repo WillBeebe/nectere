@@ -1,0 +1,140 @@
+trivial	list files in directory
+trivial	list package names
+trivial	print build version
+trivial	lookup version in manifest
+trivial	find file paths
+trivial	count matching files
+trivial	locate config flag
+trivial	find function definition
+trivial	read package metadata
+trivial	check current version
+trivial	show file name
+trivial	fix spelling typo
+trivial	rename local variable
+trivial	update comment spelling
+trivial	format comments
+trivial	read existing documentation
+trivial	check git branch status
+trivial	print environment variable
+trivial	inspect json manifest field
+trivial	sort import block alphabetically
+trivial	remove unused local import
+trivial	strip trailing whitespace lines
+trivial	fix broken markdown link
+trivial	update changelog release date
+trivial	check license header year
+trivial	list exported struct fields
+trivial	find constant declaration
+trivial	grep symbol usage count
+trivial	display module dependency list
+trivial	verify file permissions mode
+trivial	check binary build tag
+trivial	read readme quickstart section
+trivial	copy template snippet verbatim
+trivial	fix typo in docstring
+trivial	rename private test fixture
+trivial	trim blank line formatting
+standard	add unit tests for parser
+standard	add validation to config parser
+standard	implement helper function
+standard	update documentation examples
+standard	write unit tests for helper
+standard	fix parser handling of missing fields
+standard	refactor single package
+standard	extend command flag
+standard	implement local formatter
+standard	add command option
+standard	update error message
+standard	fix input validation
+standard	test empty field handling
+standard	refactor helper and tests
+standard	implement package adapter
+standard	add example and regression test
+standard	add table driven unit tests
+standard	handle nil pointer input cleanly
+standard	add json marshaling helper
+standard	wire cli subcommand output flag
+standard	return structured validation error
+standard	parse duration flag with default
+standard	add pagination query parameter
+standard	implement csv export serializer
+standard	add retry backoff option flag
+standard	validate schema version header
+standard	format summary table output
+standard	add metric counter for endpoint
+standard	normalize path separator handling
+standard	handle empty slice edge case
+standard	expose status endpoint field
+standard	add benchmark for string encoder
+standard	extract shared fixture helper
+standard	sanitize user input parameter
+standard	preserve unknown json fields
+standard	wire context timeout into client
+complex	debug intermittent data race
+complex	fix concurrency race between workers
+complex	diagnose deadlock in concurrent queue
+complex	resolve deadlock across modules
+complex	coordinate state transitions across services
+complex	integrate scheduler and worker lifecycle
+complex	debug concurrent state corruption
+complex	migrate storage across multiple modules
+complex	refactor cross module integration
+complex	investigate intermittent worker failures
+complex	implement concurrent queue with cancellation
+complex	reconcile distributed state during recovery
+complex	debug scheduler retry ordering
+complex	investigate memory leak under load
+complex	resolve race during shutdown
+complex	design migration across packages
+complex	eliminate lock inversion across subsystems
+complex	fix livelock in event dispatcher
+complex	diagnose goroutine leak under backpressure
+complex	design zero downtime schema migration
+complex	implement distributed lease renewal loop
+complex	fix stale snapshot replication bug
+complex	optimize lock contention in hot path
+complex	debug flaky integration test ordering
+complex	reconcile split brain peer state
+complex	implement streaming multipart reassembly
+complex	profile heap allocation spikes under load
+complex	fix transaction rollback consistency bug
+complex	coordinate graceful draining across nodes
+complex	design adaptive scheduler queue balancing
+complex	debug subtle cache invalidation drift
+complex	implement deterministic crash replay engine
+complex	resolve cyclic dependency across engines
+complex	fix out of order frame delivery
+complex	diagnose tail latency spike in broker
+complex	implement cross host worktree sync
+critical	audit security boundary invariants
+critical	verify cryptographic signature invariants
+critical	protect authorization boundary
+critical	review authentication and access control
+critical	preserve consensus safety under partition
+critical	design key rotation protocol
+critical	prove consensus invariants
+critical	audit permission checks
+critical	verify signature enforcement
+critical	review private key custody
+critical	design security architecture
+critical	enforce access control across tenants
+critical	harden sandbox privilege boundary
+critical	verify hmac constant time comparison
+critical	audit tls certificate pinning checks
+critical	prevent path traversal vulnerability
+critical	enforce cryptographic token binding
+critical	review secret redaction and vault key
+critical	audit replay attack nonce protection
+critical	verify zero trust capability delegation
+critical	harden syscall seccomp isolation policy
+critical	audit rbac escalation prevention rules
+critical	verify sealed ballot cryptographic proof
+critical	prevent command injection in runner
+critical	review quorum fault tolerance safety
+critical	audit credential scoping across peers
+critical	verify hash chain tamper detection
+critical	harden encrypted storage key derivation
+critical	enforce strict tenant isolation boundary
+critical	audit signing domain separation invariants
+critical	verify ed25519 signature verification path
+critical	review threat model and attack surface

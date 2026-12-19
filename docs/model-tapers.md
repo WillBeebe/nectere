@@ -35,13 +35,45 @@ Every file defines three Fari 2 `decision` blocks:
 1. `decision taper` — maps `(direction, category, ctx_bin, cache_state, remaining_bin)`
    (96 finite cases) to `step`, `single_jump`, `preserve_kv`, `escalate`,
    `keep`, or `deny` (only allowed on `down`).
-2. `decision param` — sets bounded integer/boolean defaults (`min_conf_thinking`,
+2. `decision param` — sets bounded integer/boolean/mode defaults (`min_conf_thinking`,
    `min_conf_model`, `min_conf_escalate`, `cache_margin_pct`, `cache_ttl_sec`,
    `max_switches_per_gen`, `min_model_calls`, `min_steps`,
    `switch_cooldown_sec`, `base_rank`, `single_jump_on_bust`,
-   `allow_lite_tail`, `kv_cache_preserved`).
+   `allow_lite_tail`, `kv_cache_preserved`, plus hot-reloadable in-process Fari
+   model flags `taper_model_mode`, `cost_model_mode`, `start_model_mode`,
+   `arbiter_mode` defaulting to `"active"`, and cost-control thresholds
+   `budget_tight_pct`, `budget_critical_pct`, `quota_tight_pct`,
+   `quota_critical_pct`).
 3. `decision pair_kv` — records learned warm KV-cache survival per directional
    pair (`"from->to" -> grant "preserve" | "bust" | "unknown"`).
+
+## In-process Fari specialists and top-level arbiter
+
+Nectere runs three specialized in-process `.f32` models over signed
+`fari/stream/v1` `uint16` token channels (`internal/cogitamus`), coordinated by
+a lightweight top-level Cost & Taper Arbiter (`arbiter.f32`):
+
+- **Cost-tier specialist (`cost_v2.f32` + `cost_v2.tsv`)** — fuses lexical
+  features with structural task scope (`read_only`, `owned_paths`, dependencies,
+  concurrency/security cues) without reading baseline tiers or agent identity.
+- **Task-start specialist (`start_v2.f32`)** — evaluates dispatch metadata, DAG
+  criticality/depth, rework, budget, and quota pressure, emitting
+  `start_profile`, `expect_mid_task_taper`, and `initial_difficulty`.
+- **Mid-task taper specialist (`taper_v2.f32`)** — evaluates live progress,
+  errors/rework, KV-cache break-even economics, cache state, remaining calls,
+  prior switches, thinking burn, budget, and quota pressure, emitting
+  `taper_action`, `still_hard`, and `remaining_difficulty`.
+- **Top-level Cost & Taper Arbiter (`arbiter.f32`)** — mediates all three
+  specialists against cross-cutting budget/quota pressure, KV-cache economics,
+  distress/rework safety, and the live Fari 2 `decision taper` policy rules.
+
+All four models are **default ON** and hot-reloadable through the Fari 2 taper
+overlay (`~/.config/nectere/model-tapers/bundle.json`) without cutting a
+release. Reproduce and bit-exact verify the weights offline with:
+
+```sh
+go run ./internal/cogitamus/cmd/train-cost-taper --verify
+```
 
 Export the active collection as editable `.fari` files, customize them, and
 compile a portable `fari/model-tapers/v1` overlay bundle with `tapergen`:

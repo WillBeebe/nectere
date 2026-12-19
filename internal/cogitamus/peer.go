@@ -20,6 +20,10 @@ const (
 	exploreOp
 	startOp
 	costOp
+	taperV2Op
+	startV2Op
+	costV2Op
+	arbiterOp
 )
 
 var vocabulary = nex.Hash("nectere/cogitamus/v2: taper|promote (x,y)->(class,confidence65535); explore (degree,known)*->slot; start (rank,prior+2,owned,upstream,downstream,readOnly,rework)->(profile,confidence65535)")
@@ -55,7 +59,7 @@ func deliver(sender participant, tx, rx *stream.Stream, tokens []uint16) (stream
 }
 
 func consult(reader int, request []uint16) (frame stream.Frame, err error) {
-	if len(request) == 0 || request[0] < taperOp || request[0] > costOp || reader < 0 || reader > 3 {
+	if len(request) == 0 || request[0] < taperOp || request[0] > arbiterOp || reader < 0 || reader > 3 {
 		return frame, errors.New("cogitamus: invalid query")
 	}
 	meter := !telemetry.IsDisabled()
@@ -71,8 +75,17 @@ func consult(reader int, request []uint16) (frame stream.Frame, err error) {
 	host, model := peers[0], peers[reader+1]
 	call := fmt.Sprintf("cogitamus-%d", callSequence.Add(1))
 	bundle := vocabulary
-	if request[0] == costOp {
+	switch request[0] {
+	case costOp:
 		bundle = costVocabulary
+	case taperV2Op:
+		bundle = taperV2Vocabulary
+	case startV2Op:
+		bundle = startV2Vocabulary
+	case costV2Op:
+		bundle = costV2Vocabulary
+	case arbiterOp:
+		bundle = arbiterVocabulary
 	}
 	hostStream, err := stream.NewV1(call, bundle, host.pub, model.pub)
 	if err != nil {
@@ -105,15 +118,25 @@ func infer(reader int, tokens []uint16) ([]uint16, error) {
 		return nil, errors.New("cogitamus: incomplete query")
 	}
 	op := tokens[0]
-	if reader == 0 && op == costOp {
-		return predictCost(tokens[1:])
-	}
-	if reader == 0 && op == startOp {
-		label, conf, err := predictStart(tokens[1:])
-		if err != nil {
-			return nil, err
+	if reader == 0 {
+		switch op {
+		case costOp:
+			return predictCost(tokens[1:])
+		case taperV2Op:
+			return predictTaperV2(tokens[1:])
+		case startV2Op:
+			return predictStartV2(tokens[1:])
+		case costV2Op:
+			return predictCostV2(tokens[1:])
+		case arbiterOp:
+			return predictArbiter(tokens[1:])
+		case startOp:
+			label, conf, err := predictStart(tokens[1:])
+			if err != nil {
+				return nil, err
+			}
+			return []uint16{op, uint16(label), uint16(conf*65535 + 0.5)}, nil
 		}
-		return []uint16{op, uint16(label), uint16(conf*65535 + 0.5)}, nil
 	}
 	if reader > 0 && op == exploreOp {
 		slot, err := rankBranches(reader-1, tokens[1:])

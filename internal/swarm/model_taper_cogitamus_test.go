@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/WillBeebe/nectere/internal/cogitamus"
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 )
@@ -87,7 +88,7 @@ func exerciseLocalTaper(t *testing.T, store bool) {
 		t.Fatalf("taper observations=%d, err=%v", len(rows), err)
 	}
 	obs := rows[0].Observation
-	if obs.Model != "cogitamus-listener-109-v1" || obs.PredictedLabel != act || obs.TaskName != "t_local" || obs.InputTokens != 0 || obs.InputDigest == "" {
+	if obs.Model != cogitamus.TaperV2ModelID() || obs.PredictedLabel != act || obs.TaskName != "t_local" || obs.InputTokens != 0 || obs.InputDigest == "" {
 		t.Fatalf("unexpected observation %+v", obs)
 	}
 }
@@ -149,7 +150,7 @@ func TestCogitamusStartRouting(t *testing.T) {
 				noErr(t, runner.Flush(h.ctx))
 				rows, err := runner.Store().ListJoinedEvaluations(h.ctx, decisions.ScorecardFilter{Hook: decisions.HookTaskStartRouter})
 				noErr(t, err)
-				if len(rows) != 1 || rows[0].Observation.Model != "cogitamus-start-v1" || rows[0].Observation.InputTokens != 0 {
+				if len(rows) != 1 || rows[0].Observation.Model != cogitamus.StartV2ModelID() || rows[0].Observation.InputTokens != 0 {
 					t.Fatalf("unexpected start observations %+v", rows)
 				}
 			}

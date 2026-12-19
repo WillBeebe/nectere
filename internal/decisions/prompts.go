@@ -260,8 +260,17 @@ type CostRouterInput struct {
 	CurrentTier        string
 	ContextSummary     string
 	OwnedPaths         []string
-	ReadOnly           bool
+	CapabilityTags     []string
+	BudgetRemainingPct float64
+	QuotaRemainingPct  float64
+	DependsOnCount     int
+	QuotaRecent429s    int
 	MaxInputBytes      int
+	ReadOnly           bool
+	HasDirGlob         bool
+	BudgetConfigured   bool
+	QuotaConfigured    bool
+	QuotaCongested     bool
 }
 
 // BuildCostRouterPrompt builds the contrastive cost_router decision request.

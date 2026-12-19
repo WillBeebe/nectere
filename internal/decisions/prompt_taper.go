@@ -24,11 +24,19 @@ type TaskStartRouterInput struct {
 	ReadPaths            []string
 	DependsOn            []string
 	BudgetRemainingPct   float64
+	QuotaRemainingPct    float64
 	Generation           uint64
 	GraphDifficultyPrior int // Autonomous kernel DDP prior in [-2, +2]
 	DownstreamCount      int
+	DAGDepth             int
+	SwarmDepth           int
+	QuotaRecent429s      int
 	MaxInputBytes        int
 	ReadOnly             bool
+	BudgetConfigured     bool
+	QuotaConfigured      bool
+	QuotaCongested       bool
+	OnCriticalPath       bool
 }
 
 // BuildTaskStartRouterPrompt builds the contrastive task_start_router decision request.
@@ -44,7 +52,13 @@ func BuildTaskStartRouterPrompt(in TaskStartRouterInput) PromptSpec {
 		downstreamStr = strconv.Itoa(in.DownstreamCount)
 	}
 	var budgetStr string
-	if in.BudgetRemainingPct > 0 {
+	if in.BudgetConfigured {
+		if in.BudgetRemainingPct <= 0 {
+			budgetStr = "0.0% (exhausted)"
+		} else {
+			budgetStr = fmt.Sprintf("%.1f%%", in.BudgetRemainingPct)
+		}
+	} else if in.BudgetRemainingPct > 0 {
 		budgetStr = fmt.Sprintf("%.1f%%", in.BudgetRemainingPct)
 	}
 
@@ -111,41 +125,54 @@ func BuildTaskStartRouterPrompt(in TaskStartRouterInput) PromptSpec {
 // Pointer-containing fields are grouped before scalar fields for GC efficiency.
 type ModelTaperInput struct {
 	SwarmID              string
-	TaskName             string
-	Purpose              string
-	AcceptanceCriteria   string
-	CurrentModel         string
-	CurrentModelLabel    string
-	ExperimentCategory   string // CategoryThinkingEffort | CategoryModelTier
-	CheckpointGroup      string // pro | opus | next-tier (or active profile checkpoint)
-	Strategy             string // auto | thinking_only | model_tier | start_only
-	PhaseSummary         string
-	RecentErrors         string
-	CacheBustWarning     string
-	OwnedPaths           []string
-	RecentTools          []string
-	BudgetRemainingPct   float64
-	Generation           uint64
-	ElapsedSeconds       int64
-	ThinkingTokens       int64
-	TotalTokens          int64
-	ContextTokens        int64
-	GraphDifficultyPrior int
-	ModelCalls           int
-	EditCount            int
-	TestRunCount         int
-	ErrorCount           int
-	RecentErrorCount     int
-	PriorSwitches        int
-	MaxInputBytes        int
-	StepCount            uint32
-	CanTaperThinking     bool
-	CanTaperModel        bool
-	CanEscalate          bool
-	ReadOnly             bool
-	CacheCold            bool
-	GraphReworkObserved  bool
-	CanCrossTierEscalate bool
+	TaskName                string
+	Purpose                 string
+	AcceptanceCriteria      string
+	CurrentModel            string
+	CurrentModelLabel       string
+	ExperimentCategory      string // CategoryThinkingEffort | CategoryModelTier
+	CheckpointGroup         string // pro | opus | next-tier (or active profile checkpoint)
+	Strategy                string // auto | thinking_only | model_tier | start_only
+	TaskCostTier            string // trivial | standard | complex | critical
+	PhaseSummary            string
+	RecentErrors            string
+	CacheBustWarning        string
+	OwnedPaths              []string
+	RecentTools             []string
+	BudgetRemainingPct      float64
+	QuotaRemainingPct       float64
+	CacheBustUSD            float64
+	ExpectedSavingsUSD      float64
+	Generation              uint64
+	ElapsedSeconds          int64
+	ThinkingTokens          int64
+	TotalTokens             int64
+	ContextTokens           int64
+	GraphDifficultyPrior    int
+	FromPricingRank         int
+	ToPricingRank           int
+	EstimatedRemainingCalls int
+	ModelCalls              int
+	EditCount               int
+	TestRunCount            int
+	ErrorCount              int
+	RecentErrorCount        int
+	PriorSwitches           int
+	QuotaRecent429s         int
+	MaxInputBytes           int
+	StepCount               uint32
+	CanTaperThinking        bool
+	CanTaperModel           bool
+	CanEscalate             bool
+	ReadOnly                bool
+	CacheCold               bool
+	CachePreserved          bool
+	BudgetConfigured        bool
+	QuotaConfigured         bool
+	QuotaCongested          bool
+	StartExpectedTaper      bool
+	GraphReworkObserved     bool
+	CanCrossTierEscalate    bool
 }
 
 // BuildModelTaperPrompt builds the contrastive model_taper decision request.
@@ -157,7 +184,13 @@ func BuildModelTaperPrompt(in ModelTaperInput) PromptSpec {
 		genStr = strconv.FormatUint(in.Generation, 10)
 	}
 	var budgetStr string
-	if in.BudgetRemainingPct > 0 {
+	if in.BudgetConfigured {
+		if in.BudgetRemainingPct <= 0 {
+			budgetStr = "0.0% (exhausted)"
+		} else {
+			budgetStr = fmt.Sprintf("%.1f%%", in.BudgetRemainingPct)
+		}
+	} else if in.BudgetRemainingPct > 0 {
 		budgetStr = fmt.Sprintf("%.1f%%", in.BudgetRemainingPct)
 	}
 	transitions := fmt.Sprintf(

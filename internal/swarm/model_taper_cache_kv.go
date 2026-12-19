@@ -24,6 +24,7 @@ type taperCacheEval struct {
 	tgtCat          string
 	tgtGroup        string
 	checkpointModel string
+	fariAdvice      modeltaper.Advice
 	breakEven       routing.CacheBreakEvenResult
 	ctxTokens       int64
 	compactNow      bool
@@ -676,6 +677,7 @@ func (c *dynamicModelController) evaluateSwitchCache(
 	canCompact bool,
 ) taperCacheEval {
 	prof := currentCompiledProfile()
+	fariParams := modeltaper.ParamsFor(curLabel, curEnum, curReq)
 	compactPol := DefaultContextCompactPolicy()
 	if c != nil && c.mgr != nil {
 		compactPol = c.mgr.ContextCompactPolicy()
@@ -683,6 +685,15 @@ func (c *dynamicModelController) evaluateSwitchCache(
 	coldIdleSec := compactPol.CacheColdIdleSec
 	if coldIdleSec <= 0 {
 		coldIdleSec = DefaultCompactCacheColdIdleSec
+	}
+	// Honor per-model Fari KV-cache TTL (e.g. 1800s for Opus vs 300s default)
+	// unless an operator explicitly overrode CacheColdIdleSec away from default.
+	if fariParams.CacheTTLSec > 0 && coldIdleSec == DefaultCompactCacheColdIdleSec {
+		coldIdleSec = int64(fariParams.CacheTTLSec)
+	}
+	margin := routing.DefaultCacheBreakEvenMargin
+	if fariParams.CacheMarginPct >= 100 && fariParams.CacheMarginPct <= 300 {
+		margin = float64(fariParams.CacheMarginPct) / 100.0
 	}
 
 	ctxTokens := sessionContextTokens(usage)
@@ -728,6 +739,7 @@ func (c *dynamicModelController) evaluateSwitchCache(
 		be = routing.EvaluateTaperCacheBreakEven(routing.CacheBreakEvenInput{
 			FromPricing:                 fromPricing,
 			ToPricing:                   toPricing,
+			Margin:                      margin,
 			ContextTokens:               ctxTokens,
 			ExpectedInputPerCall:        ctxTokens,
 			ExpectedNewInputPerCall:     avgNewIn,
@@ -783,11 +795,29 @@ func (c *dynamicModelController) evaluateSwitchCache(
 		}
 	}
 
+	var fariAdv modeltaper.Advice
+	if cat == ModelExpCategoryThinkingEffort || cat == ModelExpCategoryModelTier {
+		dir := "down"
+		if isEscalation {
+			dir = "up"
+		}
+		fariAdv = modeltaper.Evaluate(nonEmpty(curLabel, fromKey), modeltaper.State{
+			Direction:    dir,
+			Category:     cat,
+			ContextBin:   taperpolicy.BinContext(ctxTokens),
+			CacheState:   taperpolicy.BinCacheState(cacheCold || cachePreserved),
+			RemainingBin: taperpolicy.BinRemaining(remCalls),
+		})
+	} else {
+		fariAdv.Allowed = true
+	}
+
 	return taperCacheEval{
 		target:          target,
 		tgtCat:          tgtCat,
 		tgtGroup:        tgtGroup,
 		checkpointModel: ckptModel,
+		fariAdvice:      fariAdv,
 		breakEven:       be,
 		ctxTokens:       ctxTokens,
 		compactNow:      compactNow,

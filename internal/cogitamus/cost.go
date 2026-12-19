@@ -23,8 +23,11 @@ var costVocabulary = nex.Hash([2]string{
 	costExamples,
 })
 
-// CostModelID binds the model version and its exact training set.
-func CostModelID() string { return "cogitamus-cost-nb-v1-" + costVocabulary[:16] }
+// CostModelID binds the active in-process cost-tier specialist version and weights.
+func CostModelID() string { return CostV2ModelID() }
+
+// LegacyCostModelID binds the v1 Naive Bayes lexical cost model and its table.
+func LegacyCostModelID() string { return "cogitamus-cost-nb-v1-" + costVocabulary[:16] }
 
 // CostMinConfidence is a conservative routing threshold, not a success probability.
 const CostMinConfidence = .6

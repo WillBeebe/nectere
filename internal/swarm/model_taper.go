@@ -110,6 +110,7 @@ type taperTrialState struct {
 	Reported                   bool
 	Finalized                  bool
 	StartSwitched              bool
+	StartExpectedTaper         bool
 	DurationDelta              int8
 	IsRemote                   bool
 	HasPendingCacheObservation bool
@@ -164,6 +165,7 @@ type startRouterPrepared struct {
 	StartConfidence   float64
 	DurationDelta     int8
 	ShouldSwitch      bool
+	ExpectMidTaskTaper bool
 	Applied           bool
 }
 
@@ -380,6 +382,99 @@ func (m *Manager) SetDynamicModelPolicy(p *DynamicModelPolicy) {
 	}
 	pol := normalizeControllerPolicy(*p)
 	m.dynamicModel.policyPtr.Store(&pol)
+}
+
+// liveQuotaPressureSnapshot summarizes live quota bucket remaining %, recent
+// 429 bursts, and congestion state for the member's current model (or across
+// primary worker buckets when current model identifiers are empty).
+func (c *dynamicModelController) liveQuotaPressureSnapshot(
+	modelsSnap []lsclient.ModelInfo,
+	curEnum, curLabel, curRequested string,
+	now time.Time,
+) (configured bool, remPct float64, recent429s int, congested bool) {
+	if c == nil || c.mgr == nil {
+		return false, 0, 0, false
+	}
+	return c.mgr.quotaPressureSnapshot(modelsSnap, curEnum, curLabel, curRequested, now)
+}
+
+func (m *Manager) quotaPressureSnapshot(
+	modelsSnap []lsclient.ModelInfo,
+	curEnum, curLabel, curRequested string,
+	now time.Time,
+) (configured bool, remPct float64, recent429s int, congested bool) {
+	if m == nil {
+		return false, 0, 0, false
+	}
+	cong := m.CongestionSnapshot()
+	if curEnum != "" || curLabel != "" {
+		congested = cong.IsDegraded(curEnum, curLabel)
+	} else if cong.Available && !cong.Stale {
+		for _, p := range cong.Pools {
+			if p.DegradedArmShare >= DegradedArmShareThreshold {
+				congested = true
+				break
+			}
+		}
+	}
+	if len(modelsSnap) == 0 && m.bucketCtrl != nil {
+		modelsSnap = m.bucketCtrl.ModelsSnapshot()
+	}
+	if len(modelsSnap) == 0 {
+		return false, 0, 0, congested
+	}
+	eval := buildCascadeEvalContext(modelsSnap, m.bucketCtrl, cong, now)
+	if eval == nil {
+		return false, 0, 0, congested
+	}
+	// Try matching the worker's exact model bucket first.
+	for _, raw := range []string{curEnum, curLabel, curRequested} {
+		q := strings.TrimSpace(raw)
+		if q == "" {
+			continue
+		}
+		if mod, ok := eval.modelByEnum(q); ok {
+			if bv := eval.bucketOfModel(mod); bv != nil {
+				if bv.quotaKnown && !bv.expired {
+					configured = true
+					remPct = bv.quotaPct
+				}
+				recent429s = bv.recent429s
+				return configured, remPct, recent429s, congested || bv.frozen
+			}
+		}
+		if mod, ok := eval.byLabel[strings.ToLower(q)]; ok {
+			if bv := eval.bucketOfModel(mod); bv != nil {
+				if bv.quotaKnown && !bv.expired {
+					configured = true
+					remPct = bv.quotaPct
+				}
+				recent429s = bv.recent429s
+				return configured, remPct, recent429s, congested || bv.frozen
+			}
+		}
+	}
+	// Fallback: aggregate across active non-lite buckets for swarm-level cost control.
+	minPct := 101.0
+	for _, bv := range eval.buckets {
+		if bv == nil || !bv.anyEnabled {
+			continue
+		}
+		if bv.recent429s > recent429s {
+			recent429s = bv.recent429s
+		}
+		if bv.quotaKnown && !bv.expired && bv.quotaPct < minPct {
+			minPct = bv.quotaPct
+			configured = true
+		}
+		if bv.frozen {
+			congested = true
+		}
+	}
+	if configured {
+		remPct = minPct
+	}
+	return configured, remPct, recent429s, congested
 }
 
 // DynamicModelPolicy returns a concurrency-safe copy of the Manager's active

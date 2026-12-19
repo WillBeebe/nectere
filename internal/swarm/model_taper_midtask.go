@@ -188,10 +188,12 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 		annealBlocked    uint64
 		lastSwitchAt     time.Time
 		memLastActive    time.Time
-		maxRank          int
-		ddpPrior         int
-		budgetRemPct     float64
-		modelsSnap       []lsclient.ModelInfo
+		maxRank            int
+		ddpPrior           int
+		budgetRemPct       float64
+		budgetConfigured   bool
+		startExpectedTaper bool
+		modelsSnap         []lsclient.ModelInfo
 		cat              string
 		cpGroup          string
 		arm              string
@@ -324,8 +326,11 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 	if memScout && (maxRank <= 0 || maxRank > 2) {
 		maxRank = 2
 	}
-	if bud := ls.aggregate.Budget(); bud != nil && bud.MaxTokens > 0 && bud.UsedTokens < bud.MaxTokens {
-		budgetRemPct = 100.0 * float64(bud.MaxTokens-bud.UsedTokens) / float64(bud.MaxTokens)
+	if bud := ls.aggregate.Budget(); bud != nil && bud.MaxTokens > 0 {
+		budgetConfigured = true
+		if bud.UsedTokens < bud.MaxTokens {
+			budgetRemPct = 100.0 * float64(bud.MaxTokens-bud.UsedTokens) / float64(bud.MaxTokens)
+		}
 	}
 	if c.mgr.bucketCtrl != nil {
 		modelsSnap = c.mgr.bucketCtrl.ModelsSnapshot()
@@ -362,6 +367,7 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 			}
 			prevStep = st.LastCheckStep
 			prevCalls = st.LastCheckCalls
+			startExpectedTaper = st.StartExpectedTaper
 		}
 	}
 	c.mu.Unlock()
@@ -609,16 +615,28 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 	ctxTokens := sessionContextTokens(ss.Usage)
 	canCompactSwitch := isRemote || lsclient.SupportsContextCompact(c.mgr.ls, convID)
 	var (
-		cacheBustWarning string
-		previewCacheCold bool
+		cacheBustWarning   string
+		previewCacheCold   bool
+		previewPreserved   bool
+		previewBustUSD     float64
+		previewSavingsUSD  float64
+		previewFromRank    int
+		previewToRank      int
+		previewEstRemCalls int
 	)
 	if hasDown {
+		previewEstRemCalls = estimateRemainingCallsForTaper(0, false)
 		previewEval := c.evaluateSwitchCache(
 			ctx, pol, key, snapGen, tReq, cat, cpGroup, curEnum, curLabel, curRequested,
 			nextDownDec, curRank, floorRank, ss.Usage, taskUsageSnap, modelCalls,
-			estimateRemainingCallsForTaper(0, false), idleSec, modelsSnap, readOnly, false, canCompactSwitch,
+			previewEstRemCalls, idleSec, modelsSnap, readOnly, false, canCompactSwitch,
 		)
 		previewCacheCold = previewEval.cacheCold
+		previewPreserved = previewEval.cachePreserved
+		previewBustUSD = previewEval.breakEven.CacheBustUSD
+		previewSavingsUSD = previewEval.breakEven.ExpectedSavingsUSD
+		previewFromRank = previewEval.breakEven.FromRank
+		previewToRank = previewEval.breakEven.ToRank
 		cacheBustWarning = formatCacheBustWarning(previewEval)
 	} else {
 		coldIdleSec := c.mgr.ContextCompactPolicy().CacheColdIdleSec
@@ -630,7 +648,9 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 			lastCacheRead = ss.Usage.LastCallCacheReadTokens
 		}
 		previewCacheCold = idleSec >= coldIdleSec || lastCacheRead == 0
+		previewFromRank = curRank
 	}
+	quotaConfigured, quotaRemPct, quotaRecent429s, quotaCongested := c.liveQuotaPressureSnapshot(modelsSnap, curEnum, curLabel, curRequested, now)
 
 	recentTools := make([]string, 0, len(ss.RecentSteps))
 	for _, rs := range ss.RecentSteps {
@@ -655,40 +675,53 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 	defer evalCancel()
 
 	input := decisions.ModelTaperInput{
-		SwarmID:              swarmID,
-		TaskName:             canonTask,
-		Purpose:              purpose,
-		AcceptanceCriteria:   criteria,
-		CurrentModel:         nonEmpty(curEnum, curRequested),
-		CurrentModelLabel:    curLabel,
-		ExperimentCategory:   cat,
-		CheckpointGroup:      cpGroup,
-		Strategy:             strategyForCategory(cat),
-		PhaseSummary:         phaseSummary,
-		RecentErrors:         ss.LastError,
-		CacheBustWarning:     cacheBustWarning,
-		OwnedPaths:           ownedPaths,
-		RecentTools:          recentTools,
-		BudgetRemainingPct:   budgetRemPct,
-		Generation:           snapGen,
-		ElapsedSeconds:       elapsedSec,
-		ThinkingTokens:       thinkingTok,
-		TotalTokens:          totalTok,
-		ContextTokens:        ctxTokens,
-		GraphDifficultyPrior: ddpPrior,
-		ModelCalls:           modelCalls,
-		EditCount:            ss.EditSteps,
-		TestRunCount:         ss.CommandSteps,
-		ErrorCount:           ss.ErrorSteps,
-		RecentErrorCount:     ss.RecentErrors,
-		PriorSwitches:        priorSwitches,
-		StepCount:            stepCount,
-		CanTaperThinking:     canTaperThinking,
-		CanTaperModel:        canTaperModel,
-		CanEscalate:          canEscalate,
-		ReadOnly:             readOnly,
-		CacheCold:            previewCacheCold,
-		CanCrossTierEscalate: isCrossTierUp,
+		SwarmID:                 swarmID,
+		TaskName:                canonTask,
+		Purpose:                 purpose,
+		AcceptanceCriteria:      criteria,
+		CurrentModel:            nonEmpty(curEnum, curRequested),
+		CurrentModelLabel:       curLabel,
+		ExperimentCategory:      cat,
+		CheckpointGroup:         cpGroup,
+		Strategy:                strategyForCategory(cat),
+		TaskCostTier:            taskCostTier,
+		PhaseSummary:            phaseSummary,
+		RecentErrors:            ss.LastError,
+		CacheBustWarning:        cacheBustWarning,
+		OwnedPaths:              ownedPaths,
+		RecentTools:             recentTools,
+		BudgetRemainingPct:      budgetRemPct,
+		QuotaRemainingPct:       quotaRemPct,
+		CacheBustUSD:            previewBustUSD,
+		ExpectedSavingsUSD:      previewSavingsUSD,
+		Generation:              snapGen,
+		ElapsedSeconds:          elapsedSec,
+		ThinkingTokens:          thinkingTok,
+		TotalTokens:             totalTok,
+		ContextTokens:           ctxTokens,
+		GraphDifficultyPrior:    ddpPrior,
+		FromPricingRank:         previewFromRank,
+		ToPricingRank:           previewToRank,
+		EstimatedRemainingCalls: previewEstRemCalls,
+		ModelCalls:              modelCalls,
+		EditCount:               ss.EditSteps,
+		TestRunCount:            ss.CommandSteps,
+		ErrorCount:              ss.ErrorSteps,
+		RecentErrorCount:        ss.RecentErrors,
+		PriorSwitches:           priorSwitches,
+		QuotaRecent429s:         quotaRecent429s,
+		StepCount:               stepCount,
+		CanTaperThinking:        canTaperThinking,
+		CanTaperModel:           canTaperModel,
+		CanEscalate:             canEscalate,
+		ReadOnly:                readOnly,
+		CacheCold:               previewCacheCold,
+		CachePreserved:          previewPreserved,
+		BudgetConfigured:        budgetConfigured,
+		QuotaConfigured:         quotaConfigured,
+		QuotaCongested:          quotaCongested,
+		StartExpectedTaper:      startExpectedTaper,
+		CanCrossTierEscalate:    isCrossTierUp,
 	}
 	if backend.Resident && !isVerifier {
 		reworked, err := c.exploreTaperDependencies(evalCtx, ls, key, snapGen)
@@ -799,6 +832,17 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(
 		crossTier = cacheEval.crossTier
 		if target.Enum == "" || strings.EqualFold(target.Enum, curEnum) || (!crossTier && (tgtCat != cat || tgtGroup != cpGroup)) {
 			recordTaperDecision(actRes.RecordedAction, nonEmpty(curEnum, curLabel), nonEmpty(curEnum, curLabel))
+			return false, "keep", nil
+		}
+		if !cacheEval.fariAdvice.Allowed && cacheEval.fariAdvice.Model != "" {
+			recordTaperDecision(actRes.RecordedAction, nonEmpty(curEnum, curLabel), nonEmpty(curEnum, curLabel))
+			if !isVerifier && cat != "" {
+				c.mu.Lock()
+				if st := c.trials[key]; st != nil {
+					appendUniqueTrialNote(st, "fari_policy_denied")
+				}
+				c.mu.Unlock()
+			}
 			return false, "keep", nil
 		}
 		if pol.CacheBreakEvenGate && !cacheEval.breakEven.Allow && cacheEval.breakEven.BlockedByCacheBust {

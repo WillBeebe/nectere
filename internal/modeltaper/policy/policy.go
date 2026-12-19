@@ -6,6 +6,7 @@ package policy
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -43,6 +44,17 @@ const (
 	KVBust     KVStatus = "bust"
 )
 
+// ModelMode controls an in-process Fari neural specialist or top-level arbiter.
+// Configured inside Fari 2 taper policies so operators can switch modes live
+// via overlay reloads without cutting a release.
+type ModelMode string
+
+const (
+	ModelModeActive ModelMode = "active"
+	ModelModeShadow ModelMode = "shadow"
+	ModelModeOff    ModelMode = "off"
+)
+
 // Parameter key names evaluated by `decision param` in every taper `.fari` file.
 var ParamKeys = []string{
 	"min_conf_thinking",
@@ -58,31 +70,53 @@ var ParamKeys = []string{
 	"single_jump_on_bust",
 	"allow_lite_tail",
 	"kv_cache_preserved",
+	"taper_model_mode",
+	"cost_model_mode",
+	"start_model_mode",
+	"arbiter_mode",
+	"budget_tight_pct",
+	"budget_critical_pct",
+	"quota_tight_pct",
+	"quota_critical_pct",
 }
 
-// Params holds bounded, integer/boolean scalar taper defaults encoded inside a
-// Fari 2 taper file (`decision param`). Percentages use integer points (e.g.
-// 68 means 0.68; 110 means 1.10x).
+// Params holds bounded, integer/boolean/mode scalar taper and cost-control
+// defaults encoded inside a Fari 2 taper file (`decision param`). Percentages
+// use integer points (e.g. 68 means 0.68; 110 means 1.10x).
 type Params struct {
-	KVDefault         KVStatus `json:"kv_cache_preserved"`
-	MinConfThinking   int      `json:"min_conf_thinking"`
-	MinConfModel      int      `json:"min_conf_model"`
-	MinConfEscalate   int      `json:"min_conf_escalate"`
-	CacheMarginPct    int      `json:"cache_margin_pct"`
-	CacheTTLSec       int      `json:"cache_ttl_sec"`
-	MaxSwitchesPerGen int      `json:"max_switches_per_gen"`
-	MinModelCalls     int      `json:"min_model_calls"`
-	MinSteps          int      `json:"min_steps"`
-	SwitchCooldownSec int      `json:"switch_cooldown_sec"`
-	BaseRank          int      `json:"base_rank"`
-	SingleJumpOnBust  bool     `json:"single_jump_on_bust"`
-	AllowLiteTail     bool     `json:"allow_lite_tail"`
+	KVDefault         KVStatus  `json:"kv_cache_preserved"`
+	TaperModelMode    ModelMode `json:"taper_model_mode"`
+	CostModelMode     ModelMode `json:"cost_model_mode"`
+	StartModelMode    ModelMode `json:"start_model_mode"`
+	ArbiterMode       ModelMode `json:"arbiter_mode"`
+	MinConfThinking   int       `json:"min_conf_thinking"`
+	MinConfModel      int       `json:"min_conf_model"`
+	MinConfEscalate   int       `json:"min_conf_escalate"`
+	CacheMarginPct    int       `json:"cache_margin_pct"`
+	CacheTTLSec       int       `json:"cache_ttl_sec"`
+	MaxSwitchesPerGen int       `json:"max_switches_per_gen"`
+	MinModelCalls     int       `json:"min_model_calls"`
+	MinSteps          int       `json:"min_steps"`
+	SwitchCooldownSec int       `json:"switch_cooldown_sec"`
+	BaseRank          int       `json:"base_rank"`
+	BudgetTightPct    int       `json:"budget_tight_pct"`
+	BudgetCriticalPct int       `json:"budget_critical_pct"`
+	QuotaTightPct     int       `json:"quota_tight_pct"`
+	QuotaCriticalPct  int       `json:"quota_critical_pct"`
+	SingleJumpOnBust  bool      `json:"single_jump_on_bust"`
+	AllowLiteTail     bool      `json:"allow_lite_tail"`
 }
 
-// DefaultParams returns the Taper v2 baseline parameters.
+// DefaultParams returns the Taper v2 + in-process Fari cost-control defaults.
+// All in-process specialists and the top-level arbiter default to active so
+// they run out of the box and can be tuned or disabled via Fari overlays.
 func DefaultParams() Params {
 	return Params{
 		KVDefault:         KVBust,
+		TaperModelMode:    ModelModeActive,
+		CostModelMode:     ModelModeActive,
+		StartModelMode:    ModelModeActive,
+		ArbiterMode:       ModelModeActive,
 		MinConfThinking:   68,
 		MinConfModel:      75,
 		MinConfEscalate:   75,
@@ -93,8 +127,33 @@ func DefaultParams() Params {
 		MinSteps:          6,
 		SwitchCooldownSec: 30,
 		BaseRank:          2,
+		BudgetTightPct:    30,
+		BudgetCriticalPct: 10,
+		QuotaTightPct:     25,
+		QuotaCriticalPct:  8,
 		SingleJumpOnBust:  true,
 		AllowLiteTail:     false,
+	}
+}
+
+// UnmarshalJSON fills omitted fields from DefaultParams so older operator
+// overlays remain compatible when new Fari config keys are introduced.
+func (p *Params) UnmarshalJSON(data []byte) error {
+	type rawParams Params
+	out := rawParams(DefaultParams())
+	if err := json.Unmarshal(data, &out); err != nil {
+		return err
+	}
+	*p = Params(out)
+	return nil
+}
+
+func validModelMode(m ModelMode) bool {
+	switch m {
+	case ModelModeActive, ModelModeShadow, ModelModeOff:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -135,6 +194,30 @@ func (p Params) Validate() error {
 	default:
 		return fmt.Errorf("invalid kv_cache_preserved %q", p.KVDefault)
 	}
+	if !validModelMode(p.TaperModelMode) {
+		return fmt.Errorf("invalid taper_model_mode %q", p.TaperModelMode)
+	}
+	if !validModelMode(p.CostModelMode) {
+		return fmt.Errorf("invalid cost_model_mode %q", p.CostModelMode)
+	}
+	if !validModelMode(p.StartModelMode) {
+		return fmt.Errorf("invalid start_model_mode %q", p.StartModelMode)
+	}
+	if !validModelMode(p.ArbiterMode) {
+		return fmt.Errorf("invalid arbiter_mode %q", p.ArbiterMode)
+	}
+	if p.BudgetTightPct < 5 || p.BudgetTightPct > 80 {
+		return fmt.Errorf("budget_tight_pct %d out of [5,80]", p.BudgetTightPct)
+	}
+	if p.BudgetCriticalPct < 1 || p.BudgetCriticalPct > 50 || p.BudgetCriticalPct >= p.BudgetTightPct {
+		return fmt.Errorf("budget_critical_pct %d out of [1,min(50,budget_tight_pct-1)]", p.BudgetCriticalPct)
+	}
+	if p.QuotaTightPct < 5 || p.QuotaTightPct > 80 {
+		return fmt.Errorf("quota_tight_pct %d out of [5,80]", p.QuotaTightPct)
+	}
+	if p.QuotaCriticalPct < 1 || p.QuotaCriticalPct > 50 || p.QuotaCriticalPct >= p.QuotaTightPct {
+		return fmt.Errorf("quota_critical_pct %d out of [1,min(50,quota_tight_pct-1)]", p.QuotaCriticalPct)
+	}
 	return nil
 }
 
@@ -167,6 +250,22 @@ func (p Params) Get(key string) (string, bool) {
 		return strconv.FormatBool(p.AllowLiteTail), true
 	case "kv_cache_preserved":
 		return string(p.KVDefault), true
+	case "taper_model_mode":
+		return string(p.TaperModelMode), true
+	case "cost_model_mode":
+		return string(p.CostModelMode), true
+	case "start_model_mode":
+		return string(p.StartModelMode), true
+	case "arbiter_mode":
+		return string(p.ArbiterMode), true
+	case "budget_tight_pct":
+		return strconv.Itoa(p.BudgetTightPct), true
+	case "budget_critical_pct":
+		return strconv.Itoa(p.BudgetCriticalPct), true
+	case "quota_tight_pct":
+		return strconv.Itoa(p.QuotaTightPct), true
+	case "quota_critical_pct":
+		return strconv.Itoa(p.QuotaCriticalPct), true
 	default:
 		return "", false
 	}
@@ -178,7 +277,8 @@ func (p *Params) Set(key, raw string) error {
 	switch key {
 	case "min_conf_thinking", "min_conf_model", "min_conf_escalate",
 		"cache_margin_pct", "cache_ttl_sec", "max_switches_per_gen",
-		"min_model_calls", "min_steps", "switch_cooldown_sec", "base_rank":
+		"min_model_calls", "min_steps", "switch_cooldown_sec", "base_rank",
+		"budget_tight_pct", "budget_critical_pct", "quota_tight_pct", "quota_critical_pct":
 		v, err := strconv.Atoi(raw)
 		if err != nil {
 			return fmt.Errorf("param %s=%q: %w", key, raw, err)
@@ -204,6 +304,14 @@ func (p *Params) Set(key, raw string) error {
 			p.SwitchCooldownSec = v
 		case "base_rank":
 			p.BaseRank = v
+		case "budget_tight_pct":
+			p.BudgetTightPct = v
+		case "budget_critical_pct":
+			p.BudgetCriticalPct = v
+		case "quota_tight_pct":
+			p.QuotaTightPct = v
+		case "quota_critical_pct":
+			p.QuotaCriticalPct = v
 		}
 		return nil
 	case "single_jump_on_bust", "allow_lite_tail":
@@ -225,6 +333,22 @@ func (p *Params) Set(key, raw string) error {
 		default:
 			return fmt.Errorf("param kv_cache_preserved=%q: invalid status", raw)
 		}
+	case "taper_model_mode", "cost_model_mode", "start_model_mode", "arbiter_mode":
+		m := ModelMode(strings.ToLower(raw))
+		if !validModelMode(m) {
+			return fmt.Errorf("param %s=%q: want active, shadow, or off", key, raw)
+		}
+		switch key {
+		case "taper_model_mode":
+			p.TaperModelMode = m
+		case "cost_model_mode":
+			p.CostModelMode = m
+		case "start_model_mode":
+			p.StartModelMode = m
+		case "arbiter_mode":
+			p.ArbiterMode = m
+		}
+		return nil
 	default:
 		return fmt.Errorf("unknown param %q", key)
 	}
@@ -789,6 +913,22 @@ func paramDescription(k string) string {
 		return "allow downward tapering into the lite tier on writable tasks"
 	case "kv_cache_preserved":
 		return "default warm KV-cache survival across transitions (preserve, bust, or unknown)"
+	case "taper_model_mode":
+		return "in-process Fari mid-task taper specialist mode (active, shadow, or off)"
+	case "cost_model_mode":
+		return "in-process Fari cost-tier specialist mode (active, shadow, or off)"
+	case "start_model_mode":
+		return "in-process Fari task-start router specialist mode (active, shadow, or off)"
+	case "arbiter_mode":
+		return "top-level in-process Fari cost and taper arbiter mode (active, shadow, or off)"
+	case "budget_tight_pct":
+		return "remaining swarm token budget percent below which cost conservation tightens"
+	case "budget_critical_pct":
+		return "remaining swarm token budget percent below which critical conservation activates"
+	case "quota_tight_pct":
+		return "remaining bucket quota percent below which quota conservation tightens"
+	case "quota_critical_pct":
+		return "remaining bucket quota percent below which critical quota conservation activates"
 	default:
 		return "taper parameter"
 	}

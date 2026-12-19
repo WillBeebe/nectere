@@ -14,6 +14,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/faritext"
 	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/internal/modeltaper"
 	"github.com/WillBeebe/nectere/internal/swarm/model"
 )
 
@@ -93,30 +94,44 @@ func DefaultTreatmentPctForMode(mode string) int {
 	return DefaultTaperTreatmentPct
 }
 
-// DefaultDynamicModelPolicy returns the default auto-taper policy: active
-// mid-task tapering (100% treatment) with task_start_router disabled so
-// low-accuracy start routing stays off and cost_router is not suppressed.
+// DefaultDynamicModelPolicy returns the default auto-taper policy seeded from
+// the live Fari 2 modeltaper catalog (hot-reloadable without cutting a release):
+// active mid-task tapering (100% treatment) with task_start_router disabled so
+// cost_router is not suppressed by default.
 func DefaultDynamicModelPolicy() DynamicModelPolicy {
+	fp := modeltaper.ParamsFor("default")
+	minConfThink := DefaultTaperMinConfThinking
+	if fp.MinConfThinking >= 50 && fp.MinConfThinking <= 99 {
+		minConfThink = float64(fp.MinConfThinking) / 100.0
+	}
+	minConfModel := DefaultTaperMinConfModel
+	if fp.MinConfModel >= 50 && fp.MinConfModel <= 99 {
+		minConfModel = float64(fp.MinConfModel) / 100.0
+	}
+	minConfEsc := DefaultTaperMinConfEscalate
+	if fp.MinConfEscalate >= 50 && fp.MinConfEscalate <= 99 {
+		minConfEsc = float64(fp.MinConfEscalate) / 100.0
+	}
 	return DynamicModelPolicy{
 		Mode:                        DefaultTaperMode,
-		MinConfThinking:             DefaultTaperMinConfThinking,
-		MinConfModel:                DefaultTaperMinConfModel,
-		MinConfEscalate:             DefaultTaperMinConfEscalate,
-		MinModelCallsBeforeTaper:    DefaultTaperMinModelCalls,
-		MinStepsBeforeTaper:         DefaultTaperMinSteps,
+		MinConfThinking:             minConfThink,
+		MinConfModel:                minConfModel,
+		MinConfEscalate:             minConfEsc,
+		MinModelCallsBeforeTaper:    normalizePositiveInt(fp.MinModelCalls, DefaultTaperMinModelCalls),
+		MinStepsBeforeTaper:         normalizePositiveInt(fp.MinSteps, DefaultTaperMinSteps),
 		CheckIntervalCalls:          DefaultTaperCheckIntervalCalls,
 		CheckIntervalSteps:          DefaultTaperCheckIntervalSteps,
-		SwitchCooldownSec:           DefaultTaperSwitchCooldownSec,
-		MaxSwitchesPerGen:           DefaultTaperMaxSwitchesPerGen,
+		SwitchCooldownSec:           normalizePositiveInt(fp.SwitchCooldownSec, DefaultTaperSwitchCooldownSec),
+		MaxSwitchesPerGen:           normalizePositiveInt(fp.MaxSwitchesPerGen, DefaultTaperMaxSwitchesPerGen),
 		SyncDecisionTimeoutMs:       DefaultTaperSyncDecisionTimeoutMs,
 		TreatmentPct:                DefaultTreatmentPctForMode(DefaultTaperMode),
 		SafeStepGate:                DefaultTaperSafeStepGate,
 		StartRoutingEnabled:         DefaultTaperStartRoutingEnabled,
 		GraphPropagationEnabled:     DefaultTaperGraphPropagationEnabled,
-		AllowLiteTail:               false,
+		AllowLiteTail:               fp.AllowLiteTail,
 		ParentMidTaskComlinkEnabled: DefaultTaperParentMidTaskComlinkEnabled,
 		CacheBreakEvenGate:          DefaultTaperCacheBreakEvenGate,
-		SingleJumpOnCacheBust:       DefaultTaperSingleJumpOnCacheBust,
+		SingleJumpOnCacheBust:       fp.SingleJumpOnBust,
 		CrossTierEscalation:         DefaultTaperCrossTierEscalation,
 		EscalationAllRoles:          DefaultTaperEscalationAllRoles,
 	}

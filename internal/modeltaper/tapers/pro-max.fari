@@ -37,6 +37,14 @@ decision param
         "single_jump_on_bust"  -> grant "true" because "jump directly to lowest eligible rung when a warm step-down busts KV cache"
         "allow_lite_tail"      -> grant "false" because "allow downward tapering into the lite tier on writable tasks"
         "kv_cache_preserved"   -> grant "bust" because "default warm KV-cache survival across transitions (preserve, bust, or unknown)"
+        "taper_model_mode"     -> grant "active" because "in-process Fari mid-task taper specialist mode (active, shadow, or off)"
+        "cost_model_mode"      -> grant "active" because "in-process Fari cost-tier specialist mode (active, shadow, or off)"
+        "start_model_mode"     -> grant "active" because "in-process Fari task-start router specialist mode (active, shadow, or off)"
+        "arbiter_mode"         -> grant "active" because "top-level in-process Fari cost and taper arbiter mode (active, shadow, or off)"
+        "budget_tight_pct"     -> grant "30" because "remaining swarm token budget percent below which cost conservation tightens"
+        "budget_critical_pct"  -> grant "10" because "remaining swarm token budget percent below which critical conservation activates"
+        "quota_tight_pct"      -> grant "25" because "remaining bucket quota percent below which quota conservation tightens"
+        "quota_critical_pct"   -> grant "8" because "remaining bucket quota percent below which critical quota conservation activates"
         _                      -> deny because "unknown taper parameter"
     end
 end
