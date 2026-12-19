@@ -162,7 +162,7 @@ func TestServer_SwarmMCPAndHookEndpoints(t *testing.T) {
 	coordConv := "conv-coord-99"
 	sig := mcp.SignCaller(h.Token, coordConv, 1, "nex_swarm_init")
 	if out := liveCheck(t, h, ts.URL, http.MethodPost, "/api/mcp/call", map[string]any{
-		"name": "nex_swarm_init", "arguments": map[string]any{"title": "API Swarm", "goal": "Verify REST + MCP + Hooks", "_caller_conv_id": coordConv, "_caller_step_idx": 1, "_caller_sig": sig},
+		"name": "nex_swarm_init", "arguments": map[string]any{"title": "API Swarm", "goal": "Verify REST + MCP + Hooks", "planner": "manual", "_caller_conv_id": coordConv, "_caller_step_idx": 1, "_caller_sig": sig},
 	}, http.StatusOK); strings.Contains(string(out), `"isError":true`) {
 		t.Fatalf("signed nex_swarm_init failed: %s", out)
 	}
@@ -1472,7 +1472,7 @@ for (const id of [
   'members-list', 'members-toolbar', 'mem-filter-text',
   'btn-sw-tokens', 'sw-tokens-popover',
   'freshness-anchor', 'app-topbar', 'connection-banner', 'connection-banner-text',
-  'freshness-mesh-badge', 'freshness-mesh-section', 'freshness-mesh-summary', 'freshness-mesh-alert', 'freshness-mesh-peers',
+  'freshness-mesh-badge', 'freshness-mesh-section', 'freshness-mesh-summary', 'freshness-mesh-peers',
   'freshness-popover', 'btn-popover-refresh-creds', 'outage-banner', 'outage-text', 'last-sync-text',
   'swarm-svg', 'swarm-graph-box', 'swarm-graph-empty',
 ]) ensureEl(id);

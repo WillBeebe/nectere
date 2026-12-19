@@ -67,6 +67,9 @@ func wireDynamicModelPolicy(swarmMgr *swarm.Manager) swarm.DynamicModelPolicy {
 }
 
 func wireRuntimePolicies(swarmMgr *swarm.Manager, dataDir string) (swarm.DynamicModelPolicy, swarm.ContextCompactPolicy) {
+	if swarmMgr != nil {
+		swarmMgr.SetResidentTaperDefault(true)
+	}
 	taper, compact, ov, exists, err := swarm.ApplyRuntimePolicyOverride(swarmMgr, dataDir)
 	if err != nil {
 		log.Printf("[dag-runner] warning: load runtime policy override %q failed (using env defaults): %v", swarm.RuntimePolicyOverridePath(dataDir), err)

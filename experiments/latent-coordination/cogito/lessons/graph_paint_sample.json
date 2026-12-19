@@ -1,0 +1,173 @@
+{
+  "host": "Apple M4, Darwin/arm64, 10 logical CPUs",
+  "browser": "Google Chrome 157.0.8103.79",
+  "viewport": [
+    1280,
+    920
+  ],
+  "trials_started": 10,
+  "observed": 10,
+  "method": "Warm daemon on loopback. Start at launch of local Python MCP/hook command. Immediately navigate existing Chrome tab using returned swarm ID. End at two-animation-frame event on a visible graph with goal and provisional node labels. Chrome fresh profile for trial one, same tab and profile thereafter. Timings omit daemon boot, browser startup and any time prior to invoking the swarm tool.",
+  "p50_ms": 232.4,
+  "nearest_rank_p95_ms": 632,
+  "under_one_second": 10,
+  "samples": [
+    {
+      "cache": "fresh_profile",
+      "init_ms": 278,
+      "launch_ms": 632,
+      "nav_ms": 351.3,
+      "has_goal_label": true,
+      "has_preview": true,
+      "declaration_to_authoritative_ms": 828,
+      "authoritative_has_preview": false,
+      "authoritative_has_task": true
+    },
+    {
+      "cache": "warm",
+      "init_ms": 164,
+      "launch_ms": 260.5,
+      "nav_ms": 92.3,
+      "has_goal_label": true,
+      "has_preview": true
+    },
+    {
+      "cache": "warm",
+      "init_ms": 203,
+      "launch_ms": 315.6,
+      "nav_ms": 109.7,
+      "has_goal_label": true,
+      "has_preview": true
+    },
+    {
+      "cache": "warm",
+      "init_ms": 159,
+      "launch_ms": 242.2,
+      "nav_ms": 80.4,
+      "has_goal_label": true,
+      "has_preview": true
+    },
+    {
+      "cache": "warm",
+      "init_ms": 118,
+      "launch_ms": 210.2,
+      "nav_ms": 88.3,
+      "has_goal_label": true,
+      "has_preview": true
+    },
+    {
+      "cache": "warm",
+      "init_ms": 127,
+      "launch_ms": 181.1,
+      "nav_ms": 51.4,
+      "has_goal_label": true,
+      "has_preview": true
+    },
+    {
+      "cache": "warm",
+      "init_ms": 114,
+      "launch_ms": 213,
+      "nav_ms": 95.3,
+      "has_goal_label": true,
+      "has_preview": true
+    },
+    {
+      "cache": "warm",
+      "init_ms": 123,
+      "launch_ms": 216.4,
+      "nav_ms": 90,
+      "has_goal_label": true,
+      "has_preview": true
+    },
+    {
+      "cache": "warm",
+      "init_ms": 124,
+      "launch_ms": 222.6,
+      "nav_ms": 95.8,
+      "has_goal_label": true,
+      "has_preview": true
+    },
+    {
+      "cache": "warm",
+      "init_ms": 179,
+      "launch_ms": 286.9,
+      "nav_ms": 104.8,
+      "has_goal_label": true,
+      "has_preview": true
+    }
+  ],
+  "handoff": "First trial submitted a real authoritative task, verified goal-only preview labels disappeared. Other launches were closed after preview.",
+  "server_launch_to_receipt": {
+    "root_launches": 10,
+    "first_under_one_second": 10,
+    "first_ack": {
+      "count": 10,
+      "sum_ns": 1742048916,
+      "max_ns": 600181500,
+      "buckets": {
+        "<=100ms": 1,
+        "<=2s": 1,
+        "<=500ms": 8
+      }
+    },
+    "provisional_ack": {
+      "count": 10,
+      "sum_ns": 1742048916,
+      "max_ns": 600181500,
+      "buckets": {
+        "<=100ms": 1,
+        "<=2s": 1,
+        "<=500ms": 8
+      }
+    },
+    "authoritative_ack": {
+      "count": 1,
+      "sum_ns": 1431486750,
+      "max_ns": 1431486750,
+      "buckets": {
+        "<=2s": 1
+      }
+    }
+  },
+  "browser_metrics": {
+    "navigation.authoritative": {
+      "count": 1,
+      "total_ms": 1260.3999999761581,
+      "last_ms": 1260.3999999761581
+    },
+    "navigation.provisional": {
+      "count": 10,
+      "total_ms": 1162.1999998688698,
+      "last_ms": 105
+    }
+  },
+  "deployed_shadow_daemon_confirmation": [
+    {
+      "cache": "fresh_profile",
+      "init_ms": 348,
+      "launch_ms": 631.5,
+      "nav_ms": 280.6,
+      "has_goal_label": true,
+      "has_preview": true,
+      "declaration_to_authoritative_ms": 695,
+      "authoritative_has_preview": false,
+      "authoritative_has_task": true
+    },
+    {
+      "cache": "warm",
+      "init_ms": 206,
+      "launch_ms": 319.6,
+      "nav_ms": 110,
+      "has_goal_label": true,
+      "has_preview": true
+    },
+    {
+      "cache": "warm",
+      "init_ms": 129,
+      "launch_ms": 288.1,
+      "nav_ms": 156,
+      "has_goal_label": true,
+      "has_preview": true
+    }
+  ]
+}

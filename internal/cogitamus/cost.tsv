@@ -1,0 +1,64 @@
+trivial	list files in directory
+trivial	list package names
+trivial	print build version
+trivial	lookup version in manifest
+trivial	find file paths
+trivial	count matching files
+trivial	locate config flag
+trivial	find function definition
+trivial	read package metadata
+trivial	check current version
+trivial	show file name
+trivial	fix spelling typo
+trivial	rename local variable
+trivial	update comment spelling
+trivial	format comments
+trivial	read existing documentation
+standard	add unit tests for parser
+standard	add validation to config parser
+standard	implement helper function
+standard	update documentation examples
+standard	write unit tests for helper
+standard	fix parser handling of missing fields
+standard	refactor single package
+standard	extend command flag
+standard	implement local formatter
+standard	add command option
+standard	update error message
+standard	fix input validation
+standard	test empty field handling
+standard	refactor helper and tests
+standard	implement package adapter
+standard	add example and regression test
+complex	debug intermittent data race
+complex	fix concurrency race between workers
+complex	diagnose deadlock in concurrent queue
+complex	resolve deadlock across modules
+complex	coordinate state transitions across services
+complex	integrate scheduler and worker lifecycle
+complex	debug concurrent state corruption
+complex	migrate storage across multiple modules
+complex	refactor cross module integration
+complex	investigate intermittent worker failures
+complex	implement concurrent queue with cancellation
+complex	reconcile distributed state during recovery
+complex	debug scheduler retry ordering
+complex	investigate memory leak under load
+complex	resolve race during shutdown
+complex	design migration across packages
+critical	audit security boundary invariants
+critical	verify cryptographic signature invariants
+critical	protect authorization boundary
+critical	review authentication and access control
+critical	preserve consensus safety under partition
+critical	design key rotation protocol
+critical	prove consensus invariants
+critical	audit permission checks
+critical	verify signature enforcement
+critical	review private key custody
+critical	design security architecture
+critical	enforce access control across tenants
+critical	preserve transaction safety and atomicity
+critical	audit authentication protocol
+critical	review authorization checks
+critical	verify cryptographic key isolation

@@ -1209,6 +1209,10 @@
     const selKey = v.selectedSwarmItem ? `${v.selectedSwarmItem.kind}:${v.selectedSwarmItem.id}` : null;
     const [progressStyle, scope] = [N.ui?.getProgressStyle?.() || 'breakout', v.graphScope === 'workspace' ? 'workspace' : 'swarm'];
     const [orientation, iconPack, uiScale] = [ensureGraph()?.getOrientation?.() || N.ui?.getGraphOrientation?.() || 'TD', N.ui?.getModelIconPack?.() || 'elements', N.ui?.getUIScale?.() || 'auto'];
+    const [remoteRun, awaitingTasks] = [isRemoteSwarm(sw), (sw.status || '') === 'active' && !tasks.length && !Object.keys(sw.tasks || {}).length];
+    const localPlan = awaitingTasks && !remoteRun && sw.planner === 'cogitamus';
+    const proposal = localPlan && Array.isArray(sw.plan_preview) ? sw.plan_preview : [];
+    const previewKey = localPlan ? JSON.stringify(proposal) : '';
     const [readyLen, modelsLen, treeKeyRaw] = [Array.isArray(v.activeSwarmReady) ? v.activeSwarmReady.length : 0, Array.isArray(v.models) ? v.models.length : 0, v.swarmTreeKey || ''];
     const svgEl = qs('swarm-svg'), svgMounted = !svgEl || typeof svgEl.children?.length !== 'number' || svgEl.children.length > 0;
     const gc = graphModelCache;
@@ -1223,7 +1227,7 @@
     const getFoldExpSig = () => (foldExpSig === null ? (foldExpSig = C.sortedKeys?.(v.foldedDoneExpanded)?.join(',') || '') : foldExpSig);
     const scalarMeta = {
       graphId, swRef: sw, boardSeq: sw.board_seq || 0, updatedAt: sw.updated_at || '', status: sw.status || '',
-      title: sw.title || '', goal: sw.goal_purpose || '', tasksRef: sw.tasks, tasksLen: tasks.length,
+      title: sw.title || '', goal: sw.goal_purpose || '', previewKey, tasksRef: sw.tasks, tasksLen: tasks.length,
       accordsRef: sw.accords, accordsLen: accords.length, membersRef: sw.members, attentionRef: sw.attention,
       readyRef: v.activeSwarmReady, readyLen, progressStyle, scope, orientation, iconPack, uiScale,
       treeRef: v.swarmTree, treeKeyRaw, swarmsRef: v.swarms, modelsRef: v.models, modelsLen,
@@ -1249,13 +1253,13 @@
     const treeKey = treeKeyRaw || (v.swarmTree ? `${v.swarmTreeRootId || ''}:${(parentTreeNode?.children || []).length}` : '');
     const modelsSig = (modelsSigCache.ref === v.models && modelsSigCache.len === modelsLen) ? modelsSigCache.sig
       : (modelsSigCache = { ref: v.models, len: modelsLen, sig: (v.models || []).map((m) => `${m?.model_enum || ''}:${m?.bucket_id || ''}:${m?.label || ''}:${m?.icon || ''}`).join(',') }).sig;
-    const [liveHash, remoteRun, remoteHost] = [buildGraphLiveHash(sw, tasks, accords, v.activeSwarmReady), isRemoteSwarm(sw), swarmHostLabel(sw)];
+    const [liveHash, remoteHost] = [buildGraphLiveHash(sw, tasks, accords, v.activeSwarmReady), swarmHostLabel(sw)];
     const coordConv = remoteRun ? '' : String(sw.coordinator_conversation_id || '').trim();
     const coordMember = Object.values(sw.members || {}).find((m) => m?.role === 'coordinator') || null;
     const origin = resolveRootOrigin?.(sw, v) || null;
     const coordSig = `${remoteRun ? 1 : 0}:${remoteHost}:${coordConv}:${coordMember?.name || ''}:${coordMember?.state || ''}:${coordMember?.model_enum || ''}:${coordMember?.model_label || ''}:${sw.lineage?.depth || 0}:${sw.lineage?.parent_swarm_id || ''}:${sw.lineage?.root_swarm_id || ''}:${sw.lineage?.parent_member || ''}`;
     const originSig = origin ? `${origin.swarmId}:${origin.convId}:${origin.title}:${origin.status}` : '';
-    const graphKey = [scalarMeta.graphId, scalarMeta.boardSeq, scalarMeta.updatedAt, scalarMeta.status, scalarMeta.title, scalarMeta.goal, coordSig, originSig, progressStyle, scope, orientation, iconPack, uiScale, finalUsageSig, readyKey, attnKey, treeKey, finalChildSig, finalSubExpSig, finalFoldExpSig, tasks.length, accords.length, modelsSig, liveHash].join('#');
+    const graphKey = [scalarMeta.graphId, scalarMeta.boardSeq, scalarMeta.updatedAt, scalarMeta.status, scalarMeta.title, scalarMeta.goal, previewKey, coordSig, originSig, progressStyle, scope, orientation, iconPack, uiScale, finalUsageSig, readyKey, attnKey, treeKey, finalChildSig, finalSubExpSig, finalFoldExpSig, tasks.length, accords.length, modelsSig, liveHash].join('#');
     const cacheMeta = { ...scalarMeta, usageRef: v.swarmUsage, usageSig: finalUsageSig, childRef: v.childSwarmCache, childSig: finalChildSig, subExpRef: v.subSwarmExpanded, subExpSig: finalSubExpSig, foldExpRef: v.foldedDoneExpanded, foldExpSig: finalFoldExpSig };
     if (gc && gc.graphKey === graphKey && gc.graphId === graphId) { Object.assign(gc, cacheMeta); return applyCachedGraphModel(selKey, immediate, svgMounted); }
 
@@ -1325,27 +1329,41 @@
       });
     };
     let anchorKey = '';
-    if (nodes.length > 0 && (coordConv || remoteRun)) {
+    if (nodes.length > 0 && !awaitingTasks && (coordConv || remoteRun)) {
       const nodeKeys = new Set(nodes.map((n) => n.key)), hasIncoming = new Set(edges.filter((e) => nodeKeys.has(e.from) && nodeKeys.has(e.to)).map((e) => e.to));
       const rootTargets = nodes.filter((n) => !hasIncoming.has(n.key)), coordNode = buildCoordNode();
       nodes.unshift(coordNode);
       for (const rt of rootTargets) pushEdge(coordNode.key, rt.key, 'dispatch', '');
       anchorKey = coordNode.key;
-    } else if (!nodes.length && sw.status === 'active' && !Object.keys(sw.tasks || {}).length && !Object.keys(sw.accords || {}).length) {
+    } else if (awaitingTasks) {
+      // Local sketch is never inserted into the swarm's authoritative tasks.
       const goalNode = mkSpecialNode(`goal:${sw.swarm_id}`, 'goal', sw.swarm_id, {
-        title: sw.title || sw.goal_purpose || 'New plan', subtitle: 'Waiting for the first step', status: 'pending', bucket: 'pending',
+        title: sw.title || sw.goal_purpose || 'New plan', subtitle: 'Provisional · planning', status: 'pending', bucket: 'pending',
         tooltip: [coordConv ? 'Open coordinator conversation' : (sw.title || 'Waiting for the first step'), sw.goal_purpose ? trim(sw.goal_purpose, 140) : ''].filter(Boolean).join('\n'),
         convId: coordConv, openChatOnSelect: Boolean(coordConv), alwaysShowHop: Boolean(coordConv), hopLabel: coordConv ? 'Open coordinator conversation' : '',
         modelBadge: coordBadge, modelTag: coordBadge?.text, durationLabel: coordConv ? 'Open chat' : (remoteRun ? (remoteHost || 'Read-only') : ''),
       });
-      nodes.push(goalNode); anchorKey = goalNode.key;
+      nodes.push(goalNode);
+      const steps = localPlan ? proposal : String(sw.goal_purpose || sw.title || '').split(/\s*(?:[.;\n]+|\band\b)\s*/i).map((p) => p.trim()).filter(Boolean).slice(0, 4).map((purpose) => ({ purpose }));
+      const keys = new Map();
+      steps.forEach((step, idx) => {
+        const key = `preview:${idx}`, purpose = localPlan ? step.purpose.replace(/^Read only\.\s*/i, '') : step.purpose;
+        nodes.push({ key, kind: 'preview', shape: 'rect', dense: true, title: trim(purpose, 80), subtitle: localPlan ? 'Provisional · Cogitamus' : 'Provisional', tooltip: [step.purpose, step.acceptance].filter(Boolean).join('\n'), status: 'pending', bucket: 'pending', noCluster: true });
+        const parents = (step.depends_on || []).map((name) => keys.get(name)).filter(Boolean);
+        if (!parents.length) pushEdge(goalNode.key, key, 'preview', '');
+        for (const parent of parents) pushEdge(parent, key, 'preview', '');
+        if (step.name) keys.set(step.name, key);
+      });
+      anchorKey = goalNode.key;
     } else if (!nodes.length && (coordConv || remoteRun)) {
       const coordNode = buildCoordNode(); nodes.push(coordNode); anchorKey = coordNode.key;
     }
     if (anchorKey && origin && (origin.convId || remoteRun)) { const originNode = buildOriginNode(); nodes.unshift(originNode); pushEdge(originNode.key, anchorKey, 'origin', ''); }
-    const model = { graphId, nodes, edges, legend, emptyText: 'No steps to display.' };
+    const provisional = nodes.some((node) => node.kind === 'preview') || nodes.some((node) => node.kind === 'goal');
+    const model = { graphId, nodes, edges, legend, emptyText: 'No steps to display.',
+      graphPaint: provisional || tasks.length ? { swarmId: sw.swarm_id, kind: provisional ? 'provisional' : 'authoritative' } : null };
     graphModelCache = { graphKey, graphId, selKey, hasUpdated: true, model, ...cacheMeta };
-    ensureGraph().update({ ...model, selectedKey: selKey }, { immediate });
+    ensureGraph().update({ ...model, selectedKey: selKey }, { immediate: immediate || provisional || Boolean(gc?.model?.graphPaint?.kind === 'provisional') });
   }
 
   function renderSwarmList(sw) {

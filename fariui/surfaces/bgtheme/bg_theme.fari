@@ -2,9 +2,9 @@ fari 4
 
 choice BgTheme
     Krypton
-    Hydrogen
+    H
     Helium
-    Neon
+    Ne
     Titanium
     Argon
     Off
@@ -12,9 +12,9 @@ end
 
 choice Intent
     PickKrypton
-    PickHydrogen
+    PickH
     PickHelium
-    PickNeon
+    PickNe
     PickTitanium
     PickArgon
     PickOff
@@ -22,9 +22,9 @@ end
 
 record Model
     krypton : Bool
-    hydrogen : Bool
+    h : Bool
     helium : Bool
-    neon : Bool
+    ne : Bool
     titanium : Bool
     argon : Bool
     off : Bool
@@ -33,9 +33,9 @@ end
 decision update(state: BgTheme, event: Intent) -> BgTheme ! {}
     return match state | event
         _ | PickKrypton -> Krypton
-        _ | PickHydrogen -> Hydrogen
+        _ | PickH -> H
         _ | PickHelium -> Helium
-        _ | PickNeon -> Neon
+        _ | PickNe -> Ne
         _ | PickTitanium -> Titanium
         _ | PickArgon -> Argon
         _ | PickOff -> Off
@@ -45,9 +45,9 @@ end
 export surface bg_theme(m: Model) emits Intent using update from Argon
     group(class=classes("segmented", "graph-bg-grid"), label="Graph background element")
         button(class=classes("seg-btn", "bg-tone-kr", flag(m.krypton, "active")), label="Krypton", text="Krypton", pressed=m.krypton, activate=PickKrypton)
-        button(class=classes("seg-btn", "bg-tone-h", flag(m.hydrogen, "active")), label="Hydrogen", text="Hydrogen", pressed=m.hydrogen, activate=PickHydrogen)
+        button(class=classes("seg-btn", "bg-tone-h", flag(m.h, "active")), label="H", text="H", pressed=m.h, activate=PickH)
         button(class=classes("seg-btn", "bg-tone-he", flag(m.helium, "active")), label="Helium", text="Helium", pressed=m.helium, activate=PickHelium)
-        button(class=classes("seg-btn", "bg-tone-ne", flag(m.neon, "active")), label="Neon", text="Neon", pressed=m.neon, activate=PickNeon)
+        button(class=classes("seg-btn", "bg-tone-ne", flag(m.ne, "active")), label="Ne", text="Ne", pressed=m.ne, activate=PickNe)
         button(class=classes("seg-btn", "bg-tone-ti", flag(m.titanium, "active")), label="Titanium", text="Titanium", pressed=m.titanium, activate=PickTitanium)
         button(class=classes("seg-btn", "bg-tone-ar", flag(m.argon, "active")), label="Argon", text="Argon", pressed=m.argon, activate=PickArgon)
         button(class=classes("seg-btn", "bg-tone-off", "bg-tone-span", flag(m.off, "active")), label="Off", text="Off", pressed=m.off, activate=PickOff)

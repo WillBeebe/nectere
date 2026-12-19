@@ -1,0 +1,427 @@
+[
+  {
+    "goal": "Use ten workers for research on energy storage for island grids",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "needs",
+        "role": "scope",
+        "purpose": "Identify the services storage must provide on isolated island grids and weakly interconnected islands.",
+        "acceptance": "Tie documented grid examples to frequency response, reserve, renewable shifting and outage coverage. Specify the power, duration and response metrics for each.",
+        "depends_on": []
+      },
+      {
+        "id": "profiles",
+        "role": "measure",
+        "purpose": "Find island demand, renewable output and generator records that show when storage could displace fuel.",
+        "acceptance": "Cite time series and coverage. Estimate peak deficits, daily shifts and extended shortfalls for a named case, flagging any data gaps.",
+        "depends_on": []
+      },
+      {
+        "id": "short",
+        "role": "survey",
+        "purpose": "Assess batteries and fast-response options for short-duration island grid services.",
+        "acceptance": "Compare delivered power and energy, efficiency, degradation, field maturity and service support with dated sources and realistic duty cycles.",
+        "depends_on": []
+      },
+      {
+        "id": "long",
+        "role": "survey",
+        "purpose": "Assess options for multi-day supply, including pumped storage, flow batteries and fuel-based storage.",
+        "acceptance": "Document discharge duration, round-trip losses, scale and site prerequisites. Distinguish operating examples from pilot projections.",
+        "depends_on": []
+      },
+      {
+        "id": "controls",
+        "role": "survey",
+        "purpose": "Investigate grid-forming controls, protection and black start on low-inertia island networks.",
+        "acceptance": "Cite field trials or operating records. Identify control and reserve requirements, failure modes and when conventional backup remains necessary.",
+        "depends_on": []
+      },
+      {
+        "id": "resilience",
+        "role": "survey",
+        "purpose": "Review how salt exposure, extreme weather and disrupted supply routes affect stored energy availability.",
+        "acceptance": "Link documented failures to siting, hardening, spares, maintenance and recovery constraints. State which risks depend on local conditions.",
+        "depends_on": []
+      },
+      {
+        "id": "economics",
+        "role": "measure",
+        "purpose": "Find credible cost and fuel savings evidence for island projects and define a common lifecycle comparison.",
+        "acceptance": "Normalize currency year, delivered energy, financing, transport, replacements and avoided fuel. Show sensitivity to utilization and diesel price.",
+        "depends_on": []
+      },
+      {
+        "id": "impacts",
+        "role": "survey",
+        "purpose": "Investigate land, water, fire safety, community impacts and end-of-life handling for island storage.",
+        "acceptance": "Cite island-specific evidence, identify limits on feasible sites or chemistry and distinguish local rules from broadly applicable concerns.",
+        "depends_on": []
+      },
+      {
+        "id": "cases",
+        "role": "validate",
+        "purpose": "Check reported outcomes of deployed island storage projects against initial claims.",
+        "acceptance": "For at least two contrasting projects, cite actual versus projected results where available, including operating period, fuel savings and limitations on attribution.",
+        "depends_on": []
+      },
+      {
+        "id": "alternatives",
+        "role": "compare",
+        "purpose": "Evaluate storage alongside flexible demand, renewable curtailment and existing generation.",
+        "acceptance": "Use a documented island case to compare options at similar reliability. Identify services each can substitute for and when a hybrid is preferable.",
+        "depends_on": []
+      },
+      {
+        "id": "brief",
+        "role": "synthesize",
+        "purpose": "Combine the ten research reports into a decision brief for island grid operators.",
+        "acceptance": "Match options to grid conditions and service duration. Cite evidence, reconcile cost and reliability differences, and list local inputs needed before sizing.",
+        "depends_on": [
+          "needs",
+          "profiles",
+          "short",
+          "long",
+          "controls",
+          "resilience",
+          "economics",
+          "impacts",
+          "cases",
+          "alternatives"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Use ten workers for research",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "missing",
+        "role": "scope",
+        "purpose": "Check the request and any supplied context for a research subject and intended outcome before assigning the ten researchers.",
+        "acceptance": "Identify the confirmed topic or explicitly mark it missing. Preserve the requested team size and distinguish essential from optional details.",
+        "depends_on": []
+      },
+      {
+        "id": "clarify",
+        "role": "synthesize",
+        "purpose": "Prepare a concise clarification that lets the user supply the missing research topic.",
+        "acceptance": "Ask what the ten researchers should investigate, optionally inviting a decision or deliverable. Do not invent a subject or dispatch research while it is unknown.",
+        "depends_on": [
+          "missing"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Find out why checkout latency spiked after our last deploy and propose a safe fix",
+    "constraints": "Read only, no live traffic",
+    "tasks": [
+      {
+        "id": "timeline",
+        "role": "scope",
+        "purpose": "Align the last rollout with the latency spike using existing deployment records and historical checkout metrics.",
+        "acceptance": "Identify version, rollout times, affected routes and cohorts, matched baseline and incident windows, and missing evidence. Send no requests.",
+        "depends_on": []
+      },
+      {
+        "id": "change",
+        "role": "survey",
+        "purpose": "Inspect the deployed diff, configuration and dependency changes on the checkout path.",
+        "acceptance": "Cite changed paths and predict how each plausible regression would appear in retained timing, error or resource data.",
+        "depends_on": [
+          "timeline"
+        ]
+      },
+      {
+        "id": "traces",
+        "role": "measure",
+        "purpose": "Localize the slowdown using archived traces, logs and latency distributions across matched cohorts.",
+        "acceptance": "Quantify changes in tail and median latency by checkout stage and version, recording sample coverage and any uninstrumented time.",
+        "depends_on": [
+          "timeline"
+        ]
+      },
+      {
+        "id": "confounders",
+        "role": "validate",
+        "purpose": "Check historical demand, saturation, dependency incidents and telemetry changes for competing explanations.",
+        "acceptance": "Compare affected and unaffected groups over the same interval. Report which alternatives fit the timing, with evidence and gaps.",
+        "depends_on": [
+          "timeline"
+        ]
+      },
+      {
+        "id": "cause",
+        "role": "diagnose",
+        "purpose": "Rank causes by how well each explains the changed code, onset, observed slow stage and comparison groups.",
+        "acceptance": "Give a supported causal chain or state what remains unresolved. Include disconfirming evidence and the smallest offline check that would discriminate.",
+        "depends_on": [
+          "change",
+          "traces",
+          "confounders"
+        ]
+      },
+      {
+        "id": "proposal",
+        "role": "repair",
+        "purpose": "Propose the smallest reversible mitigation and durable fix supported by the diagnosis, without applying either.",
+        "acceptance": "Describe target change, payment correctness risks, offline replay criteria, latency and error thresholds, rollback triggers and approval needed for any live work.",
+        "depends_on": [
+          "cause"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Compare SQLite and Postgres for offline-first notes",
+    "constraints": "Target mobile devices, keep costs low",
+    "tasks": [
+      {
+        "id": "workload",
+        "role": "scope",
+        "purpose": "Define representative mobile note operations, offline expectations, storage scale and budget assumptions.",
+        "acceptance": "Specify create, edit, delete, search and reconnect scenarios, including an explicit assumption about multi-device sync and the cost horizon.",
+        "depends_on": []
+      },
+      {
+        "id": "local",
+        "role": "survey",
+        "purpose": "Assess an embedded SQLite design for local editing, indexing, durability and optional sync.",
+        "acceptance": "Trace the offline path and recovery from interruption. Cite mobile support, resource costs, limits and what a separate sync layer would need to do.",
+        "depends_on": [
+          "workload"
+        ]
+      },
+      {
+        "id": "server",
+        "role": "survey",
+        "purpose": "Assess where Postgres could run in this product and what the mobile client would still need offline.",
+        "acceptance": "Document network and hosting requirements, durable local state, sync responsibilities and ongoing operational costs with supporting evidence.",
+        "depends_on": [
+          "workload"
+        ]
+      },
+      {
+        "id": "tradeoffs",
+        "role": "compare",
+        "purpose": "Compare viable local-only and synchronized architectures against the same workload and budget.",
+        "acceptance": "Show offline behavior, concurrent edits, delete conflicts, device footprint and cost ranges under stated assumptions. Account for any client store shared by both designs.",
+        "depends_on": [
+          "local",
+          "server"
+        ]
+      },
+      {
+        "id": "choice",
+        "role": "synthesize",
+        "purpose": "Recommend the least costly architecture that meets the offline requirements.",
+        "acceptance": "Explain which database belongs where, identify conditions that change the choice and specify the highest-value mobile validation before committing.",
+        "depends_on": [
+          "tradeoffs"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Design a migration from REST to gRPC with no downtime",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "contract",
+        "role": "survey",
+        "purpose": "Map existing REST operations, clients and externally visible behavior from contracts, code and available usage records.",
+        "acceptance": "Inventory consumers, versions, error semantics, authentication, retries, idempotency and compatibility obligations. Flag unobserved consumers.",
+        "depends_on": []
+      },
+      {
+        "id": "delivery",
+        "role": "survey",
+        "purpose": "Assess whether clients, proxies, load balancers and deployment tooling can support gRPC alongside REST.",
+        "acceptance": "Document transport and routing constraints, health checks, connection draining, observability gaps and existing availability targets.",
+        "depends_on": []
+      },
+      {
+        "id": "model",
+        "role": "design",
+        "purpose": "Design the RPC surface and translation between REST and gRPC over shared business logic.",
+        "acceptance": "Map request and response fields, status codes, deadlines, identity and retry semantics. Define schema evolution rules and handling of non-equivalent operations.",
+        "depends_on": [
+          "contract"
+        ]
+      },
+      {
+        "id": "coexist",
+        "role": "design",
+        "purpose": "Plan dual-protocol operation, independent client upgrades and reversible routing.",
+        "acceptance": "Specify supported client paths, capacity during overlap, fallback boundaries and how in-flight operations and non-idempotent writes avoid duplication.",
+        "depends_on": [
+          "delivery",
+          "model"
+        ]
+      },
+      {
+        "id": "proof",
+        "role": "validate",
+        "purpose": "Define pre-cutover tests and production readiness criteria for uninterrupted service.",
+        "acceptance": "Cover old and new clients, protocol parity, fault recovery, connection draining and rollback. Specify safe comparisons for writes and measurable pass or stop gates.",
+        "depends_on": [
+          "coexist"
+        ]
+      },
+      {
+        "id": "migration",
+        "role": "synthesize",
+        "purpose": "Assemble a staged migration runbook with explicit go/no-go decisions and a path back at each phase.",
+        "acceptance": "Include prerequisites, cohort order, health gates, rollback actions, owner decisions and evidence required before retiring REST. Identify any unresolved availability risks.",
+        "depends_on": [
+          "proof"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Review the billing worker for correctness, duplicate charges and retry behavior",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "flow",
+        "role": "scope",
+        "purpose": "Trace the billing worker from job creation through payment submission, persistence and acknowledgement.",
+        "acceptance": "Cite code locations and define the logical charge identity, state transitions, transaction boundaries and expected delivery guarantees.",
+        "depends_on": []
+      },
+      {
+        "id": "correctness",
+        "role": "survey",
+        "purpose": "Review charge calculation and state updates for normal, invalid and partially completed jobs.",
+        "acceptance": "Check amount, currency, eligibility and terminal status invariants. Tie each concern to a reachable path and supporting code or tests.",
+        "depends_on": [
+          "flow"
+        ]
+      },
+      {
+        "id": "duplicates",
+        "role": "diagnose",
+        "purpose": "Analyze repeated delivery, concurrent workers and crashes around provider success and local commit.",
+        "acceptance": "Trace concrete interleavings through key generation, provider guarantees, durable uniqueness and acknowledgements. Distinguish real duplicate paths from guarded ones.",
+        "depends_on": [
+          "flow"
+        ]
+      },
+      {
+        "id": "retries",
+        "role": "diagnose",
+        "purpose": "Trace retry decisions for timeouts, ambiguous payment outcomes, transient failures and permanent declines.",
+        "acceptance": "Document retry classification, delays, attempt limits, recovery and reconciliation. Cite branches that could repeat, lose or strand a charge.",
+        "depends_on": [
+          "flow"
+        ]
+      },
+      {
+        "id": "coverage",
+        "role": "validate",
+        "purpose": "Check proposed failure scenarios against existing tests, schema constraints and provider contracts.",
+        "acceptance": "For each material concern, identify evidence that confirms or rules it out, missing coverage and a deterministic regression case with expected charge count and final state.",
+        "depends_on": [
+          "correctness",
+          "duplicates",
+          "retries"
+        ]
+      },
+      {
+        "id": "review",
+        "role": "synthesize",
+        "purpose": "Deliver a severity-ordered review of billing correctness, duplicate risk and retry behavior.",
+        "acceptance": "Give file and line references, triggering sequence, customer impact, suggested fix and regression check per finding. Report covered protections and remaining uncertainties.",
+        "depends_on": [
+          "coverage"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Summarize how the scheduler works",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "trace",
+        "role": "survey",
+        "purpose": "Locate the scheduler entry point and follow one representative job from eligibility through dispatch and completion.",
+        "acceptance": "Cite the core functions, state and configuration governing timing, ordering, concurrency and failure handling. Mark any behavior inferred only from documentation.",
+        "depends_on": []
+      },
+      {
+        "id": "summary",
+        "role": "explain",
+        "purpose": "Explain the scheduling loop in plain language using the traced job as an example.",
+        "acceptance": "Give a concise lifecycle, why work runs or waits, what happens on failure and where to look in the code. Identify any unresolved behavior.",
+        "depends_on": [
+          "trace"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Research heat pumps for a mountain cabin and recommend a system",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "site",
+        "role": "scope",
+        "purpose": "Identify cabin facts that drive heating demand, installation feasibility and winter reliability.",
+        "acceptance": "Record known and missing location, elevation, design temperature, building envelope, occupancy, power, ducts and budget. Define conditional scenarios for missing inputs.",
+        "depends_on": []
+      },
+      {
+        "id": "load",
+        "role": "measure",
+        "purpose": "Estimate the range of heating needs supported by available cabin and climate information.",
+        "acceptance": "Cite weather and load assumptions, distinguish steady heat from cold-start recovery and explain which measurements are required for firm sizing.",
+        "depends_on": [
+          "site"
+        ]
+      },
+      {
+        "id": "options",
+        "role": "survey",
+        "purpose": "Research cold-climate ductless and ducted systems and any practical ground-source alternative.",
+        "acceptance": "Cite dated performance tables for output and efficiency at low temperatures, operating limits, altitude guidance and installation constraints.",
+        "depends_on": [
+          "site"
+        ]
+      },
+      {
+        "id": "winter",
+        "role": "survey",
+        "purpose": "Investigate winter operation and backup needs for an intermittently occupied mountain cabin.",
+        "acceptance": "Address defrost drainage, snow clearance, freeze protection, outages and service availability. Identify manufacturer guidance and local checks still needed.",
+        "depends_on": [
+          "site"
+        ]
+      },
+      {
+        "id": "value",
+        "role": "compare",
+        "purpose": "Compare feasible systems against heating needs, site limits and winter backup requirements.",
+        "acceptance": "Show capacity gaps, supplemental heat needs, installed and operating cost ranges and sensitivity to energy prices. Mark values that require local quotes.",
+        "depends_on": [
+          "load",
+          "options",
+          "winter"
+        ]
+      },
+      {
+        "id": "recommend",
+        "role": "synthesize",
+        "purpose": "Recommend a system configuration for the most plausible cabin conditions and explain when it changes.",
+        "acceptance": "Give a conditional choice, backup strategy, evidence and tradeoffs. List the minimum site information and professional load and electrical checks needed before purchase.",
+        "depends_on": [
+          "value"
+        ]
+      }
+    ]
+  }
+]

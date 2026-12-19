@@ -83,6 +83,8 @@ When running under the Cursor IDE/CLI host driver (`NECTERE_HOST=cursor` or Curs
 ```json
 nex_swarm_init(
   title="Feature Swarm",
+  goal_purpose="Design, implement and verify a scoped module change",
+  planner="manual",
   auto_settle=true,
   auto_dispatch=true,
   auto_escalate=true,

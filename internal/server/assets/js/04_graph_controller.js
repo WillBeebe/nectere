@@ -996,6 +996,15 @@
       }
       syncBackdropGraph({ orientation, zoom: vp.k, nodes: viewModel.nodes, pos: layout.pos });
       renderControls();
+      // Two frames provide a presentation proxy, not a measured physical display time.
+      if (model.graphPaint && typeof root.requestAnimationFrame === 'function'
+          && typeof root.dispatchEvent === 'function' && typeof root.CustomEvent === 'function') {
+        root.requestAnimationFrame(() => root.requestAnimationFrame(() => {
+          if (!destroyed && rawModel === model && !isOccluded()) {
+            root.dispatchEvent(new root.CustomEvent('nectere:graph-paint', { detail: model.graphPaint }));
+          }
+        }));
+      }
     }
     function update(model, opts = {}) {
       if (destroyed) return;

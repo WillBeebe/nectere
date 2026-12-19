@@ -544,7 +544,7 @@ func TestComposableMeshMCP_SwarmInitHostPeerJoinAndTransparentProxy(t *testing.T
 }
 
 func TestComposableMeshMCP_DecisionEvalAndSwarmTrackHooks(t *testing.T) {
-	t.Parallel()
+	t.Setenv("NECTERE_COGITAMUS_COST_ROUTER", "0") // Exercise the transport backend.
 	h := newMCPExtHarness(t, true, nil)
 	// Ensure dynamic start-routing taper is off so synchronous cost_router runs
 	// even when NECTERE_TAPER_START_ROUTING_ENABLED is set in the host env.

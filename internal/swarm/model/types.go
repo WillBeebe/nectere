@@ -659,6 +659,7 @@ type SwarmSnapshot struct {
 	PrunedAt               *time.Time                `json:"pruned_at,omitempty"`
 	WorkspaceURIs          []string                  `json:"workspace_uris,omitempty"`
 	DeliveryTargets        []DeliveryTarget          `json:"delivery_targets,omitempty"`
+	Planner                string                    `json:"planner,omitempty"`
 	CoordinatorConvID      string                    `json:"coordinator_conversation_id"`
 	SupervisorConvID       string                    `json:"supervisor_conversation_id,omitempty"`
 	NexumGoalID            string                    `json:"nexum_goal_id"`
@@ -687,6 +688,7 @@ type SwarmSnapshot struct {
 	InfraRetryBudget         int    `json:"infra_retry_budget,omitempty"`
 	WTUOffloadCtxTokens      int    `json:"wtu_offload_ctx_tokens,omitempty"`
 	DefaultWitnessCount      int    `json:"default_witness_count,omitempty"`
+	RefinementPasses         int    `json:"refinement_passes,omitempty"`
 	AllowPrefixStealAfterSec int    `json:"allow_prefix_steal_after_sec,omitempty"`
 	ProtocolVersion          int    `json:"protocol_version,omitempty"`
 	ThresholdT               int    `json:"threshold_t,omitempty"`
@@ -697,6 +699,7 @@ type SwarmSnapshot struct {
 	AutoDepthDecay           bool   `json:"auto_depth_decay,omitempty"`
 	RequireStrictCrossFamily bool   `json:"require_strict_cross_family,omitempty"`
 	GuidedReview             bool   `json:"guided_review,omitempty"`
+	RefinePlan               bool   `json:"refine_plan,omitempty"`
 	Archived                 bool   `json:"archived,omitempty"`
 	Paused                   bool   `json:"paused,omitempty"`
 }

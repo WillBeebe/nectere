@@ -1,0 +1,254 @@
+[
+  {
+    "goal": "Research tidal turbines",
+    "role": "measure",
+    "purpose": "Measure net electricity delivered per installed megawatt across tidal cycles including downtime from field records for tidal turbines.",
+    "acceptance": "For each viable option cite the site, period, metering boundaries and observed range. Flag missing data and conditions that limit transfer to the procurement site.",
+    "inputs": [
+      2,
+      3
+    ],
+    "consumer": 4
+  },
+  {
+    "goal": "Research sodium batteries",
+    "role": "measure",
+    "purpose": "Measure usable discharge energy per cycle and round-trip efficiency by temperature and cycle count from field records for sodium batteries.",
+    "acceptance": "For each viable option cite the site, period, metering boundaries and observed range. Flag missing data and conditions that limit transfer to the procurement site.",
+    "inputs": [
+      2,
+      3
+    ],
+    "consumer": 4
+  },
+  {
+    "goal": "Research geothermal wells",
+    "role": "measure",
+    "purpose": "Measure sustained thermal output after pumping losses as flow and temperature change from field records for geothermal wells.",
+    "acceptance": "For each viable option cite the site, period, metering boundaries and observed range. Flag missing data and conditions that limit transfer to the procurement site.",
+    "inputs": [
+      2,
+      3
+    ],
+    "consumer": 4
+  },
+  {
+    "goal": "Research offshore wind",
+    "role": "measure",
+    "purpose": "Measure net generation per installed megawatt across seasons including curtailment and outages from field records for offshore wind.",
+    "acceptance": "For each viable option cite the site, period, metering boundaries and observed range. Flag missing data and conditions that limit transfer to the procurement site.",
+    "inputs": [
+      2,
+      3
+    ],
+    "consumer": 4
+  },
+  {
+    "goal": "Research algae biofuels",
+    "role": "measure",
+    "purpose": "Measure net fuel energy per hectare after cultivation, harvesting and processing costs in energy units from field records for algae biofuels.",
+    "acceptance": "For each viable option cite the site, period, metering boundaries and observed range. Flag missing data and conditions that limit transfer to the procurement site.",
+    "inputs": [
+      2,
+      3
+    ],
+    "consumer": 4
+  },
+  {
+    "goal": "Research heat pumps",
+    "role": "measure",
+    "purpose": "Measure heat delivered per unit of electricity across outdoor temperatures including auxiliary heating from field records for heat pumps.",
+    "acceptance": "For each viable option cite the site, period, metering boundaries and observed range. Flag missing data and conditions that limit transfer to the procurement site.",
+    "inputs": [
+      2,
+      3
+    ],
+    "consumer": 4
+  },
+  {
+    "goal": "Compare Kestrel and Ibis",
+    "role": "measure",
+    "purpose": "Measure how Kestrel and Ibis perform under the same sustained and peak loads.",
+    "acceptance": "Use matched benchmark traces with equal resource limits. Report successful requests per second, 99th percentile latency, error rates and variation across runs. Flag unmet thresholds and gaps in comparable evidence.",
+    "inputs": [
+      2,
+      3
+    ],
+    "consumer": 4
+  },
+  {
+    "goal": "Compare Lyra and Vega",
+    "role": "measure",
+    "purpose": "Measure how Lyra and Vega perform under the same sustained and peak loads.",
+    "acceptance": "Use matched benchmark traces with equal resource limits. Report successful requests per second, 99th percentile latency, error rates and variation across runs. Flag unmet thresholds and gaps in comparable evidence.",
+    "inputs": [
+      2,
+      3
+    ],
+    "consumer": 4
+  },
+  {
+    "goal": "Compare Tetra and Pika",
+    "role": "measure",
+    "purpose": "Measure how Tetra and Pika perform under the same sustained and peak loads.",
+    "acceptance": "Use matched benchmark traces with equal resource limits. Report successful requests per second, 99th percentile latency, error rates and variation across runs. Flag unmet thresholds and gaps in comparable evidence.",
+    "inputs": [
+      2,
+      3
+    ],
+    "consumer": 4
+  },
+  {
+    "goal": "Compare Ceres and Oberon",
+    "role": "measure",
+    "purpose": "Measure how Ceres and Oberon perform under the same sustained and peak loads.",
+    "acceptance": "Use matched benchmark traces with equal resource limits. Report successful requests per second, 99th percentile latency, error rates and variation across runs. Flag unmet thresholds and gaps in comparable evidence.",
+    "inputs": [
+      2,
+      3
+    ],
+    "consumer": 4
+  },
+  {
+    "goal": "Compare Nautilus and Zephyr",
+    "role": "measure",
+    "purpose": "Measure how Nautilus and Zephyr perform under the same sustained and peak loads.",
+    "acceptance": "Use matched benchmark traces with equal resource limits. Report successful requests per second, 99th percentile latency, error rates and variation across runs. Flag unmet thresholds and gaps in comparable evidence.",
+    "inputs": [
+      2,
+      3
+    ],
+    "consumer": 4
+  },
+  {
+    "goal": "Compare Nora and Pax",
+    "role": "measure",
+    "purpose": "Measure how Nora and Pax perform under the same sustained and peak loads.",
+    "acceptance": "Use matched benchmark traces with equal resource limits. Report successful requests per second, 99th percentile latency, error rates and variation across runs. Flag unmet thresholds and gaps in comparable evidence.",
+    "inputs": [
+      2,
+      3
+    ],
+    "consumer": 4
+  },
+  {
+    "goal": "Review the Quokka queue",
+    "role": "diagnose",
+    "purpose": "Diagnose recorded incidents in the Quokka queue by tracing message histories across handoffs.",
+    "acceptance": "Link each incident to a dated report and trace evidence. Reconstruct the event order, impact and affected guarantee. Distinguish confirmed causes from hypotheses and identify missing records.",
+    "inputs": [
+      1
+    ],
+    "consumer": 4
+  },
+  {
+    "goal": "Review the Saffron queue",
+    "role": "diagnose",
+    "purpose": "Diagnose recorded incidents in the Saffron queue by tracing message histories across handoffs.",
+    "acceptance": "Link each incident to a dated report and trace evidence. Reconstruct the event order, impact and affected guarantee. Distinguish confirmed causes from hypotheses and identify missing records.",
+    "inputs": [
+      1
+    ],
+    "consumer": 4
+  },
+  {
+    "goal": "Review the Indigo queue",
+    "role": "diagnose",
+    "purpose": "Diagnose recorded incidents in the Indigo queue by tracing message histories across handoffs.",
+    "acceptance": "Link each incident to a dated report and trace evidence. Reconstruct the event order, impact and affected guarantee. Distinguish confirmed causes from hypotheses and identify missing records.",
+    "inputs": [
+      1
+    ],
+    "consumer": 4
+  },
+  {
+    "goal": "Review the Cobalt queue",
+    "role": "diagnose",
+    "purpose": "Diagnose recorded incidents in the Cobalt queue by tracing message histories across handoffs.",
+    "acceptance": "Link each incident to a dated report and trace evidence. Reconstruct the event order, impact and affected guarantee. Distinguish confirmed causes from hypotheses and identify missing records.",
+    "inputs": [
+      1
+    ],
+    "consumer": 4
+  },
+  {
+    "goal": "Review the Alpine queue",
+    "role": "diagnose",
+    "purpose": "Diagnose recorded incidents in the Alpine queue by tracing message histories across handoffs.",
+    "acceptance": "Link each incident to a dated report and trace evidence. Reconstruct the event order, impact and affected guarantee. Distinguish confirmed causes from hypotheses and identify missing records.",
+    "inputs": [
+      1
+    ],
+    "consumer": 4
+  },
+  {
+    "goal": "Review the Raven queue",
+    "role": "diagnose",
+    "purpose": "Diagnose recorded incidents in the Raven queue by tracing message histories across handoffs.",
+    "acceptance": "Link each incident to a dated report and trace evidence. Reconstruct the event order, impact and affected guarantee. Distinguish confirmed causes from hypotheses and identify missing records.",
+    "inputs": [
+      1
+    ],
+    "consumer": 4
+  },
+  {
+    "goal": "Design a meadow recorder",
+    "role": "validate",
+    "purpose": "Validate that a meadow recorder can run unattended for the required duration on its battery.",
+    "acceptance": "Use documented power draws and time spent recording, writing, waking and sleeping to calculate total watt-hours. Report the reserve or shortfall against usable battery capacity under normal and worst expected conditions. Flag unverified assumptions.",
+    "inputs": [
+      4
+    ],
+    "consumer": 5
+  },
+  {
+    "goal": "Design a marsh recorder",
+    "role": "validate",
+    "purpose": "Validate that a marsh recorder can run unattended for the required duration on its battery.",
+    "acceptance": "Use documented power draws and time spent recording, writing, waking and sleeping to calculate total watt-hours. Report the reserve or shortfall against usable battery capacity under normal and worst expected conditions. Flag unverified assumptions.",
+    "inputs": [
+      4
+    ],
+    "consumer": 5
+  },
+  {
+    "goal": "Design a forest recorder",
+    "role": "validate",
+    "purpose": "Validate that a forest recorder can run unattended for the required duration on its battery.",
+    "acceptance": "Use documented power draws and time spent recording, writing, waking and sleeping to calculate total watt-hours. Report the reserve or shortfall against usable battery capacity under normal and worst expected conditions. Flag unverified assumptions.",
+    "inputs": [
+      4
+    ],
+    "consumer": 5
+  },
+  {
+    "goal": "Design a seabed recorder",
+    "role": "validate",
+    "purpose": "Validate that a seabed recorder can run unattended for the required duration on its battery.",
+    "acceptance": "Use documented power draws and time spent recording, writing, waking and sleeping to calculate total watt-hours. Report the reserve or shortfall against usable battery capacity under normal and worst expected conditions. Flag unverified assumptions.",
+    "inputs": [
+      4
+    ],
+    "consumer": 5
+  },
+  {
+    "goal": "Design a glacier recorder",
+    "role": "validate",
+    "purpose": "Validate that a glacier recorder can run unattended for the required duration on its battery.",
+    "acceptance": "Use documented power draws and time spent recording, writing, waking and sleeping to calculate total watt-hours. Report the reserve or shortfall against usable battery capacity under normal and worst expected conditions. Flag unverified assumptions.",
+    "inputs": [
+      4
+    ],
+    "consumer": 5
+  },
+  {
+    "goal": "Design a cave recorder",
+    "role": "validate",
+    "purpose": "Validate that a cave recorder can run unattended for the required duration on its battery.",
+    "acceptance": "Use documented power draws and time spent recording, writing, waking and sleeping to calculate total watt-hours. Report the reserve or shortfall against usable battery capacity under normal and worst expected conditions. Flag unverified assumptions.",
+    "inputs": [
+      4
+    ],
+    "consumer": 5
+  }
+]

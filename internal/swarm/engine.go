@@ -17,6 +17,8 @@ import (
 	"github.com/WillBeebe/nectere/fari"
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/codevents"
+	"github.com/WillBeebe/nectere/internal/cogitamus"
+	"github.com/WillBeebe/nectere/internal/cogitamus/experience"
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/execauth"
 	"github.com/WillBeebe/nectere/internal/execruntime"
@@ -74,6 +76,10 @@ var ErrQueueEmpty = errors.New("no ready unclaimed tasks available")
 var stateTmpSeq atomic.Uint64
 
 type liveSwarm struct {
+	taskMemory  *experience.Model // immutable at registration
+	memoryArm   string            // root assignment, immutable after registration
+	graphLaunch time.Time         // immutable before registration; zero for restored swarms
+	graphAcks   uint8             // guarded by mu
 	// Pointer-containing fields first so Go GC skips the scalar/mutex/atomic tail.
 	swarmID     string
 	rootSwarmID string
@@ -193,6 +199,8 @@ type archiveTranscriptJob struct {
 // Nexum stores, member key vaults, content-addressed artifacts, git worktrees,
 // event-driven wake router, coalesced async persistence flusher, and Zero-HITL watchdog.
 type Manager struct {
+	memory         *swarmMemory
+	plannerLessons *cogitamus.LessonStore
 	// Pointer-containing fields first so Go GC skips the scalar/mutex/atomic tail.
 	v3Accords                 atomic.Pointer[v3.V3AccordManager]
 	localAuthoritySharesOwner atomic.Pointer[v3.LocalAuthorityShares]
@@ -272,6 +280,7 @@ type Manager struct {
 	fariRecorder              atomic.Pointer[farirecord.Recorder]
 	latentProbes              *latent.ProbeStore
 	sessionEvaluations        sync.Map // convID -> struct{}; serialize taper and compact inspection through continuation
+	rootInitializations       sync.Map // coordinator conversation -> completion channel
 
 	// Pointer-free scalar, mutex, waitgroup, and atomic tail (zero GC scan overhead).
 	mu                   sync.RWMutex
@@ -683,6 +692,8 @@ func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBac
 
 	maxLocal := MaxLocalActiveFromEnv()
 	m := &Manager{
+		memory:            newSwarmMemory(dataDir),
+		plannerLessons:    cogitamus.NewLessonStore(dataDir),
 		ls:                ls,
 		hostRuntime:       host.New(ls),
 		dataDir:           dataDir,
@@ -753,6 +764,7 @@ func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBac
 	if err := m.loadExistingSwarms(); err != nil {
 		return nil, err
 	}
+	m.seedSwarmMemory()
 	if err := m.reconcileClaimOperationsOnStartup(); err != nil {
 		return nil, err
 	}

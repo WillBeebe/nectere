@@ -219,6 +219,7 @@ func (m *Manager) finishSwarmInternal(ctx context.Context, swarmID, callerConvID
 			return nil, errIncompleteFinish(swarmID, openTasks, openAccords)
 		}
 	}
+	firstFinish := ls.active.Load() && ls.aggregate.Status() == SwarmStatusActive
 	now = m.nowForLineage().UTC()
 	ls.aggregate.SampleMemberOccupancy(now)
 	if err := ls.aggregate.SetTerminalStatus(status, now); err != nil {
@@ -269,11 +270,15 @@ func (m *Manager) finishSwarmInternal(ctx context.Context, swarmID, callerConvID
 		Meta:   boardMeta,
 	})
 	ls.dirtySet.MarkAll()
-	_ = ls.flushDirtyLocked()
+	saved := ls.flushDirtyLocked() == nil
 	snap := ls.snapshotLocked()
 	isChild := ls.depth > 0
 	sid := ls.swarmID
 	ls.mu.Unlock()
+	if saved {
+		m.finishMemoryTrial(ls, snap)
+		m.rememberCompleted(snap)
+	}
 	m.stopFariRecording(sid)
 	draft.close()
 
@@ -328,6 +333,10 @@ func (m *Manager) finishSwarmInternal(ctx context.Context, swarmID, callerConvID
 	}
 	if m.wt != nil {
 		_ = m.workspaceCoordinator().CleanupSwarmDir(sid)
+	}
+	if firstFinish && saved && killErr == nil && !isChild && !force && !skipAuth &&
+		status == SwarmStatusCompleted && callerConvID == coordConv && snap.Planner == PlannerCogitamus {
+		m.observePlannerCompletion(snap)
 	}
 	// Release SQLite/Nexum handles on ALL terminal swarms (both root and child) so completed
 	// root swarms never permanently hold open DB FDs or uncheckpointed WAL files. Subsequent
@@ -547,9 +556,12 @@ func (m *Manager) pruneSingleSwarmWithParent(ctx context.Context, node *liveSwar
 		Meta:   pruneMeta,
 	})
 	node.dirtySet.MarkAll()
-	_ = node.flushDirtyLocked()
+	saved := node.flushDirtyLocked() == nil
 	snap := node.snapshotLocked()
 	node.mu.Unlock()
+	if saved {
+		m.finishMemoryTrial(node, snap)
+	}
 	m.stopFariRecording(sid)
 	draft.close()
 	for _, ch := range archChs {

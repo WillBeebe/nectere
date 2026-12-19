@@ -1269,7 +1269,7 @@ func (m *Manager) bestIdleReworkWorkerLocked(ls *liveSwarm, rec *TaskRecord, exc
 // preEvaluateWaitingPaths pre-evaluates pending TaskStatusWaitingPaths reclaims
 // strictly off-lock via prepareClaimTask before drainWaitingPathsLocked acquires ls.mu.
 func (m *Manager) preEvaluateWaitingPaths(ls *liveSwarm) {
-	if m == nil || m.dynamicModel == nil || m.JevRunner() == nil || ls == nil || m.closing.Load() {
+	if m == nil || m.dynamicModel == nil || ls == nil || m.closing.Load() {
 		return
 	}
 	type waitPair struct{ taskName, assignee string }
@@ -1279,7 +1279,7 @@ func (m *Manager) preEvaluateWaitingPaths(ls *liveSwarm) {
 		return
 	}
 	pol := m.dynamicModel.effectivePolicyLocked(ls)
-	if !isTaperEnabledMode(pol.Mode) || !pol.StartRoutingEnabled {
+	if b, _ := m.taperBackendLocked(ls); !b.Available() || !isTaperEnabledMode(pol.Mode) || !pol.StartRoutingEnabled {
 		ls.mu.RUnlock()
 		return
 	}

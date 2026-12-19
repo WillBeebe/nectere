@@ -13,6 +13,52 @@
     N.bindLegacyStateFacade(N, N.store);
   }
   N.ui?.bindStoreSubscriptions?.();
+  // Per-page measurements are inspectable at __nectere.graphPaintTelemetry.
+  // performance.now() keeps selection-to-paint independent of wall clock changes.
+  const perfNow = () => (typeof root.performance?.now === 'function' ? root.performance.now() : Date.now());
+  const graphPaintTelemetry = N.graphPaintTelemetry = {
+    unit: 'ms', origin: 'browser selection/navigation (performance.now)',
+    measurement: 'animation-frame render proxy; not observed display paint', lifecycle: 'page lifetime',
+    provisional: { count: 0, total: 0, last: null },
+    authoritative: { count: 0, total: 0, last: null },
+  };
+  let graphActivation = null;
+  function activateGraph(swarmId, start, origin) {
+    graphActivation = swarmId ? { swarmId, start, origin, seen: new Set() } : null;
+  }
+  if (N.store) {
+    const initialId = N.store.getState().selection?.selectedSwarmId || deepLinkSwarmId;
+    activateGraph(initialId, 0, 'navigation');
+    N.store.subscribe((st) => st.selection?.selectedSwarmId || null, (id) => {
+      if ((graphActivation?.swarmId || null) === id) return;
+      activateGraph(id, perfNow(), 'selection');
+    });
+  } else {
+    activateGraph(deepLinkSwarmId, 0, 'navigation');
+  }
+  root.addEventListener('nectere:graph-paint', (event) => {
+    const { swarmId, kind } = event.detail || {};
+    const activation = graphActivation;
+    if (!activation || activation.swarmId !== swarmId || activation.seen.has(kind) ||
+        (kind !== 'provisional' && kind !== 'authoritative') || document.hidden ||
+        N.api?.isHostOccluded?.() || document.documentElement?.getAttribute?.('data-host-occluded') === '1') return;
+    const graph = document.getElementById('swarm-graph-box');
+    if (!graph || !graph.getClientRects().length) return;
+    const bounds = graph.getBoundingClientRect?.();
+    if (bounds && (bounds.bottom <= 0 || bounds.right <= 0 ||
+        bounds.top >= root.innerHeight || bounds.left >= root.innerWidth)) return;
+    const elapsed = perfNow() - activation.start;
+    if (!Number.isFinite(elapsed) || elapsed < 0) return;
+    activation.seen.add(kind);
+    const metric = graphPaintTelemetry[kind];
+    metric.count++;
+    metric.total += elapsed;
+    metric.last = elapsed;
+    metric.lastOrigin = activation.origin;
+    N.api?.postJson?.('/api/telemetry/graph-paint', {
+      swarm_id: swarmId, kind, origin: activation.origin, milliseconds: elapsed,
+    })?.catch?.(() => {});
+  });
   const applyCachedUIScaleAtBoot = () => {
     let cachedScale = '';
     try {

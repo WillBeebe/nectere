@@ -144,6 +144,7 @@ type ModelTaperInput struct {
 	CanEscalate          bool
 	ReadOnly             bool
 	CacheCold            bool
+	GraphReworkObserved  bool
 	CanCrossTierEscalate bool
 }
 

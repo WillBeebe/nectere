@@ -28,7 +28,7 @@ for (const [id, cls] of [
   ['freshness-btn', 'freshness-btn'], ['freshness-dot', 'status-dot muted'], ['freshness-label', 'freshness-label tnum'],
   ['freshness-mesh-badge', 'mesh-badge tnum hidden'], ['freshness-popover', 'popover hidden'],
   ['freshness-popover-body', 'popover-body muted-text'], ['freshness-mesh-section', 'mesh-section hidden'],
-  ['freshness-mesh-summary', 'mesh-summary'], ['freshness-mesh-alert', 'mesh-alert hidden'],
+  ['freshness-mesh-summary', 'mesh-summary'],
   ['freshness-mesh-peers', 'mesh-peers-list'], ['btn-popover-refresh-creds', 'btn-primary btn-sm hidden'],
   ['btn-manual-sync', 'btn-ghost btn-sm'], ['connection-banner', 'inline-banner err hidden'],
   ['connection-banner-text', ''], ['btn-refresh-creds', 'btn-primary btn-sm hidden'], ['btn-retry-connection', 'btn-secondary btn-sm'],
@@ -104,7 +104,7 @@ meshReply = () => Promise.reject(Object.assign(new Error('HTTP 401 unauthorized 
 await N.refreshHealth(true, { mesh: 'explicit' }); await settle();
 assert(fedCalls() === 2, 'explicit open issued second federation call');
 assert(N.meshDiscoveryReason() === 'error', 'first-check credential error keeps mesh error signal');
-assert(!domIds['connection-banner'].classList.contains('hidden') && !domIds['btn-refresh-creds'].classList.contains('hidden'), 'first-check credential error surfaces banner and refresh action');
+assert(domIds['connection-banner'].classList.contains('hidden') && !domIds['btn-popover-refresh-creds'].classList.contains('hidden'), 'first-check credential error keeps banner hidden and offers popover refresh action');
 
 // Recover to unconfigured before testing manual sync and retry buttons.
 meshReply = () => Promise.resolve({ isError: false, structuredContent: { configured: false, count: 0, eligible_count: 0, peers: [] } });
@@ -128,7 +128,7 @@ await N.refreshFederationPeers(true); await settle();
 assert(N.meshDiscoveryReason() === 'configured', 'configured snapshot is a discovery signal');
 assert(storage['nectere.meshConfigured'] === '1', 'configured hint persisted for the next boot');
 assert(!domIds['freshness-mesh-badge'].classList.contains('hidden') && domIds['freshness-mesh-badge'].textContent === 'Mesh 1/2', 'configured remote badge visible');
-assert(!domIds['connection-banner'].classList.contains('hidden'), 'offline remote peer surfaces in banner');
+assert(domIds['connection-banner'].classList.contains('hidden'), 'offline remote peer does not surface in banner');
 const before = fedCalls();
 await N.refreshHealth(true); await settle();
 assert(fedCalls() === before + 1, 'configured mesh refreshes with health');
@@ -137,8 +137,8 @@ assert(fedCalls() === before + 1, 'configured mesh refreshes with health');
 meshReply = () => Promise.resolve({ isError: true, content: [{ text: 'comlink circuit auth_err: token expired' }] });
 await N.refreshFederationPeers(true); await settle();
 assert(N.meshDiscoveryReason() === 'configured' || N.meshDiscoveryReason() === 'error', 'error keeps mesh signal');
-assert(!domIds['connection-banner'].classList.contains('hidden'), 'mesh error banner visible');
-assert(!domIds['btn-refresh-creds'].classList.contains('hidden'), 'credential refresh offered');
+assert(domIds['connection-banner'].classList.contains('hidden'), 'mesh error does not surface in banner');
+assert(!domIds['btn-popover-refresh-creds'].classList.contains('hidden'), 'popover credential refresh offered');
 const beforeErr = fedCalls();
 await N.refreshHealth(true); await settle();
 assert(fedCalls() === beforeErr + 1, 'error state rechecked on refresh');

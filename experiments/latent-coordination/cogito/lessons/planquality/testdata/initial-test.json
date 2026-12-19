@@ -1,0 +1,705 @@
+{
+  "reference_sha256": "6faaa4c2dde256679fbf576b6d4b562dffb22d03e742e0d017a6bebbef7f0926",
+  "items": [
+    {
+      "planner": [
+        {
+          "id": "cg_01_scope",
+          "role": "scope",
+          "purpose": "Read only. Define success and constraints for “Have six researchers look into whether our county library should lend Wi-Fi hotspots”",
+          "acceptance": "State the desired observable outcome, explicit constraints and unresolved assumptions. Limits: Use public sources and include ongoing costs",
+          "depends_on": []
+        },
+        {
+          "id": "cg_02_synthesize",
+          "role": "synthesize",
+          "purpose": "Read only. Reconcile findings into a recommendation for “Have six researchers look into whether our county library should lend Wi-Fi hotspots”",
+          "acceptance": "Use the available evidence, preserve disagreements and identify a concrete next step. Limits: Use public sources and include ongoing costs",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        }
+      ],
+      "alignment": [
+        1,
+        7
+      ],
+      "score": {
+        "acceptance": 0.04558404558404558,
+        "edge_f1": 0.2857142857142857,
+        "exact": 0,
+        "expected": 7,
+        "got_edges": 1,
+        "links": 1,
+        "n": 1,
+        "predicted": 2,
+        "purpose": 0.0935672514619883,
+        "role_f1": 0.4444444444444444,
+        "roles": 2,
+        "shape": 0,
+        "want_edges": 6
+      }
+    },
+    {
+      "planner": [
+        {
+          "id": "cg_01_scope",
+          "role": "scope",
+          "purpose": "Read only. Define a common workload and decision criteria for “How much do shaded bus stops reduce heat exposure?”",
+          "acceptance": "Specify representative operations, scale, resource limits, user impact and measurable success thresholds. Limits: Focus on hot, dry cities and keep simulations separate from field measurements",
+          "depends_on": []
+        },
+        {
+          "id": "cg_02_measure",
+          "role": "measure",
+          "purpose": "Read only. Establish a reproducible measurement baseline for “How much do shaded bus stops reduce heat exposure?”",
+          "acceptance": "Define representative inputs, units, environment, repetitions, variability and the current comparison point. Limits: Focus on hot, dry cities and keep simulations separate from field measurements",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_03_measure",
+          "role": "measure",
+          "purpose": "Read only. Localize the symptom in existing traces and metrics for “How much do shaded bus stops reduce heat exposure?”",
+          "acceptance": "Compare affected and healthy cohorts at each stage, quantify the difference and report gaps in instrumentation. Limits: Focus on hot, dry cities and keep simulations separate from field measurements",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_04_design",
+          "role": "design",
+          "purpose": "Read only. Propose the smallest workable design for “How much do shaded bus stops reduce heat exposure?”",
+          "acceptance": "Describe concrete changes, interfaces, tradeoffs and a verification method. Limits: Focus on hot, dry cities and keep simulations separate from field measurements",
+          "depends_on": [
+            "cg_02_measure",
+            "cg_03_measure"
+          ]
+        },
+        {
+          "id": "cg_05_validate",
+          "role": "validate",
+          "purpose": "Read only. Define readiness checks and rollback thresholds for “How much do shaded bus stops reduce heat exposure?”",
+          "acceptance": "Specify comparison inputs, failure cases, acceptance thresholds and the observation that should stop rollout. Limits: Focus on hot, dry cities and keep simulations separate from field measurements",
+          "depends_on": [
+            "cg_04_design"
+          ]
+        }
+      ],
+      "alignment": [
+        1,
+        0,
+        0,
+        0,
+        0
+      ],
+      "score": {
+        "acceptance": 0.010582010582010581,
+        "edge_f1": 0,
+        "exact": 0,
+        "expected": 4,
+        "got_edges": 5,
+        "links": 0,
+        "n": 1,
+        "predicted": 5,
+        "purpose": 0.1484188781185444,
+        "role_f1": 0.2222222222222222,
+        "roles": 1,
+        "shape": 0,
+        "want_edges": 4
+      }
+    },
+    {
+      "planner": [
+        {
+          "id": "cg_01_scope",
+          "role": "scope",
+          "purpose": "Read only. Define the decision and operating conditions for “We want an undo send button for newsletters. Sketch an implementation plan.”",
+          "acceptance": "Identify who will use the result, the required outcome, hard limits and assumptions that could reverse the decision. Limits: Give senders 30 seconds. Existing delivery jobs must still work.",
+          "depends_on": []
+        },
+        {
+          "id": "cg_02_survey",
+          "role": "survey",
+          "purpose": "Read only. Inventory viable approaches and precedents for “We want an undo send button for newsletters. Sketch an implementation plan.”",
+          "acceptance": "Describe credible alternatives, where each has been used and which requirements it can meet. Limits: Give senders 30 seconds. Existing delivery jobs must still work.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_03_measure",
+          "role": "measure",
+          "purpose": "Read only. Compare lifecycle costs and resource needs for “We want an undo send button for newsletters. Sketch an implementation plan.”",
+          "acceptance": "Use comparable units, include setup and operating costs, give ranges and identify the assumption with greatest leverage. Limits: Give senders 30 seconds. Existing delivery jobs must still work.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_04_survey",
+          "role": "survey",
+          "purpose": "Read only. Investigate adverse conditions and failure modes for “We want an undo send button for newsletters. Sketch an implementation plan.”",
+          "acceptance": "Document limiting conditions, likely failure mechanisms and evidence for practical mitigations. Limits: Give senders 30 seconds. Existing delivery jobs must still work.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_05_design",
+          "role": "design",
+          "purpose": "Read only. Propose the smallest workable design for “We want an undo send button for newsletters. Sketch an implementation plan.”",
+          "acceptance": "Describe concrete changes, interfaces, tradeoffs and a verification method. Limits: Give senders 30 seconds. Existing delivery jobs must still work.",
+          "depends_on": [
+            "cg_02_survey",
+            "cg_03_measure",
+            "cg_04_survey"
+          ]
+        },
+        {
+          "id": "cg_06_synthesize",
+          "role": "synthesize",
+          "purpose": "Read only. Write a staged plan with decision points for “We want an undo send button for newsletters. Sketch an implementation plan.”",
+          "acceptance": "Order the phases, prerequisites, go or stop criteria and fallback for each phase. Leave all changes for approval. Limits: Give senders 30 seconds. Existing delivery jobs must still work.",
+          "depends_on": [
+            "cg_05_design"
+          ]
+        }
+      ],
+      "alignment": [
+        2,
+        1,
+        0,
+        0,
+        3,
+        5
+      ],
+      "score": {
+        "acceptance": 0.12279729256622711,
+        "edge_f1": 0.18181818181818182,
+        "exact": 0,
+        "expected": 5,
+        "got_edges": 7,
+        "links": 1,
+        "n": 1,
+        "predicted": 6,
+        "purpose": 0.1965175299658653,
+        "role_f1": 0.7272727272727273,
+        "roles": 4,
+        "shape": 0,
+        "want_edges": 4
+      }
+    },
+    {
+      "planner": [
+        {
+          "id": "cg_01_survey",
+          "role": "survey",
+          "purpose": "Read only. Map existing behavior, clients and contracts for “Every so often the CSV export drops the last few rows. Where would you look?”",
+          "acceptance": "Trace entry points, interfaces and invariants to source locations. Identify externally observable behavior that must survive. Limits: Use only source code and existing test fixtures",
+          "depends_on": []
+        },
+        {
+          "id": "cg_02_survey",
+          "role": "survey",
+          "purpose": "Read only. Review normal and invalid inputs against the contract for “Every so often the CSV export drops the last few rows. Where would you look?”",
+          "acceptance": "Trace expected outputs and state updates to code locations. Identify unchecked assumptions and invalid transitions. Limits: Use only source code and existing test fixtures",
+          "depends_on": [
+            "cg_01_survey"
+          ]
+        },
+        {
+          "id": "cg_03_diagnose",
+          "role": "diagnose",
+          "purpose": "Read only. Analyze partial failure and concurrent execution for “Every so often the CSV export drops the last few rows. Where would you look?”",
+          "acceptance": "Construct a failure sequence, identify the affected invariant and locate missing safeguards against duplicate or lost effects. Limits: Use only source code and existing test fixtures",
+          "depends_on": [
+            "cg_01_survey"
+          ]
+        },
+        {
+          "id": "cg_04_validate",
+          "role": "validate",
+          "purpose": "Read only. Derive independent acceptance checks for “Every so often the CSV export drops the last few rows. Where would you look?”",
+          "acceptance": "List normal and adverse cases, inputs, expected outcomes and observable failures. Limits: Use only source code and existing test fixtures",
+          "depends_on": [
+            "cg_02_survey",
+            "cg_03_diagnose"
+          ]
+        }
+      ],
+      "alignment": [
+        1,
+        0,
+        4,
+        0
+      ],
+      "score": {
+        "acceptance": 0.05008818342151675,
+        "edge_f1": 0.2,
+        "exact": 0,
+        "expected": 5,
+        "got_edges": 4,
+        "links": 1,
+        "n": 1,
+        "predicted": 4,
+        "purpose": 0.15086736448965551,
+        "role_f1": 0.4444444444444444,
+        "roles": 2,
+        "shape": 0,
+        "want_edges": 6
+      }
+    },
+    {
+      "planner": [
+        {
+          "id": "cg_01_validate",
+          "role": "validate",
+          "purpose": "Read only. Derive independent acceptance checks for “Check the new day-pass pricing logic for boundary errors around midnight”",
+          "acceptance": "List normal and adverse cases, inputs, expected outcomes and observable failures.",
+          "depends_on": []
+        },
+        {
+          "id": "cg_02_measure",
+          "role": "measure",
+          "purpose": "Read only. Specify a reproducible measurement for “daylight saving time”",
+          "acceptance": "Give a baseline, metric, workload, units and decision threshold. Distinguish observations from estimates.",
+          "depends_on": []
+        },
+        {
+          "id": "cg_03_synthesize",
+          "role": "synthesize",
+          "purpose": "Read only. Reconcile findings into a recommendation for “Check the new day-pass pricing logic for boundary errors around midnight and daylight saving time”",
+          "acceptance": "Use the available evidence, preserve disagreements and identify a concrete next step.",
+          "depends_on": [
+            "cg_01_validate",
+            "cg_02_measure"
+          ]
+        }
+      ],
+      "alignment": [
+        2,
+        0,
+        4
+      ],
+      "score": {
+        "acceptance": 0.07170868347338935,
+        "edge_f1": 0.3333333333333333,
+        "exact": 0,
+        "expected": 4,
+        "got_edges": 2,
+        "links": 1,
+        "n": 1,
+        "predicted": 3,
+        "purpose": 0.10836475352604384,
+        "role_f1": 0.5714285714285714,
+        "roles": 2,
+        "shape": 0,
+        "want_edges": 4
+      }
+    },
+    {
+      "planner": [
+        {
+          "id": "cg_01_scope",
+          "role": "scope",
+          "purpose": "Read only. Define success and constraints for “For our hiking app”",
+          "acceptance": "State the desired observable outcome, explicit constraints and unresolved assumptions. Limits: A hiker may be offline for a week. Each download has a 250 MB cap.",
+          "depends_on": []
+        },
+        {
+          "id": "cg_02_survey",
+          "role": "survey",
+          "purpose": "Read only. Map relevant evidence and dependencies for “should we cache map tiles as people browse or offer downloadable regions?”",
+          "acceptance": "Cite sources or locations, identify dependencies and state what remains unknown. Limits: A hiker may be offline for a week. Each download has a 250 MB cap.",
+          "depends_on": []
+        },
+        {
+          "id": "cg_03_synthesize",
+          "role": "synthesize",
+          "purpose": "Read only. Reconcile findings into a recommendation for “For our hiking app, should we cache map tiles as people browse or offer downloadable regions?”",
+          "acceptance": "Use the available evidence, preserve disagreements and identify a concrete next step. Limits: A hiker may be offline for a week. Each download has a 250 MB cap.",
+          "depends_on": [
+            "cg_01_scope",
+            "cg_02_survey"
+          ]
+        }
+      ],
+      "alignment": [
+        1,
+        2,
+        0
+      ],
+      "score": {
+        "acceptance": 0.1281761716544325,
+        "edge_f1": 0,
+        "exact": 0,
+        "expected": 4,
+        "got_edges": 2,
+        "links": 0,
+        "n": 1,
+        "predicted": 3,
+        "purpose": 0.15238095238095237,
+        "role_f1": 0.5714285714285714,
+        "roles": 2,
+        "shape": 0,
+        "want_edges": 4
+      }
+    },
+    {
+      "planner": [
+        {
+          "id": "cg_01_scope",
+          "role": "scope",
+          "purpose": "Read only. Define the decision and operating conditions for “Can you investigate the drop?”",
+          "acceptance": "Identify who will use the result, the required outcome, hard limits and assumptions that could reverse the decision.",
+          "depends_on": []
+        },
+        {
+          "id": "cg_02_survey",
+          "role": "survey",
+          "purpose": "Read only. Locate primary studies and original records for “Can you investigate the drop?”",
+          "acceptance": "Cite primary sources, publication dates, methods and the claims each actually supports.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_03_survey",
+          "role": "survey",
+          "purpose": "Read only. Inventory viable approaches and precedents for “Can you investigate the drop?”",
+          "acceptance": "Describe credible alternatives, where each has been used and which requirements it can meet.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_04_survey",
+          "role": "survey",
+          "purpose": "Read only. Investigate adverse conditions and failure modes for “Can you investigate the drop?”",
+          "acceptance": "Document limiting conditions, likely failure mechanisms and evidence for practical mitigations.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_05_validate",
+          "role": "validate",
+          "purpose": "Read only. Check claims against independent evidence for “Can you investigate the drop?”",
+          "acceptance": "Trace claims to their original evidence, flag shared sources and contradictions, and identify a falsifying observation.",
+          "depends_on": [
+            "cg_02_survey",
+            "cg_03_survey",
+            "cg_04_survey"
+          ]
+        },
+        {
+          "id": "cg_06_synthesize",
+          "role": "synthesize",
+          "purpose": "Read only. Reconcile evidence into a decision brief for “Can you investigate the drop?”",
+          "acceptance": "Give a conditional recommendation, cite supporting findings, preserve dissent and name the most useful next check.",
+          "depends_on": [
+            "cg_05_validate"
+          ]
+        }
+      ],
+      "alignment": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "score": {
+        "acceptance": 0.027777777777777776,
+        "edge_f1": 0,
+        "exact": 0,
+        "expected": 2,
+        "got_edges": 7,
+        "links": 0,
+        "n": 1,
+        "predicted": 6,
+        "purpose": 0.11309523809523808,
+        "role_f1": 0.25,
+        "roles": 1,
+        "shape": 0,
+        "want_edges": 1
+      }
+    },
+    {
+      "planner": [
+        {
+          "id": "cg_01_scope",
+          "role": "scope",
+          "purpose": "Read only. Define success and constraints for “Which timeout wins if I set one in the CLI, the environment and the config file?”",
+          "acceptance": "State the desired observable outcome, explicit constraints and unresolved assumptions. Limits: Keep it short and point me to the source",
+          "depends_on": []
+        },
+        {
+          "id": "cg_02_synthesize",
+          "role": "synthesize",
+          "purpose": "Read only. Reconcile findings into a recommendation for “Which timeout wins if I set one in the CLI, the environment and the config file?”",
+          "acceptance": "Use the available evidence, preserve disagreements and identify a concrete next step. Limits: Keep it short and point me to the source",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        }
+      ],
+      "alignment": [
+        0,
+        0
+      ],
+      "score": {
+        "acceptance": 0,
+        "edge_f1": 0,
+        "exact": 0,
+        "expected": 2,
+        "got_edges": 1,
+        "links": 0,
+        "n": 1,
+        "predicted": 2,
+        "purpose": 0.20336134453781513,
+        "role_f1": 0,
+        "roles": 0,
+        "shape": 1,
+        "want_edges": 1
+      }
+    },
+    {
+      "planner": [
+        {
+          "id": "cg_01_scope",
+          "role": "scope",
+          "purpose": "Read only. Define success and constraints for “Trial signups are flat but fewer people finish onboarding since Friday. Figure out why.”",
+          "acceptance": "State the desired observable outcome, explicit constraints and unresolved assumptions. Limits: Aggregated reports only. No user-level data.",
+          "depends_on": []
+        },
+        {
+          "id": "cg_02_survey",
+          "role": "survey",
+          "purpose": "Read only. Locate primary studies and original records for “Trial signups are flat but fewer people finish onboarding since Friday. Figure out why.”",
+          "acceptance": "Cite primary sources, publication dates, methods and the claims each actually supports. Limits: Aggregated reports only. No user-level data.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_03_survey",
+          "role": "survey",
+          "purpose": "Read only. Trace a representative example from input to result for “Trial signups are flat but fewer people finish onboarding since Friday. Figure out why.”",
+          "acceptance": "Find the entry point, follow key decisions through completion and cite the source of each transition. Limits: Aggregated reports only. No user-level data.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_04_explain",
+          "role": "explain",
+          "purpose": "Read only. Draft a clear explanation for “Trial signups are flat but fewer people finish onboarding since Friday. Figure out why.”",
+          "acceptance": "Provide an audience-appropriate draft, a concrete example and support for factual claims. Limits: Aggregated reports only. No user-level data.",
+          "depends_on": [
+            "cg_02_survey",
+            "cg_03_survey"
+          ]
+        },
+        {
+          "id": "cg_05_validate",
+          "role": "validate",
+          "purpose": "Read only. Check claims against independent evidence for “Trial signups are flat but fewer people finish onboarding since Friday. Figure out why.”",
+          "acceptance": "Trace claims to their original evidence, flag shared sources and contradictions, and identify a falsifying observation. Limits: Aggregated reports only. No user-level data.",
+          "depends_on": [
+            "cg_04_explain"
+          ]
+        }
+      ],
+      "alignment": [
+        1,
+        4,
+        0,
+        0,
+        2
+      ],
+      "score": {
+        "acceptance": 0.04868970279006999,
+        "edge_f1": 0.18181818181818182,
+        "exact": 0,
+        "expected": 5,
+        "got_edges": 5,
+        "links": 1,
+        "n": 1,
+        "predicted": 5,
+        "purpose": 0.09363301301381796,
+        "role_f1": 0.6,
+        "roles": 3,
+        "shape": 0,
+        "want_edges": 6
+      }
+    },
+    {
+      "planner": [
+        {
+          "id": "cg_01_survey",
+          "role": "survey",
+          "purpose": "Read only. Trace a representative example from input to result for “Plan how to make our ticket picker usable entirely from the keyboard”",
+          "acceptance": "Find the entry point, follow key decisions through completion and cite the source of each transition. Limits: Leave the booking API alone",
+          "depends_on": []
+        },
+        {
+          "id": "cg_02_explain",
+          "role": "explain",
+          "purpose": "Read only. Draft a clear explanation for “Plan how to make our ticket picker usable entirely from the keyboard”",
+          "acceptance": "Provide an audience-appropriate draft, a concrete example and support for factual claims. Limits: Leave the booking API alone",
+          "depends_on": [
+            "cg_01_survey"
+          ]
+        }
+      ],
+      "alignment": [
+        1,
+        0
+      ],
+      "score": {
+        "acceptance": 0.049999999999999996,
+        "edge_f1": 0,
+        "exact": 0,
+        "expected": 4,
+        "got_edges": 1,
+        "links": 0,
+        "n": 1,
+        "predicted": 2,
+        "purpose": 0.1814814814814815,
+        "role_f1": 0.3333333333333333,
+        "roles": 1,
+        "shape": 0,
+        "want_edges": 3
+      }
+    },
+    {
+      "planner": [
+        {
+          "id": "cg_01_survey",
+          "role": "survey",
+          "purpose": "Read only. Map relevant evidence and dependencies for “Find a nonchemical way to keep deer out of our community garden”",
+          "acceptance": "Cite sources or locations, identify dependencies and state what remains unknown.",
+          "depends_on": []
+        },
+        {
+          "id": "cg_02_synthesize",
+          "role": "synthesize",
+          "purpose": "Read only. Reconcile findings into a recommendation for “Find a nonchemical way to keep deer out of our community garden”",
+          "acceptance": "Use the available evidence, preserve disagreements and identify a concrete next step.",
+          "depends_on": [
+            "cg_01_survey"
+          ]
+        }
+      ],
+      "alignment": [
+        3,
+        4
+      ],
+      "score": {
+        "acceptance": 0.10171568627450982,
+        "edge_f1": 0.4,
+        "exact": 0,
+        "expected": 4,
+        "got_edges": 1,
+        "links": 1,
+        "n": 1,
+        "predicted": 2,
+        "purpose": 0.1603174603174603,
+        "role_f1": 0.6666666666666666,
+        "roles": 2,
+        "shape": 0,
+        "want_edges": 4
+      }
+    },
+    {
+      "planner": [
+        {
+          "id": "cg_01_survey",
+          "role": "survey",
+          "purpose": "Read only. Trace a representative example from input to result for “How would you tell if the new image decoder is actually faster?”",
+          "acceptance": "Find the entry point, follow key decisions through completion and cite the source of each transition.",
+          "depends_on": []
+        },
+        {
+          "id": "cg_02_explain",
+          "role": "explain",
+          "purpose": "Read only. Draft a clear explanation for “How would you tell if the new image decoder is actually faster?”",
+          "acceptance": "Provide an audience-appropriate draft, a concrete example and support for factual claims.",
+          "depends_on": [
+            "cg_01_survey"
+          ]
+        }
+      ],
+      "alignment": [
+        0,
+        0
+      ],
+      "score": {
+        "acceptance": 0,
+        "edge_f1": 0,
+        "exact": 0,
+        "expected": 4,
+        "got_edges": 1,
+        "links": 0,
+        "n": 1,
+        "predicted": 2,
+        "purpose": 0.18571428571428572,
+        "role_f1": 0,
+        "roles": 0,
+        "shape": 0,
+        "want_edges": 4
+      }
+    }
+  ],
+  "scores": {
+    "chain": {
+      "acceptance": 0.05788767095849335,
+      "edge_f1": 0.1038961038961039,
+      "exact": 0,
+      "expected": 50,
+      "got_edges": 30,
+      "links": 4,
+      "n": 12,
+      "predicted": 42,
+      "purpose": 0.14897662942526238,
+      "role_f1": 0.43478260869565216,
+      "roles": 20,
+      "shape": 1,
+      "want_edges": 47
+    },
+    "fixed": {
+      "acceptance": 0,
+      "edge_f1": 0.056338028169014086,
+      "exact": 0,
+      "expected": 50,
+      "got_edges": 24,
+      "links": 2,
+      "n": 12,
+      "predicted": 36,
+      "purpose": 0.1598718849987382,
+      "role_f1": 0.4186046511627907,
+      "roles": 18,
+      "shape": 0,
+      "want_edges": 47
+    },
+    "planner": {
+      "acceptance": 0.05788767095849335,
+      "edge_f1": 0.14285714285714285,
+      "exact": 0,
+      "expected": 50,
+      "got_edges": 37,
+      "links": 6,
+      "n": 12,
+      "predicted": 42,
+      "purpose": 0.14897662942526238,
+      "role_f1": 0.43478260869565216,
+      "roles": 20,
+      "shape": 1,
+      "want_edges": 47
+    }
+  }
+}

@@ -30,12 +30,20 @@ func (e *Executor) dispatchSwarmInit(ctx context.Context, callerConvID, callerRo
 		}
 		return e.dispatchRemoteSwarmInit(ctx, hostPeer, callerConvID, req)
 	}
+	// BuildInitSwarmRequest is also used by the remote relay. Opt in only
+	// here, after routing locally. The manager detects implicit child
+	// requests and retries before applying this default to a new root.
+	_, specified := args["planner"]
+	req.DefaultPlanner = !specified && req.ParentSwarmID == "" && req.ParentTaskName == ""
 	snap, err := e.Swarms.InitSwarm(ctx, req)
 	if err != nil {
 		return nil, "", err
 	}
 	txt := fmt.Sprintf("Initialized Nexum Swarm `%s` (%s)\n- **Nexum GoalID:** `%s`\n- **Permission Policy:** `%s`\n- **Auto-Settle:** `%t` (auto_dispatch=`%t`, auto_escalate=`%t`, max_auto_rework=`%d`, infra_retry_budget=`%d`)",
 		snap.SwarmID, snap.Title, snap.NexumGoalID, snap.PermissionPolicy, snap.AutoSettle, snap.AutoDispatch, snap.AutoEscalate, snap.MaxAutoRework, snap.InfraRetryBudget)
+	if snap.Planner == swarm.PlannerCogitamus {
+		txt += fmt.Sprintf("\n- **Cogitamus** proposed the graph. The coordinator signed %d tasks at plan head `%s`. Background refinement pass limit `%d`. Check nex_swarm_status before adding tasks. Enroll workers and independent verifiers to execute.", len(snap.Tasks), snap.NexumPlanHead, snap.RefinementPasses)
+	}
 	if driver, ok := e.LS.(interface{ DriverMeta() harness.Meta }); ok && driver.DriverMeta().Capabilities.SupportsAuxPane {
 		txt += "\n- **Live UI:** [Open Nectere Board](" + AuxPaneURI(snap.SwarmID) + ")"
 	} else {
@@ -1042,6 +1050,17 @@ func BuildInitSwarmRequest(args map[string]any, callerConvID, callerRootConvID s
 			}
 		}
 	}
+	// Manual is the wire spelling of the manager's existing zero-value
+	// planner. Keep that representation for child and remote requests.
+	if raw, specified := work["planner"]; specified {
+		switch raw {
+		case "manual":
+			delete(work, "planner")
+		case swarm.PlannerCogitamus:
+		default:
+			return swarm.InitSwarmRequest{}, errors.New("unknown planner, expected cogitamus or manual")
+		}
+	}
 	var req swarm.InitSwarmRequest
 	if err := remarshal(work, &req); err != nil {
 		return swarm.InitSwarmRequest{}, err
@@ -1058,6 +1077,12 @@ func BuildInitSwarmRequest(args map[string]any, callerConvID, callerRootConvID s
 		}
 	}
 	req.PlacementPolicy = placementPolicy
+	if _, specified := work["refinement_passes"]; specified && req.RefinementPasses == nil {
+		return swarm.InitSwarmRequest{}, errors.New("refinement_passes must be an integer")
+	}
+	if err := req.ValidatePlanner(strArg(work, "host_peer") != ""); err != nil {
+		return swarm.InitSwarmRequest{}, err
+	}
 	if strArg(work, "host_peer") != "" {
 		if err := swarm.ValidateRemoteGuidedReview(req.GuidedReview); err != nil {
 			return swarm.InitSwarmRequest{}, err

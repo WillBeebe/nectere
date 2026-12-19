@@ -1,0 +1,627 @@
+[
+  {
+    "goal": "Look into e-bike charging lockers for a commuter rail station",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "use",
+        "role": "scope",
+        "purpose": "Define the station use case, including likely dwell time, daily demand and what riders would leave in a locker.",
+        "acceptance": "Distinguish battery-only lockers from whole-bike storage. Record known station conditions and bracket missing demand, space, power and access assumptions.",
+        "depends_on": []
+      },
+      {
+        "id": "precedent",
+        "role": "survey",
+        "purpose": "Research operating examples at comparable transit facilities and the needs they actually met.",
+        "acceptance": "Cite observed use, rider eligibility, charging compatibility, operating arrangements and downtime where available. Distinguish operator experience from vendor claims.",
+        "depends_on": [
+          "use"
+        ]
+      },
+      {
+        "id": "feasibility",
+        "role": "survey",
+        "purpose": "Identify installation, management and approval constraints for a station operator.",
+        "acceptance": "Document evidence on site layout, accessibility, power, fire precautions, theft, maintenance and incident response. Identify jurisdiction-dependent checks without assuming local approval.",
+        "depends_on": [
+          "use"
+        ]
+      },
+      {
+        "id": "brief",
+        "role": "synthesize",
+        "purpose": "Advise whether charging lockers merit a pilot at the station.",
+        "acceptance": "Compare feasible formats with secure parking alone. Give sources, cost and utilization assumptions, unresolved site questions, and criteria for proceeding or declining.",
+        "depends_on": [
+          "precedent",
+          "feasibility"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Four researchers please. Could our bakery switch to reusable bread bags?",
+    "constraints": "Include cleaning and return costs",
+    "tasks": [
+      {
+        "id": "quality",
+        "role": "survey",
+        "purpose": "Investigate how reusable packaging affects bread quality and handling at a bakery.",
+        "acceptance": "Compare plausible bag materials against current packaging for freshness, hygiene, turnaround and waste. Cite evidence and flag product-specific or local requirements.",
+        "depends_on": []
+      },
+      {
+        "id": "returns",
+        "role": "survey",
+        "purpose": "Study return systems in comparable food businesses and what would make them workable for a small bakery.",
+        "acceptance": "Cite actual return rates, loss, deposit terms and turnaround where available. Sketch the customer and staff steps and mark assumptions for missing inputs.",
+        "depends_on": []
+      },
+      {
+        "id": "cleaning",
+        "role": "measure",
+        "purpose": "Estimate the labor, utilities and equipment needed to collect, clean, dry and inspect used bags.",
+        "acceptance": "Provide a sourced per-clean-bag cost range, capacity assumptions, rejected-bag handling and differences between in-house and contracted cleaning.",
+        "depends_on": []
+      },
+      {
+        "id": "impact",
+        "role": "compare",
+        "purpose": "Compare reusable and single-use packaging across repeated bread sales.",
+        "acceptance": "Identify lifecycle assumptions, expected useful cycles and the effects of transport, washing, loss and disposal. Document where environmental benefits depend on local practice.",
+        "depends_on": []
+      },
+      {
+        "id": "decision",
+        "role": "synthesize",
+        "purpose": "Combine the four investigations into a recommendation and break-even estimate for the bakery.",
+        "acceptance": "Compare cost per sale including cleaning, handling, loss and return trips. Show sensitivity to return rates, cite evidence and identify pilot measurements that could change the decision.",
+        "depends_on": [
+          "quality",
+          "returns",
+          "cleaning",
+          "impact"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Any good evidence for four-day school weeks?",
+    "constraints": "Rural districts, mainly student outcomes",
+    "tasks": [
+      {
+        "id": "question",
+        "role": "scope",
+        "purpose": "Define eligible rural schools, schedules, comparison groups and student outcomes.",
+        "acceptance": "Specify how to distinguish a shorter week from reduced instructional hours. Prioritize attainment, attendance and subgroup effects over reported perceptions.",
+        "depends_on": []
+      },
+      {
+        "id": "results",
+        "role": "survey",
+        "purpose": "Locate comparative research on rural districts switching to four-day weeks.",
+        "acceptance": "For each study, cite population, years, comparison design, effect size or direction, uncertainty and time since adoption. Include null and adverse results.",
+        "depends_on": [
+          "question"
+        ]
+      },
+      {
+        "id": "credibility",
+        "role": "validate",
+        "purpose": "Assess how convincingly each study separates schedule effects from differences between districts.",
+        "acceptance": "Check prior trends, selection into adoption, changes in hours, overlapping samples and missing data. Explain which results transfer to other rural districts.",
+        "depends_on": [
+          "results"
+        ]
+      },
+      {
+        "id": "answer",
+        "role": "synthesize",
+        "purpose": "Give a plain-language verdict on the quality and direction of the evidence.",
+        "acceptance": "Cite the strongest findings by outcome, explain conflicting results and identify what remains uncertain about rural students and particular subgroups.",
+        "depends_on": [
+          "credibility"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Find ways to cut water use at a small car wash",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "baseline",
+        "role": "scope",
+        "purpose": "Map the water-consuming steps and define a baseline in fresh water per completed wash.",
+        "acceptance": "Identify the wash type, throughput, equipment and metering information needed. If details are missing, keep self-service and automatic scenarios distinct.",
+        "depends_on": []
+      },
+      {
+        "id": "lowcost",
+        "role": "survey",
+        "purpose": "Research operational changes, leak detection and equipment adjustments that reduce fresh water use.",
+        "acceptance": "Cite credible savings ranges and implementation costs by wash type. Account for wash quality, longer cycles and limits on combining estimates.",
+        "depends_on": [
+          "baseline"
+        ]
+      },
+      {
+        "id": "reclaim",
+        "role": "survey",
+        "purpose": "Investigate capture, treatment and reuse options feasible at small sites.",
+        "acceptance": "Document space, maintenance, wastewater constraints and net fresh water savings after treatment losses. Cite assumptions and unresolved local requirements.",
+        "depends_on": [
+          "baseline"
+        ]
+      },
+      {
+        "id": "ranking",
+        "role": "compare",
+        "purpose": "Rank measures for the operator against the same wash volume and quality targets.",
+        "acceptance": "Show estimated annual water and cost savings, capital requirements and payback sensitivity without double-counting. Identify the best first measurement and conditional recommendation.",
+        "depends_on": [
+          "lowcost",
+          "reclaim"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Webhooks started arriving twice when we turned retries on. Why?",
+    "constraints": "Logs and code only, no calls to customer endpoints",
+    "tasks": [
+      {
+        "id": "path",
+        "role": "survey",
+        "purpose": "Trace event creation, endpoint selection, dispatch, retry scheduling and delivery acknowledgement in source.",
+        "acceptance": "Cite event and attempt identifiers, success rules, timeouts and the code paths that can schedule or send a second delivery.",
+        "depends_on": []
+      },
+      {
+        "id": "evidence",
+        "role": "measure",
+        "purpose": "Examine retained delivery logs around retry enablement for repeated sends to the same destination.",
+        "acceptance": "Group by logical event and destination, distinguish attempt IDs, and report timing, response status and frequency before and after. Flag missing correlation fields.",
+        "depends_on": []
+      },
+      {
+        "id": "mechanism",
+        "role": "diagnose",
+        "purpose": "Match duplicate timelines to retry decisions, overlapping workers or repeated event creation.",
+        "acceptance": "Show the strongest code-supported sequence, counterevidence and any limits on inferring customer receipt. Distinguish expected redelivery after an uncertain outcome from a defect.",
+        "depends_on": [
+          "path",
+          "evidence"
+        ]
+      },
+      {
+        "id": "explain",
+        "role": "explain",
+        "purpose": "Explain why the symptom appeared and what would confirm the cause.",
+        "acceptance": "Cite the decisive code and log evidence, identify any remaining alternative and specify a discriminating check using existing data only.",
+        "depends_on": [
+          "mechanism"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Nightly build keeps running out of disk, find a fix",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "incident",
+        "role": "scope",
+        "purpose": "Identify the failing build step, runner, filesystem and earliest recorded space error.",
+        "acceptance": "Cite failed and comparable successful run records. Distinguish byte exhaustion, inode limits and quota errors, flagging unknowns.",
+        "depends_on": []
+      },
+      {
+        "id": "growth",
+        "role": "measure",
+        "purpose": "Estimate peak and retained disk usage from available build logs and artifact histories.",
+        "acceptance": "Break down usage by phase and directory where evidence permits. Separate cumulative growth across nights from transient peaks and note unmeasured space.",
+        "depends_on": [
+          "incident"
+        ]
+      },
+      {
+        "id": "lifetime",
+        "role": "survey",
+        "purpose": "Inspect build scripts and runner configuration for file lifetimes, cache retention and concurrent jobs.",
+        "acceptance": "Cite where large outputs arise, what survives completion or failure, and which files are needed by other builds or published artifacts.",
+        "depends_on": [
+          "incident"
+        ]
+      },
+      {
+        "id": "cause",
+        "role": "diagnose",
+        "purpose": "Reconcile disk consumption with runner capacity and job timing to isolate the likeliest cause.",
+        "acceptance": "Explain the failure threshold, account for successful runs and name the evidence needed if leakage and peak load remain indistinguishable.",
+        "depends_on": [
+          "growth",
+          "lifetime"
+        ]
+      },
+      {
+        "id": "fix",
+        "role": "repair",
+        "purpose": "Propose a bounded fix with verification and recovery steps, without modifying runners or deleting files.",
+        "acceptance": "Tie the change to the cause. Estimate headroom, protect active and retained outputs, and define build correctness, disk usage and rollback criteria over successive nights.",
+        "depends_on": [
+          "cause"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Our two reports disagree on monthly active customers. Reconcile them.",
+    "constraints": "Use existing reports and metric definitions only",
+    "tasks": [
+      {
+        "id": "basis",
+        "role": "scope",
+        "purpose": "Identify both reports and align reporting months, filters, refresh dates and displayed totals.",
+        "acceptance": "Record each source and its exact count on a common period where available. Quantify the signed discrepancy and identify any incomparable views.",
+        "depends_on": []
+      },
+      {
+        "id": "rules",
+        "role": "compare",
+        "purpose": "Compare how the two definitions determine which customers count as active.",
+        "acceptance": "Document differences in activity events, unique entity, status exclusions, time zones, lookback and late updates. Explain the expected direction of each effect.",
+        "depends_on": [
+          "basis"
+        ]
+      },
+      {
+        "id": "bridge",
+        "role": "measure",
+        "purpose": "Use available report breakdowns to account for the difference between totals.",
+        "acceptance": "Show arithmetic for supported adjustments, avoid overlapping segments and state the unexplained remainder. Label effects that cannot be quantified from these reports.",
+        "depends_on": [
+          "rules"
+        ]
+      },
+      {
+        "id": "result",
+        "role": "synthesize",
+        "purpose": "Present the reconciliation and explain which number serves which purpose.",
+        "acceptance": "Tie each adjustment to report evidence, separate definition differences from reporting errors and name any missing aggregate needed for a complete reconciliation.",
+        "depends_on": [
+          "bridge"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Can you look into that thing from yesterday?",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "referent",
+        "role": "scope",
+        "purpose": "Check supplied context for yesterday’s referenced event, issue or decision.",
+        "acceptance": "Identify an unambiguous subject and relevant time if supplied. Otherwise state what is missing or which plausible references conflict.",
+        "depends_on": []
+      },
+      {
+        "id": "clarify",
+        "role": "explain",
+        "purpose": "Prepare a short clarification to identify the investigation target.",
+        "acceptance": "Ask for a distinguishing detail, link or example if the issue is unclear. Reuse established context and avoid assuming what happened.",
+        "depends_on": [
+          "referent"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Plan saved searches and email alerts for the listings page",
+    "constraints": "Preserve existing search links. Email is opt-in.",
+    "tasks": [
+      {
+        "id": "current",
+        "role": "survey",
+        "purpose": "Trace how search links encode filters and how the application resolves user access and sends email.",
+        "acceptance": "Cite search parsing, filter defaults, authorization checks, scheduling and delivery hooks. Flag compatibility risks for older links.",
+        "depends_on": []
+      },
+      {
+        "id": "behavior",
+        "role": "scope",
+        "purpose": "Define expected behavior when people save, edit, share or delete a search and manage alerts.",
+        "acceptance": "Specify default consent, frequency, first run, what counts as a new match, unsubscribe behavior and choices that need product input.",
+        "depends_on": []
+      },
+      {
+        "id": "storage",
+        "role": "design",
+        "purpose": "Design the saved search representation and its relationship to existing URLs and account permissions.",
+        "acceptance": "Describe filter versioning, ownership, old link handling, edit semantics and restoration of equivalent results. Keep subscription state explicit.",
+        "depends_on": [
+          "current",
+          "behavior"
+        ]
+      },
+      {
+        "id": "delivery",
+        "role": "design",
+        "purpose": "Plan matching and notification delivery for opted-in searches.",
+        "acceptance": "Define scheduling, checkpoints, deduplication, retries and checks for consent and listing visibility at send time. Cover deletion and unsubscribe races.",
+        "depends_on": [
+          "storage"
+        ]
+      },
+      {
+        "id": "plan",
+        "role": "synthesize",
+        "purpose": "Sequence the work into reversible delivery stages for saved searches and alerts.",
+        "acceptance": "Include legacy URL regression cases, opt-in and revocation checks, duplicate prevention, release gates and a way to pause email while preserving saved searches.",
+        "depends_on": [
+          "delivery"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Move the photo archive into object storage. What's the safest way to do it?",
+    "constraints": "Shared URLs must stay valid",
+    "tasks": [
+      {
+        "id": "inventory",
+        "role": "survey",
+        "purpose": "Map photo storage, public link resolution, access controls and all paths that create or change photos.",
+        "acceptance": "Identify stable identifiers, derivatives, metadata, existing URL types, deletion semantics, archive size and any unobserved writers.",
+        "depends_on": []
+      },
+      {
+        "id": "links",
+        "role": "design",
+        "purpose": "Design a compatibility layer that resolves existing shared URLs after objects move.",
+        "acceptance": "Map legacy paths to new keys and specify redirect or proxy behavior, cache treatment, revocation, permissions and fallback for missing objects.",
+        "depends_on": [
+          "inventory"
+        ]
+      },
+      {
+        "id": "transfer",
+        "role": "design",
+        "purpose": "Plan a resumable copy and reconciliation process for the archive and concurrent changes.",
+        "acceptance": "Specify manifest entries, integrity checks, metadata preservation, retries, rename and deletion handling and how to establish a consistent cutover point.",
+        "depends_on": [
+          "inventory"
+        ]
+      },
+      {
+        "id": "checks",
+        "role": "validate",
+        "purpose": "Define evidence required to switch reads and recover safely if object service fails.",
+        "acceptance": "Cover content and count reconciliation, representative old links, revoked links, failed copies, concurrent uploads and rollback without losing recent writes.",
+        "depends_on": [
+          "links",
+          "transfer"
+        ]
+      },
+      {
+        "id": "runbook",
+        "role": "synthesize",
+        "purpose": "Outline a staged migration with explicit hold points and a reversible cutover.",
+        "acceptance": "Order preparation, copy, verification and traffic changes. Give stop criteria and rollback steps, retaining original data until separately approved retirement.",
+        "depends_on": [
+          "checks"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Review the waitlist code. Can we oversell seats?",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "invariant",
+        "role": "scope",
+        "purpose": "Locate the inventory model and all paths that reserve, release or confirm waitlisted seats.",
+        "acceptance": "Define the capacity invariant, which holds count, and the authoritative data store. Cite entry points, transaction boundaries and constraints.",
+        "depends_on": []
+      },
+      {
+        "id": "race",
+        "role": "diagnose",
+        "purpose": "Trace concurrent promotions and direct purchases competing for the last available seat.",
+        "acceptance": "Give a concrete interleaving under the actual locking and transaction rules. Show whether the invariant can fail or which guard prevents it.",
+        "depends_on": [
+          "invariant"
+        ]
+      },
+      {
+        "id": "expiry",
+        "role": "diagnose",
+        "purpose": "Review expiring offers, repeated acceptance, payment delays and cancellation retries.",
+        "acceptance": "Trace late or duplicate events through state changes and seat counts. Cite any path that reuses released capacity or counts one reservation twice.",
+        "depends_on": [
+          "invariant"
+        ]
+      },
+      {
+        "id": "verdict",
+        "role": "synthesize",
+        "purpose": "Give a direct verdict on overselling with severity-ranked findings and remaining uncertainties.",
+        "acceptance": "For each credible failure include source locations, triggering sequence, resulting seat count and a regression test. Explain protections for scenarios found safe.",
+        "depends_on": [
+          "race",
+          "expiry"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Polling or server-sent events for live order status, which would be easier for us to maintain?",
+    "constraints": "Updates can lag by up to 15 seconds",
+    "tasks": [
+      {
+        "id": "needs",
+        "role": "scope",
+        "purpose": "Establish the current status path, client behavior, traffic shape and deployment constraints.",
+        "acceptance": "Cite existing APIs, event sources, proxy limits and monitoring. Define how update lag is measured and label assumptions for active clients and failures.",
+        "depends_on": []
+      },
+      {
+        "id": "pull",
+        "role": "design",
+        "purpose": "Outline polling using the current service and a time budget for the 15-second limit.",
+        "acceptance": "Estimate request load and worst-case lag including server time. Address inactive tabs, retries, caching and maintenance implications under the common workload.",
+        "depends_on": [
+          "needs"
+        ]
+      },
+      {
+        "id": "stream",
+        "role": "design",
+        "purpose": "Outline server-sent events using the same order data and lag requirement.",
+        "acceptance": "Estimate connection demand and delivery lag. Address event sourcing, reconnect gaps, access checks, proxy buffering, scaling and operational maintenance.",
+        "depends_on": [
+          "needs"
+        ]
+      },
+      {
+        "id": "choice",
+        "role": "compare",
+        "purpose": "Recommend the least burdensome design that meets the stated freshness requirement.",
+        "acceptance": "Compare code changes, on-call risks, observability and capacity. State where either option might miss 15 seconds and what evidence would change the recommendation.",
+        "depends_on": [
+          "pull",
+          "stream"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Build or buy appointment reminders?",
+    "constraints": "Two engineers, six weeks to deliver text and email",
+    "tasks": [
+      {
+        "id": "requirements",
+        "role": "scope",
+        "purpose": "Define the smallest usable two-channel reminder service and identify existing capabilities.",
+        "acceptance": "Record scheduling, customer preferences, cancellation, delivery tracking, opt-out and message volume assumptions. Set a realistic effort budget for two engineers.",
+        "depends_on": []
+      },
+      {
+        "id": "build",
+        "role": "design",
+        "purpose": "Estimate an in-house scheduling and delivery workflow using available messaging services.",
+        "acceptance": "Break down work, dependencies, failure recovery, support time and costs for both channels. Identify the critical path and uncertain lead times.",
+        "depends_on": [
+          "requirements"
+        ]
+      },
+      {
+        "id": "buy",
+        "role": "survey",
+        "purpose": "Investigate hosted reminder products that could integrate with the appointment system.",
+        "acceptance": "Cite dated pricing, integration and onboarding requirements, supported channels, cancellation behavior, data handling and exit limits. Flag unverified promises.",
+        "depends_on": [
+          "requirements"
+        ]
+      },
+      {
+        "id": "decision",
+        "role": "compare",
+        "purpose": "Recommend a build, purchase or limited hybrid approach under the staffing and deadline constraints.",
+        "acceptance": "Compare total cost at the same volumes, delivery confidence, maintenance and vendor dependence. Include six-week milestones and a fallback if onboarding slips.",
+        "depends_on": [
+          "build",
+          "buy"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Okay, refunds. Walk me through what happens after I hit approve.",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "trace",
+        "role": "survey",
+        "purpose": "Find the refund approval action and follow one request to the final recorded outcome.",
+        "acceptance": "Cite handlers, state changes, background work, provider interaction and customer notification. Locate the point where approval and actual money movement differ.",
+        "depends_on": []
+      },
+      {
+        "id": "walkthrough",
+        "role": "explain",
+        "purpose": "Describe the refund sequence from the approver’s perspective.",
+        "acceptance": "Explain what happens immediately, what finishes later, how success or failure is shown and where to verify status. Link the key code references and flag unknown timing.",
+        "depends_on": [
+          "trace"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Where do I turn off thumbnail generation?",
+    "constraints": "Just the setting and source",
+    "tasks": [
+      {
+        "id": "lookup",
+        "role": "survey",
+        "purpose": "Locate the control for generating thumbnails and trace it into the generation path.",
+        "acceptance": "Identify the exact configuration key or flag, disabling value and authoritative source lines. Distinguish generation from display and existing thumbnail removal.",
+        "depends_on": []
+      },
+      {
+        "id": "reply",
+        "role": "explain",
+        "purpose": "Return the shortest source-backed answer for disabling thumbnail generation.",
+        "acceptance": "Give the verified setting and source reference. If there is no supported switch, state that with the relevant code location instead of guessing.",
+        "depends_on": [
+          "lookup"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "How would we tell if highlighting free returns helps?",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "hypothesis",
+        "role": "scope",
+        "purpose": "Specify the placement, eligible shoppers and business outcome that a free-returns message should improve.",
+        "acceptance": "Define treatment and control with identical return terms, a primary metric and a decision threshold. Mark assumptions about eligibility and the purchase cycle.",
+        "depends_on": []
+      },
+      {
+        "id": "design",
+        "role": "design",
+        "purpose": "Plan a controlled comparison that can isolate the effect of making the message more prominent.",
+        "acceptance": "Define assignment unit, stable exposure, contamination risks, sample sizing inputs, test duration and handling of repeat visits or overlapping promotions.",
+        "depends_on": [
+          "hypothesis"
+        ]
+      },
+      {
+        "id": "measurement",
+        "role": "measure",
+        "purpose": "Specify how to measure purchases, return behavior and net value for each group.",
+        "acceptance": "Give event definitions, denominators, attribution windows, return maturity and cost guardrails. Identify missing data and checks for uneven logging.",
+        "depends_on": [
+          "hypothesis"
+        ]
+      },
+      {
+        "id": "decision",
+        "role": "synthesize",
+        "purpose": "Explain how to interpret the result and decide whether to keep the change.",
+        "acceptance": "Combine effect size and uncertainty with return-adjusted value. Define adopt, reject and inconclusive cases, including how to handle delayed return costs.",
+        "depends_on": [
+          "design",
+          "measurement"
+        ]
+      }
+    ]
+  }
+]

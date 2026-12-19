@@ -1,0 +1,20 @@
+fari 4
+# One edge symbol per decoded action. Only the host resolves positions to IDs.
+choice Link
+    Root
+    First
+    Previous
+    Sibling
+    Join
+end
+decision resolve(link: Link, empty: Bool, final: Bool) -> Link ! {}
+    return match link | empty | final
+        _ | true | _ -> Root
+        _ | false | true -> Join
+        First | _ | _ -> First
+        Previous | _ | _ -> Previous
+        Sibling | _ | _ -> Sibling
+        Join | _ | _ -> Join
+        _ | _ | _ -> Root
+    end
+end

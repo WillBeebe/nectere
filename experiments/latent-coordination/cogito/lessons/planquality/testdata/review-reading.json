@@ -1,0 +1,133 @@
+[
+  {
+    "number": 1,
+    "A": [],
+    "B": [],
+    "preference": "A",
+    "reason": "A asks where alternatives have been used and feeds two surveys into a brief. It still needs observed results at comparable stations, rider demand, installation checks and a pilot comparison."
+  },
+  {
+    "number": 2,
+    "A": [],
+    "B": [],
+    "preference": "B",
+    "reason": "A treats bags as a software migration. B is easier to replace with four parallel investigations. Neither assigns washing, returns, product quality or lifecycle work."
+  },
+  {
+    "number": 3,
+    "A": [],
+    "B": [
+      "results"
+    ],
+    "preference": "B",
+    "reason": "B can collect rural student studies with methods and supported claims. Its failure analysis misses confounding, and the final brief lacks a verdict by outcome."
+  },
+  {
+    "number": 4,
+    "A": [],
+    "B": [],
+    "preference": "B",
+    "reason": "B provides a place for sourced alternatives to inform the recommendation. Both omit water per wash, separate work on operational savings and reclamation, and payback calculations."
+  },
+  {
+    "number": 5,
+    "A": [],
+    "B": [
+      "path"
+    ],
+    "preference": "B",
+    "reason": "B can trace a delivery through acknowledgement. It asks for a possible failure sequence without assigning anyone to correlate actual redeliveries in logs with retry decisions."
+  },
+  {
+    "number": 6,
+    "A": [],
+    "B": [],
+    "preference": "tie",
+    "reason": "The drafts are identical. One worker designs a fix before diagnosis while another receives only “find a fix.” Neither investigates disk usage over time or retained files."
+  },
+  {
+    "number": 7,
+    "A": [],
+    "B": [],
+    "preference": "A",
+    "reason": "A keeps the two reports and evidence limits visible to both workers. B isolates “Reconcile them.” Neither aligns periods, compares definitions or accounts for the gap numerically."
+  },
+  {
+    "number": 8,
+    "A": [],
+    "B": [],
+    "preference": "A",
+    "reason": "A requires fewer changes. B launches studies and precedent research before identifying the subject. Neither checks yesterday’s context or requests a distinguishing detail."
+  },
+  {
+    "number": 9,
+    "A": [
+      "plan"
+    ],
+    "B": [],
+    "preference": "A",
+    "reason": "A gives the rollout writer a design and calls for phases, gates and fallback. Its upstream research leaves URL handling, consent changes and notification scheduling undesigned."
+  },
+  {
+    "number": 10,
+    "A": [],
+    "B": [
+      "inventory"
+    ],
+    "preference": "B",
+    "reason": "B traces existing interfaces and preserved behavior to source, a useful start for inventorying shared links and writers. It ends in explanation without designing link resolution, copying, verification or cutover."
+  },
+  {
+    "number": 11,
+    "A": [
+      "race",
+      "verdict"
+    ],
+    "B": [],
+    "preference": "A",
+    "reason": "A asks for a concurrent failure sequence tied to an invariant and a severity review backed by reproduction details and tests. It still needs all seat-changing paths and expiry cases."
+  },
+  {
+    "number": 12,
+    "A": [],
+    "B": [],
+    "preference": "B",
+    "reason": "B can start with a trace of the existing service and retains the lag limit. A jumps to one design. Neither estimates load and lag for both options or compares ongoing maintenance."
+  },
+  {
+    "number": 13,
+    "A": [],
+    "B": [
+      "decision"
+    ],
+    "preference": "B",
+    "reason": "B feeds options and design into an evidence-based ranking with feasibility and sensitivity checks. It still needs a build estimate and sourced vendor pricing and integration timelines."
+  },
+  {
+    "number": 14,
+    "A": [],
+    "B": [
+      "trace",
+      "walkthrough"
+    ],
+    "preference": "B",
+    "reason": "B follows a request to completion with source citations and passes that trace to the explanation writer. The intervening concurrency investigation adds unnecessary work."
+  },
+  {
+    "number": 15,
+    "A": [],
+    "B": [
+      "lookup",
+      "reply"
+    ],
+    "preference": "B",
+    "reason": "B links a source-cited trace of the controlling decision to a supported example of the setting. The trace can be shorter, and the writer needs a fallback if no switch exists."
+  },
+  {
+    "number": 16,
+    "A": [],
+    "B": [],
+    "preference": "B",
+    "reason": "B is easier to redirect toward an experiment. A reviews transaction failures. Neither assigns a controlled comparison, shopper outcomes or a decision rule accounting for delayed returns."
+  }
+]

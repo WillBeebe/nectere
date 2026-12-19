@@ -491,6 +491,7 @@
       svg: qs('swarm-svg'), viewport: qs('swarm-graph-box'), emptyEl: qs('swarm-graph-empty'),
       controlsEl: null, legendEl: null, prefix: 'sw',
       onSelect: (node) => {
+        if (node.kind === 'preview') return;
         if (node.openChatOnSelect || node.kind === 'goal' || node.kind === 'coordinator' || node.kind === 'origin') {
           if (node.convId && !isRemoteSwarm(view().activeSwarm)) N.api.openConversation(node.convId);
           return;

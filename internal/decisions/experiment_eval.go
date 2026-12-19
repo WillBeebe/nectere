@@ -108,6 +108,8 @@ type ExperimentPValues struct {
 // statistical evidence for an experiment at a point in time.
 // Pointer-containing fields precede scalar fields for GC efficiency.
 type ExperimentEvaluation struct {
+	ControllerAdvice    string                `json:"controller_advice,omitempty"`
+	ControllerReceipt   string                `json:"controller_receipt,omitempty"`
 	ExperimentID        string                `json:"experiment_id"`
 	FlagKey             string                `json:"flag_key"`
 	PrimaryMetric       string                `json:"primary_metric"`
@@ -764,6 +766,28 @@ func (s *Store) EvaluateExperiment(ctx context.Context, experimentID string, now
 
 	// 9. Promotion (ramp_up / start_bake).
 	if won, winReason := checkPrimaryMetricWin(eval, cfg); won {
+		if CogitamusEnabled() {
+			hold, receipt, err := cogitamusHoldPromotion(eval, cfg)
+			if err != nil && !CogitamusShadowOnly() {
+				return ExperimentEvaluation{}, err
+			}
+			eval.ControllerReceipt = receipt
+			if CogitamusShadowOnly() {
+				switch {
+				case err != nil:
+					eval.ControllerAdvice = "unavailable"
+				case hold:
+					eval.ControllerAdvice = "hold"
+				default:
+					eval.ControllerAdvice = "advance"
+				}
+			} else if hold {
+				eval.Reason = cogitamusModel + " hold: first-pass acceptance and p95 duration regressed; " + winReason
+				return eval, nil
+			} else {
+				winReason = cogitamusModel + " advance: " + winReason
+			}
+		}
 		next := nextRampRung(cfg.RampSteps, exp.TreatmentPct)
 		eval.Reason = winReason
 		if next >= 100 {

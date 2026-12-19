@@ -535,6 +535,8 @@ Detailed routing reference supporting [SKILL.md](../SKILL.md) Step 2.4 for OpenC
 ~bt~~bt~~bt~json
 nex_swarm_init(
   title="OpenCode Feature Swarm",
+  goal_purpose="Design, implement and verify a scoped module change",
+  planner="manual",
   auto_settle=true,
   auto_dispatch=true,
   auto_escalate=true,

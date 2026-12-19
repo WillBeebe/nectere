@@ -1,0 +1,11 @@
+{
+  "package": "layouttoggle",
+  "programs": [
+    {
+      "source": "layout_toggle.fari",
+      "target": "go_html",
+      "abi": "fari.html/2",
+      "output": "layout_toggle_gen.go"
+    }
+  ]
+}

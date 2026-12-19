@@ -174,7 +174,7 @@ func TestPackagedWitnessReview(t *testing.T) {
 	runGit(repo, "commit", "-qm", "Add release fixture")
 	h, close := open()
 	const coord = "first-swarm-coordinator"
-	init := h.call(t, coord, "nex_swarm_init", map[string]any{"title": "First swarm", "goal_purpose": "Verify the reported artifact", "auto_dispatch": false, "auto_settle": false, "workspace_uris": []string{"file://" + repo}})
+	init := h.call(t, coord, "nex_swarm_init", map[string]any{"title": "First swarm", "planner": "manual", "goal_purpose": "Verify the reported artifact", "auto_dispatch": false, "auto_settle": false, "workspace_uris": []string{"file://" + repo}})
 	var created swarm.SwarmSnapshot
 	if err := json.Unmarshal(init, &created); err != nil || created.SwarmID == "" {
 		t.Fatal("missing swarm identity", err)

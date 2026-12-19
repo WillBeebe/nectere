@@ -1,0 +1,357 @@
+{
+  "all": {
+    "roots": 66,
+    "tasks": 431,
+    "bins": [
+      192,
+      82,
+      157
+    ],
+    "mean_samples": 87.17401392111368,
+    "mean_evidence": 44.264501160092806,
+    "forecasts": {
+      "global": {
+        "accuracy": 0.4872389791183295,
+        "brier": 0.592842347076061
+      },
+      "neural": {
+        "accuracy": 0.505800464037123,
+        "brier": 0.5729646605586592
+      },
+      "uniform": {
+        "accuracy": 0.44547563805104406,
+        "brier": 0.6666666666666664
+      },
+      "warm": {
+        "accuracy": 0.4988399071925754,
+        "brier": 0.5700038021033718
+      }
+    },
+    "warm_minus": {
+      "global": {
+        "delta": {
+          "accuracy": 0.011600928074245953,
+          "brier": -0.022838544972689223
+        },
+        "cluster_se": {
+          "accuracy": 0.01228928403715332,
+          "brier": 0.012907290263979342
+        }
+      },
+      "neural": {
+        "delta": {
+          "accuracy": -0.00696055684454755,
+          "brier": -0.002960858455287485
+        },
+        "cluster_se": {
+          "accuracy": 0.007821015269006679,
+          "brier": 0.007910943378301862
+        }
+      },
+      "uniform": {
+        "delta": {
+          "accuracy": 0.05336426914153136,
+          "brier": -0.09666286456329465
+        },
+        "cluster_se": {
+          "accuracy": 0.027414213250380452,
+          "brier": 0.03927413978305297
+        }
+      }
+    }
+  },
+  "early": {
+    "roots": 20,
+    "tasks": 139,
+    "bins": [
+      78,
+      27,
+      34
+    ],
+    "mean_samples": 39.71223021582734,
+    "mean_evidence": 32.56115107913669,
+    "forecasts": {
+      "global": {
+        "accuracy": 0.5611510791366906,
+        "brier": 0.6335084208206778
+      },
+      "neural": {
+        "accuracy": 0.5683453237410072,
+        "brier": 0.6524821706909967
+      },
+      "uniform": {
+        "accuracy": 0.5611510791366906,
+        "brier": 0.6666666666666667
+      },
+      "warm": {
+        "accuracy": 0.5611510791366906,
+        "brier": 0.6394600411232304
+      }
+    },
+    "warm_minus": {
+      "global": {
+        "delta": {
+          "accuracy": 0,
+          "brier": 0.005951620302552585
+        },
+        "cluster_se": {
+          "accuracy": 0,
+          "brier": 0.019179390853584746
+        }
+      },
+      "neural": {
+        "delta": {
+          "accuracy": -0.007194244604316613,
+          "brier": -0.013022129567766272
+        },
+        "cluster_se": {
+          "accuracy": 0.007473206522997484,
+          "brier": 0.008416869090975236
+        }
+      },
+      "uniform": {
+        "delta": {
+          "accuracy": 0,
+          "brier": -0.027206625543436336
+        },
+        "cluster_se": {
+          "accuracy": 0,
+          "brier": 0.061511921205062756
+        }
+      }
+    }
+  },
+  "late": {
+    "roots": 23,
+    "tasks": 187,
+    "bins": [
+      58,
+      36,
+      93
+    ],
+    "mean_samples": 107.22994652406418,
+    "mean_evidence": 26.850267379679146,
+    "forecasts": {
+      "frozen": {
+        "accuracy": 0.33689839572192515,
+        "brier": 0.6144029115109635
+      },
+      "global": {
+        "accuracy": 0.34759358288770054,
+        "brier": 0.6144632489055207
+      },
+      "neural": {
+        "accuracy": 0.36363636363636365,
+        "brier": 0.5950972873712375
+      },
+      "uniform": {
+        "accuracy": 0.31016042780748665,
+        "brier": 0.6666666666666662
+      },
+      "warm": {
+        "accuracy": 0.36363636363636365,
+        "brier": 0.5874332614474798
+      }
+    },
+    "warm_minus": {
+      "frozen": {
+        "delta": {
+          "accuracy": 0.0267379679144385,
+          "brier": -0.02696965006348373
+        },
+        "cluster_se": {
+          "accuracy": 0.02961511426702648,
+          "brier": 0.019801308378750163
+        }
+      },
+      "global": {
+        "delta": {
+          "accuracy": 0.01604278074866311,
+          "brier": -0.02702998745804097
+        },
+        "cluster_se": {
+          "accuracy": 0.025770898693768574,
+          "brier": 0.020671185705077186
+        }
+      },
+      "neural": {
+        "delta": {
+          "accuracy": 0,
+          "brier": -0.0076640259237577
+        },
+        "cluster_se": {
+          "accuracy": 0.015465215090507405,
+          "brier": 0.01637697623049443
+        }
+      },
+      "uniform": {
+        "delta": {
+          "accuracy": 0.053475935828877,
+          "brier": -0.07923340521918643
+        },
+        "cluster_se": {
+          "accuracy": 0.041532819954071716,
+          "brier": 0.049995576390916535
+        }
+      }
+    }
+  },
+  "middle": {
+    "roots": 23,
+    "tasks": 105,
+    "bins": [
+      56,
+      19,
+      30
+    ],
+    "mean_samples": 114.28571428571429,
+    "mean_evidence": 90.77142857142857,
+    "forecasts": {
+      "frozen": {
+        "accuracy": 0.6666666666666666,
+        "brier": 0.5047126848199609
+      },
+      "global": {
+        "accuracy": 0.638095238095238,
+        "brier": 0.5005024147654836
+      },
+      "neural": {
+        "accuracy": 0.6761904761904762,
+        "brier": 0.4282814689172589
+      },
+      "uniform": {
+        "accuracy": 0.5333333333333333,
+        "brier": 0.6666666666666666
+      },
+      "warm": {
+        "accuracy": 0.6571428571428571,
+        "brier": 0.4470159342832902
+      }
+    },
+    "warm_minus": {
+      "frozen": {
+        "delta": {
+          "accuracy": -0.00952380952380949,
+          "brier": -0.05769675053667073
+        },
+        "cluster_se": {
+          "accuracy": 0.017095651921266778,
+          "brier": 0.03932931904092741
+        }
+      },
+      "global": {
+        "delta": {
+          "accuracy": 0.01904761904761909,
+          "brier": -0.053486480482193455
+        },
+        "cluster_se": {
+          "accuracy": 0.023899604799617356,
+          "brier": 0.024067716901518602
+        }
+      },
+      "neural": {
+        "delta": {
+          "accuracy": -0.01904761904761909,
+          "brier": 0.018734465366031294
+        },
+        "cluster_se": {
+          "accuracy": 0.013721350566038395,
+          "brier": 0.011027245674194238
+        }
+      },
+      "uniform": {
+        "delta": {
+          "accuracy": 0.12380952380952381,
+          "brier": -0.21965073238337646
+        },
+        "cluster_se": {
+          "accuracy": 0.08268098479246691,
+          "brier": 0.0827574244143729
+        }
+      }
+    }
+  },
+  "notes": [
+    "Accepted tasks in eligible completed roots only. Bins in seconds are [0,60), [60,300), [300,infinity).",
+    "Scores are task-weighted. Ties favor the earliest bin. Brier sums squared errors over all three classes before averaging over tasks.",
+    "Independent populations split by root start order at floor(N/3) and floor(2N/3). Frozen pins at the first start after the early period.",
+    "Only strictly earlier completions contribute. Partial 12-event batches remain unpublished.",
+    "Positive accuracy and negative Brier differences favor warm. Root-clustered standard errors omit cross-root time dependence and are null for one root."
+  ],
+  "populations": 3,
+  "post_freeze": {
+    "roots": 46,
+    "tasks": 292,
+    "bins": [
+      114,
+      55,
+      123
+    ],
+    "mean_samples": 109.76712328767124,
+    "mean_evidence": 49.83561643835616,
+    "forecasts": {
+      "frozen": {
+        "accuracy": 0.4554794520547945,
+        "brier": 0.5749595080775554
+      },
+      "global": {
+        "accuracy": 0.4520547945205479,
+        "brier": 0.573484181834617
+      },
+      "neural": {
+        "accuracy": 0.476027397260274,
+        "brier": 0.5351121471737452
+      },
+      "uniform": {
+        "accuracy": 0.3904109589041096,
+        "brier": 0.6666666666666664
+      },
+      "warm": {
+        "accuracy": 0.4691780821917808,
+        "brier": 0.5369407294192612
+      }
+    },
+    "warm_minus": {
+      "frozen": {
+        "delta": {
+          "accuracy": 0.0136986301369863,
+          "brier": -0.03801877865829417
+        },
+        "cluster_se": {
+          "accuracy": 0.018564574107036044,
+          "brier": 0.020662897178937698
+        }
+      },
+      "global": {
+        "delta": {
+          "accuracy": 0.01712328767123289,
+          "brier": -0.03654345241535584
+        },
+        "cluster_se": {
+          "accuracy": 0.018471086850569734,
+          "brier": 0.01729682335872261
+        }
+      },
+      "neural": {
+        "delta": {
+          "accuracy": -0.006849315068493178,
+          "brier": 0.001828582245515964
+        },
+        "cluster_se": {
+          "accuracy": 0.011036263529062465,
+          "brier": 0.010770395686565659
+        }
+      },
+      "uniform": {
+        "delta": {
+          "accuracy": 0.07876712328767121,
+          "brier": -0.12972593724740522
+        },
+        "cluster_se": {
+          "accuracy": 0.04345088734573264,
+          "brier": 0.05465251303210488
+        }
+      }
+    }
+  }
+}

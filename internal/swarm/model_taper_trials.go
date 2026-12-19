@@ -10,6 +10,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/codevents"
+	"github.com/WillBeebe/nectere/internal/cogitamus"
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm/routing"
@@ -74,7 +75,7 @@ func (c *dynamicModelController) onTaskClaimedLocked(ls *liveSwarm, rec *TaskRec
 	if c == nil || c.mgr == nil || ls == nil || !ls.aggregate.Hydrated() || rec == nil || mem == nil {
 		return
 	}
-	if runner, _ := c.mgr.taperRunnerLocked(ls); runner == nil {
+	if backend, _ := c.mgr.taperBackendLocked(ls); !backend.Available() {
 		return
 	}
 	pol := c.effectivePolicyLocked(ls)
@@ -143,6 +144,7 @@ func (c *dynamicModelController) onTaskClaimedLocked(ls *liveSwarm, rec *TaskRec
 			existing.InitialDifficulty = prep.InitialDifficulty
 			existing.Notes = prep.Notes
 			existing.StartSwitched = prep.Applied
+			existing.DurationDelta = prep.DurationDelta
 			if ev, ok := buildStartSwitchEvent(prep, now); ok {
 				existing.InitialModel = prep.AppliedFromModel
 				existing.Switches = append(existing.Switches, ev)
@@ -155,6 +157,7 @@ func (c *dynamicModelController) onTaskClaimedLocked(ls *liveSwarm, rec *TaskRec
 	} else {
 		// Rework generation on existing trial: preserve InitialModel, Switches, DissentCount, cost & TaskUsage totals.
 		if existing.Generation != rec.Generation {
+			existing.GraphMemory = cogitamus.Memory{}
 			existing.SwitchesThisGen = 0
 		}
 		if isRemote {
@@ -442,8 +445,8 @@ func (c *dynamicModelController) onTaskFinalizedLocked(ls *liveSwarm, rec *TaskR
 		return
 	}
 
-	runner, trafficSrc := c.mgr.taperRunnerLocked(ls)
-	if runner == nil {
+	backend, trafficSrc := c.mgr.taperBackendLocked(ls)
+	if !backend.Available() {
 		return
 	}
 
@@ -582,7 +585,7 @@ func (c *dynamicModelController) onTaskFinalizedLocked(ls *liveSwarm, rec *TaskR
 		}
 
 		payload = &taperTrialFlushPayload{
-			Runner:   runner,
+			Runner:   backend.Runner,
 			ConvID:   st.ConvID,
 			Member:   st.MemberName,
 			CurEnum:  st.CurrentEnum,

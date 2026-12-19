@@ -248,16 +248,6 @@ rule ".mesh-pol-btn.active"
   color = "var(--ink-fg)"
 end
 
-rule ".mesh-alert"
-  padding = "6px var(--sp-2)"
-  border_left = "3px solid var(--warn-hue)"
-  background = "var(--warn-tint)"
-  color = "var(--warn-fg)"
-  line_height = "1.35"
-  word_break = "break-word"
-  flex_shrink = "0"
-end
-
 rule ".mesh-peers-list"
   flex = "0 1 auto"
   min_height = "0"

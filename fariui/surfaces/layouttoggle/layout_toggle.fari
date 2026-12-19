@@ -1,0 +1,30 @@
+fari 4
+
+choice Layout
+    Cards
+    Rows
+end
+
+choice Intent
+    PickCards
+    PickRows
+end
+
+record Model
+    cards : Bool
+    rows : Bool
+end
+
+decision update(state: Layout, event: Intent) -> Layout ! {}
+    return match state | event
+        _ | PickCards -> Cards
+        _ | PickRows -> Rows
+    end
+end
+
+export surface layout_toggle(m: Model) emits Intent using update from Cards
+    group(class="nx-layout-toggle", label="Layout")
+        button(class=classes("nx-layout-btn", "nx-layout-cards", flag(m.cards, "active")), label="Cards layout", text="Cards", pressed=m.cards, activate=PickCards)
+        button(class=classes("nx-layout-btn", "nx-layout-rows", flag(m.rows, "active")), label="Rows layout", text="Rows", pressed=m.rows, activate=PickRows)
+    end
+end

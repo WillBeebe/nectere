@@ -1,0 +1,199 @@
+field	How much water do the installed fog collectors actually catch each morning?
+field	Find out whether the new pumps meet their rated flow in working wells.
+field	Did the orchard sensors stay accurate through a full growing season?
+field	Use the last three months of site logs to estimate daily output.
+field	How often do riders get a usable signal on the mountain route?
+field	Can we promise a thousand good parts per shift based on the pilot line?
+field	Compare the published filter life with replacement dates at the schools.
+field	Do the rooftop panels deliver what the installer predicted in winter?
+field	Show me how many deliveries the vans managed on a typical weekday.
+field	What fraction of homes in the trial saw better indoor air quality?
+field	Has the new sorting machine reduced rejects since we put it on the floor?
+field	Estimate real-world uptime across the remote weather stations.
+field	What yield did growers get from the first commercial planting?
+field	Which antenna gave crews the best reception out at sea?
+field	Check the meter readings before we quote a daily production figure.
+field	How far did people actually ride the rental bikes between repairs?
+field	Are we hitting the promised pickup window on the routes already running?
+field	Does the radar pick up small boats as reliably in the harbor as in the lab?
+field	Give me the observed capture rate for traps deployed along the river.
+field	What do the commissioning records say about sustained furnace temperature?
+load	Is the new search endpoint any faster with the same mix of queries?
+load	Replay a busy hour against both builds and compare tail latency.
+load	Which queue handles more messages per second before it starts falling behind?
+load	Does the cache still help when two thousand shoppers arrive at once?
+load	Benchmark the old and new gateways with identical request sizes.
+load	Would switching databases cut checkout time at peak traffic?
+load	Compare worker throughput on a fixed batch of image uploads.
+load	Can the replacement keep up with as many concurrent calls as the current server?
+load	I want a fair speed comparison of the two recommendation services.
+load	How much slower is the API with compression turned on at our usual request rate?
+load	Test both schedulers against the same morning rush.
+load	Which configuration drops fewer connections under a burst of traffic?
+load	Check whether the patch improves the slowest one percent of responses at scale.
+load	Run the same stream of writes through both storage backends and time them.
+load	How many active users can each version support within our response target?
+load	Is the extra replica buying us any headroom during a flash sale?
+load	Compare response times before and after the upgrade using a repeatable traffic pattern.
+load	Does the new routing policy clear a backlog faster than the default?
+load	Would the smaller instance serve our lunchtime crowd just as well?
+load	See which build saturates first as you steadily increase requests per second.
+incident	Why did checkout go dark for six minutes yesterday?
+incident	Reconstruct the chain of events behind last night's outage.
+incident	Have we seen this pattern of timeouts in any earlier incidents?
+incident	Track down where the missing orders went during the disruption.
+incident	Which downstream call started failing first in the last two brownouts?
+incident	Follow the failed requests through the services and explain the sudden wave of errors.
+incident	Could the weekend freezes have the same cause as the one last month?
+incident	Put together a timeline for the payment failures from the on-call notes and spans.
+incident	Why do our overnight imports keep stalling at nearly the same time?
+incident	Find the common trigger in the last five pager alerts.
+incident	What happened between the first retry and the database going offline?
+incident	Can you pin down why some users got duplicate receipts on Tuesday?
+incident	Work out whether the network blip caused the outage or came later.
+incident	Look into the recurring gap in telemetry after midnight.
+incident	Did this morning's spike in failed logins follow the same path as Friday's?
+incident	Explain the cascade that took down the booking service.
+incident	Where did the affected sessions get stuck during the partial outage?
+incident	Match yesterday's crash reports to the request traces and find the culprit.
+incident	What set off the restart loop that paged us again today?
+incident	Help me fill in the root cause section of the incident review.
+energy	Will a single charge get the handheld through a twelve-hour shift?
+energy	Size the battery for a buoy that calls home twice a day.
+energy	Can the solar supply keep the weather station alive through three cloudy days?
+energy	How long can we run the fan on a pair of rechargeable cells?
+energy	Check whether the radio's transmit peaks exceed our power allowance.
+energy	How much standby current can we afford if the tag has to last a year?
+energy	Would sampling every second drain the pack before the hike ends?
+energy	Estimate the watt-hours needed for a night of recording.
+energy	Can we skip the midday recharge if we dim the display?
+energy	Build a power budget for the motor, controller and lights.
+energy	How many days between battery swaps should the field crew plan for?
+energy	Will the backup supply carry the router until the generator starts?
+energy	What duty cycle keeps this sensor under five milliwatts on average?
+energy	Check the idle draw against our six-month runtime target.
+energy	Could we add a second camera without exceeding the available watts?
+energy	How many scans can the reader do before it needs plugging in?
+energy	Allow for cold weather when you work out the rover's endurance per charge.
+energy	Does the panel harvest enough energy each day to cover overnight use?
+energy	I need the monitor to run all weekend off a power bank. Is that realistic?
+energy	If we double the reporting interval, how much longer will the cells last?
+cost	What will it cost to keep this service running for a year?
+cost	Compare the monthly bills for renting and owning the equipment.
+cost	How many units do we need to sell to break even on tooling?
+cost	Include staff time and replacement parts in the maintenance estimate.
+cost	Is outsourcing fulfillment cheaper once we count returns?
+cost	Work out the price per liter of clean water at this scale.
+cost	How much should we set aside for hosting as our customer base grows?
+cost	Does the proposed upgrade pay for itself within two years?
+cost	Give me a five-year ownership estimate for each van.
+cost	Would moving the archive to colder storage save us money after retrieval fees?
+cost	Can we afford a second shift on the current operating budget?
+cost	Estimate what the extra electricity will add to our utility bill.
+cost	How much margin is left on each order after packing and postage?
+cost	Which supplier is the better deal once freight and duties are included?
+cost	Price out a pilot for twenty sites, including installation.
+cost	What would we spend on consumables over a typical season?
+cost	Should we renew the license or switch to a plan that charges by usage?
+cost	Find the point where buying our own printer beats paying per page.
+cost	How much cash would we free up by retiring the spare cluster?
+cost	Put a dollar figure on the annual upkeep of the pump stations.
+rollback	Prove we can get back to the previous release if the rollout goes badly.
+rollback	Rehearse the rollback on staging and check that checkout still works.
+rollback	Will the old service start against the migrated database if we have to revert?
+rollback	Time how long it takes to restore the last good build.
+rollback	Can we undo this deployment without losing orders placed in the meantime?
+rollback	Exercise the fallback plan before we ship on Friday.
+rollback	Test switching traffic back to the original environment after the cutover.
+rollback	Make sure the previous firmware boots after we back out the update.
+rollback	If the canary fails, can we safely put everyone back on the stable version?
+rollback	Walk through a failed upgrade and verify the original settings come back.
+rollback	Check that we can reverse the schema change and still read every row.
+rollback	Show that the release can be unwound within our ten-minute recovery window.
+rollback	Try downgrading a test node and confirm it rejoins the cluster.
+rollback	Would restoring yesterday's container image leave the site usable?
+rollback	Run a dress rehearsal of the deployment backout procedure.
+rollback	Verify the kill switch returns users to the old checkout flow.
+rollback	Can we return to the prior configuration after the new one goes live?
+rollback	Before the launch, demonstrate that we can retreat to the working version.
+rollback	See if our automated rollback really restores a healthy service.
+rollback	What happens to queued jobs when we revert the worker release?
+none	Explain why a compass lines up with a magnetic field.
+none	Design a signup form with an optional phone number field.
+none	Suggest a field guide for identifying common shorebirds.
+none	How do I calculate the area of a triangular playing field?
+none	Sketch a layout for a weather station on a school roof.
+none	What materials can a fog collector be made from?
+none	Explain the difference between rated and nominal output.
+none	Help me name the columns in a maintenance log.
+none	What does a record producer do during a recording session?
+none	How should I load a dishwasher to avoid chipped glasses?
+none	Explain how a truss distributes a load across its supports.
+none	Design a loading animation for a photo gallery.
+none	What does cognitive load mean in a classroom?
+none	Suggest a simple way to divide the workload among three volunteers.
+none	How does a load balancer choose a server?
+none	Draw the request path through a typical web application.
+none	What is the difference between latency and throughput?
+none	Compare the syntax of two common database query languages.
+none	Write a blank template for an incident report.
+none	How do I draw the incident ray in a refraction diagram?
+none	Trace the history of paper making in Europe.
+none	What are trace elements in soil?
+none	Write a fictional scene about a citywide outage.
+none	Design icons for the healthy and offline states of a dashboard.
+none	Explain what a distributed trace looks like to a new engineer.
+none	What are the main causes of seasonal migration in birds?
+none	How does a rechargeable battery work?
+none	Suggest a clear symbol for a low battery warning.
+none	Explain the difference between power and energy to a child.
+none	What gives a court the power to hear a case?
+none	Plan a battery of vocabulary tests for adult learners.
+none	How do solar panels turn light into electricity?
+none	Recommend stretches for a singer working on breath control and endurance.
+none	What is the time complexity of merge sort?
+none	Explain the cost function in linear regression.
+none	Help me design a budget tracker with categories and filters.
+none	How do I format a price tag in two currencies?
+none	What does the sunk cost fallacy mean?
+none	Describe the tradeoff between image quality and file size.
+none	What is the difference between commit and rollback in a database transaction?
+none	Add an undo button to the sketch editor design.
+none	How do I roll back the sleeves on a linen shirt neatly?
+none	Revert the last paragraph to a more conversational tone.
+none	Draft a release announcement for our new calendar view.
+none	What are some good names for a deployment dashboard?
+field	Research the annual electricity production of floating solar installations at utility scale.
+field	What fraction of winter energy demand has offshore wind met in practice?
+field	Assess commercial tidal power from operating records across several sites.
+field	What real yields do the operators report for onshore turbines?
+field	How do wind farm capacity factors vary across seasons and regions?
+field	We need evidence that the proposed generator can meet our site's actual demand.
+field	Research the supplier's output and efficiency estimates against observed production.
+field	Evaluate solar panel output during heat waves and prolonged cloud cover.
+load	Compare these two services under heavy sustained traffic with hourly spikes.
+load	Which image processing service handles a sudden flood of uploads more reliably?
+load	Can the streaming service keep up with a batch of parallel updates?
+load	How far does the queue lag when the same load hits both versions?
+load	Benchmark these APIs under identical peak conditions including tail latency.
+load	Compare the two event processors for throughput and processing delay.
+incident	Investigate why orders were charged twice during the last deployment.
+incident	What caused the worker backlog on Friday and did it recur?
+incident	Review prior production incidents before restoring the service.
+incident	Look for duplicate jobs in the event stream during the outage.
+incident	Which change triggered the second lost message in production?
+incident	Review the failure history and explain why requests went missing.
+energy	Can a wildlife recorder operate on disposable batteries for a month?
+energy	Design a low power logger that should last until the next visit.
+energy	Estimate the sensor battery replacement interval for unattended operation.
+energy	Which batteries will keep an acoustic recorder running all season?
+energy	Will a button cell support a daily recording cycle for a year?
+energy	Design a sleeping sensor for a battery operated instrument.
+none	Create a form for tracking power tool and battery loans.
+none	Sort vendor documents by date and fix table formatting.
+none	Copyedit the incident response guide and check the table of contents.
+none	Compare two translations of the service contract and highlight ambiguous wording.
+none	Review the graphics and sound effects in our product tutorial.
+none	Write an educational introduction to the history of electric power.
+none	Research renewable energy terminology for a classroom exercise.
+none	Choose the clearest heading for a report about server performance.

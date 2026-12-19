@@ -1,0 +1,31 @@
+id	goal	nodes	constraint
+01	Measure the darkness of the sky above the orchard. Then explain those readings to the astronomers.	measure:darkness explain:astronomers:1	Avoid moonlight.
+02	First investigate the excess vibration. Next propose a fix for the wobble. Finally test the resulting alignment.	diagnose:vibration repair:wobble:1 validate:alignment:2	Use the turntable.
+03	Could you compare the fabric samples and then design a canopy around the winner?	compare:fabric design:canopy:1	Allow for snowfall.
+04	Identify the cause of the telescope drift before drafting a note to the students.	diagnose:drift explain:students:1	Account for condensation.
+05	Collect evidence about the wetlands, then rank the possible boardwalk routes based on those findings, then write up a guide for walkers.	survey:wetlands compare:boardwalk:1 explain:walkers:2	Avoid reeds.
+06	Pin down the requirements for a greenhouse. Use them to devise a watering system. Check that design for leaks.	scope:greenhouse design:watering:1 validate:leaks:2	Keep hoses short.
+07	Figure out why the stamps are smudging. With that cause in hand, recommend a remedy for the ink.	diagnose:stamps repair:ink:1	Only cotton is available.
+08	Inventory the pottery. From that list, estimate the average weight. Use the result to propose a shelving layout.	survey:pottery measure:weight:1 design:shelving:2	Include porcelain.
+09	Measure the heat inside the kiln. Separately inspect the clay inventory. Then synthesize both into a firing recommendation.	measure:heat survey:clay synthesize:firing:12	Consider humidity.
+10	Independently test the float and test the tether. Then explain both results to the crew.	validate:float validate:tether explain:crew:12	Use knots.
+11	Compare roof coatings in parallel with a survey of the local climate. Once both are done, design a shelter.	compare:coatings survey:climate design:shelter:12	Budget for hail.
+12	Find out why the feed jams. Meanwhile, measure the wear on the rollers. Use both findings to propose a fix for the press.	diagnose:jams measure:wear repair:press:12	Avoid abrasives.
+13	Two independent jobs — map the caves and estimate the length of the ladder. Combine both into a rescue plan.	survey:caves measure:ladder synthesize:rescue:12	It must fit through limestone.
+14	In parallel, compare the varnishes and compare the handles. Then design the cabinet from both choices.	compare:varnishes compare:handles design:cabinet:12	Prefer pine.
+15	Check the brakes. Independently, check the lights. Independently, check the steering. Finally compile a safety verdict from all three checks.	validate:brakes validate:lights validate:steering synthesize:safety:123	Use the trailer.
+16	Please gather sources on erosion and, separately, measure the salt concentration. Write a summary of both for the council.	survey:erosion measure:salt explain:council:12	Limit observations to estuaries.
+17	Design the lantern. Then independently test its latch and measure its brightness. Finally synthesize both into a release verdict.	design:lantern validate:latch:1 measure:brightness:1 synthesize:release:23	Include frost.
+18	First define the concert requirements. Next compare venues and compare caterers independently against them. Then explain both choices to sponsors.	scope:concert compare:venues:1 compare:caterers:1 explain:sponsors:23	Offer tea.
+19	Investigate the faded stripes and separately benchmark the drying time. Use both to propose a repair for the printer. Test that remedy on envelopes.	diagnose:stripes measure:drying repair:printer:12 validate:envelopes:3	Check cyan.
+20	Map the ancient foundations. Based on that map, design a walkway and separately draft a brochure. Combine the two into an opening recommendation.	survey:foundations design:walkway:1 explain:brochure:1 synthesize:opening:23	Avoid scaffolding.
+21	Design a weatherproof enclosure, then measure its temperature and independently test the hinges. Reconcile the results in a durability assessment.	design:enclosure measure:temperature:1 validate:hinges:1 synthesize:durability:23	Include sunlight.
+22	Gather material on pollinators. In parallel, scope the garden requirements. Use both to compare seedlings. Then explain the ranking to volunteers.	survey:pollinators scope:garden compare:seedlings:12 explain:volunteers:3	Include clover.
+23	Before you test the drain, design the filter it will use. Then explain those test results to the plumber.	design:filter validate:drain:1 explain:plumber:2	Avoid copper.
+24	The directors need a memo explaining the new ticket prices. First compare the fares on the ferry and independently measure demand, then use both findings for that memo.	compare:fares measure:demand explain:directors:12	Exclude holidays.
+25	How do the winter and summer timetables stack up against each other?	compare:timetables	Include Sundays.
+26	Why do our apricots keep splitting?	diagnose:apricots	Check rainfall.
+27	I need a way to test whether this raft stays afloat.	validate:raft	Use sandbags.
+28	Could you sketch a layout for an accessible playground?	design:playground	Accommodate wheelchairs.
+29	Walk a beginner through how a sextant works.	explain:sextant	Use diagrams.
+30	Estimate the distance between successive ripples on the lake.	measure:ripples	Report in centimeters.

@@ -1,0 +1,38 @@
+fari 4
+
+choice Tab
+    Install
+    Public
+    First
+end
+
+choice Intent
+    PickInstall
+    PickPublic
+    PickFirst
+end
+
+record Model
+    install : Bool
+    public_oss : Bool
+    first : Bool
+    install_label : Utf8<1,48>
+    public_label : Utf8<1,48>
+    first_label : Utf8<1,48>
+end
+
+decision update(state: Tab, event: Intent) -> Tab ! {}
+    return match state | event
+        _ | PickInstall -> Install
+        _ | PickPublic -> Public
+        _ | PickFirst -> First
+    end
+end
+
+export surface prompt_tabs(m: Model) emits Intent using update from Install
+    group(class="nx-prompt-tabs", label="Starter prompts")
+        button(class=classes("nx-ptab", flag(m.install, "is-active")), label=m.install_label, text=m.install_label, pressed=m.install, activate=PickInstall)
+        button(class=classes("nx-ptab", flag(m.public_oss, "is-active")), label=m.public_label, text=m.public_label, pressed=m.public_oss, activate=PickPublic)
+        button(class=classes("nx-ptab", flag(m.first, "is-active")), label=m.first_label, text=m.first_label, pressed=m.first, activate=PickFirst)
+    end
+end

@@ -1,0 +1,11 @@
+{
+  "package": "prompttabs",
+  "programs": [
+    {
+      "source": "prompt_tabs.fari",
+      "target": "go_html",
+      "abi": "fari.html/2",
+      "output": "prompt_tabs_gen.go"
+    }
+  ]
+}

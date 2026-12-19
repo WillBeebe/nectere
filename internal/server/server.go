@@ -34,7 +34,6 @@ import (
 	"github.com/WillBeebe/nectere/internal/schema"
 	"github.com/WillBeebe/nectere/internal/server/surfaces/tasksteps"
 	"github.com/WillBeebe/nectere/internal/swarm"
-	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
 	"github.com/WillBeebe/nectere/internal/worktree"
 )
 
@@ -189,6 +188,8 @@ type (
 	}
 	// Server serves the Nectere UI and authenticated JSON API.
 	Server struct {
+		graphPaintMu       sync.Mutex
+		graphPaintCounts   map[string]graphPaintMetric
 		cfg                Config
 		recordings         *farirecord.Recorder
 		recordMu           sync.Mutex
@@ -511,6 +512,8 @@ func (s *Server) routes() {
 		{"POST /api/prefs", s.handleSavePrefs},
 		{"GET /api/telemetry", s.handleTelemetry},
 		{"GET /api/telemetry/graphs", s.handleTelemetryGraphs},
+		{"GET /api/telemetry/graph-paint", s.handleGraphPaint},
+		{"POST /api/telemetry/graph-paint", s.handleGraphPaint},
 		{"GET /api/telemetry/jev", s.handleTelemetryJev},
 		{"GET /api/telemetry/jev/experiments", s.handleTelemetryJevExperiments},
 		{"GET /api/telemetry/jev/compaction", s.handleTelemetryJevCompaction},
@@ -997,9 +1000,6 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	if mode == "steps" || mode == "compare" {
 		payload["fari_ui"] = map[string]string{"mode": mode, "steps_sha256": tasksteps.FariContractSHA256}
-	}
-	if hint := modelprofile.Active().MeshDegradedHint; hint != "" {
-		payload["mesh_degraded_hint"] = hint
 	}
 	if s.cfg.ComlinkStatus != nil {
 		st := s.cfg.ComlinkStatus()

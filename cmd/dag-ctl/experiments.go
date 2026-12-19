@@ -46,6 +46,10 @@ Subcommands:
       Query quota routing events, overshoots, cycle summaries, burn ticks, and Fari candidates.
   bandit [status|retrain [--reason R]] [--json]
       Inspect or retrain the contextual bandit (LinUCB/Thompson) from jev_experiment_trials.
+  memoria --dir DIR --room ROOM --version SHA256 --history ABC
+      Read a pinned local Memoria forecast as JSON. No daemon or model required.
+  memoria-trial --data-dir DIR
+      Compare assisted and forecast-only roots for the local routing trial.
 `
 
 const expScheduleUsageText = `Usage: dag-ctl exp schedule <subcommand> [flags]
@@ -439,6 +443,10 @@ func runExp(args []string, stdout io.Writer, deps jevDeps) error {
 		return runExpTelemetry(rest, stdout, deps)
 	case "bandit":
 		return runExpBandit(rest, stdout, deps)
+	case "memoria":
+		return runExpMemoria(rest, stdout)
+	case "memoria-trial":
+		return runMemoriaTrial(rest,stdout)
 	default:
 		fmt.Fprint(stdout, expUsageText)
 		return fmt.Errorf("unknown exp subcommand %q", sub)

@@ -233,6 +233,20 @@ func (m *Manager) CanJevRouteCostTier(swarmID string) bool {
 	} else {
 		runner = m.jevRunner.Load()
 	}
+	if mode := decisions.CogitamusCostMode(); mode != "" {
+		if mode != "1" || m.costRouterSuppressedByTaper(swarmID) {
+			return false
+		}
+		if !isNonLiveDecisionSource(trafficSrc) {
+			if live := m.DecisionsRunner(); live != nil {
+				runner = live
+			}
+			if runner == nil {
+				return true
+			}
+		}
+		return runner != nil && runner.IsHookActive(decisions.HookCostRouter)
+	}
 	if runner == nil || !runner.IsHookActive(decisions.HookCostRouter) {
 		return false
 	}

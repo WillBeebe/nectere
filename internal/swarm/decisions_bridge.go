@@ -13,6 +13,7 @@ import (
 	"time"
 	"weak"
 
+	"github.com/WillBeebe/nectere/internal/cogitamus"
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/faritext"
 )
@@ -223,10 +224,9 @@ func (m *Manager) RemoteDecisionEvaluator() RemoteDecisionEvaluator {
 	return remote
 }
 
-// EvaluateCostTier runs a bounded synchronous HookCostRouter classification (default
-// CostRouterTimeout 1500ms), preferring the local fast ShadowRunner and falling back
-// to a remote decisions_api peer on error or unavailability. Always fails open and
-// preserves NormalizeCostTier(in.CurrentTier) when Applied is false.
+// EvaluateCostTier runs a bounded HookCostRouter classification. Resident
+// inference never falls through to the legacy transport or a remote peer.
+// When Applied is false the original normalized tier is preserved.
 func (m *Manager) EvaluateCostTier(ctx context.Context, swarmID string, in decisions.CostRouterInput) CostTierDecision {
 	return m.evaluateCostTier(ctx, swarmID, in, nil)
 }
@@ -241,6 +241,10 @@ func (m *Manager) evaluateCostTier(ctx context.Context, swarmID string, in decis
 	taskName := strings.TrimSpace(in.TaskName)
 	trafficSrc := m.resolveDecisionTrafficSource(DecisionTrafficContext{SwarmID: sid, TaskName: taskName})
 	isolated := isNonLiveDecisionSource(trafficSrc)
+	mode := decisions.CogitamusCostMode()
+	if task != nil {
+		mode = task.localMode
+	}
 	var runner *decisions.ShadowRunner
 	var remote RemoteDecisionEvaluator
 	var hooks *jevHookState
@@ -249,6 +253,9 @@ func (m *Manager) evaluateCostTier(ctx context.Context, swarmID string, in decis
 	} else {
 		runner, remote, _ = m.snapshotDecisions()
 		hooks = m.jevState.Load()
+		if mode != "" && runner == nil && hooks != nil {
+			runner = hooks.runner
+		}
 	}
 
 	// A shared hook can submit a richer shadow prompt after validation.
@@ -261,10 +268,10 @@ func (m *Manager) evaluateCostTier(ctx context.Context, swarmID string, in decis
 			open, _, _ := runner.CostRouterAccuracyGate(ctx)
 			shadowOnly = !open
 		}
-		slow = !shadowOnly && !runner.IsFastTransport() && !(isolated && runner.HasFallbackDecider())
+		slow = mode == "" && !shadowOnly && !runner.IsFastTransport() && !(isolated && runner.HasFallbackDecider())
 	}
 	shadowOnly = shadowOnly || (slow && remote == nil)
-	if shared && shadowOnly {
+	if mode == "" && shared && shadowOnly {
 		return CostTierDecision{CostTier: baseline, Source: "shadow_only"}
 	}
 	m.recordDecisionEligible(trafficSrc, decisions.HookCostRouter, 1)
@@ -277,16 +284,16 @@ func (m *Manager) evaluateCostTier(ctx context.Context, swarmID string, in decis
 			return CostTierDecision{CostTier: baseline, Source: "isolated:" + trafficSrc, Error: fmt.Sprintf("decisions: isolated %s traffic", trafficSrc)}
 		}
 	}
-	if runner == nil && remote == nil {
+	if mode == "" && runner == nil && remote == nil {
 		return unavailable
 	}
 
-	spec := decisions.BuildCostRouterPrompt(in)
 	meta := decisions.ShadowMeta{SwarmID: sid, TaskName: taskName, BaselineLabel: baseline}
 	if shared {
 		meta.RunID, meta.NodeID = sid, taskName
 	}
-	if shadowOnly {
+	if mode == "" && shadowOnly {
+		spec := decisions.BuildCostRouterPrompt(in)
 		m.submitDecisionShadow(runner, trafficSrc, spec, meta)
 		dec := CostTierDecision{CostTier: baseline, Source: "shadow_only"}
 		if slow {
@@ -305,6 +312,32 @@ func (m *Manager) evaluateCostTier(ctx context.Context, swarmID string, in decis
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	if mode != "" {
+		const hook = decisions.HookCostRouter
+		m.recordDecisionEvaluationCalls(trafficSrc, hook, 1)
+		res, err := decisions.EvaluateCogitamusCost(callCtx, runner, in, meta)
+		// Weak evidence can be observed but cannot raise a tier.
+		shadowOnly = shadowOnly || mode == "shadow" || res.Observation.Confidence < cogitamus.CostMinConfidence
+		m.recordDecisionSubmitted(trafficSrc, hook, shadowOnly)
+		if err != nil {
+			unavailable.Error = err.Error()
+			return unavailable
+		}
+		if task != nil {
+			task.baseline = baseline
+			if shared {
+				task.runner, task.source, task.decisionID = runner, trafficSrc, res.DecisionID
+			}
+		}
+		if shadowOnly {
+			return CostTierDecision{CostTier: baseline, Source: "shadow_only", Result: res,
+				DecisionID: res.DecisionID, UsedModel: res.UsedModel, LatencyMs: res.LatencyMs,
+				Confidence: res.Observation.Confidence}
+		}
+		return m.buildAppliedCostTierDecision(trafficSrc, baseline, res, "cogitamus", "")
+	}
+
+	spec := decisions.BuildCostRouterPrompt(in)
 	var res decisions.SyncDecisionResult
 	var source, usedPeer string
 	var err error

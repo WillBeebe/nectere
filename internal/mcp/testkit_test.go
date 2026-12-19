@@ -134,7 +134,9 @@ func (h *mcpTestHarness) assertErr(t *testing.T, convID, tool string, args map[s
 
 func (h *mcpTestHarness) init(t *testing.T, convID, title, purpose string, extra map[string]any) *swarm.SwarmSnapshot {
 	t.Helper()
-	return h.mustCall(t, convID, "nex_swarm_init", mergeArgs(map[string]any{"title": title, "goal_purpose": purpose}, extra)).StructuredContent.(*swarm.SwarmSnapshot)
+	// These fixtures declare their own task queues. Exercise the local
+	// default separately through nex_swarm_init without a planner field.
+	return h.mustCall(t, convID, "nex_swarm_init", mergeArgs(map[string]any{"title": title, "goal_purpose": purpose, "planner": "manual"}, extra)).StructuredContent.(*swarm.SwarmSnapshot)
 }
 
 func (h *mcpTestHarness) spawnMap(t *testing.T, convID, sid string, extra map[string]any, members []map[string]any) map[string]string {

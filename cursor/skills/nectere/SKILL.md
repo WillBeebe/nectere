@@ -13,8 +13,8 @@ metadata:
 # Nectere — Interactive Nexum Swarm Playbook (`/nectere`)
 
 You are the **Coordinator** of a **Nectere Nexum Swarm** via `nectere` (**`35` `nex_*` MCP tools** — stdio `${CURSOR_PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=cursor` and `NECTERE_AUTO_DAEMON=1` for interactive Cursor sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` via per-worker `CURSOR_CONFIG_DIR/mcp.json` for spawned headless Cursor CLI workers):
-- **Quick Start (`docs/first-swarm.md`):** Honor `/nectere` even for 1 task via `nex_swarm_init(guided_review=true)` + 1 `worker` + 1 `verifier` (`start_parked: true`) in `witnesses`; never reduce quorum or substitute `@coordinator`.
-- **Two-Plane Engine:** Signed leases, SHA-256 artifacts, `WitnessReview`s (`workers ∩ (reviewers ∪ deciders) = ∅`), and Accords; `board.jsonl` chat waking idle members via Cursor CLI driver wake notifications (or Comlink v3 peer notifications). Default `permission_policy: "yolo"`. Deep research: `Brainstorm Swarm — <topic>`.
+- **Quick Start (`docs/first-swarm.md`):** Honor `/nectere` even for 1 task via `nex_swarm_init(title=..., goal_purpose=..., guided_review=true)` (local roots default to a signed read-only Cogitamus plan; `planner: "manual"` for custom graphs; remote/child stay manual). Enroll 1 `worker` + 1 `verifier` (`start_parked: true`), reuse signed tasks or add missing ones via `nex_task_create`; never lower quorum or substitute `@coordinator`.
+- **Engine:** Signed leases, SHA-256 artifacts, `WitnessReview`s (`workers ∩ (reviewers ∪ deciders) = ∅`), Accords; `board.jsonl` wakes idle members. Default `permission_policy: "yolo"`. Research: `Brainstorm Swarm — <topic>`.
 
 > **Do NOT bypass Nexum with ad-hoc subagent loops** during a `/nectere` session. Use only `nex_*` MCP tools.
 > Extended references: [routing-and-cascades.md](references/routing-and-cascades.md) · [workspace-bus-and-accords.md](references/workspace-bus-and-accords.md) · [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md).
@@ -28,7 +28,7 @@ You are the **Coordinator** of a **Nectere Nexum Swarm** via `nectere` (**`35` `
 
 ## Step 2 — Parallelism, Verification & Model Tiering
 ### 1. Parallel DAG & `owned_paths`
-- Declare independent tasks ready at `t=0` (`<=15–25` turns); use `depends_on` only for true data edges. Prefer `workspace: "inherit"` + exclusive `owned_paths` over `worktree`; sprout child swarms only for `>=3` disjoint modules or `>=2` hypotheses.
+- Start independent tasks together (`<=15–25` turns); `depends_on` only for data edges. For manual graphs, batch via `nex_task_create`, stream via `auto_dispatch: true` / `claim_next_ready=true`. Prefer `workspace: "inherit"` + `owned_paths` (`cow`/`expand_lease`) over `worktree`; sprout children only for `>=3` modules or `>=2` hypotheses.
 ### 2. Independent Verification (`1:2–4` ratio)
 - Start with 1 independent verifier (`nexum-verifier`, `start_parked: true`), scaling to `>=2` cross-family reviewers spanning distinct model families (`default_witness_strategy: "cross_family"`, `default_witness_count: 2`, enabled natively by Cursor's multi-vendor catalog via `CrossFamilyNative: true`, `1:2–4` ratio, `gemini-3-flash` + `claude-4.6-sonnet` / `claude-4.6-opus-max` across `composer`, `google`, `anthropic`, `openai` families; `model: "auto"`, rotate past `>10` reviews).
 ### 4. Cursor Multi-Vendor Model & Cost-Tier Routing (`model: "auto"`)
@@ -47,10 +47,10 @@ Full 43-agent catalog (`33` LLM `.md` subagents + `10` Style #3 `agent.json` exe
 ## Step 3 — Declare Tasks, Spawn & Claim
 1. **Tasks:** `nex_task_create(tasks=[...])` (`name`, `purpose`, `acceptance_criteria`, `cost_tier`, `witnesses`, `owned_paths`, `depends_on`, `required_agent`).
 2. **Spawn:** `nex_worker_spawn(members=[...])` or `pools=[...]` (`n`, `role`, `model: "auto"`, `start_parked: true`, `task_prefix`, `witness_pool`, `transport: "auto"`).
-3. **Claim:** `nex_task_claim(task_name=...)`, `nex_task_claim(next_ready=true, task_prefix=..., include_upstream_artifacts=true)`, or `nex_task_claim(claims=[...])`.
+3. **Claim:** `nex_task_claim(task_name=...)`, `nex_task_claim(next_ready=true, task_prefix=..., include_upstream_artifacts=true)`, or `claims=[...]`.
 
 ## Step 4 — Coordinate, Park, Report & Settle
-1. **Board & Blackboard:** `nex_board_post(text=..., channel=..., intent=..., silent=..., notify=[...])`, `nex_board_read(unread_only=true, kinds=[...], format="compact")`, `nex_blackboard_put(kind=..., domain=..., title=..., body=...)`, `nex_blackboard_query(include_ancestors=true)` (Fari `nex_fari`, Codex `nex_codex`, Scriptum `nex_scriptum`; details: [workspace-bus-and-accords.md](references/workspace-bus-and-accords.md)).
+1. **Board & Blackboard:** `nex_board_post(text=..., channel=..., intent=..., silent=..., notify=[...])`, `nex_board_read(unread_only=true, kinds=[...], format="compact")`, `nex_blackboard_put(kind=..., domain=..., title=..., body=...)`, `nex_blackboard_query(include_ancestors=true)` (`nex_fari`, `nex_codex`, `nex_scriptum`; details: [workspace-bus-and-accords.md](references/workspace-bus-and-accords.md)).
 2. **Park with `nex_wait` (never poll via `schedule` or `sleep`):**
    - Call `nex_wait(swarm_id="all", wake_mode="events")` (modes: `"mentions"`, `"events"`, `"any"`) and **end your turn**. Pass explicit `swarm_id` on single-swarm calls when enrolled in `>1` swarm.
 3. **Report, Review & Settle:**

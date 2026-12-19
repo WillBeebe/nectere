@@ -183,6 +183,7 @@ func TestJev_AutoPausePolicyToolNameTypoFixed(t *testing.T) {
 }
 
 func TestJev_SwarmSurfacesAndCorrelation(t *testing.T) {
+	t.Setenv("NECTERE_COGITAMUS_COST_ROUTER", "0") // Exercise the transport backend.
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
@@ -609,6 +610,7 @@ func TestJev_StrictShadowInvariantHangingAndFailingTransport(t *testing.T) {
 }
 
 func TestJevRouteCostTiers_ActiveFallbackSlowSkipAndTaperCoexistence(t *testing.T) {
+	t.Setenv("NECTERE_COGITAMUS_COST_ROUTER", "0") // Exercise the transport backend.
 	t.Setenv(EnvTaperMode, "")
 	t.Setenv(EnvTaperStartRoutingEnabled, "")
 	// 1. Active cost_router routes untagged tasks via fast transport on CreateTasksBatch

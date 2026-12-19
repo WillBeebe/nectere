@@ -1103,7 +1103,6 @@ for (const [id, cls] of [
   ['freshness-popover', 'popover'],
   ['freshness-mesh-section', 'mesh-section'],
   ['freshness-mesh-summary', 'mesh-summary'],
-  ['freshness-mesh-alert', 'mesh-alert hidden'],
   ['freshness-mesh-peers', 'mesh-peers-list'],
 ]) makeScaleEl('div', id, cls);
 byIdMap['plan-detail'].open = false;

@@ -6,6 +6,7 @@ import (
 	"math"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -281,7 +282,9 @@ func TestManagerQuotaTelemetryHelpers_Race(t *testing.T) {
 	t.Cleanup(h.mgr.bucketCtrl.CloseTelemetry)
 
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
-	h.mgr.bucketCtrl.SetClockForTests(func() time.Time { return now })
+	var clockNs atomic.Int64
+	clockNs.Store(now.UnixNano())
+	h.mgr.bucketCtrl.SetClockForTests(func() time.Time { return time.Unix(0, clockNs.Load()).UTC() })
 
 	f := h.initSwarm("conv-coord-qt", "Quota Telemetry", "Test role burn, overshoots, and routing telemetry", func(r *InitSwarmRequest) {
 		r.AutoDispatch = boolPtr(false)
@@ -356,6 +359,7 @@ func TestManagerQuotaTelemetryHelpers_Race(t *testing.T) {
 	modelsLow := makeCatalogWith(now, map[string]float64{synthBucket3P: 10.0, synthBucketFlashNext: 90.0})
 	h.mgr.bucketCtrl.UpdateFromModels(modelsLow)
 	now = now.Add(15 * time.Minute)
+	clockNs.Store(now.UnixNano())
 	h.mgr.Record3POvershootIfBelowFloor(synthBucket3P, "anthropic", synthCodeOpusLow, "stale_quota_poll", f.id, "t2", "v-1", 0.8)
 
 	// RecordRoutingDecisionTelemetry

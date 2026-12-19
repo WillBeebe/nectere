@@ -623,7 +623,7 @@ func buildToolDefinitions() []ToolDef {
 	return []ToolDef{
 		{
 			Name:        "nex_swarm_init",
-			Description: "Initialize a Two-Plane Nexum Swarm as @coordinator (or sprout a nested child swarm from an active parent lease). Defaults to permission_policy=yolo; enable auto_settle=true for autonomous settlement/dispatch and dynamic_model_policy (parent-driven mid-task tapering enabled by default).",
+			Description: "Initialize an encrypted Nexum swarm as @coordinator. New local roots use Cogitamus to sign a read-only task graph by default. Inspect the returned tasks before adding more. Use planner=manual to declare your own graph. Remote hosts and nested children use manual planning. Default permission_policy is yolo. Enable auto_settle for automated settlement and dispatch. The dynamic_model_policy supports parent-driven mid-task tapering for local and remote workers.",
 			Meta: map[string]any{
 				"ui":                         map[string]any{"resourceUri": MCPAppSwarmCardURI},
 				"ui/resourceUri":             MCPAppSwarmCardURI,
@@ -634,6 +634,12 @@ func buildToolDefinitions() []ToolDef {
 			InputSchema: obj(map[string]any{
 				"title":        str("Short swarm title"),
 				"goal_purpose": str("Overarching objective committed into GoalSpec"),
+				"planner":      enumStr("New local roots default to cogitamus (signed read-only tasks from goal and constraints). Use manual for an empty/custom graph. Remote and nested swarms support manual only.", swarm.PlannerCogitamus, "manual"),
+				"refine_plan":  boolP("With explicit planner=cogitamus, allow loopback model background review adding dependent read-only tasks"),
+				"refinement_passes": map[string]any{
+					"type": "integer", "minimum": 1, "maximum": swarm.MaxRefinementPasses,
+					"description": "Optional pass limit when refine_plan=true (default 3)",
+				},
 				"delivery_targets": map[string]any{
 					"type": "array", "maxItems": 8,
 					"description": "Optional local root delivery checklist (stored by digest)",

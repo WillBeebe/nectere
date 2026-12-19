@@ -1,0 +1,502 @@
+[
+  {
+    "goal": "Have six researchers look into whether our county library should lend Wi-Fi hotspots",
+    "constraints": "Use public sources and include ongoing costs",
+    "tasks": [
+      {
+        "id": "demand",
+        "role": "scope",
+        "purpose": "Assess unmet connectivity needs among potential borrowers using public county and library data.",
+        "acceptance": "Cite the geography, dates, indicators and gaps. If no county is specified, identify needed local inputs and avoid treating national averages as local demand.",
+        "depends_on": []
+      },
+      {
+        "id": "coverage",
+        "role": "survey",
+        "purpose": "Review coverage, service terms and practical limits of lending portable hotspots.",
+        "acceptance": "Document indoor and rural coverage uncertainty, data caps, throttling, device limits and the difference between published coverage and actual borrower experience.",
+        "depends_on": []
+      },
+      {
+        "id": "peers",
+        "role": "survey",
+        "purpose": "Find comparable library lending programs and what happened after launch.",
+        "acceptance": "Cite program reports with scale, circulation, wait times, renewals, losses and access outcomes where reported. Explain comparability and missing evidence.",
+        "depends_on": []
+      },
+      {
+        "id": "expense",
+        "role": "measure",
+        "purpose": "Build a cost model for a small lending fleet from public prices and procurement reports.",
+        "acceptance": "Show upfront, monthly and replacement costs, staffing, funding expiry and cost per completed loan under stated utilization assumptions. Date and cite inputs.",
+        "depends_on": []
+      },
+      {
+        "id": "operations",
+        "role": "design",
+        "purpose": "Outline a public-library lending process informed by published circulation policies.",
+        "acceptance": "Cover equitable access, eligibility, loan length, returns, device reset, borrower privacy, support and loss handling. Flag policies requiring local review.",
+        "depends_on": []
+      },
+      {
+        "id": "alternatives",
+        "role": "compare",
+        "purpose": "Assess alternatives such as fixed public Wi-Fi and subsidized home access for the same borrowing population.",
+        "acceptance": "Compare reach, barriers, reliability and recurring obligations with public evidence. Identify needs portable devices uniquely address or leave unmet.",
+        "depends_on": []
+      },
+      {
+        "id": "decision",
+        "role": "synthesize",
+        "purpose": "Advise library leadership whether to launch a pilot, defer or choose another approach using the six reports.",
+        "acceptance": "Give a sourced conditional recommendation, sustainable annual cost range, local checks and pilot success and stop criteria. Flag uncertain funding or coverage.",
+        "depends_on": [
+          "demand",
+          "coverage",
+          "peers",
+          "expense",
+          "operations",
+          "alternatives"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "How much do shaded bus stops reduce heat exposure?",
+    "constraints": "Focus on hot, dry cities and keep simulations separate from field measurements",
+    "tasks": [
+      {
+        "id": "outcomes",
+        "role": "scope",
+        "purpose": "Define eligible climates, stop types, comparison conditions and measures of human heat exposure.",
+        "acceptance": "Distinguish radiant heat, surface and air temperature, comfort indices and health outcomes. Set inclusion rules for matched shaded and unshaded stops.",
+        "depends_on": []
+      },
+      {
+        "id": "observations",
+        "role": "survey",
+        "purpose": "Locate field studies of shade at bus stops or directly comparable transit waiting areas.",
+        "acceptance": "For each eligible report, cite location, sample, timing, shade type, measured outcome, units, effect and uncertainty. Label indirect evidence.",
+        "depends_on": [
+          "outcomes"
+        ]
+      },
+      {
+        "id": "models",
+        "role": "survey",
+        "purpose": "Review simulation results for comparable shade designs and climates.",
+        "acceptance": "Report modeled outcomes and ranges separately with assumptions about sun angle, materials, wind and validation against field observations.",
+        "depends_on": [
+          "outcomes"
+        ]
+      },
+      {
+        "id": "answer",
+        "role": "synthesize",
+        "purpose": "Quantify observed heat reduction and explain what simulations add.",
+        "acceptance": "Report comparable ranges by measure with citations. Keep modeled effects separate, explain differences and avoid inferring health benefits from surface cooling alone.",
+        "depends_on": [
+          "observations",
+          "models"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "We want an undo send button for newsletters. Sketch an implementation plan.",
+    "constraints": "Give senders 30 seconds. Existing delivery jobs must still work.",
+    "tasks": [
+      {
+        "id": "pipeline",
+        "role": "survey",
+        "purpose": "Trace draft submission through queuing, scheduling, fan-out and the first irreversible provider handoff.",
+        "acceptance": "Cite state ownership, timing, retry behavior and job versioning. Identify where existing jobs could be affected.",
+        "depends_on": []
+      },
+      {
+        "id": "promise",
+        "role": "scope",
+        "purpose": "Define what a sender sees during the undo window and how boundary cases should behave.",
+        "acceptance": "Specify when the 30 seconds start, what counts as a successful undo, behavior across tabs and refreshes, and open questions for scheduled sends.",
+        "depends_on": []
+      },
+      {
+        "id": "states",
+        "role": "design",
+        "purpose": "Design a cancelable hold before irreversible delivery and a compatible path for preexisting jobs.",
+        "acceptance": "Describe durable deadlines, authorization, atomic cancellation versus release, duplicate requests, crash recovery and routing for legacy job payloads.",
+        "depends_on": [
+          "pipeline",
+          "promise"
+        ]
+      },
+      {
+        "id": "tests",
+        "role": "validate",
+        "purpose": "Plan verification for the undo window, race conditions and mixed job versions.",
+        "acceptance": "Specify deterministic clock and concurrency cases immediately before, at and after expiry. Require zero deliveries after confirmed undo and unchanged legacy delivery.",
+        "depends_on": [
+          "states"
+        ]
+      },
+      {
+        "id": "plan",
+        "role": "synthesize",
+        "purpose": "Lay out a phased implementation and release plan for the undo feature.",
+        "acceptance": "Order changes by dependency, specify rollout and rollback behavior for held jobs, define health signals and list decisions required before implementation.",
+        "depends_on": [
+          "tests"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Every so often the CSV export drops the last few rows. Where would you look?",
+    "constraints": "Use only source code and existing test fixtures",
+    "tasks": [
+      {
+        "id": "path",
+        "role": "survey",
+        "purpose": "Trace how the export selects, pages, serializes and closes its output using the repository source.",
+        "acceptance": "Cite each row-count boundary, termination condition and error path, including whether success can be reported before output completes.",
+        "depends_on": []
+      },
+      {
+        "id": "fixtures",
+        "role": "measure",
+        "purpose": "Read existing fixtures and expected outputs for row counts and edge cases.",
+        "acceptance": "Record source and expected record counts, order and boundary coverage. Distinguish logical CSV records from physical lines and flag missing cases.",
+        "depends_on": []
+      },
+      {
+        "id": "selection",
+        "role": "diagnose",
+        "purpose": "Check pagination and selection logic for paths that omit final records.",
+        "acceptance": "Walk a relevant fixture through page boundaries, ordering and loop exit. Cite line references for possible omissions or evidence excluding them.",
+        "depends_on": [
+          "path",
+          "fixtures"
+        ]
+      },
+      {
+        "id": "output",
+        "role": "diagnose",
+        "purpose": "Check the writer and response paths for truncation, cancellation or lost errors.",
+        "acceptance": "Trace final records through buffers, flush, close and return. Show a concrete failure condition and whether existing tests would catch it.",
+        "depends_on": [
+          "path",
+          "fixtures"
+        ]
+      },
+      {
+        "id": "next",
+        "role": "synthesize",
+        "purpose": "Rank likely causes and identify the most informative next check using only the allowed evidence.",
+        "acceptance": "State where to inspect first, explain intermittency, cite code and fixture evidence and distinguish confirmed defects from untested hypotheses.",
+        "depends_on": [
+          "selection",
+          "output"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Check the new day-pass pricing logic for boundary errors around midnight and daylight saving time",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "rules",
+        "role": "scope",
+        "purpose": "Identify the day-pass validity and pricing rules and locate the change that implements them.",
+        "acceptance": "Cite the governing time zone, civil-date versus elapsed-time semantics, endpoint inclusivity and price basis. Flag any policy the code alone cannot establish.",
+        "depends_on": []
+      },
+      {
+        "id": "midnight",
+        "role": "validate",
+        "purpose": "Trace ordinary date boundaries through quote, purchase and expiration logic.",
+        "acceptance": "Compare expected and derived charges just before, at and after local midnight, including differing server and venue dates. Cite affected code paths.",
+        "depends_on": [
+          "rules"
+        ]
+      },
+      {
+        "id": "dst",
+        "role": "validate",
+        "purpose": "Inspect behavior on short and long local days, including repeated and missing wall-clock times.",
+        "acceptance": "Give transition-specific cases with offsets, expected expiry and price, and code-derived outcomes. Identify coverage and assumptions about zone data.",
+        "depends_on": [
+          "rules"
+        ]
+      },
+      {
+        "id": "findings",
+        "role": "synthesize",
+        "purpose": "Summarize pricing defects and unresolved policy questions in order of customer impact.",
+        "acceptance": "For each finding, include a minimal timestamp example, expected and actual logic, source location and suggested regression assertion. Report boundaries that look correct.",
+        "depends_on": [
+          "midnight",
+          "dst"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "For our hiking app, should we cache map tiles as people browse or offer downloadable regions?",
+    "constraints": "A hiker may be offline for a week. Each download has a 250 MB cap.",
+    "tasks": [
+      {
+        "id": "criteria",
+        "role": "scope",
+        "purpose": "Define a realistic offline trip, required map detail and what the download cap covers.",
+        "acceptance": "State area, zoom levels, layers, offline operations and freshness assumptions. Treat 250 MB per download separately from available device storage.",
+        "depends_on": []
+      },
+      {
+        "id": "cache",
+        "role": "survey",
+        "purpose": "Assess whether a browsing cache can provide usable coverage for the whole trip.",
+        "acceptance": "Trace a partially browsed route and a detour through storage, eviction, expiry and offline lookup. Estimate size and document gaps using the agreed assumptions.",
+        "depends_on": [
+          "criteria"
+        ]
+      },
+      {
+        "id": "regions",
+        "role": "design",
+        "purpose": "Assess prepackaged regional downloads for the same trip and map detail.",
+        "acceptance": "Estimate compressed payloads and installed size. Specify feasible partitioning under 250 MB, interrupted downloads, integrity checks and offline updates.",
+        "depends_on": [
+          "criteria"
+        ]
+      },
+      {
+        "id": "decision",
+        "role": "compare",
+        "purpose": "Recommend how to deliver reliable offline maps within the download limit.",
+        "acceptance": "Compare weeklong availability, missing tiles, device space, preparation effort and maintenance. Show size assumptions and a disconnected-trip acceptance test.",
+        "depends_on": [
+          "cache",
+          "regions"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Can you investigate the drop?",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "context",
+        "role": "scope",
+        "purpose": "Look for the referenced drop in the supplied conversation or attachments and identify any known baseline.",
+        "acceptance": "Record the affected measure or system, time period and comparison supplied by the user. Mark unresolved references without choosing a domain.",
+        "depends_on": []
+      },
+      {
+        "id": "question",
+        "role": "explain",
+        "purpose": "Draft the shortest clarification needed to start a useful investigation.",
+        "acceptance": "Ask what dropped and when, requesting a comparison or example only if missing. Avoid unsupported causal claims or a speculative work plan.",
+        "depends_on": [
+          "context"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Which timeout wins if I set one in the CLI, the environment and the config file?",
+    "constraints": "Keep it short and point me to the source",
+    "tasks": [
+      {
+        "id": "order",
+        "role": "survey",
+        "purpose": "Trace the timeout from option parsing and configuration loading to its final consumer.",
+        "acceptance": "Cite where each source is read, merged and applied. Identify different timeout types if relevant and any special handling of zero or unset values.",
+        "depends_on": []
+      },
+      {
+        "id": "answer",
+        "role": "explain",
+        "purpose": "Give the effective precedence and the value that wins when all three sources are set.",
+        "acceptance": "Use a short example with distinct values and precise file and line references. Mention an exception only if it changes the result.",
+        "depends_on": [
+          "order"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Trial signups are flat but fewer people finish onboarding since Friday. Figure out why.",
+    "constraints": "Aggregated reports only. No user-level data.",
+    "tasks": [
+      {
+        "id": "baseline",
+        "role": "scope",
+        "purpose": "Locate the reported change in aggregate dashboards and define a fair comparison.",
+        "acceptance": "Anchor Friday to a date and reporting zone if available. Specify cohort entry, completion event, observation window and a matched reference period.",
+        "depends_on": []
+      },
+      {
+        "id": "integrity",
+        "role": "validate",
+        "purpose": "Check whether lag, incomplete cohorts or reporting changes can account for the decline.",
+        "acceptance": "Compare mature cohorts and available independent aggregate counters. Cite refresh times, definition changes and unresolved measurement gaps.",
+        "depends_on": [
+          "baseline"
+        ]
+      },
+      {
+        "id": "funnel",
+        "role": "measure",
+        "purpose": "Quantify where the aggregate onboarding loss appears and which groups contribute most.",
+        "acceptance": "Report step counts, denominators and percentage-point changes by available broad segments. Separate traffic mix from within-group changes without reconstructing users.",
+        "depends_on": [
+          "baseline"
+        ]
+      },
+      {
+        "id": "context",
+        "role": "survey",
+        "purpose": "Look for timing and scope matches in available aggregate release, error and service reports.",
+        "acceptance": "Align changes to the reporting window and document which steps or groups each event could affect. Keep temporal coincidences distinct from causal evidence.",
+        "depends_on": [
+          "baseline"
+        ]
+      },
+      {
+        "id": "cause",
+        "role": "diagnose",
+        "purpose": "Explain the most likely reasons for the completion decline using the aggregate evidence.",
+        "acceptance": "Quantify how much is explained, rank remaining hypotheses, identify contrary evidence and name the smallest additional aggregate comparison needed.",
+        "depends_on": [
+          "integrity",
+          "funnel",
+          "context"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Plan how to make our ticket picker usable entirely from the keyboard",
+    "constraints": "Leave the booking API alone",
+    "tasks": [
+      {
+        "id": "journey",
+        "role": "survey",
+        "purpose": "Map the picker from initial focus through ticket selection, error recovery and progression to checkout.",
+        "acceptance": "Locate controls, current keyboard bindings, focus traps, dynamic updates and API boundaries. Cite concrete barriers and distinguish observed from inferred behavior.",
+        "depends_on": []
+      },
+      {
+        "id": "behavior",
+        "role": "design",
+        "purpose": "Specify keyboard navigation, focus management and accessible state changes for each picker interaction.",
+        "acceptance": "Describe tab order, control semantics, activation, unavailable choices, quantity updates and focus after errors or dialogs. Preserve the booking API contract.",
+        "depends_on": [
+          "journey"
+        ]
+      },
+      {
+        "id": "checks",
+        "role": "validate",
+        "purpose": "Define acceptance scenarios for the complete booking flow using only the keyboard.",
+        "acceptance": "Cover forward and reverse navigation, visible focus, escape paths, sold-out updates, validation and completion. Include assistive technology checks and unchanged booking requests.",
+        "depends_on": [
+          "behavior"
+        ]
+      },
+      {
+        "id": "roadmap",
+        "role": "synthesize",
+        "purpose": "Prioritize client-side changes that unblock independent keyboard use.",
+        "acceptance": "Link blockers to components, proposed changes and pass criteria. Order work by impact and dependencies, flagging limitations that remain under the existing API.",
+        "depends_on": [
+          "checks"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "Find a nonchemical way to keep deer out of our community garden",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "limits",
+        "role": "scope",
+        "purpose": "Identify practical constraints for a shared garden without assuming a site layout.",
+        "acceptance": "Record known deer pressure, growing area, entry points, access needs, local restrictions and budget. Specify assumptions and exclude chemical repellents.",
+        "depends_on": []
+      },
+      {
+        "id": "barriers",
+        "role": "survey",
+        "purpose": "Research physical exclusion methods suitable for a shared garden.",
+        "acceptance": "Compare perimeter and individual bed barriers using extension guidance or field evidence. Document dimensions, gate requirements, costs, maintenance and failure modes.",
+        "depends_on": [
+          "limits"
+        ]
+      },
+      {
+        "id": "deterrents",
+        "role": "survey",
+        "purpose": "Review nonchemical deterrents and planting strategies for reducing deer damage.",
+        "acceptance": "Cite evidence on effectiveness over time, habituation, seasonality, water or power needs, effects on visitors and situations where exclusion is still required.",
+        "depends_on": [
+          "limits"
+        ]
+      },
+      {
+        "id": "choice",
+        "role": "synthesize",
+        "purpose": "Recommend a practical nonchemical approach and a fallback for constrained sites.",
+        "acceptance": "Give a sourced choice, site checks, approximate cost basis and upkeep. Define how volunteers could monitor damage and decide whether to change tactics.",
+        "depends_on": [
+          "barriers",
+          "deterrents"
+        ]
+      }
+    ]
+  },
+  {
+    "goal": "How would you tell if the new image decoder is actually faster?",
+    "constraints": "",
+    "tasks": [
+      {
+        "id": "target",
+        "role": "scope",
+        "purpose": "Identify the two decoder paths, intended workload and relevant performance measures.",
+        "acceptance": "Define the comparison boundary, target devices, primary latency or throughput measure and minimum meaningful improvement. Mark any unprovided details as assumptions.",
+        "depends_on": []
+      },
+      {
+        "id": "corpus",
+        "role": "design",
+        "purpose": "Specify representative inputs and a correctness gate for comparing like-for-like decoding.",
+        "acceptance": "Stratify by format, dimensions and typical input mix. Define reference output, permitted pixel differences and handling of failures or unsupported inputs.",
+        "depends_on": [
+          "target"
+        ]
+      },
+      {
+        "id": "protocol",
+        "role": "design",
+        "purpose": "Design a repeatable paired benchmark for the two versions.",
+        "acceptance": "Control build options, hardware, warm-up, cache state, concurrency and I/O. Specify run order, repetitions, timing boundaries, memory tracking and variability reporting.",
+        "depends_on": [
+          "target"
+        ]
+      },
+      {
+        "id": "decision",
+        "role": "synthesize",
+        "purpose": "Describe how to decide whether the new decoder delivers a meaningful speedup.",
+        "acceptance": "Require equivalent results, paired estimates with uncertainty, workload-weighted and worst-case changes, and clear win, regression or inconclusive criteria. Claim no unmeasured results.",
+        "depends_on": [
+          "corpus",
+          "protocol"
+        ]
+      }
+    ]
+  }
+]

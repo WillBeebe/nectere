@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/cogitamus"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nectere/internal/swarm/model"
@@ -727,6 +728,7 @@ func (c *swarmSnapshotCache) len() int {
 
 type uiSwarmSnapshot struct {
 	swarm.SwarmSnapshot
+	PlanPreview               []cogitamus.PlanTask       `json:"plan_preview,omitempty"`
 	Members                   map[string]*uiMemberRecord `json:"members"`
 	Tasks                     map[string]*uiTaskRecord   `json:"tasks"`
 	Accords                   map[string]*uiAccordRecord `json:"accords,omitempty"`
@@ -837,6 +839,9 @@ func estimateUISwarmSnapshotBytes(proj *uiSwarmSnapshot) int64 {
 	}
 	// Lightweight structural estimate so baseline ring accounting stays O(N) without extra marshaling.
 	n := int64(512 + len(proj.Title) + len(proj.GoalPurpose) + len(proj.Constraints))
+	for _, step := range proj.PlanPreview {
+		n += int64(80 + len(step.Name) + len(step.Purpose) + len(step.Acceptance) + 16*len(step.DependsOn))
+	}
 	n += int64(len(proj.Members)) * 384
 	n += int64(len(proj.Tasks)) * 512
 	n += int64(len(proj.Accords)) * 384
@@ -877,6 +882,15 @@ func projectSwarmForUI(snap *swarm.SwarmSnapshot) *uiSwarmSnapshot {
 		return nil
 	}
 	out := &uiSwarmSnapshot{SwarmSnapshot: *snap}
+	// A local root may be visible before the first signed revision. Decode
+	// the same goal for display only, outside task and readiness state.
+	root := snap.Lineage == nil || (snap.Lineage.Depth == 0 && snap.Lineage.ParentSwarmID == "")
+	if root && snap.Planner == swarm.PlannerCogitamus && snap.Status == swarm.SwarmStatusActive &&
+		!snap.Paused && !snap.Archived && len(snap.Tasks) == 0 && len(snap.TaskOrder) == 0 {
+		if plan, err := cogitamus.PlanWithConstraints(snap.GoalPurpose, snap.Constraints); err == nil {
+			out.PlanPreview = plan
+		}
+	}
 	// Clear shadowed embedded maps so cached UI baselines never retain heavy raw records.
 	out.SwarmSnapshot.Members = nil
 	out.SwarmSnapshot.Tasks = nil
@@ -1507,6 +1521,8 @@ func buildSwarmUIDelta(prev, cur *uiSwarmSnapshot) (*uiSwarmDelta, bool) {
 	diffScalarField(&patch, "title", prev.Title, cur.Title)
 	diffScalarField(&patch, "goal_purpose", prev.GoalPurpose, cur.GoalPurpose)
 	diffScalarField(&patch, "constraints", prev.Constraints, cur.Constraints)
+	diffScalarField(&patch, "planner", prev.Planner, cur.Planner)
+	diffFieldIf(&patch, "plan_preview", !sliceJSONEqual(prev.PlanPreview, cur.PlanPreview), cur.PlanPreview)
 	diffScalarField(&patch, "status", prev.Status, cur.Status)
 	diffScalarField(&patch, "permission_policy", prev.PermissionPolicy, cur.PermissionPolicy)
 	diffScalarField(&patch, "placement_policy", prev.PlacementPolicy, cur.PlacementPolicy)

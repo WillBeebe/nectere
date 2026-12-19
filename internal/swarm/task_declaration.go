@@ -70,6 +70,7 @@ type CreateTaskRequest struct {
 	CounterexampleSHA256 string            `json:"counterexample_sha256,omitempty"`
 	Scope                string            `json:"scope,omitempty"`
 	CostTier             string            `json:"cost_tier,omitempty"`         // trivial | standard | complex | critical
+	AutoCostTier         bool              `json:"-"`                           // MCP inferred this floor from an untagged task.
 	HeavyCompute         *bool             `json:"heavy_compute,omitempty"`     // optional override; nil infers from name/purpose/tags
 	RequiredAgent        string            `json:"required_agent,omitempty"`    // restrict auto-dispatch & next_ready steals to this agent archetype
 	ReserveForAgent      string            `json:"reserve_for_agent,omitempty"` // alias for required_agent
@@ -130,13 +131,21 @@ func upwardCostTierOverride(baseline, predicted string) string {
 // made the prediction can join its observation to the eventual task outcome.
 type taskCostEvaluation struct {
 	runner     *decisions.ShadowRunner
+	localMode  string
 	source     string
 	decisionID string
 	baseline   string
 	upgrade    string
 }
 
-func (m *Manager) evaluateCreateTaskCostTiers(swarmID string, reqs []CreateTaskRequest) []taskCostEvaluation {
+// The resident model may raise an automatic MCP floor or the draft planner's
+// standard floor. Legacy transports only receive tasks with no assigned tier.
+func (req *CreateTaskRequest) canRouteCostTier(planned, resident bool) bool {
+	tier := NormalizeCostTier(req.CostTier)
+	return tier == "" || resident && (req.AutoCostTier || planned && tier == CostTierStandard)
+}
+
+func (m *Manager) evaluateCreateTaskCostTiers(swarmID string, reqs []CreateTaskRequest, planned bool) []taskCostEvaluation {
 	if m == nil || len(reqs) == 0 {
 		return nil
 	}
@@ -144,12 +153,13 @@ func (m *Manager) evaluateCreateTaskCostTiers(swarmID string, reqs []CreateTaskR
 		return nil
 	}
 	runner, remote, _ := m.snapshotDecisions()
-	if runner == nil && remote == nil {
+	mode := decisions.CogitamusCostMode()
+	if mode == "" && runner == nil && remote == nil {
 		return nil
 	}
 	var untagged []int
 	for i := range reqs {
-		if NormalizeCostTier(reqs[i].CostTier) == "" && strings.TrimSpace(reqs[i].Purpose) != "" {
+		if reqs[i].canRouteCostTier(planned, mode != "") && strings.TrimSpace(reqs[i].Purpose) != "" {
 			untagged = append(untagged, i)
 		}
 	}
@@ -163,7 +173,14 @@ func (m *Manager) evaluateCreateTaskCostTiers(swarmID string, reqs []CreateTaskR
 		if name == "" {
 			name = req.Name
 		}
-		baseline := SuggestAutoTaskCostTier(name, req.Purpose, req.ReadOnly)
+		baseline := NormalizeCostTier(req.CostTier)
+		if baseline == "" {
+			baseline = SuggestAutoTaskCostTier(name, req.Purpose, req.ReadOnly)
+		}
+		if planned && mode != "" {
+			baseline = CostTierStandard
+		}
+		tiers[idx].localMode = mode
 		if !req.ReadOnly && (hasRawDirGlobOwnedPath(req.OwnedPaths) || HasMultiFileOwnedScope(req.OwnedPaths)) &&
 			HasConcurrencySignal(name, req.Purpose, "", req.CapabilityTags, req.OwnedPaths) {
 			baseline = CostTierComplex
@@ -203,6 +220,10 @@ func (m *Manager) evaluateCreateTaskCostTiers(swarmID string, reqs []CreateTaskR
 // CreateTasksBatch declares one or more tasks atomically using 2-pass dependency validation
 // + DFS cycle detection and chunk-safe rollback preserving already-committed GoalStore chunks.
 func (m *Manager) CreateTasksBatch(swarmID, callerConvID string, reqs []CreateTaskRequest) ([]*TaskRecord, error) {
+	return m.createTasksBatch(swarmID, callerConvID, reqs, nil)
+}
+
+func (m *Manager) createTasksBatch(swarmID, callerConvID string, reqs []CreateTaskRequest, plan *planRevision) ([]*TaskRecord, error) {
 	m.ensureExternalWakeHook()
 	if len(reqs) == 0 {
 		return nil, errors.New("at least one task is required")
@@ -211,7 +232,7 @@ func (m *Manager) CreateTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 	if err != nil {
 		return nil, err
 	}
-	evaluatedTiers := m.evaluateCreateTaskCostTiers(ls.swarmID, reqs)
+	evaluatedTiers := m.evaluateCreateTaskCostTiers(ls.swarmID, reqs, plan != nil)
 
 	ls.mu.Lock()
 	unlocked := false
@@ -221,6 +242,9 @@ func (m *Manager) CreateTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 		}
 	}()
 	callerRec := ls.aggregate.Member(caller)
+	if plan != nil && (m.closing.Load() || caller != RoleCoordinator || !plan.current(ls)) {
+		return nil, errStalePlan
+	}
 	if callerRec == nil || (callerRec.Role != RoleCoordinator && callerRec.Role != RolePlanner) {
 		return nil, fmt.Errorf("only coordinator or planner may create tasks (caller=@%s)", caller)
 	}
@@ -326,12 +350,16 @@ func (m *Manager) CreateTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 			dissentPolicy = "block_fast"
 		}
 		costTier := NormalizeCostTier(req.CostTier)
-		if costTier == "" && !req.ReadOnly && (rawDirGlob || HasMultiFileOwnedScope(cleanOwned)) &&
+		if (costTier == "" || req.AutoCostTier) && !req.ReadOnly && (rawDirGlob || HasMultiFileOwnedScope(cleanOwned)) &&
 			HasConcurrencySignal(name, req.Purpose, "", capTags, cleanOwned, req.OwnedPaths) {
 			costTier = CostTierComplex
 		}
-		if NormalizeCostTier(req.CostTier) == "" && idx < len(evaluatedTiers) {
-			upgrade := evaluatedTiers[idx].upgrade
+		if idx < len(evaluatedTiers) && req.canRouteCostTier(plan != nil, evaluatedTiers[idx].localMode != "") {
+			ev := evaluatedTiers[idx]
+			upgrade := ev.upgrade
+			if capRank := ls.maxCostTierRankLocked(); ev.localMode != "" && upgrade != "" && capRank > 0 && CostTierRank(upgrade) > capRank {
+				upgrade = upwardCostTierOverride(ev.baseline, CostTierFromRank(capRank))
+			}
 			if upgrade != "" && (costTier == "" || CostTierRank(upgrade) > CostTierRank(costTier)) {
 				costTier = upgrade
 			}
@@ -508,7 +536,11 @@ func (m *Manager) CreateTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 	}
 
 	// Anchor all ready tasks into Nexum GoalStore in chunked PlanRevisions (<= 256 tasks/rev).
-	registered, regErr := m.tryRegisterTasksInPlanLocked(ls, staged)
+	prefix := ls.plannerEditPrefix(caller)
+	if plan != nil {
+		prefix = plan.draftPrefix
+	}
+	registered, regErr := m.registerTaskBatchLocked(ls, staged, prefix)
 	if regErr != nil {
 		// Chunk-safe rollback: preserve any tasks ALREADY anchored into GoalStore so persisted state
 		// stays 100% consistent with GoalStore, and only roll back uncommitted tasks!
@@ -577,13 +609,22 @@ func (m *Manager) CreateTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 			m.pathIndex.RegisterWaitingTask(ls.aggregate.WorkspaceURIs(), ls.buildPathLeaseReqLocked(rec, ""))
 		}
 	}
-	_ = ls.flushDirtyLocked()
+	flushErr := ls.flushDirtyLocked()
+	if plan != nil {
+		if flushErr != nil {
+			return nil, fmt.Errorf("signed revision persisted but swarm snapshot save failed: %w", flushErr)
+		}
+		plan.after = ls.snapshotLocked()
+	}
 
 	out := make([]*TaskRecord, len(staged))
 	for i, rec := range staged {
 		out[i] = cloneTask(rec)
 	}
 	jevBatchCtx := m.snapshotJevBatchContextLocked(ls, caller, len(staged))
+	if jevBatchCtx != nil && plan != nil {
+		jevBatchCtx.localOnly = plan.localOnly
+	}
 	ls.mu.Unlock()
 	unlocked = true
 	m.syncActiveConvsIndex()
@@ -641,12 +682,23 @@ func (ls *liveSwarm) resolvePinnedDepsLocked(rec *TaskRecord) ([]nex.TaskDepende
 	return pinned, ready, err
 }
 
+func taskNonce(rec *TaskRecord) string {
+	if rec.SpecRevision > 0 {
+		return sanitizeName(fmt.Sprintf("task-%s-r%d", rec.Name, rec.SpecRevision))
+	}
+	return sanitizeName("task-" + rec.Name)
+}
+
 // tryRegisterTasksInPlanLocked anchors unregistered tasks into Nexum GoalStore in
 // topological order and <=256-task PlanRevisions. Tasks whose upstreams are already
 // finalized pin concrete TaskDependencies directly; tasks with unfinalized upstreams
 // anchor upfront with Nexum PlannedDependencies (binding exact upstream TaskIDs so
 // the full multi-layer DAG lands in one PlanRevision and resolves pins at Claim time).
 func (m *Manager) tryRegisterTasksInPlanLocked(ls *liveSwarm, recs []*TaskRecord) ([]*TaskRecord, error) {
+	return m.registerTaskBatchLocked(ls, recs, "")
+}
+
+func (m *Manager) registerTaskBatchLocked(ls *liveSwarm, recs []*TaskRecord, prefix string) ([]*TaskRecord, error) {
 	type readyItem struct {
 		rec     *TaskRecord
 		spec    nex.TaskSpec
@@ -737,13 +789,9 @@ func (m *Manager) tryRegisterTasksInPlanLocked(ls *liveSwarm, recs []*TaskRecord
 
 		gateDeps := ls.aggregate.Accords().BuildNexGateDependencies(rec)
 
-		nonce := sanitizeName("task-" + rec.Name)
-		if rec.SpecRevision > 0 {
-			nonce = sanitizeName(fmt.Sprintf("task-%s-r%d", rec.Name, rec.SpecRevision))
-		}
 		taskSpec := nex.TaskSpec{
 			GoalID:              ls.aggregate.NexumGoalID(),
-			Nonce:               nonce,
+			Nonce:               taskNonce(rec),
 			Purpose:             truncateText(rec.Purpose, 240),
 			Scope:               rec.Scope,
 			Authority:           coordPub,
@@ -791,7 +839,7 @@ func (m *Manager) tryRegisterTasksInPlanLocked(ls *liveSwarm, recs []*TaskRecord
 			GoalID:    ls.aggregate.NexumGoalID(),
 			Head:      ls.aggregate.NexumPlanHead(),
 			Planner:   coordPub.ID(),
-			RequestID: reqID,
+			RequestID: plannerRequestID(prefix, reqID),
 			Tasks:     specs,
 		}
 		newHead, err := stores.Goals.Apply(rev, nex.Sign(coordID, nex.PlanSignatureDomain, rev))

@@ -4,6 +4,14 @@ Start an ordinary local task with two roles when policy allows. A **worker** mak
 
 Specialists are optional. All shipped profiles are listed in the [agent catalog](agent-catalog.md), and you can name any of them explicitly with `agent`. Add one when a task fact matches its row, such as a digest to check or several repositories to sequence. A requirement you pin, such as `required_agent`, explicit `witnesses` or a strict cross-family rule, never falls back to a generic member. If it cannot be met, the task waits and status shows what is missing.
 
+## Choose how to start
+
+On a new local root, `nex_swarm_init` uses Cogitamus by default. Give it a `goal_purpose` and any `constraints`. The coordinator signs a graph of read-only tasks. Planning alone does not enroll workers or authorize edits.
+
+Check `nex_swarm_status` for task names, dependencies and acceptance criteria. Enroll the worker and verifier, then claim an existing ready task by name with `nex_task_claim` and pin its `witnesses`. Use `nex_task_create` only for missing work, including any edits you want to authorize. Repeating the initialization call keeps the current plan.
+
+Set `planner: "manual"` on the **first** call when you already have a task list. This starts an empty graph. Remote and child swarms also use manual planning. Both walkthroughs below use manual planning so you can see exactly which tasks and reviews the coordinator creates.
+
 ## Guided first task: consolidate a date formatter
 
 Open the plan graph from the swarm card. Before you have a swarm, you can select steps on the example graph without running anything. During a run, check the status on each step and use chat to steer the coordinator. Select a step for details, or open **Progress** for the review record.
@@ -14,7 +22,7 @@ This walkthrough follows the request from the README. The verifier finds a midni
 /nectere Find a repeated date formatter, consolidate it and add tests for the current output.
 ```
 
-1. **Start the two roles.** The coordinator calls `nex_swarm_init` with `guided_review: true` for this local swarm, then `nex_worker_spawn` with one `worker` (`nexum-worker`) and one `verifier` (`nexum-verifier`, read-only, `start_parked: true`). Leave `agent` omitted to use the role defaults. Enroll the verifier independently. Follow any stronger witness count and cross-family requirements.
+1. **Start the two roles.** The coordinator calls `nex_swarm_init` with `planner: "manual"` and `guided_review: true` for this local swarm, then `nex_worker_spawn` with one `worker` (`nexum-worker`) and one `verifier` (`nexum-verifier`, read-only, `start_parked: true`). Leave `agent` omitted to use the role defaults. Enroll the verifier independently. Follow any stronger witness count and cross-family requirements.
 2. **Pin the review.** The coordinator calls `nex_task_create` for a task named `format`. The acceptance criteria say that invoice and export use one formatter, existing printed output stays the same (including times at midnight), and tests capture the current output first. `witnesses` is set to `["verifier"]`. This pins the reviewer. For stricter projects, name the full required set. Guided review blocks implicit coordinator fallback and silent quorum reductions. Set `NECTERE_GUIDED_REVIEW=1` to apply it across the daemon.
 3. **Capture, then change.** The worker claims `format`. It adds tests for the output that exists today, consolidates the two formatters, and calls `nex_work_report` with the patch summary and the test output.
 4. **Review finds a regression.** The verifier reads the report with `nex_artifact_read`. A timestamp at local midnight now prints the previous day, because the shared formatter converts to UTC. The verifier submits `nex_witness_review` with `dissent: true` and an assessment naming the case.
@@ -41,7 +49,7 @@ The witness checks the exact text. It cannot tell you whether the release is rea
 
 Use the native plugin bundle and an Antigravity workspace with Nectere enabled. Start a coordinator conversation. The host supplies each caller's identity. Keep the swarm ID from the first call. The example uses one text artifact and requires no model choice for the verifier.
 
-1. Call `nex_swarm_init` with a title, a `goal_purpose`, and both `auto_dispatch` and `auto_settle` set to false.
+1. Call `nex_swarm_init` with a title, a `goal_purpose`, `planner: "manual"`, and both `auto_dispatch` and `auto_settle` set to false.
 2. Call `nex_worker_spawn` with two members. Give `worker` the role `worker` and brief “Prepare release text.” Give `witness` the role `verifier`, agent `zero-token-gate-witness`, and brief “Check the release digest.” Set `start_parked` on both. The sidecar starts the witness from the installed bundle.
 3. Call `nex_task_create` with `name` set to `candidate`, `purpose` set to “Produce the release text,” and `witnesses` set to `["witness"]`. Pass the following JSON as the **string** value of `acceptance_criteria`. It pins the UTF-8 bytes of `release candidate` followed by one newline.
 

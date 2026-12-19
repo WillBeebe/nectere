@@ -745,6 +745,7 @@ type jevBatchContext struct {
 	autoSettle       bool
 	autoDepthDecay   bool
 	midFlight        bool
+	localOnly        bool
 }
 
 type jevCreateTasksPayload struct {

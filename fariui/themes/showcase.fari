@@ -1,0 +1,145 @@
+fari 4
+export stylesheet showcase_aurora
+
+# Aurora-tuned showcase tokens: same indigo/lavender/mint family as the live
+# Nectere Aurora dashboard, softened slightly for the PII-scrubbed gallery.
+rule "html[data-theme=aurora] .archive-examples-page"
+  token nx_bg = "#0c0d16"
+  token nx_topbar = "rgba(12, 13, 22, 0.84)"
+  token nx_card = "#151726"
+  token nx_inset = "#0f101b"
+  token nx_glass = "rgba(18, 20, 34, 0.86)"
+  token nx_kpi = "rgba(21, 23, 38, 0.82)"
+  token nx_ink = "#f2f2fc"
+  token nx_ink_strong = "#fafaff"
+  token nx_ink_body = "#d5d6ea"
+  token nx_ink_muted = "#a0a4bd"
+  token nx_ink_dim = "#7e83a1"
+  token nx_line = "rgba(173, 154, 255, 0.14)"
+  token nx_line_soft = "rgba(173, 154, 255, 0.09)"
+  token nx_line_strong = "rgba(173, 154, 255, 0.24)"
+  token nx_ghost_bg = "rgba(173, 154, 255, 0.05)"
+  token nx_ghost_hover = "rgba(173, 154, 255, 0.11)"
+  token nx_accent = "var(--plasma-slider-hue, #ad9aff)"
+  token nx_accent_solid = "#ad9aff"
+  token nx_accent_hover = "#c0b2ff"
+  token nx_accent_ink = "#130e25"
+  token nx_accent_fg = "#ded4ff"
+  token nx_accent_tint = "rgba(173, 154, 255, 0.16)"
+  token nx_accent_border = "rgba(173, 154, 255, 0.36)"
+  token nx_vignette_in = "rgba(12, 13, 22, 0.18)"
+  token nx_vignette_out = "rgba(12, 13, 22, 0.92)"
+  token nx_verified_bg = "rgba(93, 213, 176, 0.13)"
+  token nx_verified_fg = "#5dd5b0"
+  token nx_verified_border = "rgba(93, 213, 176, 0.32)"
+  token nx_privacy_bg = "rgba(173, 154, 255, 0.13)"
+  token nx_privacy_fg = "#ded4ff"
+  token nx_privacy_border = "rgba(173, 154, 255, 0.34)"
+  token nx_card_shadow = "0 14px 36px rgba(6, 7, 14, 0.48)"
+  token nx_prompt_code = "#e5e0ff"
+  token nx_chip_bg = "rgba(173, 154, 255, 0.055)"
+  token nx_node_stroke = "#0f101b"
+end
+
+rule "html[data-theme=aurora] .nx-btn-primary, html[data-theme=aurora] .nx-filter-badge"
+  color = "#130e25"
+end
+
+rule "html[data-theme=aurora] .nx-f3-hero .living-grid-canvas"
+  opacity = "0.28"
+end
+
+rule "html[data-theme=aurora] .nx-f3-hero .aurora-contours"
+  display = "block"
+  z_index = "1"
+  opacity = "0.34"
+end
+
+rule "html[data-theme=aurora] .nx-f3-hero[data-living-grid=off] .aurora-contours"
+  opacity = "0.18"
+end
+
+rule "html[data-theme=aurora] .nx-f3-hero"
+  background_image = "radial-gradient(ellipse 68% 60% at 50% 0%, rgba(148, 117, 255, 0.12), transparent 70%), radial-gradient(ellipse 52% 48% at 82% 88%, rgba(80, 212, 222, 0.07), transparent 68%)"
+end
+
+rule "html[data-theme=aurora] .nx-ptab.is-active, html[data-theme=aurora] .nx-sort-btn.active, html[data-theme=aurora] .nx-layout-btn.active"
+  background = "#30294c"
+  color = "#ded4ff"
+  border_color = "#594c88"
+end
+
+rule "html[data-theme=aurora] .example-card"
+  background_image = "linear-gradient(180deg, rgba(173, 154, 255, 0.03), transparent 28%)"
+  border_radius = "18px"
+end
+
+rule "html[data-theme=aurora] .example-card:hover"
+  border_color = "rgba(173, 154, 255, 0.36)"
+end
+
+rule "html[data-theme=aurora] .nx-pill-kpi"
+  background = "rgba(21, 23, 38, 0.78)"
+  border_color = "rgba(173, 154, 255, 0.22)"
+end
+
+rule "html[data-theme=aurora] .nx-badge-showcase"
+  background = "rgba(173, 154, 255, 0.14)"
+  border_color = "rgba(173, 154, 255, 0.34)"
+  color = "#ded4ff"
+end
+
+rule "html[data-theme=aurora] .nx-badge-fari"
+  background = "rgba(93, 213, 176, 0.12)"
+  border_color = "rgba(93, 213, 176, 0.30)"
+  color = "#5dd5b0"
+end
+
+rule "html[data-theme=aurora] .nx-prompt-card"
+  box_shadow = "0 18px 48px rgba(6, 7, 14, 0.52)"
+end
+
+rule "html[data-theme=aurora] .nx-settings-popover"
+  background = "#10111c"
+  border_color = "#32344c"
+  box_shadow = "0 16px 48px rgba(0, 0, 0, 0.62)"
+end
+
+rule "html[data-theme=aurora] .archive-bar"
+  background = "#10111c"
+  border_bottom_color = "#28293b"
+end
+
+rule "html[data-theme=aurora] .archive-stat-card"
+  background = "#181a2a"
+  border_color = "#28293b"
+end
+
+rule "html[data-theme=aurora] .archive-prompt-card"
+  background = "#151726"
+  border_color = "#32344c"
+end
+
+rule "html[data-theme=aurora] .nx-fc-bar"
+  token nx_bar_fill = "#5dd5b0"
+  token nx_bar_track = "rgba(173, 154, 255, 0.14)"
+end
+
+rule "html[data-theme=aurora] .nx-fc-link-primary"
+  color = "#c8baff"
+end
+
+rule "html[data-theme=aurora] .nx-fc-link-primary:hover"
+  color = "#e5deff"
+end
+
+rule "html[data-theme=classic][data-classic-scheme=light] .nx-f3-hero .aurora-contours"
+  display = "none"
+end
+
+media "(max-width: 768px)"
+  rule "html[data-theme=aurora] .example-card"
+    border_radius = "14px"
+  end
+end
+end
