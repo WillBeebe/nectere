@@ -1,0 +1,555 @@
+{
+  "Observed": 100,
+  "Unpaired": 0,
+  "PredictedFlags": 17,
+  "Complete": true,
+  "Overall": {
+    "Pairs": 50,
+    "Forecast": {
+      "Assigned": 50,
+      "Completed": 49,
+      "FirstPass": 45,
+      "Reworks": 7,
+      "Reworked": 5,
+      "FailedTests": 2,
+      "EffortRequests": 0,
+      "InfraRetries": 0,
+      "CompletionRate": 0.98,
+      "FirstPassRate": 0.9,
+      "ReworksPerAssigned": 0.14,
+      "MeanCappedSeconds": 120.25591698
+    },
+    "Assist": {
+      "Assigned": 50,
+      "Completed": 49,
+      "FirstPass": 48,
+      "Reworks": 3,
+      "Reworked": 2,
+      "FailedTests": 1,
+      "EffortRequests": 17,
+      "InfraRetries": 0,
+      "CompletionRate": 0.98,
+      "FirstPassRate": 0.96,
+      "ReworksPerAssigned": 0.06,
+      "MeanCappedSeconds": 116.10102496000003
+    },
+    "ReworkDifference": -0.08,
+    "ReworkReductionPct": 57.142857142857146,
+    "CappedSecondsDifference": -4.15489201999997,
+    "ReworkDifference95": [
+      -0.16,
+      -0.02
+    ],
+    "ForecastOnlyReworked": 3,
+    "AssistOnlyReworked": 0,
+    "McNemarP": 0.25,
+    "CountSwapP": 0.125,
+    "TargetReached": true
+  },
+  "Flagged": {
+    "Pairs": 17,
+    "Forecast": {
+      "Assigned": 17,
+      "Completed": 16,
+      "FirstPass": 14,
+      "Reworks": 5,
+      "Reworked": 3,
+      "FailedTests": 2,
+      "EffortRequests": 0,
+      "InfraRetries": 0,
+      "CompletionRate": 0.9411764705882353,
+      "FirstPassRate": 0.8235294117647058,
+      "ReworksPerAssigned": 0.29411764705882354,
+      "MeanCappedSeconds": 263.1583774705882
+    },
+    "Assist": {
+      "Assigned": 17,
+      "Completed": 16,
+      "FirstPass": 15,
+      "Reworks": 3,
+      "Reworked": 2,
+      "FailedTests": 1,
+      "EffortRequests": 17,
+      "InfraRetries": 0,
+      "CompletionRate": 0.9411764705882353,
+      "FirstPassRate": 0.8823529411764706,
+      "ReworksPerAssigned": 0.17647058823529413,
+      "MeanCappedSeconds": 258.18350205882354
+    },
+    "ReworkDifference": -0.11764705882352941,
+    "ReworkReductionPct": 40,
+    "CappedSecondsDifference": -4.974875411764676,
+    "ReworkDifference95": [
+      -0.29411764705882354,
+      0
+    ],
+    "ForecastOnlyReworked": 1,
+    "AssistOnlyReworked": 0,
+    "McNemarP": 1,
+    "CountSwapP": 0.5,
+    "TargetReached": false
+  },
+  "Batches": [
+    {
+      "Number": 1,
+      "Overall": {
+        "Pairs": 10,
+        "Forecast": {
+          "Assigned": 10,
+          "Completed": 10,
+          "FirstPass": 9,
+          "Reworks": 1,
+          "Reworked": 1,
+          "FailedTests": 0,
+          "EffortRequests": 0,
+          "InfraRetries": 0,
+          "CompletionRate": 1,
+          "FirstPassRate": 0.9,
+          "ReworksPerAssigned": 0.1,
+          "MeanCappedSeconds": 39.50898479999999
+        },
+        "Assist": {
+          "Assigned": 10,
+          "Completed": 10,
+          "FirstPass": 10,
+          "Reworks": 0,
+          "Reworked": 0,
+          "FailedTests": 0,
+          "EffortRequests": 6,
+          "InfraRetries": 0,
+          "CompletionRate": 1,
+          "FirstPassRate": 1,
+          "ReworksPerAssigned": 0,
+          "MeanCappedSeconds": 35.815972
+        },
+        "ReworkDifference": -0.1,
+        "ReworkReductionPct": 100,
+        "CappedSecondsDifference": -3.693012799999997,
+        "ReworkDifference95": [
+          -0.3,
+          0
+        ],
+        "ForecastOnlyReworked": 1,
+        "AssistOnlyReworked": 0,
+        "McNemarP": 1,
+        "CountSwapP": 1,
+        "TargetReached": true
+      },
+      "Flagged": {
+        "Pairs": 6,
+        "Forecast": {
+          "Assigned": 6,
+          "Completed": 6,
+          "FirstPass": 5,
+          "Reworks": 1,
+          "Reworked": 1,
+          "FailedTests": 0,
+          "EffortRequests": 0,
+          "InfraRetries": 0,
+          "CompletionRate": 1,
+          "FirstPassRate": 0.8333333333333334,
+          "ReworksPerAssigned": 0.16666666666666666,
+          "MeanCappedSeconds": 42.685449166666665
+        },
+        "Assist": {
+          "Assigned": 6,
+          "Completed": 6,
+          "FirstPass": 6,
+          "Reworks": 0,
+          "Reworked": 0,
+          "FailedTests": 0,
+          "EffortRequests": 6,
+          "InfraRetries": 0,
+          "CompletionRate": 1,
+          "FirstPassRate": 1,
+          "ReworksPerAssigned": 0,
+          "MeanCappedSeconds": 38.621249666666664
+        },
+        "ReworkDifference": -0.16666666666666666,
+        "ReworkReductionPct": 100,
+        "CappedSecondsDifference": -4.064199499999996,
+        "ReworkDifference95": [
+          -0.5,
+          0
+        ],
+        "ForecastOnlyReworked": 1,
+        "AssistOnlyReworked": 0,
+        "McNemarP": 1,
+        "CountSwapP": 1,
+        "TargetReached": true
+      }
+    },
+    {
+      "Number": 2,
+      "Overall": {
+        "Pairs": 10,
+        "Forecast": {
+          "Assigned": 10,
+          "Completed": 9,
+          "FirstPass": 8,
+          "Reworks": 4,
+          "Reworked": 2,
+          "FailedTests": 2,
+          "EffortRequests": 0,
+          "InfraRetries": 0,
+          "CompletionRate": 0.9,
+          "FirstPassRate": 0.8,
+          "ReworksPerAssigned": 0.4,
+          "MeanCappedSeconds": 405.38904569999994
+        },
+        "Assist": {
+          "Assigned": 10,
+          "Completed": 9,
+          "FirstPass": 8,
+          "Reworks": 3,
+          "Reworked": 2,
+          "FailedTests": 1,
+          "EffortRequests": 3,
+          "InfraRetries": 0,
+          "CompletionRate": 0.9,
+          "FirstPassRate": 0.8,
+          "ReworksPerAssigned": 0.3,
+          "MeanCappedSeconds": 399.7185713
+        },
+        "ReworkDifference": -0.1,
+        "ReworkReductionPct": 25,
+        "CappedSecondsDifference": -5.670474399999921,
+        "ReworkDifference95": [
+          -0.3,
+          0
+        ],
+        "ForecastOnlyReworked": 0,
+        "AssistOnlyReworked": 0,
+        "McNemarP": 1,
+        "CountSwapP": 1,
+        "TargetReached": false
+      },
+      "Flagged": {
+        "Pairs": 3,
+        "Forecast": {
+          "Assigned": 3,
+          "Completed": 2,
+          "FirstPass": 1,
+          "Reworks": 4,
+          "Reworked": 2,
+          "FailedTests": 2,
+          "EffortRequests": 0,
+          "InfraRetries": 0,
+          "CompletionRate": 0.6666666666666666,
+          "FirstPassRate": 0.3333333333333333,
+          "ReworksPerAssigned": 1.3333333333333333,
+          "MeanCappedSeconds": 1274.7532636666667
+        },
+        "Assist": {
+          "Assigned": 3,
+          "Completed": 2,
+          "FirstPass": 1,
+          "Reworks": 3,
+          "Reworked": 2,
+          "FailedTests": 1,
+          "EffortRequests": 3,
+          "InfraRetries": 0,
+          "CompletionRate": 0.6666666666666666,
+          "FirstPassRate": 0.3333333333333333,
+          "ReworksPerAssigned": 1,
+          "MeanCappedSeconds": 1246.9880679999999
+        },
+        "ReworkDifference": -0.3333333333333333,
+        "ReworkReductionPct": 25,
+        "CappedSecondsDifference": -27.76519566666669,
+        "ReworkDifference95": [
+          -1,
+          0
+        ],
+        "ForecastOnlyReworked": 0,
+        "AssistOnlyReworked": 0,
+        "McNemarP": 1,
+        "CountSwapP": 1,
+        "TargetReached": false
+      }
+    },
+    {
+      "Number": 3,
+      "Overall": {
+        "Pairs": 10,
+        "Forecast": {
+          "Assigned": 10,
+          "Completed": 10,
+          "FirstPass": 10,
+          "Reworks": 0,
+          "Reworked": 0,
+          "FailedTests": 0,
+          "EffortRequests": 0,
+          "InfraRetries": 0,
+          "CompletionRate": 1,
+          "FirstPassRate": 1,
+          "ReworksPerAssigned": 0,
+          "MeanCappedSeconds": 33.6688283
+        },
+        "Assist": {
+          "Assigned": 10,
+          "Completed": 10,
+          "FirstPass": 10,
+          "Reworks": 0,
+          "Reworked": 0,
+          "FailedTests": 0,
+          "EffortRequests": 1,
+          "InfraRetries": 0,
+          "CompletionRate": 1,
+          "FirstPassRate": 1,
+          "ReworksPerAssigned": 0,
+          "MeanCappedSeconds": 34.973258
+        },
+        "ReworkDifference": 0,
+        "ReworkReductionPct": null,
+        "CappedSecondsDifference": 1.304429700000003,
+        "ReworkDifference95": [
+          0,
+          0
+        ],
+        "ForecastOnlyReworked": 0,
+        "AssistOnlyReworked": 0,
+        "McNemarP": 1,
+        "CountSwapP": 1,
+        "TargetReached": false
+      },
+      "Flagged": {
+        "Pairs": 1,
+        "Forecast": {
+          "Assigned": 1,
+          "Completed": 1,
+          "FirstPass": 1,
+          "Reworks": 0,
+          "Reworked": 0,
+          "FailedTests": 0,
+          "EffortRequests": 0,
+          "InfraRetries": 0,
+          "CompletionRate": 1,
+          "FirstPassRate": 1,
+          "ReworksPerAssigned": 0,
+          "MeanCappedSeconds": 33.903567
+        },
+        "Assist": {
+          "Assigned": 1,
+          "Completed": 1,
+          "FirstPass": 1,
+          "Reworks": 0,
+          "Reworked": 0,
+          "FailedTests": 0,
+          "EffortRequests": 1,
+          "InfraRetries": 0,
+          "CompletionRate": 1,
+          "FirstPassRate": 1,
+          "ReworksPerAssigned": 0,
+          "MeanCappedSeconds": 36.775768
+        },
+        "ReworkDifference": 0,
+        "ReworkReductionPct": null,
+        "CappedSecondsDifference": 2.872200999999997,
+        "ReworkDifference95": null,
+        "ForecastOnlyReworked": 0,
+        "AssistOnlyReworked": 0,
+        "McNemarP": 1,
+        "CountSwapP": 1,
+        "TargetReached": false
+      }
+    },
+    {
+      "Number": 4,
+      "Overall": {
+        "Pairs": 10,
+        "Forecast": {
+          "Assigned": 10,
+          "Completed": 10,
+          "FirstPass": 8,
+          "Reworks": 2,
+          "Reworked": 2,
+          "FailedTests": 0,
+          "EffortRequests": 0,
+          "InfraRetries": 0,
+          "CompletionRate": 1,
+          "FirstPassRate": 0.8,
+          "ReworksPerAssigned": 0.2,
+          "MeanCappedSeconds": 74.2859466
+        },
+        "Assist": {
+          "Assigned": 10,
+          "Completed": 10,
+          "FirstPass": 10,
+          "Reworks": 0,
+          "Reworked": 0,
+          "FailedTests": 0,
+          "EffortRequests": 3,
+          "InfraRetries": 0,
+          "CompletionRate": 1,
+          "FirstPassRate": 1,
+          "ReworksPerAssigned": 0,
+          "MeanCappedSeconds": 61.140187800000014
+        },
+        "ReworkDifference": -0.2,
+        "ReworkReductionPct": 100,
+        "CappedSecondsDifference": -13.145758799999987,
+        "ReworkDifference95": [
+          -0.5,
+          0
+        ],
+        "ForecastOnlyReworked": 2,
+        "AssistOnlyReworked": 0,
+        "McNemarP": 0.5,
+        "CountSwapP": 0.5,
+        "TargetReached": true
+      },
+      "Flagged": {
+        "Pairs": 3,
+        "Forecast": {
+          "Assigned": 3,
+          "Completed": 3,
+          "FirstPass": 3,
+          "Reworks": 0,
+          "Reworked": 0,
+          "FailedTests": 0,
+          "EffortRequests": 0,
+          "InfraRetries": 0,
+          "CompletionRate": 1,
+          "FirstPassRate": 1,
+          "ReworksPerAssigned": 0,
+          "MeanCappedSeconds": 54.94577366666666
+        },
+        "Assist": {
+          "Assigned": 3,
+          "Completed": 3,
+          "FirstPass": 3,
+          "Reworks": 0,
+          "Reworked": 0,
+          "FailedTests": 0,
+          "EffortRequests": 3,
+          "InfraRetries": 0,
+          "CompletionRate": 1,
+          "FirstPassRate": 1,
+          "ReworksPerAssigned": 0,
+          "MeanCappedSeconds": 58.001877
+        },
+        "ReworkDifference": 0,
+        "ReworkReductionPct": null,
+        "CappedSecondsDifference": 3.05610333333334,
+        "ReworkDifference95": [
+          0,
+          0
+        ],
+        "ForecastOnlyReworked": 0,
+        "AssistOnlyReworked": 0,
+        "McNemarP": 1,
+        "CountSwapP": 1,
+        "TargetReached": false
+      }
+    },
+    {
+      "Number": 5,
+      "Overall": {
+        "Pairs": 10,
+        "Forecast": {
+          "Assigned": 10,
+          "Completed": 10,
+          "FirstPass": 10,
+          "Reworks": 0,
+          "Reworked": 0,
+          "FailedTests": 0,
+          "EffortRequests": 0,
+          "InfraRetries": 0,
+          "CompletionRate": 1,
+          "FirstPassRate": 1,
+          "ReworksPerAssigned": 0,
+          "MeanCappedSeconds": 48.426779499999995
+        },
+        "Assist": {
+          "Assigned": 10,
+          "Completed": 10,
+          "FirstPass": 10,
+          "Reworks": 0,
+          "Reworked": 0,
+          "FailedTests": 0,
+          "EffortRequests": 4,
+          "InfraRetries": 0,
+          "CompletionRate": 1,
+          "FirstPassRate": 1,
+          "ReworksPerAssigned": 0,
+          "MeanCappedSeconds": 48.8571357
+        },
+        "ReworkDifference": 0,
+        "ReworkReductionPct": null,
+        "CappedSecondsDifference": 0.43035620000000563,
+        "ReworkDifference95": [
+          0,
+          0
+        ],
+        "ForecastOnlyReworked": 0,
+        "AssistOnlyReworked": 0,
+        "McNemarP": 1,
+        "CountSwapP": 1,
+        "TargetReached": false
+      },
+      "Flagged": {
+        "Pairs": 4,
+        "Forecast": {
+          "Assigned": 4,
+          "Completed": 4,
+          "FirstPass": 4,
+          "Reworks": 0,
+          "Reworked": 0,
+          "FailedTests": 0,
+          "EffortRequests": 0,
+          "InfraRetries": 0,
+          "CompletionRate": 1,
+          "FirstPassRate": 1,
+          "ReworksPerAssigned": 0,
+          "MeanCappedSeconds": 48.64476075
+        },
+        "Assist": {
+          "Assigned": 4,
+          "Completed": 4,
+          "FirstPass": 4,
+          "Reworks": 0,
+          "Reworked": 0,
+          "FailedTests": 0,
+          "EffortRequests": 4,
+          "InfraRetries": 0,
+          "CompletionRate": 1,
+          "FirstPassRate": 1,
+          "ReworksPerAssigned": 0,
+          "MeanCappedSeconds": 51.4116085
+        },
+        "ReworkDifference": 0,
+        "ReworkReductionPct": null,
+        "CappedSecondsDifference": 2.7668477499999966,
+        "ReworkDifference95": [
+          0,
+          0
+        ],
+        "ForecastOnlyReworked": 0,
+        "AssistOnlyReworked": 0,
+        "McNemarP": 1,
+        "CountSwapP": 1,
+        "TargetReached": false
+      }
+    }
+  ],
+  "Controls": {
+    "N": 50,
+    "TruePositive": 3,
+    "FalsePositive": 14,
+    "TrueNegative": 31,
+    "FalseNegative": 2,
+    "Precision": 0.17647058823529413,
+    "Recall": 0.6,
+    "FalsePositiveRate": 0.3111111111111111,
+    "MeanRisk": 0.078334,
+    "ObservedRate": 0.1,
+    "Brier": 0.08770691499999998,
+    "FrozenBrier": 0.09040000000000012,
+    "AUC": 0.6577777777777778,
+    "AUC95": [
+      0.3622222222222222,
+      0.9288888888888889
+    ]
+  }
+}
