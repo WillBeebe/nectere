@@ -5,24 +5,38 @@
 <h1 align="center">Nectere</h1>
 
 <p align="center">
-  <strong>See your agents’ plan as a live graph.</strong><br />
-  Follow each step, see which model is working on it and steer the team in chat.
+  <strong>Run a team of coding agents on a live task graph.</strong><br />
+  Follow each step, enforce cross-family witness gates over embedded Nexum, and orchestrate multi-machine swarms via Fari and Comlink.
 </p>
-
-![Example plan with two parallel steps, model icons, review status and coordinator chat](docs/graph-preview.png)
 
 <p align="center">
   <a href="https://nectere.fyi">Website</a> ·
+  <a href="https://nectere.fyi/engineering.html">Engineering &amp; Blueprints</a> ·
   <a href="https://github.com/WillBeebe/nectere/releases">Releases</a> ·
   <a href="docs/first-swarm.md">First Swarm Walkthrough</a> ·
-  <a href="docs/agent-catalog.md">Agent Catalog</a> ·
+  <a href="docs/agent-catalog.md">43 Agents</a> ·
   <a href="docs/EXTENSIONS.md">Signed Extensions</a> ·
-  <a href="docs/ecosystem.md">Optional Ecosystem Tools</a>
+  <a href="docs/ecosystem.md">Optional Ecosystem Tools</a> ·
+  <a href="https://catena.fyi">Catena</a> ·
+  <a href="https://github.com/WillBeebe/catena/blob/main/ROADMAP.md">Roadmap</a>
 </p>
 
 <p align="center">
   Works natively in <strong>Antigravity</strong>, <strong>Claude Code / Desktop</strong>, <strong>Cursor</strong>, <strong>OpenAI Codex</strong>, and <strong>OpenCode</strong>.
 </p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/stack-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/stack-light.svg" />
+    <img src="assets/stack-light.svg" width="840" alt="Catena four-layer stack blueprint highlighting Nectere (Layer 04): Comlink transport, Nexum agreements, Fari / faric grammar, and Nectere swarms" />
+  </picture>
+</p>
+
+![Example plan with two parallel steps, model icons, review status and coordinator chat](docs/graph-preview.png)
+
+> [!NOTE]
+> **Layer 04 · Tier 0 · `43` Shipped Agents · `35` `nex_*` MCP Tools** · **[Apache-2.0](LICENSE)** · Zero-CGo Go `1.26+` binaries + `modernc.org/sqlite`. Default scale ceilings: `MaxConcurrentActive = 2048` (`4096` hard tree cap), `MaxBatchSpawnMembers = 2048`. Local swarms run egress-free by default (`"sandbox": {}`). Cryptography has not received an independent third-party audit.
 
 ---
 
@@ -56,6 +70,23 @@ Start with the standard worker and verifier. The [agent catalog](docs/agent-cata
 /nectere Run a Brainstorm Swarm on what slows down our CI builds and which fix would save the most time.
 ```
 
+## Engineering & Blueprints
+
+Inspect schematic cutaways for the Cogitamus Fari v1 model boundary, `nex_workspace` trie locking, the five-plane Comlink bridge, and multipath scheduling on [nectere.fyi/engineering.html](https://nectere.fyi/engineering.html):
+
+| Subsystem | Verified Facts & Bounds | Reference |
+| :--- | :--- | :--- |
+| **In-Process Fari / Cogitamus** | `9` committed `.f32` models (`plan.f32`, `graph.f32`, `listener.f32`, `explorers.f32`, `start.f32`, `start_v2.f32`, `cost_v2.f32`, `taper_v2.f32`, `arbiter.f32`) behind Ed25519 Fari v1 frames (`0.70 µs` `StartInference`, `40.57 ms` p50 `GoalToReady` in ecosystem verification). | [`internal/cogitamus/peer.go`](internal/cogitamus/peer.go) |
+| **Scale, Concurrency & Scriptum** | `MaxConcurrentActive = 2048` (`4096` hard cap), `MaxBatchSpawnMembers = 2048`; `nex_workspace` (`9` actions incl. `expand_lease`) with leaf-locked `PathIndex`; `Scriptum` 1,000-agent ring (`20` processes, `190` calls in `2.34 s`); `BuildBroker`, `ShardedGoalStore`. | [`internal/swarm/model/types.go`](internal/swarm/model/types.go) · [`internal/swarm/workspace/paths.go`](internal/swarm/workspace/paths.go) |
+| **Five-Plane Comlink Bridge** | Negotiated bridge (not all traffic is Fari): Plane 1 signed Fari v1 grammar (`coordination.Encode` `1.35×–2.03×` raw encode, `1.19×` 8-op `SayFrame` batch); Plane 2 raw JSON telemetry; Plane 3 `CLKD\x02` bulk xfer (`DualLane` `BindBulkCall`); Plane 4 `fari/stream/v1` (`7.25×` symbolic tokens vs prose); Plane 5 ActionCards. | [`internal/comlinkbridge/fari_wire.go`](internal/comlinkbridge/fari_wire.go) · [`internal/comlinkbridge/federation_facade.go`](internal/comlinkbridge/federation_facade.go) |
+| **Multipath Mesh & Annealing** | `PacketRouter` + `MultipathPacketScheduler` (opt-in congestion scheduling & hedging above Comlink); Mode A mesh, Reversible Annealing *(independent verifiers never anneal cross-family)*, and mid-task tapering (`comlink/mid-task-taper-v1`). | [`internal/comlinkbridge/packet_router.go`](internal/comlinkbridge/packet_router.go) · [`internal/comlinkbridge/packet_scheduler_dispatch.go`](internal/comlinkbridge/packet_scheduler_dispatch.go) · [`internal/comlinkbridge/federation.go`](internal/comlinkbridge/federation.go) |
+| **43 Agents, `35` Tools & Rollups** | `43` shipped agents (`6` core, `16` specialist, `11` experimental, `10` executable; `5` signed extensions), `35` `nex_*` MCP tools, embedded Fides, and `ChildSwarmProofRollup` pinned by SHA-256 digest into embedded Nexum manifests. | [`internal/swarm/agent_inventory.json`](internal/swarm/agent_inventory.json) |
+
+> [!CAUTION]
+> **Precision Notes:**
+> - **Compression boundaries:** Gorilla XOR `.ftm`/`FGI1` timeline compression lives exclusively in **[Fari](https://github.com/WillBeebe/fari)**, not Nectere (whereas hierarchical `ChildSwarmProofRollup` proofs are assembled in Nectere).
+> - **Comlink framing:** Nectere routes bulk transfers, ActionCards, and raw telemetry over dedicated planes alongside signed Fari v1 coordination—Comlink does not claim blanket compression on arbitrary JSON-RPC frames.
+
 ## Quick Start
 
 ### Install in Antigravity (Prebuilt Release — macOS / Linux)
@@ -77,7 +108,7 @@ tar -xzf "$archive" -C ~/.gemini/config/plugins
 
 For a specific commit on `main` or a pull request, download `release-<os>-<arch>` and `release-checksums` from the same [Release & Test workflow run](https://github.com/WillBeebe/nectere/actions/workflows/release.yml) and unzip both into one directory.
 
-Enable **Nectere** (`nectere`) in Antigravity under **Customizations → Installed → Plugins**, then type `/nectere` in chat or open **Nectere** in the Sidebar / AuxPane toolbar.
+Enable **Nectere** (`nectere`) in your host's installed plugins settings, then type `/nectere` in chat or open **Nectere** in the Sidebar / AuxPane toolbar.
 
 ### Build & Install from Source
 
@@ -117,12 +148,12 @@ For a quick check while editing swarm policy, run `make test-swarm-fast`. It exe
 | Surface | What it gives you |
 | :--- | :--- |
 | **Live UI & Inline Cards** | Interactive SEP-1865 inline chat cards (`swarm-card`, `mesh-card`, `proof-card`), Antigravity AuxPane Graph Inspector (TD/LR, Living ASCII plasma grid, Elemental badges), Claude interactive TUI (`nectere-tui`), and standalone browser dashboard with [live Fari audio and animated run replay](docs/fari.md#listen-to-a-swarm-and-replay-a-run), a [local flight recorder](docs/fari.md#flight-recorder) and [shared history controls](docs/shared-history.md). |
-| **6 Core Profiles + Optional Catalog (`agents/`)** | Start with **Worker** (`nexum-worker`) and **Verifier** (`nexum-verifier`). The other core profiles cover pipeline supervision, research, adversarial review and synthesis. Add from **26 optional specialists/experimental subagents** and **10 zero-token executable helpers** (including 5 [signed extensions](docs/EXTENSIONS.md)) only when a task calls for them — see [docs/agent-catalog.md](docs/agent-catalog.md) for plain-language labels, roles, limits, and fallbacks. |
+| **6 Core Profiles + Optional Catalog (`agents/`)** | Start with **Worker** (`nexum-worker`) and **Verifier** (`nexum-verifier`). The other core profiles cover pipeline supervision, research, adversarial review and synthesis. Add from **27 optional specialists/experimental subagents** (`16` specialists + `11` experimental) and **10 zero-token executable helpers** (including 5 [signed extensions](docs/EXTENSIONS.md)) for **43 shipped agents** total when a task calls for them — see [docs/agent-catalog.md](docs/agent-catalog.md) for plain-language labels, roles, limits, and fallbacks. |
 | [**Ada over Comlink**](docs/fari-gateway.md) | Stream Ada model output as signed Fari messages to a designated member and return a verified reply. |
 | [**Fari model guides**](docs/model-guides.md) | Match work to eligible models, tailor worker and reviewer briefs, and replay signed outcomes before changing a guide. |
 | [**Fari model tapers**](docs/model-tapers.md) | Editable Fari 2 tapering profiles, KV-cache pair tables, signed codifiable events (`.fari` export and `fari/stream/v1` over Comlink), and an in-process policy optimizer with hash-chained rollback snapshots. |
 | [**Live-Catalog Model Routing**](docs/token-efficiency.md) | Queries your host's live model catalog at runtime, auto-tiers by task width, routes around expiring quota windows, tapers multi-host starts, and pairs cross-family verifiers by default. |
-| **34 MCP Tools & Zero-CGo Binaries** | Local-first self-managed daemon (`dag-runner`), Streamable HTTP `/mcp` + stdio MCP server, HMAC-authenticated hooks with a local fast path for passive events, multicall `nectere-exec`, signed extension verifier (`nectere-ext`, [docs/EXTENSIONS.md](docs/EXTENSIONS.md)), and OAuth relay (`nectere-relay`, [docs/RELAY.md](docs/RELAY.md)). |
+| **35 MCP Tools & Zero-CGo Binaries** | Local-first self-managed daemon (`dag-runner`), Streamable HTTP `/mcp` + stdio MCP server (`35` `nex_*` MCP tools), HMAC-authenticated hooks with a local fast path for passive events, multicall `nectere-exec`, signed extension verifier (`nectere-ext`, [docs/EXTENSIONS.md](docs/EXTENSIONS.md)), and OAuth relay (`nectere-relay`, [docs/RELAY.md](docs/RELAY.md)). |
 | **Starter Workflows (`pipelines/`)** | Ready-to-run YAML templates for sealed-accord swarms, specialist waves, [Brainstorm Swarm with an independent audit](pipelines/research_audit_synthesize.yaml), and fork-and-vote flows. |
 | [**Fari dashboard**](docs/fari.md#render-task-progress-with-fari-4) | Five Fari 4 surfaces define task selection, filters and the progress style picker. Compile typed components and transitions to Go and browser plans with `make generate-fari-ui`. |
 | [**Fari**](docs/fari.md) ([fari.fyi](https://fari.fyi)) | Nectere coordinates tasks over signed Fari streams on local and cross-machine Comlink calls. Agents can ask questions and verify replies with `nex_fari`. The [public Go package](fari/README.md) also connects to answered Comlink calls. |
@@ -153,7 +184,7 @@ Nectere applies the same "leave no trace" pattern to the leftovers agents create
 <details>
 <summary><strong>Under the hood: Two-Plane Board, embedded Nexum &amp; multi-host drivers</strong></summary>
 
-- **Commitment Plane (Embedded [Nexum](https://github.com/WillBeebe/nexum)):** Per-member Ed25519 keys inside an AES-256-GCM encrypted vault (`vault.enc`); dynamic `GoalPlan` + optional `ShardedGoalStore` (SQLite WAL / PostgreSQL); generation-fenced `ProtocolV2` / `ProtocolSpecV3` `TaskLease` claims; SHA-256 content-addressed `ArtifactStore` & hash-chained `StreamingWorkReport` checkpoints; `CausalSoDGraph` witness separation (`workers ∩ (reviewers ∪ deciders) = ∅`) with graded `WitnessReview` severity; Public, 3072-bit Paillier Sealed, Two-Phase Sealed, and `(t,n)`-Threshold Paillier Accords; and Raft / HotStuff BFT `EpochCommit` anchoring.
+- **Commitment Plane (Embedded [Nexum](https://github.com/WillBeebe/nexum)):** Per-member Ed25519 keys inside an AES-256-GCM encrypted vault (`vault.enc`); dynamic `GoalPlan` + optional `ShardedGoalStore` (SQLite WAL / PostgreSQL); generation-fenced `ProtocolV2` / `ProtocolSpecV3` `TaskLease` claims; SHA-256 content-addressed `ArtifactStore` & hash-chained `StreamingWorkReport` checkpoints; `CausalSoDGraph` witness separation (`workers ∩ (reviewers ∪ deciders) = ∅`) with graded `WitnessReview` severity; Public, 3072-bit Paillier Sealed, Two-Phase Sealed, and `(t,n)`-Threshold Paillier Accords *(setup-time trusted-dealer keygen via `GenerateThresholdKey`, not interactive DKG)*; and Raft / HotStuff BFT `EpochCommit` anchoring.
 - **Discussion Plane (`board.jsonl`):** Append-only `@mention` feed with scoped channels, `thread_id`/`ttl_hops`, typed blackboard (`nex_blackboard_put`/`query`), and zero-token idle parking (`nex_wait`) with 200ms burst-coalesced wakeups.
 - **Multi-Host Driver Architecture (`internal/harness/`):** Unified driver interface across Antigravity (`HostAntigravity`), Cursor CLI / ACP (`HostCursor`, [docs/CURSOR_DRIVER.md](docs/CURSOR_DRIVER.md)), OpenAI Codex `app-server` (`HostCodex`, [docs/CODEX_DRIVER.md](docs/CODEX_DRIVER.md)), Claude Code / Desktop `.mcpb` / VS Code (`HostClaude`, [docs/CLAUDE_DRIVER.md](docs/CLAUDE_DRIVER.md)), and OpenCode V2 TypeScript plugin / ACP (`HostOpenCode`, [docs/OPENCODE_DRIVER.md](docs/OPENCODE_DRIVER.md)), with member-scoped `execauth` bearer auth over Streamable HTTP `/mcp`.
 - **Zero-Token Style #3 Helpers:** `nectere-gate-witness`, `nectere-proof-verifier`, `nectere-pacer`, `nectere-budget-treasurer`, `nectere-liveness-detector`, `nectere-actuator`, `nectere-mesh-broker`, `nectere-event-sentinel`, plus multicall `nectere-exec` (`verify-worker`, `threshold-custodian`, `bft-authority`).
@@ -210,10 +241,21 @@ Read the [planner guide](docs/cogitamus-planning.md) for routing controls and li
 
 ## Optional Ecosystem Tools
 
-Local swarms need no extra services or sibling installs—Nectere embeds [Nexum](https://github.com/WillBeebe/nexum) and ships pinned [signed extensions](docs/EXTENSIONS.md) out of the box. When you need multi-machine execution ([Comlink](https://comlink.fyi)), reproducible-build verification, [signed Instantia checks](docs/COOPERATION_CLI.md#require-a-behavioral-check), cross-lab aggregation, peer discovery, or offline worker standing ([Fides](docs/FIDES.md)), see **[docs/ecosystem.md](docs/ecosystem.md)** for optional ContainerLabs tools organized by job.
+Local swarms need no extra services or sibling installs—Nectere embeds [Nexum](https://github.com/WillBeebe/nexum) and ships pinned [signed extensions](docs/EXTENSIONS.md) out of the box. When you need multi-machine execution ([Comlink](https://comlink.fyi)), reproducible-build verification, [signed Instantia checks](docs/COOPERATION_CLI.md#require-a-behavioral-check), cross-lab aggregation, peer discovery, or offline worker standing ([Fides](docs/FIDES.md)), see **[docs/ecosystem.md](docs/ecosystem.md)** for optional [Catena](https://catena.fyi) tools organized by job.
 
 The [Cogitamus research project](https://cogitamus.fyi/) asks whether two teachers can use brief Fari messages to help a frozen listener solve new problems. Its companion study, [Cogito](https://cogitamus.fyi/#cogito), explores how one model chooses what to ask before it acts.
 
 ## License
 
 Apache License 2.0 — see [LICENSE](LICENSE).
+
+---
+
+## Part of the Catena Ecosystem
+
+[00 · Catena](https://catena.fyi) · [01 · Comlink](https://comlink.fyi) · [02 · Nexum](https://nexum.fyi) · [03 · Fari / faric](https://fari.fyi) · **[04 · Nectere](https://nectere.fyi)**
+
+- **[Catena](https://catena.fyi)** ([repo](https://github.com/WillBeebe/catena) · [roadmap](https://github.com/WillBeebe/catena/blob/main/ROADMAP.md)) — Ecosystem architecture, 23-component collection manifest, and conformance suite.
+- **[Comlink](https://comlink.fyi)** ([repo](https://github.com/WillBeebe/comlink)) — Optional encrypted call transport and five-plane relay for multi-machine swarms.
+- **[Nexum](https://nexum.fyi)** ([repo](https://github.com/WillBeebe/nexum)) — Embedded cryptographic agreement, `CausalSoDGraph` witness separation, and sealed Accord kernel.
+- **[Fari](https://fari.fyi)** ([repo](https://github.com/WillBeebe/fari)) — Grammar-checked dialogue protocol, `faric` compiler, and embedded acoustic/stream layer.

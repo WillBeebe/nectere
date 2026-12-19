@@ -1,9 +1,10 @@
 # Nectere
 
-[Nectere](https://nectere.fyi/) coordinates coding agents on a live task graph.
+[Nectere](https://nectere.fyi/) is Layer 04 of the [Catena](https://catena.fyi/) agentic operating stack and coordinates coding agents on a live task graph.
 Teams can split work, change dependencies, reserve file paths and ask an
 independent witness to review a result. The shared board records updates.
-Private conversations stay between the two members.
+Private conversations stay between the two members. See the
+[engineering blueprints](https://nectere.fyi/engineering.html) for architectural diagrams and verified measurements.
 
 ## Start a swarm
 
@@ -46,8 +47,9 @@ from the first and second results respectively.
 The [Fari integration guide](https://nectere.fyi/docs/fari.md)
 covers joining a remote swarm, reading an inbox and checking signed history.
 You can also [read the guide on GitHub](https://github.com/WillBeebe/nectere/blob/main/docs/fari.md#coordination-over-comlink).
-See the source for [Nectere](https://github.com/WillBeebe/nectere) and
-[Fari](https://github.com/WillBeebe/fari).
+See the source for [Nectere](https://github.com/WillBeebe/nectere),
+[Fari](https://github.com/WillBeebe/fari), and the full
+[Catena ecosystem](https://catena.fyi/).
 
 ## Related research
 

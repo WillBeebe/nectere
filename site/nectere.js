@@ -2579,6 +2579,45 @@
     });
   }
 
+  function initSiteTheme() {
+    var KEY = 'catena.siteTheme.v1';
+    var root = document.documentElement;
+    var btn = document.querySelector('[data-eco-theme-toggle]');
+    var meta = document.getElementById('theme-color-meta');
+    function getStored() {
+      try {
+        var v = window.localStorage.getItem(KEY);
+        return v === 'light' || v === 'dark' ? v : null;
+      } catch (_) {
+        return null;
+      }
+    }
+    function apply(theme, persist) {
+      var resolved = theme === 'light' ? 'light' : 'dark';
+      root.setAttribute('data-theme', resolved);
+      if (meta) meta.setAttribute('content', resolved === 'light' ? '#f4f6fa' : '#080b13');
+      if (btn) {
+        btn.setAttribute('aria-pressed', resolved === 'light' ? 'true' : 'false');
+        btn.textContent = resolved === 'light' ? 'Dark theme' : 'Light theme';
+      }
+      if (persist) {
+        try { window.localStorage.setItem(KEY, resolved); } catch (_) {}
+      }
+    }
+    var initial = getStored();
+    if (!initial && window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+      initial = 'light';
+    }
+    apply(initial || 'dark', false);
+    if (btn) {
+      btn.addEventListener('click', function () {
+        var isLight = root.getAttribute('data-theme') === 'light';
+        apply(isLight ? 'dark' : 'light', true);
+      });
+    }
+  }
+
+  initSiteTheme();
   initFariDemo();
   bindCopyButton('fari-copy', 'fari-args', 'fari-copy-status', 'JSON copied.');
   bindCopyButton('copy-install-btn', 'install-cmd', 'copy-install-status',

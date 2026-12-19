@@ -1,0 +1,1300 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-bp-theme="cyanotype">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Nectere — Engineering Blueprints · Catena Ecosystem</title>
+  <meta name="description" content="Four architectural blueprint schematics for Nectere: Cogitamus in-process .f32 planning, ShardedGoalStore and Gorilla disambiguation, bounded same-repo concurrency, and federated Comlink mesh recovery.">
+  <link rel="icon" type="image/svg+xml" href="./logo.svg">
+  <link rel="icon" type="image/png" href="./favicon.png" sizes="32x32">
+  <link rel="icon" href="./favicon.ico" sizes="any">
+  <link rel="stylesheet" href="./tokens.css">
+  <link rel="stylesheet" href="./shell.css">
+  <link rel="stylesheet" href="./blueprint.css">
+</head>
+<body data-root="." data-project="nectere" data-page="engineering">
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header data-catena-shell="header">
+    <nav data-page-nav>
+      <a href="#dwg-01">CAT-NEC-001 · Cogitamus</a>
+      <a href="#dwg-02">CAT-NEC-002 · Store &amp; Gorilla</a>
+      <a href="#dwg-03">CAT-NEC-003 · Concurrency</a>
+      <a href="#dwg-04">CAT-NEC-004 · Mesh</a>
+      <a href="#benchmarks">Benchmarks</a>
+      <a href="#mcp-tools">35 MCP Tools</a>
+    </nav>
+  </header>
+
+  <main id="main" class="eco-main">
+    <!-- ── HERO ── -->
+    <section class="hero" aria-labelledby="eng-title">
+      <div class="kicker">
+        <span>04 · NECTERE ENGINEERING BLUEPRINTS</span>
+        <span>/</span>
+        <span>4 ARCHITECTURAL PLATES · CAT-NEC-001 TO CAT-NEC-004</span>
+      </div>
+      <h1 id="eng-title">Hardware-grade schematics of the Nectere runtime.</h1>
+      <p class="hero-lead">
+        Switch globally or per plate between all 4 drafting-board themes (<strong>Cyanotype</strong>, <strong>Vellum</strong>, <strong>Mechanics</strong>, and <strong>Slate CAD</strong>).
+        Click any numbered assembly inside a schematic to inspect measured benchmarks, invariants, and repository source citations.
+      </p>
+      <div class="badge-row" style="margin-top:14px;">
+        <span class="badge">Go Core · Apache-2.0 (v1.25.0)</span>
+        <span class="badge">9 Embedded .f32 Tables</span>
+        <span class="badge">35 nex_* MCP Tools</span>
+        <span class="badge">43 Agent Archetypes</span>
+      </div>
+      <div class="hero-actions">
+        <a class="btn btn-outline" href="./index.html">&larr; Back to Nectere Overview</a>
+        <a class="btn" href="#dwg-01">Plate 01: Cogitamus</a>
+        <a class="btn" href="#dwg-02">Plate 02: Store &amp; Gorilla</a>
+        <a class="btn" href="#dwg-03">Plate 03: Concurrency</a>
+        <a class="btn" href="#dwg-04">Plate 04: Mesh</a>
+      </div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- PLATE 01 · DWG CAT-NEC-001                                            -->
+    <!-- ===================================================================== -->
+    <section id="dwg-01" class="section" aria-labelledby="dwg-01-title">
+      <div class="section-hd">
+        <div>
+          <div class="kicker">DWG CAT-NEC-001 · In-Process Cogitamus &amp; Signed Fari v1 Boundary</div>
+          <h2 id="dwg-01-title" class="section-title">Sub-100 ms initial DAG planning behind a signed Fari v1 protocol boundary.</h2>
+          <p class="section-lead">
+            Nine embedded <code>.f32</code> models run behind dedicated Ed25519 <code>stream.NewV1</code> identities passing strictly verified <code>uint16</code> vocabulary tokens before any external model runs.
+            Initial ready task plans settle locally in 60.99 ms p50 (or 14.04 ms initial 3-task plan median in the 9-launch trial), with optional local loopback Ollama refinement.
+          </p>
+        </div>
+      </div>
+
+      <section class="bp-sheet" data-bp-id="cat-nec-001" data-bp-theme="cyanotype" aria-label="DWG CAT-NEC-001 In-Process Cogitamus Schematic">
+        <div class="bp-toolbar">
+          <div class="bp-toolbar-group">
+            <span class="bp-plate-tag">PLATE 01 · CAT-NEC-001</span>
+            <span class="bp-plate-title">In-Process Cogitamus &amp; Residency</span>
+          </div>
+          <div class="bp-toolbar-group" data-bp-theme-controls aria-label="Blueprint style"></div>
+          <div class="bp-toolbar-group">
+            <button type="button" class="bp-btn is-active" data-bp-filter="all" aria-pressed="true">All</button>
+            <button type="button" class="bp-btn" data-bp-filter="fari" aria-pressed="false">Fari</button>
+            <button type="button" class="bp-btn" data-bp-filter="nectere" aria-pressed="false">Nectere</button>
+            <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="out" aria-label="Zoom out">&minus;</button>
+            <span class="bp-zoom-readout" data-bp-zoom-readout>100%</span>
+            <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="in" aria-label="Zoom in">+</button>
+            <button type="button" class="bp-btn" data-bp-zoom="reset">Reset</button>
+            <button type="button" class="bp-btn" data-bp-grid-toggle aria-pressed="true">Grid</button>
+            <button type="button" class="bp-btn" data-bp-expand aria-pressed="false">Expand</button>
+          </div>
+        </div>
+
+        <div class="bp-viewport">
+          <div class="bp-stage">
+            <svg viewBox="0 0 1040 580" role="img" aria-label="DWG CAT-NEC-001 In-Process Cogitamus Models and Signed Graph Dispatch">
+              <defs>
+                <pattern id="nec1-hatch-45" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                  <line x1="0" y1="0" x2="0" y2="8" class="bp-hatch-stroke" />
+                </pattern>
+                <pattern id="nec1-hatch-cross" width="10" height="10" patternUnits="userSpaceOnUse">
+                  <path d="M0,10 L10,0 M-2,2 L2,-2 M8,12 L12,8" class="bp-hatch-stroke" />
+                  <path d="M0,0 L10,10 M-2,8 L2,12 M8,-2 L12,2" class="bp-hatch-stroke" opacity="0.55" />
+                </pattern>
+                <pattern id="nec1-stipple" width="8" height="8" patternUnits="userSpaceOnUse">
+                  <circle cx="2" cy="2" r="0.85" class="bp-fill-dim" opacity="0.45" />
+                  <circle cx="6" cy="6" r="0.85" class="bp-fill-dim" opacity="0.45" />
+                </pattern>
+                <marker id="nec1-arrow-fr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-fr" />
+                </marker>
+                <marker id="nec1-arrow-nc" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-nc" />
+                </marker>
+                <marker id="nec1-arrow-dim" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M1,2 L9,5 L1,8 z" class="bp-fill-dim" />
+                </marker>
+              </defs>
+
+              <rect x="14" y="14" width="1012" height="552" class="bp-frame" />
+              <rect x="22" y="22" width="996" height="536" class="bp-frame-inner" />
+              <text x="150" y="10" class="bp-text-dimension" text-anchor="middle">1</text>
+              <text x="475" y="10" class="bp-text-dimension" text-anchor="middle">2</text>
+              <text x="840" y="10" class="bp-text-dimension" text-anchor="middle">3</text>
+              <text x="8" y="160" class="bp-text-dimension" text-anchor="middle">A</text>
+              <text x="8" y="420" class="bp-text-dimension" text-anchor="middle">B</text>
+
+              <!-- 01: Host Goal Ingestion -->
+              <g data-callout="01" data-bp-layer="nectere"
+                 data-callout-title="Host Goal Ingestion &amp; GoalToReady Initialization Latency"
+                 data-callout-body="nex_swarm_init invokes planner='cogitamus' in-process without external LLMs. Decodes <=4,096 B UTF-8 goals, writes fresh SQLite GoalPlan, and signs GraphLaunch with Ed25519. Measured via BenchmarkCogitamusGoalToReady-24 (-benchtime=10x): 60.99 ms p50, 72.38 ms mean (90% < 100 ms)."
+                 data-callout-cite="internal/swarm/cogitamus_benchmark_test.go:11-60"
+                 data-callout-badge="NECTERE CORE">
+                <rect x="36" y="42" width="220" height="172" rx="4" class="bp-box-filled" />
+                <rect x="36" y="42" width="220" height="24" rx="4" fill="url(#nec1-hatch-45)" />
+                <line x1="36" y1="66" x2="256" y2="66" class="bp-line" />
+                <text x="46" y="54" class="bp-text-label" dominant-baseline="central">1. HOST GOAL INGESTION</text>
+                <text x="46" y="86" class="bp-text-mono" dominant-baseline="central">planner = "cogitamus"</text>
+                <text x="46" y="105" class="bp-text-sub" dominant-baseline="central">Goal UTF-8 &lt;= 4,096 B</text>
+                <text x="46" y="124" class="bp-text-sub" dominant-baseline="central">Read-only cg_01_*..cg_12_*</text>
+                <text x="46" y="146" class="bp-text-mono" dominant-baseline="central">GoalToReady: 60.99 ms p50</text>
+                <text x="46" y="165" class="bp-text-sub" dominant-baseline="central">72.38 ms mean (10x bench)</text>
+                <text x="46" y="186" class="bp-text-stamp" dominant-baseline="central">ED25519 GOALPLAN SIGNED</text>
+                <g class="bp-callout-pin" transform="translate(242,54)"><circle r="10" /><text>1</text></g>
+              </g>
+
+              <!-- Wire 01 -> 02 -->
+              <line x1="256" y1="128" x2="298" y2="128" class="bp-wire-fr" marker-end="url(#nec1-arrow-fr)" />
+              <text x="278" y="114" class="bp-text-dim" text-anchor="middle">u16</text>
+
+              <!-- 02: Signed Fari v1 Boundary + 9 Embedded Models -->
+              <g data-callout="02" data-bp-layer="fari nectere"
+                 data-callout-title="Signed Fari v1 Protocol Boundary &amp; 9 Embedded .f32 Checkpoints"
+                 data-callout-body="Every embedded model call runs over stream.NewV1 with dedicated Ed25519 keys. Only verified uint16 vocabulary tokens cross between host and embedded models. BenchmarkStartInference runs in 15.95 us (0 allocs); plan.f32 decodes in 40.2 us to 1.71 ms across 4 KiB max goals."
+                 data-callout-cite="internal/cogitamus/ (9 .f32 tables)"
+                 data-callout-badge="FARI V1">
+                <rect x="300" y="42" width="352" height="286" rx="4" class="bp-box-cutaway" />
+                <rect x="300" y="42" width="352" height="26" rx="4" fill="url(#nec1-hatch-cross)" />
+                <line x1="300" y1="68" x2="652" y2="68" class="bp-line" />
+                <text x="312" y="55" class="bp-text-label" dominant-baseline="central">2. SIGNED FARI V1 BOUNDARY (9 .F32)</text>
+                <text x="312" y="83" class="bp-text-mono" dominant-baseline="central">stream.NewV1 Ed25519 · uint16 tokens only</text>
+
+                <!-- Inner A: plan.f32 -->
+                <rect x="310" y="96" width="160" height="104" rx="3" class="bp-box" />
+                <text x="320" y="114" class="bp-text-label" dominant-baseline="central">plan.f32 (17.4 KB)</text>
+                <text x="320" y="134" class="bp-text-sub" dominant-baseline="central">In-process DAG planner</text>
+                <text x="320" y="152" class="bp-text-sub" dominant-baseline="central">Up to 12 read-only tasks</text>
+                <text x="320" y="170" class="bp-text-mono" dominant-baseline="central">40.2 us - 1.71 ms</text>
+                <text x="320" y="187" class="bp-text-dim" dominant-baseline="central">1.71 ms · 4 KiB goal</text>
+
+                <!-- Inner B: graph.f32 -->
+                <rect x="478" y="96" width="162" height="104" rx="3" class="bp-box" />
+                <text x="488" y="114" class="bp-text-label" dominant-baseline="central">graph.f32 (183 KB)</text>
+                <text x="488" y="134" class="bp-text-sub" dominant-baseline="central">Signed decision search</text>
+                <text x="488" y="152" class="bp-text-sub" dominant-baseline="central">graphpolicy/edges.fari</text>
+                <text x="488" y="170" class="bp-text-mono" dominant-baseline="central">7.73 ms Fari decision</text>
+                <text x="488" y="187" class="bp-text-dim" dominant-baseline="central">12-step beam limit</text>
+
+                <!-- Inner C: listener + explorers -->
+                <rect x="310" y="210" width="160" height="104" rx="3" class="bp-box" />
+                <text x="320" y="228" class="bp-text-label" dominant-baseline="central">listener + explore</text>
+                <text x="320" y="248" class="bp-text-sub" dominant-baseline="central">listener.f32 (9,836 B)</text>
+                <text x="320" y="266" class="bp-text-mono" dominant-baseline="central">2,459 f32 · 10.92 us</text>
+                <text x="320" y="284" class="bp-text-sub" dominant-baseline="central">explorers.f32 (300 B)</text>
+                <text x="320" y="301" class="bp-text-dim" dominant-baseline="central">3 heads · MaxBranch 8</text>
+
+                <!-- Inner D: start/cost/taper/arbiter -->
+                <rect x="478" y="210" width="162" height="104" rx="3" class="bp-box" />
+                <text x="488" y="228" class="bp-text-label" dominant-baseline="central">Routing MLP Suite</text>
+                <text x="488" y="248" class="bp-text-sub" dominant-baseline="central">start.f32 · start_v2.f32</text>
+                <text x="488" y="266" class="bp-text-sub" dominant-baseline="central">cost_v2 · taper_v2.f32</text>
+                <text x="488" y="284" class="bp-text-sub" dominant-baseline="central">arbiter.f32</text>
+                <text x="488" y="301" class="bp-text-mono" dominant-baseline="central">15.95 us · 1.68 ms signed</text>
+
+                <g class="bp-callout-pin" transform="translate(638,55)"><circle r="10" /><text>2</text></g>
+              </g>
+
+              <!-- 03: Optional Ollama Loopback Refiner -->
+              <g data-callout="03" data-bp-layer="nectere"
+                 data-callout-title="Optional Local Ollama Refiner (Opt-In Loopback)"
+                 data-callout-body="Disabled by default. When NECTERE_COGITAMUS_REFINER_MODEL and refine_plan=true are set, refines over 127.0.0.1:11434 (1..5 passes, 90s/req, 3m total cap, 2,048 max tokens). Checked-in 9-launch trial: initial signed 3-task plan median 14.04 ms vs 2.03-11.41 s Ollama passes."
+                 data-callout-cite="docs/cogitamus-planning.md:80-141"
+                 data-callout-badge="OPT-IN">
+                <rect x="36" y="236" width="220" height="92" rx="4" class="bp-box-dashed" />
+                <text x="46" y="256" class="bp-text-label" dominant-baseline="central">3. OLLAMA REFINER (OPT)</text>
+                <text x="46" y="278" class="bp-text-mono" dominant-baseline="central">127.0.0.1:11434 · 1..5 pass</text>
+                <text x="46" y="298" class="bp-text-sub" dominant-baseline="central">Trial: 14.04 ms vs 2.03-11.41 s</text>
+                <text x="46" y="316" class="bp-text-dim" dominant-baseline="central">90s/req · 3m cap · 2,048 tok</text>
+                <g class="bp-callout-pin" transform="translate(242,252)"><circle r="10" /><text>3</text></g>
+              </g>
+
+              <line x1="256" y1="282" x2="298" y2="282" class="bp-line-dashed" marker-end="url(#nec1-arrow-dim)" />
+
+              <!-- 04: Planner Lessons & Cogitamus Standalone -->
+              <g data-callout="04" data-bp-layer="fari nectere"
+                 data-callout-title="Local Planner Lessons &amp; Independent Cost Controls"
+                 data-callout-body="Workspace lessons persist locally in planner-lessons/v1.json (max 256 examples, 90 d expiry, forced/cancelled/remote excluded). Cost classifier fits 64 authored lessons (17/24 correct, 3 missed, 4 abstained on holdout) with 0.6 confidence floor for automatic upward tiering."
+                 data-callout-cite="docs/cogitamus-planning.md:60-79"
+                 data-callout-badge="NECTERE CORE">
+                <rect x="36" y="352" width="296" height="190" rx="4" class="bp-box" />
+                <rect x="36" y="352" width="296" height="24" rx="4" fill="url(#nec1-hatch-45)" />
+                <line x1="36" y1="376" x2="332" y2="376" class="bp-line" />
+                <text x="48" y="364" class="bp-text-label" dominant-baseline="central">4. LESSONS &amp; COST ROUTER</text>
+                <text x="48" y="398" class="bp-text-mono" dominant-baseline="central">planner-lessons/v1.json (256)</text>
+                <text x="48" y="418" class="bp-text-sub" dominant-baseline="central">90 d expiry · shadow/on/off flags</text>
+                <text x="48" y="442" class="bp-text-label" dominant-baseline="central">Cost Classifier Holdout:</text>
+                <text x="48" y="462" class="bp-text-mono" dominant-baseline="central">64 train · 17/24 ok (3 miss)</text>
+                <text x="48" y="482" class="bp-text-sub" dominant-baseline="central">Confidence floor: 0.60 upward shift</text>
+                <text x="48" y="502" class="bp-text-sub" dominant-baseline="central">User-pinned tiers remain fixed</text>
+                <text x="48" y="524" class="bp-text-dim" dominant-baseline="central">NECTERE_COGITAMUS_LEARNING=1</text>
+                <g class="bp-callout-pin" transform="translate(318,364)"><circle r="10" /><text>4</text></g>
+              </g>
+
+              <!-- 05: Live DAG Surgery -->
+              <g data-callout="05" data-bp-layer="nectere"
+                 data-callout-title="Mid-Flight DAG Surgery (nex_task_mutate)"
+                 data-callout-body="Once the initial signed task graph is ready, the coordinator can split active nodes, rewire dependency edges, place a task on hold, or cancel branches mid-flight while preserving cryptographic PlanHead lineage in Nexum."
+                 data-callout-cite="internal/mcp/tools.go:870"
+                 data-callout-badge="NECTERE CORE">
+                <rect x="356" y="352" width="296" height="190" rx="4" class="bp-box" />
+                <rect x="356" y="352" width="296" height="24" rx="4" fill="url(#nec1-stipple)" />
+                <line x1="356" y1="376" x2="652" y2="376" class="bp-line" />
+                <text x="368" y="364" class="bp-text-label" dominant-baseline="central">5. MID-FLIGHT DAG SURGERY</text>
+                <text x="368" y="398" class="bp-text-mono" dominant-baseline="central">nex_task_mutate (PlanRevision)</text>
+                <text x="368" y="418" class="bp-text-sub" dominant-baseline="central">Split node into parallel sub-tasks</text>
+                <text x="368" y="438" class="bp-text-sub" dominant-baseline="central">Rewire deps before ready dequeue</text>
+                <text x="368" y="458" class="bp-text-mono" dominant-baseline="central">Hold / resume / cancel branches</text>
+                <text x="368" y="478" class="bp-text-sub" dominant-baseline="central">Preserves Nexum PlanHead chain</text>
+                <text x="368" y="498" class="bp-text-sub" dominant-baseline="central">Check-locked atomic append</text>
+                <text x="368" y="520" class="bp-text-stamp" dominant-baseline="central">MAX 256 TASKS / PLAN REVISION</text>
+                <g class="bp-callout-pin" transform="translate(638,364)"><circle r="10" /><text>5</text></g>
+              </g>
+
+              <!-- Wire 02 -> 06 -->
+              <line x1="652" y1="184" x2="676" y2="184" class="bp-wire-nc" marker-end="url(#nec1-arrow-nc)" />
+
+              <!-- 06: Reader Residency & Signed Plan Output -->
+              <g data-callout="06" data-bp-layer="nectere fari"
+                 data-callout-title="Reader Memory Residency &amp; Signed Plan Dispatch"
+                 data-callout-body="BenchmarkReaderResidency measures embedded Fari reader heap residency across synchronized batches with every request verified: 752 B idle / 49.1 KB open at width 1; 6.5 KB idle / 248.5 KB open at width 12; and 52.5 KB idle / 1.30 MB open at width 100."
+                 data-callout-cite="internal/cogitamus/residency_test.go:15-93"
+                 data-callout-badge="FARI V1">
+                <rect x="678" y="42" width="328" height="500" rx="4" class="bp-box-filled" />
+                <rect x="678" y="42" width="328" height="26" rx="4" fill="url(#nec1-hatch-45)" />
+                <line x1="678" y1="68" x2="1006" y2="68" class="bp-line" />
+                <text x="690" y="55" class="bp-text-label" dominant-baseline="central">6. READER RESIDENCY &amp; DISPATCH</text>
+                <text x="690" y="84" class="bp-text-stamp" dominant-baseline="central">READER RESIDENCY (-BENCH 1X)</text>
+
+                <!-- Residency Width 1 -->
+                <rect x="692" y="100" width="300" height="84" rx="3" class="bp-box" />
+                <text x="704" y="118" class="bp-text-label" dominant-baseline="central">WIDTH 1 · SINGLE READER</text>
+                <text x="704" y="138" class="bp-text-mono" dominant-baseline="central">Idle HeapAlloc: 752 B</text>
+                <text x="704" y="156" class="bp-text-mono" dominant-baseline="central">Open Heap: 49,128 B (~48 KB)</text>
+                <text x="704" y="174" class="bp-text-dim" dominant-baseline="central">Open StackInuse: 98,304 B</text>
+
+                <line x1="842" y1="184" x2="842" y2="202" class="bp-wire-nc" marker-end="url(#nec1-arrow-nc)" />
+
+                <!-- Residency Width 12 -->
+                <rect x="692" y="204" width="300" height="84" rx="3" class="bp-box" />
+                <text x="704" y="222" class="bp-text-label" dominant-baseline="central">WIDTH 12 · SWARM PANEL</text>
+                <text x="704" y="242" class="bp-text-mono" dominant-baseline="central">Idle HeapAlloc: 6,528 B</text>
+                <text x="704" y="260" class="bp-text-mono" dominant-baseline="central">Open Heap: 248,480 B (~243 KB)</text>
+                <text x="704" y="278" class="bp-text-dim" dominant-baseline="central">Open StackInuse: 196,608 B</text>
+
+                <line x1="842" y1="288" x2="842" y2="306" class="bp-wire-nc" marker-end="url(#nec1-arrow-nc)" />
+
+                <!-- Residency Width 100 -->
+                <rect x="692" y="308" width="300" height="106" rx="3" class="bp-box" />
+                <text x="704" y="326" class="bp-text-label" dominant-baseline="central">WIDTH 100 · SYNCED BATCH</text>
+                <text x="704" y="346" class="bp-text-mono" dominant-baseline="central">Idle Heap: 52,480 B (~51 KB)</text>
+                <text x="704" y="364" class="bp-text-mono" dominant-baseline="central">Open Heap: 1,297,168 B (~1.30 MB)</text>
+                <text x="704" y="382" class="bp-text-sub" dominant-baseline="central">Every stream.NewV1 call verified</text>
+                <text x="704" y="400" class="bp-text-dim" dominant-baseline="central">Open StackInuse: 557,056 B</text>
+
+                <!-- Plan Output Box -->
+                <rect x="692" y="432" width="300" height="94" rx="3" class="bp-box-accent" />
+                <text x="704" y="450" class="bp-text-label" dominant-baseline="central">READY QUEUE &amp; TELEMETRY</text>
+                <text x="704" y="470" class="bp-text-mono" dominant-baseline="central">GET /api/telemetry (plan_ready)</text>
+                <text x="704" y="488" class="bp-text-sub" dominant-baseline="central">ReadyTasks dequeue -&gt; worker Claim</text>
+                <text x="704" y="508" class="bp-text-dim" dominant-baseline="central">Zero external LLM required for launch</text>
+
+                <g class="bp-callout-pin" transform="translate(992,55)"><circle r="10" /><text>6</text></g>
+              </g>
+            </svg>
+          </div>
+        </div>
+
+        <div class="bp-callout-panel" aria-live="polite">
+          <span class="bp-callout-index" data-callout-out="index">01</span>
+          <div class="bp-callout-content">
+            <h4 data-callout-out="title">Click any numbered assembly on Plate 01</h4>
+            <p data-callout-out="body">Inspect Cogitamus in-process .f32 checkpoints, signed Fari v1 boundaries, DAG surgery, and reader memory residency.</p>
+          </div>
+          <div class="bp-callout-meta">
+            <span class="bp-callout-cite" data-callout-out="cite"></span>
+            <span class="bp-callout-badge" data-callout-out="badge">NECTERE CORE</span>
+          </div>
+        </div>
+
+        <div class="bp-legend">
+          <span class="bp-legend-item"><span class="bp-legend-line fr"></span> Signed Fari v1 Token Stream</span>
+          <span class="bp-legend-item"><span class="bp-legend-line nc"></span> Planner Dispatch &amp; DAG Flow</span>
+          <span class="bp-legend-item"><span class="bp-legend-line dashed"></span> Optional Loopback Refiner (Opt-In)</span>
+        </div>
+
+        <div class="bp-title-block">
+          <div class="bp-tb-cell"><span class="bp-tb-k">Drawing Title</span><span class="bp-tb-v">COGITAMUS PLANNING &amp; RESIDENCY</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">DWG No.</span><span class="bp-tb-v">CAT-NEC-001</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Scale / Projection</span><span class="bp-tb-v">NTS · FARI V1</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Rev / Sheet</span><span class="bp-tb-v">v1.25.0 · 1 OF 4</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Verification</span><span class="bp-tb-stamp">SOURCE + BENCHMARKED</span></div>
+        </div>
+      </section>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- PLATE 02 · DWG CAT-NEC-002                                            -->
+    <!-- ===================================================================== -->
+    <section id="dwg-02" class="section" aria-labelledby="dwg-02-title">
+      <div class="section-hd">
+        <div>
+          <div class="kicker">DWG CAT-NEC-002 · State Shards, Archival &amp; Gorilla Compression Boundary</div>
+          <h2 id="dwg-02-title" class="section-title">What Nectere compresses vs. where Gorilla Memory actually lives.</h2>
+          <p class="section-lead">
+            <strong>Architectural boundary:</strong> Gorilla XOR time-series compression (<code>codec gorilla</code>, <code>.ftm</code>/<code>FGI1</code>) is <strong>absent from Nectere, Nexum, and Comlink</strong> — it lives exclusively in <a href="https://fari.fyi/engineering.html" style="color:var(--fr);text-decoration:underline" target="_blank" rel="noopener noreferrer">Catena/fari</a>.
+            Nectere uses <code>ShardedGoalStore</code> (64&ndash;1,024 shards), SQLite WAL split pools, standard <code>gzip</code> archival, and binary <code>NXOR\x01</code> CDS94 Paillier OR-proofs.
+          </p>
+        </div>
+      </div>
+
+      <section class="bp-sheet" data-bp-id="cat-nec-002" data-bp-theme="cyanotype" aria-label="DWG CAT-NEC-002 State Store and Gorilla Disambiguation Schematic">
+        <div class="bp-toolbar">
+          <div class="bp-toolbar-group">
+            <span class="bp-plate-tag">PLATE 02 · CAT-NEC-002</span>
+            <span class="bp-plate-title">Sharded State, Gzip Archival &amp; Gorilla Boundary</span>
+          </div>
+          <div class="bp-toolbar-group" data-bp-theme-controls aria-label="Blueprint style"></div>
+          <div class="bp-toolbar-group">
+            <button type="button" class="bp-btn is-active" data-bp-filter="all" aria-pressed="true">All</button>
+            <button type="button" class="bp-btn" data-bp-filter="nectere" aria-pressed="false">Nectere</button>
+            <button type="button" class="bp-btn" data-bp-filter="nexum" aria-pressed="false">Nexum</button>
+            <button type="button" class="bp-btn" data-bp-filter="fari" aria-pressed="false">Fari</button>
+            <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="out" aria-label="Zoom out">&minus;</button>
+            <span class="bp-zoom-readout" data-bp-zoom-readout>100%</span>
+            <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="in" aria-label="Zoom in">+</button>
+            <button type="button" class="bp-btn" data-bp-zoom="reset">Reset</button>
+            <button type="button" class="bp-btn" data-bp-grid-toggle aria-pressed="true">Grid</button>
+            <button type="button" class="bp-btn" data-bp-expand aria-pressed="false">Expand</button>
+          </div>
+        </div>
+
+        <div class="bp-viewport">
+          <div class="bp-stage">
+            <svg viewBox="0 0 1040 580" role="img" aria-label="DWG CAT-NEC-002 Nectere Storage Compression and Fari Gorilla Boundary">
+              <defs>
+                <pattern id="nec2-hatch-45" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                  <line x1="0" y1="0" x2="0" y2="8" class="bp-hatch-stroke" />
+                </pattern>
+                <pattern id="nec2-hatch-135" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(135)">
+                  <line x1="0" y1="0" x2="0" y2="8" class="bp-hatch-stroke" />
+                </pattern>
+                <pattern id="nec2-stipple" width="8" height="8" patternUnits="userSpaceOnUse">
+                  <circle cx="2" cy="2" r="0.85" class="bp-fill-dim" opacity="0.45" />
+                  <circle cx="6" cy="6" r="0.85" class="bp-fill-dim" opacity="0.45" />
+                </pattern>
+                <marker id="nec2-arrow-nc" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-nc" />
+                </marker>
+                <marker id="nec2-arrow-fr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-fr" />
+                </marker>
+                <marker id="nec2-arrow-dim" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M1,2 L9,5 L1,8 z" class="bp-fill-dim" />
+                </marker>
+              </defs>
+
+              <rect x="14" y="14" width="1012" height="552" class="bp-frame" />
+              <rect x="22" y="22" width="996" height="536" class="bp-frame-inner" />
+              <text x="190" y="10" class="bp-text-dimension" text-anchor="middle">BAY A · NECTERE</text>
+              <text x="520" y="10" class="bp-text-dimension" text-anchor="middle">BAY B · DISAMBIGUATION</text>
+              <text x="850" y="10" class="bp-text-dimension" text-anchor="middle">BAY C · CATENA/FARI</text>
+              <text x="8" y="160" class="bp-text-dimension" text-anchor="middle">A</text>
+              <text x="8" y="420" class="bp-text-dimension" text-anchor="middle">B</text>
+
+              <!-- Bay A Frame -->
+              <rect x="36" y="40" width="308" height="504" rx="4" class="bp-box-tint" />
+              <text x="50" y="60" class="bp-text-title" dominant-baseline="central">BAY A · NECTERE STORE</text>
+
+              <!-- 01: ShardedGoalStore -->
+              <g data-callout="01" data-bp-layer="nectere nexum"
+                 data-callout-title="ShardedGoalStore &amp; Sharded Ledger (NXBF/NXBS)"
+                 data-callout-body="Replaces monolithic goal state with DefaultShardCount=64 (1..1,024 shards) and DefaultMaxShardBytes=8 MiB (hard <16 MiB). Uses binary NXBF/NXBS framing in sibling sharded_goals.db, flat active slot compaction, atomic delta frames, and O(1) ReadyBatch."
+                 data-callout-cite="internal/swarm/state/backend/sharded.go:17-144"
+                 data-callout-badge="NECTERE CORE">
+                <rect x="48" y="82" width="284" height="138" rx="4" class="bp-box-filled" />
+                <rect x="48" y="82" width="284" height="24" rx="4" fill="url(#nec2-hatch-45)" />
+                <line x1="48" y1="106" x2="332" y2="106" class="bp-line" />
+                <text x="58" y="94" class="bp-text-label" dominant-baseline="central">1. SHARDED GOAL STORE</text>
+                <text x="58" y="126" class="bp-text-mono" dominant-baseline="central">64..1,024 shards (def 64)</text>
+                <text x="58" y="146" class="bp-text-sub" dominant-baseline="central">MaxShard: 8 MiB (hard &lt;16 MiB)</text>
+                <text x="58" y="166" class="bp-text-sub" dominant-baseline="central">NXBF/NXBS binary · sharded_goals.db</text>
+                <text x="58" y="186" class="bp-text-sub" dominant-baseline="central">Flat slot compact + delta batches</text>
+                <text x="58" y="205" class="bp-text-dim" dominant-baseline="central">O(1) ReadyDequeue / ReadyBatch</text>
+                <g class="bp-callout-pin" transform="translate(318,94)"><circle r="10" /><text>1</text></g>
+              </g>
+
+              <!-- 02: SQLite WAL Split Read/Write Pools -->
+              <g data-callout="02" data-bp-layer="nectere"
+                 data-callout-title="SQLite WAL &amp; Split Read/Write Connection Pools"
+                 data-callout-body="Configures journal_mode=WAL, synchronous=NORMAL, busy_timeout=5000. Isolates one single writer (MaxOpenConns=1) from read-only readDB replicas (mode=ro&amp;query_only(ON)): RootReadMaxOpenConns=4 (-512 cache pages), Child=2 (-256), ConnMaxIdleTime=30s."
+                 data-callout-cite="internal/swarm/state/backend/backend.go:23-68"
+                 data-callout-badge="NECTERE CORE">
+                <rect x="48" y="236" width="284" height="138" rx="4" class="bp-box-filled" />
+                <rect x="48" y="236" width="284" height="24" rx="4" fill="url(#nec2-hatch-45)" />
+                <line x1="48" y1="260" x2="332" y2="260" class="bp-line" />
+                <text x="58" y="248" class="bp-text-label" dominant-baseline="central">2. SQLITE WAL SPLIT POOLS</text>
+                <text x="58" y="280" class="bp-text-mono" dominant-baseline="central">journal_mode=WAL · sync=NORMAL</text>
+                <text x="58" y="300" class="bp-text-sub" dominant-baseline="central">1 Writer + read-only readDB</text>
+                <text x="58" y="320" class="bp-text-sub" dominant-baseline="central">RootRead=4 (-512p) · Child=2 (-256p)</text>
+                <text x="58" y="340" class="bp-text-sub" dominant-baseline="central">busy_timeout=5000 · idle 30s</text>
+                <text x="58" y="359" class="bp-text-dim" dominant-baseline="central">Vault keys: AES-256-GCM vault.enc</text>
+                <g class="bp-callout-pin" transform="translate(318,248)"><circle r="10" /><text>2</text></g>
+              </g>
+
+              <!-- 03: Gzip Archival & Rollup -->
+              <g data-callout="03" data-bp-layer="nectere"
+                 data-callout-title="Standard gzip Archival &amp; Anti-Zip-Bomb Child Rollup"
+                 data-callout-body="Lazy archive worker pool (max 2 workers) runs compressTranscriptGzip on killed member transcripts. ChildSwarmProofRollup compresses descendant pubkeys via ChildRollupWorkersEncodingGzipJSON bounded by maxDescendantWorkersDecompressedBytes=8 MiB (65,536 IDs)."
+                 data-callout-cite="internal/swarm/member_shutdown.go:68"
+                 data-callout-badge="NECTERE CORE">
+                <rect x="48" y="390" width="284" height="140" rx="4" class="bp-box-filled" />
+                <rect x="48" y="390" width="284" height="24" rx="4" fill="url(#nec2-stipple)" />
+                <line x1="48" y1="414" x2="332" y2="414" class="bp-line" />
+                <text x="58" y="402" class="bp-text-label" dominant-baseline="central">3. GZIP ARCHIVE &amp; ROLLUP</text>
+                <text x="58" y="434" class="bp-text-mono" dominant-baseline="central">compressTranscriptGzip (max 2w)</text>
+                <text x="58" y="454" class="bp-text-sub" dominant-baseline="central">ChildSwarmProofRollup gzip+JSON</text>
+                <text x="58" y="474" class="bp-text-sub" dominant-baseline="central">Zip-bomb cap: 8 MiB (65,536 IDs)</text>
+                <text x="58" y="494" class="bp-text-sub" dominant-baseline="central">Fari grammar: 1.35-2.03x raw enc</text>
+                <text x="58" y="514" class="bp-text-dim" dominant-baseline="central">Stdlib gzip — zero Gorilla XOR</text>
+                <g class="bp-callout-pin" transform="translate(318,402)"><circle r="10" /><text>3</text></g>
+              </g>
+
+              <!-- Bay B Frame -->
+              <rect x="366" y="40" width="308" height="504" rx="4" class="bp-box-tint" />
+              <text x="380" y="60" class="bp-text-title" dominant-baseline="central">BAY B · DISAMBIGUATION</text>
+
+              <!-- 04: NXOR\x01 != Gorilla -->
+              <g data-callout="04" data-bp-layer="nexum"
+                 data-callout-title="Disambiguation: NXOR\x01 is CDS94 Paillier, Not Gorilla XOR"
+                 data-callout-body="NXOR\x01 (bitORBinaryMagicV1 in nexum/internal/he/orproof.go:18-81) is compact binary encoding for 8-round parallel Cramer-Damgard-Schoenmakers (CDS94) {0,1} Paillier sealed-ballot OR-proofs (<2^-128 soundness, 3.78x smaller than JSON), NOT Gorilla time-series compression."
+                 data-callout-cite="nexum/internal/he/orproof.go:18-81"
+                 data-callout-badge="NEXUM CRYPTO">
+                <rect x="378" y="82" width="284" height="202" rx="4" class="bp-box-accent" />
+                <rect x="378" y="82" width="284" height="24" rx="4" fill="url(#nec2-hatch-135)" />
+                <line x1="378" y1="106" x2="662" y2="106" class="bp-line" />
+                <text x="388" y="94" class="bp-text-label" dominant-baseline="central">4. NXOR\x01 != GORILLA XOR</text>
+                <text x="388" y="126" class="bp-text-stamp" dominant-baseline="central">SEALED ACCORD CRYPTO PROOF</text>
+                <text x="388" y="148" class="bp-text-mono" dominant-baseline="central">Magic: NXOR\x01 (orproof.go:18)</text>
+                <text x="388" y="168" class="bp-text-sub" dominant-baseline="central">8-round CDS94 {0,1} OR-proof</text>
+                <text x="388" y="188" class="bp-text-sub" dominant-baseline="central">3072-bit safe-prime Paillier</text>
+                <text x="388" y="208" class="bp-text-sub" dominant-baseline="central">Soundness &lt;= (1/65539)^8 &lt; 2^-128</text>
+                <text x="388" y="228" class="bp-text-mono" dominant-baseline="central">3.78x smaller than JSON ballots</text>
+                <text x="388" y="250" class="bp-text-sub" dominant-baseline="central">Threshold Paillier: trusted-dealer</text>
+                <text x="388" y="268" class="bp-text-dim" dominant-baseline="central">GenerateThresholdKey setup (t&gt;=2)</text>
+                <g class="bp-callout-pin" transform="translate(648,94)"><circle r="10" /><text>4</text></g>
+              </g>
+
+              <!-- 05: Repo Audit Boundary -->
+              <g data-callout="05" data-bp-layer="nectere nexum"
+                 data-callout-title="Repository Boundary: Gorilla Absence Across Runtime Crates"
+                 data-callout-body="Direct source inspection shows zero occurrences of Gorilla time-series XOR compression in Nectere, Nexum, Comlink, Memoria, Cogitamus, and Vestigium. nectere/go.mod omits Catena/fari and uses embedded internal/faricore/stream."
+                 data-callout-cite="nectere/go.mod · fari/docs/gorilla.md:1-108"
+                 data-callout-badge="NECTERE CORE">
+                <rect x="378" y="302" width="284" height="228" rx="4" class="bp-box" />
+                <rect x="378" y="302" width="284" height="24" rx="4" fill="url(#nec2-hatch-45)" />
+                <line x1="378" y1="326" x2="662" y2="326" class="bp-line" />
+                <text x="388" y="314" class="bp-text-label" dominant-baseline="central">5. REPO PRESENCE BOUNDARY</text>
+                <text x="388" y="348" class="bp-text-mono" dominant-baseline="central">nectere:          ABSENT</text>
+                <text x="388" y="368" class="bp-text-mono" dominant-baseline="central">nexum:            ABSENT</text>
+                <text x="388" y="388" class="bp-text-mono" dominant-baseline="central">comlink:          ABSENT</text>
+                <text x="388" y="408" class="bp-text-mono" dominant-baseline="central">Memoria/Cogitamus:ABSENT</text>
+                <text x="388" y="432" class="bp-text-stamp" dominant-baseline="central">CATENA/FARI ONLY: PRESENT</text>
+                <text x="388" y="456" class="bp-text-sub" dominant-baseline="central">nectere/go.mod omits fari module;</text>
+                <text x="388" y="476" class="bp-text-sub" dominant-baseline="central">embeds internal/faricore/stream.</text>
+                <text x="388" y="498" class="bp-text-sub" dominant-baseline="central">Timeline compression lives cleanly</text>
+                <text x="388" y="516" class="bp-text-dim" dominant-baseline="central">in Fari Gorilla Memory (.ftm/.fgi).</text>
+                <g class="bp-callout-pin" transform="translate(648,314)"><circle r="10" /><text>5</text></g>
+              </g>
+
+              <!-- Wire Bay B -> Bay C -->
+              <line x1="662" y1="184" x2="706" y2="184" class="bp-wire-fr" marker-end="url(#nec2-arrow-fr)" />
+              <line x1="662" y1="416" x2="706" y2="416" class="bp-wire-fr" marker-end="url(#nec2-arrow-fr)" />
+
+              <!-- Bay C Frame -->
+              <rect x="696" y="40" width="308" height="504" rx="4" class="bp-box-tint" />
+              <text x="710" y="60" class="bp-text-title" dominant-baseline="central">BAY C · FARI GORILLA</text>
+
+              <!-- 06: Fari Gorilla Memory Spec -->
+              <g data-callout="06" data-bp-layer="fari"
+                 data-callout-title="Catena/fari Gorilla Memory Bit-Level Cutaway (.ftm / FGI1)"
+                 data-callout-body="Implemented in Catena/fari (wire/stage/gorilla.go, wire/timeline/codec.{go,rs}). Encodes 4 little-endian 64-bit fields/row (32 B raw): ns timestamp delta-of-delta (v2 zigzag) + 3 XOR sliding windows for 15-nibble observation, decision, and binary64 confidence in [0,1]. Headers: FTM1/FTM2/FGI1."
+                 data-callout-cite="fari/docs/gorilla.md:1-108"
+                 data-callout-badge="FARI TIMELINE">
+                <rect x="708" y="82" width="284" height="202" rx="4" class="bp-box-filled" />
+                <rect x="708" y="82" width="284" height="24" rx="4" fill="url(#nec2-hatch-45)" />
+                <line x1="708" y1="106" x2="992" y2="106" class="bp-line" />
+                <text x="718" y="94" class="bp-text-label" dominant-baseline="central">6. FARI GORILLA MEMORY</text>
+                <text x="718" y="126" class="bp-text-mono" dominant-baseline="central">codec gorilla · page 1..4096</text>
+                <text x="718" y="146" class="bp-text-sub" dominant-baseline="central">4x LE 64-bit fields/row (32 B):</text>
+                <text x="718" y="166" class="bp-text-sub" dominant-baseline="central">1. ns ts delta-of-delta + zigzag</text>
+                <text x="718" y="186" class="bp-text-sub" dominant-baseline="central">2. 15-nibble u64 observation XOR</text>
+                <text x="718" y="206" class="bp-text-sub" dominant-baseline="central">3. 15-nibble u64 decision XOR</text>
+                <text x="718" y="226" class="bp-text-sub" dominant-baseline="central">4. binary64 confidence [0,1] XOR</text>
+                <text x="718" y="250" class="bp-text-mono" dominant-baseline="central">FTM1/FTM2 + FGI1 SHA-256 chain</text>
+                <text x="718" y="268" class="bp-text-dim" dominant-baseline="central">retain 1..1,048,576 · Fari 2: 64K</text>
+                <g class="bp-callout-pin" transform="translate(978,94)"><circle r="10" /><text>6</text></g>
+              </g>
+
+              <!-- 07: Fari Timeline Benchmarks -->
+              <g data-callout="07" data-bp-layer="fari"
+                 data-callout-title="Checked-In Catena/fari Gorilla Memory Benchmarks"
+                 data-callout-body="Ryzen 7 5700X GOMAXPROCS=1 Phase XI v2 (16,928 events): 541,696 -> 241,248 B (14.25 B/ev, 2.25x; up to 48.30x regular). Mixed stress v2 (8.39M ev): 268.4 -> 76.4 MB (3.51x; Go 50.53 / Rust 66.96 Mev/s). FGI1 selective seek (1.05M ev): 169.8 us vs 43.28 ms full scan in Go."
+                 data-callout-cite="fari/bench/timeline/README.md:9-33"
+                 data-callout-badge="FARI TIMELINE">
+                <rect x="708" y="302" width="284" height="228" rx="4" class="bp-box" />
+                <rect x="708" y="302" width="284" height="24" rx="4" fill="url(#nec2-stipple)" />
+                <line x1="708" y1="326" x2="992" y2="326" class="bp-line" />
+                <text x="718" y="314" class="bp-text-label" dominant-baseline="central">7. FARI TIMELINE BENCHMARKS</text>
+                <text x="718" y="348" class="bp-text-mono" dominant-baseline="central">Phase XI v2: 14.25 B/ev (2.25x)</text>
+                <text x="718" y="368" class="bp-text-sub" dominant-baseline="central">541K -&gt; 241K B (max 48.30x reg)</text>
+                <text x="718" y="390" class="bp-text-mono" dominant-baseline="central">Mixed 8.39M: 268.4-&gt;76.4 MB (3.51x)</text>
+                <text x="718" y="410" class="bp-text-sub" dominant-baseline="central">Go 50.53 / Rust 66.96 Mev/s</text>
+                <text x="718" y="434" class="bp-text-mono" dominant-baseline="central">FGI1 Seek (1.05M ev):</text>
+                <text x="718" y="454" class="bp-text-sub" dominant-baseline="central">169.8 us vs 43.28 ms full scan</text>
+                <text x="718" y="476" class="bp-text-sub" dominant-baseline="central">Durable open stream: 1.002 ms @ 736r</text>
+                <text x="718" y="502" class="bp-text-stamp" dominant-baseline="central">CROSS-REF: FARI.FYI/ENGINEERING</text>
+                <g class="bp-callout-pin" transform="translate(978,314)"><circle r="10" /><text>7</text></g>
+              </g>
+
+              <!-- Wire Bay A -> Bay B -->
+              <line x1="332" y1="150" x2="376" y2="150" class="bp-wire-nc" marker-end="url(#nec2-arrow-nc)" />
+              <line x1="332" y1="458" x2="376" y2="458" class="bp-line-dashed" marker-end="url(#nec2-arrow-dim)" />
+            </svg>
+          </div>
+        </div>
+
+        <div class="bp-callout-panel" aria-live="polite">
+          <span class="bp-callout-index" data-callout-out="index">01</span>
+          <div class="bp-callout-content">
+            <h4 data-callout-out="title">Click any numbered assembly on Plate 02</h4>
+            <p data-callout-out="body">Inspect Nectere's ShardedGoalStore, WAL, and gzip mechanisms alongside the Fari Gorilla Memory specification.</p>
+          </div>
+          <div class="bp-callout-meta">
+            <span class="bp-callout-cite" data-callout-out="cite"></span>
+            <span class="bp-callout-badge" data-callout-out="badge">NECTERE CORE</span>
+          </div>
+        </div>
+
+        <div class="bp-legend">
+          <span class="bp-legend-item"><span class="bp-legend-line nc"></span> Nectere Sharded Store &amp; WAL</span>
+          <span class="bp-legend-item"><span class="bp-legend-line stamp"></span> Cryptographic Disambiguation (NXOR\x01 != Gorilla)</span>
+          <span class="bp-legend-item"><span class="bp-legend-line fr"></span> Cross-Reference to Catena/fari Gorilla Memory</span>
+        </div>
+
+        <div class="bp-title-block">
+          <div class="bp-tb-cell"><span class="bp-tb-k">Drawing Title</span><span class="bp-tb-v">STATE SHARDS &amp; GORILLA BOUNDARY</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">DWG No.</span><span class="bp-tb-v">CAT-NEC-002</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Scale / Projection</span><span class="bp-tb-v">NTS · 3-BAY</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Rev / Sheet</span><span class="bp-tb-v">v1.25.0 · 2 OF 4</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Verification</span><span class="bp-tb-stamp">SOURCE VERIFIED</span></div>
+        </div>
+      </section>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- PLATE 03 · DWG CAT-NEC-003                                            -->
+    <!-- ===================================================================== -->
+    <section id="dwg-03" class="section" aria-labelledby="dwg-03-title">
+      <div class="section-hd">
+        <div>
+          <div class="kicker">DWG CAT-NEC-003 · Bounded Same-Repo Swarm Concurrency</div>
+          <h2 id="dwg-03-title" class="section-title">Parallel swarms inside one codebase — without lock contention or silent clobbers.</h2>
+          <p class="section-lead">
+            Leaf-locked <code>PathIndex</code> tries, dynamic self-service <code>expand_lease</code>, <code>ReviewPin</code>, <code>fuse-overlayfs</code> with 3-way CoW hunk landing,
+            <code>kv-prefix-primer</code> SoD isolation, O(V+E) Tarjan deadlock healing, single-flight <code>BuildBroker</code>, and explicit tree ceilings up to 2,048 (hard 4,096) members.
+          </p>
+        </div>
+      </div>
+
+      <section class="bp-sheet" data-bp-id="cat-nec-003" data-bp-theme="cyanotype" aria-label="DWG CAT-NEC-003 Bounded Same-Repo Swarm Concurrency Schematic">
+        <div class="bp-toolbar">
+          <div class="bp-toolbar-group">
+            <span class="bp-plate-tag">PLATE 03 · CAT-NEC-003</span>
+            <span class="bp-plate-title">Bounded Same-Repo Concurrency</span>
+          </div>
+          <div class="bp-toolbar-group" data-bp-theme-controls aria-label="Blueprint style"></div>
+          <div class="bp-toolbar-group">
+            <button type="button" class="bp-btn is-active" data-bp-filter="all" aria-pressed="true">All</button>
+            <button type="button" class="bp-btn" data-bp-filter="nectere" aria-pressed="false">Nectere</button>
+            <button type="button" class="bp-btn" data-bp-filter="nexum" aria-pressed="false">Nexum</button>
+            <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="out" aria-label="Zoom out">&minus;</button>
+            <span class="bp-zoom-readout" data-bp-zoom-readout>100%</span>
+            <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="in" aria-label="Zoom in">+</button>
+            <button type="button" class="bp-btn" data-bp-zoom="reset">Reset</button>
+            <button type="button" class="bp-btn" data-bp-grid-toggle aria-pressed="true">Grid</button>
+            <button type="button" class="bp-btn" data-bp-expand aria-pressed="false">Expand</button>
+          </div>
+        </div>
+
+        <div class="bp-viewport">
+          <div class="bp-stage">
+            <svg viewBox="0 0 1040 580" role="img" aria-label="DWG CAT-NEC-003 Bounded Same-Repo Swarm Concurrency Architecture">
+              <defs>
+                <pattern id="nec3-hatch-45" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                  <line x1="0" y1="0" x2="0" y2="8" class="bp-hatch-stroke" />
+                </pattern>
+                <pattern id="nec3-stipple" width="8" height="8" patternUnits="userSpaceOnUse">
+                  <circle cx="2" cy="2" r="0.85" class="bp-fill-dim" opacity="0.45" />
+                  <circle cx="6" cy="6" r="0.85" class="bp-fill-dim" opacity="0.45" />
+                </pattern>
+                <marker id="nec3-arrow-nc" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-nc" />
+                </marker>
+                <marker id="nec3-arrow-nx" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-nx" />
+                </marker>
+                <marker id="nec3-arrow-stamp" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-stamp" />
+                </marker>
+              </defs>
+
+              <rect x="14" y="14" width="1012" height="552" class="bp-frame" />
+              <rect x="22" y="22" width="996" height="536" class="bp-frame-inner" />
+              <text x="190" y="10" class="bp-text-dimension" text-anchor="middle">1</text>
+              <text x="520" y="10" class="bp-text-dimension" text-anchor="middle">2</text>
+              <text x="850" y="10" class="bp-text-dimension" text-anchor="middle">3</text>
+              <text x="8" y="120" class="bp-text-dimension" text-anchor="middle">A</text>
+              <text x="8" y="300" class="bp-text-dimension" text-anchor="middle">B</text>
+              <text x="8" y="470" class="bp-text-dimension" text-anchor="middle">C</text>
+
+              <!-- 01: PathIndex + expand_lease -->
+              <g data-callout="01" data-bp-layer="nectere"
+                 data-callout-title="Leaf-Locked PathIndex Trie, nex_workspace &amp; expand_lease"
+                 data-callout-body="PathIndex is a leaf-locked prefix trie keyed by WorkspaceURI that never acquires Manager.mu or liveSwarm.mu. Supports 9 nex_workspace actions including atomic self-service expand_lease (signed nectere.lease_expanded.v1), 3 path_lease_modes (default downgrade_to_read_on_report), and remote Comlink mesh (64 repos / 2,048 sessions / 90s TTL)."
+                 data-callout-cite="internal/swarm/workspace/paths.go:90-1160"
+                 data-callout-badge="NECTERE CORE">
+                <rect x="36" y="42" width="304" height="156" rx="4" class="bp-box-filled" />
+                <rect x="36" y="42" width="304" height="24" rx="4" fill="url(#nec3-hatch-45)" />
+                <line x1="36" y1="66" x2="340" y2="66" class="bp-line" />
+                <text x="48" y="54" class="bp-text-label" dominant-baseline="central">1. PATHINDEX &amp; EXPAND_LEASE</text>
+                <text x="48" y="88" class="bp-text-mono" dominant-baseline="central">Leaf-locked trie (0 Manager.mu)</text>
+                <text x="48" y="108" class="bp-text-sub" dominant-baseline="central">owned_paths (W) vs read_paths (R)</text>
+                <text x="48" y="128" class="bp-text-sub" dominant-baseline="central">downgrade_to_read_on_report (def)</text>
+                <text x="48" y="148" class="bp-text-sub" dominant-baseline="central">expand_lease (lease_expanded.v1)</text>
+                <text x="48" y="168" class="bp-text-sub" dominant-baseline="central">9 nex_workspace acts · 2,048 rem sess</text>
+                <text x="48" y="186" class="bp-text-dim" dominant-baseline="central">Solo TTL 60-3600s · Remote TTL 90s</text>
+                <g class="bp-callout-pin" transform="translate(326,54)"><circle r="10" /><text>1</text></g>
+              </g>
+
+              <line x1="340" y1="120" x2="366" y2="120" class="bp-wire-nc" marker-end="url(#nec3-arrow-nc)" />
+
+              <!-- 02: ReviewPin + Tarjan SCC -->
+              <g data-callout="02" data-bp-layer="nectere"
+                 data-callout-title="ReviewPin, Livelock Breaker &amp; O(V+E) Tarjan SCC Detector"
+                 data-callout-body="ReviewPin pins reported write paths read-only during witness audit so siblings cannot mutate evidence under review. BreakReviewPinLivelock resolves cyclic pin stalls with signed HealerActionReceipts, paired with linear-time O(V+E) Tarjan SCC wait-for detection (5m stall threshold) and bin/nectere-liveness-detector."
+                 data-callout-cite="internal/swarm/waitfor.go:16-347"
+                 data-callout-badge="NECTERE CORE">
+                <rect x="368" y="42" width="304" height="156" rx="4" class="bp-box-filled" />
+                <rect x="368" y="42" width="304" height="24" rx="4" fill="url(#nec3-hatch-45)" />
+                <line x1="368" y1="66" x2="672" y2="66" class="bp-line" />
+                <text x="380" y="54" class="bp-text-label" dominant-baseline="central">2. REVIEWPIN &amp; TARJAN SCC</text>
+                <text x="380" y="88" class="bp-text-mono" dominant-baseline="central">ReviewPin locks paths RO in audit</text>
+                <text x="380" y="108" class="bp-text-sub" dominant-baseline="central">BreakReviewPinLivelock + receipt</text>
+                <text x="380" y="128" class="bp-text-sub" dominant-baseline="central">Tarjan SCC O(V+E) wait-for scan</text>
+                <text x="380" y="148" class="bp-text-sub" dominant-baseline="central">DefaultWaitForStallThreshold = 5m</text>
+                <text x="380" y="168" class="bp-text-sub" dominant-baseline="central">bin/nectere-liveness-detector (0 tok)</text>
+                <text x="380" y="186" class="bp-text-dim" dominant-baseline="central">healer.go:955-1055 · paths.go:976</text>
+                <g class="bp-callout-pin" transform="translate(658,54)"><circle r="10" /><text>2</text></g>
+              </g>
+
+              <line x1="672" y1="120" x2="698" y2="120" class="bp-wire-nc" marker-end="url(#nec3-arrow-nc)" />
+
+              <!-- 03: fuse-overlayfs + CoW Landing -->
+              <g data-callout="03" data-bp-layer="nectere"
+                 data-callout-title="fuse-overlayfs Base Cache, CoW Workspaces &amp; 3-Way Hunk Landing"
+                 data-callout-body="Supports BackendAuto, BackendOverlay (fuse-overlayfs with 5m cached probe &amp; OverlayBaseCache of 6 bases/repo, 30m TTL, SweepOrphanOverlays), and BackendWorktree. Shares GOCACHE + -trimpath across isolated builds; lands diffs via 3-way hunk merge (AllowDisjointDirty=true preserves unrelated peer edits)."
+                 data-callout-cite="internal/worktree/overlay.go:25-320"
+                 data-callout-badge="NECTERE CORE">
+                <rect x="700" y="42" width="304" height="156" rx="4" class="bp-box-filled" />
+                <rect x="700" y="42" width="304" height="24" rx="4" fill="url(#nec3-hatch-45)" />
+                <line x1="700" y1="66" x2="1004" y2="66" class="bp-line" />
+                <text x="712" y="54" class="bp-text-label" dominant-baseline="central">3. OVERLAYFS &amp; COW LANDING</text>
+                <text x="712" y="88" class="bp-text-mono" dominant-baseline="central">BackendAuto / Overlay / Worktree</text>
+                <text x="712" y="108" class="bp-text-sub" dominant-baseline="central">OverlayBaseCache: 6 bases (30m TTL)</text>
+                <text x="712" y="128" class="bp-text-sub" dominant-baseline="central">Shared GOCACHE + -trimpath builds</text>
+                <text x="712" y="148" class="bp-text-sub" dominant-baseline="central">3-way hunk merge (HunkConflictError)</text>
+                <text x="712" y="168" class="bp-text-sub" dominant-baseline="central">AllowDisjointDirty = true (default)</text>
+                <text x="712" y="186" class="bp-text-dim" dominant-baseline="central">.nectere-overlay.json + orphan sweep</text>
+                <g class="bp-callout-pin" transform="translate(990,54)"><circle r="10" /><text>3</text></g>
+              </g>
+
+              <!-- Vertical Row 1 -> Row 2 -->
+              <line x1="188" y1="198" x2="188" y2="222" class="bp-wire-nx" marker-end="url(#nec3-arrow-nx)" />
+              <line x1="520" y1="198" x2="520" y2="222" class="bp-wire-nc" marker-end="url(#nec3-arrow-nc)" />
+              <line x1="852" y1="198" x2="852" y2="222" class="bp-wire-nx" marker-end="url(#nec3-arrow-nx)" />
+
+              <!-- 04: kv-prefix-primer + ForkRootConvID SoD -->
+              <g data-callout="04" data-bp-layer="nexum nectere"
+                 data-callout-title="kv-prefix-primer &amp; ForkRootConvID Cryptographic SoD Ban"
+                 data-callout-body="kv-prefix-primer primes shared repository and contract KV prefixes once so 4+ sibling workers can fork_from it. Nexum's CausalSoDGraph enforces a Separation-of-Duties ban (ErrForkTaintViolation) preventing any verifier from sharing a ForkRootConvID with the worker it reviews."
+                 data-callout-cite="internal/swarm/lineage_dispatch.go:49,133-141"
+                 data-callout-badge="NEXUM CRYPTO">
+                <rect x="36" y="224" width="304" height="150" rx="4" class="bp-box" />
+                <rect x="36" y="224" width="304" height="24" rx="4" fill="url(#nec3-stipple)" />
+                <line x1="36" y1="248" x2="340" y2="248" class="bp-line" />
+                <text x="48" y="236" class="bp-text-label" dominant-baseline="central">4. KV-PREFIX-PRIMER &amp; SOD</text>
+                <text x="48" y="270" class="bp-text-mono" dominant-baseline="central">4+ sibling workers fork_from KV</text>
+                <text x="48" y="290" class="bp-text-sub" dominant-baseline="central">Shared repo/contract prefix cache</text>
+                <text x="48" y="310" class="bp-text-stamp" dominant-baseline="central">ERRFORKTAINTVIOLATION GUARD</text>
+                <text x="48" y="330" class="bp-text-sub" dominant-baseline="central">Bans verifier sharing ForkRootConvID</text>
+                <text x="48" y="352" class="bp-text-dim" dominant-baseline="central">causal.go:156-180,803 · healer.go:488</text>
+                <g class="bp-callout-pin" transform="translate(326,236)"><circle r="10" /><text>4</text></g>
+              </g>
+
+              <!-- 05: Single-Flight BuildBroker -->
+              <g data-callout="05" data-bp-layer="nectere"
+                 data-callout-title="Single-Flight BuildBroker (nex_verify_run)"
+                 data-callout-body="Executes allowlisted build/test argv only (rejects -exec, path traversal, RUBYLIB/PERL5LIB overrides). execFlight coalesces concurrent identical builds/tests; bounded concurrency effective=max(1,min(cap,nproc/4)), DefaultGOMAXPROCS=4, -p 2, 5m/15m timeout, signs Ed25519 ExecutionReceipt cached in LRU + SQLite WAL."
+                 data-callout-cite="internal/buildbroker/broker.go:23-170"
+                 data-callout-badge="NECTERE CORE">
+                <rect x="368" y="224" width="304" height="150" rx="4" class="bp-box" />
+                <rect x="368" y="224" width="304" height="24" rx="4" fill="url(#nec3-stipple)" />
+                <line x1="368" y1="248" x2="672" y2="248" class="bp-line" />
+                <text x="380" y="236" class="bp-text-label" dominant-baseline="central">5. SINGLE-FLIGHT BUILDBROKER</text>
+                <text x="380" y="270" class="bp-text-mono" dominant-baseline="central">execFlight coalesces duplicate runs</text>
+                <text x="380" y="290" class="bp-text-sub" dominant-baseline="central">Allowlisted argv · 0 -exec/traversal</text>
+                <text x="380" y="310" class="bp-text-sub" dominant-baseline="central">GOMAXPROCS=4 · -p 2 · 5m/15m cap</text>
+                <text x="380" y="330" class="bp-text-sub" dominant-baseline="central">Ed25519 ExecutionReceipt (LRU+WAL)</text>
+                <text x="380" y="352" class="bp-text-dim" dominant-baseline="central">Clean up each private work directory</text>
+                <g class="bp-callout-pin" transform="translate(658,236)"><circle r="10" /><text>5</text></g>
+              </g>
+
+              <!-- 06: Scriptum + Codex Ring -->
+              <g data-callout="06" data-bp-layer="nectere nexum"
+                 data-callout-title="Scriptum + Codex 4,096-Partition Replicated Ring"
+                 data-callout-body="nex_codex and nex_scriptum back multi-writer editing over a deterministic hash ring. Checked-in benchmark: 20 processes, 1,000 signing agents, 190 encrypted Comlink calls, 3,000 certified copies, 4,096-partition ring completed in 2.34 s (48,100 B patch, 1,000+/1,000- lines, 1.81 MB proof). Go API spans 3-100 hosts &amp; 4,096 writers."
+                 data-callout-cite="benchmarks/scriptum_ring/README.md:31-47"
+                 data-callout-badge="NECTERE CORE">
+                <rect x="700" y="224" width="304" height="150" rx="4" class="bp-box" />
+                <rect x="700" y="224" width="304" height="24" rx="4" fill="url(#nec3-stipple)" />
+                <line x1="700" y1="248" x2="1004" y2="248" class="bp-line" />
+                <text x="712" y="236" class="bp-text-label" dominant-baseline="central">6. SCRIPTUM + CODEX RING</text>
+                <text x="712" y="270" class="bp-text-mono" dominant-baseline="central">20 procs · 1,000 signing agents</text>
+                <text x="712" y="290" class="bp-text-sub" dominant-baseline="central">4,096-partition ring in 2.34 s</text>
+                <text x="712" y="310" class="bp-text-sub" dominant-baseline="central">190 Comlink calls · 3,000 copies</text>
+                <text x="712" y="330" class="bp-text-sub" dominant-baseline="central">1.81 MB proof · 48.1 KB patch</text>
+                <text x="712" y="352" class="bp-text-dim" dominant-baseline="central">Go API: 3-100 hosts · 4,096 writers</text>
+                <g class="bp-callout-pin" transform="translate(990,236)"><circle r="10" /><text>6</text></g>
+              </g>
+
+              <!-- Vertical Row 2 -> Row 3 -->
+              <line x1="188" y1="374" x2="188" y2="398" class="bp-wire-nc" marker-end="url(#nec3-arrow-nc)" />
+              <line x1="520" y1="374" x2="360" y2="398" class="bp-wire-nc" marker-end="url(#nec3-arrow-nc)" />
+              <line x1="520" y1="374" x2="680" y2="398" class="bp-wire-nx" marker-end="url(#nec3-arrow-nx)" />
+              <line x1="852" y1="374" x2="852" y2="398" class="bp-wire-nx" marker-end="url(#nec3-arrow-nx)" />
+
+              <!-- 07: Hard Scale Ceilings & 2048 Batch Spawn -->
+              <g data-callout="07" data-bp-layer="nectere"
+                 data-callout-title="Bounded Tree Scale Ceilings &amp; 2,048-Member Batch Spawn"
+                 data-callout-body="Bounded tree safety limits: MaxConcurrentActive=2,048 (hard 4,096), MaxTreeMembers=2,048 (hard 4,096), MaxBatchSpawnMembers=2,048 (64 concurrent in-flight LS creates), MaxRecursionDepth=10, MaxChildrenPerNode=20, MaxActiveSwarmsPerTree=250 (hard 500), DefaultMaxLocalActive=64 (hard 1,000), <=256 tasks/PlanRevision."
+                 data-callout-cite="internal/swarm/model/types.go:87-115"
+                 data-callout-badge="NECTERE CORE">
+                <rect x="36" y="400" width="470" height="144" rx="4" class="bp-box-accent" />
+                <rect x="36" y="400" width="470" height="24" rx="4" fill="url(#nec3-hatch-45)" />
+                <line x1="36" y1="424" x2="506" y2="424" class="bp-line" />
+                <text x="48" y="412" class="bp-text-label" dominant-baseline="central">7. BOUNDED SCALE CEILINGS &amp; 2,048 BATCH</text>
+                <text x="48" y="446" class="bp-text-mono" dominant-baseline="central">MaxConcurrentActive: 2,048 (hard 4,096) · MaxTree: 2,048 (4,096)</text>
+                <text x="48" y="466" class="bp-text-sub" dominant-baseline="central">MaxBatchSpawnMembers: 2,048 (64 concurrent in-flight LS creates)</text>
+                <text x="48" y="486" class="bp-text-sub" dominant-baseline="central">Depth: 10 · Children/Node: 20 · ActiveSwarms: 250 (hard 500)</text>
+                <text x="48" y="506" class="bp-text-sub" dominant-baseline="central">MaxLocalActive: 64 (hard 1,000) · &lt;= 256 tasks / PlanRevision</text>
+                <text x="48" y="526" class="bp-text-dim" dominant-baseline="central">member_batch.go:56,110,378 · tools.go:805</text>
+                <g class="bp-callout-pin" transform="translate(492,412)"><circle r="10" /><text>7</text></g>
+              </g>
+
+              <!-- 08: UI DOM Reduction & fariui Reuse -->
+              <g data-callout="08" data-bp-layer="nectere"
+                 data-callout-title="Dashboard UI Memory Optimization (-69% DOM) &amp; fariui Preservation"
+                 data-callout-body="Across 96 tasks / 82 members / 25 swarms: active DOM cut 4,397 -> 1,359 (-69%), post-scroll DOM 6,788 -> 2,230 (-67%), post-occlusion active canvases 1/1 -> 0/2 (399,616 -> 0 backing px), JS heap 3.972 -> 3.488 MiB, SVG elements 42/103 -> 1/0. fariui task-steps preserves 64/64 original DOM buttons on toggle vs 0/64."
+                 data-callout-cite="benchmarks/ui-memory/README.md:1-48"
+                 data-callout-badge="NECTERE CORE">
+                <rect x="534" y="400" width="470" height="144" rx="4" class="bp-box" />
+                <rect x="534" y="400" width="470" height="24" rx="4" fill="url(#nec3-stipple)" />
+                <line x1="534" y1="424" x2="1004" y2="424" class="bp-line" />
+                <text x="546" y="412" class="bp-text-label" dominant-baseline="central">8. DASHBOARD UI MEMORY &amp; FARIUI REUSE</text>
+                <text x="546" y="446" class="bp-text-mono" dominant-baseline="central">Active DOM: 4,397 -&gt; 1,359 (-69%) · Post-scroll: -67%</text>
+                <text x="546" y="466" class="bp-text-sub" dominant-baseline="central">Occluded canvases: 1/1 -&gt; 0/2 (399,616 -&gt; 0 backing px)</text>
+                <text x="546" y="486" class="bp-text-sub" dominant-baseline="central">JS heap: 3.972 -&gt; 3.488 MiB · SVG: 42/103 -&gt; 1/0</text>
+                <text x="546" y="506" class="bp-text-sub" dominant-baseline="central">fariui 16 surfaces: 64/64 buttons preserved (-34% layout update)</text>
+                <text x="546" y="526" class="bp-text-dim" dominant-baseline="central">benchmarks/ui-memory/fari-steps.md:13-28</text>
+                <g class="bp-callout-pin" transform="translate(990,412)"><circle r="10" /><text>8</text></g>
+              </g>
+            </svg>
+          </div>
+        </div>
+
+        <div class="bp-callout-panel" aria-live="polite">
+          <span class="bp-callout-index" data-callout-out="index">01</span>
+          <div class="bp-callout-content">
+            <h4 data-callout-out="title">Click any numbered assembly on Plate 03</h4>
+            <p data-callout-out="body">Inspect lock-free PathIndex tries, ReviewPin livelock breaking, fuse-overlayfs, BuildBroker, Scriptum 1,000-agent ring, and bounded scale ceilings.</p>
+          </div>
+          <div class="bp-callout-meta">
+            <span class="bp-callout-cite" data-callout-out="cite"></span>
+            <span class="bp-callout-badge" data-callout-out="badge">NECTERE CORE</span>
+          </div>
+        </div>
+
+        <div class="bp-legend">
+          <span class="bp-legend-item"><span class="bp-legend-line nc"></span> Local Concurrency &amp; Build Routing</span>
+          <span class="bp-legend-item"><span class="bp-legend-line nx"></span> Cryptographic SoD &amp; Proof Boundaries</span>
+          <span class="bp-legend-item"><span class="bp-legend-line stamp"></span> Scale Ceilings &amp; Invariant Gates</span>
+        </div>
+
+        <div class="bp-title-block">
+          <div class="bp-tb-cell"><span class="bp-tb-k">Drawing Title</span><span class="bp-tb-v">BOUNDED SAME-REPO CONCURRENCY</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">DWG No.</span><span class="bp-tb-v">CAT-NEC-003</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Scale / Projection</span><span class="bp-tb-v">NTS · LOCK-FREE</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Rev / Sheet</span><span class="bp-tb-v">v1.25.0 · 3 OF 4</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Verification</span><span class="bp-tb-stamp">SOURCE + BENCHMARKED</span></div>
+        </div>
+      </section>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- PLATE 04 · DWG CAT-NEC-004                                            -->
+    <!-- ===================================================================== -->
+    <section id="dwg-04" class="section" aria-labelledby="dwg-04-title">
+      <div class="section-hd">
+        <div>
+          <div class="kicker">DWG CAT-NEC-004 · Federated Mesh &amp; Dynamic Work Migration</div>
+          <h2 id="dwg-04-title" class="section-title">Zero-alloc peer scoring, Reversible Annealing, and safe multi-host tapering.</h2>
+          <p class="section-lead">
+            Nectere routes work across paired Comlink v2 machines via <code>ScoreHost</code>, isolates bulk transfers on <code>DualLane</code>, dynamically cools and re-heats models without killing sessions,
+            and strictly prohibits cross-family verifier annealing and automatic remote retries after restarts.
+          </p>
+        </div>
+      </div>
+
+      <section class="bp-sheet" data-bp-id="cat-nec-004" data-bp-theme="cyanotype" aria-label="DWG CAT-NEC-004 Federated Mesh and Dynamic Migration Schematic">
+        <div class="bp-toolbar">
+          <div class="bp-toolbar-group">
+            <span class="bp-plate-tag">PLATE 04 · CAT-NEC-004</span>
+            <span class="bp-plate-title">Federated Mesh, Annealing &amp; Recovery</span>
+          </div>
+          <div class="bp-toolbar-group" data-bp-theme-controls aria-label="Blueprint style"></div>
+          <div class="bp-toolbar-group">
+            <button type="button" class="bp-btn is-active" data-bp-filter="all" aria-pressed="true">All</button>
+            <button type="button" class="bp-btn" data-bp-filter="comlink" aria-pressed="false">Comlink</button>
+            <button type="button" class="bp-btn" data-bp-filter="nectere" aria-pressed="false">Nectere</button>
+            <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="out" aria-label="Zoom out">&minus;</button>
+            <span class="bp-zoom-readout" data-bp-zoom-readout>100%</span>
+            <button type="button" class="bp-btn bp-btn-icon" data-bp-zoom="in" aria-label="Zoom in">+</button>
+            <button type="button" class="bp-btn" data-bp-zoom="reset">Reset</button>
+            <button type="button" class="bp-btn" data-bp-grid-toggle aria-pressed="true">Grid</button>
+            <button type="button" class="bp-btn" data-bp-expand aria-pressed="false">Expand</button>
+          </div>
+        </div>
+
+        <div class="bp-viewport">
+          <div class="bp-stage">
+            <svg viewBox="0 0 1040 580" role="img" aria-label="DWG CAT-NEC-004 Federated Mesh Scoring, Reversible Annealing, Mid-Task Tapering, and Restart Recovery">
+              <defs>
+                <pattern id="nec4-hatch-45" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                  <line x1="0" y1="0" x2="0" y2="8" class="bp-hatch-stroke" />
+                </pattern>
+                <pattern id="nec4-hatch-cross" width="10" height="10" patternUnits="userSpaceOnUse">
+                  <path d="M0,10 L10,0 M-2,2 L2,-2 M8,12 L12,8" class="bp-hatch-stroke" />
+                  <path d="M0,0 L10,10 M-2,8 L2,12 M8,-2 L12,2" class="bp-hatch-stroke" opacity="0.55" />
+                </pattern>
+                <pattern id="nec4-stipple" width="8" height="8" patternUnits="userSpaceOnUse">
+                  <circle cx="2" cy="2" r="0.85" class="bp-fill-dim" opacity="0.45" />
+                  <circle cx="6" cy="6" r="0.85" class="bp-fill-dim" opacity="0.45" />
+                </pattern>
+                <marker id="nec4-arrow-cl" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-cl" />
+                </marker>
+                <marker id="nec4-arrow-nc" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M1,1.5 L9,5 L1,8.5 z" class="bp-fill-nc" />
+                </marker>
+                <marker id="nec4-arrow-dim" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M1,2 L9,5 L1,8 z" class="bp-fill-dim" />
+                </marker>
+              </defs>
+
+              <rect x="14" y="14" width="1012" height="552" class="bp-frame" />
+              <rect x="22" y="22" width="996" height="536" class="bp-frame-inner" />
+              <text x="190" y="10" class="bp-text-dimension" text-anchor="middle">1</text>
+              <text x="530" y="10" class="bp-text-dimension" text-anchor="middle">2</text>
+              <text x="860" y="10" class="bp-text-dimension" text-anchor="middle">3</text>
+              <text x="8" y="120" class="bp-text-dimension" text-anchor="middle">A</text>
+              <text x="8" y="300" class="bp-text-dimension" text-anchor="middle">B</text>
+              <text x="8" y="470" class="bp-text-dimension" text-anchor="middle">C</text>
+
+              <!-- 01: ScoreHost / PickHostForTask -->
+              <g data-callout="01" data-bp-layer="nectere comlink"
+                 data-callout-title="Zero-Alloc ScoreHost / PickHostForTask &amp; Hysteresis"
+                 data-callout-body="scoreSingleCandidate evaluates host telemetry with zero heap allocations. IsHostDegraded trips when load > 1.5x cores, PSI > 25%, or swap > 2 GiB (4 GiB RAM/disk floor). Demand caps: 8/16/16 normal vs 64/64/32 HeavyCompute. Hysteresis: StickyBonus=150, SwitchMargin=150, SwitchCooldown=45s, StickyTTL=30m."
+                 data-callout-cite="internal/comlinkbridge/federation_scoring.go:134-742"
+                 data-callout-badge="NECTERE CORE">
+                <rect x="36" y="42" width="320" height="162" rx="4" class="bp-box-filled" />
+                <rect x="36" y="42" width="320" height="24" rx="4" fill="url(#nec4-hatch-45)" />
+                <line x1="36" y1="66" x2="356" y2="66" class="bp-line" />
+                <text x="48" y="54" class="bp-text-label" dominant-baseline="central">1. ZERO-ALLOC SCOREHOST</text>
+                <text x="48" y="88" class="bp-text-mono" dominant-baseline="central">scoreSingleCandidate (0 allocs)</text>
+                <text x="48" y="108" class="bp-text-sub" dominant-baseline="central">Degraded: load&gt;1.5x | PSI&gt;25% | swap&gt;2G</text>
+                <text x="48" y="128" class="bp-text-sub" dominant-baseline="central">Floor: 4 GiB · Caps: 8/16/16 (Heavy 64)</text>
+                <text x="48" y="148" class="bp-text-sub" dominant-baseline="central">StickyBonus=150 · Cooldown=45s · TTL=30m</text>
+                <text x="48" y="168" class="bp-text-sub" dominant-baseline="central">Spread=60 · Avoid=200 · VerifierFarm=+350</text>
+                <text x="48" y="188" class="bp-text-dim" dominant-baseline="central">VirtualSlotReservationTTL = 30s</text>
+                <g class="bp-callout-pin" transform="translate(342,54)"><circle r="10" /><text>1</text></g>
+              </g>
+
+              <line x1="356" y1="123" x2="382" y2="123" class="bp-wire-cl" marker-end="url(#nec4-arrow-cl)" />
+
+              <!-- 02: Placement Policies + K8s Selectors/Tolerations -->
+              <g data-callout="02" data-bp-layer="nectere"
+                 data-callout-title="4 Fari 2 Placement Policies &amp; Kubernetes Selectors/Taints"
+                 data-callout-body="Compiled via bridge_a_federation_scoring.fari: local_only, auto_resource (default), prefer_mesh (-500 local score penalty), and mesh_only (fail-closed when no online authenticated peer matches). Supports NodeSelector, PreferredNodeSelector, and Tolerations for host taints."
+                 data-callout-cite="internal/comlinkbridge/federation_scoring.go:162-205"
+                 data-callout-badge="NECTERE CORE">
+                <rect x="384" y="42" width="292" height="162" rx="4" class="bp-box-filled" />
+                <rect x="384" y="42" width="292" height="24" rx="4" fill="url(#nec4-hatch-45)" />
+                <line x1="384" y1="66" x2="676" y2="66" class="bp-line" />
+                <text x="396" y="54" class="bp-text-label" dominant-baseline="central">2. POLICIES &amp; TAINT RULES</text>
+                <text x="396" y="88" class="bp-text-mono" dominant-baseline="central">bridge_a_federation_scoring.fari</text>
+                <text x="396" y="108" class="bp-text-sub" dominant-baseline="central">local_only · auto_resource</text>
+                <text x="396" y="128" class="bp-text-sub" dominant-baseline="central">prefer_mesh (-500) · mesh_only</text>
+                <text x="396" y="148" class="bp-text-sub" dominant-baseline="central">NodeSelector (hard label filter)</text>
+                <text x="396" y="168" class="bp-text-sub" dominant-baseline="central">PreferredNodeSelector + Tolerations</text>
+                <text x="396" y="188" class="bp-text-dim" dominant-baseline="central">Fail-closed on unverified peers</text>
+                <g class="bp-callout-pin" transform="translate(662,54)"><circle r="10" /><text>2</text></g>
+              </g>
+
+              <line x1="676" y1="123" x2="702" y2="123" class="bp-wire-cl" marker-end="url(#nec4-arrow-cl)" />
+
+              <!-- 03: DualLane + 5-Plane Comlink Wire -->
+              <g data-callout="03" data-bp-layer="comlink"
+                 data-callout-title="DualLane Bulk Isolation &amp; 5-Plane Comlink Transport"
+                 data-callout-body="NECTERE_COMLINK_DUAL_LANE grants +40 host score and binds BindBulkCall (nectere-xfer-v2 CLKD\x02 32 MiB binary frames) separate from low-latency coordination calls. Comlink's exchange switch is an opaque partition-hashed relay; multipath scheduling runs inside Nectere above Comlink."
+                 data-callout-cite="internal/comlinkbridge/peer_sessions_transport.go:551-625"
+                 data-callout-badge="COMLINK BRIDGE">
+                <rect x="704" y="42" width="300" height="162" rx="4" class="bp-box-filled" />
+                <rect x="704" y="42" width="300" height="24" rx="4" fill="url(#nec4-hatch-45)" />
+                <line x1="704" y1="66" x2="1004" y2="66" class="bp-line" />
+                <text x="716" y="54" class="bp-text-label" dominant-baseline="central">3. DUALLANE &amp; 5-PLANE WIRE</text>
+                <text x="716" y="88" class="bp-text-mono" dominant-baseline="central">NECTERE_COMLINK_DUAL_LANE (+40)</text>
+                <text x="716" y="108" class="bp-text-sub" dominant-baseline="central">BindBulkCall: CLKD\x02 32 MiB xfer</text>
+                <text x="716" y="128" class="bp-text-sub" dominant-baseline="central">Plane 1: Fari v1 SayFrame (1.35-2.03x)</text>
+                <text x="716" y="148" class="bp-text-sub" dominant-baseline="central">Plane 2: Raw JSON hello/mesh/chunks</text>
+                <text x="716" y="168" class="bp-text-sub" dominant-baseline="central">Plane 4: nex_fari stream/v1 (DC v2)</text>
+                <text x="716" y="188" class="bp-text-dim" dominant-baseline="central">Opaque partition-hashed Comlink relay</text>
+                <g class="bp-callout-pin" transform="translate(990,54)"><circle r="10" /><text>3</text></g>
+              </g>
+
+              <!-- Vertical Row 1 -> Row 2 -->
+              <line x1="196" y1="204" x2="196" y2="226" class="bp-wire-nc" marker-end="url(#nec4-arrow-nc)" />
+              <line x1="530" y1="204" x2="530" y2="226" class="bp-wire-cl" marker-end="url(#nec4-arrow-cl)" />
+              <line x1="854" y1="204" x2="854" y2="226" class="bp-wire-cl" marker-end="url(#nec4-arrow-cl)" />
+
+              <!-- 04: Reversible Annealing -->
+              <g data-callout="04" data-bp-layer="nectere"
+                 data-callout-title="Reversible Annealing Thermostat (Vertical Ladder, Verifier Lock)"
+                 data-callout-body="Three modes (off, balanced, aggressive) cool models at step 12 (read-only step 6), published contract, tasks>=1, or 80k/48k context tokens. Symmetric re-heat decrements AnnealStep--, logs AnnealBlockedGen, and escalates in-place without killing the session. Hard invariant: verifiers NEVER anneal cross-family."
+                 data-callout-cite="internal/swarm/cost_escalation.go:488-653"
+                 data-callout-badge="NECTERE CORE">
+                <rect x="36" y="228" width="320" height="156" rx="4" class="bp-box-cutaway" />
+                <rect x="36" y="228" width="320" height="24" rx="4" fill="url(#nec4-hatch-cross)" />
+                <line x1="36" y1="252" x2="356" y2="252" class="bp-line" />
+                <text x="48" y="240" class="bp-text-label" dominant-baseline="central">4. REVERSIBLE ANNEALING</text>
+                <text x="48" y="274" class="bp-text-mono" dominant-baseline="central">Modes: off | balanced | aggressive</text>
+                <text x="48" y="294" class="bp-text-sub" dominant-baseline="central">Cool: step 12 (RO 6), 80k/48k ctx</text>
+                <text x="48" y="314" class="bp-text-sub" dominant-baseline="central">Re-heat: AnnealStep-- (keep session)</text>
+                <text x="48" y="336" class="bp-text-stamp" dominant-baseline="central">VERIFIERS NEVER CROSS-FAMILY</text>
+                <text x="48" y="358" class="bp-text-dim" dominant-baseline="central">policy_anneal_family.fari:44-63</text>
+                <g class="bp-callout-pin" transform="translate(342,240)"><circle r="10" /><text>4</text></g>
+              </g>
+
+              <!-- 05: Mid-Task Comlink Tapering -->
+              <g data-callout="05" data-bp-layer="comlink nectere"
+                 data-callout-title="Parent-Driven Mid-Task Comlink Tapering (comlink/mid-task-taper-v1)"
+                 data-callout-body="Protocol comlink/mid-task-taper-v1 exchanges OpTaskProgress, OpMidTaskTaper, and OpMidTaskTaperAck between parent coordinator and remote workers. Waits for safe step boundaries (<=5s grace / <=4s IDLE), checks KV-cache break-even before switching, and fails open on transport error."
+                 data-callout-cite="internal/swarm/model_taper_midtask.go:21-151"
+                 data-callout-badge="COMLINK BRIDGE">
+                <rect x="384" y="228" width="292" height="156" rx="4" class="bp-box" />
+                <rect x="384" y="228" width="292" height="24" rx="4" fill="url(#nec4-stipple)" />
+                <line x1="384" y1="252" x2="676" y2="252" class="bp-line" />
+                <text x="396" y="240" class="bp-text-label" dominant-baseline="central">5. MID-TASK COMLINK TAPER</text>
+                <text x="396" y="274" class="bp-text-mono" dominant-baseline="central">comlink/mid-task-taper-v1</text>
+                <text x="396" y="294" class="bp-text-sub" dominant-baseline="central">OpTaskProgress / Taper / Ack</text>
+                <text x="396" y="314" class="bp-text-sub" dominant-baseline="central">Safe step: &lt;=5s grace / &lt;=4s IDLE</text>
+                <text x="396" y="334" class="bp-text-sub" dominant-baseline="central">KV-cache break-even check</text>
+                <text x="396" y="356" class="bp-text-dim" dominant-baseline="central">Fails open on transport error</text>
+                <g class="bp-callout-pin" transform="translate(662,240)"><circle r="10" /><text>5</text></g>
+              </g>
+
+              <!-- 06: MultipathPacketScheduler (Opt-In) -->
+              <g data-callout="06" data-bp-layer="comlink"
+                 data-callout-title="MultipathPacketScheduler &amp; PacketRouter (Opt-In Client Mesh)"
+                 data-callout-body="Implemented in Nectere above Comlink (not inside Comlink switch): PacketRouter (DefaultMeshHopTTL=8, Byzantine quarantine) + MultipathPacketScheduler striping across K=4..8 lanes using RFC 6298 RTT, AIMD cwnd 1..64, and 3-phase stall/tail hedging. Opt-in CodeSyncModePacketMesh; Send uses cl.Say JSON."
+                 data-callout-cite="internal/comlinkbridge/packet_scheduler_dispatch.go:16-266"
+                 data-callout-badge="OPT-IN">
+                <rect x="704" y="228" width="300" height="156" rx="4" class="bp-box-dashed" />
+                <rect x="704" y="228" width="300" height="24" rx="4" fill="url(#nec4-hatch-45)" />
+                <line x1="704" y1="252" x2="1004" y2="252" class="bp-line-dashed" />
+                <text x="716" y="240" class="bp-text-label" dominant-baseline="central">6. MULTIPATH PACKET MESH (OPT-IN)</text>
+                <text x="716" y="274" class="bp-text-mono" dominant-baseline="central">K=4..8 lanes · AIMD cwnd 1..64</text>
+                <text x="716" y="294" class="bp-text-sub" dominant-baseline="central">RFC 6298 RTT · 3-phase tail hedge</text>
+                <text x="716" y="314" class="bp-text-sub" dominant-baseline="central">HopTTL=8 · Byzantine quarantine (3)</text>
+                <text x="716" y="336" class="bp-text-stamp" dominant-baseline="central">OPT-IN CODESYNC · CL.SAY JSON</text>
+                <text x="716" y="358" class="bp-text-dim" dominant-baseline="central">Above Comlink (not switch-level)</text>
+                <g class="bp-callout-pin" transform="translate(990,240)"><circle r="10" /><text>6</text></g>
+              </g>
+
+              <!-- Vertical Row 2 -> Row 3 -->
+              <line x1="196" y1="384" x2="260" y2="406" class="bp-wire-nc" marker-end="url(#nec4-arrow-nc)" />
+              <line x1="530" y1="384" x2="420" y2="406" class="bp-wire-nc" marker-end="url(#nec4-arrow-nc)" />
+              <line x1="530" y1="384" x2="640" y2="406" class="bp-wire-cl" marker-end="url(#nec4-arrow-cl)" />
+              <line x1="854" y1="384" x2="800" y2="406" class="bp-line-dashed" marker-end="url(#nec4-arrow-dim)" />
+
+              <!-- 07: Verifier Pool Autoscale -->
+              <g data-callout="07" data-bp-layer="nectere"
+                 data-callout-title="Verifier Pool Autoscaling (autoScalePoolVerifierAsync)"
+                 data-callout-body="Automatically scales pooled verifiers when the review queue reaches depth 4, guarded by a 30s cooldown and hard cap of 8 verifiers per model family. Prefers verifier_farm peers via SpreadBatch and honors AIMD throughput-pacer freeze checks."
+                 data-callout-cite="internal/swarm/lineage_dispatch.go:422-490"
+                 data-callout-badge="NECTERE CORE">
+                <rect x="36" y="408" width="470" height="136" rx="4" class="bp-box" />
+                <rect x="36" y="408" width="470" height="24" rx="4" fill="url(#nec4-stipple)" />
+                <line x1="36" y1="432" x2="506" y2="432" class="bp-line" />
+                <text x="48" y="420" class="bp-text-label" dominant-baseline="central">7. VERIFIER POOL AUTOSCALING</text>
+                <text x="48" y="454" class="bp-text-mono" dominant-baseline="central">autoScalePoolVerifierAsync · Trigger: queue &gt;= 4</text>
+                <text x="48" y="474" class="bp-text-sub" dominant-baseline="central">Cooldown: 30 s · Ceiling: max 8 verifiers per model family</text>
+                <text x="48" y="494" class="bp-text-sub" dominant-baseline="central">Prefers verifier_farm peers (+350 score) via SpreadBatch</text>
+                <text x="48" y="514" class="bp-text-dim" dominant-baseline="central">Honors throughput-pacer-daemon AIMD freeze checks</text>
+                <g class="bp-callout-pin" transform="translate(492,420)"><circle r="10" /><text>7</text></g>
+              </g>
+
+              <!-- 08: Daemon Restart Recovery -->
+              <g data-callout="08" data-bp-layer="nectere comlink"
+                 data-callout-title="Daemon Restart Recovery (Zero Auto-Retry of Remote Side Effects)"
+                 data-callout-body="ReconcileRestartedSwarms walks active non-paused swarms on startup, records deferred RecoveryRestartWake notices delivered once local conversations become idle, and NEVER automatically retries or reassigns remote Comlink tasks to prevent duplicate remote side effects."
+                 data-callout-cite="internal/swarm/restart_recovery.go:15-266"
+                 data-callout-badge="NECTERE CORE">
+                <rect x="534" y="408" width="470" height="136" rx="4" class="bp-box-accent" />
+                <rect x="534" y="408" width="470" height="24" rx="4" fill="url(#nec4-hatch-45)" />
+                <line x1="534" y1="432" x2="1004" y2="432" class="bp-line" />
+                <text x="546" y="420" class="bp-text-label" dominant-baseline="central">8. DAEMON RESTART RECOVERY</text>
+                <text x="546" y="454" class="bp-text-mono" dominant-baseline="central">ReconcileRestartedSwarms · RecoveryRestartWake on idle</text>
+                <text x="546" y="474" class="bp-text-sub" dominant-baseline="central">Skips paused, idle, held, and already-pending swarms safely</text>
+                <text x="546" y="496" class="bp-text-stamp" dominant-baseline="central">NEVER AUTO-RETRIES REMOTE COMLINK TASKS</text>
+                <text x="546" y="518" class="bp-text-dim" dominant-baseline="central">Prevents duplicate remote side effects after crash/restart</text>
+                <g class="bp-callout-pin" transform="translate(990,420)"><circle r="10" /><text>8</text></g>
+              </g>
+            </svg>
+          </div>
+        </div>
+
+        <div class="bp-callout-panel" aria-live="polite">
+          <span class="bp-callout-index" data-callout-out="index">01</span>
+          <div class="bp-callout-content">
+            <h4 data-callout-out="title">Click any numbered assembly on Plate 04</h4>
+            <p data-callout-out="body">Inspect ScoreHost zero-alloc telemetry, Reversible Annealing rules, Mid-Task Comlink Tapering, opt-in MultipathPacketScheduler, and Restart Recovery.</p>
+          </div>
+          <div class="bp-callout-meta">
+            <span class="bp-callout-cite" data-callout-out="cite"></span>
+            <span class="bp-callout-badge" data-callout-out="badge">NECTERE CORE</span>
+          </div>
+        </div>
+
+        <div class="bp-legend">
+          <span class="bp-legend-item"><span class="bp-legend-line cl"></span> Comlink Mesh &amp; DualLane Signals</span>
+          <span class="bp-legend-item"><span class="bp-legend-line nc"></span> Local Scheduler, Annealing &amp; Pool Autoscale</span>
+          <span class="bp-legend-item"><span class="bp-legend-line dashed"></span> Opt-In Packet Mesh (packet_mesh)</span>
+        </div>
+
+        <div class="bp-title-block">
+          <div class="bp-tb-cell"><span class="bp-tb-k">Drawing Title</span><span class="bp-tb-v">FEDERATED MESH &amp; MIGRATION</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">DWG No.</span><span class="bp-tb-v">CAT-NEC-004</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Scale / Projection</span><span class="bp-tb-v">NTS · MESH-A</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Rev / Sheet</span><span class="bp-tb-v">v1.25.0 · 4 OF 4</span></div>
+          <div class="bp-tb-cell"><span class="bp-tb-k">Verification</span><span class="bp-tb-stamp">SOURCE VERIFIED</span></div>
+        </div>
+      </section>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- MEASURED BENCHMARKS & REPOSITORY PARITY                               -->
+    <!-- ===================================================================== -->
+    <section id="benchmarks" class="section" aria-labelledby="bench-title">
+      <div class="section-hd">
+        <div>
+          <div class="kicker">Measured Linux amd64 Benchmarks &amp; Checked-In Trials</div>
+          <h2 id="bench-title" class="section-title">Scoped Go microbenchmarks, residency profiles, and checked-in suite runs.</h2>
+          <p class="section-lead">
+            Measured with <code>go test -mod=readonly -bench</code> on Linux <code>amd64</code> (Intel Xeon @ 2.20 GHz, 24 CPUs) alongside checked-in repository benchmark suites (<code>docs/cogitamus-planning.md</code>, <code>benchmarks/scriptum_ring/README.md</code>, <code>benchmarks/ui-memory/README.md</code>).
+          </p>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table class="eco-table">
+          <thead>
+            <tr>
+              <th>Benchmark / Subsystem</th>
+              <th>Scope</th>
+              <th class="num">Latency / Ratio</th>
+              <th class="num">Memory / Size</th>
+              <th class="num">Allocs / N</th>
+              <th>Source Citation &amp; Conditions</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="mono">BenchmarkStartInference-24</td>
+              <td><span class="badge">GO BENCH 5x</span></td>
+              <td class="num">15.95 &mu;s</td>
+              <td class="num">473 B</td>
+              <td class="num">0 allocs</td>
+              <td>Raw <code>start.f32</code> tier router (<code>internal/cogitamus/start_test.go</code>, <code>-benchtime=5x</code>)</td>
+            </tr>
+            <tr>
+              <td class="mono">BenchmarkListener-24</td>
+              <td><span class="badge">GO BENCH 5x</span></td>
+              <td class="num">10.92 &mu;s</td>
+              <td class="num">0 B</td>
+              <td class="num">0 allocs</td>
+              <td>Frozen 2,459-param <code>listener.f32</code> (<code>internal/cogitamus/listener_test.go</code>, <code>-benchtime=5x</code>)</td>
+            </tr>
+            <tr>
+              <td class="mono">BenchmarkPlan/1-24 · /0-24 · /2-24</td>
+              <td><span class="badge">GO BENCH 5x</span></td>
+              <td class="num">40.2 &mu;s &ndash; 1.71 ms</td>
+              <td class="num">3.7 &ndash; 270 KB</td>
+              <td class="num">54 &ndash; 418</td>
+              <td><code>plan.f32</code> (17.4 KB): short goal to 4 KiB max goal (<code>plan_test.go</code>, <code>-benchtime=5x</code>)</td>
+            </tr>
+            <tr>
+              <td class="mono">BenchmarkFariTaper-24</td>
+              <td><span class="badge">GO BENCH 5x</span></td>
+              <td class="num">1.68 ms</td>
+              <td class="num">38.9 KB</td>
+              <td class="num">334</td>
+              <td>Signed Fari v1 Ed25519 taper boundary (<code>listener_test.go</code>, <code>-benchtime=5x</code>)</td>
+            </tr>
+            <tr>
+              <td class="mono">BenchmarkFariGraphDecision-24</td>
+              <td><span class="badge">GO BENCH 5x</span></td>
+              <td class="num">7.73 ms</td>
+              <td class="num">372.8 KB</td>
+              <td class="num">3,458</td>
+              <td><code>graph.f32</code> (183 KB) + <code>graphpolicy/edges.fari</code> (<code>explore_test.go</code>, <code>-benchtime=5x</code>)</td>
+            </tr>
+            <tr>
+              <td class="mono">BenchmarkReaderResidency (1/12/100)</td>
+              <td><span class="badge">GO BENCH 1x</span></td>
+              <td class="num">22.0 &ndash; 315.2 ms</td>
+              <td class="num">752 B &ndash; 52.5 KB idle</td>
+              <td class="num">49 KB &ndash; 1.30 MB open</td>
+              <td>Synchronized verified <code>stream.NewV1</code> batch (<code>residency_test.go</code>, <code>-benchtime=1x</code>)</td>
+            </tr>
+            <tr>
+              <td class="mono">BenchmarkCogitamusGoalToReady-24</td>
+              <td><span class="badge">GO BENCH 10x</span></td>
+              <td class="num">60.99 ms p50</td>
+              <td class="num">72.38 ms mean</td>
+              <td class="num">90% &lt; 100 ms</td>
+              <td>Fresh SQLite DB + Ed25519 signing + <code>ReadyTasks</code> (<code>cogitamus_benchmark_test.go</code>, <code>-benchtime=10x</code>)</td>
+            </tr>
+            <tr>
+              <td class="mono">Field recorder planning trial</td>
+              <td><span class="badge">CHECKED-IN</span></td>
+              <td class="num">14.04 ms vs 2.03&ndash;11.41 s</td>
+              <td class="num">512&ndash;3,384 in tok</td>
+              <td class="num">9 launches</td>
+              <td>Initial 3-task plan median vs 1/3/5-pass Ollama (<code>docs/cogitamus-planning.md:131-139</code>)</td>
+            </tr>
+            <tr>
+              <td class="mono">Scriptum + Codex 1,000-Agent Ring</td>
+              <td><span class="badge">CHECKED-IN</span></td>
+              <td class="num">2.34 s</td>
+              <td class="num">1.81 MB proof</td>
+              <td class="num">20 procs</td>
+              <td>190 Comlink calls, 3,000 copies, 4,096 partitions (<code>benchmarks/scriptum_ring/README.md</code>)</td>
+            </tr>
+            <tr>
+              <td class="mono">Dashboard UI Memory (96 tasks / 25 swarms)</td>
+              <td><span class="badge">CHECKED-IN</span></td>
+              <td class="num">-69% DOM</td>
+              <td class="num">3.488 MiB heap</td>
+              <td class="num">0/2 occluded</td>
+              <td>Active DOM 4,397 &rarr; 1,359; SVG 42/103 &rarr; 1/0 (<code>benchmarks/ui-memory/README.md</code>)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- COMPLETE 35-TOOL MCP SURFACE                                          -->
+    <!-- ===================================================================== -->
+    <section id="mcp-tools" class="section" aria-labelledby="mcp-title">
+      <div class="section-hd">
+        <div>
+          <div class="kicker">Registered MCP Surface · internal/mcp/tools.go:625-1470</div>
+          <h2 id="mcp-title" class="section-title">All 35 <code>nex_*</code> MCP tools across Swarm, Accords, Workspace &amp; Mesh.</h2>
+          <p class="section-lead">
+            Exact tool count from <code>internal/mcp/tools.go</code>, grouped across swarm execution, Nexum Accords and board coordination, and Fari/Comlink/workspace operations.
+          </p>
+        </div>
+      </div>
+
+      <div class="grid grid-3">
+        <article class="card card-nc">
+          <h3>Swarm, Workers &amp; Tasks (10)</h3>
+          <p class="mono" style="font-size:11.5px;line-height:1.7;">
+            nex_swarm_init (:625)<br>
+            nex_swarm_status (:750)<br>
+            nex_worker_spawn (:765)<br>
+            nex_worker_manage (:770)<br>
+            nex_task_create (:804)<br>
+            nex_task_claim (:814)<br>
+            nex_work_report (:819)<br>
+            nex_witness_review (:860)<br>
+            nex_task_resolve (:865)<br>
+            nex_task_mutate (:870)
+          </p>
+        </article>
+
+        <article class="card card-nx">
+          <h3>Accords, Proofs &amp; Board (14)</h3>
+          <p class="mono" style="font-size:11.5px;line-height:1.7;">
+            nex_accord_open (:903)<br>
+            nex_accord_propose (:987)<br>
+            nex_accord_vote (:1012)<br>
+            nex_accord_resolve (:1030)<br>
+            nex_accord_attest (:1042)<br>
+            nex_accord_promote (:1199)<br>
+            nex_board_post (:1090)<br>
+            nex_board_read (:1106)<br>
+            nex_artifact_read (:1132)<br>
+            nex_wait (:1148)<br>
+            nex_blackboard_put (:1165)<br>
+            nex_blackboard_query (:1184)<br>
+            nex_proof_export (:1288)<br>
+            nex_external_effect (:1311)
+          </p>
+        </article>
+
+        <article class="card card-cl">
+          <h3>Fari, Workspace, Mesh &amp; Eval (11)</h3>
+          <p class="mono" style="font-size:11.5px;line-height:1.7;">
+            nex_codex (:1053)<br>
+            nex_fari (:1066)<br>
+            nex_workspace (:1220)<br>
+            nex_scriptum (:1269)<br>
+            nex_federation_peers (:1335)<br>
+            nex_budget_transfer (:1366)<br>
+            nex_steer (:1378)<br>
+            nex_verify_run (:1416)<br>
+            nex_swarm_join (:1432)<br>
+            nex_decision_eval (:1452)<br>
+            nex_compute (:1470)
+          </p>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer data-catena-shell="footer"></footer>
+  <script src="./ecosystem.js" defer></script>
+</body>
+</html>

@@ -7,11 +7,11 @@ html {
 }
 .site {
   color-scheme: light dark;
-  --bg: light-dark(#f8f9fc,#111318);
-  --raised: light-dark(#fff,#191d26);
-  --layer: light-dark(#f1f3f9,#212632);
-  --line: light-dark(#d7ddea,#323948);
-  --ink: light-dark(#161f36,#edf0f6);
+  --bg: light-dark(#f4f6fa,#080b13);
+  --raised: light-dark(#fff,#151820);
+  --layer: light-dark(#edf0f6,#202531);
+  --line: light-dark(#d4dce9,#2a303d);
+  --ink: light-dark(#141c2f,#e8eaed);
   --dim: light-dark(#506078,#adb8cc);
   --accent: light-dark(var(--accent-l),var(--accent-d));
   --second: light-dark(var(--second-l),var(--second-d));
@@ -180,7 +180,34 @@ header {
   color: var(--dim);
   gap: 19px;
 }
-.top .network {
+.network {
+  flex-wrap: wrap;
+  gap: 4px clamp(12px,2vw,24px);
+}
+.network a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+}
+.rail {
+  background: var(--layer);
+  border-bottom: 1px solid var(--line);
+}
+.rail nav {
+  padding-block: 5px;
+  font-size: 0.8125rem;
+  font-weight: 550;
+}
+.rail a:first-child {
+  font-weight: 700;
+  color: var(--ink);
+}
+.rail .engineering {
+  margin-left: auto;
+  color: var(--accent);
+  font-weight: 650;
+}
+.top .action {
   margin-left: auto;
 }
 .action, .small {
@@ -787,12 +814,14 @@ pre {
 #guide .notes {
   margin-top: 12px;
 }
-@media (max-width: 1240px) {
-  .top .network {
-    display: none;
+@media (max-width: 640px) {
+  .rail nav {
+    justify-content: center;
+    gap: 0 12px;
+    font-size: 0.75rem;
   }
-  .top .action {
-    margin-left: auto;
+  .rail .engineering {
+    margin-left: 0;
   }
 }
 @media (max-width: 970px) {

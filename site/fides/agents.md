@@ -4,7 +4,8 @@ Summarize what a worker has delivered, with dissent and appeals preserved, and c
 
 - Source: https://github.com/WillBeebe/nectere/blob/main/docs/FIDES.md
 - Website: https://fides.fyi/
-- Collection: https://catena.fyi (Catena, infrastructure for verifiable multi-agent cooperation)
+- Engineering: https://catena.fyi/engineering.html
+- Collection: https://catena.fyi/#collection (Catena, infrastructure for verifiable multi-agent cooperation)
 
 ## Get Fides
 

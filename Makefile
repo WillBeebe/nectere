@@ -40,6 +40,9 @@ define run-faricss
 	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -minify -o internal/mcp/assets/base.css internal/mcp/styles/base.fari; \
 	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -minify -o internal/mcp/assets/list.css internal/mcp/styles/list.fari; \
 	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o site/style.css site/style.fari; \
+	for sheet in tokens shell blueprint; do \
+		go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o "site/$$sheet.css" "site/$$sheet.fari"; \
+	done; \
 	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o site/fides/style.css site/fides/style.fari; \
 	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o site/player/player.css site/player/player.fari; \
 	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o experiments/latent-coordination/cogito/live/style.css experiments/latent-coordination/cogito/live/style.fari; \

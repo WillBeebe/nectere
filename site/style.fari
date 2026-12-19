@@ -2,28 +2,60 @@ fari 4
 export stylesheet site_style
 
 rule ":root"
-  token fb_bg = "#111318"
+  color_scheme = "dark"
+  token fb_bg = "#080b13"
+  token fb_deep = "#0b0e14"
+  token fb_code = "#070a10"
+  token fb_bar = "rgba(11, 14, 22, 0.88)"
   token fb_content = "#151820"
   token fb_card = "#191d26"
+  token fb_card_hover = "#1e232f"
   token fb_secondary = "#202531"
-  token fb_muted = "#272d3b"
+  token fb_muted = "#252b39"
   token fb_fg = "#e8eaed"
   token fb_muted_fg = "#9aa0a6"
+  token fb_dim_fg = "#6e7788"
   token fb_primary = "#4f8cff"
   token fb_primary_fg = "#ffffff"
   token fb_border = "#2a303d"
+  token line_soft = "#1f2533"
+  token line_hi = "#465066"
   token surface_bg = "var(--fb-bg)"
+  token surface_deep = "var(--fb-deep)"
   token surface_content = "var(--fb-content)"
   token surface_card = "var(--fb-card)"
+  token surface_card_hover = "var(--fb-card-hover)"
   token surface_secondary = "var(--fb-secondary)"
   token surface_muted = "var(--fb-muted)"
   token ink_fg = "var(--fb-fg)"
   token ink_secondary = "#c8cdd6"
   token ink_muted = "var(--fb-muted-fg)"
+  token ink_dim = "var(--fb-dim-fg)"
   token accent_primary = "var(--fb-primary)"
   token accent_primary_fg = "var(--fb-primary-fg)"
   token line = "var(--fb-border)"
   token line_card = "var(--fb-border)"
+  token cl = "#4f8cff"
+  token cl_soft = "rgba(79, 140, 255, 0.14)"
+  token cl_line = "rgba(79, 140, 255, 0.42)"
+  token nx = "#b6a4ff"
+  token nx_soft = "rgba(182, 164, 255, 0.14)"
+  token nx_line = "rgba(182, 164, 255, 0.42)"
+  token fr = "#f29a68"
+  token fr_soft = "rgba(242, 154, 104, 0.14)"
+  token fr_line = "rgba(242, 154, 104, 0.42)"
+  token nc = "#59d7b3"
+  token nc_soft = "rgba(89, 215, 179, 0.14)"
+  token nc_line = "rgba(89, 215, 179, 0.42)"
+  token nc_ink = "#051d17"
+  token bg_glow = "radial-gradient(ellipse 78% 420px at 50% 0%, rgba(89, 215, 179, 0.13), transparent 72%)"
+  token link_fg = "#8fd4ff"
+  token comlink_fg = "#7bb7ff"
+  token comlink_bg = "rgba(79, 140, 255, 0.12)"
+  token comlink_border = "rgba(79, 140, 255, 0.42)"
+  token chat_bar_bg = "#14171f"
+  token shadow_md = "0 8px 26px rgba(0, 0, 0, 0.38)"
+  token shadow_lg = "0 18px 48px rgba(0, 0, 0, 0.52)"
   token ok_hue = "#1e8e3e"
   token warn_hue = "#c96f0a"
   token err_hue = "#d93025"
@@ -58,13 +90,61 @@ rule ":root"
   token plasma_badge_sat = "1"
   token plasma_glow_blur = "0px"
   token plasma_glow_mix = "0%"
-  token plasma_slider_hue = "#34d399"
+  token plasma_slider_hue = "#59d7b3"
+  token radius_xs = "4px"
   token radius_sm = "6px"
-  token radius_md = "8px"
-  token radius_lg = "12px"
+  token radius_md = "10px"
+  token radius_lg = "14px"
   token radius_pill = "999px"
-  token mono = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
-  token sans = "-apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, sans-serif"
+  token mono = "ui-monospace, SFMono-Regular, \"SF Mono\", Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace"
+  token sans = "-apple-system, BlinkMacSystemFont, \"Segoe UI\", \"Inter\", system-ui, Roboto, \"Helvetica Neue\", Arial, sans-serif"
+end
+
+rule ":root[data-theme=\"light\"]"
+  color_scheme = "light"
+  token fb_bg = "#f4f6fa"
+  token fb_deep = "#edf1f7"
+  token fb_code = "#0f131c"
+  token fb_bar = "rgba(255, 255, 255, 0.92)"
+  token fb_content = "#ffffff"
+  token fb_card = "#f8f9fc"
+  token fb_card_hover = "#f0f3f9"
+  token fb_secondary = "#edf0f6"
+  token fb_muted = "#e5eaf3"
+  token fb_fg = "#141c2f"
+  token ink_secondary = "#313d54"
+  token fb_muted_fg = "#506078"
+  token fb_dim_fg = "#6b7a92"
+  token fb_primary = "#2b63cc"
+  token fb_border = "#d4dce9"
+  token line_soft = "#e5eaf3"
+  token line_hi = "#9aa7bf"
+  token cl = "#2b63cc"
+  token cl_soft = "rgba(43, 99, 204, 0.10)"
+  token cl_line = "rgba(43, 99, 204, 0.35)"
+  token nx = "#5842b8"
+  token nx_soft = "rgba(88, 66, 184, 0.10)"
+  token nx_line = "rgba(88, 66, 184, 0.35)"
+  token fr = "#b8511e"
+  token fr_soft = "rgba(184, 81, 30, 0.10)"
+  token fr_line = "rgba(184, 81, 30, 0.35)"
+  token nc = "#0a7e6b"
+  token nc_soft = "rgba(10, 126, 107, 0.10)"
+  token nc_line = "rgba(10, 126, 107, 0.35)"
+  token nc_ink = "#ffffff"
+  token bg_glow = "radial-gradient(ellipse 78% 380px at 50% 0%, rgba(10, 126, 107, 0.08), transparent 72%)"
+  token link_fg = "#1d4ed8"
+  token comlink_fg = "#1d4ed8"
+  token comlink_bg = "rgba(43, 99, 204, 0.10)"
+  token comlink_border = "rgba(43, 99, 204, 0.34)"
+  token chat_bar_bg = "#edf1f7"
+  token shadow_md = "0 8px 24px rgba(20, 28, 47, 0.08)"
+  token shadow_lg = "0 18px 44px rgba(20, 28, 47, 0.12)"
+  token ok_fg = "#156e35"
+  token warn_fg = "#92400e"
+  token err_fg = "#991b1b"
+  token sealed_fg = "#5b21b6"
+  token info_fg = "#1d4ed8"
 end
 
 rule "[data-model-tone=\"h\"]"
@@ -147,11 +227,13 @@ rule "body"
   margin = "0"
   min_height = "100vh"
   font_family = "var(--sans)"
+  font_size = "14.5px"
+  letter_spacing = "-0.011em"
   color = "var(--ink-fg)"
   background_color = "var(--surface-bg)"
-  background_image = "radial-gradient(ellipse 82% 40% at 50% 0%, color-mix(in srgb, var(--plasma-slider-hue) 9%, transparent), transparent 64%), radial-gradient(ellipse 60% 36% at 88% 30%, rgba(168, 85, 247, 0.05), transparent 65%), repeating-linear-gradient( -45deg, rgba(232, 234, 237, 0.018) 0px, rgba(232, 234, 237, 0.018) 1px, transparent 1px, transparent 11px ), linear-gradient(to right, rgba(79, 140, 255, 0.036) 1px, transparent 1px), linear-gradient(to bottom, rgba(79, 140, 255, 0.036) 1px, transparent 1px)"
-  background_size = "100% 100%, 100% 100%, 15.55px 15.55px, 48px 48px, 48px 48px"
-  line_height = "1.5"
+  background_image = "var(--bg-glow)"
+  background_repeat = "no-repeat"
+  line_height = "1.58"
   webkit_font_smoothing = "antialiased"
 end
 
@@ -184,7 +266,7 @@ rule "a"
 end
 
 rule ":focus-visible"
-  outline = "2px solid var(--accent-primary)"
+  outline = "2px solid var(--nc)"
   outline_offset = "2px"
 end
 
@@ -194,8 +276,8 @@ rule ".skip-link"
   top = "0"
   z_index = "60"
   padding = "10px 14px"
-  background = "var(--accent-primary)"
-  color = "#fff"
+  background = "var(--nc)"
+  color = "var(--nc-ink)"
   font_family = "var(--mono)"
   font_size = "12px"
   font_weight = "600"
@@ -211,41 +293,57 @@ end
 rule ".topbar"
   position = "sticky"
   top = "0"
-  z_index = "40"
-  background = "color-mix(in srgb, var(--surface-card) 88%, transparent)"
+  z_index = "80"
+  background = "var(--fb-bar)"
   backdrop_filter = "blur(12px)"
   webkit_backdrop_filter = "blur(12px)"
-  border_bottom = "1px solid var(--line-card)"
+  border_bottom = "1px solid var(--line)"
 end
 
 rule ".topbar-inner"
-  max_width = "1240px"
+  max_width = "1280px"
   margin = "0 auto"
-  padding = "9px 24px"
+  padding = "9px 22px"
   display = "flex"
   flex_wrap = "wrap"
   align_items = "center"
   justify_content = "space-between"
-  gap = "10px 16px"
+  gap = "10px 14px"
 end
 
 rule ".brand-wrap"
   display = "flex"
   flex_wrap = "wrap"
   align_items = "center"
-  gap = "12px"
+  gap = "10px"
+  flex_shrink = "0"
 end
 
 rule ".brand-mark"
   display = "inline-flex"
   align_items = "center"
-  gap = "10px"
+  gap = "9px"
   text_decoration = "none"
   color = "var(--ink-fg)"
 end
 
+rule ".eco-layer-num"
+  display = "inline-flex"
+  align_items = "center"
+  justify_content = "center"
+  padding = "2px 6px"
+  border_radius = "var(--radius-xs)"
+  border = "1px solid var(--nc-line)"
+  background = "var(--nc-soft)"
+  color = "var(--nc)"
+  font_family = "var(--mono)"
+  font_size = "10.5px"
+  font_weight = "700"
+  letter_spacing = "0.04em"
+end
+
 rule ".brand-name"
-  font_size = "16px"
+  font_size = "15px"
   font_weight = "700"
   letter_spacing = "-0.02em"
 end
@@ -253,47 +351,216 @@ end
 rule ".version-pill"
   text_decoration = "none"
   font_family = "var(--mono)"
-  font_size = "11.5px"
-  padding = "2px 9px"
-  border_radius = "var(--radius-pill)"
-  background = "var(--surface-secondary)"
+  font_size = "11px"
+  padding = "2px 7px"
+  border_radius = "var(--radius-xs)"
+  background = "var(--surface-card)"
   border = "1px solid var(--line)"
   color = "var(--ink-muted)"
+end
+
+rule ".version-pill:hover"
+  color = "var(--ink-fg)"
+  border_color = "var(--line-hi)"
+end
+
+rule ".eco-rail"
+  display = "flex"
+  align_items = "center"
+  gap = "3px"
+  overflow_x = "auto"
+  scrollbar_width = "none"
+end
+
+rule ".eco-rail-link"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "6px"
+  padding = "5px 9px"
+  border_radius = "var(--radius-sm)"
+  border = "1px solid transparent"
+  font_size = "12.5px"
+  font_weight = "500"
+  color = "var(--ink-muted)"
+  text_decoration = "none"
+  white_space = "nowrap"
+  flex_shrink = "0"
+  transition = "color 140ms ease, background-color 140ms ease, border-color 140ms ease"
+end
+
+rule ".eco-rail-link:hover"
+  color = "var(--ink-fg)"
+  background = "var(--surface-card)"
+end
+
+rule ".eco-rail-link.is-active"
+  color = "var(--ink-fg)"
+  background = "var(--surface-card)"
+  border_color = "var(--line)"
+  font_weight = "600"
+end
+
+rule ".eco-dot"
+  width = "7px"
+  height = "7px"
+  border_radius = "999px"
+  flex_shrink = "0"
+end
+
+rule ".eco-dot-catena"
+  background = "linear-gradient(135deg, var(--cl), var(--nx), var(--fr), var(--nc))"
+end
+
+rule ".eco-dot-comlink"
+  background = "var(--cl)"
+end
+
+rule ".eco-dot-nexum"
+  background = "var(--nx)"
+end
+
+rule ".eco-dot-fari"
+  background = "var(--fr)"
+end
+
+rule ".eco-dot-nectere"
+  background = "var(--nc)"
+end
+
+rule ".eco-ctrl-btn"
+  appearance = "none"
+  display = "inline-flex"
+  align_items = "center"
+  justify_content = "center"
+  gap = "5px"
+  height = "30px"
+  padding = "0 10px"
+  border_radius = "var(--radius-sm)"
+  border = "1px solid var(--line)"
+  background = "var(--surface-card)"
+  color = "var(--ink-secondary)"
+  font_family = "inherit"
+  font_size = "12px"
+  font_weight = "600"
+  text_decoration = "none"
+  white_space = "nowrap"
+  flex_shrink = "0"
+  cursor = "pointer"
+  transition = "border-color 140ms ease, color 140ms ease, background-color 140ms ease"
+end
+
+rule ".eco-ctrl-btn:hover"
+  color = "var(--ink-fg)"
+  border_color = "var(--line-hi)"
+  background = "var(--surface-card-hover)"
+end
+
+rule ".eco-ctrl-btn.is-primary"
+  border_color = "var(--nc-line)"
+  background = "var(--nc-soft)"
+  color = "var(--nc)"
+end
+
+rule ".eco-ctrl-btn.is-primary:hover"
+  background = "var(--nc)"
+  color = "var(--nc-ink)"
+  border_color = "var(--nc)"
+end
+
+rule ".topbar-subbar"
+  border_top = "1px solid var(--line-soft)"
+  background = "var(--surface-deep)"
+end
+
+rule ".topbar-subbar-in"
+  max_width = "1280px"
+  margin = "0 auto"
+  padding = "5px 22px"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "12px"
+  overflow_x = "auto"
+  scrollbar_width = "none"
+end
+
+rule ".subbar-sep"
+  display = "inline-block"
+  width = "1px"
+  height = "14px"
+  background = "var(--line)"
+  margin = "0 4px"
+  flex_shrink = "0"
+end
+
+rule ".subbar-meta"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "12px"
+  font_family = "var(--mono)"
+  font_size = "11px"
+  color = "var(--ink-dim)"
+  white_space = "nowrap"
+  flex_shrink = "0"
+end
+
+rule ".subbar-meta a"
+  color = "var(--ink-muted)"
+  text_decoration = "none"
+end
+
+rule ".subbar-meta a:hover"
+  color = "var(--nc)"
 end
 
 rule ".subtabs"
   display = "inline-flex"
   align_items = "center"
-  gap = "2px"
-  flex_wrap = "wrap"
+  gap = "3px"
+  flex_wrap = "nowrap"
 end
 
 rule ".subtab"
   appearance = "none"
-  border = "none"
+  border = "1px solid transparent"
   background = "transparent"
   color = "var(--ink-muted)"
   font_family = "inherit"
-  font_size = "12.5px"
+  font_size = "12px"
   font_weight = "550"
-  padding = "7px 11px"
-  border_bottom = "2px solid transparent"
+  padding = "4px 10px"
+  border_radius = "var(--radius-xs)"
   cursor = "pointer"
   display = "inline-flex"
   align_items = "center"
   gap = "5px"
   text_decoration = "none"
   white_space = "nowrap"
-  transition = "color 120ms ease, border-color 120ms ease"
+  flex_shrink = "0"
+  transition = "color 120ms ease, background-color 120ms ease, border-color 120ms ease"
 end
 
 rule ".subtab:hover"
   color = "var(--ink-fg)"
+  background = "var(--surface-card)"
 end
 
 rule ".subtab.active"
+  color = "var(--nc)"
+  background = "var(--nc-soft)"
+  border_color = "var(--nc-line)"
+end
+
+rule ".subtab.subtab-eng"
   color = "var(--ink-fg)"
-  border_bottom_color = "var(--accent-primary)"
+  border_color = "var(--line)"
+  background = "var(--surface-card)"
+end
+
+rule ".subtab.subtab-eng:hover"
+  color = "var(--nc)"
+  border_color = "var(--nc-line)"
+  background = "var(--nc-soft)"
 end
 
 rule ".count-tag"
@@ -407,21 +674,195 @@ rule ".triad-current"
 end
 
 rule ".container"
-  max_width = "1240px"
+  max_width = "1280px"
   margin = "0 auto"
-  padding = "0 24px"
+  padding = "0 22px"
 end
 
 rule "main.container"
-  padding_top = "26px"
+  padding_top = "28px"
   padding_bottom = "64px"
   display = "flex"
   flex_direction = "column"
   gap = "52px"
 end
 
+rule ".hero-band"
+  position = "relative"
+  padding = "26px 28px 26px"
+  border_radius = "var(--radius-lg)"
+  border = "1px solid var(--line)"
+  background_color = "var(--surface-content)"
+  background_image = "radial-gradient(ellipse 65% 90% at 92% 10%, var(--nc-soft), transparent 68%)"
+  box_shadow = "var(--shadow-md)"
+  display = "flex"
+  flex_direction = "column"
+  gap = "20px"
+end
+
+rule ".hero-badges"
+  display = "flex"
+  flex_wrap = "wrap"
+  align_items = "center"
+  gap = "6px"
+  margin_top = "12px"
+end
+
+rule ".hero-badge"
+  display = "inline-flex"
+  align_items = "center"
+  padding = "2px 8px"
+  border_radius = "var(--radius-xs)"
+  border = "1px solid var(--line)"
+  background = "var(--surface-secondary)"
+  color = "var(--ink-secondary)"
+  font_family = "var(--mono)"
+  font_size = "10.5px"
+  font_weight = "650"
+  letter_spacing = "0.04em"
+  text_transform = "uppercase"
+end
+
+rule ".hero-badge-nc"
+  color = "var(--nc)"
+  background = "var(--nc-soft)"
+  border_color = "var(--nc-line)"
+end
+
+rule ".hero-badge-nx"
+  color = "var(--nx)"
+  background = "var(--nx-soft)"
+  border_color = "var(--nx-line)"
+end
+
+rule ".hero-badge-fr"
+  color = "var(--fr)"
+  background = "var(--fr-soft)"
+  border_color = "var(--fr-line)"
+end
+
+rule ".kpi-strip"
+  display = "grid"
+  grid_template_columns = "repeat(4, minmax(0, 1fr))"
+  gap = "12px"
+  padding_top = "16px"
+  border_top = "1px solid var(--line-soft)"
+end
+
+rule ".kpi"
+  padding = "12px 14px"
+  border_radius = "var(--radius-md)"
+  border = "1px solid var(--line)"
+  background = "var(--surface-card)"
+  display = "flex"
+  flex_direction = "column"
+  gap = "3px"
+  text_decoration = "none"
+  transition = "border-color 140ms ease, background-color 140ms ease"
+end
+
+rule "a.kpi:hover"
+  border_color = "var(--nc-line)"
+  background = "var(--surface-card-hover)"
+end
+
+rule ".kpi-val"
+  font_family = "var(--mono)"
+  font_size = "1.22rem"
+  font_weight = "700"
+  letter_spacing = "-0.03em"
+  color = "var(--ink-fg)"
+  font_variant_numeric = "tabular-nums"
+end
+
+rule ".kpi-label"
+  font_size = "11.5px"
+  font_weight = "600"
+  color = "var(--ink-secondary)"
+end
+
+rule ".kpi-sub"
+  font_family = "var(--mono)"
+  font_size = "10.5px"
+  color = "var(--ink-muted)"
+end
+
+rule ".bp-bridge-grid"
+  display = "grid"
+  grid_template_columns = "repeat(4, minmax(0, 1fr))"
+  gap = "14px"
+end
+
+rule ".bp-bridge-card"
+  display = "flex"
+  flex_direction = "column"
+  gap = "8px"
+  padding = "16px 18px"
+  border_radius = "var(--radius-md)"
+  border = "1px solid var(--line)"
+  background = "var(--surface-card)"
+  text_decoration = "none"
+  transition = "border-color 160ms ease, background-color 160ms ease, transform 140ms ease"
+end
+
+rule ".bp-bridge-card:hover"
+  border_color = "var(--line-hi)"
+  background = "var(--surface-card-hover)"
+  transform = "translateY(-1px)"
+end
+
+rule ".bp-card-fr"
+  border_top = "2px solid var(--fr)"
+end
+
+rule ".bp-card-nx"
+  border_top = "2px solid var(--nx)"
+end
+
+rule ".bp-card-nc"
+  border_top = "2px solid var(--nc)"
+end
+
+rule ".bp-card-cl"
+  border_top = "2px solid var(--cl)"
+end
+
+rule ".bp-bridge-dwg"
+  font_family = "var(--mono)"
+  font_size = "10.5px"
+  font_weight = "700"
+  letter_spacing = "0.06em"
+  text_transform = "uppercase"
+  color = "var(--nc)"
+end
+
+rule ".bp-bridge-title"
+  font_size = "14.5px"
+  font_weight = "650"
+  letter_spacing = "-0.015em"
+  color = "var(--ink-fg)"
+  margin = "0"
+end
+
+rule ".bp-bridge-desc"
+  margin = "0"
+  font_size = "12.8px"
+  line_height = "1.52"
+  color = "var(--ink-muted)"
+end
+
+rule ".bp-bridge-cta"
+  margin_top = "auto"
+  padding_top = "8px"
+  border_top = "1px solid var(--line-soft)"
+  font_family = "var(--mono)"
+  font_size = "11px"
+  font_weight = "600"
+  color = "var(--link-fg)"
+end
+
 rule ".section"
-  scroll_margin_top = "calc(var(--topbar-height, 60px) + 16px)"
+  scroll_margin_top = "calc(var(--topbar-height, 96px) + 16px)"
   display = "flex"
   flex_direction = "column"
   gap = "18px"
@@ -442,11 +883,11 @@ end
 
 rule ".kicker"
   font_family = "var(--mono)"
-  font_size = "11.5px"
+  font_size = "11px"
   letter_spacing = "0.08em"
   text_transform = "uppercase"
-  color = "var(--info-fg)"
-  font_weight = "600"
+  color = "var(--nc)"
+  font_weight = "650"
   display = "flex"
   flex_wrap = "wrap"
   align_items = "center"
@@ -464,24 +905,24 @@ end
 
 rule ".section h1"
   margin = "8px 0 10px"
-  font_size = "clamp(1.75rem, 3.2vw, 2.5rem)"
+  font_size = "clamp(1.95rem, 3.6vw, 2.85rem)"
   font_weight = "700"
-  letter_spacing = "-0.025em"
-  line_height = "1.14"
-  max_width = "26ch"
+  letter_spacing = "-0.032em"
+  line_height = "1.1"
+  max_width = "24ch"
 end
 
 rule ".section h2"
   margin = "7px 0 8px"
   font_size = "clamp(1.38rem, 2.3vw, 1.85rem)"
   font_weight = "680"
-  letter_spacing = "-0.02em"
+  letter_spacing = "-0.025em"
   line_height = "1.2"
 end
 
 rule ".lead"
   margin = "0"
-  font_size = "14.5px"
+  font_size = "15px"
   color = "var(--ink-secondary)"
   line_height = "1.62"
   max_width = "68ch"
@@ -489,7 +930,7 @@ end
 
 rule ".lead a, .install-steps a"
   text_underline_offset = "3px"
-  color = "#99c3ff"
+  color = "var(--link-fg)"
 end
 
 rule ".lead strong"
@@ -510,37 +951,37 @@ rule ".hero-actions"
   display = "flex"
   flex_wrap = "wrap"
   align_items = "center"
-  gap = "8px"
+  gap = "9px"
 end
 
 rule ".cta-primary"
   display = "inline-flex"
   align_items = "center"
   gap = "7px"
-  min_height = "36px"
-  padding = "0 15px"
+  min_height = "38px"
+  padding = "0 16px"
   border_radius = "var(--radius-sm)"
-  background = "var(--accent-primary)"
-  color = "#ffffff"
+  background = "var(--nc)"
+  color = "var(--nc-ink)"
   font_size = "13px"
-  font_weight = "600"
+  font_weight = "650"
   text_decoration = "none"
-  border = "1px solid transparent"
-  transition = "background-color 140ms ease"
+  border = "1px solid var(--nc)"
+  transition = "filter 140ms ease, background-color 140ms ease"
 end
 
 rule ".cta-primary:hover"
-  background = "color-mix(in srgb, var(--accent-primary) 86%, #ffffff)"
+  filter = "brightness(1.07)"
 end
 
 rule ".cta-secondary"
   display = "inline-flex"
   align_items = "center"
   gap = "7px"
-  min_height = "36px"
-  padding = "0 13px"
+  min_height = "38px"
+  padding = "0 14px"
   border_radius = "var(--radius-sm)"
-  background = "var(--surface-secondary)"
+  background = "var(--surface-card)"
   color = "var(--ink-fg)"
   font_family = "var(--mono)"
   font_size = "12px"
@@ -551,8 +992,8 @@ rule ".cta-secondary"
 end
 
 rule ".cta-secondary:hover"
-  background = "var(--surface-muted)"
-  border_color = "color-mix(in srgb, var(--ink-fg) 26%, var(--line))"
+  background = "var(--surface-card-hover)"
+  border_color = "var(--line-hi)"
 end
 
 rule ".prefs-dock"
@@ -742,9 +1183,9 @@ rule ".comlink-link"
   min_height = "30px"
   padding = "0 11px"
   border_radius = "var(--radius-sm)"
-  border = "1px solid rgba(44, 240, 255, 0.38)"
-  background = "rgba(44, 240, 255, 0.08)"
-  color = "#2cf0ff"
+  border = "1px solid var(--comlink-border)"
+  background = "var(--comlink-bg)"
+  color = "var(--comlink-fg)"
   font_family = "var(--mono)"
   font_size = "12px"
   font_weight = "600"
@@ -752,7 +1193,7 @@ rule ".comlink-link"
 end
 
 rule ".comlink-link:hover"
-  background = "rgba(44, 240, 255, 0.16)"
+  background = "color-mix(in srgb, var(--cl) 22%, transparent)"
 end
 
 rule ".surface"
@@ -1338,6 +1779,23 @@ end
 
 rule ".graph-surface[data-living-grid]:not([data-living-grid=\"off\"])"
   background_image = "none"
+  background_color = "#0d111a"
+  token surface_card = "#191d26"
+  token surface_content = "#151820"
+  token surface_secondary = "#202531"
+  token ink_fg = "#e8eaed"
+  token ink_muted = "#9aa0a6"
+  token line = "#2a303d"
+  token line_card = "#2a303d"
+  token info_fg = "#9ac3ff"
+  token info_tint = "rgba(79, 140, 255, 0.14)"
+  token info_border = "rgba(79, 140, 255, 0.44)"
+  token ok_fg = "#8be2a8"
+  token warn_fg = "#fcd07a"
+  token sealed_tint = "rgba(124, 58, 237, 0.16)"
+  token sealed_border = "rgba(124, 58, 237, 0.48)"
+  token superseded_tint = "rgba(75, 138, 142, 0.12)"
+  token superseded_border = "rgba(75, 138, 142, 0.42)"
 end
 
 rule ".graph-surface[data-living-grid]:not([data-living-grid=\"off\"]) .g-node .node-bg"
@@ -1623,8 +2081,8 @@ rule ".fari-modes .seg-btn"
 end
 
 rule ".fari-demo"
-  token fari_link = "#66e3c5"
-  token fari_tint = "rgba(49, 210, 174, 0.07)"
+  token fari_link = "var(--nc)"
+  token fari_tint = "var(--nc-soft)"
   display = "grid"
   grid_template_columns = "minmax(0, 1fr) minmax(0, 1fr)"
   border = "1px solid var(--line-card)"
@@ -1633,8 +2091,8 @@ rule ".fari-demo"
 end
 
 rule ".fari-demo[data-mode=\"remote\"]"
-  token fari_link = "#9ac9ff"
-  token fari_tint = "rgba(79, 140, 255, 0.1)"
+  token fari_link = "var(--cl)"
+  token fari_tint = "var(--cl-soft)"
 end
 
 rule ".fari-transport"
@@ -1765,7 +2223,7 @@ rule ".fari-turns [aria-pressed=\"true\"] :is(.fari-step, .fari-kind)"
 end
 
 rule ".fari-listen, .fari-links a, .fari-details a"
-  color = "#9ac9ff"
+  color = "var(--link-fg)"
   font_weight = "600"
   text_decoration = "none"
 end
@@ -1793,7 +2251,7 @@ rule ".fari-inspector pre"
   padding = "14px"
   border = "1px solid var(--line)"
   border_radius = "var(--radius-md)"
-  background = "#0d1016"
+  background = "var(--fb-code)"
   white_space = "pre-wrap"
   overflow_wrap = "anywhere"
   line_height = "1.6"
@@ -1904,7 +2362,7 @@ rule ".install-box"
   margin = "6px 0 4px"
   gap = "10px"
   padding = "10px 12px"
-  background = "#0d1016"
+  background = "var(--fb-code)"
   border = "1px solid var(--line)"
   border_radius = "var(--radius-md)"
   overflow_x = "auto"
@@ -1969,7 +2427,7 @@ rule ".ag-chat-bar"
   justify_content = "space-between"
   gap = "10px"
   padding = "10px 14px"
-  background = "#14171f"
+  background = "var(--chat-bar-bg)"
   border_bottom = "1px solid var(--line)"
 end
 
@@ -2184,8 +2642,8 @@ end
 
 rule ".footer"
   border_top = "1px solid var(--line)"
-  background = "color-mix(in srgb, var(--surface-card) 72%, transparent)"
-  padding = "20px 0 32px"
+  background = "var(--surface-deep)"
+  padding = "22px 0 28px"
   font_family = "var(--mono)"
   font_size = "12px"
   color = "var(--ink-muted)"
@@ -2193,17 +2651,31 @@ end
 
 rule ".footer-inner"
   display = "flex"
+  flex_direction = "column"
+  gap = "12px"
+end
+
+rule ".footer-row"
+  display = "flex"
   flex_wrap = "wrap"
   align_items = "center"
   justify_content = "space-between"
   gap = "12px 20px"
 end
 
+rule ".footer-disclaimer"
+  margin = "0"
+  padding_top = "10px"
+  border_top = "1px solid var(--line-soft)"
+  font_size = "11px"
+  color = "var(--ink-muted)"
+end
+
 rule ".footer-links"
   display = "flex"
   flex_wrap = "wrap"
   align_items = "center"
-  gap = "14px"
+  gap = "10px 16px"
 end
 
 rule ".footer a"
@@ -2222,11 +2694,8 @@ media "(max-width: 1199px)"
 end
 
 media "(max-width: 960px)"
-  rule ".topbar-right"
-    display = "none"
-  end
-  rule ".brand-wrap"
-    width = "100%"
+  rule ".kpi-strip, .bp-bridge-grid"
+    grid_template_columns = "repeat(2, minmax(0, 1fr))"
   end
   rule ".grid-12, .grid-2, .grid-3"
     grid_template_columns = "1fr"
@@ -2237,6 +2706,25 @@ media "(max-width: 960px)"
 end
 
 media "(max-width: 760px)"
+  rule ".topbar-inner"
+    padding = "8px 14px"
+    gap = "8px"
+  end
+  rule ".eco-rail"
+    order = "3"
+    width = "100%"
+    border_top = "1px solid var(--line-soft)"
+    padding_top = "7px"
+  end
+  rule ".topbar-subbar-in"
+    padding = "5px 14px"
+  end
+  rule ".subbar-meta"
+    display = "none"
+  end
+  rule ".hero-band"
+    padding = "20px 18px"
+  end
   rule ".fari-demo, .fari-transport, .fari-details"
     grid_template_columns = "minmax(0, 1fr)"
   end
@@ -2268,18 +2756,10 @@ media "(max-width: 760px)"
 end
 
 media "(max-width: 640px)"
-  rule ".brand-wrap"
-    gap = "5px 10px"
+  rule ".kpi-strip, .bp-bridge-grid"
+    grid_template_columns = "1fr"
   end
-  rule ".brand-wrap .subtabs"
-    width = "100%"
-    justify_content = "space-between"
-  end
-  rule ".brand-wrap .subtab"
-    padding = "7px 5px"
-    justify_content = "center"
-  end
-  rule ".topbar-inner, .container"
+  rule ".container"
     padding_left = "14px"
     padding_right = "14px"
   end
@@ -2289,10 +2769,6 @@ media "(max-width: 640px)"
 end
 
 media "(max-width: 430px)"
-  rule ".brand-wrap .subtabs"
-    display = "grid"
-    grid_template_columns = "repeat(3, minmax(0, 1fr))"
-  end
   rule ".fari-step, .fari-kind, .fari-author, .fari-end b"
     font_size = "11px"
   end

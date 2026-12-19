@@ -11,11 +11,11 @@ end
 
 rule ".site"
   color_scheme = "light dark"
-  token bg = "light-dark(#f8f9fc,#111318)"
-  token raised = "light-dark(#fff,#191d26)"
-  token layer = "light-dark(#f1f3f9,#212632)"
-  token line = "light-dark(#d7ddea,#323948)"
-  token ink = "light-dark(#161f36,#edf0f6)"
+  token bg = "light-dark(#f4f6fa,#080b13)"
+  token raised = "light-dark(#fff,#151820)"
+  token layer = "light-dark(#edf0f6,#202531)"
+  token line = "light-dark(#d4dce9,#2a303d)"
+  token ink = "light-dark(#141c2f,#e8eaed)"
   token dim = "light-dark(#506078,#adb8cc)"
   token accent = "light-dark(var(--accent-l),var(--accent-d))"
   token second = "light-dark(var(--second-l),var(--second-d))"
@@ -218,7 +218,40 @@ rule ".network, footer"
   gap = "19px"
 end
 
-rule ".top .network"
+rule ".network"
+  flex_wrap = "wrap"
+  gap = "4px clamp(12px,2vw,24px)"
+end
+
+rule ".network a"
+  display = "inline-flex"
+  align_items = "center"
+  min_height = "32px"
+end
+
+rule ".rail"
+  background = "var(--layer)"
+  border_bottom = "1px solid var(--line)"
+end
+
+rule ".rail nav"
+  padding_block = "5px"
+  font_size = "0.8125rem"
+  font_weight = "550"
+end
+
+rule ".rail a:first-child"
+  font_weight = "700"
+  color = "var(--ink)"
+end
+
+rule ".rail .engineering"
+  margin_left = "auto"
+  color = "var(--accent)"
+  font_weight = "650"
+end
+
+rule ".top .action"
   margin_left = "auto"
 end
 
@@ -948,12 +981,14 @@ rule "#guide .notes"
   margin_top = "12px"
 end
 
-media "(max-width: 1240px)"
-  rule ".top .network"
-    display = "none"
+media "(max-width: 640px)"
+  rule ".rail nav"
+    justify_content = "center"
+    gap = "0 12px"
+    font_size = "0.75rem"
   end
-  rule ".top .action"
-    margin_left = "auto"
+  rule ".rail .engineering"
+    margin_left = "0"
   end
 end
 

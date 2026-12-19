@@ -1,11 +1,12 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark light" />
   <title>Nectere — Coordinate coding agents with Fari</title>
   <meta name="description" content="Plan work on a live graph, coordinate coding agents with signed Fari messages, and verify their results on one machine or across paired hosts." />
-  <meta name="theme-color" content="#111318" />
+  <meta name="theme-color" id="theme-color-meta" content="#080b13" />
   <link rel="canonical" href="https://nectere.fyi/" />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://nectere.fyi/" />
@@ -63,18 +64,19 @@
             <circle cx="25" cy="39" r="2.3" fill="#f3e8ff" stroke="#a855f7" stroke-width="1.15"/>
             <circle cx="39" cy="39" r="2.3" fill="#f0fdf4" stroke="#34d399" stroke-width="1.15"/>
           </svg>
+          <span class="eco-layer-num">04</span>
           <span class="brand-name">nectere</span>
         </a>
         <a class="version-pill" href="https://github.com/WillBeebe/nectere/blob/main/plugin.json" title="Nectere source version">{{SOURCE_VERSION}}</a>
-        <nav class="subtabs" aria-label="Page sections">
-          <a class="subtab active" data-nav-sec="graphs" href="#graphs">Graphs</a>
-          <a class="subtab" data-nav-sec="fari" href="#fari">Fari</a>
-          <a class="subtab" data-nav-sec="workspace" href="#workspace">Workspace</a>
-          <a class="subtab" data-nav-sec="mesh" href="#mesh">Mesh</a>
-          <a class="subtab" data-nav-sec="coordination" href="#coordination">Board</a>
-          <a class="subtab" data-nav-sec="install" href="#install">Install</a>
-        </nav>
       </div>
+
+      <nav class="eco-rail" aria-label="Catena ecosystem">
+        <a class="eco-rail-link" href="https://catena.fyi/" target="_blank" rel="noopener noreferrer"><span class="eco-dot eco-dot-catena" aria-hidden="true"></span><span>Catena</span></a>
+        <a class="eco-rail-link" href="https://comlink.fyi/" target="_blank" rel="noopener noreferrer"><span class="eco-dot eco-dot-comlink" aria-hidden="true"></span><span>Comlink</span></a>
+        <a class="eco-rail-link" href="https://nexum.fyi/" target="_blank" rel="noopener noreferrer"><span class="eco-dot eco-dot-nexum" aria-hidden="true"></span><span>Nexum</span></a>
+        <a class="eco-rail-link" href="https://fari.fyi/" target="_blank" rel="noopener noreferrer"><span class="eco-dot eco-dot-fari" aria-hidden="true"></span><span>Fari</span></a>
+        <a class="eco-rail-link is-active" href="#main" aria-current="page"><span class="eco-dot eco-dot-nectere" aria-hidden="true"></span><span>Nectere</span></a>
+      </nav>
 
       <div class="topbar-right">
         <a class="freshness-btn tnum" href="#mesh" title="Mode A Mesh status">
@@ -82,13 +84,30 @@
           <span id="top-fresh-lbl">Live</span>
           <span id="top-mesh-hosts" class="mesh-badge-inline">3 hosts</span>
         </a>
-        <nav class="triad-nav" aria-label="ContainerLabs products">
-          <a href="https://nexum.fyi/" target="_blank" rel="noopener noreferrer">Nexum ↗</a>
-          <span class="triad-current" aria-current="page">Nectere</span>
-          <a href="https://comlink.fyi/" target="_blank" rel="noopener noreferrer">Comlink ↗</a>
-          <a href="https://fari.fyi/" target="_blank" rel="noopener noreferrer">Fari ↗</a>
-          <a href="https://github.com/WillBeebe/nectere" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+        <a class="eco-ctrl-btn is-primary" href="./engineering.html">Engineering</a>
+        <button type="button" class="eco-ctrl-btn" data-eco-theme-toggle aria-pressed="false" title="Toggle light and dark theme">Light theme</button>
+        <a class="eco-ctrl-btn" href="https://github.com/WillBeebe/nectere" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+      </div>
+    </div>
+    <div class="topbar-subbar">
+      <div class="topbar-subbar-in">
+        <nav class="subtabs" aria-label="Page sections">
+          <a class="subtab active" data-nav-sec="graphs" href="#graphs">Graphs</a>
+          <a class="subtab" data-nav-sec="fari" href="#fari">Fari</a>
+          <a class="subtab" data-nav-sec="workspace" href="#workspace">Workspace</a>
+          <a class="subtab" data-nav-sec="mesh" href="#mesh">Mesh</a>
+          <a class="subtab" data-nav-sec="coordination" href="#coordination">Board</a>
+          <a class="subtab" data-nav-sec="install" href="#install">Install</a>
+          <span class="subbar-sep" aria-hidden="true"></span>
+          <a class="subtab" href="./engineering.html">Engineering ↗</a>
+          <a class="subtab" href="./player/index.html">Sound Player</a>
         </nav>
+        <div class="subbar-meta">
+          <span>9 .f32 tables</span>
+          <span>35 nex_* tools</span>
+          <span>43 agents</span>
+          <a href="./agents.md">agents.md</a>
+        </div>
       </div>
     </div>
   </header>
@@ -98,22 +117,54 @@
     <!-- 01 · LIVE DYNAMIC GRAPHS & DAG SURGERY                              -->
     <!-- =================================================================== -->
     <section id="graphs" class="section" aria-labelledby="hero-title">
-      <div class="section-head">
-        <div class="section-head-copy">
-          <div class="kicker">
-            <span>01 · LIVE DYNAMIC GRAPHS &amp; DAG SURGERY</span>
-            <span class="kicker-sep">/</span>
-            <span class="kicker-sub">SPLIT · REWIRE · HOLD · CANCEL MID-FLIGHT (nex_task_mutate)</span>
+      <div class="hero-band">
+        <div class="section-head">
+          <div class="section-head-copy">
+            <div class="kicker">
+              <span>01 · LIVE DYNAMIC GRAPHS &amp; DAG SURGERY</span>
+              <span class="kicker-sep">/</span>
+              <span class="kicker-sub">SPLIT · REWIRE · HOLD · CANCEL MID-FLIGHT (nex_task_mutate)</span>
+            </div>
+            <h1 id="hero-title">Run a team of coding agents on a live task graph.</h1>
+            <p class="lead">
+              Assign work in parallel, see who’s editing each file, and change the plan as you go.
+              Nectere uses <a href="#fari">Fari</a> to coordinate signed handoffs on one machine or across paired hosts.
+            </p>
+            <div class="hero-badges">
+              <span class="hero-badge hero-badge-nc">Layer 04 · Runtime</span>
+              <span class="hero-badge hero-badge-fr">Signed Fari Streams</span>
+              <span class="hero-badge hero-badge-nx">Nexum Leases &amp; Accords</span>
+              <span class="hero-badge">Go Core · Apache-2.0</span>
+            </div>
           </div>
-          <h1 id="hero-title">Run a team of coding agents on a live task graph.</h1>
-          <p class="lead">
-            Assign work in parallel, see who’s editing each file, and change the plan as you go.
-            Nectere uses <a href="#fari">Fari</a> to coordinate signed handoffs on one machine or across paired hosts.
-          </p>
+          <div class="hero-actions">
+            <a class="cta-primary" href="#install">Install Nectere ↓</a>
+            <a class="cta-secondary" href="#fari">Try a Fari exchange ↓</a>
+            <a class="cta-secondary" href="./engineering.html">Engineering blueprints →</a>
+          </div>
         </div>
-        <div class="hero-actions">
-          <a class="cta-primary" href="#install">Install Nectere ↓</a>
-          <a class="cta-secondary" href="#fari">Try a Fari exchange ↓</a>
+
+        <div class="kpi-strip" role="list" aria-label="Verified Nectere engineering metrics">
+          <a class="kpi" role="listitem" href="./engineering.html#mcp-tools">
+            <span class="kpi-val">35</span>
+            <span class="kpi-label">nex_* MCP tools</span>
+            <span class="kpi-sub">Registered in internal/mcp/tools.go</span>
+          </a>
+          <a class="kpi" role="listitem" href="./engineering.html#dwg-04">
+            <span class="kpi-val">43</span>
+            <span class="kpi-label">Agent archetypes</span>
+            <span class="kpi-sub">Defined across agents/*.md roles</span>
+          </a>
+          <a class="kpi" role="listitem" href="./engineering.html#dwg-01">
+            <span class="kpi-val">9</span>
+            <span class="kpi-label">Cogitamus .f32 tables</span>
+            <span class="kpi-sub">14.04 ms vs 2.03–11.41 s LLM (9 trials)</span>
+          </a>
+          <a class="kpi" role="listitem" href="./engineering.html#dwg-02">
+            <span class="kpi-val">1.35x–2.03x</span>
+            <span class="kpi-label">Fari wire ratio</span>
+            <span class="kpi-sub">Plane 1 coordination.Encode vs JSON</span>
+          </a>
         </div>
       </div>
 
@@ -443,6 +494,56 @@
     </section>
 
     <!-- =================================================================== -->
+    <!-- ARCHITECTURE & ENGINEERING BLUEPRINTS                               -->
+    <!-- =================================================================== -->
+    <section id="blueprints" class="section" aria-labelledby="blueprints-title">
+      <div class="section-head">
+        <div class="section-head-copy">
+          <div class="kicker">
+            <span>ARCHITECTURE · 4 INTERACTIVE PLATES</span>
+            <span class="kicker-sep">/</span>
+            <span class="kicker-sub">ENGINEERING SPECIFICATION &amp; BENCHMARKS</span>
+          </div>
+          <h2 id="blueprints-title">Inspect how scheduling, proofs, and recovery compose.</h2>
+          <p class="lead">
+            Four pan-and-zoom architectural drawings document Nectere’s Cogitamus table lookup, Two-Plane Fari bridge,
+            witness and Fides policy verification, and cross-host recovery rings.
+          </p>
+        </div>
+        <div class="hero-actions">
+          <a class="cta-primary" href="./engineering.html">Open engineering blueprints →</a>
+        </div>
+      </div>
+
+      <div class="bp-bridge-grid">
+        <a class="bp-bridge-card bp-card-fr" href="./engineering.html#dwg-01">
+          <span class="bp-bridge-dwg">CAT-NEC-001 · PLANNING</span>
+          <h3 class="bp-bridge-title">Cogitamus &amp; DAG Surgery</h3>
+          <p class="bp-bridge-desc">9 quantized binary .f32 tables propose read-only DAGs before live mutation via nex_task_mutate.</p>
+          <span class="bp-bridge-cta">Open Plate 01 →</span>
+        </a>
+        <a class="bp-bridge-card bp-card-nc" href="./engineering.html#dwg-02">
+          <span class="bp-bridge-dwg">CAT-NEC-002 · TWO-PLANE</span>
+          <h3 class="bp-bridge-title">Board &amp; Fari Streams</h3>
+          <p class="bp-bridge-desc">Append-only Two-Plane coordination events paired with encrypted pairwise fari/stream/v1 dialogues.</p>
+          <span class="bp-bridge-cta">Open Plate 02 →</span>
+        </a>
+        <a class="bp-bridge-card bp-card-nx" href="./engineering.html#dwg-03">
+          <span class="bp-bridge-dwg">CAT-NEC-003 · VERIFICATION</span>
+          <h3 class="bp-bridge-title">Witnesses, Fides &amp; Accords</h3>
+          <p class="bp-bridge-desc">SHA-256 ArtifactStore proofs, Fides policy gates, Scriptum path leases, and Paillier ballots.</p>
+          <span class="bp-bridge-cta">Open Plate 03 →</span>
+        </a>
+        <a class="bp-bridge-card bp-card-cl" href="./engineering.html#dwg-04">
+          <span class="bp-bridge-dwg">CAT-NEC-004 · RECOVERY</span>
+          <h3 class="bp-bridge-title">Comlink Mesh &amp; Crash Rings</h3>
+          <p class="bp-bridge-desc">Mode A host federation, Scriptum WAL recovery rings, and cross-host capability checks.</p>
+          <span class="bp-bridge-cta">Open Plate 04 →</span>
+        </a>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
     <!-- 06 · INSTALL NECTERE · INLINE CHAT CARD                         -->
     <!-- =================================================================== -->
     <section id="install" class="section" aria-labelledby="install-title">
@@ -566,22 +667,31 @@ tar -xzf "$archive" -C ~/.gemini/config/plugins</code>
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-        <img src="./logo.svg" width="22" height="22" alt="" aria-hidden="true" style="display:block;border-radius:5px" />
-        <span>
-          <strong style="color:var(--ink-fg)">Nectere</strong> · Signed coordination with <a href="#fari">Fari</a>
-        </span>
+      <div class="footer-row">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <img src="./logo.svg" width="22" height="22" alt="" aria-hidden="true" style="display:block;border-radius:5px" />
+          <span>
+            <strong style="color:var(--ink-fg)">Nectere</strong> · Layer 04 · Signed swarm coordination with <a href="#fari">Fari</a>
+          </span>
+        </div>
+        <div class="footer-links">
+          <a href="https://catena.fyi/" target="_blank" rel="noopener noreferrer">Catena ↗</a>
+          <a href="https://comlink.fyi/" target="_blank" rel="noopener noreferrer">Comlink ↗</a>
+          <a href="https://nexum.fyi/" target="_blank" rel="noopener noreferrer">Nexum ↗</a>
+          <a href="https://fari.fyi/" target="_blank" rel="noopener noreferrer">Fari ↗</a>
+          <span style="color:var(--nc);font-weight:600">Nectere</span>
+          <a href="./engineering.html">Engineering</a>
+          <a href="./player/index.html">Sound Player</a>
+          <a href="./agents.md">agents.md</a>
+          <a href="https://cogitamus.fyi/" target="_blank" rel="noopener noreferrer">Cogitamus research ↗</a>
+          <a href="https://github.com/WillBeebe/nectere" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+          <a href="https://github.com/WillBeebe/nectere/releases" target="_blank" rel="noopener noreferrer">Releases ↗</a>
+          <a href="#main">Top ↑</a>
+        </div>
       </div>
-      <div class="footer-links">
-        <a href="https://github.com/WillBeebe/nectere" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
-        <a href="https://github.com/WillBeebe/nectere/releases" target="_blank" rel="noopener noreferrer">Releases ↗</a>
-        <a href="./agents.md">agents.md</a>
-        <a href="https://nexum.fyi/" target="_blank" rel="noopener noreferrer">Nexum Core ↗</a>
-        <a href="https://comlink.fyi/" target="_blank" rel="noopener noreferrer">Comlink ↗</a>
-        <a href="https://fari.fyi/" target="_blank" rel="noopener noreferrer">Fari ↗</a>
-        <a href="https://cogitamus.fyi/" target="_blank" rel="noopener noreferrer">Cogitamus research ↗</a>
-        <a href="#main">Top ↑</a>
-      </div>
+      <p class="footer-disclaimer">
+        Open-source Go multi-agent task coordinator · Measurements reflect checked-in benchmark suites and test fixtures (see <a href="./engineering.html#benchmarks">Engineering specifications</a> for scope).
+      </p>
     </div>
   </footer>
 

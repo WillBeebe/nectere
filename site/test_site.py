@@ -49,3 +49,36 @@ class SiteLinks(unittest.TestCase):
         self.assertNotRegex(guide, r"\]\((?!https://|#)")
         with self.assertRaises(FileNotFoundError):
             build.source_link("docs/missing-guide.md", self.ref)
+
+    def test_ecosystem_rail_and_features_preserved(self):
+        for asset in ("engineering.html", "tokens.css", "shell.css", "blueprint.css", "ecosystem.js"):
+            target = self.out / asset
+            self.assertTrue(target.is_file(), asset)
+            self.assertGreater(target.stat().st_size, 0, asset)
+
+        self.assertNotIn("ContainerLabs", self.page)
+        self.assertNotIn("Go Core · MIT", self.page)
+        self.assertIn("Go Core · Apache-2.0", self.page)
+        self.assertIn('aria-label="Catena ecosystem"', self.page)
+        self.assertIn('href="./engineering.html"', self.page)
+        self.assertIn("data-eco-theme-toggle", self.page)
+
+        rail_match = re.search(r'<nav class="eco-rail"[^>]*>(.*?)</nav>', self.page, re.S)
+        self.assertIsNotNone(rail_match)
+        rail_labels = re.findall(r'<span>(Catena|Comlink|Nexum|Fari|Nectere)</span>', rail_match.group(1))
+        self.assertEqual(rail_labels, ["Catena", "Comlink", "Nexum", "Fari", "Nectere"])
+
+        # Preserve hero overview band, KPI cards, 4-plate bridge, and all original interactive demos.
+        for marker in (
+            'class="hero-band"',
+            'class="kpi-strip"',
+            'class="bp-bridge-grid"',
+            'data-pack="elements"',
+            'data-bg="krypton"',
+            'id="brightness-slider"',
+            'data-prog="breakout"',
+            'data-fari-turn="F1"',
+            'id="nc5-inline-svg"',
+            'id="copy-install-btn"',
+        ):
+            self.assertIn(marker, self.page)

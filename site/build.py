@@ -13,8 +13,13 @@ github = "https://github.com/WillBeebe/nectere"
 
 assets = (
     "index.html",
+    "engineering.html",
+    "tokens.css",
+    "shell.css",
+    "blueprint.css",
     "style.css",
     "nectere.js",
+    "ecosystem.js",
     "logo.svg",
     "logo-accord-hex.svg",
     "agents.md",
@@ -51,7 +56,7 @@ def build(out, ref="main"):
         if not src.is_file() or src.stat().st_size == 0:
             raise FileNotFoundError(f"Missing or empty required site asset: {src}")
         (out / name).parent.mkdir(parents=True, exist_ok=True)
-        if name in ("index.html", "agents.md"):
+        if name in ("index.html", "engineering.html", "agents.md"):
             text = src.read_text(encoding="utf-8").replace("{{SOURCE_VERSION}}", "v" + escape(version))
             text = re.sub(re.escape(github + "/blob/main/") + r'([^"\s)]+)',
                           lambda m: source_link(m[1], ref), text)
