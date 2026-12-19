@@ -1,6 +1,6 @@
 {
   "name": "nectere",
-  "version": "1.23.0",
+  "version": "1.23.1",
   "description": "Nectere — multi-agent swarm orchestration and independent code verification plugin for Claude Code, Claude Desktop, and VS Code.",
   "owner": {
     "name": "Will Beebe"
@@ -10,7 +10,7 @@
       "name": "claude-nectere",
       "source": "./claude",
       "description": "Run coordinated multi-agent swarms directly from Claude Code, Claude Desktop, or VS Code. Fan out parallel specialist agents in one shared codebase with exclusive file locks, share single-flight builds and tests, watch live progress in inline cards or the interactive terminal TUI, and gate work on independent reviewers.",
-      "version": "1.23.0",
+      "version": "1.23.1",
       "author": {
         "name": "Will Beebe"
       },
