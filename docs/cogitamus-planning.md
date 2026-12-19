@@ -31,11 +31,11 @@ Omit `refine_plan` to use the embedded decoder alone. The initialization respons
 
 The English intent and dependency heads identify explicit instructions. A separate neural decoder learns to predict action and edge symbols from the goal, constraints, role, previous action and position. The [training script](../experiments/latent-coordination/cogito/lessons/train_graph.py) uses authored examples and a separate set of synthetic teacher demonstrations. The checked-in weights run in Go. A [Fari decision](../internal/cogitamus/graphpolicy/edges.fari) constrains which predecessor set a symbol can use and joins the remaining outputs at the end.
 
-Briefs use a fixed action vocabulary with quoted subjects. This keeps the first graph cheap and auditable, but the model can miss specialized evidence, unusual language or implicit dependencies. Check the [comparison lab](../experiments/latent-coordination/cogito/lessons/planquality/README.md) for measurements and failure cases. The default involves no live teacher, retraining or retrieval of past user goals.
+Briefs use a fixed action vocabulary with quoted subjects. This keeps the first graph cheap and auditable, but the model can miss specialized evidence, unusual language or implicit dependencies. Check the [comparison lab](../experiments/latent-coordination/cogito/lessons/planquality/README.md) for measurements and failure cases. The decoder weights stay fixed. A local lesson store can adjust the draft using verified coordinator corrections. No live teacher call or past goal text is required.
 
 A nonempty UTF-8 goal up to 4,096 bytes becomes 2–12 tasks. Long subjects and explicit constraints are shortened for display. Acceptance criteria carry up to 90 bytes of the limits. The complete goal and constraints remain committed to the goal specification. Confirm that short excerpts preserve important qualifications before execution.
 
-The coordinator uses the existing task declaration path, checks dependencies, signs a Nexum revision and reads the runnable frontier from the coordination store. A successful return requires at least one ready task. No worker or tool is started by the decoder. Generated tasks start at standard cost with no write paths or heavy-compute request. Implementation work requiring file changes can be declared separately using the coordinator's normal path and witness policy. No new signing identity belongs to a model.
+The coordinator uses the existing task declaration path, checks dependencies, signs a Nexum revision and reads the runnable frontier from the coordination store. A successful return requires at least one ready task. No worker or tool is started by the decoder. Generated tasks have a standard cost floor with no write paths or heavy-compute request. The local cost model can raise the tier when policy permits. Implementation work requiring file changes can be declared separately using the coordinator's normal path and witness policy. No new signing identity belongs to a model.
 
 In the example, the first two tasks are independently claimable. A live refinement added a failure case while the design lease remained active.
 
@@ -46,17 +46,34 @@ flowchart LR
   D --> R["Check power loss during card writes"]
 ```
 
+## Learning from the coordinator
+
+When a local coordinator completes a swarm, the manager verifies the signed initial graph, plan history and task results. It compares the original assignment hashes and direct links with accepted tasks. Issuing the initial draft, editing a task or cancelling a run cannot by itself teach a lesson. This runs at completion, outside the first-graph path.
+
+For example, two reviews of different queues may each add an incident investigation before validation. A later queue review can inherit the extra investigation and links. The planner writes the assignment against the current goal. It cannot import another project's worker, model, task name, authority, paths, commands or text.
+
+- A reusable edit requires matching corrections on at least two distinct normalized goals in the same workspace set with identical explicit constraints. When no workspace is supplied, reuse stays within the coordinator conversation. Supply `workspace_uris` on clients that lack a workspace hook to share lessons between conversations.
+- Structural transfer requires the same ordered intent cues, subject slots, decoder actions and original dependencies. It is restricted to short, single-objective requests of two to eight words. Explicit counts, ordering, negations and missing topics are guarded. Unknown subjects can still collide. Review the proposed graph.
+- The edit can add known read-only evidence tasks or change links while preserving every original assignment. Separate branches may require a final synthesis. Unsupported edits, oversized results, insufficient agreement, conflicting lessons or a coordinator reversal keep the original draft. Accepting a proposal unchanged cannot reinforce it.
+- Forced, cancelled, nested, remote, steered, benchmark and automatically refined work is excluded. A failed proof or unreadable store cannot supply a lesson. Comparisons can count changes and removals that are ineligible for transfer.
+
+`NECTERE_COGITAMUS_LEARNING` defaults to `1`. Use `shadow` to collect examples and count proposals without applying them, or `0` to stop collection and reuse. Unrecognized values disable learning. The local file `planner-lessons/v1.json` under the manager data directory holds up to 256 examples. Each contains digests, closed action labels, source positions and dependency masks. Digests can be linkable, so treat this file as private. Examples expire from use after 90 days and are compacted on subsequent writes. To start fresh, stop managers using that directory and move the file aside. This leaves the original signed swarm histories intact.
+
+With telemetry enabled, `/api/telemetry` exposes `graph_launch_to_ack.planner_learning`. Compare `signed_drafts`, `offered`, `used` and `abstained` with `verified_comparisons`, `stored`, `unchanged`, task and edge counts and added roles. These counters reset on restart. A stored edit is an observation of coordinator behavior. It does not establish that the edit improved the result. See the [correction lab](../experiments/latent-coordination/cogito/lessons/corrections/README.md) for an offline replay, including a fresh panel on which structural transfer made no additions.
+
 ## Independent routing controls
 
-The graph model proposes work. The start and taper models choose effort as a task runs. The local cost classifier estimates a task tier, not a currency amount.
+The graph model proposes work. The cost classifier estimates a tier for each eligible assignment. The taper listener selects effort during execution.
 
-| Decision | Selection | Operational limits |
+| Decision | Default | Overrides and limits |
 | --- | --- | --- |
-| First graph | Local root default or `planner: "cogitamus"` | `planner: "manual"` leaves task creation to the coordinator. No extra external plan lint or cost calls on the implicit first batch. |
-| Start and mid-task taper | `NECTERE_COGITAMUS_TAPER=1`, `shadow` or `0` | Overrides the inherited backend. Shadow decisions cannot actuate. Start routing and the taper policy must still be enabled separately. |
-| Cost tier | `NECTERE_COGITAMUS_COST_ROUTER=shadow` or `1` | Opt-in resident classifier. Unset preserves the previous path. Explicit user tiers and caps remain binding. Active start routing takes precedence. |
+| First graph | Local Cogitamus on new local roots | `planner: "manual"` leaves task creation to the coordinator. |
+| Task tier | In-process Cogitamus/Fari | `NECTERE_COGITAMUS_COST_ROUTER=1`, `shadow` or `0`. Explicit tiers, policy gates, confidence and caps remain binding. |
+| Start and mid-task taper | In-process Cogitamus/Fari | `NECTERE_COGITAMUS_TAPER=1`, `shadow` or `0`. The taper setting takes precedence over the inherited controller backend. Start routing remains separately opt-in. |
 
-For cost, the first use fits a small word-frequency classifier on 64 authored lessons. It abstains below 0.6 confidence and never falls through to a remote cost request in resident mode. Its held-out authored examples had 17 correct assignments, 3 errors and 4 abstentions. Use shadow mode to measure your own workload before enabling upgrades. The taper listener is a separate trained classifier. Neither is a general conversational model.
+Each local backend can run without Jev. A configured observation sink can still record the prediction and its eventual outcome. Local failures leave the current choice intact. `shadow` records advice without applying it. For either backend, `0`, `off` or `false` selects the earlier decision path where configured. Unknown cost flags run locally in shadow mode. An unknown taper flag inherits the controller choice. Other hooks and experiment ramp decisions have their own settings.
+
+An active start router takes precedence over synchronous cost routing. With start routing off, eligible automatic task tiers may move up from their heuristic floor. A user-supplied tier stays fixed. A resident cost prediction below 0.6 confidence cannot raise a tier. The cost classifier fits 64 authored lessons on first use. On its authored holdout it classified 17 correctly, missed 3 and abstained on 4. The separate taper listener respects model pins, cooldowns, budgets and safe switching boundaries. See [controller policy](experiments.md) for details.
 
 ## Background reviews
 

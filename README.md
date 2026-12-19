@@ -202,6 +202,8 @@ Run the sidecar as a non-root Linux amd64 or arm64 user with a running systemd u
 
 On new local roots, `nex_swarm_init` turns the goal and constraints into a signed, read-only graph before returning. The resident Cogitamus model runs in process. Inspect the assignments and dependencies before enrolling workers. Use `"planner": "manual"` for your own task batch.
 
+Cost-tier and taper decisions also use local Cogitamus/Fari by default. The coordinator can teach future drafts by repeating a verified read-only correction across different goals in one workspace. [Inspect the correction lab](experiments/latent-coordination/cogito/lessons/corrections/README.md) to see when this helps and where it misses.
+
 Read the [planner guide](docs/cogitamus-planning.md) for routing controls and limits, or [compare local graphs with independent plans](experiments/latent-coordination/cogito/lessons/planquality/README.md). The lab includes misses as well as matches.
 
 ## Optional Ecosystem Tools
