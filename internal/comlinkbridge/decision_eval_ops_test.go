@@ -190,9 +190,15 @@ func TestDecisionEvalOps_CrossHostDelegationAndCapabilitySelection(t *testing.T)
 	tierExp, _, okExp := resExp.ChoiceAnswer("cost_tier")
 	check(t, usedExp == decNum && okExp && tierExp == "complex", "explicit peer got peer=%s tier=%q ok=%v", usedExp, tierExp, okExp)
 
-	// End-to-end integration with swarm.Manager.EvaluateCostTier using remote fallback only.
+	// The local router takes precedence even with a capable peer enrolled.
 	mgr := newTestSwarmMgr(t, nil)
 	mgr.SetRemoteDecisionEvaluator(caller)
+	t.Setenv("NECTERE_COGITAMUS_COST_ROUTER", "")
+	local := mgr.EvaluateCostTier(ctx, "swm-dec", decisions.CostRouterInput{Purpose: "Audit authorization and signature enforcement", CurrentTier: swarm.CostTierStandard})
+	check(t, local.Applied && local.Peer == "" && local.Source == "cogitamus", "default unexpectedly delegated: %+v", local)
+
+	// Explicitly select the remote path for the delegation check.
+	t.Setenv("NECTERE_COGITAMUS_COST_ROUTER", "0")
 	ct := mgr.EvaluateCostTier(ctx, "swm-dec", decisions.CostRouterInput{TaskName: "t_mesh", Purpose: "Cross-host route"})
 	check(t, ct.Applied && ct.CostTier == swarm.CostTierComplex && ct.Peer == decNum && ct.Source == "remote:"+decNum, "mgr EvaluateCostTier: %+v", ct)
 
