@@ -239,8 +239,10 @@ func TestRemoteWorkerQuotaExhaustion_RecordsBucketCascadesSoftAndPreservesStrict
 	wantEq(t, h.mgr.BucketController().Recent429Count(synthBucketFlashNext), 1, "flash-next 429 count after tw-1")
 	wantEq(t, f.state().Members["w-soft-1"].BucketID, synthBucketFlashNext, "w-soft-1 stays at count=1")
 
-	// 2. Second worker 429 hits count=2; soft worker w-soft-2 cascades off flash-next immediately.
-	_, err = h.mgr.SubmitRemoteWorkReport(f.id, "w-soft-2", "tw-2", workerQuota429, workerQuota429, "output", nex.WorkFailedSafely, &nex.ExecutionAttestation{ModelID: flashEnum})
+	// 2. A provider window rejection with no HTTP code counts toward the same
+	// attested bucket. The second strike should move the unpinned worker.
+	const windowLimit = "remote worker executor error: rate limit rejected (five_hour)"
+	_, err = h.mgr.SubmitRemoteWorkReport(f.id, "w-soft-2", "tw-2", windowLimit, windowLimit, "output", nex.WorkFailedSafely, &nex.ExecutionAttestation{ModelID: flashEnum})
 	noErr(t, err, "SubmitRemoteWorkReport tw-2")
 	wantEq(t, h.mgr.BucketController().Recent429Count(synthBucketFlashNext), 2, "flash-next 429 count after tw-2")
 	wSoft2After := f.state().Members["w-soft-2"]

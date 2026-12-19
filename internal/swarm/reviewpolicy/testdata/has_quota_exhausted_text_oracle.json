@@ -93,6 +93,16 @@
       "want": false
     },
     {
+      "id": "needle_09",
+      "text": "wrap(rate limit rejected ()",
+      "want": true
+    },
+    {
+      "id": "upper_09",
+      "text": "RATE LIMIT REJECTED (",
+      "want": false
+    },
+    {
       "id": "empty",
       "text": "",
       "want": false

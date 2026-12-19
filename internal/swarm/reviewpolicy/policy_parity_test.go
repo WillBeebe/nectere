@@ -259,6 +259,7 @@ func origHasQuotaExhaustedText(low string) bool {
 		"quota exceeded",
 		"quota exhausted",
 		"rate limit exceeded",
+		"rate limit rejected (",
 	} {
 		if strings.Contains(low, needle) {
 			return true
@@ -353,7 +354,7 @@ func TestReviewPolicyParityGeneratedCorpus(t *testing.T) {
 		"remote worker", "dispatchremotereview", "review dispatch failed", "review_request failed",
 		"disconnected", "crashed", "panicked", "empty reply", "no assessment",
 		"resourceexhausted", "resource_exhausted", "http 429", "status 429", "too many requests",
-		"individual quota reached", "quota exceeded", "quota exhausted", "rate limit exceeded",
+		"individual quota reached", "quota exceeded", "quota exhausted", "rate limit exceeded", "rate limit rejected (",
 		"fail-closed dissent: remote verifier ", "remote worker ",
 	}
 	seps := []string{" ", "  ", ":", ": ", "|", "\n", "\t", "\xff", "\x00", "", "/"}

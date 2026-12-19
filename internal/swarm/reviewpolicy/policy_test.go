@@ -446,3 +446,21 @@ func TestIsQuotaExhaustedWorkReport(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeQuotaRejectionOverComlink(t *testing.T) {
+	const rejection = "rate limit rejected (five_hour)"
+	const worker = "remote worker executor error: " + rejection
+	const verifier = "fail-closed dissent: remote verifier execution failed: " + rejection
+	if !IsQuotaExhaustedWorkReport(worker, "") || !IsQuotaExhaustedWorkReport("", worker) {
+		t.Fatal("Claude's worker limit was not attributed to the provider")
+	}
+	if !IsQuotaExhaustedReview(verifier) {
+		t.Fatal("Claude's verifier limit was not attributed to the provider")
+	}
+	if IsQuotaExhaustedWorkReport("review mentions "+worker, "") ||
+		IsQuotaExhaustedWorkReport(worker+" packet_mesh", "") ||
+		IsQuotaExhaustedReview("review mentions "+verifier) ||
+		IsQuotaExhaustedReview(verifier+" code_sync") {
+		t.Fatal("unrelated text must not charge the provider quota")
+	}
+}

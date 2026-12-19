@@ -244,7 +244,7 @@ func buildQuotaExhaustedOracleInputs() []stringOracleCase {
 	needles := []string{
 		"resourceexhausted", "resource_exhausted", "http 429", "status 429",
 		"too many requests", "individual quota reached", "quota exceeded",
-		"quota exhausted", "rate limit exceeded",
+		"quota exhausted", "rate limit exceeded", "rate limit rejected (",
 	}
 	var out []stringOracleCase
 	for i, n := range needles {
