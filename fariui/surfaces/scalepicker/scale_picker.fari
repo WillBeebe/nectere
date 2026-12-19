@@ -1,0 +1,40 @@
+fari 4
+
+choice Scale
+    Auto
+    S100
+    S125
+    S150
+end
+
+choice Intent
+    PickAuto
+    Pick100
+    Pick125
+    Pick150
+end
+
+record Model
+    auto_scale : Bool
+    s100 : Bool
+    s125 : Bool
+    s150 : Bool
+end
+
+decision update(state: Scale, event: Intent) -> Scale ! {}
+    return match state | event
+        _ | PickAuto -> Auto
+        _ | Pick100 -> S100
+        _ | Pick125 -> S125
+        _ | Pick150 -> S150
+    end
+end
+
+export surface scale_picker(m: Model) emits Intent using update from Auto
+    group(class="segmented", label="Display scale")
+        button(class=classes("seg-btn", flag(m.auto_scale, "active")), label="Auto scale", text="Auto", pressed=m.auto_scale, activate=PickAuto)
+        button(class=classes("seg-btn", flag(m.s100, "active")), label="100 percent", text="100%", pressed=m.s100, activate=Pick100)
+        button(class=classes("seg-btn", flag(m.s125, "active")), label="125 percent", text="125%", pressed=m.s125, activate=Pick125)
+        button(class=classes("seg-btn", flag(m.s150, "active")), label="150 percent", text="150%", pressed=m.s150, activate=Pick150)
+    end
+end
