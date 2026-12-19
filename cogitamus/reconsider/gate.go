@@ -162,9 +162,9 @@ func (g Gate) candidates(h Hearing, names []string) []candidate {
 func (g Gate) probability(x candidate) float64 {
 	s := 0.0
 	for _, f := range x.features {
-		s += g.Weights[f.key] * f.value
+		s = math.FMA(g.Weights[f.key], f.value, s)
 	}
-	return 1 / (1 + math.Exp(-s))
+	return 1 / (1 + modelExp(-s))
 }
 
 // Fit a binary logistic model for each mentioned item's eligibility.
@@ -192,7 +192,7 @@ func Fit(rows []Example, names []string, neural bool) Gate {
 			x := set[idx]
 			step := rate * (x.target - g.probability(x.c))
 			for _, f := range x.c.features {
-				g.Weights[f.key] += step * f.value
+				g.Weights[f.key] = math.FMA(step, f.value, g.Weights[f.key])
 			}
 		}
 	}

@@ -187,10 +187,10 @@ func probabilities(weights map[string]float64, options []span, p []float64) floa
 		}
 		high = max(high, p[i])
 	}
-	decline := math.Exp(-high)
+	decline := modelExp(-high)
 	total := decline
 	for i := range options {
-		p[i] = math.Exp(p[i] - high)
+		p[i] = modelExp(p[i] - high)
 		total += p[i]
 	}
 	for i := range options {
@@ -221,7 +221,7 @@ func FitExperts(rows []Example, names []string) Experts {
 					grad++
 				}
 				for _, k := range c.keys {
-					e.Contrast[k] += rate * grad
+					e.Contrast[k] = math.FMA(rate, grad, e.Contrast[k])
 				}
 			}
 		}
