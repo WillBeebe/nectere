@@ -1,0 +1,641 @@
+{
+  "reference_sha256": "1e8071ddb6571222309ac2ca21d8ef752420bf751f016fdb95c0085429f989ed",
+  "items": [
+    {
+      "planner": [
+        {
+          "id": "cg_01_scope",
+          "role": "scope",
+          "purpose": "Read only. Define the decision and operating conditions for “energy storage for island grids”",
+          "acceptance": "Identify who will use the result, the required outcome, hard limits and assumptions that could reverse the decision.",
+          "depends_on": []
+        },
+        {
+          "id": "cg_02_measure",
+          "role": "measure",
+          "purpose": "Read only. Find representative measurements and baselines for “energy storage for island grids”",
+          "acceptance": "Cite records, units, date ranges and missing observations. Separate measured quantities from estimates.",
+          "depends_on": []
+        },
+        {
+          "id": "cg_03_survey",
+          "role": "survey",
+          "purpose": "Read only. Locate primary studies and original records for “energy storage for island grids”",
+          "acceptance": "Cite primary sources, publication dates, methods and the claims each actually supports.",
+          "depends_on": []
+        },
+        {
+          "id": "cg_04_survey",
+          "role": "survey",
+          "purpose": "Read only. Inventory viable approaches and precedents for “energy storage for island grids”",
+          "acceptance": "Describe credible alternatives, where each has been used and which requirements it can meet.",
+          "depends_on": []
+        },
+        {
+          "id": "cg_05_survey",
+          "role": "survey",
+          "purpose": "Read only. Map integration and operating requirements for “energy storage for island grids”",
+          "acceptance": "Identify dependencies, compatibility constraints and operational changes each approach requires.",
+          "depends_on": []
+        },
+        {
+          "id": "cg_06_survey",
+          "role": "survey",
+          "purpose": "Read only. Investigate adverse conditions and failure modes for “energy storage for island grids”",
+          "acceptance": "Document limiting conditions, likely failure mechanisms and evidence for practical mitigations.",
+          "depends_on": []
+        },
+        {
+          "id": "cg_07_measure",
+          "role": "measure",
+          "purpose": "Read only. Compare lifecycle costs and resource needs for “energy storage for island grids”",
+          "acceptance": "Use comparable units, include setup and operating costs, give ranges and identify the assumption with greatest leverage.",
+          "depends_on": []
+        },
+        {
+          "id": "cg_08_survey",
+          "role": "survey",
+          "purpose": "Read only. Assess downstream effects and affected groups for “energy storage for island grids”",
+          "acceptance": "Identify who bears each cost or risk, indirect effects and any evidence gaps.",
+          "depends_on": []
+        },
+        {
+          "id": "cg_09_validate",
+          "role": "validate",
+          "purpose": "Read only. Check claims against independent evidence for “energy storage for island grids”",
+          "acceptance": "Trace claims to their original evidence, flag shared sources and contradictions, and identify a falsifying observation.",
+          "depends_on": []
+        },
+        {
+          "id": "cg_10_compare",
+          "role": "compare",
+          "purpose": "Read only. Evaluate the strongest competing explanation or alternative for “energy storage for island grids”",
+          "acceptance": "Compare against the status quo under the same assumptions and name conditions that would change the ranking.",
+          "depends_on": []
+        },
+        {
+          "id": "cg_11_synthesize",
+          "role": "synthesize",
+          "purpose": "Read only. Reconcile evidence into a decision brief for “energy storage for island grids”",
+          "acceptance": "Give a conditional recommendation, cite supporting findings, preserve dissent and name the most useful next check.",
+          "depends_on": [
+            "cg_01_scope",
+            "cg_02_measure",
+            "cg_03_survey",
+            "cg_04_survey",
+            "cg_05_survey",
+            "cg_06_survey",
+            "cg_07_measure",
+            "cg_08_survey",
+            "cg_09_validate",
+            "cg_10_compare"
+          ]
+        }
+      ],
+      "alignment": [
+        1,
+        2,
+        6,
+        8,
+        4,
+        5,
+        7,
+        3,
+        9,
+        10,
+        11
+      ],
+      "score": {
+        "acceptance": 0.08863600650434506,
+        "edge_f1": 1,
+        "exact": 1,
+        "expected": 11,
+        "got_edges": 10,
+        "links": 10,
+        "n": 1,
+        "predicted": 11,
+        "purpose": 0.29466832684223987,
+        "role_f1": 1,
+        "roles": 11,
+        "shape": 1,
+        "want_edges": 10
+      }
+    },
+    {
+      "planner": [
+        {
+          "id": "cg_01_scope",
+          "role": "scope",
+          "purpose": "Read only. Identify the missing research question for “Use ten workers for research”",
+          "acceptance": "Check the supplied context for a subject, intended decision and audience. Keep researchers idle until the subject is known.",
+          "depends_on": []
+        },
+        {
+          "id": "cg_02_synthesize",
+          "role": "synthesize",
+          "purpose": "Read only. Ask for the research topic before assigning workers for “Use ten workers for research”",
+          "acceptance": "Return a single clarification asking what to investigate and which decision the research should inform.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        }
+      ],
+      "alignment": [
+        1,
+        2
+      ],
+      "score": {
+        "acceptance": 0.23976608187134502,
+        "edge_f1": 1,
+        "exact": 1,
+        "expected": 2,
+        "got_edges": 1,
+        "links": 1,
+        "n": 1,
+        "predicted": 2,
+        "purpose": 0.3373313343328336,
+        "role_f1": 1,
+        "roles": 2,
+        "shape": 1,
+        "want_edges": 1
+      }
+    },
+    {
+      "planner": [
+        {
+          "id": "cg_01_scope",
+          "role": "scope",
+          "purpose": "Read only. Align the incident timeline with a healthy baseline for “Find out why checkout latency spiked after our last deploy and propose a safe fix”",
+          "acceptance": "Identify onset, affected cohorts, last known good state and the historical observations needed to isolate the change. Limits: Read only, no live traffic",
+          "depends_on": []
+        },
+        {
+          "id": "cg_02_survey",
+          "role": "survey",
+          "purpose": "Read only. Trace recent changes along the affected path for “Find out why checkout latency spiked after our last deploy and propose a safe fix”",
+          "acceptance": "Cite relevant code, configuration, deployment and dependency changes and their timing relative to first symptoms. Limits: Read only, no live traffic",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_03_measure",
+          "role": "measure",
+          "purpose": "Read only. Localize the symptom in existing traces and metrics for “Find out why checkout latency spiked after our last deploy and propose a safe fix”",
+          "acceptance": "Compare affected and healthy cohorts at each stage, quantify the difference and report gaps in instrumentation. Limits: Read only, no live traffic",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_04_validate",
+          "role": "validate",
+          "purpose": "Read only. Test competing explanations against historical evidence for “Find out why checkout latency spiked after our last deploy and propose a safe fix”",
+          "acceptance": "Check demand, saturation, upstream failures and measurement changes. Give evidence for and against each. Limits: Read only, no live traffic",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_05_diagnose",
+          "role": "diagnose",
+          "purpose": "Read only. Rank causes by fit to timing and observed symptoms for “Find out why checkout latency spiked after our last deploy and propose a safe fix”",
+          "acceptance": "Explain the mechanism, cite supporting and conflicting evidence and propose the smallest discriminating check. Limits: Read only, no live traffic",
+          "depends_on": [
+            "cg_02_survey",
+            "cg_03_measure",
+            "cg_04_validate"
+          ]
+        },
+        {
+          "id": "cg_06_repair",
+          "role": "repair",
+          "purpose": "Read only. Propose a focused remedy for “Find out why checkout latency spiked after our last deploy and propose a safe fix”",
+          "acceptance": "Connect each change to the suspected cause, identify rollback criteria and specify a regression check. Limits: Read only, no live traffic",
+          "depends_on": [
+            "cg_05_diagnose"
+          ]
+        }
+      ],
+      "alignment": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "score": {
+        "acceptance": 0.20507465244307352,
+        "edge_f1": 1,
+        "exact": 1,
+        "expected": 6,
+        "got_edges": 7,
+        "links": 7,
+        "n": 1,
+        "predicted": 6,
+        "purpose": 0.2629570296770959,
+        "role_f1": 1,
+        "roles": 6,
+        "shape": 1,
+        "want_edges": 7
+      }
+    },
+    {
+      "planner": [
+        {
+          "id": "cg_01_scope",
+          "role": "scope",
+          "purpose": "Read only. Define a common workload and decision criteria for “Compare SQLite and Postgres for offline-first notes”",
+          "acceptance": "Specify representative operations, scale, resource limits, user impact and measurable success thresholds. Limits: Target mobile devices, keep costs low",
+          "depends_on": []
+        },
+        {
+          "id": "cg_02_survey",
+          "role": "survey",
+          "purpose": "Read only. Assess the first candidate against the workload for “SQLite — Compare SQLite and Postgres for offline-first notes”",
+          "acceptance": "Document its architecture, operating costs, limits and evidence for each criterion under the agreed workload. Limits: Target mobile devices, keep costs low",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_03_survey",
+          "role": "survey",
+          "purpose": "Read only. Assess the second candidate against the workload for “Postgres — Compare SQLite and Postgres for offline-first notes”",
+          "acceptance": "Document required supporting components, operating costs, limits and evidence for each criterion under the same workload. Limits: Target mobile devices, keep costs low",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_04_compare",
+          "role": "compare",
+          "purpose": "Read only. Rank viable options against common criteria for “Compare SQLite and Postgres for offline-first notes”",
+          "acceptance": "Build an evidence-backed comparison, rule out infeasible choices and show how the ranking changes under uncertain assumptions. Limits: Target mobile devices, keep costs low",
+          "depends_on": [
+            "cg_02_survey",
+            "cg_03_survey"
+          ]
+        },
+        {
+          "id": "cg_05_synthesize",
+          "role": "synthesize",
+          "purpose": "Read only. Reconcile evidence into a decision brief for “Compare SQLite and Postgres for offline-first notes”",
+          "acceptance": "Give a conditional recommendation, cite supporting findings, preserve dissent and name the most useful next check. Limits: Target mobile devices, keep costs low",
+          "depends_on": [
+            "cg_04_compare"
+          ]
+        }
+      ],
+      "alignment": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "score": {
+        "acceptance": 0.18341179337857078,
+        "edge_f1": 1,
+        "exact": 1,
+        "expected": 5,
+        "got_edges": 5,
+        "links": 5,
+        "n": 1,
+        "predicted": 5,
+        "purpose": 0.2501650246305419,
+        "role_f1": 1,
+        "roles": 5,
+        "shape": 1,
+        "want_edges": 5
+      }
+    },
+    {
+      "planner": [
+        {
+          "id": "cg_01_survey",
+          "role": "survey",
+          "purpose": "Read only. Map existing behavior, clients and contracts for “Design a migration from REST to gRPC with no downtime”",
+          "acceptance": "Trace entry points, interfaces and invariants to source locations. Identify externally observable behavior that must survive.",
+          "depends_on": []
+        },
+        {
+          "id": "cg_02_survey",
+          "role": "survey",
+          "purpose": "Read only. Check client and deployment compatibility for “Design a migration from REST to gRPC with no downtime”",
+          "acceptance": "Identify version skew, unsupported consumers and infrastructure limits on running both versions together.",
+          "depends_on": []
+        },
+        {
+          "id": "cg_03_design",
+          "role": "design",
+          "purpose": "Read only. Design the transition between old and new contracts for “Design a migration from REST to gRPC with no downtime”",
+          "acceptance": "Map operations, data, errors and edge cases. Identify incompatible semantics and required translations.",
+          "depends_on": [
+            "cg_01_survey"
+          ]
+        },
+        {
+          "id": "cg_04_design",
+          "role": "design",
+          "purpose": "Read only. Plan reversible coexistence and staged adoption for “Design a migration from REST to gRPC with no downtime”",
+          "acceptance": "Define how old and new paths operate together, how clients switch, and what restores the previous state.",
+          "depends_on": [
+            "cg_02_survey",
+            "cg_03_design"
+          ]
+        },
+        {
+          "id": "cg_05_validate",
+          "role": "validate",
+          "purpose": "Read only. Define readiness checks and rollback thresholds for “Design a migration from REST to gRPC with no downtime”",
+          "acceptance": "Specify comparison inputs, failure cases, acceptance thresholds and the observation that should stop rollout.",
+          "depends_on": [
+            "cg_04_design"
+          ]
+        },
+        {
+          "id": "cg_06_synthesize",
+          "role": "synthesize",
+          "purpose": "Read only. Write a staged plan with decision points for “Design a migration from REST to gRPC with no downtime”",
+          "acceptance": "Order the phases, prerequisites, go or stop criteria and fallback for each phase. Leave all changes for approval.",
+          "depends_on": [
+            "cg_05_validate"
+          ]
+        }
+      ],
+      "alignment": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "score": {
+        "acceptance": 0.1490119305099199,
+        "edge_f1": 1,
+        "exact": 1,
+        "expected": 6,
+        "got_edges": 5,
+        "links": 5,
+        "n": 1,
+        "predicted": 6,
+        "purpose": 0.3086509107300182,
+        "role_f1": 1,
+        "roles": 6,
+        "shape": 1,
+        "want_edges": 5
+      }
+    },
+    {
+      "planner": [
+        {
+          "id": "cg_01_scope",
+          "role": "scope",
+          "purpose": "Read only. Trace one operation across state changes and handoffs for “Review the billing worker for correctness, duplicate charges and retry behavior”",
+          "acceptance": "Locate entry, validation, persistence, external effects and acknowledgement. Mark boundaries where progress can be lost.",
+          "depends_on": []
+        },
+        {
+          "id": "cg_02_survey",
+          "role": "survey",
+          "purpose": "Read only. Review normal and invalid inputs against the contract for “correctness — Review the billing worker for correctness, duplicate charges and retry behavior”",
+          "acceptance": "Trace expected outputs and state updates to code locations. Identify unchecked assumptions and invalid transitions.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_03_diagnose",
+          "role": "diagnose",
+          "purpose": "Read only. Analyze partial failure and concurrent execution for “duplicate charges — Review the billing worker for correctness, duplicate charges and retry behavior”",
+          "acceptance": "Construct a failure sequence, identify the affected invariant and locate missing safeguards against duplicate or lost effects.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_04_diagnose",
+          "role": "diagnose",
+          "purpose": "Read only. Trace retries, timeouts and ambiguous outcomes for “retry behavior — Review the billing worker for correctness, duplicate charges and retry behavior”",
+          "acceptance": "Distinguish transient and permanent failures and show what happens when a successful operation is repeated.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_05_validate",
+          "role": "validate",
+          "purpose": "Read only. Check counterexamples against tests and guarantees for “Review the billing worker for correctness, duplicate charges and retry behavior”",
+          "acceptance": "Match each suspected failure to existing coverage and explicit guarantees. State minimal uncovered regression cases.",
+          "depends_on": [
+            "cg_02_survey",
+            "cg_03_diagnose",
+            "cg_04_diagnose"
+          ]
+        },
+        {
+          "id": "cg_06_synthesize",
+          "role": "synthesize",
+          "purpose": "Read only. Produce a severity-ordered review for “Review the billing worker for correctness, duplicate charges and retry behavior”",
+          "acceptance": "Cite locations, impact, confidence, reproduction conditions and a proposed remedy for each confirmed finding.",
+          "depends_on": [
+            "cg_05_validate"
+          ]
+        }
+      ],
+      "alignment": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "score": {
+        "acceptance": 0.16160737674020406,
+        "edge_f1": 1,
+        "exact": 1,
+        "expected": 6,
+        "got_edges": 7,
+        "links": 7,
+        "n": 1,
+        "predicted": 6,
+        "purpose": 0.370218312153796,
+        "role_f1": 1,
+        "roles": 6,
+        "shape": 1,
+        "want_edges": 7
+      }
+    },
+    {
+      "planner": [
+        {
+          "id": "cg_01_survey",
+          "role": "survey",
+          "purpose": "Read only. Trace a representative example from input to result for “Summarize how the scheduler works”",
+          "acceptance": "Find the entry point, follow key decisions through completion and cite the source of each transition.",
+          "depends_on": []
+        },
+        {
+          "id": "cg_02_explain",
+          "role": "explain",
+          "purpose": "Read only. Draft a clear explanation for “Summarize how the scheduler works”",
+          "acceptance": "Provide an audience-appropriate draft, a concrete example and support for factual claims.",
+          "depends_on": [
+            "cg_01_survey"
+          ]
+        }
+      ],
+      "alignment": [
+        1,
+        2
+      ],
+      "score": {
+        "acceptance": 0.13976833976833977,
+        "edge_f1": 1,
+        "exact": 1,
+        "expected": 2,
+        "got_edges": 1,
+        "links": 1,
+        "n": 1,
+        "predicted": 2,
+        "purpose": 0.16903225806451613,
+        "role_f1": 1,
+        "roles": 2,
+        "shape": 1,
+        "want_edges": 1
+      }
+    },
+    {
+      "planner": [
+        {
+          "id": "cg_01_scope",
+          "role": "scope",
+          "purpose": "Read only. Define the decision and operating conditions for “Research heat pumps for a mountain cabin and recommend a system”",
+          "acceptance": "Identify who will use the result, the required outcome, hard limits and assumptions that could reverse the decision.",
+          "depends_on": []
+        },
+        {
+          "id": "cg_02_measure",
+          "role": "measure",
+          "purpose": "Read only. Find representative measurements and baselines for “Research heat pumps for a mountain cabin and recommend a system”",
+          "acceptance": "Cite records, units, date ranges and missing observations. Separate measured quantities from estimates.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_03_survey",
+          "role": "survey",
+          "purpose": "Read only. Inventory viable approaches and precedents for “Research heat pumps for a mountain cabin and recommend a system”",
+          "acceptance": "Describe credible alternatives, where each has been used and which requirements it can meet.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_04_survey",
+          "role": "survey",
+          "purpose": "Read only. Investigate adverse conditions and failure modes for “Research heat pumps for a mountain cabin and recommend a system”",
+          "acceptance": "Document limiting conditions, likely failure mechanisms and evidence for practical mitigations.",
+          "depends_on": [
+            "cg_01_scope"
+          ]
+        },
+        {
+          "id": "cg_05_compare",
+          "role": "compare",
+          "purpose": "Read only. Rank viable options against common criteria for “Research heat pumps for a mountain cabin and recommend a system”",
+          "acceptance": "Build an evidence-backed comparison, rule out infeasible choices and show how the ranking changes under uncertain assumptions.",
+          "depends_on": [
+            "cg_02_measure",
+            "cg_03_survey",
+            "cg_04_survey"
+          ]
+        },
+        {
+          "id": "cg_06_synthesize",
+          "role": "synthesize",
+          "purpose": "Read only. Reconcile evidence into a decision brief for “Research heat pumps for a mountain cabin and recommend a system”",
+          "acceptance": "Give a conditional recommendation, cite supporting findings, preserve dissent and name the most useful next check.",
+          "depends_on": [
+            "cg_05_compare"
+          ]
+        }
+      ],
+      "alignment": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "score": {
+        "acceptance": 0.1242128430115082,
+        "edge_f1": 1,
+        "exact": 1,
+        "expected": 6,
+        "got_edges": 7,
+        "links": 7,
+        "n": 1,
+        "predicted": 6,
+        "purpose": 0.23286808976464146,
+        "role_f1": 1,
+        "roles": 6,
+        "shape": 1,
+        "want_edges": 7
+      }
+    }
+  ],
+  "scores": {
+    "chain": {
+      "acceptance": 0.14751283404427845,
+      "edge_f1": 0.45569620253164556,
+      "exact": 2,
+      "expected": 44,
+      "got_edges": 36,
+      "links": 18,
+      "n": 8,
+      "predicted": 44,
+      "purpose": 0.2782364107744604,
+      "role_f1": 1,
+      "roles": 44,
+      "shape": 2,
+      "want_edges": 43
+    },
+    "fixed": {
+      "acceptance": 0,
+      "edge_f1": 0.03389830508474576,
+      "exact": 0,
+      "expected": 44,
+      "got_edges": 16,
+      "links": 1,
+      "n": 8,
+      "predicted": 24,
+      "purpose": 0.17186769995532528,
+      "role_f1": 0.35294117647058826,
+      "roles": 12,
+      "shape": 0,
+      "want_edges": 43
+    },
+    "planner": {
+      "acceptance": 0.14751283404427845,
+      "edge_f1": 1,
+      "exact": 8,
+      "expected": 44,
+      "got_edges": 43,
+      "links": 43,
+      "n": 8,
+      "predicted": 44,
+      "purpose": 0.2782364107744604,
+      "role_f1": 1,
+      "roles": 44,
+      "shape": 8,
+      "want_edges": 43
+    }
+  }
+}
