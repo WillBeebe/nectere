@@ -1,0 +1,37 @@
+{"text":"There's a flashlight by the fuse box.","frame":{"op":"locate","subject":"flashlight","object":"fuse box","extra":"by","uncertain":true,"confidence":0},"ms":263}
+{"text":"How many eggs are in the carton?","frame":{"op":"unknown","uncertain":true,"confidence":0},"ms":173}
+{"text":"Your coffee's on the kitchen counter.","frame":{"op":"locate","subject":"coffee","object":"kitchen counter","extra":"on","uncertain":true,"confidence":0},"ms":209}
+{"text":"Can you hear me now?","frame":{"op":"unknown","uncertain":true,"confidence":0},"ms":169}
+{"text":"That was a close call on the highway.","frame":{"op":"unknown","uncertain":true,"confidence":0},"ms":169}
+{"text":"Your package is waiting at the front desk.","frame":{"op":"locate","subject":"package","object":"front desk","extra":"at","uncertain":true,"confidence":0},"ms":208}
+{"text":"Could you stick the milk in the fridge?","frame":{"op":"unknown","uncertain":true,"confidence":0},"ms":169}
+{"text":"Where'd I stash the birthday candles?","frame":{"op":"where","subject":"birthday candles","confidence":0},"ms":185}
+{"text":"The muddy boots are by the back door, okay?","frame":{"op":"locate","subject":"muddy boots","object":"back door","extra":"by","uncertain":true,"confidence":0},"ms":215}
+{"text":"We stuck the ice packs in the freezer for you.","frame":{"op":"locate","subject":"ice packs","object":"freezer","extra":"in","uncertain":true,"confidence":0},"ms":210}
+{"text":"Which room is the ironing board in?","frame":{"op":"where","subject":"ironing board","confidence":0},"ms":189}
+{"text":"I've got the bus tickets here in my jacket pocket.","frame":{"op":"locate","subject":"bus tickets","object":"jacket pocket","extra":"in","uncertain":true,"confidence":0},"ms":216}
+{"text":"Do we need more paper plates?","frame":{"op":"unknown","uncertain":true,"confidence":0},"ms":171}
+{"text":"My phone is charging on the windowsill.","frame":{"op":"locate","subject":"phone","object":"windowsill","extra":"on","uncertain":true,"confidence":0},"ms":204}
+{"text":"Help me find my left earbud, please.","frame":{"op":"where","subject":"left earbud","confidence":0},"ms":190}
+{"text":"Where can I buy a cheap kettle?","frame":{"op":"where","subject":"kettle","confidence":0},"ms":183}
+{"text":"Hang on, where did I put that roll of stamps?","frame":{"op":"where","subject":"roll of stamps","confidence":0},"ms":190}
+{"text":"Just so you know, I parked the van near the playground.","frame":{"op":"locate","subject":"van","object":"playground","extra":"near","uncertain":true,"confidence":0},"ms":203}
+{"text":"There's a flashlight by the fuse box.","frame":{"op":"locate","subject":"flashlight","object":"fuse box","extra":"by","uncertain":true,"confidence":0},"ms":208}
+{"text":"I tuck the receipt inside the cookbook.","frame":{"op":"locate","subject":"receipt","object":"cookbook","extra":"inside","uncertain":true,"confidence":0},"ms":203}
+{"text":"How many eggs are in the carton?","frame":{"op":"unknown","uncertain":true,"confidence":0},"ms":169}
+{"text":"Your coffee's on the kitchen counter.","frame":{"op":"locate","subject":"coffee","object":"kitchen counter","extra":"on","uncertain":true,"confidence":0},"ms":213}
+{"text":"Can you hear me now?","frame":{"op":"unknown","uncertain":true,"confidence":0},"ms":170}
+{"text":"That was a close call on the highway.","frame":{"op":"unknown","uncertain":true,"confidence":0},"ms":173}
+{"text":"Your package is waiting at the front desk.","frame":{"op":"locate","subject":"package","object":"front desk","extra":"at","uncertain":true,"confidence":0},"ms":204}
+{"text":"Could you stick the milk in the fridge?","frame":{"op":"unknown","uncertain":true,"confidence":0},"ms":169}
+{"text":"Where'd I stash the birthday candles?","frame":{"op":"where","subject":"birthday candles","confidence":0},"ms":183}
+{"text":"I'm running late, where are my car keys?","frame":{"op":"where","subject":"car keys","confidence":0},"ms":187}
+{"text":"We stuck the ice packs in the freezer last night.","frame":{"op":"locate","subject":"ice packs","object":"freezer","extra":"in","uncertain":true,"confidence":0},"ms":221}
+{"text":"Which room is the ironing board in?","frame":{"op":"where","subject":"ironing board","confidence":0},"ms":194}
+{"text":"I've got the bus tickets here in my jacket pocket.","frame":{"op":"locate","subject":"bus tickets","object":"jacket pocket","extra":"in","uncertain":true,"confidence":0},"ms":216}
+{"text":"Do we need more paper plates?","frame":{"op":"unknown","uncertain":true,"confidence":0},"ms":172}
+{"text":"My phone is charging on the windowsill.","frame":{"op":"locate","subject":"phone","object":"windowsill","extra":"on","uncertain":true,"confidence":0},"ms":205}
+{"text":"Help me find my left earbud, please.","frame":{"op":"where","subject":"left earbud","confidence":0},"ms":190}
+{"text":"Where can I buy a cheap cattle?","frame":{"op":"where","subject":"cheap cattle","confidence":0},"ms":190}
+{"text":"Hang on, where did I put that roll of stamps?","frame":{"op":"where","subject":"roll of stamps","confidence":0},"ms":199}
+{"text":"Just so you know, I park the van near the playground.","frame":{"op":"locate","subject":"van","object":"playground","extra":"near","uncertain":true,"confidence":0},"ms":208}

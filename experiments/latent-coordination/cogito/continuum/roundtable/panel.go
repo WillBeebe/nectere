@@ -3,6 +3,7 @@
 package roundtable
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -10,6 +11,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/WillBeebe/nectere/cogitamus/meaning"
+	"github.com/WillBeebe/nectere/cogitamus/phrasing"
 	"github.com/WillBeebe/nectere/cogitamus/recall"
 )
 
@@ -19,12 +22,14 @@ import (
 // caller's queue, speech recognition, network and reply audio. Count always
 // reports committed, active facts, including when Op is a preview of a save.
 type Reaction struct {
-	Mind   string  `json:"mind"`
-	Op     string  `json:"op"`
-	Answer string  `json:"answer"`
-	Score  float64 `json:"score"`
-	Micros int64   `json:"us"`
-	Count  int     `json:"count"`
+	Mind    string  `json:"mind"`
+	Op      string  `json:"op"`
+	Answer  string  `json:"answer"`
+	Score   float64 `json:"score"`
+	Micros  int64   `json:"us"`
+	Count   int     `json:"count"`
+	Learned bool    `json:"learned,omitempty"`
+	Route   string  `json:"route,omitempty"`
 }
 
 var ids = [...]string{"atlas", "lumen", "nova"}
@@ -65,6 +70,21 @@ func (p *Panel) Counts() map[string]int {
 // particular, tentative questions and confirmations must not consume focus,
 // undo, or pending proposals for later hypotheses.
 func (p *Panel) React(text string, targets []string, commit bool) ([]Reaction, error) {
+	return p.ReactContext(context.Background(), text, targets, commit, nil)
+}
+
+// ReactContext shares at most one interpretation across the selected minds.
+// Resolution, confirmation, rejection and memory remain private to each mind.
+func (p *Panel) ReactContext(ctx context.Context, text string, targets []string, commit bool, second phrasing.Interpreter) ([]Reaction, error) {
+	return p.Listen(ctx, text, targets, commit, Options{Interpreter: second})
+}
+
+type Options struct {
+	Interpreter phrasing.Interpreter
+	Review      bool
+}
+
+func (p *Panel) Listen(ctx context.Context, text string, targets []string, commit bool, opts Options) ([]Reaction, error) {
 	text = strings.TrimSpace(text)
 	if text == "" || len(text) > 1024 || !utf8.ValidString(text) {
 		return nil, errors.New("expected a transcript of 1 to 1024 UTF-8 bytes")
@@ -84,6 +104,8 @@ func (p *Panel) React(text string, targets []string, commit bool) ([]Reaction, e
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := time.Now().Unix()
+	var once sync.Once
+	var decision phrasing.Decision
 	next := p.minds
 	out := make([]Reaction, len(slots))
 	var wg sync.WaitGroup
@@ -94,7 +116,23 @@ func (p *Panel) React(text string, targets []string, commit bool) ([]Reaction, e
 			// previous evidence. Bank.Log needs its own backing array.
 			m := &next[i]
 			m.bank = m.bank.Clone()
-			r := m.session.Turn(&m.bank, text, now)
+			var d phrasing.Decision
+			options := recall.SpeechOptions{Review: opts.Review}
+			if commit {
+				options.Fallback = func() meaning.Frame {
+					once.Do(func() { decision = phrasing.Resolve(ctx, text, opts.Interpreter) })
+					d = decision
+					return d.Frame
+				}
+				if opts.Review && opts.Interpreter != nil {
+					options.Check = func(clause string, base meaning.Frame) meaning.Frame {
+						once.Do(func() { decision = phrasing.Check(ctx, clause, base, opts.Interpreter) })
+						d = decision
+						return d.Frame
+					}
+				}
+			}
+			r := m.session.Interpret(&m.bank, text, now, options)
 			if r.Answer == "" {
 				r.Op, r.Answer = "unknown", "I'm not sure what you mean yet."
 			} else if r.Op == "forget" {
@@ -103,10 +141,13 @@ func (p *Panel) React(text string, targets []string, commit bool) ([]Reaction, e
 			if commit && m.bank.Next != p.minds[i].bank.Next {
 				m.count = len(m.bank.Current())
 			}
-			out[j] = Reaction{Mind: ids[i], Op: r.Op, Answer: r.Answer, Score: r.Score, Count: m.count, Micros: time.Since(start).Microseconds()}
+			out[j] = Reaction{Mind: ids[i], Op: r.Op, Answer: r.Answer, Score: r.Score, Count: m.count, Micros: time.Since(start).Microseconds(), Learned: d.Source != "", Route: d.Source}
 		})
 	}
 	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if commit {
 		p.minds = next
 	}

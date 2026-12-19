@@ -1,0 +1,28 @@
+{"text":"Is the blue lunch box on the kitchen counter?","frame":{"op":"locate","subject":"blue lunch box","object":"kitchen counter","extra":"on","uncertain":true,"confidence":0},"ms":274}
+{"text":"Where did we stash the camping stove?","frame":{"op":"where","subject":"camping stove","confidence":0},"ms":195}
+{"text":"My sketchbook's on the windowsill, right?","frame":{"op":"locate","subject":"sketchbook","object":"windowsill","extra":"on","uncertain":true,"confidence":0},"ms":214}
+{"text":"I was going to hang my bike helmet on the garage wall.","frame":{"op":"locate","subject":"bike helmet","object":"garage wall","extra":"on","uncertain":true,"confidence":0},"ms":216}
+{"text":"I slipped the parking ticket in the side pocket.","frame":{"op":"locate","subject":"parking ticket","object":"side pocket","extra":"in","uncertain":true,"confidence":0},"ms":214}
+{"text":"How many wool socks are under the bed?","frame":{"op":"unknown","uncertain":true,"confidence":0},"ms":232,"failed":true}
+{"text":"Track down my green suitcase for me, would you?","frame":{"op":"where","subject":"green suitcase","confidence":0},"ms":190}
+{"text":"Did I leave the library book under the newspaper?","frame":{"op":"where","subject":"library book","confidence":0},"ms":190}
+{"text":"I'm heading out, where's my yellow umbrella?","frame":{"op":"where","subject":"yellow umbrella","confidence":0},"ms":185}
+{"text":"My sketchbook's on the windowsill.","frame":{"op":"locate","subject":"sketchbook","object":"windowsill","extra":"on","uncertain":true,"confidence":0},"ms":219}
+{"text":"Move my yellow umbrella behind the coat rack.","frame":{"op":"locate","subject":"yellow umbrella","object":"coat rack","extra":"behind","uncertain":true,"confidence":0},"ms":219}
+{"text":"What color is the parking ticket?","frame":{"op":"where","subject":"parking ticket","confidence":0},"ms":194}
+{"text":"Where exactly is my train pass?","frame":{"op":"where","subject":"train pass","confidence":0},"ms":188}
+{"text":"I need a new camera bag.","frame":{"op":"where","subject":"camera bag","confidence":0},"ms":189}
+{"text":"I stuck my yellow umbrella behind the coat rack.","frame":{"op":"locate","subject":"yellow umbrella","object":"coat rack","extra":"behind","uncertain":true,"confidence":0},"ms":218}
+{"text":"is the blue lunch box on the kitchen counter.","frame":{"op":"locate","subject":"blue lunch box","object":"kitchen counter","extra":"on","uncertain":true,"confidence":0},"ms":239}
+{"text":"Where do we stash the camping stove?","frame":{"op":"where","subject":"camping stove","confidence":0},"ms":192}
+{"text":"I was going to hang my bike helmet on the garage wall.","frame":{"op":"locate","subject":"bike helmet","object":"garage wall","extra":"on","uncertain":true,"confidence":0},"ms":209}
+{"text":"I slipped the parking ticket in the side pocket.","frame":{"op":"locate","subject":"parking ticket","object":"side pocket","extra":"in","uncertain":true,"confidence":0},"ms":217}
+{"text":"How many wool socks are under the bed?","frame":{"op":"unknown","uncertain":true,"confidence":0},"ms":225,"failed":true}
+{"text":"Track down my green suitcase for me, would you?","frame":{"op":"where","subject":"green suitcase","confidence":0},"ms":184}
+{"text":"Did I leave the library book under the newspaper?","frame":{"op":"where","subject":"library book","confidence":0},"ms":184}
+{"text":"My sketchbooks on the windowsill.","frame":{"op":"locate","subject":"sketchbooks","object":"windowsill","extra":"on","uncertain":true,"confidence":0},"ms":215}
+{"text":"Move my yellow umbrella behind the coat rack.","frame":{"op":"locate","subject":"yellow umbrella","object":"coat rack","extra":"behind","uncertain":true,"confidence":0},"ms":214}
+{"text":"What color is the parking ticket?","frame":{"op":"where","subject":"parking ticket","confidence":0},"ms":189}
+{"text":"Where exactly is my train pass?","frame":{"op":"where","subject":"train pass","confidence":0},"ms":185}
+{"text":"I need a new camera bag.","frame":{"op":"where","subject":"camera bag","confidence":0},"ms":186}
+{"text":"I stuck my yellow umbrella behind the coat rack.","frame":{"op":"locate","subject":"yellow umbrella","object":"coat rack","extra":"behind","uncertain":true,"confidence":0},"ms":214}

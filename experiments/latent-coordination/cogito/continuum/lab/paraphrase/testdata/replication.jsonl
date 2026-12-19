@@ -1,0 +1,60 @@
+{"text":"There's a flashlight by the fuse box.","op":"locate","subject":"flashlight","extra":"by","object":"fuse box"}
+{"text":"We should probably keep a shovel near the gate.","op":"unknown"}
+{"text":"I tucked the receipt inside the cookbook.","op":"locate","subject":"receipt","extra":"inside","object":"cookbook"}
+{"text":"Do you remember where I tucked away the baby blanket?","op":"where","subject":"baby blanket"}
+{"text":"I slid the step stool under the sink.","op":"locate","subject":"step stool","extra":"under","object":"sink"}
+{"text":"How many eggs are in the carton?","op":"unknown"}
+{"text":"Hey, where did I leave my reading glasses?","op":"where","subject":"reading glasses"}
+{"text":"Your coffee's on the kitchen counter.","op":"locate","subject":"coffee","extra":"on","object":"kitchen counter"}
+{"text":"Can you hear me now?","op":"unknown"}
+{"text":"That was a close call on the highway.","op":"unknown"}
+{"text":"That big suitcase is behind the bedroom door.","op":"locate","subject":"big suitcase","extra":"behind","object":"bedroom door"}
+{"text":"Where did I leave it?","op":"unknown"}
+{"text":"Remember, I put the cheese in the bottom drawer.","op":"locate","subject":"cheese","extra":"in","object":"bottom drawer"}
+{"text":"Your package is waiting at the front desk.","op":"locate","subject":"package","extra":"at","object":"front desk"}
+{"text":"If the toolbox is behind the shed, it'll get wet.","op":"unknown"}
+{"text":"Could you stick the milk in the fridge?","op":"unknown"}
+{"text":"Where'd I stash the birthday candles?","op":"where","subject":"birthday candles"}
+{"text":"I'm running late. Where are my car keys?","op":"where","subject":"car keys"}
+{"text":"The muddy boots are by the back door, okay?","op":"locate","subject":"muddy boots","extra":"by","object":"back door"}
+{"text":"We stuck the ice packs in the freezer for you.","op":"locate","subject":"ice packs","extra":"in","object":"freezer"}
+{"text":"Where are we meeting for lunch?","op":"unknown"}
+{"text":"Which room is the ironing board in?","op":"where","subject":"ironing board"}
+{"text":"Could you tell me where I set down the paintbrush?","op":"where","subject":"paintbrush"}
+{"text":"I've got the bus tickets here in my jacket pocket.","op":"locate","subject":"bus tickets","extra":"in","object":"jacket pocket"}
+{"text":"You wouldn't happen to know where my bike helmet is, would you?","op":"where","subject":"bike helmet"}
+{"text":"Would you tell me where to find the clean towels?","op":"where","subject":"clean towels"}
+{"text":"Yep, the dustpan is still behind the fridge.","op":"locate","subject":"dustpan","extra":"behind","object":"fridge"}
+{"text":"Did you say Tuesday or Thursday?","op":"unknown"}
+{"text":"The red leash is hanging on the coat rack.","op":"locate","subject":"red leash","extra":"on","object":"coat rack"}
+{"text":"The mail isn't in the mailbox anymore.","op":"unknown"}
+{"text":"We keep our fire extinguisher near the stove.","op":"locate","subject":"fire extinguisher","extra":"near","object":"stove"}
+{"text":"I set the glass bowl on the dining room table for you.","op":"locate","subject":"glass bowl","extra":"on","object":"dining room table"}
+{"text":"Quick question, where do we keep the matches?","op":"where","subject":"matches"}
+{"text":"I found your other sock. It's under the couch.","op":"locate","subject":"other sock","extra":"under","object":"couch"}
+{"text":"Do we need more paper plates?","op":"unknown"}
+{"text":"Where can I find our old photo albums?","op":"where","subject":"old photo albums"}
+{"text":"Oh, the spare batteries are in the junk drawer.","op":"locate","subject":"spare batteries","extra":"in","object":"junk drawer"}
+{"text":"Don't put the wet umbrella on the rug.","op":"unknown"}
+{"text":"My phone is charging on the windowsill.","op":"locate","subject":"phone","extra":"on","object":"windowsill"}
+{"text":"I used to keep my guitar at the studio.","op":"unknown"}
+{"text":"Help me find my left earbud, please.","op":"where","subject":"left earbud"}
+{"text":"Any idea where the tent poles ended up?","op":"where","subject":"tent poles"}
+{"text":"Where can I buy a cheap kettle?","op":"unknown"}
+{"text":"I can't tell whether the charger is in my bag or on the desk.","op":"unknown"}
+{"text":"Where's that little screwdriver?","op":"where","subject":"little screwdriver"}
+{"text":"Where have we got the folding chairs?","op":"where","subject":"folding chairs"}
+{"text":"I left my raincoat at the library.","op":"locate","subject":"raincoat","extra":"at","object":"library"}
+{"text":"Hang on, where did I put that roll of stamps?","op":"where","subject":"roll of stamps"}
+{"text":"I wish my slippers were under the bed.","op":"unknown"}
+{"text":"Just so you know, I parked the van near the playground.","op":"locate","subject":"van","extra":"near","object":"playground"}
+{"text":"You'll find my house key inside the red envelope.","op":"locate","subject":"house key","extra":"inside","object":"red envelope"}
+{"text":"Wait, where did you say the tape measure was?","op":"where","subject":"tape measure"}
+{"text":"Uh, where's my passport again?","op":"where","subject":"passport"}
+{"text":"I'll put the flowers by the window when I get home.","op":"unknown"}
+{"text":"Can you remind me where we put the spare tire?","op":"where","subject":"spare tire"}
+{"text":"What's under the porch?","op":"unknown"}
+{"text":"I might have left the binoculars in the car.","op":"unknown"}
+{"text":"Where did the TV remote go this time?","op":"where","subject":"tv remote"}
+{"text":"Do you know where my blue lunch bag is?","op":"where","subject":"blue lunch bag"}
+{"text":"Right, it's inside the blue one.","op":"unknown"}

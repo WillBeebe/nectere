@@ -1,0 +1,103 @@
+{
+  "Counts": {
+    "speech/base": {
+      "Errors": 0,
+      "Locate": 5,
+      "Where": 3,
+      "Abstain": 18,
+      "WrongAutomatic": 8,
+      "WrongProposal": 1,
+      "Unanswered": 25,
+      "Local": 0,
+      "Consulted": 0,
+      "Returned": 0
+    },
+    "speech/fallback": {
+      "Errors": 0,
+      "Locate": 12,
+      "Where": 14,
+      "Abstain": 11,
+      "WrongAutomatic": 0,
+      "WrongProposal": 10,
+      "Unanswered": 13,
+      "Local": 18,
+      "Consulted": 9,
+      "Returned": 8
+    },
+    "speech/hybrid": {
+      "Errors": 0,
+      "Locate": 15,
+      "Where": 14,
+      "Abstain": 12,
+      "WrongAutomatic": 0,
+      "WrongProposal": 5,
+      "Unanswered": 14,
+      "Local": 23,
+      "Consulted": 17,
+      "Returned": 14
+    },
+    "speech/small": {
+      "Errors": 0,
+      "Locate": 11,
+      "Where": 12,
+      "Abstain": 16,
+      "WrongAutomatic": 0,
+      "WrongProposal": 9,
+      "Unanswered": 12,
+      "Local": 18,
+      "Consulted": 0,
+      "Returned": 0
+    },
+    "text/base": {
+      "Errors": 0,
+      "Locate": 6,
+      "Where": 4,
+      "Abstain": 18,
+      "WrongAutomatic": 6,
+      "WrongProposal": 1,
+      "Unanswered": 25,
+      "Local": 0,
+      "Consulted": 0,
+      "Returned": 0
+    },
+    "text/fallback": {
+      "Errors": 0,
+      "Locate": 13,
+      "Where": 15,
+      "Abstain": 11,
+      "WrongAutomatic": 0,
+      "WrongProposal": 8,
+      "Unanswered": 13,
+      "Local": 18,
+      "Consulted": 10,
+      "Returned": 8
+    },
+    "text/hybrid": {
+      "Errors": 0,
+      "Locate": 17,
+      "Where": 15,
+      "Abstain": 12,
+      "WrongAutomatic": 0,
+      "WrongProposal": 3,
+      "Unanswered": 13,
+      "Local": 23,
+      "Consulted": 17,
+      "Returned": 14
+    },
+    "text/small": {
+      "Errors": 0,
+      "Locate": 12,
+      "Where": 13,
+      "Abstain": 16,
+      "WrongAutomatic": 0,
+      "WrongProposal": 7,
+      "Unanswered": 12,
+      "Local": 18,
+      "Consulted": 0,
+      "Returned": 0
+    }
+  },
+  "Calls": 53,
+  "MedianMS": 193,
+  "P95MS": 222
+}

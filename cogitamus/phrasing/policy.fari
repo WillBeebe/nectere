@@ -1,0 +1,30 @@
+fari 4
+type Score = Range<0,1000>
+
+# A learned interpretation can read or ask. Only recall owns a commit.
+choice Action
+    Abstain
+    Read
+    Ask
+    Consult
+end
+
+export refrain confident(intent: Score, weakest: Score) -> Bool ! {}
+    return intent >= 820 and weakest >= 610
+end
+
+# A disagreement cannot skip the next tier. An adjudicated frame still
+# needs literal evidence and the same user confirmation as any proposal.
+export refrain supported(literal: Bool, checking: Bool, agrees: Bool) -> Bool ! {}
+    return literal and (not checking or agrees)
+end
+
+decision route(permitted: Bool, grounded: Bool, question: Bool, second: Bool) -> Action ! {}
+    return match permitted | grounded | question | second
+        false | _ | _ | _ -> Abstain
+        true | true | true | _ -> Read
+        true | true | false | _ -> Ask
+        true | false | _ | true -> Consult
+        _ | _ | _ | _ -> Abstain
+    end
+end

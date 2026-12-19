@@ -1,0 +1,501 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0a141b">
+<title>When should a small model ask for help? · Cogitamus</title>
+<style>
+:root{color-scheme:dark;--paper:#f4f4ed;--muted:#afbdc6;--mint:#9feace;--sky:#9ac8ff;--lilac:#c5b8ff;--peach:#ffb990;--line:#ffffff20;--dark:#0a141b;--track:#ffffff12}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(ellipse at 73% 0,#162f36,transparent 37rem),var(--dark);color:var(--paper);font:16px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1060px;margin:auto;padding:0 34px 56px}
+header,.controls,.title,.identity,.foot{display:flex;justify-content:space-between;align-items:center;gap:14px}
+header{height:78px;border-bottom:1px solid var(--line);color:var(--muted);font-size:14px}
+.identity{gap:10px;letter-spacing:-.04em;font-size:20px;color:var(--paper);font-weight:550}
+.eyebrow,.foot{font:11px/1.5 ui-monospace,monospace;text-transform:uppercase;letter-spacing:.1em;color:var(--muted)}
+.title{padding:45px 0 30px}
+.title>div{flex:1 0 64%}
+.title .eyebrow{color:var(--mint);margin-bottom:15px}
+h1,h2,p{margin:0}
+h1,h2{font-weight:510;line-height:1.03;letter-spacing:-.058em}
+h1{font-size:clamp(40px,5.6vw,62px);text-wrap:balance}
+em{font:italic 1.08em/1.1 Georgia,serif;color:var(--mint);letter-spacing:-.045em;white-space:nowrap}
+h2{font-size:clamp(24px,3vw,31px);letter-spacing:-.046em}
+.title>svg{width:30%;overflow:visible}
+p{color:var(--muted);text-wrap:pretty}
+.intro{max-width:80ch;font-size:17px;color:#d5dfe2}
+.controls{margin:30px 0 17px;flex-wrap:wrap}
+fieldset{margin:0;border:1px solid var(--line);background:#081218;padding:4px;border-radius:50px;display:flex;min-width:0}
+label{position:relative;flex:1;cursor:pointer}
+input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+label span{display:block;text-align:center;white-space:nowrap;color:var(--muted);padding:8px 17px;font-size:14px;font-weight:550;border-radius:30px}
+input:checked+span{background:var(--mint);color:#0a231e}
+input:focus-visible+span{outline:2px solid white;outline-offset:3px}
+input:not(:checked):hover+span{background:var(--track);color:var(--paper)}
+.sr{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+section{padding:28px 0;border-top:1px solid var(--line)}
+.output{border:1px solid var(--line);border-radius:20px;background:linear-gradient(115deg,#11242c,#0f1c26);padding:28px 32px 22px}
+#summary{font-size:clamp(21px,3vw,30px);letter-spacing:-.04em;line-height:1.23;max-width:44ch}
+#summary strong{color:var(--mint);font-weight:590}
+#subtitle{font-size:14px;margin:9px 0 24px}
+.row{display:grid;grid-template-columns:1.45fr repeat(3,1fr) .65fr;align-items:center;gap:26px;padding:18px 0;border-top:1px solid var(--line)}
+.head{font-size:13px;color:var(--muted);border:0;padding:0 0 10px}
+.row b{font-weight:550}
+.head span:last-child,.sum{text-align:right}
+small{font-size:12px;color:var(--muted)}
+.meter{font-size:18px;display:flex;flex-wrap:wrap;align-items:baseline}
+.meter .name{display:none;color:var(--muted);font-size:13px}
+.meter i{flex-basis:100%;margin-top:6px;background:var(--track);height:10px;border-radius:4px;overflow:hidden;position:relative}
+.meter i:after{content:"";position:absolute;inset:0;background:repeating-linear-gradient(90deg,transparent 0 calc(5% - 1px),#0e1a2288 calc(5% - 1px) 5%)}
+.meter i:before{content:"";display:block;height:100%;background:var(--tone);width:var(--fill)}
+.sum{font-size:24px;letter-spacing:-.03em}
+.sum small{font-size:15px;letter-spacing:normal}
+#chart>.row:last-child .sum{color:var(--mint)}
+.key{padding-top:13px;border-top:1px solid var(--line);font-size:13px}
+.notes{padding:19px 0 32px;font-size:15px}
+.notes strong{color:var(--paper);font-weight:550}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{padding:12px 0 12px 15px;text-align:right;border-bottom:1px solid var(--line)}
+th{font-weight:500}
+th:first-child{text-align:left;padding-left:0}
+thead{font-size:13px;color:var(--muted)}
+tbody td:nth-child(2),tbody td:nth-child(3){color:var(--peach)}
+.errors p{font-size:14px;margin:11px 0}
+.cost,.methods{display:grid;grid-template-columns:1fr 1fr;gap:40px}
+.cost p,.methods p{font-size:15px;margin-top:12px}
+.cost strong{color:var(--mint);font-weight:600}
+.methods h2{font-size:23px}
+.foot{border-top:1px solid var(--line);padding-top:19px;font-size:10px}
+@media(max-width:780px){
+ main{padding:0 22px 32px}
+ .title{padding:30px 0 23px}
+ .row{gap:12px}
+ .output{padding:20px 22px}
+ .head{font-size:12px}
+ .row b{font-size:14px}
+ .intro{font-size:16px}
+}
+@media(max-width:660px){
+ main{padding:0 17px 30px}
+ header{height:62px;font-size:12px}
+ .identity{font-size:18px}
+ .title{display:block;position:relative}
+ .title>svg{position:absolute;width:85px;right:0;top:13px}
+ .title .eyebrow{margin-bottom:20px}
+ h1{font-size:clamp(35px,9.3vw,51px)}
+ .controls{display:grid;grid-template-columns:1fr;gap:9px;margin:23px 0 13px}
+ label span{font-size:14px;padding:8px 9px}
+ .output{padding:18px}
+ #summary{font-size:23px}
+ #subtitle{margin:7px 0 14px}
+ .row{grid-template-columns:1fr auto;gap:8px;padding:14px 0}
+ .row b{font-size:16px}
+ .head{display:none}
+ .sum{grid-column:2;grid-row:1;font-size:20px}
+ .meter{display:grid;grid-column:1/-1;grid-template-columns:96px 1fr 45px;gap:9px;align-items:center;font-size:15px}
+ .meter i{grid-column:2;grid-row:1;margin:0}
+ .meter .value{text-align:right}
+ .meter .name{display:block}
+ .notes{font-size:14px}
+ .cost,.methods{grid-template-columns:1fr;gap:24px}
+ table{font-size:14px}
+ thead{font-size:12px}
+ th,td{padding:10px 0 10px 9px}
+ .foot{font-size:9px}
+}
+@media(max-width:374px){.meter{grid-template-columns:85px 1fr 41px}.meter .name{font-size:12px}.output{padding:14px}.title>svg{width:60px}table{font-size:12px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div class="identity"><svg aria-hidden="true" width="31" height="31" viewBox="0 0 42 42"><g fill="none" stroke="#ffb990" stroke-width="1.9" transform="rotate(35 21 21)"><ellipse cx="21" cy="21" rx="17" ry="9"/><ellipse cx="21" cy="21" rx="9" ry="17"/><circle cx="21" cy="21" r="17"/></g></svg>Cogitamus</div>
+  <span>Voice lab &nbsp; / &nbsp; Language</span>
+</header>
+<div class="title">
+  <div>
+    <div class="eyebrow">Spoken memory study</div>
+    <h1>When should a small model <em>ask for help?</em></h1>
+  </div>
+  <svg aria-hidden="true" viewBox="0 0 320 180">
+    <defs><linearGradient id="spectrum"><stop stop-color="#ffb990"/><stop offset=".48" stop-color="#9feace"/><stop offset="1" stop-color="#c5b8ff"/></linearGradient></defs>
+    <g id="wave" fill="none" stroke="url(#spectrum)" stroke-width="1"></g>
+  </svg>
+</div>
+<p class="intro">The original parser gets the first try. A small model trained in Go takes unfamiliar phrases. Fari decides when to ask a larger local language model to interpret the words.</p>
+<form class="controls">
+  <fieldset><legend class="sr">Choose a panel</legend>
+    <label><input type="radio" name="panel" value="initial"><span>Panel 1</span></label>
+    <label><input type="radio" name="panel" value="replication"><span>Panel 2</span></label>
+    <label><input type="radio" name="panel" value="transfer" checked><span>Panel 3</span></label>
+  </fieldset>
+  <fieldset><legend class="sr">Choose an input</legend>
+    <label><input type="radio" name="source" value="speech" checked><span>Synthetic speech</span></label>
+    <label><input type="radio" name="source" value="text"><span>Original text</span></label>
+  </fieldset>
+</form>
+<noscript>Enable JavaScript to compare the recorded results offline.</noscript>
+<section class="output" aria-labelledby="summary">
+  <div aria-live="polite" aria-atomic="true">
+    <h2 id="summary"></h2>
+    <p id="subtitle"></p>
+  </div>
+  <div class="head row" aria-hidden="true"><span>Method</span><span>Statements</span><span>Questions</span><span>Abstentions</span><span>Exact</span></div>
+  <div id="chart"></div>
+  <p class="key">“Exact” adds correct statements and questions. We score the 20 prompts where the parser should decline to act separately. Each mark represents one prompt.</p>
+</section>
+<p class="notes" id="notes"></p>
+<section class="errors">
+  <h2>What went wrong?</h2>
+  <p id="risk"></p>
+  <table>
+    <caption class="sr">Errors across all 60 prompts in the selected panel and input</caption>
+    <thead><tr><th scope="col">Method</th><th scope="col">Wrong auto saves</th><th scope="col">Wrong proposals</th><th scope="col">Other misses</th></tr></thead>
+    <tbody id="errors"></tbody>
+  </table>
+  <p>“Other misses” includes unanswered questions and incorrect lookups. A wrong proposal asks the speaker to confirm an incorrect fact. An automatic error puts that fact into memory immediately.</p>
+</section>
+<section class="cost">
+  <div>
+    <h2>How often did it ask?</h2>
+    <p id="requests"></p>
+  </div>
+  <div>
+    <h2>How long did it take?</h2>
+    <p id="latency"></p>
+  </div>
+</section>
+<section class="methods">
+  <div>
+    <h2>Three independent panels</h2>
+    <p>Three AI writers each prepared 60 English prompts. Each panel pairs the original text with a transcript of the same prompt read by a synthetic voice. The two inputs share an answer key. Each panel uses a different voice. Compare methods within a panel because the wording changes between panels.</p>
+    <p>The small model learned to classify intent and tag words for each role in 19,500 synthetic training draws. Panels 1 and 2 use the first version. Panel 3 uses a model retrained on the same examples with a revised filter for frequent context words.</p>
+    <p>The larger model has four billion parameters. It receives one transcript and no saved memories.</p>
+  </div>
+  <div>
+    <h2>What counts as correct?</h2>
+    <p>Each turn starts with empty memory. For a statement, the item, spatial relation and place must all match. A scripted “yes” tests a proposed fact in a disposable session. A proposal can score as correct before a person agrees to save it.</p>
+    <p>For a question, the item must match and a second lookup must retrieve a test location. These results cover a narrow memory task. They do not measure real speakers or open conversation.</p>
+  </div>
+</section>
+<footer class="foot"><span>Cogitamus &nbsp; / &nbsp; Voice lab</span><span>Offline replay</span></footer>
+</main>
+<script type="application/json" id="results">
+{
+  "initial": {
+    "Counts": {
+      "speech/base": {
+        "Errors": 0,
+        "Locate": 9,
+        "Where": 7,
+        "Abstain": 17,
+        "WrongAutomatic": 6,
+        "WrongProposal": 1,
+        "Unanswered": 20,
+        "Local": 0,
+        "Consulted": 0,
+        "Returned": 0
+      },
+      "speech/hybrid": {
+        "Errors": 1,
+        "Locate": 14,
+        "Where": 19,
+        "Abstain": 12,
+        "WrongAutomatic": 6,
+        "WrongProposal": 5,
+        "Unanswered": 4,
+        "Local": 14,
+        "Consulted": 13,
+        "Returned": 10
+      },
+      "speech/small": {
+        "Errors": 0,
+        "Locate": 12,
+        "Where": 16,
+        "Abstain": 16,
+        "WrongAutomatic": 6,
+        "WrongProposal": 3,
+        "Unanswered": 7,
+        "Local": 14,
+        "Consulted": 0,
+        "Returned": 0
+      },
+      "text/base": {
+        "Errors": 0,
+        "Locate": 10,
+        "Where": 7,
+        "Abstain": 17,
+        "WrongAutomatic": 5,
+        "WrongProposal": 1,
+        "Unanswered": 20,
+        "Local": 0,
+        "Consulted": 0,
+        "Returned": 0
+      },
+      "text/hybrid": {
+        "Errors": 1,
+        "Locate": 16,
+        "Where": 20,
+        "Abstain": 13,
+        "WrongAutomatic": 5,
+        "WrongProposal": 2,
+        "Unanswered": 4,
+        "Local": 13,
+        "Consulted": 15,
+        "Returned": 10
+      },
+      "text/small": {
+        "Errors": 0,
+        "Locate": 14,
+        "Where": 16,
+        "Abstain": 17,
+        "WrongAutomatic": 5,
+        "WrongProposal": 1,
+        "Unanswered": 7,
+        "Local": 13,
+        "Consulted": 0,
+        "Returned": 0
+      }
+    },
+    "Calls": 28,
+    "MedianMS": 209,
+    "P95MS": 239
+  },
+  "replication": {
+    "Counts": {
+      "speech/base": {
+        "Errors": 0,
+        "Locate": 3,
+        "Where": 3,
+        "Abstain": 12,
+        "WrongAutomatic": 8,
+        "WrongProposal": 4,
+        "Unanswered": 30,
+        "Local": 0,
+        "Consulted": 0,
+        "Returned": 0
+      },
+      "speech/hybrid": {
+        "Errors": 0,
+        "Locate": 12,
+        "Where": 16,
+        "Abstain": 11,
+        "WrongAutomatic": 0,
+        "WrongProposal": 13,
+        "Unanswered": 8,
+        "Local": 11,
+        "Consulted": 19,
+        "Returned": 13
+      },
+      "speech/small": {
+        "Errors": 0,
+        "Locate": 5,
+        "Where": 11,
+        "Abstain": 12,
+        "WrongAutomatic": 0,
+        "WrongProposal": 13,
+        "Unanswered": 19,
+        "Local": 11,
+        "Consulted": 0,
+        "Returned": 0
+      },
+      "text/base": {
+        "Errors": 0,
+        "Locate": 3,
+        "Where": 3,
+        "Abstain": 12,
+        "WrongAutomatic": 6,
+        "WrongProposal": 4,
+        "Unanswered": 32,
+        "Local": 0,
+        "Consulted": 0,
+        "Returned": 0
+      },
+      "text/hybrid": {
+        "Errors": 0,
+        "Locate": 13,
+        "Where": 15,
+        "Abstain": 11,
+        "WrongAutomatic": 0,
+        "WrongProposal": 10,
+        "Unanswered": 11,
+        "Local": 12,
+        "Consulted": 18,
+        "Returned": 11
+      },
+      "text/small": {
+        "Errors": 0,
+        "Locate": 7,
+        "Where": 11,
+        "Abstain": 12,
+        "WrongAutomatic": 0,
+        "WrongProposal": 10,
+        "Unanswered": 20,
+        "Local": 12,
+        "Consulted": 0,
+        "Returned": 0
+      }
+    },
+    "Calls": 37,
+    "MedianMS": 190,
+    "P95MS": 221
+  },
+  "transfer": {
+    "Counts": {
+      "speech/base": {
+        "Errors": 0,
+        "Locate": 5,
+        "Where": 3,
+        "Abstain": 18,
+        "WrongAutomatic": 8,
+        "WrongProposal": 1,
+        "Unanswered": 25,
+        "Local": 0,
+        "Consulted": 0,
+        "Returned": 0
+      },
+      "speech/fallback": {
+        "Errors": 0,
+        "Locate": 12,
+        "Where": 14,
+        "Abstain": 11,
+        "WrongAutomatic": 0,
+        "WrongProposal": 10,
+        "Unanswered": 13,
+        "Local": 18,
+        "Consulted": 9,
+        "Returned": 8
+      },
+      "speech/hybrid": {
+        "Errors": 0,
+        "Locate": 15,
+        "Where": 14,
+        "Abstain": 12,
+        "WrongAutomatic": 0,
+        "WrongProposal": 5,
+        "Unanswered": 14,
+        "Local": 23,
+        "Consulted": 17,
+        "Returned": 14
+      },
+      "speech/small": {
+        "Errors": 0,
+        "Locate": 11,
+        "Where": 12,
+        "Abstain": 16,
+        "WrongAutomatic": 0,
+        "WrongProposal": 9,
+        "Unanswered": 12,
+        "Local": 18,
+        "Consulted": 0,
+        "Returned": 0
+      },
+      "text/base": {
+        "Errors": 0,
+        "Locate": 6,
+        "Where": 4,
+        "Abstain": 18,
+        "WrongAutomatic": 6,
+        "WrongProposal": 1,
+        "Unanswered": 25,
+        "Local": 0,
+        "Consulted": 0,
+        "Returned": 0
+      },
+      "text/fallback": {
+        "Errors": 0,
+        "Locate": 13,
+        "Where": 15,
+        "Abstain": 11,
+        "WrongAutomatic": 0,
+        "WrongProposal": 8,
+        "Unanswered": 13,
+        "Local": 18,
+        "Consulted": 10,
+        "Returned": 8
+      },
+      "text/hybrid": {
+        "Errors": 0,
+        "Locate": 17,
+        "Where": 15,
+        "Abstain": 12,
+        "WrongAutomatic": 0,
+        "WrongProposal": 3,
+        "Unanswered": 13,
+        "Local": 23,
+        "Consulted": 17,
+        "Returned": 14
+      },
+      "text/small": {
+        "Errors": 0,
+        "Locate": 12,
+        "Where": 13,
+        "Abstain": 16,
+        "WrongAutomatic": 0,
+        "WrongProposal": 7,
+        "Unanswered": 12,
+        "Local": 18,
+        "Consulted": 0,
+        "Returned": 0
+      }
+    },
+    "Calls": 53,
+    "MedianMS": 193,
+    "P95MS": 222
+  }
+}
+</script>
+<script>
+const get=id=>document.getElementById(id)
+const data=JSON.parse(get('results').textContent)
+const methods=['Original parser','+ Small learner','+ Local LLM','+ Cross-check']
+const bars=[['Locate','Statements','mint'],['Where','Questions','sky'],['Abstain','Abstentions','lilac']]
+const score=row=>row.Locate+row.Where
+
+function draw(){
+  const {panel,source}=document.querySelector('form').elements
+  const run=data[panel.value]
+  const third=panel.value==='transfer'
+  const routes=third?['base','small','fallback','hybrid']:['base','small','hybrid']
+  const rows=routes.map(name=>run.Counts[source.value+'/'+name])
+  const [base,small,fallback]=rows
+  const full=rows[rows.length-1]
+  const second=panel.value==='replication'
+  get('summary').innerHTML=(third?'With cross-checking':'With both models')+', the parser got <strong>'+score(full)+' of 40</strong> statements and questions right.'
+  get('subtitle').textContent=third
+    ? 'Without the cross-check, the hybrid got '+score(fallback)+' right and made '+fallback.WrongProposal+' wrong proposals. Cross-checking produced '+full.WrongProposal+' wrong proposals.'
+    : 'The small learner added '+(score(small)-score(base))+' exact interpretations. The larger model added another '+(score(full)-score(small))+'.'
+  get('chart').innerHTML=rows.map((row,i)=>{
+    const cells=bars.map(([key,title,color])=>{
+      const n=row[key]
+      return '<div class="meter"><span aria-hidden="true" class="name">'+title+'</span><span class="value"><span class="sr">'+title+' </span>'+n+'<small> /20</small></span><i aria-hidden="true" style="--tone:var(--'+color+');--fill:'+5*n+'%"></i></div>'
+    }).join('')
+    return '<div class="row"><b>'+methods[i]+'</b>'+cells+'<span class="sum"><span class="sr">Exact </span>'+score(row)+'<small> /40</small></span></div>'
+  }).join('')
+  get('notes').innerHTML=third
+    ? '<strong>Third panel.</strong> The last two rows compare the same prompts, the same revised learner and the same review setting. Only the last row checks the item and destination from the original parser against the small learner. Fari can ask the larger model to resolve disagreements before proposing a fact.'
+    : second
+    ? '<strong>Second panel.</strong> We changed the larger model’s instructions and required confirmation of every new fact for both enhanced methods. The original parser kept its previous settings.'
+    : '<strong>First panel.</strong> Both learned models had to ask before saving a location. The original parser could still save a misinterpretation automatically. That finding prompted a change to review on the second panel.'
+  get('risk').textContent=second||third
+    ? 'With review enabled, the hybrid made '+full.WrongProposal+' incorrect proposals and '+full.WrongAutomatic+' incorrect automatic saves. It correctly abstained on '+full.Abstain+' of 20 prompts, compared with '+base.Abstain+' for the original parser. Review still depends on the speaker catching mistakes.'
+    : 'The hybrid correctly held back on '+full.Abstain+' of 20 prompts requiring abstention, compared with '+base.Abstain+' for the original parser.'
+  get('errors').innerHTML=rows.map((row,i)=>
+    '<tr><th scope="row">'+methods[i]+'</th><td>'+row.WrongAutomatic+'</td><td>'+row.WrongProposal+'</td><td>'+row.Unanswered+'</td></tr>'
+  ).join('')
+  get('requests').innerHTML=(third?'With cross-checking, the hybrid':'The hybrid')+' consulted the larger model on <strong>'+full.Consulted+' of 60</strong> turns. Of those replies, '+full.Returned+' passed the initial checks. '+(full.Errors===0?'No calls failed.':full.Errors===1?'One call failed.':full.Errors+' calls failed.')+(third?' Without the cross-check, the hybrid made '+fallback.Consulted+' calls.':' A returned interpretation can still be wrong.')
+  get('latency').innerHTML='Across '+run.Calls+' larger-model calls for this panel, the median was <strong>'+run.MedianMS+' ms</strong> and the 95th percentile was '+run.P95MS+' ms. These times pool text and speech'+(third?' across both hybrid methods':'')+' and exclude speech recognition and spoken replies.'
+}
+document.querySelector('form').addEventListener('change',draw)
+draw()
+for(let i=0;i<36;i++){
+  const r=i/35
+  const path=document.createElementNS('http://www.w3.org/2000/svg','path')
+  path.setAttribute('d','M0 90 C36 90 32 '+(4+r*151)+' 64 '+(50+r*74)+' S105 '+(248-r*323)+' 149 90 S202 '+(-98+384*r)+' 230 90 S274 '+(172-177*r)+' 320 90')
+  path.setAttribute('opacity',0.23+0.47*r)
+  get('wave').append(path)
+}
+</script>
+</body>
+</html>

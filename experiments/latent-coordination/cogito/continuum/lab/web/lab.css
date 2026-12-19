@@ -550,6 +550,9 @@ footer {
 footer code {
   font-size: 11px;
 }
+footer a {
+  color: #aaf5df;
+}
 dialog {
   background: #191c23;
   border: 1px solid var(--line);

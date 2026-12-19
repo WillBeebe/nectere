@@ -656,6 +656,10 @@ rule "footer code"
   font_size = "11px"
 end
 
+rule "footer a"
+  color = "#aaf5df"
+end
+
 rule "dialog"
   background = "#191c23"
   border = "1px solid var(--line)"

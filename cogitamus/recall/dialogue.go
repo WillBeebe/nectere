@@ -343,10 +343,10 @@ func (s *Session) compose(b *Bank, parts []string, now int64) Result {
 // Turn returns op "chat" only when the caller may offer general conversation.
 // The language model never receives a mutable bank or a transport capability.
 func (s *Session) Turn(b *Bank, text string, now int64) Result {
-	return s.turn(b, text, now, false)
+	return s.turn(b, text, now, false, false)
 }
 
-func (s *Session) turn(b *Bank, text string, now int64, continuation bool) (out Result) {
+func (s *Session) turn(b *Bank, text string, now int64, continuation, review bool) (out Result) {
 	text = strings.TrimSpace(text)
 	pending := s.pending
 	s.pending = nil
@@ -361,6 +361,9 @@ func (s *Session) turn(b *Bank, text string, now int64, continuation bool) (out 
 		return s.answer(b, "recap", b.Current())
 	}
 	if parts := separator.Split(text, 5); len(parts) > 1 && !strings.Contains(text, "?") {
+		if review {
+			return say("clarify", "Please give me one fact at a time so I can check it with you.")
+		}
 		return s.compose(b, parts, now)
 	}
 	f := meaning.Parse(text)
@@ -448,7 +451,7 @@ func (s *Session) turn(b *Bank, text string, now int64, continuation bool) (out 
 		if e.Verb == "relation" {
 			e.Subject = capFirst(e.Subject)
 		}
-		return s.propose(b, e, f.Uncertain || f.Time != "" && f.Op != "plan", false, now)
+		return s.propose(b, e, review || f.Uncertain || f.Time != "" && f.Op != "plan", false, now)
 	case "forget":
 		return say("forget", "Use the remove button beside a memory to forget it and its earlier versions.")
 	case "undo":

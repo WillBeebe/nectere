@@ -8,6 +8,12 @@ Choose **Follow the keys** for a live comparison. Atlas and Lumen hear the first
 
 ## Record a turn
 
+**Review facts** starts on for microphone input. After a readback, say “Yes” to save or “No” to skip. With Hands-free off, press **Start talking** again for the answer. When review is off, the familiar parser can save facts directly. Learned location proposals always require confirmation. The file examples use their original flow.
+
+Try “I tucked my festival pass inside the leather pouch.” Confirm it, then ask “Any idea where my festival pass went?” The session log labels the small reader and the larger local interpreter. [See the comparison](paraphrase/README.md) or open **Speech study** in the footer.
+
+The optional local interpreter takes a bare numeric loopback or private tailnet HTTP origin in `COGITAMUS_INTERPRETER_URL` and an installed, local Ollama model name in `COGITAMUS_INTERPRETER_MODEL`. Use a model with structured JSON output and support for disabling thinking. Leave the URL unset for the native path alone. The server sends just the current final text for unresolved cases and disagreements. No model is updated from user audio or transcripts.
+
 Try “These are my keys.” The selected minds ask where the keys are. Reply “In the green bag.” Then ask “Where are they?” This [spoken turn adapter](../../../../../cogitamus/recall/spoken.go) recognizes a short English introduction and a location fragment on the next turn. The introduction changes the topic without saving a fact. The ordinary parser, reference resolution and Fari policy handle the location. Use distinctive names like “house keys” and “car keys” for two objects. The lab has no camera or pointing input.
 
 You can also start with “And green keys are in the bag.” Then ask “Where are my keys?” The transcript stays intact on screen. The spoken adapter removes conversational openings such as “And” or “Okay, so” before interpreting the turn. Previously, a leading “and” triggered the check for an unsupported conjunction and every listener returned an empty result. The [three-listener regression](../roundtable/panel_test.go) checks that the final turn saves one fact per listener, that “green” qualifies the keys, and that adding red keys makes “Which keys?” a necessary clarification. Give a separate location for each item. “Red and green keys are in the bag” remains ambiguous.

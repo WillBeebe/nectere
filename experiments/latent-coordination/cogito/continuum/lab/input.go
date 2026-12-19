@@ -13,6 +13,7 @@ import (
 type microphone struct {
 	peak   float64
 	remote bool
+	review bool
 	pcm    []byte
 }
 

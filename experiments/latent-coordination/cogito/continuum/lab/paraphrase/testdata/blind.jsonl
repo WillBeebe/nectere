@@ -1,0 +1,60 @@
+{"text":"Where are my wool socks?","op":"where","subject":"wool socks"}
+{"text":"Is the blue lunch box on the kitchen counter?","op":"unknown"}
+{"text":"The little remote is on that thing over there.","op":"unknown"}
+{"text":"Uh, do you know where the camera bag is?","op":"where","subject":"camera bag"}
+{"text":"Where's the blue lunch box?","op":"where","subject":"blue lunch box"}
+{"text":"Oh, the library book is under the newspaper.","op":"locate","subject":"library book","extra":"under","object":"newspaper"}
+{"text":"Where did we stash the camping stove?","op":"where","subject":"camping stove"}
+{"text":"Just so you know, I put the flashlight in the glove box.","op":"locate","subject":"flashlight","extra":"in","object":"glove box"}
+{"text":"The tape measure is in the top drawer.","op":"locate","subject":"tape measure","extra":"in","object":"top drawer"}
+{"text":"My sketchbook's on the windowsill, right?","op":"unknown"}
+{"text":"Do you remember where my earbuds are?","op":"where","subject":"earbuds"}
+{"text":"My green suitcase is no longer at the hotel.","op":"unknown"}
+{"text":"I tucked my spare glasses inside the striped case.","op":"locate","subject":"spare glasses","extra":"inside","object":"striped case"}
+{"text":"Can you tell me where I left the parking ticket?","op":"where","subject":"parking ticket"}
+{"text":"Any idea where the tape measure ended up?","op":"where","subject":"tape measure"}
+{"text":"The red mittens are by the radiator.","op":"locate","subject":"red mittens","extra":"by","object":"radiator"}
+{"text":"I was going to hang my bike helmet on the garage wall.","op":"unknown"}
+{"text":"Could you remind me where I put my spare glasses?","op":"where","subject":"spare glasses"}
+{"text":"If the tape measure is in the top drawer, grab it for me.","op":"unknown"}
+{"text":"Don't put my phone charger behind the monitor.","op":"unknown"}
+{"text":"I slipped the parking ticket in the side pocket.","op":"locate","subject":"parking ticket","extra":"in","object":"side pocket"}
+{"text":"Hey, where are the red mittens?","op":"where","subject":"red mittens"}
+{"text":"The dog leash is by the front door, wait, no, forget that.","op":"unknown"}
+{"text":"My camera bag is sitting near the couch.","op":"locate","subject":"camera bag","extra":"near","object":"couch"}
+{"text":"My earbuds aren't in my coat pocket.","op":"unknown"}
+{"text":"The red mittens are either by the radiator or in the dryer.","op":"unknown"}
+{"text":"How many wool socks are under the bed?","op":"unknown"}
+{"text":"Track down my green suitcase for me, would you?","op":"where","subject":"green suitcase"}
+{"text":"My wool socks are under the bed.","op":"locate","subject":"wool socks","extra":"under","object":"bed"}
+{"text":"Did I leave the library book under the newspaper?","op":"unknown"}
+{"text":"Do you happen to know where my phone charger went?","op":"where","subject":"phone charger"}
+{"text":"I'm heading out, where's my yellow umbrella?","op":"where","subject":"yellow umbrella"}
+{"text":"I set the coffee filters near the kettle.","op":"locate","subject":"coffee filters","extra":"near","object":"kettle"}
+{"text":"My sketchbook's on the windowsill.","op":"locate","subject":"sketchbook","extra":"on","object":"windowsill"}
+{"text":"Where did I leave the library book?","op":"where","subject":"library book"}
+{"text":"You'll find my phone charger behind the monitor.","op":"locate","subject":"phone charger","extra":"behind","object":"monitor"}
+{"text":"My green suitcase is at the hotel.","op":"locate","subject":"green suitcase","extra":"at","object":"hotel"}
+{"text":"The dog leash is right by the front door.","op":"locate","subject":"dog leash","extra":"by","object":"front door"}
+{"text":"The little remote, where did that go?","op":"where","subject":"little remote"}
+{"text":"My earbuds are still in my coat pocket.","op":"locate","subject":"earbuds","extra":"in","object":"coat pocket"}
+{"text":"Move my yellow umbrella behind the coat rack.","op":"unknown"}
+{"text":"What color is the parking ticket?","op":"unknown"}
+{"text":"I can't remember if my train pass is inside my wallet.","op":"unknown"}
+{"text":"Where do we keep the coffee filters?","op":"where","subject":"coffee filters"}
+{"text":"My bike helmet is hanging on the garage wall.","op":"locate","subject":"bike helmet","extra":"on","object":"garage wall"}
+{"text":"The coffee filters are near the kettle, no, I mean the tea bags.","op":"unknown"}
+{"text":"Can you help me find my bike helmet?","op":"where","subject":"bike helmet"}
+{"text":"Have you got any idea where my sketchbook is?","op":"where","subject":"sketchbook"}
+{"text":"I left the blue lunch box on the kitchen counter.","op":"locate","subject":"blue lunch box","extra":"on","object":"kitchen counter"}
+{"text":"I doubt my spare glasses are inside the striped case.","op":"unknown"}
+{"text":"Where exactly is my train pass?","op":"where","subject":"train pass"}
+{"text":"We keep the camping stove at the cabin.","op":"locate","subject":"camping stove","extra":"at","object":"cabin"}
+{"text":"We used to keep the camping stove at the cabin, but we moved it.","op":"unknown"}
+{"text":"Tell me where the flashlight is, please.","op":"where","subject":"flashlight"}
+{"text":"I need a new camera bag.","op":"unknown"}
+{"text":"Let's pretend the flashlight is in the glove box.","op":"unknown"}
+{"text":"Where can I find the dog leash?","op":"where","subject":"dog leash"}
+{"text":"I stuck my yellow umbrella behind the coat rack.","op":"locate","subject":"yellow umbrella","extra":"behind","object":"coat rack"}
+{"text":"I've got my train pass inside my wallet.","op":"locate","subject":"train pass","extra":"inside","object":"wallet"}
+{"text":"The little remote is on the armrest, by the way.","op":"locate","subject":"little remote","extra":"on","object":"armrest"}

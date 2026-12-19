@@ -1,0 +1,79 @@
+{
+  "Counts": {
+    "speech/base": {
+      "Errors": 0,
+      "Locate": 9,
+      "Where": 7,
+      "Abstain": 17,
+      "WrongAutomatic": 6,
+      "WrongProposal": 1,
+      "Unanswered": 20,
+      "Local": 0,
+      "Consulted": 0,
+      "Returned": 0
+    },
+    "speech/hybrid": {
+      "Errors": 1,
+      "Locate": 14,
+      "Where": 19,
+      "Abstain": 12,
+      "WrongAutomatic": 6,
+      "WrongProposal": 5,
+      "Unanswered": 4,
+      "Local": 14,
+      "Consulted": 13,
+      "Returned": 10
+    },
+    "speech/small": {
+      "Errors": 0,
+      "Locate": 12,
+      "Where": 16,
+      "Abstain": 16,
+      "WrongAutomatic": 6,
+      "WrongProposal": 3,
+      "Unanswered": 7,
+      "Local": 14,
+      "Consulted": 0,
+      "Returned": 0
+    },
+    "text/base": {
+      "Errors": 0,
+      "Locate": 10,
+      "Where": 7,
+      "Abstain": 17,
+      "WrongAutomatic": 5,
+      "WrongProposal": 1,
+      "Unanswered": 20,
+      "Local": 0,
+      "Consulted": 0,
+      "Returned": 0
+    },
+    "text/hybrid": {
+      "Errors": 1,
+      "Locate": 16,
+      "Where": 20,
+      "Abstain": 13,
+      "WrongAutomatic": 5,
+      "WrongProposal": 2,
+      "Unanswered": 4,
+      "Local": 13,
+      "Consulted": 15,
+      "Returned": 10
+    },
+    "text/small": {
+      "Errors": 0,
+      "Locate": 14,
+      "Where": 16,
+      "Abstain": 17,
+      "WrongAutomatic": 5,
+      "WrongProposal": 1,
+      "Unanswered": 7,
+      "Local": 13,
+      "Consulted": 0,
+      "Returned": 0
+    }
+  },
+  "Calls": 28,
+  "MedianMS": 209,
+  "P95MS": 239
+}

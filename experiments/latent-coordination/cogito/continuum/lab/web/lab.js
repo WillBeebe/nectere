@@ -7,12 +7,14 @@ const $=id=>document.getElementById(id)
 $('visual').style.maskImage='var(--mask-image)'
 for(const id of ['words','hint','privacy']) $(id).style.textWrap='var(--text-wrap, wrap)'
 const wave=signal($('visual'))
+// Let longer controls wrap above the two-column phone breakpoint.
+$('options').style.flexWrap='wrap'
 const minds=['atlas','lumen','nova'], cards={}
 const label=id=>id[0].toUpperCase()+id.slice(1)
 const now=()=>performance.now()
 const ms=value=>Number.isFinite(value)?Math.round(value)+' ms':'—'
 const formatUs=v=>v<1000?v+' µs':(v/1000).toFixed(1)+' ms'
-const op={save:'Remembered',known:'Already known',where:'Located',what:'Recall',who:'Recall',history:'History',confirm:'Checking',why:'Source',cancel:'Skipped',unknown:'Uncertain',imagine:'What if',clarify:'Clarify',undo:'Undone',decline:'Declined',recap:'Recall'}
+const op={save:'Remembered',known:'Already known',where:'Located',what:'Recall',who:'Recall',history:'History',confirm:'Save?',why:'Source',cancel:'Skipped',unknown:'Uncertain',imagine:'What if',clarify:'Clarify',undo:'Undone',decline:'Declined',recap:'Recall'}
 const icon=name=>{
  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg')
  const use=document.createElementNS(svg.namespaceURI,'use')
@@ -22,6 +24,15 @@ const element=(tag,text='',cls='')=>{
  const n=document.createElement(tag);n.textContent=text;n.className=cls;return n
 }
 function hint(text,warn=false){$('hint').textContent=text;$('hint').classList.toggle('warn',warn)}
+const welcome=$('hint').textContent
+const reviewPrompt='Say “yes” to save or “no” to skip.'
+const routeLabel={assistant:'Local language model',local:'Small learned model'}
+function replyHint(turn,replies){
+ if(replies.some(r=>r.op==='confirm'))return reviewPrompt
+ if(replies.some(r=>r.learned&&r.op==='where'))return 'I understood a location question. Try asking “How do you know?”'
+ if(replies.some(r=>r.learned&&r.op==='unknown'))return 'I heard a location question. Tell me where you last saw the item.'
+ return (turn.recognizer||'Final')+' · '+turn.revisions.length+' transcript '+(turn.revisions.length===1?'version':'versions')+' · response times per mind'
+}
 const initial=$('words').cloneNode(true)
 function caption(text){
  if(!text){$('words').replaceWith(initial.cloneNode(true));return}
@@ -45,8 +56,7 @@ function controls(){
  $('example').hidden=$('chain').hidden=$('create').hidden=active
  $('interrupt').hidden=task?.phase!=='record'
  $('talk').disabled=!ready
- $('recognition').disabled=active||!ready
- for(const id of ['example','chain','create','reset','generate','filebtn'])$(id).disabled=active||!ready
+ for(const id of ['review','recognition','example','chain','create','reset','generate','filebtn'])$(id).disabled=active||!ready
  $('return').hidden=lab!==example||active||!example
  $('wav').disabled=!lastSample
  $('studio').hidden=active||$('create').getAttribute('aria-pressed')!=='true'
@@ -84,7 +94,7 @@ function show(reactions,final){
   c.text.classList.remove('waiting')
   c.tag.textContent=final?(op[r.op]||label(r.op)):r.op==='unknown'?'Listening':'Tentative'
   c.cost.textContent=formatUs(r.us)
-  c.cost.title='Graph and intent time only'+(r.score?' · intent score '+Math.round(100*r.score)+'%':'')
+  c.cost.title='Interpretation and memory time'+(r.score?' · intent score '+Math.round(100*r.score)+'%':'')
   c.container.classList.toggle('reacting',!final)
   if(final){
    lab.counts[r.mind]=r.count
@@ -140,7 +150,10 @@ function renderLog(){
   for(const rev of turn.revisions){
    const item=element('li')
    item.append(element('code','+'+ms(rev.at)),(rev.final?'Final · ':'')+rev.text)
-   for(const r of rev.reactions)item.append(element('small',label(r.mind)+' · '+r.answer+' · '+formatUs(r.us)))
+   for(const r of rev.reactions){
+    const route=routeLabel[r.route]||(r.learned?'Learned parser':'')
+    item.append(element('small',[label(r.mind),route,r.answer,formatUs(r.us)].filter(Boolean).join(' · ')))
+   }
    list.append(item)
   }
   row.append(summary,list);$('rows').append(row)
@@ -227,11 +240,13 @@ async function startTurn(job,targets,source){
  if(source==='Microphone'){
   headers['X-Input']='microphone'
   headers['X-Recognition']=$('recognition').value
+  if($('review').checked)headers['X-Review']='1'
  }
  const {stream}=await request('start',job.room,null,headers)
  job.stream=stream;check(job)
  if(source!=='Microphone')job.started=now()
  const turn={source,targets:[...targets],recordedAt:new Date().toISOString(),revisions:[],packets:[],pauseMs:Number($('delay').value)}
+ if(source==='Microphone')turn.review=headers['X-Review']==='1'
  let seq=0,previous='',chain=Promise.resolve(),failed=null
  async function send(data,final){
   check(job)
@@ -295,7 +310,7 @@ async function answer(job,turn,mode){
  const replies=turn.revisions.at(-1).reactions
  if(mode==='first')await replyVoice(job,replies[0],turn)
  if(mode==='all')for(const r of replies)await replyVoice(job,r,turn)
- hint((turn.recognizer||'Final')+' · '+turn.revisions.length+' transcript '+(turn.revisions.length===1?'version':'versions')+' · graph times shown per mind')
+ hint(replyHint(turn,replies))
 }
 
 async function microphone(job){
@@ -305,7 +320,9 @@ async function microphone(job){
    job.started=now()-20
    const opening=startTurn(job,lab.selected,'Microphone')
    job.phase='record';controls()
-   hint(Number($('delay').value)?'Listening · pause to send or press Finish turn':'Listening · press Finish turn to send')
+   const pending=lab.turns.at(-1)?.revisions.at(-1).reactions.some(r=>r.op==='confirm'&&lab.selected.includes(r.mind))
+   if(pending)hint('Listening · '+reviewPrompt)
+   else hint(Number($('delay').value)?'Listening · pause to send or press Finish turn':'Listening · press Finish turn to send')
    return opening
   },(frame,elapsed,signal)=>{
    job.capturedMs=elapsed
@@ -428,7 +445,7 @@ $('clear').onclose=async()=>{
  }catch(err){hint(err.message,true)}
 }
 $('export').onclick=()=>{
- const payload={model:lab.model,source:lab===example?'example':'lab',timing:'Milliseconds from input start. Delays from end of VAD speech, voice to scheduled onset. Worker times in microseconds.',turns:lab.turns}
+ const payload={model:lab.model,source:lab===example?'example':'lab',timing:'Milliseconds from input start. Delays from end of VAD speech, voice to scheduled onset. Worker times include interpretation and memory work in microseconds.',turns:lab.turns}
  download(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}),'cogitamus-'+Date.now()+'.json')
 }
 $('delay').onchange=()=>{if(!task)hint(Number($('delay').value)?'Microphone pause set to '+$('delay').value+' ms. A longer pause gives you more time to correct yourself.':'Press Finish turn when you’re done speaking. The one-minute limit still applies.')}
@@ -457,7 +474,7 @@ async function boot(){
    await new Promise(r=>setTimeout(r,1400))
   }
   ready=true;$('local').textContent='Speech ready';$('local').classList.add('ready')
-  hint('Tap Start talking, then say “These are my keys.”')
+  hint(welcome)
   restore()
  }catch(err){hint('Could not connect to the lab. Reload to try again.',true)}
 }

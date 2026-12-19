@@ -1,0 +1,60 @@
+{"text":"Hey, where can I find the step ladder?","op":"where","subject":"step ladder"}
+{"text":"Where'd I stick my sketchbook?","op":"where","subject":"sketchbook"}
+{"text":"The wrapping paper is standing up behind the bookcase.","op":"locate","subject":"wrapping paper","extra":"behind","object":"bookcase"}
+{"text":"My green raincoat is in the hall closet.","op":"locate","subject":"green raincoat","extra":"in","object":"hall closet"}
+{"text":"Where should I store the garden shears?","op":"unknown"}
+{"text":"Was it the sketchbook or the photo album I put on the shelf?","op":"unknown"}
+{"text":"I need to pick up more light bulbs at the hardware store.","op":"unknown"}
+{"text":"Oh, there's my other slipper, behind the laundry basket.","op":"locate","subject":"other slipper","extra":"behind","object":"laundry basket"}
+{"text":"I'd love to have a bike rack near the garage.","op":"unknown"}
+{"text":"Just so I remember later, the picnic blanket is by the back stairs.","op":"locate","subject":"picnic blanket","extra":"by","object":"back stairs"}
+{"text":"Where on earth did I put the oven mitts?","op":"where","subject":"oven mitts"}
+{"text":"The little Allen wrench is inside the instruction booklet.","op":"locate","subject":"little allen wrench","extra":"inside","object":"instruction booklet"}
+{"text":"I keep the fire extinguisher under the kitchen sink.","op":"locate","subject":"fire extinguisher","extra":"under","object":"kitchen sink"}
+{"text":"Where was it I said I left my hiking boots?","op":"where","subject":"hiking boots"}
+{"text":"Where did I leave that thing?","op":"unknown"}
+{"text":"Remember, I left the stroller by the side door.","op":"locate","subject":"stroller","extra":"by","object":"side door"}
+{"text":"Remind me where I stashed the birthday candles.","op":"where","subject":"birthday candles"}
+{"text":"Turns out my sunglasses are at the front desk.","op":"locate","subject":"sunglasses","extra":"at","object":"front desk"}
+{"text":"I've got the air pump sitting near the workbench.","op":"locate","subject":"air pump","extra":"near","object":"workbench"}
+{"text":"I just put the dog leash by the umbrella stand.","op":"locate","subject":"dog leash","extra":"by","object":"umbrella stand"}
+{"text":"Would the waffle iron fit inside the cupboard?","op":"unknown"}
+{"text":"Help me track down the waffle iron.","op":"where","subject":"waffle iron"}
+{"text":"Do you remember where I put the tent poles?","op":"where","subject":"tent poles"}
+{"text":"Any idea where my travel mug went?","op":"where","subject":"travel mug"}
+{"text":"Where's my red scarf again?","op":"where","subject":"red scarf"}
+{"text":"Okay, where exactly is the luggage scale?","op":"where","subject":"luggage scale"}
+{"text":"Can you find the other one for me?","op":"unknown"}
+{"text":"Can you tell me where the garden shears are?","op":"where","subject":"garden shears"}
+{"text":"Would the tent poles rust if I left them behind the shed?","op":"unknown"}
+{"text":"Hey, what color was my travel mug again?","op":"unknown"}
+{"text":"The green raincoat isn't in the hall closet anymore.","op":"unknown"}
+{"text":"Oh hey, the spare batteries are right there on the windowsill.","op":"locate","subject":"spare batteries","extra":"on","object":"windowsill"}
+{"text":"I might leave the stroller by the side door tomorrow.","op":"unknown"}
+{"text":"it's in the bottom drawer","op":"unknown"}
+{"text":"Tell me where I put that roll of duct tape.","op":"where","subject":"roll of duct tape"}
+{"text":"My bike is still at the repair shop.","op":"locate","subject":"bike","extra":"at","object":"repair shop"}
+{"text":"Can you look up where I left my phone charger?","op":"where","subject":"phone charger"}
+{"text":"yeah my knitting needles are in the canvas tote","op":"locate","subject":"knitting needles","extra":"in","object":"canvas tote"}
+{"text":"I tucked my earbuds inside the front pocket.","op":"locate","subject":"earbuds","extra":"inside","object":"front pocket"}
+{"text":"You know where my baseball glove is?","op":"where","subject":"baseball glove"}
+{"text":"There's a spare tire under the truck bed.","op":"locate","subject":"spare tire","extra":"under","object":"truck bed"}
+{"text":"The good scissors are on my sewing table, okay?","op":"locate","subject":"good scissors","extra":"on","object":"sewing table"}
+{"text":"where are those little paint brushes","op":"where","subject":"little paint brushes"}
+{"text":"I was going to hang the scarf by the door, but I forgot.","op":"unknown"}
+{"text":"I moved the picnic blanket, but I forget where.","op":"unknown"}
+{"text":"Remind me to put the spare batteries on the charger tonight.","op":"unknown"}
+{"text":"The measuring tape is hanging on the pegboard.","op":"locate","subject":"measuring tape","extra":"on","object":"pegboard"}
+{"text":"Maybe my sunglasses are at the pool, but I'm really not sure.","op":"unknown"}
+{"text":"The cat toys used to be under the sofa.","op":"unknown"}
+{"text":"Where do I keep the spare light bulbs?","op":"where","subject":"spare light bulbs"}
+{"text":"the cat toys are all under the sofa","op":"locate","subject":"cat toys","extra":"under","object":"sofa"}
+{"text":"Hey, can you help me find the garlic press?","op":"where","subject":"garlic press"}
+{"text":"Could you locate the spare bike lock for me?","op":"where","subject":"spare bike lock"}
+{"text":"If I had a workbench, I'd keep the drill under it.","op":"unknown"}
+{"text":"Remember to water the basil in the morning.","op":"unknown"}
+{"text":"Where did I leave my folding stool?","op":"where","subject":"folding stool"}
+{"text":"Did I put my earbuds in the tote or in the backpack?","op":"unknown"}
+{"text":"find my reading glasses please","op":"where","subject":"reading glasses"}
+{"text":"Hey, the box fan is over near the patio door.","op":"locate","subject":"box fan","extra":"near","object":"patio door"}
+{"text":"Make a note that the gift receipts are in the blue envelope.","op":"locate","subject":"gift receipts","extra":"in","object":"blue envelope"}

@@ -25,6 +25,8 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/cogitamus/meaning"
+	"github.com/WillBeebe/nectere/cogitamus/phrasing"
+	"github.com/WillBeebe/nectere/cogitamus/phrasing/ollama"
 	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/continuum/lab/transcriber"
 	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/continuum/quickvoice"
 	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/continuum/roundtable"
@@ -46,6 +48,7 @@ type lab struct {
 	localName    string
 	provider     finalRecognizer
 	providerHost string
+	interpreter  phrasing.Interpreter
 	online       atomic.Bool
 	fast         atomic.Bool
 	mu           sync.Mutex
@@ -205,6 +208,11 @@ func (l *lab) process(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		input, mode := r.Header.Get("X-Input"), r.Header.Get("X-Recognition")
+		review := r.Header.Get("X-Review")
+		if review != "" && (review != "1" || input != "microphone") {
+			http.Error(w, "Unsupported review setting.", 400)
+			return
+		}
 		if input != "" && input != "microphone" || mode != "" && mode != "local" && mode != "api" {
 			http.Error(w, "Unsupported audio input.", 400)
 			return
@@ -214,7 +222,7 @@ func (l *lab) process(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if input == "microphone" {
-			s.mic = &microphone{remote: mode == "api"}
+			s.mic = &microphone{remote: mode == "api", review: review == "1"}
 		}
 		s.targets = ids
 		s.active = rand.Text()
@@ -280,7 +288,8 @@ func (l *lab) process(w http.ResponseWriter, r *http.Request) {
 	}
 	if p.Text != "" && (final || p.Text != s.previous) {
 		t := time.Now()
-		packet.Reactions, err = s.panel.React(voice.Normalize(p.Text), s.targets, final)
+		opts := roundtable.Options{Interpreter: l.interpreter, Review: s.mic != nil && s.mic.review}
+		packet.Reactions, err = s.panel.Listen(r.Context(), voice.Normalize(p.Text), s.targets, final, opts)
 		packet.Graph = time.Since(t).Microseconds()
 		if err != nil {
 			s.stop(l.engine)
@@ -328,6 +337,7 @@ func (l *lab) speak(w http.ResponseWriter, r *http.Request) {
 func (l *lab) handler(host string) http.Handler {
 	files, _ := fs.Sub(assets, "web")
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /study", serveStudy)
 	mux.Handle("GET /", http.FileServerFS(files))
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
 		jsonReply(w, map[string]bool{"ready": l.online.Load(), "fast": l.fast.Load()})
@@ -363,6 +373,13 @@ func main() {
 	defer quickvoice.Close()
 	l := &lab{remote: remote, engine: e, rooms: map[string]*room{}}
 	l.localName = "Zipformer"
+	if endpoint := os.Getenv("COGITAMUS_INTERPRETER_URL"); endpoint != "" {
+		interpreter, err := ollama.New(endpoint, os.Getenv("COGITAMUS_INTERPRETER_MODEL"))
+		if err != nil {
+			log.Fatal("Check the local language interpreter configuration.")
+		}
+		l.interpreter = interpreter
+	}
 	if os.Getenv("COGITAMUS_SPEECH_MODELS") != "" {
 		l.localName = "Parakeet"
 	}

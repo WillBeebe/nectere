@@ -1,0 +1,53 @@
+{"text":"Where'd I stick my sketchbook?","frame":{"op":"where","subject":"sketchbook","confidence":0},"ms":207}
+{"text":"I need to pick up more light bulbs at the hardware store.","frame":{"op":"where","subject":"light bulbs","confidence":0},"ms":181}
+{"text":"I'd love to have a bike rack near the garage.","frame":{"op":"where","subject":"bike rack","confidence":0},"ms":185}
+{"text":"Would the waffle iron fit inside the cupboard?","frame":{"op":"where","subject":"waffle iron","confidence":0},"ms":195}
+{"text":"Help me track down the waffle iron.","frame":{"op":"where","subject":"waffle iron","confidence":0},"ms":195}
+{"text":"Hey, what color was my travel mug again?","frame":{"op":"where","subject":"travel mug","confidence":0},"ms":186}
+{"text":"There's a spare tire under the truck bed.","frame":{"op":"locate","subject":"spare tire","object":"truck bed","extra":"under","uncertain":true,"confidence":0},"ms":218}
+{"text":"The good scissors are on my sewing table, okay?","frame":{"op":"locate","subject":"good scissors","object":"my sewing table","extra":"on","uncertain":true,"confidence":0},"ms":306}
+{"text":"The cat toys used to be under the sofa.","frame":{"op":"locate","subject":"cat toys","object":"sofa","extra":"under","uncertain":true,"confidence":0},"ms":210}
+{"text":"Remember to water the basil in the morning.","frame":{"op":"unknown","uncertain":true,"confidence":0},"ms":175}
+{"text":"Where'd I stick my sketchbook?","frame":{"op":"where","subject":"sketchbook","confidence":0},"ms":192}
+{"text":"I need to pick up more light bulbs at the hardware store.","frame":{"op":"where","subject":"light bulbs","confidence":0},"ms":178}
+{"text":"I'd love to have a bike rack near the garage.","frame":{"op":"where","subject":"bike rack","confidence":0},"ms":189}
+{"text":"Just so I remember later, the picnic blanket is by the back stairs.","frame":{"op":"locate","subject":"picnic blanket","object":"back stairs","extra":"by","uncertain":true,"confidence":0},"ms":222}
+{"text":"Turns out my sunglasses are at the front desk.","frame":{"op":"locate","subject":"sunglasses","object":"front desk","extra":"at","uncertain":true,"confidence":0},"ms":220}
+{"text":"I just put the dog leash by the umbrella stand.","frame":{"op":"locate","subject":"dog leash","object":"umbrella stand","extra":"by","uncertain":true,"confidence":0},"ms":218}
+{"text":"Would the waffle iron fit inside the cupboard?","frame":{"op":"where","subject":"waffle iron","confidence":0},"ms":193}
+{"text":"Help me track down the waffle iron.","frame":{"op":"where","subject":"waffle iron","confidence":0},"ms":189}
+{"text":"Hey, what color was my travel mug again?","frame":{"op":"where","subject":"travel mug","confidence":0},"ms":187}
+{"text":"yeah my knitting needles are in the canvas tote","frame":{"op":"locate","subject":"knitting needles","object":"canvas tote","extra":"in","uncertain":true,"confidence":0},"ms":208}
+{"text":"There's a spare tire under the truck bed.","frame":{"op":"locate","subject":"spare tire","object":"truck bed","extra":"under","uncertain":true,"confidence":0},"ms":213}
+{"text":"The good scissors are on my sewing table, okay?","frame":{"op":"locate","subject":"good scissors","object":"my sewing table","extra":"on","uncertain":true,"confidence":0},"ms":218}
+{"text":"Remind me to put the spare batteries on the charger tonight.","frame":{"op":"unknown","uncertain":true,"confidence":0},"ms":168}
+{"text":"The cat toys used to be under the sofa.","frame":{"op":"locate","subject":"cat toys","object":"sofa","extra":"under","uncertain":true,"confidence":0},"ms":202}
+{"text":"Remember to water the basil in the morning.","frame":{"op":"unknown","uncertain":true,"confidence":0},"ms":168}
+{"text":"the box fan is over near the patio door.","frame":{"op":"locate","subject":"box fan","object":"patio door","extra":"over","uncertain":true,"confidence":0},"ms":222}
+{"text":"Make a note that the gift receipts are in the blue envelope.","frame":{"op":"locate","subject":"gift receipts","object":"blue envelope","extra":"in","uncertain":true,"confidence":0},"ms":209}
+{"text":"Where'd I stick my sketchbook?","frame":{"op":"where","subject":"sketchbook","confidence":0},"ms":191}
+{"text":"I need to pick up more light bulbs at the hardware store.","frame":{"op":"where","subject":"light bulbs","confidence":0},"ms":177}
+{"text":"I'd love to have a bike rack near the garage.","frame":{"op":"where","subject":"bike rack","confidence":0},"ms":184}
+{"text":"Would the waffle iron fit inside the cupboard?","frame":{"op":"where","subject":"waffle iron","confidence":0},"ms":188}
+{"text":"Help me track down the waffle iron.","frame":{"op":"where","subject":"waffle iron","confidence":0},"ms":189}
+{"text":"Hey, what color was my travel mug again?","frame":{"op":"where","subject":"travel mug","confidence":0},"ms":184}
+{"text":"There's a spare tire under the truck bed.","frame":{"op":"locate","subject":"spare tire","object":"truck bed","extra":"under","uncertain":true,"confidence":0},"ms":220}
+{"text":"The cat toys used to be under the sofa.","frame":{"op":"locate","subject":"cat toys","object":"sofa","extra":"under","uncertain":true,"confidence":0},"ms":207}
+{"text":"Remember to water the basil in the morning.","frame":{"op":"unknown","uncertain":true,"confidence":0},"ms":169}
+{"text":"Where'd I stick my sketchbook?","frame":{"op":"where","subject":"sketchbook","confidence":0},"ms":189}
+{"text":"I need to pick up more light bulbs at the hardware store.","frame":{"op":"where","subject":"light bulbs","confidence":0},"ms":180}
+{"text":"I'd love to have a bike rack near the garage.","frame":{"op":"where","subject":"bike rack","confidence":0},"ms":187}
+{"text":"Just so I remember later, the picnic blanket is by the backstairs.","frame":{"op":"locate","subject":"picnic blanket","object":"backstairs","extra":"by","uncertain":true,"confidence":0},"ms":215}
+{"text":"Turns out my sunglasses are at the front desk.","frame":{"op":"locate","subject":"sunglasses","object":"front desk","extra":"at","uncertain":true,"confidence":0},"ms":215}
+{"text":"I just put the dog leash by the umbrella stand.","frame":{"op":"locate","subject":"dog leash","object":"umbrella stand","extra":"by","uncertain":true,"confidence":0},"ms":219}
+{"text":"Would the waffle iron fit inside the cupboard?","frame":{"op":"where","subject":"waffle iron","confidence":0},"ms":193}
+{"text":"Help me track down the waffle iron.","frame":{"op":"where","subject":"waffle iron","confidence":0},"ms":191}
+{"text":"Hey, what color was my travel mug again?","frame":{"op":"where","subject":"travel mug","confidence":0},"ms":186}
+{"text":"Yah my knitting needles are in the canvas tote.","frame":{"op":"locate","subject":"knitting needles","object":"canvas tote","extra":"in","uncertain":true,"confidence":0},"ms":222}
+{"text":"There's a spare tire under the truck bed.","frame":{"op":"locate","subject":"spare tire","object":"truck bed","extra":"under","uncertain":true,"confidence":0},"ms":219}
+{"text":"The good scissors are on my sewing table, okay.","frame":{"op":"locate","subject":"good scissors","object":"my sewing table","extra":"on","uncertain":true,"confidence":0},"ms":216}
+{"text":"Remind me to put the spare batteries on the charger tonight.","frame":{"op":"unknown","uncertain":true,"confidence":0},"ms":188}
+{"text":"The cat toys used to be under the sofa.","frame":{"op":"locate","subject":"cat toys","object":"sofa","extra":"under","uncertain":true,"confidence":0},"ms":208}
+{"text":"Remember to water the basil in the morning.","frame":{"op":"unknown","uncertain":true,"confidence":0},"ms":177}
+{"text":"the box fan is over near the patio door.","frame":{"op":"locate","subject":"box fan","object":"patio door","extra":"over","uncertain":true,"confidence":0},"ms":230}
+{"text":"Make a note that the gift receipts are in the blue envelope.","frame":{"op":"locate","subject":"gift receipts","object":"blue envelope","extra":"in","uncertain":true,"confidence":0},"ms":211}

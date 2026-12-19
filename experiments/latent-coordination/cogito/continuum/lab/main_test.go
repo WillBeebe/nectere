@@ -69,6 +69,16 @@ func TestPrivateServe(t *testing.T) {
 	}
 }
 
+func TestPrivateStudyPage(t *testing.T) {
+	_, c := fresh()
+	req := httptest.NewRequest(http.MethodGet, "http://"+testHost+"/study", nil)
+	w := httptest.NewRecorder()
+	c.handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), studyPage) || !strings.Contains(w.Header().Get("Content-Security-Policy"), "script-src 'sha256-") || !strings.Contains(w.Header().Get("Permissions-Policy"), "microphone=()") {
+		t.Fatal(w.Code, w.Header())
+	}
+}
+
 type fakeSpeech struct {
 	next              voice.Partial
 	calls             int
@@ -91,7 +101,7 @@ type client struct {
 	handler               http.Handler
 	speech                *fakeSpeech
 	room, stream, targets string
-	input, mode           string
+	input, mode, review   string
 }
 
 func fresh() (*lab, client) {
@@ -110,6 +120,7 @@ func (c client) post(t *testing.T, path string, seq int, body []byte, status int
 	r.Header.Set("X-Targets", c.targets)
 	r.Header.Set("X-Input", c.input)
 	r.Header.Set("X-Recognition", c.mode)
+	r.Header.Set("X-Review", c.review)
 	r.Header.Set("X-Sequence", strconv.Itoa(seq))
 	w := httptest.NewRecorder()
 	c.handler.ServeHTTP(w, r)
