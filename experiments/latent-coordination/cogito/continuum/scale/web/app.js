@@ -1,4 +1,6 @@
 const $ = selector => document.querySelector(selector)
+// Fari exposes text-wrap as a token until faric supports the property directly.
+$('#title').style.textWrap = 'var(--text-wrap, wrap)'
 const form = $('#compare'), text = $('#text'), record = $('#record')
 const status = $('#status'), scope = $('#scope')
 const names = ['Original', '745K', '20.2M']

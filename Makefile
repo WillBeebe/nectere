@@ -43,7 +43,10 @@ define run-faricss
 	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o site/fides/style.css site/fides/style.fari; \
 	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o site/player/player.css site/player/player.fari; \
 	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o experiments/latent-coordination/cogito/live/style.css experiments/latent-coordination/cogito/live/style.fari; \
-	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o experiments/latent-coordination/cogito/preview/style.css experiments/latent-coordination/cogito/preview/style.fari
+	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o experiments/latent-coordination/cogito/preview/style.css experiments/latent-coordination/cogito/preview/style.fari; \
+	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o experiments/latent-coordination/cogito/continuum/web/style.css experiments/latent-coordination/cogito/continuum/web/style.fari; \
+	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o experiments/latent-coordination/cogito/continuum/lab/web/lab.css experiments/latent-coordination/cogito/continuum/lab/web/lab.fari; \
+	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o experiments/latent-coordination/cogito/continuum/scale/web/style.css experiments/latent-coordination/cogito/continuum/scale/web/style.fari
 endef
 
 .PHONY: generate-fari-ui check-fari-ui

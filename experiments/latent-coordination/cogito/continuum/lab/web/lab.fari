@@ -1,0 +1,1032 @@
+fari 4
+export stylesheet continuum_voice_lab
+
+rule "*"
+  box_sizing = "border-box"
+end
+
+rule ":root"
+  color_scheme = "dark"
+  token ink = "#f7f5ef"
+  token base = "#0e1015"
+  token panel = "#17191f"
+  token line = "#ffffff18"
+  token muted = "#a8abba"
+  token mint = "#98e7cf"
+  token peach = "#ffba90"
+  token blue = "#b2abff"
+end
+
+rule "body"
+  margin = "0"
+  background = "radial-gradient(ellipse at 50% 20%,#18202b55,transparent 60%),var(--base)"
+  color = "var(--ink)"
+  font = "15px/1.45 -apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif"
+  webkit_font_smoothing = "antialiased"
+  letter_spacing = "-.013em"
+  min_height = "100vh"
+end
+
+rule "[hidden],.symbols"
+  display = "none" important
+end
+
+rule "h1,h2,p"
+  margin = "0"
+end
+
+rule "button,input,select"
+  font = "inherit"
+  color = "inherit"
+  letter_spacing = "inherit"
+end
+
+rule "button,select"
+  cursor = "pointer"
+end
+
+rule "button,select,#line"
+  background = "#1c1f26"
+  border = "1px solid #ffffff21"
+  border_radius = "30px"
+  padding = "9px 15px"
+  font_weight = "510"
+  font_size = "14px"
+end
+
+rule "button"
+  display = "inline-flex"
+  align_items = "center"
+  justify_content = "center"
+  gap = "8px"
+  transition = "background .16s,border-color .16s,opacity .16s"
+end
+
+rule "button:hover:enabled,select:hover"
+  background_color = "#292c34"
+  border_color = "#ffffff46"
+end
+
+rule "button:disabled"
+  opacity = ".46"
+  cursor = "default"
+end
+
+rule "button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible"
+  outline = "2px solid var(--mint)"
+  outline_offset = "3px"
+end
+
+rule "svg"
+  width = "18px"
+  height = "18px"
+  stroke = "currentColor"
+  fill = "none"
+  stroke_width = "1.75"
+  flex_shrink = "0"
+  stroke_linecap = "round"
+  stroke_linejoin = "round"
+end
+
+rule ".wrap"
+  width = "min(1110px,100% - 80px)"
+  margin = "0 auto"
+end
+
+rule "header"
+  border_bottom = "1px solid var(--line)"
+  background = "#101217"
+end
+
+rule "header .wrap,.brand,.links,.belt,#actions,#options,label,#studio,.head,.sub,.feed,summary,dialog form"
+  display = "flex"
+  align_items = "center"
+end
+
+rule "header .wrap"
+  height = "74px"
+  justify_content = "space-between"
+  width = "min(1470px,100% - 7vw)"
+end
+
+rule ".brand"
+  font_size = "21px"
+  font_weight = "580"
+  letter_spacing = "-.055em"
+  gap = "11px"
+end
+
+rule ".brand img"
+  width = "37px"
+end
+
+rule ".brand span"
+  padding_left = "17px"
+  border_left = "1px solid #ffffff2a"
+  margin_left = "6px"
+  font_size = "15px"
+  letter_spacing = "-.025em"
+  color = "#c2c4cd"
+  font_weight = "460"
+end
+
+rule ".links"
+  gap = "24px"
+end
+
+rule "#local"
+  color = "#b8bdc8"
+  font_size = "13px"
+end
+
+rule "#local:before"
+  display = "inline-block"
+  content = "''"
+  width = "6px"
+  height = "6px"
+  background = "var(--peach)"
+  border_radius = "50%"
+  margin_right = "9px"
+  vertical_align = "2px"
+end
+
+rule "#local.ready:before"
+  background = "var(--mint)"
+  box_shadow = "0 0 10px #98e7cf88"
+end
+
+rule "#reset,#export"
+  font_size = "13px"
+  padding = "8px 14px"
+  background = "transparent"
+end
+
+rule "#reset:hover,#export:hover"
+  background = "#ffffff09"
+end
+
+rule "#reset svg,#export svg"
+  width = "15px"
+end
+
+rule "#stage"
+  text_align = "center"
+  position = "relative"
+  padding = "clamp(10px,2vh,25px) 0 clamp(34px,5.4vh,68px)"
+end
+
+rule "#scope"
+  position = "relative"
+  height = "clamp(148px,25vh,270px)"
+  pointer_events = "none"
+end
+
+rule "#visual"
+  display = "block"
+  width = "min(1180px,100vw)"
+  height = "100%"
+  position = "absolute"
+  left = "50%"
+  transform = "translateX(-50%)"
+  token mask_image = "linear-gradient(90deg,transparent,#000 10%,#000 90%,transparent)"
+end
+
+rule "h1"
+  font_size = "clamp(42px,4.1vw,62px)"
+  font_weight = "460"
+  line_height = "1.08"
+  letter_spacing = "-.053em"
+  token text_wrap = "balance"
+  margin = "-4px 0 13px"
+end
+
+rule "em"
+  font = "italic 1.06em/1 Georgia,serif"
+  letter_spacing = "-.05em"
+  color = "var(--mint)"
+  padding_right = "7px"
+end
+
+rule "#words.live"
+  font_size = "clamp(29px,3.4vw,51px)"
+  overflow_wrap = "anywhere"
+  max_width = "970px"
+  margin_inline = "auto"
+  min_height = "1.28em"
+  line_height = "1.17"
+end
+
+rule "#words.long"
+  font_size = "25px"
+end
+
+rule "#hint"
+  color = "var(--muted)"
+  font_size = "16px"
+  min_height = "24px"
+end
+
+rule "#hint.warn"
+  color = "var(--peach)"
+end
+
+rule "#actions"
+  justify_content = "center"
+  gap = "12px"
+  margin_top = "26px"
+  flex_wrap = "wrap"
+end
+
+rule "#actions button"
+  height = "50px"
+  padding = "0 22px"
+  font_size = "15px"
+  gap = "10px"
+end
+
+rule "button.primary"
+  background = "var(--mint)"
+  color = "#06251e"
+  font_weight = "600"
+  border_color = "transparent"
+end
+
+rule "button.primary:hover:enabled"
+  background = "#b2f6e3"
+end
+
+rule "#actions .primary"
+  padding = "0 29px"
+end
+
+rule "#actions .primary.active"
+  background = "var(--peach)"
+  color = "#25130c"
+end
+
+rule "#actions button svg"
+  width = "19px"
+  height = "19px"
+end
+
+rule "#create[aria-pressed=true]"
+  border_color = "#98e7cf88"
+end
+
+rule "#studio"
+  max_width = "745px"
+  margin = "20px auto 0"
+  gap = "8px"
+  border = "1px solid var(--line)"
+  border_radius = "20px"
+  padding = "13px"
+  background = "#15171e"
+end
+
+rule "#line"
+  flex = "1"
+  min_width = "0"
+  font_size = "16px"
+  background = "#0f1116"
+  padding = "10px 16px"
+  font_weight = "400"
+end
+
+rule "#return"
+  margin_top = "16px"
+  color = "var(--mint)"
+  border_color = "transparent"
+  background = "transparent"
+  font_size = "14px"
+end
+
+rule ".belt"
+  justify_content = "space-between"
+  gap = "12px"
+  margin_bottom = "15px"
+end
+
+rule "h2"
+  font_size = "19px"
+  font_weight = "550"
+  letter_spacing = "-.04em"
+end
+
+rule "#options"
+  gap = "23px"
+end
+
+rule "label"
+  gap = "8px"
+  color = "#c2c5ce"
+  font_size = "13px"
+  position = "relative"
+  cursor = "pointer"
+end
+
+rule "label input"
+  position = "absolute"
+  opacity = "0"
+end
+
+rule "i"
+  display = "inline-flex"
+  align_items = "center"
+  border_radius = "16px"
+  width = "29px"
+  height = "17px"
+  background = "#383c47"
+  padding = "3px"
+end
+
+rule "i:after"
+  content = "\"\""
+  border_radius = "50%"
+  width = "11px"
+  height = "11px"
+  background = "#c9cbd2"
+  transition = "transform .2s"
+end
+
+rule "input:checked+i"
+  background = "var(--mint)"
+end
+
+rule "input:checked+i:after"
+  background = "#131a1c"
+  transform = "translateX(12px)"
+end
+
+rule "input:focus-visible+i"
+  outline = "2px solid white"
+  outline_offset = "3px"
+end
+
+rule "#options select"
+  font_size = "13px"
+  line_height = "1.5"
+  color = "#f0f1f5"
+  padding = "5px 8px"
+  font_weight = "460"
+  border_radius = "9px"
+end
+
+rule "#cards"
+  display = "grid"
+  grid_template_columns = "repeat(3,minmax(0,1fr))"
+  gap = "16px"
+end
+
+rule "article"
+  token c = "var(--peach)"
+  token rgb = "255,158,102"
+  position = "relative"
+  border = "1px solid #ffffff1a"
+  border_radius = "21px"
+  background = "radial-gradient(ellipse 220px 170px at 9% -8%,rgba(var(--rgb),.09),transparent),var(--panel)"
+  padding = "19px 21px 15px"
+  display = "flex"
+  flex_direction = "column"
+  min_height = "189px"
+  transition = "border-color .2s"
+end
+
+rule "article.lumen"
+  token c = "var(--mint)"
+  token rgb = "88,247,212"
+end
+
+rule "article.nova"
+  token c = "var(--blue)"
+  token rgb = "150,135,255"
+end
+
+rule "article.reacting"
+  border_color = "rgba(var(--rgb),.56)"
+end
+
+rule "article.unselected"
+  background = "#14161c"
+end
+
+rule "article.unselected .planet"
+  filter = "grayscale(1)"
+  opacity = ".55"
+end
+
+rule "article.unselected .answer"
+  color = "#9297a5"
+end
+
+rule ".head"
+  justify_content = "space-between"
+  gap = "8px"
+end
+
+rule ".head button"
+  border = "0"
+  background = "transparent"
+  padding = "0"
+  gap = "11px"
+  justify_content = "flex-start"
+  flex = "1"
+  text_align = "left"
+  border_radius = "10px"
+end
+
+rule ".head button:enabled:hover"
+  background = "none"
+  color = "var(--c)"
+end
+
+rule ".planet"
+  display = "block"
+  width = "44px"
+  height = "44px"
+  border_radius = "100%"
+  background = "radial-gradient(ellipse at 34% 25%,#fff8e8,#ffd1a2 18%,#f59570 43%,#9f4c52 66%,#522a42 76%,#e09896 91%)"
+  box_shadow = "0 0 27px -5px rgba(var(--rgb),.23),inset -2px -2px 4px #ffffff2b"
+end
+
+rule ".lumen .planet"
+  background = "radial-gradient(ellipse at 34% 25%,#effff8,#98ffe7 19%,#4ac8b6 42%,#297a88 64%,#1a4759 77%,#80d3db 91%)"
+end
+
+rule ".nova .planet"
+  background = "radial-gradient(ellipse at 34% 25%,#fcf3ff,#d8c5ff 19%,#a087f8 43%,#6552ab 63%,#393266 78%,#a09aec 91%)"
+end
+
+rule "strong"
+  font_weight = "560"
+  font_size = "18px"
+  letter_spacing = "-.025em"
+  line_height = "1.3"
+end
+
+rule "small"
+  display = "block"
+  font_weight = "400"
+  color = "var(--muted)"
+  font_size = "12px"
+  line_height = "1.6"
+end
+
+rule ".head svg"
+  margin_left = "auto"
+  width = "20px"
+  height = "20px"
+  padding = "2px"
+  border = "1px solid #ffffff3b"
+  border_radius = "50%"
+  stroke = "transparent"
+end
+
+rule ".head button[aria-pressed=true] svg"
+  background = "var(--c)"
+  border_color = "transparent"
+  stroke = "#14161b"
+  stroke_width = "2.5"
+end
+
+rule ".head button:disabled"
+  opacity = "1"
+end
+
+rule ".answer"
+  font_size = "18px"
+  line_height = "1.5"
+  letter_spacing = "-.024em"
+  margin = "19px 0"
+  overflow_wrap = "anywhere"
+  flex = "1"
+end
+
+rule ".answer.waiting"
+  color = "#9398a7"
+  font_size = "15px"
+end
+
+rule ".sub"
+  border_top = "1px solid var(--line)"
+  padding_top = "11px"
+  gap = "8px"
+  font_size = "12px"
+  color = "var(--muted)"
+end
+
+rule ".sub b"
+  font_weight = "500"
+  color = "var(--c)"
+end
+
+rule ".sub code"
+  margin_left = "auto"
+  font = "12px ui-monospace,monospace"
+end
+
+rule ".sub button"
+  padding = "4px"
+  background = "transparent"
+  border = "0"
+  color = "var(--c)"
+end
+
+rule ".sub button:disabled"
+  opacity = ".26"
+end
+
+rule ".sub svg"
+  width = "16px"
+  height = "16px"
+end
+
+rule "#guide,#history p,footer"
+  color = "#999fad"
+  font_size = "13px"
+end
+
+rule "#guide"
+  margin = "17px 0 0"
+  text_align = "center"
+end
+
+rule "#timing"
+  display = "grid"
+  grid_template_columns = "repeat(4,1fr)"
+  gap = "14px"
+  margin_top = "23px"
+  padding = "19px 0"
+  border_top = "1px solid var(--line)"
+  border_bottom = "1px solid var(--line)"
+end
+
+rule "#timing div"
+  display = "grid"
+  gap = "4px"
+  text_align = "center"
+  color = "var(--muted)"
+  font_size = "13px"
+end
+
+rule "#timing b"
+  font_size = "19px"
+  font_weight = "500"
+  color = "#f0f4fb"
+  font_variant_numeric = "tabular-nums"
+end
+
+rule "#history"
+  margin_top = "32px"
+end
+
+rule "#history p"
+  margin_bottom = "17px"
+  max_width = "790px"
+  line_height = "1.7"
+end
+
+rule "details"
+  border_top = "1px solid var(--line)"
+end
+
+rule "summary"
+  cursor = "pointer"
+  padding = "14px 0"
+  gap = "18px"
+  color = "#d6d9df"
+  overflow_wrap = "anywhere"
+end
+
+rule "summary:before"
+  content = "\"+\""
+  color = "#969aa6"
+end
+
+rule "details[open] summary:before"
+  content = "\"\u2212\""
+end
+
+rule "summary span"
+  margin_left = "auto"
+  text_align = "right"
+  font_size = "12px"
+  color = "var(--mint)"
+  flex = "none"
+end
+
+rule "summary::-webkit-details-marker"
+  display = "none"
+end
+
+rule "details ol"
+  margin = "0 0 17px"
+  padding = "0"
+  list_style = "none"
+end
+
+rule "li"
+  border_left = "1px solid #ffffff22"
+  padding = "6px 15px"
+  font_size = "14px"
+  color = "#d7dce6"
+  overflow_wrap = "anywhere"
+end
+
+rule "li code"
+  color = "var(--mint)"
+  margin_right = "10px"
+  font_size = "12px"
+end
+
+rule "li small"
+  margin_top = "5px"
+end
+
+rule "footer"
+  padding = "29px 0 24px"
+  display = "flex"
+  align_items = "center"
+  gap = "7px"
+  justify_content = "center"
+  opacity = ".8"
+  font_size = "12px"
+end
+
+rule "footer code"
+  font_size = "11px"
+end
+
+rule "dialog"
+  background = "#191c23"
+  border = "1px solid var(--line)"
+  border_radius = "18px"
+  width = "min(405px,92vw)"
+  padding = "24px"
+  color = "var(--ink)"
+end
+
+rule "dialog p"
+  margin = "12px 0 22px"
+  color = "var(--muted)"
+end
+
+rule "dialog form"
+  justify_content = "flex-end"
+  gap = "8px"
+end
+
+rule "dialog::backdrop"
+  background = "#070811bd"
+  backdrop_filter = "blur(7px)"
+end
+
+media "(max-width: 910px)"
+  rule ".wrap"
+    width = "calc(100% - 42px)"
+  end
+  rule "#cards"
+    gap = "11px"
+  end
+  rule "article"
+    padding = "14px"
+  end
+  rule ".planet"
+    width = "36px"
+    height = "36px"
+  end
+  rule "#options"
+    gap = "11px"
+  end
+  rule "#scope"
+    height = "190px"
+  end
+  rule ".answer"
+    font_size = "16px"
+  end
+  rule "#options select"
+    padding = "4px"
+  end
+end
+
+media "(max-width: 720px)"
+  rule ".wrap"
+    width = "calc(100% - 32px)"
+  end
+  rule "header .wrap"
+    height = "58px"
+  end
+  rule ".brand"
+    font_size = "17px"
+    gap = "7px"
+  end
+  rule ".brand img"
+    width = "29px"
+  end
+  rule ".brand span"
+    font_size = "13px"
+    margin_left = "2px"
+    padding_left = "10px"
+  end
+  rule ".links"
+    gap = "10px"
+  end
+  rule "#local"
+    font_size = "0"
+  end
+  rule "#local:before"
+    margin = "0"
+    vertical_align = "middle"
+  end
+  rule "#reset"
+    padding = "6px 9px"
+    font_size = "12px"
+    gap = "5px"
+  end
+  rule "#stage"
+    padding = "4px 0 23px"
+  end
+  rule "#scope"
+    height = "130px"
+  end
+  rule "h1"
+    font_size = "clamp(30px,8vw,39px)"
+    margin_bottom = "9px"
+  end
+  rule "#words.live"
+    font_size = "27px"
+  end
+  rule "#words.long"
+    font_size = "20px"
+  end
+  rule "#hint"
+    font_size = "14px"
+    line_height = "1.4"
+    token text_wrap = "balance"
+  end
+  rule "#actions"
+    margin_top = "18px"
+    gap = "7px"
+  end
+  rule "#actions button,#actions .primary"
+    font_size = "13px"
+    padding = "0 12px"
+    height = "43px"
+    gap = "5px"
+  end
+  rule "#actions button svg"
+    height = "16px"
+    width = "16px"
+  end
+  rule "#studio"
+    flex_wrap = "wrap"
+    padding = "10px"
+    gap = "5px"
+  end
+  rule "#line"
+    flex_basis = "100%"
+  end
+  rule "#studio button,#studio select"
+    font_size = "13px"
+    flex = "1"
+    padding = "8px"
+  end
+  rule "#comparison .belt"
+    display = "block"
+    margin_bottom = "12px"
+  end
+  rule "h2"
+    font_size = "17px"
+  end
+  rule "#listeners"
+    display = "none"
+  end
+  rule "#options"
+    justify_content = "space-between"
+    gap = "4px"
+  end
+  rule "label,#options select"
+    font_size = "12px"
+    gap = "4px"
+  end
+  rule "#options select"
+    max_width = "92px"
+  end
+  rule "#cards"
+    grid_template_columns = "1fr"
+    gap = "9px"
+  end
+  rule "article"
+    display = "grid"
+    grid_template_columns = "1fr 120px"
+    padding = "13px 16px"
+    min_height = "0"
+    gap = "10px 7px"
+    border_radius = "17px"
+  end
+  rule ".head"
+    grid_column = "1/3"
+  end
+  rule ".head button"
+    gap = "9px"
+  end
+  rule ".planet"
+    width = "32px"
+    height = "32px"
+  end
+  rule "strong"
+    font_size = "16px"
+  end
+  rule ".head small"
+    display = "inline-block"
+    margin_left = "9px"
+  end
+  rule ".answer,.answer.waiting"
+    margin = "0"
+    font_size = "15px"
+    grid_column = "1/3"
+    padding_right = "9px"
+  end
+  rule ".sub"
+    position = "absolute"
+    top = "14px"
+    right = "48px"
+    border = "0"
+    padding = "0"
+    gap = "5px"
+    font_size = "11px"
+  end
+  rule ".sub code"
+    display = "none"
+  end
+  rule ".sub button"
+    padding = "6px"
+  end
+  rule ".sub b"
+    max_width = "90px"
+  end
+  rule ".sub svg"
+    height = "16px"
+    width = "16px"
+  end
+  rule "#guide,#history p"
+    font_size = "12px"
+  end
+  rule "#timing"
+    grid_template_columns = "1fr 1fr"
+    gap = "13px"
+    margin_top = "14px"
+    padding = "14px 0"
+  end
+  rule "#timing div"
+    font_size = "12px"
+  end
+  rule "#timing b"
+    font_size = "16px"
+  end
+  rule "footer"
+    gap = "4px"
+    font_size = "10px"
+    flex_wrap = "wrap"
+  end
+  rule "summary"
+    font_size = "14px"
+    gap = "10px"
+    flex_wrap = "wrap"
+  end
+end
+
+media "(max-width: 450px)"
+  rule "#actions button,#actions .primary"
+    padding = "0 10px"
+    font_size = "12px"
+  end
+  rule "#actions button:not(.primary) svg"
+    display = "none"
+  end
+end
+
+media "(max-width: 370px)"
+  rule ".head small"
+    display = "none"
+  end
+  rule "#options label"
+    font_size = "11px"
+  end
+  rule "#actions button,#actions .primary"
+    padding = "0 7px"
+  end
+  rule "#actions .primary svg"
+    display = "none"
+  end
+  rule "#options select"
+    max_width = "70px"
+  end
+end
+
+rule "body:has(#timing:not([hidden])) #scope"
+  height = "clamp(88px,13vh,148px)"
+end
+
+rule "body:has(#timing:not([hidden])) #stage"
+  padding_bottom = "24px"
+end
+
+rule "body:has(#timing:not([hidden])) #actions"
+  margin_top = "17px"
+end
+
+rule "#studio"
+  max_width = "850px"
+end
+
+rule "#studio #wav"
+  gap = "5px"
+end
+
+rule "#privacy"
+  margin = "12px auto 0"
+  color = "var(--muted)"
+  font_size = "13px"
+  line_height = "1.45"
+  token text_wrap = "balance"
+end
+
+rule "#chain svg"
+  color = "var(--peach)"
+end
+
+rule "article.speaking"
+  border_color = "var(--c)"
+  box_shadow = "0 0 24px -6px rgba(var(--rgb),.22)"
+end
+
+rule "article.speaking .sub button"
+  opacity = "1"
+end
+
+rule "#options label"
+  white_space = "nowrap"
+end
+
+media "(max-width: 880px)"
+  rule "#comparison .belt"
+    display = "block"
+  end
+  rule "#listeners"
+    display = "none"
+  end
+  rule "#options"
+    justify_content = "space-between"
+  end
+  rule "#actions button,#actions .primary"
+    padding_inline = "15px"
+  end
+end
+
+media "(max-width: 660px)"
+  rule "#options"
+    display = "grid"
+    grid_template_columns = "1fr 1fr"
+    gap = "8px 18px"
+  end
+  rule "#options label"
+    justify_content = "space-between"
+  end
+  rule "#options select"
+    width = "min(24vw,105px)"
+    max_width = "none"
+  end
+  rule "#actions:has(#chain:not([hidden]))"
+    display = "grid"
+    grid_template_columns = "1fr 1fr"
+    max_width = "366px"
+    margin_inline = "auto"
+  end
+  rule "#privacy"
+    font_size = "12px"
+    max_width = "380px"
+    margin_top = "10px"
+  end
+end
+
+media "(max-width: 720px)"
+  rule "#studio button,#studio select"
+    font_size = "12px"
+    white_space = "nowrap"
+    padding = "8px 6px"
+  end
+  rule "#wav svg"
+    display = "none"
+  end
+  rule "#actions"
+    min_height = "44px"
+  end
+  rule "#return"
+    margin_top = "6px"
+  end
+  rule "footer"
+    font_size = "10px"
+  end
+end
+
+end

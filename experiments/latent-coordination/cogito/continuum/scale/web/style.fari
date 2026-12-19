@@ -1,0 +1,395 @@
+fari 4
+export stylesheet continuum_scale
+
+rule "*"
+  box_sizing = "border-box"
+end
+
+rule ":root"
+  color_scheme = "dark"
+  token mint = "#98e7cf"
+  token peach = "#ffba90"
+  token text = "#f7f5ef"
+  token muted = "#acb1be"
+  token line = "#ffffff1c"
+  token panel = "#171a20"
+end
+
+rule "body"
+  margin = "0"
+  min_height = "100vh"
+  color = "var(--text)"
+  background = "radial-gradient(ellipse at 50% 12%,#1a2b3355,transparent 60%),#0e1015"
+  font = "15px/1.45 -apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif"
+  letter_spacing = "-.012em"
+  webkit_font_smoothing = "antialiased"
+end
+
+rule "h1,h2,h3,p,dl,dd"
+  margin = "0"
+end
+
+rule ".wrap"
+  width = "min(1060px,100% - 64px)"
+  margin = "auto"
+end
+
+rule "header"
+  background = "#101217"
+  border_bottom = "1px solid var(--line)"
+end
+
+rule "header .wrap,.brand,.heading,.operation,button,form,#examples"
+  display = "flex"
+  align_items = "center"
+  gap = "10px"
+end
+
+rule "header .wrap,.heading,.operation"
+  justify_content = "space-between"
+end
+
+rule "header .wrap"
+  height = "70px"
+end
+
+rule ".brand"
+  font_size = "21px"
+  font_weight = "580"
+  letter_spacing = "-.05em"
+end
+
+rule ".brand span"
+  margin_left = "6px"
+  padding_left = "16px"
+  border_left = "1px solid var(--line)"
+  color = "#cad0d8"
+  font = "460 15px system-ui"
+  letter_spacing = "-.025em"
+end
+
+rule ".mode"
+  font_size = "13px"
+  color = "var(--mint)"
+end
+
+rule ".mode::before"
+  content = "\"\""
+  display = "inline-block"
+  width = "6px"
+  height = "6px"
+  margin_right = "8px"
+  vertical_align = "2px"
+  background = "currentColor"
+  border_radius = "50%"
+end
+
+rule ".studio"
+  text_align = "center"
+  padding = "12px 0 30px"
+end
+
+rule "#scope"
+  width = "100%"
+  height = "clamp(68px,12vh,144px)"
+  display = "block"
+end
+
+rule "h1"
+  font_size = "clamp(38px,4vw,56px)"
+  font_weight = "465"
+  letter_spacing = "-.05em"
+  line_height = "1.06"
+  token text_wrap = "balance"
+  margin = "0 0 13px"
+end
+
+rule "em"
+  font = "italic 1.06em/1 Georgia,serif"
+  letter_spacing = "-.05em"
+  color = "var(--mint)"
+end
+
+rule "p,.heading span,dt,#examples"
+  color = "var(--muted)"
+end
+
+rule "form"
+  max_width = "820px"
+  margin = "24px auto 12px"
+end
+
+rule "input,button"
+  border = "1px solid #ffffff26"
+  border_radius = "28px"
+  background = "#1c1f26"
+  font = "inherit"
+  color = "inherit"
+  letter_spacing = "inherit"
+  height = "48px"
+end
+
+rule "input"
+  flex = "1"
+  min_width = "0"
+  font_size = "16px"
+  padding = "0 20px"
+  background = "#0e1015"
+end
+
+rule "input::placeholder"
+  color = "#969dab"
+end
+
+rule "button"
+  justify_content = "center"
+  cursor = "pointer"
+  padding = "0 21px"
+  font_weight = "550"
+end
+
+rule "button:hover:enabled"
+  border_color = "#ffffff6e"
+  background = "#2a2d36"
+end
+
+rule "button:focus-visible,input:focus-visible"
+  outline = "2px solid var(--mint)"
+  outline_offset = "3px"
+end
+
+rule "button:disabled"
+  opacity = ".5"
+  cursor = "default"
+end
+
+rule "button svg"
+  width = "19px"
+  height = "19px"
+  fill = "none"
+  stroke = "currentColor"
+  stroke_width = "1.75"
+  stroke_linecap = "round"
+end
+
+rule "#record"
+  color = "#06251e"
+  background = "var(--mint)"
+  border_color = "transparent"
+  font_weight = "620"
+  min_width = "166px"
+end
+
+rule "#record:hover:enabled"
+  filter = "brightness(1.1)"
+end
+
+rule "#record[aria-pressed=true]"
+  background = "var(--peach)"
+  color = "#231408"
+end
+
+rule "[aria-pressed=true] .mic,[aria-pressed=false] .stop"
+  display = "none"
+end
+
+rule "#examples"
+  flex_wrap = "wrap"
+  justify_content = "center"
+  gap = "6px"
+  font_size = "13px"
+end
+
+rule "#examples span"
+  margin_right = "5px"
+end
+
+rule "#examples button"
+  font_weight = "460"
+  font_size = "13px"
+  border_radius = "8px"
+  height = "34px"
+  padding = "0 10px"
+  background = "transparent"
+  border_color = "transparent"
+  color = "#d1d6e0"
+  text_decoration = "underline #ffffff40"
+  text_underline_offset = "4px"
+end
+
+rule "#examples button:hover:enabled"
+  background = "#ffffff0d"
+  color = "var(--mint)"
+end
+
+rule "#status,.note,#source"
+  font_size = "13px"
+end
+
+rule "#status"
+  margin_top = "12px"
+  font_variant_numeric = "tabular-nums"
+end
+
+rule "#status.warn"
+  color = "var(--peach)"
+end
+
+rule "#status.active"
+  color = "var(--mint)"
+end
+
+rule "h2"
+  font_size = "20px"
+  letter_spacing = "-.035em"
+  font_weight = "560"
+end
+
+rule "#transcript"
+  margin_top = "8px"
+  color = "var(--text)"
+  font_size = "17px"
+  overflow_wrap = "anywhere"
+end
+
+rule "#models"
+  display = "grid"
+  grid_template_columns = "repeat(3,minmax(0,1fr))"
+  gap = "14px"
+  margin = "14px 0"
+end
+
+rule "article"
+  background = "var(--panel)"
+  border = "1px solid var(--line)"
+  border_radius = "18px"
+  padding = "19px 22px"
+end
+
+rule "h3"
+  font_size = "17px"
+  font_weight = "550"
+  letter_spacing = "-.03em"
+end
+
+rule ".time,dd,.operation strong"
+  font_family = "ui-monospace,\"SF Mono\",Consolas,monospace"
+  letter_spacing = "-.025em"
+end
+
+rule ".time"
+  font_size = "13px"
+end
+
+rule ".operation"
+  padding = "15px 0"
+  color = "var(--mint)"
+  min_height = "65px"
+end
+
+rule ".operation strong"
+  font_size = "23px"
+  font_weight = "500"
+end
+
+rule ".operation span"
+  font_size = "13px"
+end
+
+rule "article.uncertain .operation"
+  color = "var(--peach)"
+end
+
+rule "article.empty .operation,article.empty dd"
+  color = "var(--muted)"
+end
+
+rule "dl"
+  border_top = "1px solid var(--line)"
+  padding_top = "14px"
+  display = "grid"
+  grid_template_columns = "auto 1fr"
+  gap = "8px 14px"
+  font_size = "14px"
+end
+
+rule "dd"
+  text_align = "right"
+  overflow_wrap = "anywhere"
+end
+
+rule ".note"
+  text_align = "center"
+  margin_bottom = "32px"
+end
+
+media "(max-width: 790px)"
+  rule ".wrap"
+    width = "calc(100% - 36px)"
+  end
+  rule "header .wrap"
+    height = "60px"
+  end
+  rule ".brand"
+    font_size = "18px"
+    gap = "6px"
+  end
+  rule ".brand span,#examples span"
+    display = "none"
+  end
+  rule ".brand svg"
+    width = "30px"
+  end
+  rule ".mode"
+    font_size = "12px"
+  end
+  rule ".studio"
+    padding = "6px 0 24px"
+  end
+  rule "#scope"
+    height = "66px"
+  end
+  rule "form"
+    flex_wrap = "wrap"
+    gap = "8px"
+    margin = "20px auto 8px"
+  end
+  rule "input"
+    flex_basis = "100%"
+  end
+  rule "form button"
+    flex = "1"
+    padding = "0 8px"
+  end
+  rule "#examples"
+    gap = "2px"
+  end
+  rule "#examples button"
+    font_size = "12px"
+    padding = "0 4px"
+    min_height = "38px"
+  end
+  rule "#status"
+    margin_top = "6px"
+  end
+  rule "#models"
+    grid_template_columns = "1fr"
+    gap = "10px"
+  end
+  rule "article"
+    padding = "14px 18px"
+  end
+  rule ".operation"
+    min_height = "0"
+    padding = "7px 0"
+  end
+  rule "dl"
+    gap = "4px 10px"
+    padding_top = "10px"
+  end
+  rule ".note"
+    text_align = "left"
+  end
+end
+
+end

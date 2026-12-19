@@ -2,6 +2,9 @@ import {signal} from './signal.js'
 import {SpeechPCM,pcm16} from './pcm.js'
 
 const $=id=>document.getElementById(id)
+// Fari exposes these two CSS properties as tokens until faric supports them directly.
+$('visual').style.maskImage='var(--mask-image)'
+for(const id of ['words','hint','privacy']) $(id).style.textWrap='var(--text-wrap, wrap)'
 const wave=signal($('visual'))
 const minds=['atlas','lumen','nova'], cards={}
 const label=id=>id[0].toUpperCase()+id.slice(1)

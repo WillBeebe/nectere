@@ -1,0 +1,818 @@
+fari 4
+export stylesheet continuum
+
+rule "*"
+  box_sizing = "border-box"
+end
+
+rule ":root"
+  color_scheme = "dark"
+  token line = "#ffffff17"
+  token muted = "#a5a9b6"
+  token panel = "#15171e"
+  token atlas = "#ffb990"
+  token lumen = "#81dfd9"
+end
+
+rule "body"
+  token tone = "var(--atlas)"
+  token glow = "255,139,96"
+  margin = "0"
+  height = "100vh"
+end
+
+rule "body"
+  height = "100dvh"
+  overflow = "hidden"
+  display = "flex"
+  flex_direction = "column"
+  background = "#0d0f15"
+  color = "#f8f6f1"
+  font = "15px/1.45 -apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif"
+  letter_spacing = "-.015em"
+  webkit_font_smoothing = "antialiased"
+end
+
+rule "body[data-mind=lumen]"
+  token tone = "var(--lumen)"
+  token glow = "50,216,211"
+end
+
+rule "[hidden],.defs"
+  display = "none" important
+end
+
+rule "button, input"
+  font = "inherit"
+  letter_spacing = "inherit"
+  color = "inherit"
+end
+
+rule "button"
+  display = "inline-flex"
+  align_items = "center"
+  justify_content = "center"
+  gap = "8px"
+  cursor = "pointer"
+  background = "none"
+  border = "0"
+  padding = "0"
+  border_radius = "20px"
+  transition = "background .16s,color .16s,opacity .16s"
+end
+
+rule "button:disabled"
+  opacity = ".43"
+  cursor = "default"
+end
+
+rule "button:hover:enabled"
+  background = "#ffffff0c"
+end
+
+rule "button:focus-visible,input:focus-visible"
+  outline = "2px solid var(--tone)"
+  outline_offset = "3px"
+end
+
+rule "svg"
+  flex_shrink = "0"
+  width = "20px"
+  height = "20px"
+  fill = "none"
+  stroke = "currentColor"
+  stroke_linecap = "round"
+  stroke_linejoin = "round"
+  stroke_width = "1.65"
+end
+
+rule "header,.tools,.brand,nav,.title,.device,#options,label,.by,.row,.status"
+  display = "flex"
+  align_items = "center"
+end
+
+rule "header"
+  position = "relative"
+  flex = "none"
+  height = "82px"
+  padding = "0 3vw"
+  justify_content = "space-between"
+  border_bottom = "1px solid var(--line)"
+  background = "#0e1016"
+  z_index = "2"
+end
+
+rule ".brand"
+  font_weight = "570"
+  font_size = "21px"
+  letter_spacing = "-.055em"
+  gap = "11px"
+end
+
+rule ".brand svg"
+  width = "38px"
+  height = "38px"
+  stroke_width = "1.9"
+  color = "#f6f1e9"
+end
+
+rule "nav"
+  position = "absolute"
+  left = "50%"
+  transform = "translateX(-50%)"
+  background = "#191b22"
+  border_radius = "60px"
+  border = "1px solid #ffffff12"
+  padding = "4px"
+  gap = "2px"
+end
+
+rule "nav button"
+  height = "36px"
+  color = "var(--muted)"
+  font_size = "14px"
+  font_weight = "510"
+  padding = "0 20px"
+end
+
+rule "nav button[aria-pressed=true]"
+  color = "#fff"
+  background = "#30323c"
+  box_shadow = "inset 0 1px #ffffff12,0 2px 5px #0003"
+end
+
+rule ".marble"
+  display = "inline-block"
+  width = "17px"
+  height = "17px"
+  flex = "none"
+  border_radius = "50%"
+  background = "radial-gradient(circle at 34% 28%,#fff0d6 0%,#ffba7e 23%,#d87760 51%,#783e59 77%,#faaf83)"
+  box_shadow = "inset 2px -2px 2px #ffeff526"
+end
+
+rule "#lumen .marble,[data-mind=lumen] .by .marble"
+  background = "radial-gradient(circle at 34% 28%,#f0fff4,#7ff7e1 22%,#51aebe 55%,#424885 78%,#67d0eb)"
+end
+
+rule ".tools"
+  gap = "7px"
+end
+
+rule ".icon"
+  width = "38px"
+  height = "38px"
+  color = "#c0c4d1"
+end
+
+rule ".icon:hover"
+  color = "white"
+end
+
+rule ".panel"
+  margin_left = "9px"
+  gap = "9px"
+  border = "1px solid #ffffff21"
+  padding = "8px 13px"
+  font_size = "14px"
+  font_weight = "510"
+end
+
+rule ".panel svg"
+  width = "16px"
+  height = "16px"
+end
+
+rule ".panel[aria-expanded=true]"
+  background = "#ffffff0d"
+end
+
+rule ".panel #count"
+  font_size = "12px"
+  color = "var(--tone)"
+  font_variant_numeric = "tabular-nums"
+end
+
+rule "main"
+  display = "flex"
+  flex = "1"
+  min_height = "0"
+  position = "relative"
+end
+
+rule "#stage"
+  display = "flex"
+  flex = "1"
+  min_width = "0"
+  flex_direction = "column"
+  align_items = "center"
+  position = "relative"
+  z_index = "0"
+  background = "radial-gradient(ellipse 62% 58% at 50% 39%,rgba(var(--glow),.047),transparent),radial-gradient(ellipse 62% 70% at 50% 58%,#7371c20c,transparent)"
+end
+
+rule ".status"
+  gap = "8px"
+  justify_content = "center"
+  color = "#aeb0bc"
+  font_size = "13px"
+  margin_top = "clamp(16px,3.5vh,38px)"
+  min_height = "20px"
+end
+
+rule ".status:before"
+  content = "\"\""
+  width = "6px"
+  height = "6px"
+  border_radius = "50%"
+  background = "#8bdbba"
+  box_shadow = "0 0 10px #68dbac66"
+end
+
+rule "body[data-active=true] .status:before"
+  background = "var(--tone)"
+  box_shadow = "0 0 9px var(--tone)"
+end
+
+rule "#intro"
+  width = "100%"
+  flex = "1"
+  display = "flex"
+  flex_direction = "column"
+  align_items = "center"
+  justify_content = "center"
+  min_height = "0"
+  text_align = "center"
+  position = "relative"
+end
+
+rule ".aura"
+  position = "relative"
+  flex = "0 1 auto"
+  height = "min(41vh,33vw,480px)"
+  width = "100%"
+  min_height = "90px"
+  pointer_events = "none"
+  z_index = "-1"
+end
+
+rule "canvas"
+  position = "absolute"
+  top = "50%"
+  left = "50%"
+  height = "130%"
+  width = "auto"
+  max_width = "100%"
+  aspect_ratio = "1"
+  transform = "translate(-50%,-50%)"
+  object_fit = "contain"
+end
+
+rule "h1,h2,p"
+  margin = "0"
+end
+
+rule "h1"
+  font_size = "clamp(38px,4.1vw,66px)"
+  line_height = "1.1"
+  letter_spacing = "-.045em"
+  font_weight = "450"
+  white_space = "nowrap"
+  margin_top = "clamp(6px,1.1vh,12px)"
+end
+
+rule "em"
+  margin_left = ".06em"
+  font = "italic 1.08em/1 Georgia,serif"
+  letter_spacing = "-.055em"
+  color = "var(--tone)"
+  padding_right = "6px"
+end
+
+rule "#intro p"
+  font_size = "16px"
+  line_height = "1.5"
+  color = "var(--muted)"
+  margin = "14px 24px 8px"
+end
+
+rule "#controls,#log"
+  width = "min(710px,100% - 56px)"
+end
+
+rule "#controls"
+  position = "relative"
+  padding = "20px 0 max(3.8vh,22px)"
+  flex = "none"
+end
+
+rule "#examples"
+  display = "flex"
+  justify_content = "center"
+  gap = "10px"
+  margin_bottom = "20px"
+end
+
+rule "#examples button"
+  font_size = "13px"
+  line_height = "1.35"
+  border = "1px solid #ffffff20"
+  color = "#c8c9d0"
+  border_radius = "24px"
+  padding = "9px 16px"
+end
+
+rule "#examples button:before"
+  content = "\"\u201c\""
+  font = "22px/10px Georgia"
+  color = "var(--tone)"
+  transform = "translateY(3px)"
+end
+
+rule "#notice:empty"
+  display = "none"
+end
+
+rule "#notice"
+  text_align = "center"
+  font_size = "14px"
+  color = "var(--tone)"
+  margin = "0 0 12px"
+end
+
+rule "#composer"
+  display = "flex"
+  gap = "15px"
+  border = "1px solid #ffffff24"
+  box_shadow = "0 14px 50px #0002,inset 0 1px #ffffff06"
+  background = "#1c1e27"
+  align_items = "center"
+  padding = "9px 11px 9px 9px"
+  border_radius = "48px"
+  position = "relative"
+end
+
+rule "#composer:focus-within"
+  border_color = "rgba(var(--glow),.55)"
+end
+
+rule "#record"
+  height = "48px"
+  padding = "0 21px"
+  border_radius = "48px"
+  background = "var(--tone)"
+  color = "#1c1514"
+  font_weight = "600"
+end
+
+rule "#record:hover"
+  filter = "brightness(1.08)"
+end
+
+rule "#text"
+  background = "none"
+  outline = "none"
+  width = "100%"
+  flex = "1"
+  min_width = "0"
+  border = "0"
+  font_size = "16px"
+end
+
+rule "#text::placeholder"
+  color = "#999ca9"
+end
+
+rule "#send"
+  width = "41px"
+  height = "41px"
+  background = "#363845"
+  color = "#fff"
+end
+
+rule "#send:enabled"
+  background = "#e9eaf1"
+  color = "#15171e"
+end
+
+rule "#demo"
+  gap = "5px"
+  color = "var(--tone)"
+  font_size = "inherit"
+end
+
+rule "#demo svg"
+  height = "15px"
+  width = "15px"
+end
+
+rule "#options"
+  gap = "26px"
+  margin_top = "18px"
+  justify_content = "center"
+  color = "#a9acb8"
+  font_size = "13px"
+end
+
+rule "label"
+  cursor = "pointer"
+  position = "relative"
+  gap = "8px"
+end
+
+rule "label input"
+  position = "absolute"
+  opacity = "0"
+end
+
+rule "label span"
+  display = "inline-flex"
+  align_items = "center"
+  border_radius = "24px"
+  width = "29px"
+  height = "17px"
+  background = "#363945"
+  padding = "3px"
+end
+
+rule "label span:after"
+  content = "\"\""
+  border_radius = "50%"
+  width = "11px"
+  height = "11px"
+  background = "#c4c6cf"
+  transition = "transform .2s"
+end
+
+rule "label input:checked+span"
+  background = "var(--tone)"
+end
+
+rule "label input:checked+span:after"
+  background = "#191b22"
+  transform = "translateX(12px)"
+end
+
+rule "label input:focus-visible+span"
+  outline = "2px solid white"
+  outline_offset = "3px"
+end
+
+rule "#log"
+  flex = "1"
+  min_height = "0"
+  overflow_y = "auto"
+  padding = "10px 7px 16px 0"
+  margin_top = "10px"
+  scrollbar_width = "thin"
+  scrollbar_color = "#ffffff28 transparent"
+end
+
+rule "#log article"
+  margin = "16px 0"
+  max_width = "94%"
+  overflow_wrap = "anywhere"
+  font_size = "17px"
+  line_height = "1.6"
+  white_space = "pre-wrap"
+end
+
+rule "#log .user"
+  margin_left = "auto"
+  background = "#242630"
+  border_radius = "20px 20px 5px 20px"
+  padding = "10px 18px"
+  width = "fit-content"
+end
+
+rule "#log .assistant"
+  padding = "2px 0 15px"
+end
+
+rule ".by"
+  gap = "7px"
+  color = "var(--tone)"
+  font_size = "14px"
+  font_weight = "560"
+  margin_bottom = "5px"
+end
+
+rule ".by small"
+  color = "var(--muted)"
+  font_size = "12px"
+  font_weight = "400"
+  margin_left = "4px"
+end
+
+rule ".by button"
+  height = "26px"
+  width = "26px"
+  color = "#999dab"
+end
+
+rule ".by svg"
+  width = "15px"
+  height = "15px"
+end
+
+rule ".row"
+  flex_wrap = "wrap"
+  gap = "8px"
+  font_size = "13px"
+  color = "var(--muted)"
+  line_height = "1.5"
+  margin_top = "9px"
+end
+
+rule ".row button"
+  border = "1px solid var(--line)"
+  padding = "5px 12px"
+end
+
+rule "aside"
+  display = "flex"
+  flex_direction = "column"
+  position = "relative"
+  width = "clamp(320px,29vw,430px)"
+  background = "var(--panel)"
+  border_left = "1px solid var(--line)"
+  padding = "30px 26px 22px"
+  min_height = "0"
+  z_index = "1"
+end
+
+rule ".title"
+  justify_content = "space-between"
+end
+
+rule ".title button"
+  margin_right = "-10px"
+end
+
+rule "h2"
+  font_size = "21px"
+  letter_spacing = "-.04em"
+  font_weight = "550"
+end
+
+rule "#explain,dialog p,#cards>p"
+  color = "var(--muted)"
+  font_size = "14px"
+  line_height = "1.6"
+  margin = "8px 0 18px"
+end
+
+rule "#cards"
+  flex = "1"
+  overflow = "auto"
+  scrollbar_width = "thin"
+end
+
+rule "#cards article"
+  border_top = "1px solid var(--line)"
+  padding = "15px 0"
+  font_size = "16px"
+  overflow_wrap = "anywhere"
+end
+
+rule "#cards small"
+  color = "var(--muted)"
+  display = "block"
+  font_size = "12px"
+  margin_bottom = "6px"
+end
+
+rule "#cards .row"
+  justify_content = "space-between"
+end
+
+rule "#cards .row button"
+  border = "0"
+  padding = "4px 2px"
+  color = "var(--tone)"
+end
+
+rule "#cards .row .remove"
+  color = "#9a9caa"
+  padding = "6px"
+  margin_left = "auto"
+end
+
+rule ".row svg"
+  width = "15px"
+  height = "15px"
+end
+
+rule ".device"
+  gap = "11px"
+  color = "#c9ccd6"
+  font_size = "13px"
+  padding_top = "18px"
+  border_top = "1px solid var(--line)"
+end
+
+rule ".device svg"
+  width = "17px"
+end
+
+rule "#models"
+  font_size = "12px"
+  color = "var(--muted)"
+  margin_top = "1px"
+end
+
+rule "dialog"
+  color = "#fff"
+  background = "#20232c"
+  border = "1px solid #ffffff24"
+  border_radius = "22px"
+  width = "min(392px,92vw)"
+  padding = "24px"
+  box_shadow = "0 35px 100px #0008"
+  overflow_wrap = "anywhere"
+end
+
+rule "dialog::backdrop"
+  background = "#090a10aa"
+  backdrop_filter = "blur(7px)"
+end
+
+rule "dialog div"
+  display = "flex"
+  gap = "12px"
+  justify_content = "flex-end"
+  margin_top = "24px"
+end
+
+rule "dialog button"
+  padding = "9px 15px"
+end
+
+rule "#approve"
+  background = "var(--tone)"
+  color = "#13151c"
+  font_weight = "550"
+end
+
+media "(max-width: 960px)"
+  rule "header"
+    height = "70px"
+  end
+  rule ".brand"
+    font_size = "18px"
+    gap = "7px"
+  end
+  rule ".brand svg"
+    width = "30px"
+    height = "30px"
+  end
+  rule "nav button"
+    padding = "0 13px"
+  end
+  rule ".panel span:not(#count)"
+    display = "none"
+  end
+  rule ".tools"
+    gap = "2px"
+  end
+  rule ".panel"
+    margin_left = "3px"
+  end
+  rule "aside"
+    position = "absolute"
+    right = "0"
+    width = "min(420px,100%)"
+    top = "0"
+    bottom = "0"
+    box_shadow = "-18px 0 80px #0007"
+  end
+  rule ".aura"
+    height = "min(41vh,60vw)"
+  end
+end
+
+media "(max-width: 720px)"
+  rule "header"
+    height = "110px"
+    padding = "0 16px 48px"
+  end
+  rule "nav"
+    bottom = "8px"
+  end
+  rule "nav button"
+    height = "32px"
+    padding = "0 22px"
+  end
+  rule ".brand"
+    font_size = "18px"
+  end
+  rule ".icon"
+    width = "34px"
+  end
+  rule ".panel"
+    padding = "8px 10px"
+  end
+  rule ".status"
+    margin_top = "16px"
+  end
+  rule "#intro p"
+    font_size = "15px"
+    max_width = "290px"
+  end
+  rule "h1"
+    font_size = "41px"
+  end
+  rule ".aura"
+    height = "min(36vh,80vw)"
+  end
+  rule "#controls,#log"
+    width = "calc(100% - 32px)"
+  end
+  rule "#controls"
+    padding = "10px 0 max(18px,env(safe-area-inset-bottom))"
+  end
+  rule "#examples"
+    gap = "7px"
+    margin_bottom = "15px"
+  end
+  rule "#examples button"
+    font_size = "12px"
+    padding = "8px 12px"
+    text_align = "left"
+    border_radius = "16px"
+  end
+  rule "#examples button:before"
+    display = "none"
+  end
+  rule "#composer"
+    padding = "7px"
+    gap = "8px"
+  end
+  rule "#record"
+    height = "44px"
+    padding = "0 14px"
+  end
+  rule "#options"
+    font_size = "12px"
+    margin_top = "14px"
+    gap = "14px"
+    flex_wrap = "wrap"
+  end
+  rule "#log article"
+    font_size = "16px"
+  end
+  rule "aside"
+    padding = "16px 22px"
+  end
+end
+
+media "(max-height: 660px)"
+  rule ".status"
+    margin_top = "9px"
+  end
+  rule "#examples"
+    display = "none"
+  end
+  rule "#intro p"
+    font_size = "14px"
+    margin = "5px 10px"
+  end
+  rule "h1"
+    font_size = "35px"
+  end
+  rule "#controls"
+    padding = "8px 0 12px"
+  end
+  rule "#options"
+    margin_top = "9px"
+  end
+  rule ".aura"
+    min_height = "0"
+    height = "31vh"
+  end
+end
+
+media "(max-height: 490px)"
+  rule "#intro p,.aura,#options"
+    display = "none"
+  end
+  rule "header"
+    height = "55px"
+    padding_block = "0"
+  end
+  rule "nav"
+    position = "static"
+    transform = "none"
+  end
+  rule ".brand"
+    font_size = "0"
+  end
+  rule "nav button"
+    padding = "0 9px"
+  end
+  rule "#intro h1"
+    font_size = "26px"
+  end
+end
+
+end
