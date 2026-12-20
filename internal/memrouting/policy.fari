@@ -1,0 +1,91 @@
+fari 4
+# Pure advisory routing, shift guard, curiosity budget, partner recall, and
+# non-authority invariants for nectere/internal/memrouting.
+# Callers own all authoritative gates (strict_model_pin, witness separation,
+# Nexum leases, and node_selector) and supply verified discrete outcomes only.
+
+type Wins = Range<0,2000000000>
+type Streak16 = Range<0,16>
+type Stage = Range<0,2>
+type Debt = Range<0,32>
+type ProbeBudget = Range<0,64>
+type Confidence = Range<0,8>
+
+choice PartnerAction
+    Keep
+    Recall
+    Explore
+    Abstain
+end
+
+export refrain advise_ok(pinned: Bool, tied: Bool, stale: Bool, zero_transcript: Bool) -> Bool ! {}
+    return pinned and not tied and not stale and zero_transcript
+end
+
+export refrain guard_allows_advisory(
+    strict_pin: Bool,
+    witness_conflict: Bool,
+    selector_match: Bool,
+    lease_boundary_ok: Bool
+) -> Bool ! {}
+    return not strict_pin and not witness_conflict and selector_match and lease_boundary_ok
+end
+
+export refrain switch_domain(matched: Bool, lead: Streak16, margin: Streak16) -> Bool ! {}
+    return matched and margin > 0 and lead >= margin
+end
+
+export refrain next_stage(phase: Stage, streak16: Streak16) -> Stage ! {}
+    return match streak16 >= 14 | streak16 <= 12 | phase
+        true | _    | _ -> 2
+        _    | true | 2 -> 1
+        _    | _    | _ -> phase
+    end
+end
+
+export refrain restart_probe(debt: Debt, budget_left: ProbeBudget) -> Bool ! {}
+    return debt >= 18 and budget_left > 0
+end
+
+export refrain continue_trial(hit: Bool, promoted: Bool, remaining: ProbeBudget) -> Bool ! {}
+    return hit and not promoted and remaining > 0
+end
+
+export refrain consult_partner(same: Bool, wins: Wins, double_losses: Wins) -> Bool ! {}
+    return not same and wins >= 3 and wins >= double_losses
+end
+
+export refrain revise_partner_credit(credit: Confidence, matched: Bool) -> Confidence ! {}
+    return match matched | credit
+        true | 0 -> 2
+        true | 1 -> 3
+        true | 2 -> 4
+        true | 3 -> 5
+        true | 4 -> 6
+        true | 5 -> 7
+        true | _ -> 8
+        false | 8 -> 7
+        false | 7 -> 6
+        false | 6 -> 5
+        false | 5 -> 4
+        false | 4 -> 3
+        false | 3 -> 2
+        false | 2 -> 1
+        _ | _ -> 0
+    end
+end
+
+export refrain select_partner(
+    eligible: Bool,
+    credit: Confidence,
+    familiar: Bool,
+    reopen_ready: Bool,
+    vetoed: Bool
+) -> PartnerAction ! {}
+    return match eligible | credit > 0 | familiar | reopen_ready | vetoed
+        false | _     | _    | _    | _    -> Abstain
+        true  | true  | _    | _    | false -> Keep
+        true  | false | true | true | false -> Recall
+        true  | _     | _    | _    | _    -> Explore
+    end
+end
