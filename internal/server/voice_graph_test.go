@@ -3,11 +3,14 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nectere/internal/voicegraph"
@@ -199,5 +202,106 @@ func TestVoiceGraphDemoEndToEnd(t *testing.T) {
 	}
 	if !audioResp.Applied || audioResp.Action != "task_held" || audioResp.Frame.Edit.Task != "security_audit" {
 		t.Fatalf("unexpected audio response: %+v", audioResp)
+	}
+}
+
+type gatedUpload struct {
+	io.Reader
+	gate func()
+	once sync.Once
+}
+
+func (g *gatedUpload) Read(b []byte) (int, error) {
+	g.once.Do(g.gate)
+	return g.Reader.Read(b)
+}
+
+func TestVoiceLateTranscriptionCannotCommitAfterCancel(t *testing.T) {
+	for _, phase := range []string{"recognition", "audio upload", "frame upload"} {
+		t.Run(phase, func(t *testing.T) { testVoiceLateResult(t, phase) })
+	}
+}
+func testVoiceLateResult(t *testing.T, phase string) {
+	entered, finish := make(chan struct{}), make(chan struct{})
+	ada := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if phase == "recognition" {
+			close(entered)
+			select {
+			case <-finish:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"text":"hold auth tests"}`))
+	}))
+	defer ada.Close()
+	defer func() {
+		select {
+		case <-finish:
+		default:
+			close(finish)
+		}
+	}()
+	t.Setenv("ADA_BASE_URL", ada.URL+"/v1")
+	t.Setenv("ADA_API_KEY", "test-key")
+	h := newServerTestHarness(t, true)
+	var seed struct {
+		Swarm *swarm.SwarmSnapshot `json:"swarm"`
+	}
+	if code := h.recJSON(t, http.MethodPost, "/api/voice-demo/seed", nil, &seed); code != http.StatusOK {
+		t.Fatal(code)
+	}
+	base := "/api/swarms/" + seed.Swarm.SwarmID
+	submit := func(kind string) voiceFrameResp {
+		t.Helper()
+		var res voiceFrameResp
+		if code := h.recJSON(t, http.MethodPost, base+"/voice-frame", map[string]any{"kind": kind, "transcript": "hold auth tests"}, &res); code != http.StatusOK {
+			t.Fatal(code)
+		}
+		return res
+	}
+	if res := submit("part"); !res.Frame.Pending {
+		t.Fatal("draft not open")
+	}
+	path, ctype, data := "/voice-audio?kind=end", "audio/wav", "RIFFmockwav"
+	if phase == "frame upload" {
+		path, ctype, data = "/voice-frame", "application/json", `{"kind":"end","transcript":"hold auth tests"}`
+	}
+	var body io.Reader = bytes.NewBufferString(data)
+	if phase != "recognition" {
+		body = &gatedUpload{Reader: body, gate: func() { close(entered); <-finish }}
+	}
+	req := httptest.NewRequest(http.MethodPost, base+path, body)
+	req.Header.Set("Content-Type", ctype)
+	if h.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+h.Token)
+	}
+	rec := httptest.NewRecorder()
+	returned := make(chan struct{})
+	go func() { defer close(returned); h.Handler.ServeHTTP(rec, req) }()
+	select {
+	case <-entered:
+	case <-returned:
+		t.Fatalf("early response %d", rec.Code)
+	case <-time.After(5 * time.Second):
+		t.Fatal("recognizer not invoked")
+	}
+	cancelled := submit("cancel")
+	if cancelled.Frame.Pending || cancelled.Applied {
+		t.Fatal("cancel failed")
+	}
+	close(finish)
+	select {
+	case <-returned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("recognizer did not drain")
+	}
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("late final returned %d: %s", rec.Code, rec.Body.String())
+	}
+	next := submit("say")
+	if next.Frame.Seq != cancelled.Frame.Seq+1 || !next.Applied {
+		t.Fatalf("late result consumed or applied a turn: %+v", next)
 	}
 }

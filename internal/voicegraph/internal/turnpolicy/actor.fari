@@ -1,0 +1,54 @@
+fari 4
+
+# One state per pinned voice stream. The host owns IDs and signed payloads.
+record State
+    pending: Bool
+end
+record Event
+    requested: Ascii<0,6>
+    retract: Bool
+    provisional: Bool
+end
+record Reply
+    allowed: Bool
+    kind: Ascii<0,6>
+    cancel: Bool
+    bind: Bool
+    commit: Bool
+end
+record Step
+    state: State
+    reply: Reply
+end
+
+export refrain initial(epoch: UInt) -> State ! {}
+    return State { pending: false }
+end
+
+export decision next_turn(s: State, e: Event) -> Step ! {}
+    let auto = e.requested == ""
+    let cancel = e.requested == "cancel" or (auto and e.retract)
+    let part = e.requested == "part" or (auto and not cancel and e.provisional)
+    let allowed = auto or cancel or part or e.requested == "say" or e.requested == "end"
+    if not allowed
+        return Step {
+            state: s,
+            reply: Reply { allowed: false, kind: "", cancel: false, bind: false, commit: false }
+        }
+    end
+    # A cancellation without a draft is an inline no-op. Only an open
+    # draft can bind a continuation, including a replacement preview.
+    let kind = match part | s.pending | cancel
+        true | _     | _     -> "part"
+        _    | false | _     -> "say"
+        _    | true  | true  -> "cancel"
+        _    | true  | false -> "end"
+    end
+    return Step {
+        state: State { pending: part },
+        reply: Reply {
+            allowed: true, kind: kind, cancel: cancel, bind: s.pending,
+            commit: not cancel and not part
+        }
+    }
+end
