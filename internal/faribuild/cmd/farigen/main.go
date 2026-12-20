@@ -1,5 +1,5 @@
 // Command farigen discovers fari.gen.json and <name>.fari.gen.json manifests
-// and regenerates or verifies their declared *_gen.go Go libraries.
+// and regenerates or verifies their declared generated artifacts.
 package main
 
 import (
@@ -16,8 +16,10 @@ func main() {
 	log.SetPrefix("farigen: ")
 
 	auto := flag.Bool("auto", false, "verify committed Source SHA256 digests when faric is unavailable")
+	build := flag.Bool("build", false, "build cmd/faric into a temp dir from -fari-wire when faric is unavailable")
 	check := flag.Bool("check", false, "verify outputs without writing files")
 	faric := flag.String("faric", "", "explicit faric executable path (overrides FARIC and PATH)")
+	wireDir := flag.String("fari-wire", "", "explicit fari/wire checkout path when -build is enabled")
 	manifest := flag.String("manifest", "", "process one specific fari.gen.json manifest instead of walking directories")
 	verbose := flag.Bool("v", false, "print per-target status")
 	flag.Parse()
@@ -27,10 +29,12 @@ func main() {
 		out = os.Stdout
 	}
 	opts := faribuild.Options{
-		Faric: *faric,
-		Auto:  *auto,
-		Check: *check,
-		Out:   out,
+		Faric:         *faric,
+		WireDir:       *wireDir,
+		BuildCompiler: *build,
+		Auto:          *auto,
+		Check:         *check,
+		Out:           out,
 	}
 
 	var err error

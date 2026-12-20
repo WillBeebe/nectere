@@ -52,31 +52,54 @@ type Manifest struct {
 	Programs []Target `json:"programs"`
 }
 
-// Target declares a single .fari source and the Go file/function to generate.
+// Target declares a single .fari source and the output artifact to generate.
 type Target struct {
-	Source  string `json:"source"`
-	Kind    string `json:"target,omitempty"`
-	ABI     string `json:"abi,omitempty"`
-	Package string `json:"package,omitempty"`
-	Func    string `json:"func,omitempty"`
-	Route   string `json:"route,omitempty"`
-	Output  string `json:"output"`
+	Source        string   `json:"source"`
+	Kind          string   `json:"target,omitempty"`
+	ABI           string   `json:"abi,omitempty"`
+	Package       string   `json:"package,omitempty"`
+	Func          string   `json:"func,omitempty"`
+	Route         string   `json:"route,omitempty"`
+	Output        string   `json:"output"`
+	Format        string   `json:"format,omitempty"`
+	Global        string   `json:"global,omitempty"`
+	DTS           bool     `json:"dts,omitempty"`
+	DTSOutput     string   `json:"dts_output,omitempty"`
+	JSDoc         bool     `json:"jsdoc,omitempty"`
+	Table         bool     `json:"table,omitempty"`
+	SourceMap     bool     `json:"sourcemap,omitempty"`
+	Mode          string   `json:"mode,omitempty"`
+	Runtime       string   `json:"runtime,omitempty"`
+	CSS           []string `json:"css,omitempty"`
+	Stubs         bool     `json:"stubs,omitempty"`
+	Async         bool     `json:"async,omitempty"`
+	OptimizeTable bool     `json:"optimize_table,omitempty"`
+	RouteAdapter  string   `json:"route_adapter,omitempty"`
 }
 
 // ResolvedTarget is a validated Target with resolved filesystem paths.
 type ResolvedTarget struct {
 	Target
-	ManifestPath string
-	SourcePath   string
-	OutputPath   string
-	DisplaySrc   string
-	DisplayOut   string
+	ManifestPath  string
+	SourcePath    string
+	OutputPath    string
+	DTSOutputPath string
+	MapOutputPath string
+	PYIOutputPath string
+	CSSPaths      []string
+	DisplaySrc    string
+	DisplayOut    string
 }
 
 // Options controls library generation and Source SHA256 digest verification.
 type Options struct {
 	// Faric sets an explicit faric executable path, overriding FARIC and PATH.
 	Faric string
+	// WireDir overrides the fari/wire checkout path when BuildCompiler is true.
+	WireDir string
+	// BuildCompiler builds cmd/faric into a temporary directory when neither Faric,
+	// FARIC, nor PATH provides a faric binary.
+	BuildCompiler bool
 	// Auto verifies committed Source SHA256 digests when faric or its
 	// HTML/custody target is unavailable on PATH. Explicit compilers remain
 	// strict, and go_custody never falls back to digest-only verification in Check mode.
@@ -255,15 +278,174 @@ func LoadManifest(manifestPath string) ([]ResolvedTarget, error) {
 	return targets, nil
 }
 
+func rejectNonGoOptions(manifestDisplay string, idx int, prog Target) error {
+	if prog.Format != "" || prog.Global != "" || prog.DTS || prog.DTSOutput != "" ||
+		prog.JSDoc || prog.Table || prog.SourceMap || prog.Mode != "" ||
+		prog.Runtime != "" || len(prog.CSS) > 0 || prog.Stubs || prog.Async ||
+		prog.OptimizeTable || prog.RouteAdapter != "" {
+		return fmt.Errorf("%s: program[%d] option not valid for target %q", manifestDisplay, idx, prog.Kind)
+	}
+	return nil
+}
+
 func resolveTarget(manifestDisplay, manifestDir, defaultPkg string, idx int, prog Target) (ResolvedTarget, error) {
-	if strings.TrimSpace(prog.Source) == "" || filepath.Ext(prog.Source) != ".fari" {
-		return ResolvedTarget{}, fmt.Errorf("%s: program[%d] source %q must be a .fari path", manifestDisplay, idx, prog.Source)
+	srcExt := filepath.Ext(prog.Source)
+	switch prog.Kind {
+	case TargetJS, TargetWebEmbed, TargetPython:
+		if strings.TrimSpace(prog.Source) == "" || (srcExt != ".fari" && srcExt != ".wav") {
+			return ResolvedTarget{}, fmt.Errorf("%s: program[%d] source %q must be a .fari or .wav path", manifestDisplay, idx, prog.Source)
+		}
+	default:
+		if strings.TrimSpace(prog.Source) == "" || srcExt != ".fari" {
+			return ResolvedTarget{}, fmt.Errorf("%s: program[%d] source %q must be a .fari path", manifestDisplay, idx, prog.Source)
+		}
+	}
+
+	srcAbs := filepath.Clean(filepath.Join(manifestDir, filepath.FromSlash(prog.Source)))
+	outAbs := filepath.Clean(filepath.Join(manifestDir, filepath.FromSlash(prog.Output)))
+
+	switch prog.Kind {
+	case TargetJS:
+		if prog.ABI != "" || prog.Func != "" || prog.Route != "" || prog.Package != "" ||
+			prog.Mode != "" || prog.Runtime != "" || len(prog.CSS) > 0 ||
+			prog.Stubs || prog.Async || prog.OptimizeTable || prog.RouteAdapter != "" {
+			return ResolvedTarget{}, fmt.Errorf("%s: program[%d] js target has unsupported fields", manifestDisplay, idx)
+		}
+		if strings.TrimSpace(prog.Output) == "" {
+			return ResolvedTarget{}, fmt.Errorf("%s: program[%d] missing js output path", manifestDisplay, idx)
+		}
+		normJS, _, err := normalizeJSOptions(prog.Output, JSOptions{
+			Format:    prog.Format,
+			Global:    prog.Global,
+			DTS:       prog.DTS || prog.DTSOutput != "",
+			JSDoc:     prog.JSDoc,
+			Table:     prog.Table,
+			SourceMap: prog.SourceMap,
+		})
+		if err != nil {
+			return ResolvedTarget{}, fmt.Errorf("%s: program[%d] %w", manifestDisplay, idx, err)
+		}
+		prog.Format = normJS.Format
+		prog.Global = normJS.Global
+		prog.DTS = normJS.DTS
+		var dtsAbs, mapAbs string
+		if prog.DTS {
+			dtsRel := prog.DTSOutput
+			if dtsRel == "" {
+				dtsRel = strings.TrimSuffix(prog.Output, filepath.Ext(prog.Output)) + ".d.ts"
+			}
+			if !strings.HasSuffix(dtsRel, ".d.ts") {
+				return ResolvedTarget{}, fmt.Errorf("%s: program[%d] dts_output %q must end with .d.ts", manifestDisplay, idx, dtsRel)
+			}
+			dtsAbs = filepath.Clean(filepath.Join(manifestDir, filepath.FromSlash(dtsRel)))
+			if dtsAbs == outAbs {
+				return ResolvedTarget{}, fmt.Errorf("%s: program[%d] dts_output must differ from output", manifestDisplay, idx)
+			}
+			prog.DTSOutput = dtsRel
+		}
+		if prog.SourceMap {
+			mapAbs = outAbs + ".map"
+		}
+		prog.Func = ""
+		prog.Route = ""
+		return ResolvedTarget{
+			Target:        prog,
+			ManifestPath:  filepath.Clean(manifestDisplay),
+			SourcePath:    srcAbs,
+			OutputPath:    outAbs,
+			DTSOutputPath: dtsAbs,
+			MapOutputPath: mapAbs,
+			DisplaySrc:    relativizeCwd(srcAbs),
+			DisplayOut:    relativizeCwd(outAbs),
+		}, nil
+
+	case TargetWebEmbed:
+		if prog.ABI != "" || prog.Func != "" || prog.Route != "" ||
+			prog.Format != "" || prog.Global != "" || prog.DTS || prog.DTSOutput != "" ||
+			prog.JSDoc || prog.Table || prog.Stubs || prog.Async || prog.OptimizeTable || prog.RouteAdapter != "" {
+			return ResolvedTarget{}, fmt.Errorf("%s: program[%d] web_embed target has unsupported fields", manifestDisplay, idx)
+		}
+		if strings.TrimSpace(prog.Output) == "" || filepath.Ext(prog.Output) != ".go" {
+			return ResolvedTarget{}, fmt.Errorf("%s: program[%d] web_embed output %q must end with .go", manifestDisplay, idx, prog.Output)
+		}
+		if prog.Mode == "" {
+			prog.Mode = WebModeEmbed
+		}
+		if prog.Mode != WebModeEmbed {
+			return ResolvedTarget{}, fmt.Errorf("%s: program[%d] web_embed mode must be %q", manifestDisplay, idx, WebModeEmbed)
+		}
+		switch prog.Runtime {
+		case "", WebRuntimeJS, WebRuntimeWasm, WebRuntimeHybrid:
+		default:
+			return ResolvedTarget{}, fmt.Errorf("%s: program[%d] unsupported web runtime %q", manifestDisplay, idx, prog.Runtime)
+		}
+		pkg := strings.TrimSpace(prog.Package)
+		if pkg == "" {
+			pkg = strings.TrimSpace(defaultPkg)
+		}
+		if pkg == "" {
+			pkg = filepath.Base(filepath.Dir(outAbs))
+		}
+		if !token.IsIdentifier(pkg) || pkg == "_" || pkg == "main" {
+			return ResolvedTarget{}, fmt.Errorf("%s: program[%d] invalid Go package %q", manifestDisplay, idx, pkg)
+		}
+		prog.Package = pkg
+		cssPaths := make([]string, 0, len(prog.CSS))
+		for _, c := range prog.CSS {
+			if strings.TrimSpace(c) == "" || filepath.Ext(c) != ".fari" {
+				return ResolvedTarget{}, fmt.Errorf("%s: program[%d] css path %q must be a .fari file", manifestDisplay, idx, c)
+			}
+			cssPaths = append(cssPaths, filepath.Clean(filepath.Join(manifestDir, filepath.FromSlash(c))))
+		}
+		return ResolvedTarget{
+			Target:       prog,
+			ManifestPath: filepath.Clean(manifestDisplay),
+			SourcePath:   srcAbs,
+			OutputPath:   outAbs,
+			CSSPaths:     cssPaths,
+			DisplaySrc:   relativizeCwd(srcAbs),
+			DisplayOut:   relativizeCwd(outAbs),
+		}, nil
+
+	case TargetPython:
+		if prog.ABI != "" || prog.Func != "" || prog.Route != "" ||
+			prog.Format != "" || prog.Global != "" || prog.DTS || prog.DTSOutput != "" ||
+			prog.JSDoc || prog.Table || prog.SourceMap || prog.Mode != "" || prog.Runtime != "" || len(prog.CSS) > 0 {
+			return ResolvedTarget{}, fmt.Errorf("%s: program[%d] python target has unsupported fields", manifestDisplay, idx)
+		}
+		if strings.TrimSpace(prog.Output) == "" || filepath.Ext(prog.Output) != ".py" {
+			return ResolvedTarget{}, fmt.Errorf("%s: program[%d] python output %q must end with .py", manifestDisplay, idx, prog.Output)
+		}
+		prog.Package = strings.TrimSpace(prog.Package)
+		if err := validatePythonPackage(prog.Package); err != nil {
+			return ResolvedTarget{}, fmt.Errorf("%s: program[%d] %w", manifestDisplay, idx, err)
+		}
+		switch prog.RouteAdapter {
+		case "", "wsgi", "asgi", "http":
+		default:
+			return ResolvedTarget{}, fmt.Errorf("%s: program[%d] unsupported route_adapter %q", manifestDisplay, idx, prog.RouteAdapter)
+		}
+		var pyiAbs string
+		if prog.Stubs {
+			pyiAbs = strings.TrimSuffix(outAbs, ".py") + ".pyi"
+		}
+		return ResolvedTarget{
+			Target:        prog,
+			ManifestPath:  filepath.Clean(manifestDisplay),
+			SourcePath:    srcAbs,
+			OutputPath:    outAbs,
+			PYIOutputPath: pyiAbs,
+			DisplaySrc:    relativizeCwd(srcAbs),
+			DisplayOut:    relativizeCwd(outAbs),
+		}, nil
+	}
+
+	if err := rejectNonGoOptions(manifestDisplay, idx, prog); err != nil {
+		return ResolvedTarget{}, err
 	}
 	if strings.TrimSpace(prog.Output) == "" || !strings.HasSuffix(prog.Output, "_gen.go") {
 		return ResolvedTarget{}, fmt.Errorf("%s: program[%d] output %q must end with _gen.go", manifestDisplay, idx, prog.Output)
 	}
-	srcAbs := filepath.Clean(filepath.Join(manifestDir, filepath.FromSlash(prog.Source)))
-	outAbs := filepath.Clean(filepath.Join(manifestDir, filepath.FromSlash(prog.Output)))
 
 	pkg := strings.TrimSpace(prog.Package)
 	if pkg == "" {
@@ -285,7 +467,7 @@ func resolveTarget(manifestDisplay, manifestDir, defaultPkg string, idx int, pro
 		if prog.ABI == "" {
 			prog.ABI = "fari.html/1"
 		}
-		if prog.ABI != "fari.html/1" && prog.ABI != "fari.html/2" {
+		if _, ok := htmlProfileForABI(prog.ABI); !ok {
 			return ResolvedTarget{}, fmt.Errorf("%s: program[%d] unsupported HTML ABI %q", manifestDisplay, idx, prog.ABI)
 		}
 		if prog.Func != "" || prog.Route != "" {
@@ -432,6 +614,31 @@ func relativize(root, target string) string {
 // Check the target as well as the source digest. The same input can have
 // multiple Go representations with different host requirements.
 func (t ResolvedTarget) checkGenerated(src, data []byte) error {
+	switch t.Kind {
+	case TargetJS:
+		verifySrc := src
+		if filepath.Ext(t.SourcePath) == ".wav" {
+			verifySrc = nil
+		}
+		return CheckJSGenerated(verifySrc, data, nil, nil, t.jsOptions())
+	case TargetWebEmbed:
+		verifySrc := src
+		if filepath.Ext(t.SourcePath) == ".wav" {
+			verifySrc = nil
+		}
+		return CheckWebEmbedGenerated(t.Package, verifySrc, data, t.webEmbedOptions())
+	case TargetPython:
+		verifySrc := src
+		if filepath.Ext(t.SourcePath) == ".wav" {
+			verifySrc = nil
+		}
+		return CheckPythonGenerated(verifySrc, data, nil, PythonOptions{
+			Package:       t.Package,
+			Async:         t.Async,
+			OptimizeTable: t.OptimizeTable,
+			RouteAdapter:  t.RouteAdapter,
+		})
+	}
 	if err := CheckGenerated(t.Package, src, data); err != nil {
 		return err
 	}
@@ -439,10 +646,14 @@ func (t ResolvedTarget) checkGenerated(src, data []byte) error {
 	case "":
 		return nil
 	case TargetGoHTML:
+		profile, ok := htmlProfileForABI(t.ABI)
+		if !ok {
+			return fmt.Errorf("unsupported HTML ABI %q", t.ABI)
+		}
 		for _, decl := range []string{
 			`const FariTarget = "go_html"`,
 			fmt.Sprintf("const FariABI = %q", t.ABI),
-			`const FariProfile = "dashboard-v1"`,
+			fmt.Sprintf("const FariProfile = %q", profile),
 		} {
 			if !bytes.Contains(data, []byte("\n"+decl+"\n")) {
 				return fmt.Errorf("missing generated HTML contract declaration %s", decl)
@@ -453,6 +664,47 @@ func (t ResolvedTarget) checkGenerated(src, data []byte) error {
 		return t.checkCustodyGenerated(src, data)
 	default:
 		return fmt.Errorf("unknown Fari target %q", t.Kind)
+	}
+}
+
+func htmlProfileForABI(abi string) (string, bool) {
+	switch abi {
+	case "fari.html/1", "fari.html/2":
+		return "dashboard-v1", true
+	case "fari.html/3":
+		return "surface-v3", true
+	default:
+		return "", false
+	}
+}
+
+func (t ResolvedTarget) jsOptions() JSOptions {
+	return JSOptions{
+		Format:    t.Format,
+		Global:    t.Global,
+		DTS:       t.DTS,
+		JSDoc:     t.JSDoc,
+		Table:     t.Table,
+		SourceMap: t.SourceMap,
+	}
+}
+
+func (t ResolvedTarget) webEmbedOptions() WebEmbedOptions {
+	return WebEmbedOptions{
+		Package:   t.Package,
+		Runtime:   t.Runtime,
+		CSSFiles:  t.CSSPaths,
+		SourceMap: t.SourceMap,
+	}
+}
+
+func (t ResolvedTarget) pythonOptions() PythonOptions {
+	return PythonOptions{
+		Package:       t.Package,
+		Stubs:         t.Stubs,
+		Async:         t.Async,
+		OptimizeTable: t.OptimizeTable,
+		RouteAdapter:  t.RouteAdapter,
 	}
 }
 
@@ -557,8 +809,18 @@ func isMissingFlagError(msg, flagName string) bool {
 	return false
 }
 
-// Generate compiles t using faric go and validates the emitted Go source.
+// Generate compiles t using faric and validates the emitted artifact.
 func Generate(faric string, t ResolvedTarget) ([]byte, error) {
+	switch t.Kind {
+	case TargetJS:
+		res, err := GenerateJS(faric, t.SourcePath, t.OutputPath, t.jsOptions())
+		return res.Code, err
+	case TargetWebEmbed:
+		return GenerateWebEmbed(faric, t.SourcePath, t.webEmbedOptions())
+	case TargetPython:
+		res, err := GeneratePython(faric, t.SourcePath, t.pythonOptions())
+		return res.Code, err
+	}
 	if faric == "" {
 		return nil, ErrCompilerNotFound
 	}
@@ -573,6 +835,9 @@ func Generate(faric string, t ResolvedTarget) ([]byte, error) {
 			args = append(args, "-route", t.Route)
 		}
 	case TargetGoHTML:
+		if _, ok := htmlProfileForABI(t.ABI); !ok {
+			return nil, fmt.Errorf("unsupported HTML ABI %q", t.ABI)
+		}
 		args = []string{"go", "-html", "-package", t.Package}
 		if t.Route != "" {
 			args = append(args, "-route", t.Route)
@@ -618,8 +883,8 @@ func Generate(faric string, t ResolvedTarget) ([]byte, error) {
 	return data, nil
 }
 
-// VerifyDigest checks that t.OutputPath exists and matches the current Source
-// SHA256 digest and Go package of t.SourcePath.
+// VerifyDigest checks that t.OutputPath (and any companion artifacts) exists
+// and matches the current Source SHA256 digest and target metadata.
 func VerifyDigest(t ResolvedTarget) error {
 	src, err := os.ReadFile(t.SourcePath)
 	if err != nil {
@@ -627,15 +892,90 @@ func VerifyDigest(t ResolvedTarget) error {
 	}
 	current, err := os.ReadFile(t.OutputPath)
 	if os.IsNotExist(err) {
-		return fmt.Errorf("%s: missing generated Go file for %s; run \"make generate-fari\" with faric installed", t.DisplayOut, t.DisplaySrc)
+		return fmt.Errorf("%s: missing generated output for %s (missing generated Go file); run \"make generate-fari\" with faric installed", t.DisplayOut, t.DisplaySrc)
 	}
 	if err != nil {
 		return fmt.Errorf("read %s: %w", t.DisplayOut, err)
+	}
+	verifySrc := src
+	if filepath.Ext(t.SourcePath) == ".wav" {
+		verifySrc = nil
+	}
+	switch t.Kind {
+	case TargetJS:
+		var dts, sm []byte
+		if t.DTSOutputPath != "" {
+			dts, err = os.ReadFile(t.DTSOutputPath)
+			if err != nil {
+				return fmt.Errorf("read %s for %s: %w", t.DTSOutputPath, t.DisplaySrc, err)
+			}
+		}
+		if t.MapOutputPath != "" {
+			sm, err = os.ReadFile(t.MapOutputPath)
+			if err != nil {
+				return fmt.Errorf("read %s for %s: %w", t.MapOutputPath, t.DisplaySrc, err)
+			}
+		}
+		if err := CheckJSGenerated(verifySrc, current, dts, sm, t.jsOptions()); err != nil {
+			return fmt.Errorf("%s for %s: %w", t.DisplayOut, t.DisplaySrc, err)
+		}
+		return nil
+	case TargetPython:
+		var stubs []byte
+		if t.PYIOutputPath != "" {
+			stubs, err = os.ReadFile(t.PYIOutputPath)
+			if err != nil {
+				return fmt.Errorf("read %s for %s: %w", t.PYIOutputPath, t.DisplaySrc, err)
+			}
+		}
+		if err := CheckPythonGenerated(verifySrc, current, stubs, t.pythonOptions()); err != nil {
+			return fmt.Errorf("%s for %s: %w", t.DisplayOut, t.DisplaySrc, err)
+		}
+		return nil
 	}
 	if err := t.checkGenerated(src, current); err != nil {
 		return fmt.Errorf("%s for %s: %w; run \"make generate-fari\" with faric installed", t.DisplayOut, t.DisplaySrc, err)
 	}
 	return nil
+}
+
+type generatedArtifact struct {
+	path string
+	data []byte
+}
+
+func generateArtifacts(faric string, t ResolvedTarget) ([]generatedArtifact, error) {
+	switch t.Kind {
+	case TargetJS:
+		res, err := GenerateJS(faric, t.SourcePath, t.OutputPath, t.jsOptions())
+		if err != nil {
+			return nil, err
+		}
+		artifacts := []generatedArtifact{{path: t.OutputPath, data: res.Code}}
+		if t.DTSOutputPath != "" {
+			artifacts = append(artifacts, generatedArtifact{path: t.DTSOutputPath, data: res.DTS})
+		}
+		if t.MapOutputPath != "" {
+			artifacts = append(artifacts, generatedArtifact{path: t.MapOutputPath, data: res.SourceMap})
+		}
+		return artifacts, nil
+	case TargetPython:
+		res, err := GeneratePython(faric, t.SourcePath, t.pythonOptions())
+		if err != nil {
+			return nil, err
+		}
+		artifacts := []generatedArtifact{{path: t.OutputPath, data: res.Code}}
+		if t.PYIOutputPath != "" {
+			artifacts = append(artifacts, generatedArtifact{path: t.PYIOutputPath, data: res.Stubs})
+		}
+		return artifacts, nil
+	default:
+		data, err := Generate(faric, t)
+		if err != nil {
+			return nil, err
+		}
+		return []generatedArtifact{{path: t.OutputPath, data: data}}, nil
+	}
 }
 
 // SyncTarget regenerates or digest-verifies one declared target using faric if
@@ -650,10 +990,10 @@ func syncTargetWithCompiler(t ResolvedTarget, compilerPath string, opts Options)
 		return res, fmt.Errorf("%s: go_custody check requires faric compiler (digest-only fallback disabled in check mode): %w", t.DisplayOut, ErrCompilerNotFound)
 	}
 
-	var data []byte
+	var artifacts []generatedArtifact
 	var err error
 	if compilerPath != "" {
-		data, err = Generate(compilerPath, t)
+		artifacts, err = generateArtifacts(compilerPath, t)
 	}
 	// Release check mode for go_custody fails closed on any compiler error,
 	// including an installed faric lacking -custody or emitting a stale ABI.
@@ -681,23 +1021,31 @@ func syncTargetWithCompiler(t ResolvedTarget, compilerPath string, opts Options)
 	res.CompilerUsed = true
 
 	if opts.Check {
-		current, err := os.ReadFile(t.OutputPath)
-		if err != nil {
-			return res, fmt.Errorf("%s: %w", t.DisplayOut, err)
-		}
-		if !bytes.Equal(current, data) {
-			return res, fmt.Errorf("%s is out of date for %s; run \"make generate-fari\" with faric installed", t.DisplayOut, t.DisplaySrc)
+		for _, a := range artifacts {
+			current, err := os.ReadFile(a.path)
+			if err != nil {
+				return res, fmt.Errorf("%s: %w", a.path, err)
+			}
+			if !bytes.Equal(current, a.data) {
+				return res, fmt.Errorf("%s is out of date for %s; run \"make generate-fari\" with faric installed", a.path, t.DisplaySrc)
+			}
 		}
 		res.Action = "verified"
 		logResult(opts.Out, res)
 		return res, nil
 	}
 
-	changed, err := PublishIfChanged(t.OutputPath, data)
-	if err != nil {
-		return res, fmt.Errorf("publish %s: %w", t.DisplayOut, err)
+	anyChanged := false
+	for _, a := range artifacts {
+		changed, err := PublishIfChanged(a.path, a.data)
+		if err != nil {
+			return res, fmt.Errorf("publish %s: %w", a.path, err)
+		}
+		if changed {
+			anyChanged = true
+		}
 	}
-	if changed {
+	if anyChanged {
 		res.Action = "generated"
 	} else {
 		res.Action = "unchanged"
@@ -708,10 +1056,11 @@ func syncTargetWithCompiler(t ResolvedTarget, compilerPath string, opts Options)
 
 // SyncTarget runs or verifies a single ResolvedTarget according to opts.
 func SyncTarget(t ResolvedTarget, opts Options) (Result, error) {
-	compilerPath, err := resolveCompilerForSync(opts)
+	compilerPath, cleanup, err := resolveCompilerForSync(opts)
 	if err != nil {
 		return Result{Target: t}, err
 	}
+	defer cleanup()
 	return syncTargetWithCompiler(t, compilerPath, opts)
 }
 
@@ -736,22 +1085,23 @@ func SyncTree(roots []string, opts Options) ([]Result, error) {
 	return syncTargets(targets, opts)
 }
 
-func resolveCompilerForSync(opts Options) (string, error) {
-	compilerPath, err := ResolveCompiler(opts.Faric, opts.Auto)
+func resolveCompilerForSync(opts Options) (string, func(), error) {
+	compilerPath, cleanup, err := ResolveOrBuildCompiler(opts.Faric, opts.WireDir, opts.BuildCompiler)
 	if err != nil {
 		if opts.Auto && errors.Is(err, ErrCompilerNotFound) {
-			return "", nil
+			return "", func() {}, nil
 		}
-		return "", err
+		return "", func() {}, err
 	}
-	return compilerPath, nil
+	return compilerPath, cleanup, nil
 }
 
 func syncTargets(targets []ResolvedTarget, opts Options) ([]Result, error) {
-	compilerPath, err := resolveCompilerForSync(opts)
+	compilerPath, cleanup, err := resolveCompilerForSync(opts)
 	if err != nil {
 		return nil, err
 	}
+	defer cleanup()
 	results := make([]Result, 0, len(targets))
 	var errs []error
 	for _, t := range targets {
@@ -774,6 +1124,15 @@ func logResult(out io.Writer, res Result) {
 		dest = res.Target.Package + " (go_html)"
 	case TargetGoCustody:
 		dest = res.Target.Package + " (go_custody)"
+	case TargetJS:
+		dest = res.Target.Format + " (js)"
+	case TargetWebEmbed:
+		dest = res.Target.Package + " (web_embed)"
+	case TargetPython:
+		dest = "python"
+		if res.Target.Package != "" {
+			dest = res.Target.Package + " (python)"
+		}
 	}
 	fmt.Fprintf(out, "faribuild: %s %s (%s -> %s)\n", res.Action, res.Target.DisplayOut, res.Target.DisplaySrc, dest)
 }
