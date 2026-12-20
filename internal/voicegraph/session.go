@@ -1,13 +1,16 @@
 package voicegraph
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/WillBeebe/nectere/fari"
+	"github.com/WillBeebe/nectere/internal/voicegraph/internal/turnpolicy"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -15,6 +18,7 @@ import (
 // produced for a single or multi-op spoken graph edit (provisional part,
 // commit end/say, or cancel).
 type FrameResult struct {
+	Commit    bool        `json:"-"`         // checked permission to apply the verified batch
 	Kind      string      `json:"kind"`      // say | part | end | cancel
 	FrameID   string      `json:"frame_id"`  // Nexum frame digest
 	Seq       int         `json:"seq"`       // monotonic Fari stream sequence
@@ -29,17 +33,19 @@ type FrameResult struct {
 // VoiceSession manages a live, pinned fari/stream/v1 session between a voice
 // operator (mic/browser) and Nectere for a single swarm.
 type VoiceSession struct {
-	mu           sync.Mutex
-	swarmID      string
-	micID        nex.Identity
-	micPub       nex.Public
-	nectereID    nex.Identity
-	necterePub   nex.Public
-	speaker      *fari.Stream
-	listener     *fari.Stream
-	openPartID   string
-	draftEdits   []GraphEdit
-	lastVerified *FrameResult
+	mu         sync.Mutex
+	admitted   chan struct{}
+	owner      chan struct{}
+	swarmID    string
+	micID      nex.Identity
+	micPub     nex.Public
+	nectereID  nex.Identity
+	necterePub nex.Public
+	speaker    *fari.Stream
+	listener   *fari.Stream
+	turn       turnpolicy.State
+	openPartID string
+	draftEdits []GraphEdit
 }
 
 // NewVoiceSession creates a new pinned fari/stream/v1 voice session for swarmID.
@@ -70,7 +76,14 @@ func NewVoiceSession(swarmID string) (*VoiceSession, error) {
 	if err != nil {
 		return nil, fmt.Errorf("init fari listener stream: %w", err)
 	}
+	turn, err := turnpolicy.Initial(0)
+	if err != nil {
+		return nil, err
+	}
 	return &VoiceSession{
+		turn:       turn,
+		admitted:   make(chan struct{}, 8),
+		owner:      make(chan struct{}, 1),
 		swarmID:    swarmID,
 		micID:      micID,
 		micPub:     micPub,
@@ -79,6 +92,52 @@ func NewVoiceSession(swarmID string) (*VoiceSession, error) {
 		speaker:    speaker,
 		listener:   listener,
 	}, nil
+}
+
+var (
+	ErrVoiceBusy  = errors.New("voice turn capacity exhausted")
+	ErrVoiceStale = errors.New("voice stream advanced during recognition")
+)
+
+// Position binds a slow transcription or parse to this particular session
+// and verified prefix. A new session with the same display name is distinct.
+type Position struct {
+	session *VoiceSession
+	root    string
+}
+
+func (vs *VoiceSession) Position() *Position {
+	return &Position{session: vs, root: vs.listener.Root()}
+}
+
+// Deliver serializes the verified frame and its host effects together. A
+// queued request can still be cancelled. Once verified, the effect must
+// run exactly once even if the client stops waiting. The callback must
+// not recursively submit a new turn to this session.
+func (vs *VoiceSession) Deliver(ctx context.Context, from *Position, requestedKind string, edits []GraphEdit, apply func(FrameResult)) (FrameResult, error) {
+	select {
+	case vs.admitted <- struct{}{}:
+		defer func() { <-vs.admitted }()
+	default:
+		return FrameResult{}, ErrVoiceBusy
+	}
+	select {
+	case vs.owner <- struct{}{}:
+		defer func() { <-vs.owner }()
+	case <-ctx.Done():
+		return FrameResult{}, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return FrameResult{}, err
+	}
+	if from != nil && (from.session != vs || from.root != vs.listener.Root()) {
+		return FrameResult{}, ErrVoiceStale
+	}
+	frame, err := vs.issue(requestedKind, edits)
+	if err == nil && apply != nil {
+		apply(frame)
+	}
+	return frame, err
 }
 
 // Submit encodes a single edit into a signed fari/stream/v1 frame.
@@ -90,6 +149,10 @@ func (vs *VoiceSession) Submit(requestedKind string, edit GraphEdit) (FrameResul
 // frame (kind: "part", "end", "cancel", or "say"), verifies it on the listener
 // replica, and updates the provisional draft state.
 func (vs *VoiceSession) SubmitBatch(requestedKind string, edits []GraphEdit) (FrameResult, error) {
+	return vs.Deliver(context.Background(), nil, requestedKind, edits, nil)
+}
+
+func (vs *VoiceSession) issue(requestedKind string, edits []GraphEdit) (FrameResult, error) {
 	vs.mu.Lock()
 	defer vs.mu.Unlock()
 
@@ -99,59 +162,41 @@ func (vs *VoiceSession) SubmitBatch(requestedKind string, edits []GraphEdit) (Fr
 	}
 	primary := edits[0]
 
-	kind := requestedKind
-	if kind == "" {
-		if primary.Op == "cancel_draft" {
-			kind = "cancel"
-		} else if primary.Provisional {
-			kind = "part"
-		} else if vs.openPartID != "" {
-			kind = "end"
-		} else {
-			kind = "say"
-		}
+	// Plan a single pure turn under the session lock. No successor becomes
+	// visible until the pinned listener has accepted this exact frame.
+	event, err := turnpolicy.NewEvent(requestedKind, primary.Op == "cancel_draft", primary.Provisional)
+	if err != nil {
+		return FrameResult{}, fmt.Errorf("unsupported fari frame kind %q: %w", requestedKind, err)
 	}
-
-	// Normalize state transitions so natural speech never deadlocks the stream:
-	if kind == "cancel" && vs.openPartID == "" {
-		kind = "say"
-		edits = []GraphEdit{{Op: "cancel_draft", Transcript: primary.Transcript, Reason: "voice cancel"}}
-	} else if kind == "end" && vs.openPartID == "" {
-		kind = "say"
-	} else if kind == "say" && vs.openPartID != "" {
-		kind = "end"
+	step, err := turnpolicy.NextTurn(vs.turn, event)
+	if err != nil {
+		return FrameResult{}, err
 	}
-
-	normalized := make([]GraphEdit, len(edits))
-	copy(normalized, edits)
-
-	var tokens []uint16
+	reply := step.Reply()
+	if !reply.Allowed() {
+		return FrameResult{}, fmt.Errorf("unsupported fari frame kind %q", requestedKind)
+	}
+	if reply.Bind() != (vs.openPartID != "") || vs.turn.Pending() != vs.listener.Pending() {
+		return FrameResult{}, errors.New("voice turn and stream disagree about pending draft")
+	}
+	kind := reply.Kind()
+	normalized := cloneEdits(edits)
+	if reply.Cancel() {
+		normalized = []GraphEdit{{Op: "cancel_draft", Transcript: primary.Transcript, Reason: "voice cancel"}}
+	}
+	for i := range normalized {
+		normalized[i].Provisional = step.State().Pending()
+	}
 	var replyTo string
-	switch kind {
-	case "part":
-		for i := range normalized {
-			normalized[i].Provisional = true
-		}
-		tokens = encodeBatchTokens(normalized)
+	if reply.Bind() {
 		replyTo = vs.openPartID
-	case "end":
-		for i := range normalized {
-			normalized[i].Provisional = false
-		}
+	}
+	var tokens []uint16
+	if kind != "cancel" {
 		tokens = encodeBatchTokens(normalized)
-		replyTo = vs.openPartID
-	case "cancel":
-		normalized = []GraphEdit{{Op: "cancel_draft", Provisional: false, Transcript: primary.Transcript, Reason: "voice cancel"}}
-		tokens = nil // Fari grammar requires empty payload on <cancel>
-		replyTo = vs.openPartID
-	case "say":
-		for i := range normalized {
-			normalized[i].Provisional = false
+		if len(tokens) == 0 {
+			return FrameResult{}, errors.New("voice batch exceeds the signed payload limit")
 		}
-		tokens = encodeBatchTokens(normalized)
-		replyTo = ""
-	default:
-		return FrameResult{}, fmt.Errorf("unsupported fari frame kind %q", kind)
 	}
 
 	env, err := vs.speaker.Sign(vs.micID, kind, tokens, replyTo)
@@ -166,18 +211,17 @@ func (vs *VoiceSession) SubmitBatch(requestedKind string, edits []GraphEdit) (Fr
 		return FrameResult{}, errors.New("fari causal root mismatch between mic and nectere")
 	}
 
-	switch kind {
-	case "part":
-		vs.openPartID = frame.ID
-		vs.draftEdits = append([]GraphEdit(nil), normalized...)
-	case "end", "cancel":
-		vs.openPartID = ""
-		vs.draftEdits = nil
-	case "say":
-		vs.draftEdits = nil
+	if frame.Kind != kind || step.State().Pending() != vs.listener.Pending() {
+		return FrameResult{}, errors.New("voice turn and verified stream diverged")
 	}
-
+	vs.turn = step.State()
+	vs.openPartID, vs.draftEdits = "", nil
+	if vs.turn.Pending() {
+		vs.openPartID = frame.ID
+		vs.draftEdits = cloneEdits(normalized)
+	}
 	res := FrameResult{
+		Commit:    reply.Commit(),
 		Kind:      frame.Kind,
 		FrameID:   frame.ID,
 		Seq:       frame.Seq,
@@ -188,8 +232,28 @@ func (vs *VoiceSession) SubmitBatch(requestedKind string, edits []GraphEdit) (Fr
 		Edits:     normalized,
 		Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
 	}
-	vs.lastVerified = &res
 	return res, nil
+}
+
+func cloneEdit(e GraphEdit) GraphEdit {
+	e.After = slices.Clone(e.After)
+	e.Before = slices.Clone(e.Before)
+	e.Subtasks = slices.Clone(e.Subtasks)
+	e.Witnesses = slices.Clone(e.Witnesses)
+	e.OwnedPaths = slices.Clone(e.OwnedPaths)
+	if e.ReadOnly != nil {
+		v := *e.ReadOnly
+		e.ReadOnly = &v
+	}
+	return e
+}
+
+func cloneEdits(edits []GraphEdit) []GraphEdit {
+	out := make([]GraphEdit, len(edits))
+	for i, e := range edits {
+		out[i] = cloneEdit(e)
+	}
+	return out
 }
 
 // Draft returns the primary open provisional GraphEdit, if any.
@@ -199,7 +263,7 @@ func (vs *VoiceSession) Draft() *GraphEdit {
 	if len(vs.draftEdits) == 0 {
 		return nil
 	}
-	cp := vs.draftEdits[0]
+	cp := cloneEdit(vs.draftEdits[0])
 	return &cp
 }
 
@@ -210,7 +274,7 @@ func (vs *VoiceSession) Drafts() []GraphEdit {
 	if len(vs.draftEdits) == 0 {
 		return nil
 	}
-	return append([]GraphEdit(nil), vs.draftEdits...)
+	return cloneEdits(vs.draftEdits)
 }
 
 // SessionHub stores per-swarm VoiceSessions safely across concurrent HTTP calls.
@@ -242,20 +306,27 @@ func (h *SessionHub) GetOrCreate(swarmID string) (*VoiceSession, error) {
 // encodeBatchTokens deterministically packs 1..N compact JSON edits into Fari
 // uint16 wire tokens (2 bytes per token, capped well below fari.MaxTokensV1 = 4096).
 func encodeBatchTokens(edits []GraphEdit) []uint16 {
+	// Include every field consumed by the DAG executor. Keep absent and
+	// empty OwnedPaths distinct. The transcript stays outside the frame.
 	type compactOp struct {
-		Op        string   `json:"o"`
-		Task      string   `json:"t,omitempty"`
-		After     []string `json:"a,omitempty"`
-		Before    []string `json:"b,omitempty"`
-		Subtasks  []string `json:"s,omitempty"`
-		Cascade   bool     `json:"c,omitempty"`
-		CostTier  string   `json:"k,omitempty"`
-		ReadOnly  *bool    `json:"r,omitempty"`
-		Witnesses []string `json:"w,omitempty"`
+		Purpose            string   `json:"p,omitempty"`
+		AcceptanceCriteria string   `json:"ac,omitempty"`
+		OwnedPaths         []string `json:"paths"`
+		Reason             string   `json:"reason,omitempty"`
+		Op                 string   `json:"o"`
+		Task               string   `json:"t,omitempty"`
+		After              []string `json:"a,omitempty"`
+		Before             []string `json:"b,omitempty"`
+		Subtasks           []string `json:"s,omitempty"`
+		Cascade            bool     `json:"c,omitempty"`
+		CostTier           string   `json:"k,omitempty"`
+		ReadOnly           *bool    `json:"r,omitempty"`
+		Witnesses          []string `json:"w,omitempty"`
 	}
 	packed := make([]compactOp, 0, len(edits))
 	for _, e := range edits {
 		packed = append(packed, compactOp{
+			Purpose: e.Purpose, AcceptanceCriteria: e.AcceptanceCriteria, OwnedPaths: e.OwnedPaths, Reason: e.Reason,
 			Op:        e.Op,
 			Task:      e.Task,
 			After:     e.After,
@@ -273,7 +344,7 @@ func encodeBatchTokens(edits []GraphEdit) []uint16 {
 	}
 	const maxBytes = 4096
 	if len(raw) > maxBytes {
-		raw = raw[:maxBytes]
+		return nil // Never apply an edit omitted from the signed batch.
 	}
 	tokens := make([]uint16, 0, (len(raw)+1)/2)
 	for i := 0; i < len(raw); i += 2 {

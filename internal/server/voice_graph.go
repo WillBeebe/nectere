@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -18,6 +19,7 @@ import (
 const maxVoiceAudioBytes = 8 << 20 // 8 MiB max audio utterance upload
 
 type voiceFrameReq struct {
+	position   *voicegraph.Position   // local evidence captured before a slow host effect
 	Kind       string                 `json:"kind,omitempty"`       // part | end | cancel | say
 	Transcript string                 `json:"transcript,omitempty"` // spoken text to parse
 	Edit       *voicegraph.GraphEdit  `json:"edit,omitempty"`       // optional single pre-parsed edit
@@ -190,14 +192,34 @@ func (s *Server) handleVoiceDemoSeed(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, swarmOutcomeResponse(m, updated, r))
 }
 
+// Capture the stream prefix before reading a potentially slow request body.
+// A later cancellation must invalidate the upload as well as recognition.
+func (s *Server) voiceStart(w http.ResponseWriter, swarmID string) (*voicegraph.Position, *swarm.SwarmSnapshot) {
+	if s.cfg.Swarms == nil {
+		writeErr(w, http.StatusServiceUnavailable, "swarm manager unavailable")
+		return nil, nil
+	}
+	snap, ok := s.cfg.Swarms.GetSwarmReadOnly(swarmID)
+	if !ok || snap == nil {
+		writeErr(w, http.StatusNotFound, "swarm not found")
+		return nil, nil
+	}
+	vs, err := s.ensureVoiceHub().GetOrCreate(swarmID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return nil, nil
+	}
+	return vs.Position(), snap
+}
+
 // handleDagBatch executes or dry-run previews an ordered batch of GraphEdit ops
 // against a swarm, anchoring every mutation cleanly and broadcasting immediate SSE.
 func (s *Server) handleDagBatch(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Swarms == nil {
-		writeErr(w, http.StatusServiceUnavailable, "swarm manager unavailable")
+	swarmID := strings.TrimSpace(r.PathValue("id"))
+	position, _ := s.voiceStart(w, swarmID)
+	if position == nil {
 		return
 	}
-	swarmID := strings.TrimSpace(r.PathValue("id"))
 	var req dagBatchReq
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid dag batch JSON: "+err.Error())
@@ -212,9 +234,10 @@ func (s *Server) handleDagBatch(w http.ResponseWriter, r *http.Request) {
 		kind = "part"
 	}
 	vreq := voiceFrameReq{
-		Kind:   kind,
-		Ops:    req.Ops,
-		Source: "dag_batch",
+		position: position,
+		Kind:     kind,
+		Ops:      req.Ops,
+		Source:   "dag_batch",
 	}
 	resp, status, err := s.processVoiceEdit(r.Context(), swarmID, vreq, 0, "", r)
 	if err != nil {
@@ -228,12 +251,12 @@ func (s *Server) handleDagBatch(w http.ResponseWriter, r *http.Request) {
 // transactional Preview* dry-runs on <part> frames, broadcasts immediate SSE,
 // and commits single or multi-op DAG surgery on end/say.
 func (s *Server) handleVoiceFrame(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Swarms == nil {
-		writeErr(w, http.StatusServiceUnavailable, "swarm manager unavailable")
+	swarmID := strings.TrimSpace(r.PathValue("id"))
+	position, _ := s.voiceStart(w, swarmID)
+	if position == nil {
 		return
 	}
-	swarmID := strings.TrimSpace(r.PathValue("id"))
-	var req voiceFrameReq
+	req := voiceFrameReq{position: position}
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid voice frame JSON: "+err.Error())
 		return
@@ -251,18 +274,11 @@ func (s *Server) handleVoiceFrame(w http.ResponseWriter, r *http.Request) {
 // through the Fari Voice Router (single or multi-op), verifies the Fari frame,
 // and mutates the DAG.
 func (s *Server) handleVoiceAudio(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Swarms == nil {
-		writeErr(w, http.StatusServiceUnavailable, "swarm manager unavailable")
-		return
-	}
 	swarmID := strings.TrimSpace(r.PathValue("id"))
-	m := s.cfg.Swarms
-	snap, ok := m.GetSwarmReadOnly(swarmID)
-	if !ok || snap == nil {
-		writeErr(w, http.StatusNotFound, "swarm not found")
+	position, snap := s.voiceStart(w, swarmID)
+	if position == nil {
 		return
 	}
-
 	var audioBytes []byte
 	filename := "utterance.wav"
 	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
@@ -286,7 +302,7 @@ func (s *Server) handleVoiceAudio(w http.ResponseWriter, r *http.Request) {
 		if hdr != nil && hdr.Filename != "" {
 			filename = hdr.Filename
 		}
-		audioBytes, err = io.ReadAll(io.LimitReader(f, maxVoiceAudioBytes))
+		audioBytes, err = io.ReadAll(io.LimitReader(f, maxVoiceAudioBytes+1))
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, "read multipart audio: "+err.Error())
 			return
@@ -302,7 +318,7 @@ func (s *Server) handleVoiceAudio(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		var err error
-		audioBytes, err = io.ReadAll(io.LimitReader(r.Body, maxVoiceAudioBytes))
+		audioBytes, err = io.ReadAll(io.LimitReader(r.Body, maxVoiceAudioBytes+1))
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, "read audio body: "+err.Error())
 			return
@@ -312,6 +328,10 @@ func (s *Server) handleVoiceAudio(w http.ResponseWriter, r *http.Request) {
 		} else if strings.Contains(ct, "ogg") {
 			filename = "utterance.ogg"
 		}
+	}
+	if len(audioBytes) > maxVoiceAudioBytes {
+		writeErr(w, http.StatusRequestEntityTooLarge, "voice audio exceeds limit")
+		return
 	}
 	if len(audioBytes) == 0 {
 		writeErr(w, http.StatusBadRequest, "empty audio payload")
@@ -336,11 +356,12 @@ func (s *Server) handleVoiceAudio(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	log.Printf("[voice-audio] swarm=%s file=%s bytes=%d model=%s ada_ms=%.1f text=%q", swarmID, filename, len(audioBytes), tr.Model, tr.LatencyMs, tr.Text)
+	log.Printf("[voice-audio] swarm=%s file=%s bytes=%d model=%s ada_ms=%.1f", swarmID, filename, len(audioBytes), tr.Model, tr.LatencyMs)
 	if source == "" {
 		source = "path_b_browser"
 	}
 	req := voiceFrameReq{
+		position:   position,
 		Kind:       kind,
 		Transcript: tr.Text,
 		UseAdaLLM:  useAdaLLM,
@@ -367,6 +388,10 @@ func (s *Server) processVoiceEdit(
 	snap, ok := m.GetSwarmReadOnly(swarmID)
 	if !ok || snap == nil {
 		return voiceFrameResp{}, http.StatusNotFound, fmt.Errorf("swarm %q not found", swarmID)
+	}
+	vs, err := s.ensureVoiceHub().GetOrCreate(swarmID)
+	if err != nil {
+		return voiceFrameResp{}, http.StatusInternalServerError, err
 	}
 	existingTasks := sortedTaskNames(snap)
 
@@ -399,26 +424,41 @@ func (s *Server) processVoiceEdit(
 			parseMs = edits[0].ParseMs
 		}
 		// Only invoke Ada semantic LLM fallback on final commits (not rapid <part> keystrokes/interim speech).
-		isProvisional := req.Kind == "part"
-		if !isProvisional && (len(edits) == 0 || edits[0].Op == "noop") && req.UseAdaLLM && strings.TrimSpace(req.Transcript) != "" {
+		mayCommit := req.Kind == "" || req.Kind == "say" || req.Kind == "end"
+		if mayCommit && (len(edits) == 0 || edits[0].Op == "noop") && req.UseAdaLLM && strings.TrimSpace(req.Transcript) != "" {
 			ada := s.ensureVoiceAda()
 			if adaEdits, llmMs, err := ada.ParseGraphEditsWithAda(ctx, req.Transcript, existingTasks); err == nil && len(adaEdits) > 0 {
 				edits = adaEdits
 				parseMs += llmMs
 			} else if err != nil {
-				log.Printf("[voice-llm] swarm=%s transcript=%q fallback_err=%v", swarmID, req.Transcript, err)
+				log.Printf("[voice-llm] swarm=%s fallback_err=%v", swarmID, err)
 			}
 		}
 	}
 
-	vs, err := s.ensureVoiceHub().GetOrCreate(swarmID)
+	var resp voiceFrameResp
+	_, err = vs.Deliver(ctx, req.position, req.Kind, edits, func(frame voicegraph.FrameResult) {
+		resp = s.applyVerifiedVoice(swarmID, req, frame, transcribeMs, parseMs, audioModel, totalStart, r)
+	})
 	if err != nil {
-		return voiceFrameResp{}, http.StatusInternalServerError, err
+		status := http.StatusBadRequest
+		switch {
+		case errors.Is(err, voicegraph.ErrVoiceStale):
+			status = http.StatusConflict
+		case errors.Is(err, voicegraph.ErrVoiceBusy):
+			status = http.StatusTooManyRequests
+		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+			status = http.StatusRequestTimeout
+		}
+		return voiceFrameResp{}, status, err
 	}
-	frameRes, err := vs.SubmitBatch(req.Kind, edits)
-	if err != nil {
-		return voiceFrameResp{}, http.StatusBadRequest, err
-	}
+	return resp, http.StatusOK, nil
+}
+
+// Read the current graph under the session's delivery gate. A concurrent
+// voice turn may have committed while this one was being parsed.
+func (s *Server) applyVerifiedVoice(swarmID string, req voiceFrameReq, frameRes voicegraph.FrameResult, transcribeMs, parseMs float64, audioModel string, totalStart time.Time, r *http.Request) voiceFrameResp {
+	m := s.cfg.Swarms
 
 	source := req.Source
 	if source == "" {
@@ -442,12 +482,16 @@ func (s *Server) processVoiceEdit(
 	var dagMs float64
 	var updatedSnap *swarm.SwarmSnapshot
 
-	if frameRes.Kind == "part" {
+	if frameRes.Pending {
 		pStart := time.Now()
-		resp.Preview = previewVoiceDagBatch(m, snap, frameRes.Edits)
+		if current, ok := m.GetSwarmReadOnly(swarmID); ok && current != nil {
+			resp.Preview = previewVoiceDagBatch(m, current, frameRes.Edits)
+		} else {
+			resp.Error = "swarm unavailable for preview"
+		}
 		previewMs = float64(time.Since(pStart).Microseconds()) / 1000.0
-		log.Printf("[voice-part] swarm=%s source=%s ops=%d transcript=%q preview_ms=%.2f", swarmID, source, len(frameRes.Edits), transcript, previewMs)
-	} else if frameRes.Kind == "end" || frameRes.Kind == "say" {
+		log.Printf("[voice-part] swarm=%s source=%s ops=%d preview_ms=%.2f", swarmID, source, len(frameRes.Edits), previewMs)
+	} else if frameRes.Commit {
 		hasActionable := false
 		for _, ed := range frameRes.Edits {
 			if ed.Op != "" && ed.Op != "noop" && ed.Op != "cancel_draft" {
@@ -487,7 +531,7 @@ func (s *Server) processVoiceEdit(
 				log.Printf("[voice-dag] swarm=%s ops=%d err=%v", swarmID, len(outcomes), firstErr)
 			}
 		} else {
-			log.Printf("[voice-dag] swarm=%s op=noop transcript=%q", swarmID, transcript)
+			log.Printf("[voice-dag] swarm=%s op=noop", swarmID)
 		}
 	}
 
@@ -506,7 +550,7 @@ func (s *Server) processVoiceEdit(
 	if updatedSnap != nil {
 		resp.Swarm = swarmOutcomeResponse(m, updatedSnap, r)
 	}
-	return resp, http.StatusOK, nil
+	return resp
 }
 
 // previewVoiceDagBatch runs Nectere's zero-mutation transactional Preview*Task
