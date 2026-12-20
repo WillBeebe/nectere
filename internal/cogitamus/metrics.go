@@ -13,7 +13,7 @@ type operationMeter struct {
 	errors    atomic.Uint64
 }
 
-var operations [arbiterOp + 1]operationMeter
+var operations [contextArbiterV2Op + 1]operationMeter
 var readersInFlight atomic.Int64
 var peakInFlight atomic.Int64
 var voteRounds atomic.Uint64
@@ -60,11 +60,17 @@ type RuntimeStats struct {
 	Operations            map[string]OperationStats `json:"operations"`
 	ListenerWeightBytes   int                       `json:"listener_weight_bytes"`
 	StartWeightBytes      int                       `json:"start_weight_bytes"`
-	TaperV2WeightBytes    int                       `json:"taper_v2_weight_bytes"`
-	StartV2WeightBytes    int                       `json:"start_v2_weight_bytes"`
-	CostV2WeightBytes     int                       `json:"cost_v2_weight_bytes"`
-	ArbiterWeightBytes    int                       `json:"arbiter_weight_bytes"`
-	GraphReadoutBytes     int                       `json:"graph_readout_bytes"`
+	TaperV2WeightBytes          int                       `json:"taper_v2_weight_bytes"`
+	StartV2WeightBytes          int                       `json:"start_v2_weight_bytes"`
+	CostV2WeightBytes           int                       `json:"cost_v2_weight_bytes"`
+	ArbiterWeightBytes          int                       `json:"arbiter_weight_bytes"`
+	ContextAdmissionWeightBytes int                       `json:"context_admission_weight_bytes"`
+	ContextValueWeightBytes     int                       `json:"context_value_weight_bytes"`
+	ContextTaperWeightBytes     int                       `json:"context_taper_weight_bytes"`
+	ContextRestoreWeightBytes   int                       `json:"context_restore_weight_bytes"`
+	ContextAffinityWeightBytes  int                       `json:"context_affinity_weight_bytes"`
+	ContextArbiterV2WeightBytes int                       `json:"context_arbiter_v2_weight_bytes"`
+	GraphReadoutBytes           int                       `json:"graph_readout_bytes"`
 	GraphReaders          int                       `json:"graph_readers"`
 	InFlight              int64                     `json:"in_flight"`
 	PeakInFlight          int64                     `json:"peak_in_flight"`
@@ -91,14 +97,20 @@ func endConsult(op uint16, start time.Time, err error) {
 // per-worker labels. Weight sizes describe the embedded payload only.
 func Stats() RuntimeStats {
 	s := RuntimeStats{
-		Operations:          make(map[string]OperationStats, 9),
-		ListenerWeightBytes: len(checkpoint),
-		StartWeightBytes:    len(startCheckpoint),
-		TaperV2WeightBytes:  len(taperV2Checkpoint),
-		StartV2WeightBytes:  len(startV2Checkpoint),
-		CostV2WeightBytes:   len(costV2Checkpoint),
-		ArbiterWeightBytes:  len(arbiterCheckpoint),
-		GraphReadoutBytes:   len(graphWeights),
+		Operations:                  make(map[string]OperationStats, 15),
+		ListenerWeightBytes:         len(checkpoint),
+		StartWeightBytes:            len(startCheckpoint),
+		TaperV2WeightBytes:          len(taperV2Checkpoint),
+		StartV2WeightBytes:          len(startV2Checkpoint),
+		CostV2WeightBytes:           len(costV2Checkpoint),
+		ArbiterWeightBytes:          len(arbiterCheckpoint),
+		ContextAdmissionWeightBytes: len(contextAdmissionCheckpoint),
+		ContextValueWeightBytes:     len(contextValueCheckpoint),
+		ContextTaperWeightBytes:     len(contextTaperCheckpoint),
+		ContextRestoreWeightBytes:   len(contextRestoreCheckpoint),
+		ContextAffinityWeightBytes:  len(contextAffinityCheckpoint),
+		ContextArbiterV2WeightBytes: len(contextArbiterV2Checkpoint),
+		GraphReadoutBytes:           len(graphWeights),
 		GraphReaders:        3,
 		InFlight:            readersInFlight.Load(),
 		PeakInFlight:        peakInFlight.Load(),
@@ -119,6 +131,12 @@ func Stats() RuntimeStats {
 	for op, name := range map[uint16]string{
 		taperOp: "taper", promoteOp: "promotion", exploreOp: "explore", startOp: "start", costOp: "cost",
 		taperV2Op: "taper_v2", startV2Op: "start_v2", costV2Op: "cost_v2", arbiterOp: "arbiter",
+		contextAdmissionOp: "context_admission_v1",
+		contextValueOp:     "context_value_v1",
+		contextTaperOp:     "context_taper_v1",
+		contextRestoreOp:   "context_restore_v1",
+		contextAffinityOp:  "context_affinity_v1",
+		contextArbiterV2Op: "context_arbiter_v2",
 	} {
 		m := &operations[op]
 		s.Operations[name] = OperationStats{SignedRoundTrip: m.calls.Snapshot(), Inference: m.inference.Snapshot(), Errors: m.errors.Load()}

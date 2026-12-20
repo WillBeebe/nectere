@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/contextelastic"
 	"github.com/WillBeebe/nectere/internal/harness"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 )
@@ -24,6 +25,7 @@ const (
 // TailTranscriptProvider, lsclient.API, and optional lsclient interface compatibility.
 var (
 	_ harness.Driver                     = (*Driver)(nil)
+	_ harness.ContextCapabilitiesProvider = (*Driver)(nil)
 	_ harness.TranscriptProvider         = (*Driver)(nil)
 	_ harness.TailTranscriptProvider     = (*Driver)(nil)
 	_ lsclient.API                       = (*Driver)(nil)
@@ -109,6 +111,9 @@ type Driver struct {
 
 	hookMu      sync.RWMutex
 	onRateLimit func(path string, status int)
+
+	ceConfig  ContextElasticConfig
+	ceRollout *contextelastic.RolloutController
 }
 
 type sessionState struct {
@@ -144,6 +149,7 @@ type sessionState struct {
 	activeCancel context.CancelFunc
 	turnGen      uint64
 	turnDone     chan struct{}
+	ce           *sessionContextState
 }
 
 // New constructs a Vertex MaaS Driver using tokenSource. Passing nil constructs
@@ -161,6 +167,7 @@ func New(tokenSource TokenSource, opts ...Option) *Driver {
 			opt(d)
 		}
 	}
+	_ = d.initContextElastic(false)
 	if tokenSource != nil {
 		if d.httpClient == nil {
 			d.httpClient = httpClientForURL(nil, d.endpoint, 90*time.Second)
@@ -218,6 +225,9 @@ func Open(ctx context.Context, cfg harness.Config) (harness.Driver, error) {
 	}
 	if mcpHTTP == nil {
 		mcpHTTP = httpClientForURL(nil, cfg.MCPURL, 30*time.Second)
+	}
+	if _, err := resolveContextElasticConfig(ContextElasticConfig{}, cfg); err != nil {
+		return nil, err
 	}
 
 	return New(

@@ -13,6 +13,7 @@ import (
 	"time"
 	"weak"
 
+	"github.com/WillBeebe/nectere/internal/contextelastic"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -175,6 +176,28 @@ func (m *Manager) BuildPreInvocationDelta(convID string) string {
 				}
 				sort.Slice(selected, func(i, j int) bool { return selected[i].Seq < selected[j].Seq })
 
+				pol := m.ContextCompactPolicy()
+				elasticMode := EffectiveContextElasticMode(pol)
+				cursorAdvanceAllowed := true
+				if elasticMode != contextelastic.ModeOff {
+					el := m.ContextElastic()
+					effArm := EffectiveContextElasticArm(pol, sid, mem.Name)
+					oldestFirst := make([]BoardEntry, len(relevant))
+					for i := range relevant {
+						oldestFirst[i] = relevant[len(relevant)-1-i]
+					}
+					if admitOut, admitErr := el.AdmitBoardDelta(context.Background(), time.Now().UTC(), sid, mem.Name, convID, effArm, oldestFirst, mem.LastSeenPromptSeq, maxDeltaEntries); admitErr == nil {
+						cursorAdvanceAllowed = admitOut.CursorAdvanceAllowed
+						if admitOut.Enabled {
+							selected = admitOut.KeptEntries
+							selectedSeqs = make(map[uint64]bool, len(selected))
+							for _, se := range selected {
+								selectedSeqs[se.Seq] = true
+							}
+						}
+					}
+				}
+
 				for _, e := range selected {
 					chTag := ""
 					if ch := entryChannel(e); ch != "" {
@@ -190,6 +213,7 @@ func (m *Manager) BuildPreInvocationDelta(convID string) string {
 					}
 					lines = append(lines, line)
 				}
+				var earliestOmittedOblig uint64
 				if omitted := len(relevant) - len(selected); omitted > 0 {
 					var oldestOmitted uint64
 					for _, e := range relevant {
@@ -199,6 +223,14 @@ func (m *Manager) BuildPreInvocationDelta(convID string) string {
 						if oldestOmitted == 0 || e.Seq < oldestOmitted {
 							oldestOmitted = e.Seq
 						}
+						isDirectMention := !isSilentEntry(e) && (slices.Contains(e.Mentions, mem.Name) || slices.Contains(e.Mentions, "all"))
+						ei := entryIntent(e)
+						isOblig := isDirectMention || ei == BoardIntentCritique || ei == BoardIntentContract || ei == BoardIntentRequestReply ||
+							e.Action == "witness_reviewed" || e.Action == "witness_thread" || e.Action == "witness_challenged" ||
+							e.Action == "accord_opened" || e.Action == "accord_resolved" || e.Action == "dissent" || e.Action == "correction"
+						if isOblig && (earliestOmittedOblig == 0 || e.Seq < earliestOmittedOblig) {
+							earliestOmittedOblig = e.Seq
+						}
 					}
 					sinceCursor := uint64(0)
 					if oldestOmitted > 0 {
@@ -206,8 +238,18 @@ func (m *Manager) BuildPreInvocationDelta(convID string) string {
 					}
 					lines = append(lines, fmt.Sprintf("- (+%d relevant omitted; call `nex_board_read(swarm_id=%q, since_seq=%d)`)", omitted, sid, sinceCursor))
 				}
+				if elasticMode != contextelastic.ModeOff && (!cursorAdvanceAllowed || earliestOmittedOblig > 0) {
+					if earliestOmittedOblig > 0 && earliestOmittedOblig-1 > mem.LastSeenPromptSeq {
+						candidateSeenSeq = earliestOmittedOblig - 1
+					} else {
+						candidateSeenSeq = mem.LastSeenPromptSeq
+					}
+				} else {
+					candidateSeenSeq = ls.aggregate.BoardSeq()
+				}
+			} else {
+				candidateSeenSeq = ls.aggregate.BoardSeq()
 			}
-			candidateSeenSeq = ls.aggregate.BoardSeq()
 		}
 
 		// Highlight pending witness reviews (including partially-reviewed TaskStatusReviewed, excluding fast-rejected!)

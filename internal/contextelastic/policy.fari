@@ -1,0 +1,309 @@
+fari 2
+# Versioned Fari 2 policy and closed vocabularies for Nectere Context Elasticity.
+# A parsed or granted Fari decision never grants access or mutates state on its
+# own; runtime owners validate live revisions, scopes, and HostCapabilities.
+
+set valid_modes "off shadow experiment canary active"
+set mutating_modes "experiment canary active"
+set valid_tiers "L0 L1 L2 L3 L4"
+set valid_liveness "pinned live dormant superseded unknown"
+set valid_trust_classes "authoritative verified observed derived untrusted unknown"
+set valid_metering_classes "token call unknown"
+set valid_arms "A B C D E F G H production_ref"
+set valid_triggers "pre_inclusion pre_request result_arrival tool_group_done post_turn phase_change model_change task_report task_accept task_reject pre_claim idle_check_in evidence_invalidated dissent restore_request emergency_stop"
+set valid_actions "keep defer admit demote project compact rotate restore change_effort change_model escalate joint_transition block"
+set safe_invariant_actions "keep defer restore escalate block"
+set context_manage_actions "demote project compact rotate"
+set model_taper_actions "change_effort change_model"
+set valid_block_ops "keep admit_full admit_view dedupe promote demote restore project block"
+set valid_token_provenances "exact_provider tokenizer_exact char_heuristic unknown"
+set valid_effect_states "proposed eligible dispatched acknowledged confirmed unchanged stale failed unknown"
+set terminal_effect_states "confirmed unchanged stale failed unknown"
+set valid_hosts "direct_builder antigravity claude codex cursor opencode comlink_remote coordinator verifier exec_helper fake"
+set valid_roles "worker coordinator verifier exec exec_helper system"
+set valid_capabilities "observe_turn observe_usage admit_owned project_messages restore_ref native_compact fresh_session atomic_rebind verify_effect"
+set valid_reasons "ok no_change mode_off shadow_only arm_disallowed break_even_win break_even_loss warm_short_tail cache_cold cache_preserved pin_protected active_group_protected missing_evidence coverage_gap unsupported_host capability_missing unknown_cost_or_cache window_limit budget_exhausted quota_exhausted restore_requested restore_cooldown repeated_miss evidence_invalidated dissent_reopened rework_detected authority_denied scope_violation stale_revision unsafe_boundary streaming_active pending_review_or_vote ambiguous_outcome emergency_stop fallback_deterministic uncertain_benefit call_metered_guard escalation_rescue irrecoverable_source hard_limit_split_needed"
+
+set arms_with_admission "D F G H"
+set arms_with_context "C E G H"
+set arms_with_model "B E F H"
+set arms_with_joint "E F G H"
+
+decision mode_valid
+    input mode ""
+    match mode
+        in valid_modes -> grant true because "known context elasticity mode"
+        _              -> deny because "unknown context elasticity mode"
+    end
+end
+
+decision mode_rank
+    input mode ""
+    match mode
+        "off"        -> grant "0" because "default off mode"
+        "shadow"     -> grant "1" because "observation-only shadow mode"
+        "experiment" -> grant "2" because "isolated factorial experiment mode"
+        "canary"     -> grant "3" because "scoped canary mode"
+        "active"     -> grant "4" because "promoted active mode"
+        _            -> deny because "unknown context elasticity mode"
+    end
+end
+
+decision mode_allows_mutation
+    input mode ""
+    match mode
+        in mutating_modes -> grant true because "mode permits gated mutations"
+        in valid_modes    -> grant false because "mode is observational or disabled"
+        _                 -> deny because "unknown context elasticity mode"
+    end
+end
+
+decision tier_valid
+    input tier ""
+    match tier
+        in valid_tiers -> grant true because "known L0..L4 memory tier"
+        _              -> deny because "unknown memory tier"
+    end
+end
+
+decision tier_rank
+    input tier ""
+    match tier
+        "L0" -> grant "0" because "pinned tier"
+        "L1" -> grant "1" because "hot tier"
+        "L2" -> grant "2" because "warm tier"
+        "L3" -> grant "3" because "cold tier"
+        "L4" -> grant "4" because "persistent tier"
+        _    -> deny because "unknown memory tier"
+    end
+end
+
+decision pin_tier_allowed
+    input pinned false
+    input tier ""
+    match pinned | tier
+        true  | "L0"          -> grant "allowed" because "pinned blocks remain in L0"
+        true  | _             -> deny because "pinned block cannot leave L0 without authoritative supersession"
+        false | in valid_tiers -> grant "allowed" because "unpinned block may occupy valid tier"
+        _     | _             -> deny because "unknown memory tier"
+    end
+end
+
+decision liveness_valid
+    input liveness ""
+    match liveness
+        in valid_liveness -> grant true because "known DAG liveness state"
+        _                 -> deny because "unknown DAG liveness state"
+    end
+end
+
+decision trust_valid
+    input trust ""
+    match trust
+        in valid_trust_classes -> grant true because "known trust class"
+        _                      -> deny because "unknown trust class"
+    end
+end
+
+decision metering_valid
+    input metering ""
+    match metering
+        in valid_metering_classes -> grant true because "known metering class"
+        _                         -> deny because "unknown metering class"
+    end
+end
+
+decision arm_valid
+    input arm ""
+    match arm
+        in valid_arms -> grant true because "known factorial arm or production reference"
+        _             -> deny because "unknown arm identifier"
+    end
+end
+
+decision arm_mask_valid
+    input arm ""
+    input model_taper false
+    input context_manage false
+    input admission false
+    input production_ref false
+    match arm | model_taper | context_manage | admission | production_ref
+        "A"              | false | false | false | false -> grant "valid" because "arm A fixed baseline"
+        "B"              | true  | false | false | false -> grant "valid" because "arm B model taper only"
+        "C"              | false | true  | false | false -> grant "valid" because "arm C context management only"
+        "D"              | false | false | true  | false -> grant "valid" because "arm D admission control only"
+        "E"              | true  | true  | false | false -> grant "valid" because "arm E model plus context"
+        "F"              | true  | false | true  | false -> grant "valid" because "arm F model plus admission"
+        "G"              | false | true  | true  | false -> grant "valid" because "arm G context plus admission"
+        "H"              | true  | true  | true  | false -> grant "valid" because "arm H all experimental switches"
+        "production_ref" | false | false | false | true  -> grant "valid" because "contemporaneous production reference"
+        _                | _     | _     | _     | _     -> deny because "arm flags do not match factorial mask"
+    end
+end
+
+decision arm_allows_action
+    input arm ""
+    input action ""
+    match arm | action
+        "production_ref"        | in safe_invariant_actions -> grant "legacy_ref" because "invariant safety and recovery allowed on production reference"
+        "production_ref"        | "compact"                 -> grant "legacy_ref" because "legacy compaction allowed only on production reference"
+        "production_ref"        | in model_taper_actions    -> grant "legacy_ref" because "legacy model routing allowed only on production reference"
+        "production_ref"        | _                         -> deny because "new context elasticity actions disallowed on production reference"
+        in valid_arms           | in safe_invariant_actions -> grant "allowed" because "safety, restoration, and escalation remain invariant across A..H"
+        in arms_with_admission  | "admit"                   -> grant "allowed" because "admission flag enabled for arm"
+        in arms_with_context    | in context_manage_actions -> grant "allowed" because "context management flag enabled for arm"
+        in arms_with_model      | in model_taper_actions    -> grant "allowed" because "model tapering flag enabled for arm"
+        in arms_with_joint      | "joint_transition"        -> grant "allowed" because "multiple switches enabled for joint transition"
+        in valid_arms           | in valid_actions          -> deny because "action disabled by factorial arm mask"
+        _                       | _                         -> deny because "unknown arm or action"
+    end
+end
+
+decision trigger_valid
+    input trigger ""
+    match trigger
+        in valid_triggers -> grant true because "known trigger point"
+        _                 -> deny because "unknown trigger point"
+    end
+end
+
+decision action_valid
+    input action ""
+    match action
+        in valid_actions -> grant true because "known context elasticity action"
+        _                -> deny because "unknown context elasticity action"
+    end
+end
+
+decision block_op_valid
+    input op ""
+    match op
+        in valid_block_ops -> grant true because "known block operation"
+        _                  -> deny because "unknown block operation"
+    end
+end
+
+decision token_provenance_valid
+    input provenance ""
+    match provenance
+        in valid_token_provenances -> grant true because "known token estimate provenance"
+        _                          -> deny because "unknown token estimate provenance"
+    end
+end
+
+decision reason_valid
+    input reason ""
+    match reason
+        in valid_reasons -> grant true because "known context elasticity reason code"
+        _                -> deny because "unknown context elasticity reason code"
+    end
+end
+
+decision effect_state_valid
+    input state ""
+    match state
+        in valid_effect_states -> grant true because "known effect receipt lifecycle state"
+        _                      -> deny because "unknown effect receipt lifecycle state"
+    end
+end
+
+decision effect_transition
+    input from_state ""
+    input to_state ""
+    match from_state | to_state
+        "proposed"     | "eligible"     -> grant "ok" because "proposal passed preconditions"
+        "proposed"     | "unchanged"    -> grant "ok" because "proposal resolved as no-op"
+        "proposed"     | "stale"        -> grant "ok" because "proposal invalidated before eligibility"
+        "proposed"     | "failed"       -> grant "ok" because "proposal failed validation"
+        "proposed"     | "unknown"      -> grant "ok" because "proposal state became unprovable"
+        "eligible"     | "dispatched"   -> grant "ok" because "eligible action dispatched to owner"
+        "eligible"     | "unchanged"    -> grant "ok" because "eligible action superseded by keep"
+        "eligible"     | "stale"        -> grant "ok" because "revisions drifted before dispatch"
+        "eligible"     | "failed"       -> grant "ok" because "dispatch rejected pre-send"
+        "eligible"     | "unknown"      -> grant "ok" because "pre-dispatch ambiguity recorded"
+        "dispatched"   | "acknowledged" -> grant "ok" because "owner acknowledged dispatched action"
+        "dispatched"   | "confirmed"    -> grant "ok" because "dispatched effect confirmed"
+        "dispatched"   | "unchanged"    -> grant "ok" because "dispatched action produced no change"
+        "dispatched"   | "stale"        -> grant "ok" because "dispatched action lost race to newer revision"
+        "dispatched"   | "failed"       -> grant "ok" because "dispatched action failed"
+        "dispatched"   | "unknown"      -> grant "ok" because "dispatched action unconfirmed after ambiguity"
+        "acknowledged" | "confirmed"    -> grant "ok" because "acknowledged effect confirmed at next boundary"
+        "acknowledged" | "unchanged"    -> grant "ok" because "acknowledged action yielded no change"
+        "acknowledged" | "stale"        -> grant "ok" because "acknowledged action invalidated before commit"
+        "acknowledged" | "failed"       -> grant "ok" because "acknowledged action failed"
+        "acknowledged" | "unknown"      -> grant "ok" because "acknowledged outcome censored or unprovable"
+        in terminal_effect_states | _   -> deny because "terminal effect state is immutable"
+        _              | _              -> deny because "illegal effect receipt transition"
+    end
+end
+
+decision host_valid
+    input host ""
+    match host
+        in valid_hosts -> grant true because "known host surface"
+        _              -> deny because "unknown host surface"
+    end
+end
+
+decision capability_valid
+    input capability ""
+    match capability
+        in valid_capabilities -> grant true because "known host capability flag"
+        _                     -> deny because "unknown host capability flag"
+    end
+end
+
+decision role_valid
+    input role ""
+    match role
+        in valid_roles -> grant true because "known context elasticity role"
+        _              -> deny because "unknown context elasticity role"
+    end
+end
+
+decision role_action_allowed
+    input role ""
+    input action ""
+    input mode ""
+    match role | action | mode
+        "verifier"    | in safe_invariant_actions | in valid_modes    -> grant "allowed" because "verifier retains invariant safety and original evidence recovery"
+        "verifier"    | _                        | _                 -> deny because "independent verifier context mutations are forbidden"
+        "coordinator" | in safe_invariant_actions | in valid_modes    -> grant "allowed" because "coordinator observe-only supports safety and restore"
+        "coordinator" | in valid_actions         | "off"             -> deny because "mode is off"
+        "coordinator" | in valid_actions         | "shadow"          -> grant "shadow_only" because "coordinator mutations disabled until separately qualified"
+        "coordinator" | _                        | _                 -> deny because "coordinator context mutations require separate qualification"
+        in valid_roles| in safe_invariant_actions | in valid_modes    -> grant "allowed" because "invariant action allowed"
+        in valid_roles| in valid_actions         | "off"             -> deny because "context elasticity mode is off"
+        in valid_roles| in valid_actions         | "shadow"          -> grant "shadow_only" because "shadow mode observes without mutating"
+        in valid_roles| in valid_actions         | in mutating_modes -> grant "allowed" because "worker/helper role permitted when live checks pass"
+        _             | _                        | _                 -> deny because "invalid role, action, or mode"
+    end
+end
+
+decision mutation_safety_gate
+    input mode ""
+    input action ""
+    input streaming false
+    input pending_review false
+    input incomplete_group false
+    input coverage_gap false
+    input restore_available false
+    match mode | action | streaming | pending_review | incomplete_group | coverage_gap | restore_available
+        in valid_modes   | in safe_invariant_actions | _    | _    | _    | _    | _     -> grant "allowed" because "invariant safety, restore, or escalation bypasses mutation freeze"
+        "off"            | in valid_actions          | _    | _    | _    | _    | _     -> deny because "mode is off"
+        "shadow"         | in valid_actions          | _    | _    | _    | _    | _     -> grant "shadow_only" because "shadow mode never mutates working set"
+        in mutating_modes| in valid_actions          | true | _    | _    | _    | _     -> deny because "never mutate during active streaming"
+        in mutating_modes| in valid_actions          | _    | true | _    | _    | _     -> deny because "never mutate during pending review, report, or ballot"
+        in mutating_modes| in valid_actions          | _    | _    | true | _    | _     -> deny because "never split or mutate an incomplete tool dependency group"
+        in mutating_modes| "admit"                   | false| false| false| _    | false -> deny because "shortened admission requires recoverable original backing"
+        in mutating_modes| "demote"                  | false| false| false| true | _     -> deny because "demotion forbidden under coverage gap"
+        in mutating_modes| "demote"                  | false| false| false| false| false -> deny because "demotion requires verified restore availability"
+        in mutating_modes| "project"                 | false| false| false| true | _     -> deny because "projection forbidden under coverage gap"
+        in mutating_modes| "project"                 | false| false| false| false| false -> deny because "reversible projection requires restore availability"
+        in mutating_modes| "compact"                 | false| false| false| true | _     -> deny because "compaction forbidden under coverage gap"
+        in mutating_modes| "rotate"                  | false| false| false| true | _     -> deny because "rotation forbidden under coverage gap"
+        in mutating_modes| "joint_transition"        | false| false| false| true | _     -> deny because "joint transition forbidden under coverage gap"
+        in mutating_modes| in valid_actions          | false| false| false| _    | _     -> grant "allowed" because "safety gate passed"
+        _                | _                         | _    | _    | _    | _    | _     -> deny because "invalid mode or action"
+    end
+end

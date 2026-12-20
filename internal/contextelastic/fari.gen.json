@@ -1,0 +1,10 @@
+{
+  "package": "contextelastic",
+  "programs": [
+    {
+      "source": "policy.fari",
+      "func": "ContextElasticPolicy",
+      "output": "policy_gen.go"
+    }
+  ]
+}

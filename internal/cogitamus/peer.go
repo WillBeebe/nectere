@@ -24,10 +24,98 @@ const (
 	startV2Op
 	costV2Op
 	arbiterOp
+	contextAdmissionOp
+	contextValueOp
+	contextTaperOp
+	contextRestoreOp
+	contextAffinityOp
+	contextArbiterV2Op
 )
 
 var vocabulary = nex.Hash("nectere/cogitamus/v2: taper|promote (x,y)->(class,confidence65535); explore (degree,known)*->slot; start (rank,prior+2,owned,upstream,downstream,readOnly,rework)->(profile,confidence65535)")
 var callSequence atomic.Uint64
+
+const (
+	numBundleSlots         = 12
+	maxPooledPerSlot       = 16
+	defaultMaxSessionTurns = 1024
+)
+
+var (
+	maxSessionTurns atomic.Int64
+	poolHits        atomic.Uint64
+	poolMisses      atomic.Uint64
+	poolDiscards    atomic.Uint64
+	poolRotations   atomic.Uint64
+	streamPools     [4][numBundleSlots]sessionSlotPool
+)
+
+type streamSession struct {
+	host  *stream.Stream
+	model *stream.Stream
+	turns int
+}
+
+type sessionSlotPool struct {
+	mu       sync.Mutex
+	sessions []*streamSession
+}
+
+func (p *sessionSlotPool) acquire(bundle string, hostPub, modelPub nex.Public) (*streamSession, error) {
+	p.mu.Lock()
+	if n := len(p.sessions); n > 0 {
+		s := p.sessions[n-1]
+		p.sessions[n-1] = nil
+		p.sessions = p.sessions[:n-1]
+		p.mu.Unlock()
+		poolHits.Add(1)
+		return s, nil
+	}
+	p.mu.Unlock()
+	poolMisses.Add(1)
+	call := fmt.Sprintf("cogitamus-%d", callSequence.Add(1))
+	hostStream, err := stream.NewV1(call, bundle, hostPub, modelPub)
+	if err != nil {
+		return nil, err
+	}
+	modelStream, err := stream.NewV1(call, bundle, hostPub, modelPub)
+	if err != nil {
+		return nil, err
+	}
+	return &streamSession{host: hostStream, model: modelStream}, nil
+}
+
+func (p *sessionSlotPool) release(s *streamSession) {
+	if s == nil {
+		return
+	}
+	limit := int(maxSessionTurns.Load())
+	if limit <= 0 {
+		limit = defaultMaxSessionTurns
+	}
+	if s.turns >= limit {
+		poolRotations.Add(1)
+		return
+	}
+	p.mu.Lock()
+	if len(p.sessions) < maxPooledPerSlot {
+		p.sessions = append(p.sessions, s)
+		p.mu.Unlock()
+		return
+	}
+	p.mu.Unlock()
+	poolDiscards.Add(1)
+}
+
+func resetStreamPoolsForTest() {
+	for r := range streamPools {
+		for b := range streamPools[r] {
+			streamPools[r][b].mu.Lock()
+			streamPools[r][b].sessions = nil
+			streamPools[r][b].mu.Unlock()
+		}
+	}
+}
 
 type participant struct {
 	key nex.Identity
@@ -59,7 +147,7 @@ func deliver(sender participant, tx, rx *stream.Stream, tokens []uint16) (stream
 }
 
 func consult(reader int, request []uint16) (frame stream.Frame, err error) {
-	if len(request) == 0 || request[0] < taperOp || request[0] > arbiterOp || reader < 0 || reader > 3 {
+	if len(request) == 0 || request[0] < taperOp || request[0] > contextArbiterV2Op || reader < 0 || reader > 3 {
 		return frame, errors.New("cogitamus: invalid query")
 	}
 	meter := !telemetry.IsDisabled()
@@ -73,30 +161,39 @@ func consult(reader int, request []uint16) (frame stream.Frame, err error) {
 		return stream.Frame{}, err
 	}
 	host, model := peers[0], peers[reader+1]
-	call := fmt.Sprintf("cogitamus-%d", callSequence.Add(1))
-	bundle := vocabulary
+	slot, bundle := 0, vocabulary
 	switch request[0] {
 	case costOp:
-		bundle = costVocabulary
+		slot, bundle = 1, costVocabulary
 	case taperV2Op:
-		bundle = taperV2Vocabulary
+		slot, bundle = 2, taperV2Vocabulary
 	case startV2Op:
-		bundle = startV2Vocabulary
+		slot, bundle = 3, startV2Vocabulary
 	case costV2Op:
-		bundle = costV2Vocabulary
+		slot, bundle = 4, costV2Vocabulary
 	case arbiterOp:
-		bundle = arbiterVocabulary
+		slot, bundle = 5, arbiterVocabulary
+	case contextAdmissionOp:
+		slot, bundle = 6, contextAdmissionVocabulary
+	case contextValueOp:
+		slot, bundle = 7, contextValueVocabulary
+	case contextTaperOp:
+		slot, bundle = 8, contextTaperVocabulary
+	case contextRestoreOp:
+		slot, bundle = 9, contextRestoreVocabulary
+	case contextAffinityOp:
+		slot, bundle = 10, contextAffinityVocabulary
+	case contextArbiterV2Op:
+		slot, bundle = 11, contextArbiterV2Vocabulary
 	}
-	hostStream, err := stream.NewV1(call, bundle, host.pub, model.pub)
+	pool := &streamPools[reader][slot]
+	sess, err := pool.acquire(bundle, host.pub, model.pub)
 	if err != nil {
 		return stream.Frame{}, err
 	}
-	modelStream, err := stream.NewV1(call, bundle, host.pub, model.pub)
+	in, err := deliver(host, sess.host, sess.model, request)
 	if err != nil {
-		return stream.Frame{}, err
-	}
-	in, err := deliver(host, hostStream, modelStream, request)
-	if err != nil {
+		poolDiscards.Add(1)
 		return stream.Frame{}, err
 	}
 	var startInference time.Time
@@ -108,9 +205,19 @@ func consult(reader int, request []uint16) (frame stream.Frame, err error) {
 		operations[request[0]].inference.Observe(time.Since(startInference))
 	}
 	if err != nil {
+		// Discard mid-exchange to avoid leaving unpaired sequence state in sess.
+		poolDiscards.Add(1)
 		return stream.Frame{}, err
 	}
-	return deliver(model, modelStream, hostStream, reply)
+	out, err := deliver(model, sess.model, sess.host, reply)
+	if err != nil {
+		poolDiscards.Add(1)
+		return stream.Frame{}, err
+	}
+	sess.turns++
+	pool.release(sess)
+	out.Seq = 2
+	return out, nil
 }
 
 func infer(reader int, tokens []uint16) ([]uint16, error) {
@@ -130,6 +237,18 @@ func infer(reader int, tokens []uint16) ([]uint16, error) {
 			return predictCostV2(tokens[1:])
 		case arbiterOp:
 			return predictArbiter(tokens[1:])
+		case contextAdmissionOp:
+			return predictContextAdmission(tokens[1:])
+		case contextValueOp:
+			return predictContextValue(tokens[1:])
+		case contextTaperOp:
+			return predictContextTaper(tokens[1:])
+		case contextRestoreOp:
+			return predictContextRestore(tokens[1:])
+		case contextAffinityOp:
+			return predictContextAffinity(tokens[1:])
+		case contextArbiterV2Op:
+			return predictContextArbiterV2(tokens[1:])
 		case startOp:
 			label, conf, err := predictStart(tokens[1:])
 			if err != nil {

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/contextelastic"
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
@@ -509,6 +510,43 @@ func (c *dynamicModelController) commitMidTaskSwitch(
 		return activeWorkerSession(ls, in.canonTask, in.normMem, in.convID, in.snapGen)
 	}
 	ss := in.ss
+	compactPol := c.mgr.ContextCompactPolicy()
+	el := c.mgr.ContextElastic()
+	gateAction := contextelastic.ActionChangeModel
+	if strings.EqualFold(strings.TrimSpace(in.action), routing.ActionEscalate) {
+		gateAction = contextelastic.ActionEscalate
+	}
+	var (
+		taperTicket  *ContextActionTicket
+		taperSuccess bool
+		taperRPCErr  error
+	)
+	if el != nil && el.gate != nil {
+		var gateOK bool
+		taperTicket, gateOK = el.acquireCompactExecutionGate(
+			ActionOwnerTaper,
+			gateAction,
+			false,
+			!in.verifierOnly,
+			in.swarmID,
+			in.convID,
+			in.normMem,
+			in.canonTask,
+			"",
+			in.snapGen,
+			"",
+			in.decisionID,
+			compactPol,
+			ls,
+		)
+		if !gateOK {
+			return false, "", nil, false
+		}
+		defer func() {
+			el.releaseCompactExecutionGate(taperTicket, in.swarmID, in.decisionID, gateAction, compactPol, taperSuccess, taperRPCErr, c.nowUTC())
+		}()
+	}
+
 	if in.isRemote {
 		remoteFn := c.remoteMidTaskTaperFunc()
 		if remoteFn == nil {
@@ -517,6 +555,13 @@ func (c *dynamicModelController) commitMidTaskSwitch(
 		remoteCompactNow, remoteCkptModel = c.resolveMidTaskSwitchCompact(
 			ctx, key, in.snapGen, in.cat, in.cpGroup, in.tgtGroup, in.curLabel, in.curEnum, in.curRequested, in.target, ss.Usage, in.modelsSnap,
 		)
+		if remoteCompactNow && el != nil && el.gate != nil {
+			effArm := EffectiveContextElasticArm(compactPol, in.swarmID, in.canonTask)
+			if okArm, _ := CheckArmAllows(effArm, contextelastic.ActionCompact, true); !okArm ||
+				!el.gate.ReserveCheckpointOnce(in.swarmID, in.canonTask, in.snapGen, fmt.Sprintf("sw_s%d", in.switchesInGen+1)) {
+				remoteCompactNow, remoteCkptModel = false, ""
+			}
+		}
 		if !stillEligible() {
 			return false, "", nil, false
 		}
@@ -555,6 +600,7 @@ func (c *dynamicModelController) commitMidTaskSwitch(
 		})
 		rCancel()
 		if remoteErr != nil {
+			taperRPCErr = remoteErr
 			return false, "", remoteErr, false
 		}
 		if !remoteRes.Applied {
@@ -810,6 +856,13 @@ func (c *dynamicModelController) commitMidTaskSwitch(
 				ctx, key, in.snapGen, in.cat, in.cpGroup, in.tgtGroup, prevRawLabel, prevEnum, prevRequested, in.target, latestUsage, in.modelsSnap,
 			)
 		}
+		if compactNow && el != nil && el.gate != nil {
+			effArm := EffectiveContextElasticArm(compactPol, in.swarmID, in.canonTask)
+			if okArm, _ := CheckArmAllows(effArm, contextelastic.ActionCompact, true); !okArm ||
+				!el.gate.ReserveCheckpointOnce(in.swarmID, in.canonTask, in.snapGen, fmt.Sprintf("sw_s%d", in.switchesInGen+1)) {
+				compactNow, ckptModel = false, ""
+			}
+		}
 
 		// The usage and checkpoint lookups above can outlive the lease.
 		if !stillEligible() {
@@ -840,6 +893,11 @@ func (c *dynamicModelController) commitMidTaskSwitch(
 			ClientMessageID: msgID,
 		})
 		sCancel()
+		if sendErr == nil {
+			taperSuccess = true
+		} else {
+			taperRPCErr = sendErr
+		}
 		if sendErr == nil && compactNow {
 			commitCompactNow = true
 			if c.mgr.contextCompact != nil && !in.verifierOnly {
@@ -856,11 +914,18 @@ func (c *dynamicModelController) commitMidTaskSwitch(
 				CascadeID: in.convID, Prompt: contPrompt, PlanModel: in.target.Enum, ClientMessageID: msgID + "-fallback",
 			})
 			cancel()
+			if sendErr == nil {
+				taperSuccess = true
+				taperRPCErr = nil
+			} else {
+				taperRPCErr = sendErr
+			}
 		}
 		if sendErr != nil && lsclient.IsRateLimitErr(sendErr) {
 			c.mgr.handleMemberRateLimit(in.swarmID, in.normMem, in.target.Enum)
 		}
 	} else {
+		taperSuccess = true
 		commitCompactNow = remoteCompactNow
 		if remoteCompactNow && c.mgr.contextCompact != nil && !in.verifierOnly {
 			c.mgr.contextCompact.recordPiggybackCompact(in.swarmID, in.canonTask, in.snapGen, sessionContextTokens(ss.Usage))

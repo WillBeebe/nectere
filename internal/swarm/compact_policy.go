@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/contextelastic"
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/swarm/routing"
 )
@@ -60,12 +61,16 @@ const (
 	EnvCompactOnModelSwitch           = "NECTERE_COMPACT_ON_MODEL_SWITCH"
 	EnvCompactOffloadCheckpoint       = "NECTERE_COMPACT_OFFLOAD_CHECKPOINT"
 	EnvCompactCheckpointModel         = "NECTERE_COMPACT_CHECKPOINT_MODEL"
+	EnvContextElasticPolicyMode       = decisions.EnvContextElasticMode
+	EnvContextElasticPolicyArm        = "NECTERE_CONTEXT_ELASTIC_ARM"
 )
 
 // ContextCompactPolicy configures shadow/A/B/active context compaction decisions.
 // Pointer-containing fields precede scalar fields.
 type ContextCompactPolicy struct {
 	Mode                    string  `json:"mode"`
+	ElasticMode             string  `json:"elastic_mode,omitempty"`
+	ElasticArm              string  `json:"elastic_arm,omitempty"`
 	ExperimentID            string  `json:"experiment_id"`
 	CheckpointModel         string  `json:"checkpoint_model,omitempty"`
 	MinConfCompact          float64 `json:"min_conf_compact"`
@@ -92,6 +97,7 @@ type ContextCompactPolicy struct {
 func DefaultContextCompactPolicy() ContextCompactPolicy {
 	return ContextCompactPolicy{
 		Mode:                    DefaultCompactMode,
+		ElasticMode:             string(contextelastic.ModeOff),
 		ExperimentID:            DefaultCompactExperimentID,
 		MinConfCompact:          DefaultCompactMinConfCompact,
 		MinConfRotate:           DefaultCompactMinConfRotate,
@@ -121,6 +127,11 @@ func NormalizeContextCompactPolicy(p ContextCompactPolicy) ContextCompactPolicy 
 		out.Mode = m
 	} else {
 		out.Mode = DefaultCompactMode
+	}
+	out.ElasticMode = string(contextelastic.Mode(strings.ToLower(strings.TrimSpace(out.ElasticMode))).OrDefault())
+	out.ElasticArm = strings.TrimSpace(out.ElasticArm)
+	if out.ElasticArm != "" && !contextelastic.ArmID(out.ElasticArm).Valid() {
+		out.ElasticArm = ""
 	}
 	if strings.TrimSpace(out.ExperimentID) == "" {
 		out.ExperimentID = DefaultCompactExperimentID
@@ -180,7 +191,44 @@ func ContextCompactPolicyFromEnv() ContextCompactPolicy {
 	if ckpt := lookupFirstEnv(EnvCompactCheckpointModel); ckpt != "" {
 		p.CheckpointModel = ckpt
 	}
+	if em := lookupFirstEnv(EnvContextElasticPolicyMode); em != "" {
+		p.ElasticMode = em
+	}
+	if ea := lookupFirstEnv(EnvContextElasticPolicyArm); ea != "" {
+		p.ElasticArm = ea
+	}
 	return NormalizeContextCompactPolicy(p)
+}
+
+// EffectiveContextElasticMode returns the Context Elasticity rollout mode
+// configured by p (strictly ModeOff by default).
+func EffectiveContextElasticMode(p ContextCompactPolicy) contextelastic.Mode {
+	raw := strings.ToLower(strings.TrimSpace(p.ElasticMode))
+	if raw == "" {
+		return decisions.ContextElasticMode()
+	}
+	return contextelastic.Mode(raw).OrDefault()
+}
+
+// EffectiveContextElasticArm resolves the Context Elasticity factorial ArmID
+// for p and task identity. Defaults to ArmProductionRef in ModeOff or when
+// assigned to legacy control, or ArmH when Context Elasticity is active without
+// an explicit arm override.
+func EffectiveContextElasticArm(p ContextCompactPolicy, swarmID, taskName string) contextelastic.ArmID {
+	if trimmed := strings.TrimSpace(p.ElasticArm); trimmed != "" {
+		if arm := contextelastic.ArmID(trimmed); arm.Valid() {
+			return arm
+		}
+	}
+	mode := EffectiveContextElasticMode(p)
+	if mode == contextelastic.ModeOff {
+		return contextelastic.ArmProductionRef
+	}
+	expArm, _ := AssignExperimentArmForExperiment(p.ExperimentID, swarmID+":"+taskName, p.TreatmentPct)
+	if strings.EqualFold(expArm, "control") {
+		return contextelastic.ArmA
+	}
+	return contextelastic.ArmH
 }
 
 func (p ContextCompactPolicy) minCtxForMetering(meteringClass string) int64 {

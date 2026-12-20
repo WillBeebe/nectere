@@ -10,6 +10,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/cogitamus"
+	"github.com/WillBeebe/nectere/internal/contextelastic"
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm/routing"
@@ -1253,7 +1254,19 @@ func (c *dynamicModelController) resolveMidTaskSwitchCompact(
 		return false, ""
 	}
 	compactPol := c.mgr.ContextCompactPolicy()
-	if compactPol.Mode == TaperModeOff {
+	elasticMode := EffectiveContextElasticMode(compactPol)
+	if compactPol.Mode == TaperModeOff && elasticMode == contextelastic.ModeOff {
+		return false, ""
+	}
+	effArm := EffectiveContextElasticArm(compactPol, key.swarmID, key.taskName)
+	piggybackArmAllowed := true
+	if elasticMode != contextelastic.ModeOff || compactPol.ElasticArm != "" {
+		piggybackArmAllowed, _ = CheckArmAllows(effArm, contextelastic.ActionCompact, true)
+		if elasticMode != contextelastic.ModeOff && !elasticMode.CanMutate() {
+			piggybackArmAllowed = false
+		}
+	}
+	if !piggybackArmAllowed {
 		return false, ""
 	}
 	fromCkpt := InferModelCheckpoint(fromLabel, fromEnum, fromReq)

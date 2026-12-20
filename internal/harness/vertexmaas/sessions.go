@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/contextelastic"
 	"github.com/WillBeebe/nectere/internal/harness"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"gopkg.in/yaml.v3"
@@ -57,8 +58,11 @@ func (d *Driver) StartCascade(ctx context.Context, params lsclient.StartCascadeP
 
 	var forkedMessages []chatMessage
 	var parentID, rootID string
+	var parentSession *sessionState
+	var forkLimit int
 	if forkID := strings.TrimSpace(params.ForkFromID); forkID != "" {
 		if parent, ok := d.sessions[forkID]; ok {
+			parentSession = parent
 			parentID = forkID
 			rootID = firstNonEmpty(parent.rootID, forkID)
 			if explicitModel == "" && parent.model != "" {
@@ -73,6 +77,7 @@ func (d *Driver) StartCascade(ctx context.Context, params lsclient.StartCascadeP
 			}
 			if limit > 0 {
 				forkedMessages = slices.Clone(parent.messages[:limit])
+				forkLimit = len(forkedMessages)
 			}
 		}
 	}
@@ -96,6 +101,12 @@ func (d *Driver) StartCascade(ctx context.Context, params lsclient.StartCascadeP
 	if len(forkedMessages) > 0 {
 		st.messages = forkedMessages
 		st.instructionsSent = st.messages[0].Role == "system"
+	}
+	if d.ceConfig.Mode.OrDefault() != contextelastic.ModeOff {
+		st.ce = d.newSessionContextStateLocked(st, params.Tags)
+		if parentSession != nil && forkLimit > 0 {
+			d.inheritForkContextStateLocked(parentSession, st, forkLimit)
+		}
 	}
 	st.updatedAt = time.Now().UTC().Format(time.RFC3339)
 
@@ -206,6 +217,9 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 		Role:    "user",
 		Content: promptText,
 	})
+	if d.ceConfig.Mode.OrDefault() != contextelastic.ModeOff {
+		d.recordUserTurnLocked(st, turnGen)
+	}
 
 	snapshotMsgs := slices.Clone(st.messages)
 	swarmID := st.swarmID
@@ -294,7 +308,7 @@ func (d *Driver) runTurnLoop(
 			return
 		}
 
-		resp, err := d.callChatCompletions(turnCtx, model, messages, tools)
+		resp, _, err := d.callChatCompletionsElastic(turnCtx, convID, turnGen, round, model, messages, tools)
 		if err != nil {
 			finishErr(err)
 			return
@@ -339,6 +353,10 @@ func (d *Driver) runTurnLoop(
 			return
 		}
 		st.messages = append(st.messages, asstMsg)
+		asstIdx := len(st.messages) - 1
+		if d.ceConfig.Mode.OrDefault() != contextelastic.ModeOff {
+			d.recordAssistantMessageElasticLocked(st, turnGen, round, asstIdx, asstMsg)
+		}
 		if asstMsg.ReasoningContent != "" {
 			st.upsertItem(harness.TranscriptItem{
 				ID:        fmt.Sprintf("think-%d-%d", turnGen, round),
@@ -397,6 +415,7 @@ func (d *Driver) runTurnLoop(
 				return
 			}
 			st.messages = append(st.messages, toolMsg)
+			toolMsgIdx := len(st.messages) - 1
 			st.upsertItem(harness.TranscriptItem{
 				ID:        callID,
 				Role:      "tool",
@@ -408,6 +427,21 @@ func (d *Driver) runTurnLoop(
 			})
 			st.updatedAt = toolNow
 			d.notifyStateChangedLocked()
+			d.mu.Unlock()
+
+			if d.contextElasticConfig().Mode.OrDefault() != contextelastic.ModeOff {
+				if admErr := d.admitMCPToolOutput(convID, turnGen, round, idx, tc, callID, toolMsgIdx, toolOut, isErr); admErr != nil {
+					finishErr(admErr)
+					return
+				}
+			}
+		}
+		if d.contextElasticConfig().Mode.OrDefault() != contextelastic.ModeOff {
+			d.mu.Lock()
+			if st := d.sessions[convID]; st != nil && st.turnGen == turnGen && !st.killed && d.ceConfig.Mode.OrDefault() != contextelastic.ModeOff {
+				d.finalizeToolGroupLocked(st)
+				d.notifyStateChangedLocked()
+			}
 			d.mu.Unlock()
 		}
 	}
