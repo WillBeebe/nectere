@@ -20,110 +20,31 @@ func DefaultDecideComposerModelIDInput() DecideComposerModelIDInput {
 
 // DecideComposerModelID evaluates a Fari 2 program locally.
 func DecideComposerModelID(in DecideComposerModelIDInput) (bool, error) {
-	in_model_1, ie_2 := fari_DecideComposerModelID_encodeText(in.Model)
-	if ie_2 != nil {
-		return false, errors.New("input model: " + ie_2.Error())
+	if ie_1 := fari_DecideComposerModelID_validateText(in.Model); ie_1 != nil {
+		return false, errors.New("input model: " + ie_1.Error())
 	}
-	_ = in_model_1
-	mc_3 := in_model_1
-	_ = mc_3
-	md_4 := false
-	var l_res_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			sv_8, se_9 := fari_DecideComposerModelID_decodeText(mc_3)
-			if se_9 != nil {
-				return false, se_9
-			}
-			_, st_7 := fari_DecideComposerModelID_setm_composer_exact[sv_8]
-			rm_6 = st_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_res_5 = []uint16{1}
-		}
+	var l_res_2 bool
+	if in.Model == "composer" {
+		l_res_2 = true
+	} else if strings.HasPrefix(in.Model, "composer-") {
+		l_res_2 = true
+	} else {
+		l_res_2 = false
 	}
-	if !md_4 {
-		rm_10 := true
-		if rm_10 {
-			sv_12, se_13 := fari_DecideComposerModelID_decodeText(mc_3)
-			if se_13 != nil {
-				return false, se_13
-			}
-			st_11 := false
-			for _, sm_14 := range fari_DecideComposerModelID_sets_composer_prefix {
-				if strings.HasPrefix(sv_12, sm_14) {
-					st_11 = true
-					break
-				}
-			}
-			rm_10 = st_11
-		}
-		if rm_10 {
-			md_4 = true
-			l_res_5 = []uint16{1}
-		}
-	}
-	if !md_4 {
-		md_4 = true
-		l_res_5 = []uint16{0}
-	}
-	_ = md_4
-	_ = l_res_5
-	w_f_15 := l_res_5
-	_ = w_f_15
-	if len(w_f_15) == 0 {
-		return false, errors.New("line 16: f: empty utterance")
-	}
-	rb_16, re_17 := fari_DecideComposerModelID_decodeBool(w_f_15)
-	if re_17 != nil {
-		return false, errors.New("line 17: expected boolean at /is_composer")
-	}
-	return rb_16, nil
+	_ = l_res_2
+	w_f_3 := l_res_2
+	_ = w_f_3
+	return w_f_3, nil
 }
 
-var fari_DecideComposerModelID_setm_composer_exact = map[string]struct{}{"composer": {}}
-
-var fari_DecideComposerModelID_sets_composer_prefix = []string{"composer-"}
-
-func fari_DecideComposerModelID_encodeText(s string) ([]uint16, error) {
+func fari_DecideComposerModelID_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
-}
-
-func fari_DecideComposerModelID_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
-	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
-}
-
-func fari_DecideComposerModelID_decodeBool(w []uint16) (bool, error) {
-	if len(w) != 1 || w[0] > 1 {
-		return false, errors.New("expected boolean")
-	}
-	return w[0] == 1, nil
+	return nil
 }

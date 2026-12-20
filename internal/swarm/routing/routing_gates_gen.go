@@ -3,10 +3,7 @@
 
 package routing
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type DecideRoutingEnabledInput struct {
 	RoutingMode string
@@ -30,58 +27,34 @@ type DecideRoutingEnabledResult struct {
 
 // DecideRoutingEnabled evaluates a Fari 2 program locally.
 func DecideRoutingEnabled(in DecideRoutingEnabledInput) (DecideRoutingEnabledResult, error) {
-	in_routing_mode_1, ie_2 := fari_DecideRoutingEnabled_encodeText(in.RoutingMode)
-	if ie_2 != nil {
-		return DecideRoutingEnabledResult{}, errors.New("input routing_mode: " + ie_2.Error())
+	if ie_1 := fari_DecideRoutingEnabled_validateText(in.RoutingMode); ie_1 != nil {
+		return DecideRoutingEnabledResult{}, errors.New("input routing_mode: " + ie_1.Error())
 	}
-	_ = in_routing_mode_1
 	var route0 string
 	var last []uint16
-	mc_3 := in_routing_mode_1
-	_ = mc_3
-	md_4 := false
-	var l_enabled_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			sv_8, se_9 := fari_DecideRoutingEnabled_decodeText(mc_3)
-			if se_9 != nil {
-				return DecideRoutingEnabledResult{}, se_9
-			}
-			_, st_7 := fari_DecideRoutingEnabled_d0_setm_enabled_modes[sv_8]
-			rm_6 = st_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_enabled_5 = []uint16{1}
-		}
+	var l_enabled_2 bool
+	if fari_DecideRoutingEnabled_d0_has_enabled_modes(in.RoutingMode) {
+		l_enabled_2 = true
+	} else {
+		l_enabled_2 = false
 	}
-	if !md_4 {
-		md_4 = true
-		l_enabled_5 = []uint16{0}
-	}
-	_ = md_4
-	_ = l_enabled_5
-	w_answer_10 := l_enabled_5
-	_ = w_answer_10
-	if len(w_answer_10) == 0 {
-		return DecideRoutingEnabledResult{}, errors.New("line 12: answer: empty utterance")
-	}
-	last = w_answer_10
+	_ = l_enabled_2
+	w_answer_3 := l_enabled_2
+	_ = w_answer_3
+	last = fari_DecideRoutingEnabled_encodeBool(w_answer_3)
 	if route0 != "" {
 		return DecideRoutingEnabledResult{}, errors.New("line 13: duplicate route /enabled")
 	}
-	rb_11, re_12 := fari_DecideRoutingEnabled_decodeBool(w_answer_10)
-	if re_12 != nil {
-		return DecideRoutingEnabledResult{}, errors.New("line 13: expected boolean at /enabled")
-	}
-	if rb_11 {
+	if w_answer_3 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := DecideRoutingEnabledResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := DecideRoutingEnabledResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/enabled"] = route0
 		result.Enabled = route0 == "true"
 	}
@@ -115,58 +88,34 @@ type DecideRoutingActuatingResult struct {
 
 // DecideRoutingActuating evaluates a Fari 2 program locally.
 func DecideRoutingActuating(in DecideRoutingActuatingInput) (DecideRoutingActuatingResult, error) {
-	in_routing_mode_1, ie_2 := fari_DecideRoutingEnabled_encodeText(in.RoutingMode)
-	if ie_2 != nil {
-		return DecideRoutingActuatingResult{}, errors.New("input routing_mode: " + ie_2.Error())
+	if ie_4 := fari_DecideRoutingEnabled_validateText(in.RoutingMode); ie_4 != nil {
+		return DecideRoutingActuatingResult{}, errors.New("input routing_mode: " + ie_4.Error())
 	}
-	_ = in_routing_mode_1
 	var route0 string
 	var last []uint16
-	mc_3 := in_routing_mode_1
-	_ = mc_3
-	md_4 := false
-	var l_actuating_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			sv_8, se_9 := fari_DecideRoutingEnabled_decodeText(mc_3)
-			if se_9 != nil {
-				return DecideRoutingActuatingResult{}, se_9
-			}
-			_, st_7 := fari_DecideRoutingEnabled_d1_setm_actuating_modes[sv_8]
-			rm_6 = st_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_actuating_5 = []uint16{1}
-		}
+	var l_actuating_5 bool
+	if fari_DecideRoutingEnabled_d1_has_actuating_modes(in.RoutingMode) {
+		l_actuating_5 = true
+	} else {
+		l_actuating_5 = false
 	}
-	if !md_4 {
-		md_4 = true
-		l_actuating_5 = []uint16{0}
-	}
-	_ = md_4
 	_ = l_actuating_5
-	w_answer_10 := l_actuating_5
-	_ = w_answer_10
-	if len(w_answer_10) == 0 {
-		return DecideRoutingActuatingResult{}, errors.New("line 23: answer: empty utterance")
-	}
-	last = w_answer_10
+	w_answer_6 := l_actuating_5
+	_ = w_answer_6
+	last = fari_DecideRoutingEnabled_encodeBool(w_answer_6)
 	if route0 != "" {
 		return DecideRoutingActuatingResult{}, errors.New("line 24: duplicate route /actuating")
 	}
-	rb_11, re_12 := fari_DecideRoutingEnabled_decodeBool(w_answer_10)
-	if re_12 != nil {
-		return DecideRoutingActuatingResult{}, errors.New("line 24: expected boolean at /actuating")
-	}
-	if rb_11 {
+	if w_answer_6 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := DecideRoutingActuatingResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := DecideRoutingActuatingResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/actuating"] = route0
 		result.Actuating = route0 == "true"
 	}
@@ -202,69 +151,37 @@ type DecideRoutingActuateResult struct {
 
 // DecideRoutingActuate evaluates a Fari 2 program locally.
 func DecideRoutingActuate(in DecideRoutingActuateInput) (DecideRoutingActuateResult, error) {
-	in_routing_mode_1, ie_2 := fari_DecideRoutingEnabled_encodeText(in.RoutingMode)
-	if ie_2 != nil {
-		return DecideRoutingActuateResult{}, errors.New("input routing_mode: " + ie_2.Error())
+	if ie_7 := fari_DecideRoutingEnabled_validateText(in.RoutingMode); ie_7 != nil {
+		return DecideRoutingActuateResult{}, errors.New("input routing_mode: " + ie_7.Error())
 	}
-	_ = in_routing_mode_1
-	in_arm_3, ie_4 := fari_DecideRoutingEnabled_encodeText(in.Arm)
-	if ie_4 != nil {
-		return DecideRoutingActuateResult{}, errors.New("input arm: " + ie_4.Error())
+	if ie_8 := fari_DecideRoutingEnabled_validateText(in.Arm); ie_8 != nil {
+		return DecideRoutingActuateResult{}, errors.New("input arm: " + ie_8.Error())
 	}
-	_ = in_arm_3
 	var route0 string
 	var last []uint16
-	mc_5 := in_routing_mode_1
-	_ = mc_5
-	mc_6 := in_arm_3
-	_ = mc_6
-	md_7 := false
-	var l_allowed_8 []uint16
-	if !md_7 {
-		rm_9 := true
-		if rm_9 {
-			sv_11, se_12 := fari_DecideRoutingEnabled_decodeText(mc_5)
-			if se_12 != nil {
-				return DecideRoutingActuateResult{}, se_12
-			}
-			_, st_10 := fari_DecideRoutingEnabled_d2_setm_actuating_modes[sv_11]
-			rm_9 = st_10
-		}
-		if rm_9 {
-			cmp_13 := slices.Equal(mc_6, []uint16{7, 4, 7, 2, 6, 5, 6, 1, 7, 4, 6, 13, 6, 5, 6, 14, 7, 4})
-			rm_9 = cmp_13
-		}
-		if rm_9 {
-			md_7 = true
-			l_allowed_8 = []uint16{1}
-		}
+	var l_allowed_9 bool
+	if fari_DecideRoutingEnabled_d1_has_actuating_modes(in.RoutingMode) && in.Arm == "treatment" {
+		l_allowed_9 = true
+	} else {
+		l_allowed_9 = false
 	}
-	if !md_7 {
-		md_7 = true
-		l_allowed_8 = []uint16{0}
-	}
-	_ = md_7
-	_ = l_allowed_8
-	w_answer_14 := l_allowed_8
-	_ = w_answer_14
-	if len(w_answer_14) == 0 {
-		return DecideRoutingActuateResult{}, errors.New("line 35: answer: empty utterance")
-	}
-	last = w_answer_14
+	_ = l_allowed_9
+	w_answer_10 := l_allowed_9
+	_ = w_answer_10
+	last = fari_DecideRoutingEnabled_encodeBool(w_answer_10)
 	if route0 != "" {
 		return DecideRoutingActuateResult{}, errors.New("line 36: duplicate route /allowed")
 	}
-	rb_15, re_16 := fari_DecideRoutingEnabled_decodeBool(w_answer_14)
-	if re_16 != nil {
-		return DecideRoutingActuateResult{}, errors.New("line 36: expected boolean at /allowed")
-	}
-	if rb_15 {
+	if w_answer_10 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := DecideRoutingActuateResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := DecideRoutingActuateResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/allowed"] = route0
 		result.Allowed = route0 == "true"
 	}
@@ -298,64 +215,38 @@ type DecideRoutingStrategyResult struct {
 
 // DecideRoutingStrategy evaluates a Fari 2 program locally.
 func DecideRoutingStrategy(in DecideRoutingStrategyInput) (DecideRoutingStrategyResult, error) {
-	in_category_1, ie_2 := fari_DecideRoutingEnabled_encodeText(in.Category)
-	if ie_2 != nil {
-		return DecideRoutingStrategyResult{}, errors.New("input category: " + ie_2.Error())
+	if ie_11 := fari_DecideRoutingEnabled_validateText(in.Category); ie_11 != nil {
+		return DecideRoutingStrategyResult{}, errors.New("input category: " + ie_11.Error())
 	}
-	_ = in_category_1
 	var route0 string
 	var last []uint16
-	mc_3 := in_category_1
-	_ = mc_3
-	md_4 := false
-	var l_strategy_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			cmp_7 := slices.Equal(mc_3, []uint16{7, 4, 6, 8, 6, 9, 6, 14, 6, 11, 6, 9, 6, 14, 6, 7, 5, 15, 6, 5, 6, 6, 6, 6, 6, 15, 7, 2, 7, 4})
-			rm_6 = cmp_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_strategy_5 = []uint16{7, 4, 6, 8, 6, 9, 6, 14, 6, 11, 6, 9, 6, 14, 6, 7, 5, 15, 6, 15, 6, 14, 6, 12, 7, 9}
-		}
+	var l_strategy_12 string
+	if in.Category == "thinking_effort" {
+		l_strategy_12 = "thinking_only"
+	} else if in.Category == "model_tier" {
+		l_strategy_12 = "model_tier"
+	} else {
+		l_strategy_12 = "auto"
 	}
-	if !md_4 {
-		rm_8 := true
-		if rm_8 {
-			cmp_9 := slices.Equal(mc_3, []uint16{6, 13, 6, 15, 6, 4, 6, 5, 6, 12, 5, 15, 7, 4, 6, 9, 6, 5, 7, 2})
-			rm_8 = cmp_9
-		}
-		if rm_8 {
-			md_4 = true
-			l_strategy_5 = []uint16{6, 13, 6, 15, 6, 4, 6, 5, 6, 12, 5, 15, 7, 4, 6, 9, 6, 5, 7, 2}
-		}
-	}
-	if !md_4 {
-		md_4 = true
-		l_strategy_5 = []uint16{6, 1, 7, 5, 7, 4, 6, 15}
-	}
-	_ = md_4
-	_ = l_strategy_5
-	w_answer_10 := l_strategy_5
-	_ = w_answer_10
-	if len(w_answer_10) == 0 {
+	_ = l_strategy_12
+	if len(l_strategy_12) == 0 {
 		return DecideRoutingStrategyResult{}, errors.New("line 46: answer: empty utterance")
 	}
-	last = w_answer_10
+	w_answer_13 := l_strategy_12
+	_ = w_answer_13
+	last = fari_DecideRoutingEnabled_encodeASCII(w_answer_13)
 	if route0 != "" {
 		return DecideRoutingStrategyResult{}, errors.New("line 47: duplicate route /strategy")
 	}
-	if len(w_answer_10) == 0 {
+	if len(w_answer_13) == 0 {
 		return DecideRoutingStrategyResult{}, errors.New("line 47: serve requires nonempty payload at /strategy")
 	}
-	rt_11, re_12 := fari_DecideRoutingEnabled_decodeText(w_answer_10)
-	if re_12 != nil {
-		return DecideRoutingStrategyResult{}, errors.New("line 47: expected printable ASCII at /strategy")
-	}
-	route0 = rt_11
-	result := DecideRoutingStrategyResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	route0 = w_answer_13
+	result := DecideRoutingStrategyResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/strategy"] = route0
 		result.Strategy = route0
 	}
@@ -389,58 +280,34 @@ type DecideRoutingClaimableResult struct {
 
 // DecideRoutingClaimable evaluates a Fari 2 program locally.
 func DecideRoutingClaimable(in DecideRoutingClaimableInput) (DecideRoutingClaimableResult, error) {
-	in_status_1, ie_2 := fari_DecideRoutingEnabled_encodeText(in.Status)
-	if ie_2 != nil {
-		return DecideRoutingClaimableResult{}, errors.New("input status: " + ie_2.Error())
+	if ie_14 := fari_DecideRoutingEnabled_validateText(in.Status); ie_14 != nil {
+		return DecideRoutingClaimableResult{}, errors.New("input status: " + ie_14.Error())
 	}
-	_ = in_status_1
 	var route0 string
 	var last []uint16
-	mc_3 := in_status_1
-	_ = mc_3
-	md_4 := false
-	var l_claimable_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			sv_8, se_9 := fari_DecideRoutingEnabled_decodeText(mc_3)
-			if se_9 != nil {
-				return DecideRoutingClaimableResult{}, se_9
-			}
-			_, st_7 := fari_DecideRoutingEnabled_d4_setm_claimable_statuses[sv_8]
-			rm_6 = st_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_claimable_5 = []uint16{1}
-		}
+	var l_claimable_15 bool
+	if fari_DecideRoutingEnabled_d4_has_claimable_statuses(in.Status) {
+		l_claimable_15 = true
+	} else {
+		l_claimable_15 = false
 	}
-	if !md_4 {
-		md_4 = true
-		l_claimable_5 = []uint16{0}
-	}
-	_ = md_4
-	_ = l_claimable_5
-	w_answer_10 := l_claimable_5
-	_ = w_answer_10
-	if len(w_answer_10) == 0 {
-		return DecideRoutingClaimableResult{}, errors.New("line 57: answer: empty utterance")
-	}
-	last = w_answer_10
+	_ = l_claimable_15
+	w_answer_16 := l_claimable_15
+	_ = w_answer_16
+	last = fari_DecideRoutingEnabled_encodeBool(w_answer_16)
 	if route0 != "" {
 		return DecideRoutingClaimableResult{}, errors.New("line 58: duplicate route /claimable")
 	}
-	rb_11, re_12 := fari_DecideRoutingEnabled_decodeBool(w_answer_10)
-	if re_12 != nil {
-		return DecideRoutingClaimableResult{}, errors.New("line 58: expected boolean at /claimable")
-	}
-	if rb_11 {
+	if w_answer_16 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := DecideRoutingClaimableResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := DecideRoutingClaimableResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/claimable"] = route0
 		result.Claimable = route0 == "true"
 	}
@@ -452,51 +319,60 @@ func (DecideRoutingClaimableResult) SourceSHA256() string {
 	return "a874b2c6d92384c5c3674f8ffd1814975f5f53484e06d3eeb54eddc59c0114c9"
 }
 
-var fari_DecideRoutingEnabled_d0_setm_enabled_modes = map[string]struct{}{"shadow": {}, "ab": {}, "active": {}}
+func fari_DecideRoutingEnabled_d0_has_enabled_modes(s string) bool {
+	switch s {
+	case "shadow", "ab", "active":
+		return true
+	}
+	return false
+}
 
-var fari_DecideRoutingEnabled_d1_setm_actuating_modes = map[string]struct{}{"ab": {}, "active": {}}
+func fari_DecideRoutingEnabled_d1_has_actuating_modes(s string) bool {
+	switch s {
+	case "ab", "active":
+		return true
+	}
+	return false
+}
 
-var fari_DecideRoutingEnabled_d2_setm_actuating_modes = map[string]struct{}{"ab": {}, "active": {}}
+func fari_DecideRoutingEnabled_d4_has_claimable_statuses(s string) bool {
+	switch s {
+	case "unclaimed", "waiting_paths":
+		return true
+	}
+	return false
+}
 
-var fari_DecideRoutingEnabled_d4_setm_claimable_statuses = map[string]struct{}{"unclaimed": {}, "waiting_paths": {}}
-
-func fari_DecideRoutingEnabled_encodeText(s string) ([]uint16, error) {
+func fari_DecideRoutingEnabled_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
+		}
+	}
+	return nil
+}
+
+func fari_DecideRoutingEnabled_encodeASCII(s string) []uint16 {
+	if len(s) == 0 {
+		return []uint16{}
 	}
 	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
 		ch := s[i]
 		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+			ch = '?'
 		}
 		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
+	return out
 }
 
-func fari_DecideRoutingEnabled_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
+func fari_DecideRoutingEnabled_encodeBool(b bool) []uint16 {
+	if b {
+		return []uint16{1}
 	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
-}
-
-func fari_DecideRoutingEnabled_decodeBool(w []uint16) (bool, error) {
-	if len(w) != 1 || w[0] > 1 {
-		return false, errors.New("expected boolean")
-	}
-	return w[0] == 1, nil
+	return []uint16{0}
 }

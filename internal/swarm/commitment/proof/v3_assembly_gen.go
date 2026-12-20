@@ -3,10 +3,7 @@
 
 package proof
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type DecideV3PrivacyInput struct {
 	Privacy string
@@ -30,58 +27,34 @@ type DecideV3PrivacyResult struct {
 
 // DecideV3Privacy evaluates a Fari 2 program locally.
 func DecideV3Privacy(in DecideV3PrivacyInput) (DecideV3PrivacyResult, error) {
-	in_privacy_1, ie_2 := fari_DecideV3Privacy_encodeText(in.Privacy)
-	if ie_2 != nil {
-		return DecideV3PrivacyResult{}, errors.New("input privacy: " + ie_2.Error())
+	if ie_1 := fari_DecideV3Privacy_validateText(in.Privacy); ie_1 != nil {
+		return DecideV3PrivacyResult{}, errors.New("input privacy: " + ie_1.Error())
 	}
-	_ = in_privacy_1
 	var route0 string
 	var last []uint16
-	mc_3 := in_privacy_1
-	_ = mc_3
-	md_4 := false
-	var l_supported_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			sv_8, se_9 := fari_DecideV3Privacy_decodeText(mc_3)
-			if se_9 != nil {
-				return DecideV3PrivacyResult{}, se_9
-			}
-			_, st_7 := fari_DecideV3Privacy_d0_setm_v3_privacy_modes[sv_8]
-			rm_6 = st_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_supported_5 = []uint16{1}
-		}
+	var l_supported_2 bool
+	if fari_DecideV3Privacy_d0_has_v3_privacy_modes(in.Privacy) {
+		l_supported_2 = true
+	} else {
+		l_supported_2 = false
 	}
-	if !md_4 {
-		md_4 = true
-		l_supported_5 = []uint16{0}
-	}
-	_ = md_4
-	_ = l_supported_5
-	w_answer_10 := l_supported_5
-	_ = w_answer_10
-	if len(w_answer_10) == 0 {
-		return DecideV3PrivacyResult{}, errors.New("line 10: answer: empty utterance")
-	}
-	last = w_answer_10
+	_ = l_supported_2
+	w_answer_3 := l_supported_2
+	_ = w_answer_3
+	last = fari_DecideV3Privacy_encodeBool(w_answer_3)
 	if route0 != "" {
 		return DecideV3PrivacyResult{}, errors.New("line 11: duplicate route /supported")
 	}
-	rb_11, re_12 := fari_DecideV3Privacy_decodeBool(w_answer_10)
-	if re_12 != nil {
-		return DecideV3PrivacyResult{}, errors.New("line 11: expected boolean at /supported")
-	}
-	if rb_11 {
+	if w_answer_3 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := DecideV3PrivacyResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := DecideV3PrivacyResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/supported"] = route0
 		result.Supported = route0 == "true"
 	}
@@ -117,71 +90,35 @@ type DecideV3SeverityResult struct {
 
 // DecideV3Severity evaluates a Fari 2 program locally.
 func DecideV3Severity(in DecideV3SeverityInput) (DecideV3SeverityResult, error) {
-	in_provided_1 := []uint16{0}
-	if in.Provided {
-		in_provided_1 = []uint16{1}
-	}
-	_ = in_provided_1
-	in_dissent_2 := []uint16{0}
-	if in.Dissent {
-		in_dissent_2 = []uint16{1}
-	}
-	_ = in_dissent_2
 	var route0 string
 	var last []uint16
-	mc_3 := in_provided_1
-	_ = mc_3
-	mc_4 := in_dissent_2
-	_ = mc_4
-	md_5 := false
-	var l_severity_6 []uint16
-	if !md_5 {
-		rm_7 := true
-		if rm_7 {
-			cmp_8 := slices.Equal(mc_3, []uint16{1})
-			rm_7 = cmp_8
-		}
-		if rm_7 {
-			md_5 = true
-			l_severity_6 = []uint16{6, 11, 6, 5, 6, 5, 7, 0}
-		}
+	var l_severity_4 string
+	if in.Provided == true {
+		l_severity_4 = "keep"
+	} else if in.Dissent == true {
+		l_severity_4 = "blocking"
+	} else {
+		l_severity_4 = "advisory"
 	}
-	if !md_5 {
-		rm_9 := true
-		if rm_9 {
-			cmp_10 := slices.Equal(mc_4, []uint16{1})
-			rm_9 = cmp_10
-		}
-		if rm_9 {
-			md_5 = true
-			l_severity_6 = []uint16{6, 2, 6, 12, 6, 15, 6, 3, 6, 11, 6, 9, 6, 14, 6, 7}
-		}
-	}
-	if !md_5 {
-		md_5 = true
-		l_severity_6 = []uint16{6, 1, 6, 4, 7, 6, 6, 9, 7, 3, 6, 15, 7, 2, 7, 9}
-	}
-	_ = md_5
-	_ = l_severity_6
-	w_answer_11 := l_severity_6
-	_ = w_answer_11
-	if len(w_answer_11) == 0 {
+	_ = l_severity_4
+	if len(l_severity_4) == 0 {
 		return DecideV3SeverityResult{}, errors.New("line 23: answer: empty utterance")
 	}
-	last = w_answer_11
+	w_answer_5 := l_severity_4
+	_ = w_answer_5
+	last = fari_DecideV3Privacy_encodeASCII(w_answer_5)
 	if route0 != "" {
 		return DecideV3SeverityResult{}, errors.New("line 24: duplicate route /severity")
 	}
-	if len(w_answer_11) == 0 {
+	if len(w_answer_5) == 0 {
 		return DecideV3SeverityResult{}, errors.New("line 24: serve requires nonempty payload at /severity")
 	}
-	rt_12, re_13 := fari_DecideV3Privacy_decodeText(w_answer_11)
-	if re_13 != nil {
-		return DecideV3SeverityResult{}, errors.New("line 24: expected printable ASCII at /severity")
-	}
-	route0 = rt_12
-	result := DecideV3SeverityResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	route0 = w_answer_5
+	result := DecideV3SeverityResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/severity"] = route0
 		result.Severity = route0
 	}
@@ -193,45 +130,44 @@ func (DecideV3SeverityResult) SourceSHA256() string {
 	return "c79c624c266b6c58d48add28be4363872cead6fc5713e6d0486fc97e0d421cfe"
 }
 
-var fari_DecideV3Privacy_d0_setm_v3_privacy_modes = map[string]struct{}{"two_phase_sealed": {}, "threshold_paillier": {}}
+func fari_DecideV3Privacy_d0_has_v3_privacy_modes(s string) bool {
+	switch s {
+	case "two_phase_sealed", "threshold_paillier":
+		return true
+	}
+	return false
+}
 
-func fari_DecideV3Privacy_encodeText(s string) ([]uint16, error) {
+func fari_DecideV3Privacy_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
+		}
+	}
+	return nil
+}
+
+func fari_DecideV3Privacy_encodeASCII(s string) []uint16 {
+	if len(s) == 0 {
+		return []uint16{}
 	}
 	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
 		ch := s[i]
 		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+			ch = '?'
 		}
 		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
+	return out
 }
 
-func fari_DecideV3Privacy_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
+func fari_DecideV3Privacy_encodeBool(b bool) []uint16 {
+	if b {
+		return []uint16{1}
 	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
-}
-
-func fari_DecideV3Privacy_decodeBool(w []uint16) (bool, error) {
-	if len(w) != 1 || w[0] > 1 {
-		return false, errors.New("expected boolean")
-	}
-	return w[0] == 1, nil
+	return []uint16{0}
 }

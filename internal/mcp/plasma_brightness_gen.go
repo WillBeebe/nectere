@@ -3,10 +3,7 @@
 
 package mcp
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type PlasmaBrightnessValidInput struct {
 	Brightness uint64
@@ -30,58 +27,31 @@ type PlasmaBrightnessValidResult struct {
 
 // PlasmaBrightnessValid evaluates a Fari 2 program locally.
 func PlasmaBrightnessValid(in PlasmaBrightnessValidInput) (PlasmaBrightnessValidResult, error) {
-	in_brightness_1 := fari_PlasmaBrightnessValid_encodeUint64(in.Brightness)
-	_ = in_brightness_1
 	var route0 string
 	var last []uint16
-	mc_2 := in_brightness_1
-	_ = mc_2
-	md_3 := false
-	var l_valid_setting_4 []uint16
-	if !md_3 {
-		rm_5 := true
-		if rm_5 {
-			nu_6, ne_7 := fari_PlasmaBrightnessValid_decodeUint64(mc_2)
-			if ne_7 != nil {
-				return PlasmaBrightnessValidResult{}, ne_7
-			}
-			if uint64(20) > uint64(200) {
-				return PlasmaBrightnessValidResult{}, errors.New("invalid between range")
-			}
-			btw_8 := nu_6 >= uint64(20) && nu_6 <= uint64(200)
-			rm_5 = btw_8
-		}
-		if rm_5 {
-			md_3 = true
-			l_valid_setting_4 = []uint16{1}
-		}
+	var l_valid_setting_1 bool
+	if in.Brightness >= uint64(20) && in.Brightness <= uint64(200) {
+		l_valid_setting_1 = true
+	} else {
+		l_valid_setting_1 = false
 	}
-	if !md_3 {
-		md_3 = true
-		l_valid_setting_4 = []uint16{0}
-	}
-	_ = md_3
-	_ = l_valid_setting_4
-	w_out_9 := l_valid_setting_4
-	_ = w_out_9
-	if len(w_out_9) == 0 {
-		return PlasmaBrightnessValidResult{}, errors.New("line 10: out: empty utterance")
-	}
-	last = w_out_9
+	_ = l_valid_setting_1
+	w_out_2 := l_valid_setting_1
+	_ = w_out_2
+	last = fari_PlasmaBrightnessValid_encodeBool(w_out_2)
 	if route0 != "" {
 		return PlasmaBrightnessValidResult{}, errors.New("line 11: duplicate route /valid")
 	}
-	rb_10, re_11 := fari_PlasmaBrightnessValid_decodeBool(w_out_9)
-	if re_11 != nil {
-		return PlasmaBrightnessValidResult{}, errors.New("line 11: expected boolean at /valid")
-	}
-	if rb_10 {
+	if w_out_2 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := PlasmaBrightnessValidResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := PlasmaBrightnessValidResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/valid"] = route0
 		result.Valid = route0 == "true"
 	}
@@ -115,80 +85,37 @@ type PlasmaBrightnessNormalizeResult struct {
 
 // PlasmaBrightnessNormalize evaluates a Fari 2 program locally.
 func PlasmaBrightnessNormalize(in PlasmaBrightnessNormalizeInput) (PlasmaBrightnessNormalizeResult, error) {
-	in_brightness_1 := fari_PlasmaBrightnessValid_encodeUint64(in.Brightness)
-	_ = in_brightness_1
 	var route0 string
 	var last []uint16
-	mc_2 := in_brightness_1
-	_ = mc_2
-	md_3 := false
-	var l_action_4 []uint16
-	if !md_3 {
-		rm_5 := true
-		if rm_5 {
-			cmp_6 := slices.Equal(mc_2, []uint16{0})
-			rm_5 = cmp_6
-		}
-		if rm_5 {
-			md_3 = true
-			l_action_4 = []uint16{6, 4, 6, 5, 6, 6, 6, 1, 7, 5, 6, 12, 7, 4}
-		}
+	var l_action_3 string
+	if in.Brightness == uint64(0) {
+		l_action_3 = "default"
+	} else if in.Brightness < uint64(20) {
+		l_action_3 = "min"
+	} else if in.Brightness > uint64(200) {
+		l_action_3 = "max"
+	} else {
+		l_action_3 = "keep"
 	}
-	if !md_3 {
-		rm_7 := true
-		if rm_7 {
-			nu_9, ne_10 := fari_PlasmaBrightnessValid_decodeUint64(mc_2)
-			if ne_10 != nil {
-				return PlasmaBrightnessNormalizeResult{}, ne_10
-			}
-			cmp_8 := nu_9 < uint64(20)
-			rm_7 = cmp_8
-		}
-		if rm_7 {
-			md_3 = true
-			l_action_4 = []uint16{6, 13, 6, 9, 6, 14}
-		}
-	}
-	if !md_3 {
-		rm_11 := true
-		if rm_11 {
-			nu_13, ne_14 := fari_PlasmaBrightnessValid_decodeUint64(mc_2)
-			if ne_14 != nil {
-				return PlasmaBrightnessNormalizeResult{}, ne_14
-			}
-			cmp_12 := nu_13 > uint64(200)
-			rm_11 = cmp_12
-		}
-		if rm_11 {
-			md_3 = true
-			l_action_4 = []uint16{6, 13, 6, 1, 7, 8}
-		}
-	}
-	if !md_3 {
-		md_3 = true
-		l_action_4 = []uint16{6, 11, 6, 5, 6, 5, 7, 0}
-	}
-	_ = md_3
-	_ = l_action_4
-	w_out_15 := l_action_4
-	_ = w_out_15
-	if len(w_out_15) == 0 {
+	_ = l_action_3
+	if len(l_action_3) == 0 {
 		return PlasmaBrightnessNormalizeResult{}, errors.New("line 22: out: empty utterance")
 	}
-	last = w_out_15
+	w_out_4 := l_action_3
+	_ = w_out_4
+	last = fari_PlasmaBrightnessValid_encodeASCII(w_out_4)
 	if route0 != "" {
 		return PlasmaBrightnessNormalizeResult{}, errors.New("line 23: duplicate route /action")
 	}
-	if len(w_out_15) == 0 {
+	if len(w_out_4) == 0 {
 		return PlasmaBrightnessNormalizeResult{}, errors.New("line 23: serve requires nonempty payload at /action")
 	}
-	rt_16, re_17 := fari_PlasmaBrightnessValid_decodeText(w_out_15)
-	if re_17 != nil {
-		return PlasmaBrightnessNormalizeResult{}, errors.New("line 23: expected printable ASCII at /action")
-	}
-	route0 = rt_16
-	result := PlasmaBrightnessNormalizeResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	route0 = w_out_4
+	result := PlasmaBrightnessNormalizeResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/action"] = route0
 		result.Action = route0
 	}
@@ -200,56 +127,24 @@ func (PlasmaBrightnessNormalizeResult) SourceSHA256() string {
 	return "fc4edd9399c9006bb632fd07088d9bf73aef01292a909a4c6963bf8cfc8d5e3d"
 }
 
-func fari_PlasmaBrightnessValid_encodeUint64(n uint64) []uint16 {
-	if n == 0 {
-		return []uint16{0}
+func fari_PlasmaBrightnessValid_encodeASCII(s string) []uint16 {
+	if len(s) == 0 {
+		return []uint16{}
 	}
-	var buf [16]uint16
-	i := 16
-	for n > 0 {
-		i--
-		buf[i] = uint16(n & 15)
-		n >>= 4
-	}
-	return append([]uint16(nil), buf[i:]...)
-}
-
-func fari_PlasmaBrightnessValid_decodeUint64(w []uint16) (uint64, error) {
-	if len(w) == 0 || len(w) > 16 || (len(w) > 1 && w[0] == 0) {
-		return 0, errors.New("expected canonical unsigned integer")
-	}
-	var n uint64
-	for _, s := range w {
-		if s > 15 {
-			return 0, errors.New("expected canonical unsigned integer")
-		}
-		n = n<<4 | uint64(s)
-	}
-	return n, nil
-}
-
-func fari_PlasmaBrightnessValid_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
-	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
+	out := make([]uint16, 0, 2*len(s))
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
 		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
+			ch = '?'
 		}
-		b[i] = byte(ch)
+		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return string(b), nil
+	return out
 }
 
-func fari_PlasmaBrightnessValid_decodeBool(w []uint16) (bool, error) {
-	if len(w) != 1 || w[0] > 1 {
-		return false, errors.New("expected boolean")
+func fari_PlasmaBrightnessValid_encodeBool(b bool) []uint16 {
+	if b {
+		return []uint16{1}
 	}
-	return w[0] == 1, nil
+	return []uint16{0}
 }

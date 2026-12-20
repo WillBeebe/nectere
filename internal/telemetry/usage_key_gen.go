@@ -17,83 +17,42 @@ func DefaultDecideUsageKeyInput() DecideUsageKeyInput {
 
 // DecideUsageKey evaluates a Fari 2 program locally.
 func DecideUsageKey(in DecideUsageKeyInput) (string, error) {
-	in_event_1, ie_2 := fari_DecideUsageKey_encodeText(in.Event)
-	if ie_2 != nil {
-		return "", errors.New("input event: " + ie_2.Error())
+	if ie_1 := fari_DecideUsageKey_validateText(in.Event); ie_1 != nil {
+		return "", errors.New("input event: " + ie_1.Error())
 	}
-	_ = in_event_1
-	mc_3 := in_event_1
-	_ = mc_3
-	md_4 := false
-	var l_res_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			sv_8, se_9 := fari_DecideUsageKey_decodeText(mc_3)
-			if se_9 != nil {
-				return "", se_9
-			}
-			_, st_7 := fari_DecideUsageKey_setm_allowed_usage_keys[sv_8]
-			rm_6 = st_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_res_5 = []uint16{7, 9, 6, 5, 7, 3}
-		}
+	var l_res_2 string
+	if fari_DecideUsageKey_has_allowed_usage_keys(in.Event) {
+		l_res_2 = "yes"
+	} else {
+		l_res_2 = "no"
 	}
-	if !md_4 {
-		md_4 = true
-		l_res_5 = []uint16{6, 14, 6, 15}
-	}
-	_ = md_4
-	_ = l_res_5
-	w_f_10 := l_res_5
-	_ = w_f_10
-	if len(w_f_10) == 0 {
+	_ = l_res_2
+	if len(l_res_2) == 0 {
 		return "", errors.New("line 13: f: empty utterance")
 	}
-	if len(w_f_10) == 0 {
+	w_f_3 := l_res_2
+	_ = w_f_3
+	if len(w_f_3) == 0 {
 		return "", errors.New("line 14: serve requires nonempty payload at /allowed")
 	}
-	rt_11, re_12 := fari_DecideUsageKey_decodeText(w_f_10)
-	if re_12 != nil {
-		return "", errors.New("line 14: expected printable ASCII at /allowed")
-	}
-	return rt_11, nil
+	return w_f_3, nil
 }
 
 var fari_DecideUsageKey_setm_allowed_usage_keys = map[string]struct{}{"portus_compute_ok": {}, "portus_compute_error": {}, "portus_report_ok": {}, "portus_report_error": {}, "portus_publish_ok": {}, "portus_publish_error": {}, "portus_resumed_bytes": {}, "portus_resumed_ok": {}, "testis_ok": {}, "testis_error": {}, "forum_ok": {}, "forum_error": {}, "concordia_ok": {}, "concordia_error": {}, "speculum_outputs": {}, "speculum_receipts": {}, "compute_inline_ok": {}, "compute_detached_ok": {}, "speculum_verified": {}}
 
-func fari_DecideUsageKey_encodeText(s string) ([]uint16, error) {
-	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
-	}
-	out := make([]uint16, 0, 2*len(s))
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
-		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
-	}
-	return out, nil
+func fari_DecideUsageKey_has_allowed_usage_keys(s string) bool {
+	_, ok := fari_DecideUsageKey_setm_allowed_usage_keys[s]
+	return ok
 }
 
-func fari_DecideUsageKey_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
+func fari_DecideUsageKey_validateText(s string) error {
+	if len(s) > 65536 {
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
+	for i := 0; i < len(s); i++ {
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
 	}
-	return string(b), nil
+	return nil
 }

@@ -3,10 +3,7 @@
 
 package comlinkbridge
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type ClassifyPacketKindInput struct {
 	Kind string
@@ -31,144 +28,108 @@ type ClassifyPacketKindResult struct {
 
 // ClassifyPacketKind evaluates a Fari 2 program locally.
 func ClassifyPacketKind(in ClassifyPacketKindInput) (ClassifyPacketKindResult, error) {
-	in_kind_1, ie_2 := fari_ClassifyPacketKind_encodeText(in.Kind)
-	if ie_2 != nil {
-		return ClassifyPacketKindResult{}, errors.New("input kind: " + ie_2.Error())
+	if ie_1 := fari_ClassifyPacketKind_validateText(in.Kind); ie_1 != nil {
+		return ClassifyPacketKindResult{}, errors.New("input kind: " + ie_1.Error())
 	}
-	_ = in_kind_1
 	var route0 string
 	var route1 string
 	var last []uint16
-	mc_3 := in_kind_1
-	_ = mc_3
-	md_4 := false
-	var l_is_valid_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			sv_8, se_9 := fari_ClassifyPacketKind_decodeText(mc_3)
-			if se_9 != nil {
-				return ClassifyPacketKindResult{}, se_9
-			}
-			_, st_7 := fari_ClassifyPacketKind_setm_valid_kinds[sv_8]
-			rm_6 = st_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_is_valid_5 = []uint16{7, 9, 6, 5, 7, 3}
-		}
+	var l_is_valid_2 string
+	if fari_ClassifyPacketKind_has_valid_kinds(in.Kind) {
+		l_is_valid_2 = "yes"
+	} else {
+		l_is_valid_2 = "no"
 	}
-	if !md_4 {
-		md_4 = true
-		l_is_valid_5 = []uint16{6, 14, 6, 15}
+	_ = l_is_valid_2
+	var l_is_dark_3 string
+	if fari_ClassifyPacketKind_has_dark_kinds(in.Kind) {
+		l_is_dark_3 = "yes"
+	} else {
+		l_is_dark_3 = "no"
 	}
-	_ = md_4
-	_ = l_is_valid_5
-	mc_10 := in_kind_1
-	_ = mc_10
-	md_11 := false
-	var l_is_dark_12 []uint16
-	if !md_11 {
-		rm_13 := true
-		if rm_13 {
-			sv_15, se_16 := fari_ClassifyPacketKind_decodeText(mc_10)
-			if se_16 != nil {
-				return ClassifyPacketKindResult{}, se_16
-			}
-			_, st_14 := fari_ClassifyPacketKind_setm_dark_kinds[sv_15]
-			rm_13 = st_14
-		}
-		if rm_13 {
-			md_11 = true
-			l_is_dark_12 = []uint16{7, 9, 6, 5, 7, 3}
-		}
-	}
-	if !md_11 {
-		md_11 = true
-		l_is_dark_12 = []uint16{6, 14, 6, 15}
-	}
-	_ = md_11
-	_ = l_is_dark_12
-	w_f_valid_17 := l_is_valid_5
-	_ = w_f_valid_17
-	if len(w_f_valid_17) == 0 {
+	_ = l_is_dark_3
+	if len(l_is_valid_2) == 0 {
 		return ClassifyPacketKindResult{}, errors.New("line 20: f_valid: empty utterance")
 	}
-	last = w_f_valid_17
+	w_f_valid_4 := l_is_valid_2
+	_ = w_f_valid_4
 	if route0 != "" {
 		return ClassifyPacketKindResult{}, errors.New("line 21: duplicate route /valid")
 	}
-	if len(w_f_valid_17) == 0 {
+	if len(w_f_valid_4) == 0 {
 		return ClassifyPacketKindResult{}, errors.New("line 21: serve requires nonempty payload at /valid")
 	}
-	rt_18, re_19 := fari_ClassifyPacketKind_decodeText(w_f_valid_17)
-	if re_19 != nil {
-		return ClassifyPacketKindResult{}, errors.New("line 21: expected printable ASCII at /valid")
-	}
-	route0 = rt_18
-	w_f_dark_20 := l_is_dark_12
-	_ = w_f_dark_20
-	if len(w_f_dark_20) == 0 {
+	route0 = w_f_valid_4
+	if len(l_is_dark_3) == 0 {
 		return ClassifyPacketKindResult{}, errors.New("line 22: f_dark: empty utterance")
 	}
-	last = w_f_dark_20
+	w_f_dark_5 := l_is_dark_3
+	_ = w_f_dark_5
+	last = fari_ClassifyPacketKind_encodeASCII(w_f_dark_5)
 	if route1 != "" {
 		return ClassifyPacketKindResult{}, errors.New("line 23: duplicate route /dark")
 	}
-	if len(w_f_dark_20) == 0 {
+	if len(w_f_dark_5) == 0 {
 		return ClassifyPacketKindResult{}, errors.New("line 23: serve requires nonempty payload at /dark")
 	}
-	rt_21, re_22 := fari_ClassifyPacketKind_decodeText(w_f_dark_20)
-	if re_22 != nil {
-		return ClassifyPacketKindResult{}, errors.New("line 23: expected printable ASCII at /dark")
-	}
-	route1 = rt_21
-	result := ClassifyPacketKindResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	route1 = w_f_dark_5
+	result := ClassifyPacketKindResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 2)
+		}
 		result.Routes["/valid"] = route0
 		result.Valid = route0
 	}
 	if route1 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 2)
+		}
 		result.Routes["/dark"] = route1
 		result.Dark = route1
 	}
 	return result, nil
 }
 
-var fari_ClassifyPacketKind_setm_valid_kinds = map[string]struct{}{"work": {}, "review": {}, "audit": {}, "artifact": {}, "bundle": {}, "repl_log": {}, "transcript": {}, "release": {}}
+func fari_ClassifyPacketKind_has_valid_kinds(s string) bool {
+	switch s {
+	case "work", "review", "audit", "artifact", "bundle", "repl_log", "transcript", "release":
+		return true
+	}
+	return false
+}
 
-var fari_ClassifyPacketKind_setm_dark_kinds = map[string]struct{}{"repl_log": {}, "transcript": {}}
+func fari_ClassifyPacketKind_has_dark_kinds(s string) bool {
+	switch s {
+	case "repl_log", "transcript":
+		return true
+	}
+	return false
+}
 
-func fari_ClassifyPacketKind_encodeText(s string) ([]uint16, error) {
+func fari_ClassifyPacketKind_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
+		}
+	}
+	return nil
+}
+
+func fari_ClassifyPacketKind_encodeASCII(s string) []uint16 {
+	if len(s) == 0 {
+		return []uint16{}
 	}
 	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
 		ch := s[i]
 		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+			ch = '?'
 		}
 		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
-}
-
-func fari_ClassifyPacketKind_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
-	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
+	return out
 }

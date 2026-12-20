@@ -3,10 +3,7 @@
 
 package comlinkbridge
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type DecideBridgeAComputeOpsComputeInput struct {
 	Op string
@@ -30,58 +27,34 @@ type DecideBridgeAComputeOpsComputeResult struct {
 
 // DecideBridgeAComputeOpsCompute evaluates a Fari 2 program locally.
 func DecideBridgeAComputeOpsCompute(in DecideBridgeAComputeOpsComputeInput) (DecideBridgeAComputeOpsComputeResult, error) {
-	in_op_1, ie_2 := fari_DecideBridgeAComputeOpsCompute_encodeText(in.Op)
-	if ie_2 != nil {
-		return DecideBridgeAComputeOpsComputeResult{}, errors.New("input op: " + ie_2.Error())
+	if ie_1 := fari_DecideBridgeAComputeOpsCompute_validateText(in.Op); ie_1 != nil {
+		return DecideBridgeAComputeOpsComputeResult{}, errors.New("input op: " + ie_1.Error())
 	}
-	_ = in_op_1
 	var route0 string
 	var last []uint16
-	mc_3 := in_op_1
-	_ = mc_3
-	md_4 := false
-	var l_accept_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			sv_8, se_9 := fari_DecideBridgeAComputeOpsCompute_decodeText(mc_3)
-			if se_9 != nil {
-				return DecideBridgeAComputeOpsComputeResult{}, se_9
-			}
-			_, st_7 := fari_DecideBridgeAComputeOpsCompute_setm_compute_ops[sv_8]
-			rm_6 = st_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_accept_5 = []uint16{1}
-		}
+	var l_accept_2 bool
+	if fari_DecideBridgeAComputeOpsCompute_has_compute_ops(in.Op) {
+		l_accept_2 = true
+	} else {
+		l_accept_2 = false
 	}
-	if !md_4 {
-		md_4 = true
-		l_accept_5 = []uint16{0}
-	}
-	_ = md_4
-	_ = l_accept_5
-	w_result_10 := l_accept_5
-	_ = w_result_10
-	if len(w_result_10) == 0 {
-		return DecideBridgeAComputeOpsComputeResult{}, errors.New("line 13: result: empty utterance")
-	}
-	last = w_result_10
+	_ = l_accept_2
+	w_result_3 := l_accept_2
+	_ = w_result_3
+	last = fari_DecideBridgeAComputeOpsCompute_encodeBool(w_result_3)
 	if route0 != "" {
 		return DecideBridgeAComputeOpsComputeResult{}, errors.New("line 14: duplicate route /allowed")
 	}
-	rb_11, re_12 := fari_DecideBridgeAComputeOpsCompute_decodeBool(w_result_10)
-	if re_12 != nil {
-		return DecideBridgeAComputeOpsComputeResult{}, errors.New("line 14: expected boolean at /allowed")
-	}
-	if rb_11 {
+	if w_result_3 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := DecideBridgeAComputeOpsComputeResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := DecideBridgeAComputeOpsComputeResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/allowed"] = route0
 		result.Allowed = route0 == "true"
 	}
@@ -115,58 +88,34 @@ type DecideBridgeAComputeOpsScopedResult struct {
 
 // DecideBridgeAComputeOpsScoped evaluates a Fari 2 program locally.
 func DecideBridgeAComputeOpsScoped(in DecideBridgeAComputeOpsScopedInput) (DecideBridgeAComputeOpsScopedResult, error) {
-	in_op_1, ie_2 := fari_DecideBridgeAComputeOpsCompute_encodeText(in.Op)
-	if ie_2 != nil {
-		return DecideBridgeAComputeOpsScopedResult{}, errors.New("input op: " + ie_2.Error())
+	if ie_4 := fari_DecideBridgeAComputeOpsCompute_validateText(in.Op); ie_4 != nil {
+		return DecideBridgeAComputeOpsScopedResult{}, errors.New("input op: " + ie_4.Error())
 	}
-	_ = in_op_1
 	var route0 string
 	var last []uint16
-	mc_3 := in_op_1
-	_ = mc_3
-	md_4 := false
-	var l_accept_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			sv_8, se_9 := fari_DecideBridgeAComputeOpsCompute_decodeText(mc_3)
-			if se_9 != nil {
-				return DecideBridgeAComputeOpsScopedResult{}, se_9
-			}
-			_, st_7 := fari_DecideBridgeAComputeOpsCompute_setm_compute_scoped_ops[sv_8]
-			rm_6 = st_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_accept_5 = []uint16{1}
-		}
+	var l_accept_5 bool
+	if fari_DecideBridgeAComputeOpsCompute_has_compute_scoped_ops(in.Op) {
+		l_accept_5 = true
+	} else {
+		l_accept_5 = false
 	}
-	if !md_4 {
-		md_4 = true
-		l_accept_5 = []uint16{0}
-	}
-	_ = md_4
 	_ = l_accept_5
-	w_result_10 := l_accept_5
-	_ = w_result_10
-	if len(w_result_10) == 0 {
-		return DecideBridgeAComputeOpsScopedResult{}, errors.New("line 23: result: empty utterance")
-	}
-	last = w_result_10
+	w_result_6 := l_accept_5
+	_ = w_result_6
+	last = fari_DecideBridgeAComputeOpsCompute_encodeBool(w_result_6)
 	if route0 != "" {
 		return DecideBridgeAComputeOpsScopedResult{}, errors.New("line 24: duplicate route /allowed")
 	}
-	rb_11, re_12 := fari_DecideBridgeAComputeOpsCompute_decodeBool(w_result_10)
-	if re_12 != nil {
-		return DecideBridgeAComputeOpsScopedResult{}, errors.New("line 24: expected boolean at /allowed")
-	}
-	if rb_11 {
+	if w_result_6 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := DecideBridgeAComputeOpsScopedResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := DecideBridgeAComputeOpsScopedResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/allowed"] = route0
 		result.Allowed = route0 == "true"
 	}
@@ -178,47 +127,37 @@ func (DecideBridgeAComputeOpsScopedResult) SourceSHA256() string {
 	return "806d98d256d38859e3012f1d47a1d2d5ff4d24e489eb7231921822efb92a9041"
 }
 
-var fari_DecideBridgeAComputeOpsCompute_setm_compute_ops = map[string]struct{}{"compute_req": {}, "compute_resp": {}}
+func fari_DecideBridgeAComputeOpsCompute_has_compute_ops(s string) bool {
+	switch s {
+	case "compute_req", "compute_resp":
+		return true
+	}
+	return false
+}
 
-var fari_DecideBridgeAComputeOpsCompute_setm_compute_scoped_ops = map[string]struct{}{"host_hello": {}, "host_heartbeat": {}, "host_capacity": {}, "compute_req": {}, "compute_resp": {}}
+func fari_DecideBridgeAComputeOpsCompute_has_compute_scoped_ops(s string) bool {
+	switch s {
+	case "host_hello", "host_heartbeat", "host_capacity", "compute_req", "compute_resp":
+		return true
+	}
+	return false
+}
 
-func fari_DecideBridgeAComputeOpsCompute_encodeText(s string) ([]uint16, error) {
+func fari_DecideBridgeAComputeOpsCompute_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
+	return nil
 }
 
-func fari_DecideBridgeAComputeOpsCompute_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
+func fari_DecideBridgeAComputeOpsCompute_encodeBool(b bool) []uint16 {
+	if b {
+		return []uint16{1}
 	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
-}
-
-func fari_DecideBridgeAComputeOpsCompute_decodeBool(w []uint16) (bool, error) {
-	if len(w) != 1 || w[0] > 1 {
-		return false, errors.New("expected boolean")
-	}
-	return w[0] == 1, nil
+	return []uint16{0}
 }

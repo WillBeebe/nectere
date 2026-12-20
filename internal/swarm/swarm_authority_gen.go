@@ -3,10 +3,7 @@
 
 package swarm
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type SwarmAuthorityBudgetTransferInput struct {
 	Role string
@@ -30,58 +27,34 @@ type SwarmAuthorityBudgetTransferResult struct {
 
 // SwarmAuthorityBudgetTransfer evaluates a Fari 2 program locally.
 func SwarmAuthorityBudgetTransfer(in SwarmAuthorityBudgetTransferInput) (SwarmAuthorityBudgetTransferResult, error) {
-	in_role_1, ie_2 := fari_SwarmAuthorityBudgetTransfer_encodeText(in.Role)
-	if ie_2 != nil {
-		return SwarmAuthorityBudgetTransferResult{}, errors.New("input role: " + ie_2.Error())
+	if ie_1 := fari_SwarmAuthorityBudgetTransfer_validateText(in.Role); ie_1 != nil {
+		return SwarmAuthorityBudgetTransferResult{}, errors.New("input role: " + ie_1.Error())
 	}
-	_ = in_role_1
 	var route0 string
 	var last []uint16
-	mc_3 := in_role_1
-	_ = mc_3
-	md_4 := false
-	var l_allowed_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			sv_8, se_9 := fari_SwarmAuthorityBudgetTransfer_decodeText(mc_3)
-			if se_9 != nil {
-				return SwarmAuthorityBudgetTransferResult{}, se_9
-			}
-			_, st_7 := fari_SwarmAuthorityBudgetTransfer_d0_setm_operators[sv_8]
-			rm_6 = st_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_allowed_5 = []uint16{1}
-		}
+	var l_allowed_2 bool
+	if fari_SwarmAuthorityBudgetTransfer_d0_has_operators(in.Role) {
+		l_allowed_2 = true
+	} else {
+		l_allowed_2 = false
 	}
-	if !md_4 {
-		md_4 = true
-		l_allowed_5 = []uint16{0}
-	}
-	_ = md_4
-	_ = l_allowed_5
-	w_answer_10 := l_allowed_5
-	_ = w_answer_10
-	if len(w_answer_10) == 0 {
-		return SwarmAuthorityBudgetTransferResult{}, errors.New("line 10: answer: empty utterance")
-	}
-	last = w_answer_10
+	_ = l_allowed_2
+	w_answer_3 := l_allowed_2
+	_ = w_answer_3
+	last = fari_SwarmAuthorityBudgetTransfer_encodeBool(w_answer_3)
 	if route0 != "" {
 		return SwarmAuthorityBudgetTransferResult{}, errors.New("line 11: duplicate route /allowed")
 	}
-	rb_11, re_12 := fari_SwarmAuthorityBudgetTransfer_decodeBool(w_answer_10)
-	if re_12 != nil {
-		return SwarmAuthorityBudgetTransferResult{}, errors.New("line 11: expected boolean at /allowed")
-	}
-	if rb_11 {
+	if w_answer_3 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := SwarmAuthorityBudgetTransferResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := SwarmAuthorityBudgetTransferResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/allowed"] = route0
 		result.Allowed = route0 == "true"
 	}
@@ -115,64 +88,38 @@ type SwarmAuthorityPermissionPolicyResult struct {
 
 // SwarmAuthorityPermissionPolicy evaluates a Fari 2 program locally.
 func SwarmAuthorityPermissionPolicy(in SwarmAuthorityPermissionPolicyInput) (SwarmAuthorityPermissionPolicyResult, error) {
-	in_requested_1, ie_2 := fari_SwarmAuthorityBudgetTransfer_encodeText(in.Requested)
-	if ie_2 != nil {
-		return SwarmAuthorityPermissionPolicyResult{}, errors.New("input requested: " + ie_2.Error())
+	if ie_4 := fari_SwarmAuthorityBudgetTransfer_validateText(in.Requested); ie_4 != nil {
+		return SwarmAuthorityPermissionPolicyResult{}, errors.New("input requested: " + ie_4.Error())
 	}
-	_ = in_requested_1
 	var route0 string
 	var last []uint16
-	mc_3 := in_requested_1
-	_ = mc_3
-	md_4 := false
-	var l_policy_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			cmp_7 := slices.Equal(mc_3, []uint16{6, 2, 6, 15, 7, 5, 6, 14, 6, 4, 6, 5, 6, 4, 5, 15, 7, 2, 6, 5, 7, 3, 6, 5, 6, 1, 7, 2, 6, 3, 6, 8})
-			rm_6 = cmp_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_policy_5 = []uint16{6, 2, 6, 15, 7, 5, 6, 14, 6, 4, 6, 5, 6, 4, 5, 15, 7, 2, 6, 5, 7, 3, 6, 5, 6, 1, 7, 2, 6, 3, 6, 8}
-		}
+	var l_policy_5 string
+	if in.Requested == "bounded_research" {
+		l_policy_5 = "bounded_research"
+	} else if in.Requested == "strict" {
+		l_policy_5 = "strict"
+	} else {
+		l_policy_5 = "yolo"
 	}
-	if !md_4 {
-		rm_8 := true
-		if rm_8 {
-			cmp_9 := slices.Equal(mc_3, []uint16{7, 3, 7, 4, 7, 2, 6, 9, 6, 3, 7, 4})
-			rm_8 = cmp_9
-		}
-		if rm_8 {
-			md_4 = true
-			l_policy_5 = []uint16{7, 3, 7, 4, 7, 2, 6, 9, 6, 3, 7, 4}
-		}
-	}
-	if !md_4 {
-		md_4 = true
-		l_policy_5 = []uint16{7, 9, 6, 15, 6, 12, 6, 15}
-	}
-	_ = md_4
 	_ = l_policy_5
-	w_answer_10 := l_policy_5
-	_ = w_answer_10
-	if len(w_answer_10) == 0 {
+	if len(l_policy_5) == 0 {
 		return SwarmAuthorityPermissionPolicyResult{}, errors.New("line 23: answer: empty utterance")
 	}
-	last = w_answer_10
+	w_answer_6 := l_policy_5
+	_ = w_answer_6
+	last = fari_SwarmAuthorityBudgetTransfer_encodeASCII(w_answer_6)
 	if route0 != "" {
 		return SwarmAuthorityPermissionPolicyResult{}, errors.New("line 24: duplicate route /policy")
 	}
-	if len(w_answer_10) == 0 {
+	if len(w_answer_6) == 0 {
 		return SwarmAuthorityPermissionPolicyResult{}, errors.New("line 24: serve requires nonempty payload at /policy")
 	}
-	rt_11, re_12 := fari_SwarmAuthorityBudgetTransfer_decodeText(w_answer_10)
-	if re_12 != nil {
-		return SwarmAuthorityPermissionPolicyResult{}, errors.New("line 24: expected printable ASCII at /policy")
-	}
-	route0 = rt_11
-	result := SwarmAuthorityPermissionPolicyResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	route0 = w_answer_6
+	result := SwarmAuthorityPermissionPolicyResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/policy"] = route0
 		result.Policy = route0
 	}
@@ -210,90 +157,38 @@ type SwarmAuthorityWitnessMinimumResult struct {
 
 // SwarmAuthorityWitnessMinimum evaluates a Fari 2 program locally.
 func SwarmAuthorityWitnessMinimum(in SwarmAuthorityWitnessMinimumInput) (SwarmAuthorityWitnessMinimumResult, error) {
-	in_has_count_1 := []uint16{0}
-	if in.HasCount {
-		in_has_count_1 = []uint16{1}
+	if ie_7 := fari_SwarmAuthorityBudgetTransfer_validateText(in.Strategy); ie_7 != nil {
+		return SwarmAuthorityWitnessMinimumResult{}, errors.New("input strategy: " + ie_7.Error())
 	}
-	_ = in_has_count_1
-	in_strategy_2, ie_3 := fari_SwarmAuthorityBudgetTransfer_encodeText(in.Strategy)
-	if ie_3 != nil {
-		return SwarmAuthorityWitnessMinimumResult{}, errors.New("input strategy: " + ie_3.Error())
-	}
-	_ = in_strategy_2
-	in_strict_4 := []uint16{0}
-	if in.Strict {
-		in_strict_4 = []uint16{1}
-	}
-	_ = in_strict_4
 	var route0 string
 	var last []uint16
-	mc_5 := in_has_count_1
-	_ = mc_5
-	mc_6 := in_strategy_2
-	_ = mc_6
-	mc_7 := in_strict_4
-	_ = mc_7
-	md_8 := false
-	var l_require_pair_9 []uint16
-	if !md_8 {
-		rm_10 := true
-		if rm_10 {
-			cmp_11 := slices.Equal(mc_5, []uint16{1})
-			rm_10 = cmp_11
-		}
-		if rm_10 {
-			md_8 = true
-			l_require_pair_9 = []uint16{0}
-		}
+	var l_require_pair_8 bool
+	if in.HasCount == true {
+		l_require_pair_8 = false
+	} else if in.Strategy == "cross_family" {
+		l_require_pair_8 = true
+	} else if in.Strict == true {
+		l_require_pair_8 = true
+	} else {
+		l_require_pair_8 = false
 	}
-	if !md_8 {
-		rm_12 := true
-		if rm_12 {
-			cmp_13 := slices.Equal(mc_6, []uint16{6, 3, 7, 2, 6, 15, 7, 3, 7, 3, 5, 15, 6, 6, 6, 1, 6, 13, 6, 9, 6, 12, 7, 9})
-			rm_12 = cmp_13
-		}
-		if rm_12 {
-			md_8 = true
-			l_require_pair_9 = []uint16{1}
-		}
-	}
-	if !md_8 {
-		rm_14 := true
-		if rm_14 {
-			cmp_15 := slices.Equal(mc_7, []uint16{1})
-			rm_14 = cmp_15
-		}
-		if rm_14 {
-			md_8 = true
-			l_require_pair_9 = []uint16{1}
-		}
-	}
-	if !md_8 {
-		md_8 = true
-		l_require_pair_9 = []uint16{0}
-	}
-	_ = md_8
-	_ = l_require_pair_9
-	w_answer_16 := l_require_pair_9
-	_ = w_answer_16
-	if len(w_answer_16) == 0 {
-		return SwarmAuthorityWitnessMinimumResult{}, errors.New("line 38: answer: empty utterance")
-	}
-	last = w_answer_16
+	_ = l_require_pair_8
+	w_answer_9 := l_require_pair_8
+	_ = w_answer_9
+	last = fari_SwarmAuthorityBudgetTransfer_encodeBool(w_answer_9)
 	if route0 != "" {
 		return SwarmAuthorityWitnessMinimumResult{}, errors.New("line 39: duplicate route /require_pair")
 	}
-	rb_17, re_18 := fari_SwarmAuthorityBudgetTransfer_decodeBool(w_answer_16)
-	if re_18 != nil {
-		return SwarmAuthorityWitnessMinimumResult{}, errors.New("line 39: expected boolean at /require_pair")
-	}
-	if rb_17 {
+	if w_answer_9 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := SwarmAuthorityWitnessMinimumResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := SwarmAuthorityWitnessMinimumResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/require_pair"] = route0
 		result.RequirePair = route0 == "true"
 	}
@@ -305,45 +200,44 @@ func (SwarmAuthorityWitnessMinimumResult) SourceSHA256() string {
 	return "40c0f5a79d503c06f52659d4dca34b4a470f6e0603b4081a688ee026e0e8aa39"
 }
 
-var fari_SwarmAuthorityBudgetTransfer_d0_setm_operators = map[string]struct{}{"coordinator": {}, "broker": {}, "operator": {}}
+func fari_SwarmAuthorityBudgetTransfer_d0_has_operators(s string) bool {
+	switch s {
+	case "coordinator", "broker", "operator":
+		return true
+	}
+	return false
+}
 
-func fari_SwarmAuthorityBudgetTransfer_encodeText(s string) ([]uint16, error) {
+func fari_SwarmAuthorityBudgetTransfer_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
+		}
+	}
+	return nil
+}
+
+func fari_SwarmAuthorityBudgetTransfer_encodeASCII(s string) []uint16 {
+	if len(s) == 0 {
+		return []uint16{}
 	}
 	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
 		ch := s[i]
 		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+			ch = '?'
 		}
 		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
+	return out
 }
 
-func fari_SwarmAuthorityBudgetTransfer_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
+func fari_SwarmAuthorityBudgetTransfer_encodeBool(b bool) []uint16 {
+	if b {
+		return []uint16{1}
 	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
-}
-
-func fari_SwarmAuthorityBudgetTransfer_decodeBool(w []uint16) (bool, error) {
-	if len(w) != 1 || w[0] > 1 {
-		return false, errors.New("expected boolean")
-	}
-	return w[0] == 1, nil
+	return []uint16{0}
 }

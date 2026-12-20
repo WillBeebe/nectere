@@ -3,11 +3,7 @@
 
 package cursor
 
-import (
-	"errors"
-	"slices"
-	"strings"
-)
+import "errors"
 
 type CursorStrictPolicyInput struct {
 	Policy string
@@ -31,58 +27,34 @@ type CursorStrictPolicyResult struct {
 
 // CursorStrictPolicy evaluates a Fari 2 program locally.
 func CursorStrictPolicy(in CursorStrictPolicyInput) (CursorStrictPolicyResult, error) {
-	in_policy_1, ie_2 := fari_CursorStrictPolicy_encodeText(in.Policy)
-	if ie_2 != nil {
-		return CursorStrictPolicyResult{}, errors.New("input policy: " + ie_2.Error())
+	if ie_1 := fari_CursorStrictPolicy_validateText(in.Policy); ie_1 != nil {
+		return CursorStrictPolicyResult{}, errors.New("input policy: " + ie_1.Error())
 	}
-	_ = in_policy_1
 	var route0 string
 	var last []uint16
-	mc_3 := in_policy_1
-	_ = mc_3
-	md_4 := false
-	var l_strict_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			sv_8, se_9 := fari_CursorStrictPolicy_decodeText(mc_3)
-			if se_9 != nil {
-				return CursorStrictPolicyResult{}, se_9
-			}
-			_, st_7 := fari_CursorStrictPolicy_d0_setm_strict_policies[sv_8]
-			rm_6 = st_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_strict_5 = []uint16{1}
-		}
+	var l_strict_2 bool
+	if fari_CursorStrictPolicy_d0_has_strict_policies(in.Policy) {
+		l_strict_2 = true
+	} else {
+		l_strict_2 = false
 	}
-	if !md_4 {
-		md_4 = true
-		l_strict_5 = []uint16{0}
-	}
-	_ = md_4
-	_ = l_strict_5
-	w_out_10 := l_strict_5
-	_ = w_out_10
-	if len(w_out_10) == 0 {
-		return CursorStrictPolicyResult{}, errors.New("line 11: out: empty utterance")
-	}
-	last = w_out_10
+	_ = l_strict_2
+	w_out_3 := l_strict_2
+	_ = w_out_3
+	last = fari_CursorStrictPolicy_encodeBool(w_out_3)
 	if route0 != "" {
 		return CursorStrictPolicyResult{}, errors.New("line 12: duplicate route /strict")
 	}
-	rb_11, re_12 := fari_CursorStrictPolicy_decodeBool(w_out_10)
-	if re_12 != nil {
-		return CursorStrictPolicyResult{}, errors.New("line 12: expected boolean at /strict")
-	}
-	if rb_11 {
+	if w_out_3 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := CursorStrictPolicyResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := CursorStrictPolicyResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/strict"] = route0
 		result.Strict = route0 == "true"
 	}
@@ -118,69 +90,37 @@ type CursorReasoningEffortResult struct {
 
 // CursorReasoningEffort evaluates a Fari 2 program locally.
 func CursorReasoningEffort(in CursorReasoningEffortInput) (CursorReasoningEffortResult, error) {
-	in_model_id_1, ie_2 := fari_CursorStrictPolicy_encodeText(in.ModelId)
-	if ie_2 != nil {
-		return CursorReasoningEffortResult{}, errors.New("input model_id: " + ie_2.Error())
+	if ie_4 := fari_CursorStrictPolicy_validateText(in.ModelId); ie_4 != nil {
+		return CursorReasoningEffortResult{}, errors.New("input model_id: " + ie_4.Error())
 	}
-	_ = in_model_id_1
-	in_effort_3, ie_4 := fari_CursorStrictPolicy_encodeText(in.Effort)
-	if ie_4 != nil {
-		return CursorReasoningEffortResult{}, errors.New("input effort: " + ie_4.Error())
+	if ie_5 := fari_CursorStrictPolicy_validateText(in.Effort); ie_5 != nil {
+		return CursorReasoningEffortResult{}, errors.New("input effort: " + ie_5.Error())
 	}
-	_ = in_effort_3
 	var route0 string
 	var last []uint16
-	mc_5 := in_model_id_1
-	_ = mc_5
-	mc_6 := in_effort_3
-	_ = mc_6
-	md_7 := false
-	var l_supported_8 []uint16
-	if !md_7 {
-		rm_9 := true
-		if rm_9 {
-			cmp_10 := slices.Equal(mc_5, []uint16{6, 7, 7, 2, 6, 15, 6, 11, 2, 13, 3, 4, 2, 14, 3, 7})
-			rm_9 = cmp_10
-		}
-		if rm_9 {
-			sv_12, se_13 := fari_CursorStrictPolicy_decodeText(mc_6)
-			if se_13 != nil {
-				return CursorReasoningEffortResult{}, se_13
-			}
-			_, st_11 := fari_CursorStrictPolicy_d1_setm_supported_efforts[sv_12]
-			rm_9 = st_11
-		}
-		if rm_9 {
-			md_7 = true
-			l_supported_8 = []uint16{1}
-		}
+	var l_supported_6 bool
+	if in.ModelId == "grok-4.7" && fari_CursorStrictPolicy_d1_has_supported_efforts(in.Effort) {
+		l_supported_6 = true
+	} else {
+		l_supported_6 = false
 	}
-	if !md_7 {
-		md_7 = true
-		l_supported_8 = []uint16{0}
-	}
-	_ = md_7
-	_ = l_supported_8
-	w_out_14 := l_supported_8
-	_ = w_out_14
-	if len(w_out_14) == 0 {
-		return CursorReasoningEffortResult{}, errors.New("line 24: out: empty utterance")
-	}
-	last = w_out_14
+	_ = l_supported_6
+	w_out_7 := l_supported_6
+	_ = w_out_7
+	last = fari_CursorStrictPolicy_encodeBool(w_out_7)
 	if route0 != "" {
 		return CursorReasoningEffortResult{}, errors.New("line 25: duplicate route /supported")
 	}
-	rb_15, re_16 := fari_CursorStrictPolicy_decodeBool(w_out_14)
-	if re_16 != nil {
-		return CursorReasoningEffortResult{}, errors.New("line 25: expected boolean at /supported")
-	}
-	if rb_15 {
+	if w_out_7 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := CursorReasoningEffortResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := CursorReasoningEffortResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/supported"] = route0
 		result.Supported = route0 == "true"
 	}
@@ -216,86 +156,36 @@ type CursorRateLimitResult struct {
 
 // CursorRateLimit evaluates a Fari 2 program locally.
 func CursorRateLimit(in CursorRateLimitInput) (CursorRateLimitResult, error) {
-	in_can_exact_1 := []uint16{0}
-	if in.CanExact {
-		in_can_exact_1 = []uint16{1}
+	if ie_8 := fari_CursorStrictPolicy_validateText(in.Message); ie_8 != nil {
+		return CursorRateLimitResult{}, errors.New("input message: " + ie_8.Error())
 	}
-	_ = in_can_exact_1
-	in_message_2, ie_3 := fari_CursorStrictPolicy_encodeText(in.Message)
-	if ie_3 != nil {
-		return CursorRateLimitResult{}, errors.New("input message: " + ie_3.Error())
-	}
-	_ = in_message_2
 	var route0 string
 	var last []uint16
-	mc_4 := in_can_exact_1
-	_ = mc_4
-	mc_5 := in_message_2
-	_ = mc_5
-	md_6 := false
-	var l_limited_7 []uint16
-	if !md_6 {
-		rm_8 := true
-		if rm_8 {
-			cmp_9 := slices.Equal(mc_4, []uint16{1})
-			rm_8 = cmp_9
-		}
-		if rm_8 {
-			cmp_10 := slices.Equal(mc_5, []uint16{3, 4, 3, 2, 3, 9})
-			rm_8 = cmp_10
-		}
-		if rm_8 {
-			md_6 = true
-			l_limited_7 = []uint16{1}
-		}
+	var l_limited_9 bool
+	if in.CanExact == true && in.Message == "429" {
+		l_limited_9 = true
+	} else if fari_CursorStrictPolicy_d2_hasc_rate_limit_phrases(in.Message) {
+		l_limited_9 = true
+	} else {
+		l_limited_9 = false
 	}
-	if !md_6 {
-		rm_11 := true
-		if rm_11 {
-			sv_13, se_14 := fari_CursorStrictPolicy_decodeText(mc_5)
-			if se_14 != nil {
-				return CursorRateLimitResult{}, se_14
-			}
-			st_12 := false
-			for _, sm_15 := range fari_CursorStrictPolicy_d2_sets_rate_limit_phrases {
-				if strings.Contains(sv_13, sm_15) {
-					st_12 = true
-					break
-				}
-			}
-			rm_11 = st_12
-		}
-		if rm_11 {
-			md_6 = true
-			l_limited_7 = []uint16{1}
-		}
-	}
-	if !md_6 {
-		md_6 = true
-		l_limited_7 = []uint16{0}
-	}
-	_ = md_6
-	_ = l_limited_7
-	w_out_16 := l_limited_7
-	_ = w_out_16
-	if len(w_out_16) == 0 {
-		return CursorRateLimitResult{}, errors.New("line 39: out: empty utterance")
-	}
-	last = w_out_16
+	_ = l_limited_9
+	w_out_10 := l_limited_9
+	_ = w_out_10
+	last = fari_CursorStrictPolicy_encodeBool(w_out_10)
 	if route0 != "" {
 		return CursorRateLimitResult{}, errors.New("line 40: duplicate route /limited")
 	}
-	rb_17, re_18 := fari_CursorStrictPolicy_decodeBool(w_out_16)
-	if re_18 != nil {
-		return CursorRateLimitResult{}, errors.New("line 40: expected boolean at /limited")
-	}
-	if rb_17 {
+	if w_out_10 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := CursorRateLimitResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := CursorRateLimitResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/limited"] = route0
 		result.Limited = route0 == "true"
 	}
@@ -307,49 +197,141 @@ func (CursorRateLimitResult) SourceSHA256() string {
 	return "33706e0525deea29a121d1847389342ccc9aab887462b07f4c045dcab6d56feb"
 }
 
-var fari_CursorStrictPolicy_d0_setm_strict_policies = map[string]struct{}{"strict": {}, "plan": {}, "read-only": {}, "readonly": {}}
-
-var fari_CursorStrictPolicy_d1_setm_supported_efforts = map[string]struct{}{"medium": {}, "max": {}}
-
-var fari_CursorStrictPolicy_d2_sets_rate_limit_phrases = []string{"rate limit", "rate_limit", "too many requests", "resource_exhausted", "quota exceeded", "http 429", "status 429", "status: 429"}
-
-func fari_CursorStrictPolicy_encodeText(s string) ([]uint16, error) {
-	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+func fari_CursorStrictPolicy_d0_has_strict_policies(s string) bool {
+	switch s {
+	case "strict", "plan", "read-only", "readonly":
+		return true
 	}
-	out := make([]uint16, 0, 2*len(s))
+	return false
+}
+
+func fari_CursorStrictPolicy_d1_has_supported_efforts(s string) bool {
+	switch s {
+	case "medium", "max":
+		return true
+	}
+	return false
+}
+
+var fari_CursorStrictPolicy_d2_aca_rate_limit_phrases = [95]uint8{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 0, 7, 0, 8, 9, 10, 0, 0, 11, 12, 0, 0, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 0, 0, 23, 24, 0, 0, 0, 0, 0}
+
+var fari_CursorStrictPolicy_d2_act_rate_limit_phrases = [80][25]uint8{
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 6, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 7, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 9, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 10, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 11, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 11, 0, 2, 3, 4, 12, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 13, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 14, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 15, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 16, 0, 0, 0, 1, 0, 0, 0, 0, 11, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 17, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 11, 18, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 19, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 1, 0, 0, 0, 0, 11, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 21, 0, 2, 3, 4, 10, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 22, 0, 0, 0},
+	{0, 23, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 24, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 25, 0, 0, 0, 1, 0, 0, 0, 0, 11, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 26, 0, 0, 0, 0, 27, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 28, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 11, 0, 2, 3, 4, 5, 29, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 30, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 31, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 33, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 34, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 35, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 36, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 37, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 38, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 39, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 40, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 41, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 8, 42, 0, 9, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 43, 0, 0, 0, 44, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 10, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 45, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0xFF, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 46, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 47, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 48, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 49, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 50, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 51, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 52},
+	{0, 0, 0, 0, 0, 0, 0, 0, 53, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 54, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 55, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 56, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 57, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 58, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 59, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 60, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 0xFF, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 0xFF, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 61, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0xFF, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 62, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 63, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 65, 0},
+	{0, 0, 0, 0, 0xFF, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 66, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 67, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 68, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 69, 3, 15, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 70, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 71, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 6, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 72, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 73, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 74, 1, 0, 0, 0, 0, 13, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 75, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 76, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 77, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 78, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 16, 0, 0, 79, 1, 0, 0, 0, 0, 11, 0, 2, 3, 4, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 16, 0, 0, 0, 1, 0, 0, 0, 0, 11, 0, 2, 3, 0xFF, 5, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0, 1, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 0, 0, 0},
+}
+
+func fari_CursorStrictPolicy_d2_hasc_rate_limit_phrases(s string) bool {
+	if len(s) < 8 {
+		return false
+	}
+	var st uint8
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		b := s[i]
+		if b < 32 || b > 126 {
+			st = 0
+			continue
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
+		st = fari_CursorStrictPolicy_d2_act_rate_limit_phrases[st][fari_CursorStrictPolicy_d2_aca_rate_limit_phrases[b-32]]
+		if st == 0xFF {
+			return true
+		}
 	}
-	return out, nil
+	return false
 }
 
-func fari_CursorStrictPolicy_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
+func fari_CursorStrictPolicy_validateText(s string) error {
+	if len(s) > 65536 {
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
+	for i := 0; i < len(s); i++ {
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
 	}
-	return string(b), nil
+	return nil
 }
 
-func fari_CursorStrictPolicy_decodeBool(w []uint16) (bool, error) {
-	if len(w) != 1 || w[0] > 1 {
-		return false, errors.New("expected boolean")
+func fari_CursorStrictPolicy_encodeBool(b bool) []uint16 {
+	if b {
+		return []uint16{1}
 	}
-	return w[0] == 1, nil
+	return []uint16{0}
 }

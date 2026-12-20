@@ -17,83 +17,42 @@ func DefaultDecideBridgeADataLaneOpInput() DecideBridgeADataLaneOpInput {
 
 // DecideBridgeADataLaneOp evaluates a Fari 2 program locally.
 func DecideBridgeADataLaneOp(in DecideBridgeADataLaneOpInput) (string, error) {
-	in_op_1, ie_2 := fari_DecideBridgeADataLaneOp_encodeText(in.Op)
-	if ie_2 != nil {
-		return "", errors.New("input op: " + ie_2.Error())
+	if ie_1 := fari_DecideBridgeADataLaneOp_validateText(in.Op); ie_1 != nil {
+		return "", errors.New("input op: " + ie_1.Error())
 	}
-	_ = in_op_1
-	mc_3 := in_op_1
-	_ = mc_3
-	md_4 := false
-	var l_striped_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			sv_8, se_9 := fari_DecideBridgeADataLaneOp_decodeText(mc_3)
-			if se_9 != nil {
-				return "", se_9
-			}
-			_, st_7 := fari_DecideBridgeADataLaneOp_setm_data_lane_ops[sv_8]
-			rm_6 = st_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_striped_5 = []uint16{7, 9, 6, 5, 7, 3}
-		}
+	var l_striped_2 string
+	if fari_DecideBridgeADataLaneOp_has_data_lane_ops(in.Op) {
+		l_striped_2 = "yes"
+	} else {
+		l_striped_2 = "no"
 	}
-	if !md_4 {
-		md_4 = true
-		l_striped_5 = []uint16{6, 14, 6, 15}
-	}
-	_ = md_4
-	_ = l_striped_5
-	w_res_10 := l_striped_5
-	_ = w_res_10
-	if len(w_res_10) == 0 {
+	_ = l_striped_2
+	if len(l_striped_2) == 0 {
 		return "", errors.New("line 14: res: empty utterance")
 	}
-	if len(w_res_10) == 0 {
+	w_res_3 := l_striped_2
+	_ = w_res_3
+	if len(w_res_3) == 0 {
 		return "", errors.New("line 15: serve requires nonempty payload at /data_lane")
 	}
-	rt_11, re_12 := fari_DecideBridgeADataLaneOp_decodeText(w_res_10)
-	if re_12 != nil {
-		return "", errors.New("line 15: expected printable ASCII at /data_lane")
-	}
-	return rt_11, nil
+	return w_res_3, nil
 }
 
 var fari_DecideBridgeADataLaneOp_setm_data_lane_ops = map[string]struct{}{"task_dispatch": {}, "task_dispatch_batch": {}, "review_request": {}, "work_report": {}, "witness_review": {}, "accord_vote_request": {}, "accord_vote_submit": {}, "board_delta": {}, "blackboard_promote": {}, "child_swarm_dispatch": {}, "child_swarm_prune": {}, "child_rollup_return": {}, "packet_manifest": {}, "packet_data": {}, "packet_have": {}, "packet_want": {}, "packet_ack": {}, "packet_seal": {}, "artifact_range_req": {}, "artifact_range_resp": {}}
 
-func fari_DecideBridgeADataLaneOp_encodeText(s string) ([]uint16, error) {
-	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
-	}
-	out := make([]uint16, 0, 2*len(s))
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
-		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
-	}
-	return out, nil
+func fari_DecideBridgeADataLaneOp_has_data_lane_ops(s string) bool {
+	_, ok := fari_DecideBridgeADataLaneOp_setm_data_lane_ops[s]
+	return ok
 }
 
-func fari_DecideBridgeADataLaneOp_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
+func fari_DecideBridgeADataLaneOp_validateText(s string) error {
+	if len(s) > 65536 {
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
+	for i := 0; i < len(s); i++ {
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
 	}
-	return string(b), nil
+	return nil
 }

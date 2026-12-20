@@ -3,10 +3,7 @@
 
 package hygiene
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type DecideHygieneModeRankInput struct {
 	Mode string
@@ -20,99 +17,39 @@ func DefaultDecideHygieneModeRankInput() DecideHygieneModeRankInput {
 
 // DecideHygieneModeRank evaluates a Fari 2 program locally.
 func DecideHygieneModeRank(in DecideHygieneModeRankInput) (string, error) {
-	in_mode_1, ie_2 := fari_DecideHygieneModeRank_encodeText(in.Mode)
-	if ie_2 != nil {
-		return "", errors.New("input mode: " + ie_2.Error())
+	if ie_1 := fari_DecideHygieneModeRank_validateText(in.Mode); ie_1 != nil {
+		return "", errors.New("input mode: " + ie_1.Error())
 	}
-	_ = in_mode_1
-	mc_3 := in_mode_1
-	_ = mc_3
-	md_4 := false
-	var l_res_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			cmp_7 := slices.Equal(mc_3, []uint16{7, 3, 6, 8, 6, 1, 6, 4, 6, 15, 7, 7})
-			rm_6 = cmp_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_res_5 = []uint16{3, 1}
-		}
+	var l_res_2 string
+	if in.Mode == "shadow" {
+		l_res_2 = "1"
+	} else if in.Mode == "advisory" {
+		l_res_2 = "2"
+	} else if in.Mode == "auto" {
+		l_res_2 = "3"
+	} else {
+		l_res_2 = "0"
 	}
-	if !md_4 {
-		rm_8 := true
-		if rm_8 {
-			cmp_9 := slices.Equal(mc_3, []uint16{6, 1, 6, 4, 7, 6, 6, 9, 7, 3, 6, 15, 7, 2, 7, 9})
-			rm_8 = cmp_9
-		}
-		if rm_8 {
-			md_4 = true
-			l_res_5 = []uint16{3, 2}
-		}
-	}
-	if !md_4 {
-		rm_10 := true
-		if rm_10 {
-			cmp_11 := slices.Equal(mc_3, []uint16{6, 1, 7, 5, 7, 4, 6, 15})
-			rm_10 = cmp_11
-		}
-		if rm_10 {
-			md_4 = true
-			l_res_5 = []uint16{3, 3}
-		}
-	}
-	if !md_4 {
-		md_4 = true
-		l_res_5 = []uint16{3, 0}
-	}
-	_ = md_4
-	_ = l_res_5
-	w_f_12 := l_res_5
-	_ = w_f_12
-	if len(w_f_12) == 0 {
+	_ = l_res_2
+	if len(l_res_2) == 0 {
 		return "", errors.New("line 13: f: empty utterance")
 	}
-	if len(w_f_12) == 0 {
+	w_f_3 := l_res_2
+	_ = w_f_3
+	if len(w_f_3) == 0 {
 		return "", errors.New("line 14: serve requires nonempty payload at /rank")
 	}
-	rt_13, re_14 := fari_DecideHygieneModeRank_decodeText(w_f_12)
-	if re_14 != nil {
-		return "", errors.New("line 14: expected printable ASCII at /rank")
-	}
-	return rt_13, nil
+	return w_f_3, nil
 }
 
-func fari_DecideHygieneModeRank_encodeText(s string) ([]uint16, error) {
+func fari_DecideHygieneModeRank_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
-}
-
-func fari_DecideHygieneModeRank_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
-	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
+	return nil
 }

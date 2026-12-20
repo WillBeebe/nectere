@@ -5,7 +5,6 @@ package harness
 
 import (
 	"errors"
-	"slices"
 	"strings"
 )
 
@@ -25,335 +24,103 @@ func DefaultDecideDriverRoleFromKindInput() DecideDriverRoleFromKindInput {
 
 // DecideDriverRoleFromKind evaluates a Fari 2 program locally.
 func DecideDriverRoleFromKind(in DecideDriverRoleFromKindInput) (string, error) {
-	in_kind_1, ie_2 := fari_DecideDriverRoleFromKind_encodeText(in.Kind)
-	if ie_2 != nil {
-		return "", errors.New("input kind: " + ie_2.Error())
+	if ie_1 := fari_DecideDriverRoleFromKind_validateText(in.Kind); ie_1 != nil {
+		return "", errors.New("input kind: " + ie_1.Error())
 	}
-	_ = in_kind_1
-	in_can_exact_3 := in.CanExact
-	if in_can_exact_3 == nil {
-		in_can_exact_3 = []uint16{1}
-	}
-	if len(in_can_exact_3) > 4096 {
-		return "", errors.New("input can_exact exceeds 4096 symbols")
-	}
-	for _, sym_4 := range in_can_exact_3 {
-		if sym_4 > 15 {
-			return "", errors.New("input can_exact symbol outside 00-15")
+	in_can_exact_2 := in.CanExact
+	if in_can_exact_2 == nil {
+		in_can_exact_2 = fari_DecideDriverRoleFromKind_def_0
+	} else {
+		if len(in_can_exact_2) > 4096 {
+			return "", errors.New("input can_exact exceeds 4096 symbols")
 		}
-	}
-	_ = in_can_exact_3
-	in_prior_role_5, ie_6 := fari_DecideDriverRoleFromKind_encodeText(in.PriorRole)
-	if ie_6 != nil {
-		return "", errors.New("input prior_role: " + ie_6.Error())
-	}
-	_ = in_prior_role_5
-	mc_7 := in_can_exact_3
-	_ = mc_7
-	mc_8 := in_kind_1
-	_ = mc_8
-	md_9 := false
-	var l_chunk_role_10 []uint16
-	if !md_9 {
-		rm_11 := true
-		if rm_11 {
-			cmp_12 := slices.Equal(mc_7, []uint16{1})
-			rm_11 = cmp_12
-		}
-		if rm_11 {
-			cmp_13 := slices.Equal(mc_8, []uint16{})
-			rm_11 = cmp_13
-		}
-		if rm_11 {
-			md_9 = true
-			l_chunk_role_10 = []uint16{6, 14, 6, 15, 6, 14, 6, 5}
-		}
-	}
-	if !md_9 {
-		rm_14 := true
-		if rm_14 {
-			sv_16, se_17 := fari_DecideDriverRoleFromKind_decodeText(mc_8)
-			if se_17 != nil {
-				return "", se_17
+		for _, sym_3 := range in_can_exact_2 {
+			if sym_3 > 15 {
+				return "", errors.New("input can_exact symbol outside 00-15")
 			}
-			st_15 := false
-			for _, sm_18 := range fari_DecideDriverRoleFromKind_sets_user_contains {
-				if strings.Contains(sv_16, sm_18) {
-					st_15 = true
-					break
-				}
-			}
-			rm_14 = st_15
-		}
-		if rm_14 {
-			md_9 = true
-			l_chunk_role_10 = []uint16{7, 5, 7, 3, 6, 5, 7, 2}
 		}
 	}
-	if !md_9 {
-		rm_19 := true
-		if rm_19 {
-			cmp_20 := slices.Equal(mc_7, []uint16{1})
-			rm_19 = cmp_20
-		}
-		if rm_19 {
-			sv_22, se_23 := fari_DecideDriverRoleFromKind_decodeText(mc_8)
-			if se_23 != nil {
-				return "", se_23
-			}
-			_, st_21 := fari_DecideDriverRoleFromKind_setm_user_exact[sv_22]
-			rm_19 = st_21
-		}
-		if rm_19 {
-			md_9 = true
-			l_chunk_role_10 = []uint16{7, 5, 7, 3, 6, 5, 7, 2}
-		}
+	_ = in_can_exact_2
+	if ie_4 := fari_DecideDriverRoleFromKind_validateText(in.PriorRole); ie_4 != nil {
+		return "", errors.New("input prior_role: " + ie_4.Error())
 	}
-	if !md_9 {
-		rm_24 := true
-		if rm_24 {
-			sv_26, se_27 := fari_DecideDriverRoleFromKind_decodeText(mc_8)
-			if se_27 != nil {
-				return "", se_27
-			}
-			st_25 := false
-			for _, sm_28 := range fari_DecideDriverRoleFromKind_sets_assistant_contains {
-				if strings.Contains(sv_26, sm_28) {
-					st_25 = true
-					break
-				}
-			}
-			rm_24 = st_25
-		}
-		if rm_24 {
-			md_9 = true
-			l_chunk_role_10 = []uint16{6, 1, 7, 3, 7, 3, 6, 9, 7, 3, 7, 4, 6, 1, 6, 14, 7, 4}
-		}
+	var l_chunk_role_5 string
+	if (len(in_can_exact_2) == 1 && in_can_exact_2[0] == 1) && in.Kind == "" {
+		l_chunk_role_5 = "none"
+	} else if strings.Contains(in.Kind, "user_input") || strings.Contains(in.Kind, "user_message") {
+		l_chunk_role_5 = "user"
+	} else if (len(in_can_exact_2) == 1 && in_can_exact_2[0] == 1) && fari_DecideDriverRoleFromKind_has_user_exact(in.Kind) {
+		l_chunk_role_5 = "user"
+	} else if strings.Contains(in.Kind, "planner_response") || strings.Contains(in.Kind, "agent_message") {
+		l_chunk_role_5 = "assistant"
+	} else if (len(in_can_exact_2) == 1 && in_can_exact_2[0] == 1) && fari_DecideDriverRoleFromKind_has_assistant_exact(in.Kind) {
+		l_chunk_role_5 = "assistant"
+	} else if strings.Contains(in.Kind, "tool") || strings.Contains(in.Kind, "command") || strings.Contains(in.Kind, "function_call") {
+		l_chunk_role_5 = "tool"
+	} else if strings.Contains(in.Kind, "system") || strings.Contains(in.Kind, "error") {
+		l_chunk_role_5 = "system"
+	} else {
+		l_chunk_role_5 = "none"
 	}
-	if !md_9 {
-		rm_29 := true
-		if rm_29 {
-			cmp_30 := slices.Equal(mc_7, []uint16{1})
-			rm_29 = cmp_30
-		}
-		if rm_29 {
-			sv_32, se_33 := fari_DecideDriverRoleFromKind_decodeText(mc_8)
-			if se_33 != nil {
-				return "", se_33
-			}
-			_, st_31 := fari_DecideDriverRoleFromKind_setm_assistant_exact[sv_32]
-			rm_29 = st_31
-		}
-		if rm_29 {
-			md_9 = true
-			l_chunk_role_10 = []uint16{6, 1, 7, 3, 7, 3, 6, 9, 7, 3, 7, 4, 6, 1, 6, 14, 7, 4}
-		}
+	_ = l_chunk_role_5
+	var l_best_role_6 string
+	if in.PriorRole == "user" {
+		l_best_role_6 = "user"
+	} else if l_chunk_role_5 == "user" {
+		l_best_role_6 = "user"
+	} else if in.PriorRole == "assistant" {
+		l_best_role_6 = "assistant"
+	} else if l_chunk_role_5 == "assistant" {
+		l_best_role_6 = "assistant"
+	} else if in.PriorRole == "tool" {
+		l_best_role_6 = "tool"
+	} else if l_chunk_role_5 == "tool" {
+		l_best_role_6 = "tool"
+	} else if in.PriorRole == "system" {
+		l_best_role_6 = "system"
+	} else if l_chunk_role_5 == "system" {
+		l_best_role_6 = "system"
+	} else {
+		l_best_role_6 = "none"
 	}
-	if !md_9 {
-		rm_34 := true
-		if rm_34 {
-			sv_36, se_37 := fari_DecideDriverRoleFromKind_decodeText(mc_8)
-			if se_37 != nil {
-				return "", se_37
-			}
-			st_35 := false
-			for _, sm_38 := range fari_DecideDriverRoleFromKind_sets_tool_contains {
-				if strings.Contains(sv_36, sm_38) {
-					st_35 = true
-					break
-				}
-			}
-			rm_34 = st_35
-		}
-		if rm_34 {
-			md_9 = true
-			l_chunk_role_10 = []uint16{7, 4, 6, 15, 6, 15, 6, 12}
-		}
-	}
-	if !md_9 {
-		rm_39 := true
-		if rm_39 {
-			sv_41, se_42 := fari_DecideDriverRoleFromKind_decodeText(mc_8)
-			if se_42 != nil {
-				return "", se_42
-			}
-			st_40 := false
-			for _, sm_43 := range fari_DecideDriverRoleFromKind_sets_system_contains {
-				if strings.Contains(sv_41, sm_43) {
-					st_40 = true
-					break
-				}
-			}
-			rm_39 = st_40
-		}
-		if rm_39 {
-			md_9 = true
-			l_chunk_role_10 = []uint16{7, 3, 7, 9, 7, 3, 7, 4, 6, 5, 6, 13}
-		}
-	}
-	if !md_9 {
-		md_9 = true
-		l_chunk_role_10 = []uint16{6, 14, 6, 15, 6, 14, 6, 5}
-	}
-	_ = md_9
-	_ = l_chunk_role_10
-	mc_44 := in_prior_role_5
-	_ = mc_44
-	mc_45 := l_chunk_role_10
-	_ = mc_45
-	md_46 := false
-	var l_best_role_47 []uint16
-	if !md_46 {
-		rm_48 := true
-		if rm_48 {
-			cmp_49 := slices.Equal(mc_44, []uint16{7, 5, 7, 3, 6, 5, 7, 2})
-			rm_48 = cmp_49
-		}
-		if rm_48 {
-			md_46 = true
-			l_best_role_47 = []uint16{7, 5, 7, 3, 6, 5, 7, 2}
-		}
-	}
-	if !md_46 {
-		rm_50 := true
-		if rm_50 {
-			cmp_51 := slices.Equal(mc_45, []uint16{7, 5, 7, 3, 6, 5, 7, 2})
-			rm_50 = cmp_51
-		}
-		if rm_50 {
-			md_46 = true
-			l_best_role_47 = []uint16{7, 5, 7, 3, 6, 5, 7, 2}
-		}
-	}
-	if !md_46 {
-		rm_52 := true
-		if rm_52 {
-			cmp_53 := slices.Equal(mc_44, []uint16{6, 1, 7, 3, 7, 3, 6, 9, 7, 3, 7, 4, 6, 1, 6, 14, 7, 4})
-			rm_52 = cmp_53
-		}
-		if rm_52 {
-			md_46 = true
-			l_best_role_47 = []uint16{6, 1, 7, 3, 7, 3, 6, 9, 7, 3, 7, 4, 6, 1, 6, 14, 7, 4}
-		}
-	}
-	if !md_46 {
-		rm_54 := true
-		if rm_54 {
-			cmp_55 := slices.Equal(mc_45, []uint16{6, 1, 7, 3, 7, 3, 6, 9, 7, 3, 7, 4, 6, 1, 6, 14, 7, 4})
-			rm_54 = cmp_55
-		}
-		if rm_54 {
-			md_46 = true
-			l_best_role_47 = []uint16{6, 1, 7, 3, 7, 3, 6, 9, 7, 3, 7, 4, 6, 1, 6, 14, 7, 4}
-		}
-	}
-	if !md_46 {
-		rm_56 := true
-		if rm_56 {
-			cmp_57 := slices.Equal(mc_44, []uint16{7, 4, 6, 15, 6, 15, 6, 12})
-			rm_56 = cmp_57
-		}
-		if rm_56 {
-			md_46 = true
-			l_best_role_47 = []uint16{7, 4, 6, 15, 6, 15, 6, 12}
-		}
-	}
-	if !md_46 {
-		rm_58 := true
-		if rm_58 {
-			cmp_59 := slices.Equal(mc_45, []uint16{7, 4, 6, 15, 6, 15, 6, 12})
-			rm_58 = cmp_59
-		}
-		if rm_58 {
-			md_46 = true
-			l_best_role_47 = []uint16{7, 4, 6, 15, 6, 15, 6, 12}
-		}
-	}
-	if !md_46 {
-		rm_60 := true
-		if rm_60 {
-			cmp_61 := slices.Equal(mc_44, []uint16{7, 3, 7, 9, 7, 3, 7, 4, 6, 5, 6, 13})
-			rm_60 = cmp_61
-		}
-		if rm_60 {
-			md_46 = true
-			l_best_role_47 = []uint16{7, 3, 7, 9, 7, 3, 7, 4, 6, 5, 6, 13}
-		}
-	}
-	if !md_46 {
-		rm_62 := true
-		if rm_62 {
-			cmp_63 := slices.Equal(mc_45, []uint16{7, 3, 7, 9, 7, 3, 7, 4, 6, 5, 6, 13})
-			rm_62 = cmp_63
-		}
-		if rm_62 {
-			md_46 = true
-			l_best_role_47 = []uint16{7, 3, 7, 9, 7, 3, 7, 4, 6, 5, 6, 13}
-		}
-	}
-	if !md_46 {
-		md_46 = true
-		l_best_role_47 = []uint16{6, 14, 6, 15, 6, 14, 6, 5}
-	}
-	_ = md_46
-	_ = l_best_role_47
-	w_out_64 := l_best_role_47
-	_ = w_out_64
-	if len(w_out_64) == 0 {
+	_ = l_best_role_6
+	if len(l_best_role_6) == 0 {
 		return "", errors.New("line 40: out: empty utterance")
 	}
-	if len(w_out_64) == 0 {
+	w_out_7 := l_best_role_6
+	_ = w_out_7
+	if len(w_out_7) == 0 {
 		return "", errors.New("line 41: serve requires nonempty payload at /result")
 	}
-	rt_65, re_66 := fari_DecideDriverRoleFromKind_decodeText(w_out_64)
-	if re_66 != nil {
-		return "", errors.New("line 41: expected printable ASCII at /result")
-	}
-	return rt_65, nil
+	return w_out_7, nil
 }
 
-var fari_DecideDriverRoleFromKind_sets_user_contains = []string{"user_input", "user_message"}
+var fari_DecideDriverRoleFromKind_def_0 = []uint16{1}
 
-var fari_DecideDriverRoleFromKind_setm_user_exact = map[string]struct{}{"usermessage": {}, "user": {}}
+func fari_DecideDriverRoleFromKind_has_user_exact(s string) bool {
+	switch s {
+	case "usermessage", "user":
+		return true
+	}
+	return false
+}
 
-var fari_DecideDriverRoleFromKind_sets_assistant_contains = []string{"planner_response", "agent_message"}
+func fari_DecideDriverRoleFromKind_has_assistant_exact(s string) bool {
+	switch s {
+	case "agentmessage", "assistant":
+		return true
+	}
+	return false
+}
 
-var fari_DecideDriverRoleFromKind_setm_assistant_exact = map[string]struct{}{"agentmessage": {}, "assistant": {}}
-
-var fari_DecideDriverRoleFromKind_sets_tool_contains = []string{"tool", "command", "function_call"}
-
-var fari_DecideDriverRoleFromKind_sets_system_contains = []string{"system", "error"}
-
-func fari_DecideDriverRoleFromKind_encodeText(s string) ([]uint16, error) {
+func fari_DecideDriverRoleFromKind_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
-}
-
-func fari_DecideDriverRoleFromKind_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
-	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
+	return nil
 }

@@ -3,10 +3,7 @@
 
 package swarm
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type AttentionCoordinatorOnlyInput struct {
 	Kind string
@@ -29,46 +26,23 @@ type AttentionCoordinatorOnlyResult struct {
 
 // AttentionCoordinatorOnly evaluates a Fari 2 program locally.
 func AttentionCoordinatorOnly(in AttentionCoordinatorOnlyInput) (AttentionCoordinatorOnlyResult, error) {
-	in_kind_1, ie_2 := fari_AttentionCoordinatorOnly_encodeText(in.Kind)
-	if ie_2 != nil {
-		return AttentionCoordinatorOnlyResult{}, errors.New("input kind: " + ie_2.Error())
+	if ie_1 := fari_AttentionCoordinatorOnly_validateText(in.Kind); ie_1 != nil {
+		return AttentionCoordinatorOnlyResult{}, errors.New("input kind: " + ie_1.Error())
 	}
-	_ = in_kind_1
-	var last []uint16
 	var fariRuling, fariRulingReason string
 	var fariRulingVal bool
-	mc_3 := in_kind_1
-	_ = mc_3
-	md_4 := false
-	if !md_4 {
-		rm_5 := true
-		if rm_5 {
-			sv_7, se_8 := fari_AttentionCoordinatorOnly_decodeText(mc_3)
-			if se_8 != nil {
-				return AttentionCoordinatorOnlyResult{}, se_8
-			}
-			_, st_6 := fari_AttentionCoordinatorOnly_setm_coordinator_events[sv_7]
-			rm_5 = st_6
+	if fari_AttentionCoordinatorOnly_has_coordinator_events(in.Kind) {
+		if fariRuling != "" {
+			return AttentionCoordinatorOnlyResult{}, errors.New("duplicate ruling")
 		}
-		if rm_5 {
-			md_4 = true
-			if fariRuling != "" {
-				return AttentionCoordinatorOnlyResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
-		}
-	}
-	if !md_4 {
-		md_4 = true
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+	} else {
 		if fariRuling != "" {
 			return AttentionCoordinatorOnlyResult{}, errors.New("duplicate ruling")
 		}
 		fariRuling, fariRulingVal, fariRulingReason = "grant", false, ""
 	}
-	_ = md_4
-	result := AttentionCoordinatorOnlyResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return AttentionCoordinatorOnlyResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
@@ -97,78 +71,33 @@ type AttentionEscalatableResult struct {
 
 // AttentionEscalatable evaluates a Fari 2 program locally.
 func AttentionEscalatable(in AttentionEscalatableInput) (AttentionEscalatableResult, error) {
-	in_kind_1, ie_2 := fari_AttentionCoordinatorOnly_encodeText(in.Kind)
-	if ie_2 != nil {
+	if ie_2 := fari_AttentionCoordinatorOnly_validateText(in.Kind); ie_2 != nil {
 		return AttentionEscalatableResult{}, errors.New("input kind: " + ie_2.Error())
 	}
-	_ = in_kind_1
-	var last []uint16
 	var fariRuling, fariRulingReason string
 	var fariRulingVal bool
-	mc_3 := in_kind_1
-	_ = mc_3
-	md_4 := false
-	if !md_4 {
-		rm_5 := true
-		if rm_5 {
-			sv_7, se_8 := fari_AttentionCoordinatorOnly_decodeText(mc_3)
-			if se_8 != nil {
-				return AttentionEscalatableResult{}, se_8
-			}
-			_, st_6 := fari_AttentionCoordinatorOnly_setm_coordinator_events[sv_7]
-			rm_5 = st_6
+	if fari_AttentionCoordinatorOnly_has_coordinator_events(in.Kind) {
+		if fariRuling != "" {
+			return AttentionEscalatableResult{}, errors.New("duplicate ruling")
 		}
-		if rm_5 {
-			md_4 = true
-			if fariRuling != "" {
-				return AttentionEscalatableResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", false, ""
+		fariRuling, fariRulingVal, fariRulingReason = "grant", false, ""
+	} else if in.Kind == "" {
+		if fariRuling != "" {
+			return AttentionEscalatableResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_4 {
-		rm_9 := true
-		if rm_9 {
-			cmp_10 := slices.Equal(mc_3, []uint16{})
-			rm_9 = cmp_10
+		fariRuling, fariRulingVal, fariRulingReason = "grant", false, ""
+	} else if fari_AttentionCoordinatorOnly_has_routine(in.Kind) {
+		if fariRuling != "" {
+			return AttentionEscalatableResult{}, errors.New("duplicate ruling")
 		}
-		if rm_9 {
-			md_4 = true
-			if fariRuling != "" {
-				return AttentionEscalatableResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", false, ""
-		}
-	}
-	if !md_4 {
-		rm_11 := true
-		if rm_11 {
-			sv_13, se_14 := fari_AttentionCoordinatorOnly_decodeText(mc_3)
-			if se_14 != nil {
-				return AttentionEscalatableResult{}, se_14
-			}
-			_, st_12 := fari_AttentionCoordinatorOnly_setm_routine[sv_13]
-			rm_11 = st_12
-		}
-		if rm_11 {
-			md_4 = true
-			if fariRuling != "" {
-				return AttentionEscalatableResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", false, ""
-		}
-	}
-	if !md_4 {
-		md_4 = true
+		fariRuling, fariRulingVal, fariRulingReason = "grant", false, ""
+	} else {
 		if fariRuling != "" {
 			return AttentionEscalatableResult{}, errors.New("duplicate ruling")
 		}
 		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
 	}
-	_ = md_4
-	result := AttentionEscalatableResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return AttentionEscalatableResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
@@ -176,40 +105,30 @@ func (AttentionEscalatableResult) SourceSHA256() string {
 	return "592b135a32a6389ee11f548a76b58ccd62a52f96b36661c05cf44046c95042dc"
 }
 
-var fari_AttentionCoordinatorOnly_setm_coordinator_events = map[string]struct{}{"rework_exhausted": {}, "accord_deadlocked": {}, "spec_defect": {}, "spec_defect_reported": {}, "spec_defect_renegotiate": {}, "accord_refused": {}, "accord_hold": {}, "accord_renegotiate": {}}
-
-var fari_AttentionCoordinatorOnly_setm_routine = map[string]struct{}{"wake": {}, "system": {}, "info": {}, "permission_resolved": {}, "question_answered": {}, "model_escalated": {}, "model_cascaded": {}}
-
-func fari_AttentionCoordinatorOnly_encodeText(s string) ([]uint16, error) {
-	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+func fari_AttentionCoordinatorOnly_has_coordinator_events(s string) bool {
+	switch s {
+	case "rework_exhausted", "accord_deadlocked", "spec_defect", "spec_defect_reported", "spec_defect_renegotiate", "accord_refused", "accord_hold", "accord_renegotiate":
+		return true
 	}
-	out := make([]uint16, 0, 2*len(s))
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
-		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
-	}
-	return out, nil
+	return false
 }
 
-func fari_AttentionCoordinatorOnly_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
+func fari_AttentionCoordinatorOnly_has_routine(s string) bool {
+	switch s {
+	case "wake", "system", "info", "permission_resolved", "question_answered", "model_escalated", "model_cascaded":
+		return true
 	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
+	return false
+}
+
+func fari_AttentionCoordinatorOnly_validateText(s string) error {
+	if len(s) > 65536 {
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	return string(b), nil
+	for i := 0; i < len(s); i++ {
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
+		}
+	}
+	return nil
 }

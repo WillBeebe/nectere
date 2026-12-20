@@ -3,10 +3,7 @@
 
 package swarm
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type MemberSelectionTrivialScoutInput struct {
 	Agent      string
@@ -35,117 +32,44 @@ type MemberSelectionTrivialScoutResult struct {
 
 // MemberSelectionTrivialScout evaluates a Fari 2 program locally.
 func MemberSelectionTrivialScout(in MemberSelectionTrivialScoutInput) (MemberSelectionTrivialScoutResult, error) {
-	in_agent_1, ie_2 := fari_MemberSelectionTrivialScout_encodeText(in.Agent)
-	if ie_2 != nil {
-		return MemberSelectionTrivialScoutResult{}, errors.New("input agent: " + ie_2.Error())
+	if ie_1 := fari_MemberSelectionTrivialScout_validateText(in.Agent); ie_1 != nil {
+		return MemberSelectionTrivialScoutResult{}, errors.New("input agent: " + ie_1.Error())
 	}
-	_ = in_agent_1
-	in_read_only_3 := []uint16{0}
-	if in.ReadOnly {
-		in_read_only_3 = []uint16{1}
+	if ie_2 := fari_MemberSelectionTrivialScout_validateText(in.Tier); ie_2 != nil {
+		return MemberSelectionTrivialScoutResult{}, errors.New("input tier: " + ie_2.Error())
 	}
-	_ = in_read_only_3
-	in_tier_4, ie_5 := fari_MemberSelectionTrivialScout_encodeText(in.Tier)
-	if ie_5 != nil {
-		return MemberSelectionTrivialScoutResult{}, errors.New("input tier: " + ie_5.Error())
+	if ie_3 := fari_MemberSelectionTrivialScout_validateText(in.QuotaClass); ie_3 != nil {
+		return MemberSelectionTrivialScoutResult{}, errors.New("input quota_class: " + ie_3.Error())
 	}
-	_ = in_tier_4
-	in_quota_class_6, ie_7 := fari_MemberSelectionTrivialScout_encodeText(in.QuotaClass)
-	if ie_7 != nil {
-		return MemberSelectionTrivialScoutResult{}, errors.New("input quota_class: " + ie_7.Error())
-	}
-	_ = in_quota_class_6
-	var last []uint16
 	var fariRuling, fariRulingReason string
 	var fariRulingVal bool
-	mc_8 := in_agent_1
-	_ = mc_8
-	mc_9 := in_read_only_3
-	_ = mc_9
-	mc_10 := in_tier_4
-	_ = mc_10
-	mc_11 := in_quota_class_6
-	_ = mc_11
-	md_12 := false
-	if !md_12 {
-		rm_13 := true
-		if rm_13 {
-			cmp_14 := slices.Equal(mc_8, []uint16{6, 13, 6, 9, 6, 3, 7, 2, 6, 15, 2, 13, 7, 3, 6, 8, 6, 1, 7, 2, 6, 4, 2, 13, 7, 3, 6, 3, 6, 15, 7, 5, 7, 4})
-			rm_13 = cmp_14
+	if in.Agent == "micro-shard-scout" {
+		if fariRuling != "" {
+			return MemberSelectionTrivialScoutResult{}, errors.New("duplicate ruling")
 		}
-		if rm_13 {
-			md_12 = true
-			if fariRuling != "" {
-				return MemberSelectionTrivialScoutResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+	} else if in.ReadOnly == true && in.Tier == "" {
+		if fariRuling != "" {
+			return MemberSelectionTrivialScoutResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_12 {
-		rm_15 := true
-		if rm_15 {
-			cmp_16 := slices.Equal(mc_9, []uint16{1})
-			rm_15 = cmp_16
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+	} else if in.ReadOnly == true && in.Tier == "trivial" {
+		if fariRuling != "" {
+			return MemberSelectionTrivialScoutResult{}, errors.New("duplicate ruling")
 		}
-		if rm_15 {
-			cmp_17 := slices.Equal(mc_10, []uint16{})
-			rm_15 = cmp_17
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+	} else if in.ReadOnly == true && in.QuotaClass == "trivial" {
+		if fariRuling != "" {
+			return MemberSelectionTrivialScoutResult{}, errors.New("duplicate ruling")
 		}
-		if rm_15 {
-			md_12 = true
-			if fariRuling != "" {
-				return MemberSelectionTrivialScoutResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
-		}
-	}
-	if !md_12 {
-		rm_18 := true
-		if rm_18 {
-			cmp_19 := slices.Equal(mc_9, []uint16{1})
-			rm_18 = cmp_19
-		}
-		if rm_18 {
-			cmp_20 := slices.Equal(mc_10, []uint16{7, 4, 7, 2, 6, 9, 7, 6, 6, 9, 6, 1, 6, 12})
-			rm_18 = cmp_20
-		}
-		if rm_18 {
-			md_12 = true
-			if fariRuling != "" {
-				return MemberSelectionTrivialScoutResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
-		}
-	}
-	if !md_12 {
-		rm_21 := true
-		if rm_21 {
-			cmp_22 := slices.Equal(mc_9, []uint16{1})
-			rm_21 = cmp_22
-		}
-		if rm_21 {
-			cmp_23 := slices.Equal(mc_11, []uint16{7, 4, 7, 2, 6, 9, 7, 6, 6, 9, 6, 1, 6, 12})
-			rm_21 = cmp_23
-		}
-		if rm_21 {
-			md_12 = true
-			if fariRuling != "" {
-				return MemberSelectionTrivialScoutResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
-		}
-	}
-	if !md_12 {
-		md_12 = true
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+	} else {
 		if fariRuling != "" {
 			return MemberSelectionTrivialScoutResult{}, errors.New("duplicate ruling")
 		}
 		fariRuling, fariRulingVal, fariRulingReason = "grant", false, ""
 	}
-	_ = md_12
-	result := MemberSelectionTrivialScoutResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return MemberSelectionTrivialScoutResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
@@ -174,94 +98,39 @@ type MemberSelectionAnnealMinRankResult struct {
 
 // MemberSelectionAnnealMinRank evaluates a Fari 2 program locally.
 func MemberSelectionAnnealMinRank(in MemberSelectionAnnealMinRankInput) (MemberSelectionAnnealMinRankResult, error) {
-	in_rank_1 := fari_MemberSelectionTrivialScout_encodeUint64(in.Rank)
-	_ = in_rank_1
-	var last []uint16
 	var fariRuling, fariRulingVal, fariRulingReason string
-	mc_2 := in_rank_1
-	_ = mc_2
-	md_3 := false
-	if !md_3 {
-		rm_4 := true
-		if rm_4 {
-			cmp_5 := slices.Equal(mc_2, []uint16{0})
-			rm_4 = cmp_5
+	if in.Rank == uint64(0) {
+		if fariRuling != "" {
+			return MemberSelectionAnnealMinRankResult{}, errors.New("duplicate ruling")
 		}
-		if rm_4 {
-			md_3 = true
-			if fariRuling != "" {
-				return MemberSelectionAnnealMinRankResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "0", ""
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "0", ""
+	} else if in.Rank == uint64(1) {
+		if fariRuling != "" {
+			return MemberSelectionAnnealMinRankResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_3 {
-		rm_6 := true
-		if rm_6 {
-			cmp_7 := slices.Equal(mc_2, []uint16{1})
-			rm_6 = cmp_7
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "1", ""
+	} else if in.Rank == uint64(2) {
+		if fariRuling != "" {
+			return MemberSelectionAnnealMinRankResult{}, errors.New("duplicate ruling")
 		}
-		if rm_6 {
-			md_3 = true
-			if fariRuling != "" {
-				return MemberSelectionAnnealMinRankResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "1", ""
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "2", ""
+	} else if in.Rank == uint64(3) {
+		if fariRuling != "" {
+			return MemberSelectionAnnealMinRankResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_3 {
-		rm_8 := true
-		if rm_8 {
-			cmp_9 := slices.Equal(mc_2, []uint16{2})
-			rm_8 = cmp_9
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "2", ""
+	} else if in.Rank == uint64(4) {
+		if fariRuling != "" {
+			return MemberSelectionAnnealMinRankResult{}, errors.New("duplicate ruling")
 		}
-		if rm_8 {
-			md_3 = true
-			if fariRuling != "" {
-				return MemberSelectionAnnealMinRankResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "2", ""
-		}
-	}
-	if !md_3 {
-		rm_10 := true
-		if rm_10 {
-			cmp_11 := slices.Equal(mc_2, []uint16{3})
-			rm_10 = cmp_11
-		}
-		if rm_10 {
-			md_3 = true
-			if fariRuling != "" {
-				return MemberSelectionAnnealMinRankResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "2", ""
-		}
-	}
-	if !md_3 {
-		rm_12 := true
-		if rm_12 {
-			cmp_13 := slices.Equal(mc_2, []uint16{4})
-			rm_12 = cmp_13
-		}
-		if rm_12 {
-			md_3 = true
-			if fariRuling != "" {
-				return MemberSelectionAnnealMinRankResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "4", ""
-		}
-	}
-	if !md_3 {
-		md_3 = true
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "4", ""
+	} else {
 		if fariRuling != "" {
 			return MemberSelectionAnnealMinRankResult{}, errors.New("duplicate ruling")
 		}
 		fariRuling, fariRulingVal, fariRulingReason = "grant", "", ""
 	}
-	_ = md_3
-	result := MemberSelectionAnnealMinRankResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return MemberSelectionAnnealMinRankResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
@@ -269,31 +138,14 @@ func (MemberSelectionAnnealMinRankResult) SourceSHA256() string {
 	return "5552669602eb0e3ec8eb058d38aad47107bf5c7f6d3c511852466d914c6f8ae8"
 }
 
-func fari_MemberSelectionTrivialScout_encodeUint64(n uint64) []uint16 {
-	if n == 0 {
-		return []uint16{0}
-	}
-	var buf [16]uint16
-	i := 16
-	for n > 0 {
-		i--
-		buf[i] = uint16(n & 15)
-		n >>= 4
-	}
-	return append([]uint16(nil), buf[i:]...)
-}
-
-func fari_MemberSelectionTrivialScout_encodeText(s string) ([]uint16, error) {
+func fari_MemberSelectionTrivialScout_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
+	return nil
 }

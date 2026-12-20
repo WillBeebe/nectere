@@ -3,10 +3,7 @@
 
 package placement
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type PlacementPolicyNormalizeInput struct {
 	Requested string
@@ -29,81 +26,32 @@ type PlacementPolicyNormalizeResult struct {
 
 // PlacementPolicyNormalize evaluates a Fari 2 program locally.
 func PlacementPolicyNormalize(in PlacementPolicyNormalizeInput) (PlacementPolicyNormalizeResult, error) {
-	in_requested_1, ie_2 := fari_PlacementPolicyNormalize_encodeText(in.Requested)
-	if ie_2 != nil {
-		return PlacementPolicyNormalizeResult{}, errors.New("input requested: " + ie_2.Error())
+	if ie_1 := fari_PlacementPolicyNormalize_validateText(in.Requested); ie_1 != nil {
+		return PlacementPolicyNormalizeResult{}, errors.New("input requested: " + ie_1.Error())
 	}
-	_ = in_requested_1
-	var last []uint16
 	var fariRuling, fariRulingVal, fariRulingReason string
-	mc_3 := in_requested_1
-	_ = mc_3
-	md_4 := false
-	if !md_4 {
-		rm_5 := true
-		if rm_5 {
-			sv_7, se_8 := fari_PlacementPolicyNormalize_decodeText(mc_3)
-			if se_8 != nil {
-				return PlacementPolicyNormalizeResult{}, se_8
-			}
-			_, st_6 := fari_PlacementPolicyNormalize_setm_local_policies[sv_7]
-			rm_5 = st_6
+	if fari_PlacementPolicyNormalize_has_local_policies(in.Requested) {
+		if fariRuling != "" {
+			return PlacementPolicyNormalizeResult{}, errors.New("duplicate ruling")
 		}
-		if rm_5 {
-			md_4 = true
-			if fariRuling != "" {
-				return PlacementPolicyNormalizeResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "local_only", ""
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "local_only", ""
+	} else if in.Requested == "prefer_mesh" {
+		if fariRuling != "" {
+			return PlacementPolicyNormalizeResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_4 {
-		rm_9 := true
-		if rm_9 {
-			sv_11, se_12 := fari_PlacementPolicyNormalize_decodeText(mc_3)
-			if se_12 != nil {
-				return PlacementPolicyNormalizeResult{}, se_12
-			}
-			_, st_10 := fari_PlacementPolicyNormalize_setm_prefer_mesh_policies[sv_11]
-			rm_9 = st_10
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "prefer_mesh", ""
+	} else if fari_PlacementPolicyNormalize_has_mesh_policies(in.Requested) {
+		if fariRuling != "" {
+			return PlacementPolicyNormalizeResult{}, errors.New("duplicate ruling")
 		}
-		if rm_9 {
-			md_4 = true
-			if fariRuling != "" {
-				return PlacementPolicyNormalizeResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "prefer_mesh", ""
-		}
-	}
-	if !md_4 {
-		rm_13 := true
-		if rm_13 {
-			sv_15, se_16 := fari_PlacementPolicyNormalize_decodeText(mc_3)
-			if se_16 != nil {
-				return PlacementPolicyNormalizeResult{}, se_16
-			}
-			_, st_14 := fari_PlacementPolicyNormalize_setm_mesh_policies[sv_15]
-			rm_13 = st_14
-		}
-		if rm_13 {
-			md_4 = true
-			if fariRuling != "" {
-				return PlacementPolicyNormalizeResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "mesh_only", ""
-		}
-	}
-	if !md_4 {
-		md_4 = true
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "mesh_only", ""
+	} else {
 		if fariRuling != "" {
 			return PlacementPolicyNormalizeResult{}, errors.New("duplicate ruling")
 		}
 		fariRuling, fariRulingVal, fariRulingReason = "grant", "auto_resource", ""
 	}
-	_ = md_4
-	result := PlacementPolicyNormalizeResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return PlacementPolicyNormalizeResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
@@ -136,125 +84,47 @@ type PlacementPolicyResolveResult struct {
 
 // PlacementPolicyResolve evaluates a Fari 2 program locally.
 func PlacementPolicyResolve(in PlacementPolicyResolveInput) (PlacementPolicyResolveResult, error) {
-	in_requested_1, ie_2 := fari_PlacementPolicyNormalize_encodeText(in.Requested)
-	if ie_2 != nil {
+	if ie_2 := fari_PlacementPolicyNormalize_validateText(in.Requested); ie_2 != nil {
 		return PlacementPolicyResolveResult{}, errors.New("input requested: " + ie_2.Error())
 	}
-	_ = in_requested_1
-	in_swarm_3, ie_4 := fari_PlacementPolicyNormalize_encodeText(in.Swarm)
-	if ie_4 != nil {
-		return PlacementPolicyResolveResult{}, errors.New("input swarm: " + ie_4.Error())
+	if ie_3 := fari_PlacementPolicyNormalize_validateText(in.Swarm); ie_3 != nil {
+		return PlacementPolicyResolveResult{}, errors.New("input swarm: " + ie_3.Error())
 	}
-	_ = in_swarm_3
-	in_fallback_5, ie_6 := fari_PlacementPolicyNormalize_encodeText(in.Fallback)
-	if ie_6 != nil {
-		return PlacementPolicyResolveResult{}, errors.New("input fallback: " + ie_6.Error())
+	if ie_4 := fari_PlacementPolicyNormalize_validateText(in.Fallback); ie_4 != nil {
+		return PlacementPolicyResolveResult{}, errors.New("input fallback: " + ie_4.Error())
 	}
-	_ = in_fallback_5
-	var last []uint16
 	var fariRuling, fariRulingVal, fariRulingReason string
-	mc_7 := in_requested_1
-	_ = mc_7
-	mc_8 := in_swarm_3
-	_ = mc_8
-	md_9 := false
-	var l_selected_10 []uint16
-	if !md_9 {
-		rm_11 := true
-		if rm_11 {
-			ce_12 := len(mc_7) == 0
-			rm_11 = !ce_12
-		}
-		if rm_11 {
-			md_9 = true
-			l_selected_10 = in_requested_1
-		}
+	var l_selected_5 string
+	if !(len(in.Requested) == 0) {
+		l_selected_5 = in.Requested
+	} else if !(len(in.Swarm) == 0) {
+		l_selected_5 = in.Swarm
+	} else {
+		l_selected_5 = in.Fallback
 	}
-	if !md_9 {
-		rm_13 := true
-		if rm_13 {
-			ce_14 := len(mc_8) == 0
-			rm_13 = !ce_14
+	_ = l_selected_5
+	if fari_PlacementPolicyNormalize_has_local_policies(l_selected_5) {
+		if fariRuling != "" {
+			return PlacementPolicyResolveResult{}, errors.New("duplicate ruling")
 		}
-		if rm_13 {
-			md_9 = true
-			l_selected_10 = in_swarm_3
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "local_only", ""
+	} else if l_selected_5 == "prefer_mesh" {
+		if fariRuling != "" {
+			return PlacementPolicyResolveResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_9 {
-		md_9 = true
-		l_selected_10 = in_fallback_5
-	}
-	_ = md_9
-	_ = l_selected_10
-	mc_15 := l_selected_10
-	_ = mc_15
-	md_16 := false
-	if !md_16 {
-		rm_17 := true
-		if rm_17 {
-			sv_19, se_20 := fari_PlacementPolicyNormalize_decodeText(mc_15)
-			if se_20 != nil {
-				return PlacementPolicyResolveResult{}, se_20
-			}
-			_, st_18 := fari_PlacementPolicyNormalize_setm_local_policies[sv_19]
-			rm_17 = st_18
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "prefer_mesh", ""
+	} else if fari_PlacementPolicyNormalize_has_mesh_policies(l_selected_5) {
+		if fariRuling != "" {
+			return PlacementPolicyResolveResult{}, errors.New("duplicate ruling")
 		}
-		if rm_17 {
-			md_16 = true
-			if fariRuling != "" {
-				return PlacementPolicyResolveResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "local_only", ""
-		}
-	}
-	if !md_16 {
-		rm_21 := true
-		if rm_21 {
-			sv_23, se_24 := fari_PlacementPolicyNormalize_decodeText(mc_15)
-			if se_24 != nil {
-				return PlacementPolicyResolveResult{}, se_24
-			}
-			_, st_22 := fari_PlacementPolicyNormalize_setm_prefer_mesh_policies[sv_23]
-			rm_21 = st_22
-		}
-		if rm_21 {
-			md_16 = true
-			if fariRuling != "" {
-				return PlacementPolicyResolveResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "prefer_mesh", ""
-		}
-	}
-	if !md_16 {
-		rm_25 := true
-		if rm_25 {
-			sv_27, se_28 := fari_PlacementPolicyNormalize_decodeText(mc_15)
-			if se_28 != nil {
-				return PlacementPolicyResolveResult{}, se_28
-			}
-			_, st_26 := fari_PlacementPolicyNormalize_setm_mesh_policies[sv_27]
-			rm_25 = st_26
-		}
-		if rm_25 {
-			md_16 = true
-			if fariRuling != "" {
-				return PlacementPolicyResolveResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "mesh_only", ""
-		}
-	}
-	if !md_16 {
-		md_16 = true
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "mesh_only", ""
+	} else {
 		if fariRuling != "" {
 			return PlacementPolicyResolveResult{}, errors.New("duplicate ruling")
 		}
 		fariRuling, fariRulingVal, fariRulingReason = "grant", "auto_resource", ""
 	}
-	_ = md_16
-	result := PlacementPolicyResolveResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return PlacementPolicyResolveResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
@@ -262,42 +132,30 @@ func (PlacementPolicyResolveResult) SourceSHA256() string {
 	return "6cf7cda948d6c869a909486539ae8cd8632a117038dd1aa6b0ea3582ec181bb7"
 }
 
-var fari_PlacementPolicyNormalize_setm_local_policies = map[string]struct{}{"local": {}, "local_only": {}}
-
-var fari_PlacementPolicyNormalize_setm_prefer_mesh_policies = map[string]struct{}{"prefer_mesh": {}}
-
-var fari_PlacementPolicyNormalize_setm_mesh_policies = map[string]struct{}{"mesh": {}, "mesh_only": {}}
-
-func fari_PlacementPolicyNormalize_encodeText(s string) ([]uint16, error) {
-	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+func fari_PlacementPolicyNormalize_has_local_policies(s string) bool {
+	switch s {
+	case "local", "local_only":
+		return true
 	}
-	out := make([]uint16, 0, 2*len(s))
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
-		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
-	}
-	return out, nil
+	return false
 }
 
-func fari_PlacementPolicyNormalize_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
+func fari_PlacementPolicyNormalize_has_mesh_policies(s string) bool {
+	switch s {
+	case "mesh", "mesh_only":
+		return true
 	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
+	return false
+}
+
+func fari_PlacementPolicyNormalize_validateText(s string) error {
+	if len(s) > 65536 {
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	return string(b), nil
+	for i := 0; i < len(s); i++ {
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
+		}
+	}
+	return nil
 }

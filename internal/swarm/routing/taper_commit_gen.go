@@ -3,10 +3,7 @@
 
 package routing
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type DecideTaperBlockedInput struct {
 	Generation       uint64
@@ -36,115 +33,35 @@ type DecideTaperBlockedResult struct {
 
 // DecideTaperBlocked evaluates a Fari 2 program locally.
 func DecideTaperBlocked(in DecideTaperBlockedInput) (DecideTaperBlockedResult, error) {
-	in_generation_1 := fari_DecideTaperBlocked_encodeUint64(in.Generation)
-	_ = in_generation_1
-	in_anneal_blocked_gen_2 := fari_DecideTaperBlocked_encodeUint64(in.AnnealBlockedGen)
-	_ = in_anneal_blocked_gen_2
-	in_explicit_pin_3 := []uint16{0}
-	if in.ExplicitPin {
-		in_explicit_pin_3 = []uint16{1}
-	}
-	_ = in_explicit_pin_3
-	in_allow_spill_4 := []uint16{0}
-	if in.AllowSpill {
-		in_allow_spill_4 = []uint16{1}
-	}
-	_ = in_allow_spill_4
 	var route0 string
 	var last []uint16
-	mc_5 := in_generation_1
-	_ = mc_5
-	mc_6 := in_anneal_blocked_gen_2
-	_ = mc_6
-	mc_7 := in_explicit_pin_3
-	_ = mc_7
-	mc_8 := in_allow_spill_4
-	_ = mc_8
-	md_9 := false
-	var l_blocked_10 []uint16
-	if !md_9 {
-		rm_11 := true
-		if rm_11 {
-			nu_13, ne_14 := fari_DecideTaperBlocked_decodeUint64(mc_5)
-			if ne_14 != nil {
-				return DecideTaperBlockedResult{}, ne_14
-			}
-			cmp_12 := nu_13 >= uint64(2)
-			rm_11 = cmp_12
-		}
-		if rm_11 {
-			md_9 = true
-			l_blocked_10 = []uint16{1}
-		}
+	var l_blocked_1 bool
+	if in.Generation >= uint64(2) {
+		l_blocked_1 = true
+	} else if in.Generation <= in.AnnealBlockedGen && in.AnnealBlockedGen > uint64(0) {
+		l_blocked_1 = true
+	} else if in.ExplicitPin == true && in.AllowSpill == false {
+		l_blocked_1 = true
+	} else {
+		l_blocked_1 = false
 	}
-	if !md_9 {
-		rm_15 := true
-		if rm_15 {
-			nu_17, ne_18 := fari_DecideTaperBlocked_decodeUint64(mc_5)
-			if ne_18 != nil {
-				return DecideTaperBlockedResult{}, ne_18
-			}
-			nu_19, ne_20 := fari_DecideTaperBlocked_decodeUint64(in_anneal_blocked_gen_2)
-			if ne_20 != nil {
-				return DecideTaperBlockedResult{}, ne_20
-			}
-			cmp_16 := nu_17 <= nu_19
-			rm_15 = cmp_16
-		}
-		if rm_15 {
-			nu_22, ne_23 := fari_DecideTaperBlocked_decodeUint64(mc_6)
-			if ne_23 != nil {
-				return DecideTaperBlockedResult{}, ne_23
-			}
-			cmp_21 := nu_22 > uint64(0)
-			rm_15 = cmp_21
-		}
-		if rm_15 {
-			md_9 = true
-			l_blocked_10 = []uint16{1}
-		}
-	}
-	if !md_9 {
-		rm_24 := true
-		if rm_24 {
-			cmp_25 := slices.Equal(mc_7, []uint16{1})
-			rm_24 = cmp_25
-		}
-		if rm_24 {
-			cmp_26 := slices.Equal(mc_8, []uint16{0})
-			rm_24 = cmp_26
-		}
-		if rm_24 {
-			md_9 = true
-			l_blocked_10 = []uint16{1}
-		}
-	}
-	if !md_9 {
-		md_9 = true
-		l_blocked_10 = []uint16{0}
-	}
-	_ = md_9
-	_ = l_blocked_10
-	w_answer_27 := l_blocked_10
-	_ = w_answer_27
-	if len(w_answer_27) == 0 {
-		return DecideTaperBlockedResult{}, errors.New("line 14: answer: empty utterance")
-	}
-	last = w_answer_27
+	_ = l_blocked_1
+	w_answer_2 := l_blocked_1
+	_ = w_answer_2
+	last = fari_DecideTaperBlocked_encodeBool(w_answer_2)
 	if route0 != "" {
 		return DecideTaperBlockedResult{}, errors.New("line 15: duplicate route /blocked")
 	}
-	rb_28, re_29 := fari_DecideTaperBlocked_decodeBool(w_answer_27)
-	if re_29 != nil {
-		return DecideTaperBlockedResult{}, errors.New("line 15: expected boolean at /blocked")
-	}
-	if rb_28 {
+	if w_answer_2 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := DecideTaperBlockedResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := DecideTaperBlockedResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/blocked"] = route0
 		result.Blocked = route0 == "true"
 	}
@@ -186,133 +103,40 @@ type DecideTaperCommitResult struct {
 
 // DecideTaperCommit evaluates a Fari 2 program locally.
 func DecideTaperCommit(in DecideTaperCommitInput) (DecideTaperCommitResult, error) {
-	in_action_1, ie_2 := fari_DecideTaperBlocked_encodeText(in.Action)
-	if ie_2 != nil {
-		return DecideTaperCommitResult{}, errors.New("input action: " + ie_2.Error())
+	if ie_3 := fari_DecideTaperBlocked_validateText(in.Action); ie_3 != nil {
+		return DecideTaperCommitResult{}, errors.New("input action: " + ie_3.Error())
 	}
-	_ = in_action_1
-	in_generation_3 := fari_DecideTaperBlocked_encodeUint64(in.Generation)
-	_ = in_generation_3
-	in_anneal_blocked_gen_4 := fari_DecideTaperBlocked_encodeUint64(in.AnnealBlockedGen)
-	_ = in_anneal_blocked_gen_4
-	in_explicit_pin_5 := []uint16{0}
-	if in.ExplicitPin {
-		in_explicit_pin_5 = []uint16{1}
-	}
-	_ = in_explicit_pin_5
-	in_allow_spill_6 := []uint16{0}
-	if in.AllowSpill {
-		in_allow_spill_6 = []uint16{1}
-	}
-	_ = in_allow_spill_6
 	var route0 string
 	var last []uint16
-	mc_7 := in_action_1
-	_ = mc_7
-	mc_8 := in_generation_3
-	_ = mc_8
-	mc_9 := in_anneal_blocked_gen_4
-	_ = mc_9
-	mc_10 := in_explicit_pin_5
-	_ = mc_10
-	mc_11 := in_allow_spill_6
-	_ = mc_11
-	md_12 := false
-	var l_allowed_13 []uint16
-	if !md_12 {
-		rm_14 := true
-		if rm_14 {
-			cmp_15 := slices.Equal(mc_10, []uint16{1})
-			rm_14 = cmp_15
-		}
-		if rm_14 {
-			cmp_16 := slices.Equal(mc_11, []uint16{0})
-			rm_14 = cmp_16
-		}
-		if rm_14 {
-			md_12 = true
-			l_allowed_13 = []uint16{0}
-		}
+	var l_allowed_4 bool
+	if in.ExplicitPin == true && in.AllowSpill == false {
+		l_allowed_4 = false
+	} else if in.Action == "escalate" {
+		l_allowed_4 = true
+	} else if in.Generation >= uint64(2) {
+		l_allowed_4 = false
+	} else if in.Generation <= in.AnnealBlockedGen && in.AnnealBlockedGen > uint64(0) {
+		l_allowed_4 = false
+	} else {
+		l_allowed_4 = true
 	}
-	if !md_12 {
-		rm_17 := true
-		if rm_17 {
-			cmp_18 := slices.Equal(mc_7, []uint16{6, 5, 7, 3, 6, 3, 6, 1, 6, 12, 6, 1, 7, 4, 6, 5})
-			rm_17 = cmp_18
-		}
-		if rm_17 {
-			md_12 = true
-			l_allowed_13 = []uint16{1}
-		}
-	}
-	if !md_12 {
-		rm_19 := true
-		if rm_19 {
-			nu_21, ne_22 := fari_DecideTaperBlocked_decodeUint64(mc_8)
-			if ne_22 != nil {
-				return DecideTaperCommitResult{}, ne_22
-			}
-			cmp_20 := nu_21 >= uint64(2)
-			rm_19 = cmp_20
-		}
-		if rm_19 {
-			md_12 = true
-			l_allowed_13 = []uint16{0}
-		}
-	}
-	if !md_12 {
-		rm_23 := true
-		if rm_23 {
-			nu_25, ne_26 := fari_DecideTaperBlocked_decodeUint64(mc_8)
-			if ne_26 != nil {
-				return DecideTaperCommitResult{}, ne_26
-			}
-			nu_27, ne_28 := fari_DecideTaperBlocked_decodeUint64(in_anneal_blocked_gen_4)
-			if ne_28 != nil {
-				return DecideTaperCommitResult{}, ne_28
-			}
-			cmp_24 := nu_25 <= nu_27
-			rm_23 = cmp_24
-		}
-		if rm_23 {
-			nu_30, ne_31 := fari_DecideTaperBlocked_decodeUint64(mc_9)
-			if ne_31 != nil {
-				return DecideTaperCommitResult{}, ne_31
-			}
-			cmp_29 := nu_30 > uint64(0)
-			rm_23 = cmp_29
-		}
-		if rm_23 {
-			md_12 = true
-			l_allowed_13 = []uint16{0}
-		}
-	}
-	if !md_12 {
-		md_12 = true
-		l_allowed_13 = []uint16{1}
-	}
-	_ = md_12
-	_ = l_allowed_13
-	w_answer_32 := l_allowed_13
-	_ = w_answer_32
-	if len(w_answer_32) == 0 {
-		return DecideTaperCommitResult{}, errors.New("line 32: answer: empty utterance")
-	}
-	last = w_answer_32
+	_ = l_allowed_4
+	w_answer_5 := l_allowed_4
+	_ = w_answer_5
+	last = fari_DecideTaperBlocked_encodeBool(w_answer_5)
 	if route0 != "" {
 		return DecideTaperCommitResult{}, errors.New("line 33: duplicate route /allowed")
 	}
-	rb_33, re_34 := fari_DecideTaperBlocked_decodeBool(w_answer_32)
-	if re_34 != nil {
-		return DecideTaperCommitResult{}, errors.New("line 33: expected boolean at /allowed")
-	}
-	if rb_33 {
+	if w_answer_5 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := DecideTaperCommitResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := DecideTaperCommitResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/allowed"] = route0
 		result.Allowed = route0 == "true"
 	}
@@ -324,52 +148,21 @@ func (DecideTaperCommitResult) SourceSHA256() string {
 	return "6d4f31d360ffad6354435969f37aa4095e4202808afa9ced804a31adb3280312"
 }
 
-func fari_DecideTaperBlocked_encodeUint64(n uint64) []uint16 {
-	if n == 0 {
-		return []uint16{0}
-	}
-	var buf [16]uint16
-	i := 16
-	for n > 0 {
-		i--
-		buf[i] = uint16(n & 15)
-		n >>= 4
-	}
-	return append([]uint16(nil), buf[i:]...)
-}
-
-func fari_DecideTaperBlocked_decodeUint64(w []uint16) (uint64, error) {
-	if len(w) == 0 || len(w) > 16 || (len(w) > 1 && w[0] == 0) {
-		return 0, errors.New("expected canonical unsigned integer")
-	}
-	var n uint64
-	for _, s := range w {
-		if s > 15 {
-			return 0, errors.New("expected canonical unsigned integer")
-		}
-		n = n<<4 | uint64(s)
-	}
-	return n, nil
-}
-
-func fari_DecideTaperBlocked_encodeText(s string) ([]uint16, error) {
+func fari_DecideTaperBlocked_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
+	return nil
 }
 
-func fari_DecideTaperBlocked_decodeBool(w []uint16) (bool, error) {
-	if len(w) != 1 || w[0] > 1 {
-		return false, errors.New("expected boolean")
+func fari_DecideTaperBlocked_encodeBool(b bool) []uint16 {
+	if b {
+		return []uint16{1}
 	}
-	return w[0] == 1, nil
+	return []uint16{0}
 }

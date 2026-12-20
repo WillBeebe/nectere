@@ -3,10 +3,7 @@
 
 package runtime
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type DecideClosedPermissionPolicyInput struct {
 	Policy string
@@ -20,99 +17,39 @@ func DefaultDecideClosedPermissionPolicyInput() DecideClosedPermissionPolicyInpu
 
 // DecideClosedPermissionPolicy evaluates a Fari 2 program locally.
 func DecideClosedPermissionPolicy(in DecideClosedPermissionPolicyInput) (string, error) {
-	in_policy_1, ie_2 := fari_DecideClosedPermissionPolicy_encodeText(in.Policy)
-	if ie_2 != nil {
-		return "", errors.New("input policy: " + ie_2.Error())
+	if ie_1 := fari_DecideClosedPermissionPolicy_validateText(in.Policy); ie_1 != nil {
+		return "", errors.New("input policy: " + ie_1.Error())
 	}
-	_ = in_policy_1
-	mc_3 := in_policy_1
-	_ = mc_3
-	md_4 := false
-	var l_res_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			cmp_7 := slices.Equal(mc_3, []uint16{7, 9, 6, 15, 6, 12, 6, 15})
-			rm_6 = cmp_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_res_5 = []uint16{7, 9, 6, 15, 6, 12, 6, 15}
-		}
+	var l_res_2 string
+	if in.Policy == "yolo" {
+		l_res_2 = "yolo"
+	} else if in.Policy == "bounded_research" {
+		l_res_2 = "bounded_research"
+	} else if in.Policy == "strict" {
+		l_res_2 = "strict"
+	} else {
+		l_res_2 = "other"
 	}
-	if !md_4 {
-		rm_8 := true
-		if rm_8 {
-			cmp_9 := slices.Equal(mc_3, []uint16{6, 2, 6, 15, 7, 5, 6, 14, 6, 4, 6, 5, 6, 4, 5, 15, 7, 2, 6, 5, 7, 3, 6, 5, 6, 1, 7, 2, 6, 3, 6, 8})
-			rm_8 = cmp_9
-		}
-		if rm_8 {
-			md_4 = true
-			l_res_5 = []uint16{6, 2, 6, 15, 7, 5, 6, 14, 6, 4, 6, 5, 6, 4, 5, 15, 7, 2, 6, 5, 7, 3, 6, 5, 6, 1, 7, 2, 6, 3, 6, 8}
-		}
-	}
-	if !md_4 {
-		rm_10 := true
-		if rm_10 {
-			cmp_11 := slices.Equal(mc_3, []uint16{7, 3, 7, 4, 7, 2, 6, 9, 6, 3, 7, 4})
-			rm_10 = cmp_11
-		}
-		if rm_10 {
-			md_4 = true
-			l_res_5 = []uint16{7, 3, 7, 4, 7, 2, 6, 9, 6, 3, 7, 4}
-		}
-	}
-	if !md_4 {
-		md_4 = true
-		l_res_5 = []uint16{6, 15, 7, 4, 6, 8, 6, 5, 7, 2}
-	}
-	_ = md_4
-	_ = l_res_5
-	w_choice_12 := l_res_5
-	_ = w_choice_12
-	if len(w_choice_12) == 0 {
+	_ = l_res_2
+	if len(l_res_2) == 0 {
 		return "", errors.New("line 14: choice: empty utterance")
 	}
-	if len(w_choice_12) == 0 {
+	w_choice_3 := l_res_2
+	_ = w_choice_3
+	if len(w_choice_3) == 0 {
 		return "", errors.New("line 15: serve requires nonempty payload at /policy")
 	}
-	rt_13, re_14 := fari_DecideClosedPermissionPolicy_decodeText(w_choice_12)
-	if re_14 != nil {
-		return "", errors.New("line 15: expected printable ASCII at /policy")
-	}
-	return rt_13, nil
+	return w_choice_3, nil
 }
 
-func fari_DecideClosedPermissionPolicy_encodeText(s string) ([]uint16, error) {
+func fari_DecideClosedPermissionPolicy_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
-}
-
-func fari_DecideClosedPermissionPolicy_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
-	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
+	return nil
 }

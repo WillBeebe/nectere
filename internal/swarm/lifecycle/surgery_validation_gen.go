@@ -3,10 +3,7 @@
 
 package lifecycle
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type DecideSurgeryEditableInput struct {
 	Status string
@@ -30,58 +27,34 @@ type DecideSurgeryEditableResult struct {
 
 // DecideSurgeryEditable evaluates a Fari 2 program locally.
 func DecideSurgeryEditable(in DecideSurgeryEditableInput) (DecideSurgeryEditableResult, error) {
-	in_status_1, ie_2 := fari_DecideSurgeryEditable_encodeText(in.Status)
-	if ie_2 != nil {
-		return DecideSurgeryEditableResult{}, errors.New("input status: " + ie_2.Error())
+	if ie_1 := fari_DecideSurgeryEditable_validateText(in.Status); ie_1 != nil {
+		return DecideSurgeryEditableResult{}, errors.New("input status: " + ie_1.Error())
 	}
-	_ = in_status_1
 	var route0 string
 	var last []uint16
-	mc_3 := in_status_1
-	_ = mc_3
-	md_4 := false
-	var l_allowed_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			sv_8, se_9 := fari_DecideSurgeryEditable_decodeText(mc_3)
-			if se_9 != nil {
-				return DecideSurgeryEditableResult{}, se_9
-			}
-			_, st_7 := fari_DecideSurgeryEditable_d0_setm_editable_statuses[sv_8]
-			rm_6 = st_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_allowed_5 = []uint16{1}
-		}
+	var l_allowed_2 bool
+	if fari_DecideSurgeryEditable_d0_has_editable_statuses(in.Status) {
+		l_allowed_2 = true
+	} else {
+		l_allowed_2 = false
 	}
-	if !md_4 {
-		md_4 = true
-		l_allowed_5 = []uint16{0}
-	}
-	_ = md_4
-	_ = l_allowed_5
-	w_answer_10 := l_allowed_5
-	_ = w_answer_10
-	if len(w_answer_10) == 0 {
-		return DecideSurgeryEditableResult{}, errors.New("line 10: answer: empty utterance")
-	}
-	last = w_answer_10
+	_ = l_allowed_2
+	w_answer_3 := l_allowed_2
+	_ = w_answer_3
+	last = fari_DecideSurgeryEditable_encodeBool(w_answer_3)
 	if route0 != "" {
 		return DecideSurgeryEditableResult{}, errors.New("line 11: duplicate route /allowed")
 	}
-	rb_11, re_12 := fari_DecideSurgeryEditable_decodeBool(w_answer_10)
-	if re_12 != nil {
-		return DecideSurgeryEditableResult{}, errors.New("line 11: expected boolean at /allowed")
-	}
-	if rb_11 {
+	if w_answer_3 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := DecideSurgeryEditableResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := DecideSurgeryEditableResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/allowed"] = route0
 		result.Allowed = route0 == "true"
 	}
@@ -119,80 +92,37 @@ type DecideSurgeryActorResult struct {
 
 // DecideSurgeryActor evaluates a Fari 2 program locally.
 func DecideSurgeryActor(in DecideSurgeryActorInput) (DecideSurgeryActorResult, error) {
-	in_present_1 := []uint16{0}
-	if in.Present {
-		in_present_1 = []uint16{1}
+	if ie_4 := fari_DecideSurgeryEditable_validateText(in.State); ie_4 != nil {
+		return DecideSurgeryActorResult{}, errors.New("input state: " + ie_4.Error())
 	}
-	_ = in_present_1
-	in_state_2, ie_3 := fari_DecideSurgeryEditable_encodeText(in.State)
-	if ie_3 != nil {
-		return DecideSurgeryActorResult{}, errors.New("input state: " + ie_3.Error())
-	}
-	_ = in_state_2
-	in_role_4, ie_5 := fari_DecideSurgeryEditable_encodeText(in.Role)
-	if ie_5 != nil {
+	if ie_5 := fari_DecideSurgeryEditable_validateText(in.Role); ie_5 != nil {
 		return DecideSurgeryActorResult{}, errors.New("input role: " + ie_5.Error())
 	}
-	_ = in_role_4
 	var route0 string
 	var last []uint16
-	mc_6 := in_present_1
-	_ = mc_6
-	mc_7 := in_state_2
-	_ = mc_7
-	mc_8 := in_role_4
-	_ = mc_8
-	md_9 := false
-	var l_allowed_10 []uint16
-	if !md_9 {
-		rm_11 := true
-		if rm_11 {
-			cmp_12 := slices.Equal(mc_6, []uint16{1})
-			rm_11 = cmp_12
-		}
-		if rm_11 {
-			cmp_13 := !slices.Equal(mc_7, []uint16{6, 11, 6, 9, 6, 12, 6, 12, 6, 5, 6, 4})
-			rm_11 = cmp_13
-		}
-		if rm_11 {
-			sv_15, se_16 := fari_DecideSurgeryEditable_decodeText(mc_8)
-			if se_16 != nil {
-				return DecideSurgeryActorResult{}, se_16
-			}
-			_, st_14 := fari_DecideSurgeryEditable_d1_setm_surgery_roles[sv_15]
-			rm_11 = st_14
-		}
-		if rm_11 {
-			md_9 = true
-			l_allowed_10 = []uint16{1}
-		}
+	var l_allowed_6 bool
+	if in.Present == true && in.State != "killed" && fari_DecideSurgeryEditable_d1_has_surgery_roles(in.Role) {
+		l_allowed_6 = true
+	} else {
+		l_allowed_6 = false
 	}
-	if !md_9 {
-		md_9 = true
-		l_allowed_10 = []uint16{0}
-	}
-	_ = md_9
-	_ = l_allowed_10
-	w_answer_17 := l_allowed_10
-	_ = w_answer_17
-	if len(w_answer_17) == 0 {
-		return DecideSurgeryActorResult{}, errors.New("line 23: answer: empty utterance")
-	}
-	last = w_answer_17
+	_ = l_allowed_6
+	w_answer_7 := l_allowed_6
+	_ = w_answer_7
+	last = fari_DecideSurgeryEditable_encodeBool(w_answer_7)
 	if route0 != "" {
 		return DecideSurgeryActorResult{}, errors.New("line 24: duplicate route /allowed")
 	}
-	rb_18, re_19 := fari_DecideSurgeryEditable_decodeBool(w_answer_17)
-	if re_19 != nil {
-		return DecideSurgeryActorResult{}, errors.New("line 24: expected boolean at /allowed")
-	}
-	if rb_18 {
+	if w_answer_7 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := DecideSurgeryActorResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := DecideSurgeryActorResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/allowed"] = route0
 		result.Allowed = route0 == "true"
 	}
@@ -204,47 +134,37 @@ func (DecideSurgeryActorResult) SourceSHA256() string {
 	return "978736242a0b86bce79e47c2b134a5196c7f25ceb3f332b6bcdd774bba647743"
 }
 
-var fari_DecideSurgeryEditable_d0_setm_editable_statuses = map[string]struct{}{"unclaimed": {}, "waiting_deps": {}, "waiting_gate": {}, "waiting_paths": {}, "waiting_hold": {}}
+func fari_DecideSurgeryEditable_d0_has_editable_statuses(s string) bool {
+	switch s {
+	case "unclaimed", "waiting_deps", "waiting_gate", "waiting_paths", "waiting_hold":
+		return true
+	}
+	return false
+}
 
-var fari_DecideSurgeryEditable_d1_setm_surgery_roles = map[string]struct{}{"coordinator": {}, "planner": {}}
+func fari_DecideSurgeryEditable_d1_has_surgery_roles(s string) bool {
+	switch s {
+	case "coordinator", "planner":
+		return true
+	}
+	return false
+}
 
-func fari_DecideSurgeryEditable_encodeText(s string) ([]uint16, error) {
+func fari_DecideSurgeryEditable_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
+	return nil
 }
 
-func fari_DecideSurgeryEditable_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
+func fari_DecideSurgeryEditable_encodeBool(b bool) []uint16 {
+	if b {
+		return []uint16{1}
 	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
-}
-
-func fari_DecideSurgeryEditable_decodeBool(w []uint16) (bool, error) {
-	if len(w) != 1 || w[0] > 1 {
-		return false, errors.New("expected boolean")
-	}
-	return w[0] == 1, nil
+	return []uint16{0}
 }

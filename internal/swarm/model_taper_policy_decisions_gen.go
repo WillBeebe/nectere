@@ -3,10 +3,7 @@
 
 package swarm
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type TaperPolicyNormalizeInput struct {
 	Raw string
@@ -29,99 +26,37 @@ type TaperPolicyNormalizeResult struct {
 
 // TaperPolicyNormalize evaluates a Fari 2 program locally.
 func TaperPolicyNormalize(in TaperPolicyNormalizeInput) (TaperPolicyNormalizeResult, error) {
-	in_raw_1, ie_2 := fari_TaperPolicyNormalize_encodeText(in.Raw)
-	if ie_2 != nil {
-		return TaperPolicyNormalizeResult{}, errors.New("input raw: " + ie_2.Error())
+	if ie_1 := fari_TaperPolicyNormalize_validateText(in.Raw); ie_1 != nil {
+		return TaperPolicyNormalizeResult{}, errors.New("input raw: " + ie_1.Error())
 	}
-	_ = in_raw_1
-	var last []uint16
 	var fariRuling, fariRulingVal, fariRulingReason string
-	mc_3 := in_raw_1
-	_ = mc_3
-	md_4 := false
-	if !md_4 {
-		rm_5 := true
-		if rm_5 {
-			sv_7, se_8 := fari_TaperPolicyNormalize_decodeText(mc_3)
-			if se_8 != nil {
-				return TaperPolicyNormalizeResult{}, se_8
-			}
-			_, st_6 := fari_TaperPolicyNormalize_setm_off_modes[sv_7]
-			rm_5 = st_6
+	if fari_TaperPolicyNormalize_has_off_modes(in.Raw) {
+		if fariRuling != "" {
+			return TaperPolicyNormalizeResult{}, errors.New("duplicate ruling")
 		}
-		if rm_5 {
-			md_4 = true
-			if fariRuling != "" {
-				return TaperPolicyNormalizeResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "off", ""
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "off", ""
+	} else if fari_TaperPolicyNormalize_has_shadow_modes(in.Raw) {
+		if fariRuling != "" {
+			return TaperPolicyNormalizeResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_4 {
-		rm_9 := true
-		if rm_9 {
-			sv_11, se_12 := fari_TaperPolicyNormalize_decodeText(mc_3)
-			if se_12 != nil {
-				return TaperPolicyNormalizeResult{}, se_12
-			}
-			_, st_10 := fari_TaperPolicyNormalize_setm_shadow_modes[sv_11]
-			rm_9 = st_10
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "shadow", ""
+	} else if in.Raw == "ab" {
+		if fariRuling != "" {
+			return TaperPolicyNormalizeResult{}, errors.New("duplicate ruling")
 		}
-		if rm_9 {
-			md_4 = true
-			if fariRuling != "" {
-				return TaperPolicyNormalizeResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "shadow", ""
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "ab", ""
+	} else if fari_TaperPolicyNormalize_has_active_modes(in.Raw) {
+		if fariRuling != "" {
+			return TaperPolicyNormalizeResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_4 {
-		rm_13 := true
-		if rm_13 {
-			sv_15, se_16 := fari_TaperPolicyNormalize_decodeText(mc_3)
-			if se_16 != nil {
-				return TaperPolicyNormalizeResult{}, se_16
-			}
-			_, st_14 := fari_TaperPolicyNormalize_setm_ab_modes[sv_15]
-			rm_13 = st_14
-		}
-		if rm_13 {
-			md_4 = true
-			if fariRuling != "" {
-				return TaperPolicyNormalizeResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "ab", ""
-		}
-	}
-	if !md_4 {
-		rm_17 := true
-		if rm_17 {
-			sv_19, se_20 := fari_TaperPolicyNormalize_decodeText(mc_3)
-			if se_20 != nil {
-				return TaperPolicyNormalizeResult{}, se_20
-			}
-			_, st_18 := fari_TaperPolicyNormalize_setm_active_modes[sv_19]
-			rm_17 = st_18
-		}
-		if rm_17 {
-			md_4 = true
-			if fariRuling != "" {
-				return TaperPolicyNormalizeResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "active", ""
-		}
-	}
-	if !md_4 {
-		md_4 = true
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "active", ""
+	} else {
 		if fariRuling != "" {
 			return TaperPolicyNormalizeResult{}, errors.New("duplicate ruling")
 		}
 		fariRuling, fariRulingVal, fariRulingReason = "grant", "", ""
 	}
-	_ = md_4
-	result := TaperPolicyNormalizeResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return TaperPolicyNormalizeResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
@@ -150,45 +85,22 @@ type TaperPolicyDefaultTreatmentPctResult struct {
 
 // TaperPolicyDefaultTreatmentPct evaluates a Fari 2 program locally.
 func TaperPolicyDefaultTreatmentPct(in TaperPolicyDefaultTreatmentPctInput) (TaperPolicyDefaultTreatmentPctResult, error) {
-	in_taper_mode_1, ie_2 := fari_TaperPolicyNormalize_encodeText(in.TaperMode)
-	if ie_2 != nil {
+	if ie_2 := fari_TaperPolicyNormalize_validateText(in.TaperMode); ie_2 != nil {
 		return TaperPolicyDefaultTreatmentPctResult{}, errors.New("input taper_mode: " + ie_2.Error())
 	}
-	_ = in_taper_mode_1
-	var last []uint16
 	var fariRuling, fariRulingVal, fariRulingReason string
-	mc_3 := in_taper_mode_1
-	_ = mc_3
-	md_4 := false
-	if !md_4 {
-		rm_5 := true
-		if rm_5 {
-			sv_7, se_8 := fari_TaperPolicyNormalize_decodeText(mc_3)
-			if se_8 != nil {
-				return TaperPolicyDefaultTreatmentPctResult{}, se_8
-			}
-			_, st_6 := fari_TaperPolicyNormalize_setm_active_modes[sv_7]
-			rm_5 = st_6
+	if fari_TaperPolicyNormalize_has_active_modes(in.TaperMode) {
+		if fariRuling != "" {
+			return TaperPolicyDefaultTreatmentPctResult{}, errors.New("duplicate ruling")
 		}
-		if rm_5 {
-			md_4 = true
-			if fariRuling != "" {
-				return TaperPolicyDefaultTreatmentPctResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "100", ""
-		}
-	}
-	if !md_4 {
-		md_4 = true
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "100", ""
+	} else {
 		if fariRuling != "" {
 			return TaperPolicyDefaultTreatmentPctResult{}, errors.New("duplicate ruling")
 		}
 		fariRuling, fariRulingVal, fariRulingReason = "grant", "50", ""
 	}
-	_ = md_4
-	result := TaperPolicyDefaultTreatmentPctResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return TaperPolicyDefaultTreatmentPctResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
@@ -196,44 +108,38 @@ func (TaperPolicyDefaultTreatmentPctResult) SourceSHA256() string {
 	return "af85bd45c968f62fa544d1ea0fd6de23f536f846f975ff7ffec4c2297edf90f1"
 }
 
-var fari_TaperPolicyNormalize_setm_off_modes = map[string]struct{}{"off": {}, "disabled": {}, "none": {}, "false": {}, "0": {}}
-
-var fari_TaperPolicyNormalize_setm_shadow_modes = map[string]struct{}{"shadow": {}, "dry_run": {}, "dry-run": {}, "observe": {}, "default": {}}
-
-var fari_TaperPolicyNormalize_setm_ab_modes = map[string]struct{}{"ab": {}}
-
-var fari_TaperPolicyNormalize_setm_active_modes = map[string]struct{}{"active": {}, "on": {}, "enabled": {}, "enable": {}, "live": {}, "enforce": {}, "true": {}, "1": {}}
-
-func fari_TaperPolicyNormalize_encodeText(s string) ([]uint16, error) {
-	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+func fari_TaperPolicyNormalize_has_off_modes(s string) bool {
+	switch s {
+	case "off", "disabled", "none", "false", "0":
+		return true
 	}
-	out := make([]uint16, 0, 2*len(s))
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
-		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
-	}
-	return out, nil
+	return false
 }
 
-func fari_TaperPolicyNormalize_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
+func fari_TaperPolicyNormalize_has_shadow_modes(s string) bool {
+	switch s {
+	case "shadow", "dry_run", "dry-run", "observe", "default":
+		return true
 	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
+	return false
+}
+
+func fari_TaperPolicyNormalize_has_active_modes(s string) bool {
+	switch s {
+	case "active", "on", "enabled", "enable", "live", "enforce", "true", "1":
+		return true
 	}
-	return string(b), nil
+	return false
+}
+
+func fari_TaperPolicyNormalize_validateText(s string) error {
+	if len(s) > 65536 {
+		return errors.New("string input exceeds 65536 ASCII bytes")
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
+		}
+	}
+	return nil
 }

@@ -3,10 +3,7 @@
 
 package activeconv
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type AdvisoryModeEmitsInput struct {
 	Rollout string
@@ -30,65 +27,36 @@ type AdvisoryModeEmitsResult struct {
 
 // AdvisoryModeEmits evaluates a Fari 2 program locally.
 func AdvisoryModeEmits(in AdvisoryModeEmitsInput) (AdvisoryModeEmitsResult, error) {
-	in_rollout_1, ie_2 := fari_AdvisoryModeEmits_encodeText(in.Rollout)
-	if ie_2 != nil {
-		return AdvisoryModeEmitsResult{}, errors.New("input rollout: " + ie_2.Error())
+	if ie_1 := fari_AdvisoryModeEmits_validateText(in.Rollout); ie_1 != nil {
+		return AdvisoryModeEmitsResult{}, errors.New("input rollout: " + ie_1.Error())
 	}
-	_ = in_rollout_1
 	var route0 string
 	var last []uint16
-	mc_3 := in_rollout_1
-	_ = mc_3
-	md_4 := false
-	var l_visible_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			cmp_7 := slices.Equal(mc_3, []uint16{6, 1, 6, 4, 7, 6, 6, 9, 7, 3, 6, 15, 7, 2, 7, 9})
-			rm_6 = cmp_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_visible_5 = []uint16{1}
-		}
+	var l_visible_2 bool
+	if in.Rollout == "advisory" {
+		l_visible_2 = true
+	} else if in.Rollout == "auto" {
+		l_visible_2 = true
+	} else {
+		l_visible_2 = false
 	}
-	if !md_4 {
-		rm_8 := true
-		if rm_8 {
-			cmp_9 := slices.Equal(mc_3, []uint16{6, 1, 7, 5, 7, 4, 6, 15})
-			rm_8 = cmp_9
-		}
-		if rm_8 {
-			md_4 = true
-			l_visible_5 = []uint16{1}
-		}
-	}
-	if !md_4 {
-		md_4 = true
-		l_visible_5 = []uint16{0}
-	}
-	_ = md_4
-	_ = l_visible_5
-	w_out_10 := l_visible_5
-	_ = w_out_10
-	if len(w_out_10) == 0 {
-		return AdvisoryModeEmitsResult{}, errors.New("line 10: out: empty utterance")
-	}
-	last = w_out_10
+	_ = l_visible_2
+	w_out_3 := l_visible_2
+	_ = w_out_3
+	last = fari_AdvisoryModeEmits_encodeBool(w_out_3)
 	if route0 != "" {
 		return AdvisoryModeEmitsResult{}, errors.New("line 11: duplicate route /visible")
 	}
-	rb_11, re_12 := fari_AdvisoryModeEmits_decodeBool(w_out_10)
-	if re_12 != nil {
-		return AdvisoryModeEmitsResult{}, errors.New("line 11: expected boolean at /visible")
-	}
-	if rb_11 {
+	if w_out_3 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := AdvisoryModeEmitsResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := AdvisoryModeEmitsResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/visible"] = route0
 		result.Visible = route0 == "true"
 	}
@@ -122,54 +90,34 @@ type AdvisoryModeAllowsAutoResult struct {
 
 // AdvisoryModeAllowsAuto evaluates a Fari 2 program locally.
 func AdvisoryModeAllowsAuto(in AdvisoryModeAllowsAutoInput) (AdvisoryModeAllowsAutoResult, error) {
-	in_rollout_1, ie_2 := fari_AdvisoryModeEmits_encodeText(in.Rollout)
-	if ie_2 != nil {
-		return AdvisoryModeAllowsAutoResult{}, errors.New("input rollout: " + ie_2.Error())
+	if ie_4 := fari_AdvisoryModeEmits_validateText(in.Rollout); ie_4 != nil {
+		return AdvisoryModeAllowsAutoResult{}, errors.New("input rollout: " + ie_4.Error())
 	}
-	_ = in_rollout_1
 	var route0 string
 	var last []uint16
-	mc_3 := in_rollout_1
-	_ = mc_3
-	md_4 := false
-	var l_allowed_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			cmp_7 := slices.Equal(mc_3, []uint16{6, 1, 7, 5, 7, 4, 6, 15})
-			rm_6 = cmp_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_allowed_5 = []uint16{1}
-		}
+	var l_allowed_5 bool
+	if in.Rollout == "auto" {
+		l_allowed_5 = true
+	} else {
+		l_allowed_5 = false
 	}
-	if !md_4 {
-		md_4 = true
-		l_allowed_5 = []uint16{0}
-	}
-	_ = md_4
 	_ = l_allowed_5
-	w_out_8 := l_allowed_5
-	_ = w_out_8
-	if len(w_out_8) == 0 {
-		return AdvisoryModeAllowsAutoResult{}, errors.New("line 20: out: empty utterance")
-	}
-	last = w_out_8
+	w_out_6 := l_allowed_5
+	_ = w_out_6
+	last = fari_AdvisoryModeEmits_encodeBool(w_out_6)
 	if route0 != "" {
 		return AdvisoryModeAllowsAutoResult{}, errors.New("line 21: duplicate route /allowed")
 	}
-	rb_9, re_10 := fari_AdvisoryModeEmits_decodeBool(w_out_8)
-	if re_10 != nil {
-		return AdvisoryModeAllowsAutoResult{}, errors.New("line 21: expected boolean at /allowed")
-	}
-	if rb_9 {
+	if w_out_6 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := AdvisoryModeAllowsAutoResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := AdvisoryModeAllowsAutoResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/allowed"] = route0
 		result.Allowed = route0 == "true"
 	}
@@ -181,24 +129,21 @@ func (AdvisoryModeAllowsAutoResult) SourceSHA256() string {
 	return "62a48c63c192bf9ad029451a0f8858c6114e5153237bfcf2985e6be24e845b8c"
 }
 
-func fari_AdvisoryModeEmits_encodeText(s string) ([]uint16, error) {
+func fari_AdvisoryModeEmits_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
+	return nil
 }
 
-func fari_AdvisoryModeEmits_decodeBool(w []uint16) (bool, error) {
-	if len(w) != 1 || w[0] > 1 {
-		return false, errors.New("expected boolean")
+func fari_AdvisoryModeEmits_encodeBool(b bool) []uint16 {
+	if b {
+		return []uint16{1}
 	}
-	return w[0] == 1, nil
+	return []uint16{0}
 }

@@ -5,7 +5,6 @@ package reviewpolicy
 
 import (
 	"errors"
-	"slices"
 	"strings"
 )
 
@@ -84,96 +83,9 @@ type ClassifyInfraTextResult struct {
 
 // ClassifyInfraText evaluates a Fari 2 program locally.
 func ClassifyInfraText(in ClassifyInfraTextInput) (ClassifyInfraTextResult, error) {
-	in_text_1, ie_2 := fari_ClassifyInfraText_encodeText(in.Text)
-	if ie_2 != nil {
-		return ClassifyInfraTextResult{}, errors.New("input text: " + ie_2.Error())
+	if ie_1 := fari_ClassifyInfraText_validateText(in.Text); ie_1 != nil {
+		return ClassifyInfraTextResult{}, errors.New("input text: " + ie_1.Error())
 	}
-	_ = in_text_1
-	in_is_failed_safely_3 := []uint16{0}
-	if in.IsFailedSafely {
-		in_is_failed_safely_3 = []uint16{1}
-	}
-	_ = in_is_failed_safely_3
-	in_prior_cred_4 := []uint16{0}
-	if in.PriorCred {
-		in_prior_cred_4 = []uint16{1}
-	}
-	_ = in_prior_cred_4
-	in_prior_to_direct_5 := []uint16{0}
-	if in.PriorToDirect {
-		in_prior_to_direct_5 = []uint16{1}
-	}
-	_ = in_prior_to_direct_5
-	in_prior_wfci_6 := []uint16{0}
-	if in.PriorWfci {
-		in_prior_wfci_6 = []uint16{1}
-	}
-	_ = in_prior_wfci_6
-	in_prior_wfci_cue_7 := []uint16{0}
-	if in.PriorWfciCue {
-		in_prior_wfci_cue_7 = []uint16{1}
-	}
-	_ = in_prior_wfci_cue_7
-	in_prior_timed_out_8 := []uint16{0}
-	if in.PriorTimedOut {
-		in_prior_timed_out_8 = []uint16{1}
-	}
-	_ = in_prior_timed_out_8
-	in_prior_test_excl_9 := []uint16{0}
-	if in.PriorTestExcl {
-		in_prior_test_excl_9 = []uint16{1}
-	}
-	_ = in_prior_test_excl_9
-	in_prior_cs_direct_10 := []uint16{0}
-	if in.PriorCsDirect {
-		in_prior_cs_direct_10 = []uint16{1}
-	}
-	_ = in_prior_cs_direct_10
-	in_prior_idx_soft_11 := []uint16{0}
-	if in.PriorIdxSoft {
-		in_prior_idx_soft_11 = []uint16{1}
-	}
-	_ = in_prior_idx_soft_11
-	in_prior_dgw_12 := []uint16{0}
-	if in.PriorDgw {
-		in_prior_dgw_12 = []uint16{1}
-	}
-	_ = in_prior_dgw_12
-	in_prior_dgw_cue_13 := []uint16{0}
-	if in.PriorDgwCue {
-		in_prior_dgw_cue_13 = []uint16{1}
-	}
-	_ = in_prior_dgw_cue_13
-	in_prior_rem_direct_14 := []uint16{0}
-	if in.PriorRemDirect {
-		in_prior_rem_direct_14 = []uint16{1}
-	}
-	_ = in_prior_rem_direct_14
-	in_prior_rv_15 := []uint16{0}
-	if in.PriorRv {
-		in_prior_rv_15 = []uint16{1}
-	}
-	_ = in_prior_rv_15
-	in_prior_rv_cue_16 := []uint16{0}
-	if in.PriorRvCue {
-		in_prior_rv_cue_16 = []uint16{1}
-	}
-	_ = in_prior_rv_cue_16
-	in_prior_rw_17 := []uint16{0}
-	if in.PriorRw {
-		in_prior_rw_17 = []uint16{1}
-	}
-	_ = in_prior_rw_17
-	in_prior_rw_cue_18 := []uint16{0}
-	if in.PriorRwCue {
-		in_prior_rw_cue_18 = []uint16{1}
-	}
-	_ = in_prior_rw_cue_18
-	in_prior_quota_19 := []uint16{0}
-	if in.PriorQuota {
-		in_prior_quota_19 = []uint16{1}
-	}
-	_ = in_prior_quota_19
 	var route0 string
 	var route1 string
 	var route2 string
@@ -195,1540 +107,2644 @@ func ClassifyInfraText(in ClassifyInfraTextInput) (ClassifyInfraTextResult, erro
 	var route18 string
 	var route19 string
 	var last []uint16
-	mc_20 := in_prior_cred_4
-	_ = mc_20
-	mc_21 := in_text_1
-	_ = mc_21
-	md_22 := false
-	var l_has_cred_23 []uint16
-	if !md_22 {
-		rm_24 := true
-		if rm_24 {
-			cmp_25 := slices.Equal(mc_20, []uint16{1})
-			rm_24 = cmp_25
-		}
-		if rm_24 {
-			md_22 = true
-			l_has_cred_23 = []uint16{1}
-		}
-	}
-	if !md_22 {
-		rm_26 := true
-		if rm_26 {
-			sv_28, se_29 := fari_ClassifyInfraText_decodeText(mc_21)
-			if se_29 != nil {
-				return ClassifyInfraTextResult{}, se_29
-			}
-			st_27 := false
-			for _, sm_30 := range fari_ClassifyInfraText_sets_cred_phrases {
-				if strings.Contains(sv_28, sm_30) {
-					st_27 = true
-					break
-				}
-			}
-			rm_26 = st_27
-		}
-		if rm_26 {
-			md_22 = true
-			l_has_cred_23 = []uint16{1}
-		}
-	}
-	if !md_22 {
-		md_22 = true
-		l_has_cred_23 = []uint16{0}
-	}
-	_ = md_22
-	_ = l_has_cred_23
-	mc_31 := in_prior_to_direct_5
-	_ = mc_31
-	mc_32 := in_text_1
-	_ = mc_32
-	md_33 := false
-	var l_has_to_direct_34 []uint16
-	if !md_33 {
-		rm_35 := true
-		if rm_35 {
-			cmp_36 := slices.Equal(mc_31, []uint16{1})
-			rm_35 = cmp_36
-		}
-		if rm_35 {
-			md_33 = true
-			l_has_to_direct_34 = []uint16{1}
-		}
-	}
-	if !md_33 {
-		rm_37 := true
-		if rm_37 {
-			sv_39, se_40 := fari_ClassifyInfraText_decodeText(mc_32)
-			if se_40 != nil {
-				return ClassifyInfraTextResult{}, se_40
-			}
-			st_38 := false
-			for _, sm_41 := range fari_ClassifyInfraText_sets_timeout_phrases {
-				if strings.Contains(sv_39, sm_41) {
-					st_38 = true
-					break
-				}
-			}
-			rm_37 = st_38
-		}
-		if rm_37 {
-			md_33 = true
-			l_has_to_direct_34 = []uint16{1}
-		}
-	}
-	if !md_33 {
-		md_33 = true
-		l_has_to_direct_34 = []uint16{0}
-	}
-	_ = md_33
-	_ = l_has_to_direct_34
-	mc_42 := in_prior_wfci_6
-	_ = mc_42
-	mc_43 := in_text_1
-	_ = mc_43
-	md_44 := false
-	var l_has_wfci_45 []uint16
-	if !md_44 {
-		rm_46 := true
-		if rm_46 {
-			cmp_47 := slices.Equal(mc_42, []uint16{1})
-			rm_46 = cmp_47
-		}
-		if rm_46 {
-			md_44 = true
-			l_has_wfci_45 = []uint16{1}
-		}
-	}
-	if !md_44 {
-		rm_48 := true
-		if rm_48 {
-			sv_50, se_51 := fari_ClassifyInfraText_decodeText(mc_43)
-			if se_51 != nil {
-				return ClassifyInfraTextResult{}, se_51
-			}
-			st_49 := false
-			for _, sm_52 := range fari_ClassifyInfraText_sets_wfci_marker {
-				if strings.Contains(sv_50, sm_52) {
-					st_49 = true
-					break
-				}
-			}
-			rm_48 = st_49
-		}
-		if rm_48 {
-			md_44 = true
-			l_has_wfci_45 = []uint16{1}
-		}
-	}
-	if !md_44 {
-		md_44 = true
-		l_has_wfci_45 = []uint16{0}
-	}
-	_ = md_44
-	_ = l_has_wfci_45
-	mc_53 := in_prior_wfci_cue_7
-	_ = mc_53
-	mc_54 := in_text_1
-	_ = mc_54
-	md_55 := false
-	var l_has_wfci_cue_56 []uint16
-	if !md_55 {
-		rm_57 := true
-		if rm_57 {
-			cmp_58 := slices.Equal(mc_53, []uint16{1})
-			rm_57 = cmp_58
-		}
-		if rm_57 {
-			md_55 = true
-			l_has_wfci_cue_56 = []uint16{1}
-		}
-	}
-	if !md_55 {
-		rm_59 := true
-		if rm_59 {
-			sv_61, se_62 := fari_ClassifyInfraText_decodeText(mc_54)
-			if se_62 != nil {
-				return ClassifyInfraTextResult{}, se_62
-			}
-			st_60 := false
-			for _, sm_63 := range fari_ClassifyInfraText_sets_wfci_cues {
-				if strings.Contains(sv_61, sm_63) {
-					st_60 = true
-					break
-				}
-			}
-			rm_59 = st_60
-		}
-		if rm_59 {
-			md_55 = true
-			l_has_wfci_cue_56 = []uint16{1}
-		}
-	}
-	if !md_55 {
-		md_55 = true
-		l_has_wfci_cue_56 = []uint16{0}
-	}
-	_ = md_55
-	_ = l_has_wfci_cue_56
-	mc_64 := in_prior_timed_out_8
-	_ = mc_64
-	mc_65 := in_is_failed_safely_3
-	_ = mc_65
-	mc_66 := in_text_1
-	_ = mc_66
-	md_67 := false
-	var l_has_timed_out_68 []uint16
-	if !md_67 {
-		rm_69 := true
-		if rm_69 {
-			cmp_70 := slices.Equal(mc_64, []uint16{1})
-			rm_69 = cmp_70
-		}
-		if rm_69 {
-			md_67 = true
-			l_has_timed_out_68 = []uint16{1}
-		}
-	}
-	if !md_67 {
-		rm_71 := true
-		if rm_71 {
-			cmp_72 := slices.Equal(mc_65, []uint16{1})
-			rm_71 = cmp_72
-		}
-		if rm_71 {
-			sv_74, se_75 := fari_ClassifyInfraText_decodeText(mc_66)
-			if se_75 != nil {
-				return ClassifyInfraTextResult{}, se_75
-			}
-			st_73 := false
-			for _, sm_76 := range fari_ClassifyInfraText_sets_timed_out_marker {
-				if strings.Contains(sv_74, sm_76) {
-					st_73 = true
-					break
-				}
-			}
-			rm_71 = st_73
-		}
-		if rm_71 {
-			md_67 = true
-			l_has_timed_out_68 = []uint16{1}
-		}
-	}
-	if !md_67 {
-		md_67 = true
-		l_has_timed_out_68 = []uint16{0}
-	}
-	_ = md_67
-	_ = l_has_timed_out_68
-	mc_77 := in_prior_test_excl_9
-	_ = mc_77
-	mc_78 := in_is_failed_safely_3
-	_ = mc_78
-	mc_79 := in_text_1
-	_ = mc_79
-	md_80 := false
-	var l_has_test_excl_81 []uint16
-	if !md_80 {
-		rm_82 := true
-		if rm_82 {
-			cmp_83 := slices.Equal(mc_77, []uint16{1})
-			rm_82 = cmp_83
-		}
-		if rm_82 {
-			md_80 = true
-			l_has_test_excl_81 = []uint16{1}
-		}
-	}
-	if !md_80 {
-		rm_84 := true
-		if rm_84 {
-			cmp_85 := slices.Equal(mc_78, []uint16{1})
-			rm_84 = cmp_85
-		}
-		if rm_84 {
-			sv_87, se_88 := fari_ClassifyInfraText_decodeText(mc_79)
-			if se_88 != nil {
-				return ClassifyInfraTextResult{}, se_88
-			}
-			st_86 := false
-			for _, sm_89 := range fari_ClassifyInfraText_sets_test_excl_phrases {
-				if strings.Contains(sv_87, sm_89) {
-					st_86 = true
-					break
-				}
-			}
-			rm_84 = st_86
-		}
-		if rm_84 {
-			md_80 = true
-			l_has_test_excl_81 = []uint16{1}
-		}
-	}
-	if !md_80 {
-		md_80 = true
-		l_has_test_excl_81 = []uint16{0}
-	}
-	_ = md_80
-	_ = l_has_test_excl_81
-	mc_90 := in_prior_cs_direct_10
-	_ = mc_90
-	mc_91 := in_text_1
-	_ = mc_91
-	md_92 := false
-	var l_has_cs_direct_93 []uint16
-	if !md_92 {
-		rm_94 := true
-		if rm_94 {
-			cmp_95 := slices.Equal(mc_90, []uint16{1})
-			rm_94 = cmp_95
-		}
-		if rm_94 {
-			md_92 = true
-			l_has_cs_direct_93 = []uint16{1}
-		}
-	}
-	if !md_92 {
-		rm_96 := true
-		if rm_96 {
-			sv_98, se_99 := fari_ClassifyInfraText_decodeText(mc_91)
-			if se_99 != nil {
-				return ClassifyInfraTextResult{}, se_99
-			}
-			st_97 := false
-			for _, sm_100 := range fari_ClassifyInfraText_sets_cs_direct_a {
-				if strings.Contains(sv_98, sm_100) {
-					st_97 = true
-					break
-				}
-			}
-			rm_96 = st_97
-		}
-		if rm_96 {
-			md_92 = true
-			l_has_cs_direct_93 = []uint16{1}
-		}
-	}
-	if !md_92 {
-		rm_101 := true
-		if rm_101 {
-			sv_103, se_104 := fari_ClassifyInfraText_decodeText(mc_91)
-			if se_104 != nil {
-				return ClassifyInfraTextResult{}, se_104
-			}
-			st_102 := false
-			for _, sm_105 := range fari_ClassifyInfraText_sets_cs_direct_b {
-				if strings.Contains(sv_103, sm_105) {
-					st_102 = true
-					break
-				}
-			}
-			rm_101 = st_102
-		}
-		if rm_101 {
-			md_92 = true
-			l_has_cs_direct_93 = []uint16{1}
-		}
-	}
-	if !md_92 {
-		md_92 = true
-		l_has_cs_direct_93 = []uint16{0}
-	}
-	_ = md_92
-	_ = l_has_cs_direct_93
-	mc_106 := in_prior_idx_soft_11
-	_ = mc_106
-	mc_107 := in_is_failed_safely_3
-	_ = mc_107
-	mc_108 := in_text_1
-	_ = mc_108
-	md_109 := false
-	var l_has_idx_soft_110 []uint16
-	if !md_109 {
-		rm_111 := true
-		if rm_111 {
-			cmp_112 := slices.Equal(mc_106, []uint16{1})
-			rm_111 = cmp_112
-		}
-		if rm_111 {
-			md_109 = true
-			l_has_idx_soft_110 = []uint16{1}
-		}
-	}
-	if !md_109 {
-		rm_113 := true
-		if rm_113 {
-			cmp_114 := slices.Equal(mc_107, []uint16{1})
-			rm_113 = cmp_114
-		}
-		if rm_113 {
-			sv_116, se_117 := fari_ClassifyInfraText_decodeText(mc_108)
-			if se_117 != nil {
-				return ClassifyInfraTextResult{}, se_117
-			}
-			st_115 := false
-			for _, sm_118 := range fari_ClassifyInfraText_sets_idx_lock_soft_phrases {
-				if strings.Contains(sv_116, sm_118) {
-					st_115 = true
-					break
-				}
-			}
-			rm_113 = st_115
-		}
-		if rm_113 {
-			md_109 = true
-			l_has_idx_soft_110 = []uint16{1}
-		}
-	}
-	if !md_109 {
-		md_109 = true
-		l_has_idx_soft_110 = []uint16{0}
-	}
-	_ = md_109
-	_ = l_has_idx_soft_110
-	mc_119 := in_prior_dgw_12
-	_ = mc_119
-	mc_120 := in_text_1
-	_ = mc_120
-	md_121 := false
-	var l_has_dgw_122 []uint16
-	if !md_121 {
-		rm_123 := true
-		if rm_123 {
-			cmp_124 := slices.Equal(mc_119, []uint16{1})
-			rm_123 = cmp_124
-		}
-		if rm_123 {
-			md_121 = true
-			l_has_dgw_122 = []uint16{1}
-		}
-	}
-	if !md_121 {
-		rm_125 := true
-		if rm_125 {
-			sv_127, se_128 := fari_ClassifyInfraText_decodeText(mc_120)
-			if se_128 != nil {
-				return ClassifyInfraTextResult{}, se_128
-			}
-			st_126 := false
-			for _, sm_129 := range fari_ClassifyInfraText_sets_dgw_marker {
-				if strings.Contains(sv_127, sm_129) {
-					st_126 = true
-					break
-				}
-			}
-			rm_125 = st_126
-		}
-		if rm_125 {
-			md_121 = true
-			l_has_dgw_122 = []uint16{1}
-		}
-	}
-	if !md_121 {
-		md_121 = true
-		l_has_dgw_122 = []uint16{0}
-	}
-	_ = md_121
-	_ = l_has_dgw_122
-	mc_130 := in_prior_dgw_cue_13
-	_ = mc_130
-	mc_131 := in_text_1
-	_ = mc_131
-	md_132 := false
-	var l_has_dgw_cue_133 []uint16
-	if !md_132 {
-		rm_134 := true
-		if rm_134 {
-			cmp_135 := slices.Equal(mc_130, []uint16{1})
-			rm_134 = cmp_135
-		}
-		if rm_134 {
-			md_132 = true
-			l_has_dgw_cue_133 = []uint16{1}
-		}
-	}
-	if !md_132 {
-		rm_136 := true
-		if rm_136 {
-			sv_138, se_139 := fari_ClassifyInfraText_decodeText(mc_131)
-			if se_139 != nil {
-				return ClassifyInfraTextResult{}, se_139
-			}
-			st_137 := false
-			for _, sm_140 := range fari_ClassifyInfraText_sets_dgw_cues {
-				if strings.Contains(sv_138, sm_140) {
-					st_137 = true
-					break
-				}
-			}
-			rm_136 = st_137
-		}
-		if rm_136 {
-			md_132 = true
-			l_has_dgw_cue_133 = []uint16{1}
-		}
-	}
-	if !md_132 {
-		md_132 = true
-		l_has_dgw_cue_133 = []uint16{0}
-	}
-	_ = md_132
-	_ = l_has_dgw_cue_133
-	mc_141 := in_prior_rem_direct_14
-	_ = mc_141
-	mc_142 := in_text_1
-	_ = mc_142
-	md_143 := false
-	var l_has_rem_direct_144 []uint16
-	if !md_143 {
-		rm_145 := true
-		if rm_145 {
-			cmp_146 := slices.Equal(mc_141, []uint16{1})
-			rm_145 = cmp_146
-		}
-		if rm_145 {
-			md_143 = true
-			l_has_rem_direct_144 = []uint16{1}
-		}
-	}
-	if !md_143 {
-		rm_147 := true
-		if rm_147 {
-			sv_149, se_150 := fari_ClassifyInfraText_decodeText(mc_142)
-			if se_150 != nil {
-				return ClassifyInfraTextResult{}, se_150
-			}
-			st_148 := false
-			for _, sm_151 := range fari_ClassifyInfraText_sets_rem_direct_phrases {
-				if strings.Contains(sv_149, sm_151) {
-					st_148 = true
-					break
-				}
-			}
-			rm_147 = st_148
-		}
-		if rm_147 {
-			md_143 = true
-			l_has_rem_direct_144 = []uint16{1}
-		}
-	}
-	if !md_143 {
-		md_143 = true
-		l_has_rem_direct_144 = []uint16{0}
-	}
-	_ = md_143
-	_ = l_has_rem_direct_144
-	mc_152 := in_prior_rv_15
-	_ = mc_152
-	mc_153 := in_text_1
-	_ = mc_153
-	md_154 := false
-	var l_has_rv_155 []uint16
-	if !md_154 {
-		rm_156 := true
-		if rm_156 {
-			cmp_157 := slices.Equal(mc_152, []uint16{1})
-			rm_156 = cmp_157
-		}
-		if rm_156 {
-			md_154 = true
-			l_has_rv_155 = []uint16{1}
-		}
-	}
-	if !md_154 {
-		rm_158 := true
-		if rm_158 {
-			sv_160, se_161 := fari_ClassifyInfraText_decodeText(mc_153)
-			if se_161 != nil {
-				return ClassifyInfraTextResult{}, se_161
-			}
-			st_159 := false
-			for _, sm_162 := range fari_ClassifyInfraText_sets_rv_marker {
-				if strings.Contains(sv_160, sm_162) {
-					st_159 = true
-					break
-				}
-			}
-			rm_158 = st_159
-		}
-		if rm_158 {
-			md_154 = true
-			l_has_rv_155 = []uint16{1}
-		}
-	}
-	if !md_154 {
-		md_154 = true
-		l_has_rv_155 = []uint16{0}
-	}
-	_ = md_154
-	_ = l_has_rv_155
-	mc_163 := in_prior_rv_cue_16
-	_ = mc_163
-	mc_164 := in_text_1
-	_ = mc_164
-	md_165 := false
-	var l_has_rv_cue_166 []uint16
-	if !md_165 {
-		rm_167 := true
-		if rm_167 {
-			cmp_168 := slices.Equal(mc_163, []uint16{1})
-			rm_167 = cmp_168
-		}
-		if rm_167 {
-			md_165 = true
-			l_has_rv_cue_166 = []uint16{1}
-		}
-	}
-	if !md_165 {
-		rm_169 := true
-		if rm_169 {
-			sv_171, se_172 := fari_ClassifyInfraText_decodeText(mc_164)
-			if se_172 != nil {
-				return ClassifyInfraTextResult{}, se_172
-			}
-			st_170 := false
-			for _, sm_173 := range fari_ClassifyInfraText_sets_rv_cues {
-				if strings.Contains(sv_171, sm_173) {
-					st_170 = true
-					break
-				}
-			}
-			rm_169 = st_170
-		}
-		if rm_169 {
-			md_165 = true
-			l_has_rv_cue_166 = []uint16{1}
-		}
-	}
-	if !md_165 {
-		md_165 = true
-		l_has_rv_cue_166 = []uint16{0}
-	}
-	_ = md_165
-	_ = l_has_rv_cue_166
-	mc_174 := in_prior_rw_17
-	_ = mc_174
-	mc_175 := in_is_failed_safely_3
-	_ = mc_175
-	mc_176 := in_text_1
-	_ = mc_176
-	md_177 := false
-	var l_has_rw_178 []uint16
-	if !md_177 {
-		rm_179 := true
-		if rm_179 {
-			cmp_180 := slices.Equal(mc_174, []uint16{1})
-			rm_179 = cmp_180
-		}
-		if rm_179 {
-			md_177 = true
-			l_has_rw_178 = []uint16{1}
-		}
-	}
-	if !md_177 {
-		rm_181 := true
-		if rm_181 {
-			cmp_182 := slices.Equal(mc_175, []uint16{1})
-			rm_181 = cmp_182
-		}
-		if rm_181 {
-			sv_184, se_185 := fari_ClassifyInfraText_decodeText(mc_176)
-			if se_185 != nil {
-				return ClassifyInfraTextResult{}, se_185
-			}
-			st_183 := false
-			for _, sm_186 := range fari_ClassifyInfraText_sets_rw_marker {
-				if strings.Contains(sv_184, sm_186) {
-					st_183 = true
-					break
-				}
-			}
-			rm_181 = st_183
-		}
-		if rm_181 {
-			md_177 = true
-			l_has_rw_178 = []uint16{1}
-		}
-	}
-	if !md_177 {
-		md_177 = true
-		l_has_rw_178 = []uint16{0}
-	}
-	_ = md_177
-	_ = l_has_rw_178
-	mc_187 := in_prior_rw_cue_18
-	_ = mc_187
-	mc_188 := in_is_failed_safely_3
-	_ = mc_188
-	mc_189 := in_text_1
-	_ = mc_189
-	md_190 := false
-	var l_has_rw_cue_191 []uint16
-	if !md_190 {
-		rm_192 := true
-		if rm_192 {
-			cmp_193 := slices.Equal(mc_187, []uint16{1})
-			rm_192 = cmp_193
-		}
-		if rm_192 {
-			md_190 = true
-			l_has_rw_cue_191 = []uint16{1}
-		}
-	}
-	if !md_190 {
-		rm_194 := true
-		if rm_194 {
-			cmp_195 := slices.Equal(mc_188, []uint16{1})
-			rm_194 = cmp_195
-		}
-		if rm_194 {
-			sv_197, se_198 := fari_ClassifyInfraText_decodeText(mc_189)
-			if se_198 != nil {
-				return ClassifyInfraTextResult{}, se_198
-			}
-			st_196 := false
-			for _, sm_199 := range fari_ClassifyInfraText_sets_rw_cues {
-				if strings.Contains(sv_197, sm_199) {
-					st_196 = true
-					break
-				}
-			}
-			rm_194 = st_196
-		}
-		if rm_194 {
-			md_190 = true
-			l_has_rw_cue_191 = []uint16{1}
-		}
-	}
-	if !md_190 {
-		md_190 = true
-		l_has_rw_cue_191 = []uint16{0}
-	}
-	_ = md_190
-	_ = l_has_rw_cue_191
-	mc_200 := in_prior_quota_19
-	_ = mc_200
-	mc_201 := in_text_1
-	_ = mc_201
-	md_202 := false
-	var l_has_quota_203 []uint16
-	if !md_202 {
-		rm_204 := true
-		if rm_204 {
-			cmp_205 := slices.Equal(mc_200, []uint16{1})
-			rm_204 = cmp_205
-		}
-		if rm_204 {
-			md_202 = true
-			l_has_quota_203 = []uint16{1}
-		}
-	}
-	if !md_202 {
-		rm_206 := true
-		if rm_206 {
-			sv_208, se_209 := fari_ClassifyInfraText_decodeText(mc_201)
-			if se_209 != nil {
-				return ClassifyInfraTextResult{}, se_209
-			}
-			st_207 := false
-			for _, sm_210 := range fari_ClassifyInfraText_sets_quota_phrases {
-				if strings.Contains(sv_208, sm_210) {
-					st_207 = true
-					break
-				}
-			}
-			rm_206 = st_207
-		}
-		if rm_206 {
-			md_202 = true
-			l_has_quota_203 = []uint16{1}
-		}
-	}
-	if !md_202 {
-		md_202 = true
-		l_has_quota_203 = []uint16{0}
-	}
-	_ = md_202
-	_ = l_has_quota_203
-	mc_211 := l_has_to_direct_34
-	_ = mc_211
-	mc_212 := in_is_failed_safely_3
-	_ = mc_212
-	mc_213 := l_has_wfci_45
-	_ = mc_213
-	mc_214 := l_has_wfci_cue_56
-	_ = mc_214
-	mc_215 := l_has_timed_out_68
-	_ = mc_215
-	mc_216 := l_has_test_excl_81
-	_ = mc_216
-	md_217 := false
-	var l_res_timeout_218 []uint16
-	if !md_217 {
-		rm_219 := true
-		if rm_219 {
-			cmp_220 := slices.Equal(mc_211, []uint16{1})
-			rm_219 = cmp_220
-		}
-		if rm_219 {
-			md_217 = true
-			l_res_timeout_218 = []uint16{1}
-		}
-	}
-	if !md_217 {
-		rm_221 := true
-		if rm_221 {
-			cmp_222 := slices.Equal(mc_212, []uint16{1})
-			rm_221 = cmp_222
-		}
-		if rm_221 {
-			cmp_223 := slices.Equal(mc_213, []uint16{1})
-			rm_221 = cmp_223
-		}
-		if rm_221 {
-			md_217 = true
-			l_res_timeout_218 = []uint16{1}
-		}
-	}
-	if !md_217 {
-		rm_224 := true
-		if rm_224 {
-			cmp_225 := slices.Equal(mc_213, []uint16{1})
-			rm_224 = cmp_225
-		}
-		if rm_224 {
-			cmp_226 := slices.Equal(mc_214, []uint16{1})
-			rm_224 = cmp_226
-		}
-		if rm_224 {
-			md_217 = true
-			l_res_timeout_218 = []uint16{1}
-		}
-	}
-	if !md_217 {
-		rm_227 := true
-		if rm_227 {
-			cmp_228 := slices.Equal(mc_212, []uint16{1})
-			rm_227 = cmp_228
-		}
-		if rm_227 {
-			cmp_229 := slices.Equal(mc_215, []uint16{1})
-			rm_227 = cmp_229
-		}
-		if rm_227 {
-			cmp_230 := slices.Equal(mc_216, []uint16{0})
-			rm_227 = cmp_230
-		}
-		if rm_227 {
-			md_217 = true
-			l_res_timeout_218 = []uint16{1}
-		}
-	}
-	if !md_217 {
-		md_217 = true
-		l_res_timeout_218 = []uint16{0}
-	}
-	_ = md_217
-	_ = l_res_timeout_218
-	mc_231 := l_has_cs_direct_93
-	_ = mc_231
-	mc_232 := in_is_failed_safely_3
-	_ = mc_232
-	mc_233 := l_has_idx_soft_110
-	_ = mc_233
-	mc_234 := l_has_dgw_122
-	_ = mc_234
-	mc_235 := l_has_dgw_cue_133
-	_ = mc_235
-	md_236 := false
-	var l_res_codesync_237 []uint16
-	if !md_236 {
-		rm_238 := true
-		if rm_238 {
-			cmp_239 := slices.Equal(mc_231, []uint16{1})
-			rm_238 = cmp_239
-		}
-		if rm_238 {
-			md_236 = true
-			l_res_codesync_237 = []uint16{1}
-		}
-	}
-	if !md_236 {
-		rm_240 := true
-		if rm_240 {
-			cmp_241 := slices.Equal(mc_232, []uint16{1})
-			rm_240 = cmp_241
-		}
-		if rm_240 {
-			cmp_242 := slices.Equal(mc_233, []uint16{1})
-			rm_240 = cmp_242
-		}
-		if rm_240 {
-			md_236 = true
-			l_res_codesync_237 = []uint16{1}
-		}
-	}
-	if !md_236 {
-		rm_243 := true
-		if rm_243 {
-			cmp_244 := slices.Equal(mc_234, []uint16{1})
-			rm_243 = cmp_244
-		}
-		if rm_243 {
-			cmp_245 := slices.Equal(mc_235, []uint16{1})
-			rm_243 = cmp_245
-		}
-		if rm_243 {
-			md_236 = true
-			l_res_codesync_237 = []uint16{1}
-		}
-	}
-	if !md_236 {
-		md_236 = true
-		l_res_codesync_237 = []uint16{0}
-	}
-	_ = md_236
-	_ = l_res_codesync_237
-	mc_246 := l_has_rem_direct_144
-	_ = mc_246
-	mc_247 := l_has_rv_155
-	_ = mc_247
-	mc_248 := l_has_rv_cue_166
-	_ = mc_248
-	mc_249 := in_is_failed_safely_3
-	_ = mc_249
-	mc_250 := l_has_rw_178
-	_ = mc_250
-	mc_251 := l_has_rw_cue_191
-	_ = mc_251
-	md_252 := false
-	var l_res_remote_253 []uint16
-	if !md_252 {
-		rm_254 := true
-		if rm_254 {
-			cmp_255 := slices.Equal(mc_246, []uint16{1})
-			rm_254 = cmp_255
-		}
-		if rm_254 {
-			md_252 = true
-			l_res_remote_253 = []uint16{1}
-		}
-	}
-	if !md_252 {
-		rm_256 := true
-		if rm_256 {
-			cmp_257 := slices.Equal(mc_247, []uint16{1})
-			rm_256 = cmp_257
-		}
-		if rm_256 {
-			cmp_258 := slices.Equal(mc_248, []uint16{1})
-			rm_256 = cmp_258
-		}
-		if rm_256 {
-			md_252 = true
-			l_res_remote_253 = []uint16{1}
-		}
-	}
-	if !md_252 {
-		rm_259 := true
-		if rm_259 {
-			cmp_260 := slices.Equal(mc_249, []uint16{1})
-			rm_259 = cmp_260
-		}
-		if rm_259 {
-			cmp_261 := slices.Equal(mc_250, []uint16{1})
-			rm_259 = cmp_261
-		}
-		if rm_259 {
-			cmp_262 := slices.Equal(mc_251, []uint16{1})
-			rm_259 = cmp_262
-		}
-		if rm_259 {
-			md_252 = true
-			l_res_remote_253 = []uint16{1}
-		}
-	}
-	if !md_252 {
-		md_252 = true
-		l_res_remote_253 = []uint16{0}
-	}
-	_ = md_252
-	_ = l_res_remote_253
-	mc_263 := l_has_cred_23
-	_ = mc_263
-	mc_264 := l_res_timeout_218
-	_ = mc_264
-	mc_265 := l_res_codesync_237
-	_ = mc_265
-	mc_266 := l_res_remote_253
-	_ = mc_266
-	md_267 := false
-	var l_res_infra_268 []uint16
-	if !md_267 {
-		rm_269 := true
-		if rm_269 {
-			cmp_270 := slices.Equal(mc_263, []uint16{1})
-			rm_269 = cmp_270
-		}
-		if rm_269 {
-			md_267 = true
-			l_res_infra_268 = []uint16{1}
-		}
-	}
-	if !md_267 {
-		rm_271 := true
-		if rm_271 {
-			cmp_272 := slices.Equal(mc_264, []uint16{1})
-			rm_271 = cmp_272
-		}
-		if rm_271 {
-			md_267 = true
-			l_res_infra_268 = []uint16{1}
-		}
-	}
-	if !md_267 {
-		rm_273 := true
-		if rm_273 {
-			cmp_274 := slices.Equal(mc_265, []uint16{1})
-			rm_273 = cmp_274
-		}
-		if rm_273 {
-			md_267 = true
-			l_res_infra_268 = []uint16{1}
-		}
-	}
-	if !md_267 {
-		rm_275 := true
-		if rm_275 {
-			cmp_276 := slices.Equal(mc_266, []uint16{1})
-			rm_275 = cmp_276
-		}
-		if rm_275 {
-			md_267 = true
-			l_res_infra_268 = []uint16{1}
-		}
-	}
-	if !md_267 {
-		md_267 = true
-		l_res_infra_268 = []uint16{0}
-	}
-	_ = md_267
-	_ = l_res_infra_268
-	w_f_cred_277 := l_has_cred_23
-	_ = w_f_cred_277
-	if len(w_f_cred_277) == 0 {
-		return ClassifyInfraTextResult{}, errors.New("line 179: f_cred: empty utterance")
-	}
-	last = w_f_cred_277
+	var l_has_cred_2 bool
+	if in.PriorCred == true {
+		l_has_cred_2 = true
+	} else if fari_ClassifyInfraText_hasc_cred_phrases(in.Text) {
+		l_has_cred_2 = true
+	} else {
+		l_has_cred_2 = false
+	}
+	_ = l_has_cred_2
+	var l_has_to_direct_3 bool
+	if in.PriorToDirect == true {
+		l_has_to_direct_3 = true
+	} else if fari_ClassifyInfraText_hasc_timeout_phrases(in.Text) {
+		l_has_to_direct_3 = true
+	} else {
+		l_has_to_direct_3 = false
+	}
+	_ = l_has_to_direct_3
+	var l_has_wfci_4 bool
+	if in.PriorWfci == true {
+		l_has_wfci_4 = true
+	} else if strings.Contains(in.Text, "waitforconversationfullyidle") {
+		l_has_wfci_4 = true
+	} else {
+		l_has_wfci_4 = false
+	}
+	_ = l_has_wfci_4
+	var l_has_wfci_cue_5 bool
+	if in.PriorWfciCue == true {
+		l_has_wfci_cue_5 = true
+	} else if fari_ClassifyInfraText_hasc_wfci_cues(in.Text) {
+		l_has_wfci_cue_5 = true
+	} else {
+		l_has_wfci_cue_5 = false
+	}
+	_ = l_has_wfci_cue_5
+	var l_has_timed_out_6 bool
+	if in.PriorTimedOut == true {
+		l_has_timed_out_6 = true
+	} else if in.IsFailedSafely == true && strings.Contains(in.Text, "timed out") {
+		l_has_timed_out_6 = true
+	} else {
+		l_has_timed_out_6 = false
+	}
+	_ = l_has_timed_out_6
+	var l_has_test_excl_7 bool
+	if in.PriorTestExcl == true {
+		l_has_test_excl_7 = true
+	} else if in.IsFailedSafely == true && (strings.Contains(in.Text, "unit test") || strings.Contains(in.Text, "go test")) {
+		l_has_test_excl_7 = true
+	} else {
+		l_has_test_excl_7 = false
+	}
+	_ = l_has_test_excl_7
+	var l_has_cs_direct_8 bool
+	if in.PriorCsDirect == true {
+		l_has_cs_direct_8 = true
+	} else if fari_ClassifyInfraText_hasc_cs_direct_a(in.Text) {
+		l_has_cs_direct_8 = true
+	} else if fari_ClassifyInfraText_hasc_cs_direct_b(in.Text) {
+		l_has_cs_direct_8 = true
+	} else {
+		l_has_cs_direct_8 = false
+	}
+	_ = l_has_cs_direct_8
+	var l_has_idx_soft_9 bool
+	if in.PriorIdxSoft == true {
+		l_has_idx_soft_9 = true
+	} else if in.IsFailedSafely == true && (strings.Contains(in.Text, "index.lock") || strings.Contains(in.Text, "index lock")) {
+		l_has_idx_soft_9 = true
+	} else {
+		l_has_idx_soft_9 = false
+	}
+	_ = l_has_idx_soft_9
+	var l_has_dgw_10 bool
+	if in.PriorDgw == true {
+		l_has_dgw_10 = true
+	} else if strings.Contains(in.Text, "deliverable git worktree") {
+		l_has_dgw_10 = true
+	} else {
+		l_has_dgw_10 = false
+	}
+	_ = l_has_dgw_10
+	var l_has_dgw_cue_11 bool
+	if in.PriorDgwCue == true {
+		l_has_dgw_cue_11 = true
+	} else if fari_ClassifyInfraText_hasc_dgw_cues(in.Text) {
+		l_has_dgw_cue_11 = true
+	} else {
+		l_has_dgw_cue_11 = false
+	}
+	_ = l_has_dgw_cue_11
+	var l_has_rem_direct_12 bool
+	if in.PriorRemDirect == true {
+		l_has_rem_direct_12 = true
+	} else if fari_ClassifyInfraText_hasc_rem_direct_phrases(in.Text) {
+		l_has_rem_direct_12 = true
+	} else {
+		l_has_rem_direct_12 = false
+	}
+	_ = l_has_rem_direct_12
+	var l_has_rv_13 bool
+	if in.PriorRv == true {
+		l_has_rv_13 = true
+	} else if strings.Contains(in.Text, "remote verifier") {
+		l_has_rv_13 = true
+	} else {
+		l_has_rv_13 = false
+	}
+	_ = l_has_rv_13
+	var l_has_rv_cue_14 bool
+	if in.PriorRvCue == true {
+		l_has_rv_cue_14 = true
+	} else if fari_ClassifyInfraText_hasc_rv_cues(in.Text) {
+		l_has_rv_cue_14 = true
+	} else {
+		l_has_rv_cue_14 = false
+	}
+	_ = l_has_rv_cue_14
+	var l_has_rw_15 bool
+	if in.PriorRw == true {
+		l_has_rw_15 = true
+	} else if in.IsFailedSafely == true && strings.Contains(in.Text, "remote worker") {
+		l_has_rw_15 = true
+	} else {
+		l_has_rw_15 = false
+	}
+	_ = l_has_rw_15
+	var l_has_rw_cue_16 bool
+	if in.PriorRwCue == true {
+		l_has_rw_cue_16 = true
+	} else if in.IsFailedSafely == true && fari_ClassifyInfraText_hasc_rw_cues(in.Text) {
+		l_has_rw_cue_16 = true
+	} else {
+		l_has_rw_cue_16 = false
+	}
+	_ = l_has_rw_cue_16
+	var l_has_quota_17 bool
+	if in.PriorQuota == true {
+		l_has_quota_17 = true
+	} else if fari_ClassifyInfraText_hasc_quota_phrases(in.Text) {
+		l_has_quota_17 = true
+	} else {
+		l_has_quota_17 = false
+	}
+	_ = l_has_quota_17
+	var l_res_timeout_18 bool
+	if l_has_to_direct_3 == true {
+		l_res_timeout_18 = true
+	} else if in.IsFailedSafely == true && l_has_wfci_4 == true {
+		l_res_timeout_18 = true
+	} else if l_has_wfci_4 == true && l_has_wfci_cue_5 == true {
+		l_res_timeout_18 = true
+	} else if in.IsFailedSafely == true && l_has_timed_out_6 == true && l_has_test_excl_7 == false {
+		l_res_timeout_18 = true
+	} else {
+		l_res_timeout_18 = false
+	}
+	_ = l_res_timeout_18
+	var l_res_codesync_19 bool
+	if l_has_cs_direct_8 == true {
+		l_res_codesync_19 = true
+	} else if in.IsFailedSafely == true && l_has_idx_soft_9 == true {
+		l_res_codesync_19 = true
+	} else if l_has_dgw_10 == true && l_has_dgw_cue_11 == true {
+		l_res_codesync_19 = true
+	} else {
+		l_res_codesync_19 = false
+	}
+	_ = l_res_codesync_19
+	var l_res_remote_20 bool
+	if l_has_rem_direct_12 == true {
+		l_res_remote_20 = true
+	} else if l_has_rv_13 == true && l_has_rv_cue_14 == true {
+		l_res_remote_20 = true
+	} else if in.IsFailedSafely == true && l_has_rw_15 == true && l_has_rw_cue_16 == true {
+		l_res_remote_20 = true
+	} else {
+		l_res_remote_20 = false
+	}
+	_ = l_res_remote_20
+	var l_res_infra_21 bool
+	if l_has_cred_2 == true {
+		l_res_infra_21 = true
+	} else if l_res_timeout_18 == true {
+		l_res_infra_21 = true
+	} else if l_res_codesync_19 == true {
+		l_res_infra_21 = true
+	} else if l_res_remote_20 == true {
+		l_res_infra_21 = true
+	} else {
+		l_res_infra_21 = false
+	}
+	_ = l_res_infra_21
+	w_f_cred_22 := l_has_cred_2
+	_ = w_f_cred_22
 	if route0 != "" {
 		return ClassifyInfraTextResult{}, errors.New("line 180: duplicate route /cred")
 	}
-	rb_278, re_279 := fari_ClassifyInfraText_decodeBool(w_f_cred_277)
-	if re_279 != nil {
-		return ClassifyInfraTextResult{}, errors.New("line 180: expected boolean at /cred")
-	}
-	if rb_278 {
+	if w_f_cred_22 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	w_f_to_direct_280 := l_has_to_direct_34
-	_ = w_f_to_direct_280
-	if len(w_f_to_direct_280) == 0 {
-		return ClassifyInfraTextResult{}, errors.New("line 181: f_to_direct: empty utterance")
-	}
-	last = w_f_to_direct_280
+	w_f_to_direct_23 := l_has_to_direct_3
+	_ = w_f_to_direct_23
 	if route1 != "" {
 		return ClassifyInfraTextResult{}, errors.New("line 182: duplicate route /to_direct")
 	}
-	rb_281, re_282 := fari_ClassifyInfraText_decodeBool(w_f_to_direct_280)
-	if re_282 != nil {
-		return ClassifyInfraTextResult{}, errors.New("line 182: expected boolean at /to_direct")
-	}
-	if rb_281 {
+	if w_f_to_direct_23 {
 		route1 = "true"
 	} else {
 		route1 = "false"
 	}
-	w_f_wfci_283 := l_has_wfci_45
-	_ = w_f_wfci_283
-	if len(w_f_wfci_283) == 0 {
-		return ClassifyInfraTextResult{}, errors.New("line 183: f_wfci: empty utterance")
-	}
-	last = w_f_wfci_283
+	w_f_wfci_24 := l_has_wfci_4
+	_ = w_f_wfci_24
 	if route2 != "" {
 		return ClassifyInfraTextResult{}, errors.New("line 184: duplicate route /wfci")
 	}
-	rb_284, re_285 := fari_ClassifyInfraText_decodeBool(w_f_wfci_283)
-	if re_285 != nil {
-		return ClassifyInfraTextResult{}, errors.New("line 184: expected boolean at /wfci")
-	}
-	if rb_284 {
+	if w_f_wfci_24 {
 		route2 = "true"
 	} else {
 		route2 = "false"
 	}
-	w_f_wfci_cue_286 := l_has_wfci_cue_56
-	_ = w_f_wfci_cue_286
-	if len(w_f_wfci_cue_286) == 0 {
-		return ClassifyInfraTextResult{}, errors.New("line 185: f_wfci_cue: empty utterance")
-	}
-	last = w_f_wfci_cue_286
+	w_f_wfci_cue_25 := l_has_wfci_cue_5
+	_ = w_f_wfci_cue_25
 	if route3 != "" {
 		return ClassifyInfraTextResult{}, errors.New("line 186: duplicate route /wfci_cue")
 	}
-	rb_287, re_288 := fari_ClassifyInfraText_decodeBool(w_f_wfci_cue_286)
-	if re_288 != nil {
-		return ClassifyInfraTextResult{}, errors.New("line 186: expected boolean at /wfci_cue")
-	}
-	if rb_287 {
+	if w_f_wfci_cue_25 {
 		route3 = "true"
 	} else {
 		route3 = "false"
 	}
-	w_f_timed_out_289 := l_has_timed_out_68
-	_ = w_f_timed_out_289
-	if len(w_f_timed_out_289) == 0 {
-		return ClassifyInfraTextResult{}, errors.New("line 187: f_timed_out: empty utterance")
-	}
-	last = w_f_timed_out_289
+	w_f_timed_out_26 := l_has_timed_out_6
+	_ = w_f_timed_out_26
 	if route4 != "" {
 		return ClassifyInfraTextResult{}, errors.New("line 188: duplicate route /timed_out")
 	}
-	rb_290, re_291 := fari_ClassifyInfraText_decodeBool(w_f_timed_out_289)
-	if re_291 != nil {
-		return ClassifyInfraTextResult{}, errors.New("line 188: expected boolean at /timed_out")
-	}
-	if rb_290 {
+	if w_f_timed_out_26 {
 		route4 = "true"
 	} else {
 		route4 = "false"
 	}
-	w_f_test_excl_292 := l_has_test_excl_81
-	_ = w_f_test_excl_292
-	if len(w_f_test_excl_292) == 0 {
-		return ClassifyInfraTextResult{}, errors.New("line 189: f_test_excl: empty utterance")
-	}
-	last = w_f_test_excl_292
+	w_f_test_excl_27 := l_has_test_excl_7
+	_ = w_f_test_excl_27
 	if route5 != "" {
 		return ClassifyInfraTextResult{}, errors.New("line 190: duplicate route /test_excl")
 	}
-	rb_293, re_294 := fari_ClassifyInfraText_decodeBool(w_f_test_excl_292)
-	if re_294 != nil {
-		return ClassifyInfraTextResult{}, errors.New("line 190: expected boolean at /test_excl")
-	}
-	if rb_293 {
+	if w_f_test_excl_27 {
 		route5 = "true"
 	} else {
 		route5 = "false"
 	}
-	w_f_cs_direct_295 := l_has_cs_direct_93
-	_ = w_f_cs_direct_295
-	if len(w_f_cs_direct_295) == 0 {
-		return ClassifyInfraTextResult{}, errors.New("line 191: f_cs_direct: empty utterance")
-	}
-	last = w_f_cs_direct_295
+	w_f_cs_direct_28 := l_has_cs_direct_8
+	_ = w_f_cs_direct_28
 	if route6 != "" {
 		return ClassifyInfraTextResult{}, errors.New("line 192: duplicate route /cs_direct")
 	}
-	rb_296, re_297 := fari_ClassifyInfraText_decodeBool(w_f_cs_direct_295)
-	if re_297 != nil {
-		return ClassifyInfraTextResult{}, errors.New("line 192: expected boolean at /cs_direct")
-	}
-	if rb_296 {
+	if w_f_cs_direct_28 {
 		route6 = "true"
 	} else {
 		route6 = "false"
 	}
-	w_f_idx_soft_298 := l_has_idx_soft_110
-	_ = w_f_idx_soft_298
-	if len(w_f_idx_soft_298) == 0 {
-		return ClassifyInfraTextResult{}, errors.New("line 193: f_idx_soft: empty utterance")
-	}
-	last = w_f_idx_soft_298
+	w_f_idx_soft_29 := l_has_idx_soft_9
+	_ = w_f_idx_soft_29
 	if route7 != "" {
 		return ClassifyInfraTextResult{}, errors.New("line 194: duplicate route /idx_soft")
 	}
-	rb_299, re_300 := fari_ClassifyInfraText_decodeBool(w_f_idx_soft_298)
-	if re_300 != nil {
-		return ClassifyInfraTextResult{}, errors.New("line 194: expected boolean at /idx_soft")
-	}
-	if rb_299 {
+	if w_f_idx_soft_29 {
 		route7 = "true"
 	} else {
 		route7 = "false"
 	}
-	w_f_dgw_301 := l_has_dgw_122
-	_ = w_f_dgw_301
-	if len(w_f_dgw_301) == 0 {
-		return ClassifyInfraTextResult{}, errors.New("line 195: f_dgw: empty utterance")
-	}
-	last = w_f_dgw_301
+	w_f_dgw_30 := l_has_dgw_10
+	_ = w_f_dgw_30
 	if route8 != "" {
 		return ClassifyInfraTextResult{}, errors.New("line 196: duplicate route /dgw")
 	}
-	rb_302, re_303 := fari_ClassifyInfraText_decodeBool(w_f_dgw_301)
-	if re_303 != nil {
-		return ClassifyInfraTextResult{}, errors.New("line 196: expected boolean at /dgw")
-	}
-	if rb_302 {
+	if w_f_dgw_30 {
 		route8 = "true"
 	} else {
 		route8 = "false"
 	}
-	w_f_dgw_cue_304 := l_has_dgw_cue_133
-	_ = w_f_dgw_cue_304
-	if len(w_f_dgw_cue_304) == 0 {
-		return ClassifyInfraTextResult{}, errors.New("line 197: f_dgw_cue: empty utterance")
-	}
-	last = w_f_dgw_cue_304
+	w_f_dgw_cue_31 := l_has_dgw_cue_11
+	_ = w_f_dgw_cue_31
 	if route9 != "" {
 		return ClassifyInfraTextResult{}, errors.New("line 198: duplicate route /dgw_cue")
 	}
-	rb_305, re_306 := fari_ClassifyInfraText_decodeBool(w_f_dgw_cue_304)
-	if re_306 != nil {
-		return ClassifyInfraTextResult{}, errors.New("line 198: expected boolean at /dgw_cue")
-	}
-	if rb_305 {
+	if w_f_dgw_cue_31 {
 		route9 = "true"
 	} else {
 		route9 = "false"
 	}
-	w_f_rem_direct_307 := l_has_rem_direct_144
-	_ = w_f_rem_direct_307
-	if len(w_f_rem_direct_307) == 0 {
-		return ClassifyInfraTextResult{}, errors.New("line 199: f_rem_direct: empty utterance")
-	}
-	last = w_f_rem_direct_307
+	w_f_rem_direct_32 := l_has_rem_direct_12
+	_ = w_f_rem_direct_32
 	if route10 != "" {
 		return ClassifyInfraTextResult{}, errors.New("line 200: duplicate route /rem_direct")
 	}
-	rb_308, re_309 := fari_ClassifyInfraText_decodeBool(w_f_rem_direct_307)
-	if re_309 != nil {
-		return ClassifyInfraTextResult{}, errors.New("line 200: expected boolean at /rem_direct")
-	}
-	if rb_308 {
+	if w_f_rem_direct_32 {
 		route10 = "true"
 	} else {
 		route10 = "false"
 	}
-	w_f_rv_310 := l_has_rv_155
-	_ = w_f_rv_310
-	if len(w_f_rv_310) == 0 {
-		return ClassifyInfraTextResult{}, errors.New("line 201: f_rv: empty utterance")
-	}
-	last = w_f_rv_310
+	w_f_rv_33 := l_has_rv_13
+	_ = w_f_rv_33
 	if route11 != "" {
 		return ClassifyInfraTextResult{}, errors.New("line 202: duplicate route /rv")
 	}
-	rb_311, re_312 := fari_ClassifyInfraText_decodeBool(w_f_rv_310)
-	if re_312 != nil {
-		return ClassifyInfraTextResult{}, errors.New("line 202: expected boolean at /rv")
-	}
-	if rb_311 {
+	if w_f_rv_33 {
 		route11 = "true"
 	} else {
 		route11 = "false"
 	}
-	w_f_rv_cue_313 := l_has_rv_cue_166
-	_ = w_f_rv_cue_313
-	if len(w_f_rv_cue_313) == 0 {
-		return ClassifyInfraTextResult{}, errors.New("line 203: f_rv_cue: empty utterance")
-	}
-	last = w_f_rv_cue_313
+	w_f_rv_cue_34 := l_has_rv_cue_14
+	_ = w_f_rv_cue_34
 	if route12 != "" {
 		return ClassifyInfraTextResult{}, errors.New("line 204: duplicate route /rv_cue")
 	}
-	rb_314, re_315 := fari_ClassifyInfraText_decodeBool(w_f_rv_cue_313)
-	if re_315 != nil {
-		return ClassifyInfraTextResult{}, errors.New("line 204: expected boolean at /rv_cue")
-	}
-	if rb_314 {
+	if w_f_rv_cue_34 {
 		route12 = "true"
 	} else {
 		route12 = "false"
 	}
-	w_f_rw_316 := l_has_rw_178
-	_ = w_f_rw_316
-	if len(w_f_rw_316) == 0 {
-		return ClassifyInfraTextResult{}, errors.New("line 205: f_rw: empty utterance")
-	}
-	last = w_f_rw_316
+	w_f_rw_35 := l_has_rw_15
+	_ = w_f_rw_35
 	if route13 != "" {
 		return ClassifyInfraTextResult{}, errors.New("line 206: duplicate route /rw")
 	}
-	rb_317, re_318 := fari_ClassifyInfraText_decodeBool(w_f_rw_316)
-	if re_318 != nil {
-		return ClassifyInfraTextResult{}, errors.New("line 206: expected boolean at /rw")
-	}
-	if rb_317 {
+	if w_f_rw_35 {
 		route13 = "true"
 	} else {
 		route13 = "false"
 	}
-	w_f_rw_cue_319 := l_has_rw_cue_191
-	_ = w_f_rw_cue_319
-	if len(w_f_rw_cue_319) == 0 {
-		return ClassifyInfraTextResult{}, errors.New("line 207: f_rw_cue: empty utterance")
-	}
-	last = w_f_rw_cue_319
+	w_f_rw_cue_36 := l_has_rw_cue_16
+	_ = w_f_rw_cue_36
 	if route14 != "" {
 		return ClassifyInfraTextResult{}, errors.New("line 208: duplicate route /rw_cue")
 	}
-	rb_320, re_321 := fari_ClassifyInfraText_decodeBool(w_f_rw_cue_319)
-	if re_321 != nil {
-		return ClassifyInfraTextResult{}, errors.New("line 208: expected boolean at /rw_cue")
-	}
-	if rb_320 {
+	if w_f_rw_cue_36 {
 		route14 = "true"
 	} else {
 		route14 = "false"
 	}
-	w_f_timeout_322 := l_res_timeout_218
-	_ = w_f_timeout_322
-	if len(w_f_timeout_322) == 0 {
-		return ClassifyInfraTextResult{}, errors.New("line 210: f_timeout: empty utterance")
-	}
-	last = w_f_timeout_322
+	w_f_timeout_37 := l_res_timeout_18
+	_ = w_f_timeout_37
 	if route15 != "" {
 		return ClassifyInfraTextResult{}, errors.New("line 211: duplicate route /timeout")
 	}
-	rb_323, re_324 := fari_ClassifyInfraText_decodeBool(w_f_timeout_322)
-	if re_324 != nil {
-		return ClassifyInfraTextResult{}, errors.New("line 211: expected boolean at /timeout")
-	}
-	if rb_323 {
+	if w_f_timeout_37 {
 		route15 = "true"
 	} else {
 		route15 = "false"
 	}
-	w_f_codesync_325 := l_res_codesync_237
-	_ = w_f_codesync_325
-	if len(w_f_codesync_325) == 0 {
-		return ClassifyInfraTextResult{}, errors.New("line 212: f_codesync: empty utterance")
-	}
-	last = w_f_codesync_325
+	w_f_codesync_38 := l_res_codesync_19
+	_ = w_f_codesync_38
 	if route16 != "" {
 		return ClassifyInfraTextResult{}, errors.New("line 213: duplicate route /codesync")
 	}
-	rb_326, re_327 := fari_ClassifyInfraText_decodeBool(w_f_codesync_325)
-	if re_327 != nil {
-		return ClassifyInfraTextResult{}, errors.New("line 213: expected boolean at /codesync")
-	}
-	if rb_326 {
+	if w_f_codesync_38 {
 		route16 = "true"
 	} else {
 		route16 = "false"
 	}
-	w_f_remote_328 := l_res_remote_253
-	_ = w_f_remote_328
-	if len(w_f_remote_328) == 0 {
-		return ClassifyInfraTextResult{}, errors.New("line 214: f_remote: empty utterance")
-	}
-	last = w_f_remote_328
+	w_f_remote_39 := l_res_remote_20
+	_ = w_f_remote_39
 	if route17 != "" {
 		return ClassifyInfraTextResult{}, errors.New("line 215: duplicate route /remote")
 	}
-	rb_329, re_330 := fari_ClassifyInfraText_decodeBool(w_f_remote_328)
-	if re_330 != nil {
-		return ClassifyInfraTextResult{}, errors.New("line 215: expected boolean at /remote")
-	}
-	if rb_329 {
+	if w_f_remote_39 {
 		route17 = "true"
 	} else {
 		route17 = "false"
 	}
-	w_f_quota_331 := l_has_quota_203
-	_ = w_f_quota_331
-	if len(w_f_quota_331) == 0 {
-		return ClassifyInfraTextResult{}, errors.New("line 216: f_quota: empty utterance")
-	}
-	last = w_f_quota_331
+	w_f_quota_40 := l_has_quota_17
+	_ = w_f_quota_40
 	if route18 != "" {
 		return ClassifyInfraTextResult{}, errors.New("line 217: duplicate route /quota")
 	}
-	rb_332, re_333 := fari_ClassifyInfraText_decodeBool(w_f_quota_331)
-	if re_333 != nil {
-		return ClassifyInfraTextResult{}, errors.New("line 217: expected boolean at /quota")
-	}
-	if rb_332 {
+	if w_f_quota_40 {
 		route18 = "true"
 	} else {
 		route18 = "false"
 	}
-	w_f_infra_334 := l_res_infra_268
-	_ = w_f_infra_334
-	if len(w_f_infra_334) == 0 {
-		return ClassifyInfraTextResult{}, errors.New("line 218: f_infra: empty utterance")
-	}
-	last = w_f_infra_334
+	w_f_infra_41 := l_res_infra_21
+	_ = w_f_infra_41
+	last = fari_ClassifyInfraText_encodeBool(w_f_infra_41)
 	if route19 != "" {
 		return ClassifyInfraTextResult{}, errors.New("line 219: duplicate route /infra")
 	}
-	rb_335, re_336 := fari_ClassifyInfraText_decodeBool(w_f_infra_334)
-	if re_336 != nil {
-		return ClassifyInfraTextResult{}, errors.New("line 219: expected boolean at /infra")
-	}
-	if rb_335 {
+	if w_f_infra_41 {
 		route19 = "true"
 	} else {
 		route19 = "false"
 	}
-	result := ClassifyInfraTextResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := ClassifyInfraTextResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 20)
+		}
 		result.Routes["/cred"] = route0
 		result.Cred = route0 == "true"
 	}
 	if route1 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 20)
+		}
 		result.Routes["/to_direct"] = route1
 		result.ToDirect = route1 == "true"
 	}
 	if route2 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 20)
+		}
 		result.Routes["/wfci"] = route2
 		result.Wfci = route2 == "true"
 	}
 	if route3 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 20)
+		}
 		result.Routes["/wfci_cue"] = route3
 		result.WfciCue = route3 == "true"
 	}
 	if route4 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 20)
+		}
 		result.Routes["/timed_out"] = route4
 		result.TimedOut = route4 == "true"
 	}
 	if route5 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 20)
+		}
 		result.Routes["/test_excl"] = route5
 		result.TestExcl = route5 == "true"
 	}
 	if route6 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 20)
+		}
 		result.Routes["/cs_direct"] = route6
 		result.CsDirect = route6 == "true"
 	}
 	if route7 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 20)
+		}
 		result.Routes["/idx_soft"] = route7
 		result.IdxSoft = route7 == "true"
 	}
 	if route8 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 20)
+		}
 		result.Routes["/dgw"] = route8
 		result.Dgw = route8 == "true"
 	}
 	if route9 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 20)
+		}
 		result.Routes["/dgw_cue"] = route9
 		result.DgwCue = route9 == "true"
 	}
 	if route10 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 20)
+		}
 		result.Routes["/rem_direct"] = route10
 		result.RemDirect = route10 == "true"
 	}
 	if route11 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 20)
+		}
 		result.Routes["/rv"] = route11
 		result.Rv = route11 == "true"
 	}
 	if route12 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 20)
+		}
 		result.Routes["/rv_cue"] = route12
 		result.RvCue = route12 == "true"
 	}
 	if route13 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 20)
+		}
 		result.Routes["/rw"] = route13
 		result.Rw = route13 == "true"
 	}
 	if route14 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 20)
+		}
 		result.Routes["/rw_cue"] = route14
 		result.RwCue = route14 == "true"
 	}
 	if route15 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 20)
+		}
 		result.Routes["/timeout"] = route15
 		result.Timeout = route15 == "true"
 	}
 	if route16 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 20)
+		}
 		result.Routes["/codesync"] = route16
 		result.Codesync = route16 == "true"
 	}
 	if route17 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 20)
+		}
 		result.Routes["/remote"] = route17
 		result.Remote = route17 == "true"
 	}
 	if route18 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 20)
+		}
 		result.Routes["/quota"] = route18
 		result.Quota = route18 == "true"
 	}
 	if route19 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 20)
+		}
 		result.Routes["/infra"] = route19
 		result.Infra = route19 == "true"
 	}
 	return result, nil
 }
 
-var fari_ClassifyInfraText_sets_cred_phrases = []string{"sso credential", "credential expired", "credentials expired", "certificate expired", "auth token expired"}
+var fari_ClassifyInfraText_aca_cred_phrases = [95]uint8{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 3, 4, 5, 6, 0, 7, 8, 0, 9, 10, 0, 11, 12, 13, 0, 14, 15, 16, 17, 0, 0, 18, 0, 0, 0, 0, 0, 0}
 
-var fari_ClassifyInfraText_sets_timeout_phrases = []string{"context deadline exceeded", "deadline exceeded", "rpc timeout", "rpc timed out", "command timeout", "command timed out", "execution timeout", "execution timed out", "connection timed out", "i/o timeout", "dial tcp", "timed out waiting", "transport is closing", "connection reset by peer", "no comlink circuit", "comlink peer offline"}
+var fari_ClassifyInfraText_act_cred_phrases = [73][19]uint8{
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 0},
+	{0, 0, 1, 2, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 6, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 8, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 11, 0, 0, 7, 0, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 13, 0, 0},
+	{0, 0, 1, 2, 14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 15, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 16, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 17, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 18, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 19, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 20, 0, 0},
+	{0, 0, 1, 2, 0, 0, 21, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 22, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 23, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 24, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 25, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 26, 0, 0},
+	{0, 0, 1, 2, 0, 27, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 28, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 29, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 30, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 31, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 33, 2, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 6, 3, 0, 0, 0},
+	{0, 0, 34, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 35, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 36, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 37, 4, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 38, 0, 0, 0, 0, 3, 0, 4, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 39, 0, 0, 0, 3, 0, 0, 0},
+	{0, 40, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 41, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 42, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 43, 0, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 44, 0, 0},
+	{0, 0, 1, 2, 0, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 46, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 47, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 48, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 49, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 50},
+	{0, 0, 1, 2, 0, 51, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 52},
+	{0, 0, 1, 2, 0, 53, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 54, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 55, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 56},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 57, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 58},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0xFF, 0, 0, 0, 0, 3, 0, 4, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 59, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 60, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 61, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 62, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 63, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 65, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 66, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 67, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 68, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 69, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 70, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 71, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0, 72, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 0, 1, 2, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+}
 
-var fari_ClassifyInfraText_sets_wfci_marker = []string{"waitforconversationfullyidle"}
-
-var fari_ClassifyInfraText_sets_wfci_cues = []string{"fail", "timeout", "timed out", "deadline", "rpc", "stalled", "hang", "hung", "unavailable", "aborted", "cancel", "waitforconversationfullyidle:", "waitforconversationfullyidle err", "in waitforconversationfullyidle", "remote verifier", "fail-closed"}
-
-var fari_ClassifyInfraText_sets_timed_out_marker = []string{"timed out"}
-
-var fari_ClassifyInfraText_sets_test_excl_phrases = []string{"unit test", "go test"}
-
-var fari_ClassifyInfraText_sets_idx_lock_soft_phrases = []string{"index.lock", "index lock"}
-
-var fari_ClassifyInfraText_sets_cs_direct_a = []string{"index.lock': file exists", "index.lock: file exists", "commit not materialized", "commit-not-materialized", "commits not materialized", "changes not materialized", "worktree not materialized", "not materialized", "code_sync unpack fail", "code_sync unpack error", "code_sync unpack err", "code_sync unpack timeout", "code_sync unpack timed out", "code_sync unpack mismatch", "code_sync unpack:", "code_sync worktree unpack", "unpacking code_sync", "failed to unpack code_sync", "worktree unpack failed", "isolated git worktree setup failed", "reverse code_sync failed"}
-
-var fari_ClassifyInfraText_sets_cs_direct_b = []string{"task_dispatch code_sync", "preparecodesync failed", "apply incoming code_sync", "apply reverse work_report code_sync", "code_sync transfer failed", "review_request code_sync failed", "refusing to queue review without code", "refusing to dispatch review without code", "no matching local git repository", "repo fingerprint mismatch", "missing code_sync", "code_sync missing", "without code_sync", "no code_sync", "code_sync failed", "code_sync error", "code_sync timeout", "code_sync timed out", "code_sync mismatch", "code_sync unavailable"}
-
-var fari_ClassifyInfraText_sets_dgw_marker = []string{"deliverable git worktree"}
-
-var fari_ClassifyInfraText_sets_dgw_cues = []string{"missing", "absent", "without", "empty", "lacks", "unavailable", "not found", "not present", "not provided", "not attached", "not unpacked", "not materialized", "stale", "failed", "error", "mismatch", "no deliverable git worktree"}
-
-var fari_ClassifyInfraText_sets_rem_direct_phrases = []string{"fail-closed dissent: remote verifier", "remote verifier execution failed", "remote verifier dispatch failed", "remote verifier startcascade failed", "remote verifier sendusercascademessage failed", "remote verifier executor error", "remote verifier code_sync", "remote verifier returned empty reply", "remote verifier provided no assessment", "dispatchremotereview", "review dispatch failed", "review_request failed"}
-
-var fari_ClassifyInfraText_sets_rv_marker = []string{"remote verifier"}
-
-var fari_ClassifyInfraText_sets_rv_cues = []string{"failed", "failure", "error", "timeout", "timed out", "offline", "unavailable", "unreachable", "dispatch fail", "dispatch error", "dispatch timeout", "dispatch timed out", "failed to dispatch", "unable to dispatch", "cannot dispatch", "could not dispatch", "empty reply", "no assessment", "not found", "disconnected", "crashed", "panicked"}
-
-var fari_ClassifyInfraText_sets_rw_marker = []string{"remote worker"}
-
-var fari_ClassifyInfraText_sets_rw_cues = []string{"execution failed", "dispatch failed", "startcascade failed", "sendusercascademessage failed", "reverse code_sync failed", "worktree setup failed", "executor error", "empty reply", "timed out", "timeout"}
-
-var fari_ClassifyInfraText_sets_quota_phrases = []string{"resourceexhausted", "resource_exhausted", "http 429", "status 429", "too many requests", "individual quota reached", "quota exceeded", "quota exhausted", "rate limit exceeded", "rate limit rejected ("}
-
-func fari_ClassifyInfraText_encodeText(s string) ([]uint16, error) {
-	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+func fari_ClassifyInfraText_hasc_cred_phrases(s string) bool {
+	if len(s) < 14 {
+		return false
 	}
-	out := make([]uint16, 0, 2*len(s))
+	var st uint8
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		b := s[i]
+		if b < 32 || b > 126 {
+			st = 0
+			continue
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
+		st = fari_ClassifyInfraText_act_cred_phrases[st][fari_ClassifyInfraText_aca_cred_phrases[b-32]]
+		if st == 0xFF {
+			return true
+		}
 	}
-	return out, nil
+	return false
 }
 
-func fari_ClassifyInfraText_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
-	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
+var fari_ClassifyInfraText_aca_timeout_phrases = [95]uint8{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 7, 8, 9, 0, 10, 0, 11, 12, 13, 14, 15, 16, 0, 17, 18, 19, 20, 0, 21, 22, 23, 0, 0, 0, 0, 0}
+
+var fari_ClassifyInfraText_act_timeout_phrases = [202][24]uint8{
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 8, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 9, 0, 0, 10, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 11, 0},
+	{0, 0, 12, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 13, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 14, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 15, 0, 0, 0, 5, 0, 0, 16, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 17, 18, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 19, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 11, 0},
+	{0, 0, 12, 20, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 21, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 22, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 23, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 24, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 12, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 25, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 26, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 14, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 27, 28, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 29, 13, 0, 6, 0, 30, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 31, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 32, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 33, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 11, 0},
+	{0, 34, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 35, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 36, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 8, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 37, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 38, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 39, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 40, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 41, 0, 0, 4, 0, 0, 0, 5, 13, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 42, 0, 0, 15, 0, 0, 0, 5, 0, 0, 16, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 9, 0, 0, 10, 0, 43, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 44, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 8, 0, 6, 0, 7, 45, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 46, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 47, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 48, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 49, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 11, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 13, 0, 6, 50, 7, 0, 0, 0, 0},
+	{0, 0, 12, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 51, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 52, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 53, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 11, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 54, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 55, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 56, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 57, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 58, 0, 0, 0, 5, 0, 0, 16, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 59, 18, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 60, 0, 0, 0, 5, 0, 0, 16, 0, 7, 0, 0, 0, 0},
+	{0, 61, 0, 0, 0, 1, 2, 9, 0, 0, 10, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 62, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 63, 0, 0, 5, 13, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 64, 3, 0, 0, 4, 0, 0, 0, 5, 13, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 8, 0, 6, 0, 65, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 21, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 66, 0, 0, 0, 0},
+	{0, 0, 12, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 67, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 68, 2, 3, 0, 0, 15, 0, 0, 0, 5, 0, 0, 16, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 69, 0, 0, 0, 5, 0, 0, 16, 0, 7, 0, 0, 0, 0},
+	{0, 0, 12, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 70, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 71, 28, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 12, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 72, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 73, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 74, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 75, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 76, 0, 0, 0, 1, 2, 9, 0, 0, 10, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 77, 0, 0, 0, 5, 0, 0, 16, 0, 7, 0, 0, 0, 0},
+	{0, 78, 0, 0, 0, 1, 2, 3, 0, 0, 15, 0, 0, 0, 5, 0, 0, 16, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 79, 0, 0, 4, 0, 0, 0, 5, 13, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 8, 0xFF, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 12, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 25, 5, 80, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 81, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 82, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 83, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 84, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 85, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 86, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 87, 0, 0, 0, 0},
+	{0, 0, 12, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 25, 5, 88, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 89, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 90, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 11, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 91, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 49, 3, 0, 0, 4, 0, 0, 0, 5, 92, 0, 6, 0, 7, 0, 0, 11, 0},
+	{0, 0, 12, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 93, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 94, 3, 0, 0, 4, 0, 0, 0, 5, 95, 0, 6, 0, 7, 0, 0, 11, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 96, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 14, 6, 0, 97, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 98, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 99, 0, 0, 0, 5, 0, 0, 16, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 100, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 101, 0, 0, 10, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 102, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 103, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 13, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 104, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 105, 0, 0, 5, 13, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 106, 0, 0, 0, 1, 2, 9, 0, 0, 10, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 107, 0, 0, 0},
+	{0, 108, 0, 0, 0, 1, 2, 3, 0, 0, 15, 0, 0, 0, 5, 0, 0, 16, 0, 7, 0, 0, 0, 0},
+	{0, 109, 0, 0, 0, 1, 2, 3, 0, 0, 15, 0, 0, 0, 5, 0, 0, 16, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 110, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 11, 0},
+	{0, 0, 12, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 111, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 112, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 13, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 113, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 11, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 114, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 115, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 0xFF, 0, 0, 0, 0},
+	{0, 116, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 117, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 0xFF, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 118, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 119, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 120, 0, 7, 0, 0, 11, 0},
+	{0, 0, 0, 0, 0, 1, 2, 121, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 122, 0, 123, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 124, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 125, 2, 21, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 126, 0, 0, 0, 5, 0, 0, 16, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 127, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 86, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 128, 0, 0, 0},
+	{0, 0, 0, 129, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 12, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 130, 7, 0, 0, 0, 0},
+	{0, 131, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 14, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 132, 3, 0, 0, 4, 0, 0, 0, 5, 133, 0, 6, 0, 7, 0, 0, 11, 0},
+	{0, 0, 0, 0, 0, 1, 2, 134, 0, 0, 4, 0, 0, 0, 5, 0, 14, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 135, 0, 0, 0, 5, 0, 0, 16, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 9, 0, 0, 10, 0, 136, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 137, 0, 0, 4, 0, 0, 0, 5, 8, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 12, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 138, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 139, 0, 0, 0, 5, 8, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 0xFF, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 140, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 141, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 142, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 143, 0, 0, 0, 1, 2, 9, 0, 0, 10, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 144, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 145, 7, 0, 0, 11, 0},
+	{0, 0, 12, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 146, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 147, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 148, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 11, 0},
+	{0, 0, 0, 0, 0, 1, 2, 149, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 12, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 150, 0, 7, 0, 0, 0, 0},
+	{0, 0, 12, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 151, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 152, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 153, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 154, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 0xFF, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 155, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 156, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 12, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 157, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 158, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 11, 0},
+	{0, 0, 0, 0, 0, 1, 159, 3, 0, 0, 4, 0, 0, 0, 5, 160, 0, 6, 0, 7, 0, 0, 11, 0},
+	{0, 0, 0, 0, 0, 161, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 14, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 162, 0, 0, 0, 5, 0, 0, 16, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 163, 0, 5, 8, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 164, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 165, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 166, 0, 0, 11, 0},
+	{0, 0, 0, 0, 0, 1, 167, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 11, 0},
+	{0, 0, 0, 0, 0, 1, 2, 168, 0, 0, 4, 0, 0, 0, 5, 13, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 169, 0, 0, 10, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 170, 0, 0, 0, 1, 2, 9, 0, 0, 10, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 171, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 8, 0, 6, 0, 7, 172, 0, 0, 0},
+	{0, 0, 12, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 25, 173, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 174, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 175, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 0xFF, 0, 0, 0, 0},
+	{0, 176, 0, 0, 0, 1, 2, 3, 0, 0, 15, 0, 0, 0, 5, 0, 0, 16, 0, 7, 0, 0, 0, 0},
+	{0, 177, 0, 0, 0, 1, 2, 9, 0, 0, 10, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 178, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 11, 0},
+	{0, 0, 0, 19, 0, 1, 0xFF, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 11, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 179, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 0xFF, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 180, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0xFF, 4, 0, 0, 0, 5, 13, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 181, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 182, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 183, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 184, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 185, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 186, 0, 0, 0},
+	{0, 0, 12, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 0xFF, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 187, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 12, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 188, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 189},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 190, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 191, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 0xFF, 0, 0, 0, 0},
+	{0, 0, 12, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 192, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0xFF, 0, 0, 4, 0, 0, 0, 5, 13, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 193, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 0xFF, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 194, 2, 21, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0xFF, 4, 0, 0, 0, 5, 13, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 195, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 196, 0, 0, 4, 0, 0, 0, 5, 8, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 197, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 198, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 11, 0},
+	{0, 0, 0, 0, 0, 1, 2, 199, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 11, 0},
+	{0, 0, 0, 0, 0, 1, 200, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 11, 0},
+	{0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 0xFF, 0, 7, 0, 0, 11, 0},
+	{0, 0, 0, 0, 0, 1, 2, 201, 0, 0, 10, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0, 0},
+	{0, 0, 0, 19, 0, 1, 0xFF, 3, 0, 0, 4, 0, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 11, 0},
 }
 
-func fari_ClassifyInfraText_decodeBool(w []uint16) (bool, error) {
-	if len(w) != 1 || w[0] > 1 {
-		return false, errors.New("expected boolean")
+func fari_ClassifyInfraText_hasc_timeout_phrases(s string) bool {
+	if len(s) < 8 {
+		return false
 	}
-	return w[0] == 1, nil
+	var st uint8
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b < 32 || b > 126 {
+			st = 0
+			continue
+		}
+		st = fari_ClassifyInfraText_act_timeout_phrases[st][fari_ClassifyInfraText_aca_timeout_phrases[b-32]]
+		if st == 0xFF {
+			return true
+		}
+	}
+	return false
+}
+
+var fari_ClassifyInfraText_aca_wfci_cues = [95]uint8{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 0, 12, 13, 14, 15, 16, 0, 17, 18, 19, 20, 21, 22, 0, 23, 0, 0, 0, 0, 0}
+
+var fari_ClassifyInfraText_act_wfci_cues = [129][24]uint8{
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 12, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 13, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 14, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 15, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 16, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 17, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 18, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 19, 4, 0, 5, 6, 0, 0, 0, 0, 20, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 21, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 22, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 23, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 24, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 25, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 12, 2, 3, 0, 4, 0, 5, 6, 0, 0, 26, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 27, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 12, 2, 3, 0, 4, 0, 5, 28, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 12, 2, 3, 0, 4, 0, 5, 6, 0, 0, 29, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 30, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 31, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 32, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 0xFF, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 33, 0, 2, 3, 0, 4, 0, 5, 22, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 34, 18, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 35, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 12, 2, 3, 0, 4, 0, 5, 36, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 37, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 38, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 12, 2, 39, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0xFF, 0, 18, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0xFF, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 35, 0, 2, 3, 0, 4, 0xFF, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 40, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 41, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 12, 2, 3, 0, 4, 0, 5, 6, 42, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 43, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 12, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 44, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 18, 0, 0, 7, 8, 45, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 19, 4, 0, 5, 6, 0, 0, 0, 0, 20, 7, 8, 46, 10, 0, 11, 0},
+	{0, 0, 0, 13, 0, 2, 3, 47, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 14, 4, 0, 5, 6, 48, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 49, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 50, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 51, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 52, 0, 4, 0, 5, 6, 0, 0, 0, 53, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 54, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 55, 0, 5, 22, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 56, 4, 0, 5, 22, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0xFF, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 57, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 12, 2, 3, 0, 4, 0, 5, 58, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 59, 4, 0, 5, 22, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 60, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 61, 0, 1, 0, 2, 3, 14, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 62, 0, 11, 0},
+	{0, 0, 0, 1, 12, 2, 3, 0, 4, 0, 5, 63, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 15, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 64, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 0xFF, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 65, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 18, 0, 0, 7, 8, 66, 10, 0, 11, 0},
+	{0, 67, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 0xFF, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 68, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 23, 0, 0, 7, 8, 0xFF, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 69, 0, 18, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 70, 8, 9, 10, 0, 11, 0},
+	{0, 31, 0, 1, 0, 2, 3, 0xFF, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 71, 0, 5, 22, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 72, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 73, 0, 11, 0},
+	{0, 0, 0, 74, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 75, 3, 19, 4, 0, 5, 6, 0, 0, 0, 0, 20, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 15, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 76, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 77, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 23, 0, 0, 7, 8, 0xFF, 10, 0, 11, 0},
+	{0, 0, 0, 1, 78, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 13, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 79, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 80, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 81, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 82, 0, 0, 25, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 83, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 84, 3, 19, 4, 0, 5, 6, 0, 0, 0, 0, 20, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 19, 4, 0, 5, 85, 0, 0, 0, 0, 20, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0xFF, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 86, 11, 0},
+	{0, 0, 0, 13, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 87, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 88, 0, 5, 6, 0, 0, 18, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 89, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 90, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 15, 0, 2, 3, 0, 4, 0, 5, 91, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 92, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 93, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 94, 4, 0, 5, 6, 0, 0, 18, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 19, 4, 0, 5, 6, 0, 0, 0, 0, 20, 7, 95, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 96, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 0xFF, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 97, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 21, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 98, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 12, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 99, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 19, 4, 0, 5, 6, 0, 0, 0, 0, 20, 7, 100, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 101, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 102, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 21, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 34, 18, 103, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 12, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 104, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 105, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 106, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 107, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 34, 18, 108, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 15, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 109, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 110, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 111, 0, 23, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 112, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 113, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 15, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 114, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 115},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 116, 0, 23, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 117, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 118, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 119, 0, 4, 0, 5, 6, 0, 0, 18, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 120},
+	{0, 0, 0, 1, 0, 2, 3, 14, 4, 0, 5, 6, 121, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 122, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 123, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 124, 0, 4, 0, 5, 6, 0, 0, 18, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 125, 0xFF, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 14, 4, 0, 5, 6, 126, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 127, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0xFF, 4, 0, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 0, 4, 0, 5, 6, 0, 0, 0, 0, 0, 128, 8, 9, 10, 0, 11, 0},
+	{0, 0, 0, 1, 0, 2, 3, 19, 4, 0, 5, 6, 0, 0, 0, 0, 20, 0xFF, 8, 9, 10, 0, 11, 0},
+}
+
+func fari_ClassifyInfraText_hasc_wfci_cues(s string) bool {
+	if len(s) < 3 {
+		return false
+	}
+	var st uint8
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b < 32 || b > 126 {
+			st = 0
+			continue
+		}
+		st = fari_ClassifyInfraText_act_wfci_cues[st][fari_ClassifyInfraText_aca_wfci_cues[b-32]]
+		if st == 0xFF {
+			return true
+		}
+	}
+	return false
+}
+
+var fari_ClassifyInfraText_aca_cs_direct_a = [95]uint8{1, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 3, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 0, 7, 0, 8, 9, 10, 11, 12, 13, 14, 0, 15, 16, 17, 18, 19, 20, 0, 21, 22, 23, 24, 25, 26, 27, 28, 29, 0, 0, 0, 0}
+
+var fari_ClassifyInfraText_act_cs_direct_a = [313][30]uint16{
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 8, 3, 0, 0, 0, 4, 9, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 10, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 11, 0, 0, 5, 12, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 13, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 14, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 15, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 16, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 17, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 18, 0, 2, 0, 0, 3, 0, 0, 19, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 20, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 21, 0, 2, 0, 0, 3, 0, 0, 0, 4, 13, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 22, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 23, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 24, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 13, 25, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 26, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 27, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 28, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 29, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 30, 0, 11, 0, 0, 5, 12, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 31, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 32, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 33, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 34, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 35, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 14, 2, 0, 0, 3, 36, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 37, 0, 3, 0, 0, 0, 4, 13, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 38, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 39, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 40, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 41, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 42, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 43, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 44, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 45, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 46, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 47, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 48, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 11, 0, 0, 5, 12, 49, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 50, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 51, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 52, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 53, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 14, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 54, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 8, 3, 55, 0, 0, 4, 9, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 56, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 57, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 58, 0},
+	{0, 59, 0, 60, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 61, 0, 6, 0, 7, 0, 0, 0},
+	{0, 62, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 63, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 64, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 65, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 66, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 67, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 68, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 69, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 70, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 71, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 72, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 73, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 74, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 75, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 76, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 77, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 78, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 79, 0, 0, 5, 12, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 80, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 24, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 81, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 82, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 13, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 83, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 84, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 85, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 86, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 87, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 88, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 89, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 90, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 21, 0, 2, 91, 0, 3, 0, 0, 0, 4, 13, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 92, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 93, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 94, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 8, 3, 0, 0, 0, 4, 9, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 95, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 96, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 97, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 98, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 8, 3, 99, 0, 0, 4, 9, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 100, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 14, 2, 0, 0, 101, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 8, 3, 0, 0, 0, 4, 102, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 103, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 104, 0, 0, 5, 0, 0, 105, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 106, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 107, 0, 108, 0, 0, 0},
+	{0, 109, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 33, 0, 110, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 111, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 112, 0, 7, 0, 0, 0},
+	{0, 0, 113, 0, 0, 114, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 115, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 116, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 11, 0, 0, 5, 12, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 117, 0, 2, 0, 0, 3, 0, 0, 19, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 118, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 119, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 120, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 121, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 122, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 123, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 124, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 125, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 126, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 127, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 128, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 129, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 11, 0, 0, 5, 12, 130, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 131, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 132, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 8, 3, 0, 0, 0, 4, 133, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 134, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 13, 135, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 136, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 13, 137, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 138, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 139, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 140, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 141, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 13, 142, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 143, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 144, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 145, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 146, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 147, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 148, 0, 2, 0, 0, 3, 0, 0, 19, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 149, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 150, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 151, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 152, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 14, 2, 0, 0, 3, 153, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 154, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 155, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 156, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 157, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 158, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 10, 1, 0, 0, 2, 0, 0, 159, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 160, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 11, 0, 0, 5, 12, 0, 6, 0, 7, 0, 0, 161},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 162, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 163, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 164, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 165, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 166, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 167, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 168, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 169, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 170, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 171, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 172, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 10, 1, 0, 0, 2, 0, 0, 173, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 174, 0, 11, 0, 0, 5, 12, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 175, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 176, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 177, 0},
+	{0, 0, 0, 0, 0, 0, 178, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 179, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 8, 3, 180, 0, 0, 4, 9, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 181, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 8, 3, 182, 0, 0, 4, 9, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 183, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 184, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 185, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 186, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 8, 3, 187, 0, 0, 4, 9, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 188, 0, 11, 0, 0, 5, 12, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 189, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 190, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0xFFFF, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 191, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 192, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 193, 6, 0, 7, 0, 0, 0},
+	{0, 194, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 67, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 195, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 196, 0, 0, 0, 0xFFFF, 0, 0, 1, 0, 0, 2, 0, 0, 67, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 197, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 14, 2, 0, 0, 198, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 14, 2, 0, 0, 199, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 200, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 201, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 67, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 202, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 203, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 14, 2, 0, 0, 3, 204, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 205, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 13, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 206, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 207, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 208, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 14, 2, 0, 0, 209, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 210, 211, 0, 0, 3, 0, 0, 212, 4, 0, 0, 5, 0, 213, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 214, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 24, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 215, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 11, 0, 0, 5, 12, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 216, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 11, 0, 0, 5, 12, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 14, 2, 0, 0, 217, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 218, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 219, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 220, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 221, 6, 0, 7, 0, 0, 0},
+	{0, 222, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 8, 3, 0, 0, 0, 4, 9, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 223, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 224, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 225, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 226, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 11, 0, 0, 5, 12, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 227, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 228, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 229, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 230, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 231, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 232, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 233, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 234, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 11, 0, 0, 5, 12, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 8, 3, 0, 0, 0, 4, 235, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 236, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 237, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 238, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 239, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 107, 0, 108, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0xFFFF, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 13, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 14, 2, 0, 0, 240, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 241, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 242, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 14, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0xFFFF, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 243, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 11, 0, 0, 5, 244, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 245, 11, 0, 0, 5, 12, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 104, 0, 0, 5, 0, 0, 246, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 247, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 248, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 249, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 250, 0, 2, 0, 0, 3, 0, 0, 19, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 251, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 252, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 253, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 254, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 255, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 11, 0, 0, 5, 12, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 256, 0, 11, 0, 0, 5, 12, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 257, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0xFFFF, 0, 11, 0, 0, 5, 12, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 258, 4, 22, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 259, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 260, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 11, 0, 0, 5, 12, 0, 6, 0, 7, 0, 0, 261},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 11, 0, 0, 5, 12, 0, 6, 0, 7, 0, 0, 262},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 263, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 264, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 265, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 11, 0, 0, 5, 266, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 267, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 24, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 268, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 269, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 270, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 11, 0, 0, 5, 12, 0, 6, 0, 7, 0, 0, 271},
+	{0, 0, 0, 0, 0, 0, 0, 272, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 273, 0, 2, 0, 0, 3, 0, 0, 0, 4, 274, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 13, 275, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 276, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 277, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 11, 0, 0, 5, 12, 0, 6, 0, 7, 0, 0, 278},
+	{0, 0, 0, 0, 0, 0, 279, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 11, 0, 0, 5, 280, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 22, 0, 5, 0, 281, 6, 0, 7, 0, 0, 0},
+	{0, 282, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 283, 0, 11, 0, 0, 5, 12, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 284, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0xFFFF, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 285, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 286, 6, 0, 7, 0, 0, 0},
+	{0, 287, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 288, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 289, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0xFFFF, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0xFFFF, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 290, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 291, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 22, 0, 5, 0, 292, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0xFFFF, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 104, 0, 0, 5, 293, 0, 105, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 294, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 11, 0, 0, 5, 12, 0, 6, 0, 7, 0, 0, 295},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0xFFFF, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 296, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 297, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 15, 0, 0, 5, 0, 0xFFFF, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 298, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0xFFFF, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 299, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0xFFFF, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 300, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0xFFFF, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 301, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0xFFFF, 3, 0, 0, 0, 4, 9, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 302, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 8, 3, 0xFFFF, 0, 0, 4, 9, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 303, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 304, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0xFFFF, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 15, 0, 0, 5, 0, 0xFFFF, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0xFFFF, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 13, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 305, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 15, 0, 306, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 307, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 308, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 309, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 310, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 311, 0, 11, 0, 0, 5, 12, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 312, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 1, 0xFFFF, 0, 2, 0, 0, 3, 0, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 7, 0, 0, 0},
+}
+
+func fari_ClassifyInfraText_hasc_cs_direct_a(s string) bool {
+	if len(s) < 16 {
+		return false
+	}
+	var st uint16
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b < 32 || b > 126 {
+			st = 0
+			continue
+		}
+		st = fari_ClassifyInfraText_act_cs_direct_a[st][fari_ClassifyInfraText_aca_cs_direct_a[b-32]]
+		if st == 0xFFFF {
+			return true
+		}
+	}
+	return false
+}
+
+var fari_ClassifyInfraText_aca_cs_direct_b = [95]uint8{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 0, 25, 0, 0, 0, 0, 0}
+
+var fari_ClassifyInfraText_act_cs_direct_b = [341][26]uint16{
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 9, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 10, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 11, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 12, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 13, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 14, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 15, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 16, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 17, 0, 13, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 18, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 19, 7, 0, 0, 8, 0},
+	{0, 20, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 21, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 22, 0, 0, 0, 0, 0, 3, 4, 0, 23, 0, 6, 0, 7, 0, 24, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 9, 0, 6, 25, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 26, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 27, 3, 4, 0, 5, 0, 13, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 28, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 29, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 30, 0, 0, 0, 0, 0, 0, 0, 0, 31, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 22, 0, 0, 0, 0, 0, 3, 4, 0, 32, 0, 6, 0, 7, 0, 24, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 33, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 34, 5, 0, 13, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 35, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 36, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 15, 0, 2, 0, 0, 0, 0, 37, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 38},
+	{0, 0, 39, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 40, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 41, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 42, 0, 2, 0, 0, 0, 0, 0, 11, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 43, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 34, 5, 0, 13, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 44, 7, 0, 0, 8, 0},
+	{0, 45, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 46, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 47, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 48, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 49, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 50, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 51, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 52, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 9, 0, 6, 0, 53, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 9, 0, 54, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 55, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 56, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 57, 0},
+	{0, 0, 0, 1, 0, 2, 58, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 59, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 60, 0, 0, 3, 4, 0, 5, 0, 61, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 62},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 63, 0, 0, 0, 0, 3, 4, 12, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 64, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 15, 0, 65, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 66, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 67, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 68, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 69, 1, 0, 2, 0, 0, 0, 0, 0, 16, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 70, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 71, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 72, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 73, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 74, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 75, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 76, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 77, 0, 0, 0, 3, 4, 10, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 78, 0, 0, 22, 0, 0, 0, 0, 0, 3, 4, 0, 23, 0, 6, 0, 7, 0, 24, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 79, 0, 0, 0, 0, 3, 4, 12, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 80, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 81, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 82, 7, 0, 0, 8, 0},
+	{0, 83, 0, 15, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 84, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 12, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 22, 0, 0, 0, 0, 0, 3, 4, 0, 23, 0, 6, 0, 7, 0, 85, 8, 0},
+	{0, 0, 0, 1, 0, 86, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 12, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 87, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 88, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 89, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 90, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 91, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 92, 0, 0, 0, 0, 3, 4, 12, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 93, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 94, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 95, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 96, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 97, 0, 0, 0, 35, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 98, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 10, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 99, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 100},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 101, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 102, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 103, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 104, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 22, 0, 0, 0, 0, 0, 3, 4, 0, 23, 105, 6, 0, 7, 0, 24, 8, 0},
+	{0, 0, 0, 106, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 13, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 107, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 18, 0, 0, 0, 0, 0, 0, 0, 108, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 109, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 110, 111, 0, 0, 0, 0, 0, 112, 4, 0, 5, 0, 6, 0, 113, 114, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 115, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 116, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 117, 0, 0, 0, 0, 3, 4, 12, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 118, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 15, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 119, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 120, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 121, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 9, 0, 6, 0, 122, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 123, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 124, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 14, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 125, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 126, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 127, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 128, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 15, 0, 2, 0, 0, 0, 0, 0, 129, 0, 0, 3, 4, 0, 5, 0, 130, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 131, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 132, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 0xFFFF, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 12, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 133, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 39, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 134, 7, 0, 0, 8, 0},
+	{0, 135, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 14, 0, 0, 0, 0, 0, 0, 3, 4, 0, 136, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 137, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 15, 0, 138, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 139, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 140, 0, 5, 0, 6, 19, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 141, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 14, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 142, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 143, 0, 0, 3, 4, 0, 9, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 144, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 145, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 146, 0, 2, 0, 14, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 147, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 12, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 148, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 149, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 150},
+	{0, 0, 0, 1, 0, 2, 151, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 152, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 153, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 154, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 155, 0, 0, 0, 3, 4, 10, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 156, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 157, 0, 0, 0, 0, 3, 4, 12, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 158, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 14, 0, 0, 0, 0, 0, 0, 3, 4, 159, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 160, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 161, 4, 0, 5, 0, 6, 162, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 163, 0, 0, 0, 11, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 164, 0, 9, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 9, 0, 6, 0, 7, 0, 165, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 166, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 167, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 168, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 169, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 170, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 21, 0, 0, 0, 171, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 172, 0, 0, 8, 0},
+	{0, 173, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 174, 7, 0, 0, 8, 0},
+	{0, 175, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 176, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 0xFFFF, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 177, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 178, 0, 2, 0, 0, 0, 0, 0, 11, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 179, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 180, 0, 0, 0, 0, 0, 0, 0, 3, 4, 181, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 12, 5, 0, 6, 182, 7, 0, 0, 8, 0},
+	{0, 0, 0, 183, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 184},
+	{0, 0, 0, 1, 0, 185, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 186, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 12, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 187, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 188, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 189, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 190, 0, 15, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 191, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 192},
+	{0, 0, 0, 1, 0, 193, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 16, 0, 0, 3, 4, 194, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0xFFFF, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 9, 0, 6, 0, 195, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 196, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 197, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 198, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 199, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 200, 0, 0, 3, 4, 0, 9, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 201, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 202, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 10, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 203, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 10, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 204, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 205, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 12, 5, 0, 6, 0, 206, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 207, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 208, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 209, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 210, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 211, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 15, 0, 212, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0xFFFF, 0, 0, 0, 0, 3, 4, 12, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 213, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 0xFFFF, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 214, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 215, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 0xFFFF, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 12, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 216, 3, 4, 0, 9, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 217, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 218, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 13, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 219, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 220, 0, 15, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 221, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 222, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 0xFFFF, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 12, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 223, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 14, 0, 0, 0, 0, 224, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0xFFFF, 0, 0, 0, 3, 4, 10, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 225, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 226, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 227, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 228, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 229, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 9, 0, 6, 0, 230, 0, 0, 8, 0},
+	{0, 231, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 232, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 233, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 234, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 235, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 236, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 0xFFFF, 0, 0, 8, 0},
+	{0, 237, 0, 1, 0, 2, 0, 14, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 238, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 9, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 239, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 240, 0, 0, 3, 4, 0, 9, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 15, 0, 241, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 242, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 243, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 244, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 245, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 246, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 247, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 248, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 249, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 250, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 251, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 252, 0, 0, 0, 3, 4, 10, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 253, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 254, 7, 0, 0, 8, 0},
+	{0, 0, 255, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 256, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 257, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 258, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 259, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0xFFFF, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 260, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 261, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 262, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 22, 0, 0, 0, 0, 0, 3, 4, 0, 23, 0, 6, 0, 7, 0, 263, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 264, 4, 0, 5, 0, 6, 29, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 265, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 266},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 267},
+	{0, 0, 0, 1, 0, 2, 0, 0, 22, 0, 0, 0, 0, 0, 3, 4, 0, 268, 0, 6, 0, 7, 0, 24, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 269, 0, 0, 3, 4, 0, 9, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 270, 0, 15, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0xFFFF, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 271, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 272, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 273, 0, 2, 0, 0, 0, 0, 0, 11, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 274},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 275, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 276, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 277, 5, 0, 13, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 278, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 279, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 280, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 281, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 9, 0, 6, 0, 282, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 283, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 0xFFFF, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 12, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 0xFFFF, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 12, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 45, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 284, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 285, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 286, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 22, 0, 0, 0, 0, 0, 3, 4, 0, 23, 0, 6, 0, 7, 0, 287, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 288, 0},
+	{0, 0, 0, 15, 0, 289, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 290, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 12, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 14, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 291, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0xFFFF, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 22, 0, 0, 0, 0, 0, 3, 4, 0, 292, 0, 6, 0, 7, 0, 24, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 293, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 294, 69, 1, 0, 2, 0, 0, 0, 0, 0, 16, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0xFFFF, 0, 0, 0, 3, 4, 10, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 295, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 10, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 296, 0, 15, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 297, 5, 0, 13, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 298, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 299, 0},
+	{0, 0, 0, 1, 0, 2, 0, 110, 300, 0, 0, 0, 0, 0, 112, 4, 0, 5, 0, 6, 0, 113, 114, 0, 8, 0},
+	{0, 0, 0, 1, 0, 301, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 45, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 302, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 303, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 304, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 305, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 306, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 307, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 308, 69, 1, 0, 2, 0, 0, 0, 0, 0, 16, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 309, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 310, 0, 0, 3, 4, 0, 9, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 311, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 312, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 313, 0},
+	{0, 0, 0, 15, 0, 2, 0, 0, 0, 0, 314, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 315, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 316, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 15, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 317, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 318, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 319, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 320, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 321, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 322, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 323, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 324, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0xFFFF, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 325, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 14, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0xFFFF},
+	{0, 0, 0, 15, 0, 2, 0, 0, 0, 0, 326, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 327, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 328},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 329, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 330, 0, 15, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 331, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 332, 0, 8, 0},
+	{0, 0, 0, 1, 0, 333, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 0xFFFF, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 12, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 334, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 335, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 336, 0, 15, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 337, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 338, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0xFFFF, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 339, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 340, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+	{0, 0, 0, 1, 0, 2, 0, 0xFFFF, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0, 8, 0},
+}
+
+func fari_ClassifyInfraText_hasc_cs_direct_b(s string) bool {
+	if len(s) < 12 {
+		return false
+	}
+	var st uint16
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b < 32 || b > 126 {
+			st = 0
+			continue
+		}
+		st = fari_ClassifyInfraText_act_cs_direct_b[st][fari_ClassifyInfraText_aca_cs_direct_b[b-32]]
+		if st == 0xFFFF {
+			return true
+		}
+	}
+	return false
+}
+
+var fari_ClassifyInfraText_aca_dgw_cues = [95]uint8{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0, 11, 12, 13, 14, 15, 16, 0, 17, 18, 19, 20, 21, 22, 0, 23, 24, 0, 0, 0, 0}
+
+var fari_ClassifyInfraText_act_dgw_cues = [120][25]uint8{
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 10, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 11, 6, 0, 0, 12, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 13, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 14, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 15, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 16, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 17, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 18, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 19, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 20, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 15, 0, 4, 5, 6, 0, 21, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 22, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 10, 0, 0, 2, 3, 0, 0, 23, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 10, 24, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 25, 0, 8, 0, 9, 0, 0},
+	{0, 26, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 27, 8, 0, 9, 0, 0},
+	{0, 0, 28, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 29, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 16, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 30, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 31, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 17, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 32, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 33, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 34, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 35, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 36, 6, 0, 0, 0, 37, 17, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 38, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 39, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 10, 0, 0, 2, 3, 0, 0, 0, 0, 40, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 10, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 41, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 42, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 11, 43, 0, 0, 12, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0xFF, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0xFF, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 14, 0, 0, 0, 44, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 0xFF, 0, 8, 0, 9, 0, 0},
+	{0, 0, 45, 0, 0, 0, 2, 3, 0, 0, 15, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 46, 0, 4, 5, 6, 0, 0, 0, 7, 17, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 47, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 48, 0, 0, 0, 2, 49, 0, 0, 0, 0, 4, 50, 6, 0, 51, 0, 7, 0, 52, 0, 9, 0, 0},
+	{0, 0, 14, 0, 0, 0, 0xFF, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 53, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 54, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 16, 0, 0, 7, 0xFF, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0xFF, 2, 3, 0, 0, 0, 0, 4, 11, 6, 0, 0, 12, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 10, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 55, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 56, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 57, 11, 6, 0, 0, 12, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 10, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 58, 8, 0, 9, 0, 0},
+	{0, 0, 13, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 59, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 60, 0, 0, 0, 2, 3, 0, 0, 15, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 61, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 62, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 10, 0, 0, 2, 3, 0, 0, 63, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 64, 0, 9, 0, 0},
+	{0, 0, 1, 0, 65, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0xFF, 0, 0, 0, 4, 5, 6, 16, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 14, 0, 0, 0, 2, 3, 0, 0, 66, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 67, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 68, 0, 9, 0, 0},
+	{0, 0, 1, 10, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 69, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 70, 3, 0, 0, 0, 0, 4, 5, 6, 71, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 29, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 16, 72, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 73, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 18, 0, 0, 0, 7, 0xFF, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0xFF, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 74, 9, 0, 0},
+	{0, 0, 75, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 76, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 77, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 11, 6, 0, 0, 12, 78, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 79, 9, 0, 0},
+	{0, 0, 80, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 81, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 82, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 10, 83, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 29, 0, 0, 0xFF, 2, 3, 0, 0, 0, 0, 4, 5, 6, 16, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 11, 6, 0, 0, 84, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 85, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 17, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 86, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 10, 87, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 88, 24, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 11, 6, 0, 0, 89, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 90, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 91, 0, 4, 5, 6, 0, 0, 22, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 11, 92, 0, 0, 12, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 93, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 94, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 95, 5, 6, 0, 0, 0, 20, 0, 8, 0, 9, 0, 0},
+	{0, 0, 96, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 22, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 97, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 98, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 16, 0, 0, 7, 0xFF, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 99, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 100, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 14, 0, 0, 0, 0xFF, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 101, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0xFF, 2, 3, 0, 0, 0, 0, 4, 11, 6, 0, 0, 12, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 10, 0, 0, 2, 3, 0, 0, 0, 0, 102, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0xFF, 2, 3, 0, 0, 0, 0, 4, 11, 6, 0, 0, 12, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0xFF, 2, 3, 0, 0, 0, 0, 4, 11, 6, 0, 0, 12, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 103, 5, 6, 0, 0, 0, 20, 0, 8, 0, 9, 0, 0},
+	{0, 0, 14, 0, 0, 0, 2, 3, 0, 0, 104, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 14, 0, 0, 0, 105, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 106},
+	{0, 107, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 11, 6, 0, 0, 12, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 108, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 109, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0xFF, 2, 3, 0, 0, 0, 0, 4, 11, 6, 0, 0, 12, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 110, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 111, 8, 0, 9, 0, 0},
+	{0, 112, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 113, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 19, 0, 4, 5, 6, 114, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 115, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 116, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 117, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 118, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 119, 3, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0, 7, 0, 8, 0, 9, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0xFF, 3, 0, 0, 0, 0, 4, 11, 6, 0, 0, 12, 7, 0, 8, 0, 9, 0, 0},
+}
+
+func fari_ClassifyInfraText_hasc_dgw_cues(s string) bool {
+	if len(s) < 5 {
+		return false
+	}
+	var st uint8
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b < 32 || b > 126 {
+			st = 0
+			continue
+		}
+		st = fari_ClassifyInfraText_act_dgw_cues[st][fari_ClassifyInfraText_aca_dgw_cues[b-32]]
+		if st == 0xFF {
+			return true
+		}
+	}
+	return false
+}
+
+var fari_ClassifyInfraText_aca_rem_direct_phrases = [95]uint8{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 5, 0, 6, 7, 8, 9, 10, 11, 12, 0, 0, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 0, 0, 0, 0, 0}
+
+var fari_ClassifyInfraText_act_rem_direct_phrases = [233][27]uint8{
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 4, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 5, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 6, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 7, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 8, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 9, 0, 0, 0, 0, 3, 0, 0, 0, 10, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 11, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 12, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 13, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 14, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 15, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 16, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 17, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 18, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 19, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 20, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 21, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 22, 0, 0},
+	{0, 0, 0, 0, 0, 0, 23, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 24, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 25, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 26, 0, 0, 27, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 28, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 29, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 30, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 31, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 33, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 34, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 35, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 36, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 37, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 38, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 39, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 40, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 41, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 9, 0, 0, 0, 42, 3, 0, 0, 0, 10, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 43, 0, 0, 0, 0, 3, 0, 0, 0, 10, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 44, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 6, 2, 0, 0, 45, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 46, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 47, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 48, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 49, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 4, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 51, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 52, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 53, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 54, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 5, 0, 1, 0, 2, 0, 0, 55, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 56, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 57, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 58, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 59, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 60, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 61, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 62, 0, 0, 0, 0, 0},
+	{0, 25, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 63, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 64, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 65, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 66, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 67, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 68, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 11, 0, 3, 69, 0, 0, 0, 0, 0, 0},
+	{0, 70, 0, 0, 0, 0, 0, 1, 6, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 71, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 33, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 72, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 9, 0, 0, 0, 0, 3, 0, 0, 0, 73, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 74, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 75, 76, 77, 2, 0, 0, 0, 0, 0, 0, 0, 78, 0, 79, 80, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 81, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 82, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 83, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 84, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 85, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 86, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 87, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 88, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 89, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 90, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 91, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 92, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 93, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 94, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 95, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 96, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 97, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 98, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 6, 2, 0, 0, 0, 0, 0, 0, 99, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 9, 0, 0, 0, 0, 3, 0, 100, 0, 10, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 101, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 102, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 103, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 104, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0xFF, 0, 0},
+	{0, 0, 0, 105, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 106, 2, 0, 0, 4, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 107, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 108, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 109, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 110, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 111, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 112, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 113, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 16, 0, 0, 0, 0, 1, 114, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 115, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 116, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 117, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 118, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 119, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 120, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 4, 0, 0, 0, 0, 0, 0, 3, 0, 0, 121, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 6, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 122, 0, 0, 0, 0, 0},
+	{0, 0, 16, 0, 0, 0, 0, 1, 123, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0xFF, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 124, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 125, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 126, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 127, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 128, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 6, 2, 0, 0, 0, 0, 0, 129, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 130, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 131, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0xFF, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 132, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 133},
+	{0, 0, 0, 0, 0, 0, 134, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 135, 0, 0, 0, 136, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 137, 2, 0, 0, 4, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 138, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 139, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 140, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 141, 0, 0, 0, 0, 3, 0, 0, 0, 10, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 142, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 143, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 144, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 145, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 146, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 147, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 148, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 149, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 150, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0xFF, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 151, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 33, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 152, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 153, 0, 0, 0, 0, 0, 1, 6, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 154, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 4, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 155, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 4, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 156, 1, 6, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 157, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 158, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 159, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 160, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 161, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 162, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 163, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 164, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 165, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 166, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 167, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 168, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 169, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 170, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 171, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 172, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 173, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 174, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 175, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 176, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 6, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 177, 0, 0, 0, 0, 0, 0, 0},
+	{0, 178, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 179, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 180, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 181, 2, 0, 0, 4, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 182, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 183, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 184, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 6, 2, 0, 0, 0, 0, 0, 0, 185, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 186, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 187, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 188, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 189, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 190, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 16, 0, 0, 0, 0, 1, 191, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 192, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 193, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 194},
+	{0, 0, 0, 0, 0, 0, 0, 195, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 196, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 197, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0xFF, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 16, 0, 0, 0, 0, 1, 198, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 199, 0, 0, 0, 0, 0, 0},
+	{0, 200, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 201, 2, 0, 0, 4, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 202, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 6, 2, 0, 0, 203, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0xFF, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 204, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 205, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 206, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 207, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 208, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 209, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 210, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 211, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 212, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 5, 0, 1, 0, 2, 0, 0, 213, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 214, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 9, 0, 0, 215, 0, 3, 0, 0, 0, 10, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 216, 0, 0, 0, 0, 0, 0},
+	{0, 0, 16, 0, 0, 0, 0, 1, 217, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 218, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 219, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 220, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 221, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0xFF, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 222, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0xFF},
+	{0, 0, 0, 0, 0, 223, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 224, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 225, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0xFF, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 226, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 227, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 228, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 229, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 230, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 231, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 16, 0, 0, 0, 0, 1, 232, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0xFF, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0},
+}
+
+func fari_ClassifyInfraText_hasc_rem_direct_phrases(s string) bool {
+	if len(s) < 20 {
+		return false
+	}
+	var st uint8
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b < 32 || b > 126 {
+			st = 0
+			continue
+		}
+		st = fari_ClassifyInfraText_act_rem_direct_phrases[st][fari_ClassifyInfraText_aca_rem_direct_phrases[b-32]]
+		if st == 0xFF {
+			return true
+		}
+	}
+	return false
+}
+
+var fari_ClassifyInfraText_aca_rv_cues = [95]uint8{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 6, 7, 0, 8, 9, 0, 10, 11, 12, 13, 14, 15, 0, 16, 17, 18, 19, 20, 0, 0, 21, 0, 0, 0, 0, 0}
+
+var fari_ClassifyInfraText_act_rv_cues = [163][22]uint8{
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 10, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 11, 7, 12, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 13, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 14, 5, 6, 7, 15, 0, 8, 9, 0, 0},
+	{0, 0, 16, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 17, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 18, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 19, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 20, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 21, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 22, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 18, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 23, 0, 0},
+	{0, 0, 24, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 25, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 26, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 27, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 28, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 29, 0, 0, 1, 2, 3, 18, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 30, 9, 0, 0},
+	{0, 0, 16, 0, 1, 2, 3, 31, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 32, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 33, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 34, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 17, 7, 35, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 36, 17, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 37, 0, 21, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 38, 8, 9, 0, 0},
+	{0, 0, 0, 0, 39, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 40, 0, 0, 8, 9, 0, 0},
+	{0, 0, 19, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 41, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 42, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 43, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 44, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 45, 0, 0, 1, 2, 3, 4, 0, 20, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 16, 0, 1, 2, 3, 4, 0, 0, 0, 46, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 47, 0, 0, 0, 5, 17, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 48, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 49, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 50, 0},
+	{0, 0, 0, 0, 1, 2, 51, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 52, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 53, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 54, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 10, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 55, 7, 12, 0, 8, 9, 0, 0},
+	{0, 0, 56, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 20, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 57},
+	{0, 0, 0, 0, 1, 2, 3, 18, 0, 0, 0, 0, 0, 5, 6, 7, 0xFF, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 58, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 59, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 60, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 61, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 62, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 63, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 64, 3, 4, 0, 0, 0, 0, 14, 5, 65, 7, 15, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 66, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 67, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 68, 0, 1, 2, 3, 4, 0, 0, 0, 0, 14, 5, 6, 7, 15, 0, 8, 9, 0, 0},
+	{0, 29, 0, 0, 1, 2, 3, 18, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 69, 9, 0, 0},
+	{0, 70, 0, 0, 1, 2, 3, 4, 0, 13, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 71, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 18, 0, 0, 0, 0, 0, 72, 6, 7, 0, 0, 8, 23, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 32, 6, 7, 0, 0, 73, 9, 0, 0},
+	{0, 74, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 0xFF, 3, 4, 0, 0, 0, 0, 14, 5, 6, 7, 15, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 21, 6, 7, 75, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 76, 8, 9, 0, 0},
+	{0, 0, 16, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 77, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 78, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 10, 0, 1, 2, 3, 4, 0, 0, 79, 0, 0, 5, 11, 7, 12, 0, 8, 9, 0, 0},
+	{0, 80, 0, 0, 1, 2, 3, 4, 0, 13, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 18, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 81, 0, 0},
+	{0, 0, 0, 0, 1, 2, 82, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 83, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 84, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 85, 0, 0, 1, 2, 3, 4, 0, 20, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 86, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 0xFF, 3, 4, 0, 0, 0, 0, 14, 5, 6, 7, 15, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 87, 17, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 88, 2, 3, 4, 0, 20, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 89, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 0xFF, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 90, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 18, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 91, 0, 0},
+	{0, 0, 0, 0, 1, 2, 0xFF, 4, 0, 0, 0, 0, 0, 5, 17, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 92, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 93, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 21, 6, 7, 0, 0, 0xFF, 9, 0, 0},
+	{0, 94, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 14, 5, 6, 7, 15, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 95, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 10, 0, 1, 2, 3, 4, 96, 0, 0, 0, 0, 5, 11, 7, 12, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 97, 3, 61, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 98, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 99, 4, 0, 0, 0, 0, 0, 5, 17, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 10, 0, 1, 2, 3, 4, 100, 0, 0, 0, 0, 5, 11, 7, 12, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 101, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 14, 5, 6, 7, 15, 102, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 103, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 0xFF, 3, 4, 0, 0, 0, 0, 14, 5, 6, 7, 15, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 18, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 104, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 105, 9, 0, 0},
+	{0, 0, 106, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 107, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 108, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 29, 0, 0, 1, 2, 3, 18, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 109, 9, 0, 0},
+	{0, 0, 0, 0, 110, 2, 3, 4, 0, 0, 0, 0, 14, 5, 6, 7, 15, 0, 8, 9, 0, 0},
+	{0, 111, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 14, 5, 6, 112, 15, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 113, 8, 9, 0, 0},
+	{0, 0, 34, 0, 1, 0xFF, 3, 4, 0, 0, 0, 0, 0, 5, 17, 7, 35, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 21, 6, 7, 0, 0, 0xFF, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 20, 0, 0, 0, 5, 114, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 115, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 116, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 117, 8, 9, 0, 0},
+	{0, 118, 0, 0, 1, 2, 3, 4, 0, 20, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 10, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 11, 7, 12, 0, 119, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 120, 121, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 122, 9, 0, 0},
+	{0, 0, 19, 0, 1, 2, 3, 4, 0, 0, 0, 123, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 124, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 125, 0, 0, 1, 2, 3, 18, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 126, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 127, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 39, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 128, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 129, 3, 61, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 130, 4, 0, 20, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 14, 5, 6, 7, 131, 0, 8, 9, 0, 0},
+	{0, 0, 132, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 133, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0xFF},
+	{0, 0, 0, 0, 1, 2, 134, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 135, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 0xFF, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 0xFF, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 136, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 137, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 0xFF, 3, 4, 0, 0, 0, 0, 14, 5, 6, 7, 15, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 138, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 139, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 140, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 14, 141, 6, 7, 15, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 142, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 32, 6, 7, 0, 0, 143, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 144, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 145, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0xFF, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 146, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 17, 7, 0, 0, 0xFF, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 147, 8, 9, 0, 0},
+	{0, 0, 0, 0, 148, 2, 3, 4, 0, 20, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 39, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 149, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 18, 0, 0, 0, 0, 0, 5, 6, 7, 0xFF, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 150, 3, 4, 0, 0, 0, 0, 14, 5, 151, 7, 15, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 39, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 152, 0, 0, 8, 9, 0, 0},
+	{0, 0, 10, 0, 1, 2, 3, 4, 0xFF, 0, 0, 0, 0, 5, 11, 7, 12, 0, 8, 9, 0, 0},
+	{0, 0, 153, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 154, 0, 0, 1, 2, 3, 4, 0, 13, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 18, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 155, 0, 0},
+	{0, 0, 156, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 32, 6, 7, 0, 0, 157, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 5, 158, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 21, 6, 7, 0, 0, 0xFF, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 32, 6, 7, 0, 0, 159, 9, 0, 0},
+	{0, 0, 0, 0, 160, 2, 3, 4, 0, 20, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 18, 0, 0, 0, 0, 0, 5, 6, 7, 0, 0, 8, 161, 0, 0},
+	{0, 0, 0, 0, 162, 2, 3, 4, 0, 20, 0, 0, 0, 5, 6, 7, 0, 0, 8, 9, 0, 0},
+	{0, 0, 10, 0, 1, 2, 3, 4, 0xFF, 0, 0, 0, 0, 5, 11, 7, 12, 0, 8, 9, 0, 0},
+	{0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 21, 6, 7, 0, 0, 0xFF, 9, 0, 0},
+	{0, 0, 10, 0, 1, 2, 3, 4, 0xFF, 0, 0, 0, 0, 5, 11, 7, 12, 0, 8, 9, 0, 0},
+}
+
+func fari_ClassifyInfraText_hasc_rv_cues(s string) bool {
+	if len(s) < 5 {
+		return false
+	}
+	var st uint8
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b < 32 || b > 126 {
+			st = 0
+			continue
+		}
+		st = fari_ClassifyInfraText_act_rv_cues[st][fari_ClassifyInfraText_aca_rv_cues[b-32]]
+		if st == 0xFF {
+			return true
+		}
+	}
+	return false
+}
+
+var fari_ClassifyInfraText_aca_rw_cues = [95]uint8{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 3, 0, 4, 5, 6, 7, 8, 9, 10, 0, 11, 12, 13, 14, 15, 16, 0, 17, 18, 19, 20, 21, 22, 23, 24, 0, 0, 0, 0, 0}
+
+var fari_ClassifyInfraText_act_rw_cues = [144][25]uint8{
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 3, 4, 5, 0, 0, 6, 9, 0},
+	{0, 0, 0, 0, 0, 1, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 12, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 13, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 14, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 15, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 17, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 3, 4, 5, 0, 18, 6, 9, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 8, 19, 0, 0, 3, 4, 5, 0, 0, 6, 9, 0},
+	{0, 0, 0, 20, 0, 1, 2, 0, 0, 0, 13, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 21, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 22, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 23, 3, 4, 12, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 24, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 25, 1, 2, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 3, 4, 5, 0, 0, 6, 9, 0},
+	{0, 0, 0, 0, 0, 1, 26, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 27, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 28, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 29, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 10, 0, 0, 0, 0, 30, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 31, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 13, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 32},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 33, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 34, 4, 5, 0, 0, 6, 9, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 3, 4, 5, 35, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 36, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 37, 2, 0, 0, 0, 0, 0, 0, 8, 0, 38, 0, 3, 4, 5, 0, 0, 6, 9, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 39, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 40, 0, 0, 6, 0, 0},
+	{0, 41, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 42, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 43, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 44, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 45, 1, 2, 0, 0, 0, 13, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 46, 0, 0, 0, 1, 2, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 47, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 13, 0, 0, 0, 0, 0, 0, 48, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 49, 1, 2, 0, 0, 0, 13, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 50, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 51, 0, 0, 0, 0, 52, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 53, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 12, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 54, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 12, 0, 0, 6, 0, 0},
+	{0, 0, 0, 55, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 56, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0xFF, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 57, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 58, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 59, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 21, 0, 60, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 61, 4, 5, 0, 0, 6, 0, 0},
+	{0, 62, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 8, 19, 0, 0, 3, 4, 5, 0, 0, 6, 9, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 8, 19, 0, 0, 63, 4, 5, 0, 0, 6, 9, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 64, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 65, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 66, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 3, 4, 5, 0, 18, 6, 9, 0},
+	{0, 67, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 8, 0, 0, 68, 3, 4, 5, 0, 18, 6, 9, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 69, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 70, 0, 0, 0, 1, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 71, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 72, 1, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 73, 1, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 12, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0xFF, 0, 0, 6, 0, 0},
+	{0, 74, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 3, 4, 5, 0, 0, 6, 9, 0},
+	{0, 0, 0, 0, 0, 1, 2, 75, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 76, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 77, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 78, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 79, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 80, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 81, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 82, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 83, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0xFF},
+	{0, 0, 0, 0, 0, 1, 2, 84, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 85, 4, 5, 0, 0, 6, 9, 0},
+	{0, 0, 0, 0, 0, 86, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 87, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 88, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 89, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 12, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 90, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 91, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 92, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 93, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 94, 1, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 12, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 95, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 8, 19, 0, 0, 3, 4, 96, 0, 0, 6, 9, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 97, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 98, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 10, 0, 0, 0, 0, 0, 0, 0, 0, 99, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 100, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 3, 4, 5, 0, 0, 6, 9, 0},
+	{0, 0, 0, 101, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 102, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 3, 4, 5, 0, 0, 6, 9, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 13, 0, 0, 0, 0, 0, 0, 3, 4, 5, 103, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 104, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 105, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 106, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 107, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 108, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 109, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 0xFF, 2, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 3, 4, 5, 0, 0, 6, 9, 0},
+	{0, 0, 0, 0, 0, 1, 110, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 12, 0, 0, 6, 0, 111},
+	{0, 0, 0, 0, 0, 1, 112, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 113, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 114, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 0xFF, 2, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 3, 4, 5, 0, 0, 6, 9, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 115, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 116, 0, 0, 0, 3, 4, 5, 0, 0, 6, 9, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 117, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 118, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 119, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 120, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 121, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 122, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 123, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 3, 124, 5, 0, 0, 6, 9, 0},
+	{0, 0, 0, 0, 0, 1, 125, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 126, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 128, 12, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 0xFF, 2, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 3, 4, 5, 0, 0, 6, 9, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 129, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 130, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 131, 0, 1, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 12, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 132, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 133, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 134, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 0xFF, 2, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 3, 4, 5, 0, 0, 6, 9, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 135, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 136, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 137, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 138, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 3, 4, 5, 0, 0, 6, 9, 0},
+	{0, 0, 0, 0, 0, 0xFF, 2, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 3, 4, 5, 0, 0, 6, 9, 0},
+	{0, 0, 0, 0, 0, 1, 2, 139, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 140, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 141, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 142, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 1, 143, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 0, 0, 6, 0, 0},
+	{0, 0, 0, 0, 0, 0xFF, 2, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 3, 4, 5, 0, 0, 6, 9, 0},
+}
+
+func fari_ClassifyInfraText_hasc_rw_cues(s string) bool {
+	if len(s) < 7 {
+		return false
+	}
+	var st uint8
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b < 32 || b > 126 {
+			st = 0
+			continue
+		}
+		st = fari_ClassifyInfraText_act_rw_cues[st][fari_ClassifyInfraText_aca_rw_cues[b-32]]
+		if st == 0xFF {
+			return true
+		}
+	}
+	return false
+}
+
+var fari_ClassifyInfraText_aca_quota_phrases = [95]uint8{1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 0, 7, 0, 8, 9, 10, 0, 0, 11, 12, 13, 0, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 0, 25, 26, 0, 0, 0, 0, 0}
+
+var fari_ClassifyInfraText_act_quota_phrases = [126][27]uint8{
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 8, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 9, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 10, 0, 0, 11, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 12, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 13, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 13, 0, 3, 4, 5, 14, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 15, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 16, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 17, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 18, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 19, 0, 0, 0, 1, 2, 0, 0, 0, 0, 13, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 20, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 13, 21, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 22, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 23, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 24, 1, 2, 0, 0, 0, 0, 13, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 25, 0, 3, 4, 5, 12, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 26, 0, 0, 0, 0},
+	{0, 27, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 8, 0, 0, 3, 4, 5, 6, 0, 29, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 30, 0, 0, 0, 1, 2, 0, 0, 0, 0, 13, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 31, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 32, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 13, 0, 3, 4, 5, 6, 33, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 34, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 35, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 36, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 37, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 38, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 39, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 40, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 41, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 42, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 43, 0, 1, 2, 0, 0, 0, 8, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 44, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 45, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 10, 46, 0, 11, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 47, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 12, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 48, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0xFF, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 49, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 50, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 51, 8, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 52, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 53, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 54},
+	{0, 0, 0, 0, 0, 0, 0, 55, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 56, 0, 0, 57, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 58, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 59, 0, 0, 0, 60, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 61, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 62, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 63, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 65, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 8, 0, 0, 3, 4, 5, 66, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 67, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 68, 0},
+	{0, 0, 0, 0, 0, 0xFF, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 69, 5, 6, 0, 0, 0, 0},
+	{0, 70, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 71, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 72, 0, 0, 0},
+	{0, 73, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 13, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 74, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 75, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 10, 0, 0, 76, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 77, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 78, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 79, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 80, 1, 2, 0, 0, 0, 0, 0, 0, 3, 81, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 82, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 83, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 84, 4, 18, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 85, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 86, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 87, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 88, 0},
+	{0, 0, 0, 0, 0, 0, 0, 10, 0, 0, 89, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 90, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 91, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 92, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 93, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 19, 0, 0, 94, 1, 2, 0, 0, 0, 0, 13, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 95, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 96, 0, 0, 0, 0, 0, 3, 4, 18, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 97, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 98, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 99, 1, 2, 0, 0, 0, 0, 16, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 100, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 101, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 102, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 103, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 104, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 105, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 106, 0, 0, 0, 1, 2, 0, 0, 0, 0, 13, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 107, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 108, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 109, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 19, 0, 0, 110, 1, 2, 0, 0, 0, 0, 13, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 111, 0, 0, 0, 0},
+	{0, 112, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 113, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 114, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 19, 0, 0, 115, 1, 2, 0, 0, 0, 0, 13, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 19, 0, 0, 0, 1, 2, 0, 0, 0, 0, 13, 0, 3, 4, 0xFF, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 44, 1, 2, 0, 0, 0, 0, 0, 0, 3, 116, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 117, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 118, 1, 2, 0, 0, 0, 0, 13, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 10, 0, 0, 119, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 120, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 121, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 18, 6, 0, 0, 0, 0},
+	{0, 122, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 123, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 124, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 125, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 7, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 0, 0, 0, 0},
+}
+
+func fari_ClassifyInfraText_hasc_quota_phrases(s string) bool {
+	if len(s) < 8 {
+		return false
+	}
+	var st uint8
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b < 32 || b > 126 {
+			st = 0
+			continue
+		}
+		st = fari_ClassifyInfraText_act_quota_phrases[st][fari_ClassifyInfraText_aca_quota_phrases[b-32]]
+		if st == 0xFF {
+			return true
+		}
+	}
+	return false
+}
+
+func fari_ClassifyInfraText_validateText(s string) error {
+	if len(s) > 65536 {
+		return errors.New("string input exceeds 65536 ASCII bytes")
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
+		}
+	}
+	return nil
+}
+
+func fari_ClassifyInfraText_encodeBool(b bool) []uint16 {
+	if b {
+		return []uint16{1}
+	}
+	return []uint16{0}
 }

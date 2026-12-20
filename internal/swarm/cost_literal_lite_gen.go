@@ -3,10 +3,7 @@
 
 package swarm
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type DecideCostLiteralLiteInput struct {
 	Label     string
@@ -24,113 +21,45 @@ func DefaultDecideCostLiteralLiteInput() DecideCostLiteralLiteInput {
 
 // DecideCostLiteralLite evaluates a Fari 2 program locally.
 func DecideCostLiteralLite(in DecideCostLiteralLiteInput) (string, error) {
-	in_label_1, ie_2 := fari_DecideCostLiteralLite_encodeText(in.Label)
-	if ie_2 != nil {
-		return "", errors.New("input label: " + ie_2.Error())
+	if ie_1 := fari_DecideCostLiteralLite_validateText(in.Label); ie_1 != nil {
+		return "", errors.New("input label: " + ie_1.Error())
 	}
-	_ = in_label_1
-	in_enum_name_3, ie_4 := fari_DecideCostLiteralLite_encodeText(in.EnumName)
-	if ie_4 != nil {
-		return "", errors.New("input enum_name: " + ie_4.Error())
+	if ie_2 := fari_DecideCostLiteralLite_validateText(in.EnumName); ie_2 != nil {
+		return "", errors.New("input enum_name: " + ie_2.Error())
 	}
-	_ = in_enum_name_3
-	in_requested_5, ie_6 := fari_DecideCostLiteralLite_encodeText(in.Requested)
-	if ie_6 != nil {
-		return "", errors.New("input requested: " + ie_6.Error())
+	if ie_3 := fari_DecideCostLiteralLite_validateText(in.Requested); ie_3 != nil {
+		return "", errors.New("input requested: " + ie_3.Error())
 	}
-	_ = in_requested_5
-	mc_7 := in_label_1
-	_ = mc_7
-	mc_8 := in_enum_name_3
-	_ = mc_8
-	mc_9 := in_requested_5
-	_ = mc_9
-	md_10 := false
-	var l_out_11 []uint16
-	if !md_10 {
-		rm_12 := true
-		if rm_12 {
-			cmp_13 := slices.Equal(mc_7, []uint16{6, 12, 6, 9, 7, 4, 6, 5})
-			rm_12 = cmp_13
-		}
-		if rm_12 {
-			md_10 = true
-			l_out_11 = []uint16{7, 9, 6, 5, 7, 3}
-		}
+	var l_out_4 string
+	if in.Label == "lite" {
+		l_out_4 = "yes"
+	} else if in.EnumName == "lite" {
+		l_out_4 = "yes"
+	} else if in.Requested == "lite" {
+		l_out_4 = "yes"
+	} else {
+		l_out_4 = "no"
 	}
-	if !md_10 {
-		rm_14 := true
-		if rm_14 {
-			cmp_15 := slices.Equal(mc_8, []uint16{6, 12, 6, 9, 7, 4, 6, 5})
-			rm_14 = cmp_15
-		}
-		if rm_14 {
-			md_10 = true
-			l_out_11 = []uint16{7, 9, 6, 5, 7, 3}
-		}
-	}
-	if !md_10 {
-		rm_16 := true
-		if rm_16 {
-			cmp_17 := slices.Equal(mc_9, []uint16{6, 12, 6, 9, 7, 4, 6, 5})
-			rm_16 = cmp_17
-		}
-		if rm_16 {
-			md_10 = true
-			l_out_11 = []uint16{7, 9, 6, 5, 7, 3}
-		}
-	}
-	if !md_10 {
-		md_10 = true
-		l_out_11 = []uint16{6, 14, 6, 15}
-	}
-	_ = md_10
-	_ = l_out_11
-	w_choice_18 := l_out_11
-	_ = w_choice_18
-	if len(w_choice_18) == 0 {
+	_ = l_out_4
+	if len(l_out_4) == 0 {
 		return "", errors.New("line 18: choice: empty utterance")
 	}
-	if len(w_choice_18) == 0 {
+	w_choice_5 := l_out_4
+	_ = w_choice_5
+	if len(w_choice_5) == 0 {
 		return "", errors.New("line 19: serve requires nonempty payload at /out")
 	}
-	rt_19, re_20 := fari_DecideCostLiteralLite_decodeText(w_choice_18)
-	if re_20 != nil {
-		return "", errors.New("line 19: expected printable ASCII at /out")
-	}
-	return rt_19, nil
+	return w_choice_5, nil
 }
 
-func fari_DecideCostLiteralLite_encodeText(s string) ([]uint16, error) {
+func fari_DecideCostLiteralLite_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
-}
-
-func fari_DecideCostLiteralLite_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
-	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
+	return nil
 }

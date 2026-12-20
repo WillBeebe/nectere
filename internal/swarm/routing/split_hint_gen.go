@@ -23,158 +23,22 @@ func DefaultDecideGraphSplitHintInput() DecideGraphSplitHintInput {
 
 // DecideGraphSplitHint evaluates a Fari 2 program locally.
 func DecideGraphSplitHint(in DecideGraphSplitHintInput) (string, error) {
-	in_churn_count_1 := fari_DecideGraphSplitHint_encodeUint64(in.ChurnCount)
-	_ = in_churn_count_1
-	in_prior_switches_2 := fari_DecideGraphSplitHint_encodeUint64(in.PriorSwitches)
-	_ = in_prior_switches_2
-	in_owned_path_count_3 := fari_DecideGraphSplitHint_encodeUint64(in.OwnedPathCount)
-	_ = in_owned_path_count_3
-	in_recent_errors_4 := fari_DecideGraphSplitHint_encodeUint64(in.RecentErrors)
-	_ = in_recent_errors_4
-	mc_5 := in_churn_count_1
-	_ = mc_5
-	mc_6 := in_prior_switches_2
-	_ = mc_6
-	mc_7 := in_owned_path_count_3
-	_ = mc_7
-	mc_8 := in_recent_errors_4
-	_ = mc_8
-	md_9 := false
-	var l_emit_10 []uint16
-	if !md_9 {
-		rm_11 := true
-		if rm_11 {
-			nu_13, ne_14 := fari_DecideGraphSplitHint_decodeUint64(mc_5)
-			if ne_14 != nil {
-				return "", ne_14
-			}
-			cmp_12 := nu_13 >= uint64(2)
-			rm_11 = cmp_12
-		}
-		if rm_11 {
-			nu_16, ne_17 := fari_DecideGraphSplitHint_decodeUint64(mc_7)
-			if ne_17 != nil {
-				return "", ne_17
-			}
-			cmp_15 := nu_16 >= uint64(4)
-			rm_11 = cmp_15
-		}
-		if rm_11 {
-			nu_19, ne_20 := fari_DecideGraphSplitHint_decodeUint64(mc_8)
-			if ne_20 != nil {
-				return "", ne_20
-			}
-			cmp_18 := nu_19 >= uint64(2)
-			rm_11 = cmp_18
-		}
-		if rm_11 {
-			md_9 = true
-			l_emit_10 = []uint16{7, 9, 6, 5, 7, 3}
-		}
+	var l_emit_1 string
+	if in.ChurnCount >= uint64(2) && in.OwnedPathCount >= uint64(4) && in.RecentErrors >= uint64(2) {
+		l_emit_1 = "yes"
+	} else if in.ChurnCount >= uint64(1) && in.PriorSwitches >= uint64(1) && in.OwnedPathCount >= uint64(4) && in.RecentErrors >= uint64(2) {
+		l_emit_1 = "yes"
+	} else {
+		l_emit_1 = "no"
 	}
-	if !md_9 {
-		rm_21 := true
-		if rm_21 {
-			nu_23, ne_24 := fari_DecideGraphSplitHint_decodeUint64(mc_5)
-			if ne_24 != nil {
-				return "", ne_24
-			}
-			cmp_22 := nu_23 >= uint64(1)
-			rm_21 = cmp_22
-		}
-		if rm_21 {
-			nu_26, ne_27 := fari_DecideGraphSplitHint_decodeUint64(mc_6)
-			if ne_27 != nil {
-				return "", ne_27
-			}
-			cmp_25 := nu_26 >= uint64(1)
-			rm_21 = cmp_25
-		}
-		if rm_21 {
-			nu_29, ne_30 := fari_DecideGraphSplitHint_decodeUint64(mc_7)
-			if ne_30 != nil {
-				return "", ne_30
-			}
-			cmp_28 := nu_29 >= uint64(4)
-			rm_21 = cmp_28
-		}
-		if rm_21 {
-			nu_32, ne_33 := fari_DecideGraphSplitHint_decodeUint64(mc_8)
-			if ne_33 != nil {
-				return "", ne_33
-			}
-			cmp_31 := nu_32 >= uint64(2)
-			rm_21 = cmp_31
-		}
-		if rm_21 {
-			md_9 = true
-			l_emit_10 = []uint16{7, 9, 6, 5, 7, 3}
-		}
-	}
-	if !md_9 {
-		md_9 = true
-		l_emit_10 = []uint16{6, 14, 6, 15}
-	}
-	_ = md_9
-	_ = l_emit_10
-	w_choice_34 := l_emit_10
-	_ = w_choice_34
-	if len(w_choice_34) == 0 {
+	_ = l_emit_1
+	if len(l_emit_1) == 0 {
 		return "", errors.New("line 21: choice: empty utterance")
 	}
-	if len(w_choice_34) == 0 {
+	w_choice_2 := l_emit_1
+	_ = w_choice_2
+	if len(w_choice_2) == 0 {
 		return "", errors.New("line 22: serve requires nonempty payload at /emit")
 	}
-	rt_35, re_36 := fari_DecideGraphSplitHint_decodeText(w_choice_34)
-	if re_36 != nil {
-		return "", errors.New("line 22: expected printable ASCII at /emit")
-	}
-	return rt_35, nil
-}
-
-func fari_DecideGraphSplitHint_encodeUint64(n uint64) []uint16 {
-	if n == 0 {
-		return []uint16{0}
-	}
-	var buf [16]uint16
-	i := 16
-	for n > 0 {
-		i--
-		buf[i] = uint16(n & 15)
-		n >>= 4
-	}
-	return append([]uint16(nil), buf[i:]...)
-}
-
-func fari_DecideGraphSplitHint_decodeUint64(w []uint16) (uint64, error) {
-	if len(w) == 0 || len(w) > 16 || (len(w) > 1 && w[0] == 0) {
-		return 0, errors.New("expected canonical unsigned integer")
-	}
-	var n uint64
-	for _, s := range w {
-		if s > 15 {
-			return 0, errors.New("expected canonical unsigned integer")
-		}
-		n = n<<4 | uint64(s)
-	}
-	return n, nil
-}
-
-func fari_DecideGraphSplitHint_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
-	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
+	return w_choice_2, nil
 }

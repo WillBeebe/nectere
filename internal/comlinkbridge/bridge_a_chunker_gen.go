@@ -3,10 +3,7 @@
 
 package comlinkbridge
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type DecideBridgeAChunkKindInput struct {
 	Kind string
@@ -20,99 +17,39 @@ func DefaultDecideBridgeAChunkKindInput() DecideBridgeAChunkKindInput {
 
 // DecideBridgeAChunkKind evaluates a Fari 2 program locally.
 func DecideBridgeAChunkKind(in DecideBridgeAChunkKindInput) (string, error) {
-	in_kind_1, ie_2 := fari_DecideBridgeAChunkKind_encodeText(in.Kind)
-	if ie_2 != nil {
-		return "", errors.New("input kind: " + ie_2.Error())
+	if ie_1 := fari_DecideBridgeAChunkKind_validateText(in.Kind); ie_1 != nil {
+		return "", errors.New("input kind: " + ie_1.Error())
 	}
-	_ = in_kind_1
-	mc_3 := in_kind_1
-	_ = mc_3
-	md_4 := false
-	var l_valid_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			cmp_7 := slices.Equal(mc_3, []uint16{6, 1, 7, 2, 7, 4, 6, 9, 6, 6, 6, 1, 6, 3, 7, 4})
-			rm_6 = cmp_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_valid_5 = []uint16{7, 9, 6, 5, 7, 3}
-		}
+	var l_valid_2 string
+	if in.Kind == "artifact" {
+		l_valid_2 = "yes"
+	} else if in.Kind == "git_bundle" {
+		l_valid_2 = "yes"
+	} else if in.Kind == "proof_archive" {
+		l_valid_2 = "yes"
+	} else {
+		l_valid_2 = "no"
 	}
-	if !md_4 {
-		rm_8 := true
-		if rm_8 {
-			cmp_9 := slices.Equal(mc_3, []uint16{6, 7, 6, 9, 7, 4, 5, 15, 6, 2, 7, 5, 6, 14, 6, 4, 6, 12, 6, 5})
-			rm_8 = cmp_9
-		}
-		if rm_8 {
-			md_4 = true
-			l_valid_5 = []uint16{7, 9, 6, 5, 7, 3}
-		}
-	}
-	if !md_4 {
-		rm_10 := true
-		if rm_10 {
-			cmp_11 := slices.Equal(mc_3, []uint16{7, 0, 7, 2, 6, 15, 6, 15, 6, 6, 5, 15, 6, 1, 7, 2, 6, 3, 6, 8, 6, 9, 7, 6, 6, 5})
-			rm_10 = cmp_11
-		}
-		if rm_10 {
-			md_4 = true
-			l_valid_5 = []uint16{7, 9, 6, 5, 7, 3}
-		}
-	}
-	if !md_4 {
-		md_4 = true
-		l_valid_5 = []uint16{6, 14, 6, 15}
-	}
-	_ = md_4
-	_ = l_valid_5
-	w_res_12 := l_valid_5
-	_ = w_res_12
-	if len(w_res_12) == 0 {
+	_ = l_valid_2
+	if len(l_valid_2) == 0 {
 		return "", errors.New("line 14: res: empty utterance")
 	}
-	if len(w_res_12) == 0 {
+	w_res_3 := l_valid_2
+	_ = w_res_3
+	if len(w_res_3) == 0 {
 		return "", errors.New("line 15: serve requires nonempty payload at /valid")
 	}
-	rt_13, re_14 := fari_DecideBridgeAChunkKind_decodeText(w_res_12)
-	if re_14 != nil {
-		return "", errors.New("line 15: expected printable ASCII at /valid")
-	}
-	return rt_13, nil
+	return w_res_3, nil
 }
 
-func fari_DecideBridgeAChunkKind_encodeText(s string) ([]uint16, error) {
+func fari_DecideBridgeAChunkKind_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
-}
-
-func fari_DecideBridgeAChunkKind_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
-	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
+	return nil
 }

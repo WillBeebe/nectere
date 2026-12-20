@@ -17,83 +17,43 @@ func DefaultDecideSurgeryBoardActionInput() DecideSurgeryBoardActionInput {
 
 // DecideSurgeryBoardAction evaluates a Fari 2 program locally.
 func DecideSurgeryBoardAction(in DecideSurgeryBoardActionInput) (string, error) {
-	in_action_1, ie_2 := fari_DecideSurgeryBoardAction_encodeText(in.Action)
-	if ie_2 != nil {
-		return "", errors.New("input action: " + ie_2.Error())
+	if ie_1 := fari_DecideSurgeryBoardAction_validateText(in.Action); ie_1 != nil {
+		return "", errors.New("input action: " + ie_1.Error())
 	}
-	_ = in_action_1
-	mc_3 := in_action_1
-	_ = mc_3
-	md_4 := false
-	var l_surgery_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			sv_8, se_9 := fari_DecideSurgeryBoardAction_decodeText(mc_3)
-			if se_9 != nil {
-				return "", se_9
-			}
-			_, st_7 := fari_DecideSurgeryBoardAction_setm_surgery_actions[sv_8]
-			rm_6 = st_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_surgery_5 = []uint16{7, 9, 6, 5, 7, 3}
-		}
+	var l_surgery_2 string
+	if fari_DecideSurgeryBoardAction_has_surgery_actions(in.Action) {
+		l_surgery_2 = "yes"
+	} else {
+		l_surgery_2 = "no"
 	}
-	if !md_4 {
-		md_4 = true
-		l_surgery_5 = []uint16{6, 14, 6, 15}
-	}
-	_ = md_4
-	_ = l_surgery_5
-	w_choice_10 := l_surgery_5
-	_ = w_choice_10
-	if len(w_choice_10) == 0 {
+	_ = l_surgery_2
+	if len(l_surgery_2) == 0 {
 		return "", errors.New("line 13: choice: empty utterance")
 	}
-	if len(w_choice_10) == 0 {
+	w_choice_3 := l_surgery_2
+	_ = w_choice_3
+	if len(w_choice_3) == 0 {
 		return "", errors.New("line 14: serve requires nonempty payload at /surgery")
 	}
-	rt_11, re_12 := fari_DecideSurgeryBoardAction_decodeText(w_choice_10)
-	if re_12 != nil {
-		return "", errors.New("line 14: expected printable ASCII at /surgery")
-	}
-	return rt_11, nil
+	return w_choice_3, nil
 }
 
-var fari_DecideSurgeryBoardAction_setm_surgery_actions = map[string]struct{}{"task_skipped": {}, "task_superseded": {}, "task_cancelled": {}, "task_split": {}, "task_rewired": {}, "task_updated": {}, "task_held": {}, "task_resumed": {}, "swarm_paused": {}, "swarm_resumed": {}}
+func fari_DecideSurgeryBoardAction_has_surgery_actions(s string) bool {
+	switch s {
+	case "task_skipped", "task_superseded", "task_cancelled", "task_split", "task_rewired", "task_updated", "task_held", "task_resumed", "swarm_paused", "swarm_resumed":
+		return true
+	}
+	return false
+}
 
-func fari_DecideSurgeryBoardAction_encodeText(s string) ([]uint16, error) {
+func fari_DecideSurgeryBoardAction_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
-}
-
-func fari_DecideSurgeryBoardAction_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
-	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
+	return nil
 }

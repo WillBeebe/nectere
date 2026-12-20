@@ -5,7 +5,6 @@ package opencode
 
 import (
 	"errors"
-	"slices"
 	"strings"
 )
 
@@ -31,58 +30,34 @@ type OpenCodeStrictPolicyResult struct {
 
 // OpenCodeStrictPolicy evaluates a Fari 2 program locally.
 func OpenCodeStrictPolicy(in OpenCodeStrictPolicyInput) (OpenCodeStrictPolicyResult, error) {
-	in_policy_1, ie_2 := fari_OpenCodeStrictPolicy_encodeText(in.Policy)
-	if ie_2 != nil {
-		return OpenCodeStrictPolicyResult{}, errors.New("input policy: " + ie_2.Error())
+	if ie_1 := fari_OpenCodeStrictPolicy_validateText(in.Policy); ie_1 != nil {
+		return OpenCodeStrictPolicyResult{}, errors.New("input policy: " + ie_1.Error())
 	}
-	_ = in_policy_1
 	var route0 string
 	var last []uint16
-	mc_3 := in_policy_1
-	_ = mc_3
-	md_4 := false
-	var l_strict_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			sv_8, se_9 := fari_OpenCodeStrictPolicy_decodeText(mc_3)
-			if se_9 != nil {
-				return OpenCodeStrictPolicyResult{}, se_9
-			}
-			_, st_7 := fari_OpenCodeStrictPolicy_d0_setm_strict_policies[sv_8]
-			rm_6 = st_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_strict_5 = []uint16{1}
-		}
+	var l_strict_2 bool
+	if fari_OpenCodeStrictPolicy_d0_has_strict_policies(in.Policy) {
+		l_strict_2 = true
+	} else {
+		l_strict_2 = false
 	}
-	if !md_4 {
-		md_4 = true
-		l_strict_5 = []uint16{0}
-	}
-	_ = md_4
-	_ = l_strict_5
-	w_out_10 := l_strict_5
-	_ = w_out_10
-	if len(w_out_10) == 0 {
-		return OpenCodeStrictPolicyResult{}, errors.New("line 11: out: empty utterance")
-	}
-	last = w_out_10
+	_ = l_strict_2
+	w_out_3 := l_strict_2
+	_ = w_out_3
+	last = fari_OpenCodeStrictPolicy_encodeBool(w_out_3)
 	if route0 != "" {
 		return OpenCodeStrictPolicyResult{}, errors.New("line 12: duplicate route /strict")
 	}
-	rb_11, re_12 := fari_OpenCodeStrictPolicy_decodeBool(w_out_10)
-	if re_12 != nil {
-		return OpenCodeStrictPolicyResult{}, errors.New("line 12: expected boolean at /strict")
-	}
-	if rb_11 {
+	if w_out_3 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := OpenCodeStrictPolicyResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := OpenCodeStrictPolicyResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/strict"] = route0
 		result.Strict = route0 == "true"
 	}
@@ -116,58 +91,34 @@ type OpenCodeAskPolicyResult struct {
 
 // OpenCodeAskPolicy evaluates a Fari 2 program locally.
 func OpenCodeAskPolicy(in OpenCodeAskPolicyInput) (OpenCodeAskPolicyResult, error) {
-	in_policy_1, ie_2 := fari_OpenCodeStrictPolicy_encodeText(in.Policy)
-	if ie_2 != nil {
-		return OpenCodeAskPolicyResult{}, errors.New("input policy: " + ie_2.Error())
+	if ie_4 := fari_OpenCodeStrictPolicy_validateText(in.Policy); ie_4 != nil {
+		return OpenCodeAskPolicyResult{}, errors.New("input policy: " + ie_4.Error())
 	}
-	_ = in_policy_1
 	var route0 string
 	var last []uint16
-	mc_3 := in_policy_1
-	_ = mc_3
-	md_4 := false
-	var l_ask_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			sv_8, se_9 := fari_OpenCodeStrictPolicy_decodeText(mc_3)
-			if se_9 != nil {
-				return OpenCodeAskPolicyResult{}, se_9
-			}
-			_, st_7 := fari_OpenCodeStrictPolicy_d1_setm_ask_policies[sv_8]
-			rm_6 = st_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_ask_5 = []uint16{1}
-		}
+	var l_ask_5 bool
+	if fari_OpenCodeStrictPolicy_d1_has_ask_policies(in.Policy) {
+		l_ask_5 = true
+	} else {
+		l_ask_5 = false
 	}
-	if !md_4 {
-		md_4 = true
-		l_ask_5 = []uint16{0}
-	}
-	_ = md_4
 	_ = l_ask_5
-	w_out_10 := l_ask_5
-	_ = w_out_10
-	if len(w_out_10) == 0 {
-		return OpenCodeAskPolicyResult{}, errors.New("line 23: out: empty utterance")
-	}
-	last = w_out_10
+	w_out_6 := l_ask_5
+	_ = w_out_6
+	last = fari_OpenCodeStrictPolicy_encodeBool(w_out_6)
 	if route0 != "" {
 		return OpenCodeAskPolicyResult{}, errors.New("line 24: duplicate route /ask")
 	}
-	rb_11, re_12 := fari_OpenCodeStrictPolicy_decodeBool(w_out_10)
-	if re_12 != nil {
-		return OpenCodeAskPolicyResult{}, errors.New("line 24: expected boolean at /ask")
-	}
-	if rb_11 {
+	if w_out_6 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := OpenCodeAskPolicyResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := OpenCodeAskPolicyResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/ask"] = route0
 		result.Ask = route0 == "true"
 	}
@@ -201,64 +152,34 @@ type OpenCodeDeferredSessionResult struct {
 
 // OpenCodeDeferredSession evaluates a Fari 2 program locally.
 func OpenCodeDeferredSession(in OpenCodeDeferredSessionInput) (OpenCodeDeferredSessionResult, error) {
-	in_session_id_1, ie_2 := fari_OpenCodeStrictPolicy_encodeText(in.SessionId)
-	if ie_2 != nil {
-		return OpenCodeDeferredSessionResult{}, errors.New("input session_id: " + ie_2.Error())
+	if ie_7 := fari_OpenCodeStrictPolicy_validateText(in.SessionId); ie_7 != nil {
+		return OpenCodeDeferredSessionResult{}, errors.New("input session_id: " + ie_7.Error())
 	}
-	_ = in_session_id_1
 	var route0 string
 	var last []uint16
-	mc_3 := in_session_id_1
-	_ = mc_3
-	md_4 := false
-	var l_deferred_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			sv_8, se_9 := fari_OpenCodeStrictPolicy_decodeText(mc_3)
-			if se_9 != nil {
-				return OpenCodeDeferredSessionResult{}, se_9
-			}
-			st_7 := false
-			for _, sm_10 := range fari_OpenCodeStrictPolicy_d2_sets_deferred_prefixes {
-				if strings.HasPrefix(sv_8, sm_10) {
-					st_7 = true
-					break
-				}
-			}
-			rm_6 = st_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_deferred_5 = []uint16{1}
-		}
+	var l_deferred_8 bool
+	if strings.HasPrefix(in.SessionId, "oc-local-") || strings.HasPrefix(in.SessionId, "oc-fork-") {
+		l_deferred_8 = true
+	} else {
+		l_deferred_8 = false
 	}
-	if !md_4 {
-		md_4 = true
-		l_deferred_5 = []uint16{0}
-	}
-	_ = md_4
-	_ = l_deferred_5
-	w_out_11 := l_deferred_5
-	_ = w_out_11
-	if len(w_out_11) == 0 {
-		return OpenCodeDeferredSessionResult{}, errors.New("line 35: out: empty utterance")
-	}
-	last = w_out_11
+	_ = l_deferred_8
+	w_out_9 := l_deferred_8
+	_ = w_out_9
+	last = fari_OpenCodeStrictPolicy_encodeBool(w_out_9)
 	if route0 != "" {
 		return OpenCodeDeferredSessionResult{}, errors.New("line 36: duplicate route /deferred")
 	}
-	rb_12, re_13 := fari_OpenCodeStrictPolicy_decodeBool(w_out_11)
-	if re_13 != nil {
-		return OpenCodeDeferredSessionResult{}, errors.New("line 36: expected boolean at /deferred")
-	}
-	if rb_12 {
+	if w_out_9 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := OpenCodeDeferredSessionResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := OpenCodeDeferredSessionResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/deferred"] = route0
 		result.Deferred = route0 == "true"
 	}
@@ -294,86 +215,36 @@ type OpenCodeRateLimitResult struct {
 
 // OpenCodeRateLimit evaluates a Fari 2 program locally.
 func OpenCodeRateLimit(in OpenCodeRateLimitInput) (OpenCodeRateLimitResult, error) {
-	in_can_exact_1 := []uint16{0}
-	if in.CanExact {
-		in_can_exact_1 = []uint16{1}
+	if ie_10 := fari_OpenCodeStrictPolicy_validateText(in.Message); ie_10 != nil {
+		return OpenCodeRateLimitResult{}, errors.New("input message: " + ie_10.Error())
 	}
-	_ = in_can_exact_1
-	in_message_2, ie_3 := fari_OpenCodeStrictPolicy_encodeText(in.Message)
-	if ie_3 != nil {
-		return OpenCodeRateLimitResult{}, errors.New("input message: " + ie_3.Error())
-	}
-	_ = in_message_2
 	var route0 string
 	var last []uint16
-	mc_4 := in_can_exact_1
-	_ = mc_4
-	mc_5 := in_message_2
-	_ = mc_5
-	md_6 := false
-	var l_limited_7 []uint16
-	if !md_6 {
-		rm_8 := true
-		if rm_8 {
-			cmp_9 := slices.Equal(mc_4, []uint16{1})
-			rm_8 = cmp_9
-		}
-		if rm_8 {
-			cmp_10 := slices.Equal(mc_5, []uint16{3, 4, 3, 2, 3, 9})
-			rm_8 = cmp_10
-		}
-		if rm_8 {
-			md_6 = true
-			l_limited_7 = []uint16{1}
-		}
+	var l_limited_11 bool
+	if in.CanExact == true && in.Message == "429" {
+		l_limited_11 = true
+	} else if fari_OpenCodeStrictPolicy_d3_hasc_rate_limit_phrases(in.Message) {
+		l_limited_11 = true
+	} else {
+		l_limited_11 = false
 	}
-	if !md_6 {
-		rm_11 := true
-		if rm_11 {
-			sv_13, se_14 := fari_OpenCodeStrictPolicy_decodeText(mc_5)
-			if se_14 != nil {
-				return OpenCodeRateLimitResult{}, se_14
-			}
-			st_12 := false
-			for _, sm_15 := range fari_OpenCodeStrictPolicy_d3_sets_rate_limit_phrases {
-				if strings.Contains(sv_13, sm_15) {
-					st_12 = true
-					break
-				}
-			}
-			rm_11 = st_12
-		}
-		if rm_11 {
-			md_6 = true
-			l_limited_7 = []uint16{1}
-		}
-	}
-	if !md_6 {
-		md_6 = true
-		l_limited_7 = []uint16{0}
-	}
-	_ = md_6
-	_ = l_limited_7
-	w_out_16 := l_limited_7
-	_ = w_out_16
-	if len(w_out_16) == 0 {
-		return OpenCodeRateLimitResult{}, errors.New("line 50: out: empty utterance")
-	}
-	last = w_out_16
+	_ = l_limited_11
+	w_out_12 := l_limited_11
+	_ = w_out_12
+	last = fari_OpenCodeStrictPolicy_encodeBool(w_out_12)
 	if route0 != "" {
 		return OpenCodeRateLimitResult{}, errors.New("line 51: duplicate route /limited")
 	}
-	rb_17, re_18 := fari_OpenCodeStrictPolicy_decodeBool(w_out_16)
-	if re_18 != nil {
-		return OpenCodeRateLimitResult{}, errors.New("line 51: expected boolean at /limited")
-	}
-	if rb_17 {
+	if w_out_12 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := OpenCodeRateLimitResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := OpenCodeRateLimitResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/limited"] = route0
 		result.Limited = route0 == "true"
 	}
@@ -385,51 +256,167 @@ func (OpenCodeRateLimitResult) SourceSHA256() string {
 	return "095d2e83a4b89075ef8ddfaebb4b522e7a18036a88c5a0bd58593fb33eb8d8d0"
 }
 
-var fari_OpenCodeStrictPolicy_d0_setm_strict_policies = map[string]struct{}{"strict": {}, "plan": {}, "read-only": {}, "readonly": {}}
-
-var fari_OpenCodeStrictPolicy_d1_setm_ask_policies = map[string]struct{}{"ask": {}, "on-request": {}, "untrusted": {}, "manual": {}}
-
-var fari_OpenCodeStrictPolicy_d2_sets_deferred_prefixes = []string{"oc-local-", "oc-fork-"}
-
-var fari_OpenCodeStrictPolicy_d3_sets_rate_limit_phrases = []string{"rate limit", "rate_limit", "too many requests", "resource_exhausted", "quota exceeded", "http 429", "status 429", "status: 429", "statuscode 429", "statuscode: 429", "code 429", "code: 429", "(429)"}
-
-func fari_OpenCodeStrictPolicy_encodeText(s string) ([]uint16, error) {
-	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+func fari_OpenCodeStrictPolicy_d0_has_strict_policies(s string) bool {
+	switch s {
+	case "strict", "plan", "read-only", "readonly":
+		return true
 	}
-	out := make([]uint16, 0, 2*len(s))
+	return false
+}
+
+func fari_OpenCodeStrictPolicy_d1_has_ask_policies(s string) bool {
+	switch s {
+	case "ask", "on-request", "untrusted", "manual":
+		return true
+	}
+	return false
+}
+
+var fari_OpenCodeStrictPolicy_d3_aca_rate_limit_phrases = [95]uint8{1, 0, 0, 0, 0, 0, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 5, 0, 0, 0, 0, 6, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0, 9, 0, 10, 11, 12, 0, 0, 13, 14, 0, 0, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 0, 0, 25, 26, 0, 0, 0, 0, 0}
+
+var fari_OpenCodeStrictPolicy_d3_act_rate_limit_phrases = [106][27]uint8{
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 8, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 9, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 10, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 11, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 12, 2, 0, 13, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 14, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 15, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 16, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 17, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 15, 0, 4, 5, 6, 18, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 19, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 20, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 21, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 22, 2, 0, 0, 3, 0, 0, 0, 0, 15, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 23, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 24, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 25, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 15, 26, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 27, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 28, 3, 0, 0, 0, 0, 15, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 29, 0, 4, 5, 6, 14, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 30, 0, 0, 0},
+	{0, 31, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0xFF, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 32, 1, 0, 0, 0, 0, 33, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 34, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 35, 2, 0, 0, 3, 0, 0, 0, 0, 15, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 36, 1, 0, 0, 0, 0, 0, 37, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 38, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 15, 0, 4, 5, 6, 7, 39, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 40, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 41, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 42, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 43, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 44, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 45, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 46, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 47, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 48, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 49, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 50, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 51, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 52, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 53, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 54, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 55, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 12, 56, 0, 13, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 57, 1, 0, 0, 0, 0, 58, 0, 0, 59, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 14, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 60, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0xFF, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 61, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0xFF, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 62, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 63, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 64, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 65, 3, 0, 0, 0, 0, 9, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 66, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 67, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 68, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 69},
+	{0, 0, 1, 0, 0, 0, 0xFF, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 70, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 71, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 72, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 73, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 74, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 75, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 76, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 77, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 78, 3, 0, 0, 0, 0, 9, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 0xFF, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 0xFF, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 79, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0xFF, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 80, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 81, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 82, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 83, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 84, 0},
+	{0, 0, 1, 0, 0, 0, 0xFF, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 85, 1, 0, 0, 0, 0, 86, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 12, 2, 0, 87, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 88, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 89, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 90, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 91, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 92, 5, 21, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 93, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 94, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 10, 0, 0, 0},
+	{0, 0, 1, 0, 95, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 96, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 97, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0xFF, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 98, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0xFF, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 99, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 100, 3, 0, 0, 0, 0, 19, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 101, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0xFF, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 102, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 103, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 104, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 22, 2, 0, 105, 3, 0, 0, 0, 0, 15, 0, 4, 5, 6, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 22, 2, 0, 0, 3, 0, 0, 0, 0, 15, 0, 4, 5, 0xFF, 7, 0, 0, 0},
+	{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0xFF, 0, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0},
+}
+
+func fari_OpenCodeStrictPolicy_d3_hasc_rate_limit_phrases(s string) bool {
+	if len(s) < 5 {
+		return false
+	}
+	var st uint8
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		b := s[i]
+		if b < 32 || b > 126 {
+			st = 0
+			continue
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
+		st = fari_OpenCodeStrictPolicy_d3_act_rate_limit_phrases[st][fari_OpenCodeStrictPolicy_d3_aca_rate_limit_phrases[b-32]]
+		if st == 0xFF {
+			return true
+		}
 	}
-	return out, nil
+	return false
 }
 
-func fari_OpenCodeStrictPolicy_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
+func fari_OpenCodeStrictPolicy_validateText(s string) error {
+	if len(s) > 65536 {
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
+	for i := 0; i < len(s); i++ {
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
 	}
-	return string(b), nil
+	return nil
 }
 
-func fari_OpenCodeStrictPolicy_decodeBool(w []uint16) (bool, error) {
-	if len(w) != 1 || w[0] > 1 {
-		return false, errors.New("expected boolean")
+func fari_OpenCodeStrictPolicy_encodeBool(b bool) []uint16 {
+	if b {
+		return []uint16{1}
 	}
-	return w[0] == 1, nil
+	return []uint16{0}
 }

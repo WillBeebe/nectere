@@ -3,10 +3,7 @@
 
 package collaboration
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type DecideBlackboardKindInput struct {
 	Kind string
@@ -30,58 +27,34 @@ type DecideBlackboardKindResult struct {
 
 // DecideBlackboardKind evaluates a Fari 2 program locally.
 func DecideBlackboardKind(in DecideBlackboardKindInput) (DecideBlackboardKindResult, error) {
-	in_kind_1, ie_2 := fari_DecideBlackboardKind_encodeText(in.Kind)
-	if ie_2 != nil {
-		return DecideBlackboardKindResult{}, errors.New("input kind: " + ie_2.Error())
+	if ie_1 := fari_DecideBlackboardKind_validateText(in.Kind); ie_1 != nil {
+		return DecideBlackboardKindResult{}, errors.New("input kind: " + ie_1.Error())
 	}
-	_ = in_kind_1
 	var route0 string
 	var last []uint16
-	mc_3 := in_kind_1
-	_ = mc_3
-	md_4 := false
-	var l_valid_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			sv_8, se_9 := fari_DecideBlackboardKind_decodeText(mc_3)
-			if se_9 != nil {
-				return DecideBlackboardKindResult{}, se_9
-			}
-			_, st_7 := fari_DecideBlackboardKind_d0_setm_valid_kinds[sv_8]
-			rm_6 = st_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_valid_5 = []uint16{1}
-		}
+	var l_valid_2 bool
+	if fari_DecideBlackboardKind_d0_has_valid_kinds(in.Kind) {
+		l_valid_2 = true
+	} else {
+		l_valid_2 = false
 	}
-	if !md_4 {
-		md_4 = true
-		l_valid_5 = []uint16{0}
-	}
-	_ = md_4
-	_ = l_valid_5
-	w_answer_10 := l_valid_5
-	_ = w_answer_10
-	if len(w_answer_10) == 0 {
-		return DecideBlackboardKindResult{}, errors.New("line 11: answer: empty utterance")
-	}
-	last = w_answer_10
+	_ = l_valid_2
+	w_answer_3 := l_valid_2
+	_ = w_answer_3
+	last = fari_DecideBlackboardKind_encodeBool(w_answer_3)
 	if route0 != "" {
 		return DecideBlackboardKindResult{}, errors.New("line 12: duplicate route /valid")
 	}
-	rb_11, re_12 := fari_DecideBlackboardKind_decodeBool(w_answer_10)
-	if re_12 != nil {
-		return DecideBlackboardKindResult{}, errors.New("line 12: expected boolean at /valid")
-	}
-	if rb_11 {
+	if w_answer_3 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := DecideBlackboardKindResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := DecideBlackboardKindResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/valid"] = route0
 		result.Valid = route0 == "true"
 	}
@@ -115,58 +88,34 @@ type DecideBlackboardStatusResult struct {
 
 // DecideBlackboardStatus evaluates a Fari 2 program locally.
 func DecideBlackboardStatus(in DecideBlackboardStatusInput) (DecideBlackboardStatusResult, error) {
-	in_status_1, ie_2 := fari_DecideBlackboardKind_encodeText(in.Status)
-	if ie_2 != nil {
-		return DecideBlackboardStatusResult{}, errors.New("input status: " + ie_2.Error())
+	if ie_4 := fari_DecideBlackboardKind_validateText(in.Status); ie_4 != nil {
+		return DecideBlackboardStatusResult{}, errors.New("input status: " + ie_4.Error())
 	}
-	_ = in_status_1
 	var route0 string
 	var last []uint16
-	mc_3 := in_status_1
-	_ = mc_3
-	md_4 := false
-	var l_valid_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			sv_8, se_9 := fari_DecideBlackboardKind_decodeText(mc_3)
-			if se_9 != nil {
-				return DecideBlackboardStatusResult{}, se_9
-			}
-			_, st_7 := fari_DecideBlackboardKind_d1_setm_valid_statuses[sv_8]
-			rm_6 = st_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_valid_5 = []uint16{1}
-		}
+	var l_valid_5 bool
+	if fari_DecideBlackboardKind_d1_has_valid_statuses(in.Status) {
+		l_valid_5 = true
+	} else {
+		l_valid_5 = false
 	}
-	if !md_4 {
-		md_4 = true
-		l_valid_5 = []uint16{0}
-	}
-	_ = md_4
 	_ = l_valid_5
-	w_answer_10 := l_valid_5
-	_ = w_answer_10
-	if len(w_answer_10) == 0 {
-		return DecideBlackboardStatusResult{}, errors.New("line 22: answer: empty utterance")
-	}
-	last = w_answer_10
+	w_answer_6 := l_valid_5
+	_ = w_answer_6
+	last = fari_DecideBlackboardKind_encodeBool(w_answer_6)
 	if route0 != "" {
 		return DecideBlackboardStatusResult{}, errors.New("line 23: duplicate route /valid")
 	}
-	rb_11, re_12 := fari_DecideBlackboardKind_decodeBool(w_answer_10)
-	if re_12 != nil {
-		return DecideBlackboardStatusResult{}, errors.New("line 23: expected boolean at /valid")
-	}
-	if rb_11 {
+	if w_answer_6 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := DecideBlackboardStatusResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := DecideBlackboardStatusResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/valid"] = route0
 		result.Valid = route0 == "true"
 	}
@@ -178,47 +127,37 @@ func (DecideBlackboardStatusResult) SourceSHA256() string {
 	return "9b1c22a231f927b91d6e865a80ac336feb6035877f3195eb4fa1d33f845bef7c"
 }
 
-var fari_DecideBlackboardKind_d0_setm_valid_kinds = map[string]struct{}{"finding": {}, "contract": {}, "hazard": {}, "interface_reservation": {}}
+func fari_DecideBlackboardKind_d0_has_valid_kinds(s string) bool {
+	switch s {
+	case "finding", "contract", "hazard", "interface_reservation":
+		return true
+	}
+	return false
+}
 
-var fari_DecideBlackboardKind_d1_setm_valid_statuses = map[string]struct{}{"open": {}, "confirmed": {}, "superseded": {}, "resolved": {}}
+func fari_DecideBlackboardKind_d1_has_valid_statuses(s string) bool {
+	switch s {
+	case "open", "confirmed", "superseded", "resolved":
+		return true
+	}
+	return false
+}
 
-func fari_DecideBlackboardKind_encodeText(s string) ([]uint16, error) {
+func fari_DecideBlackboardKind_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
+	return nil
 }
 
-func fari_DecideBlackboardKind_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
+func fari_DecideBlackboardKind_encodeBool(b bool) []uint16 {
+	if b {
+		return []uint16{1}
 	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
-}
-
-func fari_DecideBlackboardKind_decodeBool(w []uint16) (bool, error) {
-	if len(w) != 1 || w[0] > 1 {
-		return false, errors.New("expected boolean")
-	}
-	return w[0] == 1, nil
+	return []uint16{0}
 }

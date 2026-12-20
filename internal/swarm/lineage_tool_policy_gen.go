@@ -3,10 +3,7 @@
 
 package swarm
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type LineageToolReadOnlyInput struct {
 	Tool   string
@@ -31,75 +28,31 @@ type LineageToolReadOnlyResult struct {
 
 // LineageToolReadOnly evaluates a Fari 2 program locally.
 func LineageToolReadOnly(in LineageToolReadOnlyInput) (LineageToolReadOnlyResult, error) {
-	in_tool_1, ie_2 := fari_LineageToolReadOnly_encodeText(in.Tool)
-	if ie_2 != nil {
-		return LineageToolReadOnlyResult{}, errors.New("input tool: " + ie_2.Error())
+	if ie_1 := fari_LineageToolReadOnly_validateText(in.Tool); ie_1 != nil {
+		return LineageToolReadOnlyResult{}, errors.New("input tool: " + ie_1.Error())
 	}
-	_ = in_tool_1
-	in_action_3, ie_4 := fari_LineageToolReadOnly_encodeText(in.Action)
-	if ie_4 != nil {
-		return LineageToolReadOnlyResult{}, errors.New("input action: " + ie_4.Error())
+	if ie_2 := fari_LineageToolReadOnly_validateText(in.Action); ie_2 != nil {
+		return LineageToolReadOnlyResult{}, errors.New("input action: " + ie_2.Error())
 	}
-	_ = in_action_3
-	var last []uint16
 	var fariRuling, fariRulingReason string
 	var fariRulingVal bool
-	mc_5 := in_tool_1
-	_ = mc_5
-	mc_6 := in_action_3
-	_ = mc_6
-	md_7 := false
-	if !md_7 {
-		rm_8 := true
-		if rm_8 {
-			sv_10, se_11 := fari_LineageToolReadOnly_decodeText(mc_5)
-			if se_11 != nil {
-				return LineageToolReadOnlyResult{}, se_11
-			}
-			_, st_9 := fari_LineageToolReadOnly_setm_ro_tools[sv_10]
-			rm_8 = st_9
+	if fari_LineageToolReadOnly_has_ro_tools(in.Tool) {
+		if fariRuling != "" {
+			return LineageToolReadOnlyResult{}, errors.New("duplicate ruling")
 		}
-		if rm_8 {
-			md_7 = true
-			if fariRuling != "" {
-				return LineageToolReadOnlyResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+	} else if in.Tool == "nex_worker_manage" && in.Action == "models" {
+		if fariRuling != "" {
+			return LineageToolReadOnlyResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_7 {
-		rm_12 := true
-		if rm_12 {
-			cmp_13 := slices.Equal(mc_5, []uint16{6, 14, 6, 5, 7, 8, 5, 15, 7, 7, 6, 15, 7, 2, 6, 11, 6, 5, 7, 2, 5, 15, 6, 13, 6, 1, 6, 14, 6, 1, 6, 7, 6, 5})
-			rm_12 = cmp_13
-		}
-		if rm_12 {
-			sv_15, se_16 := fari_LineageToolReadOnly_decodeText(mc_6)
-			if se_16 != nil {
-				return LineageToolReadOnlyResult{}, se_16
-			}
-			_, st_14 := fari_LineageToolReadOnly_setm_ro_worker_actions[sv_15]
-			rm_12 = st_14
-		}
-		if rm_12 {
-			md_7 = true
-			if fariRuling != "" {
-				return LineageToolReadOnlyResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
-		}
-	}
-	if !md_7 {
-		md_7 = true
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+	} else {
 		if fariRuling != "" {
 			return LineageToolReadOnlyResult{}, errors.New("duplicate ruling")
 		}
 		fariRuling, fariRulingVal, fariRulingReason = "grant", false, ""
 	}
-	_ = md_7
-	result := LineageToolReadOnlyResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return LineageToolReadOnlyResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
@@ -130,97 +83,36 @@ type LineageToolCoordinatorOnlyResult struct {
 
 // LineageToolCoordinatorOnly evaluates a Fari 2 program locally.
 func LineageToolCoordinatorOnly(in LineageToolCoordinatorOnlyInput) (LineageToolCoordinatorOnlyResult, error) {
-	in_tool_1, ie_2 := fari_LineageToolReadOnly_encodeText(in.Tool)
-	if ie_2 != nil {
-		return LineageToolCoordinatorOnlyResult{}, errors.New("input tool: " + ie_2.Error())
+	if ie_3 := fari_LineageToolReadOnly_validateText(in.Tool); ie_3 != nil {
+		return LineageToolCoordinatorOnlyResult{}, errors.New("input tool: " + ie_3.Error())
 	}
-	_ = in_tool_1
-	in_action_3, ie_4 := fari_LineageToolReadOnly_encodeText(in.Action)
-	if ie_4 != nil {
+	if ie_4 := fari_LineageToolReadOnly_validateText(in.Action); ie_4 != nil {
 		return LineageToolCoordinatorOnlyResult{}, errors.New("input action: " + ie_4.Error())
 	}
-	_ = in_action_3
-	var last []uint16
 	var fariRuling, fariRulingReason string
 	var fariRulingVal bool
-	mc_5 := in_tool_1
-	_ = mc_5
-	mc_6 := in_action_3
-	_ = mc_6
-	md_7 := false
-	if !md_7 {
-		rm_8 := true
-		if rm_8 {
-			sv_10, se_11 := fari_LineageToolReadOnly_decodeText(mc_5)
-			if se_11 != nil {
-				return LineageToolCoordinatorOnlyResult{}, se_11
-			}
-			_, st_9 := fari_LineageToolReadOnly_setm_coord_tools[sv_10]
-			rm_8 = st_9
+	if fari_LineageToolReadOnly_has_coord_tools(in.Tool) {
+		if fariRuling != "" {
+			return LineageToolCoordinatorOnlyResult{}, errors.New("duplicate ruling")
 		}
-		if rm_8 {
-			md_7 = true
-			if fariRuling != "" {
-				return LineageToolCoordinatorOnlyResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+	} else if in.Tool == "nex_accord_propose" && fari_LineageToolReadOnly_has_coord_propose_actions(in.Action) {
+		if fariRuling != "" {
+			return LineageToolCoordinatorOnlyResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_7 {
-		rm_12 := true
-		if rm_12 {
-			cmp_13 := slices.Equal(mc_5, []uint16{6, 14, 6, 5, 7, 8, 5, 15, 6, 1, 6, 3, 6, 3, 6, 15, 7, 2, 6, 4, 5, 15, 7, 0, 7, 2, 6, 15, 7, 0, 6, 15, 7, 3, 6, 5})
-			rm_12 = cmp_13
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+	} else if in.Tool == "nex_worker_manage" && fari_LineageToolReadOnly_has_coord_worker_actions(in.Action) {
+		if fariRuling != "" {
+			return LineageToolCoordinatorOnlyResult{}, errors.New("duplicate ruling")
 		}
-		if rm_12 {
-			sv_15, se_16 := fari_LineageToolReadOnly_decodeText(mc_6)
-			if se_16 != nil {
-				return LineageToolCoordinatorOnlyResult{}, se_16
-			}
-			_, st_14 := fari_LineageToolReadOnly_setm_coord_propose_actions[sv_15]
-			rm_12 = st_14
-		}
-		if rm_12 {
-			md_7 = true
-			if fariRuling != "" {
-				return LineageToolCoordinatorOnlyResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
-		}
-	}
-	if !md_7 {
-		rm_17 := true
-		if rm_17 {
-			cmp_18 := slices.Equal(mc_5, []uint16{6, 14, 6, 5, 7, 8, 5, 15, 7, 7, 6, 15, 7, 2, 6, 11, 6, 5, 7, 2, 5, 15, 6, 13, 6, 1, 6, 14, 6, 1, 6, 7, 6, 5})
-			rm_17 = cmp_18
-		}
-		if rm_17 {
-			sv_20, se_21 := fari_LineageToolReadOnly_decodeText(mc_6)
-			if se_21 != nil {
-				return LineageToolCoordinatorOnlyResult{}, se_21
-			}
-			_, st_19 := fari_LineageToolReadOnly_setm_coord_worker_actions[sv_20]
-			rm_17 = st_19
-		}
-		if rm_17 {
-			md_7 = true
-			if fariRuling != "" {
-				return LineageToolCoordinatorOnlyResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
-		}
-	}
-	if !md_7 {
-		md_7 = true
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+	} else {
 		if fariRuling != "" {
 			return LineageToolCoordinatorOnlyResult{}, errors.New("duplicate ruling")
 		}
 		fariRuling, fariRulingVal, fariRulingReason = "grant", false, ""
 	}
-	_ = md_7
-	result := LineageToolCoordinatorOnlyResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return LineageToolCoordinatorOnlyResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
@@ -228,46 +120,46 @@ func (LineageToolCoordinatorOnlyResult) SourceSHA256() string {
 	return "e8ae77cd8c0544ba4a5b6bec3e646b95d6caf8f29e2695083459359e9dc39d4e"
 }
 
-var fari_LineageToolReadOnly_setm_ro_tools = map[string]struct{}{"nex_swarm_status": {}, "nex_board_read": {}, "nex_artifact_read": {}, "nex_blackboard_query": {}, "nex_proof_export": {}, "nex_federation_peers": {}}
-
-var fari_LineageToolReadOnly_setm_ro_worker_actions = map[string]struct{}{"models": {}}
-
-var fari_LineageToolReadOnly_setm_coord_tools = map[string]struct{}{"nex_task_create": {}, "nex_worker_spawn": {}, "nex_accord_open": {}, "nex_accord_resolve": {}, "nex_accord_promote": {}, "nex_task_resolve": {}, "nex_accord_attest": {}, "nex_external_effect": {}, "nex_budget_transfer": {}, "nex_steer": {}}
-
-var fari_LineageToolReadOnly_setm_coord_propose_actions = map[string]struct{}{"close_proposals": {}, "close": {}}
-
-var fari_LineageToolReadOnly_setm_coord_worker_actions = map[string]struct{}{"finish": {}, "kill": {}, "prune": {}, "merge_child": {}, "switch_model": {}, "dismiss_attention": {}, "swap_stalled_witness": {}, "break_review_pin_livelock": {}}
-
-func fari_LineageToolReadOnly_encodeText(s string) ([]uint16, error) {
-	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+func fari_LineageToolReadOnly_has_ro_tools(s string) bool {
+	switch s {
+	case "nex_swarm_status", "nex_board_read", "nex_artifact_read", "nex_blackboard_query", "nex_proof_export", "nex_federation_peers":
+		return true
 	}
-	out := make([]uint16, 0, 2*len(s))
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
-		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
-	}
-	return out, nil
+	return false
 }
 
-func fari_LineageToolReadOnly_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
+func fari_LineageToolReadOnly_has_coord_tools(s string) bool {
+	switch s {
+	case "nex_task_create", "nex_worker_spawn", "nex_accord_open", "nex_accord_resolve", "nex_accord_promote", "nex_task_resolve", "nex_accord_attest", "nex_external_effect", "nex_budget_transfer", "nex_steer":
+		return true
 	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
+	return false
+}
+
+func fari_LineageToolReadOnly_has_coord_propose_actions(s string) bool {
+	switch s {
+	case "close_proposals", "close":
+		return true
 	}
-	return string(b), nil
+	return false
+}
+
+func fari_LineageToolReadOnly_has_coord_worker_actions(s string) bool {
+	switch s {
+	case "finish", "kill", "prune", "merge_child", "switch_model", "dismiss_attention", "swap_stalled_witness", "break_review_pin_livelock":
+		return true
+	}
+	return false
+}
+
+func fari_LineageToolReadOnly_validateText(s string) error {
+	if len(s) > 65536 {
+		return errors.New("string input exceeds 65536 ASCII bytes")
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
+		}
+	}
+	return nil
 }

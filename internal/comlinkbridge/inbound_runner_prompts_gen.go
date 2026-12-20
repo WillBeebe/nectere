@@ -20,117 +20,47 @@ func DefaultDecideStructuralNoiseLineInput() DecideStructuralNoiseLineInput {
 
 // DecideStructuralNoiseLine evaluates a Fari 2 program locally.
 func DecideStructuralNoiseLine(in DecideStructuralNoiseLineInput) (string, error) {
-	in_line_1, ie_2 := fari_DecideStructuralNoiseLine_encodeText(in.Line)
-	if ie_2 != nil {
-		return "", errors.New("input line: " + ie_2.Error())
+	if ie_1 := fari_DecideStructuralNoiseLine_validateText(in.Line); ie_1 != nil {
+		return "", errors.New("input line: " + ie_1.Error())
 	}
-	_ = in_line_1
-	mc_3 := in_line_1
-	_ = mc_3
-	md_4 := false
-	var l_noise_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			ce_7 := len(mc_3) == 0
-			rm_6 = ce_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_noise_5 = []uint16{7, 9, 6, 5, 7, 3}
-		}
+	var l_noise_2 string
+	if len(in.Line) == 0 {
+		l_noise_2 = "yes"
+	} else if strings.HasPrefix(in.Line, "```") || strings.HasPrefix(in.Line, "~~~") {
+		l_noise_2 = "yes"
+	} else if fari_DecideStructuralNoiseLine_has_exact_tokens(in.Line) {
+		l_noise_2 = "yes"
+	} else {
+		l_noise_2 = "no"
 	}
-	if !md_4 {
-		rm_8 := true
-		if rm_8 {
-			sv_10, se_11 := fari_DecideStructuralNoiseLine_decodeText(mc_3)
-			if se_11 != nil {
-				return "", se_11
-			}
-			st_9 := false
-			for _, sm_12 := range fari_DecideStructuralNoiseLine_sets_fence_prefixes {
-				if strings.HasPrefix(sv_10, sm_12) {
-					st_9 = true
-					break
-				}
-			}
-			rm_8 = st_9
-		}
-		if rm_8 {
-			md_4 = true
-			l_noise_5 = []uint16{7, 9, 6, 5, 7, 3}
-		}
-	}
-	if !md_4 {
-		rm_13 := true
-		if rm_13 {
-			sv_15, se_16 := fari_DecideStructuralNoiseLine_decodeText(mc_3)
-			if se_16 != nil {
-				return "", se_16
-			}
-			_, st_14 := fari_DecideStructuralNoiseLine_setm_exact_tokens[sv_15]
-			rm_13 = st_14
-		}
-		if rm_13 {
-			md_4 = true
-			l_noise_5 = []uint16{7, 9, 6, 5, 7, 3}
-		}
-	}
-	if !md_4 {
-		md_4 = true
-		l_noise_5 = []uint16{6, 14, 6, 15}
-	}
-	_ = md_4
-	_ = l_noise_5
-	w_out_17 := l_noise_5
-	_ = w_out_17
-	if len(w_out_17) == 0 {
+	_ = l_noise_2
+	if len(l_noise_2) == 0 {
 		return "", errors.New("line 17: out: empty utterance")
 	}
-	if len(w_out_17) == 0 {
+	w_out_3 := l_noise_2
+	_ = w_out_3
+	if len(w_out_3) == 0 {
 		return "", errors.New("line 18: serve requires nonempty payload at /noise")
 	}
-	rt_18, re_19 := fari_DecideStructuralNoiseLine_decodeText(w_out_17)
-	if re_19 != nil {
-		return "", errors.New("line 18: expected printable ASCII at /noise")
-	}
-	return rt_18, nil
+	return w_out_3, nil
 }
 
-var fari_DecideStructuralNoiseLine_sets_fence_prefixes = []string{"```", "~~~"}
+func fari_DecideStructuralNoiseLine_has_exact_tokens(s string) bool {
+	switch s {
+	case "{", "}", "[", "]", "},", "],", "---", "===", "***":
+		return true
+	}
+	return false
+}
 
-var fari_DecideStructuralNoiseLine_setm_exact_tokens = map[string]struct{}{"{": {}, "}": {}, "[": {}, "]": {}, "},": {}, "],": {}, "---": {}, "===": {}, "***": {}}
-
-func fari_DecideStructuralNoiseLine_encodeText(s string) ([]uint16, error) {
+func fari_DecideStructuralNoiseLine_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
-}
-
-func fari_DecideStructuralNoiseLine_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
-	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
+	return nil
 }

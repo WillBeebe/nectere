@@ -5,7 +5,6 @@ package swarm
 
 import (
 	"errors"
-	"slices"
 	"strings"
 )
 
@@ -27,187 +26,37 @@ func DefaultDecideRemoteProgressRunnableInput() DecideRemoteProgressRunnableInpu
 
 // DecideRemoteProgressRunnable evaluates a Fari 2 program locally.
 func DecideRemoteProgressRunnable(in DecideRemoteProgressRunnableInput) (bool, error) {
-	in_killed_1 := []uint16{0}
-	if in.Killed {
-		in_killed_1 = []uint16{1}
+	if ie_1 := fari_DecideRemoteProgressRunnable_validateText(in.Status); ie_1 != nil {
+		return false, errors.New("input status: " + ie_1.Error())
 	}
-	_ = in_killed_1
-	in_reporting_work_2 := []uint16{0}
-	if in.ReportingWork {
-		in_reporting_work_2 = []uint16{1}
+	var l_runnable_2 bool
+	if in.Killed == true {
+		l_runnable_2 = false
+	} else if in.ReportingWork == true {
+		l_runnable_2 = false
+	} else if in.WaitingSteps > uint64(0) {
+		l_runnable_2 = false
+	} else if in.Status == "" {
+		l_runnable_2 = true
+	} else if strings.Contains(in.Status, "RUNNING") {
+		l_runnable_2 = true
+	} else {
+		l_runnable_2 = false
 	}
-	_ = in_reporting_work_2
-	in_waiting_steps_3 := fari_DecideRemoteProgressRunnable_encodeUint64(in.WaitingSteps)
-	_ = in_waiting_steps_3
-	in_status_4, ie_5 := fari_DecideRemoteProgressRunnable_encodeText(in.Status)
-	if ie_5 != nil {
-		return false, errors.New("input status: " + ie_5.Error())
-	}
-	_ = in_status_4
-	mc_6 := in_killed_1
-	_ = mc_6
-	mc_7 := in_reporting_work_2
-	_ = mc_7
-	mc_8 := in_waiting_steps_3
-	_ = mc_8
-	mc_9 := in_status_4
-	_ = mc_9
-	md_10 := false
-	var l_runnable_11 []uint16
-	if !md_10 {
-		rm_12 := true
-		if rm_12 {
-			cmp_13 := slices.Equal(mc_6, []uint16{1})
-			rm_12 = cmp_13
-		}
-		if rm_12 {
-			md_10 = true
-			l_runnable_11 = []uint16{0}
-		}
-	}
-	if !md_10 {
-		rm_14 := true
-		if rm_14 {
-			cmp_15 := slices.Equal(mc_7, []uint16{1})
-			rm_14 = cmp_15
-		}
-		if rm_14 {
-			md_10 = true
-			l_runnable_11 = []uint16{0}
-		}
-	}
-	if !md_10 {
-		rm_16 := true
-		if rm_16 {
-			nu_18, ne_19 := fari_DecideRemoteProgressRunnable_decodeUint64(mc_8)
-			if ne_19 != nil {
-				return false, ne_19
-			}
-			cmp_17 := nu_18 > uint64(0)
-			rm_16 = cmp_17
-		}
-		if rm_16 {
-			md_10 = true
-			l_runnable_11 = []uint16{0}
-		}
-	}
-	if !md_10 {
-		rm_20 := true
-		if rm_20 {
-			cmp_21 := slices.Equal(mc_9, []uint16{})
-			rm_20 = cmp_21
-		}
-		if rm_20 {
-			md_10 = true
-			l_runnable_11 = []uint16{1}
-		}
-	}
-	if !md_10 {
-		rm_22 := true
-		if rm_22 {
-			sv_24, se_25 := fari_DecideRemoteProgressRunnable_decodeText(mc_9)
-			if se_25 != nil {
-				return false, se_25
-			}
-			st_23 := false
-			for _, sm_26 := range fari_DecideRemoteProgressRunnable_sets_running_word {
-				if strings.Contains(sv_24, sm_26) {
-					st_23 = true
-					break
-				}
-			}
-			rm_22 = st_23
-		}
-		if rm_22 {
-			md_10 = true
-			l_runnable_11 = []uint16{1}
-		}
-	}
-	if !md_10 {
-		md_10 = true
-		l_runnable_11 = []uint16{0}
-	}
-	_ = md_10
-	_ = l_runnable_11
-	w_f_27 := l_runnable_11
-	_ = w_f_27
-	if len(w_f_27) == 0 {
-		return false, errors.New("line 20: f: empty utterance")
-	}
-	rb_28, re_29 := fari_DecideRemoteProgressRunnable_decodeBool(w_f_27)
-	if re_29 != nil {
-		return false, errors.New("line 21: expected boolean at /runnable")
-	}
-	return rb_28, nil
+	_ = l_runnable_2
+	w_f_3 := l_runnable_2
+	_ = w_f_3
+	return w_f_3, nil
 }
 
-var fari_DecideRemoteProgressRunnable_sets_running_word = []string{"RUNNING"}
-
-func fari_DecideRemoteProgressRunnable_encodeUint64(n uint64) []uint16 {
-	if n == 0 {
-		return []uint16{0}
-	}
-	var buf [16]uint16
-	i := 16
-	for n > 0 {
-		i--
-		buf[i] = uint16(n & 15)
-		n >>= 4
-	}
-	return append([]uint16(nil), buf[i:]...)
-}
-
-func fari_DecideRemoteProgressRunnable_decodeUint64(w []uint16) (uint64, error) {
-	if len(w) == 0 || len(w) > 16 || (len(w) > 1 && w[0] == 0) {
-		return 0, errors.New("expected canonical unsigned integer")
-	}
-	var n uint64
-	for _, s := range w {
-		if s > 15 {
-			return 0, errors.New("expected canonical unsigned integer")
-		}
-		n = n<<4 | uint64(s)
-	}
-	return n, nil
-}
-
-func fari_DecideRemoteProgressRunnable_encodeText(s string) ([]uint16, error) {
+func fari_DecideRemoteProgressRunnable_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
-}
-
-func fari_DecideRemoteProgressRunnable_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
-	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
-}
-
-func fari_DecideRemoteProgressRunnable_decodeBool(w []uint16) (bool, error) {
-	if len(w) != 1 || w[0] > 1 {
-		return false, errors.New("expected boolean")
-	}
-	return w[0] == 1, nil
+	return nil
 }

@@ -3,10 +3,7 @@
 
 package placement
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type PolicyTierRankInput struct {
 	Tier string
@@ -29,99 +26,37 @@ type PolicyTierRankResult struct {
 
 // PolicyTierRank evaluates a Fari 2 program locally.
 func PolicyTierRank(in PolicyTierRankInput) (PolicyTierRankResult, error) {
-	in_tier_1, ie_2 := fari_PolicyTierRank_encodeText(in.Tier)
-	if ie_2 != nil {
-		return PolicyTierRankResult{}, errors.New("input tier: " + ie_2.Error())
+	if ie_1 := fari_PolicyTierRank_validateText(in.Tier); ie_1 != nil {
+		return PolicyTierRankResult{}, errors.New("input tier: " + ie_1.Error())
 	}
-	_ = in_tier_1
-	var last []uint16
 	var fariRuling, fariRulingVal, fariRulingReason string
-	mc_3 := in_tier_1
-	_ = mc_3
-	md_4 := false
-	if !md_4 {
-		rm_5 := true
-		if rm_5 {
-			sv_7, se_8 := fari_PolicyTierRank_decodeText(mc_3)
-			if se_8 != nil {
-				return PolicyTierRankResult{}, se_8
-			}
-			_, st_6 := fari_PolicyTierRank_setm_trivial_aliases[sv_7]
-			rm_5 = st_6
+	if fari_PolicyTierRank_has_trivial_aliases(in.Tier) {
+		if fariRuling != "" {
+			return PolicyTierRankResult{}, errors.New("duplicate ruling")
 		}
-		if rm_5 {
-			md_4 = true
-			if fariRuling != "" {
-				return PolicyTierRankResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "1", ""
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "1", ""
+	} else if fari_PolicyTierRank_has_standard_aliases(in.Tier) {
+		if fariRuling != "" {
+			return PolicyTierRankResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_4 {
-		rm_9 := true
-		if rm_9 {
-			sv_11, se_12 := fari_PolicyTierRank_decodeText(mc_3)
-			if se_12 != nil {
-				return PolicyTierRankResult{}, se_12
-			}
-			_, st_10 := fari_PolicyTierRank_setm_standard_aliases[sv_11]
-			rm_9 = st_10
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "2", ""
+	} else if fari_PolicyTierRank_has_complex_aliases(in.Tier) {
+		if fariRuling != "" {
+			return PolicyTierRankResult{}, errors.New("duplicate ruling")
 		}
-		if rm_9 {
-			md_4 = true
-			if fariRuling != "" {
-				return PolicyTierRankResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "2", ""
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "3", ""
+	} else if fari_PolicyTierRank_has_critical_aliases(in.Tier) {
+		if fariRuling != "" {
+			return PolicyTierRankResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_4 {
-		rm_13 := true
-		if rm_13 {
-			sv_15, se_16 := fari_PolicyTierRank_decodeText(mc_3)
-			if se_16 != nil {
-				return PolicyTierRankResult{}, se_16
-			}
-			_, st_14 := fari_PolicyTierRank_setm_complex_aliases[sv_15]
-			rm_13 = st_14
-		}
-		if rm_13 {
-			md_4 = true
-			if fariRuling != "" {
-				return PolicyTierRankResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "3", ""
-		}
-	}
-	if !md_4 {
-		rm_17 := true
-		if rm_17 {
-			sv_19, se_20 := fari_PolicyTierRank_decodeText(mc_3)
-			if se_20 != nil {
-				return PolicyTierRankResult{}, se_20
-			}
-			_, st_18 := fari_PolicyTierRank_setm_critical_aliases[sv_19]
-			rm_17 = st_18
-		}
-		if rm_17 {
-			md_4 = true
-			if fariRuling != "" {
-				return PolicyTierRankResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "4", ""
-		}
-	}
-	if !md_4 {
-		md_4 = true
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "4", ""
+	} else {
 		if fariRuling != "" {
 			return PolicyTierRankResult{}, errors.New("duplicate ruling")
 		}
 		fariRuling, fariRulingVal, fariRulingReason = "grant", "0", ""
 	}
-	_ = md_4
-	result := PolicyTierRankResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return PolicyTierRankResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
@@ -150,99 +85,37 @@ type PolicyTierWeightResult struct {
 
 // PolicyTierWeight evaluates a Fari 2 program locally.
 func PolicyTierWeight(in PolicyTierWeightInput) (PolicyTierWeightResult, error) {
-	in_tier_1, ie_2 := fari_PolicyTierRank_encodeText(in.Tier)
-	if ie_2 != nil {
+	if ie_2 := fari_PolicyTierRank_validateText(in.Tier); ie_2 != nil {
 		return PolicyTierWeightResult{}, errors.New("input tier: " + ie_2.Error())
 	}
-	_ = in_tier_1
-	var last []uint16
 	var fariRuling, fariRulingVal, fariRulingReason string
-	mc_3 := in_tier_1
-	_ = mc_3
-	md_4 := false
-	if !md_4 {
-		rm_5 := true
-		if rm_5 {
-			sv_7, se_8 := fari_PolicyTierRank_decodeText(mc_3)
-			if se_8 != nil {
-				return PolicyTierWeightResult{}, se_8
-			}
-			_, st_6 := fari_PolicyTierRank_setm_trivial_aliases[sv_7]
-			rm_5 = st_6
+	if fari_PolicyTierRank_has_trivial_aliases(in.Tier) {
+		if fariRuling != "" {
+			return PolicyTierWeightResult{}, errors.New("duplicate ruling")
 		}
-		if rm_5 {
-			md_4 = true
-			if fariRuling != "" {
-				return PolicyTierWeightResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "1", ""
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "1", ""
+	} else if fari_PolicyTierRank_has_standard_aliases(in.Tier) {
+		if fariRuling != "" {
+			return PolicyTierWeightResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_4 {
-		rm_9 := true
-		if rm_9 {
-			sv_11, se_12 := fari_PolicyTierRank_decodeText(mc_3)
-			if se_12 != nil {
-				return PolicyTierWeightResult{}, se_12
-			}
-			_, st_10 := fari_PolicyTierRank_setm_standard_aliases[sv_11]
-			rm_9 = st_10
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "2", ""
+	} else if fari_PolicyTierRank_has_complex_aliases(in.Tier) {
+		if fariRuling != "" {
+			return PolicyTierWeightResult{}, errors.New("duplicate ruling")
 		}
-		if rm_9 {
-			md_4 = true
-			if fariRuling != "" {
-				return PolicyTierWeightResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "2", ""
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "4", ""
+	} else if fari_PolicyTierRank_has_critical_aliases(in.Tier) {
+		if fariRuling != "" {
+			return PolicyTierWeightResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_4 {
-		rm_13 := true
-		if rm_13 {
-			sv_15, se_16 := fari_PolicyTierRank_decodeText(mc_3)
-			if se_16 != nil {
-				return PolicyTierWeightResult{}, se_16
-			}
-			_, st_14 := fari_PolicyTierRank_setm_complex_aliases[sv_15]
-			rm_13 = st_14
-		}
-		if rm_13 {
-			md_4 = true
-			if fariRuling != "" {
-				return PolicyTierWeightResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "4", ""
-		}
-	}
-	if !md_4 {
-		rm_17 := true
-		if rm_17 {
-			sv_19, se_20 := fari_PolicyTierRank_decodeText(mc_3)
-			if se_20 != nil {
-				return PolicyTierWeightResult{}, se_20
-			}
-			_, st_18 := fari_PolicyTierRank_setm_critical_aliases[sv_19]
-			rm_17 = st_18
-		}
-		if rm_17 {
-			md_4 = true
-			if fariRuling != "" {
-				return PolicyTierWeightResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "8", ""
-		}
-	}
-	if !md_4 {
-		md_4 = true
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "8", ""
+	} else {
 		if fariRuling != "" {
 			return PolicyTierWeightResult{}, errors.New("duplicate ruling")
 		}
 		fariRuling, fariRulingVal, fariRulingReason = "grant", "1", ""
 	}
-	_ = md_4
-	result := PolicyTierWeightResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return PolicyTierWeightResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
@@ -271,70 +144,29 @@ type PolicyTierClampRankResult struct {
 
 // PolicyTierClampRank evaluates a Fari 2 program locally.
 func PolicyTierClampRank(in PolicyTierClampRankInput) (PolicyTierClampRankResult, error) {
-	in_rank_1 := fari_PolicyTierRank_encodeUint64(in.Rank)
-	_ = in_rank_1
-	var last []uint16
 	var fariRuling, fariRulingVal, fariRulingReason string
-	mc_2 := in_rank_1
-	_ = mc_2
-	md_3 := false
-	if !md_3 {
-		rm_4 := true
-		if rm_4 {
-			nu_6, ne_7 := fari_PolicyTierRank_decodeUint64(mc_2)
-			if ne_7 != nil {
-				return PolicyTierClampRankResult{}, ne_7
-			}
-			cmp_5 := nu_6 <= uint64(1)
-			rm_4 = cmp_5
+	if in.Rank <= uint64(1) {
+		if fariRuling != "" {
+			return PolicyTierClampRankResult{}, errors.New("duplicate ruling")
 		}
-		if rm_4 {
-			md_3 = true
-			if fariRuling != "" {
-				return PolicyTierClampRankResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "1", ""
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "1", ""
+	} else if in.Rank == uint64(2) {
+		if fariRuling != "" {
+			return PolicyTierClampRankResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_3 {
-		rm_8 := true
-		if rm_8 {
-			cmp_9 := slices.Equal(mc_2, []uint16{2})
-			rm_8 = cmp_9
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "2", ""
+	} else if in.Rank == uint64(3) {
+		if fariRuling != "" {
+			return PolicyTierClampRankResult{}, errors.New("duplicate ruling")
 		}
-		if rm_8 {
-			md_3 = true
-			if fariRuling != "" {
-				return PolicyTierClampRankResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "2", ""
-		}
-	}
-	if !md_3 {
-		rm_10 := true
-		if rm_10 {
-			cmp_11 := slices.Equal(mc_2, []uint16{3})
-			rm_10 = cmp_11
-		}
-		if rm_10 {
-			md_3 = true
-			if fariRuling != "" {
-				return PolicyTierClampRankResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "3", ""
-		}
-	}
-	if !md_3 {
-		md_3 = true
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "3", ""
+	} else {
 		if fariRuling != "" {
 			return PolicyTierClampRankResult{}, errors.New("duplicate ruling")
 		}
 		fariRuling, fariRulingVal, fariRulingReason = "grant", "4", ""
 	}
-	_ = md_3
-	result := PolicyTierClampRankResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return PolicyTierClampRankResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
@@ -363,70 +195,29 @@ type PolicyTierFromRankResult struct {
 
 // PolicyTierFromRank evaluates a Fari 2 program locally.
 func PolicyTierFromRank(in PolicyTierFromRankInput) (PolicyTierFromRankResult, error) {
-	in_rank_1 := fari_PolicyTierRank_encodeUint64(in.Rank)
-	_ = in_rank_1
-	var last []uint16
 	var fariRuling, fariRulingVal, fariRulingReason string
-	mc_2 := in_rank_1
-	_ = mc_2
-	md_3 := false
-	if !md_3 {
-		rm_4 := true
-		if rm_4 {
-			nu_6, ne_7 := fari_PolicyTierRank_decodeUint64(mc_2)
-			if ne_7 != nil {
-				return PolicyTierFromRankResult{}, ne_7
-			}
-			cmp_5 := nu_6 <= uint64(1)
-			rm_4 = cmp_5
+	if in.Rank <= uint64(1) {
+		if fariRuling != "" {
+			return PolicyTierFromRankResult{}, errors.New("duplicate ruling")
 		}
-		if rm_4 {
-			md_3 = true
-			if fariRuling != "" {
-				return PolicyTierFromRankResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "trivial", ""
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "trivial", ""
+	} else if in.Rank == uint64(2) {
+		if fariRuling != "" {
+			return PolicyTierFromRankResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_3 {
-		rm_8 := true
-		if rm_8 {
-			cmp_9 := slices.Equal(mc_2, []uint16{2})
-			rm_8 = cmp_9
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "standard", ""
+	} else if in.Rank == uint64(3) {
+		if fariRuling != "" {
+			return PolicyTierFromRankResult{}, errors.New("duplicate ruling")
 		}
-		if rm_8 {
-			md_3 = true
-			if fariRuling != "" {
-				return PolicyTierFromRankResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "standard", ""
-		}
-	}
-	if !md_3 {
-		rm_10 := true
-		if rm_10 {
-			cmp_11 := slices.Equal(mc_2, []uint16{3})
-			rm_10 = cmp_11
-		}
-		if rm_10 {
-			md_3 = true
-			if fariRuling != "" {
-				return PolicyTierFromRankResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "complex", ""
-		}
-	}
-	if !md_3 {
-		md_3 = true
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "complex", ""
+	} else {
 		if fariRuling != "" {
 			return PolicyTierFromRankResult{}, errors.New("duplicate ruling")
 		}
 		fariRuling, fariRulingVal, fariRulingReason = "grant", "critical", ""
 	}
-	_ = md_3
-	result := PolicyTierFromRankResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return PolicyTierFromRankResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
@@ -455,83 +246,37 @@ type PolicyTierQuotaClassResult struct {
 
 // PolicyTierQuotaClass evaluates a Fari 2 program locally.
 func PolicyTierQuotaClass(in PolicyTierQuotaClassInput) (PolicyTierQuotaClassResult, error) {
-	in_quota_1, ie_2 := fari_PolicyTierRank_encodeText(in.Quota)
-	if ie_2 != nil {
-		return PolicyTierQuotaClassResult{}, errors.New("input quota: " + ie_2.Error())
+	if ie_3 := fari_PolicyTierRank_validateText(in.Quota); ie_3 != nil {
+		return PolicyTierQuotaClassResult{}, errors.New("input quota: " + ie_3.Error())
 	}
-	_ = in_quota_1
-	var last []uint16
 	var fariRuling, fariRulingVal, fariRulingReason string
-	mc_3 := in_quota_1
-	_ = mc_3
-	md_4 := false
-	if !md_4 {
-		rm_5 := true
-		if rm_5 {
-			cmp_6 := slices.Equal(mc_3, []uint16{7, 4, 7, 2, 6, 9, 7, 6, 6, 9, 6, 1, 6, 12})
-			rm_5 = cmp_6
+	if in.Quota == "trivial" {
+		if fariRuling != "" {
+			return PolicyTierQuotaClassResult{}, errors.New("duplicate ruling")
 		}
-		if rm_5 {
-			md_4 = true
-			if fariRuling != "" {
-				return PolicyTierQuotaClassResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "trivial", ""
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "trivial", ""
+	} else if in.Quota == "standard" {
+		if fariRuling != "" {
+			return PolicyTierQuotaClassResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_4 {
-		rm_7 := true
-		if rm_7 {
-			cmp_8 := slices.Equal(mc_3, []uint16{7, 3, 7, 4, 6, 1, 6, 14, 6, 4, 6, 1, 7, 2, 6, 4})
-			rm_7 = cmp_8
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "standard", ""
+	} else if in.Quota == "complex" {
+		if fariRuling != "" {
+			return PolicyTierQuotaClassResult{}, errors.New("duplicate ruling")
 		}
-		if rm_7 {
-			md_4 = true
-			if fariRuling != "" {
-				return PolicyTierQuotaClassResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "standard", ""
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "complex", ""
+	} else if in.Quota == "critical" {
+		if fariRuling != "" {
+			return PolicyTierQuotaClassResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_4 {
-		rm_9 := true
-		if rm_9 {
-			cmp_10 := slices.Equal(mc_3, []uint16{6, 3, 6, 15, 6, 13, 7, 0, 6, 12, 6, 5, 7, 8})
-			rm_9 = cmp_10
-		}
-		if rm_9 {
-			md_4 = true
-			if fariRuling != "" {
-				return PolicyTierQuotaClassResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "complex", ""
-		}
-	}
-	if !md_4 {
-		rm_11 := true
-		if rm_11 {
-			cmp_12 := slices.Equal(mc_3, []uint16{6, 3, 7, 2, 6, 9, 7, 4, 6, 9, 6, 3, 6, 1, 6, 12})
-			rm_11 = cmp_12
-		}
-		if rm_11 {
-			md_4 = true
-			if fariRuling != "" {
-				return PolicyTierQuotaClassResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "critical", ""
-		}
-	}
-	if !md_4 {
-		md_4 = true
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "critical", ""
+	} else {
 		if fariRuling != "" {
 			return PolicyTierQuotaClassResult{}, errors.New("duplicate ruling")
 		}
 		fariRuling, fariRulingVal, fariRulingReason = "grant", "", ""
 	}
-	_ = md_4
-	result := PolicyTierQuotaClassResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return PolicyTierQuotaClassResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
@@ -541,70 +286,43 @@ func (PolicyTierQuotaClassResult) SourceSHA256() string {
 
 var fari_PolicyTierRank_setm_trivial_aliases = map[string]struct{}{"trivial": {}, "cheap": {}, "low": {}, "lite": {}, "mechanical": {}, "t0": {}, "tier1": {}, "explore": {}, "exploratory": {}, "scout": {}, "summary": {}, "summarize": {}, "extract": {}, "triage": {}, "fast": {}, "simple": {}, "boilerplate": {}, "lint": {}}
 
-var fari_PolicyTierRank_setm_standard_aliases = map[string]struct{}{"standard": {}, "medium": {}, "normal": {}, "med": {}, "t1": {}, "tier2": {}}
-
-var fari_PolicyTierRank_setm_complex_aliases = map[string]struct{}{"complex": {}, "high": {}, "hard": {}, "t2": {}, "tier3": {}}
-
-var fari_PolicyTierRank_setm_critical_aliases = map[string]struct{}{"critical": {}, "big": {}, "pro": {}, "max": {}, "top": {}, "frontier": {}, "t3": {}, "tier4": {}}
-
-func fari_PolicyTierRank_encodeUint64(n uint64) []uint16 {
-	if n == 0 {
-		return []uint16{0}
-	}
-	var buf [16]uint16
-	i := 16
-	for n > 0 {
-		i--
-		buf[i] = uint16(n & 15)
-		n >>= 4
-	}
-	return append([]uint16(nil), buf[i:]...)
+func fari_PolicyTierRank_has_trivial_aliases(s string) bool {
+	_, ok := fari_PolicyTierRank_setm_trivial_aliases[s]
+	return ok
 }
 
-func fari_PolicyTierRank_decodeUint64(w []uint16) (uint64, error) {
-	if len(w) == 0 || len(w) > 16 || (len(w) > 1 && w[0] == 0) {
-		return 0, errors.New("expected canonical unsigned integer")
+func fari_PolicyTierRank_has_standard_aliases(s string) bool {
+	switch s {
+	case "standard", "medium", "normal", "med", "t1", "tier2":
+		return true
 	}
-	var n uint64
-	for _, s := range w {
-		if s > 15 {
-			return 0, errors.New("expected canonical unsigned integer")
-		}
-		n = n<<4 | uint64(s)
-	}
-	return n, nil
+	return false
 }
 
-func fari_PolicyTierRank_encodeText(s string) ([]uint16, error) {
+func fari_PolicyTierRank_has_complex_aliases(s string) bool {
+	switch s {
+	case "complex", "high", "hard", "t2", "tier3":
+		return true
+	}
+	return false
+}
+
+func fari_PolicyTierRank_has_critical_aliases(s string) bool {
+	switch s {
+	case "critical", "big", "pro", "max", "top", "frontier", "t3", "tier4":
+		return true
+	}
+	return false
+}
+
+func fari_PolicyTierRank_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
-}
-
-func fari_PolicyTierRank_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
-	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
+	return nil
 }

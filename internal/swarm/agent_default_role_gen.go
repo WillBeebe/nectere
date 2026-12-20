@@ -5,7 +5,6 @@ package swarm
 
 import (
 	"errors"
-	"slices"
 	"strings"
 )
 
@@ -25,476 +24,310 @@ func DefaultDecideAgentDefaultRoleInput() DecideAgentDefaultRoleInput {
 
 // DecideAgentDefaultRole evaluates a Fari 2 program locally.
 func DecideAgentDefaultRole(in DecideAgentDefaultRoleInput) (string, error) {
-	in_prior_1, ie_2 := fari_DecideAgentDefaultRole_encodeText(in.Prior)
-	if ie_2 != nil {
-		return "", errors.New("input prior: " + ie_2.Error())
+	if ie_1 := fari_DecideAgentDefaultRole_validateText(in.Prior); ie_1 != nil {
+		return "", errors.New("input prior: " + ie_1.Error())
 	}
-	_ = in_prior_1
-	in_is_full_3 := []uint16{0}
-	if in.IsFull {
-		in_is_full_3 = []uint16{1}
+	if ie_2 := fari_DecideAgentDefaultRole_validateText(in.Text); ie_2 != nil {
+		return "", errors.New("input text: " + ie_2.Error())
 	}
-	_ = in_is_full_3
-	in_text_4, ie_5 := fari_DecideAgentDefaultRole_encodeText(in.Text)
-	if ie_5 != nil {
-		return "", errors.New("input text: " + ie_5.Error())
+	var l_out_3 string
+	if in.IsFull == true && in.Text == "" {
+		l_out_3 = "worker"
+	} else if in.Prior == "coordinator" {
+		l_out_3 = "coordinator"
+	} else if in.IsFull == true && in.Text == "dag-coordinator" {
+		l_out_3 = "coordinator"
+	} else if strings.Contains(in.Text, "coordinator") {
+		l_out_3 = "coordinator"
+	} else if in.Prior == "verifier" {
+		l_out_3 = "verifier"
+	} else if in.IsFull == true && in.Text == "nexum-verifier" {
+		l_out_3 = "verifier"
+	} else if in.IsFull == true && in.Text == "red-team-auditor" {
+		l_out_3 = "verifier"
+	} else if fari_DecideAgentDefaultRole_hasc_kw_verifier(in.Text) {
+		l_out_3 = "verifier"
+	} else if in.Prior == "planner" {
+		l_out_3 = "planner"
+	} else if strings.Contains(in.Text, "planner") {
+		l_out_3 = "planner"
+	} else if in.Prior == "verify_worker" {
+		l_out_3 = "verify_worker"
+	} else if in.IsFull == true && in.Text == "brokered-verify-worker" {
+		l_out_3 = "verify_worker"
+	} else if strings.Contains(in.Text, "verify-worker") {
+		l_out_3 = "verify_worker"
+	} else if in.Prior == "broker" {
+		l_out_3 = "broker"
+	} else if fari_DecideAgentDefaultRole_hasc_kw_broker(in.Text) {
+		l_out_3 = "broker"
+	} else if in.Prior == "healer" {
+		l_out_3 = "healer"
+	} else if strings.Contains(in.Text, "healer") || strings.Contains(in.Text, "salvager") || strings.Contains(in.Text, "liveness") {
+		l_out_3 = "healer"
+	} else if in.Prior == "accord_compiler" {
+		l_out_3 = "accord_compiler"
+	} else if in.IsFull == true && in.Text == "accord-stage-architect" {
+		l_out_3 = "accord_compiler"
+	} else if strings.Contains(in.Text, "accord-compiler") || strings.Contains(in.Text, "accord_compiler") {
+		l_out_3 = "accord_compiler"
+	} else if in.Prior == "actuator" {
+		l_out_3 = "actuator"
+	} else if strings.Contains(in.Text, "actuator") || strings.Contains(in.Text, "actuation") || strings.Contains(in.Text, "sandbox-hw") {
+		l_out_3 = "actuator"
+	} else if in.Prior == "operator" {
+		l_out_3 = "operator"
+	} else if fari_DecideAgentDefaultRole_hasc_kw_operator(in.Text) {
+		l_out_3 = "operator"
+	} else {
+		l_out_3 = "worker"
 	}
-	_ = in_text_4
-	mc_6 := in_prior_1
-	_ = mc_6
-	mc_7 := in_is_full_3
-	_ = mc_7
-	mc_8 := in_text_4
-	_ = mc_8
-	md_9 := false
-	var l_out_10 []uint16
-	if !md_9 {
-		rm_11 := true
-		if rm_11 {
-			cmp_12 := slices.Equal(mc_7, []uint16{1})
-			rm_11 = cmp_12
-		}
-		if rm_11 {
-			cmp_13 := slices.Equal(mc_8, []uint16{})
-			rm_11 = cmp_13
-		}
-		if rm_11 {
-			md_9 = true
-			l_out_10 = []uint16{7, 7, 6, 15, 7, 2, 6, 11, 6, 5, 7, 2}
-		}
-	}
-	if !md_9 {
-		rm_14 := true
-		if rm_14 {
-			cmp_15 := slices.Equal(mc_6, []uint16{6, 3, 6, 15, 6, 15, 7, 2, 6, 4, 6, 9, 6, 14, 6, 1, 7, 4, 6, 15, 7, 2})
-			rm_14 = cmp_15
-		}
-		if rm_14 {
-			md_9 = true
-			l_out_10 = []uint16{6, 3, 6, 15, 6, 15, 7, 2, 6, 4, 6, 9, 6, 14, 6, 1, 7, 4, 6, 15, 7, 2}
-		}
-	}
-	if !md_9 {
-		rm_16 := true
-		if rm_16 {
-			cmp_17 := slices.Equal(mc_7, []uint16{1})
-			rm_16 = cmp_17
-		}
-		if rm_16 {
-			cmp_18 := slices.Equal(mc_8, []uint16{6, 4, 6, 1, 6, 7, 2, 13, 6, 3, 6, 15, 6, 15, 7, 2, 6, 4, 6, 9, 6, 14, 6, 1, 7, 4, 6, 15, 7, 2})
-			rm_16 = cmp_18
-		}
-		if rm_16 {
-			md_9 = true
-			l_out_10 = []uint16{6, 3, 6, 15, 6, 15, 7, 2, 6, 4, 6, 9, 6, 14, 6, 1, 7, 4, 6, 15, 7, 2}
-		}
-	}
-	if !md_9 {
-		rm_19 := true
-		if rm_19 {
-			sv_21, se_22 := fari_DecideAgentDefaultRole_decodeText(mc_8)
-			if se_22 != nil {
-				return "", se_22
-			}
-			st_20 := false
-			for _, sm_23 := range fari_DecideAgentDefaultRole_sets_kw_coordinator {
-				if strings.Contains(sv_21, sm_23) {
-					st_20 = true
-					break
-				}
-			}
-			rm_19 = st_20
-		}
-		if rm_19 {
-			md_9 = true
-			l_out_10 = []uint16{6, 3, 6, 15, 6, 15, 7, 2, 6, 4, 6, 9, 6, 14, 6, 1, 7, 4, 6, 15, 7, 2}
-		}
-	}
-	if !md_9 {
-		rm_24 := true
-		if rm_24 {
-			cmp_25 := slices.Equal(mc_6, []uint16{7, 6, 6, 5, 7, 2, 6, 9, 6, 6, 6, 9, 6, 5, 7, 2})
-			rm_24 = cmp_25
-		}
-		if rm_24 {
-			md_9 = true
-			l_out_10 = []uint16{7, 6, 6, 5, 7, 2, 6, 9, 6, 6, 6, 9, 6, 5, 7, 2}
-		}
-	}
-	if !md_9 {
-		rm_26 := true
-		if rm_26 {
-			cmp_27 := slices.Equal(mc_7, []uint16{1})
-			rm_26 = cmp_27
-		}
-		if rm_26 {
-			cmp_28 := slices.Equal(mc_8, []uint16{6, 14, 6, 5, 7, 8, 7, 5, 6, 13, 2, 13, 7, 6, 6, 5, 7, 2, 6, 9, 6, 6, 6, 9, 6, 5, 7, 2})
-			rm_26 = cmp_28
-		}
-		if rm_26 {
-			md_9 = true
-			l_out_10 = []uint16{7, 6, 6, 5, 7, 2, 6, 9, 6, 6, 6, 9, 6, 5, 7, 2}
-		}
-	}
-	if !md_9 {
-		rm_29 := true
-		if rm_29 {
-			cmp_30 := slices.Equal(mc_7, []uint16{1})
-			rm_29 = cmp_30
-		}
-		if rm_29 {
-			cmp_31 := slices.Equal(mc_8, []uint16{7, 2, 6, 5, 6, 4, 2, 13, 7, 4, 6, 5, 6, 1, 6, 13, 2, 13, 6, 1, 7, 5, 6, 4, 6, 9, 7, 4, 6, 15, 7, 2})
-			rm_29 = cmp_31
-		}
-		if rm_29 {
-			md_9 = true
-			l_out_10 = []uint16{7, 6, 6, 5, 7, 2, 6, 9, 6, 6, 6, 9, 6, 5, 7, 2}
-		}
-	}
-	if !md_9 {
-		rm_32 := true
-		if rm_32 {
-			sv_34, se_35 := fari_DecideAgentDefaultRole_decodeText(mc_8)
-			if se_35 != nil {
-				return "", se_35
-			}
-			st_33 := false
-			for _, sm_36 := range fari_DecideAgentDefaultRole_sets_kw_verifier {
-				if strings.Contains(sv_34, sm_36) {
-					st_33 = true
-					break
-				}
-			}
-			rm_32 = st_33
-		}
-		if rm_32 {
-			md_9 = true
-			l_out_10 = []uint16{7, 6, 6, 5, 7, 2, 6, 9, 6, 6, 6, 9, 6, 5, 7, 2}
-		}
-	}
-	if !md_9 {
-		rm_37 := true
-		if rm_37 {
-			cmp_38 := slices.Equal(mc_6, []uint16{7, 0, 6, 12, 6, 1, 6, 14, 6, 14, 6, 5, 7, 2})
-			rm_37 = cmp_38
-		}
-		if rm_37 {
-			md_9 = true
-			l_out_10 = []uint16{7, 0, 6, 12, 6, 1, 6, 14, 6, 14, 6, 5, 7, 2}
-		}
-	}
-	if !md_9 {
-		rm_39 := true
-		if rm_39 {
-			sv_41, se_42 := fari_DecideAgentDefaultRole_decodeText(mc_8)
-			if se_42 != nil {
-				return "", se_42
-			}
-			st_40 := false
-			for _, sm_43 := range fari_DecideAgentDefaultRole_sets_kw_planner {
-				if strings.Contains(sv_41, sm_43) {
-					st_40 = true
-					break
-				}
-			}
-			rm_39 = st_40
-		}
-		if rm_39 {
-			md_9 = true
-			l_out_10 = []uint16{7, 0, 6, 12, 6, 1, 6, 14, 6, 14, 6, 5, 7, 2}
-		}
-	}
-	if !md_9 {
-		rm_44 := true
-		if rm_44 {
-			cmp_45 := slices.Equal(mc_6, []uint16{7, 6, 6, 5, 7, 2, 6, 9, 6, 6, 7, 9, 5, 15, 7, 7, 6, 15, 7, 2, 6, 11, 6, 5, 7, 2})
-			rm_44 = cmp_45
-		}
-		if rm_44 {
-			md_9 = true
-			l_out_10 = []uint16{7, 6, 6, 5, 7, 2, 6, 9, 6, 6, 7, 9, 5, 15, 7, 7, 6, 15, 7, 2, 6, 11, 6, 5, 7, 2}
-		}
-	}
-	if !md_9 {
-		rm_46 := true
-		if rm_46 {
-			cmp_47 := slices.Equal(mc_7, []uint16{1})
-			rm_46 = cmp_47
-		}
-		if rm_46 {
-			cmp_48 := slices.Equal(mc_8, []uint16{6, 2, 7, 2, 6, 15, 6, 11, 6, 5, 7, 2, 6, 5, 6, 4, 2, 13, 7, 6, 6, 5, 7, 2, 6, 9, 6, 6, 7, 9, 2, 13, 7, 7, 6, 15, 7, 2, 6, 11, 6, 5, 7, 2})
-			rm_46 = cmp_48
-		}
-		if rm_46 {
-			md_9 = true
-			l_out_10 = []uint16{7, 6, 6, 5, 7, 2, 6, 9, 6, 6, 7, 9, 5, 15, 7, 7, 6, 15, 7, 2, 6, 11, 6, 5, 7, 2}
-		}
-	}
-	if !md_9 {
-		rm_49 := true
-		if rm_49 {
-			sv_51, se_52 := fari_DecideAgentDefaultRole_decodeText(mc_8)
-			if se_52 != nil {
-				return "", se_52
-			}
-			st_50 := false
-			for _, sm_53 := range fari_DecideAgentDefaultRole_sets_kw_verify_worker {
-				if strings.Contains(sv_51, sm_53) {
-					st_50 = true
-					break
-				}
-			}
-			rm_49 = st_50
-		}
-		if rm_49 {
-			md_9 = true
-			l_out_10 = []uint16{7, 6, 6, 5, 7, 2, 6, 9, 6, 6, 7, 9, 5, 15, 7, 7, 6, 15, 7, 2, 6, 11, 6, 5, 7, 2}
-		}
-	}
-	if !md_9 {
-		rm_54 := true
-		if rm_54 {
-			cmp_55 := slices.Equal(mc_6, []uint16{6, 2, 7, 2, 6, 15, 6, 11, 6, 5, 7, 2})
-			rm_54 = cmp_55
-		}
-		if rm_54 {
-			md_9 = true
-			l_out_10 = []uint16{6, 2, 7, 2, 6, 15, 6, 11, 6, 5, 7, 2}
-		}
-	}
-	if !md_9 {
-		rm_56 := true
-		if rm_56 {
-			sv_58, se_59 := fari_DecideAgentDefaultRole_decodeText(mc_8)
-			if se_59 != nil {
-				return "", se_59
-			}
-			st_57 := false
-			for _, sm_60 := range fari_DecideAgentDefaultRole_sets_kw_broker {
-				if strings.Contains(sv_58, sm_60) {
-					st_57 = true
-					break
-				}
-			}
-			rm_56 = st_57
-		}
-		if rm_56 {
-			md_9 = true
-			l_out_10 = []uint16{6, 2, 7, 2, 6, 15, 6, 11, 6, 5, 7, 2}
-		}
-	}
-	if !md_9 {
-		rm_61 := true
-		if rm_61 {
-			cmp_62 := slices.Equal(mc_6, []uint16{6, 8, 6, 5, 6, 1, 6, 12, 6, 5, 7, 2})
-			rm_61 = cmp_62
-		}
-		if rm_61 {
-			md_9 = true
-			l_out_10 = []uint16{6, 8, 6, 5, 6, 1, 6, 12, 6, 5, 7, 2}
-		}
-	}
-	if !md_9 {
-		rm_63 := true
-		if rm_63 {
-			sv_65, se_66 := fari_DecideAgentDefaultRole_decodeText(mc_8)
-			if se_66 != nil {
-				return "", se_66
-			}
-			st_64 := false
-			for _, sm_67 := range fari_DecideAgentDefaultRole_sets_kw_healer {
-				if strings.Contains(sv_65, sm_67) {
-					st_64 = true
-					break
-				}
-			}
-			rm_63 = st_64
-		}
-		if rm_63 {
-			md_9 = true
-			l_out_10 = []uint16{6, 8, 6, 5, 6, 1, 6, 12, 6, 5, 7, 2}
-		}
-	}
-	if !md_9 {
-		rm_68 := true
-		if rm_68 {
-			cmp_69 := slices.Equal(mc_6, []uint16{6, 1, 6, 3, 6, 3, 6, 15, 7, 2, 6, 4, 5, 15, 6, 3, 6, 15, 6, 13, 7, 0, 6, 9, 6, 12, 6, 5, 7, 2})
-			rm_68 = cmp_69
-		}
-		if rm_68 {
-			md_9 = true
-			l_out_10 = []uint16{6, 1, 6, 3, 6, 3, 6, 15, 7, 2, 6, 4, 5, 15, 6, 3, 6, 15, 6, 13, 7, 0, 6, 9, 6, 12, 6, 5, 7, 2}
-		}
-	}
-	if !md_9 {
-		rm_70 := true
-		if rm_70 {
-			cmp_71 := slices.Equal(mc_7, []uint16{1})
-			rm_70 = cmp_71
-		}
-		if rm_70 {
-			cmp_72 := slices.Equal(mc_8, []uint16{6, 1, 6, 3, 6, 3, 6, 15, 7, 2, 6, 4, 2, 13, 7, 3, 7, 4, 6, 1, 6, 7, 6, 5, 2, 13, 6, 1, 7, 2, 6, 3, 6, 8, 6, 9, 7, 4, 6, 5, 6, 3, 7, 4})
-			rm_70 = cmp_72
-		}
-		if rm_70 {
-			md_9 = true
-			l_out_10 = []uint16{6, 1, 6, 3, 6, 3, 6, 15, 7, 2, 6, 4, 5, 15, 6, 3, 6, 15, 6, 13, 7, 0, 6, 9, 6, 12, 6, 5, 7, 2}
-		}
-	}
-	if !md_9 {
-		rm_73 := true
-		if rm_73 {
-			sv_75, se_76 := fari_DecideAgentDefaultRole_decodeText(mc_8)
-			if se_76 != nil {
-				return "", se_76
-			}
-			st_74 := false
-			for _, sm_77 := range fari_DecideAgentDefaultRole_sets_kw_accord_compiler {
-				if strings.Contains(sv_75, sm_77) {
-					st_74 = true
-					break
-				}
-			}
-			rm_73 = st_74
-		}
-		if rm_73 {
-			md_9 = true
-			l_out_10 = []uint16{6, 1, 6, 3, 6, 3, 6, 15, 7, 2, 6, 4, 5, 15, 6, 3, 6, 15, 6, 13, 7, 0, 6, 9, 6, 12, 6, 5, 7, 2}
-		}
-	}
-	if !md_9 {
-		rm_78 := true
-		if rm_78 {
-			cmp_79 := slices.Equal(mc_6, []uint16{6, 1, 6, 3, 7, 4, 7, 5, 6, 1, 7, 4, 6, 15, 7, 2})
-			rm_78 = cmp_79
-		}
-		if rm_78 {
-			md_9 = true
-			l_out_10 = []uint16{6, 1, 6, 3, 7, 4, 7, 5, 6, 1, 7, 4, 6, 15, 7, 2}
-		}
-	}
-	if !md_9 {
-		rm_80 := true
-		if rm_80 {
-			sv_82, se_83 := fari_DecideAgentDefaultRole_decodeText(mc_8)
-			if se_83 != nil {
-				return "", se_83
-			}
-			st_81 := false
-			for _, sm_84 := range fari_DecideAgentDefaultRole_sets_kw_actuator {
-				if strings.Contains(sv_82, sm_84) {
-					st_81 = true
-					break
-				}
-			}
-			rm_80 = st_81
-		}
-		if rm_80 {
-			md_9 = true
-			l_out_10 = []uint16{6, 1, 6, 3, 7, 4, 7, 5, 6, 1, 7, 4, 6, 15, 7, 2}
-		}
-	}
-	if !md_9 {
-		rm_85 := true
-		if rm_85 {
-			cmp_86 := slices.Equal(mc_6, []uint16{6, 15, 7, 0, 6, 5, 7, 2, 6, 1, 7, 4, 6, 15, 7, 2})
-			rm_85 = cmp_86
-		}
-		if rm_85 {
-			md_9 = true
-			l_out_10 = []uint16{6, 15, 7, 0, 6, 5, 7, 2, 6, 1, 7, 4, 6, 15, 7, 2}
-		}
-	}
-	if !md_9 {
-		rm_87 := true
-		if rm_87 {
-			sv_89, se_90 := fari_DecideAgentDefaultRole_decodeText(mc_8)
-			if se_90 != nil {
-				return "", se_90
-			}
-			st_88 := false
-			for _, sm_91 := range fari_DecideAgentDefaultRole_sets_kw_operator {
-				if strings.Contains(sv_89, sm_91) {
-					st_88 = true
-					break
-				}
-			}
-			rm_87 = st_88
-		}
-		if rm_87 {
-			md_9 = true
-			l_out_10 = []uint16{6, 15, 7, 0, 6, 5, 7, 2, 6, 1, 7, 4, 6, 15, 7, 2}
-		}
-	}
-	if !md_9 {
-		md_9 = true
-		l_out_10 = []uint16{7, 7, 6, 15, 7, 2, 6, 11, 6, 5, 7, 2}
-	}
-	_ = md_9
-	_ = l_out_10
-	w_choice_92 := l_out_10
-	_ = w_choice_92
-	if len(w_choice_92) == 0 {
+	_ = l_out_3
+	if len(l_out_3) == 0 {
 		return "", errors.New("line 50: choice: empty utterance")
 	}
-	if len(w_choice_92) == 0 {
+	w_choice_4 := l_out_3
+	_ = w_choice_4
+	if len(w_choice_4) == 0 {
 		return "", errors.New("line 51: serve requires nonempty payload at /out")
 	}
-	rt_93, re_94 := fari_DecideAgentDefaultRole_decodeText(w_choice_92)
-	if re_94 != nil {
-		return "", errors.New("line 51: expected printable ASCII at /out")
-	}
-	return rt_93, nil
+	return w_choice_4, nil
 }
 
-var fari_DecideAgentDefaultRole_sets_kw_coordinator = []string{"coordinator"}
+var fari_DecideAgentDefaultRole_aca_kw_verifier = [95]uint8{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 3, 4, 5, 6, 0, 7, 0, 0, 8, 9, 10, 11, 0, 0, 12, 13, 14, 15, 16, 17, 0, 0, 0, 0, 0, 0, 0}
 
-var fari_DecideAgentDefaultRole_sets_kw_verifier = []string{"verifier", "witness", "auditor", "mediator", "councilor", "guardian"}
+var fari_DecideAgentDefaultRole_act_kw_verifier = [42][18]uint8{
+	{0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 0, 0, 5, 6},
+	{0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 0, 7, 5, 6},
+	{0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 8, 0, 0, 0, 0, 5, 6},
+	{0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 0, 9, 5, 6},
+	{0, 1, 2, 0, 10, 0, 3, 0, 0, 4, 0, 0, 0, 0, 0, 0, 5, 6},
+	{0, 1, 2, 0, 11, 0, 3, 0, 0, 4, 0, 0, 0, 0, 0, 0, 5, 6},
+	{0, 1, 2, 0, 0, 0, 3, 12, 0, 4, 0, 0, 0, 0, 0, 0, 5, 6},
+	{0, 1, 2, 13, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 0, 0, 5, 6},
+	{0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 0, 14, 5, 6},
+	{0, 15, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 0, 0, 5, 6},
+	{0, 1, 2, 16, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 0, 0, 5, 6},
+	{0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 17, 0, 0, 0, 5, 6},
+	{0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 18, 0, 5, 6},
+	{0, 1, 2, 0, 0, 0, 3, 19, 0, 4, 0, 0, 0, 0, 0, 0, 5, 6},
+	{0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 20, 0, 0, 0, 0, 0, 5, 6},
+	{0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 21, 0, 0, 7, 5, 6},
+	{0, 1, 2, 0, 0, 0, 3, 22, 0, 4, 0, 0, 0, 0, 0, 0, 5, 6},
+	{0, 1, 2, 0, 0, 0, 3, 23, 0, 4, 0, 0, 0, 0, 0, 0, 5, 6},
+	{0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 24, 0, 0, 0, 0, 0, 5, 6},
+	{0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 25, 0, 5, 6},
+	{0, 1, 26, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 0, 0, 5, 6},
+	{0, 1, 2, 27, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 0, 0, 5, 6},
+	{0, 28, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 0, 0, 5, 6},
+	{0, 1, 2, 0, 0, 29, 3, 0, 0, 4, 0, 0, 0, 0, 0, 0, 5, 6},
+	{0, 1, 2, 0, 30, 0, 3, 0, 0, 4, 0, 0, 0, 0, 0, 0, 5, 6},
+	{0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 31, 0, 0, 0, 0, 5, 6},
+	{0, 1, 2, 0, 0, 0, 3, 32, 0, 4, 0, 8, 0, 0, 0, 0, 5, 6},
+	{0, 1, 2, 0, 0, 0, 3, 33, 0, 4, 0, 0, 0, 0, 0, 0, 5, 6},
+	{0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 34, 7, 5, 6},
+	{0, 1, 2, 0, 0, 0, 3, 35, 0, 4, 0, 0, 0, 0, 0, 0, 5, 6},
+	{0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 36, 0, 0, 5, 6},
+	{0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0xFF, 0, 0, 0, 5, 6},
+	{0, 1, 2, 0, 0, 0, 3, 0, 37, 4, 0, 0, 0, 0, 0, 0, 5, 6},
+	{0, 38, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 0, 0, 5, 6},
+	{0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 39, 0, 0, 0, 0, 5, 6},
+	{0, 1, 2, 0, 40, 0, 3, 0, 0, 4, 0, 0, 0, 0, 0, 0, 5, 6},
+	{0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0xFF, 0, 0, 5, 6},
+	{0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 41, 0, 0, 0, 0, 5, 6},
+	{0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0xFF, 0, 0, 0, 0, 7, 5, 6},
+	{0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0xFF, 0, 0, 0, 5, 6},
+	{0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0xFF, 0, 0, 0, 5, 6},
+	{0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0xFF, 0, 0, 0, 5, 6},
+}
 
-var fari_DecideAgentDefaultRole_sets_kw_planner = []string{"planner"}
-
-var fari_DecideAgentDefaultRole_sets_kw_verify_worker = []string{"verify-worker"}
-
-var fari_DecideAgentDefaultRole_sets_kw_broker = []string{"broker", "arbiter", "renegotiator", "auction", "dispatcher"}
-
-var fari_DecideAgentDefaultRole_sets_kw_healer = []string{"healer", "salvager", "liveness"}
-
-var fari_DecideAgentDefaultRole_sets_kw_accord_compiler = []string{"accord-compiler", "accord_compiler"}
-
-var fari_DecideAgentDefaultRole_sets_kw_actuator = []string{"actuator", "actuation", "sandbox-hw"}
-
-var fari_DecideAgentDefaultRole_sets_kw_operator = []string{"operator", "pacer", "treasurer", "merge-train", "conductor", "refactorer", "sentinel", "steering", "authority", "custodian"}
-
-func fari_DecideAgentDefaultRole_encodeText(s string) ([]uint16, error) {
-	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+func fari_DecideAgentDefaultRole_hasc_kw_verifier(s string) bool {
+	if len(s) < 7 {
+		return false
 	}
-	out := make([]uint16, 0, 2*len(s))
+	var st uint8
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		b := s[i]
+		if b < 32 || b > 126 {
+			st = 0
+			continue
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
+		st = fari_DecideAgentDefaultRole_act_kw_verifier[st][fari_DecideAgentDefaultRole_aca_kw_verifier[b-32]]
+		if st == 0xFF {
+			return true
+		}
 	}
-	return out, nil
+	return false
 }
 
-func fari_DecideAgentDefaultRole_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
+var fari_DecideAgentDefaultRole_aca_kw_broker = [95]uint8{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 0, 6, 7, 8, 0, 9, 0, 0, 10, 11, 12, 0, 13, 14, 15, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+
+var fari_DecideAgentDefaultRole_act_kw_broker = [37][17]uint8{
+	{0, 1, 2, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0},
+	{0, 1, 2, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 6},
+	{0, 1, 2, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0},
+	{0, 1, 2, 0, 3, 0, 0, 0, 8, 0, 0, 0, 0, 4, 0, 0, 0},
+	{0, 1, 2, 0, 3, 9, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0},
+	{0, 1, 10, 0, 3, 9, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0},
+	{0, 1, 2, 11, 3, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0},
+	{0, 1, 2, 0, 3, 9, 0, 0, 0, 0, 0, 12, 0, 4, 0, 0, 0},
+	{0, 1, 2, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 4, 13, 0, 0},
+	{0, 1, 2, 0, 3, 0, 0, 0, 0, 0, 14, 0, 0, 4, 0, 0, 0},
+	{0, 1, 2, 0, 3, 0, 0, 0, 15, 0, 0, 0, 0, 7, 0, 0, 0},
+	{0, 1, 2, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 16, 0},
+	{0, 1, 2, 0, 3, 0, 0, 0, 0, 17, 0, 0, 0, 4, 0, 0, 0},
+	{0, 1, 2, 0, 3, 0, 0, 0, 0, 0, 0, 0, 18, 4, 0, 0, 0},
+	{0, 1, 2, 0, 3, 19, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0},
+	{0, 1, 2, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 20, 0},
+	{0, 1, 2, 0, 3, 0, 0, 0, 21, 0, 0, 0, 0, 4, 0, 0, 0},
+	{0, 1, 2, 0, 3, 22, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0},
+	{0, 23, 2, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0},
+	{0, 1, 2, 0, 3, 0, 24, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0},
+	{0, 1, 2, 0, 3, 25, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0},
+	{0, 1, 2, 0, 3, 0, 0, 0, 0, 0, 0, 26, 0, 4, 0, 0, 0},
+	{0, 1, 2, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0, 0, 0},
+	{0, 1, 2, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 27, 6},
+	{0, 1, 2, 0, 3, 0, 0, 0, 0, 0, 0, 28, 0, 4, 0, 0, 0},
+	{0, 1, 2, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0, 0, 0},
+	{0, 1, 2, 0, 3, 0, 0, 0, 0, 0, 0xFF, 0, 0, 4, 0, 0, 0},
+	{0, 1, 2, 29, 3, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0},
+	{0, 1, 2, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 30, 0},
+	{0, 1, 2, 0, 3, 0, 0, 31, 0, 0, 0, 0, 0, 4, 0, 0, 0},
+	{0, 1, 2, 0, 3, 0, 0, 0, 32, 0, 0, 0, 0, 4, 0, 0, 0},
+	{0, 1, 2, 0, 3, 33, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0},
+	{0, 34, 2, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0},
+	{0, 1, 2, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0, 0, 0},
+	{0, 1, 2, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 35, 6},
+	{0, 1, 2, 0, 3, 0, 0, 0, 0, 0, 0, 36, 0, 4, 0, 0, 0},
+	{0, 1, 2, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0, 0, 0},
+}
+
+func fari_DecideAgentDefaultRole_hasc_kw_broker(s string) bool {
+	if len(s) < 6 {
+		return false
 	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
+	var st uint8
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b < 32 || b > 126 {
+			st = 0
+			continue
 		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
+		st = fari_DecideAgentDefaultRole_act_kw_broker[st][fari_DecideAgentDefaultRole_aca_kw_broker[b-32]]
+		if st == 0xFF {
+			return true
 		}
-		b[i] = byte(ch)
 	}
-	return string(b), nil
+	return false
+}
+
+var fari_DecideAgentDefaultRole_aca_kw_operator = [95]uint8{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 3, 4, 5, 6, 7, 8, 9, 0, 0, 10, 11, 12, 13, 14, 0, 15, 16, 17, 18, 0, 0, 0, 19, 0, 0, 0, 0, 0}
+
+var fari_DecideAgentDefaultRole_act_kw_operator = [75][20]uint8{
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 5, 6, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 5, 6, 7, 8, 9, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 10, 5, 6, 7, 8, 11, 0},
+	{0, 0, 1, 2, 0, 12, 0, 0, 0, 0, 0, 3, 0, 4, 5, 6, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 13, 6, 7, 8, 0, 0},
+	{0, 0, 14, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 5, 6, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 15, 0, 0, 0, 0, 0, 3, 0, 4, 5, 6, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 16, 0, 0, 0, 0, 0, 3, 0, 4, 5, 6, 7, 17, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 5, 18, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 5, 6, 7, 19, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 20, 4, 13, 6, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 5, 6, 21, 8, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 5, 22, 7, 8, 0, 0},
+	{0, 0, 14, 2, 0, 23, 0, 0, 0, 0, 0, 3, 0, 4, 5, 6, 7, 8, 0, 0},
+	{0, 0, 1, 24, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 5, 6, 7, 8, 9, 0},
+	{0, 0, 1, 2, 0, 0, 25, 0, 0, 0, 0, 3, 0, 4, 5, 6, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 26, 4, 5, 6, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 27, 0, 0, 0, 0, 0, 3, 0, 4, 5, 18, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 28, 0, 0, 0, 0, 0, 3, 0, 4, 5, 6, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 29, 0, 0, 3, 0, 4, 5, 18, 7, 8, 0, 0},
+	{0, 0, 1, 2, 30, 0, 0, 0, 0, 0, 0, 3, 0, 4, 5, 6, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 16, 0, 0, 0, 0, 0, 3, 0, 4, 5, 6, 7, 31, 0, 0},
+	{0, 0, 1, 2, 0, 15, 0, 32, 0, 0, 0, 3, 0, 4, 5, 6, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 5, 33, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 34, 0, 0, 0, 0, 0, 3, 0, 10, 5, 6, 7, 8, 11, 0},
+	{0, 0, 35, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 5, 6, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 5, 6, 7, 36, 0, 0},
+	{0, 0, 1, 2, 0, 37, 0, 0, 0, 0, 0, 3, 0, 4, 5, 6, 7, 8, 0, 0},
+	{0, 0, 38, 2, 0, 0, 25, 0, 0, 0, 0, 3, 0, 4, 5, 6, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 39, 5, 6, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 5, 6, 7, 8, 40, 0},
+	{0, 0, 1, 2, 0, 27, 0, 0, 0, 0, 0, 3, 0, 41, 5, 18, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 42, 0, 0, 0, 0, 0, 3, 0, 4, 5, 6, 7, 8, 0, 0},
+	{0, 0, 43, 2, 0, 15, 0, 0, 0, 0, 0, 3, 0, 4, 5, 6, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 5, 0xFF, 7, 8, 0, 0},
+	{0, 0, 1, 44, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 5, 6, 7, 8, 9, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 45, 0, 3, 0, 4, 5, 18, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 5, 46, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 5, 6, 47, 8, 9, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 13, 48, 7, 8, 0, 0},
+	{0, 0, 1, 49, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 5, 6, 7, 8, 0, 0},
+	{0, 0, 1, 2, 50, 0, 0, 0, 0, 0, 0, 3, 0, 4, 13, 6, 7, 8, 0, 0},
+	{0, 51, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 5, 6, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 5, 6, 7, 52, 9, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 10, 5, 6, 7, 53, 11, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 54, 4, 5, 6, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 15, 0, 0, 0, 55, 0, 3, 0, 4, 5, 6, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 16, 0, 0, 0, 0, 0, 3, 0, 4, 5, 6, 7, 17, 56, 0},
+	{0, 0, 1, 2, 0, 15, 0, 0, 0, 57, 0, 3, 0, 4, 5, 6, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 10, 5, 6, 7, 58, 11, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 59, 0, 3, 0, 4, 5, 6, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 5, 6, 7, 60, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 61, 5, 18, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 62, 5, 18, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 63, 0, 0, 0, 0, 0, 3, 0, 4, 5, 6, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 64, 4, 5, 6, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 5, 65, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 5, 6, 7, 66, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 67, 5, 18, 7, 8, 0, 0},
+	{0, 0, 68, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 5, 6, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 5, 69, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 13, 0xFF, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 13, 70, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0xFF, 3, 0, 4, 5, 6, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0xFF, 0, 0, 0, 3, 0, 4, 5, 6, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 71, 0, 0, 0, 0, 0, 3, 0, 4, 5, 6, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 5, 18, 7, 8, 0, 0xFF},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 13, 0xFF, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0xFF, 4, 5, 6, 7, 8, 9, 0},
+	{0, 0, 72, 2, 0, 28, 0, 0, 0, 0, 0, 3, 0, 4, 5, 6, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 73, 0, 0, 0, 0, 0, 3, 0, 4, 5, 6, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 0, 25, 0, 0, 0, 0, 3, 0, 4, 5, 0xFF, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 74, 0, 3, 0, 4, 5, 6, 7, 8, 9, 0},
+	{0, 0, 1, 2, 0, 0, 25, 0, 0, 0, 0, 3, 0, 4, 5, 0xFF, 7, 8, 0, 0},
+	{0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0xFF, 4, 5, 6, 7, 8, 0, 0},
+}
+
+func fari_DecideAgentDefaultRole_hasc_kw_operator(s string) bool {
+	if len(s) < 5 {
+		return false
+	}
+	var st uint8
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b < 32 || b > 126 {
+			st = 0
+			continue
+		}
+		st = fari_DecideAgentDefaultRole_act_kw_operator[st][fari_DecideAgentDefaultRole_aca_kw_operator[b-32]]
+		if st == 0xFF {
+			return true
+		}
+	}
+	return false
+}
+
+func fari_DecideAgentDefaultRole_validateText(s string) error {
+	if len(s) > 65536 {
+		return errors.New("string input exceeds 65536 ASCII bytes")
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
+		}
+	}
+	return nil
 }

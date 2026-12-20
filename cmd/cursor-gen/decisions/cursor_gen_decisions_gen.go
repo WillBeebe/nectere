@@ -5,7 +5,6 @@ package decisions
 
 import (
 	"errors"
-	"slices"
 	"strings"
 )
 
@@ -25,537 +24,204 @@ func DefaultDecideCursorGenRoleInput() DecideCursorGenRoleInput {
 
 // DecideCursorGenRole evaluates a Fari 2 program locally.
 func DecideCursorGenRole(in DecideCursorGenRoleInput) (string, error) {
-	in_name_1, ie_2 := fari_DecideCursorGenRole_encodeText(in.Name)
-	if ie_2 != nil {
-		return "", errors.New("input name: " + ie_2.Error())
+	if ie_1 := fari_DecideCursorGenRole_validateText(in.Name); ie_1 != nil {
+		return "", errors.New("input name: " + ie_1.Error())
 	}
-	_ = in_name_1
-	in_can_exact_3 := in.CanExact
-	if in_can_exact_3 == nil {
-		in_can_exact_3 = []uint16{1}
-	}
-	if len(in_can_exact_3) > 4096 {
-		return "", errors.New("input can_exact exceeds 4096 symbols")
-	}
-	for _, sym_4 := range in_can_exact_3 {
-		if sym_4 > 15 {
-			return "", errors.New("input can_exact symbol outside 00-15")
+	in_can_exact_2 := in.CanExact
+	if in_can_exact_2 == nil {
+		in_can_exact_2 = fari_DecideCursorGenRole_def_0
+	} else {
+		if len(in_can_exact_2) > 4096 {
+			return "", errors.New("input can_exact exceeds 4096 symbols")
 		}
-	}
-	_ = in_can_exact_3
-	in_prior_role_5, ie_6 := fari_DecideCursorGenRole_encodeText(in.PriorRole)
-	if ie_6 != nil {
-		return "", errors.New("input prior_role: " + ie_6.Error())
-	}
-	_ = in_prior_role_5
-	mc_7 := in_can_exact_3
-	_ = mc_7
-	mc_8 := in_name_1
-	_ = mc_8
-	md_9 := false
-	var l_chunk_role_10 []uint16
-	if !md_9 {
-		rm_11 := true
-		if rm_11 {
-			cmp_12 := slices.Equal(mc_7, []uint16{1})
-			rm_11 = cmp_12
-		}
-		if rm_11 {
-			cmp_13 := slices.Equal(mc_8, []uint16{6, 4, 6, 1, 6, 7, 2, 13, 6, 3, 6, 15, 6, 15, 7, 2, 6, 4, 6, 9, 6, 14, 6, 1, 7, 4, 6, 15, 7, 2})
-			rm_11 = cmp_13
-		}
-		if rm_11 {
-			md_9 = true
-			l_chunk_role_10 = []uint16{6, 3, 6, 15, 6, 15, 7, 2, 6, 4, 6, 9, 6, 14, 6, 1, 7, 4, 6, 15, 7, 2}
-		}
-	}
-	if !md_9 {
-		rm_14 := true
-		if rm_14 {
-			sv_16, se_17 := fari_DecideCursorGenRole_decodeText(mc_8)
-			if se_17 != nil {
-				return "", se_17
+		for _, sym_3 := range in_can_exact_2 {
+			if sym_3 > 15 {
+				return "", errors.New("input can_exact symbol outside 00-15")
 			}
-			st_15 := false
-			for _, sm_18 := range fari_DecideCursorGenRole_sets_verifier_contains {
-				if strings.Contains(sv_16, sm_18) {
-					st_15 = true
-					break
-				}
-			}
-			rm_14 = st_15
-		}
-		if rm_14 {
-			md_9 = true
-			l_chunk_role_10 = []uint16{7, 6, 6, 5, 7, 2, 6, 9, 6, 6, 6, 9, 6, 5, 7, 2}
 		}
 	}
-	if !md_9 {
-		rm_19 := true
-		if rm_19 {
-			cmp_20 := slices.Equal(mc_7, []uint16{1})
-			rm_19 = cmp_20
-		}
-		if rm_19 {
-			sv_22, se_23 := fari_DecideCursorGenRole_decodeText(mc_8)
-			if se_23 != nil {
-				return "", se_23
-			}
-			_, st_21 := fari_DecideCursorGenRole_setm_verifier_exact[sv_22]
-			rm_19 = st_21
-		}
-		if rm_19 {
-			md_9 = true
-			l_chunk_role_10 = []uint16{7, 6, 6, 5, 7, 2, 6, 9, 6, 6, 6, 9, 6, 5, 7, 2}
-		}
+	_ = in_can_exact_2
+	if ie_4 := fari_DecideCursorGenRole_validateText(in.PriorRole); ie_4 != nil {
+		return "", errors.New("input prior_role: " + ie_4.Error())
 	}
-	if !md_9 {
-		rm_24 := true
-		if rm_24 {
-			sv_26, se_27 := fari_DecideCursorGenRole_decodeText(mc_8)
-			if se_27 != nil {
-				return "", se_27
-			}
-			st_25 := false
-			for _, sm_28 := range fari_DecideCursorGenRole_sets_healer_contains {
-				if strings.Contains(sv_26, sm_28) {
-					st_25 = true
-					break
-				}
-			}
-			rm_24 = st_25
-		}
-		if rm_24 {
-			md_9 = true
-			l_chunk_role_10 = []uint16{6, 8, 6, 5, 6, 1, 6, 12, 6, 5, 7, 2}
-		}
+	var l_chunk_role_5 string
+	if (len(in_can_exact_2) == 1 && in_can_exact_2[0] == 1) && in.Name == "dag-coordinator" {
+		l_chunk_role_5 = "coordinator"
+	} else if strings.Contains(in.Name, "verifier") || strings.Contains(in.Name, "witness") {
+		l_chunk_role_5 = "verifier"
+	} else if (len(in_can_exact_2) == 1 && in_can_exact_2[0] == 1) && fari_DecideCursorGenRole_has_verifier_exact(in.Name) {
+		l_chunk_role_5 = "verifier"
+	} else if strings.Contains(in.Name, "healer") {
+		l_chunk_role_5 = "healer"
+	} else if (len(in_can_exact_2) == 1 && in_can_exact_2[0] == 1) && in.Name == "brokered-verify-worker" {
+		l_chunk_role_5 = "verify_worker"
+	} else if strings.Contains(in.Name, "verify-worker") {
+		l_chunk_role_5 = "verify_worker"
+	} else if strings.Contains(in.Name, "broker") {
+		l_chunk_role_5 = "broker"
+	} else if (len(in_can_exact_2) == 1 && in_can_exact_2[0] == 1) && in.Name == "capability-auction-dispatcher" {
+		l_chunk_role_5 = "broker"
+	} else if strings.Contains(in.Name, "actuator") {
+		l_chunk_role_5 = "actuator"
+	} else if (len(in_can_exact_2) == 1 && in_can_exact_2[0] == 1) && in.Name == "binding-actuation-executor" {
+		l_chunk_role_5 = "actuator"
+	} else if fari_DecideCursorGenRole_hasc_operator_contains(in.Name) {
+		l_chunk_role_5 = "operator"
+	} else if strings.Contains(in.Name, "planner") {
+		l_chunk_role_5 = "planner"
+	} else if (len(in_can_exact_2) == 1 && in_can_exact_2[0] == 1) && fari_DecideCursorGenRole_has_planner_exact(in.Name) {
+		l_chunk_role_5 = "planner"
+	} else {
+		l_chunk_role_5 = "none"
 	}
-	if !md_9 {
-		rm_29 := true
-		if rm_29 {
-			cmp_30 := slices.Equal(mc_7, []uint16{1})
-			rm_29 = cmp_30
-		}
-		if rm_29 {
-			cmp_31 := slices.Equal(mc_8, []uint16{6, 2, 7, 2, 6, 15, 6, 11, 6, 5, 7, 2, 6, 5, 6, 4, 2, 13, 7, 6, 6, 5, 7, 2, 6, 9, 6, 6, 7, 9, 2, 13, 7, 7, 6, 15, 7, 2, 6, 11, 6, 5, 7, 2})
-			rm_29 = cmp_31
-		}
-		if rm_29 {
-			md_9 = true
-			l_chunk_role_10 = []uint16{7, 6, 6, 5, 7, 2, 6, 9, 6, 6, 7, 9, 5, 15, 7, 7, 6, 15, 7, 2, 6, 11, 6, 5, 7, 2}
-		}
+	_ = l_chunk_role_5
+	var l_best_role_6 string
+	if in.PriorRole == "coordinator" {
+		l_best_role_6 = "coordinator"
+	} else if l_chunk_role_5 == "coordinator" {
+		l_best_role_6 = "coordinator"
+	} else if in.PriorRole == "verifier" {
+		l_best_role_6 = "verifier"
+	} else if l_chunk_role_5 == "verifier" {
+		l_best_role_6 = "verifier"
+	} else if in.PriorRole == "healer" {
+		l_best_role_6 = "healer"
+	} else if l_chunk_role_5 == "healer" {
+		l_best_role_6 = "healer"
+	} else if in.PriorRole == "verify_worker" {
+		l_best_role_6 = "verify_worker"
+	} else if l_chunk_role_5 == "verify_worker" {
+		l_best_role_6 = "verify_worker"
+	} else if in.PriorRole == "broker" {
+		l_best_role_6 = "broker"
+	} else if l_chunk_role_5 == "broker" {
+		l_best_role_6 = "broker"
+	} else if in.PriorRole == "actuator" {
+		l_best_role_6 = "actuator"
+	} else if l_chunk_role_5 == "actuator" {
+		l_best_role_6 = "actuator"
+	} else if in.PriorRole == "operator" {
+		l_best_role_6 = "operator"
+	} else if l_chunk_role_5 == "operator" {
+		l_best_role_6 = "operator"
+	} else if in.PriorRole == "planner" {
+		l_best_role_6 = "planner"
+	} else if l_chunk_role_5 == "planner" {
+		l_best_role_6 = "planner"
+	} else {
+		l_best_role_6 = "none"
 	}
-	if !md_9 {
-		rm_32 := true
-		if rm_32 {
-			sv_34, se_35 := fari_DecideCursorGenRole_decodeText(mc_8)
-			if se_35 != nil {
-				return "", se_35
-			}
-			st_33 := false
-			for _, sm_36 := range fari_DecideCursorGenRole_sets_verify_worker_contains {
-				if strings.Contains(sv_34, sm_36) {
-					st_33 = true
-					break
-				}
-			}
-			rm_32 = st_33
-		}
-		if rm_32 {
-			md_9 = true
-			l_chunk_role_10 = []uint16{7, 6, 6, 5, 7, 2, 6, 9, 6, 6, 7, 9, 5, 15, 7, 7, 6, 15, 7, 2, 6, 11, 6, 5, 7, 2}
-		}
-	}
-	if !md_9 {
-		rm_37 := true
-		if rm_37 {
-			sv_39, se_40 := fari_DecideCursorGenRole_decodeText(mc_8)
-			if se_40 != nil {
-				return "", se_40
-			}
-			st_38 := false
-			for _, sm_41 := range fari_DecideCursorGenRole_sets_broker_contains {
-				if strings.Contains(sv_39, sm_41) {
-					st_38 = true
-					break
-				}
-			}
-			rm_37 = st_38
-		}
-		if rm_37 {
-			md_9 = true
-			l_chunk_role_10 = []uint16{6, 2, 7, 2, 6, 15, 6, 11, 6, 5, 7, 2}
-		}
-	}
-	if !md_9 {
-		rm_42 := true
-		if rm_42 {
-			cmp_43 := slices.Equal(mc_7, []uint16{1})
-			rm_42 = cmp_43
-		}
-		if rm_42 {
-			cmp_44 := slices.Equal(mc_8, []uint16{6, 3, 6, 1, 7, 0, 6, 1, 6, 2, 6, 9, 6, 12, 6, 9, 7, 4, 7, 9, 2, 13, 6, 1, 7, 5, 6, 3, 7, 4, 6, 9, 6, 15, 6, 14, 2, 13, 6, 4, 6, 9, 7, 3, 7, 0, 6, 1, 7, 4, 6, 3, 6, 8, 6, 5, 7, 2})
-			rm_42 = cmp_44
-		}
-		if rm_42 {
-			md_9 = true
-			l_chunk_role_10 = []uint16{6, 2, 7, 2, 6, 15, 6, 11, 6, 5, 7, 2}
-		}
-	}
-	if !md_9 {
-		rm_45 := true
-		if rm_45 {
-			sv_47, se_48 := fari_DecideCursorGenRole_decodeText(mc_8)
-			if se_48 != nil {
-				return "", se_48
-			}
-			st_46 := false
-			for _, sm_49 := range fari_DecideCursorGenRole_sets_actuator_contains {
-				if strings.Contains(sv_47, sm_49) {
-					st_46 = true
-					break
-				}
-			}
-			rm_45 = st_46
-		}
-		if rm_45 {
-			md_9 = true
-			l_chunk_role_10 = []uint16{6, 1, 6, 3, 7, 4, 7, 5, 6, 1, 7, 4, 6, 15, 7, 2}
-		}
-	}
-	if !md_9 {
-		rm_50 := true
-		if rm_50 {
-			cmp_51 := slices.Equal(mc_7, []uint16{1})
-			rm_50 = cmp_51
-		}
-		if rm_50 {
-			cmp_52 := slices.Equal(mc_8, []uint16{6, 2, 6, 9, 6, 14, 6, 4, 6, 9, 6, 14, 6, 7, 2, 13, 6, 1, 6, 3, 7, 4, 7, 5, 6, 1, 7, 4, 6, 9, 6, 15, 6, 14, 2, 13, 6, 5, 7, 8, 6, 5, 6, 3, 7, 5, 7, 4, 6, 15, 7, 2})
-			rm_50 = cmp_52
-		}
-		if rm_50 {
-			md_9 = true
-			l_chunk_role_10 = []uint16{6, 1, 6, 3, 7, 4, 7, 5, 6, 1, 7, 4, 6, 15, 7, 2}
-		}
-	}
-	if !md_9 {
-		rm_53 := true
-		if rm_53 {
-			sv_55, se_56 := fari_DecideCursorGenRole_decodeText(mc_8)
-			if se_56 != nil {
-				return "", se_56
-			}
-			st_54 := false
-			for _, sm_57 := range fari_DecideCursorGenRole_sets_operator_contains {
-				if strings.Contains(sv_55, sm_57) {
-					st_54 = true
-					break
-				}
-			}
-			rm_53 = st_54
-		}
-		if rm_53 {
-			md_9 = true
-			l_chunk_role_10 = []uint16{6, 15, 7, 0, 6, 5, 7, 2, 6, 1, 7, 4, 6, 15, 7, 2}
-		}
-	}
-	if !md_9 {
-		rm_58 := true
-		if rm_58 {
-			sv_60, se_61 := fari_DecideCursorGenRole_decodeText(mc_8)
-			if se_61 != nil {
-				return "", se_61
-			}
-			st_59 := false
-			for _, sm_62 := range fari_DecideCursorGenRole_sets_planner_contains {
-				if strings.Contains(sv_60, sm_62) {
-					st_59 = true
-					break
-				}
-			}
-			rm_58 = st_59
-		}
-		if rm_58 {
-			md_9 = true
-			l_chunk_role_10 = []uint16{7, 0, 6, 12, 6, 1, 6, 14, 6, 14, 6, 5, 7, 2}
-		}
-	}
-	if !md_9 {
-		rm_63 := true
-		if rm_63 {
-			cmp_64 := slices.Equal(mc_7, []uint16{1})
-			rm_63 = cmp_64
-		}
-		if rm_63 {
-			sv_66, se_67 := fari_DecideCursorGenRole_decodeText(mc_8)
-			if se_67 != nil {
-				return "", se_67
-			}
-			_, st_65 := fari_DecideCursorGenRole_setm_planner_exact[sv_66]
-			rm_63 = st_65
-		}
-		if rm_63 {
-			md_9 = true
-			l_chunk_role_10 = []uint16{7, 0, 6, 12, 6, 1, 6, 14, 6, 14, 6, 5, 7, 2}
-		}
-	}
-	if !md_9 {
-		md_9 = true
-		l_chunk_role_10 = []uint16{6, 14, 6, 15, 6, 14, 6, 5}
-	}
-	_ = md_9
-	_ = l_chunk_role_10
-	mc_68 := in_prior_role_5
-	_ = mc_68
-	mc_69 := l_chunk_role_10
-	_ = mc_69
-	md_70 := false
-	var l_best_role_71 []uint16
-	if !md_70 {
-		rm_72 := true
-		if rm_72 {
-			cmp_73 := slices.Equal(mc_68, []uint16{6, 3, 6, 15, 6, 15, 7, 2, 6, 4, 6, 9, 6, 14, 6, 1, 7, 4, 6, 15, 7, 2})
-			rm_72 = cmp_73
-		}
-		if rm_72 {
-			md_70 = true
-			l_best_role_71 = []uint16{6, 3, 6, 15, 6, 15, 7, 2, 6, 4, 6, 9, 6, 14, 6, 1, 7, 4, 6, 15, 7, 2}
-		}
-	}
-	if !md_70 {
-		rm_74 := true
-		if rm_74 {
-			cmp_75 := slices.Equal(mc_69, []uint16{6, 3, 6, 15, 6, 15, 7, 2, 6, 4, 6, 9, 6, 14, 6, 1, 7, 4, 6, 15, 7, 2})
-			rm_74 = cmp_75
-		}
-		if rm_74 {
-			md_70 = true
-			l_best_role_71 = []uint16{6, 3, 6, 15, 6, 15, 7, 2, 6, 4, 6, 9, 6, 14, 6, 1, 7, 4, 6, 15, 7, 2}
-		}
-	}
-	if !md_70 {
-		rm_76 := true
-		if rm_76 {
-			cmp_77 := slices.Equal(mc_68, []uint16{7, 6, 6, 5, 7, 2, 6, 9, 6, 6, 6, 9, 6, 5, 7, 2})
-			rm_76 = cmp_77
-		}
-		if rm_76 {
-			md_70 = true
-			l_best_role_71 = []uint16{7, 6, 6, 5, 7, 2, 6, 9, 6, 6, 6, 9, 6, 5, 7, 2}
-		}
-	}
-	if !md_70 {
-		rm_78 := true
-		if rm_78 {
-			cmp_79 := slices.Equal(mc_69, []uint16{7, 6, 6, 5, 7, 2, 6, 9, 6, 6, 6, 9, 6, 5, 7, 2})
-			rm_78 = cmp_79
-		}
-		if rm_78 {
-			md_70 = true
-			l_best_role_71 = []uint16{7, 6, 6, 5, 7, 2, 6, 9, 6, 6, 6, 9, 6, 5, 7, 2}
-		}
-	}
-	if !md_70 {
-		rm_80 := true
-		if rm_80 {
-			cmp_81 := slices.Equal(mc_68, []uint16{6, 8, 6, 5, 6, 1, 6, 12, 6, 5, 7, 2})
-			rm_80 = cmp_81
-		}
-		if rm_80 {
-			md_70 = true
-			l_best_role_71 = []uint16{6, 8, 6, 5, 6, 1, 6, 12, 6, 5, 7, 2}
-		}
-	}
-	if !md_70 {
-		rm_82 := true
-		if rm_82 {
-			cmp_83 := slices.Equal(mc_69, []uint16{6, 8, 6, 5, 6, 1, 6, 12, 6, 5, 7, 2})
-			rm_82 = cmp_83
-		}
-		if rm_82 {
-			md_70 = true
-			l_best_role_71 = []uint16{6, 8, 6, 5, 6, 1, 6, 12, 6, 5, 7, 2}
-		}
-	}
-	if !md_70 {
-		rm_84 := true
-		if rm_84 {
-			cmp_85 := slices.Equal(mc_68, []uint16{7, 6, 6, 5, 7, 2, 6, 9, 6, 6, 7, 9, 5, 15, 7, 7, 6, 15, 7, 2, 6, 11, 6, 5, 7, 2})
-			rm_84 = cmp_85
-		}
-		if rm_84 {
-			md_70 = true
-			l_best_role_71 = []uint16{7, 6, 6, 5, 7, 2, 6, 9, 6, 6, 7, 9, 5, 15, 7, 7, 6, 15, 7, 2, 6, 11, 6, 5, 7, 2}
-		}
-	}
-	if !md_70 {
-		rm_86 := true
-		if rm_86 {
-			cmp_87 := slices.Equal(mc_69, []uint16{7, 6, 6, 5, 7, 2, 6, 9, 6, 6, 7, 9, 5, 15, 7, 7, 6, 15, 7, 2, 6, 11, 6, 5, 7, 2})
-			rm_86 = cmp_87
-		}
-		if rm_86 {
-			md_70 = true
-			l_best_role_71 = []uint16{7, 6, 6, 5, 7, 2, 6, 9, 6, 6, 7, 9, 5, 15, 7, 7, 6, 15, 7, 2, 6, 11, 6, 5, 7, 2}
-		}
-	}
-	if !md_70 {
-		rm_88 := true
-		if rm_88 {
-			cmp_89 := slices.Equal(mc_68, []uint16{6, 2, 7, 2, 6, 15, 6, 11, 6, 5, 7, 2})
-			rm_88 = cmp_89
-		}
-		if rm_88 {
-			md_70 = true
-			l_best_role_71 = []uint16{6, 2, 7, 2, 6, 15, 6, 11, 6, 5, 7, 2}
-		}
-	}
-	if !md_70 {
-		rm_90 := true
-		if rm_90 {
-			cmp_91 := slices.Equal(mc_69, []uint16{6, 2, 7, 2, 6, 15, 6, 11, 6, 5, 7, 2})
-			rm_90 = cmp_91
-		}
-		if rm_90 {
-			md_70 = true
-			l_best_role_71 = []uint16{6, 2, 7, 2, 6, 15, 6, 11, 6, 5, 7, 2}
-		}
-	}
-	if !md_70 {
-		rm_92 := true
-		if rm_92 {
-			cmp_93 := slices.Equal(mc_68, []uint16{6, 1, 6, 3, 7, 4, 7, 5, 6, 1, 7, 4, 6, 15, 7, 2})
-			rm_92 = cmp_93
-		}
-		if rm_92 {
-			md_70 = true
-			l_best_role_71 = []uint16{6, 1, 6, 3, 7, 4, 7, 5, 6, 1, 7, 4, 6, 15, 7, 2}
-		}
-	}
-	if !md_70 {
-		rm_94 := true
-		if rm_94 {
-			cmp_95 := slices.Equal(mc_69, []uint16{6, 1, 6, 3, 7, 4, 7, 5, 6, 1, 7, 4, 6, 15, 7, 2})
-			rm_94 = cmp_95
-		}
-		if rm_94 {
-			md_70 = true
-			l_best_role_71 = []uint16{6, 1, 6, 3, 7, 4, 7, 5, 6, 1, 7, 4, 6, 15, 7, 2}
-		}
-	}
-	if !md_70 {
-		rm_96 := true
-		if rm_96 {
-			cmp_97 := slices.Equal(mc_68, []uint16{6, 15, 7, 0, 6, 5, 7, 2, 6, 1, 7, 4, 6, 15, 7, 2})
-			rm_96 = cmp_97
-		}
-		if rm_96 {
-			md_70 = true
-			l_best_role_71 = []uint16{6, 15, 7, 0, 6, 5, 7, 2, 6, 1, 7, 4, 6, 15, 7, 2}
-		}
-	}
-	if !md_70 {
-		rm_98 := true
-		if rm_98 {
-			cmp_99 := slices.Equal(mc_69, []uint16{6, 15, 7, 0, 6, 5, 7, 2, 6, 1, 7, 4, 6, 15, 7, 2})
-			rm_98 = cmp_99
-		}
-		if rm_98 {
-			md_70 = true
-			l_best_role_71 = []uint16{6, 15, 7, 0, 6, 5, 7, 2, 6, 1, 7, 4, 6, 15, 7, 2}
-		}
-	}
-	if !md_70 {
-		rm_100 := true
-		if rm_100 {
-			cmp_101 := slices.Equal(mc_68, []uint16{7, 0, 6, 12, 6, 1, 6, 14, 6, 14, 6, 5, 7, 2})
-			rm_100 = cmp_101
-		}
-		if rm_100 {
-			md_70 = true
-			l_best_role_71 = []uint16{7, 0, 6, 12, 6, 1, 6, 14, 6, 14, 6, 5, 7, 2}
-		}
-	}
-	if !md_70 {
-		rm_102 := true
-		if rm_102 {
-			cmp_103 := slices.Equal(mc_69, []uint16{7, 0, 6, 12, 6, 1, 6, 14, 6, 14, 6, 5, 7, 2})
-			rm_102 = cmp_103
-		}
-		if rm_102 {
-			md_70 = true
-			l_best_role_71 = []uint16{7, 0, 6, 12, 6, 1, 6, 14, 6, 14, 6, 5, 7, 2}
-		}
-	}
-	if !md_70 {
-		md_70 = true
-		l_best_role_71 = []uint16{6, 14, 6, 15, 6, 14, 6, 5}
-	}
-	_ = md_70
-	_ = l_best_role_71
-	w_out_104 := l_best_role_71
-	_ = w_out_104
-	if len(w_out_104) == 0 {
+	_ = l_best_role_6
+	if len(l_best_role_6) == 0 {
 		return "", errors.New("line 57: out: empty utterance")
 	}
-	if len(w_out_104) == 0 {
+	w_out_7 := l_best_role_6
+	_ = w_out_7
+	if len(w_out_7) == 0 {
 		return "", errors.New("line 58: serve requires nonempty payload at /result")
 	}
-	rt_105, re_106 := fari_DecideCursorGenRole_decodeText(w_out_104)
-	if re_106 != nil {
-		return "", errors.New("line 58: expected printable ASCII at /result")
-	}
-	return rt_105, nil
+	return w_out_7, nil
 }
 
-var fari_DecideCursorGenRole_setm_verifier_exact = map[string]struct{}{"red-team-auditor": {}, "sealed-veto-councilor": {}, "split-verdict-mediator": {}, "constitutional-invariant-guardian": {}}
+var fari_DecideCursorGenRole_def_0 = []uint16{1}
 
-var fari_DecideCursorGenRole_sets_verifier_contains = []string{"verifier", "witness"}
-
-var fari_DecideCursorGenRole_sets_healer_contains = []string{"healer"}
-
-var fari_DecideCursorGenRole_sets_verify_worker_contains = []string{"verify-worker"}
-
-var fari_DecideCursorGenRole_sets_broker_contains = []string{"broker"}
-
-var fari_DecideCursorGenRole_sets_actuator_contains = []string{"actuator"}
-
-var fari_DecideCursorGenRole_sets_operator_contains = []string{"pacer", "treasurer", "sentinel", "steering", "authority", "custodian", "operator"}
-
-var fari_DecideCursorGenRole_setm_planner_exact = map[string]struct{}{"accord-stage-architect": {}, "workspace-conflict-arbiter": {}, "topology-dag-refactorer": {}, "spec-defect-renegotiator": {}, "cross-repo-conductor": {}}
-
-var fari_DecideCursorGenRole_sets_planner_contains = []string{"planner"}
-
-func fari_DecideCursorGenRole_encodeText(s string) ([]uint16, error) {
-	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+func fari_DecideCursorGenRole_has_verifier_exact(s string) bool {
+	switch s {
+	case "red-team-auditor", "sealed-veto-councilor", "split-verdict-mediator", "constitutional-invariant-guardian":
+		return true
 	}
-	out := make([]uint16, 0, 2*len(s))
+	return false
+}
+
+var fari_DecideCursorGenRole_aca_operator_contains = [95]uint8{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 3, 4, 0, 5, 6, 7, 0, 0, 8, 0, 9, 10, 11, 0, 12, 13, 14, 15, 0, 0, 0, 16, 0, 0, 0, 0, 0}
+
+var fari_DecideCursorGenRole_act_operator_contains = [49][17]uint8{
+	{0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 6, 0, 0},
+	{0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 6, 7, 0},
+	{0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 6, 8, 0},
+	{0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 9, 0, 5, 6, 0, 0},
+	{0, 10, 2, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 6, 0, 0},
+	{0, 1, 2, 0, 11, 0, 0, 0, 0, 0, 3, 4, 0, 5, 12, 0, 0},
+	{0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 4, 13, 5, 6, 0, 0},
+	{0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 14, 0, 0},
+	{0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 15, 6, 0, 0},
+	{0, 10, 2, 0, 16, 0, 0, 0, 0, 0, 3, 4, 0, 5, 6, 0, 0},
+	{0, 1, 17, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 6, 7, 0},
+	{0, 1, 2, 0, 0, 0, 0, 0, 0, 18, 3, 4, 0, 5, 6, 0, 0},
+	{0, 1, 2, 0, 19, 0, 0, 0, 0, 0, 3, 4, 13, 5, 6, 0, 0},
+	{0, 1, 2, 0, 20, 0, 0, 0, 0, 0, 3, 4, 0, 5, 6, 0, 0},
+	{0, 1, 2, 0, 0, 0, 21, 0, 0, 0, 3, 4, 13, 5, 6, 0, 0},
+	{0, 1, 2, 0, 11, 0, 0, 0, 0, 0, 3, 4, 0, 5, 22, 0, 0},
+	{0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 4, 23, 5, 6, 0, 0},
+	{0, 1, 2, 0, 24, 0, 0, 0, 0, 0, 3, 4, 0, 5, 6, 8, 0},
+	{0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 25, 0, 0},
+	{0, 1, 2, 0, 26, 0, 0, 0, 0, 0, 3, 4, 0, 5, 6, 0, 0},
+	{0, 27, 2, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 6, 0, 0},
+	{0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 28, 4, 0, 5, 6, 0, 0},
+	{0, 1, 2, 0, 19, 0, 0, 0, 0, 0, 29, 4, 13, 5, 6, 0, 0},
+	{0, 30, 2, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 6, 0, 0},
+	{0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0xFF, 5, 6, 0, 0},
+	{0, 1, 2, 0, 0, 0, 0, 31, 0, 0, 3, 4, 13, 5, 6, 0, 0},
+	{0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 4, 32, 5, 6, 0, 0},
+	{0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 33, 6, 7, 0},
+	{0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 9, 34, 5, 6, 0, 0},
+	{0, 1, 2, 35, 0, 0, 0, 0, 0, 0, 3, 9, 0, 5, 6, 0, 0},
+	{0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 36, 7, 0},
+	{0, 1, 2, 0, 0, 0, 0, 0, 0, 37, 3, 4, 0, 5, 6, 0, 0},
+	{0, 1, 2, 0, 0, 0, 0, 38, 0, 0, 3, 4, 0, 5, 6, 0, 0},
+	{0, 1, 2, 0, 11, 0, 0, 0, 0, 0, 3, 4, 0, 5, 12, 39, 0},
+	{0, 1, 2, 0, 0, 0, 0, 40, 0, 0, 3, 4, 0, 5, 6, 0, 0},
+	{0, 1, 2, 0, 0, 0, 0, 41, 0, 0, 3, 4, 0, 5, 6, 0, 0},
+	{0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 42, 4, 13, 5, 6, 0, 0},
+	{0, 1, 2, 0, 43, 0, 0, 0, 0, 0, 3, 4, 0, 5, 6, 0, 0},
+	{0, 1, 2, 0, 0, 0, 0, 0, 0, 44, 3, 4, 0, 5, 6, 0, 0},
+	{0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 4, 45, 5, 6, 0, 0},
+	{0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 46, 0, 0},
+	{0, 47, 2, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0, 5, 6, 0, 0},
+	{0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 9, 0xFF, 5, 6, 0, 0},
+	{0, 1, 2, 0, 0, 0, 0, 0, 0xFF, 0, 3, 4, 0, 5, 6, 0, 0},
+	{0, 1, 2, 0, 0, 0xFF, 0, 0, 0, 0, 3, 4, 0, 5, 6, 0, 0},
+	{0, 1, 2, 0, 48, 0, 0, 0, 0, 0, 3, 4, 0, 5, 6, 0, 0},
+	{0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 4, 13, 5, 6, 0, 0xFF},
+	{0, 1, 2, 0, 0, 0, 0, 0, 0, 0xFF, 3, 4, 0, 5, 6, 7, 0},
+	{0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 4, 0xFF, 5, 6, 0, 0},
+}
+
+func fari_DecideCursorGenRole_hasc_operator_contains(s string) bool {
+	if len(s) < 5 {
+		return false
+	}
+	var st uint8
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		b := s[i]
+		if b < 32 || b > 126 {
+			st = 0
+			continue
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
+		st = fari_DecideCursorGenRole_act_operator_contains[st][fari_DecideCursorGenRole_aca_operator_contains[b-32]]
+		if st == 0xFF {
+			return true
+		}
 	}
-	return out, nil
+	return false
 }
 
-func fari_DecideCursorGenRole_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
+func fari_DecideCursorGenRole_has_planner_exact(s string) bool {
+	switch s {
+	case "accord-stage-architect", "workspace-conflict-arbiter", "topology-dag-refactorer", "spec-defect-renegotiator", "cross-repo-conductor":
+		return true
 	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
+	return false
+}
+
+func fari_DecideCursorGenRole_validateText(s string) error {
+	if len(s) > 65536 {
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	return string(b), nil
+	for i := 0; i < len(s); i++ {
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
+		}
+	}
+	return nil
 }

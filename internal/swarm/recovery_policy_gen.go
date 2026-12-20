@@ -3,10 +3,7 @@
 
 package swarm
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type RecoveryActionableHazardInput struct {
 	Action string
@@ -30,58 +27,34 @@ type RecoveryActionableHazardResult struct {
 
 // RecoveryActionableHazard evaluates a Fari 2 program locally.
 func RecoveryActionableHazard(in RecoveryActionableHazardInput) (RecoveryActionableHazardResult, error) {
-	in_action_1, ie_2 := fari_RecoveryActionableHazard_encodeText(in.Action)
-	if ie_2 != nil {
-		return RecoveryActionableHazardResult{}, errors.New("input action: " + ie_2.Error())
+	if ie_1 := fari_RecoveryActionableHazard_validateText(in.Action); ie_1 != nil {
+		return RecoveryActionableHazardResult{}, errors.New("input action: " + ie_1.Error())
 	}
-	_ = in_action_1
 	var route0 string
 	var last []uint16
-	mc_3 := in_action_1
-	_ = mc_3
-	md_4 := false
-	var l_actionable_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			sv_8, se_9 := fari_RecoveryActionableHazard_decodeText(mc_3)
-			if se_9 != nil {
-				return RecoveryActionableHazardResult{}, se_9
-			}
-			_, st_7 := fari_RecoveryActionableHazard_d0_setm_hazards[sv_8]
-			rm_6 = st_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_actionable_5 = []uint16{1}
-		}
+	var l_actionable_2 bool
+	if fari_RecoveryActionableHazard_d0_has_hazards(in.Action) {
+		l_actionable_2 = true
+	} else {
+		l_actionable_2 = false
 	}
-	if !md_4 {
-		md_4 = true
-		l_actionable_5 = []uint16{0}
-	}
-	_ = md_4
-	_ = l_actionable_5
-	w_answer_10 := l_actionable_5
-	_ = w_answer_10
-	if len(w_answer_10) == 0 {
-		return RecoveryActionableHazardResult{}, errors.New("line 10: answer: empty utterance")
-	}
-	last = w_answer_10
+	_ = l_actionable_2
+	w_answer_3 := l_actionable_2
+	_ = w_answer_3
+	last = fari_RecoveryActionableHazard_encodeBool(w_answer_3)
 	if route0 != "" {
 		return RecoveryActionableHazardResult{}, errors.New("line 11: duplicate route /actionable")
 	}
-	rb_11, re_12 := fari_RecoveryActionableHazard_decodeBool(w_answer_10)
-	if re_12 != nil {
-		return RecoveryActionableHazardResult{}, errors.New("line 11: expected boolean at /actionable")
-	}
-	if rb_11 {
+	if w_answer_3 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := RecoveryActionableHazardResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := RecoveryActionableHazardResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/actionable"] = route0
 		result.Actionable = route0 == "true"
 	}
@@ -130,186 +103,58 @@ type RecoveryRestartWakeResult struct {
 
 // RecoveryRestartWake evaluates a Fari 2 program locally.
 func RecoveryRestartWake(in RecoveryRestartWakeInput) (RecoveryRestartWakeResult, error) {
-	in_coordinator_1 := []uint16{0}
-	if in.Coordinator {
-		in_coordinator_1 = []uint16{1}
-	}
-	_ = in_coordinator_1
-	in_killed_2 := []uint16{0}
-	if in.Killed {
-		in_killed_2 = []uint16{1}
-	}
-	_ = in_killed_2
-	in_has_conversation_3 := []uint16{0}
-	if in.HasConversation {
-		in_has_conversation_3 = []uint16{1}
-	}
-	_ = in_has_conversation_3
-	in_remote_4 := []uint16{0}
-	if in.Remote {
-		in_remote_4 = []uint16{1}
-	}
-	_ = in_remote_4
-	in_pending_wake_5 := []uint16{0}
-	if in.PendingWake {
-		in_pending_wake_5 = []uint16{1}
-	}
-	_ = in_pending_wake_5
-	in_waiting_explicit_6 := []uint16{0}
-	if in.WaitingExplicit {
-		in_waiting_explicit_6 = []uint16{1}
-	}
-	_ = in_waiting_explicit_6
-	in_start_parked_7 := []uint16{0}
-	if in.StartParked {
-		in_start_parked_7 = []uint16{1}
-	}
-	_ = in_start_parked_7
-	in_kickoff_delivered_8 := []uint16{0}
-	if in.KickoffDelivered {
-		in_kickoff_delivered_8 = []uint16{1}
-	}
-	_ = in_kickoff_delivered_8
 	var route0 string
 	var route1 string
 	var last []uint16
-	mc_9 := in_coordinator_1
-	_ = mc_9
-	mc_10 := in_killed_2
-	_ = mc_10
-	mc_11 := in_has_conversation_3
-	_ = mc_11
-	mc_12 := in_remote_4
-	_ = mc_12
-	mc_13 := in_pending_wake_5
-	_ = mc_13
-	md_14 := false
-	var l_eligible_15 []uint16
-	if !md_14 {
-		rm_16 := true
-		if rm_16 {
-			cmp_17 := slices.Equal(mc_9, []uint16{0})
-			rm_16 = cmp_17
-		}
-		if rm_16 {
-			cmp_18 := slices.Equal(mc_10, []uint16{0})
-			rm_16 = cmp_18
-		}
-		if rm_16 {
-			cmp_19 := slices.Equal(mc_11, []uint16{1})
-			rm_16 = cmp_19
-		}
-		if rm_16 {
-			cmp_20 := slices.Equal(mc_12, []uint16{0})
-			rm_16 = cmp_20
-		}
-		if rm_16 {
-			cmp_21 := slices.Equal(mc_13, []uint16{0})
-			rm_16 = cmp_21
-		}
-		if rm_16 {
-			md_14 = true
-			l_eligible_15 = []uint16{1}
-		}
+	var l_eligible_4 bool
+	if in.Coordinator == false && in.Killed == false && in.HasConversation == true && in.Remote == false && in.PendingWake == false {
+		l_eligible_4 = true
+	} else {
+		l_eligible_4 = false
 	}
-	if !md_14 {
-		md_14 = true
-		l_eligible_15 = []uint16{0}
+	_ = l_eligible_4
+	var l_assignee_5 bool
+	if l_eligible_4 == true && in.WaitingExplicit == false {
+		l_assignee_5 = true
+	} else if l_eligible_4 == true && in.StartParked == true && in.KickoffDelivered == false {
+		l_assignee_5 = true
+	} else {
+		l_assignee_5 = false
 	}
-	_ = md_14
-	_ = l_eligible_15
-	mc_22 := l_eligible_15
-	_ = mc_22
-	mc_23 := in_waiting_explicit_6
-	_ = mc_23
-	mc_24 := in_start_parked_7
-	_ = mc_24
-	mc_25 := in_kickoff_delivered_8
-	_ = mc_25
-	md_26 := false
-	var l_assignee_27 []uint16
-	if !md_26 {
-		rm_28 := true
-		if rm_28 {
-			cmp_29 := slices.Equal(mc_22, []uint16{1})
-			rm_28 = cmp_29
-		}
-		if rm_28 {
-			cmp_30 := slices.Equal(mc_23, []uint16{0})
-			rm_28 = cmp_30
-		}
-		if rm_28 {
-			md_26 = true
-			l_assignee_27 = []uint16{1}
-		}
-	}
-	if !md_26 {
-		rm_31 := true
-		if rm_31 {
-			cmp_32 := slices.Equal(mc_22, []uint16{1})
-			rm_31 = cmp_32
-		}
-		if rm_31 {
-			cmp_33 := slices.Equal(mc_24, []uint16{1})
-			rm_31 = cmp_33
-		}
-		if rm_31 {
-			cmp_34 := slices.Equal(mc_25, []uint16{0})
-			rm_31 = cmp_34
-		}
-		if rm_31 {
-			md_26 = true
-			l_assignee_27 = []uint16{1}
-		}
-	}
-	if !md_26 {
-		md_26 = true
-		l_assignee_27 = []uint16{0}
-	}
-	_ = md_26
-	_ = l_assignee_27
-	w_base_35 := l_eligible_15
-	_ = w_base_35
-	if len(w_base_35) == 0 {
-		return RecoveryRestartWakeResult{}, errors.New("line 34: base: empty utterance")
-	}
-	last = w_base_35
+	_ = l_assignee_5
+	w_base_6 := l_eligible_4
+	_ = w_base_6
 	if route0 != "" {
 		return RecoveryRestartWakeResult{}, errors.New("line 35: duplicate route /eligible")
 	}
-	rb_36, re_37 := fari_RecoveryActionableHazard_decodeBool(w_base_35)
-	if re_37 != nil {
-		return RecoveryRestartWakeResult{}, errors.New("line 35: expected boolean at /eligible")
-	}
-	if rb_36 {
+	if w_base_6 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	w_task_38 := l_assignee_27
-	_ = w_task_38
-	if len(w_task_38) == 0 {
-		return RecoveryRestartWakeResult{}, errors.New("line 36: task: empty utterance")
-	}
-	last = w_task_38
+	w_task_7 := l_assignee_5
+	_ = w_task_7
+	last = fari_RecoveryActionableHazard_encodeBool(w_task_7)
 	if route1 != "" {
 		return RecoveryRestartWakeResult{}, errors.New("line 37: duplicate route /assignee")
 	}
-	rb_39, re_40 := fari_RecoveryActionableHazard_decodeBool(w_task_38)
-	if re_40 != nil {
-		return RecoveryRestartWakeResult{}, errors.New("line 37: expected boolean at /assignee")
-	}
-	if rb_39 {
+	if w_task_7 {
 		route1 = "true"
 	} else {
 		route1 = "false"
 	}
-	result := RecoveryRestartWakeResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := RecoveryRestartWakeResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 2)
+		}
 		result.Routes["/eligible"] = route0
 		result.Eligible = route0 == "true"
 	}
 	if route1 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 2)
+		}
 		result.Routes["/assignee"] = route1
 		result.Assignee = route1 == "true"
 	}
@@ -321,45 +166,29 @@ func (RecoveryRestartWakeResult) SourceSHA256() string {
 	return "c610953743503c9fab37b508f6aec9d494c745758b194e2aa840c6340eeaa8fb"
 }
 
-var fari_RecoveryActionableHazard_d0_setm_hazards = map[string]struct{}{"remote_dispatch_failed": {}, "remote_dispatch_interrupted": {}, "restart_recovery": {}}
+func fari_RecoveryActionableHazard_d0_has_hazards(s string) bool {
+	switch s {
+	case "remote_dispatch_failed", "remote_dispatch_interrupted", "restart_recovery":
+		return true
+	}
+	return false
+}
 
-func fari_RecoveryActionableHazard_encodeText(s string) ([]uint16, error) {
+func fari_RecoveryActionableHazard_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
+	return nil
 }
 
-func fari_RecoveryActionableHazard_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
+func fari_RecoveryActionableHazard_encodeBool(b bool) []uint16 {
+	if b {
+		return []uint16{1}
 	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
-}
-
-func fari_RecoveryActionableHazard_decodeBool(w []uint16) (bool, error) {
-	if len(w) != 1 || w[0] > 1 {
-		return false, errors.New("expected boolean")
-	}
-	return w[0] == 1, nil
+	return []uint16{0}
 }

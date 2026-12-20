@@ -3,10 +3,7 @@
 
 package swarm
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type TaskStateRoutingInput struct {
 	Status string
@@ -30,58 +27,34 @@ type TaskStateRoutingResult struct {
 
 // TaskStateRouting evaluates a Fari 2 program locally.
 func TaskStateRouting(in TaskStateRoutingInput) (TaskStateRoutingResult, error) {
-	in_status_1, ie_2 := fari_TaskStateRouting_encodeText(in.Status)
-	if ie_2 != nil {
-		return TaskStateRoutingResult{}, errors.New("input status: " + ie_2.Error())
+	if ie_1 := fari_TaskStateRouting_validateText(in.Status); ie_1 != nil {
+		return TaskStateRoutingResult{}, errors.New("input status: " + ie_1.Error())
 	}
-	_ = in_status_1
 	var route0 string
 	var last []uint16
-	mc_3 := in_status_1
-	_ = mc_3
-	md_4 := false
-	var l_available_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			sv_8, se_9 := fari_TaskStateRouting_decodeText(mc_3)
-			if se_9 != nil {
-				return TaskStateRoutingResult{}, se_9
-			}
-			_, st_7 := fari_TaskStateRouting_d0_setm_open_states[sv_8]
-			rm_6 = st_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_available_5 = []uint16{1}
-		}
+	var l_available_2 bool
+	if fari_TaskStateRouting_d0_has_open_states(in.Status) {
+		l_available_2 = true
+	} else {
+		l_available_2 = false
 	}
-	if !md_4 {
-		md_4 = true
-		l_available_5 = []uint16{0}
-	}
-	_ = md_4
-	_ = l_available_5
-	w_answer_10 := l_available_5
-	_ = w_answer_10
-	if len(w_answer_10) == 0 {
-		return TaskStateRoutingResult{}, errors.New("line 12: answer: empty utterance")
-	}
-	last = w_answer_10
+	_ = l_available_2
+	w_answer_3 := l_available_2
+	_ = w_answer_3
+	last = fari_TaskStateRouting_encodeBool(w_answer_3)
 	if route0 != "" {
 		return TaskStateRoutingResult{}, errors.New("line 13: duplicate route /open")
 	}
-	rb_11, re_12 := fari_TaskStateRouting_decodeBool(w_answer_10)
-	if re_12 != nil {
-		return TaskStateRoutingResult{}, errors.New("line 13: expected boolean at /open")
-	}
-	if rb_11 {
+	if w_answer_3 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := TaskStateRoutingResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := TaskStateRoutingResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/open"] = route0
 		result.Open = route0 == "true"
 	}
@@ -115,58 +88,34 @@ type TaskStateTelemetryResult struct {
 
 // TaskStateTelemetry evaluates a Fari 2 program locally.
 func TaskStateTelemetry(in TaskStateTelemetryInput) (TaskStateTelemetryResult, error) {
-	in_status_1, ie_2 := fari_TaskStateRouting_encodeText(in.Status)
-	if ie_2 != nil {
-		return TaskStateTelemetryResult{}, errors.New("input status: " + ie_2.Error())
+	if ie_4 := fari_TaskStateRouting_validateText(in.Status); ie_4 != nil {
+		return TaskStateTelemetryResult{}, errors.New("input status: " + ie_4.Error())
 	}
-	_ = in_status_1
 	var route0 string
 	var last []uint16
-	mc_3 := in_status_1
-	_ = mc_3
-	md_4 := false
-	var l_terminal_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			sv_8, se_9 := fari_TaskStateRouting_decodeText(mc_3)
-			if se_9 != nil {
-				return TaskStateTelemetryResult{}, se_9
-			}
-			_, st_7 := fari_TaskStateRouting_d1_setm_terminal_phases[sv_8]
-			rm_6 = st_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_terminal_5 = []uint16{1}
-		}
+	var l_terminal_5 bool
+	if fari_TaskStateRouting_d1_has_terminal_phases(in.Status) {
+		l_terminal_5 = true
+	} else {
+		l_terminal_5 = false
 	}
-	if !md_4 {
-		md_4 = true
-		l_terminal_5 = []uint16{0}
-	}
-	_ = md_4
 	_ = l_terminal_5
-	w_answer_10 := l_terminal_5
-	_ = w_answer_10
-	if len(w_answer_10) == 0 {
-		return TaskStateTelemetryResult{}, errors.New("line 23: answer: empty utterance")
-	}
-	last = w_answer_10
+	w_answer_6 := l_terminal_5
+	_ = w_answer_6
+	last = fari_TaskStateRouting_encodeBool(w_answer_6)
 	if route0 != "" {
 		return TaskStateTelemetryResult{}, errors.New("line 24: duplicate route /terminal")
 	}
-	rb_11, re_12 := fari_TaskStateRouting_decodeBool(w_answer_10)
-	if re_12 != nil {
-		return TaskStateTelemetryResult{}, errors.New("line 24: expected boolean at /terminal")
-	}
-	if rb_11 {
+	if w_answer_6 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := TaskStateTelemetryResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := TaskStateTelemetryResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/terminal"] = route0
 		result.Terminal = route0 == "true"
 	}
@@ -200,58 +149,34 @@ type TaskStateWaitForResult struct {
 
 // TaskStateWaitFor evaluates a Fari 2 program locally.
 func TaskStateWaitFor(in TaskStateWaitForInput) (TaskStateWaitForResult, error) {
-	in_status_1, ie_2 := fari_TaskStateRouting_encodeText(in.Status)
-	if ie_2 != nil {
-		return TaskStateWaitForResult{}, errors.New("input status: " + ie_2.Error())
+	if ie_7 := fari_TaskStateRouting_validateText(in.Status); ie_7 != nil {
+		return TaskStateWaitForResult{}, errors.New("input status: " + ie_7.Error())
 	}
-	_ = in_status_1
 	var route0 string
 	var last []uint16
-	mc_3 := in_status_1
-	_ = mc_3
-	md_4 := false
-	var l_terminal_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			sv_8, se_9 := fari_TaskStateRouting_decodeText(mc_3)
-			if se_9 != nil {
-				return TaskStateWaitForResult{}, se_9
-			}
-			_, st_7 := fari_TaskStateRouting_d2_setm_finished[sv_8]
-			rm_6 = st_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_terminal_5 = []uint16{1}
-		}
+	var l_terminal_8 bool
+	if fari_TaskStateRouting_d2_has_finished(in.Status) {
+		l_terminal_8 = true
+	} else {
+		l_terminal_8 = false
 	}
-	if !md_4 {
-		md_4 = true
-		l_terminal_5 = []uint16{0}
-	}
-	_ = md_4
-	_ = l_terminal_5
-	w_answer_10 := l_terminal_5
-	_ = w_answer_10
-	if len(w_answer_10) == 0 {
-		return TaskStateWaitForResult{}, errors.New("line 34: answer: empty utterance")
-	}
-	last = w_answer_10
+	_ = l_terminal_8
+	w_answer_9 := l_terminal_8
+	_ = w_answer_9
+	last = fari_TaskStateRouting_encodeBool(w_answer_9)
 	if route0 != "" {
 		return TaskStateWaitForResult{}, errors.New("line 35: duplicate route /terminal")
 	}
-	rb_11, re_12 := fari_TaskStateRouting_decodeBool(w_answer_10)
-	if re_12 != nil {
-		return TaskStateWaitForResult{}, errors.New("line 35: expected boolean at /terminal")
-	}
-	if rb_11 {
+	if w_answer_9 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := TaskStateWaitForResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := TaskStateWaitForResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/terminal"] = route0
 		result.Terminal = route0 == "true"
 	}
@@ -263,49 +188,45 @@ func (TaskStateWaitForResult) SourceSHA256() string {
 	return "ca6f812cb7599e07a384985525e9ba53d23e77ddd0a5f353cae8cfd405a43588"
 }
 
-var fari_TaskStateRouting_d0_setm_open_states = map[string]struct{}{"unclaimed": {}, "waiting_deps": {}, "waiting_paths": {}, "reported": {}}
+func fari_TaskStateRouting_d0_has_open_states(s string) bool {
+	switch s {
+	case "unclaimed", "waiting_deps", "waiting_paths", "reported":
+		return true
+	}
+	return false
+}
 
-var fari_TaskStateRouting_d1_setm_terminal_phases = map[string]struct{}{"accepted": {}, "rejected": {}, "incomplete": {}}
+func fari_TaskStateRouting_d1_has_terminal_phases(s string) bool {
+	switch s {
+	case "accepted", "rejected", "incomplete":
+		return true
+	}
+	return false
+}
 
-var fari_TaskStateRouting_d2_setm_finished = map[string]struct{}{"accepted": {}, "rejected": {}, "incomplete": {}, "skipped": {}, "cancelled": {}, "superseded": {}, "bypassed": {}, "blocked": {}}
+func fari_TaskStateRouting_d2_has_finished(s string) bool {
+	switch s {
+	case "accepted", "rejected", "incomplete", "skipped", "cancelled", "superseded", "bypassed", "blocked":
+		return true
+	}
+	return false
+}
 
-func fari_TaskStateRouting_encodeText(s string) ([]uint16, error) {
+func fari_TaskStateRouting_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
+	return nil
 }
 
-func fari_TaskStateRouting_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
+func fari_TaskStateRouting_encodeBool(b bool) []uint16 {
+	if b {
+		return []uint16{1}
 	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
-}
-
-func fari_TaskStateRouting_decodeBool(w []uint16) (bool, error) {
-	if len(w) != 1 || w[0] > 1 {
-		return false, errors.New("expected boolean")
-	}
-	return w[0] == 1, nil
+	return []uint16{0}
 }

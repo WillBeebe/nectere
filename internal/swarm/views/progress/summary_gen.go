@@ -5,7 +5,6 @@ package progress
 
 import (
 	"errors"
-	"slices"
 	"strings"
 )
 
@@ -23,122 +22,36 @@ func DefaultDecideUserActionableAttentionInput() DecideUserActionableAttentionIn
 
 // DecideUserActionableAttention evaluates a Fari 2 program locally.
 func DecideUserActionableAttention(in DecideUserActionableAttentionInput) (bool, error) {
-	in_exact_1, ie_2 := fari_DecideUserActionableAttention_encodeText(in.Exact)
-	if ie_2 != nil {
-		return false, errors.New("input exact: " + ie_2.Error())
+	if ie_1 := fari_DecideUserActionableAttention_validateText(in.Exact); ie_1 != nil {
+		return false, errors.New("input exact: " + ie_1.Error())
 	}
-	_ = in_exact_1
-	in_text_3, ie_4 := fari_DecideUserActionableAttention_encodeText(in.Text)
-	if ie_4 != nil {
-		return false, errors.New("input text: " + ie_4.Error())
+	if ie_2 := fari_DecideUserActionableAttention_validateText(in.Text); ie_2 != nil {
+		return false, errors.New("input text: " + ie_2.Error())
 	}
-	_ = in_text_3
-	mc_5 := in_exact_1
-	_ = mc_5
-	mc_6 := in_text_3
-	_ = mc_6
-	md_7 := false
-	var l_actionable_8 []uint16
-	if !md_7 {
-		rm_9 := true
-		if rm_9 {
-			cmp_10 := slices.Equal(mc_5, []uint16{7, 1, 7, 5, 6, 5, 7, 3, 7, 4, 6, 9, 6, 15, 6, 14, 5, 15, 6, 1, 6, 14, 7, 3, 7, 7, 6, 5, 7, 2, 6, 5, 6, 4})
-			rm_9 = cmp_10
-		}
-		if rm_9 {
-			md_7 = true
-			l_actionable_8 = []uint16{0}
-		}
+	var l_actionable_3 bool
+	if in.Exact == "question_answered" {
+		l_actionable_3 = false
+	} else if in.Exact == "pending_permission" {
+		l_actionable_3 = true
+	} else if strings.Contains(in.Text, "question") {
+		l_actionable_3 = true
+	} else {
+		l_actionable_3 = false
 	}
-	if !md_7 {
-		rm_11 := true
-		if rm_11 {
-			cmp_12 := slices.Equal(mc_5, []uint16{7, 0, 6, 5, 6, 14, 6, 4, 6, 9, 6, 14, 6, 7, 5, 15, 7, 0, 6, 5, 7, 2, 6, 13, 6, 9, 7, 3, 7, 3, 6, 9, 6, 15, 6, 14})
-			rm_11 = cmp_12
-		}
-		if rm_11 {
-			md_7 = true
-			l_actionable_8 = []uint16{1}
-		}
-	}
-	if !md_7 {
-		rm_13 := true
-		if rm_13 {
-			sv_15, se_16 := fari_DecideUserActionableAttention_decodeText(mc_6)
-			if se_16 != nil {
-				return false, se_16
-			}
-			st_14 := false
-			for _, sm_17 := range fari_DecideUserActionableAttention_sets_question_phrases {
-				if strings.Contains(sv_15, sm_17) {
-					st_14 = true
-					break
-				}
-			}
-			rm_13 = st_14
-		}
-		if rm_13 {
-			md_7 = true
-			l_actionable_8 = []uint16{1}
-		}
-	}
-	if !md_7 {
-		md_7 = true
-		l_actionable_8 = []uint16{0}
-	}
-	_ = md_7
-	_ = l_actionable_8
-	w_answer_18 := l_actionable_8
-	_ = w_answer_18
-	if len(w_answer_18) == 0 {
-		return false, errors.New("line 16: answer: empty utterance")
-	}
-	rb_19, re_20 := fari_DecideUserActionableAttention_decodeBool(w_answer_18)
-	if re_20 != nil {
-		return false, errors.New("line 17: expected boolean at /actionable")
-	}
-	return rb_19, nil
+	_ = l_actionable_3
+	w_answer_4 := l_actionable_3
+	_ = w_answer_4
+	return w_answer_4, nil
 }
 
-var fari_DecideUserActionableAttention_sets_question_phrases = []string{"question"}
-
-func fari_DecideUserActionableAttention_encodeText(s string) ([]uint16, error) {
+func fari_DecideUserActionableAttention_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
-}
-
-func fari_DecideUserActionableAttention_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
-	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
-}
-
-func fari_DecideUserActionableAttention_decodeBool(w []uint16) (bool, error) {
-	if len(w) != 1 || w[0] > 1 {
-		return false, errors.New("expected boolean")
-	}
-	return w[0] == 1, nil
+	return nil
 }

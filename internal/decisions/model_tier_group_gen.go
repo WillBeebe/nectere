@@ -3,11 +3,7 @@
 
 package decisions
 
-import (
-	"errors"
-	"slices"
-	"strings"
-)
+import "errors"
 
 type DecideModelTierGroupInput struct {
 	AllowExact []uint16
@@ -25,123 +21,130 @@ func DefaultDecideModelTierGroupInput() DecideModelTierGroupInput {
 func DecideModelTierGroup(in DecideModelTierGroupInput) (string, error) {
 	in_allow_exact_1 := in.AllowExact
 	if in_allow_exact_1 == nil {
-		in_allow_exact_1 = []uint16{1}
-	}
-	if len(in_allow_exact_1) > 4096 {
-		return "", errors.New("input allow_exact exceeds 4096 symbols")
-	}
-	for _, sym_2 := range in_allow_exact_1 {
-		if sym_2 > 15 {
-			return "", errors.New("input allow_exact symbol outside 00-15")
+		in_allow_exact_1 = fari_DecideModelTierGroup_def_0
+	} else {
+		if len(in_allow_exact_1) > 4096 {
+			return "", errors.New("input allow_exact exceeds 4096 symbols")
+		}
+		for _, sym_2 := range in_allow_exact_1 {
+			if sym_2 > 15 {
+				return "", errors.New("input allow_exact symbol outside 00-15")
+			}
 		}
 	}
 	_ = in_allow_exact_1
-	in_group_3, ie_4 := fari_DecideModelTierGroup_encodeText(in.Group)
-	if ie_4 != nil {
-		return "", errors.New("input group: " + ie_4.Error())
+	if ie_3 := fari_DecideModelTierGroup_validateText(in.Group); ie_3 != nil {
+		return "", errors.New("input group: " + ie_3.Error())
 	}
-	_ = in_group_3
-	mc_5 := in_allow_exact_1
-	_ = mc_5
-	mc_6 := in_group_3
-	_ = mc_6
-	md_7 := false
-	var l_res_8 []uint16
-	if !md_7 {
-		rm_9 := true
-		if rm_9 {
-			cmp_10 := slices.Equal(mc_5, []uint16{1})
-			rm_9 = cmp_10
-		}
-		if rm_9 {
-			sv_12, se_13 := fari_DecideModelTierGroup_decodeText(mc_6)
-			if se_13 != nil {
-				return "", se_13
-			}
-			_, st_11 := fari_DecideModelTierGroup_setm_exact_tiers[sv_12]
-			rm_9 = st_11
-		}
-		if rm_9 {
-			md_7 = true
-			l_res_8 = []uint16{7, 9, 6, 5, 7, 3}
-		}
+	var l_res_4 string
+	if (len(in_allow_exact_1) == 1 && in_allow_exact_1[0] == 1) && fari_DecideModelTierGroup_has_exact_tiers(in.Group) {
+		l_res_4 = "yes"
+	} else if fari_DecideModelTierGroup_hasc_sub_tiers(in.Group) {
+		l_res_4 = "yes"
+	} else {
+		l_res_4 = "no"
 	}
-	if !md_7 {
-		rm_14 := true
-		if rm_14 {
-			sv_16, se_17 := fari_DecideModelTierGroup_decodeText(mc_6)
-			if se_17 != nil {
-				return "", se_17
-			}
-			st_15 := false
-			for _, sm_18 := range fari_DecideModelTierGroup_sets_sub_tiers {
-				if strings.Contains(sv_16, sm_18) {
-					st_15 = true
-					break
-				}
-			}
-			rm_14 = st_15
-		}
-		if rm_14 {
-			md_7 = true
-			l_res_8 = []uint16{7, 9, 6, 5, 7, 3}
-		}
-	}
-	if !md_7 {
-		md_7 = true
-		l_res_8 = []uint16{6, 14, 6, 15}
-	}
-	_ = md_7
-	_ = l_res_8
-	w_f_19 := l_res_8
-	_ = w_f_19
-	if len(w_f_19) == 0 {
+	_ = l_res_4
+	if len(l_res_4) == 0 {
 		return "", errors.New("line 16: f: empty utterance")
 	}
-	if len(w_f_19) == 0 {
+	w_f_5 := l_res_4
+	_ = w_f_5
+	if len(w_f_5) == 0 {
 		return "", errors.New("line 17: serve requires nonempty payload at /match")
 	}
-	rt_20, re_21 := fari_DecideModelTierGroup_decodeText(w_f_19)
-	if re_21 != nil {
-		return "", errors.New("line 17: expected printable ASCII at /match")
-	}
-	return rt_20, nil
+	return w_f_5, nil
 }
 
-var fari_DecideModelTierGroup_setm_exact_tiers = map[string]struct{}{"next": {}, "lite": {}}
+var fari_DecideModelTierGroup_def_0 = []uint16{1}
 
-var fari_DecideModelTierGroup_sets_sub_tiers = []string{"next-tier", "next_tier", "next tier", "pro-next", "pro next", "flash-next", "flash next", "flash-lite", "flash lite"}
-
-func fari_DecideModelTierGroup_encodeText(s string) ([]uint16, error) {
-	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+func fari_DecideModelTierGroup_has_exact_tiers(s string) bool {
+	switch s {
+	case "next", "lite":
+		return true
 	}
-	out := make([]uint16, 0, 2*len(s))
+	return false
+}
+
+var fari_DecideModelTierGroup_aca_sub_tiers = [95]uint8{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 0, 0, 0, 5, 6, 0, 7, 8, 0, 0, 9, 0, 10, 11, 12, 0, 13, 14, 15, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0}
+
+var fari_DecideModelTierGroup_act_sub_tiers = [47][17]uint8{
+	{0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 0, 0, 4, 2, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 5, 1, 0, 0, 0, 2, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 3, 6, 0, 0, 0},
+	{0, 0, 0, 0, 7, 0, 1, 0, 0, 0, 2, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 3, 0, 0, 0, 8},
+	{0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 9, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 3, 0, 10, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 3, 0, 0, 11, 0},
+	{0, 12, 13, 0, 0, 0, 1, 0, 0, 0, 2, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 14, 0, 0, 2, 0, 3, 0, 0, 0, 0},
+	{0, 15, 16, 17, 0, 0, 1, 0, 0, 0, 2, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 18, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 19, 0, 3, 0, 0, 0, 0},
+	{0, 20, 21, 0, 0, 0, 1, 0, 0, 0, 2, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 3, 0, 0, 22, 0},
+	{0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 3, 0, 0, 23, 0},
+	{0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 3, 0, 0, 24, 0},
+	{0, 0, 0, 0, 0, 25, 1, 0, 0, 0, 2, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 26, 1, 0, 0, 0, 2, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 0, 0, 27, 28, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 0, 0, 29, 30, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 0, 31, 0, 2, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 0, 32, 0, 2, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 0, 33, 0, 2, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 3, 0, 0, 0, 34},
+	{0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 3, 0, 0, 0, 35},
+	{0, 0, 0, 0, 0, 0, 1, 0, 36, 0, 2, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 37, 1, 0, 0, 0, 2, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 0, 38, 0, 2, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 39, 1, 0, 0, 0, 2, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 40, 1, 0, 0, 0, 2, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 41, 1, 0, 0, 0, 2, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 42, 1, 0, 0, 0, 2, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 3, 0, 0, 0xFF, 0},
+	{0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 3, 0, 0, 0xFF, 0},
+	{0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 3, 0, 0, 43, 0},
+	{0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 3, 0, 0, 0, 44},
+	{0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 3, 0, 0, 45, 0},
+	{0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 3, 0, 0, 0, 46},
+	{0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 3, 0xFF, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 3, 0xFF, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 3, 0xFF, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0xFF, 1, 0, 0, 0, 2, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 3, 0, 0, 0xFF, 0},
+	{0, 0, 0, 0, 0, 0xFF, 1, 0, 0, 0, 2, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 3, 0, 0, 0xFF, 0},
+}
+
+func fari_DecideModelTierGroup_hasc_sub_tiers(s string) bool {
+	if len(s) < 8 {
+		return false
+	}
+	var st uint8
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		b := s[i]
+		if b < 32 || b > 126 {
+			st = 0
+			continue
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
+		st = fari_DecideModelTierGroup_act_sub_tiers[st][fari_DecideModelTierGroup_aca_sub_tiers[b-32]]
+		if st == 0xFF {
+			return true
+		}
 	}
-	return out, nil
+	return false
 }
 
-func fari_DecideModelTierGroup_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
+func fari_DecideModelTierGroup_validateText(s string) error {
+	if len(s) > 65536 {
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
+	for i := 0; i < len(s); i++ {
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
 	}
-	return string(b), nil
+	return nil
 }

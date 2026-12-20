@@ -5,7 +5,6 @@ package resources
 
 import (
 	"errors"
-	"slices"
 	"strings"
 )
 
@@ -31,57 +30,36 @@ type DecideAdmissionFamilyResult struct {
 
 // DecideAdmissionFamily evaluates a Fari 2 program locally.
 func DecideAdmissionFamily(in DecideAdmissionFamilyInput) (DecideAdmissionFamilyResult, error) {
-	in_family_1, ie_2 := fari_DecideAdmissionFamily_encodeText(in.Family)
-	if ie_2 != nil {
-		return DecideAdmissionFamilyResult{}, errors.New("input family: " + ie_2.Error())
+	if ie_1 := fari_DecideAdmissionFamily_validateText(in.Family); ie_1 != nil {
+		return DecideAdmissionFamilyResult{}, errors.New("input family: " + ie_1.Error())
 	}
-	_ = in_family_1
 	var route0 string
 	var last []uint16
-	mc_3 := in_family_1
-	_ = mc_3
-	md_4 := false
-	var l_normalized_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			sv_8, se_9 := fari_DecideAdmissionFamily_decodeText(mc_3)
-			if se_9 != nil {
-				return DecideAdmissionFamilyResult{}, se_9
-			}
-			_, st_7 := fari_DecideAdmissionFamily_d0_setm_supported_families[sv_8]
-			rm_6 = st_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_normalized_5 = in_family_1
-		}
+	var l_normalized_2 string
+	if fari_DecideAdmissionFamily_d0_has_supported_families(in.Family) {
+		l_normalized_2 = in.Family
+	} else {
+		l_normalized_2 = "none"
 	}
-	if !md_4 {
-		md_4 = true
-		l_normalized_5 = []uint16{6, 14, 6, 15, 6, 14, 6, 5}
-	}
-	_ = md_4
-	_ = l_normalized_5
-	w_answer_10 := l_normalized_5
-	_ = w_answer_10
-	if len(w_answer_10) == 0 {
+	_ = l_normalized_2
+	if len(l_normalized_2) == 0 {
 		return DecideAdmissionFamilyResult{}, errors.New("line 10: answer: empty utterance")
 	}
-	last = w_answer_10
+	w_answer_3 := l_normalized_2
+	_ = w_answer_3
+	last = fari_DecideAdmissionFamily_encodeASCII(w_answer_3)
 	if route0 != "" {
 		return DecideAdmissionFamilyResult{}, errors.New("line 11: duplicate route /family")
 	}
-	if len(w_answer_10) == 0 {
+	if len(w_answer_3) == 0 {
 		return DecideAdmissionFamilyResult{}, errors.New("line 11: serve requires nonempty payload at /family")
 	}
-	rt_11, re_12 := fari_DecideAdmissionFamily_decodeText(w_answer_10)
-	if re_12 != nil {
-		return DecideAdmissionFamilyResult{}, errors.New("line 11: expected printable ASCII at /family")
-	}
-	route0 = rt_11
-	result := DecideAdmissionFamilyResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	route0 = w_answer_3
+	result := DecideAdmissionFamilyResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/family"] = route0
 		result.Family = route0
 	}
@@ -116,107 +94,61 @@ type DecideAdmissionUnitResult struct {
 
 // DecideAdmissionUnit evaluates a Fari 2 program locally.
 func DecideAdmissionUnit(in DecideAdmissionUnitInput) (DecideAdmissionUnitResult, error) {
-	in_bucket_id_1, ie_2 := fari_DecideAdmissionFamily_encodeText(in.BucketId)
-	if ie_2 != nil {
-		return DecideAdmissionUnitResult{}, errors.New("input bucket_id: " + ie_2.Error())
+	if ie_4 := fari_DecideAdmissionFamily_validateText(in.BucketId); ie_4 != nil {
+		return DecideAdmissionUnitResult{}, errors.New("input bucket_id: " + ie_4.Error())
 	}
-	_ = in_bucket_id_1
 	var route0 string
 	var route1 string
 	var last []uint16
-	mc_3 := in_bucket_id_1
-	_ = mc_3
-	md_4 := false
-	var l_has_wtu_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			sv_8, se_9 := fari_DecideAdmissionFamily_decodeText(mc_3)
-			if se_9 != nil {
-				return DecideAdmissionUnitResult{}, se_9
-			}
-			st_7 := false
-			for _, sm_10 := range fari_DecideAdmissionFamily_d1_sets_wtu_phrases {
-				if strings.Contains(sv_8, sm_10) {
-					st_7 = true
-					break
-				}
-			}
-			rm_6 = st_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_has_wtu_5 = []uint16{1}
-		}
+	var l_has_wtu_5 bool
+	if strings.Contains(in.BucketId, "wtu") {
+		l_has_wtu_5 = true
+	} else {
+		l_has_wtu_5 = false
 	}
-	if !md_4 {
-		md_4 = true
-		l_has_wtu_5 = []uint16{0}
-	}
-	_ = md_4
 	_ = l_has_wtu_5
-	mc_11 := l_has_wtu_5
-	_ = mc_11
-	md_12 := false
-	var l_unit_13 []uint16
-	if !md_12 {
-		rm_14 := true
-		if rm_14 {
-			cmp_15 := slices.Equal(mc_11, []uint16{1})
-			rm_14 = cmp_15
-		}
-		if rm_14 {
-			md_12 = true
-			l_unit_13 = []uint16{5, 7, 5, 4, 5, 5}
-		}
+	var l_unit_6 string
+	if l_has_wtu_5 == true {
+		l_unit_6 = "WTU"
+	} else {
+		l_unit_6 = "calls"
 	}
-	if !md_12 {
-		md_12 = true
-		l_unit_13 = []uint16{6, 3, 6, 1, 6, 12, 6, 12, 7, 3}
-	}
-	_ = md_12
-	_ = l_unit_13
-	w_found_16 := l_has_wtu_5
-	_ = w_found_16
-	if len(w_found_16) == 0 {
-		return DecideAdmissionUnitResult{}, errors.New("line 26: found: empty utterance")
-	}
-	last = w_found_16
+	_ = l_unit_6
+	w_found_7 := l_has_wtu_5
+	_ = w_found_7
 	if route0 != "" {
 		return DecideAdmissionUnitResult{}, errors.New("line 27: duplicate route /wtu")
 	}
-	rb_17, re_18 := fari_DecideAdmissionFamily_decodeBool(w_found_16)
-	if re_18 != nil {
-		return DecideAdmissionUnitResult{}, errors.New("line 27: expected boolean at /wtu")
-	}
-	if rb_17 {
+	if w_found_7 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	w_answer_19 := l_unit_13
-	_ = w_answer_19
-	if len(w_answer_19) == 0 {
+	if len(l_unit_6) == 0 {
 		return DecideAdmissionUnitResult{}, errors.New("line 28: answer: empty utterance")
 	}
-	last = w_answer_19
+	w_answer_8 := l_unit_6
+	_ = w_answer_8
+	last = fari_DecideAdmissionFamily_encodeASCII(w_answer_8)
 	if route1 != "" {
 		return DecideAdmissionUnitResult{}, errors.New("line 29: duplicate route /unit")
 	}
-	if len(w_answer_19) == 0 {
+	if len(w_answer_8) == 0 {
 		return DecideAdmissionUnitResult{}, errors.New("line 29: serve requires nonempty payload at /unit")
 	}
-	rt_20, re_21 := fari_DecideAdmissionFamily_decodeText(w_answer_19)
-	if re_21 != nil {
-		return DecideAdmissionUnitResult{}, errors.New("line 29: expected printable ASCII at /unit")
-	}
-	route1 = rt_20
-	result := DecideAdmissionUnitResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	route1 = w_answer_8
+	result := DecideAdmissionUnitResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 2)
+		}
 		result.Routes["/wtu"] = route0
 		result.Wtu = route0 == "true"
 	}
 	if route1 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 2)
+		}
 		result.Routes["/unit"] = route1
 		result.Unit = route1
 	}
@@ -228,47 +160,37 @@ func (DecideAdmissionUnitResult) SourceSHA256() string {
 	return "6e5ece5dde5faecf96528485e57ceff6dcdf52a6db73a8df59fe5f369d03227d"
 }
 
-var fari_DecideAdmissionFamily_d0_setm_supported_families = map[string]struct{}{"google": {}, "anthropic": {}}
+func fari_DecideAdmissionFamily_d0_has_supported_families(s string) bool {
+	switch s {
+	case "google", "anthropic":
+		return true
+	}
+	return false
+}
 
-var fari_DecideAdmissionFamily_d1_sets_wtu_phrases = []string{"wtu"}
-
-func fari_DecideAdmissionFamily_encodeText(s string) ([]uint16, error) {
+func fari_DecideAdmissionFamily_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
+		}
+	}
+	return nil
+}
+
+func fari_DecideAdmissionFamily_encodeASCII(s string) []uint16 {
+	if len(s) == 0 {
+		return []uint16{}
 	}
 	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
 		ch := s[i]
 		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+			ch = '?'
 		}
 		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
-}
-
-func fari_DecideAdmissionFamily_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
-	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
-}
-
-func fari_DecideAdmissionFamily_decodeBool(w []uint16) (bool, error) {
-	if len(w) != 1 || w[0] > 1 {
-		return false, errors.New("expected boolean")
-	}
-	return w[0] == 1, nil
+	return out
 }

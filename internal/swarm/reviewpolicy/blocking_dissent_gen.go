@@ -17,98 +17,39 @@ func DefaultDecideBlockingDissentInput() DecideBlockingDissentInput {
 
 // DecideBlockingDissent evaluates a Fari 2 program locally.
 func DecideBlockingDissent(in DecideBlockingDissentInput) (bool, error) {
-	in_policy_1, ie_2 := fari_DecideBlockingDissent_encodeText(in.Policy)
-	if ie_2 != nil {
-		return false, errors.New("input policy: " + ie_2.Error())
+	if ie_1 := fari_DecideBlockingDissent_validateText(in.Policy); ie_1 != nil {
+		return false, errors.New("input policy: " + ie_1.Error())
 	}
-	_ = in_policy_1
-	mc_3 := in_policy_1
-	_ = mc_3
-	md_4 := false
-	var l_blocking_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			ce_7 := len(mc_3) == 0
-			rm_6 = ce_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_blocking_5 = []uint16{1}
-		}
+	var l_blocking_2 bool
+	if len(in.Policy) == 0 {
+		l_blocking_2 = true
+	} else if fari_DecideBlockingDissent_has_blocking_policies(in.Policy) {
+		l_blocking_2 = true
+	} else {
+		l_blocking_2 = false
 	}
-	if !md_4 {
-		rm_8 := true
-		if rm_8 {
-			sv_10, se_11 := fari_DecideBlockingDissent_decodeText(mc_3)
-			if se_11 != nil {
-				return false, se_11
-			}
-			_, st_9 := fari_DecideBlockingDissent_setm_blocking_policies[sv_10]
-			rm_8 = st_9
-		}
-		if rm_8 {
-			md_4 = true
-			l_blocking_5 = []uint16{1}
-		}
-	}
-	if !md_4 {
-		md_4 = true
-		l_blocking_5 = []uint16{0}
-	}
-	_ = md_4
-	_ = l_blocking_5
-	w_choice_12 := l_blocking_5
-	_ = w_choice_12
-	if len(w_choice_12) == 0 {
-		return false, errors.New("line 14: choice: empty utterance")
-	}
-	rb_13, re_14 := fari_DecideBlockingDissent_decodeBool(w_choice_12)
-	if re_14 != nil {
-		return false, errors.New("line 15: expected boolean at /blocking")
-	}
-	return rb_13, nil
+	_ = l_blocking_2
+	w_choice_3 := l_blocking_2
+	_ = w_choice_3
+	return w_choice_3, nil
 }
 
-var fari_DecideBlockingDissent_setm_blocking_policies = map[string]struct{}{"block": {}, "block_fast": {}}
+func fari_DecideBlockingDissent_has_blocking_policies(s string) bool {
+	switch s {
+	case "block", "block_fast":
+		return true
+	}
+	return false
+}
 
-func fari_DecideBlockingDissent_encodeText(s string) ([]uint16, error) {
+func fari_DecideBlockingDissent_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
-}
-
-func fari_DecideBlockingDissent_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
-	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
-}
-
-func fari_DecideBlockingDissent_decodeBool(w []uint16) (bool, error) {
-	if len(w) != 1 || w[0] > 1 {
-		return false, errors.New("expected boolean")
-	}
-	return w[0] == 1, nil
+	return nil
 }

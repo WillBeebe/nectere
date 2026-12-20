@@ -17,83 +17,43 @@ func DefaultDecideClaudeStrictPolicyInput() DecideClaudeStrictPolicyInput {
 
 // DecideClaudeStrictPolicy evaluates a Fari 2 program locally.
 func DecideClaudeStrictPolicy(in DecideClaudeStrictPolicyInput) (string, error) {
-	in_policy_1, ie_2 := fari_DecideClaudeStrictPolicy_encodeText(in.Policy)
-	if ie_2 != nil {
-		return "", errors.New("input policy: " + ie_2.Error())
+	if ie_1 := fari_DecideClaudeStrictPolicy_validateText(in.Policy); ie_1 != nil {
+		return "", errors.New("input policy: " + ie_1.Error())
 	}
-	_ = in_policy_1
-	mc_3 := in_policy_1
-	_ = mc_3
-	md_4 := false
-	var l_strict_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			sv_8, se_9 := fari_DecideClaudeStrictPolicy_decodeText(mc_3)
-			if se_9 != nil {
-				return "", se_9
-			}
-			_, st_7 := fari_DecideClaudeStrictPolicy_setm_strict_policies[sv_8]
-			rm_6 = st_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_strict_5 = []uint16{7, 9, 6, 5, 7, 3}
-		}
+	var l_strict_2 string
+	if fari_DecideClaudeStrictPolicy_has_strict_policies(in.Policy) {
+		l_strict_2 = "yes"
+	} else {
+		l_strict_2 = "no"
 	}
-	if !md_4 {
-		md_4 = true
-		l_strict_5 = []uint16{6, 14, 6, 15}
-	}
-	_ = md_4
-	_ = l_strict_5
-	w_out_10 := l_strict_5
-	_ = w_out_10
-	if len(w_out_10) == 0 {
+	_ = l_strict_2
+	if len(l_strict_2) == 0 {
 		return "", errors.New("line 14: out: empty utterance")
 	}
-	if len(w_out_10) == 0 {
+	w_out_3 := l_strict_2
+	_ = w_out_3
+	if len(w_out_3) == 0 {
 		return "", errors.New("line 15: serve requires nonempty payload at /result")
 	}
-	rt_11, re_12 := fari_DecideClaudeStrictPolicy_decodeText(w_out_10)
-	if re_12 != nil {
-		return "", errors.New("line 15: expected printable ASCII at /result")
-	}
-	return rt_11, nil
+	return w_out_3, nil
 }
 
-var fari_DecideClaudeStrictPolicy_setm_strict_policies = map[string]struct{}{"strict": {}, "plan": {}, "read-only": {}, "readonly": {}}
+func fari_DecideClaudeStrictPolicy_has_strict_policies(s string) bool {
+	switch s {
+	case "strict", "plan", "read-only", "readonly":
+		return true
+	}
+	return false
+}
 
-func fari_DecideClaudeStrictPolicy_encodeText(s string) ([]uint16, error) {
+func fari_DecideClaudeStrictPolicy_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
-}
-
-func fari_DecideClaudeStrictPolicy_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
-	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
+	return nil
 }

@@ -20,89 +20,35 @@ func DefaultDecideSystemdUserFlagUnsupportedInput() DecideSystemdUserFlagUnsuppo
 
 // DecideSystemdUserFlagUnsupported evaluates a Fari 2 program locally.
 func DecideSystemdUserFlagUnsupported(in DecideSystemdUserFlagUnsupportedInput) (string, error) {
-	in_stderr_1, ie_2 := fari_DecideSystemdUserFlagUnsupported_encodeText(in.Stderr)
-	if ie_2 != nil {
-		return "", errors.New("input stderr: " + ie_2.Error())
+	if ie_1 := fari_DecideSystemdUserFlagUnsupported_validateText(in.Stderr); ie_1 != nil {
+		return "", errors.New("input stderr: " + ie_1.Error())
 	}
-	_ = in_stderr_1
-	mc_3 := in_stderr_1
-	_ = mc_3
-	md_4 := false
-	var l_res_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			sv_8, se_9 := fari_DecideSystemdUserFlagUnsupported_decodeText(mc_3)
-			if se_9 != nil {
-				return "", se_9
-			}
-			st_7 := false
-			for _, sm_10 := range fari_DecideSystemdUserFlagUnsupported_sets_unsupported_msgs {
-				if strings.Contains(sv_8, sm_10) {
-					st_7 = true
-					break
-				}
-			}
-			rm_6 = st_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_res_5 = []uint16{7, 9, 6, 5, 7, 3}
-		}
+	var l_res_2 string
+	if strings.Contains(in.Stderr, "unrecognized option '--user'") || strings.Contains(in.Stderr, "unknown option") {
+		l_res_2 = "yes"
+	} else {
+		l_res_2 = "no"
 	}
-	if !md_4 {
-		md_4 = true
-		l_res_5 = []uint16{6, 14, 6, 15}
-	}
-	_ = md_4
-	_ = l_res_5
-	w_f_11 := l_res_5
-	_ = w_f_11
-	if len(w_f_11) == 0 {
+	_ = l_res_2
+	if len(l_res_2) == 0 {
 		return "", errors.New("line 13: f: empty utterance")
 	}
-	if len(w_f_11) == 0 {
+	w_f_3 := l_res_2
+	_ = w_f_3
+	if len(w_f_3) == 0 {
 		return "", errors.New("line 14: serve requires nonempty payload at /unsupported")
 	}
-	rt_12, re_13 := fari_DecideSystemdUserFlagUnsupported_decodeText(w_f_11)
-	if re_13 != nil {
-		return "", errors.New("line 14: expected printable ASCII at /unsupported")
-	}
-	return rt_12, nil
+	return w_f_3, nil
 }
 
-var fari_DecideSystemdUserFlagUnsupported_sets_unsupported_msgs = []string{"unrecognized option '--user'", "unknown option"}
-
-func fari_DecideSystemdUserFlagUnsupported_encodeText(s string) ([]uint16, error) {
+func fari_DecideSystemdUserFlagUnsupported_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
-}
-
-func fari_DecideSystemdUserFlagUnsupported_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
-	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
+	return nil
 }

@@ -3,10 +3,7 @@
 
 package swarm
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type ModelTaperHardPinnedInput struct {
 	MemberPresent  bool
@@ -33,64 +30,20 @@ type ModelTaperHardPinnedResult struct {
 
 // ModelTaperHardPinned evaluates a Fari 2 program locally.
 func ModelTaperHardPinned(in ModelTaperHardPinnedInput) (ModelTaperHardPinnedResult, error) {
-	in_member_present_1 := []uint16{0}
-	if in.MemberPresent {
-		in_member_present_1 = []uint16{1}
-	}
-	_ = in_member_present_1
-	in_explicit_pin_2 := []uint16{0}
-	if in.ExplicitPin {
-		in_explicit_pin_2 = []uint16{1}
-	}
-	_ = in_explicit_pin_2
-	in_allow_spillover_3 := []uint16{0}
-	if in.AllowSpillover {
-		in_allow_spillover_3 = []uint16{1}
-	}
-	_ = in_allow_spillover_3
-	var last []uint16
 	var fariRuling, fariRulingReason string
 	var fariRulingVal bool
-	mc_4 := in_member_present_1
-	_ = mc_4
-	mc_5 := in_explicit_pin_2
-	_ = mc_5
-	mc_6 := in_allow_spillover_3
-	_ = mc_6
-	md_7 := false
-	if !md_7 {
-		rm_8 := true
-		if rm_8 {
-			cmp_9 := slices.Equal(mc_4, []uint16{1})
-			rm_8 = cmp_9
+	if in.MemberPresent == true && in.ExplicitPin == true && in.AllowSpillover == false {
+		if fariRuling != "" {
+			return ModelTaperHardPinnedResult{}, errors.New("duplicate ruling")
 		}
-		if rm_8 {
-			cmp_10 := slices.Equal(mc_5, []uint16{1})
-			rm_8 = cmp_10
-		}
-		if rm_8 {
-			cmp_11 := slices.Equal(mc_6, []uint16{0})
-			rm_8 = cmp_11
-		}
-		if rm_8 {
-			md_7 = true
-			if fariRuling != "" {
-				return ModelTaperHardPinnedResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
-		}
-	}
-	if !md_7 {
-		md_7 = true
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+	} else {
 		if fariRuling != "" {
 			return ModelTaperHardPinnedResult{}, errors.New("duplicate ruling")
 		}
 		fariRuling, fariRulingVal, fariRulingReason = "grant", false, ""
 	}
-	_ = md_7
-	result := ModelTaperHardPinnedResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return ModelTaperHardPinnedResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
@@ -133,203 +86,75 @@ type ModelTaperStartProtectedResult struct {
 
 // ModelTaperStartProtected evaluates a Fari 2 program locally.
 func ModelTaperStartProtected(in ModelTaperStartProtectedInput) (ModelTaperStartProtectedResult, error) {
-	in_member_present_1 := []uint16{0}
-	if in.MemberPresent {
-		in_member_present_1 = []uint16{1}
+	if ie_1 := fari_ModelTaperHardPinned_validateText(in.State); ie_1 != nil {
+		return ModelTaperStartProtectedResult{}, errors.New("input state: " + ie_1.Error())
 	}
-	_ = in_member_present_1
-	in_state_2, ie_3 := fari_ModelTaperHardPinned_encodeText(in.State)
-	if ie_3 != nil {
-		return ModelTaperStartProtectedResult{}, errors.New("input state: " + ie_3.Error())
+	if ie_2 := fari_ModelTaperHardPinned_validateText(in.Name); ie_2 != nil {
+		return ModelTaperStartProtectedResult{}, errors.New("input name: " + ie_2.Error())
 	}
-	_ = in_state_2
-	in_name_4, ie_5 := fari_ModelTaperHardPinned_encodeText(in.Name)
-	if ie_5 != nil {
-		return ModelTaperStartProtectedResult{}, errors.New("input name: " + ie_5.Error())
+	if ie_3 := fari_ModelTaperHardPinned_validateText(in.Role); ie_3 != nil {
+		return ModelTaperStartProtectedResult{}, errors.New("input role: " + ie_3.Error())
 	}
-	_ = in_name_4
-	in_role_6, ie_7 := fari_ModelTaperHardPinned_encodeText(in.Role)
-	if ie_7 != nil {
-		return ModelTaperStartProtectedResult{}, errors.New("input role: " + ie_7.Error())
+	if ie_4 := fari_ModelTaperHardPinned_validateText(in.Transport); ie_4 != nil {
+		return ModelTaperStartProtectedResult{}, errors.New("input transport: " + ie_4.Error())
 	}
-	_ = in_role_6
-	in_transport_8, ie_9 := fari_ModelTaperHardPinned_encodeText(in.Transport)
-	if ie_9 != nil {
-		return ModelTaperStartProtectedResult{}, errors.New("input transport: " + ie_9.Error())
+	if ie_5 := fari_ModelTaperHardPinned_validateText(in.QuotaClass); ie_5 != nil {
+		return ModelTaperStartProtectedResult{}, errors.New("input quota_class: " + ie_5.Error())
 	}
-	_ = in_transport_8
-	in_uses_verifier_reserve_10 := []uint16{0}
-	if in.UsesVerifierReserve {
-		in_uses_verifier_reserve_10 = []uint16{1}
-	}
-	_ = in_uses_verifier_reserve_10
-	in_quota_class_11, ie_12 := fari_ModelTaperHardPinned_encodeText(in.QuotaClass)
-	if ie_12 != nil {
-		return ModelTaperStartProtectedResult{}, errors.New("input quota_class: " + ie_12.Error())
-	}
-	_ = in_quota_class_11
-	in_is_exec_conv_13 := []uint16{0}
-	if in.IsExecConv {
-		in_is_exec_conv_13 = []uint16{1}
-	}
-	_ = in_is_exec_conv_13
-	var last []uint16
 	var fariRuling, fariRulingReason string
 	var fariRulingVal bool
-	mc_14 := in_member_present_1
-	_ = mc_14
-	mc_15 := in_state_2
-	_ = mc_15
-	mc_16 := in_name_4
-	_ = mc_16
-	mc_17 := in_role_6
-	_ = mc_17
-	mc_18 := in_transport_8
-	_ = mc_18
-	mc_19 := in_uses_verifier_reserve_10
-	_ = mc_19
-	mc_20 := in_quota_class_11
-	_ = mc_20
-	mc_21 := in_is_exec_conv_13
-	_ = mc_21
-	md_22 := false
-	if !md_22 {
-		rm_23 := true
-		if rm_23 {
-			cmp_24 := slices.Equal(mc_14, []uint16{0})
-			rm_23 = cmp_24
+	if in.MemberPresent == false {
+		if fariRuling != "" {
+			return ModelTaperStartProtectedResult{}, errors.New("duplicate ruling")
 		}
-		if rm_23 {
-			md_22 = true
-			if fariRuling != "" {
-				return ModelTaperStartProtectedResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+	} else if in.State == "killed" {
+		if fariRuling != "" {
+			return ModelTaperStartProtectedResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_22 {
-		rm_25 := true
-		if rm_25 {
-			cmp_26 := slices.Equal(mc_15, []uint16{6, 11, 6, 9, 6, 12, 6, 12, 6, 5, 6, 4})
-			rm_25 = cmp_26
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+	} else if in.Name == "coordinator" {
+		if fariRuling != "" {
+			return ModelTaperStartProtectedResult{}, errors.New("duplicate ruling")
 		}
-		if rm_25 {
-			md_22 = true
-			if fariRuling != "" {
-				return ModelTaperStartProtectedResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+	} else if in.Role == "coordinator" {
+		if fariRuling != "" {
+			return ModelTaperStartProtectedResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_22 {
-		rm_27 := true
-		if rm_27 {
-			cmp_28 := slices.Equal(mc_16, []uint16{6, 3, 6, 15, 6, 15, 7, 2, 6, 4, 6, 9, 6, 14, 6, 1, 7, 4, 6, 15, 7, 2})
-			rm_27 = cmp_28
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+	} else if in.Role == "verifier" {
+		if fariRuling != "" {
+			return ModelTaperStartProtectedResult{}, errors.New("duplicate ruling")
 		}
-		if rm_27 {
-			md_22 = true
-			if fariRuling != "" {
-				return ModelTaperStartProtectedResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+	} else if in.UsesVerifierReserve == true {
+		if fariRuling != "" {
+			return ModelTaperStartProtectedResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_22 {
-		rm_29 := true
-		if rm_29 {
-			cmp_30 := slices.Equal(mc_17, []uint16{6, 3, 6, 15, 6, 15, 7, 2, 6, 4, 6, 9, 6, 14, 6, 1, 7, 4, 6, 15, 7, 2})
-			rm_29 = cmp_30
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+	} else if in.Transport == "exec" {
+		if fariRuling != "" {
+			return ModelTaperStartProtectedResult{}, errors.New("duplicate ruling")
 		}
-		if rm_29 {
-			md_22 = true
-			if fariRuling != "" {
-				return ModelTaperStartProtectedResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+	} else if in.QuotaClass == "zero_token" {
+		if fariRuling != "" {
+			return ModelTaperStartProtectedResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_22 {
-		rm_31 := true
-		if rm_31 {
-			cmp_32 := slices.Equal(mc_17, []uint16{7, 6, 6, 5, 7, 2, 6, 9, 6, 6, 6, 9, 6, 5, 7, 2})
-			rm_31 = cmp_32
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+	} else if in.IsExecConv == true {
+		if fariRuling != "" {
+			return ModelTaperStartProtectedResult{}, errors.New("duplicate ruling")
 		}
-		if rm_31 {
-			md_22 = true
-			if fariRuling != "" {
-				return ModelTaperStartProtectedResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
-		}
-	}
-	if !md_22 {
-		rm_33 := true
-		if rm_33 {
-			cmp_34 := slices.Equal(mc_19, []uint16{1})
-			rm_33 = cmp_34
-		}
-		if rm_33 {
-			md_22 = true
-			if fariRuling != "" {
-				return ModelTaperStartProtectedResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
-		}
-	}
-	if !md_22 {
-		rm_35 := true
-		if rm_35 {
-			cmp_36 := slices.Equal(mc_18, []uint16{6, 5, 7, 8, 6, 5, 6, 3})
-			rm_35 = cmp_36
-		}
-		if rm_35 {
-			md_22 = true
-			if fariRuling != "" {
-				return ModelTaperStartProtectedResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
-		}
-	}
-	if !md_22 {
-		rm_37 := true
-		if rm_37 {
-			cmp_38 := slices.Equal(mc_20, []uint16{7, 10, 6, 5, 7, 2, 6, 15, 5, 15, 7, 4, 6, 15, 6, 11, 6, 5, 6, 14})
-			rm_37 = cmp_38
-		}
-		if rm_37 {
-			md_22 = true
-			if fariRuling != "" {
-				return ModelTaperStartProtectedResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
-		}
-	}
-	if !md_22 {
-		rm_39 := true
-		if rm_39 {
-			cmp_40 := slices.Equal(mc_21, []uint16{1})
-			rm_39 = cmp_40
-		}
-		if rm_39 {
-			md_22 = true
-			if fariRuling != "" {
-				return ModelTaperStartProtectedResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
-		}
-	}
-	if !md_22 {
-		md_22 = true
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+	} else {
 		if fariRuling != "" {
 			return ModelTaperStartProtectedResult{}, errors.New("duplicate ruling")
 		}
 		fariRuling, fariRulingVal, fariRulingReason = "grant", false, ""
 	}
-	_ = md_22
-	result := ModelTaperStartProtectedResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return ModelTaperStartProtectedResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
@@ -362,74 +187,25 @@ type ModelTaperMidProtectedResult struct {
 
 // ModelTaperMidProtected evaluates a Fari 2 program locally.
 func ModelTaperMidProtected(in ModelTaperMidProtectedInput) (ModelTaperMidProtectedResult, error) {
-	in_start_protected_1 := []uint16{0}
-	if in.StartProtected {
-		in_start_protected_1 = []uint16{1}
-	}
-	_ = in_start_protected_1
-	in_is_comlink_2 := []uint16{0}
-	if in.IsComlink {
-		in_is_comlink_2 = []uint16{1}
-	}
-	_ = in_is_comlink_2
-	in_parent_mid_comlink_3 := []uint16{0}
-	if in.ParentMidComlink {
-		in_parent_mid_comlink_3 = []uint16{1}
-	}
-	_ = in_parent_mid_comlink_3
-	var last []uint16
 	var fariRuling, fariRulingReason string
 	var fariRulingVal bool
-	mc_4 := in_start_protected_1
-	_ = mc_4
-	mc_5 := in_is_comlink_2
-	_ = mc_5
-	mc_6 := in_parent_mid_comlink_3
-	_ = mc_6
-	md_7 := false
-	if !md_7 {
-		rm_8 := true
-		if rm_8 {
-			cmp_9 := slices.Equal(mc_4, []uint16{1})
-			rm_8 = cmp_9
+	if in.StartProtected == true {
+		if fariRuling != "" {
+			return ModelTaperMidProtectedResult{}, errors.New("duplicate ruling")
 		}
-		if rm_8 {
-			md_7 = true
-			if fariRuling != "" {
-				return ModelTaperMidProtectedResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+	} else if in.IsComlink == true && in.ParentMidComlink == false {
+		if fariRuling != "" {
+			return ModelTaperMidProtectedResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_7 {
-		rm_10 := true
-		if rm_10 {
-			cmp_11 := slices.Equal(mc_5, []uint16{1})
-			rm_10 = cmp_11
-		}
-		if rm_10 {
-			cmp_12 := slices.Equal(mc_6, []uint16{0})
-			rm_10 = cmp_12
-		}
-		if rm_10 {
-			md_7 = true
-			if fariRuling != "" {
-				return ModelTaperMidProtectedResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
-		}
-	}
-	if !md_7 {
-		md_7 = true
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+	} else {
 		if fariRuling != "" {
 			return ModelTaperMidProtectedResult{}, errors.New("duplicate ruling")
 		}
 		fariRuling, fariRulingVal, fariRulingReason = "grant", false, ""
 	}
-	_ = md_7
-	result := ModelTaperMidProtectedResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return ModelTaperMidProtectedResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
@@ -437,17 +213,14 @@ func (ModelTaperMidProtectedResult) SourceSHA256() string {
 	return "fb337d10eb4f762a57a365c7e7303181ed47769e7f561400e9e53389bb6dcc2f"
 }
 
-func fari_ModelTaperHardPinned_encodeText(s string) ([]uint16, error) {
+func fari_ModelTaperHardPinned_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
+	return nil
 }

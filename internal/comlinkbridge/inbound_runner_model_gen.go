@@ -5,7 +5,6 @@ package comlinkbridge
 
 import (
 	"errors"
-	"slices"
 	"strings"
 )
 
@@ -31,64 +30,34 @@ type DecideInboundRunnerModelMarkerResult struct {
 
 // DecideInboundRunnerModelMarker evaluates a Fari 2 program locally.
 func DecideInboundRunnerModelMarker(in DecideInboundRunnerModelMarkerInput) (DecideInboundRunnerModelMarkerResult, error) {
-	in_text_1, ie_2 := fari_DecideInboundRunnerModelMarker_encodeText(in.Text)
-	if ie_2 != nil {
-		return DecideInboundRunnerModelMarkerResult{}, errors.New("input text: " + ie_2.Error())
+	if ie_1 := fari_DecideInboundRunnerModelMarker_validateText(in.Text); ie_1 != nil {
+		return DecideInboundRunnerModelMarkerResult{}, errors.New("input text: " + ie_1.Error())
 	}
-	_ = in_text_1
 	var route0 string
 	var last []uint16
-	mc_3 := in_text_1
-	_ = mc_3
-	md_4 := false
-	var l_found_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			sv_8, se_9 := fari_DecideInboundRunnerModelMarker_decodeText(mc_3)
-			if se_9 != nil {
-				return DecideInboundRunnerModelMarkerResult{}, se_9
-			}
-			st_7 := false
-			for _, sm_10 := range fari_DecideInboundRunnerModelMarker_sets_model_marker {
-				if strings.Contains(sv_8, sm_10) {
-					st_7 = true
-					break
-				}
-			}
-			rm_6 = st_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_found_5 = []uint16{1}
-		}
+	var l_found_2 bool
+	if strings.Contains(in.Text, "MODEL_") {
+		l_found_2 = true
+	} else {
+		l_found_2 = false
 	}
-	if !md_4 {
-		md_4 = true
-		l_found_5 = []uint16{0}
-	}
-	_ = md_4
-	_ = l_found_5
-	w_result_11 := l_found_5
-	_ = w_result_11
-	if len(w_result_11) == 0 {
-		return DecideInboundRunnerModelMarkerResult{}, errors.New("line 13: result: empty utterance")
-	}
-	last = w_result_11
+	_ = l_found_2
+	w_result_3 := l_found_2
+	_ = w_result_3
+	last = fari_DecideInboundRunnerModelMarker_encodeBool(w_result_3)
 	if route0 != "" {
 		return DecideInboundRunnerModelMarkerResult{}, errors.New("line 14: duplicate route /has_marker")
 	}
-	rb_12, re_13 := fari_DecideInboundRunnerModelMarker_decodeBool(w_result_11)
-	if re_13 != nil {
-		return DecideInboundRunnerModelMarkerResult{}, errors.New("line 14: expected boolean at /has_marker")
-	}
-	if rb_12 {
+	if w_result_3 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := DecideInboundRunnerModelMarkerResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := DecideInboundRunnerModelMarkerResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/has_marker"] = route0
 		result.HasMarker = route0 == "true"
 	}
@@ -122,75 +91,36 @@ type DecideInboundRunnerModelComposerResult struct {
 
 // DecideInboundRunnerModelComposer evaluates a Fari 2 program locally.
 func DecideInboundRunnerModelComposer(in DecideInboundRunnerModelComposerInput) (DecideInboundRunnerModelComposerResult, error) {
-	in_text_1, ie_2 := fari_DecideInboundRunnerModelMarker_encodeText(in.Text)
-	if ie_2 != nil {
-		return DecideInboundRunnerModelComposerResult{}, errors.New("input text: " + ie_2.Error())
+	if ie_4 := fari_DecideInboundRunnerModelMarker_validateText(in.Text); ie_4 != nil {
+		return DecideInboundRunnerModelComposerResult{}, errors.New("input text: " + ie_4.Error())
 	}
-	_ = in_text_1
 	var route0 string
 	var last []uint16
-	mc_3 := in_text_1
-	_ = mc_3
-	md_4 := false
-	var l_found_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			cmp_7 := slices.Equal(mc_3, []uint16{6, 3, 6, 15, 6, 13, 7, 0, 6, 15, 7, 3, 6, 5, 7, 2})
-			rm_6 = cmp_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_found_5 = []uint16{1}
-		}
+	var l_found_5 bool
+	if in.Text == "composer" {
+		l_found_5 = true
+	} else if strings.HasPrefix(in.Text, "composer-") {
+		l_found_5 = true
+	} else {
+		l_found_5 = false
 	}
-	if !md_4 {
-		rm_8 := true
-		if rm_8 {
-			sv_10, se_11 := fari_DecideInboundRunnerModelMarker_decodeText(mc_3)
-			if se_11 != nil {
-				return DecideInboundRunnerModelComposerResult{}, se_11
-			}
-			st_9 := false
-			for _, sm_12 := range fari_DecideInboundRunnerModelMarker_sets_composer_prefix {
-				if strings.HasPrefix(sv_10, sm_12) {
-					st_9 = true
-					break
-				}
-			}
-			rm_8 = st_9
-		}
-		if rm_8 {
-			md_4 = true
-			l_found_5 = []uint16{1}
-		}
-	}
-	if !md_4 {
-		md_4 = true
-		l_found_5 = []uint16{0}
-	}
-	_ = md_4
 	_ = l_found_5
-	w_result_13 := l_found_5
-	_ = w_result_13
-	if len(w_result_13) == 0 {
-		return DecideInboundRunnerModelComposerResult{}, errors.New("line 24: result: empty utterance")
-	}
-	last = w_result_13
+	w_result_6 := l_found_5
+	_ = w_result_6
+	last = fari_DecideInboundRunnerModelMarker_encodeBool(w_result_6)
 	if route0 != "" {
 		return DecideInboundRunnerModelComposerResult{}, errors.New("line 25: duplicate route /is_composer")
 	}
-	rb_14, re_15 := fari_DecideInboundRunnerModelMarker_decodeBool(w_result_13)
-	if re_15 != nil {
-		return DecideInboundRunnerModelComposerResult{}, errors.New("line 25: expected boolean at /is_composer")
-	}
-	if rb_14 {
+	if w_result_6 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := DecideInboundRunnerModelComposerResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := DecideInboundRunnerModelComposerResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/is_composer"] = route0
 		result.IsComposer = route0 == "true"
 	}
@@ -224,86 +154,42 @@ type DecideInboundRunnerModelRankResult struct {
 
 // DecideInboundRunnerModelRank evaluates a Fari 2 program locally.
 func DecideInboundRunnerModelRank(in DecideInboundRunnerModelRankInput) (DecideInboundRunnerModelRankResult, error) {
-	in_policy_1, ie_2 := fari_DecideInboundRunnerModelMarker_encodeText(in.Policy)
-	if ie_2 != nil {
-		return DecideInboundRunnerModelRankResult{}, errors.New("input policy: " + ie_2.Error())
+	if ie_7 := fari_DecideInboundRunnerModelMarker_validateText(in.Policy); ie_7 != nil {
+		return DecideInboundRunnerModelRankResult{}, errors.New("input policy: " + ie_7.Error())
 	}
-	_ = in_policy_1
 	var route0 string
 	var last []uint16
-	mc_3 := in_policy_1
-	_ = mc_3
-	md_4 := false
-	var l_r_res_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			cmp_7 := slices.Equal(mc_3, []uint16{})
-			rm_6 = cmp_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_r_res_5 = []uint16{6, 4, 6, 5, 6, 6, 6, 1, 7, 5, 6, 12, 7, 4}
-		}
+	var l_r_res_8 string
+	if in.Policy == "" {
+		l_r_res_8 = "default"
+	} else if in.Policy == "strict" {
+		l_r_res_8 = "0"
+	} else if in.Policy == "bounded_research" {
+		l_r_res_8 = "1"
+	} else if in.Policy == "yolo" {
+		l_r_res_8 = "2"
+	} else {
+		l_r_res_8 = "0"
 	}
-	if !md_4 {
-		rm_8 := true
-		if rm_8 {
-			cmp_9 := slices.Equal(mc_3, []uint16{7, 3, 7, 4, 7, 2, 6, 9, 6, 3, 7, 4})
-			rm_8 = cmp_9
-		}
-		if rm_8 {
-			md_4 = true
-			l_r_res_5 = []uint16{3, 0}
-		}
-	}
-	if !md_4 {
-		rm_10 := true
-		if rm_10 {
-			cmp_11 := slices.Equal(mc_3, []uint16{6, 2, 6, 15, 7, 5, 6, 14, 6, 4, 6, 5, 6, 4, 5, 15, 7, 2, 6, 5, 7, 3, 6, 5, 6, 1, 7, 2, 6, 3, 6, 8})
-			rm_10 = cmp_11
-		}
-		if rm_10 {
-			md_4 = true
-			l_r_res_5 = []uint16{3, 1}
-		}
-	}
-	if !md_4 {
-		rm_12 := true
-		if rm_12 {
-			cmp_13 := slices.Equal(mc_3, []uint16{7, 9, 6, 15, 6, 12, 6, 15})
-			rm_12 = cmp_13
-		}
-		if rm_12 {
-			md_4 = true
-			l_r_res_5 = []uint16{3, 2}
-		}
-	}
-	if !md_4 {
-		md_4 = true
-		l_r_res_5 = []uint16{3, 0}
-	}
-	_ = md_4
-	_ = l_r_res_5
-	w_f_rank_14 := l_r_res_5
-	_ = w_f_rank_14
-	if len(w_f_rank_14) == 0 {
+	_ = l_r_res_8
+	if len(l_r_res_8) == 0 {
 		return DecideInboundRunnerModelRankResult{}, errors.New("line 37: f_rank: empty utterance")
 	}
-	last = w_f_rank_14
+	w_f_rank_9 := l_r_res_8
+	_ = w_f_rank_9
+	last = fari_DecideInboundRunnerModelMarker_encodeASCII(w_f_rank_9)
 	if route0 != "" {
 		return DecideInboundRunnerModelRankResult{}, errors.New("line 38: duplicate route /rank")
 	}
-	if len(w_f_rank_14) == 0 {
+	if len(w_f_rank_9) == 0 {
 		return DecideInboundRunnerModelRankResult{}, errors.New("line 38: serve requires nonempty payload at /rank")
 	}
-	rt_15, re_16 := fari_DecideInboundRunnerModelMarker_decodeText(w_f_rank_14)
-	if re_16 != nil {
-		return DecideInboundRunnerModelRankResult{}, errors.New("line 38: expected printable ASCII at /rank")
-	}
-	route0 = rt_15
-	result := DecideInboundRunnerModelRankResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	route0 = w_f_rank_9
+	result := DecideInboundRunnerModelRankResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/rank"] = route0
 		result.Rank = route0
 	}
@@ -337,61 +223,35 @@ type DecideInboundRunnerModelFromRankResult struct {
 
 // DecideInboundRunnerModelFromRank evaluates a Fari 2 program locally.
 func DecideInboundRunnerModelFromRank(in DecideInboundRunnerModelFromRankInput) (DecideInboundRunnerModelFromRankResult, error) {
-	in_rank_1 := fari_DecideInboundRunnerModelMarker_encodeUint64(in.Rank)
-	_ = in_rank_1
 	var route0 string
 	var last []uint16
-	mc_2 := in_rank_1
-	_ = mc_2
-	md_3 := false
-	var l_fr_res_4 []uint16
-	if !md_3 {
-		rm_5 := true
-		if rm_5 {
-			cmp_6 := slices.Equal(mc_2, []uint16{0})
-			rm_5 = cmp_6
-		}
-		if rm_5 {
-			md_3 = true
-			l_fr_res_4 = []uint16{7, 3, 7, 4, 7, 2, 6, 9, 6, 3, 7, 4}
-		}
+	var l_fr_res_10 string
+	if in.Rank == uint64(0) {
+		l_fr_res_10 = "strict"
+	} else if in.Rank == uint64(1) {
+		l_fr_res_10 = "bounded_research"
+	} else {
+		l_fr_res_10 = "yolo"
 	}
-	if !md_3 {
-		rm_7 := true
-		if rm_7 {
-			cmp_8 := slices.Equal(mc_2, []uint16{1})
-			rm_7 = cmp_8
-		}
-		if rm_7 {
-			md_3 = true
-			l_fr_res_4 = []uint16{6, 2, 6, 15, 7, 5, 6, 14, 6, 4, 6, 5, 6, 4, 5, 15, 7, 2, 6, 5, 7, 3, 6, 5, 6, 1, 7, 2, 6, 3, 6, 8}
-		}
-	}
-	if !md_3 {
-		md_3 = true
-		l_fr_res_4 = []uint16{7, 9, 6, 15, 6, 12, 6, 15}
-	}
-	_ = md_3
-	_ = l_fr_res_4
-	w_f_fr_9 := l_fr_res_4
-	_ = w_f_fr_9
-	if len(w_f_fr_9) == 0 {
+	_ = l_fr_res_10
+	if len(l_fr_res_10) == 0 {
 		return DecideInboundRunnerModelFromRankResult{}, errors.New("line 48: f_fr: empty utterance")
 	}
-	last = w_f_fr_9
+	w_f_fr_11 := l_fr_res_10
+	_ = w_f_fr_11
+	last = fari_DecideInboundRunnerModelMarker_encodeASCII(w_f_fr_11)
 	if route0 != "" {
 		return DecideInboundRunnerModelFromRankResult{}, errors.New("line 49: duplicate route /policy")
 	}
-	if len(w_f_fr_9) == 0 {
+	if len(w_f_fr_11) == 0 {
 		return DecideInboundRunnerModelFromRankResult{}, errors.New("line 49: serve requires nonempty payload at /policy")
 	}
-	rt_10, re_11 := fari_DecideInboundRunnerModelMarker_decodeText(w_f_fr_9)
-	if re_11 != nil {
-		return DecideInboundRunnerModelFromRankResult{}, errors.New("line 49: expected printable ASCII at /policy")
-	}
-	route0 = rt_10
-	result := DecideInboundRunnerModelFromRankResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	route0 = w_f_fr_11
+	result := DecideInboundRunnerModelFromRankResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/policy"] = route0
 		result.Policy = route0
 	}
@@ -431,254 +291,82 @@ type DecideInboundRunnerModelClampResult struct {
 
 // DecideInboundRunnerModelClamp evaluates a Fari 2 program locally.
 func DecideInboundRunnerModelClamp(in DecideInboundRunnerModelClampInput) (DecideInboundRunnerModelClampResult, error) {
-	in_requested_1, ie_2 := fari_DecideInboundRunnerModelMarker_encodeText(in.Requested)
-	if ie_2 != nil {
-		return DecideInboundRunnerModelClampResult{}, errors.New("input requested: " + ie_2.Error())
+	if ie_12 := fari_DecideInboundRunnerModelMarker_validateText(in.Requested); ie_12 != nil {
+		return DecideInboundRunnerModelClampResult{}, errors.New("input requested: " + ie_12.Error())
 	}
-	_ = in_requested_1
-	in_host_policy_3, ie_4 := fari_DecideInboundRunnerModelMarker_encodeText(in.HostPolicy)
-	if ie_4 != nil {
-		return DecideInboundRunnerModelClampResult{}, errors.New("input host_policy: " + ie_4.Error())
+	if ie_13 := fari_DecideInboundRunnerModelMarker_validateText(in.HostPolicy); ie_13 != nil {
+		return DecideInboundRunnerModelClampResult{}, errors.New("input host_policy: " + ie_13.Error())
 	}
-	_ = in_host_policy_3
-	in_read_only_5 := []uint16{0}
-	if in.ReadOnly {
-		in_read_only_5 = []uint16{1}
-	}
-	_ = in_read_only_5
-	in_is_verifier_6 := []uint16{0}
-	if in.IsVerifier {
-		in_is_verifier_6 = []uint16{1}
-	}
-	_ = in_is_verifier_6
 	var route0 string
 	var last []uint16
-	mc_7 := in_requested_1
-	_ = mc_7
-	md_8 := false
-	var l_req_r_9 []uint16
-	if !md_8 {
-		rm_10 := true
-		if rm_10 {
-			cmp_11 := slices.Equal(mc_7, []uint16{})
-			rm_10 = cmp_11
-		}
-		if rm_10 {
-			md_8 = true
-			l_req_r_9 = []uint16{1}
-		}
+	var l_req_r_14 uint64
+	if in.Requested == "" {
+		l_req_r_14 = uint64(1)
+	} else if in.Requested == "strict" {
+		l_req_r_14 = uint64(0)
+	} else if in.Requested == "bounded_research" {
+		l_req_r_14 = uint64(1)
+	} else if in.Requested == "yolo" {
+		l_req_r_14 = uint64(2)
+	} else {
+		l_req_r_14 = uint64(0)
 	}
-	if !md_8 {
-		rm_12 := true
-		if rm_12 {
-			cmp_13 := slices.Equal(mc_7, []uint16{7, 3, 7, 4, 7, 2, 6, 9, 6, 3, 7, 4})
-			rm_12 = cmp_13
-		}
-		if rm_12 {
-			md_8 = true
-			l_req_r_9 = []uint16{0}
-		}
+	_ = l_req_r_14
+	var l_host_r_15 uint64
+	if in.HostPolicy == "" {
+		l_host_r_15 = uint64(1)
+	} else if in.HostPolicy == "strict" {
+		l_host_r_15 = uint64(0)
+	} else if in.HostPolicy == "bounded_research" {
+		l_host_r_15 = uint64(1)
+	} else if in.HostPolicy == "yolo" {
+		l_host_r_15 = uint64(2)
+	} else {
+		l_host_r_15 = uint64(0)
 	}
-	if !md_8 {
-		rm_14 := true
-		if rm_14 {
-			cmp_15 := slices.Equal(mc_7, []uint16{6, 2, 6, 15, 7, 5, 6, 14, 6, 4, 6, 5, 6, 4, 5, 15, 7, 2, 6, 5, 7, 3, 6, 5, 6, 1, 7, 2, 6, 3, 6, 8})
-			rm_14 = cmp_15
-		}
-		if rm_14 {
-			md_8 = true
-			l_req_r_9 = []uint16{1}
-		}
+	_ = l_host_r_15
+	mm_16 := l_req_r_14
+	if l_host_r_15 < mm_16 {
+		mm_16 = l_host_r_15
 	}
-	if !md_8 {
-		rm_16 := true
-		if rm_16 {
-			cmp_17 := slices.Equal(mc_7, []uint16{7, 9, 6, 15, 6, 12, 6, 15})
-			rm_16 = cmp_17
-		}
-		if rm_16 {
-			md_8 = true
-			l_req_r_9 = []uint16{2}
-		}
+	l_eff0_17 := mm_16
+	_ = l_eff0_17
+	var l_eff_18 uint64
+	if in.ReadOnly == true && l_eff0_17 > uint64(1) {
+		l_eff_18 = uint64(1)
+	} else if in.IsVerifier == true && l_eff0_17 > uint64(1) {
+		l_eff_18 = uint64(1)
+	} else {
+		l_eff_18 = l_eff0_17
 	}
-	if !md_8 {
-		md_8 = true
-		l_req_r_9 = []uint16{0}
+	_ = l_eff_18
+	var l_clamped_19 string
+	if l_eff_18 == uint64(0) {
+		l_clamped_19 = "strict"
+	} else if l_eff_18 == uint64(1) {
+		l_clamped_19 = "bounded_research"
+	} else {
+		l_clamped_19 = "yolo"
 	}
-	_ = md_8
-	_ = l_req_r_9
-	mc_18 := in_host_policy_3
-	_ = mc_18
-	md_19 := false
-	var l_host_r_20 []uint16
-	if !md_19 {
-		rm_21 := true
-		if rm_21 {
-			cmp_22 := slices.Equal(mc_18, []uint16{})
-			rm_21 = cmp_22
-		}
-		if rm_21 {
-			md_19 = true
-			l_host_r_20 = []uint16{1}
-		}
-	}
-	if !md_19 {
-		rm_23 := true
-		if rm_23 {
-			cmp_24 := slices.Equal(mc_18, []uint16{7, 3, 7, 4, 7, 2, 6, 9, 6, 3, 7, 4})
-			rm_23 = cmp_24
-		}
-		if rm_23 {
-			md_19 = true
-			l_host_r_20 = []uint16{0}
-		}
-	}
-	if !md_19 {
-		rm_25 := true
-		if rm_25 {
-			cmp_26 := slices.Equal(mc_18, []uint16{6, 2, 6, 15, 7, 5, 6, 14, 6, 4, 6, 5, 6, 4, 5, 15, 7, 2, 6, 5, 7, 3, 6, 5, 6, 1, 7, 2, 6, 3, 6, 8})
-			rm_25 = cmp_26
-		}
-		if rm_25 {
-			md_19 = true
-			l_host_r_20 = []uint16{1}
-		}
-	}
-	if !md_19 {
-		rm_27 := true
-		if rm_27 {
-			cmp_28 := slices.Equal(mc_18, []uint16{7, 9, 6, 15, 6, 12, 6, 15})
-			rm_27 = cmp_28
-		}
-		if rm_27 {
-			md_19 = true
-			l_host_r_20 = []uint16{2}
-		}
-	}
-	if !md_19 {
-		md_19 = true
-		l_host_r_20 = []uint16{0}
-	}
-	_ = md_19
-	_ = l_host_r_20
-	nu_30, ne_31 := fari_DecideInboundRunnerModelMarker_decodeUint64(l_req_r_9)
-	if ne_31 != nil {
-		return DecideInboundRunnerModelClampResult{}, ne_31
-	}
-	mm_29 := nu_30
-	nu_32, ne_33 := fari_DecideInboundRunnerModelMarker_decodeUint64(l_host_r_20)
-	if ne_33 != nil {
-		return DecideInboundRunnerModelClampResult{}, ne_33
-	}
-	if nu_32 < mm_29 {
-		mm_29 = nu_32
-	}
-	ev_34 := fari_DecideInboundRunnerModelMarker_encodeUint64(mm_29)
-	l_eff0_35 := ev_34
-	_ = l_eff0_35
-	mc_36 := in_read_only_5
-	_ = mc_36
-	mc_37 := in_is_verifier_6
-	_ = mc_37
-	mc_38 := l_eff0_35
-	_ = mc_38
-	md_39 := false
-	var l_eff_40 []uint16
-	if !md_39 {
-		rm_41 := true
-		if rm_41 {
-			cmp_42 := slices.Equal(mc_36, []uint16{1})
-			rm_41 = cmp_42
-		}
-		if rm_41 {
-			nu_44, ne_45 := fari_DecideInboundRunnerModelMarker_decodeUint64(mc_38)
-			if ne_45 != nil {
-				return DecideInboundRunnerModelClampResult{}, ne_45
-			}
-			cmp_43 := nu_44 > uint64(1)
-			rm_41 = cmp_43
-		}
-		if rm_41 {
-			md_39 = true
-			l_eff_40 = []uint16{1}
-		}
-	}
-	if !md_39 {
-		rm_46 := true
-		if rm_46 {
-			cmp_47 := slices.Equal(mc_37, []uint16{1})
-			rm_46 = cmp_47
-		}
-		if rm_46 {
-			nu_49, ne_50 := fari_DecideInboundRunnerModelMarker_decodeUint64(mc_38)
-			if ne_50 != nil {
-				return DecideInboundRunnerModelClampResult{}, ne_50
-			}
-			cmp_48 := nu_49 > uint64(1)
-			rm_46 = cmp_48
-		}
-		if rm_46 {
-			md_39 = true
-			l_eff_40 = []uint16{1}
-		}
-	}
-	if !md_39 {
-		md_39 = true
-		l_eff_40 = l_eff0_35
-	}
-	_ = md_39
-	_ = l_eff_40
-	mc_51 := l_eff_40
-	_ = mc_51
-	md_52 := false
-	var l_clamped_53 []uint16
-	if !md_52 {
-		rm_54 := true
-		if rm_54 {
-			cmp_55 := slices.Equal(mc_51, []uint16{0})
-			rm_54 = cmp_55
-		}
-		if rm_54 {
-			md_52 = true
-			l_clamped_53 = []uint16{7, 3, 7, 4, 7, 2, 6, 9, 6, 3, 7, 4}
-		}
-	}
-	if !md_52 {
-		rm_56 := true
-		if rm_56 {
-			cmp_57 := slices.Equal(mc_51, []uint16{1})
-			rm_56 = cmp_57
-		}
-		if rm_56 {
-			md_52 = true
-			l_clamped_53 = []uint16{6, 2, 6, 15, 7, 5, 6, 14, 6, 4, 6, 5, 6, 4, 5, 15, 7, 2, 6, 5, 7, 3, 6, 5, 6, 1, 7, 2, 6, 3, 6, 8}
-		}
-	}
-	if !md_52 {
-		md_52 = true
-		l_clamped_53 = []uint16{7, 9, 6, 15, 6, 12, 6, 15}
-	}
-	_ = md_52
-	_ = l_clamped_53
-	w_f_clamped_58 := l_clamped_53
-	_ = w_f_clamped_58
-	if len(w_f_clamped_58) == 0 {
+	_ = l_clamped_19
+	if len(l_clamped_19) == 0 {
 		return DecideInboundRunnerModelClampResult{}, errors.New("line 82: f_clamped: empty utterance")
 	}
-	last = w_f_clamped_58
+	w_f_clamped_20 := l_clamped_19
+	_ = w_f_clamped_20
+	last = fari_DecideInboundRunnerModelMarker_encodeASCII(w_f_clamped_20)
 	if route0 != "" {
 		return DecideInboundRunnerModelClampResult{}, errors.New("line 83: duplicate route /policy")
 	}
-	if len(w_f_clamped_58) == 0 {
+	if len(w_f_clamped_20) == 0 {
 		return DecideInboundRunnerModelClampResult{}, errors.New("line 83: serve requires nonempty payload at /policy")
 	}
-	rt_59, re_60 := fari_DecideInboundRunnerModelMarker_decodeText(w_f_clamped_58)
-	if re_60 != nil {
-		return DecideInboundRunnerModelClampResult{}, errors.New("line 83: expected printable ASCII at /policy")
-	}
-	route0 = rt_59
-	result := DecideInboundRunnerModelClampResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	route0 = w_f_clamped_20
+	result := DecideInboundRunnerModelClampResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/policy"] = route0
 		result.Policy = route0
 	}
@@ -690,75 +378,36 @@ func (DecideInboundRunnerModelClampResult) SourceSHA256() string {
 	return "d070ce68295ef514ed5d1418a94d3c0ea75a5e1777ef4da4bd1771dd7e83197b"
 }
 
-var fari_DecideInboundRunnerModelMarker_sets_model_marker = []string{"MODEL_"}
-
-var fari_DecideInboundRunnerModelMarker_sets_composer_prefix = []string{"composer-"}
-
-func fari_DecideInboundRunnerModelMarker_encodeUint64(n uint64) []uint16 {
-	if n == 0 {
-		return []uint16{0}
-	}
-	var buf [16]uint16
-	i := 16
-	for n > 0 {
-		i--
-		buf[i] = uint16(n & 15)
-		n >>= 4
-	}
-	return append([]uint16(nil), buf[i:]...)
-}
-
-func fari_DecideInboundRunnerModelMarker_decodeUint64(w []uint16) (uint64, error) {
-	if len(w) == 0 || len(w) > 16 || (len(w) > 1 && w[0] == 0) {
-		return 0, errors.New("expected canonical unsigned integer")
-	}
-	var n uint64
-	for _, s := range w {
-		if s > 15 {
-			return 0, errors.New("expected canonical unsigned integer")
-		}
-		n = n<<4 | uint64(s)
-	}
-	return n, nil
-}
-
-func fari_DecideInboundRunnerModelMarker_encodeText(s string) ([]uint16, error) {
+func fari_DecideInboundRunnerModelMarker_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
+		}
+	}
+	return nil
+}
+
+func fari_DecideInboundRunnerModelMarker_encodeASCII(s string) []uint16 {
+	if len(s) == 0 {
+		return []uint16{}
 	}
 	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
 		ch := s[i]
 		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+			ch = '?'
 		}
 		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
+	return out
 }
 
-func fari_DecideInboundRunnerModelMarker_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
+func fari_DecideInboundRunnerModelMarker_encodeBool(b bool) []uint16 {
+	if b {
+		return []uint16{1}
 	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
-}
-
-func fari_DecideInboundRunnerModelMarker_decodeBool(w []uint16) (bool, error) {
-	if len(w) != 1 || w[0] > 1 {
-		return false, errors.New("expected boolean")
-	}
-	return w[0] == 1, nil
+	return []uint16{0}
 }

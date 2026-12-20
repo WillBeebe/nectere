@@ -3,10 +3,7 @@
 
 package swarm
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type HedgePolicyScreenInput struct {
 	Sound uint64
@@ -31,64 +28,41 @@ type HedgePolicyScreenResult struct {
 
 // HedgePolicyScreen evaluates a Fari 2 program locally.
 func HedgePolicyScreen(in HedgePolicyScreenInput) (HedgePolicyScreenResult, error) {
-	in_sound_1 := fari_HedgePolicyScreen_encodeUint64(in.Sound)
-	_ = in_sound_1
-	in_floor_2 := fari_HedgePolicyScreen_encodeUint64(in.Floor)
-	_ = in_floor_2
-	var last []uint16
 	var fariRuling, fariRulingVal, fariRulingReason string
-	rcm_3, rcok_4, rcfe_5 := func() (string, bool, error) {
-		nu_6, ne_7 := fari_HedgePolicyScreen_decodeUint64(in_sound_1)
-		if ne_7 != nil {
-			return (ne_7).Error(), true, nil
+	var rcm_1 string
+	rcok_2 := false
+	{
+		if !(in.Sound <= uint64(100)) {
+			rcm_1 = "line 7: expect sound between 0% and 100% failed: sound out of range"
+			rcok_2 = true
+			goto catch_3
 		}
-		if uint64(0) > uint64(100) {
-			return "invalid between range", true, nil
-		}
-		btw_8 := nu_6 >= uint64(0) && nu_6 <= uint64(100)
-		if !btw_8 {
-			return "line 7: expect sound between 0% and 100% failed: sound out of range", true, nil
-		}
-		nu_10, ne_11 := fari_HedgePolicyScreen_decodeUint64(in_sound_1)
-		if ne_11 != nil {
-			return (ne_11).Error(), true, nil
-		}
-		nu_12, ne_13 := fari_HedgePolicyScreen_decodeUint64(in_floor_2)
-		if ne_13 != nil {
-			return (ne_13).Error(), true, nil
-		}
-		cmp_9 := nu_10 < nu_12
-		if cmp_9 {
+		if in.Sound < in.Floor {
 			if fariRuling != "" {
-				return "duplicate ruling", true, nil
+				rcm_1 = "duplicate ruling"
+				rcok_2 = true
+				goto catch_3
 			}
 			fariRuling, fariRulingVal, fariRulingReason = "deny", "", "judged unsound"
 		} else {
 			if fariRuling != "" {
-				return "duplicate ruling", true, nil
+				rcm_1 = "duplicate ruling"
+				rcok_2 = true
+				goto catch_3
 			}
 			fariRuling, fariRulingVal, fariRulingReason = "defer", "", "worth ranking"
 		}
-		return "", false, nil
-	}()
-	if rcfe_5 != nil {
-		return HedgePolicyScreenResult{}, rcfe_5
 	}
-	if rcok_4 {
-		l_err_14 := fari_HedgePolicyScreen_encodeASCII(rcm_3)
-		_ = l_err_14
+catch_3:
+	if rcok_2 {
+		l_err_4 := rcm_1
+		_ = l_err_4
 		if fariRuling != "" {
 			return HedgePolicyScreenResult{}, errors.New("duplicate ruling")
 		}
-		dt_15, de_16 := fari_HedgePolicyScreen_decodeText(l_err_14)
-		if de_16 != nil {
-			return HedgePolicyScreenResult{}, de_16
-		}
-		fariRuling, fariRulingVal, fariRulingReason = "deny", "", dt_15
+		fariRuling, fariRulingVal, fariRulingReason = "deny", "", l_err_4
 	}
-	result := HedgePolicyScreenResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return HedgePolicyScreenResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
@@ -131,314 +105,95 @@ type HedgePolicyTriageResult struct {
 
 // HedgePolicyTriage evaluates a Fari 2 program locally.
 func HedgePolicyTriage(in HedgePolicyTriageInput) (HedgePolicyTriageResult, error) {
-	in_survivors_1 := fari_HedgePolicyScreen_encodeUint64(in.Survivors)
-	_ = in_survivors_1
-	in_nobody_2 := fari_HedgePolicyScreen_encodeUint64(in.Nobody)
-	_ = in_nobody_2
-	in_done_3 := fari_HedgePolicyScreen_encodeUint64(in.Done)
-	_ = in_done_3
-	in_lead_4 := fari_HedgePolicyScreen_encodeUint64(in.Lead)
-	_ = in_lead_4
-	in_depth_left_5 := fari_HedgePolicyScreen_encodeUint64(in.DepthLeft)
-	_ = in_depth_left_5
-	in_widen_at_6 := fari_HedgePolicyScreen_encodeUint64(in.WidenAt)
-	_ = in_widen_at_6
-	in_stop_7 := fari_HedgePolicyScreen_encodeUint64(in.Stop)
-	_ = in_stop_7
-	in_clear_8 := fari_HedgePolicyScreen_encodeUint64(in.Clear)
-	_ = in_clear_8
-	var last []uint16
 	var fariRuling, fariRulingVal, fariRulingReason string
-	rcm_9, rcok_10, rcfe_11 := func() (string, bool, error) {
-		nu_12, ne_13 := fari_HedgePolicyScreen_decodeUint64(in_nobody_2)
-		if ne_13 != nil {
-			return (ne_13).Error(), true, nil
+	var rcm_5 string
+	rcok_6 := false
+	{
+		if !(in.Nobody <= uint64(100)) {
+			rcm_5 = "line 27: expect nobody between 0% and 100% failed: nobody out of range"
+			rcok_6 = true
+			goto catch_7
 		}
-		if uint64(0) > uint64(100) {
-			return "invalid between range", true, nil
+		if !(in.Done <= uint64(100)) {
+			rcm_5 = "line 28: expect done between 0% and 100% failed: done out of range"
+			rcok_6 = true
+			goto catch_7
 		}
-		btw_14 := nu_12 >= uint64(0) && nu_12 <= uint64(100)
-		if !btw_14 {
-			return "line 27: expect nobody between 0% and 100% failed: nobody out of range", true, nil
+		if !(in.Lead <= uint64(100)) {
+			rcm_5 = "line 29: expect lead between 0% and 100% failed: lead out of range"
+			rcok_6 = true
+			goto catch_7
 		}
-		nu_15, ne_16 := fari_HedgePolicyScreen_decodeUint64(in_done_3)
-		if ne_16 != nil {
-			return (ne_16).Error(), true, nil
+		var l_verdict_8 string
+		if in.Survivors == uint64(0) {
+			l_verdict_8 = "widen"
+		} else if in.Nobody >= in.WidenAt {
+			l_verdict_8 = "widen"
+		} else if in.Done >= in.Stop {
+			l_verdict_8 = "stop"
+		} else if in.Lead >= in.Clear {
+			l_verdict_8 = "refine"
+		} else {
+			l_verdict_8 = "split"
 		}
-		if uint64(0) > uint64(100) {
-			return "invalid between range", true, nil
-		}
-		btw_17 := nu_15 >= uint64(0) && nu_15 <= uint64(100)
-		if !btw_17 {
-			return "line 28: expect done between 0% and 100% failed: done out of range", true, nil
-		}
-		nu_18, ne_19 := fari_HedgePolicyScreen_decodeUint64(in_lead_4)
-		if ne_19 != nil {
-			return (ne_19).Error(), true, nil
-		}
-		if uint64(0) > uint64(100) {
-			return "invalid between range", true, nil
-		}
-		btw_20 := nu_18 >= uint64(0) && nu_18 <= uint64(100)
-		if !btw_20 {
-			return "line 29: expect lead between 0% and 100% failed: lead out of range", true, nil
-		}
-		mc_21 := in_survivors_1
-		_ = mc_21
-		mc_22 := in_nobody_2
-		_ = mc_22
-		mc_23 := in_done_3
-		_ = mc_23
-		mc_24 := in_lead_4
-		_ = mc_24
-		md_25 := false
-		var l_verdict_26 []uint16
-		if !md_25 {
-			rm_27 := true
-			if rm_27 {
-				cmp_28 := slices.Equal(mc_21, []uint16{0})
-				rm_27 = cmp_28
-			}
-			if rm_27 {
-				md_25 = true
-				l_verdict_26 = []uint16{7, 7, 6, 9, 6, 4, 6, 5, 6, 14}
-			}
-		}
-		if !md_25 {
-			rm_29 := true
-			if rm_29 {
-				nu_31, ne_32 := fari_HedgePolicyScreen_decodeUint64(mc_22)
-				if ne_32 != nil {
-					return (ne_32).Error(), true, nil
-				}
-				nu_33, ne_34 := fari_HedgePolicyScreen_decodeUint64(in_widen_at_6)
-				if ne_34 != nil {
-					return (ne_34).Error(), true, nil
-				}
-				cmp_30 := nu_31 >= nu_33
-				rm_29 = cmp_30
-			}
-			if rm_29 {
-				md_25 = true
-				l_verdict_26 = []uint16{7, 7, 6, 9, 6, 4, 6, 5, 6, 14}
-			}
-		}
-		if !md_25 {
-			rm_35 := true
-			if rm_35 {
-				nu_37, ne_38 := fari_HedgePolicyScreen_decodeUint64(mc_23)
-				if ne_38 != nil {
-					return (ne_38).Error(), true, nil
-				}
-				nu_39, ne_40 := fari_HedgePolicyScreen_decodeUint64(in_stop_7)
-				if ne_40 != nil {
-					return (ne_40).Error(), true, nil
-				}
-				cmp_36 := nu_37 >= nu_39
-				rm_35 = cmp_36
-			}
-			if rm_35 {
-				md_25 = true
-				l_verdict_26 = []uint16{7, 3, 7, 4, 6, 15, 7, 0}
-			}
-		}
-		if !md_25 {
-			rm_41 := true
-			if rm_41 {
-				nu_43, ne_44 := fari_HedgePolicyScreen_decodeUint64(mc_24)
-				if ne_44 != nil {
-					return (ne_44).Error(), true, nil
-				}
-				nu_45, ne_46 := fari_HedgePolicyScreen_decodeUint64(in_clear_8)
-				if ne_46 != nil {
-					return (ne_46).Error(), true, nil
-				}
-				cmp_42 := nu_43 >= nu_45
-				rm_41 = cmp_42
-			}
-			if rm_41 {
-				md_25 = true
-				l_verdict_26 = []uint16{7, 2, 6, 5, 6, 6, 6, 9, 6, 14, 6, 5}
-			}
-		}
-		if !md_25 {
-			md_25 = true
-			l_verdict_26 = []uint16{7, 3, 7, 0, 6, 12, 6, 9, 7, 4}
-		}
-		_ = md_25
-		_ = l_verdict_26
-		mc_47 := l_verdict_26
-		_ = mc_47
-		mc_48 := in_depth_left_5
-		_ = mc_48
-		md_49 := false
-		if !md_49 {
-			rm_50 := true
-			if rm_50 {
-				cmp_51 := slices.Equal(mc_47, []uint16{7, 3, 7, 4, 6, 15, 7, 0})
-				rm_50 = cmp_51
-			}
-			if rm_50 {
-				md_49 = true
-				if fariRuling != "" {
-					return "duplicate ruling", true, nil
-				}
-				fariRuling, fariRulingVal, fariRulingReason = "grant", "top", "good enough"
-			}
-		}
-		if !md_49 {
-			rm_52 := true
-			if rm_52 {
-				cmp_53 := slices.Equal(mc_47, []uint16{7, 7, 6, 9, 6, 4, 6, 5, 6, 14})
-				rm_52 = cmp_53
-			}
-			if rm_52 {
-				cmp_54 := slices.Equal(mc_48, []uint16{0})
-				rm_52 = cmp_54
-			}
-			if rm_52 {
-				md_49 = true
-				if fariRuling != "" {
-					return "duplicate ruling", true, nil
-				}
-				fariRuling, fariRulingVal, fariRulingReason = "escalate", "caller", "none fit, no depth"
-			}
-		}
-		if !md_49 {
-			rm_55 := true
-			if rm_55 {
-				cmp_56 := slices.Equal(mc_48, []uint16{0})
-				rm_55 = cmp_56
-			}
-			if rm_55 {
-				md_49 = true
-				if fariRuling != "" {
-					return "duplicate ruling", true, nil
-				}
-				fariRuling, fariRulingVal, fariRulingReason = "defer", "top", "depth spent, best so far"
-			}
-		}
-		if !md_49 {
-			rm_57 := true
-			if rm_57 {
-				cmp_58 := slices.Equal(mc_47, []uint16{7, 7, 6, 9, 6, 4, 6, 5, 6, 14})
-				rm_57 = cmp_58
-			}
-			if rm_57 {
-				md_49 = true
-				if fariRuling != "" {
-					return "duplicate ruling", true, nil
-				}
-				fariRuling, fariRulingVal, fariRulingReason = "escalate", "next-tier", "none fit"
-			}
-		}
-		if !md_49 {
-			rm_59 := true
-			if rm_59 {
-				cmp_60 := slices.Equal(mc_47, []uint16{7, 2, 6, 5, 6, 6, 6, 9, 6, 14, 6, 5})
-				rm_59 = cmp_60
-			}
-			if rm_59 {
-				md_49 = true
-				if fariRuling != "" {
-					return "duplicate ruling", true, nil
-				}
-				fariRuling, fariRulingVal, fariRulingReason = "defer", "top", "clear lead, not done"
-			}
-		}
-		if !md_49 {
-			md_49 = true
+		_ = l_verdict_8
+		if l_verdict_8 == "stop" {
 			if fariRuling != "" {
-				return "duplicate ruling", true, nil
+				rcm_5 = "duplicate ruling"
+				rcok_6 = true
+				goto catch_7
+			}
+			fariRuling, fariRulingVal, fariRulingReason = "grant", "top", "good enough"
+		} else if l_verdict_8 == "widen" && in.DepthLeft == uint64(0) {
+			if fariRuling != "" {
+				rcm_5 = "duplicate ruling"
+				rcok_6 = true
+				goto catch_7
+			}
+			fariRuling, fariRulingVal, fariRulingReason = "escalate", "caller", "none fit, no depth"
+		} else if in.DepthLeft == uint64(0) {
+			if fariRuling != "" {
+				rcm_5 = "duplicate ruling"
+				rcok_6 = true
+				goto catch_7
+			}
+			fariRuling, fariRulingVal, fariRulingReason = "defer", "top", "depth spent, best so far"
+		} else if l_verdict_8 == "widen" {
+			if fariRuling != "" {
+				rcm_5 = "duplicate ruling"
+				rcok_6 = true
+				goto catch_7
+			}
+			fariRuling, fariRulingVal, fariRulingReason = "escalate", "next-tier", "none fit"
+		} else if l_verdict_8 == "refine" {
+			if fariRuling != "" {
+				rcm_5 = "duplicate ruling"
+				rcok_6 = true
+				goto catch_7
+			}
+			fariRuling, fariRulingVal, fariRulingReason = "defer", "top", "clear lead, not done"
+		} else {
+			if fariRuling != "" {
+				rcm_5 = "duplicate ruling"
+				rcok_6 = true
+				goto catch_7
 			}
 			fariRuling, fariRulingVal, fariRulingReason = "defer", "keep", "too close to call"
 		}
-		_ = md_49
-		return "", false, nil
-	}()
-	if rcfe_11 != nil {
-		return HedgePolicyTriageResult{}, rcfe_11
 	}
-	if rcok_10 {
-		l_err_61 := fari_HedgePolicyScreen_encodeASCII(rcm_9)
-		_ = l_err_61
+catch_7:
+	if rcok_6 {
+		l_err_9 := rcm_5
+		_ = l_err_9
 		if fariRuling != "" {
 			return HedgePolicyTriageResult{}, errors.New("duplicate ruling")
 		}
-		dt_62, de_63 := fari_HedgePolicyScreen_decodeText(l_err_61)
-		if de_63 != nil {
-			return HedgePolicyTriageResult{}, de_63
-		}
-		fariRuling, fariRulingVal, fariRulingReason = "escalate", "caller", dt_62
+		fariRuling, fariRulingVal, fariRulingReason = "escalate", "caller", l_err_9
 	}
-	result := HedgePolicyTriageResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return HedgePolicyTriageResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
 func (HedgePolicyTriageResult) SourceSHA256() string {
 	return "8f7d26480a22cfc03fd3de5b77d2c0c810364845c1cd5ffeb510668ff27eec77"
-}
-
-func fari_HedgePolicyScreen_encodeUint64(n uint64) []uint16 {
-	if n == 0 {
-		return []uint16{0}
-	}
-	var buf [16]uint16
-	i := 16
-	for n > 0 {
-		i--
-		buf[i] = uint16(n & 15)
-		n >>= 4
-	}
-	return append([]uint16(nil), buf[i:]...)
-}
-
-func fari_HedgePolicyScreen_decodeUint64(w []uint16) (uint64, error) {
-	if len(w) == 0 || len(w) > 16 || (len(w) > 1 && w[0] == 0) {
-		return 0, errors.New("expected canonical unsigned integer")
-	}
-	var n uint64
-	for _, s := range w {
-		if s > 15 {
-			return 0, errors.New("expected canonical unsigned integer")
-		}
-		n = n<<4 | uint64(s)
-	}
-	return n, nil
-}
-
-func fari_HedgePolicyScreen_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
-	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
-}
-
-func fari_HedgePolicyScreen_encodeASCII(s string) []uint16 {
-	if len(s) == 0 {
-		return []uint16{}
-	}
-	out := make([]uint16, 0, 2*len(s))
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			ch = '?'
-		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
-	}
-	return out
 }

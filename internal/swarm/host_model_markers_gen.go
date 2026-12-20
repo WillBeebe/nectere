@@ -5,7 +5,6 @@ package swarm
 
 import (
 	"errors"
-	"slices"
 	"strings"
 )
 
@@ -34,112 +33,36 @@ type HostMarkerAntigravityResult struct {
 
 // HostMarkerAntigravity evaluates a Fari 2 program locally.
 func HostMarkerAntigravity(in HostMarkerAntigravityInput) (HostMarkerAntigravityResult, error) {
-	in_upper_1, ie_2 := fari_HostMarkerAntigravity_encodeText(in.Upper)
-	if ie_2 != nil {
-		return HostMarkerAntigravityResult{}, errors.New("input upper: " + ie_2.Error())
+	if ie_1 := fari_HostMarkerAntigravity_validateText(in.Upper); ie_1 != nil {
+		return HostMarkerAntigravityResult{}, errors.New("input upper: " + ie_1.Error())
 	}
-	_ = in_upper_1
-	in_whole_name_3 := []uint16{0}
-	if in.WholeName {
-		in_whole_name_3 = []uint16{1}
+	if ie_2 := fari_HostMarkerAntigravity_validateText(in.Text); ie_2 != nil {
+		return HostMarkerAntigravityResult{}, errors.New("input text: " + ie_2.Error())
 	}
-	_ = in_whole_name_3
-	in_text_4, ie_5 := fari_HostMarkerAntigravity_encodeText(in.Text)
-	if ie_5 != nil {
-		return HostMarkerAntigravityResult{}, errors.New("input text: " + ie_5.Error())
-	}
-	_ = in_text_4
-	var last []uint16
 	var fariRuling, fariRulingReason string
 	var fariRulingVal bool
-	mc_6 := in_upper_1
-	_ = mc_6
-	mc_7 := in_whole_name_3
-	_ = mc_7
-	mc_8 := in_text_4
-	_ = mc_8
-	md_9 := false
-	if !md_9 {
-		rm_10 := true
-		if rm_10 {
-			sv_12, se_13 := fari_HostMarkerAntigravity_decodeText(mc_6)
-			if se_13 != nil {
-				return HostMarkerAntigravityResult{}, se_13
-			}
-			st_11 := false
-			for _, sm_14 := range fari_HostMarkerAntigravity_sets_ag_upper_phrases {
-				if strings.Contains(sv_12, sm_14) {
-					st_11 = true
-					break
-				}
-			}
-			rm_10 = st_11
+	if strings.Contains(in.Upper, "MODEL_PLACEHOLDER_") || strings.Contains(in.Upper, "MODEL_CLAUDE_") || strings.Contains(in.Upper, "MODEL_SYNTH_") {
+		if fariRuling != "" {
+			return HostMarkerAntigravityResult{}, errors.New("duplicate ruling")
 		}
-		if rm_10 {
-			md_9 = true
-			if fariRuling != "" {
-				return HostMarkerAntigravityResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+	} else if in.WholeName == true && fari_HostMarkerAntigravity_has_ag_exact_low(in.Text) {
+		if fariRuling != "" {
+			return HostMarkerAntigravityResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_9 {
-		rm_15 := true
-		if rm_15 {
-			cmp_16 := slices.Equal(mc_7, []uint16{1})
-			rm_15 = cmp_16
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+	} else if fari_HostMarkerAntigravity_hasc_ag_low_phrases(in.Text) {
+		if fariRuling != "" {
+			return HostMarkerAntigravityResult{}, errors.New("duplicate ruling")
 		}
-		if rm_15 {
-			sv_18, se_19 := fari_HostMarkerAntigravity_decodeText(mc_8)
-			if se_19 != nil {
-				return HostMarkerAntigravityResult{}, se_19
-			}
-			_, st_17 := fari_HostMarkerAntigravity_setm_ag_exact_low[sv_18]
-			rm_15 = st_17
-		}
-		if rm_15 {
-			md_9 = true
-			if fariRuling != "" {
-				return HostMarkerAntigravityResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
-		}
-	}
-	if !md_9 {
-		rm_20 := true
-		if rm_20 {
-			sv_22, se_23 := fari_HostMarkerAntigravity_decodeText(mc_8)
-			if se_23 != nil {
-				return HostMarkerAntigravityResult{}, se_23
-			}
-			st_21 := false
-			for _, sm_24 := range fari_HostMarkerAntigravity_sets_ag_low_phrases {
-				if strings.Contains(sv_22, sm_24) {
-					st_21 = true
-					break
-				}
-			}
-			rm_20 = st_21
-		}
-		if rm_20 {
-			md_9 = true
-			if fariRuling != "" {
-				return HostMarkerAntigravityResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
-		}
-	}
-	if !md_9 {
-		md_9 = true
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+	} else {
 		if fariRuling != "" {
 			return HostMarkerAntigravityResult{}, errors.New("duplicate ruling")
 		}
 		fariRuling, fariRulingVal, fariRulingReason = "grant", false, ""
 	}
-	_ = md_9
-	result := HostMarkerAntigravityResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return HostMarkerAntigravityResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
@@ -170,63 +93,25 @@ type HostMarkerNonOpencodeResult struct {
 
 // HostMarkerNonOpencode evaluates a Fari 2 program locally.
 func HostMarkerNonOpencode(in HostMarkerNonOpencodeInput) (HostMarkerNonOpencodeResult, error) {
-	in_is_antigravity_1 := []uint16{0}
-	if in.IsAntigravity {
-		in_is_antigravity_1 = []uint16{1}
-	}
-	_ = in_is_antigravity_1
-	in_is_composer_2 := []uint16{0}
-	if in.IsComposer {
-		in_is_composer_2 = []uint16{1}
-	}
-	_ = in_is_composer_2
-	var last []uint16
 	var fariRuling, fariRulingReason string
 	var fariRulingVal bool
-	mc_3 := in_is_antigravity_1
-	_ = mc_3
-	mc_4 := in_is_composer_2
-	_ = mc_4
-	md_5 := false
-	if !md_5 {
-		rm_6 := true
-		if rm_6 {
-			cmp_7 := slices.Equal(mc_3, []uint16{1})
-			rm_6 = cmp_7
+	if in.IsAntigravity == true {
+		if fariRuling != "" {
+			return HostMarkerNonOpencodeResult{}, errors.New("duplicate ruling")
 		}
-		if rm_6 {
-			md_5 = true
-			if fariRuling != "" {
-				return HostMarkerNonOpencodeResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+	} else if in.IsComposer == true {
+		if fariRuling != "" {
+			return HostMarkerNonOpencodeResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_5 {
-		rm_8 := true
-		if rm_8 {
-			cmp_9 := slices.Equal(mc_4, []uint16{1})
-			rm_8 = cmp_9
-		}
-		if rm_8 {
-			md_5 = true
-			if fariRuling != "" {
-				return HostMarkerNonOpencodeResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
-		}
-	}
-	if !md_5 {
-		md_5 = true
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+	} else {
 		if fariRuling != "" {
 			return HostMarkerNonOpencodeResult{}, errors.New("duplicate ruling")
 		}
 		fariRuling, fariRulingVal, fariRulingReason = "grant", false, ""
 	}
-	_ = md_5
-	result := HostMarkerNonOpencodeResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return HostMarkerNonOpencodeResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
@@ -255,46 +140,23 @@ type HostMarkerBareClaudeResult struct {
 
 // HostMarkerBareClaude evaluates a Fari 2 program locally.
 func HostMarkerBareClaude(in HostMarkerBareClaudeInput) (HostMarkerBareClaudeResult, error) {
-	in_text_1, ie_2 := fari_HostMarkerAntigravity_encodeText(in.Text)
-	if ie_2 != nil {
-		return HostMarkerBareClaudeResult{}, errors.New("input text: " + ie_2.Error())
+	if ie_3 := fari_HostMarkerAntigravity_validateText(in.Text); ie_3 != nil {
+		return HostMarkerBareClaudeResult{}, errors.New("input text: " + ie_3.Error())
 	}
-	_ = in_text_1
-	var last []uint16
 	var fariRuling, fariRulingReason string
 	var fariRulingVal bool
-	mc_3 := in_text_1
-	_ = mc_3
-	md_4 := false
-	if !md_4 {
-		rm_5 := true
-		if rm_5 {
-			sv_7, se_8 := fari_HostMarkerAntigravity_decodeText(mc_3)
-			if se_8 != nil {
-				return HostMarkerBareClaudeResult{}, se_8
-			}
-			_, st_6 := fari_HostMarkerAntigravity_setm_bare_claude_aliases[sv_7]
-			rm_5 = st_6
+	if fari_HostMarkerAntigravity_has_bare_claude_aliases(in.Text) {
+		if fariRuling != "" {
+			return HostMarkerBareClaudeResult{}, errors.New("duplicate ruling")
 		}
-		if rm_5 {
-			md_4 = true
-			if fariRuling != "" {
-				return HostMarkerBareClaudeResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
-		}
-	}
-	if !md_4 {
-		md_4 = true
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+	} else {
 		if fariRuling != "" {
 			return HostMarkerBareClaudeResult{}, errors.New("duplicate ruling")
 		}
 		fariRuling, fariRulingVal, fariRulingReason = "grant", false, ""
 	}
-	_ = md_4
-	result := HostMarkerBareClaudeResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return HostMarkerBareClaudeResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
@@ -325,67 +187,31 @@ type HostMarkerCursorAutoResult struct {
 
 // HostMarkerCursorAuto evaluates a Fari 2 program locally.
 func HostMarkerCursorAuto(in HostMarkerCursorAutoInput) (HostMarkerCursorAutoResult, error) {
-	in_text_1, ie_2 := fari_HostMarkerAntigravity_encodeText(in.Text)
-	if ie_2 != nil {
-		return HostMarkerCursorAutoResult{}, errors.New("input text: " + ie_2.Error())
+	if ie_4 := fari_HostMarkerAntigravity_validateText(in.Text); ie_4 != nil {
+		return HostMarkerCursorAutoResult{}, errors.New("input text: " + ie_4.Error())
 	}
-	_ = in_text_1
-	in_label_3, ie_4 := fari_HostMarkerAntigravity_encodeText(in.Label)
-	if ie_4 != nil {
-		return HostMarkerCursorAutoResult{}, errors.New("input label: " + ie_4.Error())
+	if ie_5 := fari_HostMarkerAntigravity_validateText(in.Label); ie_5 != nil {
+		return HostMarkerCursorAutoResult{}, errors.New("input label: " + ie_5.Error())
 	}
-	_ = in_label_3
-	var last []uint16
 	var fariRuling, fariRulingReason string
 	var fariRulingVal bool
-	mc_5 := in_text_1
-	_ = mc_5
-	mc_6 := in_label_3
-	_ = mc_6
-	md_7 := false
-	if !md_7 {
-		rm_8 := true
-		if rm_8 {
-			cmp_9 := slices.Equal(mc_5, []uint16{6, 1, 7, 5, 7, 4, 6, 15})
-			rm_8 = cmp_9
+	if in.Text == "auto" {
+		if fariRuling != "" {
+			return HostMarkerCursorAutoResult{}, errors.New("duplicate ruling")
 		}
-		if rm_8 {
-			md_7 = true
-			if fariRuling != "" {
-				return HostMarkerCursorAutoResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+	} else if in.Text == "" && in.Label == "auto" {
+		if fariRuling != "" {
+			return HostMarkerCursorAutoResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_7 {
-		rm_10 := true
-		if rm_10 {
-			cmp_11 := slices.Equal(mc_5, []uint16{})
-			rm_10 = cmp_11
-		}
-		if rm_10 {
-			cmp_12 := slices.Equal(mc_6, []uint16{6, 1, 7, 5, 7, 4, 6, 15})
-			rm_10 = cmp_12
-		}
-		if rm_10 {
-			md_7 = true
-			if fariRuling != "" {
-				return HostMarkerCursorAutoResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
-		}
-	}
-	if !md_7 {
-		md_7 = true
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+	} else {
 		if fariRuling != "" {
 			return HostMarkerCursorAutoResult{}, errors.New("duplicate ruling")
 		}
 		fariRuling, fariRulingVal, fariRulingReason = "grant", false, ""
 	}
-	_ = md_7
-	result := HostMarkerCursorAutoResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return HostMarkerCursorAutoResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
@@ -393,44 +219,176 @@ func (HostMarkerCursorAutoResult) SourceSHA256() string {
 	return "268f552fec64af5fe96fc37f061b3c45b087cbdd0f0a2a59b52e7ad124f8253d"
 }
 
-var fari_HostMarkerAntigravity_sets_ag_upper_phrases = []string{"MODEL_PLACEHOLDER_", "MODEL_CLAUDE_", "MODEL_SYNTH_"}
-
-var fari_HostMarkerAntigravity_setm_ag_exact_low = map[string]struct{}{"flash-lite": {}, "opus-low": {}, "opus-medium": {}, "opus-med": {}, "opus-high": {}, "opus-xhigh": {}, "opus-max": {}}
-
-var fari_HostMarkerAntigravity_sets_ag_low_phrases = []string{"flash-next", "flash next", "pro-next", "pro next", "pro-orchestrator", "pro orchestrator", "3.5-flash-lite", "3.5 flash lite", "4.0-flash-lite", "4.0 flash lite", "4-flash-lite", "4 flash lite", "opus 5.5 ("}
-
-var fari_HostMarkerAntigravity_setm_bare_claude_aliases = map[string]struct{}{"haiku": {}, "sonnet": {}, "opus": {}, "sonnet[1m]": {}, "opus[1m]": {}}
-
-func fari_HostMarkerAntigravity_encodeText(s string) ([]uint16, error) {
-	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+func fari_HostMarkerAntigravity_has_ag_exact_low(s string) bool {
+	switch s {
+	case "flash-lite", "opus-low", "opus-medium", "opus-med", "opus-high", "opus-xhigh", "opus-max":
+		return true
 	}
-	out := make([]uint16, 0, 2*len(s))
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
-		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
-	}
-	return out, nil
+	return false
 }
 
-func fari_HostMarkerAntigravity_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
+var fari_HostMarkerAntigravity_aca_ag_low_phrases = [95]uint8{1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 3, 4, 0, 5, 0, 0, 6, 7, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 0, 10, 0, 11, 12, 0, 13, 14, 0, 0, 15, 0, 16, 17, 18, 0, 19, 20, 21, 22, 0, 0, 23, 0, 0, 0, 0, 0, 0}
+
+var fari_HostMarkerAntigravity_act_ag_low_phrases = [122][24]uint8{
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 6, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 7, 0, 8, 9, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 10, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 11, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 12, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 13, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 14, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 15, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 16, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 17, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 12, 0, 0, 18, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 19, 5, 0, 0, 0, 0, 0},
+	{0, 20, 0, 21, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 22, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 23, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 24, 0, 25, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 26, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 27, 0, 0, 0},
+	{0, 28, 0, 29, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 11, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 30, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 31, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 32, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 33, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 34, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 35, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 36, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 37, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 38, 39, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 40, 41, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 42, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 43, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 44, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 45, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 46, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 47, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 48, 0, 49, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 50, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 51, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 11, 52, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 53, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 11, 54, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 55, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 56, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 57, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 58, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 59, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 60, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 61, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 62, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 63, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 64},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 65, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 66},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 67, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 68, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 69, 0, 0, 0},
+	{0, 70, 0, 49, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 48, 0, 71, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 72, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 73, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 74, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 75, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 76, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0xFF, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 77, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0xFF, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 78, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 79, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 80, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 81, 61, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 82, 62, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 83, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 84, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 85},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 86},
+	{0, 87, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 88, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 89, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 90, 0, 49, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 48, 0, 91, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 92, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 93, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 94, 0, 49, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 48, 0, 95, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0xFF, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0xFF, 0, 0},
+	{0, 0, 0xFF, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 96, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 97, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 98, 61, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 99, 62, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 100, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 101, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 102, 61, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 103, 62, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 104, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 105, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 106, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 107, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0xFF, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0xFF, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 108, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 109, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 110, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 111, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 112, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 113, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 114, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 115, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 116, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 117, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0xFF, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0xFF, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0xFF, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0xFF, 3, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 118, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 5, 0, 0, 119, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 120, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 121, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 11, 0xFF, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 11, 0xFF, 0, 0, 0, 0},
+}
+
+func fari_HostMarkerAntigravity_hasc_ag_low_phrases(s string) bool {
+	if len(s) < 8 {
+		return false
 	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
+	var st uint8
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b < 32 || b > 126 {
+			st = 0
+			continue
 		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
+		st = fari_HostMarkerAntigravity_act_ag_low_phrases[st][fari_HostMarkerAntigravity_aca_ag_low_phrases[b-32]]
+		if st == 0xFF {
+			return true
 		}
-		b[i] = byte(ch)
 	}
-	return string(b), nil
+	return false
+}
+
+func fari_HostMarkerAntigravity_has_bare_claude_aliases(s string) bool {
+	switch s {
+	case "haiku", "sonnet", "opus", "sonnet[1m]", "opus[1m]":
+		return true
+	}
+	return false
+}
+
+func fari_HostMarkerAntigravity_validateText(s string) error {
+	if len(s) > 65536 {
+		return errors.New("string input exceeds 65536 ASCII bytes")
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
+		}
+	}
+	return nil
 }

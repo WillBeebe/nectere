@@ -3,10 +3,7 @@
 
 package taskpoll
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type DecideProgressLiveInput struct {
 	Streaming    []uint16
@@ -24,101 +21,51 @@ func DefaultDecideProgressLiveInput() DecideProgressLiveInput {
 func DecideProgressLive(in DecideProgressLiveInput) (string, error) {
 	in_streaming_1 := in.Streaming
 	if in_streaming_1 == nil {
-		in_streaming_1 = []uint16{0}
-	}
-	if len(in_streaming_1) > 4096 {
-		return "", errors.New("input streaming exceeds 4096 symbols")
-	}
-	for _, sym_2 := range in_streaming_1 {
-		if sym_2 > 15 {
-			return "", errors.New("input streaming symbol outside 00-15")
+		in_streaming_1 = fari_DecideProgressLive_def_0
+	} else {
+		if len(in_streaming_1) > 4096 {
+			return "", errors.New("input streaming exceeds 4096 symbols")
+		}
+		for _, sym_2 := range in_streaming_1 {
+			if sym_2 > 15 {
+				return "", errors.New("input streaming symbol outside 00-15")
+			}
 		}
 	}
 	_ = in_streaming_1
-	in_first_token_at_3, ie_4 := fari_DecideProgressLive_encodeText(in.FirstTokenAt)
-	if ie_4 != nil {
-		return "", errors.New("input first_token_at: " + ie_4.Error())
+	if ie_3 := fari_DecideProgressLive_validateText(in.FirstTokenAt); ie_3 != nil {
+		return "", errors.New("input first_token_at: " + ie_3.Error())
 	}
-	_ = in_first_token_at_3
-	mc_5 := in_streaming_1
-	_ = mc_5
-	mc_6 := in_first_token_at_3
-	_ = mc_6
-	md_7 := false
-	var l_res_8 []uint16
-	if !md_7 {
-		rm_9 := true
-		if rm_9 {
-			cmp_10 := slices.Equal(mc_5, []uint16{1})
-			rm_9 = cmp_10
-		}
-		if rm_9 {
-			md_7 = true
-			l_res_8 = []uint16{7, 9, 6, 5, 7, 3}
-		}
+	var l_res_4 string
+	if len(in_streaming_1) == 1 && in_streaming_1[0] == 1 {
+		l_res_4 = "yes"
+	} else if !(len(in.FirstTokenAt) == 0) {
+		l_res_4 = "yes"
+	} else {
+		l_res_4 = "no"
 	}
-	if !md_7 {
-		rm_11 := true
-		if rm_11 {
-			ce_12 := len(mc_6) == 0
-			rm_11 = !ce_12
-		}
-		if rm_11 {
-			md_7 = true
-			l_res_8 = []uint16{7, 9, 6, 5, 7, 3}
-		}
-	}
-	if !md_7 {
-		md_7 = true
-		l_res_8 = []uint16{6, 14, 6, 15}
-	}
-	_ = md_7
-	_ = l_res_8
-	w_f_13 := l_res_8
-	_ = w_f_13
-	if len(w_f_13) == 0 {
+	_ = l_res_4
+	if len(l_res_4) == 0 {
 		return "", errors.New("line 13: f: empty utterance")
 	}
-	if len(w_f_13) == 0 {
+	w_f_5 := l_res_4
+	_ = w_f_5
+	if len(w_f_5) == 0 {
 		return "", errors.New("line 14: serve requires nonempty payload at /live")
 	}
-	rt_14, re_15 := fari_DecideProgressLive_decodeText(w_f_13)
-	if re_15 != nil {
-		return "", errors.New("line 14: expected printable ASCII at /live")
-	}
-	return rt_14, nil
+	return w_f_5, nil
 }
 
-func fari_DecideProgressLive_encodeText(s string) ([]uint16, error) {
+var fari_DecideProgressLive_def_0 = []uint16{0}
+
+func fari_DecideProgressLive_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
-}
-
-func fari_DecideProgressLive_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
-	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
+	return nil
 }

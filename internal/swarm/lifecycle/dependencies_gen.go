@@ -3,10 +3,7 @@
 
 package lifecycle
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type DecideLifecycleTerminalInput struct {
 	Status string
@@ -30,58 +27,34 @@ type DecideLifecycleTerminalResult struct {
 
 // DecideLifecycleTerminal evaluates a Fari 2 program locally.
 func DecideLifecycleTerminal(in DecideLifecycleTerminalInput) (DecideLifecycleTerminalResult, error) {
-	in_status_1, ie_2 := fari_DecideLifecycleTerminal_encodeText(in.Status)
-	if ie_2 != nil {
-		return DecideLifecycleTerminalResult{}, errors.New("input status: " + ie_2.Error())
+	if ie_1 := fari_DecideLifecycleTerminal_validateText(in.Status); ie_1 != nil {
+		return DecideLifecycleTerminalResult{}, errors.New("input status: " + ie_1.Error())
 	}
-	_ = in_status_1
 	var route0 string
 	var last []uint16
-	mc_3 := in_status_1
-	_ = mc_3
-	md_4 := false
-	var l_terminal_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			sv_8, se_9 := fari_DecideLifecycleTerminal_decodeText(mc_3)
-			if se_9 != nil {
-				return DecideLifecycleTerminalResult{}, se_9
-			}
-			_, st_7 := fari_DecideLifecycleTerminal_d0_setm_terminal_statuses[sv_8]
-			rm_6 = st_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_terminal_5 = []uint16{1}
-		}
+	var l_terminal_2 bool
+	if fari_DecideLifecycleTerminal_d0_has_terminal_statuses(in.Status) {
+		l_terminal_2 = true
+	} else {
+		l_terminal_2 = false
 	}
-	if !md_4 {
-		md_4 = true
-		l_terminal_5 = []uint16{0}
-	}
-	_ = md_4
-	_ = l_terminal_5
-	w_answer_10 := l_terminal_5
-	_ = w_answer_10
-	if len(w_answer_10) == 0 {
-		return DecideLifecycleTerminalResult{}, errors.New("line 11: answer: empty utterance")
-	}
-	last = w_answer_10
+	_ = l_terminal_2
+	w_answer_3 := l_terminal_2
+	_ = w_answer_3
+	last = fari_DecideLifecycleTerminal_encodeBool(w_answer_3)
 	if route0 != "" {
 		return DecideLifecycleTerminalResult{}, errors.New("line 12: duplicate route /terminal")
 	}
-	rb_11, re_12 := fari_DecideLifecycleTerminal_decodeBool(w_answer_10)
-	if re_12 != nil {
-		return DecideLifecycleTerminalResult{}, errors.New("line 12: expected boolean at /terminal")
-	}
-	if rb_11 {
+	if w_answer_3 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := DecideLifecycleTerminalResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := DecideLifecycleTerminalResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/terminal"] = route0
 		result.Terminal = route0 == "true"
 	}
@@ -115,58 +88,34 @@ type DecideLifecycleOmittedResult struct {
 
 // DecideLifecycleOmitted evaluates a Fari 2 program locally.
 func DecideLifecycleOmitted(in DecideLifecycleOmittedInput) (DecideLifecycleOmittedResult, error) {
-	in_status_1, ie_2 := fari_DecideLifecycleTerminal_encodeText(in.Status)
-	if ie_2 != nil {
-		return DecideLifecycleOmittedResult{}, errors.New("input status: " + ie_2.Error())
+	if ie_4 := fari_DecideLifecycleTerminal_validateText(in.Status); ie_4 != nil {
+		return DecideLifecycleOmittedResult{}, errors.New("input status: " + ie_4.Error())
 	}
-	_ = in_status_1
 	var route0 string
 	var last []uint16
-	mc_3 := in_status_1
-	_ = mc_3
-	md_4 := false
-	var l_omitted_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			sv_8, se_9 := fari_DecideLifecycleTerminal_decodeText(mc_3)
-			if se_9 != nil {
-				return DecideLifecycleOmittedResult{}, se_9
-			}
-			_, st_7 := fari_DecideLifecycleTerminal_d1_setm_omitted_statuses[sv_8]
-			rm_6 = st_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_omitted_5 = []uint16{1}
-		}
+	var l_omitted_5 bool
+	if fari_DecideLifecycleTerminal_d1_has_omitted_statuses(in.Status) {
+		l_omitted_5 = true
+	} else {
+		l_omitted_5 = false
 	}
-	if !md_4 {
-		md_4 = true
-		l_omitted_5 = []uint16{0}
-	}
-	_ = md_4
 	_ = l_omitted_5
-	w_answer_10 := l_omitted_5
-	_ = w_answer_10
-	if len(w_answer_10) == 0 {
-		return DecideLifecycleOmittedResult{}, errors.New("line 22: answer: empty utterance")
-	}
-	last = w_answer_10
+	w_answer_6 := l_omitted_5
+	_ = w_answer_6
+	last = fari_DecideLifecycleTerminal_encodeBool(w_answer_6)
 	if route0 != "" {
 		return DecideLifecycleOmittedResult{}, errors.New("line 23: duplicate route /omitted")
 	}
-	rb_11, re_12 := fari_DecideLifecycleTerminal_decodeBool(w_answer_10)
-	if re_12 != nil {
-		return DecideLifecycleOmittedResult{}, errors.New("line 23: expected boolean at /omitted")
-	}
-	if rb_11 {
+	if w_answer_6 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := DecideLifecycleOmittedResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := DecideLifecycleOmittedResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/omitted"] = route0
 		result.Omitted = route0 == "true"
 	}
@@ -178,47 +127,37 @@ func (DecideLifecycleOmittedResult) SourceSHA256() string {
 	return "194feeca38b944a91e06334896cd143e4b093a2119ccc7c092dbd9a31733c080"
 }
 
-var fari_DecideLifecycleTerminal_d0_setm_terminal_statuses = map[string]struct{}{"accepted": {}, "incomplete": {}, "blocked": {}, "skipped": {}, "cancelled": {}, "superseded": {}, "bypassed": {}}
+func fari_DecideLifecycleTerminal_d0_has_terminal_statuses(s string) bool {
+	switch s {
+	case "accepted", "incomplete", "blocked", "skipped", "cancelled", "superseded", "bypassed":
+		return true
+	}
+	return false
+}
 
-var fari_DecideLifecycleTerminal_d1_setm_omitted_statuses = map[string]struct{}{"skipped": {}, "cancelled": {}, "superseded": {}, "bypassed": {}}
+func fari_DecideLifecycleTerminal_d1_has_omitted_statuses(s string) bool {
+	switch s {
+	case "skipped", "cancelled", "superseded", "bypassed":
+		return true
+	}
+	return false
+}
 
-func fari_DecideLifecycleTerminal_encodeText(s string) ([]uint16, error) {
+func fari_DecideLifecycleTerminal_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
+	return nil
 }
 
-func fari_DecideLifecycleTerminal_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
+func fari_DecideLifecycleTerminal_encodeBool(b bool) []uint16 {
+	if b {
+		return []uint16{1}
 	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
-}
-
-func fari_DecideLifecycleTerminal_decodeBool(w []uint16) (bool, error) {
-	if len(w) != 1 || w[0] > 1 {
-		return false, errors.New("expected boolean")
-	}
-	return w[0] == 1, nil
+	return []uint16{0}
 }

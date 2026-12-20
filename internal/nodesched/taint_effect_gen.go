@@ -3,10 +3,7 @@
 
 package nodesched
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type DecideTaintEffectInput struct {
 	Effect string
@@ -20,88 +17,37 @@ func DefaultDecideTaintEffectInput() DecideTaintEffectInput {
 
 // DecideTaintEffect evaluates a Fari 2 program locally.
 func DecideTaintEffect(in DecideTaintEffectInput) (string, error) {
-	in_effect_1, ie_2 := fari_DecideTaintEffect_encodeText(in.Effect)
-	if ie_2 != nil {
-		return "", errors.New("input effect: " + ie_2.Error())
+	if ie_1 := fari_DecideTaintEffect_validateText(in.Effect); ie_1 != nil {
+		return "", errors.New("input effect: " + ie_1.Error())
 	}
-	_ = in_effect_1
-	mc_3 := in_effect_1
-	_ = mc_3
-	md_4 := false
-	var l_res_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			cmp_7 := slices.Equal(mc_3, []uint16{6, 14, 6, 15, 7, 3, 6, 3, 6, 8, 6, 5, 6, 4, 7, 5, 6, 12, 6, 5})
-			rm_6 = cmp_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_res_5 = []uint16{4, 14, 6, 15, 5, 3, 6, 3, 6, 8, 6, 5, 6, 4, 7, 5, 6, 12, 6, 5}
-		}
+	var l_res_2 string
+	if in.Effect == "noschedule" {
+		l_res_2 = "NoSchedule"
+	} else if in.Effect == "prefernoschedule" {
+		l_res_2 = "PreferNoSchedule"
+	} else {
+		l_res_2 = "none"
 	}
-	if !md_4 {
-		rm_8 := true
-		if rm_8 {
-			cmp_9 := slices.Equal(mc_3, []uint16{7, 0, 7, 2, 6, 5, 6, 6, 6, 5, 7, 2, 6, 14, 6, 15, 7, 3, 6, 3, 6, 8, 6, 5, 6, 4, 7, 5, 6, 12, 6, 5})
-			rm_8 = cmp_9
-		}
-		if rm_8 {
-			md_4 = true
-			l_res_5 = []uint16{5, 0, 7, 2, 6, 5, 6, 6, 6, 5, 7, 2, 4, 14, 6, 15, 5, 3, 6, 3, 6, 8, 6, 5, 6, 4, 7, 5, 6, 12, 6, 5}
-		}
-	}
-	if !md_4 {
-		md_4 = true
-		l_res_5 = []uint16{6, 14, 6, 15, 6, 14, 6, 5}
-	}
-	_ = md_4
-	_ = l_res_5
-	w_f_10 := l_res_5
-	_ = w_f_10
-	if len(w_f_10) == 0 {
+	_ = l_res_2
+	if len(l_res_2) == 0 {
 		return "", errors.New("line 13: f: empty utterance")
 	}
-	if len(w_f_10) == 0 {
+	w_f_3 := l_res_2
+	_ = w_f_3
+	if len(w_f_3) == 0 {
 		return "", errors.New("line 14: serve requires nonempty payload at /effect")
 	}
-	rt_11, re_12 := fari_DecideTaintEffect_decodeText(w_f_10)
-	if re_12 != nil {
-		return "", errors.New("line 14: expected printable ASCII at /effect")
-	}
-	return rt_11, nil
+	return w_f_3, nil
 }
 
-func fari_DecideTaintEffect_encodeText(s string) ([]uint16, error) {
+func fari_DecideTaintEffect_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
-}
-
-func fari_DecideTaintEffect_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
-	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
+	return nil
 }

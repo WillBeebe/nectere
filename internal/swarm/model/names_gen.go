@@ -5,7 +5,6 @@ package model
 
 import (
 	"errors"
-	"slices"
 	"strings"
 )
 
@@ -43,431 +42,349 @@ type DecideModelFamilyResult struct {
 
 // DecideModelFamily evaluates a Fari 2 program locally.
 func DecideModelFamily(in DecideModelFamilyInput) (DecideModelFamilyResult, error) {
-	in_text_1, ie_2 := fari_DecideModelFamily_encodeText(in.Text)
-	if ie_2 != nil {
-		return DecideModelFamilyResult{}, errors.New("input text: " + ie_2.Error())
+	if ie_1 := fari_DecideModelFamily_validateText(in.Text); ie_1 != nil {
+		return DecideModelFamilyResult{}, errors.New("input text: " + ie_1.Error())
 	}
-	_ = in_text_1
-	in_prior_anth_3 := []uint16{0}
-	if in.PriorAnth {
-		in_prior_anth_3 = []uint16{1}
-	}
-	_ = in_prior_anth_3
-	in_prior_google_4 := []uint16{0}
-	if in.PriorGoogle {
-		in_prior_google_4 = []uint16{1}
-	}
-	_ = in_prior_google_4
-	in_prior_openai_5 := []uint16{0}
-	if in.PriorOpenai {
-		in_prior_openai_5 = []uint16{1}
-	}
-	_ = in_prior_openai_5
-	in_prior_composer_6 := []uint16{0}
-	if in.PriorComposer {
-		in_prior_composer_6 = []uint16{1}
-	}
-	_ = in_prior_composer_6
 	var route0 string
 	var route1 string
 	var route2 string
 	var route3 string
 	var route4 string
 	var last []uint16
-	mc_7 := in_prior_anth_3
-	_ = mc_7
-	mc_8 := in_text_1
-	_ = mc_8
-	md_9 := false
-	var l_has_anth_10 []uint16
-	if !md_9 {
-		rm_11 := true
-		if rm_11 {
-			cmp_12 := slices.Equal(mc_7, []uint16{1})
-			rm_11 = cmp_12
-		}
-		if rm_11 {
-			md_9 = true
-			l_has_anth_10 = []uint16{1}
-		}
+	var l_has_anth_2 bool
+	if in.PriorAnth == true {
+		l_has_anth_2 = true
+	} else if fari_DecideModelFamily_hasc_anth_phrases(in.Text) {
+		l_has_anth_2 = true
+	} else {
+		l_has_anth_2 = false
 	}
-	if !md_9 {
-		rm_13 := true
-		if rm_13 {
-			sv_15, se_16 := fari_DecideModelFamily_decodeText(mc_8)
-			if se_16 != nil {
-				return DecideModelFamilyResult{}, se_16
-			}
-			st_14 := false
-			for _, sm_17 := range fari_DecideModelFamily_sets_anth_phrases {
-				if strings.Contains(sv_15, sm_17) {
-					st_14 = true
-					break
-				}
-			}
-			rm_13 = st_14
-		}
-		if rm_13 {
-			md_9 = true
-			l_has_anth_10 = []uint16{1}
-		}
+	_ = l_has_anth_2
+	var l_has_google_3 bool
+	if in.PriorGoogle == true {
+		l_has_google_3 = true
+	} else if fari_DecideModelFamily_hasc_google_phrases(in.Text) {
+		l_has_google_3 = true
+	} else {
+		l_has_google_3 = false
 	}
-	if !md_9 {
-		md_9 = true
-		l_has_anth_10 = []uint16{0}
+	_ = l_has_google_3
+	var l_has_openai_4 bool
+	if in.PriorOpenai == true {
+		l_has_openai_4 = true
+	} else if fari_DecideModelFamily_hasc_openai_phrases(in.Text) {
+		l_has_openai_4 = true
+	} else {
+		l_has_openai_4 = false
 	}
-	_ = md_9
-	_ = l_has_anth_10
-	mc_18 := in_prior_google_4
-	_ = mc_18
-	mc_19 := in_text_1
-	_ = mc_19
-	md_20 := false
-	var l_has_google_21 []uint16
-	if !md_20 {
-		rm_22 := true
-		if rm_22 {
-			cmp_23 := slices.Equal(mc_18, []uint16{1})
-			rm_22 = cmp_23
-		}
-		if rm_22 {
-			md_20 = true
-			l_has_google_21 = []uint16{1}
-		}
+	_ = l_has_openai_4
+	var l_has_composer_5 bool
+	if in.PriorComposer == true {
+		l_has_composer_5 = true
+	} else if strings.Contains(in.Text, "composer") {
+		l_has_composer_5 = true
+	} else {
+		l_has_composer_5 = false
 	}
-	if !md_20 {
-		rm_24 := true
-		if rm_24 {
-			sv_26, se_27 := fari_DecideModelFamily_decodeText(mc_19)
-			if se_27 != nil {
-				return DecideModelFamilyResult{}, se_27
-			}
-			st_25 := false
-			for _, sm_28 := range fari_DecideModelFamily_sets_google_phrases {
-				if strings.Contains(sv_26, sm_28) {
-					st_25 = true
-					break
-				}
-			}
-			rm_24 = st_25
-		}
-		if rm_24 {
-			md_20 = true
-			l_has_google_21 = []uint16{1}
-		}
+	_ = l_has_composer_5
+	var l_family_6 string
+	if l_has_anth_2 == true {
+		l_family_6 = "anthropic"
+	} else if l_has_google_3 == true {
+		l_family_6 = "google"
+	} else if l_has_openai_4 == true {
+		l_family_6 = "openai"
+	} else if l_has_composer_5 == true {
+		l_family_6 = "composer"
+	} else {
+		l_family_6 = "other"
 	}
-	if !md_20 {
-		md_20 = true
-		l_has_google_21 = []uint16{0}
-	}
-	_ = md_20
-	_ = l_has_google_21
-	mc_29 := in_prior_openai_5
-	_ = mc_29
-	mc_30 := in_text_1
-	_ = mc_30
-	md_31 := false
-	var l_has_openai_32 []uint16
-	if !md_31 {
-		rm_33 := true
-		if rm_33 {
-			cmp_34 := slices.Equal(mc_29, []uint16{1})
-			rm_33 = cmp_34
-		}
-		if rm_33 {
-			md_31 = true
-			l_has_openai_32 = []uint16{1}
-		}
-	}
-	if !md_31 {
-		rm_35 := true
-		if rm_35 {
-			sv_37, se_38 := fari_DecideModelFamily_decodeText(mc_30)
-			if se_38 != nil {
-				return DecideModelFamilyResult{}, se_38
-			}
-			st_36 := false
-			for _, sm_39 := range fari_DecideModelFamily_sets_openai_phrases {
-				if strings.Contains(sv_37, sm_39) {
-					st_36 = true
-					break
-				}
-			}
-			rm_35 = st_36
-		}
-		if rm_35 {
-			md_31 = true
-			l_has_openai_32 = []uint16{1}
-		}
-	}
-	if !md_31 {
-		md_31 = true
-		l_has_openai_32 = []uint16{0}
-	}
-	_ = md_31
-	_ = l_has_openai_32
-	mc_40 := in_prior_composer_6
-	_ = mc_40
-	mc_41 := in_text_1
-	_ = mc_41
-	md_42 := false
-	var l_has_composer_43 []uint16
-	if !md_42 {
-		rm_44 := true
-		if rm_44 {
-			cmp_45 := slices.Equal(mc_40, []uint16{1})
-			rm_44 = cmp_45
-		}
-		if rm_44 {
-			md_42 = true
-			l_has_composer_43 = []uint16{1}
-		}
-	}
-	if !md_42 {
-		rm_46 := true
-		if rm_46 {
-			sv_48, se_49 := fari_DecideModelFamily_decodeText(mc_41)
-			if se_49 != nil {
-				return DecideModelFamilyResult{}, se_49
-			}
-			st_47 := false
-			for _, sm_50 := range fari_DecideModelFamily_sets_composer_phrases {
-				if strings.Contains(sv_48, sm_50) {
-					st_47 = true
-					break
-				}
-			}
-			rm_46 = st_47
-		}
-		if rm_46 {
-			md_42 = true
-			l_has_composer_43 = []uint16{1}
-		}
-	}
-	if !md_42 {
-		md_42 = true
-		l_has_composer_43 = []uint16{0}
-	}
-	_ = md_42
-	_ = l_has_composer_43
-	mc_51 := l_has_anth_10
-	_ = mc_51
-	mc_52 := l_has_google_21
-	_ = mc_52
-	mc_53 := l_has_openai_32
-	_ = mc_53
-	mc_54 := l_has_composer_43
-	_ = mc_54
-	md_55 := false
-	var l_family_56 []uint16
-	if !md_55 {
-		rm_57 := true
-		if rm_57 {
-			cmp_58 := slices.Equal(mc_51, []uint16{1})
-			rm_57 = cmp_58
-		}
-		if rm_57 {
-			md_55 = true
-			l_family_56 = []uint16{6, 1, 6, 14, 7, 4, 6, 8, 7, 2, 6, 15, 7, 0, 6, 9, 6, 3}
-		}
-	}
-	if !md_55 {
-		rm_59 := true
-		if rm_59 {
-			cmp_60 := slices.Equal(mc_52, []uint16{1})
-			rm_59 = cmp_60
-		}
-		if rm_59 {
-			md_55 = true
-			l_family_56 = []uint16{6, 7, 6, 15, 6, 15, 6, 7, 6, 12, 6, 5}
-		}
-	}
-	if !md_55 {
-		rm_61 := true
-		if rm_61 {
-			cmp_62 := slices.Equal(mc_53, []uint16{1})
-			rm_61 = cmp_62
-		}
-		if rm_61 {
-			md_55 = true
-			l_family_56 = []uint16{6, 15, 7, 0, 6, 5, 6, 14, 6, 1, 6, 9}
-		}
-	}
-	if !md_55 {
-		rm_63 := true
-		if rm_63 {
-			cmp_64 := slices.Equal(mc_54, []uint16{1})
-			rm_63 = cmp_64
-		}
-		if rm_63 {
-			md_55 = true
-			l_family_56 = []uint16{6, 3, 6, 15, 6, 13, 7, 0, 6, 15, 7, 3, 6, 5, 7, 2}
-		}
-	}
-	if !md_55 {
-		md_55 = true
-		l_family_56 = []uint16{6, 15, 7, 4, 6, 8, 6, 5, 7, 2}
-	}
-	_ = md_55
-	_ = l_family_56
-	w_f_a_65 := l_has_anth_10
-	_ = w_f_a_65
-	if len(w_f_a_65) == 0 {
-		return DecideModelFamilyResult{}, errors.New("line 49: f_a: empty utterance")
-	}
-	last = w_f_a_65
+	_ = l_family_6
+	w_f_a_7 := l_has_anth_2
+	_ = w_f_a_7
 	if route0 != "" {
 		return DecideModelFamilyResult{}, errors.New("line 50: duplicate route /anth")
 	}
-	rb_66, re_67 := fari_DecideModelFamily_decodeBool(w_f_a_65)
-	if re_67 != nil {
-		return DecideModelFamilyResult{}, errors.New("line 50: expected boolean at /anth")
-	}
-	if rb_66 {
+	if w_f_a_7 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	w_f_g_68 := l_has_google_21
-	_ = w_f_g_68
-	if len(w_f_g_68) == 0 {
-		return DecideModelFamilyResult{}, errors.New("line 52: f_g: empty utterance")
-	}
-	last = w_f_g_68
+	w_f_g_8 := l_has_google_3
+	_ = w_f_g_8
 	if route1 != "" {
 		return DecideModelFamilyResult{}, errors.New("line 53: duplicate route /google")
 	}
-	rb_69, re_70 := fari_DecideModelFamily_decodeBool(w_f_g_68)
-	if re_70 != nil {
-		return DecideModelFamilyResult{}, errors.New("line 53: expected boolean at /google")
-	}
-	if rb_69 {
+	if w_f_g_8 {
 		route1 = "true"
 	} else {
 		route1 = "false"
 	}
-	w_f_o_71 := l_has_openai_32
-	_ = w_f_o_71
-	if len(w_f_o_71) == 0 {
-		return DecideModelFamilyResult{}, errors.New("line 55: f_o: empty utterance")
-	}
-	last = w_f_o_71
+	w_f_o_9 := l_has_openai_4
+	_ = w_f_o_9
 	if route2 != "" {
 		return DecideModelFamilyResult{}, errors.New("line 56: duplicate route /openai")
 	}
-	rb_72, re_73 := fari_DecideModelFamily_decodeBool(w_f_o_71)
-	if re_73 != nil {
-		return DecideModelFamilyResult{}, errors.New("line 56: expected boolean at /openai")
-	}
-	if rb_72 {
+	if w_f_o_9 {
 		route2 = "true"
 	} else {
 		route2 = "false"
 	}
-	w_f_c_74 := l_has_composer_43
-	_ = w_f_c_74
-	if len(w_f_c_74) == 0 {
-		return DecideModelFamilyResult{}, errors.New("line 58: f_c: empty utterance")
-	}
-	last = w_f_c_74
+	w_f_c_10 := l_has_composer_5
+	_ = w_f_c_10
 	if route3 != "" {
 		return DecideModelFamilyResult{}, errors.New("line 59: duplicate route /composer")
 	}
-	rb_75, re_76 := fari_DecideModelFamily_decodeBool(w_f_c_74)
-	if re_76 != nil {
-		return DecideModelFamilyResult{}, errors.New("line 59: expected boolean at /composer")
-	}
-	if rb_75 {
+	if w_f_c_10 {
 		route3 = "true"
 	} else {
 		route3 = "false"
 	}
-	w_f_fam_77 := l_family_56
-	_ = w_f_fam_77
-	if len(w_f_fam_77) == 0 {
+	if len(l_family_6) == 0 {
 		return DecideModelFamilyResult{}, errors.New("line 61: f_fam: empty utterance")
 	}
-	last = w_f_fam_77
+	w_f_fam_11 := l_family_6
+	_ = w_f_fam_11
+	last = fari_DecideModelFamily_encodeASCII(w_f_fam_11)
 	if route4 != "" {
 		return DecideModelFamilyResult{}, errors.New("line 62: duplicate route /family")
 	}
-	if len(w_f_fam_77) == 0 {
+	if len(w_f_fam_11) == 0 {
 		return DecideModelFamilyResult{}, errors.New("line 62: serve requires nonempty payload at /family")
 	}
-	rt_78, re_79 := fari_DecideModelFamily_decodeText(w_f_fam_77)
-	if re_79 != nil {
-		return DecideModelFamilyResult{}, errors.New("line 62: expected printable ASCII at /family")
-	}
-	route4 = rt_78
-	result := DecideModelFamilyResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	route4 = w_f_fam_11
+	result := DecideModelFamilyResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 5)
+		}
 		result.Routes["/anth"] = route0
 		result.Anth = route0 == "true"
 	}
 	if route1 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 5)
+		}
 		result.Routes["/google"] = route1
 		result.Google = route1 == "true"
 	}
 	if route2 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 5)
+		}
 		result.Routes["/openai"] = route2
 		result.Openai = route2 == "true"
 	}
 	if route3 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 5)
+		}
 		result.Routes["/composer"] = route3
 		result.Composer = route3 == "true"
 	}
 	if route4 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 5)
+		}
 		result.Routes["/family"] = route4
 		result.Family = route4
 	}
 	return result, nil
 }
 
-var fari_DecideModelFamily_sets_anth_phrases = []string{"anthropic", "claude", "opus", "sonnet", "haiku"}
+var fari_DecideModelFamily_aca_anth_phrases = [95]uint8{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 3, 4, 0, 0, 5, 6, 0, 7, 8, 0, 9, 10, 11, 0, 12, 13, 14, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0}
 
-var fari_DecideModelFamily_sets_google_phrases = []string{"gemini", "google", "flash", "pro-next", "pro next", "pro-max", "pro max", "pro-high", "pro high", "pro-orchestrator", "pro orchestrator"}
+var fari_DecideModelFamily_act_anth_phrases = [26][16]uint8{
+	{0, 1, 2, 0, 0, 3, 0, 0, 0, 0, 4, 0, 0, 5, 0, 0},
+	{0, 1, 2, 0, 0, 3, 0, 0, 0, 6, 4, 0, 0, 5, 0, 0},
+	{0, 1, 2, 0, 0, 3, 0, 0, 7, 0, 4, 0, 0, 5, 0, 0},
+	{0, 8, 2, 0, 0, 3, 0, 0, 0, 0, 4, 0, 0, 5, 0, 0},
+	{0, 1, 2, 0, 0, 3, 0, 0, 0, 0, 4, 9, 0, 5, 0, 0},
+	{0, 1, 2, 0, 0, 3, 0, 0, 0, 0, 10, 0, 0, 5, 0, 0},
+	{0, 1, 2, 0, 0, 3, 0, 0, 0, 0, 4, 0, 0, 5, 11, 0},
+	{0, 12, 2, 0, 0, 3, 0, 0, 0, 0, 4, 0, 0, 5, 0, 0},
+	{0, 1, 2, 0, 0, 3, 13, 0, 0, 6, 4, 0, 0, 5, 0, 0},
+	{0, 1, 2, 0, 0, 3, 0, 0, 0, 0, 4, 0, 0, 5, 0, 14},
+	{0, 1, 2, 0, 0, 3, 0, 0, 0, 15, 4, 9, 0, 5, 0, 0},
+	{0, 1, 2, 0, 0, 16, 0, 0, 0, 0, 4, 0, 0, 5, 0, 0},
+	{0, 1, 2, 0, 0, 3, 0, 0, 0, 6, 4, 0, 0, 5, 0, 17},
+	{0, 1, 2, 0, 0, 3, 0, 18, 0, 0, 4, 0, 0, 5, 0, 0},
+	{0, 1, 2, 0, 0, 3, 0, 0, 0, 0, 4, 0, 0, 0xFF, 0, 0},
+	{0, 1, 2, 0, 0, 3, 0, 0, 0, 19, 4, 0, 0, 5, 0, 0},
+	{0, 8, 2, 0, 0, 3, 0, 0, 0, 0, 4, 0, 20, 5, 0, 0},
+	{0, 1, 2, 21, 0, 3, 0, 0, 0, 0, 4, 0, 0, 5, 0, 0},
+	{0, 1, 2, 0, 0, 3, 0, 0, 0, 0, 4, 0, 0, 5, 0, 0xFF},
+	{0, 1, 2, 0, 22, 3, 0, 0, 0, 0, 4, 0, 0, 5, 0, 0},
+	{0, 1, 2, 0, 0, 3, 0, 0, 0, 0, 23, 0, 0, 5, 0, 0},
+	{0, 1, 2, 0, 0xFF, 3, 0, 0, 0, 0, 4, 0, 0, 5, 0, 0},
+	{0, 1, 2, 0, 0, 3, 0, 0, 0, 0, 4, 0, 0, 5, 0xFF, 0},
+	{0, 1, 2, 0, 0, 3, 0, 0, 0, 0, 4, 24, 0, 5, 0, 0},
+	{0, 1, 2, 0, 0, 3, 25, 0, 0, 0, 4, 0, 0, 5, 0, 14},
+	{0, 1, 0xFF, 0, 0, 3, 0, 0, 0, 0, 4, 0, 0, 5, 0, 0},
+}
 
-var fari_DecideModelFamily_sets_openai_phrases = []string{"openai", "gpt", "o1-", "o3-", "o4-", "codex"}
+func fari_DecideModelFamily_hasc_anth_phrases(s string) bool {
+	if len(s) < 4 {
+		return false
+	}
+	var st uint8
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b < 32 || b > 126 {
+			st = 0
+			continue
+		}
+		st = fari_DecideModelFamily_act_anth_phrases[st][fari_DecideModelFamily_aca_anth_phrases[b-32]]
+		if st == 0xFF {
+			return true
+		}
+	}
+	return false
+}
 
-var fari_DecideModelFamily_sets_composer_phrases = []string{"composer"}
+var fari_DecideModelFamily_aca_google_phrases = [95]uint8{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 4, 0, 5, 6, 7, 8, 9, 0, 0, 10, 11, 12, 13, 14, 0, 15, 16, 17, 0, 0, 0, 18, 0, 0, 0, 0, 0, 0}
 
-func fari_DecideModelFamily_encodeText(s string) ([]uint16, error) {
+var fari_DecideModelFamily_act_google_phrases = [57][19]uint8{
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 4, 0, 0, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 5, 1, 2, 0, 0, 0, 0, 0, 6, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 7, 0, 0, 0},
+	{0, 0, 0, 8, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 9, 0, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 10, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 11, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 12, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 13, 0, 0, 0, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 14, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0},
+	{0, 15, 16, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0xFF, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 17, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 5, 1, 2, 0, 0, 18, 0, 0, 6, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 19, 0, 0, 20, 21, 22, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 23, 0, 0, 24, 25, 26, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0xFF, 0, 0, 0, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0xFF, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 27, 0, 0, 0, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 28, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 29, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 30, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 31, 0, 0, 0, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 32, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 33, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 34, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 35, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0xFF},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 36},
+	{0, 0, 0, 0, 37, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 38, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0xFF},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 39},
+	{0, 0, 0, 0, 40, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 5, 1, 2, 0xFF, 0, 0, 0, 0, 6, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0xFF, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 41, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 5, 1, 2, 0xFF, 0, 0, 0, 0, 6, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0xFF, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 42, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 43, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 44, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 45, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 46, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 47, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 48, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 49, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 50, 0, 0, 0},
+	{0, 0, 0, 51, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 52, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 53, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 54, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 55, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 56, 3, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0xFF, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0xFF, 0, 0, 0},
+}
+
+func fari_DecideModelFamily_hasc_google_phrases(s string) bool {
+	if len(s) < 5 {
+		return false
+	}
+	var st uint8
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b < 32 || b > 126 {
+			st = 0
+			continue
+		}
+		st = fari_DecideModelFamily_act_google_phrases[st][fari_DecideModelFamily_aca_google_phrases[b-32]]
+		if st == 0xFF {
+			return true
+		}
+	}
+	return false
+}
+
+var fari_DecideModelFamily_aca_openai_phrases = [95]uint8{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 3, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 6, 7, 8, 0, 9, 0, 10, 0, 0, 0, 0, 11, 12, 13, 0, 0, 0, 14, 0, 0, 0, 15, 0, 0, 0, 0, 0, 0}
+
+var fari_DecideModelFamily_act_openai_phrases = [15][16]uint8{
+	{0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 4, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 5, 0, 0},
+	{0, 0, 6, 7, 8, 0, 1, 0, 0, 2, 0, 0, 3, 9, 0, 0},
+	{0, 0, 6, 7, 8, 0, 1, 10, 0, 2, 0, 0, 3, 9, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0xFF, 0},
+	{0, 0xFF, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0},
+	{0, 0xFF, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0},
+	{0, 0xFF, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 0, 11, 2, 0, 0, 3, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 0, 12, 2, 0, 0, 3, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 13, 3, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0xFF},
+	{0, 0, 0, 0, 0, 14, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0xFF, 0, 3, 0, 0, 0},
+}
+
+func fari_DecideModelFamily_hasc_openai_phrases(s string) bool {
+	if len(s) < 3 {
+		return false
+	}
+	var st uint8
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b < 32 || b > 126 {
+			st = 0
+			continue
+		}
+		st = fari_DecideModelFamily_act_openai_phrases[st][fari_DecideModelFamily_aca_openai_phrases[b-32]]
+		if st == 0xFF {
+			return true
+		}
+	}
+	return false
+}
+
+func fari_DecideModelFamily_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
+		}
+	}
+	return nil
+}
+
+func fari_DecideModelFamily_encodeASCII(s string) []uint16 {
+	if len(s) == 0 {
+		return []uint16{}
 	}
 	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
 		ch := s[i]
 		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+			ch = '?'
 		}
 		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
-}
-
-func fari_DecideModelFamily_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
-	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
-}
-
-func fari_DecideModelFamily_decodeBool(w []uint16) (bool, error) {
-	if len(w) != 1 || w[0] > 1 {
-		return false, errors.New("expected boolean")
-	}
-	return w[0] == 1, nil
+	return out
 }

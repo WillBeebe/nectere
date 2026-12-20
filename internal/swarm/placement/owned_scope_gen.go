@@ -5,7 +5,6 @@ package placement
 
 import (
 	"errors"
-	"slices"
 	"strings"
 )
 
@@ -23,151 +22,33 @@ func DefaultDecideOwnedScopeInput() DecideOwnedScopeInput {
 
 // DecideOwnedScope evaluates a Fari 2 program locally.
 func DecideOwnedScope(in DecideOwnedScopeInput) (bool, error) {
-	in_path_1, ie_2 := fari_DecideOwnedScope_encodeText(in.Path)
-	if ie_2 != nil {
-		return false, errors.New("input path: " + ie_2.Error())
+	if ie_1 := fari_DecideOwnedScope_validateText(in.Path); ie_1 != nil {
+		return false, errors.New("input path: " + ie_1.Error())
 	}
-	_ = in_path_1
-	in_distinct_count_3 := fari_DecideOwnedScope_encodeUint64(in.DistinctCount)
-	_ = in_distinct_count_3
-	mc_4 := in_path_1
-	_ = mc_4
-	mc_5 := in_distinct_count_3
-	_ = mc_5
-	md_6 := false
-	var l_multi_7 []uint16
-	if !md_6 {
-		rm_8 := true
-		if rm_8 {
-			cmp_9 := slices.Equal(mc_4, []uint16{2, 14})
-			rm_8 = cmp_9
-		}
-		if rm_8 {
-			md_6 = true
-			l_multi_7 = []uint16{1}
-		}
+	var l_multi_2 bool
+	if in.Path == "." {
+		l_multi_2 = true
+	} else if strings.Contains(in.Path, "**") {
+		l_multi_2 = true
+	} else if in.DistinctCount >= uint64(3) {
+		l_multi_2 = true
+	} else {
+		l_multi_2 = false
 	}
-	if !md_6 {
-		rm_10 := true
-		if rm_10 {
-			sv_12, se_13 := fari_DecideOwnedScope_decodeText(mc_4)
-			if se_13 != nil {
-				return false, se_13
-			}
-			st_11 := false
-			for _, sm_14 := range fari_DecideOwnedScope_sets_recursive {
-				if strings.Contains(sv_12, sm_14) {
-					st_11 = true
-					break
-				}
-			}
-			rm_10 = st_11
-		}
-		if rm_10 {
-			md_6 = true
-			l_multi_7 = []uint16{1}
-		}
-	}
-	if !md_6 {
-		rm_15 := true
-		if rm_15 {
-			nu_17, ne_18 := fari_DecideOwnedScope_decodeUint64(mc_5)
-			if ne_18 != nil {
-				return false, ne_18
-			}
-			cmp_16 := nu_17 >= uint64(3)
-			rm_15 = cmp_16
-		}
-		if rm_15 {
-			md_6 = true
-			l_multi_7 = []uint16{1}
-		}
-	}
-	if !md_6 {
-		md_6 = true
-		l_multi_7 = []uint16{0}
-	}
-	_ = md_6
-	_ = l_multi_7
-	w_answer_19 := l_multi_7
-	_ = w_answer_19
-	if len(w_answer_19) == 0 {
-		return false, errors.New("line 14: answer: empty utterance")
-	}
-	rb_20, re_21 := fari_DecideOwnedScope_decodeBool(w_answer_19)
-	if re_21 != nil {
-		return false, errors.New("line 15: expected boolean at /multi_file")
-	}
-	return rb_20, nil
+	_ = l_multi_2
+	w_answer_3 := l_multi_2
+	_ = w_answer_3
+	return w_answer_3, nil
 }
 
-var fari_DecideOwnedScope_sets_recursive = []string{"**"}
-
-func fari_DecideOwnedScope_encodeUint64(n uint64) []uint16 {
-	if n == 0 {
-		return []uint16{0}
-	}
-	var buf [16]uint16
-	i := 16
-	for n > 0 {
-		i--
-		buf[i] = uint16(n & 15)
-		n >>= 4
-	}
-	return append([]uint16(nil), buf[i:]...)
-}
-
-func fari_DecideOwnedScope_decodeUint64(w []uint16) (uint64, error) {
-	if len(w) == 0 || len(w) > 16 || (len(w) > 1 && w[0] == 0) {
-		return 0, errors.New("expected canonical unsigned integer")
-	}
-	var n uint64
-	for _, s := range w {
-		if s > 15 {
-			return 0, errors.New("expected canonical unsigned integer")
-		}
-		n = n<<4 | uint64(s)
-	}
-	return n, nil
-}
-
-func fari_DecideOwnedScope_encodeText(s string) ([]uint16, error) {
+func fari_DecideOwnedScope_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
-}
-
-func fari_DecideOwnedScope_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
-	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
-}
-
-func fari_DecideOwnedScope_decodeBool(w []uint16) (bool, error) {
-	if len(w) != 1 || w[0] > 1 {
-		return false, errors.New("expected boolean")
-	}
-	return w[0] == 1, nil
+	return nil
 }

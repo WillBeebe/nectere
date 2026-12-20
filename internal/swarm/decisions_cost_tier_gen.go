@@ -3,10 +3,7 @@
 
 package swarm
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type DecideCanonicalCostTierInput struct {
 	Tier string
@@ -30,95 +27,73 @@ type DecideCanonicalCostTierResult struct {
 
 // DecideCanonicalCostTier evaluates a Fari 2 program locally.
 func DecideCanonicalCostTier(in DecideCanonicalCostTierInput) (DecideCanonicalCostTierResult, error) {
-	in_tier_1, ie_2 := fari_DecideCanonicalCostTier_encodeText(in.Tier)
-	if ie_2 != nil {
-		return DecideCanonicalCostTierResult{}, errors.New("input tier: " + ie_2.Error())
+	if ie_1 := fari_DecideCanonicalCostTier_validateText(in.Tier); ie_1 != nil {
+		return DecideCanonicalCostTierResult{}, errors.New("input tier: " + ie_1.Error())
 	}
-	_ = in_tier_1
 	var route0 string
 	var last []uint16
-	mc_3 := in_tier_1
-	_ = mc_3
-	md_4 := false
-	var l_verdict_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			sv_8, se_9 := fari_DecideCanonicalCostTier_decodeText(mc_3)
-			if se_9 != nil {
-				return DecideCanonicalCostTierResult{}, se_9
-			}
-			_, st_7 := fari_DecideCanonicalCostTier_setm_canonical_tiers[sv_8]
-			rm_6 = st_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_verdict_5 = []uint16{7, 9, 6, 5, 7, 3}
-		}
+	var l_verdict_2 string
+	if fari_DecideCanonicalCostTier_has_canonical_tiers(in.Tier) {
+		l_verdict_2 = "yes"
+	} else {
+		l_verdict_2 = "no"
 	}
-	if !md_4 {
-		md_4 = true
-		l_verdict_5 = []uint16{6, 14, 6, 15}
-	}
-	_ = md_4
-	_ = l_verdict_5
-	w_choice_10 := l_verdict_5
-	_ = w_choice_10
-	if len(w_choice_10) == 0 {
+	_ = l_verdict_2
+	if len(l_verdict_2) == 0 {
 		return DecideCanonicalCostTierResult{}, errors.New("line 13: choice: empty utterance")
 	}
-	last = w_choice_10
+	w_choice_3 := l_verdict_2
+	_ = w_choice_3
+	last = fari_DecideCanonicalCostTier_encodeASCII(w_choice_3)
 	if route0 != "" {
 		return DecideCanonicalCostTierResult{}, errors.New("line 14: duplicate route /verdict")
 	}
-	if len(w_choice_10) == 0 {
+	if len(w_choice_3) == 0 {
 		return DecideCanonicalCostTierResult{}, errors.New("line 14: serve requires nonempty payload at /verdict")
 	}
-	rt_11, re_12 := fari_DecideCanonicalCostTier_decodeText(w_choice_10)
-	if re_12 != nil {
-		return DecideCanonicalCostTierResult{}, errors.New("line 14: expected printable ASCII at /verdict")
-	}
-	route0 = rt_11
-	result := DecideCanonicalCostTierResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	route0 = w_choice_3
+	result := DecideCanonicalCostTierResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/verdict"] = route0
 		result.Verdict = route0
 	}
 	return result, nil
 }
 
-var fari_DecideCanonicalCostTier_setm_canonical_tiers = map[string]struct{}{"trivial": {}, "standard": {}, "complex": {}, "critical": {}}
+func fari_DecideCanonicalCostTier_has_canonical_tiers(s string) bool {
+	switch s {
+	case "trivial", "standard", "complex", "critical":
+		return true
+	}
+	return false
+}
 
-func fari_DecideCanonicalCostTier_encodeText(s string) ([]uint16, error) {
+func fari_DecideCanonicalCostTier_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
+		}
+	}
+	return nil
+}
+
+func fari_DecideCanonicalCostTier_encodeASCII(s string) []uint16 {
+	if len(s) == 0 {
+		return []uint16{}
 	}
 	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
 		ch := s[i]
 		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+			ch = '?'
 		}
 		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
-}
-
-func fari_DecideCanonicalCostTier_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
-	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
+	return out
 }

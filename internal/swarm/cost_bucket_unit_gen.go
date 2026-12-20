@@ -5,7 +5,6 @@ package swarm
 
 import (
 	"errors"
-	"slices"
 	"strings"
 )
 
@@ -23,107 +22,40 @@ func DefaultDecideCostBucketUnitInput() DecideCostBucketUnitInput {
 
 // DecideCostBucketUnit evaluates a Fari 2 program locally.
 func DecideCostBucketUnit(in DecideCostBucketUnitInput) (string, error) {
-	in_prior_1, ie_2 := fari_DecideCostBucketUnit_encodeText(in.Prior)
-	if ie_2 != nil {
-		return "", errors.New("input prior: " + ie_2.Error())
+	if ie_1 := fari_DecideCostBucketUnit_validateText(in.Prior); ie_1 != nil {
+		return "", errors.New("input prior: " + ie_1.Error())
 	}
-	_ = in_prior_1
-	in_bucket_id_3, ie_4 := fari_DecideCostBucketUnit_encodeText(in.BucketId)
-	if ie_4 != nil {
-		return "", errors.New("input bucket_id: " + ie_4.Error())
+	if ie_2 := fari_DecideCostBucketUnit_validateText(in.BucketId); ie_2 != nil {
+		return "", errors.New("input bucket_id: " + ie_2.Error())
 	}
-	_ = in_bucket_id_3
-	mc_5 := in_prior_1
-	_ = mc_5
-	mc_6 := in_bucket_id_3
-	_ = mc_6
-	md_7 := false
-	var l_out_8 []uint16
-	if !md_7 {
-		rm_9 := true
-		if rm_9 {
-			cmp_10 := slices.Equal(mc_5, []uint16{5, 7, 5, 4, 5, 5})
-			rm_9 = cmp_10
-		}
-		if rm_9 {
-			md_7 = true
-			l_out_8 = []uint16{5, 7, 5, 4, 5, 5}
-		}
+	var l_out_3 string
+	if in.Prior == "WTU" {
+		l_out_3 = "WTU"
+	} else if strings.Contains(in.BucketId, "wtu") {
+		l_out_3 = "WTU"
+	} else {
+		l_out_3 = "calls"
 	}
-	if !md_7 {
-		rm_11 := true
-		if rm_11 {
-			sv_13, se_14 := fari_DecideCostBucketUnit_decodeText(mc_6)
-			if se_14 != nil {
-				return "", se_14
-			}
-			st_12 := false
-			for _, sm_15 := range fari_DecideCostBucketUnit_sets_kw_wtu {
-				if strings.Contains(sv_13, sm_15) {
-					st_12 = true
-					break
-				}
-			}
-			rm_11 = st_12
-		}
-		if rm_11 {
-			md_7 = true
-			l_out_8 = []uint16{5, 7, 5, 4, 5, 5}
-		}
-	}
-	if !md_7 {
-		md_7 = true
-		l_out_8 = []uint16{6, 3, 6, 1, 6, 12, 6, 12, 7, 3}
-	}
-	_ = md_7
-	_ = l_out_8
-	w_choice_16 := l_out_8
-	_ = w_choice_16
-	if len(w_choice_16) == 0 {
+	_ = l_out_3
+	if len(l_out_3) == 0 {
 		return "", errors.New("line 17: choice: empty utterance")
 	}
-	if len(w_choice_16) == 0 {
+	w_choice_4 := l_out_3
+	_ = w_choice_4
+	if len(w_choice_4) == 0 {
 		return "", errors.New("line 18: serve requires nonempty payload at /out")
 	}
-	rt_17, re_18 := fari_DecideCostBucketUnit_decodeText(w_choice_16)
-	if re_18 != nil {
-		return "", errors.New("line 18: expected printable ASCII at /out")
-	}
-	return rt_17, nil
+	return w_choice_4, nil
 }
 
-var fari_DecideCostBucketUnit_sets_kw_wtu = []string{"wtu"}
-
-func fari_DecideCostBucketUnit_encodeText(s string) ([]uint16, error) {
+func fari_DecideCostBucketUnit_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
-}
-
-func fari_DecideCostBucketUnit_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
-	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
+	return nil
 }

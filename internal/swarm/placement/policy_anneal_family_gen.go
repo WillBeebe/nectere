@@ -3,10 +3,7 @@
 
 package placement
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type RoutingAnnealInput struct {
 	Requested string
@@ -29,81 +26,32 @@ type RoutingAnnealResult struct {
 
 // RoutingAnneal evaluates a Fari 2 program locally.
 func RoutingAnneal(in RoutingAnnealInput) (RoutingAnnealResult, error) {
-	in_requested_1, ie_2 := fari_RoutingAnneal_encodeText(in.Requested)
-	if ie_2 != nil {
-		return RoutingAnnealResult{}, errors.New("input requested: " + ie_2.Error())
+	if ie_1 := fari_RoutingAnneal_validateText(in.Requested); ie_1 != nil {
+		return RoutingAnnealResult{}, errors.New("input requested: " + ie_1.Error())
 	}
-	_ = in_requested_1
-	var last []uint16
 	var fariRuling, fariRulingVal, fariRulingReason string
-	mc_3 := in_requested_1
-	_ = mc_3
-	md_4 := false
-	if !md_4 {
-		rm_5 := true
-		if rm_5 {
-			sv_7, se_8 := fari_RoutingAnneal_decodeText(mc_3)
-			if se_8 != nil {
-				return RoutingAnnealResult{}, se_8
-			}
-			_, st_6 := fari_RoutingAnneal_setm_annealing_off[sv_7]
-			rm_5 = st_6
+	if fari_RoutingAnneal_has_annealing_off(in.Requested) {
+		if fariRuling != "" {
+			return RoutingAnnealResult{}, errors.New("duplicate ruling")
 		}
-		if rm_5 {
-			md_4 = true
-			if fariRuling != "" {
-				return RoutingAnnealResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "off", ""
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "off", ""
+	} else if fari_RoutingAnneal_has_annealing_balanced(in.Requested) {
+		if fariRuling != "" {
+			return RoutingAnnealResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_4 {
-		rm_9 := true
-		if rm_9 {
-			sv_11, se_12 := fari_RoutingAnneal_decodeText(mc_3)
-			if se_12 != nil {
-				return RoutingAnnealResult{}, se_12
-			}
-			_, st_10 := fari_RoutingAnneal_setm_annealing_balanced[sv_11]
-			rm_9 = st_10
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "balanced", ""
+	} else if fari_RoutingAnneal_has_annealing_aggressive(in.Requested) {
+		if fariRuling != "" {
+			return RoutingAnnealResult{}, errors.New("duplicate ruling")
 		}
-		if rm_9 {
-			md_4 = true
-			if fariRuling != "" {
-				return RoutingAnnealResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "balanced", ""
-		}
-	}
-	if !md_4 {
-		rm_13 := true
-		if rm_13 {
-			sv_15, se_16 := fari_RoutingAnneal_decodeText(mc_3)
-			if se_16 != nil {
-				return RoutingAnnealResult{}, se_16
-			}
-			_, st_14 := fari_RoutingAnneal_setm_annealing_aggressive[sv_15]
-			rm_13 = st_14
-		}
-		if rm_13 {
-			md_4 = true
-			if fariRuling != "" {
-				return RoutingAnnealResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "aggressive", ""
-		}
-	}
-	if !md_4 {
-		md_4 = true
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "aggressive", ""
+	} else {
 		if fariRuling != "" {
 			return RoutingAnnealResult{}, errors.New("duplicate ruling")
 		}
 		fariRuling, fariRulingVal, fariRulingReason = "grant", "", ""
 	}
-	_ = md_4
-	result := RoutingAnnealResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return RoutingAnnealResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
@@ -132,46 +80,23 @@ type RoutingLiteCascadeResult struct {
 
 // RoutingLiteCascade evaluates a Fari 2 program locally.
 func RoutingLiteCascade(in RoutingLiteCascadeInput) (RoutingLiteCascadeResult, error) {
-	in_query_1, ie_2 := fari_RoutingAnneal_encodeText(in.Query)
-	if ie_2 != nil {
+	if ie_2 := fari_RoutingAnneal_validateText(in.Query); ie_2 != nil {
 		return RoutingLiteCascadeResult{}, errors.New("input query: " + ie_2.Error())
 	}
-	_ = in_query_1
-	var last []uint16
 	var fariRuling, fariRulingReason string
 	var fariRulingVal bool
-	mc_3 := in_query_1
-	_ = mc_3
-	md_4 := false
-	if !md_4 {
-		rm_5 := true
-		if rm_5 {
-			sv_7, se_8 := fari_RoutingAnneal_decodeText(mc_3)
-			if se_8 != nil {
-				return RoutingLiteCascadeResult{}, se_8
-			}
-			_, st_6 := fari_RoutingAnneal_setm_lite_cascade_queries[sv_7]
-			rm_5 = st_6
+	if fari_RoutingAnneal_has_lite_cascade_queries(in.Query) {
+		if fariRuling != "" {
+			return RoutingLiteCascadeResult{}, errors.New("duplicate ruling")
 		}
-		if rm_5 {
-			md_4 = true
-			if fariRuling != "" {
-				return RoutingLiteCascadeResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
-		}
-	}
-	if !md_4 {
-		md_4 = true
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+	} else {
 		if fariRuling != "" {
 			return RoutingLiteCascadeResult{}, errors.New("duplicate ruling")
 		}
 		fariRuling, fariRulingVal, fariRulingReason = "grant", false, ""
 	}
-	_ = md_4
-	result := RoutingLiteCascadeResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return RoutingLiteCascadeResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
@@ -206,99 +131,33 @@ type RoutingStrictPinResult struct {
 
 // RoutingStrictPin evaluates a Fari 2 program locally.
 func RoutingStrictPin(in RoutingStrictPinInput) (RoutingStrictPinResult, error) {
-	in_query_1, ie_2 := fari_RoutingAnneal_encodeText(in.Query)
-	if ie_2 != nil {
-		return RoutingStrictPinResult{}, errors.New("input query: " + ie_2.Error())
+	if ie_3 := fari_RoutingAnneal_validateText(in.Query); ie_3 != nil {
+		return RoutingStrictPinResult{}, errors.New("input query: " + ie_3.Error())
 	}
-	_ = in_query_1
-	in_is_auto_3 := []uint16{0}
-	if in.IsAuto {
-		in_is_auto_3 = []uint16{1}
-	}
-	_ = in_is_auto_3
-	in_strict_requested_4 := []uint16{0}
-	if in.StrictRequested {
-		in_strict_requested_4 = []uint16{1}
-	}
-	_ = in_strict_requested_4
-	in_allow_spillover_5 := []uint16{0}
-	if in.AllowSpillover {
-		in_allow_spillover_5 = []uint16{1}
-	}
-	_ = in_allow_spillover_5
-	var last []uint16
 	var fariRuling, fariRulingReason string
 	var fariRulingVal bool
-	mc_6 := in_query_1
-	_ = mc_6
-	mc_7 := in_is_auto_3
-	_ = mc_7
-	mc_8 := in_strict_requested_4
-	_ = mc_8
-	mc_9 := in_allow_spillover_5
-	_ = mc_9
-	md_10 := false
-	if !md_10 {
-		rm_11 := true
-		if rm_11 {
-			cmp_12 := slices.Equal(mc_7, []uint16{1})
-			rm_11 = cmp_12
+	if in.IsAuto == true {
+		if fariRuling != "" {
+			return RoutingStrictPinResult{}, errors.New("duplicate ruling")
 		}
-		if rm_11 {
-			md_10 = true
-			if fariRuling != "" {
-				return RoutingStrictPinResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", false, ""
+		fariRuling, fariRulingVal, fariRulingReason = "grant", false, ""
+	} else if in.AllowSpillover == true {
+		if fariRuling != "" {
+			return RoutingStrictPinResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_10 {
-		rm_13 := true
-		if rm_13 {
-			cmp_14 := slices.Equal(mc_9, []uint16{1})
-			rm_13 = cmp_14
+		fariRuling, fariRulingVal, fariRulingReason = "grant", false, ""
+	} else if fari_RoutingAnneal_has_lite_cascade_queries(in.Query) && in.StrictRequested == false {
+		if fariRuling != "" {
+			return RoutingStrictPinResult{}, errors.New("duplicate ruling")
 		}
-		if rm_13 {
-			md_10 = true
-			if fariRuling != "" {
-				return RoutingStrictPinResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", false, ""
-		}
-	}
-	if !md_10 {
-		rm_15 := true
-		if rm_15 {
-			sv_17, se_18 := fari_RoutingAnneal_decodeText(mc_6)
-			if se_18 != nil {
-				return RoutingStrictPinResult{}, se_18
-			}
-			_, st_16 := fari_RoutingAnneal_setm_lite_cascade_queries[sv_17]
-			rm_15 = st_16
-		}
-		if rm_15 {
-			cmp_19 := slices.Equal(mc_8, []uint16{0})
-			rm_15 = cmp_19
-		}
-		if rm_15 {
-			md_10 = true
-			if fariRuling != "" {
-				return RoutingStrictPinResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", false, ""
-		}
-	}
-	if !md_10 {
-		md_10 = true
+		fariRuling, fariRulingVal, fariRulingReason = "grant", false, ""
+	} else {
 		if fariRuling != "" {
 			return RoutingStrictPinResult{}, errors.New("duplicate ruling")
 		}
 		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
 	}
-	_ = md_10
-	result := RoutingStrictPinResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return RoutingStrictPinResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
@@ -327,99 +186,37 @@ type RoutingCrossFamilyResult struct {
 
 // RoutingCrossFamily evaluates a Fari 2 program locally.
 func RoutingCrossFamily(in RoutingCrossFamilyInput) (RoutingCrossFamilyResult, error) {
-	in_family_1, ie_2 := fari_RoutingAnneal_encodeText(in.Family)
-	if ie_2 != nil {
-		return RoutingCrossFamilyResult{}, errors.New("input family: " + ie_2.Error())
+	if ie_4 := fari_RoutingAnneal_validateText(in.Family); ie_4 != nil {
+		return RoutingCrossFamilyResult{}, errors.New("input family: " + ie_4.Error())
 	}
-	_ = in_family_1
-	var last []uint16
 	var fariRuling, fariRulingVal, fariRulingReason string
-	mc_3 := in_family_1
-	_ = mc_3
-	md_4 := false
-	if !md_4 {
-		rm_5 := true
-		if rm_5 {
-			sv_7, se_8 := fari_RoutingAnneal_decodeText(mc_3)
-			if se_8 != nil {
-				return RoutingCrossFamilyResult{}, se_8
-			}
-			_, st_6 := fari_RoutingAnneal_setm_family_google[sv_7]
-			rm_5 = st_6
+	if fari_RoutingAnneal_has_family_google(in.Family) {
+		if fariRuling != "" {
+			return RoutingCrossFamilyResult{}, errors.New("duplicate ruling")
 		}
-		if rm_5 {
-			md_4 = true
-			if fariRuling != "" {
-				return RoutingCrossFamilyResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "google", ""
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "google", ""
+	} else if fari_RoutingAnneal_has_family_anthropic(in.Family) {
+		if fariRuling != "" {
+			return RoutingCrossFamilyResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_4 {
-		rm_9 := true
-		if rm_9 {
-			sv_11, se_12 := fari_RoutingAnneal_decodeText(mc_3)
-			if se_12 != nil {
-				return RoutingCrossFamilyResult{}, se_12
-			}
-			_, st_10 := fari_RoutingAnneal_setm_family_anthropic[sv_11]
-			rm_9 = st_10
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "anthropic", ""
+	} else if fari_RoutingAnneal_has_family_xai(in.Family) {
+		if fariRuling != "" {
+			return RoutingCrossFamilyResult{}, errors.New("duplicate ruling")
 		}
-		if rm_9 {
-			md_4 = true
-			if fariRuling != "" {
-				return RoutingCrossFamilyResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "anthropic", ""
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "xai", ""
+	} else if fari_RoutingAnneal_has_family_openai(in.Family) {
+		if fariRuling != "" {
+			return RoutingCrossFamilyResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_4 {
-		rm_13 := true
-		if rm_13 {
-			sv_15, se_16 := fari_RoutingAnneal_decodeText(mc_3)
-			if se_16 != nil {
-				return RoutingCrossFamilyResult{}, se_16
-			}
-			_, st_14 := fari_RoutingAnneal_setm_family_xai[sv_15]
-			rm_13 = st_14
-		}
-		if rm_13 {
-			md_4 = true
-			if fariRuling != "" {
-				return RoutingCrossFamilyResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "xai", ""
-		}
-	}
-	if !md_4 {
-		rm_17 := true
-		if rm_17 {
-			sv_19, se_20 := fari_RoutingAnneal_decodeText(mc_3)
-			if se_20 != nil {
-				return RoutingCrossFamilyResult{}, se_20
-			}
-			_, st_18 := fari_RoutingAnneal_setm_family_openai[sv_19]
-			rm_17 = st_18
-		}
-		if rm_17 {
-			md_4 = true
-			if fariRuling != "" {
-				return RoutingCrossFamilyResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "openai", ""
-		}
-	}
-	if !md_4 {
-		md_4 = true
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "openai", ""
+	} else {
 		if fariRuling != "" {
 			return RoutingCrossFamilyResult{}, errors.New("duplicate ruling")
 		}
 		fariRuling, fariRulingVal, fariRulingReason = "grant", "", ""
 	}
-	_ = md_4
-	result := RoutingCrossFamilyResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return RoutingCrossFamilyResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
@@ -448,99 +245,37 @@ type RoutingCrossFamilyOppositeResult struct {
 
 // RoutingCrossFamilyOpposite evaluates a Fari 2 program locally.
 func RoutingCrossFamilyOpposite(in RoutingCrossFamilyOppositeInput) (RoutingCrossFamilyOppositeResult, error) {
-	in_family_1, ie_2 := fari_RoutingAnneal_encodeText(in.Family)
-	if ie_2 != nil {
-		return RoutingCrossFamilyOppositeResult{}, errors.New("input family: " + ie_2.Error())
+	if ie_5 := fari_RoutingAnneal_validateText(in.Family); ie_5 != nil {
+		return RoutingCrossFamilyOppositeResult{}, errors.New("input family: " + ie_5.Error())
 	}
-	_ = in_family_1
-	var last []uint16
 	var fariRuling, fariRulingVal, fariRulingReason string
-	mc_3 := in_family_1
-	_ = mc_3
-	md_4 := false
-	if !md_4 {
-		rm_5 := true
-		if rm_5 {
-			sv_7, se_8 := fari_RoutingAnneal_decodeText(mc_3)
-			if se_8 != nil {
-				return RoutingCrossFamilyOppositeResult{}, se_8
-			}
-			_, st_6 := fari_RoutingAnneal_setm_family_google[sv_7]
-			rm_5 = st_6
+	if fari_RoutingAnneal_has_family_google(in.Family) {
+		if fariRuling != "" {
+			return RoutingCrossFamilyOppositeResult{}, errors.New("duplicate ruling")
 		}
-		if rm_5 {
-			md_4 = true
-			if fariRuling != "" {
-				return RoutingCrossFamilyOppositeResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "anthropic", ""
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "anthropic", ""
+	} else if fari_RoutingAnneal_has_family_anthropic(in.Family) {
+		if fariRuling != "" {
+			return RoutingCrossFamilyOppositeResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_4 {
-		rm_9 := true
-		if rm_9 {
-			sv_11, se_12 := fari_RoutingAnneal_decodeText(mc_3)
-			if se_12 != nil {
-				return RoutingCrossFamilyOppositeResult{}, se_12
-			}
-			_, st_10 := fari_RoutingAnneal_setm_family_anthropic[sv_11]
-			rm_9 = st_10
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "google", ""
+	} else if fari_RoutingAnneal_has_family_xai(in.Family) {
+		if fariRuling != "" {
+			return RoutingCrossFamilyOppositeResult{}, errors.New("duplicate ruling")
 		}
-		if rm_9 {
-			md_4 = true
-			if fariRuling != "" {
-				return RoutingCrossFamilyOppositeResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "google", ""
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "google", ""
+	} else if fari_RoutingAnneal_has_family_openai(in.Family) {
+		if fariRuling != "" {
+			return RoutingCrossFamilyOppositeResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_4 {
-		rm_13 := true
-		if rm_13 {
-			sv_15, se_16 := fari_RoutingAnneal_decodeText(mc_3)
-			if se_16 != nil {
-				return RoutingCrossFamilyOppositeResult{}, se_16
-			}
-			_, st_14 := fari_RoutingAnneal_setm_family_xai[sv_15]
-			rm_13 = st_14
-		}
-		if rm_13 {
-			md_4 = true
-			if fariRuling != "" {
-				return RoutingCrossFamilyOppositeResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "google", ""
-		}
-	}
-	if !md_4 {
-		rm_17 := true
-		if rm_17 {
-			sv_19, se_20 := fari_RoutingAnneal_decodeText(mc_3)
-			if se_20 != nil {
-				return RoutingCrossFamilyOppositeResult{}, se_20
-			}
-			_, st_18 := fari_RoutingAnneal_setm_family_openai[sv_19]
-			rm_17 = st_18
-		}
-		if rm_17 {
-			md_4 = true
-			if fariRuling != "" {
-				return RoutingCrossFamilyOppositeResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "google", ""
-		}
-	}
-	if !md_4 {
-		md_4 = true
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "google", ""
+	} else {
 		if fariRuling != "" {
 			return RoutingCrossFamilyOppositeResult{}, errors.New("duplicate ruling")
 		}
 		fariRuling, fariRulingVal, fariRulingReason = "grant", "", ""
 	}
-	_ = md_4
-	result := RoutingCrossFamilyOppositeResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return RoutingCrossFamilyOppositeResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
@@ -548,52 +283,78 @@ func (RoutingCrossFamilyOppositeResult) SourceSHA256() string {
 	return "eb3f07f6394ab828837240faa9f95d99b6b1dbdb186e8fe727c6222377b4c9cf"
 }
 
-var fari_RoutingAnneal_setm_annealing_off = map[string]struct{}{"off": {}, "disabled": {}, "none": {}, "false": {}, "0": {}}
-
-var fari_RoutingAnneal_setm_annealing_balanced = map[string]struct{}{"balanced": {}, "default": {}, "normal": {}, "standard": {}}
-
-var fari_RoutingAnneal_setm_annealing_aggressive = map[string]struct{}{"aggressive": {}, "fast": {}}
-
-var fari_RoutingAnneal_setm_lite_cascade_queries = map[string]struct{}{"flash-lite": {}, "flash-lite-highest": {}, "flash-lite-high": {}, "lite": {}}
-
-var fari_RoutingAnneal_setm_family_google = map[string]struct{}{"google": {}, "gemini": {}}
-
-var fari_RoutingAnneal_setm_family_anthropic = map[string]struct{}{"anthropic": {}, "claude": {}}
-
-var fari_RoutingAnneal_setm_family_xai = map[string]struct{}{"xai": {}, "grok": {}}
-
-var fari_RoutingAnneal_setm_family_openai = map[string]struct{}{"openai": {}, "gpt": {}, "codex": {}}
-
-func fari_RoutingAnneal_encodeText(s string) ([]uint16, error) {
-	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+func fari_RoutingAnneal_has_annealing_off(s string) bool {
+	switch s {
+	case "off", "disabled", "none", "false", "0":
+		return true
 	}
-	out := make([]uint16, 0, 2*len(s))
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
-		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
-	}
-	return out, nil
+	return false
 }
 
-func fari_RoutingAnneal_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
+func fari_RoutingAnneal_has_annealing_balanced(s string) bool {
+	switch s {
+	case "balanced", "default", "normal", "standard":
+		return true
 	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
+	return false
+}
+
+func fari_RoutingAnneal_has_annealing_aggressive(s string) bool {
+	switch s {
+	case "aggressive", "fast":
+		return true
 	}
-	return string(b), nil
+	return false
+}
+
+func fari_RoutingAnneal_has_lite_cascade_queries(s string) bool {
+	switch s {
+	case "flash-lite", "flash-lite-highest", "flash-lite-high", "lite":
+		return true
+	}
+	return false
+}
+
+func fari_RoutingAnneal_has_family_google(s string) bool {
+	switch s {
+	case "google", "gemini":
+		return true
+	}
+	return false
+}
+
+func fari_RoutingAnneal_has_family_anthropic(s string) bool {
+	switch s {
+	case "anthropic", "claude":
+		return true
+	}
+	return false
+}
+
+func fari_RoutingAnneal_has_family_xai(s string) bool {
+	switch s {
+	case "xai", "grok":
+		return true
+	}
+	return false
+}
+
+func fari_RoutingAnneal_has_family_openai(s string) bool {
+	switch s {
+	case "openai", "gpt", "codex":
+		return true
+	}
+	return false
+}
+
+func fari_RoutingAnneal_validateText(s string) error {
+	if len(s) > 65536 {
+		return errors.New("string input exceeds 65536 ASCII bytes")
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
+		}
+	}
+	return nil
 }

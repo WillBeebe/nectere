@@ -3,10 +3,7 @@
 
 package decisions
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type DecideUpstreamModeLabelInput struct {
 	IsDirectHttp []uint16
@@ -22,68 +19,34 @@ func DefaultDecideUpstreamModeLabelInput() DecideUpstreamModeLabelInput {
 func DecideUpstreamModeLabel(in DecideUpstreamModeLabelInput) (string, error) {
 	in_is_direct_http_1 := in.IsDirectHttp
 	if in_is_direct_http_1 == nil {
-		in_is_direct_http_1 = []uint16{0}
-	}
-	if len(in_is_direct_http_1) > 4096 {
-		return "", errors.New("input is_direct_http exceeds 4096 symbols")
-	}
-	for _, sym_2 := range in_is_direct_http_1 {
-		if sym_2 > 15 {
-			return "", errors.New("input is_direct_http symbol outside 00-15")
+		in_is_direct_http_1 = fari_DecideUpstreamModeLabel_def_0
+	} else {
+		if len(in_is_direct_http_1) > 4096 {
+			return "", errors.New("input is_direct_http exceeds 4096 symbols")
+		}
+		for _, sym_2 := range in_is_direct_http_1 {
+			if sym_2 > 15 {
+				return "", errors.New("input is_direct_http symbol outside 00-15")
+			}
 		}
 	}
 	_ = in_is_direct_http_1
-	mc_3 := in_is_direct_http_1
-	_ = mc_3
-	md_4 := false
-	var l_mode_label_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			cmp_7 := slices.Equal(mc_3, []uint16{1})
-			rm_6 = cmp_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_mode_label_5 = []uint16{6, 4, 6, 9, 7, 2, 6, 5, 6, 3, 7, 4, 5, 15, 6, 8, 7, 4, 7, 4, 7, 0}
-		}
+	var l_mode_label_3 string
+	if len(in_is_direct_http_1) == 1 && in_is_direct_http_1[0] == 1 {
+		l_mode_label_3 = "direct_http"
+	} else {
+		l_mode_label_3 = "comlink_v3"
 	}
-	if !md_4 {
-		md_4 = true
-		l_mode_label_5 = []uint16{6, 3, 6, 15, 6, 13, 6, 12, 6, 9, 6, 14, 6, 11, 5, 15, 7, 6, 3, 3}
-	}
-	_ = md_4
-	_ = l_mode_label_5
-	w_out_8 := l_mode_label_5
-	_ = w_out_8
-	if len(w_out_8) == 0 {
+	_ = l_mode_label_3
+	if len(l_mode_label_3) == 0 {
 		return "", errors.New("line 11: out: empty utterance")
 	}
-	if len(w_out_8) == 0 {
+	w_out_4 := l_mode_label_3
+	_ = w_out_4
+	if len(w_out_4) == 0 {
 		return "", errors.New("line 12: serve requires nonempty payload at /result")
 	}
-	rt_9, re_10 := fari_DecideUpstreamModeLabel_decodeText(w_out_8)
-	if re_10 != nil {
-		return "", errors.New("line 12: expected printable ASCII at /result")
-	}
-	return rt_9, nil
+	return w_out_4, nil
 }
 
-func fari_DecideUpstreamModeLabel_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
-	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
-}
+var fari_DecideUpstreamModeLabel_def_0 = []uint16{0}

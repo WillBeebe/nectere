@@ -3,10 +3,7 @@
 
 package v3
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type DecidePaillierPoolSizeInput struct {
 	Size uint64
@@ -20,179 +17,36 @@ func DefaultDecidePaillierPoolSizeInput() DecidePaillierPoolSizeInput {
 
 // DecidePaillierPoolSize evaluates a Fari 2 program locally.
 func DecidePaillierPoolSize(in DecidePaillierPoolSizeInput) (string, error) {
-	in_size_1 := fari_DecidePaillierPoolSize_encodeUint64(in.Size)
-	_ = in_size_1
-	mc_2 := in_size_1
-	_ = mc_2
-	md_3 := false
-	var l_clamped_4 []uint16
-	if !md_3 {
-		rm_5 := true
-		if rm_5 {
-			nu_7, ne_8 := fari_DecidePaillierPoolSize_decodeUint64(mc_2)
-			if ne_8 != nil {
-				return "", ne_8
-			}
-			cmp_6 := nu_7 < uint64(1)
-			rm_5 = cmp_6
-		}
-		if rm_5 {
-			md_3 = true
-			l_clamped_4 = []uint16{3, 1}
-		}
+	var l_clamped_1 string
+	if in.Size < uint64(1) {
+		l_clamped_1 = "1"
+	} else if in.Size == uint64(1) {
+		l_clamped_1 = "1"
+	} else if in.Size == uint64(2) {
+		l_clamped_1 = "2"
+	} else if in.Size == uint64(3) {
+		l_clamped_1 = "3"
+	} else if in.Size == uint64(4) {
+		l_clamped_1 = "4"
+	} else if in.Size == uint64(5) {
+		l_clamped_1 = "5"
+	} else if in.Size == uint64(6) {
+		l_clamped_1 = "6"
+	} else if in.Size == uint64(7) {
+		l_clamped_1 = "7"
+	} else if in.Size == uint64(8) {
+		l_clamped_1 = "8"
+	} else {
+		l_clamped_1 = "8"
 	}
-	if !md_3 {
-		rm_9 := true
-		if rm_9 {
-			cmp_10 := slices.Equal(mc_2, []uint16{1})
-			rm_9 = cmp_10
-		}
-		if rm_9 {
-			md_3 = true
-			l_clamped_4 = []uint16{3, 1}
-		}
-	}
-	if !md_3 {
-		rm_11 := true
-		if rm_11 {
-			cmp_12 := slices.Equal(mc_2, []uint16{2})
-			rm_11 = cmp_12
-		}
-		if rm_11 {
-			md_3 = true
-			l_clamped_4 = []uint16{3, 2}
-		}
-	}
-	if !md_3 {
-		rm_13 := true
-		if rm_13 {
-			cmp_14 := slices.Equal(mc_2, []uint16{3})
-			rm_13 = cmp_14
-		}
-		if rm_13 {
-			md_3 = true
-			l_clamped_4 = []uint16{3, 3}
-		}
-	}
-	if !md_3 {
-		rm_15 := true
-		if rm_15 {
-			cmp_16 := slices.Equal(mc_2, []uint16{4})
-			rm_15 = cmp_16
-		}
-		if rm_15 {
-			md_3 = true
-			l_clamped_4 = []uint16{3, 4}
-		}
-	}
-	if !md_3 {
-		rm_17 := true
-		if rm_17 {
-			cmp_18 := slices.Equal(mc_2, []uint16{5})
-			rm_17 = cmp_18
-		}
-		if rm_17 {
-			md_3 = true
-			l_clamped_4 = []uint16{3, 5}
-		}
-	}
-	if !md_3 {
-		rm_19 := true
-		if rm_19 {
-			cmp_20 := slices.Equal(mc_2, []uint16{6})
-			rm_19 = cmp_20
-		}
-		if rm_19 {
-			md_3 = true
-			l_clamped_4 = []uint16{3, 6}
-		}
-	}
-	if !md_3 {
-		rm_21 := true
-		if rm_21 {
-			cmp_22 := slices.Equal(mc_2, []uint16{7})
-			rm_21 = cmp_22
-		}
-		if rm_21 {
-			md_3 = true
-			l_clamped_4 = []uint16{3, 7}
-		}
-	}
-	if !md_3 {
-		rm_23 := true
-		if rm_23 {
-			cmp_24 := slices.Equal(mc_2, []uint16{8})
-			rm_23 = cmp_24
-		}
-		if rm_23 {
-			md_3 = true
-			l_clamped_4 = []uint16{3, 8}
-		}
-	}
-	if !md_3 {
-		md_3 = true
-		l_clamped_4 = []uint16{3, 8}
-	}
-	_ = md_3
-	_ = l_clamped_4
-	w_choice_25 := l_clamped_4
-	_ = w_choice_25
-	if len(w_choice_25) == 0 {
+	_ = l_clamped_1
+	if len(l_clamped_1) == 0 {
 		return "", errors.New("line 20: choice: empty utterance")
 	}
-	if len(w_choice_25) == 0 {
+	w_choice_2 := l_clamped_1
+	_ = w_choice_2
+	if len(w_choice_2) == 0 {
 		return "", errors.New("line 21: serve requires nonempty payload at /size")
 	}
-	rt_26, re_27 := fari_DecidePaillierPoolSize_decodeText(w_choice_25)
-	if re_27 != nil {
-		return "", errors.New("line 21: expected printable ASCII at /size")
-	}
-	return rt_26, nil
-}
-
-func fari_DecidePaillierPoolSize_encodeUint64(n uint64) []uint16 {
-	if n == 0 {
-		return []uint16{0}
-	}
-	var buf [16]uint16
-	i := 16
-	for n > 0 {
-		i--
-		buf[i] = uint16(n & 15)
-		n >>= 4
-	}
-	return append([]uint16(nil), buf[i:]...)
-}
-
-func fari_DecidePaillierPoolSize_decodeUint64(w []uint16) (uint64, error) {
-	if len(w) == 0 || len(w) > 16 || (len(w) > 1 && w[0] == 0) {
-		return 0, errors.New("expected canonical unsigned integer")
-	}
-	var n uint64
-	for _, s := range w {
-		if s > 15 {
-			return 0, errors.New("expected canonical unsigned integer")
-		}
-		n = n<<4 | uint64(s)
-	}
-	return n, nil
-}
-
-func fari_DecidePaillierPoolSize_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
-	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
+	return w_choice_2, nil
 }

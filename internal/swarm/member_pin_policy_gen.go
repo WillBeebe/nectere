@@ -3,10 +3,7 @@
 
 package swarm
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type MemberPinValidateInput struct {
 	StrictFlag bool
@@ -31,37 +28,16 @@ type MemberPinValidateResult struct {
 
 // MemberPinValidate evaluates a Fari 2 program locally.
 func MemberPinValidate(in MemberPinValidateInput) (MemberPinValidateResult, error) {
-	in_strict_flag_1 := []uint16{0}
-	if in.StrictFlag {
-		in_strict_flag_1 = []uint16{1}
-	}
-	_ = in_strict_flag_1
-	in_allow_spill_2 := []uint16{0}
-	if in.AllowSpill {
-		in_allow_spill_2 = []uint16{1}
-	}
-	_ = in_allow_spill_2
-	var last []uint16
 	var fariRuling, fariRulingReason string
 	var fariRulingVal bool
-	and_3 := false
-	{
-		cmp_4 := slices.Equal(in_strict_flag_1, []uint16{1})
-		if cmp_4 {
-			cmp_5 := slices.Equal(in_allow_spill_2, []uint16{1})
-			and_3 = cmp_5
-		}
-	}
-	if and_3 {
+	if in.StrictFlag == true && in.AllowSpill == true {
 		return MemberPinValidateResult{}, errors.New("strict_model_pin and allow_spillover are mutually exclusive")
 	}
 	if fariRuling != "" {
 		return MemberPinValidateResult{}, errors.New("duplicate ruling")
 	}
 	fariRuling, fariRulingVal, fariRulingReason = "grant", true, "The requested flags are compatible."
-	result := MemberPinValidateResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return MemberPinValidateResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
@@ -102,195 +78,55 @@ type MemberPinClassifyResult struct {
 
 // MemberPinClassify evaluates a Fari 2 program locally.
 func MemberPinClassify(in MemberPinClassifyInput) (MemberPinClassifyResult, error) {
-	in_raw_empty_1 := []uint16{0}
-	if in.RawEmpty {
-		in_raw_empty_1 = []uint16{1}
-	}
-	_ = in_raw_empty_1
-	in_auto_request_2 := []uint16{0}
-	if in.AutoRequest {
-		in_auto_request_2 = []uint16{1}
-	}
-	_ = in_auto_request_2
-	in_explicit_flag_3 := []uint16{0}
-	if in.ExplicitFlag {
-		in_explicit_flag_3 = []uint16{1}
-	}
-	_ = in_explicit_flag_3
-	in_strict_flag_4 := []uint16{0}
-	if in.StrictFlag {
-		in_strict_flag_4 = []uint16{1}
-	}
-	_ = in_strict_flag_4
-	in_allow_spill_5 := []uint16{0}
-	if in.AllowSpill {
-		in_allow_spill_5 = []uint16{1}
-	}
-	_ = in_allow_spill_5
-	in_worker_like_6 := []uint16{0}
-	if in.WorkerLike {
-		in_worker_like_6 = []uint16{1}
-	}
-	_ = in_worker_like_6
-	in_verifier_reserve_7 := []uint16{0}
-	if in.VerifierReserve {
-		in_verifier_reserve_7 = []uint16{1}
-	}
-	_ = in_verifier_reserve_7
-	var last []uint16
 	var fariRuling, fariRulingVal, fariRulingReason string
-	and_8 := false
-	{
-		cmp_9 := slices.Equal(in_strict_flag_4, []uint16{1})
-		if cmp_9 {
-			cmp_10 := slices.Equal(in_allow_spill_5, []uint16{1})
-			and_8 = cmp_10
-		}
-	}
-	if and_8 {
+	if in.StrictFlag == true && in.AllowSpill == true {
 		return MemberPinClassifyResult{}, errors.New("strict_model_pin and allow_spillover are mutually exclusive")
 	}
-	mc_11 := in_explicit_flag_3
-	_ = mc_11
-	mc_12 := in_raw_empty_1
-	_ = mc_12
-	mc_13 := in_auto_request_2
-	_ = mc_13
-	md_14 := false
-	var l_pinned_15 []uint16
-	if !md_14 {
-		rm_16 := true
-		if rm_16 {
-			cmp_17 := slices.Equal(mc_11, []uint16{1})
-			rm_16 = cmp_17
-		}
-		if rm_16 {
-			md_14 = true
-			l_pinned_15 = []uint16{1}
-		}
+	var l_pinned_1 bool
+	if in.ExplicitFlag == true {
+		l_pinned_1 = true
+	} else if in.RawEmpty == false && in.AutoRequest == false {
+		l_pinned_1 = true
+	} else {
+		l_pinned_1 = false
 	}
-	if !md_14 {
-		rm_18 := true
-		if rm_18 {
-			cmp_19 := slices.Equal(mc_12, []uint16{0})
-			rm_18 = cmp_19
-		}
-		if rm_18 {
-			cmp_20 := slices.Equal(mc_13, []uint16{0})
-			rm_18 = cmp_20
-		}
-		if rm_18 {
-			md_14 = true
-			l_pinned_15 = []uint16{1}
-		}
-	}
-	if !md_14 {
-		md_14 = true
-		l_pinned_15 = []uint16{0}
-	}
-	_ = md_14
-	_ = l_pinned_15
-	cmp_21 := slices.Equal(l_pinned_15, []uint16{1})
-	if cmp_21 {
-		mc_22 := in_strict_flag_4
-		_ = mc_22
-		mc_23 := in_explicit_flag_3
-		_ = mc_23
-		mc_24 := in_allow_spill_5
-		_ = mc_24
-		mc_25 := in_worker_like_6
-		_ = mc_25
-		mc_26 := in_verifier_reserve_7
-		_ = mc_26
-		md_27 := false
-		if !md_27 {
-			rm_28 := true
-			if rm_28 {
-				cmp_29 := slices.Equal(mc_22, []uint16{1})
-				rm_28 = cmp_29
+	_ = l_pinned_1
+	if l_pinned_1 == true {
+		if in.StrictFlag == true {
+			if fariRuling != "" {
+				return MemberPinClassifyResult{}, errors.New("duplicate ruling")
 			}
-			if rm_28 {
-				md_27 = true
-				if fariRuling != "" {
-					return MemberPinClassifyResult{}, errors.New("duplicate ruling")
-				}
-				fariRuling, fariRulingVal, fariRulingReason = "grant", "force_strict", "A strict pin disables all spawn-time spillover."
+			fariRuling, fariRulingVal, fariRulingReason = "grant", "force_strict", "A strict pin disables all spawn-time spillover."
+		} else if in.ExplicitFlag == true && in.AllowSpill == false {
+			if fariRuling != "" {
+				return MemberPinClassifyResult{}, errors.New("duplicate ruling")
 			}
-		}
-		if !md_27 {
-			rm_30 := true
-			if rm_30 {
-				cmp_31 := slices.Equal(mc_23, []uint16{1})
-				rm_30 = cmp_31
+			fariRuling, fariRulingVal, fariRulingReason = "grant", "implicit_strict", "The explicit pin did not opt into spillover."
+		} else if in.WorkerLike == true && in.VerifierReserve == false {
+			if fariRuling != "" {
+				return MemberPinClassifyResult{}, errors.New("duplicate ruling")
 			}
-			if rm_30 {
-				cmp_32 := slices.Equal(mc_24, []uint16{0})
-				rm_30 = cmp_32
-			}
-			if rm_30 {
-				md_27 = true
-				if fariRuling != "" {
-					return MemberPinClassifyResult{}, errors.New("duplicate ruling")
-				}
-				fariRuling, fariRulingVal, fariRulingReason = "grant", "implicit_strict", "The explicit pin did not opt into spillover."
-			}
-		}
-		if !md_27 {
-			rm_33 := true
-			if rm_33 {
-				cmp_34 := slices.Equal(mc_25, []uint16{1})
-				rm_33 = cmp_34
-			}
-			if rm_33 {
-				cmp_35 := slices.Equal(mc_26, []uint16{0})
-				rm_33 = cmp_35
-			}
-			if rm_33 {
-				md_27 = true
-				if fariRuling != "" {
-					return MemberPinClassifyResult{}, errors.New("duplicate ruling")
-				}
-				fariRuling, fariRulingVal, fariRulingReason = "grant", "soft_worker", "Workers outside the verifier reserve can use a soft pin."
-			}
-		}
-		if !md_27 {
-			md_27 = true
+			fariRuling, fariRulingVal, fariRulingReason = "grant", "soft_worker", "Workers outside the verifier reserve can use a soft pin."
+		} else {
 			if fariRuling != "" {
 				return MemberPinClassifyResult{}, errors.New("duplicate ruling")
 			}
 			fariRuling, fariRulingVal, fariRulingReason = "grant", "concrete", "Keep the requested model without a strict or soft worker pin."
 		}
-		_ = md_27
 	} else {
-		mc_36 := in_auto_request_2
-		_ = mc_36
-		md_37 := false
-		if !md_37 {
-			rm_38 := true
-			if rm_38 {
-				cmp_39 := slices.Equal(mc_36, []uint16{1})
-				rm_38 = cmp_39
+		if in.AutoRequest == true {
+			if fariRuling != "" {
+				return MemberPinClassifyResult{}, errors.New("duplicate ruling")
 			}
-			if rm_38 {
-				md_37 = true
-				if fariRuling != "" {
-					return MemberPinClassifyResult{}, errors.New("duplicate ruling")
-				}
-				fariRuling, fariRulingVal, fariRulingReason = "grant", "automatic", "Automatic selection leaves the model unpinned."
-			}
-		}
-		if !md_37 {
-			md_37 = true
+			fariRuling, fariRulingVal, fariRulingReason = "grant", "automatic", "Automatic selection leaves the model unpinned."
+		} else {
 			if fariRuling != "" {
 				return MemberPinClassifyResult{}, errors.New("duplicate ruling")
 			}
 			fariRuling, fariRulingVal, fariRulingReason = "grant", "unset", "No model or explicit pin was requested."
 		}
-		_ = md_37
 	}
-	result := MemberPinClassifyResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return MemberPinClassifyResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
@@ -323,74 +159,25 @@ type MemberPinPersistedResult struct {
 
 // MemberPinPersisted evaluates a Fari 2 program locally.
 func MemberPinPersisted(in MemberPinPersistedInput) (MemberPinPersistedResult, error) {
-	in_allow_spill_1 := []uint16{0}
-	if in.AllowSpill {
-		in_allow_spill_1 = []uint16{1}
-	}
-	_ = in_allow_spill_1
-	in_soft_worker_pin_2 := []uint16{0}
-	if in.SoftWorkerPin {
-		in_soft_worker_pin_2 = []uint16{1}
-	}
-	_ = in_soft_worker_pin_2
-	in_codex_catalog_3 := []uint16{0}
-	if in.CodexCatalog {
-		in_codex_catalog_3 = []uint16{1}
-	}
-	_ = in_codex_catalog_3
-	var last []uint16
 	var fariRuling, fariRulingReason string
 	var fariRulingVal bool
-	mc_4 := in_allow_spill_1
-	_ = mc_4
-	mc_5 := in_soft_worker_pin_2
-	_ = mc_5
-	mc_6 := in_codex_catalog_3
-	_ = mc_6
-	md_7 := false
-	if !md_7 {
-		rm_8 := true
-		if rm_8 {
-			cmp_9 := slices.Equal(mc_4, []uint16{1})
-			rm_8 = cmp_9
+	if in.AllowSpill == true {
+		if fariRuling != "" {
+			return MemberPinPersistedResult{}, errors.New("duplicate ruling")
 		}
-		if rm_8 {
-			md_7 = true
-			if fariRuling != "" {
-				return MemberPinPersistedResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, "Spillover was requested."
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, "Spillover was requested."
+	} else if in.SoftWorkerPin == true && in.CodexCatalog == false {
+		if fariRuling != "" {
+			return MemberPinPersistedResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_7 {
-		rm_10 := true
-		if rm_10 {
-			cmp_11 := slices.Equal(mc_5, []uint16{1})
-			rm_10 = cmp_11
-		}
-		if rm_10 {
-			cmp_12 := slices.Equal(mc_6, []uint16{0})
-			rm_10 = cmp_12
-		}
-		if rm_10 {
-			md_7 = true
-			if fariRuling != "" {
-				return MemberPinPersistedResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, "This catalog permits spillover for soft worker pins."
-		}
-	}
-	if !md_7 {
-		md_7 = true
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, "This catalog permits spillover for soft worker pins."
+	} else {
 		if fariRuling != "" {
 			return MemberPinPersistedResult{}, errors.New("duplicate ruling")
 		}
 		fariRuling, fariRulingVal, fariRulingReason = "grant", false, "Keep the member on its selected model."
 	}
-	_ = md_7
-	result := MemberPinPersistedResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return MemberPinPersistedResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
@@ -445,347 +232,83 @@ type MemberPinSpawnSpilloverResult struct {
 
 // MemberPinSpawnSpillover evaluates a Fari 2 program locally.
 func MemberPinSpawnSpillover(in MemberPinSpawnSpilloverInput) (MemberPinSpawnSpilloverResult, error) {
-	in_force_strict_1 := []uint16{0}
-	if in.ForceStrict {
-		in_force_strict_1 = []uint16{1}
-	}
-	_ = in_force_strict_1
-	in_allow_spill_2 := []uint16{0}
-	if in.AllowSpill {
-		in_allow_spill_2 = []uint16{1}
-	}
-	_ = in_allow_spill_2
-	in_was_empty_3 := []uint16{0}
-	if in.WasEmpty {
-		in_was_empty_3 = []uint16{1}
-	}
-	_ = in_was_empty_3
-	in_explicit_pin_4 := []uint16{0}
-	if in.ExplicitPin {
-		in_explicit_pin_4 = []uint16{1}
-	}
-	_ = in_explicit_pin_4
-	in_soft_worker_pin_5 := []uint16{0}
-	if in.SoftWorkerPin {
-		in_soft_worker_pin_5 = []uint16{1}
-	}
-	_ = in_soft_worker_pin_5
-	in_requested_pin_6 := []uint16{0}
-	if in.RequestedPin {
-		in_requested_pin_6 = []uint16{1}
-	}
-	_ = in_requested_pin_6
-	in_automatic_7 := []uint16{0}
-	if in.Automatic {
-		in_automatic_7 = []uint16{1}
-	}
-	_ = in_automatic_7
-	in_lite_cascade_8 := []uint16{0}
-	if in.LiteCascade {
-		in_lite_cascade_8 = []uint16{1}
-	}
-	_ = in_lite_cascade_8
-	in_verifier_reserve_9 := []uint16{0}
-	if in.VerifierReserve {
-		in_verifier_reserve_9 = []uint16{1}
-	}
-	_ = in_verifier_reserve_9
-	in_anthropic_10 := []uint16{0}
-	if in.Anthropic {
-		in_anthropic_10 = []uint16{1}
-	}
-	_ = in_anthropic_10
-	in_flash_trust_11 := []uint16{0}
-	if in.FlashTrust {
-		in_flash_trust_11 = []uint16{1}
-	}
-	_ = in_flash_trust_11
-	in_anthropic_exhausted_12 := []uint16{0}
-	if in.AnthropicExhausted {
-		in_anthropic_exhausted_12 = []uint16{1}
-	}
-	_ = in_anthropic_exhausted_12
-	in_strict_cross_family_13 := []uint16{0}
-	if in.StrictCrossFamily {
-		in_strict_cross_family_13 = []uint16{1}
-	}
-	_ = in_strict_cross_family_13
-	in_codex_catalog_14 := []uint16{0}
-	if in.CodexCatalog {
-		in_codex_catalog_14 = []uint16{1}
-	}
-	_ = in_codex_catalog_14
-	var last []uint16
 	var fariRuling, fariRulingReason string
 	var fariRulingVal bool
-	mc_15 := in_requested_pin_6
-	_ = mc_15
-	mc_16 := in_was_empty_3
-	_ = mc_16
-	mc_17 := in_lite_cascade_8
-	_ = mc_17
-	md_18 := false
-	var l_default_cascade_19 []uint16
-	if !md_18 {
-		rm_20 := true
-		if rm_20 {
-			cmp_21 := slices.Equal(mc_15, []uint16{0})
-			rm_20 = cmp_21
-		}
-		if rm_20 {
-			cmp_22 := slices.Equal(mc_16, []uint16{1})
-			rm_20 = cmp_22
-		}
-		if rm_20 {
-			md_18 = true
-			l_default_cascade_19 = []uint16{1}
-		}
+	var l_default_cascade_2 bool
+	if in.RequestedPin == false && in.WasEmpty == true {
+		l_default_cascade_2 = true
+	} else if in.RequestedPin == false && in.LiteCascade == true {
+		l_default_cascade_2 = true
+	} else {
+		l_default_cascade_2 = false
 	}
-	if !md_18 {
-		rm_23 := true
-		if rm_23 {
-			cmp_24 := slices.Equal(mc_15, []uint16{0})
-			rm_23 = cmp_24
-		}
-		if rm_23 {
-			cmp_25 := slices.Equal(mc_17, []uint16{1})
-			rm_23 = cmp_25
-		}
-		if rm_23 {
-			md_18 = true
-			l_default_cascade_19 = []uint16{1}
-		}
+	_ = l_default_cascade_2
+	var l_reserve_cascade_3 bool
+	if in.VerifierReserve == true && in.ExplicitPin == false {
+		l_reserve_cascade_3 = true
+	} else if in.VerifierReserve == true && in.Anthropic == true {
+		l_reserve_cascade_3 = true
+	} else {
+		l_reserve_cascade_3 = false
 	}
-	if !md_18 {
-		md_18 = true
-		l_default_cascade_19 = []uint16{0}
+	_ = l_reserve_cascade_3
+	var l_worker_cascade_4 bool
+	if in.FlashTrust == true {
+		l_worker_cascade_4 = true
+	} else if in.SoftWorkerPin == true && in.CodexCatalog == false {
+		l_worker_cascade_4 = true
+	} else {
+		l_worker_cascade_4 = false
 	}
-	_ = md_18
-	_ = l_default_cascade_19
-	mc_26 := in_verifier_reserve_9
-	_ = mc_26
-	mc_27 := in_explicit_pin_4
-	_ = mc_27
-	mc_28 := in_anthropic_10
-	_ = mc_28
-	md_29 := false
-	var l_reserve_cascade_30 []uint16
-	if !md_29 {
-		rm_31 := true
-		if rm_31 {
-			cmp_32 := slices.Equal(mc_26, []uint16{1})
-			rm_31 = cmp_32
-		}
-		if rm_31 {
-			cmp_33 := slices.Equal(mc_27, []uint16{0})
-			rm_31 = cmp_33
-		}
-		if rm_31 {
-			md_29 = true
-			l_reserve_cascade_30 = []uint16{1}
-		}
+	_ = l_worker_cascade_4
+	var l_family_cascade_5 bool
+	if in.RequestedPin == false && in.Anthropic == true && in.AnthropicExhausted == true && in.StrictCrossFamily == false {
+		l_family_cascade_5 = true
+	} else {
+		l_family_cascade_5 = false
 	}
-	if !md_29 {
-		rm_34 := true
-		if rm_34 {
-			cmp_35 := slices.Equal(mc_26, []uint16{1})
-			rm_34 = cmp_35
-		}
-		if rm_34 {
-			cmp_36 := slices.Equal(mc_28, []uint16{1})
-			rm_34 = cmp_36
-		}
-		if rm_34 {
-			md_29 = true
-			l_reserve_cascade_30 = []uint16{1}
-		}
-	}
-	if !md_29 {
-		md_29 = true
-		l_reserve_cascade_30 = []uint16{0}
-	}
-	_ = md_29
-	_ = l_reserve_cascade_30
-	mc_37 := in_flash_trust_11
-	_ = mc_37
-	mc_38 := in_soft_worker_pin_5
-	_ = mc_38
-	mc_39 := in_codex_catalog_14
-	_ = mc_39
-	md_40 := false
-	var l_worker_cascade_41 []uint16
-	if !md_40 {
-		rm_42 := true
-		if rm_42 {
-			cmp_43 := slices.Equal(mc_37, []uint16{1})
-			rm_42 = cmp_43
-		}
-		if rm_42 {
-			md_40 = true
-			l_worker_cascade_41 = []uint16{1}
-		}
-	}
-	if !md_40 {
-		rm_44 := true
-		if rm_44 {
-			cmp_45 := slices.Equal(mc_38, []uint16{1})
-			rm_44 = cmp_45
-		}
-		if rm_44 {
-			cmp_46 := slices.Equal(mc_39, []uint16{0})
-			rm_44 = cmp_46
-		}
-		if rm_44 {
-			md_40 = true
-			l_worker_cascade_41 = []uint16{1}
-		}
-	}
-	if !md_40 {
-		md_40 = true
-		l_worker_cascade_41 = []uint16{0}
-	}
-	_ = md_40
-	_ = l_worker_cascade_41
-	mc_47 := in_requested_pin_6
-	_ = mc_47
-	mc_48 := in_anthropic_10
-	_ = mc_48
-	mc_49 := in_anthropic_exhausted_12
-	_ = mc_49
-	mc_50 := in_strict_cross_family_13
-	_ = mc_50
-	md_51 := false
-	var l_family_cascade_52 []uint16
-	if !md_51 {
-		rm_53 := true
-		if rm_53 {
-			cmp_54 := slices.Equal(mc_47, []uint16{0})
-			rm_53 = cmp_54
-		}
-		if rm_53 {
-			cmp_55 := slices.Equal(mc_48, []uint16{1})
-			rm_53 = cmp_55
-		}
-		if rm_53 {
-			cmp_56 := slices.Equal(mc_49, []uint16{1})
-			rm_53 = cmp_56
-		}
-		if rm_53 {
-			cmp_57 := slices.Equal(mc_50, []uint16{0})
-			rm_53 = cmp_57
-		}
-		if rm_53 {
-			md_51 = true
-			l_family_cascade_52 = []uint16{1}
-		}
-	}
-	if !md_51 {
-		md_51 = true
-		l_family_cascade_52 = []uint16{0}
-	}
-	_ = md_51
-	_ = l_family_cascade_52
-	cmp_58 := slices.Equal(in_force_strict_1, []uint16{1})
-	if cmp_58 {
+	_ = l_family_cascade_5
+	if in.ForceStrict == true {
 		if fariRuling != "" {
 			return MemberPinSpawnSpilloverResult{}, errors.New("duplicate ruling")
 		}
 		fariRuling, fariRulingVal, fariRulingReason = "grant", false, "A hard pin takes priority over all fallback rules."
 	} else {
-		or_59 := false
-		{
-			cmp_60 := slices.Equal(in_allow_spill_2, []uint16{1})
-			if cmp_60 {
-				or_59 = true
-			} else {
-				cmp_61 := slices.Equal(in_automatic_7, []uint16{1})
-				or_59 = cmp_61
-			}
-		}
-		if or_59 {
+		if in.AllowSpill == true || in.Automatic == true {
 			if fariRuling != "" {
 				return MemberPinSpawnSpilloverResult{}, errors.New("duplicate ruling")
 			}
 			fariRuling, fariRulingVal, fariRulingReason = "grant", true, "The request allows spillover or automatic placement."
 		} else {
-			mc_62 := l_default_cascade_19
-			_ = mc_62
-			mc_63 := l_reserve_cascade_30
-			_ = mc_63
-			mc_64 := l_worker_cascade_41
-			_ = mc_64
-			mc_65 := l_family_cascade_52
-			_ = mc_65
-			md_66 := false
-			if !md_66 {
-				rm_67 := true
-				if rm_67 {
-					cmp_68 := slices.Equal(mc_62, []uint16{1})
-					rm_67 = cmp_68
+			if l_default_cascade_2 == true {
+				if fariRuling != "" {
+					return MemberPinSpawnSpilloverResult{}, errors.New("duplicate ruling")
 				}
-				if rm_67 {
-					md_66 = true
-					if fariRuling != "" {
-						return MemberPinSpawnSpilloverResult{}, errors.New("duplicate ruling")
-					}
-					fariRuling, fariRulingVal, fariRulingReason = "grant", true, "An unpinned default or lite request can cascade."
+				fariRuling, fariRulingVal, fariRulingReason = "grant", true, "An unpinned default or lite request can cascade."
+			} else if l_reserve_cascade_3 == true {
+				if fariRuling != "" {
+					return MemberPinSpawnSpilloverResult{}, errors.New("duplicate ruling")
 				}
-			}
-			if !md_66 {
-				rm_69 := true
-				if rm_69 {
-					cmp_70 := slices.Equal(mc_63, []uint16{1})
-					rm_69 = cmp_70
+				fariRuling, fariRulingVal, fariRulingReason = "grant", true, "The verifier reserve permits fallback."
+			} else if l_worker_cascade_4 == true {
+				if fariRuling != "" {
+					return MemberPinSpawnSpilloverResult{}, errors.New("duplicate ruling")
 				}
-				if rm_69 {
-					md_66 = true
-					if fariRuling != "" {
-						return MemberPinSpawnSpilloverResult{}, errors.New("duplicate ruling")
-					}
-					fariRuling, fariRulingVal, fariRulingReason = "grant", true, "The verifier reserve permits fallback."
+				fariRuling, fariRulingVal, fariRulingReason = "grant", true, "This worker can use a fallback model."
+			} else if l_family_cascade_5 == true {
+				if fariRuling != "" {
+					return MemberPinSpawnSpilloverResult{}, errors.New("duplicate ruling")
 				}
-			}
-			if !md_66 {
-				rm_71 := true
-				if rm_71 {
-					cmp_72 := slices.Equal(mc_64, []uint16{1})
-					rm_71 = cmp_72
-				}
-				if rm_71 {
-					md_66 = true
-					if fariRuling != "" {
-						return MemberPinSpawnSpilloverResult{}, errors.New("duplicate ruling")
-					}
-					fariRuling, fariRulingVal, fariRulingReason = "grant", true, "This worker can use a fallback model."
-				}
-			}
-			if !md_66 {
-				rm_73 := true
-				if rm_73 {
-					cmp_74 := slices.Equal(mc_65, []uint16{1})
-					rm_73 = cmp_74
-				}
-				if rm_73 {
-					md_66 = true
-					if fariRuling != "" {
-						return MemberPinSpawnSpilloverResult{}, errors.New("duplicate ruling")
-					}
-					fariRuling, fariRulingVal, fariRulingReason = "grant", true, "The exhausted family permits a cross-family fallback."
-				}
-			}
-			if !md_66 {
-				md_66 = true
+				fariRuling, fariRulingVal, fariRulingReason = "grant", true, "The exhausted family permits a cross-family fallback."
+			} else {
 				if fariRuling != "" {
 					return MemberPinSpawnSpilloverResult{}, errors.New("duplicate ruling")
 				}
 				fariRuling, fariRulingVal, fariRulingReason = "grant", false, "No spawn-time fallback rule applies."
 			}
-			_ = md_66
 		}
 	}
-	result := MemberPinSpawnSpilloverResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return MemberPinSpawnSpilloverResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.

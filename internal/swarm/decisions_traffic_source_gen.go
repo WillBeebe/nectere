@@ -3,10 +3,7 @@
 
 package swarm
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type TrafficSourceNormalizeInput struct {
 	Source string
@@ -29,81 +26,32 @@ type TrafficSourceNormalizeResult struct {
 
 // TrafficSourceNormalize evaluates a Fari 2 program locally.
 func TrafficSourceNormalize(in TrafficSourceNormalizeInput) (TrafficSourceNormalizeResult, error) {
-	in_source_1, ie_2 := fari_TrafficSourceNormalize_encodeText(in.Source)
-	if ie_2 != nil {
-		return TrafficSourceNormalizeResult{}, errors.New("input source: " + ie_2.Error())
+	if ie_1 := fari_TrafficSourceNormalize_validateText(in.Source); ie_1 != nil {
+		return TrafficSourceNormalizeResult{}, errors.New("input source: " + ie_1.Error())
 	}
-	_ = in_source_1
-	var last []uint16
 	var fariRuling, fariRulingVal, fariRulingReason string
-	mc_3 := in_source_1
-	_ = mc_3
-	md_4 := false
-	if !md_4 {
-		rm_5 := true
-		if rm_5 {
-			sv_7, se_8 := fari_TrafficSourceNormalize_decodeText(mc_3)
-			if se_8 != nil {
-				return TrafficSourceNormalizeResult{}, se_8
-			}
-			_, st_6 := fari_TrafficSourceNormalize_setm_live_sources[sv_7]
-			rm_5 = st_6
+	if fari_TrafficSourceNormalize_has_live_sources(in.Source) {
+		if fariRuling != "" {
+			return TrafficSourceNormalizeResult{}, errors.New("duplicate ruling")
 		}
-		if rm_5 {
-			md_4 = true
-			if fariRuling != "" {
-				return TrafficSourceNormalizeResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "live", ""
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "live", ""
+	} else if in.Source == "replay" {
+		if fariRuling != "" {
+			return TrafficSourceNormalizeResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_4 {
-		rm_9 := true
-		if rm_9 {
-			sv_11, se_12 := fari_TrafficSourceNormalize_decodeText(mc_3)
-			if se_12 != nil {
-				return TrafficSourceNormalizeResult{}, se_12
-			}
-			_, st_10 := fari_TrafficSourceNormalize_setm_replay_sources[sv_11]
-			rm_9 = st_10
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "replay", ""
+	} else if fari_TrafficSourceNormalize_has_stress_sources(in.Source) {
+		if fariRuling != "" {
+			return TrafficSourceNormalizeResult{}, errors.New("duplicate ruling")
 		}
-		if rm_9 {
-			md_4 = true
-			if fariRuling != "" {
-				return TrafficSourceNormalizeResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "replay", ""
-		}
-	}
-	if !md_4 {
-		rm_13 := true
-		if rm_13 {
-			sv_15, se_16 := fari_TrafficSourceNormalize_decodeText(mc_3)
-			if se_16 != nil {
-				return TrafficSourceNormalizeResult{}, se_16
-			}
-			_, st_14 := fari_TrafficSourceNormalize_setm_stress_sources[sv_15]
-			rm_13 = st_14
-		}
-		if rm_13 {
-			md_4 = true
-			if fariRuling != "" {
-				return TrafficSourceNormalizeResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "stress", ""
-		}
-	}
-	if !md_4 {
-		md_4 = true
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "stress", ""
+	} else {
 		if fariRuling != "" {
 			return TrafficSourceNormalizeResult{}, errors.New("duplicate ruling")
 		}
 		fariRuling, fariRulingVal, fariRulingReason = "grant", "", ""
 	}
-	_ = md_4
-	result := TrafficSourceNormalizeResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return TrafficSourceNormalizeResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
@@ -132,81 +80,32 @@ type TrafficSourceNormalizeDefaultResult struct {
 
 // TrafficSourceNormalizeDefault evaluates a Fari 2 program locally.
 func TrafficSourceNormalizeDefault(in TrafficSourceNormalizeDefaultInput) (TrafficSourceNormalizeDefaultResult, error) {
-	in_source_1, ie_2 := fari_TrafficSourceNormalize_encodeText(in.Source)
-	if ie_2 != nil {
+	if ie_2 := fari_TrafficSourceNormalize_validateText(in.Source); ie_2 != nil {
 		return TrafficSourceNormalizeDefaultResult{}, errors.New("input source: " + ie_2.Error())
 	}
-	_ = in_source_1
-	var last []uint16
 	var fariRuling, fariRulingVal, fariRulingReason string
-	mc_3 := in_source_1
-	_ = mc_3
-	md_4 := false
-	if !md_4 {
-		rm_5 := true
-		if rm_5 {
-			sv_7, se_8 := fari_TrafficSourceNormalize_decodeText(mc_3)
-			if se_8 != nil {
-				return TrafficSourceNormalizeDefaultResult{}, se_8
-			}
-			_, st_6 := fari_TrafficSourceNormalize_setm_live_sources[sv_7]
-			rm_5 = st_6
+	if fari_TrafficSourceNormalize_has_live_sources(in.Source) {
+		if fariRuling != "" {
+			return TrafficSourceNormalizeDefaultResult{}, errors.New("duplicate ruling")
 		}
-		if rm_5 {
-			md_4 = true
-			if fariRuling != "" {
-				return TrafficSourceNormalizeDefaultResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "live", ""
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "live", ""
+	} else if in.Source == "replay" {
+		if fariRuling != "" {
+			return TrafficSourceNormalizeDefaultResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_4 {
-		rm_9 := true
-		if rm_9 {
-			sv_11, se_12 := fari_TrafficSourceNormalize_decodeText(mc_3)
-			if se_12 != nil {
-				return TrafficSourceNormalizeDefaultResult{}, se_12
-			}
-			_, st_10 := fari_TrafficSourceNormalize_setm_replay_sources[sv_11]
-			rm_9 = st_10
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "replay", ""
+	} else if fari_TrafficSourceNormalize_has_stress_sources(in.Source) {
+		if fariRuling != "" {
+			return TrafficSourceNormalizeDefaultResult{}, errors.New("duplicate ruling")
 		}
-		if rm_9 {
-			md_4 = true
-			if fariRuling != "" {
-				return TrafficSourceNormalizeDefaultResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "replay", ""
-		}
-	}
-	if !md_4 {
-		rm_13 := true
-		if rm_13 {
-			sv_15, se_16 := fari_TrafficSourceNormalize_decodeText(mc_3)
-			if se_16 != nil {
-				return TrafficSourceNormalizeDefaultResult{}, se_16
-			}
-			_, st_14 := fari_TrafficSourceNormalize_setm_stress_sources[sv_15]
-			rm_13 = st_14
-		}
-		if rm_13 {
-			md_4 = true
-			if fariRuling != "" {
-				return TrafficSourceNormalizeDefaultResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", "stress", ""
-		}
-	}
-	if !md_4 {
-		md_4 = true
+		fariRuling, fariRulingVal, fariRulingReason = "grant", "stress", ""
+	} else {
 		if fariRuling != "" {
 			return TrafficSourceNormalizeDefaultResult{}, errors.New("duplicate ruling")
 		}
 		fariRuling, fariRulingVal, fariRulingReason = "grant", "live", ""
 	}
-	_ = md_4
-	result := TrafficSourceNormalizeDefaultResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return TrafficSourceNormalizeDefaultResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
@@ -235,64 +134,28 @@ type TrafficSourceNonLiveResult struct {
 
 // TrafficSourceNonLive evaluates a Fari 2 program locally.
 func TrafficSourceNonLive(in TrafficSourceNonLiveInput) (TrafficSourceNonLiveResult, error) {
-	in_source_1, ie_2 := fari_TrafficSourceNormalize_encodeText(in.Source)
-	if ie_2 != nil {
-		return TrafficSourceNonLiveResult{}, errors.New("input source: " + ie_2.Error())
+	if ie_3 := fari_TrafficSourceNormalize_validateText(in.Source); ie_3 != nil {
+		return TrafficSourceNonLiveResult{}, errors.New("input source: " + ie_3.Error())
 	}
-	_ = in_source_1
-	var last []uint16
 	var fariRuling, fariRulingReason string
 	var fariRulingVal bool
-	mc_3 := in_source_1
-	_ = mc_3
-	md_4 := false
-	if !md_4 {
-		rm_5 := true
-		if rm_5 {
-			sv_7, se_8 := fari_TrafficSourceNormalize_decodeText(mc_3)
-			if se_8 != nil {
-				return TrafficSourceNonLiveResult{}, se_8
-			}
-			_, st_6 := fari_TrafficSourceNormalize_setm_replay_sources[sv_7]
-			rm_5 = st_6
+	if in.Source == "replay" {
+		if fariRuling != "" {
+			return TrafficSourceNonLiveResult{}, errors.New("duplicate ruling")
 		}
-		if rm_5 {
-			md_4 = true
-			if fariRuling != "" {
-				return TrafficSourceNonLiveResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+	} else if fari_TrafficSourceNormalize_has_stress_sources(in.Source) {
+		if fariRuling != "" {
+			return TrafficSourceNonLiveResult{}, errors.New("duplicate ruling")
 		}
-	}
-	if !md_4 {
-		rm_9 := true
-		if rm_9 {
-			sv_11, se_12 := fari_TrafficSourceNormalize_decodeText(mc_3)
-			if se_12 != nil {
-				return TrafficSourceNonLiveResult{}, se_12
-			}
-			_, st_10 := fari_TrafficSourceNormalize_setm_stress_sources[sv_11]
-			rm_9 = st_10
-		}
-		if rm_9 {
-			md_4 = true
-			if fariRuling != "" {
-				return TrafficSourceNonLiveResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
-		}
-	}
-	if !md_4 {
-		md_4 = true
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, ""
+	} else {
 		if fariRuling != "" {
 			return TrafficSourceNonLiveResult{}, errors.New("duplicate ruling")
 		}
 		fariRuling, fariRulingVal, fariRulingReason = "grant", false, ""
 	}
-	_ = md_4
-	result := TrafficSourceNonLiveResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return TrafficSourceNonLiveResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
@@ -300,42 +163,30 @@ func (TrafficSourceNonLiveResult) SourceSHA256() string {
 	return "da0a49b1b3a26e316c605de266eadd18a742b454444b974c1c58474c234e70a7"
 }
 
-var fari_TrafficSourceNormalize_setm_live_sources = map[string]struct{}{"live": {}, "prod": {}, "production": {}}
-
-var fari_TrafficSourceNormalize_setm_replay_sources = map[string]struct{}{"replay": {}}
-
-var fari_TrafficSourceNormalize_setm_stress_sources = map[string]struct{}{"stress": {}, "soak": {}, "benchmark": {}, "bench": {}, "saturation": {}, "synthetic": {}}
-
-func fari_TrafficSourceNormalize_encodeText(s string) ([]uint16, error) {
-	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+func fari_TrafficSourceNormalize_has_live_sources(s string) bool {
+	switch s {
+	case "live", "prod", "production":
+		return true
 	}
-	out := make([]uint16, 0, 2*len(s))
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
-		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
-	}
-	return out, nil
+	return false
 }
 
-func fari_TrafficSourceNormalize_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
+func fari_TrafficSourceNormalize_has_stress_sources(s string) bool {
+	switch s {
+	case "stress", "soak", "benchmark", "bench", "saturation", "synthetic":
+		return true
 	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
+	return false
+}
+
+func fari_TrafficSourceNormalize_validateText(s string) error {
+	if len(s) > 65536 {
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	return string(b), nil
+	for i := 0; i < len(s); i++ {
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
+		}
+	}
+	return nil
 }

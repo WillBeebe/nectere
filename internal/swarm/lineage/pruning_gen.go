@@ -3,10 +3,7 @@
 
 package lineage
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type DecidePruningQueuedInput struct {
 	HasActiveTask        bool
@@ -44,180 +41,45 @@ type DecidePruningQueuedResult struct {
 
 // DecidePruningQueued evaluates a Fari 2 program locally.
 func DecidePruningQueued(in DecidePruningQueuedInput) (DecidePruningQueuedResult, error) {
-	in_has_active_task_1 := []uint16{0}
-	if in.HasActiveTask {
-		in_has_active_task_1 = []uint16{1}
-	}
-	_ = in_has_active_task_1
-	in_has_queued_task_2 := []uint16{0}
-	if in.HasQueuedTask {
-		in_has_queued_task_2 = []uint16{1}
-	}
-	_ = in_has_queued_task_2
-	in_has_ready_unclaimed_3 := []uint16{0}
-	if in.HasReadyUnclaimed {
-		in_has_ready_unclaimed_3 = []uint16{1}
-	}
-	_ = in_has_ready_unclaimed_3
-	in_tree_at_concurrent_cap_4 := []uint16{0}
-	if in.TreeAtConcurrentCap {
-		in_tree_at_concurrent_cap_4 = []uint16{1}
-	}
-	_ = in_tree_at_concurrent_cap_4
-	in_has_idle_comlink_worker_5 := []uint16{0}
-	if in.HasIdleComlinkWorker {
-		in_has_idle_comlink_worker_5 = []uint16{1}
-	}
-	_ = in_has_idle_comlink_worker_5
-	in_local_at_active_cap_6 := []uint16{0}
-	if in.LocalAtActiveCap {
-		in_local_at_active_cap_6 = []uint16{1}
-	}
-	_ = in_local_at_active_cap_6
-	in_quota_constrained_7 := []uint16{0}
-	if in.QuotaConstrained {
-		in_quota_constrained_7 = []uint16{1}
-	}
-	_ = in_quota_constrained_7
-	in_bucket_has_waiters_8 := []uint16{0}
-	if in.BucketHasWaiters {
-		in_bucket_has_waiters_8 = []uint16{1}
-	}
-	_ = in_bucket_has_waiters_8
 	var route0 string
 	var last []uint16
-	mc_9 := in_has_active_task_1
-	_ = mc_9
-	mc_10 := in_has_queued_task_2
-	_ = mc_10
-	mc_11 := in_has_ready_unclaimed_3
-	_ = mc_11
-	mc_12 := in_tree_at_concurrent_cap_4
-	_ = mc_12
-	mc_13 := in_has_idle_comlink_worker_5
-	_ = mc_13
-	mc_14 := in_local_at_active_cap_6
-	_ = mc_14
-	mc_15 := in_quota_constrained_7
-	_ = mc_15
-	mc_16 := in_bucket_has_waiters_8
-	_ = mc_16
-	md_17 := false
-	var l_queued_18 []uint16
-	if !md_17 {
-		rm_19 := true
-		if rm_19 {
-			cmp_20 := slices.Equal(mc_9, []uint16{1})
-			rm_19 = cmp_20
-		}
-		if rm_19 {
-			md_17 = true
-			l_queued_18 = []uint16{0}
-		}
+	var l_queued_1 bool
+	if in.HasActiveTask == true {
+		l_queued_1 = false
+	} else if in.HasQueuedTask == true {
+		l_queued_1 = true
+	} else if in.HasReadyUnclaimed == false {
+		l_queued_1 = false
+	} else if in.TreeAtConcurrentCap == true {
+		l_queued_1 = true
+	} else if in.HasIdleComlinkWorker == true {
+		l_queued_1 = false
+	} else if in.LocalAtActiveCap == true {
+		l_queued_1 = true
+	} else if in.QuotaConstrained == true {
+		l_queued_1 = true
+	} else if in.BucketHasWaiters == true {
+		l_queued_1 = true
+	} else {
+		l_queued_1 = false
 	}
-	if !md_17 {
-		rm_21 := true
-		if rm_21 {
-			cmp_22 := slices.Equal(mc_10, []uint16{1})
-			rm_21 = cmp_22
-		}
-		if rm_21 {
-			md_17 = true
-			l_queued_18 = []uint16{1}
-		}
-	}
-	if !md_17 {
-		rm_23 := true
-		if rm_23 {
-			cmp_24 := slices.Equal(mc_11, []uint16{0})
-			rm_23 = cmp_24
-		}
-		if rm_23 {
-			md_17 = true
-			l_queued_18 = []uint16{0}
-		}
-	}
-	if !md_17 {
-		rm_25 := true
-		if rm_25 {
-			cmp_26 := slices.Equal(mc_12, []uint16{1})
-			rm_25 = cmp_26
-		}
-		if rm_25 {
-			md_17 = true
-			l_queued_18 = []uint16{1}
-		}
-	}
-	if !md_17 {
-		rm_27 := true
-		if rm_27 {
-			cmp_28 := slices.Equal(mc_13, []uint16{1})
-			rm_27 = cmp_28
-		}
-		if rm_27 {
-			md_17 = true
-			l_queued_18 = []uint16{0}
-		}
-	}
-	if !md_17 {
-		rm_29 := true
-		if rm_29 {
-			cmp_30 := slices.Equal(mc_14, []uint16{1})
-			rm_29 = cmp_30
-		}
-		if rm_29 {
-			md_17 = true
-			l_queued_18 = []uint16{1}
-		}
-	}
-	if !md_17 {
-		rm_31 := true
-		if rm_31 {
-			cmp_32 := slices.Equal(mc_15, []uint16{1})
-			rm_31 = cmp_32
-		}
-		if rm_31 {
-			md_17 = true
-			l_queued_18 = []uint16{1}
-		}
-	}
-	if !md_17 {
-		rm_33 := true
-		if rm_33 {
-			cmp_34 := slices.Equal(mc_16, []uint16{1})
-			rm_33 = cmp_34
-		}
-		if rm_33 {
-			md_17 = true
-			l_queued_18 = []uint16{1}
-		}
-	}
-	if !md_17 {
-		md_17 = true
-		l_queued_18 = []uint16{0}
-	}
-	_ = md_17
-	_ = l_queued_18
-	w_answer_35 := l_queued_18
-	_ = w_answer_35
-	if len(w_answer_35) == 0 {
-		return DecidePruningQueuedResult{}, errors.New("line 25: answer: empty utterance")
-	}
-	last = w_answer_35
+	_ = l_queued_1
+	w_answer_2 := l_queued_1
+	_ = w_answer_2
+	last = fari_DecidePruningQueued_encodeBool(w_answer_2)
 	if route0 != "" {
 		return DecidePruningQueuedResult{}, errors.New("line 26: duplicate route /queued")
 	}
-	rb_36, re_37 := fari_DecidePruningQueued_decodeBool(w_answer_35)
-	if re_37 != nil {
-		return DecidePruningQueuedResult{}, errors.New("line 26: expected boolean at /queued")
-	}
-	if rb_36 {
+	if w_answer_2 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := DecidePruningQueuedResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := DecidePruningQueuedResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/queued"] = route0
 		result.Queued = route0 == "true"
 	}
@@ -257,115 +119,42 @@ type DecidePruningWakeResult struct {
 
 // DecidePruningWake evaluates a Fari 2 program locally.
 func DecidePruningWake(in DecidePruningWakeInput) (DecidePruningWakeResult, error) {
-	in_has_child_coord_1 := []uint16{0}
-	if in.HasChildCoord {
-		in_has_child_coord_1 = []uint16{1}
+	if ie_3 := fari_DecidePruningQueued_validateText(in.Role); ie_3 != nil {
+		return DecidePruningWakeResult{}, errors.New("input role: " + ie_3.Error())
 	}
-	_ = in_has_child_coord_1
-	in_has_depth_2 := []uint16{0}
-	if in.HasDepth {
-		in_has_depth_2 = []uint16{1}
-	}
-	_ = in_has_depth_2
-	in_role_3, ie_4 := fari_DecidePruningQueued_encodeText(in.Role)
-	if ie_4 != nil {
-		return DecidePruningWakeResult{}, errors.New("input role: " + ie_4.Error())
-	}
-	_ = in_role_3
-	in_has_override_5 := []uint16{0}
-	if in.HasOverride {
-		in_has_override_5 = []uint16{1}
-	}
-	_ = in_has_override_5
 	var route0 string
 	var last []uint16
-	mc_6 := in_has_child_coord_1
-	_ = mc_6
-	mc_7 := in_has_depth_2
-	_ = mc_7
-	mc_8 := in_role_3
-	_ = mc_8
-	mc_9 := in_has_override_5
-	_ = mc_9
-	md_10 := false
-	var l_wake_mode_11 []uint16
-	if !md_10 {
-		rm_12 := true
-		if rm_12 {
-			cmp_13 := slices.Equal(mc_6, []uint16{1})
-			rm_12 = cmp_13
-		}
-		if rm_12 {
-			cmp_14 := slices.Equal(mc_7, []uint16{1})
-			rm_12 = cmp_14
-		}
-		if rm_12 {
-			cmp_15 := slices.Equal(mc_8, []uint16{6, 3, 6, 15, 6, 15, 7, 2, 6, 4, 6, 9, 6, 14, 6, 1, 7, 4, 6, 15, 7, 2})
-			rm_12 = cmp_15
-		}
-		if rm_12 {
-			md_10 = true
-			l_wake_mode_11 = []uint16{6, 5, 7, 6, 6, 5, 6, 14, 7, 4, 7, 3}
-		}
+	var l_wake_mode_4 string
+	if in.HasChildCoord == true && in.HasDepth == true && in.Role == "coordinator" {
+		l_wake_mode_4 = "events"
+	} else if in.HasChildCoord == true {
+		l_wake_mode_4 = "mentions"
+	} else if in.HasOverride == true {
+		l_wake_mode_4 = "override"
+	} else if in.Role == "coordinator" {
+		l_wake_mode_4 = "events"
+	} else {
+		l_wake_mode_4 = "mentions"
 	}
-	if !md_10 {
-		rm_16 := true
-		if rm_16 {
-			cmp_17 := slices.Equal(mc_6, []uint16{1})
-			rm_16 = cmp_17
-		}
-		if rm_16 {
-			md_10 = true
-			l_wake_mode_11 = []uint16{6, 13, 6, 5, 6, 14, 7, 4, 6, 9, 6, 15, 6, 14, 7, 3}
-		}
-	}
-	if !md_10 {
-		rm_18 := true
-		if rm_18 {
-			cmp_19 := slices.Equal(mc_9, []uint16{1})
-			rm_18 = cmp_19
-		}
-		if rm_18 {
-			md_10 = true
-			l_wake_mode_11 = []uint16{6, 15, 7, 6, 6, 5, 7, 2, 7, 2, 6, 9, 6, 4, 6, 5}
-		}
-	}
-	if !md_10 {
-		rm_20 := true
-		if rm_20 {
-			cmp_21 := slices.Equal(mc_8, []uint16{6, 3, 6, 15, 6, 15, 7, 2, 6, 4, 6, 9, 6, 14, 6, 1, 7, 4, 6, 15, 7, 2})
-			rm_20 = cmp_21
-		}
-		if rm_20 {
-			md_10 = true
-			l_wake_mode_11 = []uint16{6, 5, 7, 6, 6, 5, 6, 14, 7, 4, 7, 3}
-		}
-	}
-	if !md_10 {
-		md_10 = true
-		l_wake_mode_11 = []uint16{6, 13, 6, 5, 6, 14, 7, 4, 6, 9, 6, 15, 6, 14, 7, 3}
-	}
-	_ = md_10
-	_ = l_wake_mode_11
-	w_answer_22 := l_wake_mode_11
-	_ = w_answer_22
-	if len(w_answer_22) == 0 {
+	_ = l_wake_mode_4
+	if len(l_wake_mode_4) == 0 {
 		return DecidePruningWakeResult{}, errors.New("line 41: answer: empty utterance")
 	}
-	last = w_answer_22
+	w_answer_5 := l_wake_mode_4
+	_ = w_answer_5
+	last = fari_DecidePruningQueued_encodeASCII(w_answer_5)
 	if route0 != "" {
 		return DecidePruningWakeResult{}, errors.New("line 42: duplicate route /wake_mode")
 	}
-	if len(w_answer_22) == 0 {
+	if len(w_answer_5) == 0 {
 		return DecidePruningWakeResult{}, errors.New("line 42: serve requires nonempty payload at /wake_mode")
 	}
-	rt_23, re_24 := fari_DecidePruningQueued_decodeText(w_answer_22)
-	if re_24 != nil {
-		return DecidePruningWakeResult{}, errors.New("line 42: expected printable ASCII at /wake_mode")
-	}
-	route0 = rt_23
-	result := DecidePruningWakeResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	route0 = w_answer_5
+	result := DecidePruningWakeResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/wake_mode"] = route0
 		result.WakeMode = route0
 	}
@@ -377,43 +166,36 @@ func (DecidePruningWakeResult) SourceSHA256() string {
 	return "54f02959cdeb07b3eb840a708e97adcaf054d67322817faff4b049cb2b4d1410"
 }
 
-func fari_DecidePruningQueued_encodeText(s string) ([]uint16, error) {
+func fari_DecidePruningQueued_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
+		}
+	}
+	return nil
+}
+
+func fari_DecidePruningQueued_encodeASCII(s string) []uint16 {
+	if len(s) == 0 {
+		return []uint16{}
 	}
 	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
 		ch := s[i]
 		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+			ch = '?'
 		}
 		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
+	return out
 }
 
-func fari_DecidePruningQueued_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
+func fari_DecidePruningQueued_encodeBool(b bool) []uint16 {
+	if b {
+		return []uint16{1}
 	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
-}
-
-func fari_DecidePruningQueued_decodeBool(w []uint16) (bool, error) {
-	if len(w) != 1 || w[0] > 1 {
-		return false, errors.New("expected boolean")
-	}
-	return w[0] == 1, nil
+	return []uint16{0}
 }

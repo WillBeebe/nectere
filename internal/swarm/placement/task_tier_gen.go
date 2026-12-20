@@ -5,7 +5,6 @@ package placement
 
 import (
 	"errors"
-	"slices"
 	"strings"
 )
 
@@ -59,66 +58,24 @@ type ClassifyTaskTierResult struct {
 
 // ClassifyTaskTier evaluates a Fari 2 program locally.
 func ClassifyTaskTier(in ClassifyTaskTierInput) (ClassifyTaskTierResult, error) {
-	in_name_1, ie_2 := fari_ClassifyTaskTier_encodeText(in.Name)
-	if ie_2 != nil {
-		return ClassifyTaskTierResult{}, errors.New("input name: " + ie_2.Error())
+	if ie_1 := fari_ClassifyTaskTier_validateText(in.Name); ie_1 != nil {
+		return ClassifyTaskTierResult{}, errors.New("input name: " + ie_1.Error())
 	}
-	_ = in_name_1
-	in_name_tokens_3, ie_4 := fari_ClassifyTaskTier_encodeText(in.NameTokens)
-	if ie_4 != nil {
-		return ClassifyTaskTierResult{}, errors.New("input name_tokens: " + ie_4.Error())
+	if ie_2 := fari_ClassifyTaskTier_validateText(in.NameTokens); ie_2 != nil {
+		return ClassifyTaskTierResult{}, errors.New("input name_tokens: " + ie_2.Error())
 	}
-	_ = in_name_tokens_3
-	in_purpose_5, ie_6 := fari_ClassifyTaskTier_encodeText(in.Purpose)
-	if ie_6 != nil {
-		return ClassifyTaskTierResult{}, errors.New("input purpose: " + ie_6.Error())
+	if ie_3 := fari_ClassifyTaskTier_validateText(in.Purpose); ie_3 != nil {
+		return ClassifyTaskTierResult{}, errors.New("input purpose: " + ie_3.Error())
 	}
-	_ = in_purpose_5
-	in_purpose_tokens_7, ie_8 := fari_ClassifyTaskTier_encodeText(in.PurposeTokens)
-	if ie_8 != nil {
-		return ClassifyTaskTierResult{}, errors.New("input purpose_tokens: " + ie_8.Error())
+	if ie_4 := fari_ClassifyTaskTier_validateText(in.PurposeTokens); ie_4 != nil {
+		return ClassifyTaskTierResult{}, errors.New("input purpose_tokens: " + ie_4.Error())
 	}
-	_ = in_purpose_tokens_7
-	in_conc_text_9, ie_10 := fari_ClassifyTaskTier_encodeText(in.ConcText)
-	if ie_10 != nil {
-		return ClassifyTaskTierResult{}, errors.New("input conc_text: " + ie_10.Error())
+	if ie_5 := fari_ClassifyTaskTier_validateText(in.ConcText); ie_5 != nil {
+		return ClassifyTaskTierResult{}, errors.New("input conc_text: " + ie_5.Error())
 	}
-	_ = in_conc_text_9
-	in_conc_tokens_11, ie_12 := fari_ClassifyTaskTier_encodeText(in.ConcTokens)
-	if ie_12 != nil {
-		return ClassifyTaskTierResult{}, errors.New("input conc_tokens: " + ie_12.Error())
+	if ie_6 := fari_ClassifyTaskTier_validateText(in.ConcTokens); ie_6 != nil {
+		return ClassifyTaskTierResult{}, errors.New("input conc_tokens: " + ie_6.Error())
 	}
-	_ = in_conc_tokens_11
-	in_read_only_13 := []uint16{0}
-	if in.ReadOnly {
-		in_read_only_13 = []uint16{1}
-	}
-	_ = in_read_only_13
-	in_prior_complex_14 := []uint16{0}
-	if in.PriorComplex {
-		in_prior_complex_14 = []uint16{1}
-	}
-	_ = in_prior_complex_14
-	in_prior_mutating_15 := []uint16{0}
-	if in.PriorMutating {
-		in_prior_mutating_15 = []uint16{1}
-	}
-	_ = in_prior_mutating_15
-	in_prior_lite_match_16 := []uint16{0}
-	if in.PriorLiteMatch {
-		in_prior_lite_match_16 = []uint16{1}
-	}
-	_ = in_prior_lite_match_16
-	in_prior_std_match_17 := []uint16{0}
-	if in.PriorStdMatch {
-		in_prior_std_match_17 = []uint16{1}
-	}
-	_ = in_prior_std_match_17
-	in_prior_conc_18 := []uint16{0}
-	if in.PriorConc {
-		in_prior_conc_18 = []uint16{1}
-	}
-	_ = in_prior_conc_18
 	var route0 string
 	var route1 string
 	var route2 string
@@ -127,724 +84,219 @@ func ClassifyTaskTier(in ClassifyTaskTierInput) (ClassifyTaskTierResult, error) 
 	var route5 string
 	var route6 string
 	var last []uint16
-	mc_19 := in_prior_complex_14
-	_ = mc_19
-	mc_20 := in_name_tokens_3
-	_ = mc_20
-	mc_21 := in_purpose_tokens_7
-	_ = mc_21
-	mc_22 := in_purpose_5
-	_ = mc_22
-	md_23 := false
-	var l_is_complex_24 []uint16
-	if !md_23 {
-		rm_25 := true
-		if rm_25 {
-			cmp_26 := slices.Equal(mc_19, []uint16{1})
-			rm_25 = cmp_26
-		}
-		if rm_25 {
-			md_23 = true
-			l_is_complex_24 = []uint16{1}
-		}
+	var l_is_complex_7 bool
+	if in.PriorComplex == true {
+		l_is_complex_7 = true
+	} else if fari_ClassifyTaskTier_anyInMap(in.NameTokens, fari_ClassifyTaskTier_setm_complex_keywords) {
+		l_is_complex_7 = true
+	} else if fari_ClassifyTaskTier_anyInMap(in.PurposeTokens, fari_ClassifyTaskTier_setm_complex_keywords) {
+		l_is_complex_7 = true
+	} else if strings.Contains(in.Purpose, "root-cause") || strings.Contains(in.Purpose, "root cause") || strings.Contains(in.Purpose, "threat model") {
+		l_is_complex_7 = true
+	} else {
+		l_is_complex_7 = false
 	}
-	if !md_23 {
-		rm_27 := true
-		if rm_27 {
-			sv_29, se_30 := fari_ClassifyTaskTier_decodeText(mc_20)
-			if se_30 != nil {
-				return ClassifyTaskTierResult{}, se_30
-			}
-			st_28 := false
-			for _, sw_31 := range strings.Fields(sv_29) {
-				if _, ok := fari_ClassifyTaskTier_setm_complex_keywords[sw_31]; ok {
-					st_28 = true
-					break
-				}
-			}
-			rm_27 = st_28
-		}
-		if rm_27 {
-			md_23 = true
-			l_is_complex_24 = []uint16{1}
-		}
+	_ = l_is_complex_7
+	var l_is_mutating_8 bool
+	if in.PriorMutating == true {
+		l_is_mutating_8 = true
+	} else if fari_ClassifyTaskTier_anyInMap(in.NameTokens, fari_ClassifyTaskTier_setm_mutating_keywords) {
+		l_is_mutating_8 = true
+	} else if fari_ClassifyTaskTier_anyInMap(in.PurposeTokens, fari_ClassifyTaskTier_setm_mutating_keywords) {
+		l_is_mutating_8 = true
+	} else {
+		l_is_mutating_8 = false
 	}
-	if !md_23 {
-		rm_32 := true
-		if rm_32 {
-			sv_34, se_35 := fari_ClassifyTaskTier_decodeText(mc_21)
-			if se_35 != nil {
-				return ClassifyTaskTierResult{}, se_35
-			}
-			st_33 := false
-			for _, sw_36 := range strings.Fields(sv_34) {
-				if _, ok := fari_ClassifyTaskTier_setm_complex_keywords[sw_36]; ok {
-					st_33 = true
-					break
-				}
-			}
-			rm_32 = st_33
-		}
-		if rm_32 {
-			md_23 = true
-			l_is_complex_24 = []uint16{1}
-		}
+	_ = l_is_mutating_8
+	var l_has_lite_9 bool
+	if in.PriorLiteMatch == true {
+		l_has_lite_9 = true
+	} else if fari_ClassifyTaskTier_has_lite_bases(in.Name) {
+		l_has_lite_9 = true
+	} else if fari_ClassifyTaskTier_hasPrefix(in.Name, fari_ClassifyTaskTier_sets_lite_prefixes) {
+		l_has_lite_9 = true
+	} else if fari_ClassifyTaskTier_hasc_lite_phrases(in.Purpose) {
+		l_has_lite_9 = true
+	} else if fari_ClassifyTaskTier_anyInMap(in.PurposeTokens, fari_ClassifyTaskTier_setm_lite_keywords) {
+		l_has_lite_9 = true
+	} else {
+		l_has_lite_9 = false
 	}
-	if !md_23 {
-		rm_37 := true
-		if rm_37 {
-			sv_39, se_40 := fari_ClassifyTaskTier_decodeText(mc_22)
-			if se_40 != nil {
-				return ClassifyTaskTierResult{}, se_40
-			}
-			st_38 := false
-			for _, sm_41 := range fari_ClassifyTaskTier_sets_complex_phrases {
-				if strings.Contains(sv_39, sm_41) {
-					st_38 = true
-					break
-				}
-			}
-			rm_37 = st_38
-		}
-		if rm_37 {
-			md_23 = true
-			l_is_complex_24 = []uint16{1}
-		}
+	_ = l_has_lite_9
+	var l_has_std_10 bool
+	if in.PriorStdMatch == true {
+		l_has_std_10 = true
+	} else if fari_ClassifyTaskTier_has_standard_bases(in.Name) {
+		l_has_std_10 = true
+	} else if fari_ClassifyTaskTier_hasPrefix(in.Name, fari_ClassifyTaskTier_sets_standard_prefixes) {
+		l_has_std_10 = true
+	} else if l_is_mutating_8 == true {
+		l_has_std_10 = true
+	} else if fari_ClassifyTaskTier_anyInMap(in.PurposeTokens, fari_ClassifyTaskTier_setm_standard_keywords) {
+		l_has_std_10 = true
+	} else if fari_ClassifyTaskTier_hasc_standard_phrases(in.Purpose) {
+		l_has_std_10 = true
+	} else {
+		l_has_std_10 = false
 	}
-	if !md_23 {
-		md_23 = true
-		l_is_complex_24 = []uint16{0}
+	_ = l_has_std_10
+	var l_has_conc_11 bool
+	if in.PriorConc == true {
+		l_has_conc_11 = true
+	} else if fari_ClassifyTaskTier_hasc_conc_phrases(in.ConcText) {
+		l_has_conc_11 = true
+	} else if fari_ClassifyTaskTier_anyInMap(in.ConcTokens, fari_ClassifyTaskTier_setm_conc_keywords) {
+		l_has_conc_11 = true
+	} else {
+		l_has_conc_11 = false
 	}
-	_ = md_23
-	_ = l_is_complex_24
-	mc_42 := in_prior_mutating_15
-	_ = mc_42
-	mc_43 := in_name_tokens_3
-	_ = mc_43
-	mc_44 := in_purpose_tokens_7
-	_ = mc_44
-	md_45 := false
-	var l_is_mutating_46 []uint16
-	if !md_45 {
-		rm_47 := true
-		if rm_47 {
-			cmp_48 := slices.Equal(mc_42, []uint16{1})
-			rm_47 = cmp_48
-		}
-		if rm_47 {
-			md_45 = true
-			l_is_mutating_46 = []uint16{1}
-		}
+	_ = l_has_conc_11
+	var l_lite_tier_12 bool
+	if l_is_complex_7 == true {
+		l_lite_tier_12 = false
+	} else if l_is_mutating_8 == true {
+		l_lite_tier_12 = false
+	} else if l_has_lite_9 == true {
+		l_lite_tier_12 = true
+	} else {
+		l_lite_tier_12 = false
 	}
-	if !md_45 {
-		rm_49 := true
-		if rm_49 {
-			sv_51, se_52 := fari_ClassifyTaskTier_decodeText(mc_43)
-			if se_52 != nil {
-				return ClassifyTaskTierResult{}, se_52
-			}
-			st_50 := false
-			for _, sw_53 := range strings.Fields(sv_51) {
-				if _, ok := fari_ClassifyTaskTier_setm_mutating_keywords[sw_53]; ok {
-					st_50 = true
-					break
-				}
-			}
-			rm_49 = st_50
-		}
-		if rm_49 {
-			md_45 = true
-			l_is_mutating_46 = []uint16{1}
-		}
+	_ = l_lite_tier_12
+	var l_auto_tier_13 string
+	if l_lite_tier_12 == true {
+		l_auto_tier_13 = "trivial"
+	} else if in.ReadOnly == true {
+		l_auto_tier_13 = "trivial"
+	} else if l_is_complex_7 == true {
+		l_auto_tier_13 = "none"
+	} else if l_has_conc_11 == true {
+		l_auto_tier_13 = "none"
+	} else if l_has_std_10 == true {
+		l_auto_tier_13 = "standard"
+	} else {
+		l_auto_tier_13 = "none"
 	}
-	if !md_45 {
-		rm_54 := true
-		if rm_54 {
-			sv_56, se_57 := fari_ClassifyTaskTier_decodeText(mc_44)
-			if se_57 != nil {
-				return ClassifyTaskTierResult{}, se_57
-			}
-			st_55 := false
-			for _, sw_58 := range strings.Fields(sv_56) {
-				if _, ok := fari_ClassifyTaskTier_setm_mutating_keywords[sw_58]; ok {
-					st_55 = true
-					break
-				}
-			}
-			rm_54 = st_55
-		}
-		if rm_54 {
-			md_45 = true
-			l_is_mutating_46 = []uint16{1}
-		}
-	}
-	if !md_45 {
-		md_45 = true
-		l_is_mutating_46 = []uint16{0}
-	}
-	_ = md_45
-	_ = l_is_mutating_46
-	mc_59 := in_prior_lite_match_16
-	_ = mc_59
-	mc_60 := in_name_1
-	_ = mc_60
-	mc_61 := in_purpose_5
-	_ = mc_61
-	mc_62 := in_purpose_tokens_7
-	_ = mc_62
-	md_63 := false
-	var l_has_lite_64 []uint16
-	if !md_63 {
-		rm_65 := true
-		if rm_65 {
-			cmp_66 := slices.Equal(mc_59, []uint16{1})
-			rm_65 = cmp_66
-		}
-		if rm_65 {
-			md_63 = true
-			l_has_lite_64 = []uint16{1}
-		}
-	}
-	if !md_63 {
-		rm_67 := true
-		if rm_67 {
-			sv_69, se_70 := fari_ClassifyTaskTier_decodeText(mc_60)
-			if se_70 != nil {
-				return ClassifyTaskTierResult{}, se_70
-			}
-			_, st_68 := fari_ClassifyTaskTier_setm_lite_bases[sv_69]
-			rm_67 = st_68
-		}
-		if rm_67 {
-			md_63 = true
-			l_has_lite_64 = []uint16{1}
-		}
-	}
-	if !md_63 {
-		rm_71 := true
-		if rm_71 {
-			sv_73, se_74 := fari_ClassifyTaskTier_decodeText(mc_60)
-			if se_74 != nil {
-				return ClassifyTaskTierResult{}, se_74
-			}
-			st_72 := false
-			for _, sm_75 := range fari_ClassifyTaskTier_sets_lite_prefixes {
-				if strings.HasPrefix(sv_73, sm_75) {
-					st_72 = true
-					break
-				}
-			}
-			rm_71 = st_72
-		}
-		if rm_71 {
-			md_63 = true
-			l_has_lite_64 = []uint16{1}
-		}
-	}
-	if !md_63 {
-		rm_76 := true
-		if rm_76 {
-			sv_78, se_79 := fari_ClassifyTaskTier_decodeText(mc_61)
-			if se_79 != nil {
-				return ClassifyTaskTierResult{}, se_79
-			}
-			st_77 := false
-			for _, sm_80 := range fari_ClassifyTaskTier_sets_lite_phrases {
-				if strings.Contains(sv_78, sm_80) {
-					st_77 = true
-					break
-				}
-			}
-			rm_76 = st_77
-		}
-		if rm_76 {
-			md_63 = true
-			l_has_lite_64 = []uint16{1}
-		}
-	}
-	if !md_63 {
-		rm_81 := true
-		if rm_81 {
-			sv_83, se_84 := fari_ClassifyTaskTier_decodeText(mc_62)
-			if se_84 != nil {
-				return ClassifyTaskTierResult{}, se_84
-			}
-			st_82 := false
-			for _, sw_85 := range strings.Fields(sv_83) {
-				if _, ok := fari_ClassifyTaskTier_setm_lite_keywords[sw_85]; ok {
-					st_82 = true
-					break
-				}
-			}
-			rm_81 = st_82
-		}
-		if rm_81 {
-			md_63 = true
-			l_has_lite_64 = []uint16{1}
-		}
-	}
-	if !md_63 {
-		md_63 = true
-		l_has_lite_64 = []uint16{0}
-	}
-	_ = md_63
-	_ = l_has_lite_64
-	mc_86 := in_prior_std_match_17
-	_ = mc_86
-	mc_87 := in_name_1
-	_ = mc_87
-	mc_88 := l_is_mutating_46
-	_ = mc_88
-	mc_89 := in_purpose_tokens_7
-	_ = mc_89
-	mc_90 := in_purpose_5
-	_ = mc_90
-	md_91 := false
-	var l_has_std_92 []uint16
-	if !md_91 {
-		rm_93 := true
-		if rm_93 {
-			cmp_94 := slices.Equal(mc_86, []uint16{1})
-			rm_93 = cmp_94
-		}
-		if rm_93 {
-			md_91 = true
-			l_has_std_92 = []uint16{1}
-		}
-	}
-	if !md_91 {
-		rm_95 := true
-		if rm_95 {
-			sv_97, se_98 := fari_ClassifyTaskTier_decodeText(mc_87)
-			if se_98 != nil {
-				return ClassifyTaskTierResult{}, se_98
-			}
-			_, st_96 := fari_ClassifyTaskTier_setm_standard_bases[sv_97]
-			rm_95 = st_96
-		}
-		if rm_95 {
-			md_91 = true
-			l_has_std_92 = []uint16{1}
-		}
-	}
-	if !md_91 {
-		rm_99 := true
-		if rm_99 {
-			sv_101, se_102 := fari_ClassifyTaskTier_decodeText(mc_87)
-			if se_102 != nil {
-				return ClassifyTaskTierResult{}, se_102
-			}
-			st_100 := false
-			for _, sm_103 := range fari_ClassifyTaskTier_sets_standard_prefixes {
-				if strings.HasPrefix(sv_101, sm_103) {
-					st_100 = true
-					break
-				}
-			}
-			rm_99 = st_100
-		}
-		if rm_99 {
-			md_91 = true
-			l_has_std_92 = []uint16{1}
-		}
-	}
-	if !md_91 {
-		rm_104 := true
-		if rm_104 {
-			cmp_105 := slices.Equal(mc_88, []uint16{1})
-			rm_104 = cmp_105
-		}
-		if rm_104 {
-			md_91 = true
-			l_has_std_92 = []uint16{1}
-		}
-	}
-	if !md_91 {
-		rm_106 := true
-		if rm_106 {
-			sv_108, se_109 := fari_ClassifyTaskTier_decodeText(mc_89)
-			if se_109 != nil {
-				return ClassifyTaskTierResult{}, se_109
-			}
-			st_107 := false
-			for _, sw_110 := range strings.Fields(sv_108) {
-				if _, ok := fari_ClassifyTaskTier_setm_standard_keywords[sw_110]; ok {
-					st_107 = true
-					break
-				}
-			}
-			rm_106 = st_107
-		}
-		if rm_106 {
-			md_91 = true
-			l_has_std_92 = []uint16{1}
-		}
-	}
-	if !md_91 {
-		rm_111 := true
-		if rm_111 {
-			sv_113, se_114 := fari_ClassifyTaskTier_decodeText(mc_90)
-			if se_114 != nil {
-				return ClassifyTaskTierResult{}, se_114
-			}
-			st_112 := false
-			for _, sm_115 := range fari_ClassifyTaskTier_sets_standard_phrases {
-				if strings.Contains(sv_113, sm_115) {
-					st_112 = true
-					break
-				}
-			}
-			rm_111 = st_112
-		}
-		if rm_111 {
-			md_91 = true
-			l_has_std_92 = []uint16{1}
-		}
-	}
-	if !md_91 {
-		md_91 = true
-		l_has_std_92 = []uint16{0}
-	}
-	_ = md_91
-	_ = l_has_std_92
-	mc_116 := in_prior_conc_18
-	_ = mc_116
-	mc_117 := in_conc_text_9
-	_ = mc_117
-	mc_118 := in_conc_tokens_11
-	_ = mc_118
-	md_119 := false
-	var l_has_conc_120 []uint16
-	if !md_119 {
-		rm_121 := true
-		if rm_121 {
-			cmp_122 := slices.Equal(mc_116, []uint16{1})
-			rm_121 = cmp_122
-		}
-		if rm_121 {
-			md_119 = true
-			l_has_conc_120 = []uint16{1}
-		}
-	}
-	if !md_119 {
-		rm_123 := true
-		if rm_123 {
-			sv_125, se_126 := fari_ClassifyTaskTier_decodeText(mc_117)
-			if se_126 != nil {
-				return ClassifyTaskTierResult{}, se_126
-			}
-			st_124 := false
-			for _, sm_127 := range fari_ClassifyTaskTier_sets_conc_phrases {
-				if strings.Contains(sv_125, sm_127) {
-					st_124 = true
-					break
-				}
-			}
-			rm_123 = st_124
-		}
-		if rm_123 {
-			md_119 = true
-			l_has_conc_120 = []uint16{1}
-		}
-	}
-	if !md_119 {
-		rm_128 := true
-		if rm_128 {
-			sv_130, se_131 := fari_ClassifyTaskTier_decodeText(mc_118)
-			if se_131 != nil {
-				return ClassifyTaskTierResult{}, se_131
-			}
-			st_129 := false
-			for _, sw_132 := range strings.Fields(sv_130) {
-				if _, ok := fari_ClassifyTaskTier_setm_conc_keywords[sw_132]; ok {
-					st_129 = true
-					break
-				}
-			}
-			rm_128 = st_129
-		}
-		if rm_128 {
-			md_119 = true
-			l_has_conc_120 = []uint16{1}
-		}
-	}
-	if !md_119 {
-		md_119 = true
-		l_has_conc_120 = []uint16{0}
-	}
-	_ = md_119
-	_ = l_has_conc_120
-	mc_133 := l_is_complex_24
-	_ = mc_133
-	mc_134 := l_is_mutating_46
-	_ = mc_134
-	mc_135 := l_has_lite_64
-	_ = mc_135
-	md_136 := false
-	var l_lite_tier_137 []uint16
-	if !md_136 {
-		rm_138 := true
-		if rm_138 {
-			cmp_139 := slices.Equal(mc_133, []uint16{1})
-			rm_138 = cmp_139
-		}
-		if rm_138 {
-			md_136 = true
-			l_lite_tier_137 = []uint16{0}
-		}
-	}
-	if !md_136 {
-		rm_140 := true
-		if rm_140 {
-			cmp_141 := slices.Equal(mc_134, []uint16{1})
-			rm_140 = cmp_141
-		}
-		if rm_140 {
-			md_136 = true
-			l_lite_tier_137 = []uint16{0}
-		}
-	}
-	if !md_136 {
-		rm_142 := true
-		if rm_142 {
-			cmp_143 := slices.Equal(mc_135, []uint16{1})
-			rm_142 = cmp_143
-		}
-		if rm_142 {
-			md_136 = true
-			l_lite_tier_137 = []uint16{1}
-		}
-	}
-	if !md_136 {
-		md_136 = true
-		l_lite_tier_137 = []uint16{0}
-	}
-	_ = md_136
-	_ = l_lite_tier_137
-	mc_144 := l_lite_tier_137
-	_ = mc_144
-	mc_145 := in_read_only_13
-	_ = mc_145
-	mc_146 := l_is_complex_24
-	_ = mc_146
-	mc_147 := l_has_conc_120
-	_ = mc_147
-	mc_148 := l_has_std_92
-	_ = mc_148
-	md_149 := false
-	var l_auto_tier_150 []uint16
-	if !md_149 {
-		rm_151 := true
-		if rm_151 {
-			cmp_152 := slices.Equal(mc_144, []uint16{1})
-			rm_151 = cmp_152
-		}
-		if rm_151 {
-			md_149 = true
-			l_auto_tier_150 = []uint16{7, 4, 7, 2, 6, 9, 7, 6, 6, 9, 6, 1, 6, 12}
-		}
-	}
-	if !md_149 {
-		rm_153 := true
-		if rm_153 {
-			cmp_154 := slices.Equal(mc_145, []uint16{1})
-			rm_153 = cmp_154
-		}
-		if rm_153 {
-			md_149 = true
-			l_auto_tier_150 = []uint16{7, 4, 7, 2, 6, 9, 7, 6, 6, 9, 6, 1, 6, 12}
-		}
-	}
-	if !md_149 {
-		rm_155 := true
-		if rm_155 {
-			cmp_156 := slices.Equal(mc_146, []uint16{1})
-			rm_155 = cmp_156
-		}
-		if rm_155 {
-			md_149 = true
-			l_auto_tier_150 = []uint16{6, 14, 6, 15, 6, 14, 6, 5}
-		}
-	}
-	if !md_149 {
-		rm_157 := true
-		if rm_157 {
-			cmp_158 := slices.Equal(mc_147, []uint16{1})
-			rm_157 = cmp_158
-		}
-		if rm_157 {
-			md_149 = true
-			l_auto_tier_150 = []uint16{6, 14, 6, 15, 6, 14, 6, 5}
-		}
-	}
-	if !md_149 {
-		rm_159 := true
-		if rm_159 {
-			cmp_160 := slices.Equal(mc_148, []uint16{1})
-			rm_159 = cmp_160
-		}
-		if rm_159 {
-			md_149 = true
-			l_auto_tier_150 = []uint16{7, 3, 7, 4, 6, 1, 6, 14, 6, 4, 6, 1, 7, 2, 6, 4}
-		}
-	}
-	if !md_149 {
-		md_149 = true
-		l_auto_tier_150 = []uint16{6, 14, 6, 15, 6, 14, 6, 5}
-	}
-	_ = md_149
-	_ = l_auto_tier_150
-	w_f_complex_161 := l_is_complex_24
-	_ = w_f_complex_161
-	if len(w_f_complex_161) == 0 {
-		return ClassifyTaskTierResult{}, errors.New("line 94: f_complex: empty utterance")
-	}
-	last = w_f_complex_161
+	_ = l_auto_tier_13
+	w_f_complex_14 := l_is_complex_7
+	_ = w_f_complex_14
 	if route0 != "" {
 		return ClassifyTaskTierResult{}, errors.New("line 95: duplicate route /complex")
 	}
-	rb_162, re_163 := fari_ClassifyTaskTier_decodeBool(w_f_complex_161)
-	if re_163 != nil {
-		return ClassifyTaskTierResult{}, errors.New("line 95: expected boolean at /complex")
-	}
-	if rb_162 {
+	if w_f_complex_14 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	w_f_mutating_164 := l_is_mutating_46
-	_ = w_f_mutating_164
-	if len(w_f_mutating_164) == 0 {
-		return ClassifyTaskTierResult{}, errors.New("line 96: f_mutating: empty utterance")
-	}
-	last = w_f_mutating_164
+	w_f_mutating_15 := l_is_mutating_8
+	_ = w_f_mutating_15
 	if route1 != "" {
 		return ClassifyTaskTierResult{}, errors.New("line 97: duplicate route /mutating")
 	}
-	rb_165, re_166 := fari_ClassifyTaskTier_decodeBool(w_f_mutating_164)
-	if re_166 != nil {
-		return ClassifyTaskTierResult{}, errors.New("line 97: expected boolean at /mutating")
-	}
-	if rb_165 {
+	if w_f_mutating_15 {
 		route1 = "true"
 	} else {
 		route1 = "false"
 	}
-	w_f_lite_match_167 := l_has_lite_64
-	_ = w_f_lite_match_167
-	if len(w_f_lite_match_167) == 0 {
-		return ClassifyTaskTierResult{}, errors.New("line 98: f_lite_match: empty utterance")
-	}
-	last = w_f_lite_match_167
+	w_f_lite_match_16 := l_has_lite_9
+	_ = w_f_lite_match_16
 	if route2 != "" {
 		return ClassifyTaskTierResult{}, errors.New("line 99: duplicate route /lite_match")
 	}
-	rb_168, re_169 := fari_ClassifyTaskTier_decodeBool(w_f_lite_match_167)
-	if re_169 != nil {
-		return ClassifyTaskTierResult{}, errors.New("line 99: expected boolean at /lite_match")
-	}
-	if rb_168 {
+	if w_f_lite_match_16 {
 		route2 = "true"
 	} else {
 		route2 = "false"
 	}
-	w_f_std_match_170 := l_has_std_92
-	_ = w_f_std_match_170
-	if len(w_f_std_match_170) == 0 {
-		return ClassifyTaskTierResult{}, errors.New("line 100: f_std_match: empty utterance")
-	}
-	last = w_f_std_match_170
+	w_f_std_match_17 := l_has_std_10
+	_ = w_f_std_match_17
 	if route3 != "" {
 		return ClassifyTaskTierResult{}, errors.New("line 101: duplicate route /std_match")
 	}
-	rb_171, re_172 := fari_ClassifyTaskTier_decodeBool(w_f_std_match_170)
-	if re_172 != nil {
-		return ClassifyTaskTierResult{}, errors.New("line 101: expected boolean at /std_match")
-	}
-	if rb_171 {
+	if w_f_std_match_17 {
 		route3 = "true"
 	} else {
 		route3 = "false"
 	}
-	w_f_conc_173 := l_has_conc_120
-	_ = w_f_conc_173
-	if len(w_f_conc_173) == 0 {
-		return ClassifyTaskTierResult{}, errors.New("line 102: f_conc: empty utterance")
-	}
-	last = w_f_conc_173
+	w_f_conc_18 := l_has_conc_11
+	_ = w_f_conc_18
 	if route4 != "" {
 		return ClassifyTaskTierResult{}, errors.New("line 103: duplicate route /conc")
 	}
-	rb_174, re_175 := fari_ClassifyTaskTier_decodeBool(w_f_conc_173)
-	if re_175 != nil {
-		return ClassifyTaskTierResult{}, errors.New("line 103: expected boolean at /conc")
-	}
-	if rb_174 {
+	if w_f_conc_18 {
 		route4 = "true"
 	} else {
 		route4 = "false"
 	}
-	w_f_lite_tier_176 := l_lite_tier_137
-	_ = w_f_lite_tier_176
-	if len(w_f_lite_tier_176) == 0 {
-		return ClassifyTaskTierResult{}, errors.New("line 104: f_lite_tier: empty utterance")
-	}
-	last = w_f_lite_tier_176
+	w_f_lite_tier_19 := l_lite_tier_12
+	_ = w_f_lite_tier_19
 	if route5 != "" {
 		return ClassifyTaskTierResult{}, errors.New("line 105: duplicate route /lite_tier")
 	}
-	rb_177, re_178 := fari_ClassifyTaskTier_decodeBool(w_f_lite_tier_176)
-	if re_178 != nil {
-		return ClassifyTaskTierResult{}, errors.New("line 105: expected boolean at /lite_tier")
-	}
-	if rb_177 {
+	if w_f_lite_tier_19 {
 		route5 = "true"
 	} else {
 		route5 = "false"
 	}
-	w_f_auto_tier_179 := l_auto_tier_150
-	_ = w_f_auto_tier_179
-	if len(w_f_auto_tier_179) == 0 {
+	if len(l_auto_tier_13) == 0 {
 		return ClassifyTaskTierResult{}, errors.New("line 106: f_auto_tier: empty utterance")
 	}
-	last = w_f_auto_tier_179
+	w_f_auto_tier_20 := l_auto_tier_13
+	_ = w_f_auto_tier_20
+	last = fari_ClassifyTaskTier_encodeASCII(w_f_auto_tier_20)
 	if route6 != "" {
 		return ClassifyTaskTierResult{}, errors.New("line 107: duplicate route /auto_tier")
 	}
-	if len(w_f_auto_tier_179) == 0 {
+	if len(w_f_auto_tier_20) == 0 {
 		return ClassifyTaskTierResult{}, errors.New("line 107: serve requires nonempty payload at /auto_tier")
 	}
-	rt_180, re_181 := fari_ClassifyTaskTier_decodeText(w_f_auto_tier_179)
-	if re_181 != nil {
-		return ClassifyTaskTierResult{}, errors.New("line 107: expected printable ASCII at /auto_tier")
-	}
-	route6 = rt_180
-	result := ClassifyTaskTierResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	route6 = w_f_auto_tier_20
+	result := ClassifyTaskTierResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 7)
+		}
 		result.Routes["/complex"] = route0
 		result.Complex = route0 == "true"
 	}
 	if route1 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 7)
+		}
 		result.Routes["/mutating"] = route1
 		result.Mutating = route1 == "true"
 	}
 	if route2 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 7)
+		}
 		result.Routes["/lite_match"] = route2
 		result.LiteMatch = route2 == "true"
 	}
 	if route3 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 7)
+		}
 		result.Routes["/std_match"] = route3
 		result.StdMatch = route3 == "true"
 	}
 	if route4 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 7)
+		}
 		result.Routes["/conc"] = route4
 		result.Conc = route4 == "true"
 	}
 	if route5 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 7)
+		}
 		result.Routes["/lite_tier"] = route5
 		result.LiteTier = route5 == "true"
 	}
 	if route6 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 7)
+		}
 		result.Routes["/auto_tier"] = route6
 		result.AutoTier = route6
 	}
@@ -853,9 +305,19 @@ func ClassifyTaskTier(in ClassifyTaskTierInput) (ClassifyTaskTierResult, error) 
 
 var fari_ClassifyTaskTier_setm_lite_bases = map[string]struct{}{"scout": {}, "explore": {}, "inv": {}, "inventory": {}, "sum": {}, "summary": {}, "extract": {}, "lint": {}, "index": {}, "map": {}, "triage": {}, "catalog": {}, "t0": {}, "r0": {}, "recon": {}, "audit": {}, "read": {}, "check": {}, "inspect": {}, "scan": {}, "search": {}, "leaf": {}, "probe": {}}
 
+func fari_ClassifyTaskTier_has_lite_bases(s string) bool {
+	_, ok := fari_ClassifyTaskTier_setm_lite_bases[s]
+	return ok
+}
+
 var fari_ClassifyTaskTier_sets_lite_prefixes = []string{"scout_", "explore_", "inv_", "inventory_", "sum_", "summary_", "extract_", "lint_", "index_", "map_", "triage_", "catalog_", "t0_", "r0_", "recon_", "audit_", "read_", "check_", "inspect_", "scan_", "search_", "leaf_", "probe_", "scout-", "explore-", "inv-", "inventory-", "sum-", "summary-", "extract-", "lint-", "index-", "map-", "triage-", "catalog-", "t0-", "r0-", "recon-", "audit-", "read-", "check-", "inspect-", "scan-", "search-", "leaf-", "probe-"}
 
 var fari_ClassifyTaskTier_setm_standard_bases = map[string]struct{}{"test": {}, "tests": {}, "unit": {}, "doc": {}, "docs": {}, "readme": {}, "fmt": {}, "format": {}, "gofmt": {}, "chore": {}, "clean": {}, "cleanup": {}, "config": {}, "cfg": {}, "yaml": {}, "json": {}, "schema": {}, "typo": {}, "rename": {}, "helper": {}, "util": {}, "stub": {}, "mock": {}, "fixture": {}, "validate": {}, "verify": {}}
+
+func fari_ClassifyTaskTier_has_standard_bases(s string) bool {
+	_, ok := fari_ClassifyTaskTier_setm_standard_bases[s]
+	return ok
+}
 
 var fari_ClassifyTaskTier_sets_standard_prefixes = []string{"test_", "tests_", "unit_", "doc_", "docs_", "readme_", "fmt_", "format_", "gofmt_", "chore_", "clean_", "cleanup_", "config_", "cfg_", "yaml_", "json_", "schema_", "typo_", "rename_", "helper_", "util_", "stub_", "mock_", "fixture_", "validate_", "verify_", "test-", "tests-", "unit-", "doc-", "docs-", "readme-", "fmt-", "format-", "gofmt-", "chore-", "clean-", "cleanup-", "config-", "cfg-", "yaml-", "json-", "schema-", "typo-", "rename-", "helper-", "util-", "stub-", "mock-", "fixture-", "validate-", "verify-"}
 
@@ -869,51 +331,422 @@ var fari_ClassifyTaskTier_setm_complex_keywords = map[string]struct{}{"architect
 
 var fari_ClassifyTaskTier_setm_conc_keywords = map[string]struct{}{"concurrency": {}, "concurrent": {}, "concurrently": {}, "lockfree": {}, "waitfree": {}, "race": {}, "races": {}, "racing": {}, "racy": {}, "mutex": {}, "mutexes": {}, "rwmutex": {}, "rwlock": {}, "spinlock": {}, "deadlock": {}, "deadlocks": {}, "livelock": {}, "semaphore": {}, "semaphores": {}, "waitgroup": {}, "atomic": {}, "atomics": {}, "atomically": {}, "ha": {}, "failover": {}, "quorum": {}, "consensus": {}, "replication": {}, "replicate": {}, "replicated": {}, "federation": {}, "federated": {}, "federate": {}, "comlink": {}, "comlinkbridge": {}, "comlinkd": {}}
 
-var fari_ClassifyTaskTier_sets_conc_phrases = []string{"lock-free", "lock free", "wait-free", "wait free", "race-condition", "race condition", "data-race", "data race", "high-availability", "high availability", "compare-and-swap", "split-brain", "split brain", "comlink"}
+var fari_ClassifyTaskTier_aca_conc_phrases = [95]uint8{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 12, 13, 14, 15, 16, 17, 0, 18, 19, 20, 0, 21, 22, 0, 23, 0, 0, 0, 0, 0}
 
-var fari_ClassifyTaskTier_sets_complex_phrases = []string{"root-cause", "root cause", "threat model"}
+var fari_ClassifyTaskTier_act_conc_phrases = [120][24]uint8{
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 8, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 9, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 10, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 11, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 12, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 13, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 14, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 15, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 16, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 17, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 18, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 19, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 20, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 21, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 22, 0, 0, 0, 23, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 24, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 25, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 26, 4, 0, 0, 8, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 27, 0, 0, 3, 0, 0, 4, 0, 0, 8, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 28, 0, 4, 0, 0, 11, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 29, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 30, 0, 4, 0, 0, 11, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 31, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 32, 33, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 34, 35, 0, 0, 1, 2, 0, 0, 0, 3, 10, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 36, 37, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 38, 39, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 40, 0, 7, 0},
+	{0, 41, 42, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 43, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 44, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 45, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 46, 6, 0, 0, 7, 0},
+	{0, 0, 0, 47, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 48, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 49, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 50, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 51, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 52, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 53, 54, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 55, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 56, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0xFF, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 12, 0, 1, 2, 57, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 58, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 59, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 60, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 61, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 62, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 63, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 64, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 65, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 66, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 67, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 68, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 69, 6, 0, 0, 7, 0},
+	{0, 0, 70, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 71, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 72, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 73, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 74, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 12, 0, 1, 2, 75, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 12, 0, 1, 2, 76, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 15, 77, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 15, 78, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 79, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 80, 6, 0, 0, 7, 0},
+	{0, 0, 0, 12, 0, 1, 2, 81, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 12, 0, 1, 2, 82, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 83, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0xFF, 0, 0, 3, 0, 0, 4, 0, 0, 8, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0xFF, 0, 0, 3, 0, 0, 4, 0, 0, 8, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 84, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 85, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0xFF, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0xFF, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 86, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 87, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 88, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 89, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0xFF, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0xFF, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 90, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 91, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 92, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 9, 0, 1, 2, 0, 0, 0, 3, 93, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 9, 0, 1, 2, 0, 0, 0, 3, 94, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 19, 2, 0, 0, 0, 3, 95, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 19, 2, 0, 0, 0, 3, 96, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 97, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 98, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 11, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 99, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 11, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 100, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 101, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0xFF, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0xFF, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 102, 9, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 103, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 104, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 105, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 106, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 107, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 108, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 109, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 110, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 111, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 13, 5, 6, 0, 0, 112, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 113, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 114, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0xFF, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0xFF, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 115, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 116, 0, 4, 0, 0, 11, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 117, 0, 4, 0, 0, 11, 0, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 21, 0, 4, 0, 0, 0, 0xFF, 5, 6, 0, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 118, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 119, 0, 7, 0},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0xFF},
+	{0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 5, 6, 0, 0, 7, 0xFF},
+}
 
-var fari_ClassifyTaskTier_sets_lite_phrases = []string{"read-only", "read only", "readonly", "flash-lite", "flash lite", "cost_tier=trivial", "cost-tier=trivial", "status check", "health check", "file list", "symbol index"}
+func fari_ClassifyTaskTier_hasc_conc_phrases(s string) bool {
+	if len(s) < 7 {
+		return false
+	}
+	var st uint8
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b < 32 || b > 126 {
+			st = 0
+			continue
+		}
+		st = fari_ClassifyTaskTier_act_conc_phrases[st][fari_ClassifyTaskTier_aca_conc_phrases[b-32]]
+		if st == 0xFF {
+			return true
+		}
+	}
+	return false
+}
 
-var fari_ClassifyTaskTier_sets_standard_phrases = []string{"unit test", "unit tests", "smoke test", "clean up", "small fix", "minor fix", "simple fix", "config update", "doc update", "update doc", "update docs"}
+var fari_ClassifyTaskTier_aca_lite_phrases = [95]uint8{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 5, 6, 7, 8, 9, 10, 0, 11, 12, 0, 13, 14, 15, 16, 17, 0, 0, 18, 19, 20, 21, 22, 0, 23, 24, 0, 0, 0, 0, 0}
 
-func fari_ClassifyTaskTier_encodeText(s string) ([]uint16, error) {
+var fari_ClassifyTaskTier_act_lite_phrases = [96][25]uint8{
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 6, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 7, 0, 8, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 9, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 10, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 11, 0, 0, 0, 12},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 13, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 14, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 15, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 16, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 17, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 18, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 19, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 20, 0, 0, 0, 12},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 21, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 22, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 23, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 24, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 25, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 26, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 27, 0, 28, 18, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 29, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 30, 0, 0, 0, 0, 0, 0, 4, 5, 11, 0, 0, 0, 12},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 31, 0, 0, 0, 0},
+	{0, 32, 33, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 34, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 35, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 36, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 37, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 38, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 39, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 40, 41, 0, 0, 0, 0, 1, 0, 9, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 42, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 43, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 44, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 45, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 46, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 47, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 48, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 49, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 50, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 51, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 52, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 53, 0, 0, 0, 0, 0, 1, 0, 9, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 54, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 55, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 56, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 57, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 11, 0, 0, 0, 12},
+	{0, 58, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 59, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 60, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 61, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 62, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 63, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 64, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 65, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 66, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0xFF},
+	{0, 0, 0, 0, 0, 0, 0, 67, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 68, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 69, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 70, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0xFF, 0, 0, 0, 12},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 71, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 72, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 73, 0, 0, 0, 0, 0, 6, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0xFF},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0xFF},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 74, 0, 0, 0, 0, 0, 6, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 75, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 76, 0, 0, 0, 1, 0, 10, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 77, 0, 0, 0, 1, 0, 10, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0xFF, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0xFF, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 78, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 79, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 80, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 81, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 82, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 16, 0, 83, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 16, 0, 84, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 85, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 86, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 87, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0xFF, 0, 0, 0, 6, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0xFF, 0, 0, 0, 6, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0xFF, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 10, 2, 3, 88, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 10, 2, 3, 89, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 90, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 91, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 92, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 93, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 94, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 95, 0, 1, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0xFF, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+	{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 3, 0, 0, 0xFF, 0, 0, 0, 4, 5, 0, 0, 0, 0, 0},
+}
+
+func fari_ClassifyTaskTier_hasc_lite_phrases(s string) bool {
+	if len(s) < 8 {
+		return false
+	}
+	var st uint8
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b < 32 || b > 126 {
+			st = 0
+			continue
+		}
+		st = fari_ClassifyTaskTier_act_lite_phrases[st][fari_ClassifyTaskTier_aca_lite_phrases[b-32]]
+		if st == 0xFF {
+			return true
+		}
+	}
+	return false
+}
+
+var fari_ClassifyTaskTier_aca_standard_phrases = [95]uint8{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 3, 4, 5, 6, 7, 0, 8, 0, 9, 10, 11, 12, 13, 14, 0, 15, 16, 17, 18, 0, 0, 19, 0, 0, 0, 0, 0, 0}
+
+var fari_ClassifyTaskTier_act_standard_phrases = [75][20]uint8{
+	{0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 6, 3, 0, 7, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 8, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 9, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 10, 0, 0, 11, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 12, 0, 13, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 14, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 15, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 16, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 17, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 18, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 19, 1, 2, 0, 0, 0, 9, 0, 0, 3, 0, 20, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 21, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 22, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 23, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 24, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 25, 0, 1, 2, 0, 0, 0, 0, 0, 6, 3, 0, 7, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 26, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 9, 0, 0, 3, 0, 0, 27, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 28, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 0, 29, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 30, 5, 0},
+	{0, 0, 31, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 8, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 32, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 33, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 34, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 35, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 36, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 37, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 38, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 39, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 40, 5, 0},
+	{0, 41, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 42, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 12, 0, 43, 0, 4, 0, 5, 0},
+	{0, 44, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 45, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 46, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 47, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 48, 5, 0},
+	{0, 0, 0, 1, 2, 49, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 50, 0},
+	{0, 51, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 52, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 53, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 54, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 55, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 56, 5, 0},
+	{0, 0, 0, 1, 2, 57, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 58, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 12, 0, 0xFF, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 59, 0},
+	{0, 0, 60, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 8, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 61, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 62, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 63, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 64, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 65, 0, 5, 0},
+	{0, 0, 0, 1, 66, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 12, 0, 67, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 68, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0xFF},
+	{0, 0, 0, 1, 2, 0, 0, 0, 69, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0xFF},
+	{0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 70, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 10, 0, 0, 11, 0, 0, 0, 0, 4, 0xFF, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 71, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 72, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0xFF, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0xFF},
+	{0, 0, 0, 1, 2, 0, 0, 0, 10, 0, 0, 11, 0, 0, 0, 0, 4, 0xFF, 5, 0},
+	{0, 0, 0, 0xFF, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+	{0, 0, 73, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 8, 0, 0, 4, 0, 5, 0},
+	{0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 74, 5, 0},
+	{0, 0, 0, 1, 2, 0xFF, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 0},
+}
+
+func fari_ClassifyTaskTier_hasc_standard_phrases(s string) bool {
+	if len(s) < 8 {
+		return false
+	}
+	var st uint8
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b < 32 || b > 126 {
+			st = 0
+			continue
+		}
+		st = fari_ClassifyTaskTier_act_standard_phrases[st][fari_ClassifyTaskTier_aca_standard_phrases[b-32]]
+		if st == 0xFF {
+			return true
+		}
+	}
+	return false
+}
+
+func fari_ClassifyTaskTier_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
+		}
+	}
+	return nil
+}
+
+func fari_ClassifyTaskTier_encodeASCII(s string) []uint16 {
+	if len(s) == 0 {
+		return []uint16{}
 	}
 	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
 		ch := s[i]
 		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+			ch = '?'
 		}
 		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
+	return out
 }
 
-func fari_ClassifyTaskTier_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
-	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
+func fari_ClassifyTaskTier_anyInMap(s string, m map[string]struct{}) bool {
+	i, n := 0, len(s)
+	for i < n {
+		for i < n && s[i] == ' ' {
+			i++
 		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
+		if i == n {
+			break
 		}
-		b[i] = byte(ch)
+		j := i + 1
+		for j < n && s[j] != ' ' {
+			j++
+		}
+		if _, ok := m[s[i:j]]; ok {
+			return true
+		}
+		i = j + 1
 	}
-	return string(b), nil
+	return false
 }
 
-func fari_ClassifyTaskTier_decodeBool(w []uint16) (bool, error) {
-	if len(w) != 1 || w[0] > 1 {
-		return false, errors.New("expected boolean")
+func fari_ClassifyTaskTier_hasPrefix(s string, list []string) bool {
+	for _, m := range list {
+		if strings.HasPrefix(s, m) {
+			return true
+		}
 	}
-	return w[0] == 1, nil
+	return false
 }

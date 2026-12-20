@@ -17,91 +17,20 @@ func DefaultDecideSQLiteCacheTierInput() DecideSQLiteCacheTierInput {
 
 // DecideSQLiteCacheTier evaluates a Fari 2 program locally.
 func DecideSQLiteCacheTier(in DecideSQLiteCacheTierInput) (string, error) {
-	in_swarm_depth_1 := fari_DecideSQLiteCacheTier_encodeUint64(in.SwarmDepth)
-	_ = in_swarm_depth_1
-	mc_2 := in_swarm_depth_1
-	_ = mc_2
-	md_3 := false
-	var l_tier_4 []uint16
-	if !md_3 {
-		rm_5 := true
-		if rm_5 {
-			nu_7, ne_8 := fari_DecideSQLiteCacheTier_decodeUint64(mc_2)
-			if ne_8 != nil {
-				return "", ne_8
-			}
-			cmp_6 := nu_7 > uint64(0)
-			rm_5 = cmp_6
-		}
-		if rm_5 {
-			md_3 = true
-			l_tier_4 = []uint16{6, 3, 6, 8, 6, 9, 6, 12, 6, 4}
-		}
+	var l_tier_1 string
+	if in.SwarmDepth > uint64(0) {
+		l_tier_1 = "child"
+	} else {
+		l_tier_1 = "root"
 	}
-	if !md_3 {
-		md_3 = true
-		l_tier_4 = []uint16{7, 2, 6, 15, 6, 15, 7, 4}
-	}
-	_ = md_3
-	_ = l_tier_4
-	w_choice_9 := l_tier_4
-	_ = w_choice_9
-	if len(w_choice_9) == 0 {
+	_ = l_tier_1
+	if len(l_tier_1) == 0 {
 		return "", errors.New("line 12: choice: empty utterance")
 	}
-	if len(w_choice_9) == 0 {
+	w_choice_2 := l_tier_1
+	_ = w_choice_2
+	if len(w_choice_2) == 0 {
 		return "", errors.New("line 13: serve requires nonempty payload at /tier")
 	}
-	rt_10, re_11 := fari_DecideSQLiteCacheTier_decodeText(w_choice_9)
-	if re_11 != nil {
-		return "", errors.New("line 13: expected printable ASCII at /tier")
-	}
-	return rt_10, nil
-}
-
-func fari_DecideSQLiteCacheTier_encodeUint64(n uint64) []uint16 {
-	if n == 0 {
-		return []uint16{0}
-	}
-	var buf [16]uint16
-	i := 16
-	for n > 0 {
-		i--
-		buf[i] = uint16(n & 15)
-		n >>= 4
-	}
-	return append([]uint16(nil), buf[i:]...)
-}
-
-func fari_DecideSQLiteCacheTier_decodeUint64(w []uint16) (uint64, error) {
-	if len(w) == 0 || len(w) > 16 || (len(w) > 1 && w[0] == 0) {
-		return 0, errors.New("expected canonical unsigned integer")
-	}
-	var n uint64
-	for _, s := range w {
-		if s > 15 {
-			return 0, errors.New("expected canonical unsigned integer")
-		}
-		n = n<<4 | uint64(s)
-	}
-	return n, nil
-}
-
-func fari_DecideSQLiteCacheTier_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
-	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
+	return w_choice_2, nil
 }

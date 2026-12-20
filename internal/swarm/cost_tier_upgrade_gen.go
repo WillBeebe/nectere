@@ -3,10 +3,7 @@
 
 package swarm
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type DecideCostTierUpgradeInput struct {
 	Baseline  string
@@ -22,163 +19,64 @@ func DefaultDecideCostTierUpgradeInput() DecideCostTierUpgradeInput {
 
 // DecideCostTierUpgrade evaluates a Fari 2 program locally.
 func DecideCostTierUpgrade(in DecideCostTierUpgradeInput) (string, error) {
-	in_baseline_1, ie_2 := fari_DecideCostTierUpgrade_encodeText(in.Baseline)
-	if ie_2 != nil {
-		return "", errors.New("input baseline: " + ie_2.Error())
+	if ie_1 := fari_DecideCostTierUpgrade_validateText(in.Baseline); ie_1 != nil {
+		return "", errors.New("input baseline: " + ie_1.Error())
 	}
-	_ = in_baseline_1
-	in_predicted_3, ie_4 := fari_DecideCostTierUpgrade_encodeText(in.Predicted)
-	if ie_4 != nil {
-		return "", errors.New("input predicted: " + ie_4.Error())
+	if ie_2 := fari_DecideCostTierUpgrade_validateText(in.Predicted); ie_2 != nil {
+		return "", errors.New("input predicted: " + ie_2.Error())
 	}
-	_ = in_predicted_3
-	mc_5 := in_predicted_3
-	_ = mc_5
-	mc_6 := in_baseline_1
-	_ = mc_6
-	md_7 := false
-	var l_upgrade_8 []uint16
-	if !md_7 {
-		rm_9 := true
-		if rm_9 {
-			cmp_10 := slices.Equal(mc_5, []uint16{7, 3, 7, 4, 6, 1, 6, 14, 6, 4, 6, 1, 7, 2, 6, 4})
-			rm_9 = cmp_10
-		}
-		if rm_9 {
-			sv_12, se_13 := fari_DecideCostTierUpgrade_decodeText(mc_6)
-			if se_13 != nil {
-				return "", se_13
-			}
-			_, st_11 := fari_DecideCostTierUpgrade_setm_standard_or_higher[sv_12]
-			rm_9 = st_11
-		}
-		if rm_9 {
-			md_7 = true
-			l_upgrade_8 = []uint16{6, 14, 6, 15, 6, 14, 6, 5}
-		}
+	var l_upgrade_3 string
+	if in.Predicted == "standard" && fari_DecideCostTierUpgrade_has_standard_or_higher(in.Baseline) {
+		l_upgrade_3 = "none"
+	} else if in.Predicted == "standard" {
+		l_upgrade_3 = "standard"
+	} else if in.Predicted == "complex" && fari_DecideCostTierUpgrade_has_complex_or_higher(in.Baseline) {
+		l_upgrade_3 = "none"
+	} else if in.Predicted == "complex" {
+		l_upgrade_3 = "complex"
+	} else if in.Predicted == "critical" && in.Baseline == "critical" {
+		l_upgrade_3 = "none"
+	} else if in.Predicted == "critical" {
+		l_upgrade_3 = "critical"
+	} else {
+		l_upgrade_3 = "none"
 	}
-	if !md_7 {
-		rm_14 := true
-		if rm_14 {
-			cmp_15 := slices.Equal(mc_5, []uint16{7, 3, 7, 4, 6, 1, 6, 14, 6, 4, 6, 1, 7, 2, 6, 4})
-			rm_14 = cmp_15
-		}
-		if rm_14 {
-			md_7 = true
-			l_upgrade_8 = []uint16{7, 3, 7, 4, 6, 1, 6, 14, 6, 4, 6, 1, 7, 2, 6, 4}
-		}
-	}
-	if !md_7 {
-		rm_16 := true
-		if rm_16 {
-			cmp_17 := slices.Equal(mc_5, []uint16{6, 3, 6, 15, 6, 13, 7, 0, 6, 12, 6, 5, 7, 8})
-			rm_16 = cmp_17
-		}
-		if rm_16 {
-			sv_19, se_20 := fari_DecideCostTierUpgrade_decodeText(mc_6)
-			if se_20 != nil {
-				return "", se_20
-			}
-			_, st_18 := fari_DecideCostTierUpgrade_setm_complex_or_higher[sv_19]
-			rm_16 = st_18
-		}
-		if rm_16 {
-			md_7 = true
-			l_upgrade_8 = []uint16{6, 14, 6, 15, 6, 14, 6, 5}
-		}
-	}
-	if !md_7 {
-		rm_21 := true
-		if rm_21 {
-			cmp_22 := slices.Equal(mc_5, []uint16{6, 3, 6, 15, 6, 13, 7, 0, 6, 12, 6, 5, 7, 8})
-			rm_21 = cmp_22
-		}
-		if rm_21 {
-			md_7 = true
-			l_upgrade_8 = []uint16{6, 3, 6, 15, 6, 13, 7, 0, 6, 12, 6, 5, 7, 8}
-		}
-	}
-	if !md_7 {
-		rm_23 := true
-		if rm_23 {
-			cmp_24 := slices.Equal(mc_5, []uint16{6, 3, 7, 2, 6, 9, 7, 4, 6, 9, 6, 3, 6, 1, 6, 12})
-			rm_23 = cmp_24
-		}
-		if rm_23 {
-			cmp_25 := slices.Equal(mc_6, []uint16{6, 3, 7, 2, 6, 9, 7, 4, 6, 9, 6, 3, 6, 1, 6, 12})
-			rm_23 = cmp_25
-		}
-		if rm_23 {
-			md_7 = true
-			l_upgrade_8 = []uint16{6, 14, 6, 15, 6, 14, 6, 5}
-		}
-	}
-	if !md_7 {
-		rm_26 := true
-		if rm_26 {
-			cmp_27 := slices.Equal(mc_5, []uint16{6, 3, 7, 2, 6, 9, 7, 4, 6, 9, 6, 3, 6, 1, 6, 12})
-			rm_26 = cmp_27
-		}
-		if rm_26 {
-			md_7 = true
-			l_upgrade_8 = []uint16{6, 3, 7, 2, 6, 9, 7, 4, 6, 9, 6, 3, 6, 1, 6, 12}
-		}
-	}
-	if !md_7 {
-		md_7 = true
-		l_upgrade_8 = []uint16{6, 14, 6, 15, 6, 14, 6, 5}
-	}
-	_ = md_7
-	_ = l_upgrade_8
-	w_answer_28 := l_upgrade_8
-	_ = w_answer_28
-	if len(w_answer_28) == 0 {
+	_ = l_upgrade_3
+	if len(l_upgrade_3) == 0 {
 		return "", errors.New("line 19: answer: empty utterance")
 	}
-	if len(w_answer_28) == 0 {
+	w_answer_4 := l_upgrade_3
+	_ = w_answer_4
+	if len(w_answer_4) == 0 {
 		return "", errors.New("line 20: serve requires nonempty payload at /upgrade")
 	}
-	rt_29, re_30 := fari_DecideCostTierUpgrade_decodeText(w_answer_28)
-	if re_30 != nil {
-		return "", errors.New("line 20: expected printable ASCII at /upgrade")
-	}
-	return rt_29, nil
+	return w_answer_4, nil
 }
 
-var fari_DecideCostTierUpgrade_setm_standard_or_higher = map[string]struct{}{"standard": {}, "complex": {}, "critical": {}}
+func fari_DecideCostTierUpgrade_has_standard_or_higher(s string) bool {
+	switch s {
+	case "standard", "complex", "critical":
+		return true
+	}
+	return false
+}
 
-var fari_DecideCostTierUpgrade_setm_complex_or_higher = map[string]struct{}{"complex": {}, "critical": {}}
+func fari_DecideCostTierUpgrade_has_complex_or_higher(s string) bool {
+	switch s {
+	case "complex", "critical":
+		return true
+	}
+	return false
+}
 
-func fari_DecideCostTierUpgrade_encodeText(s string) ([]uint16, error) {
+func fari_DecideCostTierUpgrade_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
-}
-
-func fari_DecideCostTierUpgrade_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
-	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
+	return nil
 }

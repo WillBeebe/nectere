@@ -5,7 +5,6 @@ package swarm
 
 import (
 	"errors"
-	"slices"
 	"strings"
 )
 
@@ -23,243 +22,96 @@ func DefaultDecideAccordDispositionInput() DecideAccordDispositionInput {
 
 // DecideAccordDisposition evaluates a Fari 2 program locally.
 func DecideAccordDisposition(in DecideAccordDispositionInput) (string, error) {
-	in_prior_1, ie_2 := fari_DecideAccordDisposition_encodeText(in.Prior)
-	if ie_2 != nil {
-		return "", errors.New("input prior: " + ie_2.Error())
+	if ie_1 := fari_DecideAccordDisposition_validateText(in.Prior); ie_1 != nil {
+		return "", errors.New("input prior: " + ie_1.Error())
 	}
-	_ = in_prior_1
-	in_text_3, ie_4 := fari_DecideAccordDisposition_encodeText(in.Text)
-	if ie_4 != nil {
-		return "", errors.New("input text: " + ie_4.Error())
+	if ie_2 := fari_DecideAccordDisposition_validateText(in.Text); ie_2 != nil {
+		return "", errors.New("input text: " + ie_2.Error())
 	}
-	_ = in_text_3
-	mc_5 := in_prior_1
-	_ = mc_5
-	mc_6 := in_text_3
-	_ = mc_6
-	md_7 := false
-	var l_out_8 []uint16
-	if !md_7 {
-		rm_9 := true
-		if rm_9 {
-			cmp_10 := slices.Equal(mc_5, []uint16{7, 2, 6, 5, 6, 13, 6, 5, 6, 4, 6, 9, 6, 1, 7, 4, 6, 5})
-			rm_9 = cmp_10
-		}
-		if rm_9 {
-			md_7 = true
-			l_out_8 = []uint16{7, 2, 6, 5, 6, 13, 6, 5, 6, 4, 6, 9, 6, 1, 7, 4, 6, 5}
-		}
+	var l_out_3 string
+	if in.Prior == "remediate" {
+		l_out_3 = "remediate"
+	} else if strings.Contains(in.Text, "revis") || strings.Contains(in.Text, "remediat") || strings.Contains(in.Text, "fix") {
+		l_out_3 = "remediate"
+	} else if in.Prior == "retry" {
+		l_out_3 = "retry"
+	} else if strings.Contains(in.Text, "retry") {
+		l_out_3 = "retry"
+	} else if in.Prior == "hold" {
+		l_out_3 = "hold"
+	} else if strings.Contains(in.Text, "hold") || strings.Contains(in.Text, "pause") {
+		l_out_3 = "hold"
+	} else if in.Prior == "refuse" {
+		l_out_3 = "refuse"
+	} else if fari_DecideAccordDisposition_hasc_kw_refuse(in.Text) {
+		l_out_3 = "refuse"
+	} else if in.Prior == "renegotiate" {
+		l_out_3 = "renegotiate"
+	} else if strings.Contains(in.Text, "renegotiat") {
+		l_out_3 = "renegotiate"
+	} else {
+		l_out_3 = "continue"
 	}
-	if !md_7 {
-		rm_11 := true
-		if rm_11 {
-			sv_13, se_14 := fari_DecideAccordDisposition_decodeText(mc_6)
-			if se_14 != nil {
-				return "", se_14
-			}
-			st_12 := false
-			for _, sm_15 := range fari_DecideAccordDisposition_sets_kw_remediate {
-				if strings.Contains(sv_13, sm_15) {
-					st_12 = true
-					break
-				}
-			}
-			rm_11 = st_12
-		}
-		if rm_11 {
-			md_7 = true
-			l_out_8 = []uint16{7, 2, 6, 5, 6, 13, 6, 5, 6, 4, 6, 9, 6, 1, 7, 4, 6, 5}
-		}
-	}
-	if !md_7 {
-		rm_16 := true
-		if rm_16 {
-			cmp_17 := slices.Equal(mc_5, []uint16{7, 2, 6, 5, 7, 4, 7, 2, 7, 9})
-			rm_16 = cmp_17
-		}
-		if rm_16 {
-			md_7 = true
-			l_out_8 = []uint16{7, 2, 6, 5, 7, 4, 7, 2, 7, 9}
-		}
-	}
-	if !md_7 {
-		rm_18 := true
-		if rm_18 {
-			sv_20, se_21 := fari_DecideAccordDisposition_decodeText(mc_6)
-			if se_21 != nil {
-				return "", se_21
-			}
-			st_19 := false
-			for _, sm_22 := range fari_DecideAccordDisposition_sets_kw_retry {
-				if strings.Contains(sv_20, sm_22) {
-					st_19 = true
-					break
-				}
-			}
-			rm_18 = st_19
-		}
-		if rm_18 {
-			md_7 = true
-			l_out_8 = []uint16{7, 2, 6, 5, 7, 4, 7, 2, 7, 9}
-		}
-	}
-	if !md_7 {
-		rm_23 := true
-		if rm_23 {
-			cmp_24 := slices.Equal(mc_5, []uint16{6, 8, 6, 15, 6, 12, 6, 4})
-			rm_23 = cmp_24
-		}
-		if rm_23 {
-			md_7 = true
-			l_out_8 = []uint16{6, 8, 6, 15, 6, 12, 6, 4}
-		}
-	}
-	if !md_7 {
-		rm_25 := true
-		if rm_25 {
-			sv_27, se_28 := fari_DecideAccordDisposition_decodeText(mc_6)
-			if se_28 != nil {
-				return "", se_28
-			}
-			st_26 := false
-			for _, sm_29 := range fari_DecideAccordDisposition_sets_kw_hold {
-				if strings.Contains(sv_27, sm_29) {
-					st_26 = true
-					break
-				}
-			}
-			rm_25 = st_26
-		}
-		if rm_25 {
-			md_7 = true
-			l_out_8 = []uint16{6, 8, 6, 15, 6, 12, 6, 4}
-		}
-	}
-	if !md_7 {
-		rm_30 := true
-		if rm_30 {
-			cmp_31 := slices.Equal(mc_5, []uint16{7, 2, 6, 5, 6, 6, 7, 5, 7, 3, 6, 5})
-			rm_30 = cmp_31
-		}
-		if rm_30 {
-			md_7 = true
-			l_out_8 = []uint16{7, 2, 6, 5, 6, 6, 7, 5, 7, 3, 6, 5}
-		}
-	}
-	if !md_7 {
-		rm_32 := true
-		if rm_32 {
-			sv_34, se_35 := fari_DecideAccordDisposition_decodeText(mc_6)
-			if se_35 != nil {
-				return "", se_35
-			}
-			st_33 := false
-			for _, sm_36 := range fari_DecideAccordDisposition_sets_kw_refuse {
-				if strings.Contains(sv_34, sm_36) {
-					st_33 = true
-					break
-				}
-			}
-			rm_32 = st_33
-		}
-		if rm_32 {
-			md_7 = true
-			l_out_8 = []uint16{7, 2, 6, 5, 6, 6, 7, 5, 7, 3, 6, 5}
-		}
-	}
-	if !md_7 {
-		rm_37 := true
-		if rm_37 {
-			cmp_38 := slices.Equal(mc_5, []uint16{7, 2, 6, 5, 6, 14, 6, 5, 6, 7, 6, 15, 7, 4, 6, 9, 6, 1, 7, 4, 6, 5})
-			rm_37 = cmp_38
-		}
-		if rm_37 {
-			md_7 = true
-			l_out_8 = []uint16{7, 2, 6, 5, 6, 14, 6, 5, 6, 7, 6, 15, 7, 4, 6, 9, 6, 1, 7, 4, 6, 5}
-		}
-	}
-	if !md_7 {
-		rm_39 := true
-		if rm_39 {
-			sv_41, se_42 := fari_DecideAccordDisposition_decodeText(mc_6)
-			if se_42 != nil {
-				return "", se_42
-			}
-			st_40 := false
-			for _, sm_43 := range fari_DecideAccordDisposition_sets_kw_renegotiate {
-				if strings.Contains(sv_41, sm_43) {
-					st_40 = true
-					break
-				}
-			}
-			rm_39 = st_40
-		}
-		if rm_39 {
-			md_7 = true
-			l_out_8 = []uint16{7, 2, 6, 5, 6, 14, 6, 5, 6, 7, 6, 15, 7, 4, 6, 9, 6, 1, 7, 4, 6, 5}
-		}
-	}
-	if !md_7 {
-		md_7 = true
-		l_out_8 = []uint16{6, 3, 6, 15, 6, 14, 7, 4, 6, 9, 6, 14, 7, 5, 6, 5}
-	}
-	_ = md_7
-	_ = l_out_8
-	w_choice_44 := l_out_8
-	_ = w_choice_44
-	if len(w_choice_44) == 0 {
+	_ = l_out_3
+	if len(l_out_3) == 0 {
 		return "", errors.New("line 30: choice: empty utterance")
 	}
-	if len(w_choice_44) == 0 {
+	w_choice_4 := l_out_3
+	_ = w_choice_4
+	if len(w_choice_4) == 0 {
 		return "", errors.New("line 31: serve requires nonempty payload at /out")
 	}
-	rt_45, re_46 := fari_DecideAccordDisposition_decodeText(w_choice_44)
-	if re_46 != nil {
-		return "", errors.New("line 31: expected printable ASCII at /out")
-	}
-	return rt_45, nil
+	return w_choice_4, nil
 }
 
-var fari_DecideAccordDisposition_sets_kw_remediate = []string{"revis", "remediat", "fix"}
+var fari_DecideAccordDisposition_aca_kw_refuse = [95]uint8{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 0, 4, 5, 0, 0, 0, 6, 7, 8, 0, 0, 9, 0, 0, 10, 11, 12, 13, 0, 0, 0, 0, 0, 0, 0, 0, 0}
 
-var fari_DecideAccordDisposition_sets_kw_retry = []string{"retry"}
+var fari_DecideAccordDisposition_act_kw_refuse = [16][14]uint8{
+	{0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 1, 4, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 1, 2, 0, 0, 0, 0, 0, 5, 0, 3, 0, 0, 0},
+	{0, 1, 2, 0, 6, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 1, 2, 0, 0, 0, 0, 0, 5, 7, 3, 0, 0, 0},
+	{0, 1, 2, 0, 0, 0, 0, 0, 0, 8, 3, 0, 0, 0},
+	{0, 1, 2, 0, 0, 9, 10, 0, 0, 0, 3, 0, 0, 0},
+	{0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 11, 0, 0, 0},
+	{0, 1, 2, 12, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 13},
+	{0, 1, 2, 0, 14, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 1, 2, 0, 6, 0, 0, 0, 0, 0, 3, 0, 0xFF, 0},
+	{0, 1, 2, 0, 0, 0, 0, 0xFF, 0, 0, 3, 0, 0, 0},
+	{0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0xFF, 0, 0},
+	{0, 1, 2, 15, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0},
+	{0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0xFF, 0},
+}
 
-var fari_DecideAccordDisposition_sets_kw_hold = []string{"hold", "pause"}
-
-var fari_DecideAccordDisposition_sets_kw_refuse = []string{"refus", "reject", "block", "abort"}
-
-var fari_DecideAccordDisposition_sets_kw_renegotiate = []string{"renegotiat"}
-
-func fari_DecideAccordDisposition_encodeText(s string) ([]uint16, error) {
-	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+func fari_DecideAccordDisposition_hasc_kw_refuse(s string) bool {
+	if len(s) < 5 {
+		return false
 	}
-	out := make([]uint16, 0, 2*len(s))
+	var st uint8
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		b := s[i]
+		if b < 32 || b > 126 {
+			st = 0
+			continue
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
+		st = fari_DecideAccordDisposition_act_kw_refuse[st][fari_DecideAccordDisposition_aca_kw_refuse[b-32]]
+		if st == 0xFF {
+			return true
+		}
 	}
-	return out, nil
+	return false
 }
 
-func fari_DecideAccordDisposition_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
+func fari_DecideAccordDisposition_validateText(s string) error {
+	if len(s) > 65536 {
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
+	for i := 0; i < len(s); i++ {
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
 	}
-	return string(b), nil
+	return nil
 }

@@ -3,10 +3,7 @@
 
 package swarm
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type MemberAdmissionBypassPathIndexInput struct {
 	Worktree bool
@@ -32,72 +29,33 @@ type MemberAdmissionBypassPathIndexResult struct {
 
 // MemberAdmissionBypassPathIndex evaluates a Fari 2 program locally.
 func MemberAdmissionBypassPathIndex(in MemberAdmissionBypassPathIndexInput) (MemberAdmissionBypassPathIndexResult, error) {
-	in_worktree_1 := []uint16{0}
-	if in.Worktree {
-		in_worktree_1 = []uint16{1}
-	}
-	_ = in_worktree_1
-	in_comlink_2 := []uint16{0}
-	if in.Comlink {
-		in_comlink_2 = []uint16{1}
-	}
-	_ = in_comlink_2
 	var route0 string
 	var last []uint16
-	mc_3 := in_worktree_1
-	_ = mc_3
-	mc_4 := in_comlink_2
-	_ = mc_4
-	md_5 := false
-	var l_bypass_6 []uint16
-	if !md_5 {
-		rm_7 := true
-		if rm_7 {
-			cmp_8 := slices.Equal(mc_3, []uint16{1})
-			rm_7 = cmp_8
-		}
-		if rm_7 {
-			md_5 = true
-			l_bypass_6 = []uint16{1}
-		}
+	var l_bypass_1 bool
+	if in.Worktree == true {
+		l_bypass_1 = true
+	} else if in.Comlink == true {
+		l_bypass_1 = true
+	} else {
+		l_bypass_1 = false
 	}
-	if !md_5 {
-		rm_9 := true
-		if rm_9 {
-			cmp_10 := slices.Equal(mc_4, []uint16{1})
-			rm_9 = cmp_10
-		}
-		if rm_9 {
-			md_5 = true
-			l_bypass_6 = []uint16{1}
-		}
-	}
-	if !md_5 {
-		md_5 = true
-		l_bypass_6 = []uint16{0}
-	}
-	_ = md_5
-	_ = l_bypass_6
-	w_answer_11 := l_bypass_6
-	_ = w_answer_11
-	if len(w_answer_11) == 0 {
-		return MemberAdmissionBypassPathIndexResult{}, errors.New("line 12: answer: empty utterance")
-	}
-	last = w_answer_11
+	_ = l_bypass_1
+	w_answer_2 := l_bypass_1
+	_ = w_answer_2
+	last = fari_MemberAdmissionBypassPathIndex_encodeBool(w_answer_2)
 	if route0 != "" {
 		return MemberAdmissionBypassPathIndexResult{}, errors.New("line 13: duplicate route /bypass")
 	}
-	rb_12, re_13 := fari_MemberAdmissionBypassPathIndex_decodeBool(w_answer_11)
-	if re_13 != nil {
-		return MemberAdmissionBypassPathIndexResult{}, errors.New("line 13: expected boolean at /bypass")
-	}
-	if rb_12 {
+	if w_answer_2 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := MemberAdmissionBypassPathIndexResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := MemberAdmissionBypassPathIndexResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/bypass"] = route0
 		result.Bypass = route0 == "true"
 	}
@@ -133,65 +91,31 @@ type MemberAdmissionLocalQuotaResult struct {
 
 // MemberAdmissionLocalQuota evaluates a Fari 2 program locally.
 func MemberAdmissionLocalQuota(in MemberAdmissionLocalQuotaInput) (MemberAdmissionLocalQuotaResult, error) {
-	in_comlink_1 := []uint16{0}
-	if in.Comlink {
-		in_comlink_1 = []uint16{1}
-	}
-	_ = in_comlink_1
-	in_dispatchable_worker_2 := []uint16{0}
-	if in.DispatchableWorker {
-		in_dispatchable_worker_2 = []uint16{1}
-	}
-	_ = in_dispatchable_worker_2
 	var route0 string
 	var last []uint16
-	mc_3 := in_comlink_1
-	_ = mc_3
-	mc_4 := in_dispatchable_worker_2
-	_ = mc_4
-	md_5 := false
-	var l_local_6 []uint16
-	if !md_5 {
-		rm_7 := true
-		if rm_7 {
-			cmp_8 := slices.Equal(mc_3, []uint16{0})
-			rm_7 = cmp_8
-		}
-		if rm_7 {
-			cmp_9 := slices.Equal(mc_4, []uint16{1})
-			rm_7 = cmp_9
-		}
-		if rm_7 {
-			md_5 = true
-			l_local_6 = []uint16{1}
-		}
+	var l_local_3 bool
+	if in.Comlink == false && in.DispatchableWorker == true {
+		l_local_3 = true
+	} else {
+		l_local_3 = false
 	}
-	if !md_5 {
-		md_5 = true
-		l_local_6 = []uint16{0}
-	}
-	_ = md_5
-	_ = l_local_6
-	w_answer_10 := l_local_6
-	_ = w_answer_10
-	if len(w_answer_10) == 0 {
-		return MemberAdmissionLocalQuotaResult{}, errors.New("line 23: answer: empty utterance")
-	}
-	last = w_answer_10
+	_ = l_local_3
+	w_answer_4 := l_local_3
+	_ = w_answer_4
+	last = fari_MemberAdmissionBypassPathIndex_encodeBool(w_answer_4)
 	if route0 != "" {
 		return MemberAdmissionLocalQuotaResult{}, errors.New("line 24: duplicate route /uses_local")
 	}
-	rb_11, re_12 := fari_MemberAdmissionBypassPathIndex_decodeBool(w_answer_10)
-	if re_12 != nil {
-		return MemberAdmissionLocalQuotaResult{}, errors.New("line 24: expected boolean at /uses_local")
-	}
-	if rb_11 {
+	if w_answer_4 {
 		route0 = "true"
 	} else {
 		route0 = "false"
 	}
-	result := MemberAdmissionLocalQuotaResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := MemberAdmissionLocalQuotaResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 1)
+		}
 		result.Routes["/uses_local"] = route0
 		result.UsesLocal = route0 == "true"
 	}
@@ -203,9 +127,9 @@ func (MemberAdmissionLocalQuotaResult) SourceSHA256() string {
 	return "557fda6e471d46520e114294eb90ccab82b3e731d222853e7a609debac74b813"
 }
 
-func fari_MemberAdmissionBypassPathIndex_decodeBool(w []uint16) (bool, error) {
-	if len(w) != 1 || w[0] > 1 {
-		return false, errors.New("expected boolean")
+func fari_MemberAdmissionBypassPathIndex_encodeBool(b bool) []uint16 {
+	if b {
+		return []uint16{1}
 	}
-	return w[0] == 1, nil
+	return []uint16{0}
 }

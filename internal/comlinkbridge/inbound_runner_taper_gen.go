@@ -3,11 +3,7 @@
 
 package comlinkbridge
 
-import (
-	"errors"
-	"slices"
-	"strings"
-)
+import "errors"
 
 type DecideTerminalCascadeStatusInput struct {
 	Text       string
@@ -23,118 +19,86 @@ func DefaultDecideTerminalCascadeStatusInput() DecideTerminalCascadeStatusInput 
 
 // DecideTerminalCascadeStatus evaluates a Fari 2 program locally.
 func DecideTerminalCascadeStatus(in DecideTerminalCascadeStatusInput) (string, error) {
-	in_text_1, ie_2 := fari_DecideTerminalCascadeStatus_encodeText(in.Text)
-	if ie_2 != nil {
-		return "", errors.New("input text: " + ie_2.Error())
+	if ie_1 := fari_DecideTerminalCascadeStatus_validateText(in.Text); ie_1 != nil {
+		return "", errors.New("input text: " + ie_1.Error())
 	}
-	_ = in_text_1
-	in_prior_match_3 := fari_DecideTerminalCascadeStatus_encodeUint64(in.PriorMatch)
-	_ = in_prior_match_3
-	mc_4 := in_prior_match_3
-	_ = mc_4
-	mc_5 := in_text_1
-	_ = mc_5
-	md_6 := false
-	var l_terminal_7 []uint16
-	if !md_6 {
-		rm_8 := true
-		if rm_8 {
-			cmp_9 := slices.Equal(mc_4, []uint16{1})
-			rm_8 = cmp_9
-		}
-		if rm_8 {
-			md_6 = true
-			l_terminal_7 = []uint16{7, 9, 6, 5, 7, 3}
-		}
+	var l_terminal_2 string
+	if in.PriorMatch == uint64(1) {
+		l_terminal_2 = "yes"
+	} else if fari_DecideTerminalCascadeStatus_hasc_terminal_markers(in.Text) {
+		l_terminal_2 = "yes"
+	} else {
+		l_terminal_2 = "no"
 	}
-	if !md_6 {
-		rm_10 := true
-		if rm_10 {
-			sv_12, se_13 := fari_DecideTerminalCascadeStatus_decodeText(mc_5)
-			if se_13 != nil {
-				return "", se_13
-			}
-			st_11 := false
-			for _, sm_14 := range fari_DecideTerminalCascadeStatus_sets_terminal_markers {
-				if strings.Contains(sv_12, sm_14) {
-					st_11 = true
-					break
-				}
-			}
-			rm_10 = st_11
-		}
-		if rm_10 {
-			md_6 = true
-			l_terminal_7 = []uint16{7, 9, 6, 5, 7, 3}
-		}
-	}
-	if !md_6 {
-		md_6 = true
-		l_terminal_7 = []uint16{6, 14, 6, 15}
-	}
-	_ = md_6
-	_ = l_terminal_7
-	w_out_15 := l_terminal_7
-	_ = w_out_15
-	if len(w_out_15) == 0 {
+	_ = l_terminal_2
+	if len(l_terminal_2) == 0 {
 		return "", errors.New("line 16: out: empty utterance")
 	}
-	if len(w_out_15) == 0 {
+	w_out_3 := l_terminal_2
+	_ = w_out_3
+	if len(w_out_3) == 0 {
 		return "", errors.New("line 17: serve requires nonempty payload at /terminal")
 	}
-	rt_16, re_17 := fari_DecideTerminalCascadeStatus_decodeText(w_out_15)
-	if re_17 != nil {
-		return "", errors.New("line 17: expected printable ASCII at /terminal")
-	}
-	return rt_16, nil
+	return w_out_3, nil
 }
 
-var fari_DecideTerminalCascadeStatus_sets_terminal_markers = []string{"IDLE", "DONE", "COMPLETE", "FAIL", "CANCEL", "ERROR"}
+var fari_DecideTerminalCascadeStatus_aca_terminal_markers = [95]uint8{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 3, 4, 5, 0, 0, 6, 0, 0, 7, 8, 9, 10, 11, 0, 12, 0, 13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
 
-func fari_DecideTerminalCascadeStatus_encodeUint64(n uint64) []uint16 {
-	if n == 0 {
-		return []uint16{0}
-	}
-	var buf [16]uint16
-	i := 16
-	for n > 0 {
-		i--
-		buf[i] = uint16(n & 15)
-		n >>= 4
-	}
-	return append([]uint16(nil), buf[i:]...)
+var fari_DecideTerminalCascadeStatus_act_terminal_markers = [25][14]uint8{
+	{0, 0, 1, 2, 3, 4, 5, 0, 0, 0, 0, 0, 0, 0},
+	{0, 6, 1, 2, 3, 4, 5, 0, 0, 0, 7, 0, 0, 0},
+	{0, 0, 1, 2, 3, 4, 5, 0, 0, 0, 8, 0, 0, 0},
+	{0, 0, 1, 2, 3, 4, 5, 0, 0, 0, 0, 0, 9, 0},
+	{0, 10, 1, 2, 3, 4, 5, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 1, 11, 3, 4, 5, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 1, 2, 3, 4, 5, 0, 0, 12, 0, 0, 0, 0},
+	{0, 0, 1, 2, 3, 4, 5, 0, 13, 0, 0, 0, 0, 0},
+	{0, 0, 1, 2, 3, 4, 5, 0, 0, 14, 0, 0, 0, 0},
+	{0, 0, 1, 2, 3, 4, 5, 0, 0, 0, 0, 0, 15, 0},
+	{0, 0, 1, 2, 3, 4, 16, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 1, 2, 3, 4, 5, 17, 0, 0, 8, 0, 0, 0},
+	{0, 0, 18, 2, 3, 4, 5, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 1, 2, 3, 4, 5, 0, 0, 0, 0, 19, 0, 0},
+	{0, 0, 1, 2, 0xFF, 4, 5, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 1, 2, 3, 4, 5, 0, 0, 0, 20, 0, 0, 0},
+	{0, 0, 1, 11, 3, 4, 5, 0xFF, 0, 0, 0, 0, 0, 0},
+	{0, 0, 1, 2, 0xFF, 4, 5, 0, 0, 0, 0, 0, 0, 0},
+	{0, 6, 1, 2, 21, 4, 5, 0, 0, 0, 7, 0, 0, 0},
+	{0, 0, 1, 2, 3, 4, 5, 22, 0, 0, 0, 0, 0, 0},
+	{0, 0, 1, 2, 3, 4, 5, 0, 0, 0, 0, 0, 0xFF, 0},
+	{0, 0, 1, 2, 3, 4, 5, 0xFF, 0, 0, 0, 0, 9, 0},
+	{0, 0, 1, 2, 23, 4, 5, 0, 0, 0, 0, 0, 0, 0},
+	{0, 0, 1, 2, 3, 4, 5, 0, 0, 0, 0, 0, 9, 24},
+	{0, 0, 1, 2, 0xFF, 4, 5, 0, 0, 0, 0, 0, 0, 0},
 }
 
-func fari_DecideTerminalCascadeStatus_encodeText(s string) ([]uint16, error) {
-	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+func fari_DecideTerminalCascadeStatus_hasc_terminal_markers(s string) bool {
+	if len(s) < 4 {
+		return false
 	}
-	out := make([]uint16, 0, 2*len(s))
+	var st uint8
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		b := s[i]
+		if b < 32 || b > 126 {
+			st = 0
+			continue
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
+		st = fari_DecideTerminalCascadeStatus_act_terminal_markers[st][fari_DecideTerminalCascadeStatus_aca_terminal_markers[b-32]]
+		if st == 0xFF {
+			return true
+		}
 	}
-	return out, nil
+	return false
 }
 
-func fari_DecideTerminalCascadeStatus_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
+func fari_DecideTerminalCascadeStatus_validateText(s string) error {
+	if len(s) > 65536 {
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
+	for i := 0; i < len(s); i++ {
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
 	}
-	return string(b), nil
+	return nil
 }

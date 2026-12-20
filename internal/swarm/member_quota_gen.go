@@ -3,10 +3,7 @@
 
 package swarm
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type DecideMemberQuotaInput struct {
 	QuotaClass      string
@@ -39,429 +36,223 @@ type DecideMemberQuotaResult struct {
 
 // DecideMemberQuota evaluates a Fari 2 program locally.
 func DecideMemberQuota(in DecideMemberQuotaInput) (DecideMemberQuotaResult, error) {
-	in_quota_class_1, ie_2 := fari_DecideMemberQuota_encodeText(in.QuotaClass)
-	if ie_2 != nil {
-		return DecideMemberQuotaResult{}, errors.New("input quota_class: " + ie_2.Error())
+	if ie_1 := fari_DecideMemberQuota_validateText(in.QuotaClass); ie_1 != nil {
+		return DecideMemberQuotaResult{}, errors.New("input quota_class: " + ie_1.Error())
 	}
-	_ = in_quota_class_1
-	in_role_3, ie_4 := fari_DecideMemberQuota_encodeText(in.Role)
-	if ie_4 != nil {
-		return DecideMemberQuotaResult{}, errors.New("input role: " + ie_4.Error())
+	if ie_2 := fari_DecideMemberQuota_validateText(in.Role); ie_2 != nil {
+		return DecideMemberQuotaResult{}, errors.New("input role: " + ie_2.Error())
 	}
-	_ = in_role_3
-	in_exec_transport_5 := []uint16{0}
-	if in.ExecTransport {
-		in_exec_transport_5 = []uint16{1}
-	}
-	_ = in_exec_transport_5
-	in_executable_agent_6 := []uint16{0}
-	if in.ExecutableAgent {
-		in_executable_agent_6 = []uint16{1}
-	}
-	_ = in_executable_agent_6
 	var route0 string
 	var route1 string
 	var route2 string
 	var route3 string
 	var last []uint16
-	mc_7 := in_quota_class_1
-	_ = mc_7
-	md_8 := false
-	var l_normalized_9 []uint16
-	if !md_8 {
-		rm_10 := true
-		if rm_10 {
-			sv_12, se_13 := fari_DecideMemberQuota_decodeText(mc_7)
-			if se_13 != nil {
-				return DecideMemberQuotaResult{}, se_13
-			}
-			_, st_11 := fari_DecideMemberQuota_setm_zero_token[sv_12]
-			rm_10 = st_11
-		}
-		if rm_10 {
-			md_8 = true
-			l_normalized_9 = []uint16{7, 10, 6, 5, 7, 2, 6, 15, 5, 15, 7, 4, 6, 15, 6, 11, 6, 5, 6, 14}
-		}
+	var l_normalized_3 string
+	if fari_DecideMemberQuota_has_zero_token(in.QuotaClass) {
+		l_normalized_3 = "zero_token"
+	} else if fari_DecideMemberQuota_has_trivial(in.QuotaClass) {
+		l_normalized_3 = "trivial"
+	} else if fari_DecideMemberQuota_has_standard(in.QuotaClass) {
+		l_normalized_3 = "standard"
+	} else if fari_DecideMemberQuota_has_complex(in.QuotaClass) {
+		l_normalized_3 = "complex"
+	} else if fari_DecideMemberQuota_has_critical(in.QuotaClass) {
+		l_normalized_3 = "critical"
+	} else if fari_DecideMemberQuota_has_verifier(in.QuotaClass) {
+		l_normalized_3 = "verifier"
+	} else if fari_DecideMemberQuota_has_worker(in.QuotaClass) {
+		l_normalized_3 = "worker"
+	} else {
+		l_normalized_3 = "none"
 	}
-	if !md_8 {
-		rm_14 := true
-		if rm_14 {
-			sv_16, se_17 := fari_DecideMemberQuota_decodeText(mc_7)
-			if se_17 != nil {
-				return DecideMemberQuotaResult{}, se_17
-			}
-			_, st_15 := fari_DecideMemberQuota_setm_trivial[sv_16]
-			rm_14 = st_15
-		}
-		if rm_14 {
-			md_8 = true
-			l_normalized_9 = []uint16{7, 4, 7, 2, 6, 9, 7, 6, 6, 9, 6, 1, 6, 12}
-		}
+	_ = l_normalized_3
+	var l_effective_4 string
+	if l_normalized_3 == "none" && in.Role == "verifier" {
+		l_effective_4 = "verifier"
+	} else if l_normalized_3 == "none" && fari_DecideMemberQuota_has_standard_roles(in.Role) {
+		l_effective_4 = "standard"
+	} else if l_normalized_3 == "none" && in.Role == "accord_compiler" {
+		l_effective_4 = "complex"
+	} else if l_normalized_3 == "none" {
+		l_effective_4 = "worker"
+	} else {
+		l_effective_4 = l_normalized_3
 	}
-	if !md_8 {
-		rm_18 := true
-		if rm_18 {
-			sv_20, se_21 := fari_DecideMemberQuota_decodeText(mc_7)
-			if se_21 != nil {
-				return DecideMemberQuotaResult{}, se_21
-			}
-			_, st_19 := fari_DecideMemberQuota_setm_standard[sv_20]
-			rm_18 = st_19
-		}
-		if rm_18 {
-			md_8 = true
-			l_normalized_9 = []uint16{7, 3, 7, 4, 6, 1, 6, 14, 6, 4, 6, 1, 7, 2, 6, 4}
-		}
+	_ = l_effective_4
+	var l_reserve_5 bool
+	if l_effective_4 == "verifier" {
+		l_reserve_5 = true
+	} else {
+		l_reserve_5 = false
 	}
-	if !md_8 {
-		rm_22 := true
-		if rm_22 {
-			sv_24, se_25 := fari_DecideMemberQuota_decodeText(mc_7)
-			if se_25 != nil {
-				return DecideMemberQuotaResult{}, se_25
-			}
-			_, st_23 := fari_DecideMemberQuota_setm_complex[sv_24]
-			rm_22 = st_23
-		}
-		if rm_22 {
-			md_8 = true
-			l_normalized_9 = []uint16{6, 3, 6, 15, 6, 13, 7, 0, 6, 12, 6, 5, 7, 8}
-		}
+	_ = l_reserve_5
+	var l_executable_6 bool
+	if in.ExecTransport == true {
+		l_executable_6 = true
+	} else if in.ExecutableAgent == true {
+		l_executable_6 = true
+	} else if l_effective_4 == "zero_token" {
+		l_executable_6 = true
+	} else {
+		l_executable_6 = false
 	}
-	if !md_8 {
-		rm_26 := true
-		if rm_26 {
-			sv_28, se_29 := fari_DecideMemberQuota_decodeText(mc_7)
-			if se_29 != nil {
-				return DecideMemberQuotaResult{}, se_29
-			}
-			_, st_27 := fari_DecideMemberQuota_setm_critical[sv_28]
-			rm_26 = st_27
-		}
-		if rm_26 {
-			md_8 = true
-			l_normalized_9 = []uint16{6, 3, 7, 2, 6, 9, 7, 4, 6, 9, 6, 3, 6, 1, 6, 12}
-		}
-	}
-	if !md_8 {
-		rm_30 := true
-		if rm_30 {
-			sv_32, se_33 := fari_DecideMemberQuota_decodeText(mc_7)
-			if se_33 != nil {
-				return DecideMemberQuotaResult{}, se_33
-			}
-			_, st_31 := fari_DecideMemberQuota_setm_verifier[sv_32]
-			rm_30 = st_31
-		}
-		if rm_30 {
-			md_8 = true
-			l_normalized_9 = []uint16{7, 6, 6, 5, 7, 2, 6, 9, 6, 6, 6, 9, 6, 5, 7, 2}
-		}
-	}
-	if !md_8 {
-		rm_34 := true
-		if rm_34 {
-			sv_36, se_37 := fari_DecideMemberQuota_decodeText(mc_7)
-			if se_37 != nil {
-				return DecideMemberQuotaResult{}, se_37
-			}
-			_, st_35 := fari_DecideMemberQuota_setm_worker[sv_36]
-			rm_34 = st_35
-		}
-		if rm_34 {
-			md_8 = true
-			l_normalized_9 = []uint16{7, 7, 6, 15, 7, 2, 6, 11, 6, 5, 7, 2}
-		}
-	}
-	if !md_8 {
-		md_8 = true
-		l_normalized_9 = []uint16{6, 14, 6, 15, 6, 14, 6, 5}
-	}
-	_ = md_8
-	_ = l_normalized_9
-	mc_38 := l_normalized_9
-	_ = mc_38
-	mc_39 := in_role_3
-	_ = mc_39
-	md_40 := false
-	var l_effective_41 []uint16
-	if !md_40 {
-		rm_42 := true
-		if rm_42 {
-			cmp_43 := slices.Equal(mc_38, []uint16{6, 14, 6, 15, 6, 14, 6, 5})
-			rm_42 = cmp_43
-		}
-		if rm_42 {
-			cmp_44 := slices.Equal(mc_39, []uint16{7, 6, 6, 5, 7, 2, 6, 9, 6, 6, 6, 9, 6, 5, 7, 2})
-			rm_42 = cmp_44
-		}
-		if rm_42 {
-			md_40 = true
-			l_effective_41 = []uint16{7, 6, 6, 5, 7, 2, 6, 9, 6, 6, 6, 9, 6, 5, 7, 2}
-		}
-	}
-	if !md_40 {
-		rm_45 := true
-		if rm_45 {
-			cmp_46 := slices.Equal(mc_38, []uint16{6, 14, 6, 15, 6, 14, 6, 5})
-			rm_45 = cmp_46
-		}
-		if rm_45 {
-			sv_48, se_49 := fari_DecideMemberQuota_decodeText(mc_39)
-			if se_49 != nil {
-				return DecideMemberQuotaResult{}, se_49
-			}
-			_, st_47 := fari_DecideMemberQuota_setm_standard_roles[sv_48]
-			rm_45 = st_47
-		}
-		if rm_45 {
-			md_40 = true
-			l_effective_41 = []uint16{7, 3, 7, 4, 6, 1, 6, 14, 6, 4, 6, 1, 7, 2, 6, 4}
-		}
-	}
-	if !md_40 {
-		rm_50 := true
-		if rm_50 {
-			cmp_51 := slices.Equal(mc_38, []uint16{6, 14, 6, 15, 6, 14, 6, 5})
-			rm_50 = cmp_51
-		}
-		if rm_50 {
-			cmp_52 := slices.Equal(mc_39, []uint16{6, 1, 6, 3, 6, 3, 6, 15, 7, 2, 6, 4, 5, 15, 6, 3, 6, 15, 6, 13, 7, 0, 6, 9, 6, 12, 6, 5, 7, 2})
-			rm_50 = cmp_52
-		}
-		if rm_50 {
-			md_40 = true
-			l_effective_41 = []uint16{6, 3, 6, 15, 6, 13, 7, 0, 6, 12, 6, 5, 7, 8}
-		}
-	}
-	if !md_40 {
-		rm_53 := true
-		if rm_53 {
-			cmp_54 := slices.Equal(mc_38, []uint16{6, 14, 6, 15, 6, 14, 6, 5})
-			rm_53 = cmp_54
-		}
-		if rm_53 {
-			md_40 = true
-			l_effective_41 = []uint16{7, 7, 6, 15, 7, 2, 6, 11, 6, 5, 7, 2}
-		}
-	}
-	if !md_40 {
-		md_40 = true
-		l_effective_41 = l_normalized_9
-	}
-	_ = md_40
-	_ = l_effective_41
-	mc_55 := l_effective_41
-	_ = mc_55
-	md_56 := false
-	var l_reserve_57 []uint16
-	if !md_56 {
-		rm_58 := true
-		if rm_58 {
-			cmp_59 := slices.Equal(mc_55, []uint16{7, 6, 6, 5, 7, 2, 6, 9, 6, 6, 6, 9, 6, 5, 7, 2})
-			rm_58 = cmp_59
-		}
-		if rm_58 {
-			md_56 = true
-			l_reserve_57 = []uint16{1}
-		}
-	}
-	if !md_56 {
-		md_56 = true
-		l_reserve_57 = []uint16{0}
-	}
-	_ = md_56
-	_ = l_reserve_57
-	mc_60 := in_exec_transport_5
-	_ = mc_60
-	mc_61 := in_executable_agent_6
-	_ = mc_61
-	mc_62 := l_effective_41
-	_ = mc_62
-	md_63 := false
-	var l_executable_64 []uint16
-	if !md_63 {
-		rm_65 := true
-		if rm_65 {
-			cmp_66 := slices.Equal(mc_60, []uint16{1})
-			rm_65 = cmp_66
-		}
-		if rm_65 {
-			md_63 = true
-			l_executable_64 = []uint16{1}
-		}
-	}
-	if !md_63 {
-		rm_67 := true
-		if rm_67 {
-			cmp_68 := slices.Equal(mc_61, []uint16{1})
-			rm_67 = cmp_68
-		}
-		if rm_67 {
-			md_63 = true
-			l_executable_64 = []uint16{1}
-		}
-	}
-	if !md_63 {
-		rm_69 := true
-		if rm_69 {
-			cmp_70 := slices.Equal(mc_62, []uint16{7, 10, 6, 5, 7, 2, 6, 15, 5, 15, 7, 4, 6, 15, 6, 11, 6, 5, 6, 14})
-			rm_69 = cmp_70
-		}
-		if rm_69 {
-			md_63 = true
-			l_executable_64 = []uint16{1}
-		}
-	}
-	if !md_63 {
-		md_63 = true
-		l_executable_64 = []uint16{0}
-	}
-	_ = md_63
-	_ = l_executable_64
-	w_f_name_71 := l_normalized_9
-	_ = w_f_name_71
-	if len(w_f_name_71) == 0 {
+	_ = l_executable_6
+	if len(l_normalized_3) == 0 {
 		return DecideMemberQuotaResult{}, errors.New("line 49: f_name: empty utterance")
 	}
-	last = w_f_name_71
+	w_f_name_7 := l_normalized_3
+	_ = w_f_name_7
 	if route0 != "" {
 		return DecideMemberQuotaResult{}, errors.New("line 50: duplicate route /normalized")
 	}
-	if len(w_f_name_71) == 0 {
+	if len(w_f_name_7) == 0 {
 		return DecideMemberQuotaResult{}, errors.New("line 50: serve requires nonempty payload at /normalized")
 	}
-	rt_72, re_73 := fari_DecideMemberQuota_decodeText(w_f_name_71)
-	if re_73 != nil {
-		return DecideMemberQuotaResult{}, errors.New("line 50: expected printable ASCII at /normalized")
-	}
-	route0 = rt_72
-	w_f_class_74 := l_effective_41
-	_ = w_f_class_74
-	if len(w_f_class_74) == 0 {
+	route0 = w_f_name_7
+	if len(l_effective_4) == 0 {
 		return DecideMemberQuotaResult{}, errors.New("line 51: f_class: empty utterance")
 	}
-	last = w_f_class_74
+	w_f_class_8 := l_effective_4
+	_ = w_f_class_8
 	if route1 != "" {
 		return DecideMemberQuotaResult{}, errors.New("line 52: duplicate route /effective")
 	}
-	if len(w_f_class_74) == 0 {
+	if len(w_f_class_8) == 0 {
 		return DecideMemberQuotaResult{}, errors.New("line 52: serve requires nonempty payload at /effective")
 	}
-	rt_75, re_76 := fari_DecideMemberQuota_decodeText(w_f_class_74)
-	if re_76 != nil {
-		return DecideMemberQuotaResult{}, errors.New("line 52: expected printable ASCII at /effective")
-	}
-	route1 = rt_75
-	w_f_reserve_77 := l_reserve_57
-	_ = w_f_reserve_77
-	if len(w_f_reserve_77) == 0 {
-		return DecideMemberQuotaResult{}, errors.New("line 53: f_reserve: empty utterance")
-	}
-	last = w_f_reserve_77
+	route1 = w_f_class_8
+	w_f_reserve_9 := l_reserve_5
+	_ = w_f_reserve_9
 	if route2 != "" {
 		return DecideMemberQuotaResult{}, errors.New("line 54: duplicate route /uses_reserve")
 	}
-	rb_78, re_79 := fari_DecideMemberQuota_decodeBool(w_f_reserve_77)
-	if re_79 != nil {
-		return DecideMemberQuotaResult{}, errors.New("line 54: expected boolean at /uses_reserve")
-	}
-	if rb_78 {
+	if w_f_reserve_9 {
 		route2 = "true"
 	} else {
 		route2 = "false"
 	}
-	w_f_exec_80 := l_executable_64
-	_ = w_f_exec_80
-	if len(w_f_exec_80) == 0 {
-		return DecideMemberQuotaResult{}, errors.New("line 55: f_exec: empty utterance")
-	}
-	last = w_f_exec_80
+	w_f_exec_10 := l_executable_6
+	_ = w_f_exec_10
+	last = fari_DecideMemberQuota_encodeBool(w_f_exec_10)
 	if route3 != "" {
 		return DecideMemberQuotaResult{}, errors.New("line 56: duplicate route /zero_token_exec")
 	}
-	rb_81, re_82 := fari_DecideMemberQuota_decodeBool(w_f_exec_80)
-	if re_82 != nil {
-		return DecideMemberQuotaResult{}, errors.New("line 56: expected boolean at /zero_token_exec")
-	}
-	if rb_81 {
+	if w_f_exec_10 {
 		route3 = "true"
 	} else {
 		route3 = "false"
 	}
-	result := DecideMemberQuotaResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	result := DecideMemberQuotaResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 4)
+		}
 		result.Routes["/normalized"] = route0
 		result.Normalized = route0
 	}
 	if route1 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 4)
+		}
 		result.Routes["/effective"] = route1
 		result.Effective = route1
 	}
 	if route2 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 4)
+		}
 		result.Routes["/uses_reserve"] = route2
 		result.UsesReserve = route2 == "true"
 	}
 	if route3 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 4)
+		}
 		result.Routes["/zero_token_exec"] = route3
 		result.ZeroTokenExec = route3 == "true"
 	}
 	return result, nil
 }
 
-var fari_DecideMemberQuota_setm_zero_token = map[string]struct{}{"zero_token": {}, "zero-token": {}, "zerotoken": {}, "executable": {}, "deterministic": {}}
+func fari_DecideMemberQuota_has_zero_token(s string) bool {
+	switch s {
+	case "zero_token", "zero-token", "zerotoken", "executable", "deterministic":
+		return true
+	}
+	return false
+}
 
-var fari_DecideMemberQuota_setm_trivial = map[string]struct{}{"trivial": {}, "lite": {}, "flash_lite": {}, "flash-lite": {}, "scout": {}}
+func fari_DecideMemberQuota_has_trivial(s string) bool {
+	switch s {
+	case "trivial", "lite", "flash_lite", "flash-lite", "scout":
+		return true
+	}
+	return false
+}
 
-var fari_DecideMemberQuota_setm_standard = map[string]struct{}{"standard": {}, "std": {}, "broker": {}, "healer": {}, "operator": {}, "actuator": {}}
+func fari_DecideMemberQuota_has_standard(s string) bool {
+	switch s {
+	case "standard", "std", "broker", "healer", "operator", "actuator":
+		return true
+	}
+	return false
+}
 
-var fari_DecideMemberQuota_setm_complex = map[string]struct{}{"complex": {}, "accord_compiler": {}, "accord-compiler": {}}
+func fari_DecideMemberQuota_has_complex(s string) bool {
+	switch s {
+	case "complex", "accord_compiler", "accord-compiler":
+		return true
+	}
+	return false
+}
 
-var fari_DecideMemberQuota_setm_critical = map[string]struct{}{"critical": {}, "orchestrator": {}}
+func fari_DecideMemberQuota_has_critical(s string) bool {
+	switch s {
+	case "critical", "orchestrator":
+		return true
+	}
+	return false
+}
 
-var fari_DecideMemberQuota_setm_verifier = map[string]struct{}{"verifier": {}, "witness": {}, "auditor": {}}
+func fari_DecideMemberQuota_has_verifier(s string) bool {
+	switch s {
+	case "verifier", "witness", "auditor":
+		return true
+	}
+	return false
+}
 
-var fari_DecideMemberQuota_setm_worker = map[string]struct{}{"worker": {}, "default": {}}
+func fari_DecideMemberQuota_has_worker(s string) bool {
+	switch s {
+	case "worker", "default":
+		return true
+	}
+	return false
+}
 
-var fari_DecideMemberQuota_setm_standard_roles = map[string]struct{}{"broker": {}, "healer": {}, "operator": {}, "actuator": {}}
+func fari_DecideMemberQuota_has_standard_roles(s string) bool {
+	switch s {
+	case "broker", "healer", "operator", "actuator":
+		return true
+	}
+	return false
+}
 
-func fari_DecideMemberQuota_encodeText(s string) ([]uint16, error) {
+func fari_DecideMemberQuota_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
+	return nil
 }
 
-func fari_DecideMemberQuota_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
+func fari_DecideMemberQuota_encodeBool(b bool) []uint16 {
+	if b {
+		return []uint16{1}
 	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
-}
-
-func fari_DecideMemberQuota_decodeBool(w []uint16) (bool, error) {
-	if len(w) != 1 || w[0] > 1 {
-		return false, errors.New("expected boolean")
-	}
-	return w[0] == 1, nil
+	return []uint16{0}
 }

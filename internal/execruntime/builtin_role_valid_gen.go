@@ -17,83 +17,43 @@ func DefaultDecideBuiltinRoleValidInput() DecideBuiltinRoleValidInput {
 
 // DecideBuiltinRoleValid evaluates a Fari 2 program locally.
 func DecideBuiltinRoleValid(in DecideBuiltinRoleValidInput) (string, error) {
-	in_role_1, ie_2 := fari_DecideBuiltinRoleValid_encodeText(in.Role)
-	if ie_2 != nil {
-		return "", errors.New("input role: " + ie_2.Error())
+	if ie_1 := fari_DecideBuiltinRoleValid_validateText(in.Role); ie_1 != nil {
+		return "", errors.New("input role: " + ie_1.Error())
 	}
-	_ = in_role_1
-	mc_3 := in_role_1
-	_ = mc_3
-	md_4 := false
-	var l_res_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			sv_8, se_9 := fari_DecideBuiltinRoleValid_decodeText(mc_3)
-			if se_9 != nil {
-				return "", se_9
-			}
-			_, st_7 := fari_DecideBuiltinRoleValid_setm_builtin_roles[sv_8]
-			rm_6 = st_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_res_5 = []uint16{7, 9, 6, 5, 7, 3}
-		}
+	var l_res_2 string
+	if fari_DecideBuiltinRoleValid_has_builtin_roles(in.Role) {
+		l_res_2 = "yes"
+	} else {
+		l_res_2 = "no"
 	}
-	if !md_4 {
-		md_4 = true
-		l_res_5 = []uint16{6, 14, 6, 15}
-	}
-	_ = md_4
-	_ = l_res_5
-	w_f_10 := l_res_5
-	_ = w_f_10
-	if len(w_f_10) == 0 {
+	_ = l_res_2
+	if len(l_res_2) == 0 {
 		return "", errors.New("line 13: f: empty utterance")
 	}
-	if len(w_f_10) == 0 {
+	w_f_3 := l_res_2
+	_ = w_f_3
+	if len(w_f_3) == 0 {
 		return "", errors.New("line 14: serve requires nonempty payload at /valid")
 	}
-	rt_11, re_12 := fari_DecideBuiltinRoleValid_decodeText(w_f_10)
-	if re_12 != nil {
-		return "", errors.New("line 14: expected printable ASCII at /valid")
-	}
-	return rt_11, nil
+	return w_f_3, nil
 }
 
-var fari_DecideBuiltinRoleValid_setm_builtin_roles = map[string]struct{}{"actuator": {}, "bft-authority": {}, "budget-treasurer": {}, "custody-gate": {}, "event-sentinel": {}, "liveness-detector": {}, "mesh-broker": {}, "proof-verifier": {}, "threshold-custodian": {}, "verify-worker": {}}
+func fari_DecideBuiltinRoleValid_has_builtin_roles(s string) bool {
+	switch s {
+	case "actuator", "bft-authority", "budget-treasurer", "custody-gate", "event-sentinel", "liveness-detector", "mesh-broker", "proof-verifier", "threshold-custodian", "verify-worker":
+		return true
+	}
+	return false
+}
 
-func fari_DecideBuiltinRoleValid_encodeText(s string) ([]uint16, error) {
+func fari_DecideBuiltinRoleValid_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
 	}
-	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
 		}
-		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
-}
-
-func fari_DecideBuiltinRoleValid_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
-	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
+	return nil
 }

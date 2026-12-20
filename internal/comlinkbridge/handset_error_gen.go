@@ -3,10 +3,7 @@
 
 package comlinkbridge
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type ClassifyHandsetErrorInput struct {
 	Code string
@@ -32,193 +29,135 @@ type ClassifyHandsetErrorResult struct {
 
 // ClassifyHandsetError evaluates a Fari 2 program locally.
 func ClassifyHandsetError(in ClassifyHandsetErrorInput) (ClassifyHandsetErrorResult, error) {
-	in_code_1, ie_2 := fari_ClassifyHandsetError_encodeText(in.Code)
-	if ie_2 != nil {
-		return ClassifyHandsetErrorResult{}, errors.New("input code: " + ie_2.Error())
+	if ie_1 := fari_ClassifyHandsetError_validateText(in.Code); ie_1 != nil {
+		return ClassifyHandsetErrorResult{}, errors.New("input code: " + ie_1.Error())
 	}
-	_ = in_code_1
 	var route0 string
 	var route1 string
 	var route2 string
 	var last []uint16
-	mc_3 := in_code_1
-	_ = mc_3
-	md_4 := false
-	var l_is_conflict_5 []uint16
-	if !md_4 {
-		rm_6 := true
-		if rm_6 {
-			sv_8, se_9 := fari_ClassifyHandsetError_decodeText(mc_3)
-			if se_9 != nil {
-				return ClassifyHandsetErrorResult{}, se_9
-			}
-			_, st_7 := fari_ClassifyHandsetError_setm_conflict_codes[sv_8]
-			rm_6 = st_7
-		}
-		if rm_6 {
-			md_4 = true
-			l_is_conflict_5 = []uint16{7, 9, 6, 5, 7, 3}
-		}
+	var l_is_conflict_2 string
+	if in.Code == "live_handset_conflict" {
+		l_is_conflict_2 = "yes"
+	} else {
+		l_is_conflict_2 = "no"
 	}
-	if !md_4 {
-		md_4 = true
-		l_is_conflict_5 = []uint16{6, 14, 6, 15}
+	_ = l_is_conflict_2
+	var l_is_permanent_3 string
+	if fari_ClassifyHandsetError_has_permanent_codes(in.Code) {
+		l_is_permanent_3 = "yes"
+	} else {
+		l_is_permanent_3 = "no"
 	}
-	_ = md_4
-	_ = l_is_conflict_5
-	mc_10 := in_code_1
-	_ = mc_10
-	md_11 := false
-	var l_is_permanent_12 []uint16
-	if !md_11 {
-		rm_13 := true
-		if rm_13 {
-			sv_15, se_16 := fari_ClassifyHandsetError_decodeText(mc_10)
-			if se_16 != nil {
-				return ClassifyHandsetErrorResult{}, se_16
-			}
-			_, st_14 := fari_ClassifyHandsetError_setm_permanent_codes[sv_15]
-			rm_13 = st_14
-		}
-		if rm_13 {
-			md_11 = true
-			l_is_permanent_12 = []uint16{7, 9, 6, 5, 7, 3}
-		}
+	_ = l_is_permanent_3
+	var l_is_transient_4 string
+	if fari_ClassifyHandsetError_has_transient_codes(in.Code) {
+		l_is_transient_4 = "yes"
+	} else {
+		l_is_transient_4 = "no"
 	}
-	if !md_11 {
-		md_11 = true
-		l_is_permanent_12 = []uint16{6, 14, 6, 15}
-	}
-	_ = md_11
-	_ = l_is_permanent_12
-	mc_17 := in_code_1
-	_ = mc_17
-	md_18 := false
-	var l_is_transient_19 []uint16
-	if !md_18 {
-		rm_20 := true
-		if rm_20 {
-			sv_22, se_23 := fari_ClassifyHandsetError_decodeText(mc_17)
-			if se_23 != nil {
-				return ClassifyHandsetErrorResult{}, se_23
-			}
-			_, st_21 := fari_ClassifyHandsetError_setm_transient_codes[sv_22]
-			rm_20 = st_21
-		}
-		if rm_20 {
-			md_18 = true
-			l_is_transient_19 = []uint16{7, 9, 6, 5, 7, 3}
-		}
-	}
-	if !md_18 {
-		md_18 = true
-		l_is_transient_19 = []uint16{6, 14, 6, 15}
-	}
-	_ = md_18
-	_ = l_is_transient_19
-	w_f_conflict_24 := l_is_conflict_5
-	_ = w_f_conflict_24
-	if len(w_f_conflict_24) == 0 {
+	_ = l_is_transient_4
+	if len(l_is_conflict_2) == 0 {
 		return ClassifyHandsetErrorResult{}, errors.New("line 26: f_conflict: empty utterance")
 	}
-	last = w_f_conflict_24
+	w_f_conflict_5 := l_is_conflict_2
+	_ = w_f_conflict_5
 	if route0 != "" {
 		return ClassifyHandsetErrorResult{}, errors.New("line 27: duplicate route /live_conflict")
 	}
-	if len(w_f_conflict_24) == 0 {
+	if len(w_f_conflict_5) == 0 {
 		return ClassifyHandsetErrorResult{}, errors.New("line 27: serve requires nonempty payload at /live_conflict")
 	}
-	rt_25, re_26 := fari_ClassifyHandsetError_decodeText(w_f_conflict_24)
-	if re_26 != nil {
-		return ClassifyHandsetErrorResult{}, errors.New("line 27: expected printable ASCII at /live_conflict")
-	}
-	route0 = rt_25
-	w_f_perm_27 := l_is_permanent_12
-	_ = w_f_perm_27
-	if len(w_f_perm_27) == 0 {
+	route0 = w_f_conflict_5
+	if len(l_is_permanent_3) == 0 {
 		return ClassifyHandsetErrorResult{}, errors.New("line 28: f_perm: empty utterance")
 	}
-	last = w_f_perm_27
+	w_f_perm_6 := l_is_permanent_3
+	_ = w_f_perm_6
 	if route1 != "" {
 		return ClassifyHandsetErrorResult{}, errors.New("line 29: duplicate route /permanent")
 	}
-	if len(w_f_perm_27) == 0 {
+	if len(w_f_perm_6) == 0 {
 		return ClassifyHandsetErrorResult{}, errors.New("line 29: serve requires nonempty payload at /permanent")
 	}
-	rt_28, re_29 := fari_ClassifyHandsetError_decodeText(w_f_perm_27)
-	if re_29 != nil {
-		return ClassifyHandsetErrorResult{}, errors.New("line 29: expected printable ASCII at /permanent")
-	}
-	route1 = rt_28
-	w_f_trans_30 := l_is_transient_19
-	_ = w_f_trans_30
-	if len(w_f_trans_30) == 0 {
+	route1 = w_f_perm_6
+	if len(l_is_transient_4) == 0 {
 		return ClassifyHandsetErrorResult{}, errors.New("line 30: f_trans: empty utterance")
 	}
-	last = w_f_trans_30
+	w_f_trans_7 := l_is_transient_4
+	_ = w_f_trans_7
+	last = fari_ClassifyHandsetError_encodeASCII(w_f_trans_7)
 	if route2 != "" {
 		return ClassifyHandsetErrorResult{}, errors.New("line 31: duplicate route /transient")
 	}
-	if len(w_f_trans_30) == 0 {
+	if len(w_f_trans_7) == 0 {
 		return ClassifyHandsetErrorResult{}, errors.New("line 31: serve requires nonempty payload at /transient")
 	}
-	rt_31, re_32 := fari_ClassifyHandsetError_decodeText(w_f_trans_30)
-	if re_32 != nil {
-		return ClassifyHandsetErrorResult{}, errors.New("line 31: expected printable ASCII at /transient")
-	}
-	route2 = rt_31
-	result := ClassifyHandsetErrorResult{Last: slices.Clone(last), Routes: make(map[string]string)}
+	route2 = w_f_trans_7
+	result := ClassifyHandsetErrorResult{Last: last}
 	if route0 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 3)
+		}
 		result.Routes["/live_conflict"] = route0
 		result.LiveConflict = route0
 	}
 	if route1 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 3)
+		}
 		result.Routes["/permanent"] = route1
 		result.Permanent = route1
 	}
 	if route2 != "" {
+		if result.Routes == nil {
+			result.Routes = make(map[string]string, 3)
+		}
 		result.Routes["/transient"] = route2
 		result.Transient = route2
 	}
 	return result, nil
 }
 
-var fari_ClassifyHandsetError_setm_conflict_codes = map[string]struct{}{"live_handset_conflict": {}}
+func fari_ClassifyHandsetError_has_permanent_codes(s string) bool {
+	switch s {
+	case "unauthorized", "forbidden", "revoked", "invalid_config", "invalid_request":
+		return true
+	}
+	return false
+}
 
-var fari_ClassifyHandsetError_setm_permanent_codes = map[string]struct{}{"unauthorized": {}, "forbidden": {}, "revoked": {}, "invalid_config": {}, "invalid_request": {}}
+func fari_ClassifyHandsetError_has_transient_codes(s string) bool {
+	switch s {
+	case "unreachable", "timeout", "rate_limited", "unavailable":
+		return true
+	}
+	return false
+}
 
-var fari_ClassifyHandsetError_setm_transient_codes = map[string]struct{}{"unreachable": {}, "timeout": {}, "rate_limited": {}, "unavailable": {}}
-
-func fari_ClassifyHandsetError_encodeText(s string) ([]uint16, error) {
+func fari_ClassifyHandsetError_validateText(s string) error {
 	if len(s) > 65536 {
-		return nil, errors.New("string input exceeds 65536 ASCII bytes")
+		return errors.New("string input exceeds 65536 ASCII bytes")
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 32 || s[i] > 126 {
+			return errors.New("expected printable ASCII in string input")
+		}
+	}
+	return nil
+}
+
+func fari_ClassifyHandsetError_encodeASCII(s string) []uint16 {
+	if len(s) == 0 {
+		return []uint16{}
 	}
 	out := make([]uint16, 0, 2*len(s))
 	for i := 0; i < len(s); i++ {
 		ch := s[i]
 		if ch < 32 || ch > 126 {
-			return nil, errors.New("expected printable ASCII in string input")
+			ch = '?'
 		}
 		out = append(out, uint16(ch>>4), uint16(ch&15))
 	}
-	return out, nil
-}
-
-func fari_ClassifyHandsetError_decodeText(w []uint16) (string, error) {
-	if len(w)%2 != 0 {
-		return "", errors.New("expected printable ASCII")
-	}
-	b := make([]byte, len(w)/2)
-	for i := range b {
-		hi, lo := w[2*i], w[2*i+1]
-		if hi > 15 || lo > 15 {
-			return "", errors.New("expected printable ASCII")
-		}
-		ch := hi<<4 | lo
-		if ch < 32 || ch > 126 {
-			return "", errors.New("expected printable ASCII")
-		}
-		b[i] = byte(ch)
-	}
-	return string(b), nil
+	return out
 }

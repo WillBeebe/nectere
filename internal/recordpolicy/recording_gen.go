@@ -3,10 +3,7 @@
 
 package recordpolicy
 
-import (
-	"errors"
-	"slices"
-)
+import "errors"
 
 type RecordingCaptureInput struct {
 	Enabled          bool
@@ -37,108 +34,25 @@ type RecordingCaptureResult struct {
 
 // RecordingCapture evaluates a Fari 2 program locally.
 func RecordingCapture(in RecordingCaptureInput) (RecordingCaptureResult, error) {
-	in_enabled_1 := []uint16{0}
-	if in.Enabled {
-		in_enabled_1 = []uint16{1}
-	}
-	_ = in_enabled_1
-	in_instructions_2 := []uint16{0}
-	if in.Instructions {
-		in_instructions_2 = []uint16{1}
-	}
-	_ = in_instructions_2
-	in_private_exchanges_3 := []uint16{0}
-	if in.PrivateExchanges {
-		in_private_exchanges_3 = []uint16{1}
-	}
-	_ = in_private_exchanges_3
-	in_owner_bound_4 := []uint16{0}
-	if in.OwnerBound {
-		in_owner_bound_4 = []uint16{1}
-	}
-	_ = in_owner_bound_4
-	in_private_turn_5 := []uint16{0}
-	if in.PrivateTurn {
-		in_private_turn_5 = []uint16{1}
-	}
-	_ = in_private_turn_5
-	var last []uint16
 	var fariRuling, fariRulingReason string
 	var fariRulingVal bool
-	mc_6 := in_owner_bound_4
-	_ = mc_6
-	mc_7 := in_enabled_1
-	_ = mc_7
-	mc_8 := in_private_turn_5
-	_ = mc_8
-	mc_9 := in_instructions_2
-	_ = mc_9
-	mc_10 := in_private_exchanges_3
-	_ = mc_10
-	md_11 := false
-	if !md_11 {
-		rm_12 := true
-		if rm_12 {
-			cmp_13 := slices.Equal(mc_6, []uint16{1})
-			rm_12 = cmp_13
+	if in.OwnerBound == true && in.Enabled == true && in.PrivateTurn == false && in.Instructions == true {
+		if fariRuling != "" {
+			return RecordingCaptureResult{}, errors.New("duplicate ruling")
 		}
-		if rm_12 {
-			cmp_14 := slices.Equal(mc_7, []uint16{1})
-			rm_12 = cmp_14
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, "Record this instruction."
+	} else if in.OwnerBound == true && in.Enabled == true && in.PrivateTurn == true && in.PrivateExchanges == true {
+		if fariRuling != "" {
+			return RecordingCaptureResult{}, errors.New("duplicate ruling")
 		}
-		if rm_12 {
-			cmp_15 := slices.Equal(mc_8, []uint16{0})
-			rm_12 = cmp_15
-		}
-		if rm_12 {
-			cmp_16 := slices.Equal(mc_9, []uint16{1})
-			rm_12 = cmp_16
-		}
-		if rm_12 {
-			md_11 = true
-			if fariRuling != "" {
-				return RecordingCaptureResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, "Record this instruction."
-		}
-	}
-	if !md_11 {
-		rm_17 := true
-		if rm_17 {
-			cmp_18 := slices.Equal(mc_6, []uint16{1})
-			rm_17 = cmp_18
-		}
-		if rm_17 {
-			cmp_19 := slices.Equal(mc_7, []uint16{1})
-			rm_17 = cmp_19
-		}
-		if rm_17 {
-			cmp_20 := slices.Equal(mc_8, []uint16{1})
-			rm_17 = cmp_20
-		}
-		if rm_17 {
-			cmp_21 := slices.Equal(mc_10, []uint16{1})
-			rm_17 = cmp_21
-		}
-		if rm_17 {
-			md_11 = true
-			if fariRuling != "" {
-				return RecordingCaptureResult{}, errors.New("duplicate ruling")
-			}
-			fariRuling, fariRulingVal, fariRulingReason = "grant", true, "Record this local private turn."
-		}
-	}
-	if !md_11 {
-		md_11 = true
+		fariRuling, fariRulingVal, fariRulingReason = "grant", true, "Record this local private turn."
+	} else {
 		if fariRuling != "" {
 			return RecordingCaptureResult{}, errors.New("duplicate ruling")
 		}
 		fariRuling, fariRulingVal, fariRulingReason = "deny", false, "Recording is off for this scope."
 	}
-	_ = md_11
-	result := RecordingCaptureResult{Last: slices.Clone(last), Routes: make(map[string]string)}
-	result.Ruling, result.Value, result.Reason = fariRuling, fariRulingVal, fariRulingReason
-	return result, nil
+	return RecordingCaptureResult{Ruling: fariRuling, Value: fariRulingVal, Reason: fariRulingReason}, nil
 }
 
 // SourceSHA256 identifies the Fari source compiled into this decision.
