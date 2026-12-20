@@ -1318,7 +1318,13 @@ func (e *swarmContextElastic) acquireCompactExecutionGate(
 	reported := false
 	if ls != nil {
 		ls.mu.RLock()
-		pendingReviewOrVote = memberHasPendingReviewOrBallotLocked(ls, normMem)
+		// Pending witness reviews / Accord ballots guard against context
+		// mutations and worker tapers, but must not block verifier same-family
+		// upward model escalation (verifiers are actively reviewing a reported
+		// task when escalated).
+		if !(owner == ActionOwnerTaper && action == contextelastic.ActionEscalate && !isMidTask && strings.EqualFold(strings.TrimSpace(role), RoleVerifier)) {
+			pendingReviewOrVote = memberHasPendingReviewOrBallotLocked(ls, normMem)
+		}
 		if isMidTask {
 			if t := ls.aggregate.Task(canonTask); t != nil && t.Status == TaskStatusReported {
 				reported = true

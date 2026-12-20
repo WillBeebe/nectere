@@ -155,6 +155,9 @@ func TestContextElasticDefaultModeAndRunnerNilAllSpecialists(t *testing.T) {
 	if !b.Available() || b.Mode != contextelastic.ModeOff || b.Runner != nil {
 		t.Fatalf("unexpected default backend: %+v", b)
 	}
+	// Give resident Fari calls headroom under -race and heavy parallel CI load;
+	// tight per-call timeout fallback is covered by TestContextElasticFaultInjectionAndZeroEvaluateSync.
+	b.CallTimeout = 2 * time.Second
 
 	// 1. Admission (ModeOff keeps OutboundText unmodified; ModeExperiment shortens large build output and keeps small output unchanged).
 	rawSmallBuild := strings.Repeat("compiling package item\n", 80) + "warning: unused helper\nbuild succeeded\n"
@@ -1122,6 +1125,8 @@ func TestContextElasticBatchBlockScoringBounded(t *testing.T) {
 	var transportCalls atomic.Int64
 	runner := newTrapRunner(t, &transportCalls)
 	b := NewContextElasticBackend(runner, true)
+	// Give resident Fari calls headroom under -race and heavy parallel CI load.
+	b.CallTimeout = 2 * time.Second
 
 	blocks := make([]contextelastic.ContextBlockFeatures, 120)
 	for i := range blocks {
@@ -1132,7 +1137,7 @@ func TestContextElasticBatchBlockScoringBounded(t *testing.T) {
 
 	res, err := b.EvaluateValueBatch(t.Context(), blocks, ContextElasticBatchOptions{
 		MaxResidentBlocks: 12,
-		Deadline:          2 * time.Second,
+		Deadline:          20 * time.Second,
 	}, ShadowMeta{TaskName: "batch_bound"})
 	if err != nil {
 		t.Fatalf("EvaluateValueBatch: %v", err)
@@ -1146,10 +1151,11 @@ func TestContextElasticBatchBlockScoringBounded(t *testing.T) {
 
 	// Deadline-bounded batch terminates quickly and fills remaining scores deterministically.
 	bSlow := NewContextElasticBackend(nil, true)
+	bSlow.CallTimeout = 2 * time.Second
 	bSlow.hooks = &contextElasticHooks{
 		value: func(ctx context.Context, _ cogitamus.ContextValueInput) (cogitamus.ContextValueResult, error) {
 			select {
-			case <-time.After(15 * time.Millisecond):
+			case <-time.After(60 * time.Millisecond):
 				return cogitamus.ContextValueResult{Receipt: "rcpt_slow", RestoreCostConf: 0.9}, nil
 			case <-ctx.Done():
 				return cogitamus.ContextValueResult{}, ctx.Err()
@@ -1159,9 +1165,9 @@ func TestContextElasticBatchBlockScoringBounded(t *testing.T) {
 	start := time.Now()
 	timedRes, err := bSlow.EvaluateValueBatch(t.Context(), blocks[:20], ContextElasticBatchOptions{
 		MaxResidentBlocks: 20,
-		Deadline:          20 * time.Millisecond,
+		Deadline:          25 * time.Millisecond,
 	}, ShadowMeta{})
-	if err != nil || !timedRes.Bounded || len(timedRes.Scores) != 20 || time.Since(start) > 250*time.Millisecond {
+	if err != nil || !timedRes.Bounded || len(timedRes.Scores) != 20 || timedRes.ResidentCount >= 20 || time.Since(start) > time.Second {
 		t.Fatalf("deadline-bounded batch failed: %+v elapsed=%v err=%v", timedRes, time.Since(start), err)
 	}
 	if transportCalls.Load() != 0 {

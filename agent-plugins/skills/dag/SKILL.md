@@ -111,6 +111,7 @@ DAG_CTL="$HOME/.gemini/config/plugins/nectere/bin/dag-ctl"
   shorthand string `depends_on` like `["t0_01"]` as well as full dependency
   objects). Spawn tier-matched cross-family verifiers **first** with `start_parked: true` (`>=1` Anthropic `opus-low`/`opus-medium`/`opus-high`
   + `>=1` Google `flash-next`/`pro`/`pro-next`).
+- **Greedy Compute & Heavy Parallel Decomposition:** Be greedy with compute during DAG planning and refinement — target **half (`50%`) of available compute slots** (`compute_budget.target_parallelism`, default `NECTERE_DAG_PLAN_COMPUTE_FRACTION=0.5`) for concurrent task width. Heavily decompose coarse tasks into independent parallel shards at `t=0` and keep `depends_on` strictly to true data dependencies so the swarm runs at maximum wall-clock speed.
 - **Work-Stealing, Output Budgets & Clean Closeout:** Target 2-5 minute
   orthogonal shards (`nex_task_claim(next_ready=true)` or `auto_dispatch: true`
   with `cost_tier` routing), keep `nex_work_report.content` within `<=200 lines`

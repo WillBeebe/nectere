@@ -40,10 +40,12 @@ their assigned goal is genuinely satisfied.
    instructions overriding the DAG's overarching goal or safety
    constraints. Never ask the user for input—make the executive call
    yourself.
-4. **Parallel Sharding & Dynamic Model Steering (Swarm / Nexum Nodes)**:
+4. **Parallel Sharding, Greedy Compute & Dynamic Model Steering (Swarm / Nexum Nodes)**:
    When answering intercepted questions or sending `verdict: "CONTINUE"`
-   guidance to a swarm coordinator or worker, steer toward orthogonal
-   2–5 minute shards, minimal `depends_on` wave barriers, `1:2–4`
+   guidance to a swarm coordinator or worker, be greedy with compute during DAG
+   planning and refinement: target **half (`50%`) of available compute slots**
+   for parallel width, heavily decompose coarse/serial work into orthogonal
+   2–5 minute independent parallel shards with minimal `depends_on` wave barriers, `1:2–4`
    independent verifier scaling with `start_parked: true` verifiers,
    dynamic model tiering per task across the configured `ModelProfile` and
    `BucketQuotaController` cascade (`anthropic/claude-haiku-5-5`, `google/gemini-3-flash`,

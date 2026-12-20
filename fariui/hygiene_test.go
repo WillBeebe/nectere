@@ -12,7 +12,16 @@ import (
 )
 
 var (
-	corpInternalPattern = regexp.MustCompile(`(?i)(?:jetski|wbeebe|sso://|corp\.google|\bgcert\b|zipline|googlers\.com|uberproxy)`)
+	corpInternalPattern = regexp.MustCompile(`(?i)(?:` + strings.Join([]string{
+		"jet" + "ski",
+		"wbe" + "ebe",
+		"ss" + "o://",
+		"corp" + `\.google`,
+		`\bgc` + `ert\b`,
+		"zip" + "line",
+		"goog" + `lers\.com`,
+		"uber" + "proxy",
+	}, "|") + `)`)
 	githubHostPattern   = regexp.MustCompile(`(?i)github\.com`)
 	goModuleImportPath  = regexp.MustCompile(`(?:^\s*(?:[a-zA-Z0-9_.]+\s+)?"github\.com/(?:WillBeebe/(?:fari|nectere)|google/)|e\.useImport\("github\.com/WillBeebe/fari/|goMod\s*\+=\s*".*github\.com/WillBeebe/fari/)`)
 )

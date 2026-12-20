@@ -24,9 +24,9 @@ in the brief.
      `auto_escalate: true`, `annealing_mode: "balanced"`,
      `auto_depth_decay: true`, `permission_policy: "yolo"`,
      `default_witness_strategy: "cross_family"`, and `default_witness_count: 2`.
-   - Split the research objective into orthogonal 2-5 minute worker tasks
-     (`nex_task_create(tasks=[...])`) with explicit `cost_tier`
-     (`trivial`, `standard`, `complex`, `critical`), `depends_on`, `read_only`,
+   - Be greedy with compute during DAG planning and refinement: target **half (`50%`) of available compute slots** (`compute_budget.target_parallelism`) and heavily split the research objective into orthogonal 2-5 minute independent parallel worker tasks
+     (`nex_task_create(tasks=[...])`) with minimal `depends_on` (true data edges only), explicit `cost_tier`
+     (`trivial`, `standard`, `complex`, `critical`), `read_only`,
      and crisp `acceptance_criteria` following the 4-stage tapered pattern: Warm
      Recon (`micro-shard-scout` on `haiku` for atomic `<=3`-file /
      single-check read-only `trivial` shards) -> Crystallize (`opus` /

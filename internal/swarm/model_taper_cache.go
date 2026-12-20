@@ -522,6 +522,10 @@ func (c *dynamicModelController) commitMidTaskSwitch(
 		taperRPCErr  error
 	)
 	if el != nil && el.gate != nil {
+		gateRole := ""
+		if in.verifierOnly {
+			gateRole = RoleVerifier
+		}
 		var gateOK bool
 		taperTicket, gateOK = el.acquireCompactExecutionGate(
 			ActionOwnerTaper,
@@ -532,7 +536,7 @@ func (c *dynamicModelController) commitMidTaskSwitch(
 			in.convID,
 			in.normMem,
 			in.canonTask,
-			"",
+			gateRole,
 			in.snapGen,
 			"",
 			in.decisionID,

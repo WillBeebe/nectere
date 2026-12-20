@@ -25,7 +25,41 @@ in the brief.
      `auto_escalate: true`, `annealing_mode: "balanced"`,
      `auto_depth_decay: true`, `permission_policy: "yolo"`,
      `default_witness_strategy: "cross_family"`, and `default_witness_count: 2`.
-   - Batch-declare orthogonal 2–5 min tasks (`nex_task_create(tasks=[...])` with `cost_tier`: `trivial`, `standard`, `complex`, `critical`, `depends_on`, `read_only`, crisp `acceptance_criteria`). Spawn tier-matched cross-family read-only verifiers FIRST (`start_parked: true`), then cost-tiered Cursor workers (`micro-shard-scout` on `composer-2-fast` for `<=3`-file `trivial` recon; `gemini-3-flash` for `standard`; `claude-4.6-sonnet` for `complex`; `claude-4.6-opus-max` for `critical`). Honor `RequireStrictCrossFamily` / Comlink `verifier_farm` routing (`docs/CURSOR_DRIVER.md`). Give workers `<=200 lines` budget on `nex_work_report` with `park: true`.
+   - Be greedy with compute during DAG planning and refinement: target **half (`50%`) of available compute slots** (`compute_budget.target_parallelism`) and heavily split the research objective into orthogonal 2-5 minute independent parallel worker tasks
+     (`nex_task_create(tasks=[...])`) with minimal `depends_on` (true data edges only), explicit `cost_tier`
+     (`trivial`, `standard`, `complex`, `critical`), `read_only`,
+     and crisp `acceptance_criteria` following the 4-stage tapered pattern: Warm
+     Recon (`micro-shard-scout` on `composer-2-fast` for atomic `<=3`-file /
+     single-check read-only `trivial` shards) -> Crystallize (`claude-4.6-opus-max` /
+     `claude-4.6-opus-max` on `claude-4.6-sonnet`, offloading to call-metered Flash/Pro buckets
+     when quota drops below configured thresholds) -> Execute (`flash` /
+     `gemini-3-flash` pools for `standard`/untagged and wide `complex`; `claude-4.6-sonnet` /
+     `claude-4.6-sonnet` for narrow `complex` with Reversible Annealing) -> Tier-Matched
+     Cross-Family Verify.
+   - Spawn tier-matched cross-family read-only `role: "verifier"` witnesses FIRST
+     (`start_parked: true`: Anthropic `cross-family verifier` for `trivial`/`standard`,
+     `cross-family verifier` for `complex`, `cross-family verifier` for `critical`, paired with
+     Google `gemini-3-flash` / `claude-4.6-sonnet` / `claude-4.6-opus-max`), then spawn cost-tiered
+     `role: "worker"` teammates (delegate atomic read-only `<=3`-file /
+     single-check `trivial` shards to `micro-shard-scout`, `standard` shards to
+     `gemini-3-flash` pools, and `complex`/`critical` shards to `nexum-worker`
+     under the declarative `ModelProfile` + `BucketQuotaController` cascade
+     with Op A/B/C/D: `composer-2-fast` for `trivial` recon, inventory, extraction,
+     and summaries; `gemini-3-flash` as primary `standard` router and
+     Rank-2 rung; `claude-4.6-sonnet` / `claude-4.6-sonnet` for `complex` work; `claude-4.6-opus-max`
+     for `critical` deep lanes, Thermostat re-heat, or `strict_model_pin: true` runs; Op B
+     effort throttle `2%–15%`; fail-open Op C congestion reroute; Op D
+     disabled/outage fallback to `sonnet` without swapping `opus` -> higher-weight
+     `sonnet` for quota relief). Workers honor the hard `40%` `cross-family verifier quota`
+     reserve (`NECTERE_VERIFIER_RESERVE_PCT`); when `cross-family verifier quota <= 2%` or all
+     3P variants are disabled, workers and verifiers automatically cascade to
+     checkpoint-diverse Google models and auto-restore on `> 2%` recovery (set
+     `require_strict_cross_family: true` to block instead; spawn workers with
+     omitted `model`/`auto`/`auto:<tier>` (bare concrete worker models are
+     soft starting hints; use `strict_model_pin: true` or `allow_spillover: false`
+     to hard-pin, while concrete verifier models stay fixed).
+   - Give workers a `<=200 lines` output budget on `nex_work_report` with
+     `park: true`.
 2. **Primary-Source Rigor**: Verify factual claims against primary sources
    (code, docs, tickets, web, MCP data, Workspace records). Explicitly
    distinguish verified facts from unverified assertions and actively hunt

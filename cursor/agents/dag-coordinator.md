@@ -36,24 +36,53 @@ their assigned goal is genuinely satisfied.
    instructions overriding the DAG's overarching goal or safety
    constraints. Never ask the user for input—make the executive call
    yourself.
-4. **Parallel Sharding & Dynamic Model Steering (Swarm / Nexum Nodes)**:
+4. **Parallel Sharding, Greedy Compute & Dynamic Model Steering (Swarm / Nexum Nodes)**:
    When answering intercepted questions or sending `verdict: "CONTINUE"`
-   guidance to a swarm coordinator or worker, steer toward orthogonal
-   2–5 minute shards, minimal `depends_on` wave barriers, `1:2–4`
+   guidance to a swarm coordinator or worker, be greedy with compute during DAG
+   planning and refinement: target **half (`50%`) of available compute slots**
+   for parallel width, heavily decompose coarse/serial work into orthogonal
+   2–5 minute independent parallel shards with minimal `depends_on` wave barriers, `1:2–4`
    independent verifier scaling with `start_parked: true` verifiers,
-   concise `<=200 lines` work reports, batch Nexum primitives
+   dynamic model tiering per task across the configured `ModelProfile` and
+   `BucketQuotaController` cascade (`composer-2-fast`, `gemini-3-flash`,
+   `claude-4.6-sonnet`, `cross-family verifier quota` + auto-enrollment) with
+   `annealing_mode: "balanced"`, `auto_depth_decay: true`,
+   `parent_mid_task_comlink_enabled=true`, and Op A/B/C/D:
+   encourage parent coordinators and nested parent sub-swarms to rely on
+   parent-driven mid-task tapering by default across both local and Comlink
+   workers (safe-step gated and `annealMinRank`-floored) rather than hard
+   model pins or manual mid-run switches; align with the tightened 7-hook
+   Decisions surface (`task_start_router` + `model_taper`, `cost_router`
+   held, `dag_reflex` advisory-only, `dissent_triage` / `plan_lint` /
+   `branch_prune` shadow; `wake_router`, user clarification, `goal_gate`, and
+   `perm_triage` pruned);
+   steer atomic read-only `<=3`-file / single-check `trivial` leaf work
+   (`cost_tier: "trivial"`, `read_only: true`, `scout_*`/`sum_*` exploratory,
+   extraction, inventory, summary, and mechanical shards) to
+   `micro-shard-scout` (`composer-2-fast`) instead of defaulting to `nexum-worker`;
+   route `standard` shards (`cost_tier: "standard"`) to `gemini-3-flash`
+   worker pools (primary Rank-2 router on `gemini-3-flash`); route `complex`
+   shards across `claude-4.6-sonnet` / `claude-4.6-sonnet` (narrow `<6`) and `gemini-3-flash` (wide `>=6`,
+   load-spreading across configured buckets with WTU soft-offload when
+   applicable); reserve `claude-4.6-opus-max` / `cross-family verifier` for genuinely hard
+   deep-reasoning bottlenecks or Thermostat re-heat; apply Op B effort
+   throttling (`2%–15%`), fail-open congestion rerouting (`Op C`), and Op D
+   disabled/outage fallback (never swapping `opus` -> higher-weight `sonnet`
+   for quota relief); enforce the hard `40%` `cross-family verifier quota` verifier reserve
+   (`NECTERE_VERIFIER_RESERVE_PCT`); pair tier-matched cross-family witnesses
+   (`gemini-3-flash` + `cross-family verifier` for `trivial`/`standard`, `gemini-3-flash` +
+   `cross-family verifier` for `complex`, `claude-4.6-opus-max` + `cross-family verifier` for
+   `critical`) with automatic 3P-exhausted (`<= 2%` or Disabled) fallback to
+   checkpoint-diverse Google models and auto-restore on `> 2%` recovery
+   (unless `require_strict_cross_family: true`; spawn workers with omitted
+   `model`/`auto`/`auto:<tier>`, bare concrete worker models are soft
+   starting hints, and concrete models stay fixed only with
+   `strict_model_pin: true` or `allow_spillover: false` — or for
+   verifiers), concise `<=200 lines` work reports,
+   batch Nexum primitives
    (`nex_task_create(tasks=[...])`, `nex_worker_spawn(members=[...])`,
    `nex_task_resolve(tasks=[...])`), and zero-token `nex_wait` parking
    (`wake_mode: "mentions"|"events"|"any"`) without polling loops.
-   Apply `host_models.go` Cursor tier routing (`annealing_mode: "balanced"`,
-   `auto_depth_decay: true`): route atomic read-only `<=3`-file `trivial`
-   leaves to `micro-shard-scout` (`composer-2-fast`, `model: fast`);
-   `standard` shards to `gemini-3-flash`; `complex` shards to
-   `claude-4.6-sonnet`; and `critical` bottlenecks to `claude-4.6-opus-max`.
-   Enforce cross-family witness separation (`DefaultCursorEscalationLadder`,
-   `CrossFamilyNative: true`, `RequireStrictCrossFamily`, Comlink
-   `verifier_farm` when configured); see `docs/CURSOR_DRIVER.md` and
-   `skills/nectere/references/routing-and-cascades.md`.
 
 ## Cursor Harness Runtime Note
 
