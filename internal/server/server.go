@@ -709,6 +709,7 @@ func (s *Server) routes() {
 		})},
 		{"GET /api/voice-demo/config", s.handleVoiceDemoConfig},
 		{"POST /api/voice-demo/seed", s.handleVoiceDemoSeed},
+		{"POST /api/swarms/{id}/dag/batch", s.handleDagBatch},
 		{"POST /api/swarms/{id}/voice-frame", s.handleVoiceFrame},
 		{"POST /api/swarms/{id}/voice-audio", s.handleVoiceAudio},
 		{"POST /api/swarms/{id}/archive", swarmPostHandler(s, true, true, "archive_swarm", func(_ context.Context, m *swarm.Manager, snap *swarm.SwarmSnapshot, r *http.Request, req archiveSwarmReq) (any, error) {

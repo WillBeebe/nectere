@@ -7,25 +7,33 @@ import (
 	"unicode"
 )
 
-// GraphEdit is the normalized, verified graph operation extracted from speech.
+// GraphEdit is one normalized, verified graph operation extracted from speech.
+// Multiple GraphEdits can be bundled into a single signed fari/stream/v1 frame
+// for compound multi-step voice surgery.
 type GraphEdit struct {
-	Op          string   `json:"op"`                     // hold | resume | skip | cancel_task | add_task | link | split | cancel_draft | noop
-	Task        string   `json:"task,omitempty"`         // primary target or new task name
-	After       []string `json:"after,omitempty"`        // dependency task names (for add_task / link)
-	Purpose     string   `json:"purpose,omitempty"`      // optional description for add_task
-	Subtasks    []string `json:"subtasks,omitempty"`     // replacement task names (for split)
-	Reason      string   `json:"reason,omitempty"`       // audit reason
-	Transcript  string   `json:"transcript,omitempty"`   // raw spoken text
-	Source      string   `json:"source,omitempty"`       // deterministic | ada_llm
-	ParseMs     float64  `json:"parse_ms,omitempty"`     // sub-ms parse latency
-	Provisional bool     `json:"provisional,omitempty"`  // true when emitted from a Fari <part> frame
+	Op                 string   `json:"op"`                             // hold | resume | skip | cancel_task | add_task | link | unlink | replace_deps | insert_between | split | replace | update | pause_swarm | resume_swarm | cancel_draft | noop
+	Task               string   `json:"task,omitempty"`                 // primary target or new task name
+	After              []string `json:"after,omitempty"`                // upstream dependency task names (add_task / link / unlink / replace_deps / insert_between)
+	Before             []string `json:"before,omitempty"`               // downstream task names to rewire (insert_between)
+	Purpose            string   `json:"purpose,omitempty"`              // description for add_task / update / replace
+	AcceptanceCriteria string   `json:"acceptance_criteria,omitempty"`  // optional acceptance criteria for update
+	Subtasks           []string `json:"subtasks,omitempty"`             // replacement task names (split / replace)
+	Cascade            bool     `json:"cascade,omitempty"`              // cascade downstream on skip / cancel_task
+	CostTier           string   `json:"cost_tier,omitempty"`            // trivial | standard | complex | critical (add_task / update)
+	ReadOnly           *bool    `json:"read_only,omitempty"`            // read-only flag (add_task / update)
+	Witnesses          []string `json:"witnesses,omitempty"`            // required witness names (add_task / update)
+	OwnedPaths         []string `json:"owned_paths,omitempty"`          // optional owned path globs (update)
+	Reason             string   `json:"reason,omitempty"`               // audit reason
+	Transcript         string   `json:"transcript,omitempty"`           // raw spoken text
+	Source             string   `json:"source,omitempty"`               // deterministic | ada_llm | explicit
+	ParseMs            float64  `json:"parse_ms,omitempty"`             // sub-ms parse latency
+	Provisional        bool     `json:"provisional,omitempty"`          // true when emitted from a Fari <part> frame
 }
 
 var (
-	reNonAlnum = regexp.MustCompile(`[^a-z0-9_ -]+`)
+	reNonAlnum = regexp.MustCompile(`[^a-z0-9_ ,;/-]+`)
 	reSpaces   = regexp.MustCompile(`\s+`)
 
-	// Cancel provisional draft patterns ("wait, scratch that", "never mind", etc.)
 	cancelDraftPhrases = []string{
 		"scratch that",
 		"never mind",
@@ -37,78 +45,402 @@ var (
 		"undo that",
 		"abort",
 	}
+
+	clauseLeadVerbs = map[string]bool{
+		"hold": true, "pause": true, "freeze": true, "block": true,
+		"resume": true, "unhold": true, "unpause": true, "continue": true, "release": true,
+		"skip": true, "bypass": true,
+		"cancel": true, "kill": true, "drop": true, "remove": true, "delete": true,
+		"add": true, "create": true, "new": true, "insert": true, "put": true,
+		"link": true, "connect": true, "wire": true, "rewire": true,
+		"unlink": true, "disconnect": true, "detach": true,
+		"split": true, "replace": true, "swap": true, "change": true, "rename": true,
+		"set": true, "make": true, "update": true, "mark": true, "require": true,
+	}
+
+	validCostTiers = map[string]string{
+		"trivial":  "trivial",
+		"low":      "trivial",
+		"cheap":    "trivial",
+		"standard": "standard",
+		"normal":   "standard",
+		"medium":   "standard",
+		"complex":  "complex",
+		"high":     "complex",
+		"heavy":    "complex",
+		"critical": "critical",
+		"max":      "critical",
+	}
 )
 
-// ParseSpokenEdit runs the sub-millisecond deterministic Fari voice grammar
-// against a transcript and existing swarm task names.
+// ParseSpokenEdit parses a single spoken command (returns the first op of ParseSpokenEdits).
 func ParseSpokenEdit(transcript string, existingTasks []string) GraphEdit {
-	start := time.Now()
-	clean := normalizeTranscript(transcript)
-	out := GraphEdit{
-		Op:         "noop",
-		Transcript: strings.TrimSpace(transcript),
-		Source:     "deterministic",
+	edits := ParseSpokenEdits(transcript, existingTasks)
+	if len(edits) == 0 {
+		return GraphEdit{Op: "noop", Transcript: strings.TrimSpace(transcript), Source: "deterministic"}
 	}
-	defer func() {
-		out.ParseMs = float64(time.Since(start).Microseconds()) / 1000.0
-	}()
+	return edits[0]
+}
+
+// ParseSpokenEdits runs the sub-millisecond deterministic Fari voice grammar
+// against a single or compound spoken utterance ("skip ui build, add fuzz tests
+// after api build, and make release critical"), returning 1..N GraphEdits.
+func ParseSpokenEdits(transcript string, existingTasks []string) []GraphEdit {
+	start := time.Now()
+	rawTrim := strings.TrimSpace(transcript)
+	if rawTrim == "" {
+		return []GraphEdit{{Op: "noop", Transcript: rawTrim, Source: "deterministic"}}
+	}
+
+	// Provisional cancellation takes precedence across the whole utterance.
+	lowerAll := normalizeClause(rawTrim)
+	for _, phrase := range cancelDraftPhrases {
+		if strings.Contains(lowerAll, phrase) {
+			return []GraphEdit{{
+				Op:         "cancel_draft",
+				Reason:     "voice cancel",
+				Transcript: rawTrim,
+				Source:     "deterministic",
+				ParseMs:    elapsedMs(start),
+			}}
+		}
+	}
+
+	clauses := splitCompoundClauses(rawTrim)
+	known := append([]string(nil), existingTasks...)
+	var out []GraphEdit
+	for _, cl := range clauses {
+		ed := parseSingleClause(cl, known)
+		if ed.Op == "noop" {
+			// If a compound utterance has an unrecognized clause, fall back to
+			// trying the entire utterance as a single clause (or returning noop
+			// so Ada LLM semantic fallback can handle the full sentence).
+			if len(clauses) > 1 {
+				single := parseSingleClause(rawTrim, existingTasks)
+				single.Transcript = rawTrim
+				single.ParseMs = elapsedMs(start)
+				if single.Op != "noop" {
+					return []GraphEdit{single}
+				}
+				return []GraphEdit{{Op: "noop", Transcript: rawTrim, Source: "deterministic", ParseMs: elapsedMs(start)}}
+			}
+			continue
+		}
+		ed.Transcript = strings.TrimSpace(cl)
+		out = append(out, ed)
+		// Feed newly created tasks into known tasks so later clauses in the same
+		// utterance can reference them ("add fuzz tests after api build, then set fuzz tests critical").
+		if (ed.Op == "add_task" || ed.Op == "insert_between") && ed.Task != "" {
+			known = append(known, ed.Task)
+		}
+		if (ed.Op == "split" || ed.Op == "replace") && len(ed.Subtasks) > 0 {
+			known = append(known, ed.Subtasks...)
+		}
+	}
+
+	if len(out) == 0 {
+		return []GraphEdit{{
+			Op:         "noop",
+			Transcript: rawTrim,
+			Source:     "deterministic",
+			ParseMs:    elapsedMs(start),
+		}}
+	}
+	ms := elapsedMs(start)
+	for i := range out {
+		out[i].ParseMs = ms
+	}
+	if len(out) == 1 {
+		out[0].Transcript = rawTrim
+	}
+	return out
+}
+
+func elapsedMs(start time.Time) float64 {
+	return float64(time.Since(start).Microseconds()) / 1000.0
+}
+
+// splitCompoundClauses splits multi-step utterances cleanly without breaking
+// "split X into A and B", "insert X between A and B", or "cancel X and everything downstream".
+func splitCompoundClauses(raw string) []string {
+	s := strings.TrimSpace(raw)
+	// First normalize explicit clause delimiters (; and "and then" / "then").
+	s = strings.ReplaceAll(s, ";", " |SPLIT| ")
+	lower := strings.ToLower(s)
+	var chunks []string
+	// Walk tokens and split on "," or "then" or "and" when followed by a graph verb.
+	rawWords := strings.Fields(s)
+	lowerWords := strings.Fields(lower)
+	var cur []string
+	flush := func() {
+		if len(cur) > 0 {
+			joined := strings.Trim(strings.Join(cur, " "), " ,.")
+			if joined != "" {
+				chunks = append(chunks, joined)
+			}
+			cur = nil
+		}
+	}
+
+	for i := 0; i < len(rawWords); i++ {
+		w := rawWords[i]
+		lw := strings.Trim(lowerWords[i], ".,")
+		if w == "|SPLIT|" {
+			flush()
+			continue
+		}
+		hasTrailingComma := strings.HasSuffix(w, ",")
+		nextVerb := false
+		if i+1 < len(lowerWords) {
+			nw := strings.Trim(lowerWords[i+1], ".,")
+			if nw == "then" || nw == "also" || nw == "please" {
+				if i+2 < len(lowerWords) {
+					nw2 := strings.Trim(lowerWords[i+2], ".,")
+					nextVerb = clauseLeadVerbs[nw2]
+				}
+			} else if clauseLeadVerbs[nw] {
+				// Avoid splitting "and" right before a single word inside "split X into hold and resume".
+				// A new clause verb almost always has at least one argument word after it.
+				if i+2 < len(lowerWords) {
+					nextVerb = true
+				}
+			}
+		}
+
+		if (lw == "then" || lw == "and") && nextVerb && len(cur) >= 2 {
+			// Don't split "cancel X and everything downstream" (handled by nextVerb=false since "everything" isn't a verb).
+			flush()
+			continue
+		}
+		if hasTrailingComma && nextVerb && len(cur) >= 2 {
+			cur = append(cur, strings.TrimSuffix(w, ","))
+			flush()
+			continue
+		}
+		cur = append(cur, w)
+	}
+	flush()
+	if len(chunks) == 0 {
+		return []string{raw}
+	}
+	return chunks
+}
+
+func parseSingleClause(raw string, existingTasks []string) GraphEdit {
+	clean := normalizeClause(raw)
+	out := GraphEdit{
+		Op:     "noop",
+		Source: "deterministic",
+	}
 	if clean == "" {
 		return out
 	}
 
-	// 1. Provisional cancellation ("wait scratch that", "never mind")
-	for _, phrase := range cancelDraftPhrases {
-		if strings.Contains(clean, phrase) {
-			out.Op = "cancel_draft"
-			out.Reason = "voice cancel"
+	// 1. Swarm-wide pause / resume
+	if clean == "pause swarm" || clean == "pause the swarm" || clean == "freeze swarm" || clean == "freeze the swarm" || clean == "pause all" || clean == "pause everything" {
+		out.Op = "pause_swarm"
+		out.Reason = "voice pause swarm"
+		return out
+	}
+	if clean == "resume swarm" || clean == "resume the swarm" || clean == "unpause swarm" || clean == "unpause the swarm" || clean == "continue swarm" || clean == "resume all" || clean == "unfreeze swarm" {
+		out.Op = "resume_swarm"
+		out.Reason = "voice resume swarm"
+		return out
+	}
+
+	// 2. Insert between: "insert <new> between <a> and <b>" (plus mid-sentence partial "insert <new> between <a>")
+	if rest, ok := trimAnyPrefix(clean, "insert ", "put ", "add ", "place ", "splice "); ok {
+		if idx := strings.Index(rest, " between "); idx > 0 {
+			newRaw := stripLeadingTaskWord(strings.TrimSpace(rest[:idx]))
+			pairRaw := strings.TrimSpace(rest[idx+len(" between "):])
+			newName := slugifyTaskName(newRaw)
+			if andIdx := strings.Index(pairRaw, " and "); andIdx > 0 {
+				fromRaw := stripLeadingTaskWord(strings.TrimSpace(pairRaw[:andIdx]))
+				toRaw := stripLeadingTaskWord(strings.TrimSpace(pairRaw[andIdx+len(" and "):]))
+				fromTask := resolveTaskName(fromRaw, existingTasks, false)
+				toTask := resolveTaskName(toRaw, existingTasks, false)
+				if newName != "" && fromTask != "" && toTask != "" && fromTask != toTask {
+					out.Op = "insert_between"
+					out.Task = newName
+					out.After = []string{fromTask}
+					out.Before = []string{toTask}
+					out.Purpose = "Inserted between " + fromTask + " and " + toTask
+					out.Reason = "voice insert_between"
+					return out
+				}
+			} else if newName != "" {
+				// Partial mid-sentence preview: show ghost node attached to first dep while user finishes speaking.
+				fromTask := resolveTaskName(stripLeadingTaskWord(strings.TrimSuffix(pairRaw, " and")), existingTasks, false)
+				out.Op = "add_task"
+				out.Task = newName
+				if fromTask != "" {
+					out.After = []string{fromTask}
+				}
+				out.Purpose = "Inserting " + newName + "..."
+				out.Reason = "voice insert_between partial"
+				return out
+			}
+		}
+	}
+
+	// 3. Unlink / Disconnect edge:
+	//    "unlink <a> from <b>" / "disconnect <a> from <b>" / "remove dependency between <a> and <b>"
+	//    "remove edge from <a> to <b>"
+	if rest, ok := trimAnyPrefix(clean, "unlink ", "disconnect ", "detach "); ok {
+		for _, sep := range []string{" from ", " and ", " to "} {
+			if idx := strings.Index(rest, sep); idx > 0 {
+				a := resolveTaskName(stripLeadingTaskWord(strings.TrimSpace(rest[:idx])), existingTasks, false)
+				b := resolveTaskName(stripLeadingTaskWord(strings.TrimSpace(rest[idx+len(sep):])), existingTasks, false)
+				if a != "" && b != "" && a != b {
+					out.Op = "unlink"
+					// Both directions handled smoothly by server if needed, default: remove a from b's deps (or b from a's deps).
+					out.Task = b
+					out.After = []string{a}
+					out.Reason = "voice unlink"
+					return out
+				}
+			}
+		}
+	}
+	if rest, ok := trimAnyPrefix(clean, "remove dependency ", "remove edge ", "remove link ", "drop dependency "); ok {
+		rest = strings.TrimPrefix(rest, "between ")
+		rest = strings.TrimPrefix(rest, "from ")
+		for _, sep := range []string{" to ", " and ", " from "} {
+			if idx := strings.Index(rest, sep); idx > 0 {
+				a := resolveTaskName(stripLeadingTaskWord(strings.TrimSpace(rest[:idx])), existingTasks, false)
+				b := resolveTaskName(stripLeadingTaskWord(strings.TrimSpace(rest[idx+len(sep):])), existingTasks, false)
+				if a != "" && b != "" && a != b {
+					out.Op = "unlink"
+					out.Task = b
+					out.After = []string{a}
+					out.Reason = "voice unlink"
+					return out
+				}
+			}
+		}
+	}
+
+	// 4. Replace / Swap / Rename: "replace <old> with <new>" (plus partial "replace <old> [with]")
+	if rest, ok := trimAnyPrefix(clean, "replace ", "swap ", "rename "); ok {
+		for _, sep := range []string{" with ", " for ", " to ", " into "} {
+			if idx := strings.Index(rest, sep); idx > 0 {
+				oldRaw := stripLeadingTaskWord(strings.TrimSpace(rest[:idx]))
+				newRaw := stripLeadingTaskWord(strings.TrimSpace(rest[idx+len(sep):]))
+				target := resolveTaskName(oldRaw, existingTasks, false)
+				newName := slugifyTaskName(newRaw)
+				if target != "" && newName != "" {
+					if newName == "something_else" || newName == "something" || newName == "another_task" {
+						newName = target + "_v2"
+					}
+					out.Op = "replace"
+					out.Task = target
+					out.Subtasks = []string{newName}
+					out.Purpose = "Replacement for " + target + ": " + strings.ReplaceAll(newName, "_", " ")
+					out.Reason = "voice replace"
+					return out
+				}
+			}
+		}
+		// Partial mid-sentence preview: "replace auth tests" / "replace auth tests with"
+		trimmed := rest
+		for _, suf := range []string{" with", " for", " to", " into"} {
+			trimmed = strings.TrimSpace(strings.TrimSuffix(trimmed, suf))
+		}
+		if target := resolveTaskName(stripLeadingTaskWord(trimmed), existingTasks, false); target != "" && containsExact(existingTasks, target) {
+			out.Op = "replace"
+			out.Task = target
+			out.Subtasks = []string{target + "_new"}
+			out.Reason = "voice replace partial"
 			return out
 		}
 	}
 
-	// 2. Split: "split <task> into <a> and <b>"
+	// 5. Split: "split <task> into <a> and <b>" (plus partial "split <task> [into <a>]")
 	if strings.HasPrefix(clean, "split ") {
-		rest := strings.TrimSpace(strings.TrimPrefix(clean, "split "))
-		rest = stripLeadingTaskWord(rest)
+		rest := stripLeadingTaskWord(strings.TrimSpace(strings.TrimPrefix(clean, "split ")))
 		if idx := strings.Index(rest, " into "); idx > 0 {
 			targetRaw := strings.TrimSpace(rest[:idx])
 			partsRaw := strings.TrimSpace(rest[idx+len(" into "):])
 			subtasks := splitNameList(partsRaw)
-			if target := resolveTaskName(targetRaw, existingTasks, false); target != "" && len(subtasks) >= 2 {
+			if target := resolveTaskName(targetRaw, existingTasks, false); target != "" && len(subtasks) >= 1 {
 				out.Op = "split"
 				out.Task = target
 				out.Subtasks = subtasks
 				out.Reason = "voice split"
 				return out
 			}
-		}
-	}
-
-	// 3. Link / Rewire:
-	//    "link <a> to <b>" / "connect <a> to <b>" => <b> depends on <a>
-	//    "make <b> depend on <a>" => <b> depends on <a>
-	if rest, ok := trimAnyPrefix(clean, "link ", "connect ", "wire "); ok {
-		if idx := strings.Index(rest, " to "); idx > 0 {
-			fromRaw := stripLeadingTaskWord(strings.TrimSpace(rest[:idx]))
-			toRaw := stripLeadingTaskWord(strings.TrimSpace(rest[idx+len(" to "):]))
-			fromTask := resolveTaskName(fromRaw, existingTasks, false)
-			toTask := resolveTaskName(toRaw, existingTasks, false)
-			if fromTask != "" && toTask != "" && fromTask != toTask {
-				out.Op = "link"
-				out.Task = toTask
-				out.After = []string{fromTask}
-				out.Reason = "voice link"
+		} else {
+			trimmed := strings.TrimSpace(strings.TrimSuffix(rest, " into"))
+			if target := resolveTaskName(stripLeadingTaskWord(trimmed), existingTasks, false); target != "" && containsExact(existingTasks, target) {
+				out.Op = "split"
+				out.Task = target
+				out.Subtasks = []string{target + "_a", target + "_b"}
+				out.Reason = "voice split partial"
 				return out
 			}
 		}
 	}
-	if strings.HasPrefix(clean, "make ") {
-		rest := strings.TrimSpace(strings.TrimPrefix(clean, "make "))
+
+	// 6. Update metadata (witness, cost tier, read-only, purpose, paths)
+	//    "add witness <w> to <task>" / "require witness <w> on <task>"
+	if rest, ok := trimAnyPrefix(clean, "add witness ", "require witness ", "add verifier ", "require verifier "); ok {
+		for _, sep := range []string{" to ", " on ", " for "} {
+			if idx := strings.Index(rest, sep); idx > 0 {
+				wRaw := strings.TrimSpace(rest[:idx])
+				tRaw := stripLeadingTaskWord(strings.TrimSpace(rest[idx+len(sep):]))
+				target := resolveTaskName(tRaw, existingTasks, false)
+				witness := slugifyTaskName(wRaw)
+				if target != "" && witness != "" {
+					out.Op = "update"
+					out.Task = target
+					out.Witnesses = []string{witness}
+					out.Reason = "voice add witness"
+					return out
+				}
+			}
+		}
+	}
+	//    "set purpose of <task> to <text>" / "change purpose of <task> to <text>"
+	if rest, ok := trimAnyPrefix(clean, "set purpose of ", "change purpose of ", "update purpose of "); ok {
+		if idx := strings.Index(rest, " to "); idx > 0 {
+			target := resolveTaskName(stripLeadingTaskWord(strings.TrimSpace(rest[:idx])), existingTasks, false)
+			purpose := strings.TrimSpace(rest[idx+len(" to "):])
+			if target != "" && purpose != "" {
+				out.Op = "update"
+				out.Task = target
+				out.Purpose = purpose
+				out.Reason = "voice update purpose"
+				return out
+			}
+		}
+	}
+	//    "set <task> to critical|complex|standard|trivial [tier]" / "make <task> critical" / "make <task> read only"
+	if rest, ok := trimAnyPrefix(clean, "set ", "make ", "mark ", "update "); ok {
+		// Check "make <b> only depend on <a>" (replace_deps)
+		for _, sep := range []string{" only depend on ", " only depends on ", " depend only on "} {
+			if idx := strings.Index(rest, sep); idx > 0 {
+				toTask := resolveTaskName(stripLeadingTaskWord(strings.TrimSpace(rest[:idx])), existingTasks, false)
+				depRaw := strings.TrimSpace(rest[idx+len(sep):])
+				var deps []string
+				for _, d := range splitRawList(depRaw) {
+					if r := resolveTaskName(stripLeadingTaskWord(d), existingTasks, false); r != "" {
+						deps = append(deps, r)
+					}
+				}
+				if toTask != "" && len(deps) > 0 {
+					out.Op = "replace_deps"
+					out.Task = toTask
+					out.After = deps
+					out.Reason = "voice replace_deps"
+					return out
+				}
+			}
+		}
+		// Check "make <b> depend on <a>" (link)
 		for _, sep := range []string{" depend on ", " depends on ", " wait for ", " after "} {
 			if idx := strings.Index(rest, sep); idx > 0 {
-				toRaw := stripLeadingTaskWord(strings.TrimSpace(rest[:idx]))
-				fromRaw := stripLeadingTaskWord(strings.TrimSpace(rest[idx+len(sep):]))
-				toTask := resolveTaskName(toRaw, existingTasks, false)
-				fromTask := resolveTaskName(fromRaw, existingTasks, false)
+				toTask := resolveTaskName(stripLeadingTaskWord(strings.TrimSpace(rest[:idx])), existingTasks, false)
+				fromTask := resolveTaskName(stripLeadingTaskWord(strings.TrimSpace(rest[idx+len(sep):])), existingTasks, false)
 				if fromTask != "" && toTask != "" && fromTask != toTask {
 					out.Op = "link"
 					out.Task = toTask
@@ -118,12 +450,105 @@ func ParseSpokenEdit(transcript string, existingTasks []string) GraphEdit {
 				}
 			}
 		}
+		// Check read-only / writable
+		for _, suffix := range []string{" to read only", " read only", " to readonly", " readonly"} {
+			if strings.HasSuffix(rest, suffix) {
+				target := resolveTaskName(stripLeadingTaskWord(strings.TrimSuffix(rest, suffix)), existingTasks, false)
+				if target != "" {
+					ro := true
+					out.Op = "update"
+					out.Task = target
+					out.ReadOnly = &ro
+					out.Reason = "voice read_only"
+					return out
+				}
+			}
+		}
+		for _, suffix := range []string{" to writable", " writable", " not read only", " read write"} {
+			if strings.HasSuffix(rest, suffix) {
+				target := resolveTaskName(stripLeadingTaskWord(strings.TrimSuffix(rest, suffix)), existingTasks, false)
+				if target != "" {
+					ro := false
+					out.Op = "update"
+					out.Task = target
+					out.ReadOnly = &ro
+					out.Reason = "voice writable"
+					return out
+				}
+			}
+		}
+		// Check cost tier: "set <task> [cost] [tier] [to] <tier> [tier]" or "make <task> <tier>"
+		trimmed := strings.TrimSuffix(strings.TrimSpace(rest), " tier")
+		trimmed = strings.TrimSuffix(trimmed, " priority")
+		words := strings.Fields(trimmed)
+		if len(words) >= 2 {
+			last := words[len(words)-1]
+			if tier, ok := validCostTiers[last]; ok {
+				head := strings.Join(words[:len(words)-1], " ")
+				for _, tailWord := range []string{" to", " as", " cost tier", " tier", " cost", " priority"} {
+					head = strings.TrimSuffix(strings.TrimSpace(head), tailWord)
+				}
+				target := resolveTaskName(stripLeadingTaskWord(head), existingTasks, false)
+				if target != "" {
+					out.Op = "update"
+					out.Task = target
+					out.CostTier = tier
+					out.Reason = "voice cost_tier=" + tier
+					return out
+				}
+			}
+		}
 	}
 
-	// 4. Add / Create task:
-	//    "add <new> after <dep>" / "create task <new> depending on <dep>" / "add <new>"
+	// 7. Rewire / Link:
+	//    "rewire <b> to only depend on <a>" | "link <a> to <b>" | "connect <a> to <b>"
+	if rest, ok := trimAnyPrefix(clean, "rewire "); ok {
+		for _, sep := range []string{" to only depend on ", " to depend on ", " to ", " after "} {
+			if idx := strings.Index(rest, sep); idx > 0 {
+				toTask := resolveTaskName(stripLeadingTaskWord(strings.TrimSpace(rest[:idx])), existingTasks, false)
+				depRaw := strings.TrimSpace(rest[idx+len(sep):])
+				var deps []string
+				for _, d := range splitRawList(depRaw) {
+					if r := resolveTaskName(stripLeadingTaskWord(d), existingTasks, false); r != "" {
+						deps = append(deps, r)
+					}
+				}
+				if toTask != "" && len(deps) > 0 {
+					out.Op = "replace_deps"
+					out.Task = toTask
+					out.After = deps
+					out.Reason = "voice rewire"
+					return out
+				}
+			}
+		}
+	}
+	if rest, ok := trimAnyPrefix(clean, "link ", "connect ", "wire "); ok {
+		if idx := strings.Index(rest, " to "); idx > 0 {
+			fromTask := resolveTaskName(stripLeadingTaskWord(strings.TrimSpace(rest[:idx])), existingTasks, false)
+			toTask := resolveTaskName(stripLeadingTaskWord(strings.TrimSpace(rest[idx+len(" to "):])), existingTasks, false)
+			if fromTask != "" && toTask != "" && fromTask != toTask {
+				out.Op = "link"
+				out.Task = toTask
+				out.After = []string{fromTask}
+				out.Reason = "voice link"
+				return out
+			}
+		}
+	}
+
+	// 8. Add / Create task (optionally with trailing "as critical" / "with critical tier")
 	if rest, ok := trimAnyPrefix(clean, "add ", "create ", "new ", "insert "); ok {
 		rest = stripLeadingTaskWord(rest)
+		var tier string
+		for _, tKey := range []string{"critical", "complex", "standard", "trivial"} {
+			for _, pat := range []string{" as " + tKey + " tier", " as " + tKey, " with " + tKey + " tier", " " + tKey + " tier"} {
+				if strings.HasSuffix(rest, pat) {
+					tier = tKey
+					rest = strings.TrimSpace(strings.TrimSuffix(rest, pat))
+				}
+			}
+		}
 		var nameRaw string
 		var deps []string
 		for _, sep := range []string{" depending on ", " depends on ", " after ", " behind ", " following "} {
@@ -139,20 +564,25 @@ func ParseSpokenEdit(transcript string, existingTasks []string) GraphEdit {
 			}
 		}
 		if nameRaw == "" {
+			// Strip trailing preposition during mid-sentence speech ("add security audit after")
 			nameRaw = rest
+			for _, suf := range []string{" depending on", " depends on", " after", " behind", " following", " between"} {
+				nameRaw = strings.TrimSpace(strings.TrimSuffix(nameRaw, suf))
+			}
 		}
 		newName := slugifyTaskName(nameRaw)
 		if newName != "" {
 			out.Op = "add_task"
 			out.Task = newName
 			out.After = deps
+			out.CostTier = tier
 			out.Purpose = "Voice-created task: " + strings.ReplaceAll(newName, "_", " ")
 			out.Reason = "voice add"
 			return out
 		}
 	}
 
-	// 5. Hold / Pause
+	// 9. Hold / Pause task
 	if rest, ok := trimAnyPrefix(clean, "hold ", "pause ", "freeze ", "block "); ok {
 		if target := resolveTaskName(stripLeadingTaskWord(rest), existingTasks, false); target != "" {
 			out.Op = "hold"
@@ -162,7 +592,7 @@ func ParseSpokenEdit(transcript string, existingTasks []string) GraphEdit {
 		}
 	}
 
-	// 6. Resume / Unhold
+	// 10. Resume / Unhold task
 	if rest, ok := trimAnyPrefix(clean, "resume ", "unhold ", "unpause ", "continue ", "release "); ok {
 		if target := resolveTaskName(stripLeadingTaskWord(rest), existingTasks, false); target != "" {
 			out.Op = "resume"
@@ -172,21 +602,25 @@ func ParseSpokenEdit(transcript string, existingTasks []string) GraphEdit {
 		}
 	}
 
-	// 7. Skip / Bypass
+	// 11. Skip / Bypass (with optional cascade!)
 	if rest, ok := trimAnyPrefix(clean, "skip ", "bypass "); ok {
+		rest, cascade := stripCascadeSuffix(rest)
 		if target := resolveTaskName(stripLeadingTaskWord(rest), existingTasks, false); target != "" {
 			out.Op = "skip"
 			out.Task = target
+			out.Cascade = cascade
 			out.Reason = "voice skip"
 			return out
 		}
 	}
 
-	// 8. Cancel / Kill / Drop task
+	// 12. Cancel / Kill / Drop task (with optional cascade!)
 	if rest, ok := trimAnyPrefix(clean, "cancel ", "kill ", "drop ", "remove ", "delete "); ok {
+		rest, cascade := stripCascadeSuffix(rest)
 		if target := resolveTaskName(stripLeadingTaskWord(rest), existingTasks, false); target != "" {
 			out.Op = "cancel_task"
 			out.Task = target
+			out.Cascade = cascade
 			out.Reason = "voice cancel"
 			return out
 		}
@@ -195,14 +629,33 @@ func ParseSpokenEdit(transcript string, existingTasks []string) GraphEdit {
 	return out
 }
 
-func normalizeTranscript(s string) string {
+func stripCascadeSuffix(s string) (string, bool) {
+	for _, suf := range []string{
+		" and everything downstream",
+		" and everything after it",
+		" and all downstream tasks",
+		" and downstream tasks",
+		" and downstream",
+		" with cascade",
+		" cascading",
+		" cascade",
+	} {
+		if strings.HasSuffix(s, suf) {
+			return strings.TrimSpace(strings.TrimSuffix(s, suf)), true
+		}
+	}
+	return s, false
+}
+
+func normalizeClause(s string) string {
 	s = strings.ToLower(strings.TrimSpace(s))
 	s = strings.ReplaceAll(s, "-", " ")
 	s = reNonAlnum.ReplaceAllString(s, " ")
+	s = strings.ReplaceAll(s, ",", " ")
+	s = strings.ReplaceAll(s, ";", " ")
 	s = reSpaces.ReplaceAllString(s, " ")
 	s = strings.TrimSpace(s)
-	// Strip polite filler prefixes so "hey nectere hold auth tests" still hits <0.1ms.
-	for _, filler := range []string{"hey nectere ", "nectere ", "ok ", "okay ", "please ", "can you ", "go ahead and ", "uh ", "um "} {
+	for _, filler := range []string{"hey nectere ", "nectere ", "ok ", "okay ", "please ", "can you ", "could you ", "go ahead and ", "actually ", "now ", "also ", "then ", "uh ", "um "} {
 		s = strings.TrimPrefix(s, filler)
 	}
 	return strings.TrimSpace(s)
@@ -283,8 +736,17 @@ func canonicalKey(s string) string {
 	return b.String()
 }
 
-// resolveTaskName matches a spoken phrase like "auth tests" to an existing task
-// like "auth_tests" or "t_auth_tests", falling back to a clean slug if allowed.
+func containsExact(list []string, target string) bool {
+	for _, s := range list {
+		if s == target {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveTaskName matches a spoken phrase like "auth tests" or "auth test" to an
+// existing task like "auth_tests", falling back to a clean slug.
 func resolveTaskName(spoken string, existing []string, allowNew bool) string {
 	spoken = strings.TrimSpace(spoken)
 	if spoken == "" {
@@ -294,13 +756,11 @@ func resolveTaskName(spoken string, existing []string, allowNew bool) string {
 	if wantKey == "" {
 		return ""
 	}
-	// 1. Exact canonical match.
 	for _, name := range existing {
 		if canonicalKey(name) == wantKey {
 			return name
 		}
 	}
-	// 2. Suffix/substring match (e.g. "auth" -> "auth_tests", "t_auth" -> "auth").
 	best := ""
 	bestLen := 1 << 30
 	for _, name := range existing {
@@ -315,8 +775,6 @@ func resolveTaskName(spoken string, existing []string, allowNew bool) string {
 	if best != "" {
 		return best
 	}
-	if allowNew {
-		return slugifyTaskName(spoken)
-	}
+	_ = allowNew
 	return slugifyTaskName(spoken)
 }

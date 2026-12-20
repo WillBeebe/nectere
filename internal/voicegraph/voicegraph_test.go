@@ -11,20 +11,36 @@ func TestParseSpokenEdit(t *testing.T) {
 	tasks := []string{"spec", "api_build", "ui_build", "auth_tests", "release"}
 
 	cases := []struct {
-		spoken   string
-		wantOp   string
-		wantTask string
-		wantDeps int
-		wantSubs int
+		spoken      string
+		wantOp      string
+		wantTask    string
+		wantDeps    int
+		wantBefore  int
+		wantSubs    int
+		wantCascade bool
+		wantTier    string
 	}{
-		{"hold auth tests", "hold", "auth_tests", 0, 0},
-		{"hey nectere please resume auth tests", "resume", "auth_tests", 0, 0},
-		{"skip ui build", "skip", "ui_build", 0, 0},
-		{"cancel release", "cancel_task", "release", 0, 0},
-		{"add security audit after api build", "add_task", "security_audit", 1, 0},
-		{"link ui build to release", "link", "release", 1, 0},
-		{"split auth tests into unit and integration", "split", "auth_tests", 0, 2},
-		{"wait scratch that", "cancel_draft", "", 0, 0},
+		{"hold auth tests", "hold", "auth_tests", 0, 0, 0, false, ""},
+		{"hey nectere please resume auth tests", "resume", "auth_tests", 0, 0, 0, false, ""},
+		{"skip ui build", "skip", "ui_build", 0, 0, 0, false, ""},
+		{"skip ui build cascading", "skip", "ui_build", 0, 0, 0, true, ""},
+		{"cancel release", "cancel_task", "release", 0, 0, 0, false, ""},
+		{"cancel api build and everything downstream", "cancel_task", "api_build", 0, 0, 0, true, ""},
+		{"add security audit after api build", "add_task", "security_audit", 1, 0, 0, false, ""},
+		{"add fuzz tests after api build as critical", "add_task", "fuzz_tests", 1, 0, 0, false, "critical"},
+		{"link ui build to release", "link", "release", 1, 0, 0, false, ""},
+		{"unlink ui build from auth tests", "unlink", "auth_tests", 1, 0, 0, false, ""},
+		{"make release only depend on api build", "replace_deps", "release", 1, 0, 0, false, ""},
+		{"insert security scan between api build and auth tests", "insert_between", "security_scan", 1, 1, 0, false, ""},
+		{"split auth tests into unit and integration", "split", "auth_tests", 0, 0, 2, false, ""},
+		{"Replace the auth test with something else.", "replace", "auth_tests", 0, 0, 1, false, ""},
+		{"replace ui build with fari canvas", "replace", "ui_build", 0, 0, 1, false, ""},
+		{"set auth tests to critical tier", "update", "auth_tests", 0, 0, 0, false, "critical"},
+		{"make spec read only", "update", "spec", 0, 0, 0, false, ""},
+		{"add witness verifier to release", "update", "release", 0, 0, 0, false, ""},
+		{"pause the swarm", "pause_swarm", "", 0, 0, 0, false, ""},
+		{"resume swarm", "resume_swarm", "", 0, 0, 0, false, ""},
+		{"wait scratch that", "cancel_draft", "", 0, 0, 0, false, ""},
 	}
 
 	for _, tc := range cases {
@@ -36,11 +52,51 @@ func TestParseSpokenEdit(t *testing.T) {
 			t.Errorf("%q: task=%q, want %q", tc.spoken, got.Task, tc.wantTask)
 		}
 		if len(got.After) != tc.wantDeps {
-			t.Errorf("%q: deps=%v, want len %d", tc.spoken, got.After, tc.wantDeps)
+			t.Errorf("%q: after=%v, want len %d", tc.spoken, got.After, tc.wantDeps)
+		}
+		if len(got.Before) != tc.wantBefore {
+			t.Errorf("%q: before=%v, want len %d", tc.spoken, got.Before, tc.wantBefore)
 		}
 		if len(got.Subtasks) != tc.wantSubs {
 			t.Errorf("%q: subtasks=%v, want len %d", tc.spoken, got.Subtasks, tc.wantSubs)
 		}
+		if got.Cascade != tc.wantCascade {
+			t.Errorf("%q: cascade=%v, want %v", tc.spoken, got.Cascade, tc.wantCascade)
+		}
+		if tc.wantTier != "" && got.CostTier != tc.wantTier {
+			t.Errorf("%q: cost_tier=%q, want %q", tc.spoken, got.CostTier, tc.wantTier)
+		}
+	}
+}
+
+func TestParseSpokenEditsCompoundBatch(t *testing.T) {
+	tasks := []string{"spec", "api_build", "ui_build", "auth_tests", "release"}
+
+	// Multi-op compound sentence with 3 distinct operations
+	edits := ParseSpokenEdits("skip ui build, add fuzz tests after api build, and make release critical", tasks)
+	if len(edits) != 3 {
+		t.Fatalf("got %d ops (%+v), want 3", len(edits), edits)
+	}
+	if edits[0].Op != "skip" || edits[0].Task != "ui_build" {
+		t.Errorf("op0=%+v", edits[0])
+	}
+	if edits[1].Op != "add_task" || edits[1].Task != "fuzz_tests" || len(edits[1].After) != 1 || edits[1].After[0] != "api_build" {
+		t.Errorf("op1=%+v", edits[1])
+	}
+	if edits[2].Op != "update" || edits[2].Task != "release" || edits[2].CostTier != "critical" {
+		t.Errorf("op2=%+v", edits[2])
+	}
+
+	// Sequential reference: op2 modifies a task created by op1!
+	chain := ParseSpokenEdits("add perf bench after api build, then set perf bench to complex tier", tasks)
+	if len(chain) != 2 {
+		t.Fatalf("got %d ops (%+v), want 2", len(chain), chain)
+	}
+	if chain[0].Op != "add_task" || chain[0].Task != "perf_bench" {
+		t.Errorf("chain[0]=%+v", chain[0])
+	}
+	if chain[1].Op != "update" || chain[1].Task != "perf_bench" || chain[1].CostTier != "complex" {
+		t.Errorf("chain[1]=%+v", chain[1])
 	}
 }
 
@@ -50,16 +106,19 @@ func TestVoiceSessionFariStreaming(t *testing.T) {
 		t.Fatalf("NewVoiceSession: %v", err)
 	}
 
-	// 1. Provisional <part> opens a pending Fari stream
-	p1, err := vs.Submit("part", GraphEdit{Op: "add_task", Task: "security_audit", After: []string{"api_build"}})
+	// 1. Provisional <part> opens a pending Fari stream with multi-op batch
+	p1, err := vs.SubmitBatch("part", []GraphEdit{
+		{Op: "skip", Task: "ui_build"},
+		{Op: "add_task", Task: "security_audit", After: []string{"api_build"}},
+	})
 	if err != nil {
 		t.Fatalf("submit part: %v", err)
 	}
-	if p1.Kind != "part" || !p1.Pending || p1.Seq != 1 || p1.Root == "" {
+	if p1.Kind != "part" || !p1.Pending || p1.Seq != 1 || p1.Root == "" || len(p1.Edits) != 2 {
 		t.Fatalf("unexpected part result: %+v", p1)
 	}
-	if vs.Draft() == nil || vs.Draft().Task != "security_audit" {
-		t.Fatalf("expected active draft, got %+v", vs.Draft())
+	if len(vs.Drafts()) != 2 {
+		t.Fatalf("expected 2 active drafts, got %d", len(vs.Drafts()))
 	}
 
 	// 2. <cancel> aborts the open <part> cleanly
@@ -103,7 +162,7 @@ func TestAdaTranscribeAudio(t *testing.T) {
 	c := NewAdaClient(AdaConfig{
 		BaseURL:    srv.URL + "/v1",
 		APIKey:     "test-ada-key",
-		AudioModel: "whisper-1",
+		AudioModel: "groq/whisper-large-v3-turbo",
 	})
 	res, err := c.TranscribeAudio(context.Background(), []byte("RIFFmockwav"), "utterance.wav", "", "hint")
 	if err != nil {

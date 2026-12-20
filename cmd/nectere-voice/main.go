@@ -53,7 +53,7 @@ func main() {
 		seedDemo    = flag.Bool("seed", false, "Seed a fresh 5-node demo swarm before listening")
 		token       = flag.String("token", os.Getenv("NECTERE_TOKEN"), "Optional Nectere operator Bearer token")
 		adaKey      = flag.String("ada-key", os.Getenv("ADA_API_KEY"), "Ada API key (forwarded via X-Ada-Api-Key if set)")
-		audioModel  = flag.String("audio-model", "whisper-1", "Ada audio transcription model on ada.containerlabs.io")
+		audioModel  = flag.String("audio-model", "groq/whisper-large-v3-turbo", "Ada audio transcription model on ada.containerlabs.io")
 		device      = flag.String("device", "default", "Audio input device for ffmpeg (Pulse/ALSA/AVFoundation)")
 		inputFmt    = flag.String("format", "", "Override ffmpeg input format (default: pulse/alsa on linux, avfoundation on darwin)")
 		threshold   = flag.Float64("vad-rms", 0.018, "RMS energy threshold (0..1) for voice activity detection")

@@ -12,17 +12,18 @@ import (
 )
 
 // FrameResult captures the cryptographically verified Fari frame metadata
-// produced for a single spoken graph edit (provisional part, commit end/say,
-// or cancel).
+// produced for a single or multi-op spoken graph edit (provisional part,
+// commit end/say, or cancel).
 type FrameResult struct {
-	Kind      string    `json:"kind"`      // say | part | end | cancel
-	FrameID   string    `json:"frame_id"`  // Nexum frame digest
-	Seq       int       `json:"seq"`       // monotonic Fari stream sequence
-	Root      string    `json:"root"`      // verified Nexum causal graph root
-	Pending   bool      `json:"pending"`   // true while a provisional <part> stream is open
-	VerifyMs  float64   `json:"verify_ms"` // Fari sign + open verification time in ms
-	Edit      GraphEdit `json:"edit"`
-	Timestamp string    `json:"timestamp"`
+	Kind      string      `json:"kind"`      // say | part | end | cancel
+	FrameID   string      `json:"frame_id"`  // Nexum frame digest
+	Seq       int         `json:"seq"`       // monotonic Fari stream sequence
+	Root      string      `json:"root"`      // verified Nexum causal graph root
+	Pending   bool        `json:"pending"`   // true while a provisional <part> stream is open
+	VerifyMs  float64     `json:"verify_ms"` // Fari sign + open verification time in ms
+	Edit      GraphEdit   `json:"edit"`      // primary (first) edit for single-op consumers
+	Edits     []GraphEdit `json:"edits"`     // full ordered multi-op batch carried by this frame
+	Timestamp string      `json:"timestamp"`
 }
 
 // VoiceSession manages a live, pinned fari/stream/v1 session between a voice
@@ -37,7 +38,7 @@ type VoiceSession struct {
 	speaker      *fari.Stream
 	listener     *fari.Stream
 	openPartID   string
-	draftEdit    *GraphEdit
+	draftEdits   []GraphEdit
 	lastVerified *FrameResult
 }
 
@@ -80,19 +81,29 @@ func NewVoiceSession(swarmID string) (*VoiceSession, error) {
 	}, nil
 }
 
-// Submit encodes edit into a signed fari/stream/v1 frame (kind: "part", "end",
-// "cancel", or "say"), verifies it on the listener replica, and updates the
-// provisional draft state.
+// Submit encodes a single edit into a signed fari/stream/v1 frame.
 func (vs *VoiceSession) Submit(requestedKind string, edit GraphEdit) (FrameResult, error) {
+	return vs.SubmitBatch(requestedKind, []GraphEdit{edit})
+}
+
+// SubmitBatch encodes 1..N ordered GraphEdits into ONE signed fari/stream/v1
+// frame (kind: "part", "end", "cancel", or "say"), verifies it on the listener
+// replica, and updates the provisional draft state.
+func (vs *VoiceSession) SubmitBatch(requestedKind string, edits []GraphEdit) (FrameResult, error) {
 	vs.mu.Lock()
 	defer vs.mu.Unlock()
 
 	start := time.Now()
+	if len(edits) == 0 {
+		edits = []GraphEdit{{Op: "noop"}}
+	}
+	primary := edits[0]
+
 	kind := requestedKind
 	if kind == "" {
-		if edit.Op == "cancel_draft" {
+		if primary.Op == "cancel_draft" {
 			kind = "cancel"
-		} else if edit.Provisional {
+		} else if primary.Provisional {
 			kind = "part"
 		} else if vs.openPartID != "" {
 			kind = "end"
@@ -102,37 +113,42 @@ func (vs *VoiceSession) Submit(requestedKind string, edit GraphEdit) (FrameResul
 	}
 
 	// Normalize state transitions so natural speech never deadlocks the stream:
-	// - "cancel" with no open <part> becomes a verified <say> noop/cancel_draft
-	// - "end" with no open <part> becomes a standalone <say>
-	// - "say" while a <part> is open closes the open <part> via <end>
 	if kind == "cancel" && vs.openPartID == "" {
 		kind = "say"
-		edit.Op = "cancel_draft"
+		edits = []GraphEdit{{Op: "cancel_draft", Transcript: primary.Transcript, Reason: "voice cancel"}}
 	} else if kind == "end" && vs.openPartID == "" {
 		kind = "say"
 	} else if kind == "say" && vs.openPartID != "" {
 		kind = "end"
 	}
 
+	normalized := make([]GraphEdit, len(edits))
+	copy(normalized, edits)
+
 	var tokens []uint16
 	var replyTo string
 	switch kind {
 	case "part":
-		edit.Provisional = true
-		tokens = encodeEditTokens(edit)
+		for i := range normalized {
+			normalized[i].Provisional = true
+		}
+		tokens = encodeBatchTokens(normalized)
 		replyTo = vs.openPartID
 	case "end":
-		edit.Provisional = false
-		tokens = encodeEditTokens(edit)
+		for i := range normalized {
+			normalized[i].Provisional = false
+		}
+		tokens = encodeBatchTokens(normalized)
 		replyTo = vs.openPartID
 	case "cancel":
-		edit.Op = "cancel_draft"
-		edit.Provisional = false
+		normalized = []GraphEdit{{Op: "cancel_draft", Provisional: false, Transcript: primary.Transcript, Reason: "voice cancel"}}
 		tokens = nil // Fari grammar requires empty payload on <cancel>
 		replyTo = vs.openPartID
 	case "say":
-		edit.Provisional = false
-		tokens = encodeEditTokens(edit)
+		for i := range normalized {
+			normalized[i].Provisional = false
+		}
+		tokens = encodeBatchTokens(normalized)
 		replyTo = ""
 	default:
 		return FrameResult{}, fmt.Errorf("unsupported fari frame kind %q", kind)
@@ -153,13 +169,12 @@ func (vs *VoiceSession) Submit(requestedKind string, edit GraphEdit) (FrameResul
 	switch kind {
 	case "part":
 		vs.openPartID = frame.ID
-		cp := edit
-		vs.draftEdit = &cp
+		vs.draftEdits = append([]GraphEdit(nil), normalized...)
 	case "end", "cancel":
 		vs.openPartID = ""
-		vs.draftEdit = nil
+		vs.draftEdits = nil
 	case "say":
-		vs.draftEdit = nil
+		vs.draftEdits = nil
 	}
 
 	res := FrameResult{
@@ -169,22 +184,33 @@ func (vs *VoiceSession) Submit(requestedKind string, edit GraphEdit) (FrameResul
 		Root:      frame.Root,
 		Pending:   vs.listener.Pending(),
 		VerifyMs:  float64(time.Since(start).Microseconds()) / 1000.0,
-		Edit:      edit,
+		Edit:      normalized[0],
+		Edits:     normalized,
 		Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
 	}
 	vs.lastVerified = &res
 	return res, nil
 }
 
-// Draft returns the currently open provisional GraphEdit, if any.
+// Draft returns the primary open provisional GraphEdit, if any.
 func (vs *VoiceSession) Draft() *GraphEdit {
 	vs.mu.Lock()
 	defer vs.mu.Unlock()
-	if vs.draftEdit == nil {
+	if len(vs.draftEdits) == 0 {
 		return nil
 	}
-	cp := *vs.draftEdit
+	cp := vs.draftEdits[0]
 	return &cp
+}
+
+// Drafts returns all currently open provisional GraphEdits, if any.
+func (vs *VoiceSession) Drafts() []GraphEdit {
+	vs.mu.Lock()
+	defer vs.mu.Unlock()
+	if len(vs.draftEdits) == 0 {
+		return nil
+	}
+	return append([]GraphEdit(nil), vs.draftEdits...)
 }
 
 // SessionHub stores per-swarm VoiceSessions safely across concurrent HTTP calls.
@@ -213,25 +239,39 @@ func (h *SessionHub) GetOrCreate(swarmID string) (*VoiceSession, error) {
 	return s, nil
 }
 
-// encodeEditTokens deterministically packs a compact JSON edit into Fari uint16
-// wire tokens (2 bytes per token, capped well below fari.MaxTokensV1 = 4096).
-func encodeEditTokens(edit GraphEdit) []uint16 {
-	compact := struct {
-		Op       string   `json:"o"`
-		Task     string   `json:"t,omitempty"`
-		After    []string `json:"a,omitempty"`
-		Subtasks []string `json:"s,omitempty"`
-	}{
-		Op:       edit.Op,
-		Task:     edit.Task,
-		After:    edit.After,
-		Subtasks: edit.Subtasks,
+// encodeBatchTokens deterministically packs 1..N compact JSON edits into Fari
+// uint16 wire tokens (2 bytes per token, capped well below fari.MaxTokensV1 = 4096).
+func encodeBatchTokens(edits []GraphEdit) []uint16 {
+	type compactOp struct {
+		Op        string   `json:"o"`
+		Task      string   `json:"t,omitempty"`
+		After     []string `json:"a,omitempty"`
+		Before    []string `json:"b,omitempty"`
+		Subtasks  []string `json:"s,omitempty"`
+		Cascade   bool     `json:"c,omitempty"`
+		CostTier  string   `json:"k,omitempty"`
+		ReadOnly  *bool    `json:"r,omitempty"`
+		Witnesses []string `json:"w,omitempty"`
 	}
-	raw, _ := json.Marshal(compact)
+	packed := make([]compactOp, 0, len(edits))
+	for _, e := range edits {
+		packed = append(packed, compactOp{
+			Op:        e.Op,
+			Task:      e.Task,
+			After:     e.After,
+			Before:    e.Before,
+			Subtasks:  e.Subtasks,
+			Cascade:   e.Cascade,
+			CostTier:  e.CostTier,
+			ReadOnly:  e.ReadOnly,
+			Witnesses: e.Witnesses,
+		})
+	}
+	raw, _ := json.Marshal(packed)
 	if len(raw) == 0 {
 		return []uint16{1}
 	}
-	const maxBytes = 2048
+	const maxBytes = 4096
 	if len(raw) > maxBytes {
 		raw = raw[:maxBytes]
 	}

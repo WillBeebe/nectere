@@ -37,40 +37,20 @@
       align-items: center;
       justify-content: space-between;
       gap: 12px;
-      padding: 14px 20px;
+      padding: 12px 20px;
       border-bottom: 1px solid var(--border);
-      background: rgba(15, 21, 38, 0.82);
+      background: rgba(15, 21, 38, 0.86);
       backdrop-filter: blur(12px);
       flex-wrap: wrap;
     }
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-    }
+    .brand { display: flex; align-items: center; gap: 10px; }
     .brand-dot {
-      width: 11px;
-      height: 11px;
-      border-radius: 50%;
-      background: var(--cyan);
-      box-shadow: 0 0 14px var(--cyan);
+      width: 11px; height: 11px; border-radius: 50%;
+      background: var(--cyan); box-shadow: 0 0 14px var(--cyan);
     }
-    .brand h1 {
-      margin: 0;
-      font-size: 16px;
-      font-weight: 650;
-      letter-spacing: -0.01em;
-    }
-    .brand span {
-      font-size: 12px;
-      color: var(--muted);
-    }
-    .toolbar {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
+    .brand h1 { margin: 0; font-size: 16px; font-weight: 650; letter-spacing: -0.01em; }
+    .brand span { font-size: 12px; color: var(--muted); }
+    .toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     select, input[type="text"], input[type="password"] {
       background: var(--panel-2);
       color: var(--text);
@@ -105,208 +85,118 @@
       color: #ffd3dc;
       box-shadow: 0 0 18px rgba(251, 113, 133, 0.35);
     }
+    button.live-stream {
+      background: rgba(52, 211, 153, 0.18);
+      border-color: var(--emerald);
+      color: #bbf7d0;
+      box-shadow: 0 0 18px rgba(52, 211, 153, 0.32);
+    }
 
     /* Compiled Fari 4 voicehud surface styling */
     #fari-hud-host {
       padding: 10px 20px;
       border-bottom: 1px solid var(--border);
-      background: rgba(10, 14, 26, 0.72);
+      background: rgba(10, 14, 26, 0.76);
     }
-    .vh-bar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      flex-wrap: wrap;
-    }
-    .vh-status-group {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-    }
-    .vh-status {
-      font-size: 13px;
-      font-weight: 600;
-      color: var(--text);
-    }
+    .vh-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .vh-status-group { display: flex; align-items: center; gap: 10px; }
+    .vh-status { font-size: 13px; font-weight: 600; color: var(--text); }
     .vh-badge {
-      font-family: var(--mono);
-      font-size: 11px;
-      padding: 3px 8px;
-      border-radius: 999px;
-      border: 1px solid rgba(56, 232, 255, 0.35);
-      background: rgba(56, 232, 255, 0.1);
-      color: var(--cyan);
+      font-family: var(--mono); font-size: 11px; padding: 3px 8px;
+      border-radius: 999px; border: 1px solid rgba(56, 232, 255, 0.35);
+      background: rgba(56, 232, 255, 0.1); color: var(--cyan);
     }
-    .vh-metrics {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
+    .vh-metrics { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .vh-pill {
-      display: inline-flex;
-      align-items: baseline;
-      gap: 6px;
-      padding: 4px 10px;
-      border-radius: 999px;
-      border: 1px solid var(--border);
-      background: var(--panel);
-      font-variant-numeric: tabular-nums;
+      display: inline-flex; align-items: baseline; gap: 6px; padding: 4px 10px;
+      border-radius: 999px; border: 1px solid var(--border);
+      background: var(--panel); font-variant-numeric: tabular-nums;
     }
-    .vh-pill-hot {
-      border-color: rgba(52, 211, 153, 0.55);
-      background: rgba(52, 211, 153, 0.12);
-    }
-    .vh-pill-val {
-      font-family: var(--mono);
-      font-size: 12px;
-      font-weight: 700;
-      color: var(--cyan);
-    }
+    .vh-pill-hot { border-color: rgba(52, 211, 153, 0.55); background: rgba(52, 211, 153, 0.12); }
+    .vh-pill-val { font-family: var(--mono); font-size: 12px; font-weight: 700; color: var(--cyan); }
     .vh-pill-hot .vh-pill-val { color: var(--emerald); }
-    .vh-pill-lbl {
-      font-size: 11px;
-      color: var(--muted);
-    }
+    .vh-pill-lbl { font-size: 11px; color: var(--muted); }
 
-    main {
-      flex: 1;
-      display: grid;
-      grid-template-columns: 1fr 360px;
-      min-height: 0;
-    }
-    @media (max-width: 980px) {
-      main { grid-template-columns: 1fr; }
-    }
-    .stage {
-      display: flex;
-      flex-direction: column;
-      min-height: 520px;
-      border-right: 1px solid var(--border);
-    }
+    main { flex: 1; display: grid; grid-template-columns: 1fr 370px; min-height: 0; }
+    @media (max-width: 980px) { main { grid-template-columns: 1fr; } }
+    .stage { display: flex; flex-direction: column; min-height: 540px; border-right: 1px solid var(--border); }
     .graph-wrap {
-      flex: 1;
-      position: relative;
-      overflow: auto;
-      padding: 16px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
+      flex: 1; position: relative; overflow: auto; padding: 16px;
+      display: flex; align-items: center; justify-content: center;
     }
-    #dag-svg {
-      width: 100%;
-      height: 100%;
-      min-height: 400px;
-      display: block;
+    #paused-banner {
+      display: none;
+      position: absolute; top: 12px; left: 50%; transform: translateX(-50%);
+      padding: 6px 14px; border-radius: 999px;
+      background: rgba(251, 191, 36, 0.18); border: 1px solid var(--amber);
+      color: #fde68a; font-family: var(--mono); font-size: 12px; font-weight: 650;
+      z-index: 4;
     }
+    #live-caption {
+      display: none;
+      position: absolute; top: 14px; left: 50%; transform: translateX(-50%);
+      padding: 7px 16px; border-radius: 999px;
+      background: rgba(15, 23, 42, 0.92); border: 1px solid rgba(56, 232, 255, 0.7);
+      box-shadow: 0 0 22px rgba(56, 232, 255, 0.28);
+      color: #e0f2fe; font-family: var(--mono); font-size: 13px; font-weight: 550;
+      z-index: 5; max-width: 88%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    #preview-banner {
+      display: none;
+      position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%);
+      padding: 6px 14px; border-radius: 999px;
+      background: rgba(56, 232, 255, 0.14); border: 1px solid rgba(56, 232, 255, 0.55);
+      color: #cffafe; font-family: var(--mono); font-size: 11.5px;
+      z-index: 4; max-width: 92%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    #preview-banner.err {
+      background: rgba(251, 113, 133, 0.18); border-color: var(--rose); color: #fecdd3;
+    }
+    #dag-svg { width: 100%; height: 100%; min-height: 410px; display: block; }
     .voice-dock {
-      padding: 14px 18px;
-      border-top: 1px solid var(--border);
-      background: var(--panel);
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
+      padding: 14px 18px; border-top: 1px solid var(--border);
+      background: var(--panel); display: flex; flex-direction: column; gap: 10px;
     }
-    .dock-row {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      flex-wrap: wrap;
-    }
+    .dock-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
     .meter-wrap {
-      width: 120px;
-      height: 8px;
-      border-radius: 999px;
-      background: rgba(255, 255, 255, 0.08);
-      overflow: hidden;
+      width: 110px; height: 8px; border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08); overflow: hidden;
     }
     #mic-meter {
-      height: 100%;
-      width: 0%;
+      height: 100%; width: 0%;
       background: linear-gradient(90deg, var(--cyan), var(--emerald));
       transition: width 40ms linear;
     }
-    #cmd-input {
-      flex: 1;
-      min-width: 240px;
-      font-family: var(--mono);
-      font-size: 13px;
-    }
-    .hint {
-      font-size: 12px;
-      color: var(--muted);
-    }
+    #cmd-input { flex: 1; min-width: 240px; font-family: var(--mono); font-size: 13px; }
+    .hint { font-size: 12px; color: var(--muted); line-height: 1.6; }
     .hint code {
-      font-family: var(--mono);
-      color: var(--cyan);
-      background: rgba(56, 232, 255, 0.08);
-      padding: 1px 5px;
-      border-radius: 4px;
+      font-family: var(--mono); color: var(--cyan);
+      background: rgba(56, 232, 255, 0.08); padding: 1px 5px; border-radius: 4px;
     }
-    aside {
-      display: flex;
-      flex-direction: column;
-      background: rgba(11, 16, 30, 0.72);
-      min-height: 0;
-    }
+    .chk-lbl { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 5px; cursor: pointer; }
+    aside { display: flex; flex-direction: column; background: rgba(11, 16, 30, 0.72); min-height: 0; }
     .aside-head {
-      padding: 12px 16px;
-      border-bottom: 1px solid var(--border);
-      font-size: 12px;
-      font-weight: 650;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      color: var(--muted);
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
+      padding: 12px 16px; border-bottom: 1px solid var(--border);
+      font-size: 12px; font-weight: 650; text-transform: uppercase;
+      letter-spacing: 0.06em; color: var(--muted);
+      display: flex; justify-content: space-between; align-items: center;
     }
-    #frame-log {
-      flex: 1;
-      overflow-y: auto;
-      padding: 12px;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
+    #frame-log { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
     .log-card {
-      padding: 10px 12px;
-      border-radius: 10px;
-      border: 1px solid var(--border);
-      background: var(--panel);
-      font-size: 12px;
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
+      padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--panel); font-size: 12px; display: flex; flex-direction: column; gap: 4px;
     }
     .log-card.part { border-color: rgba(56, 232, 255, 0.55); background: rgba(56, 232, 255, 0.06); }
     .log-card.cancel { border-color: rgba(251, 113, 133, 0.5); background: rgba(251, 113, 133, 0.06); }
     .log-card.applied { border-color: rgba(52, 211, 153, 0.5); }
     .log-top {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      font-family: var(--mono);
-      font-size: 11px;
-      color: var(--cyan);
+      display: flex; justify-content: space-between; align-items: center;
+      font-family: var(--mono); font-size: 11px; color: var(--cyan);
     }
-    .log-text {
-      color: var(--text);
-      font-size: 13px;
-    }
-    .log-meta {
-      font-family: var(--mono);
-      font-size: 11px;
-      color: var(--muted);
-    }
-    .ghost-pulse {
-      animation: ghostPulse 1.1s ease-in-out infinite;
-    }
-    @keyframes ghostPulse {
-      0%, 100% { opacity: 0.95; }
-      50% { opacity: 0.48; }
-    }
+    .log-text { color: var(--text); font-size: 13px; }
+    .log-meta { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+    .ghost-pulse { animation: ghostPulse 1.05s ease-in-out infinite; }
+    @keyframes ghostPulse { 0%, 100% { opacity: 0.96; } 50% { opacity: 0.5; } }
   </style>
 </head>
 <body>
@@ -315,14 +205,18 @@
       <div class="brand-dot"></div>
       <div>
         <h1>Fari 4 · Live Voice-Graph</h1>
-        <span>Path A (Local Mic Daemon) + Path B (Browser Mic) → ada.containerlabs.io → Nectere DAG</span>
+        <span>Sub-100ms Dual-Path Stream + Multi-Op DAG Surgery + Transactional Preview* → Nectere &amp; Ada</span>
       </div>
     </div>
     <div class="toolbar">
       <select id="swarm-select" title="Active Nectere Swarm"></select>
       <button id="btn-seed" class="primary">+ Seed 5-Node Demo</button>
-      <input id="ada-model" type="text" value="whisper-1" style="width:125px" title="Ada audio model" />
-      <input id="ada-key" type="password" placeholder="Ada key (optional if server env set)" style="width:220px" />
+      <select id="voice-mode" title="Voice input path">
+        <option value="instant">Instant Stream (&lt;100ms) + Ada Fallback</option>
+        <option value="ada_audio">Ada Whisper Audio (16kbps Opus)</option>
+      </select>
+      <input id="ada-model" type="text" value="groq/whisper-large-v3-turbo" style="width:205px" title="Ada audio model" />
+      <input id="ada-key" type="password" placeholder="Ada key (optional if server set)" style="width:190px" />
     </div>
   </header>
 
@@ -332,30 +226,35 @@
   <main>
     <section class="stage">
       <div class="graph-wrap">
+        <div id="paused-banner">⏸ SWARM PAUSED — say "resume the swarm"</div>
+        <div id="live-caption"></div>
+        <div id="preview-banner"></div>
         <svg id="dag-svg" viewBox="0 0 960 440" preserveAspectRatio="xMidYMid meet"></svg>
       </div>
       <div class="voice-dock">
         <div class="dock-row">
-          <button id="btn-ptt" class="primary">Hold to Speak (Space)</button>
-          <button id="btn-vad">Hands-Free VAD: Off</button>
+          <button id="btn-live" class="primary">⚡ Start Live Voice (&lt;100ms)</button>
+          <button id="btn-ptt">Ada Push-to-Talk (Space)</button>
+          <button id="btn-vad">Ada VAD: Off</button>
           <div class="meter-wrap" title="Mic energy"><div id="mic-meter"></div></div>
-          <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px;">
-            <input id="chk-chime" type="checkbox" checked /> Fari D Dorian chime
-          </label>
+          <label class="chk-lbl"><input id="chk-hide-sup" type="checkbox" /> Hide superseded</label>
+          <label class="chk-lbl"><input id="chk-chime" type="checkbox" checked /> D Dorian chime</label>
         </div>
         <div class="dock-row">
-          <input id="cmd-input" type="text" placeholder="Type to stream <part> ghost preview · Enter to commit <end> · Esc to <cancel>" />
+          <input id="cmd-input" type="text" placeholder="Type single or compound ops for live <part> Preview* · Enter to <end> · Esc to <cancel>" />
           <button id="btn-send">Commit &lt;end&gt;</button>
           <button id="btn-cancel">Cancel &lt;cancel&gt;</button>
         </div>
         <div class="hint">
-          Try saying:
-          <code>hold auth tests</code> ·
-          <code>resume auth tests</code> ·
-          <code>skip ui build</code> ·
-          <code>add security audit after api build</code> ·
-          <code>split auth tests into unit and integration</code> ·
-          <code>wait scratch that</code>
+          All native ops &amp; multi-op batches:
+          <code>insert security scan between api build and auth tests</code> ·
+          <code>unlink ui build from auth tests</code> ·
+          <code>skip ui build, add fuzz tests after api build, and make release critical</code> ·
+          <code>add witness verifier to release</code> ·
+          <code>make spec read only</code> ·
+          <code>replace auth tests with oauth suite</code> ·
+          <code>cancel api build cascading</code> ·
+          <code>pause swarm</code>
         </div>
       </div>
     </section>

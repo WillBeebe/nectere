@@ -18,9 +18,9 @@ const (
 	// DefaultAdaBaseURL is the default OpenAI-compatible Ada API base URL.
 	DefaultAdaBaseURL = "https://ada.containerlabs.io/v1"
 	// DefaultAudioModel is the default speech-to-text model requested from Ada.
-	DefaultAudioModel = "whisper-1"
+	DefaultAudioModel = "groq/whisper-large-v3-turbo"
 	// DefaultChatModel is the optional fallback LLM model for complex spoken edits.
-	DefaultChatModel = "gpt-4o-mini"
+	DefaultChatModel = "gemini-3.5-flash-lite"
 
 	maxAdaResponseBytes = 256 << 10
 )
@@ -64,6 +64,9 @@ func NewAdaClient(cfg AdaConfig) *AdaClient {
 	if apiKey == "" {
 		apiKey = strings.TrimSpace(os.Getenv("ADA_API_KEY"))
 	}
+	if apiKey == "" {
+		apiKey = loadAdaKeyFromFile(os.Getenv("ADA_API_KEY_FILE"))
+	}
 
 	audioModel := strings.TrimSpace(cfg.AudioModel)
 	if audioModel == "" {
@@ -103,6 +106,26 @@ func (c *AdaClient) AudioModel() string { return c.audioModel }
 
 // HasKey reports whether an Ada API key is configured.
 func (c *AdaClient) HasKey() bool { return c.apiKey != "" }
+
+func loadAdaKeyFromFile(explicitPath string) string {
+	var paths []string
+	if p := strings.TrimSpace(explicitPath); p != "" {
+		paths = append(paths, p)
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		paths = append(paths, home+"/.config/nectere/ada-key")
+	}
+	for _, p := range paths {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		if k := strings.TrimSpace(string(raw)); k != "" {
+			return k
+		}
+	}
+	return ""
+}
 
 // TranscribeResult captures the transcription text and measured latency.
 type TranscribeResult struct {
@@ -194,22 +217,38 @@ func (c *AdaClient) TranscribeAudio(ctx context.Context, audio []byte, filename,
 	}, nil
 }
 
-// ParseGraphEditWithAda uses Ada's chat completions endpoint as a semantic
-// fallback when a natural spoken edit doesn't match the sub-millisecond
-// deterministic Fari voice grammar.
+// ParseGraphEditWithAda returns the first op of ParseGraphEditsWithAda.
 func (c *AdaClient) ParseGraphEditWithAda(ctx context.Context, transcript string, existingTasks []string) (GraphEdit, float64, error) {
-	if c.apiKey == "" {
-		return GraphEdit{}, 0, errors.New("ADA_API_KEY not configured for semantic fallback")
+	edits, ms, err := c.ParseGraphEditsWithAda(ctx, transcript, existingTasks)
+	if err != nil || len(edits) == 0 {
+		return GraphEdit{}, ms, err
 	}
-	sysPrompt := `You are a Nectere DAG voice-edit compiler. Convert a spoken graph edit into ONE compact JSON object with fields:
-{"op":"hold|resume|skip|cancel_task|add_task|link|split|cancel_draft|noop","task":"<name>","after":["<dep>"],"purpose":"<short>","subtasks":["<a>","<b>"],"reason":"<short>"}
-Use exact task names from the provided task list when referring to existing tasks. Return JSON only.`
+	return edits[0], ms, nil
+}
+
+// ParseGraphEditsWithAda uses Ada's fast chat completions endpoint as a semantic
+// fallback when natural or compound spoken edits don't match the sub-millisecond
+// deterministic Fari voice grammar. Supports multi-op batches ("ops": [...]).
+func (c *AdaClient) ParseGraphEditsWithAda(ctx context.Context, transcript string, existingTasks []string) ([]GraphEdit, float64, error) {
+	if c.apiKey == "" {
+		return nil, 0, errors.New("ADA_API_KEY not configured for semantic fallback")
+	}
+	sysPrompt := `You are a Nectere DAG voice-edit compiler. Convert a spoken graph edit (single or multi-step) into ONE JSON object:
+{"ops":[{"op":"hold|resume|skip|cancel_task|add_task|link|unlink|replace_deps|insert_between|split|replace|update|pause_swarm|resume_swarm|cancel_draft|noop","task":"<name>","after":["<dep>"],"before":["<downstream>"],"purpose":"<short>","subtasks":["<new>"],"cascade":false,"cost_tier":"trivial|standard|complex|critical","read_only":null,"witnesses":["<w>"],"reason":"<short>"}]}
+Rules:
+- Use exact task names from Existing tasks when referring to existing tasks (e.g. "auth test" -> "auth_tests").
+- Emit multiple items in "ops" for compound sentences (in execution order).
+- For "replace X with Y": op="replace", task="<X>", subtasks=["<snake_case_Y>"]. If Y is vague like "something else", invent a concrete snake_case name (e.g. "security_review").
+- For "insert X between A and B": op="insert_between", task="<snake_case_X>", after=["<A>"], before=["<B>"].
+- For "unlink A from B": op="unlink", task="<B>", after=["<A>"].
+- For "cancel X and everything downstream": op="cancel_task", task="<X>", cascade=true.
+- Return JSON only, no markdown.`
 
 	userMsg := fmt.Sprintf("Existing tasks: %s\nSpoken edit: %s", strings.Join(existingTasks, ", "), transcript)
 	payload := map[string]any{
 		"model":       c.chatModel,
 		"temperature": 0,
-		"max_tokens":  160,
+		"max_tokens":  320,
 		"messages": []map[string]string{
 			{"role": "system", "content": sysPrompt},
 			{"role": "user", "content": userMsg},
@@ -217,11 +256,11 @@ Use exact task names from the provided task list when referring to existing task
 	}
 	buf, err := json.Marshal(payload)
 	if err != nil {
-		return GraphEdit{}, 0, err
+		return nil, 0, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/chat/completions", bytes.NewReader(buf))
 	if err != nil {
-		return GraphEdit{}, 0, err
+		return nil, 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+c.apiKey)
@@ -230,16 +269,16 @@ Use exact task names from the provided task list when referring to existing task
 	resp, err := c.httpClient.Do(req)
 	elapsed := float64(time.Since(start).Microseconds()) / 1000.0
 	if err != nil {
-		return GraphEdit{}, elapsed, err
+		return nil, elapsed, err
 	}
 	defer resp.Body.Close()
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAdaResponseBytes))
 	if err != nil {
-		return GraphEdit{}, elapsed, err
+		return nil, elapsed, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return GraphEdit{}, elapsed, fmt.Errorf("ada chat HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return nil, elapsed, fmt.Errorf("ada chat HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 
 	var chatResp struct {
@@ -250,7 +289,7 @@ Use exact task names from the provided task list when referring to existing task
 		} `json:"choices"`
 	}
 	if err := json.Unmarshal(raw, &chatResp); err != nil || len(chatResp.Choices) == 0 {
-		return GraphEdit{}, elapsed, errors.New("empty ada chat completion")
+		return nil, elapsed, errors.New("empty ada chat completion")
 	}
 
 	content := strings.TrimSpace(chatResp.Choices[0].Message.Content)
@@ -259,11 +298,23 @@ Use exact task names from the provided task list when referring to existing task
 	content = strings.TrimSuffix(content, "```")
 	content = strings.TrimSpace(content)
 
-	var edit GraphEdit
-	if err := json.Unmarshal([]byte(content), &edit); err != nil {
-		return GraphEdit{}, elapsed, fmt.Errorf("decode ada graph edit JSON: %w", err)
+	var batch struct {
+		Ops []GraphEdit `json:"ops"`
 	}
-	edit.Transcript = transcript
-	edit.Source = "ada_llm"
-	return edit, elapsed, nil
+	if err := json.Unmarshal([]byte(content), &batch); err == nil && len(batch.Ops) > 0 {
+		for i := range batch.Ops {
+			if batch.Ops[i].Transcript == "" {
+				batch.Ops[i].Transcript = transcript
+			}
+			batch.Ops[i].Source = "ada_llm"
+		}
+		return batch.Ops, elapsed, nil
+	}
+	var single GraphEdit
+	if err := json.Unmarshal([]byte(content), &single); err != nil {
+		return nil, elapsed, fmt.Errorf("decode ada graph edit JSON: %w", err)
+	}
+	single.Transcript = transcript
+	single.Source = "ada_llm"
+	return []GraphEdit{single}, elapsed, nil
 }

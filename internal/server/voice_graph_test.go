@@ -6,9 +6,11 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/internal/voicegraph"
 )
 
 func TestVoiceGraphDemoEndToEnd(t *testing.T) {
@@ -42,17 +44,20 @@ func TestVoiceGraphDemoEndToEnd(t *testing.T) {
 		t.Fatalf("seeded tasks=%d, want 5", len(seedResp.Swarm.Tasks))
 	}
 
-	// 3. Provisional <part> frame does not mutate the swarm.
+	// 3. Provisional <part> frame runs transactional Preview* without mutating the swarm.
 	var partResp voiceFrameResp
 	if code := h.recJSON(t, http.MethodPost, "/api/swarms/"+swarmID+"/voice-frame", map[string]any{
 		"kind":       "part",
-		"transcript": "add security audit after api build",
-		"source":     "path_a_daemon",
+		"transcript": "hold auth tests",
+		"source":     "speech_rec",
 	}, &partResp); code != http.StatusOK {
 		t.Fatalf("POST voice-frame part = %d, want 200", code)
 	}
 	if partResp.Applied || partResp.Frame.Kind != "part" || !partResp.Frame.Pending {
 		t.Fatalf("unexpected part response: %+v", partResp)
+	}
+	if partResp.Preview == nil || !partResp.Preview.Valid {
+		t.Fatalf("expected valid transactional Preview* on <part>, got %+v", partResp.Preview)
 	}
 
 	// 4. <cancel> frame ("wait scratch that") clears provisional draft.
@@ -60,7 +65,7 @@ func TestVoiceGraphDemoEndToEnd(t *testing.T) {
 	if code := h.recJSON(t, http.MethodPost, "/api/swarms/"+swarmID+"/voice-frame", map[string]any{
 		"kind":       "cancel",
 		"transcript": "wait scratch that",
-		"source":     "path_a_daemon",
+		"source":     "speech_rec",
 	}, &cancelResp); code != http.StatusOK {
 		t.Fatalf("POST voice-frame cancel = %d, want 200", code)
 	}
@@ -68,15 +73,20 @@ func TestVoiceGraphDemoEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected cancel response: %+v", cancelResp)
 	}
 
-	// 5. Commit <end> frames mutate Nectere's real DAG (hold, resume, add_task, skip).
+	// 5. Exercise all native single ops: hold, resume, insert_between, unlink, update, pause/resume swarm.
 	for _, cmd := range []struct {
 		transcript string
 		wantAction string
 	}{
 		{"hold auth tests", "task_held"},
 		{"resume auth tests", "task_resumed"},
+		{"insert security scan between api build and auth tests", "task_inserted"},
+		{"unlink ui build from auth tests", "task_unlinked"},
+		{"make spec read only", "task_updated"},
+		{"add witness verifier to release", "task_updated"},
+		{"pause the swarm", "swarm_paused"},
+		{"resume the swarm", "swarm_resumed"},
 		{"add security audit after api build", "task_created"},
-		{"skip ui build", "task_skipped"},
 	} {
 		var resp voiceFrameResp
 		if code := h.recJSON(t, http.MethodPost, "/api/swarms/"+swarmID+"/voice-frame", map[string]any{
@@ -95,14 +105,73 @@ func TestVoiceGraphDemoEndToEnd(t *testing.T) {
 	if !ok || snap == nil {
 		t.Fatalf("GetSwarmReadOnly: swarm not found")
 	}
-	if _, ok := snap.Tasks["security_audit"]; !ok {
-		t.Fatalf("expected security_audit task created in DAG")
+	if _, ok := snap.Tasks["security_scan"]; !ok {
+		t.Fatalf("expected security_scan inserted into DAG")
 	}
+	// auth_tests should now depend on security_scan and NOT ui_build (unlinked) or api_build (spliced).
+	var authDeps []string
+	for _, d := range snap.Tasks["auth_tests"].PendingDeps {
+		authDeps = append(authDeps, d.TaskName)
+	}
+	if !slices.Contains(authDeps, "security_scan") || slices.Contains(authDeps, "ui_build") || slices.Contains(authDeps, "api_build") {
+		t.Fatalf("auth_tests deps=%v, want [security_scan] only", authDeps)
+	}
+	if !snap.Tasks["spec"].ReadOnly {
+		t.Fatalf("expected spec.ReadOnly=true")
+	}
+	if !slices.Contains(snap.Tasks["release"].RequiredWitnesses, "verifier") {
+		t.Fatalf("expected verifier witness on release, got %v", snap.Tasks["release"].RequiredWitnesses)
+	}
+	if snap.Paused {
+		t.Fatalf("expected swarm resumed (paused=false)")
+	}
+
+	// 6. Compound multi-op voice batch in ONE verified Fari frame!
+	var batchResp voiceFrameResp
+	if code := h.recJSON(t, http.MethodPost, "/api/swarms/"+swarmID+"/voice-frame", map[string]any{
+		"kind":       "end",
+		"transcript": "skip ui build, add fuzz tests after api build, and make fuzz tests critical",
+	}, &batchResp); code != http.StatusOK {
+		t.Fatalf("compound batch status=%d, want 200", code)
+	}
+	if !batchResp.Applied || len(batchResp.BatchResults) != 3 {
+		t.Fatalf("expected 3 batch outcomes, got applied=%v results=%+v err=%q", batchResp.Applied, batchResp.BatchResults, batchResp.Error)
+	}
+	snap, _ = h.Swarms.GetSwarmReadOnly(swarmID)
 	if snap.Tasks["ui_build"].Status != swarm.TaskStatusSkipped {
 		t.Fatalf("ui_build status=%s, want skipped", snap.Tasks["ui_build"].Status)
 	}
+	if snap.Tasks["fuzz_tests"] == nil || snap.Tasks["fuzz_tests"].CostTier != "critical" {
+		t.Fatalf("expected fuzz_tests created with cost_tier=critical, got %+v", snap.Tasks["fuzz_tests"])
+	}
 
-	// 6. Path B / Path A audio upload -> mock Ada server -> Fari -> DAG hold.
+	// 7. Standalone POST /api/swarms/{id}/dag/batch (dry_run preview + live commit).
+	var dryResp voiceFrameResp
+	if code := h.recJSON(t, http.MethodPost, "/api/swarms/"+swarmID+"/dag/batch", dagBatchReq{
+		DryRun: true,
+		Ops: []voicegraph.GraphEdit{
+			{Op: "replace", Task: "fuzz_tests", Subtasks: []string{"fuzz_v2"}},
+		},
+	}, &dryResp); code != http.StatusOK {
+		t.Fatalf("dag/batch dry_run status=%d", code)
+	}
+	if dryResp.Applied || dryResp.Preview == nil || !dryResp.Preview.Valid {
+		t.Fatalf("expected dry_run preview valid & unapplied, got %+v", dryResp)
+	}
+	var commitBatch voiceFrameResp
+	if code := h.recJSON(t, http.MethodPost, "/api/swarms/"+swarmID+"/dag/batch", dagBatchReq{
+		Ops: []voicegraph.GraphEdit{
+			{Op: "replace", Task: "fuzz_tests", Subtasks: []string{"fuzz_v2"}},
+			{Op: "cancel_task", Task: "fuzz_v2", Cascade: true},
+		},
+	}, &commitBatch); code != http.StatusOK {
+		t.Fatalf("dag/batch commit status=%d", code)
+	}
+	if !commitBatch.Applied || len(commitBatch.BatchResults) != 2 {
+		t.Fatalf("dag/batch commit failed: %+v", commitBatch)
+	}
+
+	// 8. Audio upload -> mock Ada -> Fari -> DAG hold.
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
 	fw, err := mw.CreateFormFile("file", "utterance.wav")

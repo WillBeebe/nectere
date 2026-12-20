@@ -1,10 +1,13 @@
 (function () {
   'use strict';
 
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition || null;
+
   const state = {
     swarmId: '',
     swarm: null,
-    draftEdit: null,
+    draftEdits: [],
+    draftPreview: null,
     hudSurface: null,
     lastMetrics: {
       voiceToFrame: '—',
@@ -17,13 +20,23 @@
     },
     audioCtx: null,
     micStream: null,
-    micNode: null,
+    analyser: null,
+    meterBuf: null,
+    meterRAF: 0,
+    recorder: null,
     recording: false,
     vadEnabled: false,
     vadSpeaking: false,
     vadSilenceStart: 0,
-    pcmChunks: [],
-    pcmSampleRate: 16000,
+    liveRec: null,
+    liveActive: false,
+    pttRec: null,
+    pttTranscript: '',
+    pttGotInterim: false,
+    pttPartInterval: 0,
+    turnGen: 0,
+    lastInterimSent: '',
+    lastInterimAt: 0,
     partTimer: null,
     sse: null,
   };
@@ -31,13 +44,19 @@
   const els = {
     swarmSelect: document.getElementById('swarm-select'),
     btnSeed: document.getElementById('btn-seed'),
+    voiceMode: document.getElementById('voice-mode'),
     adaModel: document.getElementById('ada-model'),
     adaKey: document.getElementById('ada-key'),
     hudHost: document.getElementById('fari-hud-host'),
     dagSvg: document.getElementById('dag-svg'),
+    pausedBanner: document.getElementById('paused-banner'),
+    liveCaption: document.getElementById('live-caption'),
+    previewBanner: document.getElementById('preview-banner'),
+    btnLive: document.getElementById('btn-live'),
     btnPtt: document.getElementById('btn-ptt'),
     btnVad: document.getElementById('btn-vad'),
     micMeter: document.getElementById('mic-meter'),
+    chkHideSup: document.getElementById('chk-hide-sup'),
     chkChime: document.getElementById('chk-chime'),
     cmdInput: document.getElementById('cmd-input'),
     btnSend: document.getElementById('btn-send'),
@@ -45,6 +64,12 @@
     frameLog: document.getElementById('frame-log'),
     sseState: document.getElementById('sse-state'),
   };
+
+  if (!SpeechRec) {
+    els.voiceMode.value = 'ada_audio';
+    els.btnLive.textContent = 'Live Stream (Chrome/Safari only)';
+    els.btnLive.disabled = true;
+  }
 
   function authHeaders(extra) {
     const h = Object.assign({}, extra || {});
@@ -71,13 +96,14 @@
   function renderHUD() {
     if (!state.hudSurface) return;
     const m = state.lastMetrics;
+    const v2fNum = parseFloat(m.voiceToFrame);
     const paintNum = parseFloat(m.paintMs);
     const dagNum = parseFloat(m.frameToDag);
     state.hudSurface.stage({
       status: String(m.status).slice(0, 64),
       frame_badge: String(m.badge).slice(0, 64),
       metrics: [
-        { key: 'v2f', val: String(m.voiceToFrame).slice(0, 48), caption: 'voice→frame', hot: false },
+        { key: 'v2f', val: String(m.voiceToFrame).slice(0, 48), caption: 'voice→frame', hot: !isNaN(v2fNum) && v2fNum < 80 },
         { key: 'f2d', val: String(m.frameToDag).slice(0, 48), caption: 'frame→dag', hot: !isNaN(dagNum) && dagNum < 25 },
         { key: 'pnt', val: String(m.paintMs).slice(0, 48), caption: 'svg paint', hot: !isNaN(paintNum) && paintNum < 20 },
         { key: 'seq', val: '#' + String(m.seq), caption: 'fari seq', hot: false },
@@ -86,7 +112,7 @@
     });
   }
 
-  // --- Fari D Dorian confirmation chime (20ms/note two-note cadence) ---
+  // --- Fari D Dorian confirmation chime ---
   function playFariChime(kind) {
     if (!els.chkChime.checked) return;
     try {
@@ -95,7 +121,6 @@
       const ctx = state.audioCtx;
       if (ctx.state === 'suspended') ctx.resume();
       const now = ctx.currentTime;
-      // D4 (293.66 Hz), F4 (349.23 Hz), A4 (440 Hz), C4 (261.63 Hz)
       const notes = kind === 'cancel' ? [293.66, 261.63]
                   : kind === 'part'   ? [349.23]
                   : [293.66, 440.0];
@@ -103,14 +128,14 @@
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
         osc.type = 'triangle';
-        osc.frequency.setValueAtTime(freq, now + i * 0.045);
-        gain.gain.setValueAtTime(0.001, now + i * 0.045);
-        gain.gain.exponentialRampToValueAtTime(0.09, now + i * 0.045 + 0.008);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.045 + 0.09);
+        osc.frequency.setValueAtTime(freq, now + i * 0.042);
+        gain.gain.setValueAtTime(0.001, now + i * 0.042);
+        gain.gain.exponentialRampToValueAtTime(0.08, now + i * 0.042 + 0.007);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.042 + 0.085);
         osc.connect(gain);
         gain.connect(ctx.destination);
-        osc.start(now + i * 0.045);
-        osc.stop(now + i * 0.045 + 0.1);
+        osc.start(now + i * 0.042);
+        osc.stop(now + i * 0.042 + 0.095);
       });
     } catch (_) {}
   }
@@ -168,7 +193,8 @@
       const sw = data.swarm || data;
       state.swarmId = sw.swarm_id;
       state.swarm = sw;
-      state.draftEdit = null;
+      state.draftEdits = [];
+      state.draftPreview = null;
       await loadConfig();
       els.swarmSelect.value = state.swarmId;
       renderGraph('authoritative');
@@ -181,66 +207,129 @@
     }
   }
 
-  // --- Live SVG DAG renderer (sub-5ms layout + provisional ghost overlays) ---
+  // --- Rich Live SVG DAG renderer (sub-5ms layout + multi-op ghost overlays + Preview* ripple impact) ---
   function renderGraph(kind) {
     const t0 = performance.now();
     const svg = els.dagSvg;
     svg.innerHTML = '';
     if (!state.swarm || !state.swarm.tasks) return;
 
+    const paused = Boolean(state.swarm.paused);
+    els.pausedBanner.style.display = paused ? 'block' : 'none';
+
+    const prev = state.draftPreview;
+    if (prev && state.draftEdits.length > 0) {
+      els.previewBanner.style.display = 'block';
+      if (!prev.valid && prev.error) {
+        els.previewBanner.className = 'err';
+        els.previewBanner.textContent = '⚠ Preview rejected: ' + prev.error;
+      } else {
+        els.previewBanner.className = '';
+        const bits = [];
+        if (prev.would_affect && prev.would_affect.length) bits.push('affect: ' + prev.would_affect.join(', '));
+        if (prev.would_unlock && prev.would_unlock.length) bits.push('⚡ unlock: ' + prev.would_unlock.join(', '));
+        if (prev.rewired_downstream && prev.rewired_downstream.length) bits.push('⤴ rewire: ' + prev.rewired_downstream.join(', '));
+        if (prev.would_bypass && prev.would_bypass.length) bits.push('⤴ bypass: ' + prev.would_bypass.join(', '));
+        if (prev.swarm_paused_after !== undefined && prev.swarm_paused_after !== null) {
+          bits.push(prev.swarm_paused_after ? '⏸ will pause swarm' : '▶ will resume swarm');
+        }
+        els.previewBanner.textContent = bits.length ? ('Preview* dry-run: ' + bits.join(' · ')) : 'Provisional <part> ready — commit to apply';
+      }
+    } else {
+      els.previewBanner.style.display = 'none';
+    }
+
+    const hideSup = els.chkHideSup && els.chkHideSup.checked;
     const tasksMap = Object.assign({}, state.swarm.tasks);
-    const nodes = Object.keys(tasksMap).map(name => {
+    const nodes = [];
+    Object.keys(tasksMap).forEach(name => {
       const t = tasksMap[name];
+      if (hideSup && t.status === 'superseded') return;
       const deps = [];
       (t.pending_deps || []).forEach(d => { if (d && d.task_name) deps.push(d.task_name); });
       (t.dependencies || []).forEach(d => { if (typeof d === 'string' && !deps.includes(d)) deps.push(d); });
-      return {
+      nodes.push({
         name,
         status: t.status || 'pending',
         purpose: t.purpose || '',
+        costTier: t.cost_tier || '',
+        readOnly: Boolean(t.read_only),
+        witnesses: Array.isArray(t.required_witnesses) ? t.required_witnesses : [],
         deps,
         ghost: false,
         ghostTag: '',
-      };
+        rippleTag: '',
+      });
     });
 
-    // Overlay provisional <part> ghost edits!
+    const nodeByName = name => nodes.find(n => n.name === name);
     const ghostEdges = [];
-    const draft = state.draftEdit;
-    if (draft && draft.op && draft.op !== 'noop' && draft.op !== 'cancel_draft') {
-      if (draft.op === 'add_task' && draft.task && !tasksMap[draft.task]) {
+    const removedEdges = new Set();
+
+    // Overlay ALL provisional <part> ops in multi-op batch!
+    (state.draftEdits || []).forEach(draft => {
+      if (!draft || !draft.op || draft.op === 'noop' || draft.op === 'cancel_draft') return;
+      if (draft.op === 'add_task' && draft.task && !nodeByName(draft.task)) {
         nodes.push({
-          name: draft.task,
-          status: 'ghost',
-          purpose: draft.purpose || 'Provisional <part>',
-          deps: draft.after || [],
-          ghost: true,
-          ghostTag: 'PROVISIONAL <part>',
+          name: draft.task, status: 'ghost', purpose: draft.purpose || 'Provisional <part>',
+          costTier: draft.cost_tier || '', readOnly: Boolean(draft.read_only),
+          witnesses: draft.witnesses || [], deps: draft.after || [],
+          ghost: true, ghostTag: 'ADD <part>', rippleTag: '',
         });
-      } else if (draft.op === 'split' && draft.task && Array.isArray(draft.subtasks)) {
-        const parent = nodes.find(n => n.name === draft.task);
-        if (parent) parent.ghostTag = 'SPLITTING...';
+      } else if (draft.op === 'insert_between' && draft.task && !nodeByName(draft.task)) {
+        const fromDep = (draft.after || [])[0];
+        const toDep = (draft.before || [])[0];
+        nodes.push({
+          name: draft.task, status: 'ghost', purpose: draft.purpose || 'Insert between',
+          costTier: draft.cost_tier || '', readOnly: false, witnesses: [],
+          deps: fromDep ? [fromDep] : [], ghost: true, ghostTag: 'INSERT <part>', rippleTag: '',
+        });
+        if (toDep) {
+          ghostEdges.push([draft.task, toDep]);
+          if (fromDep) removedEdges.add(fromDep + '->' + toDep);
+        }
+      } else if ((draft.op === 'split' || draft.op === 'replace') && draft.task && Array.isArray(draft.subtasks)) {
+        const parent = nodeByName(draft.task);
+        if (parent) parent.ghostTag = draft.op === 'replace' ? 'REPLACING…' : 'SPLITTING…';
         draft.subtasks.forEach(sub => {
-          if (!tasksMap[sub]) {
+          if (!nodeByName(sub)) {
             nodes.push({
-              name: sub,
-              status: 'ghost',
-              purpose: 'Split from ' + draft.task,
-              deps: parent ? parent.deps.slice() : [],
-              ghost: true,
-              ghostTag: 'SPLIT <part>',
+              name: sub, status: 'ghost', purpose: (draft.op === 'replace' ? 'Replaces ' : 'Split from ') + draft.task,
+              costTier: draft.cost_tier || '', readOnly: false, witnesses: [],
+              deps: parent ? parent.deps.slice() : [], ghost: true,
+              ghostTag: draft.op.toUpperCase() + ' <part>', rippleTag: '',
             });
           }
         });
-      } else if (draft.op === 'link' && draft.task && Array.isArray(draft.after)) {
+      } else if ((draft.op === 'link' || draft.op === 'replace_deps') && draft.task && Array.isArray(draft.after)) {
         draft.after.forEach(dep => ghostEdges.push([dep, draft.task]));
+      } else if (draft.op === 'unlink' && draft.task && Array.isArray(draft.after) && draft.after[0]) {
+        removedEdges.add(draft.after[0] + '->' + draft.task);
+        removedEdges.add(draft.task + '->' + draft.after[0]);
       } else if (draft.task) {
-        const target = nodes.find(n => n.name === draft.task);
-        if (target) target.ghostTag = draft.op.toUpperCase() + ' <part>';
+        const target = nodeByName(draft.task);
+        if (target) {
+          let lbl = draft.op.toUpperCase();
+          if (draft.op === 'update') {
+            if (draft.cost_tier) lbl = 'TIER→' + draft.cost_tier.toUpperCase();
+            else if (draft.read_only !== undefined && draft.read_only !== null) lbl = draft.read_only ? 'READ_ONLY' : 'WRITABLE';
+            else if (draft.witnesses && draft.witnesses.length) lbl = '+WITNESS';
+          } else if (draft.cascade) {
+            lbl += ' (CASCADE)';
+          }
+          target.ghostTag = lbl + ' <part>';
+        }
       }
+    });
+
+    // Apply Nectere Preview* ripple badges onto real nodes!
+    if (prev) {
+      (prev.would_unlock || []).forEach(n => { const x = nodeByName(n); if (x) x.rippleTag = '⚡ UNLOCK'; });
+      (prev.rewired_downstream || []).forEach(n => { const x = nodeByName(n); if (x && !x.rippleTag) x.rippleTag = '⤴ REWIRE'; });
+      (prev.would_bypass || []).forEach(n => { const x = nodeByName(n); if (x && !x.rippleTag) x.rippleTag = '⤴ BYPASS'; });
     }
 
-    // Topological layer assignment (Kahn / depth)
+    // Topological layer assignment
     const byName = new Map(nodes.map(n => [n.name, n]));
     const depthMemo = new Map();
     function getDepth(name, visiting) {
@@ -266,16 +355,16 @@
     });
 
     const sortedLayers = Array.from(layers.keys()).sort((a, b) => a - b);
-    const nodeW = 168;
-    const nodeH = 62;
-    const colGap = 220;
-    const rowGap = 96;
+    const nodeW = 192;
+    const nodeH = 74;
+    const colGap = 244;
+    const rowGap = 104;
     const padX = 48;
-    const padY = 48;
+    const padY = 54;
 
     const maxRows = Math.max(1, ...sortedLayers.map(l => layers.get(l).length));
-    const totalW = Math.max(880, padX * 2 + sortedLayers.length * colGap);
-    const totalH = Math.max(360, padY * 2 + maxRows * rowGap);
+    const totalW = Math.max(920, padX * 2 + sortedLayers.length * colGap);
+    const totalH = Math.max(380, padY * 2 + maxRows * rowGap);
     svg.setAttribute('viewBox', `0 0 ${totalW} ${totalH}`);
 
     const pos = new Map();
@@ -296,10 +385,13 @@
       </marker>
       <marker id="arrow-ghost" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
         <path d="M 0 1 L 10 5 L 0 9 z" fill="#38e8ff" />
+      </marker>
+      <marker id="arrow-del" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#fb7185" />
       </marker>`;
     svg.appendChild(defs);
 
-    function drawEdge(fromName, toName, isGhost) {
+    function drawEdge(fromName, toName, mode) {
       const a = pos.get(fromName);
       const b = pos.get(toName);
       if (!a || !b) return;
@@ -311,32 +403,55 @@
       const path = document.createElementNS(ns, 'path');
       path.setAttribute('d', `M ${x1} ${y1} C ${cx} ${y1}, ${cx} ${y2}, ${x2} ${y2}`);
       path.setAttribute('fill', 'none');
-      path.setAttribute('stroke', isGhost ? '#38e8ff' : 'rgba(143, 163, 200, 0.45)');
-      path.setAttribute('stroke-width', isGhost ? '2.4' : '1.8');
-      if (isGhost) {
+      if (mode === 'removed') {
+        path.setAttribute('stroke', '#fb7185');
+        path.setAttribute('stroke-width', '2.2');
+        path.setAttribute('stroke-dasharray', '4 4');
+        path.setAttribute('class', 'ghost-pulse');
+        path.setAttribute('marker-end', 'url(#arrow-del)');
+      } else if (mode === 'ghost') {
+        path.setAttribute('stroke', '#38e8ff');
+        path.setAttribute('stroke-width', '2.4');
         path.setAttribute('stroke-dasharray', '6 5');
         path.setAttribute('class', 'ghost-pulse');
         path.setAttribute('marker-end', 'url(#arrow-ghost)');
       } else {
+        path.setAttribute('stroke', 'rgba(143, 163, 200, 0.45)');
+        path.setAttribute('stroke-width', '1.8');
         path.setAttribute('marker-end', 'url(#arrow)');
       }
       svg.appendChild(path);
     }
 
     nodes.forEach(n => {
-      n.deps.forEach(dep => drawEdge(dep, n.name, n.ghost));
+      n.deps.forEach(dep => {
+        const key = dep + '->' + n.name;
+        const mode = removedEdges.has(key) ? 'removed' : (n.ghost ? 'ghost' : 'normal');
+        drawEdge(dep, n.name, mode);
+      });
     });
-    ghostEdges.forEach(([a, b]) => drawEdge(a, b, true));
+    ghostEdges.forEach(([a, b]) => drawEdge(a, b, 'ghost'));
 
     const statusStyle = {
-      pending:    { fill: '#121b33', stroke: 'rgba(125,165,255,0.45)', badge: '#8fa3c8' },
-      ready:      { fill: '#121b33', stroke: '#38e8ff',                badge: '#38e8ff' },
-      held:       { fill: '#282012', stroke: '#fbbf24',                badge: '#fbbf24' },
-      skipped:    { fill: '#141824', stroke: 'rgba(143,163,200,0.35)', badge: '#94a3b8' },
-      cancelled:  { fill: '#2a131c', stroke: '#fb7185',                badge: '#fb7185' },
-      superseded: { fill: '#171625', stroke: 'rgba(167,139,250,0.45)', badge: '#a78bfa' },
-      completed:  { fill: '#10261f', stroke: '#34d399',                badge: '#34d399' },
-      ghost:      { fill: 'rgba(56,232,255,0.12)', stroke: '#38e8ff',  badge: '#38e8ff' },
+      pending:      { fill: '#121b33', stroke: 'rgba(125,165,255,0.45)', badge: '#8fa3c8' },
+      waiting_deps: { fill: '#121b33', stroke: 'rgba(125,165,255,0.50)', badge: '#8fa3c8' },
+      unclaimed:    { fill: '#102235', stroke: '#38e8ff',                badge: '#38e8ff' },
+      ready:        { fill: '#102235', stroke: '#38e8ff',                badge: '#38e8ff' },
+      held:         { fill: '#2c2110', stroke: '#fbbf24',                badge: '#fbbf24' },
+      waiting_hold: { fill: '#2c2110', stroke: '#fbbf24',                badge: '#fbbf24' },
+      skipped:      { fill: '#141824', stroke: 'rgba(143,163,200,0.35)', badge: '#94a3b8' },
+      cancelled:    { fill: '#2a131c', stroke: '#fb7185',                badge: '#fb7185' },
+      superseded:   { fill: '#171625', stroke: 'rgba(167,139,250,0.45)', badge: '#a78bfa' },
+      completed:    { fill: '#10261f', stroke: '#34d399',                badge: '#34d399' },
+      accepted:     { fill: '#10261f', stroke: '#34d399',                badge: '#34d399' },
+      ghost:        { fill: 'rgba(56,232,255,0.12)', stroke: '#38e8ff',  badge: '#38e8ff' },
+    };
+
+    const tierColor = {
+      trivial:  '#94a3b8',
+      standard: '#60a5fa',
+      complex:  '#c084fc',
+      critical: '#fb7185',
     };
 
     nodes.forEach(n => {
@@ -346,35 +461,69 @@
       g.setAttribute('transform', `translate(${p.x}, ${p.y})`);
       if (n.ghost || n.ghostTag) g.setAttribute('class', 'ghost-pulse');
 
+      if (n.purpose) {
+        const tip = document.createElementNS(ns, 'title');
+        tip.textContent = `${n.name} (${n.status})\n${n.purpose}`;
+        g.appendChild(tip);
+      }
+
+      const strokeCol = n.ghostTag ? '#38e8ff'
+                      : n.rippleTag.includes('UNLOCK') ? '#34d399'
+                      : n.rippleTag ? '#a78bfa'
+                      : st.stroke;
+
       const rect = document.createElementNS(ns, 'rect');
       rect.setAttribute('width', nodeW);
       rect.setAttribute('height', nodeH);
       rect.setAttribute('rx', '12');
       rect.setAttribute('fill', st.fill);
-      rect.setAttribute('stroke', n.ghostTag ? '#38e8ff' : st.stroke);
-      rect.setAttribute('stroke-width', n.ghost || n.ghostTag ? '2.2' : '1.5');
-      if (n.ghost || n.status === 'skipped') rect.setAttribute('stroke-dasharray', '6 4');
+      rect.setAttribute('stroke', strokeCol);
+      rect.setAttribute('stroke-width', n.ghost || n.ghostTag || n.rippleTag ? '2.2' : '1.5');
+      if (n.ghost || n.status === 'skipped' || n.status === 'superseded') rect.setAttribute('stroke-dasharray', '6 4');
       g.appendChild(rect);
 
+      // Node title
       const title = document.createElementNS(ns, 'text');
       title.setAttribute('x', '12');
-      title.setAttribute('y', '25');
+      title.setAttribute('y', '24');
       title.setAttribute('fill', '#e8eefc');
       title.setAttribute('font-size', '13');
       title.setAttribute('font-weight', '650');
       title.setAttribute('font-family', 'ui-monospace, monospace');
-      if (n.status === 'cancelled') title.setAttribute('text-decoration', 'line-through');
-      title.textContent = n.name.length > 18 ? n.name.slice(0, 17) + '…' : n.name;
+      if (n.status === 'cancelled' || n.status === 'superseded') title.setAttribute('text-decoration', 'line-through');
+      title.textContent = n.name.length > 20 ? n.name.slice(0, 19) + '…' : n.name;
       g.appendChild(title);
 
+      // Status / Ghost / Ripple line
       const sub = document.createElementNS(ns, 'text');
       sub.setAttribute('x', '12');
-      sub.setAttribute('y', '46');
-      sub.setAttribute('fill', n.ghostTag ? '#38e8ff' : st.badge);
+      sub.setAttribute('y', '43');
+      sub.setAttribute('fill', n.ghostTag ? '#38e8ff' : n.rippleTag ? '#34d399' : st.badge);
       sub.setAttribute('font-size', '10.5');
       sub.setAttribute('font-family', 'ui-monospace, monospace');
-      sub.textContent = n.ghostTag || n.status.toUpperCase();
+      sub.textContent = n.ghostTag || n.rippleTag || n.status.toUpperCase();
       g.appendChild(sub);
+
+      // Metadata badges row (tier, RO, witnesses)
+      const metaParts = [];
+      if (n.costTier) metaParts.push({ text: n.costTier.toUpperCase(), color: tierColor[n.costTier] || '#94a3b8' });
+      if (n.readOnly) metaParts.push({ text: 'RO', color: '#38e8ff' });
+      if (n.witnesses && n.witnesses.length) metaParts.push({ text: '👁 ' + n.witnesses.join(','), color: '#fbbf24' });
+
+      let mx = 12;
+      metaParts.forEach(mp => {
+        const lbl = mp.text.length > 16 ? mp.text.slice(0, 15) + '…' : mp.text;
+        const txt = document.createElementNS(ns, 'text');
+        txt.setAttribute('x', String(mx));
+        txt.setAttribute('y', '62');
+        txt.setAttribute('fill', mp.color);
+        txt.setAttribute('font-size', '9.5');
+        txt.setAttribute('font-weight', '650');
+        txt.setAttribute('font-family', 'ui-monospace, monospace');
+        txt.textContent = lbl;
+        g.appendChild(txt);
+        mx += lbl.length * 6.3 + 10;
+      });
 
       svg.appendChild(g);
     });
@@ -383,7 +532,6 @@
     state.lastMetrics.paintMs = paintMs.toFixed(1) + ' ms';
     renderHUD();
 
-    // Report paint timing to Nectere's existing graph_paint telemetry endpoint.
     if (state.swarmId) {
       fetch('/api/telemetry/graph-paint', {
         method: 'POST',
@@ -403,24 +551,27 @@
     if (!ev || (state.swarmId && ev.swarm_id && ev.swarm_id !== state.swarmId)) return;
     const f = ev.frame || {};
     const t = ev.timing || {};
+    const edits = Array.isArray(f.edits) && f.edits.length ? f.edits : (f.edit ? [f.edit] : []);
 
     if (f.kind === 'part') {
-      state.draftEdit = f.edit || null;
-      state.lastMetrics.badge = `fari <part> #${f.seq} · ghost`;
-      state.lastMetrics.status = 'Provisional: ' + (ev.transcript || (f.edit && f.edit.op) || '...');
+      state.draftEdits = edits;
+      state.draftPreview = ev.preview || null;
+      state.lastMetrics.badge = `fari <part> #${f.seq} · ${edits.length} op${edits.length === 1 ? '' : 's'}`;
+      state.lastMetrics.status = 'Provisional: ' + (ev.transcript || (edits[0] && edits[0].op) || '...');
       renderGraph('provisional');
-      playFariChime('part');
     } else if (f.kind === 'cancel') {
-      state.draftEdit = null;
+      state.draftEdits = [];
+      state.draftPreview = null;
       state.lastMetrics.badge = `fari <cancel> #${f.seq}`;
       state.lastMetrics.status = 'Cancelled provisional edit';
       renderGraph('authoritative');
       playFariChime('cancel');
     } else {
-      state.draftEdit = null;
+      state.draftEdits = [];
+      state.draftPreview = null;
       state.lastMetrics.badge = `fari <${f.kind || 'say'}> #${f.seq} · ${(f.root || '').slice(0, 8)}`;
       state.lastMetrics.status = ev.applied
-        ? `Committed: ${ev.action} (${f.edit && f.edit.task ? f.edit.task : ''})`
+        ? `Committed: ${ev.action}`
         : (ev.error ? `Rejected: ${ev.error}` : `Verified: ${ev.transcript || 'noop'}`);
       if (ev.swarm && ev.swarm.swarm) {
         state.swarm = ev.swarm.swarm;
@@ -435,19 +586,20 @@
 
     const v2f = (t.transcribe_ms || 0) + (t.parse_ms || 0) + (t.fari_verify_ms || 0);
     state.lastMetrics.voiceToFrame = v2f.toFixed(1) + ' ms';
-    state.lastMetrics.frameToDag = (t.dag_mutate_ms || 0).toFixed(1) + ' ms';
+    state.lastMetrics.frameToDag = (t.dag_mutate_ms || t.preview_ms || 0).toFixed(1) + ' ms';
     state.lastMetrics.seq = String(f.seq || 0);
     renderHUD();
 
+    const opsSummary = edits.map(e => e.op + (e.task ? ':' + e.task : '')).join(', ');
     const card = document.createElement('div');
     card.className = 'log-card ' + (f.kind === 'part' ? 'part' : f.kind === 'cancel' ? 'cancel' : ev.applied ? 'applied' : '');
     card.innerHTML = `
       <div class="log-top">
-        <span>&lt;${f.kind || 'say'}&gt; #${f.seq || 0} · ${ev.source || ''}</span>
+        <span>&lt;${f.kind || 'say'}&gt; #${f.seq || 0} · ${escapeHtml(ev.source || '')}</span>
         <span>${(t.total_server_ms || 0).toFixed(1)} ms</span>
       </div>
       <div class="log-text">${escapeHtml(ev.transcript || '(empty)')}</div>
-      <div class="log-meta">op=${escapeHtml(f.edit ? f.edit.op : 'noop')} · verify=${(t.fari_verify_ms || 0).toFixed(2)}ms · dag=${(t.dag_mutate_ms || 0).toFixed(2)}ms · root=${escapeHtml((f.root || '').slice(0, 10))}</div>
+      <div class="log-meta">ops=[${escapeHtml(opsSummary)}] · verify=${(t.fari_verify_ms || 0).toFixed(2)}ms · dag=${(t.dag_mutate_ms || 0).toFixed(2)}ms · root=${escapeHtml((f.root || '').slice(0, 10))}</div>
     `;
     els.frameLog.prepend(card);
     while (els.frameLog.children.length > 40) els.frameLog.lastChild.remove();
@@ -474,166 +626,382 @@
     });
   }
 
-  // --- Send text / frame ---
-  async function sendVoiceFrame(kind, transcript) {
+  async function sendVoiceFrame(kind, transcript, source, gen) {
     if (!state.swarmId) return;
+    const expectedGen = gen !== undefined ? gen : state.turnGen;
     const res = await fetch(`/api/swarms/${encodeURIComponent(state.swarmId)}/voice-frame`, {
       method: 'POST',
       headers: authHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ kind, transcript, source: 'text_sim', use_ada_llm: true }),
+      body: JSON.stringify({
+        kind,
+        transcript,
+        source: source || 'text_sim',
+        use_ada_llm: kind !== 'part',
+      }),
     });
     if (res.ok) {
       const data = await res.json();
+      // Ignore stale <part> responses that return after the user already released Spacebar.
+      if (kind === 'part' && expectedGen !== state.turnGen) return;
       handleVoiceEvent(data);
     }
   }
 
-  // --- Path B: Browser Mic PCM WAV capture + energy VAD → ada.containerlabs.io ---
-  function encodeWav16k(chunks, inputRate) {
-    let totalLen = 0;
-    for (const c of chunks) totalLen += c.length;
-    const merged = new Float32Array(totalLen);
-    let offset = 0;
-    for (const c of chunks) { merged.set(c, offset); offset += c.length; }
-
-    // Downsample to 16 kHz mono PCM16 for minimal upload latency.
-    const ratio = inputRate / 16000;
-    const outLen = Math.max(1, Math.floor(merged.length / ratio));
-    const buf = new ArrayBuffer(44 + outLen * 2);
-    const view = new DataView(buf);
-    function writeStr(off, s) { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); }
-    writeStr(0, 'RIFF');
-    view.setUint32(4, 36 + outLen * 2, true);
-    writeStr(8, 'WAVE');
-    writeStr(12, 'fmt ');
-    view.setUint32(16, 16, true);
-    view.setUint16(20, 1, true);
-    view.setUint16(22, 1, true);
-    view.setUint32(24, 16000, true);
-    view.setUint32(28, 32000, true);
-    view.setUint16(32, 2, true);
-    view.setUint16(34, 16, true);
-    writeStr(36, 'data');
-    view.setUint32(40, outLen * 2, true);
-    for (let i = 0; i < outLen; i++) {
-      const s = Math.max(-1, Math.min(1, merged[Math.floor(i * ratio)] || 0));
-      view.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+  function showLiveCaption(text) {
+    if (!els.liveCaption) return;
+    if (!text) {
+      els.liveCaption.style.display = 'none';
+      els.liveCaption.textContent = '';
+    } else {
+      els.liveCaption.style.display = 'block';
+      els.liveCaption.textContent = text;
     }
-    return new Blob([buf], { type: 'audio/wav' });
   }
 
-  async function uploadAudioSlice(chunks, kind) {
-    if (!state.swarmId || !chunks.length) return;
-    const wav = encodeWav16k(chunks, state.pcmSampleRate);
+  // --- Dual-Path Mode 1: Instant Sub-100ms Live Stream (Web Speech API -> <part> Preview* -> <end> Commit + Ada LLM fallback) ---
+  function startLiveStream() {
+    if (!SpeechRec || state.liveActive) return;
+    const rec = new SpeechRec();
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.lang = 'en-US';
+    rec.onstart = () => {
+      state.liveActive = true;
+      els.btnLive.classList.add('live-stream');
+      els.btnLive.textContent = '⚡ Live Voice ON (Click to Stop)';
+      state.lastMetrics.status = 'Live <100ms stream active — speak any DAG edit';
+      renderHUD();
+    };
+    rec.onresult = ev => {
+      let interim = '';
+      let finalText = '';
+      for (let i = ev.resultIndex; i < ev.results.length; i++) {
+        const r = ev.results[i];
+        const txt = (r[0] && r[0].transcript) ? r[0].transcript.trim() : '';
+        if (!txt) continue;
+        if (r.isFinal) finalText += (finalText ? ' ' : '') + txt;
+        else interim += (interim ? ' ' : '') + txt;
+      }
+      if (finalText) {
+        state.lastInterimSent = '';
+        sendVoiceFrame('end', finalText, 'speech_rec');
+      } else if (interim) {
+        const now = performance.now();
+        if (interim !== state.lastInterimSent && now - state.lastInterimAt > 90) {
+          state.lastInterimSent = interim;
+          state.lastInterimAt = now;
+          sendVoiceFrame('part', interim, 'speech_rec');
+        }
+      }
+    };
+    rec.onerror = e => {
+      if (e.error !== 'no-speech' && e.error !== 'aborted') {
+        state.lastMetrics.status = 'Live speech error: ' + e.error;
+        renderHUD();
+      }
+    };
+    rec.onend = () => {
+      if (state.liveActive) {
+        // Auto-restart seamless continuous recognition.
+        try { rec.start(); } catch (_) { stopLiveStream(); }
+      }
+    };
+    state.liveRec = rec;
+    try {
+      rec.start();
+      ensureMic(); // Also drive visual mic energy meter!
+    } catch (e) {
+      state.lastMetrics.status = 'Live stream failed: ' + e.message;
+      renderHUD();
+    }
+  }
+
+  function stopLiveStream() {
+    state.liveActive = false;
+    if (state.liveRec) {
+      try { state.liveRec.stop(); } catch (_) {}
+      state.liveRec = null;
+    }
+    els.btnLive.classList.remove('live-stream');
+    els.btnLive.textContent = '⚡ Start Live Voice (<100ms)';
+    state.lastMetrics.status = 'Live stream stopped';
+    renderHUD();
+  }
+
+  // --- Dual-Path Mode 2: Compact 16 kbps Opus MediaRecorder -> ada.containerlabs.io Whisper ---
+  function pickMimeType() {
+    if (typeof MediaRecorder === 'undefined') return '';
+    for (const t of ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus']) {
+      if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) return t;
+    }
+    return '';
+  }
+
+  async function uploadAudioBlob(blob, kind, gen) {
+    if (!state.swarmId || !blob || blob.size < 256) return;
+    const expectedGen = gen !== undefined ? gen : state.turnGen;
+    const ext = (blob.type || '').includes('mp4') ? 'm4a'
+              : (blob.type || '').includes('ogg') ? 'ogg'
+              : 'webm';
     const fd = new FormData();
-    fd.append('file', wav, 'utterance.wav');
+    fd.append('file', blob, 'utterance.' + ext);
     fd.append('kind', kind);
     fd.append('source', 'path_b_browser');
     const model = (els.adaModel.value || '').trim();
     if (model) fd.append('model', model);
+
+    if (kind !== 'part') {
+      state.lastMetrics.status = `Transcribing via Ada (${(blob.size / 1024).toFixed(1)} KB)…`;
+      renderHUD();
+    }
     try {
-      const res = await fetch(`/api/swarms/${encodeURIComponent(state.swarmId)}/voice-audio?use_ada_llm=1`, {
+      const res = await fetch(`/api/swarms/${encodeURIComponent(state.swarmId)}/voice-audio?use_ada_llm=${kind === 'part' ? '0' : '1'}`, {
         method: 'POST',
         headers: authHeaders(),
         body: fd,
       });
       if (!res.ok) {
-        const msg = await res.text();
-        state.lastMetrics.status = 'Ada audio error: ' + msg.slice(0, 50);
-        renderHUD();
+        if (kind !== 'part') {
+          const msg = await res.text();
+          state.lastMetrics.status = 'Ada audio error: ' + msg.slice(0, 56);
+          renderHUD();
+        }
         return;
       }
       const data = await res.json();
+      if (kind === 'part' && expectedGen !== state.turnGen) return;
+      if (kind === 'part' && data.transcript) {
+        showLiveCaption('🎙 "' + data.transcript + '…"');
+      }
       handleVoiceEvent(data);
     } catch (e) {
-      state.lastMetrics.status = 'Mic upload failed: ' + e.message;
-      renderHUD();
+      if (kind !== 'part') {
+        state.lastMetrics.status = 'Mic upload failed: ' + e.message;
+        renderHUD();
+      }
     }
   }
 
   async function ensureMic() {
-    if (state.micStream) return true;
+    if (state.micStream && state.analyser) return true;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        throw new Error('Browser mic requires HTTPS or localhost');
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
       const Ctx = window.AudioContext || window.webkitAudioContext;
       if (!state.audioCtx) state.audioCtx = new Ctx();
       if (state.audioCtx.state === 'suspended') await state.audioCtx.resume();
-      state.pcmSampleRate = state.audioCtx.sampleRate || 48000;
       const src = state.audioCtx.createMediaStreamSource(stream);
-      const proc = state.audioCtx.createScriptProcessor(1024, 1, 1);
-      proc.onaudioprocess = ev => {
-        const input = ev.inputBuffer.getChannelData(0);
-        let sum = 0;
-        for (let i = 0; i < input.length; i++) sum += input[i] * input[i];
-        const rms = Math.sqrt(sum / input.length);
-        els.micMeter.style.width = Math.min(100, Math.round(rms * 550)) + '%';
-
-        if (state.recording) {
-          state.pcmChunks.push(new Float32Array(input));
-        } else if (state.vadEnabled) {
-          const now = performance.now();
-          if (rms > 0.022) {
-            state.vadSpeaking = true;
-            state.vadSilenceStart = 0;
-            state.pcmChunks.push(new Float32Array(input));
-          } else if (state.vadSpeaking) {
-            state.pcmChunks.push(new Float32Array(input));
-            if (!state.vadSilenceStart) state.vadSilenceStart = now;
-            if (now - state.vadSilenceStart > 280) {
-              const flush = state.pcmChunks;
-              state.pcmChunks = [];
-              state.vadSpeaking = false;
-              state.vadSilenceStart = 0;
-              uploadAudioSlice(flush, 'end');
-            }
-          }
-        }
-      };
-      src.connect(proc);
-      proc.connect(state.audioCtx.destination);
+      const analyser = state.audioCtx.createAnalyser();
+      analyser.fftSize = 512;
+      src.connect(analyser);
       state.micStream = stream;
-      state.micNode = proc;
+      state.analyser = analyser;
+      state.meterBuf = new Uint8Array(analyser.fftSize);
+      startMeterLoop();
       return true;
     } catch (e) {
-      state.lastMetrics.status = 'Mic denied: ' + e.message;
+      state.lastMetrics.status = 'Mic error: ' + e.message;
       renderHUD();
       return false;
+    }
+  }
+
+  function startMeterLoop() {
+    if (state.meterRAF) return;
+    const tick = () => {
+      state.meterRAF = requestAnimationFrame(tick);
+      if (!state.analyser) return;
+      state.analyser.getByteTimeDomainData(state.meterBuf);
+      let sum = 0;
+      for (let i = 0; i < state.meterBuf.length; i++) {
+        const v = (state.meterBuf[i] - 128) / 128;
+        sum += v * v;
+      }
+      const rms = Math.sqrt(sum / state.meterBuf.length);
+      els.micMeter.style.width = Math.min(100, Math.round(rms * 420)) + '%';
+
+      if (state.vadEnabled && !state.recording) {
+        const now = performance.now();
+        if (rms > 0.014) {
+          state.vadSilenceStart = 0;
+          if (!state.vadSpeaking) {
+            state.vadSpeaking = true;
+            beginRecorder('vad');
+          }
+        } else if (state.vadSpeaking) {
+          if (!state.vadSilenceStart) state.vadSilenceStart = now;
+          if (now - state.vadSilenceStart > 420) {
+            state.vadSpeaking = false;
+            state.vadSilenceStart = 0;
+            finishRecorder();
+          }
+        }
+      }
+    };
+    tick();
+  }
+
+  function beginRecorder(mode) {
+    if (!state.micStream || state.recorder) return;
+    const gen = state.turnGen;
+    const mimeType = pickMimeType();
+    const opts = { audioBitsPerSecond: 16000 };
+    if (mimeType) opts.mimeType = mimeType;
+    let rec;
+    try {
+      rec = new MediaRecorder(state.micStream, opts);
+    } catch (_) {
+      rec = mimeType ? new MediaRecorder(state.micStream, { mimeType }) : new MediaRecorder(state.micStream);
+    }
+    const chunks = [];
+    let partInFlight = false;
+    rec.ondataavailable = e => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+    rec.onstop = () => {
+      state.recorder = null;
+      if (state.pttPartInterval) {
+        clearInterval(state.pttPartInterval);
+        state.pttPartInterval = 0;
+      }
+      // If Spacebar PTT already committed <end> via instant SpeechRecognition, skip redundant Ada audio upload!
+      if (mode === 'ptt' && state.pttCommittedInstant) {
+        state.pttCommittedInstant = false;
+        return;
+      }
+      const blob = new Blob(chunks, { type: rec.mimeType || mimeType || 'audio/webm' });
+      uploadAudioBlob(blob, 'end', gen);
+    };
+    state.recorder = rec;
+    // Slice every 350ms so we can stream periodic Ada <part> shadow previews even while Spacebar is still held!
+    rec.start(350);
+
+    if (mode === 'ptt') {
+      state.pttPartInterval = setInterval(() => {
+        // Only send periodic Ada audio <part> slices when SpeechRecognition hasn't already provided live interim text.
+        if (!state.recording || partInFlight || state.pttGotInterim || chunks.length < 2) return;
+        const snap = new Blob(chunks.slice(), { type: rec.mimeType || mimeType || 'audio/webm' });
+        if (snap.size < 1024) return;
+        partInFlight = true;
+        uploadAudioBlob(snap, 'part', gen).finally(() => { partInFlight = false; });
+      }, 850);
+    }
+
+    state.lastMetrics.status = mode === 'vad' ? 'Ada VAD hearing speech…' : 'Listening (streaming <part> shadow previews)…';
+    renderHUD();
+  }
+
+  function finishRecorder() {
+    if (state.pttPartInterval) {
+      clearInterval(state.pttPartInterval);
+      state.pttPartInterval = 0;
+    }
+    if (state.recorder && state.recorder.state !== 'inactive') {
+      state.recorder.stop();
+    }
+  }
+
+  function startPTTSpeechPreview(gen) {
+    if (!SpeechRec || els.voiceMode.value === 'ada_audio') return;
+    try {
+      const rec = new SpeechRec();
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.lang = 'en-US';
+      rec.onresult = ev => {
+        if (!state.recording || gen !== state.turnGen) return;
+        let combined = '';
+        for (let i = 0; i < ev.results.length; i++) {
+          const r = ev.results[i];
+          const txt = (r[0] && r[0].transcript) ? r[0].transcript.trim() : '';
+          if (txt) combined += (combined ? ' ' : '') + txt;
+        }
+        if (!combined) return;
+        state.pttTranscript = combined;
+        state.pttGotInterim = true;
+        showLiveCaption('🎙 "' + combined + '…"');
+        const now = performance.now();
+        if (combined !== state.lastInterimSent && now - state.lastInterimAt > 75) {
+          state.lastInterimSent = combined;
+          state.lastInterimAt = now;
+          sendVoiceFrame('part', combined, 'speech_rec', gen);
+        }
+      };
+      rec.onerror = () => {};
+      state.pttRec = rec;
+      rec.start();
+    } catch (_) {}
+  }
+
+  function stopPTTSpeechPreview() {
+    if (state.pttRec) {
+      try { state.pttRec.stop(); } catch (_) {}
+      state.pttRec = null;
     }
   }
 
   async function startPTT() {
     if (state.recording) return;
     if (!(await ensureMic())) return;
-    state.pcmChunks = [];
+    state.turnGen++;
+    const gen = state.turnGen;
     state.recording = true;
+    state.pttTranscript = '';
+    state.pttGotInterim = false;
+    state.pttCommittedInstant = false;
+    state.lastInterimSent = '';
     els.btnPtt.classList.add('recording');
-    els.btnPtt.textContent = 'Listening… (Release to Commit)';
-    state.lastMetrics.status = 'Recording via browser mic → Ada…';
-    renderHUD();
+    els.btnPtt.textContent = 'Listening… (Release Space to Commit)';
+    showLiveCaption('🎙 Listening… speak to see live shadow elements');
+    // Start BOTH live interim <part> shadow streaming AND 16kbps Opus recorder simultaneously!
+    startPTTSpeechPreview(gen);
+    beginRecorder('ptt');
   }
 
   function stopPTT() {
     if (!state.recording) return;
     state.recording = false;
+    const transcript = (state.pttTranscript || '').trim();
+    const useInstant = transcript.length > 0 && els.voiceMode.value !== 'ada_audio';
+    state.turnGen++; // Invalidate any late in-flight <part> responses.
+    const commitGen = state.turnGen;
+    stopPTTSpeechPreview();
+    showLiveCaption('');
     els.btnPtt.classList.remove('recording');
-    els.btnPtt.textContent = 'Hold to Speak (Space)';
-    const flush = state.pcmChunks;
-    state.pcmChunks = [];
-    uploadAudioSlice(flush, 'end');
+    els.btnPtt.textContent = 'Ada Push-to-Talk (Space)';
+    if (useInstant) {
+      state.pttCommittedInstant = true;
+      finishRecorder();
+      sendVoiceFrame('end', transcript, 'speech_rec', commitGen);
+    } else {
+      state.pttCommittedInstant = false;
+      finishRecorder();
+    }
   }
 
   // --- Wire UI events ---
   els.btnSeed.addEventListener('click', seedDemo);
   els.swarmSelect.addEventListener('change', () => {
     state.swarmId = els.swarmSelect.value;
-    state.draftEdit = null;
+    state.draftEdits = [];
+    state.draftPreview = null;
     fetchSwarm(state.swarmId);
   });
+  els.chkHideSup.addEventListener('change', () => renderGraph('authoritative'));
 
-  els.btnPtt.addEventListener('pointerdown', startPTT);
-  window.addEventListener('pointerup', stopPTT);
+  els.btnLive.addEventListener('click', () => {
+    if (state.liveActive) stopLiveStream();
+    else startLiveStream();
+  });
+
+  els.btnPtt.addEventListener('click', () => {
+    if (state.recording) stopPTT();
+    else startPTT();
+  });
   window.addEventListener('keydown', e => {
-    if (e.code === 'Space' && document.activeElement !== els.cmdInput && document.activeElement !== els.adaKey && document.activeElement !== els.adaModel) {
+    if (e.code === 'Space' && !e.repeat && document.activeElement !== els.cmdInput && document.activeElement !== els.adaKey && document.activeElement !== els.adaModel) {
       e.preventDefault();
       startPTT();
     }
@@ -649,23 +1017,32 @@
     if (!state.vadEnabled) {
       if (!(await ensureMic())) return;
       state.vadEnabled = true;
-      els.btnVad.textContent = 'Hands-Free VAD: ON';
+      els.btnVad.textContent = 'Ada VAD: ON';
       els.btnVad.classList.add('recording');
+      state.lastMetrics.status = 'Ada VAD listening (16kbps Opus) — speak a command';
+      renderHUD();
     } else {
       state.vadEnabled = false;
       state.vadSpeaking = false;
-      state.pcmChunks = [];
-      els.btnVad.textContent = 'Hands-Free VAD: Off';
+      finishRecorder();
+      els.btnVad.textContent = 'Ada VAD: Off';
       els.btnVad.classList.remove('recording');
+      state.lastMetrics.status = 'Ada VAD off';
+      renderHUD();
     }
   });
 
-  // Live typing emits <part> provisional ghost frames!
+  // Live typing emits <part> provisional ghost frames + Nectere Preview*!
   els.cmdInput.addEventListener('input', () => {
     clearTimeout(state.partTimer);
     const val = els.cmdInput.value.trim();
-    if (!val) return;
-    state.partTimer = setTimeout(() => sendVoiceFrame('part', val), 90);
+    if (!val) {
+      state.draftEdits = [];
+      state.draftPreview = null;
+      renderGraph('authoritative');
+      return;
+    }
+    state.partTimer = setTimeout(() => sendVoiceFrame('part', val, 'text_sim'), 80);
   });
   els.cmdInput.addEventListener('keydown', e => {
     if (e.key === 'Enter') {
@@ -673,26 +1050,26 @@
       clearTimeout(state.partTimer);
       const val = els.cmdInput.value.trim();
       if (val) {
-        sendVoiceFrame('end', val);
+        sendVoiceFrame('end', val, 'text_sim');
         els.cmdInput.value = '';
       }
     } else if (e.key === 'Escape') {
       e.preventDefault();
       clearTimeout(state.partTimer);
       els.cmdInput.value = '';
-      sendVoiceFrame('cancel', 'scratch that');
+      sendVoiceFrame('cancel', 'scratch that', 'text_sim');
     }
   });
   els.btnSend.addEventListener('click', () => {
     const val = els.cmdInput.value.trim();
     if (val) {
-      sendVoiceFrame('end', val);
+      sendVoiceFrame('end', val, 'text_sim');
       els.cmdInput.value = '';
     }
   });
   els.btnCancel.addEventListener('click', () => {
     els.cmdInput.value = '';
-    sendVoiceFrame('cancel', 'scratch that');
+    sendVoiceFrame('cancel', 'scratch that', 'text_sim');
   });
 
   initFariHUD();
