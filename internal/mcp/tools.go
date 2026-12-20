@@ -623,7 +623,7 @@ func buildToolDefinitions() []ToolDef {
 	return []ToolDef{
 		{
 			Name:        "nex_swarm_init",
-			Description: "Initialize an encrypted Nexum swarm as @coordinator. New local roots use Cogitamus to sign a read-only task graph by default. Inspect the returned tasks before adding more. Use planner=manual to declare your own graph. Remote hosts and nested children use manual planning. Default permission_policy is yolo. Enable auto_settle for automated settlement and dispatch. The dynamic_model_policy supports parent-driven mid-task tapering for local and remote workers.",
+			Description: "Initialize an encrypted Nexum swarm as @coordinator. New local roots use Cogitamus to sign a read-only task graph by default; be greedy with compute and target half of available compute slots via parallel task decomposition during DAG planning and refinement. Inspect the returned tasks and compute budget before adding more. Use planner=manual to declare your own graph. Remote hosts and nested children use manual planning. Default permission_policy is yolo. Enable auto_settle for automated settlement and dispatch. The dynamic_model_policy supports parent-driven mid-task tapering for local and remote workers.",
 			Meta: map[string]any{
 				"ui":                         map[string]any{"resourceUri": MCPAppSwarmCardURI},
 				"ui/resourceUri":             MCPAppSwarmCardURI,
@@ -802,7 +802,7 @@ func buildToolDefinitions() []ToolDef {
 		},
 		{
 			Name:        "nex_task_create",
-			Description: "Declare one task (name+purpose) or batch tasks[] (<=256/PlanRevision) with acceptance criteria, path leases, context_refs, outputs, dependencies, AccordGate deps, and witnesses.",
+			Description: "Declare one task (name+purpose) or batch tasks[] (<=256/PlanRevision) with acceptance criteria, path leases, context_refs, outputs, dependencies, AccordGate deps, and witnesses. Be greedy with compute: heavily decompose coarse work into independent parallel tasks targeting half of available compute slots, and keep depends_on to true data edges only.",
 			InputSchema: objDefs(map[string]any{
 				"depItem":        depItemDef,
 				"contextRefItem": contextRefDef,

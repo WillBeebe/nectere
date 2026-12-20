@@ -1,6 +1,7 @@
 package swarm
 
 import (
+	"context"
 	"os"
 	"strings"
 
@@ -66,7 +67,12 @@ func plannerScope(uris []string, coordinator string) []string {
 
 func (m *Manager) initialPlannerDraft(req InitSwarmRequest) ([]cogitamus.PlanTask, plannerDraft, error) {
 	mode := m.plannerLearningMode(DecisionTrafficContext{RunID: req.CoordinatorConvID, Title: req.Title, GoalPurpose: req.GoalPurpose})
-	if mode == "" || req.RefinePlan || req.CoordinatorPeer != "" || req.ParentSwarmID != "" || req.ParentTaskName != "" {
+	if req.RefinePlan {
+		budget := m.DAGComputeBudget(context.Background())
+		tasks, err := cogitamus.PlanWithComputeBudget(req.GoalPurpose, req.Constraints, budget.TargetParallelism)
+		return tasks, plannerDraft{}, err
+	}
+	if mode == "" || req.CoordinatorPeer != "" || req.ParentSwarmID != "" || req.ParentTaskName != "" {
 		tasks, err := cogitamus.PlanWithConstraints(req.GoalPurpose, req.Constraints)
 		return tasks, plannerDraft{}, err
 	}

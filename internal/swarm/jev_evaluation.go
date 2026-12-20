@@ -1,6 +1,7 @@
 package swarm
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
@@ -217,7 +218,11 @@ func (st *jevHookState) lintTaskBatch(p *jevCreateTasksPayload, trafficSrc strin
 			st.mgr.recordDecisionIsolated(trafficSrc, decisions.HookPlanLint, 1)
 		}
 	}
-	widthLint := AnalyzeDAGWidthAndBottlenecks(bctx, p.tasks)
+	var computeBudget DAGComputeBudget
+	if st.mgr != nil {
+		computeBudget = st.mgr.DAGComputeBudget(context.Background())
+	}
+	widthLint := AnalyzeDAGWidthAndBottlenecksWithCompute(bctx, p.tasks, computeBudget)
 	warnNotes := evaluatePlanLintBatchWarnings(bctx, p.tasks)
 	hasStructuralWarning := len(warnNotes) > 0
 	baseSound := !hasStructuralWarning
@@ -234,6 +239,8 @@ func (st *jevHookState) lintTaskBatch(p *jevCreateTasksPayload, trafficSrc strin
 		CoordinatorEnabled: true,
 		NodeCount:          bctx.totalTasksAfter,
 		GateCount:          bctx.gateCount,
+		AvailableCompute:   computeBudget.TotalAvailable,
+		TargetParallelism:  computeBudget.TargetParallelism,
 	})
 	firstTask := p.tasks[0].name
 	st.submitShadowPrompt(trafficSrc, lintSpec, decisions.ShadowMeta{
@@ -388,6 +395,10 @@ func (st *jevHookState) handleReportWork(sig *jevReportSignal, trafficSrc string
 		}
 		detail := fmt.Sprintf("work_outcome=%s: %s", sig.workOutcome, nonEmpty(sig.summary, sig.contentExcerpt))
 		reflexID := st.nextID(decisions.HookDAGReflex, sig.swarmID, sig.taskName)
+		var reflexBudget DAGComputeBudget
+		if st.mgr != nil {
+			reflexBudget = st.mgr.DAGComputeBudget(context.Background())
+		}
 		reflexSpec := decisions.BuildDAGReflexPrompt(decisions.DAGReflexInput{
 			RunID:                sig.swarmID,
 			TriggerEvent:         trigger,
@@ -410,6 +421,8 @@ func (st *jevHookState) handleReportWork(sig *jevReportSignal, trafficSrc string
 			DAGDepth:             sig.depth,
 			KahnDepth:            sig.kahnDepth,
 			GraphDifficultyPrior: sig.graphDifficultyPrior,
+			AvailableCompute:     reflexBudget.TotalAvailable,
+			TargetParallelism:    reflexBudget.TargetParallelism,
 		})
 		swarmID, taskName, gen := sig.swarmID, sig.taskName, sig.generation
 		st.submitWithAdvisory(trafficSrc, reflexSpec, decisions.ShadowMeta{
@@ -673,6 +686,10 @@ func (st *jevHookState) handleBlackboardPut(e *BlackboardEntry, trafficSrc strin
 		linkedTask := st.memberTasks[e.SwarmID+"|"+e.Author]
 		resolvedTask, kahnDepth, ddpPrior, activeNodes, totalNodes, lineageDepth, swarmGoal := st.mgr.snapshotBlackboardDAGReflexContext(e.SwarmID, linkedTask, e.Author)
 		reflexID := st.nextID(decisions.HookDAGReflex, e.SwarmID, e.ID)
+		var bbBudget DAGComputeBudget
+		if st.mgr != nil {
+			bbBudget = st.mgr.DAGComputeBudget(context.Background())
+		}
 		reflexSpec := decisions.BuildDAGReflexPrompt(decisions.DAGReflexInput{
 			RunID:                e.SwarmID,
 			TriggerEvent:         "blackboard_" + e.Kind,
@@ -689,6 +706,8 @@ func (st *jevHookState) handleBlackboardPut(e *BlackboardEntry, trafficSrc strin
 			DAGDepth:             lineageDepth,
 			KahnDepth:            kahnDepth,
 			GraphDifficultyPrior: ddpPrior,
+			AvailableCompute:     bbBudget.TotalAvailable,
+			TargetParallelism:    bbBudget.TargetParallelism,
 		})
 		swarmID, taskName := e.SwarmID, resolvedTask
 		st.submitWithAdvisory(trafficSrc, reflexSpec, decisions.ShadowMeta{

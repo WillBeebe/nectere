@@ -114,6 +114,59 @@ func TestPlanBounds(t *testing.T) {
 	}
 }
 
+func TestPlanWithComputeBudget(t *testing.T) {
+	base, err := PlanWithConstraints("Design an offline field recorder for bird calls", "Support battery loss")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expanded, err := PlanWithComputeBudget("Design an offline field recorder for bird calls", "Support battery loss", 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(expanded) <= len(base) || len(expanded) > 12 {
+		t.Fatalf("expected expanded plan between %d and 12 tasks, got %d", len(base)+1, len(expanded))
+	}
+	roots := 0
+	seen := map[string]bool{}
+	leaves := map[string]bool{}
+	for _, task := range expanded {
+		if seen[task.Name] || !planName.MatchString(task.Name) || task.Acceptance == "" ||
+			len(task.Purpose) >= 230 || !utf8.ValidString(task.Purpose) || !strings.HasPrefix(task.Purpose, "Read only.") {
+			t.Fatalf("invalid expanded task %+v", task)
+		}
+		if len(task.DependsOn) == 0 {
+			roots++
+		}
+		for i, dep := range task.DependsOn {
+			if !seen[dep] || slices.Contains(task.DependsOn[:i], dep) {
+				t.Fatalf("invalid dependency %q on %q", dep, task.Name)
+			}
+			delete(leaves, dep)
+		}
+		seen[task.Name] = true
+		leaves[task.Name] = true
+	}
+	if roots < 8 {
+		t.Fatalf("expected >=8 parallel root tasks, got %d", roots)
+	}
+	if len(leaves) != 1 {
+		t.Fatalf("expected connected DAG with 1 terminal leaf, got %v", leaves)
+	}
+
+	// Unscoped research must still ask for clarification without synthetic fan-out.
+	unscoped, err := PlanWithComputeBudget("do research", "", 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseUnscoped, err := PlanWithConstraints("do research", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(unscoped, baseUnscoped) {
+		t.Fatalf("unscoped research should not expand: got %+v want %+v", unscoped, baseUnscoped)
+	}
+}
+
 func FuzzPlan(f *testing.F) {
 	for _, goal := range []string{"measure fog and fog", "inspect \"sample and explain\" then compare options", "🫖 ;;; tea", "資料", strings.Repeat("and then ", 220), "verify it\n\n", "invalid\xff"} {
 		f.Add(goal)

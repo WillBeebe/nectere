@@ -107,6 +107,8 @@ type DAGReflexInput struct {
 	DAGDepth             int
 	KahnDepth            int
 	GraphDifficultyPrior int
+	AvailableCompute     int
+	TargetParallelism    int
 	MaxInputBytes        int
 }
 
@@ -119,6 +121,10 @@ func BuildDAGReflexPrompt(in DAGReflexInput) PromptSpec {
 		if in.KahnDepth > 0 {
 			topology += fmt.Sprintf(" kahn_depth=%d", in.KahnDepth)
 		}
+	}
+	var computeBudget string
+	if in.TargetParallelism > 0 {
+		computeBudget = fmt.Sprintf("available=%d target_parallelism=%d (50%% available)", in.AvailableCompute, in.TargetParallelism)
 	}
 	var budget string
 	if in.BudgetRemainingPct > 0 {
@@ -133,6 +139,7 @@ func BuildDAGReflexPrompt(in DAGReflexInput) PromptSpec {
 		{Key: "trigger", Value: in.TriggerEvent, Limit: 64},
 		{Key: "swarm_goal", Value: in.SwarmGoal, Limit: 400},
 		{Key: "topology", Value: topology, Limit: 96},
+		{Key: "compute_budget", Value: computeBudget, Limit: 96},
 		{Key: "budget_remaining", Value: budget, Limit: 24},
 		{Key: "node_id", Value: in.NodeID, Limit: 96},
 		{Key: "node_name", Value: in.NodeName, Limit: 160},
@@ -149,29 +156,29 @@ func BuildDAGReflexPrompt(in DAGReflexInput) PromptSpec {
 	})
 	questions := map[string]Question{
 		"action": choiceQ(
-			"Should the coordinator edit the DAG topology after this event, and if so which graph edit fits best?",
+			"Should the coordinator edit the DAG topology after this event, and if so which graph edit fits best? Be greedy with compute: heavily favor parallel decomposition (split_task or sprout_subswarm) whenever active parallelism is below target_parallelism (half of available compute).",
 			map[string]string{
-				"none":            "Current DAG topology is healthy; proceed without editing tasks or edges (normal continuation, waiting on existing deps, or a plain same-scope retry/rework handles it).",
-				"add_followup":    "Output, review, or blackboard finding uncovered a concrete gap, missing integration/test check, or follow-up item to append as a new downstream task while keeping this node intact.",
-				"split_task":      "Task is overloaded, spans separable deliverables or multiple disjoint file scopes, or failed partway across distinct pieces; replace/split it into smaller parallel or staged subtasks.",
+				"none":            "Current DAG topology is healthy and already well-parallelized; proceed without editing tasks or edges (normal continuation, waiting on existing deps, or a plain same-scope retry/rework handles it).",
+				"add_followup":    "Output, review, or blackboard finding uncovered a concrete gap, missing integration/test check, or follow-up item to append as a new parallel or downstream task while keeping this node intact.",
+				"split_task":      "Task is overloaded, spans separable deliverables or multiple disjoint file scopes, runs serially while compute is under-utilized below target_parallelism, or failed partway across distinct pieces; replace/split it into smaller independent parallel subtasks.",
 				"prune_branch":    "Task or downstream branch is now redundant, obsolete, already covered elsewhere, or invalidated by a new finding; skip or cancel it instead of burning budget.",
-				"rewire":          "Dependency ordering, missing prerequisite, spec defect, owned-path boundary, or contract mismatch makes the current edge/scope wrong; update dependencies, edit task contract, or renegotiate a successor.",
-				"sprout_subswarm": "Event exposed a deep multi-angle sub-problem, broad search space, or competing hypotheses that warrants delegating a dedicated child swarm rather than adding one flat task.",
+				"rewire":          "Dependency ordering, missing prerequisite, spec defect, owned-path boundary, or contract mismatch makes the current edge/scope wrong; update dependencies (removing unnecessary serial edges to unlock parallelism), edit task contract, or renegotiate a successor.",
+				"sprout_subswarm": "Event exposed a deep multi-angle sub-problem, broad search space, or competing hypotheses that warrants delegating a dedicated parallel child swarm rather than adding one flat task.",
 			},
 			[]string{"none", "add_followup", "split_task", "prune_branch", "rewire", "sprout_subswarm"},
 			false,
 		),
 		"should_mutate": noulQ(
 			"Should the coordinator mutate the DAG graph right now (add, split, prune, rewire, or sprout a sub-swarm) rather than leaving the plan unchanged?",
-			"True if editing the graph unblocks work, closes a real uncovered gap, removes wasted branches, fixes broken prerequisites/scope, or unlocks meaningful parallelism.",
-			"False if the existing graph already matches the work and normal completion, waiting, or routine rework suffices.",
+			"True if editing the graph unblocks work, closes a real uncovered gap, removes wasted branches, fixes broken prerequisites/scope, or decomposes coarse/serial work to unlock parallelism toward target_parallelism (half of available compute).",
+			"False if the existing graph already matches the work, utilizes parallel tracks well, and normal completion, waiting, or routine rework suffices.",
 		),
 		"edit_urgency": scoreQ(
 			"Rate the urgency of changing the DAG topology now (0=no edit needed to 3=immediate surgery).",
 			"No edit needed: existing graph structure handles this cleanly.",
 			"Optional polish: minor follow-up or cleanup that can wait until the current wave settles.",
-			"Recommended soon: graph edit saves rework, closes a clear gap, or unlocks parallelism.",
-			"Immediate surgery: keeping current topology wastes budget, duplicates work, or blocks on a broken contract.",
+			"Recommended soon: graph edit saves rework, closes a clear gap, or unlocks parallel tracks toward target_parallelism.",
+			"Immediate surgery: keeping current topology wastes budget, serializes parallelizable work well below target_parallelism, duplicates work, or blocks on a broken contract.",
 		),
 	}
 	return makePromptSpec(HookDAGReflex, "action", compact, digest, questions, []string{"action", "should_mutate", "edit_urgency"})
@@ -189,6 +196,8 @@ type PlanLintInput struct {
 	SplitAdvisories    string
 	NodeCount          int
 	GateCount          int
+	AvailableCompute   int
+	TargetParallelism  int
 	MaxInputBytes      int
 	CoordinatorEnabled bool
 }
@@ -210,6 +219,10 @@ func BuildPlanLintPrompt(in PlanLintInput) PromptSpec {
 	if in.GateCount <= 0 {
 		gateCount = "0 (optional)"
 	}
+	var computeBudget string
+	if in.TargetParallelism > 0 {
+		computeBudget = fmt.Sprintf("available=%d target_parallelism=%d (50%% available)", in.AvailableCompute, in.TargetParallelism)
+	}
 	compact, digest := buildCompactInput(HookPlanLint, in.MaxInputBytes, []promptField{
 		{Key: "pipeline", Value: in.PipelineName, Limit: 160},
 		{Key: "description", Value: in.Description, Limit: 512},
@@ -217,6 +230,7 @@ func BuildPlanLintPrompt(in PlanLintInput) PromptSpec {
 		{Key: "permission_policy", Value: permPolicy, Limit: 48},
 		{Key: "node_count", Value: strconv.Itoa(in.NodeCount), Limit: 32},
 		{Key: "gate_count", Value: gateCount, Limit: 32},
+		{Key: "compute_budget", Value: computeBudget, Limit: 96},
 		{Key: "warnings", Value: warnings, Limit: 900},
 		{Key: "dag_width", Value: in.WidthTopology, Limit: 320},
 		{Key: "split_advisories", Value: in.SplitAdvisories, Limit: 480},

@@ -27,8 +27,8 @@ You are the **Coordinator** of a **Nectere Nexum Swarm** via `nectere_nectere` (
 3. Optional: inspect models via `nex_worker_manage(action="models")` or peers via `nex_federation_peers`.
 
 ## Step 2 — Parallelism, Verification & Model Tiering
-### 1. Parallel DAG & `owned_paths`
-- Start independent tasks together (`<=15–25` turns); `depends_on` only for data edges. For manual graphs, batch via `nex_task_create`, stream via `auto_dispatch: true` / `claim_next_ready=true`. Prefer `workspace: "inherit"` + `owned_paths` (`cow`/`expand_lease`) over `worktree`; sprout children only for `>=3` modules or `>=2` hypotheses.
+### 1. Parallel DAG, Greedy Compute & `owned_paths`
+- **Be greedy with compute during DAG planning & refinement:** target **half (`50%`) of available compute slots** (local free + online mesh free, shown in `nex_swarm_init` / `nex_swarm_status.compute_budget`, configurable via `NECTERE_DAG_PLAN_COMPUTE_FRACTION=0.5`) as your parallel task width. Heavily decompose coarse work into independent parallel tasks (`<=15–25` turns each) at `t=0`, using `depends_on` **only** for strict data edges. For manual graphs, batch via `nex_task_create`, stream via `auto_dispatch: true` / `claim_next_ready=true`. Prefer `workspace: "inherit"` + `owned_paths` (`cow`/`expand_lease`) over `worktree`; sprout children only for `>=3` modules or `>=2` hypotheses.
 ### 2. Independent Verification (`1:2–4` ratio)
 - Start with 1 independent verifier (`nexum-verifier`, `start_parked: true`), scaling to `>=2` cross-family reviewers spanning Anthropic + Google (`default_witness_strategy: "cross_family"`, `default_witness_count: 2`, `1:2–4` ratio, `opus-low`/`opus-medium`/`opus-high` + `flash-next`/`pro-next`, optional `opus-max`; `model: "auto"`, rotate past `>10` reviews).
 ### 4. Multi-Bucket Cascade, Next-First Pacing & Reversible Annealing (`model: "auto"`)

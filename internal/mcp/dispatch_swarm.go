@@ -41,6 +41,9 @@ func (e *Executor) dispatchSwarmInit(ctx context.Context, callerConvID, callerRo
 	}
 	txt := fmt.Sprintf("Initialized Nexum Swarm `%s` (%s)\n- **Nexum GoalID:** `%s`\n- **Permission Policy:** `%s`\n- **Auto-Settle:** `%t` (auto_dispatch=`%t`, auto_escalate=`%t`, max_auto_rework=`%d`, infra_retry_budget=`%d`)",
 		snap.SwarmID, snap.Title, snap.NexumGoalID, snap.PermissionPolicy, snap.AutoSettle, snap.AutoDispatch, snap.AutoEscalate, snap.MaxAutoRework, snap.InfraRetryBudget)
+	if budget := e.Swarms.DAGComputeBudget(ctx); budget.TargetParallelism > 0 {
+		txt += fmt.Sprintf("\n- **Greedy Compute Budget:** %s — decompose aggressively into independent parallel tasks and minimize serial `depends_on` edges.", budget.Summary())
+	}
 	if snap.Planner == swarm.PlannerCogitamus {
 		txt += fmt.Sprintf("\n- **Cogitamus** proposed the graph. The coordinator signed %d tasks at plan head `%s`. Background refinement pass limit `%d`. Check nex_swarm_status before adding tasks. Enroll workers and independent verifiers to execute.", len(snap.Tasks), snap.NexumPlanHead, snap.RefinementPasses)
 		if focus := swarm.PlanReviewFocus(ctx, snap); len(focus) != 0 {
@@ -159,6 +162,7 @@ func (e *Executor) dispatchSwarmStatus(ctx context.Context, swarmID, callerConvI
 		"orphan_hints":    orphanHints,
 		"ui_prefs":        uiPrefs,
 		"latest_card_gen": latestCardGen,
+		"compute_budget":  e.Swarms.DAGComputeBudget(ctx),
 	}
 	totalTokens := e.swarmTotalTokens(snap)
 	if totalTokens > 0 {

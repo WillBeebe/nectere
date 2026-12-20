@@ -36,7 +36,8 @@ type DAGBottleneck struct {
 	IsHeavy          bool
 }
 
-// DAGWidthLintResult captures deterministic DAG layer-width and cut-vertex analysis.
+// DAGWidthLintResult captures deterministic DAG layer-width, cut-vertex, and
+// greedy compute-utilization analysis.
 type DAGWidthLintResult struct {
 	Warnings          []string
 	WidthSummary      string
@@ -46,6 +47,10 @@ type DAGWidthLintResult struct {
 	NarrowLayers      []int
 	Bottlenecks       []DAGBottleneck
 	MinWidth          int
+	AvailableCompute  int
+	TargetParallelism int
+	MaxLayerWidth     int
+	ParallelDeficit   int
 	HasCycle          bool
 }
 
@@ -66,8 +71,19 @@ func PlanLintMinWidth() int {
 // non-terminal layers narrower than PlanLintMinWidth() and cut-vertex / narrow-waist
 // bottlenecks where >= 3 downstream tasks funnel through a single task.
 func AnalyzeDAGWidthAndBottlenecks(bctx jevBatchContext, tasks []jevTaskCreateItem) DAGWidthLintResult {
+	return AnalyzeDAGWidthAndBottlenecksWithCompute(bctx, tasks, DAGComputeBudget{})
+}
+
+// AnalyzeDAGWidthAndBottlenecksWithCompute extends AnalyzeDAGWidthAndBottlenecks with
+// live compute-budget awareness, emitting greedy parallel decomposition advisories
+// whenever the DAG's maximum parallel width is below half of available compute.
+func AnalyzeDAGWidthAndBottlenecksWithCompute(bctx jevBatchContext, tasks []jevTaskCreateItem, budget DAGComputeBudget) DAGWidthLintResult {
 	minWidth := PlanLintMinWidth()
-	res := DAGWidthLintResult{MinWidth: minWidth}
+	res := DAGWidthLintResult{
+		MinWidth:          minWidth,
+		AvailableCompute:  budget.TotalAvailable,
+		TargetParallelism: budget.TargetParallelism,
+	}
 
 	metaByName := make(map[string]jevTaskCreateItem, len(tasks))
 	existByName := make(map[string]jevPlanTaskScope, len(bctx.existingActive))
@@ -180,12 +196,20 @@ func AnalyzeDAGWidthAndBottlenecks(bctx jevBatchContext, tasks []jevTaskCreateIt
 	}
 	layerNodes := make([][]string, maxLayer+1)
 	layerWidths := make([]int, maxLayer+1)
+	maxLayerWidth := 0
 	for _, n := range nodes {
 		l := layer[n]
 		layerNodes[l] = append(layerNodes[l], n)
 		layerWidths[l]++
+		if layerWidths[l] > maxLayerWidth {
+			maxLayerWidth = layerWidths[l]
+		}
 	}
 	res.LayerWidths = layerWidths
+	res.MaxLayerWidth = maxLayerWidth
+	if budget.TargetParallelism > maxLayerWidth {
+		res.ParallelDeficit = budget.TargetParallelism - maxLayerWidth
+	}
 
 	// Transitive downstream sets for deterministic funnel counts.
 	transDown := computeTransitiveDownstreamSets(nodes, dependentsOf)
@@ -261,9 +285,20 @@ func AnalyzeDAGWidthAndBottlenecks(bctx jevBatchContext, tasks []jevTaskCreateIt
 		}
 	}
 
-	if len(nonTermSummaries) > 0 || len(res.Bottlenecks) > 0 {
+	if res.TargetParallelism > 0 && res.ParallelDeficit > 0 {
+		splitAdvisories = append(splitAdvisories, fmt.Sprintf(
+			"greedy compute target %d parallel tasks (half of %d available slots) exceeds DAG max width %d (deficit=%d); decompose coarse tasks into independent parallel tracks and keep depends_on to true data edges",
+			res.TargetParallelism, res.AvailableCompute, res.MaxLayerWidth, res.ParallelDeficit,
+		))
+	}
+
+	if len(nonTermSummaries) > 0 || len(res.Bottlenecks) > 0 || res.TargetParallelism > 0 {
 		var parts []string
 		parts = append(parts, fmt.Sprintf("min_width=%d", minWidth))
+		if res.TargetParallelism > 0 {
+			parts = append(parts, fmt.Sprintf("target_parallelism=%d/%d", res.TargetParallelism, res.AvailableCompute))
+		}
+		parts = append(parts, fmt.Sprintf("max_width=%d", res.MaxLayerWidth))
 		parts = append(parts, fmt.Sprintf("layers=%s", formatIntWidths(layerWidths)))
 		if len(nonTermSummaries) > 0 {
 			parts = append(parts, "non_terminal="+strings.Join(nonTermSummaries, ","))

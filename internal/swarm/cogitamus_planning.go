@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/cogitamus"
@@ -162,8 +163,8 @@ func (m *Manager) startPlanRefinement(base *SwarmSnapshot) {
 		memory := openRefinementMemory()
 		for pass := 1; pass <= base.RefinementPasses; pass++ {
 			started := time.Now()
-			next, usage, outcome := m.refinePlanOnce(ctx, base, pass)
-			if !m.recordPlanRefinement(base, next, pass, usage, outcome, time.Since(started), memory) {
+			next, usage, budget, outcome := m.refinePlanOnce(ctx, base, pass)
+			if !m.recordPlanRefinement(base, next, pass, usage, budget, outcome, time.Since(started), memory) {
 				return
 			}
 			// An empty answer applies to this question only. The next
@@ -177,29 +178,30 @@ func (m *Manager) startPlanRefinement(base *SwarmSnapshot) {
 	})
 }
 
-func (m *Manager) refinePlanOnce(ctx context.Context, base *SwarmSnapshot, pass int) (*SwarmSnapshot, decisions.PlanRefinementUsage, string) {
+func (m *Manager) refinePlanOnce(ctx context.Context, base *SwarmSnapshot, pass int) (*SwarmSnapshot, decisions.PlanRefinementUsage, DAGComputeBudget, string) {
 	var usage decisions.PlanRefinementUsage
+	budget := m.DAGComputeBudget(ctx)
 	traffic := m.resolveDecisionTrafficSource(DecisionTrafficContext{SwarmID: base.SwarmID, Title: base.Title, GoalPurpose: base.GoalPurpose})
 	if isBenchmarkJevEnv() || isBenchmarkSoakTitle(base.Title) || isNonLiveDecisionSource(traffic) {
-		return nil, usage, "isolated"
+		return nil, usage, budget, "isolated"
 	}
 	if !decisions.PlanRefinerEnabled() {
-		return nil, usage, "unconfigured"
+		return nil, usage, budget, "unconfigured"
 	}
 	if ctx.Err() != nil || m.closing.Load() {
-		return nil, usage, "cancelled"
+		return nil, usage, budget, "cancelled"
 	}
 	// Avoid spending a pass on an obsolete graph. commitPlan repeats this
 	// check under the signing lock to catch changes during model inference.
 	ls, err := m.getLiveShallow(base.SwarmID)
 	if err != nil {
-		return nil, usage, "stale"
+		return nil, usage, budget, "stale"
 	}
 	ls.mu.RLock()
 	current := (&planRevision{base: base}).current(ls)
 	ls.mu.RUnlock()
 	if !current {
-		return nil, usage, "stale"
+		return nil, usage, budget, "stale"
 	}
 	tasks := make([]cogitamus.PlanTask, 0, len(base.Tasks))
 	for _, name := range base.TaskOrder {
@@ -210,26 +212,36 @@ func (m *Manager) refinePlanOnce(ctx context.Context, base *SwarmSnapshot, pass 
 		}
 		tasks = append(tasks, item)
 	}
-	add, usage, err := decisions.RefinePlanPass(ctx, base.GoalPurpose, base.Constraints, base.NexumPlanHead, tasks, pass)
+	currentWidth := decisions.PlanMaxWidth(tasks)
+	maxAdd := 1
+	if deficit := budget.TargetParallelism - currentWidth; deficit > 1 {
+		maxAdd = min(decisions.MaxGreedyRefinementAdditions, deficit)
+	}
+	add, usage, err := decisions.RefinePlanPassWithOptions(ctx, base.GoalPurpose, base.Constraints, base.NexumPlanHead, tasks, pass, decisions.PlanRefinementOptions{
+		AvailableCompute:  budget.TotalAvailable,
+		TargetParallelism: budget.TargetParallelism,
+		MaxAdditions:      maxAdd,
+		AllowRootTasks:    true,
+	})
 	switch {
 	case ctx.Err() != nil:
-		return nil, usage, "cancelled"
-	case err != nil || len(add) > 1:
-		return nil, usage, "unavailable_or_invalid"
+		return nil, usage, budget, "cancelled"
+	case err != nil || len(add) > maxAdd:
+		return nil, usage, budget, "unavailable_or_invalid"
 	case len(add) == 0:
-		return nil, usage, "unchanged"
+		return nil, usage, budget, "unchanged"
 	}
 	next, err := m.commitPlan(base, add)
 	if errors.Is(err, errStalePlan) {
-		return nil, usage, "stale"
+		return nil, usage, budget, "stale"
 	}
 	if err != nil {
-		return nil, usage, "commit_error"
+		return nil, usage, budget, "commit_error"
 	}
-	return next, usage, "applied"
+	return next, usage, budget, "applied"
 }
 
-func (m *Manager) recordPlanRefinement(base, next *SwarmSnapshot, pass int, usage decisions.PlanRefinementUsage, outcome string, elapsed time.Duration, memory refinementMemory) bool {
+func (m *Manager) recordPlanRefinement(base, next *SwarmSnapshot, pass int, usage decisions.PlanRefinementUsage, budget DAGComputeBudget, outcome string, elapsed time.Duration, memory refinementMemory) bool {
 	if m.closing.Load() {
 		return false
 	}
@@ -242,20 +254,26 @@ func (m *Manager) recordPlanRefinement(base, next *SwarmSnapshot, pass int, usag
 		"pass": strconv.Itoa(pass), "pass_limit": strconv.Itoa(base.RefinementPasses),
 		"remaining_passes": strconv.Itoa(base.RefinementPasses - pass), "elapsed_ms": strconv.FormatInt(elapsed.Milliseconds(), 10),
 		"proposed": strconv.Itoa(usage.Proposed), "filtered": strconv.Itoa(usage.Filtered),
-		"usage_known": strconv.FormatBool(usage.Known),
+		"usage_known":        strconv.FormatBool(usage.Known),
+		"available_compute":  strconv.Itoa(budget.TotalAvailable),
+		"target_parallelism": strconv.Itoa(budget.TargetParallelism),
 	}
 	if usage.Known {
 		meta["input_tokens"] = strconv.Itoa(usage.InputTokens)
 		meta["output_tokens"] = strconv.Itoa(usage.OutputTokens)
 	}
 	head := base.NexumPlanHead
-	if next != nil {
+	if next != nil && len(next.TaskOrder) > len(base.TaskOrder) {
 		head = next.NexumPlanHead
-		// commitPlan appended exactly one task to this detached snapshot.
-		added := next.Tasks[next.TaskOrder[len(next.TaskOrder)-1]]
+		addedNames := next.TaskOrder[len(base.TaskOrder):]
+		added := next.Tasks[addedNames[len(addedNames)-1]]
 		meta["task_id"] = added.TaskID
 		meta["task_name"] = added.Name
 		meta["dependency_count"] = strconv.Itoa(len(added.PendingDeps))
+		meta["added_count"] = strconv.Itoa(len(addedNames))
+		if len(addedNames) > 1 {
+			meta["added_tasks"] = strings.Join(addedNames, ",")
+		}
 		memory.annotate(meta, pass, len(added.PendingDeps))
 	}
 	ls.mu.Lock()

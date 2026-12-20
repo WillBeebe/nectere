@@ -378,7 +378,7 @@ func TestCogitamusRefinementPause(t *testing.T) {
 	})
 	_, err := f.mgr.SetSwarmPaused(f.id, f.coordConv, true, "Hold changes")
 	noErr(t, err)
-	next, _, outcome := f.mgr.refinePlanOnce(t.Context(), f.snap, 2)
+	next, _, _, outcome := f.mgr.refinePlanOnce(t.Context(), f.snap, 2)
 	wantTrue(t, next == nil && outcome == "stale" && calls.Load() == 0, "obsolete head spent a model call")
 }
 

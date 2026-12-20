@@ -61,6 +61,18 @@ func Plan(goal string) ([]PlanTask, error) {
 // PlanWithConstraints carries the explicit limits into both the decoder and
 // the assignments. The host retains the complete goal and constraints.
 func PlanWithConstraints(goal, constraints string) ([]PlanTask, error) {
+	return planWithConstraints(goal, constraints, 0)
+}
+
+// PlanWithComputeBudget greedily expands parallel root branches toward
+// targetParallelism (typically half of available compute slots, capped at
+// Cogitamus's 12-task connected graph limit) so independent evidence tracks
+// execute concurrently.
+func PlanWithComputeBudget(goal, constraints string, targetParallelism int) ([]PlanTask, error) {
+	return planWithConstraints(goal, constraints, targetParallelism)
+}
+
+func planWithConstraints(goal, constraints string, targetParallelism int) ([]PlanTask, error) {
 	if !utf8.ValidString(constraints) {
 		return nil, errors.New("planner requires UTF-8 constraints")
 	}
@@ -91,6 +103,9 @@ func PlanWithConstraints(goal, constraints string) ([]PlanTask, error) {
 		tokens := c.actions(constraints)
 		for i, tok := range tokens {
 			emit(actionFor(tok[1:]), c.subject(tok[1:]), graphDeps(tok, tasks, leaves, i == len(tokens)-1))
+		}
+		if targetParallelism > 1 && !slices.Contains(c.markers, "@missing") {
+			tasks = expandParallelRoots(tasks, c.topic, constraints, targetParallelism)
 		}
 		return tasks, nil
 	}
@@ -134,7 +149,98 @@ func PlanWithConstraints(goal, constraints string) ([]PlanTask, error) {
 	if len(leaves) > 1 {
 		emit(actionFor("synthesize"), goal, leaves)
 	}
+	if targetParallelism > 1 {
+		tasks = expandParallelRoots(tasks, goal, constraints, targetParallelism)
+	}
 	return tasks, nil
+}
+
+// expandParallelRoots adds distinct orthogonal root-level read-only evidence
+// tracks up to targetParallelism (capped at 12 total tasks) and wires them
+// into the terminal node so the DAG stays connected while maximizing wave-0
+// concurrency.
+func expandParallelRoots(base []PlanTask, subject, constraints string, targetParallelism int) []PlanTask {
+	const maxPlanTasks = 12
+	if len(base) < 2 || len(base) >= maxPlanTasks || targetParallelism <= 1 {
+		return base
+	}
+	rootCount := 0
+	usedBriefs := make(map[string]bool, len(base))
+	for _, t := range base {
+		if len(t.DependsOn) == 0 {
+			rootCount++
+		}
+		usedBriefs[t.Purpose] = true
+	}
+	desiredRoots := min(targetParallelism, maxPlanTasks-1)
+	if rootCount >= desiredRoots {
+		return base
+	}
+	budget := min(desiredRoots-rootCount, maxPlanTasks-len(base))
+	if budget <= 0 {
+		return base
+	}
+	candidates := []string{"sources", "options", "check", "cost", "limits", "impact", "data", "interfaces", "alternative", "needs", "compat"}
+	var extra []PlanTask
+	for _, key := range candidates {
+		if len(extra) >= budget {
+			break
+		}
+		spec := actionFor(key)
+		cand := bindAssignment(spec, subject, constraints, nil, len(base)+len(extra)+1)
+		if usedBriefs[cand.Purpose] {
+			continue
+		}
+		usedBriefs[cand.Purpose] = true
+		extra = append(extra, cand)
+	}
+	if len(extra) == 0 {
+		return base
+	}
+	// Insert extra parallel roots before the terminal task and rewire the
+	// terminal task to join all new roots alongside its original dependencies.
+	prefix := base[:len(base)-1]
+	terminal := base[len(base)-1]
+	combined := make([]PlanTask, 0, len(base)+len(extra))
+	rename := make(map[string]string, len(base))
+	for _, t := range prefix {
+		idx := len(combined) + 1
+		role := t.Name[6:]
+		newName := taskName(idx, role)
+		rename[t.Name] = newName
+		t.Name = newName
+		t.DependsOn = remapDeps(t.DependsOn, rename)
+		combined = append(combined, t)
+	}
+	extraNames := make([]string, 0, len(extra))
+	for _, t := range extra {
+		idx := len(combined) + 1
+		role := t.Name[6:]
+		t.Name = taskName(idx, role)
+		t.DependsOn = nil
+		extraNames = append(extraNames, t.Name)
+		combined = append(combined, t)
+	}
+	termIdx := len(combined) + 1
+	terminal.Name = taskName(termIdx, terminal.Name[6:])
+	terminal.DependsOn = append(remapDeps(terminal.DependsOn, rename), extraNames...)
+	combined = append(combined, terminal)
+	return combined
+}
+
+func remapDeps(deps []string, rename map[string]string) []string {
+	if len(deps) == 0 {
+		return nil
+	}
+	out := make([]string, len(deps))
+	for i, d := range deps {
+		if next, ok := rename[d]; ok {
+			out[i] = next
+		} else {
+			out[i] = d
+		}
+	}
+	return out
 }
 
 func plannerText(text string, keepLines bool) string {

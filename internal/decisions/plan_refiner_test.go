@@ -244,3 +244,64 @@ func TestPlanReviewGrounding(t *testing.T) {
 		}
 	}
 }
+
+func TestRefinePlanPassWithOptions_GreedyParallel(t *testing.T) {
+	base := []cogitamus.PlanTask{
+		{Name: "cg_01_scope", Purpose: "Scope the work."},
+		{Name: "cg_02_synthesize", Purpose: "Synthesize results.", DependsOn: []string{"cg_01_scope"}},
+	}
+	if w := PlanMaxWidth(base); w != 1 {
+		t.Fatalf("expected PlanMaxWidth=1, got %d", w)
+	}
+	t.Setenv(refinerModelEnv, "test")
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct{ Content string }
+			Format   json.RawMessage
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Messages) != 2 {
+			t.Errorf("bad request: %v", err)
+			return
+		}
+		if !strings.Contains(req.Messages[0].Content, "GREEDY target is 64 parallel tasks (half of available compute)") {
+			t.Errorf("missing greedy prompt directive: %s", req.Messages[0].Content)
+		}
+		if !strings.Contains(string(req.Format), `"maxItems":64`) || !strings.Contains(string(req.Format), `"minItems":0`) {
+			t.Errorf("expected maxItems=64 and minItems=0 in greedy schema: %s", string(req.Format))
+		}
+		if !strings.Contains(req.Messages[1].Content, `"available_compute":128`) || !strings.Contains(req.Messages[1].Content, `"target_parallelism":64`) {
+			t.Errorf("missing compute budget in user payload: %s", req.Messages[1].Content)
+		}
+		content := `{"base_head":"head","add":[` +
+			`{"name":"extra_1_latency","purpose":"Measure tail latency across workers.","acceptance":"Report tail latency distribution.","depends_on":[]},` +
+			`{"name":"extra_1_ungrounded","purpose":"Verify recovery under 5ms.","acceptance":"Must stay under 5ms.","depends_on":[]},` +
+			`{"name":"extra_1_faults","purpose":"Check partial failure recovery.","acceptance":"List fault recovery steps.","depends_on":["cg_01_scope"]},` +
+			`{"name":"extra_1_memory","purpose":"Inspect peak heap usage under load.","acceptance":"Report peak memory footprint.","depends_on":[]},` +
+			`{"name":"extra_1_queue","purpose":"Audit queue backpressure saturation behavior.","acceptance":"Describe saturation thresholds.","depends_on":[]},` +
+			`{"name":"extra_1_storage","purpose":"Verify local disk write durability on restart.","acceptance":"Confirm zero lost entries.","depends_on":[]}` +
+			`]}`
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model": "test", "done": true, "done_reason": "stop",
+			"prompt_eval_count": 100, "eval_count": 50,
+			"message": map[string]string{"role": "assistant", "content": content},
+		})
+	}))
+	defer s.Close()
+	t.Setenv(refinerPortEnv, strings.TrimPrefix(s.URL, "http://127.0.0.1:"))
+
+	add, usage, err := RefinePlanPassWithOptions(t.Context(), "Audit the service", "No writes", "head", base, 1, PlanRefinementOptions{
+		AvailableCompute:  128,
+		TargetParallelism: 64,
+		MaxAdditions:      MaxGreedyRefinementAdditions,
+		AllowRootTasks:    true,
+	})
+	if err != nil {
+		t.Fatalf("RefinePlanPassWithOptions: %v", err)
+	}
+	if usage.Proposed != 6 || usage.Filtered != 1 || len(add) != 5 {
+		t.Fatalf("expected 6 proposed, 1 filtered (ungrounded), 5 accepted; got usage=%+v add=%+v", usage, add)
+	}
+	if len(add[0].DependsOn) != 0 || add[0].Name != "extra_1_latency" {
+		t.Fatalf("expected root parallel task first, got %+v", add[0])
+	}
+}
