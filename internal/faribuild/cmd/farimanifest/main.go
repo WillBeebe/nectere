@@ -33,18 +33,30 @@ const (
 )
 
 type Manifest struct {
-	SchemaVersion    int                 `json:"schema_version"`
-	RuntimeModules   []string            `json:"runtime_modules"`
-	AppJSManifest    []string            `json:"app_js_manifest"`
-	AppJSChunks      map[string][]string `json:"app_js_chunks"`
-	StaticAssets     []string            `json:"static_assets"`
-	ControlPlans     map[string]string   `json:"control_plans"`
-	TaskLinksSurface string              `json:"task_links_surface,omitempty"`
+	SchemaVersion     int                 `json:"schema_version"`
+	RuntimeModules    []string            `json:"runtime_modules"`
+	AppJSManifest     []string            `json:"app_js_manifest"`
+	AppJSChunks       map[string][]string `json:"app_js_chunks"`
+	StaticAssets      []string            `json:"static_assets"`
+	ControlPlans      map[string]string   `json:"control_plans"`
+	TaskLinksSurface  string              `json:"task_links_surface,omitempty"`
 	HTTPPlans         []HTTPPlan          `json:"http_plans"`
 	ThemeSources      []string            `json:"theme_sources"`
 	StyleSources      []string            `json:"style_sources,omitempty"`
 	SharedStylesheets []string            `json:"shared_stylesheets,omitempty"`
+	ESMModules        []ESMModuleEntry    `json:"esm_modules,omitempty"`
 	Surfaces          []SurfaceEntry      `json:"surfaces"`
+}
+
+type ESMModuleEntry struct {
+	Name           string `json:"name"`
+	Kind           string `json:"kind"`
+	Source         string `json:"source,omitempty"`
+	Module         string `json:"module"`
+	DTS            string `json:"dts,omitempty"`
+	ABI            string `json:"abi,omitempty"`
+	ContractSHA256 string `json:"contract_sha256,omitempty"`
+	SourceSHA256   string `json:"source_sha256,omitempty"`
 }
 
 type HTTPPlan struct {
@@ -307,8 +319,16 @@ func build(root string) (*Manifest, *PlansBundle, error) {
 		collectFariFiles(root, filepath.Join(root, "fariui", "themes"))...,
 	)
 	sort.Strings(themes)
-	styles := collectFariFiles(root, filepath.Join(root, "internal", "server", "styles"))
+	styles := append(
+		collectFariFiles(root, filepath.Join(root, "internal", "server", "styles")),
+		collectFariFiles(root, filepath.Join(root, "fariui", "styles"))...,
+	)
+	sort.Strings(styles)
 	sharedCSS := collectCSSFiles(root, filepath.Join(root, "fariui"))
+	esmModules, err := collectESMModules(root, filepath.Join(root, "fariui", "esm"), entryByName)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	runtimeMods := []string{}
 	for _, candidate := range []string{"js/03_fari_surface.js", "js/03_fari_application.js"} {
@@ -345,6 +365,7 @@ func build(root string) (*Manifest, *PlansBundle, error) {
 		ThemeSources:      themes,
 		StyleSources:      styles,
 		SharedStylesheets: sharedCSS,
+		ESMModules:        esmModules,
 		Surfaces:          surfaces,
 	}
 	return m, bundle, nil
@@ -428,6 +449,84 @@ func collectCSSFiles(repoRoot, dir string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+func collectESMModules(repoRoot, dir string, byName map[string]SurfaceEntry) ([]ESMModuleEntry, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var out []ESMModuleEntry
+	for _, entry := range entries {
+		if entry.IsDir() || filepath.Ext(entry.Name()) != ".mjs" || strings.HasSuffix(entry.Name(), "_test.mjs") {
+			continue
+		}
+		abs := filepath.Join(dir, entry.Name())
+		raw, err := os.ReadFile(abs)
+		if err != nil {
+			return nil, err
+		}
+		relMod, err := filepath.Rel(repoRoot, abs)
+		if err != nil {
+			return nil, err
+		}
+		name := strings.TrimSuffix(entry.Name(), ".mjs")
+		var dtsRel string
+		if _, err := os.Stat(filepath.Join(dir, name+".d.ts")); err == nil {
+			if rel, rerr := filepath.Rel(repoRoot, filepath.Join(dir, name+".d.ts")); rerr == nil {
+				dtsRel = filepath.ToSlash(rel)
+			}
+		}
+		srcSHA, contractSHA := parseJSHeaderDigests(raw)
+		mod := ESMModuleEntry{
+			Name:           name,
+			Kind:           "surface",
+			Module:         filepath.ToSlash(relMod),
+			DTS:            dtsRel,
+			SourceSHA256:   srcSHA,
+			ContractSHA256: contractSHA,
+		}
+		switch {
+		case name == "index":
+			mod.Kind = "barrel"
+		case name == "host":
+			mod.Kind = "runtime"
+		case name == "showcase_aurora":
+			mod.Kind = "tokens"
+			mod.Source = "fariui/themes/showcase.fari"
+		default:
+			if surf, ok := byName[name]; ok {
+				mod.Source = surf.Source
+				mod.ABI = surf.ABI
+				if contractSHA != "" && surf.ContractSHA256 != "" && contractSHA != surf.ContractSHA256 {
+					return nil, fmt.Errorf("%s: Contract SHA256 %s != surface %s", relMod, contractSHA, surf.ContractSHA256)
+				}
+			}
+		}
+		out = append(out, mod)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+func parseJSHeaderDigests(data []byte) (sourceSHA, contractSHA string) {
+	lines := strings.Split(string(data), "\n")
+	limit := 6
+	if len(lines) < limit {
+		limit = len(lines)
+	}
+	for _, ln := range lines[:limit] {
+		ln = strings.TrimSpace(strings.TrimSuffix(ln, "\r"))
+		if v, ok := strings.CutPrefix(ln, "// Source SHA256: "); ok {
+			sourceSHA = v
+		} else if v, ok := strings.CutPrefix(ln, "// Contract SHA256: "); ok {
+			contractSHA = v
+		}
+	}
+	return sourceSHA, contractSHA
 }
 
 func parseAssetsGo(path string) ([]string, map[string][]string, error) {

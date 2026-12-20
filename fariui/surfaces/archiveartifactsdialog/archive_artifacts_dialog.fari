@@ -1,0 +1,130 @@
+fari 4
+
+record ArtifactItem
+    key : Ascii<1, 96>
+    label : Utf8<1, 96>
+    title : Utf8<0, 128>
+    selected : Bool
+end
+
+record ContentChunk
+    key : Ascii<1, 64>
+    content : Utf8<1, 4096>
+end
+
+record Model
+    open : Bool
+    dialog_label : Ascii<1, 128>
+    title : Utf8<1, 128>
+    has_mode_badge : Bool
+    mode_badge : Ascii<0, 48>
+    close_label : Ascii<1, 64>
+    close_text : Utf8<1, 16>
+    status_line : Utf8<1, 256>
+    has_error : Bool
+    error_message : Utf8<0, 256>
+    items_loading : Bool
+    items_empty : Bool
+    empty_items_hint : Utf8<1, 256>
+    items : Window<ArtifactItem, 32>
+    has_selected : Bool
+    no_selection : Bool
+    no_selection_hint : Utf8<1, 256>
+    selected_title : Utf8<0, 256>
+    selected_meta : Utf8<0, 256>
+    can_copy : Bool
+    copy_label : Ascii<1, 64>
+    content_loading : Bool
+    loading_label : Utf8<1, 128>
+    has_content_error : Bool
+    content_error : Utf8<0, 256>
+    chunks : Window<ContentChunk, 6>
+    is_truncated : Bool
+    truncated_hint : Utf8<0, 256>
+    can_load_more : Bool
+    load_more_label : Ascii<1, 64>
+end
+
+choice Intent
+    Dismiss
+    SelectItem(item_key: Ascii<1, 96>)
+    CopyContent
+    LoadMoreChunks
+end
+
+export surface archive_artifacts_dialog(m: Model) emits Intent profile "surface-v3"
+    dialog(open=m.open, modal=true, label=m.dialog_label, dismiss=Dismiss, class=classes("modal-dialog", "archive-art-dialog"))
+        when m.open
+            group(class="archive-art-shell", label="Artifacts and transcripts viewer")
+                group(class="archive-art-head", label="Viewer header")
+                    group(class="header-actions", label="Viewer title group")
+                        heading(level=2, class="archive-art-title", value=m.title)
+                        when m.has_mode_badge
+                            text(class=classes("archive-pill", "archive-pill-info"), value=m.mode_badge)
+                        end
+                    end
+                    status(live="polite", atomic=true, value=m.status_line, class=classes("muted-text", "tnum"))
+                    button(class=classes("btn-ghost", "btn-icon", "btn-sm"), label=m.close_label, text=m.close_text, activate=Dismiss)
+                end
+
+                when m.has_error
+                    group(class="archive-privacy-reason", label="Viewer error banner")
+                        text(value=m.error_message)
+                    end
+                end
+
+                group(class="archive-art-split", label="Viewer panes")
+                    group(class="archive-art-list", label="Available items")
+                        when m.items_loading
+                            text(class="empty-hint", value=m.loading_label)
+                        end
+                        when m.items_empty
+                            text(class="empty-hint", value=m.empty_items_hint)
+                        end
+                        when nonempty(m.items)
+                            each item in m.items key item.key
+                                button(class=classes("archive-art-item", flag(item.selected, "active")), label=item.label, text=item.label, title=item.title, pressed=item.selected, activate=SelectItem(item.key))
+                            end
+                        end
+                    end
+
+                    group(class="archive-art-view", label="Selected content pane")
+                        when m.no_selection
+                            text(class="empty-hint", value=m.no_selection_hint)
+                        end
+                        when m.has_selected
+                            group(class="archive-art-meta", label="Selected item metadata")
+                                group(class="archive-art-meta-text", label="Metadata details")
+                                    heading(level=3, class="archive-art-title", value=m.selected_title)
+                                    text(class=classes("muted-text", "mono"), value=m.selected_meta)
+                                end
+                                when m.can_copy
+                                    button(class=classes("btn-secondary", "btn-sm"), label=m.copy_label, text=m.copy_label, activate=CopyContent)
+                                end
+                            end
+                            when m.content_loading
+                                status(live="polite", atomic=true, value=m.loading_label, class="empty-hint")
+                            end
+                            when m.has_content_error
+                                text(class="empty-hint", value=m.content_error)
+                            end
+                            when nonempty(m.chunks)
+                                each ch in m.chunks key ch.key
+                                    pre(class=classes("archive-art-pre", "mono"), value=ch.content)
+                                end
+                            end
+                            when m.is_truncated
+                                group(class="header-actions", label="Truncation notice")
+                                    text(class="muted-text", value=m.truncated_hint)
+                                    when m.can_load_more
+                                        button(class=classes("btn-secondary", "btn-sm"), label=m.load_more_label, text=m.load_more_label, activate=LoadMoreChunks)
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end

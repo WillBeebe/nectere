@@ -1,0 +1,65 @@
+fari 4
+
+choice Intent
+    SetQuery(q: Utf8<0,128>)
+    SubmitQuery(q: Utf8<0,128>)
+    ToggleSettings
+    OpenPrivacy
+end
+
+record Model
+    brand_badge : Utf8<1,32>
+    fari_badge : Utf8<1,24>
+    nav_examples_current : Bool
+    nav_visualizer_current : Bool
+    nav_explorer_current : Bool
+    query : Utf8<0,128>
+    search_placeholder : Utf8<1,96>
+    settings_open : Bool
+    settings_label : Utf8<1,32>
+    show_privacy_pill : Bool
+    privacy_label : Utf8<1,32>
+    show_share_toggle : Bool
+    share_route : Ascii<1,64>
+    share_label : Utf8<1,32>
+    share_title : Utf8<1,128>
+end
+
+export surface archive_topbar(m: Model) emits Intent profile "surface-v3"
+    landmark(role="header", label="Archive navigation and search", class="nx-examples-topbar")
+        group(class="nx-topbar-inner", label="Top navigation bar")
+            group(class="nx-brand-link", label="Nectere brand")
+                slot(name="brand_logo", param="28", class="nx-brand-logo")
+                link(route="examples", text="nectere", label="Nectere Showcase home", class=classes("nx-brand-link", "nx-brand-name"))
+                text(class="nx-badge-showcase", value=m.brand_badge)
+                text(class="nx-badge-fari", value=m.fari_badge)
+            end
+            landmark(role="nav", label="Primary", class="nx-topbar-nav")
+                link(route="examples", text="Examples", current=m.nav_examples_current, class=classes("nx-nav-link", flag(m.nav_examples_current, "is-active")))
+                link(route="visualizer", text="Visualizer", current=m.nav_visualizer_current, class=classes("nx-nav-link", flag(m.nav_visualizer_current, "is-active")))
+                link(route="archive", text="Explorer", current=m.nav_explorer_current, class=classes("nx-nav-link", flag(m.nav_explorer_current, "is-active")))
+            end
+            group(class="nx-topbar-right", label="Search, settings, and privacy controls")
+                group(class="nx-search-field", label="Search prompts and runs")
+                    svg(width=13, height=13, viewBox="0 0 16 16", hidden=true, fill="none", stroke="currentColor", strokeWidth="1.6", strokeLinecap="round")
+                        svg_circle(cx=7, cy=7, r="4.5")
+                        svg_path(d="M10.5 10.5 L14 14")
+                    end
+                    input(kind="search", label="Search prompts and runs", value=m.query, placeholder=m.search_placeholder, input=SetQuery(value), submit=SubmitQuery(value), class="nx-search-input")
+                end
+                group(class="nx-settings-anchor", label="Appearance settings")
+                    button(class=classes("nx-btn-ghost", "nx-settings-btn"), label="Nectere appearance and visualizer settings", title="Nectere appearance and visualizer settings", text=m.settings_label, expanded=m.settings_open, activate=ToggleSettings)
+                    when m.settings_open
+                        slot(name="settings_popover", class="fari-control")
+                    end
+                end
+                when m.show_privacy_pill
+                    button(class="nx-privacy-btn", label=m.privacy_label, title="View privacy protection details", text=m.privacy_label, activate=OpenPrivacy)
+                end
+                when m.show_share_toggle
+                    link(route=m.share_route, text=m.share_label, title=m.share_title, class=classes("nx-btn-ghost", "nx-share-link"))
+                end
+            end
+        end
+    end
+end

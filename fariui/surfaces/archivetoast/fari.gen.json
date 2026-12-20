@@ -1,0 +1,11 @@
+{
+  "package": "archivetoast",
+  "programs": [
+    {
+      "source": "archive_toast.fari",
+      "target": "go_html",
+      "abi": "fari.html/3",
+      "output": "archive_toast_gen.go"
+    }
+  ]
+}

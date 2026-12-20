@@ -1,0 +1,81 @@
+fari 4
+
+choice Intent
+    ToggleFilters
+    SetMachine(machine: Ascii<0,64>)
+    SetFormat(format: Ascii<0,64>)
+    SetStatus(status: Ascii<0,32>)
+    SetDateFrom(date_from: Ascii<0,10>)
+    SetDateTo(date_to: Ascii<0,10>)
+    SetIncludeChildren(include_children: Bool)
+    ClearFilters
+end
+
+record OptionItem
+    value : Ascii<0,64>
+    label : Utf8<1,96>
+    disabled : Bool
+end
+
+record Model
+    count_label : Utf8<1,64>
+    filters_open : Bool
+    filter_badge_label : Ascii<1,8>
+    has_active_filters : Bool
+    machine : Ascii<0,64>
+    machines : Window<OptionItem,64>
+    format : Ascii<0,64>
+    formats : Window<OptionItem,32>
+    status : Ascii<0,32>
+    statuses : Window<OptionItem,8>
+    date_from : Ascii<0,10>
+    date_to : Ascii<0,10>
+    include_children : Bool
+end
+
+export surface archive_toolbar(m: Model) emits Intent profile "surface-v3"
+    landmark(role="region", label="Sort, layout, and filter controls", class="examples-toolbar-wrap")
+        group(class="examples-toolbar", label="Examples toolbar")
+            slot(name="sort_bar", class="fari-control")
+            group(class="examples-toolbar-right", label="Result count and layout controls")
+                text(class=classes("nx-count-label", "tnum"), value=m.count_label)
+                slot(name="layout_toggle", class="fari-control")
+                button(class=classes("nx-btn-ghost", "nx-filters-btn"), label="Toggle filter controls", text="Filters", expanded=m.filters_open, activate=ToggleFilters)
+                when m.has_active_filters
+                    text(class=classes("nx-filter-badge", "tnum"), value=m.filter_badge_label)
+                end
+            end
+        end
+        when m.filters_open
+            landmark(role="region", label="Filter examples", class="nx-filters-drawer")
+                group(class="nx-filter-field", label="Filter by machine")
+                    label(for_key="archive-filter-machine", text="Machine")
+                    select(label="Machine", value=m.machine, options=m.machines, change=SetMachine(value), class="nx-select")
+                end
+                group(class="nx-filter-field", label="Filter by format")
+                    label(for_key="archive-filter-format", text="Format")
+                    select(label="Format", value=m.format, options=m.formats, change=SetFormat(value), class="nx-select")
+                end
+                group(class="nx-filter-field", label="Filter by status")
+                    label(for_key="archive-filter-status", text="Status")
+                    select(label="Status", value=m.status, options=m.statuses, change=SetStatus(value), class="nx-select")
+                end
+                group(class="nx-filter-field", label="Filter from date")
+                    label(for_key="archive-filter-from", text="From")
+                    input(kind="date", label="From date", value=m.date_from, change=SetDateFrom(value), class="nx-date-input")
+                end
+                group(class="nx-filter-field", label="Filter to date")
+                    label(for_key="archive-filter-to", text="To")
+                    input(kind="date", label="To date", value=m.date_to, change=SetDateTo(value), class="nx-date-input")
+                end
+                group(class="nx-filter-actions", label="Filter options")
+                    group(class="nx-check-label", label="Include sub-swarms")
+                        checkbox(label="Include sub-swarms", checked=m.include_children, change=SetIncludeChildren(value))
+                        text(value="Include sub-swarms")
+                    end
+                    button(class=classes("nx-btn-ghost", "nx-btn-xs"), label="Clear all filters", text="Clear", activate=ClearFilters)
+                end
+            end
+        end
+    end
+end

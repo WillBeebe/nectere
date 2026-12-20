@@ -1,0 +1,14 @@
+fari 4
+
+choice Intent
+    Noop
+end
+
+record Model
+    visible : Bool
+    message : Utf8<0,256>
+end
+
+export surface archive_toast(m: Model) emits Intent profile "surface-v3"
+    status(live="polite", atomic=true, value=m.message, class=classes("nx-toast", flag(m.visible, "is-visible")))
+end

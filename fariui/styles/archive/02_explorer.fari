@@ -1,0 +1,110 @@
+fari 4
+export stylesheet archive_explorer
+
+# Archive Explorer shell, fleet stats panel, and sortable native table
+
+rule ".archive-stats-panel"
+  flex = "0 0 auto"
+  padding = "var(--sp-3, 12px) var(--sp-4, 16px)"
+  background = "var(--surface-content, #151820)"
+  border_bottom = "1px solid var(--line, #2a303d)"
+  display = "flex"
+  flex_direction = "column"
+  gap = "10px"
+end
+
+rule ".archive-stats-grid"
+  display = "grid"
+  grid_template_columns = "repeat(auto-fit, minmax(135px, 1fr))"
+  gap = "8px"
+end
+
+rule ".archive-stat-card"
+  padding = "8px 10px"
+  border_radius = "var(--radius-sm, 6px)"
+  border = "1px solid var(--line-card, #2a303d)"
+  background = "var(--surface-card, #191d26)"
+  display = "flex"
+  flex_direction = "column"
+  gap = "2px"
+end
+
+rule ".archive-stat-label"
+  color = "var(--ink-muted, #9aa0a6)"
+  font_size = "11px"
+  text_transform = "uppercase"
+  letter_spacing = "0.04em"
+end
+
+rule ".archive-stat-val"
+  color = "var(--ink-fg, #e8eaed)"
+  font_size = "var(--text-lg, 15px)"
+  font_weight = "700"
+end
+
+rule ".archive-stats-breakdown"
+  display = "flex"
+  flex_wrap = "wrap"
+  gap = "6px"
+  align_items = "center"
+  font_size = "var(--text-xs, 12px)"
+end
+
+rule "html:has(> body.archive-explorer-page)"
+  height = "auto"
+  min_height = "100%"
+  overflow_x = "clip"
+  overflow_y = "auto"
+end
+
+rule "body.archive-explorer-page, .archive-explorer-page"
+  height = "auto"
+  min_height = "100vh"
+  overflow_x = "clip"
+  overflow_y = "visible"
+  background = "var(--surface-bg, #111318)"
+  color = "var(--ink-fg, #e8eaed)"
+end
+
+rule ".archive-explorer-main"
+  flex = "0 0 auto"
+  max_width = "1280px"
+  margin = "0 auto"
+  padding = "var(--sp-4, 16px)"
+  display = "flex"
+  flex_direction = "column"
+  gap = "var(--sp-4, 16px)"
+end
+
+rule ".archive-table-wrap"
+  border = "1px solid var(--line-card, #2a303d)"
+  border_radius = "var(--radius-md, 8px)"
+  background = "var(--surface-card, #191d26)"
+  overflow_x = "auto"
+end
+
+rule ".archive-table"
+  width = "100%"
+  border_collapse = "collapse"
+  font_size = "var(--text-xs, 12px)"
+end
+
+rule ".archive-table th, .archive-table td"
+  padding = "9px 12px"
+  text_align = "left"
+  border_bottom = "1px solid var(--line, #2a303d)"
+  vertical_align = "middle"
+end
+
+rule ".archive-table th"
+  color = "var(--ink-muted, #9aa0a6)"
+  font_weight = "600"
+  background = "var(--surface-secondary, #202531)"
+  white_space = "nowrap"
+end
+
+rule ".archive-table tr:hover td"
+  background = "rgba(79, 140, 255, 0.05)"
+end
+
+end

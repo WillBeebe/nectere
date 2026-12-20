@@ -1,0 +1,231 @@
+fari 4
+
+record RouteParams
+    swarm : Ascii<0, 96>
+    mode : Ascii<0, 32>
+end
+
+record SelectOption
+    value : Ascii<0, 64>
+    label : Utf8<1, 64>
+end
+
+record SearchHit
+    key : Ascii<1, 96>
+    title : Utf8<1, 128>
+    kind_label : Ascii<1, 48>
+    meta : Utf8<0, 96>
+    has_time : Bool
+    time_label : Ascii<0, 48>
+    has_snippet : Bool
+    snippet : Utf8<0, 256>
+    selected : Bool
+end
+
+record ProvenancePill
+    key : Ascii<1, 48>
+    label : Utf8<1, 96>
+    title : Utf8<0, 128>
+    is_ok : Bool
+    is_info : Bool
+    is_warn : Bool
+end
+
+record NavLink
+    key : Ascii<1, 32>
+    route : Ascii<1, 64>
+    params : RouteParams
+    label : Utf8<1, 48>
+    current : Bool
+end
+
+record Model
+    bar_label : Ascii<1, 64>
+    brand_route : Ascii<1, 64>
+    brand_params : RouteParams
+    brand_title : Utf8<1, 64>
+    brand_label : Ascii<1, 64>
+    has_brand_badge : Bool
+    brand_badge : Ascii<0, 32>
+    show_stats_toggle : Bool
+    stats_open : Bool
+    stats_label : Utf8<1, 64>
+    stats_aria : Ascii<1, 64>
+    filter_form_label : Ascii<1, 64>
+    show_machine_select : Bool
+    machine_label : Ascii<1, 64>
+    machine_value : Ascii<0, 64>
+    machine_disabled : Bool
+    machine_options : Window<SelectOption, 64>
+    show_format_select : Bool
+    format_label : Ascii<1, 64>
+    format_value : Ascii<0, 64>
+    format_options : Window<SelectOption, 16>
+    show_status_select : Bool
+    status_label : Ascii<1, 64>
+    status_value : Ascii<0, 64>
+    status_options : Window<SelectOption, 16>
+    date_from_label : Ascii<1, 64>
+    date_from : Ascii<0, 10>
+    date_to_label : Ascii<1, 64>
+    date_to : Ascii<0, 10>
+    show_scope_select : Bool
+    scope_label : Ascii<1, 64>
+    search_scope : Ascii<0, 64>
+    scope_options : Window<SelectOption, 12>
+    search_label : Ascii<1, 64>
+    search_query : Utf8<0, 256>
+    search_placeholder : Utf8<1, 128>
+    has_active_filters : Bool
+    clear_label : Ascii<1, 64>
+    dropdown_open : Bool
+    dropdown_label : Ascii<1, 64>
+    search_status : Utf8<1, 128>
+    close_dropdown_label : Ascii<1, 64>
+    close_text : Utf8<1, 16>
+    search_loading : Bool
+    search_loading_label : Utf8<1, 96>
+    search_empty : Bool
+    search_empty_label : Utf8<1, 128>
+    hits : Window<SearchHit, 20>
+    show_provenance : Bool
+    provenance_pills : Window<ProvenancePill, 8>
+    can_view_artifacts : Bool
+    artifacts_label : Utf8<1, 48>
+    artifacts_aria : Ascii<1, 64>
+    can_view_transcripts : Bool
+    transcripts_label : Utf8<1, 48>
+    transcripts_aria : Ascii<1, 64>
+    nav_links : Window<NavLink, 4>
+    show_privacy_btn : Bool
+    privacy_label : Utf8<1, 48>
+    privacy_aria : Ascii<1, 64>
+    show_share_toggle : Bool
+    share_active : Bool
+    share_label : Utf8<1, 48>
+    share_aria : Ascii<1, 64>
+end
+
+choice Intent
+    NavigateBrand
+    ToggleStats
+    SetMachine(value: Ascii<0, 64>)
+    SetFormat(value: Ascii<0, 64>)
+    SetStatus(value: Ascii<0, 64>)
+    SetDateFrom(value: Ascii<0, 10>)
+    SetDateTo(value: Ascii<0, 10>)
+    SetSearchScope(value: Ascii<0, 64>)
+    SetSearchQuery(value: Utf8<0, 256>)
+    SubmitSearch
+    ClearFilters
+    CloseDropdown
+    SelectHit(hit_key: Ascii<1, 96>)
+    OpenArtifacts
+    OpenTranscripts
+    Navigate(route: Ascii<1, 64>)
+    OpenPrivacy
+    ToggleShareMode
+end
+
+export surface archive_filter_bar(m: Model) emits Intent profile "surface-v3"
+    landmark(role="nav", label=m.bar_label, class="archive-bar")
+        group(class="archive-brand", label="Archive brand")
+            link(route=m.brand_route, params=m.brand_params, text=m.brand_title, label=m.brand_label, activate=NavigateBrand, class="archive-brand-link")
+            when m.has_brand_badge
+                text(class="archive-brand-badge", value=m.brand_badge)
+            end
+        end
+
+        form(class="archive-controls", label=m.filter_form_label, submit=SubmitSearch)
+            when m.show_stats_toggle
+                button(class=classes("btn-ghost", "btn-sm", flag(m.stats_open, "active")), label=m.stats_aria, text=m.stats_label, pressed=m.stats_open, activate=ToggleStats)
+            end
+
+            when m.show_machine_select
+                select(label=m.machine_label, value=m.machine_value, options=m.machine_options, disabled=m.machine_disabled, change=SetMachine(value), class="archive-select")
+            end
+
+            when m.show_format_select
+                select(label=m.format_label, value=m.format_value, options=m.format_options, change=SetFormat(value), class="archive-select")
+            end
+
+            when m.show_status_select
+                select(label=m.status_label, value=m.status_value, options=m.status_options, change=SetStatus(value), class="archive-select")
+            end
+
+            input(kind="date", label=m.date_from_label, value=m.date_from, change=SetDateFrom(value), class="archive-date-input")
+            input(kind="date", label=m.date_to_label, value=m.date_to, change=SetDateTo(value), class="archive-date-input")
+
+            group(class="archive-search-wrap", label="Archive search")
+                when m.show_scope_select
+                    select(label=m.scope_label, value=m.search_scope, options=m.scope_options, change=SetSearchScope(value), class="archive-select")
+                end
+                input(kind="search", label=m.search_label, value=m.search_query, placeholder=m.search_placeholder, input=SetSearchQuery(value), submit=SubmitSearch, class="archive-search-input")
+                when m.has_active_filters
+                    button(class=classes("btn-ghost", "btn-sm"), label=m.clear_label, text=m.clear_label, activate=ClearFilters)
+                end
+
+                when m.dropdown_open
+                    group(class="archive-search-dropdown", label=m.dropdown_label)
+                        group(class="archive-search-head", label="Search status")
+                            status(live="polite", atomic=true, value=m.search_status, class=classes("muted-text", "tnum"))
+                            button(class=classes("btn-ghost", "btn-sm"), label=m.close_dropdown_label, text=m.close_text, activate=CloseDropdown)
+                        end
+                        when m.search_loading
+                            text(class="empty-hint", value=m.search_loading_label)
+                        end
+                        when m.search_empty
+                            text(class="empty-hint", value=m.search_empty_label)
+                        end
+                        when nonempty(m.hits)
+                            each h in m.hits key h.key
+                                group(class=classes("archive-hit", flag(h.selected, "active")), label=h.title)
+                                    group(class="archive-hit-top", label="Search hit metadata")
+                                        button(class=classes("archive-hit-title", "btn-link"), label=h.title, text=h.title, title=h.meta, activate=SelectHit(h.key))
+                                        text(class=classes("archive-pill", "archive-pill-info"), value=h.kind_label)
+                                        when h.has_time
+                                            text(class=classes("muted-text", "tnum"), value=h.time_label)
+                                        end
+                                    end
+                                    when h.has_snippet
+                                        text(class="archive-hit-snippet", value=h.snippet)
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        when m.show_provenance
+            group(class="archive-provenance", label="Run provenance")
+                when nonempty(m.provenance_pills)
+                    each p in m.provenance_pills key p.key
+                        text(class=classes("archive-pill", flag(p.is_ok, "archive-pill-ok"), flag(p.is_info, "archive-pill-info"), flag(p.is_warn, "archive-pill-warn")), value=p.label)
+                    end
+                end
+            end
+        end
+
+        group(class=classes("archive-actions", "header-actions"), label="Archive view actions")
+            when m.can_view_artifacts
+                button(class=classes("btn-secondary", "btn-sm"), label=m.artifacts_aria, text=m.artifacts_label, activate=OpenArtifacts)
+            end
+            when m.can_view_transcripts
+                button(class=classes("btn-secondary", "btn-sm"), label=m.transcripts_aria, text=m.transcripts_label, activate=OpenTranscripts)
+            end
+            when nonempty(m.nav_links)
+                each n in m.nav_links key n.key
+                    link(route=n.route, params=n.params, text=n.label, label=n.label, current=n.current, activate=Navigate(n.route), class=classes("btn-ghost", "btn-sm", flag(n.current, "active")))
+                end
+            end
+            when m.show_privacy_btn
+                button(class=classes("archive-pill", "archive-pill-privacy"), label=m.privacy_aria, text=m.privacy_label, activate=OpenPrivacy)
+            end
+            when m.show_share_toggle
+                button(class=classes("archive-pill", "archive-pill-share-link"), label=m.share_aria, text=m.share_label, pressed=m.share_active, activate=ToggleShareMode)
+            end
+        end
+    end
+end

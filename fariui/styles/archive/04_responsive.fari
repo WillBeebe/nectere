@@ -1,0 +1,145 @@
+fari 4
+export stylesheet archive_responsive
+
+# Responsive @media overrides and prefers-color-scheme: light auto scheme (all 8 @media blocks last)
+
+media "(prefers-color-scheme: light)"
+  rule "html[data-theme=\"classic\"][data-classic-scheme=\"auto\"] .archive-examples-page"
+    token nx_bg = "#f6f8fb"
+    token nx_topbar = "rgba(255, 255, 255, 0.92)"
+    token nx_card = "#ffffff"
+    token nx_inset = "#f1f5f9"
+    token nx_glass = "rgba(255, 255, 255, 0.88)"
+    token nx_kpi = "rgba(255, 255, 255, 0.86)"
+    token nx_ink = "#0f172a"
+    token nx_ink_strong = "#020617"
+    token nx_ink_body = "#334155"
+    token nx_ink_muted = "#475569"
+    token nx_ink_dim = "#64748b"
+    token nx_line = "rgba(15, 23, 42, 0.11)"
+    token nx_line_soft = "rgba(15, 23, 42, 0.08)"
+    token nx_line_strong = "rgba(15, 23, 42, 0.18)"
+    token nx_ghost_bg = "rgba(15, 23, 42, 0.03)"
+    token nx_ghost_hover = "rgba(15, 23, 42, 0.07)"
+    token nx_accent_solid = "#2563eb"
+    token nx_accent_hover = "#1d4ed8"
+    token nx_accent_fg = "#1d4ed8"
+    token nx_accent_tint = "rgba(37, 99, 235, 0.1)"
+    token nx_accent_border = "rgba(37, 99, 235, 0.28)"
+    token nx_vignette_in = "rgba(246, 248, 251, 0.24)"
+    token nx_vignette_out = "rgba(246, 248, 251, 0.94)"
+    token nx_verified_bg = "rgba(22, 163, 74, 0.11)"
+    token nx_verified_fg = "#15803d"
+    token nx_verified_border = "rgba(22, 163, 74, 0.28)"
+    token nx_privacy_bg = "rgba(124, 58, 237, 0.1)"
+    token nx_privacy_fg = "#6d28d9"
+    token nx_privacy_border = "rgba(124, 58, 237, 0.26)"
+    token nx_card_shadow = "0 8px 24px rgba(15, 23, 42, 0.08)"
+    token nx_prompt_code = "#0f172a"
+    token nx_chip_bg = "rgba(15, 23, 42, 0.035)"
+    token nx_node_stroke = "#f1f5f9"
+  end
+end
+
+media "(max-width: 1024px)"
+  rule ".examples-grid"
+    grid_template_columns = "1fr"
+  end
+  rule ".example-card.is-row"
+    grid_template_columns = "1fr"
+    gap = "14px"
+  end
+  rule ".example-row-actions"
+    flex_direction = "row"
+    flex_wrap = "wrap"
+    justify_content = "flex-start"
+    align_items = "center"
+  end
+  rule ".nx-filters-drawer"
+    grid_template_columns = "repeat(3, minmax(0, 1fr))"
+  end
+  rule ".nx-filter-actions"
+    justify_content = "space-between"
+    flex_wrap = "wrap"
+  end
+end
+
+media "(max-width: 1024px)"
+  rule ".example-card.is-fari.is-row"
+    grid_template_columns = "minmax(0, 1fr)"
+    grid_template_areas = "\"top\" \"prompt\" \"promptfull\" \"daghead\" \"dag\" \"models\" \"actions\""
+    column_gap = "12px"
+  end
+  rule ".example-card.is-fari.is-row .nx-fc-actions"
+    flex_direction = "row"
+    flex_wrap = "wrap"
+    justify_content = "flex-start"
+    align_items = "center"
+  end
+end
+
+media "(max-width: 768px)"
+  rule ".nx-topbar-inner"
+    padding = "8px 14px"
+    gap = "8px"
+  end
+  rule ".nx-topbar-nav"
+    display = "none"
+  end
+  rule ".nx-search-field"
+    width = "165px"
+    max_width = "42vw"
+  end
+  rule ".nx-hide-sm"
+    display = "none"
+  end
+  rule ".examples-hero-inner"
+    padding = "28px 16px 26px"
+    gap = "14px"
+  end
+  rule ".archive-examples-main.nx-f3-main"
+    padding = "18px 14px 42px"
+  end
+  rule ".nx-filters-drawer"
+    grid_template_columns = "repeat(2, minmax(0, 1fr))"
+  end
+  rule ".nx-count-label"
+    display = "none"
+  end
+end
+
+media "(max-width: 720px)"
+  rule ".archive-art-split"
+    grid_template_columns = "1fr"
+    grid_template_rows = "180px 1fr"
+  end
+end
+
+media "(max-width: 680px)"
+  rule ".archive-search-dropdown"
+    min_width = "0"
+  end
+end
+
+media "(max-width: 520px)"
+  rule ".archive-privacy-grid"
+    grid_template_columns = "1fr"
+  end
+end
+
+media "(max-width: 480px)"
+  rule ".nx-badge-showcase, .nx-badge-fari"
+    display = "none"
+  end
+  rule ".nx-search-field"
+    width = "130px"
+  end
+  rule ".nx-filters-drawer"
+    grid_template_columns = "1fr"
+  end
+  rule ".example-card-title"
+    white_space = "normal"
+  end
+end
+
+end

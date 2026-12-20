@@ -1,0 +1,43 @@
+fari 4
+
+record Model
+    shell_label : Ascii<1, 64>
+    main_label : Ascii<1, 64>
+    share_mode : Bool
+    show_share_banner : Bool
+    show_stats : Bool
+    has_status_note : Bool
+    status_note : Utf8<1, 256>
+    has_retry : Bool
+    retry_label : Ascii<1, 48>
+end
+
+choice Intent
+    RefreshExplorer
+end
+
+export surface archive_explorer_shell(m: Model) emits Intent profile "surface-v3"
+    group(class=classes("archive-explorer-shell", flag(m.share_mode, "archive-share-mode")), label=m.shell_label)
+        slot(name="filter_bar", class="archive-explorer-bar-slot")
+        when m.show_share_banner
+            slot(name="share_banner", class="archive-share-banner-slot")
+        end
+        landmark(role="main", label=m.main_label, class="archive-explorer-main")
+            when m.has_status_note
+                group(class="header-actions", label="Explorer status")
+                    status(live="polite", atomic=true, value=m.status_note, class="empty-hint")
+                    when m.has_retry
+                        button(class=classes("btn-secondary", "btn-sm"), label=m.retry_label, text=m.retry_label, activate=RefreshExplorer)
+                    end
+                end
+            end
+            when m.show_stats
+                slot(name="stats_panel", class="archive-stats-slot")
+            end
+            slot(name="explorer_table", class="archive-explorer-table-slot")
+        end
+        slot(name="artifacts_dialog")
+        slot(name="privacy_dialog")
+        slot(name="toast")
+    end
+end

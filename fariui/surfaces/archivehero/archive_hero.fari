@@ -1,0 +1,87 @@
+fari 4
+
+choice Intent
+    CopyPrimary
+    TogglePromptDrawer
+    CopyDrawerPrompt
+end
+
+record Model
+    hero_label : Utf8<1,96>
+    backdrop_param : Ascii<1,96>
+    show_contours : Bool
+    title : Utf8<1,128>
+    subtitle : Utf8<1,512>
+    primary_cta_label : Utf8<1,64>
+    toggle_prompt_label : Utf8<1,64>
+    has_hero_note : Bool
+    hero_note : Utf8<0,256>
+    prompt_open : Bool
+    prompt_copy_label : Utf8<1,64>
+    prompt_body : Utf8<0,4096>
+    prompt_hint : Utf8<0,256>
+    has_prompt_repo : Bool
+    prompt_repo_route : Ascii<1,64>
+    prompt_repo_param : Ascii<1,64>
+    prompt_repo_label : Utf8<1,128>
+end
+
+export surface archive_hero(m: Model) emits Intent profile "surface-v3"
+    landmark(role="header", label=m.hero_label, class=classes("examples-hero", "nx-f3-hero"))
+        slot(name="hero_backdrop", param=m.backdrop_param, class="examples-hero-vp")
+        when m.show_contours
+            svg(viewBox="0 0 1000 700", preserveAspectRatio="none", hidden=true, fill="none", class="aurora-contours")
+                svg_g(stroke="#9475ff", strokeWidth="0.9", opacity="0.72")
+                    svg_path(d="M-100 610 Q40 155 243 426 T605 476 S875 50 1100 275")
+                    svg_path(d="M-104 620 Q36 165 239 436 T601 486 S871 60 1096 285", opacity="0.75")
+                    svg_path(d="M-108 630 Q32 175 235 446 T597 496 S867 70 1092 295", opacity="0.55")
+                end
+                svg_g(stroke="#7973ca", strokeWidth="0.85", opacity="0.58", transform="translate(-12 30) skewY(-0.72)")
+                    svg_path(d="M-100 610 Q40 155 243 426 T605 476 S875 50 1100 275")
+                    svg_path(d="M-104 620 Q36 165 239 436 T601 486 S871 60 1096 285", opacity="0.72")
+                    svg_path(d="M-108 630 Q32 175 235 446 T597 496 S867 70 1092 295", opacity="0.52")
+                end
+                svg_g(stroke="#50d4de", strokeWidth="0.8", opacity="0.46", transform="translate(-24 60) skewY(-1.44)")
+                    svg_path(d="M-100 610 Q40 155 243 426 T605 476 S875 50 1100 275")
+                    svg_path(d="M-104 620 Q36 165 239 436 T601 486 S871 60 1096 285", opacity="0.7")
+                    svg_path(d="M-108 630 Q32 175 235 446 T597 496 S867 70 1092 295", opacity="0.48")
+                end
+            end
+        end
+        image(class="examples-hero-vignette", label="Hero gradient vignette")
+        group(class="examples-hero-inner", label="Showcase introduction")
+            group(class="examples-hero-logo-wrap", label="Nectere logo")
+                slot(name="brand_logo", param="52", class="examples-hero-logo")
+            end
+            group(class="examples-hero-copy", label="Hero heading and summary")
+                heading(level=1, value=m.title, class="examples-title")
+                text(class="examples-subtitle", value=m.subtitle)
+            end
+            group(class="examples-hero-actions", label="Quick-start actions")
+                button(class="nx-btn-primary", label=m.primary_cta_label, text=m.primary_cta_label, activate=CopyPrimary)
+                button(class=classes("nx-btn-ghost", "nx-hero-ghost"), label=m.toggle_prompt_label, text=m.toggle_prompt_label, expanded=m.prompt_open, activate=TogglePromptDrawer)
+            end
+            when m.has_hero_note
+                text(class="examples-hero-note", value=m.hero_note)
+            end
+            when m.prompt_open
+                group(class="nx-prompt-drawer", label="Starter prompts drawer")
+                    group(class=classes("nx-glass", "nx-prompt-card"), label="Starter prompt details")
+                        group(class="nx-prompt-head", label="Prompt selector")
+                            slot(name="prompt_tabs", class="fari-control")
+                            button(class=classes("nx-btn-primary", "nx-btn-sm"), label=m.prompt_copy_label, text=m.prompt_copy_label, activate=CopyDrawerPrompt)
+                        end
+                        pre(value=m.prompt_body, class="nx-prompt-body")
+                        group(class="nx-prompt-foot", label="Prompt instructions and repository link")
+                            text(value=m.prompt_hint)
+                            when m.has_prompt_repo
+                                link(route=m.prompt_repo_route, params=m.prompt_repo_param, text=m.prompt_repo_label, label="Open prompt repository", external=true, class="nx-prompt-repo")
+                            end
+                        end
+                    end
+                end
+            end
+            slot(name="kpi_strip", class="fari-control")
+        end
+    end
+end

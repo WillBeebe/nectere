@@ -37,6 +37,7 @@ define run-faricss
 	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o internal/server/assets/plan.css internal/server/styles/plan; \
 	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2); \
 	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o fariui/showcase-aurora.css fariui/themes/showcase.fari; \
+	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o fariui/archive.css fariui/styles/archive; \
 	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -minify -o internal/mcp/assets/base.css internal/mcp/styles/base.fari; \
 	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -minify -o internal/mcp/assets/list.css internal/mcp/styles/list.fari; \
 	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o site/style.css site/style.fari; \
@@ -63,6 +64,7 @@ generate-fari-ui check-fari-ui:
 		go -C "$(FARI_WIRE)" build -mod=readonly -o "$$compiler" ./cmd/faric; \
 	fi; \
 	go run ./internal/faribuild/cmd/farigen -faric "$$compiler" $(if $(filter check-fari-ui,$@),-check) -v internal/server/surfaces fariui/surfaces; \
+	go run ./internal/faribuild/cmd/farijs -faric "$$compiler" $(if $(filter check-fari-ui,$@),-check) -v; \
 	$(call run-faricss,$$compiler,$(if $(filter check-fari-ui,$@),-check)); \
 	go run ./internal/faribuild/cmd/farimotion -faric "$$compiler" $(if $(filter check-fari-ui,$@),-check); \
 	go run ./internal/faribuild/cmd/farimanifest $(if $(filter check-fari-ui,$@),-check) -v
@@ -80,6 +82,7 @@ sync-fari check-fari:
 	$(call run-faricss,$$compiler,$(if $(filter check-fari,$@),-check)); \
 	go run ./internal/faribuild/cmd/farimotion -faric "$$compiler" $(if $(filter check-fari,$@),-check); \
 	go run ./internal/faribuild/cmd/farigen -faric "$$compiler" $(if $(filter check-fari,$@),-check) -v .; \
+	go run ./internal/faribuild/cmd/farijs -faric "$$compiler" $(if $(filter check-fari,$@),-check) -v; \
 	go run ./internal/faribuild/cmd/farimanifest $(if $(filter check-fari,$@),-check) -v; \
 	go run ./internal/modelguide/cmd/guidegen -faric "$$compiler" $(if $(filter check-fari,$@),-check); \
 	go run ./internal/modeltaper/cmd/tapergen -faric "$$compiler" $(if $(filter check-fari,$@),-check)

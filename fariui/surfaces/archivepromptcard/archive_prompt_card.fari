@@ -1,0 +1,117 @@
+fari 4
+
+record PromptChunk
+    key : Ascii<1, 64>
+    content : Utf8<1, 4096>
+end
+
+record GoalChunk
+    key : Ascii<1, 64>
+    content : Utf8<1, 4096>
+end
+
+record FollowupItem
+    key : Ascii<1, 64>
+    kind_label : Ascii<1, 48>
+    body : Utf8<1, 512>
+end
+
+record SwarmRouteParams
+    swarm : Ascii<1, 96>
+end
+
+record Model
+    visible : Bool
+    hidden : Bool
+    card_label : Ascii<1, 64>
+    eyebrow : Ascii<1, 64>
+    has_swarm_title : Bool
+    swarm_title : Utf8<1, 256>
+    can_copy : Bool
+    copy_label : Ascii<1, 64>
+    can_expand : Bool
+    expanded : Bool
+    expand_label : Ascii<1, 64>
+    collapsed : Bool
+    collapse_label : Ascii<1, 64>
+    has_parent : Bool
+    parent_label : Ascii<1, 128>
+    parent_swarm_id : Ascii<1, 96>
+    parent_params : SwarmRouteParams
+    show_body : Bool
+    prompt_chunks : Window<PromptChunk, 5>
+    show_empty_prompt : Bool
+    empty_prompt_hint : Utf8<1, 256>
+    followups : Window<FollowupItem, 6>
+    has_goal_spec : Bool
+    goal_open : Bool
+    goal_summary : Ascii<1, 128>
+    goal_chunks : Window<GoalChunk, 3>
+end
+
+choice Intent
+    CopyPrompt
+    ToggleExpand
+    ToggleCollapse
+    OpenParent(swarm_id: Ascii<1, 96>)
+    ToggleGoal
+end
+
+export surface archive_prompt_card(m: Model) emits Intent profile "surface-v3"
+    landmark(role="region", label=m.card_label, class=classes("archive-prompt-card", flag(m.hidden, "hidden"), flag(m.collapsed, "collapsed"), flag(m.expanded, "expanded")))
+        when m.visible
+            group(class="archive-prompt-head", label="Prompt overview header")
+                group(class="archive-prompt-head-left", label="Prompt title and lineage")
+                    text(class="archive-prompt-eyebrow", value=m.eyebrow)
+                    when m.has_swarm_title
+                        heading(level=2, class="archive-prompt-title", value=m.swarm_title)
+                    end
+                    when m.has_parent
+                        link(route="visualizer", params=m.parent_params, text=m.parent_label, label=m.parent_label, activate=OpenParent(m.parent_swarm_id), class=classes("archive-pill", "archive-pill-info"))
+                    end
+                end
+                group(class=classes("archive-prompt-head-right", "header-actions"), label="Prompt actions")
+                    when m.can_copy
+                        button(class=classes("btn-secondary", "btn-sm"), label=m.copy_label, text=m.copy_label, activate=CopyPrompt)
+                    end
+                    when m.can_expand
+                        button(class=classes("btn-ghost", "btn-sm"), label=m.expand_label, text=m.expand_label, pressed=m.expanded, activate=ToggleExpand)
+                    end
+                    button(class=classes("btn-ghost", "btn-sm"), label=m.collapse_label, text=m.collapse_label, pressed=m.collapsed, activate=ToggleCollapse)
+                end
+            end
+
+            when m.show_body
+                group(class=classes("archive-prompt-body", flag(m.expanded, "is-expanded")), label="Prompt execution body")
+                    when nonempty(m.prompt_chunks)
+                        each ch in m.prompt_chunks key ch.key
+                            pre(class="archive-prompt-text", value=ch.content)
+                        end
+                    end
+                    when m.show_empty_prompt
+                        text(class="empty-hint", value=m.empty_prompt_hint)
+                    end
+                    when nonempty(m.followups)
+                        group(class="archive-prompt-meta-row", label="Follow-ups and notes")
+                            each f in m.followups key f.key
+                                group(class="archive-prompt-followup", label=f.kind_label)
+                                    text(class=classes("archive-pill", "archive-pill-info"), value=f.kind_label)
+                                    text(class="archive-prompt-followup-text", value=f.body)
+                                end
+                            end
+                        end
+                    end
+                    when m.has_goal_spec
+                        disclosure(open=m.goal_open, label=m.goal_summary, summary=m.goal_summary, toggle=ToggleGoal, class="archive-prompt-goal-details")
+                            when nonempty(m.goal_chunks)
+                                each g in m.goal_chunks key g.key
+                                    pre(class=classes("archive-art-pre", "mono"), value=g.content)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end

@@ -1,0 +1,1555 @@
+fari 4
+export stylesheet archive_showcase
+
+# Prompt -> Execution Showcase page tokens, topbar, settings popover, hero, toolbar, cards, and toast
+
+rule ".archive-examples-page"
+  token nx_bg = "#0b0e14"
+  token nx_topbar = "#0d1118"
+  token nx_card = "#121621"
+  token nx_inset = "#090c12"
+  token nx_glass = "rgba(13, 17, 26, 0.86)"
+  token nx_kpi = "rgba(15, 20, 31, 0.78)"
+  token nx_ink = "#f1f5f9"
+  token nx_ink_strong = "#ffffff"
+  token nx_ink_body = "#cbd5e1"
+  token nx_ink_muted = "#94a3b8"
+  token nx_ink_dim = "#7c8799"
+  token nx_line = "rgba(148, 163, 184, 0.15)"
+  token nx_line_soft = "rgba(148, 163, 184, 0.11)"
+  token nx_line_strong = "rgba(148, 163, 184, 0.24)"
+  token nx_ghost_bg = "rgba(255, 255, 255, 0.035)"
+  token nx_ghost_hover = "rgba(255, 255, 255, 0.075)"
+  token nx_accent = "var(--plasma-slider-hue, #4f8cff)"
+  token nx_accent_solid = "#4f8cff"
+  token nx_accent_hover = "#6198ff"
+  token nx_accent_fg = "#93c5fd"
+  token nx_accent_tint = "rgba(79, 140, 255, 0.16)"
+  token nx_accent_border = "rgba(96, 165, 250, 0.36)"
+  token nx_vignette_in = "rgba(11, 14, 20, 0.16)"
+  token nx_vignette_out = "rgba(11, 14, 20, 0.88)"
+  token nx_verified_bg = "rgba(34, 197, 94, 0.14)"
+  token nx_verified_fg = "#4ade80"
+  token nx_verified_border = "rgba(34, 197, 94, 0.32)"
+  token nx_privacy_bg = "rgba(168, 85, 247, 0.14)"
+  token nx_privacy_fg = "#d8b4fe"
+  token nx_privacy_border = "rgba(168, 85, 247, 0.34)"
+  token nx_card_shadow = "0 10px 28px rgba(0, 0, 0, 0.3)"
+  token nx_prompt_code = "#dbeafe"
+  token nx_chip_bg = "rgba(255, 255, 255, 0.04)"
+  token nx_node_stroke = "#090c12"
+  background = "var(--nx-bg)"
+  color = "var(--nx-ink)"
+  font_size = "calc(14px * var(--ui-scale, 1))"
+end
+
+rule "html[data-theme=\"classic\"][data-classic-scheme=\"light\"] .archive-examples-page"
+  token nx_bg = "#f6f8fb"
+  token nx_topbar = "rgba(255, 255, 255, 0.92)"
+  token nx_card = "#ffffff"
+  token nx_inset = "#f1f5f9"
+  token nx_glass = "rgba(255, 255, 255, 0.88)"
+  token nx_kpi = "rgba(255, 255, 255, 0.86)"
+  token nx_ink = "#0f172a"
+  token nx_ink_strong = "#020617"
+  token nx_ink_body = "#334155"
+  token nx_ink_muted = "#475569"
+  token nx_ink_dim = "#64748b"
+  token nx_line = "rgba(15, 23, 42, 0.11)"
+  token nx_line_soft = "rgba(15, 23, 42, 0.08)"
+  token nx_line_strong = "rgba(15, 23, 42, 0.18)"
+  token nx_ghost_bg = "rgba(15, 23, 42, 0.03)"
+  token nx_ghost_hover = "rgba(15, 23, 42, 0.07)"
+  token nx_accent_solid = "#2563eb"
+  token nx_accent_hover = "#1d4ed8"
+  token nx_accent_fg = "#1d4ed8"
+  token nx_accent_tint = "rgba(37, 99, 235, 0.1)"
+  token nx_accent_border = "rgba(37, 99, 235, 0.28)"
+  token nx_vignette_in = "rgba(246, 248, 251, 0.24)"
+  token nx_vignette_out = "rgba(246, 248, 251, 0.94)"
+  token nx_verified_bg = "rgba(22, 163, 74, 0.11)"
+  token nx_verified_fg = "#15803d"
+  token nx_verified_border = "rgba(22, 163, 74, 0.28)"
+  token nx_privacy_bg = "rgba(124, 58, 237, 0.1)"
+  token nx_privacy_fg = "#6d28d9"
+  token nx_privacy_border = "rgba(124, 58, 237, 0.26)"
+  token nx_card_shadow = "0 8px 24px rgba(15, 23, 42, 0.08)"
+  token nx_prompt_code = "#0f172a"
+  token nx_chip_bg = "rgba(15, 23, 42, 0.035)"
+  token nx_node_stroke = "#f1f5f9"
+end
+
+rule ".nx-examples-root"
+  min_height = "100vh"
+  background = "var(--nx-bg)"
+  color = "var(--nx-ink)"
+  display = "flex"
+  flex_direction = "column"
+end
+
+rule ".nx-examples-topbar"
+  position = "sticky"
+  top = "0"
+  z_index = "60"
+  background = "var(--nx-topbar)"
+  border_bottom = "1px solid var(--nx-line)"
+  backdrop_filter = "blur(12px)"
+end
+
+rule ".nx-topbar-inner"
+  max_width = "1280px"
+  margin = "0 auto"
+  padding = "10px 24px"
+  display = "flex"
+  align_items = "center"
+  gap = "14px"
+  min_width = "0"
+end
+
+rule ".nx-brand-link"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "9px"
+  text_decoration = "none"
+  color = "var(--nx-ink-strong)"
+  flex = "0 0 auto"
+end
+
+rule ".nx-brand-logo"
+  display = "block"
+  width = "28px"
+  height = "28px"
+  flex = "0 0 auto"
+end
+
+rule ".nx-brand-name"
+  font_size = "16px"
+  font_weight = "700"
+  letter_spacing = "-0.02em"
+  color = "var(--nx-ink-strong)"
+end
+
+rule ".nx-badge-showcase"
+  font_size = "11px"
+  font_weight = "600"
+  padding = "2px 8px"
+  border_radius = "999px"
+  background = "color-mix(in srgb, var(--nx-accent) 16%, transparent)"
+  color = "color-mix(in srgb, var(--nx-accent) 78%, var(--nx-ink-strong))"
+  border = "1px solid color-mix(in srgb, var(--nx-accent) 34%, transparent)"
+  white_space = "nowrap"
+end
+
+rule ".nx-topbar-nav"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "3px"
+  margin_left = "4px"
+end
+
+rule ".nx-nav-link"
+  font_size = "12.5px"
+  font_weight = "500"
+  color = "var(--nx-ink-muted)"
+  text_decoration = "none"
+  padding = "6px 11px"
+  border_radius = "8px"
+  transition = "background-color 130ms ease, color 130ms ease"
+  white_space = "nowrap"
+end
+
+rule ".nx-nav-link:hover"
+  color = "var(--nx-ink-strong)"
+  background = "var(--nx-ghost-bg)"
+end
+
+rule ".nx-nav-link.is-active"
+  color = "var(--nx-ink-strong)"
+  font_weight = "600"
+  background = "var(--nx-ghost-hover)"
+end
+
+rule ".nx-topbar-right"
+  margin_left = "auto"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "8px"
+  min_width = "0"
+end
+
+rule ".nx-search-field"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "7px"
+  padding = "0 11px"
+  height = "32px"
+  width = "240px"
+  max_width = "34vw"
+  border_radius = "10px"
+  background = "var(--nx-inset)"
+  border = "1px solid var(--nx-line)"
+  color = "var(--nx-ink-dim)"
+  transition = "border-color 130ms ease"
+end
+
+rule ".nx-search-field:focus-within"
+  border_color = "color-mix(in srgb, var(--nx-accent) 55%, var(--nx-line))"
+end
+
+rule ".nx-search-field input.nx-search-input"
+  background = "transparent"
+  border = "0"
+  border_radius = "0"
+  box_shadow = "none"
+  padding = "0"
+  margin = "0"
+  height = "auto"
+  min_height = "0"
+  width = "100%"
+  min_width = "0"
+  font_size = "12.5px"
+  color = "var(--nx-ink-strong)"
+  outline = "none"
+  webkit_appearance = "none"
+  appearance = "none"
+end
+
+rule ".nx-search-field input.nx-search-input:focus"
+  outline = "none"
+  box_shadow = "none"
+  border = "0"
+end
+
+rule ".nx-search-input::placeholder"
+  color = "var(--nx-ink-dim)"
+end
+
+rule ".nx-btn-primary, .nx-btn-ghost, .nx-privacy-btn"
+  display = "inline-flex"
+  align_items = "center"
+  justify_content = "center"
+  gap = "6px"
+  font_family = "inherit"
+  font_size = "12.5px"
+  font_weight = "600"
+  border_radius = "10px"
+  padding = "0 14px"
+  height = "36px"
+  cursor = "pointer"
+  text_decoration = "none"
+  white_space = "nowrap"
+  transition = "background-color 130ms ease, border-color 130ms ease, color 130ms ease, box-shadow 130ms ease, transform 90ms ease"
+end
+
+rule ".nx-btn-primary"
+  background = "var(--nx-accent-solid)"
+  color = "#ffffff"
+  border = "1px solid transparent"
+end
+
+rule ".nx-btn-primary:hover"
+  background = "var(--nx-accent-hover)"
+  box_shadow = "0 0 22px color-mix(in srgb, var(--nx-accent-solid) 38%, transparent)"
+end
+
+rule ".nx-btn-primary:active, .nx-btn-ghost:active"
+  transform = "scale(0.985)"
+end
+
+rule ".nx-btn-ghost"
+  background = "var(--nx-ghost-bg)"
+  color = "var(--nx-ink-body)"
+  border = "1px solid var(--nx-line-strong)"
+  font_weight = "500"
+end
+
+rule ".nx-btn-ghost:hover"
+  background = "var(--nx-ghost-hover)"
+  border_color = "color-mix(in srgb, var(--nx-ink-muted) 45%, var(--nx-line-strong))"
+  color = "var(--nx-ink-strong)"
+end
+
+rule ".nx-btn-sm"
+  height = "30px"
+  padding = "0 11px"
+  font_size = "12px"
+  border_radius = "8px"
+end
+
+rule ".nx-btn-xs"
+  height = "28px"
+  padding = "0 10px"
+  font_size = "12px"
+  border_radius = "8px"
+end
+
+rule ".nx-settings-btn, .nx-share-link, .nx-privacy-btn"
+  height = "32px"
+  padding = "0 10px"
+  font_size = "12px"
+  border_radius = "10px"
+end
+
+rule ".nx-privacy-btn"
+  background = "var(--nx-privacy-bg)"
+  color = "var(--nx-privacy-fg)"
+  border = "1px solid var(--nx-privacy-border)"
+  font_weight = "550"
+end
+
+rule ".nx-privacy-btn:hover"
+  filter = "brightness(1.08)"
+end
+
+rule ".nx-privacy-btn.hidden, .nx-share-link.hidden, .nx-prompt-drawer.hidden, .nx-filters-drawer.hidden, .nx-filter-badge.hidden, .nx-settings-popover.hidden"
+  display = "none"
+end
+
+rule ".nx-settings-anchor"
+  position = "relative"
+end
+
+rule ".nx-settings-popover"
+  position = "absolute"
+  top = "calc(100% + 8px)"
+  right = "0"
+  width = "min(328px, calc(100vw - 24px))"
+  max_height = "min(84vh, 740px)"
+  display = "flex"
+  flex_direction = "column"
+  background = "var(--surface-card, var(--nx-card))"
+  border = "1px solid var(--nx-line-strong)"
+  border_radius = "14px"
+  box_shadow = "0 20px 52px rgba(0, 0, 0, 0.45)"
+  z_index = "120"
+  padding = "0"
+  overflow = "hidden"
+  color = "var(--nx-ink)"
+end
+
+rule ".nx-settings-head"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  padding = "11px 14px"
+  border_bottom = "1px solid var(--nx-line)"
+  background = "var(--surface-content, var(--nx-topbar))"
+end
+
+rule ".nx-settings-title"
+  font_size = "13px"
+  font_weight = "700"
+  color = "var(--nx-ink-strong)"
+  letter_spacing = "-0.01em"
+end
+
+rule ".nx-settings-head-actions"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "6px"
+end
+
+rule ".nx-settings-reset"
+  background = "transparent"
+  border = "1px solid var(--nx-line)"
+  color = "var(--nx-ink-muted)"
+  font_size = "11.5px"
+  font_weight = "500"
+  padding = "2px 8px"
+  border_radius = "6px"
+  cursor = "pointer"
+end
+
+rule ".nx-settings-reset:hover"
+  color = "var(--nx-ink-strong)"
+  border_color = "var(--nx-line-strong)"
+end
+
+rule ".nx-settings-close"
+  background = "transparent"
+  border = "0"
+  color = "var(--nx-ink-muted)"
+  font_size = "18px"
+  line_height = "1"
+  width = "24px"
+  height = "24px"
+  border_radius = "6px"
+  cursor = "pointer"
+  display = "grid"
+  place_items = "center"
+end
+
+rule ".nx-settings-close:hover"
+  background = "var(--nx-ghost-hover)"
+  color = "var(--nx-ink-strong)"
+end
+
+rule ".nx-settings-body"
+  padding = "10px 14px 12px"
+  overflow_y = "auto"
+  display = "flex"
+  flex_direction = "column"
+  gap = "10px"
+end
+
+rule ".nx-settings-body .menu-prefs-group"
+  border_top = "0"
+  padding = "0"
+  margin = "0"
+  gap = "5px"
+end
+
+rule ".nx-settings-body .segmented"
+  width = "100%"
+end
+
+rule ".nx-settings-body .seg-btn"
+  min_height = "27px"
+  font_size = "11.5px"
+end
+
+rule ".nx-settings-foot"
+  padding = "8px 14px"
+  border_top = "1px solid var(--nx-line)"
+  font_size = "11px"
+  color = "var(--nx-ink-dim)"
+  background = "var(--surface-content, var(--nx-topbar))"
+end
+
+rule ".examples-hero.nx-f3-hero"
+  position = "relative"
+  overflow = "hidden"
+  background_color = "var(--nx-bg)"
+  border_bottom = "1px solid var(--nx-line)"
+  border_radius = "0"
+  border_left = "0"
+  border_right = "0"
+  border_top = "0"
+  padding = "0"
+  display = "block"
+end
+
+rule ".examples-hero-vp"
+  position = "absolute"
+  inset = "0"
+  z_index = "0"
+  pointer_events = "none"
+end
+
+rule ".examples-hero-vignette"
+  position = "absolute"
+  inset = "0"
+  z_index = "2"
+  pointer_events = "none"
+  background = "radial-gradient(ellipse 76% 88% at 50% 42%, var(--nx-vignette-in), var(--nx-vignette-out) 86%)"
+end
+
+rule ".examples-hero-inner"
+  position = "relative"
+  z_index = "3"
+  max_width = "780px"
+  margin = "0 auto"
+  padding = "40px 24px 36px"
+  text_align = "center"
+  display = "flex"
+  flex_direction = "column"
+  align_items = "center"
+  gap = "18px"
+end
+
+rule ".examples-hero-logo-wrap"
+  display = "flex"
+  justify_content = "center"
+end
+
+rule ".examples-hero-logo"
+  display = "block"
+  width = "52px"
+  height = "52px"
+  filter = "drop-shadow(0 6px 20px color-mix(in srgb, var(--nx-accent) 28%, rgba(0, 0, 0, 0.45)))"
+end
+
+rule ".examples-hero-copy"
+  display = "flex"
+  flex_direction = "column"
+  gap = "10px"
+end
+
+rule ".examples-title"
+  margin = "0"
+  font_size = "clamp(32px, 5vw, 48px)"
+  font_weight = "750"
+  letter_spacing = "-0.03em"
+  line_height = "1.08"
+  color = "var(--nx-ink-strong)"
+end
+
+rule ".examples-subtitle"
+  margin = "0 auto"
+  max_width = "650px"
+  font_size = "14px"
+  line_height = "1.58"
+  color = "var(--nx-ink-body)"
+end
+
+rule ".examples-hero-actions"
+  display = "flex"
+  align_items = "center"
+  justify_content = "center"
+  gap = "10px"
+  flex_wrap = "wrap"
+end
+
+rule ".examples-hero-note"
+  margin = "-8px 0 0"
+  font_size = "12px"
+  line_height = "1.4"
+  color = "var(--nx-ink-muted)"
+end
+
+rule ".nx-hero-ghost"
+  background = "var(--nx-kpi)"
+  backdrop_filter = "blur(8px)"
+end
+
+rule ".nx-prompt-drawer"
+  width = "100%"
+  text_align = "left"
+  padding_top = "2px"
+end
+
+rule ".nx-glass"
+  background = "var(--nx-glass)"
+  border = "1px solid color-mix(in srgb, var(--nx-accent) 32%, var(--nx-line))"
+  backdrop_filter = "blur(12px)"
+  box_shadow = "0 16px 40px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.06)"
+end
+
+rule ".nx-prompt-card"
+  border_radius = "16px"
+  padding = "16px"
+  display = "flex"
+  flex_direction = "column"
+  gap = "12px"
+end
+
+rule ".nx-prompt-head"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "10px"
+  flex_wrap = "wrap"
+end
+
+rule ".nx-prompt-tabs"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "4px"
+  padding = "3px"
+  border_radius = "9px"
+  background = "var(--nx-ghost-bg)"
+  border = "1px solid var(--nx-line-soft)"
+end
+
+rule ".nx-ptab"
+  background = "transparent"
+  border = "1px solid transparent"
+  color = "var(--nx-ink-muted)"
+  font_family = "inherit"
+  font_size = "12px"
+  font_weight = "500"
+  padding = "4px 10px"
+  border_radius = "6px"
+  cursor = "pointer"
+end
+
+rule ".nx-ptab:hover"
+  color = "var(--nx-ink-strong)"
+end
+
+rule ".nx-ptab.is-active"
+  background = "color-mix(in srgb, var(--nx-accent) 20%, transparent)"
+  color = "color-mix(in srgb, var(--nx-accent) 82%, var(--nx-ink-strong))"
+  border_color = "color-mix(in srgb, var(--nx-accent) 44%, transparent)"
+  font_weight = "600"
+end
+
+rule ".nx-prompt-body"
+  margin = "0"
+  padding = "12px 14px"
+  border_radius = "11px"
+  background = "var(--nx-inset)"
+  border = "1px solid var(--nx-line-soft)"
+  font_family = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+  font_size = "12px"
+  line_height = "1.55"
+  color = "var(--nx-prompt-code)"
+  white_space = "pre-wrap"
+  word_break = "break-word"
+end
+
+rule ".nx-prompt-foot"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "10px"
+  flex_wrap = "wrap"
+  font_size = "12px"
+  color = "var(--nx-ink-muted)"
+end
+
+rule ".nx-prompt-repo"
+  font_family = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+  color = "var(--nx-ink-dim)"
+  text_decoration = "none"
+end
+
+rule ".nx-prompt-repo:hover"
+  color = "var(--nx-ink-strong)"
+  text_decoration = "underline"
+end
+
+rule ".examples-kpi-row"
+  display = "flex"
+  align_items = "center"
+  justify_content = "center"
+  flex_wrap = "wrap"
+  gap = "8px"
+  padding_top = "2px"
+end
+
+rule ".nx-pill-kpi"
+  display = "inline-flex"
+  align_items = "baseline"
+  gap = "5px"
+  padding = "5px 12px"
+  border_radius = "999px"
+  background = "var(--nx-kpi)"
+  border = "1px solid var(--nx-line-strong)"
+  backdrop_filter = "blur(8px)"
+  font_size = "12px"
+  color = "var(--nx-ink-muted)"
+end
+
+rule ".nx-pill-kpi strong"
+  color = "var(--nx-ink-strong)"
+  font_weight = "700"
+end
+
+rule ".archive-examples-main.nx-f3-main"
+  flex = "1 0 auto"
+  width = "100%"
+  max_width = "1280px"
+  margin = "0 auto"
+  padding = "24px 24px 56px"
+  display = "flex"
+  flex_direction = "column"
+  gap = "20px"
+end
+
+rule ".examples-toolbar-wrap"
+  display = "flex"
+  flex_direction = "column"
+  gap = "12px"
+end
+
+rule ".examples-toolbar"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  flex_wrap = "wrap"
+  gap = "12px"
+end
+
+rule ".nx-sort-group"
+  display = "inline-flex"
+  align_items = "center"
+  flex_wrap = "wrap"
+  gap = "6px"
+end
+
+rule ".nx-sort-btn"
+  font_family = "inherit"
+  font_size = "12px"
+  font_weight = "500"
+  padding = "6px 12px"
+  border_radius = "999px"
+  border = "1px solid var(--nx-line)"
+  background = "transparent"
+  color = "var(--nx-ink-muted)"
+  cursor = "pointer"
+  transition = "background-color 120ms ease, color 120ms ease, border-color 120ms ease"
+end
+
+rule ".nx-sort-btn:hover"
+  color = "var(--nx-ink-strong)"
+  border_color = "var(--nx-line-strong)"
+end
+
+rule ".nx-sort-btn.active"
+  background = "color-mix(in srgb, var(--nx-accent) 18%, transparent)"
+  color = "color-mix(in srgb, var(--nx-accent) 82%, var(--nx-ink-strong))"
+  border_color = "color-mix(in srgb, var(--nx-accent) 46%, transparent)"
+  font_weight = "600"
+end
+
+rule ".examples-toolbar-right"
+  display = "inline-flex"
+  align_items = "center"
+  flex_wrap = "wrap"
+  gap = "8px"
+end
+
+rule ".nx-count-label"
+  font_size = "12px"
+  color = "var(--nx-ink-dim)"
+  padding_right = "4px"
+end
+
+rule ".nx-layout-toggle"
+  display = "inline-flex"
+  align_items = "center"
+  padding = "2px"
+  border_radius = "999px"
+  background = "var(--nx-card)"
+  border = "1px solid var(--nx-line-strong)"
+end
+
+rule ".nx-layout-btn"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "5px"
+  font_family = "inherit"
+  font_size = "12px"
+  font_weight = "500"
+  padding = "4px 10px"
+  border_radius = "999px"
+  border = "0"
+  background = "transparent"
+  color = "var(--nx-ink-muted)"
+  cursor = "pointer"
+end
+
+rule ".nx-layout-btn:hover"
+  color = "var(--nx-ink-strong)"
+end
+
+rule ".nx-layout-btn.active"
+  background = "color-mix(in srgb, var(--nx-accent) 20%, transparent)"
+  color = "color-mix(in srgb, var(--nx-accent) 84%, var(--nx-ink-strong))"
+  font_weight = "600"
+end
+
+rule ".nx-filters-btn"
+  height = "30px"
+  padding = "0 12px"
+  border_radius = "999px"
+  font_size = "12px"
+end
+
+rule ".nx-filter-badge"
+  display = "inline-flex"
+  align_items = "center"
+  justify_content = "center"
+  min_width = "17px"
+  height = "17px"
+  padding = "0 5px"
+  border_radius = "999px"
+  font_size = "10.5px"
+  font_weight = "700"
+  background = "var(--nx-accent-solid)"
+  color = "#ffffff"
+end
+
+rule ".nx-filters-drawer"
+  display = "grid"
+  grid_template_columns = "repeat(5, minmax(0, 1fr)) auto"
+  gap = "12px"
+  padding = "14px 16px"
+  border_radius = "14px"
+  background = "var(--nx-card)"
+  border = "1px solid var(--nx-line)"
+  align_items = "end"
+end
+
+rule ".nx-filter-field"
+  display = "flex"
+  flex_direction = "column"
+  gap = "5px"
+  font_size = "11.5px"
+  color = "var(--nx-ink-muted)"
+  min_width = "0"
+end
+
+rule ".nx-select, .nx-date-input"
+  height = "32px"
+  padding = "0 9px"
+  border_radius = "8px"
+  border = "1px solid var(--nx-line)"
+  background = "var(--nx-inset)"
+  color = "var(--nx-ink-strong)"
+  font_family = "inherit"
+  font_size = "12px"
+  width = "100%"
+  min_width = "0"
+end
+
+rule ".nx-select:focus, .nx-date-input:focus"
+  outline = "2px solid color-mix(in srgb, var(--nx-accent) 60%, transparent)"
+  outline_offset = "-1px"
+end
+
+rule ".nx-filter-actions"
+  display = "flex"
+  align_items = "center"
+  justify_content = "flex-end"
+  gap = "10px"
+  min_height = "32px"
+  flex_wrap = "nowrap"
+end
+
+rule ".nx-check-label"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "6px"
+  font_size = "12px"
+  color = "var(--nx-ink-body)"
+  cursor = "pointer"
+  user_select = "none"
+  white_space = "nowrap"
+end
+
+rule ".examples-grid"
+  display = "grid"
+  grid_template_columns = "repeat(2, minmax(0, 1fr))"
+  gap = "16px"
+end
+
+rule ".examples-grid.is-rows"
+  grid_template_columns = "1fr"
+  gap = "14px"
+end
+
+rule ".examples-loading"
+  grid_column = "1 / -1"
+  padding = "48px 20px"
+  text_align = "center"
+  font_size = "13px"
+  color = "var(--nx-ink-muted)"
+  border_radius = "16px"
+  border = "1px dashed var(--nx-line-strong)"
+  background = "var(--nx-card)"
+end
+
+rule ".example-card"
+  display = "flex"
+  flex_direction = "column"
+  gap = "14px"
+  padding = "18px 20px"
+  border_radius = "16px"
+  border = "1px solid var(--nx-line)"
+  background = "var(--nx-card)"
+  min_width = "0"
+  transition = "border-color 150ms ease, transform 150ms ease, box-shadow 150ms ease"
+end
+
+rule ".example-card:hover"
+  border_color = "color-mix(in srgb, var(--nx-accent) 44%, var(--nx-line))"
+  transform = "translateY(-1px)"
+  box_shadow = "var(--nx-card-shadow)"
+end
+
+rule ".example-card-top"
+  display = "flex"
+  align_items = "flex-start"
+  justify_content = "space-between"
+  gap = "12px"
+  min_width = "0"
+end
+
+rule ".example-card-head"
+  display = "flex"
+  flex_direction = "column"
+  gap = "5px"
+  min_width = "0"
+  flex = "1 1 auto"
+end
+
+rule ".example-meta-row"
+  display = "flex"
+  align_items = "center"
+  flex_wrap = "wrap"
+  gap = "6px"
+  font_size = "12px"
+  color = "var(--nx-ink-muted)"
+end
+
+rule ".example-meta-sep"
+  opacity = "0.5"
+end
+
+rule ".nx-verified-pill"
+  display = "inline-flex"
+  align_items = "center"
+  padding = "2px 8px"
+  border_radius = "999px"
+  font_size = "11.5px"
+  font_weight = "650"
+  background = "var(--nx-verified-bg)"
+  color = "var(--nx-verified-fg)"
+  border = "1px solid var(--nx-verified-border)"
+  white_space = "nowrap"
+end
+
+rule ".nx-status-pill"
+  display = "inline-flex"
+  align_items = "center"
+  padding = "1px 7px"
+  border_radius = "999px"
+  font_size = "11px"
+  font_weight = "600"
+  border = "1px solid var(--nx-line)"
+  background = "var(--nx-ghost-bg)"
+  color = "var(--nx-ink-muted)"
+  white_space = "nowrap"
+end
+
+rule ".example-card-title"
+  margin = "0"
+  font_size = "16px"
+  font_weight = "650"
+  letter_spacing = "-0.015em"
+  line_height = "1.3"
+  color = "var(--nx-ink-strong)"
+  overflow = "hidden"
+  text_overflow = "ellipsis"
+  white_space = "nowrap"
+end
+
+rule ".example-card-copy-btn"
+  flex = "0 0 auto"
+end
+
+rule ".example-prompt-wrap"
+  display = "flex"
+  flex_direction = "column"
+  gap = "4px"
+  min_width = "0"
+end
+
+rule ".example-prompt-quote"
+  margin = "0"
+  font_size = "13.5px"
+  line_height = "1.54"
+  color = "var(--nx-ink-body)"
+  white_space = "normal"
+  word_break = "break-word"
+  overflow = "hidden"
+  display = "-webkit-box"
+  webkit_line_clamp = "2"
+  webkit_box_orient = "vertical"
+end
+
+rule ".example-prompt-quote.expanded"
+  display = "block"
+  white_space = "pre-wrap"
+  webkit_line_clamp = "unset"
+  max_height = "280px"
+  overflow_y = "auto"
+end
+
+rule ".example-expand-btn"
+  align_self = "flex-start"
+  background = "transparent"
+  border = "0"
+  padding = "0"
+  font_family = "inherit"
+  font_size = "11.5px"
+  font_weight = "600"
+  color = "color-mix(in srgb, var(--nx-accent) 80%, var(--nx-ink-muted))"
+  cursor = "pointer"
+end
+
+rule ".example-expand-btn:hover"
+  text_decoration = "underline"
+end
+
+rule ".nx-slash"
+  display = "inline-block"
+  padding = "0 5px"
+  border_radius = "5px"
+  font_family = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+  font_size = "12px"
+  line_height = "1.45"
+  background = "color-mix(in srgb, var(--nx-accent) 16%, transparent)"
+  color = "color-mix(in srgb, var(--nx-accent) 84%, var(--nx-ink-strong))"
+  border = "1px solid color-mix(in srgb, var(--nx-accent) 30%, transparent)"
+end
+
+rule ".example-dag-inset"
+  background = "var(--nx-inset)"
+  border = "1px solid var(--nx-line-soft)"
+  border_radius = "12px"
+  padding = "10px 12px"
+  min_width = "0"
+end
+
+rule ".example-dag-head"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "8px"
+  font_size = "11.5px"
+  color = "var(--nx-ink-dim)"
+  margin_bottom = "4px"
+end
+
+rule ".example-dag-mono"
+  font_family = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+end
+
+rule ".example-mini-dag"
+  width = "100%"
+  height = "92px"
+  display = "block"
+end
+
+rule ".example-mini-dag-empty"
+  font_size = "11.5px"
+  color = "var(--nx-ink-dim)"
+  text_align = "center"
+  padding = "34px 0"
+end
+
+rule ".example-card-foot"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "10px"
+  flex_wrap = "wrap"
+  margin_top = "auto"
+  padding_top = "2px"
+  border_top = "0"
+end
+
+rule ".example-models"
+  display = "flex"
+  align_items = "center"
+  flex_wrap = "wrap"
+  gap = "6px"
+  min_width = "0"
+end
+
+rule ".ex-model-chip"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "5px"
+  padding = "2px 8px 2px 4px"
+  border_radius = "999px"
+  border = "1px solid var(--nx-line)"
+  background = "var(--nx-chip-bg)"
+  font_size = "11.5px"
+  font_weight = "500"
+  color = "var(--nx-ink-body)"
+  white_space = "nowrap"
+  line_height = "1.3"
+  min_height = "24px"
+end
+
+rule ".ex-model-chip.is-text"
+  padding = "2px 9px"
+  font_family = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+  font_size = "11px"
+  color = "color-mix(in srgb, var(--model-hue, var(--nx-accent)) 68%, var(--nx-ink-strong))"
+  border_color = "color-mix(in srgb, var(--model-hue, var(--nx-accent)) 28%, var(--nx-line))"
+end
+
+rule ".ex-model-icon"
+  display = "inline-flex"
+  align_items = "center"
+  justify_content = "center"
+  width = "18px"
+  height = "18px"
+  flex = "0 0 auto"
+  line_height = "0"
+end
+
+rule ".ex-model-icon canvas.gyro-atom-canvas, .ex-model-icon svg.gyro-static-svg"
+  display = "block"
+  width = "18px" important
+  height = "18px" important
+end
+
+rule ".ex-model-svg"
+  display = "block"
+  height = "18px"
+  width = "auto"
+  max_width = "24px"
+  overflow = "visible"
+end
+
+rule ".ex-model-more"
+  font_size = "11px"
+  color = "var(--nx-ink-dim)"
+  padding = "0 3px"
+end
+
+rule ".example-card-links"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "12px"
+  font_size = "12px"
+  flex_shrink = "0"
+end
+
+rule ".example-link-muted"
+  color = "var(--nx-ink-muted)"
+  text_decoration = "none"
+  font_weight = "500"
+end
+
+rule ".example-link-muted:hover"
+  color = "var(--nx-ink-strong)"
+end
+
+rule ".example-link-primary"
+  color = "color-mix(in srgb, var(--nx-accent) 84%, var(--nx-ink-strong))"
+  text_decoration = "none"
+  font_weight = "650"
+end
+
+rule ".example-link-primary:hover"
+  text_decoration = "underline"
+end
+
+rule ".example-card.is-row"
+  display = "grid"
+  grid_template_columns = "minmax(0, 5fr) minmax(0, 5fr) minmax(132px, 1.8fr)"
+  gap = "20px"
+  align_items = "center"
+  padding = "18px 20px"
+end
+
+rule ".example-row-info"
+  display = "flex"
+  flex_direction = "column"
+  gap = "9px"
+  min_width = "0"
+end
+
+rule ".example-row-info .example-card-title"
+  font_size = "17px"
+end
+
+rule ".example-row-dag"
+  min_width = "0"
+end
+
+rule ".example-row-actions"
+  display = "flex"
+  flex_direction = "column"
+  gap = "7px"
+  align_items = "stretch"
+  justify_content = "center"
+  flex_shrink = "0"
+end
+
+rule ".example-row-sublinks"
+  display = "flex"
+  align_items = "center"
+  justify_content = "center"
+  gap = "8px"
+  font_size = "12px"
+  color = "var(--nx-ink-dim)"
+  padding_top = "2px"
+end
+
+rule ".examples-pager"
+  display = "flex"
+  justify_content = "center"
+  padding_top = "8px"
+end
+
+rule ".examples-pager.hidden, .archive-pill-privacy.hidden"
+  display = "none"
+end
+
+rule ".nx-load-more-btn"
+  padding = "0 20px"
+  border_radius = "999px"
+end
+
+rule ".nx-toast"
+  position = "fixed"
+  left = "50%"
+  bottom = "22px"
+  transform = "translate(-50%, 16px)"
+  opacity = "0"
+  pointer_events = "none"
+  padding = "9px 16px"
+  border_radius = "999px"
+  background = "var(--nx-card)"
+  color = "var(--nx-ink-strong)"
+  border = "1px solid color-mix(in srgb, var(--nx-accent) 42%, var(--nx-line-strong))"
+  box_shadow = "0 12px 32px rgba(0, 0, 0, 0.38)"
+  font_size = "12.5px"
+  font_weight = "550"
+  z_index = "200"
+  transition = "opacity 160ms ease, transform 160ms ease"
+end
+
+rule ".nx-toast.is-visible"
+  opacity = "1"
+  transform = "translate(-50%, 0)"
+end
+
+rule ".nx-badge-fari"
+  display = "inline-flex"
+  align_items = "center"
+  padding = "2px 7px"
+  border_radius = "999px"
+  font_size = "10.5px"
+  font_weight = "650"
+  letter_spacing = "0.02em"
+  background = "var(--nx-verified-bg)"
+  border = "1px solid var(--nx-verified-border)"
+  color = "var(--nx-verified-fg)"
+  white_space = "nowrap"
+end
+
+rule ".nx-settings-body .menu-prefs-group.hidden"
+  display = "none"
+end
+
+rule ".nx-pill-kpi-val"
+  color = "var(--nx-ink-strong)"
+  font_weight = "700"
+end
+
+rule ".nx-pill-kpi-lbl"
+  color = "var(--nx-ink-muted)"
+end
+
+rule ".graph-bg-grid .seg-btn[class*=\"bg-tone-\"]::before"
+  content = "\"\""
+  width = "calc(7px * var(--ui-scale, 1))"
+  height = "calc(7px * var(--ui-scale, 1))"
+  border_radius = "999px"
+  flex_shrink = "0"
+end
+
+rule ".graph-bg-grid .seg-btn[class*=\"bg-tone-\"]:not(.bg-tone-off)::before"
+  filter = "brightness(var(--plasma-badge-bright, 1)) saturate(var(--plasma-badge-sat, 1))"
+end
+
+rule ".graph-bg-grid .seg-btn.bg-tone-kr::before"
+  background = "#34d399"
+  box_shadow = "0 0 5px color-mix(in srgb, #34d399 72%, transparent)"
+end
+
+rule ".graph-bg-grid .seg-btn.bg-tone-h::before"
+  background = "#f43f5e"
+  box_shadow = "0 0 5px color-mix(in srgb, #f43f5e 72%, transparent)"
+end
+
+rule ".graph-bg-grid .seg-btn.bg-tone-he::before"
+  background = "#fbbf24"
+  box_shadow = "0 0 5px color-mix(in srgb, #fbbf24 72%, transparent)"
+end
+
+rule ".graph-bg-grid .seg-btn.bg-tone-ne::before"
+  background = "#ff5722"
+  box_shadow = "0 0 5px color-mix(in srgb, #ff5722 72%, transparent)"
+end
+
+rule ".graph-bg-grid .seg-btn.bg-tone-ti::before"
+  background = "#60a5fa"
+  box_shadow = "0 0 5px color-mix(in srgb, #60a5fa 72%, transparent)"
+end
+
+rule ".graph-bg-grid .seg-btn.bg-tone-ar::before"
+  background = "#a855f7"
+  box_shadow = "0 0 5px color-mix(in srgb, #a855f7 72%, transparent)"
+end
+
+rule ".graph-bg-grid .seg-btn.bg-tone-off::before"
+  background = "transparent"
+  border = "1.5px solid var(--ink-muted, var(--nx-ink-muted))"
+end
+
+rule ".graph-bg-grid .seg-btn.bg-tone-span"
+  grid_column = "1 / -1"
+  justify_content = "center"
+end
+
+rule ".graph-tex-grid .seg-btn[class*=\"tex-glyph-\"]::before"
+  display = "inline-flex"
+  align_items = "center"
+  justify_content = "center"
+  width = "calc(18px * var(--ui-scale, 1))"
+  min_width = "calc(18px * var(--ui-scale, 1))"
+  font_family = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+  font_size = "calc(12px * var(--ui-scale, 1))"
+  line_height = "1"
+  color = "var(--plasma-slider-hue, var(--nx-accent))"
+  flex_shrink = "0"
+end
+
+rule ".graph-tex-grid .seg-btn.tex-glyph-strokes::before"
+  content = "\"\u2571\""
+end
+
+rule ".graph-tex-grid .seg-btn.tex-glyph-ascii::before"
+  content = "\"@\""
+end
+
+rule ".graph-tex-grid .seg-btn.tex-glyph-braille::before"
+  content = "\"\u28ff\""
+end
+
+rule ".graph-tex-grid .seg-btn.tex-glyph-hex::before"
+  content = "\"0F\""
+end
+
+rule ".graph-tex-grid .seg-btn.tex-glyph-katakana::before"
+  content = "\"\uff76\""
+end
+
+rule ".graph-tex-grid .seg-btn.tex-glyph-circuit::before"
+  content = "\"\u253c\""
+end
+
+rule ".graph-tex-grid .seg-btn.tex-glyph-halftone::before"
+  content = "\"\u25c9\""
+end
+
+rule ".graph-tex-grid .seg-btn.tex-glyph-blocks::before"
+  content = "\"\u2593\""
+end
+
+rule ".graph-tex-grid .seg-btn.tex-glyph-runes::before"
+  content = "\"\u2726\""
+end
+
+rule ".graph-tex-grid .seg-btn.tex-glyph-topo::before"
+  content = "\"\u224b\""
+end
+
+rule ".nx-layout-btn.nx-layout-cards::before, .nx-layout-btn.nx-layout-rows::before"
+  font_size = "11px"
+  line_height = "1"
+  opacity = "0.85"
+end
+
+rule ".nx-layout-btn.nx-layout-cards::before"
+  content = "\"\u25a6\""
+end
+
+rule ".nx-layout-btn.nx-layout-rows::before"
+  content = "\"\u2630\""
+end
+
+rule ".fari-card-host"
+  display = "contents"
+end
+
+rule ".example-card.is-fari"
+  display = "grid"
+  grid_template_columns = "minmax(0, 1fr) auto"
+  grid_template_areas = "\"top top\" \"prompt prompt\" \"promptfull promptfull\" \"daghead daghead\" \"dag dag\" \"models actions\""
+  grid_template_rows = "auto auto auto auto auto 1fr"
+  row_gap = "10px"
+  column_gap = "12px"
+  align_items = "start"
+end
+
+rule ".example-card.is-fari .nx-fc-top"
+  grid_area = "top"
+  display = "flex"
+  align_items = "flex-start"
+  justify_content = "space-between"
+  gap = "12px"
+  min_width = "0"
+end
+
+rule ".example-card.is-fari .nx-fc-head"
+  display = "flex"
+  flex_direction = "column"
+  gap = "5px"
+  min_width = "0"
+  flex = "1 1 auto"
+end
+
+rule ".example-card.is-fari .example-card-title"
+  display = "block"
+end
+
+rule ".example-card.is-fari .nx-fc-meta"
+  color = "var(--nx-ink-muted)"
+  font_size = "12px"
+  overflow = "hidden"
+  text_overflow = "ellipsis"
+  white_space = "nowrap"
+  min_width = "0"
+end
+
+rule ".example-card.is-fari .nx-fc-prompt"
+  grid_area = "prompt"
+  display = "flex"
+  flex_direction = "column"
+  gap = "4px"
+  min_width = "0"
+end
+
+rule ".example-card.is-fari .example-prompt-quote.is-expanded-hidden"
+  display = "none"
+end
+
+rule ".example-card.is-fari .example-prompt-full"
+  grid_area = "promptfull"
+  margin = "-4px 0 0"
+  font_size = "13px"
+  line_height = "1.56"
+  color = "var(--nx-ink-body)"
+  white_space = "pre-wrap"
+  word_break = "break-word"
+  max_height = "280px"
+  overflow_y = "auto"
+  padding = "10px 12px"
+  border_radius = "10px"
+  background = "var(--nx-inset)"
+  border = "1px solid var(--nx-line-soft)"
+end
+
+rule ".example-card.is-fari .example-prompt-full.hidden"
+  display = "none"
+end
+
+rule ".example-card.is-fari .nx-fc-dag-head"
+  grid_area = "daghead"
+  display = "flex"
+  flex_direction = "column"
+  gap = "6px"
+  background = "var(--nx-inset)"
+  border = "1px solid var(--nx-line-soft)"
+  border_bottom = "0"
+  border_radius = "12px 12px 0 0"
+  padding = "10px 12px 4px"
+  margin_bottom = "-10px"
+  min_width = "0"
+end
+
+rule ".example-card.is-fari .nx-fc-dag-head .example-dag-head"
+  margin_bottom = "0"
+end
+
+rule ".example-card.is-fari .example-dag-inset"
+  grid_area = "dag"
+  border_top = "0"
+  border_radius = "0 0 12px 12px"
+  padding = "4px 12px 10px"
+end
+
+rule "progress.nx-fc-bar"
+  webkit_appearance = "none"
+  appearance = "none"
+  width = "100%"
+  height = "3px"
+  border = "0"
+  border_radius = "999px"
+  overflow = "hidden"
+  background = "var(--nx-bar-track, var(--nx-line-soft))"
+  display = "block"
+end
+
+rule "progress.nx-fc-bar::-webkit-progress-bar"
+  background = "var(--nx-bar-track, var(--nx-line-soft))"
+  border_radius = "999px"
+end
+
+rule "progress.nx-fc-bar::-webkit-progress-value"
+  background = "var(--nx-bar-fill, var(--nx-verified-fg))"
+  border_radius = "999px"
+  transition = "width 180ms ease"
+end
+
+rule "progress.nx-fc-bar::-moz-progress-bar"
+  background = "var(--nx-bar-fill, var(--nx-verified-fg))"
+  border_radius = "999px"
+end
+
+rule ".example-card.is-fari .example-models"
+  grid_area = "models"
+  align_self = "end"
+  padding_top = "2px"
+end
+
+rule ".example-card.is-fari .nx-fc-actions"
+  grid_area = "actions"
+  align_self = "end"
+  padding_top = "2px"
+end
+
+rule ".nx-fc-link-btn"
+  background = "transparent"
+  border = "0"
+  padding = "0"
+  margin = "0"
+  font_family = "inherit"
+  font_size = "12px"
+  cursor = "pointer"
+  line_height = "1.4"
+end
+
+rule ".nx-fc-open-arrow::after"
+  content = "\" \u2197\""
+end
+
+rule ".nx-fc-copy-icon:not(.is-copied)::before"
+  content = "\"\""
+  display = "inline-block"
+  width = "8px"
+  height = "8px"
+  border = "1.4px solid currentColor"
+  border_radius = "1.5px"
+  box_shadow = "-2px -2px 0 -0.5px currentColor"
+  margin_left = "2px"
+  flex_shrink = "0"
+  opacity = "0.85"
+end
+
+rule ".nx-fc-copy-icon.is-copied"
+  color = "var(--nx-verified-fg)"
+  border_color = "var(--nx-verified-border)"
+end
+
+rule ".nx-fc-row-team"
+  align_self = "center"
+  padding_top = "2px"
+end
+
+rule ".example-card.is-fari.is-row"
+  grid_template_columns = "minmax(0, 5fr) minmax(0, 5fr) minmax(136px, 1.8fr)"
+  grid_template_areas = "\"top daghead actions\" \"prompt dag actions\" \"promptfull dag actions\" \"models dag actions\""
+  grid_template_rows = "auto auto auto 1fr"
+  column_gap = "20px"
+  row_gap = "8px"
+  align_items = "start"
+end
+
+rule ".example-card.is-fari.is-row .nx-fc-dag-head"
+  align_self = "end"
+  margin_bottom = "-8px"
+end
+
+rule ".example-card.is-fari.is-row .example-dag-inset"
+  align_self = "stretch"
+  display = "flex"
+  align_items = "center"
+end
+
+rule ".example-card.is-fari.is-row .nx-fc-actions"
+  align_self = "center"
+end
+
+end

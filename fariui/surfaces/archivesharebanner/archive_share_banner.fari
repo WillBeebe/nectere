@@ -1,0 +1,48 @@
+fari 4
+
+record Model
+    visible : Bool
+    hidden : Bool
+    has_eyebrow : Bool
+    eyebrow : Ascii<0, 64>
+    status_label : Utf8<1, 256>
+    message : Utf8<0, 1024>
+    has_message : Bool
+    has_action : Bool
+    action_label : Ascii<1, 64>
+    action_disabled : Bool
+    has_secondary : Bool
+    secondary_label : Ascii<1, 64>
+    secondary_disabled : Bool
+end
+
+choice Intent
+    OpenPrivacyNotice
+    ExitShareMode
+end
+
+export surface archive_share_banner(m: Model) emits Intent profile "surface-v3"
+    landmark(role="region", label="Share preview notice", class=classes("archive-share-banner-host", flag(m.hidden, "hidden")))
+        when m.visible
+            group(class="archive-share-banner", label="Team view preview banner")
+                group(class="archive-share-banner-left", label="Preview details")
+                    when m.has_eyebrow
+                        text(class=classes("archive-pill", "archive-pill-privacy"), value=m.eyebrow)
+                    end
+                    status(live="polite", atomic=true, value=m.status_label, class="archive-share-status")
+                    when m.has_message
+                        text(class="muted-text", value=m.message)
+                    end
+                end
+                group(class="header-actions", label="Preview actions")
+                    when m.has_action
+                        button(class=classes("btn-secondary", "btn-sm"), label=m.action_label, text=m.action_label, disabled=m.action_disabled, activate=OpenPrivacyNotice)
+                    end
+                    when m.has_secondary
+                        button(class=classes("btn-ghost", "btn-sm"), label=m.secondary_label, text=m.secondary_label, disabled=m.secondary_disabled, activate=ExitShareMode)
+                    end
+                end
+            end
+        end
+    end
+end

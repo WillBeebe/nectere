@@ -1,0 +1,79 @@
+fari 4
+
+choice Intent
+    ResetSettings
+    CloseSettings
+    ResetBrightness
+    SetBrightness(val: Range<20,200>)
+end
+
+record Model
+    open : Bool
+    show_classic_scheme : Bool
+    brightness : Range<20,200>
+    brightness_label : Ascii<1,16>
+    brightness_custom : Bool
+    footer_text : Utf8<1,160>
+end
+
+export surface archive_settings_popover(m: Model) emits Intent profile "surface-v3"
+    when m.open
+        landmark(role="region", label="Nectere settings", class=classes("nx-settings-popover", "popover", "menu-popover"))
+            group(class="nx-settings-head", label="Settings header")
+                text(class="nx-settings-title", value="Nectere Settings")
+                group(class="nx-settings-head-actions", label="Settings actions")
+                    button(class="nx-settings-reset", label="Reset settings to defaults", title="Reset settings to defaults", text="Reset", activate=ResetSettings)
+                    button(class="nx-settings-close", label="Close settings", text="\u00d7", activate=CloseSettings)
+                end
+            end
+            group(class="nx-settings-body", label="Appearance controls")
+                group(class="menu-prefs-group", label="Dashboard theme")
+                    text(class="menu-prefs-label", value="Theme")
+                    slot(name="theme_picker", class="fari-control")
+                end
+                when m.show_classic_scheme
+                    group(class="menu-prefs-group", label="Classic color scheme")
+                        text(class="menu-prefs-label", value="Classic scheme")
+                        slot(name="classic_scheme", class="fari-control")
+                    end
+                end
+                group(class="menu-prefs-group", label="Model icons")
+                    text(class="menu-prefs-label", value="Model icons")
+                    slot(name="icon_pack", class="fari-control")
+                end
+                group(class="menu-prefs-group", label="Graph background")
+                    text(class="menu-prefs-label", value="Graph background")
+                    slot(name="bg_theme", class="fari-control")
+                end
+                group(class="menu-prefs-group", label="Graph texture")
+                    text(class="menu-prefs-label", value="Graph texture")
+                    slot(name="bg_texture", class="fari-control")
+                end
+                group(class="menu-prefs-group", label="Elemental brightness")
+                    group(class="menu-prefs-head", label="Brightness readout")
+                        label(for_key="pref-plasma-brightness", text="Brightness", class="menu-prefs-label")
+                        button(class=classes("prefs-slider-value", "tnum", flag(m.brightness_custom, "is-custom")), label="Reset brightness to 100%", title="Reset brightness to 100%", text=m.brightness_label, activate=ResetBrightness)
+                    end
+                    group(class="prefs-slider-wrap", label="Brightness slider")
+                        input(kind="range", label="Elemental brightness", value=m.brightness, min=20, max=200, step=5, input=SetBrightness(value), change=SetBrightness(value), class="prefs-slider")
+                    end
+                end
+                group(class="menu-prefs-group", label="Progress style")
+                    text(class="menu-prefs-label", value="Progress style")
+                    slot(name="style_picker", class="fari-control")
+                end
+                group(class="menu-prefs-group", label="Graph orientation")
+                    text(class="menu-prefs-label", value="Graph orientation")
+                    slot(name="orientation_picker", class="fari-control")
+                end
+                group(class="menu-prefs-group", label="Display scale")
+                    text(class="menu-prefs-label", value="Display scale")
+                    slot(name="scale_picker", class="fari-control")
+                end
+            end
+            group(class="nx-settings-foot", label="Settings sync status")
+                text(value=m.footer_text)
+            end
+        end
+    end
+end

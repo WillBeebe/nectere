@@ -1,0 +1,83 @@
+fari 4
+
+record PrivacyTopic
+    key : Ascii<1, 64>
+    title : Utf8<1, 128>
+    summary : Utf8<1, 1024>
+    highlighted : Bool
+    has_jump : Bool
+    jump_label : Ascii<1, 64>
+end
+
+record Model
+    open : Bool
+    dialog_label : Ascii<1, 128>
+    title : Utf8<1, 128>
+    has_subtitle : Bool
+    subtitle : Utf8<0, 256>
+    close_label : Ascii<1, 64>
+    close_text : Utf8<1, 16>
+    has_reason : Bool
+    reason_title : Utf8<0, 128>
+    reason_body : Utf8<0, 512>
+    topics : Window<PrivacyTopic, 8>
+    has_footer_note : Bool
+    footer_note : Utf8<0, 256>
+    ack_label : Ascii<1, 64>
+end
+
+choice Intent
+    Dismiss
+    SelectTopic(topic_key: Ascii<1, 64>)
+end
+
+export surface archive_privacy_dialog(m: Model) emits Intent profile "surface-v3"
+    dialog(open=m.open, modal=true, label=m.dialog_label, dismiss=Dismiss, class=classes("modal-dialog", "archive-privacy-dialog"))
+        when m.open
+            group(class="archive-privacy-shell", label="Privacy notice content")
+                group(class="archive-privacy-head", label="Privacy notice header")
+                    group(class="archive-privacy-icon", label="Privacy shield")
+                        svg(width=20, height=20, viewBox="0 0 24 24", hidden=true)
+                            svg_path(d="M12 2L4 5v6c0 5.5 3.4 10.6 8 12 4.6-1.4 8-6.5 8-12V5l-8-3z", fill="none", stroke="currentColor", strokeWidth=2)
+                        end
+                    end
+                    group(class="archive-privacy-title-wrap", label="Privacy heading")
+                        heading(level=2, class="archive-privacy-title", value=m.title)
+                        when m.has_subtitle
+                            text(class="archive-privacy-sub", value=m.subtitle)
+                        end
+                    end
+                    button(class=classes("btn-ghost", "btn-icon", "btn-sm"), label=m.close_label, text=m.close_text, activate=Dismiss)
+                end
+
+                when m.has_reason
+                    group(class="archive-privacy-reason", label="Access restriction reason")
+                        heading(level=3, class="archive-privacy-col-title", value=m.reason_title)
+                        text(value=m.reason_body)
+                    end
+                end
+
+                when nonempty(m.topics)
+                    group(class="archive-privacy-grid", label="Privacy notice topics")
+                        each t in m.topics key t.key
+                            group(class=classes("archive-privacy-col", flag(t.highlighted, "active")), label=t.title)
+                                heading(level=3, class="archive-privacy-col-title", value=t.title)
+                                text(class="archive-privacy-col-body", value=t.summary)
+                                when t.has_jump
+                                    button(class=classes("btn-link", "btn-sm"), label=t.jump_label, text=t.jump_label, activate=SelectTopic(t.key))
+                                end
+                            end
+                        end
+                    end
+                end
+
+                group(class="archive-privacy-foot", label="Privacy notice footer")
+                    when m.has_footer_note
+                        text(class="muted-text", value=m.footer_note)
+                    end
+                    button(class=classes("btn-primary", "btn-sm"), label=m.ack_label, text=m.ack_label, activate=Dismiss)
+                end
+            end
+        end
+    end
+end

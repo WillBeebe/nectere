@@ -196,6 +196,11 @@
     "internal/server/themes/links.fari"
   ],
   "style_sources": [
+    "fariui/styles/archive/00_classic_tokens.fari",
+    "fariui/styles/archive/01_overlay_privacy.fari",
+    "fariui/styles/archive/02_explorer.fari",
+    "fariui/styles/archive/03_showcase.fari",
+    "fariui/styles/archive/04_responsive.fari",
     "internal/server/styles/00_tokens.fari",
     "internal/server/styles/01_layout.fari",
     "internal/server/styles/02_glyphs.fari",
@@ -214,9 +219,452 @@
     "internal/server/styles/plan/plan.fari"
   ],
   "shared_stylesheets": [
+    "fariui/archive.css",
     "fariui/showcase-aurora.css"
   ],
+  "esm_modules": [
+    {
+      "name": "archive_artifacts_dialog",
+      "kind": "surface",
+      "source": "fariui/surfaces/archiveartifactsdialog/archive_artifacts_dialog.fari",
+      "module": "fariui/esm/archive_artifacts_dialog.mjs",
+      "dts": "fariui/esm/archive_artifacts_dialog.d.ts",
+      "abi": "fari.html/3",
+      "contract_sha256": "66714d30fcdf40cc7c205e20617f87d6cd30c5dbe67b6bbea8dc61340ccd233a",
+      "source_sha256": "b6897f0e058debbe5c0a940b8c3f0f65b5d09f41b4293a3a3f8a2f6bf0705516"
+    },
+    {
+      "name": "archive_examples_shell",
+      "kind": "surface",
+      "source": "fariui/surfaces/archiveexamplesshell/archive_examples_shell.fari",
+      "module": "fariui/esm/archive_examples_shell.mjs",
+      "dts": "fariui/esm/archive_examples_shell.d.ts",
+      "abi": "fari.html/3",
+      "contract_sha256": "373a94dff5749bc3b170813c59966b67c2aa916b5ddafae98684b3cf8ac141bc",
+      "source_sha256": "654b24779864de39527d62af6d2074231bf91aa9b993670d06b3c11c11415dea"
+    },
+    {
+      "name": "archive_explorer_shell",
+      "kind": "surface",
+      "source": "fariui/surfaces/archiveexplorershell/archive_explorer_shell.fari",
+      "module": "fariui/esm/archive_explorer_shell.mjs",
+      "dts": "fariui/esm/archive_explorer_shell.d.ts",
+      "abi": "fari.html/3",
+      "contract_sha256": "f9546aed9ed783bbee0c8000a06aececd71fbbd5848f6f1789d91e291149f1f1",
+      "source_sha256": "e895a5bca9b0c10ba54f7a28a057ced1887a460c2040a91ca9b157955308e0f1"
+    },
+    {
+      "name": "archive_explorer_table",
+      "kind": "surface",
+      "source": "fariui/surfaces/archiveexplorertable/archive_explorer_table.fari",
+      "module": "fariui/esm/archive_explorer_table.mjs",
+      "dts": "fariui/esm/archive_explorer_table.d.ts",
+      "abi": "fari.html/3",
+      "contract_sha256": "42ba7deecd94625ac25d45dfc0852a439c4b7db181d4cd58fd3fe1b3963b0e20",
+      "source_sha256": "e5970beb3ee386ce320718d6b5672b7e777d65fb839df7262dc57c9223cac98e"
+    },
+    {
+      "name": "archive_filter_bar",
+      "kind": "surface",
+      "source": "fariui/surfaces/archivefilterbar/archive_filter_bar.fari",
+      "module": "fariui/esm/archive_filter_bar.mjs",
+      "dts": "fariui/esm/archive_filter_bar.d.ts",
+      "abi": "fari.html/3",
+      "contract_sha256": "70a5bbddd75ed657d67a6b50a7b04336a76fddd856b4f557743ac6080d482e67",
+      "source_sha256": "4913d3bf7196da9b3b5047c3eeab6ca78f775e714c3bd4aea84a48c89ad1564b"
+    },
+    {
+      "name": "archive_hero",
+      "kind": "surface",
+      "source": "fariui/surfaces/archivehero/archive_hero.fari",
+      "module": "fariui/esm/archive_hero.mjs",
+      "dts": "fariui/esm/archive_hero.d.ts",
+      "abi": "fari.html/3",
+      "contract_sha256": "66d3c2907466c75f844fa9d0ce31b597dfd1d665bfad4704c170cdbe2c7d27ed",
+      "source_sha256": "6ab578b8ecc98b20ac300720d94754e727a55ef97194a2c4801500c455c8287d"
+    },
+    {
+      "name": "archive_privacy_dialog",
+      "kind": "surface",
+      "source": "fariui/surfaces/archiveprivacydialog/archive_privacy_dialog.fari",
+      "module": "fariui/esm/archive_privacy_dialog.mjs",
+      "dts": "fariui/esm/archive_privacy_dialog.d.ts",
+      "abi": "fari.html/3",
+      "contract_sha256": "4cc4b328ce9c5b27525251db515a0959ce3ceca0a0a6d5ac49ff8b53ac17ecae",
+      "source_sha256": "0d72260d4d684cf8e5d08ce6ff6073edd5ff8c74f8d94db7bcd3e91b141491cf"
+    },
+    {
+      "name": "archive_prompt_card",
+      "kind": "surface",
+      "source": "fariui/surfaces/archivepromptcard/archive_prompt_card.fari",
+      "module": "fariui/esm/archive_prompt_card.mjs",
+      "dts": "fariui/esm/archive_prompt_card.d.ts",
+      "abi": "fari.html/3",
+      "contract_sha256": "5248fa7fb82a7b6a421f0c484fed465f27c1068f8945f9818ed9da09c57a4d13",
+      "source_sha256": "084125ed8ffcf80cf0b71ce266e300e7472a93215b7bd6be52a6e026a6786a63"
+    },
+    {
+      "name": "archive_settings_popover",
+      "kind": "surface",
+      "source": "fariui/surfaces/archivesettings/archive_settings_popover.fari",
+      "module": "fariui/esm/archive_settings_popover.mjs",
+      "dts": "fariui/esm/archive_settings_popover.d.ts",
+      "abi": "fari.html/3",
+      "contract_sha256": "982d9805a8cbe52b25ecd2fee2e3023a52f89ab56bd9a6cea75d0e9e06c19990",
+      "source_sha256": "425dc5f5c5cbec69b2957b7fae74f45351ef7c726967f57d25965833ed9349fa"
+    },
+    {
+      "name": "archive_share_banner",
+      "kind": "surface",
+      "source": "fariui/surfaces/archivesharebanner/archive_share_banner.fari",
+      "module": "fariui/esm/archive_share_banner.mjs",
+      "dts": "fariui/esm/archive_share_banner.d.ts",
+      "abi": "fari.html/3",
+      "contract_sha256": "6b28842d0ab2e10256b22409cc64171f1348113a7ad44ba4457ae5de0b7a8d01",
+      "source_sha256": "eb6d90653aecaf2c23a34ab9109c9fba9cf9d21471a0a07d410b8fbc3c6c9cd3"
+    },
+    {
+      "name": "archive_stats_panel",
+      "kind": "surface",
+      "source": "fariui/surfaces/archivestatspanel/archive_stats_panel.fari",
+      "module": "fariui/esm/archive_stats_panel.mjs",
+      "dts": "fariui/esm/archive_stats_panel.d.ts",
+      "abi": "fari.html/3",
+      "contract_sha256": "4331572acbb0bbabc3dbcbb28b2278c2d1f23875a455fa96b0b62c739b019d05",
+      "source_sha256": "ba721dcc9ea47ad0718b90bf410e3d2587dfb341cab14fd90f6d654cb297b12a"
+    },
+    {
+      "name": "archive_toast",
+      "kind": "surface",
+      "source": "fariui/surfaces/archivetoast/archive_toast.fari",
+      "module": "fariui/esm/archive_toast.mjs",
+      "dts": "fariui/esm/archive_toast.d.ts",
+      "abi": "fari.html/3",
+      "contract_sha256": "8322d9a27b4fb7c84de0956c88700807bc0710a30fa45dd9fa7eac429445ed64",
+      "source_sha256": "370a65f133bc583baacc037da848f88a103b559e41bcbd194caf5c519b306aec"
+    },
+    {
+      "name": "archive_toolbar",
+      "kind": "surface",
+      "source": "fariui/surfaces/archivetoolbar/archive_toolbar.fari",
+      "module": "fariui/esm/archive_toolbar.mjs",
+      "dts": "fariui/esm/archive_toolbar.d.ts",
+      "abi": "fari.html/3",
+      "contract_sha256": "3f159edceebf674f253343a7ef2b6145e4b38260674b60e672fba2da86a087ff",
+      "source_sha256": "1a20a6e2f963ab5986e5bfa292a790bfecb765fbbb362b6869c37fc95e930173"
+    },
+    {
+      "name": "archive_topbar",
+      "kind": "surface",
+      "source": "fariui/surfaces/archivetopbar/archive_topbar.fari",
+      "module": "fariui/esm/archive_topbar.mjs",
+      "dts": "fariui/esm/archive_topbar.d.ts",
+      "abi": "fari.html/3",
+      "contract_sha256": "83ddfa51428a2c8a2a0c6f3f69f79af24d255357d8c174284c275f87f51713b9",
+      "source_sha256": "8dade511830350b7ca1956d3319b0716b6a63f8f0404f21955cdda42edab022c"
+    },
+    {
+      "name": "bg_texture",
+      "kind": "surface",
+      "source": "fariui/surfaces/bgtexture/bg_texture.fari",
+      "module": "fariui/esm/bg_texture.mjs",
+      "dts": "fariui/esm/bg_texture.d.ts",
+      "abi": "fari.html/2",
+      "contract_sha256": "3233ebc5f5cb6aa3116bd8559e4700eae32b3612b97de28190e7347818350a82",
+      "source_sha256": "55f2c55aa82012e992c22707e8e9a12c8981c433791835079f18bc0d31983646"
+    },
+    {
+      "name": "bg_theme",
+      "kind": "surface",
+      "source": "fariui/surfaces/bgtheme/bg_theme.fari",
+      "module": "fariui/esm/bg_theme.mjs",
+      "dts": "fariui/esm/bg_theme.d.ts",
+      "abi": "fari.html/2",
+      "contract_sha256": "8bd35e0bf1351aaf0f0080b7406d1a14b69ff0251ffc57d93776ae79516b6577",
+      "source_sha256": "a05f370877678c5807e312431a850f5701452f4b4d6184cd07e72f1b9e2b75a7"
+    },
+    {
+      "name": "classic_scheme",
+      "kind": "surface",
+      "source": "fariui/surfaces/classicscheme/classic_scheme.fari",
+      "module": "fariui/esm/classic_scheme.mjs",
+      "dts": "fariui/esm/classic_scheme.d.ts",
+      "abi": "fari.html/2",
+      "contract_sha256": "6369b52ee1fda8130f67119bb072929325e4d16243cf16364884e52042edf407",
+      "source_sha256": "7ca4cc405f2f2f07f1bc884d6a734816a322a25412068f3ce5522082f832e251"
+    },
+    {
+      "name": "example_card",
+      "kind": "surface",
+      "source": "fariui/surfaces/examplecard/example_card.fari",
+      "module": "fariui/esm/example_card.mjs",
+      "dts": "fariui/esm/example_card.d.ts",
+      "abi": "fari.html/3",
+      "contract_sha256": "a1236073df3d40d2898b944215ecf685ebb4bb9ced385cab405c5ad1b3762796",
+      "source_sha256": "3536dbfcc807812717ce69a5ce3d1fc535a4fdc269391c0da4c8093499e4ffbd"
+    },
+    {
+      "name": "host",
+      "kind": "runtime",
+      "module": "fariui/esm/host.mjs",
+      "dts": "fariui/esm/host.d.ts"
+    },
+    {
+      "name": "icon_pack",
+      "kind": "surface",
+      "source": "fariui/surfaces/iconpack/icon_pack.fari",
+      "module": "fariui/esm/icon_pack.mjs",
+      "dts": "fariui/esm/icon_pack.d.ts",
+      "abi": "fari.html/2",
+      "contract_sha256": "9189c81d4f931c226c9eef6d1c438d2597cfaf0aef09412e693d0a18a719eeec",
+      "source_sha256": "15f23f48904e1a138ed79bbb2719531b16e9605de598b34c5277bad0089fbaab"
+    },
+    {
+      "name": "index",
+      "kind": "barrel",
+      "module": "fariui/esm/index.mjs",
+      "dts": "fariui/esm/index.d.ts"
+    },
+    {
+      "name": "kpi_strip",
+      "kind": "surface",
+      "source": "fariui/surfaces/kpistrip/kpi_strip.fari",
+      "module": "fariui/esm/kpi_strip.mjs",
+      "dts": "fariui/esm/kpi_strip.d.ts",
+      "abi": "fari.html/1",
+      "contract_sha256": "47d47a5b4b98deb62c395380a01055ef041b61ecbb8ae30a8361301fbcc2c9c6",
+      "source_sha256": "e3c3e58b7b658e2312a995feea7b6f2892d5b032e3f9d9946289c0a02c01a380"
+    },
+    {
+      "name": "layout_toggle",
+      "kind": "surface",
+      "source": "fariui/surfaces/layouttoggle/layout_toggle.fari",
+      "module": "fariui/esm/layout_toggle.mjs",
+      "dts": "fariui/esm/layout_toggle.d.ts",
+      "abi": "fari.html/2",
+      "contract_sha256": "979a7836268278c06c9122275360f2df75bf8323f0b57af74640b60532f68351",
+      "source_sha256": "77d5651904945d67b7927116a075e938d558afb41ee5ce3b38f0d47fe00e7f12"
+    },
+    {
+      "name": "orientation_picker",
+      "kind": "surface",
+      "source": "fariui/surfaces/orientationpicker/orientation_picker.fari",
+      "module": "fariui/esm/orientation_picker.mjs",
+      "dts": "fariui/esm/orientation_picker.d.ts",
+      "abi": "fari.html/2",
+      "contract_sha256": "4ae141f6d8e11c0e67396f4b2a2affaff298d87caf34cb209d4ed9c3a078f8bc",
+      "source_sha256": "c254edc07beafd153a2b869e6a7928e5f9f48420d652f7dcb0a200e88dffcc8e"
+    },
+    {
+      "name": "prompt_tabs",
+      "kind": "surface",
+      "source": "fariui/surfaces/prompttabs/prompt_tabs.fari",
+      "module": "fariui/esm/prompt_tabs.mjs",
+      "dts": "fariui/esm/prompt_tabs.d.ts",
+      "abi": "fari.html/2",
+      "contract_sha256": "9860a5931bfaecc4286f9ebc843eefee426654772e6ab96f47d0032901400a6a",
+      "source_sha256": "091920b8aa426675344c16fb34b76638a445ce6048a273670502a7a304f70cee"
+    },
+    {
+      "name": "scale_picker",
+      "kind": "surface",
+      "source": "fariui/surfaces/scalepicker/scale_picker.fari",
+      "module": "fariui/esm/scale_picker.mjs",
+      "dts": "fariui/esm/scale_picker.d.ts",
+      "abi": "fari.html/2",
+      "contract_sha256": "f402d3fdfc7cd5727507d549963a7e562782cae2aeb0f6d67e92584cef73e24f",
+      "source_sha256": "d7ba67727e681c4b2228822801cec6265b530830d0db2ae3686801d3cd5c59a0"
+    },
+    {
+      "name": "showcase_aurora",
+      "kind": "tokens",
+      "source": "fariui/themes/showcase.fari",
+      "module": "fariui/esm/showcase_aurora.mjs",
+      "dts": "fariui/esm/showcase_aurora.d.ts",
+      "source_sha256": "d3e0a76d54d8badebd99c12566281f0120ffe09f5f609fe15a72cc209adcf3a2"
+    },
+    {
+      "name": "sort_bar",
+      "kind": "surface",
+      "source": "fariui/surfaces/sortbar/sort_bar.fari",
+      "module": "fariui/esm/sort_bar.mjs",
+      "dts": "fariui/esm/sort_bar.d.ts",
+      "abi": "fari.html/2",
+      "contract_sha256": "06734ab43ec8ac177aa087d00c7c15257d74d0f89958d5a76f2a1d164c4f885e",
+      "source_sha256": "1d88ffb87acf0654f22ecf0d1ca47de240ec0b4c7e8c38c99e2b42fad8e3133e"
+    },
+    {
+      "name": "style_picker",
+      "kind": "surface",
+      "source": "internal/server/surfaces/stylepicker/style_picker.fari",
+      "module": "fariui/esm/style_picker.mjs",
+      "dts": "fariui/esm/style_picker.d.ts",
+      "abi": "fari.html/2",
+      "contract_sha256": "01fedbf9655586d5426d7e9220fbb8e5ee0a635ffc9428c256c400c8778ccc57",
+      "source_sha256": "06a72c477fd3e0fae9505e67c228acd552ce51e1b0f51c53006c076bd82f0286"
+    },
+    {
+      "name": "theme_picker",
+      "kind": "surface",
+      "source": "internal/server/surfaces/themepicker/theme_picker.fari",
+      "module": "fariui/esm/theme_picker.mjs",
+      "dts": "fariui/esm/theme_picker.d.ts",
+      "abi": "fari.html/2",
+      "contract_sha256": "0243bd7233fec567ee1ad5279ce686f8f63603a5990d04ff798c6e75f0432ee4",
+      "source_sha256": "bb3dd66eaa272e268fa38c3419efa6c36d44e8f614ee5e86914e50d2c83fde28"
+    },
+    {
+      "name": "voice_hud",
+      "kind": "surface",
+      "source": "fariui/surfaces/voicehud/voice_hud.fari",
+      "module": "fariui/esm/voice_hud.mjs",
+      "dts": "fariui/esm/voice_hud.d.ts",
+      "abi": "fari.html/1",
+      "contract_sha256": "2083a4f61cfd52e4ebb72ad3ffb7cce5925401142825f88f947ea62727b05a67",
+      "source_sha256": "f362866ce2d4a8c64a19232660c14bbd96f9544673d4ca9aa296c74ee78e7114"
+    }
+  ],
   "surfaces": [
+    {
+      "name": "archive_artifacts_dialog",
+      "package": "archiveartifactsdialog",
+      "go_dir": "fariui/surfaces/archiveartifactsdialog",
+      "source": "fariui/surfaces/archiveartifactsdialog/archive_artifacts_dialog.fari",
+      "abi": "fari.html/3",
+      "contract_sha256": "66714d30fcdf40cc7c205e20617f87d6cd30c5dbe67b6bbea8dc61340ccd233a",
+      "source_sha256": "b6897f0e058debbe5c0a940b8c3f0f65b5d09f41b4293a3a3f8a2f6bf0705516",
+      "role": "shared_control"
+    },
+    {
+      "name": "archive_examples_shell",
+      "package": "archiveexamplesshell",
+      "go_dir": "fariui/surfaces/archiveexamplesshell",
+      "source": "fariui/surfaces/archiveexamplesshell/archive_examples_shell.fari",
+      "abi": "fari.html/3",
+      "contract_sha256": "373a94dff5749bc3b170813c59966b67c2aa916b5ddafae98684b3cf8ac141bc",
+      "source_sha256": "654b24779864de39527d62af6d2074231bf91aa9b993670d06b3c11c11415dea",
+      "role": "shared_control"
+    },
+    {
+      "name": "archive_explorer_shell",
+      "package": "archiveexplorershell",
+      "go_dir": "fariui/surfaces/archiveexplorershell",
+      "source": "fariui/surfaces/archiveexplorershell/archive_explorer_shell.fari",
+      "abi": "fari.html/3",
+      "contract_sha256": "f9546aed9ed783bbee0c8000a06aececd71fbbd5848f6f1789d91e291149f1f1",
+      "source_sha256": "e895a5bca9b0c10ba54f7a28a057ced1887a460c2040a91ca9b157955308e0f1",
+      "role": "shared_control"
+    },
+    {
+      "name": "archive_explorer_table",
+      "package": "archiveexplorertable",
+      "go_dir": "fariui/surfaces/archiveexplorertable",
+      "source": "fariui/surfaces/archiveexplorertable/archive_explorer_table.fari",
+      "abi": "fari.html/3",
+      "contract_sha256": "42ba7deecd94625ac25d45dfc0852a439c4b7db181d4cd58fd3fe1b3963b0e20",
+      "source_sha256": "e5970beb3ee386ce320718d6b5672b7e777d65fb839df7262dc57c9223cac98e",
+      "role": "shared_control"
+    },
+    {
+      "name": "archive_filter_bar",
+      "package": "archivefilterbar",
+      "go_dir": "fariui/surfaces/archivefilterbar",
+      "source": "fariui/surfaces/archivefilterbar/archive_filter_bar.fari",
+      "abi": "fari.html/3",
+      "contract_sha256": "70a5bbddd75ed657d67a6b50a7b04336a76fddd856b4f557743ac6080d482e67",
+      "source_sha256": "4913d3bf7196da9b3b5047c3eeab6ca78f775e714c3bd4aea84a48c89ad1564b",
+      "role": "shared_control"
+    },
+    {
+      "name": "archive_hero",
+      "package": "archivehero",
+      "go_dir": "fariui/surfaces/archivehero",
+      "source": "fariui/surfaces/archivehero/archive_hero.fari",
+      "abi": "fari.html/3",
+      "contract_sha256": "66d3c2907466c75f844fa9d0ce31b597dfd1d665bfad4704c170cdbe2c7d27ed",
+      "source_sha256": "6ab578b8ecc98b20ac300720d94754e727a55ef97194a2c4801500c455c8287d",
+      "role": "shared_control"
+    },
+    {
+      "name": "archive_privacy_dialog",
+      "package": "archiveprivacydialog",
+      "go_dir": "fariui/surfaces/archiveprivacydialog",
+      "source": "fariui/surfaces/archiveprivacydialog/archive_privacy_dialog.fari",
+      "abi": "fari.html/3",
+      "contract_sha256": "4cc4b328ce9c5b27525251db515a0959ce3ceca0a0a6d5ac49ff8b53ac17ecae",
+      "source_sha256": "0d72260d4d684cf8e5d08ce6ff6073edd5ff8c74f8d94db7bcd3e91b141491cf",
+      "role": "shared_control"
+    },
+    {
+      "name": "archive_prompt_card",
+      "package": "archivepromptcard",
+      "go_dir": "fariui/surfaces/archivepromptcard",
+      "source": "fariui/surfaces/archivepromptcard/archive_prompt_card.fari",
+      "abi": "fari.html/3",
+      "contract_sha256": "5248fa7fb82a7b6a421f0c484fed465f27c1068f8945f9818ed9da09c57a4d13",
+      "source_sha256": "084125ed8ffcf80cf0b71ce266e300e7472a93215b7bd6be52a6e026a6786a63",
+      "role": "shared_control"
+    },
+    {
+      "name": "archive_settings_popover",
+      "package": "archivesettings",
+      "go_dir": "fariui/surfaces/archivesettings",
+      "source": "fariui/surfaces/archivesettings/archive_settings_popover.fari",
+      "abi": "fari.html/3",
+      "contract_sha256": "982d9805a8cbe52b25ecd2fee2e3023a52f89ab56bd9a6cea75d0e9e06c19990",
+      "source_sha256": "425dc5f5c5cbec69b2957b7fae74f45351ef7c726967f57d25965833ed9349fa",
+      "role": "shared_control"
+    },
+    {
+      "name": "archive_share_banner",
+      "package": "archivesharebanner",
+      "go_dir": "fariui/surfaces/archivesharebanner",
+      "source": "fariui/surfaces/archivesharebanner/archive_share_banner.fari",
+      "abi": "fari.html/3",
+      "contract_sha256": "6b28842d0ab2e10256b22409cc64171f1348113a7ad44ba4457ae5de0b7a8d01",
+      "source_sha256": "eb6d90653aecaf2c23a34ab9109c9fba9cf9d21471a0a07d410b8fbc3c6c9cd3",
+      "role": "shared_control"
+    },
+    {
+      "name": "archive_stats_panel",
+      "package": "archivestatspanel",
+      "go_dir": "fariui/surfaces/archivestatspanel",
+      "source": "fariui/surfaces/archivestatspanel/archive_stats_panel.fari",
+      "abi": "fari.html/3",
+      "contract_sha256": "4331572acbb0bbabc3dbcbb28b2278c2d1f23875a455fa96b0b62c739b019d05",
+      "source_sha256": "ba721dcc9ea47ad0718b90bf410e3d2587dfb341cab14fd90f6d654cb297b12a",
+      "role": "shared_control"
+    },
+    {
+      "name": "archive_toast",
+      "package": "archivetoast",
+      "go_dir": "fariui/surfaces/archivetoast",
+      "source": "fariui/surfaces/archivetoast/archive_toast.fari",
+      "abi": "fari.html/3",
+      "contract_sha256": "8322d9a27b4fb7c84de0956c88700807bc0710a30fa45dd9fa7eac429445ed64",
+      "source_sha256": "370a65f133bc583baacc037da848f88a103b559e41bcbd194caf5c519b306aec",
+      "role": "shared_control"
+    },
+    {
+      "name": "archive_toolbar",
+      "package": "archivetoolbar",
+      "go_dir": "fariui/surfaces/archivetoolbar",
+      "source": "fariui/surfaces/archivetoolbar/archive_toolbar.fari",
+      "abi": "fari.html/3",
+      "contract_sha256": "3f159edceebf674f253343a7ef2b6145e4b38260674b60e672fba2da86a087ff",
+      "source_sha256": "1a20a6e2f963ab5986e5bfa292a790bfecb765fbbb362b6869c37fc95e930173",
+      "role": "shared_control"
+    },
+    {
+      "name": "archive_topbar",
+      "package": "archivetopbar",
+      "go_dir": "fariui/surfaces/archivetopbar",
+      "source": "fariui/surfaces/archivetopbar/archive_topbar.fari",
+      "abi": "fari.html/3",
+      "contract_sha256": "83ddfa51428a2c8a2a0c6f3f69f79af24d255357d8c174284c275f87f51713b9",
+      "source_sha256": "8dade511830350b7ca1956d3319b0716b6a63f8f0404f21955cdda42edab022c",
+      "role": "shared_control"
+    },
     {
       "name": "bg_texture",
       "package": "bgtexture",
@@ -252,9 +700,9 @@
       "package": "examplecard",
       "go_dir": "fariui/surfaces/examplecard",
       "source": "fariui/surfaces/examplecard/example_card.fari",
-      "abi": "fari.html/2",
-      "contract_sha256": "eff770271fcafc06783549ee63413c401c7edbe3b284c5ecdfcef3b7d2082b40",
-      "source_sha256": "26c0499b1eccaac49c046a6514031340a39b0e41c3eab5fbd29247059f4889ed",
+      "abi": "fari.html/3",
+      "contract_sha256": "a1236073df3d40d2898b944215ecf685ebb4bb9ced385cab405c5ad1b3762796",
+      "source_sha256": "3536dbfcc807812717ce69a5ce3d1fc535a4fdc269391c0da4c8093499e4ffbd",
       "role": "shared_control"
     },
     {

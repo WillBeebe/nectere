@@ -1,0 +1,74 @@
+fari 4
+
+choice Intent
+    LoadMore
+    RetryLoad
+end
+
+record CardSlot
+    key : Ascii<1,96>
+end
+
+record Model
+    show_share_banner : Bool
+    stats_open : Bool
+    is_rows : Bool
+    show_status : Bool
+    status_message : Utf8<1,256>
+    can_retry : Bool
+    cards_0 : Window<CardSlot,64>
+    cards_1 : Window<CardSlot,64>
+    cards_2 : Window<CardSlot,64>
+    has_more : Bool
+    loading_more : Bool
+    load_more_label : Utf8<1,48>
+    show_privacy_dialog : Bool
+end
+
+export surface archive_examples_shell(m: Model) emits Intent profile "surface-v3"
+    group(class="nx-examples-root", label="Nectere Examples Showcase")
+        when m.show_share_banner
+            slot(name="share_banner", class="fari-control")
+        end
+        slot(name="topbar", class="fari-control")
+        slot(name="hero", class="fari-control")
+        landmark(role="main", label="Prompt to execution library", class=classes("archive-examples-main", "nx-f3-main"))
+            when m.stats_open
+                slot(name="stats_panel", class="fari-control")
+            end
+            slot(name="toolbar", class="fari-control")
+            landmark(role="region", label="Prompt to execution examples", class=classes("examples-grid", flag(m.is_rows, "is-rows")))
+                when m.show_status
+                    group(class="examples-loading", label="Examples status")
+                        status(live="polite", atomic=true, value=m.status_message, class="muted-text")
+                        when m.can_retry
+                            button(class=classes("nx-btn-ghost", "nx-btn-sm"), label="Retry loading examples", text="Retry", activate=RetryLoad)
+                        end
+                    end
+                end
+                each c in m.cards_0 key c.key
+                    slot(name="example_card", param=c.key, class="fari-card-host")
+                end
+                when nonempty(m.cards_1)
+                    each c in m.cards_1 key c.key
+                        slot(name="example_card", param=c.key, class="fari-card-host")
+                    end
+                end
+                when nonempty(m.cards_2)
+                    each c in m.cards_2 key c.key
+                        slot(name="example_card", param=c.key, class="fari-card-host")
+                    end
+                end
+            end
+            when m.has_more
+                group(class="examples-pager", label="Pagination")
+                    button(class=classes("nx-btn-ghost", "nx-load-more-btn"), label=m.load_more_label, text=m.load_more_label, disabled=m.loading_more, activate=LoadMore)
+                end
+            end
+        end
+        slot(name="toast", class="fari-control")
+        when m.show_privacy_dialog
+            slot(name="privacy_dialog", class="fari-control")
+        end
+    end
+end

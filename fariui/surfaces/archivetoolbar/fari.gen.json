@@ -1,0 +1,11 @@
+{
+  "package": "archivetoolbar",
+  "programs": [
+    {
+      "source": "archive_toolbar.fari",
+      "target": "go_html",
+      "abi": "fari.html/3",
+      "output": "archive_toolbar_gen.go"
+    }
+  ]
+}

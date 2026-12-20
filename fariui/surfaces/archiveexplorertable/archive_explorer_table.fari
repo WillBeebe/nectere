@@ -1,0 +1,175 @@
+fari 4
+
+choice SortKey
+    Name
+    Machine
+    Format
+    Status
+    Tasks
+    Updated
+end
+
+choice SortDir
+    None
+    Ascending
+    Descending
+end
+
+record SwarmRouteParams
+    swarm : Ascii<1, 96>
+end
+
+record ExplorerRun
+    key : Ascii<1, 96>
+    title : Utf8<1, 160>
+    open_aria : Utf8<1, 160>
+    has_subtitle : Bool
+    subtitle : Utf8<0, 160>
+    vis_params : SwarmRouteParams
+    machine : Ascii<1, 96>
+    format_label : Ascii<1, 48>
+    status_label : Ascii<1, 48>
+    is_ok : Bool
+    is_info : Bool
+    is_warn : Bool
+    tasks_label : Ascii<1, 48>
+    updated_label : Ascii<1, 64>
+    can_view_artifacts : Bool
+    artifacts_label : Ascii<1, 48>
+    artifacts_aria : Utf8<1, 96>
+    can_view_transcripts : Bool
+    transcripts_label : Ascii<1, 48>
+    transcripts_aria : Utf8<1, 96>
+end
+
+record Model
+    table_label : Ascii<1, 64>
+    loading : Bool
+    loading_label : Utf8<1, 128>
+    has_error : Bool
+    error_message : Utf8<1, 256>
+    retry_label : Ascii<1, 64>
+    empty : Bool
+    empty_label : Utf8<1, 160>
+    can_reset_filters : Bool
+    reset_label : Ascii<1, 64>
+    col_name : Ascii<1, 48>
+    col_machine : Ascii<1, 48>
+    col_format : Ascii<1, 48>
+    col_status : Ascii<1, 48>
+    col_tasks : Ascii<1, 48>
+    col_updated : Ascii<1, 48>
+    col_actions : Ascii<1, 48>
+    sort_name : SortDir
+    sort_machine : SortDir
+    sort_format : SortDir
+    sort_status : SortDir
+    sort_tasks : SortDir
+    sort_updated : SortDir
+    open_btn_label : Ascii<1, 48>
+    runs : Window<ExplorerRun, 24>
+    show_pager : Bool
+    pager_summary : Utf8<1, 96>
+    has_prev : Bool
+    prev_label : Ascii<1, 48>
+    has_next : Bool
+    next_label : Ascii<1, 48>
+end
+
+choice Intent
+    SortBy(column: SortKey)
+    OpenRun(swarm_id: Ascii<1, 96>)
+    OpenRunArtifacts(swarm_id: Ascii<1, 96>)
+    OpenRunTranscripts(swarm_id: Ascii<1, 96>)
+    RetryLoad
+    ResetFilters
+    PrevPage
+    NextPage
+end
+
+export surface archive_explorer_table(m: Model) emits Intent profile "surface-v3"
+    landmark(role="region", label=m.table_label, class="archive-explorer-table-region")
+        when m.loading
+            status(live="polite", atomic=true, value=m.loading_label, class="empty-hint")
+        end
+
+        when m.has_error
+            group(class="archive-privacy-reason", label="Explorer table error")
+                status(live="assertive", atomic=true, value=m.error_message, class="empty-hint")
+                button(class=classes("btn-secondary", "btn-sm"), label=m.retry_label, text=m.retry_label, activate=RetryLoad)
+            end
+        end
+
+        when m.empty
+            group(class="archive-explorer-empty", label="Empty explorer state")
+                text(class="empty-hint", value=m.empty_label)
+                when m.can_reset_filters
+                    button(class=classes("btn-secondary", "btn-sm"), label=m.reset_label, text=m.reset_label, activate=ResetFilters)
+                end
+            end
+        end
+
+        when nonempty(m.runs)
+            group(class="archive-table-wrap", label=m.table_label)
+                table(label=m.table_label, class="archive-table")
+                    thead()
+                        tr()
+                            th(scope="col", text=m.col_name, sort=m.sort_name, activate=SortBy(Name))
+                            th(scope="col", text=m.col_machine, sort=m.sort_machine, activate=SortBy(Machine))
+                            th(scope="col", text=m.col_format, sort=m.sort_format, activate=SortBy(Format))
+                            th(scope="col", text=m.col_status, sort=m.sort_status, activate=SortBy(Status))
+                            th(scope="col", text=m.col_tasks, sort=m.sort_tasks, activate=SortBy(Tasks))
+                            th(scope="col", text=m.col_updated, sort=m.sort_updated, activate=SortBy(Updated))
+                            th(scope="col", text=m.col_actions)
+                        end
+                    end
+                    tbody()
+                        each r in m.runs key r.key
+                            tr()
+                                td()
+                                    link(route="visualizer", params=r.vis_params, text=r.title, label=r.open_aria, title=r.subtitle, activate=OpenRun(r.key), class="btn-link")
+                                    when r.has_subtitle
+                                        text(class=classes("muted-text", "mono"), value=r.subtitle)
+                                    end
+                                end
+                                td(class="mono", text=r.machine)
+                                end
+                                td()
+                                    text(class=classes("archive-pill", "archive-pill-info"), value=r.format_label)
+                                end
+                                td()
+                                    text(class=classes("archive-pill", flag(r.is_ok, "archive-pill-ok"), flag(r.is_info, "archive-pill-info"), flag(r.is_warn, "archive-pill-warn")), value=r.status_label)
+                                end
+                                td(class="tnum", text=r.tasks_label)
+                                end
+                                td(class=classes("tnum", "muted-text"), text=r.updated_label)
+                                end
+                                td(class="header-actions")
+                                    link(route="visualizer", params=r.vis_params, text=m.open_btn_label, label=r.open_aria, activate=OpenRun(r.key), class=classes("btn-secondary", "btn-sm"))
+                                    when r.can_view_artifacts
+                                        button(class=classes("btn-ghost", "btn-sm"), label=r.artifacts_aria, text=r.artifacts_label, activate=OpenRunArtifacts(r.key))
+                                    end
+                                    when r.can_view_transcripts
+                                        button(class=classes("btn-ghost", "btn-sm"), label=r.transcripts_aria, text=r.transcripts_label, activate=OpenRunTranscripts(r.key))
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        when m.show_pager
+            group(class="header-actions", label="Explorer pagination")
+                text(class=classes("muted-text", "tnum"), value=m.pager_summary)
+                when m.has_prev
+                    button(class=classes("btn-secondary", "btn-sm"), label=m.prev_label, text=m.prev_label, activate=PrevPage)
+                end
+                when m.has_next
+                    button(class=classes("btn-secondary", "btn-sm"), label=m.next_label, text=m.next_label, activate=NextPage)
+                end
+            end
+        end
+    end
+end

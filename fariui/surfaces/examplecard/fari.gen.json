@@ -4,7 +4,7 @@
     {
       "source": "example_card.fari",
       "target": "go_html",
-      "abi": "fari.html/2",
+      "abi": "fari.html/3",
       "output": "example_card_gen.go"
     }
   ]

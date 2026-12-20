@@ -5,18 +5,27 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 )
 
 func repoRoot(t *testing.T) string {
 	t.Helper()
-	_, file, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("runtime.Caller failed")
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
 	}
-	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", "..", ".."))
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return filepath.Clean(filepath.Join("..", "..", "..", ".."))
+		}
+		dir = parent
+	}
 }
 
 func TestCheckedInManifestMatchesRepo(t *testing.T) {
@@ -46,16 +55,61 @@ func TestBuildIncludesSharedAndServerSurfaces(t *testing.T) {
 		t.Fatalf("unexpected http_plans: %#v", m.HTTPPlans)
 	}
 	want := []string{
+		"archive_artifacts_dialog", "archive_examples_shell", "archive_explorer_shell",
+		"archive_explorer_table", "archive_filter_bar", "archive_hero",
+		"archive_privacy_dialog", "archive_prompt_card", "archive_settings_popover",
+		"archive_share_banner", "archive_stats_panel", "archive_toast",
+		"archive_toolbar", "archive_topbar",
 		"bg_texture", "bg_theme", "classic_scheme", "example_card",
 		"icon_pack", "kpi_strip", "layout_toggle", "member_filter",
 		"orientation_picker", "prompt_tabs", "scale_picker", "sort_bar",
 		"style_picker", "task_links", "task_steps", "theme_picker",
 	}
-	if !slicesContains(m.SharedStylesheets, "fariui/showcase-aurora.css") {
-		t.Errorf("expected fariui/showcase-aurora.css in shared_stylesheets, got %#v", m.SharedStylesheets)
+	for _, sheet := range []string{"fariui/archive.css", "fariui/showcase-aurora.css"} {
+		if !slicesContains(m.SharedStylesheets, sheet) {
+			t.Errorf("expected %s in shared_stylesheets, got %#v", sheet, m.SharedStylesheets)
+		}
+	}
+	for _, styleSrc := range []string{
+		"fariui/styles/archive/00_classic_tokens.fari",
+		"fariui/styles/archive/01_overlay_privacy.fari",
+		"fariui/styles/archive/02_explorer.fari",
+		"fariui/styles/archive/03_showcase.fari",
+		"fariui/styles/archive/04_responsive.fari",
+	} {
+		if !slicesContains(m.StyleSources, styleSrc) {
+			t.Errorf("expected %s in style_sources, got %#v", styleSrc, m.StyleSources)
+		}
 	}
 	if !slicesContains(m.ThemeSources, "fariui/themes/showcase.fari") {
 		t.Errorf("expected fariui/themes/showcase.fari in theme_sources, got %#v", m.ThemeSources)
+	}
+	esmByName := make(map[string]ESMModuleEntry, len(m.ESMModules))
+	for _, mod := range m.ESMModules {
+		esmByName[mod.Name] = mod
+	}
+	if hostMod, ok := esmByName["host"]; !ok || hostMod.Kind != "runtime" || hostMod.DTS == "" {
+		t.Errorf("expected host runtime ESM entry with DTS, got %+v (ok=%v)", hostMod, ok)
+	}
+	for _, name := range []string{
+		"archive_artifacts_dialog", "archive_examples_shell", "archive_explorer_shell",
+		"archive_explorer_table", "archive_filter_bar", "archive_hero",
+		"archive_privacy_dialog", "archive_prompt_card", "archive_settings_popover",
+		"archive_share_banner", "archive_stats_panel", "archive_toast",
+		"archive_toolbar", "archive_topbar",
+		"bg_texture", "bg_theme", "classic_scheme", "example_card",
+		"icon_pack", "index", "kpi_strip", "layout_toggle",
+		"orientation_picker", "prompt_tabs", "scale_picker", "showcase_aurora", "sort_bar",
+		"style_picker", "theme_picker",
+	} {
+		mod, ok := esmByName[name]
+		if !ok {
+			t.Errorf("missing fariui esm module %q", name)
+			continue
+		}
+		if mod.DTS == "" {
+			t.Errorf("missing .d.ts path for esm module %q", name)
+		}
 	}
 	for _, name := range want {
 		raw, ok := b.Plans[name]
@@ -70,5 +124,25 @@ func TestBuildIncludesSharedAndServerSurfaces(t *testing.T) {
 		if got := hex.EncodeToString(sum[:]); got != b.Contracts[name].ContractSHA256 {
 			t.Errorf("sha256 mismatch for %q: %s != %s", name, got, b.Contracts[name].ContractSHA256)
 		}
+	}
+}
+
+func TestCollectESMModulesSkipsTestsAndMarksHostRuntime(t *testing.T) {
+	dir := t.TempDir()
+	esmDir := filepath.Join(dir, "fariui", "esm")
+	if err := os.MkdirAll(esmDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"host.mjs", "host.d.ts", "host_test.mjs"} {
+		if err := os.WriteFile(filepath.Join(esmDir, name), []byte("export {}\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mods, err := collectESMModules(dir, esmDir, map[string]SurfaceEntry{})
+	if err != nil {
+		t.Fatalf("collectESMModules: %v", err)
+	}
+	if len(mods) != 1 || mods[0].Name != "host" || mods[0].Kind != "runtime" || mods[0].DTS != "fariui/esm/host.d.ts" {
+		t.Fatalf("unexpected modules (expected only host runtime): %#v", mods)
 	}
 }

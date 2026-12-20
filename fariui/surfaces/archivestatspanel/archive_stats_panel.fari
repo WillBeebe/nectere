@@ -1,0 +1,77 @@
+fari 4
+
+record StatCard
+    key : Ascii<1, 48>
+    label : Utf8<1, 96>
+    value : Utf8<1, 64>
+    has_sub : Bool
+    sub : Utf8<1, 128>
+end
+
+record FilterPill
+    key : Ascii<1, 64>
+    filter_value : Ascii<1, 128>
+    label : Utf8<1, 128>
+    aria_label : Utf8<1, 128>
+    selected : Bool
+end
+
+record Model
+    visible : Bool
+    hidden : Bool
+    panel_label : Ascii<1, 64>
+    cards : Window<StatCard, 8>
+    show_machines : Bool
+    machines_heading : Ascii<1, 64>
+    machine_pills : Window<FilterPill, 24>
+    show_formats : Bool
+    formats_heading : Ascii<1, 64>
+    format_pills : Window<FilterPill, 16>
+end
+
+choice Intent
+    ToggleMachineFilter(value: Ascii<1, 128>)
+    ToggleFormatFilter(value: Ascii<1, 128>)
+end
+
+export surface archive_stats_panel(m: Model) emits Intent profile "surface-v3"
+    landmark(role="region", label=m.panel_label, class=classes("archive-stats-panel", flag(m.hidden, "hidden")))
+        when m.visible
+            when nonempty(m.cards)
+                group(class="archive-stats-grid", label="Fleet aggregate totals")
+                    each c in m.cards key c.key
+                        group(class="archive-stat-card", label=c.label)
+                            text(class="archive-stat-label", value=c.label)
+                            text(class=classes("archive-stat-val", "tnum"), value=c.value)
+                            when c.has_sub
+                                text(class=classes("muted-text", "tnum"), value=c.sub)
+                            end
+                        end
+                    end
+                end
+            end
+
+            when m.show_machines
+                group(class="archive-stats-breakdown", label=m.machines_heading)
+                    text(class="archive-stat-label", value=m.machines_heading)
+                    when nonempty(m.machine_pills)
+                        each p in m.machine_pills key p.key
+                            button(class=classes("archive-pill", flag(p.selected, "active")), label=p.aria_label, text=p.label, pressed=p.selected, activate=ToggleMachineFilter(p.filter_value))
+                        end
+                    end
+                end
+            end
+
+            when m.show_formats
+                group(class="archive-stats-breakdown", label=m.formats_heading)
+                    text(class="archive-stat-label", value=m.formats_heading)
+                    when nonempty(m.format_pills)
+                        each f in m.format_pills key f.key
+                            button(class=classes("archive-pill", flag(f.selected, "active")), label=f.aria_label, text=f.label, pressed=f.selected, activate=ToggleFormatFilter(f.filter_value))
+                        end
+                    end
+                end
+            end
+        end
+    end
+end

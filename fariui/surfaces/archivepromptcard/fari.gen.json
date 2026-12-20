@@ -1,0 +1,11 @@
+{
+  "package": "archivepromptcard",
+  "programs": [
+    {
+      "source": "archive_prompt_card.fari",
+      "target": "go_html",
+      "abi": "fari.html/3",
+      "output": "archive_prompt_card_gen.go"
+    }
+  ]
+}

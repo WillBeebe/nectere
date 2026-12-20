@@ -1,0 +1,11 @@
+{
+  "package": "archiveexplorertable",
+  "programs": [
+    {
+      "source": "archive_explorer_table.fari",
+      "target": "go_html",
+      "abi": "fari.html/3",
+      "output": "archive_explorer_table_gen.go"
+    }
+  ]
+}

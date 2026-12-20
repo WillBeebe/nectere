@@ -1,0 +1,34 @@
+fari 4
+export stylesheet archive_classic_tokens
+
+# Explicit Classic Dark / Light theme overrides (Aurora lives in /aurora.css)
+
+rule "html[data-theme=\"classic\"][data-classic-scheme=\"dark\"]"
+  token fb_bg = "#0b0e14"
+  token fb_content = "#11151f"
+  token fb_card = "#121621"
+  token fb_secondary = "#181d2b"
+  token fb_muted = "#222838"
+  token fb_fg = "#e8eaed"
+  token fb_muted_fg = "#94a3b8"
+  token fb_primary = "#4f8cff"
+  token fb_primary_fg = "#ffffff"
+  token fb_border = "rgba(148, 163, 184, 0.16)"
+  color_scheme = "dark"
+end
+
+rule "html[data-theme=\"classic\"][data-classic-scheme=\"light\"]"
+  token fb_bg = "#f6f8fb"
+  token fb_content = "#eef2f7"
+  token fb_card = "#ffffff"
+  token fb_secondary = "#eff3f8"
+  token fb_muted = "#e2e8f0"
+  token fb_fg = "#0f172a"
+  token fb_muted_fg = "#475569"
+  token fb_primary = "#2563eb"
+  token fb_primary_fg = "#ffffff"
+  token fb_border = "rgba(15, 23, 42, 0.12)"
+  color_scheme = "light"
+end
+
+end
