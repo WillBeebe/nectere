@@ -12,8 +12,8 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/telemetry"
 	"github.com/WillBeebe/nexum/v3/nex"
-	"github.com/WillBeebe/portus"
-	"github.com/WillBeebe/testis"
+	"github.com/WillBeebe/nexum/v3/portus"
+	specwitness "github.com/WillBeebe/speculum/witness"
 )
 
 func TestTestisUsage(t *testing.T) {
@@ -45,14 +45,14 @@ func TestTestisUsage(t *testing.T) {
 	ownerID, ownerPub := newIdentity()
 	witnessID, witnessPub := newIdentity()
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	pair := testis.Pair{Schema: "tessera/pair/v1", Owner: ownerPub, Witness: witnessPub}
-	inputs := testis.Inputs{Source: strings.Repeat("a", 64), Recipe: strings.Repeat("b", 64)}
-	request, err := testis.Issue(pair, inputs, ownerID, now)
+	pair := specwitness.Pair{Schema: "tessera/pair/v1", Owner: ownerPub, Witness: witnessPub}
+	inputs := specwitness.Inputs{Source: strings.Repeat("a", 64), Recipe: strings.Repeat("b", 64)}
+	request, err := specwitness.Issue(pair, inputs, ownerID, now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	policy := Policy{Pair: pair, Inputs: inputs, Request: request, OwnerID: ownerPub.ID(), WitnessID: witnessPub.ID()}
-	job, err := testis.Open(pair, inputs, request, now)
+	job, err := specwitness.Open(pair, inputs, request, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,11 +64,11 @@ func TestTestisUsage(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	ownerReply, err := job.Respond(testis.Owner, ownerID, owner, now)
+	ownerReply, err := job.Respond(specwitness.Owner, ownerID, owner, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	witnessReply, err := job.Respond(testis.Witness, witnessID, witness, now)
+	witnessReply, err := job.Respond(specwitness.Witness, witnessID, witness, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestTestisUsage(t *testing.T) {
 		t.Fatalf("stage without witness: %v", err)
 	}
 	checkUsage(1, 3)
-	if _, err := Stage(ctx, staging, policy, &evidence, owner, witness, now.Add(testis.Lifetime), portus.Options{}); err == nil {
+	if _, err := Stage(ctx, staging, policy, &evidence, owner, witness, now.Add(specwitness.Lifetime), portus.Options{}); err == nil {
 		t.Fatal("staged evidence for an expired request")
 	}
 	checkUsage(1, 4)

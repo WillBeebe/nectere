@@ -12,9 +12,7 @@ require (
 	github.com/WillBeebe/nectere-extensions v1.0.1
 	github.com/WillBeebe/nexum/v3 v3.6.0
 	github.com/WillBeebe/pactum v0.0.0-20261213220523-05fb0e462670
-	github.com/WillBeebe/portus v0.0.0-20261214044438-2d7834092dca
 	github.com/WillBeebe/speculum v0.0.0-20261220232531-2d3527fc122b
-	github.com/WillBeebe/testis v0.0.0-20261216065754-a7be5b86d00f
 	github.com/WillBeebe/vestigium v0.0.0-20261214010247-e5575d0e89dd
 	golang.org/x/sys v0.49.0
 	gopkg.in/yaml.v3 v3.0.1

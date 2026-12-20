@@ -11,7 +11,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/reproduction"
 	"github.com/WillBeebe/nexum/v3/nex"
-	"github.com/WillBeebe/testis"
+	specwitness "github.com/WillBeebe/speculum/witness"
 )
 
 func TestCooperationReproduce(t *testing.T) {
@@ -32,9 +32,9 @@ func TestCooperationReproduce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pair := testis.Pair{Schema: "tessera/pair/v1", Owner: ap, Witness: bp}
-	inputs := testis.Inputs{Source: strings.Repeat("a", 64), Recipe: strings.Repeat("b", 64)}
-	req, err := testis.Issue(pair, inputs, a, now)
+	pair := specwitness.Pair{Schema: "tessera/pair/v1", Owner: ap, Witness: bp}
+	inputs := specwitness.Inputs{Source: strings.Repeat("a", 64), Recipe: strings.Repeat("b", 64)}
+	req, err := specwitness.Issue(pair, inputs, a, now)
 	if err != nil {
 		t.Fatal(err)
 	}

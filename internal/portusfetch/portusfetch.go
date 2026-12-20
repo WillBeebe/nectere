@@ -1,5 +1,5 @@
 // Package portusfetch provides bounded, symlink-safe, resumable artifact
-// retrieval backed by github.com/WillBeebe/portus for both compute exchange
+// retrieval backed by github.com/WillBeebe/nexum/v3/portus for both compute exchange
 // and Comlink swarm federation transfers.
 package portusfetch
 
@@ -18,7 +18,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/WillBeebe/portus"
+	"github.com/WillBeebe/nexum/v3/portus"
 	"golang.org/x/sys/unix"
 )
 

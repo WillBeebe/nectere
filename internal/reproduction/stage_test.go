@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nexum/v3/nex"
-	"github.com/WillBeebe/portus"
-	"github.com/WillBeebe/testis"
+	"github.com/WillBeebe/nexum/v3/portus"
+	specwitness "github.com/WillBeebe/speculum/witness"
 )
 
 func TestStageProofResumeAndTamper(t *testing.T) {
@@ -33,14 +33,14 @@ func TestStageProofResumeAndTamper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pair := testis.Pair{Schema: "tessera/pair/v1", Owner: ap, Witness: bp}
-	inputs := testis.Inputs{Source: strings.Repeat("a", 64), Recipe: strings.Repeat("b", 64)}
-	req, err := testis.Issue(pair, inputs, a, now)
+	pair := specwitness.Pair{Schema: "tessera/pair/v1", Owner: ap, Witness: bp}
+	inputs := specwitness.Inputs{Source: strings.Repeat("a", 64), Recipe: strings.Repeat("b", 64)}
+	req, err := specwitness.Issue(pair, inputs, a, now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	p := Policy{Pair: pair, Inputs: inputs, Request: req, OwnerID: ap.ID(), WitnessID: bp.ID()}
-	job, err := testis.Open(pair, inputs, req, now)
+	job, err := specwitness.Open(pair, inputs, req, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,11 +51,11 @@ func TestStageProofResumeAndTamper(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	aReply, err := job.Respond(testis.Owner, a, owner, now)
+	aReply, err := job.Respond(specwitness.Owner, a, owner, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	bReply, err := job.Respond(testis.Witness, b, witness, now)
+	bReply, err := job.Respond(specwitness.Witness, b, witness, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func TestStageProofResumeAndTamper(t *testing.T) {
 	if err := os.WriteFile(witness, []byte("different"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	differentReply, err := job.Respond(testis.Witness, b, witness, now)
+	differentReply, err := job.Respond(specwitness.Witness, b, witness, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestStageProofResumeAndTamper(t *testing.T) {
 	if err != nil || !bytes.Equal(proof, proof2) {
 		t.Fatalf("unstable proof %v", err)
 	}
-	if _, err := Proof(staging, initial.ReproductionSHA256, now.Add(testis.Lifetime)); err == nil {
+	if _, err := Proof(staging, initial.ReproductionSHA256, now.Add(specwitness.Lifetime)); err == nil {
 		t.Fatal("expired proof")
 	}
 	staged := filepath.Join(staging, initial.ReproductionSHA256)

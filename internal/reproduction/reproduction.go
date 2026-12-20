@@ -9,9 +9,9 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/telemetry"
 	"github.com/WillBeebe/nexum/v3/nex"
-	"github.com/WillBeebe/portus"
+	"github.com/WillBeebe/nexum/v3/portus"
 	"github.com/WillBeebe/speculum"
-	"github.com/WillBeebe/testis"
+	specwitness "github.com/WillBeebe/speculum/witness"
 )
 
 // Policy is trusted local configuration. OwnerID and WitnessID are independently
@@ -19,11 +19,11 @@ import (
 // and recipe digests. Request is the signed, single-use challenge to be checked.
 // The policy must remain unchanged for the lifetime of a workflow.
 type Policy struct {
-	Pair      testis.Pair      `json:"pair"`
-	Inputs    testis.Inputs    `json:"inputs"`
-	Request   nex.SignedPacket `json:"request"`
-	OwnerID   string           `json:"owner_id"`
-	WitnessID string           `json:"witness_id"`
+	Pair      specwitness.Pair   `json:"pair"`
+	Inputs    specwitness.Inputs `json:"inputs"`
+	Request   nex.SignedPacket   `json:"request"`
+	OwnerID   string             `json:"owner_id"`
+	WitnessID string             `json:"witness_id"`
 }
 
 // Evidence contains only signed replies, never credentials or paths.
@@ -32,14 +32,14 @@ type Evidence struct {
 	Witness *speculum.AttestationEnvelope `json:"witness,omitempty"`
 }
 
-func open(p Policy, now time.Time) (*testis.Job, error) {
+func open(p Policy, now time.Time) (*specwitness.Job, error) {
 	if err := p.Pair.Validate(); err != nil {
 		return nil, fmt.Errorf("reproduction: invalid pair: %w", err)
 	}
 	if p.OwnerID == "" || p.WitnessID == "" || p.OwnerID != p.Pair.Owner.ID() || p.WitnessID != p.Pair.Witness.ID() {
 		return nil, fmt.Errorf("reproduction: independently retained identity pins do not match pair")
 	}
-	job, err := testis.Open(p.Pair, p.Inputs, p.Request, now)
+	job, err := specwitness.Open(p.Pair, p.Inputs, p.Request, now)
 	if err != nil {
 		return nil, fmt.Errorf("reproduction: invalid request: %w", err)
 	}
@@ -51,7 +51,7 @@ func ValidatePolicy(p Policy, now time.Time) error { _, err := open(p, now); ret
 
 // Verify checks both signed responses and the actual local files. Only an absent
 // witness response yields unavailable; malformed evidence or artifacts are errors.
-func Verify(p Policy, e Evidence, ownerPath, witnessPath string, now time.Time) (testis.Result, error) {
+func Verify(p Policy, e Evidence, ownerPath, witnessPath string, now time.Time) (specwitness.Result, error) {
 	result, err := verify(p, e, ownerPath, witnessPath, now)
 	recordVerification(err == nil && result.Verdict == "reproduced")
 	return result, err
@@ -65,10 +65,10 @@ func recordVerification(ok bool) {
 	telemetry.RecordUsage("testis_error", 1)
 }
 
-func verify(p Policy, e Evidence, ownerPath, witnessPath string, now time.Time) (testis.Result, error) {
+func verify(p Policy, e Evidence, ownerPath, witnessPath string, now time.Time) (specwitness.Result, error) {
 	job, err := open(p, now)
 	if err != nil {
-		return testis.Result{Verdict: "unverifiable"}, err
+		return specwitness.Result{Verdict: "unverifiable"}, err
 	}
 	return job.Compare(e.Owner, e.Witness, ownerPath, witnessPath, now)
 }
@@ -83,7 +83,7 @@ func Deliver(ctx context.Context, p Policy, witness *speculum.AttestationEnvelop
 		recordVerification(false)
 		return portus.Result{}, err
 	}
-	digest, err := job.Verify(testis.Witness, witness, now)
+	digest, err := job.Verify(specwitness.Witness, witness, now)
 	recordVerification(err == nil)
 	if err != nil {
 		return portus.Result{}, fmt.Errorf("reproduction: invalid witness reply: %w", err)

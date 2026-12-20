@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nexum/v3/nex"
-	"github.com/WillBeebe/portus"
-	"github.com/WillBeebe/testis"
+	"github.com/WillBeebe/nexum/v3/portus"
+	specwitness "github.com/WillBeebe/speculum/witness"
 )
 
 func must[T any](t *testing.T, v T, err error) T {
@@ -41,14 +41,14 @@ func TestVerificationAndDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pair := testis.Pair{Schema: "tessera/pair/v1", Owner: ap, Witness: bp}
-	inputs := testis.Inputs{Source: strings.Repeat("a", 64), Recipe: strings.Repeat("b", 64)}
-	request, err := testis.Issue(pair, inputs, a, now)
+	pair := specwitness.Pair{Schema: "tessera/pair/v1", Owner: ap, Witness: bp}
+	inputs := specwitness.Inputs{Source: strings.Repeat("a", 64), Recipe: strings.Repeat("b", 64)}
+	request, err := specwitness.Issue(pair, inputs, a, now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	p := Policy{Pair: pair, Inputs: inputs, Request: request, OwnerID: ap.ID(), WitnessID: bp.ID()}
-	job, err := testis.Open(pair, inputs, request, now)
+	job, err := specwitness.Open(pair, inputs, request, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,11 +62,11 @@ func TestVerificationAndDelivery(t *testing.T) {
 	}
 	write(owner, "identical")
 	write(witness, "identical")
-	ra, err := job.Respond(testis.Owner, a, owner, now)
+	ra, err := job.Respond(specwitness.Owner, a, owner, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rb, err := job.Respond(testis.Witness, b, witness, now)
+	rb, err := job.Respond(specwitness.Witness, b, witness, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,14 +92,14 @@ func TestVerificationAndDelivery(t *testing.T) {
 	if _, err := Verify(p, e, owner, witness, now); err == nil {
 		t.Fatal("accepted altered artifact")
 	}
-	rb, err = job.Respond(testis.Witness, b, witness, now)
+	rb, err = job.Respond(specwitness.Witness, b, witness, now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if r, err := Verify(p, Evidence{Owner: &ra, Witness: &rb}, owner, witness, now); err != nil || r.Verdict != "signed_mismatch" || r.FirstDifference == nil {
 		t.Fatalf("mismatch: %+v %v", r, err)
 	}
-	if err := ValidatePolicy(p, now.Add(testis.Lifetime)); err == nil {
+	if err := ValidatePolicy(p, now.Add(specwitness.Lifetime)); err == nil {
 		t.Fatal("accepted expired request")
 	}
 	if err := ValidatePolicy(p, now.Add(-time.Nanosecond)); err == nil {
@@ -115,7 +115,7 @@ func TestVerificationAndDelivery(t *testing.T) {
 	if err := ValidatePolicy(wrong, now); err == nil {
 		t.Fatal("accepted changed recipe pin")
 	}
-	replay, err := testis.Issue(pair, inputs, a, now)
+	replay, err := specwitness.Issue(pair, inputs, a, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,13 +143,20 @@ func TestVerificationAndDelivery(t *testing.T) {
 	if got, err := os.ReadFile(dest); err != nil || string(got) != "different" {
 		t.Fatalf("delivery: %q %v", got, err)
 	}
-	if _, err := Deliver(context.Background(), p, &rb, src, dest, now, portus.Options{}); !errors.Is(err, os.ErrExist) {
-		t.Fatalf("existing destination: %v", err)
+	if r2, err := Deliver(context.Background(), p, &rb, src, dest, now, portus.Options{}); err != nil || !r2.AlreadyPublished {
+		t.Fatalf("idempotent existing destination: %+v %v", r2, err)
+	}
+	conflictDest := filepath.Join(dir, "existing-conflict")
+	if err := os.WriteFile(conflictDest, []byte("keep-existing"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Deliver(context.Background(), p, &rb, src, conflictDest, now, portus.Options{}); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("conflicting existing destination: %v", err)
 	}
 	if _, err := Deliver(context.Background(), p, &rb, bytes.NewReader([]byte("corrupted")), filepath.Join(dir, "bad"), now, portus.Options{}); !errors.Is(err, portus.ErrIntegrity) {
 		t.Fatalf("corrupt transfer: %v", err)
 	}
-	if _, err := Deliver(context.Background(), p, &rb, src, filepath.Join(dir, "late"), now.Add(testis.Lifetime), portus.Options{}); err == nil {
+	if _, err := Deliver(context.Background(), p, &rb, src, filepath.Join(dir, "late"), now.Add(specwitness.Lifetime), portus.Options{}); err == nil {
 		t.Fatal("accepted expired delivery")
 	}
 	if _, err := Deliver(context.Background(), wrong, &rb, src, filepath.Join(dir, "replay"), now, portus.Options{}); err == nil {

@@ -446,7 +446,7 @@ func runExp(args []string, stdout io.Writer, deps jevDeps) error {
 	case "memoria":
 		return runExpMemoria(rest, stdout)
 	case "memoria-trial":
-		return runMemoriaTrial(rest,stdout)
+		return runMemoriaTrial(rest, stdout)
 	default:
 		fmt.Fprint(stdout, expUsageText)
 		return fmt.Errorf("unknown exp subcommand %q", sub)

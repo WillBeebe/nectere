@@ -10,7 +10,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/compute"
 	"github.com/WillBeebe/nectere/internal/portusfetch"
 	"github.com/WillBeebe/nectere/internal/telemetry"
-	"github.com/WillBeebe/portus"
+	"github.com/WillBeebe/nexum/v3/portus"
 )
 
 type localCallFunc func(ctx context.Context, dir string, cmd Command) (Response, error)

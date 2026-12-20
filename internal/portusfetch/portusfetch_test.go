@@ -15,7 +15,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/WillBeebe/portus"
+	"github.com/WillBeebe/nexum/v3/portus"
 )
 
 func sha256Hex(b []byte) string {

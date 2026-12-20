@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/telemetry"
-	"github.com/WillBeebe/portus"
+	"github.com/WillBeebe/nexum/v3/portus"
 )
 
 func TestPortusReportUsage(t *testing.T) {

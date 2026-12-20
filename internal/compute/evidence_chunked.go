@@ -18,7 +18,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/telemetry"
 	"github.com/WillBeebe/nexum/v3/nex"
-	"github.com/WillBeebe/portus"
+	"github.com/WillBeebe/nexum/v3/portus"
 	"github.com/WillBeebe/speculum"
 	"github.com/WillBeebe/vestigium"
 	"golang.org/x/sys/unix"

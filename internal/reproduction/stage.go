@@ -15,22 +15,22 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/telemetry"
 	"github.com/WillBeebe/nexum/v3/nex"
-	"github.com/WillBeebe/portus"
+	"github.com/WillBeebe/nexum/v3/portus"
 	"github.com/WillBeebe/speculum"
-	"github.com/WillBeebe/testis"
+	specwitness "github.com/WillBeebe/speculum/witness"
 )
 
 var ErrNotReproduced = errors.New("reproduction: verification did not reproduce")
 
 type StageResult struct {
-	ReproductionSHA256 string         `json:"reproduction_sha256"`
-	Result             *testis.Result `json:"result,omitempty"`
+	ReproductionSHA256 string              `json:"reproduction_sha256"`
+	Result             *specwitness.Result `json:"result,omitempty"`
 }
 
 type receipt struct {
-	Policy   Policy        `json:"policy"`
-	Evidence Evidence      `json:"evidence"`
-	Result   testis.Result `json:"result"`
+	Policy   Policy             `json:"policy"`
+	Evidence Evidence           `json:"evidence"`
+	Result   specwitness.Result `json:"result"`
 }
 
 func digestBytes(b []byte) string { sum := sha256.Sum256(b); return hex.EncodeToString(sum[:]) }
@@ -140,6 +140,9 @@ func publish(ctx context.Context, src, dst string, approval speculum.FileDigest,
 		telemetry.RecordUsage("portus_publish_error", 1)
 		return err
 	}
+	if result.AlreadyPublished {
+		return nil
+	}
 	telemetry.RecordUsage("portus_publish_ok", 1)
 	if result.ResumedBytes > 0 {
 		telemetry.RecordUsage("portus_resumed_ok", 1)
@@ -185,7 +188,7 @@ func Stage(ctx context.Context, dir string, p Policy, e *Evidence, ownerPath, wi
 	if err != nil {
 		return out, err
 	}
-	owner, err := job.Verify(testis.Owner, e.Owner, now)
+	owner, err := job.Verify(specwitness.Owner, e.Owner, now)
 	if err != nil {
 		return out, err
 	}
@@ -193,7 +196,7 @@ func Stage(ctx context.Context, dir string, p Policy, e *Evidence, ownerPath, wi
 		return out, err
 	}
 	if e.Witness != nil {
-		witness, err := job.Verify(testis.Witness, e.Witness, now)
+		witness, err := job.Verify(specwitness.Witness, e.Witness, now)
 		if err != nil {
 			return out, err
 		}

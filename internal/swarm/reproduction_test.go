@@ -11,8 +11,8 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/reproduction"
 	"github.com/WillBeebe/nexum/v3/nex"
-	"github.com/WillBeebe/portus"
-	"github.com/WillBeebe/testis"
+	"github.com/WillBeebe/nexum/v3/portus"
+	specwitness "github.com/WillBeebe/speculum/witness"
 	"github.com/WillBeebe/vestigium"
 )
 
@@ -31,9 +31,9 @@ func signedReproduction(t *testing.T) methodFixture {
 	noErr(t, err, "owner public")
 	b, err := witness.Public()
 	noErr(t, err, "witness public")
-	pair := testis.Pair{Schema: "tessera/pair/v1", Owner: a, Witness: b}
-	inputs := testis.Inputs{Source: nex.Hash("source"), Recipe: nex.Hash("recipe")}
-	packet, err := testis.Issue(pair, inputs, owner, now)
+	pair := specwitness.Pair{Schema: "tessera/pair/v1", Owner: a, Witness: b}
+	inputs := specwitness.Inputs{Source: nex.Hash("source"), Recipe: nex.Hash("recipe")}
+	packet, err := specwitness.Issue(pair, inputs, owner, now)
 	noErr(t, err, "issue")
 	p := reproduction.Policy{Pair: pair, Inputs: inputs, OwnerID: a.ID(), WitnessID: b.ID(), Request: packet}
 	staged, err := reproduction.Stage(t.Context(), dir, p, nil, "", "", now, portus.Options{})
@@ -56,15 +56,15 @@ func signedReproduction(t *testing.T) methodFixture {
 	req := ReportWorkRequest{SwarmID: f.id, CallerConvID: worker.ConversationID, TaskName: "build", Content: "verified"}
 	_, err = h.mgr.ReportWork(req)
 	wantErr(t, err)
-	job, err := testis.Open(pair, inputs, packet, now)
+	job, err := specwitness.Open(pair, inputs, packet, now)
 	noErr(t, err, "open")
 	left, right := filepath.Join(dir, "a"), filepath.Join(dir, "b")
 	for _, path := range []string{left, right} {
 		noErr(t, os.WriteFile(path, []byte("release"), 0600), "build")
 	}
-	ra, err := job.Respond(testis.Owner, owner, left, now)
+	ra, err := job.Respond(specwitness.Owner, owner, left, now)
 	noErr(t, err, "owner reply")
-	rb, err := job.Respond(testis.Witness, witness, right, now)
+	rb, err := job.Respond(specwitness.Witness, witness, right, now)
 	noErr(t, err, "witness reply")
 	_, err = reproduction.Stage(t.Context(), dir, p, &reproduction.Evidence{Owner: &ra, Witness: &rb}, left, right, now, portus.Options{})
 	noErr(t, err, "publish")

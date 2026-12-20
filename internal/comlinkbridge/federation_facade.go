@@ -7,7 +7,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nexum/v3/circuit"
 	"github.com/WillBeebe/nexum/v3/nex"
-	"github.com/WillBeebe/portus"
+	"github.com/WillBeebe/nexum/v3/portus"
 	"time"
 )
 

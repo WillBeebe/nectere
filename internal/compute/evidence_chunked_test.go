@@ -15,7 +15,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/WillBeebe/portus"
+	"github.com/WillBeebe/nexum/v3/portus"
 )
 
 func deterministicPayload(size int, seed byte) []byte {
@@ -387,9 +387,16 @@ func TestReadArtifactChunkAndResumablePortusAssembly(t *testing.T) {
 			t.Fatalf("expected multiple bounded chunk reads, got %d", src.reads)
 		}
 
-		// Existing destination must never be overwritten.
-		if _, err := AssembleArtifactWithPortus(context.Background(), src, destPath, ref.SHA256, ref.Size, portus.Options{}); !errors.Is(err, os.ErrExist) {
-			t.Fatalf("overwrite existing dest: got %v, want os.ErrExist", err)
+		// Identical re-publication is idempotent; conflicting existing destination must never be overwritten.
+		if res3, err := AssembleArtifactWithPortus(context.Background(), src, destPath, ref.SHA256, ref.Size, portus.Options{}); err != nil || !res3.AlreadyPublished {
+			t.Fatalf("idempotent existing dest: got %+v err=%v", res3, err)
+		}
+		conflictDest := filepath.Join(t.TempDir(), "existing.tar")
+		if err := os.WriteFile(conflictDest, []byte("keep-existing"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := AssembleArtifactWithPortus(context.Background(), src, conflictDest, ref.SHA256, ref.Size, portus.Options{}); !errors.Is(err, os.ErrExist) {
+			t.Fatalf("overwrite conflicting dest: got %v, want os.ErrExist", err)
 		}
 
 		// Corrupted chunk byte must fail with portus.ErrIntegrity and never publish dest.

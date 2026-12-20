@@ -13,7 +13,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/aggregation"
 	"github.com/WillBeebe/nectere/internal/discovery"
 	"github.com/WillBeebe/nectere/internal/reproduction"
-	"github.com/WillBeebe/portus"
+	"github.com/WillBeebe/nexum/v3/portus"
 )
 
 func runCooperation(cmd string, args []string, out io.Writer) error {

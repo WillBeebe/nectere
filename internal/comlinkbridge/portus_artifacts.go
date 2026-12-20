@@ -26,7 +26,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/portusfetch"
 	"github.com/WillBeebe/nectere/internal/telemetry"
 	"github.com/WillBeebe/nexum/v3/nex"
-	"github.com/WillBeebe/portus"
+	"github.com/WillBeebe/nexum/v3/portus"
 	"golang.org/x/sys/unix"
 )
 
@@ -1239,7 +1239,7 @@ func (f *PeerSessions) pullWorkReportArtifactBytes(
 	}
 	destPath := filepath.Join(recvDir, wantSHA)
 	result, err := f.pullPinnedArtifact(ctx, peerNum, swarmID, taskName, slot, wantSHA, wantSize, destPath, opts)
-	existed := errors.Is(err, os.ErrExist)
+	existed := errors.Is(err, os.ErrExist) || (err == nil && result.AlreadyPublished)
 	if err != nil && !existed {
 		telemetry.RecordUsage("portus_report_error", 1)
 		return nil, err
