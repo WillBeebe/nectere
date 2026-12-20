@@ -877,53 +877,26 @@
       rec = mimeType ? new MediaRecorder(state.micStream, { mimeType }) : new MediaRecorder(state.micStream);
     }
     const chunks = [];
-    let partInFlight = false;
     rec.ondataavailable = e => { if (e.data && e.data.size > 0) chunks.push(e.data); };
     rec.onstop = () => {
       state.recorder = null;
-      if (state.pttPartInterval) {
-        clearInterval(state.pttPartInterval);
-        state.pttPartInterval = 0;
-      }
-      // If Spacebar PTT already committed <end> via instant SpeechRecognition, skip redundant Ada audio upload!
-      if (mode === 'ptt' && state.pttCommittedInstant) {
-        state.pttCommittedInstant = false;
-        return;
-      }
       const blob = new Blob(chunks, { type: rec.mimeType || mimeType || 'audio/webm' });
       uploadAudioBlob(blob, 'end', gen);
     };
     state.recorder = rec;
-    // Slice every 350ms so we can stream periodic Ada <part> shadow previews even while Spacebar is still held!
-    rec.start(350);
-
-    if (mode === 'ptt') {
-      state.pttPartInterval = setInterval(() => {
-        // Only send periodic Ada audio <part> slices when SpeechRecognition hasn't already provided live interim text.
-        if (!state.recording || partInFlight || state.pttGotInterim || chunks.length < 2) return;
-        const snap = new Blob(chunks.slice(), { type: rec.mimeType || mimeType || 'audio/webm' });
-        if (snap.size < 1024) return;
-        partInFlight = true;
-        uploadAudioBlob(snap, 'part', gen).finally(() => { partInFlight = false; });
-      }, 850);
-    }
-
-    state.lastMetrics.status = mode === 'vad' ? 'Ada VAD hearing speech…' : 'Listening (streaming <part> shadow previews)…';
+    rec.start();
+    state.lastMetrics.status = mode === 'vad' ? 'Ada VAD hearing speech…' : 'Recording 16kbps Opus → Ada Whisper…';
     renderHUD();
   }
 
   function finishRecorder() {
-    if (state.pttPartInterval) {
-      clearInterval(state.pttPartInterval);
-      state.pttPartInterval = 0;
-    }
     if (state.recorder && state.recorder.state !== 'inactive') {
       state.recorder.stop();
     }
   }
 
   function startPTTSpeechPreview(gen) {
-    if (!SpeechRec || els.voiceMode.value === 'ada_audio') return;
+    if (!SpeechRec || els.voiceMode.value === 'ada_audio') return false;
     try {
       const rec = new SpeechRec();
       rec.continuous = true;
@@ -942,16 +915,26 @@
         state.pttGotInterim = true;
         showLiveCaption('🎙 "' + combined + '…"');
         const now = performance.now();
-        if (combined !== state.lastInterimSent && now - state.lastInterimAt > 75) {
+        if (combined !== state.lastInterimSent && now - state.lastInterimAt > 65) {
           state.lastInterimSent = combined;
           state.lastInterimAt = now;
           sendVoiceFrame('part', combined, 'speech_rec', gen);
         }
       };
-      rec.onerror = () => {};
+      rec.onerror = e => {
+        if (!state.recording || gen !== state.turnGen) return;
+        if (e.error && e.error !== 'no-speech' && e.error !== 'aborted') {
+          // SpeechRecognition unavailable/blocked -> seamlessly fall back to Ada MediaRecorder!
+          showLiveCaption('🎙 SpeechRec (' + e.error + ') — using Ada Whisper');
+          ensureMic().then(ok => { if (ok && state.recording && !state.recorder) beginRecorder('ptt'); });
+        }
+      };
       state.pttRec = rec;
       rec.start();
-    } catch (_) {}
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   function stopPTTSpeechPreview() {
@@ -963,19 +946,33 @@
 
   async function startPTT() {
     if (state.recording) return;
-    if (!(await ensureMic())) return;
     state.turnGen++;
     const gen = state.turnGen;
     state.recording = true;
     state.pttTranscript = '';
     state.pttGotInterim = false;
-    state.pttCommittedInstant = false;
     state.lastInterimSent = '';
     els.btnPtt.classList.add('recording');
     els.btnPtt.textContent = 'Listening… (Release Space to Commit)';
     showLiveCaption('🎙 Listening… speak to see live shadow elements');
-    // Start BOTH live interim <part> shadow streaming AND 16kbps Opus recorder simultaneously!
-    startPTTSpeechPreview(gen);
+
+    // In Instant mode, run SpeechRecognition cleanly WITHOUT opening a competing MediaRecorder on the same mic!
+    if (SpeechRec && els.voiceMode.value !== 'ada_audio') {
+      const started = startPTTSpeechPreview(gen);
+      if (started) {
+        state.lastMetrics.status = 'Live <part> shadow stream active — hold Space & speak';
+        renderHUD();
+        return;
+      }
+    }
+    // Ada Whisper Audio mode (or browsers without SpeechRecognition):
+    if (!(await ensureMic())) {
+      state.recording = false;
+      els.btnPtt.classList.remove('recording');
+      els.btnPtt.textContent = 'Ada Push-to-Talk (Space)';
+      showLiveCaption('');
+      return;
+    }
     beginRecorder('ptt');
   }
 
@@ -983,20 +980,21 @@
     if (!state.recording) return;
     state.recording = false;
     const transcript = (state.pttTranscript || '').trim();
-    const useInstant = transcript.length > 0 && els.voiceMode.value !== 'ada_audio';
+    const hadRecorder = Boolean(state.recorder);
     state.turnGen++; // Invalidate any late in-flight <part> responses.
     const commitGen = state.turnGen;
     stopPTTSpeechPreview();
     showLiveCaption('');
     els.btnPtt.classList.remove('recording');
     els.btnPtt.textContent = 'Ada Push-to-Talk (Space)';
-    if (useInstant) {
-      state.pttCommittedInstant = true;
+    if (hadRecorder) {
       finishRecorder();
+    } else if (transcript.length > 0) {
       sendVoiceFrame('end', transcript, 'speech_rec', commitGen);
     } else {
-      state.pttCommittedInstant = false;
-      finishRecorder();
+      state.draftEdits = [];
+      state.draftPreview = null;
+      renderGraph('authoritative');
     }
   }
 

@@ -72,6 +72,14 @@ var (
 		"critical": "critical",
 		"max":      "critical",
 	}
+
+	numberWords = map[string]int{
+		"2": 2, "two": 2, "3": 3, "three": 3, "4": 4, "four": 4,
+		"5": 5, "five": 5, "6": 6, "six": 6, "7": 7, "seven": 7,
+		"8": 8, "eight": 8, "9": 9, "nine": 9, "10": 10, "ten": 10,
+		"11": 11, "eleven": 11, "12": 12, "twelve": 12, "15": 15, "fifteen": 15,
+		"20": 20, "twenty": 20,
+	}
 )
 
 // ParseSpokenEdit parses a single spoken command (returns the first op of ParseSpokenEdits).
@@ -111,6 +119,16 @@ func ParseSpokenEdits(transcript string, existingTasks []string) []GraphEdit {
 	known := append([]string(nil), existingTasks...)
 	var out []GraphEdit
 	for _, cl := range clauses {
+		if bulk := parseBulkAddClause(cl, known); len(bulk) > 0 {
+			for i := range bulk {
+				bulk[i].Transcript = strings.TrimSpace(cl)
+				if bulk[i].Task != "" {
+					known = append(known, bulk[i].Task)
+				}
+			}
+			out = append(out, bulk...)
+			continue
+		}
 		ed := parseSingleClause(cl, known)
 		if ed.Op == "noop" {
 			// If a compound utterance has an unrecognized clause, fall back to
@@ -225,6 +243,111 @@ func splitCompoundClauses(raw string) []string {
 		return []string{raw}
 	}
 	return chunks
+}
+
+func parseBulkAddClause(raw string, existingTasks []string) []GraphEdit {
+	clean := normalizeClause(raw)
+	rest, ok := trimAnyPrefix(clean, "add ", "create ", "make ", "insert ", "spawn ", "generate ")
+	if !ok {
+		return nil
+	}
+	words := strings.Fields(rest)
+	if len(words) == 0 {
+		return nil
+	}
+	n, ok := numberWords[words[0]]
+	if !ok {
+		// Parse arbitrary integer 2..25
+		val := 0
+		allDigits := true
+		for _, ch := range words[0] {
+			if ch < '0' || ch > '9' {
+				allDigits = false
+				break
+			}
+			val = val*10 + int(ch-'0')
+		}
+		if !allDigits || val < 2 || val > 25 {
+			return nil
+		}
+		n = val
+	}
+	tail := strings.TrimSpace(strings.Join(words[1:], " "))
+	var deps []string
+	for _, sep := range []string{" depending on ", " depends on ", " after ", " behind ", " following "} {
+		if idx := strings.Index(tail, sep); idx >= 0 {
+			depRaw := strings.TrimSpace(tail[idx+len(sep):])
+			tail = strings.TrimSpace(tail[:idx])
+			for _, d := range splitRawList(depRaw) {
+				if resolved := resolveTaskName(stripLeadingTaskWord(d), existingTasks, false); resolved != "" {
+					deps = append(deps, resolved)
+				}
+			}
+			break
+		}
+	}
+	purpose := strings.TrimSpace(tail)
+	// Strip leading noun ("tasks", "nodes", "steps", "more tasks") and prepositions ("to", "about", "for", "on")
+	topic := tail
+	for _, p := range []string{"more ", "new ", "parallel ", "tasks ", "task ", "nodes ", "node ", "steps ", "step "} {
+		topic = strings.TrimSpace(strings.TrimPrefix(topic, p))
+	}
+	for _, p := range []string{"tasks", "task", "nodes", "node", "steps", "step"} {
+		if topic == p {
+			topic = ""
+		}
+	}
+	for _, p := range []string{"to look up info about ", "to research ", "to ", "about ", "for ", "on ", "called ", "named "} {
+		topic = strings.TrimSpace(strings.TrimPrefix(topic, p))
+	}
+	baseSlug := slugifyTaskName(topic)
+	if baseSlug == "" {
+		baseSlug = "task"
+	}
+	if len(baseSlug) > 36 {
+		baseSlug = baseSlug[:36]
+	}
+	existingSet := map[string]bool{}
+	for _, t := range existingTasks {
+		existingSet[t] = true
+	}
+	out := make([]GraphEdit, 0, n)
+	idxNum := 1
+	for len(out) < n {
+		name := baseSlug + "_" + intToStr(idxNum)
+		idxNum++
+		if existingSet[name] {
+			continue
+		}
+		existingSet[name] = true
+		p := purpose
+		if p == "" {
+			p = "Voice-created task " + name
+		}
+		out = append(out, GraphEdit{
+			Op:      "add_task",
+			Task:    name,
+			After:   deps,
+			Purpose: p,
+			Reason:  "voice bulk add",
+			Source:  "deterministic",
+		})
+	}
+	return out
+}
+
+func intToStr(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var buf [12]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(buf[i:])
 }
 
 func parseSingleClause(raw string, existingTasks []string) GraphEdit {

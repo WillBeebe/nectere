@@ -98,6 +98,15 @@ func TestParseSpokenEditsCompoundBatch(t *testing.T) {
 	if chain[1].Op != "update" || chain[1].Task != "perf_bench" || chain[1].CostTier != "complex" {
 		t.Errorf("chain[1]=%+v", chain[1])
 	}
+
+	// Bulk add N tasks ("add 10 tasks to look up info about birds")
+	bulk := ParseSpokenEdits("add 10 tasks to look up info about birds after spec", tasks)
+	if len(bulk) != 10 {
+		t.Fatalf("bulk got %d ops, want 10", len(bulk))
+	}
+	if bulk[0].Task != "birds_1" || bulk[9].Task != "birds_10" || len(bulk[0].After) != 1 || bulk[0].After[0] != "spec" {
+		t.Errorf("unexpected bulk tasks: first=%+v last=%+v", bulk[0], bulk[9])
+	}
 }
 
 func TestVoiceSessionFariStreaming(t *testing.T) {

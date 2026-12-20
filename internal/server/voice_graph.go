@@ -446,6 +446,7 @@ func (s *Server) processVoiceEdit(
 		pStart := time.Now()
 		resp.Preview = previewVoiceDagBatch(m, snap, frameRes.Edits)
 		previewMs = float64(time.Since(pStart).Microseconds()) / 1000.0
+		log.Printf("[voice-part] swarm=%s source=%s ops=%d transcript=%q preview_ms=%.2f", swarmID, source, len(frameRes.Edits), transcript, previewMs)
 	} else if frameRes.Kind == "end" || frameRes.Kind == "say" {
 		hasActionable := false
 		for _, ed := range frameRes.Edits {

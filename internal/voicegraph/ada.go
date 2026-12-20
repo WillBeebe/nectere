@@ -238,6 +238,7 @@ func (c *AdaClient) ParseGraphEditsWithAda(ctx context.Context, transcript strin
 Rules:
 - Use exact task names from Existing tasks when referring to existing tasks (e.g. "auth test" -> "auth_tests").
 - Emit multiple items in "ops" for compound sentences (in execution order).
+- When the user asks to add N tasks (e.g. "add 10 tasks about birds"), emit N distinct add_task items in "ops" (up to 20), each with a unique snake_case name.
 - For "replace X with Y": op="replace", task="<X>", subtasks=["<snake_case_Y>"]. If Y is vague like "something else", invent a concrete snake_case name (e.g. "security_review").
 - For "insert X between A and B": op="insert_between", task="<snake_case_X>", after=["<A>"], before=["<B>"].
 - For "unlink A from B": op="unlink", task="<B>", after=["<A>"].
@@ -248,7 +249,7 @@ Rules:
 	payload := map[string]any{
 		"model":       c.chatModel,
 		"temperature": 0,
-		"max_tokens":  320,
+		"max_tokens":  1600,
 		"messages": []map[string]string{
 			{"role": "system", "content": sysPrompt},
 			{"role": "user", "content": userMsg},
