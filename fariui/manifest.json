@@ -119,6 +119,7 @@
     "js/00_store_selectors.js",
     "js/01_format.js",
     "js/01_handoffs.js",
+    "js/01_handoffs_policy.fari",
     "js/01_listen.js",
     "js/01_narration.js",
     "js/01_symphony.js",
@@ -162,7 +163,9 @@
     "plan.css",
     "preload.js",
     "shared-worker.js",
-    "styles.css"
+    "styles.css",
+    "voice.html",
+    "voice.js"
   ],
   "control_plans": {
     "member_filter": "member_filter",
@@ -176,6 +179,12 @@
       "surface": "task_steps",
       "abi": "fari.html/2",
       "sha256": "716d01a55990b7c7c4df3114111d21fe55e6c3be72aa45fe8a78c39cbb95a676"
+    },
+    {
+      "url": "/assets/fari/voice-hud.v2.json",
+      "surface": "voice_hud",
+      "abi": "fari.html/1",
+      "sha256": "2083a4f61cfd52e4ebb72ad3ffb7cce5925401142825f88f947ea62727b05a67"
     }
   ],
   "theme_sources": [
@@ -367,6 +376,16 @@
       "contract_sha256": "0243bd7233fec567ee1ad5279ce686f8f63603a5990d04ff798c6e75f0432ee4",
       "source_sha256": "bb3dd66eaa272e268fa38c3419efa6c36d44e8f614ee5e86914e50d2c83fde28",
       "role": "control"
+    },
+    {
+      "name": "voice_hud",
+      "package": "voicehud",
+      "go_dir": "fariui/surfaces/voicehud",
+      "source": "fariui/surfaces/voicehud/voice_hud.fari",
+      "abi": "fari.html/1",
+      "contract_sha256": "2083a4f61cfd52e4ebb72ad3ffb7cce5925401142825f88f947ea62727b05a67",
+      "source_sha256": "f362866ce2d4a8c64a19232660c14bbd96f9544673d4ca9aa296c74ee78e7114",
+      "role": "shared_control"
     }
   ]
 }

@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/WillBeebe/nectere/fariui/surfaces/voicehud"
 	"github.com/WillBeebe/nectere/internal/buildbroker"
 	"github.com/WillBeebe/nectere/internal/codevents"
 	"github.com/WillBeebe/nectere/internal/decisions"
@@ -34,6 +35,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/schema"
 	"github.com/WillBeebe/nectere/internal/server/surfaces/tasksteps"
 	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/internal/voicegraph"
 	"github.com/WillBeebe/nectere/internal/worktree"
 )
 
@@ -246,6 +248,9 @@ type (
 		worktrees          *worktree.Manager
 		ownedWorktrees     *worktree.Manager
 		authorityState     authorityStateTracker
+		voiceMu            sync.Mutex
+		voiceSessions      *voicegraph.SessionHub
+		voiceAda           *voicegraph.AdaClient
 	}
 )
 
@@ -473,8 +478,14 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /assets/fari/task-steps.v2.json", func(w http.ResponseWriter, r *http.Request) {
 		serveCachedStaticAsset(w, r, steps)
 	})
+	voiceHUD := buildStaticAsset([]byte(voicehud.PlanJSON()), "application/json; charset=utf-8")
+	s.mux.HandleFunc("GET /assets/fari/voice-hud.v2.json", func(w http.ResponseWriter, r *http.Request) {
+		serveCachedStaticAsset(w, r, voiceHUD)
+	})
 	for _, st := range [][3]string{
 		{"GET /", "assets/index.html", "text/html; charset=utf-8"},
+		{"GET /voice", "assets/voice.html", "text/html; charset=utf-8"},
+		{"GET /voice.js", "assets/voice.js", "application/javascript; charset=utf-8"},
 		{"GET /app.js", "app.js", "application/javascript; charset=utf-8"},
 		{"GET /app-core.js", "app-core.js", "application/javascript; charset=utf-8"},
 		{"GET /app-fari.js", "app-fari.js", "application/javascript; charset=utf-8"},
@@ -696,6 +707,10 @@ func (s *Server) routes() {
 			}
 			return s.finishTaskSurgeryResponse(m, snap.SwarmID, task, "task_resumed", r), nil
 		})},
+		{"GET /api/voice-demo/config", s.handleVoiceDemoConfig},
+		{"POST /api/voice-demo/seed", s.handleVoiceDemoSeed},
+		{"POST /api/swarms/{id}/voice-frame", s.handleVoiceFrame},
+		{"POST /api/swarms/{id}/voice-audio", s.handleVoiceAudio},
 		{"POST /api/swarms/{id}/archive", swarmPostHandler(s, true, true, "archive_swarm", func(_ context.Context, m *swarm.Manager, snap *swarm.SwarmSnapshot, r *http.Request, req archiveSwarmReq) (any, error) {
 			archived := req.Archived == nil || *req.Archived
 			sum, err := m.SetSwarmArchived(snap.SwarmID, archived)

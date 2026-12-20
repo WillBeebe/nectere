@@ -1,0 +1,39 @@
+fari 4
+
+record Metric
+    key : Ascii<1,32>
+    val : Utf8<1,48>
+    caption : Utf8<1,48>
+    hot : Bool
+end
+
+record Model
+    status : Utf8<1,64>
+    frame_badge : Utf8<1,64>
+    metrics : Window<Metric,8>
+end
+
+choice Intent
+    Noop
+end
+
+component hud_pill(m: Metric)
+    group(class=classes("vh-pill", flag(m.hot, "vh-pill-hot")), label=m.caption)
+        text(class="vh-pill-val", value=m.val)
+        text(class="vh-pill-lbl", value=m.caption)
+    end
+end
+
+export surface voice_hud(m: Model) emits Intent
+    group(class="vh-bar", label="Fari voice graph live telemetry")
+        group(class="vh-status-group", label="Voice session state")
+            text(class="vh-status", value=m.status)
+            text(class="vh-badge", value=m.frame_badge)
+        end
+        group(class="vh-metrics", label="Latency metrics")
+            each item in m.metrics key item.key
+                use hud_pill(item)
+            end
+        end
+    end
+end

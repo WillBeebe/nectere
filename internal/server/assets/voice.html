@@ -1,0 +1,375 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Fari 4 · Live Voice-Graph Surgery (Nectere + Ada)</title>
+  <style>
+    :root {
+      --bg: #080b14;
+      --panel: #0f1526;
+      --panel-2: #141c33;
+      --border: rgba(125, 165, 255, 0.16);
+      --text: #e8eefc;
+      --muted: #8fa3c8;
+      --cyan: #38e8ff;
+      --emerald: #34d399;
+      --amber: #fbbf24;
+      --rose: #fb7185;
+      --violet: #a78bfa;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: Inter, ui-sans-serif, system-ui, -apple-system, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: radial-gradient(1200px 600px at 20% -10%, rgba(56, 232, 255, 0.11), transparent 60%),
+                  radial-gradient(900px 500px at 85% 0%, rgba(167, 139, 250, 0.10), transparent 55%),
+                  var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 20px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(15, 21, 38, 0.82);
+      backdrop-filter: blur(12px);
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .brand-dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: var(--cyan);
+      box-shadow: 0 0 14px var(--cyan);
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+    }
+    .brand span {
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .toolbar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    select, input[type="text"], input[type="password"] {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-size: 13px;
+      font-family: var(--sans);
+      outline: none;
+    }
+    select:focus, input:focus { border-color: var(--cyan); }
+    button {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 12px;
+      font-size: 13px;
+      font-weight: 550;
+      cursor: pointer;
+      transition: transform 60ms ease, border-color 120ms ease, background 120ms ease;
+    }
+    button:hover { border-color: rgba(56, 232, 255, 0.55); }
+    button:active { transform: scale(0.98); }
+    button.primary {
+      background: linear-gradient(135deg, rgba(56, 232, 255, 0.22), rgba(167, 139, 250, 0.22));
+      border-color: rgba(56, 232, 255, 0.55);
+    }
+    button.recording {
+      background: rgba(251, 113, 133, 0.22);
+      border-color: var(--rose);
+      color: #ffd3dc;
+      box-shadow: 0 0 18px rgba(251, 113, 133, 0.35);
+    }
+
+    /* Compiled Fari 4 voicehud surface styling */
+    #fari-hud-host {
+      padding: 10px 20px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(10, 14, 26, 0.72);
+    }
+    .vh-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .vh-status-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .vh-status {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text);
+    }
+    .vh-badge {
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid rgba(56, 232, 255, 0.35);
+      background: rgba(56, 232, 255, 0.1);
+      color: var(--cyan);
+    }
+    .vh-metrics {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .vh-pill {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      font-variant-numeric: tabular-nums;
+    }
+    .vh-pill-hot {
+      border-color: rgba(52, 211, 153, 0.55);
+      background: rgba(52, 211, 153, 0.12);
+    }
+    .vh-pill-val {
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--cyan);
+    }
+    .vh-pill-hot .vh-pill-val { color: var(--emerald); }
+    .vh-pill-lbl {
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    main {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 1fr 360px;
+      min-height: 0;
+    }
+    @media (max-width: 980px) {
+      main { grid-template-columns: 1fr; }
+    }
+    .stage {
+      display: flex;
+      flex-direction: column;
+      min-height: 520px;
+      border-right: 1px solid var(--border);
+    }
+    .graph-wrap {
+      flex: 1;
+      position: relative;
+      overflow: auto;
+      padding: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    #dag-svg {
+      width: 100%;
+      height: 100%;
+      min-height: 400px;
+      display: block;
+    }
+    .voice-dock {
+      padding: 14px 18px;
+      border-top: 1px solid var(--border);
+      background: var(--panel);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .dock-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .meter-wrap {
+      width: 120px;
+      height: 8px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      overflow: hidden;
+    }
+    #mic-meter {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--cyan), var(--emerald));
+      transition: width 40ms linear;
+    }
+    #cmd-input {
+      flex: 1;
+      min-width: 240px;
+      font-family: var(--mono);
+      font-size: 13px;
+    }
+    .hint {
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .hint code {
+      font-family: var(--mono);
+      color: var(--cyan);
+      background: rgba(56, 232, 255, 0.08);
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+    aside {
+      display: flex;
+      flex-direction: column;
+      background: rgba(11, 16, 30, 0.72);
+      min-height: 0;
+    }
+    .aside-head {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      font-size: 12px;
+      font-weight: 650;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    #frame-log {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .log-card {
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      font-size: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .log-card.part { border-color: rgba(56, 232, 255, 0.55); background: rgba(56, 232, 255, 0.06); }
+    .log-card.cancel { border-color: rgba(251, 113, 133, 0.5); background: rgba(251, 113, 133, 0.06); }
+    .log-card.applied { border-color: rgba(52, 211, 153, 0.5); }
+    .log-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--cyan);
+    }
+    .log-text {
+      color: var(--text);
+      font-size: 13px;
+    }
+    .log-meta {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .ghost-pulse {
+      animation: ghostPulse 1.1s ease-in-out infinite;
+    }
+    @keyframes ghostPulse {
+      0%, 100% { opacity: 0.95; }
+      50% { opacity: 0.48; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div class="brand-dot"></div>
+      <div>
+        <h1>Fari 4 · Live Voice-Graph</h1>
+        <span>Path A (Local Mic Daemon) + Path B (Browser Mic) → ada.containerlabs.io → Nectere DAG</span>
+      </div>
+    </div>
+    <div class="toolbar">
+      <select id="swarm-select" title="Active Nectere Swarm"></select>
+      <button id="btn-seed" class="primary">+ Seed 5-Node Demo</button>
+      <input id="ada-model" type="text" value="whisper-1" style="width:125px" title="Ada audio model" />
+      <input id="ada-key" type="password" placeholder="Ada key (optional if server env set)" style="width:220px" />
+    </div>
+  </header>
+
+  <!-- Compiled Fari 4 surface (fariui/surfaces/voicehud) mounts here -->
+  <section id="fari-hud-host"></section>
+
+  <main>
+    <section class="stage">
+      <div class="graph-wrap">
+        <svg id="dag-svg" viewBox="0 0 960 440" preserveAspectRatio="xMidYMid meet"></svg>
+      </div>
+      <div class="voice-dock">
+        <div class="dock-row">
+          <button id="btn-ptt" class="primary">Hold to Speak (Space)</button>
+          <button id="btn-vad">Hands-Free VAD: Off</button>
+          <div class="meter-wrap" title="Mic energy"><div id="mic-meter"></div></div>
+          <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px;">
+            <input id="chk-chime" type="checkbox" checked /> Fari D Dorian chime
+          </label>
+        </div>
+        <div class="dock-row">
+          <input id="cmd-input" type="text" placeholder="Type to stream <part> ghost preview · Enter to commit <end> · Esc to <cancel>" />
+          <button id="btn-send">Commit &lt;end&gt;</button>
+          <button id="btn-cancel">Cancel &lt;cancel&gt;</button>
+        </div>
+        <div class="hint">
+          Try saying:
+          <code>hold auth tests</code> ·
+          <code>resume auth tests</code> ·
+          <code>skip ui build</code> ·
+          <code>add security audit after api build</code> ·
+          <code>split auth tests into unit and integration</code> ·
+          <code>wait scratch that</code>
+        </div>
+      </div>
+    </section>
+
+    <aside>
+      <div class="aside-head">
+        <span>Verified fari/stream/v1 Frames</span>
+        <span id="sse-state">SSE: connecting</span>
+      </div>
+      <div id="frame-log"></div>
+    </aside>
+  </main>
+
+  <script src="/app-fari.js"></script>
+  <script src="/voice.js"></script>
+</body>
+</html>
