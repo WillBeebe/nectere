@@ -55,6 +55,7 @@ var (
 		"link": true, "connect": true, "wire": true, "rewire": true,
 		"unlink": true, "disconnect": true, "detach": true,
 		"split": true, "replace": true, "swap": true, "change": true, "rename": true,
+		"rewrite": true, "rebuild": true, "refactor": true, "migrate": true,
 		"set": true, "make": true, "update": true, "mark": true, "require": true,
 	}
 
@@ -320,30 +321,35 @@ func parseSingleClause(raw string, existingTasks []string) GraphEdit {
 		}
 	}
 
-	// 4. Replace / Swap / Rename: "replace <old> with <new>" (plus partial "replace <old> [with]")
-	if rest, ok := trimAnyPrefix(clean, "replace ", "swap ", "rename "); ok {
-		for _, sep := range []string{" with ", " for ", " to ", " into "} {
+	// 4. Replace / Swap / Rename / Rewrite / Rebuild / Migrate:
+	//    "replace <old> with <new>" | "rewrite the ui using ember" | "migrate api to go"
+	if rest, ok := trimAnyPrefix(clean, "replace ", "swap ", "rename ", "rewrite ", "rebuild ", "refactor ", "migrate "); ok {
+		isRewriteVerb := strings.HasPrefix(clean, "rewrite ") || strings.HasPrefix(clean, "rebuild ") || strings.HasPrefix(clean, "refactor ") || strings.HasPrefix(clean, "migrate ")
+		for _, sep := range []string{" using ", " with ", " for ", " in ", " to ", " into "} {
 			if idx := strings.Index(rest, sep); idx > 0 {
 				oldRaw := stripLeadingTaskWord(strings.TrimSpace(rest[:idx]))
 				newRaw := stripLeadingTaskWord(strings.TrimSpace(rest[idx+len(sep):]))
 				target := resolveTaskName(oldRaw, existingTasks, false)
-				newName := slugifyTaskName(newRaw)
-				if target != "" && newName != "" {
+				newSlug := slugifyTaskName(newRaw)
+				if target != "" && newSlug != "" {
+					newName := newSlug
 					if newName == "something_else" || newName == "something" || newName == "another_task" {
 						newName = target + "_v2"
+					} else if isRewriteVerb && !strings.Contains(newName, target) {
+						newName = target + "_" + newName
 					}
 					out.Op = "replace"
 					out.Task = target
 					out.Subtasks = []string{newName}
-					out.Purpose = "Replacement for " + target + ": " + strings.ReplaceAll(newName, "_", " ")
+					out.Purpose = "Rewrite " + target + " using " + strings.ReplaceAll(newSlug, "_", " ")
 					out.Reason = "voice replace"
 					return out
 				}
 			}
 		}
-		// Partial mid-sentence preview: "replace auth tests" / "replace auth tests with"
+		// Partial mid-sentence preview: "replace auth tests" / "rewrite the ui using"
 		trimmed := rest
-		for _, suf := range []string{" with", " for", " to", " into"} {
+		for _, suf := range []string{" using", " with", " for", " in", " to", " into"} {
 			trimmed = strings.TrimSpace(strings.TrimSuffix(trimmed, suf))
 		}
 		if target := resolveTaskName(stripLeadingTaskWord(trimmed), existingTasks, false); target != "" && containsExact(existingTasks, target) {

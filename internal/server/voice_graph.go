@@ -579,7 +579,13 @@ func previewVoiceDagBatch(m *swarm.Manager, snap *swarm.SwarmSnapshot, edits []v
 		case "split":
 			prev, err = m.PreviewSplitTask(buildSplitReq(snap, edit, false))
 		case "replace":
-			prev, err = m.PreviewSplitTask(buildSplitReq(snap, edit, true))
+			if rec := snap.Tasks[edit.Task]; rec != nil && isTerminalTaskStatus(rec.Status) {
+				if len(edit.Subtasks) > 0 {
+					affectSet[edit.Subtasks[0]] = true
+				}
+			} else {
+				prev, err = m.PreviewSplitTask(buildSplitReq(snap, edit, true))
+			}
 		case "update":
 			prev, err = m.PreviewUpdateTask(buildUpdateReq(snap, edit))
 		case "pause_swarm":
@@ -823,6 +829,10 @@ func buildUpdateReq(snap *swarm.SwarmSnapshot, edit voicegraph.GraphEdit) swarm.
 	return req
 }
 
+func isTerminalTaskStatus(st string) bool {
+	return st == swarm.TaskStatusCancelled || st == swarm.TaskStatusSkipped || st == swarm.TaskStatusSuperseded || st == swarm.TaskStatusAccepted
+}
+
 func applyVoiceDagEdit(m *swarm.Manager, snap *swarm.SwarmSnapshot, edit voicegraph.GraphEdit) (string, error) {
 	coord := snap.CoordinatorConvID
 	reason := edit.Reason
@@ -943,6 +953,24 @@ func applyVoiceDagEdit(m *swarm.Manager, snap *swarm.SwarmSnapshot, edit voicegr
 	case "replace":
 		if len(edit.Subtasks) < 1 || strings.TrimSpace(edit.Subtasks[0]) == "" {
 			return "", fmt.Errorf("replace requires a replacement task name")
+		}
+		// If the target task is already terminal (cancelled/skipped/superseded),
+		// SplitTask rejects it — gracefully create the replacement inheriting upstream deps!
+		if rec := snap.Tasks[edit.Task]; rec != nil && isTerminalTaskStatus(rec.Status) {
+			newName := edit.Subtasks[0]
+			purpose := edit.Purpose
+			if purpose == "" {
+				purpose = "Replacement for " + edit.Task + ": " + newName
+			}
+			_, err := m.CreateTask(swarm.CreateTaskRequest{
+				SwarmID:      snap.SwarmID,
+				CallerConvID: coord,
+				Name:         newName,
+				Purpose:      purpose,
+				CostTier:     edit.CostTier,
+				DependsOn:    rec.PendingDeps,
+			})
+			return "task_replaced", err
 		}
 		_, err := m.SplitTask(buildSplitReq(snap, edit, true))
 		return "task_replaced", err

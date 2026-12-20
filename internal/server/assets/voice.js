@@ -235,6 +235,10 @@
         }
         els.previewBanner.textContent = bits.length ? ('Preview* dry-run: ' + bits.join(' · ')) : 'Provisional <part> ready — commit to apply';
       }
+    } else if (state.lastError) {
+      els.previewBanner.style.display = 'block';
+      els.previewBanner.className = 'err';
+      els.previewBanner.textContent = '⚠ ' + state.lastError;
     } else {
       els.previewBanner.style.display = 'none';
     }
@@ -554,12 +558,14 @@
     const edits = Array.isArray(f.edits) && f.edits.length ? f.edits : (f.edit ? [f.edit] : []);
 
     if (f.kind === 'part') {
+      state.lastError = '';
       state.draftEdits = edits;
       state.draftPreview = ev.preview || null;
       state.lastMetrics.badge = `fari <part> #${f.seq} · ${edits.length} op${edits.length === 1 ? '' : 's'}`;
       state.lastMetrics.status = 'Provisional: ' + (ev.transcript || (edits[0] && edits[0].op) || '...');
       renderGraph('provisional');
     } else if (f.kind === 'cancel') {
+      state.lastError = '';
       state.draftEdits = [];
       state.draftPreview = null;
       state.lastMetrics.badge = `fari <cancel> #${f.seq}`;
@@ -567,6 +573,7 @@
       renderGraph('authoritative');
       playFariChime('cancel');
     } else {
+      state.lastError = ev.error || '';
       state.draftEdits = [];
       state.draftPreview = null;
       state.lastMetrics.badge = `fari <${f.kind || 'say'}> #${f.seq} · ${(f.root || '').slice(0, 8)}`;
@@ -591,18 +598,30 @@
     renderHUD();
 
     const opsSummary = edits.map(e => e.op + (e.task ? ':' + e.task : '')).join(', ');
-    const card = document.createElement('div');
-    card.className = 'log-card ' + (f.kind === 'part' ? 'part' : f.kind === 'cancel' ? 'cancel' : ev.applied ? 'applied' : '');
-    card.innerHTML = `
+    const cardHtml = `
       <div class="log-top">
         <span>&lt;${f.kind || 'say'}&gt; #${f.seq || 0} · ${escapeHtml(ev.source || '')}</span>
         <span>${(t.total_server_ms || 0).toFixed(1)} ms</span>
       </div>
       <div class="log-text">${escapeHtml(ev.transcript || '(empty)')}</div>
-      <div class="log-meta">ops=[${escapeHtml(opsSummary)}] · verify=${(t.fari_verify_ms || 0).toFixed(2)}ms · dag=${(t.dag_mutate_ms || 0).toFixed(2)}ms · root=${escapeHtml((f.root || '').slice(0, 10))}</div>
+      <div class="log-meta">ops=[${escapeHtml(opsSummary)}] · verify=${(t.fari_verify_ms || 0).toFixed(2)}ms · dag=${(t.dag_mutate_ms || 0).toFixed(2)}ms · root=${escapeHtml((f.root || '').slice(0, 10))}${ev.error ? ' · err=' + escapeHtml(ev.error) : ''}</div>
     `;
-    els.frameLog.prepend(card);
-    while (els.frameLog.children.length > 40) els.frameLog.lastChild.remove();
+    // Update the top <part> card in place while streaming so rapid interim updates never spam the log.
+    const topCard = els.frameLog.firstElementChild;
+    if (f.kind === 'part' && topCard && topCard.classList.contains('part')) {
+      topCard.innerHTML = cardHtml;
+    } else {
+      const card = document.createElement('div');
+      card.className = 'log-card ' + (f.kind === 'part' ? 'part' : f.kind === 'cancel' ? 'cancel' : ev.applied ? 'applied' : '');
+      card.innerHTML = cardHtml;
+      els.frameLog.prepend(card);
+      while (els.frameLog.children.length > 30) els.frameLog.lastChild.remove();
+    }
+    if (ev.error) {
+      els.previewBanner.style.display = 'block';
+      els.previewBanner.className = 'err';
+      els.previewBanner.textContent = '⚠ ' + ev.error;
+    }
   }
 
   function escapeHtml(s) {
