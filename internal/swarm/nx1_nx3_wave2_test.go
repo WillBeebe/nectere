@@ -11,62 +11,26 @@ import (
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
-func buildTestV2ProtocolSpec(t *testing.T, coordPub, workerPub, witnessPub nex.Public, nonce, purpose string) nex.ProtocolSpec {
+func buildTestV3ProtocolSpec(t *testing.T, coordPub, workerPub, witnessPub nex.Public, nonce, purpose string) nex.ProtocolSpecV3 {
 	t.Helper()
-	scope := "swarm/successor/" + sanitizeName(nonce)
-	return nex.ProtocolSpec{
-		Version:           nex.ProtocolVersionV2,
-		Nonce:             sanitizeName(nonce),
-		Purpose:           purpose,
-		IntendedOutcome:   purpose,
-		Scope:             scope,
-		SpecificationHash: nex.Hash("spec:" + nonce),
-		AcceptanceHash:    nex.Hash("accept:" + nonce),
-		FailurePolicyHash: nex.Hash("fail:" + nonce),
-		Initiator:         coordPub.ID(),
-		Participants:      []nex.Public{coordPub, workerPub, witnessPub},
-		Roles: []nex.RoleGrant{
+	return nex.ProtocolSpecV3{
+		Version:      nex.ProtocolVersionV3,
+		ProtocolID:   nex.Hash("v3-proto:" + sanitizeName(nonce)),
+		Nonce:        sanitizeName(nonce),
+		Purpose:      purpose,
+		Participants: []nex.Public{coordPub, workerPub, witnessPub},
+		Stages: []nex.StageSpec{
 			{
-				ID:                 "owner",
-				Actor:              coordPub.ID(),
-				Label:              "owner",
-				Scope:              scope,
-				Permissions:        []nex.ProtocolPermission{nex.PermitCommit, nex.PermitDecide, nex.PermitReturn},
-				ExpiresAtHeight:    200,
-				LimitsHash:         nex.Hash(scope + ":owner"),
-				EvidenceObligation: nex.Hash("accept:" + nonce),
+				ID:               "work",
+				Name:             purpose,
+				Kind:             nex.StageKindWork,
+				Entry:            true,
+				Terminal:         true,
+				Quorum:           &nex.WitnessQuorum{RequiredM: 1, TotalN: 1},
+				AllowedWorkers:   []string{workerPub.ID()},
+				AllowedWitnesses: []string{witnessPub.ID()},
+				AllowedDeciders:  []string{coordPub.ID()},
 			},
-			{
-				ID:                 "worker",
-				Actor:              workerPub.ID(),
-				Label:              "worker",
-				Scope:              scope,
-				Permissions:        []nex.ProtocolPermission{nex.PermitWork, nex.PermitReturn},
-				ExpiresAtHeight:    200,
-				LimitsHash:         nex.Hash(scope + ":worker"),
-				EvidenceObligation: nex.Hash("accept:" + nonce),
-			},
-			{
-				ID:                 "witness-v1",
-				Actor:              witnessPub.ID(),
-				Label:              "witness",
-				Scope:              scope,
-				Permissions:        []nex.ProtocolPermission{nex.PermitReview},
-				ExpiresAtHeight:    200,
-				LimitsHash:         nex.Hash(scope + ":witness"),
-				EvidenceObligation: nex.Hash("accept:" + nonce),
-			},
-		},
-		WorkByHeight:      100,
-		ReturnByHeight:    200,
-		RequiredWitnesses: []string{witnessPub.ID()},
-		DissentPolicy:     "block",
-		MaxEvents:         32,
-		Return: nex.ReturnRequirements{
-			SuccessArtifacts:   []string{"output"},
-			FailureArtifacts:   []string{"partial"},
-			AllowedDisposition: []string{"continue", "retry", "renegotiate", "refuse"},
-			AllowSuccessors:    true,
 		},
 	}
 }
@@ -213,10 +177,10 @@ func TestAccordActuation_BindingTaskSpec_AndTamperReject(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquireSwarmStores: %v", err)
 	}
-	bundle, err := stores.Accords.Export(decided.AccordID)
+	bundle, err := stores.Accords.ExportBundle(decided.AccordID)
 	releaseStores()
 	if err != nil {
-		t.Fatalf("Export bundle: %v", err)
+		t.Fatalf("ExportBundle: %v", err)
 	}
 
 	// 1) Wrong expectedHead -> fails closed.
@@ -230,12 +194,14 @@ func TestAccordActuation_BindingTaskSpec_AndTamperReject(t *testing.T) {
 
 	// 2) Tampered bundle option purpose -> fails closed.
 	tampered := bundle
-	tampered.Spec.Purpose = "TAMPERED PURPOSE"
+	cpPub := *tampered.Public
+	cpPub.Spec.Purpose = "TAMPERED PURPOSE"
+	tampered.Public = &cpPub
 	if _, _, err := VerifyAndAuthorizeAccordBinding(tampered, decided.AccordID, decided.Head, AccordActuationOptions{}); err == nil {
-		t.Fatal("expected VerifyAndAuthorizeAccordBinding to reject tampered AccordBundle Spec")
+		t.Fatal("expected VerifyAndAuthorizeAccordBinding to reject tampered V3AccordExportBundle Spec")
 	}
 	if _, err := mgr.ActuateAccordBinding(sid, coordConv, "g-actuate-task", tampered, decided.Head, nil); err == nil {
-		t.Fatal("expected ActuateAccordBinding to fail closed on tampered AccordBundle")
+		t.Fatal("expected ActuateAccordBinding to fail closed on tampered V3AccordExportBundle")
 	}
 }
 
@@ -252,15 +218,15 @@ func TestAccordActuation_BindingProtocolSpec_AndDisposition(t *testing.T) {
 	v1Pub, _, _ := ls.vault.PublicKey("v1")
 	ls.mu.RUnlock()
 
-	protoSpec := buildTestV2ProtocolSpec(t, coordPub, wPub, v1Pub, "proto-bound-1", "Authorized standalone protocol")
-	wantProtoID := nex.Hash(protoSpec)
+	protoSpec := buildTestV3ProtocolSpec(t, coordPub, wPub, v1Pub, "proto-bound-1", "Authorized standalone protocol")
+	wantProtoID := protoSpec.ProtocolID
 
 	autoResolve := true
 	if _, err := mgr.OpenAccord(OpenAccordRequest{
 		SwarmID:            sid,
 		CallerConvID:       coordConv,
 		GateID:             "g-actuate-proto",
-		Purpose:            "Authorize v2 ProtocolSpec creation",
+		Purpose:            "Authorize v3 ProtocolSpecV3 creation",
 		Voters:             []string{"v1", "v2"},
 		AutoResolve:        &autoResolve,
 		AutoActuateBinding: true,
@@ -270,8 +236,8 @@ func TestAccordActuation_BindingProtocolSpec_AndDisposition(t *testing.T) {
 		},
 		OptionBindings: map[string]nex.OptionBinding{
 			"create_proto": {
-				Kind:         nex.BindingProtocolSpec,
-				ProtocolSpec: &protoSpec,
+				Kind:           nex.BindingProtocolSpecV3,
+				ProtocolSpecV3: &protoSpec,
 			},
 		},
 	}); err != nil {
@@ -292,7 +258,7 @@ func TestAccordActuation_BindingProtocolSpec_AndDisposition(t *testing.T) {
 		t.Fatalf("v2 vote: %v", err)
 	}
 	if len(decidedProto.ActuatedResults) != 1 || !decidedProto.ActuatedResults[0].Actuated {
-		t.Fatalf("expected actuated BindingProtocolSpec result, got %+v", decidedProto.ActuatedResults)
+		t.Fatalf("expected actuated BindingProtocolSpecV3 result, got %+v", decidedProto.ActuatedResults)
 	}
 	if len(decidedProto.ActuatedResults[0].ProtocolIDs) != 1 || decidedProto.ActuatedResults[0].ProtocolIDs[0] != wantProtoID {
 		t.Fatalf("expected created protocol ID %s, got %+v", wantProtoID, decidedProto.ActuatedResults[0].ProtocolIDs)
@@ -305,7 +271,7 @@ func TestAccordActuation_BindingProtocolSpec_AndDisposition(t *testing.T) {
 	}
 	pView, pErr := stores.Protocols.View(wantProtoID)
 	releaseStores()
-	if pErr != nil || pView.ID != wantProtoID {
+	if pErr != nil || pView.ProtocolID != wantProtoID {
 		t.Fatalf("expected actuated protocol %s in ProtocolStore, got view=%+v err=%v", wantProtoID, pView, pErr)
 	}
 
@@ -528,11 +494,17 @@ func TestSuccessorSpecs_ResolveRenegotiate_AndAccordAuthorization(t *testing.T) 
 	v1Pub, _, _ := ls.vault.PublicKey("v1")
 	ls.mu.RUnlock()
 
-	succ1 := buildTestV2ProtocolSpec(t, coordPub, wPub, v1Pub, "succ-proto-1", "Revised successor task A")
-	succ2 := buildTestV2ProtocolSpec(t, coordPub, wPub, v1Pub, "succ-proto-2", "Revised successor task B")
-	rogue := buildTestV2ProtocolSpec(t, coordPub, wPub, v1Pub, "succ-proto-rogue", "Unproposed rogue successor")
-	succID1 := nex.Hash(succ1)
-	succID2 := nex.Hash(succ2)
+	succ1 := buildTestV3ProtocolSpec(t, coordPub, wPub, v1Pub, "succ-proto-1", "Revised successor task A")
+	succ2 := buildTestV3ProtocolSpec(t, coordPub, wPub, v1Pub, "succ-proto-2", "Revised successor task B")
+	rogue := buildTestV3ProtocolSpec(t, coordPub, wPub, v1Pub, "succ-proto-rogue", "Unproposed rogue successor")
+	succDigest1, err := succ1.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	succDigest2, err := succ2.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if _, err := mgr.CreateTask(CreateTaskRequest{
 		SwarmID:       sid,
@@ -551,18 +523,28 @@ func TestSuccessorSpecs_ResolveRenegotiate_AndAccordAuthorization(t *testing.T) 
 		t.Fatalf("ClaimTask: %v", err)
 	}
 
-	// Verify AllowSuccessors: true is wired on nex.ProtocolSpec!
+	// Verify claimed TaskSpec is committed on GoalPlan.Revisions!
 	stores, _, releaseStores, err := ls.residency.Acquire()
 	if err != nil {
 		t.Fatalf("acquireSwarmStores: %v", err)
 	}
-	pBundlePre, err := stores.Protocols.Export(claimed.ProtocolID)
+	pViewPre, err := stores.Protocols.View(claimed.ProtocolID)
+	goalPlan, gpErr := stores.Goals.View(ls.aggregate.NexumGoalID())
 	releaseStores()
-	if err != nil {
-		t.Fatalf("Export protocol: %v", err)
+	if err != nil || gpErr != nil || pViewPre.ProtocolID != claimed.ProtocolID {
+		t.Fatalf("View protocol/goal: pErr=%v gpErr=%v", err, gpErr)
 	}
-	if !pBundlePre.Spec.Return.AllowSuccessors {
-		t.Fatalf("expected ProtocolSpec.Return.AllowSuccessors=true, got false")
+	var foundClaimedTask bool
+	for _, rev := range goalPlan.Revisions {
+		for _, ts := range rev.Revision.Tasks {
+			if ts.ID() == claimed.TaskID {
+				foundClaimedTask = true
+				break
+			}
+		}
+	}
+	if !foundClaimedTask {
+		t.Fatalf("expected claimed TaskSpec %s on GoalPlan.Revisions", claimed.TaskID)
 	}
 
 	if _, err := mgr.ReportWork(ReportWorkRequest{
@@ -598,14 +580,14 @@ func TestSuccessorSpecs_ResolveRenegotiate_AndAccordAuthorization(t *testing.T) 
 		t.Fatal("expected ResolveTask to reject invalid non-hex successor_specs")
 	}
 
-	// Resolve cleanly with disposition="renegotiate" + successor_specs=[succID1, succID2]!
+	// Resolve cleanly with disposition="renegotiate" + successor_specs=[succDigest1, succDigest2]!
 	resolvedTask, err := mgr.ResolveTask(ResolveTaskRequest{
 		SwarmID:        sid,
 		CallerConvID:   coordConv,
 		TaskName:       "t_reneg",
 		Outcome:        "reject",
 		Disposition:    "renegotiate",
-		SuccessorSpecs: []string{succID1, succID2},
+		SuccessorSpecs: []string{succDigest1, succDigest2},
 		Reason:         "Renegotiating into 2 clean successor protocols",
 	})
 	if err != nil {
@@ -618,18 +600,19 @@ func TestSuccessorSpecs_ResolveRenegotiate_AndAccordAuthorization(t *testing.T) 
 		t.Fatalf("expected 2 SuccessorSpecs on TaskRecord, got %v", resolvedTask.SuccessorSpecs)
 	}
 
-	// Verify ReturnManifest in ProtocolStore actually carries Disposition="renegotiate" and SuccessorSpecs!
+	// Verify V3 Terminal/View in ProtocolV3Store actually carries Disposition="renegotiate" and SuccessorDigests!
 	stores, _, releaseStores, err = ls.residency.Acquire()
 	if err != nil {
 		t.Fatalf("acquireSwarmStores: %v", err)
 	}
 	pView, pErr := stores.Protocols.View(resolvedTask.ProtocolID)
+	pBundleFin, pbErr := stores.Protocols.ExportBundle(resolvedTask.ProtocolID)
 	releaseStores()
-	if pErr != nil || pView.Return == nil {
-		t.Fatalf("load finalized protocol view: view=%+v err=%v", pView, pErr)
+	if pErr != nil || pbErr != nil {
+		t.Fatalf("load finalized protocol view/bundle: pErr=%v pbErr=%v", pErr, pbErr)
 	}
-	if pView.Return.Disposition != "renegotiate" || len(pView.Return.SuccessorSpecs) != 2 {
-		t.Fatalf("expected ReturnManifest disposition=renegotiate & 2 successor specs, got %+v", pView.Return)
+	if pBundleFin.Terminal.Disposition != "renegotiate" || len(pView.SuccessorDigests) != 2 {
+		t.Fatalf("expected Terminal.Disposition=renegotiate & 2 successor digests, got disp=%q succs=%+v", pBundleFin.Terminal.Disposition, pView.SuccessorDigests)
 	}
 
 	// Now open an Accord with AllowSuccessors=true, AutoActuateBinding=true, referencing t_reneg via EvidenceProtocols!
@@ -643,7 +626,7 @@ func TestSuccessorSpecs_ResolveRenegotiate_AndAccordAuthorization(t *testing.T) 
 		AutoResolve:        &autoResolve,
 		AutoActuateBinding: true,
 		AllowSuccessors:    true,
-		SuccessorSpecs:     []nex.ProtocolSpec{succ1, succ2},
+		SuccessorSpecs:     []nex.ProtocolSpecV3{succ1, succ2},
 		EvidenceProtocols:  []EvidenceProtocolSpec{{ID: "reneg_proto", TaskName: "t_reneg"}},
 		Options: []AccordOptionSpec{
 			{ID: "adopt_successors", Title: "Adopt both successor protocols", Disposition: "continue"},
@@ -680,26 +663,26 @@ func TestSuccessorSpecs_ResolveRenegotiate_AndAccordAuthorization(t *testing.T) 
 		t.Fatalf("expected 2 created successor protocol IDs, got %+v", decided.ActuatedResults[0].ProtocolIDs)
 	}
 
-	// Verify both successor protocols were durably created in ProtocolStore!
+	// Verify both successor protocols were durably created in ProtocolV3Store!
 	stores, _, releaseStores, err = ls.residency.Acquire()
 	if err != nil {
 		t.Fatalf("acquireSwarmStores: %v", err)
 	}
-	v1, e1 := stores.Protocols.View(succID1)
-	v2, e2 := stores.Protocols.View(succID2)
-	accBundle, bErr := stores.Accords.Export(decided.AccordID)
+	v1, e1 := stores.Protocols.View(succ1.ProtocolID)
+	v2, e2 := stores.Protocols.View(succ2.ProtocolID)
+	accBundle, bErr := stores.Accords.ExportBundle(decided.AccordID)
 	releaseStores()
-	if e1 != nil || e2 != nil || v1.ID != succID1 || v2.ID != succID2 {
-		t.Fatalf("expected both successor protocols in ProtocolStore, got e1=%v e2=%v", e1, e2)
+	if e1 != nil || e2 != nil || v1.ProtocolID != succ1.ProtocolID || v2.ProtocolID != succ2.ProtocolID {
+		t.Fatalf("expected both successor protocols in ProtocolV3Store, got e1=%v e2=%v", e1, e2)
 	}
 	if bErr != nil {
-		t.Fatalf("Export accord bundle: %v", bErr)
+		t.Fatalf("ExportBundle accord: %v", bErr)
 	}
 
-	// Tamper check: substituting unproposed rogue ProtocolSpec MUST fail closed with ErrAccordBinding!
+	// Tamper check: substituting unproposed rogue ProtocolSpecV3 MUST fail closed with ErrAccordBinding!
 	if _, _, err := VerifyAndAuthorizeAccordBinding(accBundle, decided.AccordID, decided.Head, AccordActuationOptions{
 		AllowSuccessors: true,
-		SuccessorSpecs:  []nex.ProtocolSpec{succ1, rogue},
+		SuccessorSpecs:  []nex.ProtocolSpecV3{succ1, rogue},
 	}); !errors.Is(err, nex.ErrAccordBinding) {
 		t.Fatalf("expected ErrAccordBinding for unproposed rogue successor, got %v", err)
 	}

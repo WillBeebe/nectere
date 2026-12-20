@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -429,5 +430,110 @@ func TestSwarmReceiverLongPollAvoidsPollingChurn(t *testing.T) {
 	}
 	if wake := time.Since(repliedAt); wake > 500*time.Millisecond {
 		t.Fatalf("long-poll gateway woke slowly: %v", wake)
+	}
+}
+
+func TestSwarmWaitWindowReductionAndSpinBackoff(t *testing.T) {
+	f := newSwarmFixture(t)
+	s := f.receive.(*swarmSidecar)
+
+	// Default wait progression stays well below legacy 10s hold (3s -> 5s).
+	if w := s.waitWindowSec(t.Context(), initialPushWaitSec); w != 3 {
+		t.Fatalf("expected initial push-wait 3s (<10s), got %d", w)
+	}
+	if w := s.waitWindowSec(t.Context(), maxPushWaitSec); w != 5 {
+		t.Fatalf("expected steady push-wait 5s (<10s), got %d", w)
+	}
+	shortCtx, cancelShort := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+	defer cancelShort()
+	if w := s.waitWindowSec(shortCtx, maxPushWaitSec); w < 1 || w > 2 {
+		t.Fatalf("expected deadline-clamped wait window in [1,2], got %d", w)
+	}
+
+	// Simulate an immediate-return server that ignores wait_seconds (0ms empty replies)
+	// and verify backoff caps poll churn instead of spinning tight at 100% CPU.
+	var fastReads atomic.Int32
+	var (
+		mu       sync.Mutex
+		waitVals []float64
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req struct {
+			Arguments map[string]any `json:"arguments"`
+		}
+		_ = json.Unmarshal(body, &req)
+		switch req.Arguments["action"] {
+		case "send":
+			toks := encodeText("hi")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"structuredContent": map[string]any{
+					"peer":  s.Peer,
+					"count": 1,
+					"frames": []map[string]any{{
+						"id": "m1", "sender": "self", "kind": "say",
+						"tokens": toks, "seq": 1, "root": "r1",
+					}},
+				},
+			})
+		case "read":
+			fastReads.Add(1)
+			if ws, ok := req.Arguments["wait_seconds"].(float64); ok {
+				mu.Lock()
+				waitVals = append(waitVals, ws)
+				mu.Unlock()
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"structuredContent": map[string]any{
+					"peer": s.Peer, "count": 1, "frames": []any{},
+				},
+			})
+		}
+	}))
+	defer srv.Close()
+	s.SidecarURL = srv.URL
+
+	pollCtx, cancelPoll := context.WithTimeout(t.Context(), 220*time.Millisecond)
+	defer cancelPoll()
+	_, err := s.Deliver(pollCtx, Request{Format: "text", Tokens: encodeText("hi")})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected deadline exceeded on empty server, got %v", err)
+	}
+	if n := fastReads.Load(); n < 1 || n > 6 {
+		t.Fatalf("expected bounded spin-backoff read count in 220ms (1..6), got %d", n)
+	}
+	mu.Lock()
+	snapshot := slices.Clone(waitVals)
+	mu.Unlock()
+	for _, ws := range snapshot {
+		if ws < 1 || ws >= 10 {
+			t.Fatalf("expected adaptive wait_seconds in [1, 10), got %v", ws)
+		}
+	}
+}
+
+func TestGatewayFramingValidationAndTokenizer(t *testing.T) {
+	if m, err := parseMessage([]byte(`{"type":"open","protocol":"` + fari.ProtocolV1 + `","model":"test","format":"text"}`)); err != nil || !m.validOpen() {
+		t.Fatalf("valid open rejected: %+v err=%v", m, err)
+	}
+	for _, bad := range []string{
+		`{"type":"open","unknown":1}`,
+		`{"type":"open"}{"type":"end"}`,
+		string([]byte{0xff, 0xfe}),
+	} {
+		if _, err := parseMessage([]byte(bad)); err == nil {
+			t.Fatalf("expected parseMessage failure on %q", bad)
+		}
+	}
+	var p tokenizer
+	p.numeric = true
+	toks, err := p.feed("<12> <345><65535>")
+	if err != nil || p.finish() != nil || !slices.Equal(toks, []uint16{12, 345, 65535}) {
+		t.Fatalf("unexpected numeric tokens %v err=%v finish=%v", toks, err, p.finish())
+	}
+	txt := "hello \n world"
+	dec, err := decodeText(encodeText(txt))
+	if err != nil || dec != txt {
+		t.Fatalf("text roundtrip mismatch: %q err=%v", dec, err)
 	}
 }

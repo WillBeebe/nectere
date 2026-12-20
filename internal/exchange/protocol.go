@@ -17,6 +17,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/comlinkbridge"
 	"github.com/WillBeebe/nectere/internal/compute"
 	"github.com/WillBeebe/nexum/v3/nex"
+	"github.com/WillBeebe/nexum/v3/session"
 	"github.com/WillBeebe/pactum"
 )
 
@@ -368,12 +369,14 @@ func (e *endpoint) provide(ctx context.Context, pc PeerConfig, c comlinkbridge.C
 		if err := compute.VerifyRequest(req, e.pinsFor(pc)); err != nil {
 			return out, err
 		}
-		verifyProto := verifyProtocol
+		var verifyErr error
 		if e.verifyProtocolFn != nil {
-			verifyProto = e.verifyProtocolFn
+			verifyErr = e.verifyProtocolFn(ctx, c, call, req)
+		} else {
+			verifyErr = verifyProtocolWithPeer(ctx, c, pc.Peer, call, req)
 		}
-		if err := verifyProto(ctx, c, call, req); err != nil {
-			return out, err
+		if verifyErr != nil {
+			return out, verifyErr
 		}
 		return e.provideReserve(ctx, pc, j, req)
 	case "start", "status", "release":
@@ -481,6 +484,10 @@ func (e *endpoint) provideReserve(ctx context.Context, pc PeerConfig, j compute.
 }
 
 func verifyProtocol(ctx context.Context, c comlinkbridge.Carrier, call string, r compute.Request) error {
+	return verifyProtocolWithPeer(ctx, c, "", call, r)
+}
+
+func verifyProtocolWithPeer(ctx context.Context, c comlinkbridge.Carrier, peerNum, call string, r compute.Request) error {
 	if direct, ok := c.(comlinkbridge.DirectAgreementCarrier); ok {
 		spec, selfID, peerID, err := direct.ViewAgreementOnCall(ctx, r.ProtocolID, call)
 		if err != nil {
@@ -493,14 +500,73 @@ func verifyProtocol(ctx context.Context, c comlinkbridge.Carrier, call string, r
 		return fmt.Errorf("provider agreement unavailable: %w", err)
 	}
 	var v struct {
-		Spec nex.ProtocolSpec `json:"spec"`
-		Self string           `json:"self_id"`
-		Peer string           `json:"peer_id"`
+		Spec nex.ProtocolSpecV3 `json:"spec"`
+		View struct {
+			ProtocolID string `json:"protocol_id"`
+			SpecDigest string `json:"spec_digest"`
+		} `json:"view"`
+		Self string `json:"self_id"`
+		Peer string `json:"peer_id"`
 	}
 	if err := json.Unmarshal(raw, &v); err != nil {
 		return err
 	}
-	return compute.CheckProtocol(r, v.Spec, v.Peer, v.Self)
+	if v.Spec.ProtocolID != "" {
+		return compute.CheckProtocol(r, v.Spec, v.Peer, v.Self)
+	}
+	if v.View.ProtocolID == "" || v.View.SpecDigest == "" {
+		return errors.New("compute: agreement view missing protocol spec")
+	}
+	if v.View.ProtocolID != r.ProtocolID {
+		return fmt.Errorf("compute: agreement protocol_id %q != request %q", v.View.ProtocolID, r.ProtocolID)
+	}
+	if peerNum == "" {
+		return errors.New("compute: peer number required to verify pre-finalization agreement")
+	}
+	peerWhois, err := c.WhoisProfile(ctx, peerNum)
+	if err != nil {
+		return fmt.Errorf("compute: lookup peer public key: %w", err)
+	}
+	if peerWhois.Credential == nil || peerWhois.Credential.Owner.Validate() != nil {
+		return errors.New("compute: peer credential missing valid owner key")
+	}
+	peerPub := peerWhois.Credential.Owner
+	if v.Peer == "" || peerPub.ID() != v.Peer {
+		return fmt.Errorf("compute: agreement peer_id %q != verified peer %q", v.Peer, peerPub.ID())
+	}
+	hp, ok := c.(interface {
+		HandsetPublic(context.Context) (nex.Public, error)
+	})
+	if !ok {
+		return errors.New("compute: carrier cannot resolve local handset public key")
+	}
+	selfPub, err := hp.HandsetPublic(ctx)
+	if err != nil {
+		return fmt.Errorf("compute: resolve local handset public key: %w", err)
+	}
+	if err := selfPub.Validate(); err != nil {
+		return fmt.Errorf("compute: invalid local handset public key: %w", err)
+	}
+	if v.Self == "" || selfPub.ID() != v.Self {
+		return fmt.Errorf("compute: agreement self_id %q != handset %q", v.Self, selfPub.ID())
+	}
+	pt := compute.ProtocolTerms(r)
+	terms := pt.Terms
+	spec, err := session.TwoPartyWithTerms(peerPub, selfPub, pt.Purpose, pt.Nonce, &terms)
+	if err != nil {
+		return fmt.Errorf("compute: build expected protocol spec: %w", err)
+	}
+	if spec.ProtocolID != v.View.ProtocolID {
+		return fmt.Errorf("compute: expected protocol_id %q != view %q", spec.ProtocolID, v.View.ProtocolID)
+	}
+	digest, err := spec.Digest()
+	if err != nil {
+		return fmt.Errorf("compute: digest expected protocol spec: %w", err)
+	}
+	if digest != v.View.SpecDigest {
+		return fmt.Errorf("compute: agreement spec digest %q != expected %q", v.View.SpecDigest, digest)
+	}
+	return compute.CheckProtocol(r, spec, peerPub.ID(), selfPub.ID())
 }
 
 // Request is the harness-facing API. The provider obtains all executable
@@ -627,7 +693,7 @@ func (e *endpoint) request(ctx context.Context, cmd Command) (Response, error) {
 			if direct, ok := c.(comlinkbridge.DirectAgreementCarrier); ok {
 				pt := compute.ProtocolTerms(r)
 				terms := pt.Terms
-				protoID, err := direct.OpenAgreementTerms(ctx, call, pt.Purpose, pt.Outcome, pt.Scope, pt.Nonce, &terms)
+				protoID, err := direct.OpenAgreementTerms(ctx, call, pt.Purpose, pt.Nonce, &terms)
 				if err != nil {
 					return Response{}, fmt.Errorf("open protocol: %w", err)
 				}

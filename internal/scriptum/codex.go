@@ -364,7 +364,7 @@ func (c *CodexDraft) ReplaySubmission(sub Submission) (Snapshot, error) {
 	return ReplayRing(c.plan, c.draft.base, c.view.Revision, sub)
 }
 
-func (c *CodexDraft) Prepare(revision string, sub Submission, h nex.TaskHandoff, resultHash string) (*Publication, error) {
+func (c *CodexDraft) Prepare(revision string, sub Submission, h nex.TaskHandoffV3, resultHash string) (*Publication, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.sealed == nil || *c.sealed != sub || revision != c.view.Revision {

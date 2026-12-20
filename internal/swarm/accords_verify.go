@@ -22,8 +22,8 @@ func taskResultProtocolID(t *TaskRecord) string {
 	return t.ProtocolID
 }
 
-// VerifySwarmProofs replays every finalized TaskHandoff (+ artifact SHA-256 bytes)
-// and every terminal AccordBundle completely offline using zero private keys.
+// VerifySwarmProofs replays every finalized TaskHandoffV3 (+ artifact SHA-256 bytes)
+// and every terminal V3AccordExportBundle completely offline using zero private keys.
 // Uses ref-counted acquireSwarmStores so terminal child DBs lazily reopen and
 // release cleanly on return.
 func (m *Manager) VerifySwarmProofs(swarmID string, includeRawJSON bool) (*SwarmProofReport, error) {
@@ -73,15 +73,15 @@ func (m *Manager) verifySwarmProofs(swarmID string, includeRawJSON bool, verifie
 	}
 	taskItems := make([]ProofVerificationItem, len(finalizedTasks))
 	if len(finalizedTasks) > 0 {
-		// Step 1: Export raw TaskHandoffs (skipping serial per-item re-verification).
+		// Step 1: Export raw TaskHandoffV3s (skipping serial per-item re-verification).
 		type exportedEntry struct {
 			idx     int
 			task    *TaskRecord
-			handoff nex.TaskHandoff
+			handoff nex.TaskHandoffV3
 		}
 		var exported []exportedEntry
-		var handoffs []nex.TaskHandoff
-		var taskIDs []string
+		var handoffs []nex.TaskHandoffV3
+		var pins []nex.TaskHandoffV3Pins
 		var resultHashes []string
 		for idx, t := range finalizedTasks {
 			item := ProofVerificationItem{
@@ -91,30 +91,39 @@ func (m *Manager) verifySwarmProofs(swarmID string, includeRawJSON bool, verifie
 				Head:    t.Result.Head,
 				Outcome: string(t.Result.Outcome),
 			}
-			claimReq, claimSig, ok := vault.Claim(taskResultProtocolID(t))
+			claimV3, ok := vault.ClaimV3(taskResultProtocolID(t))
 			if !ok {
-				item.Error = "missing claim signature in vault"
+				item.Error = "missing V3 claim proof in vault"
 				taskItems[idx] = item
 				continue
 			}
-			ho, err := stores.Coordination.ExportHandoffRaw(claimReq, claimSig)
+			ho, err := stores.Coordination.ExportHandoffV3(claimV3, t.Result.Head, nex.TrustedSoDContextV3{RequireCausalSoD: claimV3.RequireCausalSoD})
 			if err != nil {
 				item.Error = err.Error()
 				taskItems[idx] = item
 				continue
 			}
+			rHash := nex.Hash(*t.Result)
 			taskItems[idx] = item
 			exported = append(exported, exportedEntry{idx: idx, task: t, handoff: ho})
 			handoffs = append(handoffs, ho)
-			taskIDs = append(taskIDs, t.TaskID)
-			resultHashes = append(resultHashes, nex.Hash(*t.Result))
+			pins = append(pins, nex.TaskHandoffV3Pins{
+				ExpectedTaskID:     t.TaskID,
+				ExpectedResultHash: rHash,
+				ExpectedGoalID:     snap.NexumGoalID,
+				ExpectedAuthority:  claimV3.AuthorityID,
+				ExpectedSpecDigest: claimV3.SpecDigest,
+				MinGeneration:      t.Result.Lease.Generation,
+				SoDContext:         nex.TrustedSoDContextV3{RequireCausalSoD: claimV3.RequireCausalSoD},
+			})
+			resultHashes = append(resultHashes, rHash)
 		}
 
 		// Step 2: Cache-aware multi-core parallel offline Ed25519 + SHA-256 verification.
 		if len(handoffs) > 0 {
 			proofCache := DefaultProofCache()
 			workers := runtime.GOMAXPROCS(0)
-			batchResults, batchErrs := VerifyTaskHandoffsPerItemCached(proofCache, handoffs, taskIDs, resultHashes, workers)
+			batchResults, batchErrs := VerifyTaskHandoffsV3PerItemCached(proofCache, handoffs, pins, workers)
 
 			uniqueDigestsMap := make(map[string]struct{})
 			var uniqueDigests []string
@@ -157,21 +166,21 @@ func (m *Manager) verifySwarmProofs(swarmID string, includeRawJSON bool, verifie
 					}
 					item.Artifacts++
 				}
-				// Extract signed ExecutionAttestations verified inside the ProtocolBundle.
-				for _, ev := range exp.handoff.Protocol.Events {
-					if ev.Command.Report != nil && ev.Command.Report.Attestation != nil {
-						if item.Attestations == nil {
-							item.Attestations = make(map[string]*nex.ExecutionAttestation)
-						}
-						attCopy := *ev.Command.Report.Attestation
-						item.Attestations["worker"] = &attCopy
+				if exp.task != nil && exp.task.ReportAttestation != nil {
+					if item.Attestations == nil {
+						item.Attestations = make(map[string]*nex.ExecutionAttestation)
 					}
-					if ev.Command.Review != nil && ev.Command.Review.Attestation != nil {
-						if item.Attestations == nil {
-							item.Attestations = make(map[string]*nex.ExecutionAttestation)
+					attCopy := *exp.task.ReportAttestation
+					item.Attestations["worker"] = &attCopy
+				}
+				for _, st := range exp.handoff.Transcript.Stages {
+					for _, rv := range st.Reviews {
+						if rv.ModelFamily != "" {
+							if item.Attestations == nil {
+								item.Attestations = make(map[string]*nex.ExecutionAttestation)
+							}
+							item.Attestations["witness:"+rv.ReviewerID] = &nex.ExecutionAttestation{ProviderFamily: rv.ModelFamily}
 						}
-						attCopy := *ev.Command.Review.Attestation
-						item.Attestations["witness:"+ev.Command.GrantID] = &attCopy
 					}
 				}
 				item.Verified = artOK
@@ -213,7 +222,7 @@ func (m *Manager) verifySwarmProofs(swarmID string, includeRawJSON bool, verifie
 				ID:      ac.AccordID,
 				Head:    ac.Head,
 				Outcome: string(ac.Phase),
-				Sealed:  ac.Privacy == nex.BallotPrivacySealedPaillier || IsV3AccordPrivacy(ac.Privacy),
+				Sealed:  IsV3AccordPrivacy(ac.Privacy),
 			}
 			if ac.Outcome != nil && ac.Outcome.WinningOptionID != "" {
 				item.Outcome = fmt.Sprintf("%s:%s", ac.Phase, ac.Outcome.WinningOptionID)
@@ -226,6 +235,17 @@ func (m *Manager) verifySwarmProofs(swarmID string, includeRawJSON bool, verifie
 			if IsV3AccordPrivacy(ac.Privacy) {
 				if ac.Phase == nex.AccordPhaseExpired {
 					item.Verified = true
+				} else if bundle, bErr := stores.Accords.ExportBundle(ac.AccordID); bErr == nil {
+					if _, vErr := VerifyV3AccordBundleCached(proofCache, bundle, ac.AccordID, ac.Head, nex.TrustedSoDContextV3{}); vErr != nil {
+						item.Error = vErr.Error()
+					} else {
+						item.Verified = true
+						if includeRawJSON {
+							if raw, mErr := json.Marshal(bundle); mErr == nil {
+								item.ExportJSON = string(raw)
+							}
+						}
+					}
 				} else if err := m.V3Accords().VerifyAccord(snap.SwarmID, ac.GateID); err != nil {
 					item.Error = err.Error()
 				} else {
@@ -233,12 +253,12 @@ func (m *Manager) verifySwarmProofs(swarmID string, includeRawJSON bool, verifie
 					if includeRawJSON {
 						if ac.Privacy == BallotPrivacyThresholdPaillier || ac.ThresholdT > 0 {
 							if b, bErr := m.V3Accords().ExportThresholdBundle(snap.SwarmID, ac.GateID); bErr == nil {
-								if raw, mErr := json.Marshal(b); mErr == nil {
+								if raw, mErr := json.Marshal(nex.NewV3ThresholdAccordExportBundle(b)); mErr == nil {
 									item.ExportJSON = string(raw)
 								}
 							}
 						} else if b, bErr := m.V3Accords().ExportBundle(snap.SwarmID, ac.GateID); bErr == nil {
-							if raw, mErr := json.Marshal(b); mErr == nil {
+							if raw, mErr := json.Marshal(nex.NewV3TwoPhaseSealedAccordExportBundle(b)); mErr == nil {
 								item.ExportJSON = string(raw)
 							}
 						}
@@ -247,9 +267,9 @@ func (m *Manager) verifySwarmProofs(swarmID string, includeRawJSON bool, verifie
 				accordItems[i] = item
 				return
 			}
-			if bundle, err := stores.Accords.Export(ac.AccordID); err != nil {
+			if bundle, err := stores.Accords.ExportBundle(ac.AccordID); err != nil {
 				item.Error = err.Error()
-			} else if _, err := VerifyAccordBundleCached(proofCache, bundle, ac.AccordID, ac.Head); err != nil {
+			} else if _, err := VerifyV3AccordBundleCached(proofCache, bundle, ac.AccordID, ac.Head, nex.TrustedSoDContextV3{}); err != nil {
 				item.Error = err.Error()
 			} else {
 				item.Verified = true

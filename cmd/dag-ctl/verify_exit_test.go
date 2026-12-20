@@ -49,7 +49,7 @@ func TestSwarmVerifyBundleAndProofVerifierDirectIngestion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var handoff nex.TaskHandoff
+	var handoff nex.TaskHandoffV3
 	if err := json.Unmarshal(fin.HandoffJSON, &handoff); err != nil {
 		t.Fatal(err)
 	}

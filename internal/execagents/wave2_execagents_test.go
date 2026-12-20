@@ -49,11 +49,13 @@ func TestWave2ExecAgents_ZeroInternalImports(t *testing.T) {
 func TestActuatorEngine_VerifyExecuteIdempotencyAndFailClosed(t *testing.T) {
 	t.Parallel()
 	bundle, acID, acHead := buildRealAccordBundle(t)
-	wantCommit := must[nex.AccordView](t)(nex.VerifyAccordBundle(bundle, acID, acHead)).Outcome.WinningBinding.Commitment()
+	wantCommit := must[nex.V3AccordVerifiedResult](t)(nex.VerifyV3AccordBundle(bundle, acID, acHead, nex.TrustedSoDContextV3{})).WinningBinding.Commitment()
 	eng, mockCli, auth := NewActuatorEngine(), &mockSidecarClient{}, activeconv.ExecAuthEnvelope{SwarmID: "swm-act-1", MemberName: "act-1", Role: "actuator"}
 
 	tampered := bundle
-	tampered.Spec.Purpose = "tampered purpose"
+	pubCopy := *bundle.Public
+	pubCopy.Spec.Purpose = "tampered purpose"
+	tampered.Public = &pubCopy
 	for _, bad := range []json.RawMessage{
 		json.RawMessage(`{bad`), json.RawMessage(`{}`),
 		mustJSON(t, ActuatorPayload{Bundle: bundle, ExpectedAccordID: acID, ExpectedHead: acHead, ExpectedWinningCommitment: strings.Repeat("0", 64), DryRun: true}),
@@ -65,7 +67,7 @@ func TestActuatorEngine_VerifyExecuteIdempotencyAndFailClosed(t *testing.T) {
 
 	execPayload := mustJSON(t, ActuatorPayload{
 		SwarmID: "swm-act-1", NowUTC: "2026-12-09T15:10:00Z", Bundle: bundle, ExpectedAccordID: acID, ExpectedHead: acHead,
-		ExpectedPolicyHash: bundle.Spec.PolicyHash, ExpectedWinningOptionID: "opt_a", ExpectedWinningCommitment: wantCommit,
+		ExpectedPolicyHash: bundle.Public.Spec.PolicyHash, ExpectedWinningOptionID: "opt_a", ExpectedWinningCommitment: wantCommit,
 		ExpectedDisposition: "continue", ActionKind: "external_effect", EffectType: "ci", Target: "repo/release-pipeline",
 		Parameters: map[string]any{"branch": "main"},
 	})

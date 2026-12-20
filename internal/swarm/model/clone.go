@@ -154,16 +154,16 @@ func CloneOptionTally(t nex.OptionTally) nex.OptionTally {
 }
 
 // CloneAccordOutcome preserves the detached-copy behavior of the public swarm view.
-func CloneAccordOutcome(o *nex.AccordOutcome) *nex.AccordOutcome {
+func CloneAccordOutcome(o *AccordOutcome) *AccordOutcome {
 	if o == nil {
 		return nil
 	}
 	cp := *o
 	if o.WinningBinding != nil {
 		wb := *o.WinningBinding
-		if wb.ProtocolSpec != nil {
-			ps := CloneNexProtocolSpec(*wb.ProtocolSpec)
-			wb.ProtocolSpec = &ps
+		if wb.ProtocolSpecV3 != nil {
+			ps := CloneNexProtocolSpec(*wb.ProtocolSpecV3)
+			wb.ProtocolSpecV3 = &ps
 		}
 		if wb.TaskSpec != nil {
 			ts := CloneNexTaskSpec(*wb.TaskSpec)
@@ -218,6 +218,10 @@ func CloneAccord(a *AccordRecord) *AccordRecord {
 		return nil
 	}
 	cp := *a
+	if a.GatePin != nil {
+		gp := *a.GatePin
+		cp.GatePin = &gp
+	}
 	if a.ProposalPolicy != nil {
 		pp := *a.ProposalPolicy
 		cp.ProposalPolicy = &pp
@@ -343,9 +347,19 @@ func CloneDynamicModelPolicy(p *DynamicModelPolicy) *DynamicModelPolicy {
 	return &cp
 }
 
+// CloneMetricRootOutcome returns a detached copy of o (nil stays nil).
+func CloneMetricRootOutcome(o *MetricRootOutcome) *MetricRootOutcome {
+	if o == nil {
+		return nil
+	}
+	cp := *o
+	return &cp
+}
+
 type clonedSnapBox struct {
 	snap  SwarmSnapshot
 	rm    SwarmRuntimeMetrics
+	mo    MetricRootOutcome
 	lin   SwarmLineage
 	rec   RecursionPolicy
 	bud   TreeBudget
@@ -448,6 +462,10 @@ func CloneSwarmSnapshot(st *SwarmSnapshot) *SwarmSnapshot {
 		box.rm = *st.RuntimeMetrics
 		box.rm.LastSampleAt = cloneTimeInto(timeSlab, &timePos, st.RuntimeMetrics.LastSampleAt)
 		cp.RuntimeMetrics = &box.rm
+	}
+	if st.MetricOutcome != nil {
+		box.mo = *st.MetricOutcome
+		cp.MetricOutcome = &box.mo
 	}
 	if st.Lineage != nil {
 		l := st.Lineage
@@ -707,7 +725,7 @@ func CloneNexTaskLease(in *nex.TaskLease) *nex.TaskLease {
 }
 
 // CloneNexProtocolSpec preserves the detached-copy behavior of the public swarm view.
-func CloneNexProtocolSpec(ps nex.ProtocolSpec) nex.ProtocolSpec {
+func CloneNexProtocolSpec(ps nex.ProtocolSpecV3) nex.ProtocolSpecV3 {
 	cp := ps
 	if len(ps.Participants) > 0 {
 		cp.Participants = make([]nex.Public, len(ps.Participants))
@@ -718,19 +736,25 @@ func CloneNexProtocolSpec(ps nex.ProtocolSpec) nex.ProtocolSpec {
 			}
 		}
 	}
-	if len(ps.Roles) > 0 {
-		cp.Roles = make([]nex.RoleGrant, len(ps.Roles))
-		for i, r := range ps.Roles {
-			rCp := r
-			rCp.Permissions = slices.Clone(r.Permissions)
-			cp.Roles[i] = rCp
+	if len(ps.Stages) > 0 {
+		cp.Stages = make([]nex.StageSpec, len(ps.Stages))
+		for i, s := range ps.Stages {
+			sCp := s
+			if s.Quorum != nil {
+				qCp := *s.Quorum
+				sCp.Quorum = &qCp
+			}
+			if s.ReviewPolicy != nil {
+				rpCp := *s.ReviewPolicy
+				sCp.ReviewPolicy = &rpCp
+			}
+			sCp.AllowedWorkers = slices.Clone(s.AllowedWorkers)
+			sCp.AllowedWitnesses = slices.Clone(s.AllowedWitnesses)
+			sCp.AllowedDeciders = slices.Clone(s.AllowedDeciders)
+			cp.Stages[i] = sCp
 		}
 	}
-	cp.Resources = slices.Clone(ps.Resources)
-	cp.RequiredWitnesses = slices.Clone(ps.RequiredWitnesses)
-	cp.Return.SuccessArtifacts = slices.Clone(ps.Return.SuccessArtifacts)
-	cp.Return.FailureArtifacts = slices.Clone(ps.Return.FailureArtifacts)
-	cp.Return.AllowedDisposition = slices.Clone(ps.Return.AllowedDisposition)
+	cp.Transitions = slices.Clone(ps.Transitions)
 	return cp
 }
 
@@ -780,11 +804,11 @@ func CloneActuatedResults(in []AccordActuationResult) []AccordActuationResult {
 }
 
 // CloneProtocolSpecs preserves the detached-copy behavior of the public swarm view.
-func CloneProtocolSpecs(in []nex.ProtocolSpec) []nex.ProtocolSpec {
+func CloneProtocolSpecs(in []nex.ProtocolSpecV3) []nex.ProtocolSpecV3 {
 	if len(in) == 0 {
 		return nil
 	}
-	out := make([]nex.ProtocolSpec, len(in))
+	out := make([]nex.ProtocolSpecV3, len(in))
 	for i, ps := range in {
 		out[i] = CloneNexProtocolSpec(ps)
 	}

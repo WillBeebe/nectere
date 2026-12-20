@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
-	"github.com/WillBeebe/nectere/internal/swarm/model"
 	"github.com/WillBeebe/nectere/internal/swarm/state/backend"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -23,6 +22,32 @@ type ReportAdapter struct {
 	Stores    *backend.NexumStores
 	Artifacts ReportArtifactStore
 	Signer    Signer
+}
+
+// ReportPayloadV3 carries prepared, detached V3 stage deliverable metadata prior
+// to protocol store recording.
+type ReportPayloadV3 struct {
+	StageID     string                    `json:"stage_id"`
+	Outcome     nex.WorkOutcome           `json:"outcome"`
+	Summary     string                    `json:"summary,omitempty"`
+	ReasonHash  string                    `json:"reason_hash"`
+	Digest      string                    `json:"digest"`
+	Evidence    []string                  `json:"evidence,omitempty"`
+	Manifest    *nex.EvidenceManifest     `json:"manifest,omitempty"`
+	Attestation *nex.ExecutionAttestation `json:"attestation,omitempty"`
+}
+
+// ReportReceiptV3 is returned once the native V3 transcript containing the
+// signed StageReport is durably persisted in ProtocolV3Store.
+type ReportReceiptV3 struct {
+	TaskName     string
+	ProtocolID   string
+	Generation   uint64
+	Height       uint64
+	ProtocolHead string
+	StageID      string
+	Report       nex.StageReport
+	Payload      ReportPayloadV3
 }
 
 func (a ReportAdapter) StoreContribution(slot, content, mediaType string) (nex.ArtifactRef, error) {
@@ -61,17 +86,17 @@ func (a ReportAdapter) StoreArtifacts(in lifecycle.ReportArtifactCommand) (lifec
 	return out, nil
 }
 
-// PrepareReport verifies pinned inputs and builds the payload before the
-// facade acquires protocol stores, preserving the original failure order.
-func (a ReportAdapter) PrepareReport(in lifecycle.ReportCommit) (nex.WorkReport, error) {
+// PrepareReportV3 verifies pinned inputs and builds the native V3 payload before
+// acquiring protocol stores, preserving the original failure order.
+func (a ReportAdapter) PrepareReportV3(in lifecycle.ReportCommit) (ReportPayloadV3, error) {
 	if a.Artifacts == nil {
-		return nex.WorkReport{}, fmt.Errorf("report adapter requires artifact storage")
+		return ReportPayloadV3{}, fmt.Errorf("report adapter requires artifact storage")
 	}
 	var inputs []nex.NamedArtifact
 	for _, dep := range in.PinnedDependencies {
 		raw, err := a.Artifacts.GetByDigest(dep.Digest)
 		if err != nil {
-			return nex.WorkReport{}, fmt.Errorf("verify pinned upstream input %q (%s): %w", dep.Input, dep.Digest, err)
+			return ReportPayloadV3{}, fmt.Errorf("verify pinned upstream input %q (%s): %w", dep.Input, dep.Digest, err)
 		}
 		inputs = append(inputs, nex.NamedArtifact{Name: dep.Input, Ref: nex.ArtifactRef{Digest: dep.Digest, Size: uint64(len(raw)), MediaType: "text/markdown"}})
 	}
@@ -111,70 +136,140 @@ func (a ReportAdapter) PrepareReport(in lifecycle.ReportCommit) (nex.WorkReport,
 	if method == "" {
 		method = nex.Hash("nectere-swarm-worker")
 	}
-	report := nex.WorkReport{
-		Outcome: in.Outcome, Stage: "report-" + in.TaskName, ReasonHash: nex.Hash(summary), Evidence: evidence,
-		Manifest: &nex.EvidenceManifest{Inputs: inputs, Outputs: outputs, Claims: slices.Clone(in.ManifestClaims), MethodHash: method},
+	manifest := &nex.EvidenceManifest{Inputs: inputs, Outputs: outputs, Claims: slices.Clone(in.ManifestClaims), MethodHash: method}
+	reasonHash := nex.Hash(summary)
+	payload := ReportPayloadV3{
+		StageID:    "work",
+		Outcome:    in.Outcome,
+		Summary:    summary,
+		ReasonHash: reasonHash,
+		Evidence:   evidence,
+		Manifest:   manifest,
 	}
 	if in.Attestation != nil {
 		att := *in.Attestation
-		report.Attestation = &att
+		payload.Attestation = &att
 	}
-	return report, nil
+	payload.Digest = nex.Hash(struct {
+		Outcome     nex.WorkOutcome           `json:"outcome"`
+		ReasonHash  string                    `json:"reason_hash"`
+		Evidence    []string                  `json:"evidence,omitempty"`
+		Manifest    *nex.EvidenceManifest     `json:"manifest,omitempty"`
+		Attestation *nex.ExecutionAttestation `json:"attestation,omitempty"`
+	}{
+		Outcome:     payload.Outcome,
+		ReasonHash:  payload.ReasonHash,
+		Evidence:    payload.Evidence,
+		Manifest:    payload.Manifest,
+		Attestation: payload.Attestation,
+	})
+	return payload, nil
 }
 
-// CommitPreparedReport signs and appends a previously prepared payload using
-// already leased protocol stores. It does not acquire aggregate-owned stores.
-// Artifact writes, streaming records and the Nexum append retain their separate
-// durability boundaries; a failed commit does not roll those writes back.
-func (a ReportAdapter) CommitPreparedReport(in lifecycle.ReportCommit, report nex.WorkReport) (lifecycle.ReportReceipt, error) {
+// CommitPreparedReportV3 signs a StageReport and records a native V3
+// ProtocolV3Transcript in ProtocolV3Store using the scoped signer.
+func (a ReportAdapter) CommitPreparedReportV3(in lifecycle.ReportCommit, payload ReportPayloadV3) (ReportReceiptV3, error) {
 	if a.Stores == nil || a.Stores.Protocols == nil || a.Signer == nil {
-		return lifecycle.ReportReceipt{}, fmt.Errorf("report adapter requires protocols and scoped signer")
+		return ReportReceiptV3{}, fmt.Errorf("report adapter requires protocols and scoped signer")
 	}
-	report = cloneReport(report)
-	// Legacy protocols can have no declared resources. Preserve their empty
-	// report resource list and the existing best-effort export behavior.
-	if bundle, err := a.Stores.Protocols.Export(in.ProtocolID); err == nil && len(bundle.Spec.Resources) > 0 {
-		report.Resources = make([]nex.ResourceUse, 0, len(bundle.Spec.Resources))
-		for _, limit := range bundle.Spec.Resources {
-			used := uint64(0)
-			if limit.Resource == "tokens" {
-				used = min(in.TokenTotal, limit.Maximum)
-			}
-			report.Resources = append(report.Resources, nex.ResourceUse{Resource: limit.Resource, Used: used})
+	signerV3, ok := a.Signer.(SignerV3)
+	if !ok {
+		return ReportReceiptV3{}, fmt.Errorf("report adapter requires V3 signer capability")
+	}
+	payload = cloneReportPayloadV3(payload)
+	rawSpec, rawTranscript, _, rawSoD, err := a.Stores.Protocols.ExportSignedBytes(in.ProtocolID)
+	if err != nil {
+		return ReportReceiptV3{}, fmt.Errorf("export V3 spec %q: %w", in.ProtocolID, err)
+	}
+	spec, err := nex.DecodeProtocolSpecV3Strict(rawSpec)
+	if err != nil {
+		return ReportReceiptV3{}, fmt.Errorf("decode V3 spec %q: %w", in.ProtocolID, err)
+	}
+	specDigest, err := spec.Digest()
+	if err != nil {
+		return ReportReceiptV3{}, fmt.Errorf("digest V3 spec %q: %w", in.ProtocolID, err)
+	}
+	stageID := payload.StageID
+	if stageID == "" && len(spec.Stages) > 0 {
+		stageID = spec.Stages[0].ID
+	}
+	modelFamily := ""
+	if payload.Attestation != nil {
+		modelFamily = strings.ToLower(strings.TrimSpace(payload.Attestation.ProviderFamily))
+	}
+	submittedAt := max(int64(in.Height), 1)
+	signedReport, err := signerV3.SignStageReport(nex.StageReport{
+		ProtocolID:  in.ProtocolID,
+		SpecDigest:  specDigest,
+		StageID:     stageID,
+		WorkerID:    in.Worker.ID(),
+		ModelFamily: modelFamily,
+		Digest:      payload.Digest,
+		Summary:     payload.Summary,
+		SubmittedAt: submittedAt,
+	})
+	if err != nil {
+		return ReportReceiptV3{}, fmt.Errorf("sign StageReport: %w", err)
+	}
+
+	var exec nex.ProtocolV3Transcript
+	if len(rawTranscript) > 0 {
+		exec, err = nex.DecodeProtocolV3TranscriptStrict(rawTranscript)
+		if err != nil {
+			return ReportReceiptV3{}, fmt.Errorf("decode V3 transcript %q: %w", in.ProtocolID, err)
+		}
+	} else {
+		exec = nex.ProtocolV3Transcript{ProtocolID: in.ProtocolID}
+	}
+	var sodProof *nex.CausalSoDProofBundle
+	if len(rawSoD) > 0 {
+		var dec nex.CausalSoDProofBundle
+		if err := nex.DecodeStrictJSON(rawSoD, nex.MaxWireBundleBytes, &dec); err == nil {
+			sodProof = &dec
 		}
 	}
-	cmd, err := a.Stores.Protocols.Prepare(in.ProtocolID, in.Worker.ID(), "worker", in.Scope, "report", model.SanitizeName(fmt.Sprintf("report-%s-g%d", in.TaskName, in.Expected.Generation)), in.Height)
-	if err != nil {
-		return lifecycle.ReportReceipt{}, err
+	stageIdx := slices.IndexFunc(exec.Stages, func(se nex.StageExecution) bool { return se.StageID == stageID })
+	if stageIdx >= 0 {
+		exec.Stages[stageIdx].Report = &signedReport
+	} else {
+		exec.Stages = append(exec.Stages, nex.StageExecution{
+			StageID: stageID,
+			Report:  &signedReport,
+		})
 	}
-	cmd.Report = &report
-	signature, err := a.Signer.SignDomain("protocol", cmd)
+	idx, err := a.Stores.Protocols.RecordTranscript(in.ProtocolID, exec, sodProof, nex.TrustedSoDContextV3{})
 	if err != nil {
-		return lifecycle.ReportReceipt{}, err
+		return ReportReceiptV3{}, fmt.Errorf("nexum ProtocolV3Store.RecordTranscript(report): %w", err)
 	}
-	head, err := a.Stores.Protocols.Apply(in.ProtocolID, cmd, signature, in.Height)
-	if err != nil {
-		return lifecycle.ReportReceipt{}, fmt.Errorf("nexum ProtocolStore.Apply(report): %w", err)
-	}
-	return lifecycle.ReportReceipt{TaskName: in.TaskName, ProtocolID: in.ProtocolID, Generation: in.Expected.Generation, Height: in.Height, Report: cloneReport(report), ProtocolHead: head}, nil
+	return ReportReceiptV3{
+		TaskName:     in.TaskName,
+		ProtocolID:   in.ProtocolID,
+		Generation:   in.Expected.Generation,
+		Height:       in.Height,
+		ProtocolHead: idx.TranscriptDigest,
+		StageID:      stageID,
+		Report:       cloneStageReport(signedReport),
+		Payload:      cloneReportPayloadV3(payload),
+	}, nil
 }
 
-// Keep both the prepared input and the returned receipt detached from the
-// command handed to the protocol store, including any in-memory store cache.
-func cloneReport(report nex.WorkReport) nex.WorkReport {
-	report.Evidence = slices.Clone(report.Evidence)
-	report.Resources = slices.Clone(report.Resources)
-	report.BreachClaims = slices.Clone(report.BreachClaims)
-	if report.Manifest != nil {
-		manifest := *report.Manifest
-		manifest.Inputs = slices.Clone(manifest.Inputs)
-		manifest.Outputs = slices.Clone(manifest.Outputs)
-		manifest.Claims = slices.Clone(manifest.Claims)
-		report.Manifest = &manifest
+func cloneStageReport(r nex.StageReport) nex.StageReport {
+	r.Signature = slices.Clone(r.Signature)
+	return r
+}
+
+func cloneReportPayloadV3(p ReportPayloadV3) ReportPayloadV3 {
+	p.Evidence = slices.Clone(p.Evidence)
+	if p.Manifest != nil {
+		m := *p.Manifest
+		m.Inputs = slices.Clone(m.Inputs)
+		m.Outputs = slices.Clone(m.Outputs)
+		m.Claims = slices.Clone(m.Claims)
+		p.Manifest = &m
 	}
-	if report.Attestation != nil {
-		attestation := *report.Attestation
-		report.Attestation = &attestation
+	if p.Attestation != nil {
+		att := *p.Attestation
+		p.Attestation = &att
 	}
-	return report
+	return p
 }

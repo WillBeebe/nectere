@@ -215,7 +215,7 @@ func TestWTUVerifierRotation_PoolAndReviewRecovery(t *testing.T) {
 			Version: 1, Expected: lifecycle.VersionOf(task),
 			Member: lifecycle.MemberIdentity{Name: member.Name, ConversationID: member.ConversationID, PublicID: member.PublicID, CreatedAt: member.CreatedAt},
 			Commit: command,
-			Record: ReviewRecord{Witness: wit.Name, WitnessID: pub.ID(), Assessment: "verified output", AssessmentHash: command.AssessmentHash, ProtocolVersion: ProtocolVersionV2},
+			Record: ReviewRecord{Witness: wit.Name, WitnessID: pub.ID(), Assessment: "verified output", AssessmentHash: command.AssessmentHash, ProtocolVersion: ProtocolVersionV3},
 		}
 		_, err = f.mgr.beginJournaledReviewLocked(ls, checkpoint)
 		ls.mu.Unlock()

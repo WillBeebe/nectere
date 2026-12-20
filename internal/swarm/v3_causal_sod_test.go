@@ -1,6 +1,7 @@
 package swarm
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/WillBeebe/nectere/internal/swarm/commitment/v3"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -25,19 +27,6 @@ func v3TestSpec(id, nonce, purpose string, participants []nex.Public, stages []n
 		Version: nex.ProtocolVersionV3, ProtocolID: id, Nonce: nonce, Purpose: purpose,
 		Participants: participants, Stages: stages, Transitions: transitions, ReviewPolicy: policy, SoDValidator: val,
 	}
-}
-
-func v3TestApplyAccord(t *testing.T, acc *nex.Accord, id nex.Identity, pub nex.Public, scope, grant, action, reqID string, height uint64, fill func(*nex.AccordCommand)) string {
-	t.Helper()
-	cmd := acc.Prepare(pub.ID(), grant, scope, action, reqID, height)
-	if fill != nil {
-		fill(&cmd)
-	}
-	sig, err := nex.SignAccordCommand(id, cmd)
-	noErr(t, err, "SignAccordCommand", action)
-	head, err := acc.Apply(cmd, sig, height)
-	noErr(t, err, "Accord.Apply", action)
-	return head
 }
 
 func v3TestSignedGradedReview(t *testing.T, spec nex.ProtocolSpecV3, reviewer nex.Identity, stageID, targetDigest, family string, sev nex.ReviewSeverity, approve bool, score float64, assessment string) nex.GradedReview {
@@ -246,32 +235,51 @@ func TestV3CausalSoD_KeyRotationPuppetAccordVoterRejected(t *testing.T) {
 		SpecificationHash: nex.Hash("spec"), AcceptanceHash: nex.Hash("acc"), FailurePolicyHash: nex.Hash("fail"),
 		Authority: rotPubs[0], Outputs: []string{"patch"}, FailureOutputs: []string{"diag"},
 	}
-	acc, err := nex.NewAccord(nex.AccordSpec{
-		Version: nex.AccordVersion, Nonce: "accord-puppet-1", Purpose: "Remediation Accord vote", Scope: "remed/v3", PolicyHash: nex.Hash("policy"),
-		Participants: rotPubs,
-		Roles: []nex.AccordRoleGrant{
-			{ID: "g1", Actor: rotPubs[0].ID(), Scope: "remed/v3", DomainRoles: []string{"r1"}, Permissions: []nex.AccordPermission{nex.AccordPermitVote, nex.AccordPermitResolve}, Weight: 1, ExpiresAtHeight: 20, LimitsHash: nex.Hash("l1")},
-			{ID: "g2", Actor: rotPubs[1].ID(), Scope: "remed/v3", DomainRoles: []string{"r2"}, Permissions: []nex.AccordPermission{nex.AccordPermitVote}, Weight: 1, ExpiresAtHeight: 20, LimitsHash: nex.Hash("l2")},
-			{ID: "g3", Actor: rotPubs[2].ID(), Scope: "remed/v3", DomainRoles: []string{"r3"}, Permissions: []nex.AccordPermission{nex.AccordPermitVote}, Weight: 1, ExpiresAtHeight: 20, LimitsHash: nex.Hash("l3")},
-		},
-		Options: []nex.AccordOption{
-			{ID: "opt-rem", Title: "Authorize", Priority: 1, Binding: nex.OptionBinding{Kind: nex.BindingTaskSpec, TaskSpec: &remTask}},
-			{ID: "opt-deny", Title: "Deny", Priority: 2, Binding: nex.OptionBinding{Kind: nex.BindingDisposition, Disposition: "refuse", ActionHash: nex.Hash("deny")}},
-		},
-		VoteByHeight: 10, ResolveByHeight: 20, MaxEvents: 32,
-		Rules: nex.DecisionRules{BallotMode: nex.BallotApproval, MinParticipationCount: 3, MinParticipationWeight: 3, MinApprovalCount: 2, MinApprovalWeight: 2, Veto: nex.VetoPolicy{Mode: nex.VetoDisabled}, TieBreak: nex.TieBreakLowestPriority},
-	})
-	noErr(t, err, "NewAccord")
-	for i := range 3 {
-		v3TestApplyAccord(t, acc, rotIDs[i], rotPubs[i], "remed/v3", fmt.Sprintf("g%d", i+1), "vote", fmt.Sprintf("v%d", i+1), uint64(2+i), func(c *nex.AccordCommand) {
-			c.Vote = &nex.VotePayload{OptionID: "opt-rem", Position: nex.BallotApprove, RationaleHash: nex.Hash(fmt.Sprintf("ok%d", i+1))}
-		})
+	remSpec := nex.PublicAccordV3Spec{
+		WireGeneration:         nex.WireGenerationV3,
+		WireSchema:             nex.WireSchemaV3,
+		WireKind:               nex.WireKindAccordPublicV3,
+		AccordID:               nex.Hash("accord-puppet-1"),
+		Nonce:                  "accord-puppet-1",
+		Purpose:                "Remediation Accord vote",
+		Scope:                  "remed/v3",
+		PolicyHash:             nex.Hash("policy"),
+		Privacy:                nex.BallotPrivacyPublic,
+		Participants:           rotPubs,
+		FreezeAuthority:        rotPubs[0].ID(),
+		ResolveAuthorities:     []string{rotPubs[0].ID()},
+		Voters:                 []nex.TwoPhaseVoter{{Actor: rotPubs[0].ID(), Weight: 1, DomainRoles: []string{"r1"}}, {Actor: rotPubs[1].ID(), Weight: 1, DomainRoles: []string{"r2"}}, {Actor: rotPubs[2].ID(), Weight: 1, DomainRoles: []string{"r3"}}},
+		GenesisOptions:         []nex.AccordOption{{ID: "opt-rem", Title: "Authorize", Priority: 1, Binding: nex.OptionBinding{Kind: nex.BindingTaskSpec, TaskSpec: &remTask}}, {ID: "opt-deny", Title: "Deny", Priority: 2, Binding: nex.OptionBinding{Kind: nex.BindingDisposition, Disposition: "refuse", ActionHash: nex.Hash("deny")}}},
+		MaxOptions:             2,
+		VoteCloseAt:            100,
+		ResolveByAt:            200,
+		BallotMode:             nex.BallotApproval,
+		MinParticipationCount:  3,
+		MinParticipationWeight: 3,
+		MinApprovalCount:       2,
+		MinApprovalWeight:      2,
+		TieBreak:               nex.TieBreakLowestPriority,
 	}
-	head := v3TestApplyAccord(t, acc, rotIDs[0], rotPubs[0], "remed/v3", "g1", "resolve", "res-1", 10, func(c *nex.AccordCommand) {
-		c.Resolve = &nex.ResolvePayload{ReasonHash: nex.Hash("decided")}
-	})
+	acc, err := nex.NewPublicAccordV3(remSpec)
+	noErr(t, err, "NewPublicAccordV3")
+	propDigest := acc.ProposalStateDigest()
+	for i := range 3 {
+		ballot, bErr := nex.SignPublicAccordV3Ballot(
+			rotIDs[i],
+			remSpec,
+			propDigest,
+			1,
+			map[string]nex.BallotPosition{"opt-rem": nex.BallotApprove},
+			nex.Hash(fmt.Sprintf("ok%d", i+1)),
+			int64(2+i),
+		)
+		noErr(t, bErr, "SignPublicAccordV3Ballot")
+		noErr(t, acc.CastBallot(ballot), "PublicAccordV3.CastBallot")
+	}
+	out, err := acc.Resolve(rotIDs[0], nex.Hash("decided"), 10)
+	noErr(t, err, "PublicAccordV3.Resolve")
 	accAuth, err := nex.NewAccordRemediationAuthorization("e2", "e1", disPub.ID(), coordPub.ID(), coordID.Signing, nex.AccordRemediationProof{
-		Bundle: acc.Bundle(), ExpectedAccordID: acc.View().ID, ExpectedHead: head, Task: remTask,
+		Bundle: nex.NewV3PublicAccordExportBundle(acc.Bundle()), ExpectedAccordID: remSpec.AccordID, ExpectedHead: out.Head, Task: remTask,
 	})
 	noErr(t, err, "NewAccordRemediationAuthorization")
 
@@ -357,4 +365,262 @@ func TestV3CausalSoD_ConcurrentRaceAndImmutableIdentity(t *testing.T) {
 	for err := range errs {
 		t.Fatal(err)
 	}
+}
+
+func TestV3CausalSoD_SubleaseDeciderVaultRegistration(t *testing.T) {
+	wantTrue(t, v3.SubleaseDeciderVaultKey == "_sublease_decider", "SubleaseDeciderVaultKey=%q", v3.SubleaseDeciderVaultKey)
+	wantTrue(t, v3.SubleaseDeciderVaultKey == subleaseDeciderVaultKey,
+		"SubleaseDeciderVaultKey=%q subleaseDeciderVaultKey=%q", v3.SubleaseDeciderVaultKey, subleaseDeciderVaultKey)
+
+	t.Run("child_swarm_cached_preclaim_and_tree_builders", func(t *testing.T) {
+		f0 := newTestHarness(t, withNoLS()).initSwarm("conv-coord-decider-0", "V3 CausalSoD Sublease Decider", "Verify _sublease_decider registration across V3 paths", func(r *InitSwarmRequest) {
+			r.AutoSettle, r.AutoDepthDecay = true, boolPtr(false)
+		})
+		f0.spawn("w0", RoleWorker, "pro")
+		f0.spawn("v-clean", RoleVerifier, "opus-high")
+		f0.task("t0_delegate", "Root delegated task", func(r *CreateTaskRequest) {
+			r.OwnedPaths, r.Witnesses = []string{"internal/swarm"}, []string{"v-clean"}
+		})
+		f0.claim("t0_delegate", "w0", func(r *ClaimTaskRequest) { r.Witnesses = []string{"v-clean"} })
+
+		f1 := f0.sprout("w0", "t0_delegate", "Child Sublease Swarm", func(r *InitSwarmRequest) {
+			r.PathEnvelope, r.AutoSettle, r.AutoDepthDecay = []string{"internal/swarm"}, true, boolPtr(false)
+		})
+		w1 := f1.spawn("w1", RoleWorker, "pro")
+		f1.spawn("wit1", RoleVerifier, "opus-high")
+		f1.task("t1_child", "Child task with witness review", func(r *CreateTaskRequest) {
+			r.OwnedPaths, r.Witnesses = []string{"internal/swarm"}, []string{"wit1"}
+		})
+
+		ls0 := f0.live()
+		rootCoordPub, rootOK, rootErr := ls0.vault.PublicKey(RoleCoordinator)
+		noErr(t, rootErr, "root coordinator pubkey")
+		wantTrue(t, rootOK, "missing root coordinator pubkey")
+		rootCoordID := rootCoordPub.ID()
+
+		ls1 := f1.live()
+		_, preOK, preErr := ls1.vault.PublicKey(v3.SubleaseDeciderVaultKey)
+		noErr(t, preErr, "pre-claim PublicKey(_sublease_decider)")
+		wantTrue(t, !preOK, "_sublease_decider should not exist before child ClaimTask")
+
+		// Cache ls1.v3CausalSoD BEFORE ClaimTask creates _sublease_decider.
+		cachedMgr, err := f1.mgr.ensureV3CausalSoDMgr(ls1, f1.id)
+		noErr(t, err, "pre-claim ensureV3CausalSoDMgr")
+		ls1.v3Mu.Lock()
+		cachedPtr := ls1.v3CausalSoD
+		ls1.v3Mu.Unlock()
+		wantTrue(t, cachedPtr != nil && cachedPtr == cachedMgr, "expected ls1.v3CausalSoD to be cached pre-claim")
+
+		f1.claim("t1_child", "w1", func(r *ClaimTaskRequest) { r.Witnesses = []string{"wit1"} })
+		dPub, dOK, dErr := ls1.vault.PublicKey(v3.SubleaseDeciderVaultKey)
+		noErr(t, dErr, "post-claim PublicKey(_sublease_decider)")
+		wantTrue(t, dOK && dPub.Validate() == nil, "missing valid post-claim _sublease_decider pubkey")
+		dID := dPub.ID()
+		wantTrue(t, dID != rootCoordID, "child _sublease_decider should have distinct ID from root coordinator")
+
+		f1.report("w1", "t1_child", "child deliverable")
+		// Exercises prepareAndRecordV3WitnessReview with cached ls1.v3CausalSoD from pre-claim.
+		f1.review("wit1", "t1_child", false, "verified child deliverable")
+
+		wantTrue(t, cachedMgr.ResolveActorID(v3.SubleaseDeciderVaultKey) == dID,
+			"cachedMgr.ResolveActorID(%q) = %q, want %q", v3.SubleaseDeciderVaultKey, cachedMgr.ResolveActorID(v3.SubleaseDeciderVaultKey), dID)
+		cachedPub, ok := cachedMgr.PublicForActor(v3.SubleaseDeciderVaultKey)
+		wantTrue(t, ok && cachedPub.ID() == dID && bytes.Equal(cachedPub.Signing, dPub.Signing),
+			"cachedMgr.PublicForActor(_sublease_decider) mismatch: ok=%v got=%s want=%s", ok, cachedPub.ID(), dID)
+
+		// 1. Direct SyncFromSwarm on a fresh manager.
+		ls1.mu.RLock()
+		snap1 := ls1.snapshotLocked()
+		v1, pv1 := ls1.vault, ls1.verifierPoolVault
+		ls1.mu.RUnlock()
+		syncMgr := NewV3CausalSoDManager()
+		noErr(t, syncMgr.SyncFromSwarm(snap1, v1, pv1), "SyncFromSwarm(child)")
+		wantTrue(t, syncMgr.ResolveActorID(v3.SubleaseDeciderVaultKey) == dID,
+			"syncMgr.ResolveActorID(%q) = %q, want %q", v3.SubleaseDeciderVaultKey, syncMgr.ResolveActorID(v3.SubleaseDeciderVaultKey), dID)
+		syncPub, ok := syncMgr.PublicForActor(v3.SubleaseDeciderVaultKey)
+		wantTrue(t, ok && bytes.Equal(syncPub.Signing, dPub.Signing), "syncMgr.PublicForActor mismatch")
+		noErr(t, syncMgr.AddStage(nex.StageArtifactEvent{StageID: "stage-sync-decider", Generation: 1, WorkerID: w1.PublicID}), "syncMgr.AddStage")
+		noErr(t, syncMgr.AdmitDecider("stage-sync-decider", v3.SubleaseDeciderVaultKey), "syncMgr.AdmitDecider")
+		syncBundle, err := syncMgr.ExportProofBundle()
+		noErr(t, err, "syncMgr.ExportProofBundle")
+		assertCausalActor(t, syncBundle.Actors, dID, dPub.Signing, false)
+
+		// 2. CollectTreeLineageActorsAndEdges & NewV3CausalSoDManager.
+		actors, pubsByID, _, err := f0.mgr.CollectTreeLineageActorsAndEdges(f1.id, "")
+		noErr(t, err, "CollectTreeLineageActorsAndEdges")
+		assertCausalActor(t, actors, dID, dPub.Signing, false)
+		assertCausalActor(t, actors, rootCoordID, rootCoordPub.Signing, true)
+		linPub, hasLinPub := pubsByID[dID]
+		wantTrue(t, hasLinPub && bytes.Equal(linPub.Signing, dPub.Signing), "pubsByID missing _sublease_decider %s", dID)
+
+		treeMgr, err := f0.mgr.NewV3CausalSoDManager(f1.id)
+		noErr(t, err, "NewV3CausalSoDManager(child)")
+		treePub, ok := treeMgr.PublicForActor(dID)
+		wantTrue(t, ok && bytes.Equal(treePub.Signing, dPub.Signing), "treeMgr.PublicForActor missing %s", dID)
+		noErr(t, treeMgr.AddStage(nex.StageArtifactEvent{StageID: "stage-tree-decider", Generation: 1, WorkerID: w1.PublicID}), "treeMgr.AddStage")
+		noErr(t, treeMgr.AdmitDecider("stage-tree-decider", dID), "treeMgr.AdmitDecider")
+		treeBundle, err := treeMgr.ExportProofBundle()
+		noErr(t, err, "treeMgr.ExportProofBundle")
+		assertCausalActor(t, treeBundle.Actors, dID, dPub.Signing, false)
+		assertCausalActor(t, treeBundle.Actors, rootCoordID, rootCoordPub.Signing, true)
+
+		// 3. BuildSwarmCausalSoD.
+		builtMgr, err := f0.mgr.BuildSwarmCausalSoD(f1.id)
+		noErr(t, err, "BuildSwarmCausalSoD(child)")
+		noErr(t, builtMgr.VerifyProofBundle(), "builtMgr.VerifyProofBundle")
+		wantTrue(t, builtMgr.ResolveActorID(v3.SubleaseDeciderVaultKey) == dID,
+			"builtMgr.ResolveActorID(%q) = %q, want %q", v3.SubleaseDeciderVaultKey, builtMgr.ResolveActorID(v3.SubleaseDeciderVaultKey), dID)
+		builtPub, ok := builtMgr.PublicForActor(v3.SubleaseDeciderVaultKey)
+		wantTrue(t, ok && bytes.Equal(builtPub.Signing, dPub.Signing), "builtMgr.PublicForActor missing _sublease_decider")
+		noErr(t, builtMgr.AddStage(nex.StageArtifactEvent{StageID: "stage-built-decider", Generation: 1, WorkerID: w1.PublicID}), "builtMgr.AddStage")
+		noErr(t, builtMgr.AdmitDecider("stage-built-decider", v3.SubleaseDeciderVaultKey), "builtMgr.AdmitDecider")
+	})
+
+	t.Run("direct_witness_review_and_coordinator_collision_preservation", func(t *testing.T) {
+		f := newTestHarness(t, withNoLS()).initSwarm("conv-coord-decider-coll", "Direct Review & Collision Guard", "Verify prepareAndRecordV3WitnessReview and root coordinator preservation", func(r *InitSwarmRequest) {
+			r.AutoSettle, r.AutoDepthDecay = true, boolPtr(false)
+		})
+		w := f.spawn("w-direct", RoleWorker, "pro")
+		wit := f.spawn("wit-direct", RoleVerifier, "opus-high")
+		f.task("t_direct", "Direct witness review task", func(r *CreateTaskRequest) {
+			r.OwnedPaths, r.Witnesses = []string{"internal/swarm"}, []string{"wit-direct"}
+		})
+		f.claim("t_direct", "w-direct", func(r *ClaimTaskRequest) { r.Witnesses = []string{"wit-direct"} })
+		rec := f.report("w-direct", "t_direct", "deliverable")
+
+		ls := f.live()
+		coordIdentity, coordPub, ok, err := ls.vault.Identity(RoleCoordinator)
+		noErr(t, err, "coordinator vault identity")
+		wantTrue(t, ok, "missing coordinator identity")
+		wPub, wOK, wErr := ls.vault.PublicKey("w-direct")
+		noErr(t, wErr, "worker pub")
+		wantTrue(t, wOK, "missing worker pub")
+		witPub, witOK, witErr := ls.vault.PublicKey("wit-direct")
+		noErr(t, witErr, "witness pub")
+		wantTrue(t, witOK, "missing witness pub")
+
+		// Subcase A: direct prepareAndRecordV3WitnessReview with distinct deciderPub not in vault (bypasses SyncFromSwarm).
+		_, extraDeciderPub := v3TestIdentity(t)
+		sodMgr, err := f.mgr.ensureV3CausalSoDMgr(ls, f.id)
+		noErr(t, err, "ensureV3CausalSoDMgr")
+		baseParams := v3WitnessReviewParams{
+			swarmID:       f.id,
+			caller:        "wit-direct",
+			witVault:      ls.vault,
+			witPub:        witPub,
+			witFamily:     resolveMemberModelFamily(wit),
+			workerPub:     wPub,
+			workerPubID:   w.PublicID,
+			workerFamily:  resolveMemberModelFamily(w),
+			coordPub:      coordPub,
+			deciderPub:    extraDeciderPub,
+			witPubByName:  map[string]nex.Public{"wit-direct": witPub},
+			reqWitnesses:  []string{"wit-direct"},
+			taskName:      "t_direct",
+			taskPurpose:   rec.Purpose,
+			protoID:       rec.ProtocolID,
+			stageID:       nonEmpty(rec.CausalStageID, "t_direct"),
+			generation:    max(int(rec.Generation), 1),
+			reportHash:    rec.ReportHash,
+			reportSummary: rec.ReportSummary,
+			dissentPolicy: rec.DissentPolicy,
+			dissent:       false,
+			severity:      nex.SeverityMinor,
+			score:         1.0,
+			assessment:    "approved",
+		}
+		res, err := f.mgr.prepareAndRecordV3WitnessReview(ls, baseParams)
+		noErr(t, err, "prepareAndRecordV3WitnessReview(distinct unvaulted deciderPub)")
+		wantTrue(t, res != nil && !res.blocking, "unexpected blocking result")
+		wantTrue(t, sodMgr.ResolveActorID(v3.SubleaseDeciderVaultKey) == extraDeciderPub.ID(),
+			"expected _sublease_decider registered as %s, got %s", extraDeciderPub.ID(), sodMgr.ResolveActorID(v3.SubleaseDeciderVaultKey))
+
+		// Subcase B: deciderPub == coordPub across CollectTreeLineageActorsAndEdges, SyncFromSwarm, and prepareAndRecordV3WitnessReview
+		// must preserve root coordinator's IsCoordinator=true and avoid clobbering nameToID.
+		fSame := newTestHarness(t, withNoLS()).initSwarm("conv-coord-same", "Root Collision Guard", "Preserve coordinator on _sublease_decider collision", func(r *InitSwarmRequest) {
+			r.AutoSettle, r.AutoDepthDecay = true, boolPtr(false)
+		})
+		wSame := fSame.spawn("w-same", RoleWorker, "pro")
+		witSame := fSame.spawn("wit-same", RoleVerifier, "opus-high")
+		fSame.task("t_same", "Same-key collision task", func(r *CreateTaskRequest) {
+			r.OwnedPaths, r.Witnesses = []string{"internal/swarm"}, []string{"wit-same"}
+		})
+		fSame.claim("t_same", "w-same", func(r *ClaimTaskRequest) { r.Witnesses = []string{"wit-same"} })
+		recSame := fSame.report("w-same", "t_same", "same deliverable")
+
+		lsSame := fSame.live()
+		sameCoordID, sameCoordPub, ok, err := lsSame.vault.Identity(RoleCoordinator)
+		noErr(t, err, "same coordinator identity")
+		wantTrue(t, ok, "missing same coordinator identity")
+		// Store root coordinator's identity under _sublease_decider in the vault to force collision.
+		_, err = lsSame.vault.PutIdentity(v3.SubleaseDeciderVaultKey, sameCoordID)
+		noErr(t, err, "PutIdentity(_sublease_decider)")
+		_ = coordIdentity
+
+		actorsSame, _, _, err := fSame.mgr.CollectTreeLineageActorsAndEdges(fSame.id, "")
+		noErr(t, err, "CollectTreeLineageActorsAndEdges(collision)")
+		assertCausalActor(t, actorsSame, sameCoordPub.ID(), sameCoordPub.Signing, true)
+
+		lsSame.mu.RLock()
+		snapSame := lsSame.snapshotLocked()
+		vSame, pvSame := lsSame.vault, lsSame.verifierPoolVault
+		lsSame.mu.RUnlock()
+		syncSameMgr := NewV3CausalSoDManager()
+		noErr(t, syncSameMgr.SyncFromSwarm(snapSame, vSame, pvSame), "SyncFromSwarm(collision)")
+		wantTrue(t, syncSameMgr.ResolveActorID(RoleCoordinator) == sameCoordPub.ID(), "coordinator nameToID lost")
+		wantTrue(t, syncSameMgr.ResolveActorID(v3.SubleaseDeciderVaultKey) == "", "collision should not alias _sublease_decider onto coordinator")
+		syncSameBundle, err := syncSameMgr.ExportProofBundle()
+		noErr(t, err, "syncSameMgr.ExportProofBundle")
+		assertCausalActor(t, syncSameBundle.Actors, sameCoordPub.ID(), sameCoordPub.Signing, true)
+
+		sameWPub, _, _ := lsSame.vault.PublicKey("w-same")
+		sameWitPub, _, _ := lsSame.vault.PublicKey("wit-same")
+		sameSodMgr, err := fSame.mgr.ensureV3CausalSoDMgr(lsSame, fSame.id)
+		noErr(t, err, "ensureV3CausalSoDMgr(collision)")
+		resSame, err := fSame.mgr.prepareAndRecordV3WitnessReview(lsSame, v3WitnessReviewParams{
+			swarmID:       fSame.id,
+			caller:        "wit-same",
+			witVault:      lsSame.vault,
+			witPub:        sameWitPub,
+			witFamily:     resolveMemberModelFamily(witSame),
+			workerPub:     sameWPub,
+			workerPubID:   wSame.PublicID,
+			workerFamily:  resolveMemberModelFamily(wSame),
+			coordPub:      sameCoordPub,
+			deciderPub:    sameCoordPub,
+			witPubByName:  map[string]nex.Public{"wit-same": sameWitPub},
+			reqWitnesses:  []string{"wit-same"},
+			taskName:      "t_same",
+			taskPurpose:   recSame.Purpose,
+			protoID:       recSame.ProtocolID,
+			stageID:       nonEmpty(recSame.CausalStageID, "t_same"),
+			generation:    max(int(recSame.Generation), 1),
+			reportHash:    recSame.ReportHash,
+			reportSummary: recSame.ReportSummary,
+			dissentPolicy: recSame.DissentPolicy,
+			dissent:       false,
+			severity:      nex.SeverityMinor,
+			score:         1.0,
+			assessment:    "approved",
+		})
+		noErr(t, err, "prepareAndRecordV3WitnessReview(deciderPub==coordPub)")
+		wantTrue(t, resSame != nil && !resSame.blocking, "unexpected blocking result on collision check")
+		wantTrue(t, sameSodMgr.ResolveActorID(RoleCoordinator) == sameCoordPub.ID(), "coordinator nameToID lost after witness review")
+		wantTrue(t, sameSodMgr.ResolveActorID(v3.SubleaseDeciderVaultKey) == "", "deciderPub==coordPub should not alias _sublease_decider")
+		sameBundle, err := sameSodMgr.ExportProofBundle()
+		noErr(t, err, "sameSodMgr.ExportProofBundle")
+		assertCausalActor(t, sameBundle.Actors, sameCoordPub.ID(), sameCoordPub.Signing, true)
+	})
+}
+
+func assertCausalActor(t *testing.T, actors []nex.ActorIdentity, id string, pub ed25519.PublicKey, wantCoord bool) {
+	t.Helper()
+	for _, a := range actors {
+		if a.ID == id {
+			wantTrue(t, bytes.Equal(a.PubKey, pub), "actor %s pubkey mismatch", id)
+			wantTrue(t, a.IsCoordinator == wantCoord, "actor %s IsCoordinator = %v, want %v", id, a.IsCoordinator, wantCoord)
+			return
+		}
+	}
+	t.Fatalf("actor %s missing from CausalSoD actors (%d entries)", id, len(actors))
 }

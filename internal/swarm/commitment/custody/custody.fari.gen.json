@@ -1,0 +1,11 @@
+{
+  "package": "custody",
+  "programs": [
+    {
+      "source": "accord.fari",
+      "target": "go_custody",
+      "abi": "fari.custody/1",
+      "output": "accord_gen.go"
+    }
+  ]
+}

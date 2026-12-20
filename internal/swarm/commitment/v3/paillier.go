@@ -180,7 +180,7 @@ func (p *PaillierKeyPool) generateKeyWithTelemetry() (*nex.SealedTallyKey, error
 	if p.keygenFn != nil {
 		tk, err = p.keygenFn()
 	} else {
-		tk, err = nex.NewSealedTallyKey(3072)
+		tk, err = nex.NewSealedTallyKeyWithProvider(nex.HEProviderIDReferenceMathBig, 3072, false)
 	}
 	if err == nil && tk != nil {
 		telemetry.Default().Nexum.ObservePaillierKeygen(time.Since(start))
@@ -256,14 +256,36 @@ func (p *PaillierKeyPool) Acquire() (*nex.SealedTallyKey, error) {
 	}
 }
 
+// AcquireWithProvider obtains a fresh SealedTallyKey bound to providerID and bits,
+// enforcing constant-time review posture when enforce is true.
+func (p *PaillierKeyPool) AcquireWithProvider(providerID string, bits int, enforce bool) (*nex.SealedTallyKey, error) {
+	if bits == 0 {
+		bits = 3072
+	}
+	if !enforce && bits == 3072 && (providerID == "" || providerID == nex.HEProviderIDReferenceMathBig) {
+		return p.Acquire()
+	}
+	start := time.Now()
+	tk, err := nex.NewSealedTallyKeyWithProvider(providerID, bits, enforce)
+	if err == nil && tk != nil {
+		telemetry.Default().Nexum.ObservePaillierKeygen(time.Since(start))
+	}
+	return tk, err
+}
+
 // Release returns an unused key to the pool if OpenAccord aborts before creating
-// the AccordSpec. Never call Release on a key whose public key was exposed.
+// the AccordSpec. Exposed, wiped, or excess keys are wiped synchronously.
 func (p *PaillierKeyPool) Release(tk *nex.SealedTallyKey) {
 	if tk == nil {
+		return
+	}
+	if tk.IsExposed() || tk.IsWiped() {
+		tk.Wipe()
 		return
 	}
 	select {
 	case p.ch <- tk:
 	default:
+		tk.Wipe()
 	}
 }

@@ -112,26 +112,38 @@ type ArtifactRangeResponse struct {
 	Error     string `json:"error,omitempty"`
 }
 
-// SignedWorkReportManifest binds a Nexum WorkReport and its EvidenceManifest to
+// StageWorkReport carries a native V3 deliverable summary, optional signed
+// StageReport, and validated EvidenceManifest inside a SignedWorkReportManifest.
+type StageWorkReport struct {
+	Outcome     nex.WorkOutcome           `json:"outcome"`
+	Stage       string                    `json:"stage"`
+	ReasonHash  string                    `json:"reason_hash"`
+	Evidence    []string                  `json:"evidence,omitempty"`
+	Manifest    *nex.EvidenceManifest     `json:"manifest"`
+	StageReport *nex.StageReport          `json:"stage_report,omitempty"`
+	Attestation *nex.ExecutionAttestation `json:"attestation,omitempty"`
+}
+
+// SignedWorkReportManifest binds a native V3 StageWorkReport and its EvidenceManifest to
 // its exact (swarm, member, task, generation, slot) scope via an Ed25519 Nexum
 // signature from the sending daemon's authenticated identity.
 type SignedWorkReportManifest struct {
-	SwarmID    string         `json:"swarm_id"`
-	MemberName string         `json:"member_name"`
-	TaskName   string         `json:"task_name"`
-	Generation uint64         `json:"generation"`
-	Slot       string         `json:"slot"`
-	Report     nex.WorkReport `json:"report"`
-	Signature  []byte         `json:"signature"`
+	SwarmID    string          `json:"swarm_id"`
+	MemberName string          `json:"member_name"`
+	TaskName   string          `json:"task_name"`
+	Generation uint64          `json:"generation"`
+	Slot       string          `json:"slot"`
+	Report     StageWorkReport `json:"report"`
+	Signature  []byte          `json:"signature"`
 }
 
 type unsignedWorkReportManifest struct {
-	SwarmID    string         `json:"swarm_id"`
-	MemberName string         `json:"member_name"`
-	TaskName   string         `json:"task_name"`
-	Generation uint64         `json:"generation"`
-	Slot       string         `json:"slot"`
-	Report     nex.WorkReport `json:"report"`
+	SwarmID    string          `json:"swarm_id"`
+	MemberName string          `json:"member_name"`
+	TaskName   string          `json:"task_name"`
+	Generation uint64          `json:"generation"`
+	Slot       string          `json:"slot"`
+	Report     StageWorkReport `json:"report"`
 }
 
 type portusAuthKey struct {
@@ -175,7 +187,7 @@ type portusWorkReportProvider interface {
 		slot, summary string,
 		outcome nex.WorkOutcome,
 		att *nex.ExecutionAttestation,
-		report *nex.WorkReport,
+		report *StageWorkReport,
 		signed *SignedWorkReportManifest,
 		content []byte,
 	) (*SignedWorkReportManifest, string, bool, error)
@@ -456,7 +468,7 @@ func BuildSignedWorkReportManifest(
 	swarmID, memberName, taskName string,
 	generation uint64,
 	slot string,
-	report nex.WorkReport,
+	report StageWorkReport,
 ) (*SignedWorkReportManifest, error) {
 	if len(id.Signing) == 0 {
 		return nil, errors.New("comlinkbridge: daemon signing key unavailable")
@@ -796,7 +808,7 @@ func (f *PeerSessions) preparePortusWorkReport(
 	slot, summary string,
 	outcome nex.WorkOutcome,
 	att *nex.ExecutionAttestation,
-	report *nex.WorkReport,
+	report *StageWorkReport,
 	signed *SignedWorkReportManifest,
 	content []byte,
 ) (*SignedWorkReportManifest, string, bool, error) {
@@ -824,7 +836,7 @@ func (f *PeerSessions) preparePortusWorkReport(
 		}
 		return signed, shaHex, true, nil
 	}
-	var wr nex.WorkReport
+	var wr StageWorkReport
 	if report != nil {
 		wr = *report
 	} else {
@@ -832,7 +844,7 @@ func (f *PeerSessions) preparePortusWorkReport(
 		if outOutcome == "" {
 			outOutcome = nex.WorkCompleted
 		}
-		wr = nex.WorkReport{
+		wr = StageWorkReport{
 			Outcome:    outOutcome,
 			Stage:      "report",
 			ReasonHash: nex.Hash(summary),

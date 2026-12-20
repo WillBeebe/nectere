@@ -97,7 +97,7 @@ func contractTestSignedRequest(t *testing.T, j Job, owner, provider pactum.Keypa
 
 // contractSpecFromArgs round-trips AgreementArgs through MCP's JSON map[string]any
 // encoding and delegates spec construction directly to nexum/v3/session.
-func contractSpecFromArgs(t *testing.T, args map[string]any, initiator, worker nex.Public, witnesses ...nex.Public) (nex.ProtocolSpec, string) {
+func contractSpecFromArgs(t *testing.T, args map[string]any, initiator, worker nex.Public, witnesses ...nex.Public) (nex.ProtocolSpecV3, string) {
 	t.Helper()
 	raw, err := json.Marshal(args)
 	if err != nil {
@@ -117,30 +117,27 @@ func contractSpecFromArgs(t *testing.T, args map[string]any, initiator, worker n
 	var in struct {
 		Call    string        `json:"call"`
 		Purpose string        `json:"purpose"`
-		Outcome string        `json:"outcome"`
-		Scope   string        `json:"scope"`
 		Nonce   string        `json:"nonce"`
 		Terms   session.Terms `json:"terms"`
 	}
 	dec := json.NewDecoder(strings.NewReader(string(wire)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&in); err != nil {
-		t.Fatalf("AgreementArgs does not match Comlink agreement_open schema: %v", err)
+		t.Fatalf("AgreementArgs does not match V3 agreement_open schema: %v", err)
 	}
-	var spec nex.ProtocolSpec
+	var spec nex.ProtocolSpecV3
 	if len(witnesses) == 0 {
-		spec, err = session.TwoPartyWithTerms(initiator, worker, in.Purpose, in.Outcome, in.Scope, in.Nonce, &in.Terms)
+		spec, err = session.TwoPartyWithTerms(initiator, worker, in.Purpose, in.Nonce, &in.Terms)
 	} else {
-		spec, err = session.MultiPartyWithTerms(initiator, worker, witnesses, in.Purpose, in.Outcome, in.Scope, in.Nonce, &in.Terms)
+		spec, err = session.MultiPartyWithTerms(initiator, worker, witnesses, in.Purpose, in.Nonce, &in.Terms)
 	}
 	if err != nil {
 		t.Fatalf("session spec construction: %v", err)
 	}
-	proto, err := nex.NewProtocol(spec)
-	if err != nil {
-		t.Fatalf("nex.NewProtocol(spec): %v", err)
+	if err := spec.Validate(); err != nil {
+		t.Fatalf("spec.Validate(): %v", err)
 	}
-	return spec, proto.View().ID
+	return spec, spec.ProtocolID
 }
 
 func contractTestNexPublic(t *testing.T) nex.Public {
@@ -238,8 +235,12 @@ func TestContractEndToEndAndDeterminism(t *testing.T) {
 	if argsBefore["call"] != "call-123" {
 		t.Fatalf("call = %v, want call-123", argsBefore["call"])
 	}
-	if terms["version"] != nex.ProtocolVersionV2 {
-		t.Fatalf("version = %v, want %d", terms["version"], nex.ProtocolVersionV2)
+	if terms["stage_id"] != contractDefaultStageID {
+		t.Fatalf("stage_id = %v, want %s", terms["stage_id"], contractDefaultStageID)
+	}
+	wantTerms := ProtocolTerms(req).Terms
+	if terms["stage_name"] != wantTerms.StageName {
+		t.Fatalf("stage_name = %v, want %s", terms["stage_name"], wantTerms.StageName)
 	}
 	if terms["task_id"] != j.TaskID {
 		t.Fatalf("task_id = %v, want %s", terms["task_id"], j.TaskID)
@@ -250,19 +251,14 @@ func TestContractEndToEndAndDeterminism(t *testing.T) {
 	if terms["specification_hash"] != d1 {
 		t.Fatalf("specification_hash = %v, want %s", terms["specification_hash"], d1)
 	}
-	wantLimits := strings.TrimPrefix(agr1.AgreementDigest, "sha256:")
-	if terms["limits_hash"] != wantLimits {
-		t.Fatalf("limits_hash = %v, want %s", terms["limits_hash"], wantLimits)
+	if terms["acceptance_hash"] != contractAcceptanceHash(j.Outputs) {
+		t.Fatalf("acceptance_hash = %v, want %s", terms["acceptance_hash"], contractAcceptanceHash(j.Outputs))
 	}
-	wantWorkBy := uint64(j.Deadline.Unix())
-	if terms["work_by_height"] != wantWorkBy {
-		t.Fatalf("work_by_height = %v, want %d", terms["work_by_height"], wantWorkBy)
-	}
-	if terms["return_by_height"] != wantWorkBy+300 {
-		t.Fatalf("return_by_height = %v, want %d", terms["return_by_height"], wantWorkBy+300)
+	if terms["block_on_critical"] != true {
+		t.Fatalf("block_on_critical = %v, want true", terms["block_on_critical"])
 	}
 
-	// Real Nexum v2 ProtocolSpec built from AgreementArgs passes CheckProtocol.
+	// Real Nexum v3 ProtocolSpecV3 built from AgreementArgs passes CheckProtocol.
 	initPub := contractTestNexPublic(t)
 	workPub := contractTestNexPublic(t)
 	spec, protoID := contractSpecFromArgs(t, argsBefore, initPub, workPub)
@@ -619,111 +615,73 @@ func TestCheckProtocolTamperMatrix(t *testing.T) {
 		t.Fatal("CheckProtocol accepted foreign initiator ID")
 	}
 
-	// Tamper every field of ProtocolSpec AND update req.ProtocolID to the
-	// tampered spec's real Nexum ID so we prove CheckProtocol checks the actual
-	// spec contents, not just the hash equality!
+	// Tamper every field of ProtocolSpecV3 AND keep/update req.ProtocolID so we
+	// prove CheckProtocol checks the actual spec contents, not just ProtocolID equality!
 	specTampers := []struct {
 		name string
-		edit func(*nex.ProtocolSpec)
+		edit func(*nex.ProtocolSpecV3)
 	}{
-		{"version_v1", func(s *nex.ProtocolSpec) { s.Version = nex.ProtocolVersion; s.TaskID = ""; s.Generation = 0 }},
-		{"task_id", func(s *nex.ProtocolSpec) { s.TaskID = contractTestHash("other-task") }},
-		{"generation", func(s *nex.ProtocolSpec) { s.Generation++ }},
-		{"nonce", func(s *nex.ProtocolSpec) { s.Nonce = "req-other" }},
-		{"purpose", func(s *nex.ProtocolSpec) { s.Purpose = "compute:tampered" }},
-		{"intended_outcome", func(s *nex.ProtocolSpec) { s.IntendedOutcome = "tampered-outcome" }},
-		{"scope", func(s *nex.ProtocolSpec) {
-			s.Scope = "compute/tampered"
-			for i := range s.Roles {
-				s.Roles[i].Scope = s.Scope
-			}
-		}},
-		{"specification_hash", func(s *nex.ProtocolSpec) { s.SpecificationHash = contractTestHash("other-spec") }},
-		{"acceptance_hash", func(s *nex.ProtocolSpec) {
-			s.AcceptanceHash = contractTestHash("other-acceptance")
-			for i := range s.Roles {
-				s.Roles[i].EvidenceObligation = s.AcceptanceHash
-			}
-		}},
-		{"failure_policy_hash", func(s *nex.ProtocolSpec) { s.FailurePolicyHash = contractTestHash("other-failure") }},
-		{"work_by_height", func(s *nex.ProtocolSpec) { s.WorkByHeight++ }},
-		{"return_by_height", func(s *nex.ProtocolSpec) {
-			s.ReturnByHeight++
-			for i := range s.Roles {
-				s.Roles[i].ExpiresAtHeight = s.ReturnByHeight
-			}
-		}},
-		{"dissent_policy", func(s *nex.ProtocolSpec) { s.DissentPolicy = "block" }},
-		{"success_artifacts_reordered", func(s *nex.ProtocolSpec) {
-			s.Return.SuccessArtifacts = []string{"out/report.json", "out/binary"}
-		}},
-		{"success_artifacts_extra", func(s *nex.ProtocolSpec) {
-			s.Return.SuccessArtifacts = append(slices.Clone(s.Return.SuccessArtifacts), "out/sneaky")
-		}},
-		{"failure_artifacts", func(s *nex.ProtocolSpec) { s.Return.FailureArtifacts = []string{"err"} }},
-		{"initiator_role_limits_hash", func(s *nex.ProtocolSpec) { s.Roles[0].LimitsHash = contractTestHash("other-limits") }},
-		{"worker_role_limits_hash", func(s *nex.ProtocolSpec) { s.Roles[1].LimitsHash = contractTestHash("other-limits") }},
-		{"worker_role_evidence_obligation", func(s *nex.ProtocolSpec) {
-			s.Roles[1].EvidenceObligation = contractTestHash("other-obligation")
-		}},
-		{"worker_role_expires_early", func(s *nex.ProtocolSpec) { s.Roles[1].ExpiresAtHeight = s.WorkByHeight }},
-		{"extra_rogue_worker", func(s *nex.ProtocolSpec) {
-			s.Participants = append(slices.Clone(s.Participants), otherPub)
-			s.Roles = append(slices.Clone(s.Roles), nex.RoleGrant{
-				ID:                 "rogue-worker",
-				Actor:              otherPub.ID(),
-				Label:              "rogue-worker",
-				Scope:              s.Scope,
-				Permissions:        []nex.ProtocolPermission{nex.PermitWork},
-				ExpiresAtHeight:    s.ReturnByHeight,
-				LimitsHash:         s.Roles[0].LimitsHash,
-				EvidenceObligation: s.AcceptanceHash,
-			})
-		}},
-		{"worker_missing_return_perm", func(s *nex.ProtocolSpec) {
-			s.Roles[1].Permissions = []nex.ProtocolPermission{nex.PermitWork}
-		}},
-		{"unexpected_resources", func(s *nex.ProtocolSpec) {
-			s.Resources = []nex.ResourceLimit{{Resource: "gpu", Maximum: 1}}
-		}},
-		{"allowed_disposition_renegotiate", func(s *nex.ProtocolSpec) {
-			s.Return.AllowedDisposition = []string{nex.DispositionRenegotiate}
-		}},
-		{"allowed_disposition_reordered", func(s *nex.ProtocolSpec) {
-			s.Return.AllowedDisposition = []string{nex.DispositionContinue, nex.DispositionRetry, nex.DispositionRefuse}
-		}},
-		{"allow_successors_disabled", func(s *nex.ProtocolSpec) {
-			s.Return.AllowSuccessors = false
-		}},
-		{"max_events_reduced_to_8", func(s *nex.ProtocolSpec) {
-			s.MaxEvents = 8
-		}},
-		{"max_events_increased_to_64", func(s *nex.ProtocolSpec) {
-			s.MaxEvents = 64
-		}},
-		{"role_id_altered", func(s *nex.ProtocolSpec) {
-			s.Roles[1].ID = "worker-alt"
-		}},
-		{"role_label_altered", func(s *nex.ProtocolSpec) {
-			s.Roles[1].Label = "custom-worker"
-		}},
-		{"role_permissions_reordered", func(s *nex.ProtocolSpec) {
-			s.Roles[1].Permissions = []nex.ProtocolPermission{nex.PermitReturn, nex.PermitWork}
-		}},
-		{"extra_duplicate_worker_role", func(s *nex.ProtocolSpec) {
-			dup := s.Roles[1]
-			dup.ID = "worker-extra"
-			dup.Label = "worker-extra"
-			s.Roles = append(s.Roles, dup)
-		}},
-		{"participants_reordered", func(s *nex.ProtocolSpec) {
+		{"version_zero", func(s *nex.ProtocolSpecV3) { s.Version = 0 }},
+		{"version_v2", func(s *nex.ProtocolSpecV3) { s.Version = 2 }},
+		{"protocol_id", func(s *nex.ProtocolSpecV3) { s.ProtocolID = contractTestHash("other-protocol-id") }},
+		{"nonce", func(s *nex.ProtocolSpecV3) { s.Nonce = "req-other" }},
+		{"purpose", func(s *nex.ProtocolSpecV3) { s.Purpose = "compute:tampered" }},
+		{"participants_reordered", func(s *nex.ProtocolSpecV3) {
 			s.Participants = []nex.Public{workPub, initPub}
 		}},
-		{"non_nil_empty_resources", func(s *nex.ProtocolSpec) {
-			s.Resources = []nex.ResourceLimit{}
+		{"participants_extra", func(s *nex.ProtocolSpecV3) {
+			s.Participants = append(slices.Clone(s.Participants), otherPub)
 		}},
-		{"non_nil_empty_required_witnesses", func(s *nex.ProtocolSpec) {
-			s.RequiredWitnesses = []string{}
+		{"stage_id", func(s *nex.ProtocolSpecV3) { s.Stages[0].ID = "other-stage" }},
+		{"stage_name", func(s *nex.ProtocolSpecV3) { s.Stages[0].Name = "compute-contract:" + contractTestHash("tampered") }},
+		{"stage_kind", func(s *nex.ProtocolSpecV3) { s.Stages[0].Kind = nex.StageKindReview }},
+		{"stage_not_entry", func(s *nex.ProtocolSpecV3) { s.Stages[0].Entry = false }},
+		{"stage_not_terminal", func(s *nex.ProtocolSpecV3) { s.Stages[0].Terminal = false }},
+		{"stage_quorum_injected", func(s *nex.ProtocolSpecV3) {
+			s.Stages[0].Quorum = &nex.WitnessQuorum{RequiredM: 1, TotalN: 1}
+			s.Stages[0].AllowedWitnesses = []string{otherPub.ID()}
+		}},
+		{"stage_witness_injected", func(s *nex.ProtocolSpecV3) {
+			s.Stages[0].AllowedWitnesses = []string{otherPub.ID()}
+		}},
+		{"stage_speculative_attempts", func(s *nex.ProtocolSpecV3) {
+			s.Stages[0].MaxSpeculativeAttempts = 2
+		}},
+		{"stage_rogue_worker", func(s *nex.ProtocolSpecV3) {
+			s.Stages[0].AllowedWorkers = []string{workPub.ID(), otherPub.ID()}
+		}},
+		{"stage_missing_decider", func(s *nex.ProtocolSpecV3) {
+			s.Stages[0].AllowedDeciders = []string{otherPub.ID()}
+		}},
+		{"stage_review_policy_override", func(s *nex.ProtocolSpecV3) {
+			s.Stages[0].ReviewPolicy = &nex.GradedReviewPolicy{
+				BlockOnCritical: false,
+				MaxAllowedMajor: 1,
+				MinAverageScore: 0.25,
+			}
+		}},
+		{"spec_review_policy_block_off", func(s *nex.ProtocolSpecV3) {
+			s.ReviewPolicy.BlockOnCritical = false
+		}},
+		{"spec_review_policy_major", func(s *nex.ProtocolSpecV3) {
+			s.ReviewPolicy.MaxAllowedMajor = 1
+		}},
+		{"spec_review_policy_min_score", func(s *nex.ProtocolSpecV3) {
+			s.ReviewPolicy.MinAverageScore = 0.90
+		}},
+		{"extra_stage_and_transition", func(s *nex.ProtocolSpecV3) {
+			s.Stages[0].Terminal = false
+			s.Stages = append(s.Stages, nex.StageSpec{
+				ID:       "second",
+				Name:     "Second",
+				Kind:     nex.StageKindTerminal,
+				Terminal: true,
+			})
+			s.Transitions = []nex.TransitionRule{{
+				From:      "execute",
+				To:        "second",
+				Condition: nex.TransitionOnAccepted,
+			}}
 		}},
 	}
 
@@ -731,21 +689,49 @@ func TestCheckProtocolTamperMatrix(t *testing.T) {
 		t.Run("spec_tamper_"+tc.name, func(t *testing.T) {
 			s := baseSpec
 			s.Participants = slices.Clone(baseSpec.Participants)
-			s.Roles = slices.Clone(baseSpec.Roles)
-			for i := range s.Roles {
-				s.Roles[i].Permissions = slices.Clone(s.Roles[i].Permissions)
+			s.Stages = slices.Clone(baseSpec.Stages)
+			for i := range s.Stages {
+				s.Stages[i].AllowedWorkers = slices.Clone(s.Stages[i].AllowedWorkers)
+				s.Stages[i].AllowedWitnesses = slices.Clone(s.Stages[i].AllowedWitnesses)
+				s.Stages[i].AllowedDeciders = slices.Clone(s.Stages[i].AllowedDeciders)
+				if s.Stages[i].ReviewPolicy != nil {
+					rp := *s.Stages[i].ReviewPolicy
+					s.Stages[i].ReviewPolicy = &rp
+				}
 			}
-			s.Return.SuccessArtifacts = slices.Clone(baseSpec.Return.SuccessArtifacts)
-			s.Return.FailureArtifacts = slices.Clone(baseSpec.Return.FailureArtifacts)
-			s.Return.AllowedDisposition = slices.Clone(baseSpec.Return.AllowedDisposition)
 
 			tc.edit(&s)
 			tamperedReq := req
-			if proto, err := nex.NewProtocol(s); err == nil {
-				tamperedReq.ProtocolID = proto.View().ID
+			if err := s.Validate(); err == nil {
+				tamperedReq.ProtocolID = s.ProtocolID
 			}
 			if err := CheckProtocol(tamperedReq, s, initPub.ID(), workPub.ID()); err == nil {
 				t.Fatalf("CheckProtocol accepted tampered spec (%s)", tc.name)
+			}
+		})
+	}
+
+	// Request-side term mutations against an untouched spec must fail via StageName commitment.
+	for _, tc := range []struct {
+		name   string
+		mutate func(*Request)
+	}{
+		{"deadline_plus_1s", func(r *Request) { r.Job.Deadline = r.Job.Deadline.Add(time.Second) }},
+		{"outputs_reordered", func(r *Request) { r.Job.Outputs = []string{"out/report.json", "out/binary"} }},
+		{"outputs_extra", func(r *Request) { r.Job.Outputs = append(slices.Clone(r.Job.Outputs), "out/sneaky") }},
+		{"generation_plus_1", func(r *Request) { r.Job.Generation++ }},
+		{"task_id_other", func(r *Request) { r.Job.TaskID = contractTestHash("other-task") }},
+	} {
+		t.Run("request_tamper_"+tc.name, func(t *testing.T) {
+			badReq := req
+			tc.mutate(&badReq)
+			badReq = Request{
+				Job:        badReq.Job,
+				Agreement:  req.Agreement,
+				ProtocolID: req.ProtocolID,
+			}
+			if err := CheckProtocol(badReq, baseSpec, initPub.ID(), workPub.ID()); err == nil {
+				t.Fatalf("CheckProtocol accepted mutated request (%s) against unmodified spec", tc.name)
 			}
 		})
 	}
@@ -936,14 +922,30 @@ func TestMCPWireRoundTripExactGenerationAndHeights(t *testing.T) {
 		t.Fatalf("VerifyRequest(max safe generation): %v", err)
 	}
 	argsMax := AgreementArgs("call-max-gen", reqMax)
-	specMax, protoIDMax := contractSpecFromArgs(t, argsMax, initPub, workPub)
-	if specMax.Generation != jMax.Generation {
-		t.Fatalf("MCP round-trip altered generation: got %d, want %d", specMax.Generation, jMax.Generation)
+	rawMax, err := json.Marshal(argsMax)
+	if err != nil {
+		t.Fatalf("marshal argsMax: %v", err)
 	}
-	wantWorkBy := uint64(jMax.Deadline.Unix())
-	if specMax.WorkByHeight != wantWorkBy || specMax.ReturnByHeight != wantWorkBy+300 {
-		t.Fatalf("MCP round-trip altered heights: got (%d, %d), want (%d, %d)",
-			specMax.WorkByHeight, specMax.ReturnByHeight, wantWorkBy, wantWorkBy+300)
+	var mcpMaxMap map[string]any
+	if err := json.Unmarshal(rawMax, &mcpMaxMap); err != nil {
+		t.Fatalf("unmarshal argsMax into map: %v", err)
+	}
+	wireMax, err := json.Marshal(mcpMaxMap)
+	if err != nil {
+		t.Fatalf("remarshal mcpMaxMap: %v", err)
+	}
+	var decodedMax struct {
+		Terms session.Terms `json:"terms"`
+	}
+	if err := json.Unmarshal(wireMax, &decodedMax); err != nil {
+		t.Fatalf("decode wireMax terms: %v", err)
+	}
+	if decodedMax.Terms.Generation != jMax.Generation {
+		t.Fatalf("MCP round-trip altered generation: got %d, want %d", decodedMax.Terms.Generation, jMax.Generation)
+	}
+	specMax, protoIDMax := contractSpecFromArgs(t, argsMax, initPub, workPub)
+	if len(specMax.Stages) != 1 || specMax.Stages[0].Name != ProtocolTerms(reqMax).Terms.StageName {
+		t.Fatalf("MCP round-trip altered stage commitment: %+v", specMax.Stages)
 	}
 	reqMax.ProtocolID = protoIDMax
 	if err := CheckProtocol(reqMax, specMax, initPub.ID(), workPub.ID()); err != nil {
@@ -1194,15 +1196,14 @@ func TestProtocolTermsMatchesAgreementArgs(t *testing.T) {
 
 	pt := ProtocolTerms(req)
 	terms := pt.Terms
-	directSpec, err := session.TwoPartyWithTerms(initPub, workPub, pt.Purpose, pt.Outcome, pt.Scope, pt.Nonce, &terms)
+	directSpec, err := session.TwoPartyWithTerms(initPub, workPub, pt.Purpose, pt.Nonce, &terms)
 	if err != nil {
 		t.Fatalf("session.TwoPartyWithTerms: %v", err)
 	}
-	directProto, err := nex.NewProtocol(directSpec)
-	if err != nil {
-		t.Fatalf("nex.NewProtocol: %v", err)
+	if err := directSpec.Validate(); err != nil {
+		t.Fatalf("directSpec.Validate(): %v", err)
 	}
-	directID := directProto.View().ID
+	directID := directSpec.ProtocolID
 
 	argsSpec, argsID := contractSpecFromArgs(t, AgreementArgs("call-123", req), initPub, workPub)
 	if directID != argsID {

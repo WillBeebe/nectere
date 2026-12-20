@@ -91,12 +91,12 @@ func TestRunLedger_TransactEfficiencyAndBlockingVeto(t *testing.T) {
 	a1, err := ledger.RegisterAndClaimTask("node_tx_1", "Node 1", "Pass", nil, nil, 0)
 	nlReq(t, err == nil, "claim 1: %v", err)
 	afterClaim := ledger.attempts.Stats()
-	nlReq(t, afterClaim.CheckpointWrites-beforeProto.CheckpointWrites == 2, "claimWrites=%d, want 2", afterClaim.CheckpointWrites-beforeProto.CheckpointWrites)
+	nlReq(t, afterClaim.CheckpointWrites-beforeProto.CheckpointWrites == 1, "claimWrites=%d, want 1", afterClaim.CheckpointWrites-beforeProto.CheckpointWrites)
 
 	_, err = ledger.CompleteAttempt(a1, nex.TaskAccepted, "Node 1 output", "Verified", nil)
 	nlReq(t, err == nil, "complete 1: %v", err)
 	afterComplete := ledger.attempts.Stats()
-	nlReq(t, afterComplete.CheckpointWrites-afterClaim.CheckpointWrites == 1, "completeWrites=%d, want 1", afterComplete.CheckpointWrites-afterClaim.CheckpointWrites)
+	nlReq(t, afterComplete.CheckpointWrites-afterClaim.CheckpointWrites == 2, "completeWrites=%d, want 2", afterComplete.CheckpointWrites-afterClaim.CheckpointWrites)
 
 	a2, err := ledger.RegisterAndClaimTask("node_tx_2", "Node 2", "Pass", nil, nil, 0)
 	nlReq(t, err == nil, "claim 2: %v", err)
@@ -113,5 +113,5 @@ func TestRunLedger_TransactEfficiencyAndBlockingVeto(t *testing.T) {
 	})
 	nlReq(t, err == nil && gateRes.Phase == nex.AccordPhaseDecided && gateRes.WinningOptionID == "revise", "veto gate=%+v err=%v", gateRes, err)
 	accWrites := ledger.accords.Stats().CheckpointWrites - beforeAcc.CheckpointWrites
-	nlReq(t, accWrites == 3, "accWrites=%d, want 3", accWrites)
+	nlReq(t, accWrites == 1, "accWrites=%d, want 1", accWrites)
 }

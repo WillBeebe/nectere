@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 // Check presence before decoding into string fields, where JSON null and ""
@@ -444,10 +445,30 @@ func (e *Executor) dispatchTaskClaim(swarmID, callerConvID string, args map[stri
 	return rec, txt, nil
 }
 
+func decodeStreamingReportFromArgs(args map[string]any) (*nex.StreamingWorkReport, error) {
+	rawSR, ok := args["streaming_report"]
+	if !ok || rawSR == nil {
+		return nil, nil
+	}
+	decodedSR, err := decodeStreamingReportIngress(rawSR)
+	if err != nil {
+		return nil, err
+	}
+	delete(args, "streaming_report")
+	return decodedSR, nil
+}
+
 func (e *Executor) dispatchWorkReport(swarmID, callerConvID string, args map[string]any) (any, string, error) {
+	decodedSR, err := decodeStreamingReportFromArgs(args)
+	if err != nil {
+		return nil, "", err
+	}
 	var req swarm.ReportWorkRequest
 	if err := remarshal(args, &req); err != nil {
 		return nil, "", err
+	}
+	if decodedSR != nil {
+		req.StreamingReport = decodedSR
 	}
 	req.SwarmID = swarmID
 	req.CallerConvID = callerConvID

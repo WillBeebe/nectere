@@ -255,11 +255,12 @@ func (f *fixture) handoff(done *swarm.TaskRecord) error {
 	}
 	// Pin from the coordinator's live result, independently of the exported data.
 	h := b.TaskHandoffs[0].Handoff
-	if _, err := nex.VerifyTaskHandoff(h, done.TaskID, done.ResultHash); err != nil {
+	pins := nex.TaskHandoffV3Pins{ExpectedTaskID: done.TaskID, ExpectedResultHash: done.ResultHash}
+	if _, _, err := nex.VerifyTaskHandoffV3(h, pins); err != nil {
 		return fmt.Errorf("verify task handoff: %w", err)
 	}
 	h.Result.Lease.Generation++
-	if _, err := nex.VerifyTaskHandoff(h, done.TaskID, done.ResultHash); err == nil {
+	if _, _, err := nex.VerifyTaskHandoffV3(h, pins); err == nil {
 		return errors.New("accepted a handoff for a different generation")
 	}
 	return nil

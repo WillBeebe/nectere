@@ -248,7 +248,7 @@ func (c *Cluster) ReplaySubmission(sub Submission) (Snapshot, error) {
 	return c.replicas[0].ReplaySubmission(sub)
 }
 
-func (c *Cluster) Prepare(revision string, sub Submission, h nex.TaskHandoff, resultHash string) (*Publication, error) {
+func (c *Cluster) Prepare(revision string, sub Submission, h nex.TaskHandoffV3, resultHash string) (*Publication, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if c.mesh == nil {

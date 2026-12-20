@@ -36,8 +36,8 @@ func normalizeV3SwarmInitConfig(req InitSwarmRequest) (v3SwarmInitConfig, error)
 	}
 
 	protoVer := req.ProtocolVersion
-	if protoVer != 0 && protoVer != ProtocolVersionV2 && protoVer != ProtocolVersionV3 {
-		return v3SwarmInitConfig{}, fmt.Errorf("unsupported protocol_version %d (want 2 or 3)", protoVer)
+	if protoVer != 0 && protoVer != ProtocolVersionV3 {
+		return v3SwarmInitConfig{}, fmt.Errorf("unsupported protocol_version %d (want %d)", protoVer, ProtocolVersionV3)
 	}
 
 	rawGoalMode := strings.TrimSpace(req.GoalStoreMode)
@@ -387,6 +387,7 @@ type v3WitnessReviewParams struct {
 	workerPubID     string
 	workerFamily    string
 	coordPub        nex.Public
+	deciderPub      nex.Public
 	witPubByName    map[string]nex.Public
 	reqWitnesses    []string
 	taskName        string
@@ -414,6 +415,15 @@ func (m *Manager) prepareAndRecordV3WitnessReview(ls *liveSwarm, p v3WitnessRevi
 	if err != nil {
 		return nil, err
 	}
+	if len(p.deciderPub.Signing) > 0 && p.deciderPub.Validate() == nil {
+		deciderName := subleaseDeciderVaultKey
+		if p.deciderPub.ID() == p.coordPub.ID() {
+			deciderName = ""
+		}
+		if _, err := sodMgr.RegisterActorWithPublic(deciderName, p.deciderPub, "", "", "", "", false); err != nil {
+			return nil, err
+		}
+	}
 	if err := sodMgr.EnsureStage(nex.StageArtifactEvent{
 		StageID:    p.stageID,
 		Generation: max(p.generation, 1),
@@ -435,6 +445,7 @@ func (m *Manager) prepareAndRecordV3WitnessReview(ls *liveSwarm, p v3WitnessRevi
 		WorkerPub:     p.workerPub,
 		WorkerPubID:   p.workerPubID,
 		CoordPub:      p.coordPub,
+		DeciderPub:    p.deciderPub,
 		WitnessPubs:   p.witPubByName,
 		ReqWitnesses:  p.reqWitnesses,
 		DissentPolicy: p.dissentPolicy,
@@ -535,7 +546,13 @@ func (m *Manager) BuildSwarmCausalSoD(swarmID string) (*V3CausalSoDManager, erro
 	}
 	ls.mu.RLock()
 	snap := ls.snapshotLocked()
+	vault := ls.vault
+	poolVault := ls.verifierPoolVault
 	ls.mu.RUnlock()
+
+	if err := sodMgr.SyncFromSwarm(snap, vault, poolVault); err != nil {
+		return nil, err
+	}
 
 	for _, stage := range proof.ExtractCausalSoDInputs(snap) {
 		if err := sodMgr.EnsureStage(stage.Event); err != nil {
@@ -920,8 +937,8 @@ func (m *Manager) ExportSwarmProofsWithV3(req V3ExportProofsRequest) (*V3ProofEx
 	vault := ls.vault
 	ls.mu.RUnlock()
 
-	// Re-verify any v3 Accords (two_phase_sealed / threshold_paillier) via V3Accords()
-	// since ExportSwarmProofs attempts legacy stores.Accords.Export first.
+	// Re-verify any still-open v3 Accords (two_phase_sealed / threshold_paillier) via V3Accords()
+	// since stores.Accords.ExportBundle persists terminal TwoPhase bundles at resolution.
 	verifiedV3Accords := make(map[string]bool, len(out.AccordBundles))
 	for i := range out.AccordBundles {
 		ab := &out.AccordBundles[i]

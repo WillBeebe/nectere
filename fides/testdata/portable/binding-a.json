@@ -1,13 +1,13 @@
 {
   "principal": {
-    "signing_key": "drsKXOrZUB8cK78HcPv30AihZEqCzOqGJgi6/bDj9cA=",
-    "encryption_key": "H7rj/rKRXdGI6a74/MZ40MO/PBm+KNexBg91EqmWI1I="
+    "signing_key": "D6q7wAlm/olnsOHM/pP2QJHA1Cb39vGJxpl9njrK6AQ=",
+    "encryption_key": "r7+TgFEFQMGJzVKUfoWJjNh8FSE75xRxmXTTvAM7wGk="
   },
   "worker": {
-    "signing_key": "lIJxjftIpWc+5weI+pRN6k15RjP4hvbbUFuC7mbeZHw=",
-    "encryption_key": "ujuf3fshRVp9zYtb9MUDKKLUOXPzDA/o0MVwnRDjlxE="
+    "signing_key": "sIWiXotXqmIbq2m0ewrCcq1jqZ/LJ71kJ1MpY157j5I=",
+    "encryption_key": "SF3Yah8U0S4QErPgmcPB0zhKDvwrx7rd+RR8bPyaLnU="
   },
-  "goal_id": "227b4b2ecb9fc4360f3a384dc13f4096b46df245e6872610d84adf18a4da3ba9",
-  "principal_signature": "MmiOvJdLW+L+9RWk7yjFVGIbcgLX+GuuQxzvte0z8p/zdL5gUsSDxDH4ozkYlleSKRX/mualBuZqMPGFlp7ZDA==",
-  "worker_signature": "RGfQbUQEFZ3gHDHP6sZbwnCEg/Bc/LfJzpQVswDHGKLuOGzm2e2o/u2bCLxMtMN5oItBRM4k9IAdRveHvFKNCg=="
+  "goal_id": "ad9b3ab2a394b42d2e05046c4aaf818c2bd35dba34836d0819c3e4e124e74034",
+  "principal_signature": "4DRKYvnV8foHoTlOYKBzlf/W/118GTo0q4Ce9FrxQIG6rQapMVvQd/RlCoPE8HosmfxOhVXay7ZBjGUyj+n+BQ==",
+  "worker_signature": "BrJLmBD/Ur45oWauZiMonRsA1NkDZSy1vTOyG5HagEjtSiOTJVg3tYu3EdOb2wvoXGu2to4cKk5s7wNqIkAWBg=="
 }

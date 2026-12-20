@@ -16,6 +16,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/internal/swarm/lineage"
+	"github.com/WillBeebe/nectere/internal/swarm/model"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -183,7 +184,7 @@ func (m *Manager) buildChildSwarmProofRollup(
 
 	for _, gid := range snap.AccordOrder {
 		ac := snap.Accords[gid]
-		if ac == nil || ac.Phase == nex.AccordPhaseOpen {
+		if ac == nil || ac.Phase == nex.AccordPhaseOpen || (IsV3AccordPrivacy(ac.Privacy) && ac.Phase == nex.AccordPhaseExpired) {
 			continue
 		}
 		winner := ""
@@ -196,7 +197,7 @@ func (m *Manager) buildChildSwarmProofRollup(
 			Head:            ac.Head,
 			Phase:           ac.Phase,
 			WinningOptionID: winner,
-			Sealed:          ac.Privacy == nex.BallotPrivacySealedPaillier,
+			Sealed:          ac.Privacy == nex.BallotPrivacyTwoPhaseSealed || ac.Privacy == nex.BallotPrivacyThresholdPaillier,
 		})
 	}
 
@@ -231,7 +232,7 @@ func (m *Manager) buildChildSwarmProofRollup(
 		DirectChildRollups:      directChildren,
 		AccordBundles:           accords,
 		DescendantWorkerConvIDs: sortedConvs,
-		ResourceTotals: nex.ResourceUse{
+		ResourceTotals: model.ResourceUse{
 			Resource: "tokens",
 			Used:     tokenTotal,
 		},
@@ -303,32 +304,32 @@ func (m *Manager) ExportRemoteChildProofBundle(childSwarmID string) (rollupJSON 
 		return nil, nil, "", fmt.Errorf("export child GoalPlan %s: %w", snap.NexumGoalID, err)
 	}
 
-	var handoffs []nex.TaskHandoff
+	var handoffs []nex.TaskHandoffV3
 	for _, tn := range snap.TaskOrder {
 		t := snap.Tasks[tn]
 		if t == nil || t.Result == nil {
 			continue
 		}
-		claimReq, claimSig, ok := vault.Claim(taskResultProtocolID(t))
+		claimV3, ok := vault.ClaimV3(taskResultProtocolID(t))
 		if !ok {
-			return nil, nil, "", fmt.Errorf("missing claim signature for child task %q", tn)
+			return nil, nil, "", fmt.Errorf("missing V3 claim proof for child task %q", tn)
 		}
-		ho, err := stores.Coordination.ExportHandoffRaw(claimReq, claimSig)
+		ho, err := stores.Coordination.ExportHandoffV3(claimV3, t.Result.Head, nex.TrustedSoDContextV3{RequireCausalSoD: claimV3.RequireCausalSoD})
 		if err != nil {
-			return nil, nil, "", fmt.Errorf("export child TaskHandoff %q: %w", tn, err)
+			return nil, nil, "", fmt.Errorf("export child TaskHandoffV3 %q: %w", tn, err)
 		}
 		handoffs = append(handoffs, ho)
 	}
 
-	var accordBundles []nex.AccordBundle
+	var accordBundles []nex.V3AccordExportBundle
 	for _, gid := range snap.AccordOrder {
 		ac := snap.Accords[gid]
-		if ac == nil || ac.Phase == nex.AccordPhaseOpen {
+		if ac == nil || ac.Phase == nex.AccordPhaseOpen || (IsV3AccordPrivacy(ac.Privacy) && ac.Phase == nex.AccordPhaseExpired) {
 			continue
 		}
-		b, err := stores.Accords.Export(ac.AccordID)
+		b, err := stores.Accords.ExportBundle(ac.AccordID)
 		if err != nil {
-			return nil, nil, "", fmt.Errorf("export child AccordBundle %q: %w", gid, err)
+			return nil, nil, "", fmt.Errorf("export child V3AccordExportBundle %q: %w", gid, err)
 		}
 		accordBundles = append(accordBundles, b)
 	}
@@ -586,27 +587,13 @@ func (m *Manager) VerifySwarmTree(rootSwarmID string, includeRawJSON bool) (retR
 	return m.verifyLocalSwarmTreeNode(rootSwarmID, nil, nil, ctx)
 }
 
-func extractReportFromHandoff(ho nex.TaskHandoff) (*nex.WorkReport, *nex.ExecutionAttestation) {
-	var rep *nex.WorkReport
-	var att *nex.ExecutionAttestation
-	for i := len(ho.Protocol.Events) - 1; i >= 0; i-- {
-		ev := ho.Protocol.Events[i]
-		if ev.Command.Report != nil {
-			r := *ev.Command.Report
-			rep = &r
-			if r.Attestation != nil {
-				a := *r.Attestation
-				att = &a
-			}
-			break
-		}
-	}
-	return rep, att
+func extractManifestFromHandoffV3(ho nex.TaskHandoffV3) (*nex.EvidenceManifest, []nex.TaskArtifact) {
+	return ho.Terminal.Manifest, ho.Terminal.Artifacts
 }
 
 func (m *Manager) verifyLocalSwarmTreeNode(
 	swarmID string,
-	parentHandoff *nex.TaskHandoff,
+	parentHandoff *nex.TaskHandoffV3,
 	expectedRollup *ChildSwarmProofRollup,
 	vctx *treeVerifyContext,
 ) (*SwarmProofReport, error) {
@@ -737,25 +724,29 @@ func (m *Manager) verifyLocalSwarmTreeNode(
 			})
 			continue
 		}
-		claimReq, claimSig, ok := vault.Claim(taskResultProtocolID(t))
+		claimV3, ok := vault.ClaimV3(taskResultProtocolID(t))
 		if !ok {
 			report.AllVerified = false
 			continue
 		}
-		ho, hErr := stores.Coordination.ExportHandoffRaw(claimReq, claimSig)
+		ho, hErr := stores.Coordination.ExportHandoffV3(claimV3, t.Result.Head, nex.TrustedSoDContextV3{RequireCausalSoD: claimV3.RequireCausalSoD})
 		if hErr != nil {
 			report.AllVerified = false
 			continue
 		}
-		workRep, workAtt := extractReportFromHandoff(ho)
+		manifest, termArts := extractManifestFromHandoffV3(ho)
 
 		// Collect parent task's witness PublicIDs AND ConversationIDs to pass downward.
 		var witPubs []string
 		var witConvs []string
-		witPubs = append(witPubs, ho.Protocol.Spec.RequiredWitnesses...)
-		for _, ev := range ho.Protocol.Events {
-			if ev.Command.Review != nil && ev.Command.Actor != "" {
-				witPubs = append(witPubs, ev.Command.Actor)
+		for _, st := range ho.Spec.Stages {
+			witPubs = append(witPubs, st.AllowedWitnesses...)
+		}
+		for _, stExec := range ho.Transcript.Stages {
+			for _, rv := range stExec.Reviews {
+				if rv.ReviewerID != "" {
+					witPubs = append(witPubs, rv.ReviewerID)
+				}
 			}
 		}
 		for _, wn := range t.RequiredWitnesses {
@@ -779,7 +770,7 @@ func (m *Manager) verifyLocalSwarmTreeNode(
 		childCtx := vctx.cloneWithWitnesses(witPubs, witConvs)
 
 		for _, childID := range t.ChildSwarmIDs {
-			rollup, rollupDigest, remoteArchiveDigest, pinErr := verifyParentTaskChildRollupPin(snap.SwarmID, t, childID, workRep, workAtt, arts, len(t.ChildSwarmIDs) == 1)
+			rollup, rollupDigest, remoteArchiveDigest, pinErr := verifyParentTaskChildRollupPin(snap.SwarmID, t, childID, manifest, termArts, t.ReportAttestation, arts, len(t.ChildSwarmIDs) == 1)
 			if pinErr != nil {
 				report.AllVerified = false
 				report.Items = append(report.Items, ProofVerificationItem{
@@ -821,17 +812,18 @@ func verifyParentTaskChildRollupPin(
 	parentSwarmID string,
 	t *TaskRecord,
 	childID string,
-	workRep *nex.WorkReport,
+	manifest *nex.EvidenceManifest,
+	termArts []nex.TaskArtifact,
 	workAtt *nex.ExecutionAttestation,
 	parentArts *ArtifactStore,
 	singleChild bool,
 ) (rollup *ChildSwarmProofRollup, rollupDigest string, remoteArchiveDigest string, err error) {
-	if workRep == nil || workRep.Manifest == nil {
-		return nil, "", "", fmt.Errorf("parent task %q missing WorkReport.Manifest for child %s", t.Name, childID)
+	if manifest == nil {
+		return nil, "", "", fmt.Errorf("parent task %q missing Terminal.Manifest for child %s", t.Name, childID)
 	}
 	wantSlot := "child_rollup:" + childID
 	wantArchSlot := "remote_proof_archive:" + childID
-	for _, out := range workRep.Manifest.Outputs {
+	for _, out := range manifest.Outputs {
 		if out.Name == wantSlot {
 			rollupDigest = out.Ref.Digest
 		}
@@ -842,8 +834,8 @@ func verifyParentTaskChildRollupPin(
 	if rollupDigest == "" {
 		return nil, "", "", fmt.Errorf("parent task %q Manifest.Outputs missing %q", t.Name, wantSlot)
 	}
-	if !slices.Contains(workRep.Evidence, rollupDigest) {
-		return nil, "", "", fmt.Errorf("parent task %q WorkReport.Evidence missing child rollup digest %s", t.Name, rollupDigest)
+	if !slices.ContainsFunc(termArts, func(a nex.TaskArtifact) bool { return a.Digest == rollupDigest }) {
+		return nil, "", "", fmt.Errorf("parent task %q Terminal.Artifacts missing child rollup digest %s", t.Name, rollupDigest)
 	}
 	if singleChild {
 		if workAtt == nil || workAtt.MetadataHash != rollupDigest {
@@ -886,7 +878,7 @@ func checkCrossTreeDisjointnessWithPubs(snap *SwarmSnapshot, rollup *ChildSwarmP
 
 func verifyRemoteChildProofArchiveOffline(
 	childID string,
-	parentHandoff *nex.TaskHandoff,
+	parentHandoff *nex.TaskHandoffV3,
 	expectedRollup *ChildSwarmProofRollup,
 	rollupDigest string,
 	remoteArchiveDigest string,
@@ -984,12 +976,17 @@ func verifyRemoteChildProofArchiveOffline(
 		return fail("child_rollup_coverage", childID, err.Error())
 	}
 
-	// Verify every exported TaskHandoff offline.
-	handoffByTaskID := make(map[string]nex.TaskHandoff, len(arch.TaskHandoffs))
+	// Verify every exported TaskHandoffV3 offline.
+	handoffByTaskID := make(map[string]nex.TaskHandoffV3, len(arch.TaskHandoffs))
 	for _, ho := range arch.TaskHandoffs {
 		tid := ho.Task.ID()
 		rHash := nex.Hash(ho.Result)
-		if _, err := nex.VerifyTaskHandoff(ho, tid, rHash); err != nil {
+		if _, _, err := nex.VerifyTaskHandoffV3(ho, nex.TaskHandoffV3Pins{
+			ExpectedTaskID:     tid,
+			ExpectedResultHash: rHash,
+			ExpectedGoalID:     arch.Rollup.ChildGoalID,
+			SoDContext:         nex.TrustedSoDContextV3{RequireCausalSoD: ho.Claim.RequireCausalSoD},
+		}); err != nil {
 			fail("task_handoff", tid, err.Error())
 			continue
 		}
@@ -1001,29 +998,26 @@ func verifyRemoteChildProofArchiveOffline(
 	for _, leaf := range arch.Rollup.DirectLeafHandoffs {
 		ho, ok := handoffByTaskID[leaf.TaskID]
 		if !ok || nex.Hash(ho.Result) != leaf.ResultHash {
-			fail("task_handoff", leaf.TaskName, fmt.Sprintf("missing or mismatched exported TaskHandoff for %s", leaf.TaskID))
+			fail("task_handoff", leaf.TaskName, fmt.Sprintf("missing or mismatched exported TaskHandoffV3 for %s", leaf.TaskID))
 		}
 	}
 
-	// Verify every exported AccordBundle offline.
-	accordByID := make(map[string]nex.AccordBundle, len(arch.AccordBundles))
+	// Verify every exported V3AccordExportBundle offline.
+	accordByID := make(map[string]nex.V3AccordVerifiedResult, len(arch.AccordBundles))
 	for _, ab := range arch.AccordBundles {
-		aid := nex.Hash(ab.Spec)
-		head := aid
-		if len(ab.Events) > 0 {
-			head = ab.Events[len(ab.Events)-1].ReceiptHash
-		}
-		if _, err := nex.VerifyAccordBundle(ab, aid, head); err != nil {
-			fail("accord_bundle", aid, err.Error())
+		res, err := nex.VerifyV3AccordBundle(ab, "", "", nex.TrustedSoDContextV3{})
+		if err != nil {
+			fail("accord_bundle", "accord", err.Error())
 			continue
 		}
-		accordByID[aid] = ab
-		rep.Items = append(rep.Items, ProofVerificationItem{Kind: "accord_bundle", Name: aid, ID: aid, Head: head, Verified: true})
+		accordByID[res.AccordID] = res
+		rep.Items = append(rep.Items, ProofVerificationItem{Kind: "accord_bundle", Name: res.AccordID, ID: res.AccordID, Head: res.Head, Verified: true})
 		rep.TotalChecked++
 	}
 	for _, ar := range arch.Rollup.AccordBundles {
-		if _, ok := accordByID[ar.AccordID]; !ok {
-			fail("accord_bundle", ar.GateID, fmt.Sprintf("missing exported AccordBundle for %s", ar.AccordID))
+		res, ok := accordByID[ar.AccordID]
+		if !ok || res.Head != ar.Head {
+			fail("accord_bundle", ar.GateID, fmt.Sprintf("missing or head-mismatched exported V3AccordExportBundle for %s", ar.AccordID))
 		}
 	}
 
@@ -1040,7 +1034,7 @@ func verifyRemoteChildProofArchiveOffline(
 			fail("nested_remote_archive", sub.ChildSwarmID, "missing nested archive inside RemoteChildProofArchive")
 			continue
 		}
-		var subParentHO *nex.TaskHandoff
+		var subParentHO *nex.TaskHandoffV3
 		if nestedArch.Rollup != nil {
 			if ho, found := handoffByTaskID[nestedArch.Rollup.ParentTaskID]; found {
 				hoCp := ho
@@ -1049,7 +1043,9 @@ func verifyRemoteChildProofArchiveOffline(
 		}
 		var extraWits []string
 		if subParentHO != nil {
-			extraWits = append(extraWits, subParentHO.Protocol.Spec.RequiredWitnesses...)
+			for _, st := range subParentHO.Spec.Stages {
+				extraWits = append(extraWits, st.AllowedWitnesses...)
+			}
 		}
 		subCtx := vctx.cloneWithWitnesses(extraWits, nil)
 		subRep := verifyRemoteChildProofArchiveOffline(sub.ChildSwarmID, subParentHO, nestedArch.Rollup, sub.RollupArtifactSHA256, "", parentArts, &nestedArch, subCtx)
@@ -1300,6 +1296,32 @@ func (m *Manager) CollectTreeLineageActorsAndEdges(swarmID, stageID string) ([]n
 					ForkSourceConvID: strings.TrimSpace(mem.ForkSourceConvID),
 					ForkRootConvID:   strings.TrimSpace(mem.ForkRootConvID),
 					IsCoordinator:    isCoord,
+				}
+			}
+		}
+
+		if v != nil {
+			if dPub, ok, dErr := v.PublicKey(subleaseDeciderVaultKey); dErr == nil && ok && len(dPub.Signing) == ed25519.PublicKeySize && dPub.Validate() == nil {
+				if dID := dPub.ID(); dID != "" {
+					if _, hasPub := pubsByID[dID]; !hasPub {
+						pubsByID[dID] = nex.Public{
+							Signing:    slices.Clone(dPub.Signing),
+							Encryption: slices.Clone(dPub.Encryption),
+						}
+					}
+					if prev, exists := actorByID[dID]; exists {
+						if len(prev.PubKey) == 0 {
+							prev.PubKey = slices.Clone(dPub.Signing)
+							actorByID[dID] = prev
+						}
+					} else {
+						actorOrder = append(actorOrder, dID)
+						actorByID[dID] = nex.ActorIdentity{
+							ID:            dID,
+							PubKey:        slices.Clone(dPub.Signing),
+							IsCoordinator: false,
+						}
+					}
 				}
 			}
 		}

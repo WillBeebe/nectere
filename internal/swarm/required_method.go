@@ -3,11 +3,13 @@ package swarm
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/reproduction"
@@ -201,24 +203,179 @@ func checkMethodAcceptance(ls *liveSwarm, task *TaskRecord, now time.Time) error
 		return err
 	}
 	defer release()
-	bundle, err := stores.Protocols.Export(task.ProtocolID)
-	if err != nil {
-		return err
-	}
 	if m.hash() == "" {
 		return fmt.Errorf("missing %s method binding", m.slot)
 	}
-	if bundle.Spec.AcceptanceHash != taskAcceptanceHash(task) {
-		return errors.New("verification terms differ from the signed task")
+	if stores.Goals == nil {
+		return errors.New("goal store unavailable")
 	}
-	view, err := nex.VerifyProtocolBundle(bundle, task.ProtocolID, task.ProtocolHead)
+	taskSpec, err := stores.Goals.Task(ls.aggregate.NexumGoalID(), task.TaskID)
 	if err != nil {
 		return err
 	}
-	if view.Report == nil || view.Report.Outcome != nex.WorkCompleted ||
-		view.Report.Manifest == nil || view.Report.Manifest.MethodHash != m.hash() ||
-		!slices.Contains(view.Report.Manifest.Outputs, nex.NamedArtifact{Name: task.Outputs[0], Ref: output}) ||
-		!slices.Contains(view.Report.Manifest.Outputs, nex.NamedArtifact{Name: m.slot, Ref: ref}) {
+	if taskSpec.AcceptanceHash != taskAcceptanceHash(task) {
+		return errors.New("verification terms differ from the signed task")
+	}
+	rawSpec, rawTranscript, _, _, err := stores.Protocols.ExportSignedBytes(task.ProtocolID)
+	if err != nil {
+		return err
+	}
+	if len(rawTranscript) == 0 {
+		return fmt.Errorf("missing signed %s method or reviewed output", m.slot)
+	}
+	spec, err := nex.DecodeProtocolSpecV3Strict(rawSpec)
+	if err != nil {
+		return err
+	}
+	specDigest, err := spec.Digest()
+	if err != nil {
+		return err
+	}
+	exec, err := nex.DecodeProtocolV3TranscriptStrict(rawTranscript)
+	if err != nil {
+		return err
+	}
+	if err := nex.VerifyProtocolV3Transcript(spec, exec); err != nil {
+		return err
+	}
+	trDigest, err := nex.ComputeProtocolV3TranscriptDigest(spec, exec)
+	if err != nil {
+		return err
+	}
+	if task.ProtocolHead != "" && trDigest != task.ProtocolHead {
+		return fmt.Errorf("missing signed %s method or reviewed output", m.slot)
+	}
+	var stageReport *nex.StageReport
+	for i := range exec.Stages {
+		if exec.Stages[i].Report != nil && (exec.Stages[i].StageID == "work" || stageReport == nil) {
+			stageReport = exec.Stages[i].Report
+			if exec.Stages[i].StageID == "work" {
+				break
+			}
+		}
+	}
+	if stageReport == nil || stageReport.ProtocolID != task.ProtocolID || stageReport.SpecDigest != specDigest || task.ReportOutcome != nex.WorkCompleted {
+		return fmt.Errorf("missing signed %s method or reviewed output", m.slot)
+	}
+	if task.Lease != nil && task.Lease.WorkerID != "" && stageReport.WorkerID != task.Lease.WorkerID {
+		return fmt.Errorf("missing signed %s method or reviewed output", m.slot)
+	}
+	var inputs []nex.NamedArtifact
+	for _, dep := range task.PinnedDeps {
+		depRaw, dErr := ls.artifacts.GetByDigest(dep.Digest)
+		if dErr != nil {
+			return fmt.Errorf("verify pinned upstream input %q (%s): %w", dep.Input, dep.Digest, dErr)
+		}
+		inputs = append(inputs, nex.NamedArtifact{
+			Name: dep.Input,
+			Ref:  nex.ArtifactRef{Digest: dep.Digest, Size: uint64(len(depRaw)), MediaType: "text/markdown"},
+		})
+	}
+	evidence := []string{output.Digest}
+	outputs := []nex.NamedArtifact{{Name: task.Outputs[0], Ref: output}}
+	if ref.Digest != "" {
+		outputs = append(outputs, nex.NamedArtifact{Name: m.slot, Ref: ref})
+		if !slices.Contains(evidence, ref.Digest) {
+			evidence = append(evidence, ref.Digest)
+		}
+	}
+	var claims []string
+	if len(task.ChildSwarmIDs) > 0 || len(task.Artifacts) > 0 {
+		childIDs := slices.Clone(task.ChildSwarmIDs)
+		seenChild := make(map[string]bool, len(childIDs))
+		for _, cid := range childIDs {
+			if cid != "" {
+				seenChild[cid] = true
+			}
+		}
+		var extraChildIDs []string
+		for slot := range task.Artifacts {
+			if cid, ok := strings.CutPrefix(slot, "child_rollup:"); ok && cid != "" && !seenChild[cid] {
+				seenChild[cid] = true
+				extraChildIDs = append(extraChildIDs, cid)
+			}
+		}
+		slices.Sort(extraChildIDs)
+		childIDs = append(childIDs, extraChildIDs...)
+		hasChildRollups := false
+		for _, cid := range childIDs {
+			if cid == "" {
+				continue
+			}
+			slotName := "child_rollup:" + cid
+			if rRef, ok := task.Artifacts[slotName]; ok && rRef.Digest != "" {
+				hasChildRollups = true
+				outputs = append(outputs, nex.NamedArtifact{Name: slotName, Ref: rRef})
+				if !slices.Contains(evidence, rRef.Digest) {
+					evidence = append(evidence, rRef.Digest)
+				}
+				claims = append(claims, rRef.Digest)
+				if raw, rErr := ls.artifacts.GetVerified(rRef); rErr == nil {
+					var rollup ChildSwarmProofRollup
+					if json.Unmarshal(raw, &rollup) == nil {
+						if len(rollup.DelegationGrantHash) == 64 {
+							claims = append(claims, rollup.DelegationGrantHash)
+						}
+						if len(rollup.DescendantWorkersDigest) == 64 {
+							claims = append(claims, rollup.DescendantWorkersDigest)
+						}
+					}
+				}
+			}
+			archSlot := "remote_proof_archive:" + cid
+			if archRef, ok := task.Artifacts[archSlot]; ok && archRef.Digest != "" {
+				hasChildRollups = true
+				outputs = append(outputs, nex.NamedArtifact{Name: archSlot, Ref: archRef})
+				if !slices.Contains(evidence, archRef.Digest) {
+					evidence = append(evidence, archRef.Digest)
+				}
+			}
+		}
+		if hasChildRollups {
+			claims = sortUniqueStrings(claims)
+		}
+	}
+	if srRef, ok := task.Artifacts["streaming_report"]; ok && srRef.Digest != "" && task.StreamingRootDigest != "" {
+		outputs = append(outputs, nex.NamedArtifact{Name: "streaming_report", Ref: srRef})
+		if !slices.Contains(evidence, srRef.Digest) {
+			evidence = append(evidence, srRef.Digest)
+		}
+		claims = append(claims, task.StreamingRootDigest)
+	}
+	if vrRef, ok := task.Artifacts[VerifyReceiptSlotName]; ok && vrRef.Digest != "" {
+		if vrRaw, vErr := ls.artifacts.GetVerified(vrRef); vErr == nil {
+			if vr, pErr := ParseReportVerifyReceipt(vrRaw); pErr == nil {
+				outputs = append(outputs, nex.NamedArtifact{Name: VerifyReceiptSlotName, Ref: vrRef})
+				if !slices.Contains(evidence, vrRef.Digest) {
+					evidence = append(evidence, vrRef.Digest)
+				}
+				claims = append(claims, vrRef.Digest)
+				if isHex64(vr.ReceiptDigest) {
+					claims = append(claims, vr.ReceiptDigest)
+				}
+				claims = sortUniqueStrings(claims)
+			}
+		}
+	}
+	var attCopy *nex.ExecutionAttestation
+	if task.ReportAttestation != nil {
+		cp := *task.ReportAttestation
+		attCopy = &cp
+	}
+	expectedDigest := nex.Hash(struct {
+		Outcome     nex.WorkOutcome           `json:"outcome"`
+		ReasonHash  string                    `json:"reason_hash"`
+		Evidence    []string                  `json:"evidence,omitempty"`
+		Manifest    *nex.EvidenceManifest     `json:"manifest,omitempty"`
+		Attestation *nex.ExecutionAttestation `json:"attestation,omitempty"`
+	}{
+		Outcome:     nex.WorkCompleted,
+		ReasonHash:  nex.Hash(stageReport.Summary),
+		Evidence:    evidence,
+		Manifest:    &nex.EvidenceManifest{Inputs: inputs, Outputs: outputs, Claims: claims, MethodHash: m.hash()},
+		Attestation: attCopy,
+	})
+	if stageReport.Digest != expectedDigest {
 		return fmt.Errorf("missing signed %s method or reviewed output", m.slot)
 	}
 	return nil

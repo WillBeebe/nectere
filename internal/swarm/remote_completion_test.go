@@ -21,13 +21,16 @@ func TestRemoteCompletionReceiptBindsSignedGenerationAndActor(t *testing.T) {
 	f.report("worker", "remote", "signed completed artifact")
 	raw, err := f.mgr.RemoteCompletionReceipt(f.id, "worker", "remote", task.Generation, "task_dispatch", task.TaskID)
 	noErr(t, err, "report receipt")
-	var saved struct{ Proof nex.ProtocolBundle }
+	var saved struct{ Proof RemoteCompletionProof }
 	noErr(t, json.Unmarshal(raw, &saved), "decode receipt")
-	if len(saved.Proof.Events) == 0 {
+	if len(saved.Proof.Transcript.Stages) == 0 || saved.Proof.Transcript.Stages[0].Report == nil {
 		t.Fatal("missing signed protocol evidence")
 	}
-	if _, err := nex.VerifyProtocolBundle(saved.Proof, task.ProtocolID, saved.Proof.Events[len(saved.Proof.Events)-1].ReceiptHash); err != nil {
-		t.Fatal(err)
+	noErr(t, nex.VerifyProtocolV3Transcript(saved.Proof.Spec, saved.Proof.Transcript), "verify V3 transcript")
+	gotHead, err := nex.ComputeProtocolV3TranscriptDigest(saved.Proof.Spec, saved.Proof.Transcript)
+	noErr(t, err, "digest V3 transcript")
+	if gotHead != saved.Proof.Head || saved.Proof.Claim.TaskID != task.TaskID || saved.Proof.Claim.Generation != task.Generation {
+		t.Fatalf("unexpected V3 completion proof pins: head=%q want=%q claim=%+v", gotHead, saved.Proof.Head, saved.Proof.Claim)
 	}
 	for _, args := range []struct {
 		member string

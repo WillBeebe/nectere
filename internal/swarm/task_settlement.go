@@ -16,23 +16,30 @@ import (
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
-func (ls *liveSwarm) projectHandoff(h nex.TaskHandoff, taskID, resultHash string) {
+func (ls *liveSwarm) projectHandoff(h nex.TaskHandoffV3, taskID, resultHash string) {
 	if provenance.Project(ls.dir, h, taskID, resultHash, time.Now()) {
 		indexOutcomeHandoff(ls.swarmID, h, resultHash, false)
 	}
 }
 
+func shouldAttestDeferredAccordOnResolve(outcome string, autoReclaim bool, disposition string) bool {
+	if isSurgeryResolveOutcome(outcome) {
+		return false
+	}
+	return outcome != "reject" || (!autoReclaim && (disposition == "renegotiate" || disposition == "refuse"))
+}
+
 // ResolveTaskRequest finalizes a reported & reviewed task (accept | reject | breach)
 // or closes it honestly as incomplete, with optional atomic AutoReclaim/ReassignTo on reject,
 // NX-1 ReturnManifest disposition (continue | retry | renegotiate | refuse), and proposed
-// successor ProtocolSpec SHA-256 IDs (successor_specs[]).
+// successor ProtocolSpecV3 SHA-256 IDs (successor_specs[]).
 type ResolveTaskRequest struct {
 	SwarmID              string   `json:"swarm_id"`
 	CallerConvID         string   `json:"caller_conv_id"`
 	TaskName             string   `json:"task_name"`
 	Outcome              string   `json:"outcome"`                   // accept | reject | breach | incomplete | skip | supersede | cancel
 	Disposition          string   `json:"disposition,omitempty"`     // continue | retry | renegotiate | refuse
-	SuccessorSpecs       []string `json:"successor_specs,omitempty"` // 0..16 unique 64-hex SHA-256 successor ProtocolSpec IDs
+	SuccessorSpecs       []string `json:"successor_specs,omitempty"` // 0..16 unique 64-hex SHA-256 successor ProtocolSpecV3 IDs
 	SupersededBy         []string `json:"superseded_by,omitempty"`   // replacement task names for outcome=supersede
 	Cascade              bool     `json:"cascade,omitempty"`         // cascade dead-branch bypass for outcome=skip|supersede|cancel
 	Reason               string   `json:"reason"`
@@ -107,7 +114,7 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 			return nil, nil, nil, nil, fmt.Errorf("invalid resolve outcome %q (want accept, reject, breach, or incomplete)", req.Outcome)
 		}
 		if rec.ReportHash == "" {
-			return nil, nil, nil, nil, fmt.Errorf("task %q has no WorkReport yet (use outcome=incomplete to close without a report)", taskName)
+			return nil, nil, nil, nil, fmt.Errorf("task %q has no StageReport yet (use outcome=incomplete to close without a report)", taskName)
 		}
 	}
 
@@ -159,6 +166,9 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 	// ReportWork). Nexum cannot resolve such an attempt as "reject" without every required
 	// witness review, so a coordinator retry closes it as incomplete and reclaims gen+1.
 	infraIncompleteReclaim := outcome == "reject" && req.AutoReclaim && infraFailureAwaitingWitnesses(rec)
+	if outcome == "reject" && !infraIncompleteReclaim && len(rec.RequiredWitnesses) > 0 && len(rec.Reviews) == 0 {
+		return nil, nil, nil, nil, fmt.Errorf("task %q requires witness review before %q settlement", taskName, outcome)
+	}
 
 	opTok, opOwned, opErr := ls.acquireTaskOpLocked(taskName, inheritedOpTok)
 	if opErr != nil {
@@ -226,7 +236,7 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 	taskID := rec.TaskID
 	leaseCopy := *cloneNexTaskLease(rec.Lease)
 	resolveActorPub, resolveGrantID, resolverName := coordPub, "owner", RoleCoordinator
-	if leaseCopy.ParentLease != nil {
+	if hasSubleaseOrDelegationLineage(ls.aggregate.Metadata(), leaseCopy.ParentLease != nil) {
 		dPub, dOK, dErr := ls.vault.PublicKey(subleaseDeciderVaultKey)
 		if dErr != nil || !dOK {
 			return nil, nil, nil, nil, errors.New("sublease decider identity missing")
@@ -301,6 +311,17 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 		}
 	}
 
+	methodHash := taskMethod(rec).hash()
+	var resolveManifestClaims []string
+	if vrRef, ok := resolveInput.Artifacts[VerifyReceiptSlotName]; ok && isHex64(vrRef.Digest) {
+		resolveManifestClaims = append(resolveManifestClaims, vrRef.Digest)
+		if rawVR, gErr := artsStore.GetByDigest(vrRef.Digest); gErr == nil {
+			if vr, pErr := ParseReportVerifyReceipt(rawVR); pErr == nil && isHex64(vr.ReceiptDigest) {
+				resolveManifestClaims = append(resolveManifestClaims, vr.ReceiptDigest)
+			}
+		}
+		resolveManifestClaims = sortUniqueStrings(resolveManifestClaims)
+	}
 	observation := guideObservation(rec, outcome)
 	ls.mu.Unlock()
 
@@ -311,9 +332,17 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 		ioErr = fmt.Errorf("acquire swarm stores for resolve %q: %w", taskName, sErr)
 	} else {
 		adapter := commitment.ResolveAdapter{
-			Observe:   ls.projectHandoff,
-			Protocols: stores.Protocols, Coordination: stores.Coordination, Artifacts: artsStore, Claims: vault,
-			Coordinator: memberSigner{vault, RoleCoordinator}, Worker: memberSigner{vault, priorAssignee}, Resolver: memberSigner{vault, resolverName},
+			Observe:        ls.projectHandoff,
+			Protocols:      stores.Protocols,
+			Coordination:   stores.Coordination,
+			Goals:          stores.Goals,
+			Artifacts:      artsStore,
+			Claims:         vault,
+			MethodHash:     methodHash,
+			ManifestClaims: resolveManifestClaims,
+			Coordinator:    memberSigner{vault, RoleCoordinator},
+			Worker:         memberSigner{vault, priorAssignee},
+			Resolver:       memberSigner{vault, resolverName},
 		}
 		if settlementJournal != nil {
 			adapter.Artifacts = durableSettlementArtifacts{artsStore}
@@ -709,7 +738,6 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 			return nil, unlocked, wakes, affectedSwarms, clearErr
 		}
 		ls.pruneTaskSubscriptionsLocked(taskName)
-		_, _ = m.attestDeferredAccordsForTaskLocked(ls, taskName)
 	}
 
 	// Drain any same-swarm waiting_paths reclaims first (writer preference); auto-dispatch
@@ -902,8 +930,8 @@ func (ls *liveSwarm) hasOpenAccordsLocked() bool {
 	return ls.aggregate.Accords().HasOpen()
 }
 
-// ResolveTask executes ProtocolVersionV2 resolve+return via ProtocolStore.Transact,
-// CoordinationStore.Finalize, ExportHandoff (verified), optional AutoReclaim on reject,
+// ResolveTask executes ProtocolVersionV3 resolve+return via ProtocolV3Store.Finalize,
+// CoordinationStore.Finalize, ExportHandoffV3 (verified), optional AutoReclaim on reject,
 // DAG surgery (skip|supersede|cancel), and anchors any downstream tasks.
 func (m *Manager) ResolveTask(req ResolveTaskRequest) (*TaskRecord, error) {
 	ls, caller, err := m.resolveSwarmAndMember(req.SwarmID, req.CallerConvID)
@@ -961,6 +989,9 @@ func (m *Manager) ResolveTask(req ResolveTaskRequest) (*TaskRecord, error) {
 	}
 	ls.mu.Unlock()
 	m.runPostUnlockEffects(eff)
+	if err == nil && cp != nil && shouldAttestDeferredAccordOnResolve(strings.ToLower(strings.TrimSpace(req.Outcome)), req.AutoReclaim, cp.ResolutionDisposition) {
+		m.attestTaskEvidenceIfDeferred(ls, cp.Name)
+	}
 	if acceptedTask != "" {
 		m.NotifyTaskReportedOrAccepted(ls.swarmID, acceptedTask)
 		m.landAcceptedTaskCoWIfActive(context.Background(), ls.swarmID, acceptedTask, acceptedAssignee)
@@ -1070,6 +1101,7 @@ func (m *Manager) ResolveTasksBatch(req ResolveTasksBatchRequest) (*ResolveBatch
 	}
 
 	res := &ResolveBatchResult{Resolved: make([]*TaskRecord, 0, len(items))}
+	var attestedTasks []string
 	var wakes []wakeRequest
 	var affectedSwarms []string
 	single := len(items) == 1
@@ -1084,6 +1116,9 @@ func (m *Manager) ResolveTasksBatch(req ResolveTasksBatchRequest) (*ResolveBatch
 		res.UnlockedTasks = append(res.UnlockedTasks, ul...)
 		wakes = append(wakes, wks...)
 		affectedSwarms = append(affectedSwarms, aff...)
+		if cp != nil && shouldAttestDeferredAccordOnResolve(strings.ToLower(strings.TrimSpace(item.Outcome)), item.AutoReclaim, cp.ResolutionDisposition) {
+			attestedTasks = append(attestedTasks, cp.Name)
+		}
 	}
 
 	if len(res.Resolved) > 0 {
@@ -1133,6 +1168,9 @@ func (m *Manager) ResolveTasksBatch(req ResolveTasksBatchRequest) (*ResolveBatch
 	}
 	ls.mu.Unlock()
 	m.runPostUnlockEffects(eff)
+	for _, atName := range attestedTasks {
+		m.attestTaskEvidenceIfDeferred(ls, atName)
+	}
 	for _, at := range acceptedTasks {
 		m.NotifyTaskReportedOrAccepted(ls.swarmID, at.name)
 		m.landAcceptedTaskCoWIfActive(context.Background(), ls.swarmID, at.name, at.assignee)

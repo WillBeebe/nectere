@@ -184,6 +184,7 @@ type V3WitnessReviewSpecInput struct {
 	WorkerPub     nex.Public
 	WorkerPubID   string
 	CoordPub      nex.Public
+	DeciderPub    nex.Public
 	WitnessPubs   map[string]nex.Public
 	ReqWitnesses  []string
 	DissentPolicy string
@@ -209,6 +210,9 @@ func AssembleV3WitnessReviewSpecPlan(in V3WitnessReviewSpecInput) V3WitnessRevie
 	witnessIDs := make([]string, 0, len(in.ReqWitnesses)+1)
 	partMap := make(map[string]nex.Public)
 	addPart := func(pub nex.Public) {
+		if len(pub.Signing) == 0 {
+			return
+		}
 		if id := pub.ID(); id != "" {
 			partMap[id] = pub
 		}
@@ -216,6 +220,7 @@ func AssembleV3WitnessReviewSpecPlan(in V3WitnessReviewSpecInput) V3WitnessRevie
 	addPart(in.WitnessPub)
 	addPart(in.WorkerPub)
 	addPart(in.CoordPub)
+	addPart(in.DeciderPub)
 	for _, wn := range in.ReqWitnesses {
 		if wp, ok := in.WitnessPubs[wn]; ok && wp.ID() != "" {
 			addPart(wp)
@@ -240,8 +245,10 @@ func AssembleV3WitnessReviewSpecPlan(in V3WitnessReviewSpecInput) V3WitnessRevie
 		workers = []string{in.WorkerPubID}
 	}
 	deciders := []string{}
-	if cid := in.CoordPub.ID(); cid != "" {
-		deciders = []string{cid}
+	if len(in.DeciderPub.Signing) > 0 {
+		deciders = []string{in.DeciderPub.ID()}
+	} else if len(in.CoordPub.Signing) > 0 {
+		deciders = []string{in.CoordPub.ID()}
 	}
 	totalN := max(len(witnessIDs), 1)
 	quorum := nex.WitnessQuorum{RequiredM: totalN, TotalN: totalN}

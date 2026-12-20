@@ -9,7 +9,7 @@ import (
 // PrepareRing verifies the closed round and the independent Nexum review of
 // both artifact bodies. The caller must pin the plan, revision and coordinator
 // result hash independently and hold the write lease during Materialize.
-func PrepareRing(p RingPlan, base, revision string, sub Submission, h nex.TaskHandoff, resultHash string) (*Publication, error) {
+func PrepareRing(p RingPlan, base, revision string, sub Submission, h nex.TaskHandoffV3, resultHash string) (*Publication, error) {
 	view, err := ReplayRing(p, base, revision, sub)
 	if err != nil {
 		return nil, err

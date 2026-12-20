@@ -120,7 +120,7 @@ func TestAccord_LockFreePaillierKeygenAndPreGenerator(t *testing.T) {
 		CallerConvID: coordConv,
 		GateID:       "sealed_bad_voter",
 		Purpose:      "Should reject unknown voter after lock-free keygen",
-		Privacy:      nex.BallotPrivacySealedPaillier,
+		Privacy:      BallotPrivacyTwoPhaseSealed,
 		Voters:       []string{"v1", "nonexistent_voter"},
 		Options:      []AccordOptionSpec{{ID: "opt_a", Title: "A"}},
 	}); err == nil {
@@ -243,10 +243,10 @@ func TestPaillierPool_PreWarmFourKeys_ConcurrentAcquireRelease(t *testing.T) {
 		t.Fatalf("expected all four warm keys to be consumed, got %d remaining", got)
 	}
 
-	// Verify all 4 acquired keys are distinct fresh valid 3072-bit keys (and have
-	// distinct live moduli in non-short mode).
+	// Verify all 4 acquired keys are distinct pointers before touching PublicKey()
+	// (calling PublicKey marks a SealedTallyKey exposed, causing Release to wipe
+	// instead of pooling it).
 	seenPtr := make(map[*nex.SealedTallyKey]bool, 4)
-	seenPub := make(map[string]bool, 4)
 	for i, k := range keys {
 		if k == nil {
 			t.Fatalf("key[%d] is nil", i)
@@ -255,6 +255,28 @@ func TestPaillierPool_PreWarmFourKeys_ConcurrentAcquireRelease(t *testing.T) {
 			t.Fatalf("aliased SealedTallyKey pointer returned at index %d", i)
 		}
 		seenPtr[k] = true
+	}
+
+	// Releasing an unexposed key returns it cleanly to the pool without triggering a refill.
+	realPool.Release(keys[0])
+	if got := realPool.Stats().Available; got != 1 {
+		t.Fatalf("expected one released unexposed key, got %d available", got)
+	}
+	reacquired, err := realPool.Acquire()
+	if err != nil {
+		t.Fatalf("re-acquire failed: %v", err)
+	}
+	if reacquired != keys[0] {
+		t.Fatalf("expected re-acquired key %p to match released key %p", reacquired, keys[0])
+	}
+	if got := realPool.Stats().Available; got != 0 {
+		t.Fatalf("expected pool empty after re-acquiring released key, got %d available", got)
+	}
+
+	// Verify all 4 acquired keys are valid 3072-bit keys (and have distinct live
+	// moduli in non-short mode), then verify Release wipes exposed keys rather than pooling them.
+	seenPub := make(map[string]bool, 4)
+	for i, k := range keys {
 		if bits := new(big.Int).SetBytes(k.PublicKey()).BitLen(); bits != 3072 {
 			t.Fatalf("key[%d] modulus = %d bits, want 3072", i, bits)
 		}
@@ -266,10 +288,11 @@ func TestPaillierPool_PreWarmFourKeys_ConcurrentAcquireRelease(t *testing.T) {
 			seenPub[pubHash] = true
 		}
 	}
-
-	// No background refill can account for the newly available key.
-	realPool.Release(keys[0])
-	if got := realPool.Stats().Available; got != 1 {
-		t.Fatalf("expected one released key, got %d available", got)
+	realPool.Release(keys[1])
+	if !keys[1].IsWiped() {
+		t.Fatalf("expected released exposed key to be wiped")
+	}
+	if got := realPool.Stats().Available; got != 0 {
+		t.Fatalf("expected exposed released key not to re-enter pool, got %d available", got)
 	}
 }

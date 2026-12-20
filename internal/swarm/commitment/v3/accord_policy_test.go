@@ -34,9 +34,12 @@ func TestAccordPolicyHashesDeterministicAndDomainSeparated(t *testing.T) {
 	}
 
 	d1 := ComputeDefaultAccordPolicyHash("gate-a", nex.BallotPrivacyPublic, nex.BallotSingleChoice)
-	d2 := ComputeDefaultAccordPolicyHash("gate-a", nex.BallotPrivacySealedPaillier, nex.BallotSingleChoice)
+	d2 := ComputeDefaultAccordPolicyHash("gate-a", BallotPrivacyTwoPhaseSealed, nex.BallotSingleChoice)
 	if d1 == "" || d1 == d2 {
 		t.Fatalf("ComputeDefaultAccordPolicyHash must distinguish privacy: %q vs %q", d1, d2)
+	}
+	if _, err := nex.NormalizeV3BallotPrivacy(nex.BallotPrivacy("sealed_paillier"), nex.BallotPrivacyPublic); err == nil {
+		t.Fatal("expected retired sealed_paillier privacy mode to fail closed")
 	}
 
 	m1 := ComputePromotedOptionMetaDigest("acc-1", "head-1", "opt_a", "Option A", 1)

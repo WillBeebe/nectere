@@ -27,6 +27,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/comlinkconfig"
 	"github.com/WillBeebe/nectere/internal/telemetry"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 const (
@@ -374,6 +375,7 @@ type Client struct {
 	writer         io.WriteCloser
 	reader         io.ReadCloser
 	cmd            *exec.Cmd
+	stateDir       string
 	ring           *EventRing
 	eventsChan     chan Event // optional compatibility sink pumped off readLoop
 	onTerminal     func(Event)
@@ -572,6 +574,7 @@ func ConnectSubprocess(parent context.Context, cfg Config, opts ClientOptions) (
 		_ = cmd.Wait()
 		return nil, err
 	}
+	c.stateDir = cfg.StateDir
 	return c, nil
 }
 
@@ -825,6 +828,45 @@ func (c *Client) Close() {
 
 // Closed reports whether Close has been initiated on this Client.
 func (c *Client) Closed() bool { return c == nil || c.closed.Load() }
+
+// HandsetPublic returns the local handset's verified nex.Public owner identity.
+// It prefers WhoisProfile for the registered SelfNumber and falls back cleanly
+// to the local handset profile's public credential.owner in local-only mode.
+func (c *Client) HandsetPublic(ctx context.Context) (nex.Public, error) {
+	if c == nil {
+		return nex.Public{}, errors.New("comlinkbridge: nil client")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if selfNum := c.SelfNumber(); selfNum != "" {
+		if who, err := c.WhoisProfile(ctx, selfNum); err == nil && who.Credential != nil && who.Credential.Owner.Validate() == nil {
+			return who.Credential.Owner, nil
+		}
+	}
+	if c.stateDir == "" {
+		return nex.Public{}, errors.New("comlinkbridge: handset state dir unavailable for local identity")
+	}
+	raw, err := os.ReadFile(filepath.Join(c.stateDir, "handset.json"))
+	if err != nil {
+		return nex.Public{}, fmt.Errorf("comlinkbridge: read handset profile: %w", err)
+	}
+	var prof struct {
+		Credential *struct {
+			Owner nex.Public `json:"owner"`
+		} `json:"credential"`
+	}
+	if err := json.Unmarshal(raw, &prof); err != nil {
+		return nex.Public{}, fmt.Errorf("comlinkbridge: decode handset profile: %w", err)
+	}
+	if prof.Credential == nil {
+		return nex.Public{}, errors.New("comlinkbridge: handset profile missing credential")
+	}
+	if err := prof.Credential.Owner.Validate(); err != nil {
+		return nex.Public{}, fmt.Errorf("comlinkbridge: invalid handset owner key: %w", err)
+	}
+	return prof.Credential.Owner, nil
+}
 
 // Done is closed when the reader loop exits.
 func (c *Client) Done() <-chan struct{} { return c.done }

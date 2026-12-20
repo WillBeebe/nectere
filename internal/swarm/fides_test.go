@@ -86,7 +86,7 @@ func TestFidesLocalSwarmPortability(t *testing.T) {
 		proof := bundle.TaskHandoffs[0].Handoff
 		receipts.Handoffs = append(receipts.Handoffs, proof)
 		var worker nex.Public
-		for _, p := range proof.Protocol.Spec.Participants {
+		for _, p := range proof.Spec.Participants {
 			if p.ID() == w.PublicID {
 				worker = p
 			}

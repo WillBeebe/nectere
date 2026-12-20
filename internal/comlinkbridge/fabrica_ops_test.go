@@ -176,8 +176,8 @@ func TestFabricaOps_BidirectionalNexumExchangeRestartAndAuth(t *testing.T) {
 	check(t, errors.Is(err, ErrFabricaAuthInvalid), "expected ErrFabricaAuthInvalid for forged authority, got %v", err)
 
 	tampered := authAB2
-	tampered.ClaimSig = append([]byte(nil), tampered.ClaimSig...)
-	tampered.ClaimSig[0] ^= 0xff
+	tampered.Claim.Signature = append([]byte(nil), tampered.Claim.Signature...)
+	tampered.Claim.Signature[0] ^= 0xff
 	_, _, err = fedA.RequestFabricaReserve(ctx, numB, tampered, fabrica.ReserveRequest{CPUMilli: 500, DurationSeconds: 10}, false)
 	check(t, errors.Is(err, ErrFabricaAuthInvalid), "expected ErrFabricaAuthInvalid for tampered sig, got %v", err)
 

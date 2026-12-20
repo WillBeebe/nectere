@@ -29,11 +29,10 @@ func (s *Standing) observeAppeals(pins []AppealPin, proofs []nex.AppealProof, su
 	seen := make(map[string]bool)
 	var heads []string
 	for i, proof := range proofs {
-		events := proof.Accord.Events
-		if len(events) == 0 {
+		if proof.Accord.Outcome == nil || proof.Accord.Outcome.Head == "" {
 			return nil, errors.New("fides: empty appeal proof")
 		}
-		head := events[len(events)-1].ReceiptHash
+		head := proof.Accord.Outcome.Head
 		c, ok := expected[head]
 		if !ok {
 			return nil, fmt.Errorf("fides: unexpected or repeated appeal %d", i+1)
@@ -44,10 +43,10 @@ func (s *Standing) observeAppeals(pins []AppealPin, proofs []nex.AppealProof, su
 			return nil, fmt.Errorf("fides: invalid appeal %d", i+1)
 		}
 		view := decision.Accord
-		if seen[view.ID] {
+		if seen[view.AccordID] {
 			return nil, errors.New("fides: conflicting heads for one appeal")
 		}
-		seen[view.ID] = true
+		seen[view.AccordID] = true
 		heads = append(heads, head)
 		if len(decision.Dissents) > 0 {
 			s.AppealsWithDissent++

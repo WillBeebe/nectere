@@ -49,10 +49,18 @@ func (m message) validOpen() bool {
 }
 
 func parseMessage(data []byte) (message, error) {
-	var m message
-	d := json.NewDecoder(bytes.NewReader(data))
+	if !utf8.Valid(data) {
+		return message{}, errInvalid
+	}
+	var (
+		m     message
+		br    bytes.Reader
+		extra any
+	)
+	br.Reset(data)
+	d := json.NewDecoder(&br)
 	d.DisallowUnknownFields()
-	if !utf8.Valid(data) || d.Decode(&m) != nil || d.Decode(new(any)) != io.EOF {
+	if d.Decode(&m) != nil || d.Decode(&extra) != io.EOF {
 		return message{}, errInvalid
 	}
 	return m, nil
@@ -83,8 +91,8 @@ var (
 
 func encodeText(text string) []uint16 {
 	tokens := make([]uint16, len(text))
-	for i, b := range []byte(text) {
-		tokens[i] = 0xfd00 + uint16(b)
+	for i := 0; i < len(text); i++ {
+		tokens[i] = 0xfd00 + uint16(text[i])
 	}
 	return tokens
 }
@@ -124,7 +132,11 @@ func (p *tokenizer) feed(delta string) ([]uint16, error) {
 		return encodeText(delta), nil
 	}
 	var out []uint16
-	for _, ch := range []byte(delta) {
+	if est := strings.Count(delta, "<"); est > 0 {
+		out = make([]uint16, 0, min(est, fari.MaxStreamTokensV1))
+	}
+	for i := 0; i < len(delta); i++ {
+		ch := delta[i]
 		switch {
 		case !p.inside && (ch == ' ' || ch == '\n' || ch == '\r' || ch == '\t'):
 		case !p.inside && ch == '<':

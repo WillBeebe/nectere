@@ -50,7 +50,7 @@ func TestAccordRefusalReservesWholeTaskMutationSet(t *testing.T) {
 func TestAccordGateReconciliationPreservesReservedTask(t *testing.T) {
 	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
 	task := &TaskRecord{Name: "task", Status: TaskStatusWaitingGate, PlanRegistered: true, GateDeps: []TaskGateDepSpec{{GateID: "gate", OptionID: "yes"}}}
-	ls := liveFromSnapshotForTest(&liveSwarm{}, &SwarmSnapshot{Tasks: map[string]*TaskRecord{"task": task}, TaskOrder: []string{"task"}, Accords: map[string]*AccordRecord{"gate": {GateID: "gate", Phase: nex.AccordPhaseDecided, Outcome: &nex.AccordOutcome{WinningOptionID: "yes"}}}})
+	ls := liveFromSnapshotForTest(&liveSwarm{}, &SwarmSnapshot{Tasks: map[string]*TaskRecord{"task": task}, TaskOrder: []string{"task"}, Accords: map[string]*AccordRecord{"gate": {GateID: "gate", Phase: nex.AccordPhaseDecided, Outcome: &AccordOutcome{WinningOptionID: "yes"}}}})
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
 	token, owned, err := ls.acquireTaskOpLocked("task", 0)

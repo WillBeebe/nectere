@@ -95,7 +95,7 @@ func TestFederationRemoteWorkerAndVerifierEndToEnd(t *testing.T) {
 	proofs, err := mgr.VerifySwarmProofs(snap.SwarmID, false)
 	check(t, err == nil && proofs.AllVerified && proofs.TotalChecked >= 1 && len(proofs.Items) >= 1, "VerifySwarmProofs: %+v err=%v", proofs, err)
 	atts := proofs.Items[0].Attestations
-	check(t, atts["worker"] != nil && atts["worker"].ModelID == "flash-next" && atts["witness:witness-rem-v1"] != nil && atts["witness:witness-rem-v1"].ProviderFamily == "anthropic", "attestations: %+v", atts)
+	check(t, atts["worker"] != nil && atts["worker"].ModelID == "flash-next" && atts["witness:"+rv.PublicID] != nil && atts["witness:"+rv.PublicID].ProviderFamily == "anthropic", "attestations: %+v", atts)
 }
 
 func TestHostMultiplexedFederation(t *testing.T) {

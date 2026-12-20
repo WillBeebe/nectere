@@ -219,9 +219,9 @@ func makeRichSyntheticSnapshot() *swarm.SwarmSnapshot {
 				ReleasedRationales: []swarm.ReleasedRationale{
 					{Author: "w-heavy", Text: "released text", Verified: true},
 				},
-				Outcome:        &nex.AccordOutcome{WinningOptionID: "opt-a"},
+				Outcome:        &swarm.AccordOutcome{WinningOptionID: "opt-a"},
 				GateResolution: &nex.GateResolution{WinningOptionID: "opt-a", OutcomeHash: "ohash-1"},
-				SuccessorSpecs: []nex.ProtocolSpec{{}},
+				SuccessorSpecs: []nex.ProtocolSpecV3{{}},
 				GuardStatuses:  []nex.OptionGuardStatus{{}},
 				ActuatedResults: []swarm.AccordActuationResult{
 					{GateID: "gate-1", WinningOptionID: "opt-a", Actuated: true},

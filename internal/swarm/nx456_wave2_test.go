@@ -704,7 +704,7 @@ func TestNX5_SubLeaseLineagePathBudgetDepthAndSoDEnforcement(t *testing.T) {
 		t.Fatalf("nex.VerifySubLeaseChain(t0 -> t1) failed: %v", err)
 	}
 
-	// Full child task settlement + offline VerifyTaskHandoff with SubLease intact!
+	// Full child task settlement + offline VerifyTaskHandoffV3 with SubLease intact!
 	if _, err := mgr.ReportWork(ReportWorkRequest{
 		SwarmID: s1.SwarmID, CallerConvID: w1.ConversationID, TaskName: "t1",
 		Content: "verified child sublease output", Summary: "t1 done",
@@ -732,18 +732,24 @@ func TestNX5_SubLeaseLineagePathBudgetDepthAndSoDEnforcement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claimReq, claimSig, ok := s1Live.vault.Claim(t1Resolved.ProtocolID)
+	claimV3, ok := s1Live.vault.ClaimV3(t1Resolved.ProtocolID)
 	if !ok {
 		rel()
-		t.Fatal("missing claim signature in child vault")
+		t.Fatal("missing V3 claim signature in child vault")
 	}
-	ho, err := stores.Coordination.ExportHandoffRaw(claimReq, claimSig)
+	sodCtx := nex.TrustedSoDContextV3{RequireCausalSoD: claimV3.RequireCausalSoD}
+	ho, err := stores.Coordination.ExportHandoffV3(claimV3, t1Resolved.Result.Head, sodCtx)
 	rel()
 	if err != nil {
-		t.Fatalf("ExportHandoffRaw t1: %v", err)
+		t.Fatalf("ExportHandoffV3 t1: %v", err)
 	}
-	if _, err := nex.VerifyTaskHandoff(ho, t1Resolved.TaskID, nex.Hash(*t1Resolved.Result)); err != nil {
-		t.Fatalf("nex.VerifyTaskHandoff(t1) failed: %v", err)
+	if _, _, err := nex.VerifyTaskHandoffV3(ho, nex.TaskHandoffV3Pins{
+		ExpectedTaskID:     t1Resolved.TaskID,
+		ExpectedResultHash: nex.Hash(*t1Resolved.Result),
+		ExpectedAuthority:  claimV3.AuthorityID,
+		SoDContext:         sodCtx,
+	}); err != nil {
+		t.Fatalf("nex.VerifyTaskHandoffV3(t1) failed: %v", err)
 	}
 
 	// 4. Multi-hop depth-2 grandchild S2 + depth-3 overflow rejection!
@@ -841,19 +847,25 @@ func TestNX5_SubLeaseLineagePathBudgetDepthAndSoDEnforcement(t *testing.T) {
 	}
 	defer rel2()
 
-	// 5a. Kernel path prefix escape check.
-	escSpec := ho.Protocol.Spec
-	escSpec.Nonce = "escape-path-nonce"
-	escSpec.Generation = 2
-	escProto, pErr := nex.NewProtocol(escSpec)
-	if pErr != nil {
-		t.Fatal(pErr)
+	baseReq := nex.ClaimRequest{
+		GoalID:               claimV3.GoalID,
+		TaskID:               claimV3.TaskID,
+		WorkerID:             claimV3.WorkerID,
+		ExpectedGeneration:   1,
+		LeaseUntilHeight:     claimV3.LeaseUntilHeight,
+		ResolvedDependencies: claimV3.ResolvedDependencies,
+		ParentLease:          claimV3.ParentLease,
+		Envelope:             claimV3.Envelope,
 	}
-	escReq := claimReq
-	escReq.ProtocolID = escProto.View().ID
-	escReq.ExpectedGeneration = 1
+
+	// 5a. Kernel path prefix escape check.
+	escSpec := ho.Spec
+	escSpec.Nonce = "escape-path-nonce"
+	escSpec.ProtocolID = nex.Hash("escape-path-v3")
+	escReq := baseReq
+	escReq.ProtocolID = escSpec.ProtocolID
 	escReq.RequestID = "bad-path-req"
-	escEnv := cloneNexAttenuatedEnvelope(claimReq.Envelope)
+	escEnv := cloneNexAttenuatedEnvelope(claimV3.Envelope)
 	escEnv.PathPrefixes = []string{"internal/other"}
 	escReq.Envelope = escEnv
 	if _, kErr := stores2.Coordination.Claim(escReq, nex.Sign(coordID, nex.ClaimSignatureDomain, escReq), escSpec, 5); kErr == nil || !errors.Is(kErr, nex.ErrSubLease) {
@@ -861,31 +873,28 @@ func TestNX5_SubLeaseLineagePathBudgetDepthAndSoDEnforcement(t *testing.T) {
 	}
 
 	// 5b. Kernel budget widening check.
-	budReq := escReq
+	budSpec := escSpec
+	budSpec.Nonce = "bad-budget-nonce"
+	budSpec.ProtocolID = nex.Hash("bad-budget-v3")
+	budReq := baseReq
+	budReq.ProtocolID = budSpec.ProtocolID
 	budReq.RequestID = "bad-budget-req"
-	budEnv := cloneNexAttenuatedEnvelope(claimReq.Envelope)
+	budEnv := cloneNexAttenuatedEnvelope(claimV3.Envelope)
 	budEnv.MaxBudgetUnits = budEnv.ParentMaxBudgetUnits + 1
 	budReq.Envelope = budEnv
-	if _, kErr := stores2.Coordination.Claim(budReq, nex.Sign(coordID, nex.ClaimSignatureDomain, budReq), escSpec, 5); kErr == nil || !errors.Is(kErr, nex.ErrSubLease) {
+	if _, kErr := stores2.Coordination.Claim(budReq, nex.Sign(coordID, nex.ClaimSignatureDomain, budReq), budSpec, 5); kErr == nil || !errors.Is(kErr, nex.ErrSubLease) {
 		t.Fatalf("expected kernel ErrSubLease on budget escalation, got %v", kErr)
 	}
 
-	// 5c. Kernel lineage SoD breach check (ParentWorkerID granted PermitReview).
-	badSpec := ho.Protocol.Spec
+	// 5c. Kernel lineage SoD breach check (ParentWorkerID granted witness role in StageSpec).
+	badSpec := ho.Spec
 	badSpec.Nonce = "sod-breach-nonce"
-	badSpec.Generation = 2
-	badSpec.Roles = append(slices.Clone(badSpec.Roles), nex.RoleGrant{
-		ID: "bad-wit", Actor: w0.PublicID, Label: "witness", Scope: badSpec.Scope,
-		Permissions: []nex.ProtocolPermission{nex.PermitReview}, ExpiresAtHeight: badSpec.ReturnByHeight,
-		LimitsHash: nex.Hash("bad"), EvidenceObligation: badSpec.AcceptanceHash,
-	})
-	badProto, pErr := nex.NewProtocol(badSpec)
-	if pErr != nil {
-		t.Fatal(pErr)
-	}
-	badReq := claimReq
-	badReq.ProtocolID = badProto.View().ID
-	badReq.ExpectedGeneration = 1
+	badSpec.ProtocolID = nex.Hash("sod-breach-v3")
+	badStages := slices.Clone(badSpec.Stages)
+	badStages[0].AllowedWitnesses = append(slices.Clone(badStages[0].AllowedWitnesses), w0.PublicID)
+	badSpec.Stages = badStages
+	badReq := baseReq
+	badReq.ProtocolID = badSpec.ProtocolID
 	badReq.RequestID = "bad-sod-req"
 	if _, sodErr := stores2.Coordination.Claim(badReq, nex.Sign(coordID, nex.ClaimSignatureDomain, badReq), badSpec, 5); sodErr == nil || !errors.Is(sodErr, nex.ErrSubLease) {
 		t.Fatalf("expected kernel ErrSubLease on lineage SoD violation, got %v", sodErr)

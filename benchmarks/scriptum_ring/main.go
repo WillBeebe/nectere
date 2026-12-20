@@ -69,7 +69,7 @@ type config struct {
 type proof struct {
 	Revision   string
 	Submission scriptum.Submission
-	Handoff    nex.TaskHandoff
+	Handoff    nex.TaskHandoffV3
 	ResultHash string
 }
 type report struct {

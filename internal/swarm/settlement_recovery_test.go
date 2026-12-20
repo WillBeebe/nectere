@@ -58,15 +58,20 @@ func assertRecoveredSettlement(t *testing.T, f *swarmFixture, outcome string) {
 	stores, _, release, err := f.live().residency.Acquire()
 	noErr(t, err, "settlement stores")
 	defer release()
-	bundle, err := stores.Protocols.Export(task.ProtocolID)
+	bundle, err := stores.Protocols.ExportBundle(task.ProtocolID)
 	noErr(t, err, "settlement proof")
-	wantAction := "resolve"
+	wantOutcome := nex.TaskAccepted
 	if outcome == "incomplete" {
-		wantAction = "incomplete"
+		wantOutcome = nex.TaskIncomplete
 	}
-	events := slices.DeleteFunc(bundle.Events, func(e nex.ProtocolEvent) bool { return e.Command.Action != wantAction })
-	if len(events) != 1 {
-		t.Fatalf("settlement signed %d times", len(events))
+	if bundle.Terminal.Outcome != wantOutcome {
+		t.Fatalf("settlement terminal outcome mismatch: got %q want %q", bundle.Terminal.Outcome, wantOutcome)
+	}
+	if _, err := nex.VerifyProtocolV3EvidenceBundle(bundle, nex.ProtocolV3EvidencePins{
+		ExpectedProtocolID: task.ProtocolID,
+		ExpectedAuthority:  bundle.Authority.ID(),
+	}); err != nil {
+		t.Fatalf("verify settlement bundle: %v", err)
 	}
 	ls := f.live()
 	ls.mu.Lock()

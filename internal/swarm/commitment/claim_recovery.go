@@ -14,6 +14,11 @@ type ClaimProofReader interface {
 	Claim(protocolID string) (nex.ClaimRequest, []byte, bool)
 }
 
+type ClaimV3ProofReader interface {
+	ClaimProofReader
+	ClaimV3(protocolID string) (nex.TaskClaimV3, bool)
+}
+
 // VerifyClaimReceipt is read-only. Recovery never replays a possibly committed
 // claim: it requires the saved receipt, current authenticated lease/protocol,
 // and the exact signed claim proof to agree with the immutable command.
@@ -36,25 +41,31 @@ func VerifyClaimReceipt(stores *backend.NexumStores, proofs ClaimProofReader, co
 	if !reflect.DeepEqual(current, lease) {
 		return fmt.Errorf("claim recovery current lease mismatch")
 	}
-	view, err := stores.Protocols.View(lease.ProtocolID)
+	idx, err := stores.Protocols.View(lease.ProtocolID)
 	if err != nil {
 		return err
 	}
-	if view.ID != lease.ProtocolID || view.Head != receipt.ProtocolHead || view.Phase != "working" || view.Height != command.Height {
+	if idx.ProtocolID != lease.ProtocolID || idx.SpecDigest != receipt.ProtocolHead || idx.ProtocolPhase == "" {
 		return fmt.Errorf("claim recovery protocol receipt mismatch")
 	}
-	bundle, err := stores.Protocols.Export(lease.ProtocolID)
+	rawSpec, _, _, _, err := stores.Protocols.ExportSignedBytes(lease.ProtocolID)
 	if err != nil {
 		return err
 	}
-	spec := bundle.Spec
-	if spec.TaskID != command.TaskID || spec.Generation != lease.Generation || spec.Initiator != command.Coordinator.ID() ||
-		spec.WorkByHeight != command.WorkBy || spec.ReturnByHeight != command.ReturnBy || spec.DissentPolicy != command.DissentPolicy ||
-		!reflect.DeepEqual(spec.RequiredWitnesses, command.RequiredWitnessIDs) || !reflect.DeepEqual(spec.Participants, command.Participants) {
-		return fmt.Errorf("claim recovery protocol command mismatch")
-	}
-	if _, err := nex.VerifyProtocolBundle(bundle, lease.ProtocolID, receipt.ProtocolHead); err != nil {
+	spec, err := nex.DecodeProtocolSpecV3Strict(rawSpec)
+	if err != nil {
 		return err
+	}
+	if err := spec.Validate(); err != nil {
+		return err
+	}
+	digest, err := spec.Digest()
+	if err != nil || digest != receipt.ProtocolHead || spec.ProtocolID != lease.ProtocolID {
+		return fmt.Errorf("claim recovery spec digest mismatch")
+	}
+	if len(spec.Stages) == 0 || !reflect.DeepEqual(spec.Stages[0].AllowedWorkers, []string{command.Worker.ID()}) ||
+		!reflect.DeepEqual(spec.Stages[0].AllowedWitnesses, command.RequiredWitnessIDs) {
+		return fmt.Errorf("claim recovery protocol command mismatch")
 	}
 	request, signature, ok := proofs.Claim(lease.ProtocolID)
 	if !ok || request.GoalID != lease.GoalID || request.TaskID != lease.TaskID || request.WorkerID != lease.WorkerID ||
@@ -63,5 +74,18 @@ func VerifyClaimReceipt(stores *backend.NexumStores, proofs ClaimProofReader, co
 		!reflect.DeepEqual(request.ParentLease, command.ParentLease) || !reflect.DeepEqual(request.Envelope, command.Envelope) {
 		return fmt.Errorf("claim recovery signed proof mismatch")
 	}
-	return nex.Verify(command.Coordinator, nex.ClaimSignatureDomain, request, signature)
+	if err := nex.Verify(command.Coordinator, nex.ClaimSignatureDomain, request, signature); err != nil {
+		return err
+	}
+	if v3Proofs, ok := proofs.(ClaimV3ProofReader); ok {
+		if cV3, found := v3Proofs.ClaimV3(lease.ProtocolID); found {
+			if cV3.SpecDigest != receipt.ProtocolHead || cV3.Generation != lease.Generation {
+				return fmt.Errorf("claim recovery v3 claim binding mismatch")
+			}
+			if err := nex.VerifyTaskClaimV3(command.Coordinator, cV3); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

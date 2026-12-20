@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/swarm/commitment/custody"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -235,29 +236,31 @@ func (m *Manager) ContributeAccordThresholdPartial(req ContributeThresholdPartia
 		ls.mu.RUnlock()
 		return nil, nex.TwoPhaseThresholdPartialDecryption{}, ErrV3ThresholdDisabled
 	}
+	recSnap := cloneAccord(rec)
 	var (
-		callerID nex.Identity
-		hasID    bool
-		idErr    error
+		callerID  nex.Identity
+		callerPub nex.Public
+		hasID     bool
+		idErr     error
 	)
 	if caller == RoleCoordinator {
-		callerID, _, hasID, idErr = ls.vault.Identity(RoleCoordinator)
+		callerID, callerPub, hasID, idErr = ls.vault.Identity(RoleCoordinator)
 	} else {
 		mem := ls.aggregate.Member(caller)
 		if mem == nil || mem.State == MemberStateKilled {
 			ls.mu.RUnlock()
 			return nil, nex.TwoPhaseThresholdPartialDecryption{}, fmt.Errorf("threshold authority @%s is not an active swarm member", caller)
 		}
-		callerID, _, hasID, idErr = ls.memberVaultLocked(caller).Identity(caller)
+		callerID, callerPub, hasID, idErr = ls.memberVaultLocked(caller).Identity(caller)
 	}
 	ls.mu.RUnlock()
 	if idErr != nil || !hasID {
 		return nil, nex.TwoPhaseThresholdPartialDecryption{}, fmt.Errorf("threshold authority @%s identity missing", caller)
 	}
 
-	custodian, hasShare := m.getLocalAuthorityCustodian(swarmID, gateID, caller)
-	if !hasShare || custodian == nil {
-		return nil, nex.TwoPhaseThresholdPartialDecryption{}, fmt.Errorf("%w: @%s holds no local threshold share custodian on Accord %q", nex.ErrTwoPhaseAuthority, caller, gateID)
+	host, _, gErr := m.verifyAndRecoverCustodyGate(ls, recSnap)
+	if gErr != nil {
+		return nil, nex.TwoPhaseThresholdPartialDecryption{}, fmt.Errorf("verify custody gate for threshold partial(%q): %w", gateID, gErr)
 	}
 
 	// Compute Chaum-Pedersen partial decryption outside opLock/ls.mu so authorities compute concurrently.
@@ -277,9 +280,51 @@ func (m *Manager) ContributeAccordThresholdPartial(req ContributeThresholdPartia
 	if tErr != nil {
 		return nil, nex.TwoPhaseThresholdPartialDecryption{}, tErr
 	}
-	partial, pErr := custodian.ComputePartial(v3Rec.ThresholdAuthorities, snap, callerID, ts)
-	if pErr != nil {
-		return nil, nex.TwoPhaseThresholdPartialDecryption{}, pErr
+
+	var partial nex.TwoPhaseThresholdPartialDecryption
+	scopeRef, leaseRef, hasLease := m.getCustodyShareLease(swarmID, gateID, caller)
+	if host != nil && hasLease {
+		aggDigest := nonEmpty(snap.AggregateDigest, nex.Hash([]any{v3Rec.SpecDigest, gateID, snap.ParticipatingCount}))
+		snapRef, fErr := host.FreezeSnapshot(scopeRef, aggDigest, custodyThresholdSnapPayload{
+			Authorities: v3Rec.ThresholdAuthorities,
+			Snap:        snap,
+			Signer:      callerID,
+			Timestamp:   ts,
+		})
+		if fErr != nil {
+			return nil, nex.TwoPhaseThresholdPartialDecryption{}, fErr
+		}
+		opCtx := custody.OperationContext{
+			// Must match the member-name actor bound into the ShareLease by sg.DetachShare(mn)
+			// and custodyShareAdapter.Actor() rather than callerPub.ID(), or host_ops.go rejects
+			// ContributeShare with ErrAuthorityMismatch.
+			CallerID:      caller,
+			OperationID:   sanitizeName(fmt.Sprintf("share-%s-%s-%d", gateID, caller, ts)),
+			RequestDigest: nex.Hash([]any{v3Rec.AccordID, callerPub.ID(), aggDigest, ts}),
+		}
+		cRes, cErr := host.ContributeShare(scopeRef, leaseRef, snapRef, opCtx)
+		if cErr != nil {
+			return nil, nex.TwoPhaseThresholdPartialDecryption{}, cErr
+		}
+		if cRes.CleanError != nil {
+			return nil, nex.TwoPhaseThresholdPartialDecryption{}, cRes.CleanError
+		}
+		m.advanceCustodyShareLease(swarmID, gateID, caller, cRes.NextLease, cRes.LeaseClosed)
+		partialVal, okCast := cRes.Partial.(nex.TwoPhaseThresholdPartialDecryption)
+		if !okCast {
+			return nil, nex.TwoPhaseThresholdPartialDecryption{}, fmt.Errorf("unexpected threshold partial type %T from custody host", cRes.Partial)
+		}
+		partial = partialVal
+	} else {
+		custodian, hasShare := m.getLocalAuthorityCustodian(swarmID, gateID, caller)
+		if !hasShare || custodian == nil {
+			return nil, nex.TwoPhaseThresholdPartialDecryption{}, fmt.Errorf("%w: @%s holds no local threshold share custodian on Accord %q", nex.ErrTwoPhaseAuthority, caller, gateID)
+		}
+		var pErr error
+		partial, pErr = custodian.ComputePartial(v3Rec.ThresholdAuthorities, snap, callerID, ts)
+		if pErr != nil {
+			return nil, nex.TwoPhaseThresholdPartialDecryption{}, pErr
+		}
 	}
 
 	releaseOperation, operationErr := m.lockAccordOperation(ls, gateID)

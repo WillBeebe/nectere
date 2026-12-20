@@ -62,7 +62,7 @@ func TestMemSubsystems_BoundedAccordCachesAndLazyPaillier(t *testing.T) {
 	t.Parallel()
 	support := v3.NewAccordSupport(maxAccordCacheEntries)
 	for i := range 80 {
-		support.StoreSpec(fmt.Sprintf("k-%02d", i), nex.AccordSpec{Version: 3, Nonce: fmt.Sprintf("n-%02d", i)})
+		support.StoreSpec(fmt.Sprintf("k-%02d", i), nex.PublicAccordV3Spec{WireGeneration: nex.WireGenerationV3, Nonce: fmt.Sprintf("n-%02d", i)})
 	}
 	if got := support.SpecLen(); got != maxAccordCacheEntries {
 		t.Fatalf("SpecLen() = %d, want %d", got, maxAccordCacheEntries)
@@ -75,7 +75,7 @@ func TestMemSubsystems_BoundedAccordCachesAndLazyPaillier(t *testing.T) {
 		t.Fatalf("expected k-16 to be present, got ok=%v v=%+v", ok, v)
 	}
 	// Refresh k-16 and insert one more: k-17 should evict, k-16 should remain.
-	support.StoreSpec("k-new", nex.AccordSpec{Version: 3, Nonce: "n-new"})
+	support.StoreSpec("k-new", nex.PublicAccordV3Spec{WireGeneration: nex.WireGenerationV3, Nonce: "n-new"})
 	if _, ok := support.Spec("k-17"); ok {
 		t.Fatal("expected k-17 to be evicted after k-16 touch")
 	}
@@ -141,6 +141,12 @@ func TestMemSubsystems_BoundedAccordCachesAndLazyPaillier(t *testing.T) {
 	}
 	for i := range totalOpen {
 		gateID := fmt.Sprintf("g_bb22c_%02d", i)
+		if _, err := mgr.ProposeAccordOption(ProposeOptionRequest{
+			SwarmID: sid, CallerConvID: convs["v1"], GateID: gateID,
+			Option: AccordOptionSpec{ID: "opt_dyn", Title: "Dynamic"},
+		}); err != nil {
+			t.Fatalf("ProposeAccordOption(%s): %v", gateID, err)
+		}
 		if _, err := mgr.CloseAccordProposals(CloseProposalsRequest{
 			SwarmID: sid, CallerConvID: coordConv, GateID: gateID, Reason: "Close test window",
 		}); err != nil {
@@ -185,6 +191,9 @@ func TestMemSubsystems_KeyVaultSharedAEADAndLazyMaps(t *testing.T) {
 	if _, _, ok := kv2.Claim("missing"); ok {
 		t.Fatal("expected missing claim on empty vault")
 	}
+	if _, ok := kv2.ClaimV3("missing"); ok {
+		t.Fatal("expected missing V3 claim on empty vault")
+	}
 
 	// Write across every map lazily and confirm persistence round-trip.
 	if _, _, err := kv1.EnsureIdentity("w1"); err != nil {
@@ -192,6 +201,9 @@ func TestMemSubsystems_KeyVaultSharedAEADAndLazyMaps(t *testing.T) {
 	}
 	if err := kv1.PutClaim("proto-1", nex.ClaimRequest{TaskID: "t1"}, []byte("sig")); err != nil {
 		t.Fatalf("PutClaim: %v", err)
+	}
+	if err := kv1.PutClaimV3("proto-v3-1", nex.TaskClaimV3{TaskID: "t1", Signature: []byte("sig-v3")}); err != nil {
+		t.Fatalf("PutClaimV3: %v", err)
 	}
 	if err := kv1.PutDissentOpenings("acc-1", "w1", map[string][]byte{"opt1": {1, 2, 3}}); err != nil {
 		t.Fatalf("PutDissentOpenings: %v", err)
@@ -216,6 +228,9 @@ func TestMemSubsystems_KeyVaultSharedAEADAndLazyMaps(t *testing.T) {
 	}
 	if _, _, ok := reopened.Claim("proto-1"); !ok {
 		t.Fatal("Claim missing after reopen")
+	}
+	if c3, ok := reopened.ClaimV3("proto-v3-1"); !ok || c3.TaskID != "t1" {
+		t.Fatalf("ClaimV3 missing/mismatched after reopen: ok=%v claim=%+v", ok, c3)
 	}
 	if _, ok := reopened.DissentOpening("acc-1", "w1", "opt1"); !ok {
 		t.Fatal("DissentOpening missing after reopen")

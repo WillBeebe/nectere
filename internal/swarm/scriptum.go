@@ -42,7 +42,7 @@ type scriptumDraft interface {
 	Propose(nex.Identity, scriptum.Edit, *scriptum.Citation, bool) (string, error)
 	Seal(string, func(string) (nex.Identity, error)) (scriptum.Submission, error)
 	ReplaySubmission(scriptum.Submission) (scriptum.Snapshot, error)
-	Prepare(string, scriptum.Submission, nex.TaskHandoff, string) (*scriptum.Publication, error)
+	Prepare(string, scriptum.Submission, nex.TaskHandoffV3, string) (*scriptum.Publication, error)
 }
 
 type sharedScriptum struct{ *scriptum.Registry }
@@ -222,15 +222,18 @@ func (s *scriptumSession) prepare(ls *liveSwarm, vault *KeyVault, arts *Artifact
 	if err != nil {
 		return nil, err
 	}
-	claim, sig, ok := vault.Claim(taskResultProtocolID(t))
+	if t.Result == nil || t.Result.Head == "" {
+		return nil, errors.New("scriptum: accepted task result required")
+	}
+	claim, ok := vault.ClaimV3(taskResultProtocolID(t))
 	if !ok {
-		return nil, errors.New("scriptum: missing signed claim")
+		return nil, errors.New("scriptum: missing signed V3 claim")
 	}
 	stores, _, release, err := ls.residency.Acquire()
 	if err != nil {
 		return nil, err
 	}
-	handoff, err := stores.Coordination.ExportHandoffRaw(claim, sig)
+	handoff, err := stores.Coordination.ExportHandoffV3(claim, t.Result.Head, nex.TrustedSoDContextV3{RequireCausalSoD: claim.RequireCausalSoD})
 	release()
 	if err != nil {
 		return nil, err

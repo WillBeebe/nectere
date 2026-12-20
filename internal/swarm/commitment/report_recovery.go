@@ -2,48 +2,65 @@ package commitment
 
 import (
 	"fmt"
-	"reflect"
 
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
-	"github.com/WillBeebe/nectere/internal/swarm/model"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
-// RecoverReportReceipt verifies the existing deterministic event without signing
-// or resubmitting work. Resource accounting is checked against the signed spec.
-func RecoverReportReceipt(protocols *nex.ProtocolStore, command lifecycle.ReportCommit, prepared nex.WorkReport) (lifecycle.ReportReceipt, error) {
+// RecoverReportReceiptV3 verifies the existing signed V3 transcript StageReport
+// without signing or resubmitting work.
+func RecoverReportReceiptV3(protocols *nex.ProtocolV3Store, command lifecycle.ReportCommit, prepared ReportPayloadV3) (ReportReceiptV3, error) {
 	if protocols == nil {
-		return lifecycle.ReportReceipt{}, fmt.Errorf("report recovery requires protocol store")
+		return ReportReceiptV3{}, fmt.Errorf("report recovery requires V3 protocol store")
 	}
-	bundle, err := protocols.Export(command.ProtocolID)
+	rawSpec, rawTranscript, _, _, err := protocols.ExportSignedBytes(command.ProtocolID)
 	if err != nil {
-		return lifecycle.ReportReceipt{}, err
+		return ReportReceiptV3{}, err
 	}
-	prepared = cloneReport(prepared)
-	if len(bundle.Spec.Resources) > 0 {
-		prepared.Resources = make([]nex.ResourceUse, 0, len(bundle.Spec.Resources))
-		for _, limit := range bundle.Spec.Resources {
-			used := uint64(0)
-			if limit.Resource == "tokens" {
-				used = min(command.TokenTotal, limit.Maximum)
-			}
-			prepared.Resources = append(prepared.Resources, nex.ResourceUse{Resource: limit.Resource, Used: used})
-		}
+	if len(rawTranscript) == 0 {
+		return ReportReceiptV3{}, fmt.Errorf("report recovery has no verified V3 transcript")
 	}
-	id := model.SanitizeName(fmt.Sprintf("report-%s-g%d", command.TaskName, command.Expected.Generation))
-	for i, event := range bundle.Events {
-		cmd := event.Command
-		if cmd.RequestID != id {
+	spec, err := nex.DecodeProtocolSpecV3Strict(rawSpec)
+	if err != nil {
+		return ReportReceiptV3{}, err
+	}
+	exec, err := nex.DecodeProtocolV3TranscriptStrict(rawTranscript)
+	if err != nil {
+		return ReportReceiptV3{}, err
+	}
+	if err := nex.VerifyProtocolV3Transcript(spec, exec); err != nil {
+		return ReportReceiptV3{}, err
+	}
+	specDigest, err := spec.Digest()
+	if err != nil {
+		return ReportReceiptV3{}, err
+	}
+	trDigest, err := nex.ComputeProtocolV3TranscriptDigest(spec, exec)
+	if err != nil {
+		return ReportReceiptV3{}, err
+	}
+	stageID := prepared.StageID
+	if stageID == "" && len(spec.Stages) > 0 {
+		stageID = spec.Stages[0].ID
+	}
+	for _, se := range exec.Stages {
+		if se.StageID != stageID || se.Report == nil {
 			continue
 		}
-		if cmd.ProtocolID != command.ProtocolID || cmd.Action != "report" || cmd.Actor != command.Worker.ID() || cmd.GrantID != "worker" || cmd.Scope != command.Scope || cmd.Height != command.Height || cmd.Head != command.Expected.ProtocolHead || bundle.Spec.Generation != command.Expected.Generation || cmd.Report == nil || !reflect.DeepEqual(*cmd.Report, prepared) {
-			return lifecycle.ReportReceipt{}, fmt.Errorf("report recovery signed command binding mismatch")
+		rep := se.Report
+		if rep.ProtocolID != command.ProtocolID || rep.SpecDigest != specDigest || rep.WorkerID != command.Worker.ID() || rep.Digest != prepared.Digest || rep.Summary != prepared.Summary {
+			return ReportReceiptV3{}, fmt.Errorf("report recovery signed V3 stage report binding mismatch")
 		}
-		prefix := nex.ProtocolBundle{Spec: bundle.Spec, Events: bundle.Events[:i+1]}
-		if _, err := nex.VerifyProtocolBundle(prefix, command.ProtocolID, event.ReceiptHash); err != nil {
-			return lifecycle.ReportReceipt{}, err
-		}
-		return lifecycle.ReportReceipt{TaskName: command.TaskName, ProtocolID: command.ProtocolID, Generation: command.Expected.Generation, Height: command.Height, Report: cloneReport(*cmd.Report), ProtocolHead: event.ReceiptHash}, nil
+		return ReportReceiptV3{
+			TaskName:     command.TaskName,
+			ProtocolID:   command.ProtocolID,
+			Generation:   command.Expected.Generation,
+			Height:       command.Height,
+			ProtocolHead: trDigest,
+			StageID:      stageID,
+			Report:       cloneStageReport(*rep),
+			Payload:      cloneReportPayloadV3(prepared),
+		}, nil
 	}
-	return lifecycle.ReportReceipt{}, fmt.Errorf("report recovery has no verified matching protocol event")
+	return ReportReceiptV3{}, fmt.Errorf("report recovery has no verified matching stage report")
 }

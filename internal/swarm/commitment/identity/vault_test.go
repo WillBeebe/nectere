@@ -57,9 +57,9 @@ func TestKeyVaultSharedAEADAndLazyMaps(t *testing.T) {
 	if err := kv1.PutDissentOpenings("acc-1", "w1", map[string][]byte{"opt1": {1, 2, 3}}); err != nil {
 		t.Fatalf("PutDissentOpenings: %v", err)
 	}
-	tk, err := nex.NewSealedTallyKey(3072)
+	tk, err := nex.NewSealedTallyKeyWithProvider(nex.HEProviderIDReferenceMathBig, 3072, false)
 	if err != nil {
-		t.Fatalf("NewSealedTallyKey: %v", err)
+		t.Fatalf("NewSealedTallyKeyWithProvider: %v", err)
 	}
 	if err := kv1.PutTallyKey("acc-1", tk); err != nil {
 		t.Fatalf("PutTallyKey: %v", err)

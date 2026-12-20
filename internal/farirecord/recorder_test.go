@@ -887,3 +887,409 @@ func TestWaitChangeWakeOnAppendStopCancel(t *testing.T) {
 		t.Fatalf("leaked %d watcher entries", left)
 	}
 }
+
+func assertRecorderClean(t *testing.T, r *Recorder) {
+	t.Helper()
+	r.mu.Lock()
+	locks, watchers, sessions, writers := len(r.locks), len(r.watchers), len(r.sessions), len(r.writers)
+	r.mu.Unlock()
+	if locks != 0 || watchers != 0 || sessions != 0 || writers != 0 {
+		t.Fatalf("leaked recorder state: locks=%d watchers=%d sessions=%d writers=%d", locks, watchers, sessions, writers)
+	}
+}
+
+func awaitChan(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+	}
+}
+
+func TestCloseWaitsBetweenSessionDeleteAndWriterRelease(t *testing.T) {
+	t.Run("close_and_late_stop_wait_between_session_delete_and_release", func(t *testing.T) {
+		key, salt := make([]byte, 32), make([]byte, 16)
+		rand.Read(key)
+		rand.Read(salt)
+
+		r := New(t.TempDir())
+		writerAtRelease := make(chan struct{})
+		allowRelease := make(chan struct{})
+		closeInDrain := make(chan struct{})
+		stopInWait := make(chan struct{})
+		var relOnce, drainOnce, stopOnce sync.Once
+
+		r.onBeforeWriterRelease = func(id string) {
+			if id == "mid-exit" {
+				relOnce.Do(func() { close(writerAtRelease) })
+				<-allowRelease
+			}
+		}
+		r.onCloseBeforeDrain = func() {
+			drainOnce.Do(func() { close(closeInDrain) })
+		}
+		r.onStopBeforeWait = func(id string) {
+			if id == "mid-exit" {
+				stopOnce.Do(func() { close(stopInWait) })
+			}
+		}
+
+		must(t, r.Start("mid-exit", key, salt))
+		if !r.TryCapture("mid-exit", Frame{At: 1, Payload: "kept"}) {
+			t.Fatal("initial TryCapture failed")
+		}
+		// Trigger writer exit on overflow with no caller holding lk; writer will
+		// finalize, delete r.sessions["mid-exit"], unlock lk.disk, and pause before
+		// releasing lk from r.locks.
+		if r.TryCapture("mid-exit", Frame{Payload: strings.Repeat("x", maxPending+1)}) {
+			t.Fatal("expected overflow TryCapture to reject oversized frame")
+		}
+
+		awaitChan(t, writerAtRelease, "writer between delete(r.sessions) and release")
+
+		r.mu.Lock()
+		sessDeleted := r.sessions["mid-exit"] == nil
+		lk := r.locks["mid-exit"]
+		refs := 0
+		if lk != nil {
+			refs = lk.refs
+		}
+		writers := len(r.writers)
+		r.mu.Unlock()
+		if !sessDeleted || r.IsActive("mid-exit") || refs != 1 || writers != 1 {
+			close(allowRelease)
+			t.Fatalf("unexpected pre-Close mid-exit state: deleted=%v active=%v refs=%d writers=%d", sessDeleted, r.IsActive("mid-exit"), refs, writers)
+		}
+
+		closeDone := make(chan struct{})
+		go func() {
+			r.Close()
+			close(closeDone)
+		}()
+		awaitChan(t, closeInDrain, "Close reaching drain after life.Lock/Unlock")
+
+		// Late Stop arriving while Close is draining must wait on r.writers without
+		// taking a new per-ID lock reference.
+		stopDone := make(chan struct{})
+		go func() {
+			r.Stop("mid-exit")
+			close(stopDone)
+		}()
+		awaitChan(t, stopInWait, "late Stop entering wait during Close drain")
+
+		r.mu.Lock()
+		refsDuringDrain := 0
+		if lk := r.locks["mid-exit"]; lk != nil {
+			refsDuringDrain = lk.refs
+		}
+		r.mu.Unlock()
+		if refsDuringDrain != 1 {
+			close(allowRelease)
+			t.Fatalf("expected late Stop not to increment lk.refs after Close: got %d", refsDuringDrain)
+		}
+		select {
+		case <-closeDone:
+			close(allowRelease)
+			t.Fatal("Close returned while writer still held per-ID lock after session deletion")
+		case <-stopDone:
+			close(allowRelease)
+			t.Fatal("late Stop returned while writer still held per-ID lock")
+		default:
+		}
+
+		close(allowRelease)
+		awaitChan(t, closeDone, "Close completion")
+		awaitChan(t, stopDone, "late Stop completion")
+		assertRecorderClean(t, r)
+
+		st, err := r.Status("mid-exit")
+		must(t, err)
+		if !st.Exists || st.Active || !st.Failed {
+			t.Fatalf("unexpected status after overflow exit: %+v", st)
+		}
+		if err := r.Start("after-close", key, salt); !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("Start after Close returned %v, want ErrUnavailable", err)
+		}
+		// Second Close and post-Close Stop must remain idempotent with zero leaks.
+		r.Close()
+		r.Stop("mid-exit")
+		assertRecorderClean(t, r)
+	})
+
+	t.Run("pre_close_stop_waits_between_session_delete_and_release", func(t *testing.T) {
+		key, salt := make([]byte, 32), make([]byte, 16)
+		rand.Read(key)
+		rand.Read(salt)
+
+		r := New(t.TempDir())
+		t.Cleanup(r.Close)
+		writerAtRelease := make(chan struct{})
+		allowRelease := make(chan struct{})
+		stopInWait := make(chan struct{})
+		var relOnce, stopOnce sync.Once
+
+		r.onBeforeWriterRelease = func(id string) {
+			if id == "pre-stop-exit" {
+				relOnce.Do(func() { close(writerAtRelease) })
+				<-allowRelease
+			}
+		}
+		r.onStopBeforeWait = func(id string) {
+			if id == "pre-stop-exit" {
+				stopOnce.Do(func() { close(stopInWait) })
+			}
+		}
+
+		must(t, r.Start("pre-stop-exit", key, salt))
+		if r.TryCapture("pre-stop-exit", Frame{Payload: strings.Repeat("x", maxPending+1)}) {
+			t.Fatal("expected overflow TryCapture rejection")
+		}
+		awaitChan(t, writerAtRelease, "writer paused between delete(r.sessions) and release")
+
+		r.mu.Lock()
+		sessNil := r.sessions["pre-stop-exit"] == nil
+		writers := len(r.writers)
+		r.mu.Unlock()
+		if !sessNil || writers != 1 {
+			close(allowRelease)
+			t.Fatalf("unexpected state before pre-Close Stop: sessNil=%v writers=%d", sessNil, writers)
+		}
+
+		stopDone := make(chan struct{})
+		go func() {
+			r.Stop("pre-stop-exit")
+			close(stopDone)
+		}()
+		awaitChan(t, stopInWait, "pre-Close Stop reaching wait on r.writers")
+
+		r.mu.Lock()
+		refsDuringStop := 0
+		if lk := r.locks["pre-stop-exit"]; lk != nil {
+			refsDuringStop = lk.refs
+		}
+		r.mu.Unlock()
+		if refsDuringStop != 2 {
+			close(allowRelease)
+			t.Fatalf("expected writer + pre-Close Stop refs=2, got %d", refsDuringStop)
+		}
+		select {
+		case <-stopDone:
+			close(allowRelease)
+			t.Fatal("pre-Close Stop returned before writer released per-ID lock")
+		default:
+		}
+
+		close(allowRelease)
+		awaitChan(t, stopDone, "pre-Close Stop completion")
+		assertRecorderClean(t, r)
+	})
+
+	t.Run("pre_close_stop_drains_exiting_prior_session_when_restarted", func(t *testing.T) {
+		key, salt := make([]byte, 32), make([]byte, 16)
+		rand.Read(key)
+		rand.Read(salt)
+
+		r := New(t.TempDir())
+		t.Cleanup(r.Close)
+		writerAtRelease := make(chan struct{})
+		allowRelease := make(chan struct{})
+		stopInWait := make(chan struct{})
+		var relOnce, stopOnce sync.Once
+
+		r.onBeforeWriterRelease = func(id string) {
+			if id == "restarted" {
+				relOnce.Do(func() {
+					close(writerAtRelease)
+					<-allowRelease
+				})
+			}
+		}
+		r.onStopBeforeWait = func(id string) {
+			if id == "restarted" {
+				stopOnce.Do(func() { close(stopInWait) })
+			}
+		}
+
+		must(t, r.Start("restarted", key, salt))
+		if r.TryCapture("restarted", Frame{Payload: strings.Repeat("x", maxPending+1)}) {
+			t.Fatal("expected overflow TryCapture rejection")
+		}
+		awaitChan(t, writerAtRelease, "first writer between delete(r.sessions) and release")
+
+		// Remove the failed log and restart a fresh session for the same id while
+		// s1 is still paused before release.
+		must(t, r.Delete("restarted", key))
+		must(t, r.Start("restarted", key, salt))
+		if !r.TryCapture("restarted", Frame{At: 1, Payload: "second"}) {
+			close(allowRelease)
+			t.Fatal("TryCapture on restarted session failed")
+		}
+
+		stopDone := make(chan struct{})
+		go func() {
+			r.Stop("restarted")
+			close(stopDone)
+		}()
+		awaitChan(t, stopInWait, "Stop reaching wait across both writers")
+		select {
+		case <-stopDone:
+			close(allowRelease)
+			t.Fatal("Stop returned while prior exiting writer still held per-ID lock")
+		default:
+		}
+
+		close(allowRelease)
+		awaitChan(t, stopDone, "Stop draining both writers")
+		assertRecorderClean(t, r)
+	})
+}
+
+func TestWriterReleasesLockBeforeDoneObservableAndConcurrentCloseStop(t *testing.T) {
+	t.Run("writer_releases_ref_before_done_on_direct_s_done_observation", func(t *testing.T) {
+		key, salt := make([]byte, 32), make([]byte, 16)
+		rand.Read(key)
+		rand.Read(salt)
+		r := New(t.TempDir())
+		t.Cleanup(r.Close)
+
+		for i := range 64 {
+			id := fmt.Sprintf("direct-%d", i)
+			must(t, r.Start(id, key, salt))
+			r.mu.Lock()
+			s := r.sessions[id]
+			r.mu.Unlock()
+			if s == nil {
+				t.Fatalf("missing session %s", id)
+			}
+			// Exit via overflow with no Stop goroutine holding an extra lk ref.
+			if r.TryCapture(id, Frame{Payload: strings.Repeat("x", maxPending+1)}) {
+				t.Fatalf("iter %d: expected overflow rejection", i)
+			}
+			awaitChan(t, s.done, "direct s.done close")
+			// Immediately upon observing s.done closed, zero writer lock refs remain.
+			assertRecorderClean(t, r)
+		}
+	})
+
+	t.Run("stop_before_close_drains_ref_before_close_passes_life_lock", func(t *testing.T) {
+		key, salt := make([]byte, 32), make([]byte, 16)
+		rand.Read(key)
+		rand.Read(salt)
+
+		r := New(t.TempDir())
+		stopWaiting := make(chan struct{})
+		closeEntered := make(chan struct{})
+		closeDraining := make(chan struct{})
+		var stopOnce, enteredOnce, drainOnce sync.Once
+		var locksAtDrain, writersAtDrain atomic.Int64
+
+		r.onStopBeforeWait = func(id string) {
+			if id == "pre-close" {
+				stopOnce.Do(func() { close(stopWaiting) })
+			}
+		}
+		r.onCloseLocked = func() {
+			enteredOnce.Do(func() { close(closeEntered) })
+		}
+		r.onCloseBeforeDrain = func() {
+			r.mu.Lock()
+			locksAtDrain.Store(int64(len(r.locks)))
+			writersAtDrain.Store(int64(len(r.writers)))
+			r.mu.Unlock()
+			drainOnce.Do(func() { close(closeDraining) })
+		}
+
+		must(t, r.Start("pre-close", key, salt))
+		lk := r.acquire("pre-close")
+		lk.disk.Lock()
+		if !r.TryCapture("pre-close", Frame{At: 1, Payload: "committed-before-stop"}) {
+			lk.disk.Unlock()
+			r.release("pre-close", lk)
+			t.Fatal("TryCapture failed")
+		}
+
+		stopDone := make(chan struct{})
+		go func() {
+			r.Stop("pre-close")
+			close(stopDone)
+		}()
+		awaitChan(t, stopWaiting, "Stop acquiring lk and reaching <-s.done")
+
+		closeDone := make(chan struct{})
+		go func() {
+			r.Close()
+			close(closeDone)
+		}()
+		awaitChan(t, closeEntered, "Close setting r.closed and reaching life.Lock")
+		// Stop holds life.RLock until it finishes <-s.done and releases lk.
+		select {
+		case <-closeDraining:
+			lk.disk.Unlock()
+			r.release("pre-close", lk)
+			t.Fatal("Close passed life.Lock while pre-close Stop still held lk")
+		default:
+		}
+
+		lk.disk.Unlock()
+		r.release("pre-close", lk)
+		awaitChan(t, stopDone, "pre-close Stop completion")
+		awaitChan(t, closeDone, "concurrent Close completion")
+
+		if locksAtDrain.Load() != 0 || writersAtDrain.Load() != 0 {
+			t.Fatalf("Close entered drain with active locks=%d writers=%d", locksAtDrain.Load(), writersAtDrain.Load())
+		}
+		assertRecorderClean(t, r)
+
+		n, _, err := r.Verify("pre-close", key)
+		must(t, err)
+		if n != 1 {
+			t.Fatalf("Verify count=%d, want 1", n)
+		}
+	})
+
+	t.Run("concurrent_independent_ids_stop_close_barrier", func(t *testing.T) {
+		key, salt := make([]byte, 32), make([]byte, 16)
+		rand.Read(key)
+		rand.Read(salt)
+
+		for iter := range 10 {
+			r := New(t.TempDir())
+			for i := range maxSessions {
+				id := fmt.Sprintf("ind-%d-%d", iter, i)
+				must(t, r.Start(id, key, salt))
+				if !r.TryCapture(id, Frame{At: int64(i + 1), Payload: id}) {
+					t.Fatalf("iter %d capture %s failed", iter, id)
+				}
+			}
+
+			goGate := make(chan struct{})
+			var wg sync.WaitGroup
+			for i := range maxSessions / 2 {
+				id := fmt.Sprintf("ind-%d-%d", iter, i)
+				wg.Go(func() {
+					<-goGate
+					r.Stop(id)
+				})
+			}
+			for range 2 {
+				wg.Go(func() {
+					<-goGate
+					r.Close()
+				})
+			}
+			close(goGate)
+			wg.Wait()
+
+			assertRecorderClean(t, r)
+			for i := range maxSessions {
+				id := fmt.Sprintf("ind-%d-%d", iter, i)
+				n, _, err := r.Verify(id, key)
+				must(t, err)
+				if n != 1 {
+					t.Fatalf("iter %d %s: Verify count=%d, want 1", iter, id, n)
+				}
+			}
+		}
+	})
+}

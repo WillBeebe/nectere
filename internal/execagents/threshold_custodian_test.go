@@ -328,7 +328,7 @@ func TestThresholdCustodianEngine_External0600CustodyFull3072BitTally(t *testing
 	accord, err := nex.NewTwoPhaseSealedAccord(spec)
 	check(t, err == nil, "NewTwoPhaseSealedAccord: %v", err)
 
-	baseTS := int64(1700000000_000000000)
+	baseTS := int64(1700000000_000)
 	_, err = accord.ProposeOption(coordID, nex.AccordOption{
 		ID:      "opt-canary",
 		Title:   "Promote Canary",
@@ -365,7 +365,7 @@ func TestThresholdCustodianEngine_External0600CustodyFull3072BitTally(t *testing
 				"gate-prod": map[string]any{
 					"gate_id":                  "gate-prod",
 					"accord_id":                "acc-canary-prod",
-					"privacy":                  "sealed_paillier",
+					"privacy":                  "threshold_paillier",
 					"consensus_mode":           "threshold_paillier",
 					"threshold_enabled":        true,
 					"threshold_t":              2,
@@ -601,16 +601,24 @@ func TestThresholdCustodianEngine_ReadinessGatesAndFailClosed(t *testing.T) {
 		ThresholdAuthorities: fx.dist.Authorities,
 	}) == nil, "WriteExternalThresholdShareFile valid")
 
-	// Synthetic 2048-bit (256-byte N) public key to verify <3072-bit rejection.
+	// Synthetic 2048-bit (256-byte N) canonical public key to verify <3072-bit rejection,
+	// plus an unknown-field key payload to verify strict JSON rejection.
 	weakN := make([]byte, 256)
 	weakN[0] = 0x80
 	weakN[255] = 0x01
 	weakPKJSON := mustJSON(t, map[string]any{
+		"n":                 weakN,
+		"v":                 weakN,
+		"threshold":         2,
+		"total":             3,
+		"verification_keys": [][]byte{weakN, weakN, weakN},
+		"commitments":       [][]byte{weakN, weakN},
+	})
+	unknownFieldPKJSON := mustJSON(t, map[string]any{
 		"bits":      2048,
 		"threshold": 2,
 		"total":     3,
 		"n":         weakN,
-		"g":         weakN,
 		"v":         weakN,
 	})
 
@@ -750,6 +758,14 @@ func TestThresholdCustodianEngine_ReadinessGatesAndFailClosed(t *testing.T) {
 				m["threshold_public_key"] = weakPKJSON
 			},
 			wantSubstr: "weak threshold modulus: 2048 bits (256 bytes)",
+			wantAction: "fail_closed",
+		},
+		{
+			name: "unknown_field_in_threshold_public_key",
+			mutateAcc: func(m map[string]any) {
+				m["threshold_public_key"] = unknownFieldPKJSON
+			},
+			wantSubstr: "decode threshold_public_key",
 			wantAction: "fail_closed",
 		},
 		{
@@ -903,7 +919,7 @@ func TestThresholdCustodianEngine_ConcurrentRace(t *testing.T) {
 	}
 	accord, err := nex.NewTwoPhaseSealedAccord(spec)
 	check(t, err == nil, "NewTwoPhaseSealedAccord: %v", err)
-	baseTS := int64(1700000001_000000000)
+	baseTS := int64(1700000001_000)
 	_, err = accord.ProposeOption(coordID, nex.AccordOption{
 		ID:      "opt-go",
 		Title:   "Go",

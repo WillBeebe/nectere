@@ -68,14 +68,20 @@ func NormalizeGradedInput(in GradedInput) (version int, severity nex.ReviewSever
 		}
 	}
 	version = in.RequestedVersion
-	if version != 0 && version != model.ProtocolVersionV2 && version != model.ProtocolVersionV3 {
-		return 0, "", fmt.Errorf("unsupported review protocol_version %d (want 2 or 3)", in.RequestedVersion)
+	if version != 0 && version != model.ProtocolVersionV3 {
+		return 0, "", fmt.Errorf("unsupported review protocol_version %d (want 3)", in.RequestedVersion)
 	}
 	if version == 0 {
-		if in.TaskVersion > 0 {
-			version = in.TaskVersion
-		} else if in.SwarmVersion > 0 {
-			version = in.SwarmVersion
+		if in.TaskVersion != 0 && in.TaskVersion != model.ProtocolVersionV3 {
+			return 0, "", fmt.Errorf("unsupported task review protocol_version %d (want 3)", in.TaskVersion)
+		}
+		if in.SwarmVersion != 0 && in.SwarmVersion != model.ProtocolVersionV3 {
+			return 0, "", fmt.Errorf("unsupported swarm review protocol_version %d (want 3)", in.SwarmVersion)
+		}
+		if in.TaskVersion == model.ProtocolVersionV3 {
+			version = model.ProtocolVersionV3
+		} else if in.SwarmVersion == model.ProtocolVersionV3 {
+			version = model.ProtocolVersionV3
 		}
 	}
 	if severity != "" || in.Score > 0 || strings.TrimSpace(in.ChallengeDigest) != "" {

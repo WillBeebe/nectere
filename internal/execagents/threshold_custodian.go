@@ -702,8 +702,8 @@ func (e *ThresholdCustodianEngine) executeExternalCustody(
 	}
 
 	// Offline self-verify partial against public key & roster before sending.
-	if err := nex.VerifyTwoPhaseThresholdPartial(secret.pkView.spec.ThresholdPublicKey, secret.authorities, snap, partial); err != nil {
-		return gateRes, fmt.Errorf("offline VerifyTwoPhaseThresholdPartial failed: %w", err)
+	if err := nex.VerifyTwoPhaseThresholdPartialWithHandle(secret.pkView.handle, secret.authorities, snap, partial); err != nil {
+		return gateRes, fmt.Errorf("offline VerifyTwoPhaseThresholdPartialWithHandle failed: %w", err)
 	}
 
 	// Step 4: submit via nex_accord_resolve(threshold_partial=...).

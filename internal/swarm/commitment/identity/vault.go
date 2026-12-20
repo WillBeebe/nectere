@@ -62,6 +62,7 @@ type vaultPayload struct {
 	TallyKeys        map[string]nex.SealedTallyPrivateState     `json:"tally_keys,omitempty"`
 	DissentOpenings  map[string]map[string]map[string][]byte    `json:"dissent_openings,omitempty"`
 	Claims           map[string]vaultClaimEntry                 `json:"claims,omitempty"`
+	ClaimsV3         map[string]nex.TaskClaimV3                 `json:"claims_v3,omitempty"`
 	SealedRationales map[string]map[string]VaultSealedRationale `json:"sealed_rationales,omitempty"`
 }
 
@@ -328,19 +329,49 @@ func (kv *KeyVault) SignDomain(member, domain string, payload any) ([]byte, erro
 	return nex.Sign(cloned, domain, payload), nil
 }
 
-func (kv *KeyVault) SignAccordCommand(member string, cmd nex.AccordCommand) ([]byte, error) {
+func (kv *KeyVault) clonedIdentity(member string) (nex.Identity, error) {
 	if kv == nil {
-		return nil, errors.New("nil keyvault")
+		return nex.Identity{}, errors.New("nil keyvault")
 	}
 	kv.mu.Lock()
 	id, ok := kv.payload.Identities[member]
-	if !ok {
-		kv.mu.Unlock()
-		return nil, fmt.Errorf("member %q identity not found in vault", member)
-	}
-	cloned := CloneIdentity(id)
 	kv.mu.Unlock()
-	return nex.SignAccordCommand(cloned, cmd)
+	if !ok {
+		return nex.Identity{}, fmt.Errorf("member %q identity not found in vault", member)
+	}
+	return CloneIdentity(id), nil
+}
+
+func (kv *KeyVault) SignTaskClaimV3(member string, claim nex.TaskClaimV3) (nex.TaskClaimV3, error) {
+	id, err := kv.clonedIdentity(member)
+	if err != nil {
+		return nex.TaskClaimV3{}, err
+	}
+	return nex.SignTaskClaimV3(id, claim)
+}
+
+func (kv *KeyVault) SignStageReport(member string, report nex.StageReport) (nex.StageReport, error) {
+	id, err := kv.clonedIdentity(member)
+	if err != nil {
+		return nex.StageReport{}, err
+	}
+	return nex.SignStageReport(id, report)
+}
+
+func (kv *KeyVault) SignGradedReview(member string, rev nex.GradedReview) (nex.GradedReview, error) {
+	id, err := kv.clonedIdentity(member)
+	if err != nil {
+		return nex.GradedReview{}, err
+	}
+	return nex.SignGradedReview(id, rev)
+}
+
+func (kv *KeyVault) SignTaskTerminalBindingV3(member string, binding nex.TaskTerminalBindingV3) (nex.TaskTerminalBindingV3, error) {
+	id, err := kv.clonedIdentity(member)
+	if err != nil {
+		return nex.TaskTerminalBindingV3{}, err
+	}
+	return nex.SignTaskTerminalBindingV3(id, binding)
 }
 
 func (kv *KeyVault) PutSealedRationale(accordID, voter, salt, rationaleHash, plaintext string) error {
@@ -582,6 +613,30 @@ func (kv *KeyVault) Claim(protocolID string) (nex.ClaimRequest, []byte, bool) {
 		return nex.ClaimRequest{}, nil, false
 	}
 	return entry.Request, slices.Clone(entry.Signature), true
+}
+
+func (kv *KeyVault) PutClaimV3(protocolID string, claim nex.TaskClaimV3) error {
+	kv.mu.Lock()
+	defer kv.mu.Unlock()
+	if kv.payload.ClaimsV3 == nil {
+		kv.payload.ClaimsV3 = make(map[string]nex.TaskClaimV3)
+	}
+	cp := claim
+	cp.Signature = slices.Clone(claim.Signature)
+	kv.payload.ClaimsV3[protocolID] = cp
+	return kv.persistLocked()
+}
+
+func (kv *KeyVault) ClaimV3(protocolID string) (nex.TaskClaimV3, bool) {
+	kv.mu.Lock()
+	defer kv.mu.Unlock()
+	entry, ok := kv.payload.ClaimsV3[protocolID]
+	if !ok {
+		return nex.TaskClaimV3{}, false
+	}
+	cp := entry
+	cp.Signature = slices.Clone(entry.Signature)
+	return cp, true
 }
 
 func CloneIdentity(id nex.Identity) nex.Identity {

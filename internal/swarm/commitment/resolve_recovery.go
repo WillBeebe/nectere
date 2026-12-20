@@ -11,104 +11,98 @@ import (
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
-// RecoverResolveReceipt reconstructs exactly the existing signed terminal
-// sequence. Only a missing coordination finalization may be resumed, after the
-// entire terminal protocol prefix has been cryptographically verified. It never
-// signs or appends a protocol command, including a partially completed sequence.
-func RecoverResolveReceipt(protocols *nex.ProtocolStore, coordination *nex.CoordinationStore, artifacts interface{ GetByDigest(string) ([]byte, error) }, claims ClaimReader, in lifecycle.ResolveCommit, observe func(nex.TaskHandoff, string, string)) (lifecycle.ResolveReceipt, error) {
+// RecoverResolveReceipt reconstructs exactly the existing signed V3 terminal
+// binding. Only a missing coordination finalization may be resumed after the
+// terminal V3 evidence bundle is cryptographically verified offline.
+func RecoverResolveReceipt(protocols *nex.ProtocolV3Store, coordination *nex.CoordinationStore, artifacts interface{ GetByDigest(string) ([]byte, error) }, claims ClaimReader, in lifecycle.ResolveCommit, observe func(nex.TaskHandoffV3, string, string)) (lifecycle.ResolveReceipt, error) {
 	if protocols == nil || coordination == nil || artifacts == nil || claims == nil {
 		return lifecycle.ResolveReceipt{}, fmt.Errorf("settlement recovery requires receipt stores")
 	}
 	if _, _, ok := claims.Claim(in.ProtocolID); !ok {
 		return lifecycle.ResolveReceipt{}, fmt.Errorf("settlement recovery requires original signed claim")
 	}
-	bundle, err := protocols.Export(in.ProtocolID)
+	bundle, err := protocols.ExportBundle(in.ProtocolID)
 	if err != nil {
+		return lifecycle.ResolveReceipt{}, fmt.Errorf("settlement recovery V3 bundle unavailable: %w", err)
+	}
+	if _, err := nex.VerifyProtocolV3EvidenceBundle(bundle, nex.ProtocolV3EvidencePins{
+		ExpectedProtocolID: in.ProtocolID,
+		ExpectedAuthority:  bundle.Authority.ID(),
+	}); err != nil {
 		return lifecycle.ResolveReceipt{}, err
 	}
-	if bundle.Spec.Generation != in.Expected.Generation {
+	if bundle.Terminal.Generation != in.Expected.Generation {
 		return lifecycle.ResolveReceipt{}, fmt.Errorf("settlement recovery generation mismatch")
 	}
-	index := -1
-	for i, event := range bundle.Events {
-		if event.ReceiptHash == in.Expected.ProtocolHead {
-			index = i + 1
-			break
+	if in.Outcome == "incomplete" || in.CloseIncomplete {
+		wantReasonHash := nex.Hash(resolveNonEmpty(in.Reason, "closed incomplete at deadline"))
+		if bundle.Terminal.Outcome != nex.TaskIncomplete || bundle.Terminal.ReasonHash != wantReasonHash {
+			return lifecycle.ResolveReceipt{}, fmt.Errorf("settlement recovery incomplete binding mismatch")
+		}
+	} else {
+		wantOutcome := nex.TaskAccepted
+		wantDisp := resolveNonEmpty(in.Disposition, nex.DispositionContinue)
+		if in.Outcome != "accept" {
+			wantOutcome = nex.TaskRejected
+			wantDisp = resolveNonEmpty(in.Disposition, nex.DispositionRetry)
+		}
+		wantReasonHash := nex.Hash(resolveNonEmpty(in.Reason, "coordinator resolution"))
+		if bundle.Terminal.Outcome != wantOutcome ||
+			bundle.Terminal.ResolutionOutcome != in.Outcome ||
+			bundle.Terminal.Disposition != wantDisp ||
+			bundle.Terminal.ReasonHash != wantReasonHash {
+			return lifecycle.ResolveReceipt{}, fmt.Errorf("settlement recovery terminal binding mismatch")
 		}
 	}
-	if index < 0 {
-		return lifecycle.ResolveReceipt{}, fmt.Errorf("settlement recovery precondition head missing")
+	replay := &resolveReplayV3{bundle: bundle}
+	coord := resolveReplayCoordV3{store: coordination, replay: replay}
+	receipt := lifecycle.ResolveReceipt{
+		FinalHead:      mustTerminalDigest(bundle.Terminal),
+		FinalizeHeight: bundle.Terminal.FinalizedAtHeight,
 	}
-	view, err := nex.VerifyProtocolBundle(nex.ProtocolBundle{Spec: bundle.Spec, Events: bundle.Events[:index]}, in.ProtocolID, in.Expected.ProtocolHead)
+	if bundle.Terminal.Outcome == nex.TaskIncomplete {
+		receipt.IncompleteObligations = resolveMissingReviewers(bundle.Spec, bundle.Transcript)
+	}
+	res, err := coord.Finalize(in.Lease, receipt.FinalHead, receipt.FinalizeHeight)
 	if err != nil {
-		return lifecycle.ResolveReceipt{}, err
+		return lifecycle.ResolveReceipt{}, fmt.Errorf("nexum CoordinationStore.Finalize(%q): %w", in.TaskName, err)
 	}
-	replay := &resolveReplay{bundle: bundle, index: index, view: view}
-	adapter := ResolveAdapter{Observe: observe, Protocols: replay, Coordination: resolveResultReader{store: coordination, replay: replay}, Artifacts: resolveArtifactReader{artifacts}, Claims: claims,
-		Coordinator: resolveReplayBuilder{}, Worker: resolveReplayBuilder{}, Resolver: resolveReplayBuilder{}}
-	return adapter.CommitResolve(in)
-}
-
-// ResolveAdapter supplies the canonical command construction. This capability
-// deliberately has no private key and emits no signature; resolveReplay only
-// accepts commands already present with a valid stored signature.
-type resolveReplayBuilder struct{}
-
-func (resolveReplayBuilder) SignDomain(domain string, _ any) ([]byte, error) {
-	if domain != "protocol" {
-		return nil, fmt.Errorf("unexpected replay domain")
-	}
-	return nil, nil
-}
-
-type resolveReplay struct {
-	bundle   nex.ProtocolBundle
-	index    int
-	view     nex.ProtocolView
-	terminal bool
-}
-
-func (r *resolveReplay) View(id string) (nex.ProtocolView, error) {
-	if id != r.view.ID {
-		return nex.ProtocolView{}, fmt.Errorf("replay protocol mismatch")
-	}
-	return r.view, nil
-}
-func (r *resolveReplay) Transact(id string, height uint64, steps ...nex.ProtocolStep) (nex.ProtocolView, error) {
-	for _, step := range steps {
-		if r.index >= len(r.bundle.Events) {
-			return nex.ProtocolView{}, fmt.Errorf("settlement terminal sequence is incomplete; signed retry disabled")
+	if v3Claims, ok := claims.(ClaimV3ProofReader); ok {
+		if claimV3, found := v3Claims.ClaimV3(in.ProtocolID); found {
+			handoff, err := coord.ExportHandoffV3(claimV3, receipt.FinalHead, nex.TrustedSoDContextV3{})
+			if err != nil {
+				return lifecycle.ResolveReceipt{}, fmt.Errorf("nexum ExportHandoffV3(%q): %w", in.TaskName, err)
+			}
+			if handoff.Task.ID() != in.TaskID || nex.Hash(handoff.Result) != nex.Hash(res) {
+				return lifecycle.ResolveReceipt{}, fmt.Errorf("nexum ExportHandoffV3(%q) pin mismatch", in.TaskName)
+			}
+			if observe != nil {
+				observe(handoff, in.TaskID, nex.Hash(res))
+			}
 		}
-		cmd, _, apply, err := step(r.view)
-		if err != nil {
-			return nex.ProtocolView{}, err
-		}
-		event := r.bundle.Events[r.index]
-		if !apply || id != r.view.ID || height != cmd.Height || nex.Hash(cmd) != nex.Hash(event.Command) {
-			return nex.ProtocolView{}, fmt.Errorf("settlement recovery signed command binding mismatch")
-		}
-		r.index++
-		view, err := nex.VerifyProtocolBundle(nex.ProtocolBundle{Spec: r.bundle.Spec, Events: r.bundle.Events[:r.index]}, id, event.ReceiptHash)
-		if err != nil {
-			return nex.ProtocolView{}, err
-		}
-		r.view = view
 	}
-	r.terminal = r.view.Phase == "complete" || r.view.Phase == "incomplete"
-	if !r.terminal {
-		return nex.ProtocolView{}, fmt.Errorf("settlement recovery protocol is not terminal")
-	}
-	return r.view, nil
+	_ = resolveArtifactReader{artifacts}
+	receipt.Result = res
+	return receipt, nil
 }
 
-type resolveResultReader struct {
+func mustTerminalDigest(b nex.TaskTerminalBindingV3) string {
+	d, _ := b.Digest()
+	return d
+}
+
+type resolveReplayV3 struct {
+	bundle nex.ProtocolV3EvidenceBundle
+}
+
+type resolveReplayCoordV3 struct {
 	store  *nex.CoordinationStore
-	replay *resolveReplay
+	replay *resolveReplayV3
 }
 
-func (r resolveResultReader) Finalize(lease nex.TaskLease, head string, height uint64) (nex.TaskResult, error) {
-	if !r.replay.terminal || r.replay.view.Head != head || r.replay.view.Height > height {
-		return nex.TaskResult{}, fmt.Errorf("settlement finalization requires verified terminal transcript")
+func (r resolveReplayCoordV3) Finalize(lease nex.TaskLease, head string, height uint64) (nex.TaskResult, error) {
+	if mustTerminalDigest(r.replay.bundle.Terminal) != head || r.replay.bundle.Terminal.FinalizedAtHeight > height {
+		return nex.TaskResult{}, fmt.Errorf("settlement finalization requires verified V3 terminal binding")
 	}
 	result, err := r.store.Result(lease.GoalID, lease.TaskID, lease.ProtocolID)
 	if errors.Is(err, nex.ErrNotFound) {
@@ -122,8 +116,9 @@ func (r resolveResultReader) Finalize(lease nex.TaskLease, head string, height u
 	}
 	return result, nil
 }
-func (r resolveResultReader) ExportHandoffRaw(claim nex.ClaimRequest, sig []byte) (nex.TaskHandoff, error) {
-	return r.store.ExportHandoffRaw(claim, sig)
+
+func (r resolveReplayCoordV3) ExportHandoffV3(claim nex.TaskClaimV3, expectedHead string, sodCtx nex.TrustedSoDContextV3) (nex.TaskHandoffV3, error) {
+	return r.store.ExportHandoffV3(claim, expectedHead, sodCtx)
 }
 
 type resolveArtifactReader struct {

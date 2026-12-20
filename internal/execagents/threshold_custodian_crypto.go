@@ -26,7 +26,7 @@ func computeOfflineThresholdPartial(
 	if secret == nil || secret.wiped || secret.shareInt == nil || secret.pkView == nil {
 		return nex.TwoPhaseThresholdPartialDecryption{}, errors.New("threshold share unavailable or already wiped")
 	}
-	pk := secret.pkView.spec.ThresholdPublicKey
+	pk := secret.pkView.params
 	n := new(big.Int).SetBytes(pk.N)
 	n2 := new(big.Int).Mul(n, n)
 	n2Len := len(n2.Bytes())

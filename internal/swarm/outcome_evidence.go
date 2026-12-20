@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/WillBeebe/nectere/internal/swarm/commitment"
 	"github.com/WillBeebe/nectere/internal/swarm/views/progress"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -30,35 +31,84 @@ func failedOutcomeHandoff(swarmID, taskID, resultHash string) {
 	outcomeEvidenceIndex.Put(outcomeHandoffKey(swarmID, taskID, resultHash), outcomeHandoff{}, 256)
 }
 
-// Called only after Nexum verified the full handoff against the independently
+// Called only after Nexum verified the full V3 handoff against the independently
 // pinned task and result. Keep hashes, never proof bytes or report bodies.
-func indexOutcomeHandoff(swarmID string, h nex.TaskHandoff, resultHash string, artifactsChecked bool) {
+func indexOutcomeHandoff(swarmID string, h nex.TaskHandoffV3, resultHash string, artifactsChecked bool) {
 	if h.Result.Outcome != nex.TaskAccepted || h.Result.Lease.TaskID == "" || resultHash == "" {
 		return
 	}
-	var entry outcomeHandoff
-	var reviews []outcomeReview
-	resolved := false
-	for _, ev := range h.Protocol.Events {
-		cmd := ev.Command
-		switch {
-		case cmd.Report != nil:
-			entry.Report = nex.Hash(*cmd.Report)
-			entry.Summary = cmd.Report.ReasonHash
-		case cmd.Review != nil:
-			if cmd.Review.ReportHash != entry.Report {
-				return
+	if h.Terminal.Outcome != nex.TaskAccepted || h.Terminal.ResolutionOutcome != "accept" {
+		return
+	}
+	if h.Transcript.ProtocolID == "" || h.Transcript.ProtocolID != h.Spec.ProtocolID {
+		return
+	}
+	stageID := h.Terminal.SelectedStageID
+	var stageExec *nex.StageExecution
+	for i := range h.Transcript.Stages {
+		if stageID == "" || h.Transcript.Stages[i].StageID == stageID {
+			if h.Transcript.Stages[i].Report != nil {
+				stageExec = &h.Transcript.Stages[i]
+				stageID = stageExec.StageID
+				break
 			}
-			reviews = append(reviews, outcomeReview{cmd.Actor, cmd.Review.AssessmentHash, ev.ReceiptHash, cmd.Review.Dissent})
-		case cmd.Resolution != nil:
-			resolved = cmd.Resolution.Outcome == "accept" && cmd.Resolution.ReportHash == entry.Report
 		}
 	}
-	if !resolved || entry.Report == "" {
+	if stageExec == nil || stageExec.Report == nil {
+		return
+	}
+	if h.Terminal.SelectedReportDigest != "" && h.Terminal.SelectedReportDigest != stageExec.Report.Digest {
+		return
+	}
+	summary := stageExec.Report.Summary
+	if strings.TrimSpace(summary) == "" {
+		summary = h.Spec.Purpose
+	}
+	entry := outcomeHandoff{
+		Report:           nex.Hash(*stageExec.Report),
+		Summary:          nex.Hash(summary),
+		ArtifactsChecked: artifactsChecked,
+	}
+	pol := h.Spec.ReviewPolicy
+	for _, stSpec := range h.Spec.Stages {
+		if stSpec.ID == stageID {
+			if stSpec.ReviewPolicy != nil {
+				pol = *stSpec.ReviewPolicy
+			}
+			break
+		}
+	}
+	var reviews []outcomeReview
+	if len(stageExec.Reviews) > 0 {
+		finalStatus, err := commitment.EvaluateStageStatus(h.Spec, *stageExec)
+		if err != nil || (stageExec.Status != "" && stageExec.Status != finalStatus) {
+			return
+		}
+		for i, rev := range stageExec.Reviews {
+			_, receiptHash, err := reconstructStageReviewPrefix(h.Spec, h.Transcript.ProtocolID, *stageExec, i+1)
+			if err != nil {
+				return
+			}
+			assessment := rev.AssessmentDigest
+			if assessment == "" {
+				if isHex64(rev.Assessment) {
+					assessment = rev.Assessment
+				} else {
+					assessment = nex.Hash(rev.Assessment)
+				}
+			}
+			reviews = append(reviews, outcomeReview{
+				Actor:      rev.ReviewerID,
+				Assessment: assessment,
+				Receipt:    receiptHash,
+				Dissent:    !rev.Approve || rev.Severity.IsBlocking(pol),
+			})
+		}
+	}
+	if entry.Report == "" {
 		return
 	}
 	entry.Reviews = nex.Hash(reviews)
-	entry.ArtifactsChecked = artifactsChecked
 	key := outcomeHandoffKey(swarmID, h.Result.Lease.TaskID, resultHash)
 	outcomeEvidenceIndex.Put(key, entry, 512)
 }

@@ -71,9 +71,9 @@ var (
 type NexumStores struct {
 	Goals        *nex.GoalStore
 	ShardedGoals *nex.ShardedGoalStore
-	Protocols    *nex.ProtocolStore
+	Protocols    *nex.ProtocolV3Store
 	Coordination *nex.CoordinationStore
-	Accords      *nex.AccordStore
+	Accords      *nex.AccordV3Store
 	shardedLease *SwarmDBLease
 }
 
@@ -339,9 +339,9 @@ func openStoreStep[T any](errp *error, stage string, fn func() (*T, error)) *T {
 func (o nexumStoreOpener) open(useSharded bool, shardTarget string, shardCfg nex.ShardedGoalStoreConfig) (*NexumStores, error) {
 	var (
 		goals        *nex.GoalStore
-		protocols    *nex.ProtocolStore
+		protocols    *nex.ProtocolV3Store
 		coord        *nex.CoordinationStore
-		accords      *nex.AccordStore
+		accords      *nex.AccordV3Store
 		shardedGoals *nex.ShardedGoalStore
 		err          error
 	)
@@ -349,14 +349,14 @@ func (o nexumStoreOpener) open(useSharded bool, shardTarget string, shardCfg nex
 		goals = openStoreStep(&err, "goal", func() (*nex.GoalStore, error) {
 			return nex.OpenSQLGoalStoreWithReadDB(o.ctx, o.write, o.read, o.dialect, o.cleanID+":goals", o.key)
 		})
-		protocols = openStoreStep(&err, "protocol", func() (*nex.ProtocolStore, error) {
-			return nex.OpenSQLProtocolStoreWithReadDB(o.ctx, o.write, o.read, o.dialect, o.cleanID+":protocols", o.key)
+		protocols = openStoreStep(&err, "protocol", func() (*nex.ProtocolV3Store, error) {
+			return nex.OpenSQLProtocolV3StoreWithReadDB(o.ctx, o.write, o.read, o.dialect, o.cleanID+":protocols", o.key)
 		})
 		coord = openStoreStep(&err, "coordination", func() (*nex.CoordinationStore, error) {
 			return nex.OpenSQLCoordinationStoreWithReadDB(o.ctx, o.write, o.read, o.dialect, o.cleanID+":coordination", o.key, goals, protocols)
 		})
-		accords = openStoreStep(&err, "accord", func() (*nex.AccordStore, error) {
-			return nex.OpenSQLAccordStoreWithReadDB(o.ctx, o.write, o.read, o.dialect, o.cleanID+":accords", o.key)
+		accords = openStoreStep(&err, "accord", func() (*nex.AccordV3Store, error) {
+			return nex.OpenSQLAccordV3StoreWithReadDB(o.ctx, o.write, o.read, o.dialect, o.cleanID+":accords", o.key)
 		})
 		if useSharded {
 			shWrite, shRead := o.write, o.read
@@ -369,13 +369,15 @@ func (o nexumStoreOpener) open(useSharded bool, shardTarget string, shardCfg nex
 		}
 	} else {
 		goals = openStoreStep(&err, "goal", func() (*nex.GoalStore, error) { return nex.OpenGoalStore(filepath.Join(o.root, "goals"), o.key) })
-		protocols = openStoreStep(&err, "protocol", func() (*nex.ProtocolStore, error) {
-			return nex.OpenProtocolStore(filepath.Join(o.root, "protocols"), o.key)
+		protocols = openStoreStep(&err, "protocol", func() (*nex.ProtocolV3Store, error) {
+			return nex.OpenProtocolV3Store(filepath.Join(o.root, "protocols"), o.key)
 		})
 		coord = openStoreStep(&err, "coordination", func() (*nex.CoordinationStore, error) {
 			return nex.OpenCoordinationStore(filepath.Join(o.root, "coordination"), o.key, goals, protocols)
 		})
-		accords = openStoreStep(&err, "accord", func() (*nex.AccordStore, error) { return nex.OpenAccordStore(filepath.Join(o.root, "accords"), o.key) })
+		accords = openStoreStep(&err, "accord", func() (*nex.AccordV3Store, error) {
+			return nex.OpenAccordV3Store(filepath.Join(o.root, "accords"), o.key)
+		})
 		if useSharded {
 			shardedGoals = openStoreStep(&err, "sharded goal", func() (*nex.ShardedGoalStore, error) {
 				return nex.OpenLocalShardedGoalStore(shardTarget, o.key, shardCfg)

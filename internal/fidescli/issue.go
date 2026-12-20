@@ -72,7 +72,7 @@ func propose(pins fides.Pins, r fides.Receipts, key nex.Identity) (fides.Identit
 		return fides.IdentityBinding{}, err
 	}
 	h := r.Handoffs[0]
-	for _, pub := range h.Protocol.Spec.Participants {
+	for _, pub := range h.Spec.Participants {
 		if pub.ID() == pins.SubjectID {
 			return fides.ProposeBinding(key, pub, h.Task.GoalID)
 		}

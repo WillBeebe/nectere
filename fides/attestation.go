@@ -89,7 +89,7 @@ func verifyAttestation(s Standing, pin AttestationPin, a CompletenessAttestation
 		if excluded(h.Task.Authority) {
 			return fail
 		}
-		for _, p := range h.Protocol.Spec.Participants {
+		for _, p := range h.Spec.Participants {
 			if excluded(p) {
 				return fail
 			}

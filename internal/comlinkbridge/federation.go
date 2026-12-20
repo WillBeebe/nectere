@@ -1232,7 +1232,7 @@ type WorkReportRequest struct {
 	UsageDetail      *lsclient.TokenUsage
 	Capacity         *HostCapacity
 	CodeSync         *PreparedCodeSync
-	WorkReport       *nex.WorkReport
+	WorkReport       *StageWorkReport
 	SignedWorkReport *SignedWorkReportManifest
 }
 

@@ -83,15 +83,12 @@ func TestSwarm_PaillierSealedAccordAcrossRestartAndVeto(t *testing.T) {
 	})
 	f.complete("safety_check", "bench", vH.ConversationID, "Canary safe; full rollout needs soak.")
 
-	// In -short mode, exercise the same multi-choice voting, evidence-backed veto,
-	// Manager restart, gate-dependent task unlock, and offline proof verification
-	// publicly (sealed Paillier restart/recovery stays covered in -short by
-	// TestV3Accord_SealedPaillierRestartRecoveryAndProofs). Full 3072-bit sealed
-	// Paillier runs here in the required non-short live-crypto CI lane.
-	privacy := nex.BallotPrivacySealedPaillier
-	if testing.Short() {
-		privacy = nex.BallotPrivacyPublic
-	}
+	// Exercise multi-choice voting, evidence-backed blocking veto, Manager restart,
+	// gate-dependent task unlock, and offline proof verification on BallotPrivacyPublic
+	// (which supports blocking vetoes across restart), and additionally run a live
+	// 3072-bit TwoPhaseSealed accord with NXOR01 dissent ballots in non-short mode
+	// (sealed restart recovery stays covered by TestV3Accord_TwoPhaseSealedLifecycleAndGuards).
+	privacy := nex.BallotPrivacyPublic
 
 	autoFalse := false
 	ac := f.openAccord("rollout_gate", "Choose safe rollout strategy without anchoring bias", []string{"google-rev", "opus-rev"}, []AccordOptionSpec{
@@ -116,10 +113,7 @@ func TestSwarm_PaillierSealedAccordAcrossRestartAndVeto(t *testing.T) {
 	noErr(t, err, "ReadBoard rollout_gate")
 	var sawBallotEntry bool
 	for _, e := range entries {
-		if privacy == nex.BallotPrivacySealedPaillier && e.Action == "accord_ballot_sealed" {
-			sawBallotEntry = true
-			wantTrue(t, !strings.Contains(e.Text, "canary"), "leaked ballot option: %s", e.Text)
-		} else if privacy == nex.BallotPrivacyPublic && e.Action == "accord_vote" {
+		if e.Action == "accord_vote" {
 			sawBallotEntry = true
 		}
 	}
@@ -128,9 +122,8 @@ func TestSwarm_PaillierSealedAccordAcrossRestartAndVeto(t *testing.T) {
 
 	f2 := f.bind(h.reopen())
 	resolved := f2.resolveAccord("rollout_gate", "Tally after restart")
-	wantSealedProofOK := privacy == nex.BallotPrivacySealedPaillier
 	wantTrue(t, resolved.Phase == nex.AccordPhaseDecided && resolved.Outcome != nil &&
-		resolved.Outcome.WinningOptionID == "canary" && resolved.SealedProofOK == wantSealedProofOK, "resolved=%+v", resolved)
+		resolved.Outcome.WinningOptionID == "canary" && !resolved.SealedProofOK, "resolved=%+v", resolved)
 	var sawVetoEffective bool
 	for _, tl := range resolved.Outcome.Tallies {
 		if tl.OptionID == "full_rollout" && tl.VetoEffective {
@@ -151,6 +144,39 @@ func TestSwarm_PaillierSealedAccordAcrossRestartAndVeto(t *testing.T) {
 
 	proofs := f2.verifyProofs(false)
 	wantTrue(t, proofs.AllVerified && proofs.GoalPlanVerified && proofs.TotalChecked == 3, "proofs=%+v", proofs)
+
+	if !testing.Short() {
+		sealedAc := f2.openAccord("rollout_sealed_gate", "Choose safe rollout via 3072-bit two_phase_sealed ballots", []string{"google-rev", "opus-rev"}, []AccordOptionSpec{
+			{ID: "full_rollout", Title: "100% Rollout", RequireEvidenceTasks: []string{"safety_check"}, RequireAccepted: true, RequireNoWitnessDissent: true},
+			{ID: "canary", Title: "5% Canary Rollout", RequireEvidenceTasks: []string{"safety_check"}, RequireAccepted: true},
+		}, func(r *OpenAccordRequest) {
+			r.Privacy = nex.BallotPrivacyTwoPhaseSealed
+			r.AutoResolve = &autoFalse
+			r.EvidenceTasks = []string{"safety_check"}
+			r.Quorum = 2
+			r.MinApprovalW = 2
+		})
+		wantEq(t, sealedAc.Privacy, nex.BallotPrivacyTwoPhaseSealed, "sealed accord privacy")
+		f2.vote(vH.ConversationID, "rollout_sealed_gate", "", "", "Dissent full_rollout and approve canary", func(r *CastBallotRequest) {
+			r.Choices = map[string]nex.BallotPosition{"canary": nex.BallotApprove, "full_rollout": nex.BallotDissent}
+		})
+		sealedEntries, _, err := f2.mgr.ReadBoard(f.id, "", 0, "", "", "rollout_sealed_gate", 50)
+		noErr(t, err, "ReadBoard rollout_sealed_gate")
+		var sawSealedEntry bool
+		for _, e := range sealedEntries {
+			if e.Action == "accord_ballot_sealed" {
+				sawSealedEntry = true
+				wantTrue(t, !strings.Contains(e.Text, "canary"), "leaked sealed ballot option: %s", e.Text)
+			}
+		}
+		wantTrue(t, sawSealedEntry, "expected accord_ballot_sealed board entry")
+		f2.vote(vO.ConversationID, "rollout_sealed_gate", "canary", nex.BallotApprove, "Confirm canary")
+		sealedResolved := f2.resolveAccord("rollout_sealed_gate", "Tally two_phase_sealed accord")
+		wantTrue(t, sealedResolved.Phase == nex.AccordPhaseDecided && sealedResolved.Outcome != nil &&
+			sealedResolved.Outcome.WinningOptionID == "canary" && sealedResolved.SealedProofOK, "sealedResolved=%+v", sealedResolved)
+		sealedProofs := f2.verifyProofs(false)
+		wantTrue(t, sealedProofs.AllVerified && sealedProofs.GoalPlanVerified && sealedProofs.TotalChecked == 5, "sealedProofs=%+v", sealedProofs)
+	}
 }
 
 func TestSwarm_WatchdogZeroHITLAndIncompleteCloseout(t *testing.T) {

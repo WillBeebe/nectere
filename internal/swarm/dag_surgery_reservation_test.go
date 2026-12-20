@@ -53,7 +53,7 @@ func TestDAGSurgeryRejectsPausedCommitments(t *testing.T) {
 			f := h.initSwarm("coord-"+phase, "operation fence", "preserve committed authority", func(r *InitSwarmRequest) {
 				r.AutoDispatch = dagBoolPtr(false)
 				r.AutoSettle = false
-				r.ProtocolVersion = ProtocolVersionV2
+				r.ProtocolVersion = ProtocolVersionV3
 				r.DefaultWitnessCount = 1
 			})
 			worker := f.spawn("worker", RoleWorker, "flash-lite", parked)
@@ -200,8 +200,12 @@ func TestDAGSurgeryRejectsPausedCommitments(t *testing.T) {
 			}
 			protocol, err := stores.Protocols.View(done.task.ProtocolID)
 			noErr(t, err, "read committed protocol")
-			if protocol.Head != done.task.ProtocolHead {
-				t.Fatal("projection and commitment heads diverged")
+			wantHead := protocol.TranscriptDigest
+			if phase == "claim" {
+				wantHead = protocol.SpecDigest
+			}
+			if wantHead != done.task.ProtocolHead {
+				t.Fatalf("projection and commitment heads diverged: got %s want %s", done.task.ProtocolHead, wantHead)
 			}
 			want := map[string]string{"claim": TaskStatusActive, "report": TaskStatusReported, "review": TaskStatusReviewed}[phase]
 			if done.task.Status != want {

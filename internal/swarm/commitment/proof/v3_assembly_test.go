@@ -44,18 +44,17 @@ func TestSnapshotHasV3Artifacts(t *testing.T) {
 	if SnapshotHasV3Artifacts(nil) {
 		t.Fatal("nil snapshot must not report v3 artifacts")
 	}
-	v2 := &model.SwarmSnapshot{
-		ProtocolVersion: model.ProtocolVersionV2,
-		ConsensusMode:   model.ConsensusModeSingle,
+	base := &model.SwarmSnapshot{
+		ConsensusMode: model.ConsensusModeSingle,
 		Tasks: map[string]*model.TaskRecord{
-			"t1": {Name: "t1", ProtocolVersion: model.ProtocolVersionV2},
+			"t1": {Name: "t1"},
 		},
 		Accords: map[string]*model.AccordRecord{
 			"g1": {GateID: "g1", Privacy: nex.BallotPrivacyPublic},
 		},
 	}
-	if SnapshotHasV3Artifacts(v2) {
-		t.Fatal("plain v2 snapshot must not report v3 artifacts")
+	if SnapshotHasV3Artifacts(base) {
+		t.Fatal("baseline single-consensus snapshot without v3 fields must not report v3 artifacts")
 	}
 
 	checks := []struct {
@@ -155,9 +154,14 @@ func TestAssembleV3WitnessReviewSpecPlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	id4, err := nex.NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
 	pub1, _ := id1.Public()
 	pub2, _ := id2.Public()
 	pub3, _ := id3.Public()
+	pub4, _ := id4.Public()
 
 	plan := AssembleV3WitnessReviewSpecPlan(V3WitnessReviewSpecInput{
 		WitnessPub:    pub1,
@@ -172,6 +176,9 @@ func TestAssembleV3WitnessReviewSpecPlan(t *testing.T) {
 	})
 	if len(plan.Participants) != 3 {
 		t.Fatalf("expected 3 deduplicated participants, got %d", len(plan.Participants))
+	}
+	if len(plan.Deciders) != 1 || plan.Deciders[0] != pub3.ID() {
+		t.Fatalf("expected CoordPub decider fallback %q when DeciderPub omitted, got %v", pub3.ID(), plan.Deciders)
 	}
 	if len(plan.WitnessIDs) != 1 || plan.WitnessIDs[0] != pub1.ID() {
 		t.Fatalf("unexpected witness IDs: %v", plan.WitnessIDs)
@@ -200,6 +207,43 @@ func TestAssembleV3WitnessReviewSpecPlan(t *testing.T) {
 	}
 	if len(blockingPlan.WitnessIDs) != 1 || blockingPlan.WitnessIDs[0] != pub1.ID() {
 		t.Fatalf("expected caller witness appended when ReqWitnesses empty, got %v", blockingPlan.WitnessIDs)
+	}
+
+	childPlan := AssembleV3WitnessReviewSpecPlan(V3WitnessReviewSpecInput{
+		WitnessPub:   pub1,
+		WorkerPub:    pub2,
+		WorkerPubID:  pub2.ID(),
+		CoordPub:     pub3,
+		DeciderPub:   pub4,
+		WitnessPubs:  map[string]nex.Public{"v1": pub1},
+		ReqWitnesses: []string{"v1"},
+	})
+	if len(childPlan.Deciders) != 1 || childPlan.Deciders[0] != pub4.ID() {
+		t.Fatalf("expected explicit DeciderPub %q in Deciders instead of CoordPub %q, got %v", pub4.ID(), pub3.ID(), childPlan.Deciders)
+	}
+	if len(childPlan.Participants) != 4 {
+		t.Fatalf("expected 4 deduplicated participants including DeciderPub, got %d", len(childPlan.Participants))
+	}
+	hasDeciderPart := false
+	for _, part := range childPlan.Participants {
+		if part.ID() == pub4.ID() {
+			hasDeciderPart = true
+			break
+		}
+	}
+	if !hasDeciderPart {
+		t.Fatalf("expected DeciderPub %q in Participants %+v", pub4.ID(), childPlan.Participants)
+	}
+
+	sameDeciderPlan := AssembleV3WitnessReviewSpecPlan(V3WitnessReviewSpecInput{
+		WitnessPub:  pub1,
+		WorkerPub:   pub2,
+		WorkerPubID: pub2.ID(),
+		CoordPub:    pub3,
+		DeciderPub:  pub3,
+	})
+	if len(sameDeciderPlan.Deciders) != 1 || sameDeciderPlan.Deciders[0] != pub3.ID() || len(sameDeciderPlan.Participants) != 3 {
+		t.Fatalf("expected DeciderPub==CoordPub to deduplicate to 3 participants, got deciders=%v parts=%d", sameDeciderPlan.Deciders, len(sameDeciderPlan.Participants))
 	}
 }
 

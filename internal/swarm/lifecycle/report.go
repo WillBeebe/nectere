@@ -47,7 +47,11 @@ type ReportCommit struct {
 type ReportReceipt struct {
 	TaskName, ProtocolID, ProtocolHead string
 	Generation, Height                 uint64
-	Report                             nex.WorkReport
+	StageID                            string
+	Report                             nex.StageReport
+	Outcome                            nex.WorkOutcome
+	Manifest                           *nex.EvidenceManifest
+	Attestation                        *nex.ExecutionAttestation
 }
 
 type ReportStreamingMetadata struct {
@@ -127,11 +131,15 @@ func validateReport(current *model.TaskRecord, in ReportTransition) error {
 	// Streaming counts and child membership are separately verified by the
 	// facade before this transition; their artifact identities are still bound.
 	outputMatches := func(name string, ref nex.ArtifactRef) bool {
-		return in.Receipt.Report.Manifest != nil && slices.ContainsFunc(in.Receipt.Report.Manifest.Outputs, func(output nex.NamedArtifact) bool {
+		return in.Receipt.Manifest != nil && slices.ContainsFunc(in.Receipt.Manifest.Outputs, func(output nex.NamedArtifact) bool {
 			return output.Name == name && output.Ref == ref
 		})
 	}
-	if in.Receipt.Report.Stage != "report-"+current.Name || !outputMatches(in.Slot, in.PrimaryArtifact) {
+	wantStage := strings.TrimSpace(in.Receipt.StageID)
+	if wantStage == "" {
+		wantStage = "work"
+	}
+	if in.Receipt.Outcome == "" || in.Receipt.Report.StageID != wantStage || in.Receipt.Report.ProtocolID != in.Receipt.ProtocolID || !outputMatches(in.Slot, in.PrimaryArtifact) {
 		return fmt.Errorf("task %q report receipt does not match primary artifact", current.Name)
 	}
 	for name, ref := range in.ExtraArtifacts {
@@ -149,12 +157,12 @@ func projectReport(rec *model.TaskRecord, in ReportTransition) ReportResult {
 	rec.AttemptHeight = in.Height + 1
 	rec.ProtocolHead = in.Receipt.ProtocolHead
 	rec.ReportHash = nex.Hash(in.Receipt.Report)
-	rec.ReportOutcome = in.Receipt.Report.Outcome
+	rec.ReportOutcome = in.Receipt.Outcome
 	rec.ReportModelStable = in.ReportModelStable
 	rec.ReportSummary = in.Summary
 	rec.ReportAttestation = nil
-	if in.Receipt.Report.Attestation != nil {
-		att := *in.Receipt.Report.Attestation
+	if in.Receipt.Attestation != nil {
+		att := *in.Receipt.Attestation
 		rec.ReportAttestation = &att
 	}
 	rec.ReportedAt = &now

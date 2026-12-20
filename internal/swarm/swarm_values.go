@@ -12,7 +12,6 @@ import (
 	"github.com/WillBeebe/nectere/internal/schema"
 	"github.com/WillBeebe/nectere/internal/swarm/model"
 	"github.com/WillBeebe/nectere/internal/worktree"
-	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 func normalizePolicy(p string) string {
@@ -104,7 +103,7 @@ func cloneTask(t *TaskRecord) *TaskRecord {
 	return model.CloneTask(t)
 }
 
-func cloneAccordOutcome(o *nex.AccordOutcome) *nex.AccordOutcome {
+func cloneAccordOutcome(o *model.AccordOutcome) *model.AccordOutcome {
 	return model.CloneAccordOutcome(o)
 }
 

@@ -19,9 +19,15 @@ func TestApplyReportPreservesAttemptAndDetachesCommittedState(t *testing.T) {
 	}
 	current.Lease = &nex.TaskLease{Generation: 2, ProtocolID: "protocol"}
 	baseline := model.CloneTask(current)
-	report := nex.WorkReport{Outcome: nex.WorkCompleted, Stage: "report-task", Manifest: &nex.EvidenceManifest{Outputs: []nex.NamedArtifact{{Name: "output", Ref: nex.ArtifactRef{Digest: "primary"}}, {Name: "streaming_report", Ref: nex.ArtifactRef{Digest: "stream"}}}}, Attestation: &nex.ExecutionAttestation{ProviderFamily: "provider", MetadataHash: "server-hash"}}
+	report := nex.StageReport{ProtocolID: "protocol", StageID: "work", Digest: nex.Hash("payload"), Summary: "summary"}
+	att := &nex.ExecutionAttestation{ProviderFamily: "provider", MetadataHash: "server-hash"}
 	in := ReportTransition{
-		Expected: VersionOf(current), Height: 9, Receipt: ReportReceipt{TaskName: "task", ProtocolID: "protocol", Generation: 2, Height: 9, ProtocolHead: "report-head", Report: report},
+		Expected: VersionOf(current), Height: 9, Receipt: ReportReceipt{
+			TaskName: "task", ProtocolID: "protocol", Generation: 2, Height: 9, ProtocolHead: "report-head",
+			StageID: "work", Report: report, Outcome: nex.WorkCompleted,
+			Manifest:    &nex.EvidenceManifest{Outputs: []nex.NamedArtifact{{Name: "output", Ref: nex.ArtifactRef{Digest: "primary"}}, {Name: "streaming_report", Ref: nex.ArtifactRef{Digest: "stream"}}}},
+			Attestation: att,
+		},
 		Summary: "summary", Slot: "output", PrimaryArtifact: nex.ArtifactRef{Digest: "primary"}, ExtraArtifacts: map[string]nex.ArtifactRef{"streaming_report": {Digest: "stream"}},
 		ProtocolVersion: 3, CausalStageID: "task-g2", Streaming: &ReportStreamingMetadata{CheckpointCount: 4, RootDigest: "root"},
 		SpeculativeGroup: " group ", SpeculativeAttemptID: " attempt ", SpeculativeWinner: true,
@@ -46,14 +52,14 @@ func TestApplyReportPreservesAttemptAndDetachesCommittedState(t *testing.T) {
 	got.ChildRollupDigests[0] = "changed"
 	got.Artifacts["streaming_report"] = nex.ArtifactRef{Digest: "changed"}
 	got.RequiredWitnesses[0] = "changed"
-	if !reflect.DeepEqual(current, baseline) || report.Attestation.MetadataHash != "server-hash" || in.ChildSwarmIDs[0] != "child" || in.ChildRollupDigests[0] != "rollup" || in.ExtraArtifacts["streaming_report"].Digest != "stream" {
+	if !reflect.DeepEqual(current, baseline) || att.MetadataHash != "server-hash" || in.ChildSwarmIDs[0] != "child" || in.ChildRollupDigests[0] != "rollup" || in.ExtraArtifacts["streaming_report"].Digest != "stream" {
 		t.Fatal("report transition aliases mutable inputs")
 	}
 }
 
 func TestApplyReportRejectsStaleOrWrongProtocolReceipts(t *testing.T) {
 	current := &model.TaskRecord{Name: "task", Generation: 2, ProtocolID: "protocol", ProtocolHead: "old", Status: model.TaskStatusActive, Lease: &nex.TaskLease{Generation: 2, ProtocolID: "protocol"}}
-	in := ReportTransition{Expected: VersionOf(current), Receipt: ReportReceipt{TaskName: "task", ProtocolID: "protocol", Generation: 2, ProtocolHead: "new", Report: nex.WorkReport{Outcome: nex.WorkCompleted, Stage: "report-task", Manifest: &nex.EvidenceManifest{Outputs: []nex.NamedArtifact{{Name: "output", Ref: nex.ArtifactRef{Digest: "primary"}}}}}}, Slot: "output", PrimaryArtifact: nex.ArtifactRef{Digest: "primary"}, Now: time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)}
+	in := ReportTransition{Expected: VersionOf(current), Receipt: ReportReceipt{TaskName: "task", ProtocolID: "protocol", Generation: 2, ProtocolHead: "new", StageID: "work", Report: nex.StageReport{ProtocolID: "protocol", StageID: "work"}, Outcome: nex.WorkCompleted, Manifest: &nex.EvidenceManifest{Outputs: []nex.NamedArtifact{{Name: "output", Ref: nex.ArtifactRef{Digest: "primary"}}}}}, Slot: "output", PrimaryArtifact: nex.ArtifactRef{Digest: "primary"}, Now: time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)}
 	if _, err := ApplyReport(current, in); err != nil {
 		t.Fatalf("valid fixture rejected: %v", err)
 	}
@@ -69,7 +75,7 @@ func TestApplyReportRejectsStaleOrWrongProtocolReceipts(t *testing.T) {
 	for _, change := range []func(*ReportTransition){
 		func(r *ReportTransition) { r.Receipt.TaskName = "other" }, func(r *ReportTransition) { r.Receipt.Height++ }, func(r *ReportTransition) { r.PrimaryArtifact.Digest = "other" }, func(r *ReportTransition) {
 			r.ExtraArtifacts = map[string]nex.ArtifactRef{"unsigned": {Digest: "other"}}
-		}, func(r *ReportTransition) { r.Receipt.Generation++ }, func(r *ReportTransition) { r.Receipt.ProtocolID = "other" }, func(r *ReportTransition) { r.Receipt.ProtocolHead = "" }, func(r *ReportTransition) { r.Now = time.Time{} },
+		}, func(r *ReportTransition) { r.Receipt.Generation++ }, func(r *ReportTransition) { r.Receipt.ProtocolID = "other" }, func(r *ReportTransition) { r.Receipt.Report.ProtocolID = "" }, func(r *ReportTransition) { r.Receipt.Report.ProtocolID = "other" }, func(r *ReportTransition) { r.Receipt.Report.StageID = "wrong-stage" }, func(r *ReportTransition) { r.Receipt.Outcome = "" }, func(r *ReportTransition) { r.Receipt.ProtocolHead = "" }, func(r *ReportTransition) { r.Now = time.Time{} },
 	} {
 		bad := in
 		change(&bad)
@@ -81,7 +87,7 @@ func TestApplyReportRejectsStaleOrWrongProtocolReceipts(t *testing.T) {
 
 func TestApplyReportRetainsUnspecifiedOptionalMetadata(t *testing.T) {
 	current := &model.TaskRecord{Name: "task", Generation: 1, ProtocolID: "protocol", Status: model.TaskStatusActive, Lease: &nex.TaskLease{Generation: 1, ProtocolID: "protocol"}, ProtocolVersion: 3, CausalStageID: "prior", StreamingChunks: 2, StreamingRootDigest: "root", SpeculativeGroup: "group", SpeculativeAttemptID: "attempt", SpeculativeWinner: true, ChildSwarmIDs: []string{"child"}, DelegatedChildSwarmID: "child", ChildRollupDigests: []string{"rollup"}}
-	result, err := ApplyReport(current, ReportTransition{Expected: VersionOf(current), Receipt: ReportReceipt{TaskName: "task", ProtocolID: "protocol", Generation: 1, ProtocolHead: "new", Report: nex.WorkReport{Outcome: nex.WorkAttempted, Stage: "report-task", Manifest: &nex.EvidenceManifest{Outputs: []nex.NamedArtifact{{Name: "output", Ref: nex.ArtifactRef{Digest: "primary"}}}}}}, Slot: "output", PrimaryArtifact: nex.ArtifactRef{Digest: "primary"}, Now: time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)})
+	result, err := ApplyReport(current, ReportTransition{Expected: VersionOf(current), Receipt: ReportReceipt{TaskName: "task", ProtocolID: "protocol", Generation: 1, ProtocolHead: "new", StageID: "work", Report: nex.StageReport{ProtocolID: "protocol", StageID: "work"}, Outcome: nex.WorkAttempted, Manifest: &nex.EvidenceManifest{Outputs: []nex.NamedArtifact{{Name: "output", Ref: nex.ArtifactRef{Digest: "primary"}}}}}, Slot: "output", PrimaryArtifact: nex.ArtifactRef{Digest: "primary"}, Now: time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)})
 	if err != nil {
 		t.Fatal(err)
 	}

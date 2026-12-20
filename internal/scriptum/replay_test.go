@@ -207,15 +207,15 @@ func TestMaterializeRequiresMatchingHandoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var other nex.TaskHandoff
+	var other nex.TaskHandoffV3
 	if err := json.Unmarshal(raw, &other); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := nex.VerifyTaskHandoff(other, other.Task.ID(), nex.Hash(other.Result)); err != nil {
+	if _, _, err := nex.VerifyTaskHandoffV3(other, nex.TaskHandoffV3Pins{ExpectedTaskID: other.Task.ID(), ExpectedResultHash: nex.Hash(other.Result)}); err != nil {
 		t.Fatal(err)
 	}
-	for _, h := range []nex.TaskHandoff{{}, other} {
-		if _, err := r.Prepare(view.Revision, sub, h, nex.Hash(h.Result)); !errors.Is(err, nex.ErrTaskHandoff) {
+	for _, h := range []nex.TaskHandoffV3{{}, other} {
+		if _, err := r.Prepare(view.Revision, sub, h, nex.Hash(h.Result)); !errors.Is(err, nex.ErrTaskHandoffV3) {
 			t.Fatalf("expected handoff rejection, got %v", err)
 		}
 		if got, err := ReadBase(root, view.Path); err != nil || got != replayBase || r.landed {

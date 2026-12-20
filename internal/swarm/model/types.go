@@ -79,7 +79,6 @@ const (
 	PathLeaseModeDowngradeToReadOnReport        = "downgrade_to_read_on_report"
 	PathLeaseModeHoldThroughReview              = "hold_through_review"
 	PathLeaseModeReleaseOnReport                = "release_on_report"
-	ProtocolVersionV2                           = nex.ProtocolVersionV2
 	ProtocolVersionV3                           = nex.ProtocolVersionV3
 	ConsensusModeSingle                         = "single"
 	ConsensusModeMajority                       = string(nex.QuorumMajority)
@@ -501,6 +500,52 @@ type ReleasedRationale struct {
 	Verified      bool   `json:"verified"`
 }
 
+type ResourceUse struct {
+	Resource string `json:"resource,omitempty"`
+	Used     uint64 `json:"used"`
+}
+
+type CustodyProviderIdentity struct {
+	ID       string `json:"id"`
+	Revision string `json:"revision"`
+	Profile  string `json:"profile"`
+}
+
+type CustodyGatePin struct {
+	RuntimeMode    string                  `json:"runtime_mode"`
+	CustodyABI     string                  `json:"custody_abi"`
+	CustodyProfile string                  `json:"custody_profile"`
+	SourceSHA256   string                  `json:"source_sha256"`
+	Privacy        nex.BallotPrivacy       `json:"privacy"`
+	LocalCustody   bool                    `json:"local_custody"`
+	Provider       CustodyProviderIdentity `json:"provider,omitempty"`
+}
+
+type AccordOutcome struct {
+	Phase                 nex.AccordPhase            `json:"phase"`
+	WinningOptionID       string                     `json:"winning_option_id,omitempty"`
+	WinningBinding        *nex.OptionBinding         `json:"winning_binding,omitempty"`
+	WinningCommitment     string                     `json:"winning_commitment,omitempty"`
+	ParticipatingCount    uint64                     `json:"participating_count"`
+	ParticipatingWeight   uint64                     `json:"participating_weight"`
+	Tallies               []nex.OptionTally          `json:"tallies,omitempty"`
+	WinningOptionDissents []nex.RecordedVote         `json:"winning_option_dissents,omitempty"`
+	WinningOptionVetoes   []nex.RecordedVeto         `json:"winning_option_vetoes,omitempty"`
+	EvidenceSummary       []nex.VerifiedEvidenceFact `json:"evidence_summary,omitempty"`
+	DeadlockReason        nex.DeadlockReason         `json:"deadlock_reason,omitempty"`
+	TiedOptionIDs         []string                   `json:"tied_option_ids,omitempty"`
+	ResolvedAtHeight      uint64                     `json:"resolved_at_height,omitempty"`
+	OutcomeHash           string                     `json:"outcome_hash,omitempty"`
+	Head                  string                     `json:"head,omitempty"`
+}
+
+func (o *AccordOutcome) Hash() string {
+	if o == nil {
+		return ""
+	}
+	return nex.Hash(o)
+}
+
 type AccordRecord struct {
 	// Pointer-containing fields first (strings, slices, maps, pointers, time.Time).
 	GateID                           string                  `json:"gate_id"`
@@ -511,6 +556,7 @@ type AccordRecord struct {
 	DeriveFromTasks                  []string                `json:"derive_from_tasks,omitempty"`
 	Privacy                          nex.BallotPrivacy       `json:"privacy"`
 	BallotMode                       nex.BallotMode          `json:"ballot_mode"`
+	GatePin                          *CustodyGatePin         `json:"gate_pin,omitempty"`
 	ProposalPolicy                   *AccordProposalPolicy   `json:"proposal_policy,omitempty"`
 	PolicyHash                       string                  `json:"policy_hash,omitempty"`
 	PromotedFromGateID               string                  `json:"promoted_from_gate_id,omitempty"`
@@ -523,7 +569,7 @@ type AccordRecord struct {
 	MandatoryRoles                   []nex.RoleRequirement   `json:"mandatory_roles,omitempty"`
 	EvidenceTasks                    []string                `json:"evidence_tasks,omitempty"`
 	EvidenceProtocols                []EvidenceProtocolSpec  `json:"evidence_protocols,omitempty"`
-	SuccessorSpecs                   []nex.ProtocolSpec      `json:"successor_specs,omitempty"`
+	SuccessorSpecs                   []nex.ProtocolSpecV3    `json:"successor_specs,omitempty"`
 	Options                          []AccordOptionSpec      `json:"options"`
 	GuardStatuses                    []nex.OptionGuardStatus `json:"guard_statuses,omitempty"`
 	ActuatedResults                  []AccordActuationResult `json:"actuated_results,omitempty"`
@@ -534,7 +580,7 @@ type AccordRecord struct {
 	Vetoes                           []AccordVetoRecord      `json:"vetoes,omitempty"`
 	ReleasedRationales               []ReleasedRationale     `json:"released_rationales,omitempty"`
 	RationaleReleaseSuppressedReason string                  `json:"rationale_release_suppressed_reason,omitempty"`
-	Outcome                          *nex.AccordOutcome      `json:"outcome,omitempty"`
+	Outcome                          *AccordOutcome          `json:"outcome,omitempty"`
 	GateResolution                   *nex.GateResolution     `json:"gate_resolution,omitempty"`
 	ConsensusMode                    string                  `json:"consensus_mode,omitempty"`
 	FreezePhase                      nex.TwoPhaseAccordPhase `json:"freeze_phase,omitempty"`
@@ -672,6 +718,7 @@ type SwarmSnapshot struct {
 	SeededBlackboard       []BlackboardEntry         `json:"seeded_blackboard,omitempty"`
 	Attention              []AttentionEvent          `json:"attention,omitempty"`
 	RuntimeMetrics         *SwarmRuntimeMetrics      `json:"runtime_metrics,omitempty"`
+	MetricOutcome          *MetricRootOutcome        `json:"metric_root_outcome,omitempty"`
 	GoalStoreMode          string                    `json:"goal_store_mode,omitempty"`
 	ConsensusMode          string                    `json:"consensus_mode,omitempty"`
 	EpochHead              string                    `json:"epoch_head,omitempty"`
@@ -711,6 +758,18 @@ type SwarmRuntimeMetrics struct {
 	WorkingMemberMs       int64      `json:"working_member_ms,omitempty"`
 	WaitingMemberMs       int64      `json:"waiting_member_ms,omitempty"`
 	LastSampleAt          *time.Time `json:"last_sample_at,omitempty"`
+}
+
+// MetricRootOutcome holds the frozen, numeric-only outcome projection persisted
+// atomically with terminal root metadata when local metrics history is opted in.
+// Presence (Version == 1) is the durable eligibility evidence for recovery.
+type MetricRootOutcome struct {
+	Version  int       `json:"version"`
+	EndMS    int64     `json:"end_ms"`
+	Tasks    uint64    `json:"tasks"`
+	Accepted uint64    `json:"accepted"`
+	Elapsed  [4]uint64 `json:"elapsed"`
+	Rework   [4]uint64 `json:"rework"`
 }
 
 // AutoPausePolicy defines opt-in deterministic circuit-breaker thresholds checked
@@ -911,14 +970,14 @@ type RollupAccordRef struct {
 }
 
 type ChildRollupRef struct {
-	ChildSwarmID            string          `json:"child_swarm_id"`
-	ChildGoalID             string          `json:"child_goal_id"`
-	ChildPlanHead           string          `json:"child_plan_head"`
-	ChildStatus             string          `json:"child_status"`
-	RollupArtifactSHA256    string          `json:"rollup_artifact_sha256"`
-	RemoteProofBundleSHA256 string          `json:"remote_proof_bundle_sha256,omitempty"`
-	LeafCount               int             `json:"leaf_count"`
-	ResourceTotals          nex.ResourceUse `json:"resource_totals"`
+	ChildSwarmID            string      `json:"child_swarm_id"`
+	ChildGoalID             string      `json:"child_goal_id"`
+	ChildPlanHead           string      `json:"child_plan_head"`
+	ChildStatus             string      `json:"child_status"`
+	RollupArtifactSHA256    string      `json:"rollup_artifact_sha256"`
+	RemoteProofBundleSHA256 string      `json:"remote_proof_bundle_sha256,omitempty"`
+	LeafCount               int         `json:"leaf_count"`
+	ResourceTotals          ResourceUse `json:"resource_totals"`
 }
 
 type ChildSwarmProofRollup struct {
@@ -941,7 +1000,7 @@ type ChildSwarmProofRollup struct {
 	DescendantWorkerConvIDs         []string           `json:"descendant_worker_conv_ids"`
 	DescendantWorkersDigest         string             `json:"descendant_workers_digest"`
 	DescendantWorkerCount           int                `json:"descendant_worker_count"`
-	ResourceTotals                  nex.ResourceUse    `json:"resource_totals"`
+	ResourceTotals                  ResourceUse        `json:"resource_totals"`
 	SealedAtUTC                     string             `json:"sealed_at_utc"`
 	SignatureHex                    string             `json:"signature_hex"`
 }
@@ -955,8 +1014,8 @@ type RemoteChildProofArchive struct {
 	GrantChain               []DelegationGrant                   `json:"grant_chain,omitempty"`
 	Rollup                   *ChildSwarmProofRollup              `json:"rollup,omitempty"`
 	GoalPlan                 *nex.GoalPlan                       `json:"goal_plan,omitempty"`
-	TaskHandoffs             []nex.TaskHandoff                   `json:"task_handoffs,omitempty"`
-	AccordBundles            []nex.AccordBundle                  `json:"accord_bundles,omitempty"`
+	TaskHandoffs             []nex.TaskHandoffV3                 `json:"task_handoffs,omitempty"`
+	AccordBundles            []nex.V3AccordExportBundle          `json:"accord_bundles,omitempty"`
 	CausalSoDBundles         []nex.CausalSoDProofBundle          `json:"causal_sod_bundles,omitempty"`
 	TwoPhaseSealedAccords    []nex.TwoPhaseSealedAccordBundle    `json:"two_phase_sealed_accords,omitempty"`
 	TwoPhaseThresholdAccords []nex.TwoPhaseThresholdAccordBundle `json:"two_phase_threshold_accords,omitempty"`

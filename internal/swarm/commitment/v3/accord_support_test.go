@@ -12,7 +12,7 @@ import (
 
 func TestAccordSupportKeepsValuesDetachedAndOperationKeysSeparate(t *testing.T) {
 	owner := &AccordSupport{}
-	spec := nex.AccordSpec{Version: 3, Participants: []nex.Public{{Signing: []byte{1, 2, 3}}}}
+	spec := nex.PublicAccordV3Spec{WireGeneration: nex.WireGenerationV3, Participants: []nex.Public{{Signing: []byte{1, 2, 3}}}}
 	owner.StoreSpec("s:a", spec)
 	spec.Participants[0].Signing[0] = 9
 	first, ok := owner.Spec("s:a")
@@ -68,9 +68,9 @@ func TestAccordSupportBoundedSpecLRUEvictionAndTouch(t *testing.T) {
 		t.Fatalf("MaxCacheEntries() = %d, want 4", got)
 	}
 	for i := range 6 {
-		owner.StoreSpec(fmt.Sprintf("s:acc-%d", i), nex.AccordSpec{
-			Version: 3,
-			Nonce:   fmt.Sprintf("nonce-%d", i),
+		owner.StoreSpec(fmt.Sprintf("s:acc-%d", i), nex.PublicAccordV3Spec{
+			WireGeneration: nex.WireGenerationV3,
+			Nonce:          fmt.Sprintf("nonce-%d", i),
 		})
 	}
 	if got := owner.SpecLen(); got != 4 {
@@ -87,7 +87,7 @@ func TestAccordSupportBoundedSpecLRUEvictionAndTouch(t *testing.T) {
 	if !ok || got.Nonce != "nonce-2" {
 		t.Fatalf("expected s:acc-2 to remain cached, got ok=%v spec=%+v", ok, got)
 	}
-	owner.StoreSpec("s:acc-new", nex.AccordSpec{Version: 3, Nonce: "nonce-new"})
+	owner.StoreSpec("s:acc-new", nex.PublicAccordV3Spec{WireGeneration: nex.WireGenerationV3, Nonce: "nonce-new"})
 	if _, ok := owner.Spec("s:acc-3"); ok {
 		t.Fatal("expected s:acc-3 to be evicted after touching s:acc-2")
 	}
@@ -154,7 +154,7 @@ func TestAccordSupportZeroValueAndConcurrency(t *testing.T) {
 			defer wg.Done()
 			for i := range 32 {
 				k := fmt.Sprintf("swm:%d:%d", id, i)
-				owner.StoreSpec(k, nex.AccordSpec{Version: 3, Nonce: k})
+				owner.StoreSpec(k, nex.PublicAccordV3Spec{WireGeneration: nex.WireGenerationV3, Nonce: k})
 				_, _ = owner.Spec(k)
 				owner.StoreProposal(k, ProposalPolicy{RequireClose: true, Closed: i%2 == 0})
 				if i%3 == 0 {

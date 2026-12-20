@@ -7,12 +7,13 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/WillBeebe/nectere/internal/swarm/commitment/custody"
 	"github.com/WillBeebe/nectere/internal/swarm/commitment/v3"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 // PromoteAccordRequest configures two-stage promotion of a verified terminal public
-// brainstorm Accord (Stage 1) into a fixed-option Stage-2 Accord (default: sealed_paillier)
+// brainstorm Accord (Stage 1) into a fixed-option Stage-2 Accord (default: two_phase_sealed)
 // whose AccordSpec.PolicyHash commits the Stage-1 lineage and frozen option IDs.
 type PromoteAccordRequest struct {
 	SwarmID                 string                `json:"swarm_id,omitempty"`
@@ -24,7 +25,7 @@ type PromoteAccordRequest struct {
 	Domain                  string                `json:"domain,omitempty"`
 	TopK                    int                   `json:"top_k,omitempty"`
 	OptionIDs               []string              `json:"option_ids,omitempty"`
-	Privacy                 nex.BallotPrivacy     `json:"privacy,omitempty"` // default sealed_paillier
+	Privacy                 nex.BallotPrivacy     `json:"privacy,omitempty"` // default two_phase_sealed
 	BallotMode              nex.BallotMode        `json:"ballot_mode,omitempty"`
 	Voters                  []string              `json:"voters,omitempty"`
 	SubcommitteeMembers     []string              `json:"subcommittee_members,omitempty"`
@@ -52,10 +53,10 @@ type PromoteAccordRequest struct {
 }
 
 // PromoteAccord offline-verifies a terminal decided public brainstorm Accord (Stage 1)
-// via nex.VerifyAccordBundle, freezes 1..32 canonical options with deterministic top_k
-// tie-breaking, commits Stage-1 lineage into Stage-2 AccordSpec.PolicyHash, forces
+// via nex.VerifyV3AccordBundle, freezes 1..32 canonical options with deterministic top_k
+// tie-breaking, commits Stage-1 lineage into Stage-2 PolicyHash, forces
 // AllowProposals=false, atomically carries over or clears coupled guards/roles/bindings,
-// and opens the Stage-2 Accord (default: sealed_paillier). Coordinator-only.
+// and opens the Stage-2 Accord (default: two_phase_sealed). Coordinator-only.
 func (m *Manager) PromoteAccord(_ context.Context, swarmID, callerConvID string, req PromoteAccordRequest) (*AccordRecord, error) {
 	swarmID = nonEmpty(swarmID, req.SwarmID)
 	callerConvID = nonEmpty(callerConvID, req.CallerConvID)
@@ -143,33 +144,45 @@ func (m *Manager) PromoteAccord(_ context.Context, swarmID, callerConvID string,
 	}
 	ls.mu.RUnlock()
 
-	// Offline verify Stage-1 bundle completely outside ls.mu before trusting its options/outcome.
-	srcBundle, err := stores.Accords.Export(srcAccordID)
+	// Offline verify Stage-1 V3 bundle completely outside ls.mu before trusting its options/outcome.
+	srcBundle, err := stores.Accords.ExportBundle(srcAccordID)
 	releaseStores()
 	if err != nil {
 		return nil, fmt.Errorf("export source accord %q bundle: %w", sourceGateID, err)
 	}
-	verifiedView, err := VerifyAccordBundleCached(DefaultProofCache(), srcBundle, srcAccordID, srcHead)
+	verifiedView, err := VerifyV3AccordBundleCached(DefaultProofCache(), srcBundle, srcAccordID, srcHead, nex.TrustedSoDContextV3{})
 	if err != nil {
 		return nil, fmt.Errorf("offline verify source accord %q failed: %w", sourceGateID, err)
 	}
-	if srcBundle.Spec.Rules.BallotPrivacy != nex.BallotPrivacyPublic {
-		return nil, fmt.Errorf("verified source accord %q is not public (got %s)", sourceGateID, srcBundle.Spec.Rules.BallotPrivacy)
+	if verifiedView.Privacy != nex.BallotPrivacyPublic || srcBundle.Public == nil {
+		return nil, fmt.Errorf("verified source accord %q is not public (got %s)", sourceGateID, verifiedView.Privacy)
 	}
 	verifiedIsTieDeadlock := verifiedView.Phase == nex.AccordPhaseDeadlocked &&
-		verifiedView.Outcome != nil &&
-		verifiedView.Outcome.DeadlockReason == nex.DeadlockTie
-	if (verifiedView.Phase != nex.AccordPhaseDecided && !verifiedIsTieDeadlock) || verifiedView.Outcome == nil {
+		verifiedView.Decision.DeadlockReason == nex.DeadlockTie
+	srcOutcome := srcBundle.Public.Outcome
+	if (verifiedView.Phase != nex.AccordPhaseDecided && !verifiedIsTieDeadlock) || srcOutcome == nil {
 		return nil, fmt.Errorf("verified source accord %q is not terminal decided or deadlocked(unbroken_tie) (phase=%s)", sourceGateID, verifiedView.Phase)
 	}
-	srcOutcomeHash := nex.Hash(*verifiedView.Outcome)
-
-	optByID := make(map[string]nex.AccordOption, len(verifiedView.Options))
-	for _, ro := range verifiedView.Options {
-		optByID[ro.Option.ID] = ro.Option
+	srcOutcomeHash := srcOutcome.OutcomeHash
+	if !isHex64(srcOutcomeHash) {
+		srcOutcomeHash = nex.Hash(*publicV3OutcomeToModel(srcOutcome, 0))
 	}
-	tallyByID := make(map[string]nex.OptionTally, len(verifiedView.Outcome.Tallies))
-	for _, tl := range verifiedView.Outcome.Tallies {
+
+	var rawOpts []nex.AccordOption
+	if srcBundle.Public.Freeze != nil && len(srcBundle.Public.Freeze.Options) > 0 {
+		rawOpts = srcBundle.Public.Freeze.Options
+	} else {
+		rawOpts = slices.Clone(srcBundle.Public.Spec.GenesisOptions)
+		for _, prop := range srcBundle.Public.Proposals {
+			rawOpts = append(rawOpts, prop.Option)
+		}
+	}
+	optByID := make(map[string]nex.AccordOption, len(rawOpts))
+	for _, opt := range rawOpts {
+		optByID[opt.ID] = opt
+	}
+	tallyByID := make(map[string]nex.OptionTally, len(verifiedView.Decision.Tallies))
+	for _, tl := range verifiedView.Decision.Tallies {
 		tallyByID[tl.OptionID] = tl
 	}
 
@@ -195,17 +208,14 @@ func (m *Manager) PromoteAccord(_ context.Context, swarmID, callerConvID string,
 			return nil, fmt.Errorf("cannot promote more than %d options (got %d)", maxAccordOptions, len(frozenOpts))
 		}
 	} else {
-		tiedSet := make(map[string]bool, len(verifiedView.Outcome.TiedOptionIDs))
-		for _, tid := range verifiedView.Outcome.TiedOptionIDs {
+		tiedSet := make(map[string]bool, len(verifiedView.Decision.TiedOptionIDs))
+		for _, tid := range verifiedView.Decision.TiedOptionIDs {
 			if tid != "" {
 				tiedSet[tid] = true
 			}
 		}
-		candidates := make([]nex.AccordOption, 0, len(verifiedView.Options))
-		for _, ro := range verifiedView.Options {
-			candidates = append(candidates, ro.Option)
-		}
-		winnerID := verifiedView.Outcome.WinningOptionID
+		candidates := append([]nex.AccordOption(nil), rawOpts...)
+		winnerID := verifiedView.Decision.WinningOptionID
 		slices.SortFunc(candidates, func(a, b nex.AccordOption) int {
 			aWin := a.ID == winnerID
 			bWin := b.ID == winnerID
@@ -375,7 +385,10 @@ func (m *Manager) PromoteAccord(_ context.Context, swarmID, callerConvID string,
 
 	privacy := req.Privacy
 	if privacy == "" {
-		privacy = nex.BallotPrivacySealedPaillier
+		privacy = BallotPrivacyTwoPhaseSealed
+	}
+	if privacy == nex.BallotPrivacy("sealed_paillier") {
+		return nil, fmt.Errorf("%w: sealed_paillier promotion is retired; use two_phase_sealed or threshold_paillier", custody.ErrUnsupportedPrivacyMode)
 	}
 	voters := slices.Clone(req.Voters)
 	if len(voters) == 0 && len(req.SubcommitteeMembers) == 0 && len(req.DeriveFromTasks) == 0 {
@@ -401,7 +414,7 @@ func (m *Manager) PromoteAccord(_ context.Context, swarmID, callerConvID string,
 		Domain:                  domain,
 		Privacy:                 privacy,
 		BallotMode:              req.BallotMode,
-		AllowProposals:          false, // Mandatory for Stage-2 promoted & sealed_paillier Accords.
+		AllowProposals:          false, // Mandatory for Stage-2 promoted & two_phase_sealed Accords.
 		AllowVeto:               req.AllowVeto,
 		VetoOverridable:         req.VetoOverridable,
 		OverrideWeight:          req.OverrideWeight,

@@ -52,7 +52,7 @@ type GoalPin struct {
 // Receipts contains untrusted inputs. The transport must bound their size
 // before decoding. The underlying bundles can contain sensitive text.
 type Receipts struct {
-	Handoffs    []nex.TaskHandoff
+	Handoffs    []nex.TaskHandoffV3
 	Appeals     []nex.AppealProof
 	Plan        *nex.GoalPlan
 	Bindings    []IdentityBinding
@@ -111,6 +111,7 @@ func ComputeStanding(pins Pins, receipts Receipts) (Standing, error) {
 	}
 	s := Standing{Schema: Schema, SubjectID: pins.SubjectID, Coverage: Selected}
 	tasks := make(map[string]*history)
+	facts := make(map[HandoffPin]nex.VerifiedEvidenceFact, len(receipts.Handoffs))
 	var results []string
 	for i, h := range receipts.Handoffs {
 		pin := HandoffPin{TaskID: h.Claim.TaskID, ResultHash: nex.Hash(h.Result)}
@@ -118,7 +119,10 @@ func ComputeStanding(pins Pins, receipts Receipts) (Standing, error) {
 			return Standing{}, fmt.Errorf("fides: unexpected or repeated handoff %d", i+1)
 		}
 		delete(expected, pin)
-		result, err := nex.VerifyTaskHandoff(h, pin.TaskID, pin.ResultHash)
+		result, fact, err := nex.VerifyTaskHandoffV3(h, nex.TaskHandoffV3Pins{
+			ExpectedTaskID:     pin.TaskID,
+			ExpectedResultHash: pin.ResultHash,
+		})
 		if err != nil {
 			return Standing{}, fmt.Errorf("fides: invalid handoff %d", i+1)
 		}
@@ -128,6 +132,7 @@ func ComputeStanding(pins Pins, receipts Receipts) (Standing, error) {
 		if err := tasks[pin.TaskID].record(result); err != nil {
 			return Standing{}, err
 		}
+		facts[pin] = fact
 		results = append(results, pin.ResultHash)
 	}
 	subject, bindings, err := verifyBindings(pins.SubjectID, pins.BindingHashes, receipts.Bindings, receipts.Handoffs)
@@ -139,8 +144,9 @@ func ComputeStanding(pins Pins, receipts Receipts) (Standing, error) {
 	}
 	s.BindingHashes = bindings
 	for i, h := range receipts.Handoffs {
-		if subject[HandoffPin{TaskID: h.Claim.TaskID, ResultHash: results[i]}] {
-			s.observe(h)
+		pin := HandoffPin{TaskID: h.Claim.TaskID, ResultHash: results[i]}
+		if subject[pin] {
+			s.observe(h, facts[pin])
 		}
 	}
 	if pins.Goal != nil {
@@ -206,9 +212,9 @@ func sortedSet(values []string) []string {
 	return slices.Compact(values)
 }
 
-// observe runs only after VerifyTaskHandoff has replayed every signed event,
-// including the worker/reviewer role and signing-key separation checks.
-func (s *Standing) observe(h nex.TaskHandoff) {
+// observe runs only after VerifyTaskHandoffV3 has replayed the signed V3 spec,
+// transcript, and terminal binding, including role and SoD checks.
+func (s *Standing) observe(h nex.TaskHandoffV3, fact nex.VerifiedEvidenceFact) {
 	s.AuthorityIDs = append(s.AuthorityIDs, h.Task.Authority.ID())
 	switch h.Result.Outcome {
 	case nex.TaskAccepted:
@@ -218,23 +224,20 @@ func (s *Standing) observe(h nex.TaskHandoff) {
 	case nex.TaskIncomplete:
 		s.Incomplete++
 	}
-	dissent := false
-	for _, event := range h.Protocol.Events {
-		cmd := event.Command
-		if cmd.Report != nil && cmd.Report.Manifest != nil && h.Result.Outcome == nex.TaskAccepted {
-			s.EvidenceMethods = append(s.EvidenceMethods, cmd.Report.Manifest.MethodHash)
-		}
-		if cmd.Review != nil {
-			s.WitnessIDs = append(s.WitnessIDs, cmd.Actor)
-			dissent = dissent || cmd.Review.Dissent
-			if att := cmd.Review.Attestation; att != nil {
-				if family := providerFamily(att.ProviderFamily); family != "" {
-					s.WitnessFamilies = append(s.WitnessFamilies, family)
-				}
+	if h.Result.Outcome == nex.TaskAccepted && h.Terminal.Manifest != nil && h.Terminal.Manifest.MethodHash != "" {
+		s.EvidenceMethods = append(s.EvidenceMethods, h.Terminal.Manifest.MethodHash)
+	}
+	for _, stage := range h.Transcript.Stages {
+		for _, rev := range stage.Reviews {
+			s.WitnessIDs = append(s.WitnessIDs, rev.ReviewerID)
+			if family := providerFamily(rev.ModelFamily); family != "" {
+				s.WitnessFamilies = append(s.WitnessFamilies, family)
 			}
 		}
 	}
-	if dissent {
+	// VerifyTaskHandoffV3 already evaluates !rev.Approve || IsBlocking(effectivePolicy)
+	// across every stage using each StageSpec's ReviewPolicy override.
+	if fact.HasWitnessDissent {
 		s.WithDissent++
 	}
 }

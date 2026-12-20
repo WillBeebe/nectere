@@ -6,21 +6,25 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
-	"github.com/WillBeebe/nectere/internal/swarm/model"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 type ResolveProtocols interface {
-	Transact(string, uint64, ...nex.ProtocolStep) (nex.ProtocolView, error)
-	View(string) (nex.ProtocolView, error)
+	View(string) (nex.ProtocolV3DerivedIndex, error)
+	ExportSignedBytes(string) ([]byte, []byte, []byte, []byte, error)
+	Finalize(string, nex.Public, nex.TaskTerminalBindingV3, *nex.CausalSoDProofBundle, nex.TrustedSoDContextV3) (nex.ProtocolV3DerivedIndex, error)
+	ExportBundle(string) (nex.ProtocolV3EvidenceBundle, error)
 }
 
 type ResolveCoordination interface {
 	Finalize(nex.TaskLease, string, uint64) (nex.TaskResult, error)
-	ExportHandoffRaw(nex.ClaimRequest, []byte) (nex.TaskHandoff, error)
+	ExportHandoffV3(nex.TaskClaimV3, string, nex.TrustedSoDContextV3) (nex.TaskHandoffV3, error)
+}
+
+type ResolveGoals interface {
+	Task(goalID, taskID string) (nex.TaskSpec, error)
 }
 
 type ResolveArtifacts interface {
@@ -40,12 +44,25 @@ type TaskCompleter interface {
 type ResolveAdapter struct {
 	Protocols    ResolveProtocols
 	Coordination ResolveCoordination
+	Goals        ResolveGoals
 	Artifacts    ResolveArtifacts
 	Claims       ClaimReader
 	Complete     TaskCompleter
+	// Optional explicit required-method hash & extra EvidenceManifest claims (e.g. verify_receipt).
+	MethodHash     string
+	ManifestClaims []string
 	// Called after the signed settlement and handoff pin check.
-	Observe                       func(nex.TaskHandoff, string, string)
+	Observe                       func(nex.TaskHandoffV3, string, string)
 	Coordinator, Worker, Resolver Signer
+}
+
+func findParticipantByID(participants []nex.Public, id string) (nex.Public, bool) {
+	for _, p := range participants {
+		if p.ID() == id {
+			return p, true
+		}
+	}
+	return nex.Public{}, false
 }
 
 func (a ResolveAdapter) CommitResolve(req lifecycle.ResolveCommit) (lifecycle.ResolveReceipt, error) {
@@ -53,13 +70,58 @@ func (a ResolveAdapter) CommitResolve(req lifecycle.ResolveCommit) (lifecycle.Re
 	if a.Protocols == nil || a.Coordination == nil || a.Claims == nil {
 		return receipt, fmt.Errorf("resolve adapter requires protocol, coordination and claim stores")
 	}
+
+	rawSpec, rawTranscript, _, rawSoD, err := a.Protocols.ExportSignedBytes(req.ProtocolID)
+	if err != nil {
+		return receipt, fmt.Errorf("export V3 protocol %q: %w", req.ProtocolID, err)
+	}
+	spec, err := nex.DecodeProtocolSpecV3Strict(rawSpec)
+	if err != nil {
+		return receipt, fmt.Errorf("decode V3 spec %q: %w", req.ProtocolID, err)
+	}
+	specDigest, err := spec.Digest()
+	if err != nil {
+		return receipt, err
+	}
+	var exec nex.ProtocolV3Transcript
+	if len(rawTranscript) > 0 {
+		exec, err = nex.DecodeProtocolV3TranscriptStrict(rawTranscript)
+		if err != nil {
+			return receipt, fmt.Errorf("decode V3 transcript %q: %w", req.ProtocolID, err)
+		}
+	} else {
+		exec = nex.ProtocolV3Transcript{ProtocolID: req.ProtocolID}
+	}
+	trDigest, err := nex.ComputeProtocolV3TranscriptDigest(spec, exec)
+	if err != nil {
+		return receipt, err
+	}
+	var sodProof *nex.CausalSoDProofBundle
+	if len(rawSoD) > 0 {
+		var dec nex.CausalSoDProofBundle
+		if err := nex.DecodeStrictJSON(rawSoD, nex.MaxWireBundleBytes, &dec); err == nil {
+			sodProof = &dec
+		}
+	}
+
+	authID := resolveNonEmpty(req.CoordinatorID, req.ResolverID)
+	authorityPub, ok := findParticipantByID(spec.Participants, authID)
+	if !ok {
+		return receipt, fmt.Errorf("authority %q missing from V3 protocol participants", authID)
+	}
+
+	var terminal nex.TaskTerminalBindingV3
 	if req.Outcome == "incomplete" || req.CloseIncomplete {
 		if a.Coordinator == nil {
 			return receipt, fmt.Errorf("coordinator incomplete signer missing")
 		}
+		coordV3, ok := a.Coordinator.(SignerV3)
+		if !ok {
+			return receipt, fmt.Errorf("resolve adapter requires V3 coordinator signer capability")
+		}
 		receipt.FinalizeHeight = req.ReturnByHeight
-		var arts []nex.NamedArtifact
-		var evidence []string
+		var namedArts []nex.NamedArtifact
+		var taskArts []nex.TaskArtifact
 		slots := make([]string, 0, len(req.Artifacts))
 		for slot := range req.Artifacts {
 			slots = append(slots, slot)
@@ -67,10 +129,10 @@ func (a ResolveAdapter) CommitResolve(req lifecycle.ResolveCommit) (lifecycle.Re
 		sort.Strings(slots)
 		for _, slot := range slots {
 			ref := req.Artifacts[slot]
-			arts = append(arts, nex.NamedArtifact{Name: slot, Ref: ref})
-			evidence = append(evidence, ref.Digest)
+			namedArts = append(namedArts, nex.NamedArtifact{Name: slot, Ref: ref})
+			taskArts = append(taskArts, nex.TaskArtifact{Slot: slot, Digest: ref.Digest})
 		}
-		if len(arts) == 0 && strings.TrimSpace(req.PartialNote) != "" {
+		if len(namedArts) == 0 && strings.TrimSpace(req.PartialNote) != "" {
 			if a.Artifacts == nil {
 				return receipt, fmt.Errorf("incomplete partial note requires artifact store")
 			}
@@ -83,134 +145,231 @@ func (a ResolveAdapter) CommitResolve(req lifecycle.ResolveCommit) (lifecycle.Re
 				slot = req.FailureOutputs[0]
 			}
 			receipt.AddedPartialSlot, receipt.AddedPartialRef = slot, ref
-			arts = append(arts, nex.NamedArtifact{Name: slot, Ref: ref})
-			evidence = append(evidence, ref.Digest)
+			namedArts = append(namedArts, nex.NamedArtifact{Name: slot, Ref: ref})
+			taskArts = append(taskArts, nex.TaskArtifact{Slot: slot, Digest: ref.Digest})
 		}
-		payload := &nex.IncompleteReturn{ReasonHash: nex.Hash(resolveNonEmpty(req.Reason, "closed incomplete at deadline")), Evidence: evidence, Artifacts: arts}
-		view, err := a.Protocols.Transact(req.ProtocolID, receipt.FinalizeHeight, func(view nex.ProtocolView) (nex.ProtocolCommand, []byte, bool, error) {
-			cmd := nex.ProtocolCommand{ProtocolID: req.ProtocolID, Head: view.Head, Actor: req.CoordinatorID,
-				GrantID: "owner", Scope: req.Scope, Action: "incomplete",
-				RequestID: model.SanitizeName(fmt.Sprintf("incomplete-%s-g%d", req.TaskName, req.Expected.Generation)),
-				Height:    receipt.FinalizeHeight, Incomplete: payload}
-			sig, err := a.Coordinator.SignDomain("protocol", cmd)
-			return cmd, sig, err == nil, err
+		terminal, err = coordV3.SignTaskTerminalBindingV3(nex.TaskTerminalBindingV3{
+			GoalID:              req.Lease.GoalID,
+			TaskID:              req.TaskID,
+			AuthorityID:         authorityPub.ID(),
+			WorkerID:            req.WorkerID,
+			ProtocolID:          req.ProtocolID,
+			SpecDigest:          specDigest,
+			TranscriptDigest:    trDigest,
+			Generation:          req.Expected.Generation,
+			FinalizedAtHeight:   receipt.FinalizeHeight,
+			WorkOutcome:         nex.WorkUnreported,
+			ResolutionOutcome:   "incomplete",
+			Outcome:             nex.TaskIncomplete,
+			ProtocolPhase:       "incomplete",
+			IncompleteArtifacts: namedArts,
+			Artifacts:           taskArts,
+			ReasonHash:          nex.Hash(resolveNonEmpty(req.Reason, "closed incomplete at deadline")),
 		})
 		if err != nil {
-			return lifecycle.ResolveReceipt{}, fmt.Errorf("nexum ProtocolStore.Transact(incomplete): %w", err)
+			return lifecycle.ResolveReceipt{}, fmt.Errorf("sign TaskTerminalBindingV3(incomplete): %w", err)
 		}
-		receipt.FinalHead = view.Head
-		if view.Incomplete != nil {
-			receipt.IncompleteObligations = slices.Clone(view.Incomplete.MissingObligations)
-		} else if view, err := a.Protocols.View(req.ProtocolID); err == nil && view.Incomplete != nil {
-			receipt.IncompleteObligations = slices.Clone(view.Incomplete.MissingObligations)
-		}
+		receipt.IncompleteObligations = resolveMissingReviewers(spec, exec)
 	} else {
-		if a.Resolver == nil || a.Worker == nil {
-			return receipt, fmt.Errorf("resolve and return signers required")
+		authSigner := a.Coordinator
+		if authSigner == nil {
+			authSigner = a.Resolver
+		}
+		if authSigner == nil {
+			return receipt, fmt.Errorf("resolve authority signer required")
+		}
+		authV3, ok := authSigner.(SignerV3)
+		if !ok {
+			return receipt, fmt.Errorf("resolve adapter requires V3 authority signer capability")
 		}
 		h := req.AttemptHeight
-		if h >= req.ReturnByHeight {
+		if h >= req.ReturnByHeight && req.ReturnByHeight > 1 {
 			h = req.ReturnByHeight - 1
 		}
-		payload := &nex.Resolution{ReportHash: req.ReportHash, Outcome: req.Outcome, ReasonHash: nex.Hash(resolveNonEmpty(req.Reason, "coordinator resolution"))}
+		receipt.FinalizeHeight = h
 		targetSlots, disposition := req.Outputs, req.Disposition
+		taskOut := nex.TaskAccepted
+		workOut := nex.WorkCompleted
 		if req.Outcome != "accept" {
 			targetSlots = req.FailureOutputs
+			taskOut = nex.TaskRejected
+			workOut = nex.WorkRejected
 			if disposition == "" {
-				disposition = "retry"
+				disposition = nex.DispositionRetry
 			}
 		} else if disposition == "" {
-			disposition = "continue"
+			disposition = nex.DispositionContinue
 		}
-		evidence := make([]string, 0, len(req.Artifacts))
-		for _, ref := range req.Artifacts {
-			evidence = append(evidence, ref.Digest)
+
+		outputBySlot := make(map[string]nex.ArtifactRef, len(req.Artifacts)+len(targetSlots))
+		for slot, ref := range req.Artifacts {
+			if ref.Digest == "" {
+				continue
+			}
+			outputBySlot[slot] = ref
 		}
-		sort.Strings(evidence)
-		var arts []nex.ReturnArtifact
 		for _, slot := range targetSlots {
-			digest := req.PrimaryDigest
-			if ref, exists := req.Artifacts[slot]; exists {
-				digest = ref.Digest
+			if _, exists := outputBySlot[slot]; exists {
+				continue
 			}
-			if digest != "" {
-				restriction := "Verify SHA-256 digest before downstream reuse"
-				if req.Outcome != "accept" {
-					restriction = "Rejected attempt partial evidence only"
+			if req.PrimaryDigest != "" {
+				outputBySlot[slot] = nex.ArtifactRef{
+					Digest:    req.PrimaryDigest,
+					Size:      1,
+					MediaType: "application/octet-stream",
 				}
-				arts = append(arts, nex.ReturnArtifact{ID: slot, Commitment: digest, ReuseRestrictions: restriction})
 			}
 		}
-		view, err := a.Protocols.Transact(req.ProtocolID, h,
-			func(view nex.ProtocolView) (nex.ProtocolCommand, []byte, bool, error) {
-				cmd := nex.ProtocolCommand{ProtocolID: req.ProtocolID, Head: view.Head, Actor: req.ResolverID,
-					GrantID: req.ResolverGrant, Scope: req.Scope, Action: "resolve",
-					RequestID: model.SanitizeName(fmt.Sprintf("resolve-%s-g%d", req.TaskName, req.Expected.Generation)),
-					Height:    h, Resolution: payload}
-				sig, err := a.Resolver.SignDomain("protocol", cmd)
-				return cmd, sig, err == nil, err
-			},
-			func(view nex.ProtocolView) (nex.ProtocolCommand, []byte, bool, error) {
-				merged := slices.Clone(evidence)
-				var resources []nex.ResourceUse
-				if view.Report != nil {
-					merged = append(merged, view.Report.Evidence...)
-					resources = slices.Clone(view.Report.Resources)
-				}
-				cmd := nex.ProtocolCommand{ProtocolID: req.ProtocolID, Head: view.Head, Actor: req.WorkerID,
-					GrantID: "worker", Scope: req.Scope, Action: "return",
-					RequestID: model.SanitizeName(fmt.Sprintf("return-%s-g%d", req.TaskName, req.Expected.Generation)),
-					Height:    h, Return: &nex.ReturnManifest{
-						ResolutionHash: nex.Hash(payload), ReviewsHash: nex.Hash(view.Reviews),
-						Evidence: resolveUniqueStrings(merged), Artifacts: arts, Resources: resources,
-						Uncertainty:     resolveUncertainty(resolveNonEmpty(req.Reason, "resolved under Nectere Nexum Swarm")),
-						SafeAssumptions: []string{"Executed under Nectere Two-Plane Nexum kernel"},
-						Disposition:     disposition, SuccessorSpecs: slices.Clone(req.SuccessorSpecs)}}
-				sig, err := a.Worker.SignDomain("protocol", cmd)
-				return cmd, sig, err == nil, err
+		sortedSlots := make([]string, 0, len(outputBySlot))
+		for slot := range outputBySlot {
+			sortedSlots = append(sortedSlots, slot)
+		}
+		slices.Sort(sortedSlots)
+		var manifestOutputs []nex.NamedArtifact
+		var taskArts []nex.TaskArtifact
+		if len(sortedSlots) > 0 {
+			manifestOutputs = make([]nex.NamedArtifact, 0, len(sortedSlots))
+			taskArts = make([]nex.TaskArtifact, 0, len(sortedSlots))
+			for _, slot := range sortedSlots {
+				ref := outputBySlot[slot]
+				manifestOutputs = append(manifestOutputs, nex.NamedArtifact{Name: slot, Ref: ref})
+				taskArts = append(taskArts, nex.TaskArtifact{Slot: slot, Digest: ref.Digest})
+			}
+		}
+
+		var inputs []nex.NamedArtifact
+		seenInputs := make(map[string]bool)
+		appendInput := func(inputName, digest string) {
+			if inputName == "" || digest == "" {
+				return
+			}
+			key := inputName + "\x00" + digest
+			if seenInputs[key] {
+				return
+			}
+			seenInputs[key] = true
+			inputs = append(inputs, nex.NamedArtifact{
+				Name: inputName,
+				Ref:  nex.ArtifactRef{Digest: digest, Size: 1, MediaType: "text/markdown"},
 			})
-		if err != nil {
-			if errors.Is(err, nex.ErrOperationConflict) {
-				existing, viewErr := a.Protocols.View(req.ProtocolID)
-				if viewErr == nil && existing.Phase == "complete" && existing.Resolution != nil && existing.Return != nil &&
-					existing.Resolution.Outcome == req.Outcome && existing.Resolution.ReportHash == req.ReportHash &&
-					existing.Return.Disposition == disposition {
-					view = existing
-					if existing.Height > h {
-						h = existing.Height
-					}
-					err = nil
-				}
-			}
-			if err != nil {
-				return lifecycle.ResolveReceipt{}, fmt.Errorf("nexum ProtocolStore.Transact(resolve+return): %w", err)
+		}
+		if claimReq, _, ok := a.Claims.Claim(req.ProtocolID); ok {
+			for _, dep := range claimReq.ResolvedDependencies {
+				appendInput(dep.Input, dep.Digest)
 			}
 		}
-		receipt.FinalHead, receipt.FinalizeHeight = view.Head, h
+		if a.Goals != nil {
+			if taskSpec, gErr := a.Goals.Task(req.Lease.GoalID, req.TaskID); gErr == nil {
+				for _, dep := range taskSpec.Dependencies {
+					appendInput(dep.Input, dep.Digest)
+				}
+			}
+		}
+
+		selectedStageID, selectedReportDigest := "", ""
+		if len(exec.Stages) > 0 && exec.Stages[0].Report != nil {
+			selectedStageID = exec.Stages[0].StageID
+			selectedReportDigest = exec.Stages[0].Report.Digest
+		}
+
+		terminal, err = authV3.SignTaskTerminalBindingV3(nex.TaskTerminalBindingV3{
+			GoalID:               req.Lease.GoalID,
+			TaskID:               req.TaskID,
+			AuthorityID:          authorityPub.ID(),
+			WorkerID:             req.WorkerID,
+			ProtocolID:           req.ProtocolID,
+			SpecDigest:           specDigest,
+			TranscriptDigest:     trDigest,
+			Generation:           req.Expected.Generation,
+			FinalizedAtHeight:    h,
+			SelectedStageID:      selectedStageID,
+			SelectedReportDigest: selectedReportDigest,
+			WorkOutcome:          workOut,
+			ResolutionOutcome:    req.Outcome,
+			Outcome:              taskOut,
+			ProtocolPhase:        "complete",
+			Disposition:          disposition,
+			Manifest: &nex.EvidenceManifest{
+				Inputs:     inputs,
+				Outputs:    manifestOutputs,
+				Claims:     resolveUniqueStrings(a.ManifestClaims),
+				MethodHash: resolveNonEmpty(a.MethodHash, nex.Hash("nectere-swarm-resolve")),
+			},
+			Artifacts:            taskArts,
+			SuccessorSpecDigests: resolveUniqueStrings(req.SuccessorSpecs),
+			ReasonHash:           nex.Hash(resolveNonEmpty(req.Reason, "coordinator resolution")),
+		})
+		if err != nil {
+			return lifecycle.ResolveReceipt{}, fmt.Errorf("sign TaskTerminalBindingV3: %w", err)
+		}
 	}
+
+	idx, fErr := a.Protocols.Finalize(req.ProtocolID, authorityPub, terminal, sodProof, nex.TrustedSoDContextV3{})
+	if fErr != nil {
+		if errors.Is(fErr, nex.ErrOperationConflict) {
+			if existing, bErr := a.Protocols.ExportBundle(req.ProtocolID); bErr == nil &&
+				existing.Terminal.Outcome == terminal.Outcome &&
+				existing.Terminal.ResolutionOutcome == terminal.ResolutionOutcome &&
+				existing.Terminal.Disposition == terminal.Disposition {
+				if curIdx, vErr := a.Protocols.View(req.ProtocolID); vErr == nil {
+					idx = curIdx
+					if existing.Terminal.FinalizedAtHeight > receipt.FinalizeHeight {
+						receipt.FinalizeHeight = existing.Terminal.FinalizedAtHeight
+					}
+					fErr = nil
+				}
+			}
+		}
+		if fErr != nil {
+			return lifecycle.ResolveReceipt{}, fmt.Errorf("nexum ProtocolV3Store.Finalize: %w", fErr)
+		}
+	}
+	receipt.FinalHead = idx.TerminalHead
+
 	result, err := a.Coordination.Finalize(req.Lease, receipt.FinalHead, receipt.FinalizeHeight)
 	if err != nil {
 		return lifecycle.ResolveReceipt{}, fmt.Errorf("nexum CoordinationStore.Finalize(%q): %w", req.TaskName, err)
 	}
 	if a.Complete != nil && req.Outcome != "incomplete" && req.TaskID != "" {
-		// Preserve the existing best-effort sharded projection. The authoritative
-		// result is finalized above; this extraction does not change retry policy.
 		_, _ = a.Complete.CompleteTask(req.TaskID, result.Outcome, nex.Hash(result))
 	}
-	if claim, sig, ok := a.Claims.Claim(req.ProtocolID); ok {
-		handoff, err := a.Coordination.ExportHandoffRaw(claim, sig)
-		if err != nil {
-			return lifecycle.ResolveReceipt{}, fmt.Errorf("nexum ExportHandoffRaw(%q): %w", req.TaskName, err)
-		}
-		if handoff.Task.ID() != req.TaskID || nex.Hash(handoff.Result) != nex.Hash(result) {
-			return lifecycle.ResolveReceipt{}, fmt.Errorf("nexum ExportHandoffRaw(%q) pin mismatch", req.TaskName)
-		}
-		if a.Observe != nil {
-			a.Observe(handoff, req.TaskID, nex.Hash(result))
+	if v3Claims, ok := a.Claims.(ClaimV3ProofReader); ok {
+		if claimV3, found := v3Claims.ClaimV3(req.ProtocolID); found {
+			handoff, err := a.Coordination.ExportHandoffV3(claimV3, receipt.FinalHead, nex.TrustedSoDContextV3{})
+			if err != nil {
+				return lifecycle.ResolveReceipt{}, fmt.Errorf("nexum ExportHandoffV3(%q): %w", req.TaskName, err)
+			}
+			if handoff.Task.ID() != req.TaskID || nex.Hash(handoff.Result) != nex.Hash(result) {
+				return lifecycle.ResolveReceipt{}, fmt.Errorf("nexum ExportHandoffV3(%q) pin mismatch", req.TaskName)
+			}
+			if a.Observe != nil {
+				a.Observe(handoff, req.TaskID, nex.Hash(result))
+			}
 		}
 	}
 	receipt.Result = result
 	return receipt, nil
+}
+
+func resolveMissingReviewers(spec nex.ProtocolSpecV3, exec nex.ProtocolV3Transcript) []string {
+	reviewed := make(map[string]bool)
+	for _, se := range exec.Stages {
+		for _, r := range se.Reviews {
+			reviewed[r.ReviewerID] = true
+		}
+	}
+	var missing []string
+	seen := make(map[string]bool)
+	for _, st := range spec.Stages {
+		for _, w := range st.AllowedWitnesses {
+			if !reviewed[w] && !seen[w] {
+				seen[w] = true
+				missing = append(missing, w)
+			}
+		}
+	}
+	sort.Strings(missing)
+	return missing
 }
 
 func resolveNonEmpty(s, fallback string) string {
@@ -235,16 +394,4 @@ func resolveUniqueStrings(in []string) []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-func resolveUncertainty(s string) string {
-	s = strings.TrimSpace(strings.ReplaceAll(s, "\n", " "))
-	if len(s) <= 180 {
-		return s
-	}
-	cut := 180
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut]
 }

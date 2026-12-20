@@ -407,7 +407,7 @@ func (m *Manager) createNestedChild(_ context.Context, req InitSwarmRequest, par
 	}
 
 	constraints := nonEmpty(req.Constraints, fmt.Sprintf("Nested Nexum Child Swarm (depth=%d, parent=%s, task=%s); delegation=%s", childDepth, parentSwarmID, parentTaskName, shortStr(grantHash, 16)))
-	completionPolicy := "Finalize every committed task via ProtocolVersionV2 witness review or explicit incomplete closeout"
+	completionPolicy := "Finalize every committed task via ProtocolVersionV3 witness review or explicit incomplete closeout"
 	// Commit DelegationGrantHash directly into child GoalSpec.ConstraintsHash for offline VerifySwarmTree binding.
 	goalID, err := stores.Goals.Create(nex.GoalSpec{
 		Nonce:                sanitizeName(childSwarmID),
@@ -802,7 +802,7 @@ func (m *Manager) InitRemoteChildSwarm(_ context.Context, req InitRemoteChildSwa
 	policy := normalizePolicy(req.PermissionPolicy)
 	title := nonEmpty(req.Title, truncateText(req.GoalPurpose, 64))
 	constraints := nonEmpty(req.Constraints, fmt.Sprintf("Remote Nested Child Swarm (depth=%d, parent=%s); delegation=%s", childDepth, req.Grant.ParentSwarmID, shortStr(grantHash, 16)))
-	completionPolicy := "Finalize every committed task via ProtocolVersionV2 witness review or explicit incomplete closeout"
+	completionPolicy := "Finalize every committed task via ProtocolVersionV3 witness review or explicit incomplete closeout"
 	goalID, err := stores.Goals.Create(nex.GoalSpec{
 		Nonce:                sanitizeName(childSwarmID),
 		Purpose:              truncateText(req.GoalPurpose, 240),

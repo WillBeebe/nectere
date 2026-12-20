@@ -15,12 +15,82 @@ type ClaimRecorder interface {
 	PutClaim(protocolID string, request nex.ClaimRequest, signature []byte) error
 }
 
+// ClaimV3Recorder persists native V3 signed TaskClaimV3 proofs alongside legacy requests.
+type ClaimV3Recorder interface {
+	PutClaimV3(protocolID string, claim nex.TaskClaimV3) error
+}
+
 // ClaimAdapter applies a claim using already leased stores and member-scoped
 // signing capabilities. It does not own the aggregate or schedule execution.
 type ClaimAdapter struct {
 	Stores  *backend.NexumStores
 	Signers map[string]Signer
 	Claims  ClaimRecorder
+}
+
+func buildClaimProtocolSpecV3(protocolID string, taskSpec nex.TaskSpec, nextGen uint64, req lifecycle.ClaimCommit) (nex.ProtocolSpecV3, error) {
+	seenID := make(map[string]bool, len(req.Participants)+3)
+	participants := make([]nex.Public, 0, len(req.Participants)+3)
+	addPart := func(p nex.Public) {
+		if len(p.Signing) == 0 {
+			return
+		}
+		id := p.ID()
+		if !seenID[id] {
+			seenID[id] = true
+			participants = append(participants, p)
+		}
+	}
+	for _, p := range req.Participants {
+		addPart(p)
+	}
+	addPart(req.Coordinator)
+	addPart(req.Worker)
+	if len(req.SubleaseDecider.Signing) > 0 {
+		addPart(req.SubleaseDecider)
+	}
+
+	witnessIDs := slices.Clone(req.RequiredWitnessIDs)
+	var quorum *nex.WitnessQuorum
+	if len(witnessIDs) > 0 {
+		reqM := len(witnessIDs)
+		if req.DissentPolicy == "majority" {
+			reqM = (len(witnessIDs) / 2) + 1
+		}
+		quorum = &nex.WitnessQuorum{
+			RequiredM: reqM,
+			TotalN:    len(witnessIDs),
+		}
+	}
+	deciderID := req.Coordinator.ID()
+	if len(req.SubleaseDecider.Signing) > 0 {
+		deciderID = req.SubleaseDecider.ID()
+	}
+
+	spec := nex.ProtocolSpecV3{
+		Version:      nex.ProtocolVersionV3,
+		ProtocolID:   protocolID,
+		Nonce:        model.SanitizeName(fmt.Sprintf("%s-g%d", req.TaskName, nextGen)),
+		Purpose:      taskSpec.Purpose,
+		Participants: participants,
+		Stages: []nex.StageSpec{
+			{
+				ID:               "work",
+				Name:             taskSpec.Purpose,
+				Kind:             nex.StageKindWork,
+				Entry:            true,
+				Terminal:         true,
+				Quorum:           quorum,
+				AllowedWorkers:   []string{req.Worker.ID()},
+				AllowedWitnesses: witnessIDs,
+				AllowedDeciders:  []string{deciderID},
+			},
+		},
+	}
+	if err := spec.Validate(); err != nil {
+		return nex.ProtocolSpecV3{}, err
+	}
+	return spec, nil
 }
 
 func (a ClaimAdapter) CommitClaim(req lifecycle.ClaimCommit) (lifecycle.ClaimReceipt, error) {
@@ -36,11 +106,9 @@ func (a ClaimAdapter) CommitClaim(req lifecycle.ClaimCommit) (lifecycle.ClaimRec
 		}
 	}
 	taskName, goalID, taskID := req.TaskName, req.GoalID, req.TaskID
-	coordPub, workerPub, subleaseDeciderPub := req.Coordinator, req.Worker, req.SubleaseDecider
+	coordPub, workerPub := req.Coordinator, req.Worker
 	expectedGen, nextGen := req.Expected.Generation, req.Expected.Generation+1
-	h, workBy, returnBy, leaseUntil := req.Height, req.WorkBy, req.ReturnBy, req.LeaseUntil
-	participants, admitActors, witnessMeta := req.Participants, req.AdmitActors, req.Witnesses
-	reqWitnessPubIDs, effectiveDissentPolicy := req.RequiredWitnessIDs, req.DissentPolicy
+	h, leaseUntil := req.Height, req.LeaseUntil
 	preResolvedDeps := slices.Clone(req.ResolvedDependencies)
 	claimParentLease, claimEnvelope := model.CloneNexParentLeaseRef(req.ParentLease), model.CloneNexAttenuatedEnvelope(req.Envelope)
 	stores := a.Stores
@@ -54,100 +122,40 @@ func (a ClaimAdapter) CommitClaim(req lifecycle.ClaimCommit) (lifecycle.ClaimRec
 			ioErr = fmt.Errorf("load TaskSpec %q: %w", taskName, tErr)
 			return
 		}
-		ownerPerms := []nex.ProtocolPermission{nex.PermitCommit, nex.PermitDecide, nex.PermitReturn}
-		if claimParentLease != nil {
-			ownerPerms = []nex.ProtocolPermission{nex.PermitCommit, nex.PermitReturn}
-		}
-		roles := []nex.RoleGrant{
-			{
-				ID:                 "owner",
-				Actor:              coordPub.ID(),
-				Label:              "owner",
-				Scope:              taskSpec.Scope,
-				Permissions:        ownerPerms,
-				ExpiresAtHeight:    returnBy,
-				LimitsHash:         nex.Hash(taskSpec.Scope + ":owner"),
-				EvidenceObligation: taskSpec.AcceptanceHash,
-			},
-			{
-				ID:                 "worker",
-				Actor:              workerPub.ID(),
-				Label:              "worker",
-				Scope:              taskSpec.Scope,
-				Permissions:        []nex.ProtocolPermission{nex.PermitWork, nex.PermitReturn},
-				ExpiresAtHeight:    returnBy,
-				LimitsHash:         nex.Hash(taskSpec.Scope + ":worker"),
-				EvidenceObligation: taskSpec.AcceptanceHash,
-			},
-		}
-		if claimParentLease != nil {
-			roles = append(roles, nex.RoleGrant{
-				ID:                 "decider",
-				Actor:              subleaseDeciderPub.ID(),
-				Label:              "decider",
-				Scope:              taskSpec.Scope,
-				Permissions:        []nex.ProtocolPermission{nex.PermitDecide, nex.PermitReturn},
-				ExpiresAtHeight:    returnBy,
-				LimitsHash:         nex.Hash(taskSpec.Scope + ":decider"),
-				EvidenceObligation: taskSpec.AcceptanceHash,
-			})
-		}
-		for _, wm := range witnessMeta {
-			roles = append(roles, nex.RoleGrant{
-				ID:                 "witness-" + model.SanitizeName(wm.Name),
-				Actor:              wm.PublicID,
-				Label:              "witness",
-				Scope:              taskSpec.Scope,
-				Permissions:        []nex.ProtocolPermission{nex.PermitReview},
-				ExpiresAtHeight:    returnBy,
-				LimitsHash:         nex.Hash(taskSpec.Scope + ":witness:" + wm.Name),
-				EvidenceObligation: taskSpec.AcceptanceHash,
-			})
-		}
-
-		pSpec := nex.ProtocolSpec{
-			Version:           nex.ProtocolVersionV2,
-			TaskID:            taskSpec.ID(),
-			Generation:        nextGen,
-			Nonce:             model.SanitizeName(fmt.Sprintf("%s-g%d", taskName, nextGen)),
-			Purpose:           taskSpec.Purpose,
-			IntendedOutcome:   taskSpec.Purpose,
-			Scope:             taskSpec.Scope,
-			SpecificationHash: taskSpec.SpecificationHash,
-			AcceptanceHash:    taskSpec.AcceptanceHash,
-			FailurePolicyHash: taskSpec.FailurePolicyHash,
-			Initiator:         coordPub.ID(),
-			Participants:      participants,
-			Roles:             roles,
-			WorkByHeight:      workBy,
-			ReturnByHeight:    returnBy,
-			RequiredWitnesses: reqWitnessPubIDs,
-			DissentPolicy:     effectiveDissentPolicy,
-			MaxEvents:         32,
-			Resources: []nex.ResourceLimit{
-				{Resource: "tokens", Maximum: req.TokenLimit},
-			},
-			Return: nex.ReturnRequirements{
-				SuccessArtifacts:   taskSpec.Outputs,
-				FailureArtifacts:   taskSpec.FailureOutputs,
-				AllowedDisposition: []string{"continue", "retry", "renegotiate", "refuse"},
-				AllowSuccessors:    true,
-			},
-		}
-		protoInst, pErr := nex.NewProtocol(pSpec)
+		nonce := model.SanitizeName(fmt.Sprintf("%s-g%d", taskName, nextGen))
+		protocolID := nex.Hash(struct {
+			Domain     string `json:"domain"`
+			GoalID     string `json:"goal_id"`
+			TaskID     string `json:"task_id"`
+			Generation uint64 `json:"generation"`
+			Nonce      string `json:"nonce"`
+		}{
+			Domain:     "nectere/protocol-v3/task-attempt",
+			GoalID:     goalID,
+			TaskID:     taskID,
+			Generation: nextGen,
+			Nonce:      nonce,
+		})
+		pSpec, pErr := buildClaimProtocolSpecV3(protocolID, taskSpec, nextGen, req)
 		if pErr != nil {
-			ioErr = fmt.Errorf("nexum NewProtocol(%q): %w", taskName, pErr)
+			ioErr = fmt.Errorf("build ProtocolSpecV3(%q): %w", taskName, pErr)
+			return
+		}
+		specDigest, dErr := pSpec.Digest()
+		if dErr != nil {
+			ioErr = fmt.Errorf("digest ProtocolSpecV3(%q): %w", taskName, dErr)
 			return
 		}
 		if len(taskSpec.PlannedDependencies) > 0 {
 			resolvedDeps = preResolvedDeps
 		}
+		reqID := model.SanitizeName(fmt.Sprintf("claim-%s-g%d", taskName, nextGen))
 		claimReq := nex.ClaimRequest{
 			GoalID:               goalID,
 			TaskID:               taskSpec.ID(),
 			WorkerID:             workerPub.ID(),
-			RequestID:            model.SanitizeName(fmt.Sprintf("claim-%s-g%d", taskName, nextGen)),
-			ProtocolID:           protoInst.View().ID,
+			RequestID:            reqID,
+			ProtocolID:           pSpec.ProtocolID,
 			ExpectedGeneration:   expectedGen,
 			LeaseUntilHeight:     leaseUntil,
 			ResolvedDependencies: resolvedDeps,
@@ -168,49 +176,40 @@ func (a ClaimAdapter) CommitClaim(req lifecycle.ClaimCommit) (lifecycle.ClaimRec
 			ioErr = vErr
 			return
 		}
-
-		steps := make([]nex.ProtocolStep, 0, len(admitActors)+1)
-		for _, p := range admitActors {
-			actor := p
-			steps = append(steps, func(view nex.ProtocolView) (nex.ProtocolCommand, []byte, bool, error) {
-				cmd := nex.ProtocolCommand{
-					ProtocolID: cLease.ProtocolID,
-					Head:       view.Head,
-					Actor:      actor.Public.ID(),
-					GrantID:    "",
-					Scope:      "",
-					Action:     "admit",
-					RequestID:  model.SanitizeName("admit-" + actor.Name),
-					Height:     h,
-				}
-				sig, sErr := a.Signers[actor.Name].SignDomain("protocol", cmd)
+		if v3Rec, ok := a.Claims.(ClaimV3Recorder); ok {
+			if coordV3, ok := a.Signers[model.RoleCoordinator].(SignerV3); ok {
+				claimV3, sErr := coordV3.SignTaskClaimV3(nex.TaskClaimV3{
+					GoalID:               goalID,
+					TaskID:               taskSpec.ID(),
+					AuthorityID:          coordPub.ID(),
+					WorkerID:             workerPub.ID(),
+					RequestID:            cLease.RequestID,
+					ProtocolID:           cLease.ProtocolID,
+					SpecDigest:           specDigest,
+					ExpectedGeneration:   expectedGen,
+					Generation:           cLease.Generation,
+					LeaseUntilHeight:     cLease.LeaseUntilHeight,
+					ResolvedDependencies: slices.Clone(resolvedDeps),
+					ParentLease:          claimParentLease,
+					Envelope:             claimEnvelope,
+				})
 				if sErr != nil {
-					return cmd, nil, false, sErr
+					ioErr = sErr
+					return
 				}
-				return cmd, sig, true, nil
-			})
-		}
-		steps = append(steps, func(view nex.ProtocolView) (nex.ProtocolCommand, []byte, bool, error) {
-			cmd := nex.ProtocolCommand{
-				ProtocolID: cLease.ProtocolID,
-				Head:       view.Head,
-				Actor:      coordPub.ID(),
-				GrantID:    "owner",
-				Scope:      taskSpec.Scope,
-				Action:     "commit",
-				RequestID:  model.SanitizeName(fmt.Sprintf("commit-%s-g%d", taskName, nextGen)),
-				Height:     h,
+				if pV3Err := v3Rec.PutClaimV3(cLease.ProtocolID, claimV3); pV3Err != nil {
+					ioErr = pV3Err
+					return
+				}
 			}
-			sig, err := a.Signers[model.RoleCoordinator].SignDomain("protocol", cmd)
-			return cmd, sig, err == nil, err
-		})
-		transView, tErr := stores.Protocols.Transact(cLease.ProtocolID, h, steps...)
-		if tErr != nil {
-			ioErr = fmt.Errorf("nexum ProtocolStore.Transact(admit+commit %q): %w", taskName, tErr)
+		}
+		idx, vErr := stores.Protocols.View(cLease.ProtocolID)
+		if vErr != nil {
+			ioErr = fmt.Errorf("nexum ProtocolV3Store.View(%q): %w", taskName, vErr)
 			return
 		}
 		lease = cLease
-		head = transView.Head
+		head = idx.SpecDigest
 	}()
 	if ioErr != nil {
 		return lifecycle.ClaimReceipt{}, ioErr

@@ -27,7 +27,7 @@ type ReportStreamingChunkInput struct {
 }
 
 // ReportWorkRequest commits a leased worker's deliverable into the content-addressed
-// ArtifactStore and signs a ProtocolVersionV2 WorkReport with SHA-256 EvidenceManifest.
+// ArtifactStore and signs a ProtocolVersionV3 StageReport with SHA-256 EvidenceManifest.
 type ReportWorkRequest struct {
 	scriptum              *scriptumSession            // only set by the in-process Scriptum report path
 	SwarmID               string                      `json:"swarm_id"`
@@ -190,7 +190,7 @@ func (m *Manager) AuthorizeRemoteWorkReportCodeSync(swarmID, memberName, taskNam
 }
 
 // SubmitRemoteWorkReport commits a work deliverable received from a federated
-// transport="comlink" worker through Nectere's standard signed WorkReport path.
+// transport="comlink" worker through Nectere's standard signed StageReport path.
 func (m *Manager) SubmitRemoteWorkReport(swarmID, memberName, taskName, content, summary, slot string, outcome nex.WorkOutcome, att *nex.ExecutionAttestation) (*TaskRecord, error) {
 	return m.SubmitRemoteWorkReportForGeneration(swarmID, memberName, taskName, content, summary, slot, outcome, att, 0)
 }
@@ -250,7 +250,7 @@ func (m *Manager) SubmitRemoteWitnessReview(swarmID, memberName, taskName string
 
 // ReportWork verifies caller == leased worker, stores content-addressed output,
 // handles child swarm proof rollups (before acquiring parentLS.mu), binds verified
-// upstream inputs, signs WorkReport, applies Option C3 path-lease transitions,
+// upstream inputs, signs StageReport, applies Option C3 path-lease transitions,
 // and selectively wakes required witnesses.
 func (m *Manager) ReportWork(req ReportWorkRequest) (*TaskRecord, error) {
 	return m.reportWorkWithExpectedGen(req, 0)
@@ -525,10 +525,10 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 		return nil, fmt.Errorf("worker @%s identity missing", caller)
 	}
 	effProtoVer := req.ProtocolVersion
-	if effProtoVer != 0 && effProtoVer != ProtocolVersionV2 && effProtoVer != ProtocolVersionV3 {
+	if effProtoVer != 0 && effProtoVer != ProtocolVersionV3 {
 		ls.releaseTaskOpLocked(taskName, opTok, opOwned)
 		ls.mu.Unlock()
-		return nil, fmt.Errorf("unsupported report protocol_version %d (want 2 or 3)", req.ProtocolVersion)
+		return nil, fmt.Errorf("unsupported report protocol_version %d (want %d)", req.ProtocolVersion, ProtocolVersionV3)
 	}
 	if effProtoVer == 0 {
 		if rec.ProtocolVersion > 0 {
@@ -536,6 +536,9 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 		} else if ls.aggregate.ProtocolVersion() > 0 {
 			effProtoVer = ls.aggregate.ProtocolVersion()
 		}
+	}
+	if effProtoVer < ProtocolVersionV3 {
+		effProtoVer = ProtocolVersionV3
 	}
 	prevCausalStageID := strings.TrimSpace(rec.CausalStageID)
 	causalStageID := sanitizeName(req.CausalStageID)
@@ -546,8 +549,8 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 			causalStageID = taskName
 		}
 	}
-	if effProtoVer < ProtocolVersionV3 && strings.TrimSpace(req.CausalStageID) != "" {
-		effProtoVer = ProtocolVersionV3
+	if effProtoVer == ProtocolVersionV3 && strings.TrimSpace(req.CausalStageID) != "" {
+		// causalStageID is already normalized above.
 	}
 
 	slot := sanitizeName(req.Slot)
@@ -725,7 +728,7 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	if ioErr == nil {
 		commit := lifecycle.ReportCommit{
 			MethodHash: method.hash(),
-			TaskName:   taskName, ProtocolID: protoID, Scope: scope, Slot: slot, Purpose: purpose, Summary: req.Summary,
+			TaskName:   taskName, ProtocolID: protoID, Scope: scope, Slot: slot, Purpose: purpose, Summary: nonEmpty(req.Summary, truncateText(req.Content, 240)),
 			Expected: lifecycle.TaskVersion{Generation: snapGen, ProtocolHead: snapHead, Status: snapStatus},
 			Height:   h, Worker: workerPub, Outcome: workOutcome, Artifacts: reportArtifacts,
 			AllowedSlots: allowedSlotsCopy, PinnedDependencies: pinnedDeps, ExtraOutputs: extraOutputs,
@@ -747,9 +750,9 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 			SpeculativeGroup: req.SpeculativeGroup, SpeculativeAttemptID: req.SpeculativeAttemptID, SpeculativeWinner: req.SpeculativeWinner,
 			ChildSwarmIDs: mergedChildren, ChildRollupDigests: rollupDigests,
 		}
-		var preparedReport nex.WorkReport
+		var preparedReport commitment.ReportPayloadV3
 		if m.operationJournal != nil {
-			preparedReport, ioErr = reportAdapter.PrepareReport(commit)
+			preparedReport, ioErr = reportAdapter.PrepareReportV3(commit)
 			if ioErr == nil {
 				ioErr = syncReportArtifacts(arts, preparedReport)
 			}
@@ -768,7 +771,7 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 			ioErr = m.recordV3TaskReportCausal(ls, parentSwarmID, prevCausalStageID, causalStageID, int(gen), workerPub.ID(), artRef.Digest)
 		}
 		if ioErr == nil && m.operationJournal == nil {
-			preparedReport, ioErr = reportAdapter.PrepareReport(commit)
+			preparedReport, ioErr = reportAdapter.PrepareReportV3(commit)
 		}
 		if ioErr == nil {
 			stores, _, releaseStores, sErr := ls.residency.Acquire()
@@ -776,8 +779,12 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 				ioErr = fmt.Errorf("acquire swarm stores for report %q: %w", taskName, sErr)
 			} else {
 				reportAdapter.Stores = stores
-				reportReceipt, ioErr = reportAdapter.CommitPreparedReport(commit, preparedReport)
-				head = reportReceipt.ProtocolHead
+				var receiptV3 commitment.ReportReceiptV3
+				receiptV3, ioErr = reportAdapter.CommitPreparedReportV3(commit, preparedReport)
+				if ioErr == nil {
+					reportReceipt = reportReceiptFromV3(receiptV3)
+					head = reportReceipt.ProtocolHead
+				}
 				releaseStores()
 			}
 		}
@@ -972,13 +979,15 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 				if m.bucketCtrl != nil {
 					var bid string
 					var bucketPct, hrsToReset float64
+					deferFam := "anthropic"
 					if dm := ls.aggregate.Member(deferredNames[0]); dm != nil {
 						bid = m.memberBucketID(dm)
 						bucketPct, hrsToReset = m.bucketTelemetrySnapshot(bid, now)
+						deferFam = nonEmpty(witnessModelFamily(dm), "anthropic")
 					}
 					m.RecordRoutingDecisionTelemetry(swarmID, taskName, deferredNames[0], RoleVerifier, rec.CostTier, "", CascadeDecision{
 						BucketID:        bid,
-						Family:          "anthropic",
+						Family:          deferFam,
 						Operator:        "flash_precheck_defer",
 						TelemetryReason: "flash_precheck_defer",
 						BucketPct:       bucketPct,
@@ -1176,7 +1185,21 @@ func (m *Manager) dispatchRemoteReviewsAsync(ls *liveSwarm, swarmID string, task
 
 // stageContributionSubSlot stores a declared non-primary output slot content-addressed while
 // keeping the task in TaskStatusActive so the primary ReportWork commit bundles all staged slots
-// into WorkReport.Manifest.Outputs and TaskResult.Artifacts.
+// into TaskTerminalBindingV3.Manifest.Outputs and TaskResult.Artifacts.
+func reportReceiptFromV3(r commitment.ReportReceiptV3) lifecycle.ReportReceipt {
+	return lifecycle.ReportReceipt{
+		TaskName:     r.TaskName,
+		ProtocolID:   r.ProtocolID,
+		ProtocolHead: r.ProtocolHead,
+		Generation:   r.Generation,
+		Height:       r.Height,
+		StageID:      r.StageID,
+		Report:       r.Report,
+		Outcome:      r.Payload.Outcome,
+		Manifest:     r.Payload.Manifest,
+		Attestation:  r.Payload.Attestation,
+	}
+}
 func (m *Manager) stageContributionSubSlot(ls *liveSwarm, caller, taskName, slot string, req ReportWorkRequest, expectedGen uint64, delivery localReceipt) (*TaskRecord, error) {
 	ls.mu.Lock()
 	rec, ok := ls.aggregate.LookupTask(taskName)

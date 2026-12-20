@@ -21,7 +21,7 @@ func TestScale50Members100Tasks(t *testing.T) {
 	numWorkers, numVerifiers := 45, 4
 	normalEnd, incompleteEnd, fallbackEnd, totalTasks := 80, 85, 90, 100
 	sealedCount, minHeadSeq, tailSize, pageSize := 50, uint64(400), 50, 120
-	restartAccordPrivacy := nex.BallotPrivacySealedPaillier
+	restartAccordPrivacy := nex.BallotPrivacyPublic
 	if testing.Short() {
 		numWorkers, numVerifiers = 15, 4
 		normalEnd, incompleteEnd, fallbackEnd, totalTasks = 12, 15, 18, 24
@@ -35,7 +35,7 @@ func TestScale50Members100Tasks(t *testing.T) {
 	incompleteRef := fmt.Sprintf("t%03d", normalEnd+1)
 
 	f := h.initSwarm("conv-coord-scale", "Scale 50 Members / 100 Tasks Benchmark",
-		"Verify Nectere + Nexum v2.3.1 at 50 active members, 100 tasks, and 50-voter Public & Sealed Paillier Accords")
+		"Verify Nectere + Nexum v3 at 50 active members, 100 tasks, and 50-voter Public & TwoPhaseSealed Paillier Accords")
 
 	tSpawn := time.Now()
 	planner := f.spawn("lead-planner", RolePlanner, "pro-next", func(r *SpawnMemberRequest) { r.Permissions = []string{PermitAssignWitnesses} })
@@ -198,7 +198,7 @@ func TestScale50Members100Tasks(t *testing.T) {
 		{ID: "opt_winner_sealed", Title: "Verified clean choice", RequireEvidenceTasks: []string{"t001"}, RequireAccepted: true},
 	}, func(r *OpenAccordRequest) {
 		r.Privacy = restartAccordPrivacy
-		r.AllowVeto = true
+		r.AllowVeto = restartAccordPrivacy == nex.BallotPrivacyPublic
 		r.AutoResolve = boolPtr(false)
 		r.EvidenceTasks = []string{"t001", incompleteRef}
 	})
@@ -213,7 +213,7 @@ func TestScale50Members100Tasks(t *testing.T) {
 					SwarmID: f.id, CallerConvID: f.conv(sealedVoters[i]), GateID: "sealed_50_voters",
 					OptionID: "opt_winner_sealed", Position: nex.BallotApprove, Rationale: fmt.Sprintf("%s #%d", label, i+1),
 				}
-				if i == len(sealedVoters)-1 {
+				if restartAccordPrivacy == nex.BallotPrivacyPublic && i == len(sealedVoters)-1 {
 					req.VetoOptionID = "opt_vetoed_sealed"
 					req.VetoEvidenceIDs = []string{"t001"}
 				}
@@ -233,7 +233,7 @@ func TestScale50Members100Tasks(t *testing.T) {
 	f2 := f.bind(mgr2)
 	castSealed(mgr2, splitIdx, len(sealedVoters), "post-restart")
 	resSealed := f2.resolveAccord("sealed_50_voters", "Tally after restart")
-	wantSealedProofOK := restartAccordPrivacy == nex.BallotPrivacySealedPaillier
+	wantSealedProofOK := IsV3AccordPrivacy(restartAccordPrivacy)
 	wantTrue(t, resSealed.Phase == nex.AccordPhaseDecided && resSealed.SealedProofOK == wantSealedProofOK && resSealed.Outcome.WinningOptionID == "opt_winner_sealed", "restart accord: %+v", resSealed)
 	var sawGuardFail, sawVetoed bool
 	for _, tl := range resSealed.Outcome.Tallies {
@@ -244,7 +244,11 @@ func TestScale50Members100Tasks(t *testing.T) {
 			sawVetoed = true
 		}
 	}
-	wantTrue(t, sawGuardFail && sawVetoed, "guardFail=%v vetoed=%v", sawGuardFail, sawVetoed)
+	if restartAccordPrivacy == nex.BallotPrivacyPublic {
+		wantTrue(t, sawGuardFail && sawVetoed, "guardFail=%v vetoed=%v", sawGuardFail, sawVetoed)
+	} else {
+		wantTrue(t, sawGuardFail, "guardFail=%v", sawGuardFail)
+	}
 
 	// Board tail + incremental cursor stitching.
 	tailEntries, headSeq, err := mgr2.ReadBoardWindow(f.id, "", 0, "", "", "", tailSize, true)

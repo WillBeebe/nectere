@@ -238,8 +238,6 @@ func TestComputeOps_BidirectionalVerifiedHandshakeAndQuotes(t *testing.T) {
 	_, err = clA.AgreementOpen(ctx, map[string]any{
 		"call":    gotCallA,
 		"purpose": "compute-grant",
-		"outcome": "signed",
-		"scope":   "job-1",
 		"nonce":   "nonce-1",
 	})
 	must(t, err)

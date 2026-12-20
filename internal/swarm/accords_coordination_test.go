@@ -4,6 +4,7 @@ package swarm
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -111,7 +112,7 @@ func TestLocalCoordinationAccordSealedIntent(t *testing.T) {
 	f.spawn("v2", RoleVerifier, "flash-lite", parked)
 	tap, call, controller := tapLocalCoordination(t, f)
 	const gate = "private"
-	rec := f.openAccord(gate, "Decide privately", []string{"v1", "v2"}, []AccordOptionSpec{{ID: "left", Title: "Left"}, {ID: "right", Title: "Right"}}, func(req *OpenAccordRequest) { req.Privacy = nex.BallotPrivacySealedPaillier })
+	rec := f.openAccord(gate, "Decide privately", []string{"v1", "v2"}, []AccordOptionSpec{{ID: "left", Title: "Left"}, {ID: "right", Title: "Right"}}, func(req *OpenAccordRequest) { req.Privacy = BallotPrivacyTwoPhaseSealed })
 	pub, _, err := f.live().vault.PublicKey("v1")
 	noErr(t, err, "voter key")
 	f.vote("v1", gate, "left", nex.BallotApprove, "sensitive rationale")
@@ -123,7 +124,7 @@ func TestLocalCoordinationAccordSealedIntent(t *testing.T) {
 		t.Fatal("sealed packet must contain only public voting intent")
 	}
 	entries := boardEntriesWithAction(t, f, "accord_ballot_sealed")
-	if len(entries) != 1 || !reflect.DeepEqual(entries[0].Meta, map[string]string{"sealed": "true", "fari_id": frame.ID, "fari_root": frame.Root, "fari_op": cmd.Op, "fari_sender": pub.ID()}) {
+	if len(entries) != 1 || !reflect.DeepEqual(entries[0].Meta, map[string]string{"sealed": "true", "protocol_version": fmt.Sprintf("%d", nex.ProtocolVersionV3), "fari_id": frame.ID, "fari_root": frame.Root, "fari_op": cmd.Op, "fari_sender": pub.ID()}) {
 		t.Fatal("unexpected sealed vote metadata")
 	}
 	count := tap.count
@@ -137,7 +138,7 @@ func TestLocalCoordinationAccordSealedIntent(t *testing.T) {
 
 func TestLocalCoordinationAccordPrivateModes(t *testing.T) {
 	request := CastBallotRequest{CallerConvID: "voter", OptionID: "a", Choices: map[string]nex.BallotPosition{"b": nex.BallotDissent}, VetoOptionID: "b", VetoEvidenceIDs: []string{"evidence"}, VetoReason: "private veto", Rationale: "private reasoning"}
-	for _, privacy := range []nex.BallotPrivacy{nex.BallotPrivacySealedPaillier, BallotPrivacyTwoPhaseSealed, BallotPrivacyThresholdPaillier} {
+	for _, privacy := range []nex.BallotPrivacy{BallotPrivacyTwoPhaseSealed, BallotPrivacyThresholdPaillier} {
 		cmd := accordBallotCommand("v1", &AccordRecord{GateID: "g", Privacy: privacy}, request)
 		got, err := json.Marshal(cmd.Request)
 		noErr(t, err, "marshal voting intent")

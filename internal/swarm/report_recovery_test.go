@@ -30,9 +30,9 @@ func TestReportJournalReceiptlessRecoveryAndUnknownFence(t *testing.T) {
 			artifacts, err := adapter.StoreArtifacts(lifecycle.ReportArtifactCommand{Content: "durable result"})
 			noErr(t, err, "stage report")
 			command := lifecycle.ReportCommit{TaskName: task.Name, ProtocolID: task.ProtocolID, Scope: task.Scope, Slot: task.Outputs[0], Purpose: task.Purpose, Expected: lifecycle.VersionOf(task), Height: task.AttemptHeight, Worker: pub, Outcome: nex.WorkCompleted, Artifacts: artifacts, AllowedSlots: slices.Clone(task.Outputs)}
-			prepared, err := adapter.PrepareReport(command)
+			prepared, err := adapter.PrepareReportV3(command)
 			noErr(t, err, "prepare report")
-			cp := reportCheckpoint{Version: 1, Member: lifecycle.MemberIdentity{Name: member.Name, ConversationID: member.ConversationID, PublicID: member.PublicID}, Commit: command, Prepared: prepared, Transition: lifecycle.ReportTransition{Expected: command.Expected, Height: command.Height, Summary: "durable result", Slot: command.Slot, PrimaryArtifact: artifacts.Primary, ProtocolVersion: ProtocolVersionV2}}
+			cp := reportCheckpoint{Version: 1, Member: lifecycle.MemberIdentity{Name: member.Name, ConversationID: member.ConversationID, PublicID: member.PublicID}, Commit: command, Prepared: prepared, Transition: lifecycle.ReportTransition{Expected: command.Expected, Height: command.Height, Summary: "durable result", Slot: command.Slot, PrimaryArtifact: artifacts.Primary, ProtocolVersion: ProtocolVersionV3}}
 			ls.mu.Lock()
 			_, err = f.mgr.beginTaskJournalLocked(ls, reportOperationKind, "worker", "task", command.Expected, cp)
 			ls.mu.Unlock()
@@ -41,7 +41,7 @@ func TestReportJournalReceiptlessRecoveryAndUnknownFence(t *testing.T) {
 				stores, _, release, err := ls.residency.Acquire()
 				noErr(t, err, "report stores")
 				adapter.Stores = stores
-				_, err = adapter.CommitPreparedReport(command, prepared)
+				_, err = adapter.CommitPreparedReportV3(command, prepared)
 				release()
 				noErr(t, err, "commit report before crash")
 			}
@@ -132,11 +132,21 @@ func assertRecoveredReport(t *testing.T, f *swarmFixture) {
 	stores, _, release, err := f.live().residency.Acquire()
 	noErr(t, err, "report stores")
 	defer release()
-	bundle, err := stores.Protocols.Export(task.ProtocolID)
+	rawSpec, rawTranscript, _, _, err := stores.Protocols.ExportSignedBytes(task.ProtocolID)
 	noErr(t, err, "report proof")
-	events := slices.DeleteFunc(bundle.Events, func(e nex.ProtocolEvent) bool { return e.Command.Action != "report" })
-	if len(events) != 1 {
-		t.Fatalf("report signed %d times", len(events))
+	spec, err := nex.DecodeProtocolSpecV3Strict(rawSpec)
+	noErr(t, err, "decode report proof spec")
+	exec, err := nex.DecodeProtocolV3TranscriptStrict(rawTranscript)
+	noErr(t, err, "decode report proof transcript")
+	noErr(t, nex.VerifyProtocolV3Transcript(spec, exec), "verify report proof transcript")
+	reportCount := 0
+	for _, st := range exec.Stages {
+		if st.Report != nil {
+			reportCount++
+		}
+	}
+	if reportCount != 1 {
+		t.Fatalf("report signed %d times", reportCount)
 	}
 	ls := f.live()
 	ls.mu.Lock()

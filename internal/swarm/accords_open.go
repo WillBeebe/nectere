@@ -7,12 +7,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/swarm/commitment/custody"
 	"github.com/WillBeebe/nectere/internal/swarm/commitment/v3"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
-// OpenAccordRequest creates a public (optionally dynamic-proposal) or Paillier
-// sealed-ballot Accord, attests pinned (or declares deferred) upstream TaskHandoffs,
+// OpenAccordRequest creates a native V3 public, two_phase_sealed, or threshold_paillier
+// Accord, attests pinned (or declares deferred) upstream TaskHandoffV3s,
 // and registers an AccordGate on the swarm's signed GoalPlan.
 type OpenAccordRequest struct {
 	SwarmID                 string                           `json:"swarm_id"`
@@ -20,7 +21,9 @@ type OpenAccordRequest struct {
 	GateID                  string                           `json:"gate_id"`
 	Purpose                 string                           `json:"purpose"`
 	Domain                  string                           `json:"domain,omitempty"`
-	Privacy                 nex.BallotPrivacy                `json:"privacy,omitempty"` // public (default) | sealed_paillier | two_phase_sealed | threshold_paillier
+	Privacy                 nex.BallotPrivacy                `json:"privacy,omitempty"` // public (default) | two_phase_sealed | threshold_paillier
+	ProviderID              string                           `json:"provider_id,omitempty"`
+	LocalVoterEncrypt       bool                             `json:"local_voter_encrypt,omitempty"`
 	BallotMode              nex.BallotMode                   `json:"ballot_mode,omitempty"`
 	AllowProposals          bool                             `json:"allow_proposals,omitempty"`
 	RequireProposalClose    bool                             `json:"require_proposal_close,omitempty"`
@@ -51,7 +54,7 @@ type OpenAccordRequest struct {
 	EvidenceProtocols       []EvidenceProtocolSpec           `json:"evidence_protocols,omitempty"`
 	AutoActuateBinding      bool                             `json:"auto_actuate_binding,omitempty"`
 	AllowSuccessors         bool                             `json:"allow_successors,omitempty"`
-	SuccessorSpecs          []nex.ProtocolSpec               `json:"successor_specs,omitempty"`
+	SuccessorSpecs          []nex.ProtocolSpecV3             `json:"successor_specs,omitempty"`
 	Options                 []AccordOptionSpec               `json:"options"`
 	OptionGuards            map[string]nex.OptionGuard       `json:"option_guards,omitempty"`
 	OptionBindings          map[string]nex.OptionBinding     `json:"option_bindings,omitempty"`
@@ -122,34 +125,17 @@ func (m *Manager) openAccordInternal(req OpenAccordRequest) (*AccordRecord, erro
 	if req.ThresholdEnabled || req.Threshold >= 2 || len(req.ThresholdAuthorities) >= 2 || req.ThresholdPublicBundle != nil {
 		return nil, fmt.Errorf("threshold Paillier DKG requires privacy %q or %q (got %q)", BallotPrivacyThresholdPaillier, BallotPrivacyTwoPhaseSealed, privacy)
 	}
-	if privacy != nex.BallotPrivacyPublic && privacy != nex.BallotPrivacySealedPaillier {
-		return nil, fmt.Errorf("invalid privacy %q (want public, sealed_paillier, two_phase_sealed, or threshold_paillier)", privacy)
+	if privacy == nex.BallotPrivacy("sealed_paillier") {
+		return nil, fmt.Errorf("%w: sealed_paillier is retired; use two_phase_sealed, threshold_paillier, or public", custody.ErrUnsupportedPrivacyMode)
 	}
-	if privacy == nex.BallotPrivacySealedPaillier && req.AllowProposals {
-		return nil, errors.New("sealed_paillier Accords require fixed genesis options (allow_proposals must be false)")
+	if privacy != nex.BallotPrivacyPublic {
+		return nil, fmt.Errorf("%w: invalid privacy %q (want public, two_phase_sealed, or threshold_paillier)", custody.ErrUnsupportedPrivacyMode, privacy)
 	}
 	if !req.AllowProposals && len(req.Options) < 1 {
 		return nil, errors.New("at least one option is required when allow_proposals is false")
 	}
 	if len(req.Options) > maxAccordOptions {
 		return nil, fmt.Errorf("accord supports at most %d options (got %d)", maxAccordOptions, len(req.Options))
-	}
-
-	// Acquire 3072-bit Paillier key COMPLETELY OUTSIDE ls.mu using the lazy-warmed async pool.
-	var tallyKey *nex.SealedTallyKey
-	tallyKeyUsed := false
-	if privacy == nex.BallotPrivacySealedPaillier {
-		pool := getDefaultPaillierPool()
-		tk, err := pool.Acquire()
-		if err != nil {
-			return nil, fmt.Errorf("generate Paillier tally key: %w", err)
-		}
-		tallyKey = tk
-		defer func() {
-			if !tallyKeyUsed {
-				pool.Release(tallyKey)
-			}
-		}()
 	}
 
 	releaseOperation, operationErr := m.lockAccordOperation(ls, gateID)
@@ -183,6 +169,8 @@ func (m *Manager) openAccordInternal(req OpenAccordRequest) (*AccordRecord, erro
 		return nil, inErr
 	}
 	swarmID := ls.aggregate.SwarmID()
+	goalID := ls.aggregate.NexumGoalID()
+	baseHeight := ls.aggregate.Height()
 	delivery, err := ls.coordinateAccordOpenLocked(req, gateID, privacy, inputs.normVoters)
 	ls.mu.Unlock()
 	if err != nil {
@@ -207,8 +195,21 @@ func (m *Manager) openAccordInternal(req OpenAccordRequest) (*AccordRecord, erro
 	normOpts := inputs.normOpts
 	mandatoryRoles := inputs.mandatoryRoles
 
-	// Dynamically scale Accord height windows and MaxEvents for up to 255 voters +
-	// evidence attestations (immediate & deferred) + proposals + optional vetoes (NX-3 ceiling: 4096 events).
+	host, err := m.CustodyHost()
+	if err != nil {
+		return nil, fmt.Errorf("init custody host: %w", err)
+	}
+	scopeRef, gatePin, err := m.evaluateAndBeginCustodyScope(host, swarmID, gateID, privacy, false, false, 0, 0, 0, "")
+	if err != nil {
+		return nil, fmt.Errorf("fari custody public accord admission: %w", err)
+	}
+	scopeCommitted := false
+	defer func() {
+		if !scopeCommitted {
+			_ = host.RevokeAndCloseScope(scopeRef, custody.CloseReasonSetupAborted)
+		}
+	}()
+
 	attestCount := uint64(len(evidenceSlots))
 	voterSlots := uint64(len(normVoters))
 	voteWindow := voterSlots*2 + attestCount + 32
@@ -229,64 +230,21 @@ func (m *Manager) openAccordInternal(req OpenAccordRequest) (*AccordRecord, erro
 		voteBy = attestCount + voteWindow
 		resolveBy = voteBy + 40
 	}
-	maxEvents := resolveBy + 32
-	if maxEvents < 128 {
-		maxEvents = 128
-	}
-	if maxEvents > maxAccordEvents {
-		maxEvents = maxAccordEvents
-	}
 
 	vetoEnabled := req.AllowVeto || req.VetoOverridable
 	vetoAllowedRoles := sanitizeIDs(req.VetoAllowedRoles)
-
-	coordPerms := []nex.AccordPermission{nex.AccordPermitResolve}
-	if len(evidenceSlots) > 0 {
-		coordPerms = append([]nex.AccordPermission{nex.AccordPermitAttest}, coordPerms...)
-	}
-	roles := make([]nex.AccordRoleGrant, 0, len(voterEntries)+1)
-	roles = append(roles, nex.AccordRoleGrant{
-		ID:              "coordinator",
-		Actor:           coordPub.ID(),
-		Scope:           accordScope,
-		Permissions:     coordPerms,
-		ExpiresAtHeight: resolveBy,
-		LimitsHash:      nex.Hash("swarm accord coordinator:" + gateID),
-	})
-	for _, ve := range voterEntries {
-		perms := []nex.AccordPermission{nex.AccordPermitVote}
-		if req.AllowProposals {
-			perms = append(perms, nex.AccordPermitPropose)
+	var authVetoers []string
+	if vetoEnabled && len(vetoAllowedRoles) > 0 {
+		for _, ve := range voterEntries {
+			if hasRoleIntersection(ve.dRoles, vetoAllowedRoles) {
+				authVetoers = append(authVetoers, ve.pub.ID())
+			}
 		}
-		if vetoEnabled && (len(vetoAllowedRoles) == 0 || hasRoleIntersection(ve.dRoles, vetoAllowedRoles)) {
-			perms = append(perms, nex.AccordPermitVeto)
-		}
-		roles = append(roles, nex.AccordRoleGrant{
-			ID:              "voter-" + sanitizeName(ve.name),
-			Actor:           ve.pub.ID(),
-			Scope:           accordScope,
-			DomainRoles:     ve.dRoles,
-			Permissions:     perms,
-			Weight:          ve.weight,
-			ExpiresAtHeight: voteBy,
-			LimitsHash:      nex.Hash("voter:" + ve.name),
-		})
 	}
 
 	quorum, minPartWeight, minAppCount, minAppW, ballotMode, tieBreak := resolveAccordQuorumDefaults(req, len(normVoters), totalWeight, nex.TieBreakDeadlock)
 
-	rules := nex.DecisionRules{
-		BallotMode:                 ballotMode,
-		BallotPrivacy:              privacy,
-		MinParticipationCount:      quorum,
-		MinParticipationWeight:     minPartWeight,
-		MinApprovalCount:           minAppCount,
-		MinApprovalWeight:          minAppW,
-		MinApprovalMarginWeight:    req.MinApprovalMarginWeight,
-		MandatoryRoles:             mandatoryRoles,
-		TieBreak:                   tieBreak,
-		RequireIndependentResolver: true,
-	}
+	vetoPolicy := nex.VetoPolicy{Mode: nex.VetoDisabled}
 	if vetoEnabled {
 		mode := nex.VetoBlocking
 		overrideW := uint64(0)
@@ -311,22 +269,12 @@ func (m *Manager) openAccordInternal(req OpenAccordRequest) (*AccordRecord, erro
 		if reqEvidence && len(evidenceSlots) == 0 {
 			return nil, errors.New("allow_veto with veto_require_evidence=true requires at least one evidence_tasks or evidence_protocols slot")
 		}
-		rules.Veto = nex.VetoPolicy{
+		vetoPolicy = nex.VetoPolicy{
 			Mode:               mode,
 			MaxVetoesPerActor:  maxVetoes,
 			OverrideWeight:     overrideW,
 			RequireEvidence:    reqEvidence,
 			AllowedDomainRoles: vetoAllowedRoles,
-		}
-	} else {
-		rules.Veto = nex.VetoPolicy{Mode: nex.VetoDisabled}
-	}
-
-	var sealedCfg *nex.SealedTallyConfig
-	if tallyKey != nil {
-		sealedCfg = &nex.SealedTallyConfig{
-			PublicKey:      tallyKey.PublicKey(),
-			TallyAuthority: coordPub.ID(),
 		}
 	}
 
@@ -334,87 +282,130 @@ func (m *Manager) openAccordInternal(req OpenAccordRequest) (*AccordRecord, erro
 	if policyHash == "" {
 		policyHash = v3.ComputeDefaultAccordPolicyHash(gateID, privacy, ballotMode)
 	}
-	spec := nex.AccordSpec{
-		Version:          nex.AccordVersion,
-		Nonce:            sanitizeName("accord-" + gateID),
-		Purpose:          truncateText(nonEmpty(req.Purpose, "Collective decision "+gateID), 240),
-		Scope:            accordScope,
-		PolicyHash:       policyHash,
-		Participants:     participants,
-		Roles:            roles,
-		Evidence:         evidenceSlots,
-		Options:          nexOptions,
-		AllowProposals:   req.AllowProposals,
-		ProposalByHeight: proposalBy,
-		VoteByHeight:     voteBy,
-		ResolveByHeight:  resolveBy,
-		Rules:            rules,
-		SealedTally:      sealedCfg,
-		MaxEvents:        uint32(maxEvents),
+	v3Voters := make([]nex.TwoPhaseVoter, len(voterEntries))
+	proposers := make([]string, 0, len(voterEntries))
+	for i, ve := range voterEntries {
+		v3Voters[i] = nex.TwoPhaseVoter{
+			Actor:       ve.pub.ID(),
+			Weight:      ve.weight,
+			DomainRoles: ve.dRoles,
+		}
+		if req.AllowProposals {
+			proposers = append(proposers, ve.pub.ID())
+		}
+	}
+	maxOpts := len(nexOptions)
+	if req.AllowProposals {
+		maxOpts = maxAccordOptions
+	}
+	nowUnix := time.Now().Unix()
+	if nowUnix <= 0 {
+		nowUnix = 1
+	}
+	proposalCloseAt := req.ProposalCloseAt
+	if proposalCloseAt <= 0 && req.AllowProposals && req.ProposalDeadlineSeconds > 0 {
+		proposalCloseAt = nowUnix + int64(req.ProposalDeadlineSeconds)
+	}
+	resolveByAt := nowUnix + 86400*365
+	if proposalCloseAt > 0 && proposalCloseAt >= resolveByAt {
+		resolveByAt = proposalCloseAt + 86400
+	}
+	accordID := nex.Hash(struct {
+		GoalID     string
+		GateID     string
+		PolicyHash string
+		Height     uint64
+		Nonce      string
+	}{
+		GoalID:     goalID,
+		GateID:     gateID,
+		PolicyHash: policyHash,
+		Height:     baseHeight,
+		Nonce:      sanitizeName("accord-" + gateID),
+	})
+	var freezeAuth string
+	if req.AllowProposals {
+		freezeAuth = coordPub.ID()
+	}
+	spec := nex.PublicAccordV3Spec{
+		WireGeneration:             nex.WireGenerationV3,
+		WireSchema:                 nex.WireSchemaV3,
+		WireKind:                   nex.WireKindAccordPublicV3,
+		AccordID:                   accordID,
+		Nonce:                      sanitizeName("accord-" + gateID),
+		Purpose:                    truncateText(nonEmpty(req.Purpose, "Collective decision "+gateID), 240),
+		Scope:                      accordScope,
+		PolicyHash:                 policyHash,
+		Privacy:                    nex.BallotPrivacyPublic,
+		Participants:               participants,
+		AuthorizedProposers:        proposers,
+		AuthorizedAttesters:        []string{coordPub.ID()},
+		AuthorizedVetoers:          authVetoers,
+		FreezeAuthority:            freezeAuth,
+		ResolveAuthorities:         []string{coordPub.ID()},
+		Voters:                     v3Voters,
+		Evidence:                   evidenceSlots,
+		GenesisOptions:             nexOptions,
+		AllowProposals:             req.AllowProposals,
+		MinProposals:               req.MinProposals,
+		MaxOptions:                 maxOpts,
+		ProposalCloseAt:            proposalCloseAt,
+		ResolveByAt:                resolveByAt,
+		BallotMode:                 ballotMode,
+		AllowBallotRevision:        ballotMode == nex.BallotApproval || req.AllowProposals,
+		MinParticipationCount:      quorum,
+		MinParticipationWeight:     minPartWeight,
+		MinApprovalCount:           minAppCount,
+		MinApprovalWeight:          minAppW,
+		MinApprovalMarginWeight:    req.MinApprovalMarginWeight,
+		MandatoryRoles:             mandatoryRoles,
+		Veto:                       vetoPolicy,
+		TieBreak:                   tieBreak,
+		RequireIndependentResolver: true,
 	}
 
-	accordID, err := stores.Accords.Create(spec)
+	pubAccord, err := nex.NewPublicAccordV3(spec)
 	if err != nil {
-		return nil, fmt.Errorf("nexum AccordStore.Create(%q): %w", gateID, err)
-	}
-	tallyKeyUsed = true
-	cacheAccordSpec(swarmID, accordID, spec)
-
-	if tallyKey != nil {
-		if err := ls.vault.PutTallyKey(accordID, tallyKey); err != nil {
-			return nil, fmt.Errorf("vault Paillier tally key: %w", err)
-		}
+		return nil, fmt.Errorf("nexum NewPublicAccordV3(%q): %w", gateID, err)
 	}
 
-	// Attest all already-finalized upstream TaskHandoffs and EvidenceProtocolBundles atomically in ONE AccordStore.Transact!
 	h := uint64(1)
-	head := accordID
-	var guardStatuses []nex.OptionGuardStatus
-	if len(attestHandoffs) > 0 || len(attestProtocols) > 0 {
-		steps := make([]nex.AccordStep, 0, len(attestHandoffs)+len(attestProtocols))
-		for _, ah := range attestHandoffs {
-			slotID := ah.slotID
-			ho := ah.handoff
-			steps = append(steps, func(view nex.AccordView) (nex.AccordCommand, []byte, bool, error) {
-				cmd := newAccordCommand(accordID, view.Head, coordPub.ID(), "coordinator", accordScope, "attest", sanitizeName("attest-"+slotID), 1)
-				hoCopy := ho
-				cmd.Attest = &nex.AttestPayload{EvidenceID: slotID, Handoff: &hoCopy}
-				sig, err := nex.SignAccordCommand(coordID, cmd)
-				if err != nil {
-					return nex.AccordCommand{}, nil, false, err
-				}
-				return cmd, sig, true, nil
-			})
+	var attestedFacts []nex.VerifiedEvidenceFact
+	for _, ah := range attestHandoffs {
+		hoCopy := ah.handoff
+		fact, aErr := pubAccord.AttestEvidence(coordID, nex.AttestPayload{EvidenceID: ah.slotID, HandoffV3: &hoCopy}, h)
+		if aErr != nil {
+			return nil, fmt.Errorf("nexum PublicAccordV3 attest %q: %w", ah.slotID, aErr)
 		}
-		for _, ap := range attestProtocols {
-			slotID := ap.slotID
-			pb := ap.bundle
-			steps = append(steps, func(view nex.AccordView) (nex.AccordCommand, []byte, bool, error) {
-				cmd := newAccordCommand(accordID, view.Head, coordPub.ID(), "coordinator", accordScope, "attest", sanitizeName("attest-proto-"+slotID), 1)
-				pbCopy := pb
-				cmd.Attest = &nex.AttestPayload{EvidenceID: slotID, Protocol: &pbCopy}
-				sig, err := nex.SignAccordCommand(coordID, cmd)
-				if err != nil {
-					return nex.AccordCommand{}, nil, false, err
-				}
-				return cmd, sig, true, nil
-			})
-		}
-		txView, err := stores.Accords.Transact(accordID, 1, steps...)
-		if err != nil {
-			return nil, fmt.Errorf("nexum Accord attest batch: %w", err)
-		}
-		head = txView.Head
-		h = 2
-		guardStatuses = evaluateOptionGuardsFromView(txView)
-	} else {
-		guardStatuses, _ = evaluateAccordGuardsFromStore(stores, accordID, head)
+		attestedFacts = append(attestedFacts, fact)
+		h++
 	}
+	for _, ap := range attestProtocols {
+		pbCopy := ap.bundle
+		fact, aErr := pubAccord.AttestEvidence(coordID, nex.AttestPayload{EvidenceID: ap.slotID, ProtocolV3: &pbCopy}, h)
+		if aErr != nil {
+			return nil, fmt.Errorf("nexum PublicAccordV3 attest protocol %q: %w", ap.slotID, aErr)
+		}
+		attestedFacts = append(attestedFacts, fact)
+		h++
+	}
+
+	pubBundle := pubAccord.Bundle()
+	exportBundle := nex.NewV3PublicAccordExportBundle(pubBundle)
+	if pErr := persistV3AccordBundleToStore(stores, exportBundle, nex.TrustedSoDContextV3{}); pErr != nil {
+		return nil, fmt.Errorf("nexum AccordV3Store.PutVerified(%q): %w", gateID, pErr)
+	}
+	m.storePublicAccordV3(swarmID, accordID, pubAccord)
+	cacheAccordSpec(swarmID, accordID, spec)
+	pubView, _ := nex.VerifyPublicAccordV3(pubBundle, nex.TrustedSoDContextV3{})
+	head := firstNonEmptyStr(pubView.Head, pubView.SpecDigest, accordID)
+	guardStatuses := evaluateOptionGuardsFromBundleAndFacts(exportBundle, attestedFacts)
 
 	// Register the AccordGate on GoalPlan under ls.mu (fast memory + GoalStore update).
 	ls.mu.Lock()
 	if ls.aggregate.Accords().Has(gateID) {
 		ls.mu.Unlock()
+		m.deletePublicAccordV3(swarmID, accordID)
 		return nil, fmt.Errorf("accord gate %q already exists", gateID)
 	}
 	var allowedOpts []string
@@ -441,6 +432,7 @@ func (m *Manager) openAccordInternal(req OpenAccordRequest) (*AccordRecord, erro
 	newPlanHead, err := stores.Goals.Apply(planRev, nex.Sign(coordID, nex.PlanSignatureDomain, planRev))
 	if err != nil {
 		ls.mu.Unlock()
+		m.deletePublicAccordV3(swarmID, accordID)
 		return nil, fmt.Errorf("register AccordGate %q on GoalPlan: %w", gateID, err)
 	}
 	ls.aggregate.InstallPlanHead(newPlanHead)
@@ -486,6 +478,10 @@ func (m *Manager) openAccordInternal(req OpenAccordRequest) (*AccordRecord, erro
 		ProposalByHeight:        proposalBy,
 		VoteByHeight:            voteBy,
 		ResolveByHeight:         resolveBy,
+		ProtocolVersion:         nex.ProtocolVersionV3,
+		ConsensusMode:           "public_v3",
+		MinProposals:            req.MinProposals,
+		GatePin:                 custodyPinToModel(gatePin),
 		CreatedAt:               now,
 		UpdatedAt:               now,
 	}
@@ -494,25 +490,30 @@ func (m *Manager) openAccordInternal(req OpenAccordRequest) (*AccordRecord, erro
 	proposalGuarded := ls.applyAccordProposalPolicyLocked(rec, req, len(normOpts), now)
 	if err := ls.aggregate.Accords().Open(rec); err != nil {
 		ls.mu.Unlock()
+		m.deletePublicAccordV3(swarmID, accordID)
 		return nil, err
 	}
+	if _, bindErr := host.BindScope(scopeRef, accordID); bindErr != nil {
+		ls.mu.Unlock()
+		return nil, fmt.Errorf("bind fari custody scope: %w", bindErr)
+	}
+	scopeCommitted = true
+	m.setCustodyGateEntry(swarmID, gateID, &custodyGateEntry{scope: scopeRef, pin: gatePin})
 
 	var optNames []string
 	for _, o := range normOpts {
 		optNames = append(optNames, o.ID)
 	}
 	privacyLabel := "public"
-	if privacy == nex.BallotPrivacySealedPaillier {
-		privacyLabel = "SEALED Paillier (CDS94 anti-groupthink)"
-	}
 	openText := fmt.Sprintf("Opened %s Accord %q — options=[%s], voters=[@%s]: %s",
 		privacyLabel, gateID, strings.Join(optNames, ", "), strings.Join(normVoters, ", @"), spec.Purpose)
 	if len(deferredEvidence) > 0 {
 		openText += fmt.Sprintf(" (deferred evidence pending: [%s])", strings.Join(deferredEvidence, ", "))
 	}
 	meta := map[string]string{
-		"accord_id": shortStr(accordID, 16),
-		"privacy":   string(privacy),
+		"accord_id":        shortStr(accordID, 16),
+		"privacy":          string(privacy),
+		"protocol_version": fmt.Sprintf("%d", nex.ProtocolVersionV3),
 	}
 	if normDomain != "" {
 		meta["domain"] = normDomain
@@ -568,7 +569,7 @@ type accordWakeTarget struct {
 
 type attestedHandoffItem struct {
 	slotID  string
-	handoff nex.TaskHandoff
+	handoff nex.TaskHandoffV3
 }
 
 type resolvedAccordInputs struct {
@@ -587,7 +588,7 @@ type resolvedAccordInputs struct {
 	voterRoles            map[string][]string
 	totalWeight           uint64
 	successorCommitment   string
-	normSuccessorSpecs    []nex.ProtocolSpec
+	normSuccessorSpecs    []nex.ProtocolSpecV3
 	nexOptions            []nex.AccordOption
 	normOpts              []AccordOptionSpec
 	mandatoryRoles        []nex.RoleRequirement
@@ -663,22 +664,24 @@ func (m *Manager) resolveAccordInputsLocked(ls *liveSwarm,
 		}
 		out.normEvidenceTasks = append(out.normEvidenceTasks, tn)
 		if tRec.Result != nil {
-			claimReq, claimSig, ok := ls.vault.Claim(tRec.ProtocolID)
+			claimV3, ok := ls.vault.ClaimV3(tRec.ProtocolID)
 			if !ok {
-				return nil, fmt.Errorf("missing claim signature for evidence task %q", tn)
+				return nil, fmt.Errorf("missing V3 claim proof for evidence task %q", tn)
 			}
-			ho, err := stores.Coordination.ExportHandoff(claimReq, claimSig)
+			ho, err := stores.Coordination.ExportHandoffV3(claimV3, tRec.Result.Head, nex.TrustedSoDContextV3{RequireCausalSoD: claimV3.RequireCausalSoD})
 			if err != nil {
-				return nil, fmt.Errorf("export handoff for %q: %w", tn, err)
+				return nil, fmt.Errorf("export V3 handoff for %q: %w", tn, err)
 			}
 			out.evidenceSlots = append(out.evidenceSlots, nex.EvidenceSlot{
 				ID:                 tn,
-				Kind:               nex.EvidenceTaskHandoff,
+				Kind:               nex.EvidenceTaskHandoffV3,
 				GoalID:             ls.aggregate.NexumGoalID(),
 				TaskID:             tRec.TaskID,
 				ExpectedAuthority:  coordPub.ID(),
+				ExpectedSpecDigest: claimV3.SpecDigest,
 				ExpectedResultHash: nex.Hash(*tRec.Result),
 				MinGeneration:      1,
+				RequireCausalSoD:   claimV3.RequireCausalSoD,
 				RequiredAttester:   coordPub.ID(),
 			})
 			out.attestHandoffs = append(out.attestHandoffs, attestedHandoffItem{slotID: tn, handoff: ho})
@@ -691,7 +694,7 @@ func (m *Manager) resolveAccordInputsLocked(ls *liveSwarm,
 			}
 			out.evidenceSlots = append(out.evidenceSlots, nex.EvidenceSlot{
 				ID:                 tn,
-				Kind:               nex.EvidenceTaskHandoff,
+				Kind:               nex.EvidenceTaskHandoffV3,
 				GoalID:             ls.aggregate.NexumGoalID(),
 				TaskID:             tRec.TaskID,
 				ExpectedAuthority:  coordPub.ID(),
@@ -835,10 +838,10 @@ func (m *Manager) resolveAccordInputsLocked(ls *liveSwarm,
 		out.normSuccessorSpecs = cloneProtocolSpecs(req.SuccessorSpecs)
 		for i := range out.normSuccessorSpecs {
 			if out.normSuccessorSpecs[i].Version == 0 {
-				out.normSuccessorSpecs[i].Version = nex.ProtocolVersionV2
+				out.normSuccessorSpecs[i].Version = nex.ProtocolVersionV3
 			}
 		}
-		comm, cErr := nex.SuccessorSpecsCommitment(out.normSuccessorSpecs)
+		comm, cErr := nex.SuccessorV3SpecsCommitment(out.normSuccessorSpecs)
 		if cErr != nil {
 			return nil, fmt.Errorf("invalid successor_specs: %w", cErr)
 		}

@@ -207,7 +207,7 @@ Commands:
   swarm stats <swarm_id> [--json]        Inspect Nexum Store.Stats(), ShardedGoalStore, Consensus & DiscoverGoal telemetry
   swarm board <swarm_id> [--since N]     Read the unified Two-Plane Swarm Board
   swarm tree <swarm_id> [--json]         Inspect nested swarm hierarchy & budget
-  swarm verify [--recursive] <id> [--raw] [--pretty] Verify Nexum v2+v3 proofs, CausalSoD, EpochChain & tallies
+  swarm verify [--recursive] <id> [--raw] [--pretty] Verify Nexum v3 proofs, CausalSoD, EpochChain & tallies
   swarm prune <child_id> [--reason R]    Prune a child swarm branch (--keep-partial=true)
   swarm finish <swarm_id> [--status S]   Mark a Nexum Swarm completed or cancelled (--kill-members, --force)
   swarm work-report --task T (--file F|--content C) [flags]

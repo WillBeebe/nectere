@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/swarm/commitment/custody"
 	v3 "github.com/WillBeebe/nectere/internal/swarm/commitment/v3"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -77,21 +79,25 @@ func TestV3Accord_TwoPhaseSealedLifecycleAndGuards(t *testing.T) {
 	}
 	ls.mu.RLock()
 	tRec := ls.aggregate.Task("t_ev_v3")
-	claimReq, claimSig, hasClaim := ls.vault.Claim(tRec.ProtocolID)
+	claimV3, hasClaim := ls.vault.ClaimV3(tRec.ProtocolID)
 	goalID := ls.aggregate.NexumGoalID()
 	taskID := tRec.TaskID
+	var taskHead string
+	if tRec.Result != nil {
+		taskHead = tRec.Result.Head
+	}
 	ls.mu.RUnlock()
 	if !hasClaim {
-		t.Fatal("missing claim for t_ev_v3")
+		t.Fatal("missing V3 claim for t_ev_v3")
 	}
 	stores, _, releaseStores, err := ls.residency.Acquire()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer releaseStores()
-	ho, err := stores.Coordination.ExportHandoff(claimReq, claimSig)
+	ho, err := stores.Coordination.ExportHandoffV3(claimV3, taskHead, nex.TrustedSoDContextV3{RequireCausalSoD: claimV3.RequireCausalSoD})
 	if err != nil {
-		t.Fatalf("ExportHandoff: %v", err)
+		t.Fatalf("ExportHandoffV3: %v", err)
 	}
 
 	v3Mgr := NewV3AccordManager()
@@ -115,7 +121,7 @@ func TestV3Accord_TwoPhaseSealedLifecycleAndGuards(t *testing.T) {
 		Evidence: []nex.EvidenceSlot{
 			{
 				ID:                "t_ev_v3",
-				Kind:              nex.EvidenceTaskHandoff,
+				Kind:              nex.EvidenceTaskHandoffV3,
 				GoalID:            goalID,
 				TaskID:            taskID,
 				ExpectedAuthority: coordPub.ID(),
@@ -171,7 +177,7 @@ func TestV3Accord_TwoPhaseSealedLifecycleAndGuards(t *testing.T) {
 	}, 125); !errors.Is(err, nex.ErrTwoPhaseAuthority) {
 		t.Fatalf("expected ErrTwoPhaseAuthority for unauthorized proposer, got %v", err)
 	}
-	if _, _, err := v3Mgr.AttestEvidence(sid, gateID, coordID, nex.AttestPayload{EvidenceID: "t_ev_v3", Handoff: &ho}, 1); err != nil {
+	if _, _, err := v3Mgr.AttestEvidence(sid, gateID, coordID, nex.AttestPayload{EvidenceID: "t_ev_v3", HandoffV3: &ho}, 1); err != nil {
 		t.Fatalf("AttestEvidence: %v", err)
 	}
 
@@ -1050,11 +1056,11 @@ func TestV3Accord_ManagerSwarmIntegrationTwoPhaseAndThreshold(t *testing.T) {
 			if !it.Verified || !it.Sealed || it.ExportJSON == "" {
 				t.Fatalf("unexpected threshold proof item: %+v", it)
 			}
-			var decoded nex.TwoPhaseThresholdAccordBundle
+			var decoded nex.V3AccordExportBundle
 			if err := json.Unmarshal([]byte(it.ExportJSON), &decoded); err != nil {
 				t.Fatalf("unmarshal exported threshold bundle: %v", err)
 			}
-			if err := nex.VerifyTwoPhaseThresholdAccord(decoded); err != nil {
+			if _, err := nex.VerifyV3AccordBundle(decoded, acThresh.AccordID, resolvedThresh.Head, nex.TrustedSoDContextV3{}); err != nil {
 				t.Fatalf("re-verify exported threshold bundle JSON: %v", err)
 			}
 			verifiedThresholdJSON = true
@@ -1154,12 +1160,12 @@ func TestV3Accord_SealedPaillierRestartRecoveryAndProofs(t *testing.T) {
 	}
 
 	autoFalse := false
-	ac, err := mgr.OpenAccord(OpenAccordRequest{
+	acPub, err := mgr.OpenAccord(OpenAccordRequest{
 		SwarmID:      sid,
 		CallerConvID: coordConv,
-		GateID:       "g_sealed_restart",
-		Purpose:      "Verify sealed Paillier recovery across Manager restarts",
-		Privacy:      nex.BallotPrivacySealedPaillier,
+		GateID:       "g_public_restart",
+		Purpose:      "Verify Public V3 Accord & GatePin recovery across Manager restarts",
+		Privacy:      nex.BallotPrivacyPublic,
 		AutoResolve:  &autoFalse,
 		Voters:       voters,
 		Options: []AccordOptionSpec{
@@ -1169,41 +1175,38 @@ func TestV3Accord_SealedPaillierRestartRecoveryAndProofs(t *testing.T) {
 	})
 	if err != nil {
 		mgr.Close()
-		t.Fatalf("OpenAccord(g_sealed_restart): %v", err)
+		t.Fatalf("OpenAccord(g_public_restart): %v", err)
 	}
 
 	if testing.Short() {
-		// Exercise a cold read of the open gate. The non-short case also
-		// crosses two restarts with encrypted ballots and verifies the proof.
-		v3.DefaultAccordSupport().ForgetSpec(accordCacheKey(sid, ac.AccordID))
+		v3.DefaultAccordSupport().ForgetSpec(accordCacheKey(sid, acPub.AccordID))
 		mgr.Close()
 		restored, err := NewManager(ls, dir, dir, nil)
-		noErr(t, err, "reopen sealed gate")
+		noErr(t, err, "reopen public gate")
 		defer restored.Close()
 		live, err := restored.getLive(sid)
-		noErr(t, err, "load sealed gate")
+		noErr(t, err, "load public gate")
+		noErr(t, restored.RecoverSwarmCustodyAndAccords(live), "RecoverSwarmCustodyAndAccords")
 		live.mu.Lock()
-		defer live.mu.Unlock()
-		_, err = restored.loadAccordSpecLocked(live, ac.AccordID)
-		noErr(t, err, "load cold sealed spec")
+		_, err = restored.loadAccordSpecLocked(live, acPub.AccordID)
+		live.mu.Unlock()
+		noErr(t, err, "load cold public v3 spec")
 		return
 	}
 
-	// Cast first sealed ballot before restart.
+	// Cast first public ballot before restart.
 	if _, err := mgr.CastAccordBallot(CastBallotRequest{
 		SwarmID:      sid,
 		CallerConvID: convs["v1"],
-		GateID:       "g_sealed_restart",
+		GateID:       "g_public_restart",
 		OptionID:     "opt_ship",
-		Rationale:    "v1 sealed rationale before restart",
+		Rationale:    "v1 public rationale before restart",
 	}); err != nil {
 		mgr.Close()
-		t.Fatalf("CastAccordBallot(v1): %v", err)
+		t.Fatalf("CastAccordBallot(v1 public): %v", err)
 	}
 
-	// Evict in-memory spec cache and close Manager to simulate full daemon restart.
-	cacheKey := accordCacheKey(sid, ac.AccordID)
-	v3.DefaultAccordSupport().ForgetSpec(cacheKey)
+	v3.DefaultAccordSupport().ForgetSpec(accordCacheKey(sid, acPub.AccordID))
 	mgr.Close()
 
 	mgr2, err := NewManager(ls, dir, dir, nil)
@@ -1211,15 +1214,70 @@ func TestV3Accord_SealedPaillierRestartRecoveryAndProofs(t *testing.T) {
 		t.Fatalf("NewManager(restart 1): %v", err)
 	}
 	mgr2.SetTimingForTests(10*time.Millisecond, 5*time.Millisecond)
+	live2, err := mgr2.getLive(sid)
+	noErr(t, err, "getLive(restart 1)")
+	noErr(t, mgr2.RecoverSwarmCustodyAndAccords(live2), "RecoverSwarmCustodyAndAccords")
 
-	// Cast remaining ballots after restart (cold AccordSpec reload from store).
 	for _, vote := range []struct {
 		voter string
 		opt   string
 		rat   string
 	}{
-		{"v2", "opt_ship", "v2 sealed rationale after restart"},
-		{"v3", "opt_hold", "v3 sealed rationale after restart"},
+		{"v2", "opt_ship", "v2 public rationale after restart"},
+		{"v3", "opt_hold", "v3 public rationale after restart"},
+	} {
+		if _, err := mgr2.CastAccordBallot(CastBallotRequest{
+			SwarmID:      sid,
+			CallerConvID: convs[vote.voter],
+			GateID:       "g_public_restart",
+			OptionID:     vote.opt,
+			Rationale:    vote.rat,
+		}); err != nil {
+			mgr2.Close()
+			t.Fatalf("CastAccordBallot(%s after restart): %v", vote.voter, err)
+		}
+	}
+	resPub, err := mgr2.ResolveAccord(ResolveAccordRequest{
+		SwarmID:      sid,
+		CallerConvID: coordConv,
+		GateID:       "g_public_restart",
+		Reason:       "Settle public V3 Accord after restart",
+	})
+	if err != nil {
+		mgr2.Close()
+		t.Fatalf("ResolveAccord(g_public_restart): %v", err)
+	}
+	if resPub.Phase != nex.AccordPhaseDecided || resPub.Outcome == nil || resPub.Outcome.WinningOptionID != "opt_ship" {
+		mgr2.Close()
+		t.Fatalf("unexpected resolved public V3 Accord after restart: %+v", resPub)
+	}
+
+	// Open, vote, and resolve 3072-bit TwoPhaseSealed Accord, then persist terminal V3 bundle across second restart.
+	acSealed, err := mgr2.OpenAccord(OpenAccordRequest{
+		SwarmID:      sid,
+		CallerConvID: coordConv,
+		GateID:       "g_sealed_restart",
+		Purpose:      "Verify TwoPhaseSealed 3072-bit bundle persists across Manager restarts",
+		Privacy:      BallotPrivacyTwoPhaseSealed,
+		AutoResolve:  &autoFalse,
+		Voters:       voters,
+		Options: []AccordOptionSpec{
+			{ID: "opt_ship", Title: "Ship verified build"},
+			{ID: "opt_hold", Title: "Hold release"},
+		},
+	})
+	if err != nil {
+		mgr2.Close()
+		t.Fatalf("OpenAccord(g_sealed_restart): %v", err)
+	}
+	for _, vote := range []struct {
+		voter string
+		opt   string
+		rat   string
+	}{
+		{"v1", "opt_ship", "v1 sealed rationale"},
+		{"v2", "opt_ship", "v2 sealed rationale"},
+		{"v3", "opt_hold", "v3 sealed rationale"},
 	} {
 		if _, err := mgr2.CastAccordBallot(CastBallotRequest{
 			SwarmID:      sid,
@@ -1229,17 +1287,14 @@ func TestV3Accord_SealedPaillierRestartRecoveryAndProofs(t *testing.T) {
 			Rationale:    vote.rat,
 		}); err != nil {
 			mgr2.Close()
-			t.Fatalf("CastAccordBallot(%s after restart): %v", vote.voter, err)
+			t.Fatalf("CastAccordBallot(sealed %s): %v", vote.voter, err)
 		}
 	}
-
-	// ResolveAccord restores the 3072-bit Paillier key from the encrypted vault,
-	// decrypts the homomorphic tally, and verifies the GMR equality proof.
 	resolved, err := mgr2.ResolveAccord(ResolveAccordRequest{
 		SwarmID:      sid,
 		CallerConvID: coordConv,
 		GateID:       "g_sealed_restart",
-		Reason:       "Settle sealed Accord after restart",
+		Reason:       "Settle TwoPhaseSealed Accord before second restart",
 	})
 	if err != nil {
 		mgr2.Close()
@@ -1247,17 +1302,17 @@ func TestV3Accord_SealedPaillierRestartRecoveryAndProofs(t *testing.T) {
 	}
 	if resolved.Phase != nex.AccordPhaseDecided || resolved.Outcome == nil || resolved.Outcome.WinningOptionID != "opt_ship" || !resolved.SealedProofOK {
 		mgr2.Close()
-		t.Fatalf("unexpected resolved sealed Accord after restart: phase=%s outcome=%+v proofOK=%v",
+		t.Fatalf("unexpected resolved sealed Accord: phase=%s outcome=%+v proofOK=%v",
 			resolved.Phase, resolved.Outcome, resolved.SealedProofOK)
 	}
 	if len(resolved.ReleasedRationales) != 3 || resolved.TamperedRationales != 0 {
 		mgr2.Close()
-		t.Fatalf("unexpected released rationales after restart: released=%d tampered=%d",
+		t.Fatalf("unexpected released rationales: released=%d tampered=%d",
 			len(resolved.ReleasedRationales), resolved.TamperedRationales)
 	}
 	mgr2.Close()
 
-	// Second restart: verify persisted swarm proofs and standalone offline Accord bundle.
+	// Second restart: verify persisted swarm proofs and standalone offline V3AccordExportBundle.
 	mgr3, err := NewManager(ls, dir, dir, nil)
 	if err != nil {
 		t.Fatalf("NewManager(restart 2): %v", err)
@@ -1277,17 +1332,320 @@ func TestV3Accord_SealedPaillierRestartRecoveryAndProofs(t *testing.T) {
 			if !it.Verified || !it.Sealed || it.ExportJSON == "" {
 				t.Fatalf("unexpected sealed Accord proof item after restart: %+v", it)
 			}
-			var decoded nex.AccordBundle
+			var decoded nex.V3AccordExportBundle
 			if err := json.Unmarshal([]byte(it.ExportJSON), &decoded); err != nil {
-				t.Fatalf("unmarshal exported sealed Accord bundle: %v", err)
+				t.Fatalf("unmarshal exported sealed V3AccordExportBundle: %v", err)
 			}
-			if _, err := nex.VerifyAccordBundle(decoded, ac.AccordID, resolved.Head); err != nil {
-				t.Fatalf("offline nex.VerifyAccordBundle after restart: %v", err)
+			if _, err := nex.VerifyV3AccordBundle(decoded, acSealed.AccordID, resolved.Head, nex.TrustedSoDContextV3{}); err != nil {
+				t.Fatalf("offline nex.VerifyV3AccordBundle after restart: %v", err)
 			}
 			verifiedSealedJSON = true
 		}
 	}
 	if !verifiedSealedJSON {
 		t.Fatal("missing g_sealed_restart proof item in VerifySwarmProofs after restart")
+	}
+}
+
+func TestV3Accord_FariCustodyModes_And_RetiredSealedPaillierRejected(t *testing.T) {
+	t.Run("retired_sealed_paillier_fail_closed", func(t *testing.T) {
+		mgr, _, sid, coordConv, _ := setupAccordTestSwarm(t, "v1", "v2")
+		_, err := mgr.OpenAccord(OpenAccordRequest{
+			SwarmID:      sid,
+			CallerConvID: coordConv,
+			GateID:       "g_legacy_v2",
+			Purpose:      "Must reject retired sealed_paillier",
+			Privacy:      nex.BallotPrivacy("sealed_paillier"),
+			Voters:       []string{"v1", "v2"},
+			Options:      []AccordOptionSpec{{ID: "a", Title: "A"}},
+		})
+		if !errors.Is(err, custody.ErrUnsupportedPrivacyMode) {
+			t.Fatalf("expected ErrUnsupportedPrivacyMode for sealed_paillier, got %v", err)
+		}
+
+		// Fixed-option PromoteAccord MUST default Stage-2 privacy to two_phase_sealed and reject sealed_paillier.
+		pubRec, err := mgr.OpenAccord(OpenAccordRequest{
+			SwarmID:        sid,
+			CallerConvID:   coordConv,
+			GateID:         "g_pub_promo_src",
+			Purpose:        "Brainstorm",
+			AllowProposals: true,
+			Voters:         []string{"v1", "v2"},
+			Options:        []AccordOptionSpec{{ID: "opt_a", Title: "A"}, {ID: "opt_b", Title: "B"}},
+		})
+		noErr(t, err, "OpenAccord public")
+		_, err = mgr.CloseAccordProposals(CloseProposalsRequest{SwarmID: sid, CallerConvID: coordConv, GateID: pubRec.GateID})
+		noErr(t, err, "CloseAccordProposals")
+		_, convsErr := mgr.CastAccordBallot(CastBallotRequest{SwarmID: sid, CallerConvID: coordConv, GateID: pubRec.GateID, OptionID: "opt_a", Rationale: "non-voter check"})
+		if convsErr == nil {
+			t.Fatal("expected non-voter to fail")
+		}
+		// Resolve pubRec cleanly, then verify PromoteAccord rejects Privacy=sealed_paillier.
+		live, lErr := mgr.getLive(sid)
+		noErr(t, lErr, "getLive")
+		live.mu.RLock()
+		_, v1Conv := live.aggregate.Member("v1").Name, live.aggregate.Member("v1").ConversationID
+		_, v2Conv := live.aggregate.Member("v2").Name, live.aggregate.Member("v2").ConversationID
+		live.mu.RUnlock()
+		_, err = mgr.CastAccordBallot(CastBallotRequest{SwarmID: sid, CallerConvID: v1Conv, GateID: pubRec.GateID, OptionID: "opt_a", Rationale: "v1"})
+		noErr(t, err, "vote v1")
+		_, err = mgr.CastAccordBallot(CastBallotRequest{SwarmID: sid, CallerConvID: v2Conv, GateID: pubRec.GateID, OptionID: "opt_a", Rationale: "v2"})
+		noErr(t, err, "vote v2")
+		_, err = mgr.PromoteAccord(context.Background(), sid, coordConv, PromoteAccordRequest{
+			SourceGateID: pubRec.GateID,
+			TargetGateID: "g_promo_legacy_v2",
+			Privacy:      nex.BallotPrivacy("sealed_paillier"),
+		})
+		if !errors.Is(err, custody.ErrUnsupportedPrivacyMode) {
+			t.Fatalf("expected ErrUnsupportedPrivacyMode on PromoteAccord(sealed_paillier), got %v", err)
+		}
+	})
+
+	t.Run("enforce_rejects_unreviewed_mathbig_and_admits_reviewed_gate", func(t *testing.T) {
+		ctx := context.Background()
+		mgr, _, sid, coordConv, convs := setupAccordTestSwarm(t, "v1", "v2", "v3")
+
+		// Enforce mode with default ReferenceProviderGate MUST fail closed on unreviewed math/big provider!
+		if _, err := mgr.ConfigureCustodyHost(custody.HostConfig{RuntimeMode: custody.ModeEnforce}); err != nil {
+			t.Fatalf("ConfigureCustodyHost(enforce): %v", err)
+		}
+		_, err := mgr.OpenAccord(OpenAccordRequest{
+			SwarmID:      sid,
+			CallerConvID: coordConv,
+			GateID:       "g_enforce_ref_blocked",
+			Purpose:      "Must reject unreviewed mathbig-ref under enforce",
+			Privacy:      BallotPrivacyTwoPhaseSealed,
+			Voters:       []string{"v1", "v2"},
+			Options:      []AccordOptionSpec{{ID: "ship", Title: "Ship"}},
+		})
+		if !errors.Is(err, custody.ErrProviderNotReviewed) {
+			t.Fatalf("expected ErrProviderNotReviewed in enforce mode, got %v", err)
+		}
+
+		// Plug in CT-reviewed provider gate -> enforce admits and runs full threshold + single lifecycle!
+		reviewedGate := custody.ProviderGateFunc(func(providerID string, req custody.ProviderRequirement) (custody.ProviderReadiness, error) {
+			return custody.ProviderReadiness{
+				Identity: custody.ProviderIdentity{
+					ID:       nonEmpty(providerID, custody.ProviderIDReferenceMathBig),
+					Revision: "v4-ct-reviewed",
+					Profile:  custody.ProviderProfileHardenedCTReviewed,
+				},
+				EnforceEligible:     true,
+				MinModulusBits:      3072,
+				MaxModulusBits:      8192,
+				MaxThresholdParties: 16,
+				Platform:            runtime.GOOS + "/" + runtime.GOARCH,
+			}, nil
+		})
+		host, err := mgr.ConfigureCustodyHost(custody.HostConfig{
+			RuntimeMode:  custody.ModeEnforce,
+			ProviderGate: reviewedGate,
+		})
+		noErr(t, err, "ConfigureCustodyHost(enforce + reviewedGate)")
+
+		// Fixed-option Stage-1 -> PromoteAccord -> defaults Stage-2 to two_phase_sealed with GatePin!
+		if _, err := mgr.OpenAccord(OpenAccordRequest{
+			SwarmID:      sid,
+			CallerConvID: coordConv,
+			GateID:       "g_stage1_enforce",
+			Purpose:      "Enforced Stage-1 Public",
+			Voters:       []string{"v1", "v2"},
+			Options:      []AccordOptionSpec{{ID: "ship", Title: "Ship"}, {ID: "hold", Title: "Hold"}},
+		}); err != nil {
+			t.Fatalf("OpenAccord stage1 enforce: %v", err)
+		}
+		for _, vn := range []string{"v1", "v2"} {
+			if _, err := mgr.CastAccordBallot(CastBallotRequest{
+				SwarmID: sid, CallerConvID: convs[vn], GateID: "g_stage1_enforce", OptionID: "ship", Rationale: "ok",
+			}); err != nil {
+				t.Fatalf("cast stage1 (%s): %v", vn, err)
+			}
+		}
+		promoted, err := mgr.PromoteAccord(ctx, sid, coordConv, PromoteAccordRequest{
+			SourceGateID: "g_stage1_enforce",
+			TargetGateID: "g_stage2_enforce",
+			TopK:         1,
+		})
+		noErr(t, err, "PromoteAccord under enforce")
+		if promoted.Privacy != BallotPrivacyTwoPhaseSealed || promoted.AllowProposals {
+			t.Fatalf("expected promoted privacy=two_phase_sealed & AllowProposals=false, got privacy=%s allow=%v", promoted.Privacy, promoted.AllowProposals)
+		}
+		if promoted.GatePin == nil || promoted.GatePin.RuntimeMode != string(custody.ModeEnforce) || promoted.GatePin.Provider.Profile != string(custody.ProviderProfileHardenedCTReviewed) {
+			t.Fatalf("expected Enforce GatePin persisted on promoted Accord, got %+v", promoted.GatePin)
+		}
+
+		// Open & settle a (2,3)-threshold_paillier Accord under enforce mode and verify GatePin + scope cleanup.
+		autoFalse := false
+		thAc, err := mgr.OpenAccord(OpenAccordRequest{
+			SwarmID:              sid,
+			CallerConvID:         coordConv,
+			GateID:               "g_thresh_enforce",
+			Purpose:              "Threshold custody test under enforce",
+			Privacy:              BallotPrivacyThresholdPaillier,
+			ThresholdEnabled:     true,
+			Threshold:            2,
+			ThresholdAuthorities: []string{"v1", "v2", "v3"},
+			AutoResolve:          &autoFalse,
+			Voters:               []string{"v1", "v2", "v3"},
+			Options:              []AccordOptionSpec{{ID: "go", Title: "Go"}, {ID: "stop", Title: "Stop"}},
+		})
+		noErr(t, err, "OpenAccord(threshold enforce)")
+		if thAc.GatePin == nil || !thAc.GatePin.LocalCustody || thAc.GatePin.Provider.Profile != string(custody.ProviderProfileHardenedCTReviewed) {
+			t.Fatalf("unexpected threshold GatePin: %+v", thAc.GatePin)
+		}
+		if _, _, lErr := host.LookupGate(sid, "g_thresh_enforce"); lErr != nil {
+			t.Fatalf("expected live custody scope while Accord open: %v", lErr)
+		}
+		if !testing.Short() {
+			for _, vn := range []string{"v1", "v2", "v3"} {
+				_, bErr := mgr.CastAccordBallot(CastBallotRequest{SwarmID: sid, CallerConvID: convs[vn], GateID: "g_thresh_enforce", OptionID: "go", Rationale: "thresh"})
+				noErr(t, bErr, "threshold ballot "+vn)
+			}
+			for _, auth := range []string{"v1", "v2"} {
+				_, _, pErr := mgr.ContributeAccordThresholdPartial(ContributeThresholdPartialRequest{
+					SwarmID: sid, CallerConvID: convs[auth], GateID: "g_thresh_enforce",
+				})
+				noErr(t, pErr, "ContributeAccordThresholdPartial "+auth)
+			}
+			res, rErr := mgr.ResolveAccord(ResolveAccordRequest{SwarmID: sid, CallerConvID: coordConv, GateID: "g_thresh_enforce", Reason: "settle"})
+			noErr(t, rErr, "ResolveAccord(threshold enforce)")
+			if res.Phase != nex.AccordPhaseDecided || res.Outcome.WinningOptionID != "go" {
+				t.Fatalf("unexpected threshold resolution: %+v", res)
+			}
+			if _, _, lErr := host.LookupGate(sid, "g_thresh_enforce"); !errors.Is(lErr, custody.ErrScopeNotFound) {
+				t.Fatalf("expected custody scope closed after settlement, got %v", lErr)
+			}
+		}
+	})
+}
+
+func TestV3Accord_GatePinTamperFailsClosed_And_CrashRecovery(t *testing.T) {
+	ls := newFakeSwarmLS()
+	dir := t.TempDir()
+	mgr, err := NewManager(ls, dir, dir, nil)
+	noErr(t, err, "NewManager")
+	defer mgr.Close()
+
+	_, err = mgr.ConfigureCustodyHost(custody.HostConfig{RuntimeMode: custody.ModeShadow})
+	noErr(t, err, "ConfigureCustodyHost(shadow)")
+
+	ctx := context.Background()
+	coordConv := "conv-coord-pin-crash"
+	snap, err := mgr.InitSwarm(ctx, InitSwarmRequest{Title: "GatePin Crash Recovery", GoalPurpose: "Test pin tampering and host restart", CoordinatorConvID: coordConv})
+	noErr(t, err, "InitSwarm")
+	sid := snap.SwarmID
+	v1, err := mgr.SpawnMember(ctx, SpawnMemberRequest{SwarmID: sid, CallerConvID: coordConv, Name: "v1", Role: RoleVerifier, Brief: "Independent verifier"})
+	noErr(t, err, "spawn v1")
+	v2, err := mgr.SpawnMember(ctx, SpawnMemberRequest{SwarmID: sid, CallerConvID: coordConv, Name: "v2", Role: RoleVerifier, Brief: "Independent verifier"})
+	noErr(t, err, "spawn v2")
+
+	autoFalse := false
+	_, err = mgr.OpenAccord(OpenAccordRequest{
+		SwarmID:      sid,
+		CallerConvID: coordConv,
+		GateID:       "g_pin_test",
+		Purpose:      "Verify GatePin enforcement & recovery",
+		Privacy:      nex.BallotPrivacyPublic,
+		AutoResolve:  &autoFalse,
+		Voters:       []string{"v1", "v2"},
+		Options:      []AccordOptionSpec{{ID: "a", Title: "A"}, {ID: "b", Title: "B"}},
+	})
+	noErr(t, err, "OpenAccord")
+
+	_, err = mgr.CastAccordBallot(CastBallotRequest{SwarmID: sid, CallerConvID: v1.ConversationID, GateID: "g_pin_test", OptionID: "a", Rationale: "pre-tamper"})
+	noErr(t, err, "CastAccordBallot v1")
+
+	// Tamper persisted GatePin provider -> ballot, resolve, and expire MUST fail closed with ErrPinMismatch!
+	live, err := mgr.getLive(sid)
+	noErr(t, err, "getLive")
+	live.mu.Lock()
+	accSnap := live.aggregate.Accords().Snapshot()
+	rec := accSnap["g_pin_test"]
+	if rec == nil || rec.GatePin == nil {
+		live.mu.Unlock()
+		t.Fatal("expected non-nil g_pin_test record and GatePin")
+	}
+	savedPin := *rec.GatePin
+	rec.GatePin.Provider.ID = "rogue/tampered-provider"
+	live.aggregate.Accords().Restore(accSnap, live.aggregate.Accords().Order())
+	_ = live.persistAccordDirtyLocked("g_pin_test")
+	live.mu.Unlock()
+
+	if _, err := mgr.CastAccordBallot(CastBallotRequest{SwarmID: sid, CallerConvID: v2.ConversationID, GateID: "g_pin_test", OptionID: "a", Rationale: "must fail"}); !errors.Is(err, custody.ErrPinMismatch) {
+		t.Fatalf("expected ErrPinMismatch on CastAccordBallot after pin tamper, got %v", err)
+	}
+	if _, err := mgr.ResolveAccord(ResolveAccordRequest{SwarmID: sid, CallerConvID: coordConv, GateID: "g_pin_test"}); !errors.Is(err, custody.ErrPinMismatch) {
+		t.Fatalf("expected ErrPinMismatch on ResolveAccord after pin tamper, got %v", err)
+	}
+
+	// Restore valid pin, verify mode downgrade (shadow -> off) fails closed, then recover cleanly under shadow.
+	live.mu.Lock()
+	restoreSnap := live.aggregate.Accords().Snapshot()
+	if restoreRec := restoreSnap["g_pin_test"]; restoreRec != nil && restoreRec.GatePin != nil {
+		*restoreRec.GatePin = savedPin
+		live.aggregate.Accords().Restore(restoreSnap, live.aggregate.Accords().Order())
+	}
+	_ = live.persistAccordDirtyLocked("g_pin_test")
+	live.mu.Unlock()
+
+	mgr.ShutdownCustodyHost()
+	_, err = mgr.ConfigureCustodyHost(custody.HostConfig{RuntimeMode: custody.ModeOff})
+	noErr(t, err, "configure downgraded ModeOff")
+	if _, _, dErr := mgr.verifyAndRecoverCustodyGate(live, live.aggregate.Accords().Record("g_pin_test")); !errors.Is(dErr, custody.ErrPinMismatch) {
+		t.Fatalf("expected ErrPinMismatch when host runtime mode downgraded below persisted GatePin, got %v", dErr)
+	}
+
+	mgr.ShutdownCustodyHost()
+	_, err = mgr.ConfigureCustodyHost(custody.HostConfig{RuntimeMode: custody.ModeShadow})
+	noErr(t, err, "reconfigure Host after crash")
+	noErr(t, mgr.RecoverSwarmCustodyAndAccords(live), "RecoverSwarmCustodyAndAccords")
+
+	_, err = mgr.CastAccordBallot(CastBallotRequest{SwarmID: sid, CallerConvID: v2.ConversationID, GateID: "g_pin_test", OptionID: "a", Rationale: "post-recovery"})
+	noErr(t, err, "CastAccordBallot v2 after custody crash recovery")
+	res, err := mgr.ResolveAccord(ResolveAccordRequest{SwarmID: sid, CallerConvID: coordConv, GateID: "g_pin_test"})
+	noErr(t, err, "ResolveAccord after custody crash recovery")
+	if res.Phase != nex.AccordPhaseDecided || res.Outcome.WinningOptionID != "a" {
+		t.Fatalf("unexpected resolution after custody crash recovery: %+v", res)
+	}
+
+	// Verify monotonic mode-upgrade crash recovery (shadow -> enforce): open under ModeShadow,
+	// restart CustodyHost under ModeEnforce, recover & ratify GatePin.RuntimeMode -> "enforce",
+	// and verify post-recovery CastAccordBallot + ResolveAccord succeed without ErrPinMismatch.
+	_, err = mgr.OpenAccord(OpenAccordRequest{
+		SwarmID:      sid,
+		CallerConvID: coordConv,
+		GateID:       "g_pin_upgrade",
+		Purpose:      "Verify monotonic shadow->enforce GatePin crash recovery",
+		Privacy:      nex.BallotPrivacyPublic,
+		AutoResolve:  &autoFalse,
+		Voters:       []string{"v1", "v2"},
+		Options:      []AccordOptionSpec{{ID: "a", Title: "A"}, {ID: "b", Title: "B"}},
+	})
+	noErr(t, err, "OpenAccord(g_pin_upgrade under shadow)")
+	_, err = mgr.CastAccordBallot(CastBallotRequest{SwarmID: sid, CallerConvID: v1.ConversationID, GateID: "g_pin_upgrade", OptionID: "a", Rationale: "pre-upgrade"})
+	noErr(t, err, "CastAccordBallot v1 on g_pin_upgrade")
+
+	mgr.ShutdownCustodyHost()
+	_, err = mgr.ConfigureCustodyHost(custody.HostConfig{RuntimeMode: custody.ModeEnforce})
+	noErr(t, err, "reconfigure Host to ModeEnforce")
+	noErr(t, mgr.RecoverSwarmCustodyAndAccords(live), "RecoverSwarmCustodyAndAccords(ModeEnforce)")
+
+	live.mu.RLock()
+	upgRec := live.aggregate.Accords().Record("g_pin_upgrade")
+	var upgMode string
+	if upgRec != nil && upgRec.GatePin != nil {
+		upgMode = upgRec.GatePin.RuntimeMode
+	}
+	live.mu.RUnlock()
+	if upgMode != string(custody.ModeEnforce) {
+		t.Fatalf("expected ratified GatePin.RuntimeMode=%q after shadow->enforce recovery, got %q", custody.ModeEnforce, upgMode)
+	}
+
+	_, err = mgr.CastAccordBallot(CastBallotRequest{SwarmID: sid, CallerConvID: v2.ConversationID, GateID: "g_pin_upgrade", OptionID: "a", Rationale: "post-enforce-recovery"})
+	noErr(t, err, "CastAccordBallot v2 after shadow->enforce recovery")
+	upgRes, err := mgr.ResolveAccord(ResolveAccordRequest{SwarmID: sid, CallerConvID: coordConv, GateID: "g_pin_upgrade"})
+	noErr(t, err, "ResolveAccord after shadow->enforce recovery")
+	if upgRes.Phase != nex.AccordPhaseDecided || upgRes.Outcome.WinningOptionID != "a" {
+		t.Fatalf("unexpected resolution after shadow->enforce recovery: %+v", upgRes)
 	}
 }

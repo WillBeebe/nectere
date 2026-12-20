@@ -114,7 +114,7 @@ func TestRejectUntrustedProofs(t *testing.T) {
 		Handoffs:  []fides.HandoffPin{{TaskID: h.Task.ID(), ResultHash: nex.Hash(h.Result)}},
 	})
 	good := jsonFile(t, h)
-	h.ClaimSignature[0] ^= 1
+	h.Claim.Signature[0] ^= 1
 	bad := jsonFile(t, map[string]any{"all_verified": true, "task_handoffs": []any{
 		map[string]any{"verified": true, "handoff": h},
 	}})

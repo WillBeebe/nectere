@@ -22,7 +22,7 @@ type ProposeOptionRequest struct {
 	ExtraMandatoryRoles []nex.RoleRequirement `json:"extra_mandatory_roles,omitempty"`
 }
 
-// ProposeAccordOption commits a signed proposal command on an open public Accord via AccordStore.Transact off ls.mu.
+// ProposeAccordOption commits a signed proposal on an open V3 public or V3 Accord off ls.mu.
 func (m *Manager) ProposeAccordOption(req ProposeOptionRequest) (*AccordRecord, error) {
 	ls, caller, err := m.resolveSwarmAndMember(req.SwarmID, req.CallerConvID)
 	if err != nil {
@@ -55,7 +55,7 @@ func (m *Manager) ProposeAccordOption(req ProposeOptionRequest) (*AccordRecord, 
 		return nil, err
 	}
 	vVault := ls.memberVaultLocked(caller)
-	vPub, ok, err := vVault.PublicKey(caller)
+	vID, _, ok, err := vVault.Identity(caller)
 	if err != nil || !ok {
 		ls.mu.Unlock()
 		return nil, fmt.Errorf("proposer @%s identity missing", caller)
@@ -74,6 +74,11 @@ func (m *Manager) ProposeAccordOption(req ProposeOptionRequest) (*AccordRecord, 
 		ls.mu.Unlock()
 		return nil, err
 	}
+	recSnapshot := cloneAccord(rec)
+	if _, _, cErr := m.verifyAndRecoverCustodyGateLocked(ls, recSnapshot); cErr != nil {
+		ls.mu.Unlock()
+		return nil, cErr
+	}
 
 	opt, cleanSpec, err := ls.buildAccordOptionLocked(gateID, coordPub, req.Option, uint32(len(rec.Options)+1), req.Guard, req.Binding, req.ExtraMandatoryRoles)
 	if err != nil {
@@ -89,18 +94,25 @@ func (m *Manager) ProposeAccordOption(req ProposeOptionRequest) (*AccordRecord, 
 		return nil, err
 	}
 	if IsV3AccordPrivacy(rec.Privacy) {
-		vID, _, ok, idErr := vVault.Identity(caller)
-		if idErr != nil || !ok {
-			ls.mu.Unlock()
-			return nil, fmt.Errorf("proposer @%s identity missing", caller)
-		}
 		swarmID := ls.aggregate.SwarmID()
+		accordID := rec.AccordID
 		ls.mu.Unlock()
 
 		v3Rec, prop, pErr := m.V3Accords().ProposeOption(swarmID, gateID, vID, opt, 0)
 		if pErr != nil {
 			return nil, fmt.Errorf("nexum v3 Accord propose: %w", pErr)
 		}
+		if stores, _, rel, sErr := ls.residency.Acquire(); sErr == nil {
+			if v3Rec.ThresholdEnabled {
+				if tb, bErr := m.V3Accords().ExportThresholdBundle(swarmID, gateID); bErr == nil {
+					_ = persistV3AccordBundleToStore(stores, nex.NewV3ThresholdAccordExportBundle(tb), nex.TrustedSoDContextV3{})
+				}
+			} else if b, bErr := m.V3Accords().ExportBundle(swarmID, gateID); bErr == nil {
+				_ = persistV3AccordBundleToStore(stores, nex.NewV3TwoPhaseSealedAccordExportBundle(b), nex.TrustedSoDContextV3{})
+			}
+			rel()
+		}
+		_ = accordID
 
 		ls.mu.Lock()
 		defer ls.mu.Unlock()
@@ -139,21 +151,33 @@ func (m *Manager) ProposeAccordOption(req ProposeOptionRequest) (*AccordRecord, 
 	if sErr != nil {
 		return nil, fmt.Errorf("acquire swarm stores for propose: %w", sErr)
 	}
-	accordScope := "swarm/accord/" + gateID
-	txView, err := stores.Accords.Transact(accordID, h, func(view nex.AccordView) (nex.AccordCommand, []byte, bool, error) {
-		cmd := newAccordCommand(accordID, view.Head, vPub.ID(), "voter-"+sanitizeName(caller), accordScope, "propose", sanitizeName("propose-"+caller+"-"+opt.ID), h)
-		cmd.Propose = &nex.ProposePayload{Option: opt}
-		sig, err := vVault.SignAccordCommand(caller, cmd)
-		if err != nil {
-			return nex.AccordCommand{}, nil, false, err
-		}
-		return cmd, sig, true, nil
-	})
-	releaseStores()
-	if err != nil {
-		return nil, fmt.Errorf("nexum Accord propose: %w", err)
+	defer releaseStores()
+
+	pa, pErr := m.getOrRecoverPublicAccordV3(ls, stores, accordID)
+	if pErr != nil {
+		return nil, fmt.Errorf("load PublicAccordV3 for propose: %w", pErr)
 	}
-	guards := evaluateOptionGuardsFromView(txView)
+	nowTS := time.Now().Unix()
+	if nowTS <= 0 {
+		nowTS = 1
+	}
+	for _, existingProp := range pa.Bundle().Proposals {
+		if existingProp.ProposedAt > nowTS {
+			nowTS = existingProp.ProposedAt
+		}
+	}
+	prop, err := pa.ProposeOption(vID, opt, nowTS)
+	if err != nil {
+		return nil, fmt.Errorf("nexum PublicAccordV3 propose: %w", err)
+	}
+	bundle := pa.Bundle()
+	expBundle := nex.NewV3PublicAccordExportBundle(bundle)
+	if pErr := persistV3AccordBundleToStore(stores, expBundle, nex.TrustedSoDContextV3{}); pErr != nil {
+		return nil, fmt.Errorf("persist PublicAccordV3 proposal: %w", pErr)
+	}
+	view, _ := nex.VerifyPublicAccordV3(bundle, nex.TrustedSoDContextV3{})
+	head := nonEmpty(nex.Hash(prop), view.Head)
+	guards := evaluateOptionGuardsFromBundleAndFacts(expBundle, view.Evidence)
 
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
@@ -163,7 +187,7 @@ func (m *Manager) ProposeAccordOption(req ProposeOptionRequest) (*AccordRecord, 
 	}
 	now := time.Now().UTC()
 	cur.Height = h + 1
-	cur.Head = txView.Head
+	cur.Head = head
 	cur.Options = append(cur.Options, cleanSpec)
 	cur.GuardStatuses = guards
 	cur.UpdatedAt = now
@@ -176,8 +200,8 @@ func (m *Manager) ProposeAccordOption(req ProposeOptionRequest) (*AccordRecord, 
 		Author:       caller,
 		AccordGateID: gateID,
 		Text:         fmt.Sprintf("@%s proposed option %q (%s) on Accord %q", caller, cleanSpec.ID, cleanSpec.Title, gateID),
-		ReceiptHash:  txView.Head,
-		Head:         txView.Head,
+		ReceiptHash:  head,
+		Head:         head,
 	})
 	_ = ls.persistAccordDirtyLocked(gateID)
 	return cloneAccord(cur), nil
@@ -233,15 +257,31 @@ func (m *Manager) CloseAccordProposals(req CloseProposalsRequest) (*AccordRecord
 		ls.mu.Unlock()
 		return nil, err
 	}
+	coordID, _, ok, idErr := ls.vault.Identity(RoleCoordinator)
+	if idErr != nil || !ok {
+		ls.mu.Unlock()
+		return nil, errors.New("coordinator identity missing")
+	}
+	if _, _, cErr := m.verifyAndRecoverCustodyGateLocked(ls, rec); cErr != nil {
+		ls.mu.Unlock()
+		return nil, cErr
+	}
 	if IsV3AccordPrivacy(rec.Privacy) {
-		coordID, _, ok, idErr := ls.vault.Identity(RoleCoordinator)
-		if idErr != nil || !ok {
-			ls.mu.Unlock()
-			return nil, errors.New("coordinator identity missing")
-		}
 		swarmID := ls.aggregate.SwarmID()
 		ls.mu.Unlock()
 		v3Rec, freeze, fErr := m.V3Accords().FreezeProposals(swarmID, gateID, coordID, 0)
+		if fErr == nil {
+			if stores, _, rel, sErr := ls.residency.Acquire(); sErr == nil {
+				if v3Rec.ThresholdEnabled {
+					if tb, bErr := m.V3Accords().ExportThresholdBundle(swarmID, gateID); bErr == nil {
+						_ = persistV3AccordBundleToStore(stores, nex.NewV3ThresholdAccordExportBundle(tb), nex.TrustedSoDContextV3{})
+					}
+				} else if b, bErr := m.V3Accords().ExportBundle(swarmID, gateID); bErr == nil {
+					_ = persistV3AccordBundleToStore(stores, nex.NewV3TwoPhaseSealedAccordExportBundle(b), nex.TrustedSoDContextV3{})
+				}
+				rel()
+			}
+		}
 		ls.mu.Lock()
 		if fErr != nil {
 			ls.mu.Unlock()
@@ -258,6 +298,50 @@ func (m *Manager) CloseAccordProposals(req CloseProposalsRequest) (*AccordRecord
 		rec.FreezePhase = v3Rec.Phase
 		rec.FreezeCommitmentDigest = freeze.CommitmentDigest
 		rec.Head = freeze.CommitmentDigest
+	} else {
+		accordID := rec.AccordID
+		ls.mu.Unlock()
+		stores, _, rel, sErr := ls.residency.Acquire()
+		if sErr != nil {
+			return nil, fmt.Errorf("acquire swarm stores for freeze proposals: %w", sErr)
+		}
+		pa, pErr := m.getOrRecoverPublicAccordV3(ls, stores, accordID)
+		if pErr != nil {
+			rel()
+			return nil, pErr
+		}
+		freezeTS := time.Now().Unix()
+		if freezeTS <= 0 {
+			freezeTS = 1
+		}
+		for _, prop := range pa.Bundle().Proposals {
+			if prop.ProposedAt > freezeTS {
+				freezeTS = prop.ProposedAt
+			}
+		}
+		freeze, fErr := pa.FreezeProposals(coordID, freezeTS)
+		if fErr != nil {
+			rel()
+			return nil, fmt.Errorf("freeze public v3 accord proposals: %w", fErr)
+		}
+		expBundle := nex.NewV3PublicAccordExportBundle(pa.Bundle())
+		_ = persistV3AccordBundleToStore(stores, expBundle, nex.TrustedSoDContextV3{})
+		view, _ := nex.VerifyPublicAccordV3(pa.Bundle(), nex.TrustedSoDContextV3{})
+		guards := evaluateOptionGuardsFromBundleAndFacts(expBundle, view.Evidence)
+		rel()
+
+		ls.mu.Lock()
+		cur, exists := ls.aggregate.Accords().Lookup(gateID)
+		if !exists {
+			ls.mu.Unlock()
+			return nil, fmt.Errorf("accord %q not found", gateID)
+		}
+		rec = cur
+		rec.Options = v3RecordToAccordOptionSpecs(freeze.Options)
+		rec.GuardStatuses = guards
+		rec.FreezePhase = nex.TwoPhaseSealedVoting
+		rec.FreezeCommitmentDigest = freeze.CommitmentDigest
+		rec.Head = nonEmpty(freeze.CommitmentDigest, view.Head)
 	}
 
 	if rec.ProposalPolicy != nil {

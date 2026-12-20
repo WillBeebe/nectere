@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/swarm/commitment/custody"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
-	"github.com/WillBeebe/nectere/internal/telemetry"
 	"github.com/WillBeebe/nexum/v3/adapter"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -94,15 +94,23 @@ func (m *Manager) resolveAccordWithReceiptOffLock(ls *liveSwarm, gateID, reason 
 		ls.mu.RUnlock()
 		return m.resolveV3AccordOffLock(ls, gID, reason, delivery)
 	}
+	if rec.Privacy == nex.BallotPrivacy("sealed_paillier") {
+		ls.mu.RUnlock()
+		return fmt.Errorf("%w: sealed_paillier is retired; use two_phase_sealed or threshold_paillier", custody.ErrUnsupportedPrivacyMode)
+	}
+	recSnap := cloneAccord(rec)
 	accordID := rec.AccordID
-	privacy := rec.Privacy
 	voteByHeight := rec.VoteByHeight
 	height := rec.Height
 	resolveByHeight := rec.ResolveByHeight
 	goalID := ls.aggregate.NexumGoalID()
 	ls.mu.RUnlock()
 
-	coordID, coordPub, ok, err := ls.vault.Identity(RoleCoordinator)
+	if _, _, cErr := m.verifyAndRecoverCustodyGate(ls, recSnap); cErr != nil {
+		return fmt.Errorf("verify custody gate for ResolveAccord(%q): %w", gID, cErr)
+	}
+
+	coordID, _, ok, err := ls.vault.Identity(RoleCoordinator)
 	if err != nil || !ok {
 		return errors.New("coordinator identity missing")
 	}
@@ -113,39 +121,30 @@ func (m *Manager) resolveAccordWithReceiptOffLock(ls *liveSwarm, gateID, reason 
 	}
 	defer releaseStores()
 
-	var sealedProof *nex.SealedTallyProof
-	if privacy == nex.BallotPrivacySealedPaillier {
-		tallyKey, err := ls.vault.RestoreTallyKey(accordID)
-		if err != nil {
-			return fmt.Errorf("restore vaulted Paillier tally key: %w", err)
+	pa, paErr := m.getOrRecoverPublicAccordV3(ls, stores, accordID)
+	if paErr != nil {
+		return fmt.Errorf("load PublicAccordV3 for resolveAccord(%q): %w", gID, paErr)
+	}
+	curB := pa.Bundle()
+	resolveTS := time.Now().Unix()
+	if resolveTS < 1 {
+		resolveTS = 1
+	}
+	if curB.Freeze != nil && curB.Freeze.FreezeTimestamp > resolveTS {
+		resolveTS = curB.Freeze.FreezeTimestamp
+	}
+	for _, b := range curB.Ballots {
+		if b.CastAt > resolveTS {
+			resolveTS = b.CastAt
 		}
-		bundle, err := stores.Accords.Export(accordID)
-		if err != nil {
-			return fmt.Errorf("export sealed accord bundle: %w", err)
+	}
+	for _, vt := range curB.Vetoes {
+		if vt.VetoedAt > resolveTS {
+			resolveTS = vt.VetoedAt
 		}
-		tallyStart := time.Now()
-		proof, tallyErr := tallyKey.TallyAccord(bundle)
-		if tallyErr == nil {
-			telemetry.Default().Nexum.ObservePaillierTally(time.Since(tallyStart))
-		}
-		if tallyErr != nil {
-			return fmt.Errorf("homomorphic Paillier TallyAccord: %w", tallyErr)
-		}
-		ls.mu.RLock()
-		cur, exists := ls.aggregate.Accords().Lookup(gID)
-		if !exists {
-			ls.mu.RUnlock()
-			return fmt.Errorf("accord %q disappeared during tally", gID)
-		}
-		if cur.Phase != nex.AccordPhaseOpen {
-			ls.mu.RUnlock()
-			return nil
-		}
-		voteByHeight = cur.VoteByHeight
-		height = cur.Height
-		resolveByHeight = cur.ResolveByHeight
-		ls.mu.RUnlock()
-		sealedProof = proof
+	}
+	if curB.Spec.ResolveByAt > 0 && resolveTS >= curB.Spec.ResolveByAt {
+		return fmt.Errorf("public accord %q exceeded resolve_by_at deadline (%d >= %d)", gID, resolveTS, curB.Spec.ResolveByAt)
 	}
 
 	resolveH := voteByHeight
@@ -156,36 +155,26 @@ func (m *Manager) resolveAccordWithReceiptOffLock(ls *liveSwarm, gateID, reason 
 		resolveH = resolveByHeight - 1
 	}
 
-	accordScope := "swarm/accord/" + gID
-	verifiedView, err := stores.Accords.Transact(accordID, resolveH, func(view nex.AccordView) (nex.AccordCommand, []byte, bool, error) {
-		cmd := newAccordCommand(accordID, view.Head, coordPub.ID(), "coordinator", accordScope, "resolve", sanitizeName("resolve-"+gID), resolveH)
-		cmd.Resolve = &nex.ResolvePayload{
-			ReasonHash:  nex.Hash(reason),
-			SealedTally: sealedProof,
-		}
-		sig, err := nex.SignAccordCommand(coordID, cmd)
-		if err != nil {
-			return nex.AccordCommand{}, nil, false, err
-		}
-		return cmd, sig, true, nil
-	})
+	pubOut, err := pa.Resolve(coordID, nex.Hash(reason), resolveTS)
 	if err != nil {
-		return fmt.Errorf("nexum AccordStore.Transact(resolve): %w", err)
+		return fmt.Errorf("nexum PublicAccordV3 Resolve(%q): %w", gID, err)
 	}
-	head := verifiedView.Head
-
-	bundle, err := stores.Accords.Export(accordID)
-	if err != nil {
-		return fmt.Errorf("export resolved accord bundle: %w", err)
+	head := nonEmpty(pubOut.Head, pubOut.OutcomeHash)
+	bundle := nex.NewV3PublicAccordExportBundle(pa.Bundle())
+	if pErr := persistV3AccordBundleToStore(stores, bundle, nex.TrustedSoDContextV3{}); pErr != nil {
+		return fmt.Errorf("persist resolved accord bundle(%q): %w", gID, pErr)
 	}
 
-	// CoordinationStore.RecordAccord independently executes full offline VerifyAccordBundle;
-	// evaluate option guards directly from Transact's verifiedView (zero duplicate bundle replay).
-	gateRes, recErr := stores.Coordination.RecordAccord(goalID, gID, bundle, head)
+	gateRes, recErr := stores.Coordination.RecordAccord(goalID, gID, bundle, head, nex.TrustedSoDContextV3{})
 	if recErr != nil {
 		return fmt.Errorf("CoordinationStore.RecordAccord(%q): %w", gID, recErr)
 	}
-	evaluatedGuards := evaluateOptionGuardsFromView(verifiedView)
+	verifiedView, vErr := nex.VerifyV3AccordBundle(bundle, accordID, head, nex.TrustedSoDContextV3{})
+	if vErr != nil {
+		return fmt.Errorf("VerifyV3AccordBundle(%q): %w", gID, vErr)
+	}
+	evaluatedGuards := evaluateOptionGuardsFromBundleAndFacts(bundle, verifiedView.Evidence)
+	outcome := publicV3OutcomeToModel(&pubOut, resolveH)
 
 	ls.mu.Lock()
 	rec, exists := ls.aggregate.Accords().Lookup(gID)
@@ -199,15 +188,12 @@ func (m *Manager) resolveAccordWithReceiptOffLock(ls *liveSwarm, gateID, reason 
 	}
 
 	now := time.Now().UTC()
-	next, projectionErr := ls.aggregate.Accords().Resolve(lifecycle.AccordResolution{Expected: lifecycle.AccordVersionOf(rec), GateID: rec.GateID, AccordID: accordID, Head: head, Height: resolveH, Phase: verifiedView.Phase, Outcome: verifiedView.Outcome, Gate: gateRes, Guards: evaluatedGuards, SealedProofOK: rec.Privacy == nex.BallotPrivacySealedPaillier, Now: now})
+	next, projectionErr := ls.aggregate.Accords().Resolve(lifecycle.AccordResolution{Expected: lifecycle.AccordVersionOf(rec), GateID: rec.GateID, AccordID: accordID, Head: head, Height: resolveH, Phase: pubOut.Phase, Outcome: outcome, Gate: gateRes, Guards: evaluatedGuards, SealedProofOK: false, OutcomeHashStyle: lifecycle.ProjectedV3OutcomeHash, Now: now})
 	if projectionErr != nil {
 		ls.mu.Unlock()
 		return projectionErr
 	}
 	*rec = *next
-	if rec.Privacy == nex.BallotPrivacySealedPaillier {
-		ls.releaseSealedRationalesLocked(rec, verifiedView)
-	}
 	rec.UpdatedAt = now
 	ls.aggregate.Accords().RecordRationales(rec)
 	ls.aggregate.Touch(now)
@@ -354,6 +340,10 @@ func (m *Manager) resolveAccordWithReceiptOffLock(ls *liveSwarm, gateID, reason 
 	if shouldActuateOnResolve {
 		m.actuateResolvedAccordOnResolve(actSwarmID, actGateID, actAccordID, actHead, actWinOpt, actWinCommit, actBinding)
 	}
+	if m != nil {
+		m.closeCustodyScope(actSwarmID, gID, custody.CloseReasonCompleted)
+		m.deletePublicAccordV3(actSwarmID, accordID)
+	}
 	if actuationErr != nil {
 		return fmt.Errorf("auto_actuate_binding on Accord %q: %w", actGateID, actuationErr)
 	}
@@ -361,6 +351,63 @@ func (m *Manager) resolveAccordWithReceiptOffLock(ls *liveSwarm, gateID, reason 
 		return fmt.Errorf("re-anchor fallback tasks on Accord %q: %w", actGateID, reanchorErr)
 	}
 	return nil
+}
+
+// autoActuateDecidedAccordOffLock executes fenced effect actuation and V3 successor
+// protocol creation for an already-persisted decided Accord when AutoActuateBinding is enabled.
+// Caller MUST NOT hold ls.mu.
+func (m *Manager) autoActuateDecidedAccordOffLock(
+	ls *liveSwarm,
+	gateID string,
+	recSnapshot AccordRecord,
+	stores *NexumStores,
+	bundle nex.V3AccordExportBundle,
+	preVerified *nex.V3AccordVerifiedResult,
+	head string,
+	now time.Time,
+) error {
+	if m != nil && m.effects != nil && recSnapshot.Outcome != nil && recSnapshot.Outcome.WinningBinding != nil {
+		clonedOutcome := cloneAccordOutcome(recSnapshot.Outcome)
+		winOpt := clonedOutcome.WinningOptionID
+		winCommit := nonEmpty(clonedOutcome.WinningCommitment, clonedOutcome.WinningBinding.Commitment())
+		var innerErr error
+		_, fenceErr := m.ActuateAccordBindingFenced(context.Background(), AccordBindingActuationRequest{
+			SwarmID:           ls.aggregate.SwarmID(),
+			GateID:            recSnapshot.GateID,
+			AccordID:          recSnapshot.AccordID,
+			Head:              nonEmpty(recSnapshot.Head, head),
+			WinningOptionID:   winOpt,
+			WinningCommitment: winCommit,
+			Binding:           clonedOutcome.WinningBinding,
+		}, func(fnCtx context.Context, act AccordBindingActuation) error {
+			ls.mu.RLock()
+			curRec := ls.aggregate.Accords().Record(gateID)
+			curSnap := recSnapshot
+			if curRec != nil {
+				if cp := cloneAccord(curRec); cp != nil {
+					curSnap = *cp
+				}
+			}
+			ls.mu.RUnlock()
+			if _, aErr := m.actuateDecidedAccordOffLock(ls, gateID, curSnap, stores, bundle, preVerified, head, now); aErr != nil {
+				innerErr = aErr
+				return fmt.Errorf("%w: %v", adapter.ErrEffectRejected, aErr)
+			}
+			m.effects.mu.Lock()
+			defaultFn := m.effects.accordActHandler
+			m.effects.mu.Unlock()
+			if defaultFn != nil {
+				return defaultFn(fnCtx, act)
+			}
+			return nil
+		})
+		if innerErr != nil {
+			return innerErr
+		}
+		return fenceErr
+	}
+	_, err := m.actuateDecidedAccordOffLock(ls, gateID, recSnapshot, stores, bundle, preVerified, head, now)
+	return err
 }
 
 func (ls *liveSwarm) accordActorNamesLocked(voters []string) map[string]string {
@@ -847,23 +894,11 @@ func formatAccordResolvedCard(
 	return b.String(), meta
 }
 
-// releaseSealedRationalesLocked verifies and releases vaulted salted rationales for a resolved
-// sealed_paillier Accord ONLY when terminal phase is decided/deadlocked AND ParticipatingCount >= 2.
-// Tampered records failing recomputed salted hash equality against RecordedSealedBallot.RationaleHash
+// releaseSealedRationalesFromCommitmentsLocked verifies and releases vaulted salted rationales
+// for a resolved sealed Accord ONLY when terminal phase is decided/deadlocked AND ParticipatingCount >= 2.
+// Tampered records failing recomputed salted hash equality against committed RationaleHash
 // are discarded and flagged via rec.TamperedRationales. When RevealRationaleAuthors == false,
 // Author, RationaleHash, and Salt are omitted and output is CSPRNG-shuffled.
-func (ls *liveSwarm) releaseSealedRationalesLocked(rec *AccordRecord, view nex.AccordView) {
-	partCount := uint64(len(view.SealedBallots))
-	if view.Outcome != nil && view.Outcome.ParticipatingCount > partCount {
-		partCount = view.Outcome.ParticipatingCount
-	}
-	committedByActor := make(map[string]string, len(view.SealedBallots))
-	for _, sb := range view.SealedBallots {
-		committedByActor[sb.Actor] = sb.RationaleHash
-	}
-	ls.releaseSealedRationalesFromCommitmentsLocked(rec, partCount, committedByActor)
-}
-
 func (ls *liveSwarm) releaseSealedRationalesFromCommitmentsLocked(rec *AccordRecord, partCount uint64, committedByActor map[string]string) {
 	rec.ReleasedRationales = nil
 	rec.TamperedRationales = 0
@@ -969,9 +1004,31 @@ func (m *Manager) ExpireAccord(req ResolveAccordRequest) (*AccordRecord, error) 
 		ls.mu.Unlock()
 		return cp, nil
 	}
-	if IsV3AccordPrivacy(rec.Privacy) {
-		cp, bTasks, bWake := m.expireV3AccordLocked(ls, rec)
+	if rec.Privacy == nex.BallotPrivacy("sealed_paillier") {
 		ls.mu.Unlock()
+		return nil, fmt.Errorf("%w: sealed_paillier is retired; use two_phase_sealed or threshold_paillier", custody.ErrUnsupportedPrivacyMode)
+	}
+	recSnap := cloneAccord(rec)
+	if IsV3AccordPrivacy(rec.Privacy) {
+		ls.mu.Unlock()
+		if _, _, cErr := m.verifyAndRecoverCustodyGate(ls, recSnap); cErr != nil {
+			return nil, fmt.Errorf("verify custody gate for ExpireAccord(%q): %w", gateID, cErr)
+		}
+		ls.mu.Lock()
+		rec, ok = ls.aggregate.Accords().Lookup(gateID)
+		if !ok {
+			ls.mu.Unlock()
+			return nil, fmt.Errorf("accord %q disappeared during expire", gateID)
+		}
+		if rec.Phase != nex.AccordPhaseOpen {
+			cp := cloneAccord(rec)
+			ls.mu.Unlock()
+			return cp, nil
+		}
+		cp, bTasks, bWake := m.expireV3AccordLocked(ls, rec)
+		swarmID := ls.aggregate.SwarmID()
+		ls.mu.Unlock()
+		m.closeCustodyScope(swarmID, gateID, custody.CloseReasonExpired)
 		if len(bTasks) > 0 {
 			m.DrainWaitingPathsForSwarms([]string{ls.swarmID})
 			if bWake != nil && m.waker != nil {
@@ -988,35 +1045,54 @@ func (m *Manager) ExpireAccord(req ResolveAccordRequest) (*AccordRecord, error) 
 	goalID := ls.aggregate.NexumGoalID()
 	ls.mu.Unlock()
 
-	coordID, coordPub, ok, err := ls.vault.Identity(RoleCoordinator)
+	if _, _, cErr := m.verifyAndRecoverCustodyGate(ls, recSnap); cErr != nil {
+		return nil, fmt.Errorf("verify custody gate for ExpireAccord(%q): %w", gateID, cErr)
+	}
+
+	coordID, _, ok, err := ls.vault.Identity(RoleCoordinator)
 	if err != nil || !ok {
 		return nil, errors.New("coordinator identity missing")
 	}
-	accordScope := "swarm/accord/" + gateID
 	reason := nonEmpty(req.Reason, "accord expired at resolution deadline")
 
-	verifiedView, err := stores.Accords.Transact(accordID, expireH, func(view nex.AccordView) (nex.AccordCommand, []byte, bool, error) {
-		cmd := newAccordCommand(accordID, view.Head, coordPub.ID(), "coordinator", accordScope, "expire", sanitizeName("expire-"+gateID), expireH)
-		cmd.Expire = &nex.ExpirePayload{ReasonHash: nex.Hash(reason)}
-		sig, err := nex.SignAccordCommand(coordID, cmd)
-		if err != nil {
-			return nex.AccordCommand{}, nil, false, err
-		}
-		return cmd, sig, true, nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("nexum AccordStore.Transact(expire): %w", err)
+	pa, paErr := m.getOrRecoverPublicAccordV3(ls, stores, accordID)
+	if paErr != nil {
+		return nil, fmt.Errorf("load PublicAccordV3 for ExpireAccord(%q): %w", gateID, paErr)
 	}
-	head := verifiedView.Head
-	bundle, err := stores.Accords.Export(accordID)
-	if err != nil {
-		return nil, fmt.Errorf("export expired accord bundle: %w", err)
+	curB := pa.Bundle()
+	expireTS := max(time.Now().Unix(), curB.Spec.ResolveByAt)
+	if expireTS < 1 {
+		expireTS = 1
+	}
+	if curB.Freeze != nil && curB.Freeze.FreezeTimestamp > expireTS {
+		expireTS = curB.Freeze.FreezeTimestamp
+	}
+	for _, b := range curB.Ballots {
+		if b.CastAt > expireTS {
+			expireTS = b.CastAt
+		}
+	}
+	for _, vt := range curB.Vetoes {
+		if vt.VetoedAt > expireTS {
+			expireTS = vt.VetoedAt
+		}
 	}
 
-	gateRes, recErr := stores.Coordination.RecordAccord(goalID, gateID, bundle, head)
+	pubOut, err := pa.Expire(coordID, nex.Hash(reason), expireTS)
+	if err != nil {
+		return nil, fmt.Errorf("nexum PublicAccordV3 Expire(%q): %w", gateID, err)
+	}
+	head := nonEmpty(pubOut.Head, pubOut.OutcomeHash)
+	bundle := nex.NewV3PublicAccordExportBundle(pa.Bundle())
+	if pErr := persistV3AccordBundleToStore(stores, bundle, nex.TrustedSoDContextV3{}); pErr != nil {
+		return nil, fmt.Errorf("persist expired accord bundle(%q): %w", gateID, pErr)
+	}
+
+	gateRes, recErr := stores.Coordination.RecordAccord(goalID, gateID, bundle, head, nex.TrustedSoDContextV3{})
 	if recErr != nil {
 		return nil, fmt.Errorf("CoordinationStore.RecordAccord(%q): %w", gateID, recErr)
 	}
+	outcome := publicV3OutcomeToModel(&pubOut, expireH)
 
 	ls.mu.Lock()
 	rec, exists := ls.aggregate.Accords().Lookup(gateID)
@@ -1030,15 +1106,12 @@ func (m *Manager) ExpireAccord(req ResolveAccordRequest) (*AccordRecord, error) 
 		return cp, nil
 	}
 	now := time.Now().UTC()
-	rec.Phase = verifiedView.Phase
+	rec.Phase = pubOut.Phase
 	rec.Head = head
 	rec.Height = expireH
-	rec.Outcome = verifiedView.Outcome
+	rec.Outcome = outcome
 	rec.GateResolution = &gateRes
 	rec.SealedProofOK = false
-	if rec.Privacy == nex.BallotPrivacySealedPaillier {
-		ls.releaseSealedRationalesLocked(rec, verifiedView)
-	}
 	rec.UpdatedAt = now
 	ls.aggregate.Accords().Expire(rec)
 	ls.aggregate.Touch(now)
@@ -1061,8 +1134,11 @@ func (m *Manager) ExpireAccord(req ResolveAccordRequest) (*AccordRecord, error) 
 		Meta:         meta,
 	})
 	_ = ls.persistAccordDirtyLocked(rec.GateID)
+	swarmID := ls.aggregate.SwarmID()
 	cp := cloneAccord(rec)
 	ls.mu.Unlock()
+	m.closeCustodyScope(swarmID, gateID, custody.CloseReasonExpired)
+	m.deletePublicAccordV3(swarmID, accordID)
 	if len(bypassedTasks) > 0 {
 		m.DrainWaitingPathsForSwarms([]string{ls.swarmID})
 		if bypassWake != nil && m.waker != nil {

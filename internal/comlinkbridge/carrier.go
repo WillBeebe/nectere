@@ -62,11 +62,12 @@ type DataChannelHandler func(call string, sender nex.Public, payload []byte) (ev
 
 // DirectAgreementCarrier is an optional extension implemented by carriers backed
 // directly by a local nexum/v3/session.Session (such as InProcCarrier), letting
-// callers open and view agreements with typed session.Terms and handset.Phone
-// SendData/AcceptedPeer instead of MCP JSON round-trips.
+// callers open and view native V3 agreements with typed session.Terms or
+// nex.ProtocolSpecV3 and handset.Phone SendData/AcceptedPeer without MCP JSON round-trips.
 type DirectAgreementCarrier interface {
-	OpenAgreementTerms(ctx context.Context, call, purpose, outcome, scope, nonce string, terms *session.Terms) (protocolID string, err error)
-	ViewAgreementOnCall(ctx context.Context, protocolID, call string) (spec nex.ProtocolSpec, selfID, peerID string, err error)
+	OpenAgreementTerms(ctx context.Context, call, purpose, nonce string, terms *session.Terms) (protocolID string, err error)
+	OpenSpecV3(ctx context.Context, call string, spec nex.ProtocolSpecV3) (protocolID string, err error)
+	ViewAgreementOnCall(ctx context.Context, protocolID, call string) (spec nex.ProtocolSpecV3, selfID, peerID string, err error)
 }
 
 var _ Carrier = (*Client)(nil)

@@ -43,21 +43,21 @@ func TestAttestation(t *testing.T) {
 	if verifyAttestation(s, pin, altered, Receipts{}) == nil {
 		t.Fatal("accepted modified scope")
 	}
-	h := nex.TaskHandoff{}
+	h := nex.TaskHandoffV3{}
 	h.Task.Authority = a.Attestor
-	if verifyAttestation(s, pin, a, Receipts{Handoffs: []nex.TaskHandoff{h}}) == nil {
+	if verifyAttestation(s, pin, a, Receipts{Handoffs: []nex.TaskHandoffV3{h}}) == nil {
 		t.Fatal("accepted authority")
 	}
 	h.Task.Authority = pub
-	h.Protocol.Spec.Participants = []nex.Public{a.Attestor}
-	if verifyAttestation(s, pin, a, Receipts{Handoffs: []nex.TaskHandoff{h}}) == nil {
+	h.Spec.Participants = []nex.Public{a.Attestor}
+	if verifyAttestation(s, pin, a, Receipts{Handoffs: []nex.TaskHandoffV3{h}}) == nil {
 		t.Fatal("accepted participant")
 	}
 	alias := a.Attestor
 	alias.Encryption = append([]byte(nil), pub.Encryption...)
 	h.Task.Authority = alias
-	h.Protocol.Spec.Participants = nil
-	if verifyAttestation(s, pin, a, Receipts{Handoffs: []nex.TaskHandoff{h}}) == nil {
+	h.Spec.Participants = nil
+	if verifyAttestation(s, pin, a, Receipts{Handoffs: []nex.TaskHandoffV3{h}}) == nil {
 		t.Fatal("accepted authority with aliased signing key")
 	}
 	plan := nex.GoalPlan{Spec: nex.GoalSpec{Planners: []nex.Public{alias}}}

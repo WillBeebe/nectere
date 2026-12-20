@@ -333,23 +333,22 @@ func (cfg *observerConfig) verify(ctx context.Context, r ConspectusRecord) error
 // Called only after the signed Nexum worker handoff has verified. A mutable
 // local record cannot substitute a different signer/head or omit an observation.
 func (m *Manager) verifyObservedWorker(ctx context.Context, spec leaseworker.Spec, original *nexumledger.FinalizedNode, records []ConspectusRecord) error {
-	var h nex.TaskHandoff
-	if err := json.Unmarshal(original.HandoffJSON, &h); err != nil {
+	h, err := nex.DecodeTaskHandoffV3Strict(original.HandoffJSON)
+	if err != nil {
 		return err
 	}
-	var assessment, review, reason string
-	for _, e := range h.Protocol.Events {
-		cmd := e.Command
-		if cmd.Return != nil {
-			assessment = cmd.Return.Uncertainty
+	var assessment string
+	for _, st := range h.Transcript.Stages {
+		if h.Terminal.SelectedStageID != "" && st.StageID != h.Terminal.SelectedStageID {
+			continue
 		}
-		if cmd.Review != nil {
-			review = cmd.Review.AssessmentHash
-		}
-		if cmd.Resolution != nil {
-			reason = cmd.Resolution.ReasonHash
+		for _, rev := range st.Reviews {
+			if rev.Assessment != "" {
+				assessment = rev.Assessment
+			}
 		}
 	}
+	reason := h.Terminal.ReasonHash
 	cfg, err := m.observerConfig(spec)
 	if err != nil {
 		return err
@@ -361,7 +360,8 @@ func (m *Manager) verifyObservedWorker(ctx context.Context, spec leaseworker.Spe
 		return errors.New("Conspectus required for this checkpoint")
 	}
 	r := records[len(records)-1]
-	if r.Event != "complete" || r.Protocol != original.ProtocolID || assessment != r.assessment() || review != nex.Hash(assessment) || reason != review {
+	wantAssessment := r.assessment()
+	if r.Event != "complete" || r.Protocol != original.ProtocolID || assessment != wantAssessment || reason != nex.Hash(wantAssessment) {
 		return fmt.Errorf("Conspectus pins differ from the signed handoff for %q", original.NodeID)
 	}
 	return cfg.verify(ctx, r)

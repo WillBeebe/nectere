@@ -167,21 +167,6 @@ func (e *Executor) dispatchProofExport(swarmID string, args map[string]any) (any
 		return nil, "", err
 	}
 	req.SwarmID = swarmID
-	wantV3 := req.IncludeV3Proofs || req.VerifyCausalSoD || req.VerifyEpochChain ||
-		req.IncludeStreamingReports || req.IncludeProtocolV3 || req.IncludeThresholdAccords ||
-		e.Swarms.HasV3Artifacts(swarmID)
-	if !wantV3 {
-		bundle, err := e.Swarms.ExportSwarmProofs(req.ExportProofsRequest)
-		if err != nil {
-			return nil, "", err
-		}
-		if _, prefsErr := e.applyInlineUIPrefsPatch(args); prefsErr != nil {
-			return nil, "", prefsErr
-		}
-		txt := fmt.Sprintf("Exported offline-verifiable proofs for `%s` (all_verified=%t, task_handoffs=%d, accord_bundles=%d, evidence_protocol_bundles=%d, child_rollups=%d).",
-			bundle.SwarmID, bundle.AllVerified, len(bundle.TaskHandoffs), len(bundle.AccordBundles), len(bundle.EvidenceProtocolBundles), len(bundle.ChildRollups))
-		return bundle, txt, nil
-	}
 	v3Bundle, err := e.Swarms.ExportSwarmProofsWithV3(req)
 	if err != nil {
 		return nil, "", err

@@ -63,7 +63,7 @@ func TestSignedLocalTurn(t *testing.T) {
 		if calls != 1 || len(r.Nodes) != 1 || r.ID == "" || n.Status != "completed" || n.Model != model || n.Output != " {\"Action\":\"rest\"}\n" || n.Final == nil {
 			t.Fatal("unexpected run")
 		}
-		var p nex.TaskHandoff
+		var p nex.TaskHandoffV3
 		if err = json.Unmarshal(n.Final.HandoffJSON, &p); err != nil {
 			t.Fatal(err)
 		}
@@ -71,7 +71,7 @@ func TestSignedLocalTurn(t *testing.T) {
 		if p.Task.Nonce != "answer" || p.Task.Purpose != "cooperate/v1 "+strings.Repeat("7", 64) || p.Task.AcceptanceHash != want {
 			t.Fatal("wrong task binding")
 		}
-		v, err := nex.VerifyTaskHandoff(p, n.Final.TaskID, nex.Hash(n.Final.Result))
+		v, _, err := nex.VerifyTaskHandoffV3(p, nex.TaskHandoffV3Pins{ExpectedTaskID: n.Final.TaskID, ExpectedResultHash: nex.Hash(n.Final.Result)})
 		if err != nil || v.Outcome != nex.TaskAccepted || len(v.Artifacts) != 1 || v.Artifacts[0].Digest != n.Final.Digest || v.Artifacts[0].Slot != "output" {
 			t.Fatal("unverified completion")
 		}

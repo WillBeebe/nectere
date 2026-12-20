@@ -17,13 +17,13 @@ func (f *PeerSessions) prepareTaskForwardCodeSync(
 	return f.remoteOperations().prepareTaskForwardCodeSync(ctx, peerNum, swarmID, normMem, task, wsURIs, peerSupportsGitRef)
 }
 
-// DispatchRemoteTask opens a ProtocolVersionV2 agreement over the peer's hostCircuit
+// DispatchRemoteTask opens a ProtocolVersionV3 agreement over the peer's hostCircuit
 // and delivers task instructions via fail-closed SayFrame (chunking if >56000 B).
 func (f *PeerSessions) DispatchRemoteTask(ctx context.Context, swarmID string, mem *swarm.MemberRecord, task *swarm.TaskRecord, witnessNames []string) error {
 	return f.remoteOperations().DispatchRemoteTask(ctx, swarmID, mem, task, witnessNames)
 }
 
-// DispatchRemoteTaskWithNotes opens a ProtocolVersionV2 agreement over the peer's
+// DispatchRemoteTaskWithNotes opens a ProtocolVersionV3 agreement over the peer's
 // hostCircuit, optionally prepares and streams forward CodeSync (Direction="in")
 // without mutating parent HEAD/.git/index, and delivers task instructions + rework notes.
 func (f *PeerSessions) DispatchRemoteTaskWithNotes(ctx context.Context, swarmID string, mem *swarm.MemberRecord, task *swarm.TaskRecord, witnessNames []string, reworkNotes string) error {

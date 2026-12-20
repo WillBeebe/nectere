@@ -38,28 +38,33 @@ func TestCloneTaskResultDetachesLeaseAncestry(t *testing.T) {
 
 func TestCloneAccordOutcomeDetachesBindingAuthorityAndPolicy(t *testing.T) {
 	t.Run("protocol", func(t *testing.T) {
-		original := &nex.AccordOutcome{WinningBinding: &nex.OptionBinding{
-			Kind: nex.BindingProtocolSpec,
-			ProtocolSpec: &nex.ProtocolSpec{
+		original := &AccordOutcome{WinningBinding: &nex.OptionBinding{
+			Kind: nex.BindingProtocolSpecV3,
+			ProtocolSpecV3: &nex.ProtocolSpecV3{
+				Version:      nex.ProtocolVersionV3,
+				ProtocolID:   "proto-1",
 				Participants: []nex.Public{{Signing: []byte{1}, Encryption: []byte{2}}},
-				Roles:        []nex.RoleGrant{{Permissions: []nex.ProtocolPermission{"read"}}},
+				Stages: []nex.StageSpec{{
+					ID:             "exec",
+					AllowedWorkers: []string{"worker"},
+				}},
 			},
 		}}
-		assertCloneIsolated(t, original, CloneAccordOutcome, func(copy *nex.AccordOutcome) {
-			copy.WinningBinding.ProtocolSpec.Participants[0].Signing[0] = 3
-			copy.WinningBinding.ProtocolSpec.Participants[0].Encryption[0] = 4
-			copy.WinningBinding.ProtocolSpec.Roles[0].Permissions[0] = "write"
+		assertCloneIsolated(t, original, CloneAccordOutcome, func(copy *AccordOutcome) {
+			copy.WinningBinding.ProtocolSpecV3.Participants[0].Signing[0] = 3
+			copy.WinningBinding.ProtocolSpecV3.Participants[0].Encryption[0] = 4
+			copy.WinningBinding.ProtocolSpecV3.Stages[0].AllowedWorkers[0] = "other"
 		})
 	})
 	t.Run("task", func(t *testing.T) {
-		original := &nex.AccordOutcome{WinningBinding: &nex.OptionBinding{
+		original := &AccordOutcome{WinningBinding: &nex.OptionBinding{
 			Kind: nex.BindingTaskSpec,
 			TaskSpec: &nex.TaskSpec{
 				Authority:           nex.Public{Signing: []byte{1}, Encryption: []byte{2}},
 				PlannedDependencies: []nex.PlannedDependency{{TaskID: "upstream"}},
 			},
 		}}
-		assertCloneIsolated(t, original, CloneAccordOutcome, func(copy *nex.AccordOutcome) {
+		assertCloneIsolated(t, original, CloneAccordOutcome, func(copy *AccordOutcome) {
 			copy.WinningBinding.TaskSpec.Authority.Signing[0] = 3
 			copy.WinningBinding.TaskSpec.Authority.Encryption[0] = 4
 			copy.WinningBinding.TaskSpec.PlannedDependencies[0].TaskID = "changed"

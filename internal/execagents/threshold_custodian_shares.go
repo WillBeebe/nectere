@@ -25,41 +25,65 @@ func parseAndValidateThresholdPK(pkRaw json.RawMessage) (*thresholdPKView, error
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return nil, errors.New("missing threshold_public_key")
 	}
-	wrapper, err := json.Marshal(struct {
-		ThresholdPublicKey json.RawMessage `json:"threshold_public_key"`
-	}{ThresholdPublicKey: trimmed})
+	handle, err := nex.ParseThresholdPublicKeyJSON(trimmed)
 	if err != nil {
-		return nil, fmt.Errorf("encode threshold_public_key: %w", err)
-	}
-	var spec nex.TwoPhaseSealedAccordSpec
-	if err := json.Unmarshal(wrapper, &spec); err != nil {
+		// Provide explicit bit-width diagnostics when a canonically structured key fails for < 3072-bit modulus.
+		var strict struct {
+			N                []byte   `json:"n"`
+			V                []byte   `json:"v"`
+			Threshold        int      `json:"threshold"`
+			Total            int      `json:"total"`
+			VerificationKeys [][]byte `json:"verification_keys"`
+			Commitments      [][]byte `json:"commitments"`
+		}
+		if decErr := nex.DecodeStrictJSON(trimmed, len(trimmed)+64, &strict); decErr == nil && len(strict.N) > 0 {
+			keyBits := new(big.Int).SetBytes(strict.N).BitLen()
+			if len(strict.N) < minThresholdModulusBytes || keyBits < minThresholdModulusBits {
+				return nil, fmt.Errorf("weak threshold modulus: %d bits (%d bytes), require >= %d bits (>= %d bytes)", keyBits, len(strict.N), minThresholdModulusBits, minThresholdModulusBytes)
+			}
+		}
 		return nil, fmt.Errorf("decode threshold_public_key: %w", err)
 	}
-	if spec.ThresholdPublicKey == nil {
-		return nil, errors.New("nil threshold_public_key")
-	}
-	nBytes := spec.ThresholdPublicKey.NBytes()
-	keyBits := spec.ThresholdPublicKey.KeySize()
+	nBytes := handle.NBytes()
+	keyBits := handle.Bits()
 	if len(nBytes) < minThresholdModulusBytes || keyBits < minThresholdModulusBits || new(big.Int).SetBytes(nBytes).BitLen() < minThresholdModulusBits {
 		return nil, fmt.Errorf("weak threshold modulus: %d bits (%d bytes), require >= %d bits (>= %d bytes)", keyBits, len(nBytes), minThresholdModulusBits, minThresholdModulusBytes)
 	}
-	if err := spec.ThresholdPublicKey.Validate(); err != nil {
-		return nil, err
+	canon, err := handle.MarshalJSON()
+	if err != nil {
+		return nil, fmt.Errorf("encode threshold_public_key: %w", err)
+	}
+	var params thresholdPKParams
+	if err := json.Unmarshal(canon, &params); err != nil {
+		return nil, fmt.Errorf("decode threshold_public_key parameters: %w", err)
+	}
+	if len(params.VerificationKeys) != handle.Total() {
+		return nil, fmt.Errorf("threshold verification_keys count %d != total %d", len(params.VerificationKeys), handle.Total())
 	}
 	return &thresholdPKView{
-		spec: &spec,
-		nLen: len(nBytes),
-		bits: keyBits,
+		handle: handle,
+		params: params,
+		nLen:   len(nBytes),
+		bits:   keyBits,
 	}, nil
 }
 
-type thresholdPKView struct {
-	spec *nex.TwoPhaseSealedAccordSpec
-	nLen int
-	bits int
+type thresholdPKParams struct {
+	N                []byte   `json:"n"`
+	V                []byte   `json:"v"`
+	Threshold        int      `json:"threshold"`
+	Total            int      `json:"total"`
+	VerificationKeys [][]byte `json:"verification_keys"`
 }
 
-func (v *thresholdPKView) NBytes() []byte { return v.spec.ThresholdPublicKey.NBytes() }
+type thresholdPKView struct {
+	handle *nex.ThresholdPublicKeyHandle
+	params thresholdPKParams
+	nLen   int
+	bits   int
+}
+
+func (v *thresholdPKView) NBytes() []byte { return v.handle.NBytes() }
 func (v *thresholdPKView) KeySize() int   { return v.bits }
 
 type custodianSecretHandle struct {
@@ -172,20 +196,20 @@ func loadExternal0600ShareFile(
 			clear(raw)
 			return nil, err
 		}
-		if !pkView.spec.ThresholdPublicKey.Equal(accordPK.spec.ThresholdPublicKey) {
+		if !pkView.handle.Equal(accordPK.handle) {
 			clear(raw)
 			return nil, errors.New("share_file threshold_public_key does not match Accord public key")
 		}
 	}
 
-	pk := pkView.spec.ThresholdPublicKey
-	if wantT := max(acc.ThresholdT, acc.Threshold); wantT > 0 && pk.Threshold != wantT {
+	pk := pkView.handle
+	if wantT := max(acc.ThresholdT, acc.Threshold); wantT > 0 && pk.Threshold() != wantT {
 		clear(raw)
-		return nil, fmt.Errorf("threshold mismatch: key t=%d, accord t=%d", pk.Threshold, wantT)
+		return nil, fmt.Errorf("threshold mismatch: key t=%d, accord t=%d", pk.Threshold(), wantT)
 	}
-	if wantN := max(acc.ThresholdN, acc.TotalAuthorities); wantN > 0 && pk.Total != wantN {
+	if wantN := max(acc.ThresholdN, acc.TotalAuthorities); wantN > 0 && pk.Total() != wantN {
 		clear(raw)
-		return nil, fmt.Errorf("total authorities mismatch: key n=%d, accord n=%d", pk.Total, wantN)
+		return nil, fmt.Errorf("total authorities mismatch: key n=%d, accord n=%d", pk.Total(), wantN)
 	}
 
 	authorities := doc.ThresholdAuthorities
@@ -195,7 +219,7 @@ func loadExternal0600ShareFile(
 	if len(authorities) == 0 {
 		authorities = fallbackAuths
 	}
-	roster, err := validateThresholdCustodianRoster(pk.Total, authorities)
+	roster, err := validateThresholdCustodianRoster(pk.Total(), authorities)
 	if err != nil {
 		clear(raw)
 		return nil, err
@@ -205,9 +229,9 @@ func loadExternal0600ShareFile(
 	if idx == 0 {
 		idx = doc.Index
 	}
-	if idx < 1 || idx > pk.Total {
+	if idx < 1 || idx > pk.Total() {
 		clear(raw)
-		return nil, fmt.Errorf("invalid authority_index %d (must be 1..%d)", idx, pk.Total)
+		return nil, fmt.Errorf("invalid authority_index %d (must be 1..%d)", idx, pk.Total())
 	}
 
 	id, err := decodeCustodianIdentity(doc)
@@ -261,7 +285,8 @@ func loadExternal0600ShareFile(
 	}
 
 	// Verify Feldman verification key v_i == v^(Delta * s_i) mod N^2 before signing anything.
-	n := new(big.Int).SetBytes(pk.N)
+	params := pkView.params
+	n := new(big.Int).SetBytes(params.N)
 	n2 := new(big.Int).Mul(n, n)
 	if shareInt.Cmp(n2) >= 0 {
 		wipeCustodianBigInt(shareInt)
@@ -271,10 +296,10 @@ func loadExternal0600ShareFile(
 		clear(id.Encryption)
 		return nil, errors.New("threshold share >= N^2")
 	}
-	v := new(big.Int).SetBytes(pk.V)
-	delta := custodianFactorialBig(pk.Total)
+	v := new(big.Int).SetBytes(params.V)
+	delta := custodianFactorialBig(params.Total)
 	deltaS := new(big.Int).Mul(delta, shareInt)
-	viWant := new(big.Int).SetBytes(pk.VerificationKeys[idx-1])
+	viWant := new(big.Int).SetBytes(params.VerificationKeys[idx-1])
 	viGot := new(big.Int).Exp(v, deltaS, n2)
 	wipeCustodianBigInt(deltaS)
 	if viGot.Cmp(viWant) != 0 {

@@ -395,12 +395,12 @@ func buildToolDefinitions() []ToolDef {
 	optionBindingDef := map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"kind":            str("disposition|task_spec|protocol_spec"),
-			"disposition":     str("continue|remediate|retry|hold|refuse|renegotiate"),
-			"task_spec":       map[string]any{"type": "object"},
-			"protocol_spec":   map[string]any{"type": "object"},
-			"action_hash":     str("Action hash"),
-			"parameters_hash": str("Params hash"),
+			"kind":             str("disposition|task_spec|protocol_spec_v3"),
+			"disposition":      str("continue|remediate|retry|hold|refuse|renegotiate"),
+			"task_spec":        map[string]any{"type": "object"},
+			"protocol_spec_v3": map[string]any{"type": "object"},
+			"action_hash":      str("Action hash"),
+			"parameters_hash":  str("Params hash"),
 		},
 	}
 
@@ -587,7 +587,7 @@ func buildToolDefinitions() []ToolDef {
 			"dissent":              boolP("true to dissent (blocks accept), false to approve"),
 			"assessment":           str("Evidence-cited verification assessment"),
 			"challenge_assessment": str("1-turn challenge calibration assessment"),
-			"protocol_version":     intP("Nexum Protocol version (2 or 3)"),
+			"protocol_version":     intP("Nexum Protocol version (3)"),
 			"review_severity":      str("advisory|minor|major|critical|blocking"),
 			"review_score":         numP("Confidence/quality score in [0.0, 1.0]"),
 			"challenge_digest":     str("SHA-256 ChallengeDigest"),
@@ -606,7 +606,7 @@ func buildToolDefinitions() []ToolDef {
 			"superseded_by":   strArr("Replacement task names when outcome=supersede"),
 			"cascade":         boolP("Auto-bypass dead downstream branches on skip|cancel|supersede"),
 			"disposition":     str("ReturnManifest disposition: continue|retry|renegotiate|refuse"),
-			"successor_specs": strArr("0..16 64-hex successor ProtocolSpec IDs"),
+			"successor_specs": strArr("0..16 64-hex successor ProtocolSpecV3 digests"),
 			"reason":          str("Resolution rationale"),
 			"partial_content": str("Partial artifact text when outcome=incomplete"),
 			"auto_reclaim":    boolP("On reject, atomically claim gen+1 lease and wake worker"),
@@ -739,7 +739,7 @@ func buildToolDefinitions() []ToolDef {
 				}),
 				"goal_store_mode":   str("default|sharded (ShardedGoalStore)"),
 				"shard_count":       intP("ShardedGoalStore partition count (>0 enables sharded)"),
-				"protocol_version":  intP("Protocol version: 2 (default) or 3"),
+				"protocol_version":  intP("Protocol version (3)"),
 				"consensus_mode":    str("single (default)|majority (Raft)|bft (HotStuff)"),
 				"threshold_t":       intP("Default (t,n)-Threshold Paillier quorum t (>=2)"),
 				"threshold_n":       intP("Default (t,n)-Threshold Paillier authority count n (>=t)"),
@@ -817,7 +817,7 @@ func buildToolDefinitions() []ToolDef {
 		},
 		{
 			Name:        "nex_work_report",
-			Description: "Submit leased worker deliverable into content-addressed SHA-256 ArtifactStore and sign WorkReport, waking required witnesses. Supports compound claim_next_ready=true or park=true.",
+			Description: "Submit leased worker deliverable into content-addressed SHA-256 ArtifactStore and sign ProtocolVersionV3 StageReport, waking required witnesses. Supports compound claim_next_ready=true or park=true.",
 			Meta: map[string]any{
 				"antigravity/alwaysLoad":  true,
 				"openai/widgetAccessible": true,
@@ -837,7 +837,7 @@ func buildToolDefinitions() []ToolDef {
 				"task_prefix":             str("Prefix filter when claim_next_ready=true"),
 				"park":                    boolP("Park via MarkWaitMulti after reporting"),
 				"wake_mode":               str("mentions (default)|events|any"),
-				"protocol_version":        intP("Nexum Protocol version (2 or 3)"),
+				"protocol_version":        intP("Nexum Protocol version (3)"),
 				"streaming_seal_signed":   boolP("Seal into Nexum v3 StreamingWorkReport"),
 				"streaming_final_summary": str("Final summary for StreamingWorkReport"),
 				"streaming_checkpoints": map[string]any{
@@ -849,7 +849,7 @@ func buildToolDefinitions() []ToolDef {
 						"timestamp": str("RFC3339Nano UTC timestamp"),
 					}, "content"),
 				},
-				"streaming_report":       map[string]any{"type": "object", "description": "Pre-signed sealed StreamingWorkReport"},
+				"streaming_report":       map[string]any{"oneOf": []any{map[string]any{"type": "object"}, map[string]any{"type": "string"}}, "description": "Pre-signed sealed StreamingWorkReport"},
 				"causal_stage_id":        str("Nexum v3 CausalSoDGraph stage_id"),
 				"speculative_group":      str("ProtocolSpecV3 hedge group ID"),
 				"speculative_attempt_id": str("Speculative attempt ID"),
@@ -901,7 +901,7 @@ func buildToolDefinitions() []ToolDef {
 		},
 		{
 			Name:        "nex_accord_open",
-			Description: "Open a collective Nexum Accord + AccordGate (public, sealed_paillier, two_phase_sealed, or threshold_paillier) with sub-committees, evidence tasks/protocols, guards, bindings, vetoes, and auto-actuation.",
+			Description: "Open a collective Nexum v3 Accord + AccordGate (public, two_phase_sealed, or threshold_paillier) with sub-committees, evidence tasks/protocols, guards, bindings, vetoes, and auto-actuation.",
 			InputSchema: objDefs(map[string]any{
 				"roleReq":           roleReqDef,
 				"evidencePredicate": evidencePredicateDef,
@@ -912,7 +912,7 @@ func buildToolDefinitions() []ToolDef {
 				"gate_id":                   str("Unique Accord gate slug"),
 				"purpose":                   str("Decision question"),
 				"domain":                    str("Sub-committee domain label"),
-				"privacy":                   str("public (default)|sealed_paillier|two_phase_sealed|threshold_paillier"),
+				"privacy":                   str("public (default)|two_phase_sealed|threshold_paillier"),
 				"ballot_mode":               str("single_choice (default)|approval"),
 				"allow_proposals":           boolP("Allow dynamic nex_accord_propose options"),
 				"require_proposal_close":    boolP("Require coordinator proposal close before voting"),
@@ -924,7 +924,7 @@ func buildToolDefinitions() []ToolDef {
 				"threshold_authorities":     strArr("Independent threshold authority names/IDs"),
 				"threshold_bits":            intP("Paillier bit width for threshold DKG"),
 				"paillier_bits":             intP("Paillier modulus bit width"),
-				"threshold_public_bundle":   map[string]any{"type": "object", "description": "External pure-public ThresholdPublicBundle"},
+				"threshold_public_bundle":   map[string]any{"oneOf": []any{map[string]any{"type": "object"}, map[string]any{"type": "string"}}, "description": "External pure-public ThresholdPublicBundle"},
 				"allow_veto":                boolP("Enable evidence-cited blocking vetoes"),
 				"veto_overridable":          boolP("Allow veto override via override_weight"),
 				"override_weight":           intP("Approval weight to override veto"),
@@ -934,7 +934,7 @@ func buildToolDefinitions() []ToolDef {
 				"auto_resolve":              boolP("Auto-resolve once all ballots & evidence ready (default true)"),
 				"auto_actuate_binding":      boolP("Actuate verified WinningBinding on decision"),
 				"allow_successors":          boolP("Authorize ReturnManifest.SuccessorSpecs on decision"),
-				"successor_specs":           map[string]any{"type": "array", "description": "1..16 v2 ProtocolSpec objects", "items": map[string]any{"type": "object"}},
+				"successor_specs":           map[string]any{"type": "array", "description": "1..16 v3 ProtocolSpecV3 objects", "items": map[string]any{"type": "object"}},
 				"voters":                    strArr("Authorized non-coordinator voter names (up to 255)"),
 				"subcommittee_members":      strArr("Domain sub-committee voter names"),
 				"derive_from_tasks":         strArr("Derive voters from task workers & witnesses"),
@@ -945,7 +945,7 @@ func buildToolDefinitions() []ToolDef {
 				"evidence_tasks":            strArr("Attested or deferred upstream evidence task names"),
 				"evidence_protocols": map[string]any{
 					"type":        "array",
-					"description": "EvidenceProtocolBundle slots (string or object)",
+					"description": "ProtocolV3EvidenceBundle slots (string or object)",
 					"items": map[string]any{
 						"oneOf": []any{
 							map[string]any{"type": "string"},
@@ -1028,24 +1028,24 @@ func buildToolDefinitions() []ToolDef {
 		},
 		{
 			Name:        "nex_accord_resolve",
-			Description: "Resolve an open Accord deterministically (including GMR Paillier or (t,n)-Threshold partial decryptions), verify AccordBundle offline, and unlock downstream AccordGates.",
+			Description: "Resolve an open Accord deterministically (two_phase_sealed or (t,n)-Threshold partial decryptions), verify V3AccordExportBundle offline, and unlock downstream AccordGates.",
 			InputSchema: obj(map[string]any{
 				"swarm_id":                   str("Swarm ID"),
 				"gate_id":                    str("Accord gate_id"),
 				"reason":                     str("Resolution note"),
 				"prepare_threshold_snapshot": boolP("Return frozen public TwoPhaseThresholdSnapshot without mutating state"),
 				"contribute_partial":         boolP("Authority: submit caller's isolated Chaum-Pedersen partial decryption"),
-				"threshold_partial":          map[string]any{"type": "object", "description": "External TwoPhaseThresholdPartialDecryption"},
+				"threshold_partial":          map[string]any{"oneOf": []any{map[string]any{"type": "object"}, map[string]any{"type": "string"}}, "description": "External TwoPhaseThresholdPartialDecryption"},
 			}, "gate_id"),
 		},
 		{
 			Name:        "nex_accord_attest",
-			Description: "Attest a finalized upstream TaskHandoff or EvidenceProtocolBundle onto a deferred Accord EvidenceSlot (coordinator only).",
+			Description: "Attest a finalized upstream TaskHandoffV3 or ProtocolV3EvidenceBundle onto a deferred Accord EvidenceSlot (coordinator only).",
 			InputSchema: obj(map[string]any{
 				"swarm_id":    str("Swarm ID"),
 				"gate_id":     str("Open Accord gate_id"),
 				"task_name":   str("Finalized task name matching deferred evidence slot"),
-				"evidence_id": str("EvidenceProtocolBundle slot ID"),
+				"evidence_id": str("ProtocolV3EvidenceBundle slot ID"),
 				"protocol_id": str("64-hex ProtocolID matching slot"),
 			}, "gate_id"),
 		},
@@ -1197,7 +1197,7 @@ func buildToolDefinitions() []ToolDef {
 		},
 		{
 			Name:        "nex_accord_promote",
-			Description: "Promote a terminal decided or unbroken_tie Stage-1 public Accord into a fixed-option Stage-2 Accord (default privacy=sealed_paillier; coordinator only).",
+			Description: "Promote a terminal decided or unbroken_tie Stage-1 public Accord into a fixed-option Stage-2 Accord (default privacy=two_phase_sealed; coordinator only).",
 			InputSchema: obj(map[string]any{
 				"swarm_id":                 str("Swarm ID"),
 				"source_gate_id":           str("Terminal Stage-1 gate_id"),
@@ -1209,7 +1209,7 @@ func buildToolDefinitions() []ToolDef {
 				"derive_from_tasks":        strArr("Derive voters from task workers & witnesses"),
 				"carry_guards":             boolP("Carry Stage-1 guards/bindings/roles"),
 				"evidence_tasks":           strArr("Attested/deferred evidence task names"),
-				"privacy":                  str("sealed_paillier (default)|public"),
+				"privacy":                  str("two_phase_sealed (default)|threshold_paillier|public"),
 				"quorum":                   intP("Min voter participation"),
 				"threshold":                intP("Min approval threshold"),
 				"allow_veto":               boolP("Enable vetoes on Stage-2"),
@@ -1286,7 +1286,7 @@ func buildToolDefinitions() []ToolDef {
 		},
 		{
 			Name:        "nex_proof_export",
-			Description: "Read-only offline-verifiable cryptographic proof export (TaskHandoffs, AccordBundles, EvidenceProtocolBundles, optional child rollups and v3 proofs).",
+			Description: "Read-only offline-verifiable V3 cryptographic proof export (TaskHandoffV3, V3AccordExportBundle, ProtocolV3EvidenceBundle, streaming/causal/epoch/threshold proofs).",
 			Meta: map[string]any{
 				"ui":                         map[string]any{"resourceUri": MCPAppProofCardURI},
 				"ui/resourceUri":             MCPAppProofCardURI,
@@ -1304,7 +1304,7 @@ func buildToolDefinitions() []ToolDef {
 				"verify_epoch_chain":        boolP("Include verified EpochCommits/CertifiedCheckpoints"),
 				"include_streaming_reports": boolP("Include verified StreamingWorkReports"),
 				"include_protocol_v3":       boolP("Include verified ProtocolV3Transcripts"),
-				"include_threshold_accords": boolP("Include verified TwoPhase/Threshold AccordBundles"),
+				"include_threshold_accords": boolP("Include verified TwoPhase/Threshold V3AccordExportBundles"),
 			}),
 		},
 		{

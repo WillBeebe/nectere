@@ -21,24 +21,30 @@ import (
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
-// TaskHandoffVerifyInput wraps one finalized Nexum TaskHandoff with independent
+// ResourceUse mirrors swarm/model.ResourceUse for offline verification without importing internal/swarm.
+type ResourceUse struct {
+	Resource string `json:"resource,omitempty"`
+	Used     uint64 `json:"used"`
+}
+
+// TaskHandoffVerifyInput wraps one finalized Nexum TaskHandoffV3 with independent
 // task/result pins and optional artifact raw bytes (base64) for SHA-256 checking.
 type TaskHandoffVerifyInput struct {
 	Name                string            `json:"name,omitempty"`
-	Handoff             nex.TaskHandoff   `json:"handoff"`
+	Handoff             nex.TaskHandoffV3 `json:"handoff"`
 	ExpectedTaskID      string            `json:"expected_task_id"`
 	ExpectedResultHash  string            `json:"expected_result_hash"`
 	ArtifactBytesBase64 map[string]string `json:"artifact_bytes_base64,omitempty"` // slot or digest -> base64 raw bytes
 }
 
-// AccordBundleVerifyInput wraps one terminal Nexum AccordBundle with expected
+// AccordBundleVerifyInput wraps one terminal Nexum V3AccordExportBundle with expected
 // ID/head pins and optional policy_hash check.
 type AccordBundleVerifyInput struct {
-	Name               string           `json:"name,omitempty"`
-	Bundle             nex.AccordBundle `json:"bundle"`
-	ExpectedAccordID   string           `json:"expected_accord_id"`
-	ExpectedHead       string           `json:"expected_head"`
-	ExpectedPolicyHash string           `json:"expected_policy_hash,omitempty"`
+	Name               string                   `json:"name,omitempty"`
+	Bundle             nex.V3AccordExportBundle `json:"bundle"`
+	ExpectedAccordID   string                   `json:"expected_accord_id"`
+	ExpectedHead       string                   `json:"expected_head"`
+	ExpectedPolicyHash string                   `json:"expected_policy_hash,omitempty"`
 }
 
 // RollupHandoffRef mirrors swarm.RollupHandoffRef for offline verification.
@@ -66,14 +72,14 @@ type RollupAccordRef struct {
 
 // ChildRollupRef mirrors swarm.ChildRollupRef for offline verification.
 type ChildRollupRef struct {
-	ChildSwarmID            string          `json:"child_swarm_id"`
-	ChildGoalID             string          `json:"child_goal_id"`
-	ChildPlanHead           string          `json:"child_plan_head"`
-	ChildStatus             string          `json:"child_status"`
-	RollupArtifactSHA256    string          `json:"rollup_artifact_sha256"`
-	RemoteProofBundleSHA256 string          `json:"remote_proof_bundle_sha256,omitempty"`
-	LeafCount               int             `json:"leaf_count"`
-	ResourceTotals          nex.ResourceUse `json:"resource_totals"`
+	ChildSwarmID            string      `json:"child_swarm_id"`
+	ChildGoalID             string      `json:"child_goal_id"`
+	ChildPlanHead           string      `json:"child_plan_head"`
+	ChildStatus             string      `json:"child_status"`
+	RollupArtifactSHA256    string      `json:"rollup_artifact_sha256"`
+	RemoteProofBundleSHA256 string      `json:"remote_proof_bundle_sha256,omitempty"`
+	LeafCount               int         `json:"leaf_count"`
+	ResourceTotals          ResourceUse `json:"resource_totals"`
 }
 
 // ChildSwarmProofRollup mirrors swarm.ChildSwarmProofRollup's exact wire schema
@@ -98,7 +104,7 @@ type ChildSwarmProofRollup struct {
 	DescendantWorkerConvIDs         []string           `json:"descendant_worker_conv_ids"`
 	DescendantWorkersDigest         string             `json:"descendant_workers_digest"`
 	DescendantWorkerCount           int                `json:"descendant_worker_count"`
-	ResourceTotals                  nex.ResourceUse    `json:"resource_totals"`
+	ResourceTotals                  ResourceUse        `json:"resource_totals"`
 	SealedAtUTC                     string             `json:"sealed_at_utc"`
 	SignatureHex                    string             `json:"signature_hex"`
 }
@@ -121,7 +127,7 @@ type ReleasedRationaleRecord struct {
 	Verified      bool   `json:"verified"`
 }
 
-// ReleasedRationalesVerifyInput verifies released rationales from a sealed_paillier Accord.
+// ReleasedRationalesVerifyInput verifies released rationales from a two_phase_sealed / threshold_paillier Accord.
 type ReleasedRationalesVerifyInput struct {
 	Name                   string                    `json:"name,omitempty"`
 	GateID                 string                    `json:"gate_id,omitempty"`
@@ -215,13 +221,14 @@ type EpochChainVerifyInput struct {
 	ExpectedStateRoot string                    `json:"expected_state_root,omitempty"`
 }
 
-// EvidenceProtocolVerifyInput wraps a Nexum ProtocolBundle attested on an Accord
+// EvidenceProtocolVerifyInput wraps a Nexum ProtocolV3EvidenceBundle attested on an Accord
 // with expected ProtocolID and Head pins.
 type EvidenceProtocolVerifyInput struct {
-	Name               string             `json:"name,omitempty"`
-	Bundle             nex.ProtocolBundle `json:"bundle"`
-	ExpectedProtocolID string             `json:"expected_protocol_id"`
-	ExpectedHead       string             `json:"expected_head"`
+	Name               string                       `json:"name,omitempty"`
+	Bundle             nex.ProtocolV3EvidenceBundle `json:"bundle"`
+	ExpectedProtocolID string                       `json:"expected_protocol_id"`
+	ExpectedAuthority  string                       `json:"expected_authority,omitempty"`
+	ExpectedHead       string                       `json:"expected_head"`
 }
 
 // TaskLifecycleReceiptPayload mirrors swarm/model.TaskLifecycleReceipt for
@@ -255,43 +262,43 @@ type LifecycleReceiptVerifyInput struct {
 
 // ExportedTaskHandoffInput mirrors swarm.ExportedTaskHandoff wire JSON.
 type ExportedTaskHandoffInput struct {
-	TaskName   string          `json:"task_name"`
-	TaskID     string          `json:"task_id"`
-	ProtocolID string          `json:"protocol_id"`
-	Head       string          `json:"head"`
-	ResultHash string          `json:"result_hash"`
-	Outcome    nex.TaskOutcome `json:"outcome"`
-	Verified   bool            `json:"verified"`
-	Error      string          `json:"error,omitempty"`
-	Handoff    nex.TaskHandoff `json:"handoff"`
+	TaskName   string            `json:"task_name"`
+	TaskID     string            `json:"task_id"`
+	ProtocolID string            `json:"protocol_id"`
+	Head       string            `json:"head"`
+	ResultHash string            `json:"result_hash"`
+	Outcome    nex.TaskOutcome   `json:"outcome"`
+	Verified   bool              `json:"verified"`
+	Error      string            `json:"error,omitempty"`
+	Handoff    nex.TaskHandoffV3 `json:"handoff"`
 }
 
 // ExportedAccordBundleInput mirrors swarm.ExportedAccordBundle wire JSON.
 type ExportedAccordBundleInput struct {
-	GateID                 string                  `json:"gate_id"`
-	AccordID               string                  `json:"accord_id"`
-	Phase                  nex.AccordPhase         `json:"phase"`
-	Head                   string                  `json:"head"`
-	Sealed                 bool                    `json:"sealed,omitempty"`
-	Verified               bool                    `json:"verified"`
-	FallbackWinner         string                  `json:"fallback_winner,omitempty"`
-	FallbackReason         string                  `json:"fallback_reason,omitempty"`
-	EngineFallbackNonTally bool                    `json:"engine_fallback_non_tally,omitempty"`
-	Error                  string                  `json:"error,omitempty"`
-	GuardStatuses          []nex.OptionGuardStatus `json:"guard_statuses,omitempty"`
-	Bundle                 nex.AccordBundle        `json:"bundle"`
+	GateID                 string                   `json:"gate_id"`
+	AccordID               string                   `json:"accord_id"`
+	Phase                  nex.AccordPhase          `json:"phase"`
+	Head                   string                   `json:"head"`
+	Sealed                 bool                     `json:"sealed,omitempty"`
+	Verified               bool                     `json:"verified"`
+	FallbackWinner         string                   `json:"fallback_winner,omitempty"`
+	FallbackReason         string                   `json:"fallback_reason,omitempty"`
+	EngineFallbackNonTally bool                     `json:"engine_fallback_non_tally,omitempty"`
+	Error                  string                   `json:"error,omitempty"`
+	GuardStatuses          []nex.OptionGuardStatus  `json:"guard_statuses,omitempty"`
+	Bundle                 nex.V3AccordExportBundle `json:"bundle"`
 }
 
 // ExportedEvidenceProtocolInput mirrors swarm.ExportedEvidenceProtocolBundle wire JSON.
 type ExportedEvidenceProtocolInput struct {
-	GateID     string             `json:"gate_id,omitempty"`
-	EvidenceID string             `json:"evidence_id,omitempty"`
-	ProtocolID string             `json:"protocol_id"`
-	Head       string             `json:"head"`
-	Phase      string             `json:"phase"`
-	Verified   bool               `json:"verified"`
-	Error      string             `json:"error,omitempty"`
-	Bundle     nex.ProtocolBundle `json:"bundle"`
+	GateID     string                       `json:"gate_id,omitempty"`
+	EvidenceID string                       `json:"evidence_id,omitempty"`
+	ProtocolID string                       `json:"protocol_id"`
+	Head       string                       `json:"head"`
+	Phase      string                       `json:"phase"`
+	Verified   bool                         `json:"verified"`
+	Error      string                       `json:"error,omitempty"`
+	Bundle     nex.ProtocolV3EvidenceBundle `json:"bundle"`
 }
 
 // ExportedChildRollupInput mirrors swarm.ExportedChildRollup wire JSON.
@@ -576,6 +583,24 @@ func expandProofExportBundle(
 
 	for i, ep := range b.EvidenceProtocolBundles {
 		name := scopedProofName(prefix, firstNonEmpty(ep.EvidenceID, ep.ProtocolID, fmt.Sprintf("evidence_protocol_%d", i+1)))
+		if strings.TrimSpace(ep.Error) != "" {
+			*extraItems = append(*extraItems, ProofCheckItem{
+				Kind:     "evidence_protocol",
+				Name:     name,
+				Verified: false,
+				Error:    ep.Error,
+			})
+			continue
+		}
+		if strings.TrimSpace(ep.Head) == "" {
+			*extraItems = append(*extraItems, ProofCheckItem{
+				Kind:     "evidence_protocol",
+				Name:     name,
+				Verified: false,
+				Error:    "exported evidence_protocol_bundle missing required head pin",
+			})
+			continue
+		}
 		dst.EvidenceProtocolBundles = append(dst.EvidenceProtocolBundles, EvidenceProtocolVerifyInput{
 			Name:               name,
 			Bundle:             ep.Bundle,

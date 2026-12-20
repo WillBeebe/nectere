@@ -42,17 +42,20 @@ type PinnedDep struct {
 	Outcome                                       nex.TaskOutcome
 }
 
-// ActiveAttempt holds the live Nexum ProtocolV2 claim & lease for a running DAG node.
+// ActiveAttempt holds the live Nexum ProtocolV3 claim & lease for a running DAG node.
 type ActiveAttempt struct {
-	NodeID      string
-	Task        nex.TaskSpec
-	Lease       nex.TaskLease
-	Spec        nex.ProtocolSpec
-	Worker      actor
-	Claim       nex.ClaimRequest
-	ClaimSig    []byte
-	ClaimHeight uint64
-	// WorkerDeadline is the per-attempt wall cutoff committed in the worker role grant.
+	NodeID         string
+	Task           nex.TaskSpec
+	Lease          nex.TaskLease
+	Spec           nex.ProtocolSpecV3
+	Worker         actor
+	Claim          nex.ClaimRequest
+	ClaimV3        nex.TaskClaimV3
+	ClaimSig       []byte
+	ClaimHeight    uint64
+	WorkByHeight   uint64
+	ReturnByHeight uint64
+	// WorkerDeadline is the per-attempt wall cutoff committed in the attempt's ProtocolSpecV3.
 	WorkerDeadline time.Time
 }
 
@@ -88,9 +91,9 @@ type RunLedger struct {
 	shardedGoals     *nex.ShardedGoalStore
 	ownsShardedGoals bool
 	goalStoreMode    string
-	attempts         *nex.ProtocolStore
+	attempts         *nex.ProtocolV3Store
 	tasks            *nex.CoordinationStore
-	accords          *nex.AccordStore
+	accords          *nex.AccordV3Store
 	finalized        map[string]FinalizedNode
 	gates            map[string]nex.GateResolution
 }
@@ -195,12 +198,12 @@ func openRunLedgerCore(baseDir, runID, purpose, constraints, completionPolicy st
 		return nil, err
 	}
 	goals, gErr := nex.OpenGoalStore(filepath.Join(runDir, "goals"), key)
-	attempts, pErr2 := nex.OpenProtocolStore(filepath.Join(runDir, "protocols"), key)
+	attempts, pErr2 := nex.OpenProtocolV3Store(filepath.Join(runDir, "protocols"), key)
 	if err := cmp.Or(gErr, pErr2); err != nil {
 		return nil, fmt.Errorf("open nexum core store: %w", err)
 	}
 	tasks, tErr := nex.OpenCoordinationStore(filepath.Join(runDir, "coordination"), key, goals, attempts)
-	accords, aErr := nex.OpenAccordStore(filepath.Join(runDir, "accords"), key)
+	accords, aErr := nex.OpenAccordV3Store(filepath.Join(runDir, "accords"), key)
 	if err := cmp.Or(tErr, aErr); err != nil {
 		return nil, fmt.Errorf("open nexum coordination/accord store: %w", err)
 	}
@@ -208,7 +211,7 @@ func openRunLedgerCore(baseDir, runID, purpose, constraints, completionPolicy st
 		Nonce:                sanitizeName(runID),
 		Purpose:              truncateText(nonEmpty(purpose, "Execute composable multi-agent DAG "+runID), 240),
 		ConstraintsHash:      nex.Hash(nonEmpty(constraints, "Zero-HITL Coordinator supervision with content-addressed TaskHandoffs")),
-		CompletionPolicyHash: nex.Hash(nonEmpty(completionPolicy, "Finalize every executed node via ProtocolV2 witness review or explicit incomplete closeout")),
+		CompletionPolicyHash: nex.Hash(nonEmpty(completionPolicy, "Finalize every executed node via ProtocolV3 witness review or explicit incomplete closeout")),
 		Planners:             []nex.Public{planner.public},
 	})
 	if err != nil {
@@ -256,17 +259,7 @@ func (l *RunLedger) appendPlanRevision(reqID string, tasks []nex.TaskSpec, gates
 	return err
 }
 
-func newProtocolStep(protoID, scope string, who actor, grantID, action, reqID string, h uint64, fill func(nex.ProtocolView, *nex.ProtocolCommand)) nex.ProtocolStep {
-	return func(view nex.ProtocolView) (nex.ProtocolCommand, []byte, bool, error) {
-		cmd := nex.ProtocolCommand{ProtocolID: protoID, Head: view.Head, Actor: who.public.ID(), GrantID: grantID, Scope: scope, Action: action, RequestID: sanitizeName(reqID), Height: h}
-		if fill != nil {
-			fill(view, &cmd)
-		}
-		return cmd, nex.Sign(who.identity, "protocol", cmd), true, nil
-	}
-}
-
-// RegisterAndClaimTask appends a signed PlanRevision, claims a TaskLease, and commits ProtocolV2.
+// RegisterAndClaimTask appends a signed PlanRevision, claims a TaskLease, and binds ProtocolSpecV3.
 func (l *RunLedger) RegisterAndClaimTask(nodeID, purpose, acceptance string, deps []PinnedDep, gateDeps []nex.TaskGateDependency, attemptNum uint64) (*ActiveAttempt, error) {
 	return l.registerAndClaimTask(nodeID, purpose, acceptance, deps, gateDeps, attemptNum, "", 0)
 }
@@ -324,47 +317,62 @@ func (l *RunLedger) registerAndClaimTask(nodeID, purpose, acceptance string, dep
 
 	gen := attemptNum + 1
 	var workerDeadline time.Time
+	stageName := "Execute node " + sanitizeName(nodeID)
 	if grantDigest != "" {
 		workerDeadline = time.Now().Add(ttl)
+		stageName = workerLimitsHash(grantDigest, workerDeadline)
 	}
-	grant := func(id string, who actor, perms ...nex.ProtocolPermission) nex.RoleGrant {
-		limitsHash := nex.Hash(taskSpec.Scope + ":" + id)
-		if id == "worker" && !workerDeadline.IsZero() {
-			limitsHash = workerLimitsHash(grantDigest, workerDeadline)
-		}
-		return nex.RoleGrant{ID: id, Actor: who.public.ID(), Label: id, Scope: taskSpec.Scope, Permissions: perms, ExpiresAtHeight: h + 80, LimitsHash: limitsHash, EvidenceObligation: taskSpec.AcceptanceHash}
+	nonce := sanitizeName(fmt.Sprintf("%s-g%d", nodeID, gen))
+	workByHeight := h + 50
+	returnByHeight := h + 80
+	protocolID := attemptProtocolID(l.goalID, taskSpec.ID(), gen, nonce, worker.public.ID(), workByHeight, stageName)
+	pSpec := nex.ProtocolSpecV3{
+		Version:      nex.ProtocolVersionV3,
+		ProtocolID:   protocolID,
+		Nonce:        nonce,
+		Purpose:      taskSpec.Purpose,
+		Participants: []nex.Public{l.planner.public, worker.public, l.witness.public},
+		Stages: []nex.StageSpec{
+			{
+				ID:               "execute",
+				Name:             stageName,
+				Kind:             nex.StageKindWork,
+				Entry:            true,
+				Terminal:         true,
+				AllowedWorkers:   []string{worker.public.ID()},
+				AllowedWitnesses: []string{l.witness.public.ID()},
+				AllowedDeciders:  []string{l.planner.public.ID()},
+				Quorum:           &nex.WitnessQuorum{RequiredM: 1, TotalN: 1, RequiredFamilies: 1},
+			},
+		},
+		ReviewPolicy: nex.GradedReviewPolicy{BlockOnCritical: true, MaxAllowedMajor: 0, MinAverageScore: 0.75},
 	}
-	pSpec := nex.ProtocolSpec{
-		Version: nex.ProtocolVersionV2, TaskID: taskSpec.ID(), Generation: gen, Nonce: sanitizeName(fmt.Sprintf("%s-g%d", nodeID, gen)),
-		Purpose: taskSpec.Purpose, IntendedOutcome: taskSpec.Purpose, Scope: taskSpec.Scope,
-		SpecificationHash: taskSpec.SpecificationHash, AcceptanceHash: taskSpec.AcceptanceHash, FailurePolicyHash: taskSpec.FailurePolicyHash,
-		Initiator: l.planner.public.ID(), Participants: []nex.Public{l.planner.public, worker.public, l.witness.public},
-		Roles:        []nex.RoleGrant{grant("owner", l.planner, nex.PermitCommit, nex.PermitDecide, nex.PermitReturn), grant("worker", worker, nex.PermitWork, nex.PermitReturn), grant("witness", l.witness, nex.PermitReview)},
-		WorkByHeight: h + 50, ReturnByHeight: h + 80, RequiredWitnesses: []string{l.witness.public.ID()}, DissentPolicy: "block", MaxEvents: 32,
-		Return: nex.ReturnRequirements{SuccessArtifacts: []string{"output"}, FailureArtifacts: []string{"partial"}, AllowedDisposition: []string{"continue", "retry"}},
-	}
-	protoInst, err := nex.NewProtocol(pSpec)
+	specDigest, err := pSpec.Digest()
 	if err != nil {
-		return nil, fmt.Errorf("nexum new protocol %q: %w", nodeID, err)
+		return nil, fmt.Errorf("nexum new protocol v3 %q: %w", nodeID, err)
 	}
-	claimReq := nex.ClaimRequest{GoalID: l.goalID, TaskID: taskSpec.ID(), WorkerID: worker.public.ID(), RequestID: sanitizeName(fmt.Sprintf("claim-%s-g%d", nodeID, gen)), ProtocolID: protoInst.View().ID, ExpectedGeneration: attemptNum, LeaseUntilHeight: h + 90}
+	reqID := sanitizeName(fmt.Sprintf("claim-%s-g%d", nodeID, gen))
+	claimReq := nex.ClaimRequest{GoalID: l.goalID, TaskID: taskSpec.ID(), WorkerID: worker.public.ID(), RequestID: reqID, ProtocolID: protocolID, ExpectedGeneration: attemptNum, LeaseUntilHeight: h + 90}
 	claimSig := nex.Sign(l.planner.identity, nex.ClaimSignatureDomain, claimReq)
+	claimV3, err := nex.SignTaskClaimV3(l.planner.identity, nex.TaskClaimV3{
+		GoalID: l.goalID, TaskID: taskSpec.ID(), AuthorityID: l.planner.public.ID(), WorkerID: worker.public.ID(),
+		RequestID: reqID, ProtocolID: protocolID, SpecDigest: specDigest, ExpectedGeneration: attemptNum, Generation: gen, LeaseUntilHeight: h + 90,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("nexum sign v3 claim %q: %w", nodeID, err)
+	}
 	lease, err := l.tasks.Claim(claimReq, claimSig, pSpec, h)
 	if err != nil {
 		return nil, fmt.Errorf("nexum claim task %q: %w", nodeID, err)
 	}
-	if _, err := l.attempts.Transact(lease.ProtocolID, h,
-		newProtocolStep(lease.ProtocolID, "", l.planner, "", "admit", "admit-"+l.planner.public.ID()[:8], h, nil),
-		newProtocolStep(lease.ProtocolID, "", worker, "", "admit", "admit-"+worker.public.ID()[:8], h, nil),
-		newProtocolStep(lease.ProtocolID, "", l.witness, "", "admit", "admit-"+l.witness.public.ID()[:8], h, nil),
-		newProtocolStep(lease.ProtocolID, pSpec.Scope, l.planner, "owner", "commit", "commit-"+l.planner.public.ID()[:8], h, nil),
-	); err != nil {
-		return nil, fmt.Errorf("nexum admit+commit %q: %w", nodeID, err)
-	}
-	return &ActiveAttempt{NodeID: nodeID, Task: taskSpec, Lease: lease, Spec: pSpec, Worker: worker, Claim: claimReq, ClaimSig: claimSig, ClaimHeight: h, WorkerDeadline: workerDeadline}, nil
+	return &ActiveAttempt{
+		NodeID: nodeID, Task: taskSpec, Lease: lease, Spec: pSpec, Worker: worker,
+		Claim: claimReq, ClaimV3: claimV3, ClaimSig: claimSig, ClaimHeight: h,
+		WorkByHeight: workByHeight, ReturnByHeight: returnByHeight, WorkerDeadline: workerDeadline,
+	}, nil
 }
 
-// CompleteAttempt hashes outputContent into a NamedArtifact, runs review/resolution, and exports TaskHandoff.
+// CompleteAttempt hashes outputContent into a NamedArtifact, runs review/resolution, and exports TaskHandoffV3.
 func (l *RunLedger) CompleteAttempt(attempt *ActiveAttempt, outcome nex.TaskOutcome, outputContent, witnessAssessment string, upstreamInputs []nex.NamedArtifact) (*FinalizedNode, error) {
 	if attempt == nil || attempt.Task.ID() != attempt.Lease.TaskID {
 		return nil, nex.ErrTaskStale
@@ -414,7 +422,7 @@ func (l *RunLedger) completeAttempt(ctx context.Context, attempt *ActiveAttempt,
 			}
 		}
 	}
-	handoff, err := l.tasks.ExportHandoffRaw(attempt.Claim, attempt.ClaimSig)
+	handoff, err := l.tasks.ExportHandoffV3(attempt.ClaimV3, result.Head, nex.TrustedSoDContextV3{})
 	if err != nil {
 		return nil, fmt.Errorf("nexum export handoff %q: %w", attempt.NodeID, err)
 	}
@@ -453,65 +461,94 @@ func (l *RunLedger) finalizeAttempt(ctx context.Context, attempt *ActiveAttempt,
 	}
 	finalizeH := workH
 	digestHex := named.Ref.Digest
-	resOutcome, disposition := "accept", "continue"
-	if outcome == nex.TaskRejected {
-		resOutcome, disposition = "reject", "retry"
-	}
-
-	step := func(who actor, grantID, action string, h uint64, fill func(nex.ProtocolView, *nex.ProtocolCommand)) nex.ProtocolStep {
-		build := newProtocolStep(attempt.Lease.ProtocolID, attempt.Spec.Scope, who, grantID, action, action+"-"+attempt.NodeID, h, fill)
-		if ctx == nil {
-			return build
-		}
-		return func(v nex.ProtocolView) (nex.ProtocolCommand, []byte, bool, error) {
-			if err := checkWorkerDeadline(ctx, attempt.WorkerDeadline); err != nil {
-				return nex.ProtocolCommand{}, nil, false, err
-			}
-			return build(v)
-		}
-	}
-	report := nex.WorkReport{
-		Outcome: nex.WorkCompleted, Stage: "complete-" + sanitizeName(attempt.NodeID), ReasonHash: nex.Hash(attempt.Spec.Purpose), Evidence: []string{digestHex},
-		Manifest: &nex.EvidenceManifest{Inputs: upstreamInputs, Outputs: []nex.NamedArtifact{named}, MethodHash: nex.Hash("nectere-node")},
-	}
-	reportStep := step(attempt.Worker, "worker", "report", workH, func(_ nex.ProtocolView, cmd *nex.ProtocolCommand) { cmd.Report = &report })
-	var finalView nex.ProtocolView
-	var err error
-	if outcome == nex.TaskIncomplete {
-		if _, err = l.attempts.Transact(attempt.Lease.ProtocolID, workH, reportStep); err != nil {
-			return nex.TaskResult{}, fmt.Errorf("nexum report %q: %w", attempt.NodeID, err)
-		}
-		finalizeH = attempt.Spec.ReturnByHeight
-		finalView, err = l.attempts.Transact(attempt.Lease.ProtocolID, finalizeH,
-			step(l.planner, "owner", "incomplete", finalizeH, func(_ nex.ProtocolView, cmd *nex.ProtocolCommand) {
-				cmd.Incomplete = &nex.IncompleteReturn{ReasonHash: nex.Hash(nonEmpty(witnessAssessment, "coordinator budget or timeout reached")), Evidence: report.Evidence, Artifacts: []nex.NamedArtifact{named}}
-			}),
-		)
-	} else {
-		resolution := &nex.Resolution{ReportHash: nex.Hash(report), Outcome: resOutcome, ReasonHash: nex.Hash(nonEmpty(witnessAssessment, "coordinator resolution"))}
-		finalView, err = l.attempts.Transact(attempt.Lease.ProtocolID, finalizeH, reportStep,
-			step(l.witness, "witness", "review", finalizeH, func(_ nex.ProtocolView, cmd *nex.ProtocolCommand) {
-				cmd.Review = &nex.WitnessReview{ReportHash: nex.Hash(report), AssessmentHash: nex.Hash(nonEmpty(witnessAssessment, "coordinator witness review"))}
-			}),
-			step(l.planner, "owner", "resolve", finalizeH, func(_ nex.ProtocolView, cmd *nex.ProtocolCommand) { cmd.Resolution = resolution }),
-			step(attempt.Worker, "worker", "return", finalizeH, func(view nex.ProtocolView, cmd *nex.ProtocolCommand) {
-				cmd.Return = &nex.ReturnManifest{
-					ResolutionHash: nex.Hash(resolution), ReviewsHash: nex.Hash(view.Reviews), Evidence: report.Evidence,
-					Artifacts:   []nex.ReturnArtifact{{ID: returnSlot, Commitment: digestHex, ReuseRestrictions: "Verify digest before downstream reuse"}},
-					Uncertainty: truncateText(nonEmpty(witnessAssessment, "verified by autonomous coordinator"), 180), SafeAssumptions: []string{"Executed under nectere supervisor"}, Disposition: disposition,
-				}
-			}),
-		)
-	}
+	specDigest, err := attempt.Spec.Digest()
 	if err != nil {
-		return nex.TaskResult{}, fmt.Errorf("nexum complete attempt %q: %w", attempt.NodeID, err)
+		return nex.TaskResult{}, err
 	}
 	if ctx != nil {
 		if err := checkWorkerDeadline(ctx, attempt.WorkerDeadline); err != nil {
 			return nex.TaskResult{}, err
 		}
 	}
-	result, err := l.tasks.Finalize(attempt.Lease, finalView.Head, finalizeH)
+	rep, err := nex.SignStageReport(attempt.Worker.identity, nex.StageReport{
+		ProtocolID: attempt.Spec.ProtocolID, SpecDigest: specDigest, StageID: "execute",
+		WorkerID: attempt.Worker.public.ID(), ModelFamily: "default", Digest: digestHex,
+		Summary: nonEmpty(attempt.Spec.Purpose, "node output"), SubmittedAt: max(int64(1), time.Now().Unix()),
+	})
+	if err != nil {
+		return nex.TaskResult{}, fmt.Errorf("nexum sign stage report %q: %w", attempt.NodeID, err)
+	}
+	transcript := nex.ProtocolV3Transcript{ProtocolID: attempt.Spec.ProtocolID}
+	tb := nex.TaskTerminalBindingV3{
+		GoalID: attempt.Task.GoalID, TaskID: attempt.Task.ID(), AuthorityID: l.planner.public.ID(),
+		WorkerID: attempt.Worker.public.ID(), ProtocolID: attempt.Spec.ProtocolID, SpecDigest: specDigest,
+		Generation: attempt.Lease.Generation, SelectedStageID: "execute", SelectedReportDigest: rep.Digest,
+		Outcome: outcome,
+	}
+	if outcome == nex.TaskIncomplete {
+		transcript.Stages = []nex.StageExecution{{StageID: "execute", Report: &rep, Status: nex.QuorumPending}}
+		finalizeH = attempt.ReturnByHeight
+		tb.FinalizedAtHeight = finalizeH
+		tb.WorkOutcome = nex.WorkAttempted
+		tb.ResolutionOutcome = "incomplete"
+		tb.ProtocolPhase = "incomplete"
+		tb.IncompleteArtifacts = []nex.NamedArtifact{named}
+		tb.Artifacts = []nex.TaskArtifact{{Slot: named.Name, Digest: digestHex}}
+		tb.ReasonHash = nex.Hash(nonEmpty(witnessAssessment, "coordinator budget or timeout reached"))
+	} else {
+		challenge, err := nex.ComputeReviewChallengeDigest(attempt.Spec, "execute", rep.Digest)
+		if err != nil {
+			return nex.TaskResult{}, fmt.Errorf("nexum review challenge %q: %w", attempt.NodeID, err)
+		}
+		approve := outcome == nex.TaskAccepted
+		sev, score, stStatus := nex.SeverityAdvisory, 0.95, nex.QuorumAccepted
+		resOutcome, disposition, workOut := "accept", nex.DispositionContinue, nex.WorkCompleted
+		if !approve {
+			sev, score, stStatus = nex.SeverityBlocking, 0.15, nex.QuorumRejected
+			resOutcome, disposition, workOut = "reject", nex.DispositionRetry, nex.WorkRejected
+		}
+		rev, err := nex.SignGradedReview(l.witness.identity, nex.GradedReview{
+			ProtocolID: attempt.Spec.ProtocolID, StageID: "execute", TargetDigest: rep.Digest,
+			ReviewerID: l.witness.public.ID(), ModelFamily: "default", Severity: sev, Approve: approve,
+			Score: score, Assessment: truncateText(nonEmpty(witnessAssessment, "coordinator witness review"), 1024),
+			ChallengeDigest: challenge,
+		})
+		if err != nil {
+			return nex.TaskResult{}, fmt.Errorf("nexum sign review %q: %w", attempt.NodeID, err)
+		}
+		transcript.Stages = []nex.StageExecution{{StageID: "execute", Report: &rep, Reviews: []nex.GradedReview{rev}, Status: stStatus}}
+		outArt := nex.NamedArtifact{Name: returnSlot, Ref: named.Ref}
+		tb.FinalizedAtHeight = finalizeH
+		tb.WorkOutcome = workOut
+		tb.ResolutionOutcome = resOutcome
+		tb.ProtocolPhase = "complete"
+		tb.Disposition = disposition
+		tb.Manifest = &nex.EvidenceManifest{Inputs: upstreamInputs, Outputs: []nex.NamedArtifact{outArt}, MethodHash: nex.Hash("nectere-node")}
+		tb.Artifacts = []nex.TaskArtifact{{Slot: returnSlot, Digest: digestHex}}
+		tb.ReasonHash = nex.Hash(nonEmpty(witnessAssessment, "coordinator resolution"))
+	}
+	if _, err := l.attempts.RecordTranscript(attempt.Spec.ProtocolID, transcript, nil, nex.TrustedSoDContextV3{}); err != nil {
+		return nex.TaskResult{}, fmt.Errorf("nexum record transcript %q: %w", attempt.NodeID, err)
+	}
+	trDigest, err := nex.ComputeProtocolV3TranscriptDigest(attempt.Spec, transcript)
+	if err != nil {
+		return nex.TaskResult{}, fmt.Errorf("nexum transcript digest %q: %w", attempt.NodeID, err)
+	}
+	tb.TranscriptDigest = trDigest
+	terminal, err := nex.SignTaskTerminalBindingV3(l.planner.identity, tb)
+	if err != nil {
+		return nex.TaskResult{}, fmt.Errorf("nexum sign terminal %q: %w", attempt.NodeID, err)
+	}
+	if ctx != nil {
+		if err := checkWorkerDeadline(ctx, attempt.WorkerDeadline); err != nil {
+			return nex.TaskResult{}, err
+		}
+	}
+	idx, err := l.attempts.Finalize(attempt.Spec.ProtocolID, l.planner.public, terminal, nil, nex.TrustedSoDContextV3{})
+	if err != nil {
+		return nex.TaskResult{}, fmt.Errorf("nexum complete attempt %q: %w", attempt.NodeID, err)
+	}
+	result, err := l.tasks.Finalize(attempt.Lease, idx.TerminalHead, finalizeH)
 	if err != nil {
 		return nex.TaskResult{}, fmt.Errorf("nexum finalize %q: %w", attempt.NodeID, err)
 	}
@@ -533,17 +570,17 @@ func checkWorkerDeadline(ctx context.Context, deadline time.Time) error {
 	return nil
 }
 
-// VerifyUpstreamInput verifies a finalized upstream TaskHandoff offline and builds a NamedArtifact.
+// VerifyUpstreamInput verifies a finalized upstream TaskHandoffV3 offline and builds a NamedArtifact.
 func VerifyUpstreamInput(fin FinalizedNode, inputName, rawContent string) (nex.NamedArtifact, error) {
-	var handoff nex.TaskHandoff
+	var handoff nex.TaskHandoffV3
 	if err := json.Unmarshal(fin.HandoffJSON, &handoff); err != nil {
 		return nex.NamedArtifact{}, fmt.Errorf("unmarshal handoff for %q: %w", fin.NodeID, err)
 	}
 	return verifyUpstreamArtifact(handoff, fin, inputName, rawContent)
 }
 
-func verifyUpstreamArtifact(handoff nex.TaskHandoff, fin FinalizedNode, inputName, rawContent string) (nex.NamedArtifact, error) {
-	res, err := nex.VerifyTaskHandoff(handoff, fin.TaskID, nex.Hash(fin.Result))
+func verifyUpstreamArtifact(handoff nex.TaskHandoffV3, fin FinalizedNode, inputName, rawContent string) (nex.NamedArtifact, error) {
+	res, _, err := nex.VerifyTaskHandoffV3(handoff, nex.TaskHandoffV3Pins{ExpectedTaskID: fin.TaskID, ExpectedResultHash: nex.Hash(fin.Result)})
 	if err != nil {
 		return nex.NamedArtifact{}, fmt.Errorf("verify handoff for %q: %w", fin.NodeID, err)
 	}
@@ -559,7 +596,7 @@ func verifyUpstreamArtifact(handoff nex.TaskHandoff, fin FinalizedNode, inputNam
 	return nex.NamedArtifact{}, fmt.Errorf("handoff for %q missing artifact binding %q", fin.NodeID, fin.Slot)
 }
 
-// ResolveAccordGate creates a Nexum Accord over reviewer votes, verifies offline, and records GateResolution.
+// ResolveAccordGate creates a native V3 PublicAccordV3 over reviewer votes, verifies offline, and records GateResolution.
 func (l *RunLedger) ResolveAccordGate(gate schema.GateSpec, votes []AccordVote) (*nex.GateResolution, error) {
 	generated := make(map[string]actor)
 	l.mu.Lock()
@@ -577,12 +614,9 @@ func (l *RunLedger) ResolveAccordGate(gate schema.GateSpec, votes []AccordVote) 
 		generated[vid] = vActor
 	}
 	accordScope := "dag/gate/" + sanitizeName(gate.ID)
+	resolverID := l.planner.public.ID()
 	participants := []nex.Public{l.planner.public}
-	roles := []nex.AccordRoleGrant{{ID: "coordinator", Actor: l.planner.public.ID(), Scope: accordScope, Permissions: []nex.AccordPermission{nex.AccordPermitResolve}, ExpiresAtHeight: 80, LimitsHash: nex.Hash("dag coordinator attester & resolver")}}
-	perms := []nex.AccordPermission{nex.AccordPermitVote}
-	if gate.AllowVeto {
-		perms = append(perms, nex.AccordPermitVeto)
-	}
+	voters := make([]nex.TwoPhaseVoter, 0, len(gate.Voters))
 	voterActors, finalizedSnap := make(map[string]actor, len(gate.Voters)), make(map[string]FinalizedNode, len(gate.Voters))
 	finalizedBySlot := make(map[string]FinalizedNode, len(gate.Voters))
 	var evidenceSlots []nex.EvidenceSlot
@@ -598,17 +632,17 @@ func (l *RunLedger) ResolveAccordGate(gate schema.GateSpec, votes []AccordVote) 
 		participants = append(participants, vActor.public)
 		w := max(uint64(1), gate.Weights[vid])
 		totalWeight += w
-		roles = append(roles, nex.AccordRoleGrant{ID: "voter-" + sanitizeName(vid), Actor: vActor.public.ID(), Scope: accordScope, DomainRoles: []string{"reviewer"}, Permissions: perms, Weight: w, ExpiresAtHeight: 50, LimitsHash: nex.Hash("voter:" + vid)})
+		voters = append(voters, nex.TwoPhaseVoter{Actor: vActor.public.ID(), DomainRoles: []string{"reviewer"}, Weight: w})
 		if fin, hasFin := l.finalized[vid]; hasFin {
 			slotID := sanitizeName(vid)
 			finalizedSnap[vid], finalizedBySlot[slotID] = fin, fin
-			evidenceSlots = append(evidenceSlots, nex.EvidenceSlot{ID: slotID, Kind: nex.EvidenceTaskHandoff, GoalID: l.goalID, TaskID: fin.TaskID, ExpectedAuthority: l.planner.public.ID(), ExpectedResultHash: nex.Hash(fin.Result), MinGeneration: 1})
+			evidenceSlots = append(evidenceSlots, nex.EvidenceSlot{
+				ID: slotID, Kind: nex.EvidenceTaskHandoffV3, GoalID: l.goalID, TaskID: fin.TaskID,
+				ExpectedAuthority: resolverID, ExpectedResultHash: nex.Hash(fin.Result), MinGeneration: 1, RequiredAttester: resolverID,
+			})
 		}
 	}
 	l.mu.Unlock()
-	if len(evidenceSlots) > 0 {
-		roles[0].Permissions = []nex.AccordPermission{nex.AccordPermitAttest, nex.AccordPermitResolve}
-	}
 	options, allowedOpts := make([]nex.AccordOption, len(gate.Options)), make([]string, len(gate.Options))
 	for i, optID := range gate.Options {
 		normID := sanitizeName(optID)
@@ -622,39 +656,54 @@ func (l *RunLedger) ResolveAccordGate(gate schema.GateSpec, votes []AccordVote) 
 	if quorum > uint64(len(gate.Voters)) {
 		quorum = uint64(len(gate.Voters))
 	}
-	rules := nex.DecisionRules{
-		BallotMode: nex.BallotSingleChoice, MinParticipationCount: quorum, MinParticipationWeight: quorum,
-		MinApprovalCount: 1, MinApprovalWeight: max(uint64(1), (totalWeight/2)+1), TieBreak: nex.TieBreakLowestPriority,
-		RequireIndependentResolver: true, Veto: nex.VetoPolicy{Mode: nex.VetoDisabled},
-	}
+	vetoPolicy := nex.VetoPolicy{Mode: nex.VetoDisabled}
 	if gate.AllowVeto {
-		rules.Veto = nex.VetoPolicy{Mode: nex.VetoBlocking, MaxVetoesPerActor: 1, RequireEvidence: len(evidenceSlots) > 0, AllowedDomainRoles: []string{"reviewer"}}
+		vetoPolicy = nex.VetoPolicy{Mode: nex.VetoBlocking, MaxVetoesPerActor: 1, RequireEvidence: len(evidenceSlots) > 0, AllowedDomainRoles: []string{"reviewer"}}
 	}
 	purpose := truncateText(nonEmpty(gate.Purpose, "Collective gate "+gate.ID), 240)
-	accordID, err := l.accords.Create(nex.AccordSpec{
-		Version: nex.AccordVersion, Nonce: sanitizeName("accord-" + gate.ID), Purpose: purpose, Scope: accordScope,
-		PolicyHash: nex.Hash(gate.ID + ":" + strings.Join(gate.Options, ",")), Participants: participants, Roles: roles, Evidence: evidenceSlots, Options: options,
-		VoteByHeight: 50, ResolveByHeight: 80, Rules: rules, MaxEvents: 64,
-	})
+	nonce := sanitizeName("accord-" + gate.ID)
+	accordID := nex.Hash(struct {
+		GoalID, GateID, Nonce string
+	}{l.goalID, gate.ID, nonce})
+	spec := nex.PublicAccordV3Spec{
+		WireGeneration:             nex.WireGenerationV3,
+		WireSchema:                 nex.WireSchemaV3,
+		WireKind:                   nex.WireKindAccordPublicV3,
+		AccordID:                   accordID,
+		Nonce:                      nonce,
+		Purpose:                    purpose,
+		Scope:                      accordScope,
+		PolicyHash:                 nex.Hash(gate.ID + ":" + strings.Join(gate.Options, ",")),
+		Privacy:                    nex.BallotPrivacyPublic,
+		Participants:               participants,
+		AuthorizedAttesters:        []string{resolverID},
+		ResolveAuthorities:         []string{resolverID},
+		Voters:                     voters,
+		GenesisOptions:             options,
+		MaxOptions:                 len(options),
+		BallotMode:                 nex.BallotSingleChoice,
+		MinParticipationCount:      quorum,
+		MinParticipationWeight:     quorum,
+		MinApprovalCount:           1,
+		MinApprovalWeight:          max(uint64(1), (totalWeight/2)+1),
+		Veto:                       vetoPolicy,
+		TieBreak:                   nex.TieBreakLowestPriority,
+		RequireIndependentResolver: true,
+		Evidence:                   evidenceSlots,
+	}
+	acc, err := nex.NewPublicAccordV3(spec)
 	if err != nil {
 		return nil, fmt.Errorf("create nexum Accord %q: %w", gate.ID, err)
 	}
-	accordStep := func(who actor, grantID, action, reqID string, h uint64, fill func(*nex.AccordCommand)) nex.AccordStep {
-		return func(view nex.AccordView) (nex.AccordCommand, []byte, bool, error) {
-			cmd := nex.AccordCommand{RequestID: sanitizeName(reqID), AccordID: accordID, Head: view.Head, Actor: who.public.ID(), GrantID: grantID, Scope: accordScope, Action: action, Height: h}
-			fill(&cmd)
-			sig, err := nex.SignAccordCommand(who.identity, cmd)
-			return cmd, sig, err == nil, err
-		}
-	}
-	var batchSteps []nex.AccordStep
 	for _, slot := range evidenceSlots {
 		slotID := slot.ID
-		var ho nex.TaskHandoff
+		var ho nex.TaskHandoffV3
 		if err := json.Unmarshal(finalizedBySlot[slotID].HandoffJSON, &ho); err != nil {
 			return nil, err
 		}
-		batchSteps = append(batchSteps, accordStep(l.planner, "coordinator", "attest", "attest-"+slotID, 1, func(cmd *nex.AccordCommand) { cmd.Attest = &nex.AttestPayload{EvidenceID: slotID, Handoff: &ho} }))
+		if _, err := acc.AttestEvidence(l.planner.identity, nex.AttestPayload{EvidenceID: slotID, HandoffV3: &ho}, 1); err != nil {
+			return nil, fmt.Errorf("accord attest %q (%s): %w", gate.ID, slotID, err)
+		}
 	}
 	vetoedByActor := make(map[string]bool)
 	for _, v := range votes {
@@ -663,10 +712,14 @@ func (l *RunLedger) ResolveAccordGate(gate schema.GateSpec, votes []AccordVote) 
 		if !ok || !slices.Contains(allowedOpts, opt) {
 			continue
 		}
-		grantID, rationale := "voter-"+sanitizeName(v.VoterNodeID), nonEmpty(v.Rationale, "reviewer vote")
-		batchSteps = append(batchSteps, accordStep(vActor, grantID, "vote", "vote-"+v.VoterNodeID+"-"+opt, 1, func(cmd *nex.AccordCommand) {
-			cmd.Vote = &nex.VotePayload{OptionID: opt, Position: nex.BallotApprove, RationaleHash: nex.Hash(rationale)}
-		}))
+		rationale := nonEmpty(v.Rationale, "reviewer vote")
+		ballot, err := nex.SignPublicAccordV3Ballot(vActor.identity, spec, acc.ProposalStateDigest(), 1, map[string]nex.BallotPosition{opt: nex.BallotApprove}, nex.Hash(rationale), 1)
+		if err != nil {
+			return nil, fmt.Errorf("sign accord ballot %q: %w", gate.ID, err)
+		}
+		if err := acc.CastBallot(ballot); err != nil {
+			return nil, fmt.Errorf("cast accord ballot %q: %w", gate.ID, err)
+		}
 		vetoOpt := sanitizeName(v.VetoOption)
 		if !gate.AllowVeto || v.VetoOption == "" || vetoedByActor[v.VoterNodeID] || vetoOpt == opt || !slices.Contains(allowedOpts, vetoOpt) {
 			continue
@@ -675,37 +728,31 @@ func (l *RunLedger) ResolveAccordGate(gate schema.GateSpec, votes []AccordVote) 
 		if _, ok := finalizedSnap[v.VoterNodeID]; ok {
 			evIDs = []string{sanitizeName(v.VoterNodeID)}
 		}
-		if rules.Veto.RequireEvidence && len(evIDs) == 0 {
+		if vetoPolicy.RequireEvidence && len(evIDs) == 0 {
 			continue
 		}
 		vetoedByActor[v.VoterNodeID] = true
 		vetoReason := nonEmpty(v.Rationale, "reviewer veto")
-		batchSteps = append(batchSteps, accordStep(vActor, grantID, "veto", "veto-"+v.VoterNodeID+"-"+vetoOpt, 1, func(cmd *nex.AccordCommand) {
-			cmd.Veto = &nex.VetoPayload{OptionID: vetoOpt, ReasonHash: nex.Hash(vetoReason), EvidenceIDs: evIDs}
-		}))
-	}
-	if len(batchSteps) > 0 {
-		if _, err := l.accords.Transact(accordID, 1, batchSteps...); err != nil {
-			return nil, fmt.Errorf("accord attest+vote batch %q: %w", gate.ID, err)
+		veto, err := nex.SignPublicAccordV3Veto(vActor.identity, spec, acc.ProposalStateDigest(), vetoOpt, nex.Hash(vetoReason), evIDs, 1)
+		if err != nil {
+			return nil, fmt.Errorf("sign accord veto %q: %w", gate.ID, err)
+		}
+		if err := acc.CastVeto(veto); err != nil {
+			return nil, fmt.Errorf("cast accord veto %q: %w", gate.ID, err)
 		}
 	}
-	accordView, err := l.accords.Transact(accordID, 51, accordStep(l.planner, "coordinator", "resolve", "resolve-"+gate.ID, 51, func(cmd *nex.AccordCommand) {
-		cmd.Resolve = &nex.ResolvePayload{ReasonHash: nex.Hash("deterministic accord resolution for " + gate.ID)}
-	}))
+	out, err := acc.Resolve(l.planner.identity, nex.Hash("deterministic accord resolution for "+gate.ID), 2)
 	if err != nil {
 		return nil, fmt.Errorf("accord resolve %q: %w", gate.ID, err)
 	}
-	bundle, err := l.accords.Export(accordID)
-	if err != nil {
-		return nil, fmt.Errorf("export accord bundle %q: %w", gate.ID, err)
-	}
-	if _, err := nex.VerifyAccordBundle(bundle, accordID, accordView.Head); err != nil {
-		return nil, fmt.Errorf("verify accord bundle %q: %w", gate.ID, err)
+	exportBundle := nex.NewV3PublicAccordExportBundle(acc.Bundle())
+	if _, err := l.accords.PutVerified(exportBundle, nex.TrustedSoDContextV3{}); err != nil {
+		return nil, fmt.Errorf("store accord bundle %q: %w", gate.ID, err)
 	}
 	if err := l.appendPlanRevision("gate-"+gate.ID, nil, []nex.AccordGate{{ID: sanitizeName(gate.ID), GoalID: l.goalID, AccordID: accordID, Purpose: purpose, AllowedOptions: allowedOpts}}); err != nil {
 		return nil, fmt.Errorf("append AccordGate %q: %w", gate.ID, err)
 	}
-	res, err := l.tasks.RecordAccord(l.goalID, sanitizeName(gate.ID), bundle, accordView.Head)
+	res, err := l.tasks.RecordAccord(l.goalID, sanitizeName(gate.ID), exportBundle, out.Head, nex.TrustedSoDContextV3{})
 	if err != nil {
 		return nil, fmt.Errorf("record accord gate %q: %w", gate.ID, err)
 	}

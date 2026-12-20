@@ -125,7 +125,7 @@ func buildSignedTestReport(t *testing.T, id nex.Identity, swarmID, member, task 
 	t.Helper()
 	sum := sha256.Sum256(data)
 	shaHex := hex.EncodeToString(sum[:])
-	wr := nex.WorkReport{
+	wr := StageWorkReport{
 		Outcome:    nex.WorkCompleted,
 		Stage:      "report",
 		ReasonHash: nex.Hash("test-summary"),

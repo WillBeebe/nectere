@@ -72,7 +72,7 @@ type InitSwarmRequest struct {
 	Budget                      *TreeBudget         `json:"budget,omitempty"`
 	GoalStoreMode               string              `json:"goal_store_mode,omitempty"` // default | sharded
 	ShardCount                  int                 `json:"shard_count,omitempty"`
-	ProtocolVersion             int                 `json:"protocol_version,omitempty"` // 2 | 3
+	ProtocolVersion             int                 `json:"protocol_version,omitempty"` // 3
 	ConsensusMode               string              `json:"consensus_mode,omitempty"`   // single | majority | bft
 	ThresholdT                  int                 `json:"threshold_t,omitempty"`
 	ThresholdN                  int                 `json:"threshold_n,omitempty"`
@@ -240,7 +240,7 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 	}
 
 	constraints := nonEmpty(req.Constraints, fmt.Sprintf("Two-Plane Nexum Swarm; permission_policy=%s; independent witness verification required", policy))
-	completionPolicy := "Finalize every committed task via ProtocolVersionV2 witness review or explicit incomplete closeout"
+	completionPolicy := "Finalize every committed task via ProtocolVersionV3 witness review or explicit incomplete closeout"
 	goalID, err := stores.Goals.Create(nex.GoalSpec{
 		Nonce:                sanitizeName(swarmID),
 		Purpose:              goalPurpose,

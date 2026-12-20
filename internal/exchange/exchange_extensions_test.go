@@ -1,6 +1,7 @@
 package exchange
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ed25519"
@@ -26,6 +27,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/leaseworker"
 	"github.com/WillBeebe/nexum/v3/chargeledger"
 	"github.com/WillBeebe/nexum/v3/nex"
+	"github.com/WillBeebe/nexum/v3/session"
 	"github.com/WillBeebe/pactum"
 	"github.com/WillBeebe/portus"
 )
@@ -1583,5 +1585,211 @@ func TestCanonicalizeDarwinAlias(t *testing.T) {
 		if got := canonicalizeDarwinAliasForOS(tc.goos, tc.in); got != tc.want {
 			t.Errorf("canonicalizeDarwinAliasForOS(%q, %q) = %q, want %q", tc.goos, tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestVerifyProtocolWithPeer_PreFinalizationViewAndTamper(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	selfID, err := nex.NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	selfPub, err := selfID.Public()
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerID, err := nex.NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerPub, err := peerID.Public()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	selfNum := "mother00selfview" + strings.Repeat("0", 128-len("mother00selfview"))
+	peerNum := "mother00peerview" + strings.Repeat("0", 128-len("mother00peerview"))
+
+	ownerKeys, err := newKeys("owner-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	provKeys, err := newKeys("prov-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := compute.Job{
+		Request: fabrica.ReserveRequest{
+			RequestID:       "req-view-1",
+			Owner:           "owner-1",
+			CPUMilli:        1000,
+			DurationSeconds: 10,
+			AllowedMachines: []string{"prov-1"},
+		},
+		TaskID:        nex.Hash("req-view-1"),
+		Generation:    1,
+		Provider:      "prov-1",
+		Profile:       "std",
+		Isolation:     compute.Isolated,
+		ProfileDigest: nex.Hash("prof-1"),
+		Deadline:      time.Now().UTC().Truncate(time.Second).Add(time.Minute),
+		Outputs:       []string{"out/result"},
+	}
+	appA, err := compute.Approve(job, ownerKeys.Party)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appB, err := compute.Approve(job, provKeys.Party)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agreement, err := compute.Bind(job, []pactum.Approval{appA, appB}, map[string]string{
+		"owner-1": ownerKeys.Party.PublicKey,
+		"prov-1":  provKeys.Party.PublicKey,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := compute.Request{Job: job, Agreement: agreement}
+	pt := compute.ProtocolTerms(r)
+	terms := pt.Terms
+	spec, err := session.TwoPartyWithTerms(peerPub, selfPub, pt.Purpose, pt.Nonce, &terms)
+	if err != nil {
+		t.Fatal(err)
+	}
+	specDigest, err := spec.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.ProtocolID = spec.ProtocolID
+
+	var viewMu sync.Mutex
+	viewResp := map[string]any{
+		"view": map[string]any{
+			"protocol_id": spec.ProtocolID,
+			"spec_digest": specDigest,
+		},
+		"self_id": selfPub.ID(),
+		"peer_id": peerPub.ID(),
+	}
+	setViewResp := func(m map[string]any) {
+		viewMu.Lock()
+		viewResp = m
+		viewMu.Unlock()
+	}
+
+	serverConn, clientConn := net.Pipe()
+	defer serverConn.Close()
+	defer clientConn.Close()
+	go func() {
+		sc := bufio.NewScanner(serverConn)
+		for sc.Scan() {
+			var req struct {
+				ID     *int64 `json:"id"`
+				Method string `json:"method"`
+				Params struct {
+					Name      string         `json:"name"`
+					Arguments map[string]any `json:"arguments"`
+				} `json:"params"`
+			}
+			if err := json.Unmarshal(sc.Bytes(), &req); err != nil || req.ID == nil {
+				continue
+			}
+			var content map[string]any
+			switch req.Method {
+			case "initialize":
+				resp, _ := json.Marshal(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      *req.ID,
+					"result": map[string]any{
+						"capabilities": map[string]any{
+							"experimental": map[string]any{
+								comlinkbridge.EventCapability: map[string]any{"version": comlinkbridge.EventVersion},
+							},
+						},
+					},
+				})
+				_, _ = serverConn.Write(append(resp, '\n'))
+				continue
+			case "tools/call":
+				switch req.Params.Name {
+				case "register":
+					content = map[string]any{"number": selfNum, "max_calls": 4}
+				case "whois":
+					num, _ := req.Params.Arguments["number"].(string)
+					owner := peerPub
+					if num == selfNum {
+						owner = selfPub
+					}
+					content = map[string]any{
+						"online": true,
+						"credential": map[string]any{
+							"number": num,
+							"owner":  owner,
+						},
+					}
+				case "agreement_view":
+					viewMu.Lock()
+					content = viewResp
+					viewMu.Unlock()
+				}
+			}
+			resp, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      *req.ID,
+				"result":  map[string]any{"structuredContent": content},
+			})
+			_, _ = serverConn.Write(append(resp, '\n'))
+		}
+	}()
+
+	cli, err := comlinkbridge.ConnectPipes(ctx, clientConn, clientConn, comlinkbridge.ClientOptions{})
+	if err != nil {
+		t.Fatalf("ConnectPipes: %v", err)
+	}
+	defer cli.Close()
+	if _, _, err := cli.Register(ctx, 4); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	if err := verifyProtocolWithPeer(ctx, cli, peerNum, "call-1", r); err != nil {
+		t.Fatalf("verifyProtocolWithPeer(valid pre-finalization view): %v", err)
+	}
+
+	// Tampered spec_digest must fail closed.
+	setViewResp(map[string]any{
+		"view": map[string]any{
+			"protocol_id": spec.ProtocolID,
+			"spec_digest": nex.Hash("tampered"),
+		},
+		"self_id": selfPub.ID(),
+		"peer_id": peerPub.ID(),
+	})
+	if err := verifyProtocolWithPeer(ctx, cli, peerNum, "call-1", r); err == nil {
+		t.Fatal("expected error for tampered view.spec_digest")
+	}
+
+	// Spoofed peer_id must fail closed.
+	setViewResp(map[string]any{
+		"view": map[string]any{
+			"protocol_id": spec.ProtocolID,
+			"spec_digest": specDigest,
+		},
+		"self_id": selfPub.ID(),
+		"peer_id": nex.Hash("wrong-peer"),
+	})
+	if err := verifyProtocolWithPeer(ctx, cli, peerNum, "call-1", r); err == nil {
+		t.Fatal("expected error for mismatched view peer_id")
+	}
+
+	// Empty view without spec must fail closed.
+	setViewResp(map[string]any{
+		"self_id": selfPub.ID(),
+		"peer_id": peerPub.ID(),
+	})
+	if err := verifyProtocolWithPeer(ctx, cli, peerNum, "call-1", r); err == nil {
+		t.Fatal("expected error when both spec and view are missing")
 	}
 }

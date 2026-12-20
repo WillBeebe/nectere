@@ -123,7 +123,7 @@ func TestRecordAcceptedHandoffsAndExactDependencyIdempotently(t *testing.T) {
 
 func TestRecordRejectsUnverifiedAndNonAcceptedHandoff(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "graph.json")
-	zero := nex.TaskHandoff{}
+	zero := nex.TaskHandoffV3{}
 	if err := provenance.Record(path, zero, "bad", "bad", time.Now(), time.Hour); err == nil {
 		t.Fatal("accepted invalid handoff")
 	}
@@ -321,7 +321,7 @@ func TestRecordAllowsGenerationMonotonicDependencyUpdate(t *testing.T) {
 
 func recordFinalized(t *testing.T, path string, fin *nexumledger.FinalizedNode, now time.Time, ttl ...time.Duration) error {
 	t.Helper()
-	var h nex.TaskHandoff
+	var h nex.TaskHandoffV3
 	if err := json.Unmarshal(fin.HandoffJSON, &h); err != nil {
 		t.Fatal(err)
 	}

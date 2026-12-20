@@ -136,6 +136,21 @@ func (a *Aggregate) SetTerminalMetadata(reason, disposition string) {
 		a.meta.PruneDisposition = disposition
 	}
 }
+
+// SetMetricOutcome freezes the persisted numeric root outcome once at terminal commit.
+func (a *Aggregate) SetMetricOutcome(o *model.MetricRootOutcome) {
+	if a == nil || a.meta == nil || o == nil || a.meta.MetricOutcome != nil {
+		return
+	}
+	a.meta.MetricOutcome = model.CloneMetricRootOutcome(o)
+}
+
+func (a *Aggregate) MetricOutcome() *model.MetricRootOutcome {
+	if a == nil || a.meta == nil {
+		return nil
+	}
+	return model.CloneMetricRootOutcome(a.meta.MetricOutcome)
+}
 func (a *Aggregate) MarkPruned(reason, disposition string, now time.Time) {
 	a.meta.Status, a.meta.PruneReason, a.meta.PruneDisposition = model.SwarmStatusPruned, reason, disposition
 	a.meta.PrunedAt = &now

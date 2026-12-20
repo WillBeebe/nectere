@@ -112,7 +112,7 @@ func (m *Manager) runSingleNode(
 	ledger *nexumledger.RunLedger,
 	sup *coordinator.Supervisor,
 ) error {
-	// Gather cryptographically pinned upstream TaskHandoffs + render templates.
+	// Gather cryptographically pinned upstream TaskHandoffV3s + render templates.
 	m.mu.Lock()
 	st := m.runs[runID]
 	tmplCtx := m.buildTemplateContextLocked(st, inputs)

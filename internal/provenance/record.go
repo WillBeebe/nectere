@@ -32,15 +32,15 @@ type handoffEvidence struct {
 // supplied task and result pins, then records it and its exact upstream pins.
 // Repeated identical records are no-ops. Revised evidence propagates Vestigium
 // invalidations; stale claims are never silently revalidated.
-func Record(path string, h nex.TaskHandoff, taskID, resultHash string, now time.Time, ttl time.Duration) error {
-	verified, err := nex.VerifyTaskHandoff(h, taskID, resultHash)
+func Record(path string, h nex.TaskHandoffV3, taskID, resultHash string, now time.Time, ttl time.Duration) error {
+	verified, _, err := nex.VerifyTaskHandoffV3(h, nex.TaskHandoffV3Pins{ExpectedTaskID: taskID, ExpectedResultHash: resultHash})
 	if err != nil {
 		return fmt.Errorf("provenance: verify Nexum handoff: %w", err)
 	}
 	return recordVerified(path, h, verified, taskID, resultHash, now, ttl)
 }
 
-func recordVerified(path string, h nex.TaskHandoff, verified nex.TaskResult, taskID, resultHash string, now time.Time, ttl time.Duration) error {
+func recordVerified(path string, h nex.TaskHandoffV3, verified nex.TaskResult, taskID, resultHash string, now time.Time, ttl time.Duration) error {
 	if verified.Outcome != nex.TaskAccepted {
 		return errors.New("provenance: only accepted handoffs can be recorded")
 	}

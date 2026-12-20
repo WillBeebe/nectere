@@ -1,12 +1,289 @@
 package mcp
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
+
+func isSignedStrictWireArgKey(k string) bool {
+	switch k {
+	case "threshold_partial",
+		"threshold_public_bundle",
+		"streaming_report",
+		"handoff_v3",
+		"protocol_v3",
+		"accord_bundle",
+		"evidence_bundle":
+		return true
+	default:
+		return false
+	}
+}
+
+func rejectSignedWireKeyCollisions(m map[string]any) error {
+	seen := make(map[string]string)
+	for k := range m {
+		sk := camelOrPascalToSnake(strings.TrimSpace(k))
+		if !isSignedStrictWireArgKey(sk) {
+			continue
+		}
+		if prev, exists := seen[sk]; exists && prev != k {
+			return fmt.Errorf("conflicting argument keys %q and %q for signed strict field %q", prev, k, sk)
+		}
+		seen[sk] = k
+	}
+	return nil
+}
+
+func rejectDottedSignedWirePaths(m map[string]any) error {
+	for k := range m {
+		if !strings.Contains(k, ".") || strings.HasPrefix(k, "_") {
+			continue
+		}
+		head, _, _ := strings.Cut(k, ".")
+		sk := camelOrPascalToSnake(strings.TrimSpace(head))
+		if isSignedStrictWireArgKey(sk) {
+			return fmt.Errorf("dotted path %q cannot mutate signed strict argument %q", k, sk)
+		}
+	}
+	return nil
+}
+
+func extractStrictRawJSONBytes(v any) ([]byte, bool, error) {
+	switch x := v.(type) {
+	case json.RawMessage:
+		if len(x) == 0 {
+			return nil, true, errors.New("empty raw JSON payload")
+		}
+		if ws := bytes.TrimLeft(x, " \t\r\n"); len(ws) > 0 && ws[0] == '"' {
+			var s string
+			if err := json.Unmarshal(x, &s); err != nil {
+				return nil, true, fmt.Errorf("malformed JSON string payload: %w", err)
+			}
+			return []byte(s), true, nil
+		}
+		return x, true, nil
+	case []byte:
+		if len(x) == 0 {
+			return nil, true, errors.New("empty raw byte JSON payload")
+		}
+		if ws := bytes.TrimLeft(x, " \t\r\n"); len(ws) > 0 && ws[0] == '"' {
+			var s string
+			if err := json.Unmarshal(x, &s); err != nil {
+				return nil, true, fmt.Errorf("malformed JSON string payload: %w", err)
+			}
+			return []byte(s), true, nil
+		}
+		return x, true, nil
+	case string:
+		if x == "" {
+			return nil, true, errors.New("empty JSON string payload")
+		}
+		return []byte(x), true, nil
+	default:
+		return nil, false, nil
+	}
+}
+
+func decodeThresholdPartialIngress(v any) (nex.TwoPhaseThresholdPartialDecryption, error) {
+	switch x := v.(type) {
+	case nex.TwoPhaseThresholdPartialDecryption:
+		return x, nil
+	case *nex.TwoPhaseThresholdPartialDecryption:
+		if x == nil {
+			return nex.TwoPhaseThresholdPartialDecryption{}, errors.New("nil threshold_partial pointer")
+		}
+		return *x, nil
+	}
+	if raw, isRaw, err := extractStrictRawJSONBytes(v); err != nil {
+		return nex.TwoPhaseThresholdPartialDecryption{}, fmt.Errorf("invalid threshold_partial: %w", err)
+	} else if isRaw {
+		return nex.DecodeTwoPhaseThresholdPartialStrict(raw)
+	}
+	return nex.TwoPhaseThresholdPartialDecryption{}, fmt.Errorf("threshold_partial requires byte-preserving raw JSON or nex.TwoPhaseThresholdPartialDecryption (got %T)", v)
+}
+
+func decodeThresholdPublicBundleIngress(v any) (*swarm.ThresholdPublicBundle, error) {
+	switch x := v.(type) {
+	case *swarm.ThresholdPublicBundle:
+		if x == nil {
+			return nil, errors.New("nil threshold_public_bundle pointer")
+		}
+		return x, nil
+	case swarm.ThresholdPublicBundle:
+		cp := x
+		return &cp, nil
+	}
+	if raw, isRaw, err := extractStrictRawJSONBytes(v); err != nil {
+		return nil, fmt.Errorf("invalid threshold_public_bundle: %w", err)
+	} else if isRaw {
+		var bundle swarm.ThresholdPublicBundle
+		if err := nex.DecodeStrictJSON(raw, nex.MaxWireSpecBytes, &bundle); err != nil {
+			return nil, fmt.Errorf("invalid threshold_public_bundle: %w", err)
+		}
+		if len(bytes.TrimSpace(bundle.PublicKey)) == 0 {
+			return nil, errors.New("invalid threshold_public_bundle: threshold_public_key is required")
+		}
+		if _, err := nex.ParseThresholdPublicKeyJSON(bundle.PublicKey); err != nil {
+			return nil, fmt.Errorf("invalid threshold_public_bundle.threshold_public_key: %w", err)
+		}
+		return &bundle, nil
+	}
+	return nil, fmt.Errorf("threshold_public_bundle requires byte-preserving raw JSON or *swarm.ThresholdPublicBundle (got %T)", v)
+}
+
+func decodeStreamingReportIngress(v any) (*nex.StreamingWorkReport, error) {
+	switch x := v.(type) {
+	case *nex.StreamingWorkReport:
+		if x == nil {
+			return nil, errors.New("nil streaming_report pointer")
+		}
+		return x, nil
+	case nex.StreamingWorkReport:
+		cp := x
+		return &cp, nil
+	}
+	if raw, isRaw, err := extractStrictRawJSONBytes(v); err != nil {
+		return nil, fmt.Errorf("invalid streaming_report: %w", err)
+	} else if isRaw {
+		var rep nex.StreamingWorkReport
+		if err := nex.DecodeStrictJSON(raw, nex.MaxWireBundleBytes, &rep); err != nil {
+			return nil, fmt.Errorf("invalid streaming_report: %w", err)
+		}
+		if len(rep.Checkpoints) == 0 && strings.TrimSpace(rep.SealedRootDigest) == "" && strings.TrimSpace(rep.WorkerID) == "" {
+			return nil, errors.New("invalid streaming_report: empty StreamingWorkReport")
+		}
+		return &rep, nil
+	}
+	return nil, fmt.Errorf("streaming_report requires byte-preserving raw JSON or *nex.StreamingWorkReport (got %T)", v)
+}
+
+func validateAndDecodeSignedWireArgs(args map[string]any) error {
+	if raw, ok := args["threshold_partial"]; ok && raw != nil {
+		if rm, isRM := raw.(json.RawMessage); isRM && bytes.Equal(bytes.TrimSpace(rm), []byte("null")) {
+			delete(args, "threshold_partial")
+		} else {
+			partial, err := decodeThresholdPartialIngress(raw)
+			if err != nil {
+				return err
+			}
+			args["threshold_partial"] = partial
+		}
+	}
+	if raw, ok := args["threshold_public_bundle"]; ok && raw != nil {
+		if rm, isRM := raw.(json.RawMessage); isRM && bytes.Equal(bytes.TrimSpace(rm), []byte("null")) {
+			delete(args, "threshold_public_bundle")
+		} else {
+			bundle, err := decodeThresholdPublicBundleIngress(raw)
+			if err != nil {
+				return err
+			}
+			args["threshold_public_bundle"] = bundle
+		}
+	}
+	if raw, ok := args["streaming_report"]; ok && raw != nil {
+		if rm, isRM := raw.(json.RawMessage); isRM && bytes.Equal(bytes.TrimSpace(rm), []byte("null")) {
+			delete(args, "streaming_report")
+		} else {
+			rep, err := decodeStreamingReportIngress(raw)
+			if err != nil {
+				return err
+			}
+			args["streaming_report"] = rep
+		}
+	}
+	for _, key := range []string{"handoff_v3", "protocol_v3", "accord_bundle", "evidence_bundle"} {
+		raw, ok := args[key]
+		if !ok || raw == nil {
+			continue
+		}
+		if rm, isRM := raw.(json.RawMessage); isRM && bytes.Equal(bytes.TrimSpace(rm), []byte("null")) {
+			delete(args, key)
+			continue
+		}
+		switch key {
+		case "handoff_v3":
+			switch x := raw.(type) {
+			case nex.TaskHandoffV3, *nex.TaskHandoffV3:
+				continue
+			default:
+				_ = x
+			}
+			rawBytes, isRaw, err := extractStrictRawJSONBytes(raw)
+			if err != nil {
+				return fmt.Errorf("invalid %s: %w", key, err)
+			}
+			if !isRaw {
+				return fmt.Errorf("%s requires byte-preserving raw JSON or nex.TaskHandoffV3 (got %T)", key, raw)
+			}
+			h, err := nex.DecodeTaskHandoffV3Strict(rawBytes)
+			if err != nil {
+				return fmt.Errorf("invalid %s: %w", key, err)
+			}
+			args[key] = h
+		case "protocol_v3":
+			switch raw.(type) {
+			case nex.ProtocolSpecV3, *nex.ProtocolSpecV3:
+				continue
+			}
+			rawBytes, isRaw, err := extractStrictRawJSONBytes(raw)
+			if err != nil {
+				return fmt.Errorf("invalid %s: %w", key, err)
+			}
+			if !isRaw {
+				return fmt.Errorf("%s requires byte-preserving raw JSON or nex.ProtocolSpecV3 (got %T)", key, raw)
+			}
+			ps, err := nex.DecodeProtocolSpecV3Strict(rawBytes)
+			if err != nil {
+				return fmt.Errorf("invalid %s: %w", key, err)
+			}
+			args[key] = ps
+		case "accord_bundle":
+			switch raw.(type) {
+			case nex.V3AccordExportBundle, *nex.V3AccordExportBundle:
+				continue
+			}
+			rawBytes, isRaw, err := extractStrictRawJSONBytes(raw)
+			if err != nil {
+				return fmt.Errorf("invalid %s: %w", key, err)
+			}
+			if !isRaw {
+				return fmt.Errorf("%s requires byte-preserving raw JSON or nex.V3AccordExportBundle (got %T)", key, raw)
+			}
+			b, err := nex.DecodeV3AccordExportBundleStrict(rawBytes)
+			if err != nil {
+				return fmt.Errorf("invalid %s: %w", key, err)
+			}
+			args[key] = b
+		case "evidence_bundle":
+			switch raw.(type) {
+			case nex.ProtocolV3EvidenceBundle, *nex.ProtocolV3EvidenceBundle:
+				continue
+			}
+			rawBytes, isRaw, err := extractStrictRawJSONBytes(raw)
+			if err != nil {
+				return fmt.Errorf("invalid %s: %w", key, err)
+			}
+			if !isRaw {
+				return fmt.Errorf("%s requires byte-preserving raw JSON or nex.ProtocolV3EvidenceBundle (got %T)", key, raw)
+			}
+			eb, err := nex.DecodeProtocolV3EvidenceBundleStrict(rawBytes)
+			if err != nil {
+				return fmt.Errorf("invalid %s: %w", key, err)
+			}
+			args[key] = eb
+		}
+	}
+	return nil
+}
 
 // camelOrPascalToSnake converts PascalCase or camelCase JSON keys emitted by
 // lightweight models (e.g. "TaskName", "SwarmID", "StartParked") into canonical
@@ -85,6 +362,9 @@ func normalizeToolArgs(name string, args map[string]any) ([]string, error) {
 		}
 		notes = append(notes, s)
 	}
+	if err := rejectSignedWireKeyCollisions(args); err != nil {
+		return notes, err
+	}
 	normalizeMapKeysCase(args, note)
 	if name == "nex_fari" || name == "nex_codex" {
 		if coerceErr := coerceToolArgs(name, args, note); coerceErr != nil {
@@ -95,6 +375,15 @@ func normalizeToolArgs(name string, args map[string]any) ([]string, error) {
 		}
 		// Preserve exact signed values and token types.
 		return notes, nil
+	}
+	if err := rejectDottedSignedWirePaths(args); err != nil {
+		return notes, err
+	}
+	if err := validateAndDecodeSignedWireArgs(args); err != nil {
+		return notes, err
+	}
+	if (name == "nex_accord_open" || name == "nex_accord_promote") && strings.EqualFold(strArg(args, "privacy"), "sealed_paillier") {
+		return notes, errors.New(`ballot privacy "sealed_paillier" is retired in Nexum V3; use "public", "two_phase_sealed", or "threshold_paillier"`)
 	}
 	expandDottedArgPaths(args, note)
 	arrayContainerKeys := schemaArrayContainerKeys()
@@ -502,6 +791,14 @@ func intArg(m map[string]any, key string) int {
 		return int(v)
 	case float64:
 		return int(v)
+	case json.Number:
+		if n, err := v.Int64(); err == nil {
+			return int(n)
+		}
+		if f, err := v.Float64(); err == nil {
+			return int(f)
+		}
+		return 0
 	default:
 		return 0
 	}

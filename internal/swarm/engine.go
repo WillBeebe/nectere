@@ -255,6 +255,7 @@ type Manager struct {
 	placementPolicyProvider   atomic.Pointer[func() string]
 	wsDebounceTimers          map[string]*time.Timer
 	onChange                  atomic.Pointer[func(swarmID string, boardSeq uint64)]
+	metricNotify              atomic.Pointer[func(string)]
 	execProcesses             atomic.Pointer[execruntime.Pool]
 	execAuth                  *execauth.Issuer
 	sidecarURL                string
@@ -782,6 +783,10 @@ func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBac
 	}
 	m.reconcilePendingEffectsOnStartup()
 	m.reconcileActiveConvsOnStartup()
+	if err := m.recoverLoadedSwarmCustodyAndAccords(); err != nil {
+		m.ShutdownCustodyHost()
+		return nil, err
+	}
 	m.startDirtyFlusher()
 	if m.routing != nil {
 		go m.runRoutingObserver()
@@ -797,6 +802,32 @@ func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBac
 		})
 	}
 	return m, nil
+}
+
+func (m *Manager) recoverLoadedSwarmCustodyAndAccords() error {
+	if m == nil {
+		return nil
+	}
+	m.mu.RLock()
+	var targets []*liveSwarm
+	for _, ls := range m.swarms {
+		if ls == nil || !ls.active.Load() || !ls.aggregate.Hydrated() {
+			continue
+		}
+		ls.mu.RLock()
+		hasOpen := ls.hasOpenAccordsLocked()
+		ls.mu.RUnlock()
+		if hasOpen {
+			targets = append(targets, ls)
+		}
+	}
+	m.mu.RUnlock()
+	for _, ls := range targets {
+		if err := m.RecoverSwarmCustodyAndAccords(ls); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (m *Manager) signalDirtyFlush() {
@@ -933,6 +964,7 @@ func (m *Manager) Close() {
 	m.stopJevHooks()
 	m.stopArchivePool()
 	m.FlushDirty()
+	m.ShutdownCustodyHost()
 
 	m.mu.RLock()
 	allSwarms := make([]*liveSwarm, 0, len(m.swarms))

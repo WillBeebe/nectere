@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/WillBeebe/nectere/internal/swarm/model"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -230,113 +231,54 @@ func (c *VerifiedProofCache) Stats() (hits, misses, evicts int64) {
 	return c.hits.Load(), c.misses.Load(), c.evicts.Load()
 }
 
-// CloneAccordView returns a concurrency-safe shallow+slice defensive clone of v
-// so callers never alias slices or Outcome structs inside VerifiedProofCache.
-func CloneAccordView(v nex.AccordView) nex.AccordView {
+// CloneVerifiedEvidenceFact returns a concurrency-safe shallow+slice clone of f.
+func CloneVerifiedEvidenceFact(f nex.VerifiedEvidenceFact) nex.VerifiedEvidenceFact {
+	fc := f
+	fc.DissentingWitnesses = slices.Clone(f.DissentingWitnesses)
+	fc.ReviewingWitnesses = slices.Clone(f.ReviewingWitnesses)
+	fc.MissingWitnesses = slices.Clone(f.MissingWitnesses)
+	fc.Participants = slices.Clone(f.Participants)
+	fc.Artifacts = slices.Clone(f.Artifacts)
+	fc.ArtifactRefs = slices.Clone(f.ArtifactRefs)
+	fc.SuccessorSpecs = slices.Clone(f.SuccessorSpecs)
+	return fc
+}
+
+func cloneOptionBinding(b nex.OptionBinding) nex.OptionBinding {
+	cp := b
+	if b.ProtocolSpecV3 != nil {
+		ps := model.CloneNexProtocolSpec(*b.ProtocolSpecV3)
+		cp.ProtocolSpecV3 = &ps
+	}
+	if b.TaskSpec != nil {
+		ts := model.CloneNexTaskSpec(*b.TaskSpec)
+		cp.TaskSpec = &ts
+	}
+	return cp
+}
+
+// CloneV3AccordVerifiedResult returns a concurrency-safe shallow+slice defensive
+// clone of v so callers never alias slices or bindings inside VerifiedProofCache.
+func CloneV3AccordVerifiedResult(v nex.V3AccordVerifiedResult) nex.V3AccordVerifiedResult {
 	out := v
-	if v.Options != nil {
-		opts := make([]nex.RecordedOption, len(v.Options))
-		for i, o := range v.Options {
-			ro := o
-			if o.Option.Guard.AllOf != nil {
-				ro.Option.Guard.AllOf = slices.Clone(o.Option.Guard.AllOf)
-			}
-			if o.Option.Guard.AnyOf != nil {
-				ro.Option.Guard.AnyOf = slices.Clone(o.Option.Guard.AnyOf)
-			}
-			if o.Option.ExtraMandatoryRoles != nil {
-				ro.Option.ExtraMandatoryRoles = slices.Clone(o.Option.ExtraMandatoryRoles)
-			}
-			opts[i] = ro
-		}
-		out.Options = opts
+	if v.WinningOption != nil {
+		wo := *v.WinningOption
+		wo.Guard.AllOf = slices.Clone(v.WinningOption.Guard.AllOf)
+		wo.Guard.AnyOf = slices.Clone(v.WinningOption.Guard.AnyOf)
+		wo.ExtraMandatoryRoles = slices.Clone(v.WinningOption.ExtraMandatoryRoles)
+		wo.Binding = cloneOptionBinding(v.WinningOption.Binding)
+		out.WinningOption = &wo
+	}
+	if v.WinningBinding != nil {
+		wb := cloneOptionBinding(*v.WinningBinding)
+		out.WinningBinding = &wb
 	}
 	if v.Evidence != nil {
 		ev := make([]nex.VerifiedEvidenceFact, len(v.Evidence))
 		for i, f := range v.Evidence {
-			fc := f
-			if f.DissentingWitnesses != nil {
-				fc.DissentingWitnesses = slices.Clone(f.DissentingWitnesses)
-			}
-			if f.ReviewingWitnesses != nil {
-				fc.ReviewingWitnesses = slices.Clone(f.ReviewingWitnesses)
-			}
-			if f.MissingWitnesses != nil {
-				fc.MissingWitnesses = slices.Clone(f.MissingWitnesses)
-			}
-			if f.Participants != nil {
-				fc.Participants = slices.Clone(f.Participants)
-			}
-			if f.Artifacts != nil {
-				fc.Artifacts = slices.Clone(f.Artifacts)
-			}
-			if f.ArtifactRefs != nil {
-				fc.ArtifactRefs = slices.Clone(f.ArtifactRefs)
-			}
-			if f.SuccessorSpecs != nil {
-				fc.SuccessorSpecs = slices.Clone(f.SuccessorSpecs)
-			}
-			ev[i] = fc
+			ev[i] = CloneVerifiedEvidenceFact(f)
 		}
 		out.Evidence = ev
-	}
-	if v.Votes != nil {
-		votes := make([]nex.RecordedVote, len(v.Votes))
-		for i, vt := range v.Votes {
-			vc := vt
-			if vt.DomainRoles != nil {
-				vc.DomainRoles = slices.Clone(vt.DomainRoles)
-			}
-			votes[i] = vc
-		}
-		out.Votes = votes
-	}
-	if v.SealedBallots != nil {
-		sb := make([]nex.RecordedSealedBallot, len(v.SealedBallots))
-		for i, b := range v.SealedBallots {
-			bc := b
-			if b.DomainRoles != nil {
-				bc.DomainRoles = slices.Clone(b.DomainRoles)
-			}
-			if b.Options != nil {
-				bc.Options = slices.Clone(b.Options)
-			}
-			sb[i] = bc
-		}
-		out.SealedBallots = sb
-	}
-	if v.Vetoes != nil {
-		vetoes := make([]nex.RecordedVeto, len(v.Vetoes))
-		for i, vt := range v.Vetoes {
-			vc := vt
-			if vt.DomainRoles != nil {
-				vc.DomainRoles = slices.Clone(vt.DomainRoles)
-			}
-			if vt.EvidenceIDs != nil {
-				vc.EvidenceIDs = slices.Clone(vt.EvidenceIDs)
-			}
-			vetoes[i] = vc
-		}
-		out.Vetoes = vetoes
-	}
-	if v.Outcome != nil {
-		oc := *v.Outcome
-		if oc.Tallies != nil {
-			oc.Tallies = slices.Clone(oc.Tallies)
-		}
-		if oc.WinningOptionDissents != nil {
-			oc.WinningOptionDissents = slices.Clone(oc.WinningOptionDissents)
-		}
-		if oc.WinningOptionVetoes != nil {
-			oc.WinningOptionVetoes = slices.Clone(oc.WinningOptionVetoes)
-		}
-		if oc.EvidenceSummary != nil {
-			oc.EvidenceSummary = slices.Clone(oc.EvidenceSummary)
-		}
-		if oc.TiedOptionIDs != nil {
-			oc.TiedOptionIDs = slices.Clone(oc.TiedOptionIDs)
-		}
-		out.Outcome = &oc
 	}
 	return out
 }
@@ -349,6 +291,8 @@ func CloneTaskResult(r nex.TaskResult) nex.TaskResult {
 	}
 	if r.Lease.ParentLease != nil {
 		pl := *r.Lease.ParentLease
+		pl.AncestorWorkers = slices.Clone(pl.AncestorWorkers)
+		pl.AncestorWitnesses = slices.Clone(pl.AncestorWitnesses)
 		out.Lease.ParentLease = &pl
 	}
 	if r.Lease.Envelope != nil {
@@ -364,57 +308,81 @@ func CloneTaskResult(r nex.TaskResult) nex.TaskResult {
 	return out
 }
 
-// CloneProtocolView returns a concurrency-safe clone of v.
-func CloneProtocolView(v nex.ProtocolView) nex.ProtocolView {
-	out := v
-	if v.Admitted != nil {
-		out.Admitted = slices.Clone(v.Admitted)
-	}
-	if v.Reviews != nil {
-		out.Reviews = slices.Clone(v.Reviews)
-	}
-	if v.Report != nil {
-		cp := *v.Report
-		out.Report = &cp
-	}
-	if v.Resolution != nil {
-		cp := *v.Resolution
-		out.Resolution = &cp
-	}
-	if v.Return != nil {
-		cp := *v.Return
-		out.Return = &cp
-	}
-	if v.Incomplete != nil {
-		cp := *v.Incomplete
-		out.Incomplete = &cp
-	}
-	return out
+type cachedHandoffV3 struct {
+	result nex.TaskResult
+	fact   nex.VerifiedEvidenceFact
 }
 
-// VerifyAccordBundleCached verifies bundle offline at full 3072-bit / Ed25519
-// strength on cache miss, caching the resulting AccordView strictly under the
-// canonical bundle SHA-256 + expectedAccordID + expectedHead pins.
-func VerifyAccordBundleCached(cache *VerifiedProofCache, bundle nex.AccordBundle, expectedAccordID, expectedHead string) (nex.AccordView, error) {
-	if cache == nil {
-		return nex.VerifyAccordBundle(bundle, expectedAccordID, expectedHead)
+func sodContextKeyPart(sod nex.TrustedSoDContextV3) (string, bool) {
+	if sod.FallbackValidator != nil {
+		return "", false
+	}
+	d, _, err := canonicalJSONDigest(struct {
+		RequireCausalSoD     bool                 `json:"require_causal_sod,omitempty"`
+		PolicyOverride       *nex.CausalSoDPolicy `json:"policy_override,omitempty"`
+		ExpectedPolicyDigest string               `json:"expected_policy_digest,omitempty"`
+	}{
+		RequireCausalSoD:     sod.RequireCausalSoD,
+		PolicyOverride:       sod.PolicyOverride,
+		ExpectedPolicyDigest: sod.ExpectedPolicyDigest,
+	})
+	if err != nil {
+		return "", false
+	}
+	return d, true
+}
+
+func handoffV3PinsKeyPart(pins nex.TaskHandoffV3Pins) (string, bool) {
+	sodPart, ok := sodContextKeyPart(pins.SoDContext)
+	if !ok {
+		return "", false
+	}
+	d, _, err := canonicalJSONDigest(struct {
+		ExpectedTaskID     string `json:"task_id"`
+		ExpectedResultHash string `json:"result_hash"`
+		ExpectedGoalID     string `json:"goal_id,omitempty"`
+		ExpectedAuthority  string `json:"authority,omitempty"`
+		ExpectedSpecDigest string `json:"spec_digest,omitempty"`
+		MinGeneration      uint64 `json:"min_gen,omitempty"`
+		SoDDigest          string `json:"sod"`
+	}{
+		ExpectedTaskID:     pins.ExpectedTaskID,
+		ExpectedResultHash: pins.ExpectedResultHash,
+		ExpectedGoalID:     pins.ExpectedGoalID,
+		ExpectedAuthority:  pins.ExpectedAuthority,
+		ExpectedSpecDigest: pins.ExpectedSpecDigest,
+		MinGeneration:      pins.MinGeneration,
+		SoDDigest:          sodPart,
+	})
+	if err != nil {
+		return "", false
+	}
+	return d, true
+}
+
+// VerifyV3AccordBundleCached verifies a native V3 export bundle offline on cache
+// miss, caching V3AccordVerifiedResult under canonical bundle + pins + SoD context.
+func VerifyV3AccordBundleCached(cache *VerifiedProofCache, bundle nex.V3AccordExportBundle, expectedAccordID, expectedHead string, sodCtx nex.TrustedSoDContextV3) (nex.V3AccordVerifiedResult, error) {
+	sodPart, cacheableSoD := sodContextKeyPart(sodCtx)
+	if cache == nil || !cacheableSoD {
+		return nex.VerifyV3AccordBundle(bundle, expectedAccordID, expectedHead, sodCtx)
 	}
 	bundleDigest, size, err := canonicalJSONDigest(bundle)
 	if err != nil {
-		return nex.VerifyAccordBundle(bundle, expectedAccordID, expectedHead)
+		return nex.VerifyV3AccordBundle(bundle, expectedAccordID, expectedHead, sodCtx)
 	}
-	key := ProofCacheKey("accord_bundle/v1", []byte(bundleDigest), []byte(expectedAccordID), []byte(expectedHead))
+	key := ProofCacheKey("v3_accord_bundle/v3", []byte(bundleDigest), []byte(expectedAccordID), []byte(expectedHead), []byte(sodPart))
 	if raw, ok := cache.Get(key); ok {
-		if view, ok := raw.(nex.AccordView); ok {
-			return CloneAccordView(view), nil
+		if view, ok := raw.(nex.V3AccordVerifiedResult); ok {
+			return CloneV3AccordVerifiedResult(view), nil
 		}
 	}
-	view, err := nex.VerifyAccordBundle(bundle, expectedAccordID, expectedHead)
+	view, err := nex.VerifyV3AccordBundle(bundle, expectedAccordID, expectedHead, sodCtx)
 	if err != nil {
-		return nex.AccordView{}, err
+		return nex.V3AccordVerifiedResult{}, err
 	}
-	cache.Put(key, CloneAccordView(view), size+512)
-	return CloneAccordView(view), nil
+	cache.Put(key, CloneV3AccordVerifiedResult(view), size+512)
+	return CloneV3AccordVerifiedResult(view), nil
 }
 
 // VerifyTwoPhaseSealedAccordCached caches strictly verified v3 TwoPhaseSealedAccordBundles
@@ -489,36 +457,40 @@ func VerifyAnchoredTwoPhaseThresholdAccordCached(cache *VerifiedProofCache, auth
 	return nil
 }
 
-// VerifyTaskHandoffCached verifies a single TaskHandoff on cache miss and caches
-// its verified TaskResult keyed by canonical handoffSHA256 + expectedTaskID + expectedResultHash.
-func VerifyTaskHandoffCached(cache *VerifiedProofCache, h nex.TaskHandoff, expectedTaskID, expectedResultHash string) (nex.TaskResult, error) {
-	if cache == nil {
-		return nex.VerifyTaskHandoff(h, expectedTaskID, expectedResultHash)
+// VerifyTaskHandoffV3Cached verifies a native V3 TaskHandoffV3 on cache miss and
+// caches its verified TaskResult + VerifiedEvidenceFact keyed by canonical digest + pins.
+func VerifyTaskHandoffV3Cached(cache *VerifiedProofCache, h nex.TaskHandoffV3, pins nex.TaskHandoffV3Pins) (nex.TaskResult, nex.VerifiedEvidenceFact, error) {
+	pinsDigest, cacheablePins := handoffV3PinsKeyPart(pins)
+	if cache == nil || !cacheablePins {
+		return nex.VerifyTaskHandoffV3(h, pins)
 	}
 	hDigest, size, err := canonicalJSONDigest(h)
 	if err != nil {
-		return nex.VerifyTaskHandoff(h, expectedTaskID, expectedResultHash)
+		return nex.VerifyTaskHandoffV3(h, pins)
 	}
-	key := ProofCacheKey("task_handoff/v1", []byte(hDigest), []byte(expectedTaskID), []byte(expectedResultHash))
+	key := ProofCacheKey("task_handoff_v3/v3", []byte(hDigest), []byte(pinsDigest))
 	if raw, ok := cache.Get(key); ok {
-		if res, ok := raw.(nex.TaskResult); ok {
-			return CloneTaskResult(res), nil
+		if cached, ok := raw.(cachedHandoffV3); ok {
+			return CloneTaskResult(cached.result), CloneVerifiedEvidenceFact(cached.fact), nil
 		}
 	}
-	res, err := nex.VerifyTaskHandoff(h, expectedTaskID, expectedResultHash)
+	res, fact, err := nex.VerifyTaskHandoffV3(h, pins)
 	if err != nil {
-		return nex.TaskResult{}, err
+		return nex.TaskResult{}, nex.VerifiedEvidenceFact{}, err
 	}
-	cache.Put(key, CloneTaskResult(res), size+256)
-	return CloneTaskResult(res), nil
+	cache.Put(key, cachedHandoffV3{
+		result: CloneTaskResult(res),
+		fact:   CloneVerifiedEvidenceFact(fact),
+	}, size+512)
+	return CloneTaskResult(res), CloneVerifiedEvidenceFact(fact), nil
 }
 
-// VerifyTaskHandoffsCached verifies a batch of TaskHandoffs using cache lookups first
-// and running nex.VerifyTaskHandoffs in parallel across workers only for uncached entries,
+// VerifyTaskHandoffsV3Cached verifies a batch of V3 handoffs using cache lookups first
+// and running nex.VerifyTaskHandoffsV3 in parallel across workers only for uncached entries,
 // preserving lowest-index error determinism.
-func VerifyTaskHandoffsCached(cache *VerifiedProofCache, handoffs []nex.TaskHandoff, expectedTaskIDs, expectedResultHashes []string, workers int) ([]nex.TaskResult, error) {
-	if len(handoffs) != len(expectedTaskIDs) || len(handoffs) != len(expectedResultHashes) {
-		return nil, nex.ErrTaskHandoff
+func VerifyTaskHandoffsV3Cached(cache *VerifiedProofCache, handoffs []nex.TaskHandoffV3, pins []nex.TaskHandoffV3Pins, workers int) ([]nex.TaskResult, error) {
+	if len(handoffs) != len(pins) {
+		return nil, nex.ErrTaskHandoffV3
 	}
 	n := len(handoffs)
 	if n == 0 {
@@ -526,18 +498,18 @@ func VerifyTaskHandoffsCached(cache *VerifiedProofCache, handoffs []nex.TaskHand
 	}
 	results := make([]nex.TaskResult, n)
 	if cache == nil {
-		return nex.VerifyTaskHandoffs(handoffs, expectedTaskIDs, expectedResultHashes, workers)
+		return nex.VerifyTaskHandoffsV3(handoffs, pins, workers)
 	}
 	keys := make([]string, n)
 	sizes := make([]int64, n)
-	computeKeys(handoffs, expectedTaskIDs, expectedResultHashes, keys, sizes, workers)
+	computeKeysV3(handoffs, pins, keys, sizes, workers)
 
 	var missIdx []int
 	for i := range n {
 		if keys[i] != "" {
 			if raw, ok := cache.Get(keys[i]); ok {
-				if res, ok := raw.(nex.TaskResult); ok {
-					results[i] = CloneTaskResult(res)
+				if cached, ok := raw.(cachedHandoffV3); ok {
+					results[i] = CloneTaskResult(cached.result)
 					continue
 				}
 			}
@@ -548,37 +520,41 @@ func VerifyTaskHandoffsCached(cache *VerifiedProofCache, handoffs []nex.TaskHand
 		return results, nil
 	}
 
-	missH := make([]nex.TaskHandoff, len(missIdx))
-	missIDs := make([]string, len(missIdx))
-	missHashes := make([]string, len(missIdx))
+	missH := make([]nex.TaskHandoffV3, len(missIdx))
+	missPins := make([]nex.TaskHandoffV3Pins, len(missIdx))
 	for j, idx := range missIdx {
 		missH[j] = handoffs[idx]
-		missIDs[j] = expectedTaskIDs[idx]
-		missHashes[j] = expectedResultHashes[idx]
+		missPins[j] = pins[idx]
 	}
-	missRes, err := nex.VerifyTaskHandoffs(missH, missIDs, missHashes, workers)
+	missRes, err := nex.VerifyTaskHandoffsV3(missH, missPins, workers)
 	if err != nil {
 		return nil, err
 	}
 	for j, idx := range missIdx {
 		results[idx] = missRes[j]
 		if keys[idx] != "" {
-			cache.Put(keys[idx], CloneTaskResult(missRes[j]), sizes[idx]+256)
+			// VerifyTaskHandoffsV3 returns TaskResult without VerifiedEvidenceFact; derive only on direct single-item VerifyTaskHandoffV3Cached.
+			_, fact, fErr := nex.VerifyTaskHandoffV3(missH[j], missPins[j])
+			if fErr == nil {
+				cache.Put(keys[idx], cachedHandoffV3{
+					result: CloneTaskResult(missRes[j]),
+					fact:   CloneVerifiedEvidenceFact(fact),
+				}, sizes[idx]+512)
+			}
 		}
 	}
 	return results, nil
 }
 
-// VerifyTaskHandoffsPerItemCached verifies a batch of TaskHandoffs with cache lookup +
-// batch parallel verification, falling back to parallel per-item verification ONLY if
-// the batch contains an invalid item so valid items still report verified=true and cache hits.
-func VerifyTaskHandoffsPerItemCached(cache *VerifiedProofCache, handoffs []nex.TaskHandoff, expectedTaskIDs, expectedResultHashes []string, workers int) ([]nex.TaskResult, []error) {
+// VerifyTaskHandoffsV3PerItemCached verifies a batch of TaskHandoffV3 entries with cache
+// lookup + parallel batch verification, falling back per item only on batch failure.
+func VerifyTaskHandoffsV3PerItemCached(cache *VerifiedProofCache, handoffs []nex.TaskHandoffV3, pins []nex.TaskHandoffV3Pins, workers int) ([]nex.TaskResult, []error) {
 	n := len(handoffs)
 	results := make([]nex.TaskResult, n)
 	errs := make([]error, n)
-	if len(expectedTaskIDs) != n || len(expectedResultHashes) != n {
+	if len(pins) != n {
 		for i := range n {
-			errs[i] = nex.ErrTaskHandoff
+			errs[i] = nex.ErrTaskHandoffV3
 		}
 		return results, errs
 	}
@@ -598,15 +574,15 @@ func VerifyTaskHandoffsPerItemCached(cache *VerifiedProofCache, handoffs []nex.T
 	keys := make([]string, n)
 	sizes := make([]int64, n)
 	if cache != nil {
-		computeKeys(handoffs, expectedTaskIDs, expectedResultHashes, keys, sizes, workers)
+		computeKeysV3(handoffs, pins, keys, sizes, workers)
 	}
 
 	var missIdx []int
 	for i := range n {
 		if cache != nil && keys[i] != "" {
 			if raw, ok := cache.Get(keys[i]); ok {
-				if res, ok := raw.(nex.TaskResult); ok {
-					results[i] = CloneTaskResult(res)
+				if cached, ok := raw.(cachedHandoffV3); ok {
+					results[i] = CloneTaskResult(cached.result)
 					continue
 				}
 			}
@@ -617,37 +593,34 @@ func VerifyTaskHandoffsPerItemCached(cache *VerifiedProofCache, handoffs []nex.T
 		return results, errs
 	}
 
-	missH := make([]nex.TaskHandoff, len(missIdx))
-	missIDs := make([]string, len(missIdx))
-	missHashes := make([]string, len(missIdx))
+	missH := make([]nex.TaskHandoffV3, len(missIdx))
+	missPins := make([]nex.TaskHandoffV3Pins, len(missIdx))
 	for j, idx := range missIdx {
 		missH[j] = handoffs[idx]
-		missIDs[j] = expectedTaskIDs[idx]
-		missHashes[j] = expectedResultHashes[idx]
+		missPins[j] = pins[idx]
 	}
-	missRes, batchErr := nex.VerifyTaskHandoffs(missH, missIDs, missHashes, workers)
+	missRes, batchErr := nex.VerifyTaskHandoffsV3(missH, missPins, workers)
 	if batchErr == nil {
 		for j, idx := range missIdx {
 			results[idx] = missRes[j]
-			if cache != nil && keys[idx] != "" {
-				cache.Put(keys[idx], CloneTaskResult(missRes[j]), sizes[idx]+256)
-			}
 		}
 		return results, errs
 	}
 
-	// Batch had at least one invalid item; resolve each miss in parallel without caching invalid items.
 	par := min(workers, len(missIdx))
 	if par <= 1 {
 		for _, idx := range missIdx {
-			res, err := nex.VerifyTaskHandoff(handoffs[idx], expectedTaskIDs[idx], expectedResultHashes[idx])
+			res, fact, err := nex.VerifyTaskHandoffV3(handoffs[idx], pins[idx])
 			if err != nil {
 				errs[idx] = err
 				continue
 			}
 			results[idx] = res
 			if cache != nil && keys[idx] != "" {
-				cache.Put(keys[idx], CloneTaskResult(res), sizes[idx]+256)
+				cache.Put(keys[idx], cachedHandoffV3{
+					result: CloneTaskResult(res),
+					fact:   CloneVerifiedEvidenceFact(fact),
+				}, sizes[idx]+512)
 			}
 		}
 		return results, errs
@@ -664,14 +637,17 @@ func VerifyTaskHandoffsPerItemCached(cache *VerifiedProofCache, handoffs []nex.T
 		go func() {
 			defer wg.Done()
 			for idx := range jobs {
-				res, err := nex.VerifyTaskHandoff(handoffs[idx], expectedTaskIDs[idx], expectedResultHashes[idx])
+				res, fact, err := nex.VerifyTaskHandoffV3(handoffs[idx], pins[idx])
 				if err != nil {
 					errs[idx] = err
 					continue
 				}
 				results[idx] = res
 				if cache != nil && keys[idx] != "" {
-					cache.Put(keys[idx], CloneTaskResult(res), sizes[idx]+256)
+					cache.Put(keys[idx], cachedHandoffV3{
+						result: CloneTaskResult(res),
+						fact:   CloneVerifiedEvidenceFact(fact),
+					}, sizes[idx]+512)
 				}
 			}
 		}()
@@ -680,14 +656,21 @@ func VerifyTaskHandoffsPerItemCached(cache *VerifiedProofCache, handoffs []nex.T
 	return results, errs
 }
 
-func computeKeys(handoffs []nex.TaskHandoff, taskIDs, resultHashes []string, keys []string, sizes []int64, workers int) {
+func computeKeysV3(handoffs []nex.TaskHandoffV3, pins []nex.TaskHandoffV3Pins, keys []string, sizes []int64, workers int) {
 	n := len(handoffs)
+	fillOne := func(i int) {
+		pPart, ok := handoffV3PinsKeyPart(pins[i])
+		if !ok {
+			return
+		}
+		if d, sz, err := canonicalJSONDigest(handoffs[i]); err == nil {
+			keys[i] = ProofCacheKey("task_handoff_v3/v3", []byte(d), []byte(pPart))
+			sizes[i] = sz
+		}
+	}
 	if n < 8 {
 		for i := range n {
-			if d, sz, err := canonicalJSONDigest(handoffs[i]); err == nil {
-				keys[i] = ProofCacheKey("task_handoff/v1", []byte(d), []byte(taskIDs[i]), []byte(resultHashes[i]))
-				sizes[i] = sz
-			}
+			fillOne(i)
 		}
 		return
 	}
@@ -706,38 +689,43 @@ func computeKeys(handoffs []nex.TaskHandoff, taskIDs, resultHashes []string, key
 				if i >= n {
 					return
 				}
-				if d, sz, err := canonicalJSONDigest(handoffs[i]); err == nil {
-					keys[i] = ProofCacheKey("task_handoff/v1", []byte(d), []byte(taskIDs[i]), []byte(resultHashes[i]))
-					sizes[i] = sz
-				}
+				fillOne(i)
 			}
 		}()
 	}
 	wg.Wait()
 }
 
-// VerifyProtocolBundleCached verifies a ProtocolBundle and caches the resulting
-// ProtocolView keyed by canonical bundle SHA-256 + expectedID + expectedHead.
-func VerifyProtocolBundleCached(cache *VerifiedProofCache, bundle nex.ProtocolBundle, expectedID, expectedHead string) (nex.ProtocolView, error) {
-	if cache == nil {
-		return nex.VerifyProtocolBundle(bundle, expectedID, expectedHead)
+// VerifyProtocolV3EvidenceBundleCached verifies a ProtocolV3EvidenceBundle offline
+// and caches the resulting VerifiedEvidenceFact under canonical bundle + pins.
+func VerifyProtocolV3EvidenceBundleCached(cache *VerifiedProofCache, bundle nex.ProtocolV3EvidenceBundle, pins nex.ProtocolV3EvidencePins) (nex.VerifiedEvidenceFact, error) {
+	sodPart, cacheableSoD := sodContextKeyPart(pins.SoDContext)
+	if cache == nil || !cacheableSoD {
+		return nex.VerifyProtocolV3EvidenceBundle(bundle, pins)
 	}
 	bundleDigest, size, err := canonicalJSONDigest(bundle)
 	if err != nil {
-		return nex.VerifyProtocolBundle(bundle, expectedID, expectedHead)
+		return nex.VerifyProtocolV3EvidenceBundle(bundle, pins)
 	}
-	key := ProofCacheKey("protocol_bundle/v1", []byte(bundleDigest), []byte(expectedID), []byte(expectedHead))
+	key := ProofCacheKey("protocol_v3_bundle/v3",
+		[]byte(bundleDigest),
+		[]byte(pins.ExpectedProtocolID),
+		[]byte(pins.ExpectedAuthority),
+		[]byte(pins.ExpectedHead),
+		[]byte(pins.ExpectedSpecDigest),
+		[]byte(sodPart),
+	)
 	if raw, ok := cache.Get(key); ok {
-		if view, ok := raw.(nex.ProtocolView); ok {
-			return CloneProtocolView(view), nil
+		if fact, ok := raw.(nex.VerifiedEvidenceFact); ok {
+			return CloneVerifiedEvidenceFact(fact), nil
 		}
 	}
-	view, err := nex.VerifyProtocolBundle(bundle, expectedID, expectedHead)
+	fact, err := nex.VerifyProtocolV3EvidenceBundle(bundle, pins)
 	if err != nil {
-		return nex.ProtocolView{}, err
+		return nex.VerifiedEvidenceFact{}, err
 	}
-	cache.Put(key, CloneProtocolView(view), size+256)
-	return CloneProtocolView(view), nil
+	cache.Put(key, CloneVerifiedEvidenceFact(fact), size+256)
+	return CloneVerifiedEvidenceFact(fact), nil
 }
 
 // VerifyArtifactStoreCached verifies an artifact in ArtifactStore on cache miss via

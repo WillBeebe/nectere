@@ -185,7 +185,7 @@ func (s *AccordSupport) Acquire(swarm, gate string) func() {
 
 // The cache stores encoded immutable specifications; reads decode detached
 // slices and keys instead of exposing a mutable object retained by the owner.
-func (s *AccordSupport) StoreSpec(key string, spec nex.AccordSpec) {
+func (s *AccordSupport) StoreSpec(key string, spec nex.PublicAccordV3Spec) {
 	if s == nil || key == "" {
 		return
 	}
@@ -195,17 +195,17 @@ func (s *AccordSupport) StoreSpec(key string, spec nex.AccordSpec) {
 	}
 }
 
-func (s *AccordSupport) Spec(key string) (nex.AccordSpec, bool) {
+func (s *AccordSupport) Spec(key string) (nex.PublicAccordV3Spec, bool) {
 	if s == nil || key == "" {
-		return nex.AccordSpec{}, false
+		return nex.PublicAccordV3Spec{}, false
 	}
 	raw, ok := s.specs.load(key)
 	if !ok {
-		return nex.AccordSpec{}, false
+		return nex.PublicAccordV3Spec{}, false
 	}
-	var spec nex.AccordSpec
+	var spec nex.PublicAccordV3Spec
 	if json.Unmarshal(raw, &spec) != nil {
-		return nex.AccordSpec{}, false
+		return nex.PublicAccordV3Spec{}, false
 	}
 	return spec, true
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/leaseworker"
 	"github.com/WillBeebe/nectere/internal/nexumledger"
 	"github.com/WillBeebe/nectere/internal/schema"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 // Use a minimal two-message protocol double in normal package tests. Set
@@ -171,6 +172,26 @@ func TestConspectusLeaseWorkerRetryAndResume(t *testing.T) {
 		if err := m.verifyObservedWorker(t.Context(), spec, ns.Finalized, records); err == nil {
 			t.Fatal("substituted pins accepted")
 		}
+	}
+	// Verify Terminal.ReasonHash tampering and retired V2 handoff JSON both fail closed.
+	var decodedV3 nex.TaskHandoffV3
+	if err := json.Unmarshal(ns.Finalized.HandoffJSON, &decodedV3); err != nil {
+		t.Fatal(err)
+	}
+	decodedV3.Terminal.ReasonHash = nex.Hash("tampered-reason")
+	tamperedReasonJSON, err := json.Marshal(decodedV3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tamperedNode := *ns.Finalized
+	tamperedNode.HandoffJSON = tamperedReasonJSON
+	if err := m.verifyObservedWorker(t.Context(), spec, &tamperedNode, []ConspectusRecord{last}); err == nil {
+		t.Fatal("tampered Terminal.ReasonHash accepted")
+	}
+	v2Node := *ns.Finalized
+	v2Node.HandoffJSON = []byte(`{"Task":{},"Protocol":{},"Result":{}}`)
+	if err := m.verifyObservedWorker(t.Context(), spec, &v2Node, []ConspectusRecord{last}); err == nil {
+		t.Fatal("retired V2 handoff JSON accepted")
 	}
 	log := filepath.Join(m.dataDir, "conspectus", last.Session+".jsonl")
 	raw, err := os.ReadFile(log)

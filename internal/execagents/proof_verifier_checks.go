@@ -38,9 +38,8 @@ func ComputeSealedRationaleHash(salt32Hex, text string) string {
 	})
 }
 
-// VerifyTaskHandoffInputs verifies a batch of Nexum TaskHandoffs in parallel via
-// nex.VerifyTaskHandoffs (cached per handoff SHA-256 + expected IDs), falling back
-// to parallel per-item diagnostics on any failure.
+// VerifyTaskHandoffInputs verifies a batch of Nexum TaskHandoffV3s in parallel via
+// nex.VerifyTaskHandoffV3 (cached per handoff SHA-256 + expected IDs).
 func VerifyTaskHandoffInputs(inputs []TaskHandoffVerifyInput, workers int) []ProofCheckItem {
 	n := len(inputs)
 	if n == 0 {
@@ -60,7 +59,7 @@ func VerifyTaskHandoffInputs(inputs []TaskHandoffVerifyInput, workers int) []Pro
 	sizes := make([]int64, n)
 	runParallelJobs(n, workers, func(i int) {
 		if d, sz, ok := verifierCanonicalDigest(inputs[i].Handoff); ok {
-			keys[i] = verifierCacheKey("pv_task_handoff/v1", []byte(d), []byte(inputs[i].ExpectedTaskID), []byte(inputs[i].ExpectedResultHash))
+			keys[i] = verifierCacheKey("pv_task_handoff/v3", []byte(d), []byte(inputs[i].ExpectedTaskID), []byte(inputs[i].ExpectedResultHash))
 			sizes[i] = sz
 		}
 	})
@@ -82,46 +81,30 @@ func VerifyTaskHandoffInputs(inputs []TaskHandoffVerifyInput, workers int) []Pro
 
 	missErrs := make(map[int]error)
 	if len(missIdx) > 0 {
-		missH := make([]nex.TaskHandoff, len(missIdx))
-		missIDs := make([]string, len(missIdx))
-		missHashes := make([]string, len(missIdx))
-		for j, idx := range missIdx {
-			missH[j] = inputs[idx].Handoff
-			missIDs[j] = inputs[idx].ExpectedTaskID
-			missHashes[j] = inputs[idx].ExpectedResultHash
-		}
-		batchResults, batchErr := nex.VerifyTaskHandoffs(missH, missIDs, missHashes, workers)
-		if batchErr == nil {
-			for j, idx := range missIdx {
-				results[idx] = batchResults[j]
-				if keys[idx] != "" {
-					stored := batchResults[j]
-					stored.Artifacts = slices.Clone(stored.Artifacts)
-					defaultVerifierProofCache.put(keys[idx], stored, sizes[idx]+256)
-				}
-			}
-		} else {
-			perErrs := make([]error, len(missIdx))
-			perRes := make([]nex.TaskResult, len(missIdx))
-			runParallelJobs(len(missIdx), workers, func(j int) {
-				res, err := nex.VerifyTaskHandoff(missH[j], missIDs[j], missHashes[j])
-				if err != nil {
-					perErrs[j] = err
-					return
-				}
-				perRes[j] = res
+		perErrs := make([]error, len(missIdx))
+		perRes := make([]nex.TaskResult, len(missIdx))
+		runParallelJobs(len(missIdx), workers, func(j int) {
+			idx := missIdx[j]
+			res, _, err := nex.VerifyTaskHandoffV3(inputs[idx].Handoff, nex.TaskHandoffV3Pins{
+				ExpectedTaskID:     inputs[idx].ExpectedTaskID,
+				ExpectedResultHash: inputs[idx].ExpectedResultHash,
 			})
-			for j, idx := range missIdx {
-				if perErrs[j] != nil {
-					missErrs[idx] = perErrs[j]
-					continue
-				}
-				results[idx] = perRes[j]
-				if keys[idx] != "" {
-					stored := perRes[j]
-					stored.Artifacts = slices.Clone(stored.Artifacts)
-					defaultVerifierProofCache.put(keys[idx], stored, sizes[idx]+256)
-				}
+			if err != nil {
+				perErrs[j] = err
+				return
+			}
+			perRes[j] = res
+		})
+		for j, idx := range missIdx {
+			if perErrs[j] != nil {
+				missErrs[idx] = perErrs[j]
+				continue
+			}
+			results[idx] = perRes[j]
+			if keys[idx] != "" {
+				stored := perRes[j]
+				stored.Artifacts = slices.Clone(stored.Artifacts)
+				defaultVerifierProofCache.put(keys[idx], stored, sizes[idx]+256)
 			}
 		}
 	}
@@ -183,40 +166,48 @@ func verifyOptionalArtifactBytes(artifacts []nex.TaskArtifact, supplied map[stri
 	return nil
 }
 
-// VerifyAccordBundleInput verifies one Nexum AccordBundle offline via nex.VerifyAccordBundle.
+type verifiedAccordCacheSummary struct {
+	Phase   nex.AccordPhase
+	Privacy nex.BallotPrivacy
+}
+
+// VerifyAccordBundleInput verifies one Nexum V3AccordExportBundle offline via nex.VerifyV3AccordBundle.
 func VerifyAccordBundleInput(name string, in AccordBundleVerifyInput) ProofCheckItem {
 	item := ProofCheckItem{Kind: "accord_bundle", Name: name}
-	var phase nex.AccordPhase
+	var summary verifiedAccordCacheSummary
 	var verified bool
 	var cacheKey string
 	var cacheCost int64
 	if d, sz, ok := verifierCanonicalDigest(in.Bundle); ok {
-		cacheKey = verifierCacheKey("pv_accord_bundle/v1", []byte(d), []byte(in.ExpectedAccordID), []byte(in.ExpectedHead))
+		cacheKey = verifierCacheKey("pv_accord_bundle/v3", []byte(d), []byte(in.ExpectedAccordID), []byte(in.ExpectedHead))
 		cacheCost = sz + 256
 		if raw, hit := defaultVerifierProofCache.get(cacheKey); hit {
-			if p, ok := raw.(nex.AccordPhase); ok {
-				phase = p
+			if cached, ok := raw.(verifiedAccordCacheSummary); ok {
+				summary = cached
 				verified = true
 			}
 		}
 	}
 	if !verified {
-		view, err := nex.VerifyAccordBundle(in.Bundle, in.ExpectedAccordID, in.ExpectedHead)
+		res, err := nex.VerifyV3AccordBundle(in.Bundle, in.ExpectedAccordID, in.ExpectedHead, nex.TrustedSoDContextV3{})
 		if err != nil {
 			item.Error = err.Error()
 			return item
 		}
-		phase = view.Phase
+		summary = verifiedAccordCacheSummary{Phase: res.Phase, Privacy: res.Privacy}
 		if cacheKey != "" {
-			defaultVerifierProofCache.put(cacheKey, phase, cacheCost)
+			defaultVerifierProofCache.put(cacheKey, summary, cacheCost)
 		}
 	}
-	if wantPolicy := strings.TrimSpace(in.ExpectedPolicyHash); wantPolicy != "" && in.Bundle.Spec.PolicyHash != wantPolicy {
-		item.Error = fmt.Sprintf("policy_hash mismatch: got %s want %s", in.Bundle.Spec.PolicyHash, wantPolicy)
-		return item
+	if wantPolicy := strings.TrimSpace(in.ExpectedPolicyHash); wantPolicy != "" {
+		gotPolicy := accordExportPolicyHash(in.Bundle)
+		if gotPolicy != wantPolicy {
+			item.Error = fmt.Sprintf("policy_hash mismatch: got %s want %s", gotPolicy, wantPolicy)
+			return item
+		}
 	}
 	item.Verified = true
-	item.Detail = fmt.Sprintf("phase=%s sealed=%v", phase, in.Bundle.Spec.Rules.BallotPrivacy == nex.BallotPrivacySealedPaillier)
+	item.Detail = fmt.Sprintf("phase=%s privacy=%s", summary.Phase, summary.Privacy)
 	return item
 }
 
@@ -413,16 +404,26 @@ func VerifyReleasedRationalesInput(name string, in ReleasedRationalesVerifyInput
 	return item
 }
 
-// VerifyEvidenceProtocolInput verifies one Nexum ProtocolBundle offline via
-// nex.VerifyProtocolBundle with canonical caching.
+// VerifyEvidenceProtocolInput verifies one Nexum ProtocolV3EvidenceBundle offline via
+// nex.VerifyProtocolV3EvidenceBundle with canonical caching.
 func VerifyEvidenceProtocolInput(name string, in EvidenceProtocolVerifyInput) ProofCheckItem {
 	item := ProofCheckItem{Kind: "evidence_protocol", Name: name}
+	expectedAuth := strings.TrimSpace(in.ExpectedAuthority)
+	expectedHead := strings.TrimSpace(in.ExpectedHead)
+	if expectedAuth == "" && expectedHead == "" {
+		item.Error = "evidence_protocol verification requires independent expected_authority or expected_head pin"
+		return item
+	}
+	if expectedAuth == "" {
+		// Fallback to self-asserted authority is allowed only when pinned to an independent ExpectedHead.
+		expectedAuth = in.Bundle.Authority.ID()
+	}
 	var phase string
 	var verified bool
 	var cacheKey string
 	var cacheCost int64
 	if d, sz, ok := verifierCanonicalDigest(in.Bundle); ok {
-		cacheKey = verifierCacheKey("pv_evidence_protocol/v1", []byte(d), []byte(in.ExpectedProtocolID), []byte(in.ExpectedHead))
+		cacheKey = verifierCacheKey("pv_evidence_protocol/v3", []byte(d), []byte(in.ExpectedProtocolID), []byte(expectedAuth), []byte(expectedHead))
 		cacheCost = sz + 128
 		if raw, hit := defaultVerifierProofCache.get(cacheKey); hit {
 			if p, ok := raw.(string); ok {
@@ -432,12 +433,16 @@ func VerifyEvidenceProtocolInput(name string, in EvidenceProtocolVerifyInput) Pr
 		}
 	}
 	if !verified {
-		view, err := nex.VerifyProtocolBundle(in.Bundle, in.ExpectedProtocolID, in.ExpectedHead)
+		fact, err := nex.VerifyProtocolV3EvidenceBundle(in.Bundle, nex.ProtocolV3EvidencePins{
+			ExpectedProtocolID: in.ExpectedProtocolID,
+			ExpectedAuthority:  expectedAuth,
+			ExpectedHead:       expectedHead,
+		})
 		if err != nil {
 			item.Error = err.Error()
 			return item
 		}
-		phase = view.Phase
+		phase = fact.ProtocolPhase
 		if cacheKey != "" {
 			defaultVerifierProofCache.put(cacheKey, phase, cacheCost)
 		}

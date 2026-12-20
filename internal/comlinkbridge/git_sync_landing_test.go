@@ -14,6 +14,9 @@ import (
 
 func setupGitSyncLandingRepos(t *testing.T) (bareDir, localRepo, remoteRepoA, remoteRepoB, baseSHA string) {
 	t.Helper()
+	// Prevent ambient workspace GOWORK (e.g. multi-repo go.work) from leaking into
+	// temporary standalone-module repos under workspacecow.IncrementalGoTestVerifier.
+	t.Setenv("GOWORK", "off")
 	tmp := t.TempDir()
 	bareDir = filepath.Join(tmp, "origin.git")
 	localRepo = filepath.Join(tmp, "local")

@@ -102,7 +102,7 @@ func (e *Executor) dispatchSwarmInit(ctx context.Context, callerConvID, callerRo
 	if snap.ProtocolVersion >= swarm.ProtocolVersionV3 || snap.GoalStoreMode == swarm.GoalStoreSharded ||
 		(snap.ConsensusMode != "" && snap.ConsensusMode != swarm.ConsensusModeSingle) || snap.ThresholdT > 0 {
 		txt += fmt.Sprintf("\n- **Nexum v3.1.0:** protocol=`v%d`, goal_store=`%s`, consensus=`%s`",
-			max(snap.ProtocolVersion, 2), nonEmpty(snap.GoalStoreMode, swarm.GoalStoreDefault), nonEmpty(snap.ConsensusMode, swarm.ConsensusModeSingle))
+			max(snap.ProtocolVersion, swarm.ProtocolVersionV3), nonEmpty(snap.GoalStoreMode, swarm.GoalStoreDefault), nonEmpty(snap.ConsensusMode, swarm.ConsensusModeSingle))
 		if snap.ThresholdT > 0 {
 			txt += fmt.Sprintf(", threshold=(%d,%d)", snap.ThresholdT, snap.ThresholdN)
 		}
@@ -416,7 +416,7 @@ func formatSwarmStatus(snap *swarm.SwarmSnapshot, ready []string, disc *swarm.Sw
 	if snap.ProtocolVersion >= swarm.ProtocolVersionV3 || snap.GoalStoreMode == swarm.GoalStoreSharded ||
 		(snap.ConsensusMode != "" && snap.ConsensusMode != swarm.ConsensusModeSingle) || snap.EpochHeight > 0 {
 		fmt.Fprintf(&b, "- **Nexum v3:** protocol=`v%d` | goal_store=`%s` | consensus=`%s`",
-			max(snap.ProtocolVersion, 2), nonEmpty(snap.GoalStoreMode, swarm.GoalStoreDefault), nonEmpty(snap.ConsensusMode, swarm.ConsensusModeSingle))
+			max(snap.ProtocolVersion, swarm.ProtocolVersionV3), nonEmpty(snap.GoalStoreMode, swarm.GoalStoreDefault), nonEmpty(snap.ConsensusMode, swarm.ConsensusModeSingle))
 		if snap.EpochHeight > 0 {
 			fmt.Fprintf(&b, " | epoch=#%d root=`%.12s`", snap.EpochHeight, snap.StateRoot)
 		}

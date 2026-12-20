@@ -24,28 +24,28 @@ const (
 
 // ActuatorPayload is the deterministic turn payload for binding-actuation-executor.
 type ActuatorPayload struct {
-	SwarmID                   string           `json:"swarm_id,omitempty"`
-	TaskName                  string           `json:"task_name,omitempty"`
-	NowUTC                    string           `json:"now_utc,omitempty"`
-	Bundle                    nex.AccordBundle `json:"bundle"`
-	ExpectedAccordID          string           `json:"expected_accord_id"`
-	ExpectedHead              string           `json:"expected_head"`
-	ExpectedPolicyHash        string           `json:"expected_policy_hash,omitempty"`
-	ExpectedWinningOptionID   string           `json:"expected_winning_option_id,omitempty"`
-	ExpectedWinningCommitment string           `json:"expected_winning_commitment,omitempty"`
-	ExpectedDisposition       string           `json:"expected_disposition,omitempty"`
-	ExpectedActionHash        string           `json:"expected_action_hash,omitempty"`
-	ExpectedParametersHash    string           `json:"expected_parameters_hash,omitempty"`
-	ActionKind                string           `json:"action_kind,omitempty"`
-	IdempotencyKey            string           `json:"idempotency_key,omitempty"`
-	EffectType                string           `json:"effect_type,omitempty"`
-	Target                    string           `json:"target,omitempty"`
-	Parameters                map[string]any   `json:"parameters,omitempty"`
-	TaskCreateArgs            map[string]any   `json:"task_create_args,omitempty"`
-	BlackboardTitle           string           `json:"blackboard_title,omitempty"`
-	BlackboardBody            string           `json:"blackboard_body,omitempty"`
-	DryRun                    bool             `json:"dry_run,omitempty"`
-	RecordReceipt             bool             `json:"record_receipt,omitempty"`
+	SwarmID                   string                   `json:"swarm_id,omitempty"`
+	TaskName                  string                   `json:"task_name,omitempty"`
+	NowUTC                    string                   `json:"now_utc,omitempty"`
+	Bundle                    nex.V3AccordExportBundle `json:"bundle"`
+	ExpectedAccordID          string                   `json:"expected_accord_id"`
+	ExpectedHead              string                   `json:"expected_head"`
+	ExpectedPolicyHash        string                   `json:"expected_policy_hash,omitempty"`
+	ExpectedWinningOptionID   string                   `json:"expected_winning_option_id,omitempty"`
+	ExpectedWinningCommitment string                   `json:"expected_winning_commitment,omitempty"`
+	ExpectedDisposition       string                   `json:"expected_disposition,omitempty"`
+	ExpectedActionHash        string                   `json:"expected_action_hash,omitempty"`
+	ExpectedParametersHash    string                   `json:"expected_parameters_hash,omitempty"`
+	ActionKind                string                   `json:"action_kind,omitempty"`
+	IdempotencyKey            string                   `json:"idempotency_key,omitempty"`
+	EffectType                string                   `json:"effect_type,omitempty"`
+	Target                    string                   `json:"target,omitempty"`
+	Parameters                map[string]any           `json:"parameters,omitempty"`
+	TaskCreateArgs            map[string]any           `json:"task_create_args,omitempty"`
+	BlackboardTitle           string                   `json:"blackboard_title,omitempty"`
+	BlackboardBody            string                   `json:"blackboard_body,omitempty"`
+	DryRun                    bool                     `json:"dry_run,omitempty"`
+	RecordReceipt             bool                     `json:"record_receipt,omitempty"`
 }
 
 // ActuationReceipt is the deterministic, content-addressed receipt emitted per actuation attempt.
@@ -96,7 +96,7 @@ func (e *ActuatorEngine) HandleTurn(ctx context.Context, client SidecarClient, a
 	if strings.TrimSpace(in.ExpectedAccordID) == "" || strings.TrimSpace(in.ExpectedHead) == "" {
 		return failClosed("actuator", "expected_accord_id and expected_head are required")
 	}
-	view, winningCommitment, err := VerifyAccordForActuation(in)
+	res, winningCommitment, err := VerifyAccordForActuation(in)
 	if err != nil {
 		return TurnResponse{Action: "verification_failed", Summary: fmt.Sprintf("binding-actuation-executor fail-closed: %v", err)}, err
 	}
@@ -106,7 +106,7 @@ func (e *ActuatorEngine) HandleTurn(ctx context.Context, client SidecarClient, a
 	}
 
 	swarmID := firstNonEmpty(in.SwarmID, req.SwarmID, auth.SwarmID)
-	idemKey := deriveActuationIdempotencyKey(view.ID, view.Head, winningCommitment, actionKind, strings.TrimSpace(in.Target))
+	idemKey := deriveActuationIdempotencyKey(res.AccordID, res.Head, winningCommitment, actionKind, strings.TrimSpace(in.Target))
 	if actionKind != actuationActionVerifyOnly && !in.DryRun {
 		if in.IdempotencyKey != "" && in.IdempotencyKey != idemKey {
 			return failClosed("actuator", "unexpected idempotency key")
@@ -118,7 +118,7 @@ func (e *ActuatorEngine) HandleTurn(ctx context.Context, client SidecarClient, a
 		if err != nil {
 			return TurnResponse{}, err
 		}
-		if err := accordaction.Verify(view.Outcome.WinningBinding, swarmID, in.EffectType, in.EffectType, in.Target, payload); err != nil {
+		if err := accordaction.Verify(res.WinningBinding, swarmID, in.EffectType, in.EffectType, in.Target, payload); err != nil {
 			return failClosed("actuator", err.Error())
 		}
 		e.mu.Lock()
@@ -126,30 +126,30 @@ func (e *ActuatorEngine) HandleTurn(ctx context.Context, client SidecarClient, a
 		e.mu.Unlock()
 		if exists {
 			prev.Duplicate, prev.Status = true, "duplicate_suppressed"
-			return TurnResponse{Action: "duplicate_suppressed", Summary: fmt.Sprintf("binding-actuation-executor idempotent replay for %s (key=%s)", view.ID, shortHex(idemKey)), Data: prev}, nil
+			return TurnResponse{Action: "duplicate_suppressed", Summary: fmt.Sprintf("binding-actuation-executor idempotent replay for %s (key=%s)", res.AccordID, shortHex(idemKey)), Data: prev}, nil
 		}
 	}
 
 	receipt := ActuationReceipt{
-		IdempotencyKey: idemKey, AccordID: view.ID, AccordHead: view.Head, AccordPhase: string(view.Phase),
-		PolicyHash: in.Bundle.Spec.PolicyHash, WinningOptionID: view.Outcome.WinningOptionID,
+		IdempotencyKey: idemKey, AccordID: res.AccordID, AccordHead: res.Head, AccordPhase: string(res.Phase),
+		PolicyHash: accordExportPolicyHash(in.Bundle), WinningOptionID: res.Decision.WinningOptionID,
 		WinningCommitment: winningCommitment, ActionKind: actionKind, Target: strings.TrimSpace(in.Target),
 		DryRun: in.DryRun || actionKind == actuationActionVerifyOnly, ExecutedAtUTC: now.Format(time.RFC3339),
 	}
-	if view.Outcome.WinningBinding != nil {
-		receipt.BindingKind, receipt.Disposition = string(view.Outcome.WinningBinding.Kind), view.Outcome.WinningBinding.Disposition
+	if res.WinningBinding != nil {
+		receipt.BindingKind, receipt.Disposition = string(res.WinningBinding.Kind), res.WinningBinding.Disposition
 	}
 	if receipt.DryRun {
 		receipt.Status = "verified_dry_run"
 		receipt.ReceiptSHA256 = computeReceiptSHA256(receipt)
-		return TurnResponse{Action: "verified_dry_run", Summary: fmt.Sprintf("binding-actuation-executor verified %s (option=%s, commitment=%s, dry_run=true)", view.ID, receipt.WinningOptionID, shortHex(winningCommitment)), Data: receipt}, nil
+		return TurnResponse{Action: "verified_dry_run", Summary: fmt.Sprintf("binding-actuation-executor verified %s (option=%s, commitment=%s, dry_run=true)", res.AccordID, receipt.WinningOptionID, shortHex(winningCommitment)), Data: receipt}, nil
 	}
 	if client == nil {
 		return failClosed("actuator", "sidecar client unavailable")
 	}
 
 	var mcpTool string
-	var res *MCPCallResult
+	var callRes *MCPCallResult
 	var callErr error
 	switch actionKind {
 	case actuationActionExternalEff:
@@ -158,13 +158,13 @@ func (e *ActuatorEngine) HandleTurn(ctx context.Context, client SidecarClient, a
 			return failClosed("actuator", "effect_type is required for external_effect")
 		}
 		mcpTool = "nex_external_effect"
-		args := map[string]any{"accord_id": view.ID, "accord_head": view.Head, "winning_option_id": receipt.WinningOptionID, "winning_commitment": winningCommitment, "idempotency_key": idemKey, "effect_type": effectType, "dry_run": false}
+		args := map[string]any{"accord_id": res.AccordID, "accord_head": res.Head, "winning_option_id": receipt.WinningOptionID, "winning_commitment": winningCommitment, "idempotency_key": idemKey, "effect_type": effectType, "dry_run": false}
 		setIfNonEmpty(args, "swarm_id", swarmID)
 		setIfNonEmpty(args, "target", receipt.Target)
 		if len(in.Parameters) > 0 {
 			args["payload"] = in.Parameters
 		}
-		res, callErr = client.CallMCP(ctx, mcpTool, args)
+		callRes, callErr = client.CallMCP(ctx, mcpTool, args)
 
 	}
 
@@ -172,52 +172,68 @@ func (e *ActuatorEngine) HandleTurn(ctx context.Context, client SidecarClient, a
 	if callErr != nil {
 		return TurnResponse{Action: "actuation_failed", Summary: fmt.Sprintf("binding-actuation-executor %s failed: %v", mcpTool, callErr), Data: receipt, MCPCalls: mcpCalls}, callErr
 	}
-	receipt.Status, receipt.MCPToolCalled, receipt.MCPResultSummary = "executed", mcpTool, truncateString(res.FirstText(), 512)
+	receipt.Status, receipt.MCPToolCalled, receipt.MCPResultSummary = "executed", mcpTool, truncateString(callRes.FirstText(), 512)
 	receipt.ReceiptSHA256 = computeReceiptSHA256(receipt)
 
 	e.mu.Lock()
 	e.receipts[idemKey] = receipt
 	e.mu.Unlock()
 
-	return TurnResponse{Action: "executed", Summary: fmt.Sprintf("binding-actuation-executor executed %s for accord %s (option=%s, commitment=%s)", mcpTool, shortHex(view.ID), receipt.WinningOptionID, shortHex(winningCommitment)), Data: receipt, MCPCalls: mcpCalls}, nil
+	return TurnResponse{Action: "executed", Summary: fmt.Sprintf("binding-actuation-executor executed %s for accord %s (option=%s, commitment=%s)", mcpTool, shortHex(res.AccordID), receipt.WinningOptionID, shortHex(winningCommitment)), Data: receipt, MCPCalls: mcpCalls}, nil
 }
 
-// VerifyAccordForActuation performs strict offline public-key verification of an exported AccordBundle.
-func VerifyAccordForActuation(in ActuatorPayload) (nex.AccordView, string, error) {
-	view, err := nex.VerifyAccordBundle(in.Bundle, in.ExpectedAccordID, in.ExpectedHead)
+func accordExportPolicyHash(bundle nex.V3AccordExportBundle) string {
+	switch {
+	case bundle.Public != nil:
+		return bundle.Public.Spec.PolicyHash
+	case bundle.TwoPhaseSealed != nil:
+		return bundle.TwoPhaseSealed.Spec.PolicyHash
+	case bundle.Threshold != nil:
+		return bundle.Threshold.Accord.Spec.PolicyHash
+	default:
+		return ""
+	}
+}
+
+// VerifyAccordForActuation performs strict offline public-key verification of an exported V3AccordExportBundle.
+func VerifyAccordForActuation(in ActuatorPayload) (nex.V3AccordVerifiedResult, string, error) {
+	res, err := nex.VerifyV3AccordBundle(in.Bundle, in.ExpectedAccordID, in.ExpectedHead, nex.TrustedSoDContextV3{})
 	if err != nil {
-		return nex.AccordView{}, "", fmt.Errorf("actuator: accord bundle verification failed: %w", err)
+		return nex.V3AccordVerifiedResult{}, "", fmt.Errorf("actuator: accord bundle verification failed: %w", err)
 	}
-	if want := strings.TrimSpace(in.ExpectedPolicyHash); want != "" && in.Bundle.Spec.PolicyHash != want {
-		return nex.AccordView{}, "", fmt.Errorf("actuator: policy_hash mismatch: got %s want %s", in.Bundle.Spec.PolicyHash, want)
+	if want := strings.TrimSpace(in.ExpectedPolicyHash); want != "" {
+		gotPolicy := accordExportPolicyHash(in.Bundle)
+		if gotPolicy != want {
+			return nex.V3AccordVerifiedResult{}, "", fmt.Errorf("actuator: policy_hash mismatch: got %s want %s", gotPolicy, want)
+		}
 	}
-	if view.Phase != nex.AccordPhaseDecided || view.Outcome == nil {
-		return nex.AccordView{}, "", fmt.Errorf("actuator: accord %s is not decided (phase=%s)", view.ID, view.Phase)
+	if res.Phase != nex.AccordPhaseDecided || strings.TrimSpace(res.Decision.WinningOptionID) == "" {
+		return nex.V3AccordVerifiedResult{}, "", fmt.Errorf("actuator: accord %s is not decided (phase=%s)", res.AccordID, res.Phase)
 	}
-	if want := strings.TrimSpace(in.ExpectedWinningOptionID); want != "" && view.Outcome.WinningOptionID != want {
-		return nex.AccordView{}, "", fmt.Errorf("actuator: winning_option_id mismatch: got %q want %q", view.Outcome.WinningOptionID, want)
+	if want := strings.TrimSpace(in.ExpectedWinningOptionID); want != "" && res.Decision.WinningOptionID != want {
+		return nex.V3AccordVerifiedResult{}, "", fmt.Errorf("actuator: winning_option_id mismatch: got %q want %q", res.Decision.WinningOptionID, want)
 	}
-	if view.Outcome.WinningBinding == nil {
-		return nex.AccordView{}, "", fmt.Errorf("actuator: accord %s winning option %q has nil WinningBinding", view.ID, view.Outcome.WinningOptionID)
+	if res.WinningBinding == nil {
+		return nex.V3AccordVerifiedResult{}, "", fmt.Errorf("actuator: accord %s winning option %q has nil WinningBinding", res.AccordID, res.Decision.WinningOptionID)
 	}
-	computed := view.Outcome.WinningBinding.Commitment()
+	computed := res.WinningBinding.Commitment()
 	if strings.TrimSpace(computed) == "" {
-		return nex.AccordView{}, "", fmt.Errorf("actuator: accord %s has empty binding commitment", view.ID)
+		return nex.V3AccordVerifiedResult{}, "", fmt.Errorf("actuator: accord %s has empty binding commitment", res.AccordID)
 	}
-	if view.Outcome.WinningCommitment != "" && view.Outcome.WinningCommitment != computed {
-		return nex.AccordView{}, "", fmt.Errorf("actuator: winning_commitment mismatch: outcome=%s binding=%s", view.Outcome.WinningCommitment, computed)
+	if res.WinningCommitment != "" && res.WinningCommitment != computed {
+		return nex.V3AccordVerifiedResult{}, "", fmt.Errorf("actuator: winning_commitment mismatch: outcome=%s binding=%s", res.WinningCommitment, computed)
 	}
 	for _, p := range [][3]string{
 		{"expected_winning_commitment", computed, in.ExpectedWinningCommitment},
-		{"disposition", view.Outcome.WinningBinding.Disposition, in.ExpectedDisposition},
-		{"action_hash", view.Outcome.WinningBinding.ActionHash, in.ExpectedActionHash},
-		{"parameters_hash", view.Outcome.WinningBinding.ParametersHash, in.ExpectedParametersHash},
+		{"disposition", res.WinningBinding.Disposition, in.ExpectedDisposition},
+		{"action_hash", res.WinningBinding.ActionHash, in.ExpectedActionHash},
+		{"parameters_hash", res.WinningBinding.ParametersHash, in.ExpectedParametersHash},
 	} {
 		if want := strings.TrimSpace(p[2]); want != "" && p[1] != want {
-			return nex.AccordView{}, "", fmt.Errorf("actuator: %s mismatch: got %q want %q", p[0], p[1], want)
+			return nex.V3AccordVerifiedResult{}, "", fmt.Errorf("actuator: %s mismatch: got %q want %q", p[0], p[1], want)
 		}
 	}
-	return view, computed, nil
+	return res, computed, nil
 }
 
 func normalizeActuationAction(kind string, dryRun bool) string {

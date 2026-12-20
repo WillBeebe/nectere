@@ -78,7 +78,6 @@ const (
 	PathLeaseModeDowngradeToReadOnReport = model.PathLeaseModeDowngradeToReadOnReport
 	PathLeaseModeHoldThroughReview       = model.PathLeaseModeHoldThroughReview
 	PathLeaseModeReleaseOnReport         = model.PathLeaseModeReleaseOnReport
-	ProtocolVersionV2                    = model.ProtocolVersionV2
 	ProtocolVersionV3                    = model.ProtocolVersionV3
 	ConsensusModeSingle                  = model.ConsensusModeSingle
 	ConsensusModeMajority                = model.ConsensusModeMajority
@@ -134,6 +133,9 @@ type AccordBallotRecord = model.AccordBallotRecord
 type AccordProposalPolicy = model.AccordProposalPolicy
 type AccordVetoRecord = model.AccordVetoRecord
 type ReleasedRationale = model.ReleasedRationale
+type CustodyProviderIdentity = model.CustodyProviderIdentity
+type CustodyGatePin = model.CustodyGatePin
+type AccordOutcome = model.AccordOutcome
 type AccordRecord = model.AccordRecord
 type BoardEntry = model.BoardEntry
 type AttentionQuestionAnswer = model.AttentionQuestionAnswer

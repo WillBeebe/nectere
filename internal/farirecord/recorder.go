@@ -87,19 +87,25 @@ type watcher struct {
 // Lock ordering: life -> idLock.control -> idLock.disk -> mu.
 // Never acquire two different idLocks concurrently.
 type Recorder struct {
-	dir      string
-	life     sync.RWMutex // RLock during Start; Lock in Close to wait for in-flight starts
-	mu       sync.Mutex   // queue, sessions, closed, starting, locks, watchers only; never held across disk or encoding
-	closed   bool
-	starting int
-	next     uint64
-	sessions map[string]*session
-	locks    map[string]*idLock
-	watchers map[string]*watcher
-	allow    func(string, bool) bool
+	dir                   string
+	life                  sync.RWMutex // RLock during Start/Stop; Lock in Close to drain in-flight Start/Stop
+	mu                    sync.Mutex   // queue, sessions, writers, closed, starting, locks, watchers only; never held across disk or encoding
+	closed                bool
+	starting              int
+	next                  uint64
+	sessions              map[string]*session
+	writers               map[*session]struct{} // live writers from start until releaseLocked + delete before close(s.done)
+	locks                 map[string]*idLock
+	watchers              map[string]*watcher
+	allow                 func(string, bool) bool
+	onBeforeWriterRelease func(id string) // test hooks; nil outside tests
+	onCloseLocked         func()
+	onCloseBeforeDrain    func()
+	onStopBeforeWait      func(id string)
 }
 
 type session struct {
+	name      string
 	terminal  *Frame
 	id        uint64
 	q         chan Frame
@@ -114,6 +120,7 @@ func New(dir string) *Recorder {
 	return &Recorder{
 		dir:      dir,
 		sessions: make(map[string]*session),
+		writers:  make(map[*session]struct{}),
 		locks:    make(map[string]*idLock),
 		watchers: make(map[string]*watcher),
 	}
@@ -134,12 +141,16 @@ func (r *Recorder) acquire(id string) *idLock {
 	return lk
 }
 
-func (r *Recorder) release(id string, lk *idLock) {
-	r.mu.Lock()
+func (r *Recorder) releaseLocked(id string, lk *idLock) {
 	lk.refs--
 	if lk.refs == 0 && r.locks[id] == lk {
 		delete(r.locks, id)
 	}
+}
+
+func (r *Recorder) release(id string, lk *idLock) {
+	r.mu.Lock()
+	r.releaseLocked(id, lk)
 	r.mu.Unlock()
 }
 
@@ -231,7 +242,7 @@ func (r *Recorder) start(id string, key, salt []byte, context *Frame) error {
 	if err != nil {
 		return err
 	}
-	s := &session{q: make(chan Frame, 512), done: make(chan struct{}), committed: int(log.header.Count)}
+	s := &session{name: id, q: make(chan Frame, 512), done: make(chan struct{}), committed: int(log.header.Count)}
 	if context != nil {
 		s.terminal = &Frame{Op: "recording_stop"}
 	}
@@ -250,7 +261,11 @@ func (r *Recorder) start(id string, key, salt []byte, context *Frame) error {
 	r.next++
 	s.id = r.next
 	lk.refs++ // transferred to r.write
+	if r.writers == nil {
+		r.writers = make(map[*session]struct{})
+	}
 	r.sessions[id] = s
+	r.writers[s] = struct{}{}
 	r.notifyLocked(id)
 	r.mu.Unlock()
 	lk.disk.Unlock()
@@ -389,7 +404,19 @@ func finalizeLogLocked(l *logFile, a cipher.AEAD, flags byte, terminal *Frame) {
 }
 
 func (r *Recorder) write(id string, s *session, l *logFile, a cipher.AEAD, lk *idLock) {
-	defer r.release(id, lk)
+	// Release the per-ID lock ref and remove the writer from r.writers strictly
+	// before closing s.done so completion observers (Stop/Close) never observe
+	// s.done closed while lk remains in r.locks. lk.disk is always unlocked first.
+	defer func() {
+		if r.onBeforeWriterRelease != nil {
+			r.onBeforeWriterRelease(id)
+		}
+		r.mu.Lock()
+		r.releaseLocked(id, lk)
+		delete(r.writers, s)
+		r.mu.Unlock()
+		close(s.done)
+	}()
 	flags := byte(0)
 	var batch [writeBatchFrames - 1]Frame
 	for {
@@ -479,14 +506,51 @@ func (r *Recorder) write(id string, s *session, l *logFile, a cipher.AEAD, lk *i
 	r.notifyLocked(id)
 	r.mu.Unlock()
 	lk.disk.Unlock()
-	close(s.done)
 }
 
 func (r *Recorder) Stop(id string) {
 	r.StopWithReason(id, "operator")
 }
 
+func (r *Recorder) writersForIDLocked(id string, active *session) []*session {
+	var wait []*session
+	foundActive := false
+	for s := range r.writers {
+		if s.name == id {
+			wait = append(wait, s)
+			if s == active {
+				foundActive = true
+			}
+		}
+	}
+	if active != nil && !foundActive {
+		wait = append(wait, active)
+	}
+	return wait
+}
+
 func (r *Recorder) StopWithReason(id, reason string) {
+	// Hold life.RLock before checking r.closed so Close waits for any Stop that
+	// acquired lk before closing to release lk, while a Stop arriving after Close
+	// sets r.closed waits on matching r.writers without acquiring lk.
+	r.life.RLock()
+	defer r.life.RUnlock()
+	r.mu.Lock()
+	if r.closed {
+		wait := r.writersForIDLocked(id, r.sessions[id])
+		r.mu.Unlock()
+		if len(wait) > 0 {
+			if r.onStopBeforeWait != nil {
+				r.onStopBeforeWait(id)
+			}
+			for _, s := range wait {
+				<-s.done
+			}
+		}
+		return
+	}
+	r.mu.Unlock()
+
 	lk := r.acquire(id)
 	defer r.release(id, lk)
 	lk.control.Lock()
@@ -496,33 +560,53 @@ func (r *Recorder) StopWithReason(id, reason string) {
 	if s != nil && s.stop(reason) {
 		r.notifyLocked(id)
 	}
+	// Collect all matching r.writers (including any exiting writer already past
+	// delete(r.sessions, id) or prior generation still releasing lk before
+	// close(s.done)). Waiting under lk.control/life.RLock is deadlock-free
+	// because write never acquires lk.control or r.life.
+	wait := r.writersForIDLocked(id, s)
 	r.mu.Unlock()
-	if s != nil {
-		<-s.done
+	if len(wait) > 0 {
+		if r.onStopBeforeWait != nil {
+			r.onStopBeforeWait(id)
+		}
+		for _, w := range wait {
+			<-w.done
+		}
 	}
 }
 
 func (r *Recorder) Close() {
 	r.mu.Lock()
 	r.closed = true
-	var draining []*session
 	for _, s := range r.sessions {
 		s.stop("shutdown")
-		draining = append(draining, s)
 	}
 	r.notifyAllLocked()
 	r.mu.Unlock()
+	if r.onCloseLocked != nil {
+		r.onCloseLocked()
+	}
 
+	// life.Lock drains in-flight Start (before publish) and Stop (that acquired
+	// lk before r.closed became visible). Reading r.writers under r.mu captures any
+	// writer already past delete(r.sessions, id) that has not yet released lk.
 	r.life.Lock()
 	r.mu.Lock()
 	for _, s := range r.sessions {
 		s.stop("shutdown")
+	}
+	draining := make([]*session, 0, len(r.writers))
+	for s := range r.writers {
 		draining = append(draining, s)
 	}
 	r.notifyAllLocked()
 	r.mu.Unlock()
 	r.life.Unlock()
 
+	if r.onCloseBeforeDrain != nil {
+		r.onCloseBeforeDrain()
+	}
 	for _, s := range draining {
 		<-s.done
 	}

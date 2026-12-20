@@ -220,9 +220,6 @@ func (m *Manager) recoverReviewLocked(ls *liveSwarm, stores *statebackend.NexumS
 		return ls.retainReviewLocked(op, token, errors.New("review remains quarantined"))
 	}
 	if len(op.record.LastVerifiedReceipt) == 0 {
-		if cp.Record.ProtocolVersion >= ProtocolVersionV3 {
-			return ls.retainReviewLocked(op, token, errors.New("graded review receipt absent; automatic retry disabled"))
-		}
 		receipt, err := commitment.RecoverReviewReceipt(stores.Protocols, cp.Commit, cp.Expected.ProtocolHead)
 		if err != nil {
 			return ls.retainReviewLocked(op, token, err)

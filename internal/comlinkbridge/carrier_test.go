@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -456,5 +458,148 @@ func TestCarrierBinaryDataChannelNegotiationAndSubprocessOmission(t *testing.T) 
 	}
 	if info, ok := br.CircuitInfo(peerNum); !ok || info.DataChannelV2 {
 		t.Fatalf("expected CircuitInfo.DataChannelV2 == false after SwapClient, got ok=%v info=%+v", ok, info)
+	}
+}
+
+func TestClientHandsetPublicFallbackAndErrors(t *testing.T) {
+	ctx := context.Background()
+	var nilClient *Client
+	if _, err := nilClient.HandsetPublic(ctx); err == nil {
+		t.Fatal("expected error for nil *Client")
+	}
+
+	id1, err := nex.NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub1, err := id1.Public()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id2, err := nex.NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub2, err := id2.Public()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	selfNum := "mother00pub" + strings.Repeat("0", 128-len("mother00pub"))
+	var failWhois atomic.Bool
+
+	serverConn, clientConn := net.Pipe()
+	defer serverConn.Close()
+	defer clientConn.Close()
+	go func() {
+		sc := bufio.NewScanner(serverConn)
+		for sc.Scan() {
+			var req struct {
+				ID     *int64 `json:"id"`
+				Method string `json:"method"`
+				Params struct {
+					Name string `json:"name"`
+				} `json:"params"`
+			}
+			if err := json.Unmarshal(sc.Bytes(), &req); err != nil || req.ID == nil {
+				continue
+			}
+			switch req.Method {
+			case "initialize":
+				resp, _ := json.Marshal(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      *req.ID,
+					"result": map[string]any{
+						"capabilities": map[string]any{
+							"experimental": map[string]any{
+								EventCapability: map[string]any{"version": EventVersion},
+							},
+						},
+					},
+				})
+				_, _ = serverConn.Write(append(resp, '\n'))
+			case "tools/call":
+				switch req.Params.Name {
+				case "register":
+					resp, _ := json.Marshal(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      *req.ID,
+						"result":  map[string]any{"structuredContent": map[string]any{"number": selfNum, "max_calls": 2}},
+					})
+					_, _ = serverConn.Write(append(resp, '\n'))
+				case "whois":
+					if failWhois.Load() {
+						resp, _ := json.Marshal(map[string]any{
+							"jsonrpc": "2.0",
+							"id":      *req.ID,
+							"error":   map[string]any{"code": -32000, "message": "whois offline"},
+						})
+						_, _ = serverConn.Write(append(resp, '\n'))
+						continue
+					}
+					resp, _ := json.Marshal(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      *req.ID,
+						"result": map[string]any{
+							"structuredContent": map[string]any{
+								"online": true,
+								"credential": map[string]any{
+									"number": selfNum,
+									"owner":  pub1,
+								},
+							},
+						},
+					})
+					_, _ = serverConn.Write(append(resp, '\n'))
+				}
+			}
+		}
+	}()
+
+	cli, err := ConnectPipes(ctx, clientConn, clientConn, ClientOptions{})
+	if err != nil {
+		t.Fatalf("ConnectPipes: %v", err)
+	}
+	defer cli.Close()
+	if _, _, err := cli.Register(ctx, 2); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	got1, err := cli.HandsetPublic(ctx)
+	if err != nil || got1.ID() != pub1.ID() {
+		t.Fatalf("HandsetPublic(whois): got=%q want=%q err=%v", got1.ID(), pub1.ID(), err)
+	}
+
+	// Simulate local-only mode where whois fails and handset.json supplies credential.owner.
+	failWhois.Store(true)
+	cli.whoisMu.Lock()
+	cli.whoisCache = nil
+	cli.whoisMu.Unlock()
+
+	if _, err := cli.HandsetPublic(ctx); err == nil {
+		t.Fatal("expected error without stateDir when whois fails")
+	}
+
+	dir := t.TempDir()
+	cli.stateDir = dir
+	rawProfile, err := json.Marshal(map[string]any{
+		"credential": map[string]any{"owner": pub2},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "handset.json"), rawProfile, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got2, err := cli.HandsetPublic(ctx)
+	if err != nil || got2.ID() != pub2.ID() {
+		t.Fatalf("HandsetPublic(handset.json): got=%q want=%q err=%v", got2.ID(), pub2.ID(), err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "handset.json"), []byte(`{"credential":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cli.HandsetPublic(ctx); err == nil {
+		t.Fatal("expected error for invalid handset.json credential.owner")
 	}
 }

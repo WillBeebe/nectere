@@ -514,7 +514,7 @@ func TestBB23b_PromoteAccordAcceptsUnbrokenTieDeadlock(t *testing.T) {
 	if !slices.Equal(gotIDs, []string{"opt_a", "opt_b"}) {
 		t.Fatalf("expected tied finalists [opt_a opt_b], got %v", gotIDs)
 	}
-	wantPolicyHash := ComputeAccordPromotionPolicyHash(s1.AccordID, s1.Head, nex.Hash(*s1.Outcome), gotIDs)
+	wantPolicyHash := ComputeAccordPromotionPolicyHash(s1.AccordID, s1.Head, s1.Outcome.OutcomeHash, gotIDs)
 	if s2Tied.PolicyHash != wantPolicyHash {
 		t.Fatalf("expected pinned Stage-1 PolicyHash=%q, got %q", wantPolicyHash, s2Tied.PolicyHash)
 	}
@@ -538,7 +538,7 @@ func TestBB23b_PromoteAccordAcceptsUnbrokenTieDeadlock(t *testing.T) {
 	if len(gotTop3) != 3 || gotTop3[0] != "opt_a" || gotTop3[1] != "opt_b" || gotTop3[2] != "opt_c" {
 		t.Fatalf("expected top_k=3 [opt_a opt_b opt_c], got %v", gotTop3)
 	}
-	wantTop3Hash := ComputeAccordPromotionPolicyHash(s1.AccordID, s1.Head, nex.Hash(*s1.Outcome), gotTop3)
+	wantTop3Hash := ComputeAccordPromotionPolicyHash(s1.AccordID, s1.Head, s1.Outcome.OutcomeHash, gotTop3)
 	if s2TopK.PolicyHash != wantTop3Hash {
 		t.Fatalf("expected pinned Stage-1 PolicyHash=%q for top_k=3, got %q", wantTop3Hash, s2TopK.PolicyHash)
 	}

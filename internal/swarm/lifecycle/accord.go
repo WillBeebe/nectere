@@ -30,7 +30,7 @@ const (
 //  4. Lexicographically smallest OptionID
 //
 // Returns ("", "") when phase != deadlocked or no option has ApproveCount >= 1.
-func SelectDeadlockFallback(phase nex.AccordPhase, outcome *nex.AccordOutcome) (winner, reason string) {
+func SelectDeadlockFallback(phase nex.AccordPhase, outcome *model.AccordOutcome) (winner, reason string) {
 	if phase != nex.AccordPhaseDeadlocked || outcome == nil || len(outcome.Tallies) == 0 {
 		return "", ""
 	}
@@ -271,7 +271,7 @@ type AccordResolution struct {
 	GateID, AccordID, Head string
 	Height                 uint64
 	Phase                  nex.AccordPhase
-	Outcome                *nex.AccordOutcome
+	Outcome                *model.AccordOutcome
 	Gate                   nex.GateResolution
 	Guards                 []nex.OptionGuardStatus
 	SealedProofOK          bool
@@ -292,11 +292,24 @@ func ApplyAccordResolution(current *model.AccordRecord, r AccordResolution) (*mo
 	if r.Outcome == nil {
 		return nil, errors.New("accord resolution outcome missing")
 	}
-	expectedHash := r.Outcome.Hash()
+	var expectedHash string
 	switch r.OutcomeHashStyle {
 	case NativeAccordOutcomeHash:
+		expectedHash = r.Outcome.Hash()
 	case ProjectedV3OutcomeHash:
-		expectedHash = nex.Hash(r.Outcome)
+		if r.Outcome.Phase != r.Phase ||
+			r.Outcome.WinningOptionID != r.Gate.WinningOptionID ||
+			r.Outcome.WinningCommitment != r.Gate.WinningCommitment ||
+			r.Outcome.DeadlockReason != r.Gate.DeadlockReason {
+			return nil, errors.New("accord resolution outcome alignment mismatch")
+		}
+		if r.Outcome.OutcomeHash != "" {
+			expectedHash = r.Outcome.OutcomeHash
+		} else if r.Head != "" && r.Gate.OutcomeHash == r.Head {
+			expectedHash = r.Head
+		} else {
+			expectedHash = nex.Hash(r.Outcome)
+		}
 	default:
 		return nil, errors.New("unknown accord outcome hash style")
 	}

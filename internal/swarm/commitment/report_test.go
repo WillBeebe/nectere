@@ -78,7 +78,7 @@ func TestPrepareReportBundlesDeclaredAndAdditionalSlotsDeterministically(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	report, err := adapter.PrepareReport(lifecycle.ReportCommit{
+	report, err := adapter.PrepareReportV3(lifecycle.ReportCommit{
 		TaskName: "task", Slot: "report", Purpose: "purpose", Summary: " ", Outcome: nex.WorkCompleted, Artifacts: prepared,
 		AllowedSlots: []string{"report", "decl_b", "decl_a"}, ExtraOutputs: []nex.NamedArtifact{{Name: "rollup", Ref: extra}},
 		ExtraEvidence: []string{a.Digest, extra.Digest, "", extra.Digest},
@@ -137,31 +137,40 @@ func TestReportCommitSignedPayloadResourceClampAndPinnedInputs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	report := receipt.Report
-	if receipt.Generation != 1 || receipt.ProtocolID != req.ProtocolID || receipt.ProtocolHead == req.Expected.ProtocolHead || report.Stage != "report-task" || report.ReasonHash != nex.Hash("finished") || len(report.Resources) != 1 || report.Resources[0].Used != 100 || len(report.Evidence) != 2 || len(report.Manifest.Inputs) != 1 || report.Manifest.Inputs[0].Ref != input || len(report.Manifest.Outputs) != 1 || report.Manifest.Outputs[0].Ref != req.Artifacts.Primary {
+	report := receipt.Payload
+	if receipt.Generation != 1 || receipt.ProtocolID != req.ProtocolID || receipt.ProtocolHead == "" || receipt.StageID != "work" || report.ReasonHash != nex.Hash("finished") || len(report.Evidence) != 2 || len(report.Manifest.Inputs) != 1 || report.Manifest.Inputs[0].Ref != input || len(report.Manifest.Outputs) != 1 || report.Manifest.Outputs[0].Ref != req.Artifacts.Primary {
 		t.Fatalf("report payload changed: %+v", receipt)
 	}
-	bundle, err := adapter.Stores.Protocols.Export(req.ProtocolID)
+	rawSpec, rawTranscript, _, _, err := adapter.Stores.Protocols.ExportSignedBytes(req.ProtocolID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := nex.VerifyProtocolBundle(bundle, req.ProtocolID, receipt.ProtocolHead); err != nil {
+	spec, err := nex.DecodeProtocolSpecV3Strict(rawSpec)
+	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := bundle.Events[len(bundle.Events)-1].Command
-	if cmd.RequestID != "report-task-g1" || cmd.Height != 3 || cmd.Action != "report" || cmd.Actor != req.Worker.ID() || nex.Hash(cmd.Report) != nex.Hash(report) {
-		t.Fatalf("signed report command changed: %+v", cmd)
+	exec, err := nex.DecodeProtocolV3TranscriptStrict(rawTranscript)
+	if err != nil {
+		t.Fatal(err)
 	}
-	receipt.Report.Manifest.Claims[0] = "changed"
-	receipt.Report.Attestation.MetadataHash = "changed"
+	if err := nex.VerifyProtocolV3Transcript(spec, exec); err != nil {
+		t.Fatal(err)
+	}
+	if len(exec.Stages) != 1 || exec.Stages[0].Report == nil || exec.Stages[0].Report.Digest != report.Digest || exec.Stages[0].Report.WorkerID != req.Worker.ID() {
+		t.Fatalf("signed stage report changed: %+v", exec)
+	}
+	receipt.Payload.Manifest.Claims[0] = "changed"
+	receipt.Payload.Attestation.MetadataHash = "changed"
 	if req.ManifestClaims[0] != nex.Hash("claim") || req.Attestation.MetadataHash != nex.Hash("server-owned") {
 		t.Fatal("report receipt aliases mutable command inputs")
 	}
-	bundle, err = adapter.Stores.Protocols.Export(req.ProtocolID)
+	rawSpec2, rawTranscript2, _, _, err := adapter.Stores.Protocols.ExportSignedBytes(req.ProtocolID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := nex.VerifyProtocolBundle(bundle, req.ProtocolID, receipt.ProtocolHead); err != nil {
+	spec2, _ := nex.DecodeProtocolSpecV3Strict(rawSpec2)
+	exec2, _ := nex.DecodeProtocolV3TranscriptStrict(rawTranscript2)
+	if err := nex.VerifyProtocolV3Transcript(spec2, exec2); err != nil {
 		t.Fatalf("mutating report receipt changed persisted protocol: %v", err)
 	}
 }
@@ -172,9 +181,9 @@ func TestReportCommitMissingInputAndSignerFailureDoNotAppend(t *testing.T) {
 	if _, err := commitPreparedReportForTest(adapter, req); err == nil || !strings.Contains(err.Error(), "verify pinned upstream input") {
 		t.Fatalf("missing input error lost: %v", err)
 	}
-	bundle, err := adapter.Stores.Protocols.Export(req.ProtocolID)
-	if err != nil || len(bundle.Events) != 4 {
-		t.Fatalf("failed input verification appended a report: %v %v", bundle, err)
+	_, rawTranscript, _, _, err := adapter.Stores.Protocols.ExportSignedBytes(req.ProtocolID)
+	if err != nil || len(rawTranscript) != 0 {
+		t.Fatalf("failed input verification appended a transcript: len=%d err=%v", len(rawTranscript), err)
 	}
 	req.PinnedDependencies = nil
 	sentinel := errors.New("scoped signer unavailable")
@@ -182,20 +191,32 @@ func TestReportCommitMissingInputAndSignerFailureDoNotAppend(t *testing.T) {
 	if _, err := commitPreparedReportForTest(adapter, req); !errors.Is(err, sentinel) {
 		t.Fatalf("signer failure lost: %v", err)
 	}
-	bundle, err = adapter.Stores.Protocols.Export(req.ProtocolID)
-	if err != nil || len(bundle.Events) != 4 {
-		t.Fatal("failed signature appended a report")
+	_, rawTranscript, _, _, err = adapter.Stores.Protocols.ExportSignedBytes(req.ProtocolID)
+	if err != nil || len(rawTranscript) != 0 {
+		t.Fatal("failed signature appended a transcript")
 	}
 }
 
 type reportErrorSigner struct{ err error }
 
 func (s reportErrorSigner) SignDomain(string, any) ([]byte, error) { return nil, s.err }
+func (s reportErrorSigner) SignTaskClaimV3(nex.TaskClaimV3) (nex.TaskClaimV3, error) {
+	return nex.TaskClaimV3{}, s.err
+}
+func (s reportErrorSigner) SignStageReport(nex.StageReport) (nex.StageReport, error) {
+	return nex.StageReport{}, s.err
+}
+func (s reportErrorSigner) SignGradedReview(nex.GradedReview) (nex.GradedReview, error) {
+	return nex.GradedReview{}, s.err
+}
+func (s reportErrorSigner) SignTaskTerminalBindingV3(nex.TaskTerminalBindingV3) (nex.TaskTerminalBindingV3, error) {
+	return nex.TaskTerminalBindingV3{}, s.err
+}
 
-func commitPreparedReportForTest(adapter ReportAdapter, req lifecycle.ReportCommit) (lifecycle.ReportReceipt, error) {
-	report, err := adapter.PrepareReport(req)
+func commitPreparedReportForTest(adapter ReportAdapter, req lifecycle.ReportCommit) (ReportReceiptV3, error) {
+	report, err := adapter.PrepareReportV3(req)
 	if err != nil {
-		return lifecycle.ReportReceipt{}, err
+		return ReportReceiptV3{}, err
 	}
-	return adapter.CommitPreparedReport(req, report)
+	return adapter.CommitPreparedReportV3(req, report)
 }

@@ -5,12 +5,20 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/swarm/model"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
+// RemoteCompletionProof wraps a verified native V3 protocol transcript prefix
+// paired with its signed V3 spec, task claim, and canonical transcript digest.
+type RemoteCompletionProof struct {
+	Spec       nex.ProtocolSpecV3       `json:"spec"`
+	Transcript nex.ProtocolV3Transcript `json:"transcript"`
+	Claim      nex.TaskClaimV3          `json:"claim"`
+	Head       string                   `json:"head"`
+}
+
 // RemoteCompletionReceipt is a read-only authority query for federation recovery.
-// It returns an existing signed protocol prefix only after checking task identity,
+// It returns an existing signed V3 protocol prefix only after checking task identity,
 // generation, actor and the already-installed report/review projection. It never
 // signs, dispatches, replays a command, or infers completion from status alone.
 func (m *Manager) RemoteCompletionReceipt(swarmID, memberName, taskName string, generation uint64, kind, expectedTaskID string) ([]byte, error) {
@@ -21,21 +29,19 @@ func (m *Manager) RemoteCompletionReceipt(swarmID, memberName, taskName string, 
 	}
 	task := snap.Tasks[taskName]
 	member := snap.Members[memberName]
-	if task == nil || member == nil || generation == 0 || task.Generation != generation || expectedTaskID == "" || task.TaskID != expectedTaskID || task.ProtocolID == "" {
+	if task == nil || member == nil || member.PublicID == "" || generation == 0 || task.Generation != generation || expectedTaskID == "" || task.TaskID != expectedTaskID || task.ProtocolID == "" {
 		return nil, fmt.Errorf("remote completion identity or generation mismatch")
 	}
-	action, requestID, projectedHash := "", "", ""
+	action, projectedHash := "", ""
 	switch kind {
 	case "task_dispatch":
 		if task.Assignee != memberName || task.ReportHash == "" || task.ReportedAt == nil {
 			return nil, fmt.Errorf("remote report not projected")
 		}
 		action = "report"
-		requestID = model.SanitizeName(fmt.Sprintf("report-%s-g%d", taskName, generation))
 		projectedHash = task.ReportHash
 	case "review_request":
 		action = "review"
-		requestID = model.SanitizeName(fmt.Sprintf("review-%s-%s-g%d", taskName, memberName, generation))
 		for _, review := range task.Reviews {
 			if review.Witness == memberName && review.WitnessID == member.PublicID {
 				projectedHash = review.ReceiptHash
@@ -57,26 +63,59 @@ func (m *Manager) RemoteCompletionReceipt(swarmID, memberName, taskName string, 
 		return nil, err
 	}
 	defer release()
-	bundle, err := stores.Protocols.Export(task.ProtocolID)
+	claim, ok := ls.vault.ClaimV3(task.ProtocolID)
+	if !ok || claim.Generation != generation || claim.TaskID != expectedTaskID || claim.ProtocolID != task.ProtocolID {
+		return nil, fmt.Errorf("remote completion signed task binding mismatch")
+	}
+	rawSpec, rawTranscript, _, _, err := stores.Protocols.ExportSignedBytes(task.ProtocolID)
 	if err != nil {
 		return nil, err
 	}
-	if bundle.Spec.Generation != generation || bundle.Spec.TaskID != expectedTaskID {
+	if len(rawTranscript) == 0 {
+		return nil, fmt.Errorf("no verified matching remote completion event")
+	}
+	spec, err := nex.DecodeProtocolSpecV3Strict(rawSpec)
+	if err != nil {
+		return nil, err
+	}
+	specDigest, err := spec.Digest()
+	if err != nil || specDigest != claim.SpecDigest {
 		return nil, fmt.Errorf("remote completion signed task binding mismatch")
 	}
-	for i, event := range bundle.Events {
-		cmd := event.Command
-		if cmd.Action != action || cmd.RequestID != requestID || cmd.Actor != member.PublicID || cmd.ProtocolID != task.ProtocolID {
+	exec, err := nex.DecodeProtocolV3TranscriptStrict(rawTranscript)
+	if err != nil {
+		return nil, err
+	}
+	if err := nex.VerifyProtocolV3Transcript(spec, exec); err != nil {
+		return nil, err
+	}
+	for _, se := range exec.Stages {
+		var prefix nex.ProtocolV3Transcript
+		var matched bool
+		if action == "report" && se.Report != nil && se.Report.ProtocolID == task.ProtocolID && se.Report.SpecDigest == specDigest && se.Report.WorkerID == member.PublicID && nex.Hash(*se.Report) == projectedHash {
+			prefix = reconstructStageReportPrefix(task.ProtocolID, se)
+			matched = true
+		}
+		reportMatches := (task.ReportHash != "" && se.Report != nil && nex.Hash(*se.Report) == task.ReportHash) ||
+			(task.ReportHash == "" && se.Report == nil)
+		if action == "review" && reportMatches {
+			for i, rev := range se.Reviews {
+				candidate, head, hErr := reconstructStageReviewPrefix(spec, task.ProtocolID, se, i+1)
+				if hErr == nil && rev.ProtocolID == task.ProtocolID && rev.ReviewerID == member.PublicID && head == projectedHash {
+					prefix = candidate
+					matched = true
+					break
+				}
+			}
+		}
+		if !matched {
 			continue
 		}
-		if action == "report" && (cmd.Report == nil || nex.Hash(*cmd.Report) != projectedHash) {
-			continue
+		if err := nex.VerifyProtocolV3Transcript(spec, prefix); err != nil {
+			return nil, err
 		}
-		if action == "review" && (cmd.Review == nil || cmd.Review.ReportHash != task.ReportHash || event.ReceiptHash != projectedHash) {
-			continue
-		}
-		prefix := nex.ProtocolBundle{Spec: bundle.Spec, Events: bundle.Events[:i+1]}
-		if _, err := nex.VerifyProtocolBundle(prefix, task.ProtocolID, event.ReceiptHash); err != nil {
+		head, err := nex.ComputeProtocolV3TranscriptDigest(spec, prefix)
+		if err != nil {
 			return nil, err
 		}
 		// Recheck the observation after store I/O; a later generation or enrollment
@@ -92,8 +131,20 @@ func (m *Manager) RemoteCompletionReceipt(swarmID, memberName, taskName string, 
 		return json.Marshal(struct {
 			SwarmID, MemberName, TaskName, Kind string
 			Generation                          uint64
-			Proof                               nex.ProtocolBundle
-		}{swarmID, memberName, taskName, kind, generation, prefix})
+			Proof                               RemoteCompletionProof
+		}{
+			SwarmID:    swarmID,
+			MemberName: memberName,
+			TaskName:   taskName,
+			Kind:       kind,
+			Generation: generation,
+			Proof: RemoteCompletionProof{
+				Spec:       spec,
+				Transcript: prefix,
+				Claim:      claim,
+				Head:       head,
+			},
+		})
 	}
 	return nil, fmt.Errorf("no verified matching remote completion event")
 }

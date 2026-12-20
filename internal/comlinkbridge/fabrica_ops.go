@@ -16,6 +16,7 @@ import (
 	"github.com/WillBeebe/fabrica"
 	"github.com/WillBeebe/nectere/internal/fabricaadmit"
 	"github.com/WillBeebe/nectere/internal/nexumledger"
+	"github.com/WillBeebe/nectere/internal/portusfetch"
 	"github.com/WillBeebe/nectere/internal/telemetry"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -52,22 +53,31 @@ func IsFabricaOp(op string) bool {
 	return err == nil && out == "yes"
 }
 
-// FabricaNexumAuth carries a signed Nexum ProtocolV2 claim binding a remote
+// FabricaNexumAuth carries a signed Nexum V3 claim binding a remote
 // compute reservation request to the caller's verified Comlink daemon identity.
 type FabricaNexumAuth struct {
-	Authority   nex.Public       `json:"authority"`
-	Task        nex.TaskSpec     `json:"task"`
-	Spec        nex.ProtocolSpec `json:"spec"`
-	Claim       nex.ClaimRequest `json:"claim"`
-	ClaimSig    []byte           `json:"claim_sig"`
-	GrantDigest string           `json:"grant_digest"`
-	Deadline    time.Time        `json:"deadline"`
-	AgreementID string           `json:"agreement_id,omitempty"`
+	Authority   nex.Public         `json:"authority"`
+	Task        nex.TaskSpec       `json:"task"`
+	Spec        nex.ProtocolSpecV3 `json:"spec"`
+	Claim       nex.TaskClaimV3    `json:"claim"`
+	GrantDigest string             `json:"grant_digest"`
+	Deadline    time.Time          `json:"deadline"`
+	AgreementID string             `json:"agreement_id,omitempty"`
 }
 
-// SignFabricaNexumAuth constructs a self-contained, signed Nexum ProtocolV2
+func fabricaClaimGoalID(goalID string) string {
+	if portusfetch.IsStrictLowerHex64(goalID) {
+		return goalID
+	}
+	return nex.Hash(goalID)
+}
+
+// SignFabricaNexumAuth constructs a self-contained, signed Nexum V3
 // claim for a remote Fabrica reservation request.
 func SignFabricaNexumAuth(authority nex.Identity, goalID, taskNonce, scope, grantDigest, agreementID string, generation uint64, deadline time.Time, workerPub nex.Public) (FabricaNexumAuth, error) {
+	if strings.TrimSpace(goalID) == "" {
+		return FabricaNexumAuth{}, fmt.Errorf("%w: goal_id is required", ErrFabricaAuthInvalid)
+	}
 	if generation == 0 {
 		return FabricaNexumAuth{}, fmt.Errorf("%w: generation must be positive", ErrFabricaAuthInvalid)
 	}
@@ -102,51 +112,64 @@ func SignFabricaNexumAuth(authority nex.Identity, goalID, taskNonce, scope, gran
 		Outputs:           []string{"output"},
 		FailureOutputs:    []string{"partial"},
 	}
-	pSpec := nex.ProtocolSpec{
-		Version:           nex.ProtocolVersionV2,
-		TaskID:            taskSpec.ID(),
-		Generation:        generation,
-		Nonce:             fmt.Sprintf("%s-g%d", taskNonce, generation),
-		Purpose:           taskSpec.Purpose,
-		IntendedOutcome:   taskSpec.Purpose,
-		Scope:             scope,
-		SpecificationHash: grantDigest,
-		AcceptanceHash:    taskSpec.AcceptanceHash,
-		FailurePolicyHash: taskSpec.FailurePolicyHash,
-		Initiator:         authPub.ID(),
-		Participants:      []nex.Public{authPub, workerPub, witnessPub},
-		Roles: []nex.RoleGrant{
-			{ID: "owner", Actor: authPub.ID(), Label: "owner", Scope: scope, Permissions: []nex.ProtocolPermission{nex.PermitCommit, nex.PermitDecide, nex.PermitReturn}, ExpiresAtHeight: 80, LimitsHash: nex.Hash(scope + ":owner"), EvidenceObligation: taskSpec.AcceptanceHash},
-			{ID: "worker", Actor: workerPub.ID(), Label: "worker", Scope: scope, Permissions: []nex.ProtocolPermission{nex.PermitWork, nex.PermitReturn}, ExpiresAtHeight: 80, LimitsHash: nexumledger.WorkerLimitsHash(grantDigest, deadline), EvidenceObligation: taskSpec.AcceptanceHash},
-			{ID: "witness", Actor: witnessPub.ID(), Label: "witness", Scope: scope, Permissions: []nex.ProtocolPermission{nex.PermitReview}, ExpiresAtHeight: 80, LimitsHash: nex.Hash(scope + ":witness"), EvidenceObligation: taskSpec.AcceptanceHash},
+	stageName := nexumledger.WorkerLimitsHash(grantDigest, deadline)
+	nonce := fmt.Sprintf("%s-g%d", taskNonce, generation)
+	protocolID := nex.Hash(struct {
+		GoalID     string `json:"goal_id"`
+		TaskID     string `json:"task_id"`
+		Generation uint64 `json:"generation"`
+		Nonce      string `json:"nonce"`
+		WorkerID   string `json:"worker_id"`
+		StageName  string `json:"stage_name"`
+	}{goalID, taskSpec.ID(), generation, nonce, workerPub.ID(), stageName})
+	pSpec := nex.ProtocolSpecV3{
+		Version:      nex.ProtocolVersionV3,
+		ProtocolID:   protocolID,
+		Nonce:        nonce,
+		Purpose:      taskSpec.Purpose,
+		Participants: []nex.Public{authPub, workerPub, witnessPub},
+		Stages: []nex.StageSpec{
+			{
+				ID:               "reserve",
+				Name:             stageName,
+				Kind:             nex.StageKindWork,
+				Entry:            true,
+				Terminal:         true,
+				AllowedWorkers:   []string{workerPub.ID()},
+				AllowedWitnesses: []string{witnessPub.ID()},
+				AllowedDeciders:  []string{authPub.ID()},
+				Quorum:           &nex.WitnessQuorum{RequiredM: 1, TotalN: 1, RequiredFamilies: 1},
+			},
 		},
-		WorkByHeight:      50,
-		ReturnByHeight:    80,
-		RequiredWitnesses: []string{witnessPub.ID()},
-		DissentPolicy:     "block",
-		MaxEvents:         32,
-		Return:            nex.ReturnRequirements{SuccessArtifacts: []string{"output"}, FailureArtifacts: []string{"partial"}, AllowedDisposition: []string{"continue", "retry"}},
+		ReviewPolicy: nex.GradedReviewPolicy{BlockOnCritical: true, MinAverageScore: 0.75},
 	}
-	protoInst, err := nex.NewProtocol(pSpec)
+	if err := pSpec.Validate(); err != nil {
+		return FabricaNexumAuth{}, err
+	}
+	specDigest, err := pSpec.Digest()
 	if err != nil {
 		return FabricaNexumAuth{}, err
 	}
-	claim := nex.ClaimRequest{
-		GoalID:             goalID,
+	claim, err := nex.SignTaskClaimV3(authority, nex.TaskClaimV3{
+		GoalID:             fabricaClaimGoalID(goalID),
 		TaskID:             taskSpec.ID(),
+		AuthorityID:        authPub.ID(),
 		WorkerID:           workerPub.ID(),
 		RequestID:          fmt.Sprintf("fabrica-%s-g%d", taskNonce, generation),
-		ProtocolID:         protoInst.View().ID,
+		ProtocolID:         protocolID,
+		SpecDigest:         specDigest,
 		ExpectedGeneration: generation - 1,
+		Generation:         generation,
 		LeaseUntilHeight:   90,
+	})
+	if err != nil {
+		return FabricaNexumAuth{}, err
 	}
-	sig := nex.Sign(authority, nex.ClaimSignatureDomain, claim)
 	return FabricaNexumAuth{
 		Authority:   authPub,
 		Task:        taskSpec,
 		Spec:        pSpec,
 		Claim:       claim,
-		ClaimSig:    sig,
 		GrantDigest: grantDigest,
 		Deadline:    deadline,
 		AgreementID: agreementID,
@@ -782,15 +805,25 @@ func verifyFabricaNexumAuth(ctx context.Context, auth FabricaNexumAuth, peerPubI
 	if auth.GrantDigest == "" {
 		return fabricaadmit.LeaseRef{}, fmt.Errorf("%w: empty grant_digest", ErrFabricaAuthInvalid)
 	}
-	if auth.Spec.Version != nex.ProtocolVersionV2 {
+	if auth.Spec.Version != nex.ProtocolVersionV3 {
 		return fabricaadmit.LeaseRef{}, fmt.Errorf("%w: unsupported protocol version %d", ErrFabricaAuthInvalid, auth.Spec.Version)
 	}
-	if auth.Task.GoalID != auth.Claim.GoalID || auth.Task.ID() != auth.Claim.TaskID ||
+	if err := auth.Spec.Validate(); err != nil {
+		return fabricaadmit.LeaseRef{}, fmt.Errorf("%w: invalid spec: %v", ErrFabricaAuthInvalid, err)
+	}
+	specDigest, err := auth.Spec.Digest()
+	if err != nil {
+		return fabricaadmit.LeaseRef{}, fmt.Errorf("%w: spec digest: %v", ErrFabricaAuthInvalid, err)
+	}
+	if auth.Claim.AuthorityID != peerPubID ||
+		auth.Task.GoalID == "" ||
+		fabricaClaimGoalID(auth.Task.GoalID) != auth.Claim.GoalID ||
+		auth.Task.ID() != auth.Claim.TaskID ||
 		auth.Task.SpecificationHash != auth.GrantDigest ||
-		auth.Spec.TaskID != auth.Claim.TaskID || auth.Spec.SpecificationHash != auth.GrantDigest ||
-		auth.Spec.Generation == 0 || auth.Claim.ExpectedGeneration == ^uint64(0) ||
-		auth.Spec.Generation != auth.Claim.ExpectedGeneration+1 ||
-		nex.Hash(auth.Spec) != auth.Claim.ProtocolID {
+		auth.Spec.ProtocolID != auth.Claim.ProtocolID ||
+		specDigest != auth.Claim.SpecDigest ||
+		auth.Claim.Generation == 0 || auth.Claim.ExpectedGeneration == ^uint64(0) ||
+		auth.Claim.Generation != auth.Claim.ExpectedGeneration+1 {
 		return fabricaadmit.LeaseRef{}, fmt.Errorf("%w: task/spec/claim binding mismatch", ErrFabricaAuthInvalid)
 	}
 	if auth.Deadline.IsZero() {
@@ -801,16 +834,18 @@ func verifyFabricaNexumAuth(ctx context.Context, auth FabricaNexumAuth, peerPubI
 	}
 	wantLimits := nexumledger.WorkerLimitsHash(auth.GrantDigest, auth.Deadline)
 	workerMatched := false
-	for _, role := range auth.Spec.Roles {
-		if role.ID == "worker" {
-			workerMatched = role.Actor == auth.Claim.WorkerID && role.LimitsHash == wantLimits
+	for _, st := range auth.Spec.Stages {
+		if st.ID == "reserve" && st.Name == wantLimits &&
+			st.Kind == nex.StageKindWork && st.Entry && st.Terminal &&
+			len(st.AllowedWorkers) == 1 && st.AllowedWorkers[0] == auth.Claim.WorkerID {
+			workerMatched = true
 			break
 		}
 	}
 	if !workerMatched {
 		return fabricaadmit.LeaseRef{}, fmt.Errorf("%w: worker role cutoff mismatch", ErrFabricaAuthInvalid)
 	}
-	if err := nex.Verify(auth.Authority, nex.ClaimSignatureDomain, auth.Claim, auth.ClaimSig); err != nil {
+	if err := nex.VerifyTaskClaimV3(auth.Authority, auth.Claim); err != nil {
 		return fabricaadmit.LeaseRef{}, fmt.Errorf("%w: %v", ErrFabricaAuthInvalid, err)
 	}
 	if auth.AgreementID != "" && client != nil {
@@ -819,10 +854,10 @@ func verifyFabricaNexumAuth(ctx context.Context, auth FabricaNexumAuth, peerPubI
 		}
 	}
 	return fabricaadmit.LeaseRef{
-		GoalID:      auth.Claim.GoalID,
+		GoalID:      auth.Task.GoalID,
 		TaskID:      auth.Claim.TaskID,
 		ProtocolID:  auth.Claim.ProtocolID,
-		Generation:  auth.Spec.Generation,
+		Generation:  auth.Claim.Generation,
 		WorkerID:    auth.Claim.WorkerID,
 		GrantDigest: auth.GrantDigest,
 		AgreementID: auth.AgreementID,

@@ -13,6 +13,9 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,8 +29,10 @@ import (
 	"github.com/WillBeebe/nectere/internal/coordination"
 	"github.com/WillBeebe/nectere/internal/farirecord"
 	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/internal/mcp"
 	"github.com/WillBeebe/nectere/internal/recordpolicy"
 	"github.com/WillBeebe/nectere/internal/scriptum/link"
+	"github.com/WillBeebe/nectere/internal/server"
 	"github.com/WillBeebe/nectere/internal/swarm"
 	v3 "github.com/WillBeebe/nectere/internal/swarm/commitment/v3"
 	"github.com/WillBeebe/nectere/internal/telemetry"
@@ -348,39 +353,96 @@ func (o *canaryOracle) AddString(label, marker string) {
 	}
 }
 
+func (o *canaryOracle) addFullLengthBytes(label string, secret []byte) {
+	if len(secret) == 0 {
+		return
+	}
+	// Register full-length encodings unconditionally so large (>64-byte) secrets
+	// such as 3072..8192-bit Paillier Lambda/Mu (~384..1024 bytes) always match
+	// Go's encoding/json base64.StdEncoding output as well as raw/hex dumps.
+	o.rawMarkers = append(o.rawMarkers, bytes.Clone(secret))
+	o.labelByIndex = append(o.labelByIndex, label+"/full-raw")
+	o.rawMarkers = append(o.rawMarkers, []byte(hex.EncodeToString(secret)))
+	o.labelByIndex = append(o.labelByIndex, label+"/full-hex")
+	o.rawMarkers = append(o.rawMarkers, []byte(strings.ToUpper(hex.EncodeToString(secret))))
+	o.labelByIndex = append(o.labelByIndex, label+"/full-hex-upper")
+	o.rawMarkers = append(o.rawMarkers, []byte(base64.StdEncoding.EncodeToString(secret)))
+	o.labelByIndex = append(o.labelByIndex, label+"/full-b64")
+	o.rawMarkers = append(o.rawMarkers, []byte(base64.RawStdEncoding.EncodeToString(secret)))
+	o.labelByIndex = append(o.labelByIndex, label+"/full-raw-b64")
+}
+
 func (o *canaryOracle) AddBytes(label string, secret []byte) {
 	if len(secret) == 0 {
 		return
 	}
-	sample := secret
-	if len(sample) > 32 {
-		sample = secret[:32]
+	o.addFullLengthBytes(label, secret)
+
+	// Also register multiple-of-3 aligned 30-byte substrings (40 unpadded Base64
+	// chars, zero '=' padding) at all three mod-3 phases so prefix or embedded
+	// slices align with encoding/json Base64 regardless of surrounding framing.
+	const alignedWindow = 30
+	if len(secret) >= alignedWindow {
+		p0 := secret[:alignedWindow]
+		o.rawMarkers = append(o.rawMarkers, bytes.Clone(p0))
+		o.labelByIndex = append(o.labelByIndex, label+"/prefix30-raw")
+		o.rawMarkers = append(o.rawMarkers, []byte(hex.EncodeToString(p0)))
+		o.labelByIndex = append(o.labelByIndex, label+"/prefix30-hex")
+		o.rawMarkers = append(o.rawMarkers, []byte(base64.RawStdEncoding.EncodeToString(p0)))
+		o.labelByIndex = append(o.labelByIndex, label+"/prefix30-b64")
+		for _, off := range []int{1, 2} {
+			if len(secret) >= off+alignedWindow {
+				win := secret[off : off+alignedWindow]
+				o.rawMarkers = append(o.rawMarkers, []byte(base64.RawStdEncoding.EncodeToString(win)))
+				o.labelByIndex = append(o.labelByIndex, fmt.Sprintf("%s/off%d-30-b64", label, off))
+			}
+		}
 	}
-	o.rawMarkers = append(o.rawMarkers, bytes.Clone(sample))
-	o.labelByIndex = append(o.labelByIndex, label+"/raw")
-	o.rawMarkers = append(o.rawMarkers, []byte(hex.EncodeToString(sample)))
-	o.labelByIndex = append(o.labelByIndex, label+"/hex")
-	o.rawMarkers = append(o.rawMarkers, []byte(base64.StdEncoding.EncodeToString(sample)))
-	o.labelByIndex = append(o.labelByIndex, label+"/b64")
-	if len(secret) <= 64 {
-		o.rawMarkers = append(o.rawMarkers, bytes.Clone(secret))
-		o.labelByIndex = append(o.labelByIndex, label+"/full-raw")
-		o.rawMarkers = append(o.rawMarkers, []byte(base64.StdEncoding.EncodeToString(secret)))
-		o.labelByIndex = append(o.labelByIndex, label+"/full-b64")
-		o.rawMarkers = append(o.rawMarkers, []byte(hex.EncodeToString(secret)))
-		o.labelByIndex = append(o.labelByIndex, label+"/full-hex")
+}
+
+func (o *canaryOracle) matchBytesAt(data []byte) (label string, idx, needleLen int, ok bool) {
+	if len(data) == 0 {
+		return "", -1, 0, false
 	}
+	for i, needle := range o.rawMarkers {
+		if len(needle) > 0 {
+			if pos := bytes.Index(data, needle); pos >= 0 {
+				return o.labelByIndex[i], pos, len(needle), true
+			}
+		}
+	}
+	return "", -1, 0, false
+}
+
+func (o *canaryOracle) MatchBytes(data []byte) (string, bool) {
+	label, _, _, ok := o.matchBytesAt(data)
+	return label, ok
+}
+
+func (o *canaryOracle) checkBytes(sinkName string, data []byte) error {
+	if matched, idx, needleLen, ok := o.matchBytesAt(data); ok {
+		lo := max(0, idx-64)
+		hi := min(len(data), idx+needleLen+64)
+		return fmt.Errorf("SINK LEAK in %s: matched forbidden marker %q (offset=%d dataLen=%d ctx=%q)", sinkName, matched, idx, len(data), string(data[lo:hi]))
+	}
+	return nil
 }
 
 func (o *canaryOracle) AssertCleanBytes(t *testing.T, sinkName string, data []byte) {
 	t.Helper()
-	if len(data) == 0 {
-		return
+	if err := o.checkBytes(sinkName, data); err != nil {
+		t.Fatal(err)
 	}
-	for i, needle := range o.rawMarkers {
-		if len(needle) > 0 && bytes.Contains(data, needle) {
-			t.Fatalf("SINK LEAK in %s: matched forbidden marker %q", sinkName, o.labelByIndex[i])
-		}
+}
+
+func (o *canaryOracle) AssertDetectsJSON(t *testing.T, caseName string, v any) {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("marshal %s for oracle self-check: %v", caseName, err)
+	}
+	if _, ok := o.MatchBytes(raw); !ok {
+		t.Fatalf("ORACLE FALSE NEGATIVE in %s: failed to detect injected secret in JSON payload", caseName)
 	}
 }
 
@@ -389,13 +451,86 @@ func (o *canaryOracle) AssertCleanString(t *testing.T, sinkName, text string) {
 	o.AssertCleanBytes(t, sinkName, []byte(text))
 }
 
-func (o *canaryOracle) AssertCleanJSON(t *testing.T, sinkName string, v any) {
-	t.Helper()
+func (o *canaryOracle) checkJSON(sinkName string, v any) error {
 	raw, err := json.Marshal(v)
 	if err != nil {
-		t.Fatalf("marshal %s for leak scan: %v", sinkName, err)
+		return fmt.Errorf("marshal %s for leak scan: %w", sinkName, err)
 	}
-	o.AssertCleanBytes(t, sinkName, raw)
+	return o.checkBytes(sinkName, raw)
+}
+
+func (o *canaryOracle) AssertCleanJSON(t *testing.T, sinkName string, v any) {
+	t.Helper()
+	if err := o.checkJSON(sinkName, v); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// paillierSecretLowerHalf returns the private-factor-dependent lower suffix of
+// Paillier Lambda = (N - (p+q-1)) / gcd(p-1, q-1) past the upper half where
+// Lambda aligns with N >> log2(gcd(p-1, q-1)) whenever gcd(p-1, q-1) is a
+// small power of 2 (notably gcd=4 -> (N>>2)==Lambda across the top ~191 bytes,
+// causing Lambda[1:31] base64 /off1-30-b64 to match public base64(N)[1:41]).
+func paillierSecretLowerHalf(lambda []byte) []byte {
+	off := len(lambda)/2 + 16
+	if rem := off % 3; rem != 0 {
+		off += 3 - rem
+	}
+	if off >= len(lambda) {
+		return nil
+	}
+	return lambda[off:]
+}
+
+func registerSealedAccordNonModulusCanaries(o *canaryOracle, mu, recKey, lambdaLow []byte) {
+	o.AddBytes("paillier_lambda_low", lambdaLow)
+	o.AddBytes("paillier_mu", mu)
+	o.AddBytes("recording_key", recKey)
+	o.AddString("opening_v1", canaryOpeningV1)
+	o.AddString("opening_v2", canaryOpeningV2)
+	o.AddString("opening_v3", canaryOpeningV3)
+	o.AddString("veto_reason", canaryVetoReason)
+	o.AddString("expired_opening", canaryExpiredOpen)
+}
+
+// checkTwoPhaseSealedBundleLeak audits a TwoPhaseSealedAccordBundle without
+// weakening canaryOracle.AddBytes prefix/offset windows:
+//  1. Verifies Spec.PaillierPublicKey matches the public modulus N verbatim.
+//  2. Scans the unredacted bundle with unredactedOracle (full-length Lambda,
+//     30-byte-windowed private lower-half Lambda_low, Mu, keys, and openings).
+//  3. Zeros only Spec.PaillierPublicKey on a shallow copy and scans every
+//     remaining bundle field with fullOracle (full Lambda MSB+offset windows).
+func checkTwoPhaseSealedBundleLeak(
+	sinkName string,
+	bundle nex.TwoPhaseSealedAccordBundle,
+	state nex.SealedTallyPrivateState,
+	fullOracle *canaryOracle,
+	unredactedOracle *canaryOracle,
+) error {
+	if len(state.N) == 0 || !bytes.Equal(bundle.Spec.PaillierPublicKey, state.N) {
+		return fmt.Errorf("SINK LEAK in %s: Spec.PaillierPublicKey mismatch vs public modulus N (got len=%d want len=%d)",
+			sinkName, len(bundle.Spec.PaillierPublicKey), len(state.N))
+	}
+	if err := unredactedOracle.checkJSON(sinkName+"/unredacted", bundle); err != nil {
+		return err
+	}
+	withoutModulus := bundle
+	withoutModulus.Spec.PaillierPublicKey = nil
+	return fullOracle.checkJSON(sinkName+"/non-modulus-fields", withoutModulus)
+}
+
+func assertCleanTwoPhaseSealedBundle(
+	t *testing.T,
+	sinkName string,
+	bundle nex.TwoPhaseSealedAccordBundle,
+	state nex.SealedTallyPrivateState,
+	fullOracle *canaryOracle,
+	unredactedOracle *canaryOracle,
+) {
+	t.Helper()
+	if err := checkTwoPhaseSealedBundleLeak(sinkName, bundle, state, fullOracle, unredactedOracle); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (o *canaryOracle) AssertCleanTokens(t *testing.T, sinkName string, tokens []uint16) {
@@ -531,6 +666,42 @@ var (
 	threshold3072Err  error
 )
 
+func hasNonZeroByte(b []byte) bool {
+	for _, v := range b {
+		if v != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// assertNonZeroCanarySecret verifies secret byte material (and its 30-byte
+// base64-aligned oracle windows) has not been zeroed/wiped before registering
+// derived canaries with canaryOracle.
+func assertNonZeroCanarySecret(t *testing.T, label string, secret []byte) {
+	t.Helper()
+	if len(secret) == 0 || !hasNonZeroByte(secret) {
+		t.Fatalf("canary secret %q is empty or all-zero (len=%d)", label, len(secret))
+	}
+	const alignedWindow = 30
+	if len(secret) >= alignedWindow {
+		for _, off := range []int{0, 1, 2} {
+			if len(secret) >= off+alignedWindow && !hasNonZeroByte(secret[off:off+alignedWindow]) {
+				t.Fatalf("canary secret %q window [%d:%d] is all-zero before oracle registration", label, off, off+alignedWindow)
+			}
+		}
+	}
+}
+
+func cloneSealedTallyPrivateState(st nex.SealedTallyPrivateState) nex.SealedTallyPrivateState {
+	return nex.SealedTallyPrivateState{
+		Version: st.Version,
+		N:       slices.Clone(st.N),
+		Lambda:  slices.Clone(st.Lambda),
+		Mu:      slices.Clone(st.Mu),
+	}
+}
+
 func sharedPaillier3072State(t *testing.T) nex.SealedTallyPrivateState {
 	t.Helper()
 	paillier3072Once.Do(func() {
@@ -544,7 +715,11 @@ func sharedPaillier3072State(t *testing.T) nex.SealedTallyPrivateState {
 	if paillier3072Err != nil {
 		t.Fatalf("generate 3072-bit Paillier key: %v", paillier3072Err)
 	}
-	return paillier3072State
+	// Return defensive clones so caller slice mutation cannot alias paillier3072State.
+	cloned := cloneSealedTallyPrivateState(paillier3072State)
+	assertNonZeroCanarySecret(t, "shared_paillier_lambda", cloned.Lambda)
+	assertNonZeroCanarySecret(t, "shared_paillier_mu", cloned.Mu)
+	return cloned
 }
 
 func installFastRealPaillier3072(t *testing.T) nex.SealedTallyPrivateState {
@@ -1010,25 +1185,53 @@ func TestLiveRecordingEnabled_V3TwoPhaseSealedAndPublicAccord_ZeroLeak(t *testin
 	// because AccordRecord.ReleasedRationales intentionally publishes anonymous
 	// rationales post-tally while NEVER entering Fari tokens, recordings, board,
 	// wakes, logs, or offline proof bundles.
+	// Regression guard: ensure Paillier private state bytes remain non-zero across
+	// oracle registration and after RestoreSealedTallyKey + Wipe lifecycle.
+	assertNonZeroCanarySecret(t, "paillier_lambda", paillierState.Lambda)
+	assertNonZeroCanarySecret(t, "paillier_mu", paillierState.Mu)
+	lambdaLow := paillierSecretLowerHalf(paillierState.Lambda)
+	assertNonZeroCanarySecret(t, "paillier_lambda_low", lambdaLow)
+	probeKey, err := nex.RestoreSealedTallyKey(paillierState)
+	if err != nil {
+		t.Fatalf("RestoreSealedTallyKey probe: %v", err)
+	}
+	probeKey.Wipe()
+	assertNonZeroCanarySecret(t, "paillier_lambda/post-restore-wipe", paillierState.Lambda)
+	assertNonZeroCanarySecret(t, "paillier_mu/post-restore-wipe", paillierState.Mu)
+
 	alwaysForbidden := newCanaryOracle()
 	alwaysForbidden.AddBytes("paillier_lambda", paillierState.Lambda)
+	alwaysForbidden.AddBytes("paillier_lambda_low", lambdaLow)
 	alwaysForbidden.AddBytes("paillier_mu", paillierState.Mu)
 	alwaysForbidden.AddBytes("recording_key", key)
 	alwaysForbidden.AddString("veto_reason", canaryVetoReason)
 	alwaysForbidden.AddString("expired_opening", canaryExpiredOpen)
-	alwaysForbidden.AddString("dealer_prime", canaryDealerPrime)
-	alwaysForbidden.AddString("share_scalar", canaryShareScalar)
-	alwaysForbidden.AddString("handle_scope", canaryHandleScope)
 
 	neverInTokensOrWire := newCanaryOracle()
 	neverInTokensOrWire.AddBytes("paillier_lambda", paillierState.Lambda)
-	neverInTokensOrWire.AddBytes("paillier_mu", paillierState.Mu)
-	neverInTokensOrWire.AddBytes("recording_key", key)
-	neverInTokensOrWire.AddString("opening_v1", canaryOpeningV1)
-	neverInTokensOrWire.AddString("opening_v2", canaryOpeningV2)
-	neverInTokensOrWire.AddString("opening_v3", canaryOpeningV3)
-	neverInTokensOrWire.AddString("veto_reason", canaryVetoReason)
-	neverInTokensOrWire.AddString("expired_opening", canaryExpiredOpen)
+	registerSealedAccordNonModulusCanaries(neverInTokensOrWire, paillierState.Mu, key, lambdaLow)
+
+	bundleUnredactedOracle := newCanaryOracle()
+	bundleUnredactedOracle.addFullLengthBytes("paillier_lambda", paillierState.Lambda)
+	registerSealedAccordNonModulusCanaries(bundleUnredactedOracle, paillierState.Mu, key, lambdaLow)
+
+	// Oracle falsification self-check: prove all oracles actually catch
+	// JSON/Base64-serialized 3072-bit Lambda/Mu (~384 bytes), lower-half Lambda,
+	// and recording key across direct and offset-shifted byte embeddings.
+	for name, o := range map[string]*canaryOracle{
+		"alwaysForbidden":        alwaysForbidden,
+		"neverInTokensOrWire":    neverInTokensOrWire,
+		"bundleUnredactedOracle": bundleUnredactedOracle,
+	} {
+		o.AssertDetectsJSON(t, name+"/paillier-private-state", paillierState)
+		o.AssertDetectsJSON(t, name+"/lambda-only", struct{ Lambda []byte }{Lambda: paillierState.Lambda})
+		o.AssertDetectsJSON(t, name+"/lambda-low", struct{ LambdaLow []byte }{LambdaLow: lambdaLow})
+		o.AssertDetectsJSON(t, name+"/lambda-low-off1", struct{ Blob []byte }{Blob: append([]byte{0xaa}, lambdaLow...)})
+		o.AssertDetectsJSON(t, name+"/mu-only", struct{ Mu []byte }{Mu: paillierState.Mu})
+		o.AssertDetectsJSON(t, name+"/lambda-off1", struct{ Blob []byte }{Blob: append([]byte{0xaa}, paillierState.Lambda...)})
+		o.AssertDetectsJSON(t, name+"/mu-off2", struct{ Blob []byte }{Blob: append([]byte{0xaa, 0xbb}, paillierState.Mu...)})
+		o.AssertDetectsJSON(t, name+"/recording-key", struct{ Key []byte }{Key: key})
+	}
 
 	stateCheckpointOracle := newCanaryOracle()
 	stateCheckpointOracle.AddString("swarm_goal", canarySwarmGoal)
@@ -1213,7 +1416,7 @@ func TestLiveRecordingEnabled_V3TwoPhaseSealedAndPublicAccord_ZeroLeak(t *testin
 	if err := nex.VerifyTwoPhaseSealedAccord(singleBundle); err != nil {
 		t.Fatalf("offline VerifyTwoPhaseSealedAccord: %v", err)
 	}
-	neverInTokensOrWire.AssertCleanJSON(t, "post-resolve/offline-bundle", singleBundle)
+	assertCleanTwoPhaseSealedBundle(t, "post-resolve/offline-bundle", singleBundle, paillierState, neverInTokensOrWire, bundleUnredactedOracle)
 
 	// --- Phase D: Expired V3 sealed Accord suppresses opening permanently ---
 	if _, err := mgr.OpenAccord(swarm.OpenAccordRequest{
@@ -1484,6 +1687,18 @@ func TestLiveRecordingEnabled_V3ThresholdPaillier_ZeroShareDealerLeak(t *testing
 		t.Fatalf("mgr.Fari(send): %v", err)
 	}
 
+	// Veto attempt on V3 threshold_paillier must fail closed BEFORE tokenization
+	// and never leak VetoReason or Rationale into error/log/recording/board.
+	if _, err := mgr.CastAccordBallot(swarm.CastBallotRequest{
+		SwarmID: sid, CallerConvID: convs["v1"], GateID: "g_v3_threshold",
+		OptionID: "opt_canary", VetoOptionID: "opt_halt", VetoReason: canaryVetoReason,
+		Rationale: canaryOpeningV1,
+	}); err == nil {
+		t.Fatal("expected V3 threshold blocking veto attempt to fail closed")
+	} else {
+		oracle.AssertCleanString(t, "err/threshold-rejected-veto", err.Error())
+	}
+
 	// Cast 3 sealed threshold ballots with synthetic private opening canaries.
 	for _, vb := range []struct{ voter, opt, opening string }{
 		{"v1", "opt_canary", canaryOpeningV1},
@@ -1496,6 +1711,31 @@ func TestLiveRecordingEnabled_V3ThresholdPaillier_ZeroShareDealerLeak(t *testing
 		}); err != nil {
 			t.Fatalf("CastAccordBallot(threshold %s): %v", vb.voter, err)
 		}
+	}
+
+	// Forged partial carrying synthetic dealer/share/handle markers must fail
+	// closed cleanly without echoing any private marker into errors, recordings,
+	// board entries, wakes, or logs.
+	badTS, err := mgr.V3Accords().NextPartialTimestamp(sid, "g_v3_threshold")
+	if err != nil {
+		t.Fatalf("NextPartialTimestamp(forged): %v", err)
+	}
+	if _, err := mgr.SubmitAccordThresholdPartial(swarm.SubmitThresholdPartialRequest{
+		SwarmID:      sid,
+		CallerConvID: coordConv,
+		GateID:       "g_v3_threshold",
+		Partial: nex.TwoPhaseThresholdPartialDecryption{
+			AccordID:        canaryHandleScope,
+			SpecDigest:      canaryDealerPrime,
+			AggregateDigest: canaryDealerPrime,
+			AuthorityIndex:  1,
+			AuthorityActor:  canaryShareScalar,
+			CreatedAt:       badTS,
+		},
+	}); err == nil {
+		t.Fatal("expected forged threshold partial carrying private canaries to fail closed")
+	} else {
+		oracle.AssertCleanString(t, "err/forged-threshold-partial", err.Error())
 	}
 
 	// Premature resolution & non-authority contribute must fail closed with clean errors.
@@ -2083,4 +2323,322 @@ func TestErrorLogStatusTelemetryProjections_NeverExposeCustodyCanaries(t *testin
 	}
 
 	oracle.AssertCleanBytes(t, "err-proj/logs", logBuf.Bytes())
+}
+
+// TestCanaryOracleDetectsMultiEncodingAndLargeByteSecrets falsifies the canary
+// oracle itself across 32-byte keys, 384-byte (~3072-bit) and 1024-byte
+// (~8192-bit) Paillier secret blobs, JSON Base64 encoding, raw/hex/uppercase-hex,
+// and mod-3 offset-shifted byte embeddings so leak scans cannot go silently blind.
+func TestCanaryOracleDetectsMultiEncodingAndLargeByteSecrets(t *testing.T) {
+	for _, size := range []int{32, 384, 1024} {
+		secret := make([]byte, size)
+		if _, err := rand.Read(secret); err != nil {
+			t.Fatalf("rand.Read(%d): %v", size, err)
+		}
+		o := newCanaryOracle()
+		o.AddBytes(fmt.Sprintf("secret-%d", size), secret)
+
+		// Must catch JSON []byte serialization (base64.StdEncoding) directly and
+		// inside nested structs, plus mod-3 offset-shifted embeddings, raw bytes,
+		// lowercase hex, uppercase hex, and unpadded base64.
+		o.AssertDetectsJSON(t, fmt.Sprintf("json-struct-%d", size), struct {
+			Secret []byte `json:"secret"`
+		}{Secret: secret})
+		o.AssertDetectsJSON(t, fmt.Sprintf("json-off1-%d", size), struct {
+			Blob []byte `json:"blob"`
+		}{Blob: append([]byte{0x5a}, secret...)})
+		o.AssertDetectsJSON(t, fmt.Sprintf("json-off2-%d", size), struct {
+			Blob []byte `json:"blob"`
+		}{Blob: append([]byte{0x5a, 0xa5}, secret...)})
+		for encName, payload := range map[string][]byte{
+			"raw":          secret,
+			"prefix30-raw": secret[:30],
+			"hex-lower":    []byte(hex.EncodeToString(secret)),
+			"hex-upper":    []byte(strings.ToUpper(hex.EncodeToString(secret))),
+			"raw-b64":      []byte(base64.RawStdEncoding.EncodeToString(secret)),
+			"prefix30-b64": []byte(base64.RawStdEncoding.EncodeToString(secret[:30])),
+			"std-b64":      []byte(base64.StdEncoding.EncodeToString(secret)),
+		} {
+			if _, ok := o.MatchBytes(payload); !ok {
+				t.Fatalf("oracle failed to detect %d-byte secret encoded as %s", size, encName)
+			}
+		}
+
+		// Unrelated public payload must stay clean (no false positives).
+		o.AssertCleanJSON(t, fmt.Sprintf("clean-public-%d", size), struct {
+			GateID string `json:"gate_id"`
+			Winner string `json:"winner"`
+		}{GateID: "g_public", Winner: "opt_alpha"})
+	}
+}
+
+// TestCanaryOraclePaillierModulusGCD4PrefixCollision deterministically
+// reproduces the ~12.4% algebraic collision where gcd(p-1, q-1) == 4 makes
+// Lambda = (N - (p+q-1)) / 4 match N >> 2 in its top ~191 bytes, causing
+// base64(Lambda[1:31]) (off1-30-b64) to match base64(N)[1:41] inside
+// Spec.PaillierPublicKey without any secret leak. It verifies that
+// assertCleanTwoPhaseSealedBundle passes clean gcd=4 bundles while still
+// rejecting full Lambda/lower-half Lambda leaks anywhere (even inside
+// Spec.PaillierPublicKey) and MSB/offset Lambda leaks in any non-modulus field.
+func TestCanaryOraclePaillierModulusGCD4PrefixCollision(t *testing.T) {
+	expand1536 := func(tag string) *big.Int {
+		buf := make([]byte, 192)
+		for blk := range 6 {
+			sum := sha256.Sum256(fmt.Appendf(nil, "%s:%d", tag, blk))
+			copy(buf[blk*32:], sum[:])
+		}
+		buf[0] |= 0xc0                                  // ensure N = p*q has MSB >= 0x90 (full 3072-bit modulus & N>>2 >= 384 bytes)
+		buf[len(buf)-1] = (buf[len(buf)-1] &^ 0x07) | 5 // p,q == 5 mod 8 -> p-1,q-1 divisible by 4
+		return new(big.Int).SetBytes(buf)
+	}
+	p := expand1536("paillier-gcd4-p")
+	q := expand1536("paillier-gcd4-q")
+	one := big.NewInt(1)
+	four := big.NewInt(4)
+	eight := big.NewInt(8)
+	var n, lambda, mu *big.Int
+	for range 10000 {
+		pm1 := new(big.Int).Sub(p, one)
+		qm1 := new(big.Int).Sub(q, one)
+		if new(big.Int).GCD(nil, nil, pm1, qm1).Cmp(four) == 0 {
+			n = new(big.Int).Mul(p, q)
+			lambda = new(big.Int).Div(new(big.Int).Mul(pm1, qm1), four)
+			if inv := new(big.Int).ModInverse(lambda, n); inv != nil {
+				mu = inv
+				break
+			}
+		}
+		q = new(big.Int).Add(q, eight)
+	}
+	if mu == nil {
+		t.Fatal("failed to construct deterministic gcd(p-1, q-1)==4 3072-bit fixture")
+	}
+
+	state := nex.SealedTallyPrivateState{
+		N:      n.Bytes(),
+		Lambda: lambda.Bytes(),
+		Mu:     mu.Bytes(),
+	}
+	if len(state.N) != 384 || len(state.Lambda) != 384 || len(state.Mu) != 384 {
+		t.Fatalf("unexpected modulus lengths N=%d Lambda=%d Mu=%d", len(state.N), len(state.Lambda), len(state.Mu))
+	}
+	if got, want := new(big.Int).Rsh(n, 2).Bytes()[:180], state.Lambda[:180]; !bytes.Equal(got, want) {
+		t.Fatal("expected (N>>2)[:180] == Lambda[:180]")
+	}
+	if got, want := base64.RawStdEncoding.EncodeToString(state.Lambda[1:31]), base64.StdEncoding.EncodeToString(state.N)[1:41]; got != want {
+		t.Fatalf("expected off1-30-b64 %q == base64(N)[1:41] %q", got, want)
+	}
+
+	lowLambda := paillierSecretLowerHalf(state.Lambda)
+	assertNonZeroCanarySecret(t, "gcd4_lambda", state.Lambda)
+	assertNonZeroCanarySecret(t, "gcd4_lambda_low", lowLambda)
+	recKey := bytes.Repeat([]byte{0x42}, 32)
+
+	fullOracle := newCanaryOracle()
+	fullOracle.AddBytes("paillier_lambda", state.Lambda)
+	registerSealedAccordNonModulusCanaries(fullOracle, state.Mu, recKey, lowLambda)
+
+	unredactedOracle := newCanaryOracle()
+	unredactedOracle.addFullLengthBytes("paillier_lambda", state.Lambda)
+	registerSealedAccordNonModulusCanaries(unredactedOracle, state.Mu, recKey, lowLambda)
+
+	validBundle := nex.TwoPhaseSealedAccordBundle{
+		Spec: nex.TwoPhaseSealedAccordSpec{
+			AccordID:          "g_gcd4_repro",
+			Purpose:           "GCD=4 public modulus prefix collision regression",
+			PaillierPublicKey: slices.Clone(state.N),
+		},
+		Tally: &nex.TwoPhaseTallyResult{
+			AccordID:  "g_gcd4_repro",
+			Signature: bytes.Repeat([]byte{0x7e}, 64),
+		},
+	}
+
+	// Unredacted raw scan with fullOracle must reproduce bb-27's exact off1-30-b64 hit
+	// strictly inside Spec.PaillierPublicKey.
+	rawValid, err := json.Marshal(validBundle)
+	if err != nil {
+		t.Fatalf("marshal validBundle: %v", err)
+	}
+	matchedLabel, matchedOff, _, matched := fullOracle.matchBytesAt(rawValid)
+	if !matched || matchedLabel != "paillier_lambda/off1-30-b64" {
+		t.Fatalf("expected unredacted scan to reproduce paillier_lambda/off1-30-b64 collision, got matched=%v label=%q", matched, matchedLabel)
+	}
+	if !strings.Contains(string(rawValid[max(0, matchedOff-32):matchedOff]), `"paillier_public_key"`) {
+		t.Fatalf("expected off1-30-b64 match inside paillier_public_key field, got ctx=%q",
+			string(rawValid[max(0, matchedOff-32):min(len(rawValid), matchedOff+48)]))
+	}
+
+	// Paired check must accept the clean gcd=4 bundle.
+	assertCleanTwoPhaseSealedBundle(t, "gcd4/valid-bundle", validBundle, state, fullOracle, unredactedOracle)
+
+	// Negative 1: replacing PaillierPublicKey with Lambda must fail both modulus equality
+	// AND unredactedOracle scanning independently.
+	swappedModulus := validBundle
+	swappedModulus.Spec.PaillierPublicKey = slices.Clone(state.Lambda)
+	if err := checkTwoPhaseSealedBundleLeak("gcd4/swapped-modulus", swappedModulus, state, fullOracle, unredactedOracle); err == nil {
+		t.Fatal("expected Spec.PaillierPublicKey == Lambda to be rejected")
+	}
+	if err := unredactedOracle.checkJSON("gcd4/swapped-modulus-unredacted", swappedModulus); err == nil {
+		t.Fatal("expected unredactedOracle to detect Lambda injected into Spec.PaillierPublicKey")
+	}
+
+	// Negative 2: leaking even 30 MSB bytes of Lambda into a non-modulus field must be caught by off1-30-b64.
+	msbNonModulusLeak := validBundle
+	msbNonModulusLeak.Tally = &nex.TwoPhaseTallyResult{
+		AccordID:  "g_gcd4_repro",
+		Signature: slices.Clone(state.Lambda[1:31]),
+	}
+	err = checkTwoPhaseSealedBundleLeak("gcd4/msb-non-modulus", msbNonModulusLeak, state, fullOracle, unredactedOracle)
+	if err == nil || !strings.Contains(err.Error(), "paillier_lambda/off1-30-b64") {
+		t.Fatalf("expected non-modulus MSB Lambda leak to trigger paillier_lambda/off1-30-b64, got %v", err)
+	}
+
+	// Negative 3: leaking secret lower-half Lambda into a non-modulus field or inside
+	// PaillierPublicKey must be caught by paillier_lambda_low/*.
+	lowLeak := validBundle
+	lowLeak.Tally = &nex.TwoPhaseTallyResult{
+		AccordID:  "g_gcd4_repro",
+		Signature: slices.Clone(lowLambda[:32]),
+	}
+	err = checkTwoPhaseSealedBundleLeak("gcd4/low-half-leak", lowLeak, state, fullOracle, unredactedOracle)
+	if err == nil || !strings.Contains(err.Error(), "paillier_lambda_low/") {
+		t.Fatalf("expected lower-half Lambda leak to trigger paillier_lambda_low/*, got %v", err)
+	}
+	lowInModulus := validBundle
+	lowInModulus.Spec.PaillierPublicKey = slices.Clone(state.N)
+	copy(lowInModulus.Spec.PaillierPublicKey[210:], lowLambda[:32])
+	if err := unredactedOracle.checkJSON("gcd4/low-half-in-modulus", lowInModulus); err == nil || !strings.Contains(err.Error(), "paillier_lambda_low/") {
+		t.Fatalf("expected lower-half Lambda overwrite in PaillierPublicKey to trigger paillier_lambda_low/*, got %v", err)
+	}
+}
+
+// TestLiveMCPServerRecordingAndTelemetry_ZeroLeak wires a live recording-enabled
+// swarm through real HTTP /api/mcp/call (ExecuteRaw + Decode*Strict ingress),
+// farirecord playback, encrypted .nfr disk transcripts, and /api/swarms/{id}/telemetry,
+// verifying V3 sealed custody and fail-closed rejection with zero secret leaks.
+func TestLiveMCPServerRecordingAndTelemetry_ZeroLeak(t *testing.T) {
+	if !link.Available {
+		t.Skip("in-process Comlink handset unavailable in google3 builds")
+	}
+	logBuf := captureLogs(t)
+	paillierState := installFastRealPaillier3072(t)
+
+	mgr, ls, rec, pol, key, _, policyPath, sid, coordConv, convs, dataDir := setupRecordedSwarm(t, true, true, "v1", "v2", "v3")
+	exec := &mcp.Executor{Swarms: mgr, DataDir: dataDir, LS: ls, AllowUnverified: true}
+	srv := server.New(server.Config{
+		DataDir: dataDir,
+		Token:   "mcp-custody-tok",
+		Swarms:  mgr,
+		MCP:     exec,
+		LS:      ls,
+	})
+	defer srv.Close()
+	handler := srv.Handler()
+
+	assertNonZeroCanarySecret(t, "mcp/paillier_lambda", paillierState.Lambda)
+	assertNonZeroCanarySecret(t, "mcp/paillier_mu", paillierState.Mu)
+	mcpLambdaLow := paillierSecretLowerHalf(paillierState.Lambda)
+	assertNonZeroCanarySecret(t, "mcp/paillier_lambda_low", mcpLambdaLow)
+
+	oracle := newCanaryOracle()
+	oracle.AddBytes("paillier_lambda", paillierState.Lambda)
+	oracle.AddBytes("paillier_lambda_low", mcpLambdaLow)
+	oracle.AddBytes("paillier_mu", paillierState.Mu)
+	oracle.AddBytes("recording_key", key)
+	oracle.AddString("opening_v1", canaryOpeningV1)
+	oracle.AddString("opening_v2", canaryOpeningV2)
+	oracle.AddString("opening_v3", canaryOpeningV3)
+	oracle.AddString("veto_reason", canaryVetoReason)
+
+	postMCP := func(rawJSON string) (int, mcp.CallResult, string) {
+		req := httptest.NewRequest(http.MethodPost, "/api/mcp/call", strings.NewReader(rawJSON))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Sidecar-Token", "mcp-custody-tok")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		var out mcp.CallResult
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return w.Code, out, w.Body.String()
+	}
+
+	// Open two_phase_sealed Accord over real HTTP /api/mcp/call.
+	openPayload, _ := json.Marshal(map[string]any{
+		"name": "nex_accord_open",
+		"arguments": map[string]any{
+			"swarm_id":       sid,
+			"caller_conv_id": coordConv,
+			"gate_id":        "g_mcp_sealed_rec",
+			"purpose":        "Live MCP recorded V3 custody gate",
+			"privacy":        "two_phase_sealed",
+			"paillier_bits":  3072,
+			"auto_resolve":   false,
+			"voters":         []string{"v1", "v2", "v3"},
+			"options":        []map[string]any{{"id": "opt_alpha", "title": "Alpha"}, {"id": "opt_beta", "title": "Beta"}},
+		},
+	})
+	if code, res, body := postMCP(string(openPayload)); code != http.StatusOK || res.IsError {
+		t.Fatalf("HTTP nex_accord_open failed: code=%d body=%s", code, body)
+	}
+
+	// Cast confidential sealed ballots over HTTP /api/mcp/call without exposing openings to recordings or telemetry.
+	for _, tc := range []struct{ voter, opt, rat string }{
+		{"v1", "opt_alpha", canaryOpeningV1},
+		{"v2", "opt_alpha", canaryOpeningV2},
+		{"v3", "opt_beta", canaryOpeningV3},
+	} {
+		votePayload, _ := json.Marshal(map[string]any{
+			"name": "nex_accord_vote",
+			"arguments": map[string]any{
+				"swarm_id":       sid,
+				"caller_conv_id": convs[tc.voter],
+				"gate_id":        "g_mcp_sealed_rec",
+				"option_id":      tc.opt,
+				"rationale":      tc.rat,
+			},
+		})
+		if code, res, body := postMCP(string(votePayload)); code != http.StatusOK || res.IsError {
+			t.Fatalf("HTTP nex_accord_vote(%s) failed: code=%d body=%s", tc.voter, code, body)
+		}
+	}
+
+	// Probe fail-closed HTTP signed ingress with tainted error carrying canaryVetoReason; neither recording nor telemetry may retain it.
+	badPartialPayload := fmt.Sprintf(`{"name":"nex_accord_resolve","arguments":{"swarm_id":%q,"caller_conv_id":%q,"gate_id":"g_mcp_sealed_rec","threshold_partial":{"accord_id":"%s","accord_id":"%s","reason":%q}}}`,
+		sid, coordConv, strings.Repeat("a", 64), strings.Repeat("a", 64), canaryVetoReason)
+	if code, res, _ := postMCP(badPartialPayload); code != http.StatusOK || !res.IsError {
+		t.Fatalf("expected fail-closed duplicate threshold_partial over HTTP, got code=%d res=%+v", code, res)
+	}
+
+	// Check live HTTP telemetry endpoint and telemetry sinks contain zero custody/opening/policy canaries.
+	telReq := httptest.NewRequest(http.MethodGet, "/api/swarms/"+sid+"/telemetry", nil)
+	telReq.Header.Set("X-Sidecar-Token", "mcp-custody-tok")
+	telW := httptest.NewRecorder()
+	handler.ServeHTTP(telW, telReq)
+	if telW.Code != http.StatusOK {
+		t.Fatalf("GET telemetry failed: code=%d body=%s", telW.Code, telW.Body.String())
+	}
+	oracle.AssertCleanBytes(t, "http-telemetry", telW.Body.Bytes())
+	if !strings.Contains(telW.Body.String(), string(swarm.BallotPrivacyTwoPhaseSealed)) {
+		t.Fatalf("expected two_phase_sealed privacy rollup in telemetry, got %s", telW.Body.String())
+	}
+	oracle.AssertCleanJSON(t, "telemetry-mcp-snap", telemetry.Default().MCP.Snapshot())
+	oracle.AssertCleanJSON(t, "telemetry-nexum-snap", telemetry.Default().Nexum.Snapshot())
+
+	frames := readAllFrames(t, rec, sid, key)
+	for i, f := range frames {
+		oracle.AssertCleanString(t, fmt.Sprintf("mcp-rec-frame[%d].Op", i), f.Op)
+		oracle.AssertCleanString(t, fmt.Sprintf("mcp-rec-frame[%d].Payload", i), f.Payload)
+	}
+	if diskBytes, err := os.ReadFile(recordingFilePath(dataDir, sid)); err != nil {
+		t.Fatalf("read encrypted .nfr file: %v", err)
+	} else {
+		oracle.AssertCleanBytes(t, "mcp-nfr-disk", diskBytes)
+	}
+	if polBytes, err := os.ReadFile(policyPath); err != nil {
+		t.Fatalf("read policy file: %v", err)
+	} else {
+		oracle.AssertCleanBytes(t, "mcp-policy-file", polBytes)
+	}
+	oracle.AssertCleanString(t, "mcp-policy-source", pol.Source())
+	oracle.AssertCleanBytes(t, "mcp-custody-logs", logBuf.Bytes())
 }

@@ -21,13 +21,13 @@ type reportCheckpoint struct {
 	Version    int
 	Member     lifecycle.MemberIdentity
 	Commit     lifecycle.ReportCommit
-	Prepared   nex.WorkReport
+	Prepared   commitment.ReportPayloadV3
 	Transition lifecycle.ReportTransition
 	Streaming  *SealedStreamingReport
 }
 type savedReport struct{ Transition lifecycle.ReportTransition }
 
-func syncReportArtifacts(artifacts interface{ SyncArtifacts([]nex.ArtifactRef) error }, report nex.WorkReport) error {
+func syncReportArtifacts(artifacts interface{ SyncArtifacts([]nex.ArtifactRef) error }, report commitment.ReportPayloadV3) error {
 	var refs []nex.ArtifactRef
 	if report.Manifest != nil {
 		for _, input := range report.Manifest.Inputs {
@@ -113,12 +113,21 @@ func (m *Manager) recoverReportLocked(ls *liveSwarm, stores *statebackend.NexumS
 	if op.record.Phase == state.OperationQuarantined {
 		return retain(errors.New("report remains quarantined"))
 	}
-	if len(op.record.LastVerifiedReceipt) == 0 && cp.Transition.ProtocolVersion >= ProtocolVersionV3 {
-		return retain(errors.New("causal report receipt absent; automatic retry disabled"))
-	}
-	receipt, err := commitment.RecoverReportReceipt(stores.Protocols, cp.Commit, cp.Prepared)
+	receiptV3, err := commitment.RecoverReportReceiptV3(stores.Protocols, cp.Commit, cp.Prepared)
 	if err != nil {
 		return retain(err)
+	}
+	receipt := lifecycle.ReportReceipt{
+		TaskName:     receiptV3.TaskName,
+		ProtocolID:   receiptV3.ProtocolID,
+		ProtocolHead: receiptV3.ProtocolHead,
+		Generation:   receiptV3.Generation,
+		Height:       receiptV3.Height,
+		StageID:      receiptV3.StageID,
+		Report:       receiptV3.Report,
+		Outcome:      receiptV3.Payload.Outcome,
+		Manifest:     receiptV3.Payload.Manifest,
+		Attestation:  receiptV3.Payload.Attestation,
 	}
 	var saved savedReport
 	if len(op.record.LastVerifiedReceipt) == 0 {
@@ -137,9 +146,11 @@ func (m *Manager) recoverReportLocked(ls *liveSwarm, stores *statebackend.NexumS
 	if saved.Transition.Now.IsZero() || !reflect.DeepEqual(expected, saved.Transition) {
 		return retain(errors.New("report recovery receipt changed immutable input"))
 	}
-	for _, output := range receipt.Report.Manifest.Outputs {
-		if _, err = ls.artifacts.GetByDigest(output.Ref.Digest); err != nil {
-			return retain(fmt.Errorf("reported artifact unavailable: %w", err))
+	if receipt.Manifest != nil {
+		for _, output := range receipt.Manifest.Outputs {
+			if _, err = ls.artifacts.GetByDigest(output.Ref.Digest); err != nil {
+				return retain(fmt.Errorf("reported artifact unavailable: %w", err))
+			}
 		}
 	}
 	if task.ReportHash != "" {

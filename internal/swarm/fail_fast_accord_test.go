@@ -31,7 +31,7 @@ func (c *failFastEscCapture) snapshot() []EscalationEvent {
 
 func TestSelectDeadlockFallbackOrdering(t *testing.T) {
 	// Zero approvals -> no fallback.
-	if w, r := lifecycle.SelectDeadlockFallback(nex.AccordPhaseDeadlocked, &nex.AccordOutcome{
+	if w, r := lifecycle.SelectDeadlockFallback(nex.AccordPhaseDeadlocked, &model.AccordOutcome{
 		Phase:          nex.AccordPhaseDeadlocked,
 		DeadlockReason: nex.DeadlockNoQuorum,
 		Tallies: []nex.OptionTally{
@@ -43,7 +43,7 @@ func TestSelectDeadlockFallbackOrdering(t *testing.T) {
 	}
 
 	// Non-deadlocked phase -> no fallback.
-	if w, r := lifecycle.SelectDeadlockFallback(nex.AccordPhaseDecided, &nex.AccordOutcome{
+	if w, r := lifecycle.SelectDeadlockFallback(nex.AccordPhaseDecided, &model.AccordOutcome{
 		Phase:           nex.AccordPhaseDecided,
 		WinningOptionID: "opt_a",
 		Tallies:         []nex.OptionTally{{OptionID: "opt_a", ApproveCount: 1, ApproveWeight: 2}},
@@ -52,7 +52,7 @@ func TestSelectDeadlockFallbackOrdering(t *testing.T) {
 	}
 
 	// 1) ApproveWeight beats higher ApproveCount.
-	w, r := lifecycle.SelectDeadlockFallback(nex.AccordPhaseDeadlocked, &nex.AccordOutcome{
+	w, r := lifecycle.SelectDeadlockFallback(nex.AccordPhaseDeadlocked, &model.AccordOutcome{
 		Phase:          nex.AccordPhaseDeadlocked,
 		DeadlockReason: nex.DeadlockNoThresholdMet,
 		Tallies: []nex.OptionTally{
@@ -65,7 +65,7 @@ func TestSelectDeadlockFallbackOrdering(t *testing.T) {
 	}
 
 	// 2) Equal ApproveWeight -> higher ApproveCount wins.
-	w, _ = lifecycle.SelectDeadlockFallback(nex.AccordPhaseDeadlocked, &nex.AccordOutcome{
+	w, _ = lifecycle.SelectDeadlockFallback(nex.AccordPhaseDeadlocked, &model.AccordOutcome{
 		Phase:          nex.AccordPhaseDeadlocked,
 		DeadlockReason: nex.DeadlockTie,
 		Tallies: []nex.OptionTally{
@@ -78,7 +78,7 @@ func TestSelectDeadlockFallbackOrdering(t *testing.T) {
 	}
 
 	// 3a) Equal ApproveWeight & ApproveCount -> fewest DissentWeight wins.
-	w, _ = lifecycle.SelectDeadlockFallback(nex.AccordPhaseDeadlocked, &nex.AccordOutcome{
+	w, _ = lifecycle.SelectDeadlockFallback(nex.AccordPhaseDeadlocked, &model.AccordOutcome{
 		Phase:          nex.AccordPhaseDeadlocked,
 		DeadlockReason: nex.DeadlockTie,
 		Tallies: []nex.OptionTally{
@@ -91,7 +91,7 @@ func TestSelectDeadlockFallbackOrdering(t *testing.T) {
 	}
 
 	// 3b) Equal ApproveWeight, ApproveCount, DissentWeight -> fewest DissentCount wins.
-	w, _ = lifecycle.SelectDeadlockFallback(nex.AccordPhaseDeadlocked, &nex.AccordOutcome{
+	w, _ = lifecycle.SelectDeadlockFallback(nex.AccordPhaseDeadlocked, &model.AccordOutcome{
 		Phase:          nex.AccordPhaseDeadlocked,
 		DeadlockReason: nex.DeadlockTie,
 		Tallies: []nex.OptionTally{
@@ -104,7 +104,7 @@ func TestSelectDeadlockFallbackOrdering(t *testing.T) {
 	}
 
 	// 4) All vote/dissent metrics equal -> lexicographically smallest OptionID wins.
-	w, _ = lifecycle.SelectDeadlockFallback(nex.AccordPhaseDeadlocked, &nex.AccordOutcome{
+	w, _ = lifecycle.SelectDeadlockFallback(nex.AccordPhaseDeadlocked, &model.AccordOutcome{
 		Phase:          nex.AccordPhaseDeadlocked,
 		DeadlockReason: nex.DeadlockTie,
 		Tallies: []nex.OptionTally{
@@ -125,7 +125,7 @@ func TestEvaluateGateTaskDeadlockFallbackOptionWildcard(t *testing.T) {
 			Phase:          nex.AccordPhaseDeadlocked,
 			FallbackWinner: "opt_b",
 			FallbackReason: "engine auto tie-break",
-			Outcome:        &nex.AccordOutcome{Phase: nex.AccordPhaseDeadlocked, DeadlockReason: nex.DeadlockTie},
+			Outcome:        &model.AccordOutcome{Phase: nex.AccordPhaseDeadlocked, DeadlockReason: nex.DeadlockTie},
 		},
 	}
 	taskWildcard := &model.TaskRecord{
@@ -145,7 +145,7 @@ func TestEvaluateGateTaskDeadlockFallbackOptionWildcard(t *testing.T) {
 		"g1": {
 			GateID:  "g1",
 			Phase:   nex.AccordPhaseDeadlocked,
-			Outcome: &nex.AccordOutcome{Phase: nex.AccordPhaseDeadlocked, DeadlockReason: nex.DeadlockNoQuorum},
+			Outcome: &model.AccordOutcome{Phase: nex.AccordPhaseDeadlocked, DeadlockReason: nex.DeadlockNoQuorum},
 		},
 	}
 	if d := lifecycle.EvaluateGateTask(taskWildcard, accordsNoFallback, "g1"); d != lifecycle.GateBlocked {

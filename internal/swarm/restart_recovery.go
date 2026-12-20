@@ -255,12 +255,3 @@ func (ls *liveSwarm) hasUnreadRemoteDispatchHazardLocked(coord *MemberRecord) bo
 	}
 	return false
 }
-
-func sortedMapKeys(m map[string]struct{}) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
-}

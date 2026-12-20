@@ -94,7 +94,7 @@ func authEnv(url, tok string) activeconv.ExecAuthEnvelope {
 	return activeconv.ExecAuthEnvelope{SidecarURL: url, ExecToken: tok, SwarmID: testSwarmID, MemberName: "actuator-1", Role: "operator", PublicID: "pub-act-1"}
 }
 
-func buildAccord(t *testing.T) (nex.AccordBundle, string, string) {
+func buildAccord(t *testing.T) (nex.V3AccordExportBundle, string, string) {
 	t.Helper()
 	ids, pubs := make([]nex.Identity, 3), make([]nex.Public, 3)
 	for i := range ids {
@@ -102,28 +102,34 @@ func buildAccord(t *testing.T) (nex.AccordBundle, string, string) {
 		pubs[i] = must[nex.Public](t)(ids[i].Public())
 	}
 	const scope = "accord/test"
-	ac := must[*nex.Accord](t)(nex.NewAccord(nex.AccordSpec{
-		Version: nex.AccordVersion, Nonce: "accord-act-1", Purpose: "Choose deploy option", Scope: scope,
-		PolicyHash: nex.Hash("policy-1"), VoteByHeight: 10, ResolveByHeight: 20, MaxEvents: 16, Participants: pubs,
-		Roles: []nex.AccordRoleGrant{
-			{ID: "resolver", Actor: pubs[0].ID(), Scope: scope, Permissions: []nex.AccordPermission{nex.AccordPermitResolve}, ExpiresAtHeight: 20, LimitsHash: nex.Hash("r")},
-			{ID: "v1", Actor: pubs[1].ID(), Scope: scope, Permissions: []nex.AccordPermission{nex.AccordPermitVote}, Weight: 1, ExpiresAtHeight: 15, LimitsHash: nex.Hash("v1")},
-			{ID: "v2", Actor: pubs[2].ID(), Scope: scope, Permissions: []nex.AccordPermission{nex.AccordPermitVote}, Weight: 1, ExpiresAtHeight: 15, LimitsHash: nex.Hash("v2")},
+	acID := nex.Hash("accord-act-1")
+	spec := nex.PublicAccordV3Spec{
+		WireGeneration: nex.WireGenerationV3, WireSchema: nex.WireSchemaV3, WireKind: nex.WireKindAccordPublicV3,
+		AccordID: acID, Nonce: "accord-act-1", Purpose: "Choose deploy option", Scope: scope,
+		PolicyHash: nex.Hash("policy-1"), Privacy: nex.BallotPrivacyPublic, Participants: pubs,
+		ResolveAuthorities: []string{pubs[0].ID()},
+		Voters: []nex.TwoPhaseVoter{
+			{Actor: pubs[1].ID(), Weight: 1},
+			{Actor: pubs[2].ID(), Weight: 1},
 		},
-		Options: []nex.AccordOption{
+		GenesisOptions: []nex.AccordOption{
 			{ID: "opt_a", Title: "Release", Binding: accordaction.ExternalBinding(testSwarmID, testDest, testTarget, map[string]any{"branch": "main"})},
 			{ID: "opt_b", Title: "Hold", Binding: nex.OptionBinding{Kind: nex.BindingDisposition, Disposition: "hold", ActionHash: nex.Hash("opt_b"), ParametersHash: nex.Hash("params_b")}},
 		},
-		Rules: nex.DecisionRules{BallotPrivacy: nex.BallotPrivacyPublic, BallotMode: nex.BallotApproval, MinParticipationCount: 2, MinParticipationWeight: 2, MinApprovalCount: 2, MinApprovalWeight: 2, Veto: nex.VetoPolicy{Mode: nex.VetoDisabled}, TieBreak: nex.TieBreakDeadlock, RequireIndependentResolver: true},
-	}))
-	acID := ac.View().ID
-	for i, g := range []string{"v1", "v2"} {
-		cmd := nex.AccordCommand{RequestID: "vote-" + g, AccordID: acID, Head: ac.View().Head, Actor: pubs[i+1].ID(), GrantID: g, Scope: scope, Action: "vote", Height: uint64(i + 2), Vote: &nex.VotePayload{OptionID: "opt_a", Position: nex.BallotApprove, RationaleHash: nex.Hash("good")}}
-		must[string](t)(ac.Apply(cmd, nex.Sign(ids[i+1], nex.AccordCommandDomain, cmd), cmd.Height))
+		MaxOptions: 2, VoteCloseAt: 10, ResolveByAt: 20, BallotMode: nex.BallotApproval,
+		MinParticipationCount: 2, MinParticipationWeight: 2, MinApprovalCount: 2, MinApprovalWeight: 2,
+		Veto: nex.VetoPolicy{Mode: nex.VetoDisabled}, TieBreak: nex.TieBreakDeadlock, RequireIndependentResolver: true,
 	}
-	res := nex.AccordCommand{RequestID: "res-1", AccordID: acID, Head: ac.View().Head, Actor: pubs[0].ID(), GrantID: "resolver", Scope: scope, Action: "resolve", Height: 11, Resolve: &nex.ResolvePayload{ReasonHash: nex.Hash("decided")}}
-	must[string](t)(ac.Apply(res, nex.Sign(ids[0], nex.AccordCommandDomain, res), 11))
-	return ac.Bundle(), acID, ac.View().Head
+	ac := must[*nex.PublicAccordV3](t)(nex.NewPublicAccordV3(spec))
+	for i := range 2 {
+		bal := must[nex.PublicAccordV3Ballot](t)(nex.SignPublicAccordV3Ballot(
+			ids[i+1], spec, ac.ProposalStateDigest(), 1,
+			map[string]nex.BallotPosition{"opt_a": nex.BallotApprove}, nex.Hash("good"), int64(i+2),
+		))
+		check(t, ac.CastBallot(bal) == nil, "cast ballot %d", i+1)
+	}
+	out := must[nex.PublicAccordV3Outcome](t)(ac.Resolve(ids[0], nex.Hash("decided"), 11))
+	return nex.NewV3PublicAccordExportBundle(ac.Bundle()), acID, out.Head
 }
 
 func TestRun_FlagsAndExitCodes(t *testing.T) {

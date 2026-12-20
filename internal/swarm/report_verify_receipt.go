@@ -92,8 +92,8 @@ func (m *Manager) BuildBroker() *buildbroker.Broker {
 }
 
 // ReportVerifyReceipt is the content-addressed JSON evidence record attached to
-// WorkReport.Manifest (slot="verify_receipt") so cross-family witnesses share
-// one verified zero-LLM-token BuildBroker execution receipt.
+// TaskTerminalBindingV3.Manifest (slot="verify_receipt") so cross-family
+// witnesses share one verified zero-LLM-token BuildBroker execution receipt.
 type ReportVerifyReceipt struct {
 	SchemaVersion      string                       `json:"schema_version"`
 	TaskName           string                       `json:"task_name"`
@@ -316,7 +316,7 @@ func buildAutoVerifyArgv(pkgs []string, vetOnly bool) []string {
 // maybeAutoVerifyOnReport executes one bounded zero-LLM-token BuildBroker run
 // for the Go packages owned by the reported task (strictly outside ls.mu),
 // verifies the Ed25519 signature, and stores the signed ReportVerifyReceipt in
-// arts for binding into WorkReport.Manifest.
+// arts for binding into TaskTerminalBindingV3.Manifest.
 func (m *Manager) maybeAutoVerifyOnReport(
 	arts *ArtifactStore,
 	swarmID, taskName string,

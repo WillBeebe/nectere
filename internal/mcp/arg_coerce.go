@@ -121,6 +121,9 @@ func expandDottedArgPaths(args map[string]any, note func(string)) {
 	for _, fullKey := range dotted {
 		val := args[fullKey]
 		parts := strings.Split(fullKey, ".")
+		if isSignedStrictWireArgKey(camelOrPascalToSnake(strings.TrimSpace(parts[0]))) {
+			continue
+		}
 		// Only expand when every segment is non-empty and at least one segment is
 		// a non-negative integer index or the first segment is a known container.
 		valid := true
@@ -306,6 +309,9 @@ func preCoerceArrayContainers(name string, args map[string]any, keys []string, n
 		props, _ = schema["properties"].(map[string]any)
 	}
 	for _, k := range keys {
+		if isSignedStrictWireArgKey(k) {
+			continue
+		}
 		raw, exists := args[k]
 		if !exists || raw == nil {
 			continue
@@ -632,6 +638,9 @@ func coerceValueTracked(toolName, key string, val any, schema map[string]any, pa
 	if val == nil || schema == nil {
 		return val, true, false
 	}
+	if path == "."+key && isSignedStrictWireArgKey(key) {
+		return val, true, false
+	}
 	if oneOf, ok := schema["oneOf"].([]any); ok && len(oneOf) > 0 {
 		return coerceOneOfTracked(toolName, key, val, oneOf, path, note, issues)
 	}
@@ -660,6 +669,11 @@ func coerceOneOfTracked(toolName, key string, val any, variants []any, path stri
 		preferObj = true
 	case string:
 		if strings.HasPrefix(strings.TrimSpace(x), "{") {
+			preferObj = true
+		}
+	default:
+		rv := reflect.ValueOf(x)
+		if rv.IsValid() && (rv.Kind() == reflect.Struct || (rv.Kind() == reflect.Pointer && !rv.IsNil() && rv.Elem().Kind() == reflect.Struct)) {
 			preferObj = true
 		}
 	}
@@ -1247,7 +1261,7 @@ func coerceObjectTracked(toolName, key string, val any, schema map[string]any, p
 		}
 	default:
 		rv := reflect.ValueOf(val)
-		if rv.IsValid() && rv.Kind() == reflect.Struct {
+		if rv.IsValid() && (rv.Kind() == reflect.Struct || (rv.Kind() == reflect.Pointer && !rv.IsNil() && rv.Elem().Kind() == reflect.Struct)) {
 			return val, true, false
 		}
 		if rv.IsValid() && rv.Kind() == reflect.Map && rv.Type().Key().Kind() == reflect.String {

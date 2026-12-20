@@ -168,7 +168,7 @@ func execute(in io.Reader, port int, transport http.RoundTripper) (*run, error) 
 	if err != nil {
 		return nil, errors.New("cannot finalize task")
 	}
-	var proof nex.TaskHandoff
+	var proof nex.TaskHandoffV3
 	if json.Unmarshal(fin.HandoffJSON, &proof) != nil || proof.Task.Nonce != "answer" || proof.Task.Purpose != t.Goal ||
 		proof.Task.AcceptanceHash != nex.Hash(t.acceptance()) || fin.Outcome != nex.TaskAccepted || fin.Slot != "output" {
 		return nil, errors.New("incorrect task binding")

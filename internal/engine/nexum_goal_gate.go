@@ -23,7 +23,7 @@ Run this stage as an interactive **Nectere Nexum Swarm** using the `+"`nectere_n
    - Quota-aware routing & cost-optimal ladder (`+"`flash-lite -> flash -> pro -> pro-max`"+`, pacing primary call-metered buckets first with a `+"`~2%%`"+` residual lead margin via `+"`DefaultNextLeadMarginPct = 2.0`"+` / `+"`NECTERE_NEXT_LEAD_MARGIN_PCT`"+`, `+"`DefaultSecondaryScoreFloorPct = 2.0`"+`, `+"`4%%`"+` soft floor via `+"`DefaultSoftQuotaFloorPct = 4.0`"+` / `+"`NECTERE_SOFT_QUOTA_FLOOR_PCT`"+` (`+"`2%%`"+` hard freeze), TTR-aware expiring-bucket drain at `+"`<=6h`"+` TTR & `+"`>=1.5x`"+` burn pace, and expiring `+"`pro-next`"+` protection at `+"`<=3h`"+` TTR across the full 20h TTR horizon): `+"`trivial`"+` -> `+"`flash-lite`"+` (auto-promoting to next-gen Flash Lite when exposed; spills to `+"`flash`"+` at `+"`<= 5%%`"+`), `+"`standard`"+` / untagged -> `+"`flash`"+` (Op A spillover: `+"`pro`"+`), `+"`complex`"+` -> `+"`pro`"+` (narrow <6) or `+"`flash`"+` (wide >=6, annealing down to `+"`flash`"+`), reserving WTU-metered tiers for explicit pins or soft-offload (`+"`<= 10%%`"+` via `+"`DefaultWTUSoftOffloadPct = 10.0`"+` / `+"`NECTERE_WTU_SOFT_OFFLOAD_PCT`"+` or `+"`>= 80k`"+` ctx -> `+"`flash`"+` / `+"`pro`"+`; Op B intra-bucket throttle `+"`<= 35%%`"+` via `+"`DefaultWTUOpBFloorPct = 35.0`"+` / `+"`NECTERE_WTU_OP_B_FLOOR_PCT`"+` and 3P verifier floor `+"`<= 15%%`"+` via `+"`NECTERE_3P_VERIFIER_FLOOR_PCT`"+`), `+"`critical`"+` -> `+"`pro-max`"+` (offloading to `+"`pro`"+` / `+"`flash`"+` when primary quota `+"`<= 3%%`"+` via `+"`DefaultCriticalOrchestratorOffloadPct = 3.0`"+` / `+"`NECTERE_CRITICAL_OFFLOAD_PCT`"+`). Under `+"`annealing_mode: \"balanced\"`"+` and `+"`auto_depth_decay: true`"+`, workers anneal top-down at safe dispatch/claim boundaries (without interrupting mid-turn) while `+"`auto_escalate: true`"+` symmetrically re-heats annealed workers or promotes failing workers up the ladder up to `+"`pro-max`"+`.
    - Output budget: instruct workers to keep `+"`nex_work_report`"+` concise (`+"`<=200 lines`"+`, evidence-cited) and pass `+"`park: true`"+`. Instruct verifiers to use `+"`nex_artifact_read(task_names=[...])`"+` and `+"`nex_witness_review(reviews=[...], park=true)`"+`.
 4. Park cleanly with `+"`nex_wait(wake_mode=\"events\")`"+`; under `+"`auto_settle: true`"+` the engine settles unanimous approvals, dispatches downstream tasks, and handles `+"`gen+1`"+` escalations automatically without coordinator turns, waking you when all tasks are terminal or if a task exceeds `+"`max_auto_rework`"+`.
-5. Use `+"`nex_accord_open`"+` (`+"`public`"+` or `+"`sealed_paillier`"+`) for multi-agent consensus when needed, and close the swarm cleanly via `+"`nex_worker_manage(action=\"finish\", status=\"completed\", kill_members=true)`"+` before returning your final structured output.
+5. Use `+"`nex_accord_open`"+` (`+"`public`"+`, `+"`two_phase_sealed`"+`, or `+"`threshold_paillier`"+`) for multi-agent consensus when needed, and close the swarm cleanly via `+"`nex_worker_manage(action=\"finish\", status=\"completed\", kill_members=true)`"+` before returning your final structured output.
 </nectere_nexum_swarm_mode>`, pipelineName, node.ID, pipelineName+" / "+nonEmpty(node.Name, node.ID), goal)
 }
 
@@ -233,12 +233,12 @@ func (m *Manager) verifyNexumSwarmGoalGate(swarmID string, node schema.NodeSpec,
 	}
 	for name := range snap.Tasks {
 		if !verifiedTasks[name] {
-			return false, "", fmt.Sprintf("task %q missing verified TaskHandoff proof", name)
+			return false, "", fmt.Sprintf("task %q missing verified TaskHandoffV3 proof", name)
 		}
 	}
 	for gid := range snap.Accords {
 		if !verifiedAccords[gid] {
-			return false, "", fmt.Sprintf("accord %q missing verified AccordBundle proof", gid)
+			return false, "", fmt.Sprintf("accord %q missing verified V3AccordExportBundle proof", gid)
 		}
 	}
 

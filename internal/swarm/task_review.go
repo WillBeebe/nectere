@@ -333,6 +333,12 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 			coordPubCopy = cp
 		}
 	}
+	var deciderPubCopy nex.Public
+	if hasSubleaseOrDelegationLineage(ls.aggregate.Metadata(), rec.Lease != nil && rec.Lease.ParentLease != nil) {
+		if dp, dOK, dErr := ls.vault.PublicKey(subleaseDeciderVaultKey); dErr == nil && dOK {
+			deciderPubCopy = dp
+		}
+	}
 	witPubByName := make(map[string]nex.Public, len(reqWitsCopy)+1)
 	witPubByName[caller] = witPub
 	for _, wn := range reqWitsCopy {
@@ -405,6 +411,7 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 			workerPubID:     assigneePubID,
 			workerFamily:    workerFamily,
 			coordPub:        coordPubCopy,
+			deciderPub:      deciderPubCopy,
 			witPubByName:    witPubByName,
 			reqWitnesses:    reqWitsCopy,
 			taskName:        taskName,
@@ -808,13 +815,15 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 						_, pcEval := m.IsExperimentEnabledFast("flash_precheck_witness", precheckUnitKey)
 						var bid string
 						var bucketPct, hrsToReset float64
+						wakeFam := "anthropic"
 						if dm := ls.aggregate.Member(poppedEnt.witnessNames[0]); dm != nil {
 							bid = m.memberBucketID(dm)
 							bucketPct, hrsToReset = m.bucketTelemetrySnapshot(bid, now)
+							wakeFam = nonEmpty(witnessModelFamily(dm), "anthropic")
 						}
 						m.RecordRoutingDecisionTelemetry(precheckSwarmID, taskName, poppedEnt.witnessNames[0], RoleVerifier, rec.CostTier, "", CascadeDecision{
 							BucketID:        bid,
-							Family:          "anthropic",
+							Family:          wakeFam,
 							Operator:        "flash_precheck_wake",
 							TelemetryReason: "flash_precheck_wake",
 							BucketPct:       bucketPct,

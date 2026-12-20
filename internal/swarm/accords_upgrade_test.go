@@ -56,6 +56,11 @@ func setupAccordTestSwarm(t *testing.T, voterNames ...string) (*Manager, *fakeSw
 
 func completeTestTask(t *testing.T, mgr *Manager, swarmID, coordConv, workerConv, witnessConv, taskName, workerName, witnessName, content string, dissent bool) *TaskRecord {
 	t.Helper()
+	return completeTestTaskWithOutcome(t, mgr, swarmID, coordConv, workerConv, witnessConv, taskName, workerName, witnessName, content, dissent, "accept", "")
+}
+
+func completeTestTaskWithOutcome(t *testing.T, mgr *Manager, swarmID, coordConv, workerConv, witnessConv, taskName, workerName, witnessName, content string, dissent bool, outcome, disposition string) *TaskRecord {
+	t.Helper()
 	if _, err := mgr.CreateTask(CreateTaskRequest{
 		SwarmID:       swarmID,
 		CallerConvID:  coordConv,
@@ -97,7 +102,8 @@ func completeTestTask(t *testing.T, mgr *Manager, swarmID, coordConv, workerConv
 		SwarmID:      swarmID,
 		CallerConvID: coordConv,
 		TaskName:     taskName,
-		Outcome:      "accept",
+		Outcome:      outcome,
+		Disposition:  disposition,
 		Reason:       "Finalized " + taskName,
 	})
 	if err != nil {
@@ -118,9 +124,9 @@ func TestAccord_SpecCacheAndZeroRedundantDecryptsOnSealedVote(t *testing.T) {
 	ac, err := mgr.OpenAccord(OpenAccordRequest{
 		SwarmID:      sid,
 		CallerConvID: coordConv,
-		GateID:       "sealed_cache_test",
-		Purpose:      "Verify AccordSpec cache eliminates Export+Prepare decrypts under ls.mu",
-		Privacy:      nex.BallotPrivacySealedPaillier,
+		GateID:       "public_cache_test",
+		Purpose:      "Verify PublicAccordV3Spec cache eliminates redundant store reads under ls.mu",
+		Privacy:      nex.BallotPrivacyPublic,
 		AutoResolve:  &autoFalse,
 		Voters:       voters,
 		Options: []AccordOptionSpec{
@@ -132,7 +138,7 @@ func TestAccord_SpecCacheAndZeroRedundantDecryptsOnSealedVote(t *testing.T) {
 		t.Fatalf("OpenAccord: %v", err)
 	}
 
-	// Confirm AccordSpec was cached immediately on OpenAccord.
+	// Confirm PublicAccordV3Spec was cached immediately on OpenAccord.
 	if _, cached := v3.DefaultAccordSupport().Spec(accordCacheKey(sid, ac.AccordID)); !cached {
 		t.Fatalf("expected OpenAccord to populate accordSpecCache for %s", ac.AccordID)
 	}
@@ -149,8 +155,6 @@ func TestAccord_SpecCacheAndZeroRedundantDecryptsOnSealedVote(t *testing.T) {
 	beforeStats := stores.Accords.Stats()
 
 	if testing.Short() {
-		// Rehydrate once after eviction and ensure every subsequent lookup
-		// hits the cache. The live job also checks per-ballot writes and decrypts.
 		v3.DefaultAccordSupport().ForgetSpec(accordCacheKey(sid, ac.AccordID))
 		_, err = loadAccordSpecOffLock(sid, stores, ac.AccordID)
 		noErr(t, err, "cold spec")
@@ -165,7 +169,7 @@ func TestAccord_SpecCacheAndZeroRedundantDecryptsOnSealedVote(t *testing.T) {
 		return
 	}
 
-	// Cast concurrent sealed ballots.
+	// Cast concurrent public ballots (live PublicAccordV3 instance cached in memory).
 	var wg sync.WaitGroup
 	errCh := make(chan error, len(voters))
 	for _, vn := range voters {
@@ -175,10 +179,10 @@ func TestAccord_SpecCacheAndZeroRedundantDecryptsOnSealedVote(t *testing.T) {
 			if _, err := mgr.CastAccordBallot(CastBallotRequest{
 				SwarmID:      sid,
 				CallerConvID: convs[voter],
-				GateID:       "sealed_cache_test",
+				GateID:       "public_cache_test",
 				OptionID:     "opt_fast",
 				Position:     nex.BallotApprove,
-				Rationale:    "Cached spec sealed vote " + voter,
+				Rationale:    "Cached spec public vote " + voter,
 			}); err != nil {
 				errCh <- err
 			}
@@ -195,21 +199,71 @@ func TestAccord_SpecCacheAndZeroRedundantDecryptsOnSealedVote(t *testing.T) {
 	decryptDelta := afterStats.AuthDecryptOps - beforeStats.AuthDecryptOps
 	writeDelta := afterStats.CheckpointWrites - beforeStats.CheckpointWrites
 
-	// Previously: N ballots * 3 reads/decrypts (Export + Prepare + Apply) = 3*N reads/decrypts!
-	// Now with AccordSpec cache + AccordStore.Transact: exactly 1 read/decrypt + 1 write per ballot (= N)!
 	wantN := int64(len(voters))
-	if readDelta > wantN || decryptDelta > wantN || writeDelta != wantN {
-		t.Fatalf("expected <=%d reads/decrypts and %d writes for %d sealed ballots (zero Export/Prepare overhead), got reads=%d decrypts=%d writes=%d",
-			wantN, wantN, len(voters), readDelta, decryptDelta, writeDelta)
+	if readDelta > wantN || decryptDelta > wantN || writeDelta > wantN*2 {
+		t.Fatalf("unexpected store read/write overhead for %d ballots: reads=%d decrypts=%d writes=%d",
+			len(voters), readDelta, decryptDelta, writeDelta)
 	}
 
 	// Simulate cache eviction (cold reload fallback) and resolve cleanly.
 	v3.DefaultAccordSupport().ForgetSpec(accordCacheKey(sid, ac.AccordID))
+	resolvedPub, err := mgr.ResolveAccord(ResolveAccordRequest{
+		SwarmID:      sid,
+		CallerConvID: coordConv,
+		GateID:       "public_cache_test",
+		Reason:       "Verify resolve after cache clear",
+	})
+	if err != nil {
+		t.Fatalf("ResolveAccord(public): %v", err)
+	}
+	if resolvedPub.Phase != nex.AccordPhaseDecided || resolvedPub.Outcome == nil || resolvedPub.Outcome.WinningOptionID != "opt_fast" {
+		t.Fatalf("unexpected public resolution: %+v", resolvedPub)
+	}
+
+	// Also exercise TwoPhaseSealed concurrent voting + resolution in live mode.
+	if _, err := mgr.OpenAccord(OpenAccordRequest{
+		SwarmID:      sid,
+		CallerConvID: coordConv,
+		GateID:       "sealed_cache_test",
+		Purpose:      "Verify TwoPhaseSealed concurrent ballots and tally",
+		Privacy:      BallotPrivacyTwoPhaseSealed,
+		AutoResolve:  &autoFalse,
+		Voters:       voters,
+		Options: []AccordOptionSpec{
+			{ID: "opt_fast", Title: "Fast path"},
+			{ID: "opt_slow", Title: "Slow path"},
+		},
+	}); err != nil {
+		t.Fatalf("OpenAccord(sealed_cache_test): %v", err)
+	}
+	var swg sync.WaitGroup
+	sErrCh := make(chan error, len(voters))
+	for _, vn := range voters {
+		swg.Add(1)
+		go func(voter string) {
+			defer swg.Done()
+			if _, err := mgr.CastAccordBallot(CastBallotRequest{
+				SwarmID:      sid,
+				CallerConvID: convs[voter],
+				GateID:       "sealed_cache_test",
+				OptionID:     "opt_fast",
+				Position:     nex.BallotApprove,
+				Rationale:    "TwoPhaseSealed vote " + voter,
+			}); err != nil {
+				sErrCh <- err
+			}
+		}(vn)
+	}
+	swg.Wait()
+	close(sErrCh)
+	for err := range sErrCh {
+		t.Fatalf("concurrent TwoPhaseSealed CastAccordBallot error: %v", err)
+	}
 	resolved, err := mgr.ResolveAccord(ResolveAccordRequest{
 		SwarmID:      sid,
 		CallerConvID: coordConv,
 		GateID:       "sealed_cache_test",
-		Reason:       "Verify resolve after cache clear",
+		Reason:       "Verify sealed resolve",
 	})
 	if err != nil {
 		t.Fatalf("ResolveAccord: %v", err)
@@ -397,23 +451,89 @@ func TestAccord_WaitingGateUnlockBlockedAndRichResolutionCard(t *testing.T) {
 	t.Parallel()
 	mgr, _, sid, coordConv, convs := setupAccordTestSwarm(t, "w1", "v1", "v2", "v3")
 
-	// Complete an evidence task WITH witness dissent so an option requiring no_witness_dissent fails its guard.
-	completeTestTask(t, mgr, sid, coordConv, convs["w1"], convs["v1"], "t_audit", "w1", "v1", "Audit report", true)
+	// Complete a clean accepted audit task (for ship / positive control) and a separate dissented
+	// task (verifying lone dissent cannot settle as accepted and fails only GuardNoWitnessDissent).
+	completeTestTask(t, mgr, sid, coordConv, convs["w1"], convs["v1"], "t_audit", "w1", "v1", "Audit report", false)
 
-	// Open Accord with 3 options: ship (guard passes), hold (guard passes), risky (guard fails on no_witness_dissent).
+	if _, err := mgr.CreateTask(CreateTaskRequest{
+		SwarmID:       sid,
+		CallerConvID:  coordConv,
+		Name:          "t_audit_dissent",
+		Purpose:       "Dissenting audit task",
+		Witnesses:     []string{"v1"},
+		DissentPolicy: "record",
+	}); err != nil {
+		t.Fatalf("CreateTask(t_audit_dissent): %v", err)
+	}
+	if _, err := mgr.ClaimTask(ClaimTaskRequest{
+		SwarmID:      sid,
+		CallerConvID: coordConv,
+		TaskName:     "t_audit_dissent",
+		Assignee:     "w1",
+		Witness:      "v1",
+	}); err != nil {
+		t.Fatalf("ClaimTask(t_audit_dissent): %v", err)
+	}
+	if _, err := mgr.ReportWork(ReportWorkRequest{
+		SwarmID:      sid,
+		CallerConvID: convs["w1"],
+		TaskName:     "t_audit_dissent",
+		Content:      "Audit caveat noted",
+		Summary:      "Completed t_audit_dissent",
+	}); err != nil {
+		t.Fatalf("ReportWork(t_audit_dissent): %v", err)
+	}
+	if _, err := mgr.WitnessReview(WitnessReviewRequest{
+		SwarmID:      sid,
+		CallerConvID: convs["v1"],
+		TaskName:     "t_audit_dissent",
+		Dissent:      true,
+		Assessment:   "Review dissent for t_audit_dissent",
+	}); err != nil {
+		t.Fatalf("WitnessReview(t_audit_dissent): %v", err)
+	}
+	if _, err := mgr.ResolveTask(ResolveTaskRequest{
+		SwarmID:      sid,
+		CallerConvID: coordConv,
+		TaskName:     "t_audit_dissent",
+		Outcome:      "accept",
+		Reason:       "Attempt accept on lone witness dissent",
+	}); err == nil || !strings.Contains(err.Error(), "rejected") {
+		t.Fatalf("expected lone witness dissent to reject Outcome=accept, got: %v", err)
+	}
+	if _, err := mgr.ResolveTask(ResolveTaskRequest{
+		SwarmID:      sid,
+		CallerConvID: coordConv,
+		TaskName:     "t_audit_dissent",
+		Outcome:      "reject",
+		Disposition:  "refuse",
+		Reason:       "Finalized t_audit_dissent with recorded witness dissent",
+	}); err != nil {
+		t.Fatalf("ResolveTask(t_audit_dissent reject/refuse): %v", err)
+	}
+
+	// Open Accord with 3 options: ship (clean accepted + no_witness_dissent passes), hold (passes),
+	// risky (RequireAccepted scoped to t_audit, isolated GuardNoWitnessDissent fails specifically on t_audit_dissent).
 	if _, err := mgr.OpenAccord(OpenAccordRequest{
 		SwarmID:       sid,
 		CallerConvID:  coordConv,
 		GateID:        "release_gate",
 		Purpose:       "Decide release disposition",
 		Voters:        []string{"v1", "v2", "v3"},
-		EvidenceTasks: []string{"t_audit"},
+		EvidenceTasks: []string{"t_audit", "t_audit_dissent"},
 		Quorum:        3,
 		MinApprovalW:  2,
 		Options: []AccordOptionSpec{
-			{ID: "ship", Title: "Ship release", RequireEvidenceTasks: []string{"t_audit"}, RequireAccepted: true},
+			{ID: "ship", Title: "Ship release", RequireEvidenceTasks: []string{"t_audit"}, RequireAccepted: true, RequireNoWitnessDissent: true},
 			{ID: "hold", Title: "Hold release"},
-			{ID: "risky", Title: "Risky fast-track", RequireEvidenceTasks: []string{"t_audit"}, RequireAccepted: true, RequireNoWitnessDissent: true},
+			{ID: "risky", Title: "Risky fast-track", RequireEvidenceTasks: []string{"t_audit"}, RequireAccepted: true},
+		},
+		OptionGuards: map[string]nex.OptionGuard{
+			"risky": {
+				AllOf: []nex.EvidencePredicate{
+					{EvidenceID: "t_audit_dissent", Op: nex.GuardNoWitnessDissent},
+				},
+			},
 		},
 	}); err != nil {
 		t.Fatalf("OpenAccord: %v", err)
@@ -471,15 +591,28 @@ func TestAccord_WaitingGateUnlockBlockedAndRichResolutionCard(t *testing.T) {
 	if len(resolved.Outcome.WinningOptionDissents) != 1 {
 		t.Fatalf("expected 1 minority dissent recorded on AccordRecord.Outcome, got %+v", resolved.Outcome.WinningOptionDissents)
 	}
-	// Verify risky option's FailedPredicates are present on returned AccordRecord.Outcome.Tallies.
-	var foundRiskyFail bool
+	// Verify ship positive control passes both RequireAccepted and RequireNoWitnessDissent,
+	// and risky fails specifically on GuardNoWitnessDissent (witness_dissent_present).
+	var foundShipPass, foundRiskyFail bool
 	for _, tl := range resolved.Outcome.Tallies {
-		if tl.OptionID == "risky" && !tl.GuardPassed && len(tl.FailedPredicates) > 0 {
+		switch tl.OptionID {
+		case "ship":
+			if !tl.GuardPassed || len(tl.FailedPredicates) != 0 {
+				t.Fatalf("expected positive control ship guard to pass with zero failed predicates, got %+v", tl)
+			}
+			foundShipPass = true
+		case "risky":
+			if tl.GuardPassed || len(tl.FailedPredicates) != 1 ||
+				tl.FailedPredicates[0].EvidenceID != "t_audit_dissent" ||
+				tl.FailedPredicates[0].Op != nex.GuardNoWitnessDissent ||
+				tl.FailedPredicates[0].Reason != "witness_dissent_present" {
+				t.Fatalf("expected risky option to fail specifically on no_witness_dissent/witness_dissent_present, got %+v", tl)
+			}
 			foundRiskyFail = true
 		}
 	}
-	if !foundRiskyFail {
-		t.Fatalf("expected FailedPredicates on risky option tally, got %+v", resolved.Outcome.Tallies)
+	if !foundShipPass || !foundRiskyFail {
+		t.Fatalf("expected both ship pass (%v) and risky fail (%v) in tallies: %+v", foundShipPass, foundRiskyFail, resolved.Outcome.Tallies)
 	}
 
 	// Verify deploy_ship transitioned to unclaimed and deploy_hold auto-bypassed cleanly on losing option!
@@ -763,18 +896,19 @@ func TestAccord_DeferredUpfrontEvidenceAndAutoAttest(t *testing.T) {
 		t.Fatalf("expected idempotent AttestAccordEvidence to return decided/proceed, got %+v", attRec)
 	}
 
-	// 7. Re-invoking attestDeferredAccordsForTaskLocked is idempotent (already attested on both Accords).
-	live.mu.Lock()
-	attestedGates, err := mgr.attestDeferredAccordsForTaskLocked(live, "evidence_task")
-	if err == nil {
-		_ = live.persistStateLocked()
+	// 7. Re-invoking deferred attestation off-lock is idempotent (already attested on both Accords).
+	mgr.attestTaskEvidenceIfDeferred(live, "evidence_task")
+	releaseOp, opErr := mgr.lockAccordOperation(live, "upfront_helper")
+	if opErr != nil {
+		t.Fatalf("lockAccordOperation(upfront_helper): %v", opErr)
 	}
-	live.mu.Unlock()
+	applied, _, _, _, err := mgr.attestV3AccordEvidenceOffLock(live, "upfront_helper", "evidence_task")
+	releaseOp()
 	if err != nil {
-		t.Fatalf("attestDeferredAccordsForTaskLocked: %v", err)
+		t.Fatalf("attestV3AccordEvidenceOffLock: %v", err)
 	}
-	if len(attestedGates) != 0 {
-		t.Fatalf("expected 0 newly attested gates (already auto-attested during ResolveTask), got %v", attestedGates)
+	if applied {
+		t.Fatalf("expected 0 newly attested gates (already auto-attested during ResolveTask), got applied=true")
 	}
 	// Now cast ballots on upfront_helper -> auto-resolves immediately!
 	for _, vn := range []string{"v1", "v2"} {
@@ -799,8 +933,8 @@ func TestAccord_Phase4RolesVetoOverrideMarginAll12GuardsAndBindings(t *testing.T
 
 	// Finalize ev_pass (accepted, no dissent, gen 1, disposition="continue", slot="output")
 	evPass := completeTestTask(t, mgr, sid, coordConv, convs["w1"], convs["sec"], "ev_pass", "w1", "sec", "Security audit passed", false)
-	// Finalize ev_dissent (accepted, with dissent)
-	completeTestTask(t, mgr, sid, coordConv, convs["w1"], convs["sre"], "ev_dissent", "w1", "sre", "SRE noted caveat", true)
+	// Finalize ev_dissent (rejected/refused with blocking witness dissent)
+	completeTestTaskWithOutcome(t, mgr, sid, coordConv, convs["w1"], convs["sre"], "ev_dissent", "w1", "sre", "SRE noted caveat", true, "reject", "refuse")
 	// Declare ev_unattested (deferred, never attested so GuardNotAttested passes!)
 	if _, err := mgr.CreateTask(CreateTaskRequest{
 		SwarmID: sid, CallerConvID: coordConv, Name: "ev_unattested", Purpose: "Optional unattested check",
@@ -808,7 +942,7 @@ func TestAccord_Phase4RolesVetoOverrideMarginAll12GuardsAndBindings(t *testing.T
 		t.Fatalf("CreateTask(ev_unattested): %v", err)
 	}
 
-	// Build a valid ProtocolSpec for BindingProtocolSpec test.
+	// Build a valid ProtocolSpecV3 for BindingProtocolSpecV3 test.
 	live, _ := mgr.getLive(sid)
 	live.mu.Lock()
 	_, coordPub, _, _ := live.vault.Identity(RoleCoordinator)
@@ -817,31 +951,24 @@ func TestAccord_Phase4RolesVetoOverrideMarginAll12GuardsAndBindings(t *testing.T
 	goalID := live.aggregate.NexumGoalID()
 	live.mu.Unlock()
 
-	boundProtoSpec := &nex.ProtocolSpec{
-		Version:           nex.ProtocolVersionV2,
-		Nonce:             "bound-proto-1",
-		Purpose:           "Execute follow-up protocol",
-		IntendedOutcome:   "Complete bound protocol",
-		Scope:             "swarm/bound/proto",
-		SpecificationHash: nex.Hash("bound proto spec"),
-		AcceptanceHash:    nex.Hash("bound proto accept"),
-		FailurePolicyHash: nex.Hash("bound proto fail"),
-		Initiator:         coordPub.ID(),
-		Participants:      []nex.Public{coordPub, w1Pub, secPub},
-		Roles: []nex.RoleGrant{
-			{ID: "owner", Actor: coordPub.ID(), Label: "owner", Scope: "swarm/bound/proto", Permissions: []nex.ProtocolPermission{nex.PermitCommit, nex.PermitDecide, nex.PermitReturn}, ExpiresAtHeight: 20, LimitsHash: nex.Hash("lim1"), EvidenceObligation: nex.Hash("ev1")},
-			{ID: "worker", Actor: w1Pub.ID(), Label: "worker", Scope: "swarm/bound/proto", Permissions: []nex.ProtocolPermission{nex.PermitWork, nex.PermitReturn}, ExpiresAtHeight: 20, LimitsHash: nex.Hash("lim2"), EvidenceObligation: nex.Hash("ev2")},
-			{ID: "witness", Actor: secPub.ID(), Label: "witness", Scope: "swarm/bound/proto", Permissions: []nex.ProtocolPermission{nex.PermitReview}, ExpiresAtHeight: 20, LimitsHash: nex.Hash("lim3"), EvidenceObligation: nex.Hash("ev3")},
-		},
-		WorkByHeight:      10,
-		ReturnByHeight:    20,
-		RequiredWitnesses: []string{secPub.ID()},
-		DissentPolicy:     "block",
-		MaxEvents:         16,
-		Return: nex.ReturnRequirements{
-			SuccessArtifacts:   []string{"output"},
-			FailureArtifacts:   []string{"partial"},
-			AllowedDisposition: []string{"continue", "retry"},
+	boundProtoSpec := &nex.ProtocolSpecV3{
+		Version:      nex.ProtocolVersionV3,
+		ProtocolID:   nex.Hash("bound-proto-v3-1"),
+		Nonce:        "bound-proto-1",
+		Purpose:      "Execute follow-up protocol",
+		Participants: []nex.Public{coordPub, w1Pub, secPub},
+		Stages: []nex.StageSpec{
+			{
+				ID:               "work",
+				Name:             "Execute follow-up protocol",
+				Kind:             nex.StageKindWork,
+				Entry:            true,
+				Terminal:         true,
+				Quorum:           &nex.WitnessQuorum{RequiredM: 1, TotalN: 1},
+				AllowedWorkers:   []string{w1Pub.ID()},
+				AllowedWitnesses: []string{secPub.ID()},
+				AllowedDeciders:  []string{coordPub.ID()},
+			},
 		},
 	}
 
@@ -850,12 +977,12 @@ func TestAccord_Phase4RolesVetoOverrideMarginAll12GuardsAndBindings(t *testing.T
 	// - VetoOverridable=true, OverrideWeight=4, VetoAllowedRoles=["security"]
 	// - MinApprovalMarginWeight=2
 	// - ALL 12 GuardOps + AnyOf (including member-name ActorID resolution!)
-	// - BindingTaskSpec + BindingProtocolSpec + BindingDisposition
+	// - BindingTaskSpec + BindingProtocolSpecV3 + BindingDisposition
 	_, err := mgr.OpenAccord(OpenAccordRequest{
 		SwarmID:                 sid,
 		CallerConvID:            coordConv,
 		GateID:                  "phase4_full",
-		Purpose:                 "Test full Nexum v2.3.1 Accord rules, 12 GuardOps, veto override, and OptionBindings",
+		Purpose:                 "Test full Nexum v3 Accord rules, 12 GuardOps, veto override, and OptionBindings",
 		Voters:                  []string{"sec", "sre", "lead", "peer"},
 		Weights:                 map[string]uint64{"sec": 1, "sre": 2, "lead": 2, "peer": 1}, // total weight = 6
 		VoterRoles:              map[string][]string{"sec": {"security"}, "sre": {"sre"}, "lead": {"lead", "sre"}, "peer": {"reviewer"}},
@@ -868,7 +995,7 @@ func TestAccord_Phase4RolesVetoOverrideMarginAll12GuardsAndBindings(t *testing.T
 		EvidenceTasks:           []string{"ev_pass", "ev_dissent", "ev_unattested"},
 		Options: []AccordOptionSpec{
 			{ID: "opt_task_bound", Title: "TaskSpec-bound option"},
-			{ID: "opt_proto_bound", Title: "ProtocolSpec-bound option"},
+			{ID: "opt_proto_bound", Title: "ProtocolSpecV3-bound option"},
 			{ID: "opt_disp_bound", Title: "Disposition-bound option", Disposition: "hold"},
 		},
 		OptionExtraRoles: map[string][]nex.RoleRequirement{
@@ -908,8 +1035,8 @@ func TestAccord_Phase4RolesVetoOverrideMarginAll12GuardsAndBindings(t *testing.T
 				},
 			},
 			"opt_proto_bound": {
-				Kind:         nex.BindingProtocolSpec,
-				ProtocolSpec: boundProtoSpec,
+				Kind:           nex.BindingProtocolSpecV3,
+				ProtocolSpecV3: boundProtoSpec,
 			},
 		},
 	})

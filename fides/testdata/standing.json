@@ -1,7 +1,7 @@
 {
   "schema": "fides.standing/v1",
-  "subject_id": "2dd0506b0cb9a499c93fa92a7a4e69c79ad1b69150801b568b2201dab2be643b",
-  "receipt_set_root": "af2dbb4d08a45d31bd4d549c1ae896d89c7d5138c7616835d542da4ee5ab3a0e",
+  "subject_id": "e07946caa258eb497c5848c88ff38cd68d057896b62b7670b8f6b8fd32e6accc",
+  "receipt_set_root": "cf2729c69926e1c2b808f572df3004223ab85049e894f10a22ab87d66d3a120c",
   "coverage": "selected",
   "accepted": 1,
   "rejected": 0,
@@ -15,13 +15,13 @@
   "appeals_expired": 0,
   "appeals_with_dissent": 0,
   "witness_ids": [
-    "c3fcb6a5a84a4a274c6f68472d71721c48942128248598ae6b87fac89d3aa97b"
+    "f541313698615df3ec53b6d21b666e38164c907d86db9c8f06b979b780761be3"
   ],
   "witness_families": [
     "google"
   ],
   "authority_ids": [
-    "1c1d5463881fddb66dcb26d25cb4004fdf76fa95e3a63506a8ab89f2984104ee"
+    "3ea81876045261bdf18863429e32b5634620835f8d9d953b87f7e6453629f412"
   ],
   "evidence_methods": [
     "12f3c6c9d85294863df47508b4e53c504d212504bc2e2438a836feb18101e404"

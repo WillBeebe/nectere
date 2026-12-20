@@ -1,10 +1,12 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/url"
 	"strconv"
@@ -328,6 +330,69 @@ func (e *Executor) execIssuer() *execauth.Issuer {
 // internal _caller_* fields, normalizes tolerant arg aliases, and runs toolName
 // against swarm.Manager.
 func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[string]any) (res CallResult) {
+	args := make(map[string]any, len(rawArgs))
+	for k, v := range rawArgs {
+		args[k] = v
+	}
+	return e.executeArgs(ctx, toolName, args)
+}
+
+// ExecuteRaw preserves signed strict V3 wire payloads (threshold_partial,
+// threshold_public_bundle, streaming_report, handoff_v3, protocol_v3,
+// accord_bundle, evidence_bundle) as untouched json.RawMessage bytes and decodes
+// non-signed arguments with json.Decoder.UseNumber before validation.
+func (e *Executor) ExecuteRaw(ctx context.Context, toolName string, rawArgs map[string]json.RawMessage) (res CallResult) {
+	args, err := decodeRawMCPArgs(rawArgs)
+	if err != nil {
+		name := NormalizeToolName(toolName)
+		start := time.Now()
+		metricTool := telemetryToolName(name)
+		res = errResult(err)
+		txt := firstTextBlock(res.Content)
+		errClass := telemetry.ClassifyMCPError(errors.New(txt))
+		if !hasRecoveryMetadata(&res) && txt != "" {
+			applyRecoveryErrorMetadata(&res, name, args, errors.New(strings.TrimPrefix(txt, "Error: ")))
+		}
+		telemetry.Default().MCP.ObserveCallClass(metricTool, time.Since(start), errClass)
+		return res
+	}
+	return e.executeArgs(ctx, toolName, args)
+}
+
+func decodeRawMCPArgs(rawArgs map[string]json.RawMessage) (map[string]any, error) {
+	if len(rawArgs) == 0 {
+		return map[string]any{}, nil
+	}
+	out := make(map[string]any, len(rawArgs))
+	for k, rawVal := range rawArgs {
+		trimmed := bytes.TrimSpace(rawVal)
+		canonical := camelOrPascalToSnake(strings.TrimSpace(k))
+		if isSignedStrictWireArgKey(canonical) {
+			if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+				continue
+			}
+			out[k] = json.RawMessage(bytes.Clone(rawVal))
+			continue
+		}
+		if len(trimmed) == 0 {
+			continue
+		}
+		dec := json.NewDecoder(bytes.NewReader(trimmed))
+		dec.UseNumber()
+		var v any
+		if err := dec.Decode(&v); err != nil {
+			return out, fmt.Errorf("invalid JSON for argument %q: %w", k, err)
+		}
+		var extra any
+		if err := dec.Decode(&extra); err != io.EOF {
+			return out, fmt.Errorf("unexpected trailing JSON token for argument %q", k)
+		}
+		out[k] = v
+	}
+	return out, nil
+}
+
+func (e *Executor) executeArgs(ctx context.Context, toolName string, args map[string]any) (res CallResult) {
 	name := NormalizeToolName(toolName)
 	start := time.Now()
 	metricTool := telemetryToolName(name)
@@ -341,15 +406,14 @@ func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[str
 			txt := firstTextBlock(res.Content)
 			errClass = telemetry.ClassifyMCPError(errors.New(txt))
 			if !hasRecoveryMetadata(&res) && txt != "" {
-				applyRecoveryErrorMetadata(&res, name, rawArgs, errors.New(strings.TrimPrefix(txt, "Error: ")))
+				applyRecoveryErrorMetadata(&res, name, args, errors.New(strings.TrimPrefix(txt, "Error: ")))
 			}
 		}
 		telemetry.Default().MCP.ObserveCallClass(metricTool, time.Since(start), errClass)
 	}()
-	args := make(map[string]any, len(rawArgs))
-	for k, v := range rawArgs {
-		args[k] = v
-	}
+	origCallerConv, hasOrigConv := args[CallerConvField]
+	origCallerStep, hasOrigStep := args[CallerStepField]
+	origCallerSig, hasOrigSig := args[CallerSigField]
 
 	// Detect and unconditionally strip NC-2 Style #3 exec token before PreToolUse HMAC checks.
 	_, hasExecTokField := args[activeconv.CallerExecTokenField]
@@ -456,7 +520,16 @@ func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[str
 				return errResult(scopeErr)
 			}
 			if scoped {
-				stamp := map[string]any{CallerConvField: rawArgs[CallerConvField], CallerStepField: rawArgs[CallerStepField], CallerSigField: rawArgs[CallerSigField]}
+				stamp := make(map[string]any, 3)
+				if hasOrigConv {
+					stamp[CallerConvField] = origCallerConv
+				}
+				if hasOrigStep {
+					stamp[CallerStepField] = origCallerStep
+				}
+				if hasOrigSig {
+					stamp[CallerSigField] = origCallerSig
+				}
 				id, ok, err := VerifyAndStripCaller(e.HMACKey, name, stamp)
 				if strings.TrimSpace(e.HMACKey) == "" || err != nil || !ok || id != callerConvID {
 					return errResult(errors.New("remote Fari task requires a verified host hook"))
@@ -613,10 +686,6 @@ func (e *Executor) Execute(ctx context.Context, toolName string, rawArgs map[str
 		if name == "nex_proof_export" || name == "nex_federation_peers" {
 			targetSwarmID := strArg(args, "swarm_id")
 			switch b := data.(type) {
-			case *swarm.ProofExportBundle:
-				if b != nil && strings.TrimSpace(b.SwarmID) != "" {
-					targetSwarmID = b.SwarmID
-				}
 			case *swarm.V3ProofExportBundle:
 				if b != nil && strings.TrimSpace(b.SwarmID) != "" {
 					targetSwarmID = b.SwarmID

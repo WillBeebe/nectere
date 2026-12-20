@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -122,19 +121,18 @@ func evaluateEvidencePredicateFromView(p nex.EvidencePredicate, facts map[string
 	}
 }
 
-// evaluateOptionGuardsFromView computes deterministic OptionGuardStatus slices
-// directly from an already-verified or transactional nex.AccordView without replaying events.
-func evaluateOptionGuardsFromView(view nex.AccordView) []nex.OptionGuardStatus {
-	if len(view.Options) == 0 {
+// evaluateOptionGuardsFromOptionsAndFacts computes deterministic OptionGuardStatus
+// slices directly from options and native V3 VerifiedEvidenceFacts without replaying bundles.
+func evaluateOptionGuardsFromOptionsAndFacts(opts []nex.AccordOption, evidence []nex.VerifiedEvidenceFact) []nex.OptionGuardStatus {
+	if len(opts) == 0 {
 		return nil
 	}
-	facts := make(map[string]nex.VerifiedEvidenceFact, len(view.Evidence))
-	for _, f := range view.Evidence {
+	facts := make(map[string]nex.VerifiedEvidenceFact, len(evidence))
+	for _, f := range evidence {
 		facts[f.EvidenceID] = f
 	}
-	out := make([]nex.OptionGuardStatus, len(view.Options))
-	for idx, ro := range view.Options {
-		opt := ro.Option
+	out := make([]nex.OptionGuardStatus, len(opts))
+	for idx, opt := range opts {
 		status := nex.OptionGuardStatus{
 			OptionID: opt.ID,
 			Passed:   true,
@@ -197,34 +195,71 @@ func evaluateOptionGuardsFromView(view nex.AccordView) []nex.OptionGuardStatus {
 	return out
 }
 
-// EvaluateAccordBundleGuards verifies an exported AccordBundle offline via
-// VerifyAccordBundleCached and evaluates OptionGuards directly from the verified AccordView.
-func EvaluateAccordBundleGuards(bundle nex.AccordBundle, expectedAccordID, expectedHead string) ([]nex.OptionGuardStatus, error) {
+// EvaluateAccordBundleGuards verifies an exported V3AccordExportBundle offline via
+// VerifyV3AccordBundleCached and evaluates OptionGuards across all native V3 modes.
+func EvaluateAccordBundleGuards(bundle nex.V3AccordExportBundle, expectedAccordID, expectedHead string) ([]nex.OptionGuardStatus, error) {
 	if expectedAccordID != "" && !isHex64(expectedAccordID) {
 		return nil, nex.ErrAccordStale
 	}
 	if expectedHead != "" && !isHex64(expectedHead) {
 		return nil, nex.ErrAccordStale
 	}
-	view, err := VerifyAccordBundleCached(DefaultProofCache(), bundle, expectedAccordID, expectedHead)
+	res, err := VerifyV3AccordBundleCached(DefaultProofCache(), bundle, expectedAccordID, expectedHead, nex.TrustedSoDContextV3{})
 	if err != nil {
 		return nil, err
 	}
-	return evaluateOptionGuardsFromView(view), nil
+	return evaluateOptionGuardsFromBundleAndFacts(bundle, res.Evidence), nil
+}
+
+func evaluateOptionGuardsFromBundleAndFacts(bundle nex.V3AccordExportBundle, evidence []nex.VerifiedEvidenceFact) []nex.OptionGuardStatus {
+	var opts []nex.AccordOption
+	switch bundle.WireKind {
+	case nex.WireKindAccordPublicV3:
+		if bundle.Public != nil {
+			if bundle.Public.Freeze != nil && len(bundle.Public.Freeze.Options) > 0 {
+				opts = bundle.Public.Freeze.Options
+			} else {
+				opts = slices.Clone(bundle.Public.Spec.GenesisOptions)
+				for _, p := range bundle.Public.Proposals {
+					opts = append(opts, p.Option)
+				}
+			}
+		}
+	case nex.WireKindAccordTwoPhaseSealedV3:
+		if bundle.TwoPhaseSealed != nil {
+			if bundle.TwoPhaseSealed.Freeze != nil && len(bundle.TwoPhaseSealed.Freeze.Options) > 0 {
+				opts = bundle.TwoPhaseSealed.Freeze.Options
+			} else {
+				opts = slices.Clone(bundle.TwoPhaseSealed.Spec.GenesisOptions)
+				for _, p := range bundle.TwoPhaseSealed.Proposals {
+					opts = append(opts, p.Option)
+				}
+			}
+		}
+	case nex.WireKindAccordThresholdV3:
+		if bundle.Threshold != nil {
+			if bundle.Threshold.Accord.Freeze != nil && len(bundle.Threshold.Accord.Freeze.Options) > 0 {
+				opts = bundle.Threshold.Accord.Freeze.Options
+			} else {
+				opts = slices.Clone(bundle.Threshold.Accord.Spec.GenesisOptions)
+				for _, p := range bundle.Threshold.Accord.Proposals {
+					opts = append(opts, p.Option)
+				}
+			}
+		}
+	}
+	return evaluateOptionGuardsFromOptionsAndFacts(opts, evidence)
 }
 
 func evaluateAccordGuardsFromStore(stores *NexumStores, accordID, expectedHead string) ([]nex.OptionGuardStatus, error) {
 	if stores == nil || stores.Accords == nil || accordID == "" {
 		return nil, errors.New("accord store unavailable")
 	}
-	view, err := stores.Accords.View(accordID)
+	bundle, err := stores.Accords.ExportBundle(accordID)
 	if err != nil {
 		return nil, err
 	}
-	if expectedHead != "" && view.Head != expectedHead {
-		return nil, nex.ErrAccordStale
-	}
-	return evaluateOptionGuardsFromView(view), nil
+	return EvaluateAccordBundleGuards(bundle, accordID, expectedHead)
 }
 
 // EvaluateAccordGuards reads the durable AccordView for gateID and evaluates OptionGuards.
@@ -312,22 +347,30 @@ func (ls *liveSwarm) resolveEvidenceProtocolsLocked(
 			return nil, nil, nil, nil, fmt.Errorf("evidence protocol %q expected_head must be 64-char hex (got %q)", slotID, ep.ExpectedHead)
 		}
 
-		var exported *nex.ProtocolBundle
+		var exported *nex.ProtocolV3EvidenceBundle
 		var terminalHead string
 		if stores != nil && stores.Protocols != nil {
-			if pBundle, expErr := stores.Protocols.Export(protoID); expErr == nil {
+			if pBundle, expErr := stores.Protocols.ExportBundle(protoID); expErr == nil {
 				if expectedAuth == "" {
-					expectedAuth = pBundle.Spec.Initiator
+					expectedAuth = pBundle.Authority.ID()
 				}
-				if len(pBundle.Events) > 0 {
-					lastHead := pBundle.Events[len(pBundle.Events)-1].ReceiptHash
-					if pView, vErr := nex.VerifyProtocolBundle(pBundle, protoID, lastHead); vErr == nil &&
-						(pView.Phase == "complete" || pView.Phase == "incomplete") {
-						if expectedHead == "" || expectedHead == lastHead {
-							pbCopy := pBundle
-							exported = &pbCopy
-							terminalHead = lastHead
-						}
+				lastHead := pBundle.Terminal.TranscriptDigest
+				if idx, idxErr := stores.Protocols.View(protoID); idxErr == nil && idx.TerminalHead != "" {
+					lastHead = idx.TerminalHead
+				}
+				pins := nex.ProtocolV3EvidencePins{
+					ExpectedProtocolID: protoID,
+					ExpectedAuthority:  expectedAuth,
+					ExpectedHead:       expectedHead,
+					SoDContext:         nex.TrustedSoDContextV3{RequireCausalSoD: pBundle.Terminal.RequireCausalSoD},
+				}
+				if pFact, vErr := nex.VerifyProtocolV3EvidenceBundle(pBundle, pins); vErr == nil &&
+					(pFact.ProtocolPhase == "complete" || pFact.ProtocolPhase == "incomplete" || pFact.ProtocolPhase == "terminal") {
+					pbCopy := pBundle
+					exported = &pbCopy
+					terminalHead = pFact.ProtocolHead
+					if terminalHead == "" {
+						terminalHead = lastHead
 					}
 				}
 			}
@@ -347,17 +390,18 @@ func (ls *liveSwarm) resolveEvidenceProtocolsLocked(
 			cleanSpec.ExpectedHead = terminalHead
 			slots = append(slots, nex.EvidenceSlot{
 				ID:                slotID,
-				Kind:              nex.EvidenceProtocolBundle,
+				Kind:              nex.EvidenceProtocolV3,
 				ProtocolID:        protoID,
 				ExpectedAuthority: expectedAuth,
 				ExpectedHead:      terminalHead,
+				RequireCausalSoD:  exported.Terminal.RequireCausalSoD,
 				RequiredAttester:  coordPub.ID(),
 			})
 			immediate = append(immediate, pendingProtocolAttest{slotID: slotID, bundle: *exported})
 		} else {
 			slots = append(slots, nex.EvidenceSlot{
 				ID:                slotID,
-				Kind:              nex.EvidenceProtocolBundle,
+				Kind:              nex.EvidenceProtocolV3,
 				ProtocolID:        protoID,
 				ExpectedAuthority: expectedAuth,
 				ExpectedHead:      expectedHead,
@@ -386,152 +430,9 @@ func (ls *liveSwarm) findEvidenceProtocolSlotLocked(rec *AccordRecord, rawKey st
 	return nil, false
 }
 
-// attestProtocolBundleEvidenceOffLock attests a finalized ProtocolBundle onto an open
-// Accord whose EvidenceProtocolBundle slot was declared upfront, keeping stores.Accords.Transact
-// and quorum AutoResolve off ls.mu. Caller must hold accordOpLock(gateID) and MUST NOT hold ls.mu.
+// attestProtocolBundleEvidenceOffLock attests a finalized native V3 ProtocolV3EvidenceBundle
+// onto an open Accord whose EvidenceProtocolV3 slot was declared upfront, keeping stores off ls.mu.
+// Caller must hold accordOpLock(gateID) and MUST NOT hold ls.mu.
 func (m *Manager) attestProtocolBundleEvidenceOffLock(ls *liveSwarm, gateID, slotKey string) (bool, error) {
-	gID := sanitizeName(gateID)
-	ls.mu.RLock()
-	rec, ok := ls.aggregate.Accords().Lookup(gID)
-	if !ok || rec == nil {
-		ls.mu.RUnlock()
-		return false, fmt.Errorf("accord %q not found", gID)
-	}
-	if rec.Phase != nex.AccordPhaseOpen {
-		phase := rec.Phase
-		ls.mu.RUnlock()
-		return false, fmt.Errorf("accord %q is already %s", rec.GateID, phase)
-	}
-	ep, found := ls.findEvidenceProtocolSlotLocked(rec, slotKey)
-	accordID := rec.AccordID
-	h := rec.Height
-	voteByHeight := rec.VoteByHeight
-	totalSlots := len(rec.EvidenceTasks) + len(rec.EvidenceProtocols)
-	ls.mu.RUnlock()
-
-	if !found {
-		return false, fmt.Errorf("protocol evidence slot %q is not declared on accord %q", slotKey, gID)
-	}
-	stores, _, releaseStores, err := ls.residency.Acquire()
-	if err != nil {
-		return false, fmt.Errorf("acquire swarm stores for protocol attest %q: %w", ep.ID, err)
-	}
-	defer releaseStores()
-
-	pBundle, err := stores.Protocols.Export(ep.ProtocolID)
-	if err != nil {
-		return false, fmt.Errorf("export protocol bundle %s for slot %q: %w", ep.ProtocolID, ep.ID, err)
-	}
-	if len(pBundle.Events) == 0 {
-		return false, fmt.Errorf("protocol %s for slot %q has no events yet", ep.ProtocolID, ep.ID)
-	}
-	pHead := pBundle.Events[len(pBundle.Events)-1].ReceiptHash
-	pView, err := VerifyProtocolBundleCached(DefaultProofCache(), pBundle, ep.ProtocolID, pHead)
-	if err != nil {
-		return false, fmt.Errorf("verify protocol bundle %s for slot %q: %w", ep.ProtocolID, ep.ID, err)
-	}
-	if pView.Phase != "complete" && pView.Phase != "incomplete" {
-		return false, fmt.Errorf("protocol %s for slot %q is not terminal yet (phase=%s)", ep.ProtocolID, ep.ID, pView.Phase)
-	}
-
-	coordID, coordPub, ok, err := ls.vault.Identity(RoleCoordinator)
-	if err != nil || !ok {
-		return false, errors.New("coordinator identity missing")
-	}
-	if h < 1 {
-		h = 1
-	}
-	if h >= voteByHeight {
-		return false, fmt.Errorf("accord %q voting window closed; cannot attest protocol slot %q", gID, ep.ID)
-	}
-
-	accordScope := "swarm/accord/" + gID
-	didApply := false
-	txView, err := stores.Accords.Transact(accordID, h, func(view nex.AccordView) (nex.AccordCommand, []byte, bool, error) {
-		for _, ev := range view.Evidence {
-			if ev.EvidenceID == ep.ID {
-				return nex.AccordCommand{}, nil, false, nil
-			}
-		}
-		cmd := newAccordCommand(accordID, view.Head, coordPub.ID(), "coordinator", accordScope, "attest", sanitizeName("attest-proto-"+ep.ID), h)
-		pbCopy := pBundle
-		cmd.Attest = &nex.AttestPayload{EvidenceID: ep.ID, Protocol: &pbCopy}
-		sig, sErr := nex.SignAccordCommand(coordID, cmd)
-		if sErr != nil {
-			return nex.AccordCommand{}, nil, false, sErr
-		}
-		didApply = true
-		return cmd, sig, true, nil
-	})
-	if err != nil {
-		return false, fmt.Errorf("nexum Accord attest protocol %q on %q: %w", ep.ID, gID, err)
-	}
-	if !didApply {
-		return false, nil
-	}
-
-	guards := evaluateOptionGuardsFromView(txView)
-
-	ls.mu.Lock()
-	cur := ls.aggregate.Accords().Record(gID)
-	if cur == nil {
-		ls.mu.Unlock()
-		return true, fmt.Errorf("accord %q disappeared during protocol attest", gID)
-	}
-	now := time.Now().UTC()
-	cur.Head = txView.Head
-	if cur.Height < h+1 {
-		cur.Height = h + 1
-	}
-	cur.UpdatedAt = now
-	cur.GuardStatuses = guards
-	ls.aggregate.Accords().RecordEvidence(gID, cur.Head, cur.Height, cur.GuardStatuses, now)
-	ls.aggregate.Touch(now)
-
-	_, _ = m.appendBoardLocked(ls, BoardEntry{
-		Kind:         BoardKindCommitment,
-		Action:       "accord_evidence_attested",
-		Author:       RoleCoordinator,
-		TaskName:     ep.TaskName,
-		AccordGateID: cur.GateID,
-		Text:         fmt.Sprintf("Attested verified EvidenceProtocolBundle %q (protocol=%.12s, phase=%s) onto Accord %q", ep.ID, ep.ProtocolID, pView.Phase, cur.GateID),
-		ReceiptHash:  txView.Head,
-		Head:         txView.Head,
-		Meta: map[string]string{
-			"evidence_id": ep.ID,
-			"kind":        string(nex.EvidenceProtocolBundle),
-			"protocol_id": shortStr(ep.ProtocolID, 16),
-			"phase":       pView.Phase,
-			"attested":    fmt.Sprintf("%d/%d", len(txView.Evidence), totalSlots),
-		},
-	})
-	ls.dirtySet.MarkAccord(cur.GateID)
-	ls.dirtySet.MarkMeta()
-	_ = ls.flushDirtyLocked()
-
-	shouldAutoResolve := false
-	if cur.AutoResolve && cur.Phase == nex.AccordPhaseOpen {
-		votedActors := make(map[string]bool, len(cur.Ballots))
-		for _, b := range cur.Ballots {
-			votedActors[b.Voter] = true
-		}
-		if len(votedActors) >= len(cur.Voters) {
-			shouldAutoResolve = true
-		}
-	}
-	ls.mu.Unlock()
-
-	if shouldAutoResolve {
-		spec, specErr := loadAccordSpecFromStores(stores, accordID)
-		allEvidenceReady := len(txView.Evidence) >= totalSlots
-		if specErr == nil {
-			allEvidenceReady = !hasPendingDeferredEvidence(spec, txView)
-		}
-		if allEvidenceReady {
-			if err := m.resolveAccordOffLock(ls, gID, "automatic resolution once all ballots and deferred evidence were attested"); err != nil {
-				return true, err
-			}
-		}
-	}
-	return true, nil
+	return m.attestV3AccordEvidenceSlotOffLock(ls, gateID, slotKey)
 }

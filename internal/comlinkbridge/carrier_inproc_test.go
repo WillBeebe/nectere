@@ -126,7 +126,8 @@ func TestConnectInProcessValidation(t *testing.T) {
 	}
 }
 
-func TestInProcCarrierLocalLifecycleContactsProfileAndAgreement(t *testing.T) {
+func newInProcTestFixture(t *testing.T) (circuit.Identity, func(label, selfNum, peerNum string) (Config, string), string, string) {
+	t.Helper()
 	sockDir, err := os.MkdirTemp("/tmp", "nx-ip-")
 	if err != nil {
 		t.Fatal(err)
@@ -195,6 +196,24 @@ func TestInProcCarrierLocalLifecycleContactsProfileAndAgreement(t *testing.T) {
 			MaxCalls:            4,
 		}, profPath
 	}
+	return mother, prep, numA, numB
+}
+
+func waitInProcEvent(t *testing.T, c Carrier, want string) Event {
+	t.Helper()
+	for {
+		ev, ok := c.NextEvent(t.Context())
+		if !ok {
+			t.Fatalf("NextEvent closed waiting for %q", want)
+		}
+		if ev.Type == want {
+			return ev
+		}
+	}
+}
+
+func TestInProcCarrierLocalLifecycleContactsProfileAndAgreement(t *testing.T) {
+	_, prep, numA, numB := newInProcTestFixture(t)
 
 	cfgA, profA := prep("a", numA, numB)
 	cfgB, _ := prep("b", numB, numA)
@@ -282,15 +301,7 @@ func TestInProcCarrierLocalLifecycleContactsProfileAndAgreement(t *testing.T) {
 		t.Fatalf("Dial: %v", err)
 	}
 	waitEvent := func(c Carrier, want string) Event {
-		for {
-			ev, ok := c.NextEvent(ctx)
-			if !ok {
-				t.Fatalf("NextEvent closed waiting for %q", want)
-			}
-			if ev.Type == want {
-				return ev
-			}
-		}
+		return waitInProcEvent(t, c, want)
 	}
 	ringEv := waitEvent(cB, "ring")
 	if ringEv.Call != callID || ringEv.From != numA {
@@ -312,24 +323,21 @@ func TestInProcCarrierLocalLifecycleContactsProfileAndAgreement(t *testing.T) {
 	}
 
 	// DirectAgreementCarrier OpenAgreementTerms + "agreement" event + ViewAgreementOnCall.
-	now := uint64(time.Now().Unix())
 	dA := cA.(DirectAgreementCarrier)
 	dB := cB.(DirectAgreementCarrier)
 	terms := &session.Terms{
-		Version:           nex.ProtocolVersionV2,
+		StageID:           "compute",
+		StageName:         "Compute work",
 		TaskID:            nex.Hash("task-inproc"),
 		Generation:        1,
 		SpecificationHash: nex.Hash("spec"),
 		AcceptanceHash:    nex.Hash("acc"),
 		FailurePolicyHash: nex.Hash("fail"),
-		LimitsHash:        nex.Hash("lim"),
-		WorkByHeight:      now + 60,
-		ReturnByHeight:    now + 360,
-		DissentPolicy:     "record",
+		MinAverageScore:   0.75,
 		SuccessArtifacts:  []string{"out"},
 		FailureArtifacts:  []string{"failure"},
 	}
-	protoID, err := dA.OpenAgreementTerms(ctx, callID, "p", "o", "s", "nonce-inproc-1", terms)
+	protoID, err := dA.OpenAgreementTerms(ctx, callID, "p", "nonce-inproc-1", terms)
 	if err != nil || len(protoID) != 64 {
 		t.Fatalf("OpenAgreementTerms: id=%q err=%v", protoID, err)
 	}
@@ -344,12 +352,35 @@ func TestInProcCarrierLocalLifecycleContactsProfileAndAgreement(t *testing.T) {
 	if _, err := cB.AgreementView(ctx, protoID); err != nil {
 		t.Fatalf("AgreementView: %v", err)
 	}
+	// Also verify DirectAgreementCarrier.OpenSpecV3.
+	pubA, err := dA.(interface {
+		HandsetPublic(context.Context) (nex.Public, error)
+	}).HandsetPublic(ctx)
+	if err != nil {
+		t.Fatalf("HandsetPublic A: %v", err)
+	}
+	pubB, err := dB.(interface {
+		HandsetPublic(context.Context) (nex.Public, error)
+	}).HandsetPublic(ctx)
+	if err != nil {
+		t.Fatalf("HandsetPublic B: %v", err)
+	}
+	spec3, err := session.TwoPartyWithTerms(pubA, pubB, "p3", "nonce-inproc-3", terms)
+	if err != nil {
+		t.Fatalf("TwoPartyWithTerms: %v", err)
+	}
+	specID3, err := dA.OpenSpecV3(ctx, callID, spec3)
+	if err != nil || specID3 != spec3.ProtocolID {
+		t.Fatalf("OpenSpecV3: id=%q want=%q err=%v", specID3, spec3.ProtocolID, err)
+	}
+	waitEvent(cB, "agreement")
+	if got3, _, _, err := dB.ViewAgreementOnCall(ctx, specID3, callID); err != nil || got3.ProtocolID != specID3 {
+		t.Fatalf("ViewAgreementOnCall OpenSpecV3: got=%q err=%v", got3.ProtocolID, err)
+	}
 	// Also verify the generic Carrier.AgreementOpen / AgreementViewOnCall JSON surface.
 	openRaw, err := cA.AgreementOpen(ctx, map[string]any{
 		"call":    callID,
 		"purpose": "p2",
-		"outcome": "o2",
-		"scope":   "s2",
 		"nonce":   "nonce-inproc-2",
 		"terms":   terms,
 	})
@@ -386,4 +417,162 @@ func TestInProcCarrierLocalLifecycleContactsProfileAndAgreement(t *testing.T) {
 	if _, _, err := reA.Register(ctx, 4); err != nil {
 		t.Fatalf("re-register after Close failed (lease leaked?): %v", err)
 	}
+}
+
+func TestInProcCarrierOpenSpecV3VersionZeroAndPeerBinding(t *testing.T) {
+	_, prep, numA, numB := newInProcTestFixture(t)
+	cfgA, _ := prep("a", numA, numB)
+	cfgB, _ := prep("b", numB, numA)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	cA, err := Connect(ctx, cfgA, ClientOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cA.Close()
+	cB, err := Connect(ctx, cfgB, ClientOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cB.Close()
+
+	if _, _, err := cA.Register(ctx, 4); err != nil {
+		t.Fatalf("Register A: %v", err)
+	}
+	if _, _, err := cB.Register(ctx, 4); err != nil {
+		t.Fatalf("Register B: %v", err)
+	}
+	callID, err := cA.Dial(ctx, numB)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	ringEv := waitInProcEvent(t, cB, "ring")
+	if ringEv.Call != callID {
+		t.Fatalf("unexpected ring: %+v", ringEv)
+	}
+	if err := cB.Answer(ctx, callID); err != nil {
+		t.Fatalf("Answer: %v", err)
+	}
+	waitInProcEvent(t, cA, "answer")
+
+	dA := cA.(DirectAgreementCarrier)
+	dB := cB.(DirectAgreementCarrier)
+	pubA, err := dA.(interface {
+		HandsetPublic(context.Context) (nex.Public, error)
+	}).HandsetPublic(ctx)
+	if err != nil {
+		t.Fatalf("HandsetPublic A: %v", err)
+	}
+	pubB, err := dB.(interface {
+		HandsetPublic(context.Context) (nex.Public, error)
+	}).HandsetPublic(ctx)
+	if err != nil {
+		t.Fatalf("HandsetPublic B: %v", err)
+	}
+	terms := &session.Terms{
+		StageID:           "compute",
+		StageName:         "Compute work",
+		TaskID:            nex.Hash("task-inproc-v0"),
+		Generation:        1,
+		SpecificationHash: nex.Hash("spec-v0"),
+		AcceptanceHash:    nex.Hash("acc-v0"),
+		FailurePolicyHash: nex.Hash("fail-v0"),
+		MinAverageScore:   0.75,
+		SuccessArtifacts:  []string{"out"},
+		FailureArtifacts:  []string{"failure"},
+	}
+
+	t.Run("version_zero_opener_pre_finalization_view", func(t *testing.T) {
+		spec0, err := session.TwoPartyWithTerms(pubA, pubB, "p3-v0", "nonce-inproc-v0", terms)
+		if err != nil {
+			t.Fatalf("TwoPartyWithTerms: %v", err)
+		}
+		spec0.Version = 0
+		gotID, err := dA.OpenSpecV3(ctx, callID, spec0)
+		if err != nil || gotID != spec0.ProtocolID {
+			t.Fatalf("OpenSpecV3(Version=0): id=%q want=%q err=%v", gotID, spec0.ProtocolID, err)
+		}
+		waitInProcEvent(t, cB, "agreement")
+
+		gotSpecA, selfA, peerA, err := dA.ViewAgreementOnCall(ctx, gotID, callID)
+		if err != nil {
+			t.Fatalf("opener ViewAgreementOnCall failed: %v", err)
+		}
+		if gotSpecA.Version != nex.ProtocolVersionV3 || gotSpecA.ProtocolID != gotID || selfA != pubA.ID() || peerA != pubB.ID() {
+			t.Fatalf("opener ViewAgreementOnCall = (version=%d, id=%q, self=%q, peer=%q)", gotSpecA.Version, gotSpecA.ProtocolID, selfA, peerA)
+		}
+
+		rawView, err := cA.AgreementViewOnCall(ctx, gotID, callID)
+		if err != nil {
+			t.Fatalf("opener AgreementViewOnCall failed: %v", err)
+		}
+		var viewResp struct {
+			Spec   nex.ProtocolSpecV3 `json:"spec"`
+			SelfID string             `json:"self_id"`
+			PeerID string             `json:"peer_id"`
+		}
+		if err := json.Unmarshal(rawView, &viewResp); err != nil {
+			t.Fatalf("unmarshal AgreementViewOnCall: %v", err)
+		}
+		if viewResp.Spec.Version != nex.ProtocolVersionV3 || viewResp.Spec.ProtocolID != gotID || viewResp.SelfID != pubA.ID() || viewResp.PeerID != pubB.ID() {
+			t.Fatalf("opener AgreementViewOnCall decoded = %+v", viewResp)
+		}
+
+		if gotSpecB, _, _, err := dB.ViewAgreementOnCall(ctx, gotID, callID); err != nil || gotSpecB.Version != nex.ProtocolVersionV3 || gotSpecB.ProtocolID != gotID {
+			t.Fatalf("responder ViewAgreementOnCall: spec=(version=%d, id=%q) err=%v", gotSpecB.Version, gotSpecB.ProtocolID, err)
+		}
+	})
+
+	t.Run("reject_omitted_call_peer_without_mutating_session_or_nonce", func(t *testing.T) {
+		otherID, err := circuit.NewIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		pubC, err := otherID.Public()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		badSpec, err := session.TwoPartyWithTerms(pubA, pubC, "p3-wrong-peer", "nonce-wrong-peer", terms)
+		if err != nil {
+			t.Fatalf("TwoPartyWithTerms badSpec: %v", err)
+		}
+		if gotID, err := dA.OpenSpecV3(ctx, callID, badSpec); err == nil {
+			t.Fatalf("expected OpenSpecV3 error when accepted peer is omitted, got id=%q", gotID)
+		}
+		if _, err := cA.AgreementView(ctx, badSpec.ProtocolID); err == nil {
+			t.Fatal("expected rejected OpenSpecV3 not to mutate session store")
+		}
+		if _, _, _, err := dA.ViewAgreementOnCall(ctx, badSpec.ProtocolID, callID); err == nil {
+			t.Fatal("expected rejected OpenSpecV3 not to populate spec cache")
+		}
+
+		// Reusing the exact same nonce for the real call peer must succeed if no nonce/session mutation occurred.
+		goodSpec, err := session.TwoPartyWithTerms(pubA, pubB, "p3-right-peer", "nonce-wrong-peer", terms)
+		if err != nil {
+			t.Fatalf("TwoPartyWithTerms goodSpec: %v", err)
+		}
+		goodID, err := dA.OpenSpecV3(ctx, callID, goodSpec)
+		if err != nil || goodID != goodSpec.ProtocolID {
+			t.Fatalf("OpenSpecV3 with reused nonce after rejection failed: id=%q want=%q err=%v", goodID, goodSpec.ProtocolID, err)
+		}
+		waitInProcEvent(t, cB, "agreement")
+		if gotSpecA, _, _, err := dA.ViewAgreementOnCall(ctx, goodID, callID); err != nil || gotSpecA.ProtocolID != goodID {
+			t.Fatalf("opener ViewAgreementOnCall after clean open: got=%q err=%v", gotSpecA.ProtocolID, err)
+		}
+
+		// Also verify omitting self from spec.Participants fails before session mutation.
+		badSelfSpec, err := session.TwoPartyWithTerms(pubB, pubC, "p3-wrong-self", "nonce-wrong-self", terms)
+		if err != nil {
+			t.Fatalf("TwoPartyWithTerms badSelfSpec: %v", err)
+		}
+		if gotID, err := dA.OpenSpecV3(ctx, callID, badSelfSpec); err == nil {
+			t.Fatalf("expected OpenSpecV3 error when self is omitted, got id=%q", gotID)
+		}
+		if _, err := cA.AgreementView(ctx, badSelfSpec.ProtocolID); err == nil {
+			t.Fatal("expected rejected self-omitted OpenSpecV3 not to mutate session store")
+		}
+	})
 }

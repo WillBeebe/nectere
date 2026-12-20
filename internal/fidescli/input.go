@@ -54,14 +54,14 @@ func strictObject(data []byte, dst any) error {
 	return nil
 }
 
-type handoffs []nex.TaskHandoff
+type handoffs []nex.TaskHandoffV3
 
 // A Nexum handoff, nex_proof_export's structured content and dag-ctl swarm
 // verify --raw carry the same signed object in different wrappers. Never
 // import pins, verification flags or child swarms from the wrapper.
 func (hs *handoffs) parse(data []byte) error {
 	var src struct {
-		Task     json.RawMessage
+		Task     json.RawMessage `json:"task"`
 		Handoffs []struct {
 			Handoff json.RawMessage `json:"handoff"`
 		} `json:"task_handoffs"`
@@ -74,7 +74,7 @@ func (hs *handoffs) parse(data []byte) error {
 		return errors.New("invalid proof export")
 	}
 	if src.Task != nil {
-		var h nex.TaskHandoff
+		var h nex.TaskHandoffV3
 		if err := strictObject(data, &h); err != nil {
 			return err
 		}
@@ -82,17 +82,17 @@ func (hs *handoffs) parse(data []byte) error {
 		return nil
 	}
 	for _, item := range src.Handoffs {
-		var h nex.TaskHandoff
+		var h nex.TaskHandoffV3
 		if err := strictObject(item.Handoff, &h); err != nil {
 			return err
 		}
 		*hs = append(*hs, h)
 	}
 	for _, item := range src.Items {
-		if item.Kind != "task_handoff" {
+		if item.Kind != "task_handoff" && item.Kind != "task_handoff_v3" {
 			continue
 		}
-		var h nex.TaskHandoff
+		var h nex.TaskHandoffV3
 		if err := decode([]byte(item.Export), &h); err != nil {
 			return errors.New("invalid or missing handoff export_json; use swarm verify --raw")
 		}

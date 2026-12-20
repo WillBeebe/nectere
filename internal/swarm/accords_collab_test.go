@@ -18,15 +18,14 @@ func TestSealedAccordRationaleSaltedShuffledAndPostCommit(t *testing.T) {
 	// Complete one evidence task for veto testing.
 	completeTestTask(t, mgr, sid, coordConv, convs["w1"], convs["v1"], "t_ev_sealed", "w1", "v1", "Evidence report", false)
 
-	// 1. Open 3-voter sealed_paillier Accord (RevealRationaleAuthors=false by default, AutoResolve=false so we inspect pre-resolve state).
+	// 1. Open 3-voter two_phase_sealed Accord (RevealRationaleAuthors=false by default, AutoResolve=false so we inspect pre-resolve state).
 	autoResFalse := false
 	ac1, err := mgr.OpenAccord(OpenAccordRequest{
 		SwarmID:       sid,
 		CallerConvID:  coordConv,
 		GateID:        "g_sealed_anon",
 		Purpose:       "Choose architecture privately",
-		Privacy:       nex.BallotPrivacySealedPaillier,
-		AllowVeto:     true,
+		Privacy:       BallotPrivacyTwoPhaseSealed,
 		AutoResolve:   &autoResFalse,
 		Voters:        []string{"v1", "v2", "v3"},
 		EvidenceTasks: []string{"t_ev_sealed"},
@@ -39,21 +38,21 @@ func TestSealedAccordRationaleSaltedShuffledAndPostCommit(t *testing.T) {
 		t.Fatalf("OpenAccord(g_sealed_anon): %v", err)
 	}
 
-	// Verify failed/aborted Transact NEVER strands a plaintext rationale in KeyVault!
-	// Attempt a ballot with an invalid option ID -> Nexum/Encrypt fails before commit, vault remains empty.
+	// Verify failed/aborted ballot NEVER strands a plaintext rationale in KeyVault!
+	// Attempt a ballot with an invalid option ID -> encrypt/validate fails before commit, vault remains empty.
 	if _, err := mgr.CastAccordBallot(CastBallotRequest{
 		SwarmID: sid, CallerConvID: convs["v1"], GateID: "g_sealed_anon",
 		OptionID: "nonexistent_opt", Rationale: "MUST-NOT-BE-VAULTED-ON-FAIL",
 	}); err == nil {
 		t.Fatalf("expected invalid option ballot to fail")
 	}
-	// Also trigger a failure INSIDE AccordStore.Transact (e.g., veto referencing an unattested/unknown evidence ID)!
+	// Also trigger a failure via rejected veto on two_phase_sealed (requires dissent instead of blocking veto)!
 	if _, err := mgr.CastAccordBallot(CastBallotRequest{
 		SwarmID: sid, CallerConvID: convs["v1"], GateID: "g_sealed_anon",
-		OptionID: "opt_a", VetoOptionID: "opt_b", VetoEvidenceIDs: []string{"no_such_evidence"},
-		VetoReason: "bad evidence veto", Rationale: "MUST-NOT-STRAND-ON-TRANSACT-ABORT",
+		OptionID: "opt_a", VetoOptionID: "opt_b", VetoEvidenceIDs: []string{"t_ev_sealed"},
+		VetoReason: "unsupported veto on sealed", Rationale: "MUST-NOT-STRAND-ON-VETO-REJECT",
 	}); err == nil {
-		t.Fatalf("expected Transact abort on invalid veto evidence ID")
+		t.Fatalf("expected blocked veto on two_phase_sealed to fail without stranding rationale")
 	}
 	ls, err := mgr.getLive(sid)
 	if err != nil {
@@ -68,7 +67,7 @@ func TestSealedAccordRationaleSaltedShuffledAndPostCommit(t *testing.T) {
 		return
 	}
 
-	// Cast 3 valid sealed ballots, including a combined ballot+veto by v2 testing separate VetoReason!
+	// Cast 3 valid sealed ballots, including a dissent by v2 ensuring sealed board cards NEVER leak rationale!
 	r1 := "v1 secret rationale: opt_a avoids lock contention"
 	r2 := "v2 secret rationale: opt_b has quadratic complexity"
 	r3 := "v3 secret rationale: opt_a is cleaner to maintain"
@@ -79,29 +78,23 @@ func TestSealedAccordRationaleSaltedShuffledAndPostCommit(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("CastAccordBallot(v1): %v", err)
 	}
-	acAfterVeto, err := mgr.CastAccordBallot(CastBallotRequest{
+	if _, err := mgr.CastAccordBallot(CastBallotRequest{
 		SwarmID: sid, CallerConvID: convs["v2"], GateID: "g_sealed_anon",
-		OptionID:        "opt_a",
-		VetoOptionID:    "opt_b",
-		VetoEvidenceIDs: []string{"t_ev_sealed"},
-		VetoReason:      "PUBLIC-VETO-REASON-ONLY",
-		Rationale:       r2,
+		Choices:   map[string]nex.BallotPosition{"opt_a": nex.BallotApprove, "opt_b": nex.BallotDissent},
+		Rationale: r2,
+	}); err != nil {
+		t.Fatalf("CastAccordBallot(v2): %v", err)
+	}
+	sealedCards, err := mgr.ReadBoardWithOptions(ReadBoardOptions{
+		SwarmID: sid, CallerConvID: coordConv, AccordGateID: "g_sealed_anon", Actions: []string{"accord_ballot_sealed"},
 	})
-	if err != nil {
-		t.Fatalf("CastAccordBallot(v2 + veto): %v", err)
+	if err != nil || len(sealedCards.Entries) != 2 {
+		t.Fatalf("expected 2 accord_ballot_sealed board cards, got len=%d err=%v", len(sealedCards.Entries), err)
 	}
-	// Confirm separate VetoReason: rec.Vetoes & board_entries MUST NOT leak r2!
-	if len(acAfterVeto.Vetoes) != 1 || acAfterVeto.Vetoes[0].Reason != "PUBLIC-VETO-REASON-ONLY" {
-		t.Fatalf("expected isolated VetoReason on rec.Vetoes, got %+v", acAfterVeto.Vetoes)
-	}
-	vetoCards, err := mgr.ReadBoardWithOptions(ReadBoardOptions{
-		SwarmID: sid, CallerConvID: coordConv, AccordGateID: "g_sealed_anon", Actions: []string{"accord_veto"},
-	})
-	if err != nil || len(vetoCards.Entries) != 1 {
-		t.Fatalf("expected 1 accord_veto board card, got len=%d err=%v", len(vetoCards.Entries), err)
-	}
-	if strings.Contains(vetoCards.Entries[0].Text, r2) || !strings.Contains(vetoCards.Entries[0].Text, "PUBLIC-VETO-REASON-ONLY") {
-		t.Fatalf("sealed ballot rationale leaked into accord_veto board card: %q", vetoCards.Entries[0].Text)
+	for _, entry := range sealedCards.Entries {
+		if strings.Contains(entry.Text, r1) || strings.Contains(entry.Text, r2) {
+			t.Fatalf("sealed ballot rationale leaked into board card: %q", entry.Text)
+		}
 	}
 
 	if _, err := mgr.CastAccordBallot(CastBallotRequest{
@@ -111,19 +104,14 @@ func TestSealedAccordRationaleSaltedShuffledAndPostCommit(t *testing.T) {
 		t.Fatalf("CastAccordBallot(v3): %v", err)
 	}
 
-	// Verify 32-byte salted commitments inside RecordedSealedBallot.RationaleHash (no unsalted preimage match!).
-	stores, _, releaseStores, err := ls.residency.Acquire()
-	if err != nil {
-		t.Fatal(err)
-	}
-	preView, err := stores.Accords.View(ac1.AccordID)
-	releaseStores()
+	// Verify 32-byte salted commitments inside TwoPhaseSealedBallot.Ballot.RationaleHash (no unsalted preimage match!).
+	preBundle, err := mgr.V3Accords().ExportBundle(sid, "g_sealed_anon")
 	if err != nil {
 		t.Fatal(err)
 	}
 	vaulted := ls.vault.SealedRationales(ac1.AccordID)
-	if len(vaulted) != 3 || len(preView.SealedBallots) != 3 {
-		t.Fatalf("expected 3 vaulted rationales and 3 sealed ballots, got vaulted=%d ballots=%d", len(vaulted), len(preView.SealedBallots))
+	if len(vaulted) != 3 || len(preBundle.Ballots) != 3 {
+		t.Fatalf("expected 3 vaulted rationales and 3 sealed ballots, got vaulted=%d ballots=%d", len(vaulted), len(preBundle.Ballots))
 	}
 	for voter, vr := range vaulted {
 		if len(vr.Salt) != 64 || !isHex64(vr.Salt) {
@@ -137,13 +125,13 @@ func TestSealedAccordRationaleSaltedShuffledAndPostCommit(t *testing.T) {
 		}
 		vPub, _, _ := ls.vault.PublicKey(voter)
 		matched := false
-		for _, sb := range preView.SealedBallots {
-			if sb.Actor == vPub.ID() && sb.RationaleHash == vr.RationaleHash {
+		for _, sb := range preBundle.Ballots {
+			if sb.VoterID == vPub.ID() && sb.Ballot.RationaleHash == vr.RationaleHash {
 				matched = true
 			}
 		}
 		if !matched {
-			t.Fatalf("vaulted salted hash for %s not committed in RecordedSealedBallot", voter)
+			t.Fatalf("vaulted salted hash for %s not committed in TwoPhaseSealedBallot", voter)
 		}
 	}
 
@@ -195,7 +183,7 @@ func TestSealedAccordRationaleSaltedShuffledAndPostCommit(t *testing.T) {
 	// 2. RevealRationaleAuthors=true includes Author, RationaleHash, and Salt!
 	acReveal, err := mgr.OpenAccord(OpenAccordRequest{
 		SwarmID: sid, CallerConvID: coordConv, GateID: "g_sealed_reveal",
-		Purpose: "Reveal authors", Privacy: nex.BallotPrivacySealedPaillier,
+		Purpose: "Reveal authors", Privacy: BallotPrivacyTwoPhaseSealed,
 		RevealRationaleAuthors: true, Voters: []string{"v1", "v2"},
 		Options: []AccordOptionSpec{{ID: "yes", Title: "Yes"}, {ID: "no", Title: "No"}},
 	})
@@ -221,7 +209,7 @@ func TestSealedAccordRationaleSaltedShuffledAndPostCommit(t *testing.T) {
 	// 3. Tampered vaulted rationale MUST be discarded & flagged via TamperedRationales!
 	acTamper, err := mgr.OpenAccord(OpenAccordRequest{
 		SwarmID: sid, CallerConvID: coordConv, GateID: "g_sealed_tamper",
-		Purpose: "Tamper detection", Privacy: nex.BallotPrivacySealedPaillier,
+		Purpose: "Tamper detection", Privacy: BallotPrivacyTwoPhaseSealed,
 		AutoResolve: &autoResFalse, Voters: []string{"v1", "v2"},
 		Options: []AccordOptionSpec{{ID: "yes", Title: "Yes"}, {ID: "no", Title: "No"}},
 	})
@@ -251,7 +239,7 @@ func TestSealedAccordRationaleSaltedShuffledAndPostCommit(t *testing.T) {
 	// 4. Suppress rationale release when ParticipatingCount < 2 (lone-voter anonymity protection)!
 	if _, err := mgr.OpenAccord(OpenAccordRequest{
 		SwarmID: sid, CallerConvID: coordConv, GateID: "g_sealed_lone",
-		Purpose: "Lone voter suppression", Privacy: nex.BallotPrivacySealedPaillier,
+		Purpose: "Lone voter suppression", Privacy: BallotPrivacyTwoPhaseSealed,
 		AutoResolve: &autoResFalse, Quorum: 1, MinApprovalW: 1,
 		Voters:  []string{"v1", "v2"},
 		Options: []AccordOptionSpec{{ID: "yes", Title: "Yes"}, {ID: "no", Title: "No"}},
@@ -273,7 +261,7 @@ func TestSealedAccordRationaleSaltedShuffledAndPostCommit(t *testing.T) {
 	// 5. Suppress rationale release on terminal EXPIRED Accord (even with >=2 ballots)!
 	if _, err := mgr.OpenAccord(OpenAccordRequest{
 		SwarmID: sid, CallerConvID: coordConv, GateID: "g_sealed_expired",
-		Purpose: "Expired suppression", Privacy: nex.BallotPrivacySealedPaillier,
+		Purpose: "Expired suppression", Privacy: BallotPrivacyTwoPhaseSealed,
 		AutoResolve: &autoResFalse, Voters: []string{"v1", "v2"},
 		Options: []AccordOptionSpec{{ID: "yes", Title: "Yes"}, {ID: "no", Title: "No"}},
 	}); err != nil {
@@ -412,12 +400,19 @@ func TestAccordPromotePublicToSealedPolicyHash(t *testing.T) {
 	}); err == nil {
 		t.Fatalf("expected non-coordinator PromoteAccord rejected")
 	}
-	// AllowVeto + VetoRequireEvidence=true without evidence_tasks when CarryGuards=false MUST be rejected!
+	// AllowVeto on default two_phase_sealed is rejected; on public with VetoRequireEvidence=true and zero evidence_tasks, evidence_tasks validation MUST reject!
+	if _, err := mgr.PromoteAccord(ctx, sid, coordConv, PromoteAccordRequest{
+		SourceGateID: "g_stage1_brainstorm", TargetGateID: "g_stage2_bad_veto_sealed",
+		CarryGuards: false, AllowVeto: true, VetoRequireEvidence: boolPtr(true),
+	}); err == nil || !strings.Contains(err.Error(), "blocking vetoes") {
+		t.Fatalf("expected PromoteAccord allow_veto on default two_phase_sealed rejected, got: %v", err)
+	}
 	if _, err := mgr.PromoteAccord(ctx, sid, coordConv, PromoteAccordRequest{
 		SourceGateID: "g_stage1_brainstorm", TargetGateID: "g_stage2_bad_veto",
+		Privacy:     nex.BallotPrivacyPublic,
 		CarryGuards: false, AllowVeto: true, VetoRequireEvidence: boolPtr(true),
 	}); err == nil || !strings.Contains(err.Error(), "evidence_tasks") {
-		t.Fatalf("expected PromoteAccord allow_veto with veto_require_evidence=true and zero evidence_tasks rejected, got: %v", err)
+		t.Fatalf("expected PromoteAccord public allow_veto with veto_require_evidence=true and zero evidence_tasks rejected, got: %v", err)
 	}
 
 	// Stage 2A: Promote top_k=2 with CarryGuards=false (atomically clears guards/extra roles -> zero ErrAccordSpec)!
@@ -430,43 +425,34 @@ func TestAccordPromotePublicToSealedPolicyHash(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PromoteAccord(CarryGuards=false): %v", err)
 	}
-	if stage2Clean.Privacy != nex.BallotPrivacySealedPaillier || stage2Clean.AllowProposals {
-		t.Fatalf("expected Stage-2 default privacy=sealed_paillier & allow_proposals=false, got privacy=%s allow_proposals=%v",
+	if stage2Clean.Privacy != BallotPrivacyTwoPhaseSealed || stage2Clean.AllowProposals {
+		t.Fatalf("expected Stage-2 default privacy=two_phase_sealed & allow_proposals=false, got privacy=%s allow_proposals=%v",
 			stage2Clean.Privacy, stage2Clean.AllowProposals)
 	}
-	if len(stage2Clean.Options) != 2 || stage2Clean.Options[0].ID != "sqlite_wal" || stage2Clean.Options[1].ID != "duckdb" {
-		t.Fatalf("expected deterministic top_k=2 [sqlite_wal, duckdb], got %+v", stage2Clean.Options)
+	if len(stage2Clean.Options) != 2 || stage2Clean.Options[0].ID != "duckdb" || stage2Clean.Options[1].ID != "sqlite_wal" {
+		t.Fatalf("expected deterministic canonically sorted top_k=2 [duckdb, sqlite_wal], got %+v", stage2Clean.Options)
 	}
 	wantPolicyHash := ComputeAccordPromotionPolicyHash(
-		s1Final.AccordID, s1Final.Head, nex.Hash(*s1Final.Outcome), []string{"sqlite_wal", "duckdb"},
+		s1Final.AccordID, s1Final.Head, s1Final.Outcome.OutcomeHash, []string{"sqlite_wal", "duckdb"},
 	)
 	if stage2Clean.PolicyHash != wantPolicyHash || stage2Clean.PromotedFromGateID != "g_stage1_brainstorm" {
 		t.Fatalf("expected PolicyHash=%s lineage=%s, got PolicyHash=%s from=%s",
 			wantPolicyHash, "g_stage1_brainstorm", stage2Clean.PolicyHash, stage2Clean.PromotedFromGateID)
 	}
 
-	// Export Stage-2A bundle and verify offline: PolicyHash committed in AccordSpec, guards/extra roles cleared!
-	ls, err := mgr.getLive(sid)
+	// Export Stage-2A bundle and verify PolicyHash committed in TwoPhaseSealedAccordSpec, guards/extra roles cleared!
+	s2Bundle, err := mgr.V3Accords().ExportBundle(sid, stage2Clean.GateID)
 	if err != nil {
-		t.Fatal(err)
-	}
-	stores, _, releaseStores, err := ls.residency.Acquire()
-	if err != nil {
-		t.Fatal(err)
-	}
-	s2Bundle, err := stores.Accords.Export(stage2Clean.AccordID)
-	releaseStores()
-	if err != nil {
-		t.Fatalf("Export(stage2Clean): %v", err)
+		t.Fatalf("ExportBundle(stage2Clean): %v", err)
 	}
 	if s2Bundle.Spec.PolicyHash != wantPolicyHash {
-		t.Fatalf("Stage-2 AccordSpec.PolicyHash mismatch: got %s want %s", s2Bundle.Spec.PolicyHash, wantPolicyHash)
+		t.Fatalf("Stage-2 Spec.PolicyHash mismatch: got %s want %s", s2Bundle.Spec.PolicyHash, wantPolicyHash)
 	}
-	if len(s2Bundle.Spec.Evidence) != 0 || len(s2Bundle.Spec.Rules.MandatoryRoles) != 0 {
+	if len(s2Bundle.Spec.Evidence) != 0 || len(s2Bundle.Spec.MandatoryRoles) != 0 {
 		t.Fatalf("expected CarryGuards=false to clear Evidence and MandatoryRoles, got ev=%d roles=%d",
-			len(s2Bundle.Spec.Evidence), len(s2Bundle.Spec.Rules.MandatoryRoles))
+			len(s2Bundle.Spec.Evidence), len(s2Bundle.Spec.MandatoryRoles))
 	}
-	for _, opt := range s2Bundle.Spec.Options {
+	for _, opt := range s2Bundle.Spec.GenesisOptions {
 		if len(opt.Guard.AllOf) != 0 || len(opt.ExtraMandatoryRoles) != 0 || !isHex64(opt.Binding.ParametersHash) {
 			t.Fatalf("expected cleared guard/extra roles and valid Stage-1 metadata digest ParametersHash on option %s, got %+v", opt.ID, opt)
 		}
@@ -508,11 +494,11 @@ func TestAccordPromotePublicToSealedPolicyHash(t *testing.T) {
 	if len(s2Final.ReleasedRationales) != 4 {
 		t.Fatalf("expected 4 anonymized released rationales on Stage-2B, got %+v", s2Final.ReleasedRationales)
 	}
-	// Promoting a sealed_paillier source Accord MUST be rejected!
+	// Promoting a two_phase_sealed source Accord MUST be rejected!
 	if _, err := mgr.PromoteAccord(ctx, sid, coordConv, PromoteAccordRequest{
 		SourceGateID: "g_stage2_guarded", TargetGateID: "g_stage3_fail",
 	}); err == nil {
-		t.Fatalf("expected PromoteAccord to reject sealed_paillier source Accord")
+		t.Fatalf("expected PromoteAccord to reject two_phase_sealed source Accord")
 	}
 
 	// Full offline VerifySwarmProofs across Stage 1 + Stage 2B + GoalPlan + Evidence Tasks MUST pass 100%!

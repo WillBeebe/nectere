@@ -358,10 +358,10 @@ func TestGuidedWitness_BlocksSilentWitnessCountClipping(t *testing.T) {
 }
 
 func TestGuidedWitness_PreservesAndEnforcesStrictFamilyAndQuorum(t *testing.T) {
-	t.Run("StrictCrossFamilyBlocksWithoutHealthyAnthropic", func(t *testing.T) {
+	t.Run("StrictCrossFamilyBlocksWithoutHealthy3P", func(t *testing.T) {
 		t.Setenv(EnvGuidedReview, "1")
 		f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
-			"conv-coord-gw-scf-1", "Guided Strict CrossFamily Missing Anth", "Require healthy non-fallback Anthropic",
+			"conv-coord-gw-scf-1", "Guided Strict CrossFamily Missing 3P", "Require healthy non-fallback 3P (Anthropic/OpenAI)",
 			func(r *InitSwarmRequest) {
 				r.AutoDispatch = boolPtr(false)
 				r.DefaultWitnessStrategy = "cross_family"
@@ -373,14 +373,14 @@ func TestGuidedWitness_PreservesAndEnforcesStrictFamilyAndQuorum(t *testing.T) {
 			r.Model = "gemini-2.5-pro"
 			r.StartParked = true
 		})
-		f.spawn("v-openai", RoleVerifier, "", func(r *SpawnMemberRequest) {
-			r.Model = "gpt-5.3-codex"
+		f.spawn("v-xai", RoleVerifier, "", func(r *SpawnMemberRequest) {
+			r.Model = "grok-4"
 			r.StartParked = true
 		})
-		f.task("t1", "Strict cross-family without Anthropic")
+		f.task("t1", "Strict cross-family without 3P (Anthropic/OpenAI)")
 
 		_, policyErr := selectGuidedForTest(t, f, "t1", w.Name, ClaimTaskRequest{TaskName: "t1"})
-		requireGuidedBlockedErr(t, policyErr, "strict_cross_family_unsatisfied", "Anthropic")
+		requireGuidedBlockedErr(t, policyErr, "strict_cross_family_unsatisfied", "Anthropic/OpenAI")
 
 		_, claimErr := f.mgr.ClaimTask(ClaimTaskRequest{
 			SwarmID:      f.id,

@@ -7,12 +7,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/telemetry"
+	"github.com/WillBeebe/nectere/internal/swarm/commitment/custody"
+	"github.com/WillBeebe/nectere/internal/swarm/commitment/v3"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
-// CastBallotRequest submits a voter's ballot (plaintext or Paillier CDS94 sealed)
-// and/or an optional bounded evidence-cited veto.
+// CastBallotRequest submits a voter's ballot (plaintext V3 public or V3 sealed)
+// and/or an optional bounded evidence-cited veto (on public Accords).
 type CastBallotRequest struct {
 	SwarmID         string                        `json:"swarm_id"`
 	CallerConvID    string                        `json:"caller_conv_id"`
@@ -44,10 +45,9 @@ func accordBallotCommand(caller string, rec *AccordRecord, req CastBallotRequest
 	return cmd
 }
 
-// CastAccordBallot applies a voter's signed vote (and optional veto) atomically via
-// AccordStore.Transact using the cached immutable AccordSpec (zero multi-MB disk
-// Export/Prepare decrypts under ls.mu), keeping sealed Paillier ballot positions
-// opaque until homomorphic resolution.
+// CastAccordBallot applies a voter's signed V3 ballot (and optional bounded veto on
+// public Accords), routing sealed/threshold ballots through TwoPhaseSealedAccord
+// and public ballots through PublicAccordV3, while persisting into AccordV3Store.
 func (m *Manager) CastAccordBallot(req CastBallotRequest) (*AccordRecord, error) {
 	ls, caller, err := m.resolveSwarmAndMember(req.SwarmID, req.CallerConvID)
 	if err != nil {
@@ -69,11 +69,25 @@ func (m *Manager) CastAccordBallot(req CastBallotRequest) (*AccordRecord, error)
 		ls.mu.Unlock()
 		return nil, fmt.Errorf("@%s is not an authorized voter on accord %q", caller, gateID)
 	}
+	if rec.Privacy == nex.BallotPrivacy("sealed_paillier") {
+		ls.mu.Unlock()
+		return nil, fmt.Errorf("%w: sealed_paillier is retired; use two_phase_sealed, threshold_paillier, or public", custody.ErrUnsupportedPrivacyMode)
+	}
 	if IsV3AccordPrivacy(rec.Privacy) {
 		return m.castV3AccordBallotLocked(ls, rec, caller, gateID, req)
 	}
+	if rec.Privacy != nex.BallotPrivacyPublic {
+		priv := rec.Privacy
+		ls.mu.Unlock()
+		return nil, fmt.Errorf("%w: unsupported privacy mode %q", custody.ErrUnsupportedPrivacyMode, priv)
+	}
+	if _, _, gErr := m.verifyAndRecoverCustodyGateLocked(ls, rec); gErr != nil {
+		ls.mu.Unlock()
+		return nil, gErr
+	}
+
 	vVault := ls.memberVaultLocked(caller)
-	vPub, ok, err := vVault.PublicKey(caller)
+	vID, vPub, ok, err := vVault.Identity(caller)
 	if err != nil || !ok {
 		ls.mu.Unlock()
 		return nil, fmt.Errorf("voter @%s identity missing", caller)
@@ -97,38 +111,12 @@ func (m *Manager) CastAccordBallot(req CastBallotRequest) (*AccordRecord, error)
 		return nil, fmt.Errorf("voting window closed for accord %q", gateID)
 	}
 
-	// Load immutable AccordSpec from in-memory sync.Map cache (zero disk decrypts!).
-	spec, err := m.loadAccordSpecLocked(ls, rec.AccordID)
-	if err != nil {
-		ls.mu.Unlock()
-		return nil, fmt.Errorf("load accord spec: %w", err)
-	}
-
-	accordScope := "swarm/accord/" + gateID
-	grantID := "voter-" + sanitizeName(caller)
 	rationale := nonEmpty(req.Rationale, "voter ballot")
-	rationaleSalt := ""
 	rationaleHash := nex.Hash(rationale)
-	var vetoReason string
-	if rec.Privacy == nex.BallotPrivacySealedPaillier {
-		saltHex, saltErr := newSealedRationaleSalt()
-		if saltErr != nil {
-			ls.mu.Unlock()
-			return nil, saltErr
-		}
-		rationaleSalt = saltHex
-		rationaleHash = ComputeSealedRationaleHash(rationaleSalt, rationale)
-		vetoReason = strings.TrimSpace(req.VetoReason)
-		if vetoReason == "" {
-			vetoReason = "sealed accord veto"
-		}
-	} else {
-		vetoReason = nonEmpty(req.VetoReason, rationale)
-	}
+	vetoReason := nonEmpty(req.VetoReason, rationale)
 	vetoReasonHash := nex.Hash(vetoReason)
 	now := time.Now().UTC()
 
-	// Build normalized choices map.
 	explicitChoicesMap := len(req.Choices) > 0
 	choices := make(map[string]nex.BallotPosition)
 	for k, v := range req.Choices {
@@ -144,9 +132,6 @@ func (m *Manager) CastAccordBallot(req CastBallotRequest) (*AccordRecord, error)
 		choices[opt] = pos
 	}
 	vetoOpt := sanitizeName(req.VetoOptionID)
-	if vetoOpt != "" && rec.Privacy == nex.BallotPrivacySealedPaillier {
-		choices[vetoOpt] = nex.BallotDissent
-	}
 	finalizeOnly := false
 	if len(choices) == 0 && vetoOpt == "" {
 		if req.FinalizeBallot != nil && *req.FinalizeBallot &&
@@ -160,7 +145,7 @@ func (m *Manager) CastAccordBallot(req CastBallotRequest) (*AccordRecord, error)
 	}
 
 	voterFinalized := true
-	if rec.Privacy != nex.BallotPrivacySealedPaillier && rec.BallotMode == nex.BallotApproval && len(rec.Options) > 1 {
+	if rec.BallotMode == nex.BallotApproval && len(rec.Options) > 1 {
 		if req.FinalizeBallot != nil {
 			voterFinalized = *req.FinalizeBallot
 		} else {
@@ -168,34 +153,12 @@ func (m *Manager) CastAccordBallot(req CastBallotRequest) (*AccordRecord, error)
 		}
 	}
 
-	// Snapshot Accord metadata and release ls.mu BEFORE CDS94 encryption, AccordStore.Transact,
-	// KeyVault persistence, and any quorum AutoResolve so concurrent voters/workers never stall on ls.mu.
 	accordID := rec.AccordID
-	privacy := rec.Privacy
 	allowVeto := rec.AllowVeto
 	evidenceTasks := slices.Clone(rec.EvidenceTasks)
 	prevPartCount, prevPartWeight := countAccordParticipation(rec)
-	minPartCount := spec.Rules.MinParticipationCount
-	if minPartCount == 0 {
-		minPartCount = uint64(len(rec.Voters))
-	}
-	minPartWeight := spec.Rules.MinParticipationWeight
-	quorumMetBefore := prevPartCount > 0 && prevPartCount >= minPartCount && prevPartWeight >= minPartWeight
 	ls.mu.Unlock()
 
-	var preSealed *nex.SealedBallotPayload
-	var preOpenings map[string][]byte
-	if privacy == nex.BallotPrivacySealedPaillier && len(choices) > 0 {
-		encStart := time.Now()
-		preSealed, preOpenings, err = nex.EncryptSealedBallotWithOpenings(spec, accordID, vPub.ID(), choices, nil, rationaleHash)
-		if err != nil {
-			return nil, fmt.Errorf("encrypt sealed ballot: %w", err)
-		}
-		telemetry.Default().Nexum.ObservePaillierEncrypt(time.Since(encStart))
-	}
-
-	// Acquire per-accord opLock AFTER parallelizable CDS94 encryption so concurrent voters
-	// on the same Accord encrypt simultaneously without serializing on opLock or ls.mu.
 	releaseOperation, operationErr := m.lockAccordOperation(ls, gateID)
 	if operationErr != nil {
 		return nil, operationErr
@@ -204,6 +167,22 @@ func (m *Manager) CastAccordBallot(req CastBallotRequest) (*AccordRecord, error)
 
 	ls.mu.RLock()
 	cur, stillOK := ls.aggregate.Accords().Lookup(gateID)
+	if !stillOK {
+		ls.mu.RUnlock()
+		return nil, fmt.Errorf("accord %q not found", gateID)
+	}
+	if cur.Phase != nex.AccordPhaseOpen {
+		phase := cur.Phase
+		ls.mu.RUnlock()
+		return nil, fmt.Errorf("accord %q is already %s", gateID, phase)
+	}
+	curSnap := cloneAccord(cur)
+	ls.mu.RUnlock()
+	if _, _, gErr := m.verifyAndRecoverCustodyGate(ls, curSnap); gErr != nil {
+		return nil, gErr
+	}
+	ls.mu.RLock()
+	cur, stillOK = ls.aggregate.Accords().Lookup(gateID)
 	if !stillOK {
 		ls.mu.RUnlock()
 		return nil, fmt.Errorf("accord %q not found", gateID)
@@ -223,203 +202,185 @@ func (m *Manager) CastAccordBallot(req CastBallotRequest) (*AccordRecord, error)
 		ls.mu.RUnlock()
 		return nil, fmt.Errorf("voting window closed for accord %q", gateID)
 	}
+	var coordID nex.Identity
+	if cur.AllowProposals {
+		var cOK bool
+		var cErr error
+		coordID, _, cOK, cErr = ls.vault.Identity(RoleCoordinator)
+		if cErr != nil || !cOK {
+			ls.mu.RUnlock()
+			return nil, errors.New("coordinator identity missing")
+		}
+	}
 	delivery, err := ls.coordinateLocked(ls.mu.RLocker(), accordBallotCommand(caller, cur, req), req.CallerConvID, nil)
 	ls.mu.RUnlock()
 	if err != nil {
 		return nil, err
 	}
 
-	// Build atomic AccordStore.Transact steps directly off ls.mu.
-	var steps []nex.AccordStep
+	stores, _, releaseStores, sErr := ls.residency.Acquire()
+	if sErr != nil {
+		return nil, fmt.Errorf("acquire swarm stores for ballot: %w", sErr)
+	}
+	pa, paErr := m.getOrRecoverPublicAccordV3(ls, stores, accordID)
+	if paErr != nil {
+		releaseStores()
+		return nil, fmt.Errorf("load PublicAccordV3 for ballot: %w", paErr)
+	}
+	failRollback := func() {
+		m.deletePublicAccordV3(ls.aggregate.SwarmID(), accordID)
+		releaseStores()
+	}
+	pubBundle := pa.Bundle()
+	pubSpec := pubBundle.Spec
+	propStateDigest := pa.ProposalStateDigest()
+	var autoFreeze *nex.PublicAccordV3Freeze
+	if propStateDigest == "" && pubSpec.AllowProposals {
+		freezeTS := time.Now().Unix()
+		if freezeTS <= 0 {
+			freezeTS = 1
+		}
+		for _, prop := range pubBundle.Proposals {
+			if prop.ProposedAt > freezeTS {
+				freezeTS = prop.ProposedAt
+			}
+		}
+		fz, fErr := pa.FreezeProposals(coordID, freezeTS)
+		if fErr != nil {
+			failRollback()
+			return nil, fmt.Errorf("auto-freeze public v3 accord proposals: %w", fErr)
+		}
+		autoFreeze = &fz
+		pubBundle = pa.Bundle()
+		pubSpec = pubBundle.Spec
+		propStateDigest = pa.ProposalStateDigest()
+	}
+
+	minPartCount := pubSpec.MinParticipationCount
+	if minPartCount == 0 {
+		minPartCount = uint64(len(pubSpec.Voters))
+	}
+	minPartWeight := pubSpec.MinParticipationWeight
+	quorumMetBefore := prevPartCount > 0 && prevPartCount >= minPartCount && prevPartWeight >= minPartWeight
+
 	type appliedKind struct {
-		kind     string // "sealed_vote" | "public_vote" | "veto"
+		kind     string // "public_vote" | "veto"
 		optionID string
 		pos      nex.BallotPosition
 		evIDs    []string
 	}
 	var stepKinds []appliedKind
-	var stepReceipts []string
-	var vetoEvIDs []string
+	var newHead string
 
-	if privacy == nex.BallotPrivacySealedPaillier {
-		if preSealed != nil {
-			sealedCopy := preSealed
-			steps = append(steps, func(view nex.AccordView) (nex.AccordCommand, []byte, bool, error) {
-				cmd := newAccordCommand(accordID, view.Head, vPub.ID(), grantID, accordScope, "vote", sanitizeName("sealed-vote-"+caller), h)
-				cmd.Vote = &nex.VotePayload{Sealed: sealedCopy}
-				sig, err := vVault.SignAccordCommand(caller, cmd)
-				if err != nil {
-					return nex.AccordCommand{}, nil, false, err
+	if !finalizeOnly {
+		revision := uint64(1)
+		mergedChoices := make(map[string]nex.BallotPosition, len(choices))
+		castTS := time.Now().Unix()
+		if castTS <= 0 {
+			castTS = 1
+		}
+		if pubBundle.Freeze != nil && pubBundle.Freeze.FreezeTimestamp > castTS {
+			castTS = pubBundle.Freeze.FreezeTimestamp
+		}
+		for _, prevB := range pubBundle.Ballots {
+			if prevB.CastAt > castTS {
+				castTS = prevB.CastAt
+			}
+			if prevB.VoterID == vPub.ID() {
+				if prevB.Revision >= revision {
+					revision = prevB.Revision + 1
 				}
-				return cmd, sig, true, nil
-			})
-			stepKinds = append(stepKinds, appliedKind{kind: "sealed_vote"})
+				for _, pc := range prevB.Choices {
+					mergedChoices[pc.OptionID] = pc.Position
+				}
+			}
+		}
+		for k, pos := range choices {
+			mergedChoices[k] = pos
+		}
+		for _, optID := range sortedMapKeys(choices) {
+			stepKinds = append(stepKinds, appliedKind{kind: "public_vote", optionID: optID, pos: choices[optID]})
+		}
+		if len(mergedChoices) > 0 {
+			signedBallot, bErr := nex.SignPublicAccordV3Ballot(vID, pubSpec, propStateDigest, revision, mergedChoices, rationaleHash, castTS)
+			if bErr != nil {
+				failRollback()
+				return nil, fmt.Errorf("sign PublicAccordV3 ballot: %w", bErr)
+			}
+			if cErr := pa.CastBallot(signedBallot); cErr != nil {
+				failRollback()
+				return nil, fmt.Errorf("nexum PublicAccordV3 CastBallot: %w", cErr)
+			}
 		}
 		if vetoOpt != "" {
-			if !allowVeto {
+			if !allowVeto || pubSpec.Veto.Mode == nex.VetoDisabled {
+				failRollback()
 				return nil, fmt.Errorf("vetoes are disabled on accord %q", gateID)
 			}
-			var dissentRand []byte
-			var hasOpening bool
-			if preOpenings != nil {
-				dissentRand, hasOpening = preOpenings[vetoOpt]
-			}
-			if !hasOpening {
-				dissentRand, hasOpening = ls.vault.DissentOpening(accordID, caller, vetoOpt)
-			}
-			if !hasOpening {
-				return nil, fmt.Errorf("missing dissent opening to veto %q on sealed accord %q (must dissent on vetoed option)", vetoOpt, gateID)
-			}
-			vetoEvIDs = sanitizeIDs(req.VetoEvidenceIDs)
-			if len(vetoEvIDs) == 0 && len(evidenceTasks) > 0 && spec.Rules.Veto.RequireEvidence {
+			vetoEvIDs := sanitizeIDs(req.VetoEvidenceIDs)
+			if len(vetoEvIDs) == 0 && len(evidenceTasks) > 0 && pubSpec.Veto.RequireEvidence {
 				vetoEvIDs = slices.Clone(evidenceTasks)
 			}
-			evIDsCopy := slices.Clone(vetoEvIDs)
-			randCopy := slices.Clone(dissentRand)
-			hadPrior := len(steps) > 0
-			steps = append(steps, func(view nex.AccordView) (nex.AccordCommand, []byte, bool, error) {
-				if hadPrior {
-					stepReceipts = append(stepReceipts, view.Head)
-				}
-				cmd := newAccordCommand(accordID, view.Head, vPub.ID(), grantID, accordScope, "veto", sanitizeName("veto-"+caller+"-"+vetoOpt), h)
-				cmd.Veto = &nex.VetoPayload{
-					OptionID:          vetoOpt,
-					ReasonHash:        vetoReasonHash,
-					EvidenceIDs:       evIDsCopy,
-					DissentRandomness: randCopy,
-				}
-				sig, err := vVault.SignAccordCommand(caller, cmd)
-				if err != nil {
-					return nex.AccordCommand{}, nil, false, err
-				}
-				return cmd, sig, true, nil
-			})
-			stepKinds = append(stepKinds, appliedKind{kind: "veto", optionID: vetoOpt, evIDs: evIDsCopy})
-		}
-	} else {
-		optIDs := make([]string, 0, len(choices))
-		for optID := range choices {
-			optIDs = append(optIDs, optID)
-		}
-		slices.Sort(optIDs)
-
-		for idx, optID := range optIDs {
-			pos := choices[optID]
-			oID := optID
-			p := pos
-			stepIdx := idx
-			steps = append(steps, func(view nex.AccordView) (nex.AccordCommand, []byte, bool, error) {
-				if stepIdx > 0 {
-					stepReceipts = append(stepReceipts, view.Head)
-				}
-				cmd := newAccordCommand(accordID, view.Head, vPub.ID(), grantID, accordScope, "vote", sanitizeName(fmt.Sprintf("vote-%s-%s", caller, oID)), h)
-				cmd.Vote = &nex.VotePayload{
-					OptionID:      oID,
-					Position:      p,
-					RationaleHash: rationaleHash,
-				}
-				sig, err := vVault.SignAccordCommand(caller, cmd)
-				if err != nil {
-					return nex.AccordCommand{}, nil, false, err
-				}
-				return cmd, sig, true, nil
-			})
-			stepKinds = append(stepKinds, appliedKind{kind: "public_vote", optionID: oID, pos: p})
-		}
-		if vetoOpt != "" {
-			if !allowVeto {
-				return nil, fmt.Errorf("vetoes are disabled on accord %q", gateID)
+			signedVeto, vErr := nex.SignPublicAccordV3Veto(vID, pubSpec, propStateDigest, vetoOpt, vetoReasonHash, vetoEvIDs, castTS)
+			if vErr != nil {
+				failRollback()
+				return nil, fmt.Errorf("sign PublicAccordV3 veto: %w", vErr)
 			}
-			vetoEvIDs = sanitizeIDs(req.VetoEvidenceIDs)
-			if len(vetoEvIDs) == 0 && len(evidenceTasks) > 0 && spec.Rules.Veto.RequireEvidence {
-				vetoEvIDs = slices.Clone(evidenceTasks)
+			if cErr := pa.CastVeto(signedVeto); cErr != nil {
+				failRollback()
+				return nil, fmt.Errorf("nexum PublicAccordV3 CastVeto: %w", cErr)
 			}
-			evIDsCopy := slices.Clone(vetoEvIDs)
-			hadPrior := len(steps) > 0
-			steps = append(steps, func(view nex.AccordView) (nex.AccordCommand, []byte, bool, error) {
-				if hadPrior {
-					stepReceipts = append(stepReceipts, view.Head)
-				}
-				cmd := newAccordCommand(accordID, view.Head, vPub.ID(), grantID, accordScope, "veto", sanitizeName("veto-"+caller+"-"+vetoOpt), h)
-				cmd.Veto = &nex.VetoPayload{
-					OptionID:    vetoOpt,
-					ReasonHash:  vetoReasonHash,
-					EvidenceIDs: evIDsCopy,
-				}
-				sig, err := vVault.SignAccordCommand(caller, cmd)
-				if err != nil {
-					return nex.AccordCommand{}, nil, false, err
-				}
-				return cmd, sig, true, nil
-			})
-			stepKinds = append(stepKinds, appliedKind{kind: "veto", optionID: vetoOpt, evIDs: evIDsCopy})
+			stepKinds = append(stepKinds, appliedKind{kind: "veto", optionID: vetoOpt, evIDs: slices.Clone(vetoEvIDs)})
+		}
+		pubBundle = pa.Bundle()
+		expBundle := nex.NewV3PublicAccordExportBundle(pubBundle)
+		if pErr := persistV3AccordBundleToStore(stores, expBundle, nex.TrustedSoDContextV3{}); pErr != nil {
+			failRollback()
+			return nil, fmt.Errorf("persist PublicAccordV3 ballot: %w", pErr)
 		}
 	}
 
-	var txView nex.AccordView
-	if finalizeOnly {
-		stores, _, releaseStores, sErr := ls.residency.Acquire()
-		if sErr != nil {
-			return nil, fmt.Errorf("acquire swarm stores for finalize ballot: %w", sErr)
-		}
-		txView, err = stores.Accords.View(accordID)
-		releaseStores()
-		if err != nil {
-			return nil, fmt.Errorf("load accord view for finalize ballot: %w", err)
-		}
-	} else {
-		stores, _, releaseStores, sErr := ls.residency.Acquire()
-		if sErr != nil {
-			return nil, fmt.Errorf("acquire swarm stores for ballot: %w", sErr)
-		}
-		txView, err = stores.Accords.Transact(accordID, h, steps...)
-		releaseStores()
-		if err != nil {
-			return nil, fmt.Errorf("nexum apply ballot: %w", err)
-		}
-		stepReceipts = append(stepReceipts, txView.Head)
+	pubView, viewErr := nex.VerifyPublicAccordV3(pubBundle, nex.TrustedSoDContextV3{})
+	releaseStores()
+	if viewErr != nil {
+		return nil, fmt.Errorf("verify PublicAccordV3 after ballot: %w", viewErr)
 	}
+	newHead = nonEmpty(pubView.Head, pubView.SpecDigest)
 
-	// Coalesce DissentOpenings + SealedRationale into 1 atomic KeyVault encryption + fsync strictly OFF ls.mu.
-	if privacy == nex.BallotPrivacySealedPaillier && preSealed != nil {
-		if vErr := ls.vault.PutSealedBallotSecrets(accordID, caller, rationaleSalt, rationaleHash, rationale, preOpenings); vErr != nil {
-			return nil, fmt.Errorf("vault sealed rationale: %w", vErr)
-		}
-	}
-
-	// Acquire ls.mu ONLY for microseconds to record ballot metadata & persist dirty accord.
 	ls.mu.Lock()
 	rec, ok = ls.aggregate.Accords().Lookup(gateID)
 	if !ok {
 		ls.mu.Unlock()
 		return nil, fmt.Errorf("accord %q not found", gateID)
 	}
+	if autoFreeze != nil {
+		rec.Options = v3RecordToAccordOptionSpecs(autoFreeze.Options)
+		rec.GuardStatuses = evaluateOptionGuardsFromBundleAndFacts(nex.NewV3PublicAccordExportBundle(pubBundle), pubView.Evidence)
+		rec.FreezePhase = nex.TwoPhaseSealedVoting
+		rec.FreezeCommitmentDigest = autoFreeze.CommitmentDigest
+		if rec.ProposalPolicy != nil {
+			rec.ProposalPolicy.Closed = true
+			rec.ProposalPolicy.FreezePhase = rec.FreezePhase
+			rec.ProposalPolicy.FreezeCommitmentDigest = rec.FreezeCommitmentDigest
+		} else {
+			rec.ProposalPolicy = &AccordProposalPolicy{
+				Closed:                 true,
+				FreezePhase:            rec.FreezePhase,
+				FreezeCommitmentDigest: rec.FreezeCommitmentDigest,
+			}
+		}
+		v3.DefaultAccordSupport().CloseProposal(accordCacheKey(ls.aggregate.SwarmID(), rec.AccordID))
+		if rec.Height < rec.ProposalByHeight {
+			rec.Height = rec.ProposalByHeight
+		}
+		rec.UpdatedAt = now
+		ls.aggregate.Accords().CloseProposals(rec)
+	}
 
 	vetoApplied := false
-	for i, sk := range stepKinds {
-		rcpt := txView.Head
-		if i < len(stepReceipts) {
-			rcpt = stepReceipts[i]
-		}
+	for _, sk := range stepKinds {
+		rcpt := newHead
 		switch sk.kind {
-		case "sealed_vote":
-			rec.Ballots = append(rec.Ballots, AccordBallotRecord{
-				Voter:       caller,
-				Sealed:      true,
-				Finalized:   true,
-				ReceiptHash: rcpt,
-				Timestamp:   now,
-			})
-			_, _ = m.appendBoardLocked(ls, BoardEntry{
-				Kind:         BoardKindCommitment,
-				Action:       "accord_ballot_sealed",
-				Author:       caller,
-				AccordGateID: gateID,
-				Text:         fmt.Sprintf("@%s cast an encrypted Paillier sealed ballot on Accord %q [CDS94 proof verified; choice hidden until tally]", caller, gateID),
-				ReceiptHash:  rcpt,
-				Head:         rcpt,
-				Meta:         delivery.meta(map[string]string{"sealed": "true"}),
-			})
 		case "public_vote":
 			rec.Ballots = append(rec.Ballots, AccordBallotRecord{
 				Voter:       caller,
@@ -452,12 +413,8 @@ func (m *Manager) CastAccordBallot(req CastBallotRequest) (*AccordRecord, error)
 				Timestamp:   now,
 			})
 			vetoLabel := "blocking VETO"
-			if spec.Rules.Veto.Mode == nex.VetoOverridable {
-				vetoLabel = fmt.Sprintf("overridable VETO (override_weight=%d)", spec.Rules.Veto.OverrideWeight)
-			}
-			suffix := ""
-			if rec.Privacy == nex.BallotPrivacySealedPaillier {
-				suffix = " (non-equivocation opening verified)"
+			if pubSpec.Veto.Mode == nex.VetoOverridable {
+				vetoLabel = fmt.Sprintf("overridable VETO (override_weight=%d)", pubSpec.Veto.OverrideWeight)
 			}
 			_, _ = m.appendBoardLocked(ls, BoardEntry{
 				Kind:         BoardKindCommitment,
@@ -465,7 +422,7 @@ func (m *Manager) CastAccordBallot(req CastBallotRequest) (*AccordRecord, error)
 				Meta:         delivery.meta(nil),
 				Author:       caller,
 				AccordGateID: gateID,
-				Text:         fmt.Sprintf("@%s issued %s on option %q of Accord %q%s: %s", caller, vetoLabel, sk.optionID, gateID, suffix, vetoReason),
+				Text:         fmt.Sprintf("@%s issued %s on option %q of Accord %q: %s", caller, vetoLabel, sk.optionID, gateID, vetoReason),
 				ReceiptHash:  rcpt,
 				Head:         rcpt,
 			})
@@ -498,8 +455,8 @@ func (m *Manager) CastAccordBallot(req CastBallotRequest) (*AccordRecord, error)
 	if !finalizeOnly {
 		rec.Height = h + 1
 	}
-	if txView.Head != "" {
-		rec.Head = txView.Head
+	if newHead != "" {
+		rec.Head = newHead
 	}
 	rec.UpdatedAt = now
 	ls.aggregate.Accords().RecordBallots(rec)
@@ -510,7 +467,7 @@ func (m *Manager) CastAccordBallot(req CastBallotRequest) (*AccordRecord, error)
 	quorumMetAfter := curPartCount > 0 && curPartCount >= minPartCount && curPartWeight >= minPartWeight
 	quorumJustReached := !quorumMetBefore && quorumMetAfter
 	allVoted := curPartCount >= uint64(len(rec.Voters))
-	allEvidenceAttested := !hasPendingDeferredEvidence(spec, txView)
+	allEvidenceAttested := !hasPendingPublicV3Evidence(pubSpec, pubView.Evidence, pubView.Options)
 	shouldAutoResolve := allVoted && rec.AutoResolve && allEvidenceAttested && rec.Phase == nex.AccordPhaseOpen
 
 	cp := cloneAccord(rec)
@@ -521,11 +478,9 @@ func (m *Manager) CastAccordBallot(req CastBallotRequest) (*AccordRecord, error)
 		coordModel = coordMem.ModelEnum
 	}
 	seq := ls.aggregate.BoardSeq()
-	castBlockingVeto := vetoApplied && spec.Rules.Veto.Mode == nex.VetoBlocking
+	castBlockingVeto := vetoApplied && pubSpec.Veto.Mode == nex.VetoBlocking
 	ls.mu.Unlock()
 
-	// Decouple quorum AutoResolve cleanly off ls.mu so concurrent voters on other Accords
-	// and non-Accord task/board operations never wait behind a multi-second Paillier resolve!
 	if shouldAutoResolve {
 		if autoErr := m.resolveAccordOffLock(ls, gateID, "automatic resolution once all voters cast ballots"); autoErr != nil {
 			ls.mu.RLock()
@@ -566,6 +521,15 @@ func (m *Manager) CastAccordBallot(req CastBallotRequest) (*AccordRecord, error)
 	return cp, nil
 }
 
+func sortedMapKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
 func countAccordParticipation(rec *AccordRecord) (count uint64, weight uint64) {
 	if rec == nil {
 		return 0, 0
@@ -589,10 +553,6 @@ func countAccordParticipation(rec *AccordRecord) (count uint64, weight uint64) {
 		}
 		return count, weight
 	}
-	// BallotApproval (>1 options, bb-23a): a voter counts complete only when:
-	// (a) they cast a sealed ballot (full encrypted vector), OR
-	// (b) they finalized their ballot (atomic choices{} map or finalize_ballot=true), OR
-	// (c) their recorded ballots cover all len(rec.Options) canonical options.
 	validOpts := make(map[string]bool, len(rec.Options))
 	for _, o := range rec.Options {
 		validOpts[o.ID] = true
@@ -621,35 +581,4 @@ func countAccordParticipation(rec *AccordRecord) (count uint64, weight uint64) {
 		}
 	}
 	return count, weight
-}
-
-// hasPendingDeferredEvidence reports whether spec declares any EvidenceSlot that
-// has not yet been attested in view AND is not intentionally guarded by GuardNotAttested.
-func hasPendingDeferredEvidence(spec nex.AccordSpec, view nex.AccordView) bool {
-	if len(spec.Evidence) == 0 {
-		return false
-	}
-	attested := make(map[string]bool, len(view.Evidence))
-	for _, ev := range view.Evidence {
-		attested[ev.EvidenceID] = true
-	}
-	allowUnattested := make(map[string]bool)
-	for _, ro := range view.Options {
-		for _, p := range ro.Option.Guard.AllOf {
-			if p.Op == nex.GuardNotAttested {
-				allowUnattested[p.EvidenceID] = true
-			}
-		}
-		for _, p := range ro.Option.Guard.AnyOf {
-			if p.Op == nex.GuardNotAttested {
-				allowUnattested[p.EvidenceID] = true
-			}
-		}
-	}
-	for _, slot := range spec.Evidence {
-		if !attested[slot.ID] && !allowUnattested[slot.ID] {
-			return true
-		}
-	}
-	return false
 }

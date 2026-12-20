@@ -479,18 +479,19 @@ waitReview:
 		if item.Kind != "task_handoff" || item.Name != "release" {
 			continue
 		}
-		var handoff nex.TaskHandoff
+		var handoff nex.TaskHandoffV3
 		if err := json.Unmarshal([]byte(item.ExportJSON), &handoff); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := nex.VerifyTaskHandoff(handoff, final.TaskID, nex.Hash(*final.Result)); err != nil {
+		if _, _, err := nex.VerifyTaskHandoffV3(handoff, nex.TaskHandoffV3Pins{
+			ExpectedTaskID:     final.TaskID,
+			ExpectedResultHash: nex.Hash(*final.Result),
+		}); err != nil {
 			t.Fatalf("independent recovered proof verification: %v", err)
 		}
 		reviews := 0
-		for _, event := range handoff.Protocol.Events {
-			if event.Command.Action == "review" {
-				reviews++
-			}
+		for _, stage := range handoff.Transcript.Stages {
+			reviews += len(stage.Reviews)
 		}
 		if reviews != 1 {
 			t.Fatalf("expected one signed review after repeated restart, got %d", reviews)

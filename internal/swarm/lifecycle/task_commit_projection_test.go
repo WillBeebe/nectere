@@ -26,10 +26,11 @@ func TestAggregateReportProjectionValidatesBeforeMutationAndDetaches(t *testing.
 	ref := nex.ArtifactRef{Digest: "output"}
 	in := ReportTransition{Expected: VersionOf(current), Slot: "output", PrimaryArtifact: ref,
 		ChildSwarmIDs: []string{"child"}, ChildRollupDigests: []string{"rollup"}, Now: time.Unix(100, 0),
-		Receipt: ReportReceipt{TaskName: "task", ProtocolID: "protocol", Generation: 2, ProtocolHead: "reported", Report: nex.WorkReport{
-			Stage: "report-task", Outcome: nex.WorkCompleted, Attestation: &nex.ExecutionAttestation{ModelID: "model"},
-			Manifest: &nex.EvidenceManifest{Outputs: []nex.NamedArtifact{{Name: "output", Ref: ref}}},
-		}}}
+		Receipt: ReportReceipt{TaskName: "task", ProtocolID: "protocol", Generation: 2, ProtocolHead: "reported", StageID: "work",
+			Report: nex.StageReport{ProtocolID: "protocol", StageID: "work", Digest: nex.Hash("payload")}, Outcome: nex.WorkCompleted,
+			Attestation: &nex.ExecutionAttestation{ModelID: "model"},
+			Manifest:    &nex.EvidenceManifest{Outputs: []nex.NamedArtifact{{Name: "output", Ref: ref}}},
+		}}
 	a, token := reservedProjectionTask(t, current)
 	for _, change := range []func(*ReportTransition){
 		func(in *ReportTransition) { in.Receipt.Height++ },
@@ -51,7 +52,7 @@ func TestAggregateReportProjectionValidatesBeforeMutationAndDetaches(t *testing.
 		t.Fatalf("owner/pure report mismatch: %v", err)
 	}
 	in.ChildSwarmIDs[0], in.ChildRollupDigests[0] = "changed", "changed"
-	in.Receipt.Report.Attestation.ModelID = "changed"
+	in.Receipt.Attestation.ModelID = "changed"
 	got.Task.Artifacts["output"] = nex.ArtifactRef{Digest: "changed"}
 	got.Task.ReportAttestation.ModelID = "changed"
 	if !reflect.DeepEqual(a.Task("task"), want.Task) {

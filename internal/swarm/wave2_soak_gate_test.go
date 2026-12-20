@@ -15,7 +15,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -414,7 +413,7 @@ func soakPickAccordVotersAndExport(t *testing.T, env *soakEnv, st *soakSLO1State
 	}
 	boundTask := nex.TaskSpec{Nonce: "soak-release-gate", Purpose: "Release readiness gate actuated via Accord", Scope: "swarm/soak-release-gate", Outputs: []string{"output"}}
 	w2OpenAndDecideAccord(t, env.mgr, st.rootID, st.rootCoordConv, "g-soak-public", "Wave 2 Soak Gate public vote", nex.BallotPrivacyPublic, voters, "certify", "Certify Wave 2 Soak Gate", &boundTask, false, nil)
-	w2OpenAndDecideAccord(t, env.mgr, st.rootID, st.rootCoordConv, "g-soak-sealed", "Wave 2 Soak Gate sealed_paillier vote", nex.BallotPrivacySealedPaillier, voters, "certify", "Certify Wave 2 Soak Gate", &boundTask, false, []string{voters[0].Name + " verified depth-8 soak metrics", voters[1].Name + " verified cryptographic proofs"})
+	w2OpenAndDecideAccord(t, env.mgr, st.rootID, st.rootCoordConv, "g-soak-sealed", "Wave 2 Soak Gate two_phase_sealed vote", swarm.BallotPrivacyTwoPhaseSealed, voters, "certify", "Certify Wave 2 Soak Gate", &boundTask, false, []string{voters[0].Name + " verified depth-8 soak metrics", voters[1].Name + " verified cryptographic proofs"})
 	exportedTree, err := env.mgr.ExportSwarmProofs(swarm.ExportProofsRequest{SwarmID: st.rootID, IncludeChildren: true})
 	if w2NoErr(t, err, "SLO5 ExportSwarmProofs"); !exportedTree.AllVerified {
 		t.Fatalf("SLO5 ExportSwarmProofs expected AllVerified=true")
@@ -809,24 +808,30 @@ func soakSLO5SoDAndProofs(t *testing.T, ctx context.Context, st *soakSLO1State, 
 		t.Fatalf("SLO5 FinishSwarmWithCascade: err=%v snap=%+v", fErr, finBar)
 	}
 
-	// 5c. Offline VerifyTaskHandoffs (+ tamper check).
-	handoffs, taskIDs, resHashes := make([]nex.TaskHandoff, len(allHandoffs)), make([]string, len(allHandoffs)), make([]string, len(allHandoffs))
+	// 5c. Offline VerifyTaskHandoffsV3 (+ tamper check).
+	handoffs := make([]nex.TaskHandoffV3, len(allHandoffs))
+	pins := make([]nex.TaskHandoffV3Pins, len(allHandoffs))
 	for i, eh := range allHandoffs {
-		handoffs[i], taskIDs[i], resHashes[i] = eh.Handoff, eh.TaskID, eh.ResultHash
+		handoffs[i] = eh.Handoff
+		pins[i] = nex.TaskHandoffV3Pins{
+			ExpectedTaskID:     eh.TaskID,
+			ExpectedResultHash: eh.ResultHash,
+			SoDContext:         nex.TrustedSoDContextV3{RequireCausalSoD: eh.Handoff.Claim.RequireCausalSoD},
+		}
 	}
-	verified, err := nex.VerifyTaskHandoffs(handoffs, taskIDs, resHashes, 8)
-	if w2NoErr(t, err, "SLO5 VerifyTaskHandoffs"); len(verified) != len(handoffs) {
-		t.Fatalf("SLO5 VerifyTaskHandoffs len=%d want=%d", len(verified), len(handoffs))
+	verified, err := nex.VerifyTaskHandoffsV3(handoffs, pins, 8)
+	if w2NoErr(t, err, "SLO5 VerifyTaskHandoffsV3"); len(verified) != len(handoffs) {
+		t.Fatalf("SLO5 VerifyTaskHandoffsV3 len=%d want=%d", len(verified), len(handoffs))
 	}
-	resHashes[len(resHashes)/2] = nex.Hash("tampered-result")
-	if _, err := nex.VerifyTaskHandoffs(handoffs, taskIDs, resHashes, 8); err == nil {
-		t.Fatal("SLO5 VerifyTaskHandoffs accepted tampered ResultHash")
+	pins[len(pins)/2].ExpectedResultHash = nex.Hash("tampered-result")
+	if _, err := nex.VerifyTaskHandoffsV3(handoffs, pins, 8); err == nil {
+		t.Fatal("SLO5 VerifyTaskHandoffsV3 accepted tampered ResultHash")
 	}
 
-	// 5d. Offline VerifyAccordBundle + Binary CDS94 + Incremental Snapshot cold reopen.
-	for _, ev := range sealedB.Bundle.Events {
-		if ev.Command.Vote != nil && ev.Command.Vote.Sealed != nil {
-			for _, opt := range ev.Command.Vote.Sealed.Options {
+	// 5d. Offline VerifyV3AccordBundle + Binary CDS94 + V3 AccordStore cold reopen.
+	if sealedB.Bundle.TwoPhaseSealed != nil {
+		for _, sb := range sealedB.Bundle.TwoPhaseSealed.Ballots {
+			for _, opt := range sb.Ballot.Options {
 				if bytes.HasPrefix(opt.ApproveProof, []byte("NXOR\x01")) {
 					binaryCDS94++
 				}
@@ -837,61 +842,77 @@ func soakSLO5SoDAndProofs(t *testing.T, ctx context.Context, st *soakSLO1State, 
 		t.Fatalf("SLO5 binary CDS94=%d want>=2", binaryCDS94)
 	}
 	s0 := time.Now()
-	if accView, err := nex.VerifyAccordBundle(sealedB.Bundle, sealedB.AccordID, sealedB.Head); err != nil || accView.Phase != nex.AccordPhaseDecided || accView.Outcome == nil || accView.Outcome.WinningOptionID != "certify" {
-		t.Fatalf("SLO5 VerifyAccordBundle(sealed): err=%v view=%+v", err, accView)
+	if accView, err := nex.VerifyV3AccordBundle(sealedB.Bundle, sealedB.AccordID, sealedB.Head, nex.TrustedSoDContextV3{}); err != nil || accView.Phase != nex.AccordPhaseDecided || accView.Decision.WinningOptionID != "certify" {
+		t.Fatalf("SLO5 VerifyV3AccordBundle(sealed): err=%v view=%+v", err, accView)
 	}
-	t.Logf("[SLO 5] offline sealed_paillier VerifyAccordBundle (3072-bit Paillier + binary CDS94 NXOR\\x01 + GMR): %v", time.Since(s0).Round(time.Millisecond))
+	t.Logf("[SLO 5] offline two_phase_sealed VerifyV3AccordBundle (3072-bit Paillier + binary CDS94 NXOR\\x01 + GMR): %v", time.Since(s0).Round(time.Millisecond))
 	tampered := sealedB.Bundle
-	tampered.Spec.Purpose = "TAMPERED"
-	if _, err := nex.VerifyAccordBundle(tampered, sealedB.AccordID, sealedB.Head); err == nil {
-		t.Fatal("SLO5 VerifyAccordBundle accepted tampered Spec")
+	if tampered.TwoPhaseSealed != nil {
+		tpCopy := *tampered.TwoPhaseSealed
+		tpCopy.Spec.Purpose = "TAMPERED"
+		tampered.TwoPhaseSealed = &tpCopy
+	}
+	if _, err := nex.VerifyV3AccordBundle(tampered, sealedB.AccordID, sealedB.Head, nex.TrustedSoDContextV3{}); err == nil {
+		t.Fatal("SLO5 VerifyV3AccordBundle accepted tampered Spec")
 	}
 
-	snapKey, snapDir := bytes.Repeat([]byte{0x5A}, 32), filepath.Join(t.TempDir(), "accord-snap-store")
+	snapKey, snapDir := bytes.Repeat([]byte{0x5A}, 32), filepath.Join(t.TempDir(), "accord-v3-store")
 	mkID := func() (nex.Identity, nex.Public) { id, _ := nex.NewIdentity(); p, _ := id.Public(); return id, p }
 	idTally, pubTally := mkID()
 	idV1, pubV1 := mkID()
 	paillierKey, err := nex.NewSealedTallyKey(3072)
 	w2NoErr(t, err, "SLO5 NewSealedTallyKey")
-	snapSpec := nex.AccordSpec{
-		Version: nex.AccordVersion, Nonce: "soak-inc-snap", Purpose: "Incremental snapshot + CDS94", Scope: "swarm/soak-snap", PolicyHash: nex.Hash("soak-snap-policy"),
-		Participants: []nex.Public{pubTally, pubV1}, VoteByHeight: 10, ResolveByHeight: 20, MaxEvents: 32,
-		Roles:       []nex.AccordRoleGrant{{ID: "tally-res", Actor: pubTally.ID(), Scope: "swarm/soak-snap", Permissions: []nex.AccordPermission{nex.AccordPermitResolve}, ExpiresAtHeight: 20, LimitsHash: nex.Hash("l0")}, {ID: "v1-vote", Actor: pubV1.ID(), Scope: "swarm/soak-snap", Permissions: []nex.AccordPermission{nex.AccordPermitVote}, Weight: 1, ExpiresAtHeight: 20, LimitsHash: nex.Hash("l1")}},
-		Options:     []nex.AccordOption{{ID: "yes", Title: "Yes", Priority: 1, Binding: nex.OptionBinding{Kind: nex.BindingDisposition, Disposition: "continue", ActionHash: nex.Hash("yes")}}, {ID: "no", Title: "No", Priority: 2, Binding: nex.OptionBinding{Kind: nex.BindingDisposition, Disposition: "hold", ActionHash: nex.Hash("no")}}},
-		Rules:       nex.DecisionRules{MinParticipationCount: 1, MinParticipationWeight: 1, MinApprovalCount: 1, MinApprovalWeight: 1, BallotMode: nex.BallotSingleChoice, BallotPrivacy: nex.BallotPrivacySealedPaillier, Veto: nex.VetoPolicy{Mode: nex.VetoDisabled}, TieBreak: nex.TieBreakDeadlock},
-		SealedTally: &nex.SealedTallyConfig{PublicKey: paillierKey.PublicKey(), TallyAuthority: pubTally.ID()},
+	snapAccID := nex.Hash("soak-inc-snap")
+	snapSpec := nex.TwoPhaseSealedAccordSpec{
+		AccordID:               snapAccID,
+		Nonce:                  "soak-inc-snap",
+		Purpose:                "V3 TwoPhaseSealed store + CDS94",
+		Scope:                  "swarm/soak-snap",
+		PolicyHash:             nex.Hash("soak-snap-policy"),
+		Participants:           []nex.Public{pubTally, pubV1},
+		AuthorizedProposers:    []string{pubV1.ID()},
+		FreezeAuthority:        pubTally.ID(),
+		TallyAuthority:         pubTally.ID(),
+		PaillierPublicKey:      paillierKey.PublicKey(),
+		Voters:                 []nex.TwoPhaseVoter{{Actor: pubV1.ID(), Weight: 1}},
+		GenesisOptions:         []nex.AccordOption{{ID: "yes", Title: "Yes", Priority: 1, Binding: nex.OptionBinding{Kind: nex.BindingDisposition, Disposition: "continue", ActionHash: nex.Hash("yes")}}, {ID: "no", Title: "No", Priority: 2, Binding: nex.OptionBinding{Kind: nex.BindingDisposition, Disposition: "hold", ActionHash: nex.Hash("no")}}},
+		MaxOptions:             2,
+		BallotMode:             nex.BallotSingleChoice,
+		TieBreak:               nex.TieBreakDeadlock,
+		MinParticipationCount:  1,
+		MinParticipationWeight: 1,
+		MinApprovalCount:       1,
+		MinApprovalWeight:      1,
 	}
-	accStore, err := nex.OpenAccordStore(snapDir, snapKey)
-	w2NoErr(t, err, "SLO5 OpenAccordStore")
-	snapAccID, err := accStore.Create(snapSpec)
-	w2NoErr(t, err, "SLO5 Accord Create")
-	sb, err := nex.EncryptSealedBallot(snapSpec, snapAccID, pubV1.ID(), map[string]nex.BallotPosition{"yes": nex.BallotApprove}, nex.Hash("sv-1"))
-	if w2NoErr(t, err, "EncryptSealedBallot"); len(sb.Options) == 0 || !bytes.HasPrefix(sb.Options[0].ApproveProof, []byte("NXOR\x01")) {
+	snapAcc, err := nex.NewTwoPhaseSealedAccord(snapSpec)
+	w2NoErr(t, err, "SLO5 NewTwoPhaseSealedAccord")
+	freeze, err := snapAcc.FreezeProposals(idTally, 1)
+	w2NoErr(t, err, "SLO5 FreezeProposals")
+	sb, err := nex.EncryptTwoPhaseSealedBallot(snapSpec, freeze, idV1, map[string]nex.BallotPosition{"yes": nex.BallotApprove}, nex.Hash("sv-1"), 2)
+	if w2NoErr(t, err, "EncryptTwoPhaseSealedBallot"); len(sb.Ballot.Options) == 0 || !bytes.HasPrefix(sb.Ballot.Options[0].ApproveProof, []byte("NXOR\x01")) {
 		t.Fatalf("SLO5 expected NXOR\\x01 header")
 	}
-	applyCmd := func(actor, roleID, kind, nonce string, h uint64, signer nex.Identity, setFn func(*nex.AccordCommand)) string {
-		cmd, e1 := accStore.Prepare(snapAccID, actor, roleID, snapSpec.Scope, kind, nonce, h)
-		setFn(&cmd)
-		sig, e2 := nex.SignAccordCommand(signer, cmd)
-		head, e3 := accStore.Apply(snapAccID, cmd, sig, h)
-		w2NoErr(t, errors.Join(e1, e2, e3), "applyCmd "+kind)
-		return head
-	}
-	applyCmd(pubV1.ID(), "v1-vote", "vote", "sv-1", 2, idV1, func(c *nex.AccordCommand) { c.Vote = &nex.VotePayload{Sealed: sb} })
-	preRes, err := accStore.Export(snapAccID)
-	w2NoErr(t, err, "Export pre-resolve")
-	tallyProof, err := paillierKey.TallyAccord(preRes)
-	w2NoErr(t, err, "TallyAccord")
-	snapHead := applyCmd(pubTally.ID(), "tally-res", "resolve", "sres-1", 10, idTally, func(c *nex.AccordCommand) {
-		c.Resolve = &nex.ResolvePayload{ReasonHash: nex.Hash("done"), SealedTally: tallyProof}
-	})
-	coldStore, err := nex.OpenAccordStore(snapDir, snapKey)
-	w2NoErr(t, err, "cold OpenAccordStore")
+	w2NoErr(t, snapAcc.CastSealedBallot(sb), "CastSealedBallot")
+	_, err = snapAcc.Tally(idTally, paillierKey, 10)
+	w2NoErr(t, err, "Tally")
+	rawSealedBundle := snapAcc.Bundle()
+	snapHead, err := nex.TwoPhaseSealedAccordHead(rawSealedBundle)
+	w2NoErr(t, err, "TwoPhaseSealedAccordHead")
+	v3SnapBundle := nex.NewV3TwoPhaseSealedAccordExportBundle(rawSealedBundle)
+
+	accStore, err := nex.OpenAccordV3Store(snapDir, snapKey)
+	w2NoErr(t, err, "SLO5 OpenAccordV3Store")
+	_, err = accStore.PutVerified(v3SnapBundle, nex.TrustedSoDContextV3{})
+	w2NoErr(t, err, "SLO5 PutVerified")
+
+	coldStore, err := nex.OpenAccordV3Store(snapDir, snapKey)
+	w2NoErr(t, err, "cold OpenAccordV3Store")
 	coldView, err1 := coldStore.View(snapAccID)
-	coldBundle, err2 := coldStore.Export(snapAccID)
-	w2NoErr(t, errors.Join(err1, err2), "cold View/Export")
-	if replayView, err := nex.VerifyAccordBundle(coldBundle, snapAccID, snapHead); err != nil || !reflect.DeepEqual(coldView, replayView) {
-		t.Fatalf("SLO5 incremental snapshot mismatch: err=%v eq=%v", err, reflect.DeepEqual(coldView, replayView))
+	coldBundle, err2 := coldStore.ExportBundle(snapAccID)
+	w2NoErr(t, errors.Join(err1, err2), "cold View/ExportBundle")
+	replayRes, err := nex.VerifyV3AccordBundle(coldBundle, snapAccID, snapHead, nex.TrustedSoDContextV3{})
+	if err != nil || coldView.Head != replayRes.Head || coldView.Phase != replayRes.Phase || coldView.AccordID != replayRes.AccordID {
+		t.Fatalf("SLO5 cold reopen mismatch: err=%v view=%+v replay=%+v", err, coldView, replayRes)
 	}
 
 	// 5e. chargeledger conservation & receipt chain.

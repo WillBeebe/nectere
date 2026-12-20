@@ -32,21 +32,19 @@ const (
 	contractDataRegion             = "paired-hosts"
 	contractCurrency               = "USD"
 	contractReviewMode             = "repro_check"
-	contractDissentPolicy          = "record"
+	contractProtocolTermsDomain    = "nectere/compute/protocol-terms/v3\x00"
+	contractDefaultStageID         = "execute"
+	contractDefaultMinScore        = 0.50
 	contractFailureArtifact        = "failure"
 	contractReturnHeightGrace      = uint64(300)
 	contractMaxGeneration          = uint64(1) << 53 // 9007199254740992: exact IEEE-754 float64 integer ceiling for MCP JSON round-trip
 	contractPaidResetMinYear       = 1970            // aligned with quota.go quotaMinYear
 	contractPaidResetMaxYear       = 2200            // aligned with quota.go quotaMaxYear
-	contractProtocolMaxEvents      = uint32(32)
 	contractMaxIdentifierBytes     = 128
 	contractMaxOutputs             = 32
 )
 
-var (
-	contractFailurePolicyHash  = nex.Hash("retain failure")
-	contractAllowedDisposition = []string{"retry", "continue", "refuse"}
-)
+var contractFailurePolicyHash = nex.Hash("retain failure")
 
 // ValidateJob validates every field of a compute Job for deterministic
 // negotiation, reservation safety, and Nexum v2 protocol binding.
@@ -215,33 +213,30 @@ func VerifyRequest(r Request, pins map[string]string) error {
 // without encoding an MCP argument map.
 type ProtocolOpenTerms struct {
 	Purpose string
-	Outcome string
-	Scope   string
 	Nonce   string
 	Terms   session.Terms
 }
 
-// ProtocolTerms builds the typed Nexum v2 session.Terms and protocol metadata
+// ProtocolTerms builds the typed Nexum v3 session.Terms and protocol metadata
 // for r, aligned with AgreementArgs. ProtocolID is set only after opening and
 // is ignored here.
 func ProtocolTerms(r Request) ProtocolOpenTerms {
 	exp := contractBuildExpectedProtocol(r)
+	blockCrit := true
 	return ProtocolOpenTerms{
 		Purpose: exp.purpose,
-		Outcome: exp.outcome,
-		Scope:   exp.scope,
 		Nonce:   exp.nonce,
 		Terms: session.Terms{
-			Version:           nex.ProtocolVersionV2,
+			StageID:           exp.stageID,
+			StageName:         exp.stageName,
 			TaskID:            exp.taskID,
 			Generation:        exp.generation,
 			SpecificationHash: exp.specificationHash,
 			AcceptanceHash:    exp.acceptanceHash,
 			FailurePolicyHash: exp.failurePolicyHash,
-			LimitsHash:        exp.limitsHash,
-			WorkByHeight:      exp.workByHeight,
-			ReturnByHeight:    exp.returnByHeight,
-			DissentPolicy:     exp.dissentPolicy,
+			BlockOnCritical:   &blockCrit,
+			MaxAllowedMajor:   0,
+			MinAverageScore:   contractDefaultMinScore,
 			SuccessArtifacts:  slices.Clone(exp.successArtifacts),
 			FailureArtifacts:  slices.Clone(exp.failureArtifacts),
 		},
@@ -252,34 +247,36 @@ func ProtocolTerms(r Request) ProtocolOpenTerms {
 // ProtocolID is set only after agreement_open and is ignored here.
 func AgreementArgs(call string, r Request) map[string]any {
 	pt := ProtocolTerms(r)
+	blockOnCritical := true
+	if pt.Terms.BlockOnCritical != nil {
+		blockOnCritical = *pt.Terms.BlockOnCritical
+	}
 	return map[string]any{
 		"call":    call,
 		"purpose": pt.Purpose,
-		"outcome": pt.Outcome,
-		"scope":   pt.Scope,
 		"nonce":   pt.Nonce,
 		"terms": map[string]any{
-			"version":             pt.Terms.Version,
+			"stage_id":            pt.Terms.StageID,
+			"stage_name":          pt.Terms.StageName,
 			"task_id":             pt.Terms.TaskID,
 			"generation":          pt.Terms.Generation,
 			"specification_hash":  pt.Terms.SpecificationHash,
 			"acceptance_hash":     pt.Terms.AcceptanceHash,
 			"failure_policy_hash": pt.Terms.FailurePolicyHash,
-			"limits_hash":         pt.Terms.LimitsHash,
-			"work_by_height":      pt.Terms.WorkByHeight,
-			"return_by_height":    pt.Terms.ReturnByHeight,
-			"dissent_policy":      pt.Terms.DissentPolicy,
+			"block_on_critical":   blockOnCritical,
+			"max_allowed_major":   pt.Terms.MaxAllowedMajor,
+			"min_average_score":   pt.Terms.MinAverageScore,
 			"success_artifacts":   slices.Clone(pt.Terms.SuccessArtifacts),
 			"failure_artifacts":   slices.Clone(pt.Terms.FailureArtifacts),
 		},
 	}
 }
 
-// CheckProtocol verifies that spec is a valid Nexum ProtocolVersionV2 spec
+// CheckProtocol verifies that spec is a valid Nexum ProtocolVersionV3 spec
 // whose actual protocol ID matches r.ProtocolID and whose task, generation,
 // digests, heights, artifacts, limits, and initiator/worker roles match the
 // AgreementArgs derived from r.
-func CheckProtocol(r Request, spec nex.ProtocolSpec, initiatorID, workerID string) error {
+func CheckProtocol(r Request, spec nex.ProtocolSpecV3, initiatorID, workerID string) error {
 	proposal, err := contractProposal(r.Job)
 	if err != nil {
 		return err
@@ -303,78 +300,22 @@ func CheckProtocol(r Request, spec nex.ProtocolSpec, initiatorID, workerID strin
 		return errors.New("compute: initiatorID and workerID must be distinct")
 	}
 
-	proto, err := nex.NewProtocol(spec)
-	if err != nil {
+	if spec.Version != nex.ProtocolVersionV3 {
+		return fmt.Errorf("compute: protocol version %d != %d", spec.Version, nex.ProtocolVersionV3)
+	}
+	if err := spec.Validate(); err != nil {
 		return fmt.Errorf("compute: invalid protocol spec: %w", err)
 	}
-	if actualID := proto.View().ID; r.ProtocolID != actualID {
-		return fmt.Errorf("compute: protocol_id mismatch: request %q != spec %q", r.ProtocolID, actualID)
+	if r.ProtocolID != spec.ProtocolID {
+		return fmt.Errorf("compute: protocol_id mismatch: request %q != spec.protocol_id %q", r.ProtocolID, spec.ProtocolID)
 	}
 
-	exp := contractBuildExpectedProtocol(r)
-	if spec.Version != nex.ProtocolVersionV2 {
-		return fmt.Errorf("compute: protocol version %d != %d", spec.Version, nex.ProtocolVersionV2)
+	pt := ProtocolTerms(r)
+	if spec.Nonce != pt.Nonce {
+		return fmt.Errorf("compute: protocol nonce %q != %q", spec.Nonce, pt.Nonce)
 	}
-	if spec.TaskID != exp.taskID {
-		return fmt.Errorf("compute: protocol task_id %q != %q", spec.TaskID, exp.taskID)
-	}
-	if spec.Generation != exp.generation {
-		return fmt.Errorf("compute: protocol generation %d != %d", spec.Generation, exp.generation)
-	}
-	if spec.Nonce != exp.nonce {
-		return fmt.Errorf("compute: protocol nonce %q != %q", spec.Nonce, exp.nonce)
-	}
-	if spec.Purpose != exp.purpose {
-		return fmt.Errorf("compute: protocol purpose %q != %q", spec.Purpose, exp.purpose)
-	}
-	if spec.IntendedOutcome != exp.outcome {
-		return fmt.Errorf("compute: protocol intended_outcome %q != %q", spec.IntendedOutcome, exp.outcome)
-	}
-	if spec.Scope != exp.scope {
-		return fmt.Errorf("compute: protocol scope %q != %q", spec.Scope, exp.scope)
-	}
-	if spec.SpecificationHash != exp.specificationHash {
-		return fmt.Errorf("compute: protocol specification_hash %q != %q", spec.SpecificationHash, exp.specificationHash)
-	}
-	if spec.AcceptanceHash != exp.acceptanceHash {
-		return fmt.Errorf("compute: protocol acceptance_hash %q != %q", spec.AcceptanceHash, exp.acceptanceHash)
-	}
-	if spec.FailurePolicyHash != exp.failurePolicyHash {
-		return fmt.Errorf("compute: protocol failure_policy_hash %q != %q", spec.FailurePolicyHash, exp.failurePolicyHash)
-	}
-	if spec.WorkByHeight != exp.workByHeight {
-		return fmt.Errorf("compute: protocol work_by_height %d != %d", spec.WorkByHeight, exp.workByHeight)
-	}
-	if spec.ReturnByHeight != exp.returnByHeight {
-		return fmt.Errorf("compute: protocol return_by_height %d != %d", spec.ReturnByHeight, exp.returnByHeight)
-	}
-	if spec.DissentPolicy != exp.dissentPolicy {
-		return fmt.Errorf("compute: protocol dissent_policy %q != %q", spec.DissentPolicy, exp.dissentPolicy)
-	}
-	if len(spec.Resources) != 0 {
-		return fmt.Errorf("compute: protocol resources must be empty, got %d", len(spec.Resources))
-	}
-	if len(spec.RequiredWitnesses) != 0 {
-		return fmt.Errorf("compute: protocol required_witnesses must be empty, got %d", len(spec.RequiredWitnesses))
-	}
-	if spec.Return.AllowSuccessors != true {
-		return errors.New("compute: protocol return.allow_successors must be true")
-	}
-	if !slices.Equal(spec.Return.AllowedDisposition, contractAllowedDisposition) {
-		return fmt.Errorf("compute: protocol allowed_disposition %v != %v", spec.Return.AllowedDisposition, contractAllowedDisposition)
-	}
-	if spec.MaxEvents != contractProtocolMaxEvents {
-		return fmt.Errorf("compute: protocol max_events %d != %d", spec.MaxEvents, contractProtocolMaxEvents)
-	}
-	if !slices.Equal(spec.Return.SuccessArtifacts, exp.successArtifacts) {
-		return fmt.Errorf("compute: protocol success_artifacts %v != %v", spec.Return.SuccessArtifacts, exp.successArtifacts)
-	}
-	if !slices.Equal(spec.Return.FailureArtifacts, exp.failureArtifacts) {
-		return fmt.Errorf("compute: protocol failure_artifacts %v != %v", spec.Return.FailureArtifacts, exp.failureArtifacts)
-	}
-
-	if spec.Initiator != initiatorID {
-		return fmt.Errorf("compute: protocol initiator %q != %q", spec.Initiator, initiatorID)
+	if spec.Purpose != pt.Purpose {
+		return fmt.Errorf("compute: protocol purpose %q != %q", spec.Purpose, pt.Purpose)
 	}
 	if len(spec.Participants) != 2 {
 		return fmt.Errorf("compute: two-party protocol must have 2 participants, got %d", len(spec.Participants))
@@ -383,78 +324,59 @@ func CheckProtocol(r Request, spec nex.ProtocolSpec, initiatorID, workerID strin
 		return fmt.Errorf("compute: protocol participants [%q, %q] != [%q, %q]",
 			spec.Participants[0].ID(), spec.Participants[1].ID(), initiatorID, workerID)
 	}
-
-	expectedSpec := contractBuildExpectedSpec(exp, spec.Participants[0], spec.Participants[1])
-	if len(spec.Roles) != len(expectedSpec.Roles) {
-		return fmt.Errorf("compute: protocol roles count %d != %d", len(spec.Roles), len(expectedSpec.Roles))
-	}
-	for i, wantRole := range expectedSpec.Roles {
-		gotRole := spec.Roles[i]
-		if gotRole.ID != wantRole.ID ||
-			gotRole.Actor != wantRole.Actor ||
-			gotRole.Label != wantRole.Label ||
-			gotRole.Scope != wantRole.Scope ||
-			gotRole.ExpiresAtHeight != wantRole.ExpiresAtHeight ||
-			gotRole.LimitsHash != wantRole.LimitsHash ||
-			gotRole.EvidenceObligation != wantRole.EvidenceObligation ||
-			!slices.Equal(gotRole.Permissions, wantRole.Permissions) {
-			return fmt.Errorf("compute: protocol role[%d] (%q) does not match expected two-party grant", i, gotRole.ID)
-		}
+	if len(spec.Transitions) != 0 {
+		return fmt.Errorf("compute: two-party protocol transitions must be empty, got %d", len(spec.Transitions))
 	}
 
-	expectedProto, err := nex.NewProtocol(expectedSpec)
+	expectedSpec, err := contractBuildExpectedSpec(pt, spec.Participants[0], spec.Participants[1])
 	if err != nil {
 		return fmt.Errorf("compute: expected protocol spec invalid: %w", err)
 	}
-	if expectedProto.View().ID != proto.View().ID {
-		return fmt.Errorf("compute: protocol spec diverges from canonical two-party spec: got %q, want %q",
-			proto.View().ID, expectedProto.View().ID)
+	if spec.ProtocolID != expectedSpec.ProtocolID {
+		return fmt.Errorf("compute: protocol_id %q != expected %q", spec.ProtocolID, expectedSpec.ProtocolID)
+	}
+	if spec.ReviewPolicy != expectedSpec.ReviewPolicy {
+		return fmt.Errorf("compute: protocol review_policy %+v != %+v", spec.ReviewPolicy, expectedSpec.ReviewPolicy)
+	}
+	if len(spec.Stages) != 1 {
+		return fmt.Errorf("compute: two-party protocol stages count %d != 1", len(spec.Stages))
+	}
+	gotStage := spec.Stages[0]
+	wantStage := expectedSpec.Stages[0]
+	if gotStage.ID != wantStage.ID ||
+		gotStage.Name != wantStage.Name ||
+		gotStage.Kind != wantStage.Kind ||
+		gotStage.Entry != wantStage.Entry ||
+		gotStage.Terminal != wantStage.Terminal ||
+		gotStage.Quorum != nil ||
+		gotStage.MaxSpeculativeAttempts != 0 ||
+		len(gotStage.AllowedWitnesses) != 0 ||
+		!slices.Equal(gotStage.AllowedWorkers, wantStage.AllowedWorkers) ||
+		!slices.Equal(gotStage.AllowedDeciders, wantStage.AllowedDeciders) {
+		return errors.New("compute: protocol stage[0] does not match expected two-party contract")
+	}
+	if gotStage.ReviewPolicy != nil {
+		return errors.New("compute: protocol stage[0].review_policy override must be empty")
+	}
+
+	gotDigest, err := spec.Digest()
+	if err != nil {
+		return fmt.Errorf("compute: digest protocol spec: %w", err)
+	}
+	wantDigest, err := expectedSpec.Digest()
+	if err != nil {
+		return fmt.Errorf("compute: digest expected protocol spec: %w", err)
+	}
+	if gotDigest != wantDigest {
+		return fmt.Errorf("compute: protocol spec digest diverges from canonical two-party spec: got %q, want %q",
+			gotDigest, wantDigest)
 	}
 	return nil
 }
 
-func contractBuildExpectedSpec(exp contractExpectedProtocol, initiator, worker nex.Public) nex.ProtocolSpec {
-	grant := func(id string, actor nex.Public, perms ...nex.ProtocolPermission) nex.RoleGrant {
-		return nex.RoleGrant{
-			ID:                 id,
-			Actor:              actor.ID(),
-			Label:              id,
-			Scope:              exp.scope,
-			Permissions:        perms,
-			ExpiresAtHeight:    exp.returnByHeight,
-			LimitsHash:         exp.limitsHash,
-			EvidenceObligation: exp.acceptanceHash,
-		}
-	}
-	return nex.ProtocolSpec{
-		Version:           nex.ProtocolVersionV2,
-		TaskID:            exp.taskID,
-		Generation:        exp.generation,
-		Nonce:             exp.nonce,
-		Purpose:           exp.purpose,
-		IntendedOutcome:   exp.outcome,
-		Scope:             exp.scope,
-		SpecificationHash: exp.specificationHash,
-		AcceptanceHash:    exp.acceptanceHash,
-		FailurePolicyHash: exp.failurePolicyHash,
-		Initiator:         initiator.ID(),
-		Participants:      []nex.Public{initiator, worker},
-		Roles: []nex.RoleGrant{
-			grant("initiator", initiator, nex.PermitCommit, nex.PermitDecide, nex.PermitReturn),
-			grant("worker", worker, nex.PermitWork, nex.PermitReturn),
-		},
-		WorkByHeight:      exp.workByHeight,
-		ReturnByHeight:    exp.returnByHeight,
-		RequiredWitnesses: nil,
-		DissentPolicy:     exp.dissentPolicy,
-		Return: nex.ReturnRequirements{
-			SuccessArtifacts:   slices.Clone(exp.successArtifacts),
-			FailureArtifacts:   slices.Clone(exp.failureArtifacts),
-			AllowedDisposition: slices.Clone(contractAllowedDisposition),
-			AllowSuccessors:    true,
-		},
-		MaxEvents: contractProtocolMaxEvents,
-	}
+func contractBuildExpectedSpec(pt ProtocolOpenTerms, initiator, worker nex.Public) (nex.ProtocolSpecV3, error) {
+	terms := pt.Terms
+	return session.TwoPartyWithTerms(initiator, worker, pt.Purpose, pt.Nonce, &terms)
 }
 
 type contractExpectedProtocol struct {
@@ -470,7 +392,8 @@ type contractExpectedProtocol struct {
 	limitsHash        string
 	workByHeight      uint64
 	returnByHeight    uint64
-	dissentPolicy     string
+	stageID           string
+	stageName         string
 	successArtifacts  []string
 	failureArtifacts  []string
 }
@@ -492,7 +415,7 @@ func contractBuildExpectedProtocol(r Request) contractExpectedProtocol {
 			}
 		}
 	}
-	return contractExpectedProtocol{
+	exp := contractExpectedProtocol{
 		purpose:           fmt.Sprintf("compute:%s:%s", r.Job.Provider, r.Job.Profile),
 		outcome:           fmt.Sprintf("compute-outputs:%s", accHash),
 		scope:             fmt.Sprintf("compute/%s/%s/%s/g%d", r.Job.Provider, r.Job.Profile, r.Job.Isolation, r.Job.Generation),
@@ -505,10 +428,48 @@ func contractBuildExpectedProtocol(r Request) contractExpectedProtocol {
 		limitsHash:        strings.TrimPrefix(r.Agreement.AgreementDigest, "sha256:"),
 		workByHeight:      workBy,
 		returnByHeight:    returnBy,
-		dissentPolicy:     contractDissentPolicy,
+		stageID:           contractDefaultStageID,
 		successArtifacts:  outputs,
 		failureArtifacts:  []string{contractFailureArtifact},
 	}
+	exp.stageName = "compute-contract:" + contractTermsCommitment(exp)
+	return exp
+}
+
+func contractTermsCommitment(exp contractExpectedProtocol) string {
+	return nex.Hash(struct {
+		Domain            string   `json:"domain"`
+		Purpose           string   `json:"purpose"`
+		Outcome           string   `json:"outcome"`
+		Scope             string   `json:"scope"`
+		Nonce             string   `json:"nonce"`
+		TaskID            string   `json:"task_id"`
+		Generation        uint64   `json:"generation"`
+		SpecificationHash string   `json:"specification_hash"`
+		AcceptanceHash    string   `json:"acceptance_hash"`
+		FailurePolicyHash string   `json:"failure_policy_hash"`
+		LimitsHash        string   `json:"limits_hash"`
+		WorkByHeight      uint64   `json:"work_by_height"`
+		ReturnByHeight    uint64   `json:"return_by_height"`
+		SuccessArtifacts  []string `json:"success_artifacts"`
+		FailureArtifacts  []string `json:"failure_artifacts"`
+	}{
+		Domain:            contractProtocolTermsDomain,
+		Purpose:           exp.purpose,
+		Outcome:           exp.outcome,
+		Scope:             exp.scope,
+		Nonce:             exp.nonce,
+		TaskID:            exp.taskID,
+		Generation:        exp.generation,
+		SpecificationHash: exp.specificationHash,
+		AcceptanceHash:    exp.acceptanceHash,
+		FailurePolicyHash: exp.failurePolicyHash,
+		LimitsHash:        exp.limitsHash,
+		WorkByHeight:      exp.workByHeight,
+		ReturnByHeight:    exp.returnByHeight,
+		SuccessArtifacts:  exp.successArtifacts,
+		FailureArtifacts:  exp.failureArtifacts,
+	})
 }
 
 func contractProposal(j Job) (pactum.Proposal, error) {

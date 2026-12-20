@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"runtime"
 	"slices"
 	"sync"
 	"time"
@@ -45,13 +44,32 @@ func IsV3AccordPrivacy(p nex.BallotPrivacy) bool {
 // ThresholdAuthorityCustodian isolates a single authority's verifiable secret share
 // from (t,n)-Threshold Paillier DKG so zero single-host private-key custody exists.
 type ThresholdAuthorityCustodian struct {
-	mu          sync.Mutex
-	index       int
-	actor       string
-	public      nex.Public
-	wiped       bool
-	signPartial func(authorities []nex.ThresholdAuthority, snap nex.TwoPhaseThresholdSnapshot, authority nex.Identity, createdAt int64) (nex.TwoPhaseThresholdPartialDecryption, error)
-	wipeFn      func()
+	mu               sync.Mutex
+	index            int
+	actor            string
+	public           nex.Public
+	providerIdentity nex.HEProviderIdentity
+	wiped            bool
+	signPartial      func(authorities []nex.ThresholdAuthority, snap nex.TwoPhaseThresholdSnapshot, authority nex.Identity, createdAt int64) (nex.TwoPhaseThresholdPartialDecryption, error)
+	wipeFn           func()
+}
+
+// ProviderIdentity returns the immutable HE provider identity bound to this custodian.
+func (c *ThresholdAuthorityCustodian) ProviderIdentity() nex.HEProviderIdentity {
+	if c == nil {
+		return nex.HEProviderIdentity{}
+	}
+	return c.providerIdentity
+}
+
+// IsWiped reports whether this custodian's isolated secret share has been wiped.
+func (c *ThresholdAuthorityCustodian) IsWiped() bool {
+	if c == nil {
+		return true
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.wiped
 }
 
 // Index returns the 1-based threshold share index held by this custodian.
@@ -97,7 +115,7 @@ func (c *ThresholdAuthorityCustodian) ComputePartial(
 		return nex.TwoPhaseThresholdPartialDecryption{}, nex.ErrTwoPhaseAuthority
 	}
 	if createdAt <= 0 {
-		createdAt = time.Now().UTC().UnixNano()
+		createdAt = time.Now().UTC().Unix()
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -146,50 +164,46 @@ func (b *ThresholdPublicBundle) Clone() *ThresholdPublicBundle {
 	}
 }
 
-func ApplyThresholdPublicBundleToSpec(spec *nex.TwoPhaseSealedAccordSpec, b *ThresholdPublicBundle) error {
+// ApplyThresholdPublicBundleWithHandle strictly parses b.PublicKey into an
+// opaque ThresholdPublicKeyHandle, verifies threshold/roster cardinalities,
+// and applies it to spec without inspecting internal HE key fields.
+func ApplyThresholdPublicBundleWithHandle(spec *nex.TwoPhaseSealedAccordSpec, b *ThresholdPublicBundle) (*nex.ThresholdPublicKeyHandle, error) {
 	if spec == nil || b == nil || len(b.PublicKey) == 0 || len(b.Authorities) < 2 {
-		return ErrV3ThresholdBundleRequired
+		return nil, ErrV3ThresholdBundleRequired
 	}
-	wrapper, err := json.Marshal(struct {
-		ThresholdPublicKey json.RawMessage `json:"threshold_public_key"`
-	}{
-		ThresholdPublicKey: b.PublicKey,
-	})
+	pkHandle, err := nex.ParseThresholdPublicKeyJSON(b.PublicKey)
 	if err != nil {
-		return fmt.Errorf("encode threshold public bundle: %w", err)
+		return nil, fmt.Errorf("decode threshold public key: %w", err)
 	}
-	var tmp nex.TwoPhaseSealedAccordSpec
-	if err := json.Unmarshal(wrapper, &tmp); err != nil {
-		return fmt.Errorf("decode threshold public key: %w", err)
+	if b.Threshold > 0 && b.Threshold != pkHandle.Threshold() {
+		return nil, fmt.Errorf("%w: bundle threshold=%d mismatches key threshold=%d", ErrV3ThresholdBundleRequired, b.Threshold, pkHandle.Threshold())
 	}
-	if tmp.ThresholdPublicKey == nil {
-		return ErrV3ThresholdBundleRequired
+	if (b.Total > 0 && b.Total != pkHandle.Total()) || len(b.Authorities) != pkHandle.Total() {
+		return nil, fmt.Errorf("%w: authority roster size (%d) mismatches key total (%d)", ErrV3ThresholdBundleRequired, len(b.Authorities), pkHandle.Total())
 	}
-	if err := tmp.ThresholdPublicKey.Validate(); err != nil {
-		return fmt.Errorf("invalid threshold public key: %w", err)
+	if err := pkHandle.ApplyToSpec(spec, CloneThresholdAuthorities(b.Authorities)); err != nil {
+		return nil, fmt.Errorf("apply threshold public key: %w", err)
 	}
-	if b.Threshold > 0 && b.Threshold != tmp.ThresholdPublicKey.Threshold {
-		return fmt.Errorf("%w: bundle threshold=%d mismatches key threshold=%d", ErrV3ThresholdBundleRequired, b.Threshold, tmp.ThresholdPublicKey.Threshold)
-	}
-	if (b.Total > 0 && b.Total != tmp.ThresholdPublicKey.Total) || len(b.Authorities) != tmp.ThresholdPublicKey.Total {
-		return fmt.Errorf("%w: authority roster size (%d) mismatches key total (%d)", ErrV3ThresholdBundleRequired, len(b.Authorities), tmp.ThresholdPublicKey.Total)
-	}
-	spec.PaillierPublicKey = tmp.ThresholdPublicKey.NBytes()
-	spec.ThresholdPublicKey = tmp.ThresholdPublicKey
-	spec.ThresholdAuthorities = CloneThresholdAuthorities(b.Authorities)
-	return nil
+	return pkHandle, nil
+}
+
+func ApplyThresholdPublicBundleToSpec(spec *nex.TwoPhaseSealedAccordSpec, b *ThresholdPublicBundle) error {
+	_, err := ApplyThresholdPublicBundleWithHandle(spec, b)
+	return err
 }
 
 // ThresholdDKGCustody is a transient (t,n)-Threshold Paillier DKG ceremony container
-// holding public committee metadata and split per-authority ThresholdAuthorityCustodian
-// instances until each authority claims its own custodian via TakeCustodian.
+// holding public committee metadata, provider identity, and split per-authority
+// ThresholdAuthorityCustodian instances until each authority claims its own
+// custodian via TakeCustodian.
 type ThresholdDKGCustody struct {
-	mu          sync.Mutex
-	threshold   int
-	total       int
-	authorities []nex.ThresholdAuthority
-	pubBundle   *ThresholdPublicBundle
-	custodians  map[string]*ThresholdAuthorityCustodian
+	mu               sync.Mutex
+	threshold        int
+	total            int
+	providerIdentity nex.HEProviderIdentity
+	authorities      []nex.ThresholdAuthority
+	pubBundle        *ThresholdPublicBundle
+	custodians       map[string]*ThresholdAuthorityCustodian
 }
 
 const (
@@ -205,55 +219,21 @@ type thresholdPoolKey struct {
 }
 
 type thresholdKeyPool struct {
-	mu           sync.Mutex
-	queues       map[thresholdPoolKey][]*nex.ThresholdKeyDistribution
-	inflight     map[thresholdPoolKey]int
-	placeholders map[int][]nex.Public
-	sem          chan struct{}
+	mu         sync.Mutex
+	pool       *nex.ThresholdDealerPool
+	suppressed map[thresholdPoolKey]bool
+	inflight   map[thresholdPoolKey]int
 }
 
 func newThresholdKeyPool() *thresholdKeyPool {
-	conc := min(4, max(2, runtime.GOMAXPROCS(0)/2))
 	return &thresholdKeyPool{
-		queues:       make(map[thresholdPoolKey][]*nex.ThresholdKeyDistribution),
-		inflight:     make(map[thresholdPoolKey]int),
-		placeholders: make(map[int][]nex.Public),
-		sem:          make(chan struct{}, conc),
+		pool:       nex.NewThresholdDealerPool(defaultThresholdPoolMaxPerShape, defaultThresholdPoolMaxShapes),
+		suppressed: make(map[thresholdPoolKey]bool),
+		inflight:   make(map[thresholdPoolKey]int),
 	}
 }
 
 var defaultThresholdKeyPool = newThresholdKeyPool()
-
-func (p *thresholdKeyPool) placeholderAuthorities(total int) ([]nex.Public, error) {
-	p.mu.Lock()
-	if cached, ok := p.placeholders[total]; ok && len(cached) == total {
-		p.mu.Unlock()
-		return cached, nil
-	}
-	p.mu.Unlock()
-
-	pubs := make([]nex.Public, total)
-	for i := range total {
-		id, err := nex.NewIdentity()
-		if err != nil {
-			return nil, fmt.Errorf("generate placeholder threshold authority: %w", err)
-		}
-		pub, err := id.Public()
-		if err != nil {
-			return nil, fmt.Errorf("extract placeholder threshold public: %w", err)
-		}
-		pubs[i] = pub
-	}
-
-	p.mu.Lock()
-	if cached, ok := p.placeholders[total]; ok && len(cached) == total {
-		p.mu.Unlock()
-		return cached, nil
-	}
-	p.placeholders[total] = pubs
-	p.mu.Unlock()
-	return pubs, nil
-}
 
 func normalizeThresholdPoolKey(bits, threshold, total int) thresholdPoolKey {
 	if bits == 0 {
@@ -262,15 +242,34 @@ func normalizeThresholdPoolKey(bits, threshold, total int) thresholdPoolKey {
 	return thresholdPoolKey{bits: bits, threshold: threshold, total: total}
 }
 
-// WarmThresholdKeyPool asynchronously pre-generates up to count DKG distributions
-// for the given (bits, threshold, total) configuration so OpenAccord /
-// NewThresholdDKGCustody can bind fresh ThresholdAuthorities in sub-millisecond time.
+// WarmThresholdKeyPool asynchronously pre-generates up to count unbound DKG dealers
+// for the given (bits, threshold, total) configuration using the default provider.
 func WarmThresholdKeyPool(bits, threshold, total, count int) {
-	if bits != 0 && bits < 3072 {
-		return
+	_ = WarmThresholdKeyPoolWithProvider(nex.HEProviderIDReferenceMathBig, bits, threshold, total, count, false)
+}
+
+// WarmThresholdKeyPoolWithProvider asynchronously pre-generates up to count unbound
+// DKG dealers isolated by provider identity when the provider review gate passes.
+func WarmThresholdKeyPoolWithProvider(providerID string, bits, threshold, total, count int, enforce bool) error {
+	if bits == 0 {
+		bits = 3072
+	}
+	if bits < 3072 || bits > 8192 || bits%2 != 0 {
+		return nex.ErrHEProviderWidthUnsupported
 	}
 	if threshold < 2 || total < threshold {
-		return
+		return nex.ErrAccordSpec
+	}
+	k := normalizeThresholdPoolKey(bits, threshold, total)
+	if _, err := nex.ValidateHEProviderReadiness(providerID, nex.HECustodyRequirement{
+		Mode:         nex.BallotPrivacyThresholdPaillier,
+		LocalCustody: true,
+		ModulusBits:  bits,
+		Threshold:    threshold,
+		Total:        total,
+		Enforce:      enforce,
+	}); err != nil {
+		return err
 	}
 	if count <= 0 {
 		count = defaultThresholdPoolRefill
@@ -278,97 +277,69 @@ func WarmThresholdKeyPool(bits, threshold, total, count int) {
 	if count > defaultThresholdPoolMaxPerShape {
 		count = defaultThresholdPoolMaxPerShape
 	}
-	defaultThresholdKeyPool.warm(normalizeThresholdPoolKey(bits, threshold, total), count)
+	defaultThresholdKeyPool.warm(providerID, k, count, enforce)
+	return nil
 }
 
-func (p *thresholdKeyPool) warm(k thresholdPoolKey, target int) {
-	if p == nil || k.bits < 3072 || k.threshold < 2 || k.total < k.threshold {
+func (p *thresholdKeyPool) isSuppressed(k thresholdPoolKey) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.suppressed[k]
+}
+
+func (p *thresholdKeyPool) warm(providerID string, k thresholdPoolKey, target int, enforce bool) {
+	if p == nil || k.bits < 3072 || k.threshold < 2 || k.total < k.threshold || p.isSuppressed(k) {
 		return
 	}
 	if target > defaultThresholdPoolMaxPerShape {
 		target = defaultThresholdPoolMaxPerShape
 	}
 	p.mu.Lock()
-	if len(p.queues) >= defaultThresholdPoolMaxShapes {
-		if _, exists := p.queues[k]; !exists {
+	if p.inflight[k] >= defaultThresholdPoolMaxPerShape {
+		p.mu.Unlock()
+		return
+	}
+	p.inflight[k]++
+	p.mu.Unlock()
+
+	go func() {
+		defer func() {
+			p.mu.Lock()
+			p.inflight[k]--
+			if p.inflight[k] <= 0 {
+				delete(p.inflight, k)
+			}
 			p.mu.Unlock()
-			return
-		}
-	}
-	have := len(p.queues[k]) + p.inflight[k]
-	need := target - have
-	if need <= 0 {
-		p.mu.Unlock()
-		return
-	}
-	p.inflight[k] += need
-	p.mu.Unlock()
-
-	for range need {
-		go p.generateAndEnqueue(k)
-	}
-}
-
-func (p *thresholdKeyPool) generateAndEnqueue(k thresholdPoolKey) {
-	defer func() {
-		p.mu.Lock()
-		p.inflight[k]--
-		if p.inflight[k] <= 0 {
-			delete(p.inflight, k)
-		}
-		p.mu.Unlock()
+		}()
+		_ = p.pool.Warm(providerID, k.bits, k.threshold, k.total, target, enforce)
 	}()
-
-	placeholders, err := p.placeholderAuthorities(k.total)
-	if err != nil {
-		return
-	}
-
-	p.sem <- struct{}{}
-	dist, genErr := nex.NewThresholdKeyDistribution(k.bits, k.threshold, placeholders)
-	<-p.sem
-	if genErr != nil {
-		return
-	}
-
-	p.mu.Lock()
-	if len(p.queues[k]) >= defaultThresholdPoolMaxPerShape {
-		p.mu.Unlock()
-		dist.WipeShares()
-		return
-	}
-	p.queues[k] = append(p.queues[k], dist)
-	p.mu.Unlock()
 }
 
-func (p *thresholdKeyPool) acquire(bits, threshold, total int) (*nex.ThresholdKeyDistribution, bool, error) {
+func (p *thresholdKeyPool) acquire(providerID string, bits, threshold, total int, enforce bool) (*nex.ThresholdDealerHandle, bool, error) {
 	k := normalizeThresholdPoolKey(bits, threshold, total)
-	p.mu.Lock()
-	if q := p.queues[k]; len(q) > 0 {
-		dist := q[len(q)-1]
-		q[len(q)-1] = nil
-		q = q[:len(q)-1]
-		if len(q) == 0 {
-			delete(p.queues, k)
-		} else {
-			p.queues[k] = q
-		}
-		p.mu.Unlock()
-		p.warm(k, defaultThresholdPoolRefill)
-		return dist, true, nil
+	if providerID == "" {
+		providerID = nex.HEProviderIDReferenceMathBig
 	}
-	p.mu.Unlock()
-
-	placeholders, err := p.placeholderAuthorities(k.total)
+	readiness, err := nex.ValidateHEProviderReadiness(providerID, nex.HECustodyRequirement{
+		Mode:         nex.BallotPrivacyThresholdPaillier,
+		LocalCustody: true,
+		ModulusBits:  k.bits,
+		Threshold:    k.threshold,
+		Total:        k.total,
+		Enforce:      enforce,
+	})
 	if err != nil {
 		return nil, false, err
 	}
-	dist, err := nex.NewThresholdKeyDistribution(k.bits, k.threshold, placeholders)
+	wasWarm := p.pool.AvailableFor(readiness.Identity, k.bits, k.threshold, k.total) > 0
+	dealer, err := p.pool.Acquire(providerID, k.bits, k.threshold, k.total, enforce)
 	if err != nil {
 		return nil, false, err
 	}
-	p.warm(k, 1)
-	return dist, false, nil
+	if !enforce && !p.isSuppressed(k) {
+		p.warm(providerID, k, 1, false)
+	}
+	return dealer, wasWarm, nil
 }
 
 func BuildRealThresholdRoster(threshold int, authorities []nex.Public) ([]nex.ThresholdAuthority, error) {
@@ -399,10 +370,16 @@ func BuildRealThresholdRoster(threshold int, authorities []nex.Public) ([]nex.Th
 }
 
 // NewThresholdDKGCustody runs (threshold, len(authorities))-Threshold Paillier DKG
-// via thresholdKeyPool / nex.NewThresholdKeyDistribution (-> he.GenerateThresholdKey),
-// transfers every share into an isolated per-authority ThresholdAuthorityCustodian bound
-// to authorities, builds the pure-public ThresholdPublicBundle, and wipes the distributor map.
+// using the default provider in non-enforce mode, transferring each share into an
+// isolated per-authority ThresholdAuthorityCustodian and disposing the dealer.
 func NewThresholdDKGCustody(bits, threshold int, authorities []nex.Public) (*ThresholdDKGCustody, error) {
+	return NewThresholdDKGCustodyWithProvider(nex.HEProviderIDReferenceMathBig, bits, threshold, authorities, false)
+}
+
+// NewThresholdDKGCustodyWithProvider runs provider-gated (threshold, len(authorities))-
+// Threshold Paillier DKG via nex.ThresholdDealerPool / BeginUnboundThresholdDealerSetup,
+// failing closed under enforce mode when the provider lacks constant-time review.
+func NewThresholdDKGCustodyWithProvider(providerID string, bits, threshold int, authorities []nex.Public, enforce bool) (*ThresholdDKGCustody, error) {
 	if threshold == 0 && len(authorities) >= 2 {
 		threshold = (len(authorities) / 2) + 1
 		if threshold < 2 {
@@ -414,65 +391,81 @@ func NewThresholdDKGCustody(bits, threshold int, authorities []nex.Public) (*Thr
 		return nil, err
 	}
 	if bits != 0 && bits < 3072 {
-		// Fail closed using nex validation directly without pooling weak moduli.
 		return nil, fmt.Errorf("threshold Paillier bits (%d) must be >= 3072", bits)
 	}
 
 	start := time.Now()
-	dist, fromPool, err := defaultThresholdKeyPool.acquire(bits, threshold, len(roster))
+	dealer, fromPool, err := defaultThresholdKeyPool.acquire(providerID, bits, threshold, len(roster), enforce)
 	if err != nil {
 		return nil, err
 	}
-	defer dist.WipeShares()
+	defer dealer.Abort()
 	if !fromPool {
 		telemetry.Default().Nexum.ObservePaillierKeygen(time.Since(start))
 	}
 
-	pk := dist.PublicKey
-	pkJSON, err := json.Marshal(pk)
+	if err := dealer.BindAuthorities(authorities); err != nil {
+		return nil, err
+	}
+	boundRoster, err := dealer.Authorities()
+	if err != nil {
+		return nil, err
+	}
+	pkHandle := dealer.PublicKey()
+	if pkHandle == nil {
+		return nil, ErrV3ThresholdBundleRequired
+	}
+	pkJSON, err := pkHandle.MarshalJSON()
 	if err != nil {
 		return nil, fmt.Errorf("marshal threshold public key: %w", err)
 	}
-	if len(dist.Authorities) != len(roster) {
-		return nil, fmt.Errorf("threshold DKG authority count mismatch: got %d want %d", len(dist.Authorities), len(roster))
-	}
-	custodians := make(map[string]*ThresholdAuthorityCustodian, len(roster))
-	for i, placeholderAuth := range dist.Authorities {
-		sh, ok := dist.TakeShare(placeholderAuth.Actor)
-		if !ok || sh == nil || sh.Index != i+1 {
+
+	custodians := make(map[string]*ThresholdAuthorityCustodian, len(boundRoster))
+	for _, realAuth := range boundRoster {
+		sh, err := dealer.DetachShare(realAuth.Actor)
+		if err != nil || sh == nil {
 			for _, c := range custodians {
 				c.Wipe()
 			}
-			return nil, fmt.Errorf("threshold DKG failed to produce share for authority %s", roster[i].Actor)
+			return nil, fmt.Errorf("threshold DKG failed to detach share for authority %s: %w", realAuth.Actor, err)
 		}
 		share := sh
-		realAuth := roster[i]
 		custodians[realAuth.Actor] = &ThresholdAuthorityCustodian{
-			index:  realAuth.Index,
-			actor:  realAuth.Actor,
-			public: realAuth.Public,
+			index:            realAuth.Index,
+			actor:            realAuth.Actor,
+			public:           realAuth.Public,
+			providerIdentity: share.ProviderIdentity(),
 			signPartial: func(authRoster []nex.ThresholdAuthority, snap nex.TwoPhaseThresholdSnapshot, authority nex.Identity, createdAt int64) (nex.TwoPhaseThresholdPartialDecryption, error) {
-				return nex.ComputeTwoPhaseThresholdPartial(pk, authRoster, snap, authority, share, createdAt)
+				return share.ComputePartial(authRoster, snap, authority, createdAt)
 			},
 			wipeFn: func() {
 				share.Wipe()
 			},
 		}
 	}
-	dist.WipeShares()
+	dealer.Abort()
 
 	return &ThresholdDKGCustody{
-		threshold:   pk.Threshold,
-		total:       pk.Total,
-		authorities: roster,
+		threshold:        pkHandle.Threshold(),
+		total:            pkHandle.Total(),
+		providerIdentity: dealer.ProviderIdentity(),
+		authorities:      boundRoster,
 		pubBundle: &ThresholdPublicBundle{
-			Threshold:   pk.Threshold,
-			Total:       pk.Total,
+			Threshold:   pkHandle.Threshold(),
+			Total:       pkHandle.Total(),
 			PublicKey:   pkJSON,
-			Authorities: CloneThresholdAuthorities(roster),
+			Authorities: CloneThresholdAuthorities(boundRoster),
 		},
 		custodians: custodians,
 	}, nil
+}
+
+// ProviderIdentity returns the immutable HE provider identity that generated this ceremony.
+func (d *ThresholdDKGCustody) ProviderIdentity() nex.HEProviderIdentity {
+	if d == nil {
+		return nex.HEProviderIdentity{}
+	}
+	return d.providerIdentity
 }
 
 // PublicBundle returns a cloned pure-public ThresholdPublicBundle containing zero shares.

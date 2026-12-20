@@ -16,14 +16,14 @@ import (
 // Neither a report nor a graph entry authorizes a subsequent operation.
 // The return value covers the signed handoff alone. It does not attest to
 // artifact availability or successful projection to the local graph.
-func Project(dir string, h nex.TaskHandoff, taskID, resultHash string, now time.Time) bool {
+func Project(dir string, h nex.TaskHandoffV3, taskID, resultHash string, now time.Time) bool {
 	if dir == "" {
 		return false
 	}
 	result := h.Result
 	status, summary := "attention", fmt.Sprintf("Task %s ended as %s.", taskID, result.Outcome)
 	graphState := "not_applicable"
-	verified, err := nex.VerifyTaskHandoff(h, taskID, resultHash)
+	verified, _, err := nex.VerifyTaskHandoffV3(h, nex.TaskHandoffV3Pins{ExpectedTaskID: taskID, ExpectedResultHash: resultHash})
 	handoffVerified := err == nil
 	if err != nil {
 		status, summary = "error", "Handoff verification failed."

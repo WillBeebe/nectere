@@ -56,7 +56,7 @@ func buildClaimReworkNotes(wakeReasonOverride string, nextGen uint64, resolution
 	return strings.Join(parts, " | ")
 }
 
-// ClaimTaskRequest claims a generation-fenced TaskLease and commits a ProtocolVersionV2 attempt.
+// ClaimTaskRequest claims a generation-fenced TaskLease and commits a ProtocolVersionV3 attempt.
 type ClaimTaskRequest struct {
 	SwarmID         string   `json:"swarm_id"`
 	CallerConvID    string   `json:"caller_conv_id"`
@@ -409,7 +409,7 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 		{assignee, ls.vault, workerPub},
 	}
 	var subleaseDeciderPub nex.Public
-	if claimParentLease != nil {
+	if hasSubleaseOrDelegationLineage(ls.aggregate.Metadata(), claimParentLease != nil) {
 		_, dPub, dErr := ls.vault.EnsureIdentity(subleaseDeciderVaultKey)
 		if dErr != nil {
 			rollbackLeaseOnErr()
@@ -497,7 +497,7 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 	claimSigners := make(map[string]commitment.Signer, len(admitActors))
 	for _, actor := range admitActors {
 		claimInput.AdmitActors = append(claimInput.AdmitActors, lifecycle.ClaimActor{Name: actor.name, Public: actor.pub})
-		claimSigners[actor.name] = memberSigner{actor.vault, actor.name}
+		claimSigners[actor.name] = memberSignerV3{actor.vault, actor.name}
 	}
 	for _, witness := range witnessMeta {
 		claimInput.Witnesses = append(claimInput.Witnesses, lifecycle.ClaimWitness{Name: witness.name, PublicID: witness.pubID})
@@ -762,8 +762,8 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 	return cloneTask(rec), wake, nil
 }
 
-// ClaimTask executes CoordinationStore.Claim with ExpectedGeneration CAS and commits ProtocolV2
-// via a single ProtocolStore.Transact. Supports NextReady work-stealing, multi-witness preservation,
+// ClaimTask executes CoordinationStore.Claim with ExpectedGeneration CAS and commits ProtocolV3
+// via ProtocolV3Store. Supports NextReady work-stealing, multi-witness preservation,
 // least_loaded/round_robin/all_verifiers witness selection, and SuppressWake.
 func (m *Manager) ClaimTask(req ClaimTaskRequest) (*TaskRecord, error) {
 	ls, caller, err := m.resolveSwarmAndMember(req.SwarmID, req.CallerConvID)
@@ -986,6 +986,31 @@ func (m *Manager) ClaimNextReady(req ClaimTaskRequest) (*ClaimTaskResult, error)
 	}, nil
 }
 
+type memberSignerV3 struct {
+	vault *KeyVault
+	name  string
+}
+
+func (s memberSignerV3) SignDomain(domain string, value any) ([]byte, error) {
+	return s.vault.SignDomain(s.name, domain, value)
+}
+
+func (s memberSignerV3) SignTaskClaimV3(claim nex.TaskClaimV3) (nex.TaskClaimV3, error) {
+	return s.vault.SignTaskClaimV3(s.name, claim)
+}
+
+func (s memberSignerV3) SignStageReport(report nex.StageReport) (nex.StageReport, error) {
+	return s.vault.SignStageReport(s.name, report)
+}
+
+func (s memberSignerV3) SignGradedReview(rev nex.GradedReview) (nex.GradedReview, error) {
+	return s.vault.SignGradedReview(s.name, rev)
+}
+
+func (s memberSignerV3) SignTaskTerminalBindingV3(binding nex.TaskTerminalBindingV3) (nex.TaskTerminalBindingV3, error) {
+	return s.vault.SignTaskTerminalBindingV3(s.name, binding)
+}
+
 // ClaimTasksBatch claims multiple tasks in one batched pass with a single state flush.
 func (m *Manager) ClaimTasksBatch(swarmID, callerConvID string, reqs []ClaimTaskRequest) (*ClaimBatchResult, error) {
 	if len(reqs) == 0 {
@@ -1047,4 +1072,14 @@ func (m *Manager) ClaimTasksBatch(swarmID, callerConvID string, reqs []ClaimTask
 	}
 	m.RecordMCPActivity(callerConvID)
 	return res, nil
+}
+
+func hasSubleaseOrDelegationLineage(st *SwarmSnapshot, hasParentLease bool) bool {
+	if hasParentLease {
+		return true
+	}
+	if st == nil || st.Lineage == nil {
+		return false
+	}
+	return st.Lineage.ParentLease != nil || st.Lineage.DelegationGrant != nil || len(st.Lineage.GrantChain) > 0
 }

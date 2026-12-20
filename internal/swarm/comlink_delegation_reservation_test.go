@@ -33,7 +33,7 @@ func TestRemoteDelegatedChildMutationRespectsTaskReservation(t *testing.T) {
 	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
 	f := h.initSwarm("coord-child-fence", "child binding", "preserve report inputs", func(r *InitSwarmRequest) {
 		r.AutoDispatch = dagBoolPtr(false)
-		r.ProtocolVersion = ProtocolVersionV2
+		r.ProtocolVersion = ProtocolVersionV3
 	})
 	f.spawn("worker", RoleWorker, "flash-lite", parked)
 	f.task("task", "parent", func(r *CreateTaskRequest) { r.ReadOnly = true })

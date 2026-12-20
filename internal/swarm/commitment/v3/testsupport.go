@@ -34,7 +34,7 @@ func SuppressThresholdRefillForTesting(bits, threshold, total int) {
 	requireTesting()
 	defaultThresholdKeyPool.mu.Lock()
 	defer defaultThresholdKeyPool.mu.Unlock()
-	defaultThresholdKeyPool.inflight[normalizeThresholdPoolKey(bits, threshold, total)] = defaultThresholdPoolMaxPerShape
+	defaultThresholdKeyPool.suppressed[normalizeThresholdPoolKey(bits, threshold, total)] = true
 }
 func NewSharedThresholdCustodyForTesting(authorities []nex.Public, dist *nex.ThresholdKeyDistribution) (*ThresholdDKGCustody, error) {
 	requireTesting()

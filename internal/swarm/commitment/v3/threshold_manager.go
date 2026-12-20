@@ -21,6 +21,7 @@ type V3AccordOpenRequest struct {
 	Nonce                string                `json:"nonce,omitempty"`
 	Purpose              string                `json:"purpose"`
 	Scope                string                `json:"scope,omitempty"`
+	PolicyHash           string                `json:"policy_hash,omitempty"`
 	Privacy              nex.BallotPrivacy     `json:"privacy,omitempty"` // two_phase_sealed | threshold_paillier
 	ThresholdEnabled     bool                  `json:"threshold_enabled,omitempty"`
 	Threshold            int                   `json:"threshold,omitempty"`
@@ -44,8 +45,11 @@ type V3AccordOpenRequest struct {
 	MinApprovalWeight    uint64                `json:"min_approval_weight,omitempty"`
 	MandatoryRoles       []nex.RoleRequirement `json:"mandatory_roles,omitempty"`
 	// Pre-distributed pure-public threshold bundle (zero private shares in V3AccordManager).
-	ThresholdPublicBundle *ThresholdPublicBundle `json:"threshold_public_bundle,omitempty"`
-	LocalSwarmSplitMode   bool                   `json:"-"`
+	ThresholdPublicBundle *ThresholdPublicBundle  `json:"threshold_public_bundle,omitempty"`
+	LocalSwarmSplitMode   bool                    `json:"-"`
+	ProviderID            string                  `json:"provider_id,omitempty"`
+	EnforceCustody        bool                    `json:"enforce_custody,omitempty"`
+	SoDContext            nex.TrustedSoDContextV3 `json:"-"`
 	// Optional single-authority Paillier key override for non-threshold callers:
 	ExternalKey *nex.SealedTallyKey `json:"-"`
 }
@@ -65,6 +69,8 @@ type V3AccordRecord struct {
 	HasSingleHostTallyKey   bool                              `json:"has_single_host_tally_key"`
 	ZeroSingleHostCustody   bool                              `json:"zero_single_host_custody"`
 	CustodyMode             string                            `json:"custody_mode,omitempty"`
+	ProviderIdentity        nex.HEProviderIdentity            `json:"provider_identity,omitempty"`
+	EnforceCustody          bool                              `json:"enforce_custody,omitempty"`
 	Phase                   nex.TwoPhaseAccordPhase           `json:"phase"`
 	Options                 []nex.AccordOption                `json:"options,omitempty"`
 	ProposalCount           int                               `json:"proposal_count"`
@@ -97,6 +103,10 @@ type v3AccordEntry struct {
 	threshold             int
 	zeroSingleHostCustody bool
 	custodyMode           string
+	providerID            string
+	providerIdentity      nex.HEProviderIdentity
+	enforceCustody        bool
+	sodCtx                nex.TrustedSoDContextV3
 	accord                *nex.TwoPhaseSealedAccord
 	tallyKey              *nex.SealedTallyKey
 	tallyKeyFromPool      bool
@@ -304,6 +314,7 @@ func (m *V3AccordManager) OpenAccord(req V3AccordOpenRequest) (*V3AccordRecord, 
 		Nonce:               nonce,
 		Purpose:             truncateText(nonEmpty(req.Purpose, "V3 collective decision "+gateID), 240),
 		Scope:               scope,
+		PolicyHash:          req.PolicyHash,
 		Participants:        slices.Clone(req.Participants),
 		AuthorizedProposers: slices.Clone(req.AuthorizedProposers),
 		AuthorizedAttesters: slices.Clone(req.AuthorizedAttesters),
@@ -328,8 +339,16 @@ func (m *V3AccordManager) OpenAccord(req V3AccordOpenRequest) (*V3AccordRecord, 
 		tallyKeyUsed     bool
 		zeroSingleHost   bool
 		custodyMode      string
+		providerID       = strings.TrimSpace(req.ProviderID)
+		providerIdentity nex.HEProviderIdentity
 		thresholdT       int
+		modBits          int
+		totalAuth        int
+		pkHandle         *nex.ThresholdPublicKeyHandle
 	)
+	if providerID == "" && !req.EnforceCustody {
+		providerID = nex.HEProviderIDReferenceMathBig
+	}
 	if thresholdEnabled {
 		if req.ThresholdBits > 0 && req.ThresholdBits < 3072 {
 			return nil, fmt.Errorf("threshold_bits (%d) must be >= 3072 for TwoPhaseSealedAccord", req.ThresholdBits)
@@ -337,11 +356,16 @@ func (m *V3AccordManager) OpenAccord(req V3AccordOpenRequest) (*V3AccordRecord, 
 		if req.ThresholdPublicBundle == nil {
 			return nil, ErrV3ThresholdBundleRequired
 		}
-		if err := ApplyThresholdPublicBundleToSpec(&spec, req.ThresholdPublicBundle); err != nil {
-			return nil, err
+		var bErr error
+		pkHandle, bErr = ApplyThresholdPublicBundleWithHandle(&spec, req.ThresholdPublicBundle)
+		if bErr != nil {
+			return nil, bErr
 		}
-		if req.Threshold > 0 && req.Threshold != spec.ThresholdPublicKey.Threshold {
-			return nil, fmt.Errorf("%w: requested threshold=%d mismatches bundle threshold=%d", ErrV3ThresholdBundleRequired, req.Threshold, spec.ThresholdPublicKey.Threshold)
+		thresholdT = pkHandle.Threshold()
+		totalAuth = pkHandle.Total()
+		modBits = pkHandle.Bits()
+		if req.Threshold > 0 && req.Threshold != thresholdT {
+			return nil, fmt.Errorf("%w: requested threshold=%d mismatches bundle threshold=%d", ErrV3ThresholdBundleRequired, req.Threshold, thresholdT)
 		}
 		if len(req.ThresholdAuthorities) > 0 {
 			if len(req.ThresholdAuthorities) != len(spec.ThresholdAuthorities) {
@@ -357,7 +381,18 @@ func (m *V3AccordManager) OpenAccord(req V3AccordOpenRequest) (*V3AccordRecord, 
 				}
 			}
 		}
-		thresholdT = spec.ThresholdPublicKey.Threshold
+		readiness, rErr := nex.ValidateHEProviderReadiness(providerID, nex.HECustodyRequirement{
+			Mode:         privacy,
+			LocalCustody: req.LocalSwarmSplitMode,
+			ModulusBits:  modBits,
+			Threshold:    thresholdT,
+			Total:        totalAuth,
+			Enforce:      req.EnforceCustody,
+		})
+		if rErr != nil {
+			return nil, rErr
+		}
+		providerIdentity = readiness.Identity
 		if req.LocalSwarmSplitMode {
 			zeroSingleHost = false
 			custodyMode = "local_dkg_split_authorities"
@@ -368,31 +403,70 @@ func (m *V3AccordManager) OpenAccord(req V3AccordOpenRequest) (*V3AccordRecord, 
 	} else {
 		zeroSingleHost = false
 		custodyMode = "single_host_paillier"
-		if req.ExternalKey != nil {
-			tallyKey = req.ExternalKey
-		} else if req.PaillierBits == 0 || req.PaillierBits == 3072 {
-			pool := DefaultPaillierPool()
-			tk, err := pool.Acquire()
-			if err != nil {
-				return nil, fmt.Errorf("acquire Paillier key: %w", err)
-			}
-			tallyKey = tk
-			tallyKeyFromPool = true
-			defer func() {
-				if !tallyKeyUsed && tallyKeyFromPool {
-					pool.Release(tallyKey)
-				}
-			}()
-		} else {
-			start := time.Now()
-			tk, err := nex.NewSealedTallyKey(req.PaillierBits)
-			if err != nil {
-				return nil, fmt.Errorf("generate %d-bit Paillier key: %w", req.PaillierBits, err)
-			}
-			telemetry.Default().Nexum.ObservePaillierKeygen(time.Since(start))
-			tallyKey = tk
+		modBits = req.PaillierBits
+		if modBits == 0 {
+			modBits = 3072
 		}
-		spec.PaillierPublicKey = tallyKey.PublicKey()
+		if req.ExternalKey != nil {
+			if req.ExternalKey.IsWiped() {
+				return nil, nex.ErrHEKeyWiped
+			}
+			extID := req.ExternalKey.ProviderIdentity()
+			checkProv := providerID
+			if checkProv == "" && extID.ID != "" {
+				checkProv = extID.ID
+			}
+			readiness, rErr := nex.ValidateHEProviderReadiness(checkProv, nex.HECustodyRequirement{
+				Mode:         privacy,
+				LocalCustody: true,
+				ModulusBits:  req.ExternalKey.Bits(),
+				Enforce:      req.EnforceCustody,
+			})
+			if rErr != nil {
+				return nil, rErr
+			}
+			if !extID.IsZero() && !readiness.Identity.IsZero() && !extID.Equal(readiness.Identity) {
+				return nil, nex.ErrHEProviderMismatch
+			}
+			providerID = readiness.Identity.ID
+			providerIdentity = extID
+			if providerIdentity.IsZero() {
+				providerIdentity = readiness.Identity
+			}
+			tallyKey = req.ExternalKey
+		} else {
+			readiness, rErr := nex.ValidateHEProviderReadiness(providerID, nex.HECustodyRequirement{
+				Mode:         privacy,
+				LocalCustody: true,
+				ModulusBits:  modBits,
+				Enforce:      req.EnforceCustody,
+			})
+			if rErr != nil {
+				return nil, rErr
+			}
+			providerIdentity = readiness.Identity
+			pool := DefaultPaillierPool()
+			tk, err := pool.AcquireWithProvider(providerID, modBits, req.EnforceCustody)
+			if err != nil {
+				return nil, err
+			}
+			tallyKey = tk
+			if !req.EnforceCustody && modBits == 3072 && providerID == nex.HEProviderIDReferenceMathBig {
+				tallyKeyFromPool = true
+				defer func() {
+					if !tallyKeyUsed && tallyKeyFromPool {
+						pool.Release(tallyKey)
+					}
+				}()
+			} else {
+				defer func() {
+					if !tallyKeyUsed && tallyKey != nil {
+						tallyKey.Wipe()
+					}
+				}()
+			}
+		}
+		spec.PaillierPublicKey = tallyKey.PublicKeyExposed()
 	}
 
 	specDigestArr, err := spec.SpecDigest()
@@ -403,6 +477,7 @@ func (m *V3AccordManager) OpenAccord(req V3AccordOpenRequest) (*V3AccordRecord, 
 	if err != nil {
 		return nil, fmt.Errorf("NewTwoPhaseSealedAccord: %w", err)
 	}
+	accord.SetTrustedSoDContext(req.SoDContext)
 
 	now := time.Now().UTC()
 	entry := &v3AccordEntry{
@@ -415,6 +490,10 @@ func (m *V3AccordManager) OpenAccord(req V3AccordOpenRequest) (*V3AccordRecord, 
 		threshold:             thresholdT,
 		zeroSingleHostCustody: zeroSingleHost,
 		custodyMode:           custodyMode,
+		providerID:            providerID,
+		providerIdentity:      providerIdentity,
+		enforceCustody:        req.EnforceCustody,
+		sodCtx:                req.SoDContext,
 		accord:                accord,
 		tallyKey:              tallyKey,
 		tallyKeyFromPool:      tallyKeyFromPool,
@@ -480,9 +559,37 @@ func (m *V3AccordManager) RecordSignedProposal(swarmID, gateID string, prop nex.
 	return entry.recordLocked(), nil
 }
 
+// AttestEvidenceV3 cryptographically replays and records an upstream native V3
+// evidence attestation using explicit TrustedSoDContextV3.
+func (m *V3AccordManager) AttestEvidenceV3(
+	swarmID, gateID string,
+	attester nex.Identity,
+	payload nex.AttestPayload,
+	height uint64,
+	sodCtx nex.TrustedSoDContextV3,
+) (*V3AccordRecord, nex.VerifiedEvidenceFact, error) {
+	entry, err := m.getEntry(swarmID, gateID)
+	if err != nil {
+		return nil, nex.VerifiedEvidenceFact{}, err
+	}
+	entry.mu.Lock()
+	accord := entry.accord
+	entry.mu.Unlock()
+
+	fact, err := accord.AttestEvidenceV3(attester, payload, height, sodCtx)
+	if err != nil {
+		return nil, nex.VerifiedEvidenceFact{}, err
+	}
+
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	entry.attestedFacts = append(entry.attestedFacts, fact)
+	entry.updatedAt = time.Now().UTC()
+	return entry.recordLocked(), fact, nil
+}
+
 // AttestEvidence cryptographically replays and records an upstream evidence attestation
-// (TaskHandoff or ProtocolBundle) for OptionGuard evaluation before Tally, releasing
-// entry.mu around heavy offline verification inside entry.accord.AttestEvidence.
+// (TaskHandoffV3 or ProtocolV3EvidenceBundle) using the entry's TrustedSoDContextV3.
 func (m *V3AccordManager) AttestEvidence(
 	swarmID, gateID string,
 	attester nex.Identity,
@@ -495,9 +602,10 @@ func (m *V3AccordManager) AttestEvidence(
 	}
 	entry.mu.Lock()
 	accord := entry.accord
+	sodCtx := entry.sodCtx
 	entry.mu.Unlock()
 
-	fact, err := accord.AttestEvidence(attester, payload, height)
+	fact, err := accord.AttestEvidenceV3(attester, payload, height, sodCtx)
 	if err != nil {
 		return nil, nex.VerifiedEvidenceFact{}, err
 	}
@@ -561,10 +669,12 @@ func (m *V3AccordManager) CastSealedBallot(
 	}
 	bundle := entry.accord.Bundle()
 	ts := entry.nextTimestampLocked(castAt)
+	providerID := entry.providerID
+	enforce := entry.enforceCustody
 	entry.mu.Unlock()
 
 	encStart := time.Now()
-	ballot, err := nex.EncryptTwoPhaseSealedBallot(bundle.Spec, *freezePtr, voter, choices, rationaleHash, ts)
+	ballot, err := nex.EncryptTwoPhaseSealedBallotWithProvider(providerID, enforce, bundle.Spec, *freezePtr, voter, choices, rationaleHash, ts)
 	if err != nil {
 		return nil, err
 	}
@@ -646,10 +756,12 @@ func (m *V3AccordManager) TallySingleAuthority(
 	ts := entry.nextTimestampLocked(talliedAt)
 	accord := entry.accord
 	tallyKey := entry.tallyKey
+	providerID := entry.providerID
+	enforce := entry.enforceCustody
 	entry.mu.Unlock()
 
 	tallyStart := time.Now()
-	if _, err := accord.Tally(authority, tallyKey, ts); err != nil {
+	if _, err := nex.TallyTwoPhaseSealedAccordWithProvider(accord, providerID, enforce, authority, tallyKey, ts); err != nil {
 		return nil, nex.TwoPhaseSealedAccordBundle{}, err
 	}
 	telemetry.Default().Nexum.ObservePaillierTally(time.Since(tallyStart))
@@ -689,8 +801,7 @@ func (e *v3AccordEntry) getOrComputeThresholdSnapshot() (nex.TwoPhaseThresholdSn
 		accord := e.accord
 		e.mu.Unlock()
 
-		bundle := accord.Bundle()
-		snap, err := nex.PrepareTwoPhaseThresholdSnapshot(accord, bundle.Spec.ThresholdPublicKey)
+		snap, err := nex.PrepareTwoPhaseThresholdSnapshotFromAccord(accord)
 		if err != nil {
 			return nex.TwoPhaseThresholdSnapshot{}, err
 		}
@@ -776,6 +887,7 @@ func (m *V3AccordManager) SubmitThresholdPartial(
 			return nil, nex.ErrTwoPhaseTally
 		}
 	}
+	accord := entry.accord
 	entry.mu.Unlock()
 
 	snap, err := entry.getOrComputeThresholdSnapshot()
@@ -783,7 +895,7 @@ func (m *V3AccordManager) SubmitThresholdPartial(
 		return nil, err
 	}
 
-	if err := nex.VerifyTwoPhaseThresholdPartial(bundle.Spec.ThresholdPublicKey, bundle.Spec.ThresholdAuthorities, snap, partial); err != nil {
+	if err := nex.VerifyTwoPhaseThresholdPartialFromAccord(accord, snap, partial); err != nil {
 		return nil, err
 	}
 
@@ -840,7 +952,6 @@ func (m *V3AccordManager) FinalizeThresholdTally(
 	}
 	entry.mu.Unlock()
 
-	bundle := accord.Bundle()
 	slices.SortFunc(partials, func(a, b nex.TwoPhaseThresholdPartialDecryption) int {
 		if a.AuthorityIndex < b.AuthorityIndex {
 			return -1
@@ -852,10 +963,8 @@ func (m *V3AccordManager) FinalizeThresholdTally(
 	})
 
 	tallyStart := time.Now()
-	thBundle, err := nex.FinalizeTwoPhaseThresholdTally(
+	thBundle, err := nex.FinalizeTwoPhaseThresholdTallyFromAccord(
 		accord,
-		bundle.Spec.ThresholdPublicKey,
-		bundle.Spec.ThresholdAuthorities,
 		partials,
 		talliedAt,
 	)
@@ -975,9 +1084,27 @@ func (m *V3AccordManager) DeleteAccord(swarmID, gateID string) {
 	m.mu.Unlock()
 	if entry != nil {
 		entry.mu.Lock()
-		entry.tallyKey = nil
+		if entry.tallyKey != nil {
+			entry.tallyKey.Wipe()
+			entry.tallyKey = nil
+		}
 		entry.mu.Unlock()
 	}
+}
+
+// WipeSingleTallyKey zeroes and clears the single-host tally key once terminal
+// tally results are durably persisted.
+func (m *V3AccordManager) WipeSingleTallyKey(swarmID, gateID string) {
+	entry, err := m.getEntry(swarmID, gateID)
+	if err != nil {
+		return
+	}
+	entry.mu.Lock()
+	if entry.tallyKey != nil {
+		entry.tallyKey.Wipe()
+		entry.tallyKey = nil
+	}
+	entry.mu.Unlock()
 }
 
 func (e *v3AccordEntry) recordLocked() *V3AccordRecord {
@@ -1012,6 +1139,8 @@ func (e *v3AccordEntry) recordLocked() *V3AccordRecord {
 		HasSingleHostTallyKey:   e.tallyKey != nil,
 		ZeroSingleHostCustody:   e.zeroSingleHostCustody,
 		CustodyMode:             e.custodyMode,
+		ProviderIdentity:        e.providerIdentity,
+		EnforceCustody:          e.enforceCustody,
 		Phase:                   e.accord.Phase(),
 		Options:                 opts,
 		ProposalCount:           len(bundle.Proposals),

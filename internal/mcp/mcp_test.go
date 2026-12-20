@@ -21,7 +21,7 @@ import (
 func testModelEnum(code string) string { return "MODEL_" + code }
 
 // TestMain caps defaultPaillierPool at 1 key during internal/mcp tests so single
-// sealed_paillier tests do not spawn 8x background 3072-bit keygen refill storms.
+// threshold_paillier tests do not spawn 8x background 3072-bit keygen refill storms.
 func TestMain(m *testing.M) {
 	swarm.ConfigurePaillierKeyPool(1)
 	os.Exit(m.Run())
@@ -793,27 +793,35 @@ func TestBlackboardAndAccordPromoteMCPTools(t *testing.T) {
 		"allow_proposals": true, "subcommittee_members": []string{"v-sec", "v-arch"}, "auto_resolve": true,
 		"options": []map[string]any{{"id": "opt_ed25519", "title": "Ed25519"}, {"id": "opt_hmac", "title": "HMAC"}},
 	})
+	h.mustCall(t, coordConv, "nex_accord_propose", map[string]any{
+		"swarm_id": rootID, "gate_id": "brainstorm_auth", "freeze_proposals": true, "reason": "Freeze options before voting",
+	})
 	h.runAll(t, rootID,
 		stepMCP{vSecConv, "nex_accord_vote", map[string]any{"gate_id": "brainstorm_auth", "option_id": "opt_ed25519", "rationale": "Prefer Ed25519"}},
 		stepMCP{vArchConv, "nex_accord_vote", map[string]any{"gate_id": "brainstorm_auth", "option_id": "opt_ed25519", "rationale": "Agree"}},
 	)
 
+	// Legacy sealed_paillier promotion must fail closed in V3.
+	if errRes := h.Exec.Execute(context.Background(), "nex_accord_promote", map[string]any{
+		CallerConvField: coordConv, "swarm_id": rootID, "source_gate_id": "brainstorm_auth", "target_gate_id": "ratify_v2_rejected",
+		"privacy": "sealed_paillier",
+	}); !errRes.IsError {
+		t.Fatalf("expected sealed_paillier nex_accord_promote to fail closed, got %+v", errRes)
+	}
+
 	stage2 := h.mustCall(t, coordConv, "nex_accord_promote", map[string]any{
 		"swarm_id": rootID, "source_gate_id": "brainstorm_auth", "target_gate_id": "ratify_auth", "title": "Ratify auth",
-		"top_k": 2, "derive_from_tasks": []string{"t_auth"}, "voters": []string{"v-arch"}, "allow_veto": true, "reveal_rationale_authors": false,
+		"top_k": 2, "derive_from_tasks": []string{"t_auth"}, "voters": []string{"v-arch"}, "reveal_rationale_authors": false,
 	}).StructuredContent.(*swarm.AccordRecord)
-	if stage2.Privacy != nex.BallotPrivacySealedPaillier || stage2.PolicyHash == "" || stage2.PromotedFromGateID != "brainstorm_auth" {
+	if stage2.Privacy != swarm.BallotPrivacyTwoPhaseSealed || stage2.PolicyHash == "" || stage2.PromotedFromGateID != "brainstorm_auth" {
 		t.Fatalf("unexpected promoted Stage-2 accord: %+v", stage2)
 	}
 
 	var ratified *swarm.AccordRecord
-	for _, tc := range []struct{ conv, rat, veto string }{
-		{vSecConv, "Private sealed", ""}, {vArchConv, "Arch sealed", ""}, {wImplConv, "Impl sealed", "Separate explicit veto text"},
+	for _, tc := range []struct{ conv, rat string }{
+		{vSecConv, "Private sealed"}, {vArchConv, "Arch sealed"}, {wImplConv, "Impl sealed"},
 	} {
 		args := map[string]any{"swarm_id": rootID, "gate_id": "ratify_auth", "option_id": "opt_ed25519", "rationale": tc.rat}
-		if tc.veto != "" {
-			args["veto_reason"] = tc.veto
-		}
 		ratified = h.mustCall(t, tc.conv, "nex_accord_vote", args).StructuredContent.(*swarm.AccordRecord)
 	}
 	if ratified.Phase != nex.AccordPhaseDecided || len(ratified.ReleasedRationales) != 3 {

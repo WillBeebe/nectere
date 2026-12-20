@@ -103,7 +103,7 @@ func (c *call) answerAsAgent(open message, last fari.Frame, brief string, record
 
 // A single signed question can spend exactly one authorized inference. The
 // answer must cross the worker's signed thread before it becomes a reply.
-func (c *call) agentReply(open message, request string, in <-chan message, out *json.Encoder) (event, error) {
+func (c *call) agentReply(open message, request string, in <-chan message, out lineEncoder) (event, error) {
 	ask, err := c.receive(c.ctx)
 	if err != nil || ask.Kind != "which" || ask.ReplyTo != request {
 		return event{}, errInvalid
@@ -152,9 +152,11 @@ func (c *call) agentReply(open message, request string, in <-chan message, out *
 	result.Type, result.ReplyTo, result.Agent, result.Text = "reply", request, &agent, answer.Text
 	if open.Reply == "tokens" {
 		var b strings.Builder
+		b.Grow(len(reply.Tokens) * 4)
+		var numBuf [8]byte
 		for _, t := range reply.Tokens {
 			b.WriteByte('<')
-			b.WriteString(strconv.Itoa(int(t)))
+			b.Write(strconv.AppendUint(numBuf[:0], uint64(t), 10))
 			b.WriteByte('>')
 		}
 		result.Text = b.String()

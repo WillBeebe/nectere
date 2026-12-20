@@ -33,7 +33,7 @@ func TestAccordsTelemetryGateTaskTransitions(t *testing.T) {
 			"g1": {
 				GateID: "g1",
 				Phase:  nex.AccordPhaseDecided,
-				Outcome: &nex.AccordOutcome{
+				Outcome: &AccordOutcome{
 					WinningOptionID: "opt_a",
 				},
 			},
@@ -82,7 +82,7 @@ func TestAccordsTelemetrySealedPaillierAndVerifyProofs(t *testing.T) {
 		CallerConvID: coordConv,
 		GateID:       "g_tel_sealed",
 		Purpose:      "Telemetry test sealed accord",
-		Privacy:      nex.BallotPrivacySealedPaillier,
+		Privacy:      BallotPrivacyTwoPhaseSealed,
 		AutoResolve:  &autoResTrue,
 		Voters:       voters,
 		Options:      options,

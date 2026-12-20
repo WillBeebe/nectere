@@ -115,41 +115,59 @@ func TestReportVerifyReceipt_AttachesSignedReceiptToWorkReportManifest(t *testin
 	wantTrue(t, slices.Equal(att.Packages, []string{"./internal/alpha"}), "receipt packages: %v", att.Packages)
 	wantTrue(t, isHex64(att.ReceiptDigest), "expected 64-hex receipt digest, got %q", att.ReceiptDigest)
 
-	// 2. WorkReport EvidenceManifest in Nexum ProtocolStore commits the signed receipt output & claims.
-	ls := f.live()
-	stores, _, release, err := ls.residency.Acquire()
-	noErr(t, err, "acquire stores")
-	bundle, err := stores.Protocols.Export(rec.ProtocolID)
-	release()
-	noErr(t, err, "export protocol")
-
-	var foundManifest bool
-	for _, ev := range bundle.Events {
-		if ev.Command.Report != nil && ev.Command.Report.Manifest != nil {
-			man := ev.Command.Report.Manifest
-			hasOut := slices.ContainsFunc(man.Outputs, func(o nex.NamedArtifact) bool {
-				return o.Name == VerifyReceiptSlotName && o.Ref.Digest == ref.Digest
-			})
-			wantTrue(t, hasOut, "WorkReport.Manifest.Outputs missing verify_receipt slot: %+v", man.Outputs)
-			wantTrue(t, slices.Contains(ev.Command.Report.Evidence, ref.Digest), "WorkReport.Evidence missing verify_receipt digest")
-			wantTrue(t, slices.Contains(man.Claims, ref.Digest), "WorkReport.Manifest.Claims missing verify_receipt artifact digest")
-			wantTrue(t, slices.Contains(man.Claims, att.ReceiptDigest), "WorkReport.Manifest.Claims missing execution receipt digest")
-			foundManifest = true
-		}
-	}
-	wantTrue(t, foundManifest, "expected committed WorkReport with EvidenceManifest")
-
-	// 3. Offline swarm proof verification remains green.
-	proofRep := f.verifyProofs(false)
-	wantTrue(t, proofRep.AllVerified, "VerifySwarmProofs failed after auto-verify attachment: %+v", proofRep.Items)
-
-	// 4. Witness wake prompt includes concise shared Auto-Verify summary.
+	// 2. Witness wake prompt includes concise shared Auto-Verify summary.
 	waitFor(t, 2*time.Second, "witness v1 wake prompt", func() bool {
 		return len(f.ls.sentPrompts(f.conv("v1"))) > 0
 	})
 	v1Prompt := strings.Join(f.ls.sentPrompts(f.conv("v1")), "\n")
 	wantTrue(t, strings.Contains(v1Prompt, "Auto-Verify:") && strings.Contains(v1Prompt, "PASS exit=0") && strings.Contains(v1Prompt, VerifyReceiptSlotName),
 		"witness wake prompt missing Auto-Verify hint: %s", v1Prompt)
+
+	// 3. Pre-settlement StageReport commits the transcript, and post-settlement
+	// Terminal.Manifest commits the signed receipt output & claims in ProtocolV3Store.
+	ls := f.live()
+	stores, _, release, err := ls.residency.Acquire()
+	noErr(t, err, "acquire stores")
+	rawSpec, rawTranscript, _, _, err := stores.Protocols.ExportSignedBytes(rec.ProtocolID)
+	release()
+	noErr(t, err, "export pre-settlement v3 signed bytes")
+	spec, err := nex.DecodeProtocolSpecV3Strict(rawSpec)
+	noErr(t, err, "decode v3 spec")
+	exec, err := nex.DecodeProtocolV3TranscriptStrict(rawTranscript)
+	noErr(t, err, "decode v3 transcript")
+	noErr(t, nex.VerifyProtocolV3Transcript(spec, exec), "verify pre-settlement v3 transcript")
+	wantTrue(t, len(exec.Stages) == 1 && exec.Stages[0].Report != nil && isHex64(exec.Stages[0].Report.Digest),
+		"expected signed StageReport in V3 transcript: %+v", exec.Stages)
+
+	f.review("v1", "t_go", false, "verified auto-verify receipt")
+	f.resolve("t_go", "accept", "accepted with signed verify_receipt")
+
+	stores, _, release, err = ls.residency.Acquire()
+	noErr(t, err, "acquire stores after settle")
+	bundle, err := stores.Protocols.ExportBundle(rec.ProtocolID)
+	release()
+	noErr(t, err, "export protocol v3 bundle")
+
+	var foundManifest bool
+	if bundle.Terminal.Manifest != nil {
+		man := bundle.Terminal.Manifest
+		hasOut := slices.ContainsFunc(man.Outputs, func(o nex.NamedArtifact) bool {
+			return o.Name == VerifyReceiptSlotName && o.Ref.Digest == ref.Digest
+		})
+		wantTrue(t, hasOut, "Terminal.Manifest.Outputs missing verify_receipt slot: %+v", man.Outputs)
+		hasArt := slices.ContainsFunc(bundle.Terminal.Artifacts, func(a nex.TaskArtifact) bool {
+			return a.Digest == ref.Digest
+		})
+		wantTrue(t, hasArt, "Terminal.Artifacts missing verify_receipt digest")
+		wantTrue(t, slices.Contains(man.Claims, ref.Digest), "Terminal.Manifest.Claims missing verify_receipt artifact digest")
+		wantTrue(t, slices.Contains(man.Claims, att.ReceiptDigest), "Terminal.Manifest.Claims missing execution receipt digest")
+		foundManifest = true
+	}
+	wantTrue(t, foundManifest, "expected committed V3 terminal binding with EvidenceManifest")
+
+	// 4. Offline swarm proof verification remains green.
+	proofRep := f.verifyProofs(false)
+	wantTrue(t, proofRep.AllVerified, "VerifySwarmProofs failed after auto-verify attachment: %+v", proofRep.Items)
 }
 
 func TestReportVerifyReceipt_NonZeroExitStillAttachesSignedFailingReceipt(t *testing.T) {

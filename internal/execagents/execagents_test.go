@@ -258,8 +258,9 @@ func TestExecAgents_NDJSONProtocolAndCLI(t *testing.T) {
 }
 
 func TestProofVerifierEngine_OfflineNexumHandoffsAccordsRollupsAndRationales(t *testing.T) {
-	handoff, artifactRaw := buildRealTaskHandoff(t)
+	handoff, evProto, artifactRaw := buildRealTaskHandoffAndEvidence(t)
 	resultHash := nex.Hash(handoff.Result)
+	evProtoHead := must[string](t)(evProto.Terminal.Digest())
 	accordBundle, accordID, accordHead := buildRealAccordBundle(t)
 	ids, pubs := mustNewNexActors(t, 1)
 	coordID, coordPub := ids[0], pubs[0]
@@ -289,9 +290,10 @@ func TestProofVerifierEngine_OfflineNexumHandoffsAccordsRollupsAndRationales(t *
 		wantCount int
 		payload   ProofVerifierPayload
 	}{
-		{true, 6, ProofVerifierPayload{
-			TaskHandoffs:  []TaskHandoffVerifyInput{{Name: "leaf_handoff", Handoff: handoff, ExpectedTaskID: handoff.Task.ID(), ExpectedResultHash: resultHash, ArtifactBytesBase64: map[string]string{"output": base64.StdEncoding.EncodeToString(artifactRaw)}}},
-			AccordBundles: []AccordBundleVerifyInput{{Name: "release_accord", Bundle: accordBundle, ExpectedAccordID: accordID, ExpectedHead: accordHead}},
+		{true, 7, ProofVerifierPayload{
+			TaskHandoffs:            []TaskHandoffVerifyInput{{Name: "leaf_handoff", Handoff: handoff, ExpectedTaskID: handoff.Task.ID(), ExpectedResultHash: resultHash, ArtifactBytesBase64: map[string]string{"output": base64.StdEncoding.EncodeToString(artifactRaw)}}},
+			AccordBundles:           []AccordBundleVerifyInput{{Name: "release_accord", Bundle: accordBundle, ExpectedAccordID: accordID, ExpectedHead: accordHead}},
+			EvidenceProtocolBundles: []EvidenceProtocolVerifyInput{{Name: "evidence_proto", Bundle: evProto, ExpectedProtocolID: evProto.Spec.ProtocolID, ExpectedAuthority: evProto.Authority.ID(), ExpectedHead: evProtoHead}},
 			ChildRollups: []ChildRollupVerifyInput{
 				{Name: "child_v1", Rollup: rollupV1, ChildCoordinatorPub: coordPub, AncestorWitnessPubIDs: []string{"pub-witness-root"}},
 				{Name: "child_v2", Rollup: rollupV2, ChildCoordinatorPub: coordPub, DescendantWorkersArtifactGzipB64: base64.StdEncoding.EncodeToString(gzBytes)},
@@ -301,10 +303,11 @@ func TestProofVerifierEngine_OfflineNexumHandoffsAccordsRollupsAndRationales(t *
 				{Name: "anonymous_ok", ParticipatingCount: 3, Rationales: []ReleasedRationaleRecord{{Text: "Anonymous rationale", Verified: true}}},
 			},
 		}},
-		{false, 7, ProofVerifierPayload{
-			TaskHandoffs:  []TaskHandoffVerifyInput{{Name: "bad_pin", Handoff: handoff, ExpectedTaskID: handoff.Task.ID(), ExpectedResultHash: nex.Hash("wrong-result")}},
-			AccordBundles: []AccordBundleVerifyInput{{Name: "bad_accord", Bundle: accordBundle, ExpectedAccordID: accordID, ExpectedHead: nex.Hash("wrong-head")}},
-			ChildRollups:  []ChildRollupVerifyInput{{Name: "sod_violation", Rollup: rollupV1, ChildCoordinatorPub: coordPub, AncestorWitnessPubIDs: []string{"pub-beta"}}},
+		{false, 8, ProofVerifierPayload{
+			TaskHandoffs:            []TaskHandoffVerifyInput{{Name: "bad_pin", Handoff: handoff, ExpectedTaskID: handoff.Task.ID(), ExpectedResultHash: nex.Hash("wrong-result")}},
+			AccordBundles:           []AccordBundleVerifyInput{{Name: "bad_accord", Bundle: accordBundle, ExpectedAccordID: accordID, ExpectedHead: nex.Hash("wrong-head")}},
+			EvidenceProtocolBundles: []EvidenceProtocolVerifyInput{{Name: "bad_evidence_proto", Bundle: evProto, ExpectedProtocolID: evProto.Spec.ProtocolID, ExpectedAuthority: evProto.Authority.ID(), ExpectedHead: nex.Hash("wrong-head")}},
+			ChildRollups:            []ChildRollupVerifyInput{{Name: "sod_violation", Rollup: rollupV1, ChildCoordinatorPub: coordPub, AncestorWitnessPubIDs: []string{"pub-beta"}}},
 			ReleasedRationales: []ReleasedRationalesVerifyInput{
 				{Name: "anon_leak", ParticipatingCount: 2, Rationales: []ReleasedRationaleRecord{{Author: "leaked!", Text: "x", Verified: true}}},
 				{Name: "tampered_hash", RevealRationaleAuthors: true, ParticipatingCount: 2, Rationales: []ReleasedRationaleRecord{{Author: "v1", Text: "tampered text", RationaleHash: hash1, Salt: salt1, Verified: true}}},
@@ -316,6 +319,106 @@ func TestProofVerifierEngine_OfflineNexumHandoffsAccordsRollupsAndRationales(t *
 		res := mustTurn(t, eng, nil, activeconv.ExecAuthEnvelope{}, TurnRequest{Payload: mustJSON(t, tc.payload)}).Data.(ProofVerifierResult)
 		check(t, res.AllVerified == tc.wantOK && res.TotalChecked == tc.wantCount && (!tc.wantOK || res.VerifiedCount == tc.wantCount) && (tc.wantOK || res.FailedCount == tc.wantCount), "proof verifier (wantOK=%v): %+v", tc.wantOK, res)
 	}
+}
+
+func TestProofVerifierEngine_EvidenceProtocolPinningAndExportErrors(t *testing.T) {
+	handoff, evProto, _ := buildRealTaskHandoffAndEvidence(t)
+	evProtoHead := must[string](t)(evProto.Terminal.Digest())
+	targetProtoID := evProto.Spec.ProtocolID
+
+	attackerIDs, attackerPubs := mustNewNexActors(t, 3)
+	evilSpec := nex.ProtocolSpecV3{
+		Version:      nex.ProtocolVersionV3,
+		ProtocolID:   targetProtoID,
+		Nonce:        "evil-attempt",
+		Purpose:      "Forged evidence protocol",
+		Participants: attackerPubs,
+		Stages: []nex.StageSpec{{
+			ID: "execute", Name: "Execute work", Kind: nex.StageKindWork, Entry: true, Terminal: true,
+			AllowedWorkers: []string{attackerPubs[1].ID()}, AllowedWitnesses: []string{attackerPubs[2].ID()}, AllowedDeciders: []string{attackerPubs[0].ID()},
+			Quorum: &nex.WitnessQuorum{RequiredM: 1, TotalN: 1, RequiredFamilies: 1},
+		}},
+		ReviewPolicy: nex.GradedReviewPolicy{BlockOnCritical: true, MinAverageScore: 0.75},
+	}
+	evilSpecDigest := must[string](t)(evilSpec.Digest())
+	evilReport := must[nex.StageReport](t)(nex.SignStageReport(attackerIDs[1], nex.StageReport{
+		ProtocolID: targetProtoID, SpecDigest: evilSpecDigest, StageID: "execute", WorkerID: attackerPubs[1].ID(),
+		ModelFamily: "anthropic", Digest: nex.Hash("evil-stage-report"), Summary: "forged", SubmittedAt: 1700000010,
+	}))
+	evilChal := must[string](t)(nex.ComputeReviewChallengeDigest(evilSpec, "execute", evilReport.Digest))
+	evilRev := must[nex.GradedReview](t)(nex.SignGradedReview(attackerIDs[2], nex.GradedReview{
+		ProtocolID: targetProtoID, StageID: "execute", TargetDigest: evilReport.Digest, ReviewerID: attackerPubs[2].ID(),
+		ModelFamily: "google", Severity: nex.SeverityAdvisory, Approve: true, Score: 0.95,
+		Assessment: "forged-ok", ChallengeDigest: evilChal,
+	}))
+	evilTranscript := nex.ProtocolV3Transcript{
+		ProtocolID: targetProtoID,
+		Stages:     []nex.StageExecution{{StageID: "execute", Report: &evilReport, Reviews: []nex.GradedReview{evilRev}, Status: nex.QuorumAccepted}},
+	}
+	evilTrDigest := must[string](t)(nex.ComputeProtocolV3TranscriptDigest(evilSpec, evilTranscript))
+	evilArtSum := sha256.Sum256([]byte("evil payload"))
+	evilArtRef := nex.ArtifactRef{MediaType: "text/plain", Digest: hex.EncodeToString(evilArtSum[:]), Size: uint64(len("evil payload"))}
+	evilTerminal := must[nex.TaskTerminalBindingV3](t)(nex.SignTaskTerminalBindingV3(attackerIDs[0], nex.TaskTerminalBindingV3{
+		GoalID: handoff.Task.GoalID, TaskID: handoff.Task.ID(), AuthorityID: attackerPubs[0].ID(), WorkerID: attackerPubs[1].ID(),
+		ProtocolID: targetProtoID, SpecDigest: evilSpecDigest, TranscriptDigest: evilTrDigest,
+		Generation: 1, FinalizedAtHeight: 8, SelectedStageID: "execute", SelectedReportDigest: evilReport.Digest,
+		Outcome: nex.TaskAccepted, ProtocolPhase: "complete", ResolutionOutcome: "accept",
+		WorkOutcome: nex.WorkCompleted, Disposition: nex.DispositionContinue, ReasonHash: nex.Hash("accept"),
+		Manifest:  &nex.EvidenceManifest{MethodHash: nex.Hash("method"), Outputs: []nex.NamedArtifact{{Name: "output", Ref: evilArtRef}}},
+		Artifacts: []nex.TaskArtifact{{Slot: "output", Digest: evilArtRef.Digest}},
+	}))
+	evilBundle := must[nex.ProtocolV3EvidenceBundle](t)(nex.BuildProtocolV3EvidenceBundle(attackerPubs[0], evilSpec, evilTranscript, evilTerminal, nil, nex.TrustedSoDContextV3{}))
+
+	unpinnedEvil := VerifyEvidenceProtocolInput("forged_unpinned", EvidenceProtocolVerifyInput{
+		Bundle:             evilBundle,
+		ExpectedProtocolID: targetProtoID,
+	})
+	check(t, !unpinnedEvil.Verified && strings.Contains(unpinnedEvil.Error, "expected_authority or expected_head"), "unpinned self-signed bundle must fail closed: %+v", unpinnedEvil)
+
+	headPinnedEvil := VerifyEvidenceProtocolInput("forged_head_pinned", EvidenceProtocolVerifyInput{
+		Bundle:             evilBundle,
+		ExpectedProtocolID: targetProtoID,
+		ExpectedHead:       evProtoHead,
+	})
+	check(t, !headPinnedEvil.Verified, "forged bundle against independent head pin must fail closed: %+v", headPinnedEvil)
+
+	headPinnedValid := VerifyEvidenceProtocolInput("valid_head_pinned", EvidenceProtocolVerifyInput{
+		Bundle:             evProto,
+		ExpectedProtocolID: targetProtoID,
+		ExpectedHead:       evProtoHead,
+	})
+	check(t, headPinnedValid.Verified, "valid bundle pinned by ExpectedHead should succeed: %+v", headPinnedValid)
+
+	eng := NewProofVerifierEngine()
+	badExportRes := mustTurn(t, eng, nil, activeconv.ExecAuthEnvelope{}, TurnRequest{
+		Payload: mustJSON(t, ProofVerifierPayload{
+			ProofExportBundle: &ProofExportBundleInput{
+				SwarmID:  "swm-export-bad",
+				GoalID:   handoff.Task.GoalID,
+				PlanHead: evProtoHead,
+				EvidenceProtocolBundles: []ExportedEvidenceProtocolInput{
+					{EvidenceID: "ev_err", ProtocolID: targetProtoID, Head: "", Error: "upstream mismatch", Bundle: evilBundle},
+					{EvidenceID: "ev_no_head", ProtocolID: targetProtoID, Head: "", Bundle: evilBundle},
+				},
+			},
+		}),
+	}).Data.(ProofVerifierResult)
+	check(t, !badExportRes.AllVerified && badExportRes.TotalChecked == 2 && badExportRes.FailedCount == 2, "exported error/unpinned bundles must fail closed: %+v", badExportRes)
+	check(t, len(badExportRes.Items) == 2 && strings.Contains(badExportRes.Items[0].Error, "upstream mismatch") && strings.Contains(badExportRes.Items[1].Error, "missing required head pin"), "unexpected export error items: %+v", badExportRes.Items)
+
+	okExportRes := mustTurn(t, eng, nil, activeconv.ExecAuthEnvelope{}, TurnRequest{
+		Payload: mustJSON(t, ProofVerifierPayload{
+			ProofExportBundle: &ProofExportBundleInput{
+				SwarmID:  "swm-export-ok",
+				GoalID:   handoff.Task.GoalID,
+				PlanHead: evProtoHead,
+				EvidenceProtocolBundles: []ExportedEvidenceProtocolInput{
+					{EvidenceID: "ev_ok", ProtocolID: targetProtoID, Head: evProtoHead, Bundle: evProto},
+				},
+			},
+		}),
+	}).Data.(ProofVerifierResult)
+	check(t, okExportRes.AllVerified && okExportRes.TotalChecked == 1 && okExportRes.VerifiedCount == 1, "valid exported bundle with head pin should succeed: %+v", okExportRes)
 }
 
 // TestProofVerifier_SwarmRollupAndRationaleSchemaParity checks the canonical
@@ -475,90 +578,103 @@ func TestLivenessDetectorEngine_CyclesStallsOrphansAndScale(t *testing.T) {
 	check(t, !bigRep.Healthy && len(bigRep.Cycles) == 1 && len(bigRep.Cycles[0].Nodes) == 500 && time.Since(t0) <= 1000*time.Millisecond, "1000-node waitfor failed: healthy=%v cycles=%d", bigRep.Healthy, len(bigRep.Cycles))
 }
 
-func buildRealTaskHandoff(t *testing.T) (nex.TaskHandoff, []byte) {
+func buildRealTaskHandoffAndEvidence(t *testing.T) (nex.TaskHandoffV3, nex.ProtocolV3EvidenceBundle, []byte) {
 	t.Helper()
 	ids, pubs := mustNewNexActors(t, 3)
-	dir, key := t.TempDir(), bytes.Repeat([]byte{77}, 32)
-	goals := must[*nex.GoalStore](t)(nex.OpenGoalStore(filepath.Join(dir, "goals"), key))
-	attempts := must[*nex.ProtocolStore](t)(nex.OpenProtocolStore(filepath.Join(dir, "attempts"), key))
-	coord := must[*nex.CoordinationStore](t)(nex.OpenCoordinationStore(filepath.Join(dir, "tasks"), key, goals, attempts))
-	goalID := must[string](t)(goals.Create(nex.GoalSpec{Nonce: "proof-test-goal", Purpose: "Verify offline TaskHandoff", ConstraintsHash: nex.Hash("constraints"), CompletionPolicyHash: nex.Hash("policy"), Planners: []nex.Public{pubs[0]}}))
+	goalSpec := nex.GoalSpec{
+		Nonce: "proof-test-goal", Purpose: "Verify offline TaskHandoffV3",
+		ConstraintsHash: nex.Hash("constraints"), CompletionPolicyHash: nex.Hash("policy"),
+		Planners: []nex.Public{pubs[0]},
+	}
+	goalID := goalSpec.ID()
 	scope := "test/proof"
-	taskSpec := nex.TaskSpec{GoalID: goalID, Nonce: "t-proof", Purpose: "Produce verified output", Scope: scope, SpecificationHash: nex.Hash("spec"), AcceptanceHash: nex.Hash("acc"), FailurePolicyHash: nex.Hash("fail"), Authority: pubs[0], Outputs: []string{"output"}, FailureOutputs: []string{"partial"}}
-	rev := nex.PlanRevision{GoalID: goalID, Head: goalID, Planner: pubs[0].ID(), RequestID: "plan-1", Tasks: []nex.TaskSpec{taskSpec}}
-	must[string](t)(goals.Apply(rev, nex.Sign(ids[0], nex.PlanSignatureDomain, rev)))
-	grant := func(id string, pub nex.Public, perms ...nex.ProtocolPermission) nex.RoleGrant {
-		return nex.RoleGrant{ID: id, Actor: pub.ID(), Label: id, Scope: scope, Permissions: perms, ExpiresAtHeight: 40, LimitsHash: nex.Hash(scope + ":" + id), EvidenceObligation: nex.Hash("ev")}
+	taskSpec := nex.TaskSpec{
+		GoalID: goalID, Nonce: "t-proof", Purpose: "Produce verified output", Scope: scope,
+		SpecificationHash: nex.Hash("spec"), AcceptanceHash: nex.Hash("acc"), FailurePolicyHash: nex.Hash("fail"),
+		Authority: pubs[0], Outputs: []string{"output"}, FailureOutputs: []string{"partial"},
 	}
-	ps := nex.ProtocolSpec{
-		Version: nex.ProtocolVersionV2, Nonce: "attempt-1", TaskID: taskSpec.ID(), Generation: 1, Purpose: taskSpec.Purpose, IntendedOutcome: "Verified artifact", Scope: scope,
-		SpecificationHash: taskSpec.SpecificationHash, AcceptanceHash: taskSpec.AcceptanceHash, FailurePolicyHash: taskSpec.FailurePolicyHash,
-		Initiator: pubs[0].ID(), Participants: pubs, WorkByHeight: 20, ReturnByHeight: 40, RequiredWitnesses: []string{pubs[2].ID()}, DissentPolicy: "block", MaxEvents: 16,
-		Roles:  []nex.RoleGrant{grant("owner", pubs[0], nex.PermitCommit, nex.PermitDecide, nex.PermitReturn), grant("worker", pubs[1], nex.PermitWork, nex.PermitReturn), grant("witness", pubs[2], nex.PermitReview)},
-		Return: nex.ReturnRequirements{SuccessArtifacts: []string{"output"}, FailureArtifacts: []string{"partial"}, AllowedDisposition: []string{"continue", "retry", "refuse"}, AllowSuccessors: true},
+	protocolID := nex.Hash("execagents-test-proto-v3")
+	spec := nex.ProtocolSpecV3{
+		Version:      nex.ProtocolVersionV3,
+		ProtocolID:   protocolID,
+		Nonce:        "attempt-1",
+		Purpose:      taskSpec.Purpose,
+		Participants: pubs,
+		Stages: []nex.StageSpec{{
+			ID: "execute", Name: "Execute work", Kind: nex.StageKindWork, Entry: true, Terminal: true,
+			AllowedWorkers: []string{pubs[1].ID()}, AllowedWitnesses: []string{pubs[2].ID()}, AllowedDeciders: []string{pubs[0].ID()},
+			Quorum: &nex.WitnessQuorum{RequiredM: 1, TotalN: 1, RequiredFamilies: 1},
+		}},
+		ReviewPolicy: nex.GradedReviewPolicy{BlockOnCritical: true, MinAverageScore: 0.75},
 	}
-	p := must[*nex.Protocol](t)(nex.NewProtocol(ps))
-	claimReq := nex.ClaimRequest{GoalID: goalID, TaskID: taskSpec.ID(), WorkerID: pubs[1].ID(), RequestID: "claim-1", ProtocolID: p.View().ID, LeaseUntilHeight: 41}
-	claimSig := nex.Sign(ids[0], nex.ClaimSignatureDomain, claimReq)
-	lease := must[nex.TaskLease](t)(coord.Claim(claimReq, claimSig, ps, 1))
+	specDigest := must[string](t)(spec.Digest())
 	artifactRaw := []byte("verified deliverable payload")
 	artSum := sha256.Sum256(artifactRaw)
 	artRef := nex.ArtifactRef{MediaType: "text/plain", Digest: hex.EncodeToString(artSum[:]), Size: uint64(len(artifactRaw))}
-	applyCmd := func(i int, g, sc, act, rq string, mut func(*nex.ProtocolCommand)) {
-		cmd := p.Prepare(pubs[i].ID(), g, sc, act, rq, p.View().Height+1)
-		if mut != nil {
-			mut(&cmd)
-		}
-		must[string](t)(p.Apply(cmd, nex.Sign(ids[i], "protocol", cmd), cmd.Height))
+	report := must[nex.StageReport](t)(nex.SignStageReport(ids[1], nex.StageReport{
+		ProtocolID: protocolID, SpecDigest: specDigest, StageID: "execute", WorkerID: pubs[1].ID(),
+		ModelFamily: "anthropic", Digest: nex.Hash("stage-report-v3"), Summary: "verified deliverable", SubmittedAt: 1700000010,
+	}))
+	chal := must[string](t)(nex.ComputeReviewChallengeDigest(spec, "execute", report.Digest))
+	rev := must[nex.GradedReview](t)(nex.SignGradedReview(ids[2], nex.GradedReview{
+		ProtocolID: protocolID, StageID: "execute", TargetDigest: report.Digest, ReviewerID: pubs[2].ID(),
+		ModelFamily: "google", Severity: nex.SeverityAdvisory, Approve: true, Score: 0.95,
+		Assessment: "approved", ChallengeDigest: chal,
+	}))
+	transcript := nex.ProtocolV3Transcript{
+		ProtocolID: protocolID,
+		Stages:     []nex.StageExecution{{StageID: "execute", Report: &report, Reviews: []nex.GradedReview{rev}, Status: nex.QuorumAccepted}},
 	}
-	for i := range 3 {
-		applyCmd(i, "", "", "admit", fmt.Sprintf("r-admit-%d", i), nil)
-	}
-	applyCmd(0, "owner", scope, "commit", "r-commit", nil)
-	applyCmd(1, "worker", scope, "report", "r-report", func(c *nex.ProtocolCommand) {
-		c.Report = &nex.WorkReport{Outcome: nex.WorkCompleted, Stage: "work", ReasonHash: nex.Hash("done"), Evidence: []string{artRef.Digest}, Manifest: &nex.EvidenceManifest{MethodHash: nex.Hash("method"), Outputs: []nex.NamedArtifact{{Name: "output", Ref: artRef}}}}
-	})
-	applyCmd(2, "witness", scope, "review", "r-review", func(c *nex.ProtocolCommand) {
-		c.Review = &nex.WitnessReview{ReportHash: nex.Hash(*p.View().Report), AssessmentHash: nex.Hash("approved")}
-	})
-	applyCmd(0, "owner", scope, "resolve", "r-resolve", func(c *nex.ProtocolCommand) {
-		c.Resolution = &nex.Resolution{Outcome: "accept", ReportHash: nex.Hash(*p.View().Report), ReasonHash: nex.Hash("accept")}
-	})
-	applyCmd(1, "worker", scope, "return", "r-return", func(c *nex.ProtocolCommand) {
-		v := p.View()
-		c.Return = &nex.ReturnManifest{ResolutionHash: nex.Hash(*v.Resolution), ReviewsHash: nex.Hash(v.Reviews), Evidence: []string{artRef.Digest}, Uncertainty: "Only declared evidence checked", SafeAssumptions: []string{"No authority transfers"}, Disposition: "continue", Artifacts: []nex.ReturnArtifact{{ID: "output", Commitment: artRef.Digest, ReuseRestrictions: "Reuse with citation"}}}
-	})
-	for _, ev := range p.Bundle().Events {
-		must[string](t)(attempts.Apply(p.View().ID, ev.Command, ev.Signature, ev.Command.Height))
-	}
-	must[nex.TaskResult](t)(coord.Finalize(lease, p.View().Head, p.View().Height))
-	return must[nex.TaskHandoff](t)(coord.ExportHandoff(claimReq, claimSig)), artifactRaw
+	trDigest := must[string](t)(nex.ComputeProtocolV3TranscriptDigest(spec, transcript))
+	claim := must[nex.TaskClaimV3](t)(nex.SignTaskClaimV3(ids[0], nex.TaskClaimV3{
+		GoalID: goalID, TaskID: taskSpec.ID(), AuthorityID: pubs[0].ID(), WorkerID: pubs[1].ID(),
+		RequestID: "claim-1", ProtocolID: protocolID, SpecDigest: specDigest,
+		ExpectedGeneration: 0, Generation: 1, LeaseUntilHeight: 41,
+	}))
+	terminal := must[nex.TaskTerminalBindingV3](t)(nex.SignTaskTerminalBindingV3(ids[0], nex.TaskTerminalBindingV3{
+		GoalID: goalID, TaskID: taskSpec.ID(), AuthorityID: pubs[0].ID(), WorkerID: pubs[1].ID(),
+		ProtocolID: protocolID, SpecDigest: specDigest, TranscriptDigest: trDigest,
+		Generation: 1, FinalizedAtHeight: 8, SelectedStageID: "execute", SelectedReportDigest: report.Digest,
+		Outcome: nex.TaskAccepted, ProtocolPhase: "complete", ResolutionOutcome: "accept",
+		WorkOutcome: nex.WorkCompleted, Disposition: nex.DispositionContinue, ReasonHash: nex.Hash("accept"),
+		Manifest:  &nex.EvidenceManifest{MethodHash: nex.Hash("method"), Outputs: []nex.NamedArtifact{{Name: "output", Ref: artRef}}},
+		Artifacts: []nex.TaskArtifact{{Slot: "output", Digest: artRef.Digest}},
+	}))
+	handoff := must[nex.TaskHandoffV3](t)(nex.BuildTaskHandoffV3(taskSpec, claim, spec, transcript, terminal, nil, nex.TrustedSoDContextV3{}))
+	evProto := must[nex.ProtocolV3EvidenceBundle](t)(nex.BuildProtocolV3EvidenceBundle(pubs[0], spec, transcript, terminal, nil, nex.TrustedSoDContextV3{}))
+	return handoff, evProto, artifactRaw
 }
 
-func buildRealAccordBundle(t *testing.T) (nex.AccordBundle, string, string) {
+func buildRealAccordBundle(t *testing.T) (nex.V3AccordExportBundle, string, string) {
 	t.Helper()
 	ids, pubs := mustNewNexActors(t, 3)
 	scope := "accord/test"
-	ac := must[*nex.Accord](t)(nex.NewAccord(nex.AccordSpec{
-		Version: nex.AccordVersion, Nonce: "accord-test-1", Purpose: "Choose deployment option", Scope: scope,
-		PolicyHash: nex.Hash("policy-1"), VoteByHeight: 10, ResolveByHeight: 20, MaxEvents: 16, Participants: pubs,
-		Roles: []nex.AccordRoleGrant{
-			{ID: "resolver", Actor: pubs[0].ID(), Scope: scope, Permissions: []nex.AccordPermission{nex.AccordPermitResolve}, ExpiresAtHeight: 20, LimitsHash: nex.Hash("r")},
-			{ID: "v1", Actor: pubs[1].ID(), Scope: scope, Permissions: []nex.AccordPermission{nex.AccordPermitVote}, Weight: 1, ExpiresAtHeight: 15, LimitsHash: nex.Hash("v1")},
-			{ID: "v2", Actor: pubs[2].ID(), Scope: scope, Permissions: []nex.AccordPermission{nex.AccordPermitVote}, Weight: 1, ExpiresAtHeight: 15, LimitsHash: nex.Hash("v2")},
+	acID := nex.Hash("accord-test-1")
+	spec := nex.PublicAccordV3Spec{
+		WireGeneration: nex.WireGenerationV3, WireSchema: nex.WireSchemaV3, WireKind: nex.WireKindAccordPublicV3,
+		AccordID: acID, Nonce: "accord-test-1", Purpose: "Choose deployment option", Scope: scope,
+		PolicyHash: nex.Hash("policy-1"), Privacy: nex.BallotPrivacyPublic, Participants: pubs,
+		ResolveAuthorities: []string{pubs[0].ID()},
+		Voters: []nex.TwoPhaseVoter{
+			{Actor: pubs[1].ID(), Weight: 1},
+			{Actor: pubs[2].ID(), Weight: 1},
 		},
-		Options: []nex.AccordOption{
+		GenesisOptions: []nex.AccordOption{
 			{ID: "opt_a", Title: "Option A", Binding: accordaction.ExternalBinding("swm-act-1", "ci", "repo/release-pipeline", map[string]any{"branch": "main"})},
 			{ID: "opt_b", Title: "Option B", Binding: nex.OptionBinding{Kind: nex.BindingDisposition, Disposition: "hold", ActionHash: nex.Hash("opt_b"), ParametersHash: nex.Hash("params_b")}},
 		},
-		Rules: nex.DecisionRules{BallotPrivacy: nex.BallotPrivacyPublic, BallotMode: nex.BallotApproval, MinParticipationCount: 2, MinParticipationWeight: 2, MinApprovalCount: 2, MinApprovalWeight: 2, Veto: nex.VetoPolicy{Mode: nex.VetoDisabled}, TieBreak: nex.TieBreakDeadlock, RequireIndependentResolver: true},
-	}))
-	acID := ac.View().ID
-	for i, g := range []string{"v1", "v2"} {
-		cmd := nex.AccordCommand{RequestID: "vote-" + g, AccordID: acID, Head: ac.View().Head, Actor: pubs[i+1].ID(), GrantID: g, Scope: scope, Action: "vote", Height: uint64(i + 2), Vote: &nex.VotePayload{OptionID: "opt_a", Position: nex.BallotApprove, RationaleHash: nex.Hash("good")}}
-		must[string](t)(ac.Apply(cmd, nex.Sign(ids[i+1], nex.AccordCommandDomain, cmd), cmd.Height))
+		MaxOptions: 2, VoteCloseAt: 10, ResolveByAt: 20, BallotMode: nex.BallotApproval,
+		MinParticipationCount: 2, MinParticipationWeight: 2, MinApprovalCount: 2, MinApprovalWeight: 2,
+		Veto: nex.VetoPolicy{Mode: nex.VetoDisabled}, TieBreak: nex.TieBreakDeadlock, RequireIndependentResolver: true,
 	}
-	resCmd := nex.AccordCommand{RequestID: "res-1", AccordID: acID, Head: ac.View().Head, Actor: pubs[0].ID(), GrantID: "resolver", Scope: scope, Action: "resolve", Height: 11, Resolve: &nex.ResolvePayload{ReasonHash: nex.Hash("decided")}}
-	must[string](t)(ac.Apply(resCmd, nex.Sign(ids[0], nex.AccordCommandDomain, resCmd), 11))
-	return ac.Bundle(), acID, ac.View().Head
+	ac := must[*nex.PublicAccordV3](t)(nex.NewPublicAccordV3(spec))
+	for i := range 2 {
+		bal := must[nex.PublicAccordV3Ballot](t)(nex.SignPublicAccordV3Ballot(
+			ids[i+1], spec, ac.ProposalStateDigest(), 1,
+			map[string]nex.BallotPosition{"opt_a": nex.BallotApprove}, nex.Hash("good"), int64(i+2),
+		))
+		check(t, ac.CastBallot(bal) == nil, "cast ballot %d", i+1)
+	}
+	out := must[nex.PublicAccordV3Outcome](t)(ac.Resolve(ids[0], nex.Hash("decided"), 11))
+	return nex.NewV3PublicAccordExportBundle(ac.Bundle()), acID, out.Head
 }

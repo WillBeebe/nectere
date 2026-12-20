@@ -21,7 +21,7 @@ func V3OutcomeToAccordOutcome(
 	deadlock nex.DeadlockReason,
 	facts []nex.VerifiedEvidenceFact,
 	resolvedHeight uint64,
-) *nex.AccordOutcome {
+) *model.AccordOutcome {
 	phase := nex.AccordPhaseDecided
 	if winnerID == "" {
 		phase = nex.AccordPhaseDeadlocked
@@ -53,7 +53,7 @@ func V3OutcomeToAccordOutcome(
 		}
 	}
 	_ = spec
-	return &nex.AccordOutcome{
+	return &model.AccordOutcome{
 		Phase:               phase,
 		WinningOptionID:     winnerID,
 		WinningBinding:      winningBinding,

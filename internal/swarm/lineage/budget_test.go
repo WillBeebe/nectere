@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/swarm/model"
-	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 func TestProjectChildBudget(t *testing.T) {
@@ -107,8 +106,8 @@ func TestProjectTreeNodeBudget(t *testing.T) {
 
 func TestProjectRollupTokenTotalAndWarning(t *testing.T) {
 	children := []model.ChildRollupRef{
-		{ChildSwarmID: "local-child", ResourceTotals: nex.ResourceUse{Resource: "tokens", Used: 999}},
-		{ChildSwarmID: "remote-child", RemoteProofBundleSHA256: "abc", ResourceTotals: nex.ResourceUse{Resource: "tokens", Used: 350}},
+		{ChildSwarmID: "local-child", ResourceTotals: model.ResourceUse{Resource: "tokens", Used: 999}},
+		{ChildSwarmID: "remote-child", RemoteProofBundleSHA256: "abc", ResourceTotals: model.ResourceUse{Resource: "tokens", Used: 350}},
 	}
 	got := ProjectRollupTokenTotal(1000, 200, children)
 	if got != 1550 {

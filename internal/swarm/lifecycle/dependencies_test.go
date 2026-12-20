@@ -69,7 +69,7 @@ func TestGateReadinessRequiresMatchingFinalDecision(t *testing.T) {
 		t.Fatal("open gate must wait")
 	}
 	gate.Phase = nex.AccordPhaseDecided
-	gate.Outcome = &nex.AccordOutcome{WinningOptionID: "no"}
+	gate.Outcome = &model.AccordOutcome{WinningOptionID: "no"}
 	if ready, mismatch := EvaluateGates(accords, task); ready || !mismatch {
 		t.Fatal("different decision must block")
 	}

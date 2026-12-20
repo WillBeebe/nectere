@@ -27,12 +27,12 @@ func TestNX3_MCPProofExport_ReadOnlyAndExecAuth(t *testing.T) {
 		mcpStep{w1Conv, "nex_work_report", map[string]any{"task_name": "t_proof", "content": "Verified artifact payload", "summary": "Done"}},
 		mcpStep{v1Conv, "nex_witness_review", map[string]any{"task_name": "t_proof", "dissent": false, "assessment": "Verified"}},
 		mcpStep{coordConv, "nex_task_resolve", map[string]any{"task_name": "t_proof", "outcome": "accept", "reason": "Accepted"}},
-		mcpStep{coordConv, "nex_accord_open", map[string]any{"gate_id": "g_mcp_export", "purpose": "Verify MCP proof export with EvidenceProtocolBundle", "voters": []string{"v1"}, "evidence_protocols": []any{"t_proof"}, "options": []map[string]any{{"id": "approve", "title": "Approve"}}}},
+		mcpStep{coordConv, "nex_accord_open", map[string]any{"gate_id": "g_mcp_export", "purpose": "Verify MCP proof export with ProtocolV3EvidenceBundle", "voters": []string{"v1"}, "evidence_protocols": []any{"t_proof"}, "options": []map[string]any{{"id": "approve", "title": "Approve"}}}},
 		mcpStep{v1Conv, "nex_accord_vote", map[string]any{"gate_id": "g_mcp_export", "option_id": "approve", "rationale": "Verified"}},
 	)
 
 	unverifiedRes := h.Exec.Execute(context.Background(), "nex_proof_export", map[string]any{"swarm_id": sid})
-	bundle1, ok := unverifiedRes.StructuredContent.(*swarm.ProofExportBundle)
+	bundle1, ok := unverifiedRes.StructuredContent.(*swarm.V3ProofExportBundle)
 	if unverifiedRes.IsError || !ok || !bundle1.AllVerified || len(bundle1.TaskHandoffs) != 1 || len(bundle1.AccordBundles) != 1 || len(bundle1.EvidenceProtocolBundles) != 1 {
 		t.Fatalf("unexpected unsigned nex_proof_export: err=%s ok=%v bundle=%+v", firstText(unverifiedRes), ok, bundle1)
 	}
@@ -45,9 +45,9 @@ func TestNX3_MCPProofExport_ReadOnlyAndExecAuth(t *testing.T) {
 		t.Fatalf("Mint exec token: %v", err)
 	}
 	execRes := h.execTok(tok, "nex_proof_export", map[string]any{"tasks": []string{"t_proof"}, "gate_ids": []string{"g_mcp_export"}, "recursive": true})
-	bundle2, ok := execRes.StructuredContent.(*swarm.ProofExportBundle)
+	bundle2, ok := execRes.StructuredContent.(*swarm.V3ProofExportBundle)
 	if execRes.IsError || !ok || !bundle2.AllVerified || len(bundle2.TaskHandoffs) != 1 || len(bundle2.AccordBundles) != 1 {
-		t.Fatalf("unexpected Style #3 ProofExportBundle: text=%s ok=%v bundle=%+v", firstText(execRes), ok, bundle2)
+		t.Fatalf("unexpected Style #3 V3ProofExportBundle: text=%s ok=%v bundle=%+v", firstText(execRes), ok, bundle2)
 	}
 	assertExtText(t, "exec nex_proof_export", firstText(execRes), "all_verified=true")
 }
@@ -69,7 +69,7 @@ func TestNX1_MCPAccordActuation_Guards_AndWorkSpecDefectRenegotiate(t *testing.T
 
 	h.mustText(t, coordConv, "nex_task_resolve", map[string]any{
 		"swarm_id": sid, "task_name": "t_bad_spec", "outcome": "reject", "disposition": "renegotiate",
-		"successor_specs": []string{nex.Hash("successor-spec-v2-placeholder")}, "reason": "Renegotiate spec",
+		"successor_specs": []string{nex.Hash("successor-spec-v3-placeholder")}, "reason": "Renegotiate spec",
 	}, "disposition=renegotiate", "successor_specs=1")
 
 	h.mustText(t, coordConv, "nex_accord_open", map[string]any{

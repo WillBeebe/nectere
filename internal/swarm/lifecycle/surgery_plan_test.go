@@ -385,7 +385,7 @@ func TestEvaluateSurgeryBypassAndDownstreamUnlocks(t *testing.T) {
 		AccordID: "acc-g1",
 		GateID:   "g1",
 		Phase:    nex.AccordPhaseDecided,
-		Outcome:  &nex.AccordOutcome{WinningOptionID: "opt_a"},
+		Outcome:  &model.AccordOutcome{WinningOptionID: "opt_a"},
 	}); err != nil {
 		t.Fatal(err)
 	}

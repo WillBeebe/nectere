@@ -15,6 +15,9 @@ import (
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
+// SubleaseDeciderVaultKey is the KeyVault key holding the swarm's sublease decider Ed25519 identity.
+const SubleaseDeciderVaultKey = "_sublease_decider"
+
 type V3CausalSoDManager struct {
 	mu        sync.RWMutex
 	graph     *nex.CausalSoDGraph
@@ -287,6 +290,29 @@ func (m *V3CausalSoDManager) SyncFromSwarm(snap *SwarmSnapshot, vault, poolVault
 		m.mu.Lock()
 		m.indexMemberNameLocked(mem.Name, pid)
 		m.mu.Unlock()
+	}
+	if vault != nil {
+		dPub, ok, err := vault.PublicKey(SubleaseDeciderVaultKey)
+		if err != nil {
+			return fmt.Errorf("load public key for @%s: %w", SubleaseDeciderVaultKey, err)
+		}
+		if ok && len(dPub.Signing) > 0 && dPub.Validate() == nil {
+			dID := dPub.ID()
+			m.mu.RLock()
+			prev, exists := m.actors[dID]
+			m.mu.RUnlock()
+			isCoordCollision := exists && prev.IsCoordinator
+			if !isCoordCollision && isRoot {
+				if cMem := snap.Members[RoleCoordinator]; cMem != nil && strings.TrimSpace(cMem.PublicID) == dID {
+					isCoordCollision = true
+				}
+			}
+			if !isCoordCollision {
+				if _, err := m.RegisterActorWithPublic(SubleaseDeciderVaultKey, dPub, "", "", "", "", false); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	for _, edge := range CollectSubLeaseDelegatorEdges(snap, "") {
 		m.mu.RLock()

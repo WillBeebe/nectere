@@ -4,6 +4,7 @@ package farigateway
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,38 @@ import (
 
 	"github.com/WillBeebe/nectere/fari"
 )
+
+var (
+	scanBufPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, 4096)
+			return &b
+		},
+	}
+	eventBufPool = sync.Pool{
+		New: func() any { return bytes.NewBuffer(make([]byte, 0, 512)) },
+	}
+)
+
+type lineEncoder struct {
+	conn net.Conn
+}
+
+func (w lineEncoder) Encode(ev event) error {
+	buf := eventBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	enc := json.NewEncoder(buf)
+	enc.SetEscapeHTML(false)
+	err := enc.Encode(ev)
+	if err == nil {
+		_, err = w.conn.Write(buf.Bytes())
+	}
+	if buf.Cap() <= 64<<10 {
+		buf.Reset()
+		eventBufPool.Put(buf)
+	}
+	return err
+}
 
 // ServeAda accepts a private, one-request-per-connection NDJSON socket. The
 // listener never removes a preexisting path or accepts a routing instruction.
@@ -90,7 +123,19 @@ func (s *station) handle(parent context.Context, conn net.Conn) {
 	go func() {
 		defer cancel()
 		reader := bufio.NewScanner(conn)
-		reader.Buffer(make([]byte, 4096), maxLine+1)
+		bp := scanBufPool.Get().(*[]byte)
+		buf := *bp
+		if cap(buf) < 4096 {
+			buf = make([]byte, 4096)
+		}
+		reader.Buffer(buf[:4096], maxLine+1)
+		defer func() {
+			// Retain only normal-sized scan buffers so oversized calls do not pin 512 KiB.
+			if cap(buf) <= 64<<10 {
+				*bp = buf[:4096]
+				scanBufPool.Put(bp)
+			}
+		}()
 		for reader.Scan() {
 			m, err := parseMessage(reader.Bytes())
 			if err != nil {
@@ -103,8 +148,7 @@ func (s *station) handle(parent context.Context, conn net.Conn) {
 			}
 		}
 	}()
-	out := json.NewEncoder(conn)
-	out.SetEscapeHTML(false)
+	out := lineEncoder{conn: conn}
 	if err := s.exchange(ctx, in, out); err != nil {
 		code := "unavailable"
 		switch err {
@@ -118,7 +162,7 @@ func (s *station) handle(parent context.Context, conn net.Conn) {
 	}
 }
 
-func (s *station) exchange(ctx context.Context, in <-chan message, out *json.Encoder) error {
+func (s *station) exchange(ctx context.Context, in <-chan message, out lineEncoder) error {
 	var open message
 	select {
 	case open = <-in:

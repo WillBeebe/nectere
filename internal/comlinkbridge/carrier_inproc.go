@@ -58,6 +58,8 @@ type InProcCarrier struct {
 	sess         *session.Session
 	releaseLease func()
 	dataHandlers map[string]*inprocHandlerSlot
+	specsMu      sync.Mutex
+	specs        map[string]nex.ProtocolSpecV3
 
 	eventMu  sync.Mutex
 	eventSeq uint64
@@ -375,6 +377,7 @@ func (c *InProcCarrier) Register(ctx context.Context, maxCalls int) (string, int
 		if _, _, err := sess.IncomingWithAck(payload, sender); err != nil {
 			return "", err
 		}
+		c.cacheOpenSpecFromEnvelope(payload)
 		return "agreement", nil
 	})
 
@@ -793,9 +796,60 @@ func (c *InProcCarrier) SayFrame(ctx context.Context, call, text string) error {
 	return nil
 }
 
+var _ DirectAgreementCarrier = (*InProcCarrier)(nil)
+
+func (c *InProcCarrier) cacheSpecV3(spec nex.ProtocolSpecV3) {
+	if c == nil || spec.ProtocolID == "" {
+		return
+	}
+	c.specsMu.Lock()
+	if c.specs == nil {
+		c.specs = make(map[string]nex.ProtocolSpecV3)
+	}
+	c.specs[spec.ProtocolID] = spec
+	c.specsMu.Unlock()
+}
+
+func (c *InProcCarrier) lookupSpecV3(protocolID string) (nex.ProtocolSpecV3, bool) {
+	if c == nil || protocolID == "" {
+		return nex.ProtocolSpecV3{}, false
+	}
+	c.specsMu.Lock()
+	spec, ok := c.specs[protocolID]
+	c.specsMu.Unlock()
+	return spec, ok
+}
+
+func (c *InProcCarrier) cacheOpenSpecFromEnvelope(raw []byte) {
+	rest, ok := bytes.CutPrefix(raw, []byte("comlink-agreement-v3\n"))
+	if !ok {
+		return
+	}
+	var env struct {
+		Kind   string              `json:"kind"`
+		SpecV3 *nex.ProtocolSpecV3 `json:"spec_v3,omitempty"`
+	}
+	if json.Unmarshal(rest, &env) == nil && env.Kind == "open_v3" && env.SpecV3 != nil {
+		c.cacheSpecV3(*env.SpecV3)
+	}
+}
+
+// HandsetPublic returns the registered handset owner's verified nex.Public identity.
+func (c *InProcCarrier) HandsetPublic(_ context.Context) (nex.Public, error) {
+	p, _, err := c.activeSession()
+	if err != nil {
+		return nex.Public{}, err
+	}
+	pub := p.Config.Credential.Owner
+	if err := pub.Validate(); err != nil {
+		return nex.Public{}, err
+	}
+	return pub, nil
+}
+
 // OpenAgreementTerms implements DirectAgreementCarrier using session.OpenTerms
 // and handset.Phone.SendData without MCP JSON round-tripping.
-func (c *InProcCarrier) OpenAgreementTerms(ctx context.Context, call, purpose, outcome, scope, nonce string, terms *session.Terms) (string, error) {
+func (c *InProcCarrier) OpenAgreementTerms(ctx context.Context, call, purpose, nonce string, terms *session.Terms) (string, error) {
 	p, sess, err := c.activeSession()
 	if err != nil {
 		return "", err
@@ -804,10 +858,49 @@ func (c *InProcCarrier) OpenAgreementTerms(ctx context.Context, call, purpose, o
 	if err != nil {
 		return "", err
 	}
-	resp, raw, err := sess.OpenTerms(peer, nil, purpose, outcome, scope, nonce, terms)
+	resp, raw, err := sess.OpenTerms(peer, nil, purpose, nonce, terms)
 	if err != nil {
 		return "", err
 	}
+	c.cacheOpenSpecFromEnvelope(raw)
+	env, sendErr := p.SendData(ctx, call, raw)
+	if _, werr := wrapInProcOutcome(env, sendErr, call); werr != nil {
+		return "", werr
+	}
+	return resp.AgreementID, nil
+}
+
+func specHasParticipants(spec nex.ProtocolSpecV3, selfID, peerID string) bool {
+	if selfID == "" || peerID == "" {
+		return false
+	}
+	var haveSelf, havePeer bool
+	for _, party := range spec.Participants {
+		haveSelf = haveSelf || party.ID() == selfID
+		havePeer = havePeer || party.ID() == peerID
+	}
+	return haveSelf && havePeer
+}
+
+// OpenSpecV3 implements DirectAgreementCarrier using session.OpenSpecV3 and
+// handset.Phone.SendData without MCP JSON round-tripping.
+func (c *InProcCarrier) OpenSpecV3(ctx context.Context, call string, spec nex.ProtocolSpecV3) (string, error) {
+	p, sess, err := c.activeSession()
+	if err != nil {
+		return "", err
+	}
+	peer, _, err := p.AcceptedPeer(call)
+	if err != nil {
+		return "", err
+	}
+	if !specHasParticipants(spec, p.Config.Credential.Owner.ID(), peer.ID()) {
+		return "", errors.New("agreement does not match call participants")
+	}
+	resp, raw, err := sess.OpenSpecV3(spec)
+	if err != nil {
+		return "", err
+	}
+	c.cacheOpenSpecFromEnvelope(raw)
 	env, sendErr := p.SendData(ctx, call, raw)
 	if _, werr := wrapInProcOutcome(env, sendErr, call); werr != nil {
 		return "", werr
@@ -816,38 +909,47 @@ func (c *InProcCarrier) OpenAgreementTerms(ctx context.Context, call, purpose, o
 }
 
 // ViewAgreementOnCall implements DirectAgreementCarrier using session.View,
-// handset.Phone.AcceptedPeer, and session.ExportBundle, verifying call binding
-// before returning the spec and participant IDs.
-func (c *InProcCarrier) ViewAgreementOnCall(_ context.Context, protocolID, call string) (nex.ProtocolSpec, string, string, error) {
+// handset.Phone.AcceptedPeer, and session.ExportBundle (or verified cached open
+// spec pre-finalization), checking call binding before returning spec and participant IDs.
+func (c *InProcCarrier) ViewAgreementOnCall(_ context.Context, protocolID, call string) (nex.ProtocolSpecV3, string, string, error) {
 	p, sess, err := c.activeSession()
 	if err != nil {
-		return nex.ProtocolSpec{}, "", "", err
+		return nex.ProtocolSpecV3{}, "", "", err
 	}
-	if _, _, err := sess.View(protocolID); err != nil {
-		return nex.ProtocolSpec{}, "", "", err
-	}
-	return viewBoundBundle(p, sess, protocolID, call)
+	return c.viewBoundBundle(p, sess, protocolID, call)
 }
 
-func viewBoundBundle(p *handset.Phone, sess *session.Session, protocolID, call string) (nex.ProtocolSpec, string, string, error) {
+func (c *InProcCarrier) viewBoundBundle(p *handset.Phone, sess *session.Session, protocolID, call string) (nex.ProtocolSpecV3, string, string, error) {
 	peer, _, err := p.AcceptedPeer(call)
 	if err != nil {
-		return nex.ProtocolSpec{}, "", "", err
+		return nex.ProtocolSpecV3{}, "", "", err
 	}
-	bundle, err := sess.ExportBundle(protocolID)
+	view, _, err := sess.View(protocolID)
 	if err != nil {
-		return nex.ProtocolSpec{}, "", "", err
+		return nex.ProtocolSpecV3{}, "", "", err
+	}
+	var spec nex.ProtocolSpecV3
+	bundle, err := sess.ExportBundle(protocolID)
+	if err == nil {
+		spec = bundle.Spec
+	} else if errors.Is(err, nex.ErrProtocolV3Evidence) {
+		cached, ok := c.lookupSpecV3(protocolID)
+		if !ok {
+			return nex.ProtocolSpecV3{}, "", "", err
+		}
+		digest, derr := cached.Digest()
+		if derr != nil || digest != view.SpecDigest {
+			return nex.ProtocolSpecV3{}, "", "", errors.New("agreement spec digest mismatch")
+		}
+		spec = cached
+	} else {
+		return nex.ProtocolSpecV3{}, "", "", err
 	}
 	self := p.Config.Credential.Owner.ID()
-	var haveSelf, havePeer bool
-	for _, party := range bundle.Spec.Participants {
-		haveSelf = haveSelf || party.ID() == self
-		havePeer = havePeer || party.ID() == peer.ID()
+	if !specHasParticipants(spec, self, peer.ID()) || spec.ProtocolID != protocolID {
+		return nex.ProtocolSpecV3{}, "", "", errors.New("agreement does not match call participants")
 	}
-	if !haveSelf || !havePeer || nex.Hash(bundle.Spec) != protocolID {
-		return nex.ProtocolSpec{}, "", "", errors.New("agreement does not match call participants")
-	}
-	return bundle.Spec, self, peer.ID(), nil
+	return spec, self, peer.ID(), nil
 }
 
 type inprocAgreementResult struct {
@@ -866,8 +968,6 @@ func (c *InProcCarrier) AgreementOpen(ctx context.Context, args map[string]any) 
 	var in struct {
 		Call      string         `json:"call"`
 		Purpose   string         `json:"purpose"`
-		Outcome   string         `json:"outcome"`
-		Scope     string         `json:"scope"`
 		Nonce     string         `json:"nonce"`
 		Witness   *nex.Public    `json:"witness,omitempty"`
 		Witnesses []nex.Public   `json:"witnesses,omitempty"`
@@ -897,13 +997,14 @@ func (c *InProcCarrier) AgreementOpen(ctx context.Context, args map[string]any) 
 		raw  []byte
 	)
 	if len(in.Witnesses) > 0 {
-		resp, raw, err = sess.OpenMultiWitnessTerms(peer, in.Witnesses, in.Purpose, in.Outcome, in.Scope, in.Nonce, in.Terms)
+		resp, raw, err = sess.OpenMultiWitnessTerms(peer, in.Witnesses, in.Purpose, in.Nonce, in.Terms)
 	} else {
-		resp, raw, err = sess.OpenTerms(peer, in.Witness, in.Purpose, in.Outcome, in.Scope, in.Nonce, in.Terms)
+		resp, raw, err = sess.OpenTerms(peer, in.Witness, in.Purpose, in.Nonce, in.Terms)
 	}
 	if err != nil {
 		return nil, err
 	}
+	c.cacheOpenSpecFromEnvelope(raw)
 	env, sendErr := p.SendData(ctx, in.Call, raw)
 	wrappedEnv, werr := wrapInProcOutcome(env, sendErr, in.Call)
 	out := inprocAgreementResult{
@@ -913,7 +1014,7 @@ func (c *InProcCarrier) AgreementOpen(ctx context.Context, args map[string]any) 
 	}
 	if resp.AgreementID != "" {
 		if view, work, verr := sess.View(resp.AgreementID); verr == nil {
-			out.Phase = string(view.Phase)
+			out.Phase = string(view.ProtocolPhase)
 			out.WorkSucceeded = work
 		}
 		if conv, cerr := sess.PeerConvergence(resp.AgreementID); cerr == nil {
@@ -953,7 +1054,7 @@ func (c *InProcCarrier) AgreementViewOnCall(_ context.Context, protocolID, call 
 		"peer_convergence": conv,
 	}
 	if call != "" {
-		spec, selfID, peerID, err := viewBoundBundle(p, sess, protocolID, call)
+		spec, selfID, peerID, err := c.viewBoundBundle(p, sess, protocolID, call)
 		if err != nil {
 			return nil, err
 		}

@@ -22,8 +22,8 @@ const (
 	maxReturnSuccessorSpecs = 16
 )
 
-// EvidenceProtocolSpec declares an upstream ProtocolVersionV2 ProtocolBundle
-// evidence slot (nex.EvidenceProtocolBundle) on an Accord. It unmarshals from
+// EvidenceProtocolSpec declares an upstream ProtocolVersionV3 ProtocolV3EvidenceBundle
+// evidence slot (nex.EvidenceProtocolV3) on an Accord. It unmarshals from
 // either a structured JSON object or a bare string (64-char hex protocol ID or task name).
 type EvidenceProtocolSpec = model.EvidenceProtocolSpec
 
@@ -36,15 +36,15 @@ type AccordActuationResult = model.AccordActuationResult
 type AccordActuationOptions struct {
 	AllowSuccessors bool
 	EvidenceID      string
-	SuccessorSpecs  []nex.ProtocolSpec
+	SuccessorSpecs  []nex.ProtocolSpecV3
 }
 
 type pendingProtocolAttest struct {
 	slotID string
-	bundle nex.ProtocolBundle
+	bundle nex.ProtocolV3EvidenceBundle
 }
 
-func cloneNexProtocolSpec(ps nex.ProtocolSpec) nex.ProtocolSpec {
+func cloneNexProtocolSpec(ps nex.ProtocolSpecV3) nex.ProtocolSpecV3 {
 	return model.CloneNexProtocolSpec(ps)
 }
 
@@ -58,32 +58,32 @@ func cloneActuatedResults(in []AccordActuationResult) []AccordActuationResult {
 	return model.CloneActuatedResults(in)
 }
 
-func cloneProtocolSpecs(in []nex.ProtocolSpec) []nex.ProtocolSpec {
+func cloneProtocolSpecs(in []nex.ProtocolSpecV3) []nex.ProtocolSpecV3 {
 	return model.CloneProtocolSpecs(in)
 }
 
-func hasAttestedSuccessorHashes(view nex.AccordView, evidenceID string) bool {
-	for _, fact := range view.Evidence {
+func hasAttestedSuccessorHashesFromEvidence(evidence []nex.VerifiedEvidenceFact, evidenceID string) bool {
+	for _, fact := range evidence {
 		if evidenceID != "" && fact.EvidenceID != evidenceID {
 			continue
 		}
-		if fact.ProtocolPhase == "complete" && len(fact.SuccessorSpecs) > 0 {
+		if (fact.ProtocolPhase == "complete" || fact.ProtocolPhase == "terminal") && len(fact.SuccessorSpecs) > 0 {
 			return true
 		}
 	}
 	return false
 }
 
-func collectAttestedSuccessorHashesFromView(view nex.AccordView, evidenceID string) ([]string, error) {
+func collectAttestedSuccessorHashesFromEvidence(evidence []nex.VerifiedEvidenceFact, evidenceID string) ([]string, error) {
 	if evidenceID != "" {
 		if strings.TrimSpace(evidenceID) == "" || len(evidenceID) > 64 {
 			return nil, fmt.Errorf("%w: %w", nex.ErrAccordBinding, nex.ErrAccordEvidence)
 		}
-		for _, fact := range view.Evidence {
+		for _, fact := range evidence {
 			if fact.EvidenceID != evidenceID {
 				continue
 			}
-			if fact.ProtocolPhase != "complete" || len(fact.SuccessorSpecs) == 0 {
+			if (fact.ProtocolPhase != "complete" && fact.ProtocolPhase != "terminal") || len(fact.SuccessorSpecs) == 0 {
 				return nil, fmt.Errorf("%w: %w", nex.ErrAccordBinding, nex.ErrAccordEvidence)
 			}
 			return slices.Clone(fact.SuccessorSpecs), nil
@@ -92,8 +92,8 @@ func collectAttestedSuccessorHashesFromView(view nex.AccordView, evidenceID stri
 	}
 	seen := make(map[string]bool)
 	var out []string
-	for _, fact := range view.Evidence {
-		if fact.ProtocolPhase != "complete" || len(fact.SuccessorSpecs) == 0 {
+	for _, fact := range evidence {
+		if (fact.ProtocolPhase != "complete" && fact.ProtocolPhase != "terminal") || len(fact.SuccessorSpecs) == 0 {
 			continue
 		}
 		for _, h := range fact.SuccessorSpecs {
@@ -113,27 +113,27 @@ func collectAttestedSuccessorHashesFromView(view nex.AccordView, evidenceID stri
 	return out, nil
 }
 
-func authorizeAccordBindingFromView(
-	view nex.AccordView,
+func authorizeAccordBindingFromV3Result(
+	view nex.V3AccordVerifiedResult,
 	opts AccordActuationOptions,
 	now time.Time,
 ) (*AccordActuationResult, error) {
 	res := &AccordActuationResult{
-		AccordID:   view.ID,
+		AccordID:   view.AccordID,
 		Head:       view.Head,
 		ActuatedAt: now,
 	}
-	if view.Phase != nex.AccordPhaseDecided || view.Outcome == nil || view.Outcome.WinningBinding == nil {
+	if view.Phase != nex.AccordPhaseDecided || view.WinningBinding == nil {
 		res.Error = fmt.Sprintf("accord is not decided with a winning binding (phase=%s)", view.Phase)
 		return res, fmt.Errorf("%w: accord phase=%s", nex.ErrAccordBinding, view.Phase)
 	}
 
-	wb := view.Outcome.WinningBinding
-	res.WinningOptionID = view.Outcome.WinningOptionID
-	res.WinningCommitment = view.Outcome.WinningCommitment
+	wb := view.WinningBinding
+	res.WinningOptionID = view.Decision.WinningOptionID
+	res.WinningCommitment = view.WinningCommitment
 	res.BindingKind = wb.Kind
 
-	if wb.Commitment() == "" || wb.Commitment() != view.Outcome.WinningCommitment {
+	if wb.Commitment() == "" || wb.Commitment() != view.WinningCommitment {
 		res.Error = "winning binding commitment mismatch"
 		return res, fmt.Errorf("%w: winning binding commitment mismatch", nex.ErrAccordBinding)
 	}
@@ -144,41 +144,46 @@ func authorizeAccordBindingFromView(
 			res.Error = "binding task_spec is nil"
 			return res, nex.ErrAccordBinding
 		}
-		if wb.TaskSpec.ID() != view.Outcome.WinningCommitment {
-			res.Error = "AuthorizeTaskFromAccord failed: task commitment mismatch"
+		if wb.TaskSpec.ID() != view.WinningCommitment {
+			res.Error = "AuthorizeTaskFromV3Accord failed: task commitment mismatch"
 			return res, nex.ErrAccordBinding
 		}
 		res.Verified = true
 		res.CreatedTaskID = wb.TaskSpec.ID()
 		return res, nil
 
-	case nex.BindingProtocolSpec:
-		if wb.ProtocolSpec == nil {
-			res.Error = "binding protocol_spec is nil"
+	case nex.BindingProtocolSpecV3:
+		if wb.ProtocolSpecV3 == nil {
+			res.Error = "binding protocol_spec_v3 is nil"
 			return res, nex.ErrAccordBinding
 		}
-		spec := cloneNexProtocolSpec(*wb.ProtocolSpec)
-		if opts.AllowSuccessors && hasAttestedSuccessorHashes(view, opts.EvidenceID) {
-			proposedHashes, err := collectAttestedSuccessorHashesFromView(view, opts.EvidenceID)
+		spec := cloneNexProtocolSpec(*wb.ProtocolSpecV3)
+		if opts.AllowSuccessors && hasAttestedSuccessorHashesFromEvidence(view.Evidence, opts.EvidenceID) {
+			proposedHashes, err := collectAttestedSuccessorHashesFromEvidence(view.Evidence, opts.EvidenceID)
 			if err != nil {
-				res.Error = fmt.Sprintf("AuthorizeSuccessorsFromAccord failed: %v", err)
+				res.Error = fmt.Sprintf("AuthorizeV3SuccessorsFromAccord failed: %v", err)
 				return res, err
 			}
-			if err := nex.ValidateSuccessorSpecs(proposedHashes, []nex.ProtocolSpec{spec}); err != nil {
-				res.Error = fmt.Sprintf("AuthorizeSuccessorsFromAccord failed: %v", err)
+			if err := nex.ValidateSuccessorV3Specs(proposedHashes, []nex.ProtocolSpecV3{spec}); err != nil {
+				res.Error = fmt.Sprintf("AuthorizeV3SuccessorsFromAccord failed: %v", err)
 				return res, err
 			}
 		}
-		if nex.Hash(spec) != view.Outcome.WinningCommitment {
-			res.Error = "AuthorizeProtocolFromAccord failed: commitment mismatch"
+		specDigest, sdErr := spec.Digest()
+		if sdErr != nil || specDigest != view.WinningCommitment {
+			res.Error = "AuthorizeProtocolV3FromAccord failed: commitment mismatch"
 			return res, nex.ErrAccordBinding
 		}
-		if _, err := nex.NewProtocol(spec); err != nil {
-			res.Error = fmt.Sprintf("AuthorizeProtocolFromAccord failed: %v", err)
+		if err := spec.Validate(); err != nil {
+			res.Error = fmt.Sprintf("AuthorizeProtocolV3FromAccord failed: %v", err)
 			return res, err
 		}
 		res.Verified = true
-		res.ProtocolIDs = []string{nex.Hash(spec)}
+		if spec.ProtocolID != "" {
+			res.ProtocolIDs = []string{spec.ProtocolID}
+		} else {
+			res.ProtocolIDs = []string{specDigest}
+		}
 		return res, nil
 
 	case nex.BindingDisposition:
@@ -191,32 +196,36 @@ func authorizeAccordBindingFromView(
 			ActionHash:     wb.ActionHash,
 			ParametersHash: wb.ParametersHash,
 		}
-		if candidate.Commitment() == "" || candidate.Commitment() != view.Outcome.WinningCommitment {
-			res.Error = "AuthorizeDispositionFromAccord failed: commitment mismatch"
+		if candidate.Commitment() == "" || candidate.Commitment() != view.WinningCommitment {
+			res.Error = "AuthorizeDispositionFromV3Accord failed: commitment mismatch"
 			return res, nex.ErrAccordBinding
 		}
 		if opts.AllowSuccessors && len(opts.SuccessorSpecs) > 0 && (wb.Disposition == "continue" || wb.Disposition == "retry") {
-			proposedHashes, err := collectAttestedSuccessorHashesFromView(view, opts.EvidenceID)
+			proposedHashes, err := collectAttestedSuccessorHashesFromEvidence(view.Evidence, opts.EvidenceID)
 			if err != nil {
-				res.Error = fmt.Sprintf("AuthorizeSuccessorsFromAccord failed: %v", err)
+				res.Error = fmt.Sprintf("AuthorizeV3SuccessorsFromAccord failed: %v", err)
 				return res, err
 			}
-			if err := nex.ValidateSuccessorSpecs(proposedHashes, opts.SuccessorSpecs); err != nil {
-				res.Error = fmt.Sprintf("AuthorizeSuccessorsFromAccord failed: %v", err)
+			if err := nex.ValidateSuccessorV3Specs(proposedHashes, opts.SuccessorSpecs); err != nil {
+				res.Error = fmt.Sprintf("AuthorizeV3SuccessorsFromAccord failed: %v", err)
 				return res, err
 			}
-			wantActionHash, err := nex.SuccessorSpecsCommitment(opts.SuccessorSpecs)
+			wantActionHash, err := nex.SuccessorV3SpecsCommitment(opts.SuccessorSpecs)
 			if err != nil || wb.ActionHash != wantActionHash {
-				res.Error = "AuthorizeSuccessorsFromAccord failed: action_hash mismatch"
+				res.Error = "AuthorizeV3SuccessorsFromAccord failed: action_hash mismatch"
 				return res, nex.ErrAccordBinding
 			}
 			ids := make([]string, len(opts.SuccessorSpecs))
 			for i, s := range opts.SuccessorSpecs {
-				if _, pErr := nex.NewProtocol(s); pErr != nil {
-					res.Error = fmt.Sprintf("AuthorizeSuccessorsFromAccord failed: %v", pErr)
-					return res, pErr
+				if err := s.Validate(); err != nil {
+					res.Error = fmt.Sprintf("AuthorizeV3SuccessorsFromAccord failed: %v", err)
+					return res, err
 				}
-				ids[i] = nex.Hash(s)
+				if s.ProtocolID != "" {
+					ids[i] = s.ProtocolID
+				} else {
+					ids[i], _ = s.Digest()
+				}
 			}
 			res.ProtocolIDs = ids
 		}
@@ -230,39 +239,39 @@ func authorizeAccordBindingFromView(
 }
 
 // VerifyAndAuthorizeAccordBinding runs single-pass offline verification via
-// VerifyAccordBundleCached and validates the binding purely from the verified AccordView,
+// VerifyV3AccordBundleCached and validates the binding purely from V3AccordVerifiedResult,
 // failing closed on any tamper, commitment mismatch, non-decided phase, or unproposed successor.
 func VerifyAndAuthorizeAccordBinding(
-	bundle nex.AccordBundle,
+	bundle nex.V3AccordExportBundle,
 	expectedAccordID, expectedHead string,
 	opts AccordActuationOptions,
-) (*AccordActuationResult, nex.AccordView, error) {
+) (*AccordActuationResult, nex.V3AccordVerifiedResult, error) {
 	now := time.Now().UTC()
-	view, err := VerifyAccordBundleCached(DefaultProofCache(), bundle, expectedAccordID, expectedHead)
+	view, err := VerifyV3AccordBundleCached(DefaultProofCache(), bundle, expectedAccordID, expectedHead, nex.TrustedSoDContextV3{})
 	if err != nil {
 		return &AccordActuationResult{
 			AccordID:   expectedAccordID,
 			Head:       expectedHead,
 			ActuatedAt: now,
-			Error:      fmt.Sprintf("offline VerifyAccordBundle failed: %v", err),
-		}, nex.AccordView{}, fmt.Errorf("offline VerifyAccordBundle failed: %w", err)
+			Error:      fmt.Sprintf("offline VerifyV3AccordBundle failed: %v", err),
+		}, nex.V3AccordVerifiedResult{}, fmt.Errorf("offline VerifyV3AccordBundle failed: %w", err)
 	}
-	res, authErr := authorizeAccordBindingFromView(view, opts, now)
-	res.AccordID = expectedAccordID
-	res.Head = expectedHead
+	res, authErr := authorizeAccordBindingFromV3Result(view, opts, now)
+	res.AccordID = view.AccordID
+	res.Head = view.Head
 	return res, view, authErr
 }
 
-// actuateDecidedAccordOffLock verifies bundle (or uses caller-supplied preVerifiedView)
-// and creates authorized v2 protocols completely off ls.mu, acquiring ls.mu only briefly
+// actuateDecidedAccordOffLock verifies bundle (or uses caller-supplied preVerified)
+// and creates authorized V3 protocols completely off ls.mu, acquiring ls.mu only briefly
 // to commit Task/Disposition state and append the commitment card.
 // Caller must hold accordOpLock(gateID) and MUST NOT hold ls.mu.
 func (m *Manager) actuateDecidedAccordOffLock(ls *liveSwarm,
 	gateID string,
 	recSnapshot AccordRecord,
 	stores *NexumStores,
-	bundle nex.AccordBundle,
-	preVerifiedView *nex.AccordView,
+	bundle nex.V3AccordExportBundle,
+	preVerified *nex.V3AccordVerifiedResult,
 	head string,
 	now time.Time,
 ) (*AccordActuationResult, error) {
@@ -275,12 +284,12 @@ func (m *Manager) actuateDecidedAccordOffLock(ls *liveSwarm,
 
 	var (
 		res  *AccordActuationResult
-		view nex.AccordView
+		view nex.V3AccordVerifiedResult
 		err  error
 	)
-	if preVerifiedView != nil && preVerifiedView.ID == accordID && (head == "" || preVerifiedView.Head == head) {
-		view = *preVerifiedView
-		res, err = authorizeAccordBindingFromView(view, opts, now)
+	if preVerified != nil && preVerified.AccordID == accordID && (head == "" || preVerified.Head == head) {
+		view = *preVerified
+		res, err = authorizeAccordBindingFromV3Result(view, opts, now)
 		res.AccordID = accordID
 		res.Head = head
 	} else {
@@ -291,41 +300,36 @@ func (m *Manager) actuateDecidedAccordOffLock(ls *liveSwarm,
 
 	if err == nil {
 		switch res.BindingKind {
-		case nex.BindingProtocolSpec:
-			spec := cloneNexProtocolSpec(*view.Outcome.WinningBinding.ProtocolSpec)
-			id, cErr := stores.Protocols.Create(spec)
-			if cErr != nil && !errors.Is(cErr, nex.ErrExists) {
-				err = fmt.Errorf("CreateProtocolFromAccord: %w", cErr)
+		case nex.BindingProtocolSpecV3:
+			spec := cloneNexProtocolSpec(*view.WinningBinding.ProtocolSpecV3)
+			if _, aErr := nex.AuthorizeProtocolV3FromAccord(bundle, accordID, head, nex.TrustedSoDContextV3{}, spec); aErr != nil {
+				err = fmt.Errorf("AuthorizeProtocolV3FromAccord: %w", aErr)
 				res.Error = err.Error()
 			} else {
-				if id != "" {
+				id, cErr := stores.Protocols.Create(spec)
+				if cErr != nil && !errors.Is(cErr, nex.ErrExists) {
+					err = fmt.Errorf("CreateProtocolV3FromAccord: %w", cErr)
+					res.Error = err.Error()
+				} else {
+					if id == "" {
+						id = nonEmpty(spec.ProtocolID, res.WinningCommitment)
+					}
 					res.ProtocolIDs = []string{id}
-				} else {
-					res.ProtocolIDs = []string{nex.Hash(spec)}
-				}
-				res.Actuated = true
-				if opts.AllowSuccessors && hasAttestedSuccessorHashes(view, opts.EvidenceID) {
-					res.Summary = fmt.Sprintf("Authorized and created successor protocol %.12s from decided Accord %q", shortStr(res.ProtocolIDs[0], 12), recSnapshot.GateID)
-				} else {
-					res.Summary = fmt.Sprintf("Authorized and created v2 protocol %.12s from decided Accord %q", shortStr(res.ProtocolIDs[0], 12), recSnapshot.GateID)
+					res.Actuated = true
+					if opts.AllowSuccessors && hasAttestedSuccessorHashesFromEvidence(view.Evidence, opts.EvidenceID) {
+						res.Summary = fmt.Sprintf("Authorized and created v3 successor protocol %.12s from decided Accord %q", shortStr(res.ProtocolIDs[0], 12), recSnapshot.GateID)
+					} else {
+						res.Summary = fmt.Sprintf("Authorized and created v3 protocol %.12s from decided Accord %q", shortStr(res.ProtocolIDs[0], 12), recSnapshot.GateID)
+					}
 				}
 			}
 		case nex.BindingDisposition:
 			if opts.AllowSuccessors && len(opts.SuccessorSpecs) > 0 && (res.Disposition == "continue" || res.Disposition == "retry") {
-				ids := make([]string, 0, len(opts.SuccessorSpecs))
-				for _, s := range opts.SuccessorSpecs {
-					id, cErr := stores.Protocols.Create(cloneNexProtocolSpec(s))
-					if cErr != nil && !errors.Is(cErr, nex.ErrExists) {
-						err = fmt.Errorf("CreateSuccessorsFromAccord: %w", cErr)
-						res.Error = err.Error()
-						break
-					}
-					if id == "" {
-						id = nex.Hash(s)
-					}
-					ids = append(ids, id)
-				}
-				if err == nil && len(ids) > 0 {
+				ids, _, cErr := nex.CreateV3SuccessorsFromAccord(stores.Protocols, bundle, accordID, head, opts.EvidenceID, nex.TrustedSoDContextV3{}, opts.SuccessorSpecs)
+				if cErr != nil {
+					err = fmt.Errorf("CreateV3SuccessorsFromAccord: %w", cErr)
+					res.Error = err.Error()
+				} else if len(ids) > 0 {
 					res.ProtocolIDs = ids
 				}
 			}
@@ -355,7 +359,7 @@ func (m *Manager) actuateDecidedAccordOffLock(ls *liveSwarm,
 
 	switch res.BindingKind {
 	case nex.BindingTaskSpec:
-		if actErr := ls.actuateTaskSpecLocked(rec, stores, cloneNexTaskSpec(*view.Outcome.WinningBinding.TaskSpec), res, now); actErr != nil {
+		if actErr := ls.actuateTaskSpecLocked(rec, stores, cloneNexTaskSpec(*view.WinningBinding.TaskSpec), res, now); actErr != nil {
 			res.Actuated = false
 			res.Error = actErr.Error()
 			ls.aggregate.Accords().RecordActuation(gID, *res, time.Time{})
@@ -677,14 +681,14 @@ func (ls *liveSwarm) actuateDispositionLocked(rec *AccordRecord, res *AccordActu
 	return nil
 }
 
-// ActuateAccordBinding verifies an explicitly supplied AccordBundle offline against
+// ActuateAccordBinding verifies an explicitly supplied V3AccordExportBundle offline against
 // expectedHead (or the stored Accord's head when empty) and actuates its decided
-// WinningBinding under the per-accord mutex, keeping verification and ProtocolStore creation off ls.mu.
+// WinningBinding under the per-accord mutex, keeping verification and ProtocolV3Store creation off ls.mu.
 func (m *Manager) ActuateAccordBinding(
 	swarmID, callerConvID, gateID string,
-	bundle nex.AccordBundle,
+	bundle nex.V3AccordExportBundle,
 	expectedHead string,
-	successors []nex.ProtocolSpec,
+	successors []nex.ProtocolSpecV3,
 ) (*AccordActuationResult, error) {
 	ls, caller, err := m.resolveSwarmAndMember(swarmID, callerConvID)
 	if err != nil {

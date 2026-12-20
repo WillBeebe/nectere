@@ -210,7 +210,6 @@ type healerSwapPlan struct {
 	reportSummary                       string
 	methodHash                          string
 	reportOutcome                       nex.WorkOutcome
-	reportAtt                           *nex.ExecutionAttestation
 	newH, workBy                        uint64
 	returnBy, leaseUntil                uint64
 	swapParentLease                     *nex.ParentLeaseRef
@@ -401,7 +400,7 @@ func (m *Manager) prepareSwapStalledWitness(ls *liveSwarm, signActor, rawTaskNam
 	oldLease := *rec.Lease
 	swapParentLease, swapEnvelope := cloneNexParentLeaseRef(oldLease.ParentLease), cloneNexAttenuatedEnvelope(oldLease.Envelope)
 	var swapDeciderPub nex.Public
-	if swapParentLease != nil {
+	if hasSubleaseOrDelegationLineage(ls.aggregate.Metadata(), swapParentLease != nil) {
 		_, dPub, dErr := ls.vault.EnsureIdentity(subleaseDeciderVaultKey)
 		if dErr != nil {
 			return abort(fmt.Errorf("ensure sublease decider identity for witness swap: %w", dErr))
@@ -414,11 +413,6 @@ func (m *Manager) prepareSwapStalledWitness(ls *liveSwarm, signActor, rawTaskNam
 	dissentPolicy := nonEmpty(rec.DissentPolicy, "block")
 	if !rec.DissentPolicyExplicit && dissentPolicy == "block" && len(reqWitnessPubIDs) >= 2 {
 		dissentPolicy = "block_fast"
-	}
-	var reportAtt *nex.ExecutionAttestation
-	if rec.ReportAttestation != nil {
-		cp := *rec.ReportAttestation
-		reportAtt = &cp
 	}
 	newH := max(ls.aggregate.Height(), rec.ReturnByHeight+2)
 	if ls.aggregate.Height() > rec.ReturnByHeight {
@@ -437,42 +431,63 @@ func (m *Manager) prepareSwapStalledWitness(ls *liveSwarm, signActor, rawTaskNam
 		purpose: rec.Purpose, assignee: rec.Assignee, dissentPolicy: dissentPolicy,
 		artifactsCopy: maps.Clone(rec.Artifacts), outputsCopy: slices.Clone(rec.Outputs), pinnedDepsCopy: slices.Clone(rec.PinnedDeps),
 		methodHash:    taskMethod(rec).hash(),
-		reportSummary: rec.ReportSummary, reportOutcome: cmp.Or(rec.ReportOutcome, nex.WorkCompleted), reportAtt: reportAtt,
+		reportSummary: rec.ReportSummary, reportOutcome: cmp.Or(rec.ReportOutcome, nex.WorkCompleted),
 		newH: newH, workBy: newH + 10000, returnBy: newH + 20000, leaseUntil: newH + 25000,
 		swapParentLease: swapParentLease, swapEnvelope: swapEnvelope,
 	}, nil
 }
 
-func buildSwapProtocolSpec(taskName string, p *healerSwapPlan, taskSpec nex.TaskSpec) nex.ProtocolSpec {
-	mkRole := func(id, actor, label, limSuffix string, perms []nex.ProtocolPermission) nex.RoleGrant {
-		return nex.RoleGrant{
-			ID: id, Actor: actor, Label: label, Scope: taskSpec.Scope, Permissions: perms,
-			ExpiresAtHeight: p.returnBy, LimitsHash: nex.Hash(taskSpec.Scope + limSuffix), EvidenceObligation: taskSpec.AcceptanceHash,
+func buildSwapProtocolSpecV3(protocolID, taskName string, p *healerSwapPlan, taskSpec nex.TaskSpec) (nex.ProtocolSpecV3, error) {
+	seenID := make(map[string]bool, len(p.participants)+2)
+	participants := make([]nex.Public, 0, len(p.participants)+2)
+	for _, part := range p.participants {
+		if len(part.Signing) == 0 {
+			continue
+		}
+		if id := part.ID(); !seenID[id] {
+			seenID[id] = true
+			participants = append(participants, part)
 		}
 	}
-	ownerPerms := []nex.ProtocolPermission{nex.PermitCommit, nex.PermitDecide, nex.PermitReturn}
-	if p.swapParentLease != nil {
-		ownerPerms = []nex.ProtocolPermission{nex.PermitCommit, nex.PermitReturn}
+	var quorum *nex.WitnessQuorum
+	if len(p.reqWitnessPubIDs) > 0 {
+		reqM := len(p.reqWitnessPubIDs)
+		if p.dissentPolicy == "majority" {
+			reqM = (len(p.reqWitnessPubIDs) / 2) + 1
+		}
+		quorum = &nex.WitnessQuorum{
+			RequiredM: reqM,
+			TotalN:    len(p.reqWitnessPubIDs),
+		}
 	}
-	roles := []nex.RoleGrant{
-		mkRole("owner", p.coordPub.ID(), "owner", ":owner", ownerPerms),
-		mkRole("worker", p.workerPub.ID(), "worker", ":worker", []nex.ProtocolPermission{nex.PermitWork, nex.PermitReturn}),
+	deciderID := p.coordPub.ID()
+	if len(p.swapDeciderPub.Signing) > 0 {
+		deciderID = p.swapDeciderPub.ID()
 	}
-	if p.swapParentLease != nil {
-		roles = append(roles, mkRole("decider", p.swapDeciderPub.ID(), "decider", ":decider", []nex.ProtocolPermission{nex.PermitDecide, nex.PermitReturn}))
+	spec := nex.ProtocolSpecV3{
+		Version:      nex.ProtocolVersionV3,
+		ProtocolID:   protocolID,
+		Nonce:        sanitizeName(fmt.Sprintf("%s-g%d", taskName, p.nextGen)),
+		Purpose:      taskSpec.Purpose,
+		Participants: participants,
+		Stages: []nex.StageSpec{
+			{
+				ID:               "work",
+				Name:             taskSpec.Purpose,
+				Kind:             nex.StageKindWork,
+				Entry:            true,
+				Terminal:         true,
+				Quorum:           quorum,
+				AllowedWorkers:   []string{p.workerPub.ID()},
+				AllowedWitnesses: slices.Clone(p.reqWitnessPubIDs),
+				AllowedDeciders:  []string{deciderID},
+			},
+		},
 	}
-	for _, wm := range p.witnessMeta {
-		roles = append(roles, mkRole("witness-"+sanitizeName(wm[0]), wm[1], "witness", ":witness:"+wm[0], []nex.ProtocolPermission{nex.PermitReview}))
+	if err := spec.Validate(); err != nil {
+		return nex.ProtocolSpecV3{}, err
 	}
-	return nex.ProtocolSpec{
-		Version: nex.ProtocolVersionV2, TaskID: taskSpec.ID(), Generation: p.nextGen,
-		Nonce: sanitizeName(fmt.Sprintf("%s-g%d", taskName, p.nextGen)), Purpose: taskSpec.Purpose, IntendedOutcome: taskSpec.Purpose,
-		Scope: taskSpec.Scope, SpecificationHash: taskSpec.SpecificationHash, AcceptanceHash: taskSpec.AcceptanceHash, FailurePolicyHash: taskSpec.FailurePolicyHash,
-		Initiator: p.coordPub.ID(), Participants: p.participants, Roles: roles, WorkByHeight: p.workBy, ReturnByHeight: p.returnBy,
-		RequiredWitnesses: p.reqWitnessPubIDs, DissentPolicy: p.dissentPolicy, MaxEvents: 32,
-		Resources: []nex.ResourceLimit{{Resource: "tokens", Maximum: defaultProtocolTokenResourceLimit}},
-		Return:    nex.ReturnRequirements{SuccessArtifacts: taskSpec.Outputs, FailureArtifacts: taskSpec.FailureOutputs, AllowedDisposition: []string{"continue", "retry", "renegotiate", "refuse"}, AllowSuccessors: true},
-	}
+	return spec, nil
 }
 
 func swapWitnessTransition(p *healerSwapPlan, stage lifecycle.WitnessSwapStage, lease *nex.TaskLease, head string, attemptH uint64) lifecycle.WitnessSwapTransition {
@@ -645,7 +660,7 @@ func (m *Manager) SwapStalledWitness(ctx context.Context, req SwapStalledWitness
 
 	var newLease nex.TaskLease
 	var commitHead, reportHead, oldIncHead string
-	var newReport nex.WorkReport
+	var newReport nex.StageReport
 	var signedReceipt HealerActionReceipt
 	var closedOldGen, claimedNewGen bool
 	var ioErr error
@@ -661,10 +676,15 @@ func (m *Manager) SwapStalledWitness(ctx context.Context, req SwapStalledWitness
 				ioErr = fmt.Errorf("load TaskSpec %q: %w", taskName, tsErr)
 				return
 			}
-			pSpec := buildSwapProtocolSpec(taskName, p, taskSpec)
-			protoInst, pErr := nex.NewProtocol(pSpec)
+			newProtoID := nex.Hash(fmt.Sprintf("healer-swap-%s-g%d-%s-%v", taskSpec.ID(), p.nextGen, p.oldHead, p.reqWitnessPubIDs))
+			pSpec, pErr := buildSwapProtocolSpecV3(newProtoID, taskName, p, taskSpec)
 			if pErr != nil {
-				ioErr = fmt.Errorf("nexum NewProtocol(%q gen %d): %w", taskName, p.nextGen, pErr)
+				ioErr = fmt.Errorf("nexum ProtocolSpecV3(%q gen %d): %w", taskName, p.nextGen, pErr)
+				return
+			}
+			specDigest, sdErr := pSpec.Digest()
+			if sdErr != nil {
+				ioErr = fmt.Errorf("digest ProtocolSpecV3(%q gen %d): %w", taskName, p.nextGen, sdErr)
 				return
 			}
 			rcpt, rSigErr := signHealerReceipt(p.callerVault, signActor, HealerActionReceipt{
@@ -678,46 +698,88 @@ func (m *Manager) SwapStalledWitness(ctx context.Context, req SwapStalledWitness
 				return
 			}
 
-			// 1. Close stalled generation N cleanly via Nexum incomplete, preserving artifact digests.
+			// 1. Close stalled generation N cleanly via V3 incomplete terminal binding, preserving artifact digests.
 			slotKeys := slices.Sorted(maps.Keys(p.artifactsCopy))
-			var arts []nex.NamedArtifact
+			var incArts []nex.NamedArtifact
+			var taskArts []nex.TaskArtifact
 			var ev []string
 			for _, sk := range slotKeys {
 				ref := p.artifactsCopy[sk]
-				arts = append(arts, nex.NamedArtifact{Name: sk, Ref: ref})
-				if ref.Digest != "" && !slices.Contains(ev, ref.Digest) {
+				if ref.Digest == "" {
+					continue
+				}
+				incArts = append(incArts, nex.NamedArtifact{Name: sk, Ref: ref})
+				taskArts = append(taskArts, nex.TaskArtifact{Slot: sk, Digest: ref.Digest})
+				if !slices.Contains(ev, ref.Digest) {
 					ev = append(ev, ref.Digest)
 				}
 			}
-			incPayload := &nex.IncompleteReturn{
-				ReasonHash: nex.Hash(fmt.Sprintf("healer swap_stalled_witness @%s -> @%s: %s", stalledWitness, p.replacementName, reason)),
-				Evidence:   ev, Artifacts: arts,
+			oldView, ovErr := stores.Protocols.View(p.oldProtoID)
+			if ovErr != nil {
+				ioErr = fmt.Errorf("load old V3 protocol %q: %w", p.oldProtoID, ovErr)
+				return
 			}
-			incView, tErr := stores.Protocols.Transact(p.oldProtoID, p.oldReturnByH, func(view nex.ProtocolView) (nex.ProtocolCommand, []byte, bool, error) {
-				cmd := nex.ProtocolCommand{
-					ProtocolID: p.oldProtoID, Head: view.Head, Actor: p.coordPub.ID(), GrantID: "owner", Scope: p.scope,
-					Action: "incomplete", RequestID: sanitizeName(fmt.Sprintf("swap-inc-%s-g%d", taskName, p.oldGen)), Height: p.oldReturnByH, Incomplete: incPayload,
+			oldTrDigest := oldView.TranscriptDigest
+			if oldTrDigest == "" {
+				rawSpec, _, _, _, expErr := stores.Protocols.ExportSignedBytes(p.oldProtoID)
+				if expErr != nil {
+					ioErr = fmt.Errorf("export raw V3 protocol %q spec: %w", p.oldProtoID, expErr)
+					return
 				}
-				return cmd, nex.Sign(p.coordID, "protocol", cmd), true, nil
-			})
+				oldSpec, dErr := nex.DecodeProtocolSpecV3Strict(rawSpec)
+				if dErr != nil {
+					ioErr = fmt.Errorf("decode V3 protocol %q spec: %w", p.oldProtoID, dErr)
+					return
+				}
+				oldTrDigest, dErr = nex.ComputeProtocolV3TranscriptDigest(oldSpec, nex.ProtocolV3Transcript{ProtocolID: p.oldProtoID})
+				if dErr != nil {
+					ioErr = fmt.Errorf("digest empty V3 transcript %q: %w", p.oldProtoID, dErr)
+					return
+				}
+			}
+			oldTerm := nex.TaskTerminalBindingV3{
+				GoalID:              p.goalID,
+				TaskID:              p.taskID,
+				AuthorityID:         p.coordPub.ID(),
+				WorkerID:            p.workerPub.ID(),
+				ProtocolID:          p.oldProtoID,
+				SpecDigest:          oldView.SpecDigest,
+				TranscriptDigest:    oldTrDigest,
+				Generation:          p.oldGen,
+				FinalizedAtHeight:   p.oldReturnByH,
+				Outcome:             nex.TaskIncomplete,
+				WorkOutcome:         nex.WorkAttempted,
+				ResolutionOutcome:   "incomplete",
+				ProtocolPhase:       "incomplete",
+				Disposition:         "",
+				IncompleteArtifacts: incArts,
+				Artifacts:           taskArts,
+				ReasonHash:          nex.Hash(fmt.Sprintf("healer swap_stalled_witness @%s -> @%s: %s", stalledWitness, p.replacementName, reason)),
+			}
+			signedOldTerm, stErr := nex.SignTaskTerminalBindingV3(p.coordID, oldTerm)
+			if stErr != nil {
+				ioErr = fmt.Errorf("sign V3 incomplete terminal %q: %w", taskName, stErr)
+				return
+			}
+			oldIdx, tErr := stores.Protocols.Finalize(p.oldProtoID, p.coordPub, signedOldTerm, nil, nex.TrustedSoDContextV3{})
 			if tErr != nil {
-				ioErr = fmt.Errorf("nexum close stalled generation %d for %q: %w", p.oldGen, taskName, tErr)
+				ioErr = fmt.Errorf("nexum finalize V3 stalled generation %d for %q: %w", p.oldGen, taskName, tErr)
 				return
 			}
-			if _, fErr := stores.Coordination.Finalize(p.oldLease, incView.Head, p.oldReturnByH); fErr != nil {
-				ioErr = fmt.Errorf("nexum finalize stalled generation %d for %q: %w", p.oldGen, taskName, fErr)
+			if _, fErr := stores.Coordination.Finalize(p.oldLease, oldIdx.TerminalHead, p.oldReturnByH); fErr != nil {
+				ioErr = fmt.Errorf("nexum coordinate finalize stalled generation %d for %q: %w", p.oldGen, taskName, fErr)
 				return
 			}
-			closedOldGen, oldIncHead = true, incView.Head
+			closedOldGen, oldIncHead = true, oldIdx.TerminalHead
 
-			// 2. Claim generation N+1 with swapped witness list granting PermitReview to replacementName.
+			// 2. Claim generation N+1 with swapped witness list in ProtocolSpecV3.
 			var resolvedDeps []nex.TaskDependency
 			if len(taskSpec.PlannedDependencies) > 0 {
 				resolvedDeps = p.pinnedDepsCopy
 			}
 			claimReq := nex.ClaimRequest{
 				GoalID: p.goalID, TaskID: taskSpec.ID(), WorkerID: p.workerPub.ID(),
-				RequestID: sanitizeName(fmt.Sprintf("swap-claim-%s-g%d", taskName, p.nextGen)), ProtocolID: protoInst.View().ID,
+				RequestID: sanitizeName(fmt.Sprintf("swap-claim-%s-g%d", taskName, p.nextGen)), ProtocolID: pSpec.ProtocolID,
 				ExpectedGeneration: p.oldGen, LeaseUntilHeight: p.leaseUntil, ResolvedDependencies: resolvedDeps,
 				ParentLease: p.swapParentLease, Envelope: p.swapEnvelope,
 			}
@@ -727,79 +789,70 @@ func (m *Manager) SwapStalledWitness(ctx context.Context, req SwapStalledWitness
 				ioErr = fmt.Errorf("nexum Claim(%q gen %d): %w", taskName, p.nextGen, cErr)
 				return
 			}
-			if vErr := p.vault.PutClaim(cLease.ProtocolID, claimReq, claimSig); vErr != nil {
-				ioErr = vErr
-				return
-			}
-			steps := make([]nex.ProtocolStep, 0, len(p.admitActors)+1)
-			for _, actor := range p.admitActors {
-				actor := actor
-				steps = append(steps, func(view nex.ProtocolView) (nex.ProtocolCommand, []byte, bool, error) {
-					cmd := nex.ProtocolCommand{ProtocolID: cLease.ProtocolID, Head: view.Head, Actor: actor.pub.ID(), Action: "admit", RequestID: sanitizeName("admit-" + actor.name), Height: p.newH}
-					sig, sigErr := actor.vault.SignDomain(actor.name, "protocol", cmd)
-					if sigErr != nil {
-						return cmd, nil, false, sigErr
-					}
-					return cmd, sig, true, nil
-				})
-			}
-			steps = append(steps, func(view nex.ProtocolView) (nex.ProtocolCommand, []byte, bool, error) {
-				cmd := nex.ProtocolCommand{ProtocolID: cLease.ProtocolID, Head: view.Head, Actor: p.coordPub.ID(), GrantID: "owner", Scope: taskSpec.Scope, Action: "commit", RequestID: sanitizeName(fmt.Sprintf("commit-%s-g%d", taskName, p.nextGen)), Height: p.newH}
-				return cmd, nex.Sign(p.coordID, "protocol", cmd), true, nil
+			claimV3, scErr := nex.SignTaskClaimV3(p.coordID, nex.TaskClaimV3{
+				GoalID:               p.goalID,
+				TaskID:               taskSpec.ID(),
+				AuthorityID:          p.coordPub.ID(),
+				WorkerID:             p.workerPub.ID(),
+				RequestID:            claimReq.RequestID,
+				ProtocolID:           pSpec.ProtocolID,
+				SpecDigest:           specDigest,
+				ExpectedGeneration:   p.oldGen,
+				Generation:           p.nextGen,
+				LeaseUntilHeight:     p.leaseUntil,
+				ResolvedDependencies: resolvedDeps,
+				ParentLease:          p.swapParentLease,
+				Envelope:             p.swapEnvelope,
 			})
-			trView, trErr := stores.Protocols.Transact(cLease.ProtocolID, p.newH, steps...)
-			if trErr != nil {
-				ioErr = fmt.Errorf("nexum Transact(admit+commit %q gen %d): %w", taskName, p.nextGen, trErr)
+			if scErr != nil {
+				ioErr = fmt.Errorf("sign TaskClaimV3(%q gen %d): %w", taskName, p.nextGen, scErr)
 				return
 			}
-			newLease, commitHead, claimedNewGen = cLease, trView.Head, true
+			if v3Err := p.vault.PutClaimV3(cLease.ProtocolID, claimV3); v3Err != nil {
+				ioErr = v3Err
+				return
+			}
+			newLease, commitHead, claimedNewGen = cLease, specDigest, true
 
-			// 3. Re-submit the preserved immutable SHA-256 WorkReport on gen N+1.
-			var outputsList []nex.NamedArtifact
-			emitted := make(map[string]bool)
-			for _, sk := range append(slices.Clone(p.outputsCopy), slotKeys...) {
-				if !emitted[sk] {
-					if ref, exists := p.artifactsCopy[sk]; exists && ref.Digest != "" {
-						outputsList = append(outputsList, nex.NamedArtifact{Name: sk, Ref: ref})
-						emitted[sk] = true
-					}
-				}
+			// 3. Re-submit the preserved immutable SHA-256 deliverable as a signed V3 StageReport on gen N+1.
+			primaryDigest := ""
+			if ref, ok := p.artifactsCopy["output"]; ok && ref.Digest != "" {
+				primaryDigest = ref.Digest
+			} else if len(ev) > 0 {
+				primaryDigest = ev[0]
+			} else {
+				primaryDigest = nex.Hash(nonEmpty(p.reportSummary, p.purpose))
 			}
-			var inputs []nex.NamedArtifact
-			seenDeps := make(map[string]bool, len(p.pinnedDepsCopy)+len(taskSpec.Dependencies))
-			for _, dep := range append(slices.Clone(p.pinnedDepsCopy), taskSpec.Dependencies...) {
-				key := dep.Input + "\x00" + dep.Digest
-				if seenDeps[key] {
-					continue
-				}
-				seenDeps[key] = true
-				sz, mt := uint64(1), "application/octet-stream"
-				if p.artsStore != nil {
-					if raw, gErr := p.artsStore.GetByDigest(dep.Digest); gErr == nil && len(raw) > 0 {
-						sz, mt = uint64(len(raw)), "text/markdown"
-					}
-				}
-				inputs = append(inputs, nex.NamedArtifact{Name: dep.Input, Ref: nex.ArtifactRef{Digest: dep.Digest, Size: sz, MediaType: mt}})
-			}
-			claimHash := nex.Hash(nonEmpty(p.reportSummary, p.purpose))
-			newReport = nex.WorkReport{
-				Outcome: p.reportOutcome, Stage: "report-" + taskName, ReasonHash: claimHash, Evidence: ev,
-				Resources:   []nex.ResourceUse{{Resource: "tokens", Used: 0}},
-				Manifest:    &nex.EvidenceManifest{Inputs: inputs, Outputs: outputsList, Claims: []string{claimHash}, MethodHash: cmp.Or(p.methodHash, nex.Hash("nectere-healer-witness-swap"))},
-				Attestation: p.reportAtt,
-			}
-			repCmd, prepErr := stores.Protocols.Prepare(cLease.ProtocolID, p.workerPub.ID(), "worker", taskSpec.Scope, "report", sanitizeName(fmt.Sprintf("report-%s-g%d", taskName, p.nextGen)), p.newH+1)
-			if prepErr != nil {
-				ioErr = fmt.Errorf("nexum Prepare(report %q gen %d): %w", taskName, p.nextGen, prepErr)
+			stageRep, srErr := nex.SignStageReport(p.workerID, nex.StageReport{
+				ProtocolID:  cLease.ProtocolID,
+				SpecDigest:  specDigest,
+				StageID:     "work",
+				WorkerID:    p.workerPub.ID(),
+				Digest:      primaryDigest,
+				Summary:     nonEmpty(p.reportSummary, p.purpose),
+				SubmittedAt: p.now.Unix(),
+			})
+			if srErr != nil {
+				ioErr = fmt.Errorf("sign V3 StageReport(%q gen %d): %w", taskName, p.nextGen, srErr)
 				return
 			}
-			repCmd.Report = &newReport
-			rHead, rErr := stores.Protocols.Apply(cLease.ProtocolID, repCmd, nex.Sign(p.workerID, "protocol", repCmd), p.newH+1)
+			newReport = stageRep
+			execTranscript := nex.ProtocolV3Transcript{
+				ProtocolID: cLease.ProtocolID,
+				Stages: []nex.StageExecution{
+					{
+						StageID: "work",
+						Report:  &stageRep,
+						Status:  nex.QuorumPending,
+					},
+				},
+			}
+			rIdx, rErr := stores.Protocols.RecordTranscript(cLease.ProtocolID, execTranscript, nil, nex.TrustedSoDContextV3{})
 			if rErr != nil {
-				ioErr = fmt.Errorf("nexum Apply(report %q gen %d): %w", taskName, p.nextGen, rErr)
+				ioErr = fmt.Errorf("nexum RecordTranscript(%q gen %d): %w", taskName, p.nextGen, rErr)
 				return
 			}
-			reportHead, signedReceipt = rHead, rcpt
+			reportHead, signedReceipt = rIdx.TranscriptDigest, rcpt
 		}()
 	}
 

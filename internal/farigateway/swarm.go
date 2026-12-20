@@ -15,18 +15,62 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/WillBeebe/nectere/fari"
 	"github.com/WillBeebe/nectere/internal/execauth"
 )
 
+const (
+	initialPushWaitSec = 3
+	maxPushWaitSec     = 5
+	minSpinBackoff     = 50 * time.Millisecond
+	maxSpinBackoff     = 250 * time.Millisecond
+	maxPooledSwarmBuf  = 256 << 10
+)
+
+var swarmBufPool = sync.Pool{
+	New: func() any { return bytes.NewBuffer(make([]byte, 0, 4096)) },
+}
+
+func getSwarmBuf() *bytes.Buffer {
+	buf := swarmBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	return buf
+}
+
+func putSwarmBuf(buf *bytes.Buffer) {
+	if buf != nil && buf.Cap() <= maxPooledSwarmBuf {
+		buf.Reset()
+		swarmBufPool.Put(buf)
+	}
+}
+
+type fariCallEnvelope struct {
+	Name      string       `json:"name"`
+	Arguments fariCallArgs `json:"arguments"`
+}
+
+type fariCallArgs struct {
+	SwarmID     string   `json:"swarm_id"`
+	Peer        string   `json:"peer"`
+	Action      string   `json:"action"`
+	AfterSeq    *int     `json:"after_seq,omitempty"`
+	Limit       int      `json:"limit,omitempty"`
+	WaitSeconds int      `json:"wait_seconds,omitempty"`
+	Kind        string   `json:"kind,omitempty"`
+	Tokens      []uint16 `json:"tokens,omitempty"`
+	ReplyTo     string   `json:"reply_to,omitempty"`
+}
+
 // SwarmConfig fixes the destination at the receiving handset. The credential
 // is a dedicated enrolled sender's exec bearer, never part of the wire request.
 type SwarmConfig struct {
-	SidecarURL string `json:"sidecar_url"`
-	SwarmID    string `json:"swarm_id"`
-	Peer       string `json:"peer"`
+	SidecarURL  string `json:"sidecar_url"`
+	SwarmID     string `json:"swarm_id"`
+	Peer        string `json:"peer"`
+	WaitSeconds int    `json:"wait_seconds,omitempty"`
 }
 
 type swarmSidecar struct {
@@ -55,8 +99,13 @@ func (c SwarmConfig) Receiver() (Receiver, error) {
 	}
 	c.SidecarURL = u.String()
 	s := swarmSidecar{c, &http.Client{
-		Timeout:       25 * time.Second,
-		Transport:     &http.Transport{IdleConnTimeout: 30 * time.Second}, // No proxies.
+		Timeout: 15 * time.Second,
+		Transport: &http.Transport{
+			IdleConnTimeout:     30 * time.Second,
+			MaxIdleConns:        8,
+			MaxIdleConnsPerHost: 4,
+			DisableCompression:  true,
+		}, // No proxies.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}, token, make(chan struct{}, 1)}
 	return &s, nil
@@ -65,7 +114,8 @@ func (c SwarmConfig) Receiver() (Receiver, error) {
 // Read beyond the last possible sequence. The daemon verifies both live
 // enrollments and the exec bearer without returning old conversation data.
 func (s *swarmSidecar) Ready(ctx context.Context) error {
-	_, err := s.call(ctx, map[string]any{"action": "read", "after_seq": math.MaxInt32, "limit": 1})
+	probe := math.MaxInt32
+	_, err := s.call(ctx, fariCallArgs{Action: "read", AfterSeq: &probe, Limit: 1})
 	return err
 }
 
@@ -88,13 +138,16 @@ func (s *swarmSidecar) Deliver(ctx context.Context, req Request) (string, error)
 
 // Use the daemon's normal MCP authentication and nex_fari verification. Keep
 // the local token in the HTTP header and never forward daemon diagnostics.
-func (s *swarmSidecar) call(ctx context.Context, args map[string]any) ([]fari.Frame, error) {
-	args["swarm_id"], args["peer"] = s.SwarmID, s.Peer
-	raw, err := json.Marshal(map[string]any{"name": "nex_fari", "arguments": args})
-	if err != nil {
+func (s *swarmSidecar) call(ctx context.Context, args fariCallArgs) ([]fari.Frame, error) {
+	args.SwarmID, args.Peer = s.SwarmID, s.Peer
+	reqBuf := getSwarmBuf()
+	defer putSwarmBuf(reqBuf)
+	enc := json.NewEncoder(reqBuf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(fariCallEnvelope{Name: "nex_fari", Arguments: args}); err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.SidecarURL+"/api/mcp/call", bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.SidecarURL+"/api/mcp/call", bytes.NewReader(reqBuf.Bytes()))
 	if err != nil {
 		return nil, err
 	}
@@ -120,9 +173,14 @@ func (s *swarmSidecar) call(ctx context.Context, args map[string]any) ([]fari.Fr
 		} `json:"structuredContent"`
 	}
 	const maxBody = 16 << 20 // Sidecar MCP response cap, including the text mirror.
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
-	if err != nil || len(data) > maxBody || json.Unmarshal(data, &result) != nil || result.IsError ||
-		result.Thread.Peer != s.Peer || result.Thread.Count < 0 || (result.Thread.Count == 0 && args["after_seq"] != math.MaxInt32) {
+	respBuf := getSwarmBuf()
+	defer putSwarmBuf(respBuf)
+	if _, err := respBuf.ReadFrom(io.LimitReader(resp.Body, maxBody+1)); err != nil {
+		return nil, errors.New("swarm: invalid or rejected nex_fari call")
+	}
+	isProbe := args.AfterSeq != nil && *args.AfterSeq == math.MaxInt32
+	if respBuf.Len() > maxBody || json.Unmarshal(respBuf.Bytes(), &result) != nil || result.IsError ||
+		result.Thread.Peer != s.Peer || result.Thread.Count < 0 || (result.Thread.Count == 0 && !isProbe) {
 		return nil, errors.New("swarm: invalid or rejected nex_fari call")
 	}
 	for _, f := range result.Thread.Frames {
@@ -139,7 +197,7 @@ func (s *swarmSidecar) send(ctx context.Context, tokens []uint16) (fari.Frame, e
 		if sent.Kind == "part" {
 			cancelCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 			defer cancel()
-			_, _ = s.call(cancelCtx, map[string]any{"action": "send", "kind": "cancel", "reply_to": sent.ID})
+			_, _ = s.call(cancelCtx, fariCallArgs{Action: "send", Kind: "cancel", ReplyTo: sent.ID})
 		}
 	}()
 	for remaining := tokens; len(remaining) > 0; {
@@ -150,8 +208,8 @@ func (s *swarmSidecar) send(ctx context.Context, tokens []uint16) (fari.Frame, e
 		} else if sent.ID != "" {
 			kind, want = "end", tokens // An end receipt contains the assembled utterance.
 		}
-		frames, err := s.call(ctx, map[string]any{
-			"action": "send", "kind": kind, "tokens": remaining[:n], "reply_to": sent.ID,
+		frames, err := s.call(ctx, fariCallArgs{
+			Action: "send", Kind: kind, Tokens: remaining[:n], ReplyTo: sent.ID,
 		})
 		if err != nil {
 			return fari.Frame{}, err
@@ -166,26 +224,61 @@ func (s *swarmSidecar) send(ctx context.Context, tokens []uint16) (fari.Frame, e
 	return sent, nil
 }
 
+func (s *swarmSidecar) waitWindowSec(ctx context.Context, waitSec int) int {
+	if maxSec := s.SwarmConfig.WaitSeconds; maxSec > 0 && waitSec > maxSec {
+		waitSec = min(maxSec, 10)
+	}
+	if waitSec < 1 {
+		waitSec = 1
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		rem := int(math.Ceil(time.Until(dl).Seconds()))
+		if rem < 1 {
+			rem = 1
+		}
+		if rem < waitSec {
+			waitSec = rem
+		}
+	}
+	return waitSec
+}
+
 func (s *swarmSidecar) wait(ctx context.Context, sent fari.Frame) (string, error) {
 	after, tail := sent.Seq, ""
+	waitSec := initialPushWaitSec
+	spinBackoff := minSpinBackoff
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		waitSec := 10
-		if dl, ok := ctx.Deadline(); ok {
-			rem := int(math.Ceil(time.Until(dl).Seconds()))
-			if rem < 1 {
-				rem = 1
-			}
-			if rem < waitSec {
-				waitSec = rem
-			}
-		}
-		frames, err := s.call(ctx, map[string]any{"action": "read", "after_seq": after, "limit": 16, "wait_seconds": waitSec})
+		reqWait := s.waitWindowSec(ctx, waitSec)
+		started := time.Now()
+		frames, err := s.call(ctx, fariCallArgs{Action: "read", AfterSeq: &after, Limit: 16, WaitSeconds: reqWait})
 		if err != nil {
 			return "", err
 		}
+		if len(frames) == 0 {
+			// Escalate cleanly from 3s -> 5s so stalled HTTP holds never sit for 10s,
+			// while guarding against CPU spin if a peer returns early without push-wait.
+			if waitSec < maxPushWaitSec {
+				waitSec = maxPushWaitSec
+			}
+			if time.Since(started) < time.Duration(reqWait)*time.Second/2 {
+				t := time.NewTimer(spinBackoff)
+				select {
+				case <-ctx.Done():
+					t.Stop()
+					return "", ctx.Err()
+				case <-t.C:
+				}
+				spinBackoff = min(spinBackoff*2, maxSpinBackoff)
+			} else {
+				spinBackoff = minSpinBackoff
+			}
+			continue
+		}
+		spinBackoff = minSpinBackoff
+		waitSec = initialPushWaitSec
 		for _, f := range frames {
 			if f.Seq != after+1 {
 				return "", errors.New("swarm: discontinuous thread")

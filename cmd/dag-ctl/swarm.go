@@ -202,7 +202,7 @@ func cmdSwarm(args []string) {
 		fs := flag.NewFlagSet("swarm verify", flag.ExitOnError)
 		rawProofs := fs.Bool("raw", false, "include raw Nexum handoff/accord JSON")
 		recursive := fs.Bool("recursive", false, "recursively verify nested child swarm tree")
-		pretty := fs.Bool("pretty", false, "human-readable summary of Nexum v2/v3 cryptographic checks")
+		pretty := fs.Bool("pretty", false, "human-readable summary of Nexum v3 cryptographic checks")
 		bundlePath := fs.String("bundle", "", "offline verify an exported ProofExportBundle JSON file (or '-' for stdin)")
 		trustPath := fs.String("trust-authorities", "", "optional JSON map of pubID -> nex.Public for offline lifecycle receipt verification")
 		childPubsPath := fs.String("child-pubs", "", "optional JSON map of child_swarm_id -> nex.Public for offline child rollup verification")

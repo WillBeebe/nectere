@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/internal/mcp"
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nectere/internal/telemetry"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -100,7 +102,7 @@ func TestBuildSwarmTelemetryRollup_AllFieldsAndCanaryPII(t *testing.T) {
 		Accords: map[string]*swarm.AccordRecord{
 			"CANARY_GATE": {
 				GateID: "CANARY_GATE", AccordID: "CANARY_ACCORD_ID", Purpose: "CANARY_ACCORD_PURPOSE",
-				Privacy: nex.BallotPrivacySealedPaillier, Phase: nex.AccordPhaseDecided, TamperedRationales: 1,
+				Privacy: swarm.BallotPrivacyTwoPhaseSealed, Phase: nex.AccordPhaseDecided, TamperedRationales: 1,
 				Ballots: []swarm.AccordBallotRecord{{Voter: "CANARY_VOTER_1", Rationale: "CANARY_RATIONALE_1"}, {Voter: "CANARY_VOTER_2", Rationale: "CANARY_RATIONALE_2"}},
 				Vetoes:  []swarm.AccordVetoRecord{{Voter: "CANARY_VOTER_1", OptionID: "CANARY_OPT", Reason: "CANARY_VETO_REASON"}},
 			},
@@ -130,7 +132,7 @@ func TestBuildSwarmTelemetryRollup_AllFieldsAndCanaryPII(t *testing.T) {
 		r.TaskPhaseDurationsSumMs[swarm.TaskStatusUnclaimed] != 4500 || r.TaskPhaseDurationsMaxMs[swarm.TaskStatusUnclaimed] != 3500 ||
 		r.TotalGenerations != 3 || r.TotalChallenges != 1 || r.TotalDissents != 2 ||
 		r.MissingObligationsCount != 2 || r.PendingReclaimCount != 1 ||
-		r.AccordCount != 1 || r.AccordPrivacyCounts[string(nex.BallotPrivacySealedPaillier)] != 1 || r.AccordPhaseCounts[string(nex.AccordPhaseDecided)] != 1 ||
+		r.AccordCount != 1 || r.AccordPrivacyCounts[string(swarm.BallotPrivacyTwoPhaseSealed)] != 1 || r.AccordPhaseCounts[string(nex.AccordPhaseDecided)] != 1 ||
 		r.TotalBallots != 2 || r.TotalVetoes != 1 || r.TamperedRationales != 1 ||
 		r.BoardKindCounts[swarm.BoardKindChat] != 1 || r.BoardKindCounts[swarm.BoardKindCommitment] != 2 ||
 		r.BoardActionCounts["post"] != 1 || r.BoardActionCounts["task_claimed"] != 2 ||
@@ -1024,4 +1026,120 @@ runPromise((async () => {
 		"assets/js/05_swarm_events.js",
 	)
 	runJSHarness(t, "telemetry_drawer_lazy_poll", assets, true, prelude, body)
+}
+
+func TestServer_MCPCallRawSignedIngressAndTelemetryRollup(t *testing.T) {
+	h := newServerTestHarness(t, true, func(c *Config) {
+		c.MCP = &mcp.Executor{
+			DataDir:         c.DataDir,
+			LS:              c.LS,
+			AllowUnverified: true,
+		}
+	})
+
+	callMCP := func(rawBody string) (int, mcp.CallResult, string) {
+		rec := h.doRec(http.MethodPost, "/api/mcp/call", rawBody)
+		var out mcp.CallResult
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec.Code, out, rec.Body.String()
+	}
+
+	// 1. Live HTTP /api/mcp/call rejects duplicate envelope keys, duplicate argument keys, duplicate signed payload keys, >2^53 ints, and legacy sealed_paillier before any map[string]any normalization.
+	codeEnv, _, bodyEnv := callMCP(`{"name":"nex_accord_resolve","arguments":{"swarm_id":"swm-x"},"arguments":{"swarm_id":"swm-y"}}`)
+	if codeEnv != http.StatusBadRequest || !strings.Contains(bodyEnv, "duplicate") {
+		t.Fatalf("expected 400 on duplicate outer envelope arguments key, got %d body=%s", codeEnv, bodyEnv)
+	}
+	code, _, body := callMCP(`{"name":"nex_accord_resolve","arguments":{"swarm_id":"swm-x","swarm_id":"swm-y"}}`)
+	if code != http.StatusBadRequest || !strings.Contains(body, "duplicate") {
+		t.Fatalf("expected 400 on duplicate top-level arguments key, got %d body=%s", code, body)
+	}
+	code, resDup, _ := callMCP(`{"name":"nex_accord_resolve","arguments":{"swarm_id":"swm-x","gate_id":"g1","threshold_partial":{"accord_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","accord_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}`)
+	if code != http.StatusOK || !resDup.IsError || len(resDup.Content) == 0 || !strings.Contains(strings.ToLower(resDup.Content[0].Text), "duplicate") {
+		t.Fatalf("expected fail-closed duplicate signed key error, got code=%d res=%+v", code, resDup)
+	}
+	code, resUnsafe, _ := callMCP(`{"name":"nex_accord_resolve","arguments":{"swarm_id":"swm-x","gate_id":"g1","threshold_partial":{"accord_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","spec_digest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","freeze_commitment_digest":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","aggregate_digest":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","authority_index":1,"authority_actor":"a1","created_at":9007199254740993,"options":[],"signature":"AAEC"}}}`)
+	if code != http.StatusOK || !resUnsafe.IsError || len(resUnsafe.Content) == 0 || !strings.Contains(resUnsafe.Content[0].Text, "2^53") {
+		t.Fatalf("expected fail-closed >2^53 int error, got code=%d res=%+v", code, resUnsafe)
+	}
+	code, resLegacy, _ := callMCP(`{"name":"nex_accord_open","arguments":{"swarm_id":"swm-x","caller_conv_id":"conv-srv-coord","gate_id":"g1","purpose":"Legacy test","privacy":"sealed_paillier","voters":["v1"]}}`)
+	if code != http.StatusOK || !resLegacy.IsError || len(resLegacy.Content) == 0 || !strings.Contains(strings.ToLower(resLegacy.Content[0].Text), "retired") {
+		t.Fatalf("expected fail-closed sealed_paillier error, got code=%d res=%+v", code, resLegacy)
+	}
+
+	// 2. Live HTTP /api/mcp/call swarm + V3 public/threshold/two_phase Accord rollup emits privacy telemetry with zero canary leaks.
+	initCode, initRes, initBody := callMCP(`{"name":"nex_swarm_init","arguments":{"caller_conv_id":"conv-srv-coord","goal_purpose":"Telemetry V3 ingress test","protocol_version":3}}`)
+	if initCode != http.StatusOK || initRes.IsError {
+		t.Fatalf("nex_swarm_init HTTP failed: code=%d body=%s", initCode, initBody)
+	}
+	var initEnv struct {
+		StructuredContent struct {
+			SwarmID string `json:"swarm_id"`
+		} `json:"structuredContent"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace([]byte(initBody)), &initEnv); err != nil || initEnv.StructuredContent.SwarmID == "" {
+		t.Fatalf("decode swarm_id failed (%v): %s", err, initBody)
+	}
+	sid := initEnv.StructuredContent.SwarmID
+
+	spawnReq, _ := json.Marshal(map[string]any{
+		"name": "nex_worker_spawn",
+		"arguments": map[string]any{
+			"swarm_id":       sid,
+			"caller_conv_id": "conv-srv-coord",
+			"members": []map[string]any{
+				{"name": "v1", "role": "verifier", "brief": "Voter 1", "start_parked": true},
+				{"name": "v2", "role": "verifier", "brief": "Voter 2", "start_parked": true},
+			},
+		},
+	})
+	if c, r, b := callMCP(string(spawnReq)); c != http.StatusOK || r.IsError {
+		t.Fatalf("nex_worker_spawn failed: code=%d body=%s", c, b)
+	}
+
+	const secretRatCanary = "CANARY_MCP_SERVER_SECRET_RATIONALE_9a7b3c"
+	openReq, _ := json.Marshal(map[string]any{
+		"name": "nex_accord_open",
+		"arguments": map[string]any{
+			"swarm_id":       sid,
+			"caller_conv_id": "conv-srv-coord",
+			"gate_id":        "g_v3_srv",
+			"purpose":        "CANARY_ACCORD_PURPOSE_SERVER",
+			"privacy":        "public",
+			"voters":         []string{"v1", "v2"},
+			"options":        []map[string]any{{"id": "opt_go", "title": "Go"}},
+		},
+	})
+	if c, r, b := callMCP(string(openReq)); c != http.StatusOK || r.IsError {
+		t.Fatalf("nex_accord_open failed: code=%d body=%s", c, b)
+	}
+	snap, ok := h.Swarms.GetSwarm(sid)
+	if !ok || snap.Members["v1"] == nil {
+		t.Fatalf("missing spawned member v1 in swarm %s", sid)
+	}
+	voteReq, _ := json.Marshal(map[string]any{
+		"name": "nex_accord_vote",
+		"arguments": map[string]any{
+			"swarm_id":       sid,
+			"caller_conv_id": snap.Members["v1"].ConversationID,
+			"gate_id":        "g_v3_srv",
+			"option_id":      "opt_go",
+			"rationale":      secretRatCanary,
+		},
+	})
+	if c, r, b := callMCP(string(voteReq)); c != http.StatusOK || r.IsError {
+		t.Fatalf("nex_accord_vote failed: code=%d body=%s", c, b)
+	}
+
+	telRec := h.doRec(http.MethodGet, "/api/swarms/"+sid+"/telemetry", nil)
+	if telRec.Code != http.StatusOK {
+		t.Fatalf("GET telemetry status=%d body=%s", telRec.Code, telRec.Body.String())
+	}
+	assertNoPIILeaks(t, telRec.Body.String(), "CANARY_", secretRatCanary, sid)
+	var rollup SwarmTelemetryRollup
+	if err := json.Unmarshal(telRec.Body.Bytes(), &rollup); err != nil {
+		t.Fatalf("unmarshal telemetry rollup: %v", err)
+	}
+	if rollup.AccordCount != 1 || rollup.AccordPrivacyCounts[string(nex.BallotPrivacyPublic)] != 1 || rollup.TotalBallots != 1 {
+		t.Fatalf("unexpected V3 telemetry rollup: %+v", rollup)
+	}
 }

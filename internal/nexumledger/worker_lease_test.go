@@ -28,7 +28,7 @@ func TestWorkerGrantBindsClaimCompletionAndHandoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.Task.SpecificationHash != grant || a.Spec.SpecificationHash != grant {
+	if a.Task.SpecificationHash != grant || a.ClaimV3.ProtocolID != a.Spec.ProtocolID {
 		t.Fatal("worker grant missing from signed task or protocol")
 	}
 	if err := l.CheckWorkerLease(a, grant); err != nil {
@@ -41,7 +41,8 @@ func TestWorkerGrantBindsClaimCompletionAndHandoff(t *testing.T) {
 		func(b *ActiveAttempt) { b.ClaimSig = make([]byte, len(b.ClaimSig)) },
 		func(b *ActiveAttempt) { b.Lease.Generation++ },
 		func(b *ActiveAttempt) { b.Lease.WorkerID = l.planner.public.ID() },
-		func(b *ActiveAttempt) { b.Spec.WorkByHeight++ },
+		func(b *ActiveAttempt) { b.WorkByHeight++ },
+		func(b *ActiveAttempt) { b.Spec.Nonce += "-tamper" },
 		func(b *ActiveAttempt) { b.Claim.LeaseUntilHeight++ },
 		func(b *ActiveAttempt) { b.NodeID = "other" },
 		func(b *ActiveAttempt) { b.WorkerDeadline = b.WorkerDeadline.Add(time.Minute) },
@@ -100,7 +101,7 @@ func TestWorkerLeaseCannotBackdateWorkOrPublishAfterReplacement(t *testing.T) {
 	}
 	old := claim(0)
 	// Other ledger transitions may have advanced the authoritative height.
-	l.height = old.Spec.WorkByHeight
+	l.height = old.WorkByHeight
 	publish := func(a *ActiveAttempt) error {
 		_, err := l.CompleteWorkerAttempt(t.Context(), a, grant, nex.TaskAccepted, "output", "", nil)
 		return err
@@ -122,7 +123,7 @@ func TestWorkerLeaseCannotBackdateWorkOrPublishAfterReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	replacement := claim(2)
-	if l.height >= current.Spec.WorkByHeight {
+	if l.height >= current.WorkByHeight {
 		t.Fatal("test requires an unexpired superseded lease")
 	}
 	if err := publish(current); !errors.Is(err, nex.ErrTaskStale) {

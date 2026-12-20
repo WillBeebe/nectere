@@ -72,10 +72,10 @@ func signedLink(t *testing.T, principal, worker nex.Identity, goal string) Ident
 	return b
 }
 
-func bindingPin(t *testing.T, h nex.TaskHandoff) HandoffPin {
+func bindingPin(t *testing.T, h nex.TaskHandoffV3) HandoffPin {
 	t.Helper()
 	pin := HandoffPin{TaskID: h.Task.ID(), ResultHash: nex.Hash(h.Result)}
-	if _, err := nex.VerifyTaskHandoff(h, pin.TaskID, pin.ResultHash); err != nil {
+	if _, _, err := nex.VerifyTaskHandoffV3(h, nex.TaskHandoffV3Pins{ExpectedTaskID: pin.TaskID, ExpectedResultHash: pin.ResultHash}); err != nil {
 		t.Fatal(err)
 	}
 	return pin
@@ -88,7 +88,7 @@ func TestBindingProjection(t *testing.T) {
 	ha := a.Handoff(t, 1, nex.TaskRejected, true)
 	hb := b.Handoff(t, 1, nex.TaskIncomplete, false)
 	other := fidestest.New(t).Handoff(t, 1, nex.TaskAccepted, false)
-	batch := []nex.TaskHandoff{hd, ha, hb, other}
+	batch := []nex.TaskHandoffV3{hd, ha, hb, other}
 	pd, pa, pb := bindingPin(t, hd), bindingPin(t, ha), bindingPin(t, hb)
 	bindingPin(t, other)
 	subject := hd.Claim.WorkerID
@@ -121,56 +121,13 @@ func TestBindingProjection(t *testing.T) {
 }
 
 // Re-sign a fixture under a test authority we control. The original owner
-// key stays private to fidestest. Every command must follow the new head.
-func bindingAttempt(t *testing.T, f *fidestest.Fixture, owner, worker nex.Identity) nex.TaskHandoff {
+// key stays private to fidestest.
+func bindingAttempt(t *testing.T, f *fidestest.Fixture, owner, worker nex.Identity) nex.TaskHandoffV3 {
 	t.Helper()
-	h := f.Handoff(t, 1, nex.TaskAccepted, false)
-	h.Task.Authority = bindingPublic(t, owner)
-	spec := h.Protocol.Spec
-	old := spec.Initiator
-	workerPub := bindingPublic(t, worker)
-	ids := map[string]string{old: h.Task.Authority.ID(), h.Claim.WorkerID: workerPub.ID()}
-	spec.TaskID = h.Task.ID()
-	spec.Initiator = h.Task.Authority.ID()
-	for i, p := range spec.Participants {
-		if p.ID() == old {
-			spec.Participants[i] = h.Task.Authority
-		}
-		if p.ID() == h.Claim.WorkerID {
-			spec.Participants[i] = workerPub
-		}
-	}
-	for i, r := range spec.Roles {
-		if id, ok := ids[r.Actor]; ok {
-			spec.Roles[i].Actor = id
-		}
-	}
-	p, err := nex.NewProtocol(spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys := map[string]nex.Identity{old: owner, h.Claim.WorkerID: worker, spec.RequiredWitnesses[0]: f.WitnessKey()}
-	for _, event := range h.Protocol.Events {
-		cmd := event.Command
-		key := keys[cmd.Actor]
-		if id, ok := ids[cmd.Actor]; ok {
-			cmd.Actor = id
-		}
-		cmd.ProtocolID = p.View().ID
-		cmd.Head = p.View().Head
-		if _, err := p.Apply(cmd, nex.Sign(key, "protocol", cmd), cmd.Height); err != nil {
-			t.Fatal(err)
-		}
-	}
-	h.Protocol = p.Bundle()
-	h.Claim.WorkerID = workerPub.ID()
-	h.Result.Lease.WorkerID = workerPub.ID()
-	h.Claim.TaskID = spec.TaskID
-	h.Claim.ProtocolID = p.View().ID
-	h.ClaimSignature = nex.Sign(owner, nex.ClaimSignatureDomain, h.Claim)
-	h.Result.Lease.TaskID = spec.TaskID
-	h.Result.Lease.ProtocolID = h.Claim.ProtocolID
-	h.Result.Head = p.View().Head
+	ownerPub := bindingPublic(t, owner)
+	task := f.Plan(t).Revisions[0].Revision.Tasks[0]
+	task.Authority = ownerPub
+	h := fidestest.BuildV3Handoff(t, owner, worker, f.WitnessKey(), task, 1, nex.TaskAccepted, false)
 	bindingPin(t, h)
 	return h
 }
@@ -187,7 +144,7 @@ func TestBindingAliasSelfGrading(t *testing.T) {
 		}
 		t.Run(role+"/principal", func(t *testing.T) {
 			link := signedLink(t, alias, f.WorkerKey(), h.Task.GoalID)
-			if _, _, err := verifyBindings(link.Principal.ID(), []string{nex.Hash(link)}, []IdentityBinding{link}, []nex.TaskHandoff{h}); err == nil {
+			if _, _, err := verifyBindings(link.Principal.ID(), []string{nex.Hash(link)}, []IdentityBinding{link}, []nex.TaskHandoffV3{h}); err == nil {
 				t.Fatal("principal graded linked work")
 			}
 		})
@@ -197,7 +154,7 @@ func TestBindingAliasSelfGrading(t *testing.T) {
 			second := bindingAttempt(t, fidestest.New(t), bindingKey(t), alias)
 			x := signedLink(t, principal, f.WorkerKey(), h.Task.GoalID)
 			y := signedLink(t, principal, alias, second.Task.GoalID)
-			batch := []nex.TaskHandoff{h, second}
+			batch := []nex.TaskHandoffV3{h, second}
 			for _, link := range []IdentityBinding{x, y} {
 				pins, _, err := verifyBindings(x.Principal.ID(), []string{nex.Hash(link)}, []IdentityBinding{link}, batch)
 				if err != nil || len(pins) != 1 {

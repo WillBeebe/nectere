@@ -1,5 +1,5 @@
 // Package engine orchestrates concurrent composable DAG runs backed by the
-// embedded Nexum v2.3.1 ledger, Zero-HITL Coordinator supervisor, and Antigravity
+// embedded Nexum v3 ledger, Zero-HITL Coordinator supervisor, and Antigravity
 // Language Server Connect API.
 package engine
 
@@ -551,7 +551,7 @@ func (m *Manager) executeRun(ctx context.Context, plan *schema.ValidatedPlan, ru
 	wsURIs := slices.Clone(st.WorkspaceURIs)
 	m.mu.Unlock()
 
-	// Open encrypted Nexum v2.3.1 ledger for this run.
+	// Open encrypted Nexum v3 ledger for this run.
 	ledgerRunKey := runID
 	if st.NexumGoalID != "" {
 		// On resume, open a fresh ledger namespace so immutable PlanRevisions don't collide on nonces.
@@ -562,7 +562,7 @@ func (m *Manager) executeRun(ctx context.Context, plan *schema.ValidatedPlan, ru
 		ledgerRunKey,
 		plan.Pipeline.Description,
 		fmt.Sprintf("pipeline=%s permission_policy=%s", plan.Pipeline.Name, plan.Pipeline.Coordinator.PermissionPolicy),
-		"Verify all node handoffs via ProtocolV2 and AccordGates",
+		"Verify all node handoffs via ProtocolV3 and AccordGates",
 		m.vaultKey,
 	)
 	if err != nil {

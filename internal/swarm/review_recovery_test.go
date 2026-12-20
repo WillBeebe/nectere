@@ -73,9 +73,18 @@ func reviewEventCount(t *testing.T, f *swarmFixture) int {
 	stores, _, release, err := f.live().residency.Acquire()
 	noErr(t, err, "acquire review proof")
 	defer release()
-	bundle, err := stores.Protocols.Export(f.state().Tasks["task"].ProtocolID)
+	rawSpec, rawTranscript, _, _, err := stores.Protocols.ExportSignedBytes(f.state().Tasks["task"].ProtocolID)
 	noErr(t, err, "export review proof")
-	return len(slices.DeleteFunc(bundle.Events, func(event nex.ProtocolEvent) bool { return event.Command.Action != "review" }))
+	spec, err := nex.DecodeProtocolSpecV3Strict(rawSpec)
+	noErr(t, err, "decode review proof spec")
+	exec, err := nex.DecodeProtocolV3TranscriptStrict(rawTranscript)
+	noErr(t, err, "decode review proof transcript")
+	noErr(t, nex.VerifyProtocolV3Transcript(spec, exec), "verify review proof transcript")
+	count := 0
+	for _, st := range exec.Stages {
+		count += len(st.Reviews)
+	}
+	return count
 }
 
 func assertRecoveredReview(t *testing.T, f *swarmFixture) {
@@ -152,7 +161,7 @@ func TestReviewJournalRecoversCommittedEventWithoutReceiptCheckpoint(t *testing.
 	command := lifecycle.ReviewCommit{TaskName: task.Name, Caller: "witness", ProtocolID: task.ProtocolID, ActorID: pub.ID(), Scope: task.Scope,
 		ReportHash: task.ReportHash, AssessmentHash: nex.Hash("verified output"), Generation: task.Generation, Height: task.AttemptHeight}
 	checkpoint := reviewCheckpoint{Version: 1, Expected: lifecycle.VersionOf(task), Member: lifecycle.MemberIdentity{Name: member.Name, ConversationID: member.ConversationID, PublicID: member.PublicID}, Commit: command,
-		Record: ReviewRecord{Witness: "witness", WitnessID: pub.ID(), Assessment: "verified output", AssessmentHash: command.AssessmentHash, ProtocolVersion: ProtocolVersionV2}}
+		Record: ReviewRecord{Witness: "witness", WitnessID: pub.ID(), Assessment: "verified output", AssessmentHash: command.AssessmentHash, ProtocolVersion: ProtocolVersionV3}}
 	_, err = f.mgr.beginJournaledReviewLocked(ls, checkpoint)
 	ls.mu.Unlock()
 	noErr(t, err, "persist before-attempt journal")

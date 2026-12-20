@@ -525,7 +525,7 @@ func TestArchivePool_LazyStartIdleExitAndConcurrentCloseRaceFree(t *testing.T) {
 func TestAccordCaches_BoundedSyncLRUAndNeverEvictUnclosed(t *testing.T) {
 	support := v3.NewAccordSupport(maxAccordCacheEntries)
 	for i := range 80 {
-		support.StoreSpec(fmt.Sprintf("k-%02d", i), nex.AccordSpec{Version: 3, Nonce: fmt.Sprintf("n-%02d", i)})
+		support.StoreSpec(fmt.Sprintf("k-%02d", i), nex.PublicAccordV3Spec{WireGeneration: nex.WireGenerationV3, Nonce: fmt.Sprintf("n-%02d", i)})
 	}
 	wantEq(t, support.SpecLen(), maxAccordCacheEntries, "AccordSupport SpecLen()")
 	if _, ok := support.Spec("k-00"); ok {
@@ -534,7 +534,7 @@ func TestAccordCaches_BoundedSyncLRUAndNeverEvictUnclosed(t *testing.T) {
 	if v, ok := support.Spec("k-16"); !ok || v.Nonce != "n-16" {
 		t.Fatalf("expected k-16 to be present, got ok=%v v=%+v", ok, v)
 	}
-	support.StoreSpec("k-new", nex.AccordSpec{Version: 3, Nonce: "n-new"})
+	support.StoreSpec("k-new", nex.PublicAccordV3Spec{WireGeneration: nex.WireGenerationV3, Nonce: "n-new"})
 	if _, ok := support.Spec("k-17"); ok {
 		t.Fatal("expected k-17 to be evicted after k-16 touch")
 	}
@@ -586,7 +586,12 @@ func TestAccordCaches_BoundedSyncLRUAndNeverEvictUnclosed(t *testing.T) {
 	}
 	for i := range totalOpen {
 		gateID := fmt.Sprintf("g_bb22c_%02d", i)
-		_, err := mgr.CloseAccordProposals(CloseProposalsRequest{
+		_, err := mgr.ProposeAccordOption(ProposeOptionRequest{
+			SwarmID: sid, CallerConvID: convs["v1"], GateID: gateID,
+			Option: AccordOptionSpec{ID: "opt_dyn", Title: "Dynamic"},
+		})
+		noErr(t, err, "ProposeAccordOption "+gateID)
+		_, err = mgr.CloseAccordProposals(CloseProposalsRequest{
 			SwarmID: sid, CallerConvID: coordConv, GateID: gateID, Reason: "Close test window",
 		})
 		noErr(t, err, "CloseAccordProposals "+gateID)

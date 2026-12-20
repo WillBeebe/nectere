@@ -22,14 +22,18 @@ func ProofCacheKey(domain string, parts ...[]byte) string {
 	return proof.ProofCacheKey(domain, parts...)
 }
 
-func CloneAccordView(v nex.AccordView) nex.AccordView { return proof.CloneAccordView(v) }
+func CloneV3AccordVerifiedResult(v nex.V3AccordVerifiedResult) nex.V3AccordVerifiedResult {
+	return proof.CloneV3AccordVerifiedResult(v)
+}
+
+func CloneVerifiedEvidenceFact(f nex.VerifiedEvidenceFact) nex.VerifiedEvidenceFact {
+	return proof.CloneVerifiedEvidenceFact(f)
+}
 
 func CloneTaskResult(r nex.TaskResult) nex.TaskResult { return proof.CloneTaskResult(r) }
 
-func CloneProtocolView(v nex.ProtocolView) nex.ProtocolView { return proof.CloneProtocolView(v) }
-
-func VerifyAccordBundleCached(cache *VerifiedProofCache, bundle nex.AccordBundle, expectedAccordID, expectedHead string) (nex.AccordView, error) {
-	return proof.VerifyAccordBundleCached(cache, bundle, expectedAccordID, expectedHead)
+func VerifyV3AccordBundleCached(cache *VerifiedProofCache, bundle nex.V3AccordExportBundle, expectedAccordID, expectedHead string, sodCtx nex.TrustedSoDContextV3) (nex.V3AccordVerifiedResult, error) {
+	return proof.VerifyV3AccordBundleCached(cache, bundle, expectedAccordID, expectedHead, sodCtx)
 }
 
 func VerifyTwoPhaseSealedAccordCached(cache *VerifiedProofCache, bundle nex.TwoPhaseSealedAccordBundle) error {
@@ -44,20 +48,20 @@ func VerifyAnchoredTwoPhaseThresholdAccordCached(cache *VerifiedProofCache, auth
 	return proof.VerifyAnchoredTwoPhaseThresholdAccordCached(cache, authSet, bundle, cp)
 }
 
-func VerifyTaskHandoffCached(cache *VerifiedProofCache, h nex.TaskHandoff, expectedTaskID, expectedResultHash string) (nex.TaskResult, error) {
-	return proof.VerifyTaskHandoffCached(cache, h, expectedTaskID, expectedResultHash)
+func VerifyTaskHandoffV3Cached(cache *VerifiedProofCache, h nex.TaskHandoffV3, pins nex.TaskHandoffV3Pins) (nex.TaskResult, nex.VerifiedEvidenceFact, error) {
+	return proof.VerifyTaskHandoffV3Cached(cache, h, pins)
 }
 
-func VerifyTaskHandoffsCached(cache *VerifiedProofCache, handoffs []nex.TaskHandoff, expectedTaskIDs, expectedResultHashes []string, workers int) ([]nex.TaskResult, error) {
-	return proof.VerifyTaskHandoffsCached(cache, handoffs, expectedTaskIDs, expectedResultHashes, workers)
+func VerifyTaskHandoffsV3Cached(cache *VerifiedProofCache, handoffs []nex.TaskHandoffV3, pins []nex.TaskHandoffV3Pins, workers int) ([]nex.TaskResult, error) {
+	return proof.VerifyTaskHandoffsV3Cached(cache, handoffs, pins, workers)
 }
 
-func VerifyTaskHandoffsPerItemCached(cache *VerifiedProofCache, handoffs []nex.TaskHandoff, expectedTaskIDs, expectedResultHashes []string, workers int) ([]nex.TaskResult, []error) {
-	return proof.VerifyTaskHandoffsPerItemCached(cache, handoffs, expectedTaskIDs, expectedResultHashes, workers)
+func VerifyTaskHandoffsV3PerItemCached(cache *VerifiedProofCache, handoffs []nex.TaskHandoffV3, pins []nex.TaskHandoffV3Pins, workers int) ([]nex.TaskResult, []error) {
+	return proof.VerifyTaskHandoffsV3PerItemCached(cache, handoffs, pins, workers)
 }
 
-func VerifyProtocolBundleCached(cache *VerifiedProofCache, bundle nex.ProtocolBundle, expectedID, expectedHead string) (nex.ProtocolView, error) {
-	return proof.VerifyProtocolBundleCached(cache, bundle, expectedID, expectedHead)
+func VerifyProtocolV3EvidenceBundleCached(cache *VerifiedProofCache, bundle nex.ProtocolV3EvidenceBundle, pins nex.ProtocolV3EvidencePins) (nex.VerifiedEvidenceFact, error) {
+	return proof.VerifyProtocolV3EvidenceBundleCached(cache, bundle, pins)
 }
 
 func VerifyArtifactStoreCached(cache *VerifiedProofCache, arts *ArtifactStore, digest string) error {

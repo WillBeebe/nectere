@@ -115,66 +115,56 @@ func rehydrateAccordProposalPolicies(swarmID string, accords map[string]*AccordR
 	v3.RehydrateProposalPolicies(v3.DefaultAccordSupport(), swarmID, accords)
 }
 
-func cacheAccordSpec(swarmID, accordID string, spec nex.AccordSpec) {
+func cacheAccordSpec(swarmID, accordID string, spec nex.PublicAccordV3Spec) {
 	if swarmID == "" || accordID == "" {
 		return
 	}
 	v3.DefaultAccordSupport().StoreSpec(accordCacheKey(swarmID, accordID), spec)
 }
 
-func loadAccordSpecFromStores(stores *NexumStores, accordID string) (nex.AccordSpec, error) {
+func loadAccordSpecFromStores(stores *NexumStores, accordID string) (nex.PublicAccordV3Spec, error) {
 	if stores == nil || stores.Accords == nil || accordID == "" {
-		return nex.AccordSpec{}, errors.New("accord store unavailable")
+		return nex.PublicAccordV3Spec{}, errors.New("accord store unavailable")
 	}
-	bundle, err := stores.Accords.Export(accordID)
+	bundle, err := stores.Accords.ExportBundle(accordID)
 	if err != nil {
-		return nex.AccordSpec{}, err
+		return nex.PublicAccordV3Spec{}, err
 	}
-	return bundle.Spec, nil
+	if bundle.Public == nil {
+		return nex.PublicAccordV3Spec{}, fmt.Errorf("accord %s does not hold a public V3 spec", accordID)
+	}
+	return bundle.Public.Spec, nil
 }
 
-func loadAccordSpecOffLock(swarmID string, stores *NexumStores, accordID string) (nex.AccordSpec, error) {
+func loadAccordSpecOffLock(swarmID string, stores *NexumStores, accordID string) (nex.PublicAccordV3Spec, error) {
 	key := accordCacheKey(swarmID, accordID)
 	if cached, ok := v3.DefaultAccordSupport().Spec(key); ok {
 		return cached, nil
 	}
 	spec, err := loadAccordSpecFromStores(stores, accordID)
 	if err != nil {
-		return nex.AccordSpec{}, err
+		return nex.PublicAccordV3Spec{}, err
 	}
 	v3.DefaultAccordSupport().StoreSpec(key, spec)
 	return spec, nil
 }
 
-func (m *Manager) loadAccordSpecLocked(ls *liveSwarm, accordID string) (nex.AccordSpec, error) {
+func (m *Manager) loadAccordSpecLocked(ls *liveSwarm, accordID string) (nex.PublicAccordV3Spec, error) {
 	key := accordCacheKey(ls.aggregate.SwarmID(), accordID)
 	if cached, ok := v3.DefaultAccordSupport().Spec(key); ok {
 		return cached, nil
 	}
 	stores, _, releaseStores, err := ls.residency.Acquire()
 	if err != nil {
-		return nex.AccordSpec{}, err
+		return nex.PublicAccordV3Spec{}, err
 	}
 	defer releaseStores()
-	bundle, err := stores.Accords.Export(accordID)
+	spec, err := loadAccordSpecFromStores(stores, accordID)
 	if err != nil {
-		return nex.AccordSpec{}, err
+		return nex.PublicAccordV3Spec{}, err
 	}
-	v3.DefaultAccordSupport().StoreSpec(key, bundle.Spec)
-	return bundle.Spec, nil
-}
-
-func newAccordCommand(accordID, head, actor, grant, scope, action, reqID string, height uint64) nex.AccordCommand {
-	return nex.AccordCommand{
-		RequestID: reqID,
-		AccordID:  accordID,
-		Head:      head,
-		Actor:     actor,
-		GrantID:   grant,
-		Scope:     scope,
-		Action:    action,
-		Height:    height,
-	}
+	v3.DefaultAccordSupport().StoreSpec(key, spec)
+	return spec, nil
 }
 
 func (ls *liveSwarm) buildAccordOptionLocked(
@@ -265,7 +255,7 @@ func (ls *liveSwarm) buildAccordOptionLocked(
 		})
 	}
 
-	// Wire OptionBinding: supports BindingTaskSpec, BindingProtocolSpec, and BindingDisposition.
+	// Wire OptionBinding: supports BindingTaskSpec, BindingProtocolSpecV3, and BindingDisposition.
 	binding, err := ls.normalizeOptionBindingLocked(gateID, id, disp, coordPub, customBinding)
 	if err != nil {
 		return nex.AccordOption{}, AccordOptionSpec{}, err
@@ -398,20 +388,17 @@ func (ls *liveSwarm) normalizeOptionBindingLocked(
 			TaskSpec: &ts,
 		}, nil
 
-	case nex.BindingProtocolSpec:
-		if custom.ProtocolSpec == nil {
-			return nex.OptionBinding{}, errors.New("binding kind protocol_spec requires protocol_spec")
+	case nex.BindingProtocolSpecV3:
+		if custom.ProtocolSpecV3 == nil {
+			return nex.OptionBinding{}, errors.New("binding kind protocol_spec_v3 requires protocol_spec_v3")
 		}
-		ps := cloneNexProtocolSpec(*custom.ProtocolSpec)
+		ps := cloneNexProtocolSpec(*custom.ProtocolSpecV3)
 		if ps.Version == 0 {
-			ps.Version = nex.ProtocolVersionV2
-		}
-		if ps.Initiator == "" {
-			ps.Initiator = coordPub.ID()
+			ps.Version = nex.ProtocolVersionV3
 		}
 		return nex.OptionBinding{
-			Kind:         nex.BindingProtocolSpec,
-			ProtocolSpec: &ps,
+			Kind:           nex.BindingProtocolSpecV3,
+			ProtocolSpecV3: &ps,
 		}, nil
 
 	default:

@@ -13,7 +13,7 @@ import (
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
-func batch(handoffs ...nex.TaskHandoff) (fides.Pins, fides.Receipts) {
+func batch(handoffs ...nex.TaskHandoffV3) (fides.Pins, fides.Receipts) {
 	pins := fides.Pins{SubjectID: handoffs[0].Claim.WorkerID}
 	for _, h := range handoffs {
 		pins.Handoffs = append(pins.Handoffs, fides.HandoffPin{TaskID: h.Task.ID(), ResultHash: nex.Hash(h.Result)})
@@ -48,7 +48,7 @@ func TestAttemptHistory(t *testing.T) {
 	if s.Schema != fides.Schema || s.SubjectID != first.Claim.WorkerID || s.Coverage != fides.Selected ||
 		s.Accepted != 1 || s.Rejected != 1 || s.Incomplete != 1 || s.WithDissent != 2 || s.Disputed != 0 ||
 		!slices.Equal(s.AuthorityIDs, []string{first.Task.Authority.ID()}) ||
-		!slices.Equal(s.WitnessIDs, first.Protocol.Spec.RequiredWitnesses) ||
+		!slices.Equal(s.WitnessIDs, []string{first.Transcript.Stages[0].Reviews[0].ReviewerID}) ||
 		!slices.Equal(s.WitnessFamilies, []string{"google"}) ||
 		!slices.Equal(s.EvidenceMethods, []string{nex.Hash("method")}) || len(s.ReceiptSetRoot) != 64 {
 		t.Fatalf("unexpected standing: %+v", s)
@@ -118,7 +118,7 @@ func TestBadReceipts(t *testing.T) {
 	f := fidestest.New(t)
 	h := f.Handoff(t, 1, nex.TaskAccepted, false)
 	reject(t, fides.Pins{}, fides.Receipts{})
-	for _, pair := range [][]nex.TaskHandoff{
+	for _, pair := range [][]nex.TaskHandoffV3{
 		{h, h}, // replay
 		{h, f.Handoff(t, 1, nex.TaskRejected, false)}, // competing results
 		{f.Handoff(t, 2, nex.TaskRejected, false), h}, // after acceptance
@@ -137,9 +137,9 @@ func TestBadReceipts(t *testing.T) {
 	p.Handoffs[0].TaskID = nex.Hash("wrong task")
 	reject(t, p, r)
 	p, r = batch(h)
-	for _, event := range h.Protocol.Events {
-		if review := event.Command.Review; review != nil {
-			review.Dissent = true
+	for i := range h.Transcript.Stages {
+		for j := range h.Transcript.Stages[i].Reviews {
+			h.Transcript.Stages[i].Reviews[j].Approve = false
 		}
 	}
 	reject(t, p, r) // result pin still matches, signature does not
@@ -221,5 +221,134 @@ func TestPublication(t *testing.T) {
 	}
 	if err := fides.VerifyPublication(fake, p, r); err == nil {
 		t.Fatal("accepted signed but inflated standing")
+	}
+}
+
+func TestPerStageReviewPolicyOverrideDissent(t *testing.T) {
+	buildCase := func(specBlockCrit, stageBlockCrit bool) nex.TaskHandoffV3 {
+		t.Helper()
+		newActor := func() (nex.Identity, nex.Public) {
+			k, err := nex.NewIdentity()
+			if err != nil {
+				t.Fatal(err)
+			}
+			pub, err := k.Public()
+			if err != nil {
+				t.Fatal(err)
+			}
+			return k, pub
+		}
+		ownerKey, ownerPub := newActor()
+		workerKey, workerPub := newActor()
+		witnessKey, witnessPub := newActor()
+
+		goal := nex.GoalSpec{
+			Nonce: "goal", Purpose: "Stage policy override check",
+			ConstraintsHash: nex.Hash("c"), CompletionPolicyHash: nex.Hash("cp"),
+			Planners: []nex.Public{ownerPub},
+		}
+		task := nex.TaskSpec{
+			GoalID: goal.ID(), Nonce: "task", Purpose: "Verify per-stage ReviewPolicy override", Scope: "sample",
+			SpecificationHash: nex.Hash("spec"), AcceptanceHash: nex.Hash("criteria"), FailurePolicyHash: nex.Hash("failure"),
+			Authority: ownerPub, Outputs: []string{"build"}, FailureOutputs: []string{"partial"},
+		}
+		protocolID := nex.Hash(struct {
+			SpecBlockCrit  bool
+			StageBlockCrit bool
+			TaskID         string
+		}{specBlockCrit, stageBlockCrit, task.ID()})
+		spec := nex.ProtocolSpecV3{
+			Version:      nex.ProtocolVersionV3,
+			ProtocolID:   protocolID,
+			Nonce:        "attempt-1",
+			Purpose:      task.Purpose,
+			Participants: []nex.Public{ownerPub, workerPub, witnessPub},
+			Stages: []nex.StageSpec{{
+				ID: "execute", Name: "Execute work", Kind: nex.StageKindWork, Entry: true, Terminal: true,
+				AllowedWorkers: []string{workerPub.ID()}, AllowedWitnesses: []string{witnessPub.ID()}, AllowedDeciders: []string{ownerPub.ID()},
+				Quorum:       &nex.WitnessQuorum{RequiredM: 1, TotalN: 1, RequiredFamilies: 1},
+				ReviewPolicy: &nex.GradedReviewPolicy{BlockOnCritical: stageBlockCrit, MinAverageScore: 0.5},
+			}},
+			ReviewPolicy: nex.GradedReviewPolicy{BlockOnCritical: specBlockCrit, MinAverageScore: 0.5},
+		}
+		specDigest, err := spec.Digest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		report, err := nex.SignStageReport(workerKey, nex.StageReport{
+			ProtocolID: protocolID, SpecDigest: specDigest, StageID: "execute", WorkerID: workerPub.ID(),
+			ModelFamily: "anthropic", Digest: nex.Hash("payload"), Summary: "done", SubmittedAt: 1700000010,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		challenge, err := nex.ComputeReviewChallengeDigest(spec, "execute", report.Digest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		status := nex.QuorumAccepted
+		outcome, slot, resOut, workOut, disp := nex.TaskAccepted, "build", "accept", nex.WorkCompleted, nex.DispositionContinue
+		if stageBlockCrit {
+			status = nex.QuorumRejected
+			outcome, slot, resOut, workOut, disp = nex.TaskRejected, "partial", "reject", nex.WorkRejected, nex.DispositionRetry
+		}
+		rev, err := nex.SignGradedReview(witnessKey, nex.GradedReview{
+			ProtocolID: protocolID, StageID: "execute", TargetDigest: report.Digest, ReviewerID: witnessPub.ID(),
+			ModelFamily: "google", Severity: nex.SeverityCritical, Approve: true, Score: 0.9,
+			Assessment: "critical observation with stage override", ChallengeDigest: challenge,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		transcript := nex.ProtocolV3Transcript{
+			ProtocolID: protocolID,
+			Stages:     []nex.StageExecution{{StageID: "execute", Report: &report, Reviews: []nex.GradedReview{rev}, Status: status}},
+		}
+		trDigest, err := nex.ComputeProtocolV3TranscriptDigest(spec, transcript)
+		if err != nil {
+			t.Fatal(err)
+		}
+		claim, err := nex.SignTaskClaimV3(ownerKey, nex.TaskClaimV3{
+			GoalID: task.GoalID, TaskID: task.ID(), AuthorityID: ownerPub.ID(), WorkerID: workerPub.ID(),
+			RequestID: "claim-1", ProtocolID: protocolID, SpecDigest: specDigest,
+			ExpectedGeneration: 0, Generation: 1, LeaseUntilHeight: 41,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ref := nex.ArtifactRef{Digest: nex.Hash("data"), Size: 4, MediaType: "text/plain"}
+		terminal, err := nex.SignTaskTerminalBindingV3(ownerKey, nex.TaskTerminalBindingV3{
+			GoalID: task.GoalID, TaskID: task.ID(), AuthorityID: ownerPub.ID(), WorkerID: workerPub.ID(),
+			ProtocolID: protocolID, SpecDigest: specDigest, TranscriptDigest: trDigest,
+			Generation: 1, FinalizedAtHeight: 8, SelectedStageID: "execute", SelectedReportDigest: report.Digest,
+			Outcome: outcome, ProtocolPhase: "complete", ResolutionOutcome: resOut, WorkOutcome: workOut,
+			Disposition: disp, ReasonHash: nex.Hash(string(outcome)),
+			Manifest:  &nex.EvidenceManifest{MethodHash: nex.Hash("method"), Outputs: []nex.NamedArtifact{{Name: slot, Ref: ref}}},
+			Artifacts: []nex.TaskArtifact{{Slot: slot, Digest: ref.Digest}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := nex.BuildTaskHandoffV3(task, claim, spec, transcript, terminal, nil, nex.TrustedSoDContextV3{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+
+	// Stage override BlockOnCritical=false takes precedence over Spec.ReviewPolicy.BlockOnCritical=true.
+	nonBlocking := buildCase(true, false)
+	p, r := batch(nonBlocking)
+	s := compute(t, p, r)
+	if s.Accepted != 1 || s.WithDissent != 0 {
+		t.Fatalf("stage override BlockOnCritical=false got Accepted=%d WithDissent=%d, want Accepted=1 WithDissent=0", s.Accepted, s.WithDissent)
+	}
+
+	// Opposite override: Stage.ReviewPolicy.BlockOnCritical=true overrides Spec.ReviewPolicy.BlockOnCritical=false.
+	blocking := buildCase(false, true)
+	p2, r2 := batch(blocking)
+	s2 := compute(t, p2, r2)
+	if s2.Rejected != 1 || s2.WithDissent != 1 {
+		t.Fatalf("stage override BlockOnCritical=true got Rejected=%d WithDissent=%d, want Rejected=1 WithDissent=1", s2.Rejected, s2.WithDissent)
 	}
 }

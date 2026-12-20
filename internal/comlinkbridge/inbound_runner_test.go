@@ -457,7 +457,12 @@ func TestInboundRunnerEndToEndAutoSettle(t *testing.T) {
 	check(t, err == nil && proofs.AllVerified && len(proofs.Items) >= 1, "VerifySwarmProofs failed: %+v err=%v", proofs, err)
 	atts := proofs.Items[0].Attestations
 	check(t, atts["worker"] != nil && atts["worker"].ProviderFamily == "google" && atts["worker"].ModelID != "", "bad worker attestation: %+v", atts["worker"])
-	check(t, atts["witness:witness-rem-verifier"] != nil && atts["witness:witness-rem-verifier"].ProviderFamily == "anthropic" && atts["witness:witness-rem-verifier"].ModelID != "", "bad witness attestation: %+v", atts["witness:witness-rem-verifier"])
+	cur, ok := rig.parentMgr.GetSwarm(snap.SwarmID)
+	check(t, ok && cur.Members["rem-verifier"] != nil && cur.Members["rem-verifier"].PublicID != "", "missing rem-verifier member")
+	wKey := "witness:" + cur.Members["rem-verifier"].PublicID
+	check(t, atts[wKey] != nil && atts[wKey].ProviderFamily == "anthropic", "bad witness proof attestation (%s): %+v", wKey, atts)
+	revs := cur.Tasks["e2e_task"].Reviews
+	check(t, len(revs) == 1 && revs[0].Attestation != nil && revs[0].Attestation.ProviderFamily == "anthropic" && revs[0].Attestation.ModelID != "", "bad witness review attestation: %+v", revs)
 
 	waitUntil(t, 3*time.Second, "parent TreeBudget records forwarded remote TokenUsage", func() bool {
 		tree, tErr := rig.parentMgr.BuildSwarmTreeSummary(snap.SwarmID)

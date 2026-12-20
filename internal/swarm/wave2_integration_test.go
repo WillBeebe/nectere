@@ -65,9 +65,9 @@ func TestWave2Integration_NX1_NX2_NX3_AccordFencedActuationAndProofExport(t *tes
 	w2CallMCP(t, exec, token, v1.ConversationID, "nex_external_effect", map[string]any{"swarm_id": sid, "action": "status", "effect_id": effID}, true, "")
 	w2CallMCP(t, exec, token, act1.ConversationID, "nex_external_effect", map[string]any{"swarm_id": sid, "action": "status", "effect_id": effID}, false, "")
 	proofMCP := w2CallMCP(t, exec, token, v1.ConversationID, "nex_proof_export", map[string]any{"swarm_id": sid, "accord_gate_ids": []string{decided.GateID}}, false, "")
-	pb, ok := proofMCP.StructuredContent.(*swarm.ProofExportBundle)
+	pb, ok := proofMCP.StructuredContent.(*swarm.V3ProofExportBundle)
 	if !ok || pb == nil || !pb.AllVerified || len(pb.AccordBundles) != 1 || swarm.DefaultPaillierKeyPoolStats().Capacity < 1 {
-		t.Fatalf("unexpected ProofExportBundle/Paillier stats: ok=%t bundle=%+v cap=%d", ok, pb, swarm.DefaultPaillierKeyPoolStats().Capacity)
+		t.Fatalf("unexpected V3ProofExportBundle/Paillier stats: ok=%t bundle=%+v cap=%d", ok, pb, swarm.DefaultPaillierKeyPoolStats().Capacity)
 	}
 	turnResp, err := w2RunTurn(t, ctx, execagents.NewActuatorEngine(), sid, swarm.RoleActuator, "act1", "w2-act-turn-1", w2JSON(execagents.ActuatorPayload{
 		Bundle: pb.AccordBundles[0].Bundle, ExpectedAccordID: decided.AccordID, ExpectedHead: decided.Head, ActionKind: "verify_only", DryRun: true, NowUTC: "2026-12-09T17:00:00Z",

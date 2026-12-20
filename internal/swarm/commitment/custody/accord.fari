@@ -1,0 +1,181 @@
+fari 4
+
+choice CustodyMode
+    Public
+    SingleAuthority
+    LocalThreshold
+    ExternalThreshold
+end
+
+decision modeUsesLocalSecrets(m: CustodyMode) -> Bool ! {}
+    return match m
+        Public -> false
+        SingleAuthority -> true
+        LocalThreshold -> true
+        ExternalThreshold -> false
+    end
+end
+
+decision modeIsThreshold(m: CustodyMode) -> Bool ! {}
+    return match m
+        Public -> false
+        SingleAuthority -> false
+        LocalThreshold -> true
+        ExternalThreshold -> true
+    end
+end
+
+decision modeNeedsDealer(m: CustodyMode) -> Bool ! {}
+    return match m
+        Public -> false
+        SingleAuthority -> false
+        LocalThreshold -> true
+        ExternalThreshold -> false
+    end
+end
+
+decision modeNeedsSingleKey(m: CustodyMode) -> Bool ! {}
+    return match m
+        Public -> false
+        SingleAuthority -> true
+        LocalThreshold -> false
+        ExternalThreshold -> false
+    end
+end
+
+export refrain validateThresholdParams(
+    bits: Range<0, 16384>,
+    t: Range<0, 128>,
+    n: Range<0, 128>
+) -> Result<CustodyParams, CleanFailure> ! {}
+    return refineParams(bits, t, n)
+end
+
+export refrain validateSingleModulus(
+    bits: Range<0, 16384>
+) -> Result<CustodyParams, CleanFailure> ! {}
+    return refineModulus(bits)
+end
+
+export refrain openLocalThreshold<S: Scope>(
+    bits: Range<0, 16384>,
+    t: Range<0, 128>,
+    n: Range<0, 128>,
+    pBegin: CommitPermit<S>,
+    pFinish: CommitPermit<S>
+) -> Result<PublicBundle<S>, CleanFailure> ! {commit<S>}
+    return match refineParams(bits, t, n)
+        Ok(params) -> match beginSetup(params, pBegin)
+            Ok(secret) -> finishSetup(secret, pFinish)
+            Err(f) -> Err(f)
+        end
+        Err(f) -> Err(f)
+    end
+end
+
+export refrain beginLocalThreshold<S: Scope>(
+    bits: Range<0, 16384>,
+    t: Range<0, 128>,
+    n: Range<0, 128>,
+    pBegin: CommitPermit<S>
+) -> Result<DealerSecret<S>, CleanFailure> ! {commit<S>}
+    return match refineParams(bits, t, n)
+        Ok(params) -> beginSetup(params, pBegin)
+        Err(f) -> Err(f)
+    end
+end
+
+export refrain finishLocalThreshold<S: Scope>(
+    secret: DealerSecret<S>,
+    pFinish: CommitPermit<S>
+) -> Result<PublicBundle<S>, CleanFailure> ! {commit<S>}
+    return finishSetup(secret, pFinish)
+end
+
+export refrain abortLocalThreshold<S: Scope>(
+    secret: DealerSecret<S>
+) -> CleanReceipt ! {commit<S>}
+    return abortSetup(secret)
+end
+
+export refrain contributeShare<S: Scope>(
+    lease: ShareLease<S>,
+    snap: CustodySnapshot<S>,
+    pCommit: CommitPermit<S>
+) -> NextLeaseOrClosed<S> ! {commit<S>}
+    return contribute(lease, snap, pCommit)
+end
+
+export refrain closeShareLease<S: Scope>(
+    lease: ShareLease<S>
+) -> CleanReceipt ! {commit<S>}
+    return closeLease(lease)
+end
+
+export refrain closeNextShareLease<S: Scope>(
+    next: NextLeaseOrClosed<S>
+) -> CleanReceipt ! {commit<S>}
+    return closeNextLease(next)
+end
+
+export refrain verifyBallotCiphertext<S: Scope>(
+    ct: Ciphertext<S>,
+    bundle: PublicBundle<S>
+) -> Result<Ciphertext<S>, CleanFailure> ! {read<S>}
+    return verifyCiphertext(ct, bundle)
+end
+
+export refrain verifyThresholdPartial<S: Scope>(
+    proof: ShareProof<S>,
+    snap: CustodySnapshot<S>,
+    bundle: PublicBundle<S>
+) -> Result<ShareProof<S>, CleanFailure> ! {read<S>}
+    return verifyShareProof(proof, snap, bundle)
+end
+
+export refrain combineAndReleaseThresholdTally<S: Scope>(
+    snap: CustodySnapshot<S>,
+    bundle: PublicBundle<S>,
+    pCombine: CommitPermit<S>,
+    rp: ReleasePermit<S>
+) -> Result<PublishedTally<S>, CleanFailure> ! {read<S>, commit<S>, release<S>}
+    return match combineTally(snap, bundle, pCombine)
+        Ok(plain) -> match verifyTally(plain, bundle)
+            Ok(verified) -> Ok(releaseTally(verified, rp))
+            Err(f) -> Err(f)
+        end
+        Err(f) -> Err(f)
+    end
+end
+
+export refrain beginSingleTallyKey<S: Scope>(
+    bits: Range<0, 16384>,
+    pBegin: CommitPermit<S>
+) -> Result<TallyKeyLease<S>, CleanFailure> ! {commit<S>}
+    return match refineModulus(bits)
+        Ok(params) -> beginTallyKey(params, pBegin)
+        Err(f) -> Err(f)
+    end
+end
+
+export refrain decryptAndReleaseSingleTally<S: Scope>(
+    keyLease: TallyKeyLease<S>,
+    snap: CustodySnapshot<S>,
+    bundle: PublicBundle<S>,
+    pDecrypt: CommitPermit<S>,
+    rp: ReleasePermit<S>
+) -> Result<PublishedTally<S>, CleanFailure> ! {read<S>, commit<S>, release<S>}
+    return match decryptTally(keyLease, snap, pDecrypt)
+        Ok(plain) -> match verifyTally(plain, bundle)
+            Ok(verified) -> Ok(releaseTally(verified, rp))
+            Err(f) -> Err(f)
+        end
+        Err(f) -> Err(f)
+    end
+end
+
+export refrain abortSingleTallyKey<S: Scope>(
+    keyLease: TallyKeyLease<S>
+) -> CleanReceipt ! {commit<S>}
+    return abortTallyKey(keyLease)
+end

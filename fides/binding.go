@@ -71,7 +71,7 @@ func VerifyBinding(b IdentityBinding) error {
 
 // Build the entire set of linked signers before counting any handoff.
 // A disclosed key from another goal cannot be an independent grader.
-func verifyBindings(subject string, hashes []string, bindings []IdentityBinding, handoffs []nex.TaskHandoff) (map[HandoffPin]bool, []string, error) {
+func verifyBindings(subject string, hashes []string, bindings []IdentityBinding, handoffs []nex.TaskHandoffV3) (map[HandoffPin]bool, []string, error) {
 	fail := func() (map[HandoffPin]bool, []string, error) {
 		return nil, nil, errors.New("fides: invalid binding set")
 	}
@@ -118,13 +118,35 @@ func verifyBindings(subject string, hashes []string, bindings []IdentityBinding,
 			continue
 		}
 		if len(bindings) > 0 {
+			if keys[string(h.Task.Authority.Signing)] {
+				return fail()
+			}
 			linked := make(map[string]bool)
-			for _, p := range h.Protocol.Spec.Participants {
+			for _, p := range h.Spec.Participants {
 				linked[p.ID()] = keys[string(p.Signing)]
 			}
-			for _, e := range h.Protocol.Events {
-				cmd := e.Command
-				if (cmd.Review != nil || cmd.Resolution != nil) && linked[cmd.Actor] {
+			if linked[h.Terminal.AuthorityID] {
+				return fail()
+			}
+			for _, st := range h.Transcript.Stages {
+				for _, rev := range st.Reviews {
+					if linked[rev.ReviewerID] {
+						return fail()
+					}
+				}
+				if st.Speculative != nil {
+					if st.Speculative.Winner != nil && linked[st.Speculative.Winner.DeciderID] {
+						return fail()
+					}
+					for _, pr := range st.Speculative.Pruned {
+						if linked[pr.DeciderID] {
+							return fail()
+						}
+					}
+				}
+			}
+			for _, tr := range h.Transcript.Transitions {
+				if linked[tr.DeciderID] {
 					return fail()
 				}
 			}

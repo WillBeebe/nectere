@@ -632,15 +632,15 @@ func TestUIPrefs_MetaAttachmentAndTwoWayPatch(t *testing.T) {
 		t.Fatalf("nex_federation_peers StructuredContent = %T (%+v), want swarm.FederationPeersSnapshot", res2.StructuredContent, res2.StructuredContent)
 	}
 
-	// 3. nex_proof_export keeps concrete *swarm.ProofExportBundle and merges model_icon_pack + graph_bg_theme + plasma_brightness + ui_scale.
+	// 3. nex_proof_export keeps concrete *swarm.V3ProofExportBundle and merges model_icon_pack + graph_bg_theme + plasma_brightness + ui_scale.
 	res3 := h.Exec.Execute(context.Background(), "nex_proof_export", map[string]any{
 		"swarm_id":     sid,
 		"set_ui_prefs": map[string]any{"model_icon_pack": "text", "graph_bg_theme": "hydrogen", "plasma_brightness": 165, "ui_scale": "125%"},
 	})
 	want3 := UIPrefs{ModelIconPack: ModelIconPackText, MeshPlacementPolicy: MeshPlacementMeshOnly, GraphOrientation: GraphOrientationLR, ProgressStyle: ProgressStylePulse, GraphBgTheme: GraphBgThemeHydrogen, GraphBgTexture: DefaultGraphBgTexture, PlasmaBrightness: 165, UIScale: UIScale125}
 	assertMetaPrefs(res3, want3)
-	if bundleSC, ok := res3.StructuredContent.(*swarm.ProofExportBundle); !ok || bundleSC == nil || bundleSC.SwarmID != sid {
-		t.Fatalf("nex_proof_export StructuredContent = %T (%+v), want *swarm.ProofExportBundle", res3.StructuredContent, res3.StructuredContent)
+	if bundleSC, ok := res3.StructuredContent.(*swarm.V3ProofExportBundle); !ok || bundleSC == nil || bundleSC.SwarmID != sid {
+		t.Fatalf("nex_proof_export StructuredContent = %T (%+v), want *swarm.V3ProofExportBundle", res3.StructuredContent, res3.StructuredContent)
 	}
 
 	// Verify disk persistence via LoadUIPrefs and readback without set_ui_prefs.

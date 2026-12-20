@@ -294,22 +294,27 @@ func TestHealer_SwapStalledWitness_StaticDependenciesAutoSettleAndFinalize(t *te
 	wantEq(t, settled.Generation, uint64(3), "t_down generation")
 	wantTrue(t, settled.Result != nil, "t_down finalized result missing")
 
-	claimReq, claimSig, ok := ls.vault.Claim(settled.ProtocolID)
-	wantTrue(t, ok, "missing claim signature for settled gen-3 protocol")
+	claimV3, ok := ls.vault.ClaimV3(settled.ProtocolID)
+	wantTrue(t, ok, "missing V3 claim signature for settled gen-3 protocol")
 	stores, _, rel, err = ls.residency.Acquire()
-	noErr(t, err, "acquire stores for ExportHandoffRaw")
-	handoff, err := stores.Coordination.ExportHandoffRaw(claimReq, claimSig)
+	noErr(t, err, "acquire stores for ExportHandoffV3")
+	sodCtx := nex.TrustedSoDContextV3{RequireCausalSoD: claimV3.RequireCausalSoD}
+	handoff, err := stores.Coordination.ExportHandoffV3(claimV3, settled.Result.Head, sodCtx)
 	rel()
-	noErr(t, err, "ExportHandoffRaw t_down")
-	_, err = nex.VerifyTaskHandoff(handoff, settled.TaskID, nex.Hash(*settled.Result))
-	noErr(t, err, "VerifyTaskHandoff t_down")
-	wantTrue(t, handoff.Protocol.Spec.Return.AllowSuccessors, "expected AllowSuccessors=true on swapped ProtocolSpec")
+	noErr(t, err, "ExportHandoffV3 t_down")
+	_, _, err = nex.VerifyTaskHandoffV3(handoff, nex.TaskHandoffV3Pins{
+		ExpectedTaskID:     settled.TaskID,
+		ExpectedResultHash: nex.Hash(*settled.Result),
+		ExpectedAuthority:  claimV3.AuthorityID,
+		SoDContext:         sodCtx,
+	})
+	noErr(t, err, "VerifyTaskHandoffV3 t_down")
+	wantEq(t, handoff.Task.ID(), settled.TaskID, "handoff.Task.ID()")
+	wantEq(t, handoff.Claim.Generation, uint64(3), "handoff.Claim.Generation")
 
 	var reportInputs []nex.NamedArtifact
-	for _, ev := range handoff.Protocol.Events {
-		if ev.Command.Action == "report" && ev.Command.Report != nil && ev.Command.Report.Manifest != nil {
-			reportInputs = ev.Command.Report.Manifest.Inputs
-		}
+	if handoff.Terminal.Manifest != nil {
+		reportInputs = handoff.Terminal.Manifest.Inputs
 	}
 	wantEq(t, len(reportInputs), 1, "deduplicated gen-3 Manifest.Inputs length")
 	wantEq(t, reportInputs[0].Name, taskSpec.Dependencies[0].Input, "manifest input name")

@@ -47,6 +47,7 @@ var extractedPackagePolicies = map[string]packagePolicy{
 	"swarm/collaboration":             makePackagePolicy(ioAllowed, "swarm/collaboration/boardpolicy", "swarm/model", "swarm/reviewpolicy", "swarm/state", "swarm/state/flatfile", "swarm/views/progress"),
 	"swarm/collaboration/boardpolicy": makePackagePolicy(ioNone, "swarm/model"),
 	"swarm/commitment":                makePackagePolicy(ioAllowed, "swarm/lifecycle", "swarm/model", "swarm/state", "swarm/state/backend"),
+	"swarm/commitment/custody":        makePackagePolicy(ioEnvOrFile),
 	"swarm/commitment/identity":       makePackagePolicy(ioAllowed),
 	"swarm/commitment/proof":          makePackagePolicy(ioAllowed, "swarm/model", "swarm/state", "swarm/state/flatfile"),
 	"swarm/commitment/v3":             makePackagePolicy(ioAllowed, "swarm/commitment/identity", "swarm/commitment/proof", "swarm/lifecycle", "swarm/lineage", "swarm/model", "swarm/reviewpolicy", "swarm/state", "telemetry"),

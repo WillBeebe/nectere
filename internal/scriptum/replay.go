@@ -237,7 +237,7 @@ type Publication struct {
 	generation       uint64
 }
 
-func (r *Registry) Prepare(revision string, sub Submission, h nex.TaskHandoff, resultHash string) (*Publication, error) {
+func (r *Registry) Prepare(revision string, sub Submission, h nex.TaskHandoffV3, resultHash string) (*Publication, error) {
 	v, err := r.ReplaySubmission(sub)
 	if err != nil {
 		return nil, err
@@ -254,8 +254,8 @@ func (r *Registry) Prepare(revision string, sub Submission, h nex.TaskHandoff, r
 
 // A ring requires the witness pinned in its plan. A shared registry accepts
 // an independent reviewer from the verified protocol.
-func verifyApproval(p plan, witness string, sub Submission, h nex.TaskHandoff, resultHash string) error {
-	res, err := nex.VerifyTaskHandoff(h, p.TaskID, resultHash)
+func verifyApproval(p plan, witness string, sub Submission, h nex.TaskHandoffV3, resultHash string) error {
+	res, _, err := nex.VerifyTaskHandoffV3(h, nex.TaskHandoffV3Pins{ExpectedTaskID: p.TaskID, ExpectedResultHash: resultHash})
 	if err != nil {
 		return fmt.Errorf("scriptum: verify handoff: %w", err)
 	}
@@ -265,20 +265,31 @@ func verifyApproval(p plan, witness string, sub Submission, h nex.TaskHandoff, r
 		!slices.Contains(res.Artifacts, nex.TaskArtifact{Slot: "scriptum", Digest: digest(sub.Evidence)}) {
 		return ErrMismatch
 	}
-	participants := h.Protocol.Spec.Participants
+	participants := h.Spec.Participants
+	stagePolicy := make(map[string]nex.GradedReviewPolicy, len(h.Spec.Stages))
+	for _, stSpec := range h.Spec.Stages {
+		pol := h.Spec.ReviewPolicy
+		if stSpec.ReviewPolicy != nil {
+			pol = *stSpec.ReviewPolicy
+		}
+		stagePolicy[stSpec.ID] = pol
+	}
 	reviewed := false
-	for _, ev := range h.Protocol.Events {
-		if review := ev.Command.Review; review != nil && !review.Dissent {
-			// Public IDs also include encryption keys. A writer must not be
-			// able to review under a second ID with the same signing key.
-			i := slices.IndexFunc(participants, func(pub nex.Public) bool { return pub.ID() == ev.Command.Actor })
-			if i < 0 || slices.ContainsFunc(p.Writers, func(pub nex.Public) bool {
-				return bytes.Equal(pub.Signing, participants[i].Signing)
-			}) {
-				return errors.New("scriptum: a contributor cannot approve the patch")
-			}
-			if witness == "" || witness == ev.Command.Actor {
-				reviewed = true
+	for _, st := range h.Transcript.Stages {
+		pol := stagePolicy[st.StageID]
+		for _, rev := range st.Reviews {
+			if rev.Approve && !rev.Severity.IsBlocking(pol) {
+				// Public IDs also include encryption keys. A writer must not be
+				// able to review under a second ID with the same signing key.
+				i := slices.IndexFunc(participants, func(pub nex.Public) bool { return pub.ID() == rev.ReviewerID })
+				if i < 0 || slices.ContainsFunc(p.Writers, func(pub nex.Public) bool {
+					return bytes.Equal(pub.Signing, participants[i].Signing)
+				}) {
+					return errors.New("scriptum: a contributor cannot approve the patch")
+				}
+				if witness == "" || witness == rev.ReviewerID {
+					reviewed = true
+				}
 			}
 		}
 	}

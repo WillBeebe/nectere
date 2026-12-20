@@ -2,7 +2,6 @@ package mcp
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -13,17 +12,24 @@ import (
 
 func (e *Executor) dispatchAccordOpen(swarmID, callerConvID string, args map[string]any) (any, string, error) {
 	normalizeAccordOpenRoles(args)
-	if sub, ok := args["threshold_public_bundle"].(map[string]any); ok {
-		cp := make(map[string]any, len(sub))
-		for k, v := range sub {
-			cp[k] = v
+	if strings.EqualFold(strArg(args, "privacy"), "sealed_paillier") {
+		return nil, "", errors.New(`ballot privacy "sealed_paillier" is retired in Nexum V3; use "public", "two_phase_sealed", or "threshold_paillier"`)
+	}
+	var thresholdBundle *swarm.ThresholdPublicBundle
+	if rawTB, ok := args["threshold_public_bundle"]; ok && rawTB != nil {
+		var err error
+		thresholdBundle, err = decodeThresholdPublicBundleIngress(rawTB)
+		if err != nil {
+			return nil, "", err
 		}
-		normalizeMapKeysCase(cp, func(string) {})
-		args["threshold_public_bundle"] = cp
+		delete(args, "threshold_public_bundle")
 	}
 	var req swarm.OpenAccordRequest
 	if err := remarshal(args, &req); err != nil {
 		return nil, "", err
+	}
+	if thresholdBundle != nil {
+		req.ThresholdPublicBundle = thresholdBundle
 	}
 	req.SwarmID = swarmID
 	req.CallerConvID = callerConvID
@@ -169,13 +175,9 @@ func (e *Executor) dispatchAccordResolve(swarmID, callerConvID string, args map[
 			gateID, snap.ParticipatingCount, snap.AggregateDigest), nil
 	}
 	if rawPartial, ok := args["threshold_partial"]; ok && rawPartial != nil {
-		var partial nex.TwoPhaseThresholdPartialDecryption
-		rawBytes, mErr := json.Marshal(rawPartial)
-		if mErr != nil {
-			return nil, "", fmt.Errorf("invalid threshold_partial: %w", mErr)
-		}
-		if uErr := json.Unmarshal(rawBytes, &partial); uErr != nil {
-			return nil, "", fmt.Errorf("invalid threshold_partial: %w", uErr)
+		partial, pErr := decodeThresholdPartialIngress(rawPartial)
+		if pErr != nil {
+			return nil, "", pErr
 		}
 		rec, err := e.Swarms.SubmitAccordThresholdPartial(swarm.SubmitThresholdPartialRequest{
 			SwarmID:      swarmID,
@@ -230,7 +232,7 @@ func (e *Executor) dispatchAccordResolve(swarmID, callerConvID string, args map[
 	if rec.Outcome != nil {
 		winner = rec.Outcome.WinningOptionID
 	}
-	txt := fmt.Sprintf("Resolved Accord `%s` -> **%s** (winner=`%s`, sealed_proof_ok=%t, AccordBundle verified offline).",
+	txt := fmt.Sprintf("Resolved Accord `%s` -> **%s** (winner=`%s`, sealed_proof_ok=%t, V3AccordExportBundle verified offline).",
 		rec.GateID, rec.Phase, winner, rec.SealedProofOK)
 	if rec.ThresholdT > 0 {
 		partialCnt := 0
@@ -279,6 +281,9 @@ func (e *Executor) dispatchAccordAttest(swarmID, callerConvID string, args map[s
 }
 
 func (e *Executor) dispatchAccordPromote(ctx context.Context, swarmID, callerConvID string, args map[string]any) (any, string, error) {
+	if strings.EqualFold(strArg(args, "privacy"), "sealed_paillier") {
+		return nil, "", errors.New(`ballot privacy "sealed_paillier" is retired in Nexum V3; use "two_phase_sealed" (default), "threshold_paillier", or "public"`)
+	}
 	normalizeRoleReqField(args, "mandatory_roles")
 	var req swarm.PromoteAccordRequest
 	if err := remarshal(args, &req); err != nil {

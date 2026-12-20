@@ -24,47 +24,47 @@ type ExportProofsRequest struct {
 	IncludeChildren bool     `json:"include_children,omitempty"`
 }
 
-// ExportedTaskHandoff pairs a finalized task's verified TaskHandoff with its metadata.
+// ExportedTaskHandoff pairs a finalized task's verified TaskHandoffV3 with its metadata.
 type ExportedTaskHandoff struct {
-	TaskName   string          `json:"task_name"`
-	TaskID     string          `json:"task_id"`
-	ProtocolID string          `json:"protocol_id"`
-	Head       string          `json:"head"`
-	ResultHash string          `json:"result_hash"`
-	Outcome    nex.TaskOutcome `json:"outcome"`
-	Verified   bool            `json:"verified"`
-	Error      string          `json:"error,omitempty"`
-	Handoff    nex.TaskHandoff `json:"handoff"`
+	TaskName   string            `json:"task_name"`
+	TaskID     string            `json:"task_id"`
+	ProtocolID string            `json:"protocol_id"`
+	Head       string            `json:"head"`
+	ResultHash string            `json:"result_hash"`
+	Outcome    nex.TaskOutcome   `json:"outcome"`
+	Verified   bool              `json:"verified"`
+	Error      string            `json:"error,omitempty"`
+	Handoff    nex.TaskHandoffV3 `json:"handoff"`
 }
 
-// ExportedAccordBundle pairs an Accord's exported AccordBundle with offline
-// VerifyAccordBundle verification status and evaluated OptionGuardStatuses.
+// ExportedAccordBundle pairs an Accord's exported V3AccordExportBundle with offline
+// VerifyV3AccordBundle verification status and evaluated OptionGuardStatuses.
 type ExportedAccordBundle struct {
-	GateID                 string                  `json:"gate_id"`
-	AccordID               string                  `json:"accord_id"`
-	Phase                  nex.AccordPhase         `json:"phase"`
-	Head                   string                  `json:"head"`
-	Sealed                 bool                    `json:"sealed,omitempty"`
-	Verified               bool                    `json:"verified"`
-	FallbackWinner         string                  `json:"fallback_winner,omitempty"`
-	FallbackReason         string                  `json:"fallback_reason,omitempty"`
-	EngineFallbackNonTally bool                    `json:"engine_fallback_non_tally,omitempty"`
-	Error                  string                  `json:"error,omitempty"`
-	GuardStatuses          []nex.OptionGuardStatus `json:"guard_statuses,omitempty"`
-	Bundle                 nex.AccordBundle        `json:"bundle"`
+	GateID                 string                   `json:"gate_id"`
+	AccordID               string                   `json:"accord_id"`
+	Phase                  nex.AccordPhase          `json:"phase"`
+	Head                   string                   `json:"head"`
+	Sealed                 bool                     `json:"sealed,omitempty"`
+	Verified               bool                     `json:"verified"`
+	FallbackWinner         string                   `json:"fallback_winner,omitempty"`
+	FallbackReason         string                   `json:"fallback_reason,omitempty"`
+	EngineFallbackNonTally bool                     `json:"engine_fallback_non_tally,omitempty"`
+	Error                  string                   `json:"error,omitempty"`
+	GuardStatuses          []nex.OptionGuardStatus  `json:"guard_statuses,omitempty"`
+	Bundle                 nex.V3AccordExportBundle `json:"bundle"`
 }
 
-// ExportedEvidenceProtocolBundle pairs a ProtocolBundle attested on an Accord
-// (or created via Accord actuation) with offline VerifyProtocolBundle status.
+// ExportedEvidenceProtocolBundle pairs a ProtocolV3EvidenceBundle attested on an Accord
+// (or created via Accord actuation) with offline VerifyProtocolV3EvidenceBundle status.
 type ExportedEvidenceProtocolBundle struct {
-	GateID     string             `json:"gate_id,omitempty"`
-	EvidenceID string             `json:"evidence_id,omitempty"`
-	ProtocolID string             `json:"protocol_id"`
-	Head       string             `json:"head"`
-	Phase      string             `json:"phase"`
-	Verified   bool               `json:"verified"`
-	Error      string             `json:"error,omitempty"`
-	Bundle     nex.ProtocolBundle `json:"bundle"`
+	GateID     string                       `json:"gate_id,omitempty"`
+	EvidenceID string                       `json:"evidence_id,omitempty"`
+	ProtocolID string                       `json:"protocol_id"`
+	Head       string                       `json:"head"`
+	Phase      string                       `json:"phase"`
+	Verified   bool                         `json:"verified"`
+	Error      string                       `json:"error,omitempty"`
+	Bundle     nex.ProtocolV3EvidenceBundle `json:"bundle"`
 }
 
 // ExportedChildRollup pairs a descendant child swarm's signed ChildSwarmProofRollup
@@ -285,8 +285,8 @@ func runParallelRange(n, workers int, fn func(i int)) {
 }
 
 // ExportSwarmProofs performs a strictly read-only export and parallel offline
-// cryptographic verification (backed by VerifiedProofCache) of TaskHandoffs,
-// AccordBundles, EvidenceProtocolBundles, and optional descendant ChildSwarmProofRollups.
+// cryptographic verification (backed by VerifiedProofCache) of TaskHandoffV3s,
+// V3AccordExportBundles, ProtocolV3EvidenceBundles, and optional descendant ChildSwarmProofRollups.
 func (m *Manager) ExportSwarmProofs(req ExportProofsRequest) (*ProofExportBundle, error) {
 	return m.exportSwarmProofsRecursive(req, &proofExportVisited{visited: make(map[string]bool)})
 }
@@ -347,18 +347,17 @@ func (m *Manager) exportSwarmProofsRecursive(req ExportProofsRequest, visited *p
 		taskNames = slices.Clone(snap.TaskOrder)
 	}
 
-	// 1. Export & parallel batch offline-verify finalized TaskHandoffs + unique Artifacts.
+	// 1. Export & parallel batch offline-verify finalized TaskHandoffV3s + unique Artifacts.
 	type exportedTaskJob struct {
 		itemIdx    int
 		taskID     string
 		resultHash string
-		handoff    nex.TaskHandoff
+		handoff    nex.TaskHandoffV3
 	}
 	var (
 		handoffJobs   []exportedTaskJob
-		batchHandoffs []nex.TaskHandoff
-		batchTaskIDs  []string
-		batchHashes   []string
+		batchHandoffs []nex.TaskHandoffV3
+		batchPins     []nex.TaskHandoffV3Pins
 	)
 	for _, tn := range taskNames {
 		t := snap.Tasks[tn]
@@ -373,15 +372,15 @@ func (m *Manager) exportSwarmProofsRecursive(req ExportProofsRequest, visited *p
 			ResultHash: nex.Hash(*t.Result),
 			Outcome:    t.Result.Outcome,
 		}
-		claimReq, claimSig, ok := vault.Claim(taskResultProtocolID(t))
+		claimV3, ok := vault.ClaimV3(taskResultProtocolID(t))
 		if !ok {
-			item.Error = "missing claim signature in vault"
+			item.Error = "missing V3 claim signature in vault"
 			failedOutcomeHandoff(snap.SwarmID, item.TaskID, item.ResultHash)
 			out.AllVerified = false
 			out.TaskHandoffs = append(out.TaskHandoffs, item)
 			continue
 		}
-		ho, expErr := stores.Coordination.ExportHandoffRaw(claimReq, claimSig)
+		ho, expErr := stores.Coordination.ExportHandoffV3(claimV3, t.Result.Head, nex.TrustedSoDContextV3{RequireCausalSoD: claimV3.RequireCausalSoD})
 		if expErr != nil {
 			item.Error = expErr.Error()
 			failedOutcomeHandoff(snap.SwarmID, item.TaskID, item.ResultHash)
@@ -399,13 +398,17 @@ func (m *Manager) exportSwarmProofsRecursive(req ExportProofsRequest, visited *p
 			handoff:    ho,
 		})
 		batchHandoffs = append(batchHandoffs, ho)
-		batchTaskIDs = append(batchTaskIDs, t.TaskID)
-		batchHashes = append(batchHashes, item.ResultHash)
+		batchPins = append(batchPins, nex.TaskHandoffV3Pins{
+			ExpectedTaskID:     t.TaskID,
+			ExpectedResultHash: item.ResultHash,
+			ExpectedGoalID:     snap.NexumGoalID,
+			SoDContext:         nex.TrustedSoDContextV3{RequireCausalSoD: claimV3.RequireCausalSoD},
+		})
 	}
 
 	if len(handoffJobs) > 0 {
 		proofCache := DefaultProofCache()
-		verResults, verErrs := VerifyTaskHandoffsPerItemCached(proofCache, batchHandoffs, batchTaskIDs, batchHashes, runtime.GOMAXPROCS(0))
+		verResults, verErrs := VerifyTaskHandoffsV3PerItemCached(proofCache, batchHandoffs, batchPins, runtime.GOMAXPROCS(0))
 
 		uniqueDigests := make([]string, 0)
 		seenDigest := make(map[string]bool)
@@ -478,18 +481,17 @@ func (m *Manager) exportSwarmProofsRecursive(req ExportProofsRequest, visited *p
 		gateIDs = slices.Clone(snap.AccordOrder)
 	}
 
-	// 2. Export & parallel offline-verify AccordBundles + attested/associated EvidenceProtocolBundles.
+	// 2. Export & parallel offline-verify V3AccordExportBundles + attested/associated ProtocolV3EvidenceBundles.
 	type accordVerifyJob struct {
 		itemIdx  int
 		accordID string
 		head     string
-		bundle   nex.AccordBundle
+		bundle   nex.V3AccordExportBundle
 	}
 	type protoVerifyJob struct {
-		itemIdx    int
-		protocolID string
-		head       string
-		bundle     nex.ProtocolBundle
+		itemIdx int
+		bundle  nex.ProtocolV3EvidenceBundle
+		pins    nex.ProtocolV3EvidencePins
 	}
 	var (
 		accordJobs []accordVerifyJob
@@ -506,12 +508,28 @@ func (m *Manager) exportSwarmProofsRecursive(req ExportProofsRequest, visited *p
 			AccordID:               ac.AccordID,
 			Phase:                  ac.Phase,
 			Head:                   ac.Head,
-			Sealed:                 ac.Privacy == nex.BallotPrivacySealedPaillier,
+			Sealed:                 ac.Privacy == BallotPrivacyTwoPhaseSealed || ac.Privacy == BallotPrivacyThresholdPaillier || IsV3AccordPrivacy(ac.Privacy),
 			FallbackWinner:         ac.FallbackWinner,
 			FallbackReason:         ac.FallbackReason,
 			EngineFallbackNonTally: ac.Phase == nex.AccordPhaseDeadlocked && ac.FallbackWinner != "",
 		}
-		bundle, expErr := stores.Accords.Export(ac.AccordID)
+		if IsV3AccordPrivacy(ac.Privacy) && ac.Phase == nex.AccordPhaseExpired {
+			item.Verified = true
+			out.AccordBundles = append(out.AccordBundles, item)
+			continue
+		}
+		bundle, expErr := stores.Accords.ExportBundle(ac.AccordID)
+		if expErr != nil && IsV3AccordPrivacy(ac.Privacy) && m != nil {
+			if ac.Privacy == BallotPrivacyThresholdPaillier || ac.ThresholdT > 0 {
+				if tb, tErr := m.V3Accords().ExportThresholdBundle(swarmID, ac.GateID); tErr == nil {
+					bundle = nex.NewV3ThresholdAccordExportBundle(tb)
+					expErr = nil
+				}
+			} else if sb, sErr := m.V3Accords().ExportBundle(swarmID, ac.GateID); sErr == nil {
+				bundle = nex.NewV3TwoPhaseSealedAccordExportBundle(sb)
+				expErr = nil
+			}
+		}
 		if expErr != nil {
 			item.Error = expErr.Error()
 			out.AllVerified = false
@@ -528,32 +546,24 @@ func (m *Manager) exportSwarmProofsRecursive(req ExportProofsRequest, visited *p
 			bundle:   bundle,
 		})
 
-		slotProtoID := make(map[string]string, len(bundle.Spec.Evidence))
-		for _, slot := range bundle.Spec.Evidence {
-			if slot.Kind == nex.EvidenceProtocolBundle {
-				slotProtoID[slot.ID] = slot.ProtocolID
-			}
-		}
-		for _, ev := range bundle.Events {
-			if ev.Command.Action != "attest" || ev.Command.Attest == nil || ev.Command.Attest.Protocol == nil {
+		slotByID := v3BundleEvidenceSlots(bundle)
+		for _, at := range v3BundleAttestPayloads(bundle) {
+			if at.ProtocolV3 == nil {
 				continue
 			}
-			evID := ev.Command.Attest.EvidenceID
-			pb := *ev.Command.Attest.Protocol
-			protoID := slotProtoID[evID]
-			if protoID == "" {
-				protoID = nex.Hash(pb.Spec)
-			}
+			evID := at.EvidenceID
+			pb := *at.ProtocolV3
+			slot := slotByID[evID]
+			protoID := firstNonEmptyStr(slot.ProtocolID, pb.Spec.ProtocolID, pb.Terminal.ProtocolID)
 			dedupKey := gid + ":" + evID + ":" + protoID
 			if seenProtoEv[dedupKey] {
 				continue
 			}
 			seenProtoEv[dedupKey] = true
 
-			pHead := ""
-			if len(pb.Events) > 0 {
-				pHead = pb.Events[len(pb.Events)-1].ReceiptHash
-			}
+			pHead, _ := pb.Terminal.Digest()
+			pHead = firstNonEmptyStr(pHead, slot.ExpectedHead, pb.Terminal.TranscriptDigest)
+			expAuth := nonEmpty(slot.ExpectedAuthority, pb.Authority.ID())
 			epIdx := len(out.EvidenceProtocolBundles)
 			out.EvidenceProtocolBundles = append(out.EvidenceProtocolBundles, ExportedEvidenceProtocolBundle{
 				GateID:     gid,
@@ -563,10 +573,14 @@ func (m *Manager) exportSwarmProofsRecursive(req ExportProofsRequest, visited *p
 				Bundle:     pb,
 			})
 			protoJobs = append(protoJobs, protoVerifyJob{
-				itemIdx:    epIdx,
-				protocolID: protoID,
-				head:       pHead,
-				bundle:     pb,
+				itemIdx: epIdx,
+				bundle:  pb,
+				pins: nex.ProtocolV3EvidencePins{
+					ExpectedProtocolID: protoID,
+					ExpectedAuthority:  expAuth,
+					ExpectedHead:       slot.ExpectedHead,
+					SoDContext:         nex.TrustedSoDContextV3{RequireCausalSoD: pb.Terminal.RequireCausalSoD || slot.RequireCausalSoD},
+				},
 			})
 		}
 
@@ -575,15 +589,14 @@ func (m *Manager) exportSwarmProofsRecursive(req ExportProofsRequest, visited *p
 			if seenProtoEv[dedupKey] || ep.ProtocolID == "" {
 				continue
 			}
-			pb, pErr := stores.Protocols.Export(ep.ProtocolID)
+			pb, pErr := stores.Protocols.ExportBundle(ep.ProtocolID)
 			if pErr != nil {
 				continue
 			}
 			seenProtoEv[dedupKey] = true
-			pHead := ep.ProtocolID
-			if len(pb.Events) > 0 {
-				pHead = pb.Events[len(pb.Events)-1].ReceiptHash
-			}
+			pHead, _ := pb.Terminal.Digest()
+			pHead = firstNonEmptyStr(pHead, ep.ExpectedHead, pb.Terminal.TranscriptDigest, ep.ProtocolID)
+			expAuth := nonEmpty(ep.ExpectedAuthority, pb.Authority.ID())
 			epIdx := len(out.EvidenceProtocolBundles)
 			out.EvidenceProtocolBundles = append(out.EvidenceProtocolBundles, ExportedEvidenceProtocolBundle{
 				GateID:     gid,
@@ -593,10 +606,14 @@ func (m *Manager) exportSwarmProofsRecursive(req ExportProofsRequest, visited *p
 				Bundle:     pb,
 			})
 			protoJobs = append(protoJobs, protoVerifyJob{
-				itemIdx:    epIdx,
-				protocolID: ep.ProtocolID,
-				head:       pHead,
-				bundle:     pb,
+				itemIdx: epIdx,
+				bundle:  pb,
+				pins: nex.ProtocolV3EvidencePins{
+					ExpectedProtocolID: ep.ProtocolID,
+					ExpectedAuthority:  expAuth,
+					ExpectedHead:       ep.ExpectedHead,
+					SoDContext:         nex.TrustedSoDContextV3{RequireCausalSoD: pb.Terminal.RequireCausalSoD},
+				},
 			})
 		}
 	}
@@ -620,24 +637,28 @@ func (m *Manager) exportSwarmProofsRecursive(req ExportProofsRequest, visited *p
 		runParallelRange(totalJobs, runtime.GOMAXPROCS(0), func(i int) {
 			if i < len(accordJobs) {
 				job := accordJobs[i]
-				view, verErr := VerifyAccordBundleCached(proofCache, job.bundle, job.accordID, job.head)
+				expectedHead := job.head
+				if job.bundle.WireKind == nex.WireKindAccordPublicV3 {
+					expectedHead = ""
+				}
+				view, verErr := VerifyV3AccordBundleCached(proofCache, job.bundle, job.accordID, expectedHead, nex.TrustedSoDContextV3{})
 				if verErr != nil {
 					accordResults[i] = accordRes{errStr: verErr.Error()}
 					return
 				}
 				accordResults[i] = accordRes{
 					verified: true,
-					guards:   evaluateOptionGuardsFromView(view),
+					guards:   evaluateOptionGuardsFromBundleAndFacts(job.bundle, view.Evidence),
 				}
 				return
 			}
 			job := protoJobs[i-len(accordJobs)]
-			pView, pvErr := VerifyProtocolBundleCached(proofCache, job.bundle, job.protocolID, job.head)
+			pFact, pvErr := VerifyProtocolV3EvidenceBundleCached(proofCache, job.bundle, job.pins)
 			if pvErr != nil {
 				protoResults[i-len(accordJobs)] = protoRes{errStr: pvErr.Error()}
 				return
 			}
-			protoResults[i-len(accordJobs)] = protoRes{verified: true, phase: pView.Phase}
+			protoResults[i-len(accordJobs)] = protoRes{verified: true, phase: pFact.ProtocolPhase}
 		})
 
 		for i, job := range accordJobs {
@@ -860,4 +881,52 @@ func (m *Manager) exportSwarmProofsRecursive(req ExportProofsRequest, visited *p
 	}
 
 	return out, nil
+}
+
+func v3BundleEvidenceSlots(bundle nex.V3AccordExportBundle) map[string]nex.EvidenceSlot {
+	var raw []nex.EvidenceSlot
+	switch bundle.WireKind {
+	case nex.WireKindAccordPublicV3:
+		if bundle.Public != nil {
+			raw = bundle.Public.Spec.Evidence
+		}
+	case nex.WireKindAccordTwoPhaseSealedV3:
+		if bundle.TwoPhaseSealed != nil {
+			raw = bundle.TwoPhaseSealed.Spec.Evidence
+		}
+	case nex.WireKindAccordThresholdV3:
+		if bundle.Threshold != nil {
+			raw = bundle.Threshold.Accord.Spec.Evidence
+		}
+	}
+	out := make(map[string]nex.EvidenceSlot, len(raw))
+	for _, slot := range raw {
+		out[slot.ID] = slot
+	}
+	return out
+}
+
+func v3BundleAttestPayloads(bundle nex.V3AccordExportBundle) []nex.AttestPayload {
+	var out []nex.AttestPayload
+	switch bundle.WireKind {
+	case nex.WireKindAccordPublicV3:
+		if bundle.Public != nil {
+			for _, at := range bundle.Public.Attests {
+				out = append(out, at.Payload)
+			}
+		}
+	case nex.WireKindAccordTwoPhaseSealedV3:
+		if bundle.TwoPhaseSealed != nil {
+			for _, at := range bundle.TwoPhaseSealed.Attests {
+				out = append(out, at.Payload)
+			}
+		}
+	case nex.WireKindAccordThresholdV3:
+		if bundle.Threshold != nil {
+			for _, at := range bundle.Threshold.Accord.Attests {
+				out = append(out, at.Payload)
+			}
+		}
+	}
+	return out
 }

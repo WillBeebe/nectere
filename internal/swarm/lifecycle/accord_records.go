@@ -155,7 +155,7 @@ func (a *AccordRecords) RecordActuation(gate string, result model.AccordActuatio
 	}
 }
 
-func (a *AccordRecords) SetSuccessors(gate string, specs []nex.ProtocolSpec) {
+func (a *AccordRecords) SetSuccessors(gate string, specs []nex.ProtocolSpecV3) {
 	a.byGate[gate].SuccessorSpecs = model.CloneProtocolSpecs(specs)
 }
 

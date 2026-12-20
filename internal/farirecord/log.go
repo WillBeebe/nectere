@@ -30,16 +30,25 @@ type header struct {
 }
 
 const (
-	writing           = 1
-	full              = 2
-	failed            = 4
-	magic             = "NFR1"
-	privateDir        = "fari-recordings"
-	headerBytes       = 4 + 16 + 16 + 4 + 4 + 1
-	onDiskHeader      = headerBytes + 12 + 32 + 16 // GCM nonce, encrypted tip, tag over header and tip
-	dataStart         = onDiskHeader + 4*maxFrames
-	verifyBatchFrames = 64
-	maxPooledBuf      = 2 * pageBytes
+	writing             = 1
+	full                = 2
+	failed              = 4
+	magic               = "NFR1"
+	privateDir          = "fari-recordings"
+	headerBytes         = 4 + 16 + 16 + 4 + 4 + 1
+	onDiskHeader        = headerBytes + 12 + 32 + 16 // GCM nonce, encrypted tip, tag over header and tip
+	dataStart           = onDiskHeader + 4*maxFrames
+	verifyBatchFrames   = 64
+	maxPooledBuf        = 2 * pageBytes
+	compactFrameVersion = 0x01
+)
+
+const (
+	tokModeNil    byte = 0
+	tokModeEmpty  byte = 1
+	tokModeTextFD byte = 2
+	tokModeUvar   byte = 3
+	tokModeDelta  byte = 4
 )
 
 var (
@@ -394,6 +403,375 @@ type record struct {
 	tip  [32]byte
 }
 
+func canonicalLowerHex32(s string) ([32]byte, bool) {
+	var out [32]byte
+	if len(s) != 64 {
+		return out, false
+	}
+	for i := range 32 {
+		hi, ok1 := lowerHexNibble(s[2*i])
+		lo, ok2 := lowerHexNibble(s[2*i+1])
+		if !ok1 || !ok2 {
+			return [32]byte{}, false
+		}
+		out[i] = (hi << 4) | lo
+	}
+	return out, true
+}
+
+func lowerHexNibble(c byte) (byte, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0', true
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10, true
+	default:
+		return 0, false
+	}
+}
+
+func zigZag32(d int32) uint64 {
+	return uint64(uint32((d << 1) ^ (d >> 31)))
+}
+
+func unZigZag32(u uint64) int32 {
+	v := uint32(u)
+	return int32((v >> 1) ^ -(v & 1))
+}
+
+func uvarintLen(u uint64) int {
+	n := 1
+	for u >= 0x80 {
+		u >>= 7
+		n++
+	}
+	return n
+}
+
+func chooseTokenMode(tokens []uint16) byte {
+	if tokens == nil {
+		return tokModeNil
+	}
+	if len(tokens) == 0 {
+		return tokModeEmpty
+	}
+	allFD := true
+	rawBytes, deltaBytes := 0, 0
+	prev := int32(0)
+	for i, t := range tokens {
+		if t>>8 != 0xfd {
+			allFD = false
+		}
+		rawBytes += uvarintLen(uint64(t))
+		if i == 0 {
+			deltaBytes += uvarintLen(uint64(t))
+		} else {
+			deltaBytes += uvarintLen(zigZag32(int32(t) - prev))
+		}
+		prev = int32(t)
+	}
+	if allFD {
+		return tokModeTextFD
+	}
+	if deltaBytes < rawBytes {
+		return tokModeDelta
+	}
+	return tokModeUvar
+}
+
+// marshalCompactFrameInto encodes f using compact varint/delta-varint token
+// packing prefixed by compactFrameVersion (0x01) so legacy JSON frames
+// starting with '{' remain cleanly distinguishable on read/verify.
+func marshalCompactFrameInto(buf *bytes.Buffer, f Frame) ([]byte, error) {
+	buf.Reset()
+	var varBuf [binary.MaxVarintLen64]byte
+	var hex32 [32]byte
+	defer func() {
+		clear(varBuf[:])
+		clear(hex32[:])
+	}()
+	writeUvar := func(u uint64) {
+		n := binary.PutUvarint(varBuf[:], u)
+		buf.Write(varBuf[:n])
+	}
+	writeVar := func(v int64) {
+		n := binary.PutVarint(varBuf[:], v)
+		buf.Write(varBuf[:n])
+	}
+	writeStr := func(s string) {
+		writeUvar(uint64(len(s)))
+		buf.WriteString(s)
+	}
+
+	optFields := [16]string{
+		f.From, f.To, f.Op, f.Kind, f.ID, f.Root, f.Task, f.Payload,
+		f.Config, f.Policy, f.Build, f.State, f.Call, f.ReplyTo, f.AgentSwarm, f.Origin,
+	}
+	var optMask uint32
+	for i, s := range optFields {
+		if s != "" {
+			optMask |= 1 << i
+		}
+	}
+	prevBin, prevIsHex := canonicalLowerHex32(f.Previous)
+	if prevIsHex {
+		optMask |= 1 << 16
+	} else if f.Previous != "" {
+		optMask |= 1 << 17
+	}
+	hashBin, hashIsHex := canonicalLowerHex32(f.Hash)
+	if hashIsHex {
+		optMask |= 1 << 18
+	} else if f.Hash != "" {
+		optMask |= 1 << 19
+	}
+
+	buf.WriteByte(compactFrameVersion)
+	writeVar(int64(f.Sequence))
+	writeVar(f.At)
+	writeUvar(uint64(optMask))
+
+	if prevIsHex {
+		hex32 = prevBin
+		buf.Write(hex32[:])
+	} else if f.Previous != "" {
+		writeStr(f.Previous)
+	}
+	if hashIsHex {
+		hex32 = hashBin
+		buf.Write(hex32[:])
+	} else if f.Hash != "" {
+		writeStr(f.Hash)
+	}
+	for i, s := range optFields {
+		if optMask&(1<<i) != 0 {
+			writeStr(s)
+		}
+	}
+
+	mode := chooseTokenMode(f.Tokens)
+	buf.WriteByte(mode)
+	switch mode {
+	case tokModeNil, tokModeEmpty:
+	case tokModeTextFD:
+		writeUvar(uint64(len(f.Tokens)))
+		for _, t := range f.Tokens {
+			buf.WriteByte(byte(t))
+		}
+	case tokModeUvar:
+		writeUvar(uint64(len(f.Tokens)))
+		for _, t := range f.Tokens {
+			writeUvar(uint64(t))
+		}
+	case tokModeDelta:
+		writeUvar(uint64(len(f.Tokens)))
+		prev := int32(0)
+		for i, t := range f.Tokens {
+			if i == 0 {
+				writeUvar(uint64(t))
+			} else {
+				writeUvar(zigZag32(int32(t) - prev))
+			}
+			prev = int32(t)
+		}
+	}
+	clear(prevBin[:])
+	clear(hashBin[:])
+	return buf.Bytes(), nil
+}
+
+func unmarshalFrame(raw []byte, f *Frame, reuseTokens []uint16) error {
+	if len(raw) > 0 && raw[0] == compactFrameVersion {
+		return unmarshalCompactFrame(raw, f, reuseTokens)
+	}
+	if cap(reuseTokens) > 0 && bytes.Contains(raw, tokensArrayPrefix) {
+		clear(reuseTokens[:cap(reuseTokens)])
+		f.Tokens = reuseTokens[:0]
+	}
+	return json.Unmarshal(raw, f)
+}
+
+func unmarshalCompactFrame(raw []byte, f *Frame, reuseTokens []uint16) error {
+	if len(raw) < 2 || raw[0] != compactFrameVersion {
+		return errors.New("farirecord: invalid compact frame")
+	}
+	b := raw[1:]
+	readUvar := func() (uint64, bool) {
+		v, n := binary.Uvarint(b)
+		if n <= 0 {
+			return 0, false
+		}
+		b = b[n:]
+		return v, true
+	}
+	readVar := func() (int64, bool) {
+		v, n := binary.Varint(b)
+		if n <= 0 {
+			return 0, false
+		}
+		b = b[n:]
+		return v, true
+	}
+	readStr := func() (string, bool) {
+		n, ok := readUvar()
+		if !ok || n > uint64(len(b)) {
+			return "", false
+		}
+		s := string(b[:n])
+		b = b[n:]
+		return s, true
+	}
+
+	seq, ok := readVar()
+	if !ok || seq < 0 || seq > int64(^uint(0)>>1) {
+		return errors.New("farirecord: bad compact sequence")
+	}
+	at, ok := readVar()
+	if !ok {
+		return errors.New("farirecord: bad compact timestamp")
+	}
+	optMask, ok := readUvar()
+	if !ok || optMask >= (1<<20) {
+		return errors.New("farirecord: bad compact mask")
+	}
+	f.Sequence = int(seq)
+	f.At = at
+
+	var hexBuf [64]byte
+	defer clear(hexBuf[:])
+	switch {
+	case optMask&(1<<16) != 0 && optMask&(1<<17) != 0:
+		return errors.New("farirecord: conflicting previous bits")
+	case optMask&(1<<16) != 0:
+		if len(b) < 32 {
+			return errors.New("farirecord: truncated previous digest")
+		}
+		hex.Encode(hexBuf[:], b[:32])
+		f.Previous = string(hexBuf[:])
+		b = b[32:]
+	case optMask&(1<<17) != 0:
+		s, ok := readStr()
+		if !ok {
+			return errors.New("farirecord: truncated previous string")
+		}
+		f.Previous = s
+	}
+
+	switch {
+	case optMask&(1<<18) != 0 && optMask&(1<<19) != 0:
+		return errors.New("farirecord: conflicting hash bits")
+	case optMask&(1<<18) != 0:
+		if len(b) < 32 {
+			return errors.New("farirecord: truncated hash digest")
+		}
+		hex.Encode(hexBuf[:], b[:32])
+		f.Hash = string(hexBuf[:])
+		b = b[32:]
+	case optMask&(1<<19) != 0:
+		s, ok := readStr()
+		if !ok {
+			return errors.New("farirecord: truncated hash string")
+		}
+		f.Hash = s
+	}
+
+	optPtrs := [16]*string{
+		&f.From, &f.To, &f.Op, &f.Kind, &f.ID, &f.Root, &f.Task, &f.Payload,
+		&f.Config, &f.Policy, &f.Build, &f.State, &f.Call, &f.ReplyTo, &f.AgentSwarm, &f.Origin,
+	}
+	for i, ptr := range optPtrs {
+		if optMask&(1<<i) != 0 {
+			s, ok := readStr()
+			if !ok {
+				return errors.New("farirecord: truncated optional field")
+			}
+			*ptr = s
+		}
+	}
+
+	if len(b) < 1 {
+		return errors.New("farirecord: missing token mode")
+	}
+	mode := b[0]
+	b = b[1:]
+	switch mode {
+	case tokModeNil:
+		f.Tokens = nil
+	case tokModeEmpty:
+		if cap(reuseTokens) > 0 {
+			clear(reuseTokens[:cap(reuseTokens)])
+			f.Tokens = reuseTokens[:0]
+		} else {
+			f.Tokens = []uint16{}
+		}
+	case tokModeTextFD, tokModeUvar, tokModeDelta:
+		nU64, ok := readUvar()
+		if !ok || nU64 == 0 || nU64 > uint64(len(b)) || nU64 > 2*pageBytes {
+			return errors.New("farirecord: invalid token count")
+		}
+		n := int(nU64)
+		var toks []uint16
+		if cap(reuseTokens) >= n {
+			clear(reuseTokens[:cap(reuseTokens)])
+			toks = reuseTokens[:n]
+		} else {
+			if cap(reuseTokens) > 0 {
+				clear(reuseTokens[:cap(reuseTokens)])
+			}
+			toks = make([]uint16, n)
+		}
+		switch mode {
+		case tokModeTextFD:
+			for i := range n {
+				toks[i] = 0xfd00 | uint16(b[i])
+			}
+			b = b[n:]
+		case tokModeUvar:
+			for i := range n {
+				v, ok := readUvar()
+				if !ok || v > 0xffff {
+					clear(toks)
+					return errors.New("farirecord: invalid varint token")
+				}
+				toks[i] = uint16(v)
+			}
+		case tokModeDelta:
+			prev := int32(0)
+			for i := range n {
+				v, ok := readUvar()
+				if !ok {
+					clear(toks)
+					return errors.New("farirecord: truncated delta token")
+				}
+				var next int32
+				if i == 0 {
+					if v > 0xffff {
+						clear(toks)
+						return errors.New("farirecord: invalid initial delta token")
+					}
+					next = int32(v)
+				} else {
+					next = prev + unZigZag32(v)
+					if next < 0 || next > 0xffff {
+						clear(toks)
+						return errors.New("farirecord: delta token out of uint16 range")
+					}
+				}
+				toks[i] = uint16(next)
+				prev = next
+			}
+		}
+		f.Tokens = toks
+	default:
+		return errors.New("farirecord: unknown token mode")
+	}
+	if len(b) != 0 {
+		clear(f.Tokens)
+		return errors.New("farirecord: trailing compact frame bytes")
+	}
+	return nil
+}
+
 func (l *logFile) encode(a cipher.AEAD, f Frame) (record, error) {
 	if l.hash == nil {
 		l.hash = sha256.New()
@@ -407,7 +785,7 @@ func (l *logFile) encode(a cipher.AEAD, f Frame) (record, error) {
 	tip := l.digestWith(l.hash, buf, f)
 	hex.Encode(hexBuf[:], tip[:])
 	f.Hash = string(hexBuf[:])
-	data, err := marshalFrameInto(buf, f)
+	data, err := marshalCompactFrameInto(buf, f)
 	if err != nil || len(data) > 2*pageBytes {
 		return record{}, ErrFailed
 	}
@@ -557,7 +935,7 @@ func (l *logFile) decodePageBatch(a cipher.AEAD, b pageBatch) ([]Frame, bool, er
 		chunk := b.data[start-b.batchStart : end-b.batchStart]
 		raw, err := a.Open(chunk[:0], nil, chunk, l.appendAAD(aadBuf[:0], uint32(seq)))
 		var f Frame
-		if err != nil || json.Unmarshal(raw, &f) != nil {
+		if err != nil || unmarshalFrame(raw, &f, nil) != nil {
 			clear(raw)
 			clear(f.Tokens)
 			return nil, false, ErrLocked
@@ -600,16 +978,13 @@ func (l *logFile) verifyBatch(a cipher.AEAD, h hash.Hash, buf *bytes.Buffer, b p
 			return [32]byte{}, reuseTokens, ErrLocked
 		}
 		var f Frame
-		if cap(reuseTokens) > 0 && bytes.Contains(raw, tokensArrayPrefix) {
-			clear(reuseTokens[:cap(reuseTokens)])
-			f.Tokens = reuseTokens[:0]
-		}
-		err = json.Unmarshal(raw, &f)
+		err = unmarshalFrame(raw, &f, reuseTokens)
 		clear(raw)
 		if f.Tokens != nil {
 			reuseTokens = f.Tokens[:0]
 		}
 		if err != nil {
+			clear(f.Tokens)
 			return [32]byte{}, reuseTokens, ErrLocked
 		}
 		hex.Encode(hexBuf[:], parent[:])
