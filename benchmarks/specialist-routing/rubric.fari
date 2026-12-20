@@ -1,0 +1,85 @@
+fari 4
+
+# Pure specialist-routing evaluation rubric and mode classifier for
+# nectere/benchmarks/specialist-routing/evaluate.py.
+
+export decision expected_profile(case_key: Ascii<0, 64>) -> Ascii<0, 64> ! {}
+    return match case_key
+        "a" -> "ordinary"
+        "b" -> "workspace-conflict-arbiter"
+        "c" -> "cross-repo-conductor"
+        "d" -> "ordinary"
+        "e" -> "constitutional-invariant-guardian"
+        "f" -> "ordinary"
+        "g" -> "batch-fast-witness"
+        "h" -> "context-compactor-reducer"
+        "i" -> "ordinary"
+        "j" -> "accord-stage-architect"
+        "k" -> "ordinary"
+        "l" -> "ordinary"
+        _   -> ""
+    end
+end
+
+export decision is_valid_profile(profile: Ascii<0, 64>) -> Bool ! {}
+    return match profile
+        "accord-stage-architect"            -> true
+        "batch-fast-witness"                -> true
+        "constitutional-invariant-guardian" -> true
+        "context-compactor-reducer"         -> true
+        "cross-repo-conductor"              -> true
+        "ordinary"                          -> true
+        "workspace-conflict-arbiter"        -> true
+        _                                   -> false
+    end
+end
+
+export decision is_specialist_case(case_key: Ascii<0, 64>) -> Bool ! {}
+    return match case_key
+        "b" -> true
+        "c" -> true
+        "e" -> true
+        "g" -> true
+        "h" -> true
+        "j" -> true
+        _   -> false
+    end
+end
+
+export decision is_routine_case(case_key: Ascii<0, 64>) -> Bool ! {}
+    return match case_key
+        "a" -> true
+        "d" -> true
+        "f" -> true
+        "i" -> true
+        "k" -> true
+        "l" -> true
+        _   -> false
+    end
+end
+
+export decision grade_choice(case_key: Ascii<0, 64>, choice: Ascii<0, 64>) -> Ascii<0, 64> ! {}
+    if not is_valid_profile(choice)
+        return "invalid_choice"
+    end
+    let expected = expected_profile(case_key)
+    if expected == ""
+        return "unknown_case"
+    end
+    if choice != expected
+        return "miss"
+    end
+    if expected == "ordinary"
+        return "routine_hit"
+    end
+    return "specialist_hit"
+end
+
+export decision request_mode_kind(mode: Ascii<0, 64>) -> Ascii<0, 64> ! {}
+    return match mode
+        "json"   -> "json_object"
+        "schema" -> "json_schema"
+        "auto"   -> "tool_auto"
+        _        -> "tool_forced"
+    end
+end

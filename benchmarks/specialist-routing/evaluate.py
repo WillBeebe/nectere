@@ -6,6 +6,8 @@ import time
 import urllib.error
 import urllib.request
 
+import rubric_fari
+
 # Labels are withheld from the model. Entrants can choose "ordinary".
 CASES = [
     ("a", "One repo, three packages. Edit a shared class.", "ordinary"),
@@ -39,22 +41,44 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _grade_choice_safe(case_key, choice):
+    if not isinstance(choice, str):
+        return "invalid_choice"
+    try:
+        return rubric_fari.grade_choice(case_key, choice)
+    except rubric_fari.FariValidationError:
+        return "invalid_choice"
+
+
 def score(choices):
     if not isinstance(choices, dict) or set(choices) != {k for k, _, _ in CASES}:
         return {"schema": "wrong_keys"}
-    invalid = [k for k in choices if choices[k] not in PROFILES]
-    misses = [k for k, _, label in CASES if choices[k] != label]
+    invalid = False
+    misses = []
+    specialist = 0
+    routine = 0
+    for k, _, _ in CASES:
+        verdict = _grade_choice_safe(k, choices[k])
+        if verdict == "invalid_choice":
+            invalid = True
+            misses.append(k)
+        elif verdict == "miss":
+            misses.append(k)
+        elif verdict == "specialist_hit":
+            specialist += 1
+        elif verdict == "routine_hit":
+            routine += 1
     return {"schema": "invalid_choice" if invalid else "valid", "missed": misses,
-            "specialist": sum(k not in misses for k, _, label in CASES if label != "ordinary"),
-            "routine": sum(k not in misses for k, _, label in CASES if label == "ordinary")}
+            "specialist": specialist, "routine": routine}
 
 
 def evaluate(model, mode):
     api_name = os.environ["ROUTING_MODEL_A"] if model == "model-a" else model
     body = {"model": api_name, "messages": [{"role": "user", "content": PROMPT}], "max_tokens": 2048}
-    if mode == "json":
+    mode_kind = rubric_fari.request_mode_kind(mode)
+    if mode_kind == "json_object":
         body["response_format"] = {"type": "json_object"}
-    elif mode == "schema":
+    elif mode_kind == "json_schema":
         body["response_format"] = {"type": "json_schema", "json_schema": {
             "name": "select_profiles", "strict": True, "schema": SCHEMA}}
     else:
@@ -62,7 +86,7 @@ def evaluate(model, mode):
                     "parameters": SCHEMA}
         body["tools"] = [{"type": "function", "function": function}]
         body["tool_choice"] = {"type": "function", "function": {"name": function["name"]}}
-        if mode == "auto":
+        if mode_kind == "tool_auto":
             body["tool_choice"] = "auto"
     req = urllib.request.Request("https://ada.containerlabs.io/v1/chat/completions",
                                  data=json.dumps(body).encode(),

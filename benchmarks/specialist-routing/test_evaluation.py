@@ -2,7 +2,8 @@ import json
 from pathlib import Path
 import unittest
 
-from evaluate import CASES, score
+from evaluate import CASES, PROFILES, score
+import rubric_fari
 from summarize import SPECIALIST, summarize
 
 
@@ -35,6 +36,23 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(data["observe"]["specialist_claimed"], 1)
         self.assertEqual(data["observe"]["median_claim_to_report_ms_if_accepted"], 900)
         self.assertNotIn("private", json.dumps(data))
+
+    def test_fari_rubric_parity(self):
+        for key, _, label in CASES:
+            self.assertEqual(rubric_fari.expected_profile(key), label)
+            self.assertTrue(rubric_fari.is_valid_profile(label))
+            self.assertEqual(rubric_fari.is_specialist_case(key), label != "ordinary")
+            self.assertEqual(rubric_fari.is_routine_case(key), label == "ordinary")
+            want_grade = "routine_hit" if label == "ordinary" else "specialist_hit"
+            self.assertEqual(rubric_fari.grade_choice(key, label), want_grade)
+        self.assertEqual(len(PROFILES), 7)
+        self.assertFalse(rubric_fari.is_valid_profile("arbitrary"))
+        self.assertEqual(rubric_fari.grade_choice("a", "arbitrary"), "invalid_choice")
+        self.assertEqual(rubric_fari.grade_choice("k", "accord-stage-architect"), "miss")
+        self.assertEqual(rubric_fari.request_mode_kind("json"), "json_object")
+        self.assertEqual(rubric_fari.request_mode_kind("schema"), "json_schema")
+        self.assertEqual(rubric_fari.request_mode_kind("auto"), "tool_auto")
+        self.assertEqual(rubric_fari.request_mode_kind("tool"), "tool_forced")
 
 
 if __name__ == "__main__":

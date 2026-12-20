@@ -1,0 +1,124 @@
+fari 4
+
+# Pure handoff phrase, cue, role, and command-field classification rules for
+# nectere/internal/server/assets/js/01_handoffs.js.
+
+export decision action_phrase(op: Ascii<0, 64>) -> Ascii<0, 80> ! {}
+    return match op
+        "task_dispatch"       -> "A work assignment went out."
+        "task_dispatch_batch" -> "A group of assignments went out."
+        "task_cancel"         -> "Someone requested a task cancellation."
+        "task_create"         -> "A member requested new work."
+        "task_claim"          -> "A worker asked to take a task."
+        "task_mutate"         -> "Someone requested a change to a task."
+        "task_resolve"        -> "The coordinator sent a task decision."
+        "work_report"         -> "A worker sent a progress report."
+        "review_request"      -> "A reviewer was asked to check the work."
+        "witness_review"      -> "A reviewer sent an assessment."
+        "board_post"          -> "A member sent a board message."
+        "blackboard_put"      -> "A member shared a note."
+        "accord_open"         -> "The coordinator requested a group decision."
+        "accord_propose"      -> "A member sent a proposal update."
+        "accord_vote"         -> "A member sent a voting request."
+        "accord_resolve"      -> "The coordinator requested a tally."
+        "mid_task_taper"      -> "The coordinator requested a model change."
+        _                     -> ""
+    end
+end
+
+export decision milestone_phrase(kind: Ascii<0, 64>) -> Ascii<0, 80> ! {}
+    return match kind
+        "running"   -> "Work started."
+        "waiting"   -> "A task is waiting."
+        "blocked"   -> "A task is blocked."
+        "completed" -> "A task finished."
+        "failed"    -> "A task failed."
+        "skipped"   -> "A task was skipped."
+        "cancelled" -> "A task was cancelled."
+        _           -> ""
+    end
+end
+
+export decision cue_phrase(kind: Ascii<0, 64>, op: Ascii<0, 64>) -> Ascii<0, 80> ! {}
+    if kind == "fari"
+        let phrase = action_phrase(op)
+        if phrase != ""
+            return phrase
+        end
+        return "A Fari message arrived."
+    end
+    return milestone_phrase(kind)
+end
+
+export decision turn_phrase(kind: Ascii<0, 64>) -> Ascii<0, 80> ! {}
+    return match kind
+        "say"     -> "A member sent a private message."
+        "end"     -> "A member finished a private message."
+        "teach"   -> "A member shared instructions."
+        "refer"   -> "A member replied."
+        "which"   -> "A member asked for clarification."
+        "clarify" -> "A member clarified the message."
+        "cancel"  -> "A member cancelled a message."
+        "echo"    -> "A member acknowledged the message."
+        _         -> ""
+    end
+end
+
+export decision command_prose_field(op: Ascii<0, 64>) -> Ascii<0, 32> ! {}
+    return match op
+        "task_create"    -> "task_create_purpose"
+        "task_dispatch"  -> "purpose"
+        "task_claim"     -> "purpose"
+        "accord_open"    -> "purpose"
+        "task_cancel"    -> "reason"
+        "task_resolve"   -> "reason"
+        "accord_resolve" -> "reason"
+        "work_report"    -> "summary"
+        "review_request" -> "report_summary"
+        "witness_review" -> "assessment"
+        "board_post"     -> "text"
+        "blackboard_put" -> "title"
+        _                -> ""
+    end
+end
+
+export decision agent_non_swarm_phrase(kind: Ascii<0, 64>) -> Ascii<0, 80> ! {}
+    return match kind
+        "teach"   -> "Ada requested an agent."
+        "cancel"  -> "Ada cancelled the message."
+        "which"   -> "The gateway asked Ada to run the model."
+        "clarify" -> "Ada returned a model response."
+        "refer"   -> "The gateway sent the signed answer to Ada."
+        _         -> ""
+    end
+end
+
+export decision agent_swarm_intro(kind: Ascii<0, 64>, worker_name: Ascii<0, 64>) -> Ascii<0, 80> ! {}
+    if kind == "refer"
+        return match worker_name
+            "calculator" -> "The calculator sent back an answer."
+            "reader"     -> "The reader sent back an answer."
+            _            -> "The worker sent back an answer."
+        end
+    end
+    if kind == "say" or kind == "end"
+        return match worker_name
+            "calculator" -> "The gateway passed the request to the calculator."
+            "reader"     -> "The gateway passed the request to the reader."
+            _            -> "The gateway passed the request to the worker."
+        end
+    end
+    return ""
+end
+
+export decision nex_fari_allows_content(kind: Ascii<0, 64>) -> Bool ! {}
+    return match kind
+        "say"     -> true
+        "end"     -> true
+        "teach"   -> true
+        "refer"   -> true
+        "which"   -> true
+        "clarify" -> true
+        _         -> false
+    end
+end
