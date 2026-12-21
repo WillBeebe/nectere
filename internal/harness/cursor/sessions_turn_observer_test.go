@@ -892,7 +892,8 @@ func TestCursorTurnObserver_ReworkRaceAndACPHardening(t *testing.T) {
 		defer func() { _ = conn.Close() }()
 
 		var promptCalls atomic.Int32
-		modeBlocked := make(chan struct{})
+		// The fake can reach set_mode before the test starts waiting.
+		modeBlocked := make(chan struct{}, 1)
 		conn.handler = func(id json.RawMessage, method string, params map[string]any) {
 			switch method {
 			case "session/new":
@@ -937,6 +938,7 @@ func TestCursorTurnObserver_ReworkRaceAndACPHardening(t *testing.T) {
 
 		// 2. session/set_mode context cancellation must abort without launching session/prompt.
 		cctx, cancel := context.WithCancel(ctx)
+		defer cancel()
 		errCh := make(chan error, 1)
 		go func() {
 			errCh <- drv.SendUserCascadeMessage(cctx, lsclient.SendMessageParams{
@@ -944,10 +946,21 @@ func TestCursorTurnObserver_ReworkRaceAndACPHardening(t *testing.T) {
 				Prompt:    "cancel mode",
 			})
 		}()
-		<-modeBlocked
+		select {
+		case <-modeBlocked:
+		case err := <-errCh:
+			t.Fatalf("turn returned before set_mode: %v", err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for set_mode")
+		}
 		cancel()
-		if err := <-errCh; !errors.Is(err, context.Canceled) {
-			t.Fatalf("expected context.Canceled from set_mode, got %v", err)
+		select {
+		case err := <-errCh:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("expected context.Canceled from set_mode, got %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("set_mode did not return after cancellation")
 		}
 		if promptCalls.Load() != 0 {
 			t.Fatalf("session/prompt must not run after set_model/set_mode failure, got %d calls", promptCalls.Load())
