@@ -425,6 +425,12 @@ type Config struct {
 	AgentPromptResolver   func(agentName string) string
 	ExecTokenResolver     func(convID string) string
 	FariTaskTokenResolver func(scope string) string
+	// TurnObserver optionally receives normalized host-driver turn lifecycle
+	// events off-lock (startup, pre_turn, checkpoint/tool_result, post_turn,
+	// failed, canceled/interrupted, approval waits, unexpected EOF). Wired by
+	// daemon bootstrap without coupling internal/harness to internal/swarm or
+	// SQLite.
+	TurnObserver TurnEventSink
 
 	// Optional host-specific configuration fields.
 	PluginDataDir string

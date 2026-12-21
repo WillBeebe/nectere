@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -93,6 +94,44 @@ func WithEndpoint(endpoint string) Option {
 	}
 }
 
+// WithTurnObserver attaches a non-blocking harness.TurnEventSink invoked
+// off-lock at Antigravity driver turn lifecycle boundaries.
+func WithTurnObserver(fn harness.TurnEventSink) Option {
+	return func(d *Driver) {
+		d.turnObserver = fn
+	}
+}
+
+type agSessionState struct {
+	swarmID       string
+	memberName    string
+	turnSeq       uint64
+	activeTurnID  string
+	active        bool
+	terminalTurns map[string]bool
+	// emitMu serializes TurnObserver callbacks per conversation without holding
+	// d.sessionsMu (strict lock order: emitMu -> d.sessionsMu, never reverse).
+	emitMu sync.Mutex
+}
+
+func (st *agSessionState) markTurnTerminalLocked(turnID string) bool {
+	if st == nil {
+		return false
+	}
+	if st.terminalTurns == nil {
+		st.terminalTurns = make(map[string]bool)
+	}
+	tid := strings.TrimSpace(turnID)
+	if tid == "" {
+		return false
+	}
+	if st.terminalTurns[tid] {
+		return false
+	}
+	st.terminalTurns[tid] = true
+	return true
+}
+
 // Driver wraps *lsclient.Client to satisfy harness.Driver,
 // harness.TranscriptProvider, lsclient.API, and all optional lsclient
 // capability interfaces, while operating safely when client is nil (offline mode).
@@ -102,13 +141,20 @@ type Driver struct {
 	dataDir       string
 	pluginDataDir string
 	endpoint      string
+	turnObserver  harness.TurnEventSink
 	closed        atomic.Bool
+
+	sessionsMu sync.Mutex
+	sessions   map[string]*agSessionState
 }
 
 // New constructs an Antigravity Driver wrapping client. Passing a nil *lsclient.Client
 // creates a safe degraded offline driver whose RPC methods return ErrOffline.
 func New(client *lsclient.Client, opts ...Option) *Driver {
-	d := &Driver{client: client}
+	d := &Driver{
+		client:   client,
+		sessions: make(map[string]*agSessionState),
+	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(d)
@@ -137,6 +183,9 @@ func Open(ctx context.Context, cfg harness.Config) (harness.Driver, error) {
 	}
 	if cfg.PluginDataDir != "" {
 		opts = append(opts, WithPluginDataDir(cfg.PluginDataDir))
+	}
+	if cfg.TurnObserver != nil {
+		opts = append(opts, WithTurnObserver(cfg.TurnObserver))
 	}
 
 	client := cfg.LSClient
@@ -206,13 +255,107 @@ func (d *Driver) DriverMeta() harness.Meta {
 	return meta
 }
 
-// Close marks the driver closed idempotently.
+// Close marks the driver closed idempotently and emits canceled boundaries for
+// any tracked active Antigravity turns while serializing against per-session
+// emission so no lifecycle events are emitted after Close returns.
 func (d *Driver) Close() error {
 	if d == nil {
 		return nil
 	}
-	d.closed.Store(true)
+	if d.closed.CompareAndSwap(false, true) {
+		type sessionTarget struct {
+			convID string
+			st     *agSessionState
+		}
+		d.sessionsMu.Lock()
+		targets := make([]sessionTarget, 0, len(d.sessions))
+		for convID, st := range d.sessions {
+			targets = append(targets, sessionTarget{convID: convID, st: st})
+		}
+		d.sessionsMu.Unlock()
+		for _, item := range targets {
+			item.st.emitMu.Lock()
+			d.sessionsMu.Lock()
+			var ev *harness.DriverTurnEvent
+			if item.st.active && item.st.markTurnTerminalLocked(item.st.activeTurnID) {
+				item.st.active = false
+				e := d.newAntigravityTurnEvent(item.convID, item.st.swarmID, item.st.memberName, item.st.activeTurnID, harness.TurnEventTrajectoryCancel)
+				ev = &e
+			}
+			d.sessionsMu.Unlock()
+			if ev != nil {
+				d.emitTurnEvent(*ev)
+			}
+			item.st.emitMu.Unlock()
+		}
+	}
 	return nil
+}
+
+func (d *Driver) getOrCreateSessionLocked(convID string) *agSessionState {
+	if d.sessions == nil {
+		d.sessions = make(map[string]*agSessionState)
+	}
+	st, ok := d.sessions[convID]
+	if !ok {
+		st = &agSessionState{
+			terminalTurns: make(map[string]bool),
+		}
+		d.sessions[convID] = st
+	}
+	return st
+}
+
+func (d *Driver) emitTurnEvent(ev harness.DriverTurnEvent) {
+	if d == nil || d.turnObserver == nil {
+		return
+	}
+	if ev.Host == "" {
+		ev.Host = harness.HostAntigravity
+	}
+	harness.EmitTurnEvent(d.turnObserver, ev)
+}
+
+func (d *Driver) newAntigravityTurnEvent(convID, swarmID, memberName, turnID, kind string) harness.DriverTurnEvent {
+	return harness.DriverTurnEvent{
+		Host:           harness.HostAntigravity,
+		ConversationID: convID,
+		SwarmID:        swarmID,
+		MemberName:     memberName,
+		TurnID:         turnID,
+		Kind:           kind,
+	}
+}
+
+// classifyAntigravityError maps LS RPC errors into bounded privacy-safe error
+// classes without copying raw URLs, CSRF tokens, prompts, or server bodies.
+func classifyAntigravityError(err error, defaultClass string) (errClass, signal string) {
+	if err == nil {
+		return defaultClass, ""
+	}
+	if lsclient.IsRateLimitErr(err) {
+		return "rate_limit", "quota_exhausted"
+	}
+	low := strings.ToLower(strings.TrimSpace(err.Error()))
+	switch {
+	case strings.Contains(low, "429") || strings.Contains(low, "rate limit") || strings.Contains(low, "too many requests") || strings.Contains(low, "quota") || strings.Contains(low, "resource_exhausted"):
+		return "rate_limit", "quota_exhausted"
+	case strings.Contains(low, "out of memory") || strings.Contains(low, "oom"):
+		return "oom", "oom"
+	case strings.Contains(low, "permission denied") || strings.Contains(low, "unauthorized") || strings.Contains(low, "forbidden"):
+		return "permission_denied", "permission_denied"
+	case strings.Contains(low, "workspace conflict") || strings.Contains(low, "lease conflict"):
+		return "workspace_conflict", "workspace_conflict"
+	case strings.Contains(low, "context canceled") || strings.Contains(low, "cancelled") || strings.Contains(low, "canceled"):
+		return "context_canceled", ""
+	case strings.Contains(low, "deadline exceeded") || strings.Contains(low, "timed out") || strings.Contains(low, "timeout"):
+		return "timeout", ""
+	default:
+		if defaultClass == "" {
+			defaultClass = "antigravity_error"
+		}
+		return defaultClass, ""
+	}
 }
 
 func (d *Driver) liveClient() (*lsclient.Client, error) {
@@ -258,7 +401,37 @@ func (d *Driver) StartCascade(ctx context.Context, params lsclient.StartCascadeP
 	if err != nil {
 		return "", err
 	}
-	return c.StartCascade(normalizeCtx(ctx), params)
+	cid, err := c.StartCascade(normalizeCtx(ctx), params)
+	if err != nil {
+		return "", err
+	}
+	cid = strings.TrimSpace(cid)
+	if cid != "" {
+		swarmID, memberName := harness.ParseSwarmMemberTags(params.Tags)
+		d.sessionsMu.Lock()
+		if d.closed.Load() {
+			d.sessionsMu.Unlock()
+			return "", ErrClosed
+		}
+		st := d.getOrCreateSessionLocked(cid)
+		d.sessionsMu.Unlock()
+
+		st.emitMu.Lock()
+		d.sessionsMu.Lock()
+		if d.closed.Load() {
+			d.sessionsMu.Unlock()
+			st.emitMu.Unlock()
+			return "", ErrClosed
+		}
+		st.swarmID = firstNonEmpty(swarmID, st.swarmID)
+		st.memberName = firstNonEmpty(memberName, st.memberName)
+		evSwarmID, evMemberName := st.swarmID, st.memberName
+		d.sessionsMu.Unlock()
+
+		d.emitTurnEvent(d.newAntigravityTurnEvent(cid, evSwarmID, evMemberName, "", harness.TurnEventSessionStart))
+		st.emitMu.Unlock()
+	}
+	return cid, nil
 }
 
 func (d *Driver) SupportsContextCompact(cascadeID string) bool {
@@ -271,7 +444,84 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 	if err != nil {
 		return err
 	}
-	return c.SendUserCascadeMessage(normalizeCtx(ctx), params)
+	ctx = normalizeCtx(ctx)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	convID := strings.TrimSpace(params.CascadeID)
+	var (
+		st     *agSessionState
+		turnID string
+	)
+	if convID != "" {
+		d.sessionsMu.Lock()
+		if d.closed.Load() {
+			d.sessionsMu.Unlock()
+			return ErrClosed
+		}
+		st = d.getOrCreateSessionLocked(convID)
+		d.sessionsMu.Unlock()
+
+		st.emitMu.Lock()
+		d.sessionsMu.Lock()
+		if d.closed.Load() {
+			d.sessionsMu.Unlock()
+			st.emitMu.Unlock()
+			return ErrClosed
+		}
+		// Close out any previously active turn cleanly before starting an
+		// overlapping turn on the same cascadeID so prior turns are never
+		// stranded without a terminal boundary.
+		var supersedeEv *harness.DriverTurnEvent
+		if st.active && st.markTurnTerminalLocked(st.activeTurnID) {
+			e := d.newAntigravityTurnEvent(convID, st.swarmID, st.memberName, st.activeTurnID, harness.TurnEventTrajectoryCancel)
+			supersedeEv = &e
+		}
+		st.turnSeq++
+		turnID = fmt.Sprintf("turn-%d", st.turnSeq)
+		st.activeTurnID = turnID
+		st.active = true
+		swarmID, memberName := st.swarmID, st.memberName
+		d.sessionsMu.Unlock()
+
+		// Emit pre_turn strictly BEFORE the LS RPC so concurrent Close,
+		// CancelCascadeInvocation, or WaitForConversationFullyIdle always see
+		// st.active == true and serialize strictly after pre_turn via st.emitMu.
+		if supersedeEv != nil {
+			d.emitTurnEvent(*supersedeEv)
+		}
+		d.emitTurnEvent(d.newAntigravityTurnEvent(convID, swarmID, memberName, turnID, harness.TurnEventSendMessage))
+		st.emitMu.Unlock()
+	}
+
+	err = c.SendUserCascadeMessage(ctx, params)
+	if err != nil {
+		if st != nil {
+			st.emitMu.Lock()
+			d.sessionsMu.Lock()
+			emitErr := !d.closed.Load() && st.markTurnTerminalLocked(turnID)
+			if st.activeTurnID == turnID {
+				st.active = false
+			}
+			swarmID, memberName := st.swarmID, st.memberName
+			d.sessionsMu.Unlock()
+			if emitErr {
+				if errors.Is(err, context.Canceled) {
+					d.emitTurnEvent(d.newAntigravityTurnEvent(convID, swarmID, memberName, turnID, harness.TurnEventTrajectoryCancel))
+				} else {
+					errClass, sig := classifyAntigravityError(err, "send_message_error")
+					ev := d.newAntigravityTurnEvent(convID, swarmID, memberName, turnID, harness.TurnEventTrajectoryError)
+					ev.IsError = true
+					ev.ErrorClass = errClass
+					ev.Signal = sig
+					d.emitTurnEvent(ev)
+				}
+			}
+			st.emitMu.Unlock()
+		}
+		return err
+	}
+	return nil
 }
 
 func (d *Driver) WaitForConversationFullyIdle(ctx context.Context, cascadeID string, returnOnError bool) (bool, error) {
@@ -279,7 +529,68 @@ func (d *Driver) WaitForConversationFullyIdle(ctx context.Context, cascadeID str
 	if err != nil {
 		return false, err
 	}
-	return c.WaitForConversationFullyIdle(normalizeCtx(ctx), cascadeID, returnOnError)
+	convID := strings.TrimSpace(cascadeID)
+	timedOut, err := c.WaitForConversationFullyIdle(normalizeCtx(ctx), cascadeID, returnOnError)
+	if convID == "" {
+		return timedOut, err
+	}
+
+	d.sessionsMu.Lock()
+	st := d.sessions[convID]
+	d.sessionsMu.Unlock()
+	if st == nil {
+		return timedOut, err
+	}
+
+	if err == nil {
+		if timedOut {
+			// Poll timed out while trajectory is still running; do not emit post_turn.
+			return true, nil
+		}
+		st.emitMu.Lock()
+		d.sessionsMu.Lock()
+		emitIdle := !d.closed.Load() && st.active && st.markTurnTerminalLocked(st.activeTurnID)
+		turnID := st.activeTurnID
+		swarmID, memberName := st.swarmID, st.memberName
+		if emitIdle {
+			st.active = false
+		}
+		d.sessionsMu.Unlock()
+		if emitIdle {
+			d.emitTurnEvent(d.newAntigravityTurnEvent(convID, swarmID, memberName, turnID, harness.TurnEventTrajectoryIdle))
+		}
+		st.emitMu.Unlock()
+		return false, nil
+	}
+
+	// Caller wait deadline expiration does not mean the remote turn failed.
+	if errors.Is(err, context.DeadlineExceeded) {
+		return timedOut, err
+	}
+
+	st.emitMu.Lock()
+	d.sessionsMu.Lock()
+	emitTerm := !d.closed.Load() && st.active && st.markTurnTerminalLocked(st.activeTurnID)
+	turnID := st.activeTurnID
+	swarmID, memberName := st.swarmID, st.memberName
+	if emitTerm {
+		st.active = false
+	}
+	d.sessionsMu.Unlock()
+	if emitTerm {
+		if errors.Is(err, context.Canceled) {
+			d.emitTurnEvent(d.newAntigravityTurnEvent(convID, swarmID, memberName, turnID, harness.TurnEventTrajectoryCancel))
+		} else {
+			errClass, sig := classifyAntigravityError(err, "wait_idle_error")
+			ev := d.newAntigravityTurnEvent(convID, swarmID, memberName, turnID, harness.TurnEventTrajectoryError)
+			ev.IsError = true
+			ev.ErrorClass = errClass
+			ev.Signal = sig
+			d.emitTurnEvent(ev)
+		}
+	}
+	st.emitMu.Unlock()
+	return timedOut, err
 }
 
 func (d *Driver) GetAllCascadeTrajectories(ctx context.Context) (map[string]lsclient.TrajectorySummary, error) {
@@ -319,7 +630,31 @@ func (d *Driver) CancelCascadeInvocation(ctx context.Context, cascadeID string, 
 	if err != nil {
 		return err
 	}
-	return c.CancelCascadeInvocation(normalizeCtx(ctx), cascadeID, killBackgroundTasks)
+	if err := c.CancelCascadeInvocation(normalizeCtx(ctx), cascadeID, killBackgroundTasks); err != nil {
+		return err
+	}
+	convID := strings.TrimSpace(cascadeID)
+	if convID != "" {
+		d.sessionsMu.Lock()
+		st := d.sessions[convID]
+		d.sessionsMu.Unlock()
+		if st != nil {
+			st.emitMu.Lock()
+			d.sessionsMu.Lock()
+			emitCancel := !d.closed.Load() && st.active && st.markTurnTerminalLocked(st.activeTurnID)
+			turnID := st.activeTurnID
+			swarmID, memberName := st.swarmID, st.memberName
+			if emitCancel {
+				st.active = false
+			}
+			d.sessionsMu.Unlock()
+			if emitCancel {
+				d.emitTurnEvent(d.newAntigravityTurnEvent(convID, swarmID, memberName, turnID, harness.TurnEventTrajectoryCancel))
+			}
+			st.emitMu.Unlock()
+		}
+	}
+	return nil
 }
 
 // --- Optional lsclient interfaces & helper methods ---

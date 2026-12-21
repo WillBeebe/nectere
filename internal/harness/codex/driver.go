@@ -50,6 +50,14 @@ func WithEndpoint(endpoint string) Option {
 	}
 }
 
+// WithTurnObserver attaches a non-blocking harness.TurnEventSink invoked
+// off-lock at Codex driver turn lifecycle boundaries.
+func WithTurnObserver(fn harness.TurnEventSink) Option {
+	return func(d *Driver) {
+		d.cfg.TurnObserver = fn
+	}
+}
+
 // Driver implements harness.Driver and all optional lsclient capability
 // interfaces over OpenAI Codex app-server JSON-RPC 2.0.
 type Driver struct {
@@ -68,9 +76,13 @@ type Driver struct {
 	modelsFlight   lsclient.FlightGroup[[]lsclient.ModelInfo]
 	catalogProcess *SubprocessConfig
 
-	threadsMu sync.Mutex
-	threads   map[string]*threadState
-	stateCh   chan struct{}
+	threadsMu      sync.Mutex
+	threads        map[string]*threadState
+	stateCh        chan struct{}
+	inFlightStarts atomic.Int32
+	// shutdownMu serializes Driver.Close and handleTransportEOF drains.
+	// Lock order is strictly shutdownMu -> st.emitMu -> threadsMu.
+	shutdownMu sync.Mutex
 
 	hookMu      sync.RWMutex
 	onRateLimit func(path string, status int)
@@ -188,13 +200,9 @@ func (d *Driver) Close() error {
 	if d.closed.CompareAndSwap(false, true) {
 		if d.rpc != nil {
 			err = d.rpc.Close()
+			<-d.rpc.doneCh
 		}
-		d.threadsMu.Lock()
-		for _, st := range d.threads {
-			st.running = false
-		}
-		d.notifyStateChangedLocked()
-		d.threadsMu.Unlock()
+		d.drainRunningThreadsOnShutdown(true)
 	}
 	return err
 }
@@ -227,12 +235,95 @@ func (d *Driver) handleRPCError(method string, err error) bool {
 }
 
 func (d *Driver) handleTransportEOF(_ error) {
-	d.threadsMu.Lock()
-	for _, st := range d.threads {
-		st.running = false
+	d.drainRunningThreadsOnShutdown(false)
+}
+
+func (d *Driver) drainRunningThreadsOnShutdown(isClose bool) {
+	if d == nil {
+		return
 	}
-	d.notifyStateChangedLocked()
+	d.shutdownMu.Lock()
+	defer d.shutdownMu.Unlock()
+
+	if !isClose && d.closed.Load() {
+		return
+	}
+
+	d.threadsMu.Lock()
+	targets := make([]*threadState, 0, len(d.threads))
+	for _, st := range d.threads {
+		targets = append(targets, st)
+	}
+	if len(targets) == 0 {
+		d.notifyStateChangedLocked()
+	}
 	d.threadsMu.Unlock()
+
+	for _, st := range targets {
+		st.emitMu.Lock()
+		var emitEv *harness.DriverTurnEvent
+		d.threadsMu.Lock()
+		if isClose || !d.closed.Load() {
+			attempt := st.activeAttempt
+			hadActive := st.running || len(st.pendingReqs) > 0 || (attempt != nil && !attempt.tracker.SawTerminal())
+			effTurnID := st.activeTurnID
+			if effTurnID == "" && attempt != nil {
+				effTurnID = firstNonEmpty(attempt.turnID, attempt.startTurnID)
+			}
+			shouldEmit := false
+			if hadActive {
+				if attempt != nil {
+					if isClose || d.closed.Load() {
+						attempt.canceled = true
+					} else {
+						attempt.eof = true
+					}
+					if attempt.tracker.MarkTerminal() {
+						shouldEmit = st.markTurnTerminalLocked(effTurnID, true)
+					}
+				} else {
+					shouldEmit = st.markTurnTerminalLocked(effTurnID, true)
+				}
+			}
+			if effTurnID != "" && (hadActive || shouldEmit) {
+				st.completedTurns[effTurnID] = true
+				st.terminalTurns[effTurnID] = true
+			}
+			if shouldEmit {
+				if isClose || d.closed.Load() {
+					ev := d.newCodexTurnEvent(st.id, st.swarmID, st.memberName, effTurnID, harness.TurnEventCanceled)
+					emitEv = &ev
+				} else {
+					ev := d.newCodexTurnEvent(st.id, st.swarmID, st.memberName, effTurnID, harness.TurnEventEOF)
+					ev.UnexpectedEOF = true
+					ev.ErrorClass = "transport_eof"
+					emitEv = &ev
+				}
+			}
+		}
+		d.threadsMu.Unlock()
+
+		if emitEv != nil {
+			d.emitTurnEvent(*emitEv)
+		}
+
+		d.threadsMu.Lock()
+		if isClose || !d.closed.Load() {
+			st.running = false
+			st.activeTurnID = ""
+			st.activeAttempt = nil
+			st.status = "CASCADE_RUN_STATUS_IDLE"
+			if len(st.pendingReqs) > 0 {
+				st.pendingReqs = make(map[uint32]*pendingServerReq)
+			}
+			if isClose || d.closed.Load() {
+				st.turnCanceled = true
+			}
+			d.notifyStateChangedLocked()
+		}
+		d.threadsMu.Unlock()
+		st.emitMu.Unlock()
+	}
 }
 
 func (d *Driver) liveRPC() (*rpcClient, error) {
@@ -482,6 +573,63 @@ func normalizeCtx(ctx context.Context) context.Context {
 func envVal(cfg harness.Config, key string) string {
 	v, _ := cfg.LookupEnv(key)
 	return strings.TrimSpace(v)
+}
+
+func (d *Driver) emitTurnEvent(ev harness.DriverTurnEvent) {
+	if d == nil || d.cfg.TurnObserver == nil {
+		return
+	}
+	if ev.Host == "" {
+		ev.Host = harness.HostCodex
+	}
+	harness.EmitTurnEvent(d.cfg.TurnObserver, ev)
+}
+
+func (d *Driver) newCodexTurnEvent(convID, swarmID, memberName, turnID, kind string) harness.DriverTurnEvent {
+	return harness.DriverTurnEvent{
+		Host:           harness.HostCodex,
+		ConversationID: convID,
+		SwarmID:        swarmID,
+		MemberName:     memberName,
+		TurnID:         turnID,
+		Kind:           kind,
+	}
+}
+
+// classifyCodexError maps raw JSON-RPC/item error text into a bounded,
+// privacy-safe error class and optional signal token without copying raw
+// prompts, file paths, command output, or tokens into DriverTurnEvent.
+func classifyCodexError(rawMsg string, isRateLimit bool, defaultClass string) (errClass, signal string) {
+	low := strings.ToLower(strings.TrimSpace(rawMsg))
+	if isRateLimit ||
+		strings.Contains(low, "429") ||
+		strings.Contains(low, "rate limit") ||
+		strings.Contains(low, "rate_limit") ||
+		strings.Contains(low, "too many requests") ||
+		strings.Contains(low, "quota") ||
+		strings.Contains(low, "overloaded") ||
+		strings.Contains(low, "resource_exhausted") {
+		return "rate_limit", "quota_exhausted"
+	}
+	switch {
+	case strings.Contains(low, "out of memory") || strings.Contains(low, "oom") || strings.Contains(low, "signal 9") || strings.Contains(low, "sigkill"):
+		return "oom", "oom"
+	case strings.Contains(low, "permission denied") || strings.Contains(low, "approval") || strings.Contains(low, "declined") || strings.Contains(low, "denied"):
+		return "permission_denied", "permission_denied"
+	case strings.Contains(low, "workspace conflict") || strings.Contains(low, "lease conflict"):
+		return "workspace_conflict", "workspace_conflict"
+	case strings.Contains(low, "outcome unknown") || strings.Contains(low, "unknown outcome"):
+		return "unknown_result", "unknown_result"
+	case strings.Contains(low, "context canceled") || strings.Contains(low, "cancelled") || strings.Contains(low, "canceled") || strings.Contains(low, "interrupted"):
+		return "context_canceled", ""
+	case strings.Contains(low, "deadline exceeded") || strings.Contains(low, "timed out") || strings.Contains(low, "timeout"):
+		return "timeout", ""
+	default:
+		if defaultClass == "" {
+			defaultClass = "codex_error"
+		}
+		return defaultClass, ""
+	}
 }
 
 func firstNonEmpty(vals ...string) string {

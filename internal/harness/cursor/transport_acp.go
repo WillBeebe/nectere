@@ -52,6 +52,7 @@ type ACPTransport struct {
 
 	streamsMu sync.Mutex
 	streams   map[string]*acpTurnStream
+	turnWG    sync.WaitGroup
 
 	hookMu       sync.RWMutex
 	onServerReq  func(id json.RawMessage, method string, params json.RawMessage)
@@ -59,9 +60,11 @@ type ACPTransport struct {
 	modelsMu     sync.Mutex
 	cachedModels []lsclient.ModelInfo
 
-	closed    atomic.Bool
-	closeOnce sync.Once
-	doneCh    chan struct{}
+	closed     atomic.Bool
+	closeOnce  sync.Once
+	stopCh     chan struct{}
+	doneCh     chan struct{}
+	readDoneCh chan struct{}
 }
 
 type acpOutcome struct {
@@ -158,7 +161,9 @@ func NewACPTransport(conn ACPConn, cfg ACPConfig) *ACPTransport {
 		shutdownGrace: grace,
 		pending:       make(map[string]chan acpOutcome),
 		streams:       make(map[string]*acpTurnStream),
+		stopCh:        make(chan struct{}),
 		doneCh:        make(chan struct{}),
+		readDoneCh:    make(chan struct{}),
 	}
 	go t.readLoop()
 	return t
@@ -340,32 +345,47 @@ func (a *ACPTransport) StartTurn(ctx context.Context, req TurnRequest) (TurnStre
 	if sid == "" {
 		return nil, errors.New("cursor acp: sessionId is required")
 	}
+	nCtx := normalizeCtx(ctx)
 	if req.Model != "" {
-		_ = a.call(normalizeCtx(ctx), "session/set_model", map[string]any{
+		if err := a.call(nCtx, "session/set_model", map[string]any{
 			"sessionId": sid,
 			"modelId":   req.Model,
-		}, nil)
+		}, nil); err != nil && (lsclient.IsRateLimitErr(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrClosed)) {
+			return nil, err
+		}
 	}
 	modeID := "agent"
 	if req.ReadOnly || isStrictPolicy(req.ApprovalPolicy) {
 		modeID = "plan"
 	}
-	_ = a.call(normalizeCtx(ctx), "session/set_mode", map[string]any{
+	if err := a.call(nCtx, "session/set_mode", map[string]any{
 		"sessionId": sid,
 		"modeId":    modeID,
-	}, nil)
+	}, nil); err != nil && (lsclient.IsRateLimitErr(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrClosed)) {
+		return nil, err
+	}
 
+	promptCtx, promptCancel := context.WithCancel(context.Background())
 	stream := &acpTurnStream{
-		acp:       a,
-		sessionID: sid,
-		eventsCh:  make(chan TurnEvent, 64),
-		cancelCh:  make(chan struct{}),
+		acp:        a,
+		sessionID:  sid,
+		eventsCh:   make(chan TurnEvent, 64),
+		cancelCh:   make(chan struct{}),
+		cancelFunc: promptCancel,
 	}
 	a.streamsMu.Lock()
+	if a.closed.Load() {
+		a.streamsMu.Unlock()
+		promptCancel()
+		return nil, ErrClosed
+	}
 	a.streams[sid] = stream
+	a.turnWG.Add(1)
 	a.streamsMu.Unlock()
 
 	go func() {
+		defer a.turnWG.Done()
+		defer promptCancel()
 		defer func() {
 			a.streamsMu.Lock()
 			if a.streams[sid] == stream {
@@ -378,12 +398,24 @@ func (a *ACPTransport) StartTurn(ctx context.Context, req TurnRequest) (TurnStre
 			StopReason string         `json:"stopReason"`
 			Usage      map[string]any `json:"usage"`
 		}
-		err := a.call(context.Background(), "session/prompt", map[string]any{
+		err := a.call(promptCtx, "session/prompt", map[string]any{
 			"sessionId": sid,
 			"prompt":    []map[string]any{{"type": "text", "text": req.Prompt}},
 		}, &resp)
 		if err != nil {
-			stream.setFinalErr(err)
+			if (errors.Is(err, ErrClosed) || errors.Is(err, io.EOF)) && !a.closed.Load() {
+				stream.setFinalErr(io.ErrUnexpectedEOF)
+			} else {
+				stream.setFinalErr(err)
+			}
+			return
+		}
+		switch strings.ToLower(strings.TrimSpace(resp.StopReason)) {
+		case "cancelled", "canceled":
+			stream.push(TurnEvent{Type: "canceled", SessionID: sid})
+			return
+		case "error", "failed":
+			stream.push(TurnEvent{Type: "result", SessionID: sid, IsError: true, ErrorMessage: "cursor acp prompt failed"})
 			return
 		}
 		if len(resp.Usage) > 0 {
@@ -439,18 +471,29 @@ func (a *ACPTransport) Close() error {
 	}
 	var err error
 	a.closeOnce.Do(func() {
+		a.streamsMu.Lock()
 		a.closed.Store(true)
+		close(a.stopCh)
+		activeStreams := make([]*acpTurnStream, 0, len(a.streams))
+		for _, s := range a.streams {
+			activeStreams = append(activeStreams, s)
+		}
+		a.streams = make(map[string]*acpTurnStream)
+		a.streamsMu.Unlock()
+
+		for _, s := range activeStreams {
+			s.setFinalErr(ErrClosed)
+			s.cancelLocal()
+		}
 		if a.conn != nil {
 			err = a.conn.Close()
 		}
 		a.failPending(ErrClosed)
-		a.streamsMu.Lock()
-		for _, s := range a.streams {
-			s.setFinalErr(ErrClosed)
+		a.turnWG.Wait()
+		<-a.readDoneCh
+		for _, s := range activeStreams {
 			s.closeEvents()
 		}
-		a.streams = make(map[string]*acpTurnStream)
-		a.streamsMu.Unlock()
 	})
 	return err
 }
@@ -515,6 +558,9 @@ func (a *ACPTransport) call(ctx context.Context, method string, params any, out 
 	case <-ctx.Done():
 		cleanup()
 		return ctx.Err()
+	case <-a.stopCh:
+		cleanup()
+		return ErrClosed
 	case <-a.doneCh:
 		cleanup()
 		return ErrClosed
@@ -538,9 +584,20 @@ func (a *ACPTransport) notify(ctx context.Context, method string, params any) er
 
 func (a *ACPTransport) readLoop() {
 	var eofErr error
+	readCtx, cancelRead := context.WithCancel(context.Background())
+	go func() {
+		select {
+		case <-a.stopCh:
+			cancelRead()
+		case <-readCtx.Done():
+		}
+	}()
+
 	defer func() {
+		cancelRead()
 		a.failPending(ErrClosed)
 		close(a.doneCh)
+		close(a.readDoneCh)
 		a.hookMu.RLock()
 		fn := a.onEOF
 		a.hookMu.RUnlock()
@@ -552,7 +609,7 @@ func (a *ACPTransport) readLoop() {
 		if a.closed.Load() {
 			return
 		}
-		line, err := a.conn.Receive(context.Background())
+		line, err := a.conn.Receive(readCtx)
 		if len(bytes.TrimSpace(line)) > 0 {
 			a.dispatchLine(bytes.TrimSpace(line))
 		}
@@ -632,14 +689,37 @@ func (a *ACPTransport) handleSessionUpdate(params json.RawMessage) {
 		if txt != "" {
 			stream.push(TurnEvent{Type: "assistant", SessionID: sid, Text: txt, IsDelta: true})
 		}
+	case "agent_thought_chunk", "thought_chunk", "thinking_delta":
+		txt := extractCursorMessageText(update)
+		if txt != "" {
+			stream.push(TurnEvent{Type: "thinking", SessionID: sid, Text: txt, IsDelta: true})
+		}
 	case "tool_call", "tool_call_update":
+		status := strVal(update["status"])
+		isErr, _ := update["isError"].(bool)
+		if b, _ := update["is_error"].(bool); b {
+			isErr = true
+		}
+		errMsg := extractErrorMsg(update["error"])
+		if errMsg != "" || isToolErrorStatus(status) {
+			isErr = true
+		}
 		stream.push(TurnEvent{
-			Type:      "tool_call",
-			SessionID: sid,
-			CallID:    firstNonEmpty(strVal(update["toolCallId"]), strVal(update["callId"])),
-			ToolName:  firstNonEmpty(strVal(update["title"]), strVal(update["toolName"]), strVal(update["kind"])),
-			Status:    strVal(update["status"]),
-			Text:      strVal(update["rawOutput"]),
+			Type:         "tool_call",
+			SessionID:    sid,
+			CallID:       firstNonEmpty(strVal(update["toolCallId"]), strVal(update["callId"])),
+			ToolName:     firstNonEmpty(strVal(update["title"]), strVal(update["toolName"]), strVal(update["kind"])),
+			Status:       status,
+			Text:         strVal(update["rawOutput"]),
+			IsError:      isErr,
+			ErrorMessage: firstNonEmpty(errMsg, status),
+		})
+	case "error":
+		stream.push(TurnEvent{
+			Type:         "error",
+			SessionID:    sid,
+			IsError:      true,
+			ErrorMessage: firstNonEmpty(extractErrorMsg(update["error"]), strVal(update["message"]), "cursor acp update error"),
 		})
 	}
 }
@@ -655,15 +735,20 @@ func (a *ACPTransport) failPending(err error) {
 }
 
 type acpTurnStream struct {
-	acp       *ACPTransport
-	sessionID string
-	eventsCh  chan TurnEvent
-	cancelCh  chan struct{}
-	errMu     sync.Mutex
-	finalErr  error
-	closeOnce sync.Once
-	evOnce    sync.Once
-	closed    atomic.Bool
+	acp        *ACPTransport
+	sessionID  string
+	eventsCh   chan TurnEvent
+	cancelCh   chan struct{}
+	cancelFunc context.CancelFunc
+
+	pushMu     sync.RWMutex
+	eventsDone bool
+
+	errMu      sync.Mutex
+	finalErr   error
+	cancelOnce sync.Once
+	closeOnce  sync.Once
+	closed     atomic.Bool
 }
 
 func (s *acpTurnStream) setFinalErr(err error) {
@@ -683,8 +768,20 @@ func (s *acpTurnStream) getFinalErr() error {
 	return s.finalErr
 }
 
+func (s *acpTurnStream) cancelLocal() {
+	s.closed.Store(true)
+	if s.cancelFunc != nil {
+		s.cancelFunc()
+	}
+	s.cancelOnce.Do(func() {
+		close(s.cancelCh)
+	})
+}
+
 func (s *acpTurnStream) push(ev TurnEvent) {
-	if s.closed.Load() {
+	s.pushMu.RLock()
+	defer s.pushMu.RUnlock()
+	if s.eventsDone || s.closed.Load() {
 		return
 	}
 	select {
@@ -694,9 +791,15 @@ func (s *acpTurnStream) push(ev TurnEvent) {
 }
 
 func (s *acpTurnStream) closeEvents() {
-	s.evOnce.Do(func() {
-		close(s.eventsCh)
+	s.cancelOnce.Do(func() {
+		close(s.cancelCh)
 	})
+	s.pushMu.Lock()
+	if !s.eventsDone {
+		s.eventsDone = true
+		close(s.eventsCh)
+	}
+	s.pushMu.Unlock()
 }
 
 func (s *acpTurnStream) Next(ctx context.Context) (TurnEvent, error) {
@@ -719,9 +822,8 @@ func (s *acpTurnStream) Next(ctx context.Context) (TurnEvent, error) {
 
 func (s *acpTurnStream) Close() error {
 	s.closeOnce.Do(func() {
-		s.closed.Store(true)
-		close(s.cancelCh)
-		if s.acp != nil {
+		s.cancelLocal()
+		if s.acp != nil && !s.acp.closed.Load() {
 			_ = s.acp.CancelSession(context.Background(), s.sessionID)
 		}
 	})

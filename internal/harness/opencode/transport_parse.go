@@ -55,6 +55,11 @@ func parseOpenCodeStreamLine(line []byte) (TurnEvent, bool) {
 	switch typ {
 	case "step_start", "step-start", "system":
 		ev.Type = "system"
+		isErr, _ := m["is_error"].(bool)
+		if isErr || ev.Subtype == "error" || m["error"] != nil {
+			ev.IsError = true
+			ev.ErrorMessage = firstNonEmpty(extractErrorMsg(m["error"]), strVal(m["error_message"]), strVal(m["message"]), strVal(m["text"]))
+		}
 		return ev, true
 
 	case "text":
@@ -125,8 +130,15 @@ func parseOpenCodeStreamLine(line []byte) (TurnEvent, bool) {
 
 	case "tool_use", "tool_call", "tool_result", "tool":
 		ev.Type = "tool_call"
+		var toolErr string
 		if part != nil {
 			ev.ToolName, ev.Status, ev.Text = extractOpenCodeToolPart(part)
+			if stMap := jMap(part["state"]); stMap != nil {
+				toolErr = firstNonEmpty(extractErrorMsg(stMap["error"]), strVal(stMap["error"]))
+			}
+			if toolErr == "" {
+				toolErr = extractErrorMsg(part["error"])
+			}
 		} else {
 			tc := jMap(m["tool_call"])
 			if tc == nil {
@@ -134,11 +146,21 @@ func parseOpenCodeStreamLine(line []byte) (TurnEvent, bool) {
 			}
 			if tc != nil {
 				ev.ToolName, ev.Status, ev.Text = extractOpenCodeToolPart(tc)
+				if stMap := jMap(tc["state"]); stMap != nil {
+					toolErr = firstNonEmpty(extractErrorMsg(stMap["error"]), strVal(stMap["error"]))
+				}
+				if toolErr == "" {
+					toolErr = extractErrorMsg(tc["error"])
+				}
 			} else {
 				ev.ToolName = firstNonEmpty(strVal(m["tool"]), strVal(m["tool_name"]), strVal(m["name"]), "tool")
 				ev.Status = firstNonEmpty(strVal(m["status"]), ev.Subtype)
 				ev.Text = firstNonEmpty(strVal(m["output"]), strVal(m["text"]))
 			}
+		}
+		if isErr, _ := m["is_error"].(bool); isErr || toolErr != "" || isToolErrorStatus(ev.Status) || m["error"] != nil {
+			ev.IsError = true
+			ev.ErrorMessage = firstNonEmpty(toolErr, extractErrorMsg(m["error"]), strVal(m["error_message"]), ev.Status)
 		}
 		return ev, true
 

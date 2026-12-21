@@ -144,10 +144,13 @@ func parseCursorInput(raw []byte, cliEvent string) (cursorHookInput, hookInput, 
 	resultStr := stringifyCursorOutput(cin.ToolOutput, &errStr)
 
 	in := hookInput{
+		Host:                 hookFormatCursor,
 		ConversationID:       firstNonEmptyStr(cin.ConversationID, cin.SessionID),
 		RootConversationID:   firstNonEmptyStr(cin.RootConversationID, cin.RootSessionID),
 		ParentConversationID: firstNonEmptyStr(cin.ParentConversationID, cin.ParentSessionID),
 		WorkspacePaths:       ws,
+		EventSeq:             firstNonEmptyStr(cin.ToolUseID, cin.GenerationID),
+		LogicalTurnID:        strings.TrimSpace(cin.GenerationID),
 		StepIdx:              cin.StepIdx,
 		InvocationNum:        cin.InvocationNum,
 		HookEventName:        strings.TrimSpace(cin.HookEventName),
@@ -245,7 +248,7 @@ func handleCursorHook(event string, cin cursorHookInput, in hookInput) (map[stri
 		handleCursorRecordFileEdit(cin, in)
 		return map[string]any{}, 0
 	case "post-tool-use-failure":
-		return handleCursorPostToolUseFailure(in), 0
+		return handleCursorPostToolUseFailure(cin, in), 0
 	case "stop":
 		return handleCursorStop(cin, in), 0
 	case "after-mcp-execution":
@@ -264,15 +267,26 @@ func isCursorReadOnlyMode(mode string) bool {
 	}
 }
 
-func collectCursorPreInvocationContext(in hookInput) ([]string, string, bool) {
+func collectCursorPreInvocationContext(in hookInput, contextOnly bool) ([]string, string, bool) {
 	if activeconv.IsSyntheticConvID(in.ConversationID) {
 		return nil, "", false
 	}
 	// Local edit advice can be queued even when workspace tracking is off.
 	contextParts := drainCursorAdvisories(in.ConversationID)
 	tracked := hasActiveConvOrWorkspace(in.ConversationID, in.WorkspacePaths) || strings.TrimSpace(os.Getenv("NECTERE_WORKSPACE_TRACK_SOLO")) == "1"
-	if tracked && needsPreInvocationHook(in.ConversationID, in.WorkspacePaths) {
-		preInv := callSidecarHook("/api/hooks/pre-invocation", in, 150*time.Millisecond)
+	needs := needsPreInvocationHook(in.ConversationID, in.WorkspacePaths)
+	if contextOnly {
+		needs = needsPreInvocationContextOnly(in.ConversationID, in.WorkspacePaths)
+	}
+	if tracked && needs {
+		callIn := in
+		callIn.ContextOnly = contextOnly
+		if contextOnly {
+			callIn.Error = ""
+			callIn.Result = ""
+			callIn.ToolCall = nil
+		}
+		preInv := callSidecarHook("/api/hooks/pre-invocation", callIn, 150*time.Millisecond)
 		if denyMsg, denied := extractCursorDeny(preInv); denied {
 			return nil, denyMsg, true
 		}
@@ -284,7 +298,7 @@ func collectCursorPreInvocationContext(in hookInput) ([]string, string, bool) {
 }
 
 func handleCursorBeforeSubmitPrompt(in hookInput) (map[string]any, int) {
-	contextParts, denyMsg, denied := collectCursorPreInvocationContext(in)
+	contextParts, denyMsg, denied := collectCursorPreInvocationContext(in, false)
 	if denied {
 		return map[string]any{
 			"continue":     false,
@@ -330,7 +344,7 @@ func handleCursorPreToolUse(cin cursorHookInput, in hookInput) (map[string]any, 
 		}
 	}
 
-	contextParts, denyMsg, denied := collectCursorPreInvocationContext(in)
+	contextParts, denyMsg, denied := collectCursorPreInvocationContext(in, true)
 	if denied {
 		return cursorDenyOutput(denyMsg), 2
 	}
@@ -401,17 +415,31 @@ func handleCursorRecordFileEdit(cin cursorHookInput, in hookInput) {
 	}
 }
 
-func handleCursorPostToolUseFailure(in hookInput) map[string]any {
+func handleCursorPostToolUseFailure(cin cursorHookInput, in hookInput) map[string]any {
 	if in.ConversationID == "" || activeconv.IsSyntheticConvID(in.ConversationID) ||
 		(!hasActiveConvOrWorkspace(in.ConversationID, in.WorkspacePaths) && strings.TrimSpace(os.Getenv("NECTERE_WORKSPACE_TRACK_SOLO")) != "1") {
 		return map[string]any{}
 	}
+	emitTurnLoopHookEvent(
+		in,
+		hookFormatCursor,
+		"post_tool_use_failure",
+		firstNonEmptyStr(cin.ToolUseID, cin.GenerationID, in.EventSeq),
+		firstNonEmptyStr(cin.GenerationID, in.LogicalTurnID),
+		true,
+		classifyHookErrorClass(firstNonEmptyStr(cin.Error, cin.ErrorMessage), cin.FailureType),
+	)
 	var contextParts []string
 	if queued := drainCursorAdvisories(in.ConversationID); len(queued) > 0 {
 		contextParts = append(contextParts, queued...)
 	}
-	if needsPreInvocationHook(in.ConversationID, in.WorkspacePaths) {
-		preInv := callSidecarHook("/api/hooks/pre-invocation", in, 150*time.Millisecond)
+	if needsPreInvocationContextOnly(in.ConversationID, in.WorkspacePaths) {
+		ctxIn := in
+		ctxIn.ContextOnly = true
+		ctxIn.Error = ""
+		ctxIn.Result = ""
+		ctxIn.ToolCall = nil
+		preInv := callSidecarHook("/api/hooks/pre-invocation", ctxIn, 150*time.Millisecond)
 		if ac := extractHookAdditionalContext(preInv); strings.TrimSpace(ac) != "" {
 			contextParts = append(contextParts, ac)
 		}

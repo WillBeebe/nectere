@@ -1,0 +1,108 @@
+{
+  "schema_version": "nectere/turnloop-contract/v1",
+  "pool_envelope": {
+    "pool_id": "pool-elastic-64",
+    "pool_incarnation": "inc-64-01",
+    "operator_caps": {
+      "cpu_milli": 64000,
+      "memory_mib": 131072
+    },
+    "parent_limits": {
+      "cpu_milli": 64000,
+      "memory_mib": 131072
+    },
+    "effective": {
+      "cpu_milli": 64000,
+      "memory_mib": 131072
+    }
+  },
+  "slot_profile": {
+    "profile_id": "profile-std-1c2g",
+    "profile_revision": 1,
+    "work_class": "test",
+    "vector": {
+      "cpu_milli": 1000,
+      "memory_mib": 2048
+    },
+    "max_runtime_ns": 300000000000,
+    "zero_priced": true
+  },
+  "steps": [
+    {
+      "step_name": "fill_pool_64",
+      "demand": {
+        "pool_id": "pool-elastic-64",
+        "swarm_id": "swarm-a",
+        "root_swarm_id": "swarm-a",
+        "demand_rev": 1,
+        "desired_slots": 64,
+        "profile_counts": {
+          "profile-std-1c2g": 64
+        },
+        "priority_band": "normal",
+        "updated_at": "2026-12-20T12:00:00Z"
+      },
+      "expected_demand_status": "applied",
+      "expected_live_active": 64,
+      "expected_draining": 0,
+      "expected_available_pool": 0,
+      "expected_swarm_b_claimed": 0
+    },
+    {
+      "step_name": "contract_target_to_10",
+      "demand": {
+        "pool_id": "pool-elastic-64",
+        "swarm_id": "swarm-a",
+        "root_swarm_id": "swarm-a",
+        "demand_rev": 2,
+        "desired_slots": 10,
+        "profile_counts": {
+          "profile-std-1c2g": 10
+        },
+        "priority_band": "normal",
+        "updated_at": "2026-12-20T12:00:10Z"
+      },
+      "expected_demand_status": "applied",
+      "expected_live_active": 10,
+      "expected_draining": 54,
+      "expected_available_pool": 0,
+      "expected_swarm_b_claimed": 0
+    },
+    {
+      "step_name": "drain_20_progressive_reuse",
+      "released_count": 20,
+      "expected_live_active": 10,
+      "expected_draining": 34,
+      "expected_available_pool": 20,
+      "expected_swarm_b_claimed": 20
+    },
+    {
+      "step_name": "replay_stale_target_64_rejected",
+      "demand": {
+        "pool_id": "pool-elastic-64",
+        "swarm_id": "swarm-a",
+        "root_swarm_id": "swarm-a",
+        "demand_rev": 1,
+        "desired_slots": 64,
+        "profile_counts": {
+          "profile-std-1c2g": 64
+        },
+        "priority_band": "normal",
+        "updated_at": "2026-12-20T12:00:25Z"
+      },
+      "expected_demand_status": "stale_rejected",
+      "expected_live_active": 10,
+      "expected_draining": 34,
+      "expected_available_pool": 0,
+      "expected_swarm_b_claimed": 20
+    },
+    {
+      "step_name": "drain_remaining_34",
+      "released_count": 34,
+      "expected_live_active": 10,
+      "expected_draining": 0,
+      "expected_available_pool": 34,
+      "expected_swarm_b_claimed": 54
+    }
+  ]
+}

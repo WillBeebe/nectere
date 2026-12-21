@@ -2,6 +2,7 @@ package swarm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -13,9 +14,13 @@ import (
 	"time"
 	"weak"
 
+	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/contextelastic"
+	"github.com/WillBeebe/nectere/internal/harness"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/internal/turnloop/cogito"
+	"github.com/WillBeebe/nectere/internal/turnloop/contract"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -992,4 +997,389 @@ func (ls *liveSwarm) checkPostWaitEventTargetingLocked(mem *MemberRecord) string
 		}
 	}
 	return ""
+}
+
+// ErrHookScopeInvalid reports that an interactive hook request attempted to
+// target a swarm or member outside the conversation's active enrollment.
+var ErrHookScopeInvalid = errors.New("swarm/turnloop: interactive hook scope does not match active conversation membership")
+
+const maxHookOpaqueTokenLen = 64
+
+func isValidHookOpaqueToken(s string) bool {
+	if s == "" {
+		return true
+	}
+	if len(s) > maxHookOpaqueTokenLen {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '_' || c == '-' || c == '.' || c == ':' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// NormalizeInteractiveHookHost validates an interactive hook host identifier.
+// Returns ("", true) for portable/unspecified hosts so Manager resolves the
+// member's actual runtime, rejects "exec" and unknown hosts.
+func NormalizeInteractiveHookHost(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "agent-plugins":
+		return "", true
+	case strings.ToLower(activeconv.AntigravityHostID), "antigravity", "agy":
+		return "antigravity", true
+	case "claude", "claude-code", "claude_code", "claude-cli":
+		return "claude", true
+	case "codex", "openai-codex":
+		return "codex", true
+	case "cursor", "cursor-cli", "cursor-agent":
+		return "cursor", true
+	case "opencode", "opencode-cli":
+		return "opencode", true
+	default:
+		return "", false
+	}
+}
+
+// NormalizeInteractiveHookEvent validates and canonicalizes an interactive hook
+// event name for Manager.ObserveInteractiveHookEvent.
+func NormalizeInteractiveHookEvent(raw string) (string, bool) {
+	norm := strings.ToLower(strings.TrimSpace(raw))
+	norm = strings.ReplaceAll(norm, "-", "_")
+	switch norm {
+	case "session_start", "sessionstart", "hook_session_start":
+		return "session_start", true
+	case "pre_invocation", "preinvocation", "hook_pre_invocation",
+		"user_prompt_submit", "userpromptsubmit", "hook_user_prompt_submit",
+		"before_submit_prompt", "beforesubmitprompt", "hook_before_submit_prompt",
+		"pre_model_request", "premodelrequest":
+		return "pre_invocation", true
+	case "post_tool_use", "posttooluse", "hook_post_tool_use":
+		return "post_tool_use", true
+	case "post_tool_use_failure", "posttoolusefailure", "hook_post_tool_use_failure":
+		return "post_tool_use_failure", true
+	case "stop", "hook_stop":
+		return "stop", true
+	case "session_error", "session.error", "hook_session_error":
+		return "session_error", true
+	case "message_aborted", "message.aborted", "hook_message_aborted", "hook_aborted", "hook_canceled":
+		return "message_aborted", true
+	default:
+		return "", false
+	}
+}
+
+func isHookPreOrStartupEvent(canon string) bool {
+	switch canon {
+	case "hook_session_start", "hook_pre_invocation", "hook_user_prompt_submit", "hook_before_submit_prompt":
+		return true
+	default:
+		return false
+	}
+}
+
+func isHookFailureEvent(canon string, isError bool) bool {
+	switch canon {
+	case "hook_post_tool_use_failure", "hook_session_error":
+		return true
+	case "hook_post_tool_use":
+		return isError
+	default:
+		return false
+	}
+}
+
+// shouldSuppressInteractiveHookForMember prevents interactive CLI/IDE hooks
+// from duplicating events already emitted by a live Go driver (SourceDriver)
+// or executable runner (SourceExec) for that (runtime, memberRole).
+func shouldSuppressInteractiveHookForMember(
+	ctrl *TurnLoopController,
+	rt contract.RuntimeKind,
+	role contract.MemberRole,
+	canonEvent string,
+	isError bool,
+) bool {
+	if rt == contract.RuntimeExec || role == contract.RoleExec {
+		return true
+	}
+	if ctrl == nil {
+		return false
+	}
+	var status contract.DriverCoverageStatus
+	var found bool
+	for _, st := range ctrl.DriverCoverage() {
+		if st.Runtime == rt && st.MemberRole == role {
+			status = st
+			found = true
+			break
+		}
+	}
+	if !found {
+		return false
+	}
+	mode := inferAdapterModeFromStatus(rt, role, cogito.ModeHookInteractive, status)
+	if mode != cogito.ModeDriver {
+		return false
+	}
+	// Fully driver-covered runtimes (claude/codex/cursor/opencode workers &
+	// verifiers) emit all turn boundaries directly from their Go driver streams.
+	if !status.CoverageGap {
+		return true
+	}
+	// Partially driver-covered runtimes (Antigravity spawned workers): driver
+	// covers SendUserCascadeMessage (pre_turn) and cancel, but lacks push
+	// post_turn and failure streams. Suppress only driver-covered boundaries.
+	if isHookPreOrStartupEvent(canonEvent) && status.SupportsPreTurn {
+		return true
+	}
+	if canonEvent == "hook_message_aborted" && status.SupportsCancel {
+		return true
+	}
+	if isHookFailureEvent(canonEvent, isError) && status.SupportsFailure {
+		return true
+	}
+	return false
+}
+
+// ObserveScopedInteractiveHookEvent validates request privacy and active
+// conversation membership scope, suppresses interactive hooks that would
+// duplicate an active Go driver stream for spawned workers/verifiers (or
+// worker-bearer bypasses), and forwards eligible targets through the shared
+// TurnLoopController ingestion path.
+//
+// Return semantics:
+//   - ErrTurnLoopDisabled when Manager is nil/closing or TurnLoop is disabled;
+//   - ErrTurnLoopInvalidConfig on malformed conversation_id, host, event, or
+//     non-opaque signal/error_class;
+//   - ErrHookScopeInvalid when explicit swarm_id/member_name does not match an
+//     active non-killed enrollment for conversation_id;
+//   - (nil, true, nil) when suppressed as driver-covered or worker-bearer;
+//   - (nil, false, nil) when conversation_id has no active enrollment and no
+//     explicit swarm_id/member_name was requested.
+func (m *Manager) ObserveScopedInteractiveHookEvent(ctx context.Context, req HookTurnEvent) ([]DriverTurnIngestionOutcome, bool, error) {
+	if m == nil || m.closing.Load() {
+		return nil, false, ErrTurnLoopDisabled
+	}
+	ctrl := m.TurnLoop()
+	if ctrl == nil || ctrl.closed.Load() {
+		return nil, false, ErrTurnLoopDisabled
+	}
+
+	convID := strings.TrimSpace(req.ConversationID)
+	if convID == "" || activeconv.IsSyntheticConvID(convID) || strings.ContainsAny(convID, "/\\\r\n\x00") {
+		return nil, false, fmt.Errorf("%w: invalid conversation_id", ErrTurnLoopInvalidConfig)
+	}
+	normHost, ok := NormalizeInteractiveHookHost(req.Host)
+	if !ok {
+		return nil, false, fmt.Errorf("%w: unsupported interactive hook host %q", ErrTurnLoopInvalidConfig, req.Host)
+	}
+	normEvent, ok := NormalizeInteractiveHookEvent(req.Event)
+	if !ok {
+		return nil, false, fmt.Errorf("%w: unsupported interactive hook event %q", ErrTurnLoopInvalidConfig, req.Event)
+	}
+	if !isValidHookOpaqueToken(strings.TrimSpace(req.ErrorClass)) {
+		return nil, false, fmt.Errorf("%w: error_class must be an opaque classification token", ErrTurnLoopInvalidConfig)
+	}
+	if !isValidHookOpaqueToken(strings.TrimSpace(req.Signal)) {
+		return nil, false, fmt.Errorf("%w: signal must be an opaque token", ErrTurnLoopInvalidConfig)
+	}
+	if len(req.EventSeq) > 128 || strings.ContainsAny(req.EventSeq, "\r\n\x00") {
+		return nil, false, fmt.Errorf("%w: invalid event_seq", ErrTurnLoopInvalidConfig)
+	}
+	if len(req.LogicalTurnID) > 128 || strings.ContainsAny(req.LogicalTurnID, "\r\n\x00") {
+		return nil, false, fmt.Errorf("%w: invalid logical_turn_id", ErrTurnLoopInvalidConfig)
+	}
+
+	reqSwarm := strings.TrimSpace(req.SwarmID)
+	reqMember := strings.TrimSpace(req.MemberName)
+	hasExplicitScope := reqSwarm != "" || reqMember != ""
+
+	mems := m.MembershipsForConversation(convID)
+	var activeTargets []turnResolveTarget
+	seen := make(map[string]bool, len(mems))
+	for _, cm := range mems {
+		if cm.SwarmID == "" || cm.MemberName == "" || seen[cm.SwarmID] {
+			continue
+		}
+		ls, err := m.getLiveShallow(cm.SwarmID)
+		if err != nil || ls == nil || !ls.active.Load() {
+			continue
+		}
+		ls.mu.RLock()
+		alive := ls.aggregate.Hydrated() && ls.aggregate.Status() == SwarmStatusActive
+		var isExec bool
+		if alive {
+			mem := ls.aggregate.Member(cm.MemberName)
+			alive = mem != nil && mem.State != MemberStateKilled
+			if alive {
+				isExec = mem.Transport == TransportExec || activeconv.IsExecConvID(mem.ConversationID)
+			}
+		}
+		ls.mu.RUnlock()
+		if !alive {
+			continue
+		}
+		if reqSwarm != "" && cm.SwarmID != reqSwarm {
+			continue
+		}
+		if reqMember != "" && cm.MemberName != reqMember {
+			continue
+		}
+		if isExec {
+			if hasExplicitScope {
+				return nil, false, fmt.Errorf("%w: exec member cannot ingest interactive hooks", ErrHookScopeInvalid)
+			}
+			continue
+		}
+		seen[cm.SwarmID] = true
+		activeTargets = append(activeTargets, turnResolveTarget{
+			swarmID:    cm.SwarmID,
+			memberName: cm.MemberName,
+			depth:      cm.Depth,
+		})
+	}
+	if len(activeTargets) == 0 {
+		if hasExplicitScope {
+			return nil, false, ErrHookScopeInvalid
+		}
+		return nil, false, nil
+	}
+
+	// Spawned workers running under bearer isolation / disabled hooks never
+	// duplicate driver turn streams via interactive hooks.
+	if req.WorkerBearer || req.DisableAllHooks {
+		return nil, true, nil
+	}
+
+	sort.Slice(activeTargets, func(i, j int) bool {
+		if activeTargets[i].depth != activeTargets[j].depth {
+			return activeTargets[i].depth < activeTargets[j].depth
+		}
+		return activeTargets[i].swarmID < activeTargets[j].swarmID
+	})
+
+	eventSeq := strings.TrimSpace(req.EventSeq)
+	if eventSeq == "" {
+		eventSeq = strings.TrimSpace(req.LogicalTurnID)
+	}
+	flags := harness.DriverTurnEvent{
+		IsError:            req.IsError || normEvent == "post_tool_use_failure" || normEvent == "session_error",
+		VerifiedCheckpoint: req.VerifiedCheckpoint,
+	}
+
+	type eligibleHookTarget struct {
+		tgt        turnResolveTarget
+		rt         contract.RuntimeKind
+		role       contract.MemberRole
+		canonEvent string
+	}
+	var eligible []eligibleHookTarget
+	suppressedCount := 0
+	hasUnsupportedAntigravityErr := false
+	for _, tgt := range activeTargets {
+		rt := ctrl.hostRT
+		if normHost != "" {
+			rt = mapHostKindToRuntime(normHost)
+		} else {
+			rt = m.memberRuntimeKind(tgt.swarmID, tgt.memberName, ctrl.hostRT)
+		}
+		role := m.memberContractRole(tgt.swarmID, tgt.memberName, contract.RoleCoordinator)
+		canonEvent := canonicalHookEventForRuntime(rt, normEvent)
+		if shouldSuppressInteractiveHookForMember(ctrl, rt, role, canonEvent, flags.IsError) {
+			suppressedCount++
+			continue
+		}
+		if rt == contract.RuntimeAntigravity && flags.IsError {
+			hasUnsupportedAntigravityErr = true
+		}
+		eligible = append(eligible, eligibleHookTarget{
+			tgt:        tgt,
+			rt:         rt,
+			role:       role,
+			canonEvent: canonEvent,
+		})
+	}
+	if len(eligible) == 0 {
+		return nil, suppressedCount > 0, nil
+	}
+
+	// When all active memberships are eligible and no subset filter was asked,
+	// delegate straight to WS-1's shared ObserveInteractiveHookEvent.
+	if !hasExplicitScope && suppressedCount == 0 && !hasUnsupportedAntigravityErr && len(eligible) == len(mems) {
+		cleanReq := HookTurnEvent{
+			Host:                 normHost,
+			ConversationID:       convID,
+			Event:                normEvent,
+			EventSeq:             eventSeq,
+			LogicalTurnID:        strings.TrimSpace(req.LogicalTurnID),
+			IsError:              flags.IsError,
+			VerifiedCheckpoint:   req.VerifiedCheckpoint,
+			PreInvocationSkipped: req.PreInvocationSkipped,
+			Signal:               strings.TrimSpace(req.Signal),
+			ErrorClass:           strings.TrimSpace(req.ErrorClass),
+			ObservedAtUTC:        req.ObservedAtUTC,
+		}
+		outcomes, err := m.ObserveInteractiveHookEvent(ctx, cleanReq)
+		return outcomes, false, err
+	}
+
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = m.turnLoopHookContext()
+		defer cancel()
+	}
+	outcomes := make([]DriverTurnIngestionOutcome, 0, len(eligible))
+	var firstErr error
+	for _, et := range eligible {
+		if et.rt == contract.RuntimeAntigravity && flags.IsError {
+			uErr := fmt.Errorf("%w: antigravity interactive hooks do not support mid-turn failure events", cogito.ErrUnsupportedRawEvent)
+			if firstErr == nil {
+				firstErr = uErr
+			}
+			outcomes = append(outcomes, DriverTurnIngestionOutcome{SwarmID: et.tgt.swarmID, MemberName: et.tgt.memberName, Err: uErr})
+			continue
+		}
+		meta := cogito.RawMetadata{
+			NativeEventID:   HookNativeEventID(et.rt, et.tgt.swarmID, et.tgt.memberName, convID, et.canonEvent, eventSeq),
+			LogicalTurnID:   strings.TrimSpace(req.LogicalTurnID),
+			ObservedAtUTC:   req.ObservedAtUTC,
+			BootElapsed:     ctrl.clk.BootElapsed(),
+			Signal:          strings.TrimSpace(req.Signal),
+			RawErrorMessage: strings.TrimSpace(req.ErrorClass),
+		}
+		raw, rErr := buildRuntimeRawEvent(et.rt, et.canonEvent, meta, flags, req.PreInvocationSkipped)
+		if rErr != nil {
+			if firstErr == nil {
+				firstErr = rErr
+			}
+			outcomes = append(outcomes, DriverTurnIngestionOutcome{SwarmID: et.tgt.swarmID, MemberName: et.tgt.memberName, Err: rErr})
+			continue
+		}
+		id := cogito.StreamIdentity{
+			Runtime:            et.rt,
+			Source:             contract.SourceHook,
+			Mode:               cogito.ModeHookInteractive,
+			SessionIncarnation: ctrl.incID,
+			SwarmID:            et.tgt.swarmID,
+			RootSwarmID:        ctrl.rootSwarmIDFor(et.tgt.swarmID),
+			MemberName:         et.tgt.memberName,
+			MemberRole:         et.role,
+		}
+		norm, cyc, oErr := ctrl.ObserveDriverEvent(ctx, id, raw)
+		if oErr != nil && firstErr == nil {
+			firstErr = oErr
+		}
+		outcomes = append(outcomes, DriverTurnIngestionOutcome{
+			SwarmID:    et.tgt.swarmID,
+			MemberName: et.tgt.memberName,
+			Normalized: norm,
+			Cycle:      cyc,
+			Err:        oErr,
+		})
+	}
+	return outcomes, false, firstErr
 }

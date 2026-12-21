@@ -19,8 +19,198 @@
   const wsListSigCache = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
   const selectorCacheResets = [];
   let overviewFlushNeeded = false;
+  const dcPanel = {
+    open: false,
+    swarmId: '',
+    lastSyncKey: '',
+    ctrl: null,
+    ctrlEl: null,
+    inflightAbort: null,
+    inflightPromise: null,
+    inflightSwarmId: '',
+    detailAbort: null,
+  };
+  function setElHidden(id, hidden) {
+    if (typeof hide === 'function') { hide(id, hidden); return; }
+    qs(id)?.classList?.toggle?.('hidden', Boolean(hidden));
+  }
+  function syncDecisionCardsToggleDom(visible, open) {
+    setElHidden('sw-decision-cards-toggle', !visible);
+    qs('sw-decision-cards-toggle')?.setAttribute?.('aria-expanded', String(Boolean(visible && open)));
+  }
+  function abortDecisionCardsInFlight() {
+    if (dcPanel.inflightAbort) {
+      try { dcPanel.inflightAbort.abort(); } catch (_) {}
+      dcPanel.inflightAbort = null;
+    }
+    if (dcPanel.detailAbort) {
+      try { dcPanel.detailAbort.abort(); } catch (_) {}
+      dcPanel.detailAbort = null;
+    }
+    dcPanel.inflightPromise = null;
+    dcPanel.inflightSwarmId = '';
+  }
+  function teardownDecisionCards(keepOpen = false) {
+    abortDecisionCardsInFlight();
+    if (!keepOpen) dcPanel.open = false;
+    dcPanel.swarmId = '';
+    dcPanel.lastSyncKey = '';
+    dcPanel.ctrl?.clear?.();
+    setElHidden('sw-decision-cards', true);
+    syncDecisionCardsToggleDom(false, false);
+  }
+  function unwrapDecisionCardsRes(res) {
+    return (res && res._notModified) ? (res.data ?? null) : res;
+  }
+  function fetchDecisionCardsOverview(swarmId, sinceSeq, signal) {
+    const sid = String(swarmId || '').trim();
+    if (!sid) return Promise.resolve(null);
+    if (typeof N.api?.getSwarmDecisionCards === 'function') {
+      return N.api.getSwarmDecisionCards(sid, { sinceSeq, limit: 50, signal });
+    }
+    const qsPart = sinceSeq > 0 ? `?since_seq=${encodeURIComponent(sinceSeq)}&limit=50` : '?limit=50';
+    return Promise.resolve(N.api?.fetch?.(`/api/swarms/${encodeURIComponent(sid)}/decision-cards${qsPart}`, { etag: true, signal })).then(unwrapDecisionCardsRes);
+  }
+  function fetchDecisionCardDetail(swarmId, decisionId) {
+    const sid = String(swarmId || '').trim();
+    const did = String(decisionId || '').trim();
+    if (!sid || !did) return Promise.resolve(null);
+    if (dcPanel.detailAbort) {
+      try { dcPanel.detailAbort.abort(); } catch (_) {}
+      dcPanel.detailAbort = null;
+    }
+    const ac = typeof root.AbortController === 'function' ? new root.AbortController() : null;
+    dcPanel.detailAbort = ac;
+    const req = typeof N.api?.getSwarmDecisionCardDetail === 'function'
+      ? N.api.getSwarmDecisionCardDetail(sid, did, { signal: ac?.signal })
+      : Promise.resolve(N.api?.fetch?.(`/api/swarms/${encodeURIComponent(sid)}/decision-cards/${encodeURIComponent(did)}`, { etag: true, signal: ac?.signal })).then(unwrapDecisionCardsRes);
+    return Promise.resolve(req).finally(() => {
+      if (dcPanel.detailAbort === ac) dcPanel.detailAbort = null;
+    });
+  }
+  function ensureDecisionCardsCtrl(el, swarmId) {
+    if (!el || typeof N.decisionCards?.attach !== 'function') return null;
+    if (!dcPanel.ctrl || dcPanel.ctrlEl !== el) {
+      dcPanel.ctrl = N.decisionCards.attach(el, {
+        swarmId,
+        fetchOverview: ({ swarmId: sid, sinceSeq }) => fetchDecisionCardsOverview(sid, sinceSeq, dcPanel.inflightAbort?.signal),
+        fetchDetail: (did, sid) => fetchDecisionCardDetail(sid, did),
+      });
+      dcPanel.ctrlEl = el;
+    }
+    return dcPanel.ctrl;
+  }
+  function decisionCardsSyncKey(sw) {
+    return `${sw?.swarm_id || ''}|${sw?.board_seq || 0}|${sw?.updated_at || ''}|${sw?.status || ''}`;
+  }
+  function refreshDecisionCards(opts = {}) {
+    if (!dcPanel.open) return Promise.resolve(null);
+    const sw = opts.swarm || view().activeSwarm;
+    if (!sw || isRemoteSwarm(sw) || !sw.swarm_id) {
+      teardownDecisionCards(false);
+      return Promise.resolve(null);
+    }
+    if (!opts.force && isOverviewOccluded()) return Promise.resolve(null);
+    const el = qs('sw-decision-cards');
+    const ctrl = ensureDecisionCardsCtrl(el, sw.swarm_id);
+    if (!ctrl) return Promise.resolve(null);
+    const sid = String(sw.swarm_id);
+    const syncKey = opts.syncKey || decisionCardsSyncKey(sw);
+    if (!opts.full && !opts.force && dcPanel.inflightPromise && dcPanel.inflightSwarmId === sid) {
+      return dcPanel.inflightPromise;
+    }
+    if (opts.full || (dcPanel.inflightAbort && dcPanel.inflightSwarmId !== sid)) {
+      abortDecisionCardsInFlight();
+    }
+    const ac = typeof root.AbortController === 'function' ? new root.AbortController() : null;
+    dcPanel.inflightAbort = ac;
+    dcPanel.inflightSwarmId = sid;
+    let p = null;
+    p = Promise.resolve(ctrl.refresh({ full: Boolean(opts.full) })).then((res) => {
+      if (dcPanel.inflightPromise === p) {
+        dcPanel.inflightAbort = null;
+        dcPanel.inflightPromise = null;
+        dcPanel.inflightSwarmId = '';
+        if (res?.committed && dcPanel.open && dcPanel.swarmId === sid) {
+          dcPanel.lastSyncKey = syncKey;
+        }
+      }
+      return res;
+    }).catch(() => {
+      if (dcPanel.inflightPromise === p) {
+        dcPanel.inflightAbort = null;
+        dcPanel.inflightPromise = null;
+        dcPanel.inflightSwarmId = '';
+      }
+      return null;
+    });
+    dcPanel.inflightPromise = p;
+    return p;
+  }
+  function syncDecisionCardsPanel(sw, scope, forceRefresh = false) {
+    const isLocal = Boolean(sw && scope === 'swarm' && !isRemoteSwarm(sw) && sw.swarm_id);
+    if (!isLocal) {
+      teardownDecisionCards(false);
+      return;
+    }
+    syncDecisionCardsToggleDom(true, dcPanel.open);
+    if (!dcPanel.open) {
+      setElHidden('sw-decision-cards', true);
+      if (dcPanel.swarmId && dcPanel.swarmId !== sw.swarm_id) {
+        abortDecisionCardsInFlight();
+        dcPanel.ctrl?.clear?.();
+        dcPanel.swarmId = '';
+        dcPanel.lastSyncKey = '';
+      }
+      return;
+    }
+    const el = qs('sw-decision-cards');
+    setElHidden('sw-decision-cards', false);
+    const ctrl = ensureDecisionCardsCtrl(el, sw.swarm_id);
+    if (!ctrl) return;
+    const syncKey = decisionCardsSyncKey(sw);
+    if (dcPanel.swarmId !== sw.swarm_id) {
+      abortDecisionCardsInFlight();
+      dcPanel.swarmId = sw.swarm_id;
+      dcPanel.lastSyncKey = '';
+      ctrl.setScope(sw.swarm_id);
+      void refreshDecisionCards({ swarm: sw, full: true, force: forceRefresh, syncKey });
+      return;
+    }
+    if (!forceRefresh && dcPanel.lastSyncKey === syncKey) return;
+    if (!forceRefresh && isOverviewOccluded()) return;
+    void refreshDecisionCards({ swarm: sw, full: false, force: forceRefresh, syncKey });
+  }
+  function openDecisionCards() {
+    ensureUiState();
+    const v = view();
+    const sw = v.activeSwarm;
+    const scope = v.graphScope === 'workspace' ? 'workspace' : 'swarm';
+    if (!sw || isRemoteSwarm(sw) || scope !== 'swarm') return false;
+    dcPanel.open = true;
+    syncDecisionCardsPanel(sw, scope, true);
+    return true;
+  }
+  function closeDecisionCards(opts = {}) {
+    abortDecisionCardsInFlight();
+    dcPanel.open = false;
+    dcPanel.swarmId = '';
+    dcPanel.lastSyncKey = '';
+    dcPanel.ctrl?.clear?.();
+    setElHidden('sw-decision-cards', true);
+    const v = view();
+    const sw = v.activeSwarm;
+    const isLocal = Boolean(sw && !isRemoteSwarm(sw) && (v.graphScope || 'swarm') === 'swarm');
+    syncDecisionCardsToggleDom(isLocal, false);
+    if (opts.restoreFocus) qs('sw-decision-cards-toggle')?.focus?.();
+    return true;
+  }
+  function toggleDecisionCards() {
+    return dcPanel.open ? closeDecisionCards({ restoreFocus: false }) : openDecisionCards();
+  }
   function clearEventSelectorCaches() {
     for (let i = 0; i < selectorCacheResets.length; i += 1) selectorCacheResets[i]();
+    teardownDecisionCards(false);
   }
   function memoizeSelectorOnRefs(fillDeps, compute) {
     let prevDeps = null;
@@ -384,7 +574,12 @@
           ].join('#'),
         };
       }), ({ key }) => {
-        if (key !== 'hidden' && !isOverviewOccluded()) {
+        if (key === 'hidden') {
+          if (!selectActiveSwarm(N.store.getState())) teardownDecisionCards(false);
+          else abortDecisionCardsInFlight();
+          return;
+        }
+        if (!isOverviewOccluded()) {
           overviewFlushNeeded = false;
           const sw = selectActiveSwarm(N.store.getState());
           renderSwarmOverview(Boolean(!sw || sw.status !== 'active'));
@@ -558,6 +753,7 @@
     N.outcome?.bindStart?.();
     const bindings = [
       ['sw-ov-goal', 'click', toggleGoal], ['sw-ov-goal-wide', 'click', toggleGoal],
+      ['sw-decision-cards-toggle', 'click', toggleDecisionCards],
       ['btn-follow-chat-inline', 'click', () => {
         if (hasStore()) {
           dispatch(N.actions.autoFollowConvSet(true));
@@ -702,8 +898,17 @@
         C.clearSwarmDetailsDrawer?.();
         return true;
       }
+      if (dcPanel.open) {
+        if (dcPanel.ctrl?.getState?.()?.selectedDecisionId) return false;
+        return closeDecisionCards({ restoreFocus: true });
+      }
       return closeWorkspacePeersDrawer();
     },
+    openDecisionCards,
+    closeDecisionCards,
+    toggleDecisionCards,
+    refreshDecisionCards,
+    isDecisionCardsOpen: () => dcPanel.open,
     updateTabTitle: updateSwarmTabTitle,
     onPrefsChanged: () => {
       ensureUiState();
@@ -749,6 +954,7 @@
     },
   };
 
+  C.syncDecisionCardsPanel = syncDecisionCardsPanel;
   C.bindSwarmStoreSubscriptions = bindSwarmStoreSubscriptions;
   C.isOverviewOccluded = isOverviewOccluded;
   C.clearEventSelectorCaches = clearEventSelectorCaches;

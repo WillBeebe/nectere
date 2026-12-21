@@ -1,0 +1,10 @@
+{
+  "package": "elastic",
+  "programs": [
+    {
+      "source": "policy.fari",
+      "func": "ElasticPolicy",
+      "output": "policy_gen.go"
+    }
+  ]
+}

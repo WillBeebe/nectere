@@ -15,8 +15,10 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/buildbroker"
+	"github.com/WillBeebe/nectere/internal/execauth"
 	"github.com/WillBeebe/nectere/internal/mcp"
 	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/internal/turnloop/contract"
 	"github.com/WillBeebe/nectere/internal/worktree"
 )
 
@@ -37,6 +39,15 @@ func (s *Server) handleVerifyRun(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(bytes.TrimSpace(raw)) == 0 {
 		writeErr(w, http.StatusBadRequest, "request body is required")
+		return
+	}
+	var rawFields map[string]any
+	if err := json.Unmarshal(raw, &rawFields); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+		return
+	}
+	if err := swarm.CheckForgedVerifyAuthorityArgs(rawFields); err != nil {
+		writeErr(w, statusForBuildBrokerErr(err), err.Error())
 		return
 	}
 	var req verifyRunReq
@@ -72,20 +83,83 @@ func (s *Server) handleVerifyRun(w http.ResponseWriter, r *http.Request) {
 		env = direct.Env
 	}
 
-	var attempt *swarm.SwarmSnapshot
-	var member string
-	if ec, ok := execContextFromRequest(r); ok && s.cfg.Swarms != nil && ec.Claims.ConversationID != "" {
-		s.cfg.Swarms.RecordMCPActivity(ec.Claims.ConversationID)
-		// Capture the authenticated lease before starting work. A newer
-		// generation has a different key, even when it uses the same name.
-		if req.TaskName != "" {
-			attempt, _ = s.cfg.Swarms.GetSwarm(ec.Claims.SwarmID)
-			member = ec.Claims.MemberName
+	explicitSwarmID, _ := rawFields["swarm_id"].(string)
+	if strings.TrimSpace(explicitSwarmID) == "" {
+		explicitSwarmID, _ = rawFields["SwarmID"].(string)
+	}
+	wsDir := firstNonEmpty(req.WorkspaceDir, direct.WorkspaceDir)
+
+	var (
+		attempt      *swarm.SwarmSnapshot
+		member       string
+		callerConvID string
+		execClaims   *execauth.Claims
+	)
+	hConv := strings.TrimSpace(r.Header.Get(HeaderConvID))
+	hConvSig := strings.TrimSpace(r.Header.Get(HeaderConvSig))
+	hasConvHeaders := hConv != "" || hConvSig != "" || len(r.Header.Values(HeaderConvID)) > 0 || len(r.Header.Values(HeaderConvSig)) > 0
+	hasMemberHeaders := len(r.Header.Values("X-Nectere-Swarm-ID")) > 0 ||
+		len(r.Header.Values("X-Nectere-Member")) > 0 ||
+		len(r.Header.Values("X-Nectere-Member-Sig")) > 0
+
+	if ec, ok := execContextFromRequest(r); ok {
+		if hasConvHeaders {
+			writeErr(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		claimsCopy := ec.Claims
+		execClaims = &claimsCopy
+		callerConvID = ec.Claims.ConversationID
+		if s.cfg.Swarms != nil && ec.Claims.ConversationID != "" {
+			s.cfg.Swarms.RecordMCPActivity(ec.Claims.ConversationID)
+			// Capture the authenticated lease before starting work. A newer
+			// generation has a different key, even when it uses the same name.
+			if req.TaskName != "" {
+				attempt, _ = s.cfg.Swarms.GetSwarm(ec.Claims.SwarmID)
+				member = ec.Claims.MemberName
+			}
+		}
+	} else if strings.TrimSpace(r.Header.Get(execauth.HeaderExecToken)) != "" {
+		writeErr(w, http.StatusUnauthorized, "unauthorized")
+		return
+	} else if hasConvHeaders {
+		if !s.isSidecarHeaderAuth(r) || hasMemberHeaders || hConv == "" || hConvSig == "" ||
+			len(r.Header.Values(HeaderConvID)) != 1 || len(r.Header.Values(HeaderConvSig)) != 1 ||
+			strings.ContainsAny(hConv, "\r\n\x00") || !s.verifyMCPConvHeaderSig(hConv, hConvSig) {
+			writeErr(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		callerConvID = hConv
+		if s.cfg.Swarms != nil {
+			s.cfg.Swarms.RecordMCPActivity(callerConvID)
 		}
 	}
 
+	var callerMeta map[string]string
+	if s.cfg.Swarms != nil {
+		authRes, authErr := s.cfg.Swarms.ResolveVerifyAuthority(swarm.VerifyAuthorityRequest{
+			CallerConvID:    callerConvID,
+			ExecClaims:      execClaims,
+			ExplicitSwarmID: explicitSwarmID,
+			TaskName:        req.TaskName,
+			WorkspaceDir:    wsDir,
+		})
+		if authErr != nil {
+			if authRes.HardDeny || s.cfg.Swarms.TurnLoop() != nil {
+				writeErr(w, statusForBuildBrokerErr(authErr), authErr.Error())
+				return
+			}
+			callerMeta = swarm.DeniedVerifyCallerMeta()
+		} else if authRes.Authorized {
+			callerMeta = authRes.CallerMeta
+		}
+	} else if execClaims != nil || strings.TrimSpace(explicitSwarmID) != "" || strings.TrimSpace(req.TaskName) != "" {
+		writeErr(w, http.StatusForbidden, contract.ErrAuthorityDenied.Error())
+		return
+	}
+
 	runReq := buildbroker.RunRequest{
-		WorkspaceDir:   firstNonEmpty(req.WorkspaceDir, direct.WorkspaceDir),
+		WorkspaceDir:   wsDir,
 		WorkspaceKey:   firstNonEmpty(req.WorkspaceKey, direct.WorkspaceKey),
 		BaseCommitSHA:  firstNonEmpty(req.BaseCommitSHA, direct.BaseCommitSHA),
 		TreeSHA256:     firstNonEmpty(req.TreeSHA256, direct.TreeSHA256),
@@ -94,6 +168,7 @@ func (s *Server) handleVerifyRun(w http.ResponseWriter, r *http.Request) {
 		Env:            env,
 		Timeout:        timeout,
 		BypassCache:    req.ForceRefresh || req.BypassCache || direct.BypassCache,
+		CallerMeta:     callerMeta,
 	}
 	res, err := broker.Run(r.Context(), runReq)
 	if err != nil {
@@ -110,12 +185,22 @@ func statusForBuildBrokerErr(err error) int {
 	switch {
 	case err == nil:
 		return http.StatusOK
-	case errors.Is(err, buildbroker.ErrBrokerClosed):
+	case errors.Is(err, buildbroker.ErrBrokerClosed),
+		errors.Is(err, buildbroker.ErrLegacyGatePaused),
+		errors.Is(err, contract.ErrPoolCordoned),
+		errors.Is(err, contract.ErrOwnerUnavailable):
 		return http.StatusServiceUnavailable
+	case errors.Is(err, contract.ErrStaleAuthority):
+		return http.StatusUnauthorized
+	case errors.Is(err, contract.ErrAuthorityDenied):
+		return http.StatusForbidden
 	case errors.Is(err, buildbroker.ErrInvalidCommand),
 		errors.Is(err, buildbroker.ErrForbiddenFlag),
 		errors.Is(err, buildbroker.ErrPathTraversal),
-		errors.Is(err, buildbroker.ErrForbiddenEnv):
+		errors.Is(err, buildbroker.ErrForbiddenEnv),
+		errors.Is(err, buildbroker.ErrUnsupportedManagedEnv),
+		errors.Is(err, contract.ErrInvalidProfile),
+		errors.Is(err, contract.ErrInvalidExecutionKey):
 		return http.StatusBadRequest
 	case errors.Is(err, context.DeadlineExceeded):
 		return http.StatusGatewayTimeout

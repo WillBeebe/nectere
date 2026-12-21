@@ -479,7 +479,12 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 	m.jevOnInitSwarm(snap)
 
 	if req.Planner != "" {
-		return m.commitInitialPlan(snap, plan, started, useDefault, draft)
+		planned, pErr := m.commitInitialPlan(snap, plan, started, useDefault, draft)
+		if pErr == nil {
+			m.onTurnLoopSwarmInit(planned)
+		}
+		return planned, pErr
 	}
+	m.onTurnLoopSwarmInit(snap)
 	return snap, nil
 }

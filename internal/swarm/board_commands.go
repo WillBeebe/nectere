@@ -1317,6 +1317,7 @@ func (m *Manager) MarkWaitWithOptions(swarmID, callerConvID, wakeMode string, op
 	}
 	m.scheduleActiveConvsSync()
 	m.RecordMCPActivity(callerConvID)
+	m.onTurnLoopMemberParked(parkedSwarmID, caller, cp, len(pending.ActiveTasks) > 0)
 	res := &WaitResult{
 		MemberRecord: cp,
 		Parked:       true,

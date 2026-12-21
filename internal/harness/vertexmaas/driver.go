@@ -149,6 +149,7 @@ type sessionState struct {
 	activeCancel context.CancelFunc
 	turnGen      uint64
 	turnDone     chan struct{}
+	turnTracker  *harness.TurnStreamTracker
 	ce           *sessionContextState
 }
 
@@ -274,25 +275,90 @@ func (d *Driver) Close() error {
 	}
 	if d.closed.CompareAndSwap(false, true) {
 		close(d.closedCh)
+		type cancelTarget struct {
+			convID     string
+			swarmID    string
+			memberName string
+			turnID     string
+			tracker    *harness.TurnStreamTracker
+			cancel     context.CancelFunc
+		}
 		d.mu.Lock()
-		cancels := make([]context.CancelFunc, 0, len(d.sessions))
+		targets := make([]cancelTarget, 0, len(d.sessions))
 		for _, st := range d.sessions {
+			wasRunning := st.running
 			st.running = false
 			st.status = "CASCADE_RUN_STATUS_IDLE"
-			if st.activeCancel != nil {
-				cancels = append(cancels, st.activeCancel)
-				st.activeCancel = nil
+			cancel := st.activeCancel
+			st.activeCancel = nil
+			if wasRunning || cancel != nil {
+				targets = append(targets, cancelTarget{
+					convID:     st.id,
+					swarmID:    st.swarmID,
+					memberName: st.memberName,
+					turnID:     st.activeTurnID,
+					tracker:    st.turnTracker,
+					cancel:     cancel,
+				})
 			}
 		}
 		d.notifyStateChangedLocked()
 		d.mu.Unlock()
 
-		for _, c := range cancels {
-			c()
+		for _, tgt := range targets {
+			if tgt.cancel != nil {
+				tgt.cancel()
+			}
+			if tgt.tracker != nil && tgt.tracker.MarkTerminal() {
+				d.emitTurnEvent(harness.DriverTurnEvent{
+					Host:           harness.HostVertexMaaS,
+					ConversationID: tgt.convID,
+					SwarmID:        tgt.swarmID,
+					MemberName:     tgt.memberName,
+					TurnID:         tgt.turnID,
+					Kind:           harness.TurnEventCanceled,
+				})
+			}
 		}
 		d.wg.Wait()
 	}
 	return nil
+}
+
+func (d *Driver) emitTurnEvent(ev harness.DriverTurnEvent) {
+	if d == nil || d.cfg.TurnObserver == nil {
+		return
+	}
+	if ev.Host == "" {
+		ev.Host = harness.HostVertexMaaS
+	}
+	harness.EmitTurnEvent(d.cfg.TurnObserver, ev)
+}
+
+func classifyVertexError(err error, defaultClass string) (kind, errClass, signal string) {
+	if err == nil {
+		return harness.TurnEventError, defaultClass, ""
+	}
+	low := strings.ToLower(strings.TrimSpace(err.Error()))
+	switch {
+	case strings.Contains(low, "429") || strings.Contains(low, "rate limit") || strings.Contains(low, "too many requests") || strings.Contains(low, "quota") || strings.Contains(low, "resource_exhausted"):
+		return harness.TurnEventRateLimit, "rate_limit", "quota_exhausted"
+	case strings.Contains(low, "out of memory") || strings.Contains(low, "oom"):
+		return harness.TurnEventError, "oom", "oom"
+	case strings.Contains(low, "permission denied") || strings.Contains(low, "unauthorized") || strings.Contains(low, "forbidden") || strings.Contains(low, "401") || strings.Contains(low, "403"):
+		return harness.TurnEventError, "permission_denied", "permission_denied"
+	case strings.Contains(low, "zdr"):
+		return harness.TurnEventError, "zdr_denied", "permission_denied"
+	case strings.Contains(low, "deadline exceeded") || strings.Contains(low, "timed out") || strings.Contains(low, "timeout"):
+		return harness.TurnEventError, "timeout", ""
+	case strings.Contains(low, "mcp"):
+		return harness.TurnEventError, "mcp_error", ""
+	default:
+		if defaultClass == "" {
+			defaultClass = "vertexmaas_error"
+		}
+		return harness.TurnEventError, defaultClass, ""
+	}
 }
 
 // SetOnRateLimit registers a callback invoked on HTTP 429 rate-limit responses.

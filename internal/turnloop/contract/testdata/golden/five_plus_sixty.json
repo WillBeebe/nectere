@@ -1,0 +1,4002 @@
+{
+  "schema_version": "nectere/turnloop-contract/v1",
+  "cases": [
+    {
+      "name": "5+60_full_expansion",
+      "section_ref": "Revision 5 §1.1 row 1",
+      "description": "5 active, 60 openings, 60 fitting tasks -\u003e target 65 in one decision, reuse idle first",
+      "event": {
+        "schema_version": "nectere/turnloop-contract/v1",
+        "event_id": "ev-5p60-1a",
+        "source": "driver",
+        "runtime": "antigravity",
+        "session_incarnation": "sess-01",
+        "swarm_id": "swarm-alpha",
+        "root_swarm_id": "swarm-alpha",
+        "member_name": "worker-01",
+        "member_role": "worker",
+        "logical_turn_id": "turn-147",
+        "phase": "post_turn",
+        "monotonic_seq": 1,
+        "task_name": "active_task_01",
+        "task_generation": 1,
+        "observed_at": "2026-12-20T12:00:00Z",
+        "boot_elapsed_ns": 30000000000,
+        "progress": {
+          "verified_checkpoints": 1,
+          "elapsed_ns": 2000000000
+        }
+      },
+      "snapshot": {
+        "schema_version": "nectere/turnloop-contract/v1",
+        "vocabulary_version": "nectere/turnloop-fari/v1",
+        "vocabulary_digest": "e54df92a325105f80219a68f06bae7e4a779c29d8ff59f93746071e83313020d",
+        "snapshot_id": "snap-5p60-1a",
+        "trigger_event_id": "ev-5p60-1a",
+        "trigger_phase": "post_turn",
+        "observed_at": "2026-12-20T12:00:00Z",
+        "boot_id": "boot-golden-01",
+        "boot_elapsed_ns": 30000000000,
+        "swarm_id": "swarm-alpha",
+        "root_swarm_id": "swarm-alpha",
+        "plan_head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "task_generations": {
+          "active_task_01": 1
+        },
+        "workforce_rev": 10,
+        "demand_rev": 1,
+        "policy_version": "deterministic-elastic/v1",
+        "pool_rev": 10,
+        "capability_rev": 1,
+        "quota_rev": 1,
+        "workforce": {
+          "desired": 5,
+          "admitted": 5,
+          "starting": 0,
+          "active": 5,
+          "parked": 4,
+          "draining": 0,
+          "additional_openings": 60,
+          "max_member_slots": 65
+        },
+        "frontier": {
+          "ready_tasks": [
+            {
+              "task_name": "ready_work_01",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_02",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_03",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_04",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_05",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_06",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_07",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_08",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_09",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_10",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_11",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_12",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_13",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_14",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_15",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_16",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_17",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_18",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_19",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_20",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_21",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_22",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_23",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_24",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_25",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_26",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_27",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_28",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_29",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_30",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_31",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_32",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_33",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_34",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_35",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_36",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_37",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_38",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_39",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_40",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_41",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_42",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_43",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_44",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_45",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_46",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_47",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_48",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_49",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_50",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_51",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_52",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_53",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_54",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_55",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_56",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_57",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_58",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_59",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_60",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            }
+          ],
+          "active_leases": [
+            {
+              "task_name": "active_task_01",
+              "generation": 1,
+              "member_name": "worker-01",
+              "member_role": "worker",
+              "elapsed_ns": 15000000000
+            },
+            {
+              "task_name": "active_task_02",
+              "generation": 1,
+              "member_name": "worker-02",
+              "member_role": "worker",
+              "elapsed_ns": 15000000000
+            },
+            {
+              "task_name": "active_task_03",
+              "generation": 1,
+              "member_name": "worker-03",
+              "member_role": "worker",
+              "elapsed_ns": 15000000000
+            },
+            {
+              "task_name": "active_task_04",
+              "generation": 1,
+              "member_name": "worker-04",
+              "member_role": "worker",
+              "elapsed_ns": 15000000000
+            },
+            {
+              "task_name": "active_task_05",
+              "generation": 1,
+              "member_name": "worker-05",
+              "member_role": "worker",
+              "elapsed_ns": 15000000000
+            }
+          ],
+          "pending_launches": 0
+        },
+        "pool": {
+          "pool_id": "pool-local-1",
+          "pool_incarnation": "inc-01",
+          "owner_epoch": 1,
+          "envelope": {
+            "cpu_milli": 80000,
+            "memory_mib": 163840
+          },
+          "used": {
+            "cpu_milli": 5000,
+            "memory_mib": 10240
+          },
+          "held_unsettled": {
+            "cpu_milli": 0,
+            "memory_mib": 0
+          },
+          "free": {
+            "cpu_milli": 75000,
+            "memory_mib": 153600
+          },
+          "pressure": {},
+          "contention": {
+            "waiting_swarm_count": 0,
+            "blocked_swarm_count": 0,
+            "oldest_eligible_wait_ns": 0
+          }
+        },
+        "quota": {
+          "quota_rev": 1,
+          "budget_remaining_pct": 90,
+          "quota_remaining_pct": 90
+        },
+        "trusted_source": true
+      },
+      "expected_decision": {
+        "schema_version": "nectere/turnloop-contract/v1",
+        "vocabulary_version": "nectere/turnloop-fari/v1",
+        "vocabulary_digest": "e54df92a325105f80219a68f06bae7e4a779c29d8ff59f93746071e83313020d",
+        "decision_id": "dec-5p60-1a",
+        "snapshot_id": "snap-5p60-1a",
+        "snapshot_digest": "0b75a199c6d9ba36332e364bf0a9c514677a181ef8570429435ce4b5ddafb7f4",
+        "trigger_event_id": "ev-5p60-1a",
+        "swarm_id": "swarm-alpha",
+        "policy_version": "deterministic-elastic/v1",
+        "dispositions": {
+          "workforce": {
+            "dimension": "workforce",
+            "status": "act",
+            "reason": "ok",
+            "summary": "expand to 65 in one batch: reuse 4 parked and spawn 56"
+          },
+          "graph": {
+            "dimension": "graph",
+            "status": "keep",
+            "reason": "no_change",
+            "summary": "graph unchanged"
+          },
+          "progress": {
+            "dimension": "progress",
+            "status": "keep",
+            "reason": "ok",
+            "summary": "verified progress active"
+          },
+          "resources": {
+            "dimension": "resources",
+            "status": "act",
+            "reason": "ok",
+            "summary": "all 60 profiles fit in local pool"
+          },
+          "models": {
+            "dimension": "models",
+            "status": "keep",
+            "reason": "no_change",
+            "summary": "model tiers fit"
+          },
+          "verification": {
+            "dimension": "verification",
+            "status": "keep",
+            "reason": "no_change",
+            "summary": "no pending reviews"
+          },
+          "cooperation": {
+            "dimension": "cooperation",
+            "status": "keep",
+            "reason": "no_change",
+            "summary": "no waiting sibling swarms"
+          },
+          "completion": {
+            "dimension": "completion",
+            "status": "keep",
+            "reason": "no_change",
+            "summary": "goal work in progress"
+          }
+        },
+        "target_active": 65,
+        "expected_workforce_rev": 10,
+        "expected_demand_rev": 1,
+        "expected_plan_head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "actions": [
+          {
+            "action_id": "act-1a-wake",
+            "kind": "wake_member",
+            "dimension": "workforce",
+            "subject": {
+              "group_id": "workers-main"
+            },
+            "authority_mode": "auto_apply",
+            "preconditions": {
+              "expected_demand_rev": 1,
+              "expected_workforce_rev": 10
+            },
+            "reason": "ok",
+            "params": {
+              "reuse_idle_count": 4
+            }
+          },
+          {
+            "action_id": "act-1a-expand",
+            "kind": "expand",
+            "dimension": "workforce",
+            "subject": {
+              "group_id": "workers-main"
+            },
+            "authority_mode": "auto_apply",
+            "preconditions": {
+              "expected_demand_rev": 1,
+              "expected_workforce_rev": 10,
+              "expected_pool_rev": 10
+            },
+            "depends_on_actions": [
+              "act-1a-wake"
+            ],
+            "reason": "ok",
+            "params": {
+              "target_slots": 65,
+              "delta_slots": 60,
+              "reuse_idle_count": 4,
+              "spawn_batch_count": 56,
+              "profile_id": "profile-std-1c2g"
+            }
+          }
+        ],
+        "evaluated_at": "2026-12-20T12:00:00.001Z",
+        "evaluation_latency_ns": 1000000
+      },
+      "max_total_new_starts": 60
+    },
+    {
+      "name": "5+60_mixed_work_and_reviews",
+      "section_ref": "Revision 5 §1.1 row 2",
+      "description": "24 work items (5 running) + 6 eligible reviews -\u003e 30 active, explain 35 unused slots",
+      "event": {
+        "schema_version": "nectere/turnloop-contract/v1",
+        "event_id": "ev-5p60-1b",
+        "source": "driver",
+        "runtime": "antigravity",
+        "session_incarnation": "sess-01",
+        "swarm_id": "swarm-alpha",
+        "root_swarm_id": "swarm-alpha",
+        "member_name": "worker-01",
+        "member_role": "worker",
+        "logical_turn_id": "turn-147",
+        "phase": "post_turn",
+        "monotonic_seq": 2,
+        "task_name": "active_task_01",
+        "task_generation": 1,
+        "observed_at": "2026-12-20T12:00:00Z",
+        "boot_elapsed_ns": 30000000000,
+        "progress": {
+          "verified_checkpoints": 1,
+          "elapsed_ns": 2000000000
+        }
+      },
+      "snapshot": {
+        "schema_version": "nectere/turnloop-contract/v1",
+        "vocabulary_version": "nectere/turnloop-fari/v1",
+        "vocabulary_digest": "e54df92a325105f80219a68f06bae7e4a779c29d8ff59f93746071e83313020d",
+        "snapshot_id": "snap-5p60-1b",
+        "trigger_event_id": "ev-5p60-1b",
+        "trigger_phase": "post_turn",
+        "observed_at": "2026-12-20T12:00:00Z",
+        "boot_id": "boot-golden-01",
+        "boot_elapsed_ns": 30000000000,
+        "swarm_id": "swarm-alpha",
+        "root_swarm_id": "swarm-alpha",
+        "plan_head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "task_generations": {
+          "active_task_01": 1
+        },
+        "workforce_rev": 10,
+        "demand_rev": 1,
+        "policy_version": "deterministic-elastic/v1",
+        "pool_rev": 10,
+        "capability_rev": 1,
+        "quota_rev": 1,
+        "workforce": {
+          "desired": 5,
+          "admitted": 5,
+          "starting": 0,
+          "active": 5,
+          "parked": 0,
+          "draining": 0,
+          "additional_openings": 60,
+          "max_member_slots": 65
+        },
+        "frontier": {
+          "ready_tasks": [
+            {
+              "task_name": "work_item_01",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "work_item_02",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "work_item_03",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "work_item_04",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "work_item_05",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "work_item_06",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "work_item_07",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "work_item_08",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "work_item_09",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "work_item_10",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "work_item_11",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "work_item_12",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "work_item_13",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "work_item_14",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "work_item_15",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "work_item_16",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "work_item_17",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "work_item_18",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "work_item_19",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            }
+          ],
+          "eligible_reviews": [
+            {
+              "review_id": "rev_01",
+              "task_name": "reported_task_01",
+              "generation": 1,
+              "author_member": "worker-01",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "required_witness": 2,
+              "active_witness": 0
+            },
+            {
+              "review_id": "rev_02",
+              "task_name": "reported_task_02",
+              "generation": 1,
+              "author_member": "worker-02",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "required_witness": 2,
+              "active_witness": 0
+            },
+            {
+              "review_id": "rev_03",
+              "task_name": "reported_task_03",
+              "generation": 1,
+              "author_member": "worker-03",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "required_witness": 2,
+              "active_witness": 0
+            },
+            {
+              "review_id": "rev_04",
+              "task_name": "reported_task_04",
+              "generation": 1,
+              "author_member": "worker-04",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "required_witness": 2,
+              "active_witness": 0
+            },
+            {
+              "review_id": "rev_05",
+              "task_name": "reported_task_05",
+              "generation": 1,
+              "author_member": "worker-05",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "required_witness": 2,
+              "active_witness": 0
+            },
+            {
+              "review_id": "rev_06",
+              "task_name": "reported_task_06",
+              "generation": 1,
+              "author_member": "worker-01",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "required_witness": 2,
+              "active_witness": 0
+            }
+          ],
+          "blocked_tasks": [
+            {
+              "task_name": "dep_1",
+              "blocker": "dependency",
+              "reason": "waiting_dependency"
+            },
+            {
+              "task_name": "dep_2",
+              "blocker": "dependency",
+              "reason": "waiting_dependency"
+            },
+            {
+              "task_name": "dep_3",
+              "blocker": "dependency",
+              "reason": "waiting_dependency"
+            },
+            {
+              "task_name": "conflict_1",
+              "blocker": "workspace_conflict",
+              "reason": "workspace_conflict"
+            },
+            {
+              "task_name": "conflict_2",
+              "blocker": "workspace_conflict",
+              "reason": "workspace_conflict"
+            }
+          ],
+          "active_leases": [
+            {
+              "task_name": "active_task_01",
+              "generation": 1,
+              "member_name": "worker-01",
+              "member_role": "worker",
+              "elapsed_ns": 15000000000
+            },
+            {
+              "task_name": "active_task_02",
+              "generation": 1,
+              "member_name": "worker-02",
+              "member_role": "worker",
+              "elapsed_ns": 15000000000
+            },
+            {
+              "task_name": "active_task_03",
+              "generation": 1,
+              "member_name": "worker-03",
+              "member_role": "worker",
+              "elapsed_ns": 15000000000
+            },
+            {
+              "task_name": "active_task_04",
+              "generation": 1,
+              "member_name": "worker-04",
+              "member_role": "worker",
+              "elapsed_ns": 15000000000
+            },
+            {
+              "task_name": "active_task_05",
+              "generation": 1,
+              "member_name": "worker-05",
+              "member_role": "worker",
+              "elapsed_ns": 15000000000
+            }
+          ],
+          "split_candidates": [
+            {
+              "candidate_id": "split-1",
+              "scope_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+              "estimated_children": 2
+            },
+            {
+              "candidate_id": "split-2",
+              "scope_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+              "estimated_children": 2
+            },
+            {
+              "candidate_id": "split-3",
+              "scope_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+              "estimated_children": 2
+            },
+            {
+              "candidate_id": "split-4",
+              "scope_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+              "estimated_children": 2
+            }
+          ],
+          "pending_launches": 0
+        },
+        "pool": {
+          "pool_id": "pool-local-1",
+          "pool_incarnation": "inc-01",
+          "owner_epoch": 1,
+          "envelope": {
+            "cpu_milli": 80000,
+            "memory_mib": 163840
+          },
+          "used": {
+            "cpu_milli": 5000,
+            "memory_mib": 10240
+          },
+          "held_unsettled": {
+            "cpu_milli": 0,
+            "memory_mib": 0
+          },
+          "free": {
+            "cpu_milli": 75000,
+            "memory_mib": 153600
+          },
+          "pressure": {},
+          "contention": {
+            "waiting_swarm_count": 0,
+            "blocked_swarm_count": 0,
+            "oldest_eligible_wait_ns": 0
+          }
+        },
+        "quota": {
+          "quota_rev": 1,
+          "budget_remaining_pct": 90,
+          "quota_remaining_pct": 90
+        },
+        "trusted_source": true
+      },
+      "expected_decision": {
+        "schema_version": "nectere/turnloop-contract/v1",
+        "vocabulary_version": "nectere/turnloop-fari/v1",
+        "vocabulary_digest": "e54df92a325105f80219a68f06bae7e4a779c29d8ff59f93746071e83313020d",
+        "decision_id": "dec-5p60-1b",
+        "snapshot_id": "snap-5p60-1b",
+        "snapshot_digest": "f52fa3256122d1f248445d1c1438a7c0b53573eb056fe5ecc8b9a029ed558146",
+        "trigger_event_id": "ev-5p60-1b",
+        "swarm_id": "swarm-alpha",
+        "policy_version": "deterministic-elastic/v1",
+        "dispositions": {
+          "workforce": {
+            "dimension": "workforce",
+            "status": "act",
+            "reason": "ok",
+            "summary": "activate 19 workers and 6 independent reviewers for 30 active"
+          },
+          "graph": {
+            "dimension": "graph",
+            "status": "keep",
+            "reason": "no_change",
+            "summary": "4 split candidates noted; children not counted before commit"
+          },
+          "progress": {
+            "dimension": "progress",
+            "status": "keep",
+            "reason": "ok",
+            "summary": "verified progress active"
+          },
+          "resources": {
+            "dimension": "resources",
+            "status": "keep",
+            "reason": "ok",
+            "summary": "capacity fits"
+          },
+          "models": {
+            "dimension": "models",
+            "status": "keep",
+            "reason": "no_change",
+            "summary": "model tiers fit"
+          },
+          "verification": {
+            "dimension": "verification",
+            "status": "act",
+            "reason": "ok",
+            "summary": "start 6 eligible independent reviews in parallel"
+          },
+          "cooperation": {
+            "dimension": "cooperation",
+            "status": "keep",
+            "reason": "no_change",
+            "summary": "no waiting sibling swarms"
+          },
+          "completion": {
+            "dimension": "completion",
+            "status": "keep",
+            "reason": "no_change",
+            "summary": "goal work in progress"
+          }
+        },
+        "target_active": 30,
+        "expected_workforce_rev": 10,
+        "expected_demand_rev": 1,
+        "expected_plan_head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "actions": [
+          {
+            "action_id": "act-1b-verify",
+            "kind": "start_verification",
+            "dimension": "verification",
+            "subject": {
+              "group_id": "reviewers-main"
+            },
+            "authority_mode": "auto_apply",
+            "preconditions": {
+              "expected_demand_rev": 1,
+              "expected_workforce_rev": 10
+            },
+            "reason": "ok",
+            "params": {
+              "spawn_batch_count": 6,
+              "review_task_names": [
+                "reported_task_01",
+                "reported_task_02",
+                "reported_task_03",
+                "reported_task_04",
+                "reported_task_05",
+                "reported_task_06"
+              ]
+            }
+          },
+          {
+            "action_id": "act-1b-expand",
+            "kind": "expand",
+            "dimension": "workforce",
+            "subject": {
+              "group_id": "workers-main"
+            },
+            "authority_mode": "auto_apply",
+            "preconditions": {
+              "expected_demand_rev": 1,
+              "expected_workforce_rev": 10
+            },
+            "reason": "ok",
+            "params": {
+              "target_slots": 30,
+              "delta_slots": 25,
+              "spawn_batch_count": 19,
+              "profile_id": "profile-std-1c2g"
+            }
+          }
+        ],
+        "unused_slots_explanation": "35 additional openings remain idle because only 19 independent tasks and 6 eligible reviews are ready; 3 tasks wait on input dependencies and 2 have workspace conflicts",
+        "evaluated_at": "2026-12-20T12:00:00.002Z",
+        "evaluation_latency_ns": 1000000
+      },
+      "expected_card": {
+        "decision_id": "dec-5p60-1b",
+        "turn_sequence": 147,
+        "phase": "post_turn",
+        "policy_version": "deterministic-elastic/v1",
+        "workforce": {
+          "desired": 5,
+          "admitted": 5,
+          "starting": 0,
+          "active": 5,
+          "parked": 0,
+          "draining": 0,
+          "additional_openings": 60,
+          "max_member_slots": 65
+        },
+        "ready_work_count": 24,
+        "eligible_review_count": 6,
+        "split_candidate_count": 4,
+        "target_active": 30,
+        "dispositions": {
+          "workforce": {
+            "dimension": "workforce",
+            "status": "act",
+            "reason": "ok",
+            "summary": "activate 19 workers and 6 independent reviewers for 30 active"
+          },
+          "graph": {
+            "dimension": "graph",
+            "status": "keep",
+            "reason": "no_change",
+            "summary": "4 split candidates noted; children not counted before commit"
+          },
+          "progress": {
+            "dimension": "progress",
+            "status": "keep",
+            "reason": "ok",
+            "summary": "verified progress active"
+          },
+          "resources": {
+            "dimension": "resources",
+            "status": "keep",
+            "reason": "ok",
+            "summary": "capacity fits"
+          },
+          "models": {
+            "dimension": "models",
+            "status": "keep",
+            "reason": "no_change",
+            "summary": "model tiers fit"
+          },
+          "verification": {
+            "dimension": "verification",
+            "status": "act",
+            "reason": "ok",
+            "summary": "start 6 eligible independent reviews in parallel"
+          },
+          "cooperation": {
+            "dimension": "cooperation",
+            "status": "keep",
+            "reason": "no_change",
+            "summary": "no waiting sibling swarms"
+          },
+          "completion": {
+            "dimension": "completion",
+            "status": "keep",
+            "reason": "no_change",
+            "summary": "goal work in progress"
+          }
+        },
+        "blocker_counts": {
+          "waiting_dependency": 3,
+          "workspace_conflict": 2
+        },
+        "action_summary": [
+          "expand: 19 work assignments + 6 independent reviews",
+          "graph: 4 split candidates; no children counted before approval"
+        ],
+        "outcome_summary": "pending dispatch receipts; not yet 30 active",
+        "unused_slots_explanation": "35 additional openings remain idle because only 19 independent tasks and 6 eligible reviews are ready; 3 tasks wait on input dependencies and 2 have workspace conflicts"
+      },
+      "max_total_new_starts": 25
+    },
+    {
+      "name": "5+60_serial_restraint",
+      "section_ref": "Revision 5 §1.1 row 3",
+      "description": "5 serial tasks, no useful split/review/experiment -\u003e stay at 5",
+      "event": {
+        "schema_version": "nectere/turnloop-contract/v1",
+        "event_id": "ev-5p60-1c",
+        "source": "driver",
+        "runtime": "antigravity",
+        "session_incarnation": "sess-01",
+        "swarm_id": "swarm-alpha",
+        "root_swarm_id": "swarm-alpha",
+        "member_name": "worker-01",
+        "member_role": "worker",
+        "logical_turn_id": "turn-147",
+        "phase": "post_turn",
+        "monotonic_seq": 3,
+        "task_name": "active_task_01",
+        "task_generation": 1,
+        "observed_at": "2026-12-20T12:00:00Z",
+        "boot_elapsed_ns": 30000000000,
+        "progress": {
+          "verified_checkpoints": 1,
+          "elapsed_ns": 2000000000
+        }
+      },
+      "snapshot": {
+        "schema_version": "nectere/turnloop-contract/v1",
+        "vocabulary_version": "nectere/turnloop-fari/v1",
+        "vocabulary_digest": "e54df92a325105f80219a68f06bae7e4a779c29d8ff59f93746071e83313020d",
+        "snapshot_id": "snap-5p60-1c",
+        "trigger_event_id": "ev-5p60-1c",
+        "trigger_phase": "post_turn",
+        "observed_at": "2026-12-20T12:00:00Z",
+        "boot_id": "boot-golden-01",
+        "boot_elapsed_ns": 30000000000,
+        "swarm_id": "swarm-alpha",
+        "root_swarm_id": "swarm-alpha",
+        "plan_head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "task_generations": {
+          "active_task_01": 1
+        },
+        "workforce_rev": 10,
+        "demand_rev": 1,
+        "policy_version": "deterministic-elastic/v1",
+        "pool_rev": 10,
+        "capability_rev": 1,
+        "quota_rev": 1,
+        "workforce": {
+          "desired": 5,
+          "admitted": 5,
+          "starting": 0,
+          "active": 5,
+          "parked": 0,
+          "draining": 0,
+          "additional_openings": 60,
+          "max_member_slots": 65
+        },
+        "frontier": {
+          "active_leases": [
+            {
+              "task_name": "active_task_01",
+              "generation": 1,
+              "member_name": "worker-01",
+              "member_role": "worker",
+              "elapsed_ns": 15000000000
+            },
+            {
+              "task_name": "active_task_02",
+              "generation": 1,
+              "member_name": "worker-02",
+              "member_role": "worker",
+              "elapsed_ns": 15000000000
+            },
+            {
+              "task_name": "active_task_03",
+              "generation": 1,
+              "member_name": "worker-03",
+              "member_role": "worker",
+              "elapsed_ns": 15000000000
+            },
+            {
+              "task_name": "active_task_04",
+              "generation": 1,
+              "member_name": "worker-04",
+              "member_role": "worker",
+              "elapsed_ns": 15000000000
+            },
+            {
+              "task_name": "active_task_05",
+              "generation": 1,
+              "member_name": "worker-05",
+              "member_role": "worker",
+              "elapsed_ns": 15000000000
+            }
+          ],
+          "pending_launches": 0,
+          "serial_frontier": true
+        },
+        "pool": {
+          "pool_id": "pool-local-1",
+          "pool_incarnation": "inc-01",
+          "owner_epoch": 1,
+          "envelope": {
+            "cpu_milli": 80000,
+            "memory_mib": 163840
+          },
+          "used": {
+            "cpu_milli": 5000,
+            "memory_mib": 10240
+          },
+          "held_unsettled": {
+            "cpu_milli": 0,
+            "memory_mib": 0
+          },
+          "free": {
+            "cpu_milli": 75000,
+            "memory_mib": 153600
+          },
+          "pressure": {},
+          "contention": {
+            "waiting_swarm_count": 0,
+            "blocked_swarm_count": 0,
+            "oldest_eligible_wait_ns": 0
+          }
+        },
+        "quota": {
+          "quota_rev": 1,
+          "budget_remaining_pct": 90,
+          "quota_remaining_pct": 90
+        },
+        "trusted_source": true
+      },
+      "expected_decision": {
+        "schema_version": "nectere/turnloop-contract/v1",
+        "vocabulary_version": "nectere/turnloop-fari/v1",
+        "vocabulary_digest": "e54df92a325105f80219a68f06bae7e4a779c29d8ff59f93746071e83313020d",
+        "decision_id": "dec-5p60-1c",
+        "snapshot_id": "snap-5p60-1c",
+        "snapshot_digest": "db6280a97ea8267f697d85753cd3ac37ea6369a203c21ed3148e429dc5b95e2c",
+        "trigger_event_id": "ev-5p60-1c",
+        "swarm_id": "swarm-alpha",
+        "policy_version": "deterministic-elastic/v1",
+        "dispositions": {
+          "workforce": {
+            "dimension": "workforce",
+            "status": "keep",
+            "reason": "serial_frontier",
+            "summary": "stay at 5; serial frontier cannot use a sixth worker"
+          },
+          "graph": {
+            "dimension": "graph",
+            "status": "keep",
+            "reason": "no_change",
+            "summary": "graph unchanged"
+          },
+          "progress": {
+            "dimension": "progress",
+            "status": "keep",
+            "reason": "ok",
+            "summary": "verified progress active"
+          },
+          "resources": {
+            "dimension": "resources",
+            "status": "keep",
+            "reason": "ok",
+            "summary": "capacity fits"
+          },
+          "models": {
+            "dimension": "models",
+            "status": "keep",
+            "reason": "no_change",
+            "summary": "model tiers fit"
+          },
+          "verification": {
+            "dimension": "verification",
+            "status": "keep",
+            "reason": "no_change",
+            "summary": "no pending reviews"
+          },
+          "cooperation": {
+            "dimension": "cooperation",
+            "status": "keep",
+            "reason": "no_change",
+            "summary": "no waiting sibling swarms"
+          },
+          "completion": {
+            "dimension": "completion",
+            "status": "keep",
+            "reason": "no_change",
+            "summary": "goal work in progress"
+          }
+        },
+        "target_active": 5,
+        "expected_workforce_rev": 10,
+        "expected_demand_rev": 1,
+        "expected_plan_head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "no_change_reason": "serial_frontier",
+        "no_change_explanation": "all 5 active tasks are serial with no safe split, independent review, or bounded experiment; adding a sixth member would not advance the goal",
+        "unused_slots_explanation": "60 member openings intentionally unused on serial frontier",
+        "evaluated_at": "2026-12-20T12:00:00.003Z",
+        "evaluation_latency_ns": 1000000
+      }
+    },
+    {
+      "name": "5+60_profile_bottleneck_12",
+      "section_ref": "Revision 5 §1.1 row 4",
+      "description": "60 openings but memory fits 12 profiles -\u003e launch 12, record limiting memory_mib, reconsider on release",
+      "event": {
+        "schema_version": "nectere/turnloop-contract/v1",
+        "event_id": "ev-5p60-1d",
+        "source": "driver",
+        "runtime": "antigravity",
+        "session_incarnation": "sess-01",
+        "swarm_id": "swarm-alpha",
+        "root_swarm_id": "swarm-alpha",
+        "member_name": "worker-01",
+        "member_role": "worker",
+        "logical_turn_id": "turn-147",
+        "phase": "post_turn",
+        "monotonic_seq": 4,
+        "task_name": "active_task_01",
+        "task_generation": 1,
+        "observed_at": "2026-12-20T12:00:00Z",
+        "boot_elapsed_ns": 30000000000,
+        "progress": {
+          "verified_checkpoints": 1,
+          "elapsed_ns": 2000000000
+        }
+      },
+      "snapshot": {
+        "schema_version": "nectere/turnloop-contract/v1",
+        "vocabulary_version": "nectere/turnloop-fari/v1",
+        "vocabulary_digest": "e54df92a325105f80219a68f06bae7e4a779c29d8ff59f93746071e83313020d",
+        "snapshot_id": "snap-5p60-1d",
+        "trigger_event_id": "ev-5p60-1d",
+        "trigger_phase": "post_turn",
+        "observed_at": "2026-12-20T12:00:00Z",
+        "boot_id": "boot-golden-01",
+        "boot_elapsed_ns": 30000000000,
+        "swarm_id": "swarm-alpha",
+        "root_swarm_id": "swarm-alpha",
+        "plan_head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "task_generations": {
+          "active_task_01": 1
+        },
+        "workforce_rev": 10,
+        "demand_rev": 1,
+        "policy_version": "deterministic-elastic/v1",
+        "pool_rev": 10,
+        "capability_rev": 1,
+        "quota_rev": 1,
+        "workforce": {
+          "desired": 5,
+          "admitted": 5,
+          "starting": 0,
+          "active": 5,
+          "parked": 0,
+          "draining": 0,
+          "additional_openings": 60,
+          "max_member_slots": 65
+        },
+        "frontier": {
+          "ready_tasks": [
+            {
+              "task_name": "ready_work_01",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_02",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_03",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_04",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_05",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_06",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_07",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_08",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_09",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_10",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_11",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_12",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_13",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_14",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_15",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_16",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_17",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_18",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_19",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_20",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_21",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_22",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_23",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_24",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_25",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_26",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_27",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_28",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_29",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_30",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_31",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_32",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_33",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_34",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_35",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_36",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_37",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_38",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_39",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_40",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_41",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_42",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_43",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_44",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_45",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_46",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_47",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_48",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_49",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_50",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_51",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_52",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_53",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_54",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_55",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_56",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_57",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_58",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_59",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_60",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            }
+          ],
+          "active_leases": [
+            {
+              "task_name": "active_task_01",
+              "generation": 1,
+              "member_name": "worker-01",
+              "member_role": "worker",
+              "elapsed_ns": 15000000000
+            },
+            {
+              "task_name": "active_task_02",
+              "generation": 1,
+              "member_name": "worker-02",
+              "member_role": "worker",
+              "elapsed_ns": 15000000000
+            },
+            {
+              "task_name": "active_task_03",
+              "generation": 1,
+              "member_name": "worker-03",
+              "member_role": "worker",
+              "elapsed_ns": 15000000000
+            },
+            {
+              "task_name": "active_task_04",
+              "generation": 1,
+              "member_name": "worker-04",
+              "member_role": "worker",
+              "elapsed_ns": 15000000000
+            },
+            {
+              "task_name": "active_task_05",
+              "generation": 1,
+              "member_name": "worker-05",
+              "member_role": "worker",
+              "elapsed_ns": 15000000000
+            }
+          ],
+          "pending_launches": 0
+        },
+        "pool": {
+          "pool_id": "pool-local-1",
+          "pool_incarnation": "inc-01",
+          "owner_epoch": 1,
+          "envelope": {
+            "cpu_milli": 64000,
+            "memory_mib": 34816
+          },
+          "used": {
+            "cpu_milli": 5000,
+            "memory_mib": 10240
+          },
+          "held_unsettled": {
+            "cpu_milli": 0,
+            "memory_mib": 0
+          },
+          "free": {
+            "cpu_milli": 59000,
+            "memory_mib": 24576
+          },
+          "pressure": {},
+          "contention": {
+            "waiting_swarm_count": 0,
+            "blocked_swarm_count": 0,
+            "oldest_eligible_wait_ns": 0
+          }
+        },
+        "quota": {
+          "quota_rev": 1,
+          "budget_remaining_pct": 90,
+          "quota_remaining_pct": 90
+        },
+        "trusted_source": true
+      },
+      "expected_decision": {
+        "schema_version": "nectere/turnloop-contract/v1",
+        "vocabulary_version": "nectere/turnloop-fari/v1",
+        "vocabulary_digest": "e54df92a325105f80219a68f06bae7e4a779c29d8ff59f93746071e83313020d",
+        "decision_id": "dec-5p60-1d",
+        "snapshot_id": "snap-5p60-1d",
+        "snapshot_digest": "74bf2143942009bff4221af2d9105fdf5d1e5b88663542aa901f00effad234af",
+        "trigger_event_id": "ev-5p60-1d",
+        "swarm_id": "swarm-alpha",
+        "policy_version": "deterministic-elastic/v1",
+        "dispositions": {
+          "workforce": {
+            "dimension": "workforce",
+            "status": "act",
+            "reason": "waiting_memory",
+            "limiting_dimension": "memory_mib",
+            "summary": "launch 12 fitting jobs instead of 60 blocked workers"
+          },
+          "graph": {
+            "dimension": "graph",
+            "status": "keep",
+            "reason": "no_change",
+            "summary": "graph unchanged"
+          },
+          "progress": {
+            "dimension": "progress",
+            "status": "keep",
+            "reason": "ok",
+            "summary": "verified progress active"
+          },
+          "resources": {
+            "dimension": "resources",
+            "status": "blocked",
+            "reason": "waiting_memory",
+            "limiting_dimension": "memory_mib",
+            "summary": "24576 MiB free fits 12 profiles; 48 deferred until release"
+          },
+          "models": {
+            "dimension": "models",
+            "status": "keep",
+            "reason": "no_change",
+            "summary": "model tiers fit"
+          },
+          "verification": {
+            "dimension": "verification",
+            "status": "keep",
+            "reason": "no_change",
+            "summary": "no pending reviews"
+          },
+          "cooperation": {
+            "dimension": "cooperation",
+            "status": "keep",
+            "reason": "no_change",
+            "summary": "no waiting sibling swarms"
+          },
+          "completion": {
+            "dimension": "completion",
+            "status": "keep",
+            "reason": "no_change",
+            "summary": "goal work in progress"
+          }
+        },
+        "target_active": 17,
+        "expected_workforce_rev": 10,
+        "expected_demand_rev": 1,
+        "expected_plan_head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "actions": [
+          {
+            "action_id": "act-1d-expand-12",
+            "kind": "expand",
+            "dimension": "workforce",
+            "subject": {
+              "group_id": "workers-main"
+            },
+            "authority_mode": "auto_apply",
+            "preconditions": {
+              "expected_demand_rev": 1,
+              "expected_workforce_rev": 10,
+              "expected_pool_rev": 10
+            },
+            "reason": "waiting_memory",
+            "params": {
+              "target_slots": 17,
+              "delta_slots": 12,
+              "spawn_batch_count": 12,
+              "profile_id": "profile-std-1c2g"
+            }
+          }
+        ],
+        "unused_slots_explanation": "48 of 60 member openings held back because memory_mib fits only 12 new 2048 MiB profiles; reconsider on capacity release without waiting for a turn",
+        "evaluated_at": "2026-12-20T12:00:00.004Z",
+        "evaluation_latency_ns": 1000000
+      },
+      "max_total_new_starts": 12,
+      "requires_non_turn_reeval": true
+    },
+    {
+      "name": "5+60_concurrent_turns",
+      "section_ref": "Revision 5 §1.1 row 5",
+      "description": "60 ready tasks seen by two concurrent turns -\u003e apply once, rebase second, total \u003c= 60",
+      "event": {
+        "schema_version": "nectere/turnloop-contract/v1",
+        "event_id": "ev-5p60-1e-turn-a",
+        "source": "driver",
+        "runtime": "antigravity",
+        "session_incarnation": "sess-01",
+        "swarm_id": "swarm-alpha",
+        "root_swarm_id": "swarm-alpha",
+        "member_name": "worker-01",
+        "member_role": "worker",
+        "logical_turn_id": "turn-147",
+        "phase": "post_turn",
+        "monotonic_seq": 5,
+        "task_name": "active_task_01",
+        "task_generation": 1,
+        "observed_at": "2026-12-20T12:00:00Z",
+        "boot_elapsed_ns": 30000000000,
+        "progress": {
+          "verified_checkpoints": 1,
+          "elapsed_ns": 2000000000
+        }
+      },
+      "snapshot": {
+        "schema_version": "nectere/turnloop-contract/v1",
+        "vocabulary_version": "nectere/turnloop-fari/v1",
+        "vocabulary_digest": "e54df92a325105f80219a68f06bae7e4a779c29d8ff59f93746071e83313020d",
+        "snapshot_id": "snap-5p60-1e",
+        "trigger_event_id": "ev-5p60-1e-turn-a",
+        "trigger_phase": "post_turn",
+        "observed_at": "2026-12-20T12:00:00Z",
+        "boot_id": "boot-golden-01",
+        "boot_elapsed_ns": 30000000000,
+        "swarm_id": "swarm-alpha",
+        "root_swarm_id": "swarm-alpha",
+        "plan_head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "task_generations": {
+          "active_task_01": 1
+        },
+        "workforce_rev": 10,
+        "demand_rev": 1,
+        "policy_version": "deterministic-elastic/v1",
+        "pool_rev": 10,
+        "capability_rev": 1,
+        "quota_rev": 1,
+        "workforce": {
+          "desired": 5,
+          "admitted": 5,
+          "starting": 0,
+          "active": 5,
+          "parked": 4,
+          "draining": 0,
+          "additional_openings": 60,
+          "max_member_slots": 65
+        },
+        "frontier": {
+          "ready_tasks": [
+            {
+              "task_name": "ready_work_01",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_02",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_03",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_04",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_05",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_06",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_07",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_08",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_09",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_10",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_11",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_12",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_13",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_14",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_15",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_16",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_17",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_18",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_19",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_20",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_21",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_22",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_23",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_24",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_25",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_26",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_27",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_28",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_29",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_30",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_31",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_32",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_33",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_34",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_35",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_36",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_37",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_38",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_39",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_40",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_41",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_42",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_43",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_44",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_45",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_46",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_47",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_48",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_49",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_50",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_51",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_52",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_53",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_54",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_55",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_56",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_57",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_58",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_59",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            },
+            {
+              "task_name": "ready_work_60",
+              "generation": 1,
+              "required_role": "worker",
+              "profile_id": "profile-std-1c2g",
+              "vector": {
+                "cpu_milli": 1000,
+                "memory_mib": 2048
+              },
+              "cost_tier": "standard",
+              "dependency_unlocking": true,
+              "critical_path_weight": 10
+            }
+          ],
+          "active_leases": [
+            {
+              "task_name": "active_task_01",
+              "generation": 1,
+              "member_name": "worker-01",
+              "member_role": "worker",
+              "elapsed_ns": 15000000000
+            },
+            {
+              "task_name": "active_task_02",
+              "generation": 1,
+              "member_name": "worker-02",
+              "member_role": "worker",
+              "elapsed_ns": 15000000000
+            },
+            {
+              "task_name": "active_task_03",
+              "generation": 1,
+              "member_name": "worker-03",
+              "member_role": "worker",
+              "elapsed_ns": 15000000000
+            },
+            {
+              "task_name": "active_task_04",
+              "generation": 1,
+              "member_name": "worker-04",
+              "member_role": "worker",
+              "elapsed_ns": 15000000000
+            },
+            {
+              "task_name": "active_task_05",
+              "generation": 1,
+              "member_name": "worker-05",
+              "member_role": "worker",
+              "elapsed_ns": 15000000000
+            }
+          ],
+          "pending_launches": 0
+        },
+        "pool": {
+          "pool_id": "pool-local-1",
+          "pool_incarnation": "inc-01",
+          "owner_epoch": 1,
+          "envelope": {
+            "cpu_milli": 80000,
+            "memory_mib": 163840
+          },
+          "used": {
+            "cpu_milli": 5000,
+            "memory_mib": 10240
+          },
+          "held_unsettled": {
+            "cpu_milli": 0,
+            "memory_mib": 0
+          },
+          "free": {
+            "cpu_milli": 75000,
+            "memory_mib": 153600
+          },
+          "pressure": {},
+          "contention": {
+            "waiting_swarm_count": 0,
+            "blocked_swarm_count": 0,
+            "oldest_eligible_wait_ns": 0
+          }
+        },
+        "quota": {
+          "quota_rev": 1,
+          "budget_remaining_pct": 90,
+          "quota_remaining_pct": 90
+        },
+        "trusted_source": true
+      },
+      "expected_decision": {
+        "schema_version": "nectere/turnloop-contract/v1",
+        "vocabulary_version": "nectere/turnloop-fari/v1",
+        "vocabulary_digest": "e54df92a325105f80219a68f06bae7e4a779c29d8ff59f93746071e83313020d",
+        "decision_id": "dec-5p60-1e",
+        "snapshot_id": "snap-5p60-1e",
+        "snapshot_digest": "febdb50f176040d1ad5129f98f9cff28432e86f8ffb08daea52eebbfae5d7d20",
+        "trigger_event_id": "ev-5p60-1e-turn-a",
+        "swarm_id": "swarm-alpha",
+        "policy_version": "deterministic-elastic/v1",
+        "dispositions": {
+          "workforce": {
+            "dimension": "workforce",
+            "status": "act",
+            "reason": "ok",
+            "summary": "expand to 65 in one batch: reuse 4 parked and spawn 56"
+          },
+          "graph": {
+            "dimension": "graph",
+            "status": "keep",
+            "reason": "no_change",
+            "summary": "graph unchanged"
+          },
+          "progress": {
+            "dimension": "progress",
+            "status": "keep",
+            "reason": "ok",
+            "summary": "verified progress active"
+          },
+          "resources": {
+            "dimension": "resources",
+            "status": "act",
+            "reason": "ok",
+            "summary": "all 60 profiles fit in local pool"
+          },
+          "models": {
+            "dimension": "models",
+            "status": "keep",
+            "reason": "no_change",
+            "summary": "model tiers fit"
+          },
+          "verification": {
+            "dimension": "verification",
+            "status": "keep",
+            "reason": "no_change",
+            "summary": "no pending reviews"
+          },
+          "cooperation": {
+            "dimension": "cooperation",
+            "status": "keep",
+            "reason": "no_change",
+            "summary": "no waiting sibling swarms"
+          },
+          "completion": {
+            "dimension": "completion",
+            "status": "keep",
+            "reason": "no_change",
+            "summary": "goal work in progress"
+          }
+        },
+        "target_active": 65,
+        "expected_workforce_rev": 10,
+        "expected_demand_rev": 1,
+        "expected_plan_head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "actions": [
+          {
+            "action_id": "act-1a-wake",
+            "kind": "wake_member",
+            "dimension": "workforce",
+            "subject": {
+              "group_id": "workers-main"
+            },
+            "authority_mode": "auto_apply",
+            "preconditions": {
+              "expected_demand_rev": 1,
+              "expected_workforce_rev": 10
+            },
+            "reason": "ok",
+            "params": {
+              "reuse_idle_count": 4
+            }
+          },
+          {
+            "action_id": "act-1a-expand",
+            "kind": "expand",
+            "dimension": "workforce",
+            "subject": {
+              "group_id": "workers-main"
+            },
+            "authority_mode": "auto_apply",
+            "preconditions": {
+              "expected_demand_rev": 1,
+              "expected_workforce_rev": 10,
+              "expected_pool_rev": 10
+            },
+            "depends_on_actions": [
+              "act-1a-wake"
+            ],
+            "reason": "ok",
+            "params": {
+              "target_slots": 65,
+              "delta_slots": 60,
+              "reuse_idle_count": 4,
+              "spawn_batch_count": 56,
+              "profile_id": "profile-std-1c2g"
+            }
+          }
+        ],
+        "evaluated_at": "2026-12-20T12:00:00.001Z",
+        "evaluation_latency_ns": 1000000
+      },
+      "second_concurrent_event": {
+        "schema_version": "nectere/turnloop-contract/v1",
+        "event_id": "ev-5p60-1e-turn-b",
+        "source": "driver",
+        "runtime": "antigravity",
+        "session_incarnation": "sess-01",
+        "swarm_id": "swarm-alpha",
+        "root_swarm_id": "swarm-alpha",
+        "member_name": "worker-02",
+        "member_role": "worker",
+        "logical_turn_id": "turn-148",
+        "phase": "post_turn",
+        "monotonic_seq": 1,
+        "task_name": "active_task_02",
+        "task_generation": 1,
+        "observed_at": "2026-12-20T12:00:00Z",
+        "boot_elapsed_ns": 30000000000,
+        "progress": {
+          "verified_checkpoints": 1,
+          "elapsed_ns": 2000000000
+        }
+      },
+      "max_total_new_starts": 60
+    }
+  ]
+}

@@ -1,0 +1,47 @@
+{
+  "schema_version": "nectere/turnloop-contract/v1",
+  "cases": [
+    {
+      "name": "all_35_fit_for_10s",
+      "sample": {
+        "interval_start": "2026-12-20T12:00:00Z",
+        "interval_end": "2026-12-20T12:00:10Z",
+        "ready_total": 40,
+        "running_count": 5,
+        "pending_launch_count": 0,
+        "jointly_feasible_extra": 35,
+        "missed_task_seconds": 350
+      },
+      "expected_task_seconds": 350
+    },
+    {
+      "name": "only_12_fit_for_10s",
+      "sample": {
+        "interval_start": "2026-12-20T12:00:00Z",
+        "interval_end": "2026-12-20T12:00:10Z",
+        "ready_total": 40,
+        "running_count": 5,
+        "pending_launch_count": 0,
+        "jointly_feasible_extra": 12,
+        "missed_task_seconds": 120,
+        "blockers_by_reason": {
+          "waiting_memory": 23
+        }
+      },
+      "expected_task_seconds": 120
+    },
+    {
+      "name": "all_35_dispatched_pending_zero_missed",
+      "sample": {
+        "interval_start": "2026-12-20T12:00:00Z",
+        "interval_end": "2026-12-20T12:00:10Z",
+        "ready_total": 40,
+        "running_count": 5,
+        "pending_launch_count": 35,
+        "jointly_feasible_extra": 35,
+        "missed_task_seconds": 0
+      },
+      "expected_task_seconds": 0
+    }
+  ]
+}

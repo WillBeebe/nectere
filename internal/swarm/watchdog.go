@@ -245,6 +245,7 @@ func (b watchdogBridge) Apply(ctx context.Context, c swarmruntime.WatchCommand) 
 		m.recoverStalledActiveTask(activeTaskFromRuntime(c.ActiveTask))
 	case swarmruntime.ModelRateLimited:
 		m.recordModel429(c.ModelEnum, c.ModelLabel)
+		m.onTurnLoopRateLimit(c.ModelEnum, c.ModelLabel)
 	case swarmruntime.SupervisorStarted:
 		m.setSupervisorConv(c.SwarmID, c.Conversation)
 	case swarmruntime.CancelRemote:
@@ -257,6 +258,7 @@ func (b watchdogBridge) Apply(ctx context.Context, c swarmruntime.WatchCommand) 
 		m.triggerDeferredDispatches(ctx)
 		m.checkStrandedSwarms(ctx, c.Now)
 		m.reapWorkspaceBus(c.Now)
+		m.onTurnLoopWatchdogPeriodic(ctx)
 	case swarmruntime.TriggerWatchdogTaper:
 		if m != nil && (m.dynamicModel != nil || m.contextCompact != nil) {
 			wm := watchedMemberFromRuntime(c.Watched)

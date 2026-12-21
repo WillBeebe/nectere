@@ -1,0 +1,1663 @@
+package swarm
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/WillBeebe/nectere/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/internal/turnloop/revision"
+)
+
+// AuthorizeAction implements turnloopruntime.ActionAuthorizer, enforcing
+// live Manager safety invariants (active swarm, tree budget, strict model pin
+// protection, witness independence, active-lease rewrite, and path conflicts)
+// right before any outbox action executes.
+func (c *TurnLoopController) AuthorizeAction(
+	ctx context.Context,
+	swarmID string,
+	actorRole contract.MemberRole,
+	snap contract.DecisionSnapshot,
+	action contract.Action,
+	live contract.LiveRevisionState,
+) error {
+	if c == nil || c.mgr == nil {
+		return ErrTurnLoopDisabled
+	}
+	ls, err := c.mgr.getLive(swarmID)
+	if err != nil {
+		return fmt.Errorf("%w: %v", contract.ErrAuthorityDenied, err)
+	}
+	if err := c.mgr.lockHydrated(ls); err != nil {
+		return fmt.Errorf("%w: %v", contract.ErrAuthorityDenied, err)
+	}
+	defer ls.mu.Unlock()
+
+	if !ls.active.Load() || ls.aggregate.Status() != SwarmStatusActive {
+		return fmt.Errorf("%w: swarm %q is not active", contract.ErrAuthorityDenied, swarmID)
+	}
+
+	// Enforce live TreeBudget on billable expansion / escalation actions.
+	if ls.treeTracker != nil {
+		if exceeded, reason := ls.treeTracker.IsBudgetExceeded(swarmID, c.mgr.usageTracker); exceeded {
+			switch action.Kind {
+			case contract.ActionExpand, contract.ActionWakeMember, contract.ActionAssignMember,
+				contract.ActionStartVerification, contract.ActionEscalateModel, contract.ActionSplitTask:
+				return fmt.Errorf("%w: tree budget exceeded (%s)", contract.ErrAuthorityDenied, reason)
+			}
+		}
+	}
+
+	// Enforce hard model-pin protection on model taper / escalation actions.
+	if action.Kind == contract.ActionTaperModel || action.Kind == contract.ActionEscalateModel {
+		if target := strings.TrimSpace(action.Subject.MemberName); target != "" {
+			mem := ls.aggregate.Member(target)
+			if mem == nil || mem.State == MemberStateKilled {
+				return fmt.Errorf("%w: target member %q not active", contract.ErrAuthorityDenied, target)
+			}
+			if isMemberHardPinnedFromTaper(mem) {
+				return fmt.Errorf("%w: member @%s has an explicit hard model pin", contract.ErrAuthorityDenied, target)
+			}
+			if action.Kind == contract.ActionTaperModel && mem.Role == RoleVerifier {
+				return fmt.Errorf("%w: verifiers cannot be downward model-tapered", contract.ErrAuthorityDenied)
+			}
+		}
+	}
+
+	// Enforce witness independence on verification actions.
+	if action.Kind == contract.ActionStartVerification && action.Subject.MemberName != "" {
+		mem := ls.aggregate.Member(action.Subject.MemberName)
+		if mem != nil && (mem.Role == RolePlanner || IsAttenuatedSubRole(mem.Role)) {
+			return fmt.Errorf("%w: member @%s (role=%s) cannot witness", contract.ErrAuthorityDenied, mem.Name, mem.Role)
+		}
+		for _, tn := range action.Params.ReviewTaskNames {
+			if tk := ls.aggregate.Task(tn); tk != nil && tk.Assignee != "" && tk.Assignee == action.Subject.MemberName {
+				return fmt.Errorf("%w: task author @%s cannot witness %q", contract.ErrAuthorityDenied, tk.Assignee, tn)
+			}
+		}
+	}
+
+	// Enforce active-lease immutability on graph mutations.
+	if action.Kind == contract.ActionSplitTask && action.Params.Split != nil {
+		parent := ls.aggregate.Task(action.Params.Split.ParentTaskName)
+		if parent == nil {
+			return fmt.Errorf("%w: split parent %q not found", contract.ErrInvalidDecision, action.Params.Split.ParentTaskName)
+		}
+		if parent.Status == TaskStatusActive || parent.Lease != nil || live.ActiveLeases[parent.Name] {
+			return fmt.Errorf("%w: cannot split active task %q", contract.ErrActiveLeaseRewrite, parent.Name)
+		}
+	}
+
+	if c.cfg.Authorizer != nil {
+		return c.cfg.Authorizer.AuthorizeAction(ctx, swarmID, actorRole, snap, action, live)
+	}
+	return nil
+}
+
+// LookupActionResult implements turnloopruntime.Actuator. It reconciles
+// ambiguous/in-flight actions after a crash or lost reply by checking the
+// Manager's durable SQLite WAL action ledger FIRST and, if the row is still
+// in_flight, inspecting real liveSwarm state against the deterministic planned
+// entity IDs before deciding whether the mutation became visible.
+func (c *TurnLoopController) LookupActionResult(
+	ctx context.Context,
+	swarmID, decisionID, actionID string,
+) (contract.ActionResult, bool, error) {
+	if c == nil || c.mgr == nil || c.ledger == nil {
+		return contract.ActionResult{}, false, ErrTurnLoopDisabled
+	}
+	row, found, err := c.ledger.Get(ctx, swarmID, decisionID, actionID)
+	if err != nil {
+		return contract.ActionResult{}, false, err
+	}
+	if !found {
+		return contract.ActionResult{}, false, nil
+	}
+	if row.Status == ledgerStatusSettled && row.Result != nil {
+		return *row.Result, true, nil
+	}
+
+	// Row is in_flight: reconcile deterministically against live Manager state
+	// to establish which side of the visibility point the crash happened on.
+	reconciled, visible, rErr := c.reconcileInFlightAction(ctx, row)
+	if rErr != nil {
+		return contract.ActionResult{}, false, rErr
+	}
+	if !visible {
+		// Proven pre-visibility interruption: zero entities from plan exist on liveSwarm.
+		return contract.ActionResult{}, false, nil
+	}
+	if row.ActionKind == contract.ActionContract && row.Plan.ContractTargetSet &&
+		strings.HasPrefix(reconciled.ReceiptRef, "reconciled-contract-restored:") && c.cfg.PoolOwner != nil {
+		reconciled.ResultingDemandRev = c.recordDemandTarget(ctx, row.SwarmID, row.Plan.TargetSlots, true)
+	}
+	if sErr := c.ledger.SealResult(ctx, swarmID, decisionID, row.ActionKind, reconciled, c.clk.NowUTC()); sErr != nil {
+		return contract.ActionResult{}, false, sErr
+	}
+	return reconciled, true, nil
+}
+
+// ExecuteAction implements turnloopruntime.Actuator by driving real authorized
+// Manager mutations under recursion suppression and durable idempotency.
+func (c *TurnLoopController) ExecuteAction(
+	ctx context.Context,
+	swarmID, decisionID string,
+	action contract.Action,
+) (contract.ActionResult, error) {
+	if c == nil || c.mgr == nil || c.ledger == nil {
+		return contract.ActionResult{}, ErrTurnLoopDisabled
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	// Idempotent fast-path: replay settled results or reconcile prior in-flight rows.
+	if existing, found, err := c.LookupActionResult(ctx, swarmID, decisionID, action.ActionID); err != nil {
+		return contract.ActionResult{}, err
+	} else if found {
+		return existing, nil
+	}
+
+	// Proposal-only actions NEVER mutate live execution state directly (Revision 5 §1.4).
+	if action.AuthorityMode == contract.AuthorityProposalOnly ||
+		action.Kind == contract.ActionProposeSettlement ||
+		action.Kind == contract.ActionEmitProposal {
+		return c.executeProposalOnlyAction(ctx, swarmID, decisionID, action)
+	}
+
+	// Build deterministic plan BEFORE crossing the Manager visibility point.
+	plan, coordConv, prepErr := c.prepareActionPlan(swarmID, decisionID, action)
+	if prepErr != nil {
+		res := contract.ActionResult{
+			DecisionID: decisionID,
+			ActionID:   action.ActionID,
+			Status:     contract.ApplyRejected,
+			Reason:     reasonForManagerActionErr(prepErr),
+			RecordedAt: c.clk.NowUTC(),
+		}
+		_ = c.ledger.SealResult(ctx, swarmID, decisionID, action.Kind, res, c.clk.NowUTC())
+		return res, nil
+	}
+
+	nowUTC := c.clk.NowUTC()
+	if err := c.ledger.RecordInFlight(ctx, swarmID, decisionID, action, plan, nowUTC); err != nil {
+		return contract.ActionResult{}, err
+	}
+
+	faults := c.currentFaults()
+	if faults != nil && faults.BeforeActuatorCommit != nil {
+		if fErr := faults.BeforeActuatorCommit(ctx, swarmID, decisionID, action); fErr != nil {
+			// Advance the evaluation fence strictly on pre-visibility failure so a
+			// subsequent retry turn never coalesces onto the failed DecisionID.
+			c.bumpWorkforceRev(swarmID)
+			return contract.ActionResult{}, fmt.Errorf("%w: pre-visibility: %v", ErrTurnLoopFaultInjected, fErr)
+		}
+	}
+
+	// ---- CROSS MANAGER VISIBILITY POINT (under recursion suppression) ----
+	leave := c.enterActuation(swarmID)
+	res, execErr := c.applyActionOnManager(ctx, swarmID, coordConv, decisionID, action, plan)
+	leave()
+
+	if execErr != nil {
+		return contract.ActionResult{}, execErr
+	}
+	res.DecisionID = decisionID
+	res.ActionID = action.ActionID
+	if res.RecordedAt.IsZero() {
+		res.RecordedAt = c.clk.NowUTC()
+	}
+
+	if faults != nil && faults.AfterActuatorVisibleBeforeLedger != nil {
+		if fErr := faults.AfterActuatorVisibleBeforeLedger(ctx, swarmID, decisionID, action, res); fErr != nil {
+			return contract.ActionResult{}, fmt.Errorf("%w: post-visibility-pre-ledger: %v", ErrTurnLoopFaultInjected, fErr)
+		}
+	}
+
+	if err := c.ledger.SealResult(ctx, swarmID, decisionID, action.Kind, res, c.clk.NowUTC()); err != nil {
+		return contract.ActionResult{}, err
+	}
+
+	if faults != nil && faults.AfterLedgerBeforeReturn != nil {
+		if fErr := faults.AfterLedgerBeforeReturn(ctx, swarmID, decisionID, action, res); fErr != nil {
+			return contract.ActionResult{}, fmt.Errorf("%w: post-ledger-lost-reply: %v", ErrTurnLoopFaultInjected, fErr)
+		}
+	}
+
+	return res, nil
+}
+
+func (c *TurnLoopController) prepareActionPlan(swarmID, decisionID string, action contract.Action) (actionExecPlan, string, error) {
+	ls, err := c.mgr.getLive(swarmID)
+	if err != nil {
+		return actionExecPlan{}, "", err
+	}
+	if err := c.mgr.lockHydrated(ls); err != nil {
+		return actionExecPlan{}, "", err
+	}
+	defer ls.mu.Unlock()
+
+	if !ls.active.Load() || ls.aggregate.Status() != SwarmStatusActive {
+		return actionExecPlan{}, "", fmt.Errorf("%w: swarm %q inactive", ErrTurnLoopSwarmInactive, swarmID)
+	}
+	coord := ls.aggregate.Member(RoleCoordinator)
+	if coord == nil || coord.ConversationID == "" {
+		return actionExecPlan{}, "", fmt.Errorf("missing coordinator conversation for swarm %q", swarmID)
+	}
+
+	tag := shortSHA256Hex(decisionID, action.ActionID)[:8]
+	plan := actionExecPlan{
+		ProposalTag: "prop-" + tag,
+	}
+
+	switch action.Kind {
+	case contract.ActionExpand:
+		spawnCount := min(action.Params.SpawnBatchCount, c.cfg.MaxAutoSpawnPerBatch)
+		if spawnCount > 0 {
+			base := "tlw-" + tag
+			plan.SpawnBaseName = base
+			plan.SpawnRole = RoleWorker
+			if spawnCount == 1 {
+				plan.SpawnNames = []string{base}
+			} else {
+				plan.SpawnNames = make([]string, spawnCount)
+				for i := 0; i < spawnCount; i++ {
+					plan.SpawnNames[i] = fmt.Sprintf("%s-%d", base, i+1)
+				}
+			}
+		}
+		plan.ClaimTasks = slices.Clone(action.Params.AssignTaskNames)
+		plan.TargetSlots = action.Params.TargetSlots
+
+	case contract.ActionStartVerification:
+		// Verification only wakes each task's assigned RequiredWitnesses; it
+		// never spawns (see execStartVerification), so no spawn names are planned.
+		plan.ReviewTasks = slices.Clone(action.Params.ReviewTaskNames)
+
+	case contract.ActionWakeMember, contract.ActionAssignMember:
+		plan.ClaimTasks = slices.Clone(action.Params.AssignTaskNames)
+		plan.ReviewTasks = slices.Clone(action.Params.ReviewTaskNames)
+		if action.Subject.MemberName != "" {
+			plan.WakeMembers = []string{action.Subject.MemberName}
+		}
+
+	case contract.ActionSplitTask:
+		if action.Params.Split != nil {
+			plan.SplitParent = action.Params.Split.ParentTaskName
+			plan.SplitJoinTask = action.Params.Split.JoinTaskName
+			for _, ch := range action.Params.Split.Children {
+				plan.SplitChildren = append(plan.SplitChildren, ch.ChildTaskName)
+			}
+		}
+
+	case contract.ActionMergeTasks, contract.ActionConsolidate, contract.ActionReorderTasks:
+		if action.Params.Merge != nil {
+			plan.MergeSources = slices.Clone(action.Params.Merge.SourceTaskNames)
+			plan.MergeTarget = action.Params.Merge.MergedTaskName
+		}
+
+	case contract.ActionInvokeHelper:
+		helperName := strings.TrimSpace(action.Params.HelperName)
+		if mem := pickExecHelperLocked(ls, helperName); mem != nil {
+			plan.HelperMember = mem.Name
+		}
+
+	case contract.ActionTaperModel, contract.ActionEscalateModel:
+		target := normalizeMemberName(action.Subject.MemberName)
+		if target == "" {
+			target = pickUnpinnedWorkerLocked(ls)
+		}
+		plan.SwitchMember = target
+		plan.SwitchTarget = normalizeModelSwitchQuery(action.Kind, action.Params.TargetModel)
+
+	case contract.ActionRetireMember:
+		plan.RetireMember = action.Subject.MemberName
+
+	case contract.ActionContract:
+		target := max(0, action.Params.TargetSlots)
+		plan.TargetSlots = target
+		plan.ContractTargetSet = true
+		workingNames, idleNames := collectContractCandidatesLocked(ls)
+		if excessActive := max(0, len(workingNames)-target); excessActive > 0 {
+			plan.ContractDrainMembers = slices.Clone(workingNames[len(workingNames)-excessActive:])
+		}
+		if excessIdle := max(0, (len(workingNames)+len(idleNames))-target); excessIdle > 0 {
+			retireN := min(len(idleNames), excessIdle)
+			plan.ContractRetireMembers = slices.Clone(idleNames[:retireN])
+		}
+	}
+
+	return plan, coord.ConversationID, nil
+}
+
+func (c *TurnLoopController) applyActionOnManager(
+	ctx context.Context,
+	swarmID, coordConv, decisionID string,
+	action contract.Action,
+	plan actionExecPlan,
+) (contract.ActionResult, error) {
+	switch action.Kind {
+	case contract.ActionWakeMember, contract.ActionAssignMember:
+		return c.execWakeOrAssign(ctx, swarmID, coordConv, action)
+
+	case contract.ActionExpand:
+		return c.execExpand(ctx, swarmID, coordConv, decisionID, action, plan)
+
+	case contract.ActionStartVerification:
+		return c.execStartVerification(ctx, swarmID, coordConv, decisionID, action, plan)
+
+	case contract.ActionContract:
+		return c.execContract(ctx, swarmID, coordConv, action, plan)
+
+	case contract.ActionYield:
+		return c.execYield(swarmID, action, plan)
+
+	case contract.ActionRetireMember:
+		return c.execRetireMember(ctx, swarmID, coordConv, action)
+
+	case contract.ActionTaperModel, contract.ActionEscalateModel:
+		return c.execModelSwitch(ctx, swarmID, coordConv, action, plan)
+
+	case contract.ActionInvokeHelper:
+		return c.execInvokeHelper(swarmID, decisionID, action, plan)
+
+	case contract.ActionSplitTask:
+		return c.execSplitTask(ctx, swarmID, coordConv, decisionID, action)
+
+	case contract.ActionMergeTasks, contract.ActionConsolidate, contract.ActionReorderTasks:
+		return c.execSafeGraphConsolidation(ctx, swarmID, coordConv, action, plan)
+
+	default:
+		return contract.ActionResult{
+			Status:     contract.ApplyRejected,
+			Reason:     contract.ReasonAuthorityExceeded,
+			RecordedAt: c.clk.NowUTC(),
+		}, nil
+	}
+}
+
+func (c *TurnLoopController) execWakeOrAssign(
+	ctx context.Context,
+	swarmID, coordConv string,
+	action contract.Action,
+) (contract.ActionResult, error) {
+	if action.Subject.GroupID == "reviewers-main" || len(action.Params.ReviewTaskNames) > 0 {
+		woken, err := c.wakeIdleReviewersForTasks(swarmID, action.Params.ReviewTaskNames, max(1, action.Params.ReuseIdleCount))
+		if err != nil {
+			return contract.ActionResult{Status: contract.ApplyRejected, Reason: reasonForManagerActionErr(err), RecordedAt: c.clk.NowUTC()}, nil
+		}
+		wfRev := c.bumpWorkforceRev(swarmID)
+		return contract.ActionResult{
+			Status:                contract.ApplyApplied,
+			Reason:                contract.ReasonOK,
+			ReceiptRef:            fmt.Sprintf("wake-reviewers:%d", woken),
+			ResultingWorkforceRev: wfRev,
+			RecordedAt:            c.clk.NowUTC(),
+		}, nil
+	}
+
+	claimed, err := c.assignTasksToIdleWorkers(ctx, swarmID, coordConv, action.Params.AssignTaskNames, action.Params.ReuseIdleCount)
+	if err != nil {
+		return contract.ActionResult{Status: contract.ApplyRejected, Reason: reasonForManagerActionErr(err), RecordedAt: c.clk.NowUTC()}, nil
+	}
+	wfRev := c.bumpWorkforceRev(swarmID)
+	return contract.ActionResult{
+		Status:                contract.ApplyApplied,
+		Reason:                contract.ReasonOK,
+		ReceiptRef:            fmt.Sprintf("assign-idle:%d", claimed),
+		ResultingWorkforceRev: wfRev,
+		RecordedAt:            c.clk.NowUTC(),
+	}, nil
+}
+
+func (c *TurnLoopController) execExpand(
+	ctx context.Context,
+	swarmID, coordConv, decisionID string,
+	action contract.Action,
+	plan actionExecPlan,
+) (contract.ActionResult, error) {
+	// Step 1: Collect currently unclaimed ready tasks (excluding any already claimed
+	// by an earlier ActionWakeMember in the same batch or with path conflicts).
+	remainingTasks := c.filterAssignableReadyTasks(swarmID, action.Params.AssignTaskNames)
+
+	// Step 2: Reuse any remaining idle parked workers first (wake-before-spawn).
+	reused := 0
+	if len(remainingTasks) > 0 {
+		n, err := c.assignTasksToIdleWorkers(ctx, swarmID, coordConv, remainingTasks, len(remainingTasks))
+		if err == nil {
+			reused = n
+			remainingTasks = c.filterAssignableReadyTasks(swarmID, remainingTasks)
+		}
+	}
+
+	// Step 3: Batch-spawn missing workers in ONE authorized SpawnMemberBatch call.
+	spawnCap := min(action.Params.SpawnBatchCount, c.cfg.MaxAutoSpawnPerBatch)
+	if len(action.Params.AssignTaskNames) > 0 && spawnCap > len(remainingTasks) {
+		spawnCap = len(remainingTasks)
+	}
+	// Never exceed effective remaining member openings.
+	openings := c.availableOpeningsNow(swarmID)
+	if spawnCap > openings {
+		spawnCap = openings
+	}
+
+	spawnedCount := 0
+	if spawnCap > 0 {
+		spawnTasks := remainingTasks
+		if len(spawnTasks) > spawnCap {
+			spawnTasks = spawnTasks[:spawnCap]
+		}
+		baseName := plan.SpawnBaseName
+		if baseName == "" {
+			baseName = "tlw-" + shortSHA256Hex(decisionID, action.ActionID)[:8]
+		}
+		c.adjustStarting(swarmID, spawnCap)
+		spawned, spawnErr := c.mgr.SpawnMemberBatch(ctx, SpawnMemberBatchRequest{
+			SwarmID:      swarmID,
+			CallerConvID: coordConv,
+			Name:         baseName,
+			N:            spawnCap,
+			Tasks:        spawnTasks,
+			Role:         RoleWorker,
+			Brief:        fmt.Sprintf("Authorized elastic worker expansion (decision %s). Execute assigned task and submit verified report.", sanitizeTurnLoopToken(decisionID, 24)),
+		})
+		c.adjustStarting(swarmID, -spawnCap)
+		spawnedCount = len(spawned)
+		if spawnErr != nil && spawnedCount == 0 && reused == 0 {
+			return contract.ActionResult{
+				Status:     contract.ApplyRejected,
+				Reason:     reasonForManagerActionErr(spawnErr),
+				RecordedAt: c.clk.NowUTC(),
+			}, nil
+		}
+	}
+
+	// Update demand revision and notify external PoolOwner if bound.
+	demandRev := c.recordDemandTarget(ctx, swarmID, action.Params.TargetSlots, false)
+	wfRev := c.bumpWorkforceRev(swarmID)
+
+	return contract.ActionResult{
+		Status:                contract.ApplyApplied,
+		Reason:                contract.ReasonOK,
+		ReceiptRef:            fmt.Sprintf("expand:reused=%d,spawned=%d", reused, spawnedCount),
+		PendingLaunchCount:    spawnedCount,
+		ResultingWorkforceRev: wfRev,
+		ResultingDemandRev:    demandRev,
+		RecordedAt:            c.clk.NowUTC(),
+	}, nil
+}
+
+func (c *TurnLoopController) execStartVerification(
+	ctx context.Context,
+	swarmID, coordConv, decisionID string,
+	action contract.Action,
+	plan actionExecPlan,
+) (contract.ActionResult, error) {
+	reviewTasks := c.collectPendingReviewTasks(swarmID, action.Params.ReviewTaskNames)
+	if len(reviewTasks) == 0 {
+		return contract.ActionResult{
+			Status:     contract.ApplyApplied,
+			Reason:     contract.ReasonNoChange,
+			ReceiptRef: "verify:none-pending",
+			RecordedAt: c.clk.NowUTC(),
+		}, nil
+	}
+
+	// Wake each task's assigned witnesses. The planner's reviewer slot budget
+	// (spawn + reuse) caps the number of DISTINCT verifiers woken; 0 = no cap.
+	maxTotal := action.Params.SpawnBatchCount + action.Params.ReuseIdleCount
+	woken, err := c.wakeIdleReviewersForTasks(swarmID, reviewTasks, maxTotal)
+	if err != nil {
+		return contract.ActionResult{
+			Status:     contract.ApplyRejected,
+			Reason:     reasonForManagerActionErr(err),
+			RecordedAt: c.clk.NowUTC(),
+		}, nil
+	}
+
+	// Never spawn fresh verifiers here: a reported task's RequiredWitnesses are
+	// fixed at claim time and WitnessReview rejects everyone else, so a newly
+	// spawned verifier could not review it. Replacing a killed or stalled
+	// assigned witness is the healer's SwapStalledWitness responsibility.
+	if woken == 0 {
+		return contract.ActionResult{
+			Status:     contract.ApplyApplied,
+			Reason:     contract.ReasonNoChange,
+			ReceiptRef: "verify:woken=0,spawned=0",
+			RecordedAt: c.clk.NowUTC(),
+		}, nil
+	}
+
+	wfRev := c.bumpWorkforceRev(swarmID)
+	return contract.ActionResult{
+		Status:                contract.ApplyApplied,
+		Reason:                contract.ReasonOK,
+		ReceiptRef:            fmt.Sprintf("verify:woken=%d,spawned=0", woken),
+		ResultingWorkforceRev: wfRev,
+		RecordedAt:            c.clk.NowUTC(),
+	}, nil
+}
+
+func collectContractCandidatesLocked(ls *liveSwarm) (workingNames, idleNames []string) {
+	busy := collectBusyWorkersLocked(ls)
+	for name, mem := range ls.aggregate.Members() {
+		if mem == nil || mem.State == MemberStateKilled || mem.Role == RoleCoordinator {
+			continue
+		}
+		if mem.State == MemberStateWorking || busy[name] {
+			workingNames = append(workingNames, name)
+		} else if IsDispatchableWorkerRole(mem.Role) && mem.State == MemberStateWaiting && !mem.HasLeasedTask {
+			idleNames = append(idleNames, name)
+		}
+	}
+	slices.Sort(workingNames)
+	slices.Sort(idleNames)
+	return workingNames, idleNames
+}
+
+func pickExecHelperLocked(ls *liveSwarm, helperName string) *MemberRecord {
+	var names []string
+	for name, mem := range ls.aggregate.Members() {
+		if mem == nil || mem.State == MemberStateKilled || mem.Transport != TransportExec {
+			continue
+		}
+		if helperName == "" || mem.Agent == helperName || mem.Name == helperName {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	slices.Sort(names)
+	return cloneMember(ls.aggregate.Member(names[0]))
+}
+
+func (c *TurnLoopController) execContract(
+	ctx context.Context,
+	swarmID, coordConv string,
+	action contract.Action,
+	plan actionExecPlan,
+) (contract.ActionResult, error) {
+	target := max(0, action.Params.TargetSlots)
+	ls, err := c.mgr.getLive(swarmID)
+	if err != nil {
+		return contract.ActionResult{Status: contract.ApplyRejected, Reason: contract.ReasonUnknownResult, RecordedAt: c.clk.NowUTC()}, nil
+	}
+	if err := c.mgr.lockHydrated(ls); err != nil {
+		return contract.ActionResult{Status: contract.ApplyRejected, Reason: contract.ReasonUnknownResult, RecordedAt: c.clk.NowUTC()}, nil
+	}
+
+	workingNames, idleNames := collectContractCandidatesLocked(ls)
+	ls.mu.Unlock()
+
+	// Mark excess active members as draining WITHOUT forced preemption (Revision 5 §5:231).
+	drainList := plan.ContractDrainMembers
+	if !plan.ContractTargetSet {
+		excessActive := max(0, len(workingNames)-target)
+		if excessActive > 0 {
+			drainList = workingNames[len(workingNames)-excessActive:]
+		}
+	}
+	liveWorking := make(map[string]bool, len(workingNames))
+	for _, wn := range workingNames {
+		liveWorking[wn] = true
+	}
+	c.mu.Lock()
+	st := c.ensureSwarmStateLocked(swarmID)
+	t := target
+	st.desiredTarget = &t
+	st.drainingMembers = make(map[string]bool, len(drainList))
+	for _, wn := range drainList {
+		if liveWorking[wn] {
+			st.drainingMembers[wn] = true
+		}
+	}
+	drainingCount := len(st.drainingMembers)
+	st.lastContractTag = plan.ProposalTag
+	c.mu.Unlock()
+
+	// Safely retire strictly idle, unleased workers beyond target. When plan
+	// pinned deterministic candidates, retire ONLY still-live idle members from
+	// that list so mid-loop retry never retires extra workers.
+	retireCandidates := idleNames
+	retireLimit := max(0, (len(workingNames)+len(idleNames))-target)
+	if plan.ContractTargetSet {
+		liveIdle := make(map[string]bool, len(idleNames))
+		for _, in := range idleNames {
+			liveIdle[in] = true
+		}
+		retireCandidates = make([]string, 0, len(plan.ContractRetireMembers))
+		for _, rn := range plan.ContractRetireMembers {
+			if liveIdle[rn] {
+				retireCandidates = append(retireCandidates, rn)
+			}
+		}
+		retireLimit = len(retireCandidates)
+	}
+	retired := 0
+	for i := 0; i < len(retireCandidates) && retired < retireLimit; i++ {
+		if _, kErr := c.mgr.KillMember(ctx, swarmID, coordConv, retireCandidates[i], false); kErr == nil {
+			retired++
+		}
+	}
+
+	demandRev := c.recordDemandTarget(ctx, swarmID, target, true)
+	wfRev := c.bumpWorkforceRev(swarmID)
+	return contract.ActionResult{
+		Status:                contract.ApplyApplied,
+		Reason:                contract.ReasonOK,
+		ReceiptRef:            fmt.Sprintf("contract:target=%d,draining=%d,retired=%d", target, drainingCount, retired),
+		ResultingWorkforceRev: wfRev,
+		ResultingDemandRev:    demandRev,
+		RecordedAt:            c.clk.NowUTC(),
+	}, nil
+}
+
+func (c *TurnLoopController) execYield(swarmID string, _ contract.Action, plan actionExecPlan) (contract.ActionResult, error) {
+	c.mu.Lock()
+	st := c.ensureSwarmStateLocked(swarmID)
+	st.yielded = true
+	st.lastYieldTag = plan.ProposalTag
+	wfRev := st.workforceRev
+	c.mu.Unlock()
+	return contract.ActionResult{
+		Status:                contract.ApplyApplied,
+		Reason:                contract.ReasonOK,
+		ReceiptRef:            "yield:voluntary-skip-refill",
+		ResultingWorkforceRev: wfRev,
+		RecordedAt:            c.clk.NowUTC(),
+	}, nil
+}
+
+func (c *TurnLoopController) execRetireMember(
+	ctx context.Context,
+	swarmID, coordConv string,
+	action contract.Action,
+) (contract.ActionResult, error) {
+	target := normalizeMemberName(action.Subject.MemberName)
+	if target == "" || target == RoleCoordinator {
+		return contract.ActionResult{Status: contract.ApplyRejected, Reason: contract.ReasonAuthorityExceeded, RecordedAt: c.clk.NowUTC()}, nil
+	}
+	ls, err := c.mgr.getLive(swarmID)
+	if err != nil {
+		return contract.ActionResult{Status: contract.ApplyRejected, Reason: contract.ReasonUnknownResult, RecordedAt: c.clk.NowUTC()}, nil
+	}
+	if err := c.mgr.lockHydrated(ls); err != nil {
+		return contract.ActionResult{Status: contract.ApplyRejected, Reason: contract.ReasonUnknownResult, RecordedAt: c.clk.NowUTC()}, nil
+	}
+	mem := ls.aggregate.Member(target)
+	busy := collectBusyWorkersLocked(ls)
+	hasPendingRev := false
+	for _, t := range ls.aggregate.Tasks() {
+		if t != nil && t.Status == TaskStatusReported && slices.Contains(t.RequiredWitnesses, target) &&
+			!slices.ContainsFunc(t.Reviews, func(r ReviewRecord) bool { return r.Witness == target }) {
+			hasPendingRev = true
+			break
+		}
+	}
+	ls.mu.Unlock()
+	if mem == nil || mem.State == MemberStateKilled {
+		return contract.ActionResult{Status: contract.ApplyApplied, Reason: contract.ReasonNoChange, ReceiptRef: "retire:already-gone", RecordedAt: c.clk.NowUTC()}, nil
+	}
+	if busy[target] || mem.HasLeasedTask || hasPendingRev {
+		return contract.ActionResult{Status: contract.ApplyRejected, Reason: contract.ReasonRequestConflict, RecordedAt: c.clk.NowUTC()}, nil
+	}
+	if _, err := c.mgr.KillMember(ctx, swarmID, coordConv, target, false); err != nil {
+		return contract.ActionResult{Status: contract.ApplyRejected, Reason: reasonForManagerActionErr(err), RecordedAt: c.clk.NowUTC()}, nil
+	}
+	wfRev := c.bumpWorkforceRev(swarmID)
+	return contract.ActionResult{
+		Status:                contract.ApplyApplied,
+		Reason:                contract.ReasonOK,
+		ReceiptRef:            "retired:" + target,
+		ResultingWorkforceRev: wfRev,
+		RecordedAt:            c.clk.NowUTC(),
+	}, nil
+}
+
+func (c *TurnLoopController) execModelSwitch(
+	ctx context.Context,
+	swarmID, coordConv string,
+	action contract.Action,
+	plan actionExecPlan,
+) (contract.ActionResult, error) {
+	ls, err := c.mgr.getLive(swarmID)
+	if err != nil {
+		return contract.ActionResult{Status: contract.ApplyRejected, Reason: contract.ReasonUnknownResult, RecordedAt: c.clk.NowUTC()}, nil
+	}
+	if err := c.mgr.lockHydrated(ls); err != nil {
+		return contract.ActionResult{Status: contract.ApplyRejected, Reason: contract.ReasonUnknownResult, RecordedAt: c.clk.NowUTC()}, nil
+	}
+	target := normalizeMemberName(plan.SwitchMember)
+	if target == "" {
+		target = normalizeMemberName(action.Subject.MemberName)
+	}
+	if target == "" {
+		target = pickUnpinnedWorkerLocked(ls)
+	}
+	var mem *MemberRecord
+	if target != "" {
+		mem = cloneMember(ls.aggregate.Member(target))
+	}
+	ls.mu.Unlock()
+
+	if mem == nil || mem.State == MemberStateKilled {
+		return contract.ActionResult{Status: contract.ApplyRejected, Reason: contract.ReasonPinProtected, RecordedAt: c.clk.NowUTC()}, nil
+	}
+	if isMemberHardPinnedFromTaper(mem) {
+		return contract.ActionResult{Status: contract.ApplyRejected, Reason: contract.ReasonPinProtected, RecordedAt: c.clk.NowUTC()}, nil
+	}
+
+	modelQuery := normalizeModelSwitchQuery(action.Kind, action.Params.TargetModel)
+	if strings.TrimSpace(plan.SwitchTarget) != "" {
+		modelQuery = plan.SwitchTarget
+	}
+
+	updated, err := c.mgr.SwitchModel(ctx, swarmID, coordConv, target, modelQuery)
+	if err != nil {
+		return contract.ActionResult{
+			Status:     contract.ApplyRejected,
+			Reason:     reasonForManagerActionErr(err),
+			RecordedAt: c.clk.NowUTC(),
+		}, nil
+	}
+	// Preserve soft-pin / allow_spillover semantics if the member was NOT hard-pinned before taper.
+	if action.Kind == contract.ActionTaperModel && updated != nil && !mem.ExplicitModelPin {
+		if lErr := c.mgr.lockHydrated(ls); lErr == nil {
+			if cur := ls.aggregate.Member(target); cur != nil {
+				cur.ExplicitModelPin = false
+				cur.AllowSpillover = mem.AllowSpillover
+				ls.dirtySet.MarkMember(target)
+			}
+			ls.mu.Unlock()
+		}
+	}
+
+	wfRev := c.bumpWorkforceRev(swarmID)
+	return contract.ActionResult{
+		Status:                contract.ApplyApplied,
+		Reason:                contract.ReasonOK,
+		ReceiptRef:            fmt.Sprintf("model:%s->%s", target, sanitizeTurnLoopToken(modelQuery, 24)),
+		ResultingWorkforceRev: wfRev,
+		RecordedAt:            c.clk.NowUTC(),
+	}, nil
+}
+
+func (c *TurnLoopController) execInvokeHelper(swarmID, decisionID string, action contract.Action, plan actionExecPlan) (contract.ActionResult, error) {
+	helperName := strings.TrimSpace(action.Params.HelperName)
+	ls, err := c.mgr.getLive(swarmID)
+	if err != nil {
+		return contract.ActionResult{Status: contract.ApplyRejected, Reason: contract.ReasonUnknownResult, RecordedAt: c.clk.NowUTC()}, nil
+	}
+	if err := c.mgr.lockHydrated(ls); err != nil {
+		return contract.ActionResult{Status: contract.ApplyRejected, Reason: contract.ReasonUnknownResult, RecordedAt: c.clk.NowUTC()}, nil
+	}
+	var targetMem *MemberRecord
+	if plan.HelperMember != "" {
+		if mem := ls.aggregate.Member(plan.HelperMember); mem != nil && mem.State != MemberStateKilled && mem.Transport == TransportExec {
+			targetMem = cloneMember(mem)
+		}
+	}
+	if targetMem == nil {
+		targetMem = pickExecHelperLocked(ls, helperName)
+	}
+	boardSeq := ls.aggregate.BoardSeq()
+	ls.mu.Unlock()
+
+	if targetMem == nil {
+		return contract.ActionResult{Status: contract.ApplyRejected, Reason: contract.ReasonMissingEvidence, RecordedAt: c.clk.NowUTC()}, nil
+	}
+	c.markHelperInvoked(swarmID, decisionID, action.ActionID, targetMem.Name)
+	if c.mgr.waker != nil {
+		c.mgr.waker.ScheduleEvent(wakeRequest{
+			swarmID:    swarmID,
+			memberName: targetMem.Name,
+			convID:     targetMem.ConversationID,
+			seq:        boardSeq,
+			reason:     fmt.Sprintf("turnloop helper invocation (%s)", sanitizeTurnLoopToken(targetMem.Agent, 32)),
+			urgent:     true,
+			commitment: true,
+		})
+	}
+	return contract.ActionResult{
+		Status:     contract.ApplyApplied,
+		Reason:     contract.ReasonOK,
+		ReceiptRef: "helper:" + targetMem.Name,
+		RecordedAt: c.clk.NowUTC(),
+	}, nil
+}
+
+func (c *TurnLoopController) execSplitTask(
+	ctx context.Context,
+	swarmID, coordConv, decisionID string,
+	action contract.Action,
+) (contract.ActionResult, error) {
+	sp := action.Params.Split
+	if sp == nil {
+		return contract.ActionResult{Status: contract.ApplyRejected, Reason: contract.ReasonMissingEvidence, RecordedAt: c.clk.NowUTC()}, nil
+	}
+	if err := sp.Validate(); err != nil {
+		return contract.ActionResult{Status: contract.ApplyRejected, Reason: revision.ReasonCodeForError(err), RecordedAt: c.clk.NowUTC()}, nil
+	}
+
+	// Validate against live authoritative GraphState via Package D revision.Validator.
+	liveState, err := c.ReadSwarmState(ctx, swarmID)
+	if err != nil {
+		return contract.ActionResult{Status: contract.ApplyRejected, Reason: contract.ReasonUnknownResult, RecordedAt: c.clk.NowUTC()}, nil
+	}
+	val := revision.NewValidator(revision.ValidatorConfig{
+		GraphProvider: func(id string) (*revision.GraphState, bool) {
+			if id == swarmID && liveState.GraphState != nil {
+				cp := liveState.GraphState.Clone()
+				return &cp, true
+			}
+			return nil, false
+		},
+	})
+	snapForVal := c.buildValidationSnapshot(swarmID, liveState)
+	if err := val.ValidateSplit(snapForVal, *sp); err != nil {
+		return contract.ActionResult{
+			Status:     contract.ApplyRejected,
+			Reason:     revision.ReasonCodeForError(err),
+			RecordedAt: c.clk.NowUTC(),
+		}, nil
+	}
+
+	// Read parent verification metadata so the split preserves all required checks & witnesses.
+	ls, err := c.mgr.getLive(swarmID)
+	if err != nil {
+		return contract.ActionResult{Status: contract.ApplyRejected, Reason: contract.ReasonUnknownResult, RecordedAt: c.clk.NowUTC()}, nil
+	}
+	if err := c.mgr.lockHydrated(ls); err != nil {
+		return contract.ActionResult{Status: contract.ApplyRejected, Reason: contract.ReasonUnknownResult, RecordedAt: c.clk.NowUTC()}, nil
+	}
+	parent := cloneTask(ls.aggregate.Task(sp.ParentTaskName))
+	ls.mu.Unlock()
+	if parent == nil {
+		return contract.ActionResult{Status: contract.ApplyRejected, Reason: contract.ReasonStalePlanHead, RecordedAt: c.clk.NowUTC()}, nil
+	}
+
+	subtasks := make([]CreateTaskRequest, 0, len(sp.Children)+1)
+	joinDeps := make([]PendingTaskDep, 0, len(sp.Children))
+	for _, ch := range sp.Children {
+		subtasks = append(subtasks, CreateTaskRequest{
+			Name:               ch.ChildTaskName,
+			Purpose:            fmt.Sprintf("Split shard of %s (input %s)", sp.ParentTaskName, shortStr(ch.InputPinDigest, 12)),
+			AcceptanceCriteria: ch.AcceptanceCriteria,
+			OwnedPaths:         slices.Clone(ch.WritePaths),
+			ReadOnly:           len(ch.WritePaths) == 0 && parent.ReadOnly,
+			Outputs:            []string{ch.IsolatedOutputSlot},
+			Witnesses:          slices.Clone(parent.RequiredWitnesses),
+			DissentPolicy:      parent.DissentPolicy,
+			CostTier:           parent.CostTier,
+		})
+		joinDeps = append(joinDeps, PendingTaskDep{
+			Input:    ch.ChildTaskName,
+			TaskName: ch.ChildTaskName,
+			Slot:     ch.IsolatedOutputSlot,
+		})
+	}
+	subtasks = append(subtasks, CreateTaskRequest{
+		Name:                 sp.JoinTaskName,
+		Purpose:              fmt.Sprintf("Join and verify split shards of %s (owner %s)", sp.ParentTaskName, sp.JoinOwner),
+		AcceptanceCriteria:   parent.AcceptanceCriteria,
+		ReproductionSHA256:   parent.ReproductionSHA256,
+		AggregationSHA256:    parent.AggregationSHA256,
+		CounterexampleSHA256: parent.CounterexampleSHA256,
+		ReadOnly:             true,
+		Outputs:              slices.Clone(parent.Outputs),
+		DependsOn:            joinDeps,
+		Witnesses:            slices.Clone(parent.RequiredWitnesses),
+		DissentPolicy:        parent.DissentPolicy,
+		CostTier:             parent.CostTier,
+	})
+
+	rewire := true
+	splitReq := SplitTaskRequest{
+		SwarmID:          swarmID,
+		CallerConvID:     coordConv,
+		TaskName:         sp.ParentTaskName,
+		Subtasks:         subtasks,
+		RewireDownstream: &rewire,
+		RewireTo:         []string{sp.JoinTaskName},
+		Reason:           fmt.Sprintf("validated native turn-loop split (%s)", sanitizeTurnLoopToken(decisionID, 24)),
+	}
+
+	// Dry-run validation inside surgeryTx before mutating GoalStore.
+	if _, prevErr := c.mgr.PreviewSplitTask(splitReq); prevErr != nil {
+		return contract.ActionResult{
+			Status:     contract.ApplyRejected,
+			Reason:     reasonForManagerActionErr(prevErr),
+			RecordedAt: c.clk.NowUTC(),
+		}, nil
+	}
+
+	if _, splitErr := c.mgr.SplitTask(splitReq); splitErr != nil {
+		return contract.ActionResult{
+			Status:     contract.ApplyRejected,
+			Reason:     reasonForManagerActionErr(splitErr),
+			RecordedAt: c.clk.NowUTC(),
+		}, nil
+	}
+
+	// Clear applied candidate split from controller cache so it is never re-proposed.
+	c.removeAppliedCandidateSplit(swarmID, sp.ParentTaskName)
+
+	newHead := ""
+	if lErr := c.mgr.lockHydrated(ls); lErr == nil {
+		newHead = ls.aggregate.NexumPlanHead()
+		ls.mu.Unlock()
+	}
+	wfRev := c.bumpWorkforceRev(swarmID)
+	return contract.ActionResult{
+		Status:                contract.ApplyApplied,
+		Reason:                contract.ReasonOK,
+		ReceiptRef:            "split:" + sp.ParentTaskName,
+		ResultingPlanHead:     newHead,
+		ResultingWorkforceRev: wfRev,
+		RecordedAt:            c.clk.NowUTC(),
+	}, nil
+}
+
+func (c *TurnLoopController) execSafeGraphConsolidation(
+	ctx context.Context,
+	swarmID, coordConv string,
+	action contract.Action,
+	plan actionExecPlan,
+) (contract.ActionResult, error) {
+	if action.Params.Merge == nil {
+		return contract.ActionResult{
+			Status:     contract.ApplyApplied,
+			Reason:     contract.ReasonNoChange,
+			ReceiptRef: "consolidate:noop",
+			RecordedAt: c.clk.NowUTC(),
+		}, nil
+	}
+	mg := action.Params.Merge
+	if err := mg.Validate(); err != nil {
+		return contract.ActionResult{Status: contract.ApplyRejected, Reason: revision.ReasonCodeForError(err), RecordedAt: c.clk.NowUTC()}, nil
+	}
+	// Validate against live GraphState via revision.Validator.
+	liveState, err := c.ReadSwarmState(ctx, swarmID)
+	if err != nil {
+		return contract.ActionResult{Status: contract.ApplyRejected, Reason: contract.ReasonUnknownResult, RecordedAt: c.clk.NowUTC()}, nil
+	}
+	val := revision.NewValidator(revision.ValidatorConfig{
+		GraphProvider: func(id string) (*revision.GraphState, bool) {
+			if id == swarmID && liveState.GraphState != nil {
+				cp := liveState.GraphState.Clone()
+				return &cp, true
+			}
+			return nil, false
+		},
+	})
+	snapForVal := c.buildValidationSnapshot(swarmID, liveState)
+	if err := val.ValidateMerge(snapForVal, *mg); err != nil {
+		return contract.ActionResult{Status: contract.ApplyRejected, Reason: revision.ReasonCodeForError(err), RecordedAt: c.clk.NowUTC()}, nil
+	}
+	// Consolidate strictly via proposal on the board so independent review checks remain intact.
+	// Stamp proposal_tag so post-visibility crash recovery reconciles without duplicate notices.
+	meta := map[string]string{
+		"action_id": action.ActionID,
+		"merged":    sanitizeTurnLoopToken(mg.MergedTaskName, 32),
+	}
+	if plan.ProposalTag != "" {
+		meta["proposal_tag"] = plan.ProposalTag
+	}
+	_ = c.appendRedactedBoardNotice(swarmID, "turnloop_consolidation_proposal", fmt.Sprintf("Validated merge proposal %s covering %d tasks (checks and provenance preserved).", sanitizeTurnLoopToken(mg.MergedTaskName, 32), len(mg.SourceTaskNames)), meta)
+	return contract.ActionResult{
+		Status:     contract.ApplyApplied,
+		Reason:     contract.ReasonOK,
+		ReceiptRef: "merge-proposal:" + sanitizeTurnLoopToken(mg.MergedTaskName, 32),
+		RecordedAt: c.clk.NowUTC(),
+	}, nil
+}
+
+func (c *TurnLoopController) executeProposalOnlyAction(
+	ctx context.Context,
+	swarmID, decisionID string,
+	action contract.Action,
+) (contract.ActionResult, error) {
+	tag := "prop-" + shortSHA256Hex(decisionID, action.ActionID)[:8]
+	plan := actionExecPlan{ProposalTag: tag}
+	nowUTC := c.clk.NowUTC()
+	if err := c.ledger.RecordInFlight(ctx, swarmID, decisionID, action, plan, nowUTC); err != nil {
+		return contract.ActionResult{}, err
+	}
+	faults := c.currentFaults()
+	if faults != nil && faults.BeforeActuatorCommit != nil {
+		if fErr := faults.BeforeActuatorCommit(ctx, swarmID, decisionID, action); fErr != nil {
+			// Advance the evaluation fence strictly on pre-visibility failure so a
+			// subsequent retry turn never coalesces onto the failed DecisionID.
+			c.bumpWorkforceRev(swarmID)
+			return contract.ActionResult{}, fmt.Errorf("%w: pre-visibility: %v", ErrTurnLoopFaultInjected, fErr)
+		}
+	}
+
+	leave := c.enterActuation(swarmID)
+	text := fmt.Sprintf("Turn-loop proposal [%s]: %s (%s). Requires authorized coordinator action; no automatic state mutation applied.", tag, action.Kind, action.Reason)
+	_ = c.appendRedactedBoardNotice(swarmID, "turnloop_proposal", text, map[string]string{
+		"proposal_tag": tag,
+		"action_kind":  string(action.Kind),
+		"decision_id":  sanitizeTurnLoopToken(decisionID, 48),
+	})
+	leave()
+
+	res := contract.ActionResult{
+		DecisionID: decisionID,
+		ActionID:   action.ActionID,
+		Status:     contract.ApplyApplied,
+		Reason:     contract.ReasonOK,
+		ReceiptRef: "proposal:" + tag,
+		RecordedAt: c.clk.NowUTC(),
+	}
+	if faults != nil && faults.AfterActuatorVisibleBeforeLedger != nil {
+		if fErr := faults.AfterActuatorVisibleBeforeLedger(ctx, swarmID, decisionID, action, res); fErr != nil {
+			return contract.ActionResult{}, fmt.Errorf("%w: post-visibility-pre-ledger: %v", ErrTurnLoopFaultInjected, fErr)
+		}
+	}
+	if err := c.ledger.SealResult(ctx, swarmID, decisionID, action.Kind, res, c.clk.NowUTC()); err != nil {
+		return contract.ActionResult{}, err
+	}
+	if faults != nil && faults.AfterLedgerBeforeReturn != nil {
+		if fErr := faults.AfterLedgerBeforeReturn(ctx, swarmID, decisionID, action, res); fErr != nil {
+			return contract.ActionResult{}, fmt.Errorf("%w: post-ledger-lost-reply: %v", ErrTurnLoopFaultInjected, fErr)
+		}
+	}
+	return res, nil
+}
+
+// reconcileInFlightAction inspects liveSwarm state against an interrupted
+// in_flight actionExecPlan to determine deterministically whether the mutation
+// crossed the Manager visibility point before interruption.
+func (c *TurnLoopController) reconcileInFlightAction(_ context.Context, row ledgerRow) (contract.ActionResult, bool, error) {
+	ls, err := c.mgr.getLive(row.SwarmID)
+	if err != nil {
+		return contract.ActionResult{}, false, err
+	}
+	if err := c.mgr.lockHydrated(ls); err != nil {
+		return contract.ActionResult{}, false, err
+	}
+	defer ls.mu.Unlock()
+
+	plan := row.Plan
+	now := c.clk.NowUTC()
+
+	switch row.ActionKind {
+	case contract.ActionExpand, contract.ActionStartVerification:
+		present := 0
+		for _, name := range plan.SpawnNames {
+			if mem := ls.aggregate.Member(name); mem != nil && mem.State != MemberStateKilled {
+				present++
+			}
+		}
+		// SpawnMemberBatch names a single clamped spawn SpawnBaseName (without "-1"),
+		// even when prepareActionPlan pre-planned SpawnNames for SpawnBatchCount >= 2.
+		if present == 0 && plan.SpawnBaseName != "" && !slices.Contains(plan.SpawnNames, plan.SpawnBaseName) {
+			if mem := ls.aggregate.Member(plan.SpawnBaseName); mem != nil && mem.State != MemberStateKilled {
+				present++
+			}
+		}
+		if present > 0 {
+			return contract.ActionResult{
+				DecisionID:         row.DecisionID,
+				ActionID:           row.ActionID,
+				Status:             contract.ApplyApplied,
+				Reason:             contract.ReasonOK,
+				ReceiptRef:         fmt.Sprintf("reconciled-spawn:%d", present),
+				PendingLaunchCount: present,
+				RecordedAt:         now,
+			}, true, nil
+		}
+		// Check if planned tasks were already claimed via idle worker reuse (even when
+		// SpawnNames were pre-planned before idle reuse clamped spawnCap to 0).
+		if len(plan.ClaimTasks) > 0 {
+			claimed := 0
+			for _, tn := range plan.ClaimTasks {
+				if tk := ls.aggregate.Task(tn); tk != nil && tk.Status != TaskStatusUnclaimed {
+					claimed++
+				}
+			}
+			if claimed > 0 {
+				return contract.ActionResult{
+					DecisionID: row.DecisionID,
+					ActionID:   row.ActionID,
+					Status:     contract.ApplyApplied,
+					Reason:     contract.ReasonOK,
+					ReceiptRef: fmt.Sprintf("reconciled-reuse:%d", claimed),
+					RecordedAt: now,
+				}, true, nil
+			}
+		}
+		if res, ok := c.reconcileReviewDispatchLocked(ls, row, now); ok {
+			return res, true, nil
+		}
+		return contract.ActionResult{}, false, nil
+
+	case contract.ActionSplitTask:
+		if plan.SplitParent != "" {
+			if parent := ls.aggregate.Task(plan.SplitParent); parent != nil && parent.Status == TaskStatusSuperseded {
+				return contract.ActionResult{
+					DecisionID:        row.DecisionID,
+					ActionID:          row.ActionID,
+					Status:            contract.ApplyApplied,
+					Reason:            contract.ReasonOK,
+					ReceiptRef:        "reconciled-split:" + plan.SplitParent,
+					ResultingPlanHead: ls.aggregate.NexumPlanHead(),
+					RecordedAt:        now,
+				}, true, nil
+			}
+		}
+		return contract.ActionResult{}, false, nil
+
+	case contract.ActionRetireMember:
+		if plan.RetireMember != "" {
+			if mem := ls.aggregate.Member(plan.RetireMember); mem == nil || mem.State == MemberStateKilled {
+				return contract.ActionResult{
+					DecisionID: row.DecisionID,
+					ActionID:   row.ActionID,
+					Status:     contract.ApplyApplied,
+					Reason:     contract.ReasonOK,
+					ReceiptRef: "reconciled-retire:" + plan.RetireMember,
+					RecordedAt: now,
+				}, true, nil
+			}
+		}
+		return contract.ActionResult{}, false, nil
+
+	case contract.ActionProposeSettlement, contract.ActionEmitProposal:
+		if plan.ProposalTag != "" {
+			for i := len(ls.boardCache) - 1; i >= 0; i-- {
+				if ls.boardCache[i].Meta["proposal_tag"] == plan.ProposalTag {
+					return contract.ActionResult{
+						DecisionID: row.DecisionID,
+						ActionID:   row.ActionID,
+						Status:     contract.ApplyApplied,
+						Reason:     contract.ReasonOK,
+						ReceiptRef: "reconciled-proposal:" + plan.ProposalTag,
+						RecordedAt: now,
+					}, true, nil
+				}
+			}
+		}
+		return contract.ActionResult{}, false, nil
+
+	case contract.ActionMergeTasks, contract.ActionConsolidate, contract.ActionReorderTasks:
+		if plan.ProposalTag != "" {
+			for i := len(ls.boardCache) - 1; i >= 0; i-- {
+				if ls.boardCache[i].Meta["proposal_tag"] == plan.ProposalTag {
+					return contract.ActionResult{
+						DecisionID: row.DecisionID,
+						ActionID:   row.ActionID,
+						Status:     contract.ApplyApplied,
+						Reason:     contract.ReasonOK,
+						ReceiptRef: "reconciled-merge-proposal:" + plan.ProposalTag,
+						RecordedAt: now,
+					}, true, nil
+				}
+			}
+		}
+		return contract.ActionResult{}, false, nil
+
+	case contract.ActionInvokeHelper:
+		if helperName, ok := c.helperInvoked(row.SwarmID, row.DecisionID, row.ActionID); ok {
+			return contract.ActionResult{
+				DecisionID: row.DecisionID,
+				ActionID:   row.ActionID,
+				Status:     contract.ApplyApplied,
+				Reason:     contract.ReasonOK,
+				ReceiptRef: "reconciled-helper:" + helperName,
+				RecordedAt: now,
+			}, true, nil
+		}
+		return contract.ActionResult{}, false, nil
+
+	case contract.ActionContract:
+		retiredCount := 0
+		for _, rn := range plan.ContractRetireMembers {
+			if mem := ls.aggregate.Member(rn); mem == nil || mem.State == MemberStateKilled {
+				retiredCount++
+			}
+		}
+		allPlannedRetired := len(plan.ContractRetireMembers) > 0 && retiredCount == len(plan.ContractRetireMembers)
+		inMemApplied := c.contractApplied(row.SwarmID, plan)
+		if allPlannedRetired || inMemApplied {
+			// On post-restart recovery where planned idle retirements already crossed
+			// the Manager visibility boundary before ledger seal, restore desiredTarget
+			// and live draining members so subsequent snapshots converge cleanly.
+			drainingCount := 0
+			if plan.ContractTargetSet {
+				c.mu.Lock()
+				st := c.ensureSwarmStateLocked(row.SwarmID)
+				if !inMemApplied {
+					t := plan.TargetSlots
+					st.desiredTarget = &t
+					st.drainingMembers = make(map[string]bool, len(plan.ContractDrainMembers))
+					for _, dm := range plan.ContractDrainMembers {
+						if mem := ls.aggregate.Member(dm); mem != nil && mem.State != MemberStateKilled {
+							st.drainingMembers[dm] = true
+						}
+					}
+					st.lastContractTag = plan.ProposalTag
+				}
+				drainingCount = len(st.drainingMembers)
+				c.mu.Unlock()
+			}
+			prefix := "reconciled-contract"
+			if !inMemApplied {
+				prefix = "reconciled-contract-restored"
+			}
+			return contract.ActionResult{
+				DecisionID: row.DecisionID,
+				ActionID:   row.ActionID,
+				Status:     contract.ApplyApplied,
+				Reason:     contract.ReasonOK,
+				ReceiptRef: fmt.Sprintf("%s:target=%d,draining=%d,retired=%d", prefix, plan.TargetSlots, drainingCount, retiredCount),
+				RecordedAt: now,
+			}, true, nil
+		}
+		return contract.ActionResult{}, false, nil
+
+	case contract.ActionYield:
+		if c.yieldApplied(row.SwarmID, plan.ProposalTag) {
+			return contract.ActionResult{
+				DecisionID: row.DecisionID,
+				ActionID:   row.ActionID,
+				Status:     contract.ApplyApplied,
+				Reason:     contract.ReasonOK,
+				ReceiptRef: "reconciled-yield:" + plan.ProposalTag,
+				RecordedAt: now,
+			}, true, nil
+		}
+		return contract.ActionResult{}, false, nil
+
+	case contract.ActionWakeMember, contract.ActionAssignMember:
+		if len(plan.ClaimTasks) > 0 {
+			claimed := 0
+			for _, tn := range plan.ClaimTasks {
+				if tk := ls.aggregate.Task(tn); tk != nil && tk.Status != TaskStatusUnclaimed {
+					claimed++
+				}
+			}
+			if claimed > 0 {
+				return contract.ActionResult{
+					DecisionID: row.DecisionID,
+					ActionID:   row.ActionID,
+					Status:     contract.ApplyApplied,
+					Reason:     contract.ReasonOK,
+					ReceiptRef: fmt.Sprintf("reconciled-assign:%d", claimed),
+					RecordedAt: now,
+				}, true, nil
+			}
+		}
+		if res, ok := c.reconcileReviewDispatchLocked(ls, row, now); ok {
+			return res, true, nil
+		}
+		return contract.ActionResult{}, false, nil
+
+	case contract.ActionTaperModel, contract.ActionEscalateModel:
+		if plan.SwitchMember != "" && plan.SwitchTarget != "" {
+			if mem := ls.aggregate.Member(plan.SwitchMember); mem != nil && mem.State != MemberStateKilled &&
+				(strings.EqualFold(mem.ModelRequested, plan.SwitchTarget) ||
+					strings.EqualFold(mem.ModelEnum, plan.SwitchTarget) ||
+					strings.EqualFold(mem.ModelLabel, plan.SwitchTarget)) {
+				return contract.ActionResult{
+					DecisionID: row.DecisionID,
+					ActionID:   row.ActionID,
+					Status:     contract.ApplyApplied,
+					Reason:     contract.ReasonOK,
+					ReceiptRef: fmt.Sprintf("reconciled-model:%s->%s", plan.SwitchMember, sanitizeTurnLoopToken(plan.SwitchTarget, 24)),
+					RecordedAt: now,
+				}, true, nil
+			}
+		}
+		return contract.ActionResult{}, false, nil
+
+	default:
+		return contract.ActionResult{}, false, nil
+	}
+}
+
+// reconcileReviewDispatchLocked reports a wake-only review action as already
+// visible when every planned review task either left the reported state or
+// has all of its live still-missing assigned witnesses recorded as dispatched
+// by this controller. Dispatch records are process-local, so after a restart
+// the action is re-executed and re-delivers an idempotent review wake.
+// Caller holds ls.mu.
+func (c *TurnLoopController) reconcileReviewDispatchLocked(ls *liveSwarm, row ledgerRow, now time.Time) (contract.ActionResult, bool) {
+	if len(row.Plan.ReviewTasks) == 0 {
+		return contract.ActionResult{}, false
+	}
+	covered := 0
+	for _, tn := range row.Plan.ReviewTasks {
+		tk := ls.aggregate.Task(tn)
+		if tk == nil || tk.Status != TaskStatusReported {
+			covered++
+			continue
+		}
+		liveAssigned := 0
+		for _, wn := range tk.RequiredWitnesses {
+			if wn == tk.Assignee || slices.ContainsFunc(tk.Reviews, func(r ReviewRecord) bool { return r.Witness == wn }) {
+				continue
+			}
+			wm := ls.aggregate.Member(wn)
+			if wm == nil || wm.State == MemberStateKilled {
+				continue
+			}
+			liveAssigned++
+			if !c.reviewWitnessDispatched(row.SwarmID, tk.Name, tk.Generation, wn) {
+				return contract.ActionResult{}, false
+			}
+		}
+		if liveAssigned > 0 {
+			covered++
+		}
+	}
+	if covered == 0 {
+		return contract.ActionResult{}, false
+	}
+	return contract.ActionResult{
+		DecisionID: row.DecisionID,
+		ActionID:   row.ActionID,
+		Status:     contract.ApplyApplied,
+		Reason:     contract.ReasonOK,
+		ReceiptRef: fmt.Sprintf("reconciled-review-dispatch:%d", covered),
+		RecordedAt: now,
+	}, true
+}
+
+// --- Helper methods for real Manager dispatch & state updates ---
+
+func (c *TurnLoopController) filterAssignableReadyTasks(swarmID string, requested []string) []string {
+	ls, err := c.mgr.getLive(swarmID)
+	if err != nil {
+		return nil
+	}
+	if err := c.mgr.lockHydrated(ls); err != nil {
+		return nil
+	}
+	defer ls.mu.Unlock()
+
+	candidates := requested
+	if len(candidates) == 0 {
+		candidates = ls.aggregate.TaskOrder()
+	}
+	seen := make(map[string]bool, len(candidates))
+	var out []string
+	for _, tn := range candidates {
+		if seen[tn] {
+			continue
+		}
+		seen[tn] = true
+		tk := ls.aggregate.Task(tn)
+		if tk == nil || tk.Status != TaskStatusUnclaimed || !tk.PlanRegistered || ls.aggregate.TaskOperationToken(tn) != 0 {
+			continue
+		}
+		if !ls.taskDepsAndGatesReadyLocked(tk) {
+			continue
+		}
+		if len(tk.OwnedPaths) > 0 && c.mgr.findOwnedPathConflictLocked(ls, tk, WorkspaceInherit) != nil {
+			continue
+		}
+		out = append(out, tn)
+	}
+	return out
+}
+
+func (c *TurnLoopController) assignTasksToIdleWorkers(
+	_ context.Context,
+	swarmID, coordConv string,
+	taskNames []string,
+	maxAssign int,
+) (int, error) {
+	ls, err := c.mgr.getLive(swarmID)
+	if err != nil {
+		return 0, err
+	}
+	if err := c.mgr.lockHydrated(ls); err != nil {
+		return 0, err
+	}
+	busy := collectBusyWorkersLocked(ls)
+	var idleWorkers []string
+	for name, mem := range ls.aggregate.Members() {
+		if mem == nil || mem.State != MemberStateWaiting || !IsDispatchableWorkerRole(mem.Role) || busy[name] {
+			continue
+		}
+		idleWorkers = append(idleWorkers, name)
+	}
+	slices.Sort(idleWorkers)
+	if len(taskNames) == 0 {
+		for _, tn := range ls.aggregate.TaskOrder() {
+			if tk := ls.aggregate.Task(tn); tk != nil && tk.Status == TaskStatusUnclaimed && tk.PlanRegistered && ls.taskDepsAndGatesReadyLocked(tk) {
+				taskNames = append(taskNames, tn)
+			}
+		}
+	}
+	ls.mu.Unlock()
+
+	if len(idleWorkers) == 0 || len(taskNames) == 0 {
+		return 0, nil
+	}
+	limit := min(len(idleWorkers), len(taskNames))
+	if maxAssign > 0 && maxAssign < limit {
+		limit = maxAssign
+	}
+	claimed := 0
+	workerIdx := 0
+	for _, tn := range taskNames {
+		if claimed >= limit || workerIdx >= len(idleWorkers) {
+			break
+		}
+		_, claimErr := c.mgr.ClaimTask(ClaimTaskRequest{
+			SwarmID:      swarmID,
+			CallerConvID: coordConv,
+			TaskName:     tn,
+			Assignee:     idleWorkers[workerIdx],
+		})
+		if claimErr == nil {
+			claimed++
+			workerIdx++
+		}
+	}
+	return claimed, nil
+}
+
+func (c *TurnLoopController) collectPendingReviewTasks(swarmID string, requested []string) []string {
+	ls, err := c.mgr.getLive(swarmID)
+	if err != nil {
+		return nil
+	}
+	if err := c.mgr.lockHydrated(ls); err != nil {
+		return nil
+	}
+	defer ls.mu.Unlock()
+
+	c.mu.Lock()
+	dispatched := make(map[string]int)
+	dispatchedW := make(map[string]bool)
+	if st, ok := c.swarms[swarmID]; ok {
+		for k, v := range st.dispatchedReview {
+			dispatched[k] = v
+		}
+		for k, v := range st.dispatchedWitness {
+			if v {
+				dispatchedW[k] = true
+			}
+		}
+	}
+	c.mu.Unlock()
+
+	candidates := requested
+	if len(candidates) == 0 {
+		candidates = ls.aggregate.TaskOrder()
+	}
+	var out []string
+	seen := make(map[string]bool, len(candidates))
+	for _, tn := range candidates {
+		if seen[tn] {
+			continue
+		}
+		seen[tn] = true
+		tk := ls.aggregate.Task(tn)
+		if tk == nil || tk.Status != TaskStatusReported {
+			continue
+		}
+		if len(tk.RequiredWitnesses) > 0 {
+			needsWake := false
+			for _, wn := range tk.RequiredWitnesses {
+				if wn == tk.Assignee || slices.ContainsFunc(tk.Reviews, func(r ReviewRecord) bool { return r.Witness == wn }) {
+					continue
+				}
+				if dispatchedW[fmt.Sprintf("%s:%d:%s", tn, tk.Generation, wn)] {
+					continue
+				}
+				wm := ls.aggregate.Member(wn)
+				if !isTurnLoopManagedLocalVerifier(wm) {
+					continue
+				}
+				needsWake = true
+				break
+			}
+			if needsWake {
+				out = append(out, tn)
+			}
+			continue
+		}
+		reqW := max(1, ls.aggregate.DefaultWitnessCount())
+		activeW := len(tk.Reviews) + dispatched[fmt.Sprintf("%s:%d", tn, tk.Generation)]
+		if activeW < reqW {
+			out = append(out, tn)
+		}
+	}
+	return out
+}
+
+// wakeIdleReviewersForTasks dispatches review wakes ONLY to each reported
+// task's assigned RequiredWitnesses. WitnessReview hard-rejects any caller that
+// is not an assigned witness, so waking (or spawning) any other verifier would
+// strand the review. Invariants:
+//   - a witness is dispatched at most once per task generation;
+//   - every missing assigned witness of a task is dispatched (not just one);
+//   - one verifier assigned to several tasks receives one wake per task;
+//   - maxWakes (>0) caps the number of DISTINCT local verifiers woken;
+//   - assigned witnesses that ReportWork already wakes directly (non-verifier
+//     roles, Comlink and exec transports) are recorded as dispatched without a
+//     second wake;
+//   - killed or missing assigned witnesses are left pending for healer swap.
+//
+// It returns the number of distinct local verifiers woken.
+func (c *TurnLoopController) wakeIdleReviewersForTasks(swarmID string, taskNames []string, maxWakes int) (int, error) {
+	ls, err := c.mgr.getLive(swarmID)
+	if err != nil {
+		return 0, err
+	}
+	if err := c.mgr.lockHydrated(ls); err != nil {
+		return 0, err
+	}
+	boardSeq := ls.aggregate.BoardSeq()
+
+	var tasks []*TaskRecord
+	witnesses := make(map[string]*MemberRecord)
+	for _, tn := range taskNames {
+		tk := ls.aggregate.Task(tn)
+		if tk == nil || tk.Status != TaskStatusReported {
+			continue
+		}
+		tasks = append(tasks, cloneTask(tk))
+		for _, wn := range tk.RequiredWitnesses {
+			if _, ok := witnesses[wn]; ok {
+				continue
+			}
+			if wm := ls.aggregate.Member(wn); wm != nil {
+				witnesses[wn] = cloneMember(wm)
+			}
+		}
+	}
+	ls.mu.Unlock()
+
+	var wakes []wakeRequest
+	wokenVerifiers := make(map[string]bool)
+	wokenSlotVerifiers := make(map[string]bool)
+	for _, tk := range tasks {
+		for _, wn := range tk.RequiredWitnesses {
+			if wn == tk.Assignee {
+				continue
+			}
+			if slices.ContainsFunc(tk.Reviews, func(r ReviewRecord) bool { return r.Witness == wn }) {
+				continue
+			}
+			v := witnesses[wn]
+			if v == nil || v.State == MemberStateKilled {
+				continue
+			}
+			if c.reviewWitnessDispatched(swarmID, tk.Name, tk.Generation, wn) {
+				continue
+			}
+			if !isTurnLoopManagedLocalVerifier(v) {
+				// ReportWork wakes non-verifier, Comlink, and exec assigned witnesses directly.
+				c.markReviewWitnessDispatched(swarmID, tk.Name, tk.Generation, wn)
+				continue
+			}
+			if v.ConversationID == "" {
+				continue
+			}
+			needsSlot := v.State != MemberStateWorking
+			if needsSlot && !wokenSlotVerifiers[wn] && maxWakes > 0 && len(wokenSlotVerifiers) >= maxWakes {
+				continue
+			}
+			if !c.markReviewWitnessDispatched(swarmID, tk.Name, tk.Generation, wn) {
+				continue
+			}
+			wokenVerifiers[wn] = true
+			if needsSlot {
+				wokenSlotVerifiers[wn] = true
+			}
+			wakes = append(wakes, wakeRequest{
+				swarmID:      swarmID,
+				memberName:   v.Name,
+				convID:       v.ConversationID,
+				modelEnum:    v.ModelEnum,
+				seq:          boardSeq,
+				reason:       fmt.Sprintf("turnloop independent review for task %q (gen %d)", tk.Name, tk.Generation),
+				actionPrompt: fmt.Sprintf("- Independent review ready for task %q (gen=%d). Inspect artifact and submit `nex_witness_review`.", tk.Name, tk.Generation),
+				urgent:       true,
+				commitment:   true,
+			})
+		}
+	}
+
+	if c.mgr.waker != nil {
+		for _, wk := range wakes {
+			c.mgr.waker.ScheduleEvent(wk)
+		}
+	}
+	return len(wokenVerifiers), nil
+}
+
+func reasonForManagerActionErr(err error) contract.ReasonCode {
+	if err == nil {
+		return contract.ReasonOK
+	}
+	msg := strings.ToLower(err.Error())
+	switch {
+	case errors.Is(err, contract.ErrActiveLeaseRewrite), strings.Contains(msg, "active lease"):
+		return contract.ReasonRequestConflict
+	case errors.Is(err, contract.ErrAuthorityDenied), strings.Contains(msg, "independence violation"), strings.Contains(msg, "only coordinator"):
+		return contract.ReasonAuthorityExceeded
+	case strings.Contains(msg, "budget"):
+		return contract.ReasonBudgetExhausted
+	case strings.Contains(msg, "quota"):
+		return contract.ReasonQuotaExhausted
+	case strings.Contains(msg, "pin"):
+		return contract.ReasonPinProtected
+	case strings.Contains(msg, "path") || strings.Contains(msg, "conflict") || strings.Contains(msg, "overlap"):
+		return contract.ReasonWorkspaceConflict
+	case strings.Contains(msg, "cycle"):
+		return contract.ReasonWaitingDependency
+	default:
+		return revision.ReasonCodeForError(err)
+	}
+}

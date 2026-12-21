@@ -46,6 +46,9 @@ interface SessionState {
   idleNudges: number;
   abortedOrErrored: boolean;
   stoppingInFlight: boolean;
+  turnSeq: number;
+  eventSeq: number;
+  terminalEmittedForTurn: boolean;
   parentID: string;
   rootID: string;
 }
@@ -196,6 +199,96 @@ function toolResultText(result: unknown): string {
   return "";
 }
 
+function errorTextForClassification(val: unknown): string {
+  if (typeof val === "string") return val;
+  if (!isRecord(val)) return "";
+  const parts: string[] = [];
+  for (const key of ["name", "code", "type", "status", "message"]) {
+    const field = val[key];
+    if (typeof field === "string" || typeof field === "number") {
+      parts.push(String(field));
+    }
+  }
+  if (isRecord(val.data)) {
+    for (const key of ["code", "type", "status", "message"]) {
+      const field = val.data[key];
+      if (typeof field === "string" || typeof field === "number") {
+        parts.push(String(field));
+      }
+    }
+  }
+  return parts.join(" ");
+}
+
+// classifyErrorToken maps raw host/tool errors locally into a closed set of
+// opaque classification tokens so prompts, paths, emails, or stack traces
+// never cross the nectere-hook stdin boundary.
+function classifyErrorToken(errVal: unknown, fallback?: unknown): string {
+  const raw = (
+    errorTextForClassification(errVal) +
+    " " +
+    (typeof fallback === "string" ? fallback : toolResultText(fallback))
+  )
+    .trim()
+    .toLowerCase();
+  if (!raw) return "tool_failure";
+  if (
+    raw.includes("rate_limit") ||
+    raw.includes("rate limit") ||
+    raw.includes("too many requests") ||
+    raw.includes("429") ||
+    raw.includes("quota")
+  ) {
+    return "rate_limit";
+  }
+  if (
+    raw.includes("timeout") ||
+    raw.includes("timed out") ||
+    raw.includes("deadline") ||
+    raw.includes("etimedout")
+  ) {
+    return "timeout";
+  }
+  if (
+    raw.includes("cancel") ||
+    raw.includes("abort") ||
+    raw.includes("interrupt")
+  ) {
+    return "canceled";
+  }
+  if (
+    raw.includes("permission") ||
+    raw.includes("denied") ||
+    raw.includes("forbidden") ||
+    raw.includes("403") ||
+    raw.includes("eacces") ||
+    raw.includes("eperm")
+  ) {
+    return "permission_denied";
+  }
+  if (
+    raw.includes("unauthorized") ||
+    raw.includes("401") ||
+    raw.includes("auth")
+  ) {
+    return "auth_error";
+  }
+  if (raw.includes("mcp")) {
+    return "mcp_error";
+  }
+  if (
+    raw.includes("connection") ||
+    raw.includes("network") ||
+    raw.includes("eof") ||
+    raw.includes("econn") ||
+    raw.includes("socket") ||
+    raw.includes("reset")
+  ) {
+    return "network_error";
+  }
+  return "tool_failure";
+}
+
 function appendAdditionalContext(result: unknown, extra: string): unknown {
   if (typeof result === "string") {
     return result.length > 0 ? result + "\n\n" + extra : extra;
@@ -249,6 +342,9 @@ const NecterePlugin: Plugin = {
           idleNudges: 0,
           abortedOrErrored: false,
           stoppingInFlight: false,
+          turnSeq: 0,
+          eventSeq: 0,
+          terminalEmittedForTurn: false,
           parentID,
           rootID,
         };
@@ -297,6 +393,56 @@ const NecterePlugin: Plugin = {
         event.system = [];
       }
       (event.system as unknown[]).push({ type: "text", text });
+    }
+
+    function activeTurnID(st: SessionState): string {
+      if (st.turnSeq <= 0) {
+        st.turnSeq = 1;
+      }
+      return "oc-turn-" + st.turnSeq;
+    }
+
+    function beginTurn(st: SessionState): string {
+      st.turnSeq += 1;
+      st.abortedOrErrored = false;
+      st.terminalEmittedForTurn = false;
+      return "oc-turn-" + st.turnSeq;
+    }
+
+    function emitTerminalTurnOutcome(
+      sessionID: string,
+      st: SessionState,
+      hookEvent: "session-error" | "message-aborted",
+      rawErr?: unknown,
+    ): void {
+      st.abortedOrErrored = true;
+      if (st.terminalEmittedForTurn) {
+        return;
+      }
+      // Seal per-turn terminal state BEFORE invoking nectere-hook so duplicate
+      // error/abort/status/idle events on the same turn never emit twice or
+      // trigger stop nudges.
+      st.terminalEmittedForTurn = true;
+      const turnID = activeTurnID(st);
+      const payload: UnknownRecord = {
+        session_id: sessionID,
+        conversation_id: sessionID,
+        parent_session_id: st.parentID,
+        root_session_id: st.rootID,
+        hook_event_name: hookEvent,
+        cwd: primaryDir,
+        workspace_paths: workspacePaths,
+        turn_id: turnID,
+        generation_id: turnID,
+      };
+      if (hookEvent === "session-error") {
+        payload.status = "error";
+        payload.error = classifyErrorToken(rawErr);
+      } else {
+        payload.status = "aborted";
+        payload.error = "canceled";
+      }
+      runNectereHook(hookEvent, payload);
     }
 
     if (!isWorkerBearer()) {
@@ -395,12 +541,36 @@ const NecterePlugin: Plugin = {
         callArgsByCallID.delete(callID);
       }
 
+      if (event.status === "error") {
+        if (!sessionID) {
+          return;
+        }
+        const st = getOrCreateSession(sessionID);
+        st.eventSeq += 1;
+        const turnID = activeTurnID(st);
+        const toolSeq = callID || "oc-tool-fail-" + st.turnSeq + "-" + st.eventSeq;
+        runNectereHook("post-tool-use-failure", {
+          session_id: sessionID,
+          conversation_id: sessionID,
+          parent_session_id: st.parentID,
+          root_session_id: st.rootID,
+          hook_event_name: "post-tool-use-failure",
+          cwd: primaryDir,
+          workspace_paths: workspacePaths,
+          tool_name: toolName,
+          tool_use_id: toolSeq,
+          call_id: callID,
+          turn_id: turnID,
+          generation_id: turnID,
+          status: "error",
+          error: classifyErrorToken(event.error, event.result),
+        });
+        return;
+      }
+
       const isBuiltin = isBuiltinMutatingTool(toolName);
       const isNectere = isNectereToolName(toolName);
       if (!isBuiltin && !isNectere) {
-        return;
-      }
-      if (event.status === "error") {
         return;
       }
 
@@ -442,7 +612,7 @@ const NecterePlugin: Plugin = {
         return;
       }
       const st = getOrCreateSession(sessionID);
-      st.abortedOrErrored = false;
+      const turnID = beginTurn(st);
 
       if (!st.started) {
         st.started = true;
@@ -454,6 +624,8 @@ const NecterePlugin: Plugin = {
           hook_event_name: "session-start",
           cwd: primaryDir,
           workspace_paths: workspacePaths,
+          turn_id: turnID,
+          generation_id: turnID,
         });
         if (
           typeof startRes.additionalContext === "string" &&
@@ -471,6 +643,9 @@ const NecterePlugin: Plugin = {
         hook_event_name: "pre-invocation",
         cwd: primaryDir,
         workspace_paths: workspacePaths,
+        turn_id: turnID,
+        generation_id: turnID,
+        invocation_num: st.turnSeq,
       });
       if (
         typeof preRes.additionalContext === "string" &&
@@ -482,98 +657,119 @@ const NecterePlugin: Plugin = {
 
     const controller = new AbortController();
     void (async () => {
-      for await (const event of client.event.subscribe({ signal: controller.signal })) {
-        if (isWorkerBearer() || !isRecord(event)) {
-          continue;
-        }
-        const evType = typeof event.type === "string" ? event.type.trim() : "";
-        const props = isRecord(event.properties) ? event.properties : event;
-        const sessionID = extractEventSessionID(event);
+      try {
+        for await (const event of client.event.subscribe({ signal: controller.signal })) {
+          if (isWorkerBearer() || !isRecord(event)) {
+            continue;
+          }
+          const evType = typeof event.type === "string" ? event.type.trim() : "";
+          const props = isRecord(event.properties) ? event.properties : event;
+          const sessionID = extractEventSessionID(event);
 
-        switch (evType) {
-          case "session.created": {
-            if (!sessionID) break;
-            const info = isRecord(props.info) ? props.info : props;
-            const parentID = typeof info.parentID === "string" ? info.parentID.trim() : "";
-            getOrCreateSession(sessionID, parentID);
-            break;
-          }
-          case "session.deleted": {
-            if (sessionID) {
-              sessions.delete(sessionID);
-            }
-            break;
-          }
-          case "session.error":
-          case "message.aborted": {
-            if (sessionID) {
-              getOrCreateSession(sessionID).abortedOrErrored = true;
-            }
-            break;
-          }
-          case "session.status": {
-            if (!sessionID) break;
-            const status = isRecord(props.status) ? props.status : props;
-            const stType = typeof status.type === "string" ? status.type : "";
-            const st = getOrCreateSession(sessionID);
-            if (stType === "busy" || stType === "running") {
-              st.abortedOrErrored = false;
-            } else if (stType === "error" || stType === "aborted") {
-              st.abortedOrErrored = true;
-            }
-            break;
-          }
-          case "session.idle": {
-            if (!sessionID) break;
-            const st = getOrCreateSession(sessionID);
-            if (
-              st.abortedOrErrored ||
-              props.error != null ||
-              props.aborted === true ||
-              props.status === "aborted" ||
-              props.status === "error"
-            ) {
-              st.abortedOrErrored = false;
+          switch (evType) {
+            case "session.created": {
+              if (!sessionID) break;
+              const info = isRecord(props.info) ? props.info : props;
+              const parentID = typeof info.parentID === "string" ? info.parentID.trim() : "";
+              getOrCreateSession(sessionID, parentID);
               break;
             }
-            if (st.stoppingInFlight || st.idleNudges >= MAX_STOP_LOOPS) {
-              break;
-            }
-            st.stoppingInFlight = true;
-            try {
-              const stopRes = runNectereHook("stop", {
-                session_id: sessionID,
-                conversation_id: sessionID,
-                parent_session_id: st.parentID,
-                root_session_id: st.rootID,
-                hook_event_name: "stop",
-                cwd: primaryDir,
-                workspace_paths: workspacePaths,
-                loop_count: st.idleNudges,
-                stop_hook_active: false,
-                termination_reason: "stop",
-              });
-              if (
-                typeof stopRes.decision === "string" &&
-                stopRes.decision.toLowerCase() === "block"
-              ) {
-                st.idleNudges += 1;
-                const reason =
-                  typeof stopRes.reason === "string" && stopRes.reason.trim() !== ""
-                    ? stopRes.reason.trim()
-                    : "Continue executing your active Nectere swarm tasks.";
-                await promptSession(client, sessionID, reason);
-              } else {
-                st.idleNudges = 0;
+            case "session.deleted": {
+              if (sessionID) {
+                sessions.delete(sessionID);
               }
-            } finally {
-              st.stoppingInFlight = false;
+              break;
             }
-            break;
+            case "session.error": {
+              if (sessionID) {
+                emitTerminalTurnOutcome(sessionID, getOrCreateSession(sessionID), "session-error", props.error);
+              }
+              break;
+            }
+            case "message.aborted": {
+              if (sessionID) {
+                emitTerminalTurnOutcome(sessionID, getOrCreateSession(sessionID), "message-aborted");
+              }
+              break;
+            }
+            case "session.status": {
+              if (!sessionID) break;
+              const status = isRecord(props.status) ? props.status : props;
+              const stType = typeof status.type === "string" ? status.type : "";
+              const st = getOrCreateSession(sessionID);
+              if (stType === "busy" || stType === "running") {
+                if (st.abortedOrErrored || st.terminalEmittedForTurn) {
+                  beginTurn(st);
+                } else {
+                  st.abortedOrErrored = false;
+                }
+              } else if (stType === "error") {
+                emitTerminalTurnOutcome(sessionID, st, "session-error", status.error ?? props.error);
+              } else if (stType === "aborted") {
+                emitTerminalTurnOutcome(sessionID, st, "message-aborted");
+              }
+              break;
+            }
+            case "session.idle": {
+              if (!sessionID) break;
+              const st = getOrCreateSession(sessionID);
+              const isAborted = props.aborted === true || props.status === "aborted";
+              const isErrored = props.error != null || props.status === "error";
+              if (st.abortedOrErrored || isAborted || isErrored) {
+                if (isAborted) {
+                  emitTerminalTurnOutcome(sessionID, st, "message-aborted");
+                } else if (isErrored) {
+                  emitTerminalTurnOutcome(sessionID, st, "session-error", props.error);
+                }
+                st.abortedOrErrored = false;
+                break;
+              }
+              if (st.terminalEmittedForTurn || st.stoppingInFlight || st.idleNudges >= MAX_STOP_LOOPS) {
+                break;
+              }
+              st.stoppingInFlight = true;
+              try {
+                const turnID = activeTurnID(st);
+                const stopSeq = st.idleNudges > 0 ? turnID + "-nudge-" + st.idleNudges : turnID;
+                const stopRes = runNectereHook("stop", {
+                  session_id: sessionID,
+                  conversation_id: sessionID,
+                  parent_session_id: st.parentID,
+                  root_session_id: st.rootID,
+                  hook_event_name: "stop",
+                  cwd: primaryDir,
+                  workspace_paths: workspacePaths,
+                  turn_id: turnID,
+                  generation_id: stopSeq,
+                  loop_count: st.idleNudges,
+                  stop_hook_active: false,
+                  termination_reason: "stop",
+                });
+                if (
+                  typeof stopRes.decision === "string" &&
+                  stopRes.decision.toLowerCase() === "block"
+                ) {
+                  st.idleNudges += 1;
+                  const reason =
+                    typeof stopRes.reason === "string" && stopRes.reason.trim() !== ""
+                      ? stopRes.reason.trim()
+                      : "Continue executing your active Nectere swarm tasks.";
+                  await promptSession(client, sessionID, reason);
+                } else {
+                  st.idleNudges = 0;
+                  st.terminalEmittedForTurn = true;
+                }
+              } finally {
+                st.stoppingInFlight = false;
+              }
+              break;
+            }
+            default:
+              break;
           }
-          default:
-            break;
         }
+      } catch {
+        // Ignore subscription abort on plugin teardown.
       }
     })();
 

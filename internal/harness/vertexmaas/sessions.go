@@ -51,8 +51,8 @@ func (d *Driver) StartCascade(ctx context.Context, params lsclient.StartCascadeP
 	cid := fmt.Sprintf("vmaas-%d-%s", d.seq.Add(1), hex.EncodeToString(randBuf[:]))
 
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if d.closed.Load() {
+		d.mu.Unlock()
 		return "", ErrClosed
 	}
 
@@ -82,6 +82,7 @@ func (d *Driver) StartCascade(ctx context.Context, params lsclient.StartCascadeP
 		}
 	}
 	if err := ValidateModelForConfig(reqModel, d.cfg); err != nil {
+		d.mu.Unlock()
 		return "", err
 	}
 
@@ -111,6 +112,15 @@ func (d *Driver) StartCascade(ctx context.Context, params lsclient.StartCascadeP
 	st.updatedAt = time.Now().UTC().Format(time.RFC3339)
 
 	d.notifyStateChangedLocked()
+	d.mu.Unlock()
+
+	d.emitTurnEvent(harness.DriverTurnEvent{
+		Host:           harness.HostVertexMaaS,
+		ConversationID: cid,
+		SwarmID:        swarmID,
+		MemberName:     memberName,
+		Kind:           harness.TurnEventSessionStart,
+	})
 	return cid, nil
 }
 
@@ -193,6 +203,8 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 	st.activeTurnID = turnID
 	st.activeCancel = turnCancel
 	st.turnDone = turnDone
+	tracker := harness.NewTurnStreamTracker(turnID)
+	st.turnTracker = tracker
 	st.model = model
 	st.updatedAt = nowStr
 
@@ -232,7 +244,15 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 	if remoteOnly {
 		mcpURL = ""
 	}
-	go d.runTurnLoop(turnCtx, turnCancel, turnDone, convID, turnGen, turnID, model, snapshotMsgs, mcpURL, execToken, swarmID, memberName)
+	d.emitTurnEvent(harness.DriverTurnEvent{
+		Host:           harness.HostVertexMaaS,
+		ConversationID: convID,
+		SwarmID:        swarmID,
+		MemberName:     memberName,
+		TurnID:         turnID,
+		Kind:           harness.TurnEventTurnStart,
+	})
+	go d.runTurnLoop(turnCtx, turnCancel, turnDone, tracker, convID, turnGen, turnID, model, snapshotMsgs, mcpURL, execToken, swarmID, memberName)
 	return nil
 }
 
@@ -240,6 +260,7 @@ func (d *Driver) runTurnLoop(
 	turnCtx context.Context,
 	turnCancel context.CancelFunc,
 	turnDone chan struct{},
+	tracker *harness.TurnStreamTracker,
 	convID string,
 	turnGen uint64,
 	turnID string,
@@ -255,7 +276,8 @@ func (d *Driver) runTurnLoop(
 	defer turnCancel()
 
 	finishErr := func(err error) {
-		if err != nil && !errors.Is(err, context.Canceled) {
+		canceled := errors.Is(err, context.Canceled) || turnCtx.Err() != nil || d.closed.Load()
+		if err != nil && !canceled {
 			d.mu.Lock()
 			if st := d.sessions[convID]; st != nil && st.turnGen == turnGen {
 				if st.lastError == "" {
@@ -268,6 +290,20 @@ func (d *Driver) runTurnLoop(
 				d.notifyStateChangedLocked()
 			}
 			d.mu.Unlock()
+			if tracker != nil && tracker.MarkTerminal() {
+				evKind, errClass, sig := classifyVertexError(err, "turn_error")
+				d.emitTurnEvent(harness.DriverTurnEvent{
+					Host:           harness.HostVertexMaaS,
+					ConversationID: convID,
+					SwarmID:        swarmID,
+					MemberName:     memberName,
+					TurnID:         turnID,
+					Kind:           evKind,
+					IsError:        true,
+					ErrorClass:     errClass,
+					Signal:         sig,
+				})
+			}
 			return
 		}
 		d.mu.Lock()
@@ -279,6 +315,20 @@ func (d *Driver) runTurnLoop(
 			d.notifyStateChangedLocked()
 		}
 		d.mu.Unlock()
+		if tracker != nil && tracker.MarkTerminal() {
+			evKind := harness.TurnEventResult
+			if canceled {
+				evKind = harness.TurnEventCanceled
+			}
+			d.emitTurnEvent(harness.DriverTurnEvent{
+				Host:           harness.HostVertexMaaS,
+				ConversationID: convID,
+				SwarmID:        swarmID,
+				MemberName:     memberName,
+				TurnID:         turnID,
+				Kind:           evKind,
+			})
+		}
 	}
 
 	var mcpSess *mcpHTTPSession
@@ -428,6 +478,20 @@ func (d *Driver) runTurnLoop(
 			st.updatedAt = toolNow
 			d.notifyStateChangedLocked()
 			d.mu.Unlock()
+
+			if isErr {
+				d.emitTurnEvent(harness.DriverTurnEvent{
+					Host:           harness.HostVertexMaaS,
+					ConversationID: convID,
+					SwarmID:        swarmID,
+					MemberName:     memberName,
+					TurnID:         turnID,
+					CallOrItemID:   callID,
+					Kind:           harness.TurnEventToolResult,
+					IsError:        true,
+					ErrorClass:     "tool_error",
+				})
+			}
 
 			if d.contextElasticConfig().Mode.OrDefault() != contextelastic.ModeOff {
 				if admErr := d.admitMCPToolOutput(convID, turnGen, round, idx, tc, callID, toolMsgIdx, toolOut, isErr); admErr != nil {
@@ -596,6 +660,11 @@ func (d *Driver) CancelCascadeInvocation(ctx context.Context, cascadeID string, 
 	d.mu.Lock()
 	st := d.getOrCreateSessionLocked(convID)
 	cancel := st.activeCancel
+	tracker := st.turnTracker
+	turnID := st.activeTurnID
+	swarmID := st.swarmID
+	memberName := st.memberName
+	wasRunning := st.running
 	st.running = false
 	st.killed = killBackgroundTasks
 	st.status = "CASCADE_RUN_STATUS_IDLE"
@@ -606,6 +675,16 @@ func (d *Driver) CancelCascadeInvocation(ctx context.Context, cascadeID string, 
 
 	if cancel != nil {
 		cancel()
+	}
+	if (wasRunning || cancel != nil) && tracker != nil && tracker.MarkTerminal() {
+		d.emitTurnEvent(harness.DriverTurnEvent{
+			Host:           harness.HostVertexMaaS,
+			ConversationID: convID,
+			SwarmID:        swarmID,
+			MemberName:     memberName,
+			TurnID:         turnID,
+			Kind:           harness.TurnEventCanceled,
+		})
 	}
 	return nil
 }

@@ -161,6 +161,10 @@ type hookInput struct {
 	RootConversationID   string        `json:"rootConversationId,omitempty"`
 	ParentConversationID string        `json:"parentConversationId,omitempty"`
 	WorkspacePaths       []string      `json:"workspacePaths"`
+	Host                 string        `json:"host,omitempty"`
+	EventSeq             string        `json:"eventSeq,omitempty"`
+	LogicalTurnID        string        `json:"logicalTurnId,omitempty"`
+	ContextOnly          bool          `json:"contextOnly,omitempty"`
 	StepIdx              int           `json:"stepIdx"`
 	InvocationNum        int           `json:"invocationNum"`
 	HookEventName        string        `json:"hookEventName"`
@@ -229,7 +233,97 @@ func main() {
 	}
 }
 
+func hookInputHost(in hookInput) string {
+	if strings.TrimSpace(in.Host) != "" {
+		return strings.TrimSpace(in.Host)
+	}
+	switch {
+	case in.agentPlugins:
+		return ""
+	case in.codex:
+		return hookFormatCodex
+	case in.claude:
+		return hookFormatClaude
+	default:
+		return hookFormatAntigravity
+	}
+}
+
+type turnLoopHookEventPayload struct {
+	Host               string `json:"host"`
+	ConversationID     string `json:"conversation_id"`
+	Event              string `json:"event"`
+	EventSeq           string `json:"event_seq,omitempty"`
+	LogicalTurnID      string `json:"logical_turn_id,omitempty"`
+	IsError            bool   `json:"is_error,omitempty"`
+	VerifiedCheckpoint bool   `json:"verified_checkpoint,omitempty"`
+	Signal             string `json:"signal,omitempty"`
+	ErrorClass         string `json:"error_class,omitempty"`
+}
+
+// classifyHookErrorClass maps raw hook error text / failure types into a
+// closed set of privacy-safe opaque classification tokens so raw error text,
+// prompts, transcripts, or file paths are never transmitted to /api/hooks/turn-event.
+func classifyHookErrorClass(rawErr, failureType string) string {
+	combined := strings.ToLower(strings.TrimSpace(failureType + " " + rawErr))
+	switch {
+	case combined == "":
+		return "tool_failure"
+	case strings.Contains(combined, "rate_limit") || strings.Contains(combined, "rate limit") || strings.Contains(combined, "429") || strings.Contains(combined, "quota"):
+		return "rate_limit"
+	case strings.Contains(combined, "timeout") || strings.Contains(combined, "timed out") || strings.Contains(combined, "deadline"):
+		return "timeout"
+	case strings.Contains(combined, "cancel") || strings.Contains(combined, "abort") || strings.Contains(combined, "interrupt"):
+		return "canceled"
+	case strings.Contains(combined, "permission") || strings.Contains(combined, "denied") || strings.Contains(combined, "forbidden") || strings.Contains(combined, "403"):
+		return "permission_denied"
+	case strings.Contains(combined, "unauthorized") || strings.Contains(combined, "401") || strings.Contains(combined, "auth"):
+		return "auth_error"
+	case strings.Contains(combined, "mcp"):
+		return "mcp_error"
+	case strings.Contains(combined, "connection") || strings.Contains(combined, "network") || strings.Contains(combined, "eof"):
+		return "network_error"
+	default:
+		return "tool_failure"
+	}
+}
+
+// emitTurnLoopHookEvent posts a strictly privacy-safe hook boundary event to
+// POST /api/hooks/turn-event ONLY when the conversation is enrolled in an
+// active swarm with TurnLoopActive=true and is NOT running under worker-bearer
+// isolation. Fail-open and bounded to 120ms so host tool calls are never blocked.
+func emitTurnLoopHookEvent(in hookInput, host, event, eventSeq, logicalTurnID string, isError bool, errorClass string) {
+	if isWorkerBearerBypass() {
+		return
+	}
+	convID := strings.TrimSpace(in.ConversationID)
+	if convID == "" || activeconv.IsSyntheticConvID(convID) {
+		return
+	}
+	meta, ok := lookupActiveConv(convID)
+	if !ok || !meta.TurnLoopActive {
+		return
+	}
+	rt, _, err := in.discoverRuntime()
+	if err != nil || rt == nil || rt.Port <= 0 {
+		return
+	}
+	payload := turnLoopHookEventPayload{
+		Host:           strings.TrimSpace(host),
+		ConversationID: convID,
+		Event:          strings.TrimSpace(event),
+		EventSeq:       strings.TrimSpace(eventSeq),
+		LogicalTurnID:  strings.TrimSpace(logicalTurnID),
+		IsError:        isError,
+		ErrorClass:     strings.TrimSpace(errorClass),
+	}
+	_ = callSidecarJSONWithRuntime("/api/hooks/turn-event", payload, 120*time.Millisecond, rt, nil)
+}
+
 func handleHook(event string, in hookInput) map[string]any {
+	if in.Host == "" && !in.agentPlugins {
+		in.Host = hookInputHost(in)
+	}
 	switch normalizeHookEvent(event) {
 	case "pre-tool-use":
 		return handlePreToolUse(in)
@@ -253,6 +347,15 @@ func handleHook(event string, in hookInput) map[string]any {
 		return callSidecarHook("/api/hooks/pre-invocation", in, 150*time.Millisecond)
 	case "post-tool-use":
 		return handlePostToolUse(in)
+	case "post-tool-use-failure":
+		toolSeq := strings.TrimSpace(in.EventSeq)
+		if toolSeq == "" && in.ToolCall != nil {
+			toolSeq = strings.TrimSpace(in.ToolCall.ID)
+		}
+		if in.codex {
+			emitTurnLoopHookEvent(in, hookFormatCodex, "post_tool_use", toolSeq, in.LogicalTurnID, true, classifyHookErrorClass(in.Error, ""))
+		}
+		return map[string]any{}
 	case "stop":
 		if in.ContinuationActive || !isNormalStopReason(in.TerminationReason) {
 			return map[string]any{}
@@ -387,6 +490,13 @@ func allowWithoutSignature(isLazy bool, args map[string]any) map[string]any {
 }
 
 func handlePostToolUse(in hookInput) map[string]any {
+	if strings.TrimSpace(in.Error) != "" && in.codex {
+		toolSeq := strings.TrimSpace(in.EventSeq)
+		if toolSeq == "" && in.ToolCall != nil {
+			toolSeq = strings.TrimSpace(in.ToolCall.ID)
+		}
+		emitTurnLoopHookEvent(in, hookFormatCodex, "post_tool_use", toolSeq, in.LogicalTurnID, true, classifyHookErrorClass(in.Error, ""))
+	}
 	advice := postEditAdvisory(in, "")
 	if advice == "" {
 		return map[string]any{}
@@ -540,6 +650,16 @@ func allEntriesHaveBoardSeqGTZero(entries []activeconv.SwarmMetaEntry) bool {
 }
 
 func shouldSkipPreInvocation(meta activeconv.Meta) bool {
+	// Bypass the local skip when TurnLoop is active on the daemon so every
+	// interactive turn boundary reaches the sidecar. Solo/disabled sessions
+	// retain the zero-HTTP fast path.
+	if meta.TurnLoopActive {
+		return false
+	}
+	return shouldSkipPreInvocationContextOnly(meta)
+}
+
+func shouldSkipPreInvocationContextOnly(meta activeconv.Meta) bool {
 	if len(meta.Swarms) > 0 {
 		if meta.AnyUnread || meta.AnyPendingAction || !allEntriesHaveBoardSeqGTZero(meta.Swarms) {
 			return false
@@ -616,6 +736,14 @@ func hasActiveConvOrWorkspace(convID string, wsPaths []string) bool {
 }
 
 func needsPreInvocationHook(convID string, wsPaths []string) bool {
+	return needsPreInvocationWithSkip(convID, wsPaths, shouldSkipPreInvocation)
+}
+
+func needsPreInvocationContextOnly(convID string, wsPaths []string) bool {
+	return needsPreInvocationWithSkip(convID, wsPaths, shouldSkipPreInvocationContextOnly)
+}
+
+func needsPreInvocationWithSkip(convID string, wsPaths []string, skipFn func(activeconv.Meta) bool) bool {
 	isSynthetic := activeconv.IsSyntheticConvID(convID)
 	if isSynthetic {
 		return false
@@ -627,7 +755,7 @@ func needsPreInvocationHook(convID string, wsPaths []string) bool {
 			meta, ok, err := activeconv.ReadConvMeta(baseDir, convID)
 			if err == nil && ok {
 				convChecked = true
-				if !shouldSkipPreInvocation(meta) {
+				if !skipFn(meta) {
 					return true
 				}
 				if len(normKeys) == 0 {

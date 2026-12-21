@@ -1,0 +1,90 @@
+{
+  "schema_version": "nectere/turnloop-contract/v1",
+  "total_cores": 8,
+  "jobs": [
+    {
+      "id": "incumbent-4c",
+      "root_id": "root-0",
+      "cores": 4,
+      "duration_seconds": 30,
+      "already_running": true,
+      "arrival_order": 0
+    },
+    {
+      "id": "large-8c",
+      "root_id": "root-1",
+      "cores": 8,
+      "duration_seconds": 20,
+      "arrival_order": 1
+    },
+    {
+      "id": "small-1",
+      "root_id": "root-2",
+      "cores": 4,
+      "duration_seconds": 10,
+      "arrival_order": 2
+    },
+    {
+      "id": "small-2",
+      "root_id": "root-2",
+      "cores": 4,
+      "duration_seconds": 10,
+      "arrival_order": 3
+    },
+    {
+      "id": "small-3",
+      "root_id": "root-2",
+      "cores": 4,
+      "duration_seconds": 15,
+      "arrival_order": 4
+    },
+    {
+      "id": "small-4",
+      "root_id": "root-2",
+      "cores": 4,
+      "duration_seconds": 10,
+      "arrival_order": 5
+    },
+    {
+      "id": "small-5",
+      "root_id": "root-2",
+      "cores": 4,
+      "duration_seconds": 10,
+      "arrival_order": 6
+    },
+    {
+      "id": "small-6",
+      "root_id": "root-2",
+      "cores": 4,
+      "duration_seconds": 10,
+      "arrival_order": 7
+    },
+    {
+      "id": "small-7",
+      "root_id": "root-2",
+      "cores": 4,
+      "duration_seconds": 10,
+      "arrival_order": 8
+    }
+  ],
+  "expected": [
+    {
+      "rule": "strict_global_fifo",
+      "large_job_start_s": 30,
+      "batch_end_s": 90,
+      "idle_core_seconds": 140
+    },
+    {
+      "rule": "use_available_capacity_now",
+      "large_job_start_s": 55,
+      "batch_end_s": 75,
+      "idle_core_seconds": 20
+    },
+    {
+      "rule": "protected_backfill_rejected",
+      "large_job_start_s": 30,
+      "batch_end_s": 80,
+      "idle_core_seconds": 60
+    }
+  ]
+}

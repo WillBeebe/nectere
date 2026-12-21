@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,7 +21,6 @@ import (
 
 	"github.com/WillBeebe/fabrica"
 	"golang.org/x/sys/unix"
-	sqlite "modernc.org/sqlite"
 )
 
 const (
@@ -32,6 +32,7 @@ const (
 	unitPrefix            = "nectere-lease-"
 	unitSuffix            = ".service"
 	defaultQuoteTTL       = 30 * time.Second
+	sqliteDriverName      = "sqlite"
 )
 
 var (
@@ -158,6 +159,10 @@ CREATE TABLE IF NOT EXISTS charges (
 // expired holds until Finish) using persisted concrete allocations. Reserve,
 // Begin, and Quote remain disabled until Ready.
 func OpenLedger(cfg LedgerConfig) (*Ledger, error) {
+	return openLedgerWithDriver(cfg, sqliteDriverName)
+}
+
+func openLedgerWithDriver(cfg LedgerConfig, driverName string) (*Ledger, error) {
 	path := strings.TrimSpace(cfg.Path)
 	if path == "" || !utf8.ValidString(path) || path == ":memory:" || strings.HasPrefix(path, "file::memory:") {
 		return nil, fmt.Errorf("%w: path must be a valid UTF-8 durable file path", ErrInvalidConfig)
@@ -214,19 +219,23 @@ func OpenLedger(cfg LedgerConfig) (*Ledger, error) {
 		now:           func() time.Time { return nowFn().UTC() },
 	}
 
-	// Open SQLite with locking_mode=EXCLUSIVE and initial busy_timeout=0 so
-	// SQLite itself acquires and holds an exclusive lock on the database file
-	// inode (preventing a second process from opening the DB even if the .lock
-	// sidecar is unlinked while the owner runs). Wrap the per-Ledger connector
-	// via sql.OpenDB so RefreshQuota transactions on l.DB() atomically
-	// authenticate any raised quota_reservations.base_used floor inside the
-	// same SQLite transaction without any global driver registration.
+	// Open SQLite via the registered database/sql driver (registered in
+	// production daemons such as cmd/dag-runner and package *_test.go files so
+	// lightweight CLI/MCP binaries importing internal/compute do not pull
+	// modernc.org/sqlite) with locking_mode=EXCLUSIVE and initial
+	// busy_timeout=0 so SQLite itself acquires and holds an exclusive lock on
+	// the database file inode (preventing a second process from opening the DB
+	// even if the .lock sidecar is unlinked while the owner runs). Wrap the
+	// per-Ledger connector via sql.OpenDB so RefreshQuota transactions on
+	// l.DB() atomically authenticate any raised quota_reservations.base_used
+	// floor inside the same SQLite transaction without registering any
+	// per-Ledger global driver.
 	dsn := (&url.URL{
 		Scheme:   "file",
 		Path:     realPath,
 		RawQuery: "_txlock=immediate&_pragma=locking_mode(EXCLUSIVE)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(ON)&_pragma=busy_timeout(0)",
 	}).String()
-	baseConnector, err := sqlite.NewConnector(dsn)
+	baseConnector, err := openRegisteredSQLiteConnector(driverName, dsn)
 	if err != nil {
 		cleanupLock()
 		return nil, fmt.Errorf("create sqlite ledger connector: %w", err)
@@ -266,6 +275,13 @@ func OpenLedger(cfg LedgerConfig) (*Ledger, error) {
 			}
 			return nil, fmt.Errorf("configure sqlite (%s): %w", pragma, err)
 		}
+	}
+	if err := verifyLedgerConnectionPragmas(ctx, db); err != nil {
+		cleanupAll()
+		if isSQLiteBusyError(err) {
+			return nil, fmt.Errorf("%w: %s", ErrLedgerLocked, realPath)
+		}
+		return nil, err
 	}
 
 	existingSchema, err := hasExistingSchema(ctx, db)
@@ -345,6 +361,70 @@ func OpenLedger(cfg LedgerConfig) (*Ledger, error) {
 // DB exposes the underlying SQLite connection handle for quota refresh.
 func (l *Ledger) DB() *sql.DB {
 	return l.db
+}
+
+type registeredSQLiteConnector struct {
+	driver driver.Driver
+	dsn    string
+}
+
+func (c *registeredSQLiteConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return c.driver.Open(c.dsn)
+}
+
+func (c *registeredSQLiteConnector) Driver() driver.Driver {
+	return c.driver
+}
+
+// openRegisteredSQLiteConnector builds a driver.Connector backed by the
+// database/sql driver registered under driverName without opening any physical
+// connection or touching the database file inode (preserving POSIX record locks).
+func openRegisteredSQLiteConnector(driverName, dsn string) (driver.Connector, error) {
+	probeDB, err := sql.Open(driverName, dsn)
+	if err != nil {
+		return nil, err
+	}
+	drv := probeDB.Driver()
+	_ = probeDB.Close()
+	if dc, ok := drv.(driver.DriverContext); ok {
+		return dc.OpenConnector(dsn)
+	}
+	return &registeredSQLiteConnector{driver: drv, dsn: dsn}, nil
+}
+
+func verifyLedgerConnectionPragmas(ctx context.Context, db *sql.DB) error {
+	var lockingMode string
+	if err := db.QueryRowContext(ctx, `PRAGMA locking_mode`).Scan(&lockingMode); err != nil {
+		return fmt.Errorf("verify sqlite locking_mode: %w", err)
+	}
+	if !strings.EqualFold(strings.TrimSpace(lockingMode), "exclusive") {
+		return fmt.Errorf("verify sqlite locking_mode: got %q, want exclusive", lockingMode)
+	}
+	var journalMode string
+	if err := db.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&journalMode); err != nil {
+		return fmt.Errorf("verify sqlite journal_mode: %w", err)
+	}
+	if !strings.EqualFold(strings.TrimSpace(journalMode), "wal") {
+		return fmt.Errorf("verify sqlite journal_mode: got %q, want wal", journalMode)
+	}
+	var syncMode int
+	if err := db.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&syncMode); err != nil {
+		return fmt.Errorf("verify sqlite synchronous: %w", err)
+	}
+	if syncMode != 2 { // 2 == FULL
+		return fmt.Errorf("verify sqlite synchronous: got %d, want 2 (FULL)", syncMode)
+	}
+	var fkEnabled int
+	if err := db.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&fkEnabled); err != nil {
+		return fmt.Errorf("verify sqlite foreign_keys: %w", err)
+	}
+	if fkEnabled != 1 {
+		return fmt.Errorf("verify sqlite foreign_keys: got %d, want 1 (ON)", fkEnabled)
+	}
+	return nil
 }
 
 func (l *Ledger) initSchemaAndVerify(ctx context.Context, existingSchema bool) error {

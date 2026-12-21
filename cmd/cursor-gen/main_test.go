@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -10,8 +12,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/WillBeebe/nectere/cmd/internal/plugingen"
 	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/internal/turnloop/cogito"
+	"github.com/WillBeebe/nectere/internal/turnloop/contract"
 	"gopkg.in/yaml.v3"
 )
 
@@ -527,4 +533,228 @@ func mustReadFile(t *testing.T, p string) []byte {
 		t.Fatalf("read %s: %v", p, err)
 	}
 	return b
+}
+
+func TestCursorHooks_FailureMatcherParityAndSemantics(t *testing.T) {
+	root := testRepoRoot(t)
+	hooksRaw := mustReadFile(t, filepath.Join(root, "cursor", "hooks", "hooks.json"))
+	var hc cursorHooksConfig
+	if err := json.Unmarshal(hooksRaw, &hc); err != nil {
+		t.Fatalf("unmarshal cursor/hooks/hooks.json: %v", err)
+	}
+
+	pre := hc.Hooks["preToolUse"]
+	beforeMCP := hc.Hooks["beforeMCPExecution"]
+	post := hc.Hooks["postToolUse"]
+	fail := hc.Hooks["postToolUseFailure"]
+	if len(pre) != 1 || len(beforeMCP) != 1 || len(post) != 1 || len(fail) != 1 {
+		t.Fatalf("expected 1 entry each for preToolUse/beforeMCPExecution/postToolUse/postToolUseFailure, got %d/%d/%d/%d",
+			len(pre), len(beforeMCP), len(post), len(fail))
+	}
+
+	// Pre-tool auth matchers must remain narrow MCP-only (no widening, no new privileges).
+	const wantPreMatcher = "MCP:.*|.*nectere.*|.*nex_.*"
+	const wantBeforeMCPMatcher = ".*nectere.*|.*nex_.*"
+	const wantPostMatcher = "Write|Edit|StrReplace|MultiEdit|Delete|Shell|Bash|apply_patch|MCP:.*|.*nectere.*|.*nex_.*"
+	if pre[0].Matcher != wantPreMatcher {
+		t.Fatalf("preToolUse matcher = %q, want %q", pre[0].Matcher, wantPreMatcher)
+	}
+	if beforeMCP[0].Matcher != wantBeforeMCPMatcher {
+		t.Fatalf("beforeMCPExecution matcher = %q, want %q", beforeMCP[0].Matcher, wantBeforeMCPMatcher)
+	}
+	// postToolUseFailure must align exactly with postToolUse for built-in mutating tools + MCP.
+	if fail[0].Matcher != post[0].Matcher || fail[0].Matcher != wantPostMatcher {
+		t.Fatalf("postToolUseFailure matcher = %q, want parity with postToolUse %q", fail[0].Matcher, wantPostMatcher)
+	}
+	if fail[0].Command != "${CURSOR_PLUGIN_ROOT}/bin/nectere-hook --format=cursor postToolUseFailure" || fail[0].Timeout != 3 {
+		t.Fatalf("unexpected postToolUseFailure item: %+v", fail[0])
+	}
+
+	// Confirm shared plugingen.CursorManifests (used by both cursor-gen and plugin-gen --target=cursor) matches byte-for-byte.
+	meta, ver, err := plugingen.ResolveMetaAndVersion(root, "")
+	if err != nil {
+		t.Fatalf("ResolveMetaAndVersion: %v", err)
+	}
+	meta.Version = ver
+	shared, err := plugingen.CursorManifests(meta, "nectere")
+	if err != nil {
+		t.Fatalf("CursorManifests: %v", err)
+	}
+	if !bytes.Equal(shared["hooks/hooks.json"], hooksRaw) {
+		t.Fatalf("plugingen.CursorManifests hooks/hooks.json out of sync with checked-in cursor/hooks/hooks.json")
+	}
+
+	preExact := regexp.MustCompile("^(?:" + pre[0].Matcher + ")$")
+	beforeMCPExact := regexp.MustCompile("^(?:" + beforeMCP[0].Matcher + ")$")
+	failExact := regexp.MustCompile("^(?:" + fail[0].Matcher + ")$")
+	failSub := regexp.MustCompile(fail[0].Matcher)
+
+	for _, tool := range []string{
+		"Write", "Edit", "StrReplace", "MultiEdit", "Delete", "Shell", "Bash", "apply_patch",
+		"MCP:nex_workspace", "MCP:external_tool", "mcp__nectere__nex_work_report", "nex_task_claim", "nectere_nex_wait",
+	} {
+		if !failExact.MatchString(tool) || !failSub.MatchString(tool) {
+			t.Fatalf("postToolUseFailure matcher %q must match %q", fail[0].Matcher, tool)
+		}
+	}
+	for _, tool := range []string{"Write", "Edit", "StrReplace", "MultiEdit", "Delete", "Shell", "Bash", "apply_patch", "Read", "Grep", "Glob"} {
+		if preExact.MatchString(tool) {
+			t.Fatalf("preToolUse matcher %q must exclude built-in tool %q", pre[0].Matcher, tool)
+		}
+		if beforeMCPExact.MatchString(tool) {
+			t.Fatalf("beforeMCPExecution matcher %q must exclude built-in tool %q", beforeMCP[0].Matcher, tool)
+		}
+	}
+	for _, skip := range []string{"Read", "ReadFile", "Grep", "Glob", "LS", "SemanticSearch", "WebSearch", "Task"} {
+		if failExact.MatchString(skip) || failSub.MatchString(skip) {
+			t.Fatalf("postToolUseFailure matcher %q must exclude %q", fail[0].Matcher, skip)
+		}
+	}
+	for _, exactSkip := range []string{"ShellOutput", "DeleteLine", "TodoWrite"} {
+		if failExact.MatchString(exactSkip) {
+			t.Fatalf("anchored postToolUseFailure matcher %q must exclude %q", fail[0].Matcher, exactSkip)
+		}
+	}
+
+	// Verify real CursorAdapter + Observer + Evaluator semantics for built-in tool failures:
+	// opaque classification, no invented terminal turn (SafeHandoffPoint=false),
+	// no duplicate events across retries, and clean visibility-boundary recovery on both sides.
+	clk := contract.NewFakeClock(time.Date(2026, 12, 20, 22, 5, 0, 0, time.UTC), "cursor-fail-sem")
+	var failBeforeOnce, failAfterOnce bool
+	obs := cogito.NewObserver(cogito.ObserverConfig{
+		Clock:     clk,
+		Evaluator: cogito.NewEvaluator(cogito.EvaluatorConfig{}),
+		BeforeVisibleHook: func(_ context.Context, _ contract.TurnEvent) error {
+			if failBeforeOnce {
+				failBeforeOnce = false
+				return errors.New("injected pre-visibility abort")
+			}
+			return nil
+		},
+		AfterVisibleHook: func(_ context.Context, _ cogito.CommittedObservation) error {
+			if failAfterOnce {
+				failAfterOnce = false
+				return errors.New("injected post-visibility ack loss")
+			}
+			return nil
+		},
+	})
+	id := cogito.StreamIdentity{
+		Runtime:            contract.RuntimeCursor,
+		Source:             contract.SourceHook,
+		Mode:               cogito.ModeHookInteractive,
+		SessionIncarnation: "inc-cursor-fm",
+		SwarmID:            "swm-cursor-fm",
+		RootSwarmID:        "swm-cursor-fm",
+		MemberName:         swarm.RoleCoordinator,
+		MemberRole:         contract.RoleCoordinator,
+	}
+	adapter := cogito.NewCursorAdapter(id, clk)
+	ctx := context.Background()
+
+	// 1. beforeSubmitPrompt -> PhasePreTurn (seq 1).
+	preRes, err := adapter.AdaptAndObserve(ctx, obs, cogito.CursorRawEvent{
+		RawMetadata: cogito.RawMetadata{
+			NativeEventID: swarm.HookNativeEventID(contract.RuntimeCursor, id.SwarmID, id.MemberName, "conv-cur-1", "hook_before_submit_prompt", "gen-cur-1"),
+			LogicalTurnID: "gen-cur-1",
+		},
+		Type: "hook_before_submit_prompt",
+	})
+	if err != nil || !preRes.Emitted || preRes.Event.Phase != contract.PhasePreTurn || preRes.Event.MonotonicSeq != 1 {
+		t.Fatalf("unexpected pre_turn result: res=%+v err=%v", preRes, err)
+	}
+
+	// 2. Non-error postToolUse produces zero turn event (cannot duplicate postToolUseFailure).
+	okToolRes, err := adapter.AdaptAndObserve(ctx, obs, cogito.CursorRawEvent{
+		RawMetadata: cogito.RawMetadata{LogicalTurnID: "gen-cur-1"},
+		Type:        "hook_post_tool_use",
+	})
+	if err != nil || okToolRes.Emitted || okToolRes.IgnoreReason != cogito.IgnoreStatusNoise {
+		t.Fatalf("expected non-error postToolUse ignored as noise, got res=%+v err=%v", okToolRes, err)
+	}
+
+	// 3. Built-in Shell postToolUseFailure with pre-visibility abort -> 0 visible state; retry commits once.
+	shellNorm, err := adapter.Normalize(cogito.CursorRawEvent{
+		RawMetadata: cogito.RawMetadata{
+			NativeEventID:   swarm.HookNativeEventID(contract.RuntimeCursor, id.SwarmID, id.MemberName, "conv-cur-1", "hook_post_tool_use_failure", "toolu-shell-1"),
+			LogicalTurnID:   "gen-cur-1",
+			RawErrorMessage: "timeout",
+		},
+		Type:    "hook_post_tool_use_failure",
+		IsError: true,
+	})
+	if err != nil || !shellNorm.Emitted || shellNorm.Event.Phase != contract.PhaseFailed || shellNorm.Event.MonotonicSeq != 2 {
+		t.Fatalf("unexpected shell failure normalize: res=%+v err=%v", shellNorm, err)
+	}
+	failBeforeOnce = true
+	if err := obs.ObserveTurn(ctx, shellNorm.Event); !errors.Is(err, cogito.ErrInterruptedPreCommit) {
+		t.Fatalf("expected pre-commit interruption error, got %v", err)
+	}
+	if _, visible := obs.Committed(contract.SourceHook, shellNorm.Event.EventID); visible {
+		t.Fatalf("pre-visibility abort must not leave event visible")
+	}
+	if err := obs.ObserveTurn(ctx, shellNorm.Event); err != nil {
+		t.Fatalf("retry after pre-visibility abort failed: %v", err)
+	}
+	shellRec, ok := obs.Committed(contract.SourceHook, shellNorm.Event.EventID)
+	if !ok || shellRec.Event.Cogito == nil {
+		t.Fatalf("expected committed shell failure observation")
+	}
+	if shellRec.Event.Cogito.SafeHandoffPoint {
+		t.Fatalf("built-in tool failure must NOT invent a terminal turn (SafeHandoffPoint=true): %+v", shellRec.Event.Cogito)
+	}
+	if !shellRec.Event.MissingHook || shellRec.Event.CoverageGapReason != contract.ReasonCoverageGap {
+		t.Fatalf("expected honest interactive coverage gap metadata on hook failure: %+v", shellRec.Event)
+	}
+	if err := cogito.ValidateTurnEventPrivacy(shellRec.Event); err != nil {
+		t.Fatalf("privacy violation on shell failure event: %v", err)
+	}
+	if err := cogito.ValidateObservationPrivacy(*shellRec.Event.Cogito); err != nil {
+		t.Fatalf("privacy violation on shell failure observation: %v", err)
+	}
+
+	// 4. Distinct StrReplace failure with post-visibility ack loss -> retry deduplicates cleanly.
+	editNorm, err := adapter.Normalize(cogito.CursorRawEvent{
+		RawMetadata: cogito.RawMetadata{
+			NativeEventID:   swarm.HookNativeEventID(contract.RuntimeCursor, id.SwarmID, id.MemberName, "conv-cur-1", "hook_post_tool_use_failure", "toolu-sr-2"),
+			LogicalTurnID:   "gen-cur-1",
+			RawErrorMessage: "permission denied",
+		},
+		Type:    "hook_post_tool_use_failure",
+		IsError: true,
+	})
+	if err != nil || !editNorm.Emitted || editNorm.Event.Phase != contract.PhaseFailed || editNorm.Event.MonotonicSeq != 3 {
+		t.Fatalf("unexpected StrReplace failure normalize: res=%+v err=%v", editNorm, err)
+	}
+	failAfterOnce = true
+	if err := obs.ObserveTurn(ctx, editNorm.Event); !errors.Is(err, cogito.ErrInterruptedPostCommit) {
+		t.Fatalf("expected post-commit interruption error, got %v", err)
+	}
+	if err := obs.ObserveTurn(ctx, editNorm.Event); err != nil {
+		t.Fatalf("retry after post-visibility abort should dedupe cleanly, got %v", err)
+	}
+	editRec, ok := obs.Committed(contract.SourceHook, editNorm.Event.EventID)
+	if !ok || editRec.Event.Cogito == nil || editRec.Event.Cogito.Blocker != contract.BlockerPermission || editRec.Event.Cogito.SafeHandoffPoint {
+		t.Fatalf("unexpected StrReplace failure observation: %+v", editRec.Event.Cogito)
+	}
+
+	// 5. Real stop -> PhasePostTurn (seq 4, SafeHandoffPoint=true), zero sequence gaps.
+	stopRes, err := adapter.AdaptAndObserve(ctx, obs, cogito.CursorRawEvent{
+		RawMetadata: cogito.RawMetadata{
+			NativeEventID: swarm.HookNativeEventID(contract.RuntimeCursor, id.SwarmID, id.MemberName, "conv-cur-1", "hook_stop", "stop-cur-1"),
+			LogicalTurnID: "gen-cur-1",
+		},
+		Type: "hook_stop",
+	})
+	if err != nil || !stopRes.Emitted || stopRes.Event.Phase != contract.PhasePostTurn || stopRes.Event.MonotonicSeq != 4 {
+		t.Fatalf("unexpected stop result: res=%+v err=%v", stopRes, err)
+	}
+	stopRec, _ := obs.Committed(contract.SourceHook, stopRes.Event.EventID)
+	if stopRec.Event.Cogito == nil || !stopRec.Event.Cogito.SafeHandoffPoint {
+		t.Fatalf("expected stop to mark real terminal handoff point: %+v", stopRec.Event.Cogito)
+	}
+	stats := obs.Stats()
+	if stats.CommittedEvents != 4 || stats.DuplicatesSuppressed != 1 || stats.GapsDetected != 0 || obs.TotalMissingEvents() != 0 {
+		t.Fatalf("unexpected observer stats: %+v missing=%d", stats, obs.TotalMissingEvents())
+	}
 }

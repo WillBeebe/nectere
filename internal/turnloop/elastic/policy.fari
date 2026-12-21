@@ -1,0 +1,120 @@
+fari 2
+# Versioned Fari 2 decision policy for Catena Revision 5 Package E
+# (Workforce Elasticity & Contention Arbitration).
+# Pure deterministic decisions shared by PlanWorkforce, RankEligibleRequests,
+# PlanConsolidation, and PlanSpeculation. A parsed or granted Fari decision
+# never launches work or grants authority on its own.
+
+set valid_work_classes "build test verification exec_worker lease_worker"
+set worker_like_roles "worker exec"
+
+# Primary workforce elasticity mode for one DecisionSnapshot.
+# Contraction takes precedence so obsolete starts stop even under pressure or cordon.
+decision elasticity_mode
+    input pool_cordoned false
+    input pause_starts false
+    input budget_exhausted false
+    input quota_exhausted false
+    input has_excess_active false
+    input stalled_no_progress false
+    input has_ready_work false
+    input has_openings false
+    input serial_frontier false
+    input any_fits false
+    input other_swarm_blocked false
+    input only_optional_refill false
+    input has_safe_yield false
+    input has_consolidation false
+    match has_excess_active | pool_cordoned | pause_starts | budget_exhausted | quota_exhausted | other_swarm_blocked | only_optional_refill | has_safe_yield | stalled_no_progress | has_ready_work | has_openings | serial_frontier | any_fits | has_consolidation
+        true  | _     | _     | _     | _     | _     | _     | _     | _     | _     | _     | _     | _     | _     -> grant "contract" because "active or pending slots exceed desired target"
+        false | true  | _     | _     | _     | _     | _     | _     | _     | _     | _     | _     | _     | _     -> grant "blocked_cordoned" because "pool is cordoned pending reconciliation"
+        false | false | true  | _     | _     | _     | _     | _     | _     | _     | _     | _     | _     | _     -> grant "blocked_pressure" because "host pressure paused new starts"
+        false | false | false | true  | _     | _     | _     | _     | _     | _     | _     | _     | _     | _     -> grant "blocked_budget" because "remaining budget exhausted"
+        false | false | false | false | true  | _     | _     | _     | _     | _     | _     | _     | _     | _     -> grant "blocked_quota" because "remaining model quota exhausted"
+        false | false | false | false | false | true  | true  | true  | _     | _     | _     | _     | _     | _     -> grant "yield" because "voluntarily yield optional refill or safe boundary to blocked peer"
+        false | false | false | false | false | _     | true  | _     | true  | _     | _     | _     | _     | _     -> grant "keep_stalled" because "never add optional parallelism solely because incumbent is stuck"
+        false | false | false | false | false | _     | _     | _     | _     | false | _     | _     | _     | true  -> grant "consolidate" because "consolidate compatible pending work"
+        false | false | false | false | false | _     | _     | _     | _     | false | _     | true  | _     | false -> grant "keep_serial" because "serial frontier cannot use extra workers"
+        false | false | false | false | false | _     | _     | _     | _     | false | _     | false | _     | false -> grant "keep_no_ready" because "no ready unassigned tasks or reviews"
+        false | false | false | false | false | _     | _     | _     | _     | true  | false | _     | _     | _     -> grant "keep_at_cap" because "zero additional member openings remain"
+        false | false | false | false | false | _     | _     | _     | _     | true  | true  | _     | false | _     -> grant "blocked_capacity" because "no ready work fits current free pool resources"
+        false | false | false | false | false | _     | _     | _     | _     | true  | true  | _     | true  | _     -> grant "expand" because "fitting ready work can start now"
+        _     | _     | _     | _     | _     | _     | _     | _     | _     | _     | _     | _     | _     | _     -> deny because "unclassified elasticity state"
+    end
+end
+
+# Progress-based contention tier for an AdmissionCandidate (Revision 5 section 5).
+# Lower tier numbers are admitted earlier. Input-blocked or non-fitting work is denied.
+# Tier 1: compute-blocked swarm progress step
+# Tier 2: dependency-unlocking progress step
+# Tier 3: healthy optional parallel work or verification (ranked by ExpansionScore)
+# Tier 4: optional refill from a stalled incumbent making no verified progress
+decision arbitration_tier
+    input input_blocked false
+    input fits_now false
+    input swarm_blocked_compute false
+    input dependency_unlocking false
+    input work_class ""
+    input stalled_incumbent_refill false
+    match input_blocked | fits_now | swarm_blocked_compute | dependency_unlocking | work_class | stalled_incumbent_refill
+        true  | _     | _     | _     | _                     | _     -> deny because "input-blocked request is not waiting for compute"
+        false | false | _     | _     | _                     | _     -> deny because "request does not fit available pool capacity now"
+        false | true  | true  | _     | in valid_work_classes | _     -> grant "1" because "fitting step resumes compute-blocked swarm"
+        false | true  | false | true  | in valid_work_classes | _     -> grant "2" because "dependency-unlocking progress step beats optional fan-out"
+        false | true  | false | false | in valid_work_classes | true  -> grant "4" because "stalled incumbent optional refill ranks behind healthy work"
+        false | true  | false | false | in valid_work_classes | false -> grant "3" because "optional parallel work ranked by expansion score"
+        _     | _     | _     | _     | _                     | _     -> deny because "unknown execution work class"
+    end
+end
+
+# Eligibility guard for reusing or waking a concrete idle/parked member.
+# Enforces witness independence, verifier/implementer separation, strict model
+# pin protection, cross-family diversity, role matching, and read-only safety.
+decision member_reuse_eligible
+    input member_healthy false
+    input member_role ""
+    input target_kind ""
+    input role_matches_required true
+    input is_task_author false
+    input member_strict_pin false
+    input requires_model_change false
+    input same_model_family false
+    input require_cross_family false
+    input member_prior_readonly false
+    input task_readonly false
+    input prefix_matched false
+    match member_healthy | member_role | target_kind | role_matches_required | is_task_author | member_strict_pin | requires_model_change | same_model_family | require_cross_family | member_prior_readonly | task_readonly | prefix_matched
+        false | _                    | _        | _     | _     | _    | _    | _    | _    | _    | _     | _     -> deny because "member is unhealthy"
+        true  | _                    | "review" | _     | true  | _    | _    | _    | _    | _    | _     | _     -> deny because "author cannot review own task"
+        true  | "verifier"           | "task"   | _     | _     | _    | _    | _    | _    | _    | _     | _     -> deny because "never convert independent verifier into implementer"
+        true  | "coordinator"        | _        | _     | _     | _    | _    | _    | _    | _    | _     | _     -> deny because "coordinator cannot claim worker or review slot"
+        true  | _                    | _        | _     | _     | true | true | _    | _    | _    | _     | _     -> deny because "strict model pin cannot be overridden"
+        true  | "verifier"           | "review" | _     | false | _    | _    | true | true | _    | _     | _     -> deny because "strict cross-family witness requires distinct model family"
+        true  | "verifier"           | "review" | _     | false | _    | _    | _    | _    | _    | _     | _     -> grant "eligible" because "independent verifier eligible for review"
+        true  | _                    | "review" | _     | _     | _    | _    | _    | _    | _    | _     | _     -> deny because "only independent verifier may claim review"
+        true  | in worker_like_roles | "task"   | false | _     | _    | _    | _    | _    | _    | _     | _     -> deny because "member role does not match task required role"
+        true  | in worker_like_roles | "task"   | true  | _     | _    | _    | _    | _    | true | false | false -> deny because "prior read-only worker blocked from writable task without prefix match"
+        true  | in worker_like_roles | "task"   | true  | _     | _    | _    | _    | _    | _    | _     | _     -> grant "eligible" because "worker eligible for task reuse or wake"
+        _     | _                    | _        | _     | _     | _    | _    | _    | _    | _    | _     | _     -> deny because "role and target combination not eligible"
+    end
+end
+
+# Guardrail for bounded speculative execution branches (Revision 5 section 1.4).
+decision speculation_admissible
+    input spec_valid false
+    input has_unknown_disposition false
+    input fallback_mode false
+    input within_budget false
+    input fits_pool false
+    input has_winner false
+    match has_winner | spec_valid | has_unknown_disposition | fallback_mode | within_budget | fits_pool
+        true  | _     | _     | _     | _     | _     -> grant "drain_losers" because "winner selected; preserve winner evidence and drain losing branches"
+        false | false | _     | _     | _     | _     -> deny because "speculation spec failed validation"
+        false | true  | true  | _     | _     | _     -> deny because "speculation forbidden when any disposition is unknown"
+        false | true  | false | true  | _     | _     -> deny because "speculation forbidden in degraded fallback mode"
+        false | true  | false | false | false | _     -> deny because "speculation exceeds explicit budget"
+        false | true  | false | false | true  | false -> deny because "speculation does not fit current pool capacity"
+        false | true  | false | false | true  | true  -> grant "allow" because "bounded speculation admissible within budget and pool capacity"
+        _     | _     | _     | _     | _     | _     -> deny because "unclassified speculation state"
+    end
+end

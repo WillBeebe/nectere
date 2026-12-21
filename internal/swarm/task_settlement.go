@@ -1019,6 +1019,7 @@ func (m *Manager) ResolveTask(req ResolveTaskRequest) (*TaskRecord, error) {
 		m.waker.ScheduleEvent(wk)
 	}
 	m.RecordMCPActivity(req.CallerConvID)
+	m.onTurnLoopTaskResolved(ls.swarmID, cp, priorStatus)
 	return cp, nil
 }
 
@@ -1189,6 +1190,7 @@ func (m *Manager) ResolveTasksBatch(req ResolveTasksBatchRequest) (*ResolveBatch
 		m.waker.ScheduleEvent(wk)
 	}
 	m.RecordMCPActivity(req.CallerConvID)
+	m.onTurnLoopTasksResolvedBatch(ls.swarmID, res.Resolved)
 	return res, nil
 }
 

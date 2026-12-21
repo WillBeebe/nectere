@@ -1,0 +1,127 @@
+{
+  "schema_version": "nectere/turnloop-contract/v1",
+  "pool_envelope": {
+    "pool_id": "pool-worked-16",
+    "pool_incarnation": "inc-16-01",
+    "operator_caps": {
+      "cpu_milli": 16000,
+      "memory_mib": 32768
+    },
+    "parent_limits": {
+      "cpu_milli": 16000,
+      "memory_mib": 32768
+    },
+    "effective": {
+      "cpu_milli": 16000,
+      "memory_mib": 32768
+    }
+  },
+  "incumbent_held": [
+    {
+      "reservation_id": "res-incumbent-1",
+      "scope_name": "nectere-lease-00000000000000000000000000000001.service",
+      "owner_known": true,
+      "scope_recognized": true,
+      "vector": {
+        "cpu_milli": 12000,
+        "memory_mib": 28672
+      }
+    }
+  ],
+  "waiting_large_job": {
+    "schema_version": "nectere/turnloop-contract/v1",
+    "key": {
+      "authority": {
+        "pool_id": "pool-worked-16",
+        "pool_incarnation": "inc-16-01",
+        "runner_id": "runner-a",
+        "operator_principal": "principal-local",
+        "root_swarm_id": "swarm-a",
+        "swarm_id": "swarm-a",
+        "auth_kind": "task_lease",
+        "task_id": "task-large",
+        "lease_id": "lease-large",
+        "lease_generation": 1,
+        "protocol_id": "proto-1",
+        "worker_id": "worker-a",
+        "grant_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+        "run_expires_at": "0001-01-01T00:00:00Z"
+      },
+      "invocation_id": "inv-large-1",
+      "attempt": 1
+    },
+    "recipe_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+    "input_snapshot_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+    "profile_id": "profile-large-4c6g",
+    "profile_revision": 1,
+    "profile_digest": "32cb2e413a83e96e2e067bc810e76c6df77d3a3898fd1b8742eaaa015a79fe1d",
+    "vector": {
+      "cpu_milli": 4000,
+      "memory_mib": 6144
+    },
+    "max_runtime_ns": 300000000000,
+    "latest_start_utc": "0001-01-01T00:00:00Z",
+    "hard_stop_utc": "2026-12-20T12:10:00Z",
+    "boot_deadline_ns": 600000000000,
+    "permitted_scope_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+    "work_class": "test",
+    "priority_band": "normal"
+  },
+  "parked_reviewer_job": {
+    "schema_version": "nectere/turnloop-contract/v1",
+    "key": {
+      "authority": {
+        "pool_id": "pool-worked-16",
+        "pool_incarnation": "inc-16-01",
+        "runner_id": "runner-b",
+        "operator_principal": "principal-local",
+        "root_swarm_id": "swarm-b",
+        "swarm_id": "swarm-b",
+        "auth_kind": "task_lease",
+        "task_id": "task-review",
+        "lease_id": "lease-review",
+        "lease_generation": 1,
+        "protocol_id": "proto-2",
+        "worker_id": "reviewer-parked",
+        "grant_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+        "run_expires_at": "0001-01-01T00:00:00Z"
+      },
+      "invocation_id": "inv-review-1",
+      "attempt": 1
+    },
+    "recipe_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+    "input_snapshot_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+    "profile_id": "profile-review-2c4g",
+    "profile_revision": 1,
+    "profile_digest": "9fbbcc011d01f3d4d8766bea9c098f5470f42e8c10ba2025682ae7b360d2a83a",
+    "vector": {
+      "cpu_milli": 2000,
+      "memory_mib": 4096
+    },
+    "max_runtime_ns": 300000000000,
+    "latest_start_utc": "0001-01-01T00:00:00Z",
+    "hard_stop_utc": "2026-12-20T12:10:00Z",
+    "boot_deadline_ns": 600000000000,
+    "permitted_scope_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+    "work_class": "verification",
+    "priority_band": "normal"
+  },
+  "release_event": {
+    "schema_version": "nectere/turnloop-contract/v1",
+    "event_id": "ev-parked-release-1",
+    "source": "pool_owner",
+    "runtime": "fake",
+    "session_incarnation": "pool-owner-epoch-1",
+    "swarm_id": "swarm-b",
+    "root_swarm_id": "swarm-b",
+    "logical_turn_id": "pool-release-1",
+    "phase": "capacity_release",
+    "monotonic_seq": 1,
+    "observed_at": "2026-12-20T12:00:05Z",
+    "boot_elapsed_ns": 35000000000,
+    "progress": {}
+  },
+  "expected_large_fit": false,
+  "expected_large_limiting": "memory_mib",
+  "expected_review_fit": true
+}

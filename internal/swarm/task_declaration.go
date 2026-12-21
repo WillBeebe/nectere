@@ -662,6 +662,7 @@ func (m *Manager) createTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 	m.RecordMCPActivity(callerConvID)
 	m.jevOnCreateTasksBatch(jevBatchCtx, out, evaluatedTiers)
 	m.recommendCreatedTasks(ls.swarmID, out)
+	m.onTurnLoopTasksCreated(ls.swarmID, out)
 	return out, nil
 }
 

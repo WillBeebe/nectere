@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,6 +25,9 @@ type pendingPermission struct {
 type sessionState struct {
 	fariScope           string
 	remoteOnly          bool
+	swarmID             string
+	memberName          string
+	workerBearer        bool
 	id                  string
 	remoteSessionID     string
 	forkSourceSessionID string
@@ -45,6 +47,8 @@ type sessionState struct {
 	status       string
 	loaded       bool
 	running      bool
+	turnBusy     bool
+	turnCanceled bool
 	killed       bool
 	activeTurnID string
 	lastReply    string
@@ -61,10 +65,11 @@ type sessionState struct {
 	completedTurns map[string]bool
 	pendingPerms   map[uint32]*pendingPermission
 
-	activeCancel context.CancelFunc
-	activeStream TurnStream
-	turnGen      uint64
-	killGen      uint64
+	activeCancel  context.CancelFunc
+	activeStream  TurnStream
+	activeTracker *harness.TurnStreamTracker
+	turnGen       uint64
+	killGen       uint64
 }
 
 func isDeferredCLISessionID(id string) bool {
@@ -264,11 +269,20 @@ func (d *Driver) StartCascade(ctx context.Context, params lsclient.StartCascadeP
 		return "", errors.New("opencode: CreateSession returned empty session id")
 	}
 
+	swarmID, memberName := harness.ParseSwarmMemberTags(params.Tags)
+
 	d.mu.Lock()
+	if d.closed.Load() {
+		d.mu.Unlock()
+		_ = tr.CancelSession(context.Background(), sid)
+		return "", ErrClosed
+	}
 	st := d.getOrCreateSessionLocked(sid)
 	st.loaded = true
 	st.fariScope = harness.FariTaskScope(params.Tags)
 	st.remoteOnly = harness.RemoteOnly(params.Tags)
+	st.swarmID = firstNonEmpty(swarmID, st.swarmID)
+	st.memberName = firstNonEmpty(memberName, st.memberName)
 	st.agentName = firstNonEmpty(params.AgentName, st.agentName)
 	st.model = firstNonEmpty(model, st.model)
 	st.workDir = firstNonEmpty(workDir, st.workDir)
@@ -351,11 +365,20 @@ func (d *Driver) ForkCascade(ctx context.Context, params lsclient.StartCascadePa
 		return "", errors.New("opencode: ForkSession returned empty session id")
 	}
 
+	swarmID, memberName := harness.ParseSwarmMemberTags(params.Tags)
+
 	d.mu.Lock()
+	if d.closed.Load() {
+		d.mu.Unlock()
+		_ = tr.CancelSession(context.Background(), sid)
+		return "", ErrClosed
+	}
 	st := d.getOrCreateSessionLocked(sid)
 	st.loaded = true
 	st.fariScope = harness.FariTaskScope(params.Tags)
 	st.remoteOnly = harness.RemoteOnly(params.Tags)
+	st.swarmID = firstNonEmpty(swarmID, st.swarmID)
+	st.memberName = firstNonEmpty(memberName, st.memberName)
 	st.agentName = firstNonEmpty(params.AgentName, st.agentName)
 	st.model = firstNonEmpty(model, st.model)
 	st.workDir = firstNonEmpty(workDir, st.workDir)
@@ -403,31 +426,16 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 	}
 
 	var (
-		canonicalID          string
-		prevStatus           string
-		prevTurnID           string
-		prevModel            string
-		turnGen              uint64
-		turnID               string
-		model                string
-		workDir              string
-		readOnly             bool
-		effectivePrompt      string
-		markInstructionsSent bool
-		userID               string
-		targetSessionID      string
-		useFork              bool
-		waitKillGen          uint64
-		haveWaitKillGen      bool
+		canonicalID     string
+		fariScope       string
+		remoteOnly      bool
+		readOnly        bool
+		waitKillGen     uint64
+		haveWaitKillGen bool
 	)
-
-	var fariScope string
-	var remoteOnly bool
-	// Per-session turn serialization: wait cleanly until any active turn on this
-	// session finishes before claiming the next turn slot.
+	// Per-session turn serialization: wait cleanly until any active turn
+	// (including its terminal event emission) finishes before claiming the slot.
 	for {
-		nowStr := time.Now().UTC().Format(time.RFC3339)
-
 		d.mu.Lock()
 		if d.closed.Load() {
 			d.mu.Unlock()
@@ -442,60 +450,14 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 			return context.Canceled
 		}
 
-		if !st.running {
+		if !st.turnBusy {
+			st.turnBusy = true
+			st.turnCanceled = false
+			st.killed = false
 			canonicalID = st.id
 			fariScope = st.fariScope
 			remoteOnly = st.remoteOnly
-			prevStatus = st.status
-			prevTurnID = st.activeTurnID
-			prevModel = st.model
-
-			model = firstNonEmpty(strings.TrimSpace(params.PlanModel), st.model)
-			workDir = firstNonEmpty(st.workDir, d.cfg.WorkspaceDir)
 			readOnly = st.readOnly || isStrictPolicy(d.cfg.ApprovalPolicy)
-
-			effectivePrompt = promptText
-			markInstructionsSent = false
-			if !st.instructionsSent && strings.TrimSpace(st.instructions) != "" {
-				effectivePrompt = "<agent_instructions>\n" + strings.TrimSpace(st.instructions) + "\n</agent_instructions>\n\n" + promptText
-				markInstructionsSent = true
-			}
-
-			if st.forkPending && st.forkSourceSessionID != "" {
-				targetSessionID = st.forkSourceSessionID
-				useFork = true
-			} else {
-				targetSessionID = st.remoteSessionID
-				useFork = false
-			}
-
-			st.turnGen++
-			turnGen = st.turnGen
-			turnID = fmt.Sprintf("turn-%d", turnGen)
-
-			st.loaded = true
-			st.running = true
-			st.killed = false
-			st.status = "CASCADE_RUN_STATUS_RUNNING"
-			st.lastError = ""
-			st.activeTurnID = turnID
-			st.activeCancel = nil
-			st.activeStream = nil
-			if model != "" {
-				st.model = model
-			}
-			st.updatedAt = nowStr
-
-			userID = firstNonEmpty(params.ClientMessageID, fmt.Sprintf("user-%d", len(st.items)+1))
-			st.upsertItem(harness.TranscriptItem{
-				ID:        userID,
-				Role:      "user",
-				Kind:      "userMessage",
-				Text:      promptText,
-				Status:    "completed",
-				Timestamp: nowStr,
-			})
-			d.notifyStateChangedLocked()
 			d.mu.Unlock()
 			break
 		}
@@ -512,17 +474,10 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 		}
 	}
 
-	rollbackTurn := func() {
+	releaseBusyOnPrepErr := func() {
 		d.mu.Lock()
-		if cur := d.sessions[canonicalID]; cur != nil && cur.turnGen == turnGen {
-			cur.running = false
-			cur.status = prevStatus
-			cur.activeTurnID = prevTurnID
-			cur.model = prevModel
-			if idx, ok := cur.itemIndex[userID]; ok && idx == len(cur.items)-1 {
-				cur.items = cur.items[:idx]
-				delete(cur.itemIndex, userID)
-			}
+		if cur := d.sessions[canonicalID]; cur != nil {
+			cur.turnBusy = false
 			d.notifyStateChangedLocked()
 		}
 		d.mu.Unlock()
@@ -534,7 +489,7 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 	if fariScope != "" {
 		execToken, err = d.cfg.FariTaskToken(fariScope)
 		if err != nil {
-			rollbackTurn()
+			releaseBusyOnPrepErr()
 			return err
 		}
 	} else if remoteOnly {
@@ -543,36 +498,119 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 	} else if d.cfg.ExecTokenResolver != nil {
 		execToken = strings.TrimSpace(d.cfg.ExecTokenResolver(canonicalID))
 	}
+	workerBearer := execToken != ""
 	workerConfigDir, scopeErr := d.prepareWorkerConfigDir(canonicalID, mcpURL, readOnly)
 	if scopeErr != nil {
-		rollbackTurn()
+		releaseBusyOnPrepErr()
 		return scopeErr
 	}
 
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	startCtx, startCancel := context.WithCancel(ctx)
+
 	d.mu.Lock()
 	if d.closed.Load() {
+		if cur := d.sessions[canonicalID]; cur != nil {
+			cur.turnBusy = false
+			d.notifyStateChangedLocked()
+		}
 		d.mu.Unlock()
+		startCancel()
 		cleanupWorkerConfigDir(workerConfigDir)
-		rollbackTurn()
 		return ErrClosed
 	}
 	cur := d.sessions[canonicalID]
-	if cur == nil || !cur.running || cur.killed || cur.turnGen != turnGen {
-		shouldCleanup := cur == nil || cur.killed
-		d.mu.Unlock()
-		if shouldCleanup {
-			cleanupWorkerConfigDir(workerConfigDir)
+	if cur == nil || cur.killed || cur.turnCanceled {
+		if cur != nil {
+			cur.turnBusy = false
+			d.notifyStateChangedLocked()
 		}
+		d.mu.Unlock()
+		startCancel()
+		cleanupWorkerConfigDir(workerConfigDir)
 		return context.Canceled
 	}
+
+	swarmID := cur.swarmID
+	memberName := cur.memberName
+	prevStatus := cur.status
+	prevTurnID := cur.activeTurnID
+	prevModel := cur.model
+
+	model := firstNonEmpty(strings.TrimSpace(params.PlanModel), cur.model)
+	workDir := firstNonEmpty(cur.workDir, d.cfg.WorkspaceDir)
+	readOnly = cur.readOnly || isStrictPolicy(d.cfg.ApprovalPolicy)
+
+	effectivePrompt := promptText
+	markInstructionsSent := false
+	if !cur.instructionsSent && strings.TrimSpace(cur.instructions) != "" {
+		effectivePrompt = "<agent_instructions>\n" + strings.TrimSpace(cur.instructions) + "\n</agent_instructions>\n\n" + promptText
+		markInstructionsSent = true
+	}
+
+	var (
+		targetSessionID string
+		useFork         bool
+	)
+	if cur.forkPending && cur.forkSourceSessionID != "" {
+		targetSessionID = cur.forkSourceSessionID
+		useFork = true
+	} else {
+		targetSessionID = cur.remoteSessionID
+		useFork = false
+	}
+
+	cur.turnGen++
+	turnGen := cur.turnGen
+	turnID := fmt.Sprintf("turn-%d", turnGen)
+	tracker := harness.NewTurnStreamTracker(turnID)
+
+	cur.loaded = true
+	cur.running = true
+	cur.status = "CASCADE_RUN_STATUS_RUNNING"
+	cur.lastError = ""
+	cur.activeTurnID = turnID
+	cur.activeCancel = startCancel
+	cur.activeStream = nil
+	cur.activeTracker = tracker
+	cur.workerBearer = workerBearer
 	cur.workerConfigDir = workerConfigDir
 	if d.workerDirs == nil {
 		d.workerDirs = make(map[string]struct{})
 	}
 	d.workerDirs[workerConfigDir] = struct{}{}
+	if model != "" {
+		cur.model = model
+	}
+	cur.updatedAt = nowStr
+
+	userID := firstNonEmpty(params.ClientMessageID, fmt.Sprintf("user-%d", len(cur.items)+1))
+	cur.upsertItem(harness.TranscriptItem{
+		ID:        userID,
+		Role:      "user",
+		Kind:      "userMessage",
+		Text:      promptText,
+		Status:    "completed",
+		Timestamp: nowStr,
+	})
+	d.wg.Add(1)
+	d.notifyStateChangedLocked()
 	d.mu.Unlock()
 
-	stream, err := tr.StartTurn(ctx, TurnRequest{
+	handedOff := false
+	defer func() {
+		startCancel()
+		if !handedOff {
+			d.wg.Done()
+		}
+	}()
+
+	// Emit pre_turn off-lock strictly BEFORE StartTurn dispatches to the
+	// transport so pre_turn happens-before any ACP session/request_permission,
+	// streamed frame, StartTurn error, or CancelCascadeInvocation terminal event.
+	d.emitTurnEvent(d.newOpenCodeTurnEvent(canonicalID, swarmID, memberName, turnID, harness.TurnEventTurnStart, workerBearer))
+
+	stream, err := tr.StartTurn(startCtx, TurnRequest{
 		SessionID:      targetSessionID,
 		Fork:           useFork,
 		Prompt:         effectivePrompt,
@@ -586,25 +624,78 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 		ConfigDir:      workerConfigDir,
 	})
 	if err != nil {
-		d.handleRateLimit("turn/start", err)
-		rollbackTurn()
+		isRL := d.handleRateLimit("turn/start", err)
+		wasCanceled := errors.Is(err, context.Canceled) || d.closed.Load()
+		d.mu.Lock()
+		if cur := d.sessions[canonicalID]; cur == nil || cur.turnGen != turnGen || cur.killed || cur.turnCanceled {
+			wasCanceled = true
+		}
+		d.mu.Unlock()
+		if tracker.MarkTerminal() {
+			if wasCanceled {
+				d.emitTurnEvent(d.newOpenCodeTurnEvent(canonicalID, swarmID, memberName, turnID, harness.TurnEventCanceled, workerBearer))
+			} else {
+				errClass, sig := classifyOpenCodeError(err.Error(), isRL, "turn_start_error")
+				ev := d.newOpenCodeTurnEvent(canonicalID, swarmID, memberName, turnID, harness.TurnEventError, workerBearer)
+				ev.IsError = true
+				ev.ErrorClass = errClass
+				ev.Signal = sig
+				d.emitTurnEvent(ev)
+			}
+		}
+		d.mu.Lock()
+		if cur := d.sessions[canonicalID]; cur != nil && cur.turnGen == turnGen {
+			cur.running = false
+			cur.turnBusy = false
+			cur.status = firstNonEmpty(prevStatus, "CASCADE_RUN_STATUS_IDLE")
+			if cur.status == "CASCADE_RUN_STATUS_RUNNING" {
+				cur.status = "CASCADE_RUN_STATUS_IDLE"
+			}
+			cur.activeTurnID = prevTurnID
+			cur.activeCancel = nil
+			cur.activeStream = nil
+			cur.activeTracker = nil
+			cur.model = prevModel
+			if !wasCanceled {
+				cur.lastError = err.Error()
+			}
+			if idx, ok := cur.itemIndex[userID]; ok && idx == len(cur.items)-1 {
+				cur.items = cur.items[:idx]
+				delete(cur.itemIndex, userID)
+			}
+			d.notifyStateChangedLocked()
+		}
+		d.mu.Unlock()
 		return err
 	}
 
 	turnCtx, turnCancel := context.WithCancel(context.Background())
 
 	d.mu.Lock()
-	if d.closed.Load() {
-		d.mu.Unlock()
-		turnCancel()
-		_ = stream.Close()
-		return ErrClosed
-	}
+	closedNow := d.closed.Load()
 	cur = d.sessions[canonicalID]
-	if cur == nil || !cur.running || cur.killed || cur.turnGen != turnGen {
+	if closedNow || cur == nil || !cur.running || cur.killed || cur.turnCanceled || cur.turnGen != turnGen {
 		d.mu.Unlock()
 		turnCancel()
 		_ = stream.Close()
+		if tracker.MarkTerminal() {
+			d.emitTurnEvent(d.newOpenCodeTurnEvent(canonicalID, swarmID, memberName, turnID, harness.TurnEventCanceled, workerBearer))
+		}
+		d.mu.Lock()
+		if cur := d.sessions[canonicalID]; cur != nil && cur.turnGen == turnGen {
+			cur.running = false
+			cur.turnBusy = false
+			cur.status = "CASCADE_RUN_STATUS_IDLE"
+			cur.activeCancel = nil
+			cur.activeStream = nil
+			cur.activeTracker = nil
+			cur.pendingPerms = make(map[uint32]*pendingPermission)
+			d.notifyStateChangedLocked()
+		}
+		d.mu.Unlock()
+		if closedNow {
+			return ErrClosed
+		}
 		return nil
 	}
 	if markInstructionsSent {
@@ -612,14 +703,26 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 	}
 	cur.activeCancel = turnCancel
 	cur.activeStream = stream
-	d.wg.Add(1)
+	cur.activeTracker = tracker
+	handedOff = true
 	d.mu.Unlock()
 
-	go d.pumpTurnStream(canonicalID, turnGen, turnID, turnCtx, turnCancel, stream)
+	go d.pumpTurnStream(canonicalID, swarmID, memberName, turnGen, turnID, workerBearer, tracker, turnCtx, turnCancel, stream)
 	return nil
 }
 
-func (d *Driver) pumpTurnStream(convID string, turnGen uint64, turnID string, turnCtx context.Context, turnCancel context.CancelFunc, stream TurnStream) {
+func (d *Driver) pumpTurnStream(
+	convID string,
+	swarmID string,
+	memberName string,
+	turnGen uint64,
+	turnID string,
+	workerBearer bool,
+	tracker *harness.TurnStreamTracker,
+	turnCtx context.Context,
+	turnCancel context.CancelFunc,
+	stream TurnStream,
+) {
 	defer d.wg.Done()
 	defer turnCancel()
 	defer func() { _ = stream.Close() }()
@@ -630,6 +733,8 @@ func (d *Driver) pumpTurnStream(convID string, turnGen uint64, turnID string, tu
 		streamedBuf        strings.Builder
 		gotAssistantInTurn bool
 		sawResultUsage     bool
+		sawSystemStartup   bool
+		sawCleanStepStop   bool
 		rateLimitHandled   bool
 		seenUsageIDs       = make(map[string]struct{})
 	)
@@ -640,20 +745,76 @@ func (d *Driver) pumpTurnStream(convID string, turnGen uint64, turnID string, tu
 			// Invoke handleRateLimit BEFORE locking d.mu and notifying idle waiters so
 			// WaitForConversationFullyIdle callers always observe updated callbacks and
 			// invalidated model caches immediately upon wakeup.
-			if !rateLimitHandled && !errors.Is(err, io.EOF) && !errors.Is(err, context.Canceled) {
+			var isRL bool
+			if !rateLimitHandled && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, context.Canceled) {
 				if lsclient.IsRateLimitErr(err) || isRateLimitText(err.Error()) {
+					isRL = true
 					d.handleRateLimit("turn", err)
 				}
 			}
+
+			var wasCanceled bool
 			d.mu.Lock()
 			if st := d.sessions[convID]; st != nil && st.turnGen == turnGen {
-				if !errors.Is(err, io.EOF) && !errors.Is(err, context.Canceled) && !st.killed && st.lastError == "" {
+				wasCanceled = st.killed || st.turnCanceled || d.closed.Load() || errors.Is(err, context.Canceled)
+			} else {
+				wasCanceled = true
+			}
+			d.mu.Unlock()
+
+			// Emit terminal turn boundary off-lock BEFORE setting st.running=false
+			// and waking WaitForConversationFullyIdle.
+			baseEv := d.newOpenCodeTurnEvent(convID, swarmID, memberName, turnID, "", workerBearer)
+			switch {
+			case wasCanceled:
+				if eofEv, ok := tracker.EOFEvent(baseEv, false, true); ok {
+					d.emitTurnEvent(eofEv)
+				}
+			case errors.Is(err, io.EOF):
+				// OpenCode CLI (`opencode run --format json`) completes turns
+				// via `step_finish{reason:"stop"}` followed by clean EOF rather
+				// than a separate "result" frame. Distinguish clean completion
+				// (UnexpectedEOF=false -> PhasePostTurn) from abrupt mid-turn
+				// EOF (UnexpectedEOF=true -> PhaseInterrupted).
+				if eofEv, ok := tracker.EOFEvent(baseEv, !sawCleanStepStop, false); ok {
+					if eofEv.UnexpectedEOF {
+						eofEv.ErrorClass = "unexpected_eof"
+					}
+					d.emitTurnEvent(eofEv)
+				}
+			case errors.Is(err, io.ErrUnexpectedEOF):
+				if eofEv, ok := tracker.EOFEvent(baseEv, true, false); ok {
+					eofEv.ErrorClass = "transport_eof"
+					d.emitTurnEvent(eofEv)
+				}
+			default:
+				if tracker.MarkTerminal() {
+					errClass, sig := classifyOpenCodeError(err.Error(), isRL || rateLimitHandled || lsclient.IsRateLimitErr(err), "stream_error")
+					baseEv.Kind = harness.TurnEventError
+					baseEv.IsError = true
+					baseEv.ErrorClass = errClass
+					baseEv.Signal = sig
+					d.emitTurnEvent(baseEv)
+				}
+			}
+
+			// Ensure Turn 1's stream (and subprocess group) is fully closed
+			// BEFORE releasing turnBusy so a queued Turn 2 cannot overlap
+			// StartTurn while Turn 1's stream is still closing.
+			_ = stream.Close()
+
+			d.mu.Lock()
+			if st := d.sessions[convID]; st != nil && st.turnGen == turnGen {
+				if !errors.Is(err, io.EOF) && !errors.Is(err, context.Canceled) && !st.killed && !st.turnCanceled && st.lastError == "" {
 					st.lastError = err.Error()
 				}
 				st.running = false
+				st.turnBusy = false
 				st.status = "CASCADE_RUN_STATUS_IDLE"
 				st.activeCancel = nil
 				st.activeStream = nil
+				st.activeTracker = nil
+				st.pendingPerms = make(map[uint32]*pendingPermission)
 				st.completedTurns[turnID] = true
 				st.updatedAt = time.Now().UTC().Format(time.RFC3339)
 				d.notifyStateChangedLocked()
@@ -664,9 +825,11 @@ func (d *Driver) pumpTurnStream(convID string, turnGen uint64, turnID string, tu
 
 		// Handle stream-level rate-limit error events before setting st.lastError and
 		// notifying waiters (important when returnOnError=true).
-		if ev.Type == "error" || (ev.Type == "result" && ev.IsError) {
+		var evIsRateLimit bool
+		if ev.Type == "error" || (ev.Type == "result" && ev.IsError) || (ev.Type == "system" && ev.IsError) {
 			errMsg := firstNonEmpty(ev.ErrorMessage, ev.Text)
 			if errMsg != "" && isRateLimitText(errMsg) {
+				evIsRateLimit = true
 				if d.handleRateLimit("stream", &RateLimitError{
 					Method:  "stream",
 					Code:    http.StatusTooManyRequests,
@@ -678,10 +841,29 @@ func (d *Driver) pumpTurnStream(convID string, turnGen uint64, turnID string, tu
 		}
 
 		nowStr := firstNonEmpty(ev.Timestamp, time.Now().UTC().Format(time.RFC3339))
+		var emitEv *harness.DriverTurnEvent
 
 		d.mu.Lock()
 		st := d.sessions[convID]
-		if st == nil || st.turnGen != turnGen {
+		if st == nil || st.turnGen != turnGen || st.turnCanceled || st.killed || d.closed.Load() {
+			d.mu.Unlock()
+			baseEv := d.newOpenCodeTurnEvent(convID, swarmID, memberName, turnID, "", workerBearer)
+			if eofEv, ok := tracker.EOFEvent(baseEv, false, true); ok {
+				d.emitTurnEvent(eofEv)
+			}
+			_ = stream.Close()
+			d.mu.Lock()
+			if cur := d.sessions[convID]; cur != nil && cur.turnGen == turnGen {
+				cur.running = false
+				cur.turnBusy = false
+				cur.status = "CASCADE_RUN_STATUS_IDLE"
+				cur.activeCancel = nil
+				cur.activeStream = nil
+				cur.activeTracker = nil
+				cur.pendingPerms = make(map[uint32]*pendingPermission)
+				cur.updatedAt = time.Now().UTC().Format(time.RFC3339)
+				d.notifyStateChangedLocked()
+			}
 			d.mu.Unlock()
 			return
 		}
@@ -700,11 +882,32 @@ func (d *Driver) pumpTurnStream(convID string, turnGen uint64, turnID string, tu
 
 		switch ev.Type {
 		case "system":
+			sawCleanStepStop = false
 			if ev.Model != "" && st.model == "" {
 				st.model = ev.Model
 			}
+			if ev.IsError {
+				errMsg := firstNonEmpty(ev.ErrorMessage, ev.Text, "opencode system error")
+				st.lastError = errMsg
+				if tracker.MarkTerminal() {
+					errClass, sig := classifyOpenCodeError(errMsg, evIsRateLimit, "system_error")
+					out := d.newOpenCodeTurnEvent(convID, swarmID, memberName, turnID, harness.TurnEventSystem, workerBearer)
+					out.CallOrItemID = "system_error"
+					out.IsError = true
+					out.ErrorClass = errClass
+					out.Signal = sig
+					emitEv = &out
+				}
+			} else if !sawSystemStartup {
+				sawSystemStartup = true
+				out := d.newOpenCodeTurnEvent(convID, swarmID, memberName, turnID, harness.TurnEventSystem, workerBearer)
+				out.CallOrItemID = "init"
+				emitEv = &out
+			}
+			d.notifyStateChangedLocked()
 
 		case "thinking":
+			sawCleanStepStop = false
 			if ev.Text != "" {
 				thinkID := firstNonEmpty(ev.ItemID, fmt.Sprintf("think-%d", turnGen))
 				if ev.IsDelta {
@@ -723,6 +926,7 @@ func (d *Driver) pumpTurnStream(convID string, turnGen uint64, turnID string, tu
 			}
 
 		case "assistant":
+			sawCleanStepStop = false
 			if ev.IsDelta {
 				if currentAssistantID == "" {
 					currentAssistantID = firstNonEmpty(ev.ItemID, fmt.Sprintf("asst-%d-%d", turnGen, len(st.items)+1))
@@ -784,7 +988,8 @@ func (d *Driver) pumpTurnStream(convID string, turnGen uint64, turnID string, tu
 			}
 			d.notifyStateChangedLocked()
 
-		case "tool_call":
+		case "tool_call", "tool_result":
+			sawCleanStepStop = false
 			if currentAssistantID != "" {
 				if idx, ok := st.itemIndex[currentAssistantID]; ok && idx >= 0 && idx < len(st.items) {
 					st.items[idx].Status = "completed"
@@ -794,15 +999,29 @@ func (d *Driver) pumpTurnStream(convID string, turnGen uint64, turnID string, tu
 			}
 			lastAssistantText = ""
 			callID := firstNonEmpty(ev.CallID, ev.ItemID, fmt.Sprintf("tool-%d-%d", turnGen, len(st.items)+1))
+			status := firstNonEmpty(ev.Status, ev.Subtype)
 			st.upsertItem(harness.TranscriptItem{
 				ID:        callID,
 				Role:      "tool",
-				Kind:      "tool_call",
+				Kind:      ev.Type,
 				ToolName:  ev.ToolName,
 				Text:      ev.Text,
-				Status:    firstNonEmpty(ev.Status, ev.Subtype),
+				Status:    status,
 				Timestamp: nowStr,
 			})
+			if ev.IsError || isToolErrorStatus(status) {
+				errClass, sig := classifyOpenCodeError(firstNonEmpty(ev.ErrorMessage, status), false, "tool_error")
+				kind := harness.TurnEventToolCall
+				if ev.Type == "tool_result" {
+					kind = harness.TurnEventToolResult
+				}
+				out := d.newOpenCodeTurnEvent(convID, swarmID, memberName, turnID, kind, workerBearer)
+				out.CallOrItemID = callID
+				out.IsError = true
+				out.ErrorClass = errClass
+				out.Signal = sig
+				emitEv = &out
+			}
 			d.notifyStateChangedLocked()
 
 		case "step_finish":
@@ -829,6 +1048,12 @@ func (d *Driver) pumpTurnStream(convID string, turnGen uint64, turnID string, tu
 				}
 				currentAssistantID = ""
 				streamedBuf.Reset()
+			}
+			switch strings.ToLower(strings.TrimSpace(ev.Subtype)) {
+			case "stop", "end_turn", "end-turn", "completed", "complete", "done", "finished":
+				sawCleanStepStop = true
+			case "tool-calls", "tool_calls", "continue":
+				sawCleanStepStop = false
 			}
 			d.notifyStateChangedLocked()
 
@@ -858,29 +1083,73 @@ func (d *Driver) pumpTurnStream(convID string, turnGen uint64, turnID string, tu
 				}
 			}
 			if ev.IsError {
-				st.lastError = firstNonEmpty(ev.ErrorMessage, ev.Text, "opencode turn failed")
-			} else if ev.Text != "" {
-				if !gotAssistantInTurn {
-					st.upsertItem(harness.TranscriptItem{
-						ID:        fmt.Sprintf("asst-%d-result", turnGen),
-						Role:      "assistant",
-						Kind:      "assistant",
-						Text:      ev.Text,
-						Status:    "completed",
-						Timestamp: nowStr,
-					})
-					st.lastReply = ev.Text
-				} else if st.lastReply == "" {
-					st.lastReply = ev.Text
+				errMsg := firstNonEmpty(ev.ErrorMessage, ev.Text, "opencode turn failed")
+				st.lastError = errMsg
+				if tracker.MarkTerminal() {
+					errClass, sig := classifyOpenCodeError(errMsg, evIsRateLimit, "turn_failed")
+					out := d.newOpenCodeTurnEvent(convID, swarmID, memberName, turnID, harness.TurnEventResult, workerBearer)
+					out.IsError = true
+					out.ErrorClass = errClass
+					out.Signal = sig
+					emitEv = &out
+				}
+			} else {
+				if ev.Text != "" {
+					if !gotAssistantInTurn {
+						st.upsertItem(harness.TranscriptItem{
+							ID:        fmt.Sprintf("asst-%d-result", turnGen),
+							Role:      "assistant",
+							Kind:      "assistant",
+							Text:      ev.Text,
+							Status:    "completed",
+							Timestamp: nowStr,
+						})
+						st.lastReply = ev.Text
+					} else if st.lastReply == "" {
+						st.lastReply = ev.Text
+					}
+				}
+				if tracker.MarkTerminal() {
+					out := d.newOpenCodeTurnEvent(convID, swarmID, memberName, turnID, harness.TurnEventResult, workerBearer)
+					emitEv = &out
 				}
 			}
 			d.notifyStateChangedLocked()
 
+		case "canceled":
+			if tracker.MarkTerminal() {
+				out := d.newOpenCodeTurnEvent(convID, swarmID, memberName, turnID, harness.TurnEventCanceled, workerBearer)
+				emitEv = &out
+			}
+			d.notifyStateChangedLocked()
+
 		case "error":
-			st.lastError = firstNonEmpty(ev.ErrorMessage, ev.Text, "opencode error")
+			errMsg := firstNonEmpty(ev.ErrorMessage, ev.Text, "opencode error")
+			st.lastError = errMsg
+			if tracker.MarkTerminal() {
+				errClass, sig := classifyOpenCodeError(errMsg, evIsRateLimit, "opencode_error")
+				out := d.newOpenCodeTurnEvent(convID, swarmID, memberName, turnID, harness.TurnEventError, workerBearer)
+				out.IsError = true
+				out.ErrorClass = errClass
+				out.Signal = sig
+				emitEv = &out
+			}
 			d.notifyStateChangedLocked()
 		}
 		d.mu.Unlock()
+
+		if emitEv != nil {
+			d.emitTurnEvent(*emitEv)
+		}
+	}
+}
+
+func isToolErrorStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "error", "failed", "declined", "denied":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -1028,64 +1297,6 @@ func (d *Driver) HandlePermission(ctx context.Context, cascadeID, _ string, step
 	return nil
 }
 
-func buildACPPermissionOutcome(spec map[string]any, allow bool, scope string) map[string]any {
-	wantAlways := strings.Contains(strings.ToLower(scope), "always") || strings.Contains(strings.ToLower(scope), "session")
-	if optsRaw, ok := spec["options"].([]any); ok && len(optsRaw) > 0 {
-		var allowOnceID, allowAlwaysID, rejectOnceID, rejectAlwaysID string
-		for _, el := range optsRaw {
-			om := jMap(el)
-			if om == nil {
-				continue
-			}
-			optID := firstNonEmpty(strVal(om["optionId"]), strVal(om["id"]))
-			kind := strings.ToLower(strVal(om["kind"]))
-			switch kind {
-			case "allow_once":
-				if allowOnceID == "" {
-					allowOnceID = optID
-				}
-			case "allow_always":
-				if allowAlwaysID == "" {
-					allowAlwaysID = optID
-				}
-			case "reject_once":
-				if rejectOnceID == "" {
-					rejectOnceID = optID
-				}
-			case "reject_always":
-				if rejectAlwaysID == "" {
-					rejectAlwaysID = optID
-				}
-			}
-		}
-		if allow {
-			picked := allowOnceID
-			if wantAlways && allowAlwaysID != "" {
-				picked = allowAlwaysID
-			} else if picked == "" {
-				picked = allowAlwaysID
-			}
-			if picked != "" {
-				return map[string]any{"outcome": "selected", "optionId": picked}
-			}
-		} else {
-			picked := rejectOnceID
-			if wantAlways && rejectAlwaysID != "" {
-				picked = rejectAlwaysID
-			} else if picked == "" {
-				picked = rejectAlwaysID
-			}
-			if picked != "" {
-				return map[string]any{"outcome": "selected", "optionId": picked}
-			}
-		}
-	}
-	if allow {
-		return map[string]any{"outcome": "selected", "optionId": "allow_once"}
-	}
-	return map[string]any{"outcome": "cancelled"}
-}
-
 func (d *Driver) handleACPServerRequest(rawID json.RawMessage, method string, params json.RawMessage) {
 	acpTr, ok := d.tr.(*ACPTransport)
 	if !ok {
@@ -1110,7 +1321,16 @@ func (d *Driver) handleACPServerRequest(rawID json.RawMessage, method string, pa
 	}
 
 	d.mu.Lock()
-	st := d.getOrCreateSessionLocked(sid)
+	if d.closed.Load() {
+		d.mu.Unlock()
+		return
+	}
+	st := d.resolveSessionLocked(sid)
+	if st == nil || !st.running || st.turnCanceled || st.killed {
+		d.mu.Unlock()
+		_ = acpTr.Respond(context.Background(), rawID, map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}, nil)
+		return
+	}
 	stepIdx := st.nextWaitStep
 	st.nextWaitStep++
 	ws := lsclient.WaitingStep{
@@ -1126,8 +1346,21 @@ func (d *Driver) handleACPServerRequest(rawID json.RawMessage, method string, pa
 		rawID:       rawID,
 		waitingStep: ws,
 	}
+	canonicalID, evSwarmID, evMemberName, evTurnID, evBearer := st.id, st.swarmID, st.memberName, ws.TrajectoryID, st.workerBearer
 	d.notifyStateChangedLocked()
 	d.mu.Unlock()
+
+	// Emit off-lock synchronously on readLoop so the permission boundary is
+	// visible before HandlePermission responses can advance session/prompt to
+	// TurnEventResult, while pendingPerms is already queryable by observers.
+	callID := firstNonEmpty(strVal(m["toolCallId"]), strVal(m["callId"]), strVal(m["callID"]), fmt.Sprintf("step-%d", stepIdx))
+	if tc := jMap(m["toolCall"]); tc != nil && callID == fmt.Sprintf("step-%d", stepIdx) {
+		callID = firstNonEmpty(strVal(tc["toolCallId"]), strVal(tc["id"]), callID)
+	}
+	ev := d.newOpenCodeTurnEvent(canonicalID, evSwarmID, evMemberName, evTurnID, harness.TurnEventRequestPermission, evBearer)
+	ev.CallOrItemID = callID
+	ev.Signal = "approval_required"
+	d.emitTurnEvent(ev)
 }
 
 // CancelCascadeInvocation cancels the active turn (terminating the subprocess
@@ -1159,13 +1392,16 @@ func (d *Driver) CancelCascadeInvocation(ctx context.Context, cascadeID string, 
 		delete(d.workerDirs, workerDir)
 		st.killGen++
 	}
-	st.turnGen++
-	st.running = false
+	st.turnCanceled = true
 	st.killed = killBackgroundTasks
-	st.status = "CASCADE_RUN_STATUS_IDLE"
 	st.activeCancel = nil
 	st.activeStream = nil
 	st.pendingPerms = make(map[uint32]*pendingPermission)
+	if !st.turnBusy {
+		st.running = false
+		st.status = "CASCADE_RUN_STATUS_IDLE"
+		st.activeTracker = nil
+	}
 	st.updatedAt = time.Now().UTC().Format(time.RFC3339)
 	d.notifyStateChangedLocked()
 	d.mu.Unlock()
@@ -1209,119 +1445,4 @@ func (d *Driver) GetCascadeTokenUsage(_ context.Context, cascadeID string) (*lsc
 		return nil, ErrOffline
 	}
 	return &lsclient.TokenUsage{}, nil
-}
-
-func cloneTailTranscriptItems(items []harness.TranscriptItem, limit int) []harness.TranscriptItem {
-	if len(items) == 0 {
-		return nil
-	}
-	if limit > 0 && len(items) > limit {
-		return slices.Clone(items[len(items)-limit:])
-	}
-	return slices.Clone(items)
-}
-
-// GetTranscript implements harness.TranscriptProvider using in-memory tracked
-// items with bounded `opencode export <sessionID>` fallback.
-func (d *Driver) GetTranscript(ctx context.Context, conversationID string) (*harness.Transcript, error) {
-	return d.getTranscript(ctx, conversationID, 0)
-}
-
-// GetTranscriptTail implements harness.TailTranscriptProvider returning up to
-// the newest limit items from memory or bounded `opencode export <sessionID>`.
-func (d *Driver) GetTranscriptTail(ctx context.Context, conversationID string, limit int) (*harness.Transcript, error) {
-	return d.getTranscript(ctx, conversationID, limit)
-}
-
-func (d *Driver) getTranscript(ctx context.Context, conversationID string, limit int) (*harness.Transcript, error) {
-	if d == nil {
-		return nil, ErrOffline
-	}
-	if d.closed.Load() {
-		return nil, ErrClosed
-	}
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-	}
-	convID := strings.TrimSpace(conversationID)
-	if convID == "" {
-		return nil, errors.New("opencode: conversation_id is required")
-	}
-	if convID == "." || convID == ".." || strings.ContainsAny(convID, "/\\\x00") || strings.HasPrefix(convID, "-") {
-		return nil, fmt.Errorf("opencode: invalid conversation_id %q", conversationID)
-	}
-
-	d.mu.Lock()
-	st := d.resolveSessionLocked(convID)
-	var memItems []harness.TranscriptItem
-	var remoteID, title, status, updatedAt string
-	if st != nil {
-		memItems = cloneTailTranscriptItems(st.items, limit)
-		remoteID = st.remoteSessionID
-		title = st.title
-		status = st.status
-		updatedAt = st.updatedAt
-	}
-	d.mu.Unlock()
-
-	if len(memItems) > 0 {
-		return &harness.Transcript{
-			ConversationID: convID,
-			Driver:         hostOpenCode,
-			Title:          title,
-			Status:         firstNonEmpty(status, "recorded"),
-			UpdatedAt:      updatedAt,
-			Items:          memItems,
-		}, nil
-	}
-
-	if d.tr != nil {
-		exportID := firstNonEmpty(remoteID, convID)
-		if !isDeferredCLISessionID(exportID) {
-			exported, expErr := d.tr.ExportSession(normalizeCtx(ctx), exportID)
-			if expErr == nil && len(exported) > 0 {
-				items := cloneTailTranscriptItems(exported, limit)
-				return &harness.Transcript{
-					ConversationID: convID,
-					Driver:         hostOpenCode,
-					Title:          title,
-					Status:         firstNonEmpty(status, "recorded"),
-					UpdatedAt:      updatedAt,
-					Items:          items,
-				}, nil
-			}
-			if expErr != nil && st == nil {
-				return nil, fmt.Errorf("opencode: transcript for %q: %w", convID, expErr)
-			}
-		}
-	}
-
-	if st != nil {
-		return &harness.Transcript{
-			ConversationID: convID,
-			Driver:         hostOpenCode,
-			Title:          title,
-			Status:         firstNonEmpty(status, "idle"),
-			UpdatedAt:      updatedAt,
-			Items:          []harness.TranscriptItem{},
-		}, nil
-	}
-
-	return nil, fmt.Errorf("opencode: transcript for %q: %w", convID, os.ErrNotExist)
-}
-
-func firstWorkspaceDir(uris []string, fallback string) string {
-	for _, u := range uris {
-		s := strings.TrimSpace(u)
-		if s == "" {
-			continue
-		}
-		s = strings.TrimPrefix(s, "file://")
-		if s != "" {
-			return s
-		}
-	}
-	return strings.TrimSpace(fallback)
 }

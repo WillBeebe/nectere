@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -67,6 +69,14 @@ func WithConfig(cfg harness.Config) Option {
 func WithEndpoint(endpoint string) Option {
 	return func(d *Driver) {
 		d.endpoint = strings.TrimSpace(endpoint)
+	}
+}
+
+// WithTurnObserver attaches a non-blocking harness.TurnEventSink invoked
+// off-lock at Cursor driver turn lifecycle boundaries.
+func WithTurnObserver(fn harness.TurnEventSink) Option {
+	return func(d *Driver) {
+		d.cfg.TurnObserver = fn
 	}
 }
 
@@ -241,7 +251,9 @@ func (d *Driver) Close() error {
 		workerDirs := make([]string, 0, len(d.sessions))
 		for _, st := range d.sessions {
 			st.running = false
+			st.turnCanceled = true
 			st.status = "CASCADE_RUN_STATUS_IDLE"
+			st.pendingPerms = make(map[uint32]*pendingPermission)
 			if st.activeCancel != nil {
 				cancels = append(cancels, st.activeCancel)
 				st.activeCancel = nil
@@ -250,6 +262,7 @@ func (d *Driver) Close() error {
 				streams = append(streams, st.activeStream)
 				st.activeStream = nil
 			}
+			st.activeTracker = nil
 			if st.workerConfigDir != "" {
 				workerDirs = append(workerDirs, st.workerConfigDir)
 				st.workerConfigDir = ""
@@ -303,15 +316,44 @@ func (d *Driver) handleRateLimit(method string, err error) bool {
 }
 
 func (d *Driver) handleTransportEOF(_ error) {
+	var toEmit []harness.DriverTurnEvent
 	d.mu.Lock()
+	if d.closed.Load() {
+		d.mu.Unlock()
+		return
+	}
 	for _, st := range d.sessions {
-		st.running = false
-		if st.status == "CASCADE_RUN_STATUS_RUNNING" {
-			st.status = "CASCADE_RUN_STATUS_IDLE"
+		// If a turn is in-flight (StartTurn or live pumpTurnStream), the turn
+		// owner unblocks on EOF/ErrClosed and emits the terminal boundary in
+		// strict serial order before clearing running/turnBusy.
+		if st.activeStream != nil || st.turnBusy {
+			continue
+		}
+		if st.running || len(st.pendingPerms) > 0 {
+			st.running = false
+			if st.status == "CASCADE_RUN_STATUS_RUNNING" {
+				st.status = "CASCADE_RUN_STATUS_IDLE"
+			}
+			st.pendingPerms = make(map[uint32]*pendingPermission)
+			if st.activeTracker != nil {
+				base := d.newCursorTurnEvent(st.id, st.swarmID, st.memberName, st.activeTurnID, "")
+				if d.closed.Load() {
+					if ev, ok := st.activeTracker.EOFEvent(base, false, true); ok {
+						toEmit = append(toEmit, ev)
+					}
+				} else if ev, ok := st.activeTracker.EOFEvent(base, true, false); ok {
+					ev.ErrorClass = "transport_eof"
+					toEmit = append(toEmit, ev)
+				}
+				st.activeTracker = nil
+			}
 		}
 	}
 	d.notifyStateChangedLocked()
 	d.mu.Unlock()
+	for _, ev := range toEmit {
+		d.emitTurnEvent(ev)
+	}
 }
 
 func (d *Driver) liveTransport() (Transport, error) {
@@ -650,6 +692,55 @@ func optionStr(opts map[string]any, key string) string {
 	return strings.TrimSpace(s)
 }
 
+func (d *Driver) emitTurnEvent(ev harness.DriverTurnEvent) {
+	if d == nil || d.cfg.TurnObserver == nil {
+		return
+	}
+	if ev.Host == "" {
+		ev.Host = harness.HostCursor
+	}
+	harness.EmitTurnEvent(d.cfg.TurnObserver, ev)
+}
+
+func (d *Driver) newCursorTurnEvent(convID, swarmID, memberName, turnID, kind string) harness.DriverTurnEvent {
+	return harness.DriverTurnEvent{
+		Host:           harness.HostCursor,
+		ConversationID: convID,
+		SwarmID:        swarmID,
+		MemberName:     memberName,
+		TurnID:         turnID,
+		Kind:           kind,
+	}
+}
+
+// classifyCursorError maps raw CLI/ACP error messages into bounded privacy-safe
+// error classes and signal tokens without copying prompts, paths, or tokens.
+func classifyCursorError(rawMsg string, isRateLimit bool, defaultClass string) (errClass, signal string) {
+	if isRateLimit || isRateLimitText(rawMsg) {
+		return "rate_limit", "quota_exhausted"
+	}
+	low := strings.ToLower(strings.TrimSpace(rawMsg))
+	switch {
+	case strings.Contains(low, "out of memory") || strings.Contains(low, "oom") || strings.Contains(low, "signal 9") || strings.Contains(low, "sigkill"):
+		return "oom", "oom"
+	case strings.Contains(low, "permission denied") || strings.Contains(low, "approval") || strings.Contains(low, "declined") || strings.Contains(low, "denied"):
+		return "permission_denied", "permission_denied"
+	case strings.Contains(low, "workspace conflict") || strings.Contains(low, "lease conflict"):
+		return "workspace_conflict", "workspace_conflict"
+	case strings.Contains(low, "outcome unknown") || strings.Contains(low, "unknown outcome"):
+		return "unknown_result", "unknown_result"
+	case strings.Contains(low, "context canceled") || strings.Contains(low, "cancelled") || strings.Contains(low, "canceled"):
+		return "context_canceled", ""
+	case strings.Contains(low, "deadline exceeded") || strings.Contains(low, "timed out") || strings.Contains(low, "timeout"):
+		return "timeout", ""
+	default:
+		if defaultClass == "" {
+			defaultClass = "cursor_error"
+		}
+		return defaultClass, ""
+	}
+}
+
 func firstNonEmpty(vals ...string) string {
 	for _, s := range vals {
 		if t := strings.TrimSpace(s); t != "" {
@@ -657,4 +748,194 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+func cloneTailTranscriptItems(items []harness.TranscriptItem, limit int) []harness.TranscriptItem {
+	if len(items) == 0 {
+		return nil
+	}
+	if limit > 0 && len(items) > limit {
+		return slices.Clone(items[len(items)-limit:])
+	}
+	return slices.Clone(items)
+}
+
+// GetTranscript implements harness.TranscriptProvider using in-memory tracked
+// items and `~/.cursor/projects/*/agent-transcripts/**/<id>.jsonl` fallback.
+func (d *Driver) GetTranscript(ctx context.Context, conversationID string) (*harness.Transcript, error) {
+	return d.getTranscript(ctx, conversationID, 0)
+}
+
+// GetTranscriptTail implements harness.TailTranscriptProvider using bounded
+// reverse tail-scanning on JSONL transcript files or bounded in-memory slice cloning.
+func (d *Driver) GetTranscriptTail(ctx context.Context, conversationID string, limit int) (*harness.Transcript, error) {
+	return d.getTranscript(ctx, conversationID, limit)
+}
+
+func (d *Driver) getTranscript(ctx context.Context, conversationID string, limit int) (*harness.Transcript, error) {
+	if d == nil {
+		return nil, ErrOffline
+	}
+	if d.closed.Load() {
+		return nil, ErrClosed
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	convID := strings.TrimSpace(conversationID)
+	if convID == "" {
+		return nil, errors.New("cursor: conversation_id is required")
+	}
+	if convID == "." || convID == ".." || strings.ContainsAny(convID, "/\\\x00") {
+		return nil, fmt.Errorf("cursor: invalid conversation_id %q", conversationID)
+	}
+
+	d.mu.Lock()
+	st := d.sessions[convID]
+	var memItems []harness.TranscriptItem
+	var transcriptPath, title, status, updatedAt string
+	if st != nil {
+		memItems = cloneTailTranscriptItems(st.items, limit)
+		transcriptPath = st.transcriptPath
+		title = st.title
+		status = st.status
+		updatedAt = st.updatedAt
+	}
+	d.mu.Unlock()
+
+	if len(memItems) > 0 {
+		return &harness.Transcript{
+			ConversationID: convID,
+			Driver:         harness.HostCursor,
+			Title:          title,
+			Status:         firstNonEmpty(status, "recorded"),
+			UpdatedAt:      updatedAt,
+			Items:          memItems,
+		}, nil
+	}
+
+	if transcriptPath == "" {
+		transcriptPath = d.findTranscriptFile(convID)
+	}
+	if transcriptPath != "" {
+		items, modAt, err := readCursorTranscriptFile(transcriptPath, limit)
+		if err != nil {
+			return nil, err
+		}
+		if items == nil {
+			items = []harness.TranscriptItem{}
+		}
+		return &harness.Transcript{
+			ConversationID: convID,
+			Driver:         harness.HostCursor,
+			Title:          title,
+			Status:         firstNonEmpty(status, "recorded"),
+			UpdatedAt:      firstNonEmpty(updatedAt, modAt),
+			Items:          items,
+		}, nil
+	}
+
+	if st != nil {
+		return &harness.Transcript{
+			ConversationID: convID,
+			Driver:         harness.HostCursor,
+			Title:          title,
+			Status:         firstNonEmpty(status, "idle"),
+			UpdatedAt:      updatedAt,
+			Items:          []harness.TranscriptItem{},
+		}, nil
+	}
+
+	return nil, fmt.Errorf("cursor: transcript for %q: %w", convID, os.ErrNotExist)
+}
+
+func (d *Driver) findTranscriptFile(convID string) string {
+	var baseRoots []string
+	if cd := envVal(d.cfg, "CURSOR_CONFIG_DIR"); cd != "" {
+		baseRoots = append(baseRoots, filepath.Join(filepath.Clean(cd), "projects"))
+	}
+	if dd := strings.TrimSpace(d.cfg.DataDir); dd != "" {
+		baseRoots = append(baseRoots, filepath.Join(filepath.Clean(dd), "projects"))
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		baseRoots = append(baseRoots, filepath.Join(filepath.Clean(home), ".cursor", "projects"))
+	}
+
+	targetName := convID + ".jsonl"
+	for _, root := range baseRoots {
+		info, err := os.Stat(root)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		var found string
+		_ = filepath.WalkDir(root, func(p string, entry fs.DirEntry, walkErr error) error {
+			if walkErr != nil || entry.IsDir() {
+				return nil
+			}
+			// Only inspect files under an agent-transcripts directory.
+			if !strings.Contains(filepath.ToSlash(p), "/agent-transcripts/") {
+				return nil
+			}
+			name := entry.Name()
+			if name == targetName || (strings.HasSuffix(name, ".jsonl") && strings.Contains(name, convID)) {
+				found = p
+				return filepath.SkipAll
+			}
+			return nil
+		})
+		if found != "" {
+			return found
+		}
+	}
+	return ""
+}
+
+func readCursorTranscriptFile(path string, limit int) ([]harness.TranscriptItem, string, error) {
+	clean := filepath.Clean(strings.TrimSpace(path))
+	info, err := os.Lstat(clean)
+	if err != nil {
+		return nil, "", fmt.Errorf("cursor: stat transcript %q: %w", clean, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, "", fmt.Errorf("cursor: refusing symlink transcript %q", clean)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, "", fmt.Errorf("cursor: transcript %q is not a regular file", clean)
+	}
+	f, err := os.Open(clean)
+	if err != nil {
+		return nil, "", fmt.Errorf("cursor: open transcript %q: %w", clean, err)
+	}
+	defer func() { _ = f.Close() }()
+
+	var items []harness.TranscriptItem
+	if limit > 0 {
+		items, err = harness.ReadTranscriptTailFile(f, info.Size(), maxTranscriptBytes, limit)
+		if err != nil {
+			return nil, "", fmt.Errorf("cursor: read transcript %q: %w", clean, err)
+		}
+	} else {
+		raw, readErr := io.ReadAll(io.LimitReader(f, maxTranscriptBytes))
+		if readErr != nil {
+			return nil, "", fmt.Errorf("cursor: read transcript %q: %w", clean, readErr)
+		}
+		items = harness.ParseTranscriptJSONL(raw)
+	}
+	return items, info.ModTime().UTC().Format(time.RFC3339), nil
+}
+
+func firstWorkspaceDir(uris []string, fallback string) string {
+	for _, u := range uris {
+		s := strings.TrimSpace(u)
+		if s == "" {
+			continue
+		}
+		s = strings.TrimPrefix(s, "file://")
+		if s != "" {
+			return s
+		}
+	}
+	return strings.TrimSpace(fallback)
 }

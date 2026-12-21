@@ -15,6 +15,9 @@ func handleOpenCodeHook(event, rawCLIEvent string, raw []byte) (map[string]any, 
 	if err != nil {
 		return map[string]any{}, 0
 	}
+	in.Host = hookFormatOpenCode
+	in.LogicalTurnID = firstNonEmptyStr(in.LogicalTurnID, extra.GenerationID)
+	in.EventSeq = firstNonEmptyStr(extra.ToolUseID, extra.CallID, extra.GenerationID, in.EventSeq)
 	if event == "" && in.HookEventName != "" {
 		event = normalizeHookEvent(in.HookEventName)
 	}
@@ -30,7 +33,16 @@ func handleOpenCodeHook(event, rawCLIEvent string, raw []byte) (map[string]any, 
 	case "pre-tool-use":
 		return handleOpenCodePreToolUse(in, extra)
 	case "post-tool-use":
-		return handleOpenCodePostToolUse(in, baseCWD), 0
+		return handleOpenCodePostToolUse(in, extra, baseCWD), 0
+	case "post-tool-use-failure":
+		emitTurnLoopHookEvent(in, hookFormatOpenCode, "post_tool_use_failure", firstNonEmptyStr(extra.ToolUseID, extra.CallID, extra.GenerationID, in.EventSeq), firstNonEmptyStr(extra.GenerationID, in.LogicalTurnID), true, classifyHookErrorClass(in.Error, extra.Status))
+		return map[string]any{}, 0
+	case "session-error":
+		emitTurnLoopHookEvent(in, hookFormatOpenCode, "session_error", firstNonEmptyStr(extra.GenerationID, in.EventSeq), firstNonEmptyStr(extra.GenerationID, in.LogicalTurnID), true, classifyHookErrorClass(in.Error, extra.Status))
+		return map[string]any{}, 0
+	case "message-aborted":
+		emitTurnLoopHookEvent(in, hookFormatOpenCode, "message_aborted", firstNonEmptyStr(extra.GenerationID, in.EventSeq), firstNonEmptyStr(extra.GenerationID, in.LogicalTurnID), false, "canceled")
+		return map[string]any{}, 0
 	case "stop":
 		return handleOpenCodeStop(in, extra), 0
 	default:
@@ -93,8 +105,12 @@ func handleOpenCodePreToolUse(in hookInput, extra snakeExtraInput) (map[string]a
 	return out, 0
 }
 
-func handleOpenCodePostToolUse(in hookInput, baseCWD string) map[string]any {
-	if in.ToolCall == nil || activeconv.IsSyntheticConvID(in.ConversationID) || strings.TrimSpace(in.Error) != "" {
+func handleOpenCodePostToolUse(in hookInput, extra snakeExtraInput, baseCWD string) map[string]any {
+	if strings.TrimSpace(in.Error) != "" || strings.EqualFold(strings.TrimSpace(extra.Status), "error") {
+		emitTurnLoopHookEvent(in, hookFormatOpenCode, "post_tool_use_failure", firstNonEmptyStr(extra.ToolUseID, extra.CallID, extra.GenerationID, in.EventSeq), firstNonEmptyStr(extra.GenerationID, in.LogicalTurnID), true, classifyHookErrorClass(in.Error, extra.Status))
+		return map[string]any{}
+	}
+	if in.ToolCall == nil || activeconv.IsSyntheticConvID(in.ConversationID) {
 		return map[string]any{}
 	}
 	in.additionalEdits = normalizeCodexToolEditedPath(in.ToolCall.Args, in.ToolCall.Name, baseCWD, in.WorkspacePaths)

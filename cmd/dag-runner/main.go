@@ -37,6 +37,7 @@ import (
 	_ "github.com/WillBeebe/nectere/internal/harness/codex"
 	_ "github.com/WillBeebe/nectere/internal/harness/cursor"
 	_ "github.com/WillBeebe/nectere/internal/harness/opencode"
+	_ "github.com/WillBeebe/nectere/internal/harness/vertexmaas"
 	"github.com/WillBeebe/nectere/internal/leaseworker"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/mcp"
@@ -45,6 +46,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
 	statebackend "github.com/WillBeebe/nectere/internal/swarm/state/backend"
+	turnloopbootstrap "github.com/WillBeebe/nectere/internal/turnloop/bootstrap"
 	"github.com/WillBeebe/nectere/internal/worktree"
 	"gopkg.in/yaml.v3"
 )
@@ -186,11 +188,11 @@ func parseRunnerFlags(args []string) (runnerOptions, bool, error) {
 	}
 	norm := harness.NormalizeHost(opts.Host)
 	switch norm {
-	case harness.HostAuto, harness.HostAntigravity, harness.HostCodex, harness.HostCursor, harness.HostClaude, harness.HostOpenCode, "agent-plugins":
+	case harness.HostAuto, harness.HostAntigravity, harness.HostCodex, harness.HostCursor, harness.HostClaude, harness.HostOpenCode, harness.HostVertexMaaS, "agent-plugins":
 		opts.Host = norm
 		return opts, false, nil
 	default:
-		return opts, false, fmt.Errorf("unsupported --host %q (want auto|antigravity|codex|cursor|claude|opencode)", opts.Host)
+		return opts, false, fmt.Errorf("unsupported --host %q (want auto|antigravity|codex|cursor|claude|opencode|vertex-maas)", opts.Host)
 	}
 }
 
@@ -393,6 +395,7 @@ func buildDriverConfig(host, pluginRoot, dataDir, pluginDataDir, agentsDir, mcpU
 				return tok
 			})(convID)
 		},
+		TurnObserver: newDagRunnerTurnObserver(swarmMgrRef),
 	}
 	if host == harness.HostCodex || host == harness.HostClaude {
 		// Spawned Codex threads use this bearer for sidecar MCP. Claude
@@ -559,6 +562,7 @@ func main() {
 	if drvMeta := drv.DriverMeta(); host != "agent-plugins" && strings.TrimSpace(drvMeta.Name) != "" {
 		host = drvMeta.Name
 	}
+	driverWiring := inspectDagRunnerDriverWiring(host, driverHost, drv, driverCfg.TurnObserver != nil)
 
 	wakeHub, wrappedLS, executionLS := prepareInteractiveWakeClients(drv)
 	closeEarly := func() {
@@ -570,20 +574,30 @@ func main() {
 		closeEarly()
 		log.Fatalf("init DAG manager: %v", err)
 	}
-	fabricaAdmitter, err := fabricaadmit.OpenFromEnv(dataDir)
-	if err != nil {
+	hostLabel := comlinkbridge.DefaultHostLabel()
+	turnloopCfg, tlCfgErr := loadDagRunnerTurnLoopConfig(dataDir, pluginDataDir, driverWiring.HostKind, hostLabel, os.Getenv)
+	if tlCfgErr != nil {
 		closeEarly()
-		log.Fatalf("init fabrica admitter: %v", err)
+		log.Fatalf("[dag-runner] invalid turnloop configuration: %v", tlCfgErr)
 	}
-	if fabricaAdmitter != nil {
-		rec, rErr := fabricaAdmitter.Reconcile(context.Background(), leaseworker.UnitActive, nil)
-		if rErr != nil {
+	applyDagRunnerDriverWiring(&turnloopCfg, driverWiring)
+	var fabricaAdmitter *fabricaadmit.Admitter
+	if !turnloopCfg.Enabled {
+		fabricaAdmitter, err = fabricaadmit.OpenFromEnv(dataDir)
+		if err != nil {
 			closeEarly()
-			log.Fatalf("reconcile fabrica state: %v", rErr)
+			log.Fatalf("init fabrica admitter: %v", err)
 		}
-		log.Printf("[fabrica] enabled state=%s expired=%d released=%d retained=%d",
-			fabricaAdmitter.StatePath(), len(rec.Expired), len(rec.Released), len(rec.Retained))
-		mgr.SetFabricaAdmitter(fabricaAdmitter)
+		if fabricaAdmitter != nil {
+			rec, rErr := fabricaAdmitter.Reconcile(context.Background(), leaseworker.UnitActive, nil)
+			if rErr != nil {
+				closeEarly()
+				log.Fatalf("reconcile fabrica state: %v", rErr)
+			}
+			log.Printf("[fabrica] enabled state=%s expired=%d released=%d retained=%d",
+				fabricaAdmitter.StatePath(), len(rec.Expired), len(rec.Released), len(rec.Retained))
+			mgr.SetFabricaAdmitter(fabricaAdmitter)
+		}
 	}
 
 	vaultKey, err := nexumledger.LoadOrCreateVaultKey(filepath.Join(dataDir, "vault.key"))
@@ -628,9 +642,43 @@ func main() {
 	startPeriodicGitRefSweep(refSweepCtx, swarmMgr, 6*time.Hour, 24*time.Hour)
 	startPeriodicWorktreeHygiene(refSweepCtx, pluginDataDir, wtMgr, swarmMgr, 60*time.Minute)
 
-	broker, brokerErr := initBuildBroker(dataDir, newModeAHostCapacityProvider(dataDir, lc))
-	if brokerErr != nil {
-		log.Printf("[dag-runner] warning: init Phase 0B buildbroker failed: %v (nex_verify_run / /api/verify/run disabled)", brokerErr)
+	var (
+		turnloopStack *turnloopbootstrap.Stack
+		broker        *buildbroker.Broker
+		brokerErr     error
+	)
+	if turnloopCfg.Active() {
+		tlCtx, tlCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		var tlReport turnloopbootstrap.StartReport
+		turnloopStack, tlReport, err = startDagRunnerTurnLoop(tlCtx, swarmMgr, dataDir, turnloopCfg, newModeAHostCapacityProvider(dataDir, lc))
+		tlCancel()
+		if err != nil {
+			swarmMgr.Close()
+			_ = wtMgr.Close()
+			closeEarly()
+			log.Fatalf("[dag-runner] turnloop bootstrap failed closed: %v", err)
+		}
+		if turnloopStack.ManagedComputeEnrolled() {
+			broker = turnloopStack.Broker()
+			log.Printf("[dag-runner] turnloop enabled mode=managed_compute pool=%s inc=%s epoch=%d phase=%s enforcement=%s runtime=%s driver_hooks=%v cpu_milli=%d mem_mib=%d socket=%q",
+				tlReport.PoolID, tlReport.PoolIncarnation, tlReport.OwnerEpoch, tlReport.Phase,
+				tlReport.EnforcementMode, tlReport.HostRuntime, tlReport.DriverHooksWired,
+				tlReport.Envelope.Effective.CPUMilli, tlReport.Envelope.Effective.MemoryMiB, tlReport.SocketPath)
+		} else {
+			if turnloopCfg.DefaultConfinementNote != "" {
+				log.Printf("[dag-runner] turnloop enabled mode=reasoning_only runtime=%s driver_hooks=%v managed_compute=false reason=%q",
+					tlReport.HostRuntime, tlReport.DriverHooksWired, turnloopCfg.DefaultConfinementNote)
+			} else {
+				log.Printf("[dag-runner] turnloop enabled mode=reasoning_only runtime=%s driver_hooks=%v managed_compute=false",
+					tlReport.HostRuntime, tlReport.DriverHooksWired)
+			}
+		}
+	}
+	if broker == nil {
+		broker, brokerErr = initBuildBroker(dataDir, newModeAHostCapacityProvider(dataDir, lc))
+		if brokerErr != nil {
+			log.Printf("[dag-runner] warning: init Phase 0B buildbroker failed: %v (nex_verify_run / /api/verify/run disabled)", brokerErr)
+		}
 	}
 	startHostHygiene(refSweepCtx, pluginDataDir, dataDir, broker, 60*time.Minute)
 	jevRunner := wireJevShadowRunner(dataDir, swarmMgr, mgr)
@@ -649,7 +697,10 @@ func main() {
 			policyRt.attachBridge(nil)
 			lc.markClosedBeforeStart()
 			lc.shutdownWith(func() {
-				if broker != nil {
+				if turnloopStack != nil {
+					closeDagRunnerTurnLoop(turnloopStack, 5*time.Second)
+				}
+				if broker != nil && (turnloopStack == nil || turnloopStack.Broker() != broker) {
 					_ = broker.Close()
 				}
 				if wtMgr != nil {
@@ -707,7 +758,6 @@ func main() {
 		ComputeClient:          exchangeComputeClient{},
 	}
 
-	hostLabel := comlinkbridge.DefaultHostLabel()
 	srv := server.New(server.Config{
 		PluginRoot:             pluginRoot,
 		DataDir:                dataDir,
@@ -730,6 +780,7 @@ func main() {
 		HostKind:               host,
 	})
 	defer srv.Close()
+	wireDagRunnerTurnLoopServer(turnloopStack, srv)
 	if broker != nil {
 		srv.SetBuildBroker(broker)
 		swarmMgr.SetBuildBroker(broker)
@@ -775,15 +826,7 @@ func main() {
 			histSvc.AttachBridge(cb)
 		}
 		policyRt.attachBridge(cb)
-		if path := strings.TrimSpace(os.Getenv(exchange.ConfigEnv)); path != "" {
-			lc.computeDone = make(chan struct{})
-			go func() {
-				defer close(lc.computeDone)
-				if err := exchange.Serve(lc.ctx, cb, path); err != nil {
-					log.Printf("[dag-runner] compute provider unavailable: %v", err)
-				}
-			}()
-		}
+		maybeStartDagRunnerExchangeServe(lc, cb, os.Getenv(exchange.ConfigEnv), turnloopStack, exchange.Serve)
 		cb.SetFabricaAdmitter(fabricaAdmitter)
 	})
 
@@ -863,6 +906,15 @@ func main() {
 		rec := swarmMgr.ReconcileRestartedSwarms()
 		if rec.Swarms > 0 {
 			log.Printf("[dag-runner] restart_recovery swarms=%d local_members=%d coordinators=%d", rec.Swarms, rec.LocalMembers, rec.Coordinators)
+		}
+		if turnloopStack != nil {
+			recCtx, recCancel := context.WithTimeout(context.Background(), 10*time.Second)
+			if tlRec, rErr := turnloopStack.Recover(recCtx); rErr != nil {
+				log.Printf("[dag-runner] turnloop_restart_recovery warning err=%v phase=%s", rErr, tlRec.Admission.Phase)
+			} else {
+				log.Printf("[dag-runner] turnloop_restart_recovery epoch=%d phase=%s outbox_reconciled=%d", tlRec.Admission.OwnerEpoch, tlRec.Admission.Phase, tlRec.Outbox.DecisionsReconciled)
+			}
+			recCancel()
 		}
 	}
 	log.Printf("[dag-runner] listening on http://127.0.0.1:%d host=%s daemon=%v boot_ms=%d backend=%s sqlite_layout=%s restarted=%v prev_pid=%d token_rotated=%v active_swarms=%d total_swarms=%d (plugin=%s data=%s plugin_data=%s)",

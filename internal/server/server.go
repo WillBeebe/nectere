@@ -85,10 +85,24 @@ type (
 		ConversationID     string   `json:"conversationId"`
 		RootConversationID string   `json:"rootConversationId"`
 		WorkspacePaths     []string `json:"workspacePaths"`
+		Host               string   `json:"host,omitempty"`
+		HookEventName      string   `json:"hookEventName,omitempty"`
+		EventSeq           string   `json:"eventSeq,omitempty"`
+		LogicalTurnID      string   `json:"logicalTurnId,omitempty"`
+		StepIdx            int      `json:"stepIdx,omitempty"`
 	}
 	hookPreInvReq struct {
 		hookSessionReq
-		InvocationNum int `json:"invocationNum"`
+		InvocationNum int  `json:"invocationNum"`
+		ContextOnly   bool `json:"contextOnly,omitempty"`
+	}
+	hookStopReq struct {
+		ConversationID string `json:"conversationId"`
+		Host           string `json:"host,omitempty"`
+		HookEventName  string `json:"hookEventName,omitempty"`
+		EventSeq       string `json:"eventSeq,omitempty"`
+		LogicalTurnID  string `json:"logicalTurnId,omitempty"`
+		StepIdx        int    `json:"stepIdx,omitempty"`
 	}
 	hookPostToolReq struct {
 		hookSessionReq
@@ -315,6 +329,27 @@ func New(cfg Config) *Server {
 	return s
 }
 
+// NotifyDecisionCard publishes a coalesced, read-only SSE refresh signal for
+// AuxPane subscribers when a TurnLoop decision commits for swarmID. It never
+// wakes agents, invokes models, or mutates swarm state.
+func (s *Server) NotifyDecisionCard(swarmID string) {
+	if s == nil || s.events == nil || swarmID == "" || s.events.ActiveCount() == 0 {
+		return
+	}
+	var boardSeq uint64
+	if s.cfg.Swarms != nil {
+		if snap, ok := s.cfg.Swarms.GetSwarmReadOnly(swarmID); ok && snap != nil {
+			boardSeq = snap.BoardSeq
+		}
+	}
+	s.events.publish(ssePendingKey{event: "swarm", target: swarmID, action: "decision_card"}, sseEvent{
+		Event:    "swarm",
+		Target:   swarmID,
+		Action:   "decision_card",
+		BoardSeq: boardSeq,
+	})
+}
+
 // SetBuildBroker wires or replaces the Phase 0B single-flight BuildBroker used
 // by POST /api/verify/run. Passing nil disables brokered verification fail-closed (503).
 func (s *Server) SetBuildBroker(b *buildbroker.Broker) {
@@ -440,20 +475,6 @@ func swarmPostHandler[Req any](s *Server, needSnap, strictJSON bool, diskOp stri
 			return
 		}
 		writeJSONCompressed(w, r, http.StatusOK, res, false)
-	}
-}
-
-func hookHandler[Req any](s *Server, fn func(*swarm.Manager, Req) map[string]any) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		out := map[string]any{}
-		if s.cfg.Swarms != nil {
-			var req Req
-			_ = decodeJSON(r, &req)
-			if res := fn(s.cfg.Swarms, req); len(res) > 0 {
-				out = res
-			}
-		}
-		writeJSON(w, http.StatusOK, out)
 	}
 }
 
@@ -611,6 +632,8 @@ func (s *Server) routes() {
 		{"GET /api/swarms/{id}/stats", s.handleSwarmStats},
 		{"GET /api/swarms/{id}/flight-recorder", s.handleFlightRecorder},
 		{"GET /api/swarms/{id}/telemetry", s.handleSwarmTelemetry},
+		{"GET /api/swarms/{id}/decision-cards", s.handleSwarmDecisionCards},
+		{"GET /api/swarms/{id}/decision-cards/{decision_id}", s.handleSwarmDecisionCardDetail},
 		{"GET /api/swarms/{id}/discovery", swarmGetHandler(s, false, "discover_swarm_goal", http.StatusNotFound, func(m *swarm.Manager, _ *swarm.SwarmSnapshot, r *http.Request) (any, error) {
 			return m.DiscoverSwarmGoal(r.PathValue("id"))
 		})},
@@ -746,25 +769,15 @@ func (s *Server) routes() {
 			})
 		})},
 		{"POST /api/mcp/call", s.handleMCPCall},
-		{"POST /api/hooks/session-start", hookHandler(s, func(m *swarm.Manager, req hookSessionReq) map[string]any {
-			return injectStepsMap(buildHookInjectSteps(m.BuildSessionStartContextWithWorkspace(req.ConversationID, req.RootConversationID, req.WorkspacePaths), nil))
-		})},
-		{"POST /api/hooks/pre-invocation", hookHandler(s, func(m *swarm.Manager, req hookPreInvReq) map[string]any {
-			return injectStepsMap(buildHookInjectSteps(m.BuildPreInvocationDeltaWithWorkspace(req.ConversationID, req.RootConversationID, req.WorkspacePaths, req.InvocationNum), s.buildPreInvocationUISteps(req.ConversationID)))
-		})},
+		{"POST /api/hooks/session-start", s.handleHookSessionStart},
+		{"POST /api/hooks/pre-invocation", s.handleHookPreInvocation},
 		{"POST /api/hooks/post-tool-use", s.handleHookPostToolUse},
+		{"POST /api/hooks/turn-event", s.handleHookTurnEvent},
 		{"GET /api/sessions/{conv_id}/wakes", s.handleSessionWakesSSE},
 		{"POST /api/sessions/{conv_id}/wakes/{id}/ack", s.handleSessionWakeAck},
 		{"POST /api/hooks/cursor-pre-tool", s.handleHookCursorPreTool},
 		{"POST /api/hooks/pre-tool-ticket", s.handleHookCursorPreTool},
-		{"POST /api/hooks/stop", hookHandler(s, func(m *swarm.Manager, req struct {
-			ConversationID string `json:"conversationId"`
-		}) map[string]any {
-			if block, reason := m.CheckStopGuard(req.ConversationID); block {
-				return map[string]any{"decision": "continue", "reason": reason}
-			}
-			return nil
-		})},
+		{"POST /api/hooks/stop", s.handleHookStop},
 	} {
 		s.mux.HandleFunc(rt.pat, s.auth(rt.fn))
 	}

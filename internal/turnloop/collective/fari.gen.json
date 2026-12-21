@@ -1,0 +1,10 @@
+{
+  "package": "collective",
+  "programs": [
+    {
+      "source": "policy.fari",
+      "func": "CollectivePolicy",
+      "output": "policy_gen.go"
+    }
+  ]
+}

@@ -1,0 +1,153 @@
+fari 2
+# Versioned Fari 2 collective evaluation policy for Catena Revision 5 (Package D).
+# Pure deterministic decision rules shared by DeterministicEvaluator and
+# CogitamusEvaluator. No Fari decision grants authority on its own; Nectere
+# and Nexum validate leases, plan heads, revisions, and pool grants before commit.
+
+set elasticity_directions "expand contract yield"
+
+# Workforce elasticity mode selection across ready work, reviews, openings,
+# physical fit, contraction, voluntary yield, and serial restraint.
+decision workforce_mode
+    input serial_frontier false
+    input pool_blocked false
+    input has_ready false
+    input has_reviews false
+    input has_openings false
+    input has_fit false
+    input over_target false
+    input yield_preferred false
+    match serial_frontier | pool_blocked | has_ready | has_reviews | has_openings | has_fit | over_target | yield_preferred
+        _     | _     | _     | _     | _     | _     | true  | _     -> grant "contract"         because "occupied capacity exceeds desired target; stop refills, cancel pending starts, and drain excess"
+        _     | true  | true  | _     | _     | _     | false | _     -> grant "blocked"          because "ready work blocked by pool cordon, pressure, or budget"
+        _     | true  | _     | true  | _     | _     | false | _     -> grant "blocked"          because "eligible reviews blocked by pool cordon, pressure, or budget"
+        _     | false | true  | _     | true  | true  | false | _     -> grant "expand"           because "expand or reuse members for fitting ready work"
+        _     | false | _     | true  | true  | true  | false | _     -> grant "expand"           because "start fitting independent reviews"
+        _     | false | true  | _     | true  | false | false | _     -> grant "blocked"          because "openings exist but no ready task fits available capacity"
+        _     | false | _     | true  | true  | false | false | _     -> grant "blocked"          because "openings exist but no review fits available capacity"
+        _     | false | true  | _     | false | _     | false | _     -> grant "at_capacity"      because "member slots fully occupied or pending"
+        _     | false | _     | true  | false | _     | false | _     -> grant "at_capacity"      because "member slots fully occupied or pending for reviews"
+        _     | _     | false | false | _     | _     | false | true  -> grant "yield"            because "voluntarily yield idle opportunity for waiting sibling swarm"
+        true  | _     | false | false | _     | _     | false | false -> grant "serial_restraint" because "serial frontier cannot benefit from extra members"
+        _     | _     | _     | _     | _     | _     | _     | _     -> grant "keep"             because "no workforce target change needed"
+    end
+end
+
+# Resource dimension classification across cordon, pressure, quota/budget,
+# impossible profiles, full fit, partial fit, and zero fit.
+decision resource_disposition
+    input cordoned false
+    input pause_starts false
+    input budget_exhausted false
+    input quota_exhausted false
+    input impossible_profile false
+    input has_demand false
+    input fit_count_zero false
+    input partial_fit false
+    match cordoned | pause_starts | budget_exhausted | quota_exhausted | impossible_profile | has_demand | fit_count_zero | partial_fit
+        true  | _     | _     | _     | _     | _     | _     | _     -> grant "blocked_cordoned"   because "pool is cordoned pending reconciliation"
+        false | true  | _     | _     | _     | _     | _     | _     -> grant "blocked_pressure"   because "host resource pressure paused new starts"
+        false | false | true  | _     | _     | true  | _     | _     -> grant "blocked_budget"     because "swarm budget exhausted"
+        false | false | false | true  | _     | true  | _     | _     -> grant "blocked_quota"      because "model quota exhausted"
+        false | false | false | false | true  | true  | true  | _     -> grant "blocked_impossible" because "task profile exceeds pool envelope"
+        false | false | false | false | _     | true  | true  | _     -> grant "blocked_capacity"   because "zero ready items fit current free vector"
+        false | false | false | false | _     | true  | false | true  -> grant "blocked_partial"    because "only a subset of ready profiles fits free capacity"
+        false | false | false | false | _     | true  | false | false -> grant "act_fit"            because "all selected profiles fit available pool capacity"
+        _     | _     | _     | _     | _     | _     | _     | _     -> grant "keep_fit"           because "pool capacity healthy with no new demand"
+    end
+end
+
+# Progress dimension classification: missing evidence maps strictly to unknown;
+# chatter (messages/heartbeats/retries without verified progress) flags stall.
+decision progress_disposition
+    input missing_evidence false
+    input has_verified_progress false
+    input blocker_present false
+    input failed_or_interrupted false
+    input stalled_chatter false
+    match missing_evidence | has_verified_progress | blocker_present | failed_or_interrupted | stalled_chatter
+        true  | _     | _     | _     | _     -> grant "unknown" because "missing or incomplete turn evidence"
+        false | _     | true  | _     | _     -> grant "blocked" because "explicit progress blocker reported"
+        false | false | false | true  | _     -> grant "blocked" because "turn failed or interrupted without verified progress"
+        false | false | false | false | true  -> grant "blocked" because "repeated retries or chatter without verified progress"
+        _     | _     | _     | _     | _     -> grant "keep"    because "progress tracking healthy"
+    end
+end
+
+# Models and specialists dimension: never override an explicit model pin or
+# silently increase spend; prefer zero-model helpers or permitted taper.
+decision model_disposition
+    input budget_exhausted false
+    input quota_exhausted false
+    input pin_protected false
+    input smaller_feasible false
+    input has_helper false
+    input tight_budget_or_quota false
+    match budget_exhausted | quota_exhausted | pin_protected | smaller_feasible | has_helper | tight_budget_or_quota
+        true  | _     | _     | _     | true  | _     -> grant "invoke_helper"  because "use zero-model executable helper under exhausted budget"
+        true  | _     | _     | _     | false | _     -> grant "blocked_budget" because "budget exhausted with no zero-model helper"
+        false | true  | _     | _     | true  | _     -> grant "invoke_helper"  because "use zero-model executable helper under exhausted quota"
+        false | true  | _     | _     | false | _     -> grant "blocked_quota"  because "quota exhausted with no zero-model helper"
+        false | false | true  | true  | _     | _     -> grant "pin_keep"       because "explicit model pin preserved despite smaller profile hint"
+        false | false | true  | _     | _     | true  -> grant "pin_keep"       because "explicit model pin preserved under tight budget or quota"
+        false | false | false | true  | _     | _     -> grant "taper"          because "smaller profile feasible for unpinned member"
+        false | false | false | false | true  | true  -> grant "invoke_helper"  because "prefer zero-model helper under tight budget or quota"
+        false | false | false | false | false | true  -> grant "taper"          because "taper unpinned member under tight budget or quota"
+        _     | _     | _     | _     | _     | _     -> grant "keep"           because "model tiers and quota aligned"
+    end
+end
+
+# Cross-swarm cooperation using anonymized aggregate contention signals only.
+# Never pair yield with expand on the same worker group.
+decision cooperation_disposition
+    input blocked_siblings false
+    input high_priority_waiting false
+    input has_safe_yield false
+    input expanding_workers false
+    input starvation_risk false
+    input coalescable_hint false
+    input fallback_or_unknown false
+    match blocked_siblings | high_priority_waiting | has_safe_yield | expanding_workers | starvation_risk | coalescable_hint | fallback_or_unknown
+        true  | _     | true  | false | _     | _     | _     -> grant "yield"             because "voluntarily yield at safe boundary for compute-blocked sibling"
+        _     | true  | true  | false | _     | _     | _     -> grant "yield"             because "voluntarily yield at safe boundary for high-priority sibling"
+        true  | _     | _     | _     | true  | _     | _     -> grant "starvation_warn"   because "waiting sibling swarm faces starvation risk with no safe yield"
+        _     | _     | _     | _     | _     | true  | false -> grant "coalesce_proposal" because "propose scoped work coalescing"
+        _     | _     | _     | _     | _     | _     | _     -> grant "keep"              because "no cross-swarm cooperation action needed"
+    end
+end
+
+# Completion and consolidation boundary: only coordinator may emit settlement
+# proposals, and never during degraded fallback or unknown dispositions.
+decision completion_disposition
+    input all_work_done false
+    input only_blocked_remain false
+    input actor_role ""
+    input fallback_or_unknown false
+    match all_work_done | only_blocked_remain | actor_role | fallback_or_unknown
+        true  | _     | "coordinator" | false -> grant "propose_settlement" because "all required work and reviews settled; propose coordinator settlement"
+        true  | _     | _             | true  -> grant "defer_degraded"     because "defer settlement proposal while degraded or evidence unknown"
+        true  | _     | _             | false -> grant "authority_exceeded" because "only coordinator may propose goal settlement"
+        false | true  | _             | _     -> grant "blocked"            because "only blocked tasks remain with zero active leases"
+        _     | _     | _             | _     -> grant "keep"               because "goal work in progress"
+    end
+end
+
+# Oscillation damping and recursive self-trigger prevention (Revision 5 section 5).
+# Dampens repeated opposite or identical target mutations under unchanged state;
+# never dampens genuine openings when state materially changed.
+decision damping_guard
+    input prev_direction ""
+    input next_direction ""
+    input material_change false
+    match prev_direction | next_direction | material_change
+        _          | _          | true  -> grant "allow" because "material state change permits fresh target decision"
+        "expand"   | "contract" | false -> deny          because "dampen expand-to-contract oscillation under unchanged state"
+        "contract" | "expand"   | false -> deny          because "dampen contract-to-expand oscillation under unchanged state"
+        "expand"   | "yield"    | false -> deny          because "dampen expand-to-yield oscillation under unchanged state"
+        "yield"    | "expand"   | false -> deny          because "dampen yield-to-expand oscillation under unchanged state"
+        "expand"   | "expand"   | false -> deny          because "prevent recursive expand self-trigger under unchanged state"
+        "contract" | "contract" | false -> deny          because "prevent recursive contract self-trigger under unchanged state"
+        "yield"    | "yield"    | false -> deny          because "prevent recursive yield self-trigger under unchanged state"
+        _          | _          | _     -> grant "allow" because "non-oscillating transition permitted"
+    end
+end

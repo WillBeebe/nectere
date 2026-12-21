@@ -1,0 +1,10 @@
+{
+  "package": "contract",
+  "programs": [
+    {
+      "source": "policy.fari",
+      "func": "TurnLoopPolicy",
+      "output": "policy_gen.go"
+    }
+  ]
+}

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
@@ -34,6 +35,19 @@ type pendingServerReq struct {
 	questionIDs []string
 }
 
+// codexTurnAttempt tracks one SendUserCascadeMessage turn/start lifecycle so
+// in-flight startups, cancels, unexpected EOFs, and Driver.Close share one
+// at-most-once terminal boundary without leaking stale turn IDs across turns.
+type codexTurnAttempt struct {
+	gen           uint64
+	startTurnID   string
+	turnID        string
+	tracker       *harness.TurnStreamTracker
+	canceled      bool
+	eof           bool
+	countedCancel bool
+}
+
 type threadState struct {
 	id          string
 	title       string
@@ -43,12 +57,16 @@ type threadState struct {
 	rolloutPath string
 	parentID    string
 	rootID      string
+	swarmID     string
+	memberName  string
 
 	status       string
 	loaded       bool
 	running      bool
 	killed       bool
+	turnCanceled bool
 	activeTurnID string
+	lastTurnID   string
 	lastReply    string
 	lastError    string
 	updatedAt    string
@@ -58,10 +76,20 @@ type threadState struct {
 	items        []harness.TranscriptItem
 	itemIndex    map[string]int
 
-	usage          lsclient.TokenUsage
-	seenTurns      map[string]struct{}
-	completedTurns map[string]bool
-	pendingReqs    map[uint32]*pendingServerReq
+	usage                lsclient.TokenUsage
+	seenTurns            map[string]struct{}
+	completedTurns       map[string]bool
+	startedTurns         map[string]bool
+	terminalTurns        map[string]bool
+	startupEmitted       bool
+	startupHadScope      bool
+	turnGen              uint64
+	activeAttempt        *codexTurnAttempt
+	canceledStartupCount int
+	pendingReqs          map[uint32]*pendingServerReq
+	// emitMu serializes TurnObserver callbacks per thread without holding
+	// d.threadsMu (lock order is strictly shutdownMu -> emitMu -> d.threadsMu).
+	emitMu sync.Mutex
 }
 
 func (d *Driver) getOrCreateThreadLocked(threadID string) *threadState {
@@ -77,11 +105,33 @@ func (d *Driver) getOrCreateThreadLocked(threadID string) *threadState {
 			itemIndex:      make(map[string]int),
 			seenTurns:      make(map[string]struct{}),
 			completedTurns: make(map[string]bool),
+			startedTurns:   make(map[string]bool),
+			terminalTurns:  make(map[string]bool),
 			pendingReqs:    make(map[uint32]*pendingServerReq),
 		}
 		d.threads[threadID] = st
 	}
 	return st
+}
+
+// markTurnTerminalLocked records at-most-once terminal emission for a turn on st.
+// Caller must hold d.threadsMu.
+func (st *threadState) markTurnTerminalLocked(turnID string, hadActive bool) bool {
+	if st == nil {
+		return false
+	}
+	if st.terminalTurns == nil {
+		st.terminalTurns = make(map[string]bool)
+	}
+	tid := strings.TrimSpace(turnID)
+	if tid != "" {
+		if st.terminalTurns[tid] {
+			return false
+		}
+		st.terminalTurns[tid] = true
+		return true
+	}
+	return hadActive
 }
 
 func (d *Driver) notifyStateChangedLocked() {
@@ -181,7 +231,7 @@ func (st *threadState) toSummary() lsclient.TrajectorySummary {
 	ws := st.waitingStepsSlice()
 	return lsclient.TrajectorySummary{
 		CascadeID:            st.id,
-		TrajectoryID:         st.activeTurnID,
+		TrajectoryID:         firstNonEmpty(st.activeTurnID, st.lastTurnID),
 		Status:               st.status,
 		ParentConversationID: st.parentID,
 		RootConversationID:   firstNonEmpty(st.rootID, st.parentID),
@@ -264,6 +314,14 @@ func (d *Driver) StartCascade(ctx context.Context, params lsclient.StartCascadeP
 		}
 	}
 
+	d.inFlightStarts.Add(1)
+	inFlightReleased := false
+	defer func() {
+		if !inFlightReleased {
+			d.inFlightStarts.Add(-1)
+		}
+	}()
+
 	var resp threadResultEnvelope
 	forkedFrom := ""
 	if forkID := strings.TrimSpace(params.ForkFromID); forkID != "" {
@@ -295,7 +353,13 @@ func (d *Driver) StartCascade(ctx context.Context, params lsclient.StartCascadeP
 		return "", errors.New("codex: thread/start returned empty thread id")
 	}
 
+	swarmID, memberName := harness.ParseSwarmMemberTags(params.Tags)
+
 	d.threadsMu.Lock()
+	if d.closed.Load() {
+		d.threadsMu.Unlock()
+		return "", ErrClosed
+	}
 	st := d.getOrCreateThreadLocked(tid)
 	st.loaded = true
 	st.model = firstNonEmpty(model, st.model)
@@ -303,6 +367,8 @@ func (d *Driver) StartCascade(ctx context.Context, params lsclient.StartCascadeP
 	st.agentName = firstNonEmpty(params.AgentName, st.agentName)
 	st.rolloutPath = firstNonEmpty(rolloutPath, st.rolloutPath)
 	st.title = firstNonEmpty(params.Title, name, st.title)
+	st.swarmID = firstNonEmpty(swarmID, st.swarmID)
+	st.memberName = firstNonEmpty(memberName, st.memberName)
 	if forkedFrom != "" {
 		st.parentID = forkedFrom
 		if parent, ok := d.threads[forkedFrom]; ok {
@@ -314,6 +380,22 @@ func (d *Driver) StartCascade(ctx context.Context, params lsclient.StartCascadeP
 	st.updatedAt = time.Now().UTC().Format(time.RFC3339)
 	d.notifyStateChangedLocked()
 	d.threadsMu.Unlock()
+
+	st.emitMu.Lock()
+	d.threadsMu.Lock()
+	emitStartup := !d.closed.Load() && (!st.startupEmitted || (!st.startupHadScope && st.swarmID != ""))
+	evSwarmID, evMemberName := st.swarmID, st.memberName
+	if emitStartup {
+		st.startupEmitted = true
+		st.startupHadScope = st.swarmID != ""
+	}
+	d.threadsMu.Unlock()
+	d.inFlightStarts.Add(-1)
+	inFlightReleased = true
+	if emitStartup {
+		d.emitTurnEvent(d.newCodexTurnEvent(tid, evSwarmID, evMemberName, "", harness.TurnEventThreadStarted))
+	}
+	st.emitMu.Unlock()
 
 	if title := strings.TrimSpace(params.Title); title != "" {
 		_ = rpc.Call(ctx, "thread/name/set", map[string]any{
@@ -385,18 +467,32 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 		turnReq["effort"] = effort
 	}
 
-	// Register optimistic running state and user message BEFORE RPC send so
-	// immediate turn/started, item/*, or turn/completed notifications cannot
-	// race ahead of the user item or have st.running clobbered after completion.
+	// Register optimistic running state, fresh per-attempt tracker, and user
+	// message BEFORE RPC send so immediate turn/started, item/*, turn/completed,
+	// cancel, transport EOF, or Close cannot race with stale prior turn IDs.
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 	d.threadsMu.Lock()
+	if d.closed.Load() {
+		d.threadsMu.Unlock()
+		return ErrClosed
+	}
 	st = d.getOrCreateThreadLocked(convID)
-	prevRunning, prevStatus := st.running, st.status
+	prevRunning, prevStatus, prevActiveTurnID := st.running, st.status, st.activeTurnID
+	st.turnGen++
+	startTurnID := fmt.Sprintf("turn-start-%d", st.turnGen)
+	attempt := &codexTurnAttempt{
+		gen:         st.turnGen,
+		startTurnID: startTurnID,
+		tracker:     harness.NewTurnStreamTracker(startTurnID),
+	}
 	st.loaded = true
 	st.running = true
 	st.killed = false
+	st.turnCanceled = false
 	st.status = "CASCADE_RUN_STATUS_RUNNING"
 	st.lastError = ""
+	st.activeTurnID = ""
+	st.activeAttempt = attempt
 	st.updatedAt = nowStr
 	userID := firstNonEmpty(params.ClientMessageID, "user-"+strconv.Itoa(len(st.items)+1))
 	st.upsertItem(harness.TranscriptItem{
@@ -418,11 +514,78 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 		ID     string `json:"id"`
 	}
 	if err := rpc.Call(ctx, "turn/start", turnReq, &turnResp); err != nil {
-		d.handleRPCError("turn/start", err)
+		isRL := d.handleRPCError("turn/start", err)
+		d.threadsMu.Lock()
+		cur := d.threads[convID]
+		d.threadsMu.Unlock()
+		if cur != nil {
+			cur.emitMu.Lock()
+		}
+		var emitEv *harness.DriverTurnEvent
+		d.threadsMu.Lock()
+		cur = d.threads[convID]
+		wasCanceled := errors.Is(err, context.Canceled) || d.closed.Load() || attempt.canceled || (cur != nil && cur.activeAttempt == attempt && (cur.killed || cur.turnCanceled))
+		wasTransportEOF := !wasCanceled && (attempt.eof || errors.Is(err, ErrClosed))
+		effTurnID := firstNonEmpty(attempt.turnID, attempt.startTurnID)
+		var swarmID, memberName string
+		if cur != nil {
+			swarmID = cur.swarmID
+			memberName = cur.memberName
+			if attempt.countedCancel {
+				attempt.countedCancel = false
+				if cur.canceledStartupCount > 0 {
+					cur.canceledStartupCount--
+				}
+			}
+		}
+		if attempt.tracker.MarkTerminal() {
+			shouldEmit := true
+			if cur != nil {
+				shouldEmit = cur.markTurnTerminalLocked(effTurnID, true)
+				if effTurnID != "" {
+					cur.completedTurns[effTurnID] = true
+				}
+			}
+			if shouldEmit {
+				switch {
+				case wasCanceled:
+					ev := d.newCodexTurnEvent(convID, swarmID, memberName, effTurnID, harness.TurnEventCanceled)
+					emitEv = &ev
+				case wasTransportEOF:
+					ev := d.newCodexTurnEvent(convID, swarmID, memberName, effTurnID, harness.TurnEventEOF)
+					ev.UnexpectedEOF = true
+					ev.ErrorClass = "transport_eof"
+					emitEv = &ev
+				default:
+					errClass, sig := classifyCodexError(err.Error(), isRL, "turn_start_error")
+					ev := d.newCodexTurnEvent(convID, swarmID, memberName, effTurnID, harness.TurnEventError)
+					ev.IsError = true
+					ev.ErrorClass = errClass
+					ev.Signal = sig
+					emitEv = &ev
+				}
+			}
+		}
+		d.threadsMu.Unlock()
+
+		if emitEv != nil {
+			d.emitTurnEvent(*emitEv)
+		}
+
 		d.threadsMu.Lock()
 		if cur := d.threads[convID]; cur != nil {
-			cur.running = prevRunning
-			cur.status = prevStatus
+			if cur.activeAttempt == attempt {
+				cur.activeAttempt = nil
+				if wasCanceled || wasTransportEOF {
+					cur.running = false
+					cur.status = "CASCADE_RUN_STATUS_IDLE"
+					cur.activeTurnID = ""
+				} else {
+					cur.running = prevRunning
+					cur.status = prevStatus
+					cur.activeTurnID = prevActiveTurnID
+				}
+			}
 			if idx, ok := cur.itemIndex[userID]; ok && idx == len(cur.items)-1 {
 				cur.items = cur.items[:idx]
 				delete(cur.itemIndex, userID)
@@ -430,21 +593,99 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 			d.notifyStateChangedLocked()
 		}
 		d.threadsMu.Unlock()
+		if cur != nil {
+			cur.emitMu.Unlock()
+		}
 		return err
 	}
 	turnID := firstNonEmpty(turnResp.Turn.ID, turnResp.TurnID, turnResp.ID)
 
 	d.threadsMu.Lock()
-	if cur := d.threads[convID]; cur != nil {
+	cur := d.threads[convID]
+	d.threadsMu.Unlock()
+	if cur != nil {
+		cur.emitMu.Lock()
+		var (
+			emitEv    *harness.DriverTurnEvent
+			closedNow bool
+		)
+		d.threadsMu.Lock()
+		if attempt.countedCancel {
+			attempt.countedCancel = false
+			if cur.canceledStartupCount > 0 {
+				cur.canceledStartupCount--
+			}
+		}
+		closedNow = d.closed.Load()
+		aborted := closedNow || cur.activeAttempt != attempt || attempt.canceled || attempt.eof || attempt.tracker.SawTerminal() || cur.killed || cur.turnCanceled
+		if aborted {
+			if model != "" && !closedNow && !attempt.canceled && !attempt.eof && !cur.killed && !cur.turnCanceled {
+				cur.model, cur.effort = model, effort
+			}
+			if turnID != "" {
+				cur.completedTurns[turnID] = true
+				cur.terminalTurns[turnID] = true
+			}
+			if cur.activeAttempt == attempt {
+				cur.activeAttempt = nil
+				cur.running = false
+				cur.status = "CASCADE_RUN_STATUS_IDLE"
+				cur.activeTurnID = ""
+				d.notifyStateChangedLocked()
+			}
+			if attempt.tracker.MarkTerminal() {
+				effTurnID := firstNonEmpty(turnID, attempt.turnID, attempt.startTurnID)
+				if cur.markTurnTerminalLocked(effTurnID, true) {
+					if effTurnID != "" {
+						cur.completedTurns[effTurnID] = true
+					}
+					if attempt.eof && !closedNow && !attempt.canceled {
+						ev := d.newCodexTurnEvent(convID, cur.swarmID, cur.memberName, effTurnID, harness.TurnEventEOF)
+						ev.UnexpectedEOF = true
+						ev.ErrorClass = "transport_eof"
+						emitEv = &ev
+					} else {
+						ev := d.newCodexTurnEvent(convID, cur.swarmID, cur.memberName, effTurnID, harness.TurnEventCanceled)
+						emitEv = &ev
+					}
+				}
+			}
+			d.threadsMu.Unlock()
+			if emitEv != nil {
+				d.emitTurnEvent(*emitEv)
+			}
+			cur.emitMu.Unlock()
+			if closedNow {
+				return ErrClosed
+			}
+			return nil
+		}
+
 		if model != "" {
 			cur.model, cur.effort = model, effort
 		}
-		if turnID != "" && !cur.completedTurns[turnID] {
-			cur.activeTurnID = turnID
-			d.notifyStateChangedLocked()
+		if turnID != "" {
+			attempt.turnID = turnID
+			cur.lastTurnID = turnID
+			if !cur.completedTurns[turnID] && !cur.terminalTurns[turnID] {
+				cur.activeTurnID = turnID
+				if !cur.startedTurns[turnID] {
+					if cur.startedTurns == nil {
+						cur.startedTurns = make(map[string]bool)
+					}
+					cur.startedTurns[turnID] = true
+					ev := d.newCodexTurnEvent(convID, cur.swarmID, cur.memberName, turnID, harness.TurnEventTurnStarted)
+					emitEv = &ev
+				}
+				d.notifyStateChangedLocked()
+			}
 		}
+		d.threadsMu.Unlock()
+		if emitEv != nil {
+			d.emitTurnEvent(*emitEv)
+		}
+		cur.emitMu.Unlock()
 	}
-	d.threadsMu.Unlock()
 	return nil
 }
 
@@ -586,7 +827,7 @@ func (d *Driver) GetCascadeTrajectory(ctx context.Context, cascadeID string) (*l
 	}
 	snap := &lsclient.TrajectorySnapshot{
 		CascadeID:    st.id,
-		TrajectoryID: st.activeTurnID,
+		TrajectoryID: firstNonEmpty(st.activeTurnID, st.lastTurnID),
 		Status:       st.status,
 		LastReply:    st.lastReply,
 		LastError:    st.lastError,
@@ -708,13 +949,17 @@ func (d *Driver) CancelCascadeInvocation(ctx context.Context, cascadeID string, 
 	}
 
 	d.threadsMu.Lock()
-	var turnID string
+	var (
+		turnID             string
+		hasInFlightAttempt bool
+	)
 	if st := d.threads[convID]; st != nil {
 		turnID = st.activeTurnID
+		hasInFlightAttempt = st.activeAttempt != nil
 	}
 	d.threadsMu.Unlock()
 
-	if turnID == "" {
+	if turnID == "" && !hasInFlightAttempt {
 		if env, rerr := d.fetchThreadRead(ctx, rpc, convID, true); rerr == nil && env != nil {
 			d.threadsMu.Lock()
 			if st := d.threads[convID]; st != nil {
@@ -736,8 +981,59 @@ func (d *Driver) CancelCascadeInvocation(ctx context.Context, cascadeID string, 
 	}
 
 	d.threadsMu.Lock()
+	if d.closed.Load() {
+		d.threadsMu.Unlock()
+		return ErrClosed
+	}
 	st := d.getOrCreateThreadLocked(convID)
+	d.threadsMu.Unlock()
+
+	st.emitMu.Lock()
+	d.threadsMu.Lock()
+	if d.closed.Load() {
+		d.threadsMu.Unlock()
+		st.emitMu.Unlock()
+		return ErrClosed
+	}
+	attempt := st.activeAttempt
+	hadActive := st.running || len(st.pendingReqs) > 0 || (attempt != nil && !attempt.tracker.SawTerminal())
+	effTurnID := firstNonEmpty(turnID, st.activeTurnID)
+	if effTurnID == "" && attempt != nil {
+		effTurnID = firstNonEmpty(attempt.turnID, attempt.startTurnID)
+	}
+	emitCancel := false
+	if hadActive {
+		if attempt != nil {
+			attempt.canceled = true
+			if attempt.turnID == "" && !attempt.countedCancel {
+				attempt.countedCancel = true
+				st.canceledStartupCount++
+			}
+			if attempt.tracker.MarkTerminal() {
+				emitCancel = st.markTurnTerminalLocked(effTurnID, true)
+			}
+		} else {
+			emitCancel = st.markTurnTerminalLocked(effTurnID, true)
+		}
+	}
+	if effTurnID != "" && (hadActive || emitCancel) {
+		st.completedTurns[effTurnID] = true
+		st.terminalTurns[effTurnID] = true
+	}
+	evSwarmID, evMemberName := st.swarmID, st.memberName
+	d.threadsMu.Unlock()
+
+	if emitCancel {
+		d.emitTurnEvent(d.newCodexTurnEvent(convID, evSwarmID, evMemberName, effTurnID, harness.TurnEventCanceled))
+	}
+
+	d.threadsMu.Lock()
+	if hadActive {
+		st.turnCanceled = true
+	}
 	st.running = false
+	st.activeTurnID = ""
+	st.activeAttempt = nil
 	st.killed = killBackgroundTasks
 	st.status = "CASCADE_RUN_STATUS_IDLE"
 	pending := make([]*pendingServerReq, 0, len(st.pendingReqs))
@@ -747,6 +1043,7 @@ func (d *Driver) CancelCascadeInvocation(ctx context.Context, cascadeID string, 
 	st.pendingReqs = make(map[uint32]*pendingServerReq)
 	d.notifyStateChangedLocked()
 	d.threadsMu.Unlock()
+	st.emitMu.Unlock()
 
 	for _, pr := range pending {
 		if pr.waitingStep.Kind == "permission" {

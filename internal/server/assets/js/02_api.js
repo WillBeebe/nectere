@@ -1814,6 +1814,16 @@
     };
   }
 
+  async function fetchEtagUnwrapped(url, o = {}) {
+    const reqOpts = { etag: o.etag !== false, signal: o.signal, priority: o.priority };
+    const res = await api(url, reqOpts);
+    if (res && res._notModified) {
+      if (res.data !== undefined && res.data !== null) return res.data;
+      return api(url, { ...reqOpts, etag: false });
+    }
+    return res;
+  }
+
   function buildQS(entries) {
     const p = parseQueryParams('');
     for (const [k, v] of entries) if (v !== undefined && v !== null && v !== '' && v !== 0) p.set(k, String(v));
@@ -2053,6 +2063,19 @@
       ])}`);
     },
     getSwarmUsage: (id, inc = true) => api(`/api/swarms/${encodeURIComponent(id)}/usage${inc ? '?include_children=true' : ''}`),
+    getSwarmDecisionCards: (id, o = {}) => {
+      const sid = String(id || '').trim();
+      if (!sid) return Promise.resolve(null);
+      const limit = o?.limit !== undefined && o?.limit !== null && o?.limit !== '' ? o.limit : 50;
+      const url = `/api/swarms/${encodeURIComponent(sid)}/decision-cards${buildQS([['since_seq', o.sinceSeq], ['limit', limit]])}`;
+      return fetchEtagUnwrapped(url, o);
+    },
+    getSwarmDecisionCardDetail: (id, decisionId, o = {}) => {
+      const sid = String(id || '').trim();
+      const did = String(decisionId || '').trim();
+      if (!sid || !did) return Promise.resolve(null);
+      return fetchEtagUnwrapped(`/api/swarms/${encodeURIComponent(sid)}/decision-cards/${encodeURIComponent(did)}`, o);
+    },
     fetchUsageCached, lruGetUsage, lruSetUsage, onUsageShare,
     listWorkspaces: (ws = '') => api(`/api/workspaces${buildQS([['ws', ws]])}`),
     getWorkspaceGraph: (ws = '') => api('/api/workspaces/graph' + buildQS([['ws', ws]])),

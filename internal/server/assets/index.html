@@ -234,6 +234,7 @@
               <div id="board-actions" class="board-subtab-actions">
                 <button id="sw-outcome-toggle" type="button" class="btn-ghost btn-sm hidden" aria-haspopup="dialog" aria-controls="sw-outcome">Progress</button>
                 <button id="btn-swarm-team" type="button" class="btn-ghost btn-sm" aria-haspopup="dialog" aria-controls="plan-detail">Team <span id="subtab-members-badge" class="tnum"></span></button>
+                <button id="sw-decision-cards-toggle" type="button" class="btn-ghost btn-sm hidden" aria-expanded="false" aria-controls="sw-decision-cards">Decisions</button>
               </div>
               <div class="summary-meta board-metrics tnum" aria-label="Swarm progress metrics">
                 <span id="sw-summary-text" class="summary-text"></span>
@@ -345,6 +346,7 @@
                 <div id="sw-detail-body" class="inspector-body"></div>
               </aside>
             </div>
+            <section id="sw-decision-cards" class="details-drawer hidden" aria-label="Turn decision cards"></section>
           </div>
 
           <dialog id="plan-detail" class="plan-dialog" aria-labelledby="plan-detail-title">

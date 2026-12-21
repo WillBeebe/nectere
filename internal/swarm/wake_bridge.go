@@ -16,9 +16,9 @@ func (m *Manager) onWakeObservation(o swarmruntime.WakeObservation) {
 		if err != nil || m.lockHydrated(ls) != nil {
 			return
 		}
-		defer ls.mu.Unlock()
 		mem := ls.aggregate.Member(o.MemberName)
 		if mem == nil || mem.State == MemberStateKilled || !o.Enrollment.Equal(mem.CreatedAt) || ls.aggregate.Status() != SwarmStatusActive {
+			ls.mu.Unlock()
 			return
 		}
 		id := lifecycle.MemberIdentity{Name: o.MemberName, ConversationID: o.ConversationID}
@@ -32,6 +32,8 @@ func (m *Manager) onWakeObservation(o swarmruntime.WakeObservation) {
 		if changed {
 			m.markDirtyLocked(ls)
 		}
+		ls.mu.Unlock()
+		m.onTurnLoopWakeObserved(o)
 		return
 	}
 	switch o.Kind {
@@ -42,6 +44,7 @@ func (m *Manager) onWakeObservation(o swarmruntime.WakeObservation) {
 	case swarmruntime.WakeRateLimited:
 		m.handleMemberRateLimitForConversation(o.SwarmID, o.MemberName, o.ConversationID, o.ModelEnum)
 	}
+	m.onTurnLoopWakeObserved(o)
 }
 func (m *Manager) handleMemberRateLimit(s, mn, model string) {
 	m.handleMemberRateLimitForConversation(s, mn, "", model)

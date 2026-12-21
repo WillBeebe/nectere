@@ -2,7 +2,9 @@ package swarm
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -14,6 +16,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/buildbroker"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	swarmruntime "github.com/WillBeebe/nectere/internal/swarm/runtime"
+	"github.com/WillBeebe/nectere/internal/turnloop/contract"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -88,21 +91,53 @@ func getDefaultPkgProbeBroker() (*buildbroker.Broker, error) {
 
 // probePackageWithBuildBroker executes a bounded read-only `go build` probe via
 // broker (or lazy default broker when nil) through runtime.ProbePackageBuild.
+// Direct callers without swarm/task scope stay unmanaged-only; managed probes
+// must route through runScopedPkgBuildProbe with trusted AuthTaskLease CallerMeta.
 func probePackageWithBuildBroker(ctx context.Context, broker *buildbroker.Broker, workspaceDir, pkg string) swarmruntime.PkgProbeResult {
+	return probePackageWithBuildBrokerAuth(ctx, broker, workspaceDir, pkg, nil, true)
+}
+
+func probePackageWithBuildBrokerAuth(
+	ctx context.Context,
+	broker *buildbroker.Broker,
+	workspaceDir, pkg string,
+	callerMeta map[string]string,
+	allowDefaultFallback bool,
+) swarmruntime.PkgProbeResult {
 	exec := swarmruntime.PkgBuildExecutorFunc(func(pCtx context.Context, wsDir string, argv []string, timeout time.Duration) swarmruntime.PkgProbeResult {
 		b := broker
 		if b == nil {
+			if !allowDefaultFallback {
+				return swarmruntime.PkgProbeResult{
+					ExitCode: -1,
+					Err:      fmt.Errorf("%w: managed build broker unavailable for package recovery probe (legacy fallback disabled)", contract.ErrAuthorityDenied),
+				}
+			}
 			var bErr error
 			b, bErr = getDefaultPkgProbeBroker()
 			if bErr != nil || b == nil {
 				return swarmruntime.PkgProbeResult{ExitCode: -1, Err: fmt.Errorf("default probe buildbroker unavailable: %w", bErr)}
 			}
 		}
+		reqTimeout := timeout
+		if deadline, ok := pCtx.Deadline(); ok {
+			rem := time.Until(deadline)
+			if rem <= 0 {
+				return swarmruntime.PkgProbeResult{
+					ExitCode: -1,
+					Err:      fmt.Errorf("%w: package recovery probe authority deadline elapsed", contract.ErrStaleAuthority),
+				}
+			}
+			if rem < reqTimeout {
+				reqTimeout = rem
+			}
+		}
 		runRes, runErr := b.Run(pCtx, buildbroker.RunRequest{
 			WorkspaceDir: wsDir,
 			Argv:         argv,
-			Timeout:      timeout,
+			Timeout:      reqTimeout,
 			BypassCache:  true,
+			CallerMeta:   maps.Clone(callerMeta),
 		})
 		if runErr != nil {
 			return swarmruntime.PkgProbeResult{ExitCode: -1, Err: runErr}
@@ -118,17 +153,124 @@ func probePackageWithBuildBroker(ctx context.Context, broker *buildbroker.Broker
 	return swarmruntime.ProbePackageBuild(ctx, exec, workspaceDir, pkg)
 }
 
-func (m *Manager) runPkgBuildProbe(ctx context.Context, workspaceDir, pkg string) swarmruntime.PkgProbeResult {
-	var probeFn PkgBuildProbeFunc
+type scopedPkgProbeOutcome struct {
+	Result    swarmruntime.PkgProbeResult
+	Deferred  bool
+	DeferErr  error
+	Authority internalTaskLeaseVerifyAuthority
+}
+
+func (m *Manager) lookupPkgBuildProbeHook() PkgBuildProbeFunc {
 	if entry := m.getOrCreatePkgHooks(false); entry != nil {
 		pkgProbeHooksMu.RLock()
-		probeFn = entry.probeFn
+		fn := entry.probeFn
 		pkgProbeHooksMu.RUnlock()
+		return fn
 	}
-	if probeFn != nil {
+	return nil
+}
+
+// runScopedPkgBuildProbe derives trusted server-side AuthTaskLease authority
+// for the parked worker's active task lease (strictly outside ls.mu), rejects
+// shadow/legacy BuildBroker fallback when native TurnLoop managed mode is active,
+// clamps execution timeout to the remaining authority deadline, and returns
+// Deferred=true when current authorization is missing, expired, foreign, or
+// unavailable.
+func (m *Manager) runScopedPkgBuildProbe(
+	ctx context.Context,
+	swarmID, taskName string,
+	generation uint64,
+	expectedAssignee, workspaceDir, pkg string,
+) scopedPkgProbeOutcome {
+	auth, authErr := m.resolveInternalTaskLeaseVerifyAuthority(swarmID, taskName, generation, expectedAssignee, workspaceDir)
+	if authErr != nil {
+		return scopedPkgProbeOutcome{
+			Deferred: true,
+			DeferErr: authErr,
+		}
+	}
+
+	probeCtx := ctx
+	if probeCtx == nil {
+		probeCtx = context.Background()
+	}
+	if !auth.Deadline.IsZero() {
+		remaining := auth.Deadline.Sub(m.verifyAuthorityNow())
+		if remaining <= 0 {
+			return scopedPkgProbeOutcome{
+				Deferred:  true,
+				DeferErr:  fmt.Errorf("%w: authority deadline elapsed before package recovery probe", contract.ErrStaleAuthority),
+				Authority: auth,
+			}
+		}
+		var cancel context.CancelFunc
+		probeCtx, cancel = context.WithTimeout(probeCtx, remaining)
+		defer cancel()
+	}
+
+	if probeFn := m.lookupPkgBuildProbeHook(); probeFn != nil {
+		res := probeFn(probeCtx, workspaceDir, pkg)
+		if isVerifyAuthorityFailure(res.Err) {
+			return scopedPkgProbeOutcome{
+				Result:    res,
+				Deferred:  true,
+				DeferErr:  res.Err,
+				Authority: auth,
+			}
+		}
+		return scopedPkgProbeOutcome{
+			Result:    res,
+			Authority: auth,
+		}
+	}
+
+	managed := m.hasActiveTurnLoop()
+	broker := m.BuildBroker()
+	if managed && broker == nil {
+		return scopedPkgProbeOutcome{
+			Deferred:  true,
+			DeferErr:  fmt.Errorf("%w: managed build broker unavailable for package recovery probe (legacy fallback disabled)", contract.ErrAuthorityDenied),
+			Authority: auth,
+		}
+	}
+
+	res := probePackageWithBuildBrokerAuth(probeCtx, broker, workspaceDir, pkg, auth.CallerMeta, !managed)
+	if isVerifyAuthorityFailure(res.Err) {
+		return scopedPkgProbeOutcome{
+			Result:    res,
+			Deferred:  true,
+			DeferErr:  res.Err,
+			Authority: auth,
+		}
+	}
+	return scopedPkgProbeOutcome{
+		Result:    res,
+		Authority: auth,
+	}
+}
+
+func (m *Manager) runPkgBuildProbe(ctx context.Context, workspaceDir, pkg string) swarmruntime.PkgProbeResult {
+	if m.hasActiveTurnLoop() {
+		return swarmruntime.PkgProbeResult{
+			ExitCode: -1,
+			Err:      fmt.Errorf("%w: unscoped package recovery probe rejected in managed mode", contract.ErrAuthorityDenied),
+		}
+	}
+	if probeFn := m.lookupPkgBuildProbeHook(); probeFn != nil {
 		return probeFn(ctx, workspaceDir, pkg)
 	}
-	return probePackageWithBuildBroker(ctx, m.BuildBroker(), workspaceDir, pkg)
+	return probePackageWithBuildBrokerAuth(ctx, m.BuildBroker(), workspaceDir, pkg, nil, true)
+}
+
+func pkgProbeDeferReason(err error) string {
+	switch {
+	case errors.Is(err, contract.ErrStaleAuthority):
+		return "stale_or_expired_authority"
+	case errors.Is(err, contract.ErrAuthorityDenied):
+		return "authority_denied"
+	default:
+		return "probe_deferred"
+	}
 }
 
 var goCmdValueFlags = map[string]bool{
@@ -587,8 +729,9 @@ func identifyBreakingPeerLocked(ls *liveSwarm, waiter *MemberRecord, blockedPkg,
 
 // runWaitingPkgProbeDecision enforces MaxWaitSec + BuildBroker go build probes for
 // AllowParkWithActiveLease waits carrying BlockedOnPkg. Returns true when this helper
-// handled the stalled waiting lease (woken on green, kept parked after 1st red probe,
-// or escalated after 2 consecutive red probes).
+// handled the stalled waiting lease (woken on green, deferred explicitly when no
+// current scoped authority is valid, kept parked after 1st red probe, or escalated
+// after 2 consecutive red probes).
 func (m *Manager) runWaitingPkgProbeDecision(sa stalledActiveTask, fromEscalate bool) bool {
 	ls, err := m.getLiveShallow(sa.swarmID)
 	if err != nil || m.rlockHydrated(ls) != nil {
@@ -608,7 +751,7 @@ func (m *Manager) runWaitingPkgProbeDecision(sa stalledActiveTask, fromEscalate 
 	wsDir := resolveMemberWorkspaceDirLocked(ls, am)
 	ls.mu.RUnlock()
 
-	probeRes := m.runPkgBuildProbe(context.Background(), wsDir, blockedPkg)
+	outcome := m.runScopedPkgBuildProbe(context.Background(), sa.swarmID, sa.taskName, sa.generation, sa.assignee, wsDir, blockedPkg)
 
 	if m.lockHydrated(ls) != nil {
 		return true
@@ -623,7 +766,64 @@ func (m *Manager) runWaitingPkgProbeDecision(sa stalledActiveTask, fromEscalate 
 	}
 
 	now := m.nowForLineage().UTC()
+	authNow := m.verifyAuthorityNow()
 	parkedKey := am.ParkedSince.UnixNano()
+
+	// Visibility-boundary guard: atomically re-verify pinned task-lease authority
+	// under ls.mu before waking on green or counting red build evidence.
+	if !outcome.Deferred {
+		if reErr := m.verifyInternalTaskLeaseAuthorityLocked(ls, task, am, sa.generation, outcome.Authority, wsDir, authNow); reErr != nil {
+			outcome.Deferred = true
+			outcome.DeferErr = fmt.Errorf("package recovery probe stale after execution: %w", reErr)
+		}
+	}
+
+	if outcome.Deferred {
+		detail := "scoped verification authority unavailable"
+		if outcome.DeferErr != nil {
+			detail = truncateText(outcome.DeferErr.Error(), 240)
+		}
+		reasonCode := pkgProbeDeferReason(outcome.DeferErr)
+		evID := fmt.Sprintf("pkg-probe-deferred-%s-%d-%s-%d", sa.taskName, sa.generation, sa.assignee, parkedKey)
+		if !ls.aggregate.HasAttentionID(evID) {
+			deferMsg := fmt.Sprintf("Watchdog package recovery probe DEFERRED (`go build %s`) for parked @%s on task %q (%s): %s",
+				blockedPkg, sa.assignee, sa.taskName, reasonCode, detail)
+			_, _ = m.appendBoardLocked(ls, BoardEntry{
+				Kind:     BoardKindSystem,
+				Action:   "package_probe_deferred",
+				Author:   RoleCoordinator,
+				TaskName: sa.taskName,
+				Text:     deferMsg,
+				Meta: map[string]string{
+					"member":         sa.assignee,
+					"blocked_on_pkg": blockedPkg,
+					"reason":         reasonCode,
+					"detail":         detail,
+				},
+			})
+			ls.aggregate.AppendAttention(AttentionEvent{
+				ID:         evID,
+				Timestamp:  now,
+				MemberName: sa.assignee,
+				TaskName:   sa.taskName,
+				Kind:       "package_probe_deferred",
+				Summary:    truncateText(deferMsg, 200),
+				Detail:     detail,
+				Pending:    true,
+			})
+			ls.aggregate.Touch(now)
+			m.dirtySetMarkMemberAndMetaLocked(ls, sa.assignee)
+			m.scheduleDirtyFlushLocked(ls)
+		}
+		ls.mu.Unlock()
+		if fromEscalate && m.watchdog != nil && m.watchdog.Watchdog != nil {
+			m.watchdog.ResetActiveTaskEscalation(sa.swarmID, sa.taskName, sa.generation, sa.assignee, now)
+		}
+		m.scheduleActiveConvsSync()
+		return true
+	}
+
+	probeRes := outcome.Result
 	if probeRes.Green {
 		if _, pErr := ls.aggregate.RecordMemberPkgProbe(expected, now, false); pErr != nil {
 			ls.mu.Unlock()

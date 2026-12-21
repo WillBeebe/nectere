@@ -444,7 +444,19 @@ func (a *ACPTransport) StartTurn(ctx context.Context, req TurnRequest) (TurnStre
 			"prompt":    []map[string]any{{"type": "text", "text": req.Prompt}},
 		}, &resp)
 		if err != nil {
-			stream.setFinalErr(err)
+			if (errors.Is(err, ErrClosed) || errors.Is(err, io.EOF)) && !a.closed.Load() {
+				stream.setFinalErr(io.ErrUnexpectedEOF)
+			} else {
+				stream.setFinalErr(err)
+			}
+			return
+		}
+		switch strings.ToLower(strings.TrimSpace(resp.StopReason)) {
+		case "cancelled", "canceled":
+			stream.push(TurnEvent{Type: "canceled", SessionID: sid})
+			return
+		case "error", "failed":
+			stream.push(TurnEvent{Type: "result", SessionID: sid, IsError: true, ErrorMessage: "opencode acp prompt failed"})
 			return
 		}
 		if len(resp.Usage) > 0 {
@@ -734,13 +746,31 @@ func (a *ACPTransport) handleSessionUpdate(params json.RawMessage) {
 			stream.push(TurnEvent{Type: "thinking", SessionID: sid, Text: txt, IsDelta: true})
 		}
 	case "tool_call", "tool_call_update":
+		status := strVal(update["status"])
+		isErr, _ := update["isError"].(bool)
+		if b, _ := update["is_error"].(bool); b {
+			isErr = true
+		}
+		errMsg := extractErrorMsg(update["error"])
+		if errMsg != "" || isToolErrorStatus(status) {
+			isErr = true
+		}
 		stream.push(TurnEvent{
-			Type:      "tool_call",
-			SessionID: sid,
-			CallID:    firstNonEmpty(strVal(update["toolCallId"]), strVal(update["callId"]), strVal(update["callID"])),
-			ToolName:  firstNonEmpty(strVal(update["title"]), strVal(update["toolName"]), strVal(update["tool"]), strVal(update["kind"])),
-			Status:    strVal(update["status"]),
-			Text:      firstNonEmpty(strVal(update["rawOutput"]), strVal(update["output"])),
+			Type:         "tool_call",
+			SessionID:    sid,
+			CallID:       firstNonEmpty(strVal(update["toolCallId"]), strVal(update["callId"]), strVal(update["callID"])),
+			ToolName:     firstNonEmpty(strVal(update["title"]), strVal(update["toolName"]), strVal(update["tool"]), strVal(update["kind"])),
+			Status:       status,
+			Text:         firstNonEmpty(strVal(update["rawOutput"]), strVal(update["output"])),
+			IsError:      isErr,
+			ErrorMessage: firstNonEmpty(errMsg, status),
+		})
+	case "error":
+		stream.push(TurnEvent{
+			Type:         "error",
+			SessionID:    sid,
+			IsError:      true,
+			ErrorMessage: firstNonEmpty(extractErrorMsg(update["error"]), strVal(update["message"]), "opencode acp update error"),
 		})
 	}
 }

@@ -74,6 +74,14 @@ func WithEndpoint(endpoint string) Option {
 	}
 }
 
+// WithTurnObserver attaches a non-blocking harness.TurnEventSink invoked
+// off-lock at OpenCode driver turn lifecycle boundaries.
+func WithTurnObserver(fn harness.TurnEventSink) Option {
+	return func(d *Driver) {
+		d.cfg.TurnObserver = fn
+	}
+}
+
 // Driver implements harness.Driver, harness.TranscriptProvider,
 // harness.TailTranscriptProvider, lsclient.API, and all optional lsclient
 // capability interfaces over OpenCode headless CLI (`opencode run --format json`)
@@ -270,7 +278,9 @@ func (d *Driver) Close() error {
 		d.workerDirs = make(map[string]struct{})
 		for _, st := range d.sessions {
 			st.running = false
+			st.turnCanceled = true
 			st.status = "CASCADE_RUN_STATUS_IDLE"
+			st.pendingPerms = make(map[uint32]*pendingPermission)
 			if st.activeCancel != nil {
 				cancels = append(cancels, st.activeCancel)
 				st.activeCancel = nil
@@ -279,6 +289,7 @@ func (d *Driver) Close() error {
 				streams = append(streams, st.activeStream)
 				st.activeStream = nil
 			}
+			st.activeTracker = nil
 			if st.workerConfigDir != "" {
 				if _, ok := seenDirs[st.workerConfigDir]; !ok {
 					seenDirs[st.workerConfigDir] = struct{}{}
@@ -335,15 +346,44 @@ func (d *Driver) handleRateLimit(method string, err error) bool {
 }
 
 func (d *Driver) handleTransportEOF(_ error) {
+	var toEmit []harness.DriverTurnEvent
 	d.mu.Lock()
+	if d.closed.Load() {
+		d.mu.Unlock()
+		return
+	}
 	for _, st := range d.sessions {
-		st.running = false
-		if st.status == "CASCADE_RUN_STATUS_RUNNING" {
-			st.status = "CASCADE_RUN_STATUS_IDLE"
+		// If a turn is in-flight (StartTurn or live pumpTurnStream), the turn
+		// owner unblocks on EOF/ErrClosed and emits the terminal boundary in
+		// strict serial order before clearing running/turnBusy.
+		if st.activeStream != nil || st.turnBusy {
+			continue
+		}
+		if st.running || len(st.pendingPerms) > 0 {
+			st.running = false
+			if st.status == "CASCADE_RUN_STATUS_RUNNING" {
+				st.status = "CASCADE_RUN_STATUS_IDLE"
+			}
+			st.pendingPerms = make(map[uint32]*pendingPermission)
+			if st.activeTracker != nil {
+				base := d.newOpenCodeTurnEvent(st.id, st.swarmID, st.memberName, st.activeTurnID, "", st.workerBearer)
+				if d.closed.Load() {
+					if ev, ok := st.activeTracker.EOFEvent(base, false, true); ok {
+						toEmit = append(toEmit, ev)
+					}
+				} else if ev, ok := st.activeTracker.EOFEvent(base, true, false); ok {
+					ev.ErrorClass = "transport_eof"
+					toEmit = append(toEmit, ev)
+				}
+				st.activeTracker = nil
+			}
 		}
 	}
 	d.notifyStateChangedLocked()
 	d.mu.Unlock()
+	for _, ev := range toEmit {
+		d.emitTurnEvent(ev)
+	}
 }
 
 func (d *Driver) liveTransport() (Transport, error) {
@@ -754,6 +794,56 @@ func optionStrSlice(opts map[string]any, key string) []string {
 	}
 }
 
+func (d *Driver) emitTurnEvent(ev harness.DriverTurnEvent) {
+	if d == nil || d.cfg.TurnObserver == nil {
+		return
+	}
+	if ev.Host == "" {
+		ev.Host = hostOpenCode
+	}
+	harness.EmitTurnEvent(d.cfg.TurnObserver, ev)
+}
+
+func (d *Driver) newOpenCodeTurnEvent(convID, swarmID, memberName, turnID, kind string, workerBearer bool) harness.DriverTurnEvent {
+	return harness.DriverTurnEvent{
+		Host:           hostOpenCode,
+		ConversationID: convID,
+		SwarmID:        swarmID,
+		MemberName:     memberName,
+		TurnID:         turnID,
+		Kind:           kind,
+		WorkerBearer:   workerBearer,
+	}
+}
+
+// classifyOpenCodeError maps raw CLI/ACP error messages into bounded privacy-safe
+// error classes and signal tokens without copying prompts, paths, or tokens.
+func classifyOpenCodeError(rawMsg string, isRateLimit bool, defaultClass string) (errClass, signal string) {
+	if isRateLimit || isRateLimitText(rawMsg) {
+		return "rate_limit", "quota_exhausted"
+	}
+	low := strings.ToLower(strings.TrimSpace(rawMsg))
+	switch {
+	case strings.Contains(low, "out of memory") || strings.Contains(low, "oom") || strings.Contains(low, "signal 9") || strings.Contains(low, "sigkill"):
+		return "oom", "oom"
+	case strings.Contains(low, "permission denied") || strings.Contains(low, "approval") || strings.Contains(low, "declined") || strings.Contains(low, "denied"):
+		return "permission_denied", "permission_denied"
+	case strings.Contains(low, "workspace conflict") || strings.Contains(low, "lease conflict"):
+		return "workspace_conflict", "workspace_conflict"
+	case strings.Contains(low, "outcome unknown") || strings.Contains(low, "unknown outcome"):
+		return "unknown_result", "unknown_result"
+	case strings.Contains(low, "context canceled") || strings.Contains(low, "cancelled") || strings.Contains(low, "canceled") || strings.Contains(low, "aborted"):
+		return "context_canceled", ""
+	case strings.Contains(low, "deadline exceeded") || strings.Contains(low, "timed out") || strings.Contains(low, "timeout"):
+		return "timeout", ""
+	default:
+		if defaultClass == "" {
+			defaultClass = "opencode_error"
+		}
+		return defaultClass, ""
+	}
+}
+
 func firstNonEmpty(vals ...string) string {
 	for _, s := range vals {
 		if t := strings.TrimSpace(s); t != "" {
@@ -761,4 +851,177 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+func cloneTailTranscriptItems(items []harness.TranscriptItem, limit int) []harness.TranscriptItem {
+	if len(items) == 0 {
+		return nil
+	}
+	if limit > 0 && len(items) > limit {
+		return slices.Clone(items[len(items)-limit:])
+	}
+	return slices.Clone(items)
+}
+
+// GetTranscript implements harness.TranscriptProvider using in-memory tracked
+// items with bounded `opencode export <sessionID>` fallback.
+func (d *Driver) GetTranscript(ctx context.Context, conversationID string) (*harness.Transcript, error) {
+	return d.getTranscript(ctx, conversationID, 0)
+}
+
+// GetTranscriptTail implements harness.TailTranscriptProvider returning up to
+// the newest limit items from memory or bounded `opencode export <sessionID>`.
+func (d *Driver) GetTranscriptTail(ctx context.Context, conversationID string, limit int) (*harness.Transcript, error) {
+	return d.getTranscript(ctx, conversationID, limit)
+}
+
+func (d *Driver) getTranscript(ctx context.Context, conversationID string, limit int) (*harness.Transcript, error) {
+	if d == nil {
+		return nil, ErrOffline
+	}
+	if d.closed.Load() {
+		return nil, ErrClosed
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	convID := strings.TrimSpace(conversationID)
+	if convID == "" {
+		return nil, errors.New("opencode: conversation_id is required")
+	}
+	if convID == "." || convID == ".." || strings.ContainsAny(convID, "/\\\x00") || strings.HasPrefix(convID, "-") {
+		return nil, fmt.Errorf("opencode: invalid conversation_id %q", conversationID)
+	}
+
+	d.mu.Lock()
+	st := d.resolveSessionLocked(convID)
+	var memItems []harness.TranscriptItem
+	var remoteID, title, status, updatedAt string
+	if st != nil {
+		memItems = cloneTailTranscriptItems(st.items, limit)
+		remoteID = st.remoteSessionID
+		title = st.title
+		status = st.status
+		updatedAt = st.updatedAt
+	}
+	d.mu.Unlock()
+
+	if len(memItems) > 0 {
+		return &harness.Transcript{
+			ConversationID: convID,
+			Driver:         hostOpenCode,
+			Title:          title,
+			Status:         firstNonEmpty(status, "recorded"),
+			UpdatedAt:      updatedAt,
+			Items:          memItems,
+		}, nil
+	}
+
+	if d.tr != nil {
+		exportID := firstNonEmpty(remoteID, convID)
+		if !isDeferredCLISessionID(exportID) {
+			exported, expErr := d.tr.ExportSession(normalizeCtx(ctx), exportID)
+			if expErr == nil && len(exported) > 0 {
+				items := cloneTailTranscriptItems(exported, limit)
+				return &harness.Transcript{
+					ConversationID: convID,
+					Driver:         hostOpenCode,
+					Title:          title,
+					Status:         firstNonEmpty(status, "recorded"),
+					UpdatedAt:      updatedAt,
+					Items:          items,
+				}, nil
+			}
+			if expErr != nil && st == nil {
+				return nil, fmt.Errorf("opencode: transcript for %q: %w", convID, expErr)
+			}
+		}
+	}
+
+	if st != nil {
+		return &harness.Transcript{
+			ConversationID: convID,
+			Driver:         hostOpenCode,
+			Title:          title,
+			Status:         firstNonEmpty(status, "idle"),
+			UpdatedAt:      updatedAt,
+			Items:          []harness.TranscriptItem{},
+		}, nil
+	}
+
+	return nil, fmt.Errorf("opencode: transcript for %q: %w", convID, os.ErrNotExist)
+}
+
+func firstWorkspaceDir(uris []string, fallback string) string {
+	for _, u := range uris {
+		s := strings.TrimSpace(u)
+		if s == "" {
+			continue
+		}
+		s = strings.TrimPrefix(s, "file://")
+		if s != "" {
+			return s
+		}
+	}
+	return strings.TrimSpace(fallback)
+}
+
+func buildACPPermissionOutcome(spec map[string]any, allow bool, scope string) map[string]any {
+	wantAlways := strings.Contains(strings.ToLower(scope), "always") || strings.Contains(strings.ToLower(scope), "session")
+	if optsRaw, ok := spec["options"].([]any); ok && len(optsRaw) > 0 {
+		var allowOnceID, allowAlwaysID, rejectOnceID, rejectAlwaysID string
+		for _, el := range optsRaw {
+			om := jMap(el)
+			if om == nil {
+				continue
+			}
+			optID := firstNonEmpty(strVal(om["optionId"]), strVal(om["id"]))
+			kind := strings.ToLower(strVal(om["kind"]))
+			switch kind {
+			case "allow_once":
+				if allowOnceID == "" {
+					allowOnceID = optID
+				}
+			case "allow_always":
+				if allowAlwaysID == "" {
+					allowAlwaysID = optID
+				}
+			case "reject_once":
+				if rejectOnceID == "" {
+					rejectOnceID = optID
+				}
+			case "reject_always":
+				if rejectAlwaysID == "" {
+					rejectAlwaysID = optID
+				}
+			}
+		}
+		if allow {
+			picked := allowOnceID
+			if wantAlways && allowAlwaysID != "" {
+				picked = allowAlwaysID
+			} else if picked == "" {
+				picked = allowAlwaysID
+			}
+			if picked != "" {
+				return map[string]any{"outcome": "selected", "optionId": picked}
+			}
+		} else {
+			picked := rejectOnceID
+			if wantAlways && rejectAlwaysID != "" {
+				picked = rejectAlwaysID
+			} else if picked == "" {
+				picked = rejectAlwaysID
+			}
+			if picked != "" {
+				return map[string]any{"outcome": "selected", "optionId": picked}
+			}
+		}
+	}
+	if allow {
+		return map[string]any{"outcome": "selected", "optionId": "allow_once"}
+	}
+	return map[string]any{"outcome": "cancelled"}
 }

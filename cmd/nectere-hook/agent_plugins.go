@@ -67,17 +67,19 @@ func handleAgentPluginsHook(cliEvent string, raw []byte) (map[string]any, error)
 		// handling to the client and identity verification to the MCP server.
 		return nil, nil
 	case "PostToolUse":
-		if event.ToolProfile == nil || event.ToolProfile.Name != "file.modify" {
-			return nil, nil
-		}
 		var result map[string]any
 		if json.Unmarshal(event.ToolResult, &result) == nil {
-			if failed, _ := result["isError"].(bool); failed {
+			failed, _ := result["isError"].(bool)
+			if !failed {
+				failed, _ = result["is_error"].(bool)
+			}
+			if failed {
+				emitTurnLoopHookEvent(in, "", "post_tool_use", event.ToolUseID, "", true, "tool_failure")
 				return nil, nil
 			}
-			if failed, _ := result["is_error"].(bool); failed {
-				return nil, nil
-			}
+		}
+		if event.ToolProfile == nil || event.ToolProfile.Name != "file.modify" {
+			return nil, nil
 		}
 		var advice []string
 		for _, op := range event.ToolProfile.Input.Operations {

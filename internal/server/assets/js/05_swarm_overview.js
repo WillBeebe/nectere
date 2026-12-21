@@ -603,11 +603,15 @@
     const sw = v.activeSwarm;
     const scope = v.graphScope === 'workspace' ? 'workspace' : 'swarm';
     if ((!sw && scope !== 'workspace') || !isSubTabVisible('subtab-overview')) {
-      if (!sw && scope !== 'workspace') clearGraphModelCache();
+      if (!sw && scope !== 'workspace') {
+        clearGraphModelCache();
+        C.syncDecisionCardsPanel?.(null, scope, false);
+      }
       return;
     }
     if (sw) syncGoalCaption(sw);
     N.outcome?.render(sw, v, scope);
+    C.syncDecisionCardsPanel?.(sw, scope, false);
     const { tasks, accords, allTasks, allAccords, pendingSet, lineage } = sw
       ? filteredSwarmItems(sw)
       : { tasks: [], accords: [], allTasks: [], allAccords: [], pendingSet: new Set(), lineage: { supersededBy: new Map(), bypassedBy: new Map() } };

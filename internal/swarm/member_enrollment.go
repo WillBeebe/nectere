@@ -1422,10 +1422,12 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 			err = errors.New("member credential missing during executable startup")
 		}
 		if err != nil {
+			m.onTurnLoopExecInit(swarmID, cp, "spawn", err)
 			_, cleanupErr := m.killMemberEnrollment(ctx, swarmID, coordinatorConvIDForExec, name, false, cp.CreatedAt)
 			return nil, errors.Join(fmt.Errorf("initialize executable: %w", err), cleanupErr)
 		}
 		execReady = true
+		m.onTurnLoopExecInit(swarmID, cp, "spawn", nil)
 	}
 	m.RecordMCPActivity(req.CallerConvID)
 	return cp, nil

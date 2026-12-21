@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path"
@@ -19,6 +20,9 @@ import (
 	"weak"
 
 	"github.com/WillBeebe/nectere/internal/buildbroker"
+	"github.com/WillBeebe/nectere/internal/execauth"
+	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/internal/turnloop/contract"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -313,10 +317,301 @@ func buildAutoVerifyArgv(pkgs []string, vetOnly bool) []string {
 	return append(out, pkgs...)
 }
 
+// internalTaskLeaseVerifyAuthority holds trusted server-derived task-lease
+// verification authority for internal Manager-initiated BuildBroker callers
+// (auto-verify on ReportWork and watchdog package-build recovery probes).
+type internalTaskLeaseVerifyAuthority struct {
+	SwarmID        string
+	RootSwarmID    string
+	TaskName       string
+	Generation     uint64
+	Assignee       string
+	AssigneeConvID string
+	Enrollment     lifecycle.EnrollmentObservation
+	GrantDigest    string
+	CallerMeta     map[string]string
+	Deadline       time.Time
+}
+
+func isVerifyAuthorityFailure(err error) bool {
+	return errors.Is(err, contract.ErrAuthorityDenied) || errors.Is(err, contract.ErrStaleAuthority)
+}
+
+func (m *Manager) verifyExecMemberClaims(swarmID string, mem *MemberRecord, now time.Time) (*execauth.Claims, time.Time, error) {
+	if m == nil || mem == nil || mem.Transport != TransportExec {
+		return nil, time.Time{}, nil
+	}
+	k := execEnvelopeMapKey(swarmID, normalizeMemberName(mem.Name))
+	m.execAuthMu.RLock()
+	iss := m.execAuth
+	env, hasEnv := m.execEnvelopes[k]
+	m.execAuthMu.RUnlock()
+	if iss == nil {
+		return nil, time.Time{}, fmt.Errorf("%w: executable member @%s in swarm %q has no active exec auth issuer", contract.ErrStaleAuthority, mem.Name, swarmID)
+	}
+	if !hasEnv || strings.TrimSpace(env.ExecToken) == "" {
+		return nil, time.Time{}, fmt.Errorf("%w: executable member @%s in swarm %q has no active exec credential", contract.ErrStaleAuthority, mem.Name, swarmID)
+	}
+	claims, err := iss.VerifyForMember(env.ExecToken, swarmID, mem.Name, mem.Role, mem.PublicID)
+	if err != nil {
+		return nil, time.Time{}, fmt.Errorf("%w: executable member @%s credential rejected: %v", contract.ErrStaleAuthority, mem.Name, err)
+	}
+	if mem.ExecTokenGeneration > 0 && claims.Generation < mem.ExecTokenGeneration {
+		return nil, time.Time{}, fmt.Errorf("%w: executable member @%s token generation %d superseded by %d", contract.ErrStaleAuthority, mem.Name, claims.Generation, mem.ExecTokenGeneration)
+	}
+	exp := time.Unix(claims.ExpiresAt, 0).UTC()
+	if !now.Before(exp) {
+		return nil, time.Time{}, fmt.Errorf("%w: executable member @%s credential expired at %s", contract.ErrStaleAuthority, mem.Name, exp.Format(time.RFC3339Nano))
+	}
+	return &claims, exp, nil
+}
+
+// resolveInternalTaskLeaseVerifyAuthority derives trusted server-side
+// AuthTaskLease CallerMeta for an internal Manager caller operating on an
+// active worker task lease. Must be called strictly OUTSIDE ls.mu so lock
+// ordering (ls.mu -> execAuthMu -> leaf execauth.Issuer.mu) never recurses.
+//
+// Invariants enforced:
+//   - Preserves independent reviewer and worker boundaries (RoleVerifier and
+//     RoleCoordinator are rejected; only AuthTaskLease is accepted).
+//   - Requires live active swarm, active task matching exact pinned generation,
+//     non-killed/non-detached assignee with non-empty ConversationID, valid
+//     TaskLease (not height-expired), unexpired exec/swarm deadlines, and
+//     workspace scope containment.
+//   - Never synthesizes credentials and never extends TTL.
+func (m *Manager) resolveInternalTaskLeaseVerifyAuthority(
+	swarmID, taskName string,
+	generation uint64,
+	expectedAssignee, wsRoot string,
+) (internalTaskLeaseVerifyAuthority, error) {
+	if m == nil {
+		return internalTaskLeaseVerifyAuthority{}, fmt.Errorf("%w: swarm manager unavailable", contract.ErrAuthorityDenied)
+	}
+	swarmID = strings.TrimSpace(swarmID)
+	taskName = strings.TrimSpace(taskName)
+	expectedAssignee = strings.TrimSpace(expectedAssignee)
+	if swarmID == "" || taskName == "" || generation == 0 {
+		return internalTaskLeaseVerifyAuthority{}, fmt.Errorf("%w: swarm_id, task_name, and generation are required for internal verification authority", contract.ErrAuthorityDenied)
+	}
+
+	ls, err := m.getLive(swarmID)
+	if err != nil {
+		return internalTaskLeaseVerifyAuthority{}, fmt.Errorf("%w: swarm %q unavailable", contract.ErrAuthorityDenied, swarmID)
+	}
+	ls.mu.RLock()
+	if !ls.aggregate.Hydrated() {
+		ls.mu.RUnlock()
+		return internalTaskLeaseVerifyAuthority{}, fmt.Errorf("%w: swarm %q is not hydrated", contract.ErrAuthorityDenied, swarmID)
+	}
+	if st := ls.aggregate.Status(); st != SwarmStatusActive {
+		ls.mu.RUnlock()
+		return internalTaskLeaseVerifyAuthority{}, fmt.Errorf("%w: swarm %q is not active (status=%s)", contract.ErrStaleAuthority, swarmID, st)
+	}
+	t := lookupAggregateTask(&ls.aggregate, taskName)
+	if t == nil {
+		ls.mu.RUnlock()
+		return internalTaskLeaseVerifyAuthority{}, fmt.Errorf("%w: task %q not found in swarm %q", contract.ErrAuthorityDenied, taskName, swarmID)
+	}
+	if t.Status != TaskStatusActive {
+		st := t.Status
+		ls.mu.RUnlock()
+		return internalTaskLeaseVerifyAuthority{}, fmt.Errorf("%w: task %q in swarm %q is not active (status=%s)", contract.ErrStaleAuthority, t.Name, swarmID, st)
+	}
+	if t.Generation != generation {
+		curGen := t.Generation
+		ls.mu.RUnlock()
+		return internalTaskLeaseVerifyAuthority{}, fmt.Errorf("%w: task %q generation changed (want=%d got=%d)", contract.ErrStaleAuthority, t.Name, generation, curGen)
+	}
+	if strings.TrimSpace(t.Assignee) == "" {
+		ls.mu.RUnlock()
+		return internalTaskLeaseVerifyAuthority{}, fmt.Errorf("%w: task %q in swarm %q has no assignee", contract.ErrAuthorityDenied, t.Name, swarmID)
+	}
+	if expectedAssignee != "" && t.Assignee != expectedAssignee {
+		actual := t.Assignee
+		ls.mu.RUnlock()
+		return internalTaskLeaseVerifyAuthority{}, fmt.Errorf("%w: task %q assignee mismatch (want=@%s got=@%s)", contract.ErrAuthorityDenied, t.Name, expectedAssignee, actual)
+	}
+	mem := ls.aggregate.Member(t.Assignee)
+	if mem == nil {
+		assignee := t.Assignee
+		ls.mu.RUnlock()
+		return internalTaskLeaseVerifyAuthority{}, fmt.Errorf("%w: assignee @%s for task %q is not enrolled in swarm %q", contract.ErrAuthorityDenied, assignee, t.Name, swarmID)
+	}
+	if mem.State == MemberStateKilled || mem.State == MemberStateMCPDetached {
+		st := mem.State
+		name := mem.Name
+		ls.mu.RUnlock()
+		return internalTaskLeaseVerifyAuthority{}, fmt.Errorf("%w: assignee @%s for task %q is unavailable (state=%s)", contract.ErrAuthorityDenied, name, t.Name, st)
+	}
+	if mem.Role == RoleVerifier || mem.Role == RoleCoordinator {
+		role := mem.Role
+		name := mem.Name
+		ls.mu.RUnlock()
+		return internalTaskLeaseVerifyAuthority{}, fmt.Errorf("%w: role %q (@%s) cannot invoke worker-leased internal verification for task %q", contract.ErrAuthorityDenied, role, name, t.Name)
+	}
+	if strings.TrimSpace(mem.ConversationID) == "" {
+		name := mem.Name
+		ls.mu.RUnlock()
+		return internalTaskLeaseVerifyAuthority{}, fmt.Errorf("%w: assignee @%s for task %q has no authenticated conversation identity", contract.ErrAuthorityDenied, name, t.Name)
+	}
+	memCopy := cloneMember(mem)
+	enroll := lifecycle.ObserveEnrollment(mem)
+	taskCanonical := t.Name
+	swarmDeadline := effectiveSwarmDeadline(&ls.aggregate)
+	execExp, hasExecExp := m.effectiveMemberExecExpiry(swarmID, mem)
+	ls.mu.RUnlock()
+
+	now := m.verifyAuthorityNow()
+	var (
+		execClaims *execauth.Claims
+		claimsExp  time.Time
+	)
+	if memCopy.Transport == TransportExec {
+		execClaims, claimsExp, err = m.verifyExecMemberClaims(swarmID, memCopy, now)
+		if err != nil {
+			return internalTaskLeaseVerifyAuthority{}, err
+		}
+	}
+
+	authRes, authErr := m.ResolveVerifyAuthority(VerifyAuthorityRequest{
+		CallerConvID:    memCopy.ConversationID,
+		ExecClaims:      execClaims,
+		ExplicitSwarmID: swarmID,
+		TaskName:        taskCanonical,
+		WorkspaceDir:    wsRoot,
+		Now:             now,
+	})
+	if authErr != nil {
+		return internalTaskLeaseVerifyAuthority{}, authErr
+	}
+	if !authRes.Authorized {
+		return internalTaskLeaseVerifyAuthority{}, fmt.Errorf("%w: no active verification authority for @%s on task %q", contract.ErrAuthorityDenied, memCopy.Name, taskCanonical)
+	}
+	if authRes.AuthKind != contract.AuthTaskLease {
+		return internalTaskLeaseVerifyAuthority{}, fmt.Errorf("%w: internal task verification requires %s authority (got %s)", contract.ErrAuthorityDenied, contract.AuthTaskLease, authRes.AuthKind)
+	}
+	if authRes.MemberName != memCopy.Name {
+		return internalTaskLeaseVerifyAuthority{}, fmt.Errorf("%w: resolved member @%s does not match assignee @%s", contract.ErrAuthorityDenied, authRes.MemberName, memCopy.Name)
+	}
+	wantGenStr := strconv.FormatUint(generation, 10)
+	if strings.TrimSpace(authRes.CallerMeta[VerifyMetaLeaseGeneration]) != wantGenStr {
+		return internalTaskLeaseVerifyAuthority{}, fmt.Errorf("%w: resolved lease generation %q does not match pinned generation %d", contract.ErrStaleAuthority, authRes.CallerMeta[VerifyMetaLeaseGeneration], generation)
+	}
+	grantDigest := strings.TrimSpace(authRes.CallerMeta[VerifyMetaGrantDigest])
+	if grantDigest == "" {
+		return internalTaskLeaseVerifyAuthority{}, fmt.Errorf("%w: resolved task lease authority missing grant digest", contract.ErrAuthorityDenied)
+	}
+
+	deadline := earliestTime(claimsExp, swarmDeadline)
+	if hasExecExp {
+		deadline = earliestTime(deadline, execExp)
+	}
+	if !deadline.IsZero() && !now.Before(deadline) {
+		return internalTaskLeaseVerifyAuthority{}, fmt.Errorf("%w: authority deadline for @%s in swarm %q elapsed at %s", contract.ErrStaleAuthority, memCopy.Name, swarmID, deadline.Format(time.RFC3339Nano))
+	}
+
+	return internalTaskLeaseVerifyAuthority{
+		SwarmID:        swarmID,
+		RootSwarmID:    authRes.RootSwarmID,
+		TaskName:       taskCanonical,
+		Generation:     generation,
+		Assignee:       memCopy.Name,
+		AssigneeConvID: memCopy.ConversationID,
+		Enrollment:     enroll,
+		GrantDigest:    grantDigest,
+		CallerMeta:     maps.Clone(authRes.CallerMeta),
+		Deadline:       deadline,
+	}, nil
+}
+
+// verifyInternalTaskLeaseAuthorityLocked atomically re-verifies pinned task-lease
+// authority while caller already holds ls.mu (zero ls.mu recursion).
+func (m *Manager) verifyInternalTaskLeaseAuthorityLocked(
+	ls *liveSwarm,
+	task *TaskRecord,
+	mem *MemberRecord,
+	generation uint64,
+	expected internalTaskLeaseVerifyAuthority,
+	wsRoot string,
+	now time.Time,
+) error {
+	if m == nil || ls == nil || !ls.aggregate.Hydrated() {
+		return fmt.Errorf("%w: swarm state unavailable", contract.ErrStaleAuthority)
+	}
+	swarmID := ls.aggregate.SwarmID()
+	if st := ls.aggregate.Status(); st != SwarmStatusActive {
+		return fmt.Errorf("%w: swarm %q is not active (status=%s)", contract.ErrStaleAuthority, swarmID, st)
+	}
+	if task == nil || task.Status != TaskStatusActive || task.Generation != generation || task.Assignee != expected.Assignee {
+		return fmt.Errorf("%w: task lease changed or is no longer active for generation %d", contract.ErrStaleAuthority, generation)
+	}
+	if mem == nil || mem.Name != expected.Assignee || !expected.Enrollment.Matches(mem) {
+		return fmt.Errorf("%w: assignee enrollment changed for @%s", contract.ErrStaleAuthority, expected.Assignee)
+	}
+	if mem.State == MemberStateKilled || mem.State == MemberStateMCPDetached {
+		return fmt.Errorf("%w: assignee @%s is unavailable (state=%s)", contract.ErrStaleAuthority, mem.Name, mem.State)
+	}
+	if mem.Role == RoleVerifier || mem.Role == RoleCoordinator {
+		return fmt.Errorf("%w: role %q (@%s) cannot hold worker task-lease verification authority", contract.ErrAuthorityDenied, mem.Role, mem.Name)
+	}
+	if strings.TrimSpace(mem.ConversationID) == "" || mem.ConversationID != expected.AssigneeConvID {
+		return fmt.Errorf("%w: assignee conversation identity changed for @%s", contract.ErrStaleAuthority, mem.Name)
+	}
+	if err := validateActiveTaskLease(&ls.aggregate, mem, task); err != nil {
+		return err
+	}
+	if err := checkWorkspaceScope(&ls.aggregate, mem, nil, normalizeVerifyWorkspacePath(wsRoot)); err != nil {
+		return err
+	}
+	var credExpiry time.Time
+	if exp, ok := m.effectiveMemberExecExpiry(swarmID, mem); ok {
+		credExpiry = earliestTime(credExpiry, exp)
+	}
+	if mem.Transport == TransportExec {
+		_, claimsExp, err := m.verifyExecMemberClaims(swarmID, mem, now)
+		if err != nil {
+			return err
+		}
+		credExpiry = earliestTime(credExpiry, claimsExp)
+	}
+	if !credExpiry.IsZero() && !now.Before(credExpiry) {
+		return fmt.Errorf("%w: exec credential for @%s in swarm %q expired at %s", contract.ErrStaleAuthority, mem.Name, swarmID, credExpiry.Format(time.RFC3339Nano))
+	}
+	swarmDeadline := effectiveSwarmDeadline(&ls.aggregate)
+	if !swarmDeadline.IsZero() && !now.Before(swarmDeadline) {
+		return fmt.Errorf("%w: swarm %q deadline expired at %s", contract.ErrStaleAuthority, swarmID, swarmDeadline.Format(time.RFC3339Nano))
+	}
+	rootSwarmID := swarmID
+	if lin := ls.aggregate.Lineage(); lin != nil && strings.TrimSpace(lin.RootSwarmID) != "" {
+		rootSwarmID = strings.TrimSpace(lin.RootSwarmID)
+	}
+	leaseID := strings.TrimSpace(task.Lease.RequestID)
+	if leaseID == "" {
+		leaseID = fmt.Sprintf("lease-%s-g%d", task.TaskID, task.Lease.Generation)
+	}
+	curDigest := computeVerifyLeaseGrantDigest(
+		rootSwarmID,
+		swarmID,
+		task.Lease.GoalID,
+		task.TaskID,
+		task.Lease.ProtocolID,
+		leaseID,
+		task.Lease.Generation,
+		task.Lease.WorkerID,
+		mem.Name,
+	)
+	if expected.GrantDigest == "" || curDigest != expected.GrantDigest {
+		return fmt.Errorf("%w: task %q lease grant digest changed during execution", contract.ErrStaleAuthority, task.Name)
+	}
+	return nil
+}
+
 // maybeAutoVerifyOnReport executes one bounded zero-LLM-token BuildBroker run
 // for the Go packages owned by the reported task (strictly outside ls.mu),
-// verifies the Ed25519 signature, and stores the signed ReportVerifyReceipt in
-// arts for binding into TaskTerminalBindingV3.Manifest.
+// using server-derived AuthTaskLease authority from the active reporting worker
+// lease. Verifies the Ed25519 signature and re-checks live authority before
+// storing the signed ReportVerifyReceipt in arts so stale evidence is never
+// persisted or bound into TaskTerminalBindingV3.Manifest.
 func (m *Manager) maybeAutoVerifyOnReport(
 	arts *ArtifactStore,
 	swarmID, taskName string,
@@ -329,10 +624,6 @@ func (m *Manager) maybeAutoVerifyOnReport(
 	if m == nil || arts == nil || outcome != nex.WorkCompleted || readOnly || strings.TrimSpace(wsRoot) == "" {
 		return nil, nex.ArtifactRef{}, nil
 	}
-	broker := m.BuildBroker()
-	if broker == nil {
-		return nil, nex.ArtifactRef{}, nil
-	}
 	enabled, vetOnly := autoVerifyOnReportMode()
 	if !enabled {
 		return nil, nex.ArtifactRef{}, nil
@@ -341,8 +632,29 @@ func (m *Manager) maybeAutoVerifyOnReport(
 	if len(pkgs) == 0 {
 		return nil, nex.ArtifactRef{}, nil
 	}
+	broker := m.BuildBroker()
+	if broker == nil {
+		if m.hasActiveTurnLoop() {
+			return nil, nex.ArtifactRef{}, fmt.Errorf("auto-verify deferred for %s/%s: %w: managed build broker unavailable", swarmID, taskName, contract.ErrAuthorityDenied)
+		}
+		return nil, nex.ArtifactRef{}, nil
+	}
+
+	auth, authErr := m.resolveInternalTaskLeaseVerifyAuthority(swarmID, taskName, generation, "", wsRoot)
+	if authErr != nil {
+		return nil, nex.ArtifactRef{}, fmt.Errorf("auto-verify deferred for %s/%s: %w", swarmID, taskName, authErr)
+	}
 
 	timeout := autoVerifyTimeout()
+	if !auth.Deadline.IsZero() {
+		remaining := auth.Deadline.Sub(m.verifyAuthorityNow())
+		if remaining <= 0 {
+			return nil, nex.ArtifactRef{}, fmt.Errorf("auto-verify deferred for %s/%s: %w: authority deadline elapsed", swarmID, taskName, contract.ErrStaleAuthority)
+		}
+		if remaining < timeout {
+			timeout = remaining
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
@@ -351,6 +663,7 @@ func (m *Manager) maybeAutoVerifyOnReport(
 		WorkspaceDir: wsRoot,
 		Argv:         argv,
 		Timeout:      timeout,
+		CallerMeta:   maps.Clone(auth.CallerMeta),
 	})
 	if err != nil {
 		return nil, nex.ArtifactRef{}, fmt.Errorf("buildbroker auto-verify %s/%s: %w", swarmID, taskName, err)
@@ -358,6 +671,16 @@ func (m *Manager) maybeAutoVerifyOnReport(
 	pubKey := broker.PublicKey()
 	if err := buildbroker.VerifyExecutionReceipt(res.Receipt, pubKey); err != nil {
 		return nil, nex.ArtifactRef{}, fmt.Errorf("verify buildbroker receipt %s/%s: %w", swarmID, taskName, err)
+	}
+
+	// Visibility-boundary guard: confirm the exact reporting worker lease is
+	// still live, unexpired, and unchanged before persisting verify_receipt.
+	recheck, reErr := m.resolveInternalTaskLeaseVerifyAuthority(swarmID, taskName, generation, auth.Assignee, wsRoot)
+	if reErr != nil {
+		return nil, nex.ArtifactRef{}, fmt.Errorf("auto-verify stale after execution for %s/%s: %w", swarmID, taskName, reErr)
+	}
+	if recheck.Enrollment != auth.Enrollment || recheck.GrantDigest != auth.GrantDigest {
+		return nil, nex.ArtifactRef{}, fmt.Errorf("%w: auto-verify lease authority changed during execution for %s/%s", contract.ErrStaleAuthority, swarmID, taskName)
 	}
 
 	status := "pass"

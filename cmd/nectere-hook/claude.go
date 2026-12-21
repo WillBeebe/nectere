@@ -144,6 +144,9 @@ func handleClaudeHook(event, rawCLIEvent string, raw []byte) (map[string]any, in
 		return map[string]any{}, 0
 	}
 	in.claude = true
+	in.Host = hookFormatClaude
+	in.LogicalTurnID = firstNonEmptyStr(in.LogicalTurnID, extra.GenerationID)
+	in.EventSeq = firstNonEmptyStr(extra.ToolUseID, extra.CallID, extra.GenerationID, in.EventSeq)
 	if event == "" && in.HookEventName != "" {
 		event = normalizeHookEvent(in.HookEventName)
 	}
@@ -161,7 +164,7 @@ func handleClaudeHook(event, rawCLIEvent string, raw []byte) (map[string]any, in
 	case "post-tool-use":
 		return handleClaudePostToolUse(in, baseCWD), 0
 	case "post-tool-use-failure":
-		return handleClaudePostToolUseFailure(in), 0
+		return handleClaudePostToolUseFailure(in, extra), 0
 	case "stop":
 		return handleClaudeStop(in), 0
 	default:
@@ -285,17 +288,32 @@ func handleClaudePostToolUse(in hookInput, baseCWD string) map[string]any {
 	}
 }
 
-func handleClaudePostToolUseFailure(in hookInput) map[string]any {
+func handleClaudePostToolUseFailure(in hookInput, extra snakeExtraInput) map[string]any {
 	if in.ConversationID == "" || activeconv.IsSyntheticConvID(in.ConversationID) ||
 		(!hasActiveConvOrWorkspace(in.ConversationID, in.WorkspacePaths) && strings.TrimSpace(os.Getenv("NECTERE_WORKSPACE_TRACK_SOLO")) != "1") {
 		return map[string]any{}
 	}
+	toolSeq := firstNonEmptyStr(extra.ToolUseID, extra.CallID, extra.GenerationID, in.EventSeq)
+	emitTurnLoopHookEvent(
+		in,
+		hookFormatClaude,
+		"post_tool_use_failure",
+		toolSeq,
+		firstNonEmptyStr(extra.GenerationID, in.LogicalTurnID),
+		true,
+		classifyHookErrorClass(in.Error, extra.Status),
+	)
 	var contextParts []string
 	for _, q := range drainCursorAdvisories(in.ConversationID) {
 		contextParts = appendUniqueContextPart(contextParts, q)
 	}
-	if needsPreInvocationHook(in.ConversationID, in.WorkspacePaths) {
-		preInv := callSidecarHook("/api/hooks/pre-invocation", in, 150*time.Millisecond)
+	if needsPreInvocationContextOnly(in.ConversationID, in.WorkspacePaths) {
+		ctxIn := in
+		ctxIn.ContextOnly = true
+		ctxIn.Error = ""
+		ctxIn.Result = ""
+		ctxIn.ToolCall = nil
+		preInv := callSidecarHook("/api/hooks/pre-invocation", ctxIn, 150*time.Millisecond)
 		if ac := extractHookAdditionalContext(preInv); strings.TrimSpace(ac) != "" {
 			contextParts = appendUniqueContextPart(contextParts, ac)
 		}

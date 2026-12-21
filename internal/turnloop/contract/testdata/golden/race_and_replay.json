@@ -1,0 +1,279 @@
+{
+  "schema_version": "nectere/turnloop-contract/v1",
+  "pool_envelope": {
+    "pool_id": "pool-race-1",
+    "pool_incarnation": "inc-race-01",
+    "operator_caps": {
+      "cpu_milli": 4000,
+      "memory_mib": 8192
+    },
+    "parent_limits": {
+      "cpu_milli": 4000,
+      "memory_mib": 8192
+    },
+    "effective": {
+      "cpu_milli": 4000,
+      "memory_mib": 8192
+    }
+  },
+  "profile": {
+    "profile_id": "profile-std-1c2g",
+    "profile_revision": 1,
+    "work_class": "test",
+    "vector": {
+      "cpu_milli": 1000,
+      "memory_mib": 2048
+    },
+    "max_runtime_ns": 300000000000,
+    "zero_priced": true
+  },
+  "runner_a_request": {
+    "schema_version": "nectere/turnloop-contract/v1",
+    "key": {
+      "authority": {
+        "pool_id": "pool-race-1",
+        "pool_incarnation": "inc-race-01",
+        "runner_id": "runner-a",
+        "operator_principal": "principal-local",
+        "root_swarm_id": "root-a",
+        "swarm_id": "swarm-a",
+        "auth_kind": "task_lease",
+        "task_id": "task-a",
+        "lease_id": "lease-a",
+        "lease_generation": 1,
+        "protocol_id": "proto-a",
+        "worker_id": "worker-a",
+        "grant_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+        "run_expires_at": "0001-01-01T00:00:00Z"
+      },
+      "invocation_id": "inv-a-1",
+      "attempt": 1
+    },
+    "recipe_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+    "input_snapshot_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+    "profile_id": "profile-std-1c2g",
+    "profile_revision": 1,
+    "profile_digest": "a0350ca85f651945d7eae68ca87820a37b189f4f7f991fdee0797c14f12fc382",
+    "vector": {
+      "cpu_milli": 1000,
+      "memory_mib": 2048
+    },
+    "max_runtime_ns": 120000000000,
+    "latest_start_utc": "0001-01-01T00:00:00Z",
+    "hard_stop_utc": "2026-12-20T12:05:00Z",
+    "boot_deadline_ns": 300000000000,
+    "permitted_scope_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+    "work_class": "verification",
+    "priority_band": "high"
+  },
+  "runner_a_conflict_req": {
+    "schema_version": "nectere/turnloop-contract/v1",
+    "key": {
+      "authority": {
+        "pool_id": "pool-race-1",
+        "pool_incarnation": "inc-race-01",
+        "runner_id": "runner-a",
+        "operator_principal": "principal-local",
+        "root_swarm_id": "root-a",
+        "swarm_id": "swarm-a",
+        "auth_kind": "task_lease",
+        "task_id": "task-a",
+        "lease_id": "lease-a",
+        "lease_generation": 1,
+        "protocol_id": "proto-a",
+        "worker_id": "worker-a",
+        "grant_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+        "run_expires_at": "0001-01-01T00:00:00Z"
+      },
+      "invocation_id": "inv-a-1",
+      "attempt": 1
+    },
+    "recipe_digest": "9999999999999999999999999999999999999999999999999999999999999999",
+    "input_snapshot_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+    "profile_id": "profile-std-1c2g",
+    "profile_revision": 1,
+    "profile_digest": "a0350ca85f651945d7eae68ca87820a37b189f4f7f991fdee0797c14f12fc382",
+    "vector": {
+      "cpu_milli": 1000,
+      "memory_mib": 2048
+    },
+    "max_runtime_ns": 120000000000,
+    "latest_start_utc": "0001-01-01T00:00:00Z",
+    "hard_stop_utc": "2026-12-20T12:05:00Z",
+    "boot_deadline_ns": 300000000000,
+    "permitted_scope_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+    "work_class": "verification",
+    "priority_band": "high"
+  },
+  "runner_b_request": {
+    "schema_version": "nectere/turnloop-contract/v1",
+    "key": {
+      "authority": {
+        "pool_id": "pool-race-1",
+        "pool_incarnation": "inc-race-01",
+        "runner_id": "runner-b",
+        "operator_principal": "principal-local",
+        "root_swarm_id": "root-b",
+        "auth_kind": "bounded_local_run",
+        "local_run_id": "local-verify-b-1",
+        "authorized_by": "operator-local",
+        "run_expires_at": "2026-12-20T12:05:00Z",
+        "scope_digest": "3333333333333333333333333333333333333333333333333333333333333333"
+      },
+      "invocation_id": "inv-b-1",
+      "attempt": 1
+    },
+    "recipe_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+    "input_snapshot_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+    "profile_id": "profile-std-1c2g",
+    "profile_revision": 1,
+    "profile_digest": "a0350ca85f651945d7eae68ca87820a37b189f4f7f991fdee0797c14f12fc382",
+    "vector": {
+      "cpu_milli": 1000,
+      "memory_mib": 2048
+    },
+    "max_runtime_ns": 120000000000,
+    "latest_start_utc": "0001-01-01T00:00:00Z",
+    "hard_stop_utc": "2026-12-20T12:05:00Z",
+    "boot_deadline_ns": 300000000000,
+    "permitted_scope_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+    "work_class": "build",
+    "priority_band": "normal",
+    "cache_eligible": true,
+    "single_flight_key": "sf-key-b-1"
+  },
+  "initial_grant_a": {
+    "schema_version": "nectere/turnloop-contract/v1",
+    "key": {
+      "authority": {
+        "pool_id": "pool-race-1",
+        "pool_incarnation": "inc-race-01",
+        "runner_id": "runner-a",
+        "operator_principal": "principal-local",
+        "root_swarm_id": "root-a",
+        "swarm_id": "swarm-a",
+        "auth_kind": "task_lease",
+        "task_id": "task-a",
+        "lease_id": "lease-a",
+        "lease_generation": 1,
+        "protocol_id": "proto-a",
+        "worker_id": "worker-a",
+        "grant_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+        "run_expires_at": "0001-01-01T00:00:00Z"
+      },
+      "invocation_id": "inv-a-1",
+      "attempt": 1
+    },
+    "request_digest": "4bab359ab138cc2164d8d1cd8a929bc6e43ca02c4def3cec2aa6661ef6de019c",
+    "owner_epoch": 1,
+    "reservation_id": "res-race-a-1",
+    "fence_token": 1,
+    "granted_vector": {
+      "cpu_milli": 1000,
+      "memory_mib": 2048
+    },
+    "start_by_utc": "2026-12-20T12:01:00Z",
+    "stop_by_utc": "2026-12-20T12:03:00Z",
+    "start_by_boot_ns": 61000000000,
+    "stop_by_boot_ns": 181000000000,
+    "boot_id": "boot-golden-01",
+    "enforcement_mode": "test_double",
+    "profile_digest": "a0350ca85f651945d7eae68ca87820a37b189f4f7f991fdee0797c14f12fc382",
+    "scope_name": "nectere-lease-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.service"
+  },
+  "valid_closed_receipt_a": {
+    "schema_version": "nectere/turnloop-contract/v1",
+    "receipt_id": "rcpt-race-a-1",
+    "key": {
+      "authority": {
+        "pool_id": "pool-race-1",
+        "pool_incarnation": "inc-race-01",
+        "runner_id": "runner-a",
+        "operator_principal": "principal-local",
+        "root_swarm_id": "root-a",
+        "swarm_id": "swarm-a",
+        "auth_kind": "task_lease",
+        "task_id": "task-a",
+        "lease_id": "lease-a",
+        "lease_generation": 1,
+        "protocol_id": "proto-a",
+        "worker_id": "worker-a",
+        "grant_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+        "run_expires_at": "0001-01-01T00:00:00Z"
+      },
+      "invocation_id": "inv-a-1",
+      "attempt": 1
+    },
+    "request_digest": "4bab359ab138cc2164d8d1cd8a929bc6e43ca02c4def3cec2aa6661ef6de019c",
+    "had_grant": true,
+    "grant": {
+      "schema_version": "nectere/turnloop-contract/v1",
+      "key": {
+        "authority": {
+          "pool_id": "pool-race-1",
+          "pool_incarnation": "inc-race-01",
+          "runner_id": "runner-a",
+          "operator_principal": "principal-local",
+          "root_swarm_id": "root-a",
+          "swarm_id": "swarm-a",
+          "auth_kind": "task_lease",
+          "task_id": "task-a",
+          "lease_id": "lease-a",
+          "lease_generation": 1,
+          "protocol_id": "proto-a",
+          "worker_id": "worker-a",
+          "grant_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+          "run_expires_at": "0001-01-01T00:00:00Z"
+        },
+        "invocation_id": "inv-a-1",
+        "attempt": 1
+      },
+      "request_digest": "4bab359ab138cc2164d8d1cd8a929bc6e43ca02c4def3cec2aa6661ef6de019c",
+      "owner_epoch": 1,
+      "reservation_id": "res-race-a-1",
+      "fence_token": 1,
+      "granted_vector": {
+        "cpu_milli": 1000,
+        "memory_mib": 2048
+      },
+      "start_by_utc": "2026-12-20T12:01:00Z",
+      "stop_by_utc": "2026-12-20T12:03:00Z",
+      "start_by_boot_ns": 61000000000,
+      "stop_by_boot_ns": 181000000000,
+      "boot_id": "boot-golden-01",
+      "enforcement_mode": "test_double",
+      "profile_digest": "a0350ca85f651945d7eae68ca87820a37b189f4f7f991fdee0797c14f12fc382",
+      "scope_name": "nectere-lease-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.service"
+    },
+    "final_state": "closed",
+    "lifecycle": {
+      "queued_at_utc": "2026-12-20T12:00:00Z",
+      "held_at_utc": "2026-12-20T12:00:01Z",
+      "started_at_utc": "2026-12-20T12:00:02Z",
+      "draining_at_utc": "2026-12-20T12:00:12Z",
+      "closed_at_utc": "2026-12-20T12:00:13Z",
+      "closed_at_boot_ns": 14000000000
+    },
+    "termination_reason": "succeeded",
+    "disposition": "ok",
+    "usage": {
+      "known": true,
+      "peak_cpu_milli": 950,
+      "peak_memory_mib": 1536,
+      "cpu_duration_ns": 9000000000,
+      "wall_duration_ns": 10000000000
+    },
+    "scope_evidence": {
+      "scope_name": "nectere-lease-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.service",
+      "boot_id": "boot-golden-01",
+      "launch_gate_sealed": true,
+      "scope_empty": true,
+      "remaining_procs": 0,
+      "verified_at_utc": "2026-12-20T12:00:13Z",
+      "verified_at_boot_ns": 14000000000,
+      "verification_method": "test_double"
+    },
+    "execution_receipt_ref": "exec-receipt-a-1",
+    "task_acceptance_separate": true
+  }
+}

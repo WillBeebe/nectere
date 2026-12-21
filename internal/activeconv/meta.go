@@ -84,6 +84,7 @@ type Meta struct {
 	Swarms           []SwarmMetaEntry `json:"swarms,omitempty"`
 	AnyUnread        bool             `json:"any_unread,omitempty"`
 	AnyPendingAction bool             `json:"any_pending_action,omitempty"`
+	TurnLoopActive   bool             `json:"turn_loop_active,omitempty"`
 }
 
 type RuntimeInfo struct {

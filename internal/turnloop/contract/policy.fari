@@ -1,0 +1,204 @@
+fari 2
+# Versioned Fari 2 decision vocabulary for Catena Revision 5 (Package B).
+# Pure deterministic policy decisions shared by the native reasoning loop
+# (Cogito/Cogitamus) and local Fabrica Commons resource admission.
+# A parsed or granted Fari decision never grants authority on its own;
+# Nectere and Nexum validate live leases, epochs, fences, and scopes.
+
+set valid_dimensions "workforce graph progress resources models verification cooperation completion"
+set valid_dispositions "act keep blocked unknown"
+set valid_actions "expand contract consolidate yield split_task merge_tasks reorder_tasks assign_member wake_member retire_member taper_model escalate_model invoke_helper start_verification request_reproduction route_discrepancy propose_settlement emit_proposal"
+set valid_reasons "ok no_change no_ready_work serial_frontier impossible_profile queue_full waiting_capacity waiting_cpu waiting_memory waiting_accelerator waiting_cleanup waiting_input waiting_dependency workspace_conflict quota_exhausted budget_exhausted pin_protected deadline_unreachable stale_authority stale_plan_head stale_demand_revision stale_workforce_revision stale_lease_generation stale_pool_revision request_conflict owner_unavailable pool_cordoned scope_not_empty quarantined missing_evidence coverage_gap fallback_deterministic starvation_risk authority_exceeded cache_hit coalesced_follower sponsor_revoked unknown_result"
+set valid_enforcement_modes "cgroup_v2_systemd_bwrap process_group_bounded test_double"
+set graph_actions "split_task merge_tasks reorder_tasks"
+set verify_actions "start_verification request_reproduction route_discrepancy"
+set member_dispatch_actions "assign_member wake_member"
+set elasticity_actions "expand contract consolidate yield retire_member"
+set model_actions "taper_model escalate_model invoke_helper"
+set proposal_actions "propose_settlement emit_proposal"
+set post_reservation_states "held starting running draining"
+
+decision dimension_valid
+    input dimension ""
+    match dimension
+        in valid_dimensions -> grant true because "known reasoning dimension"
+        _                   -> deny because "unknown reasoning dimension"
+    end
+end
+
+decision disposition_valid
+    input disposition ""
+    match disposition
+        in valid_dispositions -> grant true because "known disposition status"
+        _                     -> deny because "unknown disposition status"
+    end
+end
+
+decision action_valid
+    input action ""
+    match action
+        in valid_actions -> grant true because "known batch action"
+        _                -> deny because "unknown batch action"
+    end
+end
+
+decision reason_valid
+    input reason ""
+    match reason
+        in valid_reasons -> grant true because "known typed reason code"
+        _                -> deny because "unknown reason code"
+    end
+end
+
+# Execution phase priority matching Revision 5 section 1.3:
+# 1 = stop/contract/retire obsolete starts, 2 = graph revisions,
+# 3 = verification, 4 = wake/assign existing members, 5 = expand/consolidate/yield,
+# 6 = model/helper routing, 7 = settlement/proposal emission.
+decision action_phase_rank
+    input action ""
+    match action
+        "contract"              -> grant "1" because "stop obsolete starts first"
+        "retire_member"         -> grant "1" because "retire redundant member before refill"
+        in graph_actions        -> grant "2" because "commit authorized graph revisions"
+        in verify_actions       -> grant "3" because "start independent verification in parallel"
+        in member_dispatch_actions -> grant "4" because "reuse and wake existing members before spawning"
+        "expand"                -> grant "5" because "batch-create missing roles after reuse"
+        "consolidate"           -> grant "5" because "consolidate pending work"
+        "yield"                 -> grant "5" because "voluntarily skip refill or yield at safe boundary"
+        in model_actions        -> grant "6" because "apply permitted model or helper choice"
+        in proposal_actions     -> grant "7" because "emit settlement or approval proposal"
+        _                       -> deny because "unknown action kind"
+    end
+end
+
+# Pairwise compatibility check for two actions targeting the same subject.
+# Callers invoke this only when actions share a non-empty subject key.
+decision action_pair_compatible
+    input left ""
+    input right ""
+    match left | right
+        "expand"        | "contract"       -> deny because "contradictory target changes for same group"
+        "contract"      | "expand"         -> deny because "contradictory target changes for same group"
+        "expand"        | "yield"          -> deny because "cannot expand and yield same group together"
+        "yield"         | "expand"         -> deny because "cannot yield and expand same group together"
+        "assign_member" | "retire_member"  -> deny because "cannot assign and retire same member"
+        "retire_member" | "assign_member"  -> deny because "cannot retire and assign same member"
+        "wake_member"   | "retire_member"  -> deny because "cannot wake and retire same member"
+        "retire_member" | "wake_member"    -> deny because "cannot retire and wake same member"
+        "taper_model"   | "escalate_model" -> deny because "contradictory model changes for same member"
+        "escalate_model"| "taper_model"    -> deny because "contradictory model changes for same member"
+        "split_task"    | "merge_tasks"    -> deny because "cannot split and merge same task in one batch"
+        "merge_tasks"   | "split_task"     -> deny because "cannot merge and split same task in one batch"
+        in valid_actions | in valid_actions -> grant "compatible" because "actions are compatible on subject"
+        _               | _                -> deny because "unknown action kind in pair"
+    end
+end
+
+# Delegated autonomy vs proposal-only boundary (Revision 5 section 1.4 and 9).
+decision action_authority
+    input action ""
+    input actor_role ""
+    input within_budget false
+    input within_scope false
+    input active_lease_rewrite false
+    match action | actor_role | within_budget | within_scope | active_lease_rewrite
+        _                    | _             | _     | _     | true  -> deny because "never rewrite an active lease in place"
+        "propose_settlement" | "coordinator" | _     | true  | false -> grant "proposal_only" because "only authorized settlement path closes goal"
+        "propose_settlement" | _             | _     | _     | false -> deny because "non-coordinator cannot propose settlement"
+        "emit_proposal"      | _             | _     | _     | false -> grant "proposal_only" because "proposal awaits authorized approval"
+        in valid_actions     | "coordinator" | true  | true  | false -> grant "auto_apply" because "within delegated budget and scope"
+        in valid_actions     | "coordinator" | _     | _     | false -> grant "proposal_only" because "exceeds delegated budget or scope"
+        in valid_actions     | _             | _     | _     | false -> grant "proposal_only" because "recommendations never self-authorize"
+        _                    | _             | _     | _     | _     -> deny because "unknown action kind"
+    end
+end
+
+# Local pool execution lifecycle state machine (Revision 5 section 6).
+# queued -> held -> starting -> running -> draining -> closed
+# queued -> closed is allowed without a grant.
+# Every post-reservation close requires sealed gate and verified empty scope.
+decision exec_transition
+    input from_state ""
+    input to_state ""
+    input gate_sealed false
+    input scope_empty false
+    input unresolved_hold false
+    match from_state | to_state | gate_sealed | scope_empty | unresolved_hold
+        "queued"      | "held"        | _    | _    | false -> grant "ok" because "reservation committed for queued work"
+        "queued"      | "closed"      | _    | _    | false -> grant "ok" because "queued request closed without grant"
+        "held"        | "starting"    | false| _    | false -> grant "ok" because "one-time start authorized for prepared scope"
+        "held"        | "draining"    | true | _    | false -> grant "ok" because "held launch revoked before start and entering drain"
+        "held"        | "closed"      | true | true | false -> grant "ok" because "held grant revoked with sealed gate and proven empty scope"
+        "starting"    | "running"     | false| _    | false -> grant "ok" because "supervised execution started"
+        "starting"    | "draining"    | true | _    | false -> grant "ok" because "starting execution stopped and draining"
+        "running"     | "draining"    | true | _    | false -> grant "ok" because "running execution exited or cancelled and draining"
+        "draining"    | "closed"      | true | true | false -> grant "ok" because "gate sealed and execution scope verified empty"
+        in post_reservation_states | "quarantined" | _ | _ | true -> grant "ok" because "unresolved hold quarantined until reconciled"
+        "quarantined" | "closed"      | true | true | false -> grant "ok" because "quarantined hold reconciled with sealed gate and empty scope"
+        "closed"      | _             | _    | _    | _     -> deny because "closed terminal execution record is immutable"
+        _             | "closed"      | false| _    | _     -> deny because "cannot close post-reservation hold without sealed launch gate"
+        _             | "closed"      | _    | false| _     -> deny because "cannot close post-reservation hold before scope is verified empty"
+        _             | _             | _    | _    | _     -> deny because "illegal execution lifecycle transition"
+    end
+end
+
+# Authority matrix separating runner, pool_owner, supervisor, observer, optimizer, memoria.
+decision caller_authority
+    input caller_kind ""
+    input operation ""
+    match caller_kind | operation
+        "runner"     | "submit"            -> grant "allowed" because "authenticated runner may submit scoped work"
+        "runner"     | "cancel"            -> grant "allowed" because "authenticated runner may cancel own scoped work"
+        "runner"     | "watch"             -> grant "allowed" because "authenticated runner may watch scoped events"
+        "runner"     | "publish_demand"    -> grant "allowed" because "authenticated runner may publish demand revision"
+        "runner"     | "read_status"       -> grant "allowed" because "status read is allowed without authorizing work"
+        "pool_owner" | "submit"            -> grant "allowed" because "pool owner accepts submissions"
+        "pool_owner" | "cancel"            -> grant "allowed" because "pool owner may cancel managed work"
+        "pool_owner" | "watch"             -> grant "allowed" because "pool owner serves watch streams"
+        "pool_owner" | "publish_demand"    -> grant "allowed" because "pool owner records demand revisions"
+        "pool_owner" | "admit"             -> grant "allowed" because "only pool owner commits grants"
+        "pool_owner" | "commit_grant"      -> grant "allowed" because "only pool owner commits grants"
+        "pool_owner" | "release_fabrica"   -> grant "allowed" because "only pool owner releases fabrica reservations"
+        "pool_owner" | "cordon"            -> grant "allowed" because "only pool owner cordons pool"
+        "pool_owner" | "rotate_incarnation" -> grant "allowed" because "only pool owner rotates drained pool"
+        "pool_owner" | "read_status"       -> grant "allowed" because "pool owner serves status"
+        "supervisor" | "consume_start"     -> grant "allowed" because "only trusted supervisor consumes one-time start"
+        "supervisor" | "report_scope_state"-> grant "allowed" because "only trusted supervisor reports scope state"
+        "supervisor" | "close_hold"        -> grant "allowed" because "only trusted supervisor attests scope-empty close"
+        "supervisor" | "read_status"       -> grant "allowed" because "supervisor may inspect status"
+        "observer"   | "read_status"       -> grant "allowed" because "observer has read-only status access"
+        "optimizer"  | "recommend"         -> grant "allowed" because "optimizer produces advisory decisions only"
+        "optimizer"  | "read_status"       -> grant "allowed" because "optimizer reads snapshots"
+        "memoria"    | "advise"            -> grant "allowed" because "memoria provides pinned advisory estimates only"
+        "memoria"    | "read_status"       -> grant "allowed" because "memoria reads verified aggregates only"
+        _            | _                   -> deny because "caller lacks authority for operation"
+    end
+end
+
+# Priority band weights for contention arbitration (Revision 5 section 5).
+decision priority_band_weight
+    input band ""
+    match band
+        "low"      -> grant "1"  because "low priority band weight"
+        "normal"   -> grant "2"  because "normal priority band weight"
+        "high"     -> grant "4"  because "high priority band weight"
+        "critical" -> grant "8"  because "critical priority band weight"
+        "urgent"   -> grant "16" because "urgent maximum promoted band weight"
+        _          -> deny because "unknown priority band"
+    end
+end
+
+# Enforcement mode validation and non-Linux fail-closed guard.
+decision enforcement_allowed
+    input mode ""
+    input host_os ""
+    input allow_pgid_fallback false
+    match mode | host_os | allow_pgid_fallback
+        "cgroup_v2_systemd_bwrap" | "linux" | _    -> grant "allowed" because "full Linux cgroup v2 and sandbox enforcement"
+        "process_group_bounded"   | "linux" | true -> grant "allowed" because "explicit operator bounded process-group mode"
+        "process_group_bounded"   | _       | true -> grant "allowed" because "explicit operator non-Linux bounded fallback"
+        "test_double"             | _       | _    -> grant "allowed" because "test double enforcement for automated verification"
+        in valid_enforcement_modes| _       | _    -> deny because "managed pool fails closed without required enforcement"
+        _                         | _       | _    -> deny because "unknown enforcement mode"
+    end
+end

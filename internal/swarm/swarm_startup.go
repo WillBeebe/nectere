@@ -937,6 +937,7 @@ func (m *Manager) collectActiveConvMetas() map[string]activeconv.Meta {
 		}
 	}
 
+	turnLoopActive := m.hasActiveTurnLoop()
 	out := make(map[string]activeconv.Meta, len(byConvEntries))
 	for convID, entries := range byConvEntries {
 		sort.Slice(entries, func(i, j int) bool {
@@ -948,6 +949,7 @@ func (m *Manager) collectActiveConvMetas() map[string]activeconv.Meta {
 		out[convID] = activeconv.NormalizeMeta(convID, activeconv.Meta{
 			ConversationID: convID,
 			Swarms:         entries,
+			TurnLoopActive: turnLoopActive,
 		})
 	}
 	return out
@@ -986,6 +988,7 @@ func activeConvMetaHash(meta activeconv.Meta) uint64 {
 	mixStr(meta.ConversationID)
 	mixBool(meta.AnyUnread)
 	mixBool(meta.AnyPendingAction)
+	mixBool(meta.TurnLoopActive)
 	mixU64(uint64(len(meta.Swarms)))
 	for _, e := range meta.Swarms {
 		mixStr(e.SwarmID)

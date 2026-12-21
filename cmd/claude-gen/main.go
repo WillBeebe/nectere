@@ -21,7 +21,7 @@ var claudeManagedDirs = []string{".claude-plugin", "agents", "assets", "hooks", 
 const (
 	claudePreToolMatcher       = `mcp__.*nectere.*|.*nex_.*`
 	claudePostToolMatcher      = `Write|Edit|MultiEdit|NotebookEdit|Bash|mcp__.*nectere.*|.*nex_.*`
-	claudePostFailureMatcher   = `mcp__.*nectere.*|.*nex_.*`
+	claudePostFailureMatcher   = claudePostToolMatcher
 	claudeReadOnlyDisallowList = "Edit, Write, NotebookEdit"
 )
 

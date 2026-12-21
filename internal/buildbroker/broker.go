@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -82,6 +83,16 @@ type ExecOutput struct {
 	StdoutBytes     int64
 	StdoutTruncated bool
 	DurationMs      int64
+	// Executed reports that a managed direct-OS backend (which does not invoke
+	// BuildBroker's CommandRunner) physically started the workload, even when
+	// returning a non-nil terminal error, so BrokerStats.Executions matches
+	// actual physical starts.
+	Executed bool
+	// EffectiveEnvSubset optionally overrides the environment subset hashed into
+	// the signed ExecutionReceipt.CacheKey and ReceiptCache entry key when a
+	// managed backend enforces a stricter sanitized execution environment (such
+	// as a Linux --clearenv sandbox) than the pre-flight normalized EnvSubset.
+	EffectiveEnvSubset map[string]string
 }
 
 // CommandRunner executes a validated ExecSpec (defaults to direct exec.CommandContext).
@@ -109,6 +120,27 @@ type Config struct {
 	PkgClosureProvider   PkgClosureProvider
 	Runner               CommandRunner
 	NowFn                func() time.Time
+
+	// ManagedAuthorize optionally authenticates caller authority and scope BEFORE
+	// ReceiptCache lookup or single-flight coalescing. Pure stdlib callback.
+	ManagedAuthorize ManagedAuthorizeFunc
+
+	// ManagedEnvSubset optionally validates caller environment overrides and
+	// binds the effective sanitized sandbox environment into ReceiptCache and
+	// single-flight keys BEFORE cache lookup. Pure stdlib callback.
+	ManagedEnvSubset ManagedEnvSubsetFunc
+
+	// ManagedLaunch optionally routes single-flight leader cache-miss execution
+	// through external resource admission (skipping internal hostSemaphore to
+	// avoid double gating). Pure stdlib callback.
+	ManagedLaunch ManagedLaunchFunc
+
+	// RequireManagedLaunch fails closed in NewBroker if ManagedLaunch is nil,
+	// ensuring managed callers cannot silently fall back to legacy hostSemaphore.
+	RequireManagedLaunch bool
+
+	// RequireManagedAuth fails closed in NewBroker if ManagedAuthorize is nil.
+	RequireManagedAuth bool
 }
 
 // NormalizedCommand is the validated, canonicalized execution plan for a request.
@@ -132,6 +164,10 @@ type RunRequest struct {
 	Env            map[string]string
 	Timeout        time.Duration
 	BypassCache    bool
+	// CallerMeta carries optional opaque caller metadata (e.g. swarm_id,
+	// task_id, lease_id, local_run_id, profile_id) forwarded to ManagedAuthorize
+	// and ManagedLaunch without introducing internal package dependencies.
+	CallerMeta map[string]string
 }
 
 // RunResult is the outcome returned to each caller of Broker.Run.
@@ -159,24 +195,29 @@ type BrokerStats struct {
 }
 
 type execFlight struct {
-	key          string
-	done         chan struct{}
-	cancel       context.CancelFunc
-	refs         int
-	totalCallers int
-	finished     bool
+	key              string
+	done             chan struct{}
+	cancel           context.CancelFunc
+	refs             int
+	totalCallers     int
+	managed          bool
+	sponsorCancelled bool
+	publishing       bool
+	finished         bool
 
-	receipt      ExecutionReceipt
-	capacity     HostCapacity
-	effectiveCap int
-	cacheHit     bool
-	err          error
+	receipt       ExecutionReceipt
+	finalCacheKey string
+	capacity      HostCapacity
+	effectiveCap  int
+	cacheHit      bool
+	err           error
 }
 
 type hostSemaphore struct {
 	mu       sync.Mutex
 	inFlight int
 	peak     int
+	paused   bool
 	closed   bool
 	notifyCh chan struct{}
 }
@@ -197,6 +238,10 @@ func (s *hostSemaphore) acquire(ctx context.Context, limitFn func(context.Contex
 		if s.closed {
 			s.mu.Unlock()
 			return ErrBrokerClosed
+		}
+		if s.paused {
+			s.mu.Unlock()
+			return ErrLegacyGatePaused
 		}
 		if s.inFlight < limit {
 			s.inFlight++
@@ -235,6 +280,46 @@ func (s *hostSemaphore) close() {
 		s.notifyCh = make(chan struct{})
 	}
 	s.mu.Unlock()
+}
+
+func (s *hostSemaphore) pause() {
+	s.mu.Lock()
+	if !s.paused {
+		s.paused = true
+		close(s.notifyCh)
+		s.notifyCh = make(chan struct{})
+	}
+	s.mu.Unlock()
+}
+
+func (s *hostSemaphore) resume() {
+	s.mu.Lock()
+	if s.paused {
+		s.paused = false
+		close(s.notifyCh)
+		s.notifyCh = make(chan struct{})
+	}
+	s.mu.Unlock()
+}
+
+func (s *hostSemaphore) waitDrained(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for {
+		s.mu.Lock()
+		if s.inFlight == 0 {
+			s.mu.Unlock()
+			return nil
+		}
+		ch := s.notifyCh
+		s.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ch:
+		}
+	}
 }
 
 func (s *hostSemaphore) stats() (inFlight, peak int) {
@@ -279,6 +364,12 @@ type Broker struct {
 
 // NewBroker constructs a fail-closed BuildBroker.
 func NewBroker(cfg Config) (*Broker, error) {
+	if cfg.RequireManagedLaunch && cfg.ManagedLaunch == nil {
+		return nil, ErrManagedLaunchRequired
+	}
+	if cfg.RequireManagedAuth && cfg.ManagedAuthorize == nil {
+		return nil, ErrManagedAuthRequired
+	}
 	var (
 		priv ed25519.PrivateKey
 		pub  ed25519.PublicKey
@@ -401,6 +492,33 @@ func (b *Broker) RunnerID() string {
 		return ""
 	}
 	return b.runnerID
+}
+
+// PauseLegacyStarts pauses new legacy hostSemaphore admissions fail-closed
+// (ErrLegacyGatePaused) during cutover to external pool admission.
+func (b *Broker) PauseLegacyStarts() {
+	if b == nil {
+		return
+	}
+	b.sem.pause()
+}
+
+// WaitLegacyDrained blocks until all in-flight legacy hostSemaphore executions
+// complete or ctx expires.
+func (b *Broker) WaitLegacyDrained(ctx context.Context) error {
+	if b == nil {
+		return nil
+	}
+	return b.sem.waitDrained(ctx)
+}
+
+// ResumeLegacyStarts re-enables legacy hostSemaphore admission after a proven
+// clean rollback of external pool admission.
+func (b *Broker) ResumeLegacyStarts() {
+	if b == nil {
+		return
+	}
+	b.sem.resume()
 }
 
 // Close shuts down the broker, cancels active flights, and closes the ReceiptCache.
@@ -543,6 +661,46 @@ func (b *Broker) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		wsKey = norm.WorkspaceDir
 	}
 
+	callerMeta := cloneStringMap(req.CallerMeta)
+	callerEnv := cloneStringMap(req.Env)
+	effectiveEnvSubset := cloneStringMap(norm.EnvSubset)
+	var authScopeKey string
+	if b.cfg.ManagedAuthorize != nil {
+		var authErr error
+		authScopeKey, authErr = b.cfg.ManagedAuthorize(ctx, ManagedAuthorizeRequest{
+			RunnerID:     b.runnerID,
+			WorkspaceDir: norm.WorkspaceDir,
+			WorkspaceKey: wsKey,
+			Argv:         append([]string(nil), norm.Argv...),
+			EnvSubset:    cloneStringMap(effectiveEnvSubset),
+			CallerEnv:    cloneStringMap(callerEnv),
+			CallerMeta:   cloneStringMap(callerMeta),
+		})
+		if authErr != nil {
+			b.recordRejected()
+			return RunResult{}, authErr
+		}
+	}
+
+	if b.cfg.ManagedEnvSubset != nil {
+		overrideSubset, envErr := b.cfg.ManagedEnvSubset(ctx, ManagedAuthorizeRequest{
+			RunnerID:     b.runnerID,
+			WorkspaceDir: norm.WorkspaceDir,
+			WorkspaceKey: wsKey,
+			Argv:         append([]string(nil), norm.Argv...),
+			EnvSubset:    cloneStringMap(effectiveEnvSubset),
+			CallerEnv:    cloneStringMap(callerEnv),
+			CallerMeta:   cloneStringMap(callerMeta),
+		})
+		if envErr != nil {
+			b.recordRejected()
+			return RunResult{}, envErr
+		}
+		if overrideSubset != nil {
+			effectiveEnvSubset = cloneStringMap(overrideSubset)
+		}
+	}
+
 	baseCommitSHA := strings.TrimSpace(req.BaseCommitSHA)
 	treeSHA256 := strings.TrimSpace(req.TreeSHA256)
 	if treeSHA256 == "" {
@@ -573,7 +731,10 @@ func (b *Broker) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		}
 	}
 
-	cacheKey := ComputeCacheKey(treeSHA256, pkgClosureHash, norm.Argv, norm.EnvSubset)
+	cacheKey := ComputeScopedCacheKey(
+		ComputeCacheKey(treeSHA256, pkgClosureHash, norm.Argv, effectiveEnvSubset),
+		authScopeKey,
+	)
 
 	if !req.BypassCache && b.cache != nil {
 		if cached, hit, gErr := b.cache.Get(ctx, cacheKey); gErr == nil && hit {
@@ -592,33 +753,57 @@ func (b *Broker) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		}
 	}
 
-	b.flightsMu.Lock()
-	if b.closed {
-		b.flightsMu.Unlock()
-		return RunResult{}, ErrBrokerClosed
-	}
-	fl, exists := b.flights[cacheKey]
-	isLeader := !exists
-	if !exists {
-		flightCtx, cancelFlight := context.WithCancel(b.baseCtx)
-		fl = &execFlight{
-			key:          cacheKey,
-			done:         make(chan struct{}),
-			cancel:       cancelFlight,
-			refs:         1,
-			totalCallers: 1,
+	managedMode := b.cfg.ManagedLaunch != nil
+	var (
+		fl       *execFlight
+		isLeader bool
+	)
+	for {
+		b.flightsMu.Lock()
+		if b.closed {
+			b.flightsMu.Unlock()
+			return RunResult{}, ErrBrokerClosed
 		}
-		b.flights[cacheKey] = fl
-		b.flightsMu.Unlock()
+		existing, exists := b.flights[cacheKey]
+		if exists && managedMode && existing.sponsorCancelled {
+			// A prior sponsor cancelled this managed flight and it is still
+			// draining/settling its pool hold. Serialize behind drain completion
+			// so same-key retries never overlap an unsettled execution.
+			drainDone := existing.done
+			b.flightsMu.Unlock()
+			select {
+			case <-drainDone:
+				continue
+			case <-ctx.Done():
+				return RunResult{}, ctx.Err()
+			}
+		}
+		if !exists {
+			isLeader = true
+			flightCtx, cancelFlight := context.WithCancel(b.baseCtx)
+			fl = &execFlight{
+				key:          cacheKey,
+				done:         make(chan struct{}),
+				cancel:       cancelFlight,
+				refs:         1,
+				totalCallers: 1,
+				managed:      managedMode,
+			}
+			b.flights[cacheKey] = fl
+			b.flightsMu.Unlock()
 
-		go b.runFlight(flightCtx, fl, norm, wsKey, baseCommitSHA, treeSHA256, pkgClosureHash, cacheKey, req.Timeout, req.BypassCache)
-	} else {
+			go b.runFlight(flightCtx, fl, norm, effectiveEnvSubset, callerEnv, wsKey, baseCommitSHA, treeSHA256, pkgClosureHash, cacheKey, authScopeKey, req.Timeout, req.BypassCache, callerMeta)
+			break
+		}
+		isLeader = false
+		fl = existing
 		fl.refs++
 		fl.totalCallers++
 		b.flightsMu.Unlock()
 		b.statsMu.Lock()
 		b.coalescedHits++
 		b.statsMu.Unlock()
+		break
 	}
 
 	select {
@@ -629,9 +814,13 @@ func (b *Broker) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		if fl.err != nil {
 			return RunResult{}, fl.err
 		}
+		finalKey := fl.finalCacheKey
+		if finalKey == "" {
+			finalKey = cacheKey
+		}
 		return RunResult{
 			Receipt:      fl.receipt.Clone(),
-			CacheKey:     cacheKey,
+			CacheKey:     finalKey,
 			CacheHit:     fl.cacheHit,
 			Coalesced:    !isLeader,
 			Shared:       sharedCount > 1,
@@ -640,7 +829,22 @@ func (b *Broker) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 			EffectiveCap: fl.effectiveCap,
 		}, nil
 	case <-ctx.Done():
-		b.releaseFlightRef(fl)
+		if managedMode {
+			if isLeader {
+				b.cancelManagedSponsor(fl)
+				// Wait for managed cleanup (SealAndDrain + CloseHold) to finish
+				// before returning so callers never observe leaked holds or race
+				// rollback/retry against an active draining scope.
+				<-fl.done
+				if !isPureCancelErr(fl.err) {
+					return RunResult{}, errors.Join(ctx.Err(), fl.err)
+				}
+				return RunResult{}, ctx.Err()
+			}
+			b.detachManagedFollower(fl)
+		} else {
+			b.releaseFlightRef(fl)
+		}
 		return RunResult{}, ctx.Err()
 	}
 }
@@ -655,6 +859,59 @@ func (b *Broker) releaseFlightRef(fl *execFlight) {
 	if shouldCancel && fl.cancel != nil {
 		fl.cancel()
 	}
+}
+
+func (b *Broker) cancelManagedSponsor(fl *execFlight) {
+	b.flightsMu.Lock()
+	if fl.refs > 0 {
+		fl.refs--
+	}
+	if fl.finished || fl.publishing {
+		b.flightsMu.Unlock()
+		return
+	}
+	fl.sponsorCancelled = true
+	// Retain fl in b.flights[fl.key] until runFlight finishes cleanup and closes
+	// fl.done so concurrent same-key callers serialize behind drain completion.
+	b.flightsMu.Unlock()
+	if fl.cancel != nil {
+		fl.cancel()
+	}
+}
+
+func isPureCancelErr(err error) bool {
+	if err == nil {
+		return true
+	}
+	if err == context.Canceled || err == context.DeadlineExceeded || err == ErrSponsorCancelled {
+		return true
+	}
+	if u, ok := err.(interface{ Unwrap() []error }); ok {
+		parts := u.Unwrap()
+		if len(parts) == 0 {
+			return true
+		}
+		for _, p := range parts {
+			if !isPureCancelErr(p) {
+				return false
+			}
+		}
+		return true
+	}
+	if u, ok := err.(interface{ Unwrap() error }); ok {
+		if inner := u.Unwrap(); inner != nil {
+			return isPureCancelErr(inner)
+		}
+	}
+	return false
+}
+
+func (b *Broker) detachManagedFollower(fl *execFlight) {
+	b.flightsMu.Lock()
+	if fl.refs > 0 {
+		fl.refs--
+	}
+	b.flightsMu.Unlock()
 }
 
 // EffectiveTimeout clamps reqTimeout to [1ns, MaxTimeout], defaulting to DefaultTimeout.
@@ -676,23 +933,36 @@ func (b *Broker) runFlight(
 	flightCtx context.Context,
 	fl *execFlight,
 	norm NormalizedCommand,
-	wsKey, baseCommitSHA, treeSHA256, pkgClosureHash, cacheKey string,
+	effectiveEnvSubset, callerEnv map[string]string,
+	wsKey, baseCommitSHA, treeSHA256, pkgClosureHash, cacheKey, authScopeKey string,
 	reqTimeout time.Duration,
 	bypassCache bool,
+	callerMeta map[string]string,
 ) {
 	defer fl.cancel()
 
 	var (
-		receipt  ExecutionReceipt
-		capInfo  HostCapacity
-		effCap   int
-		cacheHit bool
-		runErr   error
+		receipt       ExecutionReceipt
+		finalCacheKey = cacheKey
+		capInfo       HostCapacity
+		effCap        int
+		cacheHit      bool
+		runErr        error
 	)
 
 	defer func() {
 		b.flightsMu.Lock()
+		if fl.managed && fl.sponsorCancelled && !fl.publishing {
+			receipt = ExecutionReceipt{}
+			cacheHit = false
+			if isPureCancelErr(runErr) {
+				runErr = ErrSponsorCancelled
+			} else if !errors.Is(runErr, ErrSponsorCancelled) {
+				runErr = errors.Join(ErrSponsorCancelled, runErr)
+			}
+		}
 		fl.receipt = receipt
+		fl.finalCacheKey = finalCacheKey
 		fl.capacity = capInfo
 		fl.effectiveCap = effCap
 		fl.cacheHit = cacheHit
@@ -705,10 +975,13 @@ func (b *Broker) runFlight(
 		close(fl.done)
 	}()
 
-	// Re-check cache before acquiring semaphore in case a concurrent earlier
-	// flight populated it right before this flight entered.
+	// Re-check cache before acquiring semaphore or calling ManagedLaunch in case
+	// a concurrent earlier flight populated it right before this flight entered.
 	if !bypassCache && b.cache != nil {
 		if cached, hit, gErr := b.cache.Get(flightCtx, cacheKey); gErr == nil && hit {
+			b.statsMu.Lock()
+			b.cacheHits++
+			b.statsMu.Unlock()
 			capInfo = b.HostCapacity(flightCtx)
 			effCap = b.effectiveCapFor(capInfo)
 			receipt = cached
@@ -717,28 +990,10 @@ func (b *Broker) runFlight(
 		}
 	}
 
-	if err := b.sem.acquire(flightCtx, func(c context.Context) int {
-		return b.SemaphoreCap(c)
-	}); err != nil {
-		runErr = err
-		return
-	}
-	defer b.sem.release()
-
-	capInfo = b.HostCapacity(flightCtx)
-	effCap = b.effectiveCapFor(capInfo)
-
 	timeout := b.EffectiveTimeout(reqTimeout)
-	execCtx, cancelTimeout := context.WithTimeout(flightCtx, timeout)
-	defer cancelTimeout()
-
 	if norm.GoCacheDir != "" {
 		_ = os.MkdirAll(norm.GoCacheDir, 0o755)
 	}
-
-	b.statsMu.Lock()
-	b.executions++
-	b.statsMu.Unlock()
 
 	writer := newBoundedTailHashWriter(MaxStdoutTailBytes)
 	env := append([]string(nil), norm.Env...)
@@ -748,14 +1003,106 @@ func (b *Broker) runFlight(
 		env = append(env, "TMPDIR="+scratch, "GOTMPDIR="+scratch)
 		defer cleanup()
 	}
-	out, err := b.runner(execCtx, ExecSpec{
+
+	spec := ExecSpec{
 		Dir:    norm.WorkspaceDir,
 		Argv:   append([]string(nil), norm.Argv...),
 		Env:    env,
 		Stdout: writer,
-	})
-	if err != nil {
-		runErr = err
+	}
+
+	var (
+		out ExecOutput
+		err error
+	)
+	if b.cfg.ManagedLaunch != nil {
+		// Managed mode: skip internal hostSemaphore completely (zero double gating
+		// or lock-order inversion) and route single-flight leader execution strictly
+		// through ManagedLaunch with zero fallback on error.
+		capInfo = b.HostCapacity(flightCtx)
+		effCap = b.effectiveCapFor(capInfo)
+
+		execCtx, cancelTimeout := context.WithTimeout(flightCtx, timeout)
+		defer cancelTimeout()
+
+		var runnerCalled atomic.Bool
+		trackedRun := func(rCtx context.Context, rSpec ExecSpec) (ExecOutput, error) {
+			if !runnerCalled.CompareAndSwap(false, true) {
+				return ExecOutput{}, errors.New("buildbroker: duplicate command execution within single managed launch rejected")
+			}
+			b.statsMu.Lock()
+			b.executions++
+			b.statsMu.Unlock()
+			return b.runner(rCtx, rSpec)
+		}
+
+		out, err = b.cfg.ManagedLaunch(execCtx, ManagedLaunchRequest{
+			RunnerID:       b.runnerID,
+			WorkspaceDir:   norm.WorkspaceDir,
+			WorkspaceKey:   wsKey,
+			BaseCommitSHA:  baseCommitSHA,
+			TreeSHA256:     treeSHA256,
+			PkgClosureHash: pkgClosureHash,
+			CacheKey:       cacheKey,
+			AuthScopeKey:   authScopeKey,
+			Argv:           append([]string(nil), norm.Argv...),
+			EnvSubset:      cloneStringMap(effectiveEnvSubset),
+			CallerEnv:      cloneStringMap(callerEnv),
+			Timeout:        timeout,
+			BypassCache:    bypassCache,
+			Spec:           spec,
+			CallerMeta:     cloneStringMap(callerMeta),
+		}, trackedRun)
+		// If a managed OS backend (e.g. Linux systemd+bwrap) executed directly
+		// without invoking trackedRun, account for the 1 physical execution even
+		// if a post-start error (such as cancellation or quarantine) occurred.
+		if !runnerCalled.Load() && (err == nil || out.Executed) {
+			b.statsMu.Lock()
+			b.executions++
+			b.statsMu.Unlock()
+		}
+		if err != nil {
+			runErr = err
+			return
+		}
+		if out.EffectiveEnvSubset != nil {
+			finalCacheKey = ComputeScopedCacheKey(
+				ComputeCacheKey(treeSHA256, pkgClosureHash, norm.Argv, out.EffectiveEnvSubset),
+				authScopeKey,
+			)
+		}
+	} else {
+		if b.cfg.RequireManagedLaunch {
+			runErr = ErrManagedLaunchRequired
+			return
+		}
+		if err := b.sem.acquire(flightCtx, func(c context.Context) int {
+			return b.SemaphoreCap(c)
+		}); err != nil {
+			runErr = err
+			return
+		}
+		defer b.sem.release()
+
+		capInfo = b.HostCapacity(flightCtx)
+		effCap = b.effectiveCapFor(capInfo)
+
+		execCtx, cancelTimeout := context.WithTimeout(flightCtx, timeout)
+		defer cancelTimeout()
+
+		b.statsMu.Lock()
+		b.executions++
+		b.statsMu.Unlock()
+
+		out, err = b.runner(execCtx, spec)
+		if err != nil {
+			runErr = err
+			return
+		}
+	}
+
+	if flightCtx.Err() != nil {
+		runErr = flightCtx.Err()
 		return
 	}
 
@@ -766,7 +1113,7 @@ func (b *Broker) runFlight(
 		BaseCommitSHA:   baseCommitSHA,
 		TreeSHA256:      treeSHA256,
 		PkgClosureHash:  pkgClosureHash,
-		CacheKey:        cacheKey,
+		CacheKey:        finalCacheKey,
 		CommandArgv:     norm.Argv,
 		ExitCode:        out.ExitCode,
 		StdoutSHA256:    out.StdoutSHA256,
@@ -781,10 +1128,23 @@ func (b *Broker) runFlight(
 		runErr = err
 		return
 	}
-	receipt = signed
 
+	// Visibility boundary for managed flights: atomically verify sponsor was NOT
+	// cancelled or revoked before committing receipt publication & cache store.
+	if fl.managed {
+		b.flightsMu.Lock()
+		if fl.sponsorCancelled {
+			b.flightsMu.Unlock()
+			runErr = ErrSponsorCancelled
+			return
+		}
+		fl.publishing = true
+		b.flightsMu.Unlock()
+	}
+
+	receipt = signed
 	if b.cache != nil && (signed.ExitCode == 0 || b.cfg.CacheNonZeroExit) {
-		_ = b.cache.Put(flightCtx, cacheKey, signed)
+		_ = b.cache.Put(context.Background(), finalCacheKey, signed)
 	}
 }
 

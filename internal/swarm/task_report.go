@@ -1039,6 +1039,8 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	var execReviews []*MemberRecord
 	var remoteReviews []*MemberRecord
 	cascadedRemote := false
+	deferLocalVerifiers := m.hasActiveTurnLoop()
+	var deferredLocalVerifiers []string
 	for _, wn := range mentions {
 		if wn == caller {
 			continue
@@ -1055,6 +1057,13 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 				if m.execProcesses.Load() != nil && slices.Contains(rec.RequiredWitnesses, wn) {
 					execReviews = append(execReviews, wm)
 				}
+				continue
+			}
+			// When TurnLoop is active, local verifier wakes for assigned witnesses are
+			// gated by ActionStartVerification against real pool capacity instead of
+			// unconditionally waking parked reviewers.
+			if deferLocalVerifiers && wm.Role == RoleVerifier && slices.Contains(rec.RequiredWitnesses, wn) {
+				deferredLocalVerifiers = append(deferredLocalVerifiers, wn)
 				continue
 			}
 			if m.maybeCascadeLocalVerifierForDispatchLocked(ls, wm, taskName) {
@@ -1159,6 +1168,12 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	m.RecordMCPActivity(req.CallerConvID)
 	m.jevOnReportWork(jevSig)
 	m.NotifyTaskReportedOrAccepted(swarmID, taskName)
+	if len(deferredLocalVerifiers) > 0 {
+		if ctrl := m.TurnLoop(); ctrl != nil {
+			ctrl.recordDeferredReviewWitnesses(swarmID, taskName, cp.Generation, deferredLocalVerifiers)
+		}
+	}
+	m.onTurnLoopWorkReported(swarmID, caller, cp, workOutcome)
 	return cp, nil
 }
 

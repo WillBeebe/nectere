@@ -71,6 +71,14 @@ func WithEndpoint(endpoint string) Option {
 	}
 }
 
+// WithTurnObserver attaches a non-blocking harness.TurnEventSink invoked
+// off-lock at Claude driver turn lifecycle boundaries.
+func WithTurnObserver(fn harness.TurnEventSink) Option {
+	return func(d *Driver) {
+		d.cfg.TurnObserver = fn
+	}
+}
+
 // Driver implements harness.Driver, harness.TranscriptProvider,
 // harness.TailTranscriptProvider, lsclient.API, and all optional lsclient
 // capability interfaces over Claude Code headless CLI (`claude -p`).
@@ -223,6 +231,7 @@ func (d *Driver) Close() error {
 				streams = append(streams, st.activeStream)
 				st.activeStream = nil
 			}
+			st.activeTracker = nil
 			if st.workerConfigDir != "" {
 				workerDirs = append(workerDirs, st.workerConfigDir)
 				st.workerConfigDir = ""
@@ -654,6 +663,82 @@ func optionStr(opts map[string]any, key string) string {
 	return strings.TrimSpace(s)
 }
 
+func (d *Driver) emitTurnEvent(ev harness.DriverTurnEvent) {
+	if d == nil || d.cfg.TurnObserver == nil {
+		return
+	}
+	if ev.Host == "" {
+		ev.Host = harness.HostClaude
+	}
+	harness.EmitTurnEvent(d.cfg.TurnObserver, ev)
+}
+
+func (d *Driver) newClaudeTurnEvent(convID, swarmID, memberName, turnID, kind string, workerBearer bool) harness.DriverTurnEvent {
+	return harness.DriverTurnEvent{
+		Host:            harness.HostClaude,
+		ConversationID:  convID,
+		SwarmID:         swarmID,
+		MemberName:      memberName,
+		TurnID:          turnID,
+		Kind:            kind,
+		DisableAllHooks: true,
+		WorkerBearer:    workerBearer,
+	}
+}
+
+// classifyClaudeError maps raw driver/CLI error text into a bounded,
+// privacy-safe error class and optional signal token without copying raw
+// paths, prompts, tokens, or stderr text into DriverTurnEvent.
+func classifyClaudeError(rawMsg string, isRateLimit bool, defaultClass string) (errClass, signal string) {
+	if isRateLimit || isRateLimitText(rawMsg) {
+		return "rate_limit", "quota_exhausted"
+	}
+	low := strings.ToLower(strings.TrimSpace(rawMsg))
+	switch {
+	case strings.Contains(low, "out of memory") || strings.Contains(low, "oom") || strings.Contains(low, "signal 9") || strings.Contains(low, "sigkill"):
+		return "oom", "oom"
+	case strings.Contains(low, "permission denied") || strings.Contains(low, "approval"):
+		return "permission_denied", "permission_denied"
+	case strings.Contains(low, "workspace conflict") || strings.Contains(low, "lease conflict"):
+		return "workspace_conflict", "workspace_conflict"
+	case strings.Contains(low, "outcome unknown") || strings.Contains(low, "unknown outcome"):
+		return "unknown_result", "unknown_result"
+	case strings.Contains(low, "context canceled") || strings.Contains(low, "cancelled") || strings.Contains(low, "canceled"):
+		return "context_canceled", ""
+	case strings.Contains(low, "deadline exceeded") || strings.Contains(low, "timed out") || strings.Contains(low, "timeout"):
+		return "timeout", ""
+	case strings.Contains(low, "mcp_server") || strings.Contains(low, "mcp server"):
+		return "mcp_server_failed", "owner_unavailable"
+	default:
+		if defaultClass == "" {
+			defaultClass = "claude_error"
+		}
+		return defaultClass, ""
+	}
+}
+
+// sanitizeClaudeMCPServerName scrubs failed MCP server indicators to a safe
+// bounded identifier without leaking file paths or untrusted error payloads.
+func sanitizeClaudeMCPServerName(name string) string {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return ""
+	}
+	var b strings.Builder
+	for i := 0; i < len(trimmed) && b.Len() < 32; i++ {
+		c := trimmed[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			b.WriteByte(c)
+		} else {
+			return "mcp_server"
+		}
+	}
+	if b.Len() == 0 {
+		return "mcp_server"
+	}
+	return b.String()
+}
+
 func firstNonEmpty(vals ...string) string {
 	for _, s := range vals {
 		if t := strings.TrimSpace(s); t != "" {
@@ -661,4 +746,191 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+func cloneTailTranscriptItems(items []harness.TranscriptItem, limit int) []harness.TranscriptItem {
+	if len(items) == 0 {
+		return nil
+	}
+	if limit > 0 && len(items) > limit {
+		return slices.Clone(items[len(items)-limit:])
+	}
+	return slices.Clone(items)
+}
+
+// GetTranscript implements harness.TranscriptProvider using in-memory tracked
+// items and symlink-guarded `$CLAUDE_CONFIG_DIR/projects/*/<id>.jsonl` or
+// `~/.claude/projects/*/<id>.jsonl` fallback.
+func (d *Driver) GetTranscript(ctx context.Context, conversationID string) (*harness.Transcript, error) {
+	return d.getTranscript(ctx, conversationID, 0)
+}
+
+// GetTranscriptTail implements harness.TailTranscriptProvider using bounded
+// reverse tail-scanning on JSONL transcript files via ReadTranscriptTailFile
+// with a 128 MiB cap, or bounded in-memory slice cloning.
+func (d *Driver) GetTranscriptTail(ctx context.Context, conversationID string, limit int) (*harness.Transcript, error) {
+	return d.getTranscript(ctx, conversationID, limit)
+}
+
+func (d *Driver) getTranscript(ctx context.Context, conversationID string, limit int) (*harness.Transcript, error) {
+	if d == nil {
+		return nil, ErrOffline
+	}
+	if d.closed.Load() {
+		return nil, ErrClosed
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	convID := strings.TrimSpace(conversationID)
+	if convID == "" {
+		return nil, errors.New("claude: conversation_id is required")
+	}
+	if convID == "." || convID == ".." || strings.ContainsAny(convID, "/\\\x00") {
+		return nil, fmt.Errorf("claude: invalid conversation_id %q", conversationID)
+	}
+
+	d.mu.Lock()
+	st := d.sessions[convID]
+	var memItems []harness.TranscriptItem
+	var transcriptPath, cliSessionID, title, status, updatedAt string
+	if st != nil {
+		memItems = cloneTailTranscriptItems(st.items, limit)
+		transcriptPath = st.transcriptPath
+		cliSessionID = st.cliSessionID
+		title = st.title
+		status = st.status
+		updatedAt = st.updatedAt
+	}
+	d.mu.Unlock()
+
+	if len(memItems) > 0 {
+		return &harness.Transcript{
+			ConversationID: convID,
+			Driver:         harness.HostClaude,
+			Title:          title,
+			Status:         firstNonEmpty(status, "recorded"),
+			UpdatedAt:      updatedAt,
+			Items:          memItems,
+		}, nil
+	}
+
+	if transcriptPath == "" {
+		transcriptPath = d.findTranscriptFile(convID, cliSessionID)
+	}
+	if transcriptPath != "" {
+		items, modAt, err := readClaudeTranscriptFile(transcriptPath, limit)
+		if err != nil {
+			return nil, err
+		}
+		if items == nil {
+			items = []harness.TranscriptItem{}
+		}
+		return &harness.Transcript{
+			ConversationID: convID,
+			Driver:         harness.HostClaude,
+			Title:          title,
+			Status:         firstNonEmpty(status, "recorded"),
+			UpdatedAt:      firstNonEmpty(updatedAt, modAt),
+			Items:          items,
+		}, nil
+	}
+
+	if st != nil {
+		return &harness.Transcript{
+			ConversationID: convID,
+			Driver:         harness.HostClaude,
+			Title:          title,
+			Status:         firstNonEmpty(status, "idle"),
+			UpdatedAt:      updatedAt,
+			Items:          []harness.TranscriptItem{},
+		}, nil
+	}
+
+	return nil, fmt.Errorf("claude: transcript for %q: %w", convID, os.ErrNotExist)
+}
+
+func (d *Driver) findTranscriptFile(convID, cliSessionID string) string {
+	var baseRoots []string
+	if cd := envVal(d.cfg, "CLAUDE_CONFIG_DIR"); cd != "" {
+		baseRoots = append(baseRoots, filepath.Join(filepath.Clean(cd), "projects"))
+	}
+	if dd := strings.TrimSpace(d.cfg.DataDir); dd != "" {
+		baseRoots = append(baseRoots, filepath.Join(filepath.Clean(dd), "projects"))
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		baseRoots = append(baseRoots, filepath.Join(filepath.Clean(home), ".claude", "projects"))
+	}
+
+	targetNames := []string{convID + ".jsonl"}
+	if cliSessionID != "" && cliSessionID != convID &&
+		cliSessionID != "." && cliSessionID != ".." && !strings.ContainsAny(cliSessionID, "/\\\x00") {
+		targetNames = append([]string{cliSessionID + ".jsonl"}, targetNames...)
+	}
+
+	for _, root := range baseRoots {
+		info, err := os.Lstat(root)
+		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			continue
+		}
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			projDir := filepath.Join(root, entry.Name())
+			pInfo, lErr := os.Lstat(projDir)
+			if lErr != nil || pInfo.Mode()&os.ModeSymlink != 0 || !pInfo.IsDir() {
+				continue
+			}
+			for _, name := range targetNames {
+				cand := filepath.Join(projDir, name)
+				if _, sErr := os.Lstat(cand); sErr == nil {
+					return cand
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func readClaudeTranscriptFile(path string, limit int) ([]harness.TranscriptItem, string, error) {
+	clean := filepath.Clean(strings.TrimSpace(path))
+	info, err := os.Lstat(clean)
+	if err != nil {
+		return nil, "", fmt.Errorf("claude: stat transcript %q: %w", clean, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, "", fmt.Errorf("claude: refusing symlink transcript %q", clean)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, "", fmt.Errorf("claude: transcript %q is not a regular file", clean)
+	}
+	f, err := os.Open(clean)
+	if err != nil {
+		return nil, "", fmt.Errorf("claude: open transcript %q: %w", clean, err)
+	}
+	defer func() { _ = f.Close() }()
+
+	items, err := harness.ReadTranscriptTailFile(f, info.Size(), maxTranscriptBytes, limit)
+	if err != nil {
+		return nil, "", fmt.Errorf("claude: read transcript %q: %w", clean, err)
+	}
+	return items, info.ModTime().UTC().Format(time.RFC3339), nil
+}
+
+func firstWorkspaceDir(uris []string, fallback string) string {
+	for _, u := range uris {
+		s := strings.TrimSpace(u)
+		if s == "" {
+			continue
+		}
+		s = strings.TrimPrefix(s, "file://")
+		if s != "" {
+			return s
+		}
+	}
+	return strings.TrimSpace(fallback)
 }

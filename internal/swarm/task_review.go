@@ -77,9 +77,10 @@ type WitnessReviewBatchResult struct {
 }
 
 type reviewDecisionEvent struct {
-	swarmID       string
-	dissentTriage *decisions.DissentTriageInput
-	dagReflex     *decisions.DAGReflexInput
+	swarmID          string
+	effectiveDissent bool
+	dissentTriage    *decisions.DissentTriageInput
+	dagReflex        *decisions.DAGReflexInput
 }
 
 func (m *Manager) snapshotReviewDecisionEventLocked(
@@ -91,7 +92,7 @@ func (m *Manager) snapshotReviewDecisionEventLocked(
 	effectiveDissent, isBlockPolicy bool,
 	settlement reviewpolicy.Settlement,
 ) reviewDecisionEvent {
-	var ev reviewDecisionEvent
+	ev := reviewDecisionEvent{effectiveDissent: effectiveDissent}
 	if m == nil || ls == nil || !ls.aggregate.Hydrated() || rec == nil {
 		return ev
 	}
@@ -1169,6 +1170,7 @@ func (m *Manager) WitnessReview(req WitnessReviewRequest) (*TaskRecord, error) {
 	}
 	m.dispatchDeferredPrecheckExtras(extraPrecheck)
 	m.RecordMCPActivity(req.CallerConvID)
+	m.onTurnLoopWitnessReviewed(ls.swarmID, caller, cp, req.Dissent || decEv.effectiveDissent)
 	return cp, nil
 }
 
@@ -1185,6 +1187,7 @@ func (m *Manager) WitnessReviewBatch(req WitnessReviewBatchRequest) (*WitnessRev
 	}
 
 	res := &WitnessReviewBatchResult{Reviewed: make([]*TaskRecord, 0, len(req.Reviews))}
+	reviewedOutcomes := make([]turnLoopWitnessReviewOutcome, 0, len(req.Reviews))
 	var wakes []wakeRequest
 	var affectedSwarms []string
 	var siblingCancels []siblingWitnessCancel
@@ -1206,6 +1209,10 @@ func (m *Manager) WitnessReviewBatch(req WitnessReviewBatchRequest) (*WitnessRev
 			continue
 		}
 		res.Reviewed = append(res.Reviewed, cp)
+		reviewedOutcomes = append(reviewedOutcomes, turnLoopWitnessReviewOutcome{
+			task:    cp,
+			dissent: r.Dissent || decEv.effectiveDissent,
+		})
 		if cp != nil && (cp.Status == TaskStatusAccepted || cp.Status == TaskStatusIncomplete || cp.Status == TaskStatusUnclaimed) {
 			anySettled = true
 		}
@@ -1277,6 +1284,7 @@ func (m *Manager) WitnessReviewBatch(req WitnessReviewBatchRequest) (*WitnessRev
 	}
 	m.dispatchDeferredPrecheckExtras(extraPrecheck)
 	m.RecordMCPActivity(req.CallerConvID)
+	m.onTurnLoopWitnessBatchReviewed(ls.swarmID, caller, reviewedOutcomes)
 	return res, nil
 }
 

@@ -665,6 +665,11 @@ func parseCursorStreamLine(line []byte) (TurnEvent, bool) {
 
 	switch typ {
 	case "system":
+		isErr, _ := m["is_error"].(bool)
+		if isErr || ev.Subtype == "error" || m["error"] != nil {
+			ev.IsError = true
+			ev.ErrorMessage = firstNonEmpty(extractErrorMsg(m["error"]), strVal(m["error_message"]), strVal(m["message"]), strVal(m["text"]))
+		}
 		return ev, true
 
 	case "thinking":
@@ -699,12 +704,32 @@ func parseCursorStreamLine(line []byte) (TurnEvent, bool) {
 		return ev, true
 
 	case "tool_call":
-		ev.Status = ev.Subtype
+		ev.Status = firstNonEmpty(strVal(m["status"]), ev.Subtype)
 		tc := jMap(m["tool_call"])
 		if tc == nil {
 			tc = jMap(m["toolCall"])
 		}
 		ev.ToolName, ev.Text = extractCursorToolCall(tc, m)
+		if isErr, _ := m["is_error"].(bool); isErr || isToolErrorStatus(ev.Status) || m["error"] != nil {
+			ev.IsError = true
+			ev.ErrorMessage = firstNonEmpty(extractErrorMsg(m["error"]), strVal(m["error_message"]), ev.Status)
+		} else if tc != nil {
+			if errMsg := extractCursorToolCallError(tc); errMsg != "" {
+				ev.IsError = true
+				ev.ErrorMessage = errMsg
+			}
+		}
+		return ev, true
+
+	case "tool_result":
+		ev.Status = firstNonEmpty(strVal(m["status"]), ev.Subtype, "completed")
+		ev.ToolName = firstNonEmpty(strVal(m["tool_name"]), strVal(m["tool"]), strVal(m["name"]))
+		ev.Text = firstNonEmpty(strVal(m["output"]), strVal(m["text"]), strVal(m["content"]))
+		isErr, _ := m["is_error"].(bool)
+		if isErr || isToolErrorStatus(ev.Status) || m["error"] != nil {
+			ev.IsError = true
+			ev.ErrorMessage = firstNonEmpty(extractErrorMsg(m["error"]), strVal(m["error_message"]), ev.Status)
+		}
 		return ev, true
 
 	case "result":
@@ -811,6 +836,27 @@ func extractCursorToolCall(tc map[string]any, root map[string]any) (toolName, te
 		toolName = "tool_call"
 	}
 	return toolName, text
+}
+
+func extractCursorToolCallError(tc map[string]any) string {
+	if msg := extractErrorMsg(tc["error"]); msg != "" {
+		return msg
+	}
+	if isErr, _ := tc["is_error"].(bool); isErr {
+		return firstNonEmpty(strVal(tc["status"]), "tool_error")
+	}
+	for _, v := range tc {
+		sub := jMap(v)
+		if sub == nil {
+			continue
+		}
+		if res := jMap(sub["result"]); res != nil {
+			if msg := firstNonEmpty(extractErrorMsg(res["error"]), extractErrorMsg(res["failure"]), extractErrorMsg(res["rejected"])); msg != "" {
+				return msg
+			}
+		}
+	}
+	return ""
 }
 
 func extractErrorMsg(v any) string {

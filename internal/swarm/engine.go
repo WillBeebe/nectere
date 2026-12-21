@@ -279,6 +279,7 @@ type Manager struct {
 	contextCompact            *contextCompactController
 	fariPool                  *fari.Pool
 	fariRecorder              atomic.Pointer[farirecord.Recorder]
+	turnLoop                  atomic.Pointer[TurnLoopController]
 	latentProbes              *latent.ProbeStore
 	sessionEvaluations        sync.Map // convID -> struct{}; serialize taper and compact inspection through continuation
 	rootInitializations       sync.Map // coordinator conversation -> completion channel
@@ -962,6 +963,7 @@ func (m *Manager) Close() {
 	m.contextCompact.close()
 	m.closeExperiments()
 	m.stopJevHooks()
+	m.closeTurnLoop()
 	m.stopArchivePool()
 	m.FlushDirty()
 	m.ShutdownCustodyHost()

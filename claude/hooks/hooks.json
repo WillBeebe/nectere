@@ -15,7 +15,7 @@
     ],
     "PostToolUseFailure": [
       {
-        "matcher": "mcp__.*nectere.*|.*nex_.*",
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|mcp__.*nectere.*|.*nex_.*",
         "hooks": [
           {
             "type": "command",

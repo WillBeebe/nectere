@@ -24,6 +24,9 @@ func (e *Executor) dispatchVerifyRun(ctx context.Context, explicitSwarmID, calle
 	if e.BuildBroker == nil {
 		return nil, "", errors.New("build broker unavailable on this daemon")
 	}
+	if err := swarm.CheckForgedVerifyAuthorityArgs(args); err != nil {
+		return nil, "", err
+	}
 	if e.Swarms != nil && strings.TrimSpace(callerConvID) != "" {
 		e.Swarms.RecordMCPActivity(callerConvID)
 	}
@@ -37,6 +40,27 @@ func (e *Executor) dispatchVerifyRun(ctx context.Context, explicitSwarmID, calle
 	if wsDir == "" && e.Swarms != nil {
 		wsDir = e.inferVerifyWorkspaceDir(explicitSwarmID, callerConvID)
 	}
+
+	var callerMeta map[string]string
+	var resolvedSwarmID string
+	if e.Swarms != nil {
+		authRes, authErr := e.Swarms.ResolveVerifyAuthority(swarm.VerifyAuthorityRequest{
+			CallerConvID:    callerConvID,
+			ExplicitSwarmID: explicitSwarmID,
+			TaskName:        strArg(args, "task_name"),
+			WorkspaceDir:    wsDir,
+		})
+		if authErr != nil {
+			if authRes.HardDeny || e.Swarms.TurnLoop() != nil {
+				return nil, "", authErr
+			}
+			callerMeta = swarm.DeniedVerifyCallerMeta()
+		} else if authRes.Authorized {
+			callerMeta = authRes.CallerMeta
+			resolvedSwarmID = authRes.SwarmID
+		}
+	}
+
 	if wsDir == "" {
 		return nil, "", errors.New("workspace_dir is required (or pass swarm_id with an active workspace)")
 	}
@@ -73,13 +97,18 @@ func (e *Executor) dispatchVerifyRun(ctx context.Context, explicitSwarmID, calle
 		Env:            envMap,
 		Timeout:        timeout,
 		BypassCache:    boolArg(args, "bypass_cache"),
+		CallerMeta:     callerMeta,
 	}
 	res, err := e.BuildBroker.Run(ctx, req)
 	if err != nil {
 		return nil, "", err
 	}
 	if e.Swarms != nil && res.Receipt.ExitCode == 0 {
-		e.Swarms.NotifyVerifyRunReceipt(strings.TrimSpace(explicitSwarmID), wsDir, argv, res.Receipt)
+		notifySwarmID := strings.TrimSpace(explicitSwarmID)
+		if notifySwarmID == "" {
+			notifySwarmID = resolvedSwarmID
+		}
+		e.Swarms.NotifyVerifyRunReceipt(notifySwarmID, wsDir, argv, res.Receipt)
 	}
 
 	pubHex := hex.EncodeToString(e.BuildBroker.PublicKey())
@@ -130,14 +159,22 @@ func normalizeVerifyWorkspaceDir(raw string) string {
 func (e *Executor) inferVerifyWorkspaceDir(explicitSwarmID, callerConvID string) string {
 	inspectSwarm := func(sid string) string {
 		snap, ok := e.Swarms.GetSwarm(sid)
-		if !ok || snap == nil {
+		if !ok || snap == nil || snap.Status != swarm.SwarmStatusActive {
 			return ""
 		}
 		if callerConvID != "" {
+			var enrolled *swarm.MemberRecord
 			for _, mem := range snap.Members {
-				if mem != nil && mem.ConversationID == callerConvID && mem.Worktree != nil && strings.TrimSpace(mem.Worktree.Path) != "" {
-					return normalizeVerifyWorkspaceDir(mem.Worktree.Path)
+				if mem != nil && mem.ConversationID == callerConvID {
+					enrolled = mem
+					break
 				}
+			}
+			if enrolled == nil || enrolled.State == swarm.MemberStateKilled {
+				return ""
+			}
+			if enrolled.Worktree != nil && strings.TrimSpace(enrolled.Worktree.Path) != "" {
+				return normalizeVerifyWorkspaceDir(enrolled.Worktree.Path)
 			}
 		}
 		for _, uri := range snap.WorkspaceURIs {
@@ -152,8 +189,8 @@ func (e *Executor) inferVerifyWorkspaceDir(explicitSwarmID, callerConvID string)
 	}
 	if callerConvID != "" {
 		mems := e.Swarms.MembershipsForConversation(callerConvID)
-		for _, cm := range mems {
-			if p := inspectSwarm(cm.SwarmID); p != "" {
+		for i := len(mems) - 1; i >= 0; i-- {
+			if p := inspectSwarm(mems[i].SwarmID); p != "" {
 				return p
 			}
 		}

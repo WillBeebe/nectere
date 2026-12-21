@@ -6,9 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,6 +29,8 @@ type sessionState struct {
 	readOnly         bool
 	remoteOnly       bool
 	fariScope        string
+	swarmID          string
+	memberName       string
 	instructions     string
 	instructionsSent bool
 	forkContext      string
@@ -44,6 +43,8 @@ type sessionState struct {
 	status       string
 	loaded       bool
 	running      bool
+	turnBusy     bool
+	turnCanceled bool
 	killed       bool
 	activeTurnID string
 	lastReply    string
@@ -60,9 +61,11 @@ type sessionState struct {
 	completedTurns map[string]bool
 	pendingPerms   map[uint32]*pendingPermission
 
-	activeCancel context.CancelFunc
-	activeStream TurnStream
-	turnGen      uint64
+	activeCancel  context.CancelFunc
+	activeStream  TurnStream
+	activeTracker *harness.TurnStreamTracker
+	turnGen       uint64
+	killGen       uint64
 }
 
 func (d *Driver) getOrCreateSessionLocked(sessionID string) *sessionState {
@@ -219,7 +222,14 @@ func (d *Driver) StartCascade(ctx context.Context, params lsclient.StartCascadeP
 		return "", errors.New("cursor: CreateSession returned empty session id")
 	}
 
+	swarmID, memberName := harness.ParseSwarmMemberTags(params.Tags)
+
 	d.mu.Lock()
+	if d.closed.Load() {
+		d.mu.Unlock()
+		_ = tr.CancelSession(context.Background(), sid)
+		return "", ErrClosed
+	}
 	st := d.getOrCreateSessionLocked(sid)
 	st.loaded = true
 	st.agentName = firstNonEmpty(params.AgentName, st.agentName)
@@ -228,6 +238,8 @@ func (d *Driver) StartCascade(ctx context.Context, params lsclient.StartCascadeP
 	st.readOnly = readOnly
 	st.remoteOnly = remoteOnly
 	st.fariScope = harness.FariTaskScope(params.Tags)
+	st.swarmID = firstNonEmpty(swarmID, st.swarmID)
+	st.memberName = firstNonEmpty(memberName, st.memberName)
 	st.instructions = firstNonEmpty(instructions, st.instructions)
 	st.title = firstNonEmpty(params.Title, st.title)
 	st.updatedAt = time.Now().UTC().Format(time.RFC3339)
@@ -338,6 +350,8 @@ func (d *Driver) ForkCascade(ctx context.Context, params lsclient.StartCascadePa
 		forkContext = formatForkedContextPreamble(parentID, parentItems)
 	}
 
+	swarmID, memberName := harness.ParseSwarmMemberTags(params.Tags)
+
 	d.mu.Lock()
 	if d.closed.Load() {
 		d.mu.Unlock()
@@ -352,6 +366,8 @@ func (d *Driver) ForkCascade(ctx context.Context, params lsclient.StartCascadePa
 	st.readOnly = readOnly
 	st.remoteOnly = remoteOnly
 	st.fariScope = fariScope
+	st.swarmID = firstNonEmpty(swarmID, st.swarmID)
+	st.memberName = firstNonEmpty(memberName, st.memberName)
 	st.instructions = firstNonEmpty(instructions, st.instructions)
 	st.forkContext = forkContext
 	st.forkContextSent = forkContext == ""
@@ -416,21 +432,91 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 		promptText = "/swarm " + trimmed
 	}
 
+	// Per-session turn serialization: wait until any active turn (including its
+	// terminal event emission) finishes before claiming the next turn slot.
+	var (
+		waitKillGen     uint64
+		haveWaitKillGen bool
+	)
+	for {
+		d.mu.Lock()
+		if d.closed.Load() {
+			d.mu.Unlock()
+			return ErrClosed
+		}
+		st := d.getOrCreateSessionLocked(convID)
+		if !haveWaitKillGen {
+			waitKillGen = st.killGen
+			haveWaitKillGen = true
+		} else if st.killGen != waitKillGen {
+			d.mu.Unlock()
+			return context.Canceled
+		}
+		if !st.turnBusy {
+			st.turnBusy = true
+			st.turnCanceled = false
+			st.killed = false
+			d.mu.Unlock()
+			break
+		}
+		ch := d.stateCh
+		d.mu.Unlock()
+
+		select {
+		case <-ch:
+		case <-d.closedCh:
+			return ErrClosed
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	releaseBusyOnPrepErr := func() {
+		d.mu.Lock()
+		if cur := d.sessions[convID]; cur != nil {
+			cur.turnBusy = false
+			d.notifyStateChangedLocked()
+		}
+		d.mu.Unlock()
+	}
+
 	execToken, err := d.resolveExecToken(convID)
 	if err != nil {
+		releaseBusyOnPrepErr()
 		return err
 	}
 	workerConfigDir, scopeErr := d.prepareWorkerConfigDir(convID, execToken)
 	if scopeErr != nil {
+		releaseBusyOnPrepErr()
 		return scopeErr
 	}
 
 	nowStr := time.Now().UTC().Format(time.RFC3339)
+	startCtx, startCancel := context.WithCancel(ctx)
 
 	d.mu.Lock()
+	if d.closed.Load() {
+		if cur := d.sessions[convID]; cur != nil {
+			cur.turnBusy = false
+			d.notifyStateChangedLocked()
+		}
+		d.mu.Unlock()
+		startCancel()
+		cleanupWorkerConfigDir(workerConfigDir)
+		return ErrClosed
+	}
 	st := d.getOrCreateSessionLocked(convID)
-	prevRunning, prevStatus := st.running, st.status
-	prevTurnID, prevCancel, prevStream := st.activeTurnID, st.activeCancel, st.activeStream
+	if st.turnCanceled || st.killed {
+		st.turnBusy = false
+		d.notifyStateChangedLocked()
+		d.mu.Unlock()
+		startCancel()
+		cleanupWorkerConfigDir(workerConfigDir)
+		return context.Canceled
+	}
+	prevStatus := st.status
+	prevTurnID := st.activeTurnID
+	prevModel := st.model
 
 	model := firstNonEmpty(strings.TrimSpace(params.PlanModel), st.model)
 	workDir := firstNonEmpty(st.workDir, d.cfg.WorkspaceDir)
@@ -455,15 +541,18 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 	st.turnGen++
 	turnGen := st.turnGen
 	turnID := fmt.Sprintf("turn-%d", turnGen)
+	tracker := harness.NewTurnStreamTracker(turnID)
+	swarmID := st.swarmID
+	memberName := st.memberName
 
 	st.loaded = true
 	st.running = true
-	st.killed = false
 	st.status = "CASCADE_RUN_STATUS_RUNNING"
 	st.lastError = ""
 	st.activeTurnID = turnID
-	st.activeCancel = nil
+	st.activeCancel = startCancel
 	st.activeStream = nil
+	st.activeTracker = tracker
 	st.workerConfigDir = workerConfigDir
 	if model != "" {
 		st.model = model
@@ -479,17 +568,24 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 		Status:    "completed",
 		Timestamp: nowStr,
 	})
+	d.wg.Add(1)
 	d.notifyStateChangedLocked()
 	d.mu.Unlock()
 
-	if prevCancel != nil {
-		prevCancel()
-	}
-	if prevStream != nil {
-		_ = prevStream.Close()
-	}
+	handedOff := false
+	defer func() {
+		startCancel()
+		if !handedOff {
+			d.wg.Done()
+		}
+	}()
 
-	stream, err := tr.StartTurn(ctx, TurnRequest{
+	// Emit pre_turn off-lock strictly BEFORE StartTurn dispatches to the
+	// transport so pre_turn happens-before any ACP session/request_permission,
+	// streamed frame, StartTurn error, or CancelCascadeInvocation terminal event.
+	d.emitTurnEvent(d.newCursorTurnEvent(convID, swarmID, memberName, turnID, harness.TurnEventTurnStart))
+
+	stream, err := tr.StartTurn(startCtx, TurnRequest{
 		SessionID:      convID,
 		Prompt:         effectivePrompt,
 		Model:          model,
@@ -501,12 +597,41 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 		ConfigDir:      workerConfigDir,
 	})
 	if err != nil {
-		d.handleRateLimit("turn/start", err)
+		isRL := d.handleRateLimit("turn/start", err)
+		wasCanceled := errors.Is(err, context.Canceled) || d.closed.Load()
+		d.mu.Lock()
+		if cur := d.sessions[convID]; cur == nil || cur.turnGen != turnGen || cur.killed || cur.turnCanceled {
+			wasCanceled = true
+		}
+		d.mu.Unlock()
+		if tracker.MarkTerminal() {
+			if wasCanceled {
+				d.emitTurnEvent(d.newCursorTurnEvent(convID, swarmID, memberName, turnID, harness.TurnEventCanceled))
+			} else {
+				errClass, sig := classifyCursorError(err.Error(), isRL, "turn_start_error")
+				ev := d.newCursorTurnEvent(convID, swarmID, memberName, turnID, harness.TurnEventError)
+				ev.IsError = true
+				ev.ErrorClass = errClass
+				ev.Signal = sig
+				d.emitTurnEvent(ev)
+			}
+		}
 		d.mu.Lock()
 		if cur := d.sessions[convID]; cur != nil && cur.turnGen == turnGen {
-			cur.running = prevRunning
-			cur.status = prevStatus
+			cur.running = false
+			cur.turnBusy = false
+			cur.status = firstNonEmpty(prevStatus, "CASCADE_RUN_STATUS_IDLE")
+			if cur.status == "CASCADE_RUN_STATUS_RUNNING" {
+				cur.status = "CASCADE_RUN_STATUS_IDLE"
+			}
 			cur.activeTurnID = prevTurnID
+			cur.activeCancel = nil
+			cur.activeStream = nil
+			cur.activeTracker = nil
+			cur.model = prevModel
+			if !wasCanceled {
+				cur.lastError = err.Error()
+			}
 			if idx, ok := cur.itemIndex[userID]; ok && idx == len(cur.items)-1 {
 				cur.items = cur.items[:idx]
 				delete(cur.itemIndex, userID)
@@ -520,17 +645,30 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 	turnCtx, turnCancel := context.WithCancel(context.Background())
 
 	d.mu.Lock()
-	if d.closed.Load() {
-		d.mu.Unlock()
-		turnCancel()
-		_ = stream.Close()
-		return ErrClosed
-	}
+	closedNow := d.closed.Load()
 	cur := d.sessions[convID]
-	if cur == nil || cur.killed || cur.turnGen != turnGen {
+	if closedNow || cur == nil || cur.killed || cur.turnCanceled || cur.turnGen != turnGen {
 		d.mu.Unlock()
 		turnCancel()
 		_ = stream.Close()
+		if tracker.MarkTerminal() {
+			d.emitTurnEvent(d.newCursorTurnEvent(convID, swarmID, memberName, turnID, harness.TurnEventCanceled))
+		}
+		d.mu.Lock()
+		if cur := d.sessions[convID]; cur != nil && cur.turnGen == turnGen {
+			cur.running = false
+			cur.turnBusy = false
+			cur.status = "CASCADE_RUN_STATUS_IDLE"
+			cur.activeCancel = nil
+			cur.activeStream = nil
+			cur.activeTracker = nil
+			cur.pendingPerms = make(map[uint32]*pendingPermission)
+			d.notifyStateChangedLocked()
+		}
+		d.mu.Unlock()
+		if closedNow {
+			return ErrClosed
+		}
 		return nil
 	}
 	if markInstructionsSent {
@@ -541,14 +679,25 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 	}
 	cur.activeCancel = turnCancel
 	cur.activeStream = stream
-	d.wg.Add(1)
+	cur.activeTracker = tracker
+	handedOff = true
 	d.mu.Unlock()
 
-	go d.pumpTurnStream(convID, turnGen, turnID, turnCtx, turnCancel, stream)
+	go d.pumpTurnStream(convID, swarmID, memberName, turnGen, turnID, tracker, turnCtx, turnCancel, stream)
 	return nil
 }
 
-func (d *Driver) pumpTurnStream(convID string, turnGen uint64, turnID string, turnCtx context.Context, turnCancel context.CancelFunc, stream TurnStream) {
+func (d *Driver) pumpTurnStream(
+	convID string,
+	swarmID string,
+	memberName string,
+	turnGen uint64,
+	turnID string,
+	tracker *harness.TurnStreamTracker,
+	turnCtx context.Context,
+	turnCancel context.CancelFunc,
+	stream TurnStream,
+) {
 	defer d.wg.Done()
 	defer turnCancel()
 	defer func() { _ = stream.Close() }()
@@ -559,43 +708,110 @@ func (d *Driver) pumpTurnStream(convID string, turnGen uint64, turnID string, tu
 		streamedBuf        strings.Builder
 		gotAssistantInTurn bool
 		sawResultUsage     bool
+		sawSystemStartup   bool
 	)
 
 	for {
 		ev, err := stream.Next(turnCtx)
 		if err != nil {
 			var rateErr error
-			if !errors.Is(err, io.EOF) {
+			if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, context.Canceled) {
 				if lsclient.IsRateLimitErr(err) || isRateLimitText(err.Error()) {
 					rateErr = err
 				}
 			}
+			if rateErr != nil {
+				d.handleRateLimit("turn", rateErr)
+			}
+
+			var wasCanceled bool
 			d.mu.Lock()
 			if st := d.sessions[convID]; st != nil && st.turnGen == turnGen {
-				if !errors.Is(err, io.EOF) && !errors.Is(err, context.Canceled) && !st.killed && st.lastError == "" {
+				wasCanceled = st.killed || st.turnCanceled || d.closed.Load() || errors.Is(err, context.Canceled)
+			} else {
+				wasCanceled = true
+			}
+			d.mu.Unlock()
+
+			// Emit terminal turn boundary off-lock BEFORE setting st.running=false
+			// and notifying idle waiters.
+			baseEv := d.newCursorTurnEvent(convID, swarmID, memberName, turnID, "")
+			switch {
+			case wasCanceled:
+				if eofEv, ok := tracker.EOFEvent(baseEv, false, true); ok {
+					d.emitTurnEvent(eofEv)
+				}
+			case errors.Is(err, io.EOF):
+				if eofEv, ok := tracker.EOFEvent(baseEv, true, false); ok {
+					eofEv.ErrorClass = "unexpected_eof"
+					d.emitTurnEvent(eofEv)
+				}
+			case errors.Is(err, io.ErrUnexpectedEOF):
+				if eofEv, ok := tracker.EOFEvent(baseEv, true, false); ok {
+					eofEv.ErrorClass = "transport_eof"
+					d.emitTurnEvent(eofEv)
+				}
+			default:
+				if tracker.MarkTerminal() {
+					errClass, sig := classifyCursorError(err.Error(), rateErr != nil || lsclient.IsRateLimitErr(err), "stream_error")
+					baseEv.Kind = harness.TurnEventError
+					baseEv.IsError = true
+					baseEv.ErrorClass = errClass
+					baseEv.Signal = sig
+					d.emitTurnEvent(baseEv)
+				}
+			}
+
+			// Ensure Turn 1's stream (and subprocess group) is fully closed
+			// BEFORE releasing turnBusy so a queued Turn 2 cannot overlap
+			// StartTurn while Turn 1's stream is still closing.
+			_ = stream.Close()
+
+			d.mu.Lock()
+			if st := d.sessions[convID]; st != nil && st.turnGen == turnGen {
+				if !errors.Is(err, io.EOF) && !errors.Is(err, context.Canceled) && !st.killed && !st.turnCanceled && st.lastError == "" {
 					st.lastError = err.Error()
 				}
 				st.running = false
+				st.turnBusy = false
 				st.status = "CASCADE_RUN_STATUS_IDLE"
 				st.activeCancel = nil
 				st.activeStream = nil
+				st.activeTracker = nil
+				st.pendingPerms = make(map[uint32]*pendingPermission)
 				st.completedTurns[turnID] = true
 				st.updatedAt = time.Now().UTC().Format(time.RFC3339)
 				d.notifyStateChangedLocked()
 			}
 			d.mu.Unlock()
-			if rateErr != nil {
-				d.handleRateLimit("turn", rateErr)
-			}
 			return
 		}
 
 		nowStr := firstNonEmpty(ev.Timestamp, time.Now().UTC().Format(time.RFC3339))
 		var rateLimitMsg string
+		var emitEv *harness.DriverTurnEvent
 
 		d.mu.Lock()
 		st := d.sessions[convID]
-		if st == nil || st.turnGen != turnGen {
+		if st == nil || st.turnGen != turnGen || st.turnCanceled || st.killed || d.closed.Load() {
+			d.mu.Unlock()
+			baseEv := d.newCursorTurnEvent(convID, swarmID, memberName, turnID, "")
+			if eofEv, ok := tracker.EOFEvent(baseEv, false, true); ok {
+				d.emitTurnEvent(eofEv)
+			}
+			_ = stream.Close()
+			d.mu.Lock()
+			if cur := d.sessions[convID]; cur != nil && cur.turnGen == turnGen {
+				cur.running = false
+				cur.turnBusy = false
+				cur.status = "CASCADE_RUN_STATUS_IDLE"
+				cur.activeCancel = nil
+				cur.activeStream = nil
+				cur.activeTracker = nil
+				cur.pendingPerms = make(map[uint32]*pendingPermission)
+				cur.updatedAt = time.Now().UTC().Format(time.RFC3339)
+				d.notifyStateChangedLocked()
+			}
 			d.mu.Unlock()
 			return
 		}
@@ -609,6 +825,28 @@ func (d *Driver) pumpTurnStream(convID string, turnGen uint64, turnID string, tu
 			if ev.Model != "" && st.model == "" {
 				st.model = ev.Model
 			}
+			if ev.IsError {
+				errMsg := firstNonEmpty(ev.ErrorMessage, ev.Text, "cursor system error")
+				st.lastError = errMsg
+				if isRateLimitText(errMsg) {
+					rateLimitMsg = errMsg
+				}
+				if tracker.MarkTerminal() {
+					errClass, sig := classifyCursorError(errMsg, rateLimitMsg != "", "system_error")
+					out := d.newCursorTurnEvent(convID, swarmID, memberName, turnID, harness.TurnEventSystem)
+					out.CallOrItemID = "system_error"
+					out.IsError = true
+					out.ErrorClass = errClass
+					out.Signal = sig
+					emitEv = &out
+				}
+			} else if !sawSystemStartup {
+				sawSystemStartup = true
+				out := d.newCursorTurnEvent(convID, swarmID, memberName, turnID, harness.TurnEventSystem)
+				out.CallOrItemID = "init"
+				emitEv = &out
+			}
+			d.notifyStateChangedLocked()
 
 		case "thinking":
 			if ev.Text != "" {
@@ -700,15 +938,51 @@ func (d *Driver) pumpTurnStream(convID string, turnGen uint64, turnID string, tu
 			}
 			lastAssistantText = ""
 			callID := firstNonEmpty(ev.CallID, ev.ItemID, fmt.Sprintf("tool-%d-%d", turnGen, len(st.items)+1))
+			status := firstNonEmpty(ev.Status, ev.Subtype)
 			st.upsertItem(harness.TranscriptItem{
 				ID:        callID,
 				Role:      "tool",
 				Kind:      "tool_call",
 				ToolName:  ev.ToolName,
 				Text:      ev.Text,
-				Status:    firstNonEmpty(ev.Status, ev.Subtype),
+				Status:    status,
 				Timestamp: nowStr,
 			})
+			if ev.IsError || isToolErrorStatus(status) {
+				errClass, sig := classifyCursorError(firstNonEmpty(ev.ErrorMessage, status), false, "tool_error")
+				out := d.newCursorTurnEvent(convID, swarmID, memberName, turnID, harness.TurnEventToolCall)
+				out.CallOrItemID = callID
+				out.IsError = true
+				out.ErrorClass = errClass
+				out.Signal = sig
+				emitEv = &out
+			}
+			d.notifyStateChangedLocked()
+
+		case "tool_result":
+			callID := firstNonEmpty(ev.CallID, ev.ItemID, fmt.Sprintf("toolres-%d-%d", turnGen, len(st.items)+1))
+			status := firstNonEmpty(ev.Status, ev.Subtype, "completed")
+			if ev.IsError && status == "completed" {
+				status = "error"
+			}
+			st.upsertItem(harness.TranscriptItem{
+				ID:        callID,
+				Role:      "tool",
+				Kind:      "tool_result",
+				ToolName:  ev.ToolName,
+				Text:      ev.Text,
+				Status:    status,
+				Timestamp: nowStr,
+			})
+			if ev.IsError || isToolErrorStatus(status) {
+				errClass, sig := classifyCursorError(firstNonEmpty(ev.ErrorMessage, status), false, "tool_error")
+				out := d.newCursorTurnEvent(convID, swarmID, memberName, turnID, harness.TurnEventToolResult)
+				out.CallOrItemID = callID
+				out.IsError = true
+				out.ErrorClass = errClass
+				out.Signal = sig
+				emitEv = &out
+			}
 			d.notifyStateChangedLocked()
 
 		case "result":
@@ -731,20 +1005,41 @@ func (d *Driver) pumpTurnStream(convID string, turnGen uint64, turnID string, tu
 				if isRateLimitText(errMsg) {
 					rateLimitMsg = errMsg
 				}
-			} else if ev.Text != "" {
-				if !gotAssistantInTurn {
-					st.upsertItem(harness.TranscriptItem{
-						ID:        fmt.Sprintf("asst-%d-result", turnGen),
-						Role:      "assistant",
-						Kind:      "assistant",
-						Text:      ev.Text,
-						Status:    "completed",
-						Timestamp: nowStr,
-					})
-					st.lastReply = ev.Text
-				} else if st.lastReply == "" {
-					st.lastReply = ev.Text
+				if tracker.MarkTerminal() {
+					errClass, sig := classifyCursorError(errMsg, rateLimitMsg != "", "turn_failed")
+					out := d.newCursorTurnEvent(convID, swarmID, memberName, turnID, harness.TurnEventResult)
+					out.IsError = true
+					out.ErrorClass = errClass
+					out.Signal = sig
+					emitEv = &out
 				}
+			} else {
+				if ev.Text != "" {
+					if !gotAssistantInTurn {
+						st.upsertItem(harness.TranscriptItem{
+							ID:        fmt.Sprintf("asst-%d-result", turnGen),
+							Role:      "assistant",
+							Kind:      "assistant",
+							Text:      ev.Text,
+							Status:    "completed",
+							Timestamp: nowStr,
+						})
+						st.lastReply = ev.Text
+					} else if st.lastReply == "" {
+						st.lastReply = ev.Text
+					}
+				}
+				if tracker.MarkTerminal() {
+					out := d.newCursorTurnEvent(convID, swarmID, memberName, turnID, harness.TurnEventResult)
+					emitEv = &out
+				}
+			}
+			d.notifyStateChangedLocked()
+
+		case "canceled":
+			if tracker.MarkTerminal() {
+				out := d.newCursorTurnEvent(convID, swarmID, memberName, turnID, harness.TurnEventCanceled)
+				emitEv = &out
 			}
 			d.notifyStateChangedLocked()
 
@@ -753,6 +1048,14 @@ func (d *Driver) pumpTurnStream(convID string, turnGen uint64, turnID string, tu
 			st.lastError = errMsg
 			if isRateLimitText(errMsg) {
 				rateLimitMsg = errMsg
+			}
+			if tracker.MarkTerminal() {
+				errClass, sig := classifyCursorError(errMsg, rateLimitMsg != "", "cursor_error")
+				out := d.newCursorTurnEvent(convID, swarmID, memberName, turnID, harness.TurnEventError)
+				out.IsError = true
+				out.ErrorClass = errClass
+				out.Signal = sig
+				emitEv = &out
 			}
 			d.notifyStateChangedLocked()
 		}
@@ -765,6 +1068,18 @@ func (d *Driver) pumpTurnStream(convID string, turnGen uint64, turnID string, tu
 				Message: rateLimitMsg,
 			})
 		}
+		if emitEv != nil {
+			d.emitTurnEvent(*emitEv)
+		}
+	}
+}
+
+func isToolErrorStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "error", "failed", "declined", "denied":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -937,7 +1252,16 @@ func (d *Driver) handleACPServerRequest(rawID json.RawMessage, method string, pa
 	}
 
 	d.mu.Lock()
-	st := d.getOrCreateSessionLocked(sid)
+	if d.closed.Load() {
+		d.mu.Unlock()
+		return
+	}
+	st := d.sessions[sid]
+	if st == nil || !st.running || st.turnCanceled || st.killed {
+		d.mu.Unlock()
+		_ = acpTr.Respond(context.Background(), rawID, map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}, nil)
+		return
+	}
 	stepIdx := st.nextWaitStep
 	st.nextWaitStep++
 	ws := lsclient.WaitingStep{
@@ -953,8 +1277,21 @@ func (d *Driver) handleACPServerRequest(rawID json.RawMessage, method string, pa
 		rawID:       rawID,
 		waitingStep: ws,
 	}
+	evSwarmID, evMemberName, evTurnID := st.swarmID, st.memberName, ws.TrajectoryID
 	d.notifyStateChangedLocked()
 	d.mu.Unlock()
+
+	// Emit off-lock synchronously on readLoop so the permission boundary is
+	// visible before HandlePermission responses can advance session/prompt to
+	// TurnEventResult, while pendingPerms is already queryable by observers.
+	callID := firstNonEmpty(strVal(m["toolCallId"]), strVal(m["callId"]), fmt.Sprintf("step-%d", stepIdx))
+	if tc := jMap(m["toolCall"]); tc != nil && callID == fmt.Sprintf("step-%d", stepIdx) {
+		callID = firstNonEmpty(strVal(tc["toolCallId"]), strVal(tc["id"]), callID)
+	}
+	ev := d.newCursorTurnEvent(sid, evSwarmID, evMemberName, evTurnID, harness.TurnEventRequestPermission)
+	ev.CallOrItemID = callID
+	ev.Signal = "approval_required"
+	d.emitTurnEvent(ev)
 }
 
 // CancelCascadeInvocation cancels the active turn (terminating the subprocess
@@ -978,13 +1315,18 @@ func (d *Driver) CancelCascadeInvocation(ctx context.Context, cascadeID string, 
 	if killBackgroundTasks {
 		workerDir = st.workerConfigDir
 		st.workerConfigDir = ""
+		st.killGen++
 	}
-	st.running = false
+	st.turnCanceled = true
 	st.killed = killBackgroundTasks
-	st.status = "CASCADE_RUN_STATUS_IDLE"
 	st.activeCancel = nil
 	st.activeStream = nil
 	st.pendingPerms = make(map[uint32]*pendingPermission)
+	if !st.turnBusy {
+		st.running = false
+		st.status = "CASCADE_RUN_STATUS_IDLE"
+		st.activeTracker = nil
+	}
 	st.updatedAt = time.Now().UTC().Format(time.RFC3339)
 	d.notifyStateChangedLocked()
 	d.mu.Unlock()
@@ -1030,182 +1372,6 @@ func (d *Driver) GetCascadeTokenUsage(_ context.Context, cascadeID string) (*lsc
 	return &lsclient.TokenUsage{}, nil
 }
 
-func cloneTailTranscriptItems(items []harness.TranscriptItem, limit int) []harness.TranscriptItem {
-	if len(items) == 0 {
-		return nil
-	}
-	if limit > 0 && len(items) > limit {
-		return slices.Clone(items[len(items)-limit:])
-	}
-	return slices.Clone(items)
-}
-
-// GetTranscript implements harness.TranscriptProvider using in-memory tracked
-// items and `~/.cursor/projects/*/agent-transcripts/**/<id>.jsonl` fallback.
-func (d *Driver) GetTranscript(ctx context.Context, conversationID string) (*harness.Transcript, error) {
-	return d.getTranscript(ctx, conversationID, 0)
-}
-
-// GetTranscriptTail implements harness.TailTranscriptProvider using bounded
-// reverse tail-scanning on JSONL transcript files or bounded in-memory slice cloning.
-func (d *Driver) GetTranscriptTail(ctx context.Context, conversationID string, limit int) (*harness.Transcript, error) {
-	return d.getTranscript(ctx, conversationID, limit)
-}
-
-func (d *Driver) getTranscript(ctx context.Context, conversationID string, limit int) (*harness.Transcript, error) {
-	if d == nil {
-		return nil, ErrOffline
-	}
-	if d.closed.Load() {
-		return nil, ErrClosed
-	}
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-	}
-	convID := strings.TrimSpace(conversationID)
-	if convID == "" {
-		return nil, errors.New("cursor: conversation_id is required")
-	}
-	if convID == "." || convID == ".." || strings.ContainsAny(convID, "/\\\x00") {
-		return nil, fmt.Errorf("cursor: invalid conversation_id %q", conversationID)
-	}
-
-	d.mu.Lock()
-	st := d.sessions[convID]
-	var memItems []harness.TranscriptItem
-	var transcriptPath, title, status, updatedAt string
-	if st != nil {
-		memItems = cloneTailTranscriptItems(st.items, limit)
-		transcriptPath = st.transcriptPath
-		title = st.title
-		status = st.status
-		updatedAt = st.updatedAt
-	}
-	d.mu.Unlock()
-
-	if len(memItems) > 0 {
-		return &harness.Transcript{
-			ConversationID: convID,
-			Driver:         harness.HostCursor,
-			Title:          title,
-			Status:         firstNonEmpty(status, "recorded"),
-			UpdatedAt:      updatedAt,
-			Items:          memItems,
-		}, nil
-	}
-
-	if transcriptPath == "" {
-		transcriptPath = d.findTranscriptFile(convID)
-	}
-	if transcriptPath != "" {
-		items, modAt, err := readCursorTranscriptFile(transcriptPath, limit)
-		if err != nil {
-			return nil, err
-		}
-		if items == nil {
-			items = []harness.TranscriptItem{}
-		}
-		return &harness.Transcript{
-			ConversationID: convID,
-			Driver:         harness.HostCursor,
-			Title:          title,
-			Status:         firstNonEmpty(status, "recorded"),
-			UpdatedAt:      firstNonEmpty(updatedAt, modAt),
-			Items:          items,
-		}, nil
-	}
-
-	if st != nil {
-		return &harness.Transcript{
-			ConversationID: convID,
-			Driver:         harness.HostCursor,
-			Title:          title,
-			Status:         firstNonEmpty(status, "idle"),
-			UpdatedAt:      updatedAt,
-			Items:          []harness.TranscriptItem{},
-		}, nil
-	}
-
-	return nil, fmt.Errorf("cursor: transcript for %q: %w", convID, os.ErrNotExist)
-}
-
-func (d *Driver) findTranscriptFile(convID string) string {
-	var baseRoots []string
-	if cd := envVal(d.cfg, "CURSOR_CONFIG_DIR"); cd != "" {
-		baseRoots = append(baseRoots, filepath.Join(filepath.Clean(cd), "projects"))
-	}
-	if dd := strings.TrimSpace(d.cfg.DataDir); dd != "" {
-		baseRoots = append(baseRoots, filepath.Join(filepath.Clean(dd), "projects"))
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		baseRoots = append(baseRoots, filepath.Join(filepath.Clean(home), ".cursor", "projects"))
-	}
-
-	targetName := convID + ".jsonl"
-	for _, root := range baseRoots {
-		info, err := os.Stat(root)
-		if err != nil || !info.IsDir() {
-			continue
-		}
-		var found string
-		_ = filepath.WalkDir(root, func(p string, entry fs.DirEntry, walkErr error) error {
-			if walkErr != nil || entry.IsDir() {
-				return nil
-			}
-			// Only inspect files under an agent-transcripts directory.
-			if !strings.Contains(filepath.ToSlash(p), "/agent-transcripts/") {
-				return nil
-			}
-			name := entry.Name()
-			if name == targetName || (strings.HasSuffix(name, ".jsonl") && strings.Contains(name, convID)) {
-				found = p
-				return filepath.SkipAll
-			}
-			return nil
-		})
-		if found != "" {
-			return found
-		}
-	}
-	return ""
-}
-
-func readCursorTranscriptFile(path string, limit int) ([]harness.TranscriptItem, string, error) {
-	clean := filepath.Clean(strings.TrimSpace(path))
-	info, err := os.Lstat(clean)
-	if err != nil {
-		return nil, "", fmt.Errorf("cursor: stat transcript %q: %w", clean, err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return nil, "", fmt.Errorf("cursor: refusing symlink transcript %q", clean)
-	}
-	if !info.Mode().IsRegular() {
-		return nil, "", fmt.Errorf("cursor: transcript %q is not a regular file", clean)
-	}
-	f, err := os.Open(clean)
-	if err != nil {
-		return nil, "", fmt.Errorf("cursor: open transcript %q: %w", clean, err)
-	}
-	defer func() { _ = f.Close() }()
-
-	var items []harness.TranscriptItem
-	if limit > 0 {
-		items, err = harness.ReadTranscriptTailFile(f, info.Size(), maxTranscriptBytes, limit)
-		if err != nil {
-			return nil, "", fmt.Errorf("cursor: read transcript %q: %w", clean, err)
-		}
-	} else {
-		raw, readErr := io.ReadAll(io.LimitReader(f, maxTranscriptBytes))
-		if readErr != nil {
-			return nil, "", fmt.Errorf("cursor: read transcript %q: %w", clean, readErr)
-		}
-		items = harness.ParseTranscriptJSONL(raw)
-	}
-	return items, info.ModTime().UTC().Format(time.RFC3339), nil
-}
-
 // resolveExecToken queries Config.ExecTokenResolver without holding d.mu so
 // local and Comlink-spawned child coordinators bind late-minted or rotated
 // bearer tokens cleanly, while unattached remote-only sessions resolve empty.
@@ -1232,18 +1398,4 @@ func (d *Driver) resolveExecToken(convID string) (string, error) {
 		return "", nil
 	}
 	return tok, nil
-}
-
-func firstWorkspaceDir(uris []string, fallback string) string {
-	for _, u := range uris {
-		s := strings.TrimSpace(u)
-		if s == "" {
-			continue
-		}
-		s = strings.TrimPrefix(s, "file://")
-		if s != "" {
-			return s
-		}
-	}
-	return strings.TrimSpace(fallback)
 }

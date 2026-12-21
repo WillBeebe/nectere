@@ -127,6 +127,10 @@ func normalizeHookEvent(raw string) string {
 		return "after-file-edit"
 	case "post-tool-use-failure", "posttoolusefailure", "post_tool_use_failure":
 		return "post-tool-use-failure"
+	case "session-error", "session.error", "session_error":
+		return "session-error"
+	case "message-aborted", "message.aborted", "message_aborted":
+		return "message-aborted"
 	case "stop":
 		return "stop"
 	case "after-mcp-execution", "aftermcpexecution":
@@ -316,10 +320,13 @@ func parseCodexInput(raw []byte) (hookInput, string, error) {
 
 	in := hookInput{
 		codex:                true,
+		Host:                 hookFormatCodex,
 		ConversationID:       firstNonEmptyStr(cin.SessionID, cin.ConversationID, cin.ThreadID),
 		RootConversationID:   firstNonEmptyStr(cin.RootConversationID, cin.RootSessionID),
 		ParentConversationID: firstNonEmptyStr(cin.ParentConversationID, cin.ParentSessionID),
 		WorkspacePaths:       ws,
+		EventSeq:             firstNonEmptyStr(cin.ToolUseID, cin.TurnID),
+		LogicalTurnID:        strings.TrimSpace(cin.TurnID),
 		StepIdx:              cin.StepIdx,
 		InvocationNum:        cin.InvocationNum,
 		HookEventName:        strings.TrimSpace(cin.HookEventName),

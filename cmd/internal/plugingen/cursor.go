@@ -66,6 +66,13 @@ type CursorAgentFrontmatter struct {
 	IsBackground bool   `yaml:"is_background"`
 }
 
+const (
+	cursorPreToolMatcher     = "MCP:.*|.*nectere.*|.*nex_.*"
+	cursorBeforeMCPMatcher   = ".*nectere.*|.*nex_.*"
+	cursorPostToolMatcher    = "Write|Edit|StrReplace|MultiEdit|Delete|Shell|Bash|apply_patch|MCP:.*|.*nectere.*|.*nex_.*"
+	cursorPostFailureMatcher = cursorPostToolMatcher
+)
+
 // CursorManifests emits the canonical Cursor plugin manifest, MCP config, and
 // flat v1 hooks config so cmd/cursor-gen and cmd/plugin-gen --target=cursor
 // stay 100% aligned.
@@ -124,17 +131,17 @@ func CursorManifests(meta RootPluginMeta, serverName string) (map[string][]byte,
 			}},
 			"preToolUse": {{
 				Command: "${CURSOR_PLUGIN_ROOT}/bin/nectere-hook --format=cursor preToolUse",
-				Matcher: "MCP:.*|.*nectere.*|.*nex_.*",
+				Matcher: cursorPreToolMatcher,
 				Timeout: 5,
 			}},
 			"beforeMCPExecution": {{
 				Command: "${CURSOR_PLUGIN_ROOT}/bin/nectere-hook --format=cursor beforeMCPExecution",
-				Matcher: ".*nectere.*|.*nex_.*",
+				Matcher: cursorBeforeMCPMatcher,
 				Timeout: 5,
 			}},
 			"postToolUse": {{
 				Command: "${CURSOR_PLUGIN_ROOT}/bin/nectere-hook --format=cursor postToolUse",
-				Matcher: "Write|Edit|StrReplace|MultiEdit|Delete|Shell|Bash|apply_patch|MCP:.*|.*nectere.*|.*nex_.*",
+				Matcher: cursorPostToolMatcher,
 				Timeout: 3,
 			}},
 			"afterFileEdit": {{
@@ -143,7 +150,7 @@ func CursorManifests(meta RootPluginMeta, serverName string) (map[string][]byte,
 			}},
 			"postToolUseFailure": {{
 				Command: "${CURSOR_PLUGIN_ROOT}/bin/nectere-hook --format=cursor postToolUseFailure",
-				Matcher: "MCP:.*|.*nectere.*|.*nex_.*",
+				Matcher: cursorPostFailureMatcher,
 				Timeout: 3,
 			}},
 			"stop": {{

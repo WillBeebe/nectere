@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,6 +18,8 @@ import (
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	swarmruntime "github.com/WillBeebe/nectere/internal/swarm/runtime"
 	"github.com/WillBeebe/nectere/internal/swarm/state"
+	"github.com/WillBeebe/nectere/internal/turnloop/cogito"
+	"github.com/WillBeebe/nectere/internal/turnloop/contract"
 )
 
 // EnableExecutableRuntime is called after binding the loopback listener and loading
@@ -293,10 +296,68 @@ func (m *Manager) executableForMember(ctx context.Context, sid string, mem *Memb
 		_, err = proc.Exchange(ctx, execagents.IncomingMessage{Type: "init", ExecAuth: &env}, "init_ack")
 	}
 	if err != nil {
+		m.onTurnLoopExecInit(sid, mem, "restart", err)
 		proc.Stop()
 		return nil, err
 	}
+	m.onTurnLoopExecInit(sid, mem, "restart", nil)
 	return proc, nil
+}
+
+// onTurnLoopExecInit feeds RuntimeExec startup (init_ack) and init failure /
+// interruption transitions through Package C ExecAdapter with deterministic
+// swarm+member-scoped NativeEventIDs.
+func (m *Manager) onTurnLoopExecInit(swarmID string, mem *MemberRecord, scope string, initErr error) {
+	if m == nil || mem == nil {
+		return
+	}
+	ctrl := m.activeAutoTurnLoop(swarmID)
+	if ctrl == nil {
+		return
+	}
+	ctx, cancel := m.turnLoopHookContext()
+	defer cancel()
+
+	evType := "init"
+	okFlag := true
+	if initErr != nil {
+		okFlag = false
+		switch {
+		case errors.Is(initErr, execruntime.ErrOutcomeUnknown):
+			evType = "outcome_unknown"
+		case errors.Is(initErr, context.Canceled) || errors.Is(initErr, context.DeadlineExceeded):
+			evType = "canceled"
+		default:
+			evType = "error"
+		}
+	}
+	scope = strings.TrimSpace(scope)
+	if scope == "" {
+		scope = "spawn"
+	}
+	initTurnID := "init-" + scope + "-" + strconv.FormatInt(mem.CreatedAt.UTC().UnixNano(), 10)
+	id := cogito.StreamIdentity{
+		Runtime:            contract.RuntimeExec,
+		Source:             contract.SourceExec,
+		Mode:               cogito.ModeDriver,
+		SessionIncarnation: ctrl.incID,
+		SwarmID:            swarmID,
+		RootSwarmID:        ctrl.rootSwarmIDFor(swarmID),
+		MemberName:         mem.Name,
+		MemberRole:         contract.RoleExec,
+	}
+	raw := cogito.ExecRawEvent{
+		RawMetadata: cogito.RawMetadata{
+			NativeEventID: ExecNativeEventID(swarmID, mem.Name, initTurnID, evType),
+			LogicalTurnID: initTurnID,
+			ObservedAtUTC: ctrl.clk.NowUTC(),
+			BootElapsed:   ctrl.clk.BootElapsed(),
+		},
+		Type:          evType,
+		OK:            okFlag,
+		ZeroLLMTokens: true,
+	}
+	_, _, _ = ctrl.ObserveDriverEvent(ctx, id, raw)
 }
 
 // Managed gate witnesses check a coordinator-specified digest against the actual
@@ -335,26 +396,37 @@ func (m *Manager) deliverExecutableReview(ctx context.Context, sid string, mem *
 	if err != nil {
 		return err
 	}
-	_, err = proc.Exchange(ctx, execagents.IncomingMessage{ID: "review-" + task.ReportHash, Type: "wake", ExecToken: env.ExecToken, Payload: data, TaskName: task.Name, SwarmID: sid}, "turn_result")
+	reviewTurnID := "review-" + task.ReportHash
+	m.onTurnLoopExecTurn(sid, mem, "dispatch", reviewTurnID, task.Name, task.Generation, contract.ProgressDelta{}, nil)
+	_, err = proc.Exchange(ctx, execagents.IncomingMessage{ID: reviewTurnID, Type: "wake", ExecToken: env.ExecToken, Payload: data, TaskName: task.Name, SwarmID: sid}, "turn_result")
 	if err == nil || errors.Is(err, execruntime.ErrOutcomeUnknown) {
 		if err == nil {
 			err = errors.New("witness acknowledged without a committed review")
 		}
 		ls, lookupErr := m.getLive(sid)
 		if lookupErr != nil {
-			return errors.Join(err, lookupErr)
+			finalErr := errors.Join(err, lookupErr)
+			m.onTurnLoopExecTurn(sid, mem, "completed", reviewTurnID, task.Name, task.Generation, contract.ProgressDelta{}, finalErr)
+			return finalErr
 		}
 		ls.mu.RLock()
-		defer ls.mu.RUnlock()
+		committed := false
 		cur := ls.aggregate.Task(task.Name)
 		if cur != nil && cur.ReportHash == task.ReportHash && cur.Generation == task.Generation {
 			for _, review := range cur.Reviews {
 				if review.Witness == mem.Name && review.WitnessID == mem.PublicID && review.ReceiptHash != "" {
-					return nil
+					committed = true
+					break
 				}
 			}
 		}
+		ls.mu.RUnlock()
+		if committed {
+			m.onTurnLoopExecTurn(sid, mem, "completed", reviewTurnID, task.Name, task.Generation, contract.ProgressDelta{VerifiedCheckpoints: 1}, nil)
+			return nil
+		}
 	}
+	m.onTurnLoopExecTurn(sid, mem, "completed", reviewTurnID, task.Name, task.Generation, contract.ProgressDelta{}, err)
 	return err
 }
 
@@ -412,6 +484,9 @@ func (m *Manager) deliverExecutableWake(ctx context.Context, o *swarmruntime.Wak
 	if err != nil {
 		return true, err
 	}
-	_, err = proc.Exchange(ctx, execagents.IncomingMessage{ID: fmt.Sprintf("wake-%d", o.Seq), Type: "wake", SwarmID: o.SwarmID, BoardSeq: o.Seq, ExecToken: env.ExecToken, Payload: json.RawMessage(`{"fetch_from_sidecar":true}`)}, "turn_result")
+	wakeTurnID := fmt.Sprintf("wake-%d", o.Seq)
+	m.onTurnLoopExecTurn(o.SwarmID, mem, "dispatch", wakeTurnID, "", 0, contract.ProgressDelta{}, nil)
+	_, err = proc.Exchange(ctx, execagents.IncomingMessage{ID: wakeTurnID, Type: "wake", SwarmID: o.SwarmID, BoardSeq: o.Seq, ExecToken: env.ExecToken, Payload: json.RawMessage(`{"fetch_from_sidecar":true}`)}, "turn_result")
+	m.onTurnLoopExecTurn(o.SwarmID, mem, "completed", wakeTurnID, "", 0, contract.ProgressDelta{}, err)
 	return true, err
 }
