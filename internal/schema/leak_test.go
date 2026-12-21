@@ -691,6 +691,7 @@ func TestPublicHygieneScannerAllowlist(t *testing.T) {
 		// Bare codenames as whole words, in any casing or identifier style.
 		{"docs/guide.md", `hydrogen`, ruleCodename},
 		{"docs/guide.md", `the neon pool is exhausted`, ruleCodename},
+		{"assets/logo.svg", `<!-- Neon-10 -->`, ruleCodename},
 		{"pipelines/x.yaml", `  - id: hydrogen_continue`, ruleCodename},
 		{"internal/foo_test.go", `for _, id := range []string{"neon_review", "opus_review"} {`, ruleCodename},
 		{"internal/foo.go", `GraphBgThemeNeon = "neon"`, ruleCodename},
@@ -769,7 +770,7 @@ func TestPublicHygieneScannerAllowlist(t *testing.T) {
 		{"internal/mcp/prefs.go", `	GraphBgThemeNeon = "neon"`},
 		{"internal/mcp/prefs.go", `	// GraphBgThemeHydrogen renders the living ASCII graph background in Hydrogen Balmer rose-crimson plasma.`},
 		{"internal/server/assets/js/04_graph.js", `  function drawGyroElectron(ctx, x, y, r, col, core, coreHex, alpha, glowMul) {`},
-		{"assets/logo.svg", `  <!-- Centered 3D Bohr Orbital System (Neon-10: 2 inner verifiers + 8 outer workers) -->`},
+		{"internal/server/assets/logo.svg", `  <!-- Centered 3D Bohr Orbital System (Neon-10: 2 inner verifiers + 8 outer workers) -->`},
 		// Numbers that are not internal M-codes.
 		{"docs/guide.md", `M100 M1984 M6740 M50 ARM500 arm674 rem500 0x1M5000`},
 	}
