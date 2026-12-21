@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/WillBeebe/eventum/reviewwatch"
 	"github.com/WillBeebe/nectere/v2/internal/exttest"
 	"github.com/WillBeebe/nectere/v2/internal/mcp"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
@@ -33,7 +36,7 @@ func startPackagedDaemon(t *testing.T, root, dir string) (*packagedDaemon, func(
 func launchPackagedDaemon(t *testing.T, root, dir string, liveTurnLoop bool) (*packagedDaemon, func()) {
 	t.Helper()
 	cmd := exec.Command(filepath.Join(root, "sidecars", "dag_runner", "dag-runner"))
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "PLUGIN_DATA=" + dir, "PLUGIN_ROOT=" + root, "ANTIGRAVITY_EXECUTABLE_DATA_DIR=" + dir, "ANTIGRAVITY_SIDECAR_WEB_PORT=0"}
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "TMPDIR=" + os.TempDir(), "PLUGIN_DATA=" + dir, "PLUGIN_ROOT=" + root, "ANTIGRAVITY_EXECUTABLE_DATA_DIR=" + dir, "ANTIGRAVITY_SIDECAR_WEB_PORT=0"}
 	if !liveTurnLoop {
 		cmd.Env = append(cmd.Env, "NECTERE_TURNLOOP_ENABLE=0")
 	}
@@ -292,10 +295,66 @@ func TestPackagedWitnessReview(t *testing.T) {
 	if !proof.AllVerified {
 		t.Fatalf("proof verification failed: %+v", proof)
 	}
+	if os.Getenv("NECTERE_SMOKE_PLUGIN_ROOT") != "" {
+		checkPackagedEventum(t, dir, sid)
+	}
 	call(coord, "nex_worker_manage", map[string]any{"action": "finish", "status": "completed"})
 	close()
 	if os.Getenv("NECTERE_OPERATION_JOURNAL") == "1" {
 		checkPackagedRollback(t, root, dir, sid)
+	}
+}
+
+// Eventum is an asynchronous observer. Check its durable projection separately
+// from the signed swarm proof. A read-only connection cannot initialize a
+// missing database or repair the state that the installed daemon produced.
+func checkPackagedEventum(t *testing.T, dir, sid string) {
+	t.Helper()
+	u := url.URL{Scheme: "file", Path: filepath.Join(dir, "eventum", "reviewwatch.db"), RawQuery: "mode=ro"}
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	want := map[string]bool{"candidate/1": false, "candidate/2": true, "summary/1": true}
+	for {
+		rows, err := db.QueryContext(ctx, "SELECT payload_json FROM review_obligations WHERE swarm_id = ?", sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := make(map[string]bool)
+		for rows.Next() {
+			var payload []byte
+			var ob reviewwatch.ReviewObligation
+			if err := rows.Scan(&payload); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(payload, &ob); err != nil {
+				t.Fatal(err)
+			}
+			if !ob.Subject.Settled || len(ob.Verdicts) == 0 {
+				continue
+			}
+			key := fmt.Sprintf("%s/%d", ob.Subject.TaskName, ob.Subject.Generation)
+			if _, exists := got[key]; exists || len(ob.Verdicts) != 1 || ob.Subject.SwarmID != sid {
+				t.Fatalf("unexpected Eventum review for %s", key)
+			}
+			got[key] = ob.Verdicts[0].Approve
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if reflect.DeepEqual(got, want) {
+			t.Logf("Eventum persisted approvals across restart: %v", got)
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("Eventum persisted %v, want %v", got, want)
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
 }
 
