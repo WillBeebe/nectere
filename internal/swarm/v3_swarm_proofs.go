@@ -378,32 +378,33 @@ func (m *Manager) recordV3TaskReportCausal(ls *liveSwarm, swarmID, prevStageID, 
 }
 
 type v3WitnessReviewParams struct {
-	swarmID         string
-	caller          string
-	witVault        *KeyVault
-	witPub          nex.Public
-	witFamily       string
-	workerPub       nex.Public
-	workerPubID     string
-	workerFamily    string
-	coordPub        nex.Public
-	deciderPub      nex.Public
+	swarmID             string
+	caller              string
+	witVault            *KeyVault
+	witPub              nex.Public
+	witFamily           string
+	workerName          string
+	workerPub           nex.Public
+	workerPubID         string
+	workerFamily        string
+	coordPub            nex.Public
+	deciderPub          nex.Public
 	witPubByName        map[string]nex.Public
 	eligibleWitnessPubs []nex.Public
 	reqWitnesses        []string
-	taskName        string
-	taskPurpose     string
-	protoID         string
-	stageID         string
-	generation      int
-	reportHash      string
-	reportSummary   string
-	dissentPolicy   string
-	dissent         bool
-	severity        nex.ReviewSeverity
-	score           float64
-	assessment      string
-	challengeDigest string
+	taskName            string
+	taskPurpose         string
+	protoID             string
+	stageID             string
+	generation          int
+	reportHash          string
+	reportSummary       string
+	dissentPolicy       string
+	dissent             bool
+	severity            nex.ReviewSeverity
+	score               float64
+	assessment          string
+	challengeDigest     string
 }
 
 type v3WitnessReviewResult struct {
@@ -515,7 +516,7 @@ func (m *Manager) prepareAndRecordV3WitnessReview(ls *liveSwarm, p v3WitnessRevi
 			return nil, sErr
 		}
 		if p.workerPubID != "" && p.reportHash != "" {
-			if wid, _, wOK, _ := ls.vault.Identity(ls.aggregate.Task(p.taskName).Assignee); wOK {
+			if wid, _, wOK, _ := ls.vault.Identity(p.workerName); wOK {
 				_, _ = builtSess.SubmitStageReport(wid, p.stageID, p.reportHash, p.reportSummary, p.workerFamily, m.nowForLineage().UnixNano())
 			}
 		}

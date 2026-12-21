@@ -218,6 +218,7 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 	assigneeName := rec.Assignee
 	codexAssignee := assigneeMem != nil && m.isCodexMember(assigneeMem)
 	refreshCodexModels := codexAssignee && !assigneeMem.ExplicitModelPin && ls.aggregate.AutoSettle() && ls.aggregate.AutoEscalate()
+	hadDissent := refreshCodexModels && slices.ContainsFunc(rec.Reviews, func(review ReviewRecord) bool { return review.Dissent })
 	assigneeModel := lifecycle.ObserveMemberModel(assigneeMem)
 	assigneePubID := ""
 	workerFamily := ""
@@ -326,6 +327,7 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 			witVault:            witVault,
 			witPub:              witPub,
 			witFamily:           witFamily,
+			workerName:          assigneeName,
 			workerPub:           workerPubCopy,
 			workerPubID:         assigneePubID,
 			workerFamily:        workerFamily,
@@ -334,19 +336,19 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 			witPubByName:        witPubByName,
 			eligibleWitnessPubs: eligibleWitnessPubs,
 			reqWitnesses:        reqWitsCopy,
-			taskName:        taskName,
-			taskPurpose:     taskPurpose,
-			protoID:         taskProtoID,
-			stageID:         stageID,
-			generation:      int(gen),
-			reportHash:      reportHash,
-			reportSummary:   reportSummary,
-			dissentPolicy:   dissentPolicy,
-			dissent:         req.Dissent,
-			severity:        normSeverity,
-			score:           req.ReviewScore,
-			assessment:      req.Assessment,
-			challengeDigest: req.ChallengeDigest,
+			taskName:            taskName,
+			taskPurpose:         taskPurpose,
+			protoID:             taskProtoID,
+			stageID:             stageID,
+			generation:          int(gen),
+			reportHash:          reportHash,
+			reportSummary:       reportSummary,
+			dissentPolicy:       dissentPolicy,
+			dissent:             req.Dissent,
+			severity:            normSeverity,
+			score:               req.ReviewScore,
+			assessment:          req.Assessment,
+			challengeDigest:     req.ChallengeDigest,
 		})
 		if v3Err != nil {
 			ioErr = v3Err
@@ -355,7 +357,7 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 		}
 	}
 	var liveCodexModels []lsclient.ModelInfo
-	if ioErr == nil && refreshCodexModels && (effectiveDissent || slices.ContainsFunc(rec.Reviews, func(review ReviewRecord) bool { return review.Dissent })) {
+	if ioErr == nil && refreshCodexModels && (effectiveDissent || hadDissent) {
 		liveCodexModels = m.refreshCodexRecoveryModels()
 	}
 	if ioErr == nil {
