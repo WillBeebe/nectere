@@ -9,7 +9,7 @@ permissions: {}
 
 concurrency:
   group: native-release-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   release:
@@ -23,7 +23,7 @@ jobs:
           - { runner: ubuntu-24.04-arm, target: linux-arm64 }
           - { runner: macos-15-intel, target: darwin-amd64 }
           - { runner: ubuntu-24.04, target: linux-amd64 }
-          - { runner: macos-15, target: darwin-arm64 }
+          - { runner: macos-26, target: darwin-arm64 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     env:
@@ -148,6 +148,9 @@ jobs:
               > "$RUNNER_TEMP/nectere-server.log" 2>&1 &
             pid_srv=$!
             sub_rc=0
+            require_tests "$RUNNER_TEMP/results-startup.jsonl" \
+              -run '^(TestHostClock.*|TestStartDefaultReasoningOnlyWithHostClock)$' \
+              ./internal/turnloop/supervisor ./internal/turnloop/bootstrap || sub_rc=1
             wait "$pid_conv" || sub_rc=1
             wait "$pid_srv" || sub_rc=1
             cat "$RUNNER_TEMP/nectere-conv.log"
@@ -174,3 +177,20 @@ jobs:
           echo "=== Nectere conversation and server zero-skip checks ==="
           cat "$RUNNER_TEMP/track-nectere.log"
           exit "$rc"
+
+      - name: Start the packaged daemon and run a live four-track conversation
+        working-directory: nectere
+        env:
+          GOFLAGS: -mod=readonly
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          make -j2 dist TARGET_OS="${TARGET%-*}" TARGET_ARCH="${TARGET#*-}" GOCACHE="$(go env GOCACHE)"
+          unpacked=$(mktemp -d "$RUNNER_TEMP/nectere.XXXXXX")
+          tar -xzf "dist/nectere-$TARGET.tar.gz" -C "$unpacked"
+          results="$RUNNER_TEMP/results-packaged.jsonl"
+          NECTERE_SMOKE_PLUGIN_ROOT="$unpacked/nectere" \
+            go test -count=1 -timeout 5m -json -run '^TestPackagedFari5Conversation$' ./internal/mcp \
+            | tee "$results" | jq -jr 'select(.Output) | .Output'
+          jq -es 'any(.[]; .Test == "TestPackagedFari5Conversation" and .Action == "pass")
+                  and all(.[]; .Action != "skip" and .Action != "fail")' "$results"
