@@ -513,6 +513,31 @@ func TestScopeNameFormulaAndValidation(t *testing.T) {
 	}
 }
 
+func TestHostClockConcurrentSamples(t *testing.T) {
+	var ticks atomic.Int64
+	clk := &HostClock{bootElapsed: func() (time.Duration, error) {
+		d := time.Duration(ticks.Add(1))
+		// Give a competing caller a chance to publish a newer reading.
+		runtime.Gosched()
+		return d, nil
+	}}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			var last time.Duration
+			for range 64 {
+				got := clk.BootElapsed()
+				if got <= last {
+					t.Errorf("increasing source returned %v after %v", got, last)
+					return
+				}
+				last = got
+			}
+		})
+	}
+	wg.Wait()
+}
+
 func TestHostClockIsolatedAndFailClosed(t *testing.T) {
 	dir := t.TempDir()
 	bootPath := filepath.Join(dir, "boot_id")

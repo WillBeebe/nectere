@@ -129,12 +129,14 @@ func (c *HostClock) BootID() string {
 // backwards, BootElapsed returns -1 so contract.ComputeGrant.CheckStartWindow
 // fails closed with contract.ErrClockJumpDetected.
 func (c *HostClock) BootElapsed() time.Duration {
+	// Sample and validate in the same order. Otherwise a preempted caller
+	// can compare its older reading with a newer caller's published value.
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	d, err := c.bootElapsed()
 	if err != nil || d < 0 {
 		return -1
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.hasMonotonic && d < c.lastMonotonic {
 		return -1
 	}
