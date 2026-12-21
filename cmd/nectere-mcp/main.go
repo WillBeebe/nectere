@@ -875,7 +875,7 @@ func (b *mcpBridge) handleRequestContext(ctx context.Context, req rpcRequest) rp
 				"capabilities":    caps,
 				"serverInfo": map[string]any{
 					"name":    "nectere",
-					"version": "2.0.0",
+					"version": activeconv.BinaryVersion,
 				},
 			},
 		}

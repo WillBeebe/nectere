@@ -1012,7 +1012,7 @@ func (s *Server) dispatchMCPHTTPMethodWithStatus(r *http.Request, req mcpRPCRequ
 				"capabilities":    caps,
 				"serverInfo": map[string]any{
 					"name":    "nectere",
-					"version": "2.0.0",
+					"version": activeconv.BinaryVersion,
 				},
 			},
 		}, false

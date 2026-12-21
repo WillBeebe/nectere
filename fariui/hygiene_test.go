@@ -22,9 +22,24 @@ var (
 		"goog" + `lers\.com`,
 		"uber" + "proxy",
 	}, "|") + `)`)
-	githubHostPattern   = regexp.MustCompile(`(?i)github\.com`)
-	goModuleImportPath  = regexp.MustCompile(`(?:^\s*(?:[a-zA-Z0-9_.]+\s+)?"github\.com/(?:WillBeebe/(?:fari|nectere)|google/)|e\.useImport\("github\.com/WillBeebe/fari/|goMod\s*\+=\s*".*github\.com/WillBeebe/fari/)`)
+	githubHostPattern  = regexp.MustCompile(`(?i)github\.com`)
+	goModuleImportPath = regexp.MustCompile(`(?:^\s*(?:[a-zA-Z0-9_.]+\s+)?"github\.com/(?:WillBeebe/(?:fari|nectere)|google/)|e\.useImport\("github\.com/WillBeebe/fari/|goMod\s*\+=\s*".*github\.com/WillBeebe/fari/)`)
 )
+
+// The RC1 compiler includes a Unicode dependency, a module path used to
+// generate test imports, and a provenance comment for the public guides.
+// Keep these exact references scoped to the files that need them.
+func publicCompilerReference(path, line string) bool {
+	switch path {
+	case "wire/fari4/media/contracts.go":
+		return line == `"github.com/rivo/uniseg"`
+	case "wire/fari4/modules/modules_test.go":
+		return line == `const wire = "github.com/WillBeebe/fari/wire"`
+	case "wire/fari4/internal/guidefixture/bundle.go":
+		return line == "// Reproduce from the Apache-2.0 github.com/WillBeebe/nectere checkout with"
+	}
+	return false
+}
 
 func TestPublicRepoHygiene(t *testing.T) {
 	fariuiDir, err := os.Getwd()
@@ -115,7 +130,8 @@ func TestPublicRepoHygiene(t *testing.T) {
 					}
 					violations = append(violations, fmt.Sprintf("fari/%s:%d: corp/internal token match", relSlash, idx+1))
 				}
-				if inFari4Compiler && githubHostPattern.MatchString(line) && !goModuleImportPath.MatchString(line) {
+				if inFari4Compiler && githubHostPattern.MatchString(line) && !goModuleImportPath.MatchString(line) &&
+					!publicCompilerReference(relSlash, strings.TrimSpace(line)) {
 					violations = append(violations, fmt.Sprintf("fari/%s:%d: non-import github.com reference", relSlash, idx+1))
 				}
 			}

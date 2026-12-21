@@ -143,6 +143,11 @@ func TestMCPHTTP_StreamableSessionToolsResourcesSSEAndDelete(t *testing.T) {
 	if err := json.Unmarshal(initRaw, &rpcInit); err != nil || rpcInit.Error != nil {
 		t.Fatalf("decode initialize failed: err=%v resp=%+v", err, rpcInit)
 	}
+	result, _ := rpcInit.Result.(map[string]any)
+	info, _ := result["serverInfo"].(map[string]any)
+	if info["version"] != activeconv.BinaryVersion {
+		t.Fatalf("wrong server version: %v", info)
+	}
 
 	sessHdrs := map[string]string{"X-Sidecar-Token": h.Token, "Mcp-Session-Id": sid}
 

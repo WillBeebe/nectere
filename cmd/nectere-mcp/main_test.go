@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/comlinkbridge"
 	"github.com/WillBeebe/nectere/internal/daemon"
 	"github.com/WillBeebe/nectere/internal/harness"
@@ -683,6 +684,8 @@ func TestStdioBridge_MCPProfileAndToolsListChanged(t *testing.T) {
 	initResp := b.handleRequest(rpcRequest{JSONRPC: "2.0", ID: json.RawMessage("1"), Method: "initialize"})
 	resMap, ok := initResp.Result.(map[string]any)
 	mcpReq(t, ok, "initialize result not map: %T", initResp.Result)
+	info, ok := resMap["serverInfo"].(map[string]any)
+	mcpReq(t, ok && info["version"] == activeconv.BinaryVersion, "wrong server version: %v", info)
 	caps := resMap["capabilities"].(map[string]any)
 	toolsCap := caps["tools"].(map[string]any)
 	mcpReq(t, toolsCap["listChanged"] == true, "expected capabilities.tools.listChanged=true, got %v", toolsCap["listChanged"])
