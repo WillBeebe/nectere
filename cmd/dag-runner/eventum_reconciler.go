@@ -40,6 +40,11 @@ type eventumReviewConfig struct {
 // Standard Nectere review submission and settlement never block on this reconciler and
 // continue working cleanly when it is stopped.
 type eventumReviewReconciler struct {
+	// Serialize live observation and historical upserts without blocking NotifySwarm.
+	reconcileMu   sync.Mutex
+	recovered     map[string]bool
+	port          evnectere.ReviewPort
+	clock         contract.Clock
 	store         *reviewwatch.SQLiteStore
 	reconciler    *reviewwatch.Reconciler
 	swarmMgr      *swarm.Manager
@@ -117,6 +122,9 @@ func newEventumReviewReconciler(cfg eventumReviewConfig) (*eventumReviewReconcil
 	}
 
 	return &eventumReviewReconciler{
+		port:          port,
+		clock:         clk,
+		recovered:     make(map[string]bool),
 		store:         store,
 		reconciler:    reconciler,
 		swarmMgr:      cfg.SwarmMgr,
@@ -180,7 +188,17 @@ func (r *eventumReviewReconciler) ReconcileSwarm(ctx context.Context, swarmID st
 		SwarmID:         strings.TrimSpace(swarmID),
 		CallerPrincipal: r.principal,
 	}
-	return r.reconciler.ReconcileScope(ctx, scope)
+	r.reconcileMu.Lock()
+	defer r.reconcileMu.Unlock()
+	report, err := r.reconciler.ReconcileScope(ctx, scope)
+	if err != nil || report.SnapshotUsed {
+		delete(r.recovered, scope.SwarmID)
+	}
+	if err == nil && !r.recovered[scope.SwarmID] {
+		err = r.recoverSettledReviews(ctx, scope)
+		r.recovered[scope.SwarmID] = err == nil
+	}
+	return report, err
 }
 
 func (r *eventumReviewReconciler) Stop() {

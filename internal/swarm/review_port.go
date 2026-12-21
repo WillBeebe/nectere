@@ -1118,9 +1118,10 @@ func (p *nectereReviewPort) SnapshotReviews(ctx context.Context, scope evnectere
 		return evnectere.ReviewSnapshot{}, contract.WrapError(contract.ErrKindPermanent, contract.ReasonNotFound, fmt.Sprintf("swarm %q not found", scope.SwarmID), err)
 	}
 	now := p.mgr.nowForLineage().UTC()
-	hwSeq, hwCur := p.store.currentHighWater()
-
 	ls.mu.RLock()
+	// Match the writer's lock order. A rejection and reclaim must not
+	// replace the live slots between sampling their cursor and reading them.
+	hwSeq, hwCur := p.store.currentHighWater()
 	tasks := ls.aggregate.Tasks()
 	var slots []evnectere.ReviewSlotProjection
 	for _, rec := range tasks {
