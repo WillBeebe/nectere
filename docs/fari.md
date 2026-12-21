@@ -8,7 +8,7 @@ The browser dashboard uses [five Fari 4 surfaces](#render-task-progress-with-far
 
 ## Run a four-track Fari 5 call
 
-Since 1.29.0, Nectere ships the [Fari 5 RC1](https://github.com/WillBeebe/fari/releases/tag/v5.0.0-rc.1) timing policy in `dag-runner` with [Comlink 1.6.0](https://github.com/WillBeebe/comlink/releases/tag/v1.6.0). The server accepts four tracks for one two-second window on a local, answered call. The CLI needs a swarm ID, an operator token in `NECTERE_TOKEN` and an explicit target task. Choose an unclaimed or waiting task in a local swarm with TurnLoop enabled.
+The Nectere 2 release candidate uses the [Fari 5](https://github.com/WillBeebe/fari/releases/tag/v5.0.0) timing policy in `dag-runner` with [Comlink 1.6.0](https://github.com/WillBeebe/comlink/releases/tag/v1.6.0). The server accepts four tracks for one two-second window on a local, answered call. The CLI needs a swarm ID, an operator token in `NECTERE_TOKEN` and an explicit target task. Choose an unclaimed or waiting task in a local swarm with TurnLoop enabled.
 
 ```sh
 bin/nectere-voice -nectere "$NECTERE_URL" -swarm "$SWARM_ID" \
@@ -38,19 +38,19 @@ The [call adapter](../internal/conversation/timing/pair.go) uses a signed dial a
 
 The [manager grant](../internal/swarm/hold_grant.go) binds the operator and task version before media arrives. The [host](../internal/conversation/timing/hold.go) checks the answer channel, producer, epoch, policy and grant before `VoiceSession.Deliver` signs the edit. The manager rechecks under the task lock. A successful hold generates one opaque TurnLoop evidence reference and one verified checkpoint. The report reads back the board entry, task status and committed observation. A failed checkpoint after a committed edit is reported separately. The host never retries the command to recover a missing observation.
 
-`make check-fari` includes both answered-call tests. The [integration checks](../internal/conversation/timing/hold_test.go) exercise stale grants, cancellation, changed streams, concurrent final delivery, manager restart and observation replay. They require Go race support and cached dependencies. Ordinary builds use the generated Go policies and public wire module pinned to RC1 in [go.mod](../go.mod).
+`make check-fari` includes both answered-call tests. The [integration checks](../internal/conversation/timing/hold_test.go) exercise stale grants, cancellation, changed streams, concurrent final delivery, manager restart and observation replay. They require Go race support and cached dependencies. Ordinary builds use the generated Go policies and public wire module pinned to the Fari 5 release commit in [go.mod](../go.mod).
 
 The [build driver](../internal/faribuild/conversation.go) runs the compiler from a trusted sibling `../fari/wire` checkout. Set `FARI_WIRE` to select another checkout. The driver compares runtime sources and generated code with the reviewed [caption](../internal/conversation/caption/pins.sha256) and [timing](../internal/conversation/timing/pins.sha256) manifests. The source parity check runs under `make check-fari5-source`. To build the standalone demo from the production packages, run `go build -o /tmp/faritiming ./internal/conversation/timing/cmd/demo`.
 
-### Qualify the Fari 5 release candidate
+### Qualify the Fari 5 release
 
-For `v5.0.0-rc.1`, use a clean Git checkout at the [reviewed Fari commit](../internal/faribuild/testdata/fari5.commit). From Nectere, point `FARI_WIRE` at the candidate's `wire` directory.
+For `v5.0.0`, use a clean Git checkout at the [reviewed Fari commit](../internal/faribuild/testdata/fari5.commit). From Nectere, point `FARI_WIRE` at the checkout’s `wire` directory.
 
 ```sh
 make qualify-fari5 FARI_WIRE=/path/to/clean/fari/wire
 ```
 
-The target checks the revision and working tree before and after the run, including untracked and ignored files. Keep caches and build outputs outside the candidate. With module downloads and workspace overrides disabled, it builds the compiler from that checkout, runs `make check-fari` and the four-track demo, then compares the regenerated [aggregate fixture](SPECULUM_REPRODUCTION.md) byte for byte and tests its readers. Nectere keeps its published Comlink dependency for this check.
+The target checks the revision and working tree before and after the run, including untracked and ignored files. Keep caches and build outputs outside the checkout. With module downloads and workspace overrides disabled, it builds the compiler from that checkout, runs `make check-fari` and the four-track demo, then compares the regenerated [aggregate fixture](SPECULUM_REPRODUCTION.md) byte for byte and tests its readers. Nectere keeps its published Comlink dependency for this check.
 
 ## Aurora and Classic
 

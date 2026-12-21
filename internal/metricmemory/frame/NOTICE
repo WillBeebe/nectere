@@ -2,7 +2,7 @@ This directory mirrors the metrics frame from the Memoria revision pinned
 in go.mod. The parity test compares it with the sibling checkout when present.
 
 Canonical module: github.com/WillBeebe/memoria
-Provenance: v0.0.0-20261221015217-0849937fa589
+Provenance: v0.0.0-20261221205543-0139fa8a004d
 Canonical path: memoria/metrics/frame.go
 Mirror path: nectere/internal/metricmemory/frame/frame.go
 License: Apache-2.0

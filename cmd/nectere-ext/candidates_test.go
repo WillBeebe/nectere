@@ -53,7 +53,41 @@ func TestV2ExtensionCandidates(t *testing.T) {
 	if _, err := extension.VerifyRegistry(registry, extension.Trust()); err == nil {
 		t.Fatal("production trust accepted test signatures")
 	}
-	if err := extension.Pin(registry, root, lock, pub); err != nil {
+	// Re-sign only disposable fixtures under the same ephemeral key so the
+	// import sees the real source layout without changing the trust anchor.
+	var baseline []string
+	for _, m := range current {
+		dir := filepath.Join(tmp, "previous", m.Name)
+		if err := extension.Materialize("../..", dir, m); err != nil {
+			t.Fatal(err)
+		}
+		m.Files = slices.Clone(m.Files)
+		for i, file := range m.Files {
+			if file.Target != "" {
+				m.Files[i].SHA256 = ""
+				path := filepath.Join(dir, file.Source())
+				if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("previous fixture "+file.Source()), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dir, extension.ManifestName), extension.Format(m), 0644); err != nil {
+			t.Fatal(err)
+		}
+		baseline = append(baseline, dir)
+	}
+	previous := filepath.Join(tmp, "previous-registry")
+	oldLock, err := extension.Publish(previous, baseline, 2, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := extension.Pin(previous, root, oldLock, pub); err != nil {
+		t.Fatal(err)
+	}
+	if err := extension.RefreshPin(registry, root, 3, lock.Index, pub); err != nil {
 		t.Fatal(err)
 	}
 	candidates, err := extension.Load(root, pub)

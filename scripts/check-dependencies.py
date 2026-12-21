@@ -444,6 +444,34 @@ def read_nectere_versions(repo_root: Path) -> tuple[str, list[str]]:
     return env_ver or runtime_ver, errors
 
 
+def check_2_0_approvals(
+    module: str, sequence: int, packages: list[dict[str, Any]]
+) -> list[str]:
+    """Check the reviewed 2.0.0 migration independently of the RC's mixed versions."""
+    approved = {
+        "emergent-knowledge-crystallizer": ["agent"],
+        "federated-verifier-guild": ["agent", "verifier/witness"],
+        "mobile-accord-concierge": ["agent"],
+        "throughput-pacer-daemon": ["zero-token-helper"],
+        "zero-token-gate-witness": ["zero-token-helper", "verifier/witness"],
+    }
+    errors = []
+    if module != "v1.2.0":
+        errors.append("Nectere 2.0.0 requires the reviewed nectere-extensions v1.2.0 pin")
+    if type(sequence) is not int or sequence <= 2:
+        errors.append("Nectere 2.0.0 requires a registry sequence newer than 2")
+    if [p["name"] for p in packages] != list(approved):
+        errors.append("Nectere 2.0.0 requires exactly the five reviewed extensions in order")
+    for p in packages:
+        name = p["name"]
+        capabilities = approved.get(name, [])
+        if p.get("capabilities") != capabilities or p["witness"] != ("verifier/witness" in capabilities):
+            errors.append(f"{name}: extension capabilities or witness assignment changed")
+        if p["version"] != "1.2.0" or p.get("revision") != "c03d2f938b61fc55e1fb21789489b3be2d3a11ff":
+            errors.append(f"{name}: extension version or revision differs from reviewed v1.2.0")
+    return errors
+
+
 def check_extensions(repo_root: Path, root_gomod: dict[str, Any]) -> dict[str, Any]:
     """Statically verify extensions.lock.json, index, manifests, and version ranges."""
     errors: list[str] = []
@@ -500,8 +528,13 @@ def check_extensions(repo_root: Path, root_gomod: dict[str, Any]) -> dict[str, A
             f"{EXTENSIONS_INDEX_FILE} sha256={actual_index_sha}"
         )
 
-    index_by_name = {p["name"]: p for p in index_data.get("packages", [])}
+    index_packages = index_data.get("packages", [])
+    index_by_name = {p["name"]: p for p in index_packages}
     lock_packages = lock_data.get("packages", [])
+    if len(index_by_name) != len(index_packages):
+        errors.append(f"duplicate package names in {EXTENSIONS_INDEX_FILE}")
+    if lock_packages != index_packages:
+        errors.append(f"{EXTENSIONS_LOCK_FILE} packages must exactly match {EXTENSIONS_INDEX_FILE}")
     if len(lock_packages) != len(index_by_name):
         errors.append(
             f"package count mismatch: {EXTENSIONS_LOCK_FILE} has {len(lock_packages)}, "
@@ -616,6 +649,9 @@ def check_extensions(repo_root: Path, root_gomod: dict[str, Any]) -> dict[str, A
             for err in pkg_errors:
                 errors.append(f"extension {name}: {err}")
         package_reports.append(manifest_info)
+
+    if nectere_ver == "2.0.0":
+        errors.extend(check_2_0_approvals(ext_mod_ver, index_data.get("sequence"), package_reports))
 
     return {
         "ok": len(errors) == 0,

@@ -23,6 +23,7 @@ import (
 const usage = `nectere-ext check [--json] [--pub FILE] [DIR | --plugin ROOT]
 nectere-ext verify [--pub FILE] (--registry ROOT | --plugin ROOT [--target os/arch] | DIR)
 nectere-ext stage --root ROOT --out DIR [--offline] [--cache DIR] [--target os/arch]
+nectere-ext pin --root ROOT --registry DIR --sequence N --index-sha256 HEX
 nectere-ext publish --registry DIR --key FILE --sequence N [--merge-existing] [--pin ROOT] DIR...`
 
 type report struct {
@@ -47,7 +48,7 @@ func run(args []string) int {
 	}
 	cmd := args[0]
 	f := flag.NewFlagSet(cmd, flag.ContinueOnError)
-	var plugin, registry, key, pub, pin, out, cache string
+	var plugin, registry, key, pub, pin, out, cache, digest string
 	var sequence uint64
 	root, platform := ".", extension.Target()
 	var offline, mergeExisting bool
@@ -66,6 +67,11 @@ func run(args []string) int {
 		f.StringVar(&platform, "target", platform, "target platform")
 		f.StringVar(&cache, "cache", os.Getenv("NECTERE_EXT_CACHE"), "content cache")
 		f.BoolVar(&offline, "offline", os.Getenv("NECTERE_EXT_OFFLINE") == "1", "disable downloads")
+	case "pin":
+		f.StringVar(&root, "root", "", "existing source checkout")
+		f.StringVar(&registry, "registry", "", "signed registry snapshot")
+		f.Uint64Var(&sequence, "sequence", 0, "expected new snapshot number")
+		f.StringVar(&digest, "index-sha256", "", "independently reviewed SHA-256 of v1/index.json")
 	case "publish":
 		f.StringVar(&key, "key", "", "signing key path")
 		f.StringVar(&registry, "registry", "", "registry output directory")
@@ -107,6 +113,15 @@ func run(args []string) int {
 		k = p
 	}
 	switch cmd {
+	case "pin":
+		if root == "" || registry == "" || sequence == 0 || digest == "" || f.NArg() != 0 {
+			return invalid()
+		}
+		if err := extension.RefreshPin(registry, root, sequence, digest, k); err != nil {
+			return finish(err)
+		}
+		r.Checks = append(r.Checks, fmt.Sprintf("registry sequence %d", sequence), "index sha256 "+digest)
+		return finish(nil)
 	case "stage":
 		if out == "" || f.NArg() != 0 {
 			return invalid()

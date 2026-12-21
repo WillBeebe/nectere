@@ -1,8 +1,12 @@
 # Upgrading to Nectere 2
 
+**Release status, 21 December 2026.** The 2.0 candidate now uses [Fari 5.0.0](https://github.com/WillBeebe/fari/releases/tag/v5.0.0) with Comlink 1.6.0. It includes the TurnLoop startup fix from `8d61a888`. Keep the release candidate for testing. The published 1.29.0 Mac build fails at TurnLoop startup and should not be used for rollback on macOS. Apple distribution work is deferred until a valid Developer ID Application identity is available.
+
+Resume with a working identity and notarization profile. Sign the pacer and gate witness for both Mac architectures before the maintainer signs the five manifests and registry snapshot. The current release publishes all platforms together, so the final fourteen Mac archives still gate publication. Keep the candidate and existing downloads unchanged.
+
 ## Plugin users
 
-Keep a copy of your verified 1.29.0 bundle. Finish active work before restarting the host with a replacement bundle. Verify its checksum and keep the bundled extensions together. Confirm that `dag-runner --version`, `nectere-mcp --version` and MCP initialization agree with the release you installed. Review the host's hooks when prompted.
+Keep a copy of your last verified, working bundle. Finish active work before restarting the host with a replacement bundle. Verify its checksum and keep the bundled extensions together. Confirm that `dag-runner --version`, `nectere-mcp --version` and MCP initialization agree with the release you installed. Review the host's hooks when prompted.
 
 Four-track [Fari 5 calls](fari.md#run-a-four-track-fari-5-call) remain opt-in. The operator selects the swarm and task. Only a verified final yes can apply a hold. If the response is lost, read the task state before deciding whether to try again.
 
@@ -34,7 +38,34 @@ NECTERE_V2_CANDIDATES=/absolute/empty/output go test -count=1 -race \
   -run '^TestV2ExtensionCandidates$' ./cmd/nectere-ext
 ```
 
-For release, pin the newly signed snapshot, regenerate host profiles and recheck the stable version against the signatures. A successful rehearsal cannot authorize the release.
+### Import the reviewed snapshot
+
+Use a disposable clean checkout **before** bumping the release candidate to stable. The importer verifies both the current snapshot and its successor against the running checker's compatibility ranges. Sequence 2 excludes a stable 2.0.0 checker.
+
+After independently verifying the maintainer's return, set `REGISTRY` to the local snapshot directory containing `v1/`. Set `SEQUENCE` and `INDEX_SHA256` to the reviewed sequence and SHA-256 of the new index. Recheck the live registry before rollout. The command reads the local snapshot offline, requires the built-in public key and preserves previous objects. It needs no publisher credentials. Discard the checkout on any failure.
+
+```sh
+go run -mod=readonly ./cmd/nectere-ext pin --root . --registry "$REGISTRY" \
+  --sequence "$SEQUENCE" --index-sha256 "$INDEX_SHA256"
+git diff -- extensions.lock.json extensions/index.json agents
+```
+
+Once the reviewed companion tag is published, run the following in that checkout with `GOWORK=off`. Review the [sibling schedule](dependencies.md) with the updated module graph. Include the indirect `catena-kit/portus` and `catena-kit/speculum` entries, the new compatibility ranges and sequence. Update the [registry guide](EXTENSIONS.md) as well.
+
+```sh
+go mod edit -require=github.com/WillBeebe/nectere-extensions@v1.2.0
+go mod tidy
+go mod verify
+python3 -B scripts/bump-version.py --version 2.0.0
+python3 -B scripts/bump-version.py --check
+# Update the schedule and registry guide before running the checks below.
+python3 -B scripts/check-dependencies.py --mode static
+make dist-host-agents agent-plugins
+make codex-check cursor-check claude-check opencode-check agent-plugins-check
+go test -mod=readonly -count=1 -race ./internal/extension ./cmd/nectere-ext
+```
+
+The static check compares all five package versions, revisions and approvals against reviewed companion commit `c03d2f938b61fc55e1fb21789489b3be2d3a11ff`. The Go tests verify signatures against the built-in trust anchor. Repeat the clean-cache and native workflows on the final commit before release. A rehearsal cannot authorize publication.
 
 ## Release maintainers
 

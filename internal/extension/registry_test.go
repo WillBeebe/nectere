@@ -116,6 +116,101 @@ func TestPilotMirrors(t *testing.T) {
 	}
 }
 
+func TestRefreshPin(t *testing.T) {
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const entry = "agents/pkg-alpha/agent.md"
+	snapshot := func(sequence uint64, body string, witness bool, signer ed25519.PrivateKey) (string, Lock) {
+		t.Helper()
+		dir := makeExtensionPkgDir(t, "pkg-alpha", "1.2.0", entry, body)
+		if witness {
+			raw, err := read(dir, ManifestName)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var m Manifest
+			if err := decode(raw, &m); err != nil {
+				t.Fatal(err)
+			}
+			m.Capabilities = append(m.Capabilities, Witness)
+			if err := put(dir, ManifestName, Format(m), 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		registry := t.TempDir()
+		lock, err := Publish(registry, []string{dir}, sequence, signer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return registry, lock
+	}
+	prev, old := snapshot(2, "old", false, key)
+	next, fresh := snapshot(3, "new", false, key)
+	changed, witness := snapshot(3, "new", true, key)
+	_, other, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign, untrusted := snapshot(3, "new", false, other)
+	damaged, bad := snapshot(3, "missing", false, key)
+	if err := os.Remove(filepath.Join(damaged, "v1/objects", Digest([]byte("missing")))); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	if err := Pin(prev, root, old, pub); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, registry, digest string
+		sequence               uint64
+	}{
+		{"replay", prev, old.Index, 2},
+		{"wrong sequence", next, fresh.Index, 4},
+		{"wrong digest", next, old.Index, 3},
+		{"witness change", changed, witness.Index, 3},
+		{"untrusted signer", foreign, untrusted.Index, 3},
+		{"missing object", damaged, bad.Index, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := RefreshPin(tc.registry, root, tc.sequence, tc.digest, pub); err == nil {
+				t.Fatal("accepted invalid refresh")
+			}
+			if _, err := checked(root, "extensions/index.json", old.Index); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := checked(root, entry, Digest([]byte("old"))); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	if err := put(root, entry, []byte("local edit"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := RefreshPin(next, root, 3, fresh.Index, pub); err == nil {
+		t.Fatal("accepted modified mirror")
+	}
+	if _, err := checked(root, entry, Digest([]byte("local edit"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := put(root, entry, []byte("old"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := RefreshPin(next, root, 3, fresh.Index, pub); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(root, pub); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checked(root, entry, Digest([]byte("new"))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checked(root, "extensions/objects/"+old.Packages[0].Manifest, old.Packages[0].Manifest); err != nil {
+		t.Fatal("refresh discarded the old manifest", err)
+	}
+}
+
 func makeExtensionPkgDir(t *testing.T, name, version, entryRel, content string) string {
 	t.Helper()
 	dir := t.TempDir()

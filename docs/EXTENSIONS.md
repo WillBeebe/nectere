@@ -32,11 +32,14 @@ Run `nectere-ext check` in a signed package or staged plugin directory. From ano
 nectere-ext check <package-dir>
 nectere-ext check --plugin <root> --json
 nectere-ext verify --registry <root>
+nectere-ext pin --registry <root> --root <checkout> --sequence <number> --index-sha256 <digest>
 nectere-ext stage --root . --out <dir> --target darwin/arm64 --offline
 nectere-ext publish --registry <root> --key <private-key-path> --sequence 1 <package-dir>...
 ```
 
 The published registry serves its signed index at `registry.containerlabs.io/v1/index.json` and content-addressed raw bytes at `v1/objects/<sha256>`. A staged plugin records its selection in `extensions.lock.json`, with registry metadata in `extensions/index.json` and objects in `extensions/objects/`. Keep the private signing key outside the package and registry.
+
+Release maintainers can use [`pin`](nectere-2.md#import-the-reviewed-snapshot) on a fresh disposable checkout to import an independently reviewed, signed snapshot without the publisher's key. The command accepts only a higher sequence with the same package names, capabilities, witness assignments, protocol and file layout. It rejects changed local mirrors and checks every target's bytes before writing. It works offline and never executes the helpers. An interrupted multi-file update may leave the checkout incomplete. Start again from a clean checkout in that case.
 
 ## Using a pinned release
 

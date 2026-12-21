@@ -29,7 +29,7 @@ jobs:
     env:
       GOWORK: 'off'
       TARGET: ${{ matrix.target }}
-      FARI_SUM: c0e0828fd0c1e5c0fbd3fea01cf98117150d0c089eaa3f0c64ef21f8120d5f3f
+      FARI_SUM: 6e6546ae83f23df9c7683eb9e400b80ed02d1dd02d3e1845ceefa38467276915
       COMLINK_SUM: 213870870e2b5aa34c2fd751912536717861e1d938212b3bff4092a4faf9e8c3
     defaults:
       run:
@@ -42,7 +42,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: WillBeebe/fari
-          ref: 6f0bf12bd22e40c6ca4136c2826bd49ba5ee3dff
+          ref: 1c2ec180d1ec6c6b8a9b65e39eff3a5c4cdc1f9e
           path: src-fari
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -76,7 +76,7 @@ jobs:
               awk -v name="$asset" '$2 == name' SHA256SUMS | shasum -a 256 -c -
             done
           )
-          verify_release fari v5.0.0-rc.1 "$FARI_SUM" "faric-v5.0.0-rc.1-$TARGET.tar.gz" release-manifest.json \
+          verify_release fari v5.0.0 "$FARI_SUM" "faric-v5.0.0-$TARGET.tar.gz" release-manifest.json \
             > "$RUNNER_TEMP/verify-fari.log" 2>&1 &
           pid_fari=$!
           verify_release comlink v1.6.0 "$COMLINK_SUM" "comlink-$TARGET" release.json THIRD_PARTY_NOTICES.txt \
@@ -97,13 +97,13 @@ jobs:
           run_fari() (
             set -euo pipefail
             cd out/fari
-            archive="faric-v5.0.0-rc.1-$TARGET.tar.gz"
+            archive="faric-v5.0.0-$TARGET.tar.gz"
             tar -xzf "$archive"
             dir="${archive%.tar.gz}"
             bin="$dir/bin/faric"
             digest=$(jq -er --arg asset "$archive" '.archives[$asset].binary_sha256' release-manifest.json)
             printf '%s  %s\n' "$digest" "$bin" | shasum -a 256 -c -
-            test "$("$bin" version)" = 'faric v5.0.0-rc.1'
+            test "$("$bin" version)" = 'faric v5.0.0'
             for name in caption timing; do
               source="$dir/examples/fari5/$name.fari"
               "$bin" check "$source"

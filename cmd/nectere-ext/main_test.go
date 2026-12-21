@@ -48,7 +48,11 @@ func TestCheckCurrentPackage(t *testing.T) {
 }
 
 func TestUsage(t *testing.T) {
-	for _, args := range [][]string{nil, {"invalid"}, {"check", "--plugin", ".", "."}, {"stage"}, {"verify"}, {"publish"}} {
+	for _, args := range [][]string{
+		nil, {"invalid"}, {"check", "--plugin", ".", "."}, {"stage"}, {"verify"}, {"publish"},
+		{"pin"}, {"pin", "--root", ".", "--registry", ".", "--sequence", "3"},
+		{"pin", "--pub", "test"}, {"pin", "--key", "test"},
+	} {
 		if code := run(args); code != 2 {
 			t.Errorf("%v returned %d", args, code)
 		}

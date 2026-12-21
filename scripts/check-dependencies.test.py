@@ -142,6 +142,30 @@ replace github.com/WillBeebe/nexum/v3 => ../nexum
 
 
 class ScheduleAndRepoIntegrationTests(unittest.TestCase):
+    def test_stable_2_0_selection(self) -> None:
+        root = SCRIPT_PATH.parent.parent
+        packages = []
+        for entry in json.loads((root / "extensions.lock.json").read_bytes())["packages"]:
+            manifest = json.loads((root / "extensions/objects" / entry["manifest_sha256"]).read_bytes())
+            packages.append({
+                "name": entry["name"],
+                "version": "1.2.0",
+                "revision": "c03d2f938b61fc55e1fb21789489b3be2d3a11ff",
+                "witness": entry.get("witness", False),
+                "capabilities": manifest["capabilities"],
+            })
+        check = cd.check_2_0_approvals
+        self.assertEqual(check("v1.2.0", 3, packages), [])
+        self.assertTrue(check("v1.0.1", 3, packages))
+        self.assertTrue(check("v1.2.0", 2, packages))
+        self.assertTrue(check("v1.2.0", 3, packages[:-1]))
+        for change in [
+            {"name": "replacement"}, {"version": "1.0.0"}, {"revision": "a" * 40},
+            {"witness": True}, {"capabilities": ["agent", "verifier/witness"]},
+        ]:
+            with self.subTest(change=change):
+                self.assertTrue(check("v1.2.0", 3, [{**packages[0], **change}, *packages[1:]]))
+
     def test_failed_base_graph_fallback_is_offline_only(self) -> None:
         mod = "module example.com/example\nrequire example.com/dep v1.0.0\n"
         failure = {"exit_code": 1, "stderr": "download failed"}
