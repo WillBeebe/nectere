@@ -543,21 +543,31 @@ func (wb *workspaceBus) SwarmTitle(swarmID string) string {
 func (wb *workspaceBus) relatedRoomKeysLocked(r *workspaceRoom, wsKey string) []string {
 	keys := []string{wsKey}
 	seen := map[string]struct{}{wsKey: {}}
+	addKey := func(key string) {
+		if _, dup := seen[key]; !dup {
+			seen[key] = struct{}{}
+			keys = append(keys, key)
+		}
+	}
 	addCommonDir := func(cd string) {
 		if cd == "" {
 			return
 		}
 		for otherWK := range wb.byCommonDir[cd] {
-			if _, dup := seen[otherWK]; !dup {
-				seen[otherWK] = struct{}{}
-				keys = append(keys, otherWK)
-			}
+			addKey(otherWK)
 		}
 	}
 	if r != nil {
 		addCommonDir(r.gitCommonDir)
 		for _, sr := range r.subRepos {
 			addCommonDir(sr.CommonDir)
+		}
+		// A registered child can have leases before its asynchronous Git
+		// lookup finishes. Use the parent's known mount only during that gap.
+		for key := range r.subRepoByWSKey {
+			if child := wb.rooms[key]; child != nil && child.gitCommonDir == "" && !child.isMultiRepo {
+				addKey(key)
+			}
 		}
 	}
 	return keys

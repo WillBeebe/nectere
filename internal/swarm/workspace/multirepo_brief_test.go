@@ -102,6 +102,37 @@ func (d *wakeRecorderDelivery) soloCount() int {
 	return len(d.solos)
 }
 
+func TestMultiRepoPeersDuringChildDiscovery(t *testing.T) {
+	wb := newWorkspaceBus(t.TempDir(), time.Now)
+	defer wb.close()
+	wb.mu.Lock()
+	defer wb.mu.Unlock()
+	parent := wb.ensureRoomLocked(t.TempDir())
+	child := wb.ensureRoomLocked(filepath.Join(parent.wsKey, "alpha"))
+	child.localSwarms["swm-alpha"] = struct{}{}
+	commonDir := filepath.Join(child.wsKey, ".git")
+	now := time.Now()
+	wb.refreshMultiRepoIndicesLocked(parent, repoIdentityInfo{
+		isMultiRepo: true,
+		subRepos:    []WorkspaceSubRepo{{Name: "alpha", WSKey: child.wsKey, CommonDir: commonDir}},
+	}, now)
+	check := func() {
+		t.Helper()
+		snap := wb.snapshotRoomPeersLocked(parent, parent.wsKey, now, false)
+		if len(snap.siblingWSKeys) != 1 || len(snap.localSwarmIDs) != 1 ||
+			snap.localSwarmIDs[0] != "swm-alpha" || snap.sibMaps[child.wsKey].addPrefix != "alpha" {
+			t.Fatalf("unexpected child rooms %v, swarms %v and mappings %v", snap.siblingWSKeys, snap.localSwarmIDs, snap.sibMaps)
+		}
+	}
+	check()
+	wb.updateRoomRepoIdentityLocked(child, repoIdentityInfo{commonDir: commonDir}, now)
+	check()
+	wb.updateRoomRepoIdentityLocked(child, repoIdentityInfo{commonDir: commonDir + "-other"}, now)
+	if got := wb.relatedRoomKeysLocked(parent, parent.wsKey); len(got) != 1 {
+		t.Fatalf("included a child with a conflicting Git identity: %v", got)
+	}
+}
+
 func TestMultiRepoStatusBriefAndHooks(t *testing.T) {
 	parent := t.TempDir()
 	alpha := filepath.Join(parent, "alpha")
