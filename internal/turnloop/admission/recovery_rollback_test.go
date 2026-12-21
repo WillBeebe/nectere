@@ -293,6 +293,50 @@ func TestVisibilityBoundaryInterruptAfterLaunchBeforeAckAndRestartRecovery(t *te
 
 // --- 4. Visibility Boundary: Waiter Cancellation Racing With Concurrent Grant Commit ---
 
+func TestCanceledSubmitSettlesCommittedTicket(t *testing.T) {
+	for _, phase := range []string{"submit", "admit"} {
+		t.Run(phase, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			coord, _, _, dir := openTestCoordinator(t, func(c *Config) {
+				c.FaultHooks = &commons.FaultHooks{AfterCommitBeforePublish: func(op string) error {
+					if op == phase {
+						cancel()
+					}
+					return nil
+				}}
+			})
+			key := contract.ExecutionKey{
+				Authority:    testLeaseAuth("pool-local", "inc-1", "runner-a", "swm-a", "swm-a", "task", "lease"),
+				InvocationID: "cancel-on-commit",
+				Attempt:      1,
+			}
+			_, err := coord.RunLeaseWorker(ctx, LeaseWorkerRunRequest{
+				Authority:    key.Authority,
+				InvocationID: key.InvocationID,
+				Attempt:      key.Attempt,
+				Profile:      testProfile("p-2c-4g", 2000, 4096, 2*time.Minute),
+				Spec:         testLeaseSpec(dir, 200, 4096*1024*1024, 60),
+				Workspace:    dir,
+			})
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("expected worker cancellation after %s, got %v", phase, err)
+			}
+			rec, found, err := coord.Owner().GetExecution(t.Context(), key)
+			if err != nil || !found || rec.State != contract.ExecClosed {
+				t.Fatalf("abandoned ticket after %s: found=%v state=%s err=%v", phase, found, rec.State, err)
+			}
+			if _, err := coord.Recover(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			st, err := coord.Status(t.Context())
+			if err != nil || st.QueuedCount != 0 || st.Capacity.Free.CPUMilli != 4000 {
+				t.Fatalf("capacity leaked after %s: %+v, %v", phase, st, err)
+			}
+		})
+	}
+}
+
 func TestVisibilityBoundaryWaiterCancelRacesWithGrantCommit(t *testing.T) {
 	ctx := context.Background()
 	coord, _, clk, dir := openTestCoordinator(t, func(c *Config) {

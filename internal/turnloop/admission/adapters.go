@@ -26,7 +26,9 @@ func (c *Coordinator) RunLeaseWorker(ctx context.Context, req LeaseWorkerRunRequ
 	// c.sup's owner is brokerTrackingOwner, which records TerminalReceipts to
 	// c.evidence on CloseHold; pass recordReceipt=false so runLeaseWorker never
 	// double-records TerminalReceipts while still recording PhaseLatencySamples.
-	return runLeaseWorker(ctx, c.owner, c.sup, c.clock, c.evidence, false, c.registerInFlight, c.unregisterInFlight, req)
+	// Submit through the coordinator so cancellation after commit also
+	// withdraws a worker ticket before the grant wait begins.
+	return runLeaseWorker(ctx, c, c.sup, c.clock, c.evidence, false, c.registerInFlight, c.unregisterInFlight, req)
 }
 
 // CancelExecution atomically seals both the supervisor's OneUseLaunchGate and

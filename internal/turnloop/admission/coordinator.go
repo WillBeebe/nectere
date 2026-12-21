@@ -777,10 +777,37 @@ func (c *Coordinator) submitTracked(ctx context.Context, req contract.ExecutionR
 
 	c.trackKey(req.Key)
 	sub, err := c.owner.Submit(ctx, req)
+	// A new ticket can commit before Submit's admission pass or final read
+	// sees cancellation. The caller will return on error before AwaitGrant
+	// can withdraw it. Never cancel a denied request or an existing replay.
+	if err != nil && sub.Status == contract.SubmitPending && sub.TicketID != "" && ctx != nil && ctx.Err() != nil {
+		// Keep tracking the key for recovery until cancellation or drain closes it.
+		return sub, errors.Join(err, ctx.Err(), c.withdrawCanceledSubmit(req.Key))
+	}
 	if err != nil || sub.State == contract.ExecClosed {
 		c.untrackKey(req.Key)
 	}
 	return sub, err
+}
+
+func (c *Coordinator) withdrawCanceledSubmit(key contract.ExecutionKey) error {
+	ctx, cancel := context.WithTimeout(context.Background(), c.drainTimeout)
+	defer cancel()
+	rec, err := c.CancelExecution(ctx, key.Authority, key, contract.ReasonNoChange)
+	if err != nil || rec.State != contract.ExecDraining || rec.WasStarted {
+		return err
+	}
+	// A grant may already have committed even if Submit returned a queued
+	// receipt. Use the durable grant to close the hold before a retry.
+	row, found, err := c.owner.GetExecution(ctx, key)
+	if err != nil {
+		return err
+	}
+	if !found || row.Grant == nil {
+		return fmt.Errorf("%w: missing grant while withdrawing canceled submission", ErrGrantWaitAborted)
+	}
+	_, _, _, err = settleUnstartedGrant(c.sup, *row.Grant, contract.TerminationCancelled, contract.ReasonNoChange)
+	return err
 }
 
 func (c *Coordinator) Submit(ctx context.Context, req contract.ExecutionRequest) (contract.SubmitReceipt, error) {
