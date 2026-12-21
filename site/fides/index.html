@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#080b13" media="(prefers-color-scheme: dark)">
-<meta name="theme-color" content="#f4f6fa" media="(prefers-color-scheme: light)">
-<title>Fides — Check a worker’s record before you offer work</title>
+<meta name="theme-color" content="#f2d1af" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#241117" media="(prefers-color-scheme: dark)">
+<title>Fides — The second voice · Check a worker’s record before you offer work</title>
 <meta name="description" content="Summarize what a worker has delivered, with dissent and appeals preserved, and check every count against pins you kept yourself.">
 <link rel="canonical" href="https://fides.fyi/">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://fides.fyi/">
-<meta property="og:title" content="Fides — Check a worker’s record before you offer work">
+<meta property="og:title" content="Fides — The second voice · Check a worker’s record before you offer work">
 <meta property="og:description" content="Summarize what a worker has delivered, with dissent and appeals preserved, and check every count against pins you kept yourself.">
 <meta property="og:image" content="https://fides.fyi/favicon.png">
 <meta name="twitter:card" content="summary">
@@ -19,12 +19,14 @@
 <link rel="icon" type="image/png" href="./favicon.png" sizes="128x128">
 <link rel="icon" href="./favicon.ico" sizes="any">
 <link rel="stylesheet" href="./style.css">
+<link rel="stylesheet" href="./identity.css">
 <script src="./site.js" defer></script>
+<script src="./identity.js" defer></script>
 </head>
 <body>
-<div class="site" data-page="lead" data-name="Fides" data-default="standing" style="--accent-l:#77600a;--accent-d:#ecd063;--second-l:#0a7362;--second-d:#59d7b3">
+<div class="site" data-world="fides" data-page="lead" data-name="Fides" data-default="standing">
 <a href="#main" class="skip">Skip to content</a>
-<div class="rail"><nav class="wrap network" aria-label="Ecosystem">
+<div class="rail"><nav class="wrap network" aria-label="Catena ecosystem">
   <a href="https://catena.fyi/">Catena</a>
   <a href="https://comlink.fyi/">Comlink</a>
   <a href="https://nexum.fyi/">Nexum</a>
@@ -33,10 +35,11 @@
   <a class="engineering" href="https://catena.fyi/engineering.html">Engineering</a>
   <a href="https://catena.fyi/#collection">Collection</a>
   <a href="https://github.com/WillBeebe/nectere/blob/main/docs/FIDES.md" target="_blank" rel="noopener">GitHub ↗</a>
+  <button type="button" class="cid-rail-toggle" data-eco-theme-toggle aria-pressed="false" aria-label="Switch to dark wine palette">Dark wine</button>
 </nav></div>
 <header><div class="wrap top">
 <a class="brand" href="#standing" aria-label="Fides home">
-<svg aria-hidden="true" width="34" height="34" viewBox="0 0 36 36" fill="none" stroke-width="2.7" stroke-linejoin="round" stroke-linecap="round"><path class="mk-a" d="M18 3.5 30 8.5v8c0 8-5 13-12 16-7-3-12-8-12-16v-8Z"/><path class="mk-b" d="m12.5 17.5 4 4 7-8.5"/></svg>fides</a>
+<img class="brand-mark" src="./logo.svg" alt="" width="34" height="34" aria-hidden="true">Fides</a>
 <nav class="primary" aria-label="Fides">
   <a href="#standing">Standing</a><a href="#inspector">Inspector</a><a href="#guide">Guide</a>
 </nav>
@@ -92,9 +95,39 @@ Fides checks what a worker has already delivered. [Cogitamus](https://cogitamus.
 <noscript><p>Read the walkthrough below or <a href="./agents.md">open the setup brief</a>. The interactive checks need JavaScript.</p></noscript>
 <main id="main" tabindex="-1">
 <section class="view" id="standing" aria-label="Standing">
-  <div class="eyebrow lead">Offline tool in Nectere &nbsp; / &nbsp; bin/fides</div>
-  <h1 tabindex="-1">Check a worker’s record before you offer work.</h1>
-  <p class="deck">Fides summarizes what a worker has delivered, with dissent and appeals preserved. It checks every count against pins you kept yourself. Computing a standing never leases work or writes a registry.</p>
+  <div class="cid-hero">
+    <div class="cid-hero-in">
+      <div class="cid-copy">
+        <div class="cid-eyebrow"><span class="cid-pill">18 · fi·dēs (trust)</span><span>Embedded in Nectere · bin/fides</span></div>
+        <h1 class="cid-title" tabindex="-1">Would you work with them again?</h1>
+        <div class="cid-lead">
+          <p>“They delivered the build. We accepted it.”</p>
+          <p>“I was the witness. I dissented.”</p>
+          <p>Both statements are true. The agreement allowed acceptance with a recorded objection.</p>
+          <p>Fides lets a worker carry a verifiable account of the work they disclose, including dissent and appeals. You can check what the record covers. You decide what it means for the next job.</p>
+        </div>
+        <p class="cid-turn">Leave both voices in the room. No global score. No automatic hire. Only the question: Would you like to work together?</p>
+        <div class="cid-device-row">
+          <span class="cid-device-mark" data-cid-device="fides"><picture><source srcset="./device-dark.svg" media="(prefers-color-scheme: dark)"><img src="./device-light.svg" alt="Facing profiles — Fides secondary device" width="96" height="56"></picture></span>
+          <span class="cid-device-meta"><strong>Facing profiles</strong><br>Standing record or quotation mark — both accounts frame the same space.</span>
+        </div>
+      </div>
+      <div class="cid-stage-card">
+        <div class="cid-stage-head">
+          <h2>Hear both accounts</h2>
+          <span class="cid-stage-tag">The second voice</span>
+        </div>
+        <p class="cid-stage-help">Give either speaker the floor, then hear both. An accepted result and a recorded dissent can be true at the same time.</p>
+        <div id="cid-fides-mount" data-cid-mount="fides"></div>
+        <noscript><div class="cid-noscript"><strong>Fides — The second voice:</strong> Hear both accounts. Give either speaker the floor, then hear both. An accepted result and a recorded dissent can be true at the same time. Leave both voices in the room. No global score. No automatic hire. Only the question: Would you like to work together?</div></noscript>
+      </div>
+    </div>
+  </div>
+  <div class="cid-section-intro">
+    <div class="eyebrow lead">Offline tool in Nectere &nbsp; / &nbsp; bin/fides</div>
+    <h2>Check a worker’s record before you offer work.</h2>
+    <p class="deck">Fides summarizes what a worker has delivered, with dissent and appeals preserved. It checks every count against pins you kept yourself. Computing a standing never leases work or writes a registry.</p>
+  </div>
   <div class="panel">
     <div class="bar between">
       <span><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.55" aria-hidden="true"><path d="M5 6v8m2 0h3q5 0 5-5V6"/><circle cx="5" cy="4" r="2"/><circle cx="15" cy="4" r="2"/><circle cx="5" cy="16" r="2"/></svg>Verify a signed standing</span>
@@ -325,7 +358,7 @@ dag-ctl standing compute --pins pins.json --proofs proofs.json &gt; standing.jso
 dag-ctl standing verify --standing standing.json --pins pins.json --proofs proofs.json</code></pre><button class="small interactive" type="button" data-copy>Copy</button></div></details><details><summary>What are the input limits?</summary><p>The CLI limits total input to 32 MiB, JSON depth to 64 and each array or object to 8,192 entries.</p></details></div>
 </section>
 </main>
-<footer class="between"><nav class="network" aria-label="Resources"><a href="https://catena.fyi/">Catena</a><a href="https://comlink.fyi/">Comlink</a><a href="https://nexum.fyi/">Nexum</a><a href="https://fari.fyi/">Fari</a><a href="https://nectere.fyi/">Nectere</a><a href="https://catena.fyi/engineering.html">Engineering</a><a href="https://cogitamus.fyi/">Cogitamus research</a><a href="https://github.com/WillBeebe/nectere/blob/main/docs/FIDES.md" target="_blank" rel="noopener">GitHub ↗</a><a href="./agents.md">agents.md</a></nav><span>Experimental · ships in Nectere</span></footer>
+<footer class="between"><nav class="network" aria-label="Resources"><a href="https://catena.fyi/">Catena</a><a href="https://comlink.fyi/">Comlink</a><a href="https://nexum.fyi/">Nexum</a><a href="https://fari.fyi/">Fari</a><a href="https://nectere.fyi/">Nectere</a><a href="https://catena.fyi/engineering.html">Engineering</a><a href="https://cogitamus.fyi/">Cogitamus research</a><a href="https://github.com/WillBeebe/nectere/blob/main/docs/FIDES.md" target="_blank" rel="noopener">GitHub ↗</a><a href="./agents.md">agents.md</a></nav><span class="cid-footer-colophon"><span class="cid-device-mark" data-cid-device="fides" aria-hidden="true"><img src="./device-light.svg" alt="" width="96" height="56"></span><span>18 · Fides · Experimental · ships in Nectere</span></span></footer>
 </div>
 </div>
 </body>
