@@ -1,42 +1,117 @@
 name: Conspectus experiment
+
 on:
   pull_request:
     paths: &observed
-      - '.github/workflows/conspectus.yml'
-      - 'internal/engine/**'
-      - 'internal/leaseworker/**'
-      - 'internal/fabricaadmit/**'
-      - 'internal/compute/**'
-      - 'internal/nexumledger/**'
-      - 'go.mod'
-      - 'go.sum'
+      - ".github/workflows/conspectus.yml"
+      - "internal/engine/**"
+      - "internal/leaseworker/**"
+      - "internal/fabricaadmit/**"
+      - "internal/compute/**"
+      - "internal/nexumledger/**"
+      - "go.mod"
+      - "go.sum"
   push:
     branches: [main]
     paths: *observed
-permissions:
-  contents: read
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GOWORK: "off"
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  handoff:
+  engine:
+    name: Engine (pinned Conspectus observer)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     timeout-minutes: 15
-    env:
-      GOWORK: 'off'
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: WillBeebe/conspectus
           ref: 9390ae1ac705688ab9516077bfac784f85eedc78
           path: .conspectus-src
           persist-credentials: false
       - name: Build the pinned observer
-        run: go -C .conspectus-src build -mod=readonly -o "$RUNNER_TEMP/conspectus" ./cmd/conspectus
-      - name: Verify signed lease results, scoped mounts and admission
         run: |
+          set -euo pipefail
+          go -C .conspectus-src build -mod=readonly -o "$RUNNER_TEMP/conspectus" ./cmd/conspectus
+      - name: Verify signed lease results and engine integration
+        run: |
+          set -euo pipefail
           export NECTERE_TEST_CONSPECTUS_BIN="$RUNNER_TEMP/conspectus"
-          go test -mod=readonly -race -count=1 ./internal/engine ./internal/leaseworker ./internal/fabricaadmit ./internal/compute
+          go test -mod=readonly -race -count=1 ./internal/engine
+
+  packages:
+    name: Conspectus consumer (${{ matrix.pkg }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        pkg:
+          - "./internal/leaseworker"
+          - "./internal/fabricaadmit"
+          - "./internal/compute"
+    env:
+      TEST_PKG: ${{ matrix.pkg }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+      - name: Verify scoped mounts and admission
+        run: |
+          set -euo pipefail
+          go test -mod=readonly -race -count=1 "$TEST_PKG"
+
+  handoff:
+    name: handoff
+    if: always()
+    needs: [engine, packages]
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 5
+    steps:
+      - name: Require all Conspectus handoff checks to succeed
+        env:
+          ENGINE_RESULT: ${{ needs.engine.result }}
+          PACKAGES_RESULT: ${{ needs.packages.result }}
+        run: |
+          set -euo pipefail
+          failed=0
+          for pair in \
+            "engine:${ENGINE_RESULT}" \
+            "packages:${PACKAGES_RESULT}"; do
+            name="${pair%%:*}"
+            result="${pair#*:}"
+            echo "${name}: ${result}"
+            if [ "$result" != "success" ]; then
+              echo "::error::Required upstream job '${name}' did not succeed (result=${result})"
+              failed=1
+            fi
+          done
+          if [ "$failed" -ne 0 ]; then
+            exit 1
+          fi
+          echo "All Conspectus handoff checks passed."

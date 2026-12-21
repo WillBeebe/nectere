@@ -16,62 +16,325 @@ on:
         type: boolean
         default: true
 
-permissions:
-  contents: read
+permissions: {}
+
+concurrency:
+  group: crypto-${{ github.workflow }}-${{ github.ref }}-${{ inputs.run_soak }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GOWORK: "off"
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
-  live-crypto:
-    name: Live Cryptography (Non-Short)
+  live-crypto-swarm:
+    name: Live Cryptography Swarm (Shard ${{ matrix.shard }}/5)
     runs-on: ubuntu-latest
-    timeout-minutes: 60
-    concurrency:
-      group: crypto-live-${{ github.ref }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    permissions:
+      contents: read
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4]
+    env:
+      SHARD_INDEX: ${{ matrix.shard }}
+      SHARD_TOTAL: "5"
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
-      - name: Run non-short live cryptography, threshold, recovery, and proof suite
+      - name: Shard, verify completeness, and run live crypto tests
         id: live_crypto
-        shell: bash
         run: |
           set -euo pipefail
-          {
-            echo "=== Live 3072-bit Paillier, Threshold DKG, Subsets, Sealed Voting, Recovery & Proofs ==="
-            go test -count=1 -race -timeout 45m -v ./internal/swarm \
-              -run '^Test(V3(Threshold)?Accord_.*|V3E2E_FullStack_.*|V3AuthorityLog_AnchorStreamingProtocolV3AndThresholdAccord|Accord_LockFreePaillierKeygenAndPreGenerator|Accord_SpecCacheAndZeroRedundantDecryptsOnSealedVote|AccordPromotePublicToSealedPolicyHash|AccordsTelemetrySealedPaillierAndVerifyProofs|Swarm_PaillierSealedAccordAcrossRestartAndVeto|Perf_ExportSwarmProofsWithV3_AccordGateIDsSubsetStillVerifiesAllV3Accords|Scale50Members100Tasks|SealedAccordRationaleSaltedShuffledAndPostCommit|PaillierPool_.*|CryptoFixtures_3072BitIntegrityAndParallelWipeIsolation|SQLStoreBackend_WALPragmasEnvToggleDiscoverAndStats|LoadExistingSwarmsRecoversSQLite|BB22c_ProposalPolicyPersistsAcrossDaemonRestartSQLite|ExportSwarmProofs_AndVerifySwarmProofs_LifecycleReceipts|ProofExport_HandoffsAccordsProtocolBundlesAndChildren)$'
-            echo "=== KeyVault 3072-bit AEAD & Fides Offline Proof Portability ==="
-            go test -count=1 -race -timeout 15m ./internal/swarm/commitment/identity ./fides
-          } 2>&1 | tee "$RUNNER_TEMP/live-crypto.log"
+          python3 - -run '^Test(V3(Threshold)?Accord_.*|V3E2E_FullStack_.*|V3AuthorityLog_AnchorStreamingProtocolV3AndThresholdAccord|Accord_LockFreePaillierKeygenAndPreGenerator|Accord_SpecCacheAndZeroRedundantDecryptsOnSealedVote|AccordPromotePublicToSealedPolicyHash|AccordsTelemetrySealedPaillierAndVerifyProofs|Swarm_PaillierSealedAccordAcrossRestartAndVeto|Perf_ExportSwarmProofsWithV3_AccordGateIDsSubsetStillVerifiesAllV3Accords|Scale50Members100Tasks|SealedAccordRationaleSaltedShuffledAndPostCommit|PaillierPool_.*|CryptoFixtures_3072BitIntegrityAndParallelWipeIsolation|SQLStoreBackend_WALPragmasEnvToggleDiscoverAndStats|LoadExistingSwarmsRecoversSQLite|BB22c_ProposalPolicyPersistsAcrossDaemonRestartSQLite|ExportSwarmProofs_AndVerifySwarmProofs_LifecycleReceipts|ProofExport_HandoffsAccordsProtocolBundlesAndChildren)$' <<'PY'
+          import json
+          import os
+          import pathlib
+          import re
+          import subprocess
+          import sys
+
+          if len(sys.argv) != 3 or sys.argv[1] != "-run":
+              raise SystemExit(f"Expected -run <regex> CLI args, got {sys.argv[1:]}")
+          orig_regex = sys.argv[2]
+          shard_index = int(os.environ["SHARD_INDEX"])
+          shard_total = int(os.environ["SHARD_TOTAL"])
+          runner_temp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          log_path = runner_temp / "live-crypto.log"
+          manifest_path = runner_temp / f"live-crypto-shard-{shard_index}-manifest.json"
+
+          def go_list(pattern: str) -> list[str]:
+              out = subprocess.check_output(
+                  ["go", "test", "-race", "-list", pattern, "./internal/swarm"],
+                  text=True,
+              )
+              return [line.strip() for line in out.splitlines() if line.strip().startswith("Test")]
+
+          all_tests = go_list(orig_regex)
+          every_swarm_test = go_list("^Test")
+          py_re = re.compile(orig_regex)
+          py_matched = [t for t in every_swarm_test if py_re.fullmatch(t)]
+          if sorted(all_tests) != sorted(py_matched):
+              raise SystemExit(
+                  f"Completeness mismatch between go test -list ({len(all_tests)}) and regex ({len(py_matched)})"
+              )
+
+          if not (orig_regex.startswith("^Test(") and orig_regex.endswith(")$")):
+              raise SystemExit("Unexpected LIVE_CRYPTO_REGEX format")
+          inner = orig_regex[len("^Test(") : -len(")$")]
+          branches: list[str] = []
+          depth = 0
+          cur: list[str] = []
+          for ch in inner:
+              if ch == "(":
+                  depth += 1
+                  cur.append(ch)
+              elif ch == ")":
+                  depth -= 1
+                  cur.append(ch)
+              elif ch == "|" and depth == 0:
+                  branches.append("".join(cur))
+                  cur = []
+              else:
+                  cur.append(ch)
+          branches.append("".join(cur))
+          if depth != 0:
+              raise SystemExit("Unbalanced parentheses in LIVE_CRYPTO_REGEX")
+          for branch in branches:
+              branch_re = re.compile(rf"^Test(?:{branch})$")
+              if not any(branch_re.fullmatch(t) for t in all_tests):
+                  raise SystemExit(f"Completeness failure: regex branch {branch!r} matched 0 tests")
+
+          sorted_tests = sorted(set(all_tests))
+          if len(sorted_tests) != len(all_tests):
+              raise SystemExit("Duplicate test names returned by go test -list")
+          if len(sorted_tests) < shard_total:
+              raise SystemExit(f"Not enough tests ({len(sorted_tests)}) for {shard_total} shards")
+
+          buckets = [sorted_tests[i::shard_total] for i in range(shard_total)]
+          if any(len(b) == 0 for b in buckets):
+              raise SystemExit("Empty shard bucket detected")
+          reconstructed = [t for b in buckets for t in b]
+          if len(reconstructed) != len(sorted_tests) or set(reconstructed) != set(sorted_tests):
+              raise SystemExit("Partition coverage check failed")
+
+          shard_tests = buckets[shard_index]
+          shard_regex = "^(" + "|".join(re.escape(t) for t in shard_tests) + ")$"
+          listed_shard = go_list(shard_regex)
+          if sorted(listed_shard) != shard_tests:
+              raise SystemExit(
+                  f"Shard regex mismatch: expected {shard_tests}, got {listed_shard}"
+              )
+
+          print(
+              f"=== Live 3072-bit Paillier, Threshold DKG, Subsets, Sealed Voting, Recovery & Proofs (Shard {shard_index}/{shard_total}, {len(shard_tests)}/{len(sorted_tests)} tests) ===",
+              flush=True,
+          )
+          cmd = [
+              "go",
+              "test",
+              "-count=1",
+              "-race",
+              "-timeout",
+              "45m",
+              "-v",
+              "./internal/swarm",
+              "-run",
+              shard_regex,
+          ]
+          lines: list[str] = []
+          with log_path.open("w", encoding="utf-8") as lf:
+              proc = subprocess.Popen(
+                  cmd,
+                  stdout=subprocess.PIPE,
+                  stderr=subprocess.STDOUT,
+                  text=True,
+              )
+              assert proc.stdout is not None
+              for line in proc.stdout:
+                  sys.stdout.write(line)
+                  sys.stdout.flush()
+                  lf.write(line)
+                  lines.append(line)
+              rc = proc.wait()
+
+          log_text = "".join(lines)
+          if rc != 0:
+              raise SystemExit(rc)
+
+          missing_pass = [
+              t for t in shard_tests if not re.search(rf"^--- PASS: {re.escape(t)}\b", log_text, re.M)
+          ]
+          if missing_pass:
+              raise SystemExit(f"Shard completeness failure; tests did not report PASS: {missing_pass}")
+
+          manifest = {
+              "shard_index": shard_index,
+              "shard_total": shard_total,
+              "all_tests": sorted_tests,
+              "shard_tests": shard_tests,
+              "verified_passed": True,
+          }
+          manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          PY
       - name: Annotate live crypto failures
         if: failure() && steps.live_crypto.outcome == 'failure'
         run: |
+          set -euo pipefail
           awk '/^--- FAIL:|^FAIL[[:space:]]|^panic:|^WARNING: DATA RACE/ && ++n <= 40 { print "::error::" $0 }' "$RUNNER_TEMP/live-crypto.log"
       - name: Save failing live crypto log
         if: failure() && steps.live_crypto.outcome == 'failure'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: live-crypto-test-log
+          name: live-crypto-test-log-shard-${{ matrix.shard }}
           path: ${{ runner.temp }}/live-crypto.log
           overwrite: true
+      - name: Upload shard completeness manifest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: live-crypto-shard-${{ matrix.shard }}-manifest
+          path: ${{ runner.temp }}/live-crypto-shard-${{ matrix.shard }}-manifest.json
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  live-crypto-packages:
+    name: Live Cryptography (KeyVault & Fides)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+      - name: Run KeyVault 3072-bit AEAD and Fides offline proof portability tests
+        id: live_crypto_pkgs
+        run: |
+          set -euo pipefail
+          echo "=== KeyVault 3072-bit AEAD & Fides Offline Proof Portability ==="
+          go test -count=1 -race -timeout 15m -v ./internal/swarm/commitment/identity ./fides 2>&1 | tee "$RUNNER_TEMP/live-crypto-packages.log"
+      - name: Annotate package failures
+        if: failure() && steps.live_crypto_pkgs.outcome == 'failure'
+        run: |
+          set -euo pipefail
+          awk '/^--- FAIL:|^FAIL[[:space:]]|^panic:|^WARNING: DATA RACE/ && ++n <= 40 { print "::error::" $0 }' "$RUNNER_TEMP/live-crypto-packages.log"
+      - name: Save failing package log
+        if: failure() && steps.live_crypto_pkgs.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: live-crypto-packages-log
+          path: ${{ runner.temp }}/live-crypto-packages.log
+          overwrite: true
+
+  live-crypto:
+    name: Live Cryptography (Non-Short)
+    if: always()
+    needs: [live-crypto-swarm, live-crypto-packages]
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 5
+    steps:
+      - name: Require all upstream live-crypto jobs to succeed
+        env:
+          SWARM_RESULT: ${{ needs.live-crypto-swarm.result }}
+          PACKAGES_RESULT: ${{ needs.live-crypto-packages.result }}
+        run: |
+          set -euo pipefail
+          failed=0
+          for pair in \
+            "live-crypto-swarm:${SWARM_RESULT}" \
+            "live-crypto-packages:${PACKAGES_RESULT}"; do
+            name="${pair%%:*}"
+            result="${pair#*:}"
+            echo "${name}: ${result}"
+            if [ "$result" != "success" ]; then
+              echo "::error::Required upstream job '${name}' did not succeed (result=${result})"
+              failed=1
+            fi
+          done
+          exit "$failed"
+      - name: Download shard completeness manifests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: live-crypto-shard-*-manifest
+          path: ${{ runner.temp }}/manifests
+          merge-multiple: true
+      - name: Verify cross-shard completeness
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+
+          manifest_dir = pathlib.Path(os.environ["RUNNER_TEMP"]) / "manifests"
+          files = sorted(manifest_dir.glob("live-crypto-shard-*-manifest.json"))
+          if not files:
+              raise SystemExit("No shard manifests found")
+
+          expected_total = None
+          expected_all: list[str] | None = None
+          seen_indices: set[int] = set()
+          covered: list[str] = []
+
+          for path in files:
+              data = json.loads(path.read_text(encoding="utf-8"))
+              if not data.get("verified_passed"):
+                  raise SystemExit(f"Shard manifest {path.name} did not verify pass")
+              total = int(data["shard_total"])
+              idx = int(data["shard_index"])
+              if expected_total is None:
+                  expected_total = total
+              elif expected_total != total:
+                  raise SystemExit(f"Inconsistent shard_total across manifests: {expected_total} vs {total}")
+              all_tests = data["all_tests"]
+              if expected_all is None:
+                  expected_all = all_tests
+              elif expected_all != all_tests:
+                  raise SystemExit("Inconsistent all_tests across shard manifests")
+              shard_tests = data["shard_tests"]
+              if not shard_tests:
+                  raise SystemExit(f"Empty shard {idx}")
+              seen_indices.add(idx)
+              covered.extend(shard_tests)
+
+          assert expected_total is not None and expected_all is not None
+          if seen_indices != set(range(expected_total)):
+              raise SystemExit(f"Missing shard indices: expected 0..{expected_total - 1}, got {sorted(seen_indices)}")
+          if len(covered) != len(expected_all) or set(covered) != set(expected_all):
+              missing = sorted(set(expected_all) - set(covered))
+              raise SystemExit(f"Cross-shard completeness failed; missing={missing}")
+          print(f"Verified 100% live-crypto coverage across {expected_total} shards ({len(expected_all)} tests).")
+          PY
 
   soak:
     name: Scale Soak (Wave 2)
     if: github.event_name == 'schedule' || inputs.run_soak == true
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     timeout-minutes: 60
-    concurrency:
-      group: crypto-soak-${{ github.ref }}
-      cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
       - name: Run Wave 2 250-member depth-8 scale soak
         id: soak
-        shell: bash
         run: |
           set -euo pipefail
           go test -count=1 -timeout 45m -v ./internal/swarm \
@@ -79,10 +342,11 @@ jobs:
       - name: Annotate soak failures
         if: failure() && steps.soak.outcome == 'failure'
         run: |
+          set -euo pipefail
           awk '/^--- FAIL:|^FAIL[[:space:]]|^panic:|^WARNING: DATA RACE/ && ++n <= 40 { print "::error::" $0 }' "$RUNNER_TEMP/soak-test.log"
       - name: Save failing soak log
         if: failure() && steps.soak.outcome == 'failure'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: soak-test-log
           path: ${{ runner.temp }}/soak-test.log

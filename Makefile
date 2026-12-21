@@ -22,7 +22,7 @@ DIST_TARBALL := $(DIST_DIR)/nectere-$(TARGET_OS)-$(TARGET_ARCH).tar.gz
 DIST_PLATFORMS := darwin-arm64 darwin-amd64 linux-amd64 linux-arm64
 DIST_ARCHIVES := $(foreach platform,$(DIST_PLATFORMS),nectere-$(platform).tar.gz codex-nectere-$(platform).tar.gz cursor-nectere-$(platform).tar.gz claude-nectere-$(platform).tar.gz claude-nectere-$(platform).mcpb opencode-nectere-$(platform).tar.gz agent-plugins-nectere-$(platform).tar.gz)
 
-.PHONY: all build build-tui build-relay test test-race itest-offline itest-live tidy install dist dist-all dist-relay dist-checksums verify-dist-platform dist-darwin-arm64 dist-darwin clean
+.PHONY: all build build-tui build-relay test test-race itest-offline itest-live tidy install dist dist-all dist-hosts dist-host-agents dist-relay dist-checksums verify-dist-platform verify-dist-core verify-dist-hosts dist-darwin-arm64 dist-darwin clean
 
 all: build
 
@@ -220,11 +220,13 @@ dist-darwin-arm64:
 dist-darwin:
 	$(MAKE) dist TARGET_OS=darwin TARGET_ARCH=$(DARWIN_ARCH)
 
-# Each invocation shares staging, so keep these builds sequential even with -j.
+# Each platform shares staging, so keep platforms sequential even with -j
+# while allowing each sub-make to parallelize Go builds and host packaging.
 dist-all:
 	rm -f "$(DIST_DIR)/SHA256SUMS"
 	set -e; for platform in $(DIST_PLATFORMS); do \
-		$(MAKE) dist dist-codex dist-cursor dist-claude dist-claude-mcpb dist-opencode dist-agent-plugins TARGET_OS=$${platform%-*} TARGET_ARCH=$${platform#*-}; \
+		$(MAKE) dist TARGET_OS=$${platform%-*} TARGET_ARCH=$${platform#*-}; \
+		$(MAKE) dist-hosts TARGET_OS=$${platform%-*} TARGET_ARCH=$${platform#*-}; \
 		$(MAKE) verify-dist-platform TARGET_OS=$${platform%-*} TARGET_ARCH=$${platform#*-}; \
 	done
 	$(MAKE) dist-checksums
@@ -241,29 +243,83 @@ dist-checksums:
 verify-dist-platform:
 	python3 .github/scripts/verify-bundles.py "$(DIST_DIR)" "$(TARGET_OS)" "$(TARGET_ARCH)"
 
-dist: generate-fari
+verify-dist-core:
+	python3 .github/scripts/verify-bundles.py --only core "$(DIST_DIR)" "$(TARGET_OS)" "$(TARGET_ARCH)"
+
+verify-dist-hosts:
+	python3 .github/scripts/verify-bundles.py --only hosts "$(DIST_DIR)" "$(TARGET_OS)" "$(TARGET_ARCH)"
+
+# Sequence requested host generators before Go compilation stages so tracked
+# generated directories are never rewritten concurrently with Go VCS stamping
+# (preserving vcs.modified=false under `make -j`).
+DIST_HOST_AGENTS_USED := \
+	$(if $(filter dist-codex dist-hosts,$(MAKECMDGOALS)),codex-agents) \
+	$(if $(filter dist-cursor dist-hosts,$(MAKECMDGOALS)),cursor-agents) \
+	$(if $(filter dist-claude dist-claude-mcpb dist-hosts,$(MAKECMDGOALS)),claude-agents) \
+	$(if $(filter dist-opencode dist-hosts,$(MAKECMDGOALS)),opencode-agents)
+
+dist-host-agents: codex-agents cursor-agents claude-agents opencode-agents
+
+dist-hosts: dist-codex dist-cursor dist-claude dist-claude-mcpb dist-opencode dist-agent-plugins
+
+# Core Antigravity bundle binaries built in parallel under `make -j` with
+# per-command flags identical to the original sequential `dist` target.
+DIST_CORE_BIN_STAGE := $(DIST_DIR)/staging/core-bin-$(TARGET_OS)-$(TARGET_ARCH)
+DIST_CORE_CMDS := \
+	dag-runner \
+	dag-ctl \
+	fides \
+	nectere-guides \
+	nectere-tapers \
+	nectere-fari-gateway \
+	nectere-mcp \
+	nectere-hook \
+	nectere-ext \
+	nectere-proof-verifier \
+	nectere-budget-treasurer \
+	nectere-liveness-detector \
+	nectere-actuator \
+	nectere-mesh-broker \
+	nectere-event-sentinel \
+	nectere-compute \
+	nectere-voice \
+	nectere-obligations \
+	nectere-exec
+DIST_CORE_OVERLAY_CMDS := dag-runner dag-ctl nectere-mcp nectere-ext
+DIST_CORE_STRIPPED_CMDS := \
+	nectere-hook \
+	nectere-ext \
+	nectere-proof-verifier \
+	nectere-budget-treasurer \
+	nectere-liveness-detector \
+	nectere-actuator \
+	nectere-mesh-broker \
+	nectere-event-sentinel \
+	nectere-compute \
+	nectere-voice \
+	nectere-obligations \
+	nectere-exec
+DIST_CORE_TARGETS := $(addprefix $(DIST_CORE_BIN_STAGE)/,$(DIST_CORE_CMDS))
+.PHONY: dist-core-bins dist-core-stage $(DIST_CORE_TARGETS)
+
+dist-core-stage: generate-fari $(DIST_HOST_AGENTS_USED)
+	rm -rf $(DIST_CORE_BIN_STAGE)
+	mkdir -p $(DIST_CORE_BIN_STAGE)
+
+$(DIST_CORE_TARGETS): $(DIST_CORE_BIN_STAGE)/%: dist-core-stage
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build$(if $(filter $*,$(DIST_CORE_OVERLAY_CMDS)), $(FARI_OVERLAY))$(if $(filter $*,$(DIST_CORE_STRIPPED_CMDS)), -ldflags="-s -w") -o $@ ./cmd/$*
+
+dist-core-bins: $(DIST_CORE_TARGETS)
+	chmod +x $(DIST_CORE_BIN_STAGE)/*
+
+dist: dist-core-bins
 	rm -rf $(DIST_STAGE) $(DIST_TARBALL)
 	mkdir -p $(DIST_STAGE)/sidecars/dag_runner $(DIST_STAGE)/bin $(DIST_STAGE)/agents
-	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build $(FARI_OVERLAY) -o $(DIST_STAGE)/sidecars/dag_runner/dag-runner ./cmd/dag-runner
-	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build $(FARI_OVERLAY) -o $(DIST_STAGE)/bin/dag-ctl ./cmd/dag-ctl
-	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -o $(DIST_STAGE)/bin/fides ./cmd/fides
-	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -o $(DIST_STAGE)/bin/nectere-guides ./cmd/nectere-guides
-	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -o $(DIST_STAGE)/bin/nectere-tapers ./cmd/nectere-tapers
-	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -o $(DIST_STAGE)/bin/nectere-fari-gateway ./cmd/nectere-fari-gateway
-	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build $(FARI_OVERLAY) -o $(DIST_STAGE)/bin/nectere-mcp ./cmd/nectere-mcp
-	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-hook ./cmd/nectere-hook
-	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build $(FARI_OVERLAY) -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-ext ./cmd/nectere-ext
-	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-proof-verifier ./cmd/nectere-proof-verifier
-	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-budget-treasurer ./cmd/nectere-budget-treasurer
-	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-liveness-detector ./cmd/nectere-liveness-detector
-	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-actuator ./cmd/nectere-actuator
-	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-mesh-broker ./cmd/nectere-mesh-broker
-	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-event-sentinel ./cmd/nectere-event-sentinel
-	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-compute ./cmd/nectere-compute
-	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-voice ./cmd/nectere-voice
-	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-obligations ./cmd/nectere-obligations
-	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-exec ./cmd/nectere-exec
-	chmod +x $(DIST_STAGE)/sidecars/dag_runner/dag-runner $(DIST_STAGE)/bin/dag-ctl $(DIST_STAGE)/bin/fides $(DIST_STAGE)/bin/nectere-guides $(DIST_STAGE)/bin/nectere-tapers $(DIST_STAGE)/bin/nectere-fari-gateway $(DIST_STAGE)/bin/nectere-mcp $(DIST_STAGE)/bin/nectere-hook $(DIST_STAGE)/bin/nectere-ext $(DIST_STAGE)/bin/nectere-proof-verifier $(DIST_STAGE)/bin/nectere-budget-treasurer $(DIST_STAGE)/bin/nectere-liveness-detector $(DIST_STAGE)/bin/nectere-actuator $(DIST_STAGE)/bin/nectere-mesh-broker $(DIST_STAGE)/bin/nectere-event-sentinel $(DIST_STAGE)/bin/nectere-exec $(DIST_STAGE)/bin/nectere-compute $(DIST_STAGE)/bin/nectere-obligations $(DIST_STAGE)/bin/nectere-voice
+	cp "$(DIST_CORE_BIN_STAGE)/dag-runner" "$(DIST_STAGE)/sidecars/dag_runner/dag-runner"
+	set -e; for cmd in $(filter-out dag-runner,$(DIST_CORE_CMDS)); do \
+		cp "$(DIST_CORE_BIN_STAGE)/$$cmd" "$(DIST_STAGE)/bin/$$cmd"; \
+	done
+	chmod +x $(DIST_STAGE)/sidecars/dag_runner/dag-runner $(DIST_STAGE)/bin/*
 	cp plugin.json README.md mcp_config.json hooks.json .runtime_version $(DIST_STAGE)/
 	printf '%s\n' \
 		'import json, sys' \
@@ -346,7 +402,7 @@ DIST_COMMON_TARGETS := $(addprefix $(DIST_COMMON_BIN_STAGE)/,$(DIST_COMMON_CMDS)
 dist-common-bins: $(DIST_COMMON_TARGETS)
 	chmod +x $(DIST_COMMON_BIN_STAGE)/*
 
-dist-common-stage: generate-fari
+dist-common-stage: generate-fari $(DIST_HOST_AGENTS_USED)
 	rm -rf $(DIST_COMMON_BIN_STAGE)
 	mkdir -p $(DIST_COMMON_BIN_STAGE)
 

@@ -8,44 +8,188 @@ on:
     branches: [main]
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GOWORK: "off"
 
 jobs:
-  test:
+  bundle-sync:
+    name: Check generated plugin bundles & test sharder
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
-      - name: Run tests with race detector
+      # Generating stale files during packaging would stamp later Go binaries as modified.
+      - name: Check generated plugins before packaging
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -count=1 -run '^TestCheckedIn.*BundleInSync$' ./cmd/{codex,cursor,claude,opencode}-gen
+      - name: Verify deterministic Go test sharder unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B -m unittest discover -s .github/scripts -p 'test_*.py' -v
+
+  test-swarm:
+    name: Test internal/swarm (shard ${{ matrix.shard }}/6)
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    env:
+      SHARD_INDEX: ${{ matrix.shard }}
+      SHARD_TOTAL: "6"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+      - name: Run internal/swarm tests with race detector
         id: race
         shell: bash
-        run: go test -count=1 -race -short -timeout 45m ./... 2>&1 | tee "$RUNNER_TEMP/go-test.log"
+        run: |
+          set -euo pipefail
+          run_pattern_file="$RUNNER_TEMP/shard-pattern.txt"
+          python3 -B .github/scripts/shard_go_tests.py tests \
+            --pkg ./internal/swarm \
+            --race \
+            --shard "$SHARD_INDEX" \
+            --total "$SHARD_TOTAL" > "$run_pattern_file"
+          run_pattern="$(<"$run_pattern_file")"
+          if [ -z "$run_pattern" ]; then
+            echo "::error::Swarm shard $SHARD_INDEX/$SHARD_TOTAL resolved to an empty -run pattern" >&2
+            exit 1
+          fi
+          go test -count=1 -race -short -timeout 30m -run "$run_pattern" ./internal/swarm 2>&1 | tee "$RUNNER_TEMP/go-test.log"
       - name: Annotate test failures
         if: failure() && steps.race.outcome == 'failure'
+        shell: bash
         run: |
+          set -euo pipefail
           awk '/^--- FAIL:|^FAIL[[:space:]]|^panic:|^WARNING: DATA RACE/ && ++n <= 40 { print "::error::" $0 }' "$RUNNER_TEMP/go-test.log"
       - name: Save failing test log
         if: failure() && steps.race.outcome == 'failure'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: go-test-log
+          name: go-test-log-swarm-${{ matrix.shard }}
           path: ${{ runner.temp }}/go-test.log
           overwrite: true
+
+  test-packages:
+    name: Test remaining packages (shard ${{ matrix.shard }}/4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    env:
+      SHARD_INDEX: ${{ matrix.shard }}
+      SHARD_TOTAL: "4"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+      - name: Run remaining package tests with race detector
+        id: race
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkg_list="$RUNNER_TEMP/shard-packages.txt"
+          python3 -B .github/scripts/shard_go_tests.py packages \
+            --exclude ./internal/swarm \
+            --race \
+            --shard "$SHARD_INDEX" \
+            --total "$SHARD_TOTAL" > "$pkg_list"
+          mapfile -t pkgs < "$pkg_list"
+          if [ "${#pkgs[@]}" -eq 0 ]; then
+            echo "::error::Package shard $SHARD_INDEX/$SHARD_TOTAL resolved to zero packages" >&2
+            exit 1
+          fi
+          echo "Running shard $((SHARD_INDEX + 1))/$SHARD_TOTAL across ${#pkgs[@]} packages"
+          go test -count=1 -race -short -timeout 30m "${pkgs[@]}" 2>&1 | tee "$RUNNER_TEMP/go-test.log"
+      - name: Annotate test failures
+        if: failure() && steps.race.outcome == 'failure'
+        shell: bash
+        run: |
+          set -euo pipefail
+          awk '/^--- FAIL:|^FAIL[[:space:]]|^panic:|^WARNING: DATA RACE/ && ++n <= 40 { print "::error::" $0 }' "$RUNNER_TEMP/go-test.log"
+      - name: Save failing test log
+        if: failure() && steps.race.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: go-test-log-packages-${{ matrix.shard }}
+          path: ${{ runner.temp }}/go-test.log
+          overwrite: true
+
+  test:
+    needs: [bundle-sync, test-swarm, test-packages]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    env:
+      BUNDLE_SYNC_RESULT: ${{ needs.bundle-sync.result }}
+      TEST_SWARM_RESULT: ${{ needs.test-swarm.result }}
+      TEST_PACKAGES_RESULT: ${{ needs.test-packages.result }}
+    steps:
+      - name: Verify all test shards and bundle sync checks passed
+        shell: bash
+        run: |
+          set -euo pipefail
+          failed=0
+          for check in \
+            "bundle-sync:${BUNDLE_SYNC_RESULT}" \
+            "test-swarm:${TEST_SWARM_RESULT}" \
+            "test-packages:${TEST_PACKAGES_RESULT}"; do
+            name="${check%%:*}"
+            result="${check#*:}"
+            echo "${name}: ${result}"
+            if [ "$result" != "success" ]; then
+              echo "::error::Required upstream job '${name}' did not succeed (result=${result})"
+              failed=1
+            fi
+          done
+          exit "$failed"
 
   live-crypto:
     name: Live Cryptography (Non-Short)
     uses: ./.github/workflows/crypto.yml
+    permissions:
+      contents: read
     with:
       run_soak: ${{ startsWith(github.ref, 'refs/tags/v') }}
 
-  build:
-    name: Build ${{ matrix.os }}-${{ matrix.arch }}
+  build-core:
+    name: Build core ${{ matrix.os }}-${{ matrix.arch }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -55,20 +199,94 @@ jobs:
       TARGET_OS: ${{ matrix.os }}
       TARGET_ARCH: ${{ matrix.arch }}
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
-      # Generating stale files during packaging would stamp later Go binaries as modified.
-      - name: Check generated plugins before packaging
-        run: go test -count=1 -run '^TestCheckedIn.*BundleInSync$' ./cmd/{codex,cursor,claude,opencode}-gen
-      - name: Build and verify plugin bundles
+      - name: Build and verify core plugin bundle
+        shell: bash
         run: |
-          make dist dist-codex dist-cursor dist-claude dist-claude-mcpb dist-opencode dist-agent-plugins
-          make verify-dist-platform
+          set -euo pipefail
+          make -j"$(nproc)" dist
+          make verify-dist-core
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-core-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/nectere-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  build-hosts:
+    name: Build hosts ${{ matrix.os }}-${{ matrix.arch }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [darwin, linux]
+        arch: [amd64, arm64]
+    env:
+      TARGET_OS: ${{ matrix.os }}
+      TARGET_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+      - name: Build and verify host plugin bundles
+        shell: bash
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)" dist-hosts
+          git diff --exit-code -- codex cursor claude opencode .claude-plugin
+          make verify-dist-hosts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-hosts-${{ matrix.os }}-${{ matrix.arch }}
+          path: |
+            dist/codex-nectere-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
+            dist/cursor-nectere-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
+            dist/claude-nectere-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
+            dist/claude-nectere-${{ matrix.os }}-${{ matrix.arch }}.mcpb
+            dist/opencode-nectere-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
+            dist/agent-plugins-nectere-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  smoke-linux-amd64:
+    name: Smoke-test packaged linux-amd64 bundles
+    needs: [build-core, build-hosts]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-core-linux-amd64
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-hosts-linux-amd64
+          path: dist
       - name: Smoke-test the packaged Linux binaries
-        if: matrix.os == 'linux' && matrix.arch == 'amd64'
+        shell: bash
         run: |
+          set -euo pipefail
           tar -xzf dist/nectere-linux-amd64.tar.gz -C "$RUNNER_TEMP"
           tar -xzf dist/codex-nectere-linux-amd64.tar.gz -C "$RUNNER_TEMP"
           tar -xzf dist/claude-nectere-linux-amd64.tar.gz -C "$RUNNER_TEMP"
@@ -88,36 +306,29 @@ jobs:
           "$RUNNER_TEMP/opencode-nectere/bin/dag-runner" --version
           "$RUNNER_TEMP/opencode-nectere/bin/dag-ctl" --version
           NECTERE_SMOKE_PLUGIN_ROOT="$RUNNER_TEMP/nectere" go test -count=1 -timeout 5m ./internal/mcp -run '^TestPackaged(Fari5Conversation|Witness(Review|PendingReviewResumesAfterRestart)|BrokeredVerifyWorkerLaunchAndRestart)$'
-      - uses: actions/upload-artifact@v7
-        with:
-          name: release-${{ matrix.os }}-${{ matrix.arch }}
-          path: |
-            dist/nectere-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
-            dist/codex-nectere-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
-            dist/cursor-nectere-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
-            dist/claude-nectere-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
-            dist/claude-nectere-${{ matrix.os }}-${{ matrix.arch }}.mcpb
-            dist/opencode-nectere-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
-            dist/agent-plugins-nectere-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
-          if-no-files-found: error
-          compression-level: 0
-          overwrite: true
 
   checksums:
     name: Verify release set
-    needs: build
+    needs: [build-core, build-hosts]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: release-*-*
           path: dist
           merge-multiple: true
       - name: Generate checksums for all archives
-        run: make dist-checksums
-      - uses: actions/upload-artifact@v7
+        shell: bash
+        run: |
+          set -euo pipefail
+          make dist-checksums
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-checksums
           path: dist/SHA256SUMS
@@ -127,24 +338,48 @@ jobs:
   release-dependencies:
     if: startsWith(github.ref, 'refs/tags/v')
     uses: ./.github/workflows/dependencies.yml
+    permissions:
+      contents: read
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, live-crypto, release-dependencies, checksums]
-    concurrency: publish-${{ github.ref }}
+    needs: [test, live-crypto, release-dependencies, checksums, smoke-linux-amd64]
+    concurrency:
+      group: publish-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: release-*
           path: dist
           merge-multiple: true
       - name: Verify release downloads
         working-directory: dist
-        run: sha256sum --check --strict SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum --check --strict SHA256SUMS
+          shopt -s nullglob
+          published=(*.tar.gz *.mcpb)
+          shopt -u nullglob
+          if [ "${#published[@]}" -eq 0 ]; then
+            echo "::error::No .tar.gz or .mcpb archives found in dist/" >&2
+            exit 1
+          fi
+          manifest_list="$RUNNER_TEMP/manifest-archives.txt"
+          publish_list="$RUNNER_TEMP/publish-archives.txt"
+          all_list="$RUNNER_TEMP/dist-entries.txt"
+          expected_all_list="$RUNNER_TEMP/expected-dist-entries.txt"
+          sed -E 's/^[0-9a-fA-F]{64} [ *]//' SHA256SUMS | LC_ALL=C sort > "$manifest_list"
+          printf '%s\n' "${published[@]}" | LC_ALL=C sort -u > "$publish_list"
+          diff -u "$manifest_list" "$publish_list"
+          find . -mindepth 1 -printf '%P\n' | LC_ALL=C sort > "$all_list"
+          printf '%s\n' "${published[@]}" "SHA256SUMS" | LC_ALL=C sort -u > "$expected_all_list"
+          diff -u "$expected_all_list" "$all_list"
       - name: Publish verified archives
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:

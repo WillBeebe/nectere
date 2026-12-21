@@ -1,27 +1,93 @@
 name: Portable runtime
+
 on:
   pull_request:
     paths:
-      - 'runtime/**'
-      - '.github/workflows/runtime.yml'
-      - 'Makefile'
+      - "runtime/**"
+      - ".github/workflows/runtime.yml"
+      - "Makefile"
   push:
     branches: [main]
     paths:
-      - 'runtime/**'
-      - '.github/workflows/runtime.yml'
-      - 'Makefile'
-permissions:
-  contents: read
+      - "runtime/**"
+      - ".github/workflows/runtime.yml"
+      - "Makefile"
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GOWORK: "off"
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  test:
+  vet-and-unit:
+    name: Runtime vet and unit tests
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: runtime/go.mod
           cache: false
-      - run: make test-runtime
-      - run: GOWORK=off go -C runtime test -mod=readonly -count=1 -race ./...
+      - name: Run runtime vet and unit tests
+        run: make test-runtime
+
+  race:
+    name: Runtime race tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: runtime/go.mod
+          cache: false
+      - name: Run runtime tests with race detector
+        run: go -C runtime test -mod=readonly -count=1 -race ./...
+
+  test:
+    name: test
+    if: always()
+    needs: [vet-and-unit, race]
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 5
+    steps:
+      - name: Require all runtime checks to succeed
+        env:
+          VET_AND_UNIT_RESULT: ${{ needs.vet-and-unit.result }}
+          RACE_RESULT: ${{ needs.race.result }}
+        run: |
+          set -euo pipefail
+          failed=0
+          for pair in \
+            "vet-and-unit:${VET_AND_UNIT_RESULT}" \
+            "race:${RACE_RESULT}"; do
+            name="${pair%%:*}"
+            result="${pair#*:}"
+            echo "${name}: ${result}"
+            if [ "$result" != "success" ]; then
+              echo "::error::Required upstream job '${name}' did not succeed (result=${result})"
+              failed=1
+            fi
+          done
+          if [ "$failed" -ne 0 ]; then
+            exit 1
+          fi
+          echo "All runtime checks passed."

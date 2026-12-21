@@ -1,24 +1,117 @@
 name: Public website
+
 on:
   push:
     branches: [main]
-    paths: ['site/**', 'assets/**', 'README.md', 'scripts/check_public_site.py', '.github/workflows/site.yml']
+    paths: ["site/**", "assets/**", "README.md", "scripts/check_public_site.py", ".github/workflows/site.yml"]
   pull_request:
-    paths: ['site/**', 'assets/**', 'README.md', 'scripts/check_public_site.py', '.github/workflows/site.yml']
-permissions:
-  contents: read
+    paths: ["site/**", "assets/**", "README.md", "scripts/check_public_site.py", ".github/workflows/site.yml"]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  check:
+  build-and-audit:
+    name: Site build and audit
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - name: Verify static export, links and README plates
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - name: Build static export and audit links and README plates
         run: |
+          set -euo pipefail
           python3 site/build.py
           node --check site/dist/ecosystem.js
           node --check site/dist/nectere.js
           python3 scripts/check_public_site.py site/dist
-          python3 -B -m unittest discover -s site
-          python3 site/fides/build.py --check
-          node --test site/test_execution.cjs site/test_sound.cjs
+
+  python-unittest:
+    name: Site Python unit tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Run Python site unit tests
+        run: python3 -B -m unittest discover -s site
+
+  fides-site:
+    name: Fides site check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Verify Fides site build checks
+        run: python3 site/fides/build.py --check
+
+  node-tests:
+    name: Site Node tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - name: Run Node site tests
+        run: node --test site/test_execution.cjs site/test_sound.cjs
+
+  check:
+    name: check
+    if: always()
+    needs: [build-and-audit, python-unittest, fides-site, node-tests]
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 5
+    steps:
+      - name: Require all site checks to succeed
+        env:
+          BUILD_AND_AUDIT_RESULT: ${{ needs.build-and-audit.result }}
+          PYTHON_UNITTEST_RESULT: ${{ needs.python-unittest.result }}
+          FIDES_SITE_RESULT: ${{ needs.fides-site.result }}
+          NODE_TESTS_RESULT: ${{ needs.node-tests.result }}
+        run: |
+          set -euo pipefail
+          failed=0
+          for pair in \
+            "build-and-audit:${BUILD_AND_AUDIT_RESULT}" \
+            "python-unittest:${PYTHON_UNITTEST_RESULT}" \
+            "fides-site:${FIDES_SITE_RESULT}" \
+            "node-tests:${NODE_TESTS_RESULT}"; do
+            name="${pair%%:*}"
+            result="${pair#*:}"
+            echo "${name}: ${result}"
+            if [ "$result" != "success" ]; then
+              echo "::error::Required upstream job '${name}' did not succeed (result=${result})"
+              failed=1
+            fi
+          done
+          if [ "$failed" -ne 0 ]; then
+            exit 1
+          fi
+          echo "All site checks passed."
