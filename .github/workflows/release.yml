@@ -187,7 +187,7 @@ jobs:
     permissions:
       contents: read
     with:
-      run_soak: ${{ startsWith(github.ref, 'refs/tags/v') }}
+      run_soak: ${{ startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' }}
 
   build-core:
     name: Build core ${{ matrix.os }}-${{ matrix.arch }}
@@ -341,13 +341,13 @@ jobs:
           overwrite: true
 
   release-dependencies:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/dependencies.yml
     permissions:
       contents: read
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: [test, live-crypto, release-dependencies, checksums, smoke-linux-amd64]
     concurrency:
       group: publish-${{ github.ref }}
@@ -385,7 +385,22 @@ jobs:
           find . -mindepth 1 -printf '%P\n' | LC_ALL=C sort > "$all_list"
           printf '%s\n' "${published[@]}" "SHA256SUMS" | LC_ALL=C sort -u > "$expected_all_list"
           diff -u "$expected_all_list" "$all_list"
-      - name: Publish verified archives
+      # A Linux cross-build lacks the final Developer ID signatures. Hand
+      # off its verified manifest so the signed set can be checked separately.
+      - name: Record inputs for macOS signing
+        if: "!startsWith(github.ref, 'refs/tags/v1.')"
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo '## Release inputs verified'
+            echo 'Download the release-* artifacts from this run. The Darwin archives require signing and notarization before publication.'
+            echo "Source commit \`$GITHUB_SHA\`"
+            echo "Input SHA256SUMS digest \`$(sha256sum dist/SHA256SUMS | cut -d' ' -f1)\`"
+            echo 'See docs/nectere-2.md for final verification.'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish verified v1 archives
+        if: startsWith(github.ref, 'refs/tags/v1.')
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           fail_on_unmatched_files: true

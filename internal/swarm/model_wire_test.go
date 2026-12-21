@@ -163,6 +163,12 @@ func historicalWireFixture(t *testing.T) []byte {
 	describe = func(typ reflect.Type) string {
 		if typ.Name() != "" {
 			pkg := typ.PkgPath()
+			// The v2 module suffix changes Go identity, not the stored record.
+			// Keep the original schema hash and every external package path.
+			const original = "github.com/WillBeebe/nectere"
+			if relative, ok := strings.CutPrefix(pkg, original+"/v2/"); ok {
+				pkg = original + "/" + relative
+			}
 			for _, moved := range []string{"/internal/swarm/model", "/internal/swarm/state", "/internal/lsclient/model", "/internal/worktree/model"} {
 				if strings.HasSuffix(pkg, moved) {
 					pkg = strings.TrimSuffix(pkg, moved) + strings.TrimSuffix(strings.TrimSuffix(moved, "/model"), "/state")

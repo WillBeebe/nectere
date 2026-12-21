@@ -35,3 +35,24 @@ NECTERE_V2_CANDIDATES=/absolute/empty/output go test -count=1 -race \
 ```
 
 For release, pin the newly signed snapshot, regenerate host profiles and recheck the stable version against the signatures. A successful rehearsal cannot authorize the release.
+
+## Release maintainers
+
+Upload each signed helper's digest-named object to the companion release matching the package version. Verify the same bytes at the registry and release mirror. Keep the previous versions available.
+
+The v2 tag workflow builds and tests the release inputs. It leaves the public release unpublished while the Darwin bundles go through Apple signing. From the successful tag run, download the `release-*` artifacts into one empty directory. Match the digest of `SHA256SUMS` against the job summary, then verify all 28 archives. Keep this input directory read-only.
+
+Sign and notarize all fourteen Darwin archives on a signing Mac. Preserve the two registry-signed helpers byte for byte. Check the expected team ID, accepted job receipts and native execution on both architectures. Combine the signed outputs with the original fourteen Linux archives in a separate directory and regenerate `SHA256SUMS`. Verify the complete set at the tagged source revision with `GITHUB_SHA` set to that commit.
+
+```sh
+set -eu
+export GITHUB_SHA="$(git rev-parse HEAD)"
+for os in darwin linux; do
+  for arch in amd64 arm64; do
+    make verify-dist-platform DIST_DIR="$CANDIDATE" TARGET_OS="$os" TARGET_ARCH="$arch"
+  done
+done
+(cd "$CANDIDATE" && shasum -a 256 -c SHA256SUMS)
+```
+
+Publish only the final set and its regenerated checksums. Keep a release candidate marked as a prerelease. Fetch and verify the public downloads before changing installer pins.
