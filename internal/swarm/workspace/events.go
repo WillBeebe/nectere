@@ -385,19 +385,37 @@ func (m *Coordinator) WorkspaceMessage(req WorkspaceMessageRequest) (*WorkspaceE
 	threadID := strings.TrimSpace(req.ThreadID)
 	_, wsKey, stored, err := m.prepareAndAppendWorkspaceEvent(req.WSKey, req.WorkspaceURIs, req.CallerConvID, req.SwarmID, req.FromLabel, req.Paths, func(r *workspaceRoom, fromSession, fromLabel string, cleanPaths []string, now time.Time) WorkspaceEvent {
 		effTTL, effSilent := m.wsBus.resolveThreadTTLLocked(r, threadID, req.TTLHops, req.Silent)
-		return WorkspaceEvent{
+		ev := WorkspaceEvent{
 			Timestamp: now, RepoFingerprint: r.repoFingerprint, Kind: evKind, Intent: intent, Wake: wake,
 			FromSession: fromSession, FromHost: "local", FromLabel: fromLabel, ToSession: to, ToMember: normalizeMemberName(req.ToMember),
 			ThreadID: threadID, TTLHops: effTTL, Silent: effSilent, Paths: cleanPaths, Body: text,
 			Branch: cmp.Or(strings.TrimSpace(req.Branch), r.branch), CommitSHA: cmp.Or(strings.TrimSpace(req.CommitSHA), r.headSHA),
 			ArtifactRef: req.ArtifactRef,
 		}
+		if intent == "lease_request" {
+			target := strings.TrimSpace(req.To)
+			if target == "all" {
+				target = ""
+			}
+			m.wsBus.registerSoftLeaseWatcherLocked(r, softLeaseWatcher{
+				WSKey:          r.wsKey,
+				WatcherSession: fromSession,
+				WatcherConvID:  cmp.Or(strings.TrimSpace(req.CallerConvID), strings.TrimSpace(req.RootConvID)),
+				TargetSession:  target,
+				Paths:          cleanPaths,
+				CreatedAt:      now,
+			}, now)
+		}
+		return ev
 	})
 	if err != nil {
 		return nil, err
 	}
 	m.deliverWorkspaceEventLocalDedup(wsKey, stored, req.CallerConvID, req.RootConvID, make(map[string]struct{}), make(map[string]struct{}))
 	m.deliverWorkspaceEventRemote(stored)
+	if intent == "lease_yielded" {
+		m.fireSoftLeaseWatchers([]string{wsKey}, stored.FromSession, stored.Paths, truncateText(stored.Body, 180))
+	}
 	out := cloneWorkspaceEvent(stored)
 	return &out, nil
 }
@@ -408,8 +426,16 @@ func (m *Coordinator) deliverWorkspaceEventLocalDedup(wsKey string, ev Workspace
 		return
 	}
 	now, isLocalSender := m.wsBus.now(), ev.FromHost == "" || ev.FromHost == "local"
-	var targetSwarms []string
-	var targetSolos []WorkspaceSoloSession
+	type swarmDeliverTarget struct {
+		sid string
+		ev  WorkspaceEvent
+	}
+	var targetSwarms []swarmDeliverTarget
+	type soloDeliverTarget struct {
+		solo  WorkspaceSoloSession
+		paths []string
+	}
+	var targetSolos []soloDeliverTarget
 
 	m.wsBus.mu.Lock()
 	var fromRoot string
@@ -425,6 +451,16 @@ func (m *Coordinator) deliverWorkspaceEventLocalDedup(wsKey string, ev Workspace
 			if rm == nil {
 				continue
 			}
+			mp := m.wsBus.roomPathMappingLocked(rm, r)
+			rmPaths := ev.Paths
+			if len(ev.Paths) > 0 && (mp.addPrefix != "" || mp.filterPrefix != "") {
+				rmPaths = translateRoomPaths(ev.Paths, mp.addPrefix, mp.filterPrefix)
+				if len(rmPaths) == 0 && to == "all" {
+					continue
+				}
+			}
+			rmEv := cloneWorkspaceEvent(ev)
+			rmEv.Paths = rmPaths
 			for sid := range rm.localSwarms {
 				if sid == ev.FromSession || (to != "all" && to != sid) {
 					continue
@@ -437,7 +473,7 @@ func (m *Coordinator) deliverWorkspaceEventLocalDedup(wsKey string, ev Workspace
 				}
 				if _, dup := seenSwarm[sid]; !dup {
 					seenSwarm[sid] = struct{}{}
-					targetSwarms = append(targetSwarms, sid)
+					targetSwarms = append(targetSwarms, swarmDeliverTarget{sid: sid, ev: rmEv})
 				}
 			}
 			for _, s := range rm.solos {
@@ -447,27 +483,24 @@ func (m *Coordinator) deliverWorkspaceEventLocalDedup(wsKey string, ev Workspace
 				}
 				if _, dup := seenSolo[s.ConvID]; !dup {
 					seenSolo[s.ConvID] = struct{}{}
-					targetSolos = append(targetSolos, cloneSoloSession(s))
+					targetSolos = append(targetSolos, soloDeliverTarget{solo: cloneSoloSession(s), paths: rmPaths})
 				}
 			}
 		}
 	}
 	m.wsBus.mu.Unlock()
 
-	slices.Sort(targetSwarms)
+	slices.SortFunc(targetSwarms, func(a, b swarmDeliverTarget) int { return cmp.Compare(a.sid, b.sid) })
 	if isLocalSender && to != "all" && !strings.HasPrefix(to, "conv:") && len(targetSwarms) == 0 && to != ev.FromSession {
 		if _, dup := seenSwarm[to]; !dup {
 			if ls, err := m.readSwarm(to); err == nil && ls != nil && ls.Active {
 				seenSwarm[to] = struct{}{}
-				targetSwarms = append(targetSwarms, to)
+				targetSwarms = append(targetSwarms, swarmDeliverTarget{sid: to, ev: ev})
 			}
 		}
 	}
 
-	hostTag, intentLabel, pathNote := cmp.Or(ev.FromHost, "local"), cmp.Or(ev.Intent, "fyi"), ""
-	if len(ev.Paths) > 0 {
-		pathNote = " [paths: " + strings.Join(ev.Paths, ", ") + "]"
-	}
+	hostTag, intentLabel := cmp.Or(ev.FromHost, "local"), cmp.Or(ev.Intent, "fyi")
 	wakeSenderKey := cmp.Or(func() string {
 		if !isLocalSender {
 			return "host:" + ev.FromHost
@@ -476,18 +509,23 @@ func (m *Coordinator) deliverWorkspaceEventLocalDedup(wsKey string, ev Workspace
 	}(), ev.FromSession)
 	wakeReason, promptBody := fmt.Sprintf("workspace peer %s (%s)", ev.FromSession, intentLabel), truncateText(ev.Body, 240)
 
-	for _, sid := range targetSwarms {
+	for _, target := range targetSwarms {
 		if m.delivery != nil {
-			m.delivery.DeliverSwarm(sid, ev, wsKey, now)
+			m.delivery.DeliverSwarm(target.sid, target.ev, wsKey, now)
 		}
 	}
 
 	explicitWake := ev.Wake != nil && *ev.Wake
 	if !ev.Silent && (ev.Intent == "request_reply" || ev.Intent == "lease_request" || explicitWake) && m.delivery != nil && m.delivery.WakeEnabled() && len(targetSolos) > 0 {
 		capCount, window := m.wakeLimits()
-		for _, solo := range targetSolos {
+		for _, target := range targetSolos {
+			solo := target.solo
 			if activeconv.IsSyntheticConvID(solo.ConvID) {
 				continue
+			}
+			pathNote := ""
+			if len(target.paths) > 0 {
+				pathNote = " [paths: " + strings.Join(target.paths, ", ") + "]"
 			}
 			m.wsBus.mu.Lock()
 			rm := m.wsBus.rooms[solo.WSKey]

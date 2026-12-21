@@ -56,8 +56,8 @@ func (v Intent) Validate() error {
 			return fmt.Errorf("length %d outside [1,96]", len(v.openTask_key))
 		}
 		for f4v1 := 0; f4v1 < len(v.openTask_key); f4v1++ {
-			if v.openTask_key[f4v1] > 0x7f {
-				return errors.New("invalid ASCII string: non-ASCII byte")
+			if v.openTask_key[f4v1] < 32 || v.openTask_key[f4v1] > 126 {
+				return errors.New("invalid ASCII string: expected printable ASCII")
 			}
 		}
 		return nil
@@ -72,8 +72,8 @@ func NewIntentOpenTask(key string) (Intent, error) {
 		return Intent{}, fmt.Errorf("length %d outside [1,96]", len(key))
 	}
 	for f4v2 := 0; f4v2 < len(key); f4v2++ {
-		if key[f4v2] > 0x7f {
-			return Intent{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if key[f4v2] < 32 || key[f4v2] > 126 {
+			return Intent{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return Intent{
@@ -105,8 +105,8 @@ func NewLink(key string, label string, done bool, active bool) (Link, error) {
 		return Link{}, fmt.Errorf("length %d outside [1,96]", len(key))
 	}
 	for f4v3 := 0; f4v3 < len(key); f4v3++ {
-		if key[f4v3] > 0x7f {
-			return Link{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if key[f4v3] < 32 || key[f4v3] > 126 {
+			return Link{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(label)) < 1 || uint64(len(label)) > 256 {
@@ -129,8 +129,8 @@ func (r Link) Validate() error {
 		return fmt.Errorf("length %d outside [1,96]", len(r.key))
 	}
 	for f4v4 := 0; f4v4 < len(r.key); f4v4++ {
-		if r.key[f4v4] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.key[f4v4] < 32 || r.key[f4v4] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.label)) < 1 || uint64(len(r.label)) > 256 {

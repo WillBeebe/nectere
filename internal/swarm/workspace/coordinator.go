@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -70,6 +71,12 @@ type Worktrees interface {
 	CleanupSwarmDir(string) error
 }
 
+// MemoriaBriefProvider supplies an optional read-only advisory Memoria summary
+// for WorkspaceBrief without coupling workspace to memrouting.
+type MemoriaBriefProvider interface {
+	MemoriaBriefSummary() *BriefMemoriaSummary
+}
+
 // Coordinator owns workspace sessions, events, cache/persistence lifecycle, and
 // the shared path index. Aggregate reads and commands are separate narrow ports.
 type Coordinator struct {
@@ -82,6 +89,52 @@ type Coordinator struct {
 	notifications Notifications
 	mesh          MeshSource
 	trees         Worktrees
+	memoriaBrief  atomic.Pointer[MemoriaBriefProvider]
+	closeHooksMu  sync.Mutex
+	closeHooks    []func()
+}
+
+func (c *Coordinator) SetMemoriaBriefProvider(p MemoriaBriefProvider) {
+	if c == nil {
+		return
+	}
+	if p == nil {
+		c.memoriaBrief.Store(nil)
+		return
+	}
+	c.memoriaBrief.Store(&p)
+}
+
+func (c *Coordinator) GetMemoriaBriefProvider() MemoriaBriefProvider {
+	if c == nil {
+		return nil
+	}
+	if p := c.memoriaBrief.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
+func (c *Coordinator) OnClose(fn func()) {
+	if c == nil || fn == nil {
+		return
+	}
+	c.closeHooksMu.Lock()
+	c.closeHooks = append(c.closeHooks, fn)
+	c.closeHooksMu.Unlock()
+}
+
+func (c *Coordinator) getMemoriaBriefSummary() *BriefMemoriaSummary {
+	if c == nil {
+		return nil
+	}
+	if p := c.memoriaBrief.Load(); p != nil && *p != nil {
+		return (*p).MemoriaBriefSummary()
+	}
+	if mp, ok := c.views.(MemoriaBriefProvider); ok {
+		return mp.MemoriaBriefSummary()
+	}
+	return nil
 }
 
 func NewCoordinator(dir string, now func() time.Time, paths *PathIndex, trees Worktrees, views SwarmViews, activity ActivityRecorder, delivery Delivery, notifications Notifications, mesh MeshSource) *Coordinator {
@@ -92,6 +145,13 @@ func NewCoordinator(dir string, now func() time.Time, paths *PathIndex, trees Wo
 }
 func (c *Coordinator) Close() {
 	if c != nil {
+		c.closeHooksMu.Lock()
+		hooks := c.closeHooks
+		c.closeHooks = nil
+		c.closeHooksMu.Unlock()
+		for _, fn := range hooks {
+			fn()
+		}
 		c.wsBus.close()
 	}
 }

@@ -58,8 +58,8 @@ func (v Intent) Validate() error {
 			return fmt.Errorf("length %d outside [1,96]", len(v.selectItem_itemKey))
 		}
 		for f4v1 := 0; f4v1 < len(v.selectItem_itemKey); f4v1++ {
-			if v.selectItem_itemKey[f4v1] > 0x7f {
-				return errors.New("invalid ASCII string: non-ASCII byte")
+			if v.selectItem_itemKey[f4v1] < 32 || v.selectItem_itemKey[f4v1] > 126 {
+				return errors.New("invalid ASCII string: expected printable ASCII")
 			}
 		}
 		return nil
@@ -85,8 +85,8 @@ func NewIntentSelectItem(itemKey string) (Intent, error) {
 		return Intent{}, fmt.Errorf("length %d outside [1,96]", len(itemKey))
 	}
 	for f4v2 := 0; f4v2 < len(itemKey); f4v2++ {
-		if itemKey[f4v2] > 0x7f {
-			return Intent{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if itemKey[f4v2] < 32 || itemKey[f4v2] > 126 {
+			return Intent{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return Intent{
@@ -132,8 +132,8 @@ func NewArtifactItem(key string, label string, title string, selected bool) (Art
 		return ArtifactItem{}, fmt.Errorf("length %d outside [1,96]", len(key))
 	}
 	for f4v3 := 0; f4v3 < len(key); f4v3++ {
-		if key[f4v3] > 0x7f {
-			return ArtifactItem{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if key[f4v3] < 32 || key[f4v3] > 126 {
+			return ArtifactItem{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(label)) < 1 || uint64(len(label)) > 96 {
@@ -162,8 +162,8 @@ func (r ArtifactItem) Validate() error {
 		return fmt.Errorf("length %d outside [1,96]", len(r.key))
 	}
 	for f4v4 := 0; f4v4 < len(r.key); f4v4++ {
-		if r.key[f4v4] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.key[f4v4] < 32 || r.key[f4v4] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.label)) < 1 || uint64(len(r.label)) > 96 {
@@ -213,8 +213,8 @@ func NewContentChunk(key string, content string) (ContentChunk, error) {
 		return ContentChunk{}, fmt.Errorf("length %d outside [1,64]", len(key))
 	}
 	for f4v5 := 0; f4v5 < len(key); f4v5++ {
-		if key[f4v5] > 0x7f {
-			return ContentChunk{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if key[f4v5] < 32 || key[f4v5] > 126 {
+			return ContentChunk{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(content)) < 1 || uint64(len(content)) > 4096 {
@@ -235,8 +235,8 @@ func (r ContentChunk) Validate() error {
 		return fmt.Errorf("length %d outside [1,64]", len(r.key))
 	}
 	for f4v6 := 0; f4v6 < len(r.key); f4v6++ {
-		if r.key[f4v6] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.key[f4v6] < 32 || r.key[f4v6] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.content)) < 1 || uint64(len(r.content)) > 4096 {
@@ -298,8 +298,8 @@ func NewModel(open bool, dialogLabel string, title string, hasModeBadge bool, mo
 		return Model{}, fmt.Errorf("length %d outside [1,128]", len(dialogLabel))
 	}
 	for f4v7 := 0; f4v7 < len(dialogLabel); f4v7++ {
-		if dialogLabel[f4v7] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if dialogLabel[f4v7] < 32 || dialogLabel[f4v7] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(title)) < 1 || uint64(len(title)) > 128 {
@@ -312,16 +312,16 @@ func NewModel(open bool, dialogLabel string, title string, hasModeBadge bool, mo
 		return Model{}, fmt.Errorf("length %d outside [0,48]", len(modeBadge))
 	}
 	for f4v8 := 0; f4v8 < len(modeBadge); f4v8++ {
-		if modeBadge[f4v8] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if modeBadge[f4v8] < 32 || modeBadge[f4v8] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(closeLabel)) < 1 || uint64(len(closeLabel)) > 64 {
 		return Model{}, fmt.Errorf("length %d outside [1,64]", len(closeLabel))
 	}
 	for f4v9 := 0; f4v9 < len(closeLabel); f4v9++ {
-		if closeLabel[f4v9] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if closeLabel[f4v9] < 32 || closeLabel[f4v9] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(closeText)) < 1 || uint64(len(closeText)) > 16 {
@@ -378,8 +378,8 @@ func NewModel(open bool, dialogLabel string, title string, hasModeBadge bool, mo
 		return Model{}, fmt.Errorf("length %d outside [1,64]", len(copyLabel))
 	}
 	for f4v11 := 0; f4v11 < len(copyLabel); f4v11++ {
-		if copyLabel[f4v11] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if copyLabel[f4v11] < 32 || copyLabel[f4v11] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(loadingLabel)) < 1 || uint64(len(loadingLabel)) > 128 {
@@ -412,8 +412,8 @@ func NewModel(open bool, dialogLabel string, title string, hasModeBadge bool, mo
 		return Model{}, fmt.Errorf("length %d outside [1,64]", len(loadMoreLabel))
 	}
 	for f4v13 := 0; f4v13 < len(loadMoreLabel); f4v13++ {
-		if loadMoreLabel[f4v13] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if loadMoreLabel[f4v13] < 32 || loadMoreLabel[f4v13] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return Model{
@@ -456,8 +456,8 @@ func (r Model) Validate() error {
 		return fmt.Errorf("length %d outside [1,128]", len(r.dialogLabel))
 	}
 	for f4v14 := 0; f4v14 < len(r.dialogLabel); f4v14++ {
-		if r.dialogLabel[f4v14] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.dialogLabel[f4v14] < 32 || r.dialogLabel[f4v14] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.title)) < 1 || uint64(len(r.title)) > 128 {
@@ -470,16 +470,16 @@ func (r Model) Validate() error {
 		return fmt.Errorf("length %d outside [0,48]", len(r.modeBadge))
 	}
 	for f4v15 := 0; f4v15 < len(r.modeBadge); f4v15++ {
-		if r.modeBadge[f4v15] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.modeBadge[f4v15] < 32 || r.modeBadge[f4v15] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.closeLabel)) < 1 || uint64(len(r.closeLabel)) > 64 {
 		return fmt.Errorf("length %d outside [1,64]", len(r.closeLabel))
 	}
 	for f4v16 := 0; f4v16 < len(r.closeLabel); f4v16++ {
-		if r.closeLabel[f4v16] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.closeLabel[f4v16] < 32 || r.closeLabel[f4v16] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.closeText)) < 1 || uint64(len(r.closeText)) > 16 {
@@ -536,8 +536,8 @@ func (r Model) Validate() error {
 		return fmt.Errorf("length %d outside [1,64]", len(r.copyLabel))
 	}
 	for f4v18 := 0; f4v18 < len(r.copyLabel); f4v18++ {
-		if r.copyLabel[f4v18] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.copyLabel[f4v18] < 32 || r.copyLabel[f4v18] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.loadingLabel)) < 1 || uint64(len(r.loadingLabel)) > 128 {
@@ -570,8 +570,8 @@ func (r Model) Validate() error {
 		return fmt.Errorf("length %d outside [1,64]", len(r.loadMoreLabel))
 	}
 	for f4v20 := 0; f4v20 < len(r.loadMoreLabel); f4v20++ {
-		if r.loadMoreLabel[f4v20] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.loadMoreLabel[f4v20] < 32 || r.loadMoreLabel[f4v20] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return nil

@@ -182,7 +182,16 @@ func TestProposalSpecializesOnceAndPreservesOtherCases(t *testing.T) {
 	const id = "astra"
 	w := Work{Role: "design", Tier: "complex"}
 	g := c.bundle.Guides[id]
-	original := g.Source
+	header := extractHeaderComment(g.Source)
+	baseline := make(map[string]policy.Rule, len(policy.Cases()))
+	for _, tc := range policy.Cases() {
+		baseline[tc.Key()] = g.Rule(tc)
+	}
+	// Replace source with non-standard formatting that would have broken string splicing.
+	g.Source = "fari 2\n# " + header + "\ndecision assignment\nmatch role|tier|read_only\nend\nend\n"
+	g.Digest = policy.Digest(g.Source)
+	c.bundle.Guides[id] = g
+
 	for _, score := range []int{95, 100} {
 		src, err := c.Proposal(id, []Replay{{Guide: id, Revision: g.Digest, Work: w, SuggestedScore: &score}})
 		if err != nil {
@@ -191,11 +200,229 @@ func TestProposalSpecializesOnceAndPreservesOtherCases(t *testing.T) {
 		rule := g.Rule(w)
 		rule.Score = score
 		line := fmt.Sprintf("        \"design\" | \"complex\" | false -> grant \"%d\" because %q\n", score, rule.Brief)
-		if !strings.Contains(src, line) || strings.Replace(src, line, "", 1) != original {
-			t.Fatalf("unexpected edits for score %d", score)
+		if strings.Count(src, `"design" | "complex" | false ->`) != 1 || !strings.Contains(src, line) {
+			t.Fatalf("unexpected canonical proposal for score %d:\n%s", score, src)
 		}
-		g.Source, g.Digest, g.Rules[w.Key()] = src, policy.Digest(src), rule
+		if !strings.Contains(src, "# "+header) {
+			t.Fatalf("header comment lost in proposal:\n%s", src)
+		}
+		// Ensure every other case's rule is preserved cleanly.
+		exact := make(map[string]policy.Rule, len(policy.Cases()))
+		for _, tc := range policy.Cases() {
+			exact[tc.Key()] = g.Rule(tc)
+		}
+		exact[w.Key()] = rule
+		compact := CompactRules(exact)
+		wantSrc, err := RenderFari(header, compact)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if src != wantSrc {
+			t.Fatalf("proposal differs from canonical RenderFari for score %d", score)
+		}
+		g.Source, g.Digest, g.Rules = src, policy.Digest(src), compact
 		c.bundle.Guides[id] = g
+		for _, tc := range policy.Cases() {
+			if tc == w {
+				if got := g.Rule(tc); got.Score != score || got.Brief != baseline[tc.Key()].Brief {
+					t.Fatalf("target case %v = %+v, want score %d", tc, got, score)
+				}
+				continue
+			}
+			if got := g.Rule(tc); got != baseline[tc.Key()] {
+				t.Fatalf("other case %v mutated: got %+v want %+v", tc, got, baseline[tc.Key()])
+			}
+		}
+	}
+	// Restoring original score re-compacts design/write/* back to a wildcard arm.
+	restore := baseline[w.Key()].Score
+	src, err := c.Proposal(id, []Replay{{Guide: id, Revision: g.Digest, Work: w, SuggestedScore: &restore}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(src, `"design" | _ | false -> grant "90"`) || strings.Contains(src, `"design" | "complex" | false`) {
+		t.Fatalf("expected restored score to re-compact into wildcard:\n%s", src)
+	}
+}
+
+func TestCompactRulesAndRenderFari(t *testing.T) {
+	c, err := Load(Builtin())
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := c.bundle.Guides["review-specialist"]
+	exact := make(map[string]policy.Rule, len(policy.Cases()))
+	for _, w := range policy.Cases() {
+		exact[w.Key()] = base.Rule(w)
+	}
+	origLen := len(exact)
+	compact := CompactRules(exact)
+	if len(exact) != origLen {
+		t.Fatalf("CompactRules mutated caller map: len %d -> %d", origLen, len(exact))
+	}
+	if len(compact) != len(policy.Roles)*2 {
+		t.Fatalf("expected uniform tiers to compact to %d wildcards, got %d", len(policy.Roles)*2, len(compact))
+	}
+	src1, err := RenderFari("Canonical header", compact)
+	if err != nil {
+		t.Fatalf("RenderFari failed: %v", err)
+	}
+	src2, err := RenderFari("Canonical header", compact)
+	if err != nil || src1 != src2 {
+		t.Fatalf("RenderFari not deterministic: err=%v", err)
+	}
+	if !strings.HasPrefix(src1, "fari 2\n# Canonical header\n") {
+		t.Fatalf("unexpected header:\n%s", src1)
+	}
+	if _, err := RenderFari("", nil); err == nil {
+		t.Fatal("expected error for empty rules")
+	}
+	delete(compact, "review/read/*")
+	if _, err := RenderFari("", compact); err == nil {
+		t.Fatal("expected error for incomplete rules")
+	}
+}
+
+func TestBuildScoreOverlaySurfacesErrorsAndClampsSource(t *testing.T) {
+	c, err := Load(Builtin())
+	if err != nil {
+		t.Fatal(err)
+	}
+	revGuide := c.bundle.Guides["review-specialist"]
+	astraGuide := c.bundle.Guides["astra"]
+
+	// 1. Denied case must surface an error instead of being silently skipped.
+	s80 := 80
+	if _, _, err := c.BuildScoreOverlay(nil, []Replay{{
+		Guide:          "review-specialist",
+		Revision:       revGuide.Digest,
+		Work:           Work{Role: "implement", Tier: "standard", ReadOnly: false},
+		SuggestedScore: &s80,
+	}}); err == nil {
+		t.Fatal("expected error when proposing score on a denied rule")
+	}
+
+	// 2. Out-of-range score must surface an error.
+	sOver := 105
+	if _, _, err := c.BuildScoreOverlay(nil, []Replay{{
+		Guide:          "astra",
+		Revision:       astraGuide.Digest,
+		Work:           Work{Role: "design", Tier: "complex", ReadOnly: false},
+		SuggestedScore: &sOver,
+	}}); err == nil {
+		t.Fatal("expected error for out-of-range score")
+	}
+
+	// 3. Protected "default" and unknown guide must surface an error.
+	defGuide := c.bundle.Guides["default"]
+	if _, _, err := c.BuildScoreOverlay(nil, []Replay{{
+		Guide:          "default",
+		Revision:       defGuide.Digest,
+		Work:           Work{Role: "implement", Tier: "standard"},
+		SuggestedScore: &s80,
+	}}); err == nil {
+		t.Fatal("expected error when targeting shared default guide")
+	}
+	if _, _, err := c.BuildScoreOverlay(nil, []Replay{{
+		Guide:          "nonexistent-model",
+		Revision:       astraGuide.Digest,
+		Work:           Work{Role: "design", Tier: "complex"},
+		SuggestedScore: &s80,
+	}}); err == nil {
+		t.Fatal("expected error when targeting unknown guide")
+	}
+
+	// 4. Valid suggestion jumping >5 points clamps to +/-5 in BOTH Rules and rendered Source.
+	s100 := 100
+	w := Work{Role: "design", Tier: "complex", ReadOnly: false}
+	ov, changed, err := c.BuildScoreOverlay(nil, []Replay{{
+		Guide:          "astra",
+		Revision:       astraGuide.Digest,
+		Work:           w,
+		SuggestedScore: &s100,
+	}})
+	if err != nil {
+		t.Fatalf("BuildScoreOverlay valid: %v", err)
+	}
+	if !slices.Equal(changed, []string{"astra"}) {
+		t.Fatalf("changed = %v, want [astra]", changed)
+	}
+	got := ov.Guides["astra"]
+	if got.Rule(w).Score != 95 {
+		t.Fatalf("clamped rule score = %d, want 95", got.Rule(w).Score)
+	}
+	if !strings.Contains(got.Source, `"design" | "complex" | false -> grant "95"`) {
+		t.Fatalf("rendered source not aligned with clamped score 95:\n%s", got.Source)
+	}
+	if got.Digest != policy.Digest(got.Source) {
+		t.Fatal("overlay digest mismatch")
+	}
+}
+
+func TestWithOverlayClonesInheritedRules(t *testing.T) {
+	c, err := Load(Builtin())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := c.bundle.Guides["review-specialist"]
+	g.Aliases = []string{"custom-review-alias"}
+	data, err := json.Marshal(policy.Bundle{
+		Schema: policy.Schema,
+		Guides: map[string]policy.Guide{"local-review": g},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, err := c.WithOverlay(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := Work{Role: "design", Tier: "complex"}
+	origBefore := c.Evaluate("astra", w).Score
+
+	// Mutating an inherited guide's Rules map in the overlaid catalog must not affect base c.
+	ovAstra := updated.bundle.Guides["astra"]
+	for k, r := range ovAstra.Rules {
+		r.Score = 1
+		ovAstra.Rules[k] = r
+	}
+	if got := c.Evaluate("astra", w).Score; got != origBefore {
+		t.Fatalf("base catalog Rules aliased by WithOverlay: score mutated from %d to %d", origBefore, got)
+	}
+}
+
+func TestClassifyDeterministicRolePrecedence(t *testing.T) {
+	tests := []struct {
+		name     string
+		role     string
+		tier     string
+		readOnly bool
+		hints    []string
+		wantRole string
+		wantRO   bool
+	}{
+		{"ro design+review", "worker", "complex", true, []string{"design review"}, "review", true},
+		{"ro review+design", "worker", "complex", true, []string{"review design"}, "review", true},
+		{"ro architecture+audit", "worker", "complex", true, []string{"architecture", "audit"}, "review", true},
+		{"ro design+plan", "worker", "complex", true, []string{"design plan"}, "plan", true},
+		{"ro plan+design", "worker", "complex", true, []string{"plan design"}, "plan", true},
+		{"ro architecture+roadmap", "worker", "complex", true, []string{"architecture roadmap"}, "plan", true},
+		{"ro plan+review", "worker", "complex", true, []string{"plan review"}, "review", true},
+		{"ro review+plan", "worker", "complex", true, []string{"review plan"}, "review", true},
+		{"ro design only", "worker", "complex", true, []string{"design architecture"}, "design", true},
+		{"ro no hints", "worker", "standard", true, []string{"inspect metrics"}, "research", true},
+		{"rw design+review stays design", "worker", "complex", false, []string{"design review"}, "design", false},
+		{"rw review+plan stays implement", "worker", "standard", false, []string{"review plan"}, "implement", false},
+		{"rw plan+roadmap stays implement", "worker", "standard", false, []string{"planning roadmap"}, "implement", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Classify(tc.role, tc.tier, tc.readOnly, tc.hints...)
+			if got.Role != tc.wantRole || got.ReadOnly != tc.wantRO {
+				t.Fatalf("Classify(%q, %q, %t, %v) = {Role:%q ReadOnly:%t}, want {Role:%q ReadOnly:%t}",
+					tc.role, tc.tier, tc.readOnly, tc.hints, got.Role, got.ReadOnly, tc.wantRole, tc.wantRO)
+			}
+		})
 	}
 }
 

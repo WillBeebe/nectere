@@ -27,6 +27,11 @@ const (
 
 	workspaceEventCompactionBoundary = "compaction_boundary"
 
+	maxCompletedSummariesPerRoom = 16
+	completedSummaryRetentionTTL = 4 * time.Hour
+	completedSummaryGraceTTL     = 30 * time.Minute
+	maxLeaseWatchersPerRoom      = 256
+
 	maxRemoteReposPerPeer    = 64
 	maxRemoteSessionsPerPeer = 2048
 	envMaxRemoteSessions     = "NECTERE_WS_MAX_REMOTE_SESSIONS"
@@ -192,6 +197,17 @@ type WorkspaceSwarmPeer struct {
 	Leases           []ActivePathLease `json:"leases,omitempty"`
 }
 
+type WorkspaceSubRepo struct {
+	Name            string `json:"name"`
+	WSKey           string `json:"ws_key"`
+	CommonDir       string `json:"common_dir,omitempty"`
+	RepoFingerprint string `json:"repo_fingerprint,omitempty"`
+	Branch          string `json:"branch,omitempty"`
+	HeadSHA         string `json:"head_sha,omitempty"`
+	DirtyCount      int    `json:"dirty_count,omitempty"`
+	HasUnmerged     bool   `json:"has_unmerged,omitempty"`
+}
+
 type WorkspaceDirtyFile struct {
 	Path          string     `json:"path"`
 	Owners        []string   `json:"owners"`
@@ -211,6 +227,8 @@ type WorkspaceStatusReport struct {
 	WSKey           string                   `json:"ws_key"`
 	GitCommonDir    string                   `json:"git_common_dir,omitempty"`
 	RepoFingerprint string                   `json:"repo_fingerprint,omitempty"`
+	IsMultiRepo     bool                     `json:"is_multi_repo,omitempty"`
+	SubRepos        []WorkspaceSubRepo       `json:"sub_repos,omitempty"`
 	Branch          string                   `json:"branch,omitempty"`
 	HeadSHA         string                   `json:"head_sha,omitempty"`
 	Version         uint64                   `json:"version"`
@@ -375,11 +393,15 @@ type (
 type workspaceRoom struct {
 	wsKey, gitCommonDir, repoFingerprint, branch, headSHA, lastHash, lastMarkerKey string
 	version, busSeq                                                                uint64
-	logLoaded, pendingDiskCompact, pendingMarker                                   bool
+	isMultiRepo, logLoaded, briefLoaded, pendingDiskCompact, pendingMarker         bool
 	approxLogBytes                                                                 int64
 	updatedAt                                                                      time.Time
 	fileMu                                                                         sync.Mutex
+	subRepos                                                                       []WorkspaceSubRepo
+	subRepoByCommonDir, subRepoByFP, subRepoByWSKey                                map[string]string
 	events, pendingDiskEvents                                                      []WorkspaceEvent
+	completed                                                                      []CompletedSwarmSummary
+	leaseWatchers                                                                  []softLeaseWatcher
 	originMsgIDs, localSwarms                                                      map[string]struct{}
 	solos                                                                          map[string]*WorkspaceSoloSession
 	swarmCursors, leaseSeqs                                                        map[string]uint64
@@ -439,8 +461,8 @@ func newWorkspaceBus(pluginDataDir string, nowFn func() time.Time) *workspaceBus
 		rooms: make(map[string]*workspaceRoom), swarms: make(map[string]localSwarmMeta),
 		byCommonDir: make(map[string]map[string]struct{}), byRepoFP: make(map[string]map[string]struct{}),
 		remoteByFP:         make(map[string]map[string]*RemoteWorkspaceSession),
-		repoCache:          newSWRCache[string, repoIdentityInfo](repoIdentityCacheTTL, repoIdentityStaleTTL, false, nil),
-		dirtyCache:         newSWRCache[string, dirtyPathsResult](dirtyPathsCacheTTL, dirtyPathsStaleTTL, false, func(d dirtyPathsResult) dirtyPathsResult { d.paths = slices.Clone(d.paths); return d }),
+		repoCache:          newSWRCache[string, repoIdentityInfo](repoIdentityCacheTTL, repoIdentityStaleTTL, false, cloneRepoIdentityInfo),
+		dirtyCache:         newSWRCache[string, dirtyPathsResult](dirtyPathsCacheTTL, dirtyPathsStaleTTL, false, cloneDirtyPathsResult),
 		statusCache:        newSWRCache[string, *WorkspaceStatusReport](workspaceSnapshotCacheTTL, workspaceSnapshotStaleTTL, true, cloneWorkspaceStatusReport),
 		listCache:          newSWRCache[string, []*WorkspaceStatusReport](workspaceSnapshotCacheTTL, workspaceSnapshotStaleTTL, true, cloneWorkspaceStatusReports),
 		seenCache:          make(map[string]*list.Element),
@@ -520,11 +542,22 @@ func (wb *workspaceBus) SwarmTitle(swarmID string) string {
 
 func (wb *workspaceBus) relatedRoomKeysLocked(r *workspaceRoom, wsKey string) []string {
 	keys := []string{wsKey}
-	if r != nil && r.gitCommonDir != "" {
-		for otherWK := range wb.byCommonDir[r.gitCommonDir] {
-			if otherWK != wsKey {
+	seen := map[string]struct{}{wsKey: {}}
+	addCommonDir := func(cd string) {
+		if cd == "" {
+			return
+		}
+		for otherWK := range wb.byCommonDir[cd] {
+			if _, dup := seen[otherWK]; !dup {
+				seen[otherWK] = struct{}{}
 				keys = append(keys, otherWK)
 			}
+		}
+	}
+	if r != nil {
+		addCommonDir(r.gitCommonDir)
+		for _, sr := range r.subRepos {
+			addCommonDir(sr.CommonDir)
 		}
 	}
 	return keys

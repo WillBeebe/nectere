@@ -1010,12 +1010,12 @@ func (m *Manager) Record3POvershootIfBelowFloor(bucketID, family, modelID, origi
 		return
 	}
 	fam := nonEmpty(strings.TrimSpace(family), strings.ToLower(strings.TrimSpace(st.Family)))
-	if fam != "" && !strings.EqualFold(fam, "anthropic") {
+	if fam != "" && !Is3PQuotaFamily(fam) {
 		return
 	}
 	floorPct, knownFloor := m.bucketCtrl.FreezeFloorPct(bid)
 	if !knownFloor {
-		if strings.EqualFold(fam, "anthropic") {
+		if Is3PQuotaFamily(fam) {
 			floorPct = Verifier3PFloorPct()
 		} else {
 			floorPct = DefaultHardQuotaFloorPct

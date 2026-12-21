@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -66,6 +67,7 @@ func (c *Catalog) WithOverlay(data []byte) (*Catalog, error) {
 		if !exists {
 			entry = base
 			entry.Aliases = nil
+			entry.Rules = maps.Clone(base.Rules)
 		}
 		for _, alias := range base.Aliases {
 			if p.names[policy.Normalize(alias)] == "" && !slices.Contains(entry.Aliases, alias) {
@@ -231,6 +233,7 @@ func Evaluate(name string, w Work) Advice {
 
 // Classify consumes only structured role/scope and task hints. Text can
 // specialize the work but cannot turn writable work into a read-only review.
+// When readOnly is true, hint precedence is deterministic: review > plan > design.
 func Classify(role, tier string, readOnly bool, hints ...string) Work {
 	w := Work{Tier: strings.ToLower(strings.TrimSpace(tier)), ReadOnly: readOnly, Role: "implement"}
 	if !w.Valid() {
@@ -252,24 +255,30 @@ func Classify(role, tier string, readOnly bool, hints ...string) Work {
 	if readOnly {
 		w.Role = "research"
 	}
+	var sawReview, sawPlan, sawDesign bool
 	for _, h := range hints {
 		for _, word := range strings.FieldsFunc(strings.ToLower(h), func(r rune) bool { return r < 'a' || r > 'z' }) {
 			switch word {
-			case "design", "architecture", "architect", "architectural":
-				w.Role = "design"
-				return w
 			case "review", "reviewer", "audit", "auditor", "verify", "critique":
 				if readOnly {
-					w.Role = "review"
-					return w
+					sawReview = true
 				}
 			case "plan", "planning", "planner", "roadmap":
 				if readOnly {
-					w.Role = "plan"
-					return w
+					sawPlan = true
 				}
+			case "design", "architecture", "architect", "architectural":
+				sawDesign = true
 			}
 		}
+	}
+	switch {
+	case readOnly && sawReview:
+		w.Role = "review"
+	case readOnly && sawPlan:
+		w.Role = "plan"
+	case sawDesign:
+		w.Role = "design"
 	}
 	return w
 }

@@ -216,6 +216,16 @@ func (m *Manager) CreateWithOptions(ctx context.Context, repoDir, swarmID, membe
 	if err != nil {
 		return nil, fmt.Errorf("worktree: invalid scoped_paths: %w", err)
 	}
+	if !IsGitRepoDir(repoDir) {
+		resolvedRepo, stripped, _, isMulti, rErr := ResolveChildRepoForScopedPaths(repoDir, cleanScoped)
+		if isMulti {
+			if rErr != nil {
+				return nil, rErr
+			}
+			repoDir = resolvedRepo
+			cleanScoped = stripped
+		}
+	}
 	root, commonDir, baseCommit, err := parseRevParseInfo(ctx, repoDir)
 	if err != nil {
 		return nil, fmt.Errorf("worktree: %q is not a git repository or has no HEAD: %w", repoDir, err)

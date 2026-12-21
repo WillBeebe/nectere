@@ -63,8 +63,8 @@ func (v Intent) Validate() error {
 			return fmt.Errorf("length %d outside [1,96]", len(v.openParent_swarmId))
 		}
 		for f4v1 := 0; f4v1 < len(v.openParent_swarmId); f4v1++ {
-			if v.openParent_swarmId[f4v1] > 0x7f {
-				return errors.New("invalid ASCII string: non-ASCII byte")
+			if v.openParent_swarmId[f4v1] < 32 || v.openParent_swarmId[f4v1] > 126 {
+				return errors.New("invalid ASCII string: expected printable ASCII")
 			}
 		}
 		return nil
@@ -102,8 +102,8 @@ func NewIntentOpenParent(swarmId string) (Intent, error) {
 		return Intent{}, fmt.Errorf("length %d outside [1,96]", len(swarmId))
 	}
 	for f4v2 := 0; f4v2 < len(swarmId); f4v2++ {
-		if swarmId[f4v2] > 0x7f {
-			return Intent{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if swarmId[f4v2] < 32 || swarmId[f4v2] > 126 {
+			return Intent{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return Intent{
@@ -140,8 +140,8 @@ func NewPromptChunk(key string, content string) (PromptChunk, error) {
 		return PromptChunk{}, fmt.Errorf("length %d outside [1,64]", len(key))
 	}
 	for f4v3 := 0; f4v3 < len(key); f4v3++ {
-		if key[f4v3] > 0x7f {
-			return PromptChunk{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if key[f4v3] < 32 || key[f4v3] > 126 {
+			return PromptChunk{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(content)) < 1 || uint64(len(content)) > 4096 {
@@ -162,8 +162,8 @@ func (r PromptChunk) Validate() error {
 		return fmt.Errorf("length %d outside [1,64]", len(r.key))
 	}
 	for f4v4 := 0; f4v4 < len(r.key); f4v4++ {
-		if r.key[f4v4] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.key[f4v4] < 32 || r.key[f4v4] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.content)) < 1 || uint64(len(r.content)) > 4096 {
@@ -197,8 +197,8 @@ func NewGoalChunk(key string, content string) (GoalChunk, error) {
 		return GoalChunk{}, fmt.Errorf("length %d outside [1,64]", len(key))
 	}
 	for f4v5 := 0; f4v5 < len(key); f4v5++ {
-		if key[f4v5] > 0x7f {
-			return GoalChunk{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if key[f4v5] < 32 || key[f4v5] > 126 {
+			return GoalChunk{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(content)) < 1 || uint64(len(content)) > 4096 {
@@ -219,8 +219,8 @@ func (r GoalChunk) Validate() error {
 		return fmt.Errorf("length %d outside [1,64]", len(r.key))
 	}
 	for f4v6 := 0; f4v6 < len(r.key); f4v6++ {
-		if r.key[f4v6] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.key[f4v6] < 32 || r.key[f4v6] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.content)) < 1 || uint64(len(r.content)) > 4096 {
@@ -255,16 +255,16 @@ func NewFollowupItem(key string, kindLabel string, body string) (FollowupItem, e
 		return FollowupItem{}, fmt.Errorf("length %d outside [1,64]", len(key))
 	}
 	for f4v7 := 0; f4v7 < len(key); f4v7++ {
-		if key[f4v7] > 0x7f {
-			return FollowupItem{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if key[f4v7] < 32 || key[f4v7] > 126 {
+			return FollowupItem{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(kindLabel)) < 1 || uint64(len(kindLabel)) > 48 {
 		return FollowupItem{}, fmt.Errorf("length %d outside [1,48]", len(kindLabel))
 	}
 	for f4v8 := 0; f4v8 < len(kindLabel); f4v8++ {
-		if kindLabel[f4v8] > 0x7f {
-			return FollowupItem{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if kindLabel[f4v8] < 32 || kindLabel[f4v8] > 126 {
+			return FollowupItem{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(body)) < 1 || uint64(len(body)) > 512 {
@@ -286,16 +286,16 @@ func (r FollowupItem) Validate() error {
 		return fmt.Errorf("length %d outside [1,64]", len(r.key))
 	}
 	for f4v9 := 0; f4v9 < len(r.key); f4v9++ {
-		if r.key[f4v9] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.key[f4v9] < 32 || r.key[f4v9] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.kindLabel)) < 1 || uint64(len(r.kindLabel)) > 48 {
 		return fmt.Errorf("length %d outside [1,48]", len(r.kindLabel))
 	}
 	for f4v10 := 0; f4v10 < len(r.kindLabel); f4v10++ {
-		if r.kindLabel[f4v10] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.kindLabel[f4v10] < 32 || r.kindLabel[f4v10] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.body)) < 1 || uint64(len(r.body)) > 512 {
@@ -333,8 +333,8 @@ func NewSwarmRouteParams(swarm string) (SwarmRouteParams, error) {
 		return SwarmRouteParams{}, fmt.Errorf("length %d outside [1,96]", len(swarm))
 	}
 	for f4v11 := 0; f4v11 < len(swarm); f4v11++ {
-		if swarm[f4v11] > 0x7f {
-			return SwarmRouteParams{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if swarm[f4v11] < 32 || swarm[f4v11] > 126 {
+			return SwarmRouteParams{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return SwarmRouteParams{
@@ -348,8 +348,8 @@ func (r SwarmRouteParams) Validate() error {
 		return fmt.Errorf("length %d outside [1,96]", len(r.swarm))
 	}
 	for f4v12 := 0; f4v12 < len(r.swarm); f4v12++ {
-		if r.swarm[f4v12] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.swarm[f4v12] < 32 || r.swarm[f4v12] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return nil
@@ -396,16 +396,16 @@ func NewModel(visible bool, hidden bool, cardLabel string, eyebrow string, hasSw
 		return Model{}, fmt.Errorf("length %d outside [1,64]", len(cardLabel))
 	}
 	for f4v13 := 0; f4v13 < len(cardLabel); f4v13++ {
-		if cardLabel[f4v13] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if cardLabel[f4v13] < 32 || cardLabel[f4v13] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(eyebrow)) < 1 || uint64(len(eyebrow)) > 64 {
 		return Model{}, fmt.Errorf("length %d outside [1,64]", len(eyebrow))
 	}
 	for f4v14 := 0; f4v14 < len(eyebrow); f4v14++ {
-		if eyebrow[f4v14] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if eyebrow[f4v14] < 32 || eyebrow[f4v14] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(swarmTitle)) < 1 || uint64(len(swarmTitle)) > 256 {
@@ -418,40 +418,40 @@ func NewModel(visible bool, hidden bool, cardLabel string, eyebrow string, hasSw
 		return Model{}, fmt.Errorf("length %d outside [1,64]", len(copyLabel))
 	}
 	for f4v15 := 0; f4v15 < len(copyLabel); f4v15++ {
-		if copyLabel[f4v15] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if copyLabel[f4v15] < 32 || copyLabel[f4v15] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(expandLabel)) < 1 || uint64(len(expandLabel)) > 64 {
 		return Model{}, fmt.Errorf("length %d outside [1,64]", len(expandLabel))
 	}
 	for f4v16 := 0; f4v16 < len(expandLabel); f4v16++ {
-		if expandLabel[f4v16] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if expandLabel[f4v16] < 32 || expandLabel[f4v16] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(collapseLabel)) < 1 || uint64(len(collapseLabel)) > 64 {
 		return Model{}, fmt.Errorf("length %d outside [1,64]", len(collapseLabel))
 	}
 	for f4v17 := 0; f4v17 < len(collapseLabel); f4v17++ {
-		if collapseLabel[f4v17] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if collapseLabel[f4v17] < 32 || collapseLabel[f4v17] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(parentLabel)) < 1 || uint64(len(parentLabel)) > 128 {
 		return Model{}, fmt.Errorf("length %d outside [1,128]", len(parentLabel))
 	}
 	for f4v18 := 0; f4v18 < len(parentLabel); f4v18++ {
-		if parentLabel[f4v18] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if parentLabel[f4v18] < 32 || parentLabel[f4v18] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(parentSwarmId)) < 1 || uint64(len(parentSwarmId)) > 96 {
 		return Model{}, fmt.Errorf("length %d outside [1,96]", len(parentSwarmId))
 	}
 	for f4v19 := 0; f4v19 < len(parentSwarmId); f4v19++ {
-		if parentSwarmId[f4v19] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if parentSwarmId[f4v19] < 32 || parentSwarmId[f4v19] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if err := parentParams.Validate(); err != nil {
@@ -483,8 +483,8 @@ func NewModel(visible bool, hidden bool, cardLabel string, eyebrow string, hasSw
 		return Model{}, fmt.Errorf("length %d outside [1,128]", len(goalSummary))
 	}
 	for f4v22 := 0; f4v22 < len(goalSummary); f4v22++ {
-		if goalSummary[f4v22] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if goalSummary[f4v22] < 32 || goalSummary[f4v22] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(goalChunks)) > 3 {
@@ -531,16 +531,16 @@ func (r Model) Validate() error {
 		return fmt.Errorf("length %d outside [1,64]", len(r.cardLabel))
 	}
 	for f4v24 := 0; f4v24 < len(r.cardLabel); f4v24++ {
-		if r.cardLabel[f4v24] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.cardLabel[f4v24] < 32 || r.cardLabel[f4v24] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.eyebrow)) < 1 || uint64(len(r.eyebrow)) > 64 {
 		return fmt.Errorf("length %d outside [1,64]", len(r.eyebrow))
 	}
 	for f4v25 := 0; f4v25 < len(r.eyebrow); f4v25++ {
-		if r.eyebrow[f4v25] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.eyebrow[f4v25] < 32 || r.eyebrow[f4v25] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.swarmTitle)) < 1 || uint64(len(r.swarmTitle)) > 256 {
@@ -553,40 +553,40 @@ func (r Model) Validate() error {
 		return fmt.Errorf("length %d outside [1,64]", len(r.copyLabel))
 	}
 	for f4v26 := 0; f4v26 < len(r.copyLabel); f4v26++ {
-		if r.copyLabel[f4v26] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.copyLabel[f4v26] < 32 || r.copyLabel[f4v26] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.expandLabel)) < 1 || uint64(len(r.expandLabel)) > 64 {
 		return fmt.Errorf("length %d outside [1,64]", len(r.expandLabel))
 	}
 	for f4v27 := 0; f4v27 < len(r.expandLabel); f4v27++ {
-		if r.expandLabel[f4v27] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.expandLabel[f4v27] < 32 || r.expandLabel[f4v27] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.collapseLabel)) < 1 || uint64(len(r.collapseLabel)) > 64 {
 		return fmt.Errorf("length %d outside [1,64]", len(r.collapseLabel))
 	}
 	for f4v28 := 0; f4v28 < len(r.collapseLabel); f4v28++ {
-		if r.collapseLabel[f4v28] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.collapseLabel[f4v28] < 32 || r.collapseLabel[f4v28] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.parentLabel)) < 1 || uint64(len(r.parentLabel)) > 128 {
 		return fmt.Errorf("length %d outside [1,128]", len(r.parentLabel))
 	}
 	for f4v29 := 0; f4v29 < len(r.parentLabel); f4v29++ {
-		if r.parentLabel[f4v29] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.parentLabel[f4v29] < 32 || r.parentLabel[f4v29] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.parentSwarmId)) < 1 || uint64(len(r.parentSwarmId)) > 96 {
 		return fmt.Errorf("length %d outside [1,96]", len(r.parentSwarmId))
 	}
 	for f4v30 := 0; f4v30 < len(r.parentSwarmId); f4v30++ {
-		if r.parentSwarmId[f4v30] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.parentSwarmId[f4v30] < 32 || r.parentSwarmId[f4v30] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if err := r.parentParams.Validate(); err != nil {
@@ -618,8 +618,8 @@ func (r Model) Validate() error {
 		return fmt.Errorf("length %d outside [1,128]", len(r.goalSummary))
 	}
 	for f4v33 := 0; f4v33 < len(r.goalSummary); f4v33++ {
-		if r.goalSummary[f4v33] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.goalSummary[f4v33] < 32 || r.goalSummary[f4v33] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.goalChunks)) > 3 {

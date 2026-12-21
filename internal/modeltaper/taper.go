@@ -231,6 +231,22 @@ func (c *Catalog) ParamsFor(names ...string) Params {
 	return policy.DefaultParams()
 }
 
+// ReplacementFor returns the Fari-declared substitute checkpoint ID for the
+// matched model profile (or "" if none is declared).
+func (c *Catalog) ReplacementFor(names ...string) string {
+	if c == nil {
+		return ""
+	}
+	id := c.Match(names...)
+	if id == "default" {
+		return ""
+	}
+	if t, ok := c.bundle.Tapers[id]; ok {
+		return t.Params.Replacement
+	}
+	return ""
+}
+
 // PairKV looks up the learned warm KV-cache survival status for from -> to,
 // checking the source profile's pair table first, then "default", then returning
 // KVUnknown with ok=false. It checks exact normalized pairs first, then
@@ -386,6 +402,15 @@ func ParamsFor(names ...string) Params {
 		return policy.DefaultParams()
 	}
 	return c.ParamsFor(names...)
+}
+
+// ReplacementFor returns the Fari-declared substitute checkpoint ID from the active catalog.
+func ReplacementFor(names ...string) string {
+	c := activePtr.Load()
+	if c == nil || loadErr != nil {
+		return ""
+	}
+	return c.ReplacementFor(names...)
 }
 
 // PairKV resolves pair KV-cache survival from the active catalog.

@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/WillBeebe/nectere/internal/faritext"
 )
 
 const (
@@ -36,14 +38,21 @@ const (
 	MidLeaseCacheAffinityBonus    = 0.25
 )
 
-// Is3PQuotaFamily reports whether family uses 3P (Anthropic/Claude) quota floors.
+// Is3PQuotaFamily reports whether family uses 3P (Anthropic/OpenAI) quota floors,
+// evaluated from policy_anneal_family.fari (RoutingIs3pFamily).
 func Is3PQuotaFamily(family string) bool {
-	switch strings.ToLower(strings.TrimSpace(family)) {
-	case "anthropic", "claude":
-		return true
-	default:
-		return false
+	res, err := RoutingIs3pFamily(RoutingIs3pFamilyInput{Family: faritext.Keyword(family)})
+	return err == nil && res.Ruling == "grant" && res.Value
+}
+
+// FamilyQuotaPool maps family to its canonical routing pool ("google", "3p", "xai", or ""),
+// evaluated from policy_anneal_family.fari (RoutingFamilyPool).
+func FamilyQuotaPool(family string) string {
+	res, err := RoutingFamilyPool(RoutingFamilyPoolInput{Family: faritext.Keyword(family)})
+	if err != nil || res.Ruling != "grant" {
+		return ""
 	}
+	return res.Value
 }
 
 func parseClampedPct(raw string, defaultPct float64) float64 {
@@ -339,7 +348,7 @@ func EvaluateStickiness(in StickinessInput) (keep bool, note string) {
 		}
 		rateLimited429 := in.CurRecent429s >= 2 || (in.CurRecent429s >= 1 && in.CurQuotaKnown && in.CurQuotaPct <= 1.0)
 		if !in.UsesVerifierReserve && !in.CurDisabled && in.CurHasBucket &&
-			strings.EqualFold(in.CurBucketFamily, "anthropic") && !in.CurBucketFrozen && !in.CurBucketDisabledAll && !rateLimited429 &&
+			Is3PQuotaFamily(in.CurBucketFamily) && !in.CurBucketFrozen && !in.CurBucketDisabledAll && !rateLimited429 &&
 			(!in.CurQuotaKnown || in.CurQuotaPct > effHardFloor) {
 			return true, fmt.Sprintf("warm lease kept on %s to finish active lease above hard %s%% floor", in.CurBucketID, strconv.FormatFloat(effHardFloor, 'f', -1, 64))
 		}

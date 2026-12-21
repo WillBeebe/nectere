@@ -269,6 +269,13 @@ func (m *Manager) finishSwarmInternal(ctx context.Context, swarmID, callerConvID
 		Text:   boardText,
 		Meta:   boardMeta,
 	})
+	var metricEligible bool
+	if firstFinish && status == SwarmStatusCompleted && metricRootsEnabled() {
+		if outcome, ok := m.projectEligibleMetricRootLocked(ls, now); ok {
+			ls.aggregate.SetMetricOutcome(&outcome)
+			metricEligible = true
+		}
+	}
 	ls.dirtySet.MarkAll()
 	saved := ls.flushDirtyLocked() == nil
 	snap := ls.snapshotLocked()
@@ -278,6 +285,9 @@ func (m *Manager) finishSwarmInternal(ctx context.Context, swarmID, callerConvID
 	if saved {
 		m.finishMemoryTrial(ls, snap)
 		m.rememberCompleted(snap)
+		if metricEligible {
+			m.notifyMetricRoot(sid)
+		}
 	}
 	m.stopFariRecording(sid)
 	draft.close()
@@ -355,7 +365,7 @@ func (m *Manager) finishSwarmInternal(ctx context.Context, swarmID, callerConvID
 
 // PruneChildSwarm cancels a child swarm (and any nested descendants bottom-up),
 // detaching shared/inherited verifiers without cancelling their live parent cascades,
-// closing open tasks with IncompleteReturn when keepPartial=true, removing child
+// closing open tasks with incomplete terminal binding when keepPartial=true, removing child
 // worktrees bottom-up, releasing path leases & rootTreeTracker ref-counts, closing
 // child SQLite DBs once inFlight==0, clearing parent TaskRecord.DelegatedChildSwarmID
 // (preserving ChildSwarmIDs audit history), and waking parent worker W.
@@ -434,7 +444,7 @@ func (m *Manager) pruneSingleSwarmWithParent(ctx context.Context, node *liveSwar
 	now := m.nowForLineage().UTC()
 	sid := node.swarmID
 
-	// 1. If keepPartial, close open active/reported/reviewed tasks honestly via IncompleteReturn.
+	// 1. If keepPartial, close open active/reported/reviewed tasks honestly via incomplete terminal binding.
 	var openTaskNames []string
 	node.mu.RLock()
 	if node.aggregate.Hydrated() {
@@ -742,7 +752,10 @@ func (m *Manager) MergeChildWorktreeWithOptions(ctx context.Context, swarmID, ca
 		expectedEnrollment = lifecycle.ObserveEnrollment(mem)
 		parentWT = childInfo.ParentWorktree
 		if parentWT == "" && len(targetLS.aggregate.WorkspaceURIs()) > 0 {
-			parentWT = normalizeSingleWorkspaceURI(targetLS.aggregate.WorkspaceURIs()[0])
+			candWT := normalizeSingleWorkspaceURI(targetLS.aggregate.WorkspaceURIs()[0])
+			if worktree.IsGitRepoDir(candWT) {
+				parentWT = candWT
+			}
 		}
 	}
 	targetLS.mu.RUnlock()

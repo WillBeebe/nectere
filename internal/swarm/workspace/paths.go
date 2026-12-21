@@ -85,18 +85,43 @@ func (b *taskPathBinding) allActivePaths(includePending bool) []string {
 	return out
 }
 
+// PathReleaseWatcher tracks a cross-swarm 1-shot lease-release notification
+// when a task or coordinator is blocked on an overlapping peer lease.
+type PathReleaseWatcher struct {
+	WatcherSwarmID string
+	WatcherConvID  string
+	TaskName       string
+	HolderSwarmID  string
+	Path           string
+	WantWrite      bool
+}
+
+type RepoMount struct {
+	ChildWSKey string
+	Prefix     string
+}
+
+type childMountTarget struct {
+	parentWSKey string
+	prefix      string
+}
+
 // PathIndex is a leaf-locked segment prefix trie keyed by normalized WorkspaceURI.
 // It NEVER acquires Manager.mu or liveSwarm.mu.
 type PathIndex struct {
-	mu           sync.Mutex
-	epoch        atomic.Uint64
-	roots        map[string]*pathTrieNode
-	byTask       map[LeaseKey]*taskPathBinding
-	bySwarm      map[string]map[string]struct{}
-	wsSwarm      map[string]map[string]struct{}
-	fencedSwarms map[string]struct{}
-	snapEpoch    uint64
-	snapCache    map[string][]ActivePathLease
+	mu            sync.Mutex
+	epoch         atomic.Uint64
+	roots         map[string]*pathTrieNode
+	byTask        map[LeaseKey]*taskPathBinding
+	bySwarm       map[string]map[string]struct{}
+	wsSwarm       map[string]map[string]struct{}
+	fencedSwarms  map[string]struct{}
+	mounts        map[string][]RepoMount
+	byChild       map[string][]childMountTarget
+	watchers      []PathReleaseWatcher
+	readyWatchers map[string][]PathReleaseWatcher
+	snapEpoch     uint64
+	snapCache     map[string][]ActivePathLease
 }
 
 func NewPathIndex() *PathIndex {
@@ -420,9 +445,90 @@ func walkPathAndSubtreeLocked(root *pathTrieNode, canonPath string, includeSubtr
 	return cur
 }
 
+type pathTarget struct {
+	wsKey string
+	path  string
+}
+
+func (idx *PathIndex) RegisterRepoMounts(parentWSKey string, mounts []RepoMount) {
+	if idx == nil {
+		return
+	}
+	parentKey := normalizeSingleWorkspaceURI(parentWSKey)
+	if parentKey == "" || parentKey == defaultWorkspaceTrieKey {
+		return
+	}
+	var cleanMounts []RepoMount
+	for _, m := range mounts {
+		ck := normalizeSingleWorkspaceURI(m.ChildWSKey)
+		pfx := strings.Trim(strings.TrimSpace(m.Prefix), "/")
+		if ck == "" || ck == defaultWorkspaceTrieKey || ck == parentKey || pfx == "" {
+			continue
+		}
+		cleanMounts = append(cleanMounts, RepoMount{ChildWSKey: ck, Prefix: pfx})
+	}
+	idx.mu.Lock()
+	defer idx.mu.Unlock()
+	if idx.mounts == nil {
+		idx.mounts = make(map[string][]RepoMount)
+	}
+	if idx.byChild == nil {
+		idx.byChild = make(map[string][]childMountTarget)
+	}
+	for _, old := range idx.mounts[parentKey] {
+		rem := slices.DeleteFunc(idx.byChild[old.ChildWSKey], func(t childMountTarget) bool {
+			return t.parentWSKey == parentKey
+		})
+		if len(rem) == 0 {
+			delete(idx.byChild, old.ChildWSKey)
+		} else {
+			idx.byChild[old.ChildWSKey] = rem
+		}
+	}
+	if len(cleanMounts) == 0 {
+		delete(idx.mounts, parentKey)
+		return
+	}
+	idx.mounts[parentKey] = cleanMounts
+	for _, m := range cleanMounts {
+		idx.byChild[m.ChildWSKey] = append(idx.byChild[m.ChildWSKey], childMountTarget{parentWSKey: parentKey, prefix: m.Prefix})
+	}
+}
+
+func (idx *PathIndex) expandMountTargetsLocked(wsKeys, paths []string) []pathTarget {
+	out := make([]pathTarget, 0, len(wsKeys)*len(paths))
+	seen := make(map[pathTarget]struct{}, len(wsKeys)*len(paths))
+	add := func(wk, p string) {
+		if wk == "" || p == "" {
+			return
+		}
+		pt := pathTarget{wsKey: wk, path: p}
+		if _, dup := seen[pt]; !dup {
+			seen[pt] = struct{}{}
+			out = append(out, pt)
+		}
+	}
+	for _, wk := range wsKeys {
+		for _, p := range paths {
+			add(wk, p)
+			for _, cm := range idx.byChild[wk] {
+				if tp, ok := translateRoomPath(p, cm.prefix, ""); ok {
+					add(cm.parentWSKey, tp)
+				}
+			}
+			for _, rm := range idx.mounts[wk] {
+				if tp, ok := translateRoomPath(p, "", rm.Prefix); ok {
+					add(rm.ChildWSKey, tp)
+				}
+			}
+		}
+	}
+	return out
+}
+
 func (idx *PathIndex) checkRequestLocked(wsKeys []string, k LeaseKey, anc []model.TaskRef, writePaths, readPaths []string, candPending bool) *Conflict {
 	var hit *Conflict
-	check := func(wk, p string, mode LeaseMode) bool {
+	check := func(wk, p, reportPath string, mode LeaseMode) bool {
 		walkPathAndSubtreeLocked(idx.roots[wk], p, true, func(_ string, node *pathTrieNode) bool {
 			lists := [][]pathLease{node.writers}
 			if mode == LeaseModeWrite {
@@ -431,7 +537,7 @@ func (idx *PathIndex) checkRequestLocked(wsKeys []string, k LeaseKey, anc []mode
 			for _, leases := range lists {
 				for _, l := range leases {
 					if !isLeaseExempt(k, anc, LeaseKey{l.SwarmID, l.TaskName}) {
-						hit = &Conflict{SwarmID: l.SwarmID, TaskName: l.TaskName, Assignee: l.Assignee, Path: p, Mode: l.Mode, ReviewPin: l.ReviewPin}
+						hit = &Conflict{SwarmID: l.SwarmID, TaskName: l.TaskName, Assignee: l.Assignee, Path: reportPath, Mode: l.Mode, ReviewPin: l.ReviewPin}
 						return false
 					}
 				}
@@ -449,7 +555,7 @@ func (idx *PathIndex) checkRequestLocked(wsKeys []string, k LeaseKey, anc []mode
 				}
 				if len(keys) > 0 {
 					sortLeaseKeys(keys)
-					hit = &Conflict{SwarmID: keys[0].SwarmID, TaskName: keys[0].TaskName, Path: p, Mode: LeaseModeWrite, Pending: true}
+					hit = &Conflict{SwarmID: keys[0].SwarmID, TaskName: keys[0].TaskName, Path: reportPath, Mode: LeaseModeWrite, Pending: true}
 					return false
 				}
 			}
@@ -457,16 +563,20 @@ func (idx *PathIndex) checkRequestLocked(wsKeys []string, k LeaseKey, anc []mode
 		})
 		return hit != nil
 	}
-	for _, wk := range wsKeys {
-		for _, p := range writePaths {
-			if check(wk, p, LeaseModeWrite) {
-				return hit
-			}
+	for _, pt := range idx.expandMountTargetsLocked(wsKeys, writePaths) {
+		if check(pt.wsKey, pt.path, pt.path, LeaseModeWrite) {
+			return hit
 		}
-		for _, p := range readPaths {
-			if !slices.Contains(writePaths, p) && check(wk, p, LeaseModeRead) {
-				return hit
-			}
+	}
+	var readOnly []string
+	for _, p := range readPaths {
+		if !slices.Contains(writePaths, p) {
+			readOnly = append(readOnly, p)
+		}
+	}
+	for _, pt := range idx.expandMountTargetsLocked(wsKeys, readOnly) {
+		if check(pt.wsKey, pt.path, pt.path, LeaseModeRead) {
+			return hit
 		}
 	}
 	return nil
@@ -474,35 +584,33 @@ func (idx *PathIndex) checkRequestLocked(wsKeys []string, k LeaseKey, anc []mode
 
 func (idx *PathIndex) checkWaitingOwnersLocked(wsKeys []string, k LeaseKey, anc []model.TaskRef, writePaths []string) *Conflict {
 	var hit *Conflict
-	for _, wk := range wsKeys {
-		for _, p := range writePaths {
-			walkPathAndSubtreeLocked(idx.roots[wk], p, true, func(_ string, node *pathTrieNode) bool {
-				if len(node.waitingTasks) == 0 {
-					return true
-				}
-				var keys []LeaseKey
-				for wkKey := range node.waitingTasks {
-					if isLeaseExempt(k, anc, wkKey) {
-						continue
-					}
-					wb := idx.byTask[wkKey]
-					if wb == nil || len(wb.waitingWritePaths) == 0 {
-						continue
-					}
-					if slices.ContainsFunc(wb.waitingWritePaths, func(wp string) bool { return canonPathsOverlap(p, wp) }) {
-						keys = append(keys, wkKey)
-					}
-				}
-				if len(keys) > 0 {
-					sortLeaseKeys(keys)
-					hit = &Conflict{SwarmID: keys[0].SwarmID, TaskName: keys[0].TaskName, Path: p, Mode: LeaseModeWrite, Pending: true}
-					return false
-				}
+	for _, pt := range idx.expandMountTargetsLocked(wsKeys, writePaths) {
+		walkPathAndSubtreeLocked(idx.roots[pt.wsKey], pt.path, true, func(_ string, node *pathTrieNode) bool {
+			if len(node.waitingTasks) == 0 {
 				return true
-			})
-			if hit != nil {
-				return hit
 			}
+			var keys []LeaseKey
+			for wkKey := range node.waitingTasks {
+				if isLeaseExempt(k, anc, wkKey) {
+					continue
+				}
+				wb := idx.byTask[wkKey]
+				if wb == nil || len(wb.waitingWritePaths) == 0 {
+					continue
+				}
+				if slices.ContainsFunc(wb.waitingWritePaths, func(wp string) bool { return canonPathsOverlap(pt.path, wp) }) {
+					keys = append(keys, wkKey)
+				}
+			}
+			if len(keys) > 0 {
+				sortLeaseKeys(keys)
+				hit = &Conflict{SwarmID: keys[0].SwarmID, TaskName: keys[0].TaskName, Path: pt.path, Mode: LeaseModeWrite, Pending: true}
+				return false
+			}
+			return true
+		})
+		if hit != nil {
+			return hit
 		}
 	}
 	return nil
@@ -788,27 +896,132 @@ func (idx *PathIndex) removeLeasesLocked(k LeaseKey, clearPending bool) []string
 	return wsKeys
 }
 
+func (idx *PathIndex) RegisterCrossSwarmWatcher(wsURIs []string, w PathReleaseWatcher) {
+	if idx == nil || w.WatcherSwarmID == "" || w.Path == "" {
+		return
+	}
+	canon, _, err := SanitizePathPattern(w.Path)
+	if err != nil || canon == "" {
+		return
+	}
+	w.Path = canon
+	wsKeys := normalizeWorkspaceKeys(wsURIs)
+	idx.mu.Lock()
+	defer idx.mu.Unlock()
+	if idx.isFencedLocked(w.WatcherSwarmID) {
+		return
+	}
+	idx.touchWorkspacesLocked(wsKeys, w.WatcherSwarmID)
+	for _, cur := range idx.watchers {
+		if cur.WatcherSwarmID == w.WatcherSwarmID && cur.TaskName == w.TaskName && cur.Path == w.Path && cur.HolderSwarmID == w.HolderSwarmID {
+			return
+		}
+	}
+	if len(idx.watchers) >= 512 {
+		idx.watchers = idx.watchers[1:]
+	}
+	idx.watchers = append(idx.watchers, w)
+}
+
+func (idx *PathIndex) ClearTaskWatchers(swarmID, taskName string) {
+	if idx == nil || swarmID == "" {
+		return
+	}
+	idx.mu.Lock()
+	defer idx.mu.Unlock()
+	idx.watchers = slices.DeleteFunc(idx.watchers, func(w PathReleaseWatcher) bool {
+		return w.WatcherSwarmID == swarmID && (taskName == "" || w.TaskName == taskName)
+	})
+	if len(idx.readyWatchers) > 0 {
+		if taskName == "" {
+			delete(idx.readyWatchers, swarmID)
+		} else if list := idx.readyWatchers[swarmID]; len(list) > 0 {
+			rem := slices.DeleteFunc(list, func(w PathReleaseWatcher) bool { return w.TaskName == taskName })
+			if len(rem) == 0 {
+				delete(idx.readyWatchers, swarmID)
+			} else {
+				idx.readyWatchers[swarmID] = rem
+			}
+		}
+	}
+}
+
+func (idx *PathIndex) DrainReadyWatchers(swarmID string) []PathReleaseWatcher {
+	if idx == nil || swarmID == "" {
+		return nil
+	}
+	idx.mu.Lock()
+	defer idx.mu.Unlock()
+	out := idx.readyWatchers[swarmID]
+	delete(idx.readyWatchers, swarmID)
+	return out
+}
+
 func (idx *PathIndex) affectedSwarmsLocked(wsKeys, releasedPaths []string) []string {
 	if len(wsKeys) == 0 || len(releasedPaths) == 0 {
 		return nil
 	}
 	seen := make(map[string]struct{})
-	for _, wk := range wsKeys {
-		for _, p := range releasedPaths {
-			walkPathAndSubtreeLocked(idx.roots[wk], p, true, func(_ string, n *pathTrieNode) bool {
-				for pk := range n.pendingWriters {
-					if pk.SwarmID != "" {
-						seen[pk.SwarmID] = struct{}{}
-					}
+	targets := idx.expandMountTargetsLocked(wsKeys, releasedPaths)
+	for _, pt := range targets {
+		walkPathAndSubtreeLocked(idx.roots[pt.wsKey], pt.path, true, func(_ string, n *pathTrieNode) bool {
+			for pk := range n.pendingWriters {
+				if pk.SwarmID != "" {
+					seen[pk.SwarmID] = struct{}{}
 				}
-				for wkKey := range n.waitingTasks {
-					if wkKey.SwarmID != "" {
-						seen[wkKey.SwarmID] = struct{}{}
-					}
+			}
+			for wkKey := range n.waitingTasks {
+				if wkKey.SwarmID != "" {
+					seen[wkKey.SwarmID] = struct{}{}
 				}
-				return true
-			})
+			}
+			return true
+		})
+	}
+	if len(idx.watchers) > 0 {
+		kept := idx.watchers[:0]
+		for _, w := range idx.watchers {
+			if idx.isFencedLocked(w.WatcherSwarmID) {
+				continue
+			}
+			overlaps := false
+			for _, pt := range targets {
+				if canonicalPathsOverlap(w.Path, pt.path) {
+					overlaps = true
+					break
+				}
+			}
+			if !overlaps {
+				kept = append(kept, w)
+				continue
+			}
+			// Check whether watcher's path is now conflict-free across its registered workspaces.
+			var watcherWS []string
+			for wk, sws := range idx.wsSwarm {
+				if _, ok := sws[w.WatcherSwarmID]; ok {
+					watcherWS = append(watcherWS, wk)
+				}
+			}
+			if len(watcherWS) == 0 {
+				watcherWS = wsKeys
+			}
+			var wp, rp []string
+			if w.WantWrite {
+				wp = []string{w.Path}
+			} else {
+				rp = []string{w.Path}
+			}
+			if idx.checkRequestLocked(watcherWS, LeaseKey{w.WatcherSwarmID, w.TaskName}, nil, wp, rp, false) != nil {
+				kept = append(kept, w)
+				continue
+			}
+			if idx.readyWatchers == nil {
+				idx.readyWatchers = make(map[string][]PathReleaseWatcher)
+			}
+			idx.readyWatchers[w.WatcherSwarmID] = append(idx.readyWatchers[w.WatcherSwarmID], w)
+			seen[w.WatcherSwarmID] = struct{}{}
 		}
+		idx.watchers = kept
 	}
 	return slices.Sorted(maps.Keys(seen))
 }
@@ -920,6 +1133,10 @@ func (idx *PathIndex) acquireLocked(wsURIs []string, req LeaseRequest, reclaim b
 	}
 	idx.removeLeasesLocked(k, true)
 	idx.insertLeasesLocked(wsKeys, req, writePaths, readPaths, false)
+	idx.watchers = slices.DeleteFunc(idx.watchers, func(w PathReleaseWatcher) bool {
+		return w.WatcherSwarmID == k.SwarmID && w.TaskName == k.TaskName
+	})
+	delete(idx.readyWatchers, k.SwarmID)
 	return true, nil, nil, nil
 }
 
@@ -1099,6 +1316,10 @@ func (idx *PathIndex) DropReviewPin(swarmID, taskName string) (droppedPaths, aff
 }
 
 func (idx *PathIndex) releaseSwarmLocked(swarmID string) []string {
+	idx.watchers = slices.DeleteFunc(idx.watchers, func(w PathReleaseWatcher) bool {
+		return w.WatcherSwarmID == swarmID
+	})
+	delete(idx.readyWatchers, swarmID)
 	var allWS, allPaths []string
 	for _, tn := range slices.Sorted(maps.Keys(idx.bySwarm[swarmID])) {
 		tk := LeaseKey{swarmID, tn}

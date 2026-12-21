@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
+	"github.com/WillBeebe/nectere/internal/swarm/placement"
 )
 
 // Exact pre-port Go decision logic kept as an independent oracle for Criterion 3 parity.
@@ -45,14 +46,15 @@ func oracleResolveSpawnAllowSpillover(in spawnCascadeSpillInput) bool {
 	if in.Policy.ForceStrictNoSpill {
 		return false
 	}
+	is3P := placement.Is3PQuotaFamily(inferModelFamily("", "", in.RequestedModel))
 	allowSpill := in.Policy.AllowSpillover ||
 		in.IsAuto ||
 		(in.Policy.WasEmptyModelReq && !in.ReqExplicitModelPin) ||
 		(IsLiteCascadeQuery(in.RequestedModel) && !in.ReqExplicitModelPin) ||
-		(UsesVerifierReserve(in.EffectiveQC, in.Role) && (!in.Policy.ExplicitPin || inferModelFamily("", "", in.RequestedModel) == "anthropic")) ||
+		(UsesVerifierReserve(in.EffectiveQC, in.Role) && (!in.Policy.ExplicitPin || (is3P && !in.CodexCatalog))) ||
 		in.IsFlashTrustWorker ||
 		(in.Policy.SoftWorkerPin && !in.CodexCatalog)
-	if !allowSpill && !in.ReqExplicitModelPin && inferModelFamily("", "", in.RequestedModel) == "anthropic" &&
+	if !allowSpill && !in.ReqExplicitModelPin && is3P && !in.CodexCatalog &&
 		in.AnthropicFamilyExhausted && !in.RequireStrictCrossFamily {
 		allowSpill = true
 	}
@@ -191,19 +193,19 @@ func TestMemberPinPolicyFariParityFullSpace(t *testing.T) {
 		fLite := bit(5)
 		fVerRes := bit(6)
 		fPolExp := bit(7)
-		fIsAnth := bit(8)
+		fIs3P := bit(8)
 		fFlashTrust := bit(9)
 		fSoftWorker := bit(10)
 		fCodex := bit(11)
-		fAnthExh := bit(12)
+		f3PExh := bit(12)
 		fStrictCross := bit(13)
 
 		res, err := MemberPinSpawnSpillover(MemberPinSpawnSpilloverInput{
 			ForceStrict: fForceStrict, AllowSpill: fAllowSpill, Automatic: fIsAuto,
 			WasEmpty: fWasEmpty, RequestedPin: fReqExp, LiteCascade: fLite,
-			VerifierReserve: fVerRes, ExplicitPin: fPolExp, Anthropic: fIsAnth,
+			VerifierReserve: fVerRes, ExplicitPin: fPolExp, ThreeP: fIs3P,
 			FlashTrust: fFlashTrust, SoftWorkerPin: fSoftWorker, CodexCatalog: fCodex,
-			AnthropicExhausted: fAnthExh, StrictCrossFamily: fStrictCross,
+			ThreePExhausted: f3PExh, StrictCrossFamily: fStrictCross,
 		})
 		if err != nil || res.Ruling != "grant" || res.Reason == "" {
 			t.Fatalf("MemberPinSpawnSpillover(mask=%d): %+v, %v", mask, res, err)
@@ -216,10 +218,10 @@ func TestMemberPinPolicyFariParityFullSpace(t *testing.T) {
 				fIsAuto ||
 				(fWasEmpty && !fReqExp) ||
 				(fLite && !fReqExp) ||
-				(fVerRes && (!fPolExp || fIsAnth)) ||
+				(fVerRes && (!fPolExp || (fIs3P && !fCodex))) ||
 				fFlashTrust ||
 				(fSoftWorker && !fCodex)
-			if !want && !fReqExp && fIsAnth && fAnthExh && !fStrictCross {
+			if !want && !fReqExp && fIs3P && !fCodex && f3PExh && !fStrictCross {
 				want = true
 			}
 		}

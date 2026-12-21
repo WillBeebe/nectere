@@ -363,7 +363,7 @@ func (m *Manager) isLocalVerifierAutoScaleBlocked(family, modelAlias, bucketID s
 				return true
 			}
 			if st, ok := m.bucketCtrl.Status(bucketID); ok && (st.Frozen || st.DisabledAll ||
-				(st.QuotaKnown && strings.EqualFold(family, "anthropic") && st.QuotaPct <= Verifier3PFloorPct())) {
+				(st.QuotaKnown && Is3PQuotaFamily(family) && st.QuotaPct <= Verifier3PFloorPct())) {
 				return true
 			}
 		}
@@ -432,8 +432,8 @@ func (m *Manager) autoScalePoolVerifierAsync(poolSwarmID, family string) {
 		return
 	}
 	modelAlias := nonEmpty(ModelForCostTier(CostTierComplex), "pro")
-	if family == "anthropic" {
-		modelAlias = "opus-low"
+	if Is3PQuotaFamily(family) {
+		modelAlias = currentCompiledProfile().threePVerifierAliasForTier(family, CostTierStandard)
 	}
 	poolPlacementPolicy := ""
 	alreadyCappedOrCascaded := false
@@ -887,7 +887,7 @@ func (m *Manager) isSwarmPurelyAdmissionQueuedLocked(ls *liveSwarm) bool {
 		state.TreeAtConcurrentCap = ls.treeTracker != nil && ls.treeTracker.ConcurrentActiveLimit() > 0 && ls.treeTracker.ConcurrentActiveCount() >= ls.treeTracker.ConcurrentActiveLimit()
 		maxLoc := m.maxLocalActiveLimit()
 		state.LocalAtActiveCap = m.localActive != nil && maxLoc > 0 && m.localActive.Count() >= maxLoc
-		state.QuotaConstrained = m.quotaCtrl != nil && (m.quotaCtrl.HasWaiters() || m.quotaCtrl.IsFrozen("google") || m.quotaCtrl.IsFrozen("anthropic"))
+		state.QuotaConstrained = m.quotaCtrl != nil && (m.quotaCtrl.HasWaiters() || m.quotaCtrl.IsFrozen("google") || m.quotaCtrl.IsFrozen("anthropic") || m.quotaCtrl.IsFrozen("openai"))
 		state.BucketHasWaiters = m.bucketCtrl != nil && m.bucketCtrl.HasWaiters()
 	}
 	return lineage.IsPurelyAdmissionQueued(state)
@@ -1074,21 +1074,21 @@ func (m *Manager) triggerDeferredDispatches(ctx context.Context) {
 	if len(refreshedModels) == 0 && m.bucketCtrl != nil {
 		refreshedModels = m.bucketCtrl.ModelsSnapshot()
 	}
-	canRestore3P := m.bucketCtrl != nil && !m.bucketCtrl.IsFamilyExhausted("anthropic") && len(refreshedModels) > 0
+	canRestore3P := m.bucketCtrl != nil && !m.bucketCtrl.Is3PExhausted() && len(refreshedModels) > 0
 	if canRestore3P {
-		hasHealthyAnth := false
+		hasHealthy3P := false
 		for _, md := range refreshedModels {
 			if md.Disabled {
 				continue
 			}
-			if inferModelFamily(md.Label, md.ModelEnum, "") == "anthropic" {
+			if Is3PQuotaFamily(inferModelFamily(md.Label, md.ModelEnum, "")) {
 				if !md.QuotaKnown || md.QuotaPct > DefaultHardQuotaFloorPct {
-					hasHealthyAnth = true
+					hasHealthy3P = true
 					break
 				}
 			}
 		}
-		if !hasHealthyAnth {
+		if !hasHealthy3P {
 			canRestore3P = false
 		}
 	}
@@ -1183,7 +1183,7 @@ func (m *Manager) triggerDeferredDispatches(ctx context.Context) {
 						ModelProfile:             driverModelProfile(m.ls),
 						Congestion:               congSnap,
 					})
-					if rErr != nil || dec.Resolved.Enum == "" || dec.Family != "anthropic" || dec.FallbackFrom3P {
+					if rErr != nil || dec.Resolved.Enum == "" || !Is3PQuotaFamily(dec.Family) || dec.FallbackFrom3P {
 						continue
 					}
 					prevLabel := nonEmpty(mem.ModelLabel, nonEmpty(mem.ModelRequested, "fallback"))

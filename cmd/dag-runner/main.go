@@ -41,6 +41,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/leaseworker"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/mcp"
+	"github.com/WillBeebe/nectere/internal/metricmemory"
 	"github.com/WillBeebe/nectere/internal/nexumledger"
 	"github.com/WillBeebe/nectere/internal/server"
 	"github.com/WillBeebe/nectere/internal/swarm"
@@ -685,6 +686,13 @@ func main() {
 	wireRuntimePolicies(swarmMgr, dataDir)
 	policyRt := wirePolicyRuntime(refSweepCtx, dataDir, swarmMgr, jevRunner)
 
+	metricsHistory := metricmemory.Start(dataDir, metricmemory.Roots{
+		Read: swarm.ReadMetricRoot,
+		Walk: swarm.WalkMetricRoots,
+	})
+	if metricsHistory != nil {
+		swarmMgr.SetMetricNotify(metricsHistory.Notify)
+	}
 	var histSvc *comlinkbridge.RunHistoryService
 	var closeOnce sync.Once
 	shutdownSwarms := func(reason string) {
@@ -718,6 +726,7 @@ func main() {
 					log.Printf("[dag-runner] warning: driver close failed: %v", err)
 				}
 			})
+			metricsHistory.Close()
 			closeJevShadowRunner(jevRunner)
 			policyRt.close()
 			if histSvc != nil {
@@ -782,6 +791,9 @@ func main() {
 	})
 	defer srv.Close()
 	wireDagRunnerTurnLoopServer(turnloopStack, srv)
+	if metricsHistory != nil {
+		srv.SetMetricsHistory(metricsHistory.Query)
+	}
 	if broker != nil {
 		srv.SetBuildBroker(broker)
 		swarmMgr.SetBuildBroker(broker)

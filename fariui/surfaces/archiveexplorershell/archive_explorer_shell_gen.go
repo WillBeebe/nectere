@@ -63,16 +63,16 @@ func NewModel(shellLabel string, mainLabel string, shareMode bool, showShareBann
 		return Model{}, fmt.Errorf("length %d outside [1,64]", len(shellLabel))
 	}
 	for f4v1 := 0; f4v1 < len(shellLabel); f4v1++ {
-		if shellLabel[f4v1] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if shellLabel[f4v1] < 32 || shellLabel[f4v1] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(mainLabel)) < 1 || uint64(len(mainLabel)) > 64 {
 		return Model{}, fmt.Errorf("length %d outside [1,64]", len(mainLabel))
 	}
 	for f4v2 := 0; f4v2 < len(mainLabel); f4v2++ {
-		if mainLabel[f4v2] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if mainLabel[f4v2] < 32 || mainLabel[f4v2] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(statusNote)) < 1 || uint64(len(statusNote)) > 256 {
@@ -85,8 +85,8 @@ func NewModel(shellLabel string, mainLabel string, shareMode bool, showShareBann
 		return Model{}, fmt.Errorf("length %d outside [1,48]", len(retryLabel))
 	}
 	for f4v3 := 0; f4v3 < len(retryLabel); f4v3++ {
-		if retryLabel[f4v3] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if retryLabel[f4v3] < 32 || retryLabel[f4v3] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return Model{
@@ -108,16 +108,16 @@ func (r Model) Validate() error {
 		return fmt.Errorf("length %d outside [1,64]", len(r.shellLabel))
 	}
 	for f4v4 := 0; f4v4 < len(r.shellLabel); f4v4++ {
-		if r.shellLabel[f4v4] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.shellLabel[f4v4] < 32 || r.shellLabel[f4v4] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.mainLabel)) < 1 || uint64(len(r.mainLabel)) > 64 {
 		return fmt.Errorf("length %d outside [1,64]", len(r.mainLabel))
 	}
 	for f4v5 := 0; f4v5 < len(r.mainLabel); f4v5++ {
-		if r.mainLabel[f4v5] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.mainLabel[f4v5] < 32 || r.mainLabel[f4v5] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.statusNote)) < 1 || uint64(len(r.statusNote)) > 256 {
@@ -130,8 +130,8 @@ func (r Model) Validate() error {
 		return fmt.Errorf("length %d outside [1,48]", len(r.retryLabel))
 	}
 	for f4v6 := 0; f4v6 < len(r.retryLabel); f4v6++ {
-		if r.retryLabel[f4v6] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.retryLabel[f4v6] < 32 || r.retryLabel[f4v6] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return nil

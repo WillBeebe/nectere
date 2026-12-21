@@ -127,8 +127,8 @@ func NewModel(open bool, showClassicScheme bool, brightness uint64, brightnessLa
 		return Model{}, fmt.Errorf("length %d outside [1,16]", len(brightnessLabel))
 	}
 	for f4v1 := 0; f4v1 < len(brightnessLabel); f4v1++ {
-		if brightnessLabel[f4v1] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if brightnessLabel[f4v1] < 32 || brightnessLabel[f4v1] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(footerText)) < 1 || uint64(len(footerText)) > 160 {
@@ -156,8 +156,8 @@ func (r Model) Validate() error {
 		return fmt.Errorf("length %d outside [1,16]", len(r.brightnessLabel))
 	}
 	for f4v2 := 0; f4v2 < len(r.brightnessLabel); f4v2++ {
-		if r.brightnessLabel[f4v2] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.brightnessLabel[f4v2] < 32 || r.brightnessLabel[f4v2] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.footerText)) < 1 || uint64(len(r.footerText)) > 160 {

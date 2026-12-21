@@ -162,10 +162,15 @@ func TestPerFamilyHardFloorAndReserveRamp(t *testing.T) {
 		t.Fatalf("unexpected hard floor defaults: hard=%v 3p=%v non3p=%v sec=%v",
 			DefaultHardQuotaFloorPct, Default3PHardQuotaFloorPct, DefaultNon3PHardQuotaFloorPct, DefaultSecondaryScoreFloorPct)
 	}
-	if HardQuotaFloorPctForFamily("anthropic") != 2.0 || HardQuotaFloorPctForFamily("claude") != 2.0 {
-		t.Fatal("expected 2.0% hard floor for anthropic/claude")
+	for _, fam := range []string{"anthropic", "claude", "openai", "gpt", "codex", "astra", "sol"} {
+		if got := HardQuotaFloorPctForFamily(fam); got != 2.0 {
+			t.Fatalf("HardQuotaFloorPctForFamily(%q) = %v, want 2.0", fam, got)
+		}
+		if got := FamilyQuotaPool(fam); got != "3p" {
+			t.Fatalf("FamilyQuotaPool(%q) = %q, want 3p", fam, got)
+		}
 	}
-	for _, fam := range []string{"google", "openai", "xai", ""} {
+	for _, fam := range []string{"google", "xai", ""} {
 		if got := HardQuotaFloorPctForFamily(fam); got != 0.0 {
 			t.Fatalf("HardQuotaFloorPctForFamily(%q) = %v, want 0.0", fam, got)
 		}
@@ -176,7 +181,10 @@ func TestPerFamilyHardFloorAndReserveRamp(t *testing.T) {
 	}
 	lookup := func(k string) string { return envMap[k] }
 	if got := HardQuotaFloorPctForFamilyWithLookup("anthropic", lookup); got != 3.5 {
-		t.Fatalf("3P env override = %v, want 3.5", got)
+		t.Fatalf("3P env override (anthropic) = %v, want 3.5", got)
+	}
+	if got := HardQuotaFloorPctForFamilyWithLookup("openai", lookup); got != 3.5 {
+		t.Fatalf("3P env override (openai) = %v, want 3.5", got)
 	}
 	if got := HardQuotaFloorPctForFamilyWithLookup("google", lookup); got != 1.25 {
 		t.Fatalf("gemini env override = %v, want 1.25", got)

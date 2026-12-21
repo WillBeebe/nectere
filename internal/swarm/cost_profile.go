@@ -45,15 +45,33 @@ func inferCheckpointForMatch(names ...string) string {
 // ============================================================================
 
 type modelCatalogEntry struct {
-	enum       string
-	alias      string
-	label      string
-	family     string
-	checkpoint string
-	icon       string
-	rank       int
-	bucketID   string
-	wtuWeight  float64
+	enum          string
+	alias         string
+	label         string
+	family        string
+	checkpoint    string
+	icon          string
+	rank          int
+	bucketID      string
+	wtuWeight     float64
+	deprecated    bool
+	eligibleRoles []string
+}
+
+func (e modelCatalogEntry) allowsRole(role string) bool {
+	if len(e.eligibleRoles) == 0 {
+		return true
+	}
+	want := strings.ToLower(strings.TrimSpace(role))
+	if want == "" {
+		return true
+	}
+	for _, r := range e.eligibleRoles {
+		if strings.EqualFold(strings.TrimSpace(r), want) {
+			return true
+		}
+	}
+	return false
 }
 
 type anthVerifierStep struct {
@@ -90,6 +108,11 @@ type compiledProfile struct {
 	anthPeerByRank           map[int][]string
 	anthVerifierLadder       []anthVerifierStep
 	primaryAnthCheckpoint    string
+	openaiPrimaryByRank      map[int][]string
+	openaiPeerByRank         map[int][]string
+	openaiVerifierLadder     []anthVerifierStep
+	primaryOpenAICheckpoint  string
+	has3POpenAI              bool
 	flashTrustRungs          []cascadeRung
 	wtuOffloadRungs          []cascadeRung
 	r2FlashTrustRungs        []cascadeRung
@@ -156,6 +179,7 @@ func profilesEqual(a, b modelprofile.Profile) bool {
 		if ma.Code != mb.Code || ma.Alias != mb.Alias || ma.Label != mb.Label ||
 			ma.Family != mb.Family || ma.Checkpoint != mb.Checkpoint || ma.Icon != mb.Icon ||
 			ma.Rank != mb.Rank || ma.BucketID != mb.BucketID || ma.WTUWeight != mb.WTUWeight ||
+			ma.Deprecated != mb.Deprecated || !slices.Equal(ma.EligibleRoles, mb.EligibleRoles) ||
 			!slices.Equal(ma.Aliases, mb.Aliases) ||
 			!slices.Equal(ma.OpA, mb.OpA) || !slices.Equal(ma.OpB, mb.OpB) ||
 			!slices.Equal(ma.OpC, mb.OpC) || !slices.Equal(ma.OpD, mb.OpD) ||
@@ -165,8 +189,8 @@ func profilesEqual(a, b modelprofile.Profile) bool {
 	}
 	for i := range a.Buckets {
 		ba, bb := a.Buckets[i], b.Buckets[i]
-		if ba.BucketID != bb.BucketID || ba.Family != bb.Family || ba.Unit != bb.Unit ||
-			ba.Window != bb.Window || ba.Capacity != bb.Capacity || ba.Role != bb.Role ||
+		if ba.BucketID != bb.BucketID || ba.Family != bb.Family || !slices.Equal(ba.Families, bb.Families) ||
+			ba.Unit != bb.Unit || ba.Window != bb.Window || ba.Capacity != bb.Capacity || ba.Role != bb.Role ||
 			!slices.Equal(ba.Roles, bb.Roles) {
 			return false
 		}
@@ -174,7 +198,7 @@ func profilesEqual(a, b modelprofile.Profile) bool {
 	for k, ca := range a.CascadeProfiles {
 		cb, ok := b.CascadeProfiles[k]
 		if !ok || ca.DefaultPrimary != cb.DefaultPrimary || ca.IsAnthropic != cb.IsAnthropic ||
-			ca.ScoreEligible != cb.ScoreEligible ||
+			ca.Is3P != cb.Is3P || ca.ScoreEligible != cb.ScoreEligible ||
 			!slices.Equal(ca.OpA, cb.OpA) || !slices.Equal(ca.OpC, cb.OpC) {
 			return false
 		}
@@ -202,6 +226,8 @@ func compileProfile(p modelprofile.Profile) *compiledProfile {
 		googleByRank:             make(map[int][]string),
 		anthPrimaryByRank:        make(map[int][]string),
 		anthPeerByRank:           make(map[int][]string),
+		openaiPrimaryByRank:      make(map[int][]string),
+		openaiPeerByRank:         make(map[int][]string),
 		orchestratorEnums:        make(map[string]bool),
 		thinkingEffortLadders:    make(map[string][]string),
 		thinkingCheckpointByEnum: make(map[string]string),
@@ -210,7 +236,7 @@ func compileProfile(p modelprofile.Profile) *compiledProfile {
 	for _, b := range p.Buckets {
 		if bid := strings.TrimSpace(b.BucketID); bid != "" {
 			cp.bucketSpecByLow[strings.ToLower(bid)] = b
-			cp.bucketHints[bid] = BucketMeta{BucketID: bid, Family: strings.ToLower(strings.TrimSpace(b.Family)), Unit: strings.TrimSpace(b.Unit), Window: strings.TrimSpace(b.Window), Capacity: b.Capacity, IsStaticHint: true}
+			cp.bucketHints[bid] = BucketMeta{BucketID: bid, Family: strings.ToLower(strings.TrimSpace(b.Family)), Families: b.AllFamilies(), Unit: strings.TrimSpace(b.Unit), Window: strings.TrimSpace(b.Window), Capacity: b.Capacity, IsStaticHint: true}
 		}
 	}
 
@@ -274,15 +300,20 @@ func compileProfile(p modelprofile.Profile) *compiledProfile {
 			weight = 1.0
 		}
 		entry := modelCatalogEntry{
-			enum:       enum,
-			alias:      alias,
-			label:      label,
-			family:     fam,
-			checkpoint: ckpt,
-			icon:       strings.ToLower(strings.TrimSpace(s.Icon)),
-			rank:       s.Rank,
-			bucketID:   strings.TrimSpace(s.BucketID),
-			wtuWeight:  weight,
+			enum:          enum,
+			alias:         alias,
+			label:         label,
+			family:        fam,
+			checkpoint:    ckpt,
+			icon:          strings.ToLower(strings.TrimSpace(s.Icon)),
+			rank:          s.Rank,
+			bucketID:      strings.TrimSpace(s.BucketID),
+			wtuWeight:     weight,
+			deprecated:    s.Deprecated,
+			eligibleRoles: slices.Clone(s.EligibleRoles),
+		}
+		if fam == "openai" && cp.bucketHasRole(entry.bucketID, "3p_reserve") {
+			cp.has3POpenAI = true
 		}
 		upperEnum := strings.ToUpper(enum)
 		cp.entryByUpperEnum[upperEnum] = entry
@@ -344,11 +375,19 @@ func compileProfile(p modelprofile.Profile) *compiledProfile {
 		}
 	}
 
-	// Determine primary Anthropic checkpoint from cascade profiles or model order.
+	// Determine primary Anthropic and OpenAI 3P checkpoints from cascade profiles or model order.
 	for _, profName := range []string{"anthropic-verifier", "3p-worker"} {
 		if spec, ok := p.CascadeProfiles[profName]; ok && spec.DefaultPrimary != "" {
-			if ms, _, found := p.ResolveModelRef(spec.DefaultPrimary); found && ms.Checkpoint != "" {
+			if ms, _, found := p.ResolveModelRef(spec.DefaultPrimary); found && strings.EqualFold(ms.Family, "anthropic") && ms.Checkpoint != "" {
 				cp.primaryAnthCheckpoint = strings.ToLower(strings.TrimSpace(ms.Checkpoint))
+				break
+			}
+		}
+	}
+	if cp.primaryAnthCheckpoint == "" {
+		for _, s := range p.Models {
+			if strings.EqualFold(s.Family, "anthropic") && !s.Deprecated && s.Checkpoint != "" {
+				cp.primaryAnthCheckpoint = strings.ToLower(strings.TrimSpace(s.Checkpoint))
 				break
 			}
 		}
@@ -357,6 +396,30 @@ func compileProfile(p modelprofile.Profile) *compiledProfile {
 		for _, s := range p.Models {
 			if strings.EqualFold(s.Family, "anthropic") && s.Checkpoint != "" {
 				cp.primaryAnthCheckpoint = strings.ToLower(strings.TrimSpace(s.Checkpoint))
+				break
+			}
+		}
+	}
+	for _, profName := range []string{"openai-verifier", "3p-worker"} {
+		if spec, ok := p.CascadeProfiles[profName]; ok && spec.DefaultPrimary != "" {
+			if ms, _, found := p.ResolveModelRef(spec.DefaultPrimary); found && strings.EqualFold(ms.Family, "openai") && ms.Checkpoint != "" {
+				cp.primaryOpenAICheckpoint = strings.ToLower(strings.TrimSpace(ms.Checkpoint))
+				break
+			}
+		}
+	}
+	if cp.primaryOpenAICheckpoint == "" {
+		for _, s := range p.Models {
+			if strings.EqualFold(s.Family, "openai") && !s.Deprecated && s.Checkpoint != "" && !strings.EqualFold(s.Checkpoint, "codex") {
+				cp.primaryOpenAICheckpoint = strings.ToLower(strings.TrimSpace(s.Checkpoint))
+				break
+			}
+		}
+	}
+	if cp.primaryOpenAICheckpoint == "" {
+		for _, s := range p.Models {
+			if strings.EqualFold(s.Family, "openai") && s.Checkpoint != "" {
+				cp.primaryOpenAICheckpoint = strings.ToLower(strings.TrimSpace(s.Checkpoint))
 				break
 			}
 		}
@@ -386,6 +449,7 @@ func compileProfile(p modelprofile.Profile) *compiledProfile {
 		order  int
 	}
 	var anthPeers []rankedPeer
+	var openaiPeers []rankedPeer
 
 	for idx, s := range p.Models {
 		enum := specEnum(s)
@@ -429,6 +493,18 @@ func compileProfile(p modelprofile.Profile) *compiledProfile {
 			} else {
 				anthPeers = append(anthPeers, rankedPeer{enum: enum, rank: entry.rank, weight: entry.wtuWeight, order: idx})
 			}
+		case "openai":
+			isPrimary := (cp.primaryOpenAICheckpoint != "" && strings.EqualFold(entry.checkpoint, cp.primaryOpenAICheckpoint)) ||
+				(cp.primaryOpenAICheckpoint == "" && entry.wtuWeight <= 1.0)
+			if isPrimary {
+				cp.openaiPrimaryByRank[entry.rank] = append(cp.openaiPrimaryByRank[entry.rank], enum)
+				cp.openaiVerifierLadder = append(cp.openaiVerifierLadder, anthVerifierStep{
+					enum: enum, alias: entry.alias, rank: entry.rank,
+					think: liteThinkingScore(entry.label), order: idx,
+				})
+			} else {
+				openaiPeers = append(openaiPeers, rankedPeer{enum: enum, rank: entry.rank, weight: entry.wtuWeight, order: idx})
+			}
 		}
 	}
 
@@ -447,7 +523,7 @@ func compileProfile(p modelprofile.Profile) *compiledProfile {
 		cp.googleByRank[g.rank] = append(cp.googleByRank[g.rank], g.enum)
 	}
 
-	// Sort Anthropic verifier ladder ascending by rank -> thinking score -> order.
+	// Sort Anthropic and OpenAI 3P verifier ladders ascending by rank -> thinking score -> order.
 	slices.SortFunc(cp.anthVerifierLadder, func(a, b anthVerifierStep) int {
 		return cmp.Or(cmp.Compare(a.rank, b.rank), cmp.Compare(a.think, b.think), cmp.Compare(a.order, b.order))
 	})
@@ -456,6 +532,15 @@ func compileProfile(p modelprofile.Profile) *compiledProfile {
 	})
 	for _, peer := range anthPeers {
 		cp.anthPeerByRank[peer.rank] = append(cp.anthPeerByRank[peer.rank], peer.enum)
+	}
+	slices.SortFunc(cp.openaiVerifierLadder, func(a, b anthVerifierStep) int {
+		return cmp.Or(cmp.Compare(a.rank, b.rank), cmp.Compare(a.think, b.think), cmp.Compare(a.order, b.order))
+	})
+	slices.SortFunc(openaiPeers, func(a, b rankedPeer) int {
+		return cmp.Or(cmp.Compare(a.rank, b.rank), cmp.Compare(a.weight, b.weight), cmp.Compare(a.order, b.order))
+	})
+	for _, peer := range openaiPeers {
+		cp.openaiPeerByRank[peer.rank] = append(cp.openaiPeerByRank[peer.rank], peer.enum)
 	}
 
 	// Build call-metered Flash Trust rungs (best highest-rank model per flash_trust bucket, Next first).
@@ -657,9 +742,164 @@ func (cp *compiledProfile) bucketSpec(bid string) (modelprofile.BucketSpec, bool
 
 func (cp *compiledProfile) bucketMetaForID(bid string) (BucketMeta, bool) {
 	if b, ok := cp.bucketSpec(bid); ok {
-		return BucketMeta{BucketID: b.BucketID, Family: strings.ToLower(strings.TrimSpace(b.Family)), Unit: strings.TrimSpace(b.Unit), Window: strings.TrimSpace(b.Window), Capacity: b.Capacity, IsStaticHint: true}, true
+		return BucketMeta{BucketID: b.BucketID, Family: strings.ToLower(strings.TrimSpace(b.Family)), Families: b.AllFamilies(), Unit: strings.TrimSpace(b.Unit), Window: strings.TrimSpace(b.Window), Capacity: b.Capacity, IsStaticHint: true}, true
 	}
 	return BucketMeta{}, false
+}
+
+func (cp *compiledProfile) threePVerifierLadderForFamily(fam string) []anthVerifierStep {
+	switch strings.ToLower(strings.TrimSpace(fam)) {
+	case "openai":
+		if len(cp.openaiVerifierLadder) > 0 {
+			return cp.openaiVerifierLadder
+		}
+		return cp.anthVerifierLadder
+	default:
+		if len(cp.anthVerifierLadder) > 0 {
+			return cp.anthVerifierLadder
+		}
+		return cp.openaiVerifierLadder
+	}
+}
+
+func (cp *compiledProfile) threePPrimaryByRankForFamily(fam string, rank int) []string {
+	switch strings.ToLower(strings.TrimSpace(fam)) {
+	case "openai":
+		if len(cp.openaiPrimaryByRank[rank]) > 0 {
+			return cp.openaiPrimaryByRank[rank]
+		}
+		return cp.anthPrimaryByRank[rank]
+	default:
+		if len(cp.anthPrimaryByRank[rank]) > 0 {
+			return cp.anthPrimaryByRank[rank]
+		}
+		return cp.openaiPrimaryByRank[rank]
+	}
+}
+
+func (cp *compiledProfile) threePPeerByRankForFamily(fam string, rank int) []string {
+	switch strings.ToLower(strings.TrimSpace(fam)) {
+	case "openai":
+		if len(cp.openaiPeerByRank[rank]) > 0 {
+			return cp.openaiPeerByRank[rank]
+		}
+		return cp.anthPeerByRank[rank]
+	default:
+		if len(cp.anthPeerByRank[rank]) > 0 {
+			return cp.anthPeerByRank[rank]
+		}
+		return cp.openaiPeerByRank[rank]
+	}
+}
+
+func (cp *compiledProfile) threePVerifierAliasForTier(fam, tier string) string {
+	normTier := NormalizeCostTier(tier)
+	wantRank := 2
+	switch normTier {
+	case CostTierComplex:
+		wantRank = 3
+	case CostTierCritical:
+		wantRank = 4
+	}
+	if strings.EqualFold(strings.TrimSpace(fam), "openai") {
+		ladder := cp.openaiVerifierLadder
+		// Prefer exact rank match on primary OpenAI 3P checkpoint (e.g. astra-low/medium/xhigh),
+		// then peer OpenAI 3P checkpoints (e.g. sol-low/medium/high/xhigh), then openai-verifier primary.
+		for _, step := range ladder {
+			if step.rank == wantRank {
+				return step.alias
+			}
+		}
+		for _, en := range cp.openaiPeerByRank[wantRank] {
+			if e, ok := cp.entryByUpperEnum[strings.ToUpper(en)]; ok && e.alias != "" {
+				return e.alias
+			}
+		}
+		if len(ladder) > 0 {
+			return ladder[0].alias
+		}
+		if al := cp.cascadePrimaryAlias("openai-verifier"); al != "" {
+			return al
+		}
+		return "codex"
+	}
+	// Anthropic default: keep canonical opus-{low,medium,high} on profiles without
+	// deprecated opus, and prefer active primary Anthropic checkpoint when opus is deprecated.
+	defaultOpus := "opus-low"
+	switch normTier {
+	case CostTierComplex:
+		defaultOpus = "opus-medium"
+	case CostTierCritical:
+		defaultOpus = "opus-high"
+	}
+	if e, ok := cp.lookup(defaultOpus); ok && e.deprecated {
+		for _, step := range cp.anthVerifierLadder {
+			if step.rank == wantRank {
+				return step.alias
+			}
+		}
+		if rep := cp.fariReplacementEnums(e.label, e.enum, e.alias); len(rep) > 0 {
+			return cp.canonicalAliasForEnum(rep[0])
+		}
+	}
+	return defaultOpus
+}
+
+// fariReplacementEnums resolves Fari-declared checkpoint replacements (from
+// `decision param "replacement"` in modeltaper `.fari` files) to concrete
+// profile model enums ordered by matching effort level and cost rank.
+func (cp *compiledProfile) fariReplacementEnums(label, enum, alias string) []string {
+	repID := modeltaper.ReplacementFor(enum, label, alias)
+	if repID == "" {
+		return nil
+	}
+	primEff := effortLevelScore(label + " " + alias + " " + enum)
+	primRank := cp.inferCostRank(label, enum, alias)
+	type cand struct {
+		enum      string
+		effDiff   int
+		rankDiff  int
+		order     int
+	}
+	var cands []cand
+	for idx, s := range cp.models {
+		en := specEnum(s)
+		if en == "" || strings.EqualFold(en, enum) {
+			continue
+		}
+		al := specAlias(s)
+		if modeltaper.Match(en, s.Label, al, s.Checkpoint) != repID {
+			continue
+		}
+		cEff := effortLevelScore(s.Label + " " + al + " " + en)
+		// Map max(5) <-> xhigh(4) smoothly when one checkpoint caps at xhigh and the other at max.
+		pEff := primEff
+		if pEff == 5 && cEff == 4 {
+			pEff = 4
+		} else if pEff == 4 && cEff == 5 {
+			cEff = 4
+		}
+		effDiff := pEff - cEff
+		if effDiff < 0 {
+			effDiff = -effDiff
+		}
+		rankDiff := primRank - s.Rank
+		if rankDiff < 0 {
+			rankDiff = -rankDiff
+		}
+		cands = append(cands, cand{enum: en, effDiff: effDiff, rankDiff: rankDiff, order: idx})
+	}
+	if len(cands) == 0 {
+		return nil
+	}
+	slices.SortFunc(cands, func(a, b cand) int {
+		return cmp.Or(cmp.Compare(a.effDiff, b.effDiff), cmp.Compare(a.rankDiff, b.rankDiff), cmp.Compare(a.order, b.order))
+	})
+	out := make([]string, 0, len(cands))
+	for _, c := range cands {
+		out = append(out, c.enum)
+	}
+	return out
 }
 
 func (cp *compiledProfile) isBucketWTU(bid string) bool {
@@ -970,7 +1210,7 @@ func (cp *compiledProfile) inferCostRank(label, enum, requested string) int {
 	}
 	bestLen, bestRank := 0, 0
 	for _, s := range cp.models {
-		if s.Rank <= 0 || strings.EqualFold(s.Family, "openai") {
+		if s.Rank <= 0 || strings.EqualFold(strings.TrimSpace(s.Checkpoint), "codex") {
 			continue
 		}
 		for _, tok := range []string{s.Code, s.Label, s.Alias} {
@@ -1058,7 +1298,7 @@ func (cp *compiledProfile) inferCheckpoint(label, enum, requested string) string
 	bestLen, bestCP := 0, ""
 	for _, s := range cp.models {
 		ckpt := strings.ToLower(strings.TrimSpace(s.Checkpoint))
-		if ckpt == "" || strings.EqualFold(s.Family, "openai") {
+		if ckpt == "" || strings.EqualFold(ckpt, "codex") {
 			continue
 		}
 		for _, tok := range []string{s.Code, s.Label, s.Alias, ckpt} {
@@ -1239,6 +1479,8 @@ var publicCheckpointRules = []struct {
 	{"flash-lite", []string{"flash-lite", "flash lite"}},
 	{"pro", []string{"pro-max", "pro max", "pro-next", "pro next", "pro-high", "pro high", "pro-orchestrator", "pro orchestrator"}},
 	{"flash", []string{"flash-next", "flash next", "flash"}},
+	{"gpt-6.3-astra", []string{"6.3-astra", "6-3-astra", "6.3 astra", "astra-low", "astra-medium", "astra-high", "astra-xhigh", "astra-max", "astra ("}},
+	{"gpt-6.2-sol", []string{"6.2-sol", "6-2-sol", "6.2 sol", "sol-low", "sol-medium", "sol-high", "sol-xhigh", "sol-max", "sol ("}},
 	{"opus", []string{"opus"}},
 	{"sonnet", []string{"sonnet"}},
 	{"haiku", []string{"haiku"}},

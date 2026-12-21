@@ -24,10 +24,19 @@ type admissionStrOracleCase struct {
 
 func origNormalizeFamily(family string) string {
 	switch f := strings.ToLower(strings.TrimSpace(family)); f {
-	case "google", "anthropic":
+	case "google", "anthropic", "openai":
 		return f
 	default:
 		return ""
+	}
+}
+
+func origIs3PFamily(family string) bool {
+	switch strings.ToLower(strings.TrimSpace(family)) {
+	case "anthropic", "claude", "openai", "gpt", "codex", "astra", "sol":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -119,6 +128,9 @@ func TestAdmissionDecisionParity(t *testing.T) {
 	for _, in := range inputs {
 		if got, want := NormalizeFamily(in), origNormalizeFamily(in); got != want {
 			t.Fatalf("NormalizeFamily(%q): got %q, orig %q", in, got, want)
+		}
+		if got, want := Is3PFamily(in), origIs3PFamily(in); got != want {
+			t.Fatalf("Is3PFamily(%q): got %v, orig %v", in, got, want)
 		}
 		if got, want := inferUnitFromBucketID(in), origInferUnitFromBucketID(in); got != want {
 			t.Fatalf("inferUnitFromBucketID(%q): got %q, orig %q", in, got, want)

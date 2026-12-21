@@ -964,6 +964,9 @@ func (m *Manager) collectBlackboardLayers(swarmID, parentSwarmID string, ownBB *
 		if len(wsNotes) > 0 {
 			layers = append(layers, wsNotes)
 		}
+		if recentBB := m.recentCompletedBlackboard(swarmID, wsURIs); len(recentBB) > 0 {
+			layers = append(layers, recentBB)
+		}
 	}
 	return layers, nil
 }

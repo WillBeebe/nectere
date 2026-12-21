@@ -68,8 +68,8 @@ func NewModel(visible bool, hidden bool, hasEyebrow bool, eyebrow string, status
 		return Model{}, fmt.Errorf("length %d outside [0,64]", len(eyebrow))
 	}
 	for f4v1 := 0; f4v1 < len(eyebrow); f4v1++ {
-		if eyebrow[f4v1] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if eyebrow[f4v1] < 32 || eyebrow[f4v1] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(statusLabel)) < 1 || uint64(len(statusLabel)) > 256 {
@@ -88,16 +88,16 @@ func NewModel(visible bool, hidden bool, hasEyebrow bool, eyebrow string, status
 		return Model{}, fmt.Errorf("length %d outside [1,64]", len(actionLabel))
 	}
 	for f4v2 := 0; f4v2 < len(actionLabel); f4v2++ {
-		if actionLabel[f4v2] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if actionLabel[f4v2] < 32 || actionLabel[f4v2] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(secondaryLabel)) < 1 || uint64(len(secondaryLabel)) > 64 {
 		return Model{}, fmt.Errorf("length %d outside [1,64]", len(secondaryLabel))
 	}
 	for f4v3 := 0; f4v3 < len(secondaryLabel); f4v3++ {
-		if secondaryLabel[f4v3] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if secondaryLabel[f4v3] < 32 || secondaryLabel[f4v3] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return Model{
@@ -123,8 +123,8 @@ func (r Model) Validate() error {
 		return fmt.Errorf("length %d outside [0,64]", len(r.eyebrow))
 	}
 	for f4v4 := 0; f4v4 < len(r.eyebrow); f4v4++ {
-		if r.eyebrow[f4v4] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.eyebrow[f4v4] < 32 || r.eyebrow[f4v4] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.statusLabel)) < 1 || uint64(len(r.statusLabel)) > 256 {
@@ -143,16 +143,16 @@ func (r Model) Validate() error {
 		return fmt.Errorf("length %d outside [1,64]", len(r.actionLabel))
 	}
 	for f4v5 := 0; f4v5 < len(r.actionLabel); f4v5++ {
-		if r.actionLabel[f4v5] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.actionLabel[f4v5] < 32 || r.actionLabel[f4v5] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.secondaryLabel)) < 1 || uint64(len(r.secondaryLabel)) > 64 {
 		return fmt.Errorf("length %d outside [1,64]", len(r.secondaryLabel))
 	}
 	for f4v6 := 0; f4v6 < len(r.secondaryLabel); f4v6++ {
-		if r.secondaryLabel[f4v6] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.secondaryLabel[f4v6] < 32 || r.secondaryLabel[f4v6] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return nil

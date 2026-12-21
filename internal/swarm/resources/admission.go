@@ -31,14 +31,14 @@ const (
 	EnvNon3PHardFloorPct          = "NECTERE_NON3P_HARD_FLOOR_PCT"
 )
 
-func is3PFamily(family string) bool {
-	switch strings.ToLower(strings.TrimSpace(family)) {
-	case "anthropic", "claude":
-		return true
-	default:
-		return false
-	}
+// Is3PFamily reports whether family is a 3P quota family (Anthropic or OpenAI),
+// evaluated from admission.fari (DecideAdmissionIs3p).
+func Is3PFamily(family string) bool {
+	res, err := DecideAdmissionIs3p(DecideAdmissionIs3pInput{Family: faritext.Keyword(family)})
+	return err == nil && res.Is3p
 }
+
+func is3PFamily(family string) bool { return Is3PFamily(family) }
 
 func parseEnvPctOptional(envKey string) (float64, bool) {
 	raw := strings.TrimSpace(os.Getenv(envKey))
@@ -115,12 +115,59 @@ type BucketObservations struct {
 	ModelBuckets, LabelBuckets map[string]string
 }
 type BucketMeta struct {
-	BucketID     string  `json:"bucket_id"`
-	Family       string  `json:"family"`
-	Unit         string  `json:"unit"`
-	Window       string  `json:"window,omitempty"`
-	Capacity     float64 `json:"capacity"`
-	IsStaticHint bool    `json:"is_static_hint,omitempty"`
+	BucketID     string   `json:"bucket_id"`
+	Family       string   `json:"family"`
+	Families     []string `json:"families,omitempty"`
+	Unit         string   `json:"unit"`
+	Window       string   `json:"window,omitempty"`
+	Capacity     float64  `json:"capacity"`
+	IsStaticHint bool     `json:"is_static_hint,omitempty"`
+}
+
+// AllFamilies returns all distinct lowercase families covered by this bucket.
+func (m BucketMeta) AllFamilies() []string {
+	var out []string
+	add := func(raw string) {
+		f := strings.ToLower(strings.TrimSpace(raw))
+		if f != "" && f != "other" && !slices.Contains(out, f) {
+			out = append(out, f)
+		}
+	}
+	add(m.Family)
+	for _, f := range m.Families {
+		add(f)
+	}
+	return out
+}
+
+// MatchesFamily reports whether this bucket covers fam (case-insensitive).
+func (m BucketMeta) MatchesFamily(fam string) bool {
+	want := strings.ToLower(strings.TrimSpace(fam))
+	if want == "" {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(m.Family), want) {
+		return true
+	}
+	for _, f := range m.Families {
+		if strings.EqualFold(strings.TrimSpace(f), want) {
+			return true
+		}
+	}
+	return false
+}
+
+// Has3PFamily reports whether any family covered by this bucket is a 3P family.
+func (m BucketMeta) Has3PFamily() bool {
+	if Is3PFamily(m.Family) {
+		return true
+	}
+	for _, f := range m.Families {
+		if Is3PFamily(f) {
+			return true
+		}
+	}
+	return false
 }
 
 type BucketStatus struct {
@@ -455,7 +502,7 @@ func (c *FamilyAdmission) pool() *aimdPool {
 // NewFamilyAdmission constructs a per-family AIMD controller bounded by
 // min=2, init=min(16, maxLocal/2) (clamped >= 2), and max=maxLocal.
 func NewFamilyAdmission(maxLocal int) *FamilyAdmission {
-	return &FamilyAdmission{aimdPool: newAIMDPool(maxLocal, "google", "anthropic")}
+	return &FamilyAdmission{aimdPool: newAIMDPool(maxLocal, "google", "anthropic", "openai")}
 }
 
 func NormalizeFamily(family string) string {
@@ -518,7 +565,7 @@ func (c *FamilyAdmission) UpdateObservationsSeq(seq uint64, models []FamilyObser
 		maxQuota                        float64
 		resetAt                         time.Time
 	}
-	byFam := map[string]*agg{"google": {}, "anthropic": {}}
+	byFam := map[string]*agg{"google": {}, "anthropic": {}, "openai": {}}
 	for _, m := range models {
 		a := byFam[NormalizeFamily(m.Family)]
 		if a == nil {
@@ -541,10 +588,12 @@ func (c *FamilyAdmission) UpdateObservationsSeq(seq uint64, models []FamilyObser
 	famHardFloors := map[string]float64{
 		"google":    HardFloorPctForFamily("google"),
 		"anthropic": HardFloorPctForFamily("anthropic"),
+		"openai":    HardFloorPctForFamily("openai"),
 	}
 	famSoftFloors := map[string]float64{
 		"google":    SoftQuotaFloorPctForFamily("google"),
 		"anthropic": SoftQuotaFloorPctForFamily("anthropic"),
+		"openai":    SoftQuotaFloorPctForFamily("openai"),
 	}
 	applied := false
 	c.withLock(func(now time.Time) {
@@ -709,7 +758,7 @@ func (c *BucketAdmission) UpdateObservationsSeq(seq uint64, models []lsclient.Mo
 		famSoftFloor := DefaultNon3PSoftQuotaFloorPct
 		if hasEnvSoft {
 			famSoftFloor = envSoft
-		} else if is3PFamily(st.meta.Family) {
+		} else if st.meta.Has3PFamily() {
 			famSoftFloor = Default3PSoftQuotaFloorPct
 		}
 		if bv.AnyEnabled && bv.QuotaKnown && !st.expired && bv.QuotaPct < famSoftFloor {
@@ -738,7 +787,7 @@ func (c *BucketAdmission) AdvertisedBucketQuotas() (map[string]int, map[string]i
 			bucketPct[bid] = pct
 			livePctByKey[bid] = pct
 			authoritative[bid] = struct{}{}
-			if fam := strings.ToLower(strings.TrimSpace(bs.Family)); fam != "" {
+			for _, fam := range st.meta.AllFamilies() {
 				if prev, exists := famPct[fam]; !exists || pct > prev {
 					famPct[fam] = pct
 				}
@@ -794,7 +843,7 @@ func (c *BucketAdmission) IsBucketDegradedQuota(bucketID string) bool {
 		softFloor := DefaultNon3PSoftQuotaFloorPct
 		if hasEnvSoft {
 			softFloor = envSoft
-		} else if is3PFamily(st.meta.Family) {
+		} else if st.meta.Has3PFamily() {
 			softFloor = Default3PSoftQuotaFloorPct
 		}
 		return st.isFrozen(now) || (!st.expired && st.quotaKnown && st.quotaPct <= softFloor)
@@ -833,7 +882,7 @@ func (c *BucketAdmission) isFamilyUnavailable(family string, verifier bool) bool
 	found, avail := false, false
 	c.withLock(func(now time.Time) {
 		for _, st := range c.entries {
-			if st.liveInCatalog && strings.EqualFold(st.meta.Family, fam) {
+			if st.liveInCatalog && st.meta.MatchesFamily(fam) {
 				found = true
 				if !st.isFrozen(now) && (verifier || !st.isVerifierReserveActive(now)) {
 					avail = true
@@ -843,6 +892,32 @@ func (c *BucketAdmission) isFamilyUnavailable(family string, verifier bool) bool
 		}
 	})
 	return found && !avail
+}
+
+// Is3PUnavailable reports whether every live 3P (Anthropic/OpenAI) bucket is
+// unavailable for the given verifier/worker reserve mode.
+func (c *BucketAdmission) Is3PUnavailable(verifier bool) bool {
+	if c == nil {
+		return false
+	}
+	found, avail := false, false
+	c.withLock(func(now time.Time) {
+		for _, st := range c.entries {
+			if st.liveInCatalog && st.meta.Has3PFamily() {
+				found = true
+				if !st.isFrozen(now) && (verifier || !st.isVerifierReserveActive(now)) {
+					avail = true
+					return
+				}
+			}
+		}
+	})
+	return found && !avail
+}
+
+// Is3PExhausted reports whether every live 3P (Anthropic/OpenAI) bucket is frozen/disabled.
+func (c *BucketAdmission) Is3PExhausted() bool {
+	return c.Is3PUnavailable(true)
 }
 
 func (c *BucketAdmission) IsFamilyUnavailable(family string, verifier bool) bool {

@@ -2,7 +2,9 @@
 package reproduction
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"time"
@@ -18,21 +20,79 @@ import (
 // retained identity fingerprints, and Inputs are independently selected source
 // and recipe digests. Request is the signed, single-use challenge to be checked.
 // The policy must remain unchanged for the lifetime of a workflow.
+//
+// Additive Speculum fields (Method, MethodPolicyJSON, MethodPolicySHA256,
+// Quorum, MaxAgeSeconds, Spec) are all omitempty so legacy byte-mode policies
+// retain identical JSON serialization and policy digests.
 type Policy struct {
-	Pair      specwitness.Pair   `json:"pair"`
-	Inputs    specwitness.Inputs `json:"inputs"`
-	Request   nex.SignedPacket   `json:"request"`
-	OwnerID   string             `json:"owner_id"`
-	WitnessID string             `json:"witness_id"`
+	Pair               specwitness.Pair       `json:"pair"`
+	Inputs             specwitness.Inputs     `json:"inputs"`
+	Request            nex.SignedPacket  `json:"request"`
+	OwnerID            string            `json:"owner_id"`
+	WitnessID          string            `json:"witness_id"`
+	Method             string            `json:"method,omitempty"`
+	MethodPolicyJSON   json.RawMessage   `json:"method_policy_json,omitempty"`
+	MethodPolicySHA256 string            `json:"method_policy_sha256,omitempty"`
+	Quorum             *QuorumPolicy     `json:"quorum,omitempty"`
+	MaxAgeSeconds      int64             `json:"max_age_seconds,omitempty"`
+	Spec               *ReproductionSpec `json:"spec,omitempty"`
 }
 
 // Evidence contains only signed replies, never credentials or paths.
 type Evidence struct {
-	Owner   *speculum.AttestationEnvelope `json:"owner,omitempty"`
-	Witness *speculum.AttestationEnvelope `json:"witness,omitempty"`
+	Owner         *speculum.AttestationEnvelope `json:"owner,omitempty"`
+	Witness       *speculum.AttestationEnvelope `json:"witness,omitempty"`
+	Witnesses     []WitnessRecord               `json:"witnesses,omitempty"`
+	CapsuleBytes  []byte                        `json:"capsule_bytes,omitempty"`
+	CapsuleSHA256 string                        `json:"capsule_sha256,omitempty"`
+	Revocations   []json.RawMessage             `json:"revocations,omitempty"`
+}
+
+func validatePolicyExtensions(p Policy) error {
+	if p.Method != "" {
+		if err := ValidateMethod(p.Method); err != nil {
+			return err
+		}
+	}
+	if p.MethodPolicySHA256 != "" && speculum.ValidateSHA256(p.MethodPolicySHA256) != nil {
+		return fmt.Errorf("%w: method_policy_sha256 requires a lowercase SHA-256 digest", ErrInvalidSpec)
+	}
+	if len(bytes.TrimSpace(p.MethodPolicyJSON)) > 0 {
+		canon, err := canonicalizeMethodPolicyJSON(p.MethodPolicyJSON, p.Method)
+		if err != nil {
+			return err
+		}
+		if p.MethodPolicySHA256 != "" && digestBytes(canon) != p.MethodPolicySHA256 {
+			return fmt.Errorf("%w: method_policy_json digest does not match method_policy_sha256", ErrInvalidSpec)
+		}
+	}
+	if p.Quorum != nil {
+		if err := p.Quorum.Validate(); err != nil {
+			return err
+		}
+	}
+	if p.MaxAgeSeconds < 0 {
+		return fmt.Errorf("%w: max_age_seconds cannot be negative", ErrInvalidSpec)
+	}
+	if p.Spec != nil {
+		if err := p.Spec.Validate(); err != nil {
+			return err
+		}
+		if p.Method != "" && p.Spec.Method != p.Method {
+			return fmt.Errorf("%w: policy method %q disagrees with spec method %q", ErrInvalidSpec, p.Method, p.Spec.Method)
+		}
+	}
+	return nil
+}
+
+func (p Policy) isCapsuleOnlyPolicy() bool {
+	return p.Spec != nil && p.OwnerID == "" && p.WitnessID == "" && len(p.Request.Signature) == 0
 }
 
 func open(p Policy, now time.Time) (*specwitness.Job, error) {
+	if err := validatePolicyExtensions(p); err != nil {
+		return nil, fmt.Errorf("reproduction: invalid extended policy: %w", err)
+	}
 	if err := p.Pair.Validate(); err != nil {
 		return nil, fmt.Errorf("reproduction: invalid pair: %w", err)
 	}
@@ -46,8 +106,15 @@ func open(p Policy, now time.Time) (*specwitness.Job, error) {
 	return job, nil
 }
 
-// ValidatePolicy verifies all trusted pins and the signed request at now.
-func ValidatePolicy(p Policy, now time.Time) error { _, err := open(p, now); return err }
+// ValidatePolicy verifies all trusted pins and the signed request (or
+// declarative Speculum ReproductionSpec) at now.
+func ValidatePolicy(p Policy, now time.Time) error {
+	if p.isCapsuleOnlyPolicy() {
+		return validatePolicyExtensions(p)
+	}
+	_, err := open(p, now)
+	return err
+}
 
 // Verify checks both signed responses and the actual local files. Only an absent
 // witness response yields unavailable; malformed evidence or artifacts are errors.

@@ -115,7 +115,7 @@ func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, 
 		return lsclient.ModelInfo{}, "", false
 	}
 	try3PFallback := func(phase string) (string, string, string, string, string, bool, bool) {
-		if curFam != "anthropic" || !hasCatalog || !eval.is3PExhausted() {
+		if !placement.Is3PQuotaFamily(curFam) || !hasCatalog || !eval.is3PExhausted() {
 			return "", "", "", "", "", false, false
 		}
 		targetRank := min(curRank, maxRank)
@@ -155,7 +155,7 @@ func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, 
 				if (curEnum != "" && strings.EqualFold(nEnum, curEnum)) || (!matchedCur && nRank <= curRank) || (req.MaxRank > 0 && nRank > req.MaxRank) {
 					continue
 				}
-				m, avail := isAvailable(nEnum, !usesReserve && nFam == "anthropic")
+				m, avail := isAvailable(nEnum, !usesReserve && placement.Is3PQuotaFamily(nFam))
 				if !avail {
 					if hasCatalog || known {
 						continue
@@ -184,7 +184,7 @@ func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, 
 			if (curEnum != "" && strings.EqualFold(nEnum, curEnum)) || (!matchedCur && nRank <= curRank) || (req.MaxRank > 0 && nRank > req.MaxRank) {
 				continue
 			}
-			m, avail := isAvailable(nEnum, !usesReserve && nFam == "anthropic")
+			m, avail := isAvailable(nEnum, !usesReserve && placement.Is3PQuotaFamily(nFam))
 			if !avail {
 				if hasCatalog || known {
 					continue
@@ -206,14 +206,29 @@ func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, 
 	}
 
 	if usesReserve {
-		if curFam == "anthropic" {
+		if placement.Is3PQuotaFamily(curFam) {
 			if hasCatalog && eval.is3PExhausted() {
 				if req.RequireStrictCrossFamily {
 					return "", "", "", "", ErrStrictCrossFamilyExhausted.Error(), false, false
 				}
 				return try3PFallback("verifier escalation")
 			}
-			ladder := prof.anthVerifierLadder
+			ladder := prof.threePVerifierLadderForFamily(curFam)
+			famOf := func(m lsclient.ModelInfo) string {
+				return nonEmpty(prof.autoEnrollModel(m).family, curFam)
+			}
+			peersFor := func(step anthVerifierStep) []string {
+				var peerEnums []string
+				for _, p := range prof.opCMap[strings.ToUpper(step.enum)] {
+					peerEnums = append(peerEnums, p.enum)
+				}
+				for _, rep := range prof.fariReplacementEnums(step.alias, step.enum, step.alias) {
+					if !slices.ContainsFunc(peerEnums, func(s string) bool { return strings.EqualFold(s, rep) }) {
+						peerEnums = append(peerEnums, rep)
+					}
+				}
+				return peerEnums
+			}
 			start := len(ladder)
 			for i, step := range ladder {
 				if strings.EqualFold(step.enum, curEnum) {
@@ -224,44 +239,45 @@ func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, 
 					start = i
 				}
 			}
+			primaryAllDisabled := allPrimaryAnthropicDisabled(eval)
+			if strings.EqualFold(curFam, "openai") && prof.primaryOpenAICheckpoint != "" {
+				primaryAllDisabled = allCheckpointModelsDisabled(eval, prof.primaryOpenAICheckpoint)
+			}
 			if req.JumpToCeiling {
-				var fb *[4]string
+				var fb *[5]string
 				for i := len(ladder) - 1; i >= start; i-- {
 					step := ladder[i]
 					if req.MaxRank > 0 && step.rank > req.MaxRank {
 						continue
 					}
-					var peerEnums []string
-					for _, p := range prof.opCMap[strings.ToUpper(step.enum)] {
-						peerEnums = append(peerEnums, p.enum)
-					}
+					peerEnums := peersFor(step)
 					if m, avail := isAvailable(step.enum, false); avail {
 						if isHealthy(m) {
-							return step.alias, m.ModelEnum, m.Label, "anthropic", "verifier jump-to-ceiling escalation -> " + step.alias, false, true
+							return step.alias, m.ModelEnum, m.Label, famOf(m), "verifier jump-to-ceiling escalation -> " + step.alias, false, true
 						}
 						if bv := eval.bucketOfModel(m); bv == nil || !bv.quotaKnown || bv.quotaPct > DefaultUpWeight3PFloorPct {
 							if pm, pal, pok := pickAnthPeers(peerEnums, false, true); pok {
-								return pal, pm.ModelEnum, pm.Label, "anthropic", "verifier jump-to-ceiling escalation (3P degraded, > 40%) -> " + pal, false, true
+								return pal, pm.ModelEnum, pm.Label, famOf(pm), "verifier jump-to-ceiling escalation (3P degraded, > 40%) -> " + pal, false, true
 							}
 						}
 						if fb == nil {
-							fb = &[4]string{step.alias, m.ModelEnum, m.Label, "verifier jump-to-ceiling escalation (degraded fallback) -> " + step.alias}
+							fb = &[5]string{step.alias, m.ModelEnum, m.Label, famOf(m), "verifier jump-to-ceiling escalation (degraded fallback) -> " + step.alias}
 						}
 						continue
 					}
-					if hasCatalog && allPrimaryAnthropicDisabled(eval) {
+					if hasCatalog && primaryAllDisabled {
 						if pm, pal, pok := pickAnthPeers(peerEnums, false, true); pok {
-							return pal, pm.ModelEnum, pm.Label, "anthropic", "verifier jump-to-ceiling escalation (3P primary outage) -> " + pal, false, true
+							return pal, pm.ModelEnum, pm.Label, famOf(pm), "verifier jump-to-ceiling escalation (3P primary outage) -> " + pal, false, true
 						}
 						if fb == nil {
 							if pm, pal, pok := pickAnthPeers(peerEnums, false, false); pok {
-								fb = &[4]string{pal, pm.ModelEnum, pm.Label, "verifier jump-to-ceiling escalation (3P primary outage, degraded fallback) -> " + pal}
+								fb = &[5]string{pal, pm.ModelEnum, pm.Label, famOf(pm), "verifier jump-to-ceiling escalation (3P primary outage, degraded fallback) -> " + pal}
 							}
 						}
 					}
 				}
 				if fb != nil {
-					return fb[0], fb[1], fb[2], "anthropic", fb[3], false, true
+					return fb[0], fb[1], fb[2], fb[3], fb[4], false, true
 				}
 				return "", "", "", "", "", false, false
 			}
@@ -269,21 +285,18 @@ func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, 
 				if req.MaxRank > 0 && step.rank > req.MaxRank {
 					continue
 				}
-				var peerEnums []string
-				for _, p := range prof.opCMap[strings.ToUpper(step.enum)] {
-					peerEnums = append(peerEnums, p.enum)
-				}
+				peerEnums := peersFor(step)
 				if m, avail := isAvailable(step.enum, false); avail {
 					if bv := eval.bucketOfModel(m); !isHealthy(m) && (bv == nil || !bv.quotaKnown || bv.quotaPct > DefaultUpWeight3PFloorPct) {
 						if pm, pal, pok := pickAnthPeers(peerEnums, false, true); pok {
-							return pal, pm.ModelEnum, pm.Label, "anthropic", "verifier vertical escalation (3P degraded, > 40%) -> " + pal, false, true
+							return pal, pm.ModelEnum, pm.Label, famOf(pm), "verifier vertical escalation (3P degraded, > 40%) -> " + pal, false, true
 						}
 					}
-					return step.alias, m.ModelEnum, m.Label, "anthropic", "verifier vertical escalation -> " + step.alias, false, true
+					return step.alias, m.ModelEnum, m.Label, famOf(m), "verifier vertical escalation -> " + step.alias, false, true
 				}
-				if hasCatalog && allPrimaryAnthropicDisabled(eval) {
+				if hasCatalog && primaryAllDisabled {
 					if pm, pal, pok := pickAnthPeers(peerEnums, false, false); pok {
-						return pal, pm.ModelEnum, pm.Label, "anthropic", "verifier vertical escalation (3P primary outage) -> " + pal, false, true
+						return pal, pm.ModelEnum, pm.Label, famOf(pm), "verifier vertical escalation (3P primary outage) -> " + pal, false, true
 					}
 				}
 			}
@@ -377,21 +390,23 @@ func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, 
 				return al, m.ModelEnum, m.Label, "google", fmt.Sprintf("worker jump-to-ceiling escalation R%d->R%d (degraded fallback) -> %s", curRank, r, al), false, true
 			}
 		}
-		if curFam == "anthropic" && curRank == 4 && maxRank >= 4 {
-			for i, step := range prof.anthVerifierLadder {
-				if strings.EqualFold(step.enum, curEnum) && i+1 < len(prof.anthVerifierLadder) {
+		if placement.Is3PQuotaFamily(curFam) && curRank == 4 && maxRank >= 4 {
+			ladder := prof.threePVerifierLadderForFamily(curFam)
+			for i, step := range ladder {
+				if strings.EqualFold(step.enum, curEnum) && i+1 < len(ladder) {
 					var fb struct {
 						alias string
 						m     lsclient.ModelInfo
 					}
-					for j := len(prof.anthVerifierLadder) - 1; j > i; j-- {
-						next := prof.anthVerifierLadder[j]
+					for j := len(ladder) - 1; j > i; j-- {
+						next := ladder[j]
 						if next.rank > maxRank {
 							continue
 						}
 						if m, avail := isAvailable(next.enum, true); avail {
+							fam := nonEmpty(prof.autoEnrollModel(m).family, curFam)
 							if isHealthy(m) {
-								return next.alias, m.ModelEnum, m.Label, "anthropic", "worker jump-to-ceiling escalation to " + next.alias + " ceiling", false, true
+								return next.alias, m.ModelEnum, m.Label, fam, "worker jump-to-ceiling escalation to " + next.alias + " ceiling", false, true
 							}
 							if fb.alias == "" {
 								fb.alias, fb.m = next.alias, m
@@ -399,7 +414,8 @@ func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, 
 						}
 					}
 					if fb.alias != "" {
-						return fb.alias, fb.m.ModelEnum, fb.m.Label, "anthropic", "worker jump-to-ceiling escalation to " + fb.alias + " ceiling (degraded fallback)", false, true
+						fam := nonEmpty(prof.autoEnrollModel(fb.m).family, curFam)
+						return fb.alias, fb.m.ModelEnum, fb.m.Label, fam, "worker jump-to-ceiling escalation to " + fb.alias + " ceiling (degraded fallback)", false, true
 					}
 					break
 				}
@@ -425,12 +441,14 @@ func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, 
 			return al, m.ModelEnum, m.Label, "google", fmt.Sprintf("worker vertical escalation R%d->R%d (degraded fallback) -> %s", curRank, r, al), false, true
 		}
 	}
-	if curFam == "anthropic" && curRank == 4 && maxRank >= 4 {
-		for i, step := range prof.anthVerifierLadder {
-			if strings.EqualFold(step.enum, curEnum) && i+1 < len(prof.anthVerifierLadder) {
-				next := prof.anthVerifierLadder[i+1]
+	if placement.Is3PQuotaFamily(curFam) && curRank == 4 && maxRank >= 4 {
+		ladder := prof.threePVerifierLadderForFamily(curFam)
+		for i, step := range ladder {
+			if strings.EqualFold(step.enum, curEnum) && i+1 < len(ladder) {
+				next := ladder[i+1]
 				if m, avail := isAvailable(next.enum, true); avail {
-					return next.alias, m.ModelEnum, m.Label, "anthropic", "worker escalation to " + next.alias + " ceiling", false, true
+					fam := nonEmpty(prof.autoEnrollModel(m).family, curFam)
+					return next.alias, m.ModelEnum, m.Label, fam, "worker escalation to " + next.alias + " ceiling", false, true
 				}
 				break
 			}

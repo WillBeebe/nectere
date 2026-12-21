@@ -8,7 +8,8 @@ set lite_cascade_queries "flash-lite flash-lite-highest flash-lite-high lite"
 set family_google "google gemini"
 set family_anthropic "anthropic claude"
 set family_xai "xai grok"
-set family_openai "openai gpt codex"
+set family_openai "openai gpt codex astra sol"
+set family_3p "anthropic claude openai gpt codex astra sol"
 
 decision anneal
     input requested ""
@@ -60,5 +61,23 @@ decision cross_family_opposite
         in family_xai       -> grant "google"
         in family_openai    -> grant "google"
         _                   -> grant ""
+    end
+end
+
+decision is_3p_family
+    input family ""
+    match family
+        in family_3p -> grant true
+        _            -> grant false
+    end
+end
+
+decision family_pool
+    input family ""
+    match family
+        in family_google -> grant "google"
+        in family_3p     -> grant "3p"
+        in family_xai    -> grant "xai"
+        _                -> grant ""
     end
 end

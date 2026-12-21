@@ -415,8 +415,8 @@ func (o *Optimizer) RunOnce(ctx context.Context, reason string) (RunResult, erro
 		}
 	}
 
-	// 6. Compute bounded deterministic proposals.
-	taperPS := taperCat.Propose(taperObs, o.cfg.MinTaperSamples, o.cfg.MinKVSamples)
+	// 6. Compute bounded deterministic proposals across all 21 taper params.
+	taperPS := ProposeBundle(taperCat, taperObs, o.cfg.MinTaperSamples, o.cfg.MinKVSamples)
 	canApply := o.cfg.ApplyCooldown <= 0 || o.state.LastApplyUnixMs == 0 ||
 		now.Sub(time.UnixMilli(o.state.LastApplyUnixMs)) >= o.cfg.ApplyCooldown
 
@@ -466,7 +466,7 @@ func (o *Optimizer) RunOnce(ctx context.Context, reason string) (RunResult, erro
 	// 8. Export candidate `.fari` files and auto-apply when bounds & cooldown permit.
 	candDir := filepath.Join(o.stateDir(), "candidates", "latest")
 	if taperPS.HasChanges() {
-		ov, changed, bErr := taperCat.BuildOverlay(existingTaperOv, taperPS)
+		ov, changed, bErr := BuildBundleOverlay(taperCat, existingTaperOv, taperPS)
 		if bErr == nil && len(changed) > 0 {
 			_ = modeltaper.ExportFariDir(filepath.Join(candDir, "tapers"), ov)
 			res.CandidatesDir = candDir
@@ -799,7 +799,7 @@ func baselineGen1Rate(obs []modeltaper.Observation) float64 {
 	return float64(gen1) / float64(total)
 }
 
-func mergeValidatedSuggestion(cat *modeltaper.Catalog, ps *modeltaper.ProposalSet, sug Suggestion) {
+func mergeValidatedSuggestion(cat *modeltaper.Catalog, ps *ProposalBundle, sug Suggestion) {
 	for _, pm := range sug.Params {
 		if pm.Profile == "default" || !policy.ValidID(pm.Profile) {
 			continue
@@ -808,25 +808,31 @@ func mergeValidatedSuggestion(cat *modeltaper.Catalog, ps *modeltaper.ProposalSe
 		if !ok {
 			continue
 		}
-		var old int
-		switch pm.Key {
-		case "min_conf_thinking":
-			old = t.Params.MinConfThinking
-		case "min_conf_model":
-			old = t.Params.MinConfModel
-		case "min_conf_escalate":
-			old = t.Params.MinConfEscalate
-		case "cache_margin_pct":
-			old = t.Params.CacheMarginPct
-		default:
+		curRaw, ok := t.Params.Get(pm.Key)
+		if !ok {
 			continue
 		}
-		ps.Params = append(ps.Params, modeltaper.ParamSuggestion{
-			Profile: pm.Profile,
-			Key:     pm.Key,
-			OldVal:  old,
-			NewVal:  pm.Value,
-			Reason:  pm.Reason,
+		targetRaw := strings.TrimSpace(pm.RawValue)
+		if targetRaw == "" {
+			if _, isInt := intParamBounds(t.Params, pm.Key); isInt {
+				targetRaw = strconv.Itoa(pm.Value)
+			} else if curRaw == "true" || curRaw == "false" {
+				targetRaw = strconv.FormatBool(pm.Value != 0)
+			} else {
+				continue
+			}
+		}
+		updated, changed, err := applyBoundedParamChange(t.Params, pm.Key, targetRaw)
+		if err != nil || !changed {
+			continue
+		}
+		newRaw, _ := updated.Get(pm.Key)
+		ps.Params = append(ps.Params, ParamProposal{
+			Profile:  pm.Profile,
+			Key:      pm.Key,
+			OldValue: curRaw,
+			NewValue: newRaw,
+			Reason:   pm.Reason,
 		})
 	}
 	for _, rl := range sug.Rules {

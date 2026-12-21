@@ -4,6 +4,7 @@ fari 2
 # ASCII to '|', and carries earlier matches across overlapping windows.
 
 input text ""
+input exact ""
 input prior_anth false
 input prior_google false
 input prior_openai false
@@ -11,7 +12,8 @@ input prior_composer false
 
 phrases anth_phrases "anthropic, claude, opus, sonnet, haiku"
 phrases google_phrases "gemini, google, flash, pro-next, pro next, pro-max, pro max, pro-high, pro high, pro-orchestrator, pro orchestrator"
-phrases openai_phrases "openai, gpt, o1-, o3-, o4-, codex"
+phrases openai_phrases "openai, gpt, o1-, o3-, o4-, codex, astra-low, astra-medium, astra-med, astra-high, astra-xhigh, astra-max, astra (, 6.3-astra, 6.2-astra, 6-astra, sol-low, sol-medium, sol-med, sol-high, sol-xhigh, sol-max, sol (, 6.2-sol, 6.1-sol, 6-sol, 5.6-sol"
+set openai_exact "astra sol"
 phrases composer_phrases "composer"
 
 has_anth = match prior_anth | text
@@ -26,10 +28,11 @@ has_google = match prior_google | text
     _    | _                       -> false
 end
 
-has_openai = match prior_openai | text
-    true | _                       -> true
-    _    | contains openai_phrases -> true
-    _    | _                       -> false
+has_openai = match prior_openai | text | exact
+    true | _                       | _               -> true
+    _    | contains openai_phrases | _               -> true
+    _    | _                       | in openai_exact -> true
+    _    | _                       | _               -> false
 end
 
 has_composer = match prior_composer | text

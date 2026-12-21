@@ -37,6 +37,7 @@ func cloneWorkspaceStatusReport(rep *WorkspaceStatusReport) *WorkspaceStatusRepo
 		cp.Remotes[i] = cloneRemoteSession(&rep.Remotes[i])
 	}
 	cp.Leases, cp.Notes, cp.PeerBlackboard = slices.Clone(rep.Leases), slices.Clone(rep.Notes), slices.Clone(rep.PeerBlackboard)
+	cp.SubRepos = slices.Clone(rep.SubRepos)
 	cp.DirtyFiles = slices.Clone(rep.DirtyFiles)
 	for i := range cp.DirtyFiles {
 		cp.DirtyFiles[i].Owners = slices.Clone(rep.DirtyFiles[i].Owners)
@@ -104,21 +105,42 @@ func (m *Coordinator) WorkspaceStatus(ctx context.Context, req WorkspaceStatusRe
 
 type roomPeersSnapshot struct {
 	gitCommonDir, repoFP, branch, headSHA string
+	isMultiRepo                           bool
+	subRepos                              []WorkspaceSubRepo
 	version, busSeq                       uint64
 	minExpiryNano                         int64
 	updatedAt                             time.Time
 	localSwarmIDs, siblingWSKeys          []string
 	swarmRoots, swarmTitles, branchBySib  map[string]string
+	sibMaps                               map[string]roomPathMapping
 	solos, siblingSolos                   []WorkspaceSoloSession
 	remotes                               []RemoteWorkspaceSession
 	recentTouches                         []recentPathTouch
 }
 
+func translateSiblingLease(l ActivePathLease, sibMaps map[string]roomPathMapping, baseWSKey string) (ActivePathLease, bool) {
+	if l.WorkspaceKey == "" || l.WorkspaceKey == baseWSKey {
+		return l, true
+	}
+	mp, ok := sibMaps[l.WorkspaceKey]
+	if !ok || (mp.addPrefix == "" && mp.filterPrefix == "") {
+		return l, true
+	}
+	tp, ok := translateRoomPath(l.Path, mp.addPrefix, mp.filterPrefix)
+	if !ok {
+		return l, false
+	}
+	l.Path = tp
+	return l, true
+}
+
 func (wb *workspaceBus) snapshotRoomPeersLocked(r *workspaceRoom, wsKey string, now time.Time, includeSiblingSolos bool) roomPeersSnapshot {
 	snap := roomPeersSnapshot{
 		gitCommonDir: r.gitCommonDir, repoFP: r.repoFingerprint, branch: r.branch, headSHA: r.headSHA,
+		isMultiRepo: r.isMultiRepo, subRepos: slices.Clone(r.subRepos),
 		version: r.version, busSeq: r.busSeq, updatedAt: r.updatedAt, recentTouches: snapshotRecentTouchesLocked(r, now),
 		swarmRoots: make(map[string]string), swarmTitles: make(map[string]string), branchBySib: make(map[string]string),
+		sibMaps: make(map[string]roomPathMapping),
 	}
 	trackExp := func(exp time.Time) {
 		if !exp.IsZero() && (snap.minExpiryNano == 0 || exp.UnixNano() < snap.minExpiryNano) {
@@ -151,26 +173,32 @@ func (wb *workspaceBus) snapshotRoomPeersLocked(r *workspaceRoom, wsKey string, 
 		snap.siblingWSKeys = append(snap.siblingWSKeys, otherWK)
 		if sr := wb.rooms[otherWK]; sr != nil {
 			snap.branchBySib[otherWK] = sr.branch
+			mp := wb.roomPathMappingLocked(r, sr)
+			snap.sibMaps[otherWK] = mp
 			addSwarms(sr)
+			for _, rt := range snapshotRecentTouchesLocked(sr, now) {
+				if mp.addPrefix != "" || mp.filterPrefix != "" {
+					tp, ok := translateRoomPath(rt.Path, mp.addPrefix, mp.filterPrefix)
+					if !ok {
+						continue
+					}
+					rt.Path = tp
+				}
+				snap.recentTouches = append(snap.recentTouches, rt)
+			}
 			if includeSiblingSolos {
 				for _, s := range sr.solos {
 					if s != nil && !isExpiredAt(s.ExpiresAt, now) {
-						snap.siblingSolos = append(snap.siblingSolos, cloneSoloSession(s))
+						snap.siblingSolos = append(snap.siblingSolos, translateSoloSession(s, mp.addPrefix, mp.filterPrefix))
 					}
 				}
 			}
 		}
 	}
-	for _, rs := range wb.remoteByFP[r.repoFingerprint] {
-		if rs != nil && !isExpiredAt(rs.ExpiresAt, now) {
-			trackExp(rs.ExpiresAt)
-			snap.remotes = append(snap.remotes, cloneRemoteSession(rs))
-		}
-	}
+	snap.remotes = wb.collectRemotesForRoomLocked(r, now, trackExp)
 	slices.Sort(snap.localSwarmIDs)
 	slices.Sort(snap.siblingWSKeys)
 	slices.SortFunc(snap.solos, func(a, b WorkspaceSoloSession) int { return cmp.Compare(a.SessionID, b.SessionID) })
-	slices.SortFunc(snap.remotes, func(a, b RemoteWorkspaceSession) int { return cmp.Compare(a.FullSessionID, b.FullSessionID) })
 	return snap
 }
 
@@ -246,11 +274,16 @@ func (m *Coordinator) computeWorkspaceStatus(ctx context.Context, req WorkspaceS
 	}
 	snap := m.wsBus.snapshotRoomPeersLocked(r, wsKey, now, false)
 	m.wsBus.mu.Unlock()
+	m.syncRoomRepoMounts(wsKey)
 
 	leases := m.pathIndex.Snapshot([]string{wsKey})
 	leasesBySwarm := make(map[string][]ActivePathLease)
 	for _, l := range m.pathIndex.Snapshot(append([]string{wsKey}, snap.siblingWSKeys...)) {
-		leasesBySwarm[l.SwarmID] = append(leasesBySwarm[l.SwarmID], l)
+		tl, ok := translateSiblingLease(l, snap.sibMaps, wsKey)
+		if !ok {
+			continue
+		}
+		leasesBySwarm[tl.SwarmID] = append(leasesBySwarm[tl.SwarmID], tl)
 	}
 	var swarmPeers []WorkspaceSwarmPeer
 	var bbLayers [][]model.BlackboardEntry
@@ -268,20 +301,27 @@ func (m *Coordinator) computeWorkspaceStatus(ctx context.Context, req WorkspaceS
 	}
 	var dirtyFiles []WorkspaceDirtyFile
 	var dirtyUnmerged bool
+	subRepos := slices.Clone(snap.subRepos)
 	if req.IncludeDirty == nil || *req.IncludeDirty {
-		if dPaths, hasUnmerged, dErr := m.wsBus.cachedDirtyPaths(ctx, wsKey); dErr == nil {
+		if dPaths, hasUnmerged, perRepoDirty, dErr := m.wsBus.cachedDirtyPaths(ctx, wsKey); dErr == nil {
 			dirtyUnmerged = hasUnmerged
+			if snap.isMultiRepo && len(subRepos) > 0 && len(perRepoDirty) > 0 {
+				for i := range subRepos {
+					subRepos[i].DirtyCount = perRepoDirty[subRepos[i].Name]
+				}
+			}
 			if len(dPaths) > 0 {
 				snap.recentTouches = append(snap.recentTouches, m.collectSettledPathTouches(wsKey, now)...)
 			}
 			for _, dp := range dPaths {
-				owners, scope, touchedAt := m.attributePathOwners(wsKey, dp, snap.siblingWSKeys, snap.solos, snap.remotes, snap.recentTouches)
+				owners, scope, touchedAt := m.attributePathOwners(wsKey, dp, snap.siblingWSKeys, snap.sibMaps, snap.solos, snap.remotes, snap.recentTouches)
 				dirtyFiles = append(dirtyFiles, WorkspaceDirtyFile{Path: dp, Owners: owners, Scope: scope, LastTouchedAt: touchedAt})
 			}
 		}
 	}
 	return &WorkspaceStatusReport{
 		WSKey: wsKey, GitCommonDir: snap.gitCommonDir, RepoFingerprint: snap.repoFP, Branch: snap.branch, HeadSHA: snap.headSHA,
+		IsMultiRepo: snap.isMultiRepo, SubRepos: subRepos,
 		Version: snap.version, BusSeq: snap.busSeq, UnreadCount: m.computeCallerUnreadCount(wsKey, req.CallerConvID),
 		Swarms: swarmPeers, Solos: snap.solos, Remotes: snap.remotes, Leases: leases,
 		DirtyFiles: dirtyFiles, DirtyUnmerged: dirtyUnmerged, Notes: notes, PeerBlackboard: peerBB, UpdatedAt: snap.updatedAt,
@@ -384,7 +424,7 @@ func (m *Coordinator) collectSettledPathTouches(wsKey string, now time.Time) []r
 	return out
 }
 
-func (m *Coordinator) attributePathOwners(wsKey, relPath string, siblingWSKeys []string, solos []WorkspaceSoloSession, remotes []RemoteWorkspaceSession, recentTouches []recentPathTouch) ([]string, string, *time.Time) {
+func (m *Coordinator) attributePathOwners(wsKey, relPath string, siblingWSKeys []string, sibMaps map[string]roomPathMapping, solos []WorkspaceSoloSession, remotes []RemoteWorkspaceSession, recentTouches []recentPathTouch) ([]string, string, *time.Time) {
 	canon, _, err := SanitizePathPattern(relPath)
 	if err != nil {
 		return []string{"unattributed"}, "unattributed", nil
@@ -411,8 +451,22 @@ func (m *Coordinator) attributePathOwners(wsKey, relPath string, siblingWSKeys [
 		}
 	}
 	for _, sibWK := range siblingWSKeys {
-		for _, l := range m.pathIndex.MatchPath(sibWK, canon) {
-			addOwner(l.SwarmID+" (worktree)", "isolated_worktree")
+		sibPath := canon
+		label := " (worktree)"
+		if mp, ok := sibMaps[sibWK]; ok && (mp.addPrefix != "" || mp.filterPrefix != "") {
+			tp, ok := translateRoomPath(canon, mp.filterPrefix, mp.addPrefix)
+			if !ok {
+				continue
+			}
+			sibPath = tp
+			if mp.addPrefix != "" {
+				label = " (sub-repo)"
+			} else if mp.filterPrefix != "" {
+				label = " (parent-ws)"
+			}
+		}
+		for _, l := range m.pathIndex.MatchPath(sibWK, sibPath) {
+			addOwner(l.SwarmID+label, "isolated_worktree")
 		}
 	}
 	for _, rs := range remotes {
@@ -517,7 +571,7 @@ func (m *Coordinator) AnnotateDirtyOverlapError(parentWT string, err error) erro
 	snap.recentTouches = append(snap.recentTouches, m.collectSettledPathTouches(wsKey, now)...)
 	var hints, pingTargets []string
 	for _, p := range overlapErr.Paths {
-		owners, _, _ := m.attributePathOwners(wsKey, p, snap.siblingWSKeys, snap.solos, snap.remotes, snap.recentTouches)
+		owners, _, _ := m.attributePathOwners(wsKey, p, snap.siblingWSKeys, snap.sibMaps, snap.solos, snap.remotes, snap.recentTouches)
 		hints = append(hints, fmt.Sprintf("%s (owner: %s)", p, strings.Join(owners, ", ")))
 		for _, o := range owners {
 			if target := strings.Split(strings.Split(o, "/")[0], " ")[0]; o != "unattributed" && target != "" && !slices.Contains(pingTargets, target) {

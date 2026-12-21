@@ -57,8 +57,8 @@ func NewKpi(key string, val string, caption string) (Kpi, error) {
 		return Kpi{}, fmt.Errorf("length %d outside [1,32]", len(key))
 	}
 	for f4v1 := 0; f4v1 < len(key); f4v1++ {
-		if key[f4v1] > 0x7f {
-			return Kpi{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if key[f4v1] < 32 || key[f4v1] > 126 {
+			return Kpi{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(val)) < 1 || uint64(len(val)) > 48 {
@@ -86,8 +86,8 @@ func (r Kpi) Validate() error {
 		return fmt.Errorf("length %d outside [1,32]", len(r.key))
 	}
 	for f4v2 := 0; f4v2 < len(r.key); f4v2++ {
-		if r.key[f4v2] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.key[f4v2] < 32 || r.key[f4v2] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.val)) < 1 || uint64(len(r.val)) > 48 {

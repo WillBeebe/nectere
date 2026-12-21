@@ -557,16 +557,16 @@ func SelectCrossTierEscalationRung(req TaperRungRequest, sameFamilyOnly bool) (T
 		addCand(prof.resolveRefEnum(ref))
 	}
 	// 3. Same-family rank pools strictly above curPricingRank.
-	switch curFam {
-	case "anthropic":
-		for _, step := range prof.anthVerifierLadder {
+	switch {
+	case Is3PQuotaFamily(curFam):
+		for _, step := range prof.threePVerifierLadderForFamily(curFam) {
 			addCand(step.enum)
 		}
 		for r := curPricingRank + 1; r <= 4; r++ {
-			for _, en := range prof.anthPrimaryByRank[r] {
+			for _, en := range prof.threePPrimaryByRankForFamily(curFam, r) {
 				addCand(en)
 			}
-			for _, en := range prof.anthPeerByRank[r] {
+			for _, en := range prof.threePPeerByRankForFamily(curFam, r) {
 				addCand(en)
 			}
 		}

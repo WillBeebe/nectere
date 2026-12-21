@@ -71,7 +71,7 @@ func (m *Manager) gateWorkerBucketForDispatchLocked(ls *liveSwarm, chosen *Membe
 		recent429s = m.bucketCtrl.Recent429Count(bid)
 	}
 	congDegraded := m.CongestionSnapshot().IsDegraded(chosen.ModelEnum, chosen.ModelLabel)
-	famFrozen := m.quotaCtrl != nil && (fam == "google" || fam == "anthropic") && m.quotaCtrl.IsFrozen(fam)
+	famFrozen := m.quotaCtrl != nil && isTrackedQuotaFamily(fam) && m.quotaCtrl.IsFrozen(fam)
 
 	if bucketFrozen || reserveBlocked || quotaDegraded || recent429s >= 2 || congDegraded || famFrozen {
 		if ok, _ := m.tryCascadeMemberModelLocked(ls, chosen, taskName, m.recoveryModelsSnapshot()); ok {
@@ -84,7 +84,7 @@ func (m *Manager) gateWorkerBucketForDispatchLocked(ls *liveSwarm, chosen *Membe
 		// strictly enforcing BucketQuotaController freeze & 40% verifier reserve gates.
 		stillBucketBlocked := m.bucketCtrl != nil && bid != "" &&
 			(m.bucketCtrl.IsBucketFrozen(bid) || (!UsesVerifierReserve(chosen.QuotaClass, chosen.Role) && m.bucketCtrl.IsVerifierReserveActive(bid)))
-		stillFamFrozen := m.quotaCtrl != nil && (fam == "google" || fam == "anthropic") && m.quotaCtrl.IsFrozen(fam)
+		stillFamFrozen := m.quotaCtrl != nil && isTrackedQuotaFamily(fam) && m.quotaCtrl.IsFrozen(fam)
 		if (stillBucketBlocked || stillFamFrozen) && m.quotaCtrl != nil && !m.isCodexMember(chosen) {
 			spillAlias := SpilloverModel(nonEmpty(chosen.ModelRequested, nonEmpty(chosen.ModelEnum, chosen.ModelLabel)), "", m.quotaCtrl)
 			if spillAlias != "" {
@@ -137,12 +137,12 @@ func (m *Manager) gateWorkerBucketForDispatchLocked(ls *liveSwarm, chosen *Membe
 		if m.bucketCtrl != nil && bid != "" &&
 			(m.bucketCtrl.IsBucketFrozen(bid) || (!UsesVerifierReserve(chosen.QuotaClass, chosen.Role) && m.bucketCtrl.IsVerifierReserveActive(bid))) {
 			m.bucketCtrl.MarkDeferredBucket(bid)
-			if m.quotaCtrl != nil && (fam == "google" || fam == "anthropic") {
+			if m.quotaCtrl != nil && isTrackedQuotaFamily(fam) {
 				m.quotaCtrl.MarkDeferred(fam)
 			}
 			return bid, fam, switched, true
 		}
-		if m.quotaCtrl != nil && (fam == "google" || fam == "anthropic") && m.quotaCtrl.IsFrozen(fam) {
+		if m.quotaCtrl != nil && isTrackedQuotaFamily(fam) && m.quotaCtrl.IsFrozen(fam) {
 			m.quotaCtrl.MarkDeferred(fam)
 			if m.bucketCtrl != nil && bid != "" {
 				m.bucketCtrl.MarkDeferredBucket(bid)
@@ -246,9 +246,10 @@ func (m *Manager) findAutoDispatchTaskForWorkerLocked(ls *liveSwarm, mem *Member
 		if m.checkObligationLocked(ls, mem, t) != nil {
 			continue
 		}
-		if m.findOwnedPathConflictForMemberLocked(ls, t, mem, mem.WorkspaceMode) != nil {
+		if conflict := m.findOwnedPathConflictForMemberLocked(ls, t, mem, mem.WorkspaceMode); conflict != nil {
 			if m != nil && m.pathIndex != nil {
 				m.pathIndex.RegisterWaitingTask(ls.aggregate.WorkspaceURIs(), ls.buildPathLeaseReqLocked(t, ""))
+				m.registerCrossSwarmPathWatcherLocked(ls, t.Name, len(t.OwnedPaths) > 0, conflict)
 			}
 			continue
 		}
@@ -620,15 +621,16 @@ func buildDispatchIndex(m *Manager, ls *liveSwarm, members map[string]*MemberRec
 }
 
 type dispatchCandidate struct {
-	dw                  *dispatchWorker
-	pfxLen, score, rank int
+	dw                            *dispatchWorker
+	pfxLen, score, rank, memBonus int
 }
 
-func updateDispatchBest(best *dispatchCandidate, cand *dispatchWorker, pfxLen, wRank, score int) {
+func updateDispatchBest(best *dispatchCandidate, cand *dispatchWorker, pfxLen, wRank, score, memBonus int) {
 	if best.dw == nil || pfxLen > best.pfxLen || (pfxLen == best.pfxLen && (score > best.score ||
-		(score == best.score && (wRank < best.rank || (wRank == best.rank && ((cand.mem.KickoffDelivered && !best.dw.mem.KickoffDelivered) ||
-			(cand.mem.KickoffDelivered == best.dw.mem.KickoffDelivered && cand.mem.Name < best.dw.mem.Name))))))) {
-		*best = dispatchCandidate{dw: cand, pfxLen: pfxLen, score: score, rank: wRank}
+		(score == best.score && (wRank < best.rank || (wRank == best.rank && (memBonus > best.memBonus ||
+			(memBonus == best.memBonus && ((cand.mem.KickoffDelivered && !best.dw.mem.KickoffDelivered) ||
+				(cand.mem.KickoffDelivered == best.dw.mem.KickoffDelivered && cand.mem.Name < best.dw.mem.Name))))))))) {
+		*best = dispatchCandidate{dw: cand, pfxLen: pfxLen, score: score, rank: wRank, memBonus: memBonus}
 	}
 }
 
@@ -745,16 +747,26 @@ func (m *Manager) autoDispatchUnlockedLocked(ls *liveSwarm, deferPersist bool) [
 		isLowCostTask := reqRank == 1 || reqRank == 2 || (reqRank == 0 && t.ReadOnly)
 		stealable := m.isPrefixTaskStealableLocked(ls, t, now)
 		localPathChecked, localConflict := false, false
+		var localConflictObj *pathConflict
 		hasPathConflict := func(dw *dispatchWorker) bool {
 			if dw.bypassesPath {
 				return false
 			}
 			if !localPathChecked {
 				localPathChecked = true
-				localConflict = m.findOwnedPathConflictLocked(ls, t, dw.mem.WorkspaceMode) != nil
+				localConflictObj = m.findOwnedPathConflictLocked(ls, t, dw.mem.WorkspaceMode)
+				localConflict = localConflictObj != nil
 			}
 			return localConflict
 		}
+
+		var idleSamples []*dispatchWorker
+		for _, gc := range idx.globalClasses {
+			if cur := gc.nextIdle(busyWorkers); cur != nil {
+				idleSamples = append(idleSamples, cur)
+			}
+		}
+		memScores := m.memroutingDispatchScoresLocked(ls, t, idleSamples)
 
 		var bestLow, bestAny dispatchCandidate
 		var guideReason string
@@ -785,6 +797,7 @@ func (m *Manager) autoDispatchUnlockedLocked(ls *liveSwarm, deferPersist bool) [
 				mismatchPath++
 				if m != nil && m.pathIndex != nil {
 					m.pathIndex.RegisterWaitingTask(ls.aggregate.WorkspaceURIs(), ls.buildPathLeaseReqLocked(t, ""))
+					m.registerCrossSwarmPathWatcherLocked(ls, t.Name, len(t.OwnedPaths) > 0, localConflictObj)
 				}
 				return
 			}
@@ -802,9 +815,9 @@ func (m *Manager) autoDispatchUnlockedLocked(ls *liveSwarm, deferPersist bool) [
 					continue
 				}
 				if !isLowCostTask || cls.key.rank <= 2 {
-					updateDispatchBest(&bestLow, dw, pfxLen, cls.key.rank, advice.Score)
+					updateDispatchBest(&bestLow, dw, pfxLen, cls.key.rank, advice.Score, memScores[memroutingModelToken(dw.mem)])
 				}
-				updateDispatchBest(&bestAny, dw, pfxLen, cls.key.rank, advice.Score)
+				updateDispatchBest(&bestAny, dw, pfxLen, cls.key.rank, advice.Score, memScores[memroutingModelToken(dw.mem)])
 				break
 			}
 		}
@@ -971,10 +984,7 @@ func (m *Manager) acquireStartQuotaForDispatchLocked(
 			return nil, switched, true
 		}
 	}
-	quotaFamily := fam
-	if fam != "google" && fam != "anthropic" {
-		quotaFamily = ""
-	}
+	quotaFamily := normalizeQuotaFamily(fam)
 	quotaRes, quotaErr := resources.ReserveQuota(bid, quotaFamily, UsesVerifierReserve(chosen.QuotaClass, chosen.Role), m.bucketCtrl.admission(), m.quotaCtrl.admission())
 	if quotaErr != nil {
 		if m.bucketCtrl != nil && bid != "" {
@@ -1161,23 +1171,23 @@ func (m *Manager) hasIndependentReworkWitnessRLocked(ls *liveSwarm, rec *TaskRec
 		return true
 	}
 	hasNonAuto := false
-	hasHealthyNonFallbackAnth := false
+	hasHealthyNonFallback3P := false
 	for _, vm := range verifiers {
 		fam := normFamily(vm.ModelFamily, vm.ModelLabel, vm.ModelEnum, vm.ModelRequested)
 		if fam == "auto" {
 			continue
 		}
 		hasNonAuto = true
-		if fam == "anthropic" && !vm.FallbackFrom3P {
-			hasHealthyNonFallbackAnth = true
+		if Is3PQuotaFamily(fam) && !vm.FallbackFrom3P {
+			hasHealthyNonFallback3P = true
 		}
 	}
 	if !hasNonAuto {
 		return false
 	}
 	if ls.aggregate.RequireStrictCrossFamily() {
-		anthExhausted := m != nil && m.bucketCtrl != nil && m.bucketCtrl.IsFamilyExhausted("anthropic")
-		if anthExhausted || !hasHealthyNonFallbackAnth {
+		threePExhausted := m != nil && m.bucketCtrl != nil && m.bucketCtrl.Is3PExhausted()
+		if threePExhausted || !hasHealthyNonFallback3P {
 			return false
 		}
 	}
@@ -1366,6 +1376,9 @@ func (m *Manager) DrainWaitingPathsForSwarms(swarmIDs []string) {
 				if w2 := m.autoDispatchUnlockedLocked(ls, false); len(w2) > 0 {
 					allWakes, anyChanged = append(allWakes, w2...), true
 				}
+			}
+			if w3, ch := m.drainReadyPathWatchersLocked(ls); ch || len(w3) > 0 {
+				allWakes, anyChanged = append(allWakes, w3...), true
 			}
 		}
 		eff := ls.takePostUnlockEffectsLocked()

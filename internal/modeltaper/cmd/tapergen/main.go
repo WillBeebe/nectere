@@ -142,7 +142,8 @@ type payload struct{
 		K string ` + "`json:\"cache_state\"`" + `
 		R string ` + "`json:\"remaining_bin\"`" + `
 	} ` + "`json:\"cases\"`" + `
-	ParamKeys []string ` + "`json:\"param_keys\"`" + `
+	ParamKeys         []string ` + "`json:\"param_keys\"`" + `
+	OptionalParamKeys []string ` + "`json:\"optional_param_keys\"`" + `
 }
 func main(){
 	var in payload
@@ -159,6 +160,11 @@ func main(){
 	for _, k := range in.ParamKeys {
 		r, err := rules.%[1]sParam(rules.%[1]sParamInput{Key:k})
 		if err != nil { panic(fmt.Errorf("%[2]s param %%s: %%w", k, err)) }
+		if err := enc.Encode([3]string{r.Ruling, r.Value, r.Reason}); err != nil { panic(err) }
+	}
+	for _, k := range in.OptionalParamKeys {
+		r, err := rules.%[1]sParam(rules.%[1]sParamInput{Key:k})
+		if err != nil { panic(fmt.Errorf("%[2]s opt_param %%s: %%w", k, err)) }
 		if err := enc.Encode([3]string{r.Ruling, r.Value, r.Reason}); err != nil { panic(err) }
 	}
 `, pr.fn, pr.id)
@@ -179,9 +185,10 @@ func main(){
 
 	cases := policy.Cases()
 	reqBytes, err := json.Marshal(struct {
-		Cases     []policy.State `json:"cases"`
-		ParamKeys []string       `json:"param_keys"`
-	}{cases, policy.ParamKeys})
+		Cases             []policy.State `json:"cases"`
+		ParamKeys         []string       `json:"param_keys"`
+		OptionalParamKeys []string       `json:"optional_param_keys"`
+	}{cases, policy.ParamKeys, policy.OptionalParamKeys})
 	if err != nil {
 		return err
 	}
@@ -229,6 +236,17 @@ func main(){
 			}
 			if err := params.Set(k, r[1]); err != nil {
 				return fmt.Errorf("%s: %w", pr.id, err)
+			}
+		}
+		for _, k := range policy.OptionalParamKeys {
+			var r [3]string
+			if err := dec.Decode(&r); err != nil {
+				return err
+			}
+			if r[0] == "grant" {
+				if err := params.Set(k, r[1]); err != nil {
+					return fmt.Errorf("%s: %w", pr.id, err)
+				}
 			}
 		}
 		var pairs map[string]policy.PairRule

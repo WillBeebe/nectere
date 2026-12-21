@@ -81,8 +81,8 @@ func NewPromptRun(key string, isSlash bool, text string) (PromptRun, error) {
 		return PromptRun{}, fmt.Errorf("length %d outside [1,32]", len(key))
 	}
 	for f4v1 := 0; f4v1 < len(key); f4v1++ {
-		if key[f4v1] > 0x7f {
-			return PromptRun{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if key[f4v1] < 32 || key[f4v1] > 126 {
+			return PromptRun{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(text)) < 1 || uint64(len(text)) > 320 {
@@ -104,8 +104,8 @@ func (r PromptRun) Validate() error {
 		return fmt.Errorf("length %d outside [1,32]", len(r.key))
 	}
 	for f4v2 := 0; f4v2 < len(r.key); f4v2++ {
-		if r.key[f4v2] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.key[f4v2] < 32 || r.key[f4v2] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.text)) < 1 || uint64(len(r.text)) > 320 {
@@ -144,16 +144,16 @@ func NewDagEdge(key string, d string) (DagEdge, error) {
 		return DagEdge{}, fmt.Errorf("length %d outside [1,24]", len(key))
 	}
 	for f4v3 := 0; f4v3 < len(key); f4v3++ {
-		if key[f4v3] > 0x7f {
-			return DagEdge{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if key[f4v3] < 32 || key[f4v3] > 126 {
+			return DagEdge{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(d)) < 1 || uint64(len(d)) > 1024 {
 		return DagEdge{}, fmt.Errorf("length %d outside [1,1024]", len(d))
 	}
 	for f4v4 := 0; f4v4 < len(d); f4v4++ {
-		if d[f4v4] > 0x7f {
-			return DagEdge{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if d[f4v4] < 32 || d[f4v4] > 126 {
+			return DagEdge{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return DagEdge{
@@ -168,16 +168,16 @@ func (r DagEdge) Validate() error {
 		return fmt.Errorf("length %d outside [1,24]", len(r.key))
 	}
 	for f4v5 := 0; f4v5 < len(r.key); f4v5++ {
-		if r.key[f4v5] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.key[f4v5] < 32 || r.key[f4v5] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.d)) < 1 || uint64(len(r.d)) > 1024 {
 		return fmt.Errorf("length %d outside [1,1024]", len(r.d))
 	}
 	for f4v6 := 0; f4v6 < len(r.d); f4v6++ {
-		if r.d[f4v6] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.d[f4v6] < 32 || r.d[f4v6] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return nil
@@ -208,40 +208,40 @@ func NewDagHalo(key string, cx string, cy string, r string, fill string) (DagHal
 		return DagHalo{}, fmt.Errorf("length %d outside [1,24]", len(key))
 	}
 	for f4v7 := 0; f4v7 < len(key); f4v7++ {
-		if key[f4v7] > 0x7f {
-			return DagHalo{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if key[f4v7] < 32 || key[f4v7] > 126 {
+			return DagHalo{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(cx)) < 1 || uint64(len(cx)) > 16 {
 		return DagHalo{}, fmt.Errorf("length %d outside [1,16]", len(cx))
 	}
 	for f4v8 := 0; f4v8 < len(cx); f4v8++ {
-		if cx[f4v8] > 0x7f {
-			return DagHalo{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if cx[f4v8] < 32 || cx[f4v8] > 126 {
+			return DagHalo{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(cy)) < 1 || uint64(len(cy)) > 16 {
 		return DagHalo{}, fmt.Errorf("length %d outside [1,16]", len(cy))
 	}
 	for f4v9 := 0; f4v9 < len(cy); f4v9++ {
-		if cy[f4v9] > 0x7f {
-			return DagHalo{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if cy[f4v9] < 32 || cy[f4v9] > 126 {
+			return DagHalo{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r)) < 1 || uint64(len(r)) > 16 {
 		return DagHalo{}, fmt.Errorf("length %d outside [1,16]", len(r))
 	}
 	for f4v10 := 0; f4v10 < len(r); f4v10++ {
-		if r[f4v10] > 0x7f {
-			return DagHalo{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if r[f4v10] < 32 || r[f4v10] > 126 {
+			return DagHalo{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(fill)) < 1 || uint64(len(fill)) > 64 {
 		return DagHalo{}, fmt.Errorf("length %d outside [1,64]", len(fill))
 	}
 	for f4v11 := 0; f4v11 < len(fill); f4v11++ {
-		if fill[f4v11] > 0x7f {
-			return DagHalo{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if fill[f4v11] < 32 || fill[f4v11] > 126 {
+			return DagHalo{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return DagHalo{
@@ -259,40 +259,40 @@ func (r DagHalo) Validate() error {
 		return fmt.Errorf("length %d outside [1,24]", len(r.key))
 	}
 	for f4v12 := 0; f4v12 < len(r.key); f4v12++ {
-		if r.key[f4v12] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.key[f4v12] < 32 || r.key[f4v12] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.cx)) < 1 || uint64(len(r.cx)) > 16 {
 		return fmt.Errorf("length %d outside [1,16]", len(r.cx))
 	}
 	for f4v13 := 0; f4v13 < len(r.cx); f4v13++ {
-		if r.cx[f4v13] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.cx[f4v13] < 32 || r.cx[f4v13] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.cy)) < 1 || uint64(len(r.cy)) > 16 {
 		return fmt.Errorf("length %d outside [1,16]", len(r.cy))
 	}
 	for f4v14 := 0; f4v14 < len(r.cy); f4v14++ {
-		if r.cy[f4v14] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.cy[f4v14] < 32 || r.cy[f4v14] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.r)) < 1 || uint64(len(r.r)) > 16 {
 		return fmt.Errorf("length %d outside [1,16]", len(r.r))
 	}
 	for f4v15 := 0; f4v15 < len(r.r); f4v15++ {
-		if r.r[f4v15] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.r[f4v15] < 32 || r.r[f4v15] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.fill)) < 1 || uint64(len(r.fill)) > 64 {
 		return fmt.Errorf("length %d outside [1,64]", len(r.fill))
 	}
 	for f4v16 := 0; f4v16 < len(r.fill); f4v16++ {
-		if r.fill[f4v16] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.fill[f4v16] < 32 || r.fill[f4v16] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return nil
@@ -338,40 +338,40 @@ func NewDagNode(key string, cx string, cy string, r string, fill string) (DagNod
 		return DagNode{}, fmt.Errorf("length %d outside [1,24]", len(key))
 	}
 	for f4v17 := 0; f4v17 < len(key); f4v17++ {
-		if key[f4v17] > 0x7f {
-			return DagNode{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if key[f4v17] < 32 || key[f4v17] > 126 {
+			return DagNode{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(cx)) < 1 || uint64(len(cx)) > 16 {
 		return DagNode{}, fmt.Errorf("length %d outside [1,16]", len(cx))
 	}
 	for f4v18 := 0; f4v18 < len(cx); f4v18++ {
-		if cx[f4v18] > 0x7f {
-			return DagNode{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if cx[f4v18] < 32 || cx[f4v18] > 126 {
+			return DagNode{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(cy)) < 1 || uint64(len(cy)) > 16 {
 		return DagNode{}, fmt.Errorf("length %d outside [1,16]", len(cy))
 	}
 	for f4v19 := 0; f4v19 < len(cy); f4v19++ {
-		if cy[f4v19] > 0x7f {
-			return DagNode{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if cy[f4v19] < 32 || cy[f4v19] > 126 {
+			return DagNode{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r)) < 1 || uint64(len(r)) > 16 {
 		return DagNode{}, fmt.Errorf("length %d outside [1,16]", len(r))
 	}
 	for f4v20 := 0; f4v20 < len(r); f4v20++ {
-		if r[f4v20] > 0x7f {
-			return DagNode{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if r[f4v20] < 32 || r[f4v20] > 126 {
+			return DagNode{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(fill)) < 1 || uint64(len(fill)) > 64 {
 		return DagNode{}, fmt.Errorf("length %d outside [1,64]", len(fill))
 	}
 	for f4v21 := 0; f4v21 < len(fill); f4v21++ {
-		if fill[f4v21] > 0x7f {
-			return DagNode{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if fill[f4v21] < 32 || fill[f4v21] > 126 {
+			return DagNode{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return DagNode{
@@ -389,40 +389,40 @@ func (r DagNode) Validate() error {
 		return fmt.Errorf("length %d outside [1,24]", len(r.key))
 	}
 	for f4v22 := 0; f4v22 < len(r.key); f4v22++ {
-		if r.key[f4v22] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.key[f4v22] < 32 || r.key[f4v22] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.cx)) < 1 || uint64(len(r.cx)) > 16 {
 		return fmt.Errorf("length %d outside [1,16]", len(r.cx))
 	}
 	for f4v23 := 0; f4v23 < len(r.cx); f4v23++ {
-		if r.cx[f4v23] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.cx[f4v23] < 32 || r.cx[f4v23] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.cy)) < 1 || uint64(len(r.cy)) > 16 {
 		return fmt.Errorf("length %d outside [1,16]", len(r.cy))
 	}
 	for f4v24 := 0; f4v24 < len(r.cy); f4v24++ {
-		if r.cy[f4v24] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.cy[f4v24] < 32 || r.cy[f4v24] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.r)) < 1 || uint64(len(r.r)) > 16 {
 		return fmt.Errorf("length %d outside [1,16]", len(r.r))
 	}
 	for f4v25 := 0; f4v25 < len(r.r); f4v25++ {
-		if r.r[f4v25] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.r[f4v25] < 32 || r.r[f4v25] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.fill)) < 1 || uint64(len(r.fill)) > 64 {
 		return fmt.Errorf("length %d outside [1,64]", len(r.fill))
 	}
 	for f4v26 := 0; f4v26 < len(r.fill); f4v26++ {
-		if r.fill[f4v26] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.fill[f4v26] < 32 || r.fill[f4v26] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return nil
@@ -466,16 +466,16 @@ func NewModelBadge(key string, param string, isText bool) (ModelBadge, error) {
 		return ModelBadge{}, fmt.Errorf("length %d outside [1,32]", len(key))
 	}
 	for f4v27 := 0; f4v27 < len(key); f4v27++ {
-		if key[f4v27] > 0x7f {
-			return ModelBadge{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if key[f4v27] < 32 || key[f4v27] > 126 {
+			return ModelBadge{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(param)) < 1 || uint64(len(param)) > 96 {
 		return ModelBadge{}, fmt.Errorf("length %d outside [1,96]", len(param))
 	}
 	for f4v28 := 0; f4v28 < len(param); f4v28++ {
-		if param[f4v28] > 0x7f {
-			return ModelBadge{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if param[f4v28] < 32 || param[f4v28] > 126 {
+			return ModelBadge{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return ModelBadge{
@@ -491,16 +491,16 @@ func (r ModelBadge) Validate() error {
 		return fmt.Errorf("length %d outside [1,32]", len(r.key))
 	}
 	for f4v29 := 0; f4v29 < len(r.key); f4v29++ {
-		if r.key[f4v29] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.key[f4v29] < 32 || r.key[f4v29] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.param)) < 1 || uint64(len(r.param)) > 96 {
 		return fmt.Errorf("length %d outside [1,96]", len(r.param))
 	}
 	for f4v30 := 0; f4v30 < len(r.param); f4v30++ {
-		if r.param[f4v30] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.param[f4v30] < 32 || r.param[f4v30] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return nil
@@ -571,8 +571,8 @@ func NewModel(swarmId string, isCard bool, isRow bool, title string, verifiedLab
 		return Model{}, fmt.Errorf("length %d outside [1,96]", len(swarmId))
 	}
 	for f4v31 := 0; f4v31 < len(swarmId); f4v31++ {
-		if swarmId[f4v31] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if swarmId[f4v31] < 32 || swarmId[f4v31] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(title)) < 1 || uint64(len(title)) > 160 {
@@ -644,24 +644,24 @@ func NewModel(swarmId string, isCard bool, isRow bool, title string, verifiedLab
 		return Model{}, fmt.Errorf("length %d outside [1,32]", len(dagViewbox))
 	}
 	for f4v33 := 0; f4v33 < len(dagViewbox); f4v33++ {
-		if dagViewbox[f4v33] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if dagViewbox[f4v33] < 32 || dagViewbox[f4v33] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(dagEdgeColor)) < 1 || uint64(len(dagEdgeColor)) > 64 {
 		return Model{}, fmt.Errorf("length %d outside [1,64]", len(dagEdgeColor))
 	}
 	for f4v34 := 0; f4v34 < len(dagEdgeColor); f4v34++ {
-		if dagEdgeColor[f4v34] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if dagEdgeColor[f4v34] < 32 || dagEdgeColor[f4v34] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(dagNodeStroke)) < 1 || uint64(len(dagNodeStroke)) > 64 {
 		return Model{}, fmt.Errorf("length %d outside [1,64]", len(dagNodeStroke))
 	}
 	for f4v35 := 0; f4v35 < len(dagNodeStroke); f4v35++ {
-		if dagNodeStroke[f4v35] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if dagNodeStroke[f4v35] < 32 || dagNodeStroke[f4v35] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(dagEdges)) > 4 {
@@ -730,8 +730,8 @@ func NewModel(swarmId string, isCard bool, isRow bool, title string, verifiedLab
 		return Model{}, fmt.Errorf("length %d outside [1,16]", len(expandText))
 	}
 	for f4v40 := 0; f4v40 < len(expandText); f4v40++ {
-		if expandText[f4v40] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if expandText[f4v40] < 32 || expandText[f4v40] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return Model{
@@ -784,8 +784,8 @@ func (r Model) Validate() error {
 		return fmt.Errorf("length %d outside [1,96]", len(r.swarmId))
 	}
 	for f4v41 := 0; f4v41 < len(r.swarmId); f4v41++ {
-		if r.swarmId[f4v41] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.swarmId[f4v41] < 32 || r.swarmId[f4v41] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.title)) < 1 || uint64(len(r.title)) > 160 {
@@ -857,24 +857,24 @@ func (r Model) Validate() error {
 		return fmt.Errorf("length %d outside [1,32]", len(r.dagViewbox))
 	}
 	for f4v43 := 0; f4v43 < len(r.dagViewbox); f4v43++ {
-		if r.dagViewbox[f4v43] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.dagViewbox[f4v43] < 32 || r.dagViewbox[f4v43] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.dagEdgeColor)) < 1 || uint64(len(r.dagEdgeColor)) > 64 {
 		return fmt.Errorf("length %d outside [1,64]", len(r.dagEdgeColor))
 	}
 	for f4v44 := 0; f4v44 < len(r.dagEdgeColor); f4v44++ {
-		if r.dagEdgeColor[f4v44] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.dagEdgeColor[f4v44] < 32 || r.dagEdgeColor[f4v44] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.dagNodeStroke)) < 1 || uint64(len(r.dagNodeStroke)) > 64 {
 		return fmt.Errorf("length %d outside [1,64]", len(r.dagNodeStroke))
 	}
 	for f4v45 := 0; f4v45 < len(r.dagNodeStroke); f4v45++ {
-		if r.dagNodeStroke[f4v45] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.dagNodeStroke[f4v45] < 32 || r.dagNodeStroke[f4v45] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.dagEdges)) > 4 {
@@ -943,8 +943,8 @@ func (r Model) Validate() error {
 		return fmt.Errorf("length %d outside [1,16]", len(r.expandText))
 	}
 	for f4v50 := 0; f4v50 < len(r.expandText); f4v50++ {
-		if r.expandText[f4v50] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.expandText[f4v50] < 32 || r.expandText[f4v50] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return nil

@@ -1,0 +1,10 @@
+{
+  "package": "context",
+  "programs": [
+    {
+      "source": "policy.fari",
+      "func": "TurnLoopV2Policy",
+      "output": "policy_gen.go"
+    }
+  ]
+}

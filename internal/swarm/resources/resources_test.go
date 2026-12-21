@@ -210,11 +210,17 @@ func TestSoftQuotaFloorPctAndAdmissionThreshold(t *testing.T) {
 	if got := SoftQuotaFloorPctForFamily("anthropic"); got != 4.0 {
 		t.Fatalf("SoftQuotaFloorPctForFamily(anthropic) = %v, want 4.0", got)
 	}
+	if got := SoftQuotaFloorPctForFamily("openai"); got != 4.0 {
+		t.Fatalf("SoftQuotaFloorPctForFamily(openai) = %v, want 4.0", got)
+	}
 	if got := SoftQuotaFloorPctForFamily("google"); got != 0.0 {
 		t.Fatalf("SoftQuotaFloorPctForFamily(google) = %v, want 0.0", got)
 	}
 	if got := HardFloorPctForFamily("anthropic"); got != 2.0 {
 		t.Fatalf("HardFloorPctForFamily(anthropic) = %v, want 2.0", got)
+	}
+	if got := HardFloorPctForFamily("openai"); got != 2.0 {
+		t.Fatalf("HardFloorPctForFamily(openai) = %v, want 2.0", got)
 	}
 	if got := HardFloorPctForFamily("google"); got != 0.0 {
 		t.Fatalf("HardFloorPctForFamily(google) = %v, want 0.0", got)

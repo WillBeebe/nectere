@@ -370,6 +370,7 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 			return nil, nil, pErr
 		}
 		if conflict != nil {
+			m.registerCrossSwarmPathWatcherLocked(ls, taskName, len(rec.OwnedPaths) > 0, conflict)
 			rollbackExecSlots()
 			return nil, nil, m.formatPathConflictErrorLocked(ls, conflict)
 		}

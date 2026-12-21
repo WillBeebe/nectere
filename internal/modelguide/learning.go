@@ -2,6 +2,7 @@ package modelguide
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -102,56 +103,172 @@ func (c *Catalog) Replay(root, pin string) ([]Replay, error) {
 	return result, nil
 }
 
-// Proposal updates an explicit case in place or specializes a wildcard.
+// CompactRules returns a new map collapsing identical rules across all finite
+// tiers for a (role, read_only) pair into the wildcard key "<role>/<access>/*".
+func CompactRules(exact map[string]policy.Rule) map[string]policy.Rule {
+	out := maps.Clone(exact)
+	if out == nil {
+		return map[string]policy.Rule{}
+	}
+	for _, w := range policy.Cases() {
+		if w.Tier != "" {
+			continue
+		}
+		prefix := w.Key()
+		first, ok := out[prefix]
+		if !ok {
+			continue
+		}
+		if slices.ContainsFunc(policy.Tiers, func(t string) bool {
+			r, exists := out[prefix+t]
+			return !exists || r != first
+		}) {
+			continue
+		}
+		for _, t := range policy.Tiers {
+			delete(out, prefix+t)
+		}
+		out[prefix+"*"] = first
+	}
+	return out
+}
+
+// RenderFari emits canonical, deterministic Fari 2 source for an assignment
+// guide without relying on fragile string replacement. Every finite case in
+// policy.Cases() must resolve to a valid rule.
+func RenderFari(headerComment string, rules map[string]policy.Rule) (string, error) {
+	if len(rules) == 0 {
+		return "", fmt.Errorf("cannot render empty model guide rules")
+	}
+	g := policy.Guide{Rules: rules}
+	for _, w := range policy.Cases() {
+		if !g.Rule(w).Valid() {
+			return "", fmt.Errorf("missing or invalid rule for %s", w.Key())
+		}
+	}
+
+	keys := make([]string, 0, len(rules))
+	for k := range rules {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		wi := strings.HasSuffix(keys[i], "/*")
+		wj := strings.HasSuffix(keys[j], "/*")
+		if wi != wj {
+			return !wi
+		}
+		return keys[i] < keys[j]
+	})
+
+	var sb strings.Builder
+	sb.WriteString("fari 2\n")
+	if c := strings.TrimSpace(headerComment); c != "" {
+		for _, line := range strings.Split(c, "\n") {
+			line = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "#"))
+			if line != "" {
+				sb.WriteString("# ")
+				sb.WriteString(strings.ReplaceAll(line, "\x00", ""))
+				sb.WriteByte('\n')
+			}
+		}
+	}
+	sb.WriteString("\ndecision assignment\n")
+	sb.WriteString("    input role \"\"\n")
+	sb.WriteString("    input tier \"\"\n")
+	sb.WriteString("    input read_only false\n\n")
+	sb.WriteString("    match role | tier | read_only\n")
+
+	for _, k := range keys {
+		r := rules[k]
+		if !r.Valid() {
+			return "", fmt.Errorf("invalid rule for %q", k)
+		}
+		parts := strings.Split(k, "/")
+		if len(parts) != 3 {
+			return "", fmt.Errorf("invalid rule key %q", k)
+		}
+		role, access, tier := parts[0], parts[1], parts[2]
+		if !slices.Contains(policy.Roles, role) {
+			return "", fmt.Errorf("invalid role in rule key %q", k)
+		}
+		var roLit string
+		switch access {
+		case "write":
+			roLit = "false"
+		case "read":
+			roLit = "true"
+		default:
+			return "", fmt.Errorf("invalid access in rule key %q", k)
+		}
+		var tierLit string
+		if tier == "*" {
+			tierLit = "_"
+		} else if slices.Contains(policy.Tiers, tier) {
+			tierLit = strconv.Quote(tier)
+		} else {
+			return "", fmt.Errorf("invalid tier in rule key %q", k)
+		}
+		if r.Deny != "" {
+			fmt.Fprintf(&sb, "        %s | %s | %s -> deny because %s\n",
+				strconv.Quote(role), tierLit, roLit, strconv.Quote(r.Deny))
+		} else {
+			fmt.Fprintf(&sb, "        %s | %s | %s -> grant \"%d\" because %s\n",
+				strconv.Quote(role), tierLit, roLit, r.Score, strconv.Quote(r.Brief))
+		}
+	}
+	sb.WriteString("        _ | _ | _ -> deny because \"Unknown assignment role or tier.\"\n")
+	sb.WriteString("    end\n")
+	sb.WriteString("end\n")
+	return sb.String(), nil
+}
+
+func extractHeaderComment(src string) string {
+	var lines []string
+	for i, raw := range strings.Split(src, "\n") {
+		if i == 0 && strings.TrimSpace(raw) == "fari 2" {
+			continue
+		}
+		trimmed := strings.TrimSpace(raw)
+		if strings.HasPrefix(trimmed, "#") {
+			lines = append(lines, strings.TrimSpace(strings.TrimPrefix(trimmed, "#")))
+			continue
+		}
+		if trimmed == "" {
+			break
+		}
+		break
+	}
+	return strings.Join(lines, "\n")
+}
+
+// Proposal applies validated score updates over the full finite input space
+// and renders canonical Fari 2 source via CompactRules and RenderFari.
 // The caller must compile, replay and opt into a change.
 func (c *Catalog) Proposal(id string, rows []Replay) (string, error) {
 	g, ok := c.bundle.Guides[id]
 	if !ok || id == "default" {
 		return "", fmt.Errorf("unknown or shared guide %q", id)
 	}
-	const match = "    match role | tier | read_only\n"
-	var lines []string
-	var additions []string
+	exact := make(map[string]policy.Rule, len(policy.Cases()))
+	for _, w := range policy.Cases() {
+		exact[w.Key()] = g.Rule(w)
+	}
+	matched := false
 	for _, r := range rows {
 		if r.Guide != id || r.Revision != g.Digest || r.SuggestedScore == nil {
 			continue
 		}
 		a := c.Evaluate(id, r.Work)
-		if !a.Allowed || *r.SuggestedScore < 0 || *r.SuggestedScore > 100 {
+		if !r.Work.Valid() || !a.Allowed || *r.SuggestedScore < 0 || *r.SuggestedScore > 100 {
 			return "", fmt.Errorf("invalid proposed rule for %s", id)
 		}
-		if lines == nil {
-			if strings.Count(g.Source, match) != 1 {
-				return "", fmt.Errorf("%s requires manual editing", id)
-			}
-			lines = strings.Split(g.Source, "\n")
-		}
-		key := fmt.Sprintf("%q | %q | %t", r.Work.Role, r.Work.Tier, r.Work.ReadOnly)
-		old := fmt.Sprintf("grant \"%d\" because %s", a.Score, strconv.Quote(a.Brief))
-		next := fmt.Sprintf("grant \"%d\" because %s", *r.SuggestedScore, strconv.Quote(a.Brief))
-		found := false
-		for i, line := range lines {
-			lhs, rhs, ok := strings.Cut(line, "->")
-			if !ok || strings.Join(strings.Fields(lhs), " ") != key {
-				continue
-			}
-			if found || strings.TrimSpace(rhs) != old {
-				return "", fmt.Errorf("%s case %s requires manual editing", id, key)
-			}
-			lines[i] = strings.Replace(line, old, next, 1)
-			found = true
-		}
-		if !found {
-			additions = append(additions, "        "+key+" -> "+next)
-		}
+		cur := exact[r.Work.Key()]
+		cur.Score = *r.SuggestedScore
+		exact[r.Work.Key()] = cur
+		matched = true
 	}
-	if lines == nil {
+	if !matched {
 		return "", nil
 	}
-	src := strings.Join(lines, "\n")
-	if len(additions) > 0 {
-		sort.Strings(additions)
-		src = strings.Replace(src, match, match+strings.Join(additions, "\n")+"\n", 1)
-	}
-	return src, nil
+	return RenderFari(extractHeaderComment(g.Source), CompactRules(exact))
 }

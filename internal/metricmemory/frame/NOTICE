@@ -1,0 +1,10 @@
+This directory mirrors an unpublished local snapshot of canonical package source
+from github.com/WillBeebe/memoria because the current github.com/WillBeebe/nectere
+go.mod pin predates the memoria/metrics package.
+
+Canonical module: github.com/WillBeebe/memoria
+Provenance: unpublished local snapshot based on base revision bcb052e6adc2d4f2d40b85a017d5e0af86a35b9b (base revision predates memoria/metrics)
+Canonical path: memoria/metrics/frame.go
+Mirror path: nectere/internal/metricmemory/frame/frame.go
+License: Apache-2.0
+Canonical SHA-256 (frame.go): 89a930fd0b28c6dcee4e0c03e605744e8aca3d6c550e3fe3513c70087bf84686

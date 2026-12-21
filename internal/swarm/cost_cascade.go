@@ -201,7 +201,7 @@ func (e *cascadeEvalContext) is3PExhausted() bool {
 		return true
 	}
 	for _, bv := range e.buckets {
-		if strings.EqualFold(bv.meta.Family, "anthropic") && !bv.frozen {
+		if bv.meta.Has3PFamily() && !bv.frozen {
 			return false
 		}
 	}
@@ -528,7 +528,7 @@ func resolveCascadeProfile(req CascadeRequest, eval *cascadeEvalContext, isAuto 
 	}
 
 	liteAliasQuery := IsLiteCascadeQuery(requested)
-	isConcreteLiteReq := !verifier && !isAuto && !liteAliasQuery && reqEnum != "" && reqRank == 1 && !strings.EqualFold(reqFam, "anthropic")
+	isConcreteLiteReq := !verifier && !isAuto && !liteAliasQuery && reqEnum != "" && reqRank == 1 && !placement.Is3PQuotaFamily(reqFam)
 	if liteAliasQuery || (!verifier && isAuto && effectiveTier == CostTierTrivial) || isConcreteLiteReq {
 		floorPct := LiteQuotaFloorPct()
 		liteEnum, _, liteAlias := prof.defaultLiteSpec()
@@ -580,9 +580,15 @@ func resolveCascadeProfile(req CascadeRequest, eval *cascadeEvalContext, isAuto 
 	switch {
 	case verifier && reqFam == "google":
 		profileName = "google-verifier"
+	case verifier && reqFam == "openai":
+		if _, ok := prof.raw.CascadeProfiles["openai-verifier"]; ok {
+			profileName = "openai-verifier"
+		} else {
+			profileName = "anthropic-verifier"
+		}
 	case verifier && (reqFam == "" || reqFam == "anthropic"):
 		profileName = "anthropic-verifier"
-	case reqFam == "anthropic":
+	case placement.Is3PQuotaFamily(reqFam):
 		profileName = "3p-worker"
 	case orchestrator || (isAuto && effectiveTier == CostTierCritical) ||
 		(reqKnown && reqRank == 4 && prof.isProNextBucket(reqEntry.bucketID)):
@@ -602,15 +608,23 @@ func resolveCascadeProfile(req CascadeRequest, eval *cascadeEvalContext, isAuto 
 			prim = orchEnum
 		}
 	}
-	if spec.IsAnthropic {
-		peers := prof.opCMap[strings.ToUpper(strings.TrimSpace(prim))]
+	if spec.Uses3P() {
+		peers := slices.Clone(prof.opCMap[strings.ToUpper(strings.TrimSpace(prim))])
+		if len(peers) == 0 && len(spec.OpC) > 0 {
+			peers = prof.makeRungs(spec.OpC)
+		}
 		if len(peers) == 0 && defaultPrimEnum != "" {
-			peers = prof.opCMap[strings.ToUpper(strings.TrimSpace(defaultPrimEnum))]
+			peers = slices.Clone(prof.opCMap[strings.ToUpper(strings.TrimSpace(defaultPrimEnum))])
 		}
 		primAlias := prof.canonicalAliasForEnum(prim)
+		for _, repEnum := range prof.fariReplacementEnums(nonEmpty(reqLabel, primAlias), prim, primAlias) {
+			if !slices.ContainsFunc(peers, func(r cascadeRung) bool { return strings.EqualFold(r.enum, repEnum) }) {
+				peers = append(peers, cascadeRung{enum: repEnum, alias: prof.canonicalAliasForEnum(repEnum)})
+			}
+		}
 		return cascadeProfile{
 			name: profileName, primaryEnum: prim, primaryAlias: primAlias,
-			hardFloorPct: HardQuotaFloorPctForFamily("anthropic"), hardFloorSet: true,
+			hardFloorPct: HardQuotaFloorPctForFamily(nonEmpty(reqFam, "anthropic")), hardFloorSet: true,
 			opARungs: []cascadeRung{{enum: prim, alias: primAlias}},
 			opCRungs: peers, isAnthropic: true,
 		}
@@ -826,29 +840,51 @@ func tryResolve3P(eval *cascadeEvalContext, req CascadeRequest, profile cascadeP
 }
 
 func tryResolveOpD(eval *cascadeEvalContext, req CascadeRequest, profile cascadeProfile, primModel lsclient.ModelInfo, primBV *cascadeBucketView) (CascadeDecision, bool) {
-	if !primModel.Disabled || (primBV != nil && (eval.isBucketFrozenForFloor(primBV, profile.hardFloorPct) || isBucketRateLimited429(primBV))) {
+	prof := eval.prof
+	primEntry, primKnown := prof.lookupModelInfo(primModel)
+	roleDisallowed := primKnown && !req.StrictPin && !primEntry.allowsRole(req.Role)
+	if (!primModel.Disabled && !roleDisallowed) || (primBV != nil && (eval.isBucketFrozenForFloor(primBV, profile.hardFloorPct) || isBucketRateLimited429(primBV))) {
 		return CascadeDecision{}, false
 	}
-	prof := eval.prof
 	primWeight := prof.modelWTUWeight(primModel.Label, primModel.ModelEnum, "")
 	enumU := strings.ToUpper(strings.TrimSpace(primModel.ModelEnum))
-	if e, ok := prof.lookupModelInfo(primModel); ok {
-		enumU = strings.ToUpper(e.enum)
+	if primKnown {
+		enumU = strings.ToUpper(primEntry.enum)
 	}
-	for _, subEnum := range prof.opDSubMap[enumU] {
+	subs := slices.Clone(prof.opDSubMap[enumU])
+	for _, repEnum := range prof.fariReplacementEnums(primModel.Label, primModel.ModelEnum, profile.primaryAlias) {
+		if !slices.ContainsFunc(subs, func(s string) bool { return strings.EqualFold(s, repEnum) }) {
+			subs = append(subs, repEnum)
+		}
+	}
+	reasonPrefix := "Op D disabled substitution"
+	if roleDisallowed && !primModel.Disabled {
+		reasonPrefix = "Op D role-ineligible substitution"
+	}
+	for _, subEnum := range subs {
 		if sub, ok := eval.modelByEnum(subEnum); ok && !sub.Disabled && prof.modelWTUWeight(sub.Label, sub.ModelEnum, "") <= primWeight &&
 			eval.isModelAvailableForQuotaClass(sub, req.QuotaClass, req.Role, profile.hardFloorPct, false, false) {
+			if se, sKnown := prof.lookupModelInfo(sub); sKnown && !se.allowsRole(req.Role) {
+				continue
+			}
 			alias := prof.canonicalAliasForModel(sub)
 			return stickDecision(eval, req, profile, sub, alias, "op_d", true, false,
-				fmt.Sprintf("Op D disabled substitution: %s disabled -> %s (%s)", primModel.Label, sub.Label, alias)), true
+				fmt.Sprintf("%s: %s -> %s (%s)", reasonPrefix, primModel.Label, sub.Label, alias)), true
 		}
 	}
 	primCP := prof.inferCheckpoint(primModel.Label, primModel.ModelEnum, "")
-	if prof.primaryAnthCheckpoint != "" && strings.EqualFold(primCP, prof.primaryAnthCheckpoint) && allPrimaryAnthropicDisabled(eval) {
+	allPrimaryDisabled := (prof.primaryAnthCheckpoint != "" && strings.EqualFold(primCP, prof.primaryAnthCheckpoint) && allPrimaryAnthropicDisabled(eval)) ||
+		(primCP != "" && primCP != "other" && allCheckpointModelsDisabled(eval, primCP))
+	if allPrimaryDisabled {
 		ver := UsesVerifierReserve(req.QuotaClass, req.Role)
 		eligible3P := primBV == nil || (ver && !primBV.frozen) || (!ver && !primBV.verifierReserveActive && (!primBV.quotaKnown || primBV.quotaPct > VerifierReservePct()))
 		if eligible3P {
-			fallbacks := prof.outageFBMap[enumU]
+			fallbacks := slices.Clone(prof.outageFBMap[enumU])
+			for _, repEnum := range prof.fariReplacementEnums(primModel.Label, primModel.ModelEnum, profile.primaryAlias) {
+				if !slices.ContainsFunc(fallbacks, func(s string) bool { return strings.EqualFold(s, repEnum) }) {
+					fallbacks = append(fallbacks, repEnum)
+				}
+			}
 			if len(fallbacks) == 0 {
 				defAnth := prof.resolveRefEnum(prof.cascadeProfileSpec("anthropic-verifier").DefaultPrimary)
 				if defAnth != "" {
@@ -857,6 +893,9 @@ func tryResolveOpD(eval *cascadeEvalContext, req CascadeRequest, profile cascade
 			}
 			for _, fbEnum := range fallbacks {
 				if fb, ok := eval.modelByEnum(fbEnum); ok && !fb.Disabled && eval.isModelAvailableForQuotaClass(fb, req.QuotaClass, req.Role, eval.hardFloorForModel(fb), false, !ver) {
+					if fe, fKnown := prof.lookupModelInfo(fb); fKnown && !fe.allowsRole(req.Role) {
+						continue
+					}
 					alias := prof.canonicalAliasForModel(fb)
 					return stickDecision(eval, req, profile, fb, alias, "op_d", true, false,
 						fmt.Sprintf("Op D full primary-3P outage fallback -> %s (%s)", fb.Label, alias)), true
@@ -1160,6 +1199,25 @@ func allPrimaryAnthropicDisabled(e *cascadeEvalContext) bool {
 		m, ok := e.modelByEnum(step.enum)
 		return ok && !m.Disabled
 	})
+}
+
+func allCheckpointModelsDisabled(e *cascadeEvalContext, cp string) bool {
+	if e == nil || e.prof == nil || strings.TrimSpace(cp) == "" {
+		return false
+	}
+	foundAny := false
+	for _, s := range e.prof.models {
+		if !strings.EqualFold(strings.TrimSpace(s.Checkpoint), cp) {
+			continue
+		}
+		if m, ok := e.modelByEnum(specEnum(s)); ok {
+			foundAny = true
+			if !m.Disabled {
+				return false
+			}
+		}
+	}
+	return foundAny
 }
 
 // fetchBucketCatalog serves callers that refresh bucket availability without

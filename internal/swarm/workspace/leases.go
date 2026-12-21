@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -75,20 +76,79 @@ func (m *Coordinator) UnregisterSwarmWorkspace(swarmID string) {
 	if m == nil || m.wsBus == nil || swarmID == "" {
 		return
 	}
+	var finalStatus string
+	var completedSum CompletedSwarmSummary
+	var hasCompleted bool
 	if ls, err := m.readSwarm(swarmID); err == nil && ls != nil {
-		finalStatus := ""
 		if ls.State != nil {
 			finalStatus = ls.State.Status
 		}
 		if isTerminalNoteResolveStatus(finalStatus) {
 			_ = m.ResolveSwarmWorkspaceNotes(swarmID, finalStatus)
 		}
+		var wsKeys []string
+		completedSum, wsKeys = m.collectCompletedSwarmSnapshot(swarmID)
+		for _, wk := range wsKeys {
+			_ = m.wsBus.resolveRepoIdentity(context.Background(), wk, 200*time.Millisecond)
+		}
+		completedSum.FinalStatus = cmp.Or(completedSum.FinalStatus, cmp.Or(finalStatus, "ended"))
+		hasCompleted = completedSum.SwarmID != "" && (len(completedSum.TouchedPaths) > 0 || len(completedSum.Contracts) > 0)
 	}
 	now := m.wsBus.now()
 	var changedWS []string
 	var seqs []uint64
+	type briefFlushRec struct {
+		wsKey string
+		items []CompletedSwarmSummary
+	}
+	var briefFlushes []briefFlushRec
+
+	recordSummaryForRoomLocked := func(targetR, sourceR *workspaceRoom) {
+		if !hasCompleted || targetR == nil {
+			return
+		}
+		sum := cloneCompletedSummary(completedSum)
+		if sourceR != nil && targetR != sourceR {
+			mp := m.wsBus.roomPathMappingLocked(targetR, sourceR)
+			if mp.addPrefix == "" && mp.filterPrefix == "" && sourceR.gitCommonDir != targetR.gitCommonDir {
+				return
+			}
+			if mp.addPrefix != "" || mp.filterPrefix != "" {
+				sum.TouchedPaths = translateRoomPaths(sum.TouchedPaths, mp.addPrefix, mp.filterPrefix)
+				pkgSeen := make(map[string]struct{})
+				sum.Packages = nil
+				for _, tp := range sum.TouchedPaths {
+					d := HookPathDir(tp)
+					if _, dup := pkgSeen[d]; !dup {
+						pkgSeen[d] = struct{}{}
+						sum.Packages = append(sum.Packages, d)
+					}
+				}
+				slices.Sort(sum.Packages)
+				for i := range sum.Contracts {
+					sum.Contracts[i].Files = translateRoomPaths(sum.Contracts[i].Files, mp.addPrefix, mp.filterPrefix)
+				}
+			}
+		}
+		heads := make(map[string]string, len(targetR.subRepos)+1)
+		if targetR.headSHA != "" {
+			heads["."] = targetR.headSHA
+		}
+		for _, sr := range targetR.subRepos {
+			if sr.Name != "" && sr.HeadSHA != "" {
+				heads[sr.Name] = sr.HeadSHA
+			}
+		}
+		if len(heads) > 0 {
+			sum.SubRepoHEADs = heads
+		}
+		m.wsBus.recordCompletedSwarmLocked(targetR, sum)
+		briefFlushes = append(briefFlushes, briefFlushRec{wsKey: targetR.wsKey, items: slices.Clone(targetR.completed)})
+	}
+
 	m.wsBus.mu.Lock()
 	delete(m.wsBus.swarms, swarmID)
+	var unregisteredRooms []*workspaceRoom
 	for wk, r := range m.wsBus.rooms {
 		if r != nil {
 			if _, had := r.localSwarms[swarmID]; had {
@@ -96,11 +156,32 @@ func (m *Coordinator) UnregisterSwarmWorkspace(swarmID string) {
 				delete(r.swarmCursors, swarmID)
 				m.wsBus.bumpRoomLocked(r, now, true)
 				changedWS, seqs = append(changedWS, wk), append(seqs, r.busSeq)
+				unregisteredRooms = append(unregisteredRooms, r)
+			}
+		}
+	}
+	if hasCompleted {
+		recordedRooms := make(map[string]struct{}, len(unregisteredRooms))
+		for _, r := range unregisteredRooms {
+			recordedRooms[r.wsKey] = struct{}{}
+			recordSummaryForRoomLocked(r, r)
+			for _, relWK := range m.wsBus.relatedRoomKeysLocked(r, r.wsKey)[1:] {
+				if _, done := recordedRooms[relWK]; done {
+					continue
+				}
+				if parentR := m.wsBus.rooms[relWK]; parentR != nil && parentR.isMultiRepo {
+					recordedRooms[relWK] = struct{}{}
+					recordSummaryForRoomLocked(parentR, r)
+				}
 			}
 		}
 	}
 	m.wsBus.mu.Unlock()
+	for _, bf := range briefFlushes {
+		m.wsBus.flushBriefDisk(bf.wsKey, bf.items)
+	}
 	m.notifyWorkspaceChanges(changedWS, seqs, swarmID, false)
+	m.fireSoftLeaseWatchers(changedWS, swarmID, nil, fmt.Sprintf("swarm %s finished (%s)", swarmID, cmp.Or(finalStatus, "ended")))
 }
 
 func (m *Coordinator) NotifyWorkspaceLeaseChanged(swarmID string, wsURIs []string) {
@@ -136,7 +217,11 @@ func (m *Coordinator) NotifyWorkspaceLeaseChanged(swarmID string, wsURIs []strin
 		}
 	}
 	m.wsBus.mu.Unlock()
+	if len(keys) > 0 {
+		m.syncRoomRepoMounts(keys[0])
+	}
 	m.notifyWorkspaceChanges(keys, seqs, swarmID, false)
+	m.fireSoftLeaseWatchers(keys, swarmID, nil, fmt.Sprintf("swarm %s updated or released path leases", swarmID))
 }
 
 // --- Inbound Comlink v2 Mesh Ingestion & Outbound Export ---
@@ -344,6 +429,11 @@ func (m *Coordinator) ingestRemoteEventForRepoFP(peerNum, peerPubID string, ev W
 		}
 		inEv := ev
 		inEv.Timestamp = now
+		if r.isMultiRepo {
+			if subName := r.subRepoByFP[repoFP]; subName != "" {
+				inEv.Paths = translateRoomPaths(inEv.Paths, subName, "")
+			}
+		}
 		if perRoom != nil {
 			perRoom(r, &inEv)
 		}
@@ -491,17 +581,53 @@ func (m *Coordinator) ExportLocalWorkspaceAnnounces() []RemoteWorkspaceAnnounce 
 	wBy, rBy := partitionSwarmLeasePaths(m.pathIndex.Snapshot(wsKeys))
 
 	byFP := make(map[string]*RemoteWorkspaceAnnounce)
+	ensureAnn := func(fp, branch, head string) *RemoteWorkspaceAnnounce {
+		ann := byFP[fp]
+		if ann == nil {
+			ann = &RemoteWorkspaceAnnounce{HostLabel: m.wsBus.hostLabel, RepoFingerprint: fp, Branch: branch, HeadSHA: head, Timestamp: now, TTLSeconds: int(defaultRemoteSessionTTL / time.Second)}
+			byFP[fp] = ann
+		}
+		return ann
+	}
 	m.wsBus.mu.Lock()
 	for _, wk := range wsKeys {
 		r := m.wsBus.rooms[wk]
 		if r == nil || r.repoFingerprint == "" {
 			continue
 		}
-		ann := byFP[r.repoFingerprint]
-		if ann == nil {
-			ann = &RemoteWorkspaceAnnounce{HostLabel: m.wsBus.hostLabel, RepoFingerprint: r.repoFingerprint, Branch: r.branch, HeadSHA: r.headSHA, Timestamp: now, TTLSeconds: int(defaultRemoteSessionTTL / time.Second)}
-			byFP[r.repoFingerprint] = ann
+		if r.isMultiRepo && len(r.subRepos) > 0 {
+			for _, sr := range r.subRepos {
+				if sr.RepoFingerprint == "" {
+					continue
+				}
+				ann := ensureAnn(sr.RepoFingerprint, sr.Branch, sr.HeadSHA)
+				addSubProj := func(proj RemoteWorkspaceSession) {
+					proj.RepoFingerprint = sr.RepoFingerprint
+					proj.Branch = cmp.Or(sr.Branch, proj.Branch)
+					proj.HeadSHA = sr.HeadSHA
+					proj.WritePaths = translateRoomPaths(proj.WritePaths, "", sr.Name)
+					proj.ReadPaths = translateRoomPaths(proj.ReadPaths, "", sr.Name)
+					proj.SoftPaths = translateRoomPaths(proj.SoftPaths, "", sr.Name)
+					if len(proj.WritePaths)+len(proj.ReadPaths)+len(proj.SoftPaths) > 0 {
+						ann.Sessions = append(ann.Sessions, proj)
+					}
+				}
+				for sid := range r.localSwarms {
+					if proj, ok := m.wsBus.projectLocalSessionLocked(r, sid, wBy, rBy, now); ok {
+						addSubProj(proj)
+					}
+				}
+				for _, s := range r.solos {
+					if s != nil && !isExpiredAt(s.ExpiresAt, now) {
+						if proj, ok := m.wsBus.projectLocalSessionLocked(r, s.SessionID, wBy, rBy, now); ok {
+							addSubProj(proj)
+						}
+					}
+				}
+			}
+			continue
 		}
+		ann := ensureAnn(r.repoFingerprint, r.branch, r.headSHA)
 		for sid := range r.localSwarms {
 			if proj, ok := m.wsBus.projectLocalSessionLocked(r, sid, wBy, rBy, now); ok {
 				ann.Sessions = append(ann.Sessions, proj)

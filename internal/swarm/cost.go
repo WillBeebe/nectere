@@ -184,15 +184,15 @@ func isWTUModelQuery(label, enum, req string) bool {
 	if bid := strings.TrimSpace(prof.enumBucketHints[strings.ToUpper(strings.TrimSpace(enum))]); bid != "" {
 		return isWTUBucketID(prof, bid)
 	}
-	if inferModelFamilyWithProfile(label, enum, req, prof) == "anthropic" &&
+	if fam := inferModelFamilyWithProfile(label, enum, req, prof); placement.Is3PQuotaFamily(fam) &&
 		(isAntigravityModelRef(enum) || isAntigravityModelRef(label) || isAntigravityModelRef(req)) {
 		for _, b := range prof.raw.Buckets {
-			if strings.EqualFold(strings.TrimSpace(b.Family), "anthropic") && isWTUBucketID(prof, b.BucketID) {
+			if (b.HasFamily(fam) || placement.Is3PQuotaFamily(b.Family)) && isWTUBucketID(prof, b.BucketID) {
 				return true
 			}
 		}
 		for _, s := range prof.models {
-			if strings.EqualFold(strings.TrimSpace(s.Family), "anthropic") && isWTUBucketID(prof, s.BucketID) {
+			if (strings.EqualFold(strings.TrimSpace(s.Family), fam) || placement.Is3PQuotaFamily(s.Family)) && isWTUBucketID(prof, s.BucketID) {
 				return true
 			}
 		}
@@ -440,7 +440,14 @@ func SpilloverModel(currentModel, preferredFamily string, qc *FamilyQuotaControl
 	if target == "" {
 		return ""
 	}
-	if target == "anthropic" {
+	if placement.Is3PQuotaFamily(target) {
+		tier := CostTierFromRank(curRank)
+		if curRank <= 2 {
+			tier = CostTierStandard
+		}
+		if al := currentCompiledProfile().threePVerifierAliasForTier(target, tier); al != "" {
+			return al
+		}
 		if m := map[int]string{1: "opus-low", 2: "opus-low", 3: "opus-medium", 4: "opus-high"}[curRank]; m != "" {
 			return m
 		}
@@ -793,6 +800,8 @@ func aggregateModelBucketsWithProfile(models []lsclient.ModelInfo, now time.Time
 	}
 	fallbackResets := make(map[string]time.Time, len(resolved))
 	bvHas3PReserve := make(map[string]bool, len(resolved))
+	p := strings.TrimSpace(profile)
+	codexCatalog := !strings.EqualFold(p, "cursor") && !strings.EqualFold(p, "claude") && !strings.EqualFold(p, "opencode") && isCodexModelCatalogWithProfile(models, prof)
 
 	for _, m := range models {
 		enum := strings.TrimSpace(m.ModelEnum)
@@ -804,7 +813,7 @@ func aggregateModelBucketsWithProfile(models []lsclient.ModelInfo, now time.Time
 		if lbl := strings.ToLower(strings.TrimSpace(m.Label)); lbl != "" {
 			res.labelBuckets[lbl] = meta.BucketID
 		}
-		if strings.EqualFold(meta.Family, "anthropic") {
+		if placement.Is3PQuotaFamily(meta.Family) && !(codexCatalog && strings.EqualFold(meta.Family, "openai")) {
 			res.has3PCatalog = true
 			if !m.Disabled {
 				res.live3PCount++
@@ -814,6 +823,16 @@ func aggregateModelBucketsWithProfile(models []lsclient.ModelInfo, now time.Time
 		if bv == nil {
 			bv = &cascadeBucketView{meta: meta}
 			res.byBucket[meta.BucketID] = bv
+		}
+		if mf := strings.ToLower(strings.TrimSpace(meta.Family)); mf != "" && mf != "other" && !bv.meta.MatchesFamily(mf) {
+			bv.meta.Families = append(bv.meta.Families, mf)
+		}
+		if bs, ok := prof.bucketSpec(meta.BucketID); ok {
+			for _, sf := range bs.AllFamilies() {
+				if sf != "" && !bv.meta.MatchesFamily(sf) {
+					bv.meta.Families = append(bv.meta.Families, sf)
+				}
+			}
 		}
 		if prof.bucketHasRole(meta.BucketID, "3p_reserve") {
 			bvHas3PReserve[meta.BucketID] = true
@@ -838,17 +857,23 @@ func aggregateModelBucketsWithProfile(models []lsclient.ModelInfo, now time.Time
 		}
 	}
 
+	liveEnabledBuckets := 0
 	liveEnabledByFamily := make(map[string]int)
 	for _, bv := range res.byBucket {
-		if bv.anyEnabled && bv.meta.Family != "" && !strings.EqualFold(bv.meta.Family, "auto") {
-			liveEnabledByFamily[bv.meta.Family]++
+		if !bv.anyEnabled {
+			continue
+		}
+		liveEnabledBuckets++
+		for _, fam := range bv.meta.AllFamilies() {
+			if fam == "" || strings.EqualFold(fam, "auto") {
+				continue
+			}
+			liveEnabledByFamily[fam]++
 		}
 	}
 	reservePct := VerifierReservePct()
 	verifier3PFloor := Verifier3PFloorPct()
-	p := strings.TrimSpace(profile)
-	codexCatalog := !strings.EqualFold(p, "cursor") && !strings.EqualFold(p, "claude") && !strings.EqualFold(p, "opencode") && isCodexModelCatalogWithProfile(models, prof)
-	soleClaudeCatalog := IsClaudeModelCatalog(models, p) && len(liveEnabledByFamily) == 1 && liveEnabledByFamily["anthropic"] == 1
+	soleClaudeCatalog := IsClaudeModelCatalog(models, p) && liveEnabledBuckets == 1 && liveEnabledByFamily["anthropic"] == 1
 	profHasAny3PReserve := false
 	for _, b := range prof.bucketSpecByLow {
 		if b.HasRole("3p_reserve") {
@@ -856,6 +881,7 @@ func aggregateModelBucketsWithProfile(models []lsclient.ModelInfo, now time.Time
 			break
 		}
 	}
+	multiPool := liveEnabledBuckets > 1 && len(liveEnabledByFamily) > 1
 	for bid, bv := range res.byBucket {
 		bv.disabledAll = !bv.anyEnabled
 		if bv.resetAt.IsZero() {
@@ -865,26 +891,30 @@ func aggregateModelBucketsWithProfile(models []lsclient.ModelInfo, now time.Time
 			bv.expired, bv.resetAt, bv.quotaKnown = true, time.Time{}, false
 		}
 		hardFloor := HardQuotaFloorPctForFamily(bv.meta.Family)
+		if bv.meta.Has3PFamily() {
+			hardFloor = HardQuotaFloorPctForFamily("anthropic")
+		}
 		freezeFloor := hardFloor
-		if strings.EqualFold(bv.meta.Family, "anthropic") && len(liveEnabledByFamily) > 1 && !soleClaudeCatalog {
+		if bv.meta.Has3PFamily() && multiPool && !soleClaudeCatalog && !codexCatalog {
 			freezeFloor = placement.EffectiveExpiringFloorPct(max(freezeFloor, verifier3PFloor), hardFloor, bv.resetAt, now)
 		}
 		bv.freezeFloorPct = freezeFloor
 		bv.frozen = bv.disabledAll || (!bv.expired && bv.quotaKnown && bv.quotaPct <= freezeFloor)
 		has3PReserve := prof.bucketHasRole(bid, "3p_reserve") || bvHas3PReserve[bid]
-		singleOpenAIReserve := strings.EqualFold(bv.meta.Family, "openai") &&
+		single3PReserve := bv.meta.Has3PFamily() &&
 			isSingleBucketReserveFamily(bv.meta.Family) &&
 			liveEnabledByFamily[bv.meta.Family] == 1 &&
-			!(codexCatalog && strings.EqualFold(bv.meta.Family, "openai"))
+			!(codexCatalog && bv.meta.MatchesFamily("openai"))
 		_, bidInProfile := prof.bucketSpec(bid)
-		anthNoRoleFallback := strings.EqualFold(bv.meta.Family, "anthropic") &&
+		noRole3PFallback := bv.meta.Has3PFamily() &&
 			(!profHasAny3PReserve || !bidInProfile) &&
 			isSingleBucketReserveFamily(bv.meta.Family) &&
 			liveEnabledByFamily[bv.meta.Family] == 1
-		if (has3PReserve || singleOpenAIReserve || anthNoRoleFallback) &&
-			len(liveEnabledByFamily) > 1 &&
+		if (has3PReserve || single3PReserve || noRole3PFallback) &&
+			multiPool &&
 			bv.anyEnabled &&
-			!(soleClaudeCatalog && strings.EqualFold(bv.meta.Family, "anthropic")) {
+			!(soleClaudeCatalog && bv.meta.MatchesFamily("anthropic")) &&
+			!(codexCatalog && bv.meta.MatchesFamily("openai")) {
 			bv.verifierReservePct = reservePct
 			bv.verifierReserveActive = !bv.expired && bv.quotaKnown && bv.quotaPct <= reservePct
 		}
@@ -1063,6 +1093,11 @@ func ModelIconAliases() map[string]string {
 }
 
 func normalizeQuotaFamily(family string) string { return resources.NormalizeFamily(family) }
+func isTrackedQuotaFamily(family string) bool   { return normalizeQuotaFamily(family) != "" }
+
+// Is3PQuotaFamily reports whether family is treated as a 3P family (Anthropic/OpenAI),
+// evaluated from placement's compiled Fari policy (policy_anneal_family.fari).
+func Is3PQuotaFamily(family string) bool { return placement.Is3PQuotaFamily(family) }
 func (c *FamilyQuotaController) TryAcquire(family string) bool {
 	return c.admission().TryAcquire(family)
 }
@@ -1104,6 +1139,12 @@ func (c *BucketQuotaController) MarkDeferredBucket(id string)  { c.admission().M
 func (c *BucketQuotaController) ClearDeferredBucket(id string) { c.admission().ClearDeferredBucket(id) }
 func (c *BucketQuotaController) IsFamilyExhausted(family string) bool {
 	return c.admission().IsFamilyExhausted(family)
+}
+func (c *BucketQuotaController) Is3PExhausted() bool {
+	return c.admission().Is3PExhausted()
+}
+func (c *BucketQuotaController) Is3PUnavailable(verifier bool) bool {
+	return c.admission().Is3PUnavailable(verifier)
 }
 func (c *BucketQuotaController) ResetAt(id string) time.Time { return c.admission().ResetAt(id) }
 func (c *BucketQuotaController) ModelsSnapshot() []lsclient.ModelInfo {

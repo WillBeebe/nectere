@@ -150,6 +150,10 @@ func main() {
 		cmdHygiene(args)
 	case "daemon":
 		cmdDaemon(args)
+	case "memoria":
+		if err := cmdMemoria(args, os.Stdout); err != nil && !errors.Is(err, flag.ErrHelp) {
+			fatalf("%v", err)
+		}
 	case "context-serve":
 		cmdContextServe(args)
 	default:
@@ -248,6 +252,7 @@ Commands:
   workspace send --ws <path> --to <peer> [--intent I] --text "..."   Send a Peer Workspace Bus message
   daemon <start|status|stop|url> [--host auto|antigravity|codex|cursor] [--json]
                                          Manage self-hosted Nectere daemon (dag-runner) lifecycle
+  memoria metrics [--since 24h] [--json] Query durable Memoria daemon & root metrics via running daemon
   context-serve                          Serve @nectere ContextProviderService over stdio JSON-RPC 2.0`)
 }
 

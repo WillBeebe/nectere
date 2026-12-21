@@ -56,8 +56,8 @@ func (v Intent) Validate() error {
 			return fmt.Errorf("length %d outside [1,64]", len(v.selectTopic_topicKey))
 		}
 		for f4v1 := 0; f4v1 < len(v.selectTopic_topicKey); f4v1++ {
-			if v.selectTopic_topicKey[f4v1] > 0x7f {
-				return errors.New("invalid ASCII string: non-ASCII byte")
+			if v.selectTopic_topicKey[f4v1] < 32 || v.selectTopic_topicKey[f4v1] > 126 {
+				return errors.New("invalid ASCII string: expected printable ASCII")
 			}
 		}
 		return nil
@@ -79,8 +79,8 @@ func NewIntentSelectTopic(topicKey string) (Intent, error) {
 		return Intent{}, fmt.Errorf("length %d outside [1,64]", len(topicKey))
 	}
 	for f4v2 := 0; f4v2 < len(topicKey); f4v2++ {
-		if topicKey[f4v2] > 0x7f {
-			return Intent{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if topicKey[f4v2] < 32 || topicKey[f4v2] > 126 {
+			return Intent{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return Intent{
@@ -114,8 +114,8 @@ func NewPrivacyTopic(key string, title string, summary string, highlighted bool,
 		return PrivacyTopic{}, fmt.Errorf("length %d outside [1,64]", len(key))
 	}
 	for f4v3 := 0; f4v3 < len(key); f4v3++ {
-		if key[f4v3] > 0x7f {
-			return PrivacyTopic{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if key[f4v3] < 32 || key[f4v3] > 126 {
+			return PrivacyTopic{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(title)) < 1 || uint64(len(title)) > 128 {
@@ -134,8 +134,8 @@ func NewPrivacyTopic(key string, title string, summary string, highlighted bool,
 		return PrivacyTopic{}, fmt.Errorf("length %d outside [1,64]", len(jumpLabel))
 	}
 	for f4v4 := 0; f4v4 < len(jumpLabel); f4v4++ {
-		if jumpLabel[f4v4] > 0x7f {
-			return PrivacyTopic{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if jumpLabel[f4v4] < 32 || jumpLabel[f4v4] > 126 {
+			return PrivacyTopic{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return PrivacyTopic{
@@ -154,8 +154,8 @@ func (r PrivacyTopic) Validate() error {
 		return fmt.Errorf("length %d outside [1,64]", len(r.key))
 	}
 	for f4v5 := 0; f4v5 < len(r.key); f4v5++ {
-		if r.key[f4v5] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.key[f4v5] < 32 || r.key[f4v5] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.title)) < 1 || uint64(len(r.title)) > 128 {
@@ -174,8 +174,8 @@ func (r PrivacyTopic) Validate() error {
 		return fmt.Errorf("length %d outside [1,64]", len(r.jumpLabel))
 	}
 	for f4v6 := 0; f4v6 < len(r.jumpLabel); f4v6++ {
-		if r.jumpLabel[f4v6] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.jumpLabel[f4v6] < 32 || r.jumpLabel[f4v6] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return nil
@@ -235,8 +235,8 @@ func NewModel(open bool, dialogLabel string, title string, hasSubtitle bool, sub
 		return Model{}, fmt.Errorf("length %d outside [1,128]", len(dialogLabel))
 	}
 	for f4v7 := 0; f4v7 < len(dialogLabel); f4v7++ {
-		if dialogLabel[f4v7] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if dialogLabel[f4v7] < 32 || dialogLabel[f4v7] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(title)) < 1 || uint64(len(title)) > 128 {
@@ -255,8 +255,8 @@ func NewModel(open bool, dialogLabel string, title string, hasSubtitle bool, sub
 		return Model{}, fmt.Errorf("length %d outside [1,64]", len(closeLabel))
 	}
 	for f4v8 := 0; f4v8 < len(closeLabel); f4v8++ {
-		if closeLabel[f4v8] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if closeLabel[f4v8] < 32 || closeLabel[f4v8] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(closeText)) < 1 || uint64(len(closeText)) > 16 {
@@ -295,8 +295,8 @@ func NewModel(open bool, dialogLabel string, title string, hasSubtitle bool, sub
 		return Model{}, fmt.Errorf("length %d outside [1,64]", len(ackLabel))
 	}
 	for f4v10 := 0; f4v10 < len(ackLabel); f4v10++ {
-		if ackLabel[f4v10] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if ackLabel[f4v10] < 32 || ackLabel[f4v10] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return Model{
@@ -323,8 +323,8 @@ func (r Model) Validate() error {
 		return fmt.Errorf("length %d outside [1,128]", len(r.dialogLabel))
 	}
 	for f4v11 := 0; f4v11 < len(r.dialogLabel); f4v11++ {
-		if r.dialogLabel[f4v11] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.dialogLabel[f4v11] < 32 || r.dialogLabel[f4v11] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.title)) < 1 || uint64(len(r.title)) > 128 {
@@ -343,8 +343,8 @@ func (r Model) Validate() error {
 		return fmt.Errorf("length %d outside [1,64]", len(r.closeLabel))
 	}
 	for f4v12 := 0; f4v12 < len(r.closeLabel); f4v12++ {
-		if r.closeLabel[f4v12] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.closeLabel[f4v12] < 32 || r.closeLabel[f4v12] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.closeText)) < 1 || uint64(len(r.closeText)) > 16 {
@@ -383,8 +383,8 @@ func (r Model) Validate() error {
 		return fmt.Errorf("length %d outside [1,64]", len(r.ackLabel))
 	}
 	for f4v14 := 0; f4v14 < len(r.ackLabel); f4v14++ {
-		if r.ackLabel[f4v14] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.ackLabel[f4v14] < 32 || r.ackLabel[f4v14] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return nil

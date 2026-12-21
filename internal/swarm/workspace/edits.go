@@ -353,13 +353,21 @@ func (m *Coordinator) RecordFileEdit(req FileEditHookRequest) (*FileEditAdvisory
 			overlaps = append(overlaps, ov)
 		}
 	}
-	collectHard := func(scope, wk, br string) {
-		for _, l := range m.pathIndex.MatchPath(wk, relPath) {
+	collectHard := func(scope, wk, br, targetPath string) {
+		for _, l := range m.pathIndex.MatchPath(wk, targetPath) {
 			lk := leaseKey{l.SwarmID, l.TaskName}
 			_, act := activeTasks[lk]
 			_, anc := ancTasks[lk]
 			if memName, inSwarm := swarmIDs[l.SwarmID]; !act && !anc && !(inSwarm && l.Assignee == memName) {
-				addOv(FileEditOverlap{Scope: scope, SessionID: l.SwarmID, SwarmID: l.SwarmID, SwarmTitle: m.wsBus.SwarmTitle(l.SwarmID), TaskName: l.TaskName, Assignee: l.Assignee, Branch: br, Path: l.Path, Mode: l.Mode, ReviewPin: l.ReviewPin})
+				repPath := l.Path
+				if wk != wsKey {
+					if mp := snap.sibMaps[wk]; mp.addPrefix != "" || mp.filterPrefix != "" {
+						if tp, ok := translateRoomPath(l.Path, mp.addPrefix, mp.filterPrefix); ok {
+							repPath = tp
+						}
+					}
+				}
+				addOv(FileEditOverlap{Scope: scope, SessionID: l.SwarmID, SwarmID: l.SwarmID, SwarmTitle: m.wsBus.SwarmTitle(l.SwarmID), TaskName: l.TaskName, Assignee: l.Assignee, Branch: br, Path: repPath, Mode: l.Mode, ReviewPin: l.ReviewPin})
 			}
 		}
 	}
@@ -373,10 +381,20 @@ func (m *Coordinator) RecordFileEdit(req FileEditHookRequest) (*FileEditAdvisory
 			}
 		}
 	}
-	collectHard("local_hard", wsKey, snap.branch)
+	collectHard("local_hard", wsKey, snap.branch, relPath)
 	collectSoft("local_soft", snap.solos)
 	for _, sibWK := range snap.siblingWSKeys {
-		collectHard("isolated_worktree", sibWK, snap.branchBySib[sibWK])
+		sibPath := relPath
+		scope := "isolated_worktree"
+		if mp, ok := snap.sibMaps[sibWK]; ok && (mp.addPrefix != "" || mp.filterPrefix != "") {
+			tp, ok := translateRoomPath(relPath, mp.filterPrefix, mp.addPrefix)
+			if !ok {
+				continue
+			}
+			sibPath = tp
+			scope = "multi_repo_sibling"
+		}
+		collectHard(scope, sibWK, snap.branchBySib[sibWK], sibPath)
 	}
 	collectSoft("isolated_worktree", snap.siblingSolos)
 	for _, rs := range snap.remotes {

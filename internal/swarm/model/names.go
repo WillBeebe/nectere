@@ -8,12 +8,21 @@ import (
 
 func InferModelFamily(label, enum, requested string) string {
 	joined := strings.ToLower(strings.TrimSpace(label + " " + enum + " " + requested))
+	exact := ""
+	if !strings.ContainsAny(joined, " \t\r\n") && len(joined) <= 32 {
+		exact = faritext.Keyword(joined)
+	}
 	var res DecideModelFamilyResult
 	// The longest provider marker ("pro-orchestrator") spans 16 bytes.
-	for _, text := range faritext.Windows(faritext.Substring(joined), 16) {
+	for i, text := range faritext.Windows(faritext.Substring(joined), 16) {
+		ex := ""
+		if i == 0 {
+			ex = exact
+		}
 		var err error
 		res, err = DecideModelFamily(DecideModelFamilyInput{
 			Text:          text,
+			Exact:         ex,
 			PriorAnth:     res.Anth,
 			PriorGoogle:   res.Google,
 			PriorOpenai:   res.Openai,

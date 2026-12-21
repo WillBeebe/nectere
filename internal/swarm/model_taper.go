@@ -921,7 +921,7 @@ func (c *dynamicModelController) targetPassesCommitGuardsLocked(ls *liveSwarm, r
 			return false
 		}
 		fam := nonEmpty(target.Family, inferModelFamily(target.Label, target.Enum, target.Alias))
-		if c.mgr.quotaCtrl != nil && (fam == "google" || fam == "anthropic") && c.mgr.quotaCtrl.IsFrozen(fam) {
+		if c.mgr.quotaCtrl != nil && isTrackedQuotaFamily(fam) && c.mgr.quotaCtrl.IsFrozen(fam) {
 			return false
 		}
 	}

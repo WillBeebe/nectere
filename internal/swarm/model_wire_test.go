@@ -10,20 +10,59 @@ import (
 	"testing"
 	"time"
 
+	"github.com/WillBeebe/nectere/internal/swarm/model"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 // This fixture was generated with this same builder against unmodified
-// 2f8fe99, before the model/state extraction. It locks historical bytes and
-// hashes rather than comparing the new model's encoder with itself.
+// 2f8fe99, before the model/state extraction and Native V3 cutover. All
+// canonical sample bytes stay locked 1:1 against testdata/model_wire_2f8fe99.json,
+// post-baseline optional fields (MetricOutcome, GatePin) are excluded here and
+// checked in TestV3CustodyWireCompatibility, and AccordRecord.{Outcome,SuccessorSpecs}
+// lock the V3 type migration (model.AccordOutcome, nex.ProtocolSpecV3).
+const (
+	v3WireSchemaHash  = "927aa94c2765e674f201e7e0c377581cd16902748417b70f23222d793b690848"
+	v3WireRecordCount = 64
+)
+
 func TestModelWireCompatibilityWithBaseline(t *testing.T) {
-	want, err := os.ReadFile("testdata/model_wire_2f8fe99.json")
+	type wireFixturePayload struct {
+		BaselineSHA string                          `json:"baseline_sha"`
+		SchemaHash  string                          `json:"schema_hash"`
+		RecordCount int                             `json:"record_count"`
+		Samples     map[string]historicalWireSample `json:"samples"`
+	}
+	wantRaw, err := os.ReadFile("testdata/model_wire_2f8fe99.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := historicalWireFixture(t)
-	if !bytes.Equal(got, want) {
-		t.Fatalf("wire contract differs from baseline 2f8fe99; review schema tags/types and canonical sample bytes before updating fixture\n%s", got)
+	var want, got wireFixturePayload
+	if err := json.Unmarshal(wantRaw, &want); err != nil {
+		t.Fatal(err)
+	}
+	gotRaw := historicalWireFixture(t)
+	if err := json.Unmarshal(gotRaw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.BaselineSHA != want.BaselineSHA {
+		t.Fatalf("baseline_sha = %q, want %q", got.BaselineSHA, want.BaselineSHA)
+	}
+	if got.SchemaHash != v3WireSchemaHash || got.RecordCount != v3WireRecordCount {
+		t.Fatalf("V3 schema drift detected (got hash=%s count=%d, want hash=%s count=%d)\n%s",
+			got.SchemaHash, got.RecordCount, v3WireSchemaHash, v3WireRecordCount, gotRaw)
+	}
+	if len(got.Samples) != len(want.Samples) {
+		t.Fatalf("sample count = %d, want %d", len(got.Samples), len(want.Samples))
+	}
+	for name, wantSample := range want.Samples {
+		gotSample, ok := got.Samples[name]
+		if !ok {
+			t.Fatalf("missing historical wire sample %q", name)
+		}
+		if gotSample.Hash != wantSample.Hash || !bytes.Equal(gotSample.JSON, wantSample.JSON) {
+			t.Fatalf("historical wire sample %q differs from baseline 2f8fe99:\ngot:  %s (%s)\nwant: %s (%s)",
+				name, gotSample.JSON, gotSample.Hash, wantSample.JSON, wantSample.Hash)
+		}
 	}
 }
 
@@ -147,7 +186,11 @@ func historicalWireFixture(t *testing.T) []byte {
 						if typ == reflect.TypeFor[TaskRecord]() && (field.Name == "ClaimModelSHA256" || field.Name == "ReportModelStable") {
 							continue
 						}
-						if typ == reflect.TypeFor[TaskRecord]() && (field.Name == "ReproductionSHA256" || field.Name == "AggregationSHA256" || field.Name == "CounterexampleSHA256") {
+						if typ == reflect.TypeFor[TaskRecord]() && (field.Name == "ReproductionSHA256" || field.Name == "AggregationSHA256" || field.Name == "CounterexampleSHA256" ||
+							field.Name == "ReviewSubjectDigest" || field.Name == "ReviewSlotSettlementDigest" || field.Name == "ReviewSlotState") {
+							continue
+						}
+						if typ == reflect.TypeFor[ReviewRecord]() && (field.Name == "SlotID" || field.Name == "SlotVerdictDigest" || field.Name == "AssignmentEpoch") {
 							continue
 						}
 						if typ == reflect.TypeFor[MemberRecord]() {
@@ -178,6 +221,12 @@ func historicalWireFixture(t *testing.T) []byte {
 								"EscalationAllRoles":
 								continue
 							}
+						}
+						if typ == reflect.TypeFor[SwarmSnapshot]() && field.Name == "MetricOutcome" {
+							continue
+						}
+						if typ == reflect.TypeFor[AccordRecord]() && field.Name == "GatePin" {
+							continue
 						}
 						if field.IsExported() {
 							schema[name] = append(schema[name], historicalWireField{field.Name, describe(field.Type), string(field.Tag), field.Anonymous})
@@ -327,6 +376,84 @@ func TestRoadmapOptionalWireCompatibility(t *testing.T) {
 		decoded := reflect.New(typ)
 		if err := json.Unmarshal(raw, decoded.Interface()); err != nil || !reflect.DeepEqual(decoded.Elem().Interface(), tc.value) {
 			t.Fatalf("roadmap wire round trip on %v: err=%v got=%+v want=%+v", typ, err, decoded.Elem().Interface(), tc.value)
+		}
+	}
+}
+
+func TestV3CustodyWireCompatibility(t *testing.T) {
+	cases := []struct {
+		value any
+		tags  []string
+	}{
+		{
+			value: SwarmSnapshot{
+				MetricOutcome: &model.MetricRootOutcome{
+					Version:  1,
+					EndMS:    1700000000000,
+					Tasks:    4,
+					Accepted: 3,
+					Elapsed:  [4]uint64{10, 20, 30, 40},
+					Rework:   [4]uint64{1, 0, 0, 0},
+				},
+			},
+			tags: []string{"metric_root_outcome"},
+		},
+		{
+			value: AccordRecord{
+				GatePin: &CustodyGatePin{
+					RuntimeMode:    "enforce",
+					CustodyABI:     "fari4-v1",
+					CustodyProfile: "paillier-3072",
+					SourceSHA256:   nex.Hash("custody-bin"),
+					Privacy:        nex.BallotPrivacyTwoPhaseSealed,
+					LocalCustody:   true,
+					Provider:       CustodyProviderIdentity{ID: "fari4/native", Revision: "v4", Profile: "ct"},
+				},
+			},
+			tags: []string{"gate_pin"},
+		},
+		{
+			value: ReviewRecord{
+				SlotID:            "slot-1",
+				SlotVerdictDigest: nex.Hash("verdict"),
+				AssignmentEpoch:   2,
+			},
+			tags: []string{"slot_id", "slot_verdict_digest", "assignment_epoch"},
+		},
+		{
+			value: TaskRecord{
+				ReviewSubjectDigest:        nex.Hash("subject"),
+				ReviewSlotSettlementDigest: nex.Hash("settlement"),
+				ReviewSlotState: &model.ReviewSlotTaskState{
+					SubjectDigest: nex.Hash("subject"),
+					StageID:       "stage-1",
+					Slots: []model.ReviewSlotAssignmentRef{
+						{SlotID: "slot-1", CurrentMember: "v1", CurrentEpoch: 1},
+					},
+				},
+			},
+			tags: []string{"review_subject_digest", "review_slot_settlement_digest", "review_slot_state"},
+		},
+	}
+	for _, tc := range cases {
+		typ := reflect.TypeOf(tc.value)
+		raw, err := json.Marshal(tc.value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		empty, err := json.Marshal(reflect.Zero(typ).Interface())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tag := range tc.tags {
+			tok := []byte(fmt.Sprintf(`"%s":`, tag))
+			if bytes.Contains(empty, tok) || !bytes.Contains(raw, tok) {
+				t.Fatalf("unexpected optional tag %q on %v (empty=%s raw=%s)", tag, typ, empty, raw)
+			}
+		}
+		decoded := reflect.New(typ)
+		if err := json.Unmarshal(raw, decoded.Interface()); err != nil || !reflect.DeepEqual(decoded.Elem().Interface(), tc.value) {
+			t.Fatalf("v3 custody wire round trip on %v: err=%v got=%+v want=%+v", typ, err, decoded.Elem().Interface(), tc.value)
 		}
 	}
 }

@@ -367,10 +367,10 @@ func (m *Manager) selectSpawnHostForProfile(disp FederationDispatcher, req Remot
 		return res, nil
 	}
 	if sel, ok := disp.(RemoteHostProfileSelector); ok {
-		return finishSelector(sel.SelectHostForProfile(req))
+		return finishSelector(m.applyMemroutingHostPartnerSelection(req, sel.SelectHostForProfile(req)))
 	}
 	if sel, ok := disp.(RemoteHostTaskProfileSelector); ok {
-		return finishSelector(sel.SelectHostForTaskProfile(req))
+		return finishSelector(m.applyMemroutingHostPartnerSelection(req, sel.SelectHostForTaskProfile(req)))
 	}
 	// Legacy fallbacks (RemotePeerSelector / RemoteHostPicker / nil) do not read req.TaskName;
 	// clearing TaskName prevents comlink_hooks re-inference while reusing its fallback/mesh_only checks.
@@ -614,7 +614,10 @@ func isFamilySupportedLocally(localHK string, liveModels []lsclient.ModelInfo, f
 	case harness.HostCodex:
 		return want == "openai"
 	case harness.HostAntigravity:
-		return want != "openai" && want != "composer"
+		if want == "openai" {
+			return currentCompiledProfile().has3POpenAI
+		}
+		return want != "composer"
 	case harness.HostClaude:
 		return want == "anthropic"
 	default:
@@ -796,7 +799,7 @@ func peerModelsMatchFamily(models []string, family string) bool {
 func hostKindFamilyAffinity(hostKind, family string) int {
 	switch hostKind {
 	case harness.HostAntigravity:
-		if family == "google" || family == "anthropic" {
+		if family == "google" || family == "anthropic" || (family == "openai" && currentCompiledProfile().has3POpenAI) {
 			return 200
 		}
 	case harness.HostCodex:

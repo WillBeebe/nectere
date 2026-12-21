@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
@@ -146,8 +147,25 @@ func (m *Manager) prepareMemberCoWOrWorktree(
 	}
 
 	if wsMode == WorkspaceCoW {
+		repoDir := firstLocalPathFromURIs(baseWS)
+		if !worktree.IsGitRepoDir(repoDir) {
+			candidates := req.ScopedPaths
+			if len(candidates) == 0 && strings.TrimSpace(req.TaskName) != "" && ls != nil {
+				ls.mu.RLock()
+				if t := ls.aggregate.Task(sanitizeName(req.TaskName)); t != nil {
+					candidates = slices.Clone(t.OwnedPaths)
+				}
+				ls.mu.RUnlock()
+			}
+			if resolvedRepo, _, _, isMulti, rErr := worktree.ResolveChildRepoForScopedPaths(repoDir, candidates); isMulti {
+				if rErr != nil {
+					return wsMode, nil, workerWS, func() {}, rErr
+				}
+				repoDir = resolvedRepo
+			}
+		}
 		ws, err := m.ProvisionWorkerCoW(ctx, workspacecow.ProvisionRequest{
-			RepoDir:    firstLocalPathFromURIs(baseWS),
+			RepoDir:    repoDir,
 			SwarmID:    swarmID,
 			WorkerName: name,
 			TaskName:   sanitizeName(req.TaskName),
@@ -166,14 +184,31 @@ func (m *Manager) prepareMemberCoWOrWorktree(
 		info *worktree.Info
 		err  error
 	)
+	targetRepo := baseWS[0]
+	if len(req.ScopedPaths) == 0 && strings.TrimSpace(req.TaskName) != "" && ls != nil {
+		if plain := firstLocalPathFromURIs(baseWS); plain != "" && !worktree.IsGitRepoDir(plain) {
+			var taskOwned []string
+			ls.mu.RLock()
+			if t := ls.aggregate.Task(sanitizeName(req.TaskName)); t != nil {
+				taskOwned = slices.Clone(t.OwnedPaths)
+			}
+			ls.mu.RUnlock()
+			if resolvedRepo, _, _, isMulti, rErr := worktree.ResolveChildRepoForScopedPaths(plain, taskOwned); isMulti {
+				if rErr != nil {
+					return wsMode, nil, workerWS, func() {}, rErr
+				}
+				targetRepo = resolvedRepo
+			}
+		}
+	}
 	if len(req.ScopedPaths) > 0 || req.IncludeDirtyPaths || req.AllowDisjointDirty {
-		info, err = m.workspaceCoordinator().CreateWithOptions(ctx, baseWS[0], swarmID, name, worktree.CreateOptions{
+		info, err = m.workspaceCoordinator().CreateWithOptions(ctx, targetRepo, swarmID, name, worktree.CreateOptions{
 			ScopedPaths:        req.ScopedPaths,
 			IncludeDirtyPaths:  req.IncludeDirtyPaths,
 			AllowDisjointDirty: req.AllowDisjointDirty || len(req.ScopedPaths) > 0,
 		})
 	} else {
-		info, err = m.workspaceCoordinator().Create(ctx, baseWS[0], swarmID, name)
+		info, err = m.workspaceCoordinator().Create(ctx, targetRepo, swarmID, name)
 	}
 	if err != nil {
 		return wsMode, nil, workerWS, func() {}, err

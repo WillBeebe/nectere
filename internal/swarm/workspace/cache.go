@@ -16,12 +16,15 @@ import (
 type (
 	repoIdentityInfo struct {
 		topLevel, commonDir, branch, headSHA, fingerprint string
+		isMultiRepo                                       bool
+		subRepos                                          []WorkspaceSubRepo
 		fetchedAt                                         time.Time
 	}
 	dirtyPathsResult struct {
-		paths       []string
-		hasUnmerged bool
-		fetchedAt   time.Time
+		paths        []string
+		perRepoDirty map[string]int
+		hasUnmerged  bool
+		fetchedAt    time.Time
 	}
 	seenCacheLRUEntry struct {
 		convID string
@@ -241,17 +244,24 @@ func (wb *workspaceBus) invalidateLeaseCachesLocked(wsKey string) {
 }
 
 func (wb *workspaceBus) fetchAndStoreDirtyPaths(ctx context.Context, wsKey string, fn func(context.Context, string) ([]string, bool, error)) (dirtyPathsResult, error) {
-	if fn == nil {
-		fn = worktree.DirtyPaths
-	}
 	return wb.dirtyFlight.do(ctx, wsKey, func(fctx context.Context) (dirtyPathsResult, error) {
 		dirtyCtx, cancel := context.WithTimeout(fctx, 500*time.Millisecond)
 		defer cancel()
-		dPaths, hasUnmerged, dErr := fn(dirtyCtx, wsKey)
+		var (
+			dPaths       []string
+			perRepoDirty map[string]int
+			hasUnmerged  bool
+			dErr         error
+		)
+		if fn != nil {
+			dPaths, hasUnmerged, dErr = fn(dirtyCtx, wsKey)
+		} else {
+			dPaths, hasUnmerged, _, perRepoDirty, dErr = worktree.DirtyPathsOrChildren(dirtyCtx, wsKey)
+		}
 		if dErr != nil {
 			return dirtyPathsResult{}, dErr
 		}
-		out := dirtyPathsResult{paths: slices.Clone(dPaths), hasUnmerged: hasUnmerged, fetchedAt: wb.now()}
+		out := dirtyPathsResult{paths: slices.Clone(dPaths), perRepoDirty: maps.Clone(perRepoDirty), hasUnmerged: hasUnmerged, fetchedAt: wb.now()}
 		wb.mu.Lock()
 		wb.dirtyCache.putLocked(wsKey, out, out.fetchedAt, 0)
 		wb.invalidateSnapshotCachesLocked(wsKey)
@@ -260,9 +270,9 @@ func (wb *workspaceBus) fetchAndStoreDirtyPaths(ctx context.Context, wsKey strin
 	})
 }
 
-func (wb *workspaceBus) cachedDirtyPaths(ctx context.Context, wsKey string) ([]string, bool, error) {
+func (wb *workspaceBus) cachedDirtyPaths(ctx context.Context, wsKey string) ([]string, bool, map[string]int, error) {
 	if wb == nil || wsKey == "" {
-		return nil, false, nil
+		return nil, false, nil, nil
 	}
 	wb.mu.Lock()
 	fn := wb.dirtyPathsFn
@@ -274,7 +284,7 @@ func (wb *workspaceBus) cachedDirtyPaths(ctx context.Context, wsKey string) ([]s
 		out, fErr := wb.fetchAndStoreDirtyPaths(rCtx, wsKey, fn)
 		return out, 0, false, fErr
 	})
-	return res.paths, res.hasUnmerged, err
+	return res.paths, res.hasUnmerged, res.perRepoDirty, err
 }
 
 func (wb *workspaceBus) updateRoomRepoIdentityLocked(r *workspaceRoom, id repoIdentityInfo, now time.Time) {
@@ -304,6 +314,7 @@ func (wb *workspaceBus) updateRoomRepoIdentityLocked(r *workspaceRoom, id repoId
 		r.headSHA = id.headSHA
 		wb.stateEpoch.Add(1)
 	}
+	wb.refreshMultiRepoIndicesLocked(r, id, now)
 	wb.syncRoomMarkerLocked(r, now)
 }
 
@@ -316,12 +327,33 @@ func (wb *workspaceBus) fetchAndStoreRepoIdentity(ctx context.Context, norm stri
 	}
 	info, err := wb.repoFlight.do(ctx, norm, func(fctx context.Context) (repoIdentityInfo, error) {
 		top, common, br, head, fp, gErr := worktree.RepoIdentity(fctx, norm)
-		if gErr != nil {
+		if gErr == nil {
+			return repoIdentityInfo{
+				topLevel: activeconv.NormalizeWorkspaceKey(top), commonDir: activeconv.NormalizeWorkspaceKey(common),
+				branch: br, headSHA: head, fingerprint: fp, fetchedAt: wb.now(),
+			}, nil
+		}
+		children, cErr := worktree.ChildRepoIdentities(fctx, norm)
+		if cErr != nil || len(children) == 0 {
 			return repoIdentityInfo{fetchedAt: wb.now()}, gErr
 		}
+		subRepos := make([]WorkspaceSubRepo, 0, len(children))
+		for _, ch := range children {
+			subRepos = append(subRepos, WorkspaceSubRepo{
+				Name:            ch.Name,
+				WSKey:           activeconv.NormalizeWorkspaceKey(ch.TopLevel),
+				CommonDir:       activeconv.NormalizeWorkspaceKey(ch.CommonDir),
+				RepoFingerprint: ch.Fingerprint,
+				Branch:          ch.Branch,
+				HeadSHA:         ch.HeadSHA,
+			})
+		}
 		return repoIdentityInfo{
-			topLevel: activeconv.NormalizeWorkspaceKey(top), commonDir: activeconv.NormalizeWorkspaceKey(common),
-			branch: br, headSHA: head, fingerprint: fp, fetchedAt: wb.now(),
+			topLevel:    norm,
+			fingerprint: worktree.CompositeRepoFingerprint(children),
+			isMultiRepo: true,
+			subRepos:    subRepos,
+			fetchedAt:   wb.now(),
 		}, nil
 	})
 	if err != nil {
@@ -354,7 +386,7 @@ func (wb *workspaceBus) resolveRepoIdentityNonBlocking(wsKey string) repoIdentit
 	now := wb.now()
 	wb.mu.Lock()
 	if ent, ok := wb.repoCache.entries[norm]; ok && !ent.fetchedAt.IsZero() && now.Sub(ent.fetchedAt) < repoIdentityCacheTTL {
-		if r := wb.rooms[norm]; r != nil && (ent.val.commonDir != "" || ent.val.fingerprint != "" || ent.val.branch != "") {
+		if r := wb.rooms[norm]; r != nil && (ent.val.commonDir != "" || ent.val.fingerprint != "" || ent.val.branch != "" || ent.val.isMultiRepo) {
 			wb.updateRoomRepoIdentityLocked(r, ent.val, now)
 		}
 		wb.mu.Unlock()

@@ -47,12 +47,13 @@ type Brief struct {
 	GeneratedAtUnixMs int64            `json:"generated_at_unix_ms"`
 }
 
-// ParamPatch requests one bounded scalar adjustment on a taper profile.
+// ParamPatch requests one bounded scalar, boolean, or enum adjustment on a taper profile.
 type ParamPatch struct {
-	Profile string `json:"profile"`
-	Key     string `json:"key"`
-	Value   int    `json:"value"`
-	Reason  string `json:"reason"`
+	Profile  string `json:"profile"`
+	Key      string `json:"key"`
+	Value    int    `json:"value"`
+	RawValue string `json:"raw_value,omitempty"`
+	Reason   string `json:"reason"`
 }
 
 // RulePatch requests one downward taper rule update.

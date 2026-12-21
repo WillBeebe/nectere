@@ -497,9 +497,9 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 			if strings.EqualFold(requestedModel, "auto") {
 				isAuto = true
 				ltForAuto := m.latencyTracker
-				if m.bucketCtrl != nil && m.bucketCtrl.IsFamilyUnavailable("anthropic", false) {
+				if m.bucketCtrl != nil && m.bucketCtrl.Is3PUnavailable(false) {
 					// When 3P quota is already inside the verifier reserve (<=40%), do not
-					// bias 2:1 toward Anthropic via latency asymmetry.
+					// bias 2:1 toward 3P via latency asymmetry.
 					ltForAuto = nil
 				}
 				requestedModel = resolveAutoModelForTaskWithFamily(role, effectiveQC, width.workerWidth, width.verifierSlot, width.totalVerifiers, inferredTier, inferredReadOnly, multiFileConc, reqProviderFamily, ltForAuto)
@@ -511,7 +511,8 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 		if transportMode != TransportExec && requestedModel != "" && effectiveQC != QuotaClassZeroToken && m.ls != nil {
 			if len(liveModels) > 0 {
 				isFlashTrustWorker := !explicitPin && IsWorkerLikeRole(role) && !UsesVerifierReserve(effectiveQC, role) && isFlashTrustModelQuery(requestedModel, liveModels, m.bucketCtrl)
-				anthropicExhausted := !pinPolicy.ForceStrictNoSpill && !req.ExplicitModelPin && m.bucketCtrl != nil && inferModelFamily("", "", requestedModel) == "anthropic" && m.bucketCtrl.IsFamilyExhausted("anthropic")
+				reqFam := inferModelFamily("", "", requestedModel)
+				anthropicExhausted := !pinPolicy.ForceStrictNoSpill && !req.ExplicitModelPin && m.bucketCtrl != nil && Is3PQuotaFamily(reqFam) && m.bucketCtrl.IsFamilyExhausted(reqFam)
 				allowSpill := resolveSpawnAllowSpillover(spawnCascadeSpillInput{
 					RequestedModel:           requestedModel,
 					Role:                     role,

@@ -2,13 +2,24 @@ fari 2
 
 decision family
     input family ""
-    set supported_families "google anthropic"
+    set supported_families "google anthropic openai"
     normalized = match family
         in supported_families -> family
         _                     -> "none"
     end
     answer = a <say> $normalized
     serve /family $answer
+end
+
+decision is_3p
+    input family ""
+    set three_p_families "anthropic claude openai gpt codex astra sol"
+    is_3p = match family
+        in three_p_families -> true
+        _                   -> false
+    end
+    answer = a <say> $is_3p
+    serve /is_3p $answer
 end
 
 # The host scans long bucket IDs in overlapping windows.

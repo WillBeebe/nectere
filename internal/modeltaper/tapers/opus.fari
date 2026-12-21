@@ -49,6 +49,7 @@ decision param
         "budget_critical_pct"  -> grant "10" because "remaining swarm token budget percent below which critical conservation activates"
         "quota_tight_pct"      -> grant "25" because "remaining bucket quota percent below which quota conservation tightens"
         "quota_critical_pct"   -> grant "8" because "remaining bucket quota percent below which critical quota conservation activates"
+        "replacement"          -> grant "gpt-6-2-sol" because "equivalent substitute checkpoint identifier when this checkpoint is unavailable or substituted"
         _                      -> deny because "unknown taper parameter"
     end
 end

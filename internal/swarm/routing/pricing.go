@@ -185,7 +185,7 @@ func CheckpointPricingRank(in CheckpointPricingInput) int {
 		switch strings.ToLower(strings.TrimSpace(in.Family)) {
 		case "google":
 			return 3
-		case "anthropic":
+		case "anthropic", "openai":
 			return 4
 		}
 	}

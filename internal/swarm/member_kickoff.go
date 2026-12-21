@@ -167,19 +167,12 @@ func resolveAutoModelWithQuotaClassAndFamily(role, quotaClass string, effectiveW
 	case QuotaClassZeroToken:
 		return ""
 	case QuotaClassVerifier:
-		// Untagged/parked verifier pools default to opus-low rather than opus-high
+		// Untagged/parked verifier pools default to the low 3P tier rather than high
 		// so routine or pre-spawned verifiers do not drain 3P WTU quota.
-		opusAlias := "opus-low"
+		opusAlias := prof.threePVerifierAliasForTier("anthropic", normTier)
+		openaiAlias := prof.threePVerifierAliasForTier("openai", normTier)
 		googleAlias := standardAlias
-		switch normTier {
-		case CostTierTrivial, CostTierStandard:
-			opusAlias = "opus-low"
-			googleAlias = standardAlias
-		case CostTierComplex:
-			opusAlias = "opus-medium"
-			googleAlias = standardAlias
-		case CostTierCritical:
-			opusAlias = "opus-high"
+		if normTier == CostTierCritical {
 			googleAlias = criticalAlias
 		}
 		switch NormalizeProviderFamily(providerFamily) {
@@ -187,6 +180,8 @@ func resolveAutoModelWithQuotaClassAndFamily(role, quotaClass string, effectiveW
 			return googleAlias
 		case "anthropic":
 			return opusAlias
+		case "openai":
+			return openaiAlias
 		}
 		if lt != nil && lt.VerifierFamilyForSlot(verifierSlot, totalVerifiers) == "google" {
 			return googleAlias
@@ -307,15 +302,16 @@ func clampAutoModelToMaxRank(requestedModel, role string, maxRank int) string {
 	if InferModelCostRank("", "", requestedModel) <= maxRank {
 		return requestedModel
 	}
-	if role == RoleVerifier || strings.EqualFold(inferModelFamily("", "", requestedModel), "anthropic") {
-		if strings.EqualFold(inferModelFamily("", "", requestedModel), "anthropic") {
+	reqFam := inferModelFamily("", "", requestedModel)
+	if role == RoleVerifier || Is3PQuotaFamily(reqFam) {
+		if Is3PQuotaFamily(reqFam) {
 			switch maxRank {
 			case 1:
 				return nonEmpty(ModelForCostTier(CostTierTrivial), "flash-lite")
 			case 2:
-				return "opus-low"
+				return currentCompiledProfile().threePVerifierAliasForTier(reqFam, CostTierStandard)
 			case 3:
-				return "opus-medium"
+				return currentCompiledProfile().threePVerifierAliasForTier(reqFam, CostTierComplex)
 			default:
 				return requestedModel
 			}

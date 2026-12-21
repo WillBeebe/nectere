@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nectere/internal/swarm/placement"
 )
 
 var errStrictPinAndSpilloverConflict = errors.New("strict_model_pin and allow_spillover are mutually exclusive")
@@ -128,8 +129,8 @@ func resolveSpawnAllowSpillover(in spawnCascadeSpillInput) bool {
 		SoftWorkerPin: in.Policy.SoftWorkerPin, RequestedPin: in.ReqExplicitModelPin,
 		Automatic: in.IsAuto, LiteCascade: IsLiteCascadeQuery(in.RequestedModel),
 		VerifierReserve: UsesVerifierReserve(in.EffectiveQC, in.Role),
-		Anthropic:       inferModelFamily("", "", in.RequestedModel) == "anthropic",
-		FlashTrust:      in.IsFlashTrustWorker, AnthropicExhausted: in.AnthropicFamilyExhausted,
+		ThreeP:          placement.Is3PQuotaFamily(inferModelFamily("", "", in.RequestedModel)),
+		FlashTrust:      in.IsFlashTrustWorker, ThreePExhausted: in.AnthropicFamilyExhausted,
 		StrictCrossFamily: in.RequireStrictCrossFamily, CodexCatalog: in.CodexCatalog,
 	})
 	return err == nil && res.Ruling == "grant" && res.Value

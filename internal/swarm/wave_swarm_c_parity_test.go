@@ -110,16 +110,16 @@ func origRemoteProgressRunnableForTaper(snap RemoteTaskProgressSnapshot) bool {
 // --- Golden oracle schema ---
 
 type waveSwarmCOracleFixture struct {
-	Version              int                            `json:"version"`
-	TrivialScout         []trivialScoutOracleCase       `json:"trivial_scout"`
-	AnnealMinRank        []annealMinRankOracleCase      `json:"anneal_min_rank"`
-	ComposerModelID      []composerModelOracleCase      `json:"composer_model_id"`
-	HardPinned           []hardPinnedOracleCase         `json:"hard_pinned"`
-	StartProtected       []startProtectedOracleCase     `json:"start_protected"`
-	MidProtected         []midProtectedOracleCase       `json:"mid_protected"`
-	DefaultTreatmentPct []defaultTreatmentPctCase    `json:"default_treatment_pct"`
-	NormalizeTaperMode  []normalizeTaperModeCase     `json:"normalize_taper_mode"`
-	RemoteRunnable      []remoteRunnableOracleCase   `json:"remote_runnable"`
+	Version             int                        `json:"version"`
+	TrivialScout        []trivialScoutOracleCase   `json:"trivial_scout"`
+	AnnealMinRank       []annealMinRankOracleCase  `json:"anneal_min_rank"`
+	ComposerModelID     []composerModelOracleCase  `json:"composer_model_id"`
+	HardPinned          []hardPinnedOracleCase     `json:"hard_pinned"`
+	StartProtected      []startProtectedOracleCase `json:"start_protected"`
+	MidProtected        []midProtectedOracleCase   `json:"mid_protected"`
+	DefaultTreatmentPct []defaultTreatmentPctCase  `json:"default_treatment_pct"`
+	NormalizeTaperMode  []normalizeTaperModeCase   `json:"normalize_taper_mode"`
+	RemoteRunnable      []remoteRunnableOracleCase `json:"remote_runnable"`
 }
 
 type trivialScoutOracleCase struct {

@@ -198,8 +198,8 @@ func NewModel(brandBadge string, fariBadge string, navExamplesCurrent bool, navV
 		return Model{}, fmt.Errorf("length %d outside [1,64]", len(shareRoute))
 	}
 	for f4v1 := 0; f4v1 < len(shareRoute); f4v1++ {
-		if shareRoute[f4v1] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if shareRoute[f4v1] < 32 || shareRoute[f4v1] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(shareLabel)) < 1 || uint64(len(shareLabel)) > 32 {
@@ -275,8 +275,8 @@ func (r Model) Validate() error {
 		return fmt.Errorf("length %d outside [1,64]", len(r.shareRoute))
 	}
 	for f4v2 := 0; f4v2 < len(r.shareRoute); f4v2++ {
-		if r.shareRoute[f4v2] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.shareRoute[f4v2] < 32 || r.shareRoute[f4v2] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.shareLabel)) < 1 || uint64(len(r.shareLabel)) > 32 {

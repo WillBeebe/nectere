@@ -79,8 +79,8 @@ func NewModel(heroLabel string, backdropParam string, showContours bool, title s
 		return Model{}, fmt.Errorf("length %d outside [1,96]", len(backdropParam))
 	}
 	for f4v1 := 0; f4v1 < len(backdropParam); f4v1++ {
-		if backdropParam[f4v1] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if backdropParam[f4v1] < 32 || backdropParam[f4v1] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(title)) < 1 || uint64(len(title)) > 128 {
@@ -135,16 +135,16 @@ func NewModel(heroLabel string, backdropParam string, showContours bool, title s
 		return Model{}, fmt.Errorf("length %d outside [1,64]", len(promptRepoRoute))
 	}
 	for f4v2 := 0; f4v2 < len(promptRepoRoute); f4v2++ {
-		if promptRepoRoute[f4v2] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if promptRepoRoute[f4v2] < 32 || promptRepoRoute[f4v2] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(promptRepoParam)) < 1 || uint64(len(promptRepoParam)) > 64 {
 		return Model{}, fmt.Errorf("length %d outside [1,64]", len(promptRepoParam))
 	}
 	for f4v3 := 0; f4v3 < len(promptRepoParam); f4v3++ {
-		if promptRepoParam[f4v3] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if promptRepoParam[f4v3] < 32 || promptRepoParam[f4v3] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(promptRepoLabel)) < 1 || uint64(len(promptRepoLabel)) > 128 {
@@ -186,8 +186,8 @@ func (r Model) Validate() error {
 		return fmt.Errorf("length %d outside [1,96]", len(r.backdropParam))
 	}
 	for f4v4 := 0; f4v4 < len(r.backdropParam); f4v4++ {
-		if r.backdropParam[f4v4] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.backdropParam[f4v4] < 32 || r.backdropParam[f4v4] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.title)) < 1 || uint64(len(r.title)) > 128 {
@@ -242,16 +242,16 @@ func (r Model) Validate() error {
 		return fmt.Errorf("length %d outside [1,64]", len(r.promptRepoRoute))
 	}
 	for f4v5 := 0; f4v5 < len(r.promptRepoRoute); f4v5++ {
-		if r.promptRepoRoute[f4v5] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.promptRepoRoute[f4v5] < 32 || r.promptRepoRoute[f4v5] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.promptRepoParam)) < 1 || uint64(len(r.promptRepoParam)) > 64 {
 		return fmt.Errorf("length %d outside [1,64]", len(r.promptRepoParam))
 	}
 	for f4v6 := 0; f4v6 < len(r.promptRepoParam); f4v6++ {
-		if r.promptRepoParam[f4v6] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.promptRepoParam[f4v6] < 32 || r.promptRepoParam[f4v6] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.promptRepoLabel)) < 1 || uint64(len(r.promptRepoLabel)) > 128 {

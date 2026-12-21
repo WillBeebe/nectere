@@ -82,10 +82,10 @@ type Model struct {
 }
 
 // NewModel validates all fields and constructs an immutable Model.
-func NewModel(featured bool, complex bool, newest bool, chatter bool, agents bool) (Model, error) {
+func NewModel(featured bool, f4_param_636f6d706c6578 bool, newest bool, chatter bool, agents bool) (Model, error) {
 	return Model{
 		featured: featured,
-		complex:  complex,
+		complex:  f4_param_636f6d706c6578,
 		newest:   newest,
 		chatter:  chatter,
 		agents:   agents,

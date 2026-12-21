@@ -517,6 +517,14 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 	if len(complexity.Signals) > 0 {
 		notes += " complexity=" + strings.Join(complexity.Signals, ",")
 	}
+	if c.mgr != nil {
+		hint := c.mgr.memroutingTaperHint(swarmID, taskCostTier, readOnly, nonEmpty(curEnum, curLabel), nonEmpty(target.Enum, curEnum), "", memExplicit && !memAllowSpill)
+		if hint.Shifted {
+			notes += " memrouting_shift=true"
+		} else if hint.RecommendHold && shouldSwitch && !hint.Abstained && hint.Reason != "" {
+			notes += " memrouting_hint=hold"
+		}
+	}
 	prep := &startRouterPrepared{
 		SwarmID:           swarmID,
 		TaskName:          canonicalTaskName,

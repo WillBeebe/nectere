@@ -36,7 +36,7 @@ func (wb *workspaceBus) countActiveRemotesForFPLocked(repoFP string, now time.Ti
 }
 
 func (wb *workspaceBus) isRoomActiveLocked(r *workspaceRoom, now time.Time) bool {
-	return r != nil && (len(r.localSwarms) > 0 || wb.countActiveSolosLocked(r, now) > 0 || wb.countActiveRemotesForFPLocked(r.repoFingerprint, now) > 0)
+	return r != nil && (len(r.localSwarms) > 0 || wb.countActiveSolosLocked(r, now) > 0 || wb.hasAnyActiveRemotesForRoomLocked(r, now))
 }
 
 func (wb *workspaceBus) bumpRoomLocked(r *workspaceRoom, now time.Time, bumpEpoch bool) {
@@ -284,6 +284,7 @@ func (m *Coordinator) WorkspaceJoin(req WorkspaceJoinRequest) (*WorkspaceSoloSes
 	s := m.wsBus.upsertSoloSessionLocked(r, wsKey, convID, req.RootConvID, truncateText(strings.TrimSpace(req.Label), 80), req.Goal, "", cleanPaths, "claim", now, ttl, true, true)
 	out, busSeq := cloneSoloSession(s), r.busSeq
 	m.wsBus.mu.Unlock()
+	m.syncRoomRepoMounts(wsKey)
 	m.notifyWorkspaceChanges([]string{wsKey}, []uint64{busSeq}, out.SessionID, false)
 	return &out, nil
 }
@@ -313,10 +314,20 @@ func (m *Coordinator) updateSoloRoom(rawWSKey string, wsURIs []string, callerCon
 	var out *WorkspaceSoloSession
 	var sid string
 	var busSeq uint64
+	var releasedPaths []string
 	m.wsBus.mu.Lock()
 	if r := m.wsBus.rooms[wsKey]; r != nil && r.solos[convID] != nil {
 		s := r.solos[convID]
 		sid = s.SessionID
+		if dropAll {
+			releasedPaths = activeSoftClaimPaths(*s, now)
+		} else {
+			for _, cp := range cleanPaths {
+				if _, ok := s.SoftClaims[cp]; ok {
+					releasedPaths = append(releasedPaths, cp)
+				}
+			}
+		}
 		flushSoftClaimsToTouchesLocked(r, s, now, cleanPaths)
 		if dropAll {
 			delete(r.solos, convID)
@@ -331,6 +342,9 @@ func (m *Coordinator) updateSoloRoom(rawWSKey string, wsURIs []string, callerCon
 	m.wsBus.mu.Unlock()
 	if sid != "" {
 		m.notifyWorkspaceChanges([]string{wsKey}, []uint64{busSeq}, sid, false)
+		if len(releasedPaths) > 0 {
+			m.fireSoftLeaseWatchers([]string{wsKey}, sid, releasedPaths, fmt.Sprintf("session %s released soft claims on %s", sid, strings.Join(releasedPaths, ", ")))
+		}
 	}
 	return out, convID + "|" + wsKey, nil
 }

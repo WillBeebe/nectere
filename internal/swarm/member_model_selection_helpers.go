@@ -277,7 +277,7 @@ func (m *Manager) recordBucket429(bucketID, family string) int {
 	if m.bucketCtrl != nil && strings.TrimSpace(bucketID) != "" {
 		count = m.bucketCtrl.RecordBucket429(bucketID)
 	}
-	if m.quotaCtrl != nil && (family == "google" || family == "anthropic") {
+	if m.quotaCtrl != nil && isTrackedQuotaFamily(family) {
 		m.quotaCtrl.Record429(family)
 	}
 	return count
@@ -541,7 +541,7 @@ func (m *Manager) recordVerifierOvershootIf3PFrozenLocked(ls *liveSwarm, mem *Me
 		return
 	}
 	fam := nonEmpty(strings.TrimSpace(mem.ModelFamily), inferModelFamily(mem.ModelLabel, mem.ModelEnum, mem.ModelRequested))
-	if !strings.EqualFold(fam, "anthropic") {
+	if !Is3PQuotaFamily(fam) {
 		return
 	}
 	bid := m.memberBucketID(mem)
@@ -564,7 +564,7 @@ func (m *Manager) maybeApplyVerifierTieringLocked(ls *liveSwarm, mem *MemberReco
 		return false
 	}
 	fam := nonEmpty(strings.TrimSpace(mem.ModelFamily), inferModelFamily(mem.ModelLabel, mem.ModelEnum, mem.ModelRequested))
-	if !strings.EqualFold(fam, "anthropic") {
+	if !Is3PQuotaFamily(fam) {
 		return false
 	}
 	swarmID := ls.aggregate.SwarmID()
@@ -601,13 +601,15 @@ func (m *Manager) maybeApplyVerifierTieringLocked(ls *liveSwarm, mem *MemberReco
 		newRank                                     int
 		isGoogleFallback, found                     bool
 	)
+	prof := currentCompiledProfile()
 	targetAlias := ""
 	switch {
 	case rec.Generation > 1 || hasPriorDissent || strings.EqualFold(effectiveTier, CostTierCritical):
-		targetAlias = "opus-high"
+		targetAlias = prof.threePVerifierAliasForTier(fam, CostTierCritical)
 	case strings.EqualFold(effectiveTier, CostTierTrivial):
 		if len(models) > 0 {
-			lowRank := InferModelCostRank("Claude Opus (Low)", "opus-low", "opus-low")
+			lowRef := prof.threePVerifierAliasForTier(fam, CostTierStandard)
+			lowRank := InferModelCostRank(lowRef, lowRef, lowRef)
 			if fbRes, fbAlias, fbOk := GoogleFallbackFor3P(lowRank, ls.activeWorkerCheckpointsLocked(rec.Name), models, m.bucketCtrl, m.CongestionSnapshot()); fbOk && fbRes.Enum != "" {
 				fbBid := m.bucketCtrl.BucketForModel(nonEmpty(fbRes.Enum, fbAlias), fbRes.Label)
 				if fbBid == "" || !m.bucketCtrl.IsBucketFrozen(fbBid) {
@@ -623,12 +625,12 @@ func (m *Manager) maybeApplyVerifierTieringLocked(ls *liveSwarm, mem *MemberReco
 			}
 		}
 		if !found {
-			targetAlias = "opus-low"
+			targetAlias = prof.threePVerifierAliasForTier(fam, CostTierStandard)
 		}
 	case strings.EqualFold(effectiveTier, CostTierStandard):
-		targetAlias = "opus-low"
+		targetAlias = prof.threePVerifierAliasForTier(fam, CostTierStandard)
 	case strings.EqualFold(effectiveTier, CostTierComplex):
-		targetAlias = "opus-medium"
+		targetAlias = prof.threePVerifierAliasForTier(fam, CostTierComplex)
 	default:
 		return false
 	}

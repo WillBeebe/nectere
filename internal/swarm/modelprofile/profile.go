@@ -56,6 +56,25 @@ type ModelSpec struct {
 	OpD             []string `json:"op_d,omitempty"`
 	OutageFallbacks []string `json:"outage_fallbacks,omitempty"`
 	WTUWeight       float64  `json:"wtu_weight,omitempty"`
+	Deprecated      bool     `json:"deprecated,omitempty"`
+	EligibleRoles   []string `json:"eligible_roles,omitempty"`
+}
+
+// AllowsRole reports whether m allows assignment to role (empty EligibleRoles allows all roles).
+func (m ModelSpec) AllowsRole(role string) bool {
+	if len(m.EligibleRoles) == 0 {
+		return true
+	}
+	want := strings.ToLower(strings.TrimSpace(role))
+	if want == "" {
+		return true
+	}
+	for _, r := range m.EligibleRoles {
+		if strings.EqualFold(strings.TrimSpace(r), want) {
+			return true
+		}
+	}
+	return false
 }
 
 // BucketSpec declaratively describes static quota bucket metadata hints.
@@ -64,11 +83,45 @@ type ModelSpec struct {
 type BucketSpec struct {
 	BucketID string   `json:"bucket_id"`
 	Family   string   `json:"family,omitempty"`
+	Families []string `json:"families,omitempty"`
 	Unit     string   `json:"unit,omitempty"`
 	Window   string   `json:"window,omitempty"`
 	Capacity float64  `json:"capacity,omitempty"`
 	Role     string   `json:"role,omitempty"`
 	Roles    []string `json:"roles,omitempty"`
+}
+
+// AllFamilies returns all distinct lowercase families covered by b.
+func (b BucketSpec) AllFamilies() []string {
+	var out []string
+	add := func(raw string) {
+		f := strings.ToLower(strings.TrimSpace(raw))
+		if f != "" && !slices.Contains(out, f) {
+			out = append(out, f)
+		}
+	}
+	add(b.Family)
+	for _, f := range b.Families {
+		add(f)
+	}
+	return out
+}
+
+// HasFamily reports whether b declares coverage for fam (case-insensitive).
+func (b BucketSpec) HasFamily(fam string) bool {
+	want := strings.ToLower(strings.TrimSpace(fam))
+	if want == "" {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(b.Family), want) {
+		return true
+	}
+	for _, f := range b.Families {
+		if strings.EqualFold(strings.TrimSpace(f), want) {
+			return true
+		}
+	}
+	return false
 }
 
 // HasRole reports whether b declares the given role tag (case-insensitive) via
@@ -99,7 +152,13 @@ type CascadeProfileSpec struct {
 	OpA            []string `json:"op_a,omitempty"`
 	OpC            []string `json:"op_c,omitempty"`
 	IsAnthropic    bool     `json:"is_anthropic,omitempty"`
+	Is3P           bool     `json:"is_3p,omitempty"`
 	ScoreEligible  bool     `json:"score_eligible,omitempty"`
+}
+
+// Uses3P reports whether this cascade profile targets 3P (Anthropic or OpenAI) quota.
+func (c CascadeProfileSpec) Uses3P() bool {
+	return c.IsAnthropic || c.Is3P
 }
 
 // Profile is the declarative configuration schema for model catalogs, tier
@@ -372,6 +431,7 @@ func (p Profile) Clone() Profile {
 			m.OpC = slices.Clone(m.OpC)
 			m.OpD = slices.Clone(m.OpD)
 			m.OutageFallbacks = slices.Clone(m.OutageFallbacks)
+			m.EligibleRoles = slices.Clone(m.EligibleRoles)
 			out.Models[i] = m
 		}
 	} else {
@@ -381,6 +441,7 @@ func (p Profile) Clone() Profile {
 	if len(p.Buckets) > 0 {
 		out.Buckets = make([]BucketSpec, len(p.Buckets))
 		for i, b := range p.Buckets {
+			b.Families = slices.Clone(b.Families)
 			b.Roles = slices.Clone(b.Roles)
 			out.Buckets[i] = b
 		}
@@ -538,11 +599,13 @@ func normalizeProfile(p Profile) Profile {
 		m.OpC = trimStringSlice(m.OpC)
 		m.OpD = trimStringSlice(m.OpD)
 		m.OutageFallbacks = trimStringSlice(m.OutageFallbacks)
+		m.EligibleRoles = trimStringSlice(m.EligibleRoles)
 	}
 	for i := range out.Buckets {
 		b := &out.Buckets[i]
 		b.BucketID = strings.TrimSpace(b.BucketID)
 		b.Family = strings.TrimSpace(b.Family)
+		b.Families = trimStringSlice(b.Families)
 		b.Unit = strings.TrimSpace(b.Unit)
 		b.Window = strings.TrimSpace(b.Window)
 		b.Role = strings.TrimSpace(b.Role)
@@ -572,6 +635,7 @@ func cloneModelSpec(m ModelSpec) ModelSpec {
 	m.OpC = slices.Clone(m.OpC)
 	m.OpD = slices.Clone(m.OpD)
 	m.OutageFallbacks = slices.Clone(m.OutageFallbacks)
+	m.EligibleRoles = slices.Clone(m.EligibleRoles)
 	return m
 }
 

@@ -113,13 +113,13 @@ func (m *Manager) strictCrossFamilyBlockedError(guidedSource, taskName string, a
 		return &GuidedVerificationBlockedError{
 			TaskName:       taskName,
 			ReasonCode:     "strict_cross_family_unsatisfied",
-			Reason:         fmt.Sprintf("require_strict_cross_family is active and Anthropic family quota is exhausted (silent fallback is disabled under %s)", guidedSource),
-			ActionRequired: "wait for Anthropic quota recovery or enroll/restore a healthy non-fallback Anthropic verifier before retrying claim",
+			Reason:         fmt.Sprintf("require_strict_cross_family is active and 3P (Anthropic/OpenAI) family quota is exhausted (silent fallback is disabled under %s)", guidedSource),
+			ActionRequired: "wait for 3P (Anthropic/OpenAI) quota recovery or enroll/restore a healthy non-fallback Anthropic or OpenAI verifier before retrying claim",
 		}
 	case !hasHealthyNonFallbackAnth:
-		detail := "no healthy non-fallback Anthropic verifier is available"
+		detail := "no healthy non-fallback 3P (Anthropic/OpenAI) verifier is available"
 		if allAnthFallback {
-			detail = "only 3P-fallback verifiers are available and no healthy non-fallback Anthropic verifier is enrolled"
+			detail = "only 3P-fallback verifiers are available and no healthy non-fallback 3P (Anthropic/OpenAI) verifier is enrolled"
 		}
 		return &GuidedVerificationBlockedError{
 			TaskName:       taskName,
@@ -135,19 +135,19 @@ func (m *Manager) strictCrossFamilyBlockedError(guidedSource, taskName string, a
 		return &GuidedVerificationBlockedError{
 			TaskName:       taskName,
 			ReasonCode:     "strict_cross_family_unsatisfied",
-			Reason:         fmt.Sprintf("require_strict_cross_family with quorum %d requires at least 2 distinct concrete (non-auto) model families including Anthropic (resolved families: %s)", wantCount, famDesc),
-			ActionRequired: `enroll an eligible independent verifier from a second concrete model family (e.g. Google/OpenAI) via nex_worker_spawn(role="verifier", model=...) and retry claim`,
+			Reason:         fmt.Sprintf("require_strict_cross_family with quorum %d requires at least 2 distinct concrete (non-auto) model families including 3P (Anthropic/OpenAI) (resolved families: %s)", wantCount, famDesc),
+			ActionRequired: `enroll an eligible independent verifier from a second concrete model family (e.g. Google/Anthropic/OpenAI) via nex_worker_spawn(role="verifier", model=...) and retry claim`,
 		}
 	}
 }
 
 func (m *Manager) validateGuidedStrictCrossFamilyLocked(ls *liveSwarm, taskName string, witnessNames []string, requiredQuorum int) error {
 	guidedSource := guidedReviewSource(ls)
-	anthExhausted := m != nil && m.bucketCtrl != nil && m.bucketCtrl.IsFamilyExhausted("anthropic")
-	if anthExhausted {
+	threePExhausted := m != nil && m.bucketCtrl != nil && m.bucketCtrl.Is3PExhausted()
+	if threePExhausted {
 		return m.strictCrossFamilyBlockedError(guidedSource, taskName, true, false, false, nil, requiredQuorum)
 	}
-	hasHealthyNonFallbackAnth := false
+	hasHealthyNonFallback3P := false
 	hasFallback3P := false
 	hasAuto := false
 	famSet := make(map[string]struct{}, len(witnessNames))
@@ -162,8 +162,8 @@ func (m *Manager) validateGuidedStrictCrossFamilyLocked(ls *liveSwarm, taskName 
 			continue
 		}
 		famSet[fam] = struct{}{}
-		if fam == "anthropic" && mem != nil && !mem.FallbackFrom3P {
-			hasHealthyNonFallbackAnth = true
+		if Is3PQuotaFamily(fam) && mem != nil && !mem.FallbackFrom3P {
+			hasHealthyNonFallback3P = true
 		}
 	}
 	families := make([]string, 0, len(famSet))
@@ -171,7 +171,7 @@ func (m *Manager) validateGuidedStrictCrossFamilyLocked(ls *liveSwarm, taskName 
 		families = append(families, fam)
 	}
 	sort.Strings(families)
-	if !hasHealthyNonFallbackAnth {
+	if !hasHealthyNonFallback3P {
 		return m.strictCrossFamilyBlockedError(guidedSource, taskName, false, false, hasFallback3P, families, requiredQuorum)
 	}
 	if (requiredQuorum >= 2 || len(witnessNames) >= 2) && (hasAuto || len(families) < 2) {
@@ -514,23 +514,30 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 					byFamily[fam] = list
 				}
 
-				anthExhausted := m != nil && m.bucketCtrl != nil && m.bucketCtrl.IsFamilyExhausted("anthropic")
-				hasHealthyNonFallbackAnth := false
-				for _, v := range byFamily["anthropic"] {
+				threePExhausted := m != nil && m.bucketCtrl != nil && m.bucketCtrl.Is3PExhausted()
+				var threePVerifiers []string
+				for fam, list := range byFamily {
+					if Is3PQuotaFamily(fam) {
+						threePVerifiers = append(threePVerifiers, list...)
+					}
+				}
+				sortWithRR(threePVerifiers)
+				hasHealthyNonFallback3P := false
+				for _, v := range threePVerifiers {
 					if vm := ls.aggregate.Member(v); vm != nil && !vm.FallbackFrom3P {
-						hasHealthyNonFallbackAnth = true
+						hasHealthyNonFallback3P = true
 						break
 					}
 				}
-				allAnthFallback := len(byFamily["anthropic"]) == 0 && slices.ContainsFunc(verifiers, func(v string) bool {
+				all3PFallback := len(threePVerifiers) == 0 && slices.ContainsFunc(verifiers, func(v string) bool {
 					vm := ls.aggregate.Member(v)
 					return vm != nil && vm.FallbackFrom3P
 				})
 
-				if anthExhausted || allAnthFallback {
-					if strictCF && (anthExhausted || !hasHealthyNonFallbackAnth) {
+				if threePExhausted || all3PFallback {
+					if strictCF && (threePExhausted || !hasHealthyNonFallback3P) {
 						if guided {
-							return nil, m.strictCrossFamilyBlockedError(guidedSource, taskName, anthExhausted, hasHealthyNonFallbackAnth, allAnthFallback, nil, wantCount)
+							return nil, m.strictCrossFamilyBlockedError(guidedSource, taskName, threePExhausted, hasHealthyNonFallback3P, all3PFallback, nil, wantCount)
 						}
 						return nil, nil
 					}
@@ -568,12 +575,12 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 					})
 					picked := make(map[string]bool, wantCount)
 					usedCPs := make(map[string]bool, wantCount)
-					// Pass 1: pick distinct checkpoints first (skipping exhausted anthropic if alternatives exist).
+					// Pass 1: pick distinct checkpoints first (skipping exhausted 3P if alternatives exist).
 					for _, v := range ordered {
 						if len(witnessNames) >= wantCount {
 							break
 						}
-						if anthExhausted && slices.Contains(byFamily["anthropic"], v) {
+						if threePExhausted && slices.Contains(threePVerifiers, v) {
 							continue
 						}
 						cp := verCP(v)
@@ -591,13 +598,13 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 						if len(witnessNames) >= wantCount {
 							break
 						}
-						if picked[v] || (anthExhausted && slices.Contains(byFamily["anthropic"], v)) {
+						if picked[v] || (threePExhausted && slices.Contains(threePVerifiers, v)) {
 							continue
 						}
 						witnessNames = append(witnessNames, v)
 						picked[v] = true
 					}
-					// Pass 3: last resort if only anthropic verifiers exist and RequireStrictCrossFamily==false.
+					// Pass 3: last resort if only 3P verifiers exist and RequireStrictCrossFamily==false.
 					for _, v := range ordered {
 						if len(witnessNames) >= wantCount {
 							break
@@ -609,7 +616,7 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 						picked[v] = true
 					}
 				} else {
-					if strictCF && !hasHealthyNonFallbackAnth {
+					if strictCF && !hasHealthyNonFallback3P {
 						if guided {
 							return nil, m.strictCrossFamilyBlockedError(guidedSource, taskName, false, false, false, nil, wantCount)
 						}
@@ -705,15 +712,27 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 					}
 
 					if !usedDualGoogle {
-						// Pass 1: guarantee cross-family representation across concrete families.
+						// Pass 1: guarantee cross-family representation pairing the best 3P
+						// verifier (Anthropic/OpenAI equally) with Google, then remaining distinct families.
 						picked := make(map[string]bool, wantCount)
-						for _, fam := range []string{"anthropic", "google", "openai", "composer", "other"} {
+						pickedFam := make(map[string]bool, wantCount)
+						if len(witnessNames) < wantCount && len(threePVerifiers) > 0 {
+							v := threePVerifiers[0]
+							witnessNames = append(witnessNames, v)
+							picked[v] = true
+							pickedFam[witnessModelFamily(ls.aggregate.Member(v))] = true
+						}
+						for _, fam := range []string{"google", "anthropic", "openai", "composer", "other"} {
 							if len(witnessNames) >= wantCount {
 								break
+							}
+							if pickedFam[fam] {
+								continue
 							}
 							if list := byFamily[fam]; len(list) > 0 {
 								witnessNames = append(witnessNames, list[0])
 								picked[list[0]] = true
+								pickedFam[fam] = true
 							}
 						}
 						// Pass 2: fill any remaining slots up to wantCount by global lowest latency-weighted score (RR tie-break).
@@ -939,7 +958,7 @@ func (m *Manager) resolvePinnedWitnessesLocked(ls *liveSwarm, rec *TaskRecord, a
 	}
 
 	strictCF := ls.aggregate.RequireStrictCrossFamily()
-	anthExhausted := m != nil && m.bucketCtrl != nil && m.bucketCtrl.IsFamilyExhausted("anthropic")
+	threePExhausted := m != nil && m.bucketCtrl != nil && m.bucketCtrl.Is3PExhausted()
 
 	pickLocalReplacement := func(deadFam string) string {
 		var cands []*MemberRecord
@@ -951,8 +970,8 @@ func (m *Manager) resolvePinnedWitnessesLocked(ls *liveSwarm, rec *TaskRecord, a
 				continue
 			}
 			candFam := memberEffectiveFamily(mem)
-			if strictCF && deadFam == "anthropic" {
-				if anthExhausted || candFam != "anthropic" || mem.FallbackFrom3P {
+			if strictCF && Is3PQuotaFamily(deadFam) {
+				if threePExhausted || !Is3PQuotaFamily(candFam) || mem.FallbackFrom3P {
 					continue
 				}
 			}
@@ -962,10 +981,16 @@ func (m *Manager) resolvePinnedWitnessesLocked(ls *liveSwarm, rec *TaskRecord, a
 			return ""
 		}
 		sort.Slice(cands, func(i, j int) bool {
-			sameI := deadFam != "" && memberEffectiveFamily(cands[i]) == deadFam
-			sameJ := deadFam != "" && memberEffectiveFamily(cands[j]) == deadFam
+			fi, fj := memberEffectiveFamily(cands[i]), memberEffectiveFamily(cands[j])
+			sameI := deadFam != "" && fi == deadFam
+			sameJ := deadFam != "" && fj == deadFam
 			if sameI != sameJ {
 				return sameI
+			}
+			same3PI := Is3PQuotaFamily(deadFam) && Is3PQuotaFamily(fi)
+			same3PJ := Is3PQuotaFamily(deadFam) && Is3PQuotaFamily(fj)
+			if same3PI != same3PJ {
+				return same3PI
 			}
 			if cands[i].NeedsRotation != cands[j].NeedsRotation {
 				return !cands[i].NeedsRotation
@@ -1003,8 +1028,8 @@ func (m *Manager) resolvePinnedWitnessesLocked(ls *liveSwarm, rec *TaskRecord, a
 			if pvFam == "" {
 				pvFam = inferModelFamily(pv.ModelLabel, pv.ModelEnum, pv.ModelRequested)
 			}
-			if strictCF && deadFam == "anthropic" {
-				if anthExhausted || pvFam != "anthropic" {
+			if strictCF && Is3PQuotaFamily(deadFam) {
+				if threePExhausted || !Is3PQuotaFamily(pvFam) {
 					continue
 				}
 			}

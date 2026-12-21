@@ -159,7 +159,7 @@ func isAnthropicModelQuery(requested string, models []lsclient.ModelInfo) bool {
 		return false
 	}
 	if _, _, fam, _, ok := swarm.CanonicalModelSpec(q); ok {
-		return strings.EqualFold(fam, "anthropic")
+		return swarm.Is3PQuotaFamily(fam)
 	}
 	var buckets map[string]swarm.BucketMeta
 	ensureBuckets := func() map[string]swarm.BucketMeta {
@@ -169,17 +169,19 @@ func isAnthropicModelQuery(requested string, models []lsclient.ModelInfo) bool {
 		return buckets
 	}
 	checkModel := func(mdl lsclient.ModelInfo) bool {
-		if meta, ok := ensureBuckets()[strings.TrimSpace(mdl.ModelEnum)]; ok && strings.EqualFold(meta.Family, "anthropic") {
+		if meta, ok := ensureBuckets()[strings.TrimSpace(mdl.ModelEnum)]; ok && meta.Has3PFamily() {
 			return true
 		}
-		if _, _, fam, _, ok := swarm.CanonicalModelSpec(mdl.ModelEnum); ok && strings.EqualFold(fam, "anthropic") {
+		if _, _, fam, _, ok := swarm.CanonicalModelSpec(mdl.ModelEnum); ok && swarm.Is3PQuotaFamily(fam) {
 			return true
 		}
 		cp := strings.ToLower(swarm.InferModelCheckpoint(mdl.Label, mdl.ModelEnum, q))
 		return strings.Contains(cp, "opus") ||
 			strings.Contains(cp, "sonnet") ||
 			strings.Contains(cp, "claude") ||
-			strings.Contains(cp, "haiku")
+			strings.Contains(cp, "haiku") ||
+			strings.Contains(cp, "astra") ||
+			strings.Contains(cp, "sol")
 	}
 	for _, mdl := range models {
 		if strings.EqualFold(strings.TrimSpace(mdl.ModelEnum), q) || strings.EqualFold(strings.TrimSpace(mdl.Label), q) {
@@ -199,14 +201,21 @@ func isAnthropicModelQuery(requested string, models []lsclient.ModelInfo) bool {
 			return checkModel(mdl)
 		}
 	}
+	if swarm.Is3PQuotaFamily(qLow) {
+		return true
+	}
 	cp := strings.ToLower(swarm.InferModelCheckpoint("", "", q))
-	if strings.Contains(cp, "opus") || strings.Contains(cp, "sonnet") || strings.Contains(cp, "claude") || strings.Contains(cp, "haiku") {
+	if strings.Contains(cp, "opus") || strings.Contains(cp, "sonnet") || strings.Contains(cp, "claude") || strings.Contains(cp, "haiku") ||
+		strings.Contains(cp, "astra") || strings.Contains(cp, "sol") {
 		return true
 	}
 	return strings.Contains(qLow, "claude") ||
 		strings.Contains(qLow, "opus") ||
 		strings.Contains(qLow, "sonnet") ||
-		strings.Contains(qLow, "haiku")
+		strings.Contains(qLow, "haiku") ||
+		strings.Contains(qLow, "astra") ||
+		strings.Contains(qLow, "6.2-sol") ||
+		strings.Contains(qLow, "sol-")
 }
 
 func joinModelNotes(a, b string) string {
@@ -309,9 +318,9 @@ func (m *Manager) resolveModelWithCascadeQuota(ctx context.Context, requested, r
 		}
 	}
 
-	isAnthropic := isAnthropicModelQuery(effectiveReq, models)
+	is3P := isAnthropicModelQuery(effectiveReq, models)
 	isFlashTrust := !explicitStrict && isFlashTrustModelQuery(effectiveReq, models, bc)
-	allowSpillover := isAuto || (!explicitStrict && swarm.IsLiteCascadeQuery(reqTrim)) || isFlashTrust || (isAnthropic && bc != nil && bc.IsFamilyExhausted("anthropic"))
+	allowSpillover := isAuto || (!explicitStrict && swarm.IsLiteCascadeQuery(reqTrim)) || isFlashTrust || (is3P && bc != nil && bc.Is3PExhausted())
 	passIsAuto := strings.EqualFold(effectiveReq, "auto")
 
 	dec, cErr := swarm.ResolveModelWithCascadeFromModels(models, swarm.CascadeRequest{

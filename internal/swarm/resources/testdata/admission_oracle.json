@@ -23,7 +23,7 @@
     },
     {
       "input": "openai",
-      "want": ""
+      "want": "openai"
     },
     {
       "input": "composer",

@@ -57,11 +57,14 @@ func TestGeminiZeroFloor_DefaultsAndFamilyHelpers(t *testing.T) {
 	if got := HardQuotaFloorPctForFamily("google"); got != 0.0 {
 		t.Fatalf("HardQuotaFloorPctForFamily(google) = %v, want 0.0", got)
 	}
-	if got := HardQuotaFloorPctForFamily("openai"); got != 0.0 {
-		t.Fatalf("HardQuotaFloorPctForFamily(openai) = %v, want 0.0", got)
+	if got := HardQuotaFloorPctForFamily("openai"); got != 2.0 {
+		t.Fatalf("HardQuotaFloorPctForFamily(openai) = %v, want 2.0", got)
 	}
 	if got := SoftQuotaFloorPctForFamily("anthropic"); got != 4.0 {
 		t.Fatalf("SoftQuotaFloorPctForFamily(anthropic) = %v, want 4.0", got)
+	}
+	if got := SoftQuotaFloorPctForFamily("openai"); got != 4.0 {
+		t.Fatalf("SoftQuotaFloorPctForFamily(openai) = %v, want 4.0", got)
 	}
 	if got := SoftQuotaFloorPctForFamily("google"); got != 0.0 {
 		t.Fatalf("SoftQuotaFloorPctForFamily(google) = %v, want 0.0", got)

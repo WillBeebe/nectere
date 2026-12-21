@@ -67,8 +67,8 @@ func (v Intent) Validate() error {
 			return fmt.Errorf("length %d outside [0,64]", len(v.setMachine_machine))
 		}
 		for f4v1 := 0; f4v1 < len(v.setMachine_machine); f4v1++ {
-			if v.setMachine_machine[f4v1] > 0x7f {
-				return errors.New("invalid ASCII string: non-ASCII byte")
+			if v.setMachine_machine[f4v1] < 32 || v.setMachine_machine[f4v1] > 126 {
+				return errors.New("invalid ASCII string: expected printable ASCII")
 			}
 		}
 		return nil
@@ -77,8 +77,8 @@ func (v Intent) Validate() error {
 			return fmt.Errorf("length %d outside [0,64]", len(v.setFormat_format))
 		}
 		for f4v2 := 0; f4v2 < len(v.setFormat_format); f4v2++ {
-			if v.setFormat_format[f4v2] > 0x7f {
-				return errors.New("invalid ASCII string: non-ASCII byte")
+			if v.setFormat_format[f4v2] < 32 || v.setFormat_format[f4v2] > 126 {
+				return errors.New("invalid ASCII string: expected printable ASCII")
 			}
 		}
 		return nil
@@ -87,8 +87,8 @@ func (v Intent) Validate() error {
 			return fmt.Errorf("length %d outside [0,32]", len(v.setStatus_status))
 		}
 		for f4v3 := 0; f4v3 < len(v.setStatus_status); f4v3++ {
-			if v.setStatus_status[f4v3] > 0x7f {
-				return errors.New("invalid ASCII string: non-ASCII byte")
+			if v.setStatus_status[f4v3] < 32 || v.setStatus_status[f4v3] > 126 {
+				return errors.New("invalid ASCII string: expected printable ASCII")
 			}
 		}
 		return nil
@@ -97,8 +97,8 @@ func (v Intent) Validate() error {
 			return fmt.Errorf("length %d outside [0,10]", len(v.setDateFrom_dateFrom))
 		}
 		for f4v4 := 0; f4v4 < len(v.setDateFrom_dateFrom); f4v4++ {
-			if v.setDateFrom_dateFrom[f4v4] > 0x7f {
-				return errors.New("invalid ASCII string: non-ASCII byte")
+			if v.setDateFrom_dateFrom[f4v4] < 32 || v.setDateFrom_dateFrom[f4v4] > 126 {
+				return errors.New("invalid ASCII string: expected printable ASCII")
 			}
 		}
 		return nil
@@ -107,8 +107,8 @@ func (v Intent) Validate() error {
 			return fmt.Errorf("length %d outside [0,10]", len(v.setDateTo_dateTo))
 		}
 		for f4v5 := 0; f4v5 < len(v.setDateTo_dateTo); f4v5++ {
-			if v.setDateTo_dateTo[f4v5] > 0x7f {
-				return errors.New("invalid ASCII string: non-ASCII byte")
+			if v.setDateTo_dateTo[f4v5] < 32 || v.setDateTo_dateTo[f4v5] > 126 {
+				return errors.New("invalid ASCII string: expected printable ASCII")
 			}
 		}
 		return nil
@@ -134,8 +134,8 @@ func NewIntentSetMachine(machine string) (Intent, error) {
 		return Intent{}, fmt.Errorf("length %d outside [0,64]", len(machine))
 	}
 	for f4v6 := 0; f4v6 < len(machine); f4v6++ {
-		if machine[f4v6] > 0x7f {
-			return Intent{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if machine[f4v6] < 32 || machine[f4v6] > 126 {
+			return Intent{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return Intent{
@@ -159,8 +159,8 @@ func NewIntentSetFormat(format string) (Intent, error) {
 		return Intent{}, fmt.Errorf("length %d outside [0,64]", len(format))
 	}
 	for f4v7 := 0; f4v7 < len(format); f4v7++ {
-		if format[f4v7] > 0x7f {
-			return Intent{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if format[f4v7] < 32 || format[f4v7] > 126 {
+			return Intent{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return Intent{
@@ -184,8 +184,8 @@ func NewIntentSetStatus(status string) (Intent, error) {
 		return Intent{}, fmt.Errorf("length %d outside [0,32]", len(status))
 	}
 	for f4v8 := 0; f4v8 < len(status); f4v8++ {
-		if status[f4v8] > 0x7f {
-			return Intent{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if status[f4v8] < 32 || status[f4v8] > 126 {
+			return Intent{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return Intent{
@@ -209,8 +209,8 @@ func NewIntentSetDateFrom(dateFrom string) (Intent, error) {
 		return Intent{}, fmt.Errorf("length %d outside [0,10]", len(dateFrom))
 	}
 	for f4v9 := 0; f4v9 < len(dateFrom); f4v9++ {
-		if dateFrom[f4v9] > 0x7f {
-			return Intent{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if dateFrom[f4v9] < 32 || dateFrom[f4v9] > 126 {
+			return Intent{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return Intent{
@@ -234,8 +234,8 @@ func NewIntentSetDateTo(dateTo string) (Intent, error) {
 		return Intent{}, fmt.Errorf("length %d outside [0,10]", len(dateTo))
 	}
 	for f4v10 := 0; f4v10 < len(dateTo); f4v10++ {
-		if dateTo[f4v10] > 0x7f {
-			return Intent{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if dateTo[f4v10] < 32 || dateTo[f4v10] > 126 {
+			return Intent{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return Intent{
@@ -290,8 +290,8 @@ func NewOptionItem(value string, label string, disabled bool) (OptionItem, error
 		return OptionItem{}, fmt.Errorf("length %d outside [0,64]", len(value))
 	}
 	for f4v11 := 0; f4v11 < len(value); f4v11++ {
-		if value[f4v11] > 0x7f {
-			return OptionItem{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if value[f4v11] < 32 || value[f4v11] > 126 {
+			return OptionItem{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(label)) < 1 || uint64(len(label)) > 96 {
@@ -313,8 +313,8 @@ func (r OptionItem) Validate() error {
 		return fmt.Errorf("length %d outside [0,64]", len(r.value))
 	}
 	for f4v12 := 0; f4v12 < len(r.value); f4v12++ {
-		if r.value[f4v12] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.value[f4v12] < 32 || r.value[f4v12] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.label)) < 1 || uint64(len(r.label)) > 96 {
@@ -370,16 +370,16 @@ func NewModel(countLabel string, filtersOpen bool, filterBadgeLabel string, hasA
 		return Model{}, fmt.Errorf("length %d outside [1,8]", len(filterBadgeLabel))
 	}
 	for f4v13 := 0; f4v13 < len(filterBadgeLabel); f4v13++ {
-		if filterBadgeLabel[f4v13] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if filterBadgeLabel[f4v13] < 32 || filterBadgeLabel[f4v13] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(machine)) > 64 {
 		return Model{}, fmt.Errorf("length %d outside [0,64]", len(machine))
 	}
 	for f4v14 := 0; f4v14 < len(machine); f4v14++ {
-		if machine[f4v14] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if machine[f4v14] < 32 || machine[f4v14] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(machines)) > 64 {
@@ -394,8 +394,8 @@ func NewModel(countLabel string, filtersOpen bool, filterBadgeLabel string, hasA
 		return Model{}, fmt.Errorf("length %d outside [0,64]", len(format))
 	}
 	for f4v16 := 0; f4v16 < len(format); f4v16++ {
-		if format[f4v16] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if format[f4v16] < 32 || format[f4v16] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(formats)) > 32 {
@@ -410,8 +410,8 @@ func NewModel(countLabel string, filtersOpen bool, filterBadgeLabel string, hasA
 		return Model{}, fmt.Errorf("length %d outside [0,32]", len(status))
 	}
 	for f4v18 := 0; f4v18 < len(status); f4v18++ {
-		if status[f4v18] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if status[f4v18] < 32 || status[f4v18] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(statuses)) > 8 {
@@ -426,16 +426,16 @@ func NewModel(countLabel string, filtersOpen bool, filterBadgeLabel string, hasA
 		return Model{}, fmt.Errorf("length %d outside [0,10]", len(dateFrom))
 	}
 	for f4v20 := 0; f4v20 < len(dateFrom); f4v20++ {
-		if dateFrom[f4v20] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if dateFrom[f4v20] < 32 || dateFrom[f4v20] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(dateTo)) > 10 {
 		return Model{}, fmt.Errorf("length %d outside [0,10]", len(dateTo))
 	}
 	for f4v21 := 0; f4v21 < len(dateTo); f4v21++ {
-		if dateTo[f4v21] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if dateTo[f4v21] < 32 || dateTo[f4v21] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return Model{
@@ -467,16 +467,16 @@ func (r Model) Validate() error {
 		return fmt.Errorf("length %d outside [1,8]", len(r.filterBadgeLabel))
 	}
 	for f4v22 := 0; f4v22 < len(r.filterBadgeLabel); f4v22++ {
-		if r.filterBadgeLabel[f4v22] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.filterBadgeLabel[f4v22] < 32 || r.filterBadgeLabel[f4v22] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.machine)) > 64 {
 		return fmt.Errorf("length %d outside [0,64]", len(r.machine))
 	}
 	for f4v23 := 0; f4v23 < len(r.machine); f4v23++ {
-		if r.machine[f4v23] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.machine[f4v23] < 32 || r.machine[f4v23] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.machines)) > 64 {
@@ -491,8 +491,8 @@ func (r Model) Validate() error {
 		return fmt.Errorf("length %d outside [0,64]", len(r.format))
 	}
 	for f4v25 := 0; f4v25 < len(r.format); f4v25++ {
-		if r.format[f4v25] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.format[f4v25] < 32 || r.format[f4v25] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.formats)) > 32 {
@@ -507,8 +507,8 @@ func (r Model) Validate() error {
 		return fmt.Errorf("length %d outside [0,32]", len(r.status))
 	}
 	for f4v27 := 0; f4v27 < len(r.status); f4v27++ {
-		if r.status[f4v27] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.status[f4v27] < 32 || r.status[f4v27] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.statuses)) > 8 {
@@ -523,16 +523,16 @@ func (r Model) Validate() error {
 		return fmt.Errorf("length %d outside [0,10]", len(r.dateFrom))
 	}
 	for f4v29 := 0; f4v29 < len(r.dateFrom); f4v29++ {
-		if r.dateFrom[f4v29] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.dateFrom[f4v29] < 32 || r.dateFrom[f4v29] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.dateTo)) > 10 {
 		return fmt.Errorf("length %d outside [0,10]", len(r.dateTo))
 	}
 	for f4v30 := 0; f4v30 < len(r.dateTo); f4v30++ {
-		if r.dateTo[f4v30] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.dateTo[f4v30] < 32 || r.dateTo[f4v30] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return nil

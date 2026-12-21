@@ -92,6 +92,26 @@ func namesOracleInputs() [][3]string {
 	}
 }
 
+func TestNamesModelFamily_AstraSolOpenAI(t *testing.T) {
+	for _, tc := range []struct {
+		label, enum, req, want string
+	}{
+		{"astra", "", "", "openai"},
+		{"sol", "", "", "openai"},
+		{"", "", "astra-medium", "openai"},
+		{"", "", "sol-high", "openai"},
+		{"GPT-6.3 Astra (Medium)", "", "", "openai"},
+		{"GPT-6.2 Sol (High)", "", "", "openai"},
+		{"resolve", "", "", "other"},
+		{"console-worker", "", "", "other"},
+		{"astral-body", "", "", "other"},
+	} {
+		if got := InferModelFamily(tc.label, tc.enum, tc.req); got != tc.want {
+			t.Errorf("InferModelFamily(%q,%q,%q) = %q, want %q", tc.label, tc.enum, tc.req, got, tc.want)
+		}
+	}
+}
+
 func TestNamesModelFamilyOracle(t *testing.T) {
 	if os.Getenv("NECTERE_UPDATE_ORACLE") == "1" {
 		fix := namesOracleFixture{Version: 1}

@@ -56,8 +56,8 @@ func NewCardSlot(key string) (CardSlot, error) {
 		return CardSlot{}, fmt.Errorf("length %d outside [1,96]", len(key))
 	}
 	for f4v1 := 0; f4v1 < len(key); f4v1++ {
-		if key[f4v1] > 0x7f {
-			return CardSlot{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if key[f4v1] < 32 || key[f4v1] > 126 {
+			return CardSlot{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return CardSlot{
@@ -71,8 +71,8 @@ func (r CardSlot) Validate() error {
 		return fmt.Errorf("length %d outside [1,96]", len(r.key))
 	}
 	for f4v2 := 0; f4v2 < len(r.key); f4v2++ {
-		if r.key[f4v2] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.key[f4v2] < 32 || r.key[f4v2] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return nil

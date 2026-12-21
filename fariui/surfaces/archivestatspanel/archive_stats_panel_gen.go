@@ -55,8 +55,8 @@ func (v Intent) Validate() error {
 			return fmt.Errorf("length %d outside [1,128]", len(v.toggleMachineFilter_value))
 		}
 		for f4v1 := 0; f4v1 < len(v.toggleMachineFilter_value); f4v1++ {
-			if v.toggleMachineFilter_value[f4v1] > 0x7f {
-				return errors.New("invalid ASCII string: non-ASCII byte")
+			if v.toggleMachineFilter_value[f4v1] < 32 || v.toggleMachineFilter_value[f4v1] > 126 {
+				return errors.New("invalid ASCII string: expected printable ASCII")
 			}
 		}
 		return nil
@@ -65,8 +65,8 @@ func (v Intent) Validate() error {
 			return fmt.Errorf("length %d outside [1,128]", len(v.toggleFormatFilter_value))
 		}
 		for f4v2 := 0; f4v2 < len(v.toggleFormatFilter_value); f4v2++ {
-			if v.toggleFormatFilter_value[f4v2] > 0x7f {
-				return errors.New("invalid ASCII string: non-ASCII byte")
+			if v.toggleFormatFilter_value[f4v2] < 32 || v.toggleFormatFilter_value[f4v2] > 126 {
+				return errors.New("invalid ASCII string: expected printable ASCII")
 			}
 		}
 		return nil
@@ -81,8 +81,8 @@ func NewIntentToggleMachineFilter(value string) (Intent, error) {
 		return Intent{}, fmt.Errorf("length %d outside [1,128]", len(value))
 	}
 	for f4v3 := 0; f4v3 < len(value); f4v3++ {
-		if value[f4v3] > 0x7f {
-			return Intent{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if value[f4v3] < 32 || value[f4v3] > 126 {
+			return Intent{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return Intent{
@@ -106,8 +106,8 @@ func NewIntentToggleFormatFilter(value string) (Intent, error) {
 		return Intent{}, fmt.Errorf("length %d outside [1,128]", len(value))
 	}
 	for f4v4 := 0; f4v4 < len(value); f4v4++ {
-		if value[f4v4] > 0x7f {
-			return Intent{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if value[f4v4] < 32 || value[f4v4] > 126 {
+			return Intent{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return Intent{
@@ -140,8 +140,8 @@ func NewStatCard(key string, label string, value string, hasSub bool, sub string
 		return StatCard{}, fmt.Errorf("length %d outside [1,48]", len(key))
 	}
 	for f4v5 := 0; f4v5 < len(key); f4v5++ {
-		if key[f4v5] > 0x7f {
-			return StatCard{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if key[f4v5] < 32 || key[f4v5] > 126 {
+			return StatCard{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(label)) < 1 || uint64(len(label)) > 96 {
@@ -177,8 +177,8 @@ func (r StatCard) Validate() error {
 		return fmt.Errorf("length %d outside [1,48]", len(r.key))
 	}
 	for f4v6 := 0; f4v6 < len(r.key); f4v6++ {
-		if r.key[f4v6] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.key[f4v6] < 32 || r.key[f4v6] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.label)) < 1 || uint64(len(r.label)) > 96 {
@@ -242,16 +242,16 @@ func NewFilterPill(key string, filterValue string, label string, ariaLabel strin
 		return FilterPill{}, fmt.Errorf("length %d outside [1,64]", len(key))
 	}
 	for f4v7 := 0; f4v7 < len(key); f4v7++ {
-		if key[f4v7] > 0x7f {
-			return FilterPill{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if key[f4v7] < 32 || key[f4v7] > 126 {
+			return FilterPill{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(filterValue)) < 1 || uint64(len(filterValue)) > 128 {
 		return FilterPill{}, fmt.Errorf("length %d outside [1,128]", len(filterValue))
 	}
 	for f4v8 := 0; f4v8 < len(filterValue); f4v8++ {
-		if filterValue[f4v8] > 0x7f {
-			return FilterPill{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if filterValue[f4v8] < 32 || filterValue[f4v8] > 126 {
+			return FilterPill{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(label)) < 1 || uint64(len(label)) > 128 {
@@ -281,16 +281,16 @@ func (r FilterPill) Validate() error {
 		return fmt.Errorf("length %d outside [1,64]", len(r.key))
 	}
 	for f4v9 := 0; f4v9 < len(r.key); f4v9++ {
-		if r.key[f4v9] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.key[f4v9] < 32 || r.key[f4v9] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.filterValue)) < 1 || uint64(len(r.filterValue)) > 128 {
 		return fmt.Errorf("length %d outside [1,128]", len(r.filterValue))
 	}
 	for f4v10 := 0; f4v10 < len(r.filterValue); f4v10++ {
-		if r.filterValue[f4v10] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.filterValue[f4v10] < 32 || r.filterValue[f4v10] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.label)) < 1 || uint64(len(r.label)) > 128 {
@@ -353,8 +353,8 @@ func NewModel(visible bool, hidden bool, panelLabel string, cards []StatCard, sh
 		return Model{}, fmt.Errorf("length %d outside [1,64]", len(panelLabel))
 	}
 	for f4v11 := 0; f4v11 < len(panelLabel); f4v11++ {
-		if panelLabel[f4v11] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if panelLabel[f4v11] < 32 || panelLabel[f4v11] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(cards)) > 8 {
@@ -369,8 +369,8 @@ func NewModel(visible bool, hidden bool, panelLabel string, cards []StatCard, sh
 		return Model{}, fmt.Errorf("length %d outside [1,64]", len(machinesHeading))
 	}
 	for f4v13 := 0; f4v13 < len(machinesHeading); f4v13++ {
-		if machinesHeading[f4v13] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if machinesHeading[f4v13] < 32 || machinesHeading[f4v13] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(machinePills)) > 24 {
@@ -385,8 +385,8 @@ func NewModel(visible bool, hidden bool, panelLabel string, cards []StatCard, sh
 		return Model{}, fmt.Errorf("length %d outside [1,64]", len(formatsHeading))
 	}
 	for f4v15 := 0; f4v15 < len(formatsHeading); f4v15++ {
-		if formatsHeading[f4v15] > 0x7f {
-			return Model{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if formatsHeading[f4v15] < 32 || formatsHeading[f4v15] > 126 {
+			return Model{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(formatPills)) > 16 {
@@ -417,8 +417,8 @@ func (r Model) Validate() error {
 		return fmt.Errorf("length %d outside [1,64]", len(r.panelLabel))
 	}
 	for f4v17 := 0; f4v17 < len(r.panelLabel); f4v17++ {
-		if r.panelLabel[f4v17] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.panelLabel[f4v17] < 32 || r.panelLabel[f4v17] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.cards)) > 8 {
@@ -433,8 +433,8 @@ func (r Model) Validate() error {
 		return fmt.Errorf("length %d outside [1,64]", len(r.machinesHeading))
 	}
 	for f4v19 := 0; f4v19 < len(r.machinesHeading); f4v19++ {
-		if r.machinesHeading[f4v19] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.machinesHeading[f4v19] < 32 || r.machinesHeading[f4v19] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.machinePills)) > 24 {
@@ -449,8 +449,8 @@ func (r Model) Validate() error {
 		return fmt.Errorf("length %d outside [1,64]", len(r.formatsHeading))
 	}
 	for f4v21 := 0; f4v21 < len(r.formatsHeading); f4v21++ {
-		if r.formatsHeading[f4v21] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.formatsHeading[f4v21] < 32 || r.formatsHeading[f4v21] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(r.formatPills)) > 16 {

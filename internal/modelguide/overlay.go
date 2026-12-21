@@ -86,6 +86,17 @@ func (c *Catalog) BuildScoreOverlay(existing *policy.Bundle, rows []Replay) (pol
 			}
 		}
 	}
+	for _, r := range rows {
+		if r.SuggestedScore == nil {
+			continue
+		}
+		if r.Guide == "default" {
+			return policy.Bundle{}, nil, fmt.Errorf("build score overlay: cannot modify shared guide %q", r.Guide)
+		}
+		if _, ok := c.bundle.Guides[r.Guide]; !ok {
+			return policy.Bundle{}, nil, fmt.Errorf("build score overlay: unknown guide %q", r.Guide)
+		}
+	}
 	var changed []string
 	for _, id := range c.IDs() {
 		if id == "default" {
@@ -93,7 +104,7 @@ func (c *Catalog) BuildScoreOverlay(existing *policy.Bundle, rows []Replay) (pol
 		}
 		src, err := c.Proposal(id, rows)
 		if err != nil {
-			continue
+			return policy.Bundle{}, nil, fmt.Errorf("build score overlay for %s: %w", id, err)
 		}
 		if src == "" {
 			continue
@@ -126,20 +137,10 @@ func (c *Catalog) BuildScoreOverlay(existing *policy.Bundle, rows []Replay) (pol
 			cur.Score = score
 			exact[r.Work.Key()] = cur
 		}
-		// Compact identical tiers into wildcard "*" just like guidegen.
-		for _, w := range policy.Cases() {
-			if w.Tier != "" {
-				continue
-			}
-			prefix := w.Key()
-			rule := exact[prefix]
-			if slices.ContainsFunc(policy.Tiers, func(t string) bool { return exact[prefix+t] != rule }) {
-				continue
-			}
-			for _, t := range policy.Tiers {
-				delete(exact, prefix+t)
-			}
-			exact[prefix+"*"] = rule
+		compact := CompactRules(exact)
+		src, err = RenderFari(extractHeaderComment(base.Source), compact)
+		if err != nil {
+			return policy.Bundle{}, nil, fmt.Errorf("render score overlay for %s: %w", id, err)
 		}
 		aliases := slices.Clone(base.Aliases)
 		sort.Strings(aliases)
@@ -147,7 +148,7 @@ func (c *Catalog) BuildScoreOverlay(existing *policy.Bundle, rows []Replay) (pol
 			Aliases: aliases,
 			Digest:  policy.Digest(src),
 			Source:  src,
-			Rules:   exact,
+			Rules:   compact,
 		}
 		changed = append(changed, id)
 	}

@@ -148,16 +148,16 @@ func (v Target) Validate() error {
 			return fmt.Errorf("length %d outside [1,96]", len(v.task_id))
 		}
 		for f4v1 := 0; f4v1 < len(v.task_id); f4v1++ {
-			if v.task_id[f4v1] > 0x7f {
-				return errors.New("invalid ASCII string: non-ASCII byte")
+			if v.task_id[f4v1] < 32 || v.task_id[f4v1] > 126 {
+				return errors.New("invalid ASCII string: expected printable ASCII")
 			}
 		}
 		if uint64(len(v.task_generation)) < 1 || uint64(len(v.task_generation)) > 20 {
 			return fmt.Errorf("length %d outside [1,20]", len(v.task_generation))
 		}
 		for f4v2 := 0; f4v2 < len(v.task_generation); f4v2++ {
-			if v.task_generation[f4v2] > 0x7f {
-				return errors.New("invalid ASCII string: non-ASCII byte")
+			if v.task_generation[f4v2] < 32 || v.task_generation[f4v2] > 126 {
+				return errors.New("invalid ASCII string: expected printable ASCII")
 			}
 		}
 		return nil
@@ -174,16 +174,16 @@ func NewTargetTask(id string, generation string) (Target, error) {
 		return Target{}, fmt.Errorf("length %d outside [1,96]", len(id))
 	}
 	for f4v3 := 0; f4v3 < len(id); f4v3++ {
-		if id[f4v3] > 0x7f {
-			return Target{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if id[f4v3] < 32 || id[f4v3] > 126 {
+			return Target{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(generation)) < 1 || uint64(len(generation)) > 20 {
 		return Target{}, fmt.Errorf("length %d outside [1,20]", len(generation))
 	}
 	for f4v4 := 0; f4v4 < len(generation); f4v4++ {
-		if generation[f4v4] > 0x7f {
-			return Target{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if generation[f4v4] < 32 || generation[f4v4] > 126 {
+			return Target{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return Target{
@@ -249,16 +249,16 @@ func (v Intent) Validate() error {
 			return fmt.Errorf("length %d outside [1,96]", len(v.toggleTask_id))
 		}
 		for f4v5 := 0; f4v5 < len(v.toggleTask_id); f4v5++ {
-			if v.toggleTask_id[f4v5] > 0x7f {
-				return errors.New("invalid ASCII string: non-ASCII byte")
+			if v.toggleTask_id[f4v5] < 32 || v.toggleTask_id[f4v5] > 126 {
+				return errors.New("invalid ASCII string: expected printable ASCII")
 			}
 		}
 		if uint64(len(v.toggleTask_generation)) < 1 || uint64(len(v.toggleTask_generation)) > 20 {
 			return fmt.Errorf("length %d outside [1,20]", len(v.toggleTask_generation))
 		}
 		for f4v6 := 0; f4v6 < len(v.toggleTask_generation); f4v6++ {
-			if v.toggleTask_generation[f4v6] > 0x7f {
-				return errors.New("invalid ASCII string: non-ASCII byte")
+			if v.toggleTask_generation[f4v6] < 32 || v.toggleTask_generation[f4v6] > 126 {
+				return errors.New("invalid ASCII string: expected printable ASCII")
 			}
 		}
 		return nil
@@ -275,16 +275,16 @@ func NewIntentToggleTask(id string, generation string) (Intent, error) {
 		return Intent{}, fmt.Errorf("length %d outside [1,96]", len(id))
 	}
 	for f4v7 := 0; f4v7 < len(id); f4v7++ {
-		if id[f4v7] > 0x7f {
-			return Intent{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if id[f4v7] < 32 || id[f4v7] > 126 {
+			return Intent{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if uint64(len(generation)) < 1 || uint64(len(generation)) > 20 {
 		return Intent{}, fmt.Errorf("length %d outside [1,20]", len(generation))
 	}
 	for f4v8 := 0; f4v8 < len(generation); f4v8++ {
-		if generation[f4v8] > 0x7f {
-			return Intent{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if generation[f4v8] < 32 || generation[f4v8] > 126 {
+			return Intent{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return Intent{
@@ -351,8 +351,8 @@ func (v Selection) Validate() error {
 			return fmt.Errorf("length %d outside [1,96]", len(v.selected_id))
 		}
 		for f4v9 := 0; f4v9 < len(v.selected_id); f4v9++ {
-			if v.selected_id[f4v9] > 0x7f {
-				return errors.New("invalid ASCII string: non-ASCII byte")
+			if v.selected_id[f4v9] < 32 || v.selected_id[f4v9] > 126 {
+				return errors.New("invalid ASCII string: expected printable ASCII")
 			}
 		}
 		return nil
@@ -374,8 +374,8 @@ func NewSelectionSelected(id string) (Selection, error) {
 		return Selection{}, fmt.Errorf("length %d outside [1,96]", len(id))
 	}
 	for f4v10 := 0; f4v10 < len(id); f4v10++ {
-		if id[f4v10] > 0x7f {
-			return Selection{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if id[f4v10] < 32 || id[f4v10] > 126 {
+			return Selection{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	return Selection{
@@ -408,8 +408,8 @@ func NewSegment(key string, bucket Bucket, label string, selected bool, target T
 		return Segment{}, fmt.Errorf("length %d outside [1,96]", len(key))
 	}
 	for f4v11 := 0; f4v11 < len(key); f4v11++ {
-		if key[f4v11] > 0x7f {
-			return Segment{}, errors.New("invalid ASCII string: non-ASCII byte")
+		if key[f4v11] < 32 || key[f4v11] > 126 {
+			return Segment{}, errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if err := bucket.Validate(); err != nil {
@@ -439,8 +439,8 @@ func (r Segment) Validate() error {
 		return fmt.Errorf("length %d outside [1,96]", len(r.key))
 	}
 	for f4v12 := 0; f4v12 < len(r.key); f4v12++ {
-		if r.key[f4v12] > 0x7f {
-			return errors.New("invalid ASCII string: non-ASCII byte")
+		if r.key[f4v12] < 32 || r.key[f4v12] > 126 {
+			return errors.New("invalid ASCII string: expected printable ASCII")
 		}
 	}
 	if err := r.bucket.Validate(); err != nil {
@@ -1039,25 +1039,25 @@ func f4Transition(state Selection, event Intent) (Selection, error) {
 			if f4v16.Tag() == IntentTagToggleTask {
 				f4v24, _ := f4v16.ToggleTaskId()
 				_ = f4v24
-				id := f4v24
-				_ = id
-				f4v25, _ := f4v16.ToggleTaskGeneration()
+				f4v25 := f4v24
 				_ = f4v25
-				var f4v28 Selection
-				if old == id {
-					f4v26, err := NewSelectionEmpty()
+				f4v26, _ := f4v16.ToggleTaskGeneration()
+				_ = f4v26
+				var f4v29 Selection
+				if old == f4v25 {
+					f4v27, err := NewSelectionEmpty()
 					if err != nil {
 						return Selection{}, err
 					}
-					f4v28 = f4v26
+					f4v29 = f4v27
 				} else {
-					f4v27, err := NewSelectionSelected(id)
+					f4v28, err := NewSelectionSelected(f4v25)
 					if err != nil {
 						return Selection{}, err
 					}
-					f4v28 = f4v27
+					f4v29 = f4v28
 				}
-				f4v17 = f4v28
+				f4v17 = f4v29
 				f4v18 = true
 			}
 		}

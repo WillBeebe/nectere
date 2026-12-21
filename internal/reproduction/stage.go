@@ -23,14 +23,37 @@ import (
 var ErrNotReproduced = errors.New("reproduction: verification did not reproduce")
 
 type StageResult struct {
-	ReproductionSHA256 string              `json:"reproduction_sha256"`
-	Result             *specwitness.Result `json:"result,omitempty"`
+	Schema             string                   `json:"schema,omitempty"`
+	ReproductionSHA256 string                   `json:"reproduction_sha256"`
+	Method             string                   `json:"method,omitempty"`
+	MethodPolicySHA256 string                   `json:"method_policy_sha256,omitempty"`
+	CapsuleSHA256      string                   `json:"capsule_sha256,omitempty"`
+	Verdict            string                   `json:"verdict,omitempty"`
+	DistinctOperators  int                      `json:"distinct_operators,omitempty"`
+	DistinctHosts      int                      `json:"distinct_hosts,omitempty"`
+	AgreeingCount      int                      `json:"agreeing_count,omitempty"`
+	Action             string                   `json:"action,omitempty"`
+	Result             *specwitness.Result           `json:"result,omitempty"`
+	Evaluation         *CapsulePolicyEvaluation `json:"evaluation,omitempty"`
 }
 
 type receipt struct {
-	Policy   Policy             `json:"policy"`
-	Evidence Evidence           `json:"evidence"`
-	Result   specwitness.Result `json:"result"`
+	Schema               string                   `json:"schema,omitempty"`
+	Method               string                   `json:"method,omitempty"`
+	MethodPolicySHA256   string                   `json:"method_policy_sha256,omitempty"`
+	CapsuleSHA256        string                   `json:"capsule_sha256,omitempty"`
+	Verdict              string                   `json:"verdict,omitempty"`
+	DistinctOperators    int                      `json:"distinct_operators,omitempty"`
+	DistinctHosts        int                      `json:"distinct_hosts,omitempty"`
+	AgreeingCount        int                      `json:"agreeing_count,omitempty"`
+	AgreedArtifactSHA256 string                   `json:"agreed_artifact_sha256,omitempty"`
+	AgreedArtifactSize   int64                    `json:"agreed_artifact_size,omitempty"`
+	PublishedSHA256      string                   `json:"published_sha256,omitempty"`
+	PublishedSize        int64                    `json:"published_size,omitempty"`
+	Policy               Policy                   `json:"policy"`
+	Evidence             Evidence                 `json:"evidence"`
+	Result               specwitness.Result            `json:"result"`
+	Evaluation           *CapsulePolicyEvaluation `json:"evaluation,omitempty"`
 }
 
 func digestBytes(b []byte) string { sum := sha256.Sum256(b); return hex.EncodeToString(sum[:]) }
@@ -234,6 +257,18 @@ func VerifiedOutput(proof []byte) (speculum.FileDigest, error) {
 	if err := json.Unmarshal(proof, &r); err != nil {
 		return speculum.FileDigest{}, err
 	}
+	if r.Evaluation != nil {
+		sha := firstNonEmptyStr(r.PublishedSHA256, r.AgreedArtifactSHA256)
+		size := r.PublishedSize
+		if r.PublishedSHA256 == "" {
+			size = r.AgreedArtifactSize
+		}
+		if r.Verdict != VerdictReproduced || r.Evaluation.Verdict != VerdictReproduced || !r.Evaluation.Allowed ||
+			speculum.ValidateSHA256(sha) != nil || size < 0 {
+			return speculum.FileDigest{}, ErrNotReproduced
+		}
+		return speculum.FileDigest{SHA256: sha, Size: size}, nil
+	}
 	if r.Result.Verdict != "reproduced" || r.Result.OwnerSHA256 != r.Result.WitnessSHA256 ||
 		speculum.ValidateSHA256(r.Result.OwnerSHA256) != nil || r.Result.Size < 0 {
 		return speculum.FileDigest{}, ErrNotReproduced
@@ -268,6 +303,12 @@ func Proof(dir, digest string, now time.Time) (proof []byte, err error) {
 	if err != nil {
 		return nil, err
 	}
+	if p.isCapsuleOnlyPolicy() {
+		return proofCapsule(p, path, now)
+	}
+	if _, statErr := os.Stat(filepath.Join(path, capsuleEvidenceFile)); statErr == nil && p.Spec != nil {
+		return proofCapsule(p, path, now)
+	}
 	f, err := os.Open(filepath.Join(path, "evidence.json"))
 	if err != nil {
 		return nil, err
@@ -290,5 +331,17 @@ func Proof(dir, digest string, now time.Time) (proof []byte, err error) {
 	if r.Verdict != "reproduced" {
 		return nil, fmt.Errorf("%w: %s", ErrNotReproduced, r.Verdict)
 	}
-	return json.Marshal(receipt{Policy: p, Evidence: e, Result: r})
+	method := firstNonEmptyStr(p.Method, MethodByte)
+	return json.Marshal(receipt{
+		Schema:               ReproductionReceiptSchema,
+		Method:               method,
+		MethodPolicySHA256:   p.MethodPolicySHA256,
+		CapsuleSHA256:        e.CapsuleSHA256,
+		Verdict:              r.Verdict,
+		AgreedArtifactSHA256: r.OwnerSHA256,
+		AgreedArtifactSize:   r.Size,
+		Policy:               p,
+		Evidence:             e,
+		Result:               r,
+	})
 }

@@ -21,6 +21,16 @@ type RemoteWorkspaceLeaseDelta = workspace.RemoteWorkspaceLeaseDelta
 type WorkspaceArtifactRef = workspace.WorkspaceArtifactRef
 type WorkspaceEvent = workspace.WorkspaceEvent
 type WorkspaceSwarmPeer = workspace.WorkspaceSwarmPeer
+type WorkspaceSubRepo = workspace.WorkspaceSubRepo
+type BriefMemoriaSummary = workspace.BriefMemoriaSummary
+type BriefContractEntry = workspace.BriefContractEntry
+type CompletedSwarmSummary = workspace.CompletedSwarmSummary
+type BriefSwarmSummary = workspace.BriefSwarmSummary
+type BriefWaitBlocker = workspace.BriefWaitBlocker
+type BriefRepoDirty = workspace.BriefRepoDirty
+type WorkspaceBriefRequest = workspace.WorkspaceBriefRequest
+type WorkspaceBrief = workspace.WorkspaceBrief
+type PathReleaseWatcher = workspace.PathReleaseWatcher
 type WorkspaceDirtyFile = workspace.WorkspaceDirtyFile
 type WorkspaceStatusRequest = workspace.WorkspaceStatusRequest
 type WorkspaceStatusReport = workspace.WorkspaceStatusReport
@@ -44,15 +54,18 @@ const WorkspaceEventNote = workspace.WorkspaceEventNote
 
 func normalizeBusWSKeys(wsURIs []string) []string { return workspace.NormalizeBusWSKeys(wsURIs) }
 func (m *Manager) registerSwarmWorkspace(swarmID, title, goal string, wsURIs []string) {
+	m.pinSwarmMemrouting(swarmID, swarmID, title, goal)
 	m.workspaceCoordinator().RegisterSwarmWorkspace(swarmID, title, goal, wsURIs)
 }
 func (m *Manager) registerSwarmWorkspaceWithRoot(swarmID, rootSwarmID, title, goal string, wsURIs []string) {
+	m.pinSwarmMemrouting(swarmID, cmp.Or(strings.TrimSpace(rootSwarmID), swarmID), title, goal)
 	m.workspaceCoordinator().RegisterSwarmWorkspaceWithRoot(swarmID, rootSwarmID, title, goal, wsURIs)
 }
 func (m *Manager) registerWorktreeWorkspace(swarmID string, wt *worktree.Info) {
 	m.workspaceCoordinator().RegisterWorktreeWorkspace(swarmID, wt)
 }
 func (m *Manager) unregisterSwarmWorkspace(swarmID string) {
+	m.finalizeSwarmMemrouting(swarmID)
 	m.workspaceCoordinator().UnregisterSwarmWorkspace(swarmID)
 }
 func latestEffectiveWorkspaceNotes(events []WorkspaceEvent) ([]WorkspaceEvent, map[string]bool) {
@@ -167,6 +180,78 @@ func (m *Manager) WorkspaceRead(req WorkspaceReadRequest) (*WorkspaceReadResult,
 }
 func (m *Manager) WorkspaceStatus(ctx context.Context, req WorkspaceStatusRequest) (*WorkspaceStatusReport, error) {
 	return m.workspaceCoordinator().WorkspaceStatus(ctx, req)
+}
+func (m *Manager) WorkspaceBrief(ctx context.Context, req WorkspaceBriefRequest) (*WorkspaceBrief, error) {
+	m.ensureMemroutingStore()
+	return m.workspaceCoordinator().WorkspaceBrief(ctx, req)
+}
+func (m *Manager) recentCompletedBlackboard(swarmID string, wsURIs []string) []BlackboardEntry {
+	return m.workspaceCoordinator().RecentCompletedBlackboard(swarmID, wsURIs)
+}
+func (m *Manager) registerCrossSwarmPathWatcherLocked(ls *liveSwarm, taskName string, wantWrite bool, conflict *pathConflict) {
+	if m == nil || m.pathIndex == nil || ls == nil || conflict == nil || conflict.SwarmID == "" || !ls.aggregate.Hydrated() {
+		return
+	}
+	if conflict.SwarmID == ls.aggregate.SwarmID() {
+		return
+	}
+	m.pathIndex.RegisterCrossSwarmWatcher(ls.aggregate.WorkspaceURIs(), PathReleaseWatcher{
+		WatcherSwarmID: ls.aggregate.SwarmID(),
+		WatcherConvID:  ls.aggregate.CoordinatorConvID(),
+		TaskName:       taskName,
+		HolderSwarmID:  conflict.SwarmID,
+		Path:           conflict.Path,
+		WantWrite:      wantWrite,
+	})
+}
+func (m *Manager) drainReadyPathWatchersLocked(ls *liveSwarm) ([]wakeRequest, bool) {
+	if m == nil || m.pathIndex == nil || ls == nil || !ls.aggregate.Hydrated() {
+		return nil, false
+	}
+	readyWatchers := m.pathIndex.DrainReadyWatchers(ls.swarmID)
+	if len(readyWatchers) == 0 {
+		return nil, false
+	}
+	coord := ls.aggregate.Member(RoleCoordinator)
+	seenTasks := make(map[string]struct{}, len(readyWatchers))
+	var wakes []wakeRequest
+	changed := false
+	for _, rw := range readyWatchers {
+		if _, dup := seenTasks[rw.TaskName]; dup {
+			continue
+		}
+		t := ls.aggregate.Task(rw.TaskName)
+		if t == nil || (t.Status != TaskStatusUnclaimed && t.Status != TaskStatusWaitingPaths && t.Status != TaskStatusWaitingDeps && t.Status != TaskStatusWaitingGate) {
+			continue
+		}
+		seenTasks[rw.TaskName] = struct{}{}
+		entry, _ := m.appendBoardLocked(ls, BoardEntry{
+			Kind:     BoardKindSystem,
+			Action:   "workspace_lease_released",
+			Author:   "system",
+			Mentions: []string{RoleCoordinator},
+			Text: fmt.Sprintf("[lease-released] Cross-swarm path %q (previously held by %s) is now clear for task %q (%s); claim or dispatch now.",
+				rw.Path, cmp.Or(rw.HolderSwarmID, "peer"), rw.TaskName, t.Status),
+		})
+		changed = true
+		if coord != nil && coord.ConversationID != "" {
+			wakes = append(wakes, wakeRequest{
+				swarmID:    ls.swarmID,
+				memberName: RoleCoordinator,
+				convID:     coord.ConversationID,
+				modelEnum:  coord.ModelEnum,
+				seq:        entry.Seq,
+				reason:     "cross-swarm path lease released",
+				urgentPeer: true,
+				actionPrompt: fmt.Sprintf("- [lease-released] Blocking cross-swarm path %q (was held by %s) has been released; task %q (%s) can now be claimed/dispatched.",
+					rw.Path, cmp.Or(rw.HolderSwarmID, "peer"), rw.TaskName, t.Status),
+			})
+		}
+	}
+	if changed {
+		_ = ls.flushDirtyLocked()
+	}
+	return wakes, changed
 }
 func (m *Manager) ListActiveWorkspaces(ctx context.Context) ([]*WorkspaceStatusReport, error) {
 	return m.workspaceCoordinator().ListActiveWorkspaces(ctx)

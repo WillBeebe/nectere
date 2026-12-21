@@ -64,9 +64,9 @@ decision spawn_spillover
     input automatic false
     input lite_cascade false
     input verifier_reserve false
-    input anthropic false
+    input three_p false
     input flash_trust false
-    input anthropic_exhausted false
+    input three_p_exhausted false
     input strict_cross_family false
     input codex_catalog false
 
@@ -75,19 +75,19 @@ decision spawn_spillover
         false | _    | true -> true
         _     | _    | _    -> false
     end
-    reserve_cascade = match verifier_reserve | explicit_pin | anthropic
-        true | false | _    -> true
-        true | _     | true -> true
-        _    | _     | _    -> false
+    reserve_cascade = match verifier_reserve | explicit_pin | three_p | codex_catalog
+        true | false | _    | _     -> true
+        true | _     | true | false -> true
+        _    | _     | _    | _     -> false
     end
     worker_cascade = match flash_trust | soft_worker_pin | codex_catalog
         true | _    | _     -> true
         _    | true | false -> true
         _    | _    | _     -> false
     end
-    family_cascade = match requested_pin | anthropic | anthropic_exhausted | strict_cross_family
-        false | true | true | false -> true
-        _     | _    | _    | _     -> false
+    family_cascade = match requested_pin | three_p | three_p_exhausted | strict_cross_family | codex_catalog
+        false | true | true | false | false -> true
+        _     | _    | _    | _     | _     -> false
     end
     if force_strict == true
         grant false because "A hard pin takes priority over all fallback rules."

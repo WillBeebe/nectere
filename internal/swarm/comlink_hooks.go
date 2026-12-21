@@ -639,10 +639,10 @@ func (m *Manager) selectHostForTaskProfile(req RemoteHostProfileRequest) (Remote
 	}
 
 	if sel, ok := disp.(RemoteHostProfileSelector); ok {
-		return finishSelector(sel.SelectHostForProfile(req))
+		return finishSelector(m.applyMemroutingHostPartnerSelection(req, sel.SelectHostForProfile(req)))
 	}
 	if sel, ok := disp.(RemoteHostTaskProfileSelector); ok {
-		return finishSelector(sel.SelectHostForTaskProfile(req))
+		return finishSelector(m.applyMemroutingHostPartnerSelection(req, sel.SelectHostForTaskProfile(req)))
 	}
 
 	// Legacy fallbacks apply only when the dispatcher implements neither profile selector.

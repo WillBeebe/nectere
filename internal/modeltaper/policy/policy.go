@@ -8,11 +8,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math/bits"
 	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 const Schema = "fari/model-tapers/v1"
@@ -80,6 +82,13 @@ var ParamKeys = []string{
 	"quota_critical_pct",
 }
 
+// OptionalParamKeys lists optional `decision param` keys that a taper `.fari`
+// file may grant (returning deny or empty when omitted) for backwards-compatible
+// policy extensions such as equivalent 3P checkpoint replacements.
+var OptionalParamKeys = []string{
+	"replacement",
+}
+
 // Params holds bounded, integer/boolean/mode scalar taper and cost-control
 // defaults encoded inside a Fari 2 taper file (`decision param`). Percentages
 // use integer points (e.g. 68 means 0.68; 110 means 1.10x).
@@ -89,6 +98,7 @@ type Params struct {
 	CostModelMode     ModelMode `json:"cost_model_mode"`
 	StartModelMode    ModelMode `json:"start_model_mode"`
 	ArbiterMode       ModelMode `json:"arbiter_mode"`
+	Replacement       string    `json:"replacement,omitempty"`
 	MinConfThinking   int       `json:"min_conf_thinking"`
 	MinConfModel      int       `json:"min_conf_model"`
 	MinConfEscalate   int       `json:"min_conf_escalate"`
@@ -218,6 +228,9 @@ func (p Params) Validate() error {
 	if p.QuotaCriticalPct < 1 || p.QuotaCriticalPct > 50 || p.QuotaCriticalPct >= p.QuotaTightPct {
 		return fmt.Errorf("quota_critical_pct %d out of [1,min(50,quota_tight_pct-1)]", p.QuotaCriticalPct)
 	}
+	if p.Replacement != "" && !ValidID(p.Replacement) {
+		return fmt.Errorf("invalid replacement %q", p.Replacement)
+	}
 	return nil
 }
 
@@ -266,6 +279,11 @@ func (p Params) Get(key string) (string, bool) {
 		return strconv.Itoa(p.QuotaTightPct), true
 	case "quota_critical_pct":
 		return strconv.Itoa(p.QuotaCriticalPct), true
+	case "replacement":
+		if p.Replacement == "" {
+			return "", false
+		}
+		return p.Replacement, true
 	default:
 		return "", false
 	}
@@ -348,6 +366,17 @@ func (p *Params) Set(key, raw string) error {
 		case "arbiter_mode":
 			p.ArbiterMode = m
 		}
+		return nil
+	case "replacement":
+		norm := Normalize(raw)
+		if norm == "" || norm == "none" {
+			p.Replacement = ""
+			return nil
+		}
+		if !ValidID(norm) {
+			return fmt.Errorf("param replacement=%q: invalid model identifier", raw)
+		}
+		p.Replacement = norm
 		return nil
 	default:
 		return fmt.Errorf("unknown param %q", key)
@@ -539,32 +568,67 @@ func stripWrapper(raw string) string {
 	return strings.TrimPrefix(s, "model-")
 }
 
-// lookupOrder returns wildcard keys from most specific to least specific for s.
-func lookupOrder(s State) []string {
-	return []string{
-		s.Key(),
-		s.Direction + "/" + s.Category + "/" + s.ContextBin + "/" + s.CacheState + "/*",
-		s.Direction + "/" + s.Category + "/*/" + s.CacheState + "/" + s.RemainingBin,
-		s.Direction + "/" + s.Category + "/*/" + s.CacheState + "/*",
-		s.Direction + "/" + s.Category + "/*/*/*",
-		s.Direction + "/*/*/*/*",
-	}
+// wildcardMasks lists all 2^4 = 16 wildcard bitmasks over the four dimensions
+// (Category=bit3, ContextBin=bit2, CacheState=bit1, RemainingBin=bit0) while
+// keeping Direction concrete so upward escalation rules stay strictly isolated.
+// Masks are ordered by increasing wildcard count (most specific first) and then
+// descending mask value, which matches lexicographical key order ('*' < 'a'..'z')
+// and RenderFari's match-arm emission order identically.
+var wildcardMasks = [16]uint8{
+	0b0000,
+	0b1000, 0b0100, 0b0010, 0b0001,
+	0b1100, 0b1010, 0b1001, 0b0110, 0b0101, 0b0011,
+	0b1110, 0b1101, 0b1011, 0b0111,
+	0b1111,
 }
 
-// allowedRuleKeys precomputes every valid exact or wildcard rule key.
-func allowedRuleKeys() map[string]bool {
-	m := make(map[string]bool, 160)
-	for _, s := range Cases() {
-		for _, k := range lookupOrder(s) {
-			m[k] = true
+func formatRuleKey(dir, cat, ctx, cache, rem string, mask uint8) string {
+	if mask&0b1000 != 0 {
+		cat = "*"
+	}
+	if mask&0b0100 != 0 {
+		ctx = "*"
+	}
+	if mask&0b0010 != 0 {
+		cache = "*"
+	}
+	if mask&0b0001 != 0 {
+		rem = "*"
+	}
+	return dir + "/" + cat + "/" + ctx + "/" + cache + "/" + rem
+}
+
+// lookupOrder returns all 16 wildcard keys in the 2^4 lattice from most
+// specific to least specific for s, matching RenderFari's arm precedence.
+func lookupOrder(s State) []string {
+	out := make([]string, len(wildcardMasks))
+	for i, mask := range wildcardMasks {
+		out[i] = formatRuleKey(s.Direction, s.Category, s.ContextBin, s.CacheState, s.RemainingBin, mask)
+	}
+	return out
+}
+
+var cachedAllowedRuleKeys = sync.OnceValue(func() map[string]bool {
+	lat := getCubeLattice()
+	m := make(map[string]bool, len(Directions)*len(lat.cubes))
+	for _, dir := range Directions {
+		for _, c := range lat.cubes {
+			m[dir+"/"+c.suffix] = true
 		}
 	}
 	return m
+})
+
+// allowedRuleKeys returns the complete set of valid exact and wildcard rule
+// keys across the 2^4 lattice (360 keys total across both directions).
+func allowedRuleKeys() map[string]bool {
+	return cachedAllowedRuleKeys()
 }
 
 // Rule resolves the most specific compiled ruling matching s.
 func (t Taper) Rule(s State) Rule {
-	for _, k := range lookupOrder(s) {
+	for _, mask := range wildcardMasks {
+		k := formatRuleKey(s.Direction, s.Category, s.ContextBin, s.CacheState, s.RemainingBin, mask)
 		if r, ok := t.Rules[k]; ok {
 			return r
 		}
@@ -572,84 +636,479 @@ func (t Taper) Rule(s State) Rule {
 	return Rule{}
 }
 
-// CompactRules compresses a complete 96-entry exact rule map into canonical
-// wildcard keys while preserving identical outputs for every State in Cases().
+type ruleCube struct {
+	suffix    string
+	cover     uint64
+	parents   [4]int16
+	wildcards uint8
+	wmask     uint8
+}
+
+type cubeLattice struct {
+	stateSuffix [48]string
+	cubes       [180]ruleCube
+}
+
+var getCubeLattice = sync.OnceValue(func() *cubeLattice {
+	lat := &cubeLattice{}
+	// Index all 48 states within a single direction:
+	// idx = ((ci*4 + xi)*2 + ki)*3 + ri.
+	idx := 0
+	for _, cat := range Categories {
+		for _, ctx := range ContextBins {
+			for _, cache := range CacheStates {
+				for _, rem := range RemainingBins {
+					lat.stateSuffix[idx] = cat + "/" + ctx + "/" + cache + "/" + rem
+					idx++
+				}
+			}
+		}
+	}
+
+	// Build all (2+1)*(4+1)*(2+1)*(3+1) = 180 cubes across the full 2^4 lattice.
+	// Dimension coordinate -1 represents wildcard "*".
+	nCat, nCtx, nCache, nRem := len(Categories), len(ContextBins), len(CacheStates), len(RemainingBins)
+	cCtx, cCache, cRem := nCtx+1, nCache+1, nRem+1
+	cubeIdx := func(ci, xi, ki, ri int) int16 {
+		return int16((((ci+1)*cCtx+(xi+1))*cCache+(ki+1))*cRem + (ri + 1))
+	}
+	dimVal := func(vals []string, i int) string {
+		if i < 0 {
+			return "*"
+		}
+		return vals[i]
+	}
+
+	for ci := -1; ci < nCat; ci++ {
+		for xi := -1; xi < nCtx; xi++ {
+			for ki := -1; ki < nCache; ki++ {
+				for ri := -1; ri < nRem; ri++ {
+					id := cubeIdx(ci, xi, ki, ri)
+					var wmask uint8
+					var wc uint8
+					parents := [4]int16{-1, -1, -1, -1}
+					if ci < 0 {
+						wmask |= 0b1000
+						wc++
+					} else {
+						parents[0] = cubeIdx(-1, xi, ki, ri)
+					}
+					if xi < 0 {
+						wmask |= 0b0100
+						wc++
+					} else {
+						parents[1] = cubeIdx(ci, -1, ki, ri)
+					}
+					if ki < 0 {
+						wmask |= 0b0010
+						wc++
+					} else {
+						parents[2] = cubeIdx(ci, xi, -1, ri)
+					}
+					if ri < 0 {
+						wmask |= 0b0001
+						wc++
+					} else {
+						parents[3] = cubeIdx(ci, xi, ki, -1)
+					}
+
+					var cover uint64
+					cLo, cHi := ci, ci
+					if ci < 0 {
+						cLo, cHi = 0, nCat-1
+					}
+					xLo, xHi := xi, xi
+					if xi < 0 {
+						xLo, xHi = 0, nCtx-1
+					}
+					kLo, kHi := ki, ki
+					if ki < 0 {
+						kLo, kHi = 0, nCache-1
+					}
+					rLo, rHi := ri, ri
+					if ri < 0 {
+						rLo, rHi = 0, nRem-1
+					}
+					for c := cLo; c <= cHi; c++ {
+						for x := xLo; x <= xHi; x++ {
+							for k := kLo; k <= kHi; k++ {
+								for r := rLo; r <= rHi; r++ {
+									sIdx := ((c*nCtx+x)*nCache+k)*nRem + r
+									cover |= uint64(1) << sIdx
+								}
+							}
+						}
+					}
+
+					lat.cubes[id] = ruleCube{
+						suffix: dimVal(Categories, ci) + "/" + dimVal(ContextBins, xi) + "/" +
+							dimVal(CacheStates, ki) + "/" + dimVal(RemainingBins, ri),
+						cover:     cover,
+						parents:   parents,
+						wildcards: wc,
+						wmask:     wmask,
+					}
+				}
+			}
+		}
+	}
+	return lat
+})
+
+// CompactRules compresses a complete (or partial) 96-entry exact rule map into
+// minimal canonical wildcard keys over the full 2^4 = 16 lattice using
+// single-pass Quine-McCluskey prime-implicant minimization plus strict
+// specificity-layered fallback folding, preserving identical outputs for every
+// State in Cases().
 func CompactRules(exact map[string]Rule) map[string]Rule {
+	lat := getCubeLattice()
 	out := make(map[string]Rule, len(exact))
 	for _, dir := range Directions {
-		if r, same := allSame(exact, func(s State) bool { return s.Direction == dir }); same {
-			out[dir+"/*/*/*/*"] = r
-			continue
-		}
-		for _, cat := range Categories {
-			if r, same := allSame(exact, func(s State) bool { return s.Direction == dir && s.Category == cat }); same {
-				out[dir+"/"+cat+"/*/*/*"] = r
-				continue
-			}
-			for _, cache := range CacheStates {
-				if r, same := allSame(exact, func(s State) bool {
-					return s.Direction == dir && s.Category == cat && s.CacheState == cache
-				}); same {
-					out[dir+"/"+cat+"/*/"+cache+"/*"] = r
-					continue
-				}
-				remSame := true
-				for _, rem := range RemainingBins {
-					if _, same := allSame(exact, func(s State) bool {
-						return s.Direction == dir && s.Category == cat && s.CacheState == cache && s.RemainingBin == rem
-					}); !same {
-						remSame = false
-						break
-					}
-				}
-				if remSame {
-					for _, rem := range RemainingBins {
-						r, _ := allSame(exact, func(s State) bool {
-							return s.Direction == dir && s.Category == cat && s.CacheState == cache && s.RemainingBin == rem
-						})
-						out[dir+"/"+cat+"/*/"+cache+"/"+rem] = r
-					}
-					continue
-				}
-				for _, ctx := range ContextBins {
-					if r, same := allSame(exact, func(s State) bool {
-						return s.Direction == dir && s.Category == cat && s.ContextBin == ctx && s.CacheState == cache
-					}); same {
-						out[dir+"/"+cat+"/"+ctx+"/"+cache+"/*"] = r
-						continue
-					}
-					for _, rem := range RemainingBins {
-						s := State{dir, cat, ctx, cache, rem}
-						out[s.Key()] = exact[s.Key()]
-					}
-				}
-			}
-		}
+		compactDirection(lat, dir, exact, out)
 	}
 	return out
 }
 
-func allSame(exact map[string]Rule, pred func(State) bool) (Rule, bool) {
-	var first Rule
-	seen := false
-	for _, s := range Cases() {
-		if !pred(s) {
-			continue
-		}
-		r, ok := exact[s.Key()]
+func compactDirection(lat *cubeLattice, dir string, exact, out map[string]Rule) {
+	// Single pass over the 48 finite states in dir.
+	var presentMask uint64
+	var rules []Rule
+	var ruleMasks []uint64
+	ruleIndex := make(map[Rule]int, 8)
+	for sIdx := range len(lat.stateSuffix) {
+		r, ok := exact[dir+"/"+lat.stateSuffix[sIdx]]
 		if !ok {
-			return Rule{}, false
-		}
-		if !seen {
-			first = r
-			seen = true
 			continue
 		}
-		if r != first {
-			return Rule{}, false
+		bit := uint64(1) << sIdx
+		presentMask |= bit
+		rid, exists := ruleIndex[r]
+		if !exists {
+			rid = len(rules)
+			ruleIndex[r] = rid
+			rules = append(rules, r)
+			ruleMasks = append(ruleMasks, 0)
+		}
+		ruleMasks[rid] |= bit
+	}
+	if presentMask == 0 {
+		return
+	}
+
+	// Phase 1: Pure Quine-McCluskey minimum prime-implicant cover per distinct Rule.
+	covers := make([][]int16, len(rules))
+	var zeroExc [5]uint64
+	var noPins [48]uint8
+	for i := range noPins {
+		noPins[i] = 4
+	}
+	for rid := range rules {
+		covers[rid] = qmcMinCover(lat, ruleMasks[rid], zeroExc, noPins)
+	}
+
+	// Phase 2: Strict specificity-layered override folding.
+	// A coarser rule at wildcard count w may treat states covered by another
+	// rule at strictly smaller wildcard count (< w) as don't-cares, pinning
+	// those exception states to remain covered at <= w-1. Because both
+	// Taper.Rule and RenderFari evaluate strictly by ascending wildcard count,
+	// exact 96-state table equivalence is preserved unconditionally.
+	if len(rules) > 1 {
+		order := make([]int, len(rules))
+		for i := range order {
+			order[i] = i
+		}
+		sort.Slice(order, func(i, j int) bool {
+			ai, aj := order[i], order[j]
+			if len(covers[ai]) != len(covers[aj]) {
+				return len(covers[ai]) > len(covers[aj])
+			}
+			pi, pj := bits.OnesCount64(ruleMasks[ai]), bits.OnesCount64(ruleMasks[aj])
+			if pi != pj {
+				return pi > pj
+			}
+			return ai < aj
+		})
+
+		pinMaxW := noPins
+		for _, rid := range order {
+			if len(covers[rid]) <= 1 {
+				continue
+			}
+			// For each wildcard level w in 1..4, collect states of OTHER rules
+			// currently covered at wildcard level < w.
+			var otherBelow [5]uint64
+			for other := range rules {
+				if other == rid {
+					continue
+				}
+				for _, cid := range covers[other] {
+					cw := lat.cubes[cid].wildcards
+					for w := cw + 1; w <= 4; w++ {
+						otherBelow[w] |= lat.cubes[cid].cover & ruleMasks[other]
+					}
+				}
+			}
+			cand := qmcMinCover(lat, ruleMasks[rid], otherBelow, pinMaxW)
+			if len(cand) > 0 && len(cand) < len(covers[rid]) {
+				covers[rid] = cand
+				for _, cid := range cand {
+					c := lat.cubes[cid]
+					exc := c.cover &^ ruleMasks[rid]
+					for exc != 0 {
+						b := bits.TrailingZeros64(exc)
+						exc &= exc - 1
+						if c.wildcards-1 < pinMaxW[b] {
+							pinMaxW[b] = c.wildcards - 1
+						}
+					}
+				}
+			}
 		}
 	}
-	return first, seen
+
+	for rid, cids := range covers {
+		r := rules[rid]
+		for _, cid := range cids {
+			out[dir+"/"+lat.cubes[cid].suffix] = r
+		}
+	}
+}
+
+// qmcMinCover finds a provably minimum cover of targetMask over the full
+// 180-cube 2^4 lattice using Quine-McCluskey prime implicants, essential PI
+// selection, dominance reduction, and exact branch-and-bound on any cyclic core.
+func qmcMinCover(lat *cubeLattice, targetMask uint64, dontCareByW [5]uint64, pinMaxW [48]uint8) []int16 {
+	if targetMask == 0 {
+		return nil
+	}
+	var isImplicant [180]bool
+	for i := range lat.cubes {
+		c := &lat.cubes[i]
+		if c.cover&targetMask == 0 {
+			continue
+		}
+		allowed := targetMask | dontCareByW[c.wildcards]
+		if c.cover&^allowed != 0 {
+			continue
+		}
+		// Ensure this cube respects every pinned max-wildcard bound on target bits.
+		okPin := true
+		tm := c.cover & targetMask
+		for tm != 0 {
+			b := bits.TrailingZeros64(tm)
+			tm &= tm - 1
+			if c.wildcards > pinMaxW[b] {
+				okPin = false
+				break
+			}
+		}
+		if okPin {
+			isImplicant[i] = true
+		}
+	}
+
+	// Prime implicants: valid implicants with no valid immediate parent cube.
+	var pis []int16
+	for i := range lat.cubes {
+		if !isImplicant[i] {
+			continue
+		}
+		prime := true
+		for _, pid := range lat.cubes[i].parents {
+			if pid >= 0 && isImplicant[pid] {
+				prime = false
+				break
+			}
+		}
+		if prime {
+			pis = append(pis, int16(i))
+		}
+	}
+
+	// Deterministic canonical ranking: larger target coverage, more wildcards,
+	// then lexicographically smaller key suffix.
+	sort.Slice(pis, func(i, j int) bool {
+		ci, cj := &lat.cubes[pis[i]], &lat.cubes[pis[j]]
+		ki, kj := bits.OnesCount64(ci.cover&targetMask), bits.OnesCount64(cj.cover&targetMask)
+		if ki != kj {
+			return ki > kj
+		}
+		if ci.wildcards != cj.wildcards {
+			return ci.wildcards > cj.wildcards
+		}
+		return ci.suffix < cj.suffix
+	})
+
+	return solveMinSetCover(lat, targetMask, pis)
+}
+
+func solveMinSetCover(lat *cubeLattice, rem uint64, pis []int16) []int16 {
+	var chosen []int16
+	active := slices.Clone(pis)
+
+	// Iteratively peel essential prime implicants and prune dominated rows.
+	for rem != 0 {
+		progressed := false
+
+		// Drop cubes that cover nothing remaining.
+		n := 0
+		for _, cid := range active {
+			if lat.cubes[cid].cover&rem != 0 {
+				active[n] = cid
+				n++
+			}
+		}
+		active = active[:n]
+
+		// Essential prime implicants: any remaining state covered by exactly 1 PI.
+		var essentialMask uint64
+		scan := rem
+		for scan != 0 {
+			b := bits.TrailingZeros64(scan)
+			bit := uint64(1) << b
+			scan &= scan - 1
+			count := 0
+			var sole int16 = -1
+			for _, cid := range active {
+				if lat.cubes[cid].cover&bit != 0 {
+					count++
+					sole = cid
+					if count > 1 {
+						break
+					}
+				}
+			}
+			if count == 1 && essentialMask&bit == 0 {
+				chosen = append(chosen, sole)
+				rem &^= lat.cubes[sole].cover
+				essentialMask |= lat.cubes[sole].cover
+				progressed = true
+			}
+		}
+		if rem == 0 {
+			return chosen
+		}
+
+		// Row dominance pruning: if active[i] covers a subset of active[j] on rem,
+		// drop active[i] (preferring the earlier-ranked PI on ties).
+		n = 0
+		for i, ci := range active {
+			mi := lat.cubes[ci].cover & rem
+			if mi == 0 {
+				continue
+			}
+			dominated := false
+			for j, cj := range active {
+				if i == j {
+					continue
+				}
+				mj := lat.cubes[cj].cover & rem
+				if mi&^mj == 0 && (mi != mj || j < i) {
+					dominated = true
+					break
+				}
+			}
+			if !dominated {
+				active[n] = ci
+				n++
+			} else {
+				progressed = true
+			}
+		}
+		active = active[:n]
+
+		if !progressed {
+			break
+		}
+	}
+
+	if rem == 0 {
+		return chosen
+	}
+
+	// Exact branch-and-bound on the cyclic core, seeded with a greedy upper bound.
+	best := greedySetCover(lat, rem, active)
+	cur := make([]int16, 0, len(best))
+
+	var search func(rem uint64)
+	search = func(rem uint64) {
+		if rem == 0 {
+			best = slices.Clone(cur)
+			return
+		}
+		if len(cur)+1 >= len(best) {
+			return
+		}
+		// Compute admissible lower bound and pick the uncovered bit with minimum branching.
+		maxCov := 0
+		for _, cid := range active {
+			if c := bits.OnesCount64(lat.cubes[cid].cover & rem); c > maxCov {
+				maxCov = c
+			}
+		}
+		if maxCov == 0 {
+			return
+		}
+		remBits := bits.OnesCount64(rem)
+		lb := (remBits + maxCov - 1) / maxCov
+		if len(cur)+lb >= len(best) {
+			return
+		}
+
+		bestBit := uint64(0)
+		bestDeg := len(active) + 1
+		scan := rem
+		for scan != 0 {
+			b := bits.TrailingZeros64(scan)
+			bit := uint64(1) << b
+			scan &= scan - 1
+			deg := 0
+			for _, cid := range active {
+				if lat.cubes[cid].cover&bit != 0 {
+					deg++
+					if deg >= bestDeg {
+						break
+					}
+				}
+			}
+			if deg < bestDeg {
+				bestDeg = deg
+				bestBit = bit
+				if deg <= 2 {
+					break
+				}
+			}
+		}
+
+		for _, cid := range active {
+			if lat.cubes[cid].cover&bestBit == 0 {
+				continue
+			}
+			cur = append(cur, cid)
+			search(rem &^ lat.cubes[cid].cover)
+			cur = cur[:len(cur)-1]
+		}
+	}
+
+	search(rem)
+	return append(chosen, best...)
+}
+
+func greedySetCover(lat *cubeLattice, rem uint64, active []int16) []int16 {
+	var out []int16
+	for rem != 0 {
+		bestID := active[0]
+		bestCov := -1
+		for _, cid := range active {
+			if cov := bits.OnesCount64(lat.cubes[cid].cover & rem); cov > bestCov {
+				bestCov = cov
+				bestID = cid
+			}
+		}
+		out = append(out, bestID)
+		rem &^= lat.cubes[bestID].cover
+	}
+	return out
 }
 
 // ExpandRules materializes all 96 exact state keys from t.Rules.
@@ -858,6 +1317,12 @@ func RenderFari(headerComment string, params Params, rules map[string]Rule, pair
 		fmt.Fprintf(&sb, "        %-22s -> grant %s because %s\n",
 			strconv.Quote(k), strconv.Quote(v), strconv.Quote(paramDescription(k)))
 	}
+	for _, k := range OptionalParamKeys {
+		if v, ok := params.Get(k); ok && v != "" {
+			fmt.Fprintf(&sb, "        %-22s -> grant %s because %s\n",
+				strconv.Quote(k), strconv.Quote(v), strconv.Quote(paramDescription(k)))
+		}
+	}
 	sb.WriteString("        _                      -> deny because \"unknown taper parameter\"\n")
 	sb.WriteString("    end\n")
 	sb.WriteString("end\n\n")
@@ -929,6 +1394,8 @@ func paramDescription(k string) string {
 		return "remaining bucket quota percent below which quota conservation tightens"
 	case "quota_critical_pct":
 		return "remaining bucket quota percent below which critical quota conservation activates"
+	case "replacement":
+		return "equivalent substitute checkpoint identifier when this checkpoint is unavailable or substituted"
 	default:
 		return "taper parameter"
 	}

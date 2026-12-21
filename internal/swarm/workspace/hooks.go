@@ -486,11 +486,15 @@ func (m *Coordinator) buildHookSummaryLines(wk string, snap roomPeersSnapshot, c
 
 	leasesByRoot := make(map[string][]ActivePathLease)
 	for _, l := range m.pathIndex.Snapshot(append([]string{wk}, snap.siblingWSKeys...)) {
-		rootID := cmp.Or(l.RootSwarmID, cmp.Or(snap.swarmRoots[l.SwarmID], l.SwarmID))
-		if isSameTree(l.SwarmID, rootID) {
+		tl, ok := translateSiblingLease(l, snap.sibMaps, wk)
+		if !ok {
 			continue
 		}
-		leasesByRoot[rootID] = append(leasesByRoot[rootID], l)
+		rootID := cmp.Or(tl.RootSwarmID, cmp.Or(snap.swarmRoots[tl.SwarmID], tl.SwarmID))
+		if isSameTree(tl.SwarmID, rootID) {
+			continue
+		}
+		leasesByRoot[rootID] = append(leasesByRoot[rootID], tl)
 	}
 
 	rootChildCounts, seenRoot := make(map[string]int), make(map[string]bool)
@@ -597,20 +601,29 @@ func (m *Coordinator) collectRelevantPeerLeaseMap(wk string, snap roomPeersSnaps
 	}
 
 	for _, l := range m.pathIndex.Snapshot(append([]string{wk}, snap.siblingWSKeys...)) {
-		rootID := cmp.Or(l.RootSwarmID, cmp.Or(snap.swarmRoots[l.SwarmID], l.SwarmID))
-		if isSameTree(l.SwarmID, rootID) {
+		tl, ok := translateSiblingLease(l, snap.sibMaps, wk)
+		if !ok {
 			continue
 		}
-		if !matchesCaller(l.Path) {
+		rootID := cmp.Or(tl.RootSwarmID, cmp.Or(snap.swarmRoots[tl.SwarmID], tl.SwarmID))
+		if isSameTree(tl.SwarmID, rootID) {
+			continue
+		}
+		if !matchesCaller(tl.Path) {
 			continue
 		}
 		scopeTag := ""
-		if l.WorkspaceKey != wk {
+		if tl.WorkspaceKey != wk {
 			scopeTag = " [isolated_worktree]"
+			if mp := snap.sibMaps[tl.WorkspaceKey]; mp.addPrefix != "" {
+				scopeTag = " [sub-repo]"
+			} else if mp.filterPrefix != "" {
+				scopeTag = " [parent-ws]"
+			}
 		}
-		key := "hard|" + l.SwarmID + "|" + l.TaskName + "|" + l.Path
-		sig := string(l.Mode) + "|" + l.Assignee + "|" + scopeTag + "|" + strconv.FormatBool(l.ReviewPin)
-		line := fmt.Sprintf("- [lease:%s]%s %s task=%s @%s -> %s", l.Mode, scopeTag, l.SwarmID, l.TaskName, l.Assignee, l.Path)
+		key := "hard|" + tl.SwarmID + "|" + tl.TaskName + "|" + tl.Path
+		sig := string(tl.Mode) + "|" + tl.Assignee + "|" + scopeTag + "|" + strconv.FormatBool(tl.ReviewPin)
+		line := fmt.Sprintf("- [lease:%s]%s %s task=%s @%s -> %s", tl.Mode, scopeTag, tl.SwarmID, tl.TaskName, tl.Assignee, tl.Path)
 		cur[key] = hookLeaseEntry{sig: sig, line: line}
 	}
 	for _, s := range snap.solos {
@@ -799,7 +812,17 @@ func (m *Coordinator) BuildWorkspaceContextForHook(convID, rootConvID string, ws
 			}
 			_, sibClosed := LatestEffectiveWorkspaceNotes(sr.events)
 			if sibEvs := filterHookEventsForAudience(sibSlice, sibPrevSeq, !isSessionStart, &prof, sibClosed); len(sibEvs) > 0 {
-				filteredEvents = append(filteredEvents, sibEvs...)
+				mp := m.wsBus.roomPathMappingLocked(r, sr)
+				for _, sev := range sibEvs {
+					if len(sev.Paths) > 0 && (mp.addPrefix != "" || mp.filterPrefix != "") {
+						mapped := translateRoomPaths(sev.Paths, mp.addPrefix, mp.filterPrefix)
+						if len(mapped) == 0 {
+							continue
+						}
+						sev.Paths = mapped
+					}
+					filteredEvents = append(filteredEvents, sev)
+				}
 			}
 		}
 		if len(sibKeys) > 0 && len(filteredEvents) > 1 {
@@ -809,6 +832,7 @@ func (m *Coordinator) BuildWorkspaceContextForHook(convID, rootConvID string, ws
 		}
 
 		if isSessionStart {
+			recentCompleted := m.wsBus.liveCompletedForRoomLocked(r, now, nil)
 			busEpoch, hookCallerKey := m.wsBus.stateEpoch.Load(), callerSigParts
 			if m.wsBus.countActiveSolosLocked(r, now) > 0 {
 				hookCallerKey = convID + "|" + rootConvID + "|" + callerSigParts
@@ -817,6 +841,7 @@ func (m *Coordinator) BuildWorkspaceContextForHook(convID, rootConvID string, ws
 			if cached, ok := m.wsBus.lookupHookSummaryLocked(summaryKey, busEpoch, curTrieEpoch, nowNano); ok {
 				snap := m.wsBus.snapshotRoomPeersLocked(r, wk, now, false)
 				m.wsBus.mu.Unlock()
+				m.syncRoomRepoMounts(wk)
 				relMap, _ := m.collectRelevantPeerLeaseMap(wk, snap, convID, rootConvID, &prof, isSameTree, now)
 				if !synthetic {
 					m.wsBus.storeHookLeaseBaseline(convID, wk, relMap, curState)
@@ -825,13 +850,15 @@ func (m *Coordinator) BuildWorkspaceContextForHook(convID, rootConvID string, ws
 				for _, ss := range sibSeqs {
 					advanceSeen(ss.wk, ss.ver, ss.seq)
 				}
-				if blk := renderHookWorkspaceBlock(wk, curVer, curSeq, cached.peerCount, true, cached.leaseBodyLines, filteredEvents); blk != "" {
+				lines := append(slices.Clone(cached.leaseBodyLines), m.buildHookSessionStartEnrichment(wk, snap, recentCompleted, isSameTree)...)
+				if blk := renderHookWorkspaceBlock(wk, curVer, curSeq, cached.peerCount, true, lines, filteredEvents); blk != "" {
 					blocks = append(blocks, blk)
 				}
 				continue
 			}
 			snap := m.wsBus.snapshotRoomPeersLocked(r, wk, now, false)
 			m.wsBus.mu.Unlock()
+			m.syncRoomRepoMounts(wk)
 
 			relMap, _ := m.collectRelevantPeerLeaseMap(wk, snap, convID, rootConvID, &prof, isSameTree, now)
 			if !synthetic {
@@ -842,11 +869,13 @@ func (m *Coordinator) BuildWorkspaceContextForHook(convID, rootConvID string, ws
 				advanceSeen(ss.wk, ss.ver, ss.seq)
 			}
 			bodyLines, peerCount := m.buildHookSummaryLines(wk, snap, convID, rootConvID, &prof, isSameTree, now)
-			if peerCount == 0 && len(filteredEvents) == 0 {
+			enrichLines := m.buildHookSessionStartEnrichment(wk, snap, recentCompleted, isSameTree)
+			if peerCount == 0 && len(filteredEvents) == 0 && len(enrichLines) == 0 {
 				continue
 			}
 			m.wsBus.storeHookSummary(summaryKey, bodyLines, peerCount, busEpoch, curTrieEpoch, snap.minExpiryNano, m.pathIndex.Epoch())
-			if blk := renderHookWorkspaceBlock(wk, curVer, curSeq, peerCount, true, bodyLines, filteredEvents); blk != "" {
+			allLines := append(slices.Clone(bodyLines), enrichLines...)
+			if blk := renderHookWorkspaceBlock(wk, curVer, curSeq, peerCount, true, allLines, filteredEvents); blk != "" {
 				blocks = append(blocks, blk)
 			}
 			continue
@@ -912,9 +941,114 @@ func WorkspacePathRelevanceRank(peerPath string, callerPaths []string) int {
 		cDir := HookPathDir(cp)
 		if pDir == cDir || (pDir != "." && cDir != "." && (strings.HasPrefix(pDir, cDir+"/") || strings.HasPrefix(cDir, pDir+"/"))) {
 			best = min(best, 1)
-		} else if cTop, _, _ := strings.Cut(cp, "/"); cTop == pTop {
+	} else if cTop, _, _ := strings.Cut(cp, "/"); cTop == pTop {
 			best = min(best, 2)
 		}
 	}
 	return best
+}
+
+func (m *Coordinator) buildHookSessionStartEnrichment(wk string, snap roomPeersSnapshot, recentCompleted []CompletedSwarmSummary, isSameTree func(sid, root string) bool) []string {
+	var lines []string
+	if snap.isMultiRepo && len(snap.subRepos) > 0 {
+		parts := make([]string, 0, min(len(snap.subRepos), 6))
+		limit := min(len(snap.subRepos), 6)
+		for i := 0; i < limit; i++ {
+			sr := snap.subRepos[i]
+			parts = append(parts, fmt.Sprintf("%s(%s)", sr.Name, cmp.Or(sr.Branch, "-")))
+		}
+		if len(snap.subRepos) > limit {
+			parts = append(parts, fmt.Sprintf("+%d", len(snap.subRepos)-limit))
+		}
+		lines = append(lines, fmt.Sprintf("- [multi-repo] %d git sub-repos: %s (call `nex_workspace(action=\"brief\")`)", len(snap.subRepos), strings.Join(parts, ", ")))
+	}
+
+	var allLeases []ActivePathLease
+	if m.pathIndex != nil {
+		for _, l := range m.pathIndex.Snapshot(append([]string{wk}, snap.siblingWSKeys...)) {
+			if tl, ok := translateSiblingLease(l, snap.sibMaps, wk); ok {
+				allLeases = append(allLeases, tl)
+			}
+		}
+	}
+	waitCount := 0
+	seenWait := make(map[string]struct{})
+	for _, l := range allLeases {
+		if !l.Pending {
+			continue
+		}
+		for _, h := range allLeases {
+			if h.Pending || h.SwarmID == l.SwarmID || !canonicalPathsOverlap(l.Path, h.Path) {
+				continue
+			}
+			key := l.SwarmID + "|" + l.TaskName + "|" + h.SwarmID + "|" + l.Path
+			if _, dup := seenWait[key]; dup {
+				continue
+			}
+			seenWait[key] = struct{}{}
+			if waitCount < 4 {
+				lines = append(lines, fmt.Sprintf("- [waiting] %s task=%s blocked on %s (held by %s task=%s @%s)",
+					l.SwarmID, l.TaskName, l.Path, h.SwarmID, h.TaskName, h.Assignee))
+			}
+			waitCount++
+		}
+	}
+	if waitCount > 4 {
+		lines = append(lines, fmt.Sprintf("- (+%d more waiting blockers; call `nex_workspace(action=\"brief\")`)", waitCount-4))
+	}
+
+	if len(recentCompleted) > 0 {
+		limit := min(len(recentCompleted), 3)
+		for i := 0; i < limit; i++ {
+			cs := recentCompleted[len(recentCompleted)-1-i]
+			pkgs := "none"
+			if len(cs.Packages) > 0 {
+				pkgs = strings.Join(cs.Packages[:min(len(cs.Packages), 4)], ", ")
+			}
+			lines = append(lines, fmt.Sprintf("- [recent-done] %s %q [%s] pkgs=[%s] contracts=%d (call `nex_workspace(action=\"brief\")`)",
+				cs.SwarmID, truncateText(cs.Title, 44), cs.FinalStatus, pkgs, len(cs.Contracts)))
+		}
+	}
+
+	var rawContracts []BriefContractEntry
+	if m.views != nil {
+		for _, sid := range snap.localSwarmIDs {
+			rootID := cmp.Or(snap.swarmRoots[sid], sid)
+			if isSameTree != nil && isSameTree(sid, rootID) {
+				continue
+			}
+			for _, e := range m.views.Blackboard(sid, []string{
+				collaboration.BlackboardKindContract,
+				collaboration.BlackboardKindHazard,
+				collaboration.BlackboardKindInterfaceReservation,
+			}) {
+				rawContracts = append(rawContracts, BriefContractEntry{
+					ID:           e.ID,
+					Kind:         e.Kind,
+					Domain:       e.Domain,
+					Title:        truncateText(e.Title, 90),
+					Status:       e.Status,
+					SupersedesID: e.SupersedesID,
+					Author:       e.Author,
+					SwarmID:      cmp.Or(e.SwarmID, sid),
+					UpdatedAt:    e.CreatedAt,
+				})
+			}
+		}
+	}
+	for _, cs := range recentCompleted {
+		rawContracts = append(rawContracts, cs.Contracts...)
+	}
+	collapsed := collapseBriefContracts(rawContracts)
+	if len(collapsed) > 0 {
+		limit := min(len(collapsed), 4)
+		for i := 0; i < limit; i++ {
+			c := collapsed[i]
+			lines = append(lines, fmt.Sprintf("- [contract:%s] %s (%s): %s", c.Kind, cmp.Or(c.SwarmID, c.Author), c.ID, c.Title))
+		}
+		if len(collapsed) > limit {
+			lines = append(lines, fmt.Sprintf("- (+%d more active contracts/hazards; call `nex_workspace(action=\"brief\")`)", len(collapsed)-limit))
+		}
+	}
+	return lines
 }

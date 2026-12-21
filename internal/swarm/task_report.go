@@ -977,7 +977,7 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 					continue
 				}
 				fam := witnessModelFamily(wm)
-				if strings.EqualFold(fam, "anthropic") && !wm.FallbackFrom3P {
+				if Is3PQuotaFamily(fam) && !wm.FallbackFrom3P {
 					deferredNames = append(deferredNames, wn)
 					w := ModelWTUWeight(wm.ModelLabel, wm.ModelEnum, wm.ModelRequested)
 					if w <= 0 {
