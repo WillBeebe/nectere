@@ -4,6 +4,10 @@
   "buildCommand": "python3 build.py",
   "installCommand": "",
   "outputDirectory": "dist",
+  "redirects": [
+    {"source": "/extensions", "destination": "https://catena.fyi/extensions/", "permanent": false},
+    {"source": "/extensions/", "destination": "https://catena.fyi/extensions/", "permanent": false}
+  ],
   "headers": [
     {"source": "/(.*)", "headers": [
       {"key": "X-Content-Type-Options", "value": "nosniff"},
