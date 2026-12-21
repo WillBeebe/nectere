@@ -409,10 +409,21 @@ func TestRemoteControl_EndToEndOpsCorrelationSpillAndRace(t *testing.T) {
 	check(t, errWrongSwarm != nil && strings.Contains(errWrongSwarm.Error(), "scope mismatch"),
 		"expected wrong-swarm token scope error, got %v", errWrongSwarm)
 
+	// A fixed suffix can match the generated token. Always change one byte.
+	badToken := []byte(joinRes.SessionToken)
+	if len(badToken) < 2 {
+		t.Fatal("expected a session token with at least two bytes")
+	}
+	i := len(badToken) - 2
+	if badToken[i] == 'X' {
+		badToken[i] = 'Y'
+	} else {
+		badToken[i] = 'X'
+	}
 	_, errForgedTok := bridge.CallRemoteSwarmRPC(ctx, peerB, swarm.RemoteSwarmRPCRequest{
 		SwarmID:      initRes.SwarmID,
 		Method:       "echo.small",
-		SessionToken: joinRes.SessionToken[:len(joinRes.SessionToken)-2] + "XX",
+		SessionToken: string(badToken),
 		Params:       json.RawMessage(`{}`),
 	})
 	check(t, errForgedTok != nil && strings.Contains(errForgedTok.Error(), "invalid remote session token"),
