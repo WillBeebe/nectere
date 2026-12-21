@@ -33,26 +33,28 @@ func TestProductionReasoningDefaultsAndFailClosedGuards(t *testing.T) {
 
 	// 1a. Empty env on a confinement-ready Linux host activates the authoritative
 	//     Revision 5 §8.4 production default with bounded CPU/RAM-only caps.
-	cfgLive, err := ConfigFromEnv(EnvOptions{
-		DataDir:          dataDir,
-		Getenv:           func(string) string { return "" },
-		ProbeConfinement: func(context.Context) error { return nil },
-	})
-	if err != nil {
-		t.Fatalf("ConfigFromEnv empty (confinement-ready): %v", err)
-	}
-	if !cfgLive.Enabled || cfgLive.ReasoningOnly || !cfgLive.Active() || !cfgLive.ManagedComputeEnrolled() {
-		t.Fatalf("expected default-live config, got %+v", cfgLive)
-	}
-	if cfgLive.ShadowMode || cfgLive.EnforcementMode != contract.EnforcementCgroupV2SystemdBwrap || len(cfgLive.OperatorCaps.Accelerators) != 0 {
-		t.Fatalf("unexpected default-live posture: %+v", cfgLive)
-	}
-	if cfgLive.OperatorCaps.CPUMilli <= 0 || cfgLive.OperatorCaps.CPUMilli > cfgLive.ParentLimits.CPUMilli ||
-		cfgLive.OperatorCaps.MemoryMiB <= 0 || cfgLive.OperatorCaps.MemoryMiB > cfgLive.ParentLimits.MemoryMiB {
-		t.Fatalf("expected bounded default caps within parent limits, got caps=%+v parent=%+v", cfgLive.OperatorCaps, cfgLive.ParentLimits)
-	}
-	if _, _, err := Validate(cfgLive); err != nil {
-		t.Fatalf("Validate(default-live): %v", err)
+	if runtime.GOOS == "linux" {
+		cfgLive, err := ConfigFromEnv(EnvOptions{
+			DataDir:          dataDir,
+			Getenv:           func(string) string { return "" },
+			ProbeConfinement: func(context.Context) error { return nil },
+		})
+		if err != nil {
+			t.Fatalf("ConfigFromEnv empty (confinement-ready): %v", err)
+		}
+		if !cfgLive.Enabled || cfgLive.ReasoningOnly || !cfgLive.Active() || !cfgLive.ManagedComputeEnrolled() {
+			t.Fatalf("expected default-live config, got %+v", cfgLive)
+		}
+		if cfgLive.ShadowMode || cfgLive.EnforcementMode != contract.EnforcementCgroupV2SystemdBwrap || len(cfgLive.OperatorCaps.Accelerators) != 0 {
+			t.Fatalf("unexpected default-live posture: %+v", cfgLive)
+		}
+		if cfgLive.OperatorCaps.CPUMilli <= 0 || cfgLive.OperatorCaps.CPUMilli > cfgLive.ParentLimits.CPUMilli ||
+			cfgLive.OperatorCaps.MemoryMiB <= 0 || cfgLive.OperatorCaps.MemoryMiB > cfgLive.ParentLimits.MemoryMiB {
+			t.Fatalf("expected bounded default caps within parent limits, got caps=%+v parent=%+v", cfgLive.OperatorCaps, cfgLive.ParentLimits)
+		}
+		if _, _, err := Validate(cfgLive); err != nil {
+			t.Fatalf("Validate(default-live): %v", err)
+		}
 	}
 
 	// 1b. Empty env on a host without Linux systemd/bwrap cgroup v2 confinement
