@@ -714,13 +714,31 @@ func wrapText(text string, width int) string {
 			out = append(out, line)
 			continue
 		}
+		link := urlToken(line)
 		for len(r) > width {
-			out = append(out, string(r[:width]))
+			out = append(out, hyperlink(link, string(r[:width])))
 			r = r[width:]
 		}
 		if len(r) > 0 {
-			out = append(out, string(r))
+			out = append(out, hyperlink(link, string(r)))
 		}
 	}
 	return strings.Join(out, "\n")
+}
+
+// urlToken returns line when it is a single http(s) URL, else "".
+func urlToken(line string) string {
+	if (strings.HasPrefix(line, "http://") || strings.HasPrefix(line, "https://")) && !strings.ContainsAny(line, " \t\x1b") {
+		return line
+	}
+	return ""
+}
+
+// hyperlink wraps text in an OSC 8 link to url so every hard-wrapped piece of
+// a long URL opens the full URL instead of only its first line.
+func hyperlink(url, text string) string {
+	if url == "" {
+		return text
+	}
+	return "\x1b]8;;" + url + "\x1b\\" + text + "\x1b]8;;\x1b\\"
 }
