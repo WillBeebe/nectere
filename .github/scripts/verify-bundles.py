@@ -65,7 +65,12 @@ def verify_binary_path(binary_path, command, expected_settings):
     settings = {setting["Key"]: setting["Value"] for setting in info["Settings"]}
     if command == "dag-runner":
         deps = {dep["Path"]: dep for dep in info["Deps"]}
-        for name, version in (("comlink", "v1.6.0"), ("fari/wire", "v0.0.0-20261221054337-6f0bf12bd22e")):
+        for name, version in (
+            ("comlink", "v1.6.0"),
+            ("eventum", "v0.1.0"),
+            ("fari/wire", "v0.0.0-20261221205501-1e1ef1794366"),
+            ("nexum/v3", "v3.7.0"),
+        ):
             dep = deps.get(f"github.com/WillBeebe/{name}", {})
             if dep.get("Version") != version or dep.get("Replace"):
                 raise ValueError(f"{command} must link the reviewed {name} {version}")
