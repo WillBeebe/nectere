@@ -5,7 +5,7 @@ package compute
 import (
 	"errors"
 
-	"github.com/WillBeebe/nectere/internal/leaseworker"
+	"github.com/WillBeebe/nectere/v2/internal/leaseworker"
 )
 
 func singleProcessRunner(leaseworker.Spec, string) (Runner, error) {

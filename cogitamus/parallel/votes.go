@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 
-	"github.com/WillBeebe/nectere/cogitamus/lookahead"
-	"github.com/WillBeebe/nectere/cogitamus/parallel/internal/policy"
-	"github.com/WillBeebe/nectere/cogitamus/reconsider"
+	"github.com/WillBeebe/nectere/v2/cogitamus/lookahead"
+	"github.com/WillBeebe/nectere/v2/cogitamus/parallel/internal/policy"
+	"github.com/WillBeebe/nectere/v2/cogitamus/reconsider"
 )
 
 // Votes preserves reader order regardless of completion order. The zero value

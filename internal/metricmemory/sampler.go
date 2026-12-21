@@ -4,9 +4,9 @@ import (
 	"context"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/cogitamus"
-	m "github.com/WillBeebe/nectere/internal/metricmemory/frame"
-	"github.com/WillBeebe/nectere/internal/telemetry"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus"
+	m "github.com/WillBeebe/nectere/v2/internal/metricmemory/frame"
+	"github.com/WillBeebe/nectere/v2/internal/telemetry"
 )
 
 // Only map fixed dimensions. In particular, neither caller-supplied tool names

@@ -5,9 +5,9 @@ package model
 import (
 	"bytes"
 	"encoding/json"
-	lsclient "github.com/WillBeebe/nectere/internal/lsclient/model"
-	"github.com/WillBeebe/nectere/internal/modelguide/policy"
-	worktree "github.com/WillBeebe/nectere/internal/worktree/model"
+	lsclient "github.com/WillBeebe/nectere/v2/internal/lsclient/model"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide/policy"
+	worktree "github.com/WillBeebe/nectere/v2/internal/worktree/model"
 	"github.com/WillBeebe/nexum/v3/nex"
 	"strings"
 	"time"

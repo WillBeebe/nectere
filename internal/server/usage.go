@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/WillBeebe/nectere/internal/engine"
-	"github.com/WillBeebe/nectere/internal/lsclient"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/engine"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 type (

@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/modelprofile"
 )
 
 func TestDefaultQueueCap15_DropNewestAndEnvelope(t *testing.T) {

@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/decisions"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/decisions"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 func TestComposableMeshMCP_DecisionEval_HedgeRoundHook(t *testing.T) {

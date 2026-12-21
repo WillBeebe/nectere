@@ -24,14 +24,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/execauth"
-	"github.com/WillBeebe/nectere/internal/harness"
-	_ "github.com/WillBeebe/nectere/internal/harness/codex"
-	"github.com/WillBeebe/nectere/internal/harness/vertexmaas"
-	"github.com/WillBeebe/nectere/internal/lsclient"
-	"github.com/WillBeebe/nectere/internal/mcp"
-	"github.com/WillBeebe/nectere/internal/server"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/execauth"
+	"github.com/WillBeebe/nectere/v2/internal/harness"
+	_ "github.com/WillBeebe/nectere/v2/internal/harness/codex"
+	"github.com/WillBeebe/nectere/v2/internal/harness/vertexmaas"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/mcp"
+	"github.com/WillBeebe/nectere/v2/internal/server"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 	_ "modernc.org/sqlite"
 )
 

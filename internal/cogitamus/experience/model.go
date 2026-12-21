@@ -3,7 +3,7 @@ package experience
 import (
 	"os"
 
-	"github.com/WillBeebe/nectere/internal/cogitamus/memoria"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/memoria"
 )
 
 // Room is deliberately distinct from the planner verification and game rooms.

@@ -5,7 +5,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 )
 
 // ErrHoldGrant indicates that a proposed hold no longer has live authority.

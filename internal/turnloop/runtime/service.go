@@ -10,12 +10,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/turnloop/cogito"
-	"github.com/WillBeebe/nectere/internal/turnloop/collective"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
-	"github.com/WillBeebe/nectere/internal/turnloop/elastic"
-	"github.com/WillBeebe/nectere/internal/turnloop/evidence"
-	"github.com/WillBeebe/nectere/internal/turnloop/revision"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/cogito"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/collective"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/elastic"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/evidence"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/revision"
 )
 
 // Compile-time check that *Service satisfies Package B's frozen TurnObserver.

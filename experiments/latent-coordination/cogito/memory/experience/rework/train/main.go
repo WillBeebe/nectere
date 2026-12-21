@@ -5,7 +5,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/WillBeebe/nectere/internal/cogitamus/rework"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/rework"
 	"math"
 	"os"
 	"strings"

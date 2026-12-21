@@ -6,7 +6,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/memory/experience/adaptive/analyze/paired"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/memory/experience/adaptive/analyze/paired"
 )
 
 func TestPublishedReport(t *testing.T) {

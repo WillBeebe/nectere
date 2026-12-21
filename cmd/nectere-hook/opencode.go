@@ -4,7 +4,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
 )
 
 func handleOpenCodeHook(event, rawCLIEvent string, raw []byte) (map[string]any, int) {

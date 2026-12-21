@@ -19,7 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/telemetry"
+	"github.com/WillBeebe/nectere/v2/internal/telemetry"
 )
 
 const (

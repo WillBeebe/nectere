@@ -11,7 +11,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 )
 
 const placementWaveOraclePath = "testdata/placement_wave_oracle.json"

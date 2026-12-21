@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/decisions"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/decisions"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

@@ -6,7 +6,7 @@ import (
 	"os/exec"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/leaseworker"
+	"github.com/WillBeebe/nectere/v2/internal/leaseworker"
 )
 
 // Keep cooperative execution limited to one trusted process. This is not

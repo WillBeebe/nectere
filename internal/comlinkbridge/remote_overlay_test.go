@@ -12,8 +12,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/swarm"
-	"github.com/WillBeebe/nectere/internal/worktree"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/worktree"
 )
 
 func initComlinkOverlayRepo(t *testing.T, modPath string, files map[string]string) (repoDir, repoFP, headSHA string) {

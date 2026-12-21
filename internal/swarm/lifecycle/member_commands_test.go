@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	lsmodel "github.com/WillBeebe/nectere/internal/lsclient/model"
-	"github.com/WillBeebe/nectere/internal/swarm/model"
+	lsmodel "github.com/WillBeebe/nectere/v2/internal/lsclient/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 )
 
 func TestMemberCommandsFenceIdentityAndOwnQuestionValues(t *testing.T) {

@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/schema"
+	"github.com/WillBeebe/nectere/v2/internal/schema"
 )
 
 func TestAuthorityFailurePreservesRestrictions(t *testing.T) {

@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/WillBeebe/nectere/internal/extension"
+	"github.com/WillBeebe/nectere/v2/internal/extension"
 )
 
 // BindExtension checks the normalized runtime descriptor against its signed

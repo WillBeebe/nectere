@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/contextelastic"
+	"github.com/WillBeebe/nectere/v2/internal/contextelastic"
 )
 
 func TestCLI_RequiresOutDir(t *testing.T) {

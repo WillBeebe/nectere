@@ -3,7 +3,7 @@ package comlinkbridge
 import (
 	"context"
 	"encoding/json"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 	"time"
 )
 

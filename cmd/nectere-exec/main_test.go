@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/execagents"
-	"github.com/WillBeebe/nectere/internal/exttest"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/execagents"
+	"github.com/WillBeebe/nectere/v2/internal/exttest"
 )
 
 var expected12Roles = []string{

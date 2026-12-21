@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 )
 
 func TestMemberCursorCommandsRejectReusedEnrollment(t *testing.T) {

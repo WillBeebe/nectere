@@ -14,7 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/faritext"
+	"github.com/WillBeebe/nectere/v2/internal/faritext"
 )
 
 // Optional routing never mutates an assignment. Observations are local to one

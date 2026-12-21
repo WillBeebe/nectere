@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/buildbroker"
-	"github.com/WillBeebe/nectere/internal/execauth"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/buildbroker"
+	"github.com/WillBeebe/nectere/v2/internal/execauth"
 )
 
 func TestRunExecTest_P2CFlagsForwardedToVerifyRun(t *testing.T) {

@@ -10,12 +10,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/WillBeebe/nectere/internal/swarm/state/backend"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/state/backend"
 	"net/url"
 	"os"
 	"path/filepath"
 
-	"github.com/WillBeebe/nectere/internal/swarm/state"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/state"
 )
 
 // RemoteOperationRecord augments the shared outbox-compatible operation record

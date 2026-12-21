@@ -3,7 +3,7 @@ package mcp
 import (
 	_ "embed"
 
-	"github.com/WillBeebe/nectere/internal/mcp/internal/schedtext"
+	"github.com/WillBeebe/nectere/v2/internal/mcp/internal/schedtext"
 )
 
 // Plain go build and go test use the same source without a generation step.

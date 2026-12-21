@@ -4,8 +4,8 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/WillBeebe/nectere/cogitamus/lookahead/internal/policy"
-	"github.com/WillBeebe/nectere/cogitamus/recall"
+	"github.com/WillBeebe/nectere/v2/cogitamus/lookahead/internal/policy"
+	"github.com/WillBeebe/nectere/v2/cogitamus/recall"
 )
 
 // Lanes schedules independent paths on one immutable, authorized snapshot.

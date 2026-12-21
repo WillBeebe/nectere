@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/latent"
+	"github.com/WillBeebe/nectere/v2/internal/latent"
 )
 
 type latentProbePostReq struct {

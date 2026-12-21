@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/cogitamus"
-	"github.com/WillBeebe/nectere/internal/modeltaper"
-	taperpolicy "github.com/WillBeebe/nectere/internal/modeltaper/policy"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus"
+	"github.com/WillBeebe/nectere/v2/internal/modeltaper"
+	taperpolicy "github.com/WillBeebe/nectere/v2/internal/modeltaper/policy"
 )
 
 const (

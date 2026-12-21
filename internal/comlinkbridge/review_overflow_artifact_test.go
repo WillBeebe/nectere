@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 // archivingReviewSwarms adds the optional remoteReviewOverflowArchiver capability to

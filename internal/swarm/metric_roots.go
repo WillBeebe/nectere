@@ -16,10 +16,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/cogitamus/experience"
-	metrics "github.com/WillBeebe/nectere/internal/metricmemory/frame"
-	"github.com/WillBeebe/nectere/internal/swarm/model"
-	"github.com/WillBeebe/nectere/internal/telemetry"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/experience"
+	metrics "github.com/WillBeebe/nectere/v2/internal/metricmemory/frame"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/telemetry"
 )
 
 const (

@@ -5,8 +5,8 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/WillBeebe/nectere/internal/cogitamus"
-	"github.com/WillBeebe/nectere/internal/decisions"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus"
+	"github.com/WillBeebe/nectere/v2/internal/decisions"
 )
 
 // PlanReviewFocus points a coordinator to the tasks that cover distinct

@@ -8,7 +8,7 @@ The browser dashboard uses [five Fari 4 surfaces](#render-task-progress-with-far
 
 ## Run a four-track Fari 5 call
 
-Nectere 1.29.0 ships the [Fari 5 RC1](https://github.com/WillBeebe/fari/releases/tag/v5.0.0-rc.1) timing policy in `dag-runner` with [Comlink 1.6.0](https://github.com/WillBeebe/comlink/releases/tag/v1.6.0). The server accepts four tracks for one two-second window on a local, answered call. The CLI needs a swarm ID, an operator token in `NECTERE_TOKEN` and an explicit target task. Choose an unclaimed or waiting task in a local swarm with TurnLoop enabled.
+Since 1.29.0, Nectere ships the [Fari 5 RC1](https://github.com/WillBeebe/fari/releases/tag/v5.0.0-rc.1) timing policy in `dag-runner` with [Comlink 1.6.0](https://github.com/WillBeebe/comlink/releases/tag/v1.6.0). The server accepts four tracks for one two-second window on a local, answered call. The CLI needs a swarm ID, an operator token in `NECTERE_TOKEN` and an explicit target task. Choose an unclaimed or waiting task in a local swarm with TurnLoop enabled.
 
 ```sh
 bin/nectere-voice -nectere "$NECTERE_URL" -swarm "$SWARM_ID" \

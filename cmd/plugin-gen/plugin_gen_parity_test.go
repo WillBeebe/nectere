@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/faricore/limits"
+	"github.com/WillBeebe/nectere/v2/internal/faricore/limits"
 )
 
 const pluginGenOraclePath = "testdata/plugin_gen_oracle.json"

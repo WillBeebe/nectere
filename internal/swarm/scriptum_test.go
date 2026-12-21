@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/scriptum"
-	"github.com/WillBeebe/nectere/internal/scriptum/link"
+	"github.com/WillBeebe/nectere/v2/internal/scriptum"
+	"github.com/WillBeebe/nectere/v2/internal/scriptum/link"
 )
 
 func setupScriptumSwarm(t *testing.T, dataDir, repoDir, filename, base string) (*Manager, string, map[string]string) {

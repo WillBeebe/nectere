@@ -2,13 +2,13 @@ package swarm
 
 import (
 	"context"
-	"github.com/WillBeebe/nectere/internal/swarm/commitment/v3"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/commitment/v3"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/nexumledger"
+	"github.com/WillBeebe/nectere/v2/internal/nexumledger"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

@@ -6,7 +6,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/memory/experience/readers/evidence"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/memory/experience/readers/evidence"
 )
 
 func TestStagesSeparateEarlierRework(t *testing.T) {

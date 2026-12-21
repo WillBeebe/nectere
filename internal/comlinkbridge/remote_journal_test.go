@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/lsclient"
-	"github.com/WillBeebe/nectere/internal/swarm"
-	"github.com/WillBeebe/nectere/internal/swarm/state"
-	statebackend "github.com/WillBeebe/nectere/internal/swarm/state/backend"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/state"
+	statebackend "github.com/WillBeebe/nectere/v2/internal/swarm/state/backend"
 )
 
 func enableFederationJournal(t *testing.T) {

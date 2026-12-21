@@ -58,7 +58,7 @@ class SemverAndPseudoVersionTests(unittest.TestCase):
 class GoModAndGraphTests(unittest.TestCase):
     def test_parse_go_mod_requires_and_replaces(self) -> None:
         sample = """
-module github.com/WillBeebe/nectere
+module github.com/WillBeebe/nectere/v2
 
 go 1.26.0
 
@@ -71,7 +71,7 @@ require (
 replace github.com/WillBeebe/nexum/v3 => ../nexum
 """
         parsed = cd.parse_go_mod(sample)
-        self.assertEqual(parsed["module"], "github.com/WillBeebe/nectere")
+        self.assertEqual(parsed["module"], "github.com/WillBeebe/nectere/v2")
         self.assertEqual(parsed["go"], "1.26.0")
         self.assertEqual(len(parsed["requires"]), 3)
         self.assertFalse(parsed["requires"][0]["indirect"])
@@ -81,7 +81,7 @@ replace github.com/WillBeebe/nexum/v3 => ../nexum
     def test_parse_go_list_and_diff(self) -> None:
         base_out = "\n".join(
             [
-                "github.com/WillBeebe/nectere",
+                "github.com/WillBeebe/nectere/v2",
                 "github.com/WillBeebe/fabrica v0.1.0",
                 "github.com/WillBeebe/nexum/v3 v3.4.0",
                 "gopkg.in/yaml.v3 v3.0.1",
@@ -89,7 +89,7 @@ replace github.com/WillBeebe/nexum/v3 => ../nexum
         )
         cur_out = "\n".join(
             [
-                "github.com/WillBeebe/nectere",
+                "github.com/WillBeebe/nectere/v2",
                 "github.com/WillBeebe/fabrica v0.1.0",
                 "github.com/WillBeebe/nectere-extensions v0.0.0-20261214172032-27ebb9b19111",
                 "github.com/WillBeebe/nexum/v3 v3.4.1-0.20261214060003-fcae66aee440",
@@ -97,8 +97,8 @@ replace github.com/WillBeebe/nexum/v3 => ../nexum
         )
         main_b, map_b, rep_b = cd.parse_go_list_m_all(base_out)
         main_c, map_c, rep_c = cd.parse_go_list_m_all(cur_out)
-        self.assertEqual(main_b, "github.com/WillBeebe/nectere")
-        self.assertEqual(main_c, "github.com/WillBeebe/nectere")
+        self.assertEqual(main_b, "github.com/WillBeebe/nectere/v2")
+        self.assertEqual(main_c, "github.com/WillBeebe/nectere/v2")
         self.assertEqual(rep_b, [])
         self.assertEqual(rep_c, [])
 
@@ -133,7 +133,7 @@ replace github.com/WillBeebe/nexum/v3 => ../nexum
 
     def test_parse_go_list_detects_replacements(self) -> None:
         raw = (
-            "github.com/WillBeebe/nectere\n"
+            "github.com/WillBeebe/nectere/v2\n"
             "github.com/WillBeebe/nexum/v3 v3.4.0 => ../nexum\n"
         )
         _, selected, replacements = cd.parse_go_list_m_all(raw)
@@ -362,7 +362,7 @@ class ScheduleAndRepoIntegrationTests(unittest.TestCase):
                 out_dir,
                 sample_manifest,
                 {
-                    "root": "github.com/WillBeebe/nectere\n",
+                    "root": "github.com/WillBeebe/nectere/v2\n",
                     "claude/tui": "github.com/WillBeebe/nectere/claude/tui\n",
                 },
                 report_md,

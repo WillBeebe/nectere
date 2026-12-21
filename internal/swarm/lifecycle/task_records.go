@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 )
 
 // RestoreTasks transfers a durable projection at initial load or hydration.

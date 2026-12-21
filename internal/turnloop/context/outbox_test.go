@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/contextelastic"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/contextelastic"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
 func sampleV2Batch(now time.Time, decisionID, snapDigest string) DecisionBatchV2 {

@@ -4,9 +4,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/cogitamus"
-	"github.com/WillBeebe/nectere/internal/decisions"
-	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus"
+	"github.com/WillBeebe/nectere/v2/internal/decisions"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 )
 
 func TestCogitamusSwitchesLocally(t *testing.T) {

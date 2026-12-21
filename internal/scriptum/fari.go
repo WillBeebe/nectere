@@ -3,7 +3,7 @@ package scriptum
 import (
 	"slices"
 
-	"github.com/WillBeebe/nectere/fari"
+	"github.com/WillBeebe/nectere/v2/fari"
 	"github.com/WillBeebe/nexum/v3/decision"
 	"github.com/WillBeebe/nexum/v3/nex"
 )

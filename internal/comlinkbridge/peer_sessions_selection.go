@@ -2,7 +2,7 @@ package comlinkbridge
 
 import (
 	"fmt"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 	"strings"
 	"time"
 )

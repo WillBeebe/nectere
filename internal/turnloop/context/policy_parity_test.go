@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/faribuild"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/faribuild"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
 func TestFariV2PolicyDigestMatchesSource(t *testing.T) {

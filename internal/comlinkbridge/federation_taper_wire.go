@@ -1,7 +1,7 @@
 package comlinkbridge
 
 import (
-	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 )
 
 // RemoteTaskProgress carries periodic best-effort live execution progress and

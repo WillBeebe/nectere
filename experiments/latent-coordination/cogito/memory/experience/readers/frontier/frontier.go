@@ -14,7 +14,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/WillBeebe/nectere/internal/cogitamus"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus"
 )
 
 // Build samples sites in source order, spread across the complete snippet.

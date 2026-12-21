@@ -7,7 +7,7 @@ import (
 	"time"
 
 	rt "github.com/WillBeebe/fari/wire/fari5/runtime"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 // Report contains only the checked answers, resource counters, and counts

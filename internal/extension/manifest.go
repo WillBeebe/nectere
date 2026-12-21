@@ -15,9 +15,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/WillBeebe/nectere"
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/release"
+	"github.com/WillBeebe/nectere/v2"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/release"
 	// Include the module version in standalone verification builds.
 	_ "github.com/WillBeebe/nexum/v3/nex"
 )

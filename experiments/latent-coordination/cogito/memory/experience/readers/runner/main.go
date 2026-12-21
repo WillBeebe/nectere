@@ -16,8 +16,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/memory/experience/readers/frontier"
-	"github.com/WillBeebe/nectere/internal/cogitamus"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/memory/experience/readers/frontier"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus"
 )
 
 type assignment struct {

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 )
 
 func TestNexWorkerSpawnSchema_StrictModelPin(t *testing.T) {

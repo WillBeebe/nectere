@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/faribuild"
+	"github.com/WillBeebe/nectere/v2/internal/faribuild"
 )
 
 func refHedgeScreen(sound, floor uint64) (ruling, reason string) {

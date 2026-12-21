@@ -13,13 +13,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/execagents"
-	"github.com/WillBeebe/nectere/internal/execauth"
-	"github.com/WillBeebe/nectere/internal/lsclient"
-	"github.com/WillBeebe/nectere/internal/swarm"
-	"github.com/WillBeebe/nectere/internal/turnloop/cogito"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/execagents"
+	"github.com/WillBeebe/nectere/v2/internal/execauth"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/cogito"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
 type recordingHookCogitoEval struct {

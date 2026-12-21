@@ -1,0 +1,88 @@
+package main
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/WillBeebe/nectere/v2/internal/extension"
+)
+
+// Run only for a reviewed companion build. The host conformance checks execute
+// both native helpers. All signing, pinning and staging happen in t.TempDir.
+func TestV2ExtensionCandidates(t *testing.T) {
+	source := os.Getenv("NECTERE_V2_CANDIDATES")
+	if source == "" {
+		t.Skip("set NECTERE_V2_CANDIDATES to a trusted --nectere-v2 build")
+	}
+	tmp := t.TempDir()
+	packages := filepath.Join(tmp, "packages")
+	if err := os.CopyFS(packages, os.DirFS(source)); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(packages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := extension.Load("../..", extension.Trust())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != len(current) || len(entries) != 5 {
+		t.Fatal("expected exactly the five installed packages")
+	}
+	var dirs []string
+	for i, entry := range entries {
+		if !entry.IsDir() || current[i].Name != entry.Name() {
+			t.Fatalf("unexpected package %q", entry.Name())
+		}
+		dirs = append(dirs, filepath.Join(packages, entry.Name()))
+	}
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, root := filepath.Join(tmp, "registry"), filepath.Join(tmp, "root")
+	lock, err := extension.Publish(registry, dirs, 3, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := extension.VerifyRegistry(registry, extension.Trust()); err == nil {
+		t.Fatal("production trust accepted test signatures")
+	}
+	if err := extension.Pin(registry, root, lock, pub); err != nil {
+		t.Fatal(err)
+	}
+	candidates, err := extension.Load(root, pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, m := range candidates {
+		old := current[i]
+		if m.Name != old.Name || m.Entry != old.Entry || m.Protocol != old.Protocol ||
+			!slices.Equal(m.Capabilities, old.Capabilities) || m.Revision != candidates[0].Revision ||
+			m.Nectere != (extension.Range{Min: "1.29.0", Max: "3.0.0"}) ||
+			m.Nexum != (extension.Range{Min: "3.7.0", Max: "4.0.0"}) {
+			t.Fatalf("unexpected approval or compatibility change for %s", m.Name)
+		}
+	}
+	for _, target := range []string{"darwin/amd64", "darwin/arm64", "linux/amd64", "linux/arm64"} {
+		t.Run(target, func(t *testing.T) {
+			out := t.TempDir()
+			if err := extension.Stage(root, out, target, filepath.Join(registry, "v1/objects"), true, pub); err != nil {
+				t.Fatal(err)
+			}
+			if target == extension.Target() {
+				for _, m := range candidates {
+					if err := conform(t.Context(), out, "", m); err != nil {
+						t.Fatalf("%s: %v", m.Name, err)
+					}
+					t.Log("passed", m.Name)
+				}
+			}
+		})
+	}
+}

@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"path/filepath"
 
-	"github.com/WillBeebe/nectere/internal/server/surfaces/memberfilter"
-	"github.com/WillBeebe/nectere/internal/server/surfaces/stylepicker"
-	"github.com/WillBeebe/nectere/internal/server/surfaces/tasklinks"
-	"github.com/WillBeebe/nectere/internal/server/surfaces/themepicker"
+	"github.com/WillBeebe/nectere/v2/internal/server/surfaces/memberfilter"
+	"github.com/WillBeebe/nectere/v2/internal/server/surfaces/stylepicker"
+	"github.com/WillBeebe/nectere/v2/internal/server/surfaces/tasklinks"
+	"github.com/WillBeebe/nectere/v2/internal/server/surfaces/themepicker"
 )
 
 // Link the static plans into the module that consumes them, for both live

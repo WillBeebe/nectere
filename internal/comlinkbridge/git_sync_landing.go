@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/workspacecow"
+	"github.com/WillBeebe/nectere/v2/internal/workspacecow"
 )
 
 // LandRemoteCodeSyncRequest configures Comlink git-ref (or bundle/packet-mesh)

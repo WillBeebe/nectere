@@ -5,8 +5,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm/model"
-	"github.com/WillBeebe/nectere/internal/swarm/reviewpolicy"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/reviewpolicy"
 )
 
 func truncateText(s string, n int) string { return reviewpolicy.Truncate(s, n) }

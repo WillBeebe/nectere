@@ -17,7 +17,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/WillBeebe/nectere/internal/schema"
+	"github.com/WillBeebe/nectere/v2/internal/schema"
 )
 
 const (

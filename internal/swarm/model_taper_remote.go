@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/faritext"
-	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/faritext"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 )
 
 type remoteMemberKey struct {

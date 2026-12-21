@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/modelguide"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 )
 
 func TestModelGuideLeaseAndSettlement(t *testing.T) {

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 )
 
 func TestNC3_UsageStepKeyedCacheHitUnder1ms(t *testing.T) {

@@ -4,7 +4,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 )
 
 // SplitEffort separates an explicit reasoning effort from a model ID or label.

@@ -38,9 +38,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/swarm"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
-	"github.com/WillBeebe/nectere/internal/turnloop/evidence"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/evidence"
 )
 
 const (

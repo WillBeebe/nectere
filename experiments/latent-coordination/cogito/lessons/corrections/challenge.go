@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	cg "github.com/WillBeebe/nectere/internal/cogitamus"
+	cg "github.com/WillBeebe/nectere/v2/internal/cogitamus"
 )
 
 //go:embed challenge.json

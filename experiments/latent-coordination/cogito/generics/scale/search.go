@@ -1,7 +1,7 @@
 // Package main tests exact inference of an unknown composition of permutations.
 package main
 
-import paths "github.com/WillBeebe/nectere/cogitamus/graph"
+import paths "github.com/WillBeebe/nectere/v2/cogitamus/graph"
 
 const (
 	roles    = 4

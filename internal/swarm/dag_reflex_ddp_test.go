@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/decisions"
+	"github.com/WillBeebe/nectere/v2/internal/decisions"
 )
 
 func TestDAGReflex_ReportWorkWitnessReviewAndBlackboard_PopulatesKahnDepthAndDDPPrior(t *testing.T) {

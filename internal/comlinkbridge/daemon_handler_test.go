@@ -19,9 +19,9 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/WillBeebe/nectere/internal/lsclient"
-	"github.com/WillBeebe/nectere/internal/nexumledger"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/nexumledger"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

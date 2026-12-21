@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/WillBeebe/nectere/cogitamus/lookahead"
+	"github.com/WillBeebe/nectere/v2/cogitamus/lookahead"
 )
 
 func load(t *testing.T, file string, dst any) {

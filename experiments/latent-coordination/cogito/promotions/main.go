@@ -19,7 +19,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/memory/elora/shared/learned/transfer/imagination/replay"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/memory/elora/shared/learned/transfer/imagination/replay"
 )
 
 const (

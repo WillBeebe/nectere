@@ -5,7 +5,7 @@ package graph
 import (
 	"errors"
 
-	"github.com/WillBeebe/nectere/cogitamus/graph/internal/policy"
+	"github.com/WillBeebe/nectere/v2/cogitamus/graph/internal/policy"
 )
 
 const MaxDepth = 9

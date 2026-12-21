@@ -4,8 +4,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/swarm/commitment"
-	"github.com/WillBeebe/nectere/internal/swarm/views/progress"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/commitment"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/views/progress"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

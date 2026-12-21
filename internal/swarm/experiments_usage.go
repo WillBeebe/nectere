@@ -4,7 +4,7 @@ import (
 	"slices"
 	"sync/atomic"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
 )
 
 // Experiment windows use the same input + output token counters as quota

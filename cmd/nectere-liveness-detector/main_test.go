@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/exthelper"
-	"github.com/WillBeebe/nectere/internal/execagents"
+	"github.com/WillBeebe/nectere/v2/exthelper"
+	"github.com/WillBeebe/nectere/v2/internal/execagents"
 )
 
 func TestRunCLIHelp(t *testing.T) {

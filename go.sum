@@ -14,6 +14,8 @@ github.com/WillBeebe/instantia v0.1.0 h1:yBl+IAfYJFRf4NBKWPtxroackDu5p+OjkVtrNFy
 github.com/WillBeebe/instantia v0.1.0/go.mod h1:geupxO6FvgfJi03bG2VprdwUBv3qZ3LNVY+S+qyZago=
 github.com/WillBeebe/memoria v0.0.0-20261221015217-0849937fa589 h1:YWK58PE+KV8N1tCEyiC2FOiAxyVoJc5NK3unIz0/ZZU=
 github.com/WillBeebe/memoria v0.0.0-20261221015217-0849937fa589/go.mod h1:TfWytuMo+p6R+0d0Fd/tXbWElkLdm1F+NgFH6rNTPWY=
+github.com/WillBeebe/nectere v1.29.0 h1:b5kzm4q13eUQHo6YuuzKQK+kimu2RgySGXXCEn2sxvU=
+github.com/WillBeebe/nectere v1.29.0/go.mod h1:0iPpOuCSy6nHXzPT0gfAli3Q/rbcaJNxxFKrZ2ivYpU=
 github.com/WillBeebe/nectere-extensions v1.0.1 h1:WKDg7tiS5CjKqYprkzvEm6TDdaX4qgVnePbxqitDD4c=
 github.com/WillBeebe/nectere-extensions v1.0.1/go.mod h1:6KzD3lqUuXzYYvxAfzWcYU8g1TLALhmdyVmi2AVDyjA=
 github.com/WillBeebe/nexum/v3 v3.7.0 h1:enMBI5WIOqediprs1Py7KLk+HpHTSlbD8QBXmGxb/hQ=

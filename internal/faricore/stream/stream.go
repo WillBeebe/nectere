@@ -22,9 +22,9 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"github.com/WillBeebe/nectere/internal/faricore/grammar"
-	"github.com/WillBeebe/nectere/internal/faricore/internal/transcript"
-	"github.com/WillBeebe/nectere/internal/faricore/limits"
+	"github.com/WillBeebe/nectere/v2/internal/faricore/grammar"
+	"github.com/WillBeebe/nectere/v2/internal/faricore/internal/transcript"
+	"github.com/WillBeebe/nectere/v2/internal/faricore/limits"
 	"github.com/WillBeebe/nexum/v3/decision"
 	"github.com/WillBeebe/nexum/v3/nex"
 )

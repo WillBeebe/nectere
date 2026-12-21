@@ -5,9 +5,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/contextelastic"
-	"github.com/WillBeebe/nectere/internal/decisions"
-	"github.com/WillBeebe/nectere/internal/swarm/routing"
+	"github.com/WillBeebe/nectere/v2/internal/contextelastic"
+	"github.com/WillBeebe/nectere/v2/internal/decisions"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/routing"
 )
 
 const (

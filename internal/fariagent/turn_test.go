@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/fari"
+	"github.com/WillBeebe/nectere/v2/fari"
 )
 
 func isolatedTurns(t *testing.T) {

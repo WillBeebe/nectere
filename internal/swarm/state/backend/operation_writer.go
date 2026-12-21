@@ -13,7 +13,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/WillBeebe/nectere/internal/swarm/state"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/state"
 )
 
 var ErrJournalDurabilityUnknown = errors.New("operation journal publication may exist but durability could not be confirmed")

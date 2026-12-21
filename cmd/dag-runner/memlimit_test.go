@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/harness"
-	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
+	"github.com/WillBeebe/nectere/v2/internal/harness"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/modelprofile"
 )
 
 func TestResolveMemoryLimit(t *testing.T) {

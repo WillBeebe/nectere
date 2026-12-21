@@ -7,15 +7,15 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/contextelastic"
-	"github.com/WillBeebe/nectere/internal/harness"
-	"github.com/WillBeebe/nectere/internal/harness/antigravity"
-	"github.com/WillBeebe/nectere/internal/harness/claude"
-	"github.com/WillBeebe/nectere/internal/harness/codex"
-	"github.com/WillBeebe/nectere/internal/harness/cursor"
-	"github.com/WillBeebe/nectere/internal/harness/opencode"
-	"github.com/WillBeebe/nectere/internal/harness/vertexmaas"
-	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/contextelastic"
+	"github.com/WillBeebe/nectere/v2/internal/harness"
+	"github.com/WillBeebe/nectere/v2/internal/harness/antigravity"
+	"github.com/WillBeebe/nectere/v2/internal/harness/claude"
+	"github.com/WillBeebe/nectere/v2/internal/harness/codex"
+	"github.com/WillBeebe/nectere/v2/internal/harness/cursor"
+	"github.com/WillBeebe/nectere/v2/internal/harness/opencode"
+	"github.com/WillBeebe/nectere/v2/internal/harness/vertexmaas"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 )
 
 type nonDeclaringDriver struct {

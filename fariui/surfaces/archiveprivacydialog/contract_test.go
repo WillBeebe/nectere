@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/faribuild"
+	"github.com/WillBeebe/nectere/v2/internal/faribuild"
 )
 
 func TestManifestAndPlan(t *testing.T) {

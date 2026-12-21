@@ -11,10 +11,10 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/WillBeebe/nectere/cmd/codex-gen/decisions"
-	"github.com/WillBeebe/nectere/cmd/internal/plugingen"
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/faritext"
+	"github.com/WillBeebe/nectere/v2/cmd/codex-gen/decisions"
+	"github.com/WillBeebe/nectere/v2/cmd/internal/plugingen"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/faritext"
 )
 
 var codexManagedDirs = []string{"agents"}

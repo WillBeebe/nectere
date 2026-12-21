@@ -6,8 +6,8 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/WillBeebe/nectere/codex"
-	"github.com/WillBeebe/nectere/internal/scriptum/link"
+	"github.com/WillBeebe/nectere/v2/codex"
+	"github.com/WillBeebe/nectere/v2/internal/scriptum/link"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

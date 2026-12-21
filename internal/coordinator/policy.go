@@ -8,8 +8,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/lsclient"
-	"github.com/WillBeebe/nectere/internal/schema"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/schema"
 )
 
 type PermissionDecision struct {

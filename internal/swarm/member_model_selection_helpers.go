@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/lsclient"
-	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
-	"github.com/WillBeebe/nectere/internal/swarm/reviewpolicy"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/reviewpolicy"
 )
 
 // isBlockingDissentPolicy returns true when witness dissent blocks acceptance (default "", "block", or "block_fast").

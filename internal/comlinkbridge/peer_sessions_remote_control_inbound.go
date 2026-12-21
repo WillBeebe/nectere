@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm"
-	"github.com/WillBeebe/nectere/internal/telemetry"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/telemetry"
 )
 
 // HandleRemoteControlOp processes an inbound Comlink v2 remote control-plane op.

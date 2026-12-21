@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/compute"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/compute"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 func TestPeerPolicyOutboundHelloCapacityAndAcceptsSelf(t *testing.T) {

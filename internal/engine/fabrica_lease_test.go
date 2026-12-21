@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"github.com/WillBeebe/fabrica"
-	"github.com/WillBeebe/nectere/internal/fabricaadmit"
-	"github.com/WillBeebe/nectere/internal/leaseworker"
-	"github.com/WillBeebe/nectere/internal/schema"
+	"github.com/WillBeebe/nectere/v2/internal/fabricaadmit"
+	"github.com/WillBeebe/nectere/v2/internal/leaseworker"
+	"github.com/WillBeebe/nectere/v2/internal/schema"
 )
 
 func fabricaWorkerFixture(t *testing.T, withGPU bool) (*Manager, *fabricaadmit.Admitter, []string, string) {

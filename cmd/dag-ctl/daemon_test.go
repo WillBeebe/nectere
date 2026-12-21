@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/daemon"
-	"github.com/WillBeebe/nectere/internal/harness"
-	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
+	"github.com/WillBeebe/nectere/v2/internal/daemon"
+	"github.com/WillBeebe/nectere/v2/internal/harness"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/modelprofile"
 )
 
 func buildMockDagRunnerBinary(t *testing.T) string {

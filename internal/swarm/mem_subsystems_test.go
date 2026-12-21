@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/lsclient"
-	"github.com/WillBeebe/nectere/internal/swarm/commitment/v3"
-	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
-	"github.com/WillBeebe/nectere/internal/swarm/workspace"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/commitment/v3"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/modelprofile"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/workspace"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

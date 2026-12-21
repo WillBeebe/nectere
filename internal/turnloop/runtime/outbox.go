@@ -15,8 +15,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/WillBeebe/nectere/internal/turnloop/cogito"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/cogito"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
 const outboxSchemaSQL = `

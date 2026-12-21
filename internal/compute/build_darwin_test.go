@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/leaseworker"
+	"github.com/WillBeebe/nectere/v2/internal/leaseworker"
 )
 
 // Run the deployed recipe with the actual no-fork provider and tracking gate.

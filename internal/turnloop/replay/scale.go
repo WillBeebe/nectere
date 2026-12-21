@@ -9,13 +9,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/turnloop/admission"
-	"github.com/WillBeebe/nectere/internal/turnloop/collective"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
-	"github.com/WillBeebe/nectere/internal/turnloop/elastic"
-	"github.com/WillBeebe/nectere/internal/turnloop/revision"
-	"github.com/WillBeebe/nectere/internal/turnloop/runtime"
-	"github.com/WillBeebe/nectere/internal/turnloop/supervisor"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/admission"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/collective"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/elastic"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/revision"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/runtime"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/supervisor"
 )
 
 // RunScaleTier measures actual latency percentiles, memory growth, and

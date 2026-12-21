@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/lsclient"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 func newConvMetaMockHarness(t *testing.T, withSwarms bool, getTraj func(context.Context, string) (*lsclient.TrajectorySnapshot, error), getAll func(context.Context) (map[string]lsclient.TrajectorySummary, error)) (*serverTestHarness, *convMetaMockLS) {

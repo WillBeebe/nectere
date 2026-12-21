@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/recordpolicy"
+	"github.com/WillBeebe/nectere/v2/internal/recordpolicy"
 )
 
 func TestRecordingCommand(t *testing.T) {

@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/comlink/handset"
-	"github.com/WillBeebe/nectere/fari"
+	"github.com/WillBeebe/nectere/v2/fari"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

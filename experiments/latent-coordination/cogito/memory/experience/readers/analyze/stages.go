@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/memory/experience/readers/evidence"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/memory/experience/readers/evidence"
 )
 
 // Primary comparisons always preserve every assignment. The treatment cannot

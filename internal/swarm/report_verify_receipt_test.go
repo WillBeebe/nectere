@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/buildbroker"
+	"github.com/WillBeebe/nectere/v2/internal/buildbroker"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
 // CommitStatus reports the outcome of crossing the atomic visibility boundary

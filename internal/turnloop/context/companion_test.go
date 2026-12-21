@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/contextelastic"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/contextelastic"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
 func sampleV1EventAndSnap(t *testing.T, seq uint64, eventID string) (contract.TurnEvent, contract.DecisionSnapshot) {

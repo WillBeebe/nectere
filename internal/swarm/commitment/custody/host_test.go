@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/faribuild"
+	"github.com/WillBeebe/nectere/v2/internal/faribuild"
 )
 
 // --- Test Doubles (Thread-Safe, Wipe-Counted, Provider-Bound) ---

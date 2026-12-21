@@ -14,9 +14,9 @@ import (
 	"slices"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/cogitamus/experience"
-	"github.com/WillBeebe/nectere/internal/cogitamus/memoria"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/experience"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/memoria"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 	_ "modernc.org/sqlite"
 )
 

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/engine"
+	"github.com/WillBeebe/nectere/v2/internal/engine"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

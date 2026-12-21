@@ -8,7 +8,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	cg "github.com/WillBeebe/nectere/internal/cogitamus"
+	cg "github.com/WillBeebe/nectere/v2/internal/cogitamus"
 )
 
 func words(s string) []string {

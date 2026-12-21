@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/mcp"
+	"github.com/WillBeebe/nectere/v2/internal/mcp"
 )
 
 func TestJevPolicyCLI_ShowSetResetAndValidation(t *testing.T) {

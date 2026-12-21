@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/comlinkbridge"
-	"github.com/WillBeebe/nectere/internal/compute"
+	"github.com/WillBeebe/nectere/v2/internal/comlinkbridge"
+	"github.com/WillBeebe/nectere/v2/internal/compute"
 	"github.com/WillBeebe/nexum/v3/nex"
 	"github.com/WillBeebe/nexum/v3/session"
 	"github.com/WillBeebe/pactum"

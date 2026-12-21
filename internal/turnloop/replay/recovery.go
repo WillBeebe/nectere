@@ -9,12 +9,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/turnloop/admission"
-	"github.com/WillBeebe/nectere/internal/turnloop/commons"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
-	"github.com/WillBeebe/nectere/internal/turnloop/evidence"
-	"github.com/WillBeebe/nectere/internal/turnloop/runtime"
-	"github.com/WillBeebe/nectere/internal/turnloop/supervisor"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/admission"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/commons"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/evidence"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/runtime"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/supervisor"
 )
 
 // RunTwoRunnerUDSFaults verifies independent two-runner isolation over a 0600

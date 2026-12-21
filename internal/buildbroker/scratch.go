@@ -7,7 +7,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/WillBeebe/nectere/internal/hygiene"
+	"github.com/WillBeebe/nectere/v2/internal/hygiene"
 )
 
 // Environment switches for the per-run scratch root and -trimpath default.

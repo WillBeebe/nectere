@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/decisions"
+	"github.com/WillBeebe/nectere/v2/internal/decisions"
 )
 
 func newActiveReviewTestRunner(t *testing.T, tr decisions.Transport) *decisions.ShadowRunner {

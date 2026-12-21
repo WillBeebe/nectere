@@ -7,7 +7,7 @@ import (
 
 	n "github.com/WillBeebe/memoria/neighborhood"
 	p "github.com/WillBeebe/memoria/neighborhood/partners"
-	"github.com/WillBeebe/nectere/internal/consilium"
+	"github.com/WillBeebe/nectere/v2/internal/consilium"
 )
 
 type invitationTurn struct {

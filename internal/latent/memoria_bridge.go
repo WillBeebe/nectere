@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/faritext"
+	"github.com/WillBeebe/nectere/v2/internal/faritext"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

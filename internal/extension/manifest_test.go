@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere"
+	"github.com/WillBeebe/nectere/v2"
 )
 
 func testManifest() Manifest {

@@ -5,7 +5,7 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/WillBeebe/nectere/cogitamus/graph/internal/shortcut"
+	"github.com/WillBeebe/nectere/v2/cogitamus/graph/internal/shortcut"
 )
 
 //go:generate sh -c "faric go -package shortcut shortcut.fari > internal/shortcut/shortcut_gen.go"

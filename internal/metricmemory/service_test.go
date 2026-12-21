@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	m "github.com/WillBeebe/nectere/internal/metricmemory/frame"
-	"github.com/WillBeebe/nectere/internal/telemetry"
+	m "github.com/WillBeebe/nectere/v2/internal/metricmemory/frame"
+	"github.com/WillBeebe/nectere/v2/internal/telemetry"
 )
 
 func TestServiceOptIn(t *testing.T) {

@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/buildbroker"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
-	"github.com/WillBeebe/nectere/internal/turnloop/supervisor"
+	"github.com/WillBeebe/nectere/v2/internal/buildbroker"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/supervisor"
 )
 
 // Standard CallerMeta keys recognized by NewLocalRunAuthResolver for dag-runner

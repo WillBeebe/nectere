@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm/placement"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/placement"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
 const (

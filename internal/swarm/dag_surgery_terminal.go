@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 )
 
 // SkipTask transitions an unclaimed or waiting task to terminal skipped (or superseded

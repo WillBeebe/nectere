@@ -4,8 +4,8 @@
 package lookahead
 
 import (
-	"github.com/WillBeebe/nectere/cogitamus/lookahead/internal/policy"
-	"github.com/WillBeebe/nectere/cogitamus/recall"
+	"github.com/WillBeebe/nectere/v2/cogitamus/lookahead/internal/policy"
+	"github.com/WillBeebe/nectere/v2/cogitamus/recall"
 )
 
 const MaxHops = 16

@@ -18,13 +18,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/comlinkconfig"
-	"github.com/WillBeebe/nectere/internal/compute"
-	"github.com/WillBeebe/nectere/internal/lsclient"
-	"github.com/WillBeebe/nectere/internal/swarm"
-	"github.com/WillBeebe/nectere/internal/swarm/state"
-	statebackend "github.com/WillBeebe/nectere/internal/swarm/state/backend"
-	"github.com/WillBeebe/nectere/internal/telemetry"
+	"github.com/WillBeebe/nectere/v2/internal/comlinkconfig"
+	"github.com/WillBeebe/nectere/v2/internal/compute"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/state"
+	statebackend "github.com/WillBeebe/nectere/v2/internal/swarm/state/backend"
+	"github.com/WillBeebe/nectere/v2/internal/telemetry"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/comlink/handset"
-	"github.com/WillBeebe/nectere/internal/binarycall"
+	"github.com/WillBeebe/nectere/v2/internal/binarycall"
 	"github.com/WillBeebe/nexum/v3/circuit"
 	"github.com/WillBeebe/nexum/v3/nex"
 )

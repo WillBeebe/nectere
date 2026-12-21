@@ -13,7 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/WillBeebe/nectere/internal/modelguide/policy"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide/policy"
 )
 
 //go:embed bundle.json

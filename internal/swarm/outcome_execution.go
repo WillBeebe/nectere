@@ -3,8 +3,8 @@ package swarm
 import (
 	"slices"
 
-	"github.com/WillBeebe/nectere/internal/buildbroker"
-	"github.com/WillBeebe/nectere/internal/swarm/views/progress"
+	"github.com/WillBeebe/nectere/v2/internal/buildbroker"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/views/progress"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

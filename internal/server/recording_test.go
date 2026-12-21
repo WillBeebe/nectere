@@ -18,11 +18,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/agentlisten"
-	"github.com/WillBeebe/nectere/internal/coordination"
-	"github.com/WillBeebe/nectere/internal/farirecord"
-	"github.com/WillBeebe/nectere/internal/recordpolicy"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/agentlisten"
+	"github.com/WillBeebe/nectere/v2/internal/coordination"
+	"github.com/WillBeebe/nectere/v2/internal/farirecord"
+	"github.com/WillBeebe/nectere/v2/internal/recordpolicy"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 func TestRecordingOperatorOnly(t *testing.T) {

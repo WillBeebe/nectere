@@ -12,9 +12,9 @@ import (
 	"slices"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/cogitamus/experience"
-	"github.com/WillBeebe/nectere/internal/cogitamus/memoria"
-	statebackend "github.com/WillBeebe/nectere/internal/swarm/state/backend"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/experience"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/memoria"
+	statebackend "github.com/WillBeebe/nectere/v2/internal/swarm/state/backend"
 )
 
 // MemoriaEvents yields one observation per accepted task, sorted by task name.

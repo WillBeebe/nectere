@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/cogitamus/experience"
-	"github.com/WillBeebe/nectere/internal/cogitamus/memoria"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/experience"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/memoria"
 )
 
 func runMemoriaTrial(args []string, stdout io.Writer) error {

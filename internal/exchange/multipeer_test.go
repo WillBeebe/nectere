@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"github.com/WillBeebe/fabrica"
-	"github.com/WillBeebe/nectere/internal/comlinkbridge"
-	"github.com/WillBeebe/nectere/internal/compute"
-	"github.com/WillBeebe/nectere/internal/leaseworker"
+	"github.com/WillBeebe/nectere/v2/internal/comlinkbridge"
+	"github.com/WillBeebe/nectere/v2/internal/compute"
+	"github.com/WillBeebe/nectere/v2/internal/leaseworker"
 )
 
 func makeTestPeer(t *testing.T, id, numHex, daemonHex string) (secrets, PeerConfig) {

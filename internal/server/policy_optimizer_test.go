@@ -9,12 +9,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/codevents"
-	"github.com/WillBeebe/nectere/internal/modelguide"
-	guidepolicy "github.com/WillBeebe/nectere/internal/modelguide/policy"
-	"github.com/WillBeebe/nectere/internal/modeltaper"
-	taperpolicy "github.com/WillBeebe/nectere/internal/modeltaper/policy"
-	"github.com/WillBeebe/nectere/internal/policyopt"
+	"github.com/WillBeebe/nectere/v2/internal/codevents"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
+	guidepolicy "github.com/WillBeebe/nectere/v2/internal/modelguide/policy"
+	"github.com/WillBeebe/nectere/v2/internal/modeltaper"
+	taperpolicy "github.com/WillBeebe/nectere/v2/internal/modeltaper/policy"
+	"github.com/WillBeebe/nectere/v2/internal/policyopt"
 )
 
 func TestPolicyOptimizerAndEventsAPI(t *testing.T) {

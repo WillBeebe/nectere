@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/WillBeebe/nectere/cogitamus/meaning"
+	"github.com/WillBeebe/nectere/v2/cogitamus/meaning"
 )
 
 // This phrasing misses both local decoders. Pin that precondition with

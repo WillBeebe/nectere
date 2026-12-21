@@ -4,8 +4,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/WillBeebe/nectere/cogitamus/lookahead"
-	rc "github.com/WillBeebe/nectere/cogitamus/reconsider"
+	"github.com/WillBeebe/nectere/v2/cogitamus/lookahead"
+	rc "github.com/WillBeebe/nectere/v2/cogitamus/reconsider"
 )
 
 func TestVoteTable(t *testing.T) {

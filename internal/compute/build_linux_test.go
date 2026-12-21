@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/leaseworker"
+	"github.com/WillBeebe/nectere/v2/internal/leaseworker"
 )
 
 // Exercise the probe, a real compiler, and proof of exit of a collected unit.

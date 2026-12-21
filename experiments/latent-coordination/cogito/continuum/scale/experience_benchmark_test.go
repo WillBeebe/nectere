@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/WillBeebe/nectere/cogitamus/lookahead"
-	"github.com/WillBeebe/nectere/cogitamus/meaning"
+	"github.com/WillBeebe/nectere/v2/cogitamus/lookahead"
+	"github.com/WillBeebe/nectere/v2/cogitamus/meaning"
 )
 
 // BenchmarkVoiceRoutes times only the authorized catalog lookup on the same

@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/mcp"
+	"github.com/WillBeebe/nectere/v2/internal/mcp"
 )
 
 func (s *Server) currentUIPrefs() mcp.UIPrefs {

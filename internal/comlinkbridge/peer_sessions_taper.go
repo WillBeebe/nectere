@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/telemetry"
+	"github.com/WillBeebe/nectere/v2/internal/telemetry"
 )
 
 const defaultMidTaskTaperRPCTimeout = 12 * time.Second

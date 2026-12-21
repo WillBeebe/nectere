@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/leaseworker"
+	"github.com/WillBeebe/nectere/v2/internal/leaseworker"
 )
 
 func TestIsolatedRunnerProbesBeforeAdvertising(t *testing.T) {

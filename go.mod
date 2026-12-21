@@ -1,4 +1,4 @@
-module github.com/WillBeebe/nectere
+module github.com/WillBeebe/nectere/v2
 
 go 1.26.0
 
@@ -11,6 +11,7 @@ require (
 	github.com/WillBeebe/forum v0.0.0-20261213220523-8840e4b6371b
 	github.com/WillBeebe/instantia v0.1.0
 	github.com/WillBeebe/memoria v0.0.0-20261221015217-0849937fa589
+	github.com/WillBeebe/nectere v1.29.0
 	github.com/WillBeebe/nectere-extensions v1.0.1
 	github.com/WillBeebe/nexum/v3 v3.7.0
 	github.com/WillBeebe/pactum v0.0.0-20261213220523-05fb0e462670

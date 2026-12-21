@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/modelguide/policy"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide/policy"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

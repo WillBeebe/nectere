@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/WillBeebe/nectere/codex"
+	"github.com/WillBeebe/nectere/v2/codex"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

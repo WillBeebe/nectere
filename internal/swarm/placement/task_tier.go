@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/faricore/limits"
-	"github.com/WillBeebe/nectere/internal/faritext"
+	"github.com/WillBeebe/nectere/v2/internal/faricore/limits"
+	"github.com/WillBeebe/nectere/v2/internal/faritext"
 )
 
 // Overlap preserves substring matches at a named input boundary.

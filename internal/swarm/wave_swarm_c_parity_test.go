@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/swarm/routing"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/routing"
 )
 
 const waveSwarmCOraclePath = "testdata/wave_swarm_c_oracle.json"

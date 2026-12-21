@@ -6,8 +6,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/decisions"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/decisions"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 // Bounded, operator-only playback. Keep this projection independent of the

@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/comlinkconfig"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/comlinkconfig"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 const (

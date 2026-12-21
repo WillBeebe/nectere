@@ -9,10 +9,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/turnloop/admission"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
-	"github.com/WillBeebe/nectere/internal/turnloop/elastic"
-	"github.com/WillBeebe/nectere/internal/turnloop/supervisor"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/admission"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/elastic"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/supervisor"
 )
 
 // RunMultidimensionalPressure verifies simultaneous CPU + memory + exact and

@@ -7,7 +7,7 @@ import (
 	goruntime "runtime"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/turnloop/cogito"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/cogito"
 )
 
 // KnownPreIntegrationGaps documents the honest pre-integration verification

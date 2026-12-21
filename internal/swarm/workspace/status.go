@@ -11,10 +11,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/swarm/collaboration"
-	"github.com/WillBeebe/nectere/internal/swarm/model"
-	"github.com/WillBeebe/nectere/internal/worktree"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/collaboration"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/worktree"
 )
 
 // --- Workspace Status, Attribution & Active Listing (SWR Cached) ---

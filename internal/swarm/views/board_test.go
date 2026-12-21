@@ -3,8 +3,8 @@ package views
 import (
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/swarm/collaboration"
-	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/collaboration"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 )
 
 func TestFilteredBoardPaginationAndCursorPreserveUnseenWake(t *testing.T) {

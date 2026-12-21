@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	swarmruntime "github.com/WillBeebe/nectere/internal/swarm/runtime"
+	swarmruntime "github.com/WillBeebe/nectere/v2/internal/swarm/runtime"
 )
 
 func TestWakeObservationRejectsReplacedConversation(t *testing.T) {

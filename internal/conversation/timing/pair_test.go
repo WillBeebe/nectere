@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/WillBeebe/fari/wire/fari4/media"
-	"github.com/WillBeebe/nectere/internal/conversation/answered"
+	"github.com/WillBeebe/nectere/v2/internal/conversation/answered"
 )
 
 func newMediaPair(t *testing.T) *Pair {

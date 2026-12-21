@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	cg "github.com/WillBeebe/nectere/internal/cogitamus"
+	cg "github.com/WillBeebe/nectere/v2/internal/cogitamus"
 )
 
 func TestFrozenReplay(t *testing.T) {

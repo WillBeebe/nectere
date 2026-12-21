@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 )
 
 // formatRoleKickoff builds a concise, role-specific kickoff prompt with exact MCP signatures

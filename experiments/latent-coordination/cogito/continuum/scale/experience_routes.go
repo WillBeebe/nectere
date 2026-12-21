@@ -9,8 +9,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/WillBeebe/nectere/cogitamus/lookahead"
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/continuum/lookahead/worlds"
+	"github.com/WillBeebe/nectere/v2/cogitamus/lookahead"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/continuum/lookahead/worlds"
 )
 
 type routeCounts struct {

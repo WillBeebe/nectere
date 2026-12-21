@@ -15,12 +15,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/agentlisten"
-	"github.com/WillBeebe/nectere/internal/agentremote"
-	"github.com/WillBeebe/nectere/internal/farirecord"
-	"github.com/WillBeebe/nectere/internal/recordpolicy"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/agentlisten"
+	"github.com/WillBeebe/nectere/v2/internal/agentremote"
+	"github.com/WillBeebe/nectere/v2/internal/farirecord"
+	"github.com/WillBeebe/nectere/v2/internal/recordpolicy"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 // Authorization never comes from a swarm, repo, policy supplied in a request,

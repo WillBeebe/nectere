@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
 func TestNegotiateVersionV2V1AndUnknownFailClosed(t *testing.T) {

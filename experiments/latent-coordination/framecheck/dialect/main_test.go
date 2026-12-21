@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/fari"
+	"github.com/WillBeebe/nectere/v2/fari"
 )
 
 // Send the low three bits directly. The remaining three guesses are zero.

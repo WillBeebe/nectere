@@ -9,7 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/WillBeebe/nectere/internal/swarm/state"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/state"
 )
 
 const CompatibilityFile = "swarm-compatibility.json"

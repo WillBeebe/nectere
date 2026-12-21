@@ -6,9 +6,9 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/WillBeebe/nectere/internal/faritext"
-	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
-	swarmruntime "github.com/WillBeebe/nectere/internal/swarm/runtime"
+	"github.com/WillBeebe/nectere/v2/internal/faritext"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
+	swarmruntime "github.com/WillBeebe/nectere/v2/internal/swarm/runtime"
 )
 
 const (

@@ -12,8 +12,8 @@ import (
 	"time"
 	"weak"
 
-	"github.com/WillBeebe/nectere/internal/compute"
-	"github.com/WillBeebe/nectere/internal/telemetry"
+	"github.com/WillBeebe/nectere/v2/internal/compute"
+	"github.com/WillBeebe/nectere/v2/internal/telemetry"
 )
 
 const (

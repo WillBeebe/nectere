@@ -7,7 +7,7 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/WillBeebe/nectere/cogitamus/turn/internal/rules"
+	"github.com/WillBeebe/nectere/v2/cogitamus/turn/internal/rules"
 )
 
 const (

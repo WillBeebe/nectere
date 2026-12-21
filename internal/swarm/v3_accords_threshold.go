@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/WillBeebe/nectere/internal/swarm/commitment/custody"
-	"github.com/WillBeebe/nectere/internal/swarm/commitment/v3"
-	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/commitment/custody"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/commitment/v3"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

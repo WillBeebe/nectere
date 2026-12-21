@@ -9,7 +9,7 @@ import (
 	"slices"
 
 	"github.com/WillBeebe/fabrica"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
 // Reconcile enumerates live OS scopes via sup (without holding any DB lock),

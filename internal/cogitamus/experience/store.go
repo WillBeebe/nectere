@@ -11,7 +11,7 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/WillBeebe/nectere/internal/cogitamus/memoria"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/memoria"
 )
 
 // One publisher per daemon data directory. All swarms under that manager

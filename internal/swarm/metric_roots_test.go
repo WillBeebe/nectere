@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/cogitamus/memoria"
-	metrics "github.com/WillBeebe/nectere/internal/metricmemory/frame"
-	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/memoria"
+	metrics "github.com/WillBeebe/nectere/v2/internal/metricmemory/frame"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 )
 
 func metricTestKey() []byte {

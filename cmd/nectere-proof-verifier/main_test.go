@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/execagents"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/execagents"
 )
 
 func TestProofVerifier_RunCLI(t *testing.T) {

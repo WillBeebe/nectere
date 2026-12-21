@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/WillBeebe/nectere/cogitamus/turn/internal/rules"
+	"github.com/WillBeebe/nectere/v2/cogitamus/turn/internal/rules"
 )
 
 const warm = "../../experiments/latent-coordination/cogito/audio/warm/"

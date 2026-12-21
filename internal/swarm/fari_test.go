@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/fari"
-	"github.com/WillBeebe/nectere/internal/scriptum/link"
+	"github.com/WillBeebe/nectere/v2/fari"
+	"github.com/WillBeebe/nectere/v2/internal/scriptum/link"
 )
 
 func setupFariTestSwarm(t *testing.T, names ...string) (*Manager, string, map[string]string) {

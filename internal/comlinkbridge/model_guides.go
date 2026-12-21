@@ -1,8 +1,8 @@
 package comlinkbridge
 
 import (
-	"github.com/WillBeebe/nectere/internal/lsclient"
-	"github.com/WillBeebe/nectere/internal/modelguide"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 )
 
 // Send the source digest and task classification, never a second executable

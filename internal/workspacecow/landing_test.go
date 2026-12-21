@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/worktree"
+	"github.com/WillBeebe/nectere/v2/internal/worktree"
 )
 
 func TestLanding_ConcurrentSamePackageDisjointFiles(t *testing.T) {

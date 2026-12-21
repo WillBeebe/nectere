@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/extension"
+	"github.com/WillBeebe/nectere/v2/internal/extension"
 )
 
 // Plugin builds the requested host command and its companion helpers. The

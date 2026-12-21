@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
 func TestMissedParallelismGoldenFixtures_350_120_0(t *testing.T) {

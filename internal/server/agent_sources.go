@@ -12,9 +12,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/agentremote"
-	"github.com/WillBeebe/nectere/internal/farirecord"
-	"github.com/WillBeebe/nectere/internal/recordpolicy"
+	"github.com/WillBeebe/nectere/v2/internal/agentremote"
+	"github.com/WillBeebe/nectere/v2/internal/farirecord"
+	"github.com/WillBeebe/nectere/v2/internal/recordpolicy"
 )
 
 // Only the local operator's owner-only file names SSH targets. Pin it to

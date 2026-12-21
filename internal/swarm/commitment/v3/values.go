@@ -3,9 +3,9 @@ package v3
 import (
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/swarm/commitment/identity"
-	"github.com/WillBeebe/nectere/internal/swarm/lineage"
-	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/commitment/identity"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/lineage"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

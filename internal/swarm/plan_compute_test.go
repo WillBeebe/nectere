@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/cogitamus"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus"
 )
 
 func TestGreedyParallelTarget(t *testing.T) {

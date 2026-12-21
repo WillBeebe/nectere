@@ -3,12 +3,12 @@ package swarm
 import (
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/lsclient"
-	lsmodel "github.com/WillBeebe/nectere/internal/lsclient/model"
-	"github.com/WillBeebe/nectere/internal/swarm/model"
-	"github.com/WillBeebe/nectere/internal/swarm/state"
-	"github.com/WillBeebe/nectere/internal/worktree"
-	wtmodel "github.com/WillBeebe/nectere/internal/worktree/model"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	lsmodel "github.com/WillBeebe/nectere/v2/internal/lsclient/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/state"
+	"github.com/WillBeebe/nectere/v2/internal/worktree"
+	wtmodel "github.com/WillBeebe/nectere/v2/internal/worktree/model"
 )
 
 // Assignment checks preserve source compatibility for callers using the facade,

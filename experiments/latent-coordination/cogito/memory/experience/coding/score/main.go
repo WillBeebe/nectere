@@ -13,7 +13,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/cogitamus/experience"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/experience"
 	_ "modernc.org/sqlite"
 )
 

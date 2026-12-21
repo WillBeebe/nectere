@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/fides"
-	"github.com/WillBeebe/nectere/internal/fidestest"
+	"github.com/WillBeebe/nectere/v2/fides"
+	"github.com/WillBeebe/nectere/v2/internal/fidestest"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

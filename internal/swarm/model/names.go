@@ -3,7 +3,7 @@ package model
 import (
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/faritext"
+	"github.com/WillBeebe/nectere/v2/internal/faritext"
 )
 
 func InferModelFamily(label, enum, requested string) string {

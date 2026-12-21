@@ -3,8 +3,8 @@ package swarm
 import (
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/faritext"
-	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/v2/internal/faritext"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 )
 
 func isTerminalTelemetryPhase(status string) bool {

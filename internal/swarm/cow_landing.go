@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm/workspace"
-	"github.com/WillBeebe/nectere/internal/workspacecow"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/workspace"
+	"github.com/WillBeebe/nectere/v2/internal/workspacecow"
 )
 
 type swarmCoWEntry struct {

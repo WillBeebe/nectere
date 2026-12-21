@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 type workspacePeerResolver struct {

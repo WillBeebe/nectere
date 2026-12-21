@@ -13,7 +13,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/WillBeebe/nectere/cogitamus/graph/internal/shortcut"
+	"github.com/WillBeebe/nectere/v2/cogitamus/graph/internal/shortcut"
 )
 
 func TestShortcutPolicy(t *testing.T) {

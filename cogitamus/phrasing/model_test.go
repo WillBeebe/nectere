@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/WillBeebe/nectere/cogitamus/meaning"
-	"github.com/WillBeebe/nectere/cogitamus/phrasing/internal/policy"
+	"github.com/WillBeebe/nectere/v2/cogitamus/meaning"
+	"github.com/WillBeebe/nectere/v2/cogitamus/phrasing/internal/policy"
 )
 
 func TestLearningAndUnknownNames(t *testing.T) {

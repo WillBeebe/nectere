@@ -10,9 +10,9 @@ import (
 	"os"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/aggregation"
-	"github.com/WillBeebe/nectere/internal/discovery"
-	"github.com/WillBeebe/nectere/internal/reproduction"
+	"github.com/WillBeebe/nectere/v2/internal/aggregation"
+	"github.com/WillBeebe/nectere/v2/internal/discovery"
+	"github.com/WillBeebe/nectere/v2/internal/reproduction"
 	"github.com/WillBeebe/nexum/v3/portus"
 )
 

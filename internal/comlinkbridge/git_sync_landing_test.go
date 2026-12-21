@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/workspacecow"
-	"github.com/WillBeebe/nectere/internal/worktree"
+	"github.com/WillBeebe/nectere/v2/internal/workspacecow"
+	"github.com/WillBeebe/nectere/v2/internal/worktree"
 )
 
 func setupGitSyncLandingRepos(t *testing.T) (bareDir, localRepo, remoteRepoA, remoteRepoB, baseSHA string) {

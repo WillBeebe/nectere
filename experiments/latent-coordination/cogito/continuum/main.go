@@ -20,8 +20,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/continuum/chat"
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/continuum/voice"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/continuum/chat"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/continuum/voice"
 )
 
 //go:embed web

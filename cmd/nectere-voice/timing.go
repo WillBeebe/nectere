@@ -13,7 +13,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/voicegraph/timingapi"
+	"github.com/WillBeebe/nectere/v2/internal/voicegraph/timingapi"
 )
 
 func runTimingFile(ctx context.Context, hc *http.Client, base, swarmID, token, task, path string) error {

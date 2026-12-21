@@ -8,9 +8,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/WillBeebe/nectere/internal/lsclient"
-	"github.com/WillBeebe/nectere/internal/schema"
-	swarmruntime "github.com/WillBeebe/nectere/internal/swarm/runtime"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/schema"
+	swarmruntime "github.com/WillBeebe/nectere/v2/internal/swarm/runtime"
 )
 
 const defaultPromptSupervisorModel = "flash-lite"

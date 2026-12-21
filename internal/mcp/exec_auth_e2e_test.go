@@ -12,12 +12,13 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere-extensions/helpers"
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/execagents"
-	"github.com/WillBeebe/nectere/internal/execauth"
-	"github.com/WillBeebe/nectere/internal/mcp"
-	"github.com/WillBeebe/nectere/internal/server"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/execagents"
+	"github.com/WillBeebe/nectere/v2/internal/execauth"
+	"github.com/WillBeebe/nectere/v2/internal/exttest"
+	"github.com/WillBeebe/nectere/v2/internal/mcp"
+	"github.com/WillBeebe/nectere/v2/internal/server"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 	"gopkg.in/yaml.v3"
 )
 
@@ -271,7 +272,7 @@ func TestExecAuth_Style3GateWitnessSignedReviewSub500msZeroTokens(t *testing.T) 
 		},
 	})
 	start := time.Now()
-	turnResp, err := helpers.NewGateWitnessEngine().HandleTurn(ctx, client, env, execagents.TurnRequest{
+	turnResp, err := exttest.NewGateWitnessEngine().HandleTurn(ctx, client, env, execagents.TurnRequest{
 		ID: "turn-1", Type: "turn", SwarmID: sid, TaskName: "t_gate", WorkspaceRoot: wsDir, Payload: payloadRaw,
 	})
 	elapsed := time.Since(start)

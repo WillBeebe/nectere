@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm/state"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/state"
 )
 
 func TestPruneStaleChildPreservesReplacementOnSameGeneration(t *testing.T) {

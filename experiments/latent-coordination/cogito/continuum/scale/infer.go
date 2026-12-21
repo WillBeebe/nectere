@@ -8,9 +8,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/WillBeebe/nectere/cogitamus/frames"
-	"github.com/WillBeebe/nectere/cogitamus/meaning"
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/continuum/scale/internal/policy"
+	"github.com/WillBeebe/nectere/v2/cogitamus/frames"
+	"github.com/WillBeebe/nectere/v2/cogitamus/meaning"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/continuum/scale/internal/policy"
 )
 
 func read(path string, v any) { b, err := os.ReadFile(path); must(err); must(json.Unmarshal(b, v)) }

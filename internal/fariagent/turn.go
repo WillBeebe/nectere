@@ -12,10 +12,10 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/WillBeebe/nectere/fari"
-	"github.com/WillBeebe/nectere/internal/schema"
-	"github.com/WillBeebe/nectere/internal/swarm"
-	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/fari"
+	"github.com/WillBeebe/nectere/v2/internal/schema"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 )
 
 // TurnResult identifies the signed member conversation inside a Comlink call.

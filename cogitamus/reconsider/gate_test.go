@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/cogitamus/meaning"
+	"github.com/WillBeebe/nectere/v2/cogitamus/meaning"
 )
 
 func TestReconsider(t *testing.T) {

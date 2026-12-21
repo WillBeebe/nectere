@@ -24,13 +24,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/WillBeebe/nectere/cogitamus/meaning"
-	"github.com/WillBeebe/nectere/cogitamus/phrasing"
-	"github.com/WillBeebe/nectere/cogitamus/phrasing/ollama"
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/continuum/lab/transcriber"
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/continuum/quickvoice"
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/continuum/roundtable"
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/continuum/voice"
+	"github.com/WillBeebe/nectere/v2/cogitamus/meaning"
+	"github.com/WillBeebe/nectere/v2/cogitamus/phrasing"
+	"github.com/WillBeebe/nectere/v2/cogitamus/phrasing/ollama"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/continuum/lab/transcriber"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/continuum/quickvoice"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/continuum/roundtable"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/continuum/voice"
 )
 
 //go:embed web

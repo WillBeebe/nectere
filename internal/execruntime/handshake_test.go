@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/execagents"
+	"github.com/WillBeebe/nectere/v2/internal/execagents"
 )
 
 func TestInvalidInitNeverPublishesReady(t *testing.T) {

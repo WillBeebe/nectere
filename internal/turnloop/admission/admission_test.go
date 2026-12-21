@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/leaseworker"
-	"github.com/WillBeebe/nectere/internal/turnloop/commons"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
-	"github.com/WillBeebe/nectere/internal/turnloop/evidence"
-	"github.com/WillBeebe/nectere/internal/turnloop/supervisor"
+	"github.com/WillBeebe/nectere/v2/internal/leaseworker"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/commons"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/evidence"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/supervisor"
 )
 
 // --- Shared Test Fixtures (real F + real G + real E + real H + FakeClock) ---
@@ -610,7 +610,7 @@ func TestZeroDepBrokerHooksPureStdlibAndEndToEnd(t *testing.T) {
 			return
 		}
 		if pkg := rt.PkgPath(); pkg != "" {
-			if strings.Contains(pkg, "github.com/WillBeebe/nectere") || strings.Contains(pkg, "github.com/WillBeebe/fabrica") {
+			if strings.Contains(pkg, "github.com/WillBeebe/nectere/v2") || strings.Contains(pkg, "github.com/WillBeebe/fabrica") {
 				t.Fatalf("ZeroDepBrokerHooks boundary violation at %s: references internal/external package %q (%s)", path, pkg, rt)
 			}
 		}

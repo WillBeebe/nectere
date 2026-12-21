@@ -17,8 +17,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/WillBeebe/nectere/internal/compute"
-	"github.com/WillBeebe/nectere/internal/exchange"
+	"github.com/WillBeebe/nectere/v2/internal/compute"
+	"github.com/WillBeebe/nectere/v2/internal/exchange"
 	"github.com/WillBeebe/speculum"
 	"golang.org/x/sys/unix"
 )

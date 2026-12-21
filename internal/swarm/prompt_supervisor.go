@@ -7,10 +7,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/lsclient"
-	swarmruntime "github.com/WillBeebe/nectere/internal/swarm/runtime"
-	"github.com/WillBeebe/nectere/internal/swarm/runtime/host"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	swarmruntime "github.com/WillBeebe/nectere/v2/internal/swarm/runtime"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/runtime/host"
 )
 
 type swarmPromptSupervisor struct {

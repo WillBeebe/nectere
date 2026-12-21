@@ -10,10 +10,10 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
-	"github.com/WillBeebe/nectere/internal/swarm/lineage"
-	"github.com/WillBeebe/nectere/internal/swarm/state"
-	statebackend "github.com/WillBeebe/nectere/internal/swarm/state/backend"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/lineage"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/state"
+	statebackend "github.com/WillBeebe/nectere/v2/internal/swarm/state/backend"
 )
 
 const childCreateKind = "local_child_create_v1"

@@ -1,6 +1,6 @@
 package lifecycle
 
-import "github.com/WillBeebe/nectere/internal/swarm/model"
+import "github.com/WillBeebe/nectere/v2/internal/swarm/model"
 
 type EpochStatusCommand struct {
 	Height              uint64

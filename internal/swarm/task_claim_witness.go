@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/faritext"
+	"github.com/WillBeebe/nectere/v2/internal/faritext"
 )
 
 // EnvGuidedReview enables opt-in guided witness safeguards when set to a truthy

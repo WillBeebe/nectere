@@ -3,7 +3,7 @@ package mcp
 import (
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 func TestNX456_MCPToolsBudgetTransferSteerAndPrefixSteal(t *testing.T) {

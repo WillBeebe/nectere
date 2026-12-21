@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
 func brokerTestAuthority(runnerID, leaseID string, baseUTC time.Time) contract.CallerAuthority {

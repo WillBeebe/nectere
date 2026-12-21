@@ -9,7 +9,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/WillBeebe/nectere/internal/cogitamus/memoria"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/memoria"
 )
 
 // Memoria's memory.cjs publisher produced these exact snapshots for room test.

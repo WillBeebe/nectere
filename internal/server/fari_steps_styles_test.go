@@ -3,7 +3,7 @@ package server
 import (
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/server/surfaces/tasksteps"
+	"github.com/WillBeebe/nectere/v2/internal/server/surfaces/tasksteps"
 )
 
 func TestFariTaskStepsStyles(t *testing.T) {

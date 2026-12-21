@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/cogitamus/experience"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/experience"
 )
 
 // Each manager has one publisher per data directory. Child readers share

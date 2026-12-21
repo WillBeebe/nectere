@@ -2,8 +2,8 @@ package workspace
 
 import (
 	"errors"
-	"github.com/WillBeebe/nectere/internal/swarm/model"
-	"github.com/WillBeebe/nectere/internal/worktree"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/worktree"
 	"path/filepath"
 	"sync"
 	"testing"

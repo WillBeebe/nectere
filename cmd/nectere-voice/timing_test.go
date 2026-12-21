@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/voicegraph/timingapi"
+	"github.com/WillBeebe/nectere/v2/internal/voicegraph/timingapi"
 )
 
 func TestFari5TimingClient(t *testing.T) {

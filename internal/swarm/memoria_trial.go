@@ -5,11 +5,11 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/WillBeebe/nectere/internal/codexmodel"
-	"github.com/WillBeebe/nectere/internal/cogitamus/experience"
-	"github.com/WillBeebe/nectere/internal/cogitamus/rework"
-	"github.com/WillBeebe/nectere/internal/harness"
-	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/codexmodel"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/experience"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/rework"
+	"github.com/WillBeebe/nectere/v2/internal/harness"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 )
 
 func memoryRoot(ls *liveSwarm) string {

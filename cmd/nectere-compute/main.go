@@ -14,9 +14,9 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/compute"
-	"github.com/WillBeebe/nectere/internal/exchange"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/compute"
+	"github.com/WillBeebe/nectere/v2/internal/exchange"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

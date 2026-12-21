@@ -1,6 +1,6 @@
 # Codex for Go
 
-`github.com/WillBeebe/nectere/codex` is the public in-memory ring database. The Go package has no dependency on Scriptum, the swarm manager or MCP. It also shares this directory with the [OpenAI Codex plugin](../docs/CODEX_DRIVER.md), whose release bundles are assembled separately.
+`github.com/WillBeebe/nectere/v2/codex` is the public in-memory ring database. The Go package has no dependency on Scriptum, the swarm manager or MCP. It also shares this directory with the [OpenAI Codex plugin](../docs/CODEX_DRIVER.md), whose release bundles are assembled separately.
 
 ## Local memory
 

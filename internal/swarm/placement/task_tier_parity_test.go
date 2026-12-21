@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/faricore/limits"
+	"github.com/WillBeebe/nectere/v2/internal/faricore/limits"
 )
 
 // Original Go word lists and helpers retained verbatim as a test-only second

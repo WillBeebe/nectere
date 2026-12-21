@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 type jevRuntimePolicyPostReq struct {

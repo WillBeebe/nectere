@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/mcp"
+	"github.com/WillBeebe/nectere/v2/internal/mcp"
 )
 
 func TestResolveBridgeSessionID(t *testing.T) {

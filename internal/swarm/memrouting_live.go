@@ -10,9 +10,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/WillBeebe/nectere/internal/memrouting"
-	"github.com/WillBeebe/nectere/internal/modeltaper"
-	"github.com/WillBeebe/nectere/internal/swarm/workspace"
+	"github.com/WillBeebe/nectere/v2/internal/memrouting"
+	"github.com/WillBeebe/nectere/v2/internal/modeltaper"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/workspace"
 )
 
 const memroutingDefaultRoom = "default"

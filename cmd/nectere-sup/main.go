@@ -22,10 +22,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/daemon"
-	"github.com/WillBeebe/nectere/internal/release"
-	"github.com/WillBeebe/nectere/internal/supervisor"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/daemon"
+	"github.com/WillBeebe/nectere/v2/internal/release"
+	"github.com/WillBeebe/nectere/v2/internal/supervisor"
 )
 
 const (

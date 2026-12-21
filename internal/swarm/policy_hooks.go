@@ -3,7 +3,7 @@ package swarm
 import (
 	"context"
 
-	"github.com/WillBeebe/nectere/internal/codevents"
+	"github.com/WillBeebe/nectere/v2/internal/codevents"
 )
 
 // SetPostRetrainHook registers (or clears when fn == nil) a callback invoked

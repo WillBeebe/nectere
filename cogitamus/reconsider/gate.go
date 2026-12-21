@@ -8,8 +8,8 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/WillBeebe/nectere/cogitamus/meaning"
-	"github.com/WillBeebe/nectere/cogitamus/reconsider/internal/policy"
+	"github.com/WillBeebe/nectere/v2/cogitamus/meaning"
+	"github.com/WillBeebe/nectere/v2/cogitamus/reconsider/internal/policy"
 )
 
 type Hearing struct {

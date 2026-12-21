@@ -12,8 +12,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/WillBeebe/nectere/cogitamus/meaning"
-	"github.com/WillBeebe/nectere/cogitamus/phrasing/internal/policy"
+	"github.com/WillBeebe/nectere/v2/cogitamus/meaning"
+	"github.com/WillBeebe/nectere/v2/cogitamus/phrasing/internal/policy"
 )
 
 //go:embed weights.json.gz

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 func TestCodexDispatchRequiresVerifiedLocalMembership(t *testing.T) {

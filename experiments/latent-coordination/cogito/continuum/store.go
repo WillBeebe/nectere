@@ -10,11 +10,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/WillBeebe/nectere/cogitamus/meaning"
-	"github.com/WillBeebe/nectere/cogitamus/recall"
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/continuum/chat"
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/continuum/voice"
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/continuum/wire"
+	"github.com/WillBeebe/nectere/v2/cogitamus/meaning"
+	"github.com/WillBeebe/nectere/v2/cogitamus/recall"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/continuum/chat"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/continuum/voice"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/continuum/wire"
 )
 
 type conversation struct {

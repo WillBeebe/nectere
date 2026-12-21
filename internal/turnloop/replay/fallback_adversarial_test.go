@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/turnloop/collective"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/collective"
 )
 
 func TestCogitamusFallbackAdversarialSuite(t *testing.T) {

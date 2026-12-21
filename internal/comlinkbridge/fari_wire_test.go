@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/coordination"
-	"github.com/WillBeebe/nectere/internal/farirecord"
+	"github.com/WillBeebe/nectere/v2/internal/coordination"
+	"github.com/WillBeebe/nectere/v2/internal/farirecord"
 )
 
 // Keep a copy of the actual text a carrier would send. Tests below never

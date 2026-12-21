@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/daemon"
+	"github.com/WillBeebe/nectere/v2/internal/daemon"
 )
 
 var daemonValueFlags = map[string]bool{

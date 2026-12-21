@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/worktree"
+	"github.com/WillBeebe/nectere/v2/internal/worktree"
 )
 
 // CoWWorkspaceRecord captures Workspace Bus metadata for an active local CoW

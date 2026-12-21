@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm/obligations"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/obligations"
 )
 
 func (ls *liveSwarm) buildPathLeaseReqLocked(rec *TaskRecord, assignee string) pathLeaseRequest {

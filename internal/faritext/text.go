@@ -5,7 +5,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/WillBeebe/nectere/internal/faricore/limits"
+	"github.com/WillBeebe/nectere/v2/internal/faricore/limits"
 )
 
 // Exact prepares an exact-match keyword. Anything longer than a source literal

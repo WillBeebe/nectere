@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/WillBeebe/nectere/internal/cogitamus/freeform"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/freeform"
 )
 
 // Metrics holds counts for one or more prompts. Exact counts whole graphs.

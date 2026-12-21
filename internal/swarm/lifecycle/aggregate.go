@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 )
 
 // Aggregate owns authoritative swarm records and operation reservations.

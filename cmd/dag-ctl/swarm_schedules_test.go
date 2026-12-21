@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/mcp"
+	"github.com/WillBeebe/nectere/v2/internal/mcp"
 )
 
 func TestSwarmSchedulesCLI_DecoupledNoDecisionsOrSQLiteImports(t *testing.T) {

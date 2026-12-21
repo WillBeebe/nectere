@@ -5,7 +5,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
 // AdapterMode identifies which observation boundary is wired for a runtime.

@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/daemon"
-	"github.com/WillBeebe/nectere/internal/mcp"
+	"github.com/WillBeebe/nectere/v2/internal/daemon"
+	"github.com/WillBeebe/nectere/v2/internal/mcp"
 )
 
 func TestShouldAutoStartDaemonEnv(t *testing.T) {

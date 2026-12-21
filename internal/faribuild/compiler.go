@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	nectereModuleLine = "module github.com/WillBeebe/nectere"
+	nectereModuleLine = "module github.com/WillBeebe/nectere/v2"
 	fariWireModLine   = "module github.com/WillBeebe/fari/wire"
 )
 

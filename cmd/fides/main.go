@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/fidescli"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/fidescli"
 )
 
 func main() {

@@ -4,7 +4,7 @@ package fari
 
 import (
 	"github.com/WillBeebe/comlink/handset"
-	"github.com/WillBeebe/nectere/internal/faricore/comlink"
+	"github.com/WillBeebe/nectere/v2/internal/faricore/comlink"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

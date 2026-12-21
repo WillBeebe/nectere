@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm/state"
-	"github.com/WillBeebe/nectere/internal/telemetry"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/state"
+	"github.com/WillBeebe/nectere/v2/internal/telemetry"
 )
 
 // EnvSyncFlush forces synchronous in-lock SaveDirty persistence under ls.mu

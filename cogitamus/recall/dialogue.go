@@ -6,9 +6,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/WillBeebe/nectere/cogitamus/graph"
-	"github.com/WillBeebe/nectere/cogitamus/meaning"
-	"github.com/WillBeebe/nectere/cogitamus/recall/internal/policy"
+	"github.com/WillBeebe/nectere/v2/cogitamus/graph"
+	"github.com/WillBeebe/nectere/v2/cogitamus/meaning"
+	"github.com/WillBeebe/nectere/v2/cogitamus/recall/internal/policy"
 )
 
 // Session is short-term context for one conversation with one mind. Never

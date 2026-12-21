@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/coordination"
-	"github.com/WillBeebe/nectere/internal/farirecord"
+	"github.com/WillBeebe/nectere/v2/internal/coordination"
+	"github.com/WillBeebe/nectere/v2/internal/farirecord"
 )
 
 func recordedTurns(t *testing.T, r *farirecord.Recorder, id string, key []byte) []farirecord.Frame {

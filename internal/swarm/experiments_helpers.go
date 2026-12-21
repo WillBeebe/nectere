@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/decisions"
+	"github.com/WillBeebe/nectere/v2/internal/decisions"
 )
 
 func (m *Manager) deferPrecheckWitnesses(swarmID, taskName string, gen uint64, witnessNames []string, wtuAvoidedEst float64, artSlot, artDigest string, artSize int64, reportBytes []byte, hasScriptum bool, now time.Time) {

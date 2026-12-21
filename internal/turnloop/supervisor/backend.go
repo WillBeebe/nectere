@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/leaseworker"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/leaseworker"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
 // Package G sentinel errors wrap frozen Package B sentinels so callers and

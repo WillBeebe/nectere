@@ -3,8 +3,8 @@
 package server
 
 import (
-	"github.com/WillBeebe/nectere/internal/harness"
-	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/harness"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 )
 
 // Concrete capability-preserving wrappers across all 512 subsets of optional interfaces.

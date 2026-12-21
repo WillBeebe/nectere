@@ -10,10 +10,10 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/WillBeebe/nectere/fari"
-	"github.com/WillBeebe/nectere/internal/cogitamus/memoria"
-	"github.com/WillBeebe/nectere/internal/memrouting/internal/rules"
-	"github.com/WillBeebe/nectere/internal/modeltaper"
+	"github.com/WillBeebe/nectere/v2/fari"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/memoria"
+	"github.com/WillBeebe/nectere/v2/internal/memrouting/internal/rules"
+	"github.com/WillBeebe/nectere/v2/internal/modeltaper"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

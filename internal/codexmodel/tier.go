@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 )
 
 // Rank maps a model's size to Nectere's trivial, standard, complex or critical

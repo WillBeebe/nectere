@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/worktree"
+	"github.com/WillBeebe/nectere/v2/internal/worktree"
 )
 
 func sanitizeMultiRepoRelMount(raw string) (string, error) {

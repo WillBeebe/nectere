@@ -12,8 +12,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	cg "github.com/WillBeebe/nectere/internal/cogitamus"
-	"github.com/WillBeebe/nectere/internal/cogitamus/freeform/policy"
+	cg "github.com/WillBeebe/nectere/v2/internal/cogitamus"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/freeform/policy"
 )
 
 type Task struct {

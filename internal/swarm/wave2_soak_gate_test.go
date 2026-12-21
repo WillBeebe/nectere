@@ -23,17 +23,17 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere-extensions/helpers"
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/comlinkbridge"
-	"github.com/WillBeebe/nectere/internal/execagents"
-	"github.com/WillBeebe/nectere/internal/execauth"
-	"github.com/WillBeebe/nectere/internal/extension"
-	"github.com/WillBeebe/nectere/internal/exttest"
-	"github.com/WillBeebe/nectere/internal/mcp"
-	"github.com/WillBeebe/nectere/internal/nexumledger"
-	"github.com/WillBeebe/nectere/internal/server"
-	"github.com/WillBeebe/nectere/internal/swarm"
-	"github.com/WillBeebe/nectere/internal/worktree"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/comlinkbridge"
+	"github.com/WillBeebe/nectere/v2/internal/execagents"
+	"github.com/WillBeebe/nectere/v2/internal/execauth"
+	"github.com/WillBeebe/nectere/v2/internal/extension"
+	"github.com/WillBeebe/nectere/v2/internal/exttest"
+	"github.com/WillBeebe/nectere/v2/internal/mcp"
+	"github.com/WillBeebe/nectere/v2/internal/nexumledger"
+	"github.com/WillBeebe/nectere/v2/internal/server"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/worktree"
 	"github.com/WillBeebe/nexum/v3/chargeledger"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -657,7 +657,7 @@ func soakSLO4Style3(t *testing.T, env *soakEnv, rootID string, sampleHO swarm.Ex
 		newEngine                   func() execagents.Engine
 		payload                     json.RawMessage
 	}{
-		{"nectere-gate-witness", "approve", gateWS, w2Eng(helpers.NewGateWitnessEngine), w2JSON(helpers.GateWitnessPayload{
+		{"nectere-gate-witness", "approve", gateWS, exttest.NewGateWitnessEngine, w2JSON(helpers.GateWitnessPayload{
 			SwarmID: rootID, TaskName: "t_soak_gate", SubmitReview: &submitFalse,
 			Checks: []helpers.GateCheckSpec{{Name: "file_sha", Kind: "file_exists", Path: "soak_result.json", ExpectedSHA256: hex.EncodeToString(gateSum[:])}, {Name: "json_schema", Kind: "json_valid", Path: "soak_result.json", RequiredKeys: []string{"soak_gate", "slos", "status"}, MaxLines: 5}, {Name: "cmd_ok", Kind: "command", Argv: []string{"sh", "-c", "echo PASS"}, MustContain: []string{"PASS"}}},
 		})},
@@ -666,7 +666,7 @@ func soakSLO4Style3(t *testing.T, env *soakEnv, rootID string, sampleHO swarm.Ex
 			AccordBundles:      []execagents.AccordBundleVerifyInput{{Name: pubB.GateID, Bundle: pubB.Bundle, ExpectedAccordID: pubB.AccordID, ExpectedHead: pubB.Head}},
 			ReleasedRationales: []execagents.ReleasedRationalesVerifyInput{{Name: "soak_rationale", RevealRationaleAuthors: true, ParticipatingCount: 2, CommittedHashes: []string{ratHash}, Rationales: []execagents.ReleasedRationaleRecord{{Author: "v-root-1", Text: ratText, RationaleHash: ratHash, Salt: saltHex, Verified: true}}}},
 		})},
-		{"nectere-pacer", "increase", "", w2Eng(helpers.NewPacerEngine), w2JSON(helpers.PacerInput{NowUTC: "2026-12-09T18:55:00Z", ReadyTasks: 18, ActiveWorkers: 6, QuotaBuckets: []helpers.QuotaBucketSample{{BucketID: "google-pro", RemainingPct: 82}}})},
+		{"nectere-pacer", "increase", "", exttest.NewPacerEngine, w2JSON(helpers.PacerInput{NowUTC: "2026-12-09T18:55:00Z", ReadyTasks: 18, ActiveWorkers: 6, QuotaBuckets: []helpers.QuotaBucketSample{{BucketID: "google-pro", RemainingPct: 82}}})},
 		{"nectere-budget-treasurer", "ok", "", w2Eng(execagents.NewBudgetTreasurerEngine), w2JSON(execagents.BudgetTreasurerInput{NowUTC: "2026-12-09T18:55:00Z", Budget: execagents.TreeBudgetSnapshot{MaxTokens: 1_000_000, UsedTokens: 420_000, MaxWeightedUnits: 1_000_000, UsedWeightedUnits: 420_000}, MemberUsages: []execagents.MemberUsageSample{{MemberName: "w1", Model: "Gemini Pro", CostTier: "standard", Tokens: 45_000}}})},
 		{"nectere-liveness-detector", "healthy", "", w2Eng(execagents.NewLivenessDetectorEngine), w2JSON(execagents.LivenessInput{NowUTC: "2026-12-09T18:55:00Z", StallThresholdSeconds: 300, Tasks: liveTasks, Members: []execagents.LivenessMemberNode{{Name: "w-live", Role: "worker", State: "working", LastActiveUTC: "2026-12-09T18:54:45Z"}}})},
 		{"nectere-actuator", "verified_dry_run", "", w2Eng(execagents.NewActuatorEngine), w2JSON(execagents.ActuatorPayload{SwarmID: rootID, NowUTC: "2026-12-09T18:55:00Z", Bundle: pubB.Bundle, ExpectedAccordID: pubB.AccordID, ExpectedHead: pubB.Head, ActionKind: "verify_only", DryRun: true})},

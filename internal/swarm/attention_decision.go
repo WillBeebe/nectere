@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 )
 
 var ErrAttentionConflict = errors.New("attention changed, already submitted or unavailable; refresh the current decision")

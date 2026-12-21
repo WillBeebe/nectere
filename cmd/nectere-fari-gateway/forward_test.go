@@ -16,9 +16,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/agentlisten"
-	"github.com/WillBeebe/nectere/internal/farirecord"
-	"github.com/WillBeebe/nectere/internal/recordpolicy"
+	"github.com/WillBeebe/nectere/v2/internal/agentlisten"
+	"github.com/WillBeebe/nectere/v2/internal/farirecord"
+	"github.com/WillBeebe/nectere/v2/internal/recordpolicy"
 )
 
 func privateAdaPolicy(t *testing.T) (digest, path string) {

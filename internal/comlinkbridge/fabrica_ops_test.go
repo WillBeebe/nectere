@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/fabrica"
-	"github.com/WillBeebe/nectere/internal/fabricaadmit"
+	"github.com/WillBeebe/nectere/v2/internal/fabricaadmit"
 )
 
 func newTestFabricaAdmitter(t *testing.T, statePath, machineID string, gpus int64) *fabricaadmit.Admitter {

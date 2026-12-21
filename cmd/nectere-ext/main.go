@@ -12,12 +12,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/extcheck"
-	"github.com/WillBeebe/nectere/internal/extdata"
-	"github.com/WillBeebe/nectere/internal/extension"
-	"github.com/WillBeebe/nectere/internal/release"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/extcheck"
+	"github.com/WillBeebe/nectere/v2/internal/extdata"
+	"github.com/WillBeebe/nectere/v2/internal/extension"
+	"github.com/WillBeebe/nectere/v2/internal/release"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 const usage = `nectere-ext check [--json] [--pub FILE] [DIR | --plugin ROOT]

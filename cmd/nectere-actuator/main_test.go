@@ -16,10 +16,10 @@ import (
 	"testing"
 	"testing/iotest"
 
-	"github.com/WillBeebe/nectere/internal/accordaction"
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/execagents"
-	"github.com/WillBeebe/nectere/internal/execauth"
+	"github.com/WillBeebe/nectere/v2/internal/accordaction"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/execagents"
+	"github.com/WillBeebe/nectere/v2/internal/execauth"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

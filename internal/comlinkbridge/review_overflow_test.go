@@ -11,7 +11,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/WillBeebe/nectere/internal/schema"
+	"github.com/WillBeebe/nectere/v2/internal/schema"
 )
 
 // makeExactUTF8Review builds a valid UTF-8 review containing 1-, 2-, 3-, and 4-byte

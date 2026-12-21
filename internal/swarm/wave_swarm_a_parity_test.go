@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/decisions"
+	"github.com/WillBeebe/nectere/v2/internal/decisions"
 )
 
 // Verbatim original implementations from fari-decisions c96416e7 (second oracle).

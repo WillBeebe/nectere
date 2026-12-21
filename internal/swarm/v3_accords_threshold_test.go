@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm/commitment/custody"
-	v3 "github.com/WillBeebe/nectere/internal/swarm/commitment/v3"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/commitment/custody"
+	v3 "github.com/WillBeebe/nectere/v2/internal/swarm/commitment/v3"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

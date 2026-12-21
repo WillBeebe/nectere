@@ -16,8 +16,8 @@ import (
 	"unicode/utf8"
 	"unsafe"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 const (

@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/harness"
-	"github.com/WillBeebe/nectere/internal/harness/claude"
-	"github.com/WillBeebe/nectere/internal/mcp"
+	"github.com/WillBeebe/nectere/v2/internal/harness"
+	"github.com/WillBeebe/nectere/v2/internal/harness/claude"
+	"github.com/WillBeebe/nectere/v2/internal/mcp"
 )
 
 type stubClaudeTurnStream struct {

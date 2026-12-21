@@ -8,8 +8,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/schema"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/schema"
 )
 
 // Keep the original prefix and current state even for a very long run.

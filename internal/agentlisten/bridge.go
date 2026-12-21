@@ -21,8 +21,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/WillBeebe/nectere/internal/faricore/limits"
-	"github.com/WillBeebe/nectere/internal/farirecord"
+	"github.com/WillBeebe/nectere/v2/internal/faricore/limits"
+	"github.com/WillBeebe/nectere/v2/internal/farirecord"
 )
 
 const (

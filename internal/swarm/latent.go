@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/latent"
+	"github.com/WillBeebe/nectere/v2/internal/latent"
 )
 
 // LatentSwarmSnapshot is the JSON inspection view of Rung 2 latent state for a swarm.

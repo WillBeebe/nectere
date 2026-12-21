@@ -21,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 func genTestEd25519(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey) {

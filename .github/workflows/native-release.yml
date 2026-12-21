@@ -2,7 +2,7 @@ name: Native release checks
 
 on:
   push:
-    branches: [release/nectere-fari5]
+    branches: [release/nectere-fari5, release/nectere-2]
   workflow_dispatch:
 
 permissions: {}

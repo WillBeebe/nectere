@@ -45,7 +45,7 @@ import time
 from typing import Any
 
 SIBLING_PREFIX = "github.com/WillBeebe/"
-ROOT_MODULE_PATH = "github.com/WillBeebe/nectere"
+ROOT_MODULE_PATH = "github.com/WillBeebe/nectere/v2"
 TUI_MODULE_PATH = "github.com/WillBeebe/nectere/claude/tui"
 NEXUM_MODULE_PATH = "github.com/WillBeebe/nexum/v3"
 EXTENSIONS_MODULE_PATH = "github.com/WillBeebe/nectere-extensions"

@@ -7,8 +7,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm"
-	"github.com/WillBeebe/nectere/internal/swarm/state"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/state"
 )
 
 type remoteChildAttempt struct {

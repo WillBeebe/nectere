@@ -15,7 +15,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/cogitamus/search/internal/rules"
+	"github.com/WillBeebe/nectere/v2/cogitamus/search/internal/rules"
 )
 
 const (

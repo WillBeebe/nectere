@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/turnloop/collective"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
-	"github.com/WillBeebe/nectere/internal/turnloop/elastic"
-	"github.com/WillBeebe/nectere/internal/turnloop/evidence"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/collective"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/elastic"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/evidence"
 )
 
 // LatencySummary summarizes a bounded sample of measured durations in

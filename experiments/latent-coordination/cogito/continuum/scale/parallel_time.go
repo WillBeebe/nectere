@@ -8,9 +8,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/WillBeebe/nectere/cogitamus/lookahead"
-	mux "github.com/WillBeebe/nectere/cogitamus/parallel"
-	rc "github.com/WillBeebe/nectere/cogitamus/reconsider"
+	"github.com/WillBeebe/nectere/v2/cogitamus/lookahead"
+	mux "github.com/WillBeebe/nectere/v2/cogitamus/parallel"
+	rc "github.com/WillBeebe/nectere/v2/cogitamus/reconsider"
 )
 
 type elapsed struct {

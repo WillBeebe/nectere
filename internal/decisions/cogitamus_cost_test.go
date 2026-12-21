@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/cogitamus"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus"
 )
 
 func TestCogitamusCostIndependent(t *testing.T) {

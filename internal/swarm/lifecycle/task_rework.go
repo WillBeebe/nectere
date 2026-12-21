@@ -3,7 +3,7 @@ package lifecycle
 import (
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 )
 
 // RecordReclaimIntent records only the durable successor intent of a finalized

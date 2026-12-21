@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/cogitamus/recall"
+	"github.com/WillBeebe/nectere/v2/cogitamus/recall"
 )
 
 // Use the public current-fact view, independently of the chronological

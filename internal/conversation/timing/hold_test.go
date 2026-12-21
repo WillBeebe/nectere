@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm"
-	"github.com/WillBeebe/nectere/internal/voicegraph"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/voicegraph"
 )
 
 func checkGraph(t *testing.T, g *graph, b Binding, want int) {

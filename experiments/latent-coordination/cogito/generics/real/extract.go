@@ -65,7 +65,7 @@ func main() {
 		if f.Name.Name == "main" {
 			continue
 		}
-		pkg := "github.com/WillBeebe/nectere/" + path.Dir(filename)
+		pkg := "github.com/WillBeebe/nectere/v2/" + path.Dir(filename)
 		imports := map[string]string{}
 		for _, imp := range f.Imports {
 			p, err := strconv.Unquote(imp.Path.Value)

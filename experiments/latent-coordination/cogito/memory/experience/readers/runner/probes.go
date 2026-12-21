@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/memory/experience/readers/evidence"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/memory/experience/readers/evidence"
 )
 
 // This panel predates the reader comparison. Reuse the same extended cases

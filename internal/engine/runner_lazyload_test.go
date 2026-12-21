@@ -13,8 +13,8 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/WillBeebe/nectere/internal/nexumledger"
-	"github.com/WillBeebe/nectere/internal/schema"
+	"github.com/WillBeebe/nectere/v2/internal/nexumledger"
+	"github.com/WillBeebe/nectere/v2/internal/schema"
 )
 
 func writeColdRunFixture(t *testing.T, dir, runID, status string, createdAt time.Time, outPayload string) {

@@ -14,8 +14,8 @@ import (
 	"github.com/WillBeebe/cogitamus/review"
 	"github.com/WillBeebe/memoria/lessons"
 	"github.com/WillBeebe/memoria/routing"
-	"github.com/WillBeebe/nectere/cogitamus/forgetting"
-	"github.com/WillBeebe/nectere/cogitamus/graph"
+	"github.com/WillBeebe/nectere/v2/cogitamus/forgetting"
+	"github.com/WillBeebe/nectere/v2/cogitamus/graph"
 )
 
 // Fit and inference ship in different modules. Check the entire finite

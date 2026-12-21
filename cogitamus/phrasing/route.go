@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/WillBeebe/nectere/cogitamus/meaning"
-	"github.com/WillBeebe/nectere/cogitamus/phrasing/internal/policy"
+	"github.com/WillBeebe/nectere/v2/cogitamus/meaning"
+	"github.com/WillBeebe/nectere/v2/cogitamus/phrasing/internal/policy"
 )
 
 // Interpreter gets only the current utterance. It has no access to the bank.

@@ -4,8 +4,8 @@ import (
 	"errors"
 	"io/fs"
 
-	"github.com/WillBeebe/nectere/internal/memrouting/internal/rules"
-	"github.com/WillBeebe/nectere/internal/modeltaper"
+	"github.com/WillBeebe/nectere/v2/internal/memrouting/internal/rules"
+	"github.com/WillBeebe/nectere/v2/internal/modeltaper"
 )
 
 // Advisor coordinates strictly advisory Memoria domain routing, shift detection,

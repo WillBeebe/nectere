@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/execauth"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/execauth"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 type scopedTaskTestBridge struct {

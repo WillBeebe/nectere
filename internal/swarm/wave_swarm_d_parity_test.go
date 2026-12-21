@@ -12,8 +12,8 @@ import (
 	"testing"
 	"unicode"
 
-	"github.com/WillBeebe/nectere/internal/faritext"
-	"github.com/WillBeebe/nectere/internal/schema"
+	"github.com/WillBeebe/nectere/v2/internal/faritext"
+	"github.com/WillBeebe/nectere/v2/internal/schema"
 )
 
 const waveSwarmDOraclePath = "testdata/wave_swarm_d_oracle.json"

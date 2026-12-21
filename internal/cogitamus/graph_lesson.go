@@ -7,7 +7,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/WillBeebe/nectere/internal/cogitamus/lessonpolicy"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/lessonpolicy"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

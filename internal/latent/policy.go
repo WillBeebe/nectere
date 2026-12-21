@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/WillBeebe/nectere/internal/faritext"
+	"github.com/WillBeebe/nectere/v2/internal/faritext"
 )
 
 // ActiveRungLevel is the default latent-space rung enforced by Nectere.

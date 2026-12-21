@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/faricore/stream"
+	"github.com/WillBeebe/nectere/v2/internal/faricore/stream"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

@@ -15,16 +15,16 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/buildbroker"
-	"github.com/WillBeebe/nectere/internal/execauth"
-	swarmruntime "github.com/WillBeebe/nectere/internal/swarm/runtime"
-	"github.com/WillBeebe/nectere/internal/turnloop/admission"
-	"github.com/WillBeebe/nectere/internal/turnloop/brokeradapter"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
-	"github.com/WillBeebe/nectere/internal/turnloop/evidence"
-	"github.com/WillBeebe/nectere/internal/turnloop/supervisor"
-	"github.com/WillBeebe/nectere/internal/worktree"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/buildbroker"
+	"github.com/WillBeebe/nectere/v2/internal/execauth"
+	swarmruntime "github.com/WillBeebe/nectere/v2/internal/swarm/runtime"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/admission"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/brokeradapter"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/evidence"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/supervisor"
+	"github.com/WillBeebe/nectere/v2/internal/worktree"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

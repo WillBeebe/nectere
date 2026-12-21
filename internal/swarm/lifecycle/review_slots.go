@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 )
 
 // SetTaskReviewSlotState updates durable P2A review-slot metadata on task name

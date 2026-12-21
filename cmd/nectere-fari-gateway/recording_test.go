@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/farirecord"
-	"github.com/WillBeebe/nectere/internal/recordpolicy"
-	"github.com/WillBeebe/nectere/internal/server"
+	"github.com/WillBeebe/nectere/v2/internal/farirecord"
+	"github.com/WillBeebe/nectere/v2/internal/recordpolicy"
+	"github.com/WillBeebe/nectere/v2/internal/server"
 )
 
 // Both CLI roles, the isolated worker, private local listener, encrypted

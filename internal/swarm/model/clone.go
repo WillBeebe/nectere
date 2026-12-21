@@ -4,7 +4,7 @@ import (
 	"slices"
 	"time"
 
-	worktree "github.com/WillBeebe/nectere/internal/worktree/model"
+	worktree "github.com/WillBeebe/nectere/v2/internal/worktree/model"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

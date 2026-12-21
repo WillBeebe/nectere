@@ -1,7 +1,7 @@
 package swarm
 
 import (
-	"github.com/WillBeebe/nectere/internal/swarm/collaboration"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/collaboration"
 )
 
 type BlackboardKind = collaboration.BlackboardKind

@@ -6,7 +6,7 @@ import (
 	"bytes"
 	_ "embed"
 
-	"github.com/WillBeebe/nectere/internal/cogitamus/freeform"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/freeform"
 )
 
 //go:embed school.json

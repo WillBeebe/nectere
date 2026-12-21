@@ -8,7 +8,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/WillBeebe/nectere/cogitamus/forgetting"
+	"github.com/WillBeebe/nectere/v2/cogitamus/forgetting"
 )
 
 func TestEarlierGrades(t *testing.T) {

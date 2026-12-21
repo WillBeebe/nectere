@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/lsclient"
-	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/modelprofile"
 )
 
 func TestBucketQuotaController_RoleBased3PReserveMultiBucketSplit(t *testing.T) {

@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/recordpolicy"
+	"github.com/WillBeebe/nectere/v2/internal/recordpolicy"
 )
 
 // Frame is the actual delivered token sequence, not a reconstruction from

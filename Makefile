@@ -6,7 +6,7 @@ TARGET_OS ?= darwin
 TARGET_ARCH ?= $(DARWIN_ARCH)
 DIST_DIR := dist
 DIST_STAGE := $(DIST_DIR)/staging/nectere
-BUNDLE_DOCS := docs/fari.md docs/fari-gateway.md docs/model-guides.md docs/model-tapers.md docs/first-swarm.md docs/agent-catalog.md docs/ecosystem.md docs/obligations.md docs/images docs/FIDES.md docs/EXTENSIONS.md docs/nectere-extension.schema.json
+BUNDLE_DOCS := docs/fari.md docs/fari-gateway.md docs/model-guides.md docs/model-tapers.md docs/first-swarm.md docs/agent-catalog.md docs/ecosystem.md docs/obligations.md docs/images docs/FIDES.md docs/EXTENSIONS.md docs/nectere-extension.schema.json docs/nectere-2.md
 # Keep the editable public programs at the paths linked from the guide and taper manuals.
 GUIDES_DIR := internal/modelguide/guides
 TAPERS_DIR := internal/modeltaper/tapers

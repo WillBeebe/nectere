@@ -7,7 +7,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/WillBeebe/nectere/cogitamus/meaning/internal/rules"
+	"github.com/WillBeebe/nectere/v2/cogitamus/meaning/internal/rules"
 )
 
 // Frame is data only. For give/plan, Subject is the giver, Object the item,

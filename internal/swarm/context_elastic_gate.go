@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/contextelastic"
+	"github.com/WillBeebe/nectere/v2/internal/contextelastic"
 )
 
 // ContextActionOwner identifies which subsystem currently holds the single-owner

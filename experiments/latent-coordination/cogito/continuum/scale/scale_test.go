@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/cogitamus/meaning"
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/continuum/scale/corpus"
+	"github.com/WillBeebe/nectere/v2/cogitamus/meaning"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/continuum/scale/corpus"
 )
 
 func TestLiteralTrainingAlignment(t *testing.T) {

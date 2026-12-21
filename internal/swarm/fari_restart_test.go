@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/scriptum/link"
+	"github.com/WillBeebe/nectere/v2/internal/scriptum/link"
 )
 
 const (

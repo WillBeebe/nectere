@@ -6,10 +6,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/coordinator"
-	"github.com/WillBeebe/nectere/internal/decisions"
-	"github.com/WillBeebe/nectere/internal/lsclient"
-	"github.com/WillBeebe/nectere/internal/swarm/views"
+	"github.com/WillBeebe/nectere/v2/internal/coordinator"
+	"github.com/WillBeebe/nectere/v2/internal/decisions"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/views"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

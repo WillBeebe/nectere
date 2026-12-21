@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/extension"
+	"github.com/WillBeebe/nectere/v2/internal/extension"
 )
 
 func TestCheckCurrentPackage(t *testing.T) {

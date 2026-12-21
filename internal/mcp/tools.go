@@ -6,8 +6,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/WillBeebe/nectere/fari"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/fari"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 // ToolDef matches the MCP 2025-03-26 tools/list Tool schema with optional

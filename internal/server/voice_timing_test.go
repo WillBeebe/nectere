@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
-	"github.com/WillBeebe/nectere/internal/voicegraph"
-	"github.com/WillBeebe/nectere/internal/voicegraph/timingapi"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/voicegraph"
+	"github.com/WillBeebe/nectere/v2/internal/voicegraph/timingapi"
 )
 
 const timingPath = "/voice-timing"

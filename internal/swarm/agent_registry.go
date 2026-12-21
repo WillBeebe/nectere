@@ -11,8 +11,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/WillBeebe/nectere/internal/faritext"
-	"github.com/WillBeebe/nectere/internal/schema"
+	"github.com/WillBeebe/nectere/v2/internal/faritext"
+	"github.com/WillBeebe/nectere/v2/internal/schema"
 	"gopkg.in/yaml.v3"
 )
 

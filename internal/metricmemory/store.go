@@ -18,7 +18,7 @@ import (
 	"syscall"
 	"time"
 
-	m "github.com/WillBeebe/nectere/internal/metricmemory/frame"
+	m "github.com/WillBeebe/nectere/v2/internal/metricmemory/frame"
 	"golang.org/x/sys/unix"
 )
 

@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/WillBeebe/nectere/cogitamus/meaning"
+	"github.com/WillBeebe/nectere/v2/cogitamus/meaning"
 )
 
 func TestSpokenTopicStaysWithItsListeners(t *testing.T) {

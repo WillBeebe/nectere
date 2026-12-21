@@ -379,7 +379,7 @@ func TestModelProfileHasZeroInternalSwarmDependency(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Unquote(%s): %v", spec.Path.Value, err)
 			}
-			if strings.Contains(imp, "internal/swarm") || strings.Contains(imp, "github.com/WillBeebe/nectere") {
+			if strings.Contains(imp, "internal/swarm") || strings.Contains(imp, "github.com/WillBeebe/nectere/v2") {
 				t.Fatalf("%s imports %q; modelprofile must remain a pure zero-internal-dependency value/loader package", entry.Name(), imp)
 			}
 		}

@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
-	"github.com/WillBeebe/nectere/internal/swarm/model"
-	swarmruntime "github.com/WillBeebe/nectere/internal/swarm/runtime"
-	"github.com/WillBeebe/nectere/internal/swarm/views"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
+	swarmruntime "github.com/WillBeebe/nectere/v2/internal/swarm/runtime"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/views"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

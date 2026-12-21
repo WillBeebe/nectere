@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/scriptum"
+	"github.com/WillBeebe/nectere/v2/internal/scriptum"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

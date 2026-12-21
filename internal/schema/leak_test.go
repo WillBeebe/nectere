@@ -17,7 +17,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
 )
 
 // Public OSS hygiene gate (enforced by TestNoInternalLeaks on every CI run).
@@ -553,7 +553,7 @@ func TestNoInternalLeaks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if raw, err := os.ReadFile(filepath.Join(root, "go.mod")); err != nil || !strings.HasPrefix(string(raw), "module github.com/WillBeebe/nectere\n") {
+	if raw, err := os.ReadFile(filepath.Join(root, "go.mod")); err != nil || !strings.HasPrefix(string(raw), "module github.com/WillBeebe/nectere/v2\n") {
 		t.Fatalf("hygiene scan root %s is not the nectere module root (go.mod read err: %v)", root, err)
 	}
 
@@ -752,7 +752,7 @@ func TestPublicHygieneScannerAllowlist(t *testing.T) {
 		rel  string
 		line string
 	}{
-		{"go.mod", `module github.com/WillBeebe/nectere`},
+		{"go.mod", `module github.com/WillBeebe/nectere/v2`},
 		{"go.mod", `// replace comment is ignored`},
 		{"docs/guide.md", `replace the binary and restart`},
 		{"internal/lsclient/client.go", "\tproductServicePrefix = \"/jetski.product.v1.ConversationService/\""},

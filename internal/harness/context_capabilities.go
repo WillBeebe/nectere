@@ -4,8 +4,8 @@ import (
 	"context"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/contextelastic"
-	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/contextelastic"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 )
 
 // ContextCapabilitiesProvider is an optional Driver capability interface

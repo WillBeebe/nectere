@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/cmd/internal/plugingen"
-	"github.com/WillBeebe/nectere/internal/swarm"
-	"github.com/WillBeebe/nectere/internal/turnloop/cogito"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/cmd/internal/plugingen"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/cogito"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 	"gopkg.in/yaml.v3"
 )
 

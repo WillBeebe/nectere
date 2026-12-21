@@ -14,7 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -214,11 +214,11 @@ func TestThresholdCustodianEngine_MetadataIsolationAndIdleParking(t *testing.T) 
 	for _, imp := range imports {
 		for _, forbidden := range []string{
 			"os/exec",
-			"github.com/WillBeebe/nectere/internal/swarm",
-			"github.com/WillBeebe/nectere/internal/mcp",
-			"github.com/WillBeebe/nectere/internal/comlinkbridge",
-			"github.com/WillBeebe/nectere/internal/server",
-			"github.com/WillBeebe/nectere/internal/nexumledger",
+			"github.com/WillBeebe/nectere/v2/internal/swarm",
+			"github.com/WillBeebe/nectere/v2/internal/mcp",
+			"github.com/WillBeebe/nectere/v2/internal/comlinkbridge",
+			"github.com/WillBeebe/nectere/v2/internal/server",
+			"github.com/WillBeebe/nectere/v2/internal/nexumledger",
 			"github.com/WillBeebe/nexum/v3/internal/he",
 		} {
 			check(t, imp != forbidden, "threshold_custodian.go must not import %s", imp)

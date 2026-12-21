@@ -17,7 +17,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
 )
 
 type capturedHookReq struct {
@@ -401,7 +401,7 @@ func TestCursorHook_ZeroExternalImports(t *testing.T) {
 		}
 		for _, imp := range f.Imports {
 			p := strings.Trim(imp.Path.Value, `"`)
-			if p == "github.com/WillBeebe/nectere/internal/activeconv" {
+			if p == "github.com/WillBeebe/nectere/v2/internal/activeconv" {
 				continue
 			}
 			firstSeg, _, _ := strings.Cut(p, "/")

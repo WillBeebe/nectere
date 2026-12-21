@@ -18,7 +18,7 @@ import (
 
 	"github.com/WillBeebe/comlink/delivery"
 	"github.com/WillBeebe/comlink/handset"
-	"github.com/WillBeebe/nectere/internal/telemetry"
+	"github.com/WillBeebe/nectere/v2/internal/telemetry"
 	"github.com/WillBeebe/nexum/v3/adapter"
 	"github.com/WillBeebe/nexum/v3/nex"
 	"github.com/WillBeebe/nexum/v3/session"

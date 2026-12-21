@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/nexumledger"
+	"github.com/WillBeebe/nectere/v2/internal/nexumledger"
 )
 
 func TestBB21_VerifierForkFromRejectedFailClosed(t *testing.T) {

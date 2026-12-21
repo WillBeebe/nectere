@@ -10,7 +10,7 @@ import (
 	"slices"
 	"time"
 
-	paths "github.com/WillBeebe/nectere/cogitamus/graph"
+	paths "github.com/WillBeebe/nectere/v2/cogitamus/graph"
 )
 
 const seed = 821204

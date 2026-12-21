@@ -12,7 +12,7 @@ import (
 	"unicode/utf8"
 	"unsafe"
 
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 func newSSEServer(t *testing.T, tok string, ping, ttl, writeTimeout time.Duration) (*serverTestHarness, string, *http.Client) {

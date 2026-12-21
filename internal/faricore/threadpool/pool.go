@@ -11,7 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/WillBeebe/nectere/internal/faricore/internal/schedule"
+	"github.com/WillBeebe/nectere/v2/internal/faricore/internal/schedule"
 )
 
 const (

@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 )
 
 // RestartRecoverySummary reports how many active swarms and members were queued

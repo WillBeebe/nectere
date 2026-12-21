@@ -12,11 +12,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/faritext"
-	"github.com/WillBeebe/nectere/internal/lsclient"
-	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
-	"github.com/WillBeebe/nectere/internal/swarm/placement"
-	"github.com/WillBeebe/nectere/internal/swarm/resources"
+	"github.com/WillBeebe/nectere/v2/internal/faritext"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/modelprofile"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/placement"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/resources"
 )
 
 const (

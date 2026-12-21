@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 )
 
 func TestRestartRecovery_ActivelySchedulesDeferredWakesWithoutWatchdog(t *testing.T) {

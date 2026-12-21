@@ -4,7 +4,7 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/execauth"
+	"github.com/WillBeebe/nectere/v2/internal/execauth"
 )
 
 // RemoteOnly reports that a legacy remote launch has no local membership.

@@ -9,7 +9,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/execagents"
+	"github.com/WillBeebe/nectere/v2/internal/execagents"
 )
 
 func TestMainSubprocess(t *testing.T) {

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
 // FixedPlanEvaluator implements the Revision 5 §8.5 fixed-plan baseline:

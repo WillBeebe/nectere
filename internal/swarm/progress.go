@@ -3,9 +3,9 @@ package swarm
 import (
 	"slices"
 
-	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
-	"github.com/WillBeebe/nectere/internal/swarm/views"
-	"github.com/WillBeebe/nectere/internal/swarm/views/progress"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/views"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/views/progress"
 )
 
 type BypassedTaskInfo = views.BypassedTaskInfo

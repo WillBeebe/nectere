@@ -3,8 +3,8 @@ package swarm
 import (
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/decisions"
-	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/decisions"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 )
 
 // Backend selection is separate from permission to switch. Exercise both

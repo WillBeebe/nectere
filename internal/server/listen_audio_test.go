@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/coordination"
+	"github.com/WillBeebe/nectere/v2/internal/coordination"
 )
 
 func TestListenAudio(t *testing.T) {

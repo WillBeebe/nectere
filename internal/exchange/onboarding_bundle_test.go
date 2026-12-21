@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/compute"
+	"github.com/WillBeebe/nectere/v2/internal/compute"
 )
 
 func makeBundleTestCard(t *testing.T, partyID, peerChar, daemonChar string) PeerCard {

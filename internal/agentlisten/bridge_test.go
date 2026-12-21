@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/faricore/limits"
-	"github.com/WillBeebe/nectere/internal/farirecord"
+	"github.com/WillBeebe/nectere/v2/internal/faricore/limits"
+	"github.com/WillBeebe/nectere/v2/internal/farirecord"
 )
 
 func check(t *testing.T, err error) {

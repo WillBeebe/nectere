@@ -8,7 +8,7 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/WillBeebe/nectere/internal/memrouting/internal/rules"
+	"github.com/WillBeebe/nectere/v2/internal/memrouting/internal/rules"
 )
 
 // ProbeConfig bounds risk-directed curiosity, renewal bursts, and cooldowns.

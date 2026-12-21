@@ -8,7 +8,7 @@ import (
 	"log"
 	"os"
 
-	"github.com/WillBeebe/nectere/internal/faribuild"
+	"github.com/WillBeebe/nectere/v2/internal/faribuild"
 )
 
 func main() {

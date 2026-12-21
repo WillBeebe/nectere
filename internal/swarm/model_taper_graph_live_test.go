@@ -7,7 +7,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/cogitamus"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus"
 )
 
 func TestLiveTaperGraphFrontierAndRework(t *testing.T) {

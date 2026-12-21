@@ -12,7 +12,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/worktree"
+	"github.com/WillBeebe/nectere/v2/internal/worktree"
 )
 
 func initTestGoRepo(t *testing.T) (repoDir, baseSHA string) {

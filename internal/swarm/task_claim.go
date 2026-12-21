@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/modelguide/policy"
-	"github.com/WillBeebe/nectere/internal/swarm/commitment"
-	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
-	"github.com/WillBeebe/nectere/internal/swarm/resources"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide/policy"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/commitment"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/resources"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

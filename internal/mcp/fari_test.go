@@ -8,9 +8,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/WillBeebe/nectere/fari"
-	"github.com/WillBeebe/nectere/internal/scriptum/link"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/fari"
+	"github.com/WillBeebe/nectere/v2/internal/scriptum/link"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 func newFariPair(t *testing.T) (*mcpTestHarness, string, string, string) {

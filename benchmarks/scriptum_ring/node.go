@@ -14,9 +14,9 @@ import (
 	"sync/atomic"
 
 	"github.com/WillBeebe/comlink/handset"
-	"github.com/WillBeebe/nectere/codex"
-	"github.com/WillBeebe/nectere/internal/scriptum"
-	"github.com/WillBeebe/nectere/internal/scriptum/ringtest"
+	"github.com/WillBeebe/nectere/v2/codex"
+	"github.com/WillBeebe/nectere/v2/internal/scriptum"
+	"github.com/WillBeebe/nectere/v2/internal/scriptum/ringtest"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

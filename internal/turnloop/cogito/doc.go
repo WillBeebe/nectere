@@ -51,7 +51,7 @@
 // # Leaf Dependency Discipline
 //
 // This package imports only the Go standard library and
-// github.com/WillBeebe/nectere/internal/turnloop/contract so Package I can wire
+// github.com/WillBeebe/nectere/v2/internal/turnloop/contract so Package I can wire
 // it into internal/harness, cmd/nectere-hook, internal/server, internal/swarm,
 // and internal/execruntime without import cycles.
 package cogito

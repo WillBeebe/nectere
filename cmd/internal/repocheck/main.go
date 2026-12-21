@@ -18,10 +18,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
 )
 
-const swarmPath = "github.com/WillBeebe/nectere/internal/swarm"
+const swarmPath = "github.com/WillBeebe/nectere/v2/internal/swarm"
 
 func main() {
 	base := flag.String("base", "", "path to a clean export of the base revision")

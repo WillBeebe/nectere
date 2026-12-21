@@ -1,6 +1,6 @@
 package reviewpolicy
 
-import "github.com/WillBeebe/nectere/internal/faritext"
+import "github.com/WillBeebe/nectere/v2/internal/faritext"
 
 // Overlap preserves phrases split across two named text inputs.
 const maxPhraseOverlap = 64

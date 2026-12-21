@@ -12,7 +12,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 func TestTelemetryJevPolicy_AuthMethodValidationAndLifecycle(t *testing.T) {

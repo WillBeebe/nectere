@@ -9,7 +9,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/WillBeebe/nectere/cogitamus/draft/internal/policy"
+	"github.com/WillBeebe/nectere/v2/cogitamus/draft/internal/policy"
 )
 
 var caps = [...]int{1024, 2048, 4096, 8192, 16384, 32768}

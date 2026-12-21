@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
 func makeDecisionFixture(t *testing.T, decisionID string, at time.Time) (contract.DecisionSnapshot, contract.DecisionBatch) {
@@ -500,7 +500,7 @@ func TestStoreConcurrentRaceSafety(t *testing.T) {
 
 func TestPackageDependencyHygiene(t *testing.T) {
 	// Package H must stay a clean leaf package depending ONLY on Go stdlib and
-	// github.com/WillBeebe/nectere/internal/turnloop/contract so Package I can
+	// github.com/WillBeebe/nectere/v2/internal/turnloop/contract so Package I can
 	// wire it into server/telemetry/dag-runner without import cycles.
 	entries, err := os.ReadDir(".")
 	if err != nil {
@@ -517,7 +517,7 @@ func TestPackageDependencyHygiene(t *testing.T) {
 		}
 		for _, imp := range f.Imports {
 			path := strings.Trim(imp.Path.Value, `"`)
-			if strings.Contains(path, ".") && path != "github.com/WillBeebe/nectere/internal/turnloop/contract" {
+			if strings.Contains(path, ".") && path != "github.com/WillBeebe/nectere/v2/internal/turnloop/contract" {
 				t.Fatalf("production file %s imports disallowed external/internal package %q", e.Name(), path)
 			}
 		}

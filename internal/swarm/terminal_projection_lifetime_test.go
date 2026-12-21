@@ -4,7 +4,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/swarm/state/backend"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/state/backend"
 )
 
 func terminalProjectionFixture(t *testing.T, b *SQLStoreBackend, registry *backend.Registry, id string) *liveSwarm {

@@ -4,9 +4,9 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/WillBeebe/nectere/cogitamus/lookahead/internal/policy"
-	"github.com/WillBeebe/nectere/cogitamus/meaning"
-	"github.com/WillBeebe/nectere/cogitamus/recall"
+	"github.com/WillBeebe/nectere/v2/cogitamus/lookahead/internal/policy"
+	"github.com/WillBeebe/nectere/v2/cogitamus/meaning"
+	"github.com/WillBeebe/nectere/v2/cogitamus/recall"
 )
 
 func journal(edges ...recall.Edge) recall.Bank {

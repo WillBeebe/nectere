@@ -4,8 +4,8 @@ import (
 	"context"
 	"slices"
 
-	"github.com/WillBeebe/nectere/cogitamus/lookahead"
-	"github.com/WillBeebe/nectere/cogitamus/reconsider"
+	"github.com/WillBeebe/nectere/v2/cogitamus/lookahead"
+	"github.com/WillBeebe/nectere/v2/cogitamus/reconsider"
 )
 
 // Panel shares frozen weights across independent requests. The two

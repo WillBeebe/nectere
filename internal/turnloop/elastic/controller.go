@@ -5,7 +5,7 @@ import (
 	"maps"
 	"sync"
 
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
 // CommitHooks injects deterministic fault/interruption boundaries on each side

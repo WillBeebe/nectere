@@ -3,7 +3,7 @@ package commitment
 import (
 	"fmt"
 
-	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

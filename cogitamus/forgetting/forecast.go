@@ -5,7 +5,7 @@ package forgetting
 import (
 	"math"
 
-	"github.com/WillBeebe/nectere/cogitamus/forgetting/internal/rules"
+	"github.com/WillBeebe/nectere/v2/cogitamus/forgetting/internal/rules"
 )
 
 //go:generate sh -c "faric go -package rules policy.fari > internal/rules/policy_gen.go"

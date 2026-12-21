@@ -10,9 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/WillBeebe/nectere/cmd/cursor-gen/decisions"
-	"github.com/WillBeebe/nectere/cmd/internal/plugingen"
-	"github.com/WillBeebe/nectere/internal/faritext"
+	"github.com/WillBeebe/nectere/v2/cmd/cursor-gen/decisions"
+	"github.com/WillBeebe/nectere/v2/cmd/internal/plugingen"
+	"github.com/WillBeebe/nectere/v2/internal/faritext"
 )
 
 var cursorManagedDirs = []string{".cursor-plugin", "agents", "assets", "hooks", "rules", "skills"}

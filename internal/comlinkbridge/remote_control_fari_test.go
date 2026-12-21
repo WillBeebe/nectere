@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/mcp"
-	"github.com/WillBeebe/nectere/internal/scriptum/link"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/mcp"
+	"github.com/WillBeebe/nectere/v2/internal/scriptum/link"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 func TestRemoteControlFariAcrossAttachedHosts(t *testing.T) {
