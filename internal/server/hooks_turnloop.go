@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/cogito"
@@ -43,7 +44,7 @@ func (s *Server) handleHookSessionStart(w http.ResponseWriter, r *http.Request) 
 		if decodeJSON(r, &req) == nil {
 			// Record the lifecycle event before hydrating the optional workspace
 			// briefing. A cold workspace must not consume the commit's deadline.
-			s.observeLifecycleHookTurn(r.Context(), r, m, swarm.HookTurnEvent{
+			s.observeLifecycleHookTurn(r, m, swarm.HookTurnEvent{
 				Host:           req.Host,
 				ConversationID: req.ConversationID,
 				Event:          "session_start",
@@ -79,7 +80,7 @@ func (s *Server) handleHookPreInvocation(w http.ResponseWriter, r *http.Request)
 				} else if eventSeq == "" && req.StepIdx > 0 {
 					eventSeq = "step-" + strconv.Itoa(req.StepIdx)
 				}
-				s.observeLifecycleHookTurn(r.Context(), r, m, swarm.HookTurnEvent{
+				s.observeLifecycleHookTurn(r, m, swarm.HookTurnEvent{
 					Host:           req.Host,
 					ConversationID: req.ConversationID,
 					Event:          "pre_invocation",
@@ -104,7 +105,7 @@ func (s *Server) handleHookStop(w http.ResponseWriter, r *http.Request) {
 			if eventSeq == "" && req.StepIdx > 0 {
 				eventSeq = "step-" + strconv.Itoa(req.StepIdx)
 			}
-			s.observeLifecycleHookTurn(r.Context(), r, m, swarm.HookTurnEvent{
+			s.observeLifecycleHookTurn(r, m, swarm.HookTurnEvent{
 				Host:           req.Host,
 				ConversationID: req.ConversationID,
 				Event:          "stop",
@@ -116,7 +117,7 @@ func (s *Server) handleHookStop(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-func (s *Server) observeLifecycleHookTurn(ctx context.Context, r *http.Request, m *swarm.Manager, ev swarm.HookTurnEvent) {
+func (s *Server) observeLifecycleHookTurn(r *http.Request, m *swarm.Manager, ev swarm.HookTurnEvent) {
 	if s == nil || m == nil || m.TurnLoop() == nil {
 		return
 	}
@@ -126,7 +127,19 @@ func (s *Server) observeLifecycleHookTurn(ctx context.Context, r *http.Request, 
 	if strings.TrimSpace(ev.ConversationID) == "" {
 		return
 	}
-	_, _, _ = m.ObserveScopedInteractiveHookEvent(ctx, ev)
+	_, _, _ = s.observeAcceptedHookTurn(m, ev)
+}
+
+// Hook clients may stop waiting while the outbox is still committing. Once
+// authenticated and decoded, an event survives the client's disconnect.
+// Keep ingestion synchronous and bounded by both shutdown and a timeout.
+func (s *Server) observeAcceptedHookTurn(m *swarm.Manager, ev swarm.HookTurnEvent) ([]swarm.DriverTurnIngestionOutcome, bool, error) {
+	if s.hookTurnsCtx == nil || s.hookTurnsCtx.Err() != nil {
+		return nil, false, swarm.ErrTurnLoopDisabled
+	}
+	ctx, cancel := context.WithTimeout(s.hookTurnsCtx, 5*time.Second)
+	defer cancel()
+	return m.ObserveScopedInteractiveHookEvent(ctx, ev)
 }
 
 func decodeStrictHookTurnEvent(w http.ResponseWriter, r *http.Request, dst *hookTurnEventReq) error {
@@ -180,7 +193,7 @@ func (s *Server) handleHookTurnEvent(w http.ResponseWriter, r *http.Request) {
 		ErrorClass:           req.ErrorClass,
 	}
 
-	outcomes, suppressed, err := m.ObserveScopedInteractiveHookEvent(r.Context(), ev)
+	outcomes, suppressed, err := s.observeAcceptedHookTurn(m, ev)
 	if errors.Is(err, swarm.ErrTurnLoopDisabled) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":       true,
