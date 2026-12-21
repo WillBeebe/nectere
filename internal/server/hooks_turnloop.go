@@ -41,12 +41,8 @@ func (s *Server) handleHookSessionStart(w http.ResponseWriter, r *http.Request) 
 	if m := s.cfg.Swarms; m != nil {
 		var req hookSessionReq
 		if decodeJSON(r, &req) == nil {
-			if res := injectStepsMap(buildHookInjectSteps(
-				m.BuildSessionStartContextWithWorkspace(req.ConversationID, req.RootConversationID, req.WorkspacePaths),
-				nil,
-			)); len(res) > 0 {
-				out = res
-			}
+			// Record the lifecycle event before hydrating the optional workspace
+			// briefing. A cold workspace must not consume the commit's deadline.
 			s.observeLifecycleHookTurn(r.Context(), r, m, swarm.HookTurnEvent{
 				Host:           req.Host,
 				ConversationID: req.ConversationID,
@@ -54,6 +50,12 @@ func (s *Server) handleHookSessionStart(w http.ResponseWriter, r *http.Request) 
 				EventSeq:       firstNonEmpty(req.EventSeq, req.LogicalTurnID),
 				LogicalTurnID:  req.LogicalTurnID,
 			})
+			if res := injectStepsMap(buildHookInjectSteps(
+				m.BuildSessionStartContextWithWorkspace(req.ConversationID, req.RootConversationID, req.WorkspacePaths),
+				nil,
+			)); len(res) > 0 {
+				out = res
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, out)

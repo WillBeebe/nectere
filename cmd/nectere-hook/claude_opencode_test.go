@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
 )
@@ -401,6 +402,8 @@ func TestOpenCodeHook_PreToolUseAndLifecycle(t *testing.T) {
 		mu.Unlock()
 		switch path {
 		case "/api/hooks/session-start":
+			// A cold session-start took 615 ms on a release runner.
+			time.Sleep(650 * time.Millisecond)
 			return 200, map[string]any{"hookSpecificOutput": map[string]any{"additionalContext": "OpenCode Swarm Context"}}
 		case "/api/hooks/pre-invocation":
 			return 200, map[string]any{"hookSpecificOutput": map[string]any{"additionalContext": "Unread board #3 from @coordinator"}}
