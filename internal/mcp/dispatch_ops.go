@@ -33,14 +33,6 @@ func (e *Executor) dispatchVerifyRun(ctx context.Context, explicitSwarmID, calle
 		return nil, "", errors.New("argv is required (non-empty array of command tokens)")
 	}
 
-	wsDir := normalizeVerifyWorkspaceDir(strArg(args, "workspace_dir"))
-	if wsDir == "" && e.Swarms != nil {
-		wsDir = e.inferVerifyWorkspaceDir(explicitSwarmID, callerConvID)
-	}
-	if wsDir == "" {
-		return nil, "", errors.New("workspace_dir is required (or pass swarm_id with an active workspace)")
-	}
-
 	var envMap map[string]string
 	if rawEnv, ok := args["env"].(map[string]any); ok && len(rawEnv) > 0 {
 		envMap = make(map[string]string, len(rawEnv))
@@ -63,36 +55,258 @@ func (e *Executor) dispatchVerifyRun(ctx context.Context, explicitSwarmID, calle
 		timeout = time.Duration(sec) * time.Second
 	}
 
-	req := buildbroker.RunRequest{
-		WorkspaceDir:   wsDir,
-		WorkspaceKey:   strArg(args, "workspace_key"),
-		BaseCommitSHA:  strArg(args, "base_commit_sha"),
-		TreeSHA256:     strArg(args, "tree_sha256"),
-		PkgClosureHash: strArg(args, "pkg_closure_hash"),
-		Argv:           argv,
-		Env:            envMap,
-		Timeout:        timeout,
-		BypassCache:    boolArg(args, "bypass_cache"),
+	var boundedValidity time.Duration
+	if rawBV := strings.TrimSpace(strArg(args, "bounded_validity")); rawBV != "" {
+		d, pErr := time.ParseDuration(rawBV)
+		if pErr != nil || d < 0 {
+			return nil, "", fmt.Errorf("invalid bounded_validity duration %q", rawBV)
+		}
+		boundedValidity = d
+	} else if sec := intArg(args, "bounded_validity_seconds"); sec > 0 {
+		boundedValidity = time.Duration(sec) * time.Second
+	} else if ms := intArg(args, "bounded_validity_ms"); ms > 0 {
+		boundedValidity = time.Duration(ms) * time.Millisecond
 	}
-	res, err := e.BuildBroker.Run(ctx, req)
+
+	explicitSID := strings.TrimSpace(explicitSwarmID)
+	resolvedSwarmID := explicitSID
+	callerID := strings.TrimSpace(callerConvID)
+	reqScope := strings.TrimSpace(strArg(args, "scope"))
+	reqPrincipal := strings.TrimSpace(strArg(args, "principal"))
+	effectiveScope := reqScope
+	effectivePrincipal := reqPrincipal
+	runCtx := ctx
+	if vc, hasVC := buildbroker.VerifiedCallerFromContext(runCtx); hasVC && resolvedSwarmID == "" && strings.TrimSpace(vc.SwarmID) != "" {
+		resolvedSwarmID = strings.TrimSpace(vc.SwarmID)
+	}
+
+	if _, hasVC := buildbroker.VerifiedCallerFromContext(runCtx); !hasVC && callerID != "" {
+		findMemberInSnap := func(snap *swarm.SwarmSnapshot) (name, role string, killed, ok bool) {
+			if snap == nil {
+				return "", "", false, false
+			}
+			if snap.CoordinatorConvID == callerID {
+				return swarm.RoleCoordinator, swarm.RoleCoordinator, false, true
+			}
+			for _, mem := range snap.Members {
+				if mem != nil && mem.ConversationID == callerID {
+					return mem.Name, mem.Role, mem.State == swarm.MemberStateKilled, true
+				}
+			}
+			return "", "", false, false
+		}
+		isAncestorCoord := func(snap *swarm.SwarmSnapshot) bool {
+			if e.Swarms == nil || snap == nil {
+				return false
+			}
+			seen := make(map[string]bool)
+			cur := snap
+			for cur != nil && cur.Lineage != nil && strings.TrimSpace(cur.Lineage.ParentSwarmID) != "" {
+				pid := strings.TrimSpace(cur.Lineage.ParentSwarmID)
+				if seen[pid] {
+					break
+				}
+				seen[pid] = true
+				psnap, ok := e.Swarms.GetSwarm(pid)
+				if !ok || psnap == nil {
+					break
+				}
+				if psnap.CoordinatorConvID == callerID {
+					return true
+				}
+				cur = psnap
+			}
+			return false
+		}
+		bindSwarmMember := func(sid, memberName, memberRole string, killed bool) error {
+			if killed {
+				return fmt.Errorf("%w: member %q is not active in swarm %q", buildbroker.ErrUnauthorized, memberName, sid)
+			}
+			verifiedPrincipal := fmt.Sprintf("member:%s/%s", sid, memberName)
+			if reqScope != "" && reqScope != sid && reqScope != "swarm:"+sid {
+				return fmt.Errorf("%w: scope %q does not match verified swarm %q", buildbroker.ErrUnauthorized, reqScope, sid)
+			}
+			if reqPrincipal != "" && reqPrincipal != memberName && reqPrincipal != verifiedPrincipal {
+				return fmt.Errorf("%w: principal %q does not match verified member %q", buildbroker.ErrUnauthorized, reqPrincipal, memberName)
+			}
+			if effectiveScope == "" {
+				effectiveScope = sid
+			}
+			resolvedSwarmID = sid
+			effectivePrincipal = verifiedPrincipal
+			runCtx = buildbroker.WithVerifiedCaller(runCtx, buildbroker.VerifiedCaller{
+				Principal:    verifiedPrincipal,
+				SwarmID:      sid,
+				MemberName:   memberName,
+				Role:         memberRole,
+				RequireScope: true,
+			})
+			return nil
+		}
+
+		if explicitSID != "" {
+			if e.Swarms == nil {
+				return nil, "", fmt.Errorf("%w: swarm %q unavailable", buildbroker.ErrUnauthorized, explicitSID)
+			}
+			snap, ok := e.Swarms.GetSwarm(explicitSID)
+			if !ok || snap == nil {
+				return nil, "", fmt.Errorf("%w: swarm %q not found or caller not enrolled", buildbroker.ErrUnauthorized, explicitSID)
+			}
+			memberName, memberRole, killed, found := findMemberInSnap(snap)
+			if !found && isAncestorCoord(snap) {
+				memberName, memberRole, killed, found = swarm.RoleCoordinator, swarm.RoleCoordinator, false, true
+			}
+			if !found {
+				return nil, "", fmt.Errorf("%w: caller is not enrolled in swarm %q", buildbroker.ErrUnauthorized, explicitSID)
+			}
+			if err := bindSwarmMember(explicitSID, memberName, memberRole, killed); err != nil {
+				return nil, "", err
+			}
+		} else {
+			type matchedMember struct {
+				sid    string
+				name   string
+				role   string
+				killed bool
+				active bool
+			}
+			var memberMatches []matchedMember
+			var coordMatches []matchedMember
+			if e.Swarms != nil {
+				for _, snap := range e.Swarms.ListSwarms() {
+					if snap == nil {
+						continue
+					}
+					if name, role, killed, found := findMemberInSnap(snap); found {
+						m := matchedMember{
+							sid:    snap.SwarmID,
+							name:   name,
+							role:   role,
+							killed: killed,
+							active: snap.Status == swarm.SwarmStatusActive,
+						}
+						if role == swarm.RoleCoordinator {
+							coordMatches = append(coordMatches, m)
+						} else {
+							memberMatches = append(memberMatches, m)
+						}
+					}
+				}
+			}
+			switch {
+			case len(memberMatches) > 0:
+				chosen := memberMatches[0]
+				for _, m := range memberMatches {
+					if m.active && !m.killed && (reqScope == m.sid || reqScope == "swarm:"+m.sid) {
+						chosen = m
+						break
+					}
+					if m.active && !m.killed && (!chosen.active || chosen.killed) {
+						chosen = m
+					}
+				}
+				if err := bindSwarmMember(chosen.sid, chosen.name, chosen.role, chosen.killed); err != nil {
+					return nil, "", err
+				}
+			case len(coordMatches) > 0:
+				chosen := coordMatches[0]
+				matchedReq := false
+				for _, m := range coordMatches {
+					if reqScope != "" && (reqScope == m.sid || reqScope == "swarm:"+m.sid) {
+						chosen = m
+						matchedReq = true
+						break
+					}
+					if m.active && !chosen.active {
+						chosen = m
+					}
+				}
+				if reqScope != "" && !matchedReq {
+					return nil, "", fmt.Errorf("%w: scope %q does not match any swarm coordinated by caller", buildbroker.ErrUnauthorized, reqScope)
+				}
+				if err := bindSwarmMember(chosen.sid, chosen.name, chosen.role, chosen.killed); err != nil {
+					return nil, "", err
+				}
+			default:
+				// Genuine solo non-swarm conversation: never promote to wildcard IsOperator.
+				// Scope is restricted strictly to the caller's own conversation principal.
+				convPrincipal := "conv:" + callerID
+				if reqPrincipal != "" && reqPrincipal != convPrincipal {
+					return nil, "", fmt.Errorf("%w: principal %q does not match verified solo conversation %q", buildbroker.ErrUnauthorized, reqPrincipal, convPrincipal)
+				}
+				if reqScope != "" && reqScope != convPrincipal {
+					return nil, "", fmt.Errorf("%w: solo conversation cannot access external scope %q", buildbroker.ErrUnauthorized, reqScope)
+				}
+				effectivePrincipal = convPrincipal
+				if effectiveScope == "" && buildbroker.RunClass(strArg(args, "run_class")) != buildbroker.RunClassUnclassified {
+					effectiveScope = convPrincipal
+				}
+				runCtx = buildbroker.WithVerifiedCaller(runCtx, buildbroker.VerifiedCaller{
+					Principal:  convPrincipal,
+					IsOperator: false,
+				})
+			}
+		}
+	}
+
+	wsDir := normalizeVerifyWorkspaceDir(strArg(args, "workspace_dir"))
+	if wsDir == "" && e.Swarms != nil {
+		wsDir = e.inferVerifyWorkspaceDir(resolvedSwarmID, callerConvID)
+	}
+	if wsDir == "" {
+		return nil, "", errors.New("workspace_dir is required (or pass swarm_id with an active workspace)")
+	}
+
+	// Security: never forward untrusted caller-supplied tree_sha256 or pkg_closure_hash;
+	// BuildBroker always computes workspace tree and package closure digests server-side.
+	req := buildbroker.RunRequest{
+		WorkspaceDir:       wsDir,
+		WorkspaceKey:       strArg(args, "workspace_key"),
+		BaseCommitSHA:      strArg(args, "base_commit_sha"),
+		Argv:               argv,
+		Env:                envMap,
+		Timeout:            timeout,
+		BypassCache:        boolArg(args, "bypass_cache"),
+		RunClass:           buildbroker.RunClass(strArg(args, "run_class")),
+		RepetitionID:       strArg(args, "repetition_id"),
+		Scope:              effectiveScope,
+		Principal:          effectivePrincipal,
+		PolicyDigest:       strArg(args, "policy_digest"),
+		TrustedRunners:     strSliceArg(args, "trusted_runners"),
+		SiblingModuleRoots: strSliceArg(args, "sibling_module_roots"),
+		GeneratedInputs:    strSliceArg(args, "generated_inputs"),
+		EmbeddedInputs:     strSliceArg(args, "embedded_inputs"),
+		BoundedValidity:    boundedValidity,
+		AllowBoundedReuse:  boolArg(args, "allow_bounded_reuse"),
+		MutableInputs:      boolArg(args, "mutable_inputs"),
+		OutputRelPath:      strArg(args, "output_rel_path"),
+	}
+	res, err := e.BuildBroker.Run(runCtx, req)
 	if err != nil {
 		return nil, "", err
 	}
 	if e.Swarms != nil && res.Receipt.ExitCode == 0 {
-		e.Swarms.NotifyVerifyRunReceipt(strings.TrimSpace(explicitSwarmID), wsDir, argv, res.Receipt)
+		e.Swarms.NotifyVerifyRunReceipt(resolvedSwarmID, wsDir, argv, res.Receipt)
 	}
 
 	pubHex := hex.EncodeToString(e.BuildBroker.PublicKey())
 	out := map[string]any{
-		"receipt":           res.Receipt,
-		"cache_key":         res.CacheKey,
-		"cache_hit":         res.CacheHit,
-		"coalesced":         res.Coalesced,
-		"shared":            res.Shared,
-		"shared_count":      res.SharedCount,
-		"capacity":          res.Capacity,
-		"effective_cap":     res.EffectiveCap,
-		"broker_public_key": pubHex,
+		"receipt":               res.Receipt,
+		"cache_key":             res.CacheKey,
+		"manifest_cache_key":    res.ManifestCacheKey,
+		"flight_key":            res.FlightKey,
+		"input_manifest_sha256": res.InputManifestSHA256,
+		"run_class":             res.RunClass,
+		"repetition_id":         res.RepetitionID,
+		"scope":                 res.Scope,
+		"reusable":              res.Reusable,
+		"cache_hit":             res.CacheHit,
+		"coalesced":             res.Coalesced,
+		"shared":                res.Shared,
+		"shared_count":          res.SharedCount,
+		"capacity":              res.Capacity,
+		"effective_cap":         res.EffectiveCap,
+		"broker_public_key":     pubHex,
 	}
 	sigHex := hex.EncodeToString(res.Receipt.Signature)
 	statusTag := "PASS"

@@ -87,7 +87,7 @@ func TestSpawnModelGuideUsesAssignmentScope(t *testing.T) {
 		{"review", "Work on the next assignment", "Review the patch", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			h := newTestHarness(t, withNoLS(), withStoppedWatchdog())
+			h := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor())
 			f := h.initSwarm("conv-scope", "Scope", "Use exact task facts", func(req *InitSwarmRequest) { req.AutoDispatch = boolPtr(false) })
 			f.spawn("witness", RoleVerifier, "", parked)
 			worker := spawnParked(f, "reader", RoleWorker, "auto", func(req *SpawnMemberRequest) { req.Brief = tt.brief })

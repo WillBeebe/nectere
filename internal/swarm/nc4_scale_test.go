@@ -392,7 +392,7 @@ func TestNC4_GzipTranscripts_And_SQLitePageCacheAccounting(t *testing.T) {
 
 func TestNC4_TournamentEliminatedPruneExemptFromBreaker(t *testing.T) {
 	t0 := time.Date(2026, 12, 7, 13, 0, 0, 0, time.UTC)
-	h := newFastHarness(t, withStoppedWatchdog(), withClock(t0))
+	h := newFastHarness(t, withStoppedPromptSupervisor(), withClock(t0))
 	f := h.initSwarm("conv-tourn-root", "Tournament Root", "Verify tournament_eliminated exemption",
 		func(r *InitSwarmRequest) {
 			r.Recursion = &RecursionPolicy{MaxChildrenPerNode: 50, AllowParallelBranch: true}

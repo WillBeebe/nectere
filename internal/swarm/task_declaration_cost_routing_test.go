@@ -93,7 +93,7 @@ func TestCreateTasksBatch_UntaggedCostRoutingStrictlyUpwardOnly(t *testing.T) {
 	for _, mode := range modes {
 		t.Run(mode, func(t *testing.T) {
 			var calls atomic.Int32
-			h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+			h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 			defer h.mgr.Close()
 
 			switch mode {
@@ -241,7 +241,7 @@ func TestCreateTasksBatch_UntaggedCostRoutingStrictlyUpwardOnly(t *testing.T) {
 func TestCreateTasksBatch_UntaggedCostRoutingPreservesModesAndEvaluateCostTierAPI(t *testing.T) {
 	t.Setenv("NECTERE_COGITAMUS_COST_ROUTER", "0") // Exercise the transport backend.
 	t.Run("disabled_mode", func(t *testing.T) {
-		h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+		h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 		defer h.mgr.Close()
 		f := h.initSwarm("conv-coord-cr-disabled", "Cost Routing Disabled", "Verify disabled mode behavior")
 
@@ -268,7 +268,7 @@ func TestCreateTasksBatch_UntaggedCostRoutingPreservesModesAndEvaluateCostTierAP
 			cfg.ActiveHooks = []string{decisions.HookDAGReflex}
 		})
 
-		h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+		h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 		defer h.mgr.Close()
 		h.mgr.SetDecisionsRunner(shadowRunner)
 		f := h.initSwarm("conv-coord-cr-shadow", "Cost Routing Shadow Only", "Verify shadow-only mode does not apply tier")
@@ -293,7 +293,7 @@ func TestCreateTasksBatch_UntaggedCostRoutingPreservesModesAndEvaluateCostTierAP
 				return choiceResp("cost_tier", CostTierTrivial, 0.94, nil), nil
 			},
 		}, nil)
-		h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+		h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 		defer h.mgr.Close()
 		h.mgr.SetDecisionsRunner(runner)
 
@@ -351,7 +351,7 @@ func TestCreateTasksBatch_SharedCostRouterCorrelatesOnce(t *testing.T) {
 					DecisionID: "miss", Hook: decisions.HookCostRouter, ActualLabel: CostTierCritical,
 				}), "seed cost outcome")
 			}
-			h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+			h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 			defer h.mgr.Close()
 			live := runner
 			if isNonLiveDecisionSource(tc.source) {

@@ -12,6 +12,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/modelguide"
 	"github.com/WillBeebe/nectere/internal/modeltaper"
+	"github.com/WillBeebe/nectere/internal/swarm/runtime/host"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -214,7 +215,7 @@ func TestThermostatTriggersAndSafeBoundaryApplication(t *testing.T) {
 		h, als := newAnnealHarness(t)
 		// Exercise the dispatch triggered by WitnessReview in isolation. The
 		// periodic sweep can otherwise race the wait and settlement below.
-		h.mgr.watchdog.Stop()
+		h.mgr.promptSupervisor.Stop()
 		f := h.initSwarm("conv-thermo-1", "Thermo", "Triggers", func(r *InitSwarmRequest) { r.AutoSettle, r.AutoDispatch = true, boolPtr(false) })
 		ls := f.live()
 		w1 := spawnParked(f, "w1", RoleWorker, "auto", func(r *SpawnMemberRequest) { r.QuotaClass = QuotaClassComplex })
@@ -297,7 +298,8 @@ func TestThermostatTriggersAndSafeBoundaryApplication(t *testing.T) {
 		als.setStepCount(w1.ConversationID, 12)
 		als.setStepCount(wro.ConversationID, 5)
 		als.setStepCount(v1.ConversationID, 20)
-		wd := newSwarmWatchdog(h.mgr, als, 10*time.Millisecond)
+		wd := newSwarmPromptSupervisor(h.mgr, als, host.New(als), 10*time.Millisecond)
+		defer wd.Stop()
 		wd.tick()
 		wd.Join()
 		if mid := f.state(); !mid.Members["w1"].StepAnnealEligible || mid.Members["wro"].StepAnnealEligible || mid.Members["w1"].ModelEnum != w1.ModelEnum || mid.Members["v1"].StepAnnealEligible {
@@ -457,7 +459,8 @@ func TestAnnealingConcurrentBlackboardAndDispatchRace(t *testing.T) {
 	for i := range workers {
 		workers[i] = spawnParked(f, fmt.Sprintf("wr-%d", i), RoleWorker, "auto")
 	}
-	wd := newSwarmWatchdog(h.mgr, als, 5*time.Millisecond)
+	wd := newSwarmPromptSupervisor(h.mgr, als, host.New(als), 5*time.Millisecond)
+	defer wd.Stop()
 	var wg sync.WaitGroup
 	for i, w := range workers {
 		wg.Go(func() {

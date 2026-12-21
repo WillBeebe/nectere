@@ -378,9 +378,14 @@ func TestExecAuth_FailClosedOnForgedExpiredRevokedCrossSwarmAndCombined(t *testi
 }
 
 func TestMCP_HealerActionsDispatchAndSchema(t *testing.T) {
-	td := assertExtToolProps(t, "nex_worker_manage", "task_name", "stalled_witness", "replacement_witness")
+	td := assertExtToolProps(t, "nex_worker_manage", "task_name", "stalled_witness", "replacement_witness", "reason_code", "evidence_ref")
 	if !strings.Contains(td.Description, "swap_stalled_witness") || !strings.Contains(td.Description, "break_review_pin_livelock") {
 		t.Fatalf("nex_worker_manage description missing healer verbs")
+	}
+	props := td.InputSchema["properties"].(map[string]any)
+	swDesc, _ := props["stalled_witness"].(map[string]any)["description"].(string)
+	if strings.Contains(swDesc, ">90s") {
+		t.Fatalf("stalled_witness description must not advertise legacy >90s wall-clock stall semantics: %q", swDesc)
 	}
 	h, coordConv := newMCPExtHarness(t, false, nil), "conv-coord-healer-mcp"
 	sid := h.initSwarm(t, coordConv, "Healer MCP Test", "Verify healer dispatch", nil)
@@ -396,11 +401,36 @@ func TestMCP_HealerActionsDispatchAndSchema(t *testing.T) {
 		conv, want string
 		args       map[string]any
 	}{
-		{convs["w1"], "only healer or coordinator", map[string]any{"action": "swap_stalled_witness", "task_name": "t_mcp_h", "stalled_witness": "v1", "replacement_witness": "v2"}},
-		{convs["h1"], "kernel stall guard", map[string]any{"action": "swap_stalled_witness", "task_name": "t_mcp_h", "stalled_witness": "v1", "replacement_witness": "v2"}},
+		{convs["w1"], "only healer or coordinator", map[string]any{"action": "swap_stalled_witness", "task_name": "t_mcp_h", "stalled_witness": "v1", "replacement_witness": "v2", "reason_code": "confirmed_terminal_loss"}},
+		{convs["h1"], "reason_code is required", map[string]any{"action": "swap_stalled_witness", "task_name": "t_mcp_h", "stalled_witness": "v1", "replacement_witness": "v2"}},
+		{convs["h1"], "invalid reason_code", map[string]any{"action": "swap_stalled_witness", "task_name": "t_mcp_h", "stalled_witness": "v1", "replacement_witness": "v2", "reason_code": "elapsed_90s"}},
+		{convs["h1"], "without confirmed terminal loss evidence", map[string]any{"action": "swap_stalled_witness", "task_name": "t_mcp_h", "stalled_witness": "v1", "replacement_witness": "v2", "reason_code": "confirmed_terminal_loss"}},
 		{convs["h1"], "does not hold an active review_pin", map[string]any{"action": "break_review_pin_livelock", "task_name": "t_mcp_h"}},
 	} {
 		h.assertErr(t, tc.conv, "nex_worker_manage", tc.args, tc.want)
+	}
+
+	// Explicit explicit_release executes an in-place P2A review-slot transition on the same generation (no >90s fabrication).
+	swapRes := h.mustCall(t, convs["h1"], "nex_worker_manage", map[string]any{
+		"swarm_id":            sid,
+		"action":              "swap_stalled_witness",
+		"task_name":           "t_mcp_h",
+		"stalled_witness":     "v1",
+		"replacement_witness": "v2",
+		"reason_code":         "explicit_release",
+		"evidence_ref":        "operator-release-1",
+		"reason":              "operator released v1 review slot",
+	})
+	swapTxt := firstText(swapRes)
+	if strings.Contains(swapTxt, "> 90s") || !strings.Contains(swapTxt, "in_place_slot=true") || !strings.Contains(swapTxt, "explicit_release") {
+		t.Fatalf("unexpected swap_stalled_witness output text: %q", swapTxt)
+	}
+	swapped, ok := swapRes.StructuredContent.(*swarm.SwapStalledWitnessResult)
+	if !ok || swapped == nil {
+		t.Fatalf("unexpected StructuredContent type %T", swapRes.StructuredContent)
+	}
+	if swapped.PriorGeneration != 1 || swapped.NewGeneration != 1 || swapped.ReplacementWitness != "v2" {
+		t.Fatalf("expected in-place gen 1->1 swap to v2, got %+v", swapped)
 	}
 }
 

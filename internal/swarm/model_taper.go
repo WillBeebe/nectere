@@ -625,7 +625,7 @@ func (c *dynamicModelController) isTaperInFlight(swarmID, taskName string, gen u
 	if c == nil || swarmID == "" || taskName == "" || assignee == "" {
 		return false
 	}
-	key := watchdogActiveTaskKey(swarmID, taskName, gen, assignee)
+	key := activeTaskKey(swarmID, taskName, gen, assignee)
 	c.mu.Lock()
 	_, ok := c.taperInFlight[key]
 	c.mu.Unlock()

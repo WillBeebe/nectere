@@ -60,7 +60,7 @@ func TestJournaledChildRepairsParentAfterPublicationFailure(t *testing.T) {
 			if interrupted.Phase != state.OperationUnknown || len(interrupted.StagingRefs) != 1 {
 				t.Fatal("interrupted child lost its grant checkpoint")
 			}
-			f = f.bind(f.h.reopen(withStoppedWatchdog(), withStoppedWaker()))
+			f = f.bind(f.h.reopen(withStoppedPromptSupervisor(), withStoppedWaker()))
 			child, err := f.mgr.InitSwarm(f.h.ctx, req)
 			noErr(t, err, "adopt repaired child")
 			if child.SwarmID != interrupted.ChildSwarmID || len(f.state().Tasks["task"].ChildSwarmIDs) != 1 {

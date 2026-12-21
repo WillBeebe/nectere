@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 	"unicode/utf8"
 
 	"github.com/WillBeebe/nectere/internal/lsclient"
@@ -73,43 +72,4 @@ func (e *errTrajLS) GetAllCascadeTrajectories(context.Context) (map[string]lscli
 		return nil, e.trajErr
 	}
 	return e.testFakeLS.GetAllCascadeTrajectories(context.Background())
-}
-
-// TestBug14_WatchdogReconcilesPendingWakesOnTrajectoriesError verifies that even
-// when GetAllCascadeTrajectories fails (e.g. 20s timeout or >32 MiB response),
-// watchdog.tick() still reconciles parked members with PendingWakeSeq > LastReadSeq
-// instead of permanently starving local wakes.
-func TestBug14_WatchdogReconcilesPendingWakesOnTrajectoriesError(t *testing.T) {
-	h := newTestHarness(t, withTiming(25*time.Millisecond, 5*time.Millisecond), withIdleWait(true))
-	root := h.initSwarm("conv-bug14-coord", "Bug14 Watchdog Degraded Wake", "Reconcile pending wakes on traj error")
-	_ = root.spawn("w-parked", RoleWorker, "flash-lite")
-
-	// Mark member with an undelivered pending wake (PendingWakeSeq > LastReadSeq).
-	lsSwarm, err := h.mgr.getLiveShallow(root.id)
-	noErr(t, err, "getLiveShallow")
-	lsSwarm.mu.Lock()
-	mutateMemberForTest(lsSwarm, "w-parked", func(mem *MemberRecord) {
-		mem.State = MemberStateWaiting
-		mem.LastReadSeq = 1
-		mem.PendingWakeSeq = 5
-		mem.LastWokenSeq = 0
-	})
-	lsSwarm.mu.Unlock()
-
-	h.mgr.watchdog.Stop()
-	failingLS := &errTrajLS{testFakeLS: h.ls, trajErr: context.DeadlineExceeded}
-	wd := newSwarmWatchdog(h.mgr, failingLS, 25*time.Millisecond)
-	defer wd.Stop()
-
-	before := h.ls.sendCalls.Load()
-	wd.tick()
-
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if h.ls.sendCalls.Load() > before {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("Bug #14 regression: watchdog did not reconcile pending wake when GetAllCascadeTrajectories failed (sendCalls stayed %d)", before)
 }

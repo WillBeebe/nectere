@@ -835,7 +835,7 @@ func TestPlacementPolicyModeA_AutoResourceLightBuildDegradedAndHeavyOverride(t *
 
 func TestPlacementPolicyModeA_AutoDispatchComlinkPathAndAIMDExemptions(t *testing.T) {
 	t.Setenv(EnvMeshPlacementPolicy, "")
-	h := newFastHarness(t, withStoppedWatchdog())
+	h := newFastHarness(t, withStoppedPromptSupervisor())
 	fed := &modeATaskProfileFed{}
 	h.mgr.SetFederationDispatcher(fed)
 

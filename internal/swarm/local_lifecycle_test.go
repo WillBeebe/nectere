@@ -11,7 +11,7 @@ import (
 )
 
 func TestLocalCoordinationTaskLifecycle(t *testing.T) {
-	f := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker()).initSwarm("coord", "local changes", "verify before committing")
+	f := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker()).initSwarm("coord", "local changes", "verify before committing")
 	worker := f.spawn("worker", RoleWorker, "flash-lite", parked)
 	tap, call, controller := tapLocalCoordination(t, f)
 	coord, _, err := f.live().vault.PublicKey(RoleCoordinator)
@@ -140,7 +140,7 @@ func TestLocalCoordinationTaskLifecycle(t *testing.T) {
 }
 
 func TestLocalCoordinationBlackboard(t *testing.T) {
-	f := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker()).initSwarm("coord", "local knowledge", "authenticate blackboard")
+	f := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker()).initSwarm("coord", "local knowledge", "authenticate blackboard")
 	worker := f.spawn("worker", RoleWorker, "flash-lite", parked)
 	tap, call, controller := tapLocalCoordination(t, f)
 	req := PutBlackboardRequest{SwarmID: f.id, CallerConvID: worker.ConversationID, ID: "finding", Kind: BlackboardKindFinding, Title: "Result", Body: "details", NotifyChannel: "contracts"}

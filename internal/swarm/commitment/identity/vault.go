@@ -374,6 +374,41 @@ func (kv *KeyVault) SignTaskTerminalBindingV3(member string, binding nex.TaskTer
 	return nex.SignTaskTerminalBindingV3(id, binding)
 }
 
+func (kv *KeyVault) SignReviewSubject(member string, subj nex.ReviewSubject) (nex.ReviewSubject, error) {
+	id, err := kv.clonedIdentity(member)
+	if err != nil {
+		return nex.ReviewSubject{}, err
+	}
+	return nex.SignReviewSubject(id, subj)
+}
+
+func (kv *KeyVault) SignAssignmentTransition(member string, tr nex.AssignmentTransition) (nex.AssignmentTransition, error) {
+	id, err := kv.clonedIdentity(member)
+	if err != nil {
+		return nex.AssignmentTransition{}, err
+	}
+	return nex.SignAssignmentTransition(id, tr)
+}
+
+func (kv *KeyVault) SignReviewSlotVerdict(member string, subj nex.ReviewSubject, tr nex.AssignmentTransition, verdict nex.ReviewSlotVerdict) (nex.ReviewSlotVerdict, error) {
+	id, err := kv.clonedIdentity(member)
+	if err != nil {
+		return nex.ReviewSlotVerdict{}, err
+	}
+	return nex.SignReviewSlotVerdict(id, subj, tr, verdict)
+}
+
+func (kv *KeyVault) BuildReviewSlotSettlement(member string, session *nex.ReviewSlotSession, params nex.ReviewSlotSettlementParams) (nex.ReviewSlotSettlement, error) {
+	if session == nil {
+		return nex.ReviewSlotSettlement{}, errors.New("nil review slot session")
+	}
+	id, err := kv.clonedIdentity(member)
+	if err != nil {
+		return nex.ReviewSlotSettlement{}, err
+	}
+	return session.BuildSettlement(id, params)
+}
+
 func (kv *KeyVault) PutSealedRationale(accordID, voter, salt, rationaleHash, plaintext string) error {
 	return kv.PutSealedBallotSecrets(accordID, voter, salt, rationaleHash, plaintext, nil)
 }

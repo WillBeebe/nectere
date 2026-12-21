@@ -17,7 +17,10 @@ import (
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
-const healerActionSignatureDomain = "healer-action"
+const (
+	healerActionSignatureDomain   = "healer-action"
+	defaultHealerMinWitnessStall  = 90 * time.Second
+)
 
 // HealerActionReceipt is a domain-separated Ed25519-signed audit record emitted
 // on the Commitment Plane whenever a RoleHealer (or @coordinator) executes an
@@ -86,12 +89,15 @@ func signHealerReceipt(vault *KeyVault, actorName string, r HealerActionReceipt)
 }
 
 type SwapStalledWitnessRequest struct {
-	SwarmID            string `json:"swarm_id"`
-	CallerConvID       string `json:"caller_conv_id"`
-	TaskName           string `json:"task_name"`
-	StalledWitness     string `json:"stalled_witness"`
-	ReplacementWitness string `json:"replacement_witness,omitempty"`
-	Reason             string `json:"reason,omitempty"`
+	SwarmID            string                         `json:"swarm_id"`
+	CallerConvID       string                         `json:"caller_conv_id"`
+	TaskName           string                         `json:"task_name"`
+	StalledWitness     string                         `json:"stalled_witness"`
+	ReplacementWitness string                         `json:"replacement_witness,omitempty"`
+	Reason             string                         `json:"reason,omitempty"`
+	InPlaceSlot        bool                           `json:"in_place_slot,omitempty"`
+	ReasonCode         nex.AssignmentTransitionReason `json:"reason_code,omitempty"`
+	EvidenceRef        string                         `json:"evidence_ref,omitempty"`
 }
 
 type SwapStalledWitnessResult struct {
@@ -273,9 +279,9 @@ func (m *Manager) prepareSwapStalledWitness(ls *liveSwarm, signActor, rawTaskNam
 	}
 	now := m.nowForLineage().UTC()
 	stalledFor := taskReportedAge(rec, now)
-	if stalledFor <= defaultWitnessEscalateTimeout {
+	if stalledFor <= defaultHealerMinWitnessStall {
 		return nil, fmt.Errorf("kernel stall guard: witness @%s on task %q has been pending for %s (requires strictly > %s)",
-			stalledWitness, taskName, stalledFor.Truncate(time.Second), defaultWitnessEscalateTimeout)
+			stalledWitness, taskName, stalledFor.Truncate(time.Second), defaultHealerMinWitnessStall)
 	}
 	assigneeMem := ls.aggregate.Member(rec.Assignee)
 	if assigneeMem == nil {
@@ -651,7 +657,18 @@ func (m *Manager) SwapStalledWitness(ctx context.Context, req SwapStalledWitness
 	if stalledWitness == "" {
 		return nil, errors.New("stalled_witness is required for swap_stalled_witness")
 	}
-	reason := nonEmpty(req.Reason, fmt.Sprintf("swapped stalled witness @%s (>%s)", stalledWitness, defaultWitnessEscalateTimeout))
+	reason := nonEmpty(req.Reason, fmt.Sprintf("swapped stalled witness @%s (>%s)", stalledWitness, defaultHealerMinWitnessStall))
+
+	// ALWAYS use in-place P2A AssignmentTransition on the SAME ReviewSubject /
+	// WorkGeneration / WorkReport whenever P2A ReviewSlotState is active (even with
+	// 0 sibling reviews) — never fall through to the legacy generation-bumping rewrite.
+	ls.mu.RLock()
+	preRec := ls.aggregate.Task(taskName)
+	useInPlace := preRec != nil && preRec.ReviewSlotState != nil
+	ls.mu.RUnlock()
+	if useInPlace {
+		return m.swapWitnessInPlaceSlot(ctx, ls, caller, signActor, taskName, stalledWitness, normalizeMemberName(req.ReplacementWitness), req, reason)
+	}
 
 	p, err := m.prepareSwapStalledWitness(ls, signActor, req.TaskName, taskName, stalledWitness, normalizeMemberName(req.ReplacementWitness))
 	if err != nil {
@@ -893,6 +910,8 @@ func (m *Manager) SwapStalledWitness(ctx context.Context, req SwapStalledWitness
 				if _, err := ls.aggregate.ApplyWitnessSwap(taskName, p.opTok, command); err != nil {
 					return nil, nil, nil, cancelStalled, "", nil, errors.Join(ioErr, err)
 				}
+				_, _ = ls.aggregate.SetTaskReviewSlotState(taskName, nil, "", "")
+				ls.setSlotSession(taskName, nil)
 				ls.aggregate.Touch(p.now)
 				ls.dirtySet.MarkMeta()
 				ls.dirtySet.MarkTask(taskName)
@@ -906,6 +925,10 @@ func (m *Manager) SwapStalledWitness(ctx context.Context, req SwapStalledWitness
 		if err != nil {
 			return nil, nil, nil, nil, "", nil, err
 		}
+		if cleared, cErr := ls.aggregate.SetTaskReviewSlotState(taskName, nil, "", ""); cErr == nil {
+			rec = cleared
+		}
+		ls.setSlotSession(taskName, nil)
 		ls.aggregate.Touch(p.now)
 		if cm := ls.aggregate.Member(caller); cm != nil {
 			_, _ = ls.aggregate.TouchMember(lifecycle.ObserveEnrollment(cm), p.now)
@@ -1083,10 +1106,10 @@ func (m *Manager) BreakReviewPinLivelock(ctx context.Context, req BreakReviewPin
 	// Also inspect cross-swarm TaskStatusWaitingPaths writers off ls.mu without nesting locks.
 	blockedWriters = m.appendCrossSwarmWaitingTasks(ls, swarmID, wsURIs, pinnedPaths, blockedWriters)
 	sort.Strings(blockedWriters)
-	if len(blockedWriters) == 0 && !isTerminal && pinAge <= defaultWitnessEscalateTimeout {
+	if len(blockedWriters) == 0 && !isTerminal && pinAge <= defaultHealerMinWitnessStall {
 		releaseOp()
 		return nil, fmt.Errorf("task %q review_pin is not livelocked (0 blocked waiting_paths writers and review_pin age %s <= %s)",
-			taskName, pinAge.Truncate(time.Second), defaultWitnessEscalateTimeout)
+			taskName, pinAge.Truncate(time.Second), defaultHealerMinWitnessStall)
 	}
 
 	droppedPaths, affectedSwarms := m.pathIndex.DropReviewPin(swarmID, taskName)

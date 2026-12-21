@@ -16,10 +16,10 @@ import (
 	"github.com/WillBeebe/nectere/internal/swarm/routing"
 )
 
-// maybeTriggerWatchdogTaper is called non-blockingly from swarmWatchdog.tick on
+// maybeTriggerStepTaper is called non-blockingly from swarmPromptSupervisor.tick on
 // step milestones for active local RUNNING workers and eligible remote Comlink
 // workers with fresh cached progress.
-func (c *dynamicModelController) maybeTriggerWatchdogTaper(w *swarmWatchdog, target watchedMember, sum lsclient.TrajectorySummary) bool {
+func (c *dynamicModelController) maybeTriggerStepTaper(w *swarmPromptSupervisor, target supervisedMember, sum lsclient.TrajectorySummary) bool {
 	if c == nil || c.mgr == nil || c.closed.Load() || !target.taperEligible || target.activeTaskName == "" {
 		return false
 	}
@@ -102,10 +102,10 @@ func (c *dynamicModelController) maybeTriggerWatchdogTaper(w *swarmWatchdog, tar
 		// A checkpoint change can already include /compact. Never issue two
 		// competing cancellations or a second interruption on the same tick.
 		if !switched && !c.hasPendingSwitch(scKey) && baseCtx.Err() == nil && c.mgr.contextCompact != nil {
-			c.mgr.contextCompact.maybeTriggerWatchdogCompact(w, target, sum)
+			c.mgr.contextCompact.maybeTriggerStepCompact(w, target, sum)
 		}
 	}
-	if w != nil && w.Watchdog != nil {
+	if w != nil && w.HostPromptSupervisor != nil {
 		w.Go(run)
 	} else {
 		go run(context.Background())

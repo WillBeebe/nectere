@@ -5,6 +5,7 @@ go 1.26.0
 require (
 	github.com/WillBeebe/comlink v1.5.0
 	github.com/WillBeebe/concordia v0.0.0-20261213220600-37f632836c2d
+	github.com/WillBeebe/eventum v0.0.0-00010101000000-000000000000
 	github.com/WillBeebe/fabrica v0.1.1-0.20261218054245-8ce383d3c4ea
 	github.com/WillBeebe/forum v0.0.0-20261213220523-8840e4b6371b
 	github.com/WillBeebe/instantia v0.1.0
@@ -15,7 +16,7 @@ require (
 	github.com/WillBeebe/portus v0.0.0-20261214044438-2d7834092dca
 	github.com/WillBeebe/speculum v0.0.0-20261220232531-2d3527fc122b
 	github.com/WillBeebe/testis v0.0.0-20261216065754-a7be5b86d00f
-	github.com/WillBeebe/vestigium v0.0.0-20261214010247-e5575d0e89dd
+	github.com/WillBeebe/vestigium v0.0.0-20261220231820-2d2d6882da47
 	golang.org/x/sys v0.49.0
 	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.64.0
@@ -36,4 +37,10 @@ require (
 	modernc.org/libc v1.80.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
+)
+
+// Temporary local workspace replace directives for pre-release Catena P2A/P2B integration; remove on tag/release.
+replace (
+	github.com/WillBeebe/eventum => ../eventum
+	github.com/WillBeebe/nexum/v3 => ../nexum
 )

@@ -270,7 +270,8 @@ func TestHealerSwapStalledWitness_CascadesLocalVerifierBelow3PFloor(t *testing.T
 	h.advance(95 * time.Second)
 	setCat(12.0) // <= 20% floor at 10h TTR
 	_, err := h.mgr.SwapStalledWitness(h.ctx, SwapStalledWitnessRequest{
-		SwarmID: f.id, CallerConvID: f.coordConv, TaskName: "t1", StalledWitness: v1.Name, ReplacementWitness: v2.Name, Reason: "stalled",
+		SwarmID: f.id, CallerConvID: f.coordConv, TaskName: "t1", StalledWitness: v1.Name, ReplacementWitness: v2.Name,
+		ReasonCode: nex.TransitionReasonAuthorizedRevocation, Reason: "stalled",
 	})
 	noErr(t, err, "SwapStalledWitness")
 	curV2 := f.state().Members[v2.Name]

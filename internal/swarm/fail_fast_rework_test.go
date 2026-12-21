@@ -480,7 +480,7 @@ func TestFailFastRework_JEVHooksPreservedAcrossFinalReheatAndIncomplete(t *testi
 	runner := newTestJevRunner(t, defaultJevAnswerTransport(&mu, &seenReqs))
 	defer func() { _ = runner.Close() }()
 
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	h.mgr.SetJevRunner(runner)
 
 	// Swarm A: Exhausts -> auto-settles incomplete -> JEV marks plan_lint unsound & dissent_triage finalized.

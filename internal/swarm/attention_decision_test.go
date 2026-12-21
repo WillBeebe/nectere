@@ -12,7 +12,7 @@ import (
 )
 
 func TestAttentionRevisionDedupAndRestart(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	f := h.initSwarm("conv-coord", "revision", "preserve human decisions")
 	ev := AttentionEvent{ID: "s1", Kind: EscalationKindCustom, Pending: true, Summary: "Choose an approach"}
 	m := h.mgr
@@ -144,11 +144,11 @@ func TestAttentionHostReservationAndExactInput(t *testing.T) {
 	}
 }
 
-func TestAttentionWatchdogRevisedAndReopenedStep(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+func TestAttentionPromptSupervisorRevisedAndReopenedStep(t *testing.T) {
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	f := h.initSwarm("conv-q", "questions", "Pending questions", func(r *InitSwarmRequest) { r.PermissionPolicy = "strict" })
 	member := f.spawn("worker", RoleWorker, "", func(r *SpawnMemberRequest) { r.StartParked = true })
-	wd := newSwarmWatchdog(h.mgr, h.ls, time.Hour)
+	wd := newSwarmPromptSupervisor(h.mgr, h.ls, h.mgr.executionHost(), time.Hour)
 	defer wd.Stop()
 	h.ls.setStatus(member.ConversationID, "CASCADE_RUN_STATUS_RUNNING")
 	step := lsclient.WaitingStep{ConversationID: member.ConversationID, TrajectoryID: "t", StepIndex: 1, Kind: "ask_question"}

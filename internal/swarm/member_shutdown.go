@@ -747,6 +747,9 @@ func (m *Manager) killMemberEnrollmentWithOpts(ctx context.Context, swarmID, cal
 		Mentions: []string{target},
 		Text:     text,
 	})
+	if role == RoleVerifier {
+		m.recordReviewPortMemberKilledLocked(ls, target, action, now)
+	}
 	_ = ls.persistStateLocked()
 	swarmTitle := ls.aggregate.Title()
 	cp := cloneMember(mem)

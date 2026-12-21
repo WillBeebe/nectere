@@ -12,7 +12,7 @@ import (
 )
 
 func TestReservePruneParentAndMatchesLocked(t *testing.T) {
-	h := newFastHarness(t, withStoppedWatchdog())
+	h := newFastHarness(t, withStoppedPromptSupervisor())
 	root, _, _, _ := setupLineageRoot(h, "conv-reserve-prune-owner", "Reserve prune owner", "Verify real prune reservation checks", "pkg/**")
 	child := root.sprout("w1", "t1", "Child")
 	parent := root.live()
@@ -191,7 +191,7 @@ func TestReconcileChildrenOnStartupRejectsTamperedGrantHashViaHelper(t *testing.
 	noErr(t, creation.verifyStagedGrant(child), "grant payload still matches checkpoint")
 	noErr(t, store.(state.DurableSnapshotWriter).SaveSnapshotDurably(child), "persist tampered child")
 
-	f = f.bind(f.h.reopen(withStoppedWatchdog(), withStoppedWaker()))
+	f = f.bind(f.h.reopen(withStoppedPromptSupervisor(), withStoppedWaker()))
 
 	stored, err := f.mgr.operationJournal.Get(f.id, held)
 	noErr(t, err, "reload operation record after restart")

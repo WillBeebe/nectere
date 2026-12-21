@@ -10,7 +10,7 @@ import (
 
 func TestGuidedRotationPreservesPinnedWitnessUntilTerminal(t *testing.T) {
 	t.Setenv(EnvGuidedReview, "")
-	h := newTestHarness(t, withNoLS(), withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor(), withIdleWait(true))
 	f := h.initSwarm("coord-rot-term", "Guided Rotation Terminal", "Keep pinned witness alive until task is terminal", func(r *InitSwarmRequest) {
 		r.GuidedReview = true
 		r.AutoSettle = true
@@ -76,7 +76,7 @@ func TestGuidedRotationPreservesPinnedWitnessUntilTerminal(t *testing.T) {
 
 func TestUpdateTaskOnRejectedRevisesWitnessesForGuidedReclaim(t *testing.T) {
 	t.Setenv(EnvGuidedReview, "")
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	f := h.initSwarm("coord-upd-rej", "Update Rejected Witnesses", "Explicitly revise dead pinned witness on rejected task", func(r *InitSwarmRequest) {
 		r.GuidedReview = true
 		r.AutoSettle = true
@@ -160,7 +160,7 @@ func TestUpdateTaskOnRejectedRevisesWitnessesForGuidedReclaim(t *testing.T) {
 
 func TestSupersedeAndCancelRejectedTask(t *testing.T) {
 	t.Setenv(EnvGuidedReview, "")
-	h := newTestHarness(t, withNoLS(), withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor(), withIdleWait(true))
 	f := h.initSwarm("coord-sup-rej", "Supersede Rejected", "Supersede or cancel rejected task cleanly", func(r *InitSwarmRequest) {
 		r.AutoSettle = false
 		r.AutoDispatch = boolPtr(false)
@@ -216,7 +216,7 @@ func TestSupersedeAndCancelRejectedTask(t *testing.T) {
 
 func TestAutoSettleAndMarkWaitWakeCoordinatorWhenOnlyRejectedRemain(t *testing.T) {
 	t.Setenv(EnvGuidedReview, "")
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	f := h.initSwarm("coord-wake-rej", "Wake On Rejected Stall", "Wake coordinator when only rejected tasks remain", func(r *InitSwarmRequest) {
 		r.AutoSettle = false
 		r.AutoDispatch = boolPtr(false)

@@ -16,8 +16,8 @@ func (m *Manager) closeFailedStartup() {
 	if m.waker != nil {
 		m.waker.Stop()
 	}
-	if m.watchdog != nil {
-		m.watchdog.Stop()
+	if m.promptSupervisor != nil {
+		m.promptSupervisor.Stop()
 	}
 	m.stopWorkspaceDebounceTimers()
 	if m.wsBus != nil {

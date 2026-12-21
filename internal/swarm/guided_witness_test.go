@@ -78,7 +78,7 @@ func selectGuidedForTest(t *testing.T, f *swarmFixture, taskName, assignee strin
 func TestGuidedWitness_DefaultOffPreservesExistingBehavior(t *testing.T) {
 	t.Run("CoordinatorFallbackPreservedWhenUnset", func(t *testing.T) {
 		t.Setenv(EnvGuidedReview, "")
-		f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+		f := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor()).initSwarm(
 			"conv-coord-gw-off-1", "Guided Off Fallback", "Verify default coordinator fallback preserved",
 			func(r *InitSwarmRequest) { r.AutoDispatch = boolPtr(false) },
 		)
@@ -99,7 +99,7 @@ func TestGuidedWitness_DefaultOffPreservesExistingBehavior(t *testing.T) {
 		for _, val := range []string{"0", "false", "FALSE", "off", "no"} {
 			t.Run("val="+val, func(t *testing.T) {
 				t.Setenv(EnvGuidedReview, val)
-				f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+				f := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor()).initSwarm(
 					"conv-coord-gw-off-"+val, "Guided Off "+val, "Verify falsy env disables guard",
 					func(r *InitSwarmRequest) { r.AutoDispatch = boolPtr(false) },
 				)
@@ -120,7 +120,7 @@ func TestGuidedWitness_DefaultOffPreservesExistingBehavior(t *testing.T) {
 
 	t.Run("WitnessCountClippingPreservedWhenOff", func(t *testing.T) {
 		t.Setenv(EnvGuidedReview, "")
-		f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+		f := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor()).initSwarm(
 			"conv-coord-gw-off-clip", "Guided Off Clip", "Verify default witness count clipping preserved",
 			func(r *InitSwarmRequest) {
 				r.AutoDispatch = boolPtr(false)
@@ -143,7 +143,7 @@ func TestGuidedWitness_DefaultOffPreservesExistingBehavior(t *testing.T) {
 
 	t.Run("StrongerPinnedPolicyPreservedWhenOff", func(t *testing.T) {
 		t.Setenv(EnvGuidedReview, "")
-		f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+		f := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor()).initSwarm(
 			"conv-coord-gw-off-pin", "Guided Off Pinned", "Verify pinned multi-witness preserved when off",
 			func(r *InitSwarmRequest) {
 				r.AutoDispatch = boolPtr(false)
@@ -171,7 +171,7 @@ func TestGuidedWitness_DefaultOffPreservesExistingBehavior(t *testing.T) {
 func TestGuidedWitness_BlocksImplicitCoordinatorFallback(t *testing.T) {
 	t.Run("NoIndependentVerifiersEnrolledBlocksAndUnblocksAfterEnrollment", func(t *testing.T) {
 		t.Setenv(EnvGuidedReview, "1")
-		f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+		f := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor()).initSwarm(
 			"conv-coord-gw-fb-1", "Guided Coordinator Fallback Block", "Block implicit coordinator fallback",
 			func(r *InitSwarmRequest) { r.AutoDispatch = boolPtr(false) },
 		)
@@ -207,7 +207,7 @@ func TestGuidedWitness_BlocksImplicitCoordinatorFallback(t *testing.T) {
 
 	t.Run("KilledVerifierAndSiblingWorkersDoNotSatisfyIndependence", func(t *testing.T) {
 		t.Setenv(EnvGuidedReview, "1")
-		f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+		f := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor()).initSwarm(
 			"conv-coord-gw-fb-2", "Guided Killed Verifier", "Ensure killed verifiers and workers do not prevent block",
 			func(r *InitSwarmRequest) { r.AutoDispatch = boolPtr(false) },
 		)
@@ -233,7 +233,7 @@ func TestGuidedWitness_BlocksImplicitCoordinatorFallback(t *testing.T) {
 func TestGuidedWitness_BlocksSilentWitnessCountClipping(t *testing.T) {
 	t.Run("DefaultWitnessCountShortfallBlocksThenSucceeds", func(t *testing.T) {
 		t.Setenv(EnvGuidedReview, "1")
-		f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+		f := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor()).initSwarm(
 			"conv-coord-gw-clip-1", "Guided Count Clipping", "Block silent DefaultWitnessCount clipping",
 			func(r *InitSwarmRequest) {
 				r.AutoDispatch = boolPtr(false)
@@ -269,7 +269,7 @@ func TestGuidedWitness_BlocksSilentWitnessCountClipping(t *testing.T) {
 
 	t.Run("RequestedWitnessCountShortfallBlocks", func(t *testing.T) {
 		t.Setenv(EnvGuidedReview, "1")
-		f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+		f := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor()).initSwarm(
 			"conv-coord-gw-clip-2", "Guided Requested Count", "Block silent req.WitnessCount clipping",
 			func(r *InitSwarmRequest) { r.AutoDispatch = boolPtr(false) },
 		)
@@ -293,7 +293,7 @@ func TestGuidedWitness_BlocksSilentWitnessCountClipping(t *testing.T) {
 
 	t.Run("CrossFamilyAutoExclusionBlocksInsteadOfClipping", func(t *testing.T) {
 		t.Setenv(EnvGuidedReview, "1")
-		f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+		f := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor()).initSwarm(
 			"conv-coord-gw-clip-auto", "Guided CrossFamily Auto", "Block silent clipping when auto verifier excluded",
 			func(r *InitSwarmRequest) {
 				r.AutoDispatch = boolPtr(false)
@@ -325,7 +325,7 @@ func TestGuidedWitness_BlocksSilentWitnessCountClipping(t *testing.T) {
 
 	t.Run("CrossFamilyAllAutoVerifiersReturnsActionableError", func(t *testing.T) {
 		t.Setenv(EnvGuidedReview, "1")
-		f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+		f := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor()).initSwarm(
 			"conv-coord-gw-all-auto", "Guided CrossFamily All Auto", "Actionable error when all verifiers are auto",
 			func(r *InitSwarmRequest) {
 				r.AutoDispatch = boolPtr(false)
@@ -360,7 +360,7 @@ func TestGuidedWitness_BlocksSilentWitnessCountClipping(t *testing.T) {
 func TestGuidedWitness_PreservesAndEnforcesStrictFamilyAndQuorum(t *testing.T) {
 	t.Run("StrictCrossFamilyBlocksWithoutHealthy3P", func(t *testing.T) {
 		t.Setenv(EnvGuidedReview, "1")
-		f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+		f := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor()).initSwarm(
 			"conv-coord-gw-scf-1", "Guided Strict CrossFamily Missing 3P", "Require healthy non-fallback 3P (Anthropic/OpenAI)",
 			func(r *InitSwarmRequest) {
 				r.AutoDispatch = boolPtr(false)
@@ -392,7 +392,7 @@ func TestGuidedWitness_PreservesAndEnforcesStrictFamilyAndQuorum(t *testing.T) {
 
 	t.Run("StrictCrossFamilyBlocksSameFamilyPair", func(t *testing.T) {
 		t.Setenv(EnvGuidedReview, "1")
-		f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+		f := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor()).initSwarm(
 			"conv-coord-gw-scf-same", "Guided Strict CrossFamily Same Family", "Require >=2 distinct concrete model families",
 			func(r *InitSwarmRequest) {
 				r.AutoDispatch = boolPtr(false)
@@ -440,7 +440,7 @@ func TestGuidedWitness_PreservesAndEnforcesStrictFamilyAndQuorum(t *testing.T) {
 
 	t.Run("StrictCrossFamilyBlocksStrategyCountAndSingularWeakening", func(t *testing.T) {
 		t.Setenv(EnvGuidedReview, "1")
-		f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+		f := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor()).initSwarm(
 			"conv-coord-gw-scf-weaken", "Guided Strict Weakening", "Prevent request overrides from weakening strict policy",
 			func(r *InitSwarmRequest) {
 				r.AutoDispatch = boolPtr(false)
@@ -512,7 +512,7 @@ func TestGuidedWitness_PreservesAndEnforcesStrictFamilyAndQuorum(t *testing.T) {
 
 	t.Run("AllVerifiersPolicyBlocksStrategyDowngradeAndPreservesAllVerifiers", func(t *testing.T) {
 		t.Setenv(EnvGuidedReview, "1")
-		f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+		f := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor()).initSwarm(
 			"conv-coord-gw-allv", "Guided All Verifiers", "Prevent weakening all_verifiers strategy",
 			func(r *InitSwarmRequest) {
 				r.AutoDispatch = boolPtr(false)
@@ -549,7 +549,7 @@ func TestGuidedWitness_PreservesAndEnforcesStrictFamilyAndQuorum(t *testing.T) {
 
 	t.Run("DeadPinnedAnthropicWitnessBlockedWithoutSameFamilyReplacement", func(t *testing.T) {
 		t.Setenv(EnvGuidedReview, "1")
-		f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+		f := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor()).initSwarm(
 			"conv-coord-gw-dead-pin", "Guided Dead Pinned Anthropic", "Block dead pinned Anthropic without Anthropic replacement",
 			func(r *InitSwarmRequest) {
 				r.AutoDispatch = boolPtr(false)
@@ -591,7 +591,7 @@ func TestGuidedWitness_PreservesAndEnforcesStrictFamilyAndQuorum(t *testing.T) {
 func TestGuidedWitness_PreservesStrongerPinnedPolicies(t *testing.T) {
 	t.Run("PinnedMultiWitnessNeverDowngradedAndCannotBeWeakenedByOverride", func(t *testing.T) {
 		t.Setenv(EnvGuidedReview, "1")
-		f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+		f := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor()).initSwarm(
 			"conv-coord-gw-pin-1", "Guided Stronger Pinned", "Preserve stronger pinned multi-witness policy",
 			func(r *InitSwarmRequest) {
 				r.AutoDispatch = boolPtr(false)
@@ -632,7 +632,7 @@ func TestGuidedWitness_PreservesStrongerPinnedPolicies(t *testing.T) {
 
 	t.Run("ExplicitPluralStrongerThanDefaultPreserved", func(t *testing.T) {
 		t.Setenv(EnvGuidedReview, "1")
-		f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+		f := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor()).initSwarm(
 			"conv-coord-gw-exp-1", "Guided Stronger Explicit", "Preserve stronger explicit plural witnesses",
 			func(r *InitSwarmRequest) {
 				r.AutoDispatch = boolPtr(false)
@@ -679,7 +679,7 @@ func TestGuidedWitness_NamedReviewersRespectEveryConstraint(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(EnvGuidedReview, "1")
-			f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+			f := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor()).initSwarm(
 				"coord-gw-named", "Guided reviewer identity", "Keep every named witness and enforce stronger constraints",
 				func(r *InitSwarmRequest) { r.AutoDispatch = boolPtr(false); r.DefaultWitnessStrategy = tc.strategy },
 			)
@@ -820,7 +820,7 @@ func TestGuidedWitness_LazyPoolTopUpWhenLocalCountBelowWantCount(t *testing.T) {
 
 	t.Run("SwarmGuidedReviewFlagProtectsPinsWithKilledPinAndUnavailableDistinction", func(t *testing.T) {
 		t.Setenv(EnvGuidedReview, "")
-		f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+		f := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor()).initSwarm(
 			"conv-coord-gw-flag-pin", "Guided Flag Pins", "Protect pinned witnesses under guided_review=true",
 			func(r *InitSwarmRequest) {
 				r.AutoDispatch = boolPtr(false)

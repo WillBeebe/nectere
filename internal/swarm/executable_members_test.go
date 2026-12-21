@@ -268,7 +268,7 @@ func TestManagedBrokeredVerifyWorker_RealProcessHandshakeMissingAndRestart(t *te
 	noErr(t, os.MkdirAll(filepath.Dir(stagedManifest), 0755), "mkdir executable-agents")
 	noErr(t, os.WriteFile(stagedManifest, shippedManifest, 0644), "write staged agent.json")
 
-	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	iss, err := execauth.NewIssuer(strings.Repeat("v", execauth.MinKeyBytes))
 	noErr(t, err, "NewIssuer")
 	h.mgr.SetExecAuthIssuer(iss)
@@ -399,7 +399,7 @@ func TestManagedExecutable_HandshakeAndMinimalEnvOnLaunchAndRecovery(t *testing.
 		noErr(t, os.MkdirAll(filepath.Dir(staged), 0755), "mkdir executable-agents")
 		noErr(t, os.WriteFile(staged, shippedManifest, 0644), "write manifest")
 
-		h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+		h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 		iss, err := execauth.NewIssuer(strings.Repeat("h", execauth.MinKeyBytes))
 		noErr(t, err, "NewIssuer")
 		h.mgr.SetExecAuthIssuer(iss)

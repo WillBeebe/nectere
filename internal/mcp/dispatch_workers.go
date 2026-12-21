@@ -12,6 +12,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/nodesched"
 	"github.com/WillBeebe/nectere/internal/swarm"
 	"github.com/WillBeebe/nectere/internal/worktree"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 func (e *Executor) dispatchWorkerSpawn(ctx context.Context, swarmID, callerConvID string, args map[string]any) (any, string, error) {
@@ -1066,6 +1067,16 @@ func (e *Executor) dispatchWorkerManage(ctx context.Context, swarmID, callerConv
 		if strings.TrimSpace(callerConvID) == "" {
 			return nil, "", errors.New("only healer or @coordinator may invoke swap_stalled_witness")
 		}
+		if snap, ok := e.Swarms.GetSwarm(swarmID); ok && snap != nil && (snap.Lineage == nil || snap.Lineage.ParentSwarmID == "") && snap.CoordinatorConvID != callerConvID {
+			for _, mem := range snap.Members {
+				if mem != nil && mem.ConversationID == callerConvID && mem.Role != swarm.RoleHealer && mem.Role != swarm.RoleCoordinator {
+					return nil, "", fmt.Errorf("only healer or coordinator may invoke attenuated recovery actions (caller=@%s role=%q)", mem.Name, mem.Role)
+				}
+			}
+		}
+		topReasonCode := strArg(args, "reason_code")
+		topEvidenceRef := strArg(args, "evidence_ref")
+		topReason := strArg(args, "reason")
 		if rawSwaps, ok := args["swaps"].([]any); ok && len(rawSwaps) > 0 {
 			var results []*swarm.SwapStalledWitnessResult
 			var errs, lines []string
@@ -1076,20 +1087,28 @@ func (e *Executor) dispatchWorkerManage(ctx context.Context, swarmID, callerConv
 					errs = append(errs, fmt.Sprintf("swaps[%d]: task_name and stalled_witness are required", i))
 					continue
 				}
+				reasonCode, rcErr := parseWitnessSwapReasonCode(nonEmpty(strArg(item, "reason_code"), topReasonCode))
+				if rcErr != nil {
+					errs = append(errs, fmt.Sprintf("swaps[%d]: %v", i, rcErr))
+					continue
+				}
 				res, err := e.Swarms.SwapStalledWitness(ctx, swarm.SwapStalledWitnessRequest{
 					SwarmID:            swarmID,
 					CallerConvID:       callerConvID,
 					TaskName:           taskName,
 					StalledWitness:     stalled,
 					ReplacementWitness: strArg(item, "replacement_witness"),
-					Reason:             strArg(args, "reason"),
+					Reason:             nonEmpty(strArg(item, "reason"), topReason),
+					InPlaceSlot:        true,
+					ReasonCode:         reasonCode,
+					EvidenceRef:        nonEmpty(strArg(item, "evidence_ref"), topEvidenceRef),
 				})
 				if err != nil {
 					errs = append(errs, fmt.Sprintf("%s: %v", taskName, err))
 					continue
 				}
 				results = append(results, res)
-				lines = append(lines, fmt.Sprintf("%s: @%s -> @%s (gen %d -> %d)", res.Task.Name, res.StalledWitness, res.ReplacementWitness, res.PriorGeneration, res.NewGeneration))
+				lines = append(lines, fmt.Sprintf("%s: @%s -> @%s (reason=%s, gen %d -> %d)", res.Task.Name, res.StalledWitness, res.ReplacementWitness, reasonCode, res.PriorGeneration, res.NewGeneration))
 			}
 			if len(results) == 0 && len(errs) > 0 {
 				return nil, "", fmt.Errorf("batch swap_stalled_witness failed for all %d swap(s): %s", len(rawSwaps), strings.Join(errs, "; "))
@@ -1100,19 +1119,26 @@ func (e *Executor) dispatchWorkerManage(ctx context.Context, swarmID, callerConv
 			}
 			return map[string]any{"swapped": results, "errors": errs}, txt, nil
 		}
+		reasonCode, rcErr := parseWitnessSwapReasonCode(topReasonCode)
+		if rcErr != nil {
+			return nil, "", rcErr
+		}
 		res, err := e.Swarms.SwapStalledWitness(ctx, swarm.SwapStalledWitnessRequest{
 			SwarmID:            swarmID,
 			CallerConvID:       callerConvID,
 			TaskName:           strArg(args, "task_name"),
 			StalledWitness:     strArg(args, "stalled_witness"),
 			ReplacementWitness: strArg(args, "replacement_witness"),
-			Reason:             strArg(args, "reason"),
+			Reason:             topReason,
+			InPlaceSlot:        true,
+			ReasonCode:         reasonCode,
+			EvidenceRef:        topEvidenceRef,
 		})
 		if err != nil {
 			return nil, "", err
 		}
-		txt := fmt.Sprintf("Swapped stalled witness @%s (%ds > 90s) -> @%s on task %q (gen %d -> %d; receipt=%s).",
-			res.StalledWitness, res.StalledSeconds, res.ReplacementWitness, res.Task.Name, res.PriorGeneration, res.NewGeneration, shortReceiptHash(res.Receipt.ReceiptHash))
+		txt := fmt.Sprintf("Swapped witness @%s -> @%s on task %q (reason_code=%s, in_place_slot=true, gen %d -> %d; receipt=%s).",
+			res.StalledWitness, res.ReplacementWitness, res.Task.Name, reasonCode, res.PriorGeneration, res.NewGeneration, shortReceiptHash(res.Receipt.ReceiptHash))
 		return res, txt, nil
 
 	case "break_review_pin_livelock":
@@ -1214,6 +1240,21 @@ func validateNestedPlacementPolicies(args map[string]any, key string) error {
 		}
 	}
 	return nil
+}
+
+func parseWitnessSwapReasonCode(raw string) (nex.AssignmentTransitionReason, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case string(nex.TransitionReasonConfirmedTerminalLoss):
+		return nex.TransitionReasonConfirmedTerminalLoss, nil
+	case string(nex.TransitionReasonExplicitRelease):
+		return nex.TransitionReasonExplicitRelease, nil
+	case string(nex.TransitionReasonAuthorizedRevocation):
+		return nex.TransitionReasonAuthorizedRevocation, nil
+	case "":
+		return "", errors.New("reason_code is required for swap_stalled_witness (want confirmed_terminal_loss, explicit_release, or authorized_revocation; elapsed time alone never authorizes swap)")
+	default:
+		return "", fmt.Errorf("invalid reason_code %q for swap_stalled_witness (want confirmed_terminal_loss, explicit_release, or authorized_revocation)", raw)
+	}
 }
 
 func linkedWorktreeCloseoutAdvice(snap *swarm.SwarmSnapshot) string {

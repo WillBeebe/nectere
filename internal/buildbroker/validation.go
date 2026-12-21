@@ -142,6 +142,7 @@ var trackedSubsetEnvKeys = []string{
 	"GOARCH",
 	"CGO_ENABLED",
 	"GOFLAGS",
+	"GOWORK",
 	"GOMODCACHE",
 	"GOTOOLCHAIN",
 	"VIRTUAL_ENV",
@@ -652,6 +653,14 @@ func (b *Broker) validateAndBuildEnv(wsDir string, reqEnv map[string]string) (ch
 				return nil, nil, "", 0, err
 			}
 			validatedCustom["GOFLAGS"] = v
+		case "GOWORK":
+			trimmed := strings.TrimSpace(v)
+			if trimmed != "" && trimmed != "off" && trimmed != "auto" {
+				if err := ensureInsideWorkspace(wsDir, trimmed); err != nil {
+					return nil, nil, "", 0, err
+				}
+			}
+			validatedCustom["GOWORK"] = v
 		default:
 			validatedCustom[k] = v
 		}
@@ -674,6 +683,14 @@ func (b *Broker) validateAndBuildEnv(wsDir string, reqEnv map[string]string) (ch
 		if upper == "GOFLAGS" {
 			if validateGOFLAGS(wsDir, v) != nil {
 				continue
+			}
+		}
+		if upper == "GOWORK" {
+			trimmed := strings.TrimSpace(v)
+			if trimmed != "" && trimmed != "off" && trimmed != "auto" {
+				if ensureInsideWorkspace(wsDir, trimmed) != nil {
+					continue
+				}
 			}
 		}
 		envMap[k] = v

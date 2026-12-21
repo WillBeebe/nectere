@@ -14,7 +14,7 @@ import (
 )
 
 func TestFidesStandingAcrossSwarmProofExports(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	f := h.initSwarm("coord-fides", "Fides", "Verify a finalized task offline")
 	worker := f.spawn("worker1", RoleWorker, "")
 	witness := f.spawn("reviewer1", RoleVerifier, "")
@@ -62,7 +62,7 @@ func TestFidesStandingAcrossSwarmProofExports(t *testing.T) {
 // Each swarm enrolls a different local key under the same display name.
 // Only the two goal-specific countersignatures allow the histories to merge.
 func TestFidesLocalSwarmPortability(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	principal, err := nex.NewIdentity()
 	noErr(t, err)
 	pub, err := principal.Public()

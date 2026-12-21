@@ -9,7 +9,7 @@ import (
 
 func TestRemoteDelegatedChildPreservesGuidedReview(t *testing.T) {
 	t.Setenv(EnvGuidedReview, "")
-	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	f := h.initSwarm("coord-guided", "guided", "review locally", func(r *InitSwarmRequest) {
 		r.GuidedReview = true
 		r.AutoDispatch = dagBoolPtr(false)
@@ -30,7 +30,7 @@ func TestRemoteDelegatedChildPreservesGuidedReview(t *testing.T) {
 }
 
 func TestRemoteDelegatedChildMutationRespectsTaskReservation(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	f := h.initSwarm("coord-child-fence", "child binding", "preserve report inputs", func(r *InitSwarmRequest) {
 		r.AutoDispatch = dagBoolPtr(false)
 		r.ProtocolVersion = ProtocolVersionV3

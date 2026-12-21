@@ -429,41 +429,18 @@ func TestMultiSwarmMarkWaitAndStopGuard(t *testing.T) {
 	wantTrue(t, strings.Count(h.mgr.BuildPreInvocationDelta(va.ConversationID), "<nectere_board_delta ") <= 8, "8-swarm cap exceeded")
 }
 
-// 8. TestWatchdogSkipsDelegatedActiveTask
-func TestWatchdogSkipsDelegatedActiveTask(t *testing.T) {
+// 8. TestPromptSupervisorDeterministicClientMessageID
+func TestPromptSupervisorDeterministicClientMessageID(t *testing.T) {
 	h := newFastHarness(t)
-	wantTrue(t, defaultWitnessStallTimeout == 45*time.Second && defaultWitnessEscalateTimeout == 90*time.Second, "default witness timeouts")
-
-	s0 := h.initSwarm("conv-wd-root", "WD Root", "Watchdog delegation test")
-	s0.spawnDualVerifiers()
-	s0.spawn("w1", RoleWorker, "")
+	s0 := h.initSwarm("conv-wd-root", "Supervisor Root", "Prompt supervisor ClientMessageID test")
 	w2 := s0.spawn("w2", RoleWorker, "")
-	s0.task("t_deleg", "delegated", func(r *CreateTaskRequest) { r.OwnedPaths = []string{"d1/**"} })
-	s0.task("t_plain", "plain", func(r *CreateTaskRequest) { r.OwnedPaths = []string{"d2/**"} })
-	s0.claim("t_deleg", "w1")
-	s0.claim("t_plain", "w2")
-	s0.sprout("w1", "t_deleg", "WD Child")
-
-	ls0 := s0.live()
-	old := time.Now().UTC().Add(-2 * time.Minute)
-	ls0.mu.Lock()
-	mutateTaskForTest(ls0, "t_deleg", func(task *TaskRecord) { task.UpdatedAt = old })
-	mutateTaskForTest(ls0, "t_plain", func(task *TaskRecord) { task.UpdatedAt = old })
-	mutateMemberForTest(ls0, "w1", func(member *MemberRecord) { member.LastActiveAt = old })
-	mutateMemberForTest(ls0, "w2", func(member *MemberRecord) { member.LastActiveAt = old })
-	ls0.mu.Unlock()
-
-	_, _, _, stalledActive := h.mgr.collectWatchdogState(45*time.Second, 30*time.Second)
-	wantTrue(t, !slices.ContainsFunc(stalledActive, func(sa stalledActiveTask) bool { return sa.taskName == "t_deleg" }),
-		"watchdog must skip delegated t_deleg")
-	wantTrue(t, slices.ContainsFunc(stalledActive, func(sa stalledActiveTask) bool { return sa.taskName == "t_plain" }),
-		"watchdog should flag t_plain: %+v", stalledActive)
 
 	ws := lsclient.WaitingStep{
 		ConversationID: w2.ConversationID, TrajectoryID: "traj-w2", StepIndex: 7, Kind: "ask_question",
 		Questions: []lsclient.AskQuestionEntry{{Question: "Proceed?", Options: []lsclient.AskQuestionOption{{ID: "opt1", Text: "Yes"}}}},
 	}
-	h.mgr.watchdog.answerWorkerQuestions(h.ctx, watchedMember{swarmID: s0.id, swarmGoal: "test", memberName: "w2", convID: w2.ConversationID}, ws)
+	target := supervisedMember{swarmID: s0.id, swarmGoal: "test", memberName: "w2", convID: w2.ConversationID}
+	h.mgr.promptSupervisor.answerWorkerQuestions(h.ctx, target.runtimeValue(), ws)
 	var supMsgID string
 	for _, m := range h.ls.sentAll() {
 		if strings.HasPrefix(m.ClientMessageID, "nectere-supervise-") {
@@ -477,7 +454,7 @@ func TestWatchdogSkipsDelegatedActiveTask(t *testing.T) {
 // 9. TestIdleTTLResetsOnProgressAndPausesWhileQueued
 func TestIdleTTLResetsOnProgressAndPausesWhileQueued(t *testing.T) {
 	t0 := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
-	h := newFastHarness(t, withStoppedWatchdog(), withClock(t0))
+	h := newFastHarness(t, withStoppedPromptSupervisor(), withClock(t0))
 
 	s0, w1, _, _ := setupLineageRoot(h, "conv-ttl-root", "TTL Root", "Test idle and hard TTL", "ttl/**", func(r *InitSwarmRequest) {
 		r.Recursion = &RecursionPolicy{AllowParallelBranch: true, IdleTTLSeconds: 60}
@@ -524,7 +501,7 @@ func TestIdleTTLResetsOnProgressAndPausesWhileQueued(t *testing.T) {
 
 // 10. TestSharedRootTreeBudgetNoDepthDecay
 func TestSharedRootTreeBudgetNoDepthDecay(t *testing.T) {
-	h := newFastHarness(t, withStoppedWatchdog())
+	h := newFastHarness(t, withStoppedPromptSupervisor())
 	s0 := h.initSwarm("conv-bud-root", "Budget Root", "Shared root budget pool", func(r *InitSwarmRequest) {
 		r.Budget = &TreeBudget{MaxTokens: 1000, MaxWeightedUnits: 100}
 		r.Recursion = &RecursionPolicy{AllowParallelBranch: true}
@@ -633,7 +610,7 @@ func TestUniqueMemberSlotReservationRollback(t *testing.T) {
 // 12. TestRunawayChildBranchBreaker
 func TestRunawayChildBranchBreaker(t *testing.T) {
 	t0 := time.Date(2026, 12, 7, 13, 0, 0, 0, time.UTC)
-	h := newFastHarness(t, withStoppedWatchdog(), withClock(t0))
+	h := newFastHarness(t, withStoppedPromptSupervisor(), withClock(t0))
 
 	s0, _, _, _ := setupLineageRoot(h, "conv-brk-root", "Breaker Root", "Test token bucket and runaway breaker", "r/**", func(r *InitSwarmRequest) {
 		r.Recursion = &RecursionPolicy{MaxChildrenPerNode: 20, AllowParallelBranch: true}
@@ -824,7 +801,7 @@ func TestRecursionGuardrailsCycleAndDepth10(t *testing.T) {
 
 // 16. TestLocalActiveCapSeparateFromTreeCap
 func TestLocalActiveCapSeparateFromTreeCap(t *testing.T) {
-	h := newFastHarness(t, withStoppedWatchdog(), withFed())
+	h := newFastHarness(t, withStoppedPromptSupervisor(), withFed())
 	h.mgr.SetMaxLocalActiveForTests(2)
 	autoDisp := true
 	s0 := h.initSwarm("conv-localcap-root", "Local Cap Root", "Separate NECTERE_MAX_LOCAL_ACTIVE from MaxTreeMembers", func(r *InitSwarmRequest) {
@@ -1098,7 +1075,7 @@ func TestVerifySwarmTreePrunedUnclaimedChildRollup(t *testing.T) {
 // 21. TestAutoScalePoolVerifierStopsAt3PFloorAndCascadedFallback
 func TestAutoScalePoolVerifierStopsAt3PFloorAndCascadedFallback(t *testing.T) {
 	t0 := time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC)
-	h := newFastHarness(t, withStoppedWatchdog(), withClock(t0))
+	h := newFastHarness(t, withStoppedPromptSupervisor(), withClock(t0))
 	s0 := h.initSwarm("conv-autoscale-3pfloor-root", "AutoScale 3P Floor Guard", "Prevent infinite ver-anthropic-auto-* loop when 3P <= verifier floor or cascaded")
 	s0.spawnDualVerifiers()
 

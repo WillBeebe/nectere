@@ -142,10 +142,11 @@ func TestNC1_QuotaClassRoutingAndVerifierReserve(t *testing.T) {
 	wantTrue(t, decZT.Operator == "zero_token" && decZT.Resolved.Enum == "", "expected zero_token short-circuit: %+v", decZT)
 }
 
-func TestNC1_WatchdogStrictReadOnlyAutoApproveVsMutatingPending(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+func TestNC1_PromptSupervisorStrictReadOnlyAutoApproveVsMutatingPending(t *testing.T) {
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	sink := newTestTelemetrySink(t)
-	wd := newSwarmWatchdog(h.mgr, h.ls, 20*time.Millisecond)
+	wd := newSwarmPromptSupervisor(h.mgr, h.ls, h.mgr.executionHost(), 20*time.Millisecond)
+	defer wd.Stop()
 
 	f := h.initSwarm("conv-coord-strict-reconcile", "Strict Read-Only Reconciliation",
 		"Verify strict read-only auto-approves while mutating stays pending",
@@ -178,8 +179,8 @@ func TestNC1_WatchdogStrictReadOnlyAutoApproveVsMutatingPending(t *testing.T) {
 	wd.tick()
 	wd.Join()
 
-	wantEq(t, sink.count("watchdog", "permission_resolved", "ok"), 2, "permission_resolved ok")
-	wantEq(t, sink.count("watchdog", "permission_resolved", "strict_pending"), 7, "permission_resolved strict_pending")
+	wantEq(t, sink.count("prompt_supervisor", "permission_resolved", "ok"), 2, "permission_resolved ok")
+	wantEq(t, sink.count("prompt_supervisor", "permission_resolved", "strict_pending"), 7, "permission_resolved strict_pending")
 
 	cur := f.state()
 	pendingCount, resolvedCount := 0, 0

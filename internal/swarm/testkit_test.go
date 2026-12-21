@@ -473,9 +473,9 @@ type harnessConfig struct {
 	noLS         bool
 	ls           *testFakeLS
 	poll, wake   time.Duration
-	brainDir     bool
-	stopWatchdog bool
-	stopWaker    bool
+	brainDir             bool
+	stopPromptSupervisor bool
+	stopWaker            bool
 	fed          bool
 	mesh         bool
 	hasClock     bool
@@ -491,9 +491,9 @@ func withLS(ls *testFakeLS) harnessOpt { return func(c *harnessConfig) { c.ls = 
 func withTiming(wd, wk time.Duration) harnessOpt {
 	return func(c *harnessConfig) { c.poll, c.wake = wd, wk }
 }
-func withBrainDir() harnessOpt         { return func(c *harnessConfig) { c.brainDir = true } }
-func withStoppedWatchdog() harnessOpt  { return func(c *harnessConfig) { c.stopWatchdog = true } }
-func withStoppedWaker() harnessOpt     { return func(c *harnessConfig) { c.stopWaker = true } }
+func withBrainDir() harnessOpt              { return func(c *harnessConfig) { c.brainDir = true } }
+func withStoppedPromptSupervisor() harnessOpt { return func(c *harnessConfig) { c.stopPromptSupervisor = true } }
+func withStoppedWaker() harnessOpt          { return func(c *harnessConfig) { c.stopWaker = true } }
 func withFed() harnessOpt              { return func(c *harnessConfig) { c.fed = true } }
 func withMesh() harnessOpt             { return func(c *harnessConfig) { c.mesh = true } }
 func withStepCount(n int32) harnessOpt { return func(c *harnessConfig) { c.stepCount = n } }
@@ -547,8 +547,8 @@ func newTestHarness(t *testing.T, opts ...harnessOpt) *testHarness {
 		h.brainDir = t.TempDir()
 		h.mgr.SetBrainDirForTests(h.brainDir)
 	}
-	if cfg.stopWatchdog {
-		h.mgr.watchdog.Stop()
+	if cfg.stopPromptSupervisor {
+		h.mgr.promptSupervisor.Stop()
 	}
 	if cfg.stopWaker {
 		h.mgr.waker.Stop()

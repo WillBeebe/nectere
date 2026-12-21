@@ -152,8 +152,8 @@ func TestPhase0B_NexVerifyRun_WorkerVerifierCoalesceAndReceiptVerify(t *testing.
 		"argv":     []string{"go", "test", "./..."},
 	}, "unverified caller identity")
 
-	// 2. Concurrent worker + read-only verifier calls coalesce into a single execution,
-	// inferring workspace_dir from the swarm's WorkspaceURIs when omitted.
+	// 2. Concurrent worker + read-only verifier pure_pinned calls coalesce into a single execution,
+	// inferring workspace_dir and scope from the swarm when omitted.
 	var wg sync.WaitGroup
 	results := make([]mcp.CallResult, 2)
 	callers := []string{convs["dev1"], convs["ver1"]}
@@ -162,8 +162,9 @@ func TestPhase0B_NexVerifyRun_WorkerVerifierCoalesceAndReceiptVerify(t *testing.
 		go func(idx int, convID string) {
 			defer wg.Done()
 			results[idx] = h.call(convID, "nex_verify_run", map[string]any{
-				"swarm_id": sid,
-				"argv":     []string{"go", "test", "coalesce-test"},
+				"swarm_id":  sid,
+				"argv":      []string{"go", "test", "coalesce-test"},
+				"run_class": "pure_pinned",
 			})
 		}(i, c)
 	}
@@ -205,10 +206,11 @@ func TestPhase0B_NexVerifyRun_WorkerVerifierCoalesceAndReceiptVerify(t *testing.
 		t.Fatalf("expected at least one concurrent caller to observe coalesced=true: %+v", results)
 	}
 
-	// 3. Read-only verifier calling via signed NECTERE_EXEC_TOKEN gets cached receipt.
+	// 3. Read-only verifier calling via signed NECTERE_EXEC_TOKEN gets cached receipt for pure_pinned.
 	verTok := mintMemberExecToken(t, h, sid, "ver1")
 	cacheRes := h.execTok(verTok, "nex_verify_run", map[string]any{
-		"argv": []string{"go", "test", "coalesce-test"},
+		"argv":      []string{"go", "test", "coalesce-test"},
+		"run_class": "pure_pinned",
 	})
 	if cacheRes.IsError {
 		t.Fatalf("verifier exec-token nex_verify_run failed: %s", firstText(cacheRes))
@@ -220,6 +222,73 @@ func TestPhase0B_NexVerifyRun_WorkerVerifierCoalesceAndReceiptVerify(t *testing.
 	if execCount.Load() != 1 {
 		t.Fatalf("expected zero re-execution on cache hit, execCount=%d", execCount.Load())
 	}
+
+	// 3b. Spoofed tree_sha256 / pkg_closure_hash fields are rejected at the MCP schema gate,
+	// and unclassified (omitted run_class) + fresh_independent fail closed to no cache reuse.
+	h.assertErr(t, convs["ver1"], "nex_verify_run", map[string]any{
+		"swarm_id":         sid,
+		"argv":             []string{"go", "test", "coalesce-test"},
+		"tree_sha256":      strings.Repeat("f", 64),
+		"pkg_closure_hash": strings.Repeat("e", 64),
+	}, "unknown key")
+	unclassRes := h.mustCall(t, convs["ver1"], "nex_verify_run", map[string]any{
+		"swarm_id": sid,
+		"argv":     []string{"go", "test", "coalesce-test"},
+	})
+	unclassSC := unclassRes.StructuredContent.(map[string]any)
+	if hit, _ := unclassSC["cache_hit"].(bool); hit {
+		t.Fatalf("unclassified nex_verify_run must not hit cache: %+v", unclassSC)
+	}
+	unclassRcpt := unclassSC["receipt"].(buildbroker.ExecutionReceipt)
+	if len(unclassRcpt.TreeSHA256) != 64 || unclassRcpt.PkgClosureHash == "" {
+		t.Fatalf("nex_verify_run missing server-computed tree/closure hash: %+v", unclassRcpt)
+	}
+	freshRes := h.mustCall(t, convs["ver1"], "nex_verify_run", map[string]any{
+		"swarm_id":      sid,
+		"argv":          []string{"go", "test", "coalesce-test"},
+		"run_class":     "fresh_independent",
+		"repetition_id": "mcp-rep-1",
+	})
+	freshSC := freshRes.StructuredContent.(map[string]any)
+	if hit, _ := freshSC["cache_hit"].(bool); hit {
+		t.Fatalf("fresh_independent nex_verify_run must not hit cache: %+v", freshSC)
+	}
+	if repID, _ := freshSC["repetition_id"].(string); repID != "mcp-rep-1" {
+		t.Fatalf("expected repetition_id=mcp-rep-1, got %q", repID)
+	}
+	h.assertErr(t, convs["dev1"], "nex_verify_run", map[string]any{
+		"swarm_id":  sid,
+		"argv":      []string{"go", "test", "./..."},
+		"run_class": "invalid_class",
+	}, "invalid run class")
+	h.assertErr(t, convs["dev1"], "nex_verify_run", map[string]any{
+		"swarm_id":  sid,
+		"argv":      []string{"go", "test", "./..."},
+		"run_class": "pure_pinned",
+		"scope":     "swm-other-swarm",
+	}, "unauthorized")
+
+	// 3b. Fail-closed cross-swarm and unenrolled-solo auth checks (zero IsOperator escape).
+	sidB := h.initSwarm(t, "conv-p0b-coord-b", "Phase 0B Swarm B", "Verify cross-swarm isolation", nil)
+	h.assertErr(t, convs["dev1"], "nex_verify_run", map[string]any{
+		"swarm_id":      sidB,
+		"workspace_dir": repoDir,
+		"argv":          []string{"go", "test", "./..."},
+		"run_class":     "pure_pinned",
+		"scope":         sidB,
+	}, "unauthorized")
+	h.assertErr(t, convs["dev1"], "nex_verify_run", map[string]any{
+		"workspace_dir": repoDir,
+		"argv":          []string{"go", "test", "./..."},
+		"run_class":     "pure_pinned",
+		"scope":         sidB,
+	}, "unauthorized")
+	h.assertErr(t, "conv-unenrolled-solo", "nex_verify_run", map[string]any{
+		"workspace_dir": repoDir,
+		"argv":          []string{"go", "test", "./..."},
+		"run_class":     "pure_pinned",
+		"scope":         sid,
+	}, "unauthorized")
 
 	// 4. Non-zero test exit returns a signed ExecutionReceipt (IsError=false) as verifier evidence.
 	failRes := h.mustCall(t, convs["ver1"], "nex_verify_run", map[string]any{
@@ -248,6 +317,26 @@ func TestPhase0B_NexVerifyRun_WorkerVerifierCoalesceAndReceiptVerify(t *testing.
 		"argv":     []string{"go", "test", "./..."},
 		"env":      map[string]any{"LD_PRELOAD": "/tmp/evil.so"},
 	}, "forbidden")
+
+	// 6. Killed-member revocation cannot be bypassed via nonexistent or omitted swarm_id.
+	h.mustCall(t, coordConv, "nex_worker_manage", map[string]any{
+		"swarm_id": sid,
+		"action":   "kill",
+		"name":     "dev1",
+	})
+	h.assertErr(t, convs["dev1"], "nex_verify_run", map[string]any{
+		"swarm_id":      "swm-nonexistent",
+		"workspace_dir": repoDir,
+		"argv":          []string{"go", "test", "./..."},
+		"run_class":     "pure_pinned",
+		"scope":         sid,
+	}, "unauthorized")
+	h.assertErr(t, convs["dev1"], "nex_verify_run", map[string]any{
+		"workspace_dir": repoDir,
+		"argv":          []string{"go", "test", "./..."},
+		"run_class":     "pure_pinned",
+		"scope":         sid,
+	}, "unauthorized")
 }
 
 func TestPhase0C_ArgCoerce_EmptyAdditionalSlotsBoardIntentsAndErgonomics(t *testing.T) {
@@ -437,8 +526,8 @@ func TestPhase0BC_DagCtl_ExecTest_Worktree_AndSignedFallbackE2E(t *testing.T) {
 	devTok := mintMemberExecToken(t, h, sid, "dev1")
 	verTok := mintMemberExecToken(t, h, sid, "ver1")
 
-	// 2. dag-ctl exec-test via sidecar token + cache hit via NECTERE_EXEC_TOKEN + non-zero exit propagation.
-	out1, err := runCLI(nil, "exec-test", "--workspace", repoDir, "--json", "--", "go", "test", "./...")
+	// 2. dag-ctl exec-test via sidecar token (pure_pinned + swarm scope) + cache hit via NECTERE_EXEC_TOKEN + non-zero exit propagation.
+	out1, err := runCLI(nil, "exec-test", "--workspace", repoDir, "--run-class", "pure_pinned", "--scope", sid, "--json", "--", "go", "test", "./...")
 	if err != nil {
 		t.Fatalf("dag-ctl exec-test failed: %v\n%s", err, out1)
 	}
@@ -453,7 +542,7 @@ func TestPhase0BC_DagCtl_ExecTest_Worktree_AndSignedFallbackE2E(t *testing.T) {
 	out2, err := runCLI([]string{
 		execauth.EnvExecToken + "=" + verTok,
 		activeconv.EnvExecSidecarURL + "=" + ts.URL,
-	}, "exec-test", "--workspace", repoDir, "--json", "--", "go", "test", "./...")
+	}, "exec-test", "--workspace", repoDir, "--run-class", "pure_pinned", "--json", "--", "go", "test", "./...")
 	if err != nil {
 		t.Fatalf("dag-ctl exec-test with NECTERE_EXEC_TOKEN failed: %v\n%s", err, out2)
 	}
@@ -463,6 +552,22 @@ func TestPhase0BC_DagCtl_ExecTest_Worktree_AndSignedFallbackE2E(t *testing.T) {
 	}
 	if !res2.CacheHit || execCount.Load() != 1 {
 		t.Fatalf("expected cache hit on verifier exec-test, cache_hit=%v execCount=%d", res2.CacheHit, execCount.Load())
+	}
+
+	// fresh_independent with explicit repetition-id bypasses cache cleanly.
+	out3, err := runCLI([]string{
+		execauth.EnvExecToken + "=" + verTok,
+		activeconv.EnvExecSidecarURL + "=" + ts.URL,
+	}, "exec-test", "--workspace", repoDir, "--run-class", "fresh_independent", "--repetition-id", "cli-rep-1", "--json", "--", "go", "test", "./...")
+	if err != nil {
+		t.Fatalf("dag-ctl exec-test fresh_independent failed: %v\n%s", err, out3)
+	}
+	var res3 buildbroker.RunResult
+	if err := json.Unmarshal([]byte(out3), &res3); err != nil {
+		t.Fatalf("decode exec-test fresh JSON: %v\n%s", err, out3)
+	}
+	if res3.CacheHit || res3.RepetitionID != "cli-rep-1" || execCount.Load() != 2 {
+		t.Fatalf("expected fresh execution for --run-class fresh_independent: hit=%v rep=%q execCount=%d", res3.CacheHit, res3.RepetitionID, execCount.Load())
 	}
 
 	_, failErr := runCLI(nil, "exec-test", "--workspace", repoDir, "--", "go", "test", "fail-cli")

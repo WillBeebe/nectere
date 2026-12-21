@@ -5,6 +5,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 // remoteCancelRecordingFed records the order of task_cancel and CloseRemoteMember calls
@@ -290,13 +292,14 @@ func TestSwapStalledWitness_CancelsDisplacedRemoteWitness(t *testing.T) {
 		TaskName:           "t-k3",
 		StalledWitness:     "ver-stalled",
 		ReplacementWitness: "ver-rep",
+		ReasonCode:         nex.TransitionReasonAuthorizedRevocation,
 		Reason:             "unresponsive after grace",
 	})
 	if err != nil {
 		t.Fatalf("SwapStalledWitness: %v", err)
 	}
-	if res.PriorGeneration != 1 || res.NewGeneration != 2 {
-		t.Fatalf("expected gen 1->2, got %d->%d", res.PriorGeneration, res.NewGeneration)
+	if res.PriorGeneration != 1 || res.NewGeneration != 1 {
+		t.Fatalf("expected in-place gen 1->1, got %d->%d", res.PriorGeneration, res.NewGeneration)
 	}
 
 	deadline := time.Now().Add(2 * time.Second)

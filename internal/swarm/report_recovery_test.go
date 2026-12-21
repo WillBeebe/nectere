@@ -1,10 +1,12 @@
 package swarm
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"testing"
 
+	evnectere "github.com/WillBeebe/eventum/adapter/nectere"
 	"github.com/WillBeebe/nectere/internal/swarm/commitment"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/internal/swarm/model"
@@ -52,7 +54,7 @@ func TestReportJournalReceiptlessRecoveryAndUnknownFence(t *testing.T) {
 				ls.mu.Unlock()
 				noErr(t, err, "persist successor fence")
 			}
-			f = f.bind(f.h.reopen(withStoppedWatchdog(), withStoppedWaker()))
+			f = f.bind(f.h.reopen(withStoppedPromptSupervisor(), withStoppedWaker()))
 			if mode == "committed" {
 				assertRecoveredReport(t, f)
 				return
@@ -71,7 +73,7 @@ func TestReportJournalReceiptlessRecoveryAndUnknownFence(t *testing.T) {
 
 func newReportJournalFixture(t *testing.T) *swarmFixture {
 	t.Helper()
-	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	f := h.initSwarm("report-journal-coord", "report journal", "recover signed reports without repeating them", func(r *InitSwarmRequest) { r.AutoDispatch = boolPtr(false); r.AutoSettle = false })
 	f.spawn("worker", RoleWorker, "flash-lite", parked)
 	f.spawn("witness", RoleVerifier, "sonnet", parked)
@@ -157,6 +159,25 @@ func assertRecoveredReport(t *testing.T, f *swarmFixture) {
 	if len(entries) != 1 || entries[0].Meta["operation_id"] != record.OperationID || held != 0 {
 		t.Fatalf("report board/fence: entries=%+v held=%d", entries, held)
 	}
+	if task.ReviewSlotState == nil || task.ReviewSlotState.SubjectDigest == "" || len(task.ReviewSlotState.Slots) != 1 {
+		t.Fatalf("report recovery missing ReviewSlotState: %+v", task.ReviewSlotState)
+	}
+	snap, err := f.mgr.ReviewPort().SnapshotReviews(context.Background(), evnectere.ReviewScope{SwarmID: f.id, TaskName: "task"})
+	noErr(t, err, "SnapshotReviews after report recovery")
+	if len(snap.Slots) != 1 || snap.Slots[0].Subject.SubjectDigest != task.ReviewSlotState.SubjectDigest {
+		t.Fatalf("ReviewPort snapshot missing recovered subject: %+v", snap.Slots)
+	}
+	obs, err := f.mgr.ReviewPort().ObserveReviews(context.Background(), evnectere.ReviewScope{SwarmID: f.id, TaskName: "task"}, "")
+	noErr(t, err, "ObserveReviews after report recovery")
+	foundOpened := false
+	for _, ev := range obs.Events {
+		if ev.Kind == evnectere.EventSlotOpened && ev.Subject.TaskName == "task" {
+			foundOpened = true
+		}
+	}
+	if !foundOpened {
+		t.Fatalf("expected EventSlotOpened on ReviewPort after report recovery, got %+v", obs.Events)
+	}
 }
 func TestReportJournalDurableProjectionAndRestart(t *testing.T) {
 	for _, backend := range []string{StoreBackendLocal, StoreBackendSQLite} {
@@ -182,12 +203,12 @@ func TestReportJournalDurableProjectionAndRestart(t *testing.T) {
 						t.Fatalf("missing report receipt: %+v", record)
 					}
 				}
-				f = f.bind(f.h.reopen(withStoppedWatchdog(), withStoppedWaker()))
+				f = f.bind(f.h.reopen(withStoppedPromptSupervisor(), withStoppedWaker()))
 				assertRecoveredReport(t, f)
 				if !f.state().Tasks["task"].ReportModelStable {
 					t.Fatal("report recovery lost the original model attribution")
 				}
-				f = f.bind(f.h.reopen(withStoppedWatchdog(), withStoppedWaker()))
+				f = f.bind(f.h.reopen(withStoppedPromptSupervisor(), withStoppedWaker()))
 				assertRecoveredReport(t, f)
 			})
 		}

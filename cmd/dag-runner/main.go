@@ -628,7 +628,7 @@ func main() {
 	startPeriodicGitRefSweep(refSweepCtx, swarmMgr, 6*time.Hour, 24*time.Hour)
 	startPeriodicWorktreeHygiene(refSweepCtx, pluginDataDir, wtMgr, swarmMgr, 60*time.Minute)
 
-	broker, brokerErr := initBuildBroker(dataDir, newModeAHostCapacityProvider(dataDir, lc))
+	broker, brokerErr := initBuildBroker(dataDir, newModeAHostCapacityProvider(dataDir, lc), swarmMgr)
 	if brokerErr != nil {
 		log.Printf("[dag-runner] warning: init Phase 0B buildbroker failed: %v (nex_verify_run / /api/verify/run disabled)", brokerErr)
 	}
@@ -709,25 +709,26 @@ func main() {
 
 	hostLabel := comlinkbridge.DefaultHostLabel()
 	srv := server.New(server.Config{
-		PluginRoot:             pluginRoot,
-		DataDir:                dataDir,
-		Token:                  token,
-		HMACKey:                hmacKey,
-		PreviousToken:          prevToken,
-		PreviousTokenExpiresAt: prevExpiresAt,
-		LS:                     wrappedLS,
-		InteractiveWakes:       wakeHub,
-		Manager:                mgr,
-		Swarms:                 swarmMgr,
-		MCP:                    mcpExec,
-		Jev:                    jevRunner,
-		Events:                 policyRt.store,
-		EventSink:              policyRt.sink,
-		Optimizer:              policyRt.opt,
-		ComlinkReconnect:       lc.triggerReconnect,
-		ComlinkStatus:          lc.status,
-		HostLabel:              hostLabel,
-		HostKind:               host,
+		PluginRoot:                  pluginRoot,
+		DataDir:                     dataDir,
+		Token:                       token,
+		HMACKey:                     hmacKey,
+		PreviousToken:               prevToken,
+		PreviousTokenExpiresAt:      prevExpiresAt,
+		LS:                          wrappedLS,
+		InteractiveWakes:            wakeHub,
+		Manager:                     mgr,
+		Swarms:                      swarmMgr,
+		MCP:                         mcpExec,
+		Jev:                         jevRunner,
+		Events:                      policyRt.store,
+		EventSink:                   policyRt.sink,
+		Optimizer:                   policyRt.opt,
+		ComlinkReconnect:            lc.triggerReconnect,
+		ComlinkStatus:               lc.status,
+		HostLabel:                   hostLabel,
+		HostKind:                    host,
+		ReviewPortAllowedPrincipals: defaultReviewPortAllowedPrincipals(),
 	})
 	defer srv.Close()
 	if broker != nil {
@@ -738,6 +739,21 @@ func main() {
 	srv.SetWorktreeManager(wtMgr)
 
 	_ = swarmMgr.SetSidecarURL(fmt.Sprintf("http://127.0.0.1:%d", actualPort))
+
+	var eventumRec *eventumReviewReconciler
+	if !eventumReconcilerDisabled() {
+		rec, recErr := startEventumReviewReconciler(eventumReviewConfig{
+			DataDir:     dataDir,
+			BaseURL:     fmt.Sprintf("http://127.0.0.1:%d", actualPort),
+			BearerToken: token,
+			SwarmMgr:    swarmMgr,
+		})
+		if recErr != nil {
+			log.Printf("[dag-runner] warning: eventum reviewwatch reconciler unavailable: %v", recErr)
+		} else {
+			eventumRec = rec
+		}
+	}
 
 	if err := swarmMgr.EnableExecutableRuntime(pluginRoot); err != nil {
 		log.Fatalf("[dag-runner] executable process runtime unavailable: %v", err)
@@ -804,6 +820,9 @@ func main() {
 		shutdownOnce.Do(func() {
 			defer close(shutdownDone)
 			closeWatcher()
+			if eventumRec != nil {
+				eventumRec.Stop()
+			}
 			srv.Close()
 			ctx, cancel := context.WithTimeout(context.Background(), timeout)
 			defer cancel()
@@ -864,6 +883,9 @@ func main() {
 		if rec.Swarms > 0 {
 			log.Printf("[dag-runner] restart_recovery swarms=%d local_members=%d coordinators=%d", rec.Swarms, rec.LocalMembers, rec.Coordinators)
 		}
+	}
+	if wokenSlots := swarmMgr.ReconcilePendingReviewSlotWakes(); wokenSlots > 0 {
+		log.Printf("[dag-runner] review_slot_wake_recovery delivered=%d", wokenSlots)
 	}
 	log.Printf("[dag-runner] listening on http://127.0.0.1:%d host=%s daemon=%v boot_ms=%d backend=%s sqlite_layout=%s restarted=%v prev_pid=%d token_rotated=%v active_swarms=%d total_swarms=%d (plugin=%s data=%s plugin_data=%s)",
 		actualPort, host, opts.Daemon, bootMS, backendMode, sqliteLayout, restarted, prevPID, prevToken != "", counts.Active, counts.Total, pluginRoot, dataDir, pluginDataDir)
@@ -1204,7 +1226,88 @@ func newModeAHostCapacityProvider(dataDir string, lc *comlinkLifecycle) buildbro
 	}
 }
 
-func initBuildBroker(dataDir string, hostCap buildbroker.HostCapacityProvider) (*buildbroker.Broker, error) {
+func defaultReviewPortAllowedPrincipals() map[string][]string {
+	return map[string][]string{defaultEventumReviewPrincipal: {"*"}, "local-operator": {"*"}}
+}
+
+func scopeMatchesSwarm(scope, swarmID string) bool {
+	s, sid := strings.TrimSpace(scope), strings.TrimSpace(swarmID)
+	return s != "" && sid != "" && (s == sid || s == "swarm:"+sid)
+}
+
+func newBuildBrokerAuthorizer(swarmMgr *swarm.Manager) buildbroker.Authorizer {
+	verifyActiveMember := func(swarmID, memberName string) error {
+		if swarmMgr == nil {
+			return nil
+		}
+		snap, ok := swarmMgr.GetSwarm(swarmID)
+		if !ok || snap == nil || snap.Status != swarm.SwarmStatusActive {
+			return fmt.Errorf("swarm %q is not active", swarmID)
+		}
+		if memberName != swarm.RoleCoordinator {
+			if mem := snap.Members[memberName]; mem == nil || mem.State == swarm.MemberStateKilled {
+				return fmt.Errorf("member %q is not active in swarm %q", memberName, swarmID)
+			}
+		}
+		return nil
+	}
+	return func(ctx context.Context, req buildbroker.AuthCheckRequest) error {
+		scope, principal := strings.TrimSpace(req.Scope), strings.TrimSpace(req.Principal)
+		scopeRequired := req.Action == buildbroker.AuthActionCacheRead || req.Action == buildbroker.AuthActionFlightJoin ||
+			req.RunClass == buildbroker.RunClassPurePinned || req.RunClass == buildbroker.RunClassMutableBounded
+		if vc, hasVC := buildbroker.VerifiedCallerFromContext(ctx); hasVC {
+			if vc.SwarmID != "" || vc.RequireScope {
+				if scope == "" || (vc.SwarmID != "" && !scopeMatchesSwarm(scope, vc.SwarmID)) {
+					return fmt.Errorf("execution scope %q invalid for verified swarm %q", scope, vc.SwarmID)
+				}
+				exp := strings.TrimSpace(vc.Principal)
+				if principal == "" || (exp != "" && principal != exp && (vc.MemberName == "" || principal != vc.MemberName)) {
+					return fmt.Errorf("principal %q does not match verified caller %q", principal, exp)
+				}
+				if vc.SwarmID != "" && vc.MemberName != "" {
+					return verifyActiveMember(vc.SwarmID, vc.MemberName)
+				}
+				return nil
+			}
+			if vc.IsOperator && principal != "" {
+				if scopeRequired && scope == "" {
+					return fmt.Errorf("explicit scope is required for %s (%s)", req.Action, req.RunClass)
+				}
+				return nil
+			}
+			// Solo non-swarm conversation caller (conv:<id>): strictly self-scoped, never wildcard operator.
+			if exp := strings.TrimSpace(vc.Principal); strings.HasPrefix(exp, "conv:") && principal == exp {
+				if scope == "" && !scopeRequired {
+					return nil
+				}
+				if scope == exp {
+					return nil
+				}
+				return fmt.Errorf("solo conversation %q cannot access scope %q", exp, scope)
+			}
+			return fmt.Errorf("unverified caller principal %q", principal)
+		}
+		if req.Action == buildbroker.AuthActionExecute && req.RunClass == buildbroker.RunClassUnclassified && scope == "" && principal == "" {
+			return nil
+		}
+		if principal == "" || (scopeRequired && scope == "") {
+			return fmt.Errorf("caller principal and scope are required for %s (%s)", req.Action, req.RunClass)
+		}
+		if rest, ok := strings.CutPrefix(principal, "member:"); ok {
+			sid, mem, hasSep := strings.Cut(rest, "/")
+			if !hasSep || strings.TrimSpace(sid) == "" || strings.TrimSpace(mem) == "" || !scopeMatchesSwarm(scope, sid) {
+				return fmt.Errorf("execution scope %q invalid for member principal %q", scope, principal)
+			}
+			return verifyActiveMember(strings.TrimSpace(sid), strings.TrimSpace(mem))
+		}
+		if principal == "local-operator" || principal == "daemon" {
+			return nil
+		}
+		return fmt.Errorf("unrecognized principal %q", principal)
+	}
+}
+
+func initBuildBroker(dataDir string, hostCap buildbroker.HostCapacityProvider, swarmMgr *swarm.Manager) (*buildbroker.Broker, error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create buildbroker dataDir: %w", err)
 	}
@@ -1224,6 +1327,7 @@ func initBuildBroker(dataDir string, hostCap buildbroker.HostCapacityProvider) (
 		MaxConcurrent:        maxConc,
 		CacheDBPath:          filepath.Join(dataDir, "build_broker_receipts.db"),
 		HostCapacityProvider: hostCap,
+		Authorizer:           newBuildBrokerAuthorizer(swarmMgr),
 	})
 }
 

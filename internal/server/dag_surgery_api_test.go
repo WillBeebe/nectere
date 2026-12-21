@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -535,13 +536,15 @@ func TestPhase0Server_BuildBrokerVerifyRunEndpoint(t *testing.T) {
 		t.Fatalf("unauthenticated POST /api/verify/run = %d, want 401", code)
 	}
 
-	// Sidecar token execution -> signed ExecutionReceipt + cache hit + force_refresh.
+	// Sidecar token execution -> signed ExecutionReceipt + P2C pure_pinned cache hit + force_refresh.
 	var r1 buildbroker.RunResult
 	if code := h.recJSON(t, http.MethodPost, "/api/verify/run", map[string]any{
 		"workspace_dir": wsDir,
 		"argv":          []string{"go", "test", "./..."},
 		"env":           map[string]string{"CGO_ENABLED": "0"},
 		"timeout_sec":   30,
+		"run_class":     "pure_pinned",
+		"scope":         "test-scope",
 	}, &r1); code != http.StatusOK {
 		t.Fatalf("1st POST /api/verify/run = %d, want 200", code)
 	}
@@ -552,13 +555,15 @@ func TestPhase0Server_BuildBrokerVerifyRunEndpoint(t *testing.T) {
 		t.Fatalf("VerifyExecutionReceipt failed: %v", err)
 	}
 
-	// 2nd identical call hits cache.
+	// 2nd identical pure_pinned call hits cache.
 	var r2 buildbroker.RunResult
 	if code := h.recJSON(t, http.MethodPost, "/api/verify/run", map[string]any{
 		"workspace_dir":   wsDir,
 		"argv":            []string{"go", "test", "./..."},
 		"env":             map[string]string{"CGO_ENABLED": "0"},
 		"timeout_seconds": 30,
+		"run_class":       "pure_pinned",
+		"scope":           "test-scope",
 	}, &r2); code != http.StatusOK || !r2.CacheHit || runCount.Load() != 1 {
 		t.Fatalf("expected cache hit on 2nd call: code=%d hit=%v runs=%d", code, r2.CacheHit, runCount.Load())
 	}
@@ -569,6 +574,8 @@ func TestPhase0Server_BuildBrokerVerifyRunEndpoint(t *testing.T) {
 		"workspace_dir": wsDir,
 		"argv":          []string{"go", "test", "./..."},
 		"env":           map[string]string{"CGO_ENABLED": "0"},
+		"run_class":     "pure_pinned",
+		"scope":         "test-scope",
 		"force_refresh": true,
 	}, &r3); code != http.StatusOK || r3.CacheHit || runCount.Load() != 2 {
 		t.Fatalf("expected force_refresh cache bypass: code=%d hit=%v runs=%d", code, r3.CacheHit, runCount.Load())
@@ -582,6 +589,8 @@ func TestPhase0Server_BuildBrokerVerifyRunEndpoint(t *testing.T) {
 		Env:          map[string]string{"CGO_ENABLED": "0"},
 		Timeout:      15 * time.Second,
 		BypassCache:  true,
+		RunClass:     buildbroker.RunClassPurePinned,
+		Scope:        "test-scope",
 	}, &r4); code != http.StatusOK || r4.CacheHit || runCount.Load() != 3 {
 		t.Fatalf("expected direct buildbroker.RunRequest bypass: code=%d hit=%v runs=%d", code, r4.CacheHit, runCount.Load())
 	}
@@ -684,6 +693,224 @@ func TestPhase0Server_BuildBrokerVerifyRunEndpoint(t *testing.T) {
 		"workspace_dir": wsDir, "argv": []string{"go", "version"},
 	}, nil); code != http.StatusServiceUnavailable {
 		t.Fatalf("closed broker POST /api/verify/run = %d, want 503", code)
+	}
+}
+
+func TestVerifyRun_P2C_SpoofIgnoredAndErrorStatuses(t *testing.T) {
+	hmacKey := "test-hmac-key-p2c-verify-32bytes!!!!"
+	iss, err := execauth.NewIssuer(hmacKey)
+	if err != nil {
+		t.Fatalf("NewIssuer: %v", err)
+	}
+	h := newServerTestHarness(t, true, func(c *Config) {
+		c.Token = "tok-p2c-verify"
+		c.HMACKey = hmacKey
+		c.LS = &tkStubLS{idle: true}
+	})
+	h.Swarms.SetExecAuthIssuer(iss)
+
+	wsDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(wsDir, "go.mod"), []byte("module example.com/p2c\n\ngo 1.22\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "main.go"), []byte("package main\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var runCount atomic.Int32
+	var mutateDuringRun atomic.Bool
+	broker, err := buildbroker.NewBroker(buildbroker.Config{
+		RunnerID: "runner-trusted",
+		HomeDir:  t.TempDir(),
+		Authorizer: func(_ context.Context, req buildbroker.AuthCheckRequest) error {
+			if req.Scope == "denied-scope" || req.Principal == "denied-principal" {
+				return errors.New("scope denied by policy")
+			}
+			return nil
+		},
+		Runner: func(_ context.Context, spec buildbroker.ExecSpec) (buildbroker.ExecOutput, error) {
+			n := runCount.Add(1)
+			if mutateDuringRun.Load() {
+				_ = os.WriteFile(filepath.Join(spec.Dir, "dirty.txt"), []byte("mutated-mid-run"), 0o644)
+			}
+			msg := "p2c-ok-" + strconv.Itoa(int(n)) + "\n"
+			sum := sha256.Sum256([]byte(msg))
+			return buildbroker.ExecOutput{
+				ExitCode:     0,
+				StdoutSHA256: hex.EncodeToString(sum[:]),
+				StdoutTail:   msg,
+				StdoutBytes:  int64(len(msg)),
+				DurationMs:   5,
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewBroker: %v", err)
+	}
+	t.Cleanup(func() { _ = broker.Close() })
+	h.Srv.SetBuildBroker(broker)
+
+	_, realTree, _, err := buildbroker.ComputeWorkspaceTreeDigest(context.Background(), wsDir)
+	if err != nil {
+		t.Fatalf("ComputeWorkspaceTreeDigest: %v", err)
+	}
+	norm, err := broker.ValidateCommand(wsDir, []string{"go", "test", "./..."}, nil)
+	if err != nil {
+		t.Fatalf("ValidateCommand: %v", err)
+	}
+	realClosure, err := buildbroker.ComputePkgClosureHash(context.Background(), wsDir, norm.Argv)
+	if err != nil {
+		t.Fatalf("ComputePkgClosureHash: %v", err)
+	}
+
+	// (a) Caller-supplied tree_sha256 and pkg_closure_hash are ignored and recomputed server-side.
+	spoofTree := strings.Repeat("a", 64)
+	spoofClosure := strings.Repeat("b", 64)
+	var rSpoof buildbroker.RunResult
+	if code := h.recJSON(t, http.MethodPost, "/api/verify/run", map[string]any{
+		"workspace_dir":    wsDir,
+		"tree_sha256":      spoofTree,
+		"pkg_closure_hash": spoofClosure,
+		"argv":             []string{"go", "test", "./..."},
+		"run_class":        "pure_pinned",
+		"scope":            "scope-ok",
+	}, &rSpoof); code != http.StatusOK {
+		t.Fatalf("POST /api/verify/run with spoofed hashes = %d, want 200", code)
+	}
+	if rSpoof.Receipt.TreeSHA256 != realTree || rSpoof.Receipt.TreeSHA256 == spoofTree {
+		t.Fatalf("handleVerifyRun forwarded spoofed TreeSHA256: got=%q want=%q", rSpoof.Receipt.TreeSHA256, realTree)
+	}
+	if rSpoof.Receipt.PkgClosureHash != realClosure || rSpoof.Receipt.PkgClosureHash == spoofClosure {
+		t.Fatalf("handleVerifyRun forwarded spoofed PkgClosureHash: got=%q want=%q", rSpoof.Receipt.PkgClosureHash, realClosure)
+	}
+	if !rSpoof.Reusable || rSpoof.RunClass != buildbroker.RunClassPurePinned || rSpoof.Scope != "scope-ok" {
+		t.Fatalf("unexpected P2C RunResult metadata: %+v", rSpoof)
+	}
+
+	// Unclassified (omitted run_class) fails closed to no reuse.
+	var rUnclass buildbroker.RunResult
+	if code := h.recJSON(t, http.MethodPost, "/api/verify/run", map[string]any{
+		"workspace_dir": wsDir,
+		"argv":          []string{"go", "test", "./..."},
+		"scope":         "scope-ok",
+	}, &rUnclass); code != http.StatusOK || rUnclass.CacheHit || rUnclass.Reusable {
+		t.Fatalf("expected unclassified call to miss cache and not be reusable: code=%d res=%+v", code, rUnclass)
+	}
+
+	// fresh_independent with repetition_id executes fresh without cache hit.
+	var rFresh buildbroker.RunResult
+	if code := h.recJSON(t, http.MethodPost, "/api/verify/run", map[string]any{
+		"workspace_dir": wsDir,
+		"argv":          []string{"go", "test", "./..."},
+		"run_class":     "fresh_independent",
+		"repetition_id": "rep-http-1",
+		"scope":         "scope-ok",
+	}, &rFresh); code != http.StatusOK || rFresh.CacheHit || rFresh.RepetitionID != "rep-http-1" || rFresh.RunClass != buildbroker.RunClassFreshIndependent {
+		t.Fatalf("unexpected fresh_independent response: code=%d res=%+v", code, rFresh)
+	}
+
+	// mutable_bounded with allow_bounded_reuse and string bounded_validity works.
+	var rMut1, rMut2 buildbroker.RunResult
+	if code := h.recJSON(t, http.MethodPost, "/api/verify/run", map[string]any{
+		"workspace_dir":       wsDir,
+		"argv":                []string{"go", "test", "./..."},
+		"run_class":           "mutable_bounded",
+		"scope":               "scope-mut",
+		"allow_bounded_reuse": true,
+		"bounded_validity":    "60s",
+	}, &rMut1); code != http.StatusOK || rMut1.CacheHit {
+		t.Fatalf("mutable_bounded 1st call unexpected: code=%d hit=%v", code, rMut1.CacheHit)
+	}
+	if code := h.recJSON(t, http.MethodPost, "/api/verify/run", map[string]any{
+		"workspace_dir":       wsDir,
+		"argv":                []string{"go", "test", "./..."},
+		"run_class":           "mutable_bounded",
+		"scope":               "scope-mut",
+		"allow_bounded_reuse": true,
+		"bounded_validity":    "60s",
+	}, &rMut2); code != http.StatusOK || !rMut2.CacheHit {
+		t.Fatalf("mutable_bounded 2nd call expected cache hit: code=%d hit=%v", code, rMut2.CacheHit)
+	}
+
+	// Mid-run mutation is still caught even if caller supplies a static spoofed tree_sha256.
+	mutateDuringRun.Store(true)
+	var rMutated buildbroker.RunResult
+	if code := h.recJSON(t, http.MethodPost, "/api/verify/run", map[string]any{
+		"workspace_dir": wsDir,
+		"tree_sha256":   spoofTree,
+		"argv":          []string{"go", "test", "-v", "./..."},
+		"run_class":     "pure_pinned",
+		"scope":         "scope-ok",
+	}, &rMutated); code != http.StatusOK {
+		t.Fatalf("mid-run mutated verify/run = %d, want 200", code)
+	}
+	mutateDuringRun.Store(false)
+	if rMutated.Reusable || !rMutated.Receipt.InputManifest.Mutable {
+		t.Fatalf("expected mid-run mutation withheld despite spoofed tree_sha256: reusable=%v manifest=%+v", rMutated.Reusable, rMutated.Receipt.InputManifest)
+	}
+
+	// (b) ErrInvalidRunClass -> 400 Bad Request; invalid bounded_validity -> 400 Bad Request.
+	if code := h.recJSON(t, http.MethodPost, "/api/verify/run", map[string]any{
+		"workspace_dir": wsDir,
+		"argv":          []string{"go", "test", "./..."},
+		"run_class":     "bogus_class",
+	}, nil); code != http.StatusBadRequest {
+		t.Fatalf("ErrInvalidRunClass POST /api/verify/run = %d, want 400", code)
+	}
+	if code := h.recJSON(t, http.MethodPost, "/api/verify/run", map[string]any{
+		"workspace_dir":    wsDir,
+		"argv":             []string{"go", "test", "./..."},
+		"bounded_validity": "not-a-duration",
+	}, nil); code != http.StatusBadRequest {
+		t.Fatalf("invalid bounded_validity POST /api/verify/run = %d, want 400", code)
+	}
+
+	// (c) ErrUnauthorized -> 403 Forbidden (both broker Authorizer and exec-token scope mismatch).
+	if code := h.recJSON(t, http.MethodPost, "/api/verify/run", map[string]any{
+		"workspace_dir": wsDir,
+		"argv":          []string{"go", "test", "./..."},
+		"run_class":     "pure_pinned",
+		"scope":         "denied-scope",
+	}, nil); code != http.StatusForbidden {
+		t.Fatalf("ErrUnauthorized POST /api/verify/run = %d, want 403", code)
+	}
+
+	// (d) ErrUntrustedRunner -> 403 Forbidden.
+	if code := h.recJSON(t, http.MethodPost, "/api/verify/run", map[string]any{
+		"workspace_dir":   wsDir,
+		"argv":            []string{"go", "test", "./..."},
+		"run_class":       "pure_pinned",
+		"scope":           "scope-ok",
+		"trusted_runners": []string{"runner-other"},
+	}, nil); code != http.StatusForbidden {
+		t.Fatalf("ErrUntrustedRunner POST /api/verify/run = %d, want 403", code)
+	}
+
+	// Exec-token caller cannot spoof another swarm's scope or another principal -> 403 Forbidden.
+	coordConv := "conv-coord-p2c-scope"
+	snap := mustInitSwarm(t, h.Swarms, swarm.InitSwarmRequest{
+		Title: "P2C Scope Swarm", GoalPurpose: "Verify exec token scope enforcement", CoordinatorConvID: coordConv,
+	})
+	_ = mustSpawnMember(t, h.Swarms, swarm.SpawnMemberRequest{
+		SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "w1", Role: swarm.RoleWorker, Brief: "worker",
+	})
+	curSnap, _ := h.Swarms.GetSwarm(snap.SwarmID)
+	wTok := mintExecTokenForTestMember(t, iss, curSnap, "w1")
+	if code, _ := doReqWithHeaders(t, h.Handler, http.MethodPost, "/api/verify/run", map[string]any{
+		"workspace_dir": wsDir,
+		"argv":          []string{"go", "test", "./..."},
+		"run_class":     "pure_pinned",
+		"scope":         "swm-other-swarm",
+	}, map[string]string{execauth.HeaderExecToken: wTok}); code != http.StatusForbidden {
+		t.Fatalf("cross-swarm scope with exec token = %d, want 403", code)
+	}
+	if code, _ := doReqWithHeaders(t, h.Handler, http.MethodPost, "/api/verify/run", map[string]any{
+		"workspace_dir": wsDir,
+		"argv":          []string{"go", "test", "./..."},
+		"run_class":     "pure_pinned",
+		"principal":     "local-operator",
+	}, map[string]string{execauth.HeaderExecToken: wTok}); code != http.StatusForbidden {
+		t.Fatalf("spoofed principal with exec token = %d, want 403", code)
 	}
 }
 

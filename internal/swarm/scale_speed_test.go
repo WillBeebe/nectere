@@ -306,7 +306,7 @@ func TestAutoDispatch_IndexedSemanticsAndTieBreaks(t *testing.T) {
 	t.Parallel()
 
 	t.Run("longest_prefix_rank_warmth_and_name_tiebreaks", func(t *testing.T) {
-		h := newFastHarness(t, withStoppedWatchdog(), withStoppedWaker())
+		h := newFastHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 		f := h.initSwarm("coord-disp-1", "Dispatch Tiebreaks", "Verify indexed tiebreaks",
 			func(r *InitSwarmRequest) { r.AutoDispatch = boolPtr(false) })
 		f.spawn("v1", RoleVerifier, "", parked)
@@ -341,7 +341,7 @@ func TestAutoDispatch_IndexedSemanticsAndTieBreaks(t *testing.T) {
 
 	t.Run("agent_caps_prior_ro_cost_qualify_and_prefix_steal", func(t *testing.T) {
 		t0 := time.Now().UTC()
-		h := newFastHarness(t, withStoppedWatchdog(), withStoppedWaker(), withClock(t0))
+		h := newFastHarness(t, withStoppedPromptSupervisor(), withStoppedWaker(), withClock(t0))
 		f := h.initSwarm("coord-disp-2", "Dispatch Filters", "Verify agent/caps/priorRO/cost/steal filters",
 			func(r *InitSwarmRequest) {
 				r.AutoDispatch = boolPtr(false)
@@ -408,7 +408,7 @@ func TestAutoDispatch_IndexedSemanticsAndTieBreaks(t *testing.T) {
 func TestAutoDispatch_ScaleLinearComplexity(t *testing.T) {
 	t.Parallel()
 	const n = 40
-	h := newFastHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newFastHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	h.mgr.SetMaxLocalActiveForTests(100)
 	h.mgr.quotaCtrl = nil
 	h.mgr.bucketCtrl = nil

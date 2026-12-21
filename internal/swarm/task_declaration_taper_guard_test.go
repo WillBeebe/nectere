@@ -63,7 +63,7 @@ func TestCreateTasksBatch_CostRouterTaperGuard(t *testing.T) {
 				},
 			}, nil)
 
-			h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+			h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 			defer h.mgr.Close()
 			h.mgr.SetDecisionsRunner(runner)
 
@@ -109,7 +109,7 @@ func TestCreateTasksBatch_CostRouterTaperGuard(t *testing.T) {
 				},
 			}
 
-			h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+			h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 			defer h.mgr.Close()
 			h.mgr.SetRemoteDecisionEvaluator(remoteEval)
 
@@ -156,7 +156,7 @@ func TestCreateTasksBatch_CostRouterTaperGuard_NoShadowSubmitWhenSuppressed(t *t
 		cfg.ActiveHooksSet = true
 	})
 
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	defer h.mgr.Close()
 	h.mgr.SetDecisionsRunner(shadowOnlyRunner)
 
@@ -183,7 +183,7 @@ func TestCostRouterSuppressedByTaper_NilAndEdgeCases(t *testing.T) {
 	wantTrue(t, !nilMgr.costRouterSuppressedByTaper("sw-1"), "nil manager returns false")
 	wantTrue(t, !nilMgr.CanJevRouteCostTier("sw-1"), "nil manager CanJevRouteCostTier returns false")
 
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	defer h.mgr.Close()
 
 	wantTrue(t, !h.mgr.costRouterSuppressedByTaper("unknown-swarm"), "unknown swarm returns false")

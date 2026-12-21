@@ -439,7 +439,7 @@ func TestModelTaperV2_DeferredPlannerBoundarySwitch(t *testing.T) {
 		ActivePlannerResponse: false,
 		Usage:                 &lsclient.TokenUsage{ModelCalls: 3, InputTokens: 5_000},
 	})
-	h.mgr.watchdog.tick()
+	h.mgr.promptSupervisor.tick()
 	waitFor(t, 2*time.Second, "watchdog flushes deferred switch for w1", func() bool {
 		return f.state().Members[w1.Name].ModelEnum == synthCodeFlashNext && !h.mgr.dynamicModel.hasPendingSwitch(scKey1)
 	})

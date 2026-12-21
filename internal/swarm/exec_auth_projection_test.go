@@ -13,7 +13,7 @@ import (
 )
 
 func TestRotateExecTokenSerializesMintAndMemberProjection(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	f := h.initSwarm("coord-exec-rotation", "token rotation", "preserve member identity")
 	f.spawn("exec-worker", RoleWorker, "", func(r *SpawnMemberRequest) { r.Transport = TransportExec; r.StartParked = true })
 	stopSurgeryFixtureBackground(t, h.mgr)
@@ -105,7 +105,7 @@ func TestRotateExecTokenSerializesMintAndMemberProjection(t *testing.T) {
 }
 
 func TestRotateExecTokenRejectsOldEnrollmentBeforeMint(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	f := h.initSwarm("coord-exec-stale-enrollment", "token identity", "reject stale identity before issuer mutation")
 	mem := f.spawn("exec-worker", RoleWorker, "", func(r *SpawnMemberRequest) { r.Transport = TransportExec; r.StartParked = true })
 	before, ok := h.mgr.ExecAuthEnvelope(f.id, mem.Name)

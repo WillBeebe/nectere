@@ -14,262 +14,9 @@ import (
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
-func clearMemberAtomicActivityForTest(mgr *Manager, swarmID, memberName, convID string) {
-	keys := []string{"conv:" + convID, "mem:" + swarmID + "|" + memberName}
-	for _, k := range keys {
-		mgr.memberActivityNano.Delete(k)
-		if mgr.wsBus != nil {
-			mgr.wsBus.ClearMemberActivity(k)
-		}
-	}
-}
-
-func TestPhase0C_Watchdog_WaitingExplicitActiveEscalatedAndAtomicLastActive(t *testing.T) {
-	t.Run("WaitingExplicit_Respected_NoCoerciveWaitPrompt", func(t *testing.T) {
-		h := newFastHarness(t, withStoppedWatchdog())
-		wd := newSwarmWatchdog(h.mgr, h.ls, 25*time.Millisecond)
-		t.Cleanup(wd.Stop)
-		wd.SetWitnessStallTimeout(25 * time.Millisecond)
-		wd.SetWitnessEscalateTimeout(25 * time.Millisecond)
-		wd.SetActiveStallTimeout(20 * time.Millisecond)
-
-		f := h.initSwarm("conv-p0c-wd-wait", "WaitingExplicit Respect", "Never escalate parked workers or coerce nex_wait")
-		wParked := f.spawn("wparked", RoleWorker, "")
-		wIdle := f.spawn("widle", RoleWorker, "")
-		f.spawn("v1", RoleVerifier, "", parked)
-
-		f.task("t_parked", "Parked active lease", func(r *CreateTaskRequest) { r.Witnesses = []string{"v1"} })
-		f.task("t_idle", "Unparked active lease", func(r *CreateTaskRequest) { r.Witnesses = []string{"v1"} })
-		f.claim("t_parked", "wparked")
-		f.claim("t_idle", "widle")
-
-		// Finish the asynchronous claim wakes before measuring watchdog traffic.
-		// Otherwise a late lease notice can look like a recovery prompt or
-		// update the simulated idle worker's activity after it has been aged.
-		for _, member := range []string{"wparked", "widle"} {
-			waitWakerIdle(t, h.mgr, f.id, member, 2*time.Second)
-		}
-
-		// Acknowledge the coordinator's task_claimed assignment, then explicitly park wParked while holding t_parked.
-		_, err := h.mgr.ReadBoardWithOptions(ReadBoardOptions{SwarmID: f.id, CallerConvID: wParked.ConversationID})
-		noErr(t, err, "ReadBoard wParked")
-		wr, err := h.mgr.MarkWaitWithOptions(f.id, wParked.ConversationID, WakeModeMentions, WaitOptions{AllowParkWithActiveLease: true})
-		noErr(t, err, "MarkWaitWithOptions wParked")
-		wantTrue(t, wr.Parked && wr.WaitingExplicit, "wparked should be WaitingExplicit: %+v", wr)
-
-		// Age both workers past activeStallTimeout so watchdog evaluates both.
-		past := time.Now().UTC().Add(-10 * time.Second)
-		ls := f.live()
-		ls.mu.Lock()
-		for _, mn := range []string{"wparked", "widle"} {
-			if m := ls.aggregate.Member(mn); m != nil {
-				mutateMemberForTest(ls, mn, func(m *MemberRecord) { m.LastActiveAt = past })
-			}
-		}
-		mutateTaskForTest(ls, "t_parked", func(task *TaskRecord) { task.UpdatedAt = past })
-		mutateTaskForTest(ls, "t_idle", func(task *TaskRecord) { task.UpdatedAt = past })
-		ls.mu.Unlock()
-		clearMemberAtomicActivityForTest(h.mgr, f.id, "wparked", wParked.ConversationID)
-		clearMemberAtomicActivityForTest(h.mgr, f.id, "widle", wIdle.ConversationID)
-
-		h.ls.setStatus(wParked.ConversationID, "CASCADE_RUN_STATUS_IDLE")
-		h.ls.setStatus(wIdle.ConversationID, "CASCADE_RUN_STATUS_IDLE")
-
-		beforeParked := len(h.ls.sentFor(wParked.ConversationID))
-		beforeIdle := len(h.ls.sentFor(wIdle.ConversationID))
-
-		time.Sleep(35 * time.Millisecond)
-		wd.tick()
-		wd.Join()
-
-		waitUntil(t, 2*time.Second, "idle worker recovery", func() bool {
-			sent := h.ls.sentFor(wIdle.ConversationID)
-			return len(sent) > beforeIdle && strings.Contains(sent[len(sent)-1].Prompt, "[ACTIVE LEASE RECOVERY")
-		})
-		waitWakerIdle(t, h.mgr, f.id, "wparked", 2*time.Second)
-
-		// 1) Parked worker MUST receive 0 recovery nudges.
-		afterParked := h.ls.sentFor(wParked.ConversationID)
-		wantEq(t, len(afterParked), beforeParked, "parked WaitingExplicit worker must not receive active recovery")
-
-		// 2) Unparked idle worker MUST receive recovery prompt, and it MUST NOT forbid nex_wait.
-		afterIdle := h.ls.sentFor(wIdle.ConversationID)
-		wantTrue(t, len(afterIdle) > beforeIdle, "idle worker should receive active lease recovery")
-		latestPrompt := afterIdle[len(afterIdle)-1].Prompt
-		wantContains(t, latestPrompt, "[ACTIVE LEASE RECOVERY", "active lease recovery prompt")
-		wantTrue(t, !strings.Contains(latestPrompt, "Do NOT call nex_wait"), "prompt must not forbid nex_wait: %q", latestPrompt)
-	})
-
-	t.Run("ActiveEscalated_NotSelfWiped_AndPrunedOnTransition", func(t *testing.T) {
-		h := newFastHarness(t, withStoppedWatchdog())
-		wd := newSwarmWatchdog(h.mgr, h.ls, 25*time.Millisecond)
-		t.Cleanup(wd.Stop)
-		wd.SetActiveStallTimeout(25 * time.Millisecond)
-
-		f := h.initSwarm("conv-p0c-wd-esc", "ActiveEscalated Lifecycle", "Fix self-wiping activeEscalated map")
-		w1 := f.spawn("w1", RoleWorker, "")
-		f.spawn("v1", RoleVerifier, "", parked)
-		f.task("t_esc", "Monitor escalation map", func(r *CreateTaskRequest) { r.Witnesses = []string{"v1"} })
-		f.claim("t_esc", "w1")
-
-		past := time.Now().UTC().Add(-10 * time.Second)
-		ls := f.live()
-		ls.mu.Lock()
-		mutateMemberForTest(ls, "w1", func(member *MemberRecord) { member.LastActiveAt = past })
-		mutateTaskForTest(ls, "t_esc", func(task *TaskRecord) { task.UpdatedAt = past })
-		ls.mu.Unlock()
-		clearMemberAtomicActivityForTest(h.mgr, f.id, "w1", w1.ConversationID)
-		h.ls.setStatus(w1.ConversationID, "CASCADE_RUN_STATUS_IDLE")
-
-		// Tick 1: triggers initial active recovery (recorded in wd.activeRecovered).
-		wd.tick()
-		wd.Join()
-
-		keyGen1 := watchdogActiveTaskKey(f.id, "t_esc", 1, "w1")
-		_, hasRec1 := wd.Status().ActiveRecovered[keyGen1]
-		_, hasEsc1 := wd.Status().ActiveEscalated[keyGen1]
-		wantTrue(t, hasRec1 && !hasEsc1, "tick 1 should recover without escalating yet")
-
-		// Allow tick 1's async wake (10ms) + activeStallTimeout (25ms) to elapse while still IDLE -> Tick 2 escalates.
-		time.Sleep(60 * time.Millisecond)
-		coordBeforeEsc := len(h.ls.sentFor(f.coordConv))
-		wd.tick()
-		wd.Join()
-
-		hasEsc2 := wd.Status().ActiveEscalated[keyGen1]
-		wantTrue(t, hasEsc2, "tick 2 should populate activeEscalated[%s]", keyGen1)
-
-		// Wait for tick 2's escalation wake to finish delivering to coordinator before recording baseline.
-		escDeadline := time.Now().Add(time.Second)
-		for time.Now().Before(escDeadline) && len(h.ls.sentFor(f.coordConv)) == coordBeforeEsc {
-			time.Sleep(10 * time.Millisecond)
-		}
-		coordMsgsBefore := len(h.ls.sentFor(f.coordConv))
-		wantTrue(t, coordMsgsBefore > coordBeforeEsc, "tick 2 should deliver coordinator escalation wake")
-
-		// Bump atomic activity temporarily (simulating a brief wake or PreInvocation) while lease remains (gen=1, active):
-		// activeEscalated MUST NOT self-wipe just because stalledActive becomes empty on this tick!
-		h.mgr.touchMemberActivityAtomic(f.id, "w1", w1.ConversationID, time.Now().UTC())
-		wd.tick()
-		wd.Join()
-
-		stillHasRec := !wd.Status().ActiveRecovered[keyGen1].IsZero()
-		stillHasEsc := wd.Status().ActiveEscalated[keyGen1]
-		wantTrue(t, stillHasRec && stillHasEsc, "activeEscalated[%s] must NOT self-wipe on active task activity bump", keyGen1)
-
-		// Even if worker falls idle again past timeout, coordinator must NOT be spammed a 2nd time for gen=1.
-		time.Sleep(60 * time.Millisecond)
-		ls.mu.Lock()
-		mutateMemberForTest(ls, "w1", func(member *MemberRecord) { member.LastActiveAt = time.Now().UTC().Add(-10 * time.Second) })
-		mutateTaskForTest(ls, "t_esc", func(task *TaskRecord) { task.UpdatedAt = time.Now().UTC().Add(-10 * time.Second) })
-		ls.mu.Unlock()
-		clearMemberAtomicActivityForTest(h.mgr, f.id, "w1", w1.ConversationID)
-		wd.tick()
-		wd.Join()
-		wantEq(t, len(h.ls.sentFor(f.coordConv)), coordMsgsBefore, "coordinator must not receive duplicate escalation for same gen=1 key")
-
-		// Transition task to terminal Accepted -> Tick must now prune keyGen1 cleanly.
-		f.complete("t_esc", "w1", "v1", "done")
-		wd.tick()
-		wd.Join()
-
-		_, recAfterDone := wd.Status().ActiveRecovered[keyGen1]
-		_, escAfterDone := wd.Status().ActiveEscalated[keyGen1]
-		wantTrue(t, !recAfterDone && !escAfterDone, "terminal task must prune activeRecovered & activeEscalated for %s", keyGen1)
-	})
-
-	t.Run("AtomicLastActiveAt_AllSourcesAndWatchdogSuppression", func(t *testing.T) {
-		repoDir := initTestGitRepo(t)
-		h := newTestHarness(t, withStoppedWatchdog())
-		wd := newSwarmWatchdog(h.mgr, h.ls, 25*time.Millisecond)
-		t.Cleanup(wd.Stop)
-		wd.SetActiveStallTimeout(25 * time.Millisecond)
-
-		f := initWSSwarm(h, "conv-p0c-atomic", "Atomic Activity Swarm", "Verify atomic LastActiveAt updates", "file://"+repoDir)
-		w1 := f.spawn("w1", RoleWorker, "")
-		f.spawn("v1", RoleVerifier, "", parked)
-		f.task("t_atom", "Exercise atomic activity sources", func(r *CreateTaskRequest) {
-			r.OwnedPaths = []string{"pkg/a.go"}
-			r.Witnesses = []string{"v1"}
-		})
-		f.claim("t_atom", "w1")
-
-		past := time.Now().UTC().Add(-5 * time.Minute)
-		backdate := func() {
-			ls := f.live()
-			ls.mu.Lock()
-			mutateMemberForTest(ls, "w1", func(member *MemberRecord) { member.LastActiveAt = past })
-			mutateTaskForTest(ls, "t_atom", func(task *TaskRecord) { task.UpdatedAt = past })
-			ls.mu.Unlock()
-			clearMemberAtomicActivityForTest(h.mgr, f.id, "w1", w1.ConversationID)
-		}
-
-		// Source 1: LS StepCount delta during wd.tick()
-		backdate()
-		h.ls.locked(func() {
-			h.ls.statuses[w1.ConversationID] = "CASCADE_RUN_STATUS_IDLE"
-			h.ls.stepCounts[w1.ConversationID] = 1
-		})
-		wd.tick() // seed baseline stepCount=1 while past -> note StepCount=1 doesn't bump until > prev, so re-backdate & clear recovery
-		wd.Join()
-		wd.ResetRecoveryForTests()
-		backdate()
-		h.ls.locked(func() { h.ls.stepCounts[w1.ConversationID] = 3 }) // delta > 0!
-		beforeMsgs := len(h.ls.sentFor(w1.ConversationID))
-		wd.tick()
-		wd.Join()
-		wantEq(t, len(h.ls.sentFor(w1.ConversationID)), beforeMsgs, "StepCount delta must suppress active recovery")
-		snap1 := f.state()
-		wantTrue(t, snap1.Members["w1"].LastActiveAt.After(past.Add(time.Minute)), "GetSwarm projects atomic StepCount LastActiveAt")
-
-		// Staleness is measured against the five-minute-old fixture. A
-		// workspace Git query can take longer than the 25 ms polling interval.
-		const activeTimeout = time.Minute
-		// Source 2: PreInvocation
-		backdate()
-		_ = h.mgr.BuildPreInvocationDelta(w1.ConversationID)
-		_, _, _, stalledPre, _ := h.mgr.collectWatchdogSnapshot(25*time.Millisecond, activeTimeout)
-		wantEq(t, len(stalledPre), 0, "PreInvocation atomic bump must suppress stalled active candidate")
-
-		// Source 3: RecordFileEdit
-		backdate()
-		_, _, _, beforeEdit, _ := h.mgr.collectWatchdogSnapshot(25*time.Millisecond, activeTimeout)
-		wantEq(t, len(beforeEdit), 1, "backdated worker must be stalled before RecordFileEdit")
-		_, err := h.mgr.RecordFileEdit(FileEditHookRequest{
-			ConversationID: w1.ConversationID,
-			WorkspacePaths: []string{repoDir},
-			EditedPath:     filepath.Join(repoDir, "pkg/a.go"),
-		})
-		noErr(t, err, "RecordFileEdit")
-		_, _, _, stalledEdit, _ := h.mgr.collectWatchdogSnapshot(25*time.Millisecond, activeTimeout)
-		wantEq(t, len(stalledEdit), 0, "RecordFileEdit atomic bump must suppress stalled active candidate")
-
-		// Source 4: MCP calls + concurrent -race hammering
-		backdate()
-		var wg sync.WaitGroup
-		for i := range 6 {
-			wg.Add(1)
-			go func(idx int) {
-				defer wg.Done()
-				switch idx % 3 {
-				case 0:
-					_, _ = h.mgr.PostBoard(PostBoardRequest{SwarmID: f.id, CallerConvID: w1.ConversationID, Text: fmt.Sprintf("mcp %d", idx), Silent: true})
-				case 1:
-					_ = h.mgr.BuildPreInvocationDelta(w1.ConversationID)
-				default:
-					_, _ = h.mgr.RecordFileEdit(FileEditHookRequest{ConversationID: w1.ConversationID, WorkspacePaths: []string{repoDir}, EditedPath: filepath.Join(repoDir, "pkg/a.go")})
-				}
-			}(i)
-		}
-		wg.Wait()
-		snap2 := f.state()
-		wantTrue(t, snap2.Members["w1"].LastActiveAt.After(past.Add(time.Minute)), "GetSwarm projects latest atomic activity cleanly")
-	})
-}
-
 func TestPhase0C_DualLeaseReworkGuard_RoutesToIdleOrDefersCleanly(t *testing.T) {
 	t.Run("ReroutesToIdlePoolWorker_NoDualActiveLease", func(t *testing.T) {
-		h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+		h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 		f := h.initSwarm("conv-p0c-dl-route", "Dual-Lease Reroute Swarm", "Prevent stacking two active leases on one worker", func(r *InitSwarmRequest) {
 			r.AutoSettle = true
 			r.AutoDispatch = boolPtr(true)
@@ -302,7 +49,7 @@ func TestPhase0C_DualLeaseReworkGuard_RoutesToIdleOrDefersCleanly(t *testing.T) 
 	})
 
 	t.Run("DefersToReadyQueue_WhenAllWorkersBusy_ZeroStackedLeases", func(t *testing.T) {
-		h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+		h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 		f := h.initSwarm("conv-p0c-dl-defer", "Dual-Lease Defer Swarm", "Defer rework to ready queue when every worker is busy", func(r *InitSwarmRequest) {
 			r.AutoSettle = true
 			r.AutoDispatch = boolPtr(true)
@@ -352,7 +99,7 @@ func TestPhase0C_DualLeaseReworkGuard_RoutesToIdleOrDefersCleanly(t *testing.T) 
 }
 
 func TestPhase0C_StopGuardCircuitBreaker_3StrikesAndReset(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	f := h.initSwarm("conv-p0c-sg", "StopGuard Circuit Breaker", "Verify 3-strike circuit breaker + CLI hint + mcp_detached")
 	w1 := f.spawn("w1", RoleWorker, "")
 	f.spawn("v1", RoleVerifier, "", parked)
@@ -415,7 +162,7 @@ func TestPhase0C_StopGuardCircuitBreaker_3StrikesAndReset(t *testing.T) {
 func TestPhase0C_ZeroZombieCancelledLeases_AndWorktreeHygiene(t *testing.T) {
 	t.Run("FenceAndReleaseSwarm_KillsConcurrentClaimsAndArchivesNotes", func(t *testing.T) {
 		repoDir := initTestGitRepo(t)
-		h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+		h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 		f := initWSSwarm(h, "conv-p0c-zombie", "Zero Zombie Lease Swarm", "Fence pathIndex and resolve notes on cancel", "file://"+repoDir)
 		w1 := f.spawn("w1", RoleWorker, "")
 		f.spawn("v1", RoleVerifier, "", parked)
@@ -497,7 +244,7 @@ func TestPhase0C_ZeroZombieCancelledLeases_AndWorktreeHygiene(t *testing.T) {
 
 	t.Run("KillMembersBatchError_NotSwallowed_AndWorktreeDirCleanedOnForce", func(t *testing.T) {
 		repoDir := initTestGitRepo(t)
-		h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+		h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 		f := initWSSwarm(h, "conv-p0c-wt-kill", "Worktree Kill Safety", "Surface KillMembersBatch error unless force=true", "file://"+repoDir)
 		w1 := f.spawn("wt1", RoleWorker, "", func(r *SpawnMemberRequest) { r.Workspace = WorkspaceWorktree })
 		wantTrue(t, w1.Worktree != nil && w1.Worktree.Path != "", "wt1 worktree missing: %+v", w1)
@@ -525,7 +272,7 @@ func TestPhase0C_ZeroZombieCancelledLeases_AndWorktreeHygiene(t *testing.T) {
 }
 
 func TestPhase0C_DagSurgeryWave2Hooks(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	// With AutoSettle=false on this swarm we verify manual ResolveTask(reject, auto_reclaim=false) + surgery hooks cleanly.
 	f := h.initSwarm("conv-p0c-surg", "Wave 2 Surgery Hooks", "Verify engine & lineage surgery integration", func(r *InitSwarmRequest) {
 		r.AutoSettle = false

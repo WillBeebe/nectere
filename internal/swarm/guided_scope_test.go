@@ -227,7 +227,7 @@ func TestGuidedScope_PersistsAcrossRestart(t *testing.T) {
 func TestGuidedScope_EnvAlwaysWinsAndStrongerSettingsPreserved(t *testing.T) {
 	t.Run("EnvAlwaysWinsEvenWhenSwarmFlagFalse", func(t *testing.T) {
 		t.Setenv(EnvGuidedReview, "1")
-		f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+		f := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor()).initSwarm(
 			"conv-coord-env-wins", "Env Wins", "Daemon env cannot be weakened by swarm guided_review=false",
 			func(r *InitSwarmRequest) {
 				r.AutoDispatch = boolPtr(false)
@@ -290,7 +290,7 @@ func TestGuidedScope_EnvAlwaysWinsAndStrongerSettingsPreserved(t *testing.T) {
 
 	t.Run("IdempotentInitRefusesSilentGuidedReviewDrop", func(t *testing.T) {
 		t.Setenv(EnvGuidedReview, "")
-		f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+		f := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor()).initSwarm(
 			"conv-coord-idem-drop", "Existing Legacy", "Initial legacy swarm",
 			func(r *InitSwarmRequest) { r.AutoDispatch = boolPtr(false) },
 		)

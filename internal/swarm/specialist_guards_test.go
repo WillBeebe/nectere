@@ -16,7 +16,7 @@ import (
 
 func TestSpecialistGuards_TransportExecZeroTokenDispatchAndBrokeredTaskKind(t *testing.T) {
 	t.Run("ExecAndZeroTokenNeverMatchUntaggedLLMTasks", func(t *testing.T) {
-		f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+		f := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor()).initSwarm(
 			"conv-coord-sg1", "TransportExec Dispatch Guard", "Verify Style #3 exec isolation",
 			func(r *InitSwarmRequest) {
 				r.AutoDispatch = boolPtr(true)
@@ -125,7 +125,7 @@ func TestSpecialistGuards_TransportExecZeroTokenDispatchAndBrokeredTaskKind(t *t
 
 	t.Run("BrokeredVerifyWorkerMapsToTaskKindBuildTest", func(t *testing.T) {
 		fed := &modeATaskProfileFed{}
-		f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+		f := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor()).initSwarm(
 			"conv-coord-sg-bv", "Brokered Verify Profile", "Map brokered-verify-worker to TaskKindBuildTest",
 		)
 		f.mgr.SetFederationDispatcher(fed)
@@ -164,7 +164,7 @@ func TestSpecialistGuards_PermitSteerL3L5CapAndPermissionNormalization(t *testin
 		t.Fatal("expected unknown permission error")
 	}
 
-	f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+	f := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor()).initSwarm(
 		"conv-coord-steer-cap", "Steering L3..L5 Cap", "Enforce PermitSteer and L3..L5 cap",
 		func(r *InitSwarmRequest) {
 			r.ConstitutionalL0 = "Immutable L0 rule"
@@ -312,7 +312,7 @@ func TestSpecialistGuards_PermitSteerL3L5CapAndPermissionNormalization(t *testin
 
 func TestSpecialistGuards_AutoPausePolicy(t *testing.T) {
 	t.Run("DefaultZeroDisabled", func(t *testing.T) {
-		f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+		f := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor()).initSwarm(
 			"conv-coord-ap-zero", "AutoPause Zero Disabled", "Zero AutoPausePolicy never pauses",
 			func(r *InitSwarmRequest) {
 				r.AutoDispatch = boolPtr(true)
@@ -334,7 +334,7 @@ func TestSpecialistGuards_AutoPausePolicy(t *testing.T) {
 	})
 
 	t.Run("MaxFailedTasksTripsAtomicPauseHazardAndCoordinatorWake", func(t *testing.T) {
-		f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+		f := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor()).initSwarm(
 			"conv-coord-ap-fail", "AutoPause MaxFailedTasks", "Trip on MaxFailedTasks",
 			func(r *InitSwarmRequest) {
 				r.AutoDispatch = boolPtr(true)
@@ -384,7 +384,7 @@ func TestSpecialistGuards_AutoPausePolicy(t *testing.T) {
 	})
 
 	t.Run("MaxIssueRatioAndTamperedRationale", func(t *testing.T) {
-		f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+		f := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor()).initSwarm(
 			"conv-coord-ap-ratio", "AutoPause Ratio & Tamper", "Trip on MaxIssueRatio and PauseOnTamperedRationale",
 			func(r *InitSwarmRequest) {
 				r.AutoDispatch = boolPtr(true)
@@ -456,7 +456,7 @@ func TestSpecialistGuards_AutoPausePolicy(t *testing.T) {
 	})
 
 	t.Run("ClaimNextReadyAndMarkWaitTriggerAutoPause", func(t *testing.T) {
-		f1 := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+		f1 := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor()).initSwarm(
 			"conv-coord-ap-cnr", "AutoPause ClaimNextReady", "Trip AutoPausePolicy in ClaimNextReady",
 			func(r *InitSwarmRequest) {
 				r.AutoDispatch = boolPtr(true)
@@ -479,7 +479,7 @@ func TestSpecialistGuards_AutoPausePolicy(t *testing.T) {
 		wantTrue(t, f1.state().Paused, "expected ClaimNextReady to trip Paused=true")
 		wantEq(t, f1.state().Tasks["t_ready"].Status, TaskStatusUnclaimed, "t_ready must stay unclaimed after ClaimNextReady auto-pause")
 
-		f2 := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+		f2 := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor()).initSwarm(
 			"conv-coord-ap-wait", "AutoPause MarkWait", "Trip AutoPausePolicy in MarkWait",
 			func(r *InitSwarmRequest) {
 				r.AutoDispatch = boolPtr(true)
@@ -511,7 +511,7 @@ func TestSpecialistGuards_AutoPausePolicy(t *testing.T) {
 	})
 
 	t.Run("ConcurrentAutoDispatchRaceSafety", func(t *testing.T) {
-		f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+		f := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor()).initSwarm(
 			"conv-coord-ap-race", "AutoPause Race", "Concurrent autoDispatch safety",
 			func(r *InitSwarmRequest) {
 				r.AutoDispatch = boolPtr(true)
@@ -707,7 +707,7 @@ func TestSpecialistGuards_RecommendAtTaskCreationAndSmallSwarmCap(t *testing.T) 
 	wantEq(t, witness.Excluded["zero-token-gate-witness"], "", "auto-allowed single-digest zero-token-gate-witness must not be excluded")
 	wantEq(t, witness.SuggestedID, "zero-token-gate-witness", "expected zero-token-gate-witness recommendation when singleDigest + GateWitnessAllowed")
 
-	f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+	f := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor()).initSwarm(
 		"conv-coord-sg-rec", "Task Creation Guard", "Verify explicit RequiredAgent is never mutated at task creation",
 	)
 	rec := f.task("t-explicit", "Verify command with pinned worker", func(r *CreateTaskRequest) {

@@ -11,7 +11,7 @@ import (
 
 func TestCoWWire_ExplicitWorkspaceAndAcceptanceLanding(t *testing.T) {
 	repoDir, _ := initSwarmCoWTestRepo(t)
-	h := newFastHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newFastHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	t.Cleanup(func() { _ = h.mgr.CloseCoW(context.Background()) })
 
 	repoURI := (&url.URL{Scheme: "file", Path: repoDir}).String()
@@ -87,7 +87,7 @@ func TestCoWWire_ExplicitWorkspaceAndAcceptanceLanding(t *testing.T) {
 func TestCoWWire_LocalCoWAutoEnvTriggerAndZeroRegressionDefault(t *testing.T) {
 	t.Run("default_off_zero_regression", func(t *testing.T) {
 		repoDir, _ := initSwarmCoWTestRepo(t)
-		h := newFastHarness(t, withStoppedWatchdog(), withStoppedWaker())
+		h := newFastHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 		t.Cleanup(func() { _ = h.mgr.CloseCoW(context.Background()) })
 
 		repoURI := (&url.URL{Scheme: "file", Path: repoDir}).String()
@@ -109,7 +109,7 @@ func TestCoWWire_LocalCoWAutoEnvTriggerAndZeroRegressionDefault(t *testing.T) {
 	t.Run("auto_same_pkg_upgrades_disjoint_stays_inherit", func(t *testing.T) {
 		t.Setenv(envLocalCoW, "auto")
 		repoDir, _ := initSwarmCoWTestRepo(t)
-		h := newFastHarness(t, withStoppedWatchdog(), withStoppedWaker())
+		h := newFastHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 		t.Cleanup(func() { _ = h.mgr.CloseCoW(context.Background()) })
 
 		repoURI := (&url.URL{Scheme: "file", Path: repoDir}).String()
@@ -138,7 +138,7 @@ func TestCoWWire_LocalCoWAutoEnvTriggerAndZeroRegressionDefault(t *testing.T) {
 
 func TestCoWWire_PathIndexBypassAndAutoSettleLanding(t *testing.T) {
 	repoDir, _ := initSwarmCoWTestRepo(t)
-	h := newFastHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newFastHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	t.Cleanup(func() { _ = h.mgr.CloseCoW(context.Background()) })
 
 	repoURI := (&url.URL{Scheme: "file", Path: repoDir}).String()

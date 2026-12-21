@@ -54,7 +54,7 @@ func TestWTUVerifierRotation_PoolAndReviewRecovery(t *testing.T) {
 	t.Setenv(EnvGuidedReview, "")
 
 	t.Run("task_review_lineage_claim_and_rotation", func(t *testing.T) {
-		h := newFastHarness(t, withStoppedWatchdog())
+		h := newFastHarness(t, withStoppedPromptSupervisor())
 		s0 := h.initSwarm("conv-wtu-rot-root", "WTU Rotation Root", "Rotate WTU verifiers after 4 reviews", func(r *InitSwarmRequest) {
 			r.AutoSettle = true
 			r.AutoDispatch = boolPtr(false)
@@ -180,7 +180,7 @@ func TestWTUVerifierRotation_PoolAndReviewRecovery(t *testing.T) {
 
 	t.Run("review_recovery_marks_wtu_rotation_at_4", func(t *testing.T) {
 		enableClaimJournal(t, StoreBackendSQLite)
-		h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+		h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 		f := h.initSwarm("conv-wtu-rec", "WTU Review Recovery", "Verify review recovery uses WTU threshold", func(r *InitSwarmRequest) {
 			r.AutoDispatch = boolPtr(false)
 		})
@@ -227,7 +227,7 @@ func TestWTUVerifierRotation_PoolAndReviewRecovery(t *testing.T) {
 		release()
 		noErr(t, err, "commit signed review before restart")
 
-		f = f.bind(h.reopen(withStoppedWatchdog(), withStoppedWaker()))
+		f = f.bind(h.reopen(withStoppedPromptSupervisor(), withStoppedWaker()))
 		snap := f.state()
 		recMem := snap.Members[wit.Name]
 		wantEq(t, recMem.ReviewsCompleted, 4, "recovered WTU reviews")
@@ -240,7 +240,7 @@ func TestBuildPreInvocationDeltaWithWorkspace_CoordinatorContextAdvisory(t *test
 	t0 := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 
 	t.Run("tiers_cooldown_reset_and_role_isolation", func(t *testing.T) {
-		h := newFastHarness(t, withStoppedWatchdog(), withStoppedWaker(), withClock(t0))
+		h := newFastHarness(t, withStoppedPromptSupervisor(), withStoppedWaker(), withClock(t0))
 		h.mgr.usageTracker.nowFn = h.now
 		coordConv := "conv-adv-coord"
 		f := h.initSwarm(coordConv, "Advisory Swarm", "Test coordinator context advisory", func(r *InitSwarmRequest) {
@@ -318,7 +318,7 @@ func TestBuildPreInvocationDeltaWithWorkspace_CoordinatorContextAdvisory(t *test
 	})
 
 	t.Run("env_disable_and_custom_threshold", func(t *testing.T) {
-		h := newFastHarness(t, withStoppedWatchdog(), withStoppedWaker(), withClock(t0))
+		h := newFastHarness(t, withStoppedPromptSupervisor(), withStoppedWaker(), withClock(t0))
 		h.mgr.usageTracker.nowFn = h.now
 		coordConv := "conv-adv-env"
 		_ = h.initSwarm(coordConv, "Env Swarm", "Test env disable and override", func(r *InitSwarmRequest) {
@@ -337,7 +337,7 @@ func TestBuildPreInvocationDeltaWithWorkspace_CoordinatorContextAdvisory(t *test
 	})
 
 	t.Run("non_blocking_async_usage_refresh_when_stale", func(t *testing.T) {
-		h := newFastHarness(t, withStoppedWatchdog(), withStoppedWaker(), withClock(t0))
+		h := newFastHarness(t, withStoppedPromptSupervisor(), withStoppedWaker(), withClock(t0))
 		h.mgr.usageTracker.nowFn = h.now
 		h.ls.rpcDelay = 120 * time.Millisecond
 		coordConv := "conv-adv-async"

@@ -31,6 +31,7 @@ type savedReview struct {
 	Commit      lifecycle.ReviewCommit
 	Receipt     lifecycle.ReviewReceipt
 	Record      ReviewRecord
+	SlotState   *ReviewSlotTaskState `json:"slot_state,omitempty"`
 	V3Blocking  bool
 	ProjectedAt time.Time
 }
@@ -261,6 +262,11 @@ func (m *Manager) recoverReviewLocked(ls *liveSwarm, stores *statebackend.NexumS
 			return ls.retainReviewLocked(op, token, err)
 		}
 		task = result.Task
+		if op.saved.SlotState != nil {
+			if nextTask, sErr := ls.aggregate.SetTaskReviewSlotState(task.Name, op.saved.SlotState, op.saved.SlotState.SubjectDigest, op.saved.SlotState.SettlementDigest); sErr == nil {
+				task = nextTask
+			}
+		}
 		member := ls.aggregate.Member(cp.Member.Name)
 		member, err = ls.aggregate.RecordReviewActivity(lifecycle.ObserveEnrollment(member), task.Name, lifecycle.VersionOf(task), verifierRotationThresholdForMember(member), maxTime(member.LastActiveAt, op.saved.ProjectedAt))
 		if err != nil {

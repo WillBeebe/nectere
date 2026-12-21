@@ -8,8 +8,10 @@ import (
 	"slices"
 	"time"
 
+	evnectere "github.com/WillBeebe/eventum/adapter/nectere"
 	"github.com/WillBeebe/nectere/internal/swarm/commitment"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/internal/swarm/model"
 	"github.com/WillBeebe/nectere/internal/swarm/state"
 	statebackend "github.com/WillBeebe/nectere/internal/swarm/state/backend"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -28,8 +30,10 @@ type settlementCheckpoint struct {
 	ReclaimWitnesses []string
 }
 type savedSettlement struct {
-	Receipt     lifecycle.ResolveReceipt
-	ProjectedAt time.Time
+	Receipt               lifecycle.ResolveReceipt
+	SettlementDigest      string `json:"settlement_digest,omitempty"`
+	SettlementArtifactDig string `json:"settlement_artifact_digest,omitempty"`
+	ProjectedAt           time.Time
 }
 
 type durableSettlementArtifacts struct{ store *ArtifactStore }
@@ -138,16 +142,35 @@ func (m *Manager) recoverSettlementLocked(ls *liveSwarm, stores *statebackend.Ne
 	}
 	ls.recordGuideOutcome(guideObservation(task, cp.Commit.Outcome), receipt.FinalHead)
 	var saved savedSettlement
+	receiptChanged := false
 	if len(op.record.LastVerifiedReceipt) == 0 {
 		saved = savedSettlement{Receipt: receipt, ProjectedAt: op.record.CreatedAt}
-		if err = op.receipt(saved); err != nil {
-			return retain(err)
-		}
+		receiptChanged = true
 	} else if err = json.Unmarshal(op.record.LastVerifiedReceipt, &saved); err != nil {
 		return err
 	}
 	if saved.ProjectedAt.IsZero() || !reflect.DeepEqual(saved.Receipt, receipt) {
 		return retain(errors.New("settlement recovery receipt mismatch"))
+	}
+	if task.ReviewSlotState != nil && cp.Commit.Outcome != "incomplete" && !cp.Commit.CloseIncomplete &&
+		saved.SettlementDigest == "" && task.ReviewSlotState.SettlementDigest == "" {
+		settDig, settArtDig, settErr := buildAndPersistReviewSlotSettlement(
+			ls, stores, durableSettlementArtifacts{ls.artifacts}, task,
+			receipt.Result.Outcome, receipt.FinalizeHeight, cp.Commit.Outcome, cp.Commit.Disposition, cp.Commit.Reason,
+		)
+		if settErr != nil && cp.Commit.Outcome == "accept" {
+			return retain(settErr)
+		}
+		if settDig != "" {
+			saved.SettlementDigest = settDig
+			saved.SettlementArtifactDig = settArtDig
+			receiptChanged = true
+		}
+	}
+	if receiptChanged {
+		if err = op.receipt(saved); err != nil {
+			return retain(err)
+		}
 	}
 	if task.ResultHash != "" {
 		if task.ResultHash != nex.Hash(receipt.Result) {
@@ -170,6 +193,17 @@ func (m *Manager) recoverSettlementLocked(ls *liveSwarm, stores *statebackend.Ne
 				}
 			}
 		}
+	}
+	if saved.SettlementDigest != "" && task.ReviewSlotState != nil && task.ReviewSlotState.SettlementDigest == "" {
+		nextSlotState := model.CloneReviewSlotTaskState(task.ReviewSlotState)
+		nextSlotState.SettlementDigest = saved.SettlementDigest
+		nextSlotState.SettlementArtifactDig = saved.SettlementArtifactDig
+		if nextTask, sErr := ls.aggregate.SetTaskReviewSlotState(task.Name, nextSlotState, nextSlotState.SubjectDigest, saved.SettlementDigest); sErr == nil {
+			task = nextTask
+		}
+	}
+	if task.ReviewSlotState != nil && (m.reviewPort == nil || !m.reviewPort.hasEvent(ls.swarmID, task.Name, task.ReviewSlotState.SubjectDigest, evnectere.EventStageSettled)) {
+		m.recordReviewPortSettledLocked(ls, task, cp.Commit.Outcome, saved.ProjectedAt)
 	}
 	if cp.Commit.Outcome != "incomplete" && receipt.FinalizeHeight >= ls.aggregate.Height() {
 		ls.aggregate.AdvanceCommitmentHeight(receipt.FinalizeHeight + 1)

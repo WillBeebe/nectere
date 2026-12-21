@@ -103,7 +103,7 @@ func assertDryRunUnchanged(t *testing.T, label string, h *testHarness, swarmID s
 }
 
 func TestDagSurgery_DryRun_ZeroMutationsAcrossAllOperations(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	var scheduledWakes atomic.Int64
 	h.mgr.waker.SetExternalWakeCallback(func(wakeRequest) bool {
 		scheduledWakes.Add(1)

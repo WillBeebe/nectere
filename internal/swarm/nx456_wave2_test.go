@@ -1473,7 +1473,7 @@ func TestPrefixSteal_AllowPrefixStealAfterSec(t *testing.T) {
 	defer mgr.Close()
 	// Stop background watchdog before overriding the lineage clock so watchdog.tick()
 	// cannot race with SetLineageClockForTests or auto-dispatch behind our deterministic clock.
-	mgr.watchdog.Stop()
+	mgr.promptSupervisor.Stop()
 
 	baseTime := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	var clockNano atomic.Int64

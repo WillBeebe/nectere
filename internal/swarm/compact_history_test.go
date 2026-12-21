@@ -94,7 +94,7 @@ func TestCompactHistoryBypassesOnlyUnprofitableTreatment(t *testing.T) {
 		return makeStartRouterResp("reasoning_high", .9, 2, 2)
 	}}
 	h, tls, runner := newTaperTestHarness(t, tr)
-	h.mgr.watchdog.Stop()
+	h.mgr.promptSupervisor.Stop()
 	p := DefaultContextCompactPolicy()
 	p.Mode, p.TreatmentPct = TaperModeActive, 100
 	h.mgr.SetContextCompactPolicy(p)
@@ -117,7 +117,7 @@ func TestCompactHistoryBypassesOnlyUnprofitableTreatment(t *testing.T) {
 	}
 	c.mu.Unlock()
 	var eligible bool
-	for _, wm := range h.mgr.collectWatchedMembers() {
+	for _, wm := range h.mgr.collectSupervisedMembers() {
 		if wm.memberName == w.Name && wm.activeTaskName == "short" {
 			eligible = true
 		}
@@ -185,7 +185,7 @@ func TestCompactSwitchHonorsCooldownAndCap(t *testing.T) {
 
 func TestCompactHistoryTrainsAtSettlementUsingReportedUsage(t *testing.T) {
 	h, _, _ := newTaperTestHarness(t, &compactTestTransport{})
-	h.mgr.watchdog.Stop()
+	h.mgr.promptSupervisor.Stop()
 	h.mgr.SetContextCompactPolicy(DefaultContextCompactPolicy())
 	f := h.initSwarm("coord-history", "Task lengths", "Measure a completed worker", func(r *InitSwarmRequest) {
 		r.AutoDispatch = boolPtr(false)
@@ -224,7 +224,7 @@ func TestCompactHistoryTrainsAtSettlementUsingReportedUsage(t *testing.T) {
 
 func TestCompactFailedSwitchRestartsWithoutCheckpoint(t *testing.T) {
 	h, tls, _ := newTaperTestHarness(t, &compactTestTransport{})
-	h.mgr.watchdog.Stop()
+	h.mgr.promptSupervisor.Stop()
 	h.mgr.SetContextCompactPolicy(DefaultContextCompactPolicy())
 	f := h.initSwarm("coord-compact-fallback", "Failed compact", "Verify switch retry", func(r *InitSwarmRequest) {
 		r.AutoDispatch = boolPtr(false)

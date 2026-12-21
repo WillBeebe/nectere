@@ -29,7 +29,7 @@ func enableClaimJournal(t *testing.T, backend string) {
 
 func newClaimJournalFixture(t *testing.T) *swarmFixture {
 	t.Helper()
-	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	f := h.initSwarm("claim-journal-coord", "claim journal", "durable claim recovery", func(r *InitSwarmRequest) {
 		r.AutoDispatch = boolPtr(false)
 	})

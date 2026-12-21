@@ -159,7 +159,7 @@ func TestDismissSwarmAttention_SecurityAndLifecycle(t *testing.T) {
 }
 
 func TestResolveTask_AutoClearsLegacyReworkExhausted(t *testing.T) {
-	f := newTestHarness(t, withStoppedWatchdog()).initSwarm("conv-coord-rw", "Rework auto-clear", "Auto-clear legacy rework_exhausted", func(r *InitSwarmRequest) {
+	f := newTestHarness(t, withStoppedPromptSupervisor()).initSwarm("conv-coord-rw", "Rework auto-clear", "Auto-clear legacy rework_exhausted", func(r *InitSwarmRequest) {
 		r.AutoSettle = false
 	})
 	w1 := f.spawn("w1", RoleWorker, "", func(r *SpawnMemberRequest) { r.StartParked = true })

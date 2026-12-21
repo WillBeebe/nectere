@@ -81,51 +81,64 @@ var (
 
 // ExecutionReceipt is the Ed25519-signed attestation of a brokered command run.
 type ExecutionReceipt struct {
-	Domain               string    `json:"domain"`
-	RunnerID             string    `json:"runner_id"`
-	WorkspaceKey         string    `json:"workspace_key"`
-	BaseCommitSHA        string    `json:"base_commit_sha"`
-	TreeSHA256           string    `json:"tree_sha256"`
-	PkgClosureHash       string    `json:"pkg_closure_hash,omitempty"`
-	CacheKey             string    `json:"cache_key,omitempty"`
-	InputBundleSHA256    string    `json:"input_bundle_sha256,omitempty"`
-	OutputArtifactSHA256 string    `json:"output_artifact_sha256,omitempty"`
-	CommandArgv          []string  `json:"command_argv"`
-	ExitCode             int       `json:"exit_code"`
-	StdoutSHA256         string    `json:"stdout_sha256"`
-	StdoutTail           string    `json:"stdout_tail"`
-	StdoutBytes          int64     `json:"stdout_bytes,omitempty"`
-	StdoutTruncated      bool      `json:"stdout_truncated,omitempty"`
-	DurationMs           int64     `json:"duration_ms"`
-	TimestampUTC         time.Time `json:"timestamp_utc"`
-	Signature            []byte    `json:"signature"`
+	Domain               string         `json:"domain"`
+	RunnerID             string         `json:"runner_id"`
+	WorkspaceKey         string         `json:"workspace_key"`
+	BaseCommitSHA        string         `json:"base_commit_sha"`
+	TreeSHA256           string         `json:"tree_sha256"`
+	PkgClosureHash       string         `json:"pkg_closure_hash,omitempty"`
+	CacheKey             string         `json:"cache_key,omitempty"`
+	RunClass             RunClass       `json:"run_class,omitempty"`
+	RepetitionID         string         `json:"repetition_id,omitempty"`
+	Scope                string         `json:"scope,omitempty"`
+	InputManifestSHA256  string         `json:"input_manifest_sha256,omitempty"`
+	InputManifest        *InputManifest `json:"input_manifest,omitempty"`
+	InputBundleSHA256    string         `json:"input_bundle_sha256,omitempty"`
+	OutputArtifactSHA256 string         `json:"output_artifact_sha256,omitempty"`
+	CommandArgv          []string       `json:"command_argv"`
+	ExitCode             int            `json:"exit_code"`
+	StdoutSHA256         string         `json:"stdout_sha256"`
+	StdoutTail           string         `json:"stdout_tail"`
+	StdoutBytes          int64          `json:"stdout_bytes,omitempty"`
+	StdoutTruncated      bool           `json:"stdout_truncated,omitempty"`
+	DurationMs           int64          `json:"duration_ms"`
+	TimestampUTC         time.Time      `json:"timestamp_utc"`
+	Signature            []byte         `json:"signature"`
 }
 
 type receiptSigningPayload struct {
-	Domain               string   `json:"domain"`
-	RunnerID             string   `json:"runner_id"`
-	WorkspaceKey         string   `json:"workspace_key"`
-	BaseCommitSHA        string   `json:"base_commit_sha"`
-	TreeSHA256           string   `json:"tree_sha256"`
-	PkgClosureHash       string   `json:"pkg_closure_hash,omitempty"`
-	CacheKey             string   `json:"cache_key,omitempty"`
-	InputBundleSHA256    string   `json:"input_bundle_sha256,omitempty"`
-	OutputArtifactSHA256 string   `json:"output_artifact_sha256,omitempty"`
-	CommandArgv          []string `json:"command_argv"`
-	ExitCode             int      `json:"exit_code"`
-	StdoutSHA256         string   `json:"stdout_sha256"`
-	StdoutTail           string   `json:"stdout_tail"`
-	StdoutBytes          int64    `json:"stdout_bytes,omitempty"`
-	StdoutTruncated      bool     `json:"stdout_truncated,omitempty"`
-	DurationMs           int64    `json:"duration_ms"`
-	TimestampUTC         string   `json:"timestamp_utc"`
+	Domain               string         `json:"domain"`
+	RunnerID             string         `json:"runner_id"`
+	WorkspaceKey         string         `json:"workspace_key"`
+	BaseCommitSHA        string         `json:"base_commit_sha"`
+	TreeSHA256           string         `json:"tree_sha256"`
+	PkgClosureHash       string         `json:"pkg_closure_hash,omitempty"`
+	CacheKey             string         `json:"cache_key,omitempty"`
+	RunClass             RunClass       `json:"run_class,omitempty"`
+	RepetitionID         string         `json:"repetition_id,omitempty"`
+	Scope                string         `json:"scope,omitempty"`
+	InputManifestSHA256  string         `json:"input_manifest_sha256,omitempty"`
+	InputManifest        *InputManifest `json:"input_manifest,omitempty"`
+	InputBundleSHA256    string         `json:"input_bundle_sha256,omitempty"`
+	OutputArtifactSHA256 string         `json:"output_artifact_sha256,omitempty"`
+	CommandArgv          []string       `json:"command_argv"`
+	ExitCode             int            `json:"exit_code"`
+	StdoutSHA256         string         `json:"stdout_sha256"`
+	StdoutTail           string         `json:"stdout_tail"`
+	StdoutBytes          int64          `json:"stdout_bytes,omitempty"`
+	StdoutTruncated      bool           `json:"stdout_truncated,omitempty"`
+	DurationMs           int64          `json:"duration_ms"`
+	TimestampUTC         string         `json:"timestamp_utc"`
 }
 
-// Clone returns a deep copy of r with isolated CommandArgv and Signature slices.
+// Clone returns a deep copy of r with isolated CommandArgv, InputManifest, and Signature slices.
 func (r ExecutionReceipt) Clone() ExecutionReceipt {
 	out := r
 	if r.CommandArgv != nil {
 		out.CommandArgv = append([]string(nil), r.CommandArgv...)
+	}
+	if r.InputManifest != nil {
+		out.InputManifest = r.InputManifest.Clone()
 	}
 	if r.Signature != nil {
 		out.Signature = append([]byte(nil), r.Signature...)
@@ -149,6 +162,19 @@ func (r ExecutionReceipt) ValidateFields() error {
 	}
 	if strings.TrimSpace(r.TreeSHA256) == "" {
 		return fmt.Errorf("%w: tree_sha256 is required", ErrInvalidReceipt)
+	}
+	if r.InputManifestSHA256 != "" {
+		if err := validateSHA256("input_manifest_sha256", r.InputManifestSHA256); err != nil {
+			return err
+		}
+	}
+	if r.InputManifest != nil {
+		if r.InputManifest.SchemaVersion != InputManifestSchemaVersion {
+			return fmt.Errorf("%w: unexpected input_manifest schema_version %q", ErrInvalidReceipt, r.InputManifest.SchemaVersion)
+		}
+		if r.InputManifestSHA256 != "" && r.InputManifest.Digest() != r.InputManifestSHA256 {
+			return fmt.Errorf("%w: input_manifest digest mismatch", ErrInvalidReceipt)
+		}
 	}
 	if r.InputBundleSHA256 != "" {
 		if err := validateSHA256("input_bundle_sha256", r.InputBundleSHA256); err != nil {
@@ -202,6 +228,11 @@ func (r ExecutionReceipt) CanonicalSigningBytes() ([]byte, error) {
 		TreeSHA256:           r.TreeSHA256,
 		PkgClosureHash:       r.PkgClosureHash,
 		CacheKey:             r.CacheKey,
+		RunClass:             r.RunClass,
+		RepetitionID:         r.RepetitionID,
+		Scope:                r.Scope,
+		InputManifestSHA256:  r.InputManifestSHA256,
+		InputManifest:        r.InputManifest,
 		InputBundleSHA256:    r.InputBundleSHA256,
 		OutputArtifactSHA256: r.OutputArtifactSHA256,
 		CommandArgv:          r.CommandArgv,
@@ -686,7 +717,9 @@ func (c *ReceiptCache) Put(ctx context.Context, cacheKey string, receipt Executi
 	now := c.nowUTC()
 	expiresAt := now.Add(c.ttl)
 	stored := receipt.Clone()
-	if stored.CacheKey != "" && stored.CacheKey != cacheKey {
+	keyMatchesLegacy := stored.CacheKey == "" || stored.CacheKey == cacheKey
+	keyMatchesManifest := stored.InputManifest != nil && cacheKey == ComputeScopedManifestKey(stored.InputManifest)
+	if !keyMatchesLegacy && !keyMatchesManifest {
 		return fmt.Errorf("%w: receipt cache_key %q does not match key %q", ErrInvalidReceipt, stored.CacheKey, cacheKey)
 	}
 

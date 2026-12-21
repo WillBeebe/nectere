@@ -1,10 +1,12 @@
 package swarm
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"testing"
 
+	evnectere "github.com/WillBeebe/eventum/adapter/nectere"
 	"github.com/WillBeebe/nectere/internal/swarm/commitment"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/internal/swarm/model"
@@ -82,6 +84,31 @@ func assertRecoveredSettlement(t *testing.T, f *swarmFixture, outcome string) {
 	if len(entries) != 1 || entries[0].Meta["operation_id"] != record.OperationID || held != 0 {
 		t.Fatalf("settlement board/fence: entries=%+v held=%d", entries, held)
 	}
+	if outcome == "accept" && task.ReviewSlotState != nil {
+		if task.ReviewSlotState.SettlementDigest == "" || task.ReviewSlotState.SettlementArtifactDig == "" {
+			t.Fatalf("recovered accepted P2A settlement missing SettlementDigest/SettlementArtifactDig: %+v", task.ReviewSlotState)
+		}
+		sett, _, err := f.mgr.ExportReviewSlotSettlement(f.id, "task")
+		noErr(t, err, "ExportReviewSlotSettlement after recovery")
+		if _, err := nex.VerifyReviewSlotSettlement(sett, nex.ReviewSlotSettlementPins{
+			ExpectedAuthority:      task.ReviewSlotState.AuthorityPub.ID(),
+			ExpectedTaskID:         task.TaskID,
+			ExpectedWorkGeneration: task.Generation,
+		}); err != nil {
+			t.Fatalf("VerifyReviewSlotSettlement after recovery: %v", err)
+		}
+		obs, err := f.mgr.ReviewPort().ObserveReviews(context.Background(), evnectere.ReviewScope{SwarmID: f.id, TaskName: "task"}, "")
+		noErr(t, err, "ObserveReviews after settlement recovery")
+		foundSettled := false
+		for _, ev := range obs.Events {
+			if ev.Kind == evnectere.EventStageSettled && ev.Subject.TaskName == "task" {
+				foundSettled = true
+			}
+		}
+		if !foundSettled {
+			t.Fatalf("expected EventStageSettled on ReviewPort after settlement recovery, got %+v", obs.Events)
+		}
+	}
 }
 func TestSettlementJournalDurableProjectionAndRestart(t *testing.T) {
 	for _, backend := range []string{StoreBackendLocal, StoreBackendSQLite} {
@@ -108,9 +135,9 @@ func TestSettlementJournalDurableProjectionAndRestart(t *testing.T) {
 							t.Fatalf("settlement receipt lost: %+v", record)
 						}
 					}
-					f = f.bind(f.h.reopen(withStoppedWatchdog(), withStoppedWaker()))
+					f = f.bind(f.h.reopen(withStoppedPromptSupervisor(), withStoppedWaker()))
 					assertRecoveredSettlement(t, f, outcome)
-					f = f.bind(f.h.reopen(withStoppedWatchdog(), withStoppedWaker()))
+					f = f.bind(f.h.reopen(withStoppedPromptSupervisor(), withStoppedWaker()))
 					assertRecoveredSettlement(t, f, outcome)
 				})
 			}
@@ -159,9 +186,9 @@ func TestSettlementJournalResumesOnlyMissingFinalization(t *testing.T) {
 	if record := onlyTaskJournalOperation(t, f, settlementOperationKind); len(record.LastVerifiedReceipt) != 0 {
 		t.Fatal("receipt checkpoint unexpectedly present")
 	}
-	f = f.bind(f.h.reopen(withStoppedWatchdog(), withStoppedWaker()))
+	f = f.bind(f.h.reopen(withStoppedPromptSupervisor(), withStoppedWaker()))
 	assertRecoveredSettlement(t, f, "accept")
-	f = f.bind(f.h.reopen(withStoppedWatchdog(), withStoppedWaker()))
+	f = f.bind(f.h.reopen(withStoppedPromptSupervisor(), withStoppedWaker()))
 	assertRecoveredSettlement(t, f, "accept")
 }
 
@@ -177,7 +204,7 @@ func TestSettlementJournalRequeuesRequestedReworkAfterCrash(t *testing.T) {
 	if !errors.Is(err, ErrSettlementOutcomeUnknown) {
 		t.Fatalf("expected failed settlement projection: %v", err)
 	}
-	f = f.bind(f.h.reopen(withStoppedWatchdog(), withStoppedWaker()))
+	f = f.bind(f.h.reopen(withStoppedPromptSupervisor(), withStoppedWaker()))
 	task := f.state().Tasks["task"]
 	if task.Generation != 1 || task.Status != TaskStatusWaitingPaths || task.PendingReclaim == nil {
 		t.Fatalf("rework intent lost: %+v", task)
@@ -194,7 +221,7 @@ func TestSettlementJournalRequeuesRequestedReworkAfterCrash(t *testing.T) {
 	if task.Generation != 2 || task.Status != TaskStatusActive || task.PendingReclaim != nil {
 		t.Fatalf("queued successor did not claim: %+v", task)
 	}
-	f = f.bind(f.h.reopen(withStoppedWatchdog(), withStoppedWaker()))
+	f = f.bind(f.h.reopen(withStoppedPromptSupervisor(), withStoppedWaker()))
 	if task = f.state().Tasks["task"]; task.Generation != 2 {
 		t.Fatalf("successor repeated on restart: %+v", task)
 	}
@@ -211,7 +238,7 @@ func TestSettlementJournalRejectsDifferentSignedIntent(t *testing.T) {
 	_, err = (commitment.ResolveAdapter{Protocols: stores.Protocols, Coordination: stores.Coordination, Artifacts: ls.artifacts, Claims: ls.vault, Coordinator: memberSigner{ls.vault, RoleCoordinator}, Worker: memberSigner{ls.vault, "worker"}, Resolver: memberSigner{ls.vault, RoleCoordinator}}).CommitResolve(cp.Commit)
 	release()
 	noErr(t, err, "commit different signed intent")
-	f = f.bind(f.h.reopen(withStoppedWatchdog(), withStoppedWaker()))
+	f = f.bind(f.h.reopen(withStoppedPromptSupervisor(), withStoppedWaker()))
 	record := onlyTaskJournalOperation(t, f, settlementOperationKind)
 	ls = f.live()
 	ls.mu.RLock()
@@ -234,6 +261,35 @@ func TestReviewJournalPropagatesUnknownAutomaticSettlement(t *testing.T) {
 	if !errors.Is(err, ErrSettlementOutcomeUnknown) {
 		t.Fatalf("automatic settlement uncertainty suppressed: %v", err)
 	}
-	f = f.bind(f.h.reopen(withStoppedWatchdog(), withStoppedWaker()))
+	f = f.bind(f.h.reopen(withStoppedPromptSupervisor(), withStoppedWaker()))
+	assertRecoveredSettlement(t, f, "accept")
+}
+
+func TestSettlementJournalRecoveryRebuildsReviewSlotSettlementAndEmitsPortEvent(t *testing.T) {
+	enableClaimJournal(t, StoreBackendSQLite)
+	f := newSettlementJournalFixture(t)
+	cp := settlementCheckpointForTest(t, f, "accept", false)
+	ls := f.live()
+	stores, _, release, err := ls.residency.Acquire()
+	noErr(t, err, "settlement stores")
+	// CommitResolve directly without building ReviewSlotSettlement or writing op.receipt
+	// or emitting EventStageSettled (simulating crash recovery of a committed Nexum receipt).
+	_, err = (commitment.ResolveAdapter{
+		Protocols:    stores.Protocols,
+		Coordination: stores.Coordination,
+		Artifacts:    ls.artifacts,
+		Claims:       ls.vault,
+		Coordinator:  memberSigner{ls.vault, RoleCoordinator},
+		Worker:       memberSigner{ls.vault, "worker"},
+		Resolver:     memberSigner{ls.vault, RoleCoordinator},
+	}).CommitResolve(cp.Commit)
+	release()
+	noErr(t, err, "CommitResolve before crash")
+
+	if f.state().Tasks["task"].ReviewSlotState == nil || f.state().Tasks["task"].ReviewSlotState.SettlementDigest != "" {
+		t.Fatalf("expected un-settled ReviewSlotState before recovery, got %+v", f.state().Tasks["task"].ReviewSlotState)
+	}
+
+	f = f.bind(f.h.reopen(withStoppedPromptSupervisor(), withStoppedWaker()))
 	assertRecoveredSettlement(t, f, "accept")
 }

@@ -176,7 +176,7 @@ func TestDecisionsIsolation_ReplayAndStressNeverConsumeLiveQueueQuotaOrBreaker(t
 		cfg.CircuitBreakerFailures = 1
 	})
 
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	defer h.mgr.Close()
 
 	h.mgr.SetJevRunner(liveRunner)
@@ -311,7 +311,7 @@ func TestDecisionsIsolation_DedicatedIsolatedRunnerAndOutcomeTrackingBySource(t 
 	})
 	defer func() { _ = isoRunner.Close() }()
 
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	defer h.mgr.Close()
 
 	h.mgr.SetJevRunner(liveRunner)
@@ -408,7 +408,7 @@ func TestDecisionsDissent_ConsistentRoutineReworkSuppressionAcrossBothPaths(t *t
 			nextAction := "rework"
 			nextConf := 0.94
 
-			h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+			h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 			defer h.mgr.Close()
 
 			if mode == "jev_hooks_local" {
@@ -514,7 +514,7 @@ func TestDecisionsDissent_DefaultShadowTrialAndOverridesAcrossLocalRemoteDisable
 			},
 		}, nil)
 
-		h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+		h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 		defer h.mgr.Close()
 		h.mgr.SetJevRunner(r)
 		h.mgr.SetDecisionsRunner(r)
@@ -559,7 +559,7 @@ func TestDecisionsDissent_DefaultShadowTrialAndOverridesAcrossLocalRemoteDisable
 			},
 		}, enableDissentForTrial)
 
-		h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+		h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 		defer h.mgr.Close()
 		h.mgr.SetJevRunner(r)
 		h.mgr.SetDecisionsRunner(r)
@@ -607,7 +607,7 @@ func TestDecisionsDissent_DefaultShadowTrialAndOverridesAcrossLocalRemoteDisable
 			},
 		}, enableDissentForTrial)
 
-		h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+		h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 		defer h.mgr.Close()
 		h.mgr.SetJevRunner(r)
 		h.mgr.SetDecisionsRunner(r)
@@ -646,7 +646,7 @@ func TestDecisionsDissent_DefaultShadowTrialAndOverridesAcrossLocalRemoteDisable
 			cfg.ActiveHooks = []string{decisions.HookCostRouter, decisions.HookDAGReflex}
 		})
 
-		h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+		h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 		defer h.mgr.Close()
 		h.mgr.SetJevRunner(r)
 		h.mgr.SetDecisionsRunner(r)
@@ -679,7 +679,7 @@ func TestDecisionsDissent_DefaultShadowTrialAndOverridesAcrossLocalRemoteDisable
 		nextAction := "reject_or_abort"
 		nextConf := 0.85
 
-		h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+		h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 		defer h.mgr.Close()
 		h.mgr.SetRemoteDecisionEvaluator(&mockRemoteDecisionEval{
 			fn: func(_ context.Context, _ string, spec decisions.PromptSpec, _ decisions.ShadowMeta) (decisions.SyncDecisionResult, string, error) {
@@ -751,7 +751,7 @@ func TestDecisionsDissent_DefaultShadowTrialAndOverridesAcrossLocalRemoteDisable
 	t.Run("DisabledMode_TracksEligibleWithZeroCallsAndZeroNotices", func(t *testing.T) {
 		clearDecisionsPolicyEnv(t)
 
-		h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+		h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 		defer h.mgr.Close()
 
 		f := h.initSwarm("conv-coord-trial-disabled", "Disabled Decisions", "Verify disabled mode metrics")
@@ -785,7 +785,7 @@ func TestDecisionsDissent_ShadowSubmissionsCanExpireWithoutEvaluation(t *testing
 		c.MaxQPS = 0.01
 		c.CallTimeout = 50 * time.Millisecond
 	})
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	defer h.mgr.Close()
 	h.mgr.SetDecisionsRunner(r)
 	for _, name := range []string{"first", "rate-limited"} {

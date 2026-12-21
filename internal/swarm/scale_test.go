@@ -270,7 +270,7 @@ func TestScale50Members100Tasks(t *testing.T) {
 	wantEq(t, uint64(len(stitched)), headSeq, "stitched count")
 
 	// WakeRouter @all broadcast cache + semaphore check.
-	mgr2.watchdog.Stop()
+	mgr2.promptSupervisor.Stop()
 	beforeTraj, beforeSend := h.ls.trajCalls.Load(), h.ls.sendCalls.Load()
 	f2.post(RoleCoordinator, "@all Scale checkpoint complete.")
 	waitFor(t, 5*time.Second, "all member wake sends", func() bool { return h.ls.sendCalls.Load()-beforeSend >= int64(totalMembers) })

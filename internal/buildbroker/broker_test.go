@@ -55,7 +55,7 @@ func makeTempGoModule(t *testing.T, testBody string) string {
 
 func TestZeroInternalDeps(t *testing.T) {
 	fset := token.NewFileSet()
-	for _, fname := range []string{"broker.go", "validation.go", "fingerprint.go", "receipt.go"} {
+	for _, fname := range []string{"broker.go", "validation.go", "fingerprint.go", "receipt.go", "manifest.go", "inputs.go"} {
 		f, err := parser.ParseFile(fset, fname, nil, parser.ImportsOnly)
 		if err != nil {
 			t.Fatalf("parse %s: %v", fname, err)
@@ -355,6 +355,7 @@ func TestSingleFlightCoalescing(t *testing.T) {
 			WorkspaceDir: wsDir,
 			TreeSHA256:   strings.Repeat("b", 64),
 			Argv:         []string{"go", "test", "./..."},
+			RunClass:     RunClassPurePinned,
 		})
 	}()
 	<-started
@@ -372,6 +373,7 @@ func TestSingleFlightCoalescing(t *testing.T) {
 				WorkspaceDir: wsDir,
 				TreeSHA256:   strings.Repeat("b", 64),
 				Argv:         argv,
+				RunClass:     RunClassPurePinned,
 			})
 		}(i)
 	}
@@ -445,6 +447,7 @@ func TestSingleFlightCoalescing(t *testing.T) {
 			WorkspaceDir: wsDir,
 			TreeSHA256:   strings.Repeat("d", 64),
 			Argv:         []string{"go", "build", "./..."},
+			RunClass:     RunClassPurePinned,
 		})
 		leaderDone <- rErr
 	}()
@@ -457,6 +460,7 @@ func TestSingleFlightCoalescing(t *testing.T) {
 			WorkspaceDir: wsDir,
 			TreeSHA256:   strings.Repeat("d", 64),
 			Argv:         []string{"go", "build", "./..."},
+			RunClass:     RunClassPurePinned,
 		})
 		followerDone <- r
 		followerErr <- rErr
@@ -668,6 +672,7 @@ func TestCacheHitAndMissOnTreeSHAChange(t *testing.T) {
 	res1, err := b.Run(context.Background(), RunRequest{
 		WorkspaceDir: wsDir,
 		Argv:         []string{"go", "test", "./..."},
+		RunClass:     RunClassPurePinned,
 	})
 	if err != nil {
 		t.Fatalf("run 1: %v", err)
@@ -683,6 +688,7 @@ func TestCacheHitAndMissOnTreeSHAChange(t *testing.T) {
 	res2, err := b.Run(context.Background(), RunRequest{
 		WorkspaceDir: wsDir,
 		Argv:         []string{"go", "test", "./..."},
+		RunClass:     RunClassPurePinned,
 	})
 	if err != nil {
 		t.Fatalf("run 2: %v", err)
@@ -701,6 +707,7 @@ func TestCacheHitAndMissOnTreeSHAChange(t *testing.T) {
 	res3, err := b.Run(context.Background(), RunRequest{
 		WorkspaceDir: wsDir,
 		Argv:         []string{"go", "test", "./..."},
+		RunClass:     RunClassPurePinned,
 	})
 	if err != nil {
 		t.Fatalf("run 3: %v", err)
@@ -716,6 +723,7 @@ func TestCacheHitAndMissOnTreeSHAChange(t *testing.T) {
 	res4, err := b.Run(context.Background(), RunRequest{
 		WorkspaceDir: wsDir,
 		Argv:         []string{"go", "test", "./..."},
+		RunClass:     RunClassPurePinned,
 		BypassCache:  true,
 	})
 	if err != nil {
@@ -824,6 +832,55 @@ func TestEd25519ReceiptSignVerifyAndTamperRejection(t *testing.T) {
 			tc.edit(&tampered)
 			if err := VerifyExecutionReceipt(tampered, pub); err == nil {
 				t.Fatalf("tampered receipt (%s) unexpectedly passed verification", tc.name)
+			}
+		})
+	}
+
+	// Signed InputManifest fields must also verify round-trip and reject tampering.
+	manifest := &InputManifest{
+		SchemaVersion:       InputManifestSchemaVersion,
+		Scope:               "scope-signed",
+		ScopeKey:            "explicit:scope-signed",
+		RunClass:            RunClassPurePinned,
+		WorkspaceTreeSHA256: strings.Repeat("a", 64),
+		GoToolchainVersion:  "go1.26.0 linux/amd64",
+		CommandArgv:         []string{"go", "test", "-p", "2", "./..."},
+		EnvSubset:           map[string]string{"GOOS": "linux"},
+		ModeFlags:           ExecutionModeFlags{Race: true},
+		SiblingModuleRoots:  []InputRootDigest{{Kind: "sibling_module", Path: "../sib", SHA256: strings.Repeat("c", 64), Present: true, Readable: true}},
+		Complete:            true,
+	}
+	p2cBase := base.Clone()
+	p2cBase.RunClass = RunClassPurePinned
+	p2cBase.Scope = "scope-signed"
+	p2cBase.RepetitionID = "rep-0"
+	p2cBase.InputManifest = manifest
+	p2cBase.InputManifestSHA256 = manifest.Digest()
+	p2cSigned, err := SignExecutionReceipt(priv, p2cBase)
+	if err != nil {
+		t.Fatalf("SignExecutionReceipt(p2c): %v", err)
+	}
+	if err := VerifyExecutionReceipt(p2cSigned, pub); err != nil {
+		t.Fatalf("VerifyExecutionReceipt(p2c): %v", err)
+	}
+	p2cMutations := []struct {
+		name string
+		edit func(*ExecutionReceipt)
+	}{
+		{"run_class", func(r *ExecutionReceipt) { r.RunClass = RunClassFreshIndependent }},
+		{"scope", func(r *ExecutionReceipt) { r.Scope = "other-scope" }},
+		{"repetition_id", func(r *ExecutionReceipt) { r.RepetitionID = "rep-1" }},
+		{"manifest_sha256", func(r *ExecutionReceipt) { r.InputManifestSHA256 = strings.Repeat("e", 64) }},
+		{"manifest_toolchain", func(r *ExecutionReceipt) { r.InputManifest.GoToolchainVersion = "go1.27.0 linux/amd64" }},
+		{"manifest_sibling", func(r *ExecutionReceipt) { r.InputManifest.SiblingModuleRoots[0].SHA256 = strings.Repeat("d", 64) }},
+		{"manifest_mode_race", func(r *ExecutionReceipt) { r.InputManifest.ModeFlags.Race = false }},
+	}
+	for _, tc := range p2cMutations {
+		t.Run("tamper_p2c_"+tc.name, func(t *testing.T) {
+			tampered := p2cSigned.Clone()
+			tc.edit(&tampered)
+			if err := VerifyExecutionReceipt(tampered, pub); err == nil {
+				t.Fatalf("tampered p2c receipt (%s) unexpectedly passed verification", tc.name)
 			}
 		})
 	}
@@ -1143,6 +1200,7 @@ func TestSQLiteWALCacheReloadTTLAndLRU(t *testing.T) {
 		WorkspaceDir: wsDir,
 		TreeSHA256:   treeA,
 		Argv:         []string{"go", "test", "./pkgA"},
+		RunClass:     RunClassPurePinned,
 	})
 	if err != nil {
 		t.Fatalf("b1 Run: %v", err)
@@ -1183,6 +1241,7 @@ func TestSQLiteWALCacheReloadTTLAndLRU(t *testing.T) {
 		WorkspaceDir: wsDir,
 		TreeSHA256:   treeA,
 		Argv:         []string{"go", "test", "./pkgA"},
+		RunClass:     RunClassPurePinned,
 	})
 	if err != nil {
 		t.Fatalf("b2 Run reload: %v", err)
@@ -1205,7 +1264,7 @@ func TestSQLiteWALCacheReloadTTLAndLRU(t *testing.T) {
 	tampered := r1.Receipt.Clone()
 	tampered.StdoutTail = "TAMPERED"
 	tamperedBytes, _ := json.Marshal(tampered)
-	if _, err := tamperDB.Exec(`UPDATE build_receipts SET receipt_json = ? WHERE cache_key = ?`, tamperedBytes, r1.CacheKey); err != nil {
+	if _, err := tamperDB.Exec(`UPDATE build_receipts SET receipt_json = ? WHERE cache_key = ?`, tamperedBytes, r1.ManifestCacheKey); err != nil {
 		_ = tamperDB.Close()
 		t.Fatal(err)
 	}
@@ -1222,7 +1281,7 @@ func TestSQLiteWALCacheReloadTTLAndLRU(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, hit, gErr := rcVerify.Get(context.Background(), r1.CacheKey); hit || !errors.Is(gErr, ErrInvalidSignature) {
+	if _, hit, gErr := rcVerify.Get(context.Background(), r1.ManifestCacheKey); hit || !errors.Is(gErr, ErrInvalidSignature) {
 		_ = rcVerify.Close()
 		t.Fatalf("tampered SQLite row expected hit=false ErrInvalidSignature, got hit=%v err=%v", hit, gErr)
 	}
@@ -1408,14 +1467,14 @@ func TestNonZeroExitCoalescingAndNonGitTreeHash(t *testing.T) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		results[0], errs[0] = b.Run(context.Background(), RunRequest{WorkspaceDir: wsDir, Argv: []string{"pytest", "-q"}})
+		results[0], errs[0] = b.Run(context.Background(), RunRequest{WorkspaceDir: wsDir, Argv: []string{"pytest", "-q"}, RunClass: RunClassPurePinned})
 	}()
 	<-started
 	for i := 1; i < nCallers; i++ {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			results[idx], errs[idx] = b.Run(context.Background(), RunRequest{WorkspaceDir: wsDir, Argv: []string{"pytest", "-q"}})
+			results[idx], errs[idx] = b.Run(context.Background(), RunRequest{WorkspaceDir: wsDir, Argv: []string{"pytest", "-q"}, RunClass: RunClassPurePinned})
 		}(i)
 	}
 	for b.Stats().CoalescedHits < nCallers-1 {

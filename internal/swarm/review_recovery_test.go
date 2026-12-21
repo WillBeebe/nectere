@@ -14,7 +14,7 @@ import (
 
 func newReviewJournalFixture(t *testing.T) *swarmFixture {
 	t.Helper()
-	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	f := h.initSwarm("review-journal-coord", "review journal", "recover signed reviews without repeating them", func(r *InitSwarmRequest) { r.AutoDispatch = boolPtr(false); r.AutoSettle = false })
 	f.spawn("worker", RoleWorker, "flash-lite", parked)
 	f.spawn("witness", RoleVerifier, "sonnet", parked)
@@ -138,9 +138,9 @@ func TestReviewJournalDurableProjectionAndRestart(t *testing.T) {
 					_, err := f.mgr.WitnessReview(WitnessReviewRequest{SwarmID: f.id, CallerConvID: f.conv("witness"), TaskName: "task", Assessment: "verified output"})
 					wantErr(t, err, "operation already in progress")
 				}
-				f = f.bind(f.h.reopen(withStoppedWatchdog(), withStoppedWaker()))
+				f = f.bind(f.h.reopen(withStoppedPromptSupervisor(), withStoppedWaker()))
 				assertRecoveredReview(t, f)
-				f = f.bind(f.h.reopen(withStoppedWatchdog(), withStoppedWaker()))
+				f = f.bind(f.h.reopen(withStoppedPromptSupervisor(), withStoppedWaker()))
 				assertRecoveredReview(t, f)
 			})
 		}
@@ -173,6 +173,6 @@ func TestReviewJournalRecoversCommittedEventWithoutReceiptCheckpoint(t *testing.
 	if record := onlyReviewOperation(t, f); record.Phase != state.OperationDispatching || len(record.LastVerifiedReceipt) != 0 {
 		t.Fatalf("crash boundary not exercised: %+v", record)
 	}
-	f = f.bind(f.h.reopen(withStoppedWatchdog(), withStoppedWaker()))
+	f = f.bind(f.h.reopen(withStoppedPromptSupervisor(), withStoppedWaker()))
 	assertRecoveredReview(t, f)
 }

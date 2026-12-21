@@ -1,14 +1,12 @@
 package runtime
 
 import (
-	"context"
 	"fmt"
 	"reflect"
 	"testing"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/lsclient"
-	"github.com/WillBeebe/nectere/internal/swarm/runtime/host"
 )
 
 func TestBug20_WakeStopClearsTrajCacheAndCapsReasons(t *testing.T) {
@@ -54,40 +52,7 @@ func TestBug20_WakeStopClearsTrajCacheAndCapsReasons(t *testing.T) {
 	}
 }
 
-type errObserverHost struct {
-	host.Supervision
-	err error
-}
-
-func (h errObserverHost) GetAllCascadeTrajectories(context.Context) (map[string]lsclient.TrajectorySummary, error) {
-	return nil, h.err
-}
-
-func TestBug14_WatchdogReconcilesPendingWakesOnTrajectoriesErrorAndClearOrShrinkMap(t *testing.T) {
-	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
-	pw := PendingWakeMember{SwarmID: "swm-b14", MemberName: "w-parked", ConvID: "conv-b14", PendingWakeSeq: 5, LastReadSeq: 1}
-	f := &watchFixture{snapshot: WatchSnapshot{Now: now, HasActive: true, PendingWakes: []PendingWakeMember{pw}}}
-	w := NewWatchdog(f, f, errObserverHost{err: context.DeadlineExceeded}, 200*time.Millisecond, nil, nil, 6)
-	defer w.Stop()
-
-	w.Tick()
-	got := f.ofKind(ReconcileWake)
-	if len(got) != 1 || got[0].PendingWake.MemberName != "w-parked" {
-		t.Fatalf("Bug #14 regression: expected degraded ReconcileWake on trajectories error, got %+v", got)
-	}
-	// Immediate second tick within 10s degraded cooldown must be suppressed.
-	f.snapshot.Now = now.Add(2 * time.Second)
-	w.Tick()
-	if len(f.ofKind(ReconcileWake)) != 1 {
-		t.Fatalf("expected degraded 10s cooldown to suppress duplicate wake at +2s, got %d", len(f.ofKind(ReconcileWake)))
-	}
-	// After 10s degraded cooldown, reconcile fires again.
-	f.snapshot.Now = now.Add(11 * time.Second)
-	w.Tick()
-	if len(f.ofKind(ReconcileWake)) != 2 {
-		t.Fatalf("expected degraded ReconcileWake after 10s cooldown, got %d", len(f.ofKind(ReconcileWake)))
-	}
-
+func TestClearOrShrinkMap(t *testing.T) {
 	// Verify clearOrShrinkMap preserves small maps and reallocates >256 maps.
 	small := make(map[string]int, 16)
 	for i := range 32 {

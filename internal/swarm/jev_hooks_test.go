@@ -104,7 +104,7 @@ func defaultJevAnswerTransport(mu *sync.Mutex, seenReqs *[]decisions.CreateDecis
 }
 
 func TestJev_SetJevRunnerLifecycleAndZeroAllocWhenNil(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	defer h.mgr.Close()
 
 	wantTrue(t, h.mgr.JevRunner() == nil, "expected JevRunner() nil by default")
@@ -139,7 +139,7 @@ func TestJev_SetJevRunnerLifecycleAndZeroAllocWhenNil(t *testing.T) {
 }
 
 func TestJev_AutoPausePolicyToolNameTypoFixed(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	defer h.mgr.Close()
 
 	f := h.initSwarm(
@@ -192,7 +192,7 @@ func TestJev_SwarmSurfacesAndCorrelation(t *testing.T) {
 	runner := newTestJevRunner(t, defaultJevAnswerTransport(&trMu, &seenReqs))
 	defer func() { _ = runner.Close() }()
 
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	defer h.mgr.Close()
 	h.mgr.SetJevRunner(runner)
 
@@ -405,10 +405,8 @@ func TestJev_SwarmSurfacesAndCorrelation(t *testing.T) {
 	_, err = h.mgr.PruneChildSwarmWithDisposition(ctx, fChildParent.coordConv, cLose.id, "superseded by winning branch", "prune_lost", false)
 	noErr(t, err, "PruneChildSwarmWithDisposition")
 
-	// 7. Watchdog ask_question & permission handling still work live while emitting zero pruned shadow hooks.
-	wd := newSwarmWatchdog(h.mgr, h.ls, 25*time.Millisecond)
-	wd.SetWitnessStallTimeout(10 * time.Second)
-	wd.SetActiveStallTimeout(10 * time.Second)
+	// 7. Prompt supervisor ask_question & permission handling still work live while emitting zero pruned shadow hooks.
+	wd := newSwarmPromptSupervisor(h.mgr, h.ls, h.mgr.executionHost(), 25*time.Millisecond)
 	defer wd.Stop()
 
 	// Seed wildcard supervisor reply for ask_question!
@@ -544,7 +542,7 @@ func TestJev_StrictShadowInvariantHangingAndFailingTransport(t *testing.T) {
 		runner := newTestJevRunner(t, hangTr)
 		defer func() { _ = runner.Close() }()
 
-		h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+		h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 		h.mgr.SetJevRunner(runner)
 
 		start := time.Now()
@@ -584,7 +582,7 @@ func TestJev_StrictShadowInvariantHangingAndFailingTransport(t *testing.T) {
 		runner := newTestJevRunner(t, errTr)
 		defer func() { _ = runner.Close() }()
 
-		h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+		h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 		defer h.mgr.Close()
 		h.mgr.SetJevRunner(runner)
 
@@ -656,7 +654,7 @@ func TestJevRouteCostTiers_ActiveFallbackSlowSkipAndTaperCoexistence(t *testing.
 	jevRunner := newTestJevRunner(t, defaultJevAnswerTransport(nil, nil))
 	defer func() { _ = jevRunner.Close() }()
 
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	defer h.mgr.Close()
 	h.mgr.SetDecisionsRunner(runner)
 	h.mgr.SetJevRunner(jevRunner)
@@ -835,7 +833,7 @@ func TestJevLiveAdvisories_DAGReflexAndDissentTriage(t *testing.T) {
 	noErr(t, err, "NewShadowRunner")
 	defer func() { _ = runner.Close() }()
 
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	defer h.mgr.Close()
 	h.mgr.SetJevRunner(runner)
 
@@ -910,7 +908,7 @@ func TestPlanLint_SkipsInitSwarmWhenNodeCountZero(t *testing.T) {
 	runner := newTestJevRunner(t, defaultJevAnswerTransport(&mu, &seenReqs))
 	defer func() { _ = runner.Close() }()
 
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	defer h.mgr.Close()
 	h.mgr.SetJevRunner(runner)
 
@@ -971,7 +969,7 @@ func TestPlanLint_BenignMidFlightAdditionNotConflatedWithFailure(t *testing.T) {
 	runner := newTestJevRunner(t, defaultJevAnswerTransport(&mu, &seenReqs))
 	defer func() { _ = runner.Close() }()
 
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	defer h.mgr.Close()
 	h.mgr.SetJevRunner(runner)
 
@@ -1031,7 +1029,7 @@ func TestPlanLint_UnsoundOnFailureRejectionReworkExhaustedAndCorrectiveSurgery(t
 	t.Run("TaskRejectionMarksUnsound", func(t *testing.T) {
 		runner := newTestJevRunner(t, defaultJevAnswerTransport(nil, nil))
 		defer func() { _ = runner.Close() }()
-		h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+		h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 		defer h.mgr.Close()
 		h.mgr.SetJevRunner(runner)
 
@@ -1056,7 +1054,7 @@ func TestPlanLint_UnsoundOnFailureRejectionReworkExhaustedAndCorrectiveSurgery(t
 	t.Run("ReworkExhaustedMarksUnsound", func(t *testing.T) {
 		runner := newTestJevRunner(t, defaultJevAnswerTransport(nil, nil))
 		defer func() { _ = runner.Close() }()
-		h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+		h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 		defer h.mgr.Close()
 		h.mgr.SetJevRunner(runner)
 
@@ -1088,7 +1086,7 @@ func TestPlanLint_UnsoundOnFailureRejectionReworkExhaustedAndCorrectiveSurgery(t
 	t.Run("CorrectiveSurgeryMarksUnsound", func(t *testing.T) {
 		runner := newTestJevRunner(t, defaultJevAnswerTransport(nil, nil))
 		defer func() { _ = runner.Close() }()
-		h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+		h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 		defer h.mgr.Close()
 		h.mgr.SetJevRunner(runner)
 
@@ -1139,7 +1137,7 @@ func TestPlanLint_StructuralHeuristicBaselineAndNoFalseAlarmWarnings(t *testing.
 	runner := newTestJevRunner(t, tr)
 	defer func() { _ = runner.Close() }()
 
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	defer h.mgr.Close()
 	h.mgr.SetJevRunner(runner)
 

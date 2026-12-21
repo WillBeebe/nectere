@@ -76,7 +76,7 @@ func initSwarmCoWTestRepo(t *testing.T) (repoDir, baseSHA string) {
 
 func TestCoW_ManagerProvisionAndTeardown(t *testing.T) {
 	repoDir, baseSHA := initSwarmCoWTestRepo(t)
-	h := newFastHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newFastHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	t.Cleanup(func() { _ = h.mgr.CloseCoW(context.Background()) })
 
 	repoURI := (&url.URL{Scheme: "file", Path: repoDir}).String()
@@ -97,7 +97,7 @@ func TestCoW_ManagerProvisionAndTeardown(t *testing.T) {
 
 func TestLanding_AcceptedTaskConcurrentSamePackageAndThreeWayMerge(t *testing.T) {
 	repoDir, baseSHA := initSwarmCoWTestRepo(t)
-	h := newFastHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newFastHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	t.Cleanup(func() { _ = h.mgr.CloseCoW(context.Background()) })
 
 	repoURI := (&url.URL{Scheme: "file", Path: repoDir}).String()
@@ -191,7 +191,7 @@ func TestLanding_AcceptedTaskConcurrentSamePackageAndThreeWayMerge(t *testing.T)
 
 func TestLanding_AcceptedTaskHunkConflictPostsRemediationAndPreservesRepo(t *testing.T) {
 	repoDir, baseSHA := initSwarmCoWTestRepo(t)
-	h := newFastHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newFastHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	t.Cleanup(func() { _ = h.mgr.CloseCoW(context.Background()) })
 
 	repoURI := (&url.URL{Scheme: "file", Path: repoDir}).String()

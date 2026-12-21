@@ -651,6 +651,7 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	autoVerifyWorkspace, autoVerifyBaseRef := resolveTaskWorkspaceAndBaseRefLocked(ls, callerMem)
 	autoVerifyOwnedPaths := slices.Clone(rec.OwnedPaths)
 	autoVerifyReadOnly := rec.ReadOnly
+	slotInput := buildPreparedReviewSlotInputLocked(ls, rec, workerPub, callerMem)
 	if m.operationJournal != nil {
 		if err := ls.persistDurableProjectionLocked(); err != nil {
 			ls.releaseTaskOpLocked(taskName, opTok, opOwned)
@@ -666,6 +667,8 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	var artRef nex.ArtifactRef
 	var sealedStream *SealedStreamingReport
 	var reportReceipt lifecycle.ReportReceipt
+	var builtSlotState *ReviewSlotTaskState
+	var builtSlotSess *nex.ReviewSlotSession
 	var head string
 	var ioErr error
 	reportAdapter := commitment.ReportAdapter{Artifacts: arts, Signer: reportSigner}
@@ -784,6 +787,17 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 				if ioErr == nil {
 					reportReceipt = reportReceiptFromV3(receiptV3)
 					head = reportReceipt.ProtocolHead
+					if len(slotInput.reqWitnesses) > 0 && len(slotInput.coordPub.Signing) > 0 {
+						slotInput.reportDigest = nonEmpty(receiptV3.Report.Digest, artRef.Digest)
+						if preparedReport.Manifest != nil {
+							slotInput.manifest = *preparedReport.Manifest
+						}
+						var slotErr error
+						builtSlotState, builtSlotSess, slotErr = buildReviewSlotStateFromSpec(ls.vault, stores, slotInput)
+						if slotErr != nil {
+							ioErr = slotErr
+						}
+					}
 				}
 				releaseStores()
 			}
@@ -814,7 +828,7 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	now := m.nowForLineage().UTC()
 	reportTransition.Receipt, reportTransition.Now = reportReceipt, now
 	if journalReport != nil {
-		if err := journalReport.receipt(savedReport{Transition: reportTransition}); err != nil {
+		if err := journalReport.receipt(savedReport{Transition: reportTransition, SlotState: builtSlotState}); err != nil {
 			err = ls.retainTaskJournalLocked(journalReport, opTok, ErrReportOutcomeUnknown, err)
 			ls.releaseTaskOpLocked(taskName, opTok, opOwned)
 			ls.mu.Unlock()
@@ -831,9 +845,16 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 		return nil, transitionErr
 	}
 	rec = transition.Task
+	if builtSlotState != nil {
+		if nextRec, sErr := ls.aggregate.SetTaskReviewSlotState(taskName, builtSlotState, builtSlotState.SubjectDigest, ""); sErr == nil {
+			rec = nextRec
+		}
+		ls.setSlotSession(taskName, builtSlotSess)
+	}
 	if sealedStream != nil {
 		ls.recordV3StreamingReport(taskName, sealedStream.Report)
 	}
+	m.recordReviewPortReportLocked(ls, rec, now)
 	ls.aggregate.Touch(now)
 	_, parkedRemote, _ := ls.aggregate.RecordReportActivity(reportEnrollment, taskName, lifecycle.VersionOf(rec), now)
 	ls.dirtySet.MarkMeta()

@@ -8,7 +8,7 @@ import (
 )
 
 func TestWaitForBoardChange(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	f := h.initSwarm("coord", "Report delivery", "Wait for worker results")
 	ls, err := h.mgr.getLiveShallow(f.id)
 	if err != nil {

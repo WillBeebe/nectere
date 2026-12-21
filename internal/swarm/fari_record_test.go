@@ -26,7 +26,7 @@ func recordedTurns(t *testing.T, r *farirecord.Recorder, id string, key []byte) 
 }
 
 func TestFariRecordVerifiedDispatch(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	f := h.initSwarm("coord", "record", "record verified deliveries")
 	worker := f.spawn("worker", RoleWorker, "flash-lite", parked)
 	r := farirecord.New(h.dir)
@@ -68,7 +68,7 @@ func TestFariRecordVerifiedDispatch(t *testing.T) {
 }
 
 func TestFariRecordMultiplePackets(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	r := farirecord.New(h.dir)
 	h.mgr.SetFariRecorder(r)
 	f := h.initSwarm("coord", "record", "record each part")
@@ -147,7 +147,7 @@ type recordingDispatcher struct {
 func (d *recordingDispatcher) SetFariRecorder(r *farirecord.Recorder) { d.recorder = r }
 
 func TestFariRecordFederationBinding(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	first, second := &recordingDispatcher{}, &recordingDispatcher{}
 	r := farirecord.New(h.dir)
 	h.mgr.SetFederationDispatcher(first)
@@ -166,7 +166,7 @@ func TestFariRecordFederationBinding(t *testing.T) {
 }
 
 func TestFariRecordStateChanges(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	f := h.initSwarm("sensitive-coordinator-id", "record", "sensitive goal")
 	member := f.spawn("worker", RoleWorker, "flash-lite", parked)
 	f.task("one", "sensitive purpose", roTask)

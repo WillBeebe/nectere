@@ -13,8 +13,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -45,6 +47,12 @@ var (
 	ErrPathTraversal = errors.New("buildbroker: path traversal rejected")
 	// ErrForbiddenEnv indicates an unsafe or disallowed environment variable override.
 	ErrForbiddenEnv = errors.New("buildbroker: forbidden environment override")
+	// ErrInvalidRunClass indicates an unrecognized non-empty RunClass value.
+	ErrInvalidRunClass = errors.New("buildbroker: invalid run class")
+	// ErrUnauthorized indicates caller scope/principal authorization failed.
+	ErrUnauthorized = errors.New("buildbroker: unauthorized execution scope")
+	// ErrUntrustedRunner indicates the local or cached receipt runner is not in TrustedRunners.
+	ErrUntrustedRunner = errors.New("buildbroker: untrusted runner")
 )
 
 // HostCapacity describes live host CPU and memory headroom used to size the
@@ -87,6 +95,65 @@ type ExecOutput struct {
 // CommandRunner executes a validated ExecSpec (defaults to direct exec.CommandContext).
 type CommandRunner func(ctx context.Context, spec ExecSpec) (ExecOutput, error)
 
+// AuthCheckAction identifies the broker operation being authorized.
+type AuthCheckAction string
+
+const (
+	AuthActionExecute    AuthCheckAction = "execute"
+	AuthActionCacheRead  AuthCheckAction = "cache_read"
+	AuthActionFlightJoin AuthCheckAction = "flight_join"
+)
+
+// AuthCheckRequest carries caller identity and request metadata for authorization checks.
+type AuthCheckRequest struct {
+	Action       AuthCheckAction
+	Scope        string
+	Principal    string
+	PolicyDigest string
+	WorkspaceDir string
+	WorkspaceKey string
+	RunClass     RunClass
+	Argv         []string
+}
+
+// Authorizer validates caller authorization on execution start, cache read, and flight join.
+// Returning a non-nil error fails closed with ErrUnauthorized without leaking cached output or presence.
+type Authorizer func(ctx context.Context, req AuthCheckRequest) error
+
+// VerifiedCaller carries transport-authenticated caller identity (HTTP exec token,
+// daemon operator token, or verified MCP session) so Authorizer can enforce
+// scope and principal matching fail-closed.
+type VerifiedCaller struct {
+	Principal    string
+	SwarmID      string
+	MemberName   string
+	Role         string
+	IsOperator   bool
+	RequireScope bool
+}
+
+type verifiedCallerCtxKey struct{}
+
+// WithVerifiedCaller attaches an authenticated caller identity to ctx for Authorizer checks.
+func WithVerifiedCaller(ctx context.Context, caller VerifiedCaller) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, verifiedCallerCtxKey{}, caller)
+}
+
+// VerifiedCallerFromContext extracts any transport-authenticated caller identity from ctx.
+func VerifiedCallerFromContext(ctx context.Context) (VerifiedCaller, bool) {
+	if ctx == nil {
+		return VerifiedCaller{}, false
+	}
+	v, ok := ctx.Value(verifiedCallerCtxKey{}).(VerifiedCaller)
+	return v, ok
+}
+
+// GoToolchainProvider resolves the active Go toolchain version string for InputManifest binding.
+type GoToolchainProvider func(ctx context.Context, env []string) (string, error)
+
 // Config configures a BuildBroker instance.
 type Config struct {
 	RunnerID             string
@@ -107,6 +174,9 @@ type Config struct {
 	ProcRoot             string
 	TreeHashProvider     TreeHashProvider
 	PkgClosureProvider   PkgClosureProvider
+	GoToolchainProvider  GoToolchainProvider
+	Authorizer           Authorizer
+	TrustedRunners       []string
 	Runner               CommandRunner
 	NowFn                func() time.Time
 }
@@ -123,27 +193,50 @@ type NormalizedCommand struct {
 
 // RunRequest specifies a command to run (or coalesce/cache-serve) in WorkspaceDir.
 type RunRequest struct {
-	WorkspaceDir   string
-	WorkspaceKey   string
-	BaseCommitSHA  string
-	TreeSHA256     string
-	PkgClosureHash string
-	Argv           []string
-	Env            map[string]string
-	Timeout        time.Duration
-	BypassCache    bool
+	WorkspaceDir       string            `json:"workspace_dir"`
+	WorkspaceKey       string            `json:"workspace_key,omitempty"`
+	BaseCommitSHA      string            `json:"base_commit_sha,omitempty"`
+	// TreeSHA256 and PkgClosureHash are ignored on input; Broker.Run always
+	// measures workspace tree and package closure hashes server-side from WorkspaceDir.
+	TreeSHA256         string            `json:"tree_sha256,omitempty"`
+	PkgClosureHash     string            `json:"pkg_closure_hash,omitempty"`
+	Argv               []string          `json:"argv"`
+	Env                map[string]string `json:"env,omitempty"`
+	Timeout            time.Duration     `json:"timeout,omitempty"`
+	BypassCache        bool              `json:"bypass_cache,omitempty"`
+	RunClass           RunClass          `json:"run_class,omitempty"`
+	RepetitionID       string            `json:"repetition_id,omitempty"`
+	Scope              string            `json:"scope,omitempty"`
+	Principal          string            `json:"principal,omitempty"`
+	PolicyDigest       string            `json:"policy_digest,omitempty"`
+	TrustedRunners     []string          `json:"trusted_runners,omitempty"`
+	SiblingModuleRoots []string          `json:"sibling_module_roots,omitempty"`
+	GeneratedInputs    []string          `json:"generated_inputs,omitempty"`
+	EmbeddedInputs     []string          `json:"embedded_inputs,omitempty"`
+	GoToolchainVersion string            `json:"go_toolchain_version,omitempty"`
+	BoundedValidity    time.Duration     `json:"bounded_validity,omitempty"`
+	AllowBoundedReuse  bool              `json:"allow_bounded_reuse,omitempty"`
+	MutableInputs      bool              `json:"mutable_inputs,omitempty"`
+	OutputRelPath      string            `json:"output_rel_path,omitempty"`
 }
 
 // RunResult is the outcome returned to each caller of Broker.Run.
 type RunResult struct {
-	Receipt      ExecutionReceipt `json:"receipt"`
-	CacheKey     string           `json:"cache_key"`
-	CacheHit     bool             `json:"cache_hit"`
-	Coalesced    bool             `json:"coalesced"`
-	Shared       bool             `json:"shared"`
-	SharedCount  int              `json:"shared_count"`
-	Capacity     HostCapacity     `json:"capacity"`
-	EffectiveCap int              `json:"effective_cap"`
+	Receipt             ExecutionReceipt `json:"receipt"`
+	CacheKey            string           `json:"cache_key"`
+	ManifestCacheKey    string           `json:"manifest_cache_key,omitempty"`
+	FlightKey           string           `json:"flight_key,omitempty"`
+	InputManifestSHA256 string           `json:"input_manifest_sha256,omitempty"`
+	RunClass            RunClass         `json:"run_class,omitempty"`
+	RepetitionID        string           `json:"repetition_id,omitempty"`
+	Scope               string           `json:"scope,omitempty"`
+	Reusable            bool             `json:"reusable"`
+	CacheHit            bool             `json:"cache_hit"`
+	Coalesced           bool             `json:"coalesced"`
+	Shared              bool             `json:"shared"`
+	SharedCount         int              `json:"shared_count"`
+	Capacity            HostCapacity     `json:"capacity"`
+	EffectiveCap        int              `json:"effective_cap"`
 }
 
 // BrokerStats summarizes broker execution, coalescing, concurrency, and cache metrics.
@@ -165,11 +258,13 @@ type execFlight struct {
 	refs         int
 	totalCallers int
 	finished     bool
+	aborted      bool
 
 	receipt      ExecutionReceipt
 	capacity     HostCapacity
 	effectiveCap int
 	cacheHit     bool
+	reusable     bool
 	err          error
 }
 
@@ -269,6 +364,7 @@ type Broker struct {
 	flightsMu sync.Mutex
 	flights   map[string]*execFlight
 	closed    bool
+	flightSeq atomic.Uint64
 
 	statsMu       sync.Mutex
 	executions    int64
@@ -512,9 +608,11 @@ func (b *Broker) ValidateCommand(workspaceDir string, argv []string, env map[str
 	}, nil
 }
 
-// Run validates, checks cache, coalesces concurrent identical requests via single-flight,
-// enforces the host-wide CPU semaphore, executes the command directly via exec.CommandContext
-// (zero shell interpolation), and returns an Ed25519-signed ExecutionReceipt.
+// Run validates, builds and signs a complete InputManifest, enforces caller
+// authorization and RunClass sharing policies, checks cache (when permitted),
+// coalesces authorized PurePinned requests via single-flight (keyed separately
+// from cache lookup for FreshIndependent/RepetitionID/BypassCache), gates execution
+// with the host-wide CPU semaphore, and returns an Ed25519-signed ExecutionReceipt.
 func (b *Broker) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	if b == nil {
 		return RunResult{}, ErrBrokerClosed
@@ -533,92 +631,156 @@ func (b *Broker) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		return RunResult{}, ErrBrokerClosed
 	}
 
+	runClass, err := parseRunClass(req.RunClass)
+	if err != nil {
+		b.recordRejected()
+		return RunResult{}, err
+	}
+
 	norm, err := b.ValidateCommand(req.WorkspaceDir, req.Argv, req.Env)
 	if err != nil {
 		return RunResult{}, err
+	}
+
+	cleanOutputRel := ""
+	if strings.TrimSpace(req.OutputRelPath) != "" || req.OutputRelPath != "" {
+		if err := ensureInsideWorkspace(norm.WorkspaceDir, req.OutputRelPath); err != nil {
+			b.recordRejected()
+			return RunResult{}, err
+		}
+		cleanOutputRel = filepath.Clean(strings.TrimSpace(req.OutputRelPath))
 	}
 
 	wsKey := strings.TrimSpace(req.WorkspaceKey)
 	if wsKey == "" {
 		wsKey = norm.WorkspaceDir
 	}
+	cleanScope, scopeKey := normalizeScopeKey(req.Scope, wsKey)
 
-	baseCommitSHA := strings.TrimSpace(req.BaseCommitSHA)
-	treeSHA256 := strings.TrimSpace(req.TreeSHA256)
-	if treeSHA256 == "" {
-		var detectedBase, detectedTree string
-		if b.cfg.TreeHashProvider != nil {
-			detectedBase, detectedTree, err = b.cfg.TreeHashProvider(ctx, norm.WorkspaceDir)
-		} else {
-			detectedBase, detectedTree, err = ComputeWorkspaceTreeHash(ctx, norm.WorkspaceDir)
-		}
-		if err != nil {
-			return RunResult{}, err
-		}
-		if baseCommitSHA == "" {
-			baseCommitSHA = detectedBase
-		}
-		treeSHA256 = detectedTree
+	if err := b.checkLocalRunnerTrust(req.TrustedRunners); err != nil {
+		return RunResult{}, err
 	}
 
-	pkgClosureHash := strings.TrimSpace(req.PkgClosureHash)
-	if pkgClosureHash == "" {
-		if b.cfg.PkgClosureProvider != nil {
-			pkgClosureHash, err = b.cfg.PkgClosureProvider(ctx, norm.WorkspaceDir, norm.Argv)
-		} else {
-			pkgClosureHash, err = ComputePkgClosureHash(ctx, norm.WorkspaceDir, norm.Argv)
-		}
-		if err != nil {
-			return RunResult{}, err
-		}
+	// Authorize BEFORE inspecting cache or joining flights to prevent cache-presence leakage.
+	if err := b.authorize(ctx, AuthActionExecute, req, norm, runClass, cleanScope); err != nil {
+		return RunResult{}, err
 	}
 
+	baseCommitSHA, treeSHA256, treeUnreadable, err := b.resolveWorkspaceTree(ctx, norm.WorkspaceDir, req)
+	if err != nil {
+		return RunResult{}, err
+	}
+
+	pkgClosureHash, err := b.resolvePkgClosure(ctx, norm.WorkspaceDir, norm.Argv)
+	if err != nil {
+		return RunResult{}, err
+	}
+
+	manifest, err := b.buildInputManifest(
+		ctx, norm, req, runClass, cleanScope, scopeKey,
+		baseCommitSHA, treeSHA256, pkgClosureHash, treeUnreadable,
+	)
+	if err != nil {
+		return RunResult{}, err
+	}
+	manifestDigest := manifest.Digest()
+	manifestCacheKey := ComputeScopedManifestKey(manifest)
 	cacheKey := ComputeCacheKey(treeSHA256, pkgClosureHash, norm.Argv, norm.EnvSubset)
 
-	if !req.BypassCache && b.cache != nil {
-		if cached, hit, gErr := b.cache.Get(ctx, cacheKey); gErr == nil && hit {
-			b.statsMu.Lock()
-			b.cacheHits++
-			b.statsMu.Unlock()
-			capInfo := b.HostCapacity(ctx)
-			return RunResult{
-				Receipt:      cached,
-				CacheKey:     cacheKey,
-				CacheHit:     true,
-				SharedCount:  1,
-				Capacity:     capInfo,
-				EffectiveCap: b.effectiveCapFor(capInfo),
-			}, nil
+	policy, effRepID := b.resolveExecutionPolicy(req, runClass, manifest)
+
+	if policy.canReadCache && b.cache != nil {
+		if cached, hit, gErr := b.cache.Get(ctx, manifestCacheKey); gErr == nil && hit {
+			if b.validateCachedReceipt(ctx, req, norm, runClass, cleanScope, cleanOutputRel, manifestDigest, policy.maxAge, cached) {
+				if err := b.authorize(ctx, AuthActionCacheRead, req, norm, runClass, cleanScope); err != nil {
+					return RunResult{}, err
+				}
+				b.statsMu.Lock()
+				b.cacheHits++
+				b.statsMu.Unlock()
+				capInfo := b.HostCapacity(ctx)
+				return RunResult{
+					Receipt:             cached,
+					CacheKey:            cacheKey,
+					ManifestCacheKey:    manifestCacheKey,
+					InputManifestSHA256: manifestDigest,
+					RunClass:            runClass,
+					RepetitionID:        effRepID,
+					Scope:               cleanScope,
+					Reusable:            manifest.Reusable(),
+					CacheHit:            true,
+					SharedCount:         1,
+					Capacity:            capInfo,
+					EffectiveCap:        b.effectiveCapFor(capInfo),
+				}, nil
+			}
 		}
 	}
 
-	b.flightsMu.Lock()
-	if b.closed {
-		b.flightsMu.Unlock()
-		return RunResult{}, ErrBrokerClosed
+	var flightKey string
+	if policy.canCoalesce {
+		flightKey = "coalesce:" + manifestCacheKey
+	} else {
+		seq := b.flightSeq.Add(1)
+		flightKey = fmt.Sprintf("isolated:%d:%s:%s", seq, scopeKey, effRepID)
 	}
-	fl, exists := b.flights[cacheKey]
-	isLeader := !exists
-	if !exists {
+
+	var (
+		fl       *execFlight
+		isLeader bool
+	)
+	for {
+		b.flightsMu.Lock()
+		if b.closed {
+			b.flightsMu.Unlock()
+			return RunResult{}, ErrBrokerClosed
+		}
+		existing, exists := b.flights[flightKey]
+		if exists && !existing.aborted && !existing.finished {
+			if b.cfg.Authorizer != nil {
+				b.flightsMu.Unlock()
+				if err := b.authorize(ctx, AuthActionFlightJoin, req, norm, runClass, cleanScope); err != nil {
+					return RunResult{}, err
+				}
+				b.flightsMu.Lock()
+				if b.closed {
+					b.flightsMu.Unlock()
+					return RunResult{}, ErrBrokerClosed
+				}
+				cur := b.flights[flightKey]
+				if cur != existing || existing.aborted || existing.finished {
+					b.flightsMu.Unlock()
+					continue
+				}
+			}
+			existing.refs++
+			existing.totalCallers++
+			b.flightsMu.Unlock()
+			b.statsMu.Lock()
+			b.coalescedHits++
+			b.statsMu.Unlock()
+			fl = existing
+			isLeader = false
+			break
+		}
+
 		flightCtx, cancelFlight := context.WithCancel(b.baseCtx)
 		fl = &execFlight{
-			key:          cacheKey,
+			key:          flightKey,
 			done:         make(chan struct{}),
 			cancel:       cancelFlight,
 			refs:         1,
 			totalCallers: 1,
 		}
-		b.flights[cacheKey] = fl
+		b.flights[flightKey] = fl
 		b.flightsMu.Unlock()
+		isLeader = true
 
-		go b.runFlight(flightCtx, fl, norm, wsKey, baseCommitSHA, treeSHA256, pkgClosureHash, cacheKey, req.Timeout, req.BypassCache)
-	} else {
-		fl.refs++
-		fl.totalCallers++
-		b.flightsMu.Unlock()
-		b.statsMu.Lock()
-		b.coalescedHits++
-		b.statsMu.Unlock()
+		go b.runFlight(
+			flightCtx, fl, norm, req, runClass, effRepID, cleanScope, scopeKey, cleanOutputRel,
+			wsKey, baseCommitSHA, treeSHA256, pkgClosureHash, cacheKey, manifestCacheKey, manifest, policy,
+		)
+		break
 	}
 
 	select {
@@ -629,15 +791,34 @@ func (b *Broker) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		if fl.err != nil {
 			return RunResult{}, fl.err
 		}
+		if b.cfg.Authorizer != nil {
+			action := AuthActionExecute
+			if !isLeader || fl.cacheHit {
+				action = AuthActionCacheRead
+			}
+			if err := b.authorize(ctx, action, req, norm, runClass, cleanScope); err != nil {
+				return RunResult{}, err
+			}
+		}
+		if err := b.checkReceiptRunnerTrust(req.TrustedRunners, fl.receipt); err != nil {
+			return RunResult{}, err
+		}
 		return RunResult{
-			Receipt:      fl.receipt.Clone(),
-			CacheKey:     cacheKey,
-			CacheHit:     fl.cacheHit,
-			Coalesced:    !isLeader,
-			Shared:       sharedCount > 1,
-			SharedCount:  sharedCount,
-			Capacity:     fl.capacity,
-			EffectiveCap: fl.effectiveCap,
+			Receipt:             fl.receipt.Clone(),
+			CacheKey:            cacheKey,
+			ManifestCacheKey:    manifestCacheKey,
+			FlightKey:           flightKey,
+			InputManifestSHA256: fl.receipt.InputManifestSHA256,
+			RunClass:            runClass,
+			RepetitionID:        fl.receipt.RepetitionID,
+			Scope:               cleanScope,
+			Reusable:            fl.reusable,
+			CacheHit:            fl.cacheHit,
+			Coalesced:           !isLeader,
+			Shared:              sharedCount > 1,
+			SharedCount:         sharedCount,
+			Capacity:            fl.capacity,
+			EffectiveCap:        fl.effectiveCap,
 		}, nil
 	case <-ctx.Done():
 		b.releaseFlightRef(fl)
@@ -651,10 +832,203 @@ func (b *Broker) releaseFlightRef(fl *execFlight) {
 		fl.refs--
 	}
 	shouldCancel := fl.refs == 0 && !fl.finished
+	if shouldCancel {
+		fl.aborted = true
+		if cur, ok := b.flights[fl.key]; ok && cur == fl {
+			delete(b.flights, fl.key)
+		}
+	}
 	b.flightsMu.Unlock()
 	if shouldCancel && fl.cancel != nil {
 		fl.cancel()
 	}
+}
+
+type executionPolicy struct {
+	canReadCache  bool
+	canWriteCache bool
+	canCoalesce   bool
+	maxAge        time.Duration
+}
+
+func (b *Broker) resolveExecutionPolicy(req RunRequest, runClass RunClass, manifest *InputManifest) (executionPolicy, string) {
+	repID := strings.TrimSpace(req.RepetitionID)
+	hasExplicitRep := repID != ""
+
+	switch runClass {
+	case RunClassPurePinned:
+		reusable := manifest.Reusable()
+		return executionPolicy{
+			canReadCache:  reusable && !req.BypassCache && !hasExplicitRep,
+			canWriteCache: reusable && !hasExplicitRep,
+			canCoalesce:   reusable && !req.BypassCache && !hasExplicitRep,
+			maxAge:        req.BoundedValidity,
+		}, repID
+	case RunClassFreshIndependent:
+		if repID == "" {
+			repID = fmt.Sprintf("rep-%s-%d", b.runnerID, b.flightSeq.Add(1))
+		}
+		return executionPolicy{}, repID
+	case RunClassMutableBounded:
+		if req.AllowBoundedReuse && req.BoundedValidity > 0 && manifest != nil && manifest.Complete && !req.MutableInputs && !hasExplicitRep {
+			return executionPolicy{
+				canReadCache:  !req.BypassCache,
+				canWriteCache: true,
+				canCoalesce:   false,
+				maxAge:        req.BoundedValidity,
+			}, repID
+		}
+		return executionPolicy{}, repID
+	case RunClassExternalEffect, RunClassUnclassified:
+		return executionPolicy{}, repID
+	default:
+		return executionPolicy{}, repID
+	}
+}
+
+func (b *Broker) authorize(ctx context.Context, action AuthCheckAction, req RunRequest, norm NormalizedCommand, runClass RunClass, cleanScope string) error {
+	if b == nil || b.cfg.Authorizer == nil {
+		return nil
+	}
+	authErr := b.cfg.Authorizer(ctx, AuthCheckRequest{
+		Action:       action,
+		Scope:        cleanScope,
+		Principal:    strings.TrimSpace(req.Principal),
+		PolicyDigest: strings.TrimSpace(req.PolicyDigest),
+		WorkspaceDir: norm.WorkspaceDir,
+		WorkspaceKey: strings.TrimSpace(req.WorkspaceKey),
+		RunClass:     runClass,
+		Argv:         append([]string(nil), norm.Argv...),
+	})
+	if authErr != nil {
+		return fmt.Errorf("%w: %v", ErrUnauthorized, authErr)
+	}
+	return nil
+}
+
+func (b *Broker) effectiveTrustedRunners(reqTrusted []string) []string {
+	if len(reqTrusted) > 0 {
+		return reqTrusted
+	}
+	return b.cfg.TrustedRunners
+}
+
+func (b *Broker) checkLocalRunnerTrust(reqTrusted []string) error {
+	trusted := b.effectiveTrustedRunners(reqTrusted)
+	if len(trusted) == 0 {
+		return nil
+	}
+	if !slices.Contains(trusted, b.runnerID) {
+		return fmt.Errorf("%w: local runner %q not in trusted_runners", ErrUntrustedRunner, b.runnerID)
+	}
+	return nil
+}
+
+func (b *Broker) checkReceiptRunnerTrust(reqTrusted []string, r ExecutionReceipt) error {
+	trusted := b.effectiveTrustedRunners(reqTrusted)
+	if len(trusted) == 0 {
+		if r.RunnerID != b.runnerID {
+			return fmt.Errorf("%w: receipt runner %q does not match local runner %q", ErrUntrustedRunner, r.RunnerID, b.runnerID)
+		}
+		return nil
+	}
+	if !slices.Contains(trusted, r.RunnerID) {
+		return fmt.Errorf("%w: receipt runner %q not in trusted_runners", ErrUntrustedRunner, r.RunnerID)
+	}
+	return nil
+}
+
+func (b *Broker) resolveWorkspaceTree(ctx context.Context, wsDir string, req RunRequest) (baseCommitSHA, treeSHA256 string, unreadable []string, err error) {
+	var detectedBase, detectedTree string
+	if b.cfg.TreeHashProvider != nil {
+		detectedBase, detectedTree, err = b.cfg.TreeHashProvider(ctx, wsDir)
+		if err != nil {
+			return "", "", nil, err
+		}
+	} else {
+		detectedBase, detectedTree, unreadable, err = ComputeWorkspaceTreeDigest(ctx, wsDir)
+		if err != nil {
+			return "", "", unreadable, err
+		}
+	}
+	baseCommitSHA = strings.TrimSpace(detectedBase)
+	if baseCommitSHA == "" {
+		baseCommitSHA = strings.TrimSpace(req.BaseCommitSHA)
+	}
+	treeSHA256 = strings.TrimSpace(detectedTree)
+	if treeSHA256 == "" {
+		sum := sha256.Sum256([]byte("incomplete-workspace:" + wsDir))
+		treeSHA256 = hex.EncodeToString(sum[:])
+		unreadable = append(unreadable, "empty workspace tree digest")
+	}
+	return baseCommitSHA, treeSHA256, unreadable, nil
+}
+
+func (b *Broker) resolvePkgClosure(ctx context.Context, wsDir string, canonicalArgv []string) (string, error) {
+	if b.cfg.PkgClosureProvider != nil {
+		return b.cfg.PkgClosureProvider(ctx, wsDir, canonicalArgv)
+	}
+	return ComputePkgClosureHash(ctx, wsDir, canonicalArgv)
+}
+
+func (b *Broker) validateCachedReceipt(
+	ctx context.Context,
+	req RunRequest,
+	norm NormalizedCommand,
+	runClass RunClass,
+	cleanScope, cleanOutputRel, manifestDigest string,
+	maxAge time.Duration,
+	cached ExecutionReceipt,
+) bool {
+	if cached.RunClass != runClass {
+		return false
+	}
+	if cached.Scope != cleanScope {
+		return false
+	}
+	if cached.InputManifest == nil || cached.InputManifestSHA256 != manifestDigest || cached.InputManifest.Digest() != manifestDigest {
+		return false
+	}
+	if runClass == RunClassPurePinned && !cached.InputManifest.Reusable() {
+		return false
+	}
+	if runClass == RunClassMutableBounded && (!cached.InputManifest.Complete || cached.InputManifest.Mutable) {
+		return false
+	}
+	if err := b.checkReceiptRunnerTrust(req.TrustedRunners, cached); err != nil {
+		return false
+	}
+	if !slices.Equal(cached.CommandArgv, norm.Argv) {
+		return false
+	}
+	if strings.TrimSpace(cached.StdoutSHA256) == "" {
+		return false
+	}
+	if maxAge > 0 {
+		now := b.nowFn().UTC()
+		if !now.Before(cached.TimestampUTC.UTC().Add(maxAge)) {
+			return false
+		}
+	}
+	if cleanOutputRel != "" {
+		if cached.OutputArtifactSHA256 == "" {
+			return false
+		}
+		absOut := filepath.Join(norm.WorkspaceDir, cleanOutputRel)
+		if ensureInsideWorkspace(norm.WorkspaceDir, absOut) != nil {
+			return false
+		}
+		raw, err := os.ReadFile(absOut)
+		if err != nil {
+			return false
+		}
+		sum := sha256.Sum256(raw)
+		if hex.EncodeToString(sum[:]) != cached.OutputArtifactSHA256 {
+			return false
+		}
+	}
+	_ = ctx
+	return true
 }
 
 // EffectiveTimeout clamps reqTimeout to [1ns, MaxTimeout], defaulting to DefaultTimeout.
@@ -676,9 +1050,12 @@ func (b *Broker) runFlight(
 	flightCtx context.Context,
 	fl *execFlight,
 	norm NormalizedCommand,
-	wsKey, baseCommitSHA, treeSHA256, pkgClosureHash, cacheKey string,
-	reqTimeout time.Duration,
-	bypassCache bool,
+	req RunRequest,
+	runClass RunClass,
+	repID, cleanScope, scopeKey, cleanOutputRel string,
+	wsKey, baseCommitSHA, treeSHA256, pkgClosureHash, cacheKey, manifestCacheKey string,
+	manifest *InputManifest,
+	policy executionPolicy,
 ) {
 	defer fl.cancel()
 
@@ -687,6 +1064,7 @@ func (b *Broker) runFlight(
 		capInfo  HostCapacity
 		effCap   int
 		cacheHit bool
+		reusable bool
 		runErr   error
 	)
 
@@ -696,6 +1074,7 @@ func (b *Broker) runFlight(
 		fl.capacity = capInfo
 		fl.effectiveCap = effCap
 		fl.cacheHit = cacheHit
+		fl.reusable = reusable
 		fl.err = runErr
 		fl.finished = true
 		if cur, ok := b.flights[fl.key]; ok && cur == fl {
@@ -707,13 +1086,17 @@ func (b *Broker) runFlight(
 
 	// Re-check cache before acquiring semaphore in case a concurrent earlier
 	// flight populated it right before this flight entered.
-	if !bypassCache && b.cache != nil {
-		if cached, hit, gErr := b.cache.Get(flightCtx, cacheKey); gErr == nil && hit {
-			capInfo = b.HostCapacity(flightCtx)
-			effCap = b.effectiveCapFor(capInfo)
-			receipt = cached
-			cacheHit = true
-			return
+	if policy.canReadCache && b.cache != nil {
+		manifestDigest := manifest.Digest()
+		if cached, hit, gErr := b.cache.Get(flightCtx, manifestCacheKey); gErr == nil && hit {
+			if b.validateCachedReceipt(flightCtx, req, norm, runClass, cleanScope, cleanOutputRel, manifestDigest, policy.maxAge, cached) {
+				capInfo = b.HostCapacity(flightCtx)
+				effCap = b.effectiveCapFor(capInfo)
+				receipt = cached
+				cacheHit = true
+				reusable = manifest.Reusable()
+				return
+			}
 		}
 	}
 
@@ -728,7 +1111,7 @@ func (b *Broker) runFlight(
 	capInfo = b.HostCapacity(flightCtx)
 	effCap = b.effectiveCapFor(capInfo)
 
-	timeout := b.EffectiveTimeout(reqTimeout)
+	timeout := b.EffectiveTimeout(req.Timeout)
 	execCtx, cancelTimeout := context.WithTimeout(flightCtx, timeout)
 	defer cancelTimeout()
 
@@ -759,22 +1142,74 @@ func (b *Broker) runFlight(
 		return
 	}
 
+	canCacheWrite := policy.canWriteCache
+	finalManifest := manifest.Clone()
+
+	var outputArtifactSHA256 string
+	if cleanOutputRel != "" && out.ExitCode == 0 {
+		absOut := filepath.Join(norm.WorkspaceDir, cleanOutputRel)
+		if ensureInsideWorkspace(norm.WorkspaceDir, absOut) != nil {
+			canCacheWrite = false
+		} else if raw, rErr := os.ReadFile(absOut); rErr != nil {
+			canCacheWrite = false
+		} else {
+			sum := sha256.Sum256(raw)
+			outputArtifactSHA256 = hex.EncodeToString(sum[:])
+		}
+	}
+
+	// Detect mid-execution input mutation for RunClassPurePinned and withhold reusable evidence.
+	if canCacheWrite && runClass == RunClassPurePinned {
+		postBase, postTree, postUnreadable, pErr := b.resolveWorkspaceTree(flightCtx, norm.WorkspaceDir, req)
+		if pErr != nil {
+			canCacheWrite = false
+			finalManifest.Mutable = true
+			finalManifest.Complete = false
+			finalManifest.IncompleteReason = "post-execution workspace check failed: " + pErr.Error()
+		} else if postPkgClosure, cErr := b.resolvePkgClosure(flightCtx, norm.WorkspaceDir, norm.Argv); cErr != nil {
+			canCacheWrite = false
+			finalManifest.Mutable = true
+			finalManifest.Complete = false
+			finalManifest.IncompleteReason = "post-execution package closure check failed: " + cErr.Error()
+		} else {
+			postManifest, mErr := b.buildInputManifest(
+				flightCtx, norm, req, runClass, cleanScope, scopeKey,
+				postBase, postTree, postPkgClosure, postUnreadable,
+			)
+			if mErr != nil || !postManifest.Reusable() || postManifest.Digest() != manifest.Digest() {
+				canCacheWrite = false
+				finalManifest.Mutable = true
+				finalManifest.Complete = false
+				finalManifest.IncompleteReason = "input mutated during execution"
+			}
+		}
+	}
+
+	finalManifestDigest := finalManifest.Digest()
+	reusable = canCacheWrite && finalManifest.Reusable()
+
 	unsigned := ExecutionReceipt{
-		Domain:          ExecutionReceiptDomain,
-		RunnerID:        b.runnerID,
-		WorkspaceKey:    wsKey,
-		BaseCommitSHA:   baseCommitSHA,
-		TreeSHA256:      treeSHA256,
-		PkgClosureHash:  pkgClosureHash,
-		CacheKey:        cacheKey,
-		CommandArgv:     norm.Argv,
-		ExitCode:        out.ExitCode,
-		StdoutSHA256:    out.StdoutSHA256,
-		StdoutTail:      out.StdoutTail,
-		StdoutBytes:     out.StdoutBytes,
-		StdoutTruncated: out.StdoutTruncated,
-		DurationMs:      out.DurationMs,
-		TimestampUTC:    b.nowFn().UTC(),
+		Domain:               ExecutionReceiptDomain,
+		RunnerID:             b.runnerID,
+		WorkspaceKey:         wsKey,
+		BaseCommitSHA:        baseCommitSHA,
+		TreeSHA256:           treeSHA256,
+		PkgClosureHash:       pkgClosureHash,
+		CacheKey:             cacheKey,
+		RunClass:             runClass,
+		RepetitionID:         repID,
+		Scope:                cleanScope,
+		InputManifestSHA256:  finalManifestDigest,
+		InputManifest:        finalManifest,
+		OutputArtifactSHA256: outputArtifactSHA256,
+		CommandArgv:          norm.Argv,
+		ExitCode:             out.ExitCode,
+		StdoutSHA256:         out.StdoutSHA256,
+		StdoutTail:           out.StdoutTail,
+		StdoutBytes:          out.StdoutBytes,
+		StdoutTruncated:      out.StdoutTruncated,
+		DurationMs:           out.DurationMs,
+		TimestampUTC:         b.nowFn().UTC(),
 	}
 	signed, err := SignExecutionReceipt(b.privKey, unsigned)
 	if err != nil {
@@ -783,8 +1218,8 @@ func (b *Broker) runFlight(
 	}
 	receipt = signed
 
-	if b.cache != nil && (signed.ExitCode == 0 || b.cfg.CacheNonZeroExit) {
-		_ = b.cache.Put(flightCtx, cacheKey, signed)
+	if canCacheWrite && b.cache != nil && (signed.ExitCode == 0 || b.cfg.CacheNonZeroExit) {
+		_ = b.cache.Put(flightCtx, manifestCacheKey, signed)
 	}
 }
 
