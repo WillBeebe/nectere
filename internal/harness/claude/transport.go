@@ -332,7 +332,13 @@ func resolveEffectivePermissionMode(req TurnRequest) (mode, disallowedTools, all
 	}
 	raw := strings.TrimSpace(req.ApprovalPolicy)
 	if raw == "" {
-		return "", "", ""
+		// Headless workers can't answer permission prompts, so no mode means
+		// every write and MCP call is denied. Default to the documented yolo
+		// policy; root can't use bypassPermissions, so fall back to acceptEdits.
+		if os.Geteuid() == 0 {
+			return "acceptEdits", "", ""
+		}
+		return "bypassPermissions", "", ""
 	}
 	switch strings.ToLower(raw) {
 	case "yolo", "bypasspermissions", "bypass-permissions", "bypass_permissions":
