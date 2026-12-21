@@ -1,9 +1,6 @@
 package swarm
 
 import (
-	"context"
-	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -12,13 +9,11 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/decisions"
-	"github.com/WillBeebe/nectere/internal/lsclient"
-	swarmruntime "github.com/WillBeebe/nectere/internal/swarm/runtime"
 )
 
 func TestMarkWait_FlushesDeferredWakeAfterPrevReadSeqAndPreservesCursor(t *testing.T) {
 	t.Run("stopped_waker_preserves_cursor_and_pending_wake", func(t *testing.T) {
-		h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+		h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 		f := h.initSwarm("conv-coord-mw-flush1", "MarkWait Flush Stopped", "Preserve cursor and PendingWakeSeq on park")
 		w1 := f.spawn("w1", RoleWorker, "")
 
@@ -64,7 +59,7 @@ func TestMarkWait_FlushesDeferredWakeAfterPrevReadSeqAndPreservesCursor(t *testi
 	})
 
 	t.Run("live_waker_flushes_deferred_wake_instead_of_canceling", func(t *testing.T) {
-		h := newTestHarness(t, withStoppedWatchdog(), withTiming(0, 10*time.Millisecond))
+		h := newTestHarness(t, withStoppedPromptSupervisor(), withTiming(0, 10*time.Millisecond))
 		h.mgr.SetWakeRetryBackoffsForTests([]time.Duration{5 * time.Second})
 		f := h.initSwarm("conv-coord-mw-flush2", "MarkWait Flush Live", "Flush deferred wake timer on park")
 		w1 := f.spawn("w1", RoleWorker, "")
@@ -105,7 +100,7 @@ func TestMarkWait_FlushesDeferredWakeAfterPrevReadSeqAndPreservesCursor(t *testi
 }
 
 func TestMarkWaitMulti_FlushesDeferredWakeAfterPrevReadSeqAndPreservesCursor(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withTiming(0, 10*time.Millisecond))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withTiming(0, 10*time.Millisecond))
 	h.mgr.SetWakeRetryBackoffsForTests([]time.Duration{5 * time.Second})
 	s0, w1, _, _ := setupLineageRoot(h, "conv-mwm-flush", "MWM Flush", "Multi-swarm deferred wake flush", "mwm/**")
 	_ = s0.sprout("w1", "t1", "MWM Child")
@@ -155,7 +150,7 @@ func TestMarkWaitMulti_FlushesDeferredWakeAfterPrevReadSeqAndPreservesCursor(t *
 }
 
 func TestMarkWait_BlocksOnUnreadTaskClaimedAndRejectedFinalizedAndPostWaitStopGuard(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	f := h.initSwarm("conv-coord-claim-block", "Claim Block", "Block on unread task_claimed and rejected task_finalized")
 	w1 := f.spawn("w1", RoleWorker, "")
 	f.spawn("v1", RoleVerifier, "", parked)
@@ -230,7 +225,7 @@ func TestMarkWait_EvaluateTaskStartUnlockRace_ReChecksPendingWork(t *testing.T) 
 	// Register after newTaperTestHarness so LIFO cleanup unblocks EvaluateTaskStart before mgr.Close.
 	t.Cleanup(releaseOnce)
 	// Stop the watchdog so periodic preEvaluateReadyTasks cannot race ahead of MarkWait.
-	h.mgr.watchdog.Stop()
+	h.mgr.promptSupervisor.Stop()
 	h.mgr.waker.Stop()
 
 	f := h.initSwarm("conv-coord-eval-race", "Eval Unlock Race", "Re-check pending work after EvaluateTaskStart unlock", func(r *InitSwarmRequest) {
@@ -278,7 +273,7 @@ func TestMarkWait_EvaluateTaskStartUnlockRace_ReChecksPendingWork(t *testing.T) 
 }
 
 func TestMarkWait_NonDelegatedActiveLeaseRefusedVsDelegatedAllowed_AndWorkReportPark(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	f := h.initSwarm("conv-coord-w4-seq", "Active Lease Park Guard", "Reproduce stacked t6+t4a report-park sequence", func(r *InitSwarmRequest) {
 		r.Recursion = &RecursionPolicy{MaxDepth: 2, MaxChildrenPerNode: 1}
 	})
@@ -328,270 +323,8 @@ func TestMarkWait_NonDelegatedActiveLeaseRefusedVsDelegatedAllowed_AndWorkReport
 	wantTrue(t, wrDel.Parked && !wrDel.PendingWork.HasBlocking(), "delegated active task must park cleanly: %+v", wrDel)
 }
 
-func TestWatchdog_WaitingExplicitNonDelegatedRecovered_AndSwarmQuiescenceEscalated(t *testing.T) {
-	t.Run("waiting_explicit_non_delegated_recovered_after_grace", func(t *testing.T) {
-		h := newFastHarness(t, withStoppedWatchdog())
-		wd := newSwarmWatchdog(h.mgr, h.ls, 20*time.Millisecond)
-		t.Cleanup(wd.Stop)
-		wd.SetActiveStallTimeout(20 * time.Millisecond)
-		wd.SetWaitingActiveLeaseStallTimeout(50 * time.Millisecond)
-		wd.SetSwarmQuiescenceTimeout(10 * time.Minute) // isolate StalledActive path here
-
-		f := h.initSwarm("conv-wd-wait-rec", "WaitingExplicit Recovery", "Recover non-delegated WaitingExplicit worker past grace", func(r *InitSwarmRequest) {
-			r.Recursion = &RecursionPolicy{MaxDepth: 2, MaxChildrenPerNode: 1}
-		})
-		wNonDel := f.spawn("w-nondel", RoleWorker, "")
-		wDel := f.spawn("w-del", RoleWorker, "")
-		wPend := f.spawn("w-pend", RoleWorker, "")
-		f.spawn("v1", RoleVerifier, "", parked)
-
-		f.task("t_nondel", "Non-delegated", func(r *CreateTaskRequest) { r.Witnesses = []string{"v1"} })
-		f.task("t_del", "Delegated", func(r *CreateTaskRequest) { r.Witnesses = []string{"v1"}; r.ReadOnly = true })
-		f.task("t_pend", "Pending wake", func(r *CreateTaskRequest) { r.Witnesses = []string{"v1"}; r.ReadOnly = true })
-
-		f.selfClaim("t_nondel", "w-nondel")
-		f.selfClaim("t_del", "w-del")
-		_ = f.sprout("w-del", "t_del", "Child")
-		f.selfClaim("t_pend", "w-pend")
-
-		wr1, err := h.mgr.MarkWaitWithOptions(f.id, wNonDel.ConversationID, WakeModeMentions, WaitOptions{AllowParkWithActiveLease: true})
-		noErr(t, err, "park w-nondel")
-		wantTrue(t, wr1.Parked && wr1.WaitingExplicit, "w-nondel parked")
-		wr2, err := h.mgr.MarkWaitMulti(wDel.ConversationID, "all", "")
-		noErr(t, err, "park w-del")
-		wantTrue(t, wr2.Parked, "w-del parked")
-		wr3, err := h.mgr.MarkWaitWithOptions(f.id, wPend.ConversationID, WakeModeMentions, WaitOptions{AllowParkWithActiveLease: true})
-		noErr(t, err, "park w-pend")
-		wantTrue(t, wr3.Parked, "w-pend parked")
-
-		past := time.Now().UTC().Add(-5 * time.Second)
-		ls := f.live()
-		ls.mu.Lock()
-		for _, mn := range []string{"w-nondel", "w-del", "w-pend"} {
-			mutateMemberForTest(ls, mn, func(m *MemberRecord) { m.LastActiveAt = past })
-		}
-		// Give w-pend a live unread pending wake so missed-wake reconciliation owns it, not StalledActive.
-		mutateMemberForTest(ls, "w-pend", func(m *MemberRecord) { m.PendingWakeSeq = m.LastReadSeq + 5 })
-		for _, tn := range []string{"t_nondel", "t_del", "t_pend"} {
-			mutateTaskForTest(ls, tn, func(task *TaskRecord) { task.UpdatedAt = past })
-		}
-		ls.mu.Unlock()
-		for _, m := range []*MemberRecord{wNonDel, wDel, wPend} {
-			clearMemberAtomicActivityForTest(h.mgr, f.id, m.Name, m.ConversationID)
-			h.ls.setStatus(m.ConversationID, "CASCADE_RUN_STATUS_IDLE")
-		}
-
-		// Snapshot check: only t_nondel is a StalledActive candidate.
-		_, _, _, stalled, _ := h.mgr.collectWatchdogSnapshotWithWaitingTimeout(time.Minute, 20*time.Millisecond, 50*time.Millisecond)
-		wantTrue(t, len(stalled) == 1, "expected exactly 1 StalledActive candidate, got %+v", stalled)
-		wantEq(t, stalled[0].taskName, "t_nondel", "expected t_nondel in StalledActive")
-		wantTrue(t, stalled[0].waitingExplicit, "expected waitingExplicit=true on stalled task")
-
-		// Tick watchdog -> w-nondel gets recovered; w-del receives 0 recovery nudges.
-		beforeNonDel := len(h.ls.sentFor(wNonDel.ConversationID))
-		beforeDel := len(h.ls.sentFor(wDel.ConversationID))
-		wd.tick()
-		wd.Join()
-
-		waitUntil(t, 2*time.Second, "w-nondel recovery wake", func() bool {
-			sent := h.ls.sentFor(wNonDel.ConversationID)
-			return len(sent) > beforeNonDel && strings.Contains(sent[len(sent)-1].Prompt, "[ACTIVE LEASE RECOVERY")
-		})
-		waitWakerIdle(t, h.mgr, f.id, "w-del", time.Second)
-		wantEq(t, len(h.ls.sentFor(wDel.ConversationID)), beforeDel, "delegated WaitingExplicit worker must not be recovered")
-
-		// If w-nondel stays IDLE past activeStallTimeout after recovery, EscalateActive notifies coordinator.
-		beforeCoord := len(h.ls.sentFor(f.coordConv))
-		time.Sleep(30 * time.Millisecond)
-		wd.tick()
-		wd.Join()
-		waitUntil(t, 2*time.Second, "coordinator active escalation", func() bool {
-			for _, msg := range h.ls.sentFor(f.coordConv)[beforeCoord:] {
-				if strings.Contains(msg.Prompt, "[ACTIVE LEASE ESCALATION]") && strings.Contains(msg.Prompt, "t_nondel") {
-					return true
-				}
-			}
-			return false
-		})
-	})
-
-	t.Run("swarm_quiescence_escalates_and_dedups_across_watchdog_reset", func(t *testing.T) {
-		h := newFastHarness(t, withStoppedWatchdog())
-		wd := newSwarmWatchdog(h.mgr, h.ls, 20*time.Millisecond)
-		t.Cleanup(wd.Stop)
-		wd.SetActiveStallTimeout(10 * time.Minute)
-		wd.SetWaitingActiveLeaseStallTimeout(10 * time.Minute)
-		wd.SetSwarmQuiescenceTimeout(40 * time.Millisecond)
-
-		f := h.initSwarm("conv-wd-quiesce", "Quiescence Swarm", "Detect all-parked swarm holding active task")
-		w1 := f.spawn("w-1", RoleWorker, "")
-		v1 := f.spawn("v-1", RoleVerifier, "", parked)
-		f.task("t_stuck", "Stuck active task", func(r *CreateTaskRequest) { r.Witnesses = []string{"v-1"} })
-		f.selfClaim("t_stuck", "w-1")
-
-		wr, err := h.mgr.MarkWaitWithOptions(f.id, w1.ConversationID, WakeModeMentions, WaitOptions{AllowParkWithActiveLease: true})
-		noErr(t, err, "park w-1")
-		wantTrue(t, wr.Parked && wr.WaitingExplicit, "w-1 parked")
-
-		past := time.Now().UTC().Add(-5 * time.Second)
-		ls := f.live()
-		ls.mu.Lock()
-		for _, mn := range []string{"w-1", "v-1"} {
-			mutateMemberForTest(ls, mn, func(m *MemberRecord) { m.LastActiveAt = past })
-		}
-		mutateTaskForTest(ls, "t_stuck", func(task *TaskRecord) { task.UpdatedAt = past })
-		ls.mu.Unlock()
-		clearMemberAtomicActivityForTest(h.mgr, f.id, "w-1", w1.ConversationID)
-		clearMemberAtomicActivityForTest(h.mgr, f.id, "v-1", v1.ConversationID)
-
-		// While w-1 is RUNNING in LS, quiescence must NOT fire.
-		h.ls.setStatus(w1.ConversationID, "CASCADE_RUN_STATUS_RUNNING")
-		h.ls.setStatus(v1.ConversationID, "CASCADE_RUN_STATUS_IDLE")
-		h.ls.setStatus(f.coordConv, "CASCADE_RUN_STATUS_IDLE")
-		wd.tick()
-		wd.Join()
-		wantFalseQuiescent := func() {
-			t.Helper()
-			for _, ev := range f.state().Attention {
-				wantTrue(t, ev.Kind != "swarm_quiescent", "unexpected swarm_quiescent attention: %+v", ev)
-			}
-		}
-		wantFalseQuiescent()
-
-		// Flip w-1 to IDLE -> escalates to @coordinator AND re-wakes w-1.
-		beforeCoord := len(h.ls.sentFor(f.coordConv))
-		beforeW1 := len(h.ls.sentFor(w1.ConversationID))
-		h.ls.setStatus(w1.ConversationID, "CASCADE_RUN_STATUS_IDLE")
-		wd.tick()
-		wd.Join()
-
-		waitUntil(t, 2*time.Second, "coordinator quiescence escalation", func() bool {
-			for _, msg := range h.ls.sentFor(f.coordConv)[beforeCoord:] {
-				if strings.Contains(msg.Prompt, "[SWARM QUIESCENCE]") && strings.Contains(msg.Prompt, "t_stuck") {
-					return true
-				}
-			}
-			return false
-		})
-		waitUntil(t, 2*time.Second, "parked lease-holder quiescence re-wake", func() bool {
-			for _, msg := range h.ls.sentFor(w1.ConversationID)[beforeW1:] {
-				if strings.Contains(msg.Prompt, "[SWARM QUIESCENCE RE-WAKE]") && strings.Contains(msg.Prompt, "t_stuck") {
-					return true
-				}
-			}
-			return false
-		})
-		expectSysEntry(t, f, "swarm_quiescent", func(e BoardEntry) bool {
-			return strings.Contains(e.Meta["active_tasks"], "t_stuck")
-		}, "expected swarm_quiescent board entry")
-
-		countQuiescent := func() int {
-			n := 0
-			for _, ev := range f.state().Attention {
-				if ev.Kind == "swarm_quiescent" {
-					n++
-				}
-			}
-			return n
-		}
-		wantEq(t, countQuiescent(), 1, "exactly 1 swarm_quiescent attention event")
-
-		// Deduplicate across a brand-new watchdog instance (simulating restart) even if w-1 re-parks on same lease.
-		ls.mu.Lock()
-		mutateMemberForTest(ls, "w-1", func(m *MemberRecord) {
-			m.State = MemberStateWaiting
-			m.WaitingExplicit = true
-			m.LastActiveAt = past
-			m.PendingWakeSeq = 0
-		})
-		ls.mu.Unlock()
-		clearMemberAtomicActivityForTest(h.mgr, f.id, "w-1", w1.ConversationID)
-		wd2 := newSwarmWatchdog(h.mgr, h.ls, 20*time.Millisecond)
-		t.Cleanup(wd2.Stop)
-		wd2.SetActiveStallTimeout(10 * time.Minute)
-		wd2.SetWaitingActiveLeaseStallTimeout(10 * time.Minute)
-		wd2.SetSwarmQuiescenceTimeout(40 * time.Millisecond)
-		wd2.tick()
-		wd2.Join()
-		wantEq(t, countQuiescent(), 1, "swarm_quiescent must dedup via persisted attention ID across restart")
-	})
-
-	t.Run("quiescence_suppressed_for_delegated_pending_wake_in_review_and_paused", func(t *testing.T) {
-		h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
-		f := h.initSwarm("conv-wd-quiesce-neg", "Quiescence Neg", "Suppress quiescence when not deadlocked", func(r *InitSwarmRequest) {
-			r.Recursion = &RecursionPolicy{MaxDepth: 2, MaxChildrenPerNode: 1}
-		})
-		w1 := f.spawn("w-1", RoleWorker, "")
-		w2 := f.spawn("w-2", RoleWorker, "")
-		v1 := f.spawn("v-1", RoleVerifier, "", parked)
-		f.task("t1", "Active task", func(r *CreateTaskRequest) { r.Witnesses = []string{"v-1"}; r.ReadOnly = true })
-		f.task("t2", "Review task", func(r *CreateTaskRequest) { r.Witnesses = []string{"v-1"}; r.ReadOnly = true })
-		f.selfClaim("t1", "w-1")
-		f.selfClaim("t2", "w-2")
-		f.report("w-2", "t2", "reported")
-		_, err := h.mgr.MarkWaitWithOptions(f.id, w1.ConversationID, WakeModeMentions, WaitOptions{AllowParkWithActiveLease: true})
-		noErr(t, err, "park w-1")
-		_, err = h.mgr.MarkWait(f.id, w2.ConversationID, WakeModeMentions)
-		noErr(t, err, "park w-2")
-
-		past := time.Now().UTC().Add(-5 * time.Second)
-		ageAll := func() {
-			ls := f.live()
-			ls.mu.Lock()
-			for _, mn := range []string{"w-1", "w-2", "v-1"} {
-				mutateMemberForTest(ls, mn, func(m *MemberRecord) {
-					m.State = MemberStateWaiting
-					m.WaitingExplicit = true
-					m.LastActiveAt = past
-					m.PendingWakeSeq = 0
-				})
-			}
-			mutateTaskForTest(ls, "t1", func(task *TaskRecord) { task.UpdatedAt = past })
-			ls.mu.Unlock()
-			for _, m := range []*MemberRecord{w1, w2, v1} {
-				clearMemberAtomicActivityForTest(h.mgr, f.id, m.Name, m.ConversationID)
-			}
-		}
-
-		// inReviewCount > 0 (t2 reported) -> suppressed.
-		ageAll()
-		_, _, qs := h.mgr.collectLivenessRecoverySnapshot(time.Minute, 10*time.Millisecond)
-		wantTrue(t, len(qs) == 0, "inReviewCount>0 must suppress quiescence: %+v", qs)
-
-		// Resolve t2 -> now quiescent.
-		f.review("v-1", "t2", false, "ok")
-		f.resolve("t2", "accept", "done")
-		ageAll()
-		_, _, qs = h.mgr.collectLivenessRecoverySnapshot(time.Minute, 10*time.Millisecond)
-		wantEq(t, len(qs), 1, "expected quiescence once inReviewCount==0")
-
-		// PendingWakeSeq > LastReadSeq -> suppressed.
-		ls := f.live()
-		ls.mu.Lock()
-		mutateMemberForTest(ls, "w-1", func(m *MemberRecord) { m.PendingWakeSeq = m.LastReadSeq + 1 })
-		ls.mu.Unlock()
-		_, _, qs = h.mgr.collectLivenessRecoverySnapshot(time.Minute, 10*time.Millisecond)
-		wantEq(t, len(qs), 0, "PendingWakeSeq>LastReadSeq must suppress quiescence")
-
-		// Paused swarm -> suppressed.
-		ageAll()
-		_, err = h.mgr.SetSwarmPaused(f.id, f.coordConv, true, "hold")
-		noErr(t, err, "pause")
-		_, _, qs = h.mgr.collectLivenessRecoverySnapshot(time.Minute, 10*time.Millisecond)
-		wantEq(t, len(qs), 0, "paused swarm must suppress quiescence")
-		_, err = h.mgr.SetSwarmPaused(f.id, f.coordConv, false, "resume")
-		noErr(t, err, "resume")
-
-		// Delegated task with active child swarm -> suppressed.
-		_ = f.sprout("w-1", "t1", "Child")
-		ageAll()
-		_, _, qs = h.mgr.collectLivenessRecoverySnapshot(time.Minute, 10*time.Millisecond)
-		wantEq(t, len(qs), 0, "delegated task with active child swarm must suppress quiescence")
-	})
-}
-
 func TestClaimTask_EnforcesSingleActiveLeaseUnlessAllowMultiLease(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	f := h.initSwarm("conv-coord-single-lease", "Single Active Lease", "Prevent stacking t4a on top of t6")
 	w4 := f.spawn("w-4", RoleWorker, "")
 	f.spawn("w-5", RoleWorker, "")
@@ -662,76 +395,3 @@ func TestClaimTask_EnforcesSingleActiveLeaseUnlessAllowMultiLease(t *testing.T) 
 	wantEq(t, okCount.Load(), int32(1), "strictly 1 concurrent claim may succeed for w-5")
 }
 
-func TestWaitLiveness_ReconcileRespectsWakeRouterPreconditionBackoff(t *testing.T) {
-	var attempts atomic.Int32
-	var block atomic.Bool
-	block.Store(true)
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		attempts.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		if block.Load() {
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"code":"failed_precondition","message":"failed_precondition: cannot send message: there is an ongoing battle in this conversation"}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{}`))
-	}))
-	defer srv.Close()
-
-	client := lsclient.New(srv.URL, "tok")
-	h := newFastHarness(t, withStoppedWatchdog())
-	h.mgr.waker.SetPreconditionBackoffForTests(180*time.Millisecond, 600*time.Millisecond)
-
-	f := h.initSwarm("conv-coord-waker-backoff", "WakeRouter Precond Backoff",
-		"Verify Manager collectWatchdogSnapshot and reconcilePendingWake share WakeRouter precondition backoff state",
-		func(r *InitSwarmRequest) { r.AutoDispatch = boolPtr(false) })
-	w1 := f.spawn("w1", RoleWorker, "")
-	h.ls.setStatus(w1.ConversationID, "CASCADE_RUN_STATUS_IDLE")
-	h.mgr.waker.SetHostDelivery(func(ctx context.Context, _ swarmruntime.WakeObservation, p lsclient.SendMessageParams) error {
-		return client.SendUserCascadeMessage(ctx, p)
-	})
-
-	ls := f.live()
-	ls.mu.Lock()
-	mutateMemberForTest(ls, w1.Name, func(m *MemberRecord) {
-		m.State = MemberStateWaiting
-		m.WaitingExplicit = true
-		m.PendingWakeSeq = 9
-		m.LastReadSeq = 0
-		m.LastWokenSeq = 0
-	})
-	ls.mu.Unlock()
-
-	h.mgr.waker.ScheduleEvent(wakeRequest{
-		swarmID: f.id, memberName: w1.Name, convID: w1.ConversationID,
-		seq: 9, reason: "test backoff", urgent: true, commitment: true,
-	})
-	waitFor(t, 3*time.Second, "WakeRouter precondition backoff recorded", func() bool {
-		return attempts.Load() >= 1 && h.mgr.waker.IsPrecondBackedOff(w1.ConversationID, 9)
-	})
-
-	before := attempts.Load()
-	_, pendingWakes, _, _, _ := h.mgr.collectWatchdogSnapshotWithWaitingTimeout(time.Minute, time.Minute, time.Minute)
-	wantTrue(t, !slices.ContainsFunc(pendingWakes, func(pw pendingWakeMember) bool {
-		return pw.swarmID == f.id && pw.memberName == w1.Name && pw.pendingWakeSeq == 9
-	}), "collectWatchdogSnapshot must omit w1 while WakeRouter precondition backoff active: %+v", pendingWakes)
-
-	h.mgr.reconcilePendingWake(pendingWakeMember{swarmID: f.id, memberName: w1.Name, convID: w1.ConversationID, pendingWakeSeq: 9})
-	time.Sleep(40 * time.Millisecond)
-	wantEq(t, attempts.Load(), before, "reconcilePendingWake must not hit LS while precondition-backed-off")
-
-	block.Store(false)
-	waitFor(t, 2*time.Second, "WakeRouter precondition backoff window expires", func() bool {
-		return !h.mgr.waker.IsPrecondBackedOff(w1.ConversationID, 9)
-	})
-	_, pendingWakes, _, _, _ = h.mgr.collectWatchdogSnapshotWithWaitingTimeout(time.Minute, time.Minute, time.Minute)
-	wantTrue(t, slices.ContainsFunc(pendingWakes, func(pw pendingWakeMember) bool {
-		return pw.swarmID == f.id && pw.memberName == w1.Name && pw.pendingWakeSeq == 9
-	}), "collectWatchdogSnapshot should include w1 after backoff expiry: %+v", pendingWakes)
-
-	h.mgr.reconcilePendingWake(pendingWakeMember{swarmID: f.id, memberName: w1.Name, convID: w1.ConversationID, pendingWakeSeq: 9})
-	waitFor(t, 2*time.Second, "reconcilePendingWake delivers after backoff expiry", func() bool {
-		return attempts.Load() > before
-	})
-}

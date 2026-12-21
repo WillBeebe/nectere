@@ -40,7 +40,7 @@ func TestQuietWorkspaceBurstAndDirectRequest(t *testing.T) {
 		t.Run(fmt.Sprintf("remote_%t", remote), func(t *testing.T) {
 			t.Setenv("NECTERE_WORKSPACE_WAKE_POLICY", "quiet")
 			dir := initTestGitRepo(t)
-			h := newTestHarness(t, withStoppedWatchdog(), withClock(time.Now().UTC()), withTiming(5*time.Millisecond, 5*time.Millisecond))
+			h := newTestHarness(t, withStoppedPromptSupervisor(), withClock(time.Now().UTC()), withTiming(5*time.Millisecond, 5*time.Millisecond))
 			h.mgr.SetPeerWakeRateLimitForTests(1, time.Minute)
 			f := initWSSwarm(h, "conv-quiet", "Quiet board", "Test activity", "file://"+dir)
 			status, err := h.mgr.WorkspaceStatus(h.ctx, WorkspaceStatusRequest{WSKey: dir, IncludeDirty: boolPtr(false)})
@@ -90,7 +90,7 @@ func TestQuietWorkspaceBurstAndDirectRequest(t *testing.T) {
 
 func TestWorkspaceShadowRoutesAndObserves(t *testing.T) {
 	t.Setenv("NECTERE_WORKSPACE_WAKE_POLICY", "shadow")
-	h := newTestHarness(t, withStoppedWatchdog(), withTiming(5*time.Millisecond, 5*time.Millisecond))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withTiming(5*time.Millisecond, 5*time.Millisecond))
 	dir := initTestGitRepo(t)
 	f := initWSSwarm(h, "conv-shadow", "Shadow board", "Observe only", "file://"+dir)
 	count := func() uint64 {

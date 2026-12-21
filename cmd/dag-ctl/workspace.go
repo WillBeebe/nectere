@@ -459,22 +459,55 @@ func doAuthenticatedJSONRequest(client *http.Client, baseURL, sidecarToken, exec
 	return out, nil
 }
 
+type repeatedStringFlag []string
+
+func (f *repeatedStringFlag) String() string { return strings.Join(*f, ",") }
+
+func (f *repeatedStringFlag) Set(v string) error {
+	trimmed := strings.TrimSpace(v)
+	if trimmed == "" {
+		return errors.New("value must not be empty")
+	}
+	*f = append(*f, trimmed)
+	return nil
+}
+
 func runExecTest(args []string, stdout io.Writer) (int, error) {
 	fs := flag.NewFlagSet("exec-test", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	workspace := fs.String("workspace", "", "target workspace directory (defaults to current working directory)")
 	timeoutSec := fs.Int("timeout", 0, "optional execution timeout in seconds")
 	bypassCache := fs.Bool("bypass-cache", false, "force fresh execution instead of cached ExecutionReceipt")
+	runClass := fs.String("run-class", "", "P2C run class (pure_pinned|fresh_independent|mutable_bounded|external_effect; omitted=fail-closed no reuse)")
+	repetitionID := fs.String("repetition-id", "", "explicit repetition ID (forces isolated non-coalesced run)")
+	scope := fs.String("scope", "", "isolation/authorization scope")
+	principal := fs.String("principal", "", "caller principal override (must match verified identity)")
+	policyDigest := fs.String("policy-digest", "", "optional policy digest for Authorizer")
+	allowBoundedReuse := fs.Bool("allow-bounded-reuse", false, "allow TTL-bounded reuse for mutable_bounded")
+	boundedValidity := fs.String("bounded-validity", "", "bounded reuse validity duration (e.g. 30s, 5m)")
+	mutableInputs := fs.Bool("mutable-inputs", false, "declare inputs mutable (withholds reusable cache)")
+	outputRelPath := fs.String("output-rel-path", "", "workspace-relative output artifact path to bind")
 	execTokenFlag := fs.String("exec-token", "", "optional signed NECTERE_EXEC_TOKEN override")
 	asJSON := fs.Bool("json", false, "output raw JSON")
 	envFlags := make(kvFlags)
 	fs.Var(envFlags, "env", "allowlisted environment variable KEY=VALUE (repeatable)")
+	var generatedInputs, embeddedInputs, siblingModuleRoots, trustedRunners repeatedStringFlag
+	fs.Var(&generatedInputs, "generated-input", "workspace-relative generated input path/glob (repeatable)")
+	fs.Var(&embeddedInputs, "embedded-input", "workspace-relative embedded input path/glob (repeatable)")
+	fs.Var(&siblingModuleRoots, "sibling-module-root", "local sibling module root directory (repeatable)")
+	fs.Var(&trustedRunners, "trusted-runner", "allowed runner ID for receipt trust (repeatable)")
 	if err := fs.Parse(args); err != nil {
-		return 1, fmt.Errorf("usage: dag-ctl exec-test [--workspace <dir>] [--timeout <sec>] [--bypass-cache] [--env K=V] [--json] -- <cmd...>: %w", err)
+		return 1, fmt.Errorf("usage: dag-ctl exec-test [--workspace <dir>] [--timeout <sec>] [--run-class <class>] [--repetition-id <id>] [--scope <scope>] [--bypass-cache] [--env K=V] [--json] -- <cmd...>: %w", err)
 	}
 	argv := fs.Args()
 	if len(argv) == 0 {
-		return 1, errors.New("usage: dag-ctl exec-test [--workspace <dir>] [--timeout <sec>] [--bypass-cache] [--env K=V] [--json] -- <cmd...>")
+		return 1, errors.New("usage: dag-ctl exec-test [--workspace <dir>] [--timeout <sec>] [--run-class <class>] [--repetition-id <id>] [--scope <scope>] [--bypass-cache] [--env K=V] [--json] -- <cmd...>")
+	}
+	if bv := strings.TrimSpace(*boundedValidity); bv != "" {
+		d, pErr := time.ParseDuration(bv)
+		if pErr != nil || d < 0 {
+			return 1, fmt.Errorf("invalid --bounded-validity duration %q", bv)
+		}
 	}
 
 	wsDir := strings.TrimSpace(*workspace)
@@ -506,6 +539,45 @@ func runExecTest(args []string, stdout io.Writer) (int, error) {
 	if *timeoutSec > 0 {
 		payload["timeout_ms"] = int64(*timeoutSec) * 1000
 		payload["timeout_seconds"] = *timeoutSec
+	}
+	if rc := strings.TrimSpace(*runClass); rc != "" {
+		payload["run_class"] = rc
+	}
+	if rep := strings.TrimSpace(*repetitionID); rep != "" {
+		payload["repetition_id"] = rep
+	}
+	if sc := strings.TrimSpace(*scope); sc != "" {
+		payload["scope"] = sc
+	}
+	if pr := strings.TrimSpace(*principal); pr != "" {
+		payload["principal"] = pr
+	}
+	if pd := strings.TrimSpace(*policyDigest); pd != "" {
+		payload["policy_digest"] = pd
+	}
+	if len(generatedInputs) > 0 {
+		payload["generated_inputs"] = []string(generatedInputs)
+	}
+	if len(embeddedInputs) > 0 {
+		payload["embedded_inputs"] = []string(embeddedInputs)
+	}
+	if len(siblingModuleRoots) > 0 {
+		payload["sibling_module_roots"] = []string(siblingModuleRoots)
+	}
+	if len(trustedRunners) > 0 {
+		payload["trusted_runners"] = []string(trustedRunners)
+	}
+	if *allowBoundedReuse {
+		payload["allow_bounded_reuse"] = true
+	}
+	if bv := strings.TrimSpace(*boundedValidity); bv != "" {
+		payload["bounded_validity"] = bv
+	}
+	if *mutableInputs {
+		payload["mutable_inputs"] = true
+	}
+	if outRel := strings.TrimSpace(*outputRelPath); outRel != "" {
+		payload["output_rel_path"] = outRel
 	}
 
 	var raw []byte

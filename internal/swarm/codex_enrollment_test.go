@@ -7,7 +7,7 @@ import (
 )
 
 func TestCodexMixedEnrollmentRoutesExplicitAndInferredTaskTiers(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	efforts := []string{"low", "medium", "high", "xhigh"}
 	h.ls.setModels([]lsclient.ModelInfo{
 		{ModelEnum: "gpt-6.2-sol", Label: "GPT-6.2 Sol", IsDefault: true, SupportedReasoningEfforts: efforts},

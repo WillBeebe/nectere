@@ -11,7 +11,7 @@ import (
 )
 
 // RestartRecoverySummary reports how many active swarms and members were queued
-// for watchdog wake reconciliation after a daemon restart.
+// for wake reconciliation after a daemon restart.
 type RestartRecoverySummary struct {
 	Swarms       int
 	LocalMembers int
@@ -19,10 +19,11 @@ type RestartRecoverySummary struct {
 }
 
 // ReconcileRestartedSwarms records deferred wakes for active, non-paused swarms
-// that hold in-flight work or unread remote-dispatch hazards after a daemon restart.
-// Idle, paused, held, and already-pending swarms are left untouched; the watchdog
-// delivers each queued wake only once the target conversation reports idle, and
-// active remote tasks are never retried or reassigned automatically.
+// that hold in-flight work or unread remote-dispatch hazards after a daemon restart,
+// and actively schedules both newly recorded and pre-existing deferred local wakes
+// through the WakeRouter so wakes are never stranded on startup.
+// Idle, paused, held, and explicitly parked members are left untouched, and active
+// remote tasks are never retried or reassigned automatically.
 func (m *Manager) ReconcileRestartedSwarms() RestartRecoverySummary {
 	var summary RestartRecoverySummary
 	if m == nil {
@@ -104,8 +105,33 @@ func (m *Manager) ReconcileRestartedSwarms() RestartRecoverySummary {
 			wakeCoord = len(activeRemoteSet) > 0 || len(reportedRemoteSet) > 0 || len(readyResolveSet) > 0 || hasUnreadHazard
 		}
 
+		// Collect any pre-existing undelivered deferred wakes persisted before restart
+		// so they are actively scheduled on startup rather than stranded.
+		var preExistingWakes []wakeRequest
+		for _, mem := range ls.aggregate.Members() {
+			if mem == nil || mem.State == MemberStateKilled || mem.ConversationID == "" || isRemoteSwarmMember(mem) {
+				continue
+			}
+			if memberHasPendingWake(mem) {
+				preExistingWakes = append(preExistingWakes, wakeRequest{
+					swarmID:    ls.swarmID,
+					memberName: mem.Name,
+					convID:     mem.ConversationID,
+					modelEnum:  mem.ModelEnum,
+					seq:        mem.PendingWakeSeq,
+					reason:     "deferred wake pending across daemon restart",
+					commitment: true,
+				})
+			}
+		}
+
 		if len(localSet) == 0 && !wakeCoord {
 			ls.mu.Unlock()
+			if m.waker != nil {
+				for _, wk := range preExistingWakes {
+					m.waker.ScheduleEvent(wk)
+				}
+			}
 			continue
 		}
 
@@ -160,6 +186,8 @@ func (m *Manager) ReconcileRestartedSwarms() RestartRecoverySummary {
 			continue
 		}
 
+		wakes := make([]wakeRequest, 0, len(localTargets)+1+len(preExistingWakes))
+		wakes = append(wakes, preExistingWakes...)
 		for _, name := range localTargets {
 			if mem := ls.aggregate.Member(name); mem != nil && mem.State != MemberStateKilled && mem.ConversationID != "" {
 				ls.aggregate.ApplyWakeDeferred(lifecycle.WakeDeferredCommand{
@@ -168,6 +196,16 @@ func (m *Manager) ReconcileRestartedSwarms() RestartRecoverySummary {
 				})
 				ls.dirtySet.MarkMember(name)
 				summary.LocalMembers++
+				wakes = append(wakes, wakeRequest{
+					swarmID:      ls.swarmID,
+					memberName:   name,
+					convID:       mem.ConversationID,
+					modelEnum:    mem.ModelEnum,
+					seq:          entry.Seq,
+					reason:       "daemon restarted with in-flight work",
+					actionPrompt: text,
+					commitment:   true,
+				})
 			}
 		}
 		if wakeCoord {
@@ -177,6 +215,16 @@ func (m *Manager) ReconcileRestartedSwarms() RestartRecoverySummary {
 			})
 			ls.dirtySet.MarkMember(RoleCoordinator)
 			summary.Coordinators++
+			wakes = append(wakes, wakeRequest{
+				swarmID:      ls.swarmID,
+				memberName:   RoleCoordinator,
+				convID:       coord.ConversationID,
+				modelEnum:    coord.ModelEnum,
+				seq:          entry.Seq,
+				reason:       "daemon restarted with in-flight work",
+				actionPrompt: text,
+				commitment:   true,
+			})
 		}
 		ls.aggregate.Touch(m.nowForLineage().UTC())
 		ls.dirtySet.MarkMeta()
@@ -184,6 +232,12 @@ func (m *Manager) ReconcileRestartedSwarms() RestartRecoverySummary {
 		_ = ls.flushDirtyLocked()
 		summary.Swarms++
 		ls.mu.Unlock()
+
+		if m.waker != nil {
+			for _, wk := range wakes {
+				m.waker.ScheduleEvent(wk)
+			}
+		}
 	}
 
 	return summary

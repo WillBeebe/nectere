@@ -51,15 +51,28 @@ func buildClaimProtocolSpecV3(protocolID string, taskSpec nex.TaskSpec, nextGen 
 	}
 
 	witnessIDs := slices.Clone(req.RequiredWitnessIDs)
+	allowedWitnessIDs := slices.Clone(req.AllowedWitnessIDs)
+	if len(allowedWitnessIDs) == 0 {
+		allowedWitnessIDs = witnessIDs
+	}
 	var quorum *nex.WitnessQuorum
 	if len(witnessIDs) > 0 {
 		reqM := len(witnessIDs)
 		if req.DissentPolicy == "majority" {
 			reqM = (len(witnessIDs) / 2) + 1
 		}
+		reqFams := req.RequiredFamilies
+		if reqFams < 0 {
+			reqFams = 0
+		}
+		if reqFams > reqM {
+			reqFams = reqM
+		}
 		quorum = &nex.WitnessQuorum{
-			RequiredM: reqM,
-			TotalN:    len(witnessIDs),
+			RequiredM:                reqM,
+			TotalN:                   len(witnessIDs),
+			RequiredFamilies:         reqFams,
+			RequireStrictCrossFamily: req.RequireStrictCrossFamily,
 		}
 	}
 	deciderID := req.Coordinator.ID()
@@ -82,7 +95,7 @@ func buildClaimProtocolSpecV3(protocolID string, taskSpec nex.TaskSpec, nextGen 
 				Terminal:         true,
 				Quorum:           quorum,
 				AllowedWorkers:   []string{req.Worker.ID()},
-				AllowedWitnesses: witnessIDs,
+				AllowedWitnesses: allowedWitnessIDs,
 				AllowedDeciders:  []string{deciderID},
 			},
 		},

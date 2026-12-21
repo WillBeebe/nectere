@@ -49,7 +49,7 @@ func stopSurgeryFixtureBackground(t *testing.T, m *Manager) {
 func TestDAGSurgeryRejectsPausedCommitments(t *testing.T) {
 	for _, phase := range []string{"claim", "report", "review"} {
 		t.Run(phase, func(t *testing.T) {
-			h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+			h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 			f := h.initSwarm("coord-"+phase, "operation fence", "preserve committed authority", func(r *InitSwarmRequest) {
 				r.AutoDispatch = dagBoolPtr(false)
 				r.AutoSettle = false
@@ -216,7 +216,7 @@ func TestDAGSurgeryRejectsPausedCommitments(t *testing.T) {
 }
 
 func TestDAGSurgeryFencesDownstreamClosureBeforePlanRevision(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	f := h.initSwarm("coord-closure", "closure fence", "reject before any GoalStore side effect", func(r *InitSwarmRequest) { r.AutoDispatch = dagBoolPtr(false) })
 	f.task("root", "original")
 	f.task("child", "depends on root", func(r *CreateTaskRequest) {

@@ -654,7 +654,7 @@ func TestTurnLoop_NoStalledReviewerTokenPolling(t *testing.T) {
 
 	// Simulate repeated watchdog PeriodicMaintenance ticks + MarkWait confirmations.
 	for i := 0; i < 5; i++ {
-		mgr.onTurnLoopWatchdogPeriodic(ctx)
+		mgr.onTurnLoopPeriodic(ctx)
 		if _, err := mgr.MarkWait(snap.SwarmID, ver.ConversationID, WakeModeMentions); err != nil {
 			t.Fatalf("MarkWait: %v", err)
 		}

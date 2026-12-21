@@ -54,7 +54,7 @@ func corruptLocalPacket(packet []byte) []byte {
 }
 
 func TestLocalCoordinationBoard(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	f := h.initSwarm("coord", "local board", "authenticate posts before routing")
 	worker := f.spawn("worker", RoleWorker, "flash-lite", parked)
 	tap, call, controller := tapLocalCoordination(t, f)
@@ -114,7 +114,7 @@ func TestLocalCoordinationBoard(t *testing.T) {
 }
 
 func TestLocalCoordinationTaskDelivery(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	f := h.initSwarm("coord", "local tasks", "verify every operation before applying")
 	worker := f.spawn("worker", RoleWorker, "flash-lite", parked)
 	f.task("task", "write result", roTask)
@@ -175,7 +175,7 @@ func TestLocalCoordinationTaskDelivery(t *testing.T) {
 }
 
 func TestLocalCoordinationOversize(t *testing.T) {
-	f := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker()).initSwarm("coord", "local large", "multi-stream delivery")
+	f := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker()).initSwarm("coord", "local large", "multi-stream delivery")
 	tap, _, _ := tapLocalCoordination(t, f)
 	req := PostBoardRequest{SwarmID: f.id, CallerConvID: f.coordConv, Text: strings.Repeat("a", coordination.MaxPayloadBytes+1)}
 	before := f.state().BoardSeq
@@ -198,7 +198,7 @@ func TestLocalCoordinationOversize(t *testing.T) {
 }
 
 func TestLocalCoordinationSkipsRemoteEnvelope(t *testing.T) {
-	f := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker()).initSwarm("coord", "remote", "avoid double signing")
+	f := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker()).initSwarm("coord", "remote", "avoid double signing")
 	f.mgr.SetFederationDispatcher(&cl1BaseFed{pickerPeer: "peer-1", pickerSlots: 4, pickerOK: true})
 	f.spawn("remote", RoleWorker, "pro", func(r *SpawnMemberRequest) { r.Transport, r.ComlinkPeer = TransportComlink, "peer-1" })
 	f.task("task", "remote task", roTask)
@@ -211,7 +211,7 @@ func TestLocalCoordinationSkipsRemoteEnvelope(t *testing.T) {
 }
 
 func TestLocalCoordinationSelfClaimAndStage(t *testing.T) {
-	f := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker()).initSwarm("coord", "self claim", "verify staged delivery")
+	f := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker()).initSwarm("coord", "self claim", "verify staged delivery")
 	worker := f.spawn("worker", RoleWorker, "flash-lite", parked)
 	f.task("task", "write output", roTask, func(r *CreateTaskRequest) {
 		r.Outputs = []string{"output", "diff"}

@@ -319,7 +319,7 @@ func TestResolveCheckpointModel_LiteFallbackAndGuards(t *testing.T) {
 func TestContextCompactController_LifecycleOffloadAndTrialFlush(t *testing.T) {
 	tr := &compactTestTransport{}
 	h, tls, runner := newTaperTestHarness(t, tr)
-	h.mgr.watchdog.Stop()
+	h.mgr.promptSupervisor.Stop()
 	// Keep auto-taper in shadow so only contextCompact drives compaction here.
 	tPol := testTaperPolicy(func(p *DynamicModelPolicy) { p.Mode = TaperModeShadow })
 	h.mgr.SetDynamicModelPolicy(tPol)
@@ -408,7 +408,7 @@ func TestContextCompactController_LifecycleOffloadAndTrialFlush(t *testing.T) {
 
 func TestLocalCompactionCapabilityAndSafeResume(t *testing.T) {
 	h, tls, _ := newTaperTestHarness(t, nil)
-	h.mgr.watchdog.Stop()
+	h.mgr.promptSupervisor.Stop()
 	f := h.initSwarm("compact-coord", "Compact guards", "Resume only interrupted workers", func(r *InitSwarmRequest) {
 		r.AutoDispatch = boolPtr(false)
 	})
@@ -566,12 +566,12 @@ func TestContextCompactController_RemoteComlinkProgressAndCompaction(t *testing.
 		ActiveMutatingTool:   false,
 		Usage:                &lsclient.TokenUsage{LastCallContextTokens: 192_000, InputTokens: 12_000, CacheReadTokens: 180_000, ModelCalls: 4},
 	})
-	h.mgr.watchdog.tick()
+	h.mgr.promptSupervisor.tick()
 	waitFor(t, 3*time.Second, "remote Comlink compaction RPC", func() bool {
 		if rpcCount.Load() == 1 {
 			return true
 		}
-		h.mgr.watchdog.tick()
+		h.mgr.promptSupervisor.tick()
 		return rpcCount.Load() == 1
 	})
 
@@ -603,7 +603,7 @@ func TestContextCompactController_RemoteComlinkProgressAndCompaction(t *testing.
 func TestModelTaper_CrossCheckpointCompactPiggyback(t *testing.T) {
 	tr := &compactTestTransport{}
 	h, tls, _ := newTaperTestHarness(t, tr)
-	h.mgr.watchdog.Stop()
+	h.mgr.promptSupervisor.Stop()
 	// Keep standalone contextCompact in shadow so only model_taper_midtask triggers Compact.
 	h.mgr.SetContextCompactPolicy(ContextCompactPolicy{
 		Mode:                    TaperModeShadow,

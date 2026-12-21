@@ -215,7 +215,7 @@ func TestWorkspaceBusMessagesTTLHopsWakesAndCursors(t *testing.T) {
 func TestWorkspaceBusRemoteIngestionCapsExpiryAndBlackboard(t *testing.T) {
 	repoDir := initTestGitRepo(t)
 	wsURI := "file://" + repoDir
-	h := newTestHarness(t, withMesh(), withStoppedWatchdog(), withClock(time.Now().UTC()))
+	h := newTestHarness(t, withMesh(), withStoppedPromptSupervisor(), withClock(time.Now().UTC()))
 
 	fA := initWSSwarm(h, "conv-coord-a", "Swarm A", "Goal A", wsURI)
 	fB := initWSSwarm(h, "conv-coord-b", "Swarm B", "Goal B", wsURI)
@@ -459,7 +459,7 @@ func TestWorkspaceBusVersionMonotonicAcrossRestart(t *testing.T) {
 
 func TestWorkspaceBusIdenticalRemoteAnnounceNoVersionBump(t *testing.T) {
 	repoDir := initTestGitRepo(t)
-	h := newTestHarness(t, withStoppedWatchdog(), withClock(time.Now().UTC()))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withClock(time.Now().UTC()))
 	h.initSwarm("conv-local", "Local Swarm", "Local", func(r *InitSwarmRequest) { r.WorkspaceURIs = []string{"file://" + repoDir} })
 	status := func() *WorkspaceStatusReport {
 		st, err := h.mgr.WorkspaceStatus(h.ctx, WorkspaceStatusRequest{WSKey: repoDir, IncludeDirty: boolPtr(false)})
@@ -497,7 +497,7 @@ func TestWorkspaceBusIdenticalRemoteAnnounceNoVersionBump(t *testing.T) {
 
 func TestWorkspaceBusRemoteWakeRateLimitKeyedByHost(t *testing.T) {
 	repoDir := initTestGitRepo(t)
-	h := newTestHarness(t, withStoppedWatchdog(), withClock(time.Now().UTC()))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withClock(time.Now().UTC()))
 	h.mgr.waker.SetDebounce(5 * time.Millisecond)
 	const wakeCap = 3
 	h.mgr.SetPeerWakeRateLimitForTests(wakeCap, time.Minute)
@@ -538,7 +538,7 @@ func TestWorkspaceBusRemoteWakeRateLimitKeyedByHost(t *testing.T) {
 func TestWorkspaceBusLastTouchedDirtyAttribution(t *testing.T) {
 	repoDir := initTestGitRepo(t)
 	wsURI, normKey := "file://"+repoDir, activeconv.NormalizeWorkspaceKey(repoDir)
-	h := newTestHarness(t, withStoppedWatchdog(), withClock(time.Now().UTC().Truncate(time.Second)))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withClock(time.Now().UTC().Truncate(time.Second)))
 	f := h.initSwarm("conv-coord-touch", "Touch Swarm", "Track settled touches", func(r *InitSwarmRequest) { r.WorkspaceURIs = []string{wsURI} })
 	ownFileTask(f, "w1", "v1", "t_a", "file_a.go")
 	writeTestFile(t, filepath.Join(repoDir, "file_a.go"), "package demo\n// by w1\n")

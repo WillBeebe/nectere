@@ -1277,11 +1277,18 @@ func (w *WakeRouter) flush(key string) {
 			if nowNano-prev >= int64(15*time.Second) && w.lastErrLogNano.CompareAndSwap(prev, nowNano) {
 				log.Printf("[nectere/wake] send_error swarm=%s member=%s seq=%d err=%v", target.swarmID, target.memberName, target.latestSeq, err)
 			}
+			if target.retryCount < len(backoffs) {
+				delay := backoffs[target.retryCount]
+				retryTarget := *target
+				retryTarget.retryCount++
+				retryTarget.freshStatus = false
+				w.requeueRetry(key, &retryTarget, delay)
+				m.ObserveRetry(wakeReasonSendError)
+			}
 		}
 		if observer != nil {
 			observer(target.observation(WakeDeferred, fmt.Sprintf("wake send error (%v): %s", err, reasonSummary)))
 		} else if onDeferred != nil {
-			// Record PendingWakeSeq on send failure so watchdog IDLE reconciliation can retry delivery.
 			onDeferred(target.swarmID, target.memberName, target.latestSeq, fmt.Sprintf("wake send error (%v): %s", err, reasonSummary))
 		}
 	}

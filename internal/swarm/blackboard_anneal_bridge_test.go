@@ -23,7 +23,7 @@ func (p *annealReplacementPersistence) AppendBlackboard(_ string, entry Blackboa
 func TestBlackboardAnnealHookRejectsPriorEnrollment(t *testing.T) {
 	for _, kind := range []string{BlackboardKindContract, BlackboardKindInterfaceReservation} {
 		t.Run(kind, func(t *testing.T) {
-			h := newFastHarness(t, withStoppedWatchdog(), withStoppedWaker())
+			h := newFastHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 			f := h.initSwarm("coord", "contract enrollment", "preserve replacement")
 			worker := f.spawn("worker", RoleWorker, "flash-lite", parked)
 			live := f.live()

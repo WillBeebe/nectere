@@ -11,11 +11,11 @@ import (
 )
 
 const (
-	// DefaultPkgProbeTimeout bounds each read-only watchdog `go build` probe.
+	// DefaultPkgProbeTimeout bounds each read-only `go build` probe.
 	DefaultPkgProbeTimeout = 15 * time.Second
 
 	// MaxPkgProbeRedFailures is the number of consecutive red `go build` probes
-	// allowed on a typed-barrier wait before escalating to the breaking peer and @coordinator.
+	// allowed before escalating a broken blocked package.
 	MaxPkgProbeRedFailures = 2
 )
 
@@ -75,7 +75,6 @@ func NormalizeGoPkgTarget(raw string) (string, error) {
 	if cleaned == "." || cleaned == "..." {
 		return "./" + cleaned, nil
 	}
-	// Preserve qualified import paths such as github.com/org/repo/pkg or domain/pkg.
 	firstSeg, _, hasSlash := strings.Cut(cleaned, "/")
 	if hasSlash && strings.Contains(firstSeg, ".") && !strings.HasPrefix(s, "./") {
 		return cleaned, nil
@@ -102,11 +101,9 @@ func PackageTargetsMatch(blockedPkg, recoveredTarget string) bool {
 	if wantTrim == gotTrim {
 		return true
 	}
-	// Compare unqualified suffix against full import path (e.g. module/internal/foo vs ./internal/foo).
 	if strings.HasSuffix(gotTrim, "/"+wantTrim) || strings.HasSuffix(wantTrim, "/"+gotTrim) {
 		return true
 	}
-	// Match recursive wildcard verification (`./...` or `./internal/...`).
 	if gotTrim == "..." {
 		return true
 	}
@@ -161,38 +158,4 @@ func ProbePackageBuild(ctx context.Context, exec PkgBuildExecutor, workspaceDir,
 		out.NormalizedPkg = res.NormalizedPkg
 	}
 	return out
-}
-
-// ResetActiveTaskRecovery clears cached active-lease recovery and escalation latches
-// for (swarmID, taskName, gen, assignee) so repeat parks or early wakes on the same
-// task generation receive a fresh 2-probe recovery/escalation cycle.
-func (w *Watchdog) ResetActiveTaskRecovery(swarmID, taskName string, gen uint64, assignee string) {
-	if w == nil || swarmID == "" || taskName == "" || assignee == "" {
-		return
-	}
-	key := watchdogActiveTaskKey(swarmID, taskName, gen, assignee)
-	w.mu.Lock()
-	delete(w.activeRecovered, key)
-	delete(w.activeEscalated, key)
-	w.mu.Unlock()
-}
-
-// ResetActiveTaskEscalation clears the escalation latch and refreshes activeRecovered
-// to now when EscalateActive observes fewer than MaxPkgProbeRedFailures red probes,
-// guaranteeing a follow-up probe after activeStallTimeout rather than wedging silently.
-func (w *Watchdog) ResetActiveTaskEscalation(swarmID, taskName string, gen uint64, assignee string, now time.Time) {
-	if w == nil || swarmID == "" || taskName == "" || assignee == "" {
-		return
-	}
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
-	key := watchdogActiveTaskKey(swarmID, taskName, gen, assignee)
-	w.mu.Lock()
-	delete(w.activeEscalated, key)
-	if w.activeRecovered == nil {
-		w.activeRecovered = make(map[string]time.Time)
-	}
-	w.activeRecovered[key] = now
-	w.mu.Unlock()
 }

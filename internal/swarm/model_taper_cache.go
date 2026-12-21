@@ -146,7 +146,7 @@ func (c *dynamicModelController) waitForPendingFlush(ctx context.Context, scKey 
 	}
 }
 
-func (c *dynamicModelController) maybeFlushPendingSwitches(w *swarmWatchdog) {
+func (c *dynamicModelController) maybeFlushPendingSwitches(w *swarmPromptSupervisor) {
 	if !c.hasPendingSwitches() || c.closed.Load() {
 		return
 	}
@@ -192,7 +192,7 @@ func (c *dynamicModelController) maybeFlushPendingForConv(convID string) {
 	}
 }
 
-func (c *dynamicModelController) maybeFlushPendingSwitch(w *swarmWatchdog, scKey string) {
+func (c *dynamicModelController) maybeFlushPendingSwitch(w *swarmPromptSupervisor, scKey string) {
 	if c == nil || scKey == "" || c.closed.Load() || !c.hasPendingSwitch(scKey) {
 		return
 	}
@@ -233,7 +233,7 @@ func (c *dynamicModelController) maybeFlushPendingSwitch(w *swarmWatchdog, scKey
 		defer cancel()
 		_ = c.tryFlushPendingSwitchLockedOwner(fCtx, scKey, nil, false)
 	}
-	if w != nil && w.Watchdog != nil {
+	if w != nil && w.HostPromptSupervisor != nil {
 		w.Go(run)
 	} else {
 		go run(context.Background())
@@ -498,7 +498,7 @@ func (c *dynamicModelController) commitMidTaskSwitch(
 		remoteRes        RemoteMidTaskTaperResult
 		interruptStart   time.Time
 		key              = taperTaskKey{swarmID: in.swarmID, taskName: in.canonTask}
-		flightKey        = watchdogActiveTaskKey(in.swarmID, in.canonTask, in.snapGen, in.normMem)
+		flightKey        = activeTaskKey(in.swarmID, in.canonTask, in.snapGen, in.normMem)
 		remoteCompactNow bool
 		remoteCkptModel  string
 		canceledCalls    int

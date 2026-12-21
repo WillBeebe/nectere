@@ -573,12 +573,12 @@ func (m *Manager) jevOnBlackboardPut(entry BlackboardEntry) {
 	})
 }
 
-// jevOnAskQuestion is a no-op retained for watchdog bridge compatibility; ask_question shadow hook was pruned.
-func (m *Manager) jevOnAskQuestion(watchedMember, lsclient.WaitingStep, []lsclient.AskQuestionEntry, string) {
+// jevOnAskQuestion is a no-op retained for prompt supervisor bridge compatibility; ask_question shadow hook was pruned.
+func (m *Manager) jevOnAskQuestion(supervisedMember, lsclient.WaitingStep, []lsclient.AskQuestionEntry, string) {
 }
 
-// jevOnPermissionEval is a no-op retained for watchdog bridge compatibility; perm_triage shadow hook was pruned.
-func (m *Manager) jevOnPermissionEval(watchedMember, lsclient.WaitingStep, coordinator.PermissionDecision, string, bool, bool) {
+// jevOnPermissionEval is a no-op retained for prompt supervisor bridge compatibility; perm_triage shadow hook was pruned.
+func (m *Manager) jevOnPermissionEval(supervisedMember, lsclient.WaitingStep, coordinator.PermissionDecision, string, bool, bool) {
 }
 
 func (m *Manager) jevOnAttentionResolved(swarmID, eventID, kind, taskName string, _, hasGuidance bool) {

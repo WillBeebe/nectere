@@ -57,7 +57,7 @@ func TestReviewDecisionDedup_JevRunnerSuppressesDuplicateDissentTriage(t *testin
 	runner := newActiveReviewTestRunner(t, tr)
 	defer func() { _ = runner.Close() }()
 
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	defer h.mgr.Close()
 
 	// Attach the same runner to both Jev hooks and Decisions bridge, plus a remote fallback.
@@ -130,7 +130,7 @@ func TestReviewDecisionDedup_RemoteOnlyFallbackWhenJevRunnerNil(t *testing.T) {
 	var remoteDissentCalls atomic.Int32
 	var remoteReflexCalls atomic.Int32
 
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	defer h.mgr.Close()
 
 	// JevRunner == nil, DecisionsRunner == nil, RemoteDecisionEvaluator != nil.
@@ -212,7 +212,7 @@ func TestReviewDecisionDedup_LocalDecisionsFallbackWhenJevRunnerNil(t *testing.T
 	runner := newActiveReviewTestRunner(t, tr)
 	defer func() { _ = runner.Close() }()
 
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	defer h.mgr.Close()
 
 	// JevRunner == nil, DecisionsRunner != nil: WitnessReview must fall back to TriggerDAGReflexAsync & TriggerDissentTriageAsync.
@@ -271,7 +271,7 @@ func TestReviewDecisionDedup_BatchSuppressesDuplicateDissentTriage(t *testing.T)
 	runner := newActiveReviewTestRunner(t, tr)
 	defer func() { _ = runner.Close() }()
 
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	defer h.mgr.Close()
 	h.mgr.SetJevRunner(runner)
 	h.mgr.SetDecisionsRunner(runner)
@@ -359,7 +359,7 @@ func TestReviewDecisionDedup_BatchFallbackWhenJevRunnerNil(t *testing.T) {
 	runner := newActiveReviewTestRunner(t, tr)
 	defer func() { _ = runner.Close() }()
 
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	defer h.mgr.Close()
 	// JevRunner == nil, DecisionsRunner != nil.
 	h.mgr.SetDecisionsRunner(runner)

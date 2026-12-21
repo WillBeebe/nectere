@@ -2,6 +2,8 @@ github.com/WillBeebe/comlink v1.5.0 h1:AXkkUuirRwyaVT6aIv7qh7mdqPxp2t2crB56Ueuzj
 github.com/WillBeebe/comlink v1.5.0/go.mod h1:XtWT2ng+4aRWWRT8at5MYizQlHXqi+bz3EJndURkTc4=
 github.com/WillBeebe/concordia v0.0.0-20261213220600-37f632836c2d h1:voQ0IUJhxHu8L02zgyj1fIltHAxPhK7zslOEeErpmZM=
 github.com/WillBeebe/concordia v0.0.0-20261213220600-37f632836c2d/go.mod h1:shSv0a2NPv6U9QF0Paof9zXBInGIyVn2KpnLntYFA9w=
+github.com/WillBeebe/eventum v0.1.0 h1:Z9FIHszclaNhZsBt8dnu7WgfezBPjRdFmV6ixRDIQoc=
+github.com/WillBeebe/eventum v0.1.0/go.mod h1:1KW7p9IVloBhfyN8RoSqeVJHCqr6FWVyPSoe4C0dbmA=
 github.com/WillBeebe/fabrica v0.1.1-0.20261218054245-8ce383d3c4ea h1:bzYqRyCceshDSKrlBXo5zAjOjZX+4PDrw7krfI8u2lc=
 github.com/WillBeebe/fabrica v0.1.1-0.20261218054245-8ce383d3c4ea/go.mod h1:JKr+G17zHJnKh/2QgMzLgXZzB5+HQron/HIQHDCv1lY=
 github.com/WillBeebe/forum v0.0.0-20261213220523-8840e4b6371b h1:VtH4AwnlJt2JGytFgcefWlINwpRdfreAOOk0ACldYEI=
@@ -12,14 +14,14 @@ github.com/WillBeebe/memoria v0.0.0-20261219150614-41869147be37 h1:Cp+lPr0PF+xEU
 github.com/WillBeebe/memoria v0.0.0-20261219150614-41869147be37/go.mod h1:TfWytuMo+p6R+0d0Fd/tXbWElkLdm1F+NgFH6rNTPWY=
 github.com/WillBeebe/nectere-extensions v1.0.1 h1:WKDg7tiS5CjKqYprkzvEm6TDdaX4qgVnePbxqitDD4c=
 github.com/WillBeebe/nectere-extensions v1.0.1/go.mod h1:6KzD3lqUuXzYYvxAfzWcYU8g1TLALhmdyVmi2AVDyjA=
-github.com/WillBeebe/nexum/v3 v3.6.0 h1:BB/V8on6zhgU8Ydl480tOr+c9nAw+9yv911TAq5g+lA=
-github.com/WillBeebe/nexum/v3 v3.6.0/go.mod h1:WBF1+VwuOPjmHy+Og6cBJx82S794AGS9+gN+9pARu5E=
+github.com/WillBeebe/nexum/v3 v3.7.0 h1:enMBI5WIOqediprs1Py7KLk+HpHTSlbD8QBXmGxb/hQ=
+github.com/WillBeebe/nexum/v3 v3.7.0/go.mod h1:WBF1+VwuOPjmHy+Og6cBJx82S794AGS9+gN+9pARu5E=
 github.com/WillBeebe/pactum v0.0.0-20261213220523-05fb0e462670 h1:mI2BpSu8p5AA68nhiQZbreimkTe3qX+DBo/g6CqA2dg=
 github.com/WillBeebe/pactum v0.0.0-20261213220523-05fb0e462670/go.mod h1:BbiDMfQqFkze5Fw6WEQUXL2qXjb6q797Bfw8S0uuYWc=
 github.com/WillBeebe/speculum v0.0.0-20261220232531-2d3527fc122b h1:00YVNO0q5PG7Z9WANsO8TTniaeYQtiXjRKmbY8aOwYY=
 github.com/WillBeebe/speculum v0.0.0-20261220232531-2d3527fc122b/go.mod h1:OAn1EOIgsJWwEYmEh3hQ9M3eJmWw1cle2dw3Y91eV3k=
-github.com/WillBeebe/vestigium v0.0.0-20261214010247-e5575d0e89dd h1:UtYBFlQJ2SomEXFatp2d8dgLcOnaGxlmX3SZqIO4sNw=
-github.com/WillBeebe/vestigium v0.0.0-20261214010247-e5575d0e89dd/go.mod h1:3N4DaOIcXxFQ2Ys0d5L+0936xaNo9h0O27RIm+gtIdk=
+github.com/WillBeebe/vestigium v0.0.0-20261220231820-2d2d6882da47 h1:kqOjfzmHZ5gdEbDvkpdKB6a2GHTM7IkmA+Cb/bURlLU=
+github.com/WillBeebe/vestigium v0.0.0-20261220231820-2d2d6882da47/go.mod h1:zqAoBtWfjeKmNikSDS4ctrjeyZvw4l+l682A4CZM2Q0=
 github.com/dustin/go-humanize v1.1.0 h1:dbKTrvD0klcbBV/h4AWJdMuZogJACoMlvWIWZ5b2xWg=
 github.com/dustin/go-humanize v1.1.0/go.mod h1:hc1CvRkJMsgxqjmjMQF3QNRAZBwY8AXBAzKYoSX9sFI=
 github.com/golang-jwt/jwt/v5 v5.3.0 h1:pv4AsKCKKZuqlgs5sUmn4x8UlGa0kEVt/puTpKx9vvo=

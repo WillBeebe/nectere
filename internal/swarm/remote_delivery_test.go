@@ -59,7 +59,7 @@ func waitForCondition(t *testing.T, timeout time.Duration, desc string, cond fun
 }
 
 func TestRemoteDispatchFailureRecordsSystemHazardAndBlocksWait(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	f := h.initSwarm("coord-rd-fail", "remote dispatch fail", "verify non-self hazard blocks wait", func(r *InitSwarmRequest) {
 		r.AutoDispatch = boolPtr(false)
 	})
@@ -124,7 +124,7 @@ func TestRemoteDispatchFailureRecordsSystemHazardAndBlocksWait(t *testing.T) {
 }
 
 func TestRemoteDispatchFailureWakesParkedCoordinator(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withTiming(0, 5*time.Millisecond))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withTiming(0, 5*time.Millisecond))
 	f := h.initSwarm("coord-rd-wake", "remote dispatch wake", "verify parked coordinator wakes", func(r *InitSwarmRequest) {
 		r.AutoDispatch = boolPtr(false)
 	})
@@ -163,7 +163,7 @@ func TestRemoteDispatchFailureWakesParkedCoordinator(t *testing.T) {
 }
 
 func TestRemoteDispatchInterruptedOnShutdownPersistsWithoutDuplicateRecovery(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	f := h.initSwarm("coord-rd-int", "remote dispatch interrupted", "verify shutdown persists marker", func(r *InitSwarmRequest) {
 		r.AutoDispatch = boolPtr(false)
 	})
@@ -201,7 +201,7 @@ func TestRemoteDispatchInterruptedOnShutdownPersistsWithoutDuplicateRecovery(t *
 	noErr(t, err, "MarkWait")
 	wantTrue(t, parkRes.Parked, "coordinator parked")
 
-	mgr2 := h.reopen(withStoppedWatchdog(), withStoppedWaker())
+	mgr2 := h.reopen(withStoppedPromptSupervisor(), withStoppedWaker())
 	f2 := f.bind(mgr2)
 
 	got := boardEntriesWithAction(t, f2, boardActionRemoteDispatchInterrupted)
@@ -224,7 +224,7 @@ func TestRemoteDispatchInterruptedOnShutdownPersistsWithoutDuplicateRecovery(t *
 }
 
 func TestReconcileRestartedSwarmsQueuesActiveWorkAndLeavesHeldQuiet(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	dispatched := make(chan struct{}, 1)
 	fed := &hookRemoteFed{
 		cl1BaseFed: cl1BaseFed{pickerPeer: "peer-1", pickerSlots: 4, pickerOK: true},
@@ -307,7 +307,7 @@ func TestReconcileRestartedSwarmsQueuesActiveWorkAndLeavesHeldQuiet(t *testing.T
 
 	h.mgr.FlushDirty()
 
-	mgr2 := h.reopen(withStoppedWatchdog(), withStoppedWaker())
+	mgr2 := h.reopen(withStoppedPromptSupervisor(), withStoppedWaker())
 	rec := mgr2.ReconcileRestartedSwarms()
 	wantEq(t, rec, RestartRecoverySummary{Swarms: 2, LocalMembers: 2, Coordinators: 1}, "restart recovery counts")
 

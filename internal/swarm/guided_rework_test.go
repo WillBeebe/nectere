@@ -7,7 +7,7 @@ import (
 
 func TestGuidedWitnessReworkNeverSubstitutesOrShrinksPins(t *testing.T) {
 	t.Setenv(EnvGuidedReview, "1")
-	f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+	f := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor()).initSwarm(
 		"rework-guided", "Guided rework", "Keep both independent reviewers", func(r *InitSwarmRequest) { r.AutoDispatch = boolPtr(false) })
 	worker := f.spawn("implement", RoleWorker, "")
 	for _, name := range []string{"alice", "bob", "backup"} {
@@ -33,7 +33,7 @@ func TestGuidedWitnessReworkNeverSubstitutesOrShrinksPins(t *testing.T) {
 
 func TestGuidedReviewDeferredReworkKeepsNamedVerifier(t *testing.T) {
 	t.Setenv(EnvGuidedReview, "")
-	f := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true)).initSwarm(
+	f := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true)).initSwarm(
 		"deferred-guided", "Guided rework", "Keep the named reviewer through a busy worker", func(r *InitSwarmRequest) {
 			r.GuidedReview = true
 			r.AutoSettle = true
@@ -67,7 +67,7 @@ func TestGuidedReviewDeferredReworkKeepsNamedVerifier(t *testing.T) {
 func TestGuidedReviewNestedPolicySurvivesReplay(t *testing.T) {
 	t.Setenv(EnvGuidedReview, "")
 	enableClaimJournal(t, StoreBackendSQLite)
-	f := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker()).initSwarm(
+	f := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker()).initSwarm(
 		"guided-root", "Parent", "Keep the parent policy", func(r *InitSwarmRequest) {
 			r.AutoDispatch = boolPtr(false)
 			r.GuidedReview = true

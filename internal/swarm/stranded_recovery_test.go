@@ -49,7 +49,7 @@ func TestStrandedSwarm_EnvParsing(t *testing.T) {
 
 func TestStrandedSwarm_RejectedRemindsThenCancels(t *testing.T) {
 	t.Setenv(EnvGuidedReview, "")
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true), withTiming(time.Hour, 5*time.Millisecond))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true), withTiming(time.Hour, 5*time.Millisecond))
 	h.mgr.SetStrandedSwarmTimingForTests(5*time.Minute, 15*time.Minute, true, true)
 	f := h.initSwarm("coord-strand-rej", "Stranded Rejected", "Remind then cancel rejected-only swarm", func(r *InitSwarmRequest) {
 		r.AutoSettle = false
@@ -125,7 +125,7 @@ func TestStrandedSwarm_RejectedRemindsThenCancels(t *testing.T) {
 
 func TestStrandedSwarm_MechanicalRecoveryPreventsCancel(t *testing.T) {
 	t.Setenv(EnvGuidedReview, "")
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	h.mgr.SetStrandedSwarmTimingForTests(5*time.Minute, 15*time.Minute, true, true)
 	f := h.initSwarm("coord-strand-mech", "Mechanical Recovery", "Auto-dispatch rescues unclaimed task", func(r *InitSwarmRequest) {
 		r.AutoSettle = true
@@ -154,7 +154,7 @@ func TestStrandedSwarm_MechanicalRecoveryPreventsCancel(t *testing.T) {
 
 func TestStrandedSwarm_ProgressResetsLadder(t *testing.T) {
 	t.Setenv(EnvGuidedReview, "")
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true), withTiming(time.Hour, 5*time.Millisecond))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true), withTiming(time.Hour, 5*time.Millisecond))
 	h.mgr.SetStrandedSwarmTimingForTests(5*time.Minute, 15*time.Minute, true, true)
 	f := h.initSwarm("coord-strand-reset", "Progress Resets", "Task mutation resets stall clock", func(r *InitSwarmRequest) {
 		r.AutoSettle = false
@@ -186,7 +186,7 @@ func TestStrandedSwarm_ProgressResetsLadder(t *testing.T) {
 
 func TestStrandedSwarm_KilledCoordinatorFastCancels(t *testing.T) {
 	t.Setenv(EnvGuidedReview, "")
-	h := newTestHarness(t, withNoLS(), withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor(), withIdleWait(true))
 	h.mgr.SetStrandedSwarmTimingForTests(5*time.Minute, 15*time.Minute, true, true)
 	f := h.initSwarm("coord-strand-dead", "Dead Coordinator", "Fast-cancel when coordinator is killed", func(r *InitSwarmRequest) {
 		r.AutoSettle = false
@@ -217,7 +217,7 @@ func TestStrandedSwarm_KilledCoordinatorFastCancels(t *testing.T) {
 
 func TestStrandedSwarm_AllTerminalAndReviewedReady(t *testing.T) {
 	t.Setenv(EnvGuidedReview, "")
-	h := newTestHarness(t, withNoLS(), withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor(), withIdleWait(true))
 	h.mgr.SetStrandedSwarmTimingForTests(5*time.Minute, 15*time.Minute, true, true)
 	ctx := context.Background()
 	t0 := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
@@ -259,7 +259,7 @@ func TestStrandedSwarm_AllTerminalAndReviewedReady(t *testing.T) {
 
 func TestStrandedSwarm_GuardsSkipActiveAndPendingWork(t *testing.T) {
 	t.Setenv(EnvGuidedReview, "")
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	h.mgr.SetStrandedSwarmTimingForTests(5*time.Minute, 15*time.Minute, true, true)
 	ctx := context.Background()
 	t0 := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
@@ -388,7 +388,7 @@ func TestStrandedSwarm_GuardsSkipActiveAndPendingWork(t *testing.T) {
 
 func TestStrandedSwarm_DisableFailStepAndAutoReworkCause(t *testing.T) {
 	t.Setenv(EnvGuidedReview, "")
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true), withTiming(time.Hour, 5*time.Millisecond))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true), withTiming(time.Hour, 5*time.Millisecond))
 	h.mgr.SetStrandedSwarmTimingForTests(5*time.Minute, 0, true, false)
 
 	f := h.initSwarm("coord-strand-nofail", "No Auto Cancel", "Remind only when fail step disabled", func(r *InitSwarmRequest) {
@@ -432,7 +432,7 @@ func TestStrandedSwarm_DisableFailStepAndAutoReworkCause(t *testing.T) {
 	h.ls.waitSentContains(t, f.coordConv, "automatic cancellation is disabled", 2*time.Second)
 
 	// Rewake disabled (fail-only): skips reminders at 5m/10m and cancels cleanly at 15m.
-	h2 := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true), withTiming(time.Hour, 5*time.Millisecond))
+	h2 := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true), withTiming(time.Hour, 5*time.Millisecond))
 	h2.mgr.SetStrandedSwarmTimingForTests(0, 15*time.Minute, false, true)
 	f2 := h2.initSwarm("coord-strand-norewake", "Fail Only", "Cancel without reminders when rewake disabled", func(r *InitSwarmRequest) {
 		r.AutoSettle = false
@@ -455,7 +455,7 @@ func TestStrandedSwarm_DisableFailStepAndAutoReworkCause(t *testing.T) {
 
 func TestStrandedSwarm_ChildIdleTTLRespected(t *testing.T) {
 	t.Setenv(EnvGuidedReview, "")
-	h := newTestHarness(t, withNoLS(), withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor(), withIdleWait(true))
 	h.mgr.SetStrandedSwarmTimingForTests(5*time.Minute, 15*time.Minute, true, true)
 	parent := h.initSwarm("coord-parent", "Parent", "Parent", func(r *InitSwarmRequest) {
 		r.AutoDispatch = boolPtr(false)

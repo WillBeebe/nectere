@@ -121,7 +121,7 @@ func TestPlanLint_WidthAndCutVertexDetection(t *testing.T) {
 		runner := newTestJevRunner(t, defaultJevAnswerTransport(&mu, &seenReqs))
 		defer func() { _ = runner.Close() }()
 
-		h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+		h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 		defer h.mgr.Close()
 		h.mgr.SetJevRunner(runner)
 

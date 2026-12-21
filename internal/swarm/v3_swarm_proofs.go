@@ -388,8 +388,9 @@ type v3WitnessReviewParams struct {
 	workerFamily    string
 	coordPub        nex.Public
 	deciderPub      nex.Public
-	witPubByName    map[string]nex.Public
-	reqWitnesses    []string
+	witPubByName        map[string]nex.Public
+	eligibleWitnessPubs []nex.Public
+	reqWitnesses        []string
 	taskName        string
 	taskPurpose     string
 	protoID         string
@@ -452,6 +453,33 @@ func (m *Manager) prepareAndRecordV3WitnessReview(ls *liveSwarm, p v3WitnessRevi
 		Dissent:       p.dissent,
 		Severity:      p.severity,
 	})
+	if len(p.eligibleWitnessPubs) > 0 {
+		seenPart := make(map[string]bool, len(plan.Participants)+len(p.eligibleWitnessPubs))
+		for _, part := range plan.Participants {
+			seenPart[part.ID()] = true
+		}
+		seenWit := make(map[string]bool, len(plan.WitnessIDs)+len(p.eligibleWitnessPubs))
+		for _, wid := range plan.WitnessIDs {
+			seenWit[wid] = true
+		}
+		for _, ep := range p.eligibleWitnessPubs {
+			if len(ep.Signing) == 0 {
+				continue
+			}
+			id := ep.ID()
+			if id == "" || id == p.workerPubID {
+				continue
+			}
+			if !seenPart[id] {
+				seenPart[id] = true
+				plan.Participants = append(plan.Participants, ep)
+			}
+			if !seenWit[id] {
+				seenWit[id] = true
+				plan.WitnessIDs = append(plan.WitnessIDs, id)
+			}
+		}
+	}
 
 	specKey := p.taskName + ":" + p.protoID
 	ls.v3Mu.Lock()

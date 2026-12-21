@@ -10,7 +10,7 @@ import (
 )
 
 func TestPruneStaleChildPreservesReplacementOnSameGeneration(t *testing.T) {
-	h := newFastHarness(t, withStoppedWatchdog())
+	h := newFastHarness(t, withStoppedPromptSupervisor())
 	root, _, _, _ := setupLineageRoot(h, "conv-prune-replace-same-gen", "Prune same-gen replacement", "Keep replacement child active when old sibling prunes", "pkg/**", func(r *InitSwarmRequest) {
 		r.Recursion = &RecursionPolicy{MaxDepth: 4, MaxChildrenPerNode: 4, AllowParallelBranch: true}
 	})
@@ -32,7 +32,7 @@ func TestPruneStaleChildPreservesReplacementOnSameGeneration(t *testing.T) {
 }
 
 func TestAttachRemoteChildRollupRejectsStaleGenerationAndPreservesReplacement(t *testing.T) {
-	h := newFastHarness(t, withStoppedWatchdog())
+	h := newFastHarness(t, withStoppedPromptSupervisor())
 	root, _, _, _ := setupLineageRoot(h, "conv-rollup-stale-gen", "Stale rollup fence", "Reject stale generation rollup without touching replacement", "pkg/**")
 
 	child := root.sprout("w1", "t1", "Gen1 Child")
@@ -67,7 +67,7 @@ func TestAttachRemoteChildRollupRejectsStaleGenerationAndPreservesReplacement(t 
 }
 
 func TestCheckChildSwarmTTLsExpiresStaleChildWithoutAffectingReplacement(t *testing.T) {
-	h := newFastHarness(t, withStoppedWatchdog())
+	h := newFastHarness(t, withStoppedPromptSupervisor())
 	base := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
 	h.mgr.SetLineageClockForTests(func() time.Time { return base })
 
@@ -94,7 +94,7 @@ func TestCheckChildSwarmTTLsExpiresStaleChildWithoutAffectingReplacement(t *test
 
 func TestJournaledChildRestartAdoptsOriginalGrantBudgetAndEnvelope(t *testing.T) {
 	enableClaimJournal(t, StoreBackendSQLite)
-	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	f := h.initSwarm("conv-restart-grant-coord", "Restart grant root", "Adopt exact delegation grant across restart", func(r *InitSwarmRequest) {
 		r.AutoDispatch = boolPtr(false)
 		r.Budget = &TreeBudget{MaxTokens: 100_000, MaxWeightedUnits: 40}
@@ -123,7 +123,7 @@ func TestJournaledChildRestartAdoptsOriginalGrantBudgetAndEnvelope(t *testing.T)
 	wantTrue(t, origGrant != nil && origGrant.Budget.OptionalCapTokens == 25_000, "unexpected original grant budget: %+v", origGrant)
 
 	// Reopen manager to simulate daemon restart.
-	f = f.bind(h.reopen(withStoppedWatchdog(), withStoppedWaker()))
+	f = f.bind(h.reopen(withStoppedPromptSupervisor(), withStoppedWaker()))
 	adopted, err := f.mgr.InitSwarm(f.h.ctx, req)
 	noErr(t, err, "adopt original child after restart")
 
@@ -185,7 +185,7 @@ func TestJournaledChildRestartQuarantinesMissingChildAndHoldsParent(t *testing.T
 	noErr(t, op.begin(), "seed interrupted child operation")
 	wantEq(t, op.rec.Phase, state.OperationDispatching, "interrupted phase")
 
-	f = f.bind(f.h.reopen(withStoppedWatchdog(), withStoppedWaker()))
+	f = f.bind(f.h.reopen(withStoppedPromptSupervisor(), withStoppedWaker()))
 
 	stored, err := f.mgr.operationJournal.Get(f.id, opID)
 	noErr(t, err, "load quarantined operation")

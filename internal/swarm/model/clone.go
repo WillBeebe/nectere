@@ -92,6 +92,7 @@ func CloneTask(t *TaskRecord) *TaskRecord {
 	cp.SupersededBy = slices.Clone(t.SupersededBy)
 	cp.PriorTaskIDs = slices.Clone(t.PriorTaskIDs)
 	cp.LifecycleReceipt = CloneTaskLifecycleReceiptPtr(t.LifecycleReceipt)
+	cp.ReviewSlotState = CloneReviewSlotTaskState(t.ReviewSlotState)
 	cp.MissingObligations = slices.Clone(t.MissingObligations)
 	cp.Lease = CloneNexTaskLease(t.Lease)
 	if t.ReportedAt != nil {
@@ -813,4 +814,43 @@ func CloneProtocolSpecs(in []nex.ProtocolSpecV3) []nex.ProtocolSpecV3 {
 		out[i] = CloneNexProtocolSpec(ps)
 	}
 	return out
+}
+
+// CloneReviewSlotTaskState deep-copies durable P2A review-slot state on a TaskRecord.
+func CloneReviewSlotTaskState(in *ReviewSlotTaskState) *ReviewSlotTaskState {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	cp.SubjectCanonicalJSON = slices.Clone(in.SubjectCanonicalJSON)
+	cp.AuthorityPub.Signing = slices.Clone(in.AuthorityPub.Signing)
+	cp.AuthorityPub.Encryption = slices.Clone(in.AuthorityPub.Encryption)
+	cp.Slots = slices.Clone(in.Slots)
+	if len(in.TransitionHistoryJSON) > 0 {
+		cp.TransitionHistoryJSON = make([][]byte, len(in.TransitionHistoryJSON))
+		for i, raw := range in.TransitionHistoryJSON {
+			cp.TransitionHistoryJSON[i] = slices.Clone(raw)
+		}
+	}
+	if len(in.MemberByPrincipalID) > 0 {
+		cp.MemberByPrincipalID = make(map[string]string, len(in.MemberByPrincipalID))
+		for k, v := range in.MemberByPrincipalID {
+			cp.MemberByPrincipalID[k] = v
+		}
+	}
+	if len(in.CountedVerdicts) > 0 {
+		cp.CountedVerdicts = make([]ReviewSlotVerdictRef, len(in.CountedVerdicts))
+		for i, v := range in.CountedVerdicts {
+			v.CanonicalJSON = slices.Clone(v.CanonicalJSON)
+			cp.CountedVerdicts[i] = v
+		}
+	}
+	if len(in.LateAuditVerdicts) > 0 {
+		cp.LateAuditVerdicts = make([]ReviewSlotVerdictRef, len(in.LateAuditVerdicts))
+		for i, v := range in.LateAuditVerdicts {
+			v.CanonicalJSON = slices.Clone(v.CanonicalJSON)
+			cp.LateAuditVerdicts[i] = v
+		}
+	}
+	return &cp
 }

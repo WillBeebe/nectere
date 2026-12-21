@@ -7,7 +7,7 @@ import (
 
 func guideRoutingFixture(t *testing.T) *swarmFixture {
 	t.Helper()
-	f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm("coord-guide", "Model routing", "Check task routing", func(r *InitSwarmRequest) {
+	f := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor()).initSwarm("coord-guide", "Model routing", "Check task routing", func(r *InitSwarmRequest) {
 		r.AutoDispatch = boolPtr(false)
 	})
 	f.spawn("witness", RoleVerifier, "", parked)

@@ -48,7 +48,7 @@ func TestMemberPinDecisionReplay(t *testing.T) {
 }
 
 func TestMemberPinDecisionStorage(t *testing.T) {
-	f := newTestHarness(t, withNoLS(), withStoppedWatchdog()).initSwarm(
+	f := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor()).initSwarm(
 		"conv-pin-storage", "Pin replay", "Keep only classifier inputs and explanation")
 	w := f.spawn("private-worker", RoleWorker, "flash-lite", func(r *SpawnMemberRequest) {
 		r.Brief = "private worker instructions"

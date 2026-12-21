@@ -108,7 +108,7 @@ func TestModelTaper_RemoteParentMidTask_SplitTokensActuateAndWatchdog(t *testing
 	ls.mu.Unlock()
 
 	// Without cached remote progress, Comlink worker is NOT yet taperEligible in collectWatchdogSnapshot.
-	watchedBefore := h.mgr.collectWatchedMembers()
+	watchedBefore := h.mgr.collectSupervisedMembers()
 	for _, wm := range watchedBefore {
 		if wm.memberName == wRem.Name {
 			wantTrue(t, !wm.taperEligible, "Comlink worker without cached progress must not be taperEligible yet")
@@ -175,7 +175,7 @@ func TestModelTaper_RemoteParentMidTask_SplitTokensActuateAndWatchdog(t *testing
 	wantEq(t, gotUsage.ModelCalls, 3, "split remote ModelCalls")
 
 	// collectWatchdogSnapshot MUST now mark the Comlink worker taperEligible.
-	watchedAfter := h.mgr.collectWatchedMembers()
+	watchedAfter := h.mgr.collectSupervisedMembers()
 	foundEligible := false
 	for _, wm := range watchedAfter {
 		if wm.memberName == wRem.Name && wm.taperEligible && wm.activeTaskName == "t_rem_mid" {
@@ -185,7 +185,7 @@ func TestModelTaper_RemoteParentMidTask_SplitTokensActuateAndWatchdog(t *testing
 	wantTrue(t, foundEligible, "Comlink worker with fresh progress must be taperEligible in collectWatchdogSnapshot")
 
 	// Watchdog.Tick drives parent-driven remote mid-task tapering without local LS summaries!
-	h.mgr.watchdog.tick()
+	h.mgr.promptSupervisor.tick()
 	waitFor(t, 3*time.Second, "Watchdog.Tick actuates remote mid-task taper pro-next -> flash-next", func() bool {
 		st := f.state()
 		m := st.Members[wRem.Name]
@@ -268,7 +268,7 @@ func TestModelTaper_RemoteParentMidTask_FailOpenStaleDisabledAndGuards(t *testin
 	h, tls, _ := newTaperTestHarness(t, tr)
 	// This test drives each evaluation directly. A background tick can
 	// claim evalInFlight first and make the direct call return without an RPC.
-	h.mgr.watchdog.Stop()
+	h.mgr.promptSupervisor.Stop()
 	f := h.initSwarm("conv-coord-rem-guards", "Remote Mid-Task Fail-Open", "Verify fail-open on Applied=false/error/nil, stale progress, SafeStepGate, floor, and opt-out", func(r *InitSwarmRequest) {
 		r.AutoSettle = true
 		r.AutoDispatch = boolPtr(false)
@@ -319,7 +319,7 @@ func TestModelTaper_RemoteParentMidTask_FailOpenStaleDisabledAndGuards(t *testin
 	stale := baseSnap(6, 3)
 	stale.ObservedAt = time.Now().UTC().Add(-5 * time.Minute)
 	h.mgr.RecordRemoteTaskProgress(stale)
-	for _, wm := range h.mgr.collectWatchedMembers() {
+	for _, wm := range h.mgr.collectSupervisedMembers() {
 		if wm.memberName == wRem.Name {
 			wantTrue(t, !wm.taperEligible, "stale remote progress must not be taperEligible")
 		}
@@ -426,7 +426,7 @@ func TestModelTaper_RemoteParentMidTask_FailOpenStaleDisabledAndGuards(t *testin
 		StepCount:  10,
 		Usage:      &lsclient.TokenUsage{InputTokens: 5000, OutputTokens: 1500, ModelCalls: 4},
 	})
-	for _, wm := range h.mgr.collectWatchedMembers() {
+	for _, wm := range h.mgr.collectSupervisedMembers() {
 		if wm.swarmID == fOff.id && wm.memberName == wOff.Name {
 			wantTrue(t, !wm.taperEligible, "ParentMidTaskComlinkEnabled=false must keep Comlink worker taperEligible=false")
 		}
@@ -441,7 +441,7 @@ func TestModelTaper_RemoteParentMidTask_FailOpenStaleDisabledAndGuards(t *testin
 func TestModelTaper_RemoteCheckpointTelemetryForwardingAndPreservation(t *testing.T) {
 	tr := &taperTestTransport{}
 	h, _, _ := newTaperTestHarness(t, tr)
-	h.mgr.watchdog.Stop()
+	h.mgr.promptSupervisor.Stop()
 
 	req := RemoteMidTaskTaperRequest{
 		SwarmID:         "swm-ckpt-rt",

@@ -61,6 +61,7 @@ type Config struct {
 	SharedHistory                                      SharedHistoryProvider
 	HostLabel                                          string
 	HostKind                                           string
+	ReviewPortAllowedPrincipals                        map[string][]string
 }
 
 // PipelineSummary is returned by GET /api/pipelines.
@@ -160,21 +161,6 @@ type (
 		YAML          string            `json:"yaml"`
 		Inputs        map[string]string `json:"inputs"`
 		WorkspaceURIs []string          `json:"workspace_uris"`
-	}
-	verifyRunReq struct {
-		TaskName       string            `json:"task_name,omitempty"`
-		WorkspaceDir   string            `json:"workspace_dir"`
-		WorkspaceKey   string            `json:"workspace_key"`
-		BaseCommitSHA  string            `json:"base_commit_sha"`
-		TreeSHA256     string            `json:"tree_sha256"`
-		PkgClosureHash string            `json:"pkg_closure_hash"`
-		Argv           []string          `json:"argv"`
-		Env            map[string]string `json:"env"`
-		TimeoutSec     int               `json:"timeout_sec"`
-		TimeoutSeconds int               `json:"timeout_seconds"`
-		TimeoutMS      int64             `json:"timeout_ms"`
-		ForceRefresh   bool              `json:"force_refresh"`
-		BypassCache    bool              `json:"bypass_cache"`
 	}
 	pruneWorktreesReq struct {
 		DryRun        bool    `json:"dry_run"`
@@ -782,6 +768,7 @@ func (s *Server) routes() {
 		s.mux.HandleFunc(rt.pat, s.auth(rt.fn))
 	}
 	s.RegisterDriverAndMCPRoutes(s.mux)
+	s.registerReviewPortRoutes()
 	s.registerOptionalPprofRoutes()
 }
 

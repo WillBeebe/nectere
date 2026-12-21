@@ -80,7 +80,7 @@ func awaitMemberTeardown(t *testing.T, done <-chan memberKillOutcome) memberKill
 func TestMemberTeardownSerializesDuplicateKillAndRespawn(t *testing.T) {
 	for _, mode := range []string{"single", "batch"} {
 		t.Run(mode, func(t *testing.T) {
-			h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+			h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 			f := h.initSwarm("coord-teardown-"+mode, "Teardown fence", "Serialize teardown before name reuse")
 			issuerKey := strings.Repeat("teardown-generation-key-", 2)
 			freshIssuer := func() *execauth.Issuer {
@@ -161,7 +161,7 @@ func TestMemberTeardownSerializesDuplicateKillAndRespawn(t *testing.T) {
 func TestMemberTeardownRejectsDelayedOutcomeForReplacementIdentity(t *testing.T) {
 	for _, mode := range []string{"single", "batch"} {
 		t.Run(mode, func(t *testing.T) {
-			h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+			h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 			f := h.initSwarm("coord-delayed-kill-"+mode, "Delayed kill", "Do not install old identity cleanup")
 			original := f.spawn("worker", RoleVerifier, "", func(r *SpawnMemberRequest) { r.Transport = TransportExec; r.StartParked = true })
 			live := f.live()
@@ -228,7 +228,7 @@ func (c *spawnCommitObservationContext) Done() <-chan struct{} {
 func TestMemberTeardownConcurrentReplacementEnrollment(t *testing.T) {
 	for _, loserMode := range []string{"duplicate", "canceled"} {
 		t.Run(loserMode, func(t *testing.T) {
-			h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+			h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 			f := h.initSwarm("coord-enrollment-"+loserMode, "Concurrent enrollment", "Only the published member gains credentials")
 			stopSurgeryFixtureBackground(t, h.mgr)
 			f.spawn("worker", RoleWorker, "", func(r *SpawnMemberRequest) { r.Transport = TransportExec; r.StartParked = true })

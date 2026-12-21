@@ -12,7 +12,7 @@ func TestAggregateAttentionProjectionSurvivesActiveAndHistoricalRestart(t *testi
 	for _, backend := range []string{StoreBackendLocal, StoreBackendSQLite} {
 		t.Run(backend, func(t *testing.T) {
 			t.Setenv(statebackend.EnvStoreBackend, backend)
-			h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+			h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 			f := h.initSwarm("aggregate-coord", "aggregate", "private attention projection")
 			event := AttentionEvent{ID: "owned", Timestamp: time.Now().UTC(), Kind: "pending_question", Pending: true, Questions: []model.AttentionQuestion{{Question: "owned question", SelectedOptionIDs: []string{"a"}}}}
 			f.mgr.recordAttention(f.id, event)
@@ -50,7 +50,7 @@ func TestAggregateTasksProjectionSurvivesRestart(t *testing.T) {
 	for _, backend := range []string{StoreBackendLocal, StoreBackendSQLite} {
 		t.Run(backend, func(t *testing.T) {
 			t.Setenv(statebackend.EnvStoreBackend, backend)
-			h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+			h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 			f := h.initSwarm("task-owner-coord", "aggregate", "private task projection", func(r *InitSwarmRequest) { r.AutoDispatch = boolPtr(false) })
 			f.task("owned", "preserve this task", roTask)
 			live := f.live()

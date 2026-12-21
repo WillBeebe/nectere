@@ -44,7 +44,7 @@ func TestDAGReflex_ReportWorkWitnessReviewAndBlackboard_PopulatesKahnDepthAndDDP
 	runner := newTestJevRunner(t, tr)
 	defer func() { _ = runner.Close() }()
 
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	defer h.mgr.Close()
 	h.mgr.SetJevRunner(runner)
 	h.mgr.SetDecisionsRunner(runner)
@@ -198,7 +198,7 @@ func TestDAGReflex_ChildSwarmKahnDepthDistinctFromLineageDepth(t *testing.T) {
 	runner := newTestJevRunner(t, tr)
 	defer func() { _ = runner.Close() }()
 
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	defer h.mgr.Close()
 	h.mgr.SetJevRunner(runner)
 	h.mgr.SetDecisionsRunner(runner)

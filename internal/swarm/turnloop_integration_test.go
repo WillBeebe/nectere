@@ -293,7 +293,7 @@ func TestTurnLoopIntegration_LiveCommonsPoolOwnerWakeOnRelease(t *testing.T) {
 
 	// Trigger watchdog periodic maintenance (zero model turns!) -> polls PoolOwner,
 	// wakes parked swarm on hold_closed event, and immediately expands wait-for-pool!
-	mgr.onTurnLoopWatchdogPeriodic(ctx)
+	mgr.onTurnLoopPeriodic(ctx)
 
 	afterRelease, ok := mgr.GetSwarm(snap.SwarmID)
 	if !ok {

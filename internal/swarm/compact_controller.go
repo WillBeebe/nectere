@@ -134,7 +134,7 @@ func (c *contextCompactController) isCompactInFlight(swarmID, taskName string, g
 	if c == nil || swarmID == "" || taskName == "" || assignee == "" {
 		return false
 	}
-	key := watchdogActiveTaskKey(swarmID, taskName, gen, assignee)
+	key := activeTaskKey(swarmID, taskName, gen, assignee)
 	c.mu.Lock()
 	_, ok := c.compactInFlight[key]
 	c.mu.Unlock()
@@ -585,7 +585,7 @@ func (c *contextCompactController) onTaskFinalizedLocked(ls *liveSwarm, rec *Tas
 	}()
 }
 
-func (c *contextCompactController) maybeTriggerWatchdogCompact(w *swarmWatchdog, target watchedMember, sum lsclient.TrajectorySummary) {
+func (c *contextCompactController) maybeTriggerStepCompact(w *swarmPromptSupervisor, target supervisedMember, sum lsclient.TrajectorySummary) {
 	if c == nil || c.mgr == nil || c.closed.Load() || target.activeTaskName == "" {
 		return
 	}
@@ -621,7 +621,7 @@ func (c *contextCompactController) maybeTriggerWatchdogCompact(w *swarmWatchdog,
 	c.spawnEval(w, target.swarmID, target.activeTaskName, target.memberName, "mid_task", stepCount)
 }
 
-func (c *contextCompactController) spawnEval(w *swarmWatchdog, swarmID, taskName, memberName, trigger string, stepCount uint32) {
+func (c *contextCompactController) spawnEval(w *swarmPromptSupervisor, swarmID, taskName, memberName, trigger string, stepCount uint32) {
 	if c == nil || c.closed.Load() {
 		return
 	}
@@ -658,7 +658,7 @@ func (c *contextCompactController) spawnEval(w *swarmWatchdog, swarmID, taskName
 		defer cancel()
 		_, _, _ = c.evaluateMember(evalCtx, swarmID, taskName, memberName, trigger)
 	}
-	if w != nil && w.Watchdog != nil {
+	if w != nil && w.HostPromptSupervisor != nil {
 		w.Go(run)
 	} else {
 		go run(context.Background())
@@ -1436,7 +1436,7 @@ func (c *contextCompactController) applyLocalCompaction(
 		el.releaseCompactExecutionGate(ticket, swarmID, decisionID, contextelastic.ActionCompact, pol, compactSuccess, rpcErr, c.nowUTC())
 	}()
 
-	flightKey := watchdogActiveTaskKey(swarmID, canonTask, snapGen, normMem)
+	flightKey := activeTaskKey(swarmID, canonTask, snapGen, normMem)
 	c.setCompactInFlight(flightKey)
 	defer c.clearCompactInFlight(flightKey)
 
@@ -1546,7 +1546,7 @@ func (c *contextCompactController) applyRemoteCompaction(
 		el.releaseCompactExecutionGate(ticket, swarmID, decisionID, contextelastic.ActionCompact, pol, compactSuccess, rpcErr, c.nowUTC())
 	}()
 
-	flightKey := watchdogActiveTaskKey(swarmID, canonTask, snapGen, normMem)
+	flightKey := activeTaskKey(swarmID, canonTask, snapGen, normMem)
 	c.setCompactInFlight(flightKey)
 	defer c.clearCompactInFlight(flightKey)
 

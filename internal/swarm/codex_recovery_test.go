@@ -37,26 +37,11 @@ func codexRecoveryFixture(t *testing.T, models []lsclient.ModelInfo, opts ...fun
 	ls.setModels(models)
 	h := &testHarness{t: t, ctx: context.Background(), dir: t.TempDir(), ls: ls}
 	h.mgr = h.initManager(&codexRecoveryHost{ls}, harnessConfig{poll: time.Hour, wake: time.Hour})
-	h.mgr.watchdog.Stop()
+	h.mgr.promptSupervisor.Stop()
 	h.mgr.waker.Stop()
 	return h.initSwarm("coordinator", "Codex recovery", "Verify model selection during recovery", append([]func(*InitSwarmRequest){func(req *InitSwarmRequest) {
 		req.AutoEscalate, req.AutoDispatch = boolPtr(true), boolPtr(false)
 	}}, opts...)...)
-}
-
-func recoverCodexIdle(f *swarmFixture, task *TaskRecord) *MemberRecord {
-	ls := f.live()
-	ls.mu.Lock()
-	mutateMemberForTest(ls, task.Assignee, func(member *MemberRecord) {
-		member.State, member.WaitingExplicit = MemberStateWorking, false
-	})
-	member := ls.aggregate.Member(task.Assignee)
-	ls.mu.Unlock()
-	f.mgr.recoverStalledActiveTask(stalledActiveTask{
-		swarmID: f.id, taskName: task.Name, generation: task.Generation, assignee: member.Name,
-		assigneeConvID: member.ConversationID, assigneeModel: member.ModelEnum, assigneeLabel: member.ModelLabel,
-	})
-	return f.state().Members[member.Name]
 }
 
 func TestCodexCatalogUpdatesOnEnrollment(t *testing.T) {
@@ -87,86 +72,10 @@ func TestCodexCatalogUpdatesOnEnrollment(t *testing.T) {
 	}
 }
 
-func TestCodexRecoveryIdleUsesLiveCatalogAndPreservesPins(t *testing.T) {
-	luna := lsclient.ModelInfo{ModelEnum: "gpt-6-luna", SupportedReasoningEfforts: []string{"low", "medium"}}
-	terra := lsclient.ModelInfo{ModelEnum: "gpt-6.1-terra", SupportedReasoningEfforts: []string{"low", "medium"}}
-	sol := lsclient.ModelInfo{ModelEnum: "gpt-6.2-sol", SupportedReasoningEfforts: []string{"high"}}
-	astra := lsclient.ModelInfo{ModelEnum: "gpt-6.2-astra", SupportedReasoningEfforts: []string{"high", "max"}}
-	models := []lsclient.ModelInfo{luna, terra, sol, astra}
-
-	t.Run("explicit model survives healthy idle and catalog removal", func(t *testing.T) {
-		f := codexRecoveryFixture(t, models)
-		worker := f.spawn("worker", RoleWorker, "gpt-6-luna:medium")
-		task := f.task("work", "produce an output")
-		task = f.claim(task.Name, worker.Name)
-		for _, catalog := range [][]lsclient.ModelInfo{models, {sol, astra}} {
-			f.ls.setModels(catalog)
-			got := recoverCodexIdle(f, task)
-			if !got.ExplicitModelPin || got.ModelEnum != "gpt-6-luna:medium" || got.EscalationRung != 0 || got.HorizontalSwitches != 0 {
-				t.Fatalf("idle changed the explicit Codex route: %+v", got)
-			}
-		}
-	})
-
-	t.Run("repeated vertical escalation with quota-less catalog", func(t *testing.T) {
-		f := codexRecoveryFixture(t, models)
-		worker := f.spawn("worker", RoleWorker, "auto:standard")
-		f.task("work", "produce an output")
-		task := f.claim("work", worker.Name)
-		for i, want := range []string{"gpt-6.2-sol:high", "gpt-6.2-astra:high"} {
-			got := recoverCodexIdle(f, task)
-			if got.ExplicitModelPin || got.ModelEnum != want || got.EscalationRung != i+1 {
-				t.Fatalf("idle recovery %d wanted %s, got %+v", i+1, want, got)
-			}
-		}
-	})
-
-	for _, scenario := range []string{"disabled targets", "empty catalog", "catalog error"} {
-		t.Run(scenario, func(t *testing.T) {
-			f := codexRecoveryFixture(t, models)
-			worker := f.spawn("worker", RoleWorker, "auto:standard")
-			f.task("work", "produce an output")
-			task := f.claim("work", worker.Name)
-			switch scenario {
-			case "disabled targets":
-				f.ls.setModels([]lsclient.ModelInfo{terra, {ModelEnum: sol.ModelEnum, Disabled: true}})
-			case "empty catalog":
-				f.ls.setModels([]lsclient.ModelInfo{})
-			case "catalog error":
-				f.ls.setModelsErr(errors.New("fixture catalog unavailable"))
-			}
-			got := recoverCodexIdle(f, task)
-			if got.ModelEnum != worker.ModelEnum || got.EscalationRung != 0 || got.HorizontalSwitches != 0 {
-				t.Fatalf("idle selected an unavailable Codex replacement: %+v", got)
-			}
-		})
-	}
-}
-
 func TestCodexRecoveryQuotaCanRerouteRepeatedly(t *testing.T) {
 	newer := lsclient.ModelInfo{ModelEnum: "gpt-6.2-terra", BucketID: "newer", QuotaKnown: true, QuotaPct: 100, SupportedReasoningEfforts: []string{"low", "medium"}}
 	older := lsclient.ModelInfo{ModelEnum: "gpt-6.1-terra", BucketID: "older", QuotaKnown: true, QuotaPct: 100, SupportedReasoningEfforts: []string{"low"}}
 	sol := lsclient.ModelInfo{ModelEnum: "gpt-6.2-sol", BucketID: "sol", QuotaKnown: true, QuotaPct: 100, SupportedReasoningEfforts: []string{"high"}}
-
-	t.Run("idle quota recovery after two bucket depletions", func(t *testing.T) {
-		newer, older := newer, older
-		f := codexRecoveryFixture(t, []lsclient.ModelInfo{newer, older, sol})
-		worker := f.spawn("worker", RoleWorker, "")
-		f.task("work", "produce an output")
-		task := f.claim("work", worker.Name)
-		newer.QuotaPct = 0
-		f.ls.setModels([]lsclient.ModelInfo{newer, older, sol})
-		got := recoverCodexIdle(f, task)
-		if got.ExplicitModelPin || got.ModelEnum != "gpt-6.1-terra:low" || got.HorizontalSwitches != 1 {
-			t.Fatalf("first quota replacement: %+v", got)
-		}
-		older.QuotaPct = 0
-		f.ls.setModels([]lsclient.ModelInfo{newer, older, sol})
-		got = recoverCodexIdle(f, task)
-		if got.ExplicitModelPin || got.ModelEnum != "gpt-6.2-sol:high" || got.HorizontalSwitches != 2 || got.EscalationRung != 0 {
-			t.Fatalf("second quota replacement: %+v", got)
-		}
-	})
 
 	for _, tc := range []struct {
 		name, query   string
@@ -358,14 +267,11 @@ func TestCodexRecoveryHonorsOperatorSwitch(t *testing.T) {
 	})
 	worker := f.spawn("worker", RoleWorker, "auto:standard")
 	f.task("work", "produce an output")
-	task := f.claim("work", worker.Name)
+	_ = f.claim("work", worker.Name)
 	got, err := f.mgr.SwitchModel(f.h.ctx, f.id, worker.ConversationID, "", "gpt-6.2-sol:low")
 	noErr(t, err, "worker SwitchModel")
 	if !got.ExplicitModelPin || got.ModelEnum != "gpt-6.2-sol:low" {
 		t.Fatalf("operator switch did not pin the selected effort: %+v", got)
-	}
-	if got := recoverCodexIdle(f, task); got.ModelEnum != "gpt-6.2-sol:low" {
-		t.Fatalf("idle recovery changed the operator's model: %+v", got)
 	}
 	got, err = f.mgr.SwitchModel(f.h.ctx, f.id, f.coordConv, worker.Name, "gpt-6.1-terra:medium")
 	noErr(t, err, "coordinator SwitchModel")

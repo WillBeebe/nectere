@@ -137,6 +137,7 @@ type liveSwarm struct {
 	v3CausalSoD        *V3CausalSoDManager
 	v3Specs            map[string]nex.ProtocolSpecV3
 	v3Sessions         map[string]*V3ProtocolSession
+	reviewSlotSessions map[string]*nex.ReviewSlotSession
 	v3Streaming        map[string]*nex.StreamingWorkReport
 	latentTaint        *latent.TaintRegistry // guarded by mu on init; internally thread-safe
 	latentKV           *latent.KVBroker      // same-host ephemeral KV slices; cleared on close
@@ -216,7 +217,7 @@ type Manager struct {
 	obligations               *obligations.Holder
 	wt                        *worktree.Manager
 	waker                     *wakeRouter
-	watchdog                  *swarmWatchdog
+	promptSupervisor          *swarmPromptSupervisor
 	stranded                  *strandedSwarmTracker
 	pathIndex                 *pathLeaseIndex
 	wsBus                     *workspaceBus
@@ -255,6 +256,8 @@ type Manager struct {
 	placementPolicyProvider   atomic.Pointer[func() string]
 	wsDebounceTimers          map[string]*time.Timer
 	onChange                  atomic.Pointer[func(swarmID string, boardSeq uint64)]
+	onReviewPortEvent         atomic.Pointer[func(swarmID string)]
+	reviewPort                *reviewPortStore
 	metricNotify              atomic.Pointer[func(string)]
 	execProcesses             atomic.Pointer[execruntime.Pool]
 	execAuth                  *execauth.Issuer
@@ -743,6 +746,7 @@ func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBac
 	m.congestion.Store(DefaultCongestionLoader())
 	m.effects = newEffectManagerState(m)
 	m.wsBus = newWorkspaceBus(m)
+	m.reviewPort = newReviewPortStore(m, dataDir)
 	if hookSetter, ok := ls.(lsclient.RateLimitHookSetter); ok {
 		hookSetter.SetOnRateLimit(func(path string, status int) {
 			if m.closing.Load() {
@@ -761,7 +765,8 @@ func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBac
 	}
 	m.waker.SetSwarmPrefixCallback(m.buildMultiSwarmWakePrefix)
 	m.waker.SetSteeringPrefixCallback(m.buildMemberSteeringWakeContext)
-	m.watchdog = newSwarmWatchdog(m, ls, 800*time.Millisecond)
+	m.waker.SetCancelRemoteCallback(m.cancelRemoteTask)
+	m.promptSupervisor = newSwarmPromptSupervisor(m, ls, m.hostRuntime, 800*time.Millisecond)
 
 	if err := m.loadExistingSwarms(); err != nil {
 		return nil, err
@@ -792,9 +797,10 @@ func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBac
 	if m.routing != nil {
 		go m.runRoutingObserver()
 	}
-	m.watchdog.Start()
+	m.promptSupervisor.Start()
 	journalStarted = true
 	m.resumeJournaledReworkOnStartup()
+	m.ReconcilePendingReviewSlotWakes()
 	if m.operationJournal != nil && m.ls != nil {
 		m.deliveries.Go(func(ctx context.Context) {
 			if err := m.resumeHostWakes(ctx); err != nil && ctx.Err() == nil {
@@ -941,8 +947,8 @@ func (m *Manager) Close() {
 	if m.waker != nil {
 		m.waker.Stop()
 	}
-	if m.watchdog != nil {
-		m.watchdog.Stop()
+	if m.promptSupervisor != nil {
+		m.promptSupervisor.Stop()
 	}
 	m.stopWorkspaceDebounceTimers()
 	if m.wsBus != nil {
@@ -1027,7 +1033,7 @@ func (m *Manager) Close() {
 	m.clearRuntimeCachesOnClose()
 }
 
-// SetTimingForTests overrides watchdog poll interval and wake debounce for fast hermetic tests.
+// SetTimingForTests overrides prompt supervisor poll interval and wake debounce for fast hermetic tests.
 func (m *Manager) SetTimingForTests(pollInterval, wakeDebounce time.Duration) {
 	if strings.TrimSpace(os.Getenv(EnvCongestionPickerPath)) == "" {
 		// Insulate hermetic tests from live host congestion picker shifts.
@@ -1036,39 +1042,10 @@ func (m *Manager) SetTimingForTests(pollInterval, wakeDebounce time.Duration) {
 	if m.waker != nil && wakeDebounce > 0 {
 		m.waker.SetDebounce(wakeDebounce)
 	}
-	if m.watchdog != nil && pollInterval > 0 {
-		stall, escalate, activeStall := m.watchdog.Timing()
-		readyStarv, ghostWorking := m.watchdog.LivenessTiming()
-		waitingActiveStall := m.watchdog.WaitingActiveLeaseStallTimeout()
-		swarmQuiescence := m.watchdog.SwarmQuiescenceTimeout()
-		periodicInterval := m.watchdog.PeriodicInterval()
-		m.watchdog.Stop()
-		m.watchdog = newSwarmWatchdog(m, m.ls, pollInterval)
-		if stall > 0 {
-			m.watchdog.SetWitnessStallTimeout(stall)
-		}
-		if escalate > 0 {
-			m.watchdog.SetWitnessEscalateTimeout(escalate)
-		}
-		if activeStall > 0 {
-			m.watchdog.SetActiveStallTimeout(activeStall)
-		}
-		if waitingActiveStall > 0 {
-			m.watchdog.SetWaitingActiveLeaseStallTimeout(waitingActiveStall)
-		}
-		if readyStarv > 0 {
-			m.watchdog.SetReadyStarvationTimeout(readyStarv)
-		}
-		if ghostWorking > 0 {
-			m.watchdog.SetGhostWorkingTimeout(ghostWorking)
-		}
-		if swarmQuiescence > 0 {
-			m.watchdog.SetSwarmQuiescenceTimeout(swarmQuiescence)
-		}
-		if periodicInterval > 0 {
-			m.watchdog.SetPeriodicInterval(periodicInterval)
-		}
-		m.watchdog.Start()
+	if m.promptSupervisor != nil && pollInterval > 0 {
+		m.promptSupervisor.Stop()
+		m.promptSupervisor = newSwarmPromptSupervisor(m, m.ls, m.hostRuntime, pollInterval)
+		m.promptSupervisor.Start()
 	}
 }
 
@@ -1081,51 +1058,8 @@ func (m *Manager) SetCongestionLoaderForTests(loader *CongestionLoader) {
 	m.congestion.Store(loader)
 }
 
-// SetWitnessStallTimeoutForTests overrides the 90s witness liveness fallback threshold for tests.
-func (m *Manager) SetWitnessStallTimeoutForTests(d time.Duration) {
-	if m.watchdog != nil && d > 0 {
-		m.watchdog.SetWitnessStallTimeout(d)
-	}
-}
-
-// SetActiveStallTimeoutForTests overrides the active-lease IDLE recovery threshold for tests.
-func (m *Manager) SetActiveStallTimeoutForTests(d time.Duration) {
-	if m.watchdog != nil && d > 0 {
-		m.watchdog.SetActiveStallTimeout(d)
-	}
-}
-
-// SetReadyStarvationTimeoutForTests overrides the ready-task starvation escalation threshold for tests.
-func (m *Manager) SetReadyStarvationTimeoutForTests(d time.Duration) {
-	if m.watchdog != nil && d > 0 {
-		m.watchdog.SetReadyStarvationTimeout(d)
-	}
-}
-
-// SetGhostWorkingTimeoutForTests overrides the ghost-working 0-lease IDLE recovery threshold for tests.
-func (m *Manager) SetGhostWorkingTimeoutForTests(d time.Duration) {
-	if m.watchdog != nil && d > 0 {
-		m.watchdog.SetGhostWorkingTimeout(d)
-	}
-}
-
-// SetWaitingActiveLeaseStallTimeoutForTests overrides the grace threshold before
-// recovering an explicitly parked worker holding a non-delegated active lease.
-func (m *Manager) SetWaitingActiveLeaseStallTimeoutForTests(d time.Duration) {
-	if m.watchdog != nil && d > 0 {
-		m.watchdog.SetWaitingActiveLeaseStallTimeout(d)
-	}
-}
-
-// SetSwarmQuiescenceTimeoutForTests overrides the swarm-quiescence escalation threshold for tests.
-func (m *Manager) SetSwarmQuiescenceTimeoutForTests(d time.Duration) {
-	if m.watchdog != nil && d > 0 {
-		m.watchdog.SetSwarmQuiescenceTimeout(d)
-	}
-}
-
 // SetStrandedSwarmTimingForTests overrides the stranded-swarm re-wake and auto-cancel
-// ladder timing for tests, tightening the periodic watchdog interval when needed.
+// ladder timing for tests.
 func (m *Manager) SetStrandedSwarmTimingForTests(rewakeInterval, failTimeout time.Duration, rewakeEnabled, failEnabled bool) {
 	if m == nil {
 		return
@@ -1134,24 +1068,6 @@ func (m *Manager) SetStrandedSwarmTimingForTests(rewakeInterval, failTimeout tim
 		m.stranded = newStrandedSwarmTracker()
 	}
 	m.stranded.setTiming(rewakeInterval, failTimeout, rewakeEnabled, failEnabled)
-	if m.watchdog != nil {
-		shortest := time.Duration(0)
-		if rewakeEnabled && rewakeInterval > 0 {
-			shortest = rewakeInterval
-		}
-		if failEnabled && failTimeout > 0 && (shortest == 0 || failTimeout < shortest) {
-			shortest = failTimeout
-		}
-		if shortest > 0 {
-			period := shortest / 2
-			if period < 5*time.Millisecond {
-				period = 5 * time.Millisecond
-			}
-			if cur := m.watchdog.PeriodicInterval(); cur == 0 || period < cur {
-				m.watchdog.SetPeriodicInterval(period)
-			}
-		}
-	}
 }
 
 // CheckStrandedSwarmsForTests runs a single stranded-swarm evaluation pass at now.

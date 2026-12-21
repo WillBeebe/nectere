@@ -12,6 +12,7 @@ import (
 	"github.com/WillBeebe/nectere/internal/provenance"
 	"github.com/WillBeebe/nectere/internal/swarm/commitment"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/internal/swarm/model"
 	"github.com/WillBeebe/nectere/internal/swarm/reviewpolicy"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -166,6 +167,9 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 	// ReportWork). Nexum cannot resolve such an attempt as "reject" without every required
 	// witness review, so a coordinator retry closes it as incomplete and reclaims gen+1.
 	infraIncompleteReclaim := outcome == "reject" && req.AutoReclaim && infraFailureAwaitingWitnesses(rec)
+	if outcome == "accept" && rec.ReviewSlotState != nil && rec.ReviewSlotState.SafetyHold {
+		return nil, nil, nil, nil, fmt.Errorf("task %q blocked by safety hold: %s", taskName, nonEmpty(rec.ReviewSlotState.SafetyHoldReason, rec.HoldReason))
+	}
 	if outcome == "reject" && !infraIncompleteReclaim && len(rec.RequiredWitnesses) > 0 && len(rec.Reviews) == 0 {
 		return nil, nil, nil, nil, fmt.Errorf("task %q requires witness review before %q settlement", taskName, outcome)
 	}
@@ -323,9 +327,14 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 		resolveManifestClaims = sortUniqueStrings(resolveManifestClaims)
 	}
 	observation := guideObservation(rec, outcome)
+	var slotRecSnap *TaskRecord
+	if rec.ReviewSlotState != nil {
+		slotRecSnap = cloneTask(rec)
+	}
 	ls.mu.Unlock()
 
 	var resolveReceipt lifecycle.ResolveReceipt
+	var slotSettDig, slotSettArtDig string
 	var ioErr error
 	stores, _, releaseStores, sErr := ls.residency.Acquire()
 	if sErr != nil {
@@ -350,7 +359,30 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 		if stores.ShardedGoals != nil {
 			adapter.Complete = WrapShardedGoalStore(stores.ShardedGoals, "swarm")
 		}
-		resolveReceipt, ioErr = adapter.CommitResolve(resolveInput)
+		// Build, sign, self-verify, and persist ReviewSlotSettlement BEFORE calling
+		// adapter.CommitResolve so any settlement-build, verification, or artifact-write
+		// failure aborts cleanly BEFORE irreversibly finalizing TaskAccepted in Nexum's
+		// protocol/coordination stores!
+		if slotRecSnap != nil && slotRecSnap.ReviewSlotState != nil && outcome != "incomplete" && !infraIncompleteReclaim {
+			expectedTaskOut := nex.TaskAccepted
+			if outcome != "accept" {
+				expectedTaskOut = nex.TaskRejected
+			}
+			expectedFinH := resolveInput.AttemptHeight
+			if expectedFinH >= resolveInput.ReturnByHeight && resolveInput.ReturnByHeight > 1 {
+				expectedFinH = resolveInput.ReturnByHeight - 1
+			}
+			var settErr error
+			slotSettDig, slotSettArtDig, settErr = buildAndPersistReviewSlotSettlement(
+				ls, stores, adapter.Artifacts, slotRecSnap, expectedTaskOut, expectedFinH, outcome, effectiveDisposition, req.Reason,
+			)
+			if settErr != nil && outcome == "accept" {
+				ioErr = settErr
+			}
+		}
+		if ioErr == nil {
+			resolveReceipt, ioErr = adapter.CommitResolve(resolveInput)
+		}
 		releaseStores()
 		if ioErr == nil {
 			ls.recordGuideOutcome(observation, resolveReceipt.FinalHead)
@@ -384,7 +416,7 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 
 	now := time.Now().UTC()
 	if settlementJournal != nil {
-		if err := settlementJournal.receipt(savedSettlement{Receipt: resolveReceipt, ProjectedAt: now}); err != nil {
+		if err := settlementJournal.receipt(savedSettlement{Receipt: resolveReceipt, SettlementDigest: slotSettDig, SettlementArtifactDig: slotSettArtDig, ProjectedAt: now}); err != nil {
 			return nil, nil, nil, nil, ls.retainTaskJournalLocked(settlementJournal, opTok, ErrSettlementOutcomeUnknown, err)
 		}
 	}
@@ -399,6 +431,15 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 		return nil, nil, nil, nil, transitionErr
 	}
 	rec = resolved.Task
+	if slotSettDig != "" && rec.ReviewSlotState != nil {
+		nextSlotState := model.CloneReviewSlotTaskState(rec.ReviewSlotState)
+		nextSlotState.SettlementDigest = slotSettDig
+		nextSlotState.SettlementArtifactDig = slotSettArtDig
+		if nextRec, sErr := ls.aggregate.SetTaskReviewSlotState(taskName, nextSlotState, nextSlotState.SubjectDigest, slotSettDig); sErr == nil {
+			rec = nextRec
+		}
+	}
+	m.recordReviewPortSettledLocked(ls, rec, outcome, now)
 
 	if outcome != "incomplete" && finalizeH >= ls.aggregate.Height() {
 		ls.aggregate.AdvanceCommitmentHeight(finalizeH + 1)

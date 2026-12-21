@@ -208,7 +208,7 @@ func TestRoutingDeclineSpecificDecision(t *testing.T) {
 
 func TestRoutingCreateTasksAndArchetypeCap(t *testing.T) {
 	t.Setenv("NECTERE_SPECIALIST_ROUTING", "")
-	h := newTestHarness(t, withNoLS(), withStoppedWatchdog())
+	h := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor())
 	noErr(t, h.mgr.LoadAgentRegistry(filepath.Join("..", "..")), "LoadAgentRegistry")
 	auto := false
 	f := h.initSwarm("conv-coord-create-cap", "CreateTask Recommendation", "Verify task creation recommendation and small-swarm cap", func(r *InitSwarmRequest) {
@@ -519,7 +519,7 @@ func TestRoutingSmallSwarmCapReportedAndDeclinedDeterminism(t *testing.T) {
 
 	t.Run("DeclinedOpenTaskFreesSlotForCreateTask", func(t *testing.T) {
 		t.Setenv("NECTERE_SPECIALIST_ROUTING", "")
-		h := newTestHarness(t, withNoLS(), withStoppedWatchdog())
+		h := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor())
 		noErr(t, h.mgr.LoadAgentRegistry(filepath.Join("..", "..")), "LoadAgentRegistry")
 		auto := false
 		f := h.initSwarm("conv-coord-decline-cap", "Decline Frees Small Swarm Cap", "Verify declined recommendation does not burn archetype slot", func(r *InitSwarmRequest) {

@@ -286,11 +286,6 @@ func (m *Manager) verifyAuthorityNow() time.Time {
 
 func (m *Manager) verifyReviewWindow() time.Duration {
 	w := defaultVerifyReviewWindow
-	if m != nil && m.watchdog != nil {
-		if wd := m.watchdog.LocalWitnessMaxReviewTimeout(); wd > 0 {
-			w = wd
-		}
-	}
 	if w <= 0 {
 		w = defaultVerifyReviewWindow
 	}

@@ -3,7 +3,6 @@ package swarm
 import (
 	"context"
 	"encoding/json"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -91,33 +90,6 @@ func TestCrossFamilyWitnessRotatingBalance(t *testing.T) {
 	for _, v := range []string{"vo-1", "vo-2", "vo-3", "vo-4", "vg-1", "vg-2", "vg-3", "vg-4"} {
 		wantEq(t, counts[v], 4, v)
 	}
-}
-
-func TestWatchdogActiveLeaseIdleRecoveryAndEscalation(t *testing.T) {
-	withSyntheticMultiBucketProfile(t)
-	h := newCascadeHarness(t, withTiming(20*time.Millisecond, 10*time.Millisecond))
-	h.mgr.SetActiveStallTimeoutForTests(40 * time.Millisecond)
-	f := h.initSwarm("conv-act-coord", "Active Lease Recovery", "Recover IDLE flash-lite", func(r *InitSwarmRequest) {
-		r.AutoSettle, r.AutoEscalate = true, boolPtr(true)
-		// The fixture claims explicitly; periodic dispatch must not claim the same task.
-		r.AutoDispatch = boolPtr(false)
-	})
-	wMem := spawnParked(f, "fl-stall", RoleWorker, "flash-lite")
-	f.task("t_stall", "Run")
-	f.claim("t_stall", "fl-stall")
-	h.ls.setStatus(wMem.ConversationID, "CASCADE_RUN_STATUS_IDLE")
-
-	waitFor(t, 2*time.Second, "watchdog recovery escalation to flash-next + ACTIVE LEASE RECOVERY wake", func() bool {
-		if mem := f.state().Members["fl-stall"]; mem == nil || mem.EscalationRung < 1 {
-			return false
-		}
-		return slices.ContainsFunc(h.ls.sentFor(wMem.ConversationID), func(msg lsclient.SendMessageParams) bool {
-			return msg.PlanModel == synthCodeFlashNext && strings.Contains(msg.Prompt, "ACTIVE LEASE RECOVERY")
-		})
-	})
-	expectSysEntry(t, f, "model_escalated", func(e BoardEntry) bool {
-		return e.Meta["to_alias"] == "flash-next" && e.Meta["to_model"] == "Gemini Flash Next"
-	}, "missing/unexpected model_escalated board entry")
 }
 
 func TestFamilyQuotaUnknownNotFrozenAndAIMD(t *testing.T) {
@@ -320,57 +292,6 @@ func TestResolveAutoModel_TaskCostTierAndPrefixInference(t *testing.T) {
 	}
 	for _, m := range mixed {
 		wantEq(t, m.ModelRequested, "flash-next", m.Name)
-	}
-}
-
-func TestRecoverStalledActiveTask_QuotaCascadeVsCapabilityEscalation(t *testing.T) {
-	withSyntheticMultiBucketProfile(t)
-	for _, tc := range []struct {
-		name, wantAction             string
-		depleteQuota, noEscRungCheck bool
-	}{{"quota_cascade", "model_cascaded", true, true}, {"capability_escalation", "model_escalated", false, false}} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newCascadeHarness(t, withTiming(20*time.Millisecond, 10*time.Millisecond))
-			h.ls.setModels([]lsclient.ModelInfo{mkInfo("Gemini 3.5 Flash Lite", synthCodeLite, 80), mkInfo("Gemini Flash Next", synthCodeFlashNext, 90)})
-			h.mgr.SetActiveStallTimeoutForTests(150 * time.Millisecond)
-			f := h.initSwarm("c-sq", tc.name, tc.name, func(r *InitSwarmRequest) {
-				r.AutoSettle, r.AutoEscalate = true, boolPtr(true)
-				// Keep watchdog recovery live while the fixture owns the initial claim.
-				r.AutoDispatch = boolPtr(false)
-			})
-			w := spawnParked(f, "fl", RoleWorker, "flash-lite")
-			f.task("t_sq", "Work")
-			f.claim("t_sq", "fl")
-			if tc.depleteQuota {
-				h.ls.setModels([]lsclient.ModelInfo{mkInfo("Gemini 3.5 Flash Lite", synthCodeLite, 0), mkInfo("Gemini Flash Next", synthCodeFlashNext, 90)})
-			}
-			h.ls.setStatus(w.ConversationID, "CASCADE_RUN_STATUS_IDLE")
-			waitFor(t, 3*time.Second, tc.name+" recovery", func() bool {
-				cur := f.state()
-				mem := cur.Members["fl"]
-				if !tc.noEscRungCheck {
-					return mem != nil && mem.EscalationRung >= 1 && (mem.EscalationRung > 1 || mem.ModelEnum == synthCodeFlashNext)
-				}
-				if mem.ModelRequested == "flash-next" && mem.ModelEnum == synthCodeFlashNext {
-					wantEq(t, mem.EscalationRung, 0, "quota cascade EscalationRung")
-					return slices.ContainsFunc(cur.Attention, func(ev AttentionEvent) bool {
-						return ev.Kind == "model_cascaded" && ev.MemberName == "fl"
-					})
-				}
-				return false
-			})
-			unreadFalse := false
-			board, _ := h.mgr.ReadBoardWithOptions(ReadBoardOptions{SwarmID: f.id, CallerConvID: f.coordConv, UnreadOnly: &unreadFalse, Kinds: []string{BoardKindSystem}})
-			var first *BoardEntry
-			for i := range board.Entries {
-				e := &board.Entries[i]
-				wantTrue(t, tc.noEscRungCheck || e.Action != "model_cascaded", "healthy stall triggered model_cascaded: %+v", e)
-				if e.Action == tc.wantAction && first == nil {
-					first = e
-				}
-			}
-			wantTrue(t, first != nil && (tc.noEscRungCheck || (first.Meta["to_alias"] == "flash-next" && first.Meta["to_model"] == "Gemini Flash Next")), "missing/unexpected %s board entry: %+v", tc.wantAction, first)
-		})
 	}
 }
 

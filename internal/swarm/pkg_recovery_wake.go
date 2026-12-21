@@ -528,41 +528,6 @@ func memberMatchesRecoveryTrigger(mem *MemberRecord, triggerTask string, trigger
 	return false, ""
 }
 
-type activeLeaseResetTarget struct {
-	swarmID  string
-	taskName string
-	gen      uint64
-	assignee string
-}
-
-func collectActiveLeaseResetTargetsLocked(ls *liveSwarm, memberName string) []activeLeaseResetTarget {
-	if ls == nil || !ls.aggregate.Hydrated() || memberName == "" {
-		return nil
-	}
-	sid := ls.aggregate.SwarmID()
-	var out []activeLeaseResetTarget
-	for _, tn := range ls.aggregate.TaskOrder() {
-		if t := ls.aggregate.Task(tn); t != nil && t.Status == TaskStatusActive && t.Assignee == memberName {
-			out = append(out, activeLeaseResetTarget{
-				swarmID:  sid,
-				taskName: t.Name,
-				gen:      t.Generation,
-				assignee: memberName,
-			})
-		}
-	}
-	return out
-}
-
-func (m *Manager) resetWatchdogActiveLeaseTargets(targets []activeLeaseResetTarget) {
-	if m == nil || m.watchdog == nil || m.watchdog.Watchdog == nil {
-		return
-	}
-	for _, tgt := range targets {
-		m.watchdog.ResetActiveTaskRecovery(tgt.swarmID, tgt.taskName, tgt.gen, tgt.assignee)
-	}
-}
-
 func (m *Manager) wakeMatchingParkedMembers(ls *liveSwarm, triggerTask string, triggerPkgs []string, triggerDetail string) int {
 	if ls == nil || m.lockHydrated(ls) != nil {
 		return 0
@@ -574,7 +539,6 @@ func (m *Manager) wakeMatchingParkedMembers(ls *liveSwarm, triggerTask string, t
 	now := m.nowForLineage().UTC()
 	var wakes []wakeRequest
 	var recoveredNames []string
-	var resetTargets []activeLeaseResetTarget
 
 	for _, mem := range ls.aggregate.Members() {
 		if mem == nil || !mem.WaitingExplicit || mem.State == MemberStateKilled {
@@ -591,7 +555,6 @@ func (m *Manager) wakeMatchingParkedMembers(ls *liveSwarm, triggerTask string, t
 		if _, err := ls.aggregate.ResumeMemberForWork(obs, true, now); err != nil {
 			continue
 		}
-		resetTargets = append(resetTargets, collectActiveLeaseResetTargetsLocked(ls, mem.Name)...)
 		taskForEntry := nonEmpty(activeTask, nonEmpty(triggerTask, blockedTask))
 		msg := fmt.Sprintf("Package/blocker recovery for @%s: %s (%s)", mem.Name, matchReason, triggerDetail)
 		entry, _ := m.appendBoardLocked(ls, BoardEntry{
@@ -644,7 +607,6 @@ func (m *Manager) wakeMatchingParkedMembers(ls *liveSwarm, triggerTask string, t
 	}
 	ls.mu.Unlock()
 
-	m.resetWatchdogActiveLeaseTargets(resetTargets)
 	if len(recoveredNames) > 0 {
 		m.scheduleActiveConvsSync()
 	}
@@ -662,6 +624,23 @@ func (m *Manager) dirtySetMarkMemberAndMetaLocked(ls *liveSwarm, memberName stri
 	}
 	ls.dirtySet.MarkMeta()
 	m.markDirtyMemberLocked(ls, memberName)
+}
+type stalledActiveTask struct {
+	swarmID            string
+	taskName           string
+	generation         uint64
+	assignee           string
+	assigneeConvID     string
+	assigneeModel      string
+	assigneeLabel      string
+	assigneeKilled     bool
+	purpose            string
+	criteria           string
+	boardSeq           uint64
+	coordConvID        string
+	coordModel         string
+	waitingExplicit    bool
+	emptyChildSwarmIDs []string
 }
 
 func resolveMemberWorkspaceDirLocked(ls *liveSwarm, am *MemberRecord) string {
@@ -816,9 +795,6 @@ func (m *Manager) runWaitingPkgProbeDecision(sa stalledActiveTask, fromEscalate 
 			m.scheduleDirtyFlushLocked(ls)
 		}
 		ls.mu.Unlock()
-		if fromEscalate && m.watchdog != nil && m.watchdog.Watchdog != nil {
-			m.watchdog.ResetActiveTaskEscalation(sa.swarmID, sa.taskName, sa.generation, sa.assignee, now)
-		}
 		m.scheduleActiveConvsSync()
 		return true
 	}
@@ -865,9 +841,6 @@ func (m *Manager) runWaitingPkgProbeDecision(sa stalledActiveTask, fromEscalate 
 		modelEnum := resumed.ModelEnum
 		ls.mu.Unlock()
 
-		if m.watchdog != nil && m.watchdog.Watchdog != nil {
-			m.watchdog.ResetActiveTaskRecovery(sa.swarmID, sa.taskName, sa.generation, sa.assignee)
-		}
 		m.scheduleActiveConvsSync()
 		if convID != "" && m.waker != nil {
 			m.waker.ScheduleEvent(wakeRequest{
@@ -918,9 +891,6 @@ func (m *Manager) runWaitingPkgProbeDecision(sa stalledActiveTask, fromEscalate 
 	if failures < swarmruntime.MaxPkgProbeRedFailures {
 		m.scheduleDirtyFlushLocked(ls)
 		ls.mu.Unlock()
-		if fromEscalate && m.watchdog != nil && m.watchdog.Watchdog != nil {
-			m.watchdog.ResetActiveTaskEscalation(sa.swarmID, sa.taskName, sa.generation, sa.assignee, now)
-		}
 		m.scheduleActiveConvsSync()
 		return true
 	}

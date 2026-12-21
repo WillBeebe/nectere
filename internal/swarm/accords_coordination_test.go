@@ -14,7 +14,7 @@ import (
 )
 
 func TestLocalCoordinationAccordLifecycle(t *testing.T) {
-	f := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker()).initSwarm("coord", "local accord", "verify voter commands")
+	f := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker()).initSwarm("coord", "local accord", "verify voter commands")
 	voters := []string{"v1", "v2"}
 	for _, name := range voters {
 		f.spawn(name, RoleVerifier, "flash-lite", parked)
@@ -91,7 +91,7 @@ func TestLocalCoordinationAccordLifecycle(t *testing.T) {
 }
 
 func TestLocalCoordinationAccordRemoteVote(t *testing.T) {
-	f := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker()).initSwarm("coord", "remote voter", "keep inbound signatures")
+	f := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker()).initSwarm("coord", "remote voter", "keep inbound signatures")
 	f.mgr.SetFederationDispatcher(&cl1BaseFed{pickerPeer: "peer-1", pickerSlots: 4, pickerOK: true})
 	f.spawn("remote", RoleWorker, "pro", func(r *SpawnMemberRequest) { r.Transport, r.ComlinkPeer = TransportComlink, "peer-1" })
 	f.spawn("v2", RoleVerifier, "flash-lite", parked)
@@ -107,7 +107,7 @@ func TestLocalCoordinationAccordRemoteVote(t *testing.T) {
 }
 
 func TestLocalCoordinationAccordSealedIntent(t *testing.T) {
-	f := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker()).initSwarm("coord", "sealed accord", "keep votes private")
+	f := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker()).initSwarm("coord", "sealed accord", "keep votes private")
 	f.spawn("v1", RoleVerifier, "flash-lite", parked)
 	f.spawn("v2", RoleVerifier, "flash-lite", parked)
 	tap, call, controller := tapLocalCoordination(t, f)

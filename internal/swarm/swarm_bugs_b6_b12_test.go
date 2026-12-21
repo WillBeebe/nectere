@@ -12,7 +12,7 @@ import (
 )
 
 func TestB6_V3CausalSoDRefreshesAfterVerifierFamilyCascade(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	f := h.initSwarm("conv-coord-b6", "B6 V3 Family Drift", "Rebuild v3 SoD graph after verifier model_family cascade", func(r *InitSwarmRequest) {
 		r.ProtocolVersion = ProtocolVersionV3
 		r.DefaultWitnessCount = 1
@@ -66,7 +66,7 @@ func TestB6_V3CausalSoDRefreshesAfterVerifierFamilyCascade(t *testing.T) {
 }
 
 func TestB7_DissentAssessmentPreservedInFullBoardAndReworkWake(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withTiming(0, 10*time.Millisecond))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withTiming(0, 10*time.Millisecond))
 	f := h.initSwarm("conv-coord-b7", "B7 Dissent Preservation", "Do not truncate multi-defect blocking dissent", func(r *InitSwarmRequest) {
 		r.DefaultWitnessCount = 1
 		r.AutoDispatch = boolPtr(true)
@@ -126,7 +126,7 @@ func TestB7_DissentAssessmentPreservedInFullBoardAndReworkWake(t *testing.T) {
 }
 
 func TestB9_ClaimNextReadyEligibleVsSwarmReady(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	f := h.initSwarm("conv-coord-b9", "B9 RemainingReady", "Verify filtered-out ready tasks remain visible via ReadyTasks", func(r *InitSwarmRequest) {
 		r.AutoDispatch = boolPtr(false)
 	})
@@ -146,7 +146,7 @@ func TestB9_ClaimNextReadyEligibleVsSwarmReady(t *testing.T) {
 }
 
 func TestB10_KilledMemberCannotResurrectAndCancelsPendingWakes(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withTiming(0, 5*time.Second))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withTiming(0, 5*time.Second))
 	f := h.initSwarm("conv-coord-b10", "B10 Killed Terminal", "MemberStateKilled is strictly terminal")
 	v1 := f.spawn("v1", RoleVerifier, "", func(r *SpawnMemberRequest) { r.StartParked = true })
 
@@ -212,7 +212,7 @@ func TestB10_KilledMemberCannotResurrectAndCancelsPendingWakes(t *testing.T) {
 }
 
 func TestB12_RetireIdleVerifierSkipsBusyAndInFlightClaims(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	f := h.initSwarm("conv-coord-b12", "B12 Retire TOCTOU", "Do not retire verifier assigned concurrently", func(r *InitSwarmRequest) {
 		r.DefaultWitnessCount = 1
 		r.AutoDispatch = boolPtr(false)

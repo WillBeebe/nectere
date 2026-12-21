@@ -31,7 +31,7 @@ func TestSpawnMemberBatch_CoalescesFlushesOffLock(t *testing.T) {
 	t.Setenv(EnvSQLDriver, "sqlite")
 	t.Setenv(EnvSyncFlush, "")
 
-	h := newTestHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	f := h.initSwarm("conv-batch-coalesce", "Batch Flush Coalesce", "Verify SpawnMemberBatch and SpawnMembersMixed coalesce flushes off-lock")
 	ls, err := h.mgr.getLiveShallow(f.id)
 	noErr(t, err, "getLiveShallow")

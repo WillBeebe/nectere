@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -21,6 +22,36 @@ import (
 	"github.com/WillBeebe/nectere/internal/turnloop/contract"
 	"github.com/WillBeebe/nectere/internal/worktree"
 )
+
+type verifyRunReq struct {
+	TaskName               string               `json:"task_name,omitempty"`
+	WorkspaceDir           string               `json:"workspace_dir"`
+	WorkspaceKey           string               `json:"workspace_key"`
+	BaseCommitSHA          string               `json:"base_commit_sha"`
+	Argv                   []string             `json:"argv"`
+	Env                    map[string]string    `json:"env"`
+	TimeoutSec             int                  `json:"timeout_sec"`
+	TimeoutSeconds         int                  `json:"timeout_seconds"`
+	TimeoutMS              int64                `json:"timeout_ms"`
+	ForceRefresh           bool                 `json:"force_refresh"`
+	BypassCache            bool                 `json:"bypass_cache"`
+	RunClass               buildbroker.RunClass `json:"run_class,omitempty"`
+	RepetitionID           string               `json:"repetition_id,omitempty"`
+	Scope                  string               `json:"scope,omitempty"`
+	Principal              string               `json:"principal,omitempty"`
+	PolicyDigest           string               `json:"policy_digest,omitempty"`
+	TrustedRunners         []string             `json:"trusted_runners,omitempty"`
+	SiblingModuleRoots     []string             `json:"sibling_module_roots,omitempty"`
+	GeneratedInputs        []string             `json:"generated_inputs,omitempty"`
+	EmbeddedInputs         []string             `json:"embedded_inputs,omitempty"`
+	BoundedValidity        json.RawMessage      `json:"bounded_validity,omitempty"`
+	BoundedValiditySec     int                  `json:"bounded_validity_sec,omitempty"`
+	BoundedValiditySeconds int                  `json:"bounded_validity_seconds,omitempty"`
+	BoundedValidityMS      int64                `json:"bounded_validity_ms,omitempty"`
+	AllowBoundedReuse      bool                 `json:"allow_bounded_reuse,omitempty"`
+	MutableInputs          bool                 `json:"mutable_inputs,omitempty"`
+	OutputRelPath          string               `json:"output_rel_path,omitempty"`
+}
 
 func (s *Server) handleVerifyRun(w http.ResponseWriter, r *http.Request) {
 	broker := s.buildBroker.Load()
@@ -74,6 +105,16 @@ func (s *Server) handleVerifyRun(w http.ResponseWriter, r *http.Request) {
 		timeout = direct.Timeout
 	}
 
+	if req.BoundedValiditySec < 0 || req.BoundedValiditySeconds < 0 || req.BoundedValidityMS < 0 || direct.BoundedValidity < 0 {
+		writeErr(w, http.StatusBadRequest, "bounded_validity must be non-negative")
+		return
+	}
+	boundedValidity, bvErr := parseBoundedValidity(req.BoundedValidity, req.BoundedValiditySec, req.BoundedValiditySeconds, req.BoundedValidityMS, direct.BoundedValidity)
+	if bvErr != nil {
+		writeErr(w, http.StatusBadRequest, bvErr.Error())
+		return
+	}
+
 	argv := req.Argv
 	if len(argv) == 0 {
 		argv = direct.Argv
@@ -82,6 +123,15 @@ func (s *Server) handleVerifyRun(w http.ResponseWriter, r *http.Request) {
 	if len(env) == 0 {
 		env = direct.Env
 	}
+	firstNonEmptySlice := func(a, b []string) []string {
+		if len(a) > 0 {
+			return a
+		}
+		return b
+	}
+
+	reqScope := strings.TrimSpace(firstNonEmpty(req.Scope, direct.Scope))
+	reqPrincipal := strings.TrimSpace(firstNonEmpty(req.Principal, direct.Principal))
 
 	explicitSwarmID, _ := rawFields["swarm_id"].(string)
 	if strings.TrimSpace(explicitSwarmID) == "" {
@@ -95,6 +145,10 @@ func (s *Server) handleVerifyRun(w http.ResponseWriter, r *http.Request) {
 		callerConvID string
 		execClaims   *execauth.Claims
 	)
+	runCtx := r.Context()
+	effectiveScope := reqScope
+	effectivePrincipal := reqPrincipal
+
 	hConv := strings.TrimSpace(r.Header.Get(HeaderConvID))
 	hConvSig := strings.TrimSpace(r.Header.Get(HeaderConvSig))
 	hasConvHeaders := hConv != "" || hConvSig != "" || len(r.Header.Values(HeaderConvID)) > 0 || len(r.Header.Values(HeaderConvSig)) > 0
@@ -107,9 +161,29 @@ func (s *Server) handleVerifyRun(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
+		verifiedPrincipal := fmt.Sprintf("member:%s/%s", ec.Claims.SwarmID, ec.Claims.MemberName)
+		if reqScope != "" && reqScope != ec.Claims.SwarmID && reqScope != "swarm:"+ec.Claims.SwarmID {
+			writeErr(w, http.StatusForbidden, buildbroker.ErrUnauthorized.Error()+": scope does not match authenticated swarm")
+			return
+		}
+		if reqPrincipal != "" && reqPrincipal != ec.Claims.MemberName && reqPrincipal != verifiedPrincipal {
+			writeErr(w, http.StatusForbidden, buildbroker.ErrUnauthorized.Error()+": principal does not match authenticated member")
+			return
+		}
+		if effectiveScope == "" {
+			effectiveScope = ec.Claims.SwarmID
+		}
+		effectivePrincipal = verifiedPrincipal
 		claimsCopy := ec.Claims
 		execClaims = &claimsCopy
 		callerConvID = ec.Claims.ConversationID
+		runCtx = buildbroker.WithVerifiedCaller(runCtx, buildbroker.VerifiedCaller{
+			Principal:    verifiedPrincipal,
+			SwarmID:      ec.Claims.SwarmID,
+			MemberName:   ec.Claims.MemberName,
+			Role:         ec.Claims.Role,
+			RequireScope: true,
+		})
 		if s.cfg.Swarms != nil && ec.Claims.ConversationID != "" {
 			s.cfg.Swarms.RecordMCPActivity(ec.Claims.ConversationID)
 			// Capture the authenticated lease before starting work. A newer
@@ -133,6 +207,23 @@ func (s *Server) handleVerifyRun(w http.ResponseWriter, r *http.Request) {
 		if s.cfg.Swarms != nil {
 			s.cfg.Swarms.RecordMCPActivity(callerConvID)
 		}
+		isOp := reqPrincipal == "" || reqPrincipal == "local-operator"
+		if effectivePrincipal == "" {
+			effectivePrincipal = "local-operator"
+		}
+		runCtx = buildbroker.WithVerifiedCaller(runCtx, buildbroker.VerifiedCaller{
+			Principal:  effectivePrincipal,
+			IsOperator: isOp,
+		})
+	} else {
+		isOp := reqPrincipal == "" || reqPrincipal == "local-operator"
+		if effectivePrincipal == "" {
+			effectivePrincipal = "local-operator"
+		}
+		runCtx = buildbroker.WithVerifiedCaller(runCtx, buildbroker.VerifiedCaller{
+			Principal:  effectivePrincipal,
+			IsOperator: isOp,
+		})
 	}
 
 	var callerMeta map[string]string
@@ -158,19 +249,32 @@ func (s *Server) handleVerifyRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Security: never forward untrusted caller-supplied TreeSHA256 or PkgClosureHash;
+	// BuildBroker always computes workspace tree and package closure digests server-side.
 	runReq := buildbroker.RunRequest{
-		WorkspaceDir:   wsDir,
-		WorkspaceKey:   firstNonEmpty(req.WorkspaceKey, direct.WorkspaceKey),
-		BaseCommitSHA:  firstNonEmpty(req.BaseCommitSHA, direct.BaseCommitSHA),
-		TreeSHA256:     firstNonEmpty(req.TreeSHA256, direct.TreeSHA256),
-		PkgClosureHash: firstNonEmpty(req.PkgClosureHash, direct.PkgClosureHash),
-		Argv:           argv,
-		Env:            env,
-		Timeout:        timeout,
-		BypassCache:    req.ForceRefresh || req.BypassCache || direct.BypassCache,
-		CallerMeta:     callerMeta,
+		WorkspaceDir:       wsDir,
+		WorkspaceKey:       firstNonEmpty(req.WorkspaceKey, direct.WorkspaceKey),
+		BaseCommitSHA:      firstNonEmpty(req.BaseCommitSHA, direct.BaseCommitSHA),
+		Argv:               argv,
+		Env:                env,
+		Timeout:            timeout,
+		BypassCache:        req.ForceRefresh || req.BypassCache || direct.BypassCache,
+		CallerMeta:         callerMeta,
+		RunClass:           buildbroker.RunClass(firstNonEmpty(string(req.RunClass), string(direct.RunClass))),
+		RepetitionID:       firstNonEmpty(req.RepetitionID, direct.RepetitionID),
+		Scope:              effectiveScope,
+		Principal:          effectivePrincipal,
+		PolicyDigest:       firstNonEmpty(req.PolicyDigest, direct.PolicyDigest),
+		TrustedRunners:     firstNonEmptySlice(req.TrustedRunners, direct.TrustedRunners),
+		SiblingModuleRoots: firstNonEmptySlice(req.SiblingModuleRoots, direct.SiblingModuleRoots),
+		GeneratedInputs:    firstNonEmptySlice(req.GeneratedInputs, direct.GeneratedInputs),
+		EmbeddedInputs:     firstNonEmptySlice(req.EmbeddedInputs, direct.EmbeddedInputs),
+		BoundedValidity:    boundedValidity,
+		AllowBoundedReuse:  req.AllowBoundedReuse || direct.AllowBoundedReuse,
+		MutableInputs:      req.MutableInputs || direct.MutableInputs,
+		OutputRelPath:      firstNonEmpty(req.OutputRelPath, direct.OutputRelPath),
 	}
-	res, err := broker.Run(r.Context(), runReq)
+	res, err := broker.Run(runCtx, runReq)
 	if err != nil {
 		writeErr(w, statusForBuildBrokerErr(err), err.Error())
 		return
@@ -179,6 +283,44 @@ func (s *Server) handleVerifyRun(w http.ResponseWriter, r *http.Request) {
 		swarm.ObserveBrokerExecution(attempt, member, req.TaskName, broker, runReq, res)
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func parseBoundedValidity(raw json.RawMessage, sec, seconds int, ms int64, direct time.Duration) (time.Duration, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		if trimmed[0] == '"' {
+			var s string
+			if err := json.Unmarshal(trimmed, &s); err != nil {
+				return 0, fmt.Errorf("invalid bounded_validity: %w", err)
+			}
+			s = strings.TrimSpace(s)
+			if s == "" {
+				return 0, nil
+			}
+			d, err := time.ParseDuration(s)
+			if err != nil || d < 0 {
+				return 0, fmt.Errorf("invalid bounded_validity duration %q", s)
+			}
+			return d, nil
+		}
+		var n int64
+		if err := json.Unmarshal(trimmed, &n); err != nil || n < 0 {
+			return 0, errors.New("invalid bounded_validity value")
+		}
+		return time.Duration(n), nil
+	}
+	switch {
+	case sec > 0:
+		return time.Duration(sec) * time.Second, nil
+	case seconds > 0:
+		return time.Duration(seconds) * time.Second, nil
+	case ms > 0:
+		return time.Duration(ms) * time.Millisecond, nil
+	case direct > 0:
+		return direct, nil
+	default:
+		return 0, nil
+	}
 }
 
 func statusForBuildBrokerErr(err error) int {
@@ -192,13 +334,16 @@ func statusForBuildBrokerErr(err error) int {
 		return http.StatusServiceUnavailable
 	case errors.Is(err, contract.ErrStaleAuthority):
 		return http.StatusUnauthorized
-	case errors.Is(err, contract.ErrAuthorityDenied):
+	case errors.Is(err, contract.ErrAuthorityDenied),
+		errors.Is(err, buildbroker.ErrUnauthorized),
+		errors.Is(err, buildbroker.ErrUntrustedRunner):
 		return http.StatusForbidden
 	case errors.Is(err, buildbroker.ErrInvalidCommand),
 		errors.Is(err, buildbroker.ErrForbiddenFlag),
 		errors.Is(err, buildbroker.ErrPathTraversal),
 		errors.Is(err, buildbroker.ErrForbiddenEnv),
 		errors.Is(err, buildbroker.ErrUnsupportedManagedEnv),
+		errors.Is(err, buildbroker.ErrInvalidRunClass),
 		errors.Is(err, contract.ErrInvalidProfile),
 		errors.Is(err, contract.ErrInvalidExecutionKey):
 		return http.StatusBadRequest

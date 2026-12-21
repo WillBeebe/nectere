@@ -1144,7 +1144,7 @@ func (m *Manager) onTurnLoopWakeObserved(o swarmruntime.WakeObservation) {
 	}
 }
 
-// onTurnLoopRateLimit notifies active swarms of a watchdog-observed 429 pressure event.
+// onTurnLoopRateLimit notifies active swarms of an observed 429 pressure event.
 func (m *Manager) onTurnLoopRateLimit(modelEnum, _ string) {
 	ctrl := m.activeAutoTurnLoop("")
 	if ctrl == nil {
@@ -1163,11 +1163,11 @@ func (m *Manager) onTurnLoopRateLimit(modelEnum, _ string) {
 	}
 }
 
-// onTurnLoopWatchdogPeriodic runs from watchdog PeriodicMaintenance (off-lock).
+// onTurnLoopPeriodic runs periodic maintenance (off-lock).
 // It polls an attached PoolOwner (zero model turns, zero reviewer token polling)
 // and emits PhaseDeadlineAging ONLY when ready waiting tasks have aged past
 // ContentionPolicy.WaitAgingInterval.
-func (m *Manager) onTurnLoopWatchdogPeriodic(ctx context.Context) {
+func (m *Manager) onTurnLoopPeriodic(ctx context.Context) {
 	ctrl := m.activeAutoTurnLoop("")
 	if ctrl == nil {
 		return
@@ -1485,7 +1485,7 @@ func describeRuntimeRoleBoundaries(rt contract.RuntimeKind, role contract.Member
 		"manager.WitnessReview (post_turn)",
 		"manager.ResolveTask (capacity_release/cancellation)",
 		"manager.MarkWait (safe handoff/yield boundary)",
-		"manager.watchdog.PeriodicMaintenance (pool_poll/deadline_aging)",
+		"manager.turnloop.PeriodicMaintenance (pool_poll/deadline_aging)",
 		"manager.wake_bridge.onWakeObservation (rate_limit pressure_change)",
 	)
 	if mode == cogito.ModeDriver {

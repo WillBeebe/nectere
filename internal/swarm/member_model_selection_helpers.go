@@ -292,7 +292,9 @@ func (m *Manager) recordModel429(modelEnum, modelLabel string) int {
 	if m.bucketCtrl != nil {
 		bid = m.bucketCtrl.BucketForModel(modelEnum, modelLabel)
 	}
-	return m.recordBucket429(bid, fam)
+	count := m.recordBucket429(bid, fam)
+	m.onTurnLoopRateLimit(modelEnum, modelLabel)
+	return count
 }
 
 // handleMemberRateLimit records a real HTTP 429 for memberName's bucket and family,

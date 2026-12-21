@@ -15,7 +15,7 @@ import (
 type ContextActionOwner string
 
 const (
-	ActionOwnerWatchdog       ContextActionOwner = "watchdog"
+	ActionOwnerSupervisor     ContextActionOwner = "supervisor"
 	ActionOwnerCompact        ContextActionOwner = "compact"
 	ActionOwnerTaper          ContextActionOwner = "taper"
 	ActionOwnerContextElastic ContextActionOwner = "context_elastic"

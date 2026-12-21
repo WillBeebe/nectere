@@ -5,15 +5,16 @@ go 1.26.0
 require (
 	github.com/WillBeebe/comlink v1.5.0
 	github.com/WillBeebe/concordia v0.0.0-20261213220600-37f632836c2d
+	github.com/WillBeebe/eventum v0.1.0
 	github.com/WillBeebe/fabrica v0.1.1-0.20261218054245-8ce383d3c4ea
 	github.com/WillBeebe/forum v0.0.0-20261213220523-8840e4b6371b
 	github.com/WillBeebe/instantia v0.1.0
 	github.com/WillBeebe/memoria v0.0.0-20261219150614-41869147be37
 	github.com/WillBeebe/nectere-extensions v1.0.1
-	github.com/WillBeebe/nexum/v3 v3.6.0
+	github.com/WillBeebe/nexum/v3 v3.7.0
 	github.com/WillBeebe/pactum v0.0.0-20261213220523-05fb0e462670
 	github.com/WillBeebe/speculum v0.0.0-20261220232531-2d3527fc122b
-	github.com/WillBeebe/vestigium v0.0.0-20261214010247-e5575d0e89dd
+	github.com/WillBeebe/vestigium v0.0.0-20261220231820-2d2d6882da47
 	golang.org/x/sys v0.49.0
 	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.64.0

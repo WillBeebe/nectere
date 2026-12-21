@@ -68,7 +68,7 @@ func TestReportVerifyReceipt_AttachesSignedReceiptToWorkReportManifest(t *testin
 		}, nil
 	})
 
-	h := newFastHarness(t, withStoppedWatchdog())
+	h := newFastHarness(t, withStoppedPromptSupervisor())
 	h.mgr.SetBuildBroker(broker)
 	defer h.mgr.SetBuildBroker(nil)
 
@@ -187,7 +187,7 @@ func TestReportVerifyReceipt_NonZeroExitStillAttachesSignedFailingReceipt(t *tes
 		}, nil
 	})
 
-	h := newFastHarness(t, withStoppedWatchdog())
+	h := newFastHarness(t, withStoppedPromptSupervisor())
 	h.mgr.SetBuildBroker(broker)
 	defer h.mgr.SetBuildBroker(nil)
 
@@ -247,7 +247,7 @@ func TestReportVerifyReceipt_RespectsEnvDisableNonGoAndBrokerError(t *testing.T)
 		return buildbroker.ExecOutput{ExitCode: 0, StdoutSHA256: sha256HexString(out), StdoutTail: out, StdoutBytes: int64(len(out)), DurationMs: 5}, nil
 	})
 
-	h := newTestHarness(t, withNoLS(), withStoppedWatchdog())
+	h := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor())
 	h.mgr.SetBuildBroker(broker)
 	defer h.mgr.SetBuildBroker(nil)
 
@@ -343,7 +343,7 @@ func TestWorkReport_AutoVerifyAndScopedDiffIntegration(t *testing.T) {
 		return buildbroker.ExecOutput{ExitCode: 0, StdoutSHA256: sha256HexString(out), StdoutTail: out, StdoutBytes: int64(len(out)), DurationMs: 8}, nil
 	})
 
-	h := newFastHarness(t, withStoppedWatchdog())
+	h := newFastHarness(t, withStoppedPromptSupervisor())
 	h.mgr.SetBuildBroker(broker)
 	defer h.mgr.SetBuildBroker(nil)
 

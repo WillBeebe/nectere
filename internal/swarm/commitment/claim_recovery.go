@@ -63,8 +63,12 @@ func VerifyClaimReceipt(stores *backend.NexumStores, proofs ClaimProofReader, co
 	if err != nil || digest != receipt.ProtocolHead || spec.ProtocolID != lease.ProtocolID {
 		return fmt.Errorf("claim recovery spec digest mismatch")
 	}
+	expectedAllowed := command.AllowedWitnessIDs
+	if len(expectedAllowed) == 0 {
+		expectedAllowed = command.RequiredWitnessIDs
+	}
 	if len(spec.Stages) == 0 || !reflect.DeepEqual(spec.Stages[0].AllowedWorkers, []string{command.Worker.ID()}) ||
-		!reflect.DeepEqual(spec.Stages[0].AllowedWitnesses, command.RequiredWitnessIDs) {
+		!reflect.DeepEqual(spec.Stages[0].AllowedWitnesses, expectedAllowed) {
 		return fmt.Errorf("claim recovery protocol command mismatch")
 	}
 	request, signature, ok := proofs.Claim(lease.ProtocolID)

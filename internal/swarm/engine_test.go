@@ -179,9 +179,9 @@ func TestSwarm_PaillierSealedAccordAcrossRestartAndVeto(t *testing.T) {
 	}
 }
 
-func TestSwarm_WatchdogZeroHITLAndIncompleteCloseout(t *testing.T) {
+func TestSwarm_PromptSupervisorZeroHITLAndIncompleteCloseout(t *testing.T) {
 	h := newTestHarness(t, withTiming(15*time.Millisecond, 15*time.Millisecond))
-	f := h.initSwarm("conv-coord-hitl", "Watchdog & Incomplete Test", "Verify autonomous watchdog and honest incomplete closeout", func(r *InitSwarmRequest) {
+	f := h.initSwarm("conv-coord-hitl", "Prompt Supervisor & Incomplete Test", "Verify autonomous prompt supervisor and honest incomplete closeout", func(r *InitSwarmRequest) {
 		r.PermissionPolicy = schema.PermissionPolicyYOLO
 	})
 	w := f.spawn("worker1", RoleWorker, "")
@@ -348,10 +348,9 @@ func TestMultiWitnessPreservedOnSingularClaimAndStatusFlipAndStrategies(t *testi
 	wantTrue(t, len(c3.RequiredWitnesses) == 3 && slices.Contains(c3.RequiredWitnesses, v3.Name), "c3 wits=%v", c3.RequiredWitnesses)
 }
 
-func TestSelectiveReportWorkWake_RunningRetryBackoff_WatchdogLivenessAndFlashSupervisor(t *testing.T) {
+func TestSelectiveReportWorkWake_RunningRetryBackoff_AndFlashSupervisor(t *testing.T) {
 	h := newTestHarness(t, withTiming(20*time.Millisecond, 15*time.Millisecond))
 	h.mgr.SetWakeRetryBackoffsForTests([]time.Duration{25 * time.Millisecond, 25 * time.Millisecond, 25 * time.Millisecond})
-	h.mgr.SetWitnessStallTimeoutForTests(45 * time.Millisecond)
 	h.ls.setStatus("conv-coord-liveness", "CASCADE_RUN_STATUS_IDLE")
 
 	f := h.initSwarm("conv-coord-liveness", "Liveness & Retry Swarm", "Verify RUNNING retry, IDLE reconciliation, 90s witness fallback & Flash Next supervisor")
@@ -375,21 +374,6 @@ func TestSelectiveReportWorkWake_RunningRetryBackoff_WatchdogLivenessAndFlashSup
 	lastPrompt := sentV1[len(sentV1)-1].Prompt
 	wantTrue(t, strings.Contains(lastPrompt, "t_retry") && strings.Contains(lastPrompt, "nex_witness_review"), "prompt=%s", lastPrompt)
 
-	f.task("t_dead", "Killed witness fallback", func(r *CreateTaskRequest) { r.Witnesses = []string{"vdead"} })
-	f.claim("t_dead", "w1")
-	beforeCoord := len(h.ls.sentFor(f.coordConv))
-	f.report(w1.ConversationID, "t_dead", "Orphaned deliverable", func(r *ReportWorkRequest) { r.Summary = "Waiting for dead witness" })
-	_, err := h.mgr.KillMember(h.ctx, f.id, f.coordConv, "vdead", true)
-	noErr(t, err, "KillMember vdead")
-	waitFor(t, 1500*time.Millisecond, "witness liveness escalation", func() bool {
-		for _, m := range h.ls.sentFor(f.coordConv)[beforeCoord:] {
-			if strings.Contains(m.Prompt, "WITNESS LIVENESS ESCALATION") && strings.Contains(m.Prompt, "t_dead") {
-				return true
-			}
-		}
-		return false
-	})
-
 	h.ls.setStatus(w1.ConversationID, "CASCADE_RUN_STATUS_RUNNING")
 	h.ls.setWaitingSteps(w1.ConversationID, lsclient.WaitingStep{
 		ConversationID: w1.ConversationID, TrajectoryID: "traj-q", StepIndex: 7, Kind: "ask_question",
@@ -403,7 +387,7 @@ func TestSelectiveReportWorkWake_RunningRetryBackoff_WatchdogLivenessAndFlashSup
 	h.ls.mu.Lock()
 	calls := slices.Clone(h.ls.resolveModelCalls)
 	h.ls.mu.Unlock()
-	wantTrue(t, slices.Contains(calls, defaultWatchdogSupervisorModel), "calls=%v", calls)
+	wantTrue(t, slices.Contains(calls, defaultPromptSupervisorModel), "calls=%v", calls)
 }
 
 func TestDissentNoPrematureWorkerWake_AutoReclaim_ReassignTo_AndSuppressSpawnWake(t *testing.T) {
@@ -668,36 +652,14 @@ func TestPhase1To4EdgeCases_Debounce_IdleWitnessRewake_DeltaPriority_ChunkRollba
 
 	h.mgr.SetTimingForTests(20*time.Millisecond, 15*time.Millisecond)
 	h.mgr.SetWakeRetryBackoffsForTests(nil)
-	h.mgr.SetWitnessStallTimeoutForTests(45 * time.Millisecond)
 	h.ls.setStatus("conv-coord-edges", "CASCADE_RUN_STATUS_IDLE")
 
-	f := h.initSwarm("conv-coord-edges", "Edge Cases Swarm", "Verify IDLE witness rewake+escalation, watchdog reconcile, delta priority, chunk rollback, prefix ambiguity & clones")
+	f := h.initSwarm("conv-coord-edges", "Edge Cases Swarm", "Verify send retry, delta priority, chunk rollback, prefix ambiguity & clones")
 	w1 := f.spawn("w1", RoleWorker, "")
-	vIdle := f.spawn("vidle", RoleVerifier, "")
-
-	h.ls.setStatus(vIdle.ConversationID, "CASCADE_RUN_STATUS_RUNNING")
-	f.task("t_idle_wit", "Test idle witness rewake & escalation", func(r *CreateTaskRequest) { r.Witnesses = []string{"vidle"} })
+	_ = f.spawn("vidle", RoleVerifier, "")
+	f.task("t_idle_wit", "Test task", func(r *CreateTaskRequest) { r.Witnesses = []string{"vidle"} })
 	f.claim("t_idle_wit", "w1")
-	f.report(w1.ConversationID, "t_idle_wit", "Idle witness check output", func(r *ReportWorkRequest) { r.Summary = "Needs review" })
-	time.Sleep(40 * time.Millisecond)
-	wantEq(t, len(h.ls.sentFor(vIdle.ConversationID)), 0, "0 sends while vidle RUNNING")
-
-	beforeCoord := len(h.ls.sentFor(f.coordConv))
-	h.ls.setStatus(vIdle.ConversationID, "CASCADE_RUN_STATUS_IDLE")
-	waitFor(t, 2*time.Second, "idle witness rewake + escalation", func() bool {
-		var sawRewake, sawEsc bool
-		for _, m := range h.ls.sentFor(vIdle.ConversationID) {
-			if strings.Contains(m.Prompt, "LIVENESS RE-WAKE") || strings.Contains(m.Prompt, "reconciled missed wake") {
-				sawRewake = true
-			}
-		}
-		for _, m := range h.ls.sentFor(f.coordConv)[beforeCoord:] {
-			if strings.Contains(m.Prompt, "WITNESS LIVENESS ESCALATION") && strings.Contains(m.Prompt, "t_idle_wit") {
-				sawEsc = true
-			}
-		}
-		return sawRewake && sawEsc
-	})
+	f.report(w1.ConversationID, "t_idle_wit", "Check output", func(r *ReportWorkRequest) { r.Summary = "Needs review" })
 
 	_, _ = h.mgr.ReadBoardWithOptions(ReadBoardOptions{SwarmID: f.id, CallerConvID: w1.ConversationID})
 	f.post(RoleCoordinator, "SILENT-MARKER-DO-NOT-SHOW @w1", func(r *PostBoardRequest) { r.Silent = true })
@@ -767,17 +729,18 @@ func TestPhase1To4EdgeCases_Debounce_IdleWitnessRewake_DeltaPriority_ChunkRollba
 	})
 
 	beforeFailW1 := len(h.ls.sentFor(w1Conv))
+	h.mgr.SetWakeRetryBackoffsForTests([]time.Duration{25 * time.Millisecond})
 	h.ls.locked(func() {
 		h.ls.failNextSend[w1Conv] = 1
 		h.ls.statuses[w1Conv] = "CASCADE_RUN_STATUS_IDLE"
 	})
 	f.post(RoleCoordinator, "@w1 please check send-error recovery")
-	waitFor(t, 2*time.Second, "IDLE reconciliation retry", func() bool { return len(h.ls.sentFor(w1Conv)) > beforeFailW1 })
+	waitFor(t, 2*time.Second, "send-error retry", func() bool { return len(h.ls.sentFor(w1Conv)) > beforeFailW1 })
 
 	f.finish(SwarmStatusCancelled, true)
-	h.mgr.watchdog.tick()
-	wantTrue(t, len(h.mgr.watchdog.Status().WitnessRewoken) == 0 && len(h.mgr.watchdog.Status().WitnessEscalated) == 0 && len(h.mgr.watchdog.Status().HandledSteps) == 0,
-		"watchdog maps pruned after finish")
+	h.mgr.promptSupervisor.tick()
+	wantTrue(t, len(h.mgr.promptSupervisor.Status().HandledSteps) == 0,
+		"promptSupervisor maps pruned after finish")
 }
 
 func TestFinishSwarm_RejectsNonCoordinator(t *testing.T) {
@@ -995,22 +958,22 @@ func TestLateSpawnedWorkerCursorStartsAtHead(t *testing.T) {
 		len(res.Entries) == 1 && res.Entries[0].Action == "member_spawned" && res.Entries[0].Seq == preSeq+1, "res=%+v err=%v", res, err)
 }
 
-func TestWatchdogSupervisor_LiteQuotaSpilloverAndRetries(t *testing.T) {
+func TestPromptSupervisor_LiteQuotaSpilloverAndRetries(t *testing.T) {
 	h := newTestHarness(t)
 	h.ls.setModels([]lsclient.ModelInfo{
 		{Label: "Gemini 3.5 Flash Lite", ModelEnum: "MODEL_GEMINI_FLASH_LITE", QuotaKnown: true, QuotaPct: 0},
 		{Label: "Gemini Flash Next", ModelEnum: "MODEL_GEMINI_FLASH_NEXT", QuotaKnown: true, QuotaPct: 80},
 	})
-	f := h.initSwarm("conv-wd-coord", "Watchdog Quota Spillover", "Verify ask_question supervisor spillover and retries")
-	target := watchedMember{swarmID: f.id, swarmGoal: f.snap.GoalPurpose, memberName: "w1", convID: "conv-w1", permissionPolicy: schema.PermissionPolicyYOLO}
+	f := h.initSwarm("conv-wd-coord", "Supervisor Quota Spillover", "Verify ask_question supervisor spillover and retries")
+	target := supervisedMember{swarmID: f.id, swarmGoal: f.snap.GoalPurpose, memberName: "w1", convID: "conv-w1", permissionPolicy: schema.PermissionPolicyYOLO}
 	ws := lsclient.WaitingStep{
 		ConversationID: "conv-w1", TrajectoryID: "traj-1", StepIndex: 1, Kind: "ask_question",
 		Questions: []lsclient.AskQuestionEntry{{Question: "Choose mode?", Options: []lsclient.AskQuestionOption{{ID: "opt1", Text: "Fast"}, {ID: "opt2", Text: "Safe"}}}},
 	}
 
-	answers := h.mgr.watchdog.answerWorkerQuestions(h.ctx, target, ws)
+	answers, _ := h.mgr.promptSupervisor.answerWorkerQuestions(h.ctx, target.runtimeValue(), ws)
 	wantTrue(t, len(answers) == 1 && len(answers[0].SelectedOptionIDs) == 1 && answers[0].SelectedOptionIDs[0] == "opt1", "answers=%+v", answers)
-	supConv := h.mgr.watchdog.SupervisorConversation(f.id)
+	supConv := h.mgr.promptSupervisor.SupervisorConversation(f.id)
 	sent := h.ls.sentFor(supConv)
 	wantTrue(t, len(sent) == 1 && sent[0].PlanModel == "MODEL_GEMINI_FLASH_NEXT", "spillover sent=%+v", sent)
 
@@ -1021,7 +984,7 @@ func TestWatchdogSupervisor_LiteQuotaSpilloverAndRetries(t *testing.T) {
 	h.ls.locked(func() { h.ls.failNextSend[supConv] = 1 })
 	h.ls.enqueueReplies(supConv, `{"answers":[{"question_index":0,"selected_option_ids":["opt2"],"write_in_response":"Recovered via flash-next"}]}`)
 
-	answers2 := h.mgr.watchdog.answerWorkerQuestions(h.ctx, target, ws)
+	answers2, _ := h.mgr.promptSupervisor.answerWorkerQuestions(h.ctx, target.runtimeValue(), ws)
 	wantTrue(t, len(answers2) == 1 && len(answers2[0].SelectedOptionIDs) == 1 && answers2[0].SelectedOptionIDs[0] == "opt2", "answers2=%+v", answers2)
 	sent = h.ls.sentFor(supConv)
 	wantTrue(t, len(sent) == 2 && sent[1].PlanModel == "MODEL_GEMINI_FLASH_NEXT", "retry sent=%+v", sent)
@@ -1030,7 +993,7 @@ func TestWatchdogSupervisor_LiteQuotaSpilloverAndRetries(t *testing.T) {
 		`Sorry, I am not sure what JSON format you want.`,
 		`{"answers":[{"question_index":0,"selected_option_ids":["opt2"],"write_in_response":"Coordinator JSON retry"}]}`,
 	)
-	answers3 := h.mgr.watchdog.answerWorkerQuestions(h.ctx, target, ws)
+	answers3, _ := h.mgr.promptSupervisor.answerWorkerQuestions(h.ctx, target.runtimeValue(), ws)
 	wantTrue(t, len(answers3) == 1 && answers3[0].WriteInResponse == "Coordinator JSON retry", "answers3=%+v", answers3)
 	sent = h.ls.sentFor(supConv)
 	wantTrue(t, len(sent) == 4 && sent[2].PlanModel == "MODEL_GEMINI_FLASH_LITE" && sent[3].PlanModel == "MODEL_GEMINI_PRO",
@@ -1127,16 +1090,6 @@ func TestWakePromptsPreserveLongAcceptanceCriteria(t *testing.T) {
 	live.mu.Unlock()
 	wantTrue(t, len(pw.PendingReviews) == 1 && strings.Contains(pw.PendingReviews[0].AcceptanceCriteria, "CRITERIA_TAIL_MARKER"), "pw=%+v", pw.PendingReviews)
 	wantContains(t, h.mgr.BuildPreInvocationDelta(v1.ConversationID), "CRITERIA_TAIL_MARKER", "BuildPreInvocationDelta")
-
-	beforeRec := len(h.ls.sentFor(w1.ConversationID))
-	h.mgr.recoverStalledActiveTask(stalledActiveTask{
-		swarmID: f.id, taskName: "t_claim", generation: 1, assignee: "w1",
-		assigneeConvID: w1.ConversationID, purpose: longPurpose, criteria: longCriteria,
-	})
-	waitFor(t, 3*time.Second, "recovery wake", func() bool { return len(h.ls.sentFor(w1.ConversationID)) > beforeRec })
-	recMsgs := h.ls.sentFor(w1.ConversationID)
-	recMsg := recMsgs[len(recMsgs)-1].Prompt
-	wantTrue(t, strings.Contains(recMsg, "PURPOSE_TAIL_MARKER") && strings.Contains(recMsg, "CRITERIA_TAIL_MARKER"), "recMsg=%s", recMsg)
 }
 
 func TestSubmitRemoteWorkReport_ParksWorkerToWaiting(t *testing.T) {

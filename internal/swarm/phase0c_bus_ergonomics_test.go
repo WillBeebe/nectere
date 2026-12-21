@@ -18,7 +18,7 @@ func TestPhase0C_Bus_SessionStartCompactAndPreInvocationDeltaFilter(t *testing.T
 	gitRun(t, repoB, "commit", "--amend", "--no-edit")
 
 	wsA, wsB := "file://"+repoA, "file://"+repoB
-	h := newTestHarness(t, withStoppedWatchdog(), withClock(time.Now().UTC().Truncate(time.Second)))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withClock(time.Now().UTC().Truncate(time.Second)))
 
 	// Peer swarm with many files across two directories + one overlapping package file.
 	fPeer := initWSSwarm(h, "conv-p0c-peer", "Peer Large Swarm", "Peer work", wsA)
@@ -185,7 +185,7 @@ func TestPhase0C_Bus_SessionStartCompactAndPreInvocationDeltaFilter(t *testing.T
 func TestPhase0C_Bus_DirGlobIsolationSiblingWorktreeAndSilentFilter(t *testing.T) {
 	repoA := initTestGitRepo(t)
 	wsA := "file://" + repoA
-	h := newTestHarness(t, withStoppedWatchdog(), withClock(time.Now().UTC().Truncate(time.Second)))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withClock(time.Now().UTC().Truncate(time.Second)))
 
 	// 1. Direct unit checks for hookPathDir, pathsOverlapDirPkg, and workspacePathRelevanceRank with dir/** globs.
 	wantEq(t, hookPathDir("internal/swarm/**"), "internal/swarm", "dir/** keeps package")
@@ -282,7 +282,7 @@ func TestPhase0C_Bus_DirGlobIsolationSiblingWorktreeAndSilentFilter(t *testing.T
 func TestPhase0C_Bus_IsSoloSelfExemptCoordinatorAndTree(t *testing.T) {
 	repoDir := initTestGitRepo(t)
 	wsURI := "file://" + repoDir
-	h := newTestHarness(t, withStoppedWatchdog(), withClock(time.Now().UTC().Truncate(time.Second)))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withClock(time.Now().UTC().Truncate(time.Second)))
 
 	fRoot := initWSSwarm(h, "conv-p0c-root-self", "Root Self Exempt", "Test coordinator/tree solo exemption", wsURI)
 	wParent := fRoot.spawn("wp", RoleWorker, "")
@@ -333,7 +333,7 @@ func TestPhase0C_Bus_IsSoloSelfExemptCoordinatorAndTree(t *testing.T) {
 func TestPhase0C_Bus_ResolveSwarmWorkspaceNotesAutoArchive(t *testing.T) {
 	repoDir := initTestGitRepo(t)
 	wsURI := "file://" + repoDir
-	h := newTestHarness(t, withStoppedWatchdog(), withClock(time.Now().UTC().Truncate(time.Second)))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withClock(time.Now().UTC().Truncate(time.Second)))
 
 	fA := initWSSwarm(h, "conv-p0c-notes-a", "Notes Swarm A", "Auto-archive notes", wsURI)
 	fB := initWSSwarm(h, "conv-p0c-notes-b", "Notes Swarm B", "Active peer notes", wsURI)
@@ -403,7 +403,7 @@ func TestPhase0C_Bus_RecordFileEditActivityBumpAndConcurrency(t *testing.T) {
 	repoDir := initTestGitRepo(t)
 	wsURI := "file://" + repoDir
 	start := time.Now().UTC().Truncate(time.Second)
-	h := newTestHarness(t, withStoppedWatchdog(), withClock(start))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withClock(start))
 
 	f := initWSSwarm(h, "conv-p0c-act", "Activity Bump Swarm", "Bump LastActiveAt safely", wsURI)
 	w1 := f.spawn("w1", RoleWorker, "")

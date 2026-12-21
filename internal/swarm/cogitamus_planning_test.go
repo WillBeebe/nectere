@@ -390,7 +390,7 @@ func TestDefaultPlanStaysLocal(t *testing.T) {
 			var requests []decisions.CreateDecisionRequest
 			runner := newTestJevRunner(t, defaultJevAnswerTransport(&mu, &requests))
 			defer runner.Close()
-			h := newTestHarness(t, withStoppedWatchdog())
+			h := newTestHarness(t, withStoppedPromptSupervisor())
 			defer h.mgr.Close()
 			h.mgr.SetJevRunner(runner)
 			h.mgr.SetDecisionsRunner(runner)

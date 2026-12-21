@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/lsclient"
 	"github.com/WillBeebe/nectere/internal/swarm/commitment"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
@@ -76,117 +75,6 @@ type WitnessReviewBatchResult struct {
 	Errors   []string      `json:"errors,omitempty"`
 }
 
-type reviewDecisionEvent struct {
-	swarmID          string
-	effectiveDissent bool
-	dissentTriage    *decisions.DissentTriageInput
-	dagReflex        *decisions.DAGReflexInput
-}
-
-func (m *Manager) snapshotReviewDecisionEventLocked(
-	ls *liveSwarm,
-	rec *TaskRecord,
-	caller string,
-	req WitnessReviewRequest,
-	revRec ReviewRecord,
-	effectiveDissent, isBlockPolicy bool,
-	settlement reviewpolicy.Settlement,
-) reviewDecisionEvent {
-	ev := reviewDecisionEvent{effectiveDissent: effectiveDissent}
-	if m == nil || ls == nil || !ls.aggregate.Hydrated() || rec == nil {
-		return ev
-	}
-	wantDissent := effectiveDissent && isBlockPolicy
-	wantSpecDefect := rec.ReportOutcome == nex.WorkSpecDefect
-	if !wantDissent && !wantSpecDefect {
-		return ev
-	}
-	sid := ls.aggregate.SwarmID()
-	ev.swarmID = sid
-	if wantDissent {
-		ev.dissentTriage = &decisions.DissentTriageInput{
-			SwarmID:             sid,
-			TaskName:            rec.Name,
-			DissentPolicy:       rec.DissentPolicy,
-			Witness:             caller,
-			Worker:              rec.Assignee,
-			ReviewSeverity:      string(revRec.ReviewSeverity),
-			Assessment:          req.Assessment,
-			ChallengeAssessment: strings.TrimSpace(req.ChallengeAssessment),
-			ReportSummary:       rec.ReportSummary,
-			Generation:          rec.Generation,
-		}
-	}
-	trigger := "witness_dissent"
-	switch {
-	case wantSpecDefect:
-		trigger = "spec_defect_reported"
-	case settlement == reviewpolicy.Exhausted:
-		trigger = "rework_exhausted"
-	}
-	downstream := 0
-	activeNodes := 0
-	tasks := ls.aggregate.Tasks()
-	for _, ot := range tasks {
-		if ot == nil {
-			continue
-		}
-		if ot.Status == TaskStatusActive {
-			activeNodes++
-		}
-		if ot.Name != rec.Name {
-			for _, d := range ot.PendingDeps {
-				if d.TaskName == rec.Name {
-					downstream++
-					break
-				}
-			}
-		}
-	}
-	snap := ls.snapshotLocked()
-	kahnDepth := ComputeDAGTopology(snap, nil).DAGDepth
-	maxRework, _ := effectiveReworkBudgetsLocked(ls)
-	ev.dagReflex = &decisions.DAGReflexInput{
-		RunID:                sid,
-		NodeID:               rec.Name,
-		NodeName:             rec.Name,
-		Agent:                caller,
-		SwarmGoal:            ls.aggregate.GoalPurpose(),
-		TriggerEvent:         trigger,
-		TaskSummary:          rec.Purpose,
-		ErrorMessage:         req.Assessment,
-		PartialOutput:        rec.ReportSummary,
-		Attempt:              int(max(1, rec.Generation)),
-		MaxRetries:           maxRework,
-		DownstreamCount:      downstream,
-		ActiveNodes:          activeNodes,
-		TotalNodes:           ls.aggregate.TaskCount(),
-		DAGDepth:             ls.depth,
-		KahnDepth:            kahnDepth,
-		GraphDifficultyPrior: rec.GraphDifficultyPrior,
-	}
-	return ev
-}
-
-func (m *Manager) dispatchReviewDecisionEvents(events []reviewDecisionEvent) {
-	if m == nil || len(events) == 0 {
-		return
-	}
-	hasJev := m.JevRunner() != nil
-	for _, ev := range events {
-		if ev.swarmID == "" {
-			continue
-		}
-		// jev_hooks already emits correlated dissent_triage and dag_reflex advisories when JevRunner is attached.
-		if ev.dissentTriage != nil && !hasJev {
-			m.TriggerDissentTriageAsync(ev.swarmID, *ev.dissentTriage)
-		}
-		if ev.dagReflex != nil && !hasJev {
-			m.TriggerDAGReflexAsync(ev.swarmID, *ev.dagReflex)
-		}
-	}
-}
-
 func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessReviewRequest, deferPersist bool, extraOut *[]deferredPrecheckWakeExtra) (*TaskRecord, []wakeRequest, []string, []siblingWitnessCancel, reviewDecisionEvent, error) {
 	var emptyDec reviewDecisionEvent
 	if req.Attestation != nil && strings.TrimSpace(req.Attestation.MetadataHash) != "" {
@@ -207,6 +95,17 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 		return nil, nil, nil, nil, emptyDec, errors.New("review belongs to a previous report")
 	}
 	if err := reviewpolicy.ValidateAssignment(rec, caller); err != nil {
+		if rec.ReviewSlotState != nil {
+			lateTok, lateOwned, lateOpErr := ls.acquireTaskOpLocked(taskName, 0)
+			if lateOpErr != nil {
+				return nil, nil, nil, nil, emptyDec, lateOpErr
+			}
+			updated, lateWakes, handled, lateErr := m.handleLateFencedSlotVerdictLocked(ls, rec, caller, req)
+			ls.releaseTaskOpLocked(taskName, lateTok, lateOwned)
+			if handled {
+				return updated, lateWakes, nil, nil, emptyDec, lateErr
+			}
+		}
 		return nil, nil, nil, nil, emptyDec, err
 	}
 	deliver := func() (localReceipt, error) {
@@ -347,6 +246,15 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 			witPubByName[wn] = wp
 		}
 	}
+	var eligibleWitnessPubs []nex.Public
+	slotStateSnap := model.CloneReviewSlotTaskState(rec.ReviewSlotState)
+	if slotStateSnap != nil && len(slotStateSnap.SubjectCanonicalJSON) > 0 {
+		if subj, sErr := nex.DecodeReviewSubjectStrict(slotStateSnap.SubjectCanonicalJSON); sErr == nil {
+			for _, ep := range subj.EligiblePrincipals {
+				eligibleWitnessPubs = append(eligibleWitnessPubs, ep.Principal)
+			}
+		}
+	}
 	var workerPubCopy nex.Public
 	if assigneeName != "" {
 		if wp, wOK, _ := ls.vault.PublicKey(assigneeName); wOK {
@@ -366,6 +274,15 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 	}
 	assessHash := nex.Hash(req.Assessment)
 	revAtt := buildExecutionAttestation(callerMem, req.Attestation)
+	if concreteFam := concreteModelFamilyFromStr(witFamily); concreteFam != "" {
+		if revAtt == nil {
+			revAtt = &nex.ExecutionAttestation{ProviderFamily: concreteFam}
+		} else if strings.TrimSpace(revAtt.ProviderFamily) == "" {
+			attCopy := *revAtt
+			attCopy.ProviderFamily = concreteFam
+			revAtt = &attCopy
+		}
+	}
 	reviewerGuide := reviewGuide(callerMem, rec)
 	if req.Attestation != nil && req.Attestation.ModelID != "" {
 		reviewerGuide = modelGuideAdvice(modelGuideWork(RoleVerifier, rec.CostTier, true), req.Attestation.ModelID)
@@ -399,22 +316,24 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 	var reviewReceipt lifecycle.ReviewReceipt
 	var ioErr error
 	var v3ReviewMeta *v3WitnessReviewResult
+	var slotVerdictOut *slotVerdictCommitOutput
 	effectiveDissent := req.Dissent
 	if effProtoVer == ProtocolVersionV3 {
 		var v3Err error
 		v3ReviewMeta, v3Err = m.prepareAndRecordV3WitnessReview(ls, v3WitnessReviewParams{
-			swarmID:         swarmID,
-			caller:          caller,
-			witVault:        witVault,
-			witPub:          witPub,
-			witFamily:       witFamily,
-			workerPub:       workerPubCopy,
-			workerPubID:     assigneePubID,
-			workerFamily:    workerFamily,
-			coordPub:        coordPubCopy,
-			deciderPub:      deciderPubCopy,
-			witPubByName:    witPubByName,
-			reqWitnesses:    reqWitsCopy,
+			swarmID:             swarmID,
+			caller:              caller,
+			witVault:            witVault,
+			witPub:              witPub,
+			witFamily:           witFamily,
+			workerPub:           workerPubCopy,
+			workerPubID:         assigneePubID,
+			workerFamily:        workerFamily,
+			coordPub:            coordPubCopy,
+			deciderPub:          deciderPubCopy,
+			witPubByName:        witPubByName,
+			eligibleWitnessPubs: eligibleWitnessPubs,
+			reqWitnesses:        reqWitsCopy,
 			taskName:        taskName,
 			taskPurpose:     taskPurpose,
 			protoID:         taskProtoID,
@@ -450,6 +369,16 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 			releaseStores()
 			if ioErr == nil {
 				ls.recordGuideOutcome(reviewObservation(reviewerGuide, gen, effectiveDissent), head)
+				if slotStateSnap != nil {
+					var svErr error
+					slotVerdictOut, svErr = signAndRecordActiveSlotVerdict(
+						ls, taskName, slotStateSnap, caller, witVault, witPub, witFamily,
+						normSeverity, req.ReviewScore, effectiveDissent, req.Assessment, assessHash,
+					)
+					if svErr != nil {
+						ioErr = svErr
+					}
+				}
 			}
 		}
 	}
@@ -489,11 +418,20 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 		revRec.ReviewScore = req.ReviewScore
 		revRec.ChallengeDigest = strings.TrimSpace(req.ChallengeDigest)
 	}
+	if slotVerdictOut != nil {
+		revRec.SlotID = slotVerdictOut.slotID
+		revRec.AssignmentEpoch = slotVerdictOut.epoch
+		revRec.SlotVerdictDigest = slotVerdictOut.verdictDigest
+	}
 	if journalReview != nil {
 		if !journalReview.checkpoint.Member.MatchesEnrollment(ls.aggregate.Member(caller)) {
 			return nil, nil, nil, nil, emptyDec, ls.retainReviewLocked(journalReview, opTok, errors.New("review witness enrollment changed during commitment"))
 		}
-		if err := journalReview.saveReceipt(savedReview{Commit: reviewCommit, Receipt: reviewReceipt, Record: revRec,
+		var savedSlotState *ReviewSlotTaskState
+		if slotVerdictOut != nil {
+			savedSlotState = slotVerdictOut.updatedState
+		}
+		if err := journalReview.saveReceipt(savedReview{Commit: reviewCommit, Receipt: reviewReceipt, Record: revRec, SlotState: savedSlotState,
 			V3Blocking: v3ReviewMeta != nil && v3ReviewMeta.blocking, ProjectedAt: now}); err != nil {
 			return nil, nil, nil, nil, emptyDec, ls.retainReviewLocked(journalReview, opTok, err)
 		}
@@ -510,8 +448,14 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 		return nil, nil, nil, nil, emptyDec, transitionErr
 	}
 	rec = reviewResult.Task
+	if slotVerdictOut != nil && slotVerdictOut.updatedState != nil {
+		if nextRec, sErr := ls.aggregate.SetTaskReviewSlotState(taskName, slotVerdictOut.updatedState, slotVerdictOut.updatedState.SubjectDigest, slotVerdictOut.updatedState.SettlementDigest); sErr == nil {
+			rec = nextRec
+		}
+	}
 	m.endExperimentReviewLocked(ls, rec, caller)
 	revRec = rec.Reviews[len(rec.Reviews)-1]
+	m.recordReviewPortVerdictLocked(ls, rec, revRec, now)
 	decision := reviewResult.Decision
 	allReviewed, isBlockPolicy := decision.AllReviewed, decision.BlockingPolicy
 	anyBlockingDissent, fastRejectReady := decision.AnyBlockingDissent, decision.FastRejectReady

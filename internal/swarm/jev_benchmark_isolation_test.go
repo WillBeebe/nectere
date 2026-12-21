@@ -294,7 +294,7 @@ func TestJevBenchmarkIsolation_AllEntrypointsAndLiveDBCircuitBreaker(t *testing.
 
 		var liveCalls atomic.Int32
 		liveRunner := newTestJevRunnerWithBreaker(t, &liveCalls, errors.New("injected live breaker failure"), decisions.HookCostRouter)
-		h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+		h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 		defer h.mgr.Close()
 
 		// Create [BENCHMARK-SOAK] swarm BEFORE SetJevRunner and also clear detected source cache
@@ -368,7 +368,7 @@ func TestJevBenchmarkIsolation_AllEntrypointsAndLiveDBCircuitBreaker(t *testing.
 		liveRunner := newTestJevRunnerWithBreaker(t, &liveCalls, errors.New("live breaker must not trip"), decisions.HookCostRouter)
 		isoRunner := newTestJevRunnerWithBreaker(t, &isoCalls, nil, decisions.HookCostRouter)
 
-		h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+		h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 		defer h.mgr.Close()
 
 		h.mgr.SetJevRunner(liveRunner)
@@ -451,7 +451,7 @@ func TestJevBenchmarkIsolation_AllEntrypointsAndLiveDBCircuitBreaker(t *testing.
 		liveRunner := newTestJevRunnerWithBreaker(t, &liveCalls, nil, decisions.HookCostRouter)
 		isoRunner := newTestJevRunnerWithBreaker(t, &isoCalls, nil, decisions.HookCostRouter)
 
-		h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+		h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 		defer h.mgr.Close()
 		h.mgr.SetJevRunner(liveRunner)
 		h.mgr.SetDecisionsRunner(liveRunner)

@@ -49,3 +49,41 @@ func (m *Manager) onWakeObservation(o swarmruntime.WakeObservation) {
 func (m *Manager) handleMemberRateLimit(s, mn, model string) {
 	m.handleMemberRateLimitForConversation(s, mn, "", model)
 }
+
+func (m *Manager) isMemberWaitingExplicit(swarmID, memberName string) bool {
+	if m == nil {
+		return false
+	}
+	ls, err := m.getLiveShallow(swarmID)
+	if err != nil || m.rlockHydrated(ls) != nil {
+		return false
+	}
+	defer ls.mu.RUnlock()
+	mem := ls.aggregate.Member(memberName)
+	return mem != nil && mem.State != MemberStateKilled && mem.WaitingExplicit
+}
+
+func (m *Manager) onWakeDeferredForConversation(swarmID, memberName, expectedConversation string, seq uint64, _ string) {
+	if m == nil || seq == 0 {
+		return
+	}
+	ls, err := m.getLiveShallow(swarmID)
+	if err != nil || m.lockHydrated(ls) != nil {
+		return
+	}
+	defer ls.mu.Unlock()
+	if ls.aggregate.Status() != SwarmStatusActive {
+		return
+	}
+	mem := ls.aggregate.Member(memberName)
+	if mem == nil || (expectedConversation != "" && mem.ConversationID != expectedConversation) {
+		return
+	}
+	convID := nonEmpty(expectedConversation, mem.ConversationID)
+	if ls.aggregate.ApplyWakeDeferred(lifecycle.WakeDeferredCommand{
+		Member: lifecycle.MemberIdentity{Name: memberName, ConversationID: convID},
+		Seq:    seq,
+	}) {
+		m.markDirtyLocked(ls)
+	}
+}

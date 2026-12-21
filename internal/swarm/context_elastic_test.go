@@ -36,7 +36,7 @@ func TestContextElastic_DefaultModeOffPreservesBaseline(t *testing.T) {
 	t.Setenv(EnvContextElasticMode, "")
 	t.Setenv(EnvContextElasticArm, "")
 
-	h := newTestHarness(t, withStoppedWatchdog())
+	h := newTestHarness(t, withStoppedPromptSupervisor())
 	el := h.mgr.ContextElastic()
 	if el == nil {
 		t.Fatal("expected lazy swarmContextElastic")
@@ -192,7 +192,7 @@ func TestContextElastic_ResidentScoringZeroEvaluateSyncFallback(t *testing.T) {
 
 	// Construct Manager WITHOUT any JevRunner (JevRunner() == nil) using *taperTestLS.
 	h, tls, _ := newTaperTestHarness(t, nil)
-	h.mgr.watchdog.Stop()
+	h.mgr.promptSupervisor.Stop()
 	h.mgr.SetContextCompactPolicy(activeExperimentCompactPolicy(contextelastic.ArmH, contextelastic.ModeExperiment))
 	if h.mgr.JevRunner() != nil {
 		t.Fatal("precondition violated: expected JevRunner() == nil")
@@ -307,7 +307,7 @@ func TestContextElastic_SingleOwnerGateFencesAndRaceMatrix(t *testing.T) {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			owner := []ContextActionOwner{ActionOwnerCompact, ActionOwnerTaper, ActionOwnerWatchdog, ActionOwnerRotation, ActionOwnerRemote}[idx%5]
+			owner := []ContextActionOwner{ActionOwnerCompact, ActionOwnerTaper, ActionOwnerSupervisor, ActionOwnerRotation, ActionOwnerRemote}[idx%5]
 			tkt, _, aErr := gate.TryAcquire(owner, contextelastic.ActionCompact, fmt.Sprintf("dec_%d", idx), basePre())
 			if aErr == nil && tkt != nil {
 				acquiredCount.Add(1)
@@ -630,7 +630,7 @@ func TestContextElastic_WorkerRotationNoOrphansAndRace(t *testing.T) {
 	}
 
 	// 3. CheckRotationPreconditionsFromSwarmLocked fails closed on pending witness review / ballot / other lease.
-	h := newTestHarness(t, withStoppedWatchdog())
+	h := newTestHarness(t, withStoppedPromptSupervisor())
 	f := h.initSwarm("swm-rot-pre", "Rotation preconditions", "Detect pending obligations")
 	w := f.spawn("w_rot", RoleWorker, "pro-next")
 	v := f.spawn("v_rot", RoleVerifier, "pro-next", func(r *SpawnMemberRequest) { r.StartParked = true })
@@ -682,7 +682,7 @@ func TestContextElastic_WorkerRotationNoOrphansAndRace(t *testing.T) {
 }
 
 func TestContextElastic_VerifierReserveAffinityAndRemoteAdvice(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog())
+	h := newTestHarness(t, withStoppedPromptSupervisor())
 	el := h.mgr.ContextElastic()
 
 	// 1. Hierarchical BudgetLedger: verifier reserve isolation prevents worker/coord borrow.
@@ -836,7 +836,7 @@ func TestContextElastic_PreInvocationDeltaPassiveDedupeAndObligations(t *testing
 	t.Setenv(EnvContextElasticMode, string(contextelastic.ModeExperiment))
 	t.Setenv(EnvContextElasticArm, string(contextelastic.ArmH))
 
-	h := newTestHarness(t, withStoppedWatchdog())
+	h := newTestHarness(t, withStoppedPromptSupervisor())
 	h.mgr.SetContextCompactPolicy(activeExperimentCompactPolicy(contextelastic.ArmH, contextelastic.ModeExperiment))
 	el := h.mgr.ContextElastic()
 

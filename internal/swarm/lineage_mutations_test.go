@@ -10,7 +10,7 @@ import (
 )
 
 func TestPruneReservesParentBeforeDescendantTeardown(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog())
+	h := newTestHarness(t, withStoppedPromptSupervisor())
 	root, _, _, _ := setupLineageRoot(h, "conv-prune-fence", "Prune fence", "Reserve before side effects", "pkg/**")
 	child := root.sprout("w1", "t1", "Child")
 	child.spawn("worker", RoleWorker, "")
@@ -44,7 +44,7 @@ func TestPruneReservesParentBeforeDescendantTeardown(t *testing.T) {
 	}
 }
 func TestPruneStaleChildDoesNotChangeSuccessorDelegation(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog())
+	h := newTestHarness(t, withStoppedPromptSupervisor())
 	root, _, _, _ := setupLineageRoot(h, "conv-prune-stale", "Prune stale", "Fence successor delegation", "pkg/**")
 	child := root.sprout("w1", "t1", "Old child")
 	parent := root.live()
@@ -77,7 +77,7 @@ func (w blockingMergeWorktrees) MergeChildWithOptions(_ context.Context, _ strin
 func TestMergeChildWorktreeRejectsReplacedMetadata(t *testing.T) {
 	for _, change := range []string{"member", "worktree"} {
 		t.Run(change, func(t *testing.T) {
-			h := newTestHarness(t, withStoppedWatchdog())
+			h := newTestHarness(t, withStoppedPromptSupervisor())
 			f := h.initSwarm("conv-merge-fence-"+change, "Merge fence", "Do not overwrite replacement metadata")
 			f.spawn("worker", RoleWorker, "")
 			ls := f.live()

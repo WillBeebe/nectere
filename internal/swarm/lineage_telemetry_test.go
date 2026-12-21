@@ -63,9 +63,9 @@ func TestLineageTelemetry_CryptoEventsAndLockFreeEmit(t *testing.T) {
 	})
 
 	mgr, _, _ := newLineageTestManager(t)
-	mgr.watchdog.Stop()
+	mgr.promptSupervisor.Stop()
 	remoteMgr, _, _ := newLineageTestManager(t)
-	remoteMgr.watchdog.Stop()
+	remoteMgr.promptSupervisor.Stop()
 	ctx := context.Background()
 
 	rootCoord := "conv-lt-root"
@@ -295,7 +295,7 @@ func TestLineageTelemetry_StateAndPhaseTransitions(t *testing.T) {
 	mgr, _, _ := newLineageTestManager(t)
 	// Stop and drain background watchdog before overriding the lineage clock so
 	// watchdog.tick() -> nowForLineage() cannot race with SetLineageClockForTests.
-	mgr.watchdog.Stop()
+	mgr.promptSupervisor.Stop()
 	var clockMu sync.Mutex
 	curTime := time.Now().UTC().Add(time.Minute)
 	mgr.SetLineageClockForTests(func() time.Time {

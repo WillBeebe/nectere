@@ -2,10 +2,29 @@ package swarm
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	"github.com/WillBeebe/nectere/internal/lsclient"
 )
+
+type recoveryHookLS struct {
+	*testFakeLS
+	hookMu sync.Mutex
+	hook   func()
+}
+
+func (h *recoveryHookLS) GetModels(ctx context.Context) ([]lsclient.ModelInfo, error) {
+	models, err := h.testFakeLS.GetModels(ctx)
+	h.hookMu.Lock()
+	fn := h.hook
+	h.hook = nil
+	h.hookMu.Unlock()
+	if fn != nil {
+		fn()
+	}
+	return models, err
+}
 
 // recoveryHookLS invokes the hook after capturing its response, so a second
 // request can complete before the first one returns without timing races.

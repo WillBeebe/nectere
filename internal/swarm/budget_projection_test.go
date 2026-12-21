@@ -7,7 +7,7 @@ import (
 )
 
 func TestBudgetProjectionRejectsOutOfOrderReceipt(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog())
+	h := newTestHarness(t, withStoppedPromptSupervisor())
 	root := h.initSwarm("conv-budget-projection-root", "Projection root", "Do not regress installed signed-ledger snapshots")
 	target := h.initSwarm("conv-budget-projection-target", "Projection target", "Observe a scope budget")
 	older := chargeledger.ScopeSnapshot{Seq: 10, Scopes: map[string]chargeledger.ScopeAccount{target.id: {Available: 80, Reserved: 10, Spent: 10}}}

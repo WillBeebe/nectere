@@ -100,6 +100,7 @@ func TestManagedSeam_LeaderMissOnlyNoDoubleGatingNoFallback(t *testing.T) {
 					WorkspaceDir: wsDir,
 					TreeSHA256:   tree,
 					Argv:         []string{"go", "test", pkg},
+					RunClass:     RunClassPurePinned,
 					CallerMeta:   map[string]string{"scope": "s1", "hold": "1"},
 				})
 				errs <- rErr
@@ -137,6 +138,7 @@ func TestManagedSeam_LeaderMissOnlyNoDoubleGatingNoFallback(t *testing.T) {
 			WorkspaceDir: wsDir,
 			TreeSHA256:   tree,
 			Argv:         []string{"go", "test", "./pkg1"},
+			RunClass:     RunClassPurePinned,
 			CallerMeta:   map[string]string{"scope": "s1"},
 		})
 		if err != nil || !hitRes.CacheHit {
@@ -154,6 +156,7 @@ func TestManagedSeam_LeaderMissOnlyNoDoubleGatingNoFallback(t *testing.T) {
 			WorkspaceDir: wsDir,
 			TreeSHA256:   tree,
 			Argv:         []string{"go", "test", "./pkg1"},
+			RunClass:     RunClassPurePinned,
 			CallerMeta:   map[string]string{"scope": "s2"},
 		})
 		if err != nil || missRes.CacheHit {
@@ -276,7 +279,7 @@ func TestManagedSeam_CoalescingFollowerDetachVsSponsorCancel(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			sRes, sErr = b.Run(context.Background(), RunRequest{
-				WorkspaceDir: wsDir, TreeSHA256: tree, Argv: []string{"go", "test", "./..."},
+				WorkspaceDir: wsDir, TreeSHA256: tree, Argv: []string{"go", "test", "./..."}, RunClass: RunClassPurePinned,
 			})
 		}()
 		<-started
@@ -286,13 +289,13 @@ func TestManagedSeam_CoalescingFollowerDetachVsSponsorCancel(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			_, f1Err = b.Run(f1Ctx, RunRequest{
-				WorkspaceDir: wsDir, TreeSHA256: tree, Argv: []string{"go", "test", "./..."},
+				WorkspaceDir: wsDir, TreeSHA256: tree, Argv: []string{"go", "test", "./..."}, RunClass: RunClassPurePinned,
 			})
 		}()
 		go func() {
 			defer wg.Done()
 			f2Res, f2Err = b.Run(context.Background(), RunRequest{
-				WorkspaceDir: wsDir, TreeSHA256: tree, Argv: []string{"go", "test", "./..."},
+				WorkspaceDir: wsDir, TreeSHA256: tree, Argv: []string{"go", "test", "./..."}, RunClass: RunClassPurePinned,
 			})
 		}()
 
@@ -349,7 +352,7 @@ func TestManagedSeam_CoalescingFollowerDetachVsSponsorCancel(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			_, sErr = b.Run(sponsorCtx, RunRequest{
-				WorkspaceDir: wsDir, TreeSHA256: tree, Argv: []string{"go", "test", "./..."},
+				WorkspaceDir: wsDir, TreeSHA256: tree, Argv: []string{"go", "test", "./..."}, RunClass: RunClassPurePinned,
 			})
 		}()
 		<-started
@@ -358,7 +361,7 @@ func TestManagedSeam_CoalescingFollowerDetachVsSponsorCancel(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			_, fErr = b.Run(context.Background(), RunRequest{
-				WorkspaceDir: wsDir, TreeSHA256: tree, Argv: []string{"go", "test", "./..."},
+				WorkspaceDir: wsDir, TreeSHA256: tree, Argv: []string{"go", "test", "./..."}, RunClass: RunClassPurePinned,
 			})
 		}()
 
@@ -381,7 +384,7 @@ func TestManagedSeam_CoalescingFollowerDetachVsSponsorCancel(t *testing.T) {
 
 		// Follower resubmits cleanly under its own authority and succeeds!
 		resub, err := b.Run(context.Background(), RunRequest{
-			WorkspaceDir: wsDir, TreeSHA256: tree, Argv: []string{"go", "test", "./..."},
+			WorkspaceDir: wsDir, TreeSHA256: tree, Argv: []string{"go", "test", "./..."}, RunClass: RunClassPurePinned,
 		})
 		if err != nil || resub.Receipt.StdoutTail != "resubmitted" {
 			t.Fatalf("resubmit failed: res=%+v err=%v", resub, err)
@@ -424,7 +427,7 @@ func TestManagedSeam_CoalescingFollowerDetachVsSponsorCancel(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				_, _ = b.Run(sponsorCtx, RunRequest{
-					WorkspaceDir: wsDir, TreeSHA256: tree, Argv: []string{"go", "test", "./..."},
+					WorkspaceDir: wsDir, TreeSHA256: tree, Argv: []string{"go", "test", "./..."}, RunClass: RunClassPurePinned,
 				})
 			}()
 			<-readyToReturn
@@ -434,7 +437,7 @@ func TestManagedSeam_CoalescingFollowerDetachVsSponsorCancel(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				fRes, fErr = b.Run(context.Background(), RunRequest{
-					WorkspaceDir: wsDir, TreeSHA256: tree, Argv: []string{"go", "test", "./..."},
+					WorkspaceDir: wsDir, TreeSHA256: tree, Argv: []string{"go", "test", "./..."}, RunClass: RunClassPurePinned,
 				})
 			}()
 			cancelSponsor()
@@ -510,7 +513,7 @@ func TestManagedSeam_CoalescingFollowerDetachVsSponsorCancel(t *testing.T) {
 		sDone := make(chan error, 1)
 		go func() {
 			_, sErr := b.Run(sponsorCtx, RunRequest{
-				WorkspaceDir: wsDir, TreeSHA256: tree, Argv: []string{"go", "test", "./..."},
+				WorkspaceDir: wsDir, TreeSHA256: tree, Argv: []string{"go", "test", "./..."}, RunClass: RunClassPurePinned,
 			})
 			// Immediately inspect cleanupFinished right at Run return (0 sleep)!
 			if !cleanupFinished.Load() {
@@ -528,7 +531,7 @@ func TestManagedSeam_CoalescingFollowerDetachVsSponsorCancel(t *testing.T) {
 		retryErrCh := make(chan error, 1)
 		go func() {
 			res, rErr := b.Run(context.Background(), RunRequest{
-				WorkspaceDir: wsDir, TreeSHA256: tree, Argv: []string{"go", "test", "./..."},
+				WorkspaceDir: wsDir, TreeSHA256: tree, Argv: []string{"go", "test", "./..."}, RunClass: RunClassPurePinned,
 			})
 			retryErrCh <- rErr
 			retryDone <- res
@@ -609,12 +612,12 @@ func TestManagedSeam_CoalescingFollowerDetachVsSponsorCancel(t *testing.T) {
 
 		// Clean request uses sanitized EnvSubset for both CacheKey and Receipt.
 		res, err := b.Run(context.Background(), RunRequest{
-			WorkspaceDir: wsDir, TreeSHA256: tree, Argv: []string{"go", "test", "./..."},
+			WorkspaceDir: wsDir, TreeSHA256: tree, Argv: []string{"go", "test", "./..."}, RunClass: RunClassPurePinned,
 		})
 		if err != nil {
 			t.Fatalf("clean run failed: %v", err)
 		}
-		wantKey := ComputeCacheKey(tree, res.Receipt.PkgClosureHash, res.Receipt.CommandArgv, sanitized)
+		wantKey := ComputeCacheKey(res.Receipt.TreeSHA256, res.Receipt.PkgClosureHash, res.Receipt.CommandArgv, sanitized)
 		if res.CacheKey != wantKey || res.Receipt.CacheKey != wantKey {
 			t.Fatalf("cache key mismatch: got res=%s receipt=%s, want=%s", res.CacheKey, res.Receipt.CacheKey, wantKey)
 		}

@@ -388,7 +388,7 @@ func TestResolveMemberPinPolicy(t *testing.T) {
 
 func TestSpawnMember_SoftVsStrictModelPinPersistence(t *testing.T) {
 	withSyntheticMultiBucketProfile(t)
-	h := newCascadeHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newCascadeHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	h.ls.setModels(fullCascadeTestCatalog(80.0, false))
 	f := h.initSwarm("conv-coord-pin", "Pin Policy", "Verify soft vs strict pin persistence")
 
@@ -555,7 +555,7 @@ func TestSpawnMember_OfflineSoftPinAndCodexPersistenceUnchanged(t *testing.T) {
 
 func TestSpawnMember_ExplicitGoogleVerifierNotPromotedToProNext(t *testing.T) {
 	withSyntheticMultiBucketProfile(t)
-	h := newCascadeHarness(t, withStoppedWatchdog(), withStoppedWaker())
+	h := newCascadeHarness(t, withStoppedPromptSupervisor(), withStoppedWaker())
 	h.ls.setModels(fullCascadeTestCatalog(80.0, false))
 	f := h.initSwarm("conv-coord-ver-pin", "Verifier Pin", "Verify explicit Google verifier is not promoted to pro-next")
 

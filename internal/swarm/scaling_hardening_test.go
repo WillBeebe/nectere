@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -92,34 +91,6 @@ func TestScoreVerifierLatencyOverFreshness(t *testing.T) {
 	sGoogle, sAnth := lt.Score("google", 0, 10), lt.Score("anthropic", 0, 0)
 	wantTrue(t, sGoogle < sAnth, "google=%.1f >= anth=%.1f", sGoogle, sAnth)
 	wantTrue(t, lt.Score("google", 0, 0) < sGoogle && sGoogle < lt.Score("google", 1, 0), "intra-family ordering")
-}
-
-func TestWatchdogTickNotBlockedByPeriodic(t *testing.T) {
-	h := newFastHarness(t)
-	started, release := make(chan struct{}), make(chan struct{})
-	var calls atomic.Int32
-	h.mgr.watchdog.SetPeriodicHookForTests(func(ctx context.Context, _ time.Time) {
-		if calls.Add(1) == 1 {
-			close(started)
-		}
-		select {
-		case <-release:
-		case <-ctx.Done():
-		}
-	})
-	defer close(release)
-
-	t0 := time.Now()
-	h.mgr.watchdog.tick()
-	wantTrue(t, time.Since(t0) <= 250*time.Millisecond, "watchdog.tick blocked: %v", time.Since(t0))
-	select {
-	case <-started:
-	case <-time.After(time.Second):
-		t.Fatal("expected async periodic hook to start")
-	}
-	h.mgr.watchdog.ResetPeriodicForTests()
-	h.mgr.watchdog.tick()
-	wantEq(t, calls.Load(), int32(1), "non-overlapping periodic hook")
 }
 
 func TestFinishRootSwarmClosesDBAndTruncatesWAL(t *testing.T) {
@@ -337,93 +308,6 @@ func TestWorkspaceBroadcastToAllTargetsRootsOnly(t *testing.T) {
 	hook := h.mgr.BuildWorkspaceContextForHook(wA.ConversationID, "", []string{repoDir}, "session-start", 1)
 	writeIdx, readIdx := strings.Index(hook, "[lease:write] "+rootC.id), strings.Index(hook, "[lease:read] "+rootB.id)
 	wantTrue(t, writeIdx >= 0 && readIdx >= 0 && writeIdx < readIdx, "expected write(%d) < read(%d) in:\n%s", writeIdx, readIdx, hook)
-}
-
-func TestWatchdogRecoversEmptyChildSwarmOnIdleAndError(t *testing.T) {
-	// Drive the watchdog with the explicit tick below, after every child
-	// and both controls have their final state.
-	h := newTestHarness(t, withTiming(time.Hour, 5*time.Millisecond), withIdleWait(true))
-	root := h.initSwarm("conv-wd-empty-root", "WD Empty Child Root", "Recover stalled empty child swarms on IDLE/ERROR/FAILED",
-		func(r *InitSwarmRequest) { r.AutoSettle = true; r.AutoEscalate = boolPtr(true) })
-
-	old := time.Now().UTC().Add(-10 * time.Minute)
-	age := func(taskName, workerName, childID string) {
-		lsParent, _ := h.mgr.getLiveShallow(root.id)
-		lsParent.mu.Lock()
-		mutateTaskForTest(lsParent, taskName, func(task *TaskRecord) { task.UpdatedAt = old })
-		mutateMemberForTest(lsParent, workerName, func(member *MemberRecord) { member.LastActiveAt = old })
-		lsParent.mu.Unlock()
-		if lsChild, err := h.mgr.getLiveShallow(childID); err == nil && lsChild != nil {
-			lsChild.mu.Lock()
-			mutateMetadataForTest(lsChild, func(st *SwarmSnapshot) { st.UpdatedAt = old })
-			if cm := lsChild.aggregate.Member(RoleCoordinator); cm != nil {
-				mutateMemberForTest(lsChild, RoleCoordinator, func(m *MemberRecord) { m.LastActiveAt = old })
-			}
-			lsChild.mu.Unlock()
-		}
-	}
-
-	type caseRec struct{ workerName, convID, childID string }
-	var cases []caseRec
-	// Delegation is simulated synchronously. A delayed claim notification
-	// would refresh LastActiveAt after we age the lease. Recovery wakes
-	// remain enabled and must reach all three workers.
-	delegated := func(r *ClaimTaskRequest) { r.SuppressWake = true }
-	for i, st := range []string{"CASCADE_RUN_STATUS_IDLE", "CASCADE_RUN_STATUS_ERROR", "CASCADE_RUN_STATUS_FAILED"} {
-		wn, tn := "w_empty_"+string(rune('a'+i)), "t_empty_"+string(rune('a'+i))
-		w := root.spawn(wn, RoleWorker, "flash-lite")
-		root.task(tn, "delegate", roTask)
-		root.claim(tn, wn, delegated)
-		ch := root.sprout(wn, tn, "Empty Child "+tn)
-		h.ls.setStatus(w.ConversationID, st)
-		age(tn, wn, ch.id)
-		cases = append(cases, caseRec{wn, w.ConversationID, ch.id})
-	}
-
-	wNonEmpty := root.spawn("w_nonempty", RoleWorker, "flash-lite")
-	root.task("t_nonempty", "delegate 1-task child", roTask)
-	root.claim("t_nonempty", "w_nonempty", delegated)
-	chNonEmpty := root.sprout("w_nonempty", "t_nonempty", "1-Task Child")
-	chNonEmpty.task("sub_t1", "child work", roTask)
-	h.ls.setStatus(wNonEmpty.ConversationID, "CASCADE_RUN_STATUS_IDLE")
-	age("t_nonempty", "w_nonempty", chNonEmpty.id)
-
-	wRemote := root.spawn("w_remote", RoleWorker, "flash-lite")
-	root.task("t_remote", "delegate remote", roTask)
-	root.claim("t_remote", "w_remote", delegated)
-	lsRoot, err := h.mgr.getLiveShallow(root.id)
-	noErr(t, err, "lsRoot")
-	lsRoot.mu.Lock()
-	mutateTaskForTest(lsRoot, "t_remote", func(task *TaskRecord) { task.DelegatedChildSwarmID = "swm-remote-child-active-only" })
-	lsRoot.treeTracker.RegisterSwarm("swm-remote-child-active-only", root.id, nil, true, old)
-	lsRoot.mu.Unlock()
-	h.ls.setStatus(wRemote.ConversationID, "CASCADE_RUN_STATUS_IDLE")
-	age("t_remote", "w_remote", "")
-
-	_, _, _, stalled := h.mgr.collectWatchdogState(45*time.Second, 60*time.Second)
-	wantEq(t, len(stalled), len(cases), "all empty child leases eligible for recovery")
-	for _, sa := range stalled {
-		wantTrue(t, sa.taskName != "t_nonempty" && sa.taskName != "t_remote", "control %q leaked: %+v", sa.taskName, sa)
-	}
-
-	h.mgr.watchdog.tick()
-	for _, tc := range cases {
-		prompt := h.ls.waitSentContains(t, tc.convID, "ACTIVE LEASE RECOVERY", 2*time.Second)
-		wantContains(t, prompt, tc.childID, tc.workerName+" childID")
-	}
-
-	snap := root.state()
-	wantEscalated := ModelForCostTier(CostTierStandard)
-	for _, tc := range cases {
-		wantEq(t, snap.Members[tc.workerName].ModelRequested, wantEscalated, tc.workerName+" escalated")
-	}
-	wantEq(t, snap.Members["w_nonempty"].ModelRequested, "flash-lite", "w_nonempty untouched")
-	wantEq(t, snap.Members["w_remote"].ModelRequested, "flash-lite", "w_remote untouched")
-	for _, ctrlConv := range []string{wNonEmpty.ConversationID, wRemote.ConversationID} {
-		for _, m := range h.ls.sentFor(ctrlConv) {
-			wantTrue(t, !strings.Contains(m.Prompt, "ACTIVE LEASE RECOVERY"), "control %s got recovery wake", ctrlConv)
-		}
-	}
 }
 
 func TestFinishSwarmRejectsNonTerminalCompletedWithoutForce(t *testing.T) {

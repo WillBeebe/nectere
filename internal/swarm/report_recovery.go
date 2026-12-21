@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 
+	evnectere "github.com/WillBeebe/eventum/adapter/nectere"
 	"github.com/WillBeebe/nectere/internal/swarm/commitment"
 	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/internal/swarm/state"
@@ -25,7 +26,10 @@ type reportCheckpoint struct {
 	Transition lifecycle.ReportTransition
 	Streaming  *SealedStreamingReport
 }
-type savedReport struct{ Transition lifecycle.ReportTransition }
+type savedReport struct {
+	Transition lifecycle.ReportTransition
+	SlotState  *ReviewSlotTaskState `json:"slot_state,omitempty"`
+}
 
 func syncReportArtifacts(artifacts interface{ SyncArtifacts([]nex.ArtifactRef) error }, report commitment.ReportPayloadV3) error {
 	var refs []nex.ArtifactRef
@@ -130,13 +134,12 @@ func (m *Manager) recoverReportLocked(ls *liveSwarm, stores *statebackend.NexumS
 		Attestation:  receiptV3.Payload.Attestation,
 	}
 	var saved savedReport
+	receiptChanged := false
 	if len(op.record.LastVerifiedReceipt) == 0 {
 		saved.Transition = cp.Transition
 		saved.Transition.Receipt = receipt
 		saved.Transition.Now = op.record.CreatedAt
-		if err = op.receipt(saved); err != nil {
-			return retain(err)
-		}
+		receiptChanged = true
 	} else if err = json.Unmarshal(op.record.LastVerifiedReceipt, &saved); err != nil {
 		return err
 	}
@@ -151,6 +154,30 @@ func (m *Manager) recoverReportLocked(ls *liveSwarm, stores *statebackend.NexumS
 			if _, err = ls.artifacts.GetByDigest(output.Ref.Digest); err != nil {
 				return retain(fmt.Errorf("reported artifact unavailable: %w", err))
 			}
+		}
+	}
+	var builtSlotSess *nex.ReviewSlotSession
+	if saved.SlotState == nil && task.ReviewSlotState == nil && len(task.RequiredWitnesses) > 0 {
+		slotInput := buildPreparedReviewSlotInputLocked(ls, task, cp.Commit.Worker, ls.aggregate.Member(cp.Member.Name))
+		if len(slotInput.coordPub.Signing) > 0 {
+			slotInput.reportDigest = nonEmpty(receipt.Report.Digest, cp.Transition.PrimaryArtifact.Digest)
+			if receipt.Manifest != nil {
+				slotInput.manifest = *receipt.Manifest
+			}
+			builtSlotState, sess, slotErr := buildReviewSlotStateFromSpec(ls.vault, stores, slotInput)
+			if slotErr != nil {
+				return retain(slotErr)
+			}
+			if builtSlotState != nil {
+				saved.SlotState = builtSlotState
+				builtSlotSess = sess
+				receiptChanged = true
+			}
+		}
+	}
+	if receiptChanged {
+		if err = op.receipt(saved); err != nil {
+			return retain(err)
 		}
 	}
 	if task.ReportHash != "" {
@@ -172,6 +199,17 @@ func (m *Manager) recoverReportLocked(ls *liveSwarm, stores *statebackend.NexumS
 			return retain(err)
 		}
 		_, _ = ls.aggregate.TouchMember(lifecycle.ObserveEnrollment(member), maxTime(member.LastActiveAt, saved.Transition.Now))
+	}
+	if saved.SlotState != nil && task.ReviewSlotState == nil {
+		if nextTask, sErr := ls.aggregate.SetTaskReviewSlotState(task.Name, saved.SlotState, saved.SlotState.SubjectDigest, saved.SlotState.SettlementDigest); sErr == nil {
+			task = nextTask
+		}
+		if builtSlotSess != nil {
+			ls.setSlotSession(task.Name, builtSlotSess)
+		}
+	}
+	if task.ReviewSlotState != nil && (m.reviewPort == nil || !m.reviewPort.hasEvent(ls.swarmID, task.Name, task.ReviewSlotState.SubjectDigest, evnectere.EventSlotOpened)) {
+		m.recordReviewPortSubjectRegisteredLocked(ls, task, saved.Transition.Now)
 	}
 	ls.aggregate.Touch(maxTime(ls.aggregate.UpdatedAt(), saved.Transition.Now))
 	m.taskResources.ReleaseExecution(ls.swarmID, task.Name, task.Generation)

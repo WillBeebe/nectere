@@ -804,6 +804,9 @@ func TestDagRunnerDriverWire_AllSixRuntimesStartupToDecisionCard(t *testing.T) {
 			res1, err := stack.Broker().Run(ctx, buildbroker.RunRequest{
 				WorkspaceDir: wsDir,
 				Argv:         []string{"go", "version"},
+				RunClass:     buildbroker.RunClassPurePinned,
+				Scope:        swSnap.SwarmID,
+				Principal:    "local-operator",
 				CallerMeta:   validMeta,
 			})
 			if err != nil || res1.Receipt.ExitCode != 0 {
@@ -812,6 +815,9 @@ func TestDagRunnerDriverWire_AllSixRuntimesStartupToDecisionCard(t *testing.T) {
 			res2, err := stack.Broker().Run(ctx, buildbroker.RunRequest{
 				WorkspaceDir: wsDir,
 				Argv:         []string{"go", "version"},
+				RunClass:     buildbroker.RunClassPurePinned,
+				Scope:        swSnap.SwarmID,
+				Principal:    "local-operator",
 				CallerMeta:   validMeta,
 			})
 			if err != nil || !res2.CacheHit {

@@ -33,6 +33,9 @@ type ClaimCommit struct {
 	AdmitActors                          []ClaimActor
 	Witnesses                            []ClaimWitness
 	RequiredWitnessIDs                   []string
+	AllowedWitnessIDs                    []string
+	RequiredFamilies                     int
+	RequireStrictCrossFamily             bool
 	DissentPolicy                        string
 	ResolvedDependencies                 []nex.TaskDependency
 	ParentLease                          *nex.ParentLeaseRef
@@ -113,6 +116,9 @@ func ApplyClaim(current *model.TaskRecord, in ClaimTransition) (ClaimResult, err
 	rec.ReportedAt = nil
 	rec.ResolutionOutcome = ""
 	rec.ResolutionReason = ""
+	rec.ReviewSubjectDigest = ""
+	rec.ReviewSlotSettlementDigest = ""
+	rec.ReviewSlotState = nil
 	rec.UpdatedAt = in.Now
 	return ClaimResult{Task: rec}, nil
 }

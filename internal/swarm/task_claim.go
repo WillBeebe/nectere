@@ -425,6 +425,7 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 	}
 	var witnessMeta []witnessRoleMeta
 	var reqWitnessPubIDs []string
+	var allowedWitnessPubIDs []string
 	for _, wn := range witnessNames {
 		wVault := ls.memberVaultLocked(wn)
 		if wVault == nil {
@@ -437,19 +438,108 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 			return nil, nil, fmt.Errorf("witness @%s identity missing", wn)
 		}
 		reqWitnessPubIDs = append(reqWitnessPubIDs, wPub.ID())
+		allowedWitnessPubIDs = append(allowedWitnessPubIDs, wPub.ID())
 		witnessMeta = append(witnessMeta, witnessRoleMeta{name: wn, pubID: wPub.ID()})
 		if wn != RoleCoordinator {
 			participants = append(participants, wPub)
 			admitActors = append(admitActors, actorPair{wn, wVault, wPub})
 		}
 	}
-
 	effectiveDissentPolicy := rec.DissentPolicy
 	if effectiveDissentPolicy == "" {
 		effectiveDissentPolicy = "block"
 	}
 	if !rec.DissentPolicyExplicit && effectiveDissentPolicy == "block" && len(reqWitnessPubIDs) >= 2 {
 		effectiveDissentPolicy = "block_fast"
+	}
+
+	strictCF := ls.aggregate.RequireStrictCrossFamily()
+	isCrossFamilyPolicy := strictCF ||
+		strings.EqualFold(strings.TrimSpace(req.WitnessStrategy), "cross_family") ||
+		strings.EqualFold(strings.TrimSpace(ls.aggregate.DefaultWitnessStrategy()), "cross_family")
+	workerConcreteFam := concreteModelFamily(assigneeMem)
+	assignedConcreteFams := make(map[string]bool, len(witnessNames))
+	allAssignedDifferFromWorker := len(witnessNames) > 0 && workerConcreteFam != ""
+	for _, wn := range witnessNames {
+		wf := concreteModelFamily(ls.aggregate.Member(wn))
+		if wf != "" {
+			assignedConcreteFams[wf] = true
+		}
+		if wf == "" || wf == workerConcreteFam {
+			allAssignedDifferFromWorker = false
+		}
+	}
+	reqM := len(reqWitnessPubIDs)
+	if effectiveDissentPolicy == "majority" && reqM > 0 {
+		reqM = (reqM / 2) + 1
+	}
+	claimRequiredFamilies := 0
+	claimRequireStrictCF := false
+	if strictCF {
+		if len(assignedConcreteFams) >= 2 {
+			claimRequiredFamilies = min(len(assignedConcreteFams), reqM)
+		} else if len(assignedConcreteFams) == 1 && reqM >= 1 {
+			claimRequiredFamilies = 1
+		}
+		if allAssignedDifferFromWorker {
+			claimRequireStrictCF = true
+		}
+	} else if isCrossFamilyPolicy && len(assignedConcreteFams) >= 2 {
+		claimRequiredFamilies = min(len(assignedConcreteFams), reqM)
+	}
+
+	// Preauthorize independent reserve verifiers on ProtocolSpecV3 so P2A in-place
+	// slot replacement can substitute a confirmed-dead reviewer without bumping
+	// WorkGeneration or mutating the immutable ReviewSubject/ProtocolSpecV3.
+	if len(witnessNames) > 0 {
+		memberMap := ls.aggregate.Members()
+		memberNames := make([]string, 0, len(memberMap))
+		for mn := range memberMap {
+			memberNames = append(memberNames, mn)
+		}
+		slices.Sort(memberNames)
+		for _, mn := range memberNames {
+			if len(allowedWitnessPubIDs) >= 64 {
+				break
+			}
+			mm := memberMap[mn]
+			if mm == nil || mm.Role != RoleVerifier || mm.State == MemberStateKilled || mm.Name == assignee || slices.Contains(witnessNames, mn) {
+				continue
+			}
+			if !ls.isCrossTreeWitnessDisjointLocked(mn, mm.PublicID, mm.ConversationID, assigneeMem) {
+				continue
+			}
+			if strictCF {
+				if mm.FallbackFrom3P {
+					continue
+				}
+				candFam := concreteModelFamily(mm)
+				if candFam == "" {
+					continue
+				}
+				if claimRequireStrictCF && workerConcreteFam != "" && candFam == workerConcreteFam {
+					continue
+				}
+				if len(assignedConcreteFams) > 0 && !assignedConcreteFams[candFam] {
+					continue
+				}
+			} else if isCrossFamilyPolicy && len(assignedConcreteFams) >= 2 {
+				candFam := concreteModelFamily(mm)
+				if candFam == "" || !assignedConcreteFams[candFam] {
+					continue
+				}
+			}
+			wVault := ls.memberVaultLocked(mn)
+			if wVault == nil {
+				continue
+			}
+			wPub, ok, pErr := wVault.PublicKey(mn)
+			if pErr != nil || !ok || wPub.ID() == workerPub.ID() || slices.Contains(allowedWitnessPubIDs, wPub.ID()) {
+				continue
+			}
+			allowedWitnessPubIDs = append(allowedWitnessPubIDs, wPub.ID())
+			participants = append(participants, wPub)
+		}
 	}
 
 	var preResolvedDeps []nex.TaskDependency
@@ -491,7 +581,8 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 		Height: h, WorkBy: workBy, ReturnBy: returnBy, LeaseUntil: leaseUntil,
 		TokenLimit: defaultProtocolTokenResourceLimit, Coordinator: coordPub, Worker: workerPub,
 		SubleaseDecider: subleaseDeciderPub, Participants: slices.Clone(participants),
-		RequiredWitnessIDs: slices.Clone(reqWitnessPubIDs), DissentPolicy: effectiveDissentPolicy,
+		RequiredWitnessIDs: slices.Clone(reqWitnessPubIDs), AllowedWitnessIDs: slices.Clone(allowedWitnessPubIDs),
+		RequiredFamilies: claimRequiredFamilies, RequireStrictCrossFamily: claimRequireStrictCF, DissentPolicy: effectiveDissentPolicy,
 		ResolvedDependencies: slices.Clone(preResolvedDeps), ParentLease: claimParentLease, Envelope: claimEnvelope,
 	}
 	claimSigners := make(map[string]commitment.Signer, len(admitActors))

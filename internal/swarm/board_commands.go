@@ -1283,14 +1283,9 @@ func (m *Manager) MarkWaitWithOptions(swarmID, callerConvID, wakeMode string, op
 	parkedSeq := mem.LastReadSeq
 	convIDForWake = mem.ConversationID
 	modelForWake := mem.ModelEnum
-	var activeResetTargets []activeLeaseResetTarget
-	if opts.AllowParkWithActiveLease && len(pending.ActiveTasks) > 0 {
-		activeResetTargets = collectActiveLeaseResetTargetsLocked(ls, caller)
-	}
 	eff := ls.takePostUnlockEffectsLocked()
 	ls.mu.Unlock()
 	m.runPostUnlockEffects(eff)
-	m.resetWatchdogActiveLeaseTargets(activeResetTargets)
 
 	if flushSeq > 0 && convIDForWake != "" {
 		if prevReadSeq > 0 && prevReadSeq < flushSeq {

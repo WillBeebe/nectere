@@ -322,7 +322,6 @@ func newTaperTestHarness(t *testing.T, tr decisions.Transport) (*testHarness, *t
 	tls := newTaperTestLS()
 	mgr := newCascadeMgr(t, tls)
 	mgr.SetTimingForTests(20*time.Millisecond, 10*time.Millisecond)
-	mgr.watchdog.SetActiveStallTimeout(2 * time.Minute)
 	if mgr.dynamicModel != nil {
 		mgr.dynamicModel.safeStepGraceTimeout = 120 * time.Millisecond
 		mgr.dynamicModel.safeStepPollInterval = 15 * time.Millisecond
@@ -362,7 +361,7 @@ func seedWatchdogTaperBaseline(t *testing.T, h *testHarness, tls *taperTestLS, s
 		ReportingWork: true,
 		Usage:         &lsclient.TokenUsage{ModelCalls: 1},
 	})
-	h.mgr.watchdog.tick()
+	h.mgr.promptSupervisor.tick()
 	scKey := swarmID + ":" + normalizeMemberName(workerName)
 	waitFor(t, 2*time.Second, "seed watchdog lastEvalStep settles: "+scKey, func() bool {
 		h.mgr.dynamicModel.mu.Lock()
@@ -399,7 +398,7 @@ func TestModelTaper_StructLayoutsAndZeroAllocWhenDisabled(t *testing.T) {
 	checkStruct("midTaskSwitchCommitInput", reflect.TypeOf(midTaskSwitchCommitInput{}))
 	checkStruct("RemoteTaskProgressSnapshot", reflect.TypeOf(RemoteTaskProgressSnapshot{}))
 	checkStruct("dynamicModelController", reflect.TypeOf(dynamicModelController{}))
-	checkStruct("watchedMember", reflect.TypeOf(watchedMember{}))
+	checkStruct("watchedMember", reflect.TypeOf(supervisedMember{}))
 	checkStruct("MemberRecord", reflect.TypeOf(MemberRecord{}))
 	checkStruct("TaskRecord", reflect.TypeOf(TaskRecord{}))
 
@@ -811,12 +810,10 @@ func TestModelTaper_MidTaskTaper_SafeStepGate_InterruptContinue_AndTOCTOU(t *tes
 		tk.UpdatedAt = time.Now().UTC().Add(-2 * time.Minute)
 	})
 	lsMid.mu.Unlock()
-	h.mgr.watchdog.SetActiveStallTimeout(50 * time.Millisecond)
-	h.mgr.watchdog.tick()
-	// Give async recovery a moment if it had erroneously fired.
+	h.mgr.promptSupervisor.tick()
+	// Give async handlers a moment if anything erroneously fired.
 	time.Sleep(40 * time.Millisecond)
-	wantEq(t, f.state().Members["w1"].EscalationRung, 0, "watchdog IDLE stall recovery MUST stay suppressed while taperInFlight")
-	h.mgr.watchdog.SetActiveStallTimeout(2 * time.Minute)
+	wantEq(t, f.state().Members["w1"].EscalationRung, 0, "escalation MUST stay suppressed while taperInFlight")
 
 	// Clear WaitingSteps & release WaitForConversationFullyIdle -> commit MemberRecord, board entry, continuation prompt!
 	tls.setSessionState(w1Conv, lsclient.SessionState{

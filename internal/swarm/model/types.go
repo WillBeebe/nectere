@@ -286,12 +286,60 @@ type ReviewRecord struct {
 	ReviewSeverity      nex.ReviewSeverity        `json:"review_severity,omitempty"`
 	ModelFamily         string                    `json:"model_family,omitempty"`
 	ChallengeDigest     string                    `json:"challenge_digest,omitempty"`
+	SlotID              string                    `json:"slot_id,omitempty"`
+	SlotVerdictDigest   string                    `json:"slot_verdict_digest,omitempty"`
 	ReceiptHash         string                    `json:"receipt_hash"`
 	Timestamp           time.Time                 `json:"timestamp"`
 	// Pointer-free scalar tail.
+	AssignmentEpoch uint64  `json:"assignment_epoch,omitempty"`
 	ReviewScore     float64 `json:"review_score,omitempty"`
 	ProtocolVersion int     `json:"protocol_version,omitempty"`
 	Dissent         bool    `json:"dissent"`
+}
+
+// ReviewSlotAssignmentRef maps one logical review slot (e.g. "slot-1") to its
+// current assigned member, epoch, and historical transitions for durable recovery.
+type ReviewSlotAssignmentRef struct {
+	SlotID               string `json:"slot_id"`
+	CurrentMember        string `json:"current_member"`
+	CurrentPrincipalID   string `json:"current_principal_id"`
+	CurrentEpoch         uint64 `json:"current_epoch"`
+	CurrentAssignmentDig string `json:"current_assignment_digest"`
+	RequiredModelFamily  string `json:"required_model_family,omitempty"`
+	PinnedPrincipalID    string `json:"pinned_principal_id,omitempty"`
+	GuidedPin            bool   `json:"guided_pin,omitempty"`
+}
+
+// ReviewSlotVerdictRef persists the exact canonical ReviewSlotVerdict JSON bytes
+// recorded for a slot so sibling replacement NEVER alters its bytes or digest.
+type ReviewSlotVerdictRef struct {
+	SlotID          string `json:"slot_id"`
+	MemberName      string `json:"member_name"`
+	PrincipalID     string `json:"principal_id"`
+	AssignmentEpoch uint64 `json:"assignment_epoch"`
+	VerdictDigest   string `json:"verdict_digest"`
+	CanonicalJSON   []byte `json:"canonical_json"`
+	Approve         bool   `json:"approve"`
+	LateAudit       bool   `json:"late_audit,omitempty"`
+}
+
+// ReviewSlotTaskState persists Nexum P2A review-slot state for one task report
+// generation so restart recovery reconstructs ReviewSlotSession byte-identically.
+type ReviewSlotTaskState struct {
+	SubjectDigest         string                    `json:"subject_digest"`
+	SubjectCanonicalJSON  []byte                    `json:"subject_canonical_json"`
+	AuthorityPub          nex.Public                `json:"authority_pub"`
+	StageID               string                    `json:"stage_id"`
+	SelectedReportDigest  string                    `json:"selected_report_digest"`
+	Slots                 []ReviewSlotAssignmentRef `json:"slots,omitempty"`
+	TransitionHistoryJSON [][]byte                  `json:"transition_history_json,omitempty"`
+	MemberByPrincipalID   map[string]string         `json:"member_by_principal_id,omitempty"`
+	CountedVerdicts       []ReviewSlotVerdictRef    `json:"counted_verdicts,omitempty"`
+	LateAuditVerdicts     []ReviewSlotVerdictRef    `json:"late_audit_verdicts,omitempty"`
+	SafetyHoldReason      string                    `json:"safety_hold_reason,omitempty"`
+	SettlementDigest      string                    `json:"settlement_digest,omitempty"`
+	SettlementArtifactDig string                    `json:"settlement_artifact_digest,omitempty"`
+	SafetyHold            bool                      `json:"safety_hold,omitempty"`
 }
 
 type WitnessReviewRecord = ReviewRecord
@@ -376,9 +424,12 @@ type TaskRecord struct {
 	BypassedByGate        string                     `json:"bypassed_by_gate,omitempty"`
 	HoldReason            string                     `json:"hold_reason,omitempty"`
 	PreHoldStatus         string                     `json:"pre_hold_status,omitempty"`
-	PriorTaskIDs          []string                   `json:"prior_task_ids,omitempty"`
-	LifecycleReceipt      *TaskLifecycleReceipt      `json:"lifecycle_receipt,omitempty"`
-	CreatedAt             time.Time                  `json:"created_at"`
+	PriorTaskIDs               []string                   `json:"prior_task_ids,omitempty"`
+	LifecycleReceipt           *TaskLifecycleReceipt      `json:"lifecycle_receipt,omitempty"`
+	ReviewSubjectDigest        string                     `json:"review_subject_digest,omitempty"`
+	ReviewSlotSettlementDigest string                     `json:"review_slot_settlement_digest,omitempty"`
+	ReviewSlotState            *ReviewSlotTaskState       `json:"review_slot_state,omitempty"`
+	CreatedAt                  time.Time                  `json:"created_at"`
 	UpdatedAt             time.Time                  `json:"updated_at"`
 
 	// Pointer-free scalar tail (8-byte aligned then 1-byte bools; zero GC scan overhead).

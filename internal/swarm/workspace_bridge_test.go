@@ -6,7 +6,7 @@ import (
 )
 
 func TestWorkspaceActivityRejectsReplacedMemberObservation(t *testing.T) {
-	h := newTestHarness(t, withStoppedWatchdog())
+	h := newTestHarness(t, withStoppedPromptSupervisor())
 	f := h.initSwarm("conv-workspace-activity", "Activity fence", "Keep late file edit activity off replacement members")
 	b := workspaceBridge{manager: h.mgr}
 	view, err := b.Swarm(f.id)

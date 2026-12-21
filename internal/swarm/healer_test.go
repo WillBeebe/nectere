@@ -2,7 +2,6 @@ package swarm
 
 import (
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -80,6 +79,7 @@ func TestHealer_SwapStalledWitness_KernelGuardsAndSignedRollover(t *testing.T) {
 	swap := func(caller, rep string) (*SwapStalledWitnessResult, error) {
 		return h.mgr.SwapStalledWitness(h.ctx, SwapStalledWitnessRequest{
 			SwarmID: f.id, CallerConvID: caller, TaskName: "t_swap", StalledWitness: vAnth1.Name, ReplacementWitness: rep,
+			ReasonCode: nex.TransitionReasonAuthorizedRevocation,
 		})
 	}
 
@@ -88,6 +88,19 @@ func TestHealer_SwapStalledWitness_KernelGuardsAndSignedRollover(t *testing.T) {
 		_, err := swap(bad, vAnth2.Name)
 		wantErr(t, err, "only healer or coordinator")
 	}
+
+	// 1b. Never fabricate confirmed_terminal_loss on a live healthy witness.
+	_, err := h.mgr.SwapStalledWitness(h.ctx, SwapStalledWitnessRequest{
+		SwarmID: f.id, CallerConvID: healer.ConversationID, TaskName: "t_swap",
+		StalledWitness: vAnth1.Name, ReplacementWitness: vAnth2.Name, Reason: "live witness without reason code",
+	})
+	wantErr(t, err, "without confirmed terminal loss evidence")
+	_, err = h.mgr.SwapStalledWitness(h.ctx, SwapStalledWitnessRequest{
+		SwarmID: f.id, CallerConvID: healer.ConversationID, TaskName: "t_swap",
+		StalledWitness: vAnth1.Name, ReplacementWitness: vAnth2.Name,
+		ReasonCode: nex.TransitionReasonConfirmedTerminalLoss, Reason: "fabricated loss on live witness",
+	})
+	wantErr(t, err, "without confirmed terminal loss evidence")
 
 	// 2. Kernel >90s stall guard: reject at 30s and at exactly 90s.
 	for _, adv := range []time.Duration{30 * time.Second, 60 * time.Second} {
@@ -110,13 +123,14 @@ func TestHealer_SwapStalledWitness_KernelGuardsAndSignedRollover(t *testing.T) {
 		wantErr(t, err, tc.want)
 	}
 
-	// 5. Valid swap succeeds, emits verifiable Ed25519 receipt, and rolls gen 1 -> 2.
+	// 5. Valid swap succeeds in-place on P2A gen 1 (even with 0 sibling reviews) and emits verifiable Ed25519 receipt.
 	res, err := h.mgr.SwapStalledWitness(h.ctx, SwapStalledWitnessRequest{
 		SwarmID: f.id, CallerConvID: healer.ConversationID, TaskName: "t_swap",
-		StalledWitness: vAnth1.Name, ReplacementWitness: vAnth2.Name, Reason: "ver-anth-1 unresponsive for 95s",
+		StalledWitness: vAnth1.Name, ReplacementWitness: vAnth2.Name,
+		ReasonCode: nex.TransitionReasonAuthorizedRevocation, Reason: "ver-anth-1 unresponsive for 95s",
 	})
 	noErr(t, err, "SwapStalledWitness")
-	wantTrue(t, res.PriorGeneration == 1 && res.NewGeneration == 2 && res.StalledSeconds >= 95, "unexpected swap result: %+v", res)
+	wantTrue(t, res.PriorGeneration == 1 && res.NewGeneration == 1 && res.StalledSeconds >= 95, "unexpected swap result: %+v", res)
 	wantTrue(t, res.ReplacementWitness == vAnth2.Name && res.Task.Status == TaskStatusReported, "unexpected task: %+v", res.Task)
 
 	healerPub, ok, err := ls.vault.PublicKey(healer.Name)
@@ -126,11 +140,22 @@ func TestHealer_SwapStalledWitness_KernelGuardsAndSignedRollover(t *testing.T) {
 	tampered.Reason = "tampered reason"
 	wantTrue(t, !VerifyHealerActionReceipt(healerPub, tampered), "VerifyHealerActionReceipt accepted tampered receipt")
 
-	// 6. Both gen-2 witnesses approve -> AutoSettle accepts & VerifySwarmProofs passes.
+	// 6. Both gen-1 witnesses approve -> AutoSettle accepts, VerifySwarmProofs & cold VerifyReviewSlotSettlement pass.
 	f.review(vAnth2.Name, "t_swap", false, "Anthropic replacement witness verified preserved artifact digest.")
 	f.review(vGoog1.Name, "t_swap", false, "Google witness verified preserved artifact digest.")
 	wantEq(t, f.state().Tasks["t_swap"].Status, TaskStatusAccepted, "t_swap status")
+	wantEq(t, f.state().Tasks["t_swap"].Generation, uint64(1), "t_swap stayed on generation 1")
 	wantTrue(t, f.verifyProofs(false).AllVerified, "VerifySwarmProofs failed after swap")
+	sett, _, err := h.mgr.ExportReviewSlotSettlement(f.id, "t_swap")
+	noErr(t, err, "ExportReviewSlotSettlement")
+	slotSt, err := h.mgr.ReviewSlotTaskSnapshot(f.id, "t_swap")
+	noErr(t, err, "ReviewSlotTaskSnapshot")
+	_, vErr := nex.VerifyReviewSlotSettlement(sett, nex.ReviewSlotSettlementPins{
+		ExpectedAuthority:      slotSt.AuthorityPub.ID(),
+		ExpectedTaskID:         f.state().Tasks["t_swap"].TaskID,
+		ExpectedWorkGeneration: 1,
+	})
+	noErr(t, vErr, "VerifyReviewSlotSettlement")
 }
 
 func TestHealer_BreakReviewPinLivelock_KernelGuardsAndDrain(t *testing.T) {
@@ -269,33 +294,35 @@ func TestHealer_SwapStalledWitness_StaticDependenciesAutoSettleAndFinalize(t *te
 	f.claim("t_down", w1.Name)
 	f.report(w1.Name, "t_down", "Downstream deliverable consuming u1.")
 
-	// Swap stalled witness twice: gen 1 -> 2 -> 3.
+	// Swap stalled witnesses twice in-place on P2A gen 1 (zero generation bump!).
 	h.advance(95 * time.Second)
 	res1, err := h.mgr.SwapStalledWitness(h.ctx, SwapStalledWitnessRequest{
 		SwarmID: f.id, CallerConvID: healer.ConversationID, TaskName: "t_down",
-		StalledWitness: vAnth1.Name, ReplacementWitness: vAnth2.Name, Reason: "ver-anth-1 stalled",
+		StalledWitness: vAnth1.Name, ReplacementWitness: vAnth2.Name,
+		ReasonCode: nex.TransitionReasonAuthorizedRevocation, Reason: "ver-anth-1 stalled",
 	})
 	noErr(t, err, "first SwapStalledWitness")
-	wantTrue(t, res1.PriorGeneration == 1 && res1.NewGeneration == 2, "expected gen 1->2, got %d->%d", res1.PriorGeneration, res1.NewGeneration)
+	wantTrue(t, res1.PriorGeneration == 1 && res1.NewGeneration == 1, "expected in-place gen 1->1, got %d->%d", res1.PriorGeneration, res1.NewGeneration)
 
 	h.advance(95 * time.Second)
 	res2, err := h.mgr.SwapStalledWitness(h.ctx, SwapStalledWitnessRequest{
 		SwarmID: f.id, CallerConvID: healer.ConversationID, TaskName: "t_down",
-		StalledWitness: vGoog1.Name, ReplacementWitness: vGoog2.Name, Reason: "ver-goog-1 stalled",
+		StalledWitness: vGoog1.Name, ReplacementWitness: vGoog2.Name,
+		ReasonCode: nex.TransitionReasonAuthorizedRevocation, Reason: "ver-goog-1 stalled",
 	})
 	noErr(t, err, "second SwapStalledWitness")
-	wantTrue(t, res2.PriorGeneration == 2 && res2.NewGeneration == 3, "expected gen 2->3, got %d->%d", res2.PriorGeneration, res2.NewGeneration)
+	wantTrue(t, res2.PriorGeneration == 1 && res2.NewGeneration == 1, "expected in-place gen 1->1, got %d->%d", res2.PriorGeneration, res2.NewGeneration)
 
-	// Both gen-3 witnesses approve -> AutoSettle accepts t_down.
-	f.review(vAnth2.Name, "t_down", false, "Anthropic replacement approved gen 3.")
-	f.review(vGoog2.Name, "t_down", false, "Google replacement approved gen 3.")
+	// Both gen-1 replacement witnesses approve -> AutoSettle accepts t_down.
+	f.review(vAnth2.Name, "t_down", false, "Anthropic replacement approved in-place.")
+	f.review(vGoog2.Name, "t_down", false, "Google replacement approved in-place.")
 	settled := f.state().Tasks["t_down"]
 	wantEq(t, settled.Status, TaskStatusAccepted, "t_down status")
-	wantEq(t, settled.Generation, uint64(3), "t_down generation")
+	wantEq(t, settled.Generation, uint64(1), "t_down generation")
 	wantTrue(t, settled.Result != nil, "t_down finalized result missing")
 
 	claimV3, ok := ls.vault.ClaimV3(settled.ProtocolID)
-	wantTrue(t, ok, "missing V3 claim signature for settled gen-3 protocol")
+	wantTrue(t, ok, "missing V3 claim signature for settled gen-1 protocol")
 	stores, _, rel, err = ls.residency.Acquire()
 	noErr(t, err, "acquire stores for ExportHandoffV3")
 	sodCtx := nex.TrustedSoDContextV3{RequireCausalSoD: claimV3.RequireCausalSoD}
@@ -310,16 +337,26 @@ func TestHealer_SwapStalledWitness_StaticDependenciesAutoSettleAndFinalize(t *te
 	})
 	noErr(t, err, "VerifyTaskHandoffV3 t_down")
 	wantEq(t, handoff.Task.ID(), settled.TaskID, "handoff.Task.ID()")
-	wantEq(t, handoff.Claim.Generation, uint64(3), "handoff.Claim.Generation")
+	wantEq(t, handoff.Claim.Generation, uint64(1), "handoff.Claim.Generation")
 
 	var reportInputs []nex.NamedArtifact
 	if handoff.Terminal.Manifest != nil {
 		reportInputs = handoff.Terminal.Manifest.Inputs
 	}
-	wantEq(t, len(reportInputs), 1, "deduplicated gen-3 Manifest.Inputs length")
+	wantEq(t, len(reportInputs), 1, "deduplicated gen-1 Manifest.Inputs length")
 	wantEq(t, reportInputs[0].Name, taskSpec.Dependencies[0].Input, "manifest input name")
 	wantEq(t, reportInputs[0].Ref.Digest, taskSpec.Dependencies[0].Digest, "manifest input digest")
 	wantTrue(t, f.verifyProofs(false).AllVerified, "VerifySwarmProofs failed after repeated swaps")
+	settDown, _, err := h.mgr.ExportReviewSlotSettlement(f.id, "t_down")
+	noErr(t, err, "ExportReviewSlotSettlement t_down")
+	slotStDown, err := h.mgr.ReviewSlotTaskSnapshot(f.id, "t_down")
+	noErr(t, err, "ReviewSlotTaskSnapshot t_down")
+	_, vErrDown := nex.VerifyReviewSlotSettlement(settDown, nex.ReviewSlotSettlementPins{
+		ExpectedAuthority:      slotStDown.AuthorityPub.ID(),
+		ExpectedTaskID:         settled.TaskID,
+		ExpectedWorkGeneration: 1,
+	})
+	noErr(t, vErrDown, "VerifyReviewSlotSettlement t_down")
 }
 
 func TestHealer_BreakReviewPinLivelock_CrossSwarmWaitingTasks(t *testing.T) {
@@ -392,125 +429,5 @@ func TestHealer_BreakReviewPinLivelock_CrossSwarmWaitingTasks(t *testing.T) {
 	waitFor(t, 2*time.Second, "sibling t_sib_wait drained to active", func() bool {
 		st, ok := h.mgr.GetSwarm(f2.id)
 		return ok && st.Tasks["t_sib_wait"].Status == TaskStatusActive && st.Tasks["t_sib_wait"].Assignee == w2.Name
-	})
-}
-
-func TestWatchdog_AutoSwapStalledWitness_UnguidedVsGuided(t *testing.T) {
-	backdateReport := func(f *swarmFixture, taskName string, age time.Duration) {
-		past := time.Now().UTC().Add(-age)
-		ls := f.live()
-		ls.mu.Lock()
-		mutateTaskForTest(ls, taskName, func(r *TaskRecord) {
-			r.ReportedAt = &past
-			r.UpdatedAt = past
-		})
-		ls.mu.Unlock()
-	}
-
-	t.Run("unguided_local_auto_swap_without_coordinator_wake", func(t *testing.T) {
-		t.Setenv(EnvGuidedReview, "")
-		h := newFastHarness(t, withStoppedWatchdog())
-		wd := newSwarmWatchdog(h.mgr, h.ls, 20*time.Millisecond)
-		t.Cleanup(wd.Stop)
-		wd.SetWitnessStallTimeout(10 * time.Millisecond)
-		wd.SetWitnessEscalateTimeout(20 * time.Millisecond)
-		wd.SetLocalWitnessMaxReviewTimeout(30 * time.Second)
-
-		f := h.initSwarm("conv-coord-autoswap-local", "AutoSwap Local",
-			"Auto-swap non-idle local witness when guided_review=false",
-			func(r *InitSwarmRequest) { r.GuidedReview = false; r.AutoDispatch = boolPtr(false) })
-		w1 := f.spawn("w1", RoleWorker, "flash-next")
-		v1 := f.spawn("v1", RoleVerifier, "pro", parked)
-		v2 := f.spawn("v2", RoleVerifier, "pro", parked)
-		f.task("t1", "Needs review", func(r *CreateTaskRequest) { r.Witnesses = []string{v1.Name} })
-		f.claim("t1", w1.Name)
-		f.report("w1", "t1", "deliverable")
-		backdateReport(f, "t1", 2*time.Minute)
-		h.ls.setStatus(v1.ConversationID, "CASCADE_RUN_STATUS_RUNNING")
-
-		wd.tick()
-		wd.Join()
-
-		st := f.state()
-		tk := st.Tasks["t1"]
-		wantEq(t, tk.Generation, uint64(2), "t1 generation after auto-swap")
-		wantTrue(t, slices.Equal(tk.RequiredWitnesses, []string{v2.Name}), "expected v2 replacement, got %v", tk.RequiredWitnesses)
-		h.ls.waitSentContains(t, v2.ConversationID, "t1", 2*time.Second)
-		wantEq(t, len(h.ls.sentPrompts(f.coordConv)), 0, "coordinator must not be woken after successful auto-swap")
-		wantTrue(t, slices.ContainsFunc(st.Attention, func(ev AttentionEvent) bool {
-			return ev.ID == "witness-stall-t1-1-v1" && strings.Contains(ev.Summary, "Auto-swapped")
-		}), "expected auto-swap attention summary, got %+v", st.Attention)
-	})
-
-	t.Run("unguided_verifier_pool_auto_swap", func(t *testing.T) {
-		t.Setenv(EnvGuidedReview, "")
-		h := newFastHarness(t, withStoppedWatchdog())
-		wd := newSwarmWatchdog(h.mgr, h.ls, 20*time.Millisecond)
-		t.Cleanup(wd.Stop)
-		wd.SetWitnessStallTimeout(10 * time.Millisecond)
-		wd.SetWitnessEscalateTimeout(20 * time.Millisecond)
-		wd.SetLocalWitnessMaxReviewTimeout(30 * time.Second)
-
-		s0 := h.initSwarm("conv-coord-autoswap-pool-root", "Pool Root", "Root with pool verifier",
-			func(r *InitSwarmRequest) { r.GuidedReview = false; r.AutoDispatch = boolPtr(false) })
-		s0.spawn("w-root", RoleWorker, "flash-next")
-		vPool := s0.spawn("v-pool", RoleVerifier, "pro", parked)
-		s0.task("t-root", "Parent", roTask)
-		s0.claim("t-root", "w-root")
-
-		s1 := s0.sprout("w-root", "t-root", "Child AutoSwap",
-			func(r *InitSwarmRequest) { r.GuidedReview = false; r.AutoDispatch = boolPtr(false) })
-		cw := s1.spawn("cw", RoleWorker, "flash-next")
-		vc := s1.spawn("vc1", RoleVerifier, "pro", parked)
-		s1.task("c1", "Child task", func(r *CreateTaskRequest) {
-			r.Witnesses = []string{vc.Name}
-			r.OwnedPaths = []string{"pkg/c.go"}
-		})
-		s1.claim("c1", cw.Name)
-		s1.report("cw", "c1", "child out")
-		backdateReport(s1, "c1", 2*time.Minute)
-		h.ls.setStatus(vc.ConversationID, "CASCADE_RUN_STATUS_RUNNING")
-
-		wd.tick()
-		wd.Join()
-
-		st := s1.state()
-		tk := st.Tasks["c1"]
-		wantEq(t, tk.Generation, uint64(2), "c1 generation after pool auto-swap")
-		wantTrue(t, slices.Equal(tk.RequiredWitnesses, []string{vPool.Name}), "expected pool replacement %s, got %v", vPool.Name, tk.RequiredWitnesses)
-		wantTrue(t, st.Members[vPool.Name] != nil && st.Members[vPool.Name].Inherited, "expected v-pool enrolled as inherited member")
-		s1.review(vPool.Name, "c1", false, "Pool verifier approved swapped gen 2")
-	})
-
-	t.Run("guided_review_keeps_named_pins_immutable_and_wakes_coordinator", func(t *testing.T) {
-		t.Setenv(EnvGuidedReview, "")
-		h := newFastHarness(t, withStoppedWatchdog())
-		wd := newSwarmWatchdog(h.mgr, h.ls, 20*time.Millisecond)
-		t.Cleanup(wd.Stop)
-		wd.SetWitnessStallTimeout(10 * time.Millisecond)
-		wd.SetWitnessEscalateTimeout(20 * time.Millisecond)
-		wd.SetLocalWitnessMaxReviewTimeout(30 * time.Second)
-
-		f := h.initSwarm("conv-coord-guided-noswap", "Guided Immutable Pin",
-			"Keep named pins immutable under guided_review=true",
-			func(r *InitSwarmRequest) { r.GuidedReview = true; r.AutoDispatch = boolPtr(false) })
-		w1 := f.spawn("w1", RoleWorker, "flash-next")
-		v1 := f.spawn("v1", RoleVerifier, "pro", parked)
-		_ = f.spawn("v2", RoleVerifier, "pro", parked)
-		f.task("t1", "Guided pin", func(r *CreateTaskRequest) { r.Witnesses = []string{v1.Name} })
-		f.claim("t1", w1.Name)
-		f.report("w1", "t1", "guided deliverable")
-		backdateReport(f, "t1", 2*time.Minute)
-		h.ls.setStatus(v1.ConversationID, "CASCADE_RUN_STATUS_RUNNING")
-
-		wd.tick()
-		wd.Join()
-
-		st := f.state()
-		tk := st.Tasks["t1"]
-		wantEq(t, tk.Generation, uint64(1), "guided_review=true must not swap named pin")
-		wantTrue(t, slices.Equal(tk.RequiredWitnesses, []string{v1.Name}), "named pin v1 must stay immutable, got %v", tk.RequiredWitnesses)
-		prompt := h.ls.waitSentContains(t, f.coordConv, "WITNESS LIVENESS ESCALATION", 2*time.Second)
-		wantContains(t, prompt, "guided_review=true keeps named witness pins immutable")
 	})
 }

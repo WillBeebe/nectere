@@ -100,7 +100,7 @@ func TestScheduledWakes_StructLayoutLifecycleAndNoDefaultAutoSeed(t *testing.T) 
 		"Manager.schedWakes and Manager.banditModel must sit in pointer block before mu")
 
 	// SetJevRunner must NEVER auto-create default scheduled wakes.
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	defer h.mgr.Close()
 	r := newTestJevRunner(t, defaultJevAnswerTransport(nil, nil))
 	defer func() { _ = r.Close() }()
@@ -129,7 +129,7 @@ func TestScheduledWakes_StructLayoutLifecycleAndNoDefaultAutoSeed(t *testing.T) 
 
 func TestScheduledWakes_OnceAtExactTimerAndDeleteCancel(t *testing.T) {
 	ctx := context.Background()
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	defer h.mgr.Close()
 	r := newTestJevRunner(t, defaultJevAnswerTransport(nil, nil))
 	defer func() { _ = r.Close() }()
@@ -186,7 +186,7 @@ func TestScheduledWakes_OnceAtExactTimerAndDeleteCancel(t *testing.T) {
 
 func TestScheduledWakes_CronNextFireAdvancement(t *testing.T) {
 	ctx := context.Background()
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	defer h.mgr.Close()
 
 	var clockMu sync.Mutex
@@ -269,7 +269,7 @@ func makeWakeTestModel(enum, label, bucketID string, pct float64, resetAt time.T
 func TestScheduledWakes_OnQuotaResetTimerJumpWildcardAndDedup(t *testing.T) {
 	withSyntheticMultiBucketProfile(t)
 	ctx := context.Background()
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	defer h.mgr.Close()
 	r := newTestJevRunner(t, defaultJevAnswerTransport(nil, nil))
 	defer func() { _ = r.Close() }()
@@ -346,7 +346,7 @@ func TestScheduledWakes_OnQuotaResetTimerJumpWildcardAndDedup(t *testing.T) {
 func TestScheduledWakes_OnQuotaResetRolloverPreservesNextCycleTimer(t *testing.T) {
 	withSyntheticMultiBucketProfile(t)
 	ctx := context.Background()
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	defer h.mgr.Close()
 	r := newTestJevRunner(t, defaultJevAnswerTransport(nil, nil))
 	defer func() { _ = r.Close() }()
@@ -442,7 +442,7 @@ func TestBucketQuotaController_ResetCallbacksInvokedOffLock(t *testing.T) {
 
 func TestScheduledWakes_TerminalAndMissingSwarmAutoDisable(t *testing.T) {
 	ctx := context.Background()
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	defer h.mgr.Close()
 	r := newTestJevRunner(t, defaultJevAnswerTransport(nil, nil))
 	defer func() { _ = r.Close() }()
@@ -491,7 +491,7 @@ func TestScheduledWakes_TerminalAndMissingSwarmAutoDisable(t *testing.T) {
 
 func TestScheduledWakes_EvaluateAndRetrainZeroWakeAndBanditAPIs(t *testing.T) {
 	ctx := context.Background()
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	defer h.mgr.Close()
 	r := newTestJevRunner(t, defaultJevAnswerTransport(nil, nil))
 	defer func() { _ = r.Close() }()
@@ -597,7 +597,7 @@ func TestScheduledWakes_EvaluateAndRetrainZeroWakeAndBanditAPIs(t *testing.T) {
 
 func TestScheduledWakes_EvaluateRetrainAndWakeConditionalTriggers(t *testing.T) {
 	ctx := context.Background()
-	h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	defer h.mgr.Close()
 	r := newTestJevRunner(t, defaultJevAnswerTransport(nil, nil))
 	defer func() { _ = r.Close() }()

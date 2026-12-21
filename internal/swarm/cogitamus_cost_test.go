@@ -13,7 +13,7 @@ import (
 
 func TestCogitamusCostStandalone(t *testing.T) {
 	t.Setenv("NECTERE_COGITAMUS_COST_ROUTER", "")
-	h := newTestHarness(t, withStoppedWatchdog())
+	h := newTestHarness(t, withStoppedPromptSupervisor())
 	defer h.mgr.Close()
 	var called atomic.Bool
 	h.mgr.SetRemoteDecisionEvaluator(&mockRemoteDecisionEval{fn: func(context.Context, string, decisions.PromptSpec, decisions.ShadowMeta) (decisions.SyncDecisionResult, string, error) {
@@ -55,7 +55,7 @@ func TestCogitamusCostPlannerFloor(t *testing.T) {
 	for _, mode := range []string{"", "shadow", "1", "0", "typo"} {
 		t.Run("mode_"+mode, func(t *testing.T) {
 			t.Setenv("NECTERE_COGITAMUS_COST_ROUTER", mode)
-			h := newTestHarness(t, withStoppedWatchdog())
+			h := newTestHarness(t, withStoppedPromptSupervisor())
 			defer h.mgr.Close()
 			policy := DefaultDynamicModelPolicy()
 			policy.Mode = TaperModeOff
@@ -125,7 +125,7 @@ func TestCogitamusCostSharedObservation(t *testing.T) {
 				}), "miss")
 				noErr(t, runner.RecordOutcome(t.Context(), decisions.Outcome{DecisionID: "miss", Hook: decisions.HookCostRouter, ActualLabel: CostTierCritical}), "miss outcome")
 			}
-			h := newTestHarness(t, withStoppedWatchdog(), withIdleWait(true))
+			h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 			defer h.mgr.Close()
 			h.mgr.SetDecisionsRunner(runner)
 			h.mgr.SetJevRunner(runner)

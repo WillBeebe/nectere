@@ -200,12 +200,24 @@ func parseProcMeminfo(raw string) (totalBytes, freeBytes uint64, err error) {
 // working tree state of dir (using git HEAD^{tree} + dirty/untracked file hashes
 // when inside a git repo, or a deterministic file walk otherwise).
 func ComputeWorkspaceTreeHash(ctx context.Context, dir string) (baseCommitSHA, treeSHA256 string, err error) {
+	baseCommitSHA, treeSHA256, _, err = computeWorkspaceTreeDigest(ctx, dir, true)
+	return baseCommitSHA, treeSHA256, err
+}
+
+// ComputeWorkspaceTreeDigest computes a deterministic SHA-256 over the current
+// working tree state of dir and additionally reports any unreadable, missing, or
+// broken-symlink workspace inputs encountered during inspection.
+func ComputeWorkspaceTreeDigest(ctx context.Context, dir string) (baseCommitSHA, treeSHA256 string, unreadable []string, err error) {
+	return computeWorkspaceTreeDigest(ctx, dir, false)
+}
+
+func computeWorkspaceTreeDigest(ctx context.Context, dir string, failOnWalkErr bool) (baseCommitSHA, treeSHA256 string, unreadable []string, err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	cleanDir, err := validateWorkspaceDir(dir)
 	if err != nil {
-		return "", "", err
+		return "", "", nil, err
 	}
 
 	topRaw, topErr := gitOutNoLock(ctx, cleanDir, "rev-parse", "--show-toplevel")
@@ -221,17 +233,17 @@ func ComputeWorkspaceTreeHash(ctx context.Context, dir string) (baseCommitSHA, t
 				statusArgs := append(driverFlags, "status", "--porcelain=v1", "-z", "-uall", "--ignored=no", "--no-renames")
 				statusRaw, sErr := gitRawNoLock(ctx, topDir, statusArgs...)
 				if sErr == nil {
-					treeSHA256, err = hashGitStatusTree(topDir, baseTreeOID, statusRaw)
+					treeSHA256, unreadable, err = hashGitStatusTree(topDir, baseTreeOID, statusRaw)
 					if err == nil {
-						return baseCommitSHA, treeSHA256, nil
+						return baseCommitSHA, treeSHA256, unreadable, nil
 					}
 				}
 			}
 		}
 	}
 
-	treeSHA256, err = hashDirectoryTree(cleanDir)
-	return "", treeSHA256, err
+	treeSHA256, unreadable, err = hashDirectoryTree(cleanDir, failOnWalkErr)
+	return "", treeSHA256, unreadable, err
 }
 
 func isDirWithinRoot(rootDir, targetDir string) bool {
@@ -347,7 +359,7 @@ func gitRawNoLock(ctx context.Context, dir string, args ...string) ([]byte, erro
 	return cmd.Output()
 }
 
-func hashGitStatusTree(topDir, baseTreeOID string, statusZ []byte) (string, error) {
+func hashGitStatusTree(topDir, baseTreeOID string, statusZ []byte) (string, []string, error) {
 	type dirtyEntry struct {
 		status string
 		path   string
@@ -380,21 +392,39 @@ func hashGitStatusTree(topDir, baseTreeOID string, statusZ []byte) (string, erro
 	writeLenField(h, "git-worktree-v1")
 	writeLenField(h, baseTreeOID)
 	writeUint32(h, uint32(len(entries)))
+	var unreadable []string
 	for _, ent := range entries {
 		writeLenField(h, ent.status)
 		writeLenField(h, filepath.ToSlash(ent.path))
 		fullPath := filepath.Join(topDir, ent.path)
-		writePathContentDigest(h, fullPath)
+		allowMissing := ent.status[0] == 'D' || ent.status[1] == 'D' || strings.HasPrefix(ent.status, "SRC:")
+		if ok, reason := writePathContentDigestStatus(h, fullPath, allowMissing); !ok {
+			unreadable = append(unreadable, fmt.Sprintf("%s (%s)", filepath.ToSlash(ent.path), reason))
+		}
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return hex.EncodeToString(h.Sum(nil)), unreadable, nil
 }
 
-func hashDirectoryTree(root string) (string, error) {
+func hashDirectoryTree(root string, failOnWalkErr bool) (string, []string, error) {
 	h := sha256.New()
 	writeLenField(h, "dir-walk-v1")
+	var unreadable []string
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
+		rel, relErr := filepath.Rel(root, p)
+		if relErr != nil {
+			rel = p
+		}
 		if walkErr != nil {
-			return walkErr
+			if failOnWalkErr {
+				return walkErr
+			}
+			writeLenField(h, filepath.ToSlash(rel))
+			writeLenField(h, "WALK_ERR")
+			unreadable = append(unreadable, fmt.Sprintf("%s (walk: %v)", filepath.ToSlash(rel), walkErr))
+			if d != nil && d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		if p == root {
 			return nil
@@ -403,52 +433,58 @@ func hashDirectoryTree(root string) (string, error) {
 		if d.IsDir() && (name == ".git" || name == "node_modules") {
 			return filepath.SkipDir
 		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
-			return err
-		}
 		writeLenField(h, filepath.ToSlash(rel))
 		if d.IsDir() {
 			writeLenField(h, "DIR")
 			return nil
 		}
-		writePathContentDigest(h, p)
+		if ok, reason := writePathContentDigestStatus(h, p, false); !ok {
+			unreadable = append(unreadable, fmt.Sprintf("%s (%s)", filepath.ToSlash(rel), reason))
+		}
 		return nil
 	})
 	if err != nil {
-		return "", fmt.Errorf("buildbroker: walk workspace %q: %w", root, err)
+		return "", unreadable, fmt.Errorf("buildbroker: walk workspace %q: %w", root, err)
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return hex.EncodeToString(h.Sum(nil)), unreadable, nil
 }
 
 func writePathContentDigest(h hash.Hash, fullPath string) {
+	_, _ = writePathContentDigestStatus(h, fullPath, false)
+}
+
+func writePathContentDigestStatus(h hash.Hash, fullPath string, allowMissing bool) (bool, string) {
 	info, err := os.Lstat(fullPath)
 	if err != nil {
 		writeLenField(h, "MISSING")
-		return
+		if allowMissing && errors.Is(err, os.ErrNotExist) {
+			return true, ""
+		}
+		return false, fmt.Sprintf("lstat: %v", err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
 		target, rErr := os.Readlink(fullPath)
 		if rErr != nil {
 			writeLenField(h, "SYMLINK_ERR")
-			return
+			return false, fmt.Sprintf("readlink: %v", rErr)
 		}
 		writeLenField(h, "SYMLINK")
 		writeLenField(h, target)
-		return
+		return true, ""
 	}
 	if info.IsDir() {
 		writeLenField(h, "DIR")
-		return
+		return true, ""
 	}
 	writeLenField(h, fmt.Sprintf("FILE:%o:%d", info.Mode().Perm(), info.Size()))
 	data, rErr := os.ReadFile(fullPath)
 	if rErr != nil {
 		writeLenField(h, "READ_ERR")
-		return
+		return false, fmt.Sprintf("read: %v", rErr)
 	}
 	sum := sha256.Sum256(data)
 	_, _ = h.Write(sum[:])
+	return true, ""
 }
 
 // ComputePkgClosureHash computes a deterministic SHA-256 over workspace build

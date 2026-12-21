@@ -164,6 +164,9 @@ func startDagRunnerTurnLoop(
 		if cfg.BrokerConfig.HostCapacityProvider == nil {
 			cfg.BrokerConfig.HostCapacityProvider = hostCap
 		}
+		if cfg.BrokerConfig.Authorizer == nil {
+			cfg.BrokerConfig.Authorizer = newBuildBrokerAuthorizer(swarmMgr)
+		}
 	}
 	return turnloopbootstrap.Start(ctx, swarmMgr, cfg)
 }

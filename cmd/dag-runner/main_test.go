@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/internal/buildbroker"
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/harness"
 	"github.com/WillBeebe/nectere/internal/swarm"
@@ -552,5 +554,101 @@ func TestHarnessDriversRegistered(t *testing.T) {
 		harness.HostOpenCode,
 	} {
 		drReq(t, slices.Contains(registered, host), "expected host %q in harness.Registered()=%v", host, registered)
+	}
+}
+
+func TestInitBuildBroker_AuthorizerAndReviewPortAllowlist(t *testing.T) {
+	allow := defaultReviewPortAllowedPrincipals()
+	drReq(t, len(allow[defaultEventumReviewPrincipal]) > 0, "defaultReviewPortAllowedPrincipals missing %q", defaultEventumReviewPrincipal)
+	drReq(t, len(allow["local-operator"]) > 0, "defaultReviewPortAllowedPrincipals missing local-operator")
+
+	dataDir := t.TempDir()
+	swarmMgr, err := swarm.NewManager(nil, dataDir, dataDir, nil)
+	drReq(t, err == nil, "swarm.NewManager: %v", err)
+	defer swarmMgr.Close()
+
+	ctx := context.Background()
+	sw, err := swarmMgr.InitSwarm(ctx, swarm.InitSwarmRequest{
+		Title: "Broker Auth Swarm", GoalPurpose: "Verify BuildBroker Authorizer", CoordinatorConvID: "conv-coord-ba",
+	})
+	drReq(t, err == nil, "InitSwarm: %v", err)
+	_, err = swarmMgr.SpawnMember(ctx, swarm.SpawnMemberRequest{
+		SwarmID: sw.SwarmID, CallerConvID: "conv-coord-ba", Name: "w1", Role: swarm.RoleWorker, Brief: "worker",
+	})
+	drReq(t, err == nil, "SpawnMember(w1): %v", err)
+
+	broker, err := initBuildBroker(dataDir, nil, swarmMgr)
+	drReq(t, err == nil, "initBuildBroker: %v", err)
+	defer broker.Close()
+
+	wsDir := t.TempDir()
+	// 1. Verified swarm member succeeds within its verified swarm scope.
+	memberCtx := buildbroker.WithVerifiedCaller(ctx, buildbroker.VerifiedCaller{
+		Principal:    "member:" + sw.SwarmID + "/w1",
+		SwarmID:      sw.SwarmID,
+		MemberName:   "w1",
+		Role:         swarm.RoleWorker,
+		RequireScope: true,
+	})
+	if _, err := broker.Run(memberCtx, buildbroker.RunRequest{
+		WorkspaceDir: wsDir,
+		Argv:         []string{"go", "version"},
+		RunClass:     buildbroker.RunClassPurePinned,
+		Scope:        sw.SwarmID,
+		Principal:    "member:" + sw.SwarmID + "/w1",
+	}); err != nil {
+		t.Fatalf("authorized member Run failed: %v", err)
+	}
+
+	// 2. Empty scope or mismatched scope fails closed with ErrUnauthorized.
+	for name, req := range map[string]buildbroker.RunRequest{
+		"member_empty_scope": {
+			WorkspaceDir: wsDir, Argv: []string{"go", "version"}, RunClass: buildbroker.RunClassPurePinned,
+			Scope: "", Principal: "member:" + sw.SwarmID + "/w1",
+		},
+		"member_mismatched_scope": {
+			WorkspaceDir: wsDir, Argv: []string{"go", "version"}, RunClass: buildbroker.RunClassPurePinned,
+			Scope: "swm-wrong", Principal: "member:" + sw.SwarmID + "/w1",
+		},
+		"member_spoofed_principal": {
+			WorkspaceDir: wsDir, Argv: []string{"go", "version"}, RunClass: buildbroker.RunClassPurePinned,
+			Scope: sw.SwarmID, Principal: "local-operator",
+		},
+	} {
+		if _, rErr := broker.Run(memberCtx, req); !errors.Is(rErr, buildbroker.ErrUnauthorized) {
+			t.Fatalf("%s expected ErrUnauthorized, got %v", name, rErr)
+		}
+	}
+
+	// 3. Operator without scope fails closed for pure_pinned, succeeds with explicit scope or unclassified.
+	opCtx := buildbroker.WithVerifiedCaller(ctx, buildbroker.VerifiedCaller{Principal: "local-operator", IsOperator: true})
+	if _, err := broker.Run(opCtx, buildbroker.RunRequest{
+		WorkspaceDir: wsDir, Argv: []string{"go", "version"}, RunClass: buildbroker.RunClassPurePinned,
+		Principal: "local-operator",
+	}); !errors.Is(err, buildbroker.ErrUnauthorized) {
+		t.Fatalf("operator pure_pinned with empty scope expected ErrUnauthorized, got %v", err)
+	}
+	if _, err := broker.Run(opCtx, buildbroker.RunRequest{
+		WorkspaceDir: wsDir, Argv: []string{"go", "version"}, RunClass: buildbroker.RunClassPurePinned,
+		Scope: "op-scope", Principal: "local-operator",
+	}); err != nil {
+		t.Fatalf("operator pure_pinned with explicit scope failed: %v", err)
+	}
+
+	// 4. Internal unclassified daemon call (empty scope/principal) still succeeds.
+	if _, err := broker.Run(ctx, buildbroker.RunRequest{
+		WorkspaceDir: wsDir, Argv: []string{"go", "version"},
+	}); err != nil {
+		t.Fatalf("internal unclassified daemon call failed: %v", err)
+	}
+
+	// 5. Killed member is rejected fail-closed by Authorizer.
+	_, err = swarmMgr.KillMember(ctx, sw.SwarmID, "conv-coord-ba", "w1", false)
+	drReq(t, err == nil, "KillMember(w1): %v", err)
+	if _, err := broker.Run(memberCtx, buildbroker.RunRequest{
+		WorkspaceDir: wsDir, Argv: []string{"go", "version"}, RunClass: buildbroker.RunClassPurePinned,
+		Scope: sw.SwarmID, Principal: "member:" + sw.SwarmID + "/w1",
+	}); !errors.Is(err, buildbroker.ErrUnauthorized) {
+		t.Fatalf("killed member expected ErrUnauthorized, got %v", err)
 	}
 }

@@ -15,7 +15,7 @@ func TestArtifactRead_IncludeDiffScopedToOwnedPathsAndUntracked(t *testing.T) {
 	writeTestFile(t, filepath.Join(repoDir, "pkg/new_owned.go"), "package pkg\n// brand new owned file\nfunc NewOwned() int { return 7 }\n")
 	writeTestFile(t, filepath.Join(repoDir, "pkg/new_peer.go"), "package pkg\n// brand new peer file (must never leak)\n")
 
-	h := newTestHarness(t, withNoLS(), withStoppedWatchdog())
+	h := newTestHarness(t, withNoLS(), withStoppedPromptSupervisor())
 	f := h.initSwarm("conv-coord-diff-1", "Scoped Diff Test", "Verify IncludeDiff scopes strictly to owned_paths", func(r *InitSwarmRequest) {
 		r.WorkspaceURIs = []string{"file://" + repoDir}
 		auto := false
