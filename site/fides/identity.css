@@ -1,0 +1,707 @@
+/* Catena 1.0 bespoke world stylesheet — 18 Fides (The second voice) */
+/* Signature polarity: light (warm terracotta / peach linen / deep wine). */
+/* Zero external fonts, zero imports, zero remote assets. */
+
+.site[data-world="fides"],
+.site[data-world="fides"][data-page="guide"],
+.site[data-world="fides"][data-world-mode="native"],
+.site[data-world="fides"][data-page="guide"][data-world-mode="native"] {
+  color-scheme: light;
+  --cid-bg: #f2d1af;
+  --cid-surface: #fae6cf;
+  --cid-surface-alt: #e7be95;
+  --cid-ink: #411e27;
+  --cid-ink-muted: #663a42;
+  --cid-accent: #932f29;
+  --cid-accent-2: #411e27;
+  --cid-accent-ink: #fae6cf;
+  --cid-link: #822520;
+  --cid-highlight: #932f29;
+  --cid-border: #7a4449;
+  --cid-border-strong: #411e27;
+
+  /* Override base style.css tokens so OS dark mode never leaks into native light */
+  --bg: #f2d1af;
+  --raised: #fae6cf;
+  --layer: #e7be95;
+  --line: #9a6967;
+  --ink: #411e27;
+  --dim: #663a42;
+  --accent-l: #932f29;
+  --accent-d: #e06d5c;
+  --second-l: #411e27;
+  --second-d: #f2d1af;
+  --accent: #932f29;
+  --second: #411e27;
+  --mint: #2c5e42;
+  --warm: #8e321a;
+  --opposite: #fae6cf;
+
+  /* Compatibility aliases from Catena identity kit */
+  --bg-canvas: #f2d1af;
+  --bg-panel: #fae6cf;
+  --bg-card: #fae6cf;
+  --bg-sec: #e7be95;
+  --surface: #fae6cf;
+  --paper: #f2d1af;
+  --fg: #411e27;
+  --fg-dim: #663a42;
+  --fg-mute: #663a42;
+  --ink-dim: #663a42;
+  --ink-mute: #663a42;
+  --line-hi: #411e27;
+  --border: #7a4449;
+
+  --cid-font-display: Georgia, 'Times New Roman', serif;
+  --cid-font-body: 'Adwaita Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, Helvetica, sans-serif;
+  --cid-font-mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Courier New', monospace;
+  --mono: var(--cid-font-mono);
+  --cid-display-weight: 400;
+  --cid-display-style: italic;
+  --cid-display-tracking: -0.03em;
+
+  background-color: var(--cid-bg);
+  color: var(--cid-ink);
+  font-family: var(--cid-font-body);
+  letter-spacing: -0.005em;
+  min-height: 100svh;
+}
+
+.site[data-world="fides"][data-theme="dark"]:not([data-world-mode="native"]),
+.site[data-world="fides"][data-page="guide"][data-theme="dark"]:not([data-world-mode="native"]),
+:where(:root[data-theme="dark"][data-cid-user-theme="true"]) .site[data-world="fides"]:not([data-world-mode="native"]),
+:where(:root[data-theme="dark"][data-cid-user-theme="true"]) .site[data-world="fides"][data-page="guide"]:not([data-world-mode="native"]),
+.site[data-world="fides"][data-world-mode="alt"],
+.site[data-world="fides"][data-page="guide"][data-world-mode="alt"] {
+  color-scheme: dark;
+  --cid-bg: #241117;
+  --cid-surface: #321820;
+  --cid-surface-alt: #411e27;
+  --cid-ink: #f2d1af;
+  --cid-ink-muted: #d6b094;
+  --cid-accent: #e06d5c;
+  --cid-accent-2: #f2d1af;
+  --cid-accent-ink: #241117;
+  --cid-link: #f28c7d;
+  --cid-highlight: #f2d1af;
+  --cid-border: #63323e;
+  --cid-border-strong: #f2d1af;
+
+  --bg: #241117;
+  --raised: #321820;
+  --layer: #411e27;
+  --line: #63323e;
+  --ink: #f2d1af;
+  --dim: #d6b094;
+  --accent: #e06d5c;
+  --second: #f2d1af;
+  --mint: #7fd4a8;
+  --warm: #f2b46d;
+  --opposite: #241117;
+
+  --bg-canvas: #241117;
+  --bg-panel: #321820;
+  --bg-card: #321820;
+  --bg-sec: #411e27;
+  --surface: #321820;
+  --paper: #241117;
+  --fg: #f2d1af;
+  --fg-dim: #d6b094;
+  --fg-mute: #d6b094;
+  --ink-dim: #d6b094;
+  --ink-mute: #d6b094;
+  --line-hi: #f2d1af;
+  --border: #63323e;
+}
+
+/* Shared thin Catena Nocturne ecosystem rail ("way home") */
+.site[data-world="fides"] .rail {
+  background: #0c0b1c;
+  border-bottom: 1px solid #2a2844;
+  color: #b7b3d1;
+}
+
+.site[data-world="fides"] .rail nav {
+  padding-block: 6px;
+  align-items: center;
+}
+
+.site[data-world="fides"] .rail a {
+  color: #d7d4eb;
+}
+
+.site[data-world="fides"] .rail a:first-child {
+  color: #f6f4ff;
+  font-weight: 700;
+}
+
+.site[data-world="fides"] .rail .engineering {
+  color: #c6afff;
+}
+
+.site[data-world="fides"] .rail a:hover {
+  color: #ffffff;
+}
+
+.site[data-world="fides"] .rail a:focus-visible,
+.site[data-world="fides"] .cid-rail-toggle:focus-visible {
+  outline: 2px solid #c6afff;
+  outline-offset: 2px;
+}
+
+.site[data-world="fides"] .cid-rail-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid #3c385e;
+  background: #171530;
+  color: #e7e5f2;
+  font-family: var(--cid-font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.site[data-world="fides"] .cid-rail-toggle:hover {
+  border-color: #c6afff;
+  color: #ffffff;
+  background: #232046;
+}
+
+/* Header & primary navigation in warm peach/wine print */
+.site[data-world="fides"] header {
+  background: var(--cid-surface);
+  border-bottom: 1.5px solid var(--cid-border);
+}
+
+.site[data-world="fides"] .brand {
+  font-family: var(--cid-font-display);
+  font-style: italic;
+  font-weight: 400;
+  font-size: 27px;
+  letter-spacing: -0.025em;
+  color: var(--cid-ink);
+  gap: 10px;
+}
+
+.site[data-world="fides"] .brand:hover {
+  color: var(--cid-accent);
+  text-decoration: none;
+}
+
+.site[data-world="fides"] .brand-mark {
+  display: block;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  flex: none;
+}
+
+.site[data-world="fides"][data-world-mode="alt"] .brand-mark {
+  box-shadow: 0 0 0 1px rgba(242, 209, 175, 0.35);
+}
+
+.site[data-world="fides"] .primary a {
+  color: var(--cid-ink-muted);
+  font-weight: 600;
+}
+
+.site[data-world="fides"] .primary a:is([aria-current], :hover) {
+  color: var(--cid-accent);
+  border-color: var(--cid-accent);
+}
+
+.site[data-world="fides"] .action,
+.site[data-world="fides"] .small {
+  background: var(--cid-accent);
+  color: var(--cid-accent-ink);
+  border: 1px solid var(--cid-accent);
+}
+
+.site[data-world="fides"] .action:hover,
+.site[data-world="fides"] .small:hover {
+  color: var(--cid-accent-ink);
+  filter: brightness(1.06);
+  text-decoration: none;
+}
+
+.site[data-world="fides"] .plain {
+  color: var(--cid-link);
+  font-weight: 600;
+}
+
+/* Typography & focus */
+.site[data-world="fides"] h1,
+.site[data-world="fides"] h2,
+.site[data-world="fides"] .cid-title {
+  font-family: var(--cid-font-display);
+  font-weight: var(--cid-display-weight);
+  font-style: var(--cid-display-style);
+  letter-spacing: var(--cid-display-tracking);
+  color: var(--cid-ink);
+}
+
+.site[data-world="fides"] .features h3 {
+  font-family: var(--cid-font-display);
+  font-style: italic;
+  font-weight: 400;
+  font-size: 19px;
+  letter-spacing: -0.02em;
+  color: var(--cid-ink);
+}
+
+.site[data-world="fides"] code,
+.site[data-world="fides"] pre,
+.site[data-world="fides"] .mono,
+.site[data-world="fides"] .cid-mono {
+  font-family: var(--cid-font-mono);
+}
+
+.site[data-world="fides"] .cid-hero a:not(.cid-btn),
+.site[data-world="fides"] .foot a,
+.site[data-world="fides"] .more,
+.site[data-world="fides"] .notes a,
+.site[data-world="fides"] .chapters-body a,
+.site[data-world="fides"] .cid-noscript a,
+.site[data-world="fides"] .see-node {
+  color: var(--cid-link);
+}
+
+.site[data-world="fides"] a:focus-visible,
+.site[data-world="fides"] button:focus-visible,
+.site[data-world="fides"] input:focus-visible,
+.site[data-world="fides"] select:focus-visible,
+.site[data-world="fides"] textarea:focus-visible,
+.site[data-world="fides"] summary:focus-visible {
+  outline: 3px solid var(--cid-highlight);
+  outline-offset: 3px;
+}
+
+/* Oral-history figure-ground hero spread inside #standing */
+.site[data-world="fides"] #standing {
+  padding-top: clamp(18px, 2.8vw, 34px);
+}
+
+.site[data-world="fides"] .cid-hero {
+  background: var(--cid-bg);
+  color: var(--cid-ink);
+  padding: clamp(24px, 3.4vw, 44px) 0 clamp(26px, 3.6vw, 46px);
+  border-top: 3px solid var(--cid-accent);
+  border-bottom: 3px solid var(--cid-accent-2);
+}
+
+.site[data-world="fides"] .cid-hero-in {
+  display: grid;
+  grid-template-columns: minmax(0, 1.02fr) minmax(0, 1.22fr);
+  gap: clamp(22px, 3.4vw, 46px);
+  align-items: start;
+}
+
+.site[data-world="fides"] .cid-eyebrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 14px;
+  font-family: var(--cid-font-mono);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--cid-ink-muted);
+}
+
+.site[data-world="fides"] .cid-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--cid-border-strong);
+  background: var(--cid-surface-alt);
+  color: var(--cid-ink);
+  font-weight: 700;
+}
+
+.site[data-world="fides"] .cid-title {
+  margin: 0 0 18px;
+  font-size: clamp(32px, 4.2vw, 54px);
+  line-height: 1.05;
+  text-wrap: balance;
+}
+
+.site[data-world="fides"] .cid-lead {
+  display: grid;
+  gap: 11px;
+  margin: 0 0 18px;
+  max-width: 56ch;
+  font-size: 15.5px;
+  line-height: 1.58;
+  color: var(--cid-ink-muted);
+}
+
+.site[data-world="fides"] .cid-lead p {
+  margin: 0;
+}
+
+.site[data-world="fides"] .cid-lead p:first-child {
+  border-left: 3px solid var(--cid-accent);
+  padding-left: 14px;
+  color: var(--cid-ink);
+  font-family: var(--cid-font-display);
+  font-style: italic;
+  font-size: 17.5px;
+  line-height: 1.45;
+}
+
+.site[data-world="fides"] .cid-lead p:nth-child(2) {
+  border-left: 3px solid var(--cid-accent-2);
+  padding-left: 14px;
+  color: var(--cid-ink);
+  font-family: var(--cid-font-display);
+  font-style: italic;
+  font-size: 17.5px;
+  line-height: 1.45;
+}
+
+.site[data-world="fides"] .cid-turn {
+  margin: 0 0 18px;
+  padding: 13px 16px;
+  border-left: 3px solid var(--cid-accent);
+  border-radius: 0 8px 8px 0;
+  background: var(--cid-surface);
+  color: var(--cid-ink);
+  font-size: 14.5px;
+  line-height: 1.52;
+}
+
+.site[data-world="fides"] .cid-stage-card {
+  background: var(--cid-surface);
+  border: 2px solid var(--cid-border-strong);
+  border-radius: 10px;
+  padding: 16px;
+}
+
+.site[data-world="fides"] .cid-stage-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.site[data-world="fides"] .cid-stage-head h2 {
+  margin: 0;
+  font-size: 21px;
+  line-height: 1.2;
+}
+
+.site[data-world="fides"] .cid-stage-tag {
+  font-family: var(--cid-font-mono);
+  font-size: 11.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--cid-ink-muted);
+}
+
+.site[data-world="fides"] .cid-stage-help {
+  margin: 0 0 12px;
+  font-size: 13.5px;
+  line-height: 1.48;
+  color: var(--cid-ink-muted);
+}
+
+.site[data-world="fides"] .cid-stage {
+  width: 100%;
+  overflow: hidden;
+  border-radius: 8px;
+  border: 1px solid var(--cid-border);
+  background: #f2d1af;
+  user-select: none;
+  touch-action: pan-y;
+  cursor: pointer;
+}
+
+.site[data-world="fides"] .cid-stage svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 5 / 3;
+}
+
+.site[data-world="fides"] .cid-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.site[data-world="fides"] .cid-btn {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 15px;
+  border: 1.5px solid var(--cid-border-strong);
+  border-radius: 7px;
+  background: var(--cid-surface-alt);
+  color: var(--cid-ink);
+  font-family: var(--cid-font-body);
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.site[data-world="fides"] .cid-btn:hover {
+  border-color: var(--cid-accent);
+  background: var(--cid-bg);
+  color: var(--cid-ink);
+  text-decoration: none;
+}
+
+.site[data-world="fides"] .cid-btn[aria-pressed="true"],
+.site[data-world="fides"] .cid-btn.cid-btn-strong {
+  background: var(--cid-accent);
+  color: var(--cid-accent-ink);
+  border-color: var(--cid-accent);
+}
+
+.site[data-world="fides"] .cid-btn-reset {
+  margin-left: auto;
+  border-style: dashed;
+  background: transparent;
+}
+
+.site[data-world="fides"] .cid-reply {
+  margin: 14px 0 0;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--cid-surface-alt);
+  border: 1px solid var(--cid-border);
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--cid-ink);
+}
+
+.site[data-world="fides"] .cid-disclosure {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--cid-ink-muted);
+}
+
+.site[data-world="fides"] .cid-device-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--cid-border);
+}
+
+.site[data-world="fides"] .cid-device-mark {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
+.site[data-world="fides"] .cid-device-mark svg,
+.site[data-world="fides"] .cid-device-mark img {
+  display: block;
+  width: 68px;
+  height: auto;
+}
+
+.site[data-world="fides"] .cid-device-meta {
+  font-size: 13px;
+  line-height: 1.42;
+  color: var(--cid-ink-muted);
+}
+
+.site[data-world="fides"] .cid-device-meta strong {
+  color: var(--cid-ink);
+  font-family: var(--cid-font-display);
+  font-style: italic;
+  font-weight: 400;
+  font-size: 15px;
+}
+
+.site[data-world="fides"] .cid-noscript {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px dashed var(--cid-border-strong);
+  border-radius: 8px;
+  background: var(--cid-surface-alt);
+  color: var(--cid-ink);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+/* Section bridge between oral-history hero and standing verification panel */
+.site[data-world="fides"] .cid-section-intro {
+  margin-top: clamp(26px, 3.4vw, 40px);
+}
+
+.site[data-world="fides"] .cid-section-intro h2 {
+  font-size: clamp(24px, 2.8vw, 34px);
+  line-height: 1.15;
+  margin-top: 8px;
+}
+
+/* Harmonize host panels, standing map, inspector, guide, and footer */
+.site[data-world="fides"] .panel {
+  background: var(--cid-surface);
+  border: 1.5px solid var(--cid-border);
+  border-radius: 10px;
+}
+
+.site[data-world="fides"] .bar {
+  background: var(--cid-surface-alt);
+  border-bottom: 1px solid var(--cid-border);
+  color: var(--cid-ink);
+}
+
+.site[data-world="fides"] .map {
+  background-color: var(--cid-bg);
+  background-image:
+    radial-gradient(ellipse at center, color-mix(in srgb, var(--cid-accent) 12%, transparent), transparent 72%),
+    radial-gradient(color-mix(in srgb, var(--cid-border-strong) 22%, transparent) 0.85px, transparent 1px);
+}
+
+.site[data-world="fides"] .checks a {
+  background: var(--cid-surface);
+  border: 1px solid var(--cid-border);
+  color: var(--cid-ink);
+}
+
+.site[data-world="fides"] .hub {
+  color: var(--cid-ink);
+}
+
+.site[data-world="fides"] .emblem {
+  background: var(--cid-surface);
+}
+
+.site[data-world="fides"] .outcome {
+  background: var(--cid-surface);
+  border-top: 1px solid var(--cid-border);
+  color: var(--cid-ink-muted);
+}
+
+.site[data-world="fides"] .features {
+  border-top: 1.5px solid var(--cid-border);
+}
+
+.site[data-world="fides"] .timeline {
+  background: var(--cid-surface-alt);
+  border-right-color: var(--cid-border);
+}
+
+.site[data-world="fides"] .timeline a {
+  color: var(--cid-ink);
+}
+
+.site[data-world="fides"] .timeline a[aria-current],
+.site[data-world="fides"] .timeline a:hover {
+  color: var(--cid-accent);
+  background: var(--cid-surface);
+}
+
+.site[data-world="fides"] .artifact,
+.site[data-world="fides"] .commands {
+  background: var(--cid-bg);
+  border: 1px solid var(--cid-border);
+}
+
+.site[data-world="fides"] .commands pre {
+  background: transparent;
+  border: 0;
+  color: var(--cid-ink);
+}
+
+.site[data-world="fides"] textarea {
+  background: var(--cid-surface);
+  border: 1px solid var(--cid-border);
+  color: var(--cid-ink);
+}
+
+.site[data-world="fides"] .chapters a {
+  color: var(--cid-ink-muted);
+}
+
+.site[data-world="fides"] .chapters a[aria-current],
+.site[data-world="fides"] .chapters a:hover {
+  color: var(--cid-accent);
+}
+
+.site[data-world="fides"] .chapters-body article {
+  background: var(--cid-surface);
+  border: 1px solid var(--cid-border);
+}
+
+.site[data-world="fides"] details {
+  border-top-color: var(--cid-border);
+}
+
+.site[data-world="fides"] summary {
+  color: var(--cid-ink);
+}
+
+.site[data-world="fides"] footer {
+  border-top: 1.5px solid var(--cid-border);
+  color: var(--cid-ink-muted);
+}
+
+.site[data-world="fides"] footer .network a {
+  color: var(--cid-ink-muted);
+}
+
+.site[data-world="fides"] footer .network a:hover {
+  color: var(--cid-accent);
+}
+
+.site[data-world="fides"] .cid-footer-colophon {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.site[data-world="fides"] .cid-footer-colophon .cid-device-mark svg,
+.site[data-world="fides"] .cid-footer-colophon .cid-device-mark img {
+  width: 38px;
+}
+
+@media (max-width: 960px) {
+  .site[data-world="fides"] .cid-hero-in {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 640px) {
+  .site[data-world="fides"] .cid-btn-reset {
+    margin-left: 0;
+  }
+}
+
+@media (pointer: coarse) {
+  .site[data-world="fides"] .cid-rail-toggle {
+    min-height: 44px;
+    padding: 0 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .site[data-world="fides"] *,
+  .site[data-world="fides"] *::before,
+  .site[data-world="fides"] *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

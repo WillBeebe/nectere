@@ -82,3 +82,28 @@ class SiteLinks(unittest.TestCase):
             'id="copy-install-btn"',
         ):
             self.assertIn(marker, self.page)
+
+    def test_live_loom_identity_assets(self):
+        for asset in ("identity.css", "identity.js", "favicon.svg", "device-dark.svg", "device-light.svg"):
+            target = self.out / asset
+            self.assertTrue(target.is_file(), asset)
+            self.assertGreater(target.stat().st_size, 0, asset)
+
+        for marker in (
+            'href="./favicon.svg"',
+            'href="./identity.css"',
+            'src="./identity.js"',
+            'data-world="nectere"',
+            'data-cid-mount="nectere"',
+            'data-cid-device="nectere"',
+            '<noscript>',
+            '16 neural models fit in 361 KB',
+        ):
+            self.assertIn(marker, self.page)
+
+        ids = re.findall(r'\bid="([^"]+)"', self.page)
+        self.assertEqual(len(ids), len(set(ids)), "duplicate HTML id in index.html")
+
+        id_css = (self.out / "identity.css").read_text(encoding="utf-8")
+        self.assertNotIn("@import", id_css)
+        self.assertNotRegex(id_css, r"url\s*\(")

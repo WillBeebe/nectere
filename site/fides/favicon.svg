@@ -1,12 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" width="36" height="36" fill="none" stroke-width="2.7" stroke-linejoin="round" stroke-linecap="round">
-  <style>
-    .a { stroke: #77600a; }
-    .b { stroke: #0a7362; }
-    @media (prefers-color-scheme: dark) {
-      .a { stroke: #ecd063; }
-      .b { stroke: #59d7b3; }
-    }
-  </style>
-  <path class="a" d="M18 3.5 30 8.5v8c0 8-5 13-12 16-7-3-12-8-12-16v-8Z"/>
-  <path class="b" d="m12.5 17.5 4 4 7-8.5"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none" role="img" aria-label="Fides"><title>Fides</title><rect x="2.60" y="2.60" width="58.80" height="58.80" rx="14" fill="#f2d1af" stroke="#411e27" stroke-width="3.2"/><path d="M6 12 H22 C28 18 28 38 22 52 H6 Z" fill="#932f29"/><path d="M58 12 H42 C36 18 36 38 42 52 H58 Z" fill="#411e27"/><polygon points="32.00,23.80 33.98,30.02 40.20,32.00 33.98,33.98 32.00,40.20 30.02,33.98 23.80,32.00 30.02,30.02" fill="#411e27"/></svg>

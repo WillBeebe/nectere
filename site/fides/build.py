@@ -20,8 +20,8 @@ from pathlib import Path
 
 # Folders that hold a page, relative to this directory.
 PAGES = (".",)
-SHARED = ("style.css", "site.js", "favicon.ico", "robots.txt", "sitemap.xml")
-PER_PAGE = ("index.html", "agents.md", "logo.svg", "favicon.svg", "favicon.png")
+SHARED = ("style.css", "identity.css", "site.js", "identity.js", "favicon.ico", "robots.txt", "sitemap.xml")
+PER_PAGE = ("index.html", "agents.md", "logo.svg", "favicon.svg", "favicon.png", "device-dark.svg", "device-light.svg")
 CONFIG = "vercel.json"  # read by the host from this directory, so it is checked but not published
 
 BRIEF_RE = re.compile(r'(<textarea id="agent-instructions"[^>]*>)(.*?)(</textarea>)', re.DOTALL)
