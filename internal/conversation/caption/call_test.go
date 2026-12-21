@@ -132,7 +132,7 @@ func TestRestart(t *testing.T) {
 	if _, err := call.Audio(delayed); err == nil {
 		t.Fatal("retired signed audio became current")
 	}
-	for _, stale := range []Producer{{old.Track, p.Epoch}, {p.Track, old.Epoch}} {
+	for _, stale := range []Producer{{Track: old.Track, Epoch: p.Epoch}, {Track: p.Track, Epoch: old.Epoch}} {
 		if _, err := call.Caption(stale, span, 2, "loud", false); !errors.Is(err, media.ErrEpoch) {
 			t.Fatalf("stale caption: %v", err)
 		}
