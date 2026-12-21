@@ -26,27 +26,31 @@ const (
 )
 
 // AdaConfig configures the audio transcription and optional semantic-parse client
-// backed by ada.containerlabs.io.
+// backed by ada.containerlabs.io or a local STT server (e.g. whisper.cpp).
 type AdaConfig struct {
-	BaseURL    string
-	APIKey     string
-	AudioModel string
-	ChatModel  string
-	HTTPClient *http.Client
+	BaseURL      string
+	AudioBaseURL string
+	APIKey       string
+	AudioModel   string
+	ChatModel    string
+	HTTPClient   *http.Client
 }
 
-// AdaClient calls ada.containerlabs.io for low-latency audio transcription and
-// optional fallback graph-edit parsing.
+// AdaClient calls ada.containerlabs.io (or a local whisper.cpp server when
+// AudioBaseURL / NECTERE_VOICE_STT_URL is configured) for low-latency audio
+// transcription and optional fallback graph-edit parsing.
 type AdaClient struct {
-	baseURL    string
-	apiKey     string
-	audioModel string
-	chatModel  string
-	httpClient *http.Client
+	baseURL      string
+	audioBaseURL string
+	apiKey       string
+	audioModel   string
+	chatModel    string
+	httpClient   *http.Client
 }
 
 // NewAdaClient resolves configuration from overrides and environment variables
-// (ADA_BASE_URL, ADA_API_KEY, ADA_AUDIO_MODEL, ADA_CHAT_MODEL).
+// (ADA_BASE_URL, NECTERE_VOICE_STT_URL, ADA_AUDIO_BASE_URL, ADA_API_KEY,
+// ADA_AUDIO_MODEL, ADA_CHAT_MODEL).
 func NewAdaClient(cfg AdaConfig) *AdaClient {
 	baseURL := strings.TrimSpace(cfg.BaseURL)
 	if baseURL == "" {
@@ -59,6 +63,15 @@ func NewAdaClient(cfg AdaConfig) *AdaClient {
 	if !strings.HasSuffix(baseURL, "/v1") {
 		baseURL += "/v1"
 	}
+
+	audioBaseURL := strings.TrimSpace(cfg.AudioBaseURL)
+	if audioBaseURL == "" {
+		audioBaseURL = strings.TrimSpace(os.Getenv("NECTERE_VOICE_STT_URL"))
+	}
+	if audioBaseURL == "" {
+		audioBaseURL = strings.TrimSpace(os.Getenv("ADA_AUDIO_BASE_URL"))
+	}
+	audioBaseURL = strings.TrimRight(audioBaseURL, "/")
 
 	apiKey := strings.TrimSpace(cfg.APIKey)
 	if apiKey == "" {
@@ -73,7 +86,11 @@ func NewAdaClient(cfg AdaConfig) *AdaClient {
 		audioModel = strings.TrimSpace(os.Getenv("ADA_AUDIO_MODEL"))
 	}
 	if audioModel == "" {
-		audioModel = DefaultAudioModel
+		if isLocalEndpoint(audioBaseURL) {
+			audioModel = "local/whisper-base.en"
+		} else {
+			audioModel = DefaultAudioModel
+		}
 	}
 
 	chatModel := strings.TrimSpace(cfg.ChatModel)
@@ -90,16 +107,41 @@ func NewAdaClient(cfg AdaConfig) *AdaClient {
 	}
 
 	return &AdaClient{
-		baseURL:    baseURL,
-		apiKey:     apiKey,
-		audioModel: audioModel,
-		chatModel:  chatModel,
-		httpClient: hc,
+		baseURL:      baseURL,
+		audioBaseURL: audioBaseURL,
+		apiKey:       apiKey,
+		audioModel:   audioModel,
+		chatModel:    chatModel,
+		httpClient:   hc,
 	}
 }
 
 // BaseURL returns the normalized Ada API base URL.
 func (c *AdaClient) BaseURL() string { return c.baseURL }
+
+// AudioBaseURL returns the configured STT endpoint URL (local override or Ada base URL).
+func (c *AdaClient) AudioBaseURL() string {
+	if c.audioBaseURL != "" {
+		return c.audioBaseURL
+	}
+	return c.baseURL
+}
+
+// AudioBaseURLOverride returns only the explicit AudioBaseURL override, if set.
+func (c *AdaClient) AudioBaseURLOverride() string { return c.audioBaseURL }
+
+// IsLocalSTT reports whether audio transcription is routed to a local on-box STT server.
+func (c *AdaClient) IsLocalSTT() bool { return isLocalEndpoint(c.audioBaseURL) }
+
+func isLocalEndpoint(raw string) bool {
+	u := strings.ToLower(strings.TrimSpace(raw))
+	if u == "" {
+		return false
+	}
+	return strings.Contains(u, "://127.0.0.1") ||
+		strings.Contains(u, "://localhost") ||
+		strings.Contains(u, "://[::1]")
+}
 
 // AudioModel returns the configured Ada audio transcription model.
 func (c *AdaClient) AudioModel() string { return c.audioModel }
@@ -113,7 +155,7 @@ func loadAdaKeyFromFile(explicitPath string) string {
 		paths = append(paths, p)
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		paths = append(paths, home+"/.config/nectere/ada-key")
+		paths = append(paths, home+"/.config/nectere/ada-key", home+"/.ada_api_key")
 	}
 	for _, p := range paths {
 		raw, err := os.ReadFile(p)
@@ -148,6 +190,22 @@ func (c *AdaClient) TranscribeAudio(ctx context.Context, audio []byte, filename,
 		filename = "utterance.wav"
 	}
 
+	endpoint := c.baseURL + "/audio/transcriptions"
+	isWhisperInference := false
+	if c.audioBaseURL != "" {
+		switch {
+		case strings.HasSuffix(c.audioBaseURL, "/inference"):
+			endpoint = c.audioBaseURL
+			isWhisperInference = true
+		case strings.HasSuffix(c.audioBaseURL, "/audio/transcriptions"):
+			endpoint = c.audioBaseURL
+		case strings.HasSuffix(c.audioBaseURL, "/v1"):
+			endpoint = c.audioBaseURL + "/audio/transcriptions"
+		default:
+			endpoint = c.audioBaseURL + "/v1/audio/transcriptions"
+		}
+	}
+
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
 	fw, err := mw.CreateFormFile("file", filename)
@@ -157,8 +215,12 @@ func (c *AdaClient) TranscribeAudio(ctx context.Context, audio []byte, filename,
 	if _, err := fw.Write(audio); err != nil {
 		return TranscribeResult{}, fmt.Errorf("write audio bytes: %w", err)
 	}
-	if err := mw.WriteField("model", model); err != nil {
-		return TranscribeResult{}, fmt.Errorf("write model field: %w", err)
+	if !isWhisperInference {
+		if err := mw.WriteField("model", model); err != nil {
+			return TranscribeResult{}, fmt.Errorf("write model field: %w", err)
+		}
+	} else {
+		_ = mw.WriteField("temperature", "0.0")
 	}
 	if err := mw.WriteField("response_format", "json"); err != nil {
 		return TranscribeResult{}, fmt.Errorf("write response_format field: %w", err)
@@ -170,12 +232,12 @@ func (c *AdaClient) TranscribeAudio(ctx context.Context, audio []byte, filename,
 		return TranscribeResult{}, fmt.Errorf("close multipart writer: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/audio/transcriptions", &body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, &body)
 	if err != nil {
 		return TranscribeResult{}, err
 	}
 	req.Header.Set("Content-Type", mw.FormDataContentType())
-	if c.apiKey != "" {
+	if c.apiKey != "" && !c.IsLocalSTT() {
 		req.Header.Set("Authorization", "Bearer "+c.apiKey)
 	}
 

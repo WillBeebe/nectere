@@ -38,6 +38,16 @@
     lastInterimSent: '',
     lastInterimAt: 0,
     partTimer: null,
+    localSTT: false,
+    pcmNode: null,
+    pcmSink: null,
+    pcmRecording: false,
+    pcmChunks: [],
+    pcmGen: undefined,
+    pcmSwarm: '',
+    pcmLastSamples: 0,
+    pcmPartInFlight: false,
+    lastSeqBySwarm: {},
     sse: null,
   };
 
@@ -145,8 +155,18 @@
     const res = await fetch('/api/voice-demo/config');
     if (!res.ok) return;
     const cfg = await res.json();
+    state.localSTT = Boolean(cfg.local_stt);
     if (cfg.ada_audio_model) els.adaModel.value = cfg.ada_audio_model;
-    state.lastMetrics.backend = cfg.ada_has_key ? 'ada.containerlabs.io ✓' : 'ada.containerlabs.io (key?)';
+    if (state.localSTT) {
+      state.lastMetrics.backend = 'local whisper · on-box ✓';
+      els.voiceMode.value = 'ada_audio';
+      const opt = els.voiceMode.querySelector('option[value="ada_audio"]');
+      if (opt) opt.textContent = 'Local Metal Whisper (Full Speed)';
+      els.btnPtt.textContent = 'Local Push-to-Talk (Space)';
+      els.btnVad.textContent = state.vadEnabled ? 'Local VAD: ON' : 'Local VAD: Off';
+    } else {
+      state.lastMetrics.backend = cfg.ada_has_key ? 'ada.containerlabs.io ✓' : 'ada.containerlabs.io (key?)';
+    }
     populateSwarms(cfg.swarms || []);
     renderHUD();
   }
@@ -556,6 +576,14 @@
     if (!ev || (state.swarmId && ev.swarm_id && ev.swarm_id !== state.swarmId)) return;
     const f = ev.frame || {};
     const t = ev.timing || {};
+    const swKey = ev.swarm_id || state.swarmId || '_';
+    if (f.seq && state.lastSeqBySwarm[swKey] && f.seq <= state.lastSeqBySwarm[swKey]) {
+      return;
+    }
+    if (f.seq) state.lastSeqBySwarm[swKey] = f.seq;
+    if (f.kind === 'part' && ev.transcript && (state.recording || state.vadSpeaking)) {
+      showLiveCaption('🎙 "' + ev.transcript + '…"');
+    }
     const edits = Array.isArray(f.edits) && f.edits.length ? f.edits : (f.edit ? [f.edit] : []);
 
     if (f.kind === 'part') {
@@ -806,26 +834,83 @@
     return '';
   }
 
-  function uploadAudioBlob(blob, gen) {
-    if (!state.swarmId || !blob || blob.size < 256) {
-      if (gen !== undefined) sendVoiceFrame('cancel', '', 'speech_rec', gen);
-      return;
+  // --- Direct 16kHz Mono PCM WAV builder (zero-ffmpeg local Whisper fast path) ---
+  function encodePCM16kWAV(chunks, inputRate) {
+    let totalIn = 0;
+    for (let i = 0; i < chunks.length; i++) totalIn += chunks[i].length;
+    if (totalIn === 0) return { blob: null, rms: 0, durationMs: 0 };
+    const ratio = inputRate / 16000;
+    const outLen = Math.max(1, Math.floor(totalIn / ratio));
+    const buf = new ArrayBuffer(44 + outLen * 2);
+    const view = new DataView(buf);
+    const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+    writeStr(0, 'RIFF');
+    view.setUint32(4, 36 + outLen * 2, true);
+    writeStr(8, 'WAVEfmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, 16000, true);
+    view.setUint32(28, 32000, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, 'data');
+    view.setUint32(40, outLen * 2, true);
+
+    const merged = new Float32Array(totalIn);
+    let offset = 0;
+    for (let i = 0; i < chunks.length; i++) {
+      merged.set(chunks[i], offset);
+      offset += chunks[i].length;
     }
-    const ext = (blob.type || '').includes('mp4') ? 'm4a'
+    let sumSq = 0;
+    let byteOff = 44;
+    for (let i = 0; i < outLen; i++) {
+      const idx = i * ratio;
+      const i0 = Math.floor(idx);
+      const i1 = Math.min(totalIn - 1, i0 + 1);
+      const frac = idx - i0;
+      const sample = merged[i0] + (merged[i1] - merged[i0]) * frac;
+      sumSq += sample * sample;
+      const clamped = Math.max(-1, Math.min(1, sample));
+      view.setInt16(byteOff, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true);
+      byteOff += 2;
+    }
+    return {
+      blob: new Blob([buf], { type: 'audio/wav' }),
+      rms: Math.sqrt(sumSq / outLen),
+      durationMs: (outLen / 16000) * 1000,
+    };
+  }
+
+  function uploadAudioBlob(blob, kind, gen) {
+    const targetKind = kind || 'end';
+    if (!state.swarmId || !blob || blob.size < 256) {
+      if (targetKind !== 'part' && gen !== undefined && voiceTurns.has(state.swarmId + '/ptt/' + gen)) {
+        sendVoiceFrame('cancel', '', 'speech_rec', gen);
+      }
+      return Promise.resolve();
+    }
+    const ext = (blob.type || '').includes('wav') ? 'wav'
+              : (blob.type || '').includes('mp4') ? 'm4a'
               : (blob.type || '').includes('ogg') ? 'ogg'
               : 'webm';
-    const fd = new FormData();
-    fd.append('file', blob, 'utterance.' + ext);
-    fd.append('source', 'path_b_browser');
     const model = (els.adaModel.value || '').trim();
-    if (model) fd.append('model', model);
-    state.lastMetrics.status = `Transcribing via Ada (${(blob.size / 1024).toFixed(1)} KB)…`;
-    renderHUD();
+    if (targetKind !== 'part') {
+      state.lastMetrics.status = state.localSTT
+        ? `Local Whisper (${(blob.size / 1024).toFixed(0)} KB WAV)…`
+        : `Transcribing via Ada (${(blob.size / 1024).toFixed(1)} KB)…`;
+      renderHUD();
+    }
     const key = gen === undefined ? 'vad' : 'ptt/' + gen;
-    return sendTurn('end', key, (swarm, kind, draft) => {
-      fd.append('kind', kind);
+    return sendTurn(targetKind, key, (swarm, wireKind, draft) => {
+      const fd = new FormData();
+      fd.append('file', blob, 'utterance.' + ext);
+      fd.append('kind', wireKind);
+      fd.append('source', state.localSTT ? 'local_whisper' : 'path_b_browser');
+      if (model) fd.append('model', model);
       for (const [field, value] of Object.entries(draft)) fd.append(field, value);
-      return fetch(`/api/swarms/${swarm}/voice-audio?use_ada_llm=1`, {
+      return fetch(`/api/swarms/${swarm}/voice-audio?use_ada_llm=${targetKind === 'part' ? '0' : '1'}`, {
         method: 'POST',
         headers: authHeaders(),
         body: fd,
@@ -849,6 +934,22 @@
       const analyser = state.audioCtx.createAnalyser();
       analyser.fftSize = 512;
       src.connect(analyser);
+      // Lightweight PCM tap for zero-ffmpeg local 16kHz WAV streaming.
+      if (typeof state.audioCtx.createScriptProcessor === 'function') {
+        const proc = state.audioCtx.createScriptProcessor(2048, 1, 1);
+        const zeroGain = state.audioCtx.createGain();
+        zeroGain.gain.value = 0;
+        proc.onaudioprocess = e => {
+          if (!state.pcmRecording) return;
+          const ch = e.inputBuffer.getChannelData(0);
+          state.pcmChunks.push(new Float32Array(ch));
+        };
+        src.connect(proc);
+        proc.connect(zeroGain);
+        zeroGain.connect(state.audioCtx.destination);
+        state.pcmNode = proc;
+        state.pcmSink = zeroGain;
+      }
       state.micStream = stream;
       state.analyser = analyser;
       state.meterBuf = new Uint8Array(analyser.fftSize);
@@ -885,10 +986,11 @@
           }
         } else if (state.vadSpeaking) {
           if (!state.vadSilenceStart) state.vadSilenceStart = now;
-          if (now - state.vadSilenceStart > 420) {
+          const silenceHold = state.localSTT ? 280 : 420;
+          if (now - state.vadSilenceStart > silenceHold) {
             state.vadSpeaking = false;
             state.vadSilenceStart = 0;
-            finishRecorder();
+            finishRecorder(false);
           }
         }
       }
@@ -896,10 +998,48 @@
     tick();
   }
 
+  function clearPartInterval() {
+    if (state.pttPartInterval) {
+      clearInterval(state.pttPartInterval);
+      state.pttPartInterval = 0;
+    }
+  }
+
   function beginRecorder(mode) {
-    if (!state.micStream || state.recorder) return;
+    if (!state.micStream || state.recorder || state.pcmRecording) return;
     const gen = mode === 'ptt' ? state.turnGen : undefined;
     const swarm = state.swarmId;
+    clearPartInterval();
+
+    // Fast path when local Metal Whisper is configured: stream raw 16kHz PCM WAV (zero ffmpeg overhead!)
+    if (state.localSTT && state.pcmNode && state.audioCtx) {
+      state.pcmChunks = [];
+      state.pcmGen = gen;
+      state.pcmSwarm = swarm;
+      state.pcmLastSamples = 0;
+      state.pcmPartInFlight = false;
+      state.pcmRecording = true;
+
+      state.pttPartInterval = setInterval(() => {
+        const active = mode === 'vad' ? state.vadSpeaking : state.recording;
+        if (!active || !state.pcmRecording || state.pcmPartInFlight || swarm !== state.swarmId) return;
+        if (mode === 'ptt' && gen !== state.turnGen) return;
+        const count = state.pcmChunks.length;
+        if (count <= state.pcmLastSamples) return;
+        const snap = encodePCM16kWAV(state.pcmChunks.slice(), state.audioCtx.sampleRate);
+        if (!snap.blob || snap.durationMs < 240 || snap.rms < 0.005) return;
+        state.pcmLastSamples = count;
+        state.pcmPartInFlight = true;
+        Promise.resolve(uploadAudioBlob(snap.blob, 'part', gen)).finally(() => { state.pcmPartInFlight = false; });
+      }, 350);
+
+      state.lastMetrics.status = mode === 'vad'
+        ? 'Local Whisper VAD streaming <part> shadows…'
+        : 'Local Whisper 16kHz WAV — streaming <part> shadows…';
+      renderHUD();
+      return;
+    }
+
     const mimeType = pickMimeType();
     const opts = { audioBitsPerSecond: 16000 };
     if (mimeType) opts.mimeType = mimeType;
@@ -910,20 +1050,63 @@
       rec = mimeType ? new MediaRecorder(state.micStream, { mimeType }) : new MediaRecorder(state.micStream);
     }
     const chunks = [];
+    let partInFlight = false;
+    let lastChunkCount = 0;
     rec.ondataavailable = e => { if (e.data && e.data.size > 0) chunks.push(e.data); };
     rec.onstop = () => {
       state.recorder = null;
+      clearPartInterval();
+      if (rec._cancelOnly) return;
       const blob = new Blob(chunks, { type: rec.mimeType || mimeType || 'audio/webm' });
-      if (swarm === state.swarmId) uploadAudioBlob(blob, gen);
+      if (swarm === state.swarmId) uploadAudioBlob(blob, 'end', gen);
     };
     state.recorder = rec;
-    rec.start();
-    state.lastMetrics.status = mode === 'vad' ? 'Ada VAD hearing speech…' : 'Recording 16kbps Opus → Ada Whisper…';
+    rec.start(300);
+
+    state.pttPartInterval = setInterval(() => {
+      const active = mode === 'vad' ? state.vadSpeaking : state.recording;
+      if (!active || partInFlight || state.pttGotInterim || swarm !== state.swarmId) return;
+      if (mode === 'ptt' && gen !== state.turnGen) return;
+      if (chunks.length < 2 || chunks.length === lastChunkCount) return;
+      const snap = new Blob(chunks.slice(), { type: rec.mimeType || mimeType || 'audio/webm' });
+      if (snap.size < 1024) return;
+      lastChunkCount = chunks.length;
+      partInFlight = true;
+      Promise.resolve(uploadAudioBlob(snap, 'part', gen)).finally(() => { partInFlight = false; });
+    }, 700);
+
+    state.lastMetrics.status = mode === 'vad'
+      ? 'Ada VAD streaming <part> shadows…'
+      : 'Recording 16kbps Opus (streaming <part> shadows)…';
     renderHUD();
   }
 
-  function finishRecorder() {
+  function finishRecorder(cancelOnly) {
+    clearPartInterval();
+    if (state.pcmRecording) {
+      state.pcmRecording = false;
+      const chunks = state.pcmChunks.slice();
+      const gen = state.pcmGen;
+      const swarm = state.pcmSwarm;
+      state.pcmChunks = [];
+      if (cancelOnly) return;
+      const snap = encodePCM16kWAV(chunks, state.audioCtx ? state.audioCtx.sampleRate : 48000);
+      if (swarm === state.swarmId && snap.blob && snap.durationMs >= 120) {
+        uploadAudioBlob(snap.blob, 'end', gen);
+      } else {
+        if (gen !== undefined && voiceTurns.has(swarm + '/ptt/' + gen)) {
+          sendVoiceFrame('cancel', '', 'local_whisper', gen);
+        } else if (gen === undefined && voiceTurns.has(swarm + '/vad')) {
+          sendVoiceFrame('cancel', '', 'vad');
+        }
+        state.draftEdits = [];
+        state.draftPreview = null;
+        renderGraph('authoritative');
+      }
+      return;
+    }
     if (state.recorder && state.recorder.state !== 'inactive') {
+      state.recorder._cancelOnly = Boolean(cancelOnly);
       state.recorder.stop();
     }
   }
@@ -989,8 +1172,8 @@
     els.btnPtt.textContent = 'Listening… (Release Space to Commit)';
     showLiveCaption('🎙 Listening… speak to see live shadow elements');
 
-    // In Instant mode, run SpeechRecognition cleanly WITHOUT opening a competing MediaRecorder on the same mic!
-    if (SpeechRec && els.voiceMode.value !== 'ada_audio') {
+    // In Instant mode (remote), run SpeechRecognition cleanly WITHOUT opening a competing MediaRecorder on the same mic!
+    if (!state.localSTT && SpeechRec && els.voiceMode.value !== 'ada_audio') {
       const started = startPTTSpeechPreview(gen);
       if (started) {
         state.lastMetrics.status = 'Live <part> shadow stream active — hold Space & speak';
@@ -998,11 +1181,11 @@
         return;
       }
     }
-    // Ada Whisper Audio mode (or browsers without SpeechRecognition):
+    // Local Metal Whisper or Ada Whisper Audio mode (or browsers without SpeechRecognition):
     if (!(await ensureMic())) {
       state.recording = false;
       els.btnPtt.classList.remove('recording');
-      els.btnPtt.textContent = 'Ada Push-to-Talk (Space)';
+      els.btnPtt.textContent = state.localSTT ? 'Local Push-to-Talk (Space)' : 'Ada Push-to-Talk (Space)';
       showLiveCaption('');
       return;
     }
@@ -1013,17 +1196,20 @@
     if (!state.recording) return;
     state.recording = false;
     const transcript = (state.pttTranscript || '').trim();
-    const hadRecorder = Boolean(state.recorder);
+    const hadRecorder = Boolean(state.recorder || state.pcmRecording);
     const commitGen = state.turnGen++;
     stopPTTSpeechPreview();
     showLiveCaption('');
     els.btnPtt.classList.remove('recording');
-    els.btnPtt.textContent = 'Ada Push-to-Talk (Space)';
+    els.btnPtt.textContent = state.localSTT ? 'Local Push-to-Talk (Space)' : 'Ada Push-to-Talk (Space)';
     if (hadRecorder) {
-      finishRecorder();
+      finishRecorder(false);
     } else if (transcript.length > 0) {
       sendVoiceFrame('end', transcript, 'speech_rec', commitGen);
     } else {
+      if (voiceTurns.has(state.swarmId + '/ptt/' + commitGen)) {
+        sendVoiceFrame('cancel', '', 'speech_rec', commitGen);
+      }
       state.draftEdits = [];
       state.draftPreview = null;
       renderGraph('authoritative');
@@ -1032,18 +1218,20 @@
 
   function leaveVoiceSwarm() {
     clearTimeout(state.partTimer);
+    clearPartInterval();
     if (state.liveActive) stopLiveStream();
     if (voiceTurns.has(state.swarmId + '/text_sim')) sendVoiceFrame('cancel', '', 'text_sim');
+    if (voiceTurns.has(state.swarmId + '/vad')) sendVoiceFrame('cancel', '', 'vad');
     if (state.recording) {
       state.recording = false;
       const gen = state.turnGen++;
       stopPTTSpeechPreview();
       if (voiceTurns.has(state.swarmId + '/ptt/' + gen)) sendVoiceFrame('cancel', '', 'speech_rec', gen);
       els.btnPtt.classList.remove('recording');
-      els.btnPtt.textContent = 'Ada Push-to-Talk (Space)';
+      els.btnPtt.textContent = state.localSTT ? 'Local Push-to-Talk (Space)' : 'Ada Push-to-Talk (Space)';
       showLiveCaption('');
     }
-    finishRecorder();
+    finishRecorder(true);
     els.cmdInput.value = '';
   }
 
@@ -1084,17 +1272,19 @@
     if (!state.vadEnabled) {
       if (!(await ensureMic())) return;
       state.vadEnabled = true;
-      els.btnVad.textContent = 'Ada VAD: ON';
+      els.btnVad.textContent = state.localSTT ? 'Local VAD: ON' : 'Ada VAD: ON';
       els.btnVad.classList.add('recording');
-      state.lastMetrics.status = 'Ada VAD listening (16kbps Opus) — speak a command';
+      state.lastMetrics.status = state.localSTT
+        ? 'Local Whisper VAD listening — speak any command'
+        : 'Ada VAD listening (16kbps Opus) — speak a command';
       renderHUD();
     } else {
       state.vadEnabled = false;
       state.vadSpeaking = false;
-      finishRecorder();
-      els.btnVad.textContent = 'Ada VAD: Off';
+      finishRecorder(false);
+      els.btnVad.textContent = state.localSTT ? 'Local VAD: Off' : 'Ada VAD: Off';
       els.btnVad.classList.remove('recording');
-      state.lastMetrics.status = 'Ada VAD off';
+      state.lastMetrics.status = state.localSTT ? 'Local VAD off' : 'Ada VAD off';
       renderHUD();
     }
   });

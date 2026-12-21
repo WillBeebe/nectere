@@ -150,6 +150,8 @@ func (s *Server) handleVoiceDemoConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ada_base_url":    ada.BaseURL(),
+		"stt_base_url":    ada.AudioBaseURL(),
+		"local_stt":       ada.IsLocalSTT(),
 		"ada_audio_model": ada.AudioModel(),
 		"ada_has_key":     ada.HasKey(),
 		"swarms":          swarms,
@@ -372,9 +374,10 @@ func (s *Server) handleVoiceAudio(w http.ResponseWriter, r *http.Request) {
 	ada := s.ensureVoiceAda()
 	if adaKeyOverride != "" {
 		ada = voicegraph.NewAdaClient(voicegraph.AdaConfig{
-			BaseURL:    ada.BaseURL(),
-			APIKey:     adaKeyOverride,
-			AudioModel: ada.AudioModel(),
+			BaseURL:      ada.BaseURL(),
+			AudioBaseURL: ada.AudioBaseURLOverride(),
+			APIKey:       adaKeyOverride,
+			AudioModel:   ada.AudioModel(),
 		})
 	}
 

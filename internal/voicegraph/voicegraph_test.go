@@ -181,3 +181,39 @@ func TestAdaTranscribeAudio(t *testing.T) {
 		t.Fatalf("got %q, want %q", res.Text, "hold auth tests")
 	}
 }
+
+func TestLocalWhisperInferenceSTT(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/inference" {
+			t.Errorf("unexpected path %s, want /inference", r.URL.Path)
+		}
+		if r.Header.Get("Authorization") != "" {
+			t.Errorf("expected no Authorization header for local STT, got %q", r.Header.Get("Authorization"))
+		}
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Errorf("parse multipart: %v", err)
+		}
+		if got := r.FormValue("response_format"); got != "json" {
+			t.Errorf("response_format=%q, want json", got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"text":"add security audit after api build"}`))
+	}))
+	defer srv.Close()
+
+	c := NewAdaClient(AdaConfig{
+		BaseURL:      "https://ada.containerlabs.io/v1",
+		AudioBaseURL: srv.URL + "/inference",
+		APIKey:       "secret-ada-key",
+	})
+	if !c.IsLocalSTT() {
+		t.Fatalf("expected IsLocalSTT()=true for %s", c.AudioBaseURL())
+	}
+	res, err := c.TranscribeAudio(context.Background(), []byte("RIFFmockwav"), "utterance.wav", "", "Tasks: api_build")
+	if err != nil {
+		t.Fatalf("TranscribeAudio local: %v", err)
+	}
+	if res.Text != "add security audit after api build" {
+		t.Fatalf("got %q, want %q", res.Text, "add security audit after api build")
+	}
+}
