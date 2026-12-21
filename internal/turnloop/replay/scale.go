@@ -96,13 +96,13 @@ func RunScaleTier(ctx context.Context, workDir string, members int) (ScaleTierRe
 		}
 		learnedObs.ResetLast()
 		t0 := time.Now()
-		b, eErr := learnedEval.Evaluate(ctx, preSnaps[i])
+		b, trace, eErr := learnedEval.EvaluateWithInferenceTrace(ctx, preSnaps[i])
 		evalDur := time.Since(t0)
 		if eErr != nil {
 			return rep, fmt.Errorf("tier %d learned-path iter=%d Evaluate: %w", members, i, eErr)
 		}
 		if b.Fallback {
-			_, _, cause := classifyScaleFallback(learnedObs.Last(), learnedPathTestTimeout, defaultCogitamusMinConfidence)
+			_, _, cause := classifyScaleFallback(learnedObs.Last(), trace, learnedPathTestTimeout, defaultCogitamusMinConfidence)
 			return rep, fmt.Errorf("tier %d learned-path conformance iter=%d unexpected fallback (%s; cause=%s evalDur=%v %s)",
 				members, i, b.FallbackReason, cause, evalDur, learnedObs.Last().formatDiag())
 		}
@@ -179,7 +179,7 @@ func RunScaleTier(ctx context.Context, workDir string, members int) (ScaleTierRe
 			}
 			prodObs.ResetLast()
 			t0 := time.Now()
-			b, eErr := prodEval.Evaluate(ctx, preSnaps[i])
+			b, trace, eErr := prodEval.EvaluateWithInferenceTrace(ctx, preSnaps[i])
 			evalDur := time.Since(t0)
 			cogLat = append(cogLat, evalDur)
 			if eErr != nil {
@@ -190,7 +190,7 @@ func RunScaleTier(ctx context.Context, workDir string, members int) (ScaleTierRe
 				maxInferDur = obs.inferDur
 			}
 			if b.Fallback {
-				isTimeout, preEntry, cause := classifyScaleFallback(obs, productionDefaultInferenceTimeout, defaultCogitamusMinConfidence)
+				isTimeout, preEntry, cause := classifyScaleFallback(obs, trace, productionDefaultInferenceTimeout, defaultCogitamusMinConfidence)
 				if !isTimeout {
 					nonTimeoutFallbacks++
 					return fmt.Errorf("unexpected non-timeout fallback at member tier %d iter=%d (%s; cause=%s evalDur=%v %s)",
