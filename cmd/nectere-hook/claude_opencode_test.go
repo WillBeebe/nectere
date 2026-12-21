@@ -402,8 +402,8 @@ func TestOpenCodeHook_PreToolUseAndLifecycle(t *testing.T) {
 		mu.Unlock()
 		switch path {
 		case "/api/hooks/session-start":
-			// Simulate a cold TurnLoop commit exceeding the regular 150 ms request deadline.
-			time.Sleep(200 * time.Millisecond)
+			// A cold session-start took 615 ms on a release runner.
+			time.Sleep(650 * time.Millisecond)
 			return 200, map[string]any{"hookSpecificOutput": map[string]any{"additionalContext": "OpenCode Swarm Context"}}
 		case "/api/hooks/pre-invocation":
 			return 200, map[string]any{"hookSpecificOutput": map[string]any{"additionalContext": "Unread board #3 from @coordinator"}}

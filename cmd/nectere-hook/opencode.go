@@ -54,9 +54,9 @@ func handleOpenCodeHook(event, rawCLIEvent string, raw []byte) (map[string]any, 
 func handleOpenCodeSessionStart(in hookInput) map[string]any {
 	var ctxText string
 	if hasActiveConvOrWorkspace(in.ConversationID, in.WorkspacePaths) {
-		// OpenCode sends this once per session. Allow the initial TurnLoop
-		// commit to finish before disconnecting, within the plugin's 1.5 s timeout.
-		resp := callSidecarHook("/api/hooks/session-start", in, 500*time.Millisecond)
+		// Leave 300 ms of the plugin's 1.5 s limit for process startup,
+		// discovery and output. The first commit can take over 600 ms.
+		resp := callSidecarHook("/api/hooks/session-start", in, 1200*time.Millisecond)
 		ctxText = extractHookAdditionalContext(resp)
 	}
 	ctxText = joinContextText(ctxText, sessionAdvisories(in, hookFormatOpenCode))
