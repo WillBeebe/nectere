@@ -160,7 +160,7 @@ func (e *Executor) dispatchVerifyRun(ctx context.Context, explicitSwarmID, calle
 				memberName, memberRole, killed, found = swarm.RoleCoordinator, swarm.RoleCoordinator, false, true
 			}
 			if !found {
-				return nil, "", fmt.Errorf("%w: caller is not enrolled in swarm %q", buildbroker.ErrUnauthorized, explicitSID)
+				return nil, "", fmt.Errorf("%w: caller is not an enrolled member of swarm %q", buildbroker.ErrUnauthorized, explicitSID)
 			}
 			if err := bindSwarmMember(explicitSID, memberName, memberRole, killed); err != nil {
 				return nil, "", err

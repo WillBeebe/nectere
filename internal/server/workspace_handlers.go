@@ -207,13 +207,13 @@ func (s *Server) handleVerifyRun(w http.ResponseWriter, r *http.Request) {
 		if s.cfg.Swarms != nil {
 			s.cfg.Swarms.RecordMCPActivity(callerConvID)
 		}
-		isOp := reqPrincipal == "" || reqPrincipal == "local-operator"
+		convPrincipal := "conv:" + callerConvID
 		if effectivePrincipal == "" {
-			effectivePrincipal = "local-operator"
+			effectivePrincipal = convPrincipal
 		}
 		runCtx = buildbroker.WithVerifiedCaller(runCtx, buildbroker.VerifiedCaller{
 			Principal:  effectivePrincipal,
-			IsOperator: isOp,
+			IsOperator: false,
 		})
 	} else {
 		isOp := reqPrincipal == "" || reqPrincipal == "local-operator"
@@ -243,6 +243,43 @@ func (s *Server) handleVerifyRun(w http.ResponseWriter, r *http.Request) {
 			callerMeta = swarm.DeniedVerifyCallerMeta()
 		} else if authRes.Authorized {
 			callerMeta = authRes.CallerMeta
+			if hasConvHeaders && authRes.SwarmID != "" {
+				if snap, ok := s.cfg.Swarms.GetSwarm(authRes.SwarmID); ok && snap != nil {
+					memberName, memberRole := "", ""
+					if snap.CoordinatorConvID == callerConvID {
+						memberName, memberRole = swarm.RoleCoordinator, swarm.RoleCoordinator
+					} else {
+						for _, mem := range snap.Members {
+							if mem != nil && mem.ConversationID == callerConvID {
+								memberName, memberRole = mem.Name, mem.Role
+								break
+							}
+						}
+					}
+					if memberName != "" {
+						verifiedPrincipal := fmt.Sprintf("member:%s/%s", authRes.SwarmID, memberName)
+						if reqScope != "" && reqScope != authRes.SwarmID && reqScope != "swarm:"+authRes.SwarmID {
+							writeErr(w, http.StatusForbidden, buildbroker.ErrUnauthorized.Error()+": scope does not match authenticated swarm")
+							return
+						}
+						if reqPrincipal != "" && reqPrincipal != memberName && reqPrincipal != verifiedPrincipal {
+							writeErr(w, http.StatusForbidden, buildbroker.ErrUnauthorized.Error()+": principal does not match authenticated member")
+							return
+						}
+						if effectiveScope == "" {
+							effectiveScope = authRes.SwarmID
+						}
+						effectivePrincipal = verifiedPrincipal
+						runCtx = buildbroker.WithVerifiedCaller(r.Context(), buildbroker.VerifiedCaller{
+							Principal:    verifiedPrincipal,
+							SwarmID:      authRes.SwarmID,
+							MemberName:   memberName,
+							Role:         memberRole,
+							RequireScope: true,
+						})
+					}
+				}
+			}
 		}
 	} else if execClaims != nil || strings.TrimSpace(explicitSwarmID) != "" || strings.TrimSpace(req.TaskName) != "" {
 		writeErr(w, http.StatusForbidden, contract.ErrAuthorityDenied.Error())

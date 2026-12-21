@@ -594,7 +594,7 @@ func TestEndToEnd_RealAdmissionDenial_NoFallbackNoExecution(t *testing.T) {
 		t.Fatalf("Cordon: %v", err)
 	}
 	if _, err := broker.Run(ctx, buildbroker.RunRequest{
-		WorkspaceDir: wsDir, TreeSHA256: strings.Repeat("5", 64), Argv: []string{"go", "test", "./..."}, CallerMeta: validMeta,
+		WorkspaceDir: wsDir, Argv: []string{"go", "test", "./cordoned"}, CallerMeta: validMeta,
 	}); !errors.Is(err, contract.ErrPoolCordoned) {
 		t.Fatalf("cordoned pool expected ErrPoolCordoned, got %v", err)
 	}
@@ -1543,7 +1543,7 @@ func TestEndToEnd_DissentBlockers_SponsorWaitSameKeyRetryUnstartedStateAndLinuxE
 		})
 		sumScope := sha256.Sum256(rawScope)
 		wantCacheKey := buildbroker.ComputeScopedCacheKey(
-			buildbroker.ComputeCacheKey(tree, res1.Receipt.PkgClosureHash, res1.Receipt.CommandArgv, brokeradapter.LinuxSandboxEnvSubset()),
+			buildbroker.ComputeCacheKey(res1.Receipt.TreeSHA256, res1.Receipt.PkgClosureHash, res1.Receipt.CommandArgv, brokeradapter.LinuxSandboxEnvSubset()),
 			hex.EncodeToString(sumScope[:]),
 		)
 		if res1.CacheKey != wantCacheKey || res1.Receipt.CacheKey != wantCacheKey {

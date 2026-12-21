@@ -1112,7 +1112,8 @@ func ClassifyMCPRecoveryError(toolName string, args map[string]any, err error) *
 		strings.Contains(lower, "specify swarm_id") ||
 		strings.Contains(lower, "requires swarm_id") ||
 		strings.Contains(lower, "swarm not found") ||
-		strings.Contains(lower, "not enrolled"):
+		strings.Contains(lower, "not enrolled") ||
+		strings.Contains(lower, "not an enrolled member"):
 		rec.Code = "swarm_resolution_failed"
 		rec.Retryable = true
 		rec.SuggestedAction = "Pass explicit swarm_id from nex_swarm_status or verify enrollment."

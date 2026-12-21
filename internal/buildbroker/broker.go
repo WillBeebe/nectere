@@ -850,7 +850,8 @@ func (b *Broker) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		authScopeKey,
 	)
 
-	policy, effRepID := b.resolveExecutionPolicy(req, runClass, manifest)
+	managedMode := b.cfg.ManagedLaunch != nil
+	policy, effRepID := b.resolveExecutionPolicy(req, runClass, manifest, managedMode)
 
 	if policy.canReadCache && b.cache != nil {
 		if cached, hit, gErr := b.cache.Get(ctx, manifestCacheKey); gErr == nil && hit {
@@ -880,7 +881,6 @@ func (b *Broker) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		}
 	}
 
-	managedMode := b.cfg.ManagedLaunch != nil
 	var flightKey string
 	if policy.canCoalesce {
 		flightKey = "coalesce:" + manifestCacheKey
@@ -1102,7 +1102,7 @@ type executionPolicy struct {
 	maxAge        time.Duration
 }
 
-func (b *Broker) resolveExecutionPolicy(req RunRequest, runClass RunClass, manifest *InputManifest) (executionPolicy, string) {
+func (b *Broker) resolveExecutionPolicy(req RunRequest, runClass RunClass, manifest *InputManifest, managedMode bool) (executionPolicy, string) {
 	repID := strings.TrimSpace(req.RepetitionID)
 	hasExplicitRep := repID != ""
 
@@ -1130,7 +1130,17 @@ func (b *Broker) resolveExecutionPolicy(req RunRequest, runClass RunClass, manif
 			}, repID
 		}
 		return executionPolicy{}, repID
-	case RunClassExternalEffect, RunClassUnclassified:
+	case RunClassExternalEffect:
+		return executionPolicy{}, repID
+	case RunClassUnclassified:
+		if managedMode && !req.MutableInputs && !hasExplicitRep && manifest.Reusable() {
+			return executionPolicy{
+				canReadCache:  !req.BypassCache,
+				canWriteCache: true,
+				canCoalesce:   !req.BypassCache,
+				maxAge:        req.BoundedValidity,
+			}, repID
+		}
 		return executionPolicy{}, repID
 	default:
 		return executionPolicy{}, repID
@@ -1368,7 +1378,7 @@ func (b *Broker) runFlight(
 	}
 
 	timeout := b.EffectiveTimeout(req.Timeout)
-	bypassCache := req.BypassCache
+	bypassCache := req.BypassCache || !policy.canCoalesce
 	if norm.GoCacheDir != "" {
 		_ = os.MkdirAll(norm.GoCacheDir, 0o755)
 	}
@@ -1500,8 +1510,8 @@ func (b *Broker) runFlight(
 		}
 	}
 
-	// Detect mid-execution input mutation for RunClassPurePinned and withhold reusable evidence.
-	if canCacheWrite && runClass == RunClassPurePinned {
+	// Detect mid-execution input mutation for reusable pinned/managed runs and withhold reusable evidence.
+	if canCacheWrite && (runClass == RunClassPurePinned || (fl.managed && runClass == RunClassUnclassified)) {
 		postBase, postTree, postUnreadable, pErr := b.resolveWorkspaceTree(flightCtx, norm.WorkspaceDir, req)
 		if pErr != nil {
 			canCacheWrite = false
