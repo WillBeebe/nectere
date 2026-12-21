@@ -244,6 +244,7 @@ func runMain(args []string, stdout, stderr io.Writer) int {
 		ConvID:          stageSlugID,
 		MCPURL:          mcpURL,
 		DisableAllHooks: opts.DisableAllHooks,
+		WorkspaceDir:    cwd,
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "nectere-tui: stage config dir: %v\n", err)

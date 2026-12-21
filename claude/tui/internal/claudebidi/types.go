@@ -50,6 +50,10 @@ type ConfigDirOptions struct {
 	ConvID          string
 	MCPURL          string
 	DisableAllHooks bool
+	// WorkspaceDir is the TUI's working directory. When set, mcp.json sends it
+	// as X-Nectere-Workspace so swarms created from the TUI inherit it, since
+	// the TUI does not load the plugin's PreToolUse hook that would supply it.
+	WorkspaceDir string
 }
 
 // StagedConfigDir describes the staged 0700 directory and 0600 files created
