@@ -229,6 +229,8 @@ type (
 		convMeta           atomic.Pointer[convMetaCache]
 		dashboardMu        sync.Mutex
 		dashboardLinks     map[string]dashboardLaunch
+		hookTurnsCtx       context.Context
+		stopHookTurns      context.CancelFunc
 		hookUIOnce         sync.Once
 		hookUICache        *hookUICache
 		prefsMu            sync.RWMutex
@@ -281,6 +283,7 @@ func New(cfg Config) *Server {
 		staticAssets:  buildStaticAssets(),
 		worktrees:     cfg.Worktrees, authorityState: newAuthorityClusterTracker(),
 	}
+	s.hookTurnsCtx, s.stopHookTurns = context.WithCancel(context.Background())
 	if cfg.BuildBroker != nil {
 		s.buildBroker.Store(cfg.BuildBroker)
 	}
@@ -379,6 +382,9 @@ func (s *Server) SetWorktreeManager(wm *worktree.Manager) {
 func (s *Server) Close() {
 	if s == nil {
 		return
+	}
+	if s.stopHookTurns != nil {
+		s.stopHookTurns()
 	}
 	s.timingCalls.close()
 	if s.events != nil {

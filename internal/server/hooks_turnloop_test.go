@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -806,5 +807,70 @@ func TestHandleHookTurnEvent_AntigravityHostIDAndErrorHonesty(t *testing.T) {
 
 	if stats, ok := h.Swarms.TurnLoopStats(); !ok || stats.Observer.GapsDetected != 0 || stats.ExtraInferenceCalls != 0 {
 		t.Fatalf("expected 0 sequence gaps and 0 extra LLM calls, got %+v", stats)
+	}
+}
+
+func TestHookTurnCommitSurvivesDisconnectButStopsOnShutdown(t *testing.T) {
+	h := newServerTestHarness(t, true)
+	const conv = "oc-disconnect"
+	snap := mustInitSwarm(t, h.Swarms, swarm.InitSwarmRequest{
+		Title: "Hook disconnect", GoalPurpose: "Check durable commits", CoordinatorConvID: conv,
+	})
+	if _, err := h.Swarms.EnableTurnLoop(context.Background(), swarm.TurnLoopConfig{
+		DBPath:           filepath.Join(t.TempDir(), "turnloop.sqlite"),
+		HostRuntime:      contract.RuntimeOpenCode,
+		DisableAutoHooks: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Model the hook process exiting after writing its complete request.
+	post := func(path, token, body string) int {
+		t.Helper()
+		req, err := h.buildReq(http.MethodPost, "/api/hooks/"+path, body, token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(req.Context())
+		cancel()
+		rec := httptest.NewRecorder()
+		h.Handler.ServeHTTP(rec, req.WithContext(ctx))
+		return rec.Code
+	}
+	stop := `{"conversationId":"oc-disconnect","host":"opencode","eventSeq":"stop-1"}`
+	failure := `{"conversation_id":"oc-disconnect","host":"opencode","event":"session_error","event_seq":"err-2"}`
+	before := h.Swarms.TurnLoopRevision()
+	for path, body := range map[string]string{"stop": stop, "turn-event": failure} {
+		if code := post(path, "invalid", body); code != http.StatusUnauthorized {
+			t.Fatalf("%s with invalid credentials returned %d", path, code)
+		}
+	}
+	if got := h.Swarms.TurnLoopRevision(); got != before {
+		t.Fatalf("unauthorized request changed revision %d to %d", before, got)
+	}
+	if code := post("stop", h.Token, stop); code != http.StatusOK {
+		t.Fatalf("stop status = %d", code)
+	}
+	if code := post("turn-event", h.Token, failure); code != http.StatusOK {
+		t.Fatalf("turn-event status = %d", code)
+	}
+	rec := h.doRec(http.MethodGet, "/api/swarms/"+snap.SwarmID+"/decision-cards", nil)
+	var result DecisionCardsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[contract.TurnPhase]bool{}
+	for _, card := range result.Cards {
+		seen[card.Phase] = true
+	}
+	if len(result.Cards) != 2 || !seen[contract.PhasePostTurn] || !seen[contract.PhaseFailed] {
+		t.Fatalf("expected one stop and one failure after disconnect, got %v", seen)
+	}
+
+	before = h.Swarms.TurnLoopRevision()
+	h.Srv.Close()
+	post("stop", h.Token, strings.Replace(stop, "stop-1", "stop-3", 1))
+	if got := h.Swarms.TurnLoopRevision(); got != before {
+		t.Fatalf("request after shutdown changed revision %d to %d", before, got)
 	}
 }
