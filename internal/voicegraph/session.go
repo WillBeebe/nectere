@@ -14,10 +14,18 @@ import (
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
+// Continuation identifies one verified preview. Every part replaces DraftID.
+// A new pinned mic identity distinguishes sessions even for a reused swarm ID.
+type Continuation struct {
+	StreamGeneration string `json:"stream_generation,omitempty"`
+	DraftID          string `json:"draft_id,omitempty"`
+}
+
 // FrameResult captures the cryptographically verified Fari frame metadata
 // produced for a single or multi-op spoken graph edit (provisional part,
 // commit end/say, or cancel).
 type FrameResult struct {
+	Continuation
 	Commit    bool        `json:"-"`         // checked permission to apply the verified batch
 	Kind      string      `json:"kind"`      // say | part | end | cancel
 	FrameID   string      `json:"frame_id"`  // Nexum frame digest
@@ -33,19 +41,20 @@ type FrameResult struct {
 // VoiceSession manages a live, pinned fari/stream/v1 session between a voice
 // operator (mic/browser) and Nectere for a single swarm.
 type VoiceSession struct {
-	mu         sync.Mutex
-	admitted   chan struct{}
-	owner      chan struct{}
-	swarmID    string
-	micID      nex.Identity
-	micPub     nex.Public
-	nectereID  nex.Identity
-	necterePub nex.Public
-	speaker    *fari.Stream
-	listener   *fari.Stream
-	turn       turnpolicy.State
-	openPartID string
-	draftEdits []GraphEdit
+	mu          sync.Mutex
+	recognizing chan struct{}
+	admitted    chan struct{}
+	owner       chan struct{}
+	swarmID     string
+	micID       nex.Identity
+	micPub      nex.Public
+	nectereID   nex.Identity
+	necterePub  nex.Public
+	speaker     *fari.Stream
+	listener    *fari.Stream
+	turn        turnpolicy.State
+	openPartID  string
+	draftEdits  []GraphEdit
 }
 
 // NewVoiceSession creates a new pinned fari/stream/v1 voice session for swarmID.
@@ -81,22 +90,23 @@ func NewVoiceSession(swarmID string) (*VoiceSession, error) {
 		return nil, err
 	}
 	return &VoiceSession{
-		turn:       turn,
-		admitted:   make(chan struct{}, 8),
-		owner:      make(chan struct{}, 1),
-		swarmID:    swarmID,
-		micID:      micID,
-		micPub:     micPub,
-		nectereID:  nectereID,
-		necterePub: necterePub,
-		speaker:    speaker,
-		listener:   listener,
+		turn:        turn,
+		recognizing: make(chan struct{}, 8),
+		admitted:    make(chan struct{}, 8),
+		owner:       make(chan struct{}, 1),
+		swarmID:     swarmID,
+		micID:       micID,
+		micPub:      micPub,
+		nectereID:   nectereID,
+		necterePub:  necterePub,
+		speaker:     speaker,
+		listener:    listener,
 	}, nil
 }
 
 var (
 	ErrVoiceBusy  = errors.New("voice turn capacity exhausted")
-	ErrVoiceStale = errors.New("voice stream advanced during recognition")
+	ErrVoiceStale = errors.New("voice stream or draft does not match the requested continuation")
 )
 
 // Position binds a slow transcription or parse to this particular session
@@ -104,10 +114,57 @@ var (
 type Position struct {
 	session *VoiceSession
 	root    string
+	draft   Continuation
 }
 
+// SwarmID identifies the swarm bound to this voice stream at creation.
+func (vs *VoiceSession) SwarmID() string { return vs.swarmID }
+
 func (vs *VoiceSession) Position() *Position {
-	return &Position{session: vs, root: vs.listener.Root()}
+	vs.mu.Lock()
+	defer vs.mu.Unlock()
+	return &Position{session: vs, root: vs.listener.Root(), draft: vs.continuation()}
+}
+
+// Caller holds vs.mu.
+func (vs *VoiceSession) continuation() Continuation {
+	if vs.openPartID == "" {
+		return Continuation{}
+	}
+	return Continuation{StreamGeneration: vs.micPub.ID(), DraftID: vs.openPartID}
+}
+
+// Check validates the client's intended draft against the prefix captured
+// before upload. Deliver checks the prefix again after recognition.
+func (p *Position) Check(kind string, expected Continuation) error {
+	switch kind {
+	case "part", "cancel":
+	case "end":
+		if p.draft.DraftID == "" {
+			return ErrVoiceStale
+		}
+	case "say":
+		if p.draft.DraftID != "" {
+			return ErrVoiceStale
+		}
+	default:
+		return errors.New("voice kind must be part, end, cancel or say")
+	}
+	if expected != p.draft || p.root != p.session.listener.Root() {
+		return ErrVoiceStale
+	}
+	return nil
+}
+
+// ReserveRecognition bounds transcription and semantic parsing separately
+// from delivery so saturation leaves cancellation available.
+func (p *Position) ReserveRecognition() (release func(), err error) {
+	select {
+	case p.session.recognizing <- struct{}{}:
+		return sync.OnceFunc(func() { <-p.session.recognizing }), nil
+	default:
+		return nil, ErrVoiceBusy
+	}
 }
 
 // Deliver serializes the verified frame and its host effects together. A
@@ -221,16 +278,17 @@ func (vs *VoiceSession) issue(requestedKind string, edits []GraphEdit) (FrameRes
 		vs.draftEdits = cloneEdits(normalized)
 	}
 	res := FrameResult{
-		Commit:    reply.Commit(),
-		Kind:      frame.Kind,
-		FrameID:   frame.ID,
-		Seq:       frame.Seq,
-		Root:      frame.Root,
-		Pending:   vs.listener.Pending(),
-		VerifyMs:  float64(time.Since(start).Microseconds()) / 1000.0,
-		Edit:      normalized[0],
-		Edits:     normalized,
-		Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
+		Continuation: vs.continuation(),
+		Commit:       reply.Commit(),
+		Kind:         frame.Kind,
+		FrameID:      frame.ID,
+		Seq:          frame.Seq,
+		Root:         frame.Root,
+		Pending:      vs.listener.Pending(),
+		VerifyMs:     float64(time.Since(start).Microseconds()) / 1000.0,
+		Edit:         normalized[0],
+		Edits:        normalized,
+		Timestamp:    time.Now().UTC().Format(time.RFC3339Nano),
 	}
 	return res, nil
 }

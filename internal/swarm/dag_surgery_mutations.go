@@ -914,44 +914,59 @@ func (m *Manager) updateTaskWithPreview(req UpdateTaskRequest) (*DagSurgeryPrevi
 // HoldTask transitions an unclaimed or waiting task to TaskStatusWaitingHold,
 // preserving PreHoldStatus and HoldReason and withdrawing it from auto-dispatch/claiming.
 func (m *Manager) HoldTask(req HoldTaskRequest) (*TaskRecord, error) {
-	_, cp, err := m.holdTaskWithPreview(req)
+	_, cp, err := m.holdTaskWithPreview(req, nil)
 	return cp, err
 }
 
 // PreviewHoldTask simulates HoldTask inside surgeryTx and rolls back cleanly with zero mutations.
 func (m *Manager) PreviewHoldTask(req HoldTaskRequest) (*DagSurgeryPreview, error) {
 	req.DryRun = true
-	prev, _, err := m.holdTaskWithPreview(req)
+	prev, _, err := m.holdTaskWithPreview(req, nil)
 	return prev, err
 }
 
-func (m *Manager) holdTaskWithPreview(req HoldTaskRequest) (*DagSurgeryPreview, *TaskRecord, error) {
+// lockHoldTarget returns with the live swarm locked on success. Preparation
+// and commit use the same enrollment, editability and reservation checks.
+func (m *Manager) lockHoldTarget(req HoldTaskRequest) (*liveSwarm, string, *TaskRecord, error) {
 	ls, caller, err := m.resolveSwarmAndMember(req.SwarmID, req.CallerConvID)
 	if err != nil {
-		return nil, nil, err
+		return nil, "", nil, err
 	}
 	if err := m.lockHydrated(ls); err != nil {
-		return nil, nil, err
+		return nil, "", nil, err
 	}
 	if !canPerformDagSurgery(ls.aggregate.Member(caller)) {
 		ls.mu.Unlock()
-		return nil, nil, fmt.Errorf("only coordinator or planner may hold tasks (caller=@%s)", caller)
+		return nil, "", nil, fmt.Errorf("only coordinator or planner may hold tasks (caller=@%s)", caller)
 	}
 
 	taskName := sanitizeName(req.TaskName)
 	rec, ok := ls.aggregate.LookupTask(taskName)
 	if !ok || rec == nil {
 		ls.mu.Unlock()
-		return nil, nil, fmt.Errorf("task %q not found", req.TaskName)
+		return nil, "", nil, fmt.Errorf("task %q not found", req.TaskName)
 	}
 	if !lifecycle.IsSurgeryEditableStatus(rec.Status) {
 		ls.mu.Unlock()
-		return nil, nil, fmt.Errorf("cannot hold task %q in status %q (must be unclaimed or waiting)", taskName, rec.Status)
+		return nil, "", nil, fmt.Errorf("cannot hold task %q in status %q (must be unclaimed or waiting)", taskName, rec.Status)
 	}
 
 	if err := ls.ensureSurgeryTasksAvailableLocked(taskName, false); err != nil {
 		ls.mu.Unlock()
+		return nil, "", nil, err
+	}
+	return ls, caller, rec, nil
+}
+
+func (m *Manager) holdTaskWithPreview(req HoldTaskRequest, grant *preparedHold) (*DagSurgeryPreview, *TaskRecord, error) {
+	ls, caller, rec, err := m.lockHoldTarget(req)
+	if err != nil {
 		return nil, nil, err
+	}
+	taskName := rec.Name
+	if grant != nil && !grant.current(ls, caller, rec, time.Now()) {
+		ls.mu.Unlock()
+		return nil, nil, ErrHoldGrant
 	}
 
 	delivery, err := ls.coordinateTaskChangeLocked(caller, req.CallerConvID, "hold", rec, req, req.DryRun)
@@ -959,13 +974,18 @@ func (m *Manager) holdTaskWithPreview(req HoldTaskRequest) (*DagSurgeryPreview, 
 		ls.mu.Unlock()
 		return nil, nil, err
 	}
-	now := time.Now().UTC()
 	reason := nonEmpty(strings.TrimSpace(req.Reason), "placed on hold by operator/coordinator")
 	var statsBefore EffectiveTaskStats
 	if req.DryRun {
 		statsBefore = ls.aggregate.EffectiveTaskStats()
 	}
 	tx := ls.beginSurgeryTxLocked()
+	// Both coordination and the checkpoint can cross the expiry boundary.
+	now := time.Now().UTC()
+	if grant != nil && !grant.current(ls, caller, rec, now) {
+		ls.mu.Unlock()
+		return nil, nil, ErrHoldGrant
+	}
 	next, err := ls.aggregate.HoldSurgeryTask(rec.Name, lifecycle.VersionOf(rec), reason, now)
 	if err != nil {
 		tx.rollbackLocked(nil)

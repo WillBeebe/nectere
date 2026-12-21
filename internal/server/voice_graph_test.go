@@ -7,6 +7,8 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os/exec"
 	"slices"
 	"sync"
 	"testing"
@@ -66,9 +68,11 @@ func TestVoiceGraphDemoEndToEnd(t *testing.T) {
 	// 4. <cancel> frame ("wait scratch that") clears provisional draft.
 	var cancelResp voiceFrameResp
 	if code := h.recJSON(t, http.MethodPost, "/api/swarms/"+swarmID+"/voice-frame", map[string]any{
-		"kind":       "cancel",
-		"transcript": "wait scratch that",
-		"source":     "speech_rec",
+		"kind":              "cancel",
+		"draft_id":          partResp.Frame.DraftID,
+		"stream_generation": partResp.Frame.StreamGeneration,
+		"transcript":        "wait scratch that",
+		"source":            "speech_rec",
 	}, &cancelResp); code != http.StatusOK {
 		t.Fatalf("POST voice-frame cancel = %d, want 200", code)
 	}
@@ -93,7 +97,7 @@ func TestVoiceGraphDemoEndToEnd(t *testing.T) {
 	} {
 		var resp voiceFrameResp
 		if code := h.recJSON(t, http.MethodPost, "/api/swarms/"+swarmID+"/voice-frame", map[string]any{
-			"kind":       "end",
+			"kind":       "say",
 			"transcript": cmd.transcript,
 		}, &resp); code != http.StatusOK {
 			t.Fatalf("%q: status=%d, want 200", cmd.transcript, code)
@@ -132,7 +136,7 @@ func TestVoiceGraphDemoEndToEnd(t *testing.T) {
 	// 6. Compound multi-op voice batch in ONE verified Fari frame!
 	var batchResp voiceFrameResp
 	if code := h.recJSON(t, http.MethodPost, "/api/swarms/"+swarmID+"/voice-frame", map[string]any{
-		"kind":       "end",
+		"kind":       "say",
 		"transcript": "skip ui build, add fuzz tests after api build, and make fuzz tests critical",
 	}, &batchResp); code != http.StatusOK {
 		t.Fatalf("compound batch status=%d, want 200", code)
@@ -163,6 +167,7 @@ func TestVoiceGraphDemoEndToEnd(t *testing.T) {
 	}
 	var commitBatch voiceFrameResp
 	if code := h.recJSON(t, http.MethodPost, "/api/swarms/"+swarmID+"/dag/batch", dagBatchReq{
+		Continuation: dryResp.Frame.Continuation,
 		Ops: []voicegraph.GraphEdit{
 			{Op: "replace", Task: "fuzz_tests", Subtasks: []string{"fuzz_v2"}},
 			{Op: "cancel_task", Task: "fuzz_v2", Cascade: true},
@@ -182,7 +187,7 @@ func TestVoiceGraphDemoEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _ = fw.Write([]byte("RIFFmockwav"))
-	_ = mw.WriteField("kind", "end")
+	_ = mw.WriteField("kind", "say")
 	_ = mw.WriteField("source", "path_b_browser")
 	_ = mw.Close()
 
@@ -253,20 +258,23 @@ func testVoiceLateResult(t *testing.T, phase string) {
 		t.Fatal(code)
 	}
 	base := "/api/swarms/" + seed.Swarm.SwarmID
+	var draft voicegraph.Continuation
 	submit := func(kind string) voiceFrameResp {
 		t.Helper()
 		var res voiceFrameResp
-		if code := h.recJSON(t, http.MethodPost, base+"/voice-frame", map[string]any{"kind": kind, "transcript": "hold auth tests"}, &res); code != http.StatusOK {
+		if code := h.recJSON(t, http.MethodPost, base+"/voice-frame", voiceFrameReq{Kind: kind, Transcript: "hold auth tests", Continuation: draft}, &res); code != http.StatusOK {
 			t.Fatal(code)
 		}
+		draft = res.Frame.Continuation
 		return res
 	}
 	if res := submit("part"); !res.Frame.Pending {
 		t.Fatal("draft not open")
 	}
-	path, ctype, data := "/voice-audio?kind=end", "audio/wav", "RIFFmockwav"
+	path, ctype, data := "/voice-audio?"+audioQuery("end", draft), "audio/wav", "RIFFmockwav"
 	if phase == "frame upload" {
-		path, ctype, data = "/voice-frame", "application/json", `{"kind":"end","transcript":"hold auth tests"}`
+		raw, _ := json.Marshal(voiceFrameReq{Kind: "end", Transcript: "hold auth tests", Continuation: draft})
+		path, ctype, data = "/voice-frame", "application/json", string(raw)
 	}
 	var body io.Reader = bytes.NewBufferString(data)
 	if phase != "recognition" {
@@ -303,5 +311,202 @@ func testVoiceLateResult(t *testing.T, phase string) {
 	next := submit("say")
 	if next.Frame.Seq != cancelled.Frame.Seq+1 || !next.Applied {
 		t.Fatalf("late result consumed or applied a turn: %+v", next)
+	}
+}
+
+func audioQuery(kind string, draft voicegraph.Continuation) string {
+	return url.Values{
+		"kind":              {kind},
+		"stream_generation": {draft.StreamGeneration},
+		"draft_id":          {draft.DraftID},
+	}.Encode()
+}
+
+func seedVoiceSession(t *testing.T) (*serverTestHarness, string) {
+	t.Helper()
+	h := newServerTestHarness(t, true)
+	var seed struct{ Swarm *swarm.SwarmSnapshot }
+	if code := h.recJSON(t, http.MethodPost, "/api/voice-demo/seed", nil, &seed); code != http.StatusOK {
+		t.Fatal(code)
+	}
+	return h, seed.Swarm.SwarmID
+}
+
+func TestVoiceDelayedFinalCannotBindAnotherDraft(t *testing.T) {
+	h, id := seedVoiceSession(t)
+	base := "/api/swarms/" + id
+	send := func(kind, words string, draft voicegraph.Continuation, wantStatus int) voicegraph.FrameResult {
+		t.Helper()
+		var res voiceFrameResp
+		code := h.recJSON(t, http.MethodPost, base+"/voice-frame", voiceFrameReq{
+			Kind: kind, Transcript: words, Continuation: draft,
+		}, &res)
+		if code != wantStatus || res.Applied {
+			t.Fatalf("%q got status %d, applied=%t, want %d without application", kind, code, res.Applied, wantStatus)
+		}
+		return res.Frame
+	}
+	var none voicegraph.Continuation
+	a := send("part", "hold auth tests", none, http.StatusOK)
+	if !a.Pending || a.DraftID == "" || a.DraftID != a.FrameID || a.StreamGeneration == "" {
+		t.Fatalf("missing draft A identity: %+v", a)
+	}
+	send("cancel", "", a.Continuation, http.StatusOK)
+	send("end", "hold auth tests", a.Continuation, http.StatusConflict)
+	send("end", "hold auth tests", none, http.StatusConflict)
+	b := send("part", "hold ui build", none, http.StatusOK)
+	if !b.Pending || b.DraftID == a.DraftID || b.StreamGeneration != a.StreamGeneration {
+		t.Fatalf("draft B identity: %+v", b)
+	}
+	before, _ := h.Swarms.GetSwarmReadOnly(id)
+	// The delayed final first reaches HTTP after B is already open.
+	for _, kind := range []string{"end", "part", "cancel"} {
+		for _, draft := range []voicegraph.Continuation{
+			a.Continuation, none, {DraftID: b.DraftID}, {StreamGeneration: b.StreamGeneration},
+			{StreamGeneration: "another generation", DraftID: b.DraftID},
+		} {
+			send(kind, "hold auth tests", draft, http.StatusConflict)
+		}
+	}
+	send("say", "hold auth tests", none, http.StatusConflict)
+	send("say", "hold auth tests", b.Continuation, http.StatusConflict)
+	send("", "hold auth tests", b.Continuation, http.StatusBadRequest)
+	ops := []voicegraph.GraphEdit{{Op: "hold", Task: "auth_tests"}}
+	for _, dryRun := range []bool{true, false} {
+		got := h.doRec(http.MethodPost, base+"/dag/batch", dagBatchReq{Continuation: a.Continuation, DryRun: dryRun, Ops: ops})
+		if got.Code != http.StatusConflict {
+			t.Fatalf("delayed batch: %d", got.Code)
+		}
+	}
+	after, _ := h.Swarms.GetSwarmReadOnly(id)
+	if before.Tasks["auth_tests"].Status != after.Tasks["auth_tests"].Status || before.Tasks["ui_build"].Status != after.Tasks["ui_build"].Status {
+		t.Fatal("stale request changed the graph")
+	}
+	cancelled := send("cancel", "", b.Continuation, http.StatusOK)
+	if cancelled.Seq != b.Seq+1 || cancelled.Kind != "cancel" || cancelled.Pending {
+		t.Fatalf("draft B was closed or changed: %+v", cancelled)
+	}
+}
+
+func TestVoiceReserveBeforeTranscription(t *testing.T) {
+	const capacity = 8
+	entered, finish := make(chan struct{}, capacity+1), make(chan struct{})
+	ada := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		entered <- struct{}{}
+		select {
+		case <-finish:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"text":"hold auth tests"}`))
+		case <-r.Context().Done():
+		}
+	}))
+	defer ada.Close()
+	release := sync.OnceFunc(func() { close(finish) })
+	defer release()
+	t.Setenv("ADA_BASE_URL", ada.URL+"/v1")
+	t.Setenv("ADA_API_KEY", "test-key")
+	h, id := seedVoiceSession(t)
+	base := "/api/swarms/" + id
+	var preview voiceFrameResp
+	if code := h.recJSON(t, http.MethodPost, base+"/voice-frame", voiceFrameReq{Kind: "part", Transcript: "hold auth tests"}, &preview); code != http.StatusOK {
+		t.Fatal(code)
+	}
+	draft := preview.Frame.Continuation
+	results := make(chan int, capacity+1)
+	start := func(kind string, expected voicegraph.Continuation) {
+		req := httptest.NewRequest(http.MethodPost, base+"/voice-audio?"+audioQuery(kind, expected), bytes.NewBufferString("RIFFmockwav"))
+		req.Header.Set("Content-Type", "audio/wav")
+		req.Header.Set("X-Sidecar-Token", h.Token)
+		go func() {
+			rec := httptest.NewRecorder()
+			h.Handler.ServeHTTP(rec, req)
+			results <- rec.Code
+		}()
+	}
+	wait := func(status int) {
+		t.Helper()
+		select {
+		case code := <-results:
+			if code != status {
+				t.Fatalf("got HTTP %d, want %d", code, status)
+			}
+		case <-entered:
+			t.Fatalf("started paid work, want HTTP %d", status)
+		case <-time.After(5 * time.Second):
+			t.Fatal("no response")
+		}
+	}
+	start("end", voicegraph.Continuation{})
+	wait(http.StatusConflict)
+	for i := 0; i < capacity; i++ {
+		start("end", draft)
+		select {
+		case <-entered:
+		case code := <-results:
+			t.Fatalf("early response %d", code)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("only %d transcriptions entered", i)
+		}
+	}
+	start("end", draft)
+	wait(http.StatusTooManyRequests)
+	var cancelled voiceFrameResp
+	if code := h.recJSON(t, http.MethodPost, base+"/voice-frame", voiceFrameReq{Kind: "cancel", Continuation: draft}, &cancelled); code != http.StatusOK || cancelled.Frame.Pending {
+		t.Fatalf("cancel while saturated: status=%d %+v", code, cancelled)
+	}
+	release()
+	for i := 0; i < capacity; i++ {
+		wait(http.StatusConflict)
+	}
+	start("say", voicegraph.Continuation{})
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("recognition capacity did not recover")
+	}
+	wait(http.StatusOK)
+}
+
+func TestVoiceBrowserUsesOnlyItsLatestPreview(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node unavailable")
+	}
+	const script = `
+const assert = require('assert').strict;
+const src = require('fs').readFileSync('assets/voice.js', 'utf8');
+const boot = src.lastIndexOf('  initFariHUD();');
+assert(boot > 0);
+global.window = {addEventListener() {}};
+global.document = {getElementById() {return {value: '', addEventListener() {}}}};
+eval(src.slice(0, boot) + "state.swarmId = 'test'; handleVoiceEvent = () => {}; global.send = sendVoiceFrame; })()");
+const sent = [];
+global.fetch = async (_, req) => {
+  const msg = JSON.parse(req.body);
+  sent.push([msg.kind, msg.stream_generation, msg.draft_id]);
+  await new Promise(resolve => setImmediate(resolve));
+  if (msg.transcript === 'reject') return {ok: false, text: async () => 'stale'};
+  const frame = msg.kind === 'part' ? {stream_generation: 'mic', draft_id: msg.transcript} : {};
+  return {ok: true, json: async () => ({frame})};
+};
+(async () => {
+  await send('part', 'A', 'text_sim');
+  const revision = send('part', 'A2', 'text_sim');
+  const cancel = send('cancel', '', 'text_sim');
+  const next = send('part', 'B', 'text_sim');
+  const final = send('end', 'B final', 'text_sim');
+  await Promise.all([revision, cancel, next, final]);
+  await send('end', 'one-shot', 'text_sim');
+  await send('part', 'reject', 'speech_rec', 17);
+  await send('end', 'do not commit', 'speech_rec', 17);
+  assert.deepEqual(sent, [
+    ['part', undefined, undefined], ['part', 'mic', 'A'], ['cancel', 'mic', 'A2'],
+    ['part', undefined, undefined], ['end', 'mic', 'B'], ['say', undefined, undefined],
+    ['part', undefined, undefined],
+  ]);
+})().catch(err => {console.error(err); process.exitCode = 1});
+`
+	if out, err := exec.CommandContext(t.Context(), node, "-e", script).CombinedOutput(); err != nil {
+		t.Fatalf("browser continuations: %v\n%s", err, out)
 	}
 }

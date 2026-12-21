@@ -219,3 +219,47 @@ func TestVoicePositionBoundToSessionAndPrefix(t *testing.T) {
 	}
 	reject(s)
 }
+
+func TestVoiceContinuationTracksSessionAndLatestPart(t *testing.T) {
+	newSession := func() *VoiceSession {
+		t.Helper()
+		s, err := NewVoiceSession("same swarm")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	preview := func(s *VoiceSession) Continuation {
+		t.Helper()
+		f, err := s.SubmitBatch("part", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f.Continuation
+	}
+	s := newSession()
+	first := preview(s)
+	pos := s.Position()
+	if err := pos.Check("part", first); err != nil {
+		t.Fatal(err)
+	}
+	latest := preview(s)
+	if err := pos.Check("end", first); !errors.Is(err, ErrVoiceStale) {
+		t.Fatalf("old prefix: %v", err)
+	}
+	if err := s.Position().Check("end", first); !errors.Is(err, ErrVoiceStale) {
+		t.Fatalf("old revision: %v", err)
+	}
+	if err := s.Position().Check("end", latest); err != nil {
+		t.Fatal(err)
+	}
+	restarted := newSession()
+	replacement := preview(restarted)
+	if latest.StreamGeneration == replacement.StreamGeneration {
+		t.Fatal("reused stream generation")
+	}
+	replacement.StreamGeneration = latest.StreamGeneration
+	if err := restarted.Position().Check("end", replacement); !errors.Is(err, ErrVoiceStale) {
+		t.Fatalf("old generation: %v", err)
+	}
+}

@@ -191,6 +191,7 @@
       if (!res.ok) throw new Error(await res.text());
       const data = await res.json();
       const sw = data.swarm || data;
+      leaveVoiceSwarm();
       state.swarmId = sw.swarm_id;
       state.swarm = sw;
       state.draftEdits = [];
@@ -645,25 +646,72 @@
     });
   }
 
-  async function sendVoiceFrame(kind, transcript, source, gen) {
-    if (!state.swarmId) return;
-    const expectedGen = gen !== undefined ? gen : state.turnGen;
-    const res = await fetch(`/api/swarms/${encodeURIComponent(state.swarmId)}/voice-frame`, {
+  // Keep the continuation returned by our own last preview. SSE also carries
+  // other clients' previews and must never choose what this client commits.
+  const voiceTurns = new Map();
+  const pendingVoice = new Map();
+  function sendTurn(kind, key, post) {
+    const swarm = state.swarmId;
+    if (!swarm) return;
+    key = swarm + '/' + key;
+    const turn = voiceTurns.get(key) || {};
+    if (kind === 'part') {
+      turn.latest = post;
+      voiceTurns.set(key, turn);
+    } else {
+      voiceTurns.delete(key);
+    }
+    // Never promote a failed preview to a standalone command. Serialize the
+    // final behind the last part even if its UI generation has already ended.
+    const previous = pendingVoice.get(key) || Promise.resolve();
+    const pending = previous.then(async () => {
+      if (kind === 'part' && turn.latest !== post) return;
+      if (turn.failed && kind !== 'cancel') return;
+      const wireKind = kind === 'end' && !turn.draft ? 'say' : kind;
+      const res = await post(encodeURIComponent(swarm), wireKind, turn.draft || {});
+      if (!res.ok) throw new Error((await res.text()).slice(0, 100));
+      const data = await res.json();
+      if (kind === 'part') {
+        const { stream_generation, draft_id } = data.frame;
+        if (!stream_generation || !draft_id) throw new Error('Missing preview continuation');
+        turn.draft = { stream_generation, draft_id };
+        if (voiceTurns.get(key) !== turn) return;
+      }
+      if (state.swarmId === swarm) handleVoiceEvent(data);
+    }).catch(async e => {
+      turn.failed = true;
+      if (turn.draft && kind !== 'cancel') {
+        // A failed revision or final may have left our last preview open.
+        // A stale cancellation cannot affect another client's successor.
+        await fetch(`/api/swarms/${encodeURIComponent(swarm)}/voice-frame`, {
+          method: 'POST',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ kind: 'cancel', ...turn.draft }),
+        }).catch(() => {});
+      }
+      if (state.swarmId !== swarm) return;
+      state.lastMetrics.status = 'Voice request failed: ' + e.message;
+      renderHUD();
+    }).finally(() => {
+      if (pendingVoice.get(key) === pending) pendingVoice.delete(key);
+    });
+    pendingVoice.set(key, pending);
+    return pending;
+  }
+
+  function sendVoiceFrame(kind, transcript, source, gen) {
+    const key = gen === undefined ? source : 'ptt/' + gen;
+    return sendTurn(kind, key, (swarm, wireKind, draft) => fetch(`/api/swarms/${swarm}/voice-frame`, {
       method: 'POST',
       headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
-        kind,
+        ...draft,
+        kind: wireKind,
         transcript,
-        source: source || 'text_sim',
+        source,
         use_ada_llm: kind !== 'part',
       }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      // Ignore stale <part> responses that return after the user already released Spacebar.
-      if (kind === 'part' && expectedGen !== state.turnGen) return;
-      handleVoiceEvent(data);
-    }
+    }));
   }
 
   function showLiveCaption(text) {
@@ -692,6 +740,7 @@
       renderHUD();
     };
     rec.onresult = ev => {
+      if (state.liveRec !== rec) return;
       let interim = '';
       let finalText = '';
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
@@ -737,6 +786,7 @@
 
   function stopLiveStream() {
     state.liveActive = false;
+    if (voiceTurns.has(state.swarmId + '/speech_rec')) sendVoiceFrame('cancel', '', 'speech_rec');
     if (state.liveRec) {
       try { state.liveRec.stop(); } catch (_) {}
       state.liveRec = null;
@@ -756,49 +806,31 @@
     return '';
   }
 
-  async function uploadAudioBlob(blob, kind, gen) {
-    if (!state.swarmId || !blob || blob.size < 256) return;
-    const expectedGen = gen !== undefined ? gen : state.turnGen;
+  function uploadAudioBlob(blob, gen) {
+    if (!state.swarmId || !blob || blob.size < 256) {
+      if (gen !== undefined) sendVoiceFrame('cancel', '', 'speech_rec', gen);
+      return;
+    }
     const ext = (blob.type || '').includes('mp4') ? 'm4a'
               : (blob.type || '').includes('ogg') ? 'ogg'
               : 'webm';
     const fd = new FormData();
     fd.append('file', blob, 'utterance.' + ext);
-    fd.append('kind', kind);
     fd.append('source', 'path_b_browser');
     const model = (els.adaModel.value || '').trim();
     if (model) fd.append('model', model);
-
-    if (kind !== 'part') {
-      state.lastMetrics.status = `Transcribing via Ada (${(blob.size / 1024).toFixed(1)} KB)…`;
-      renderHUD();
-    }
-    try {
-      const res = await fetch(`/api/swarms/${encodeURIComponent(state.swarmId)}/voice-audio?use_ada_llm=${kind === 'part' ? '0' : '1'}`, {
+    state.lastMetrics.status = `Transcribing via Ada (${(blob.size / 1024).toFixed(1)} KB)…`;
+    renderHUD();
+    const key = gen === undefined ? 'vad' : 'ptt/' + gen;
+    return sendTurn('end', key, (swarm, kind, draft) => {
+      fd.append('kind', kind);
+      for (const [field, value] of Object.entries(draft)) fd.append(field, value);
+      return fetch(`/api/swarms/${swarm}/voice-audio?use_ada_llm=1`, {
         method: 'POST',
         headers: authHeaders(),
         body: fd,
       });
-      if (!res.ok) {
-        if (kind !== 'part') {
-          const msg = await res.text();
-          state.lastMetrics.status = 'Ada audio error: ' + msg.slice(0, 56);
-          renderHUD();
-        }
-        return;
-      }
-      const data = await res.json();
-      if (kind === 'part' && expectedGen !== state.turnGen) return;
-      if (kind === 'part' && data.transcript) {
-        showLiveCaption('🎙 "' + data.transcript + '…"');
-      }
-      handleVoiceEvent(data);
-    } catch (e) {
-      if (kind !== 'part') {
-        state.lastMetrics.status = 'Mic upload failed: ' + e.message;
-        renderHUD();
-      }
-    }
+    });
   }
 
   async function ensureMic() {
@@ -866,7 +898,8 @@
 
   function beginRecorder(mode) {
     if (!state.micStream || state.recorder) return;
-    const gen = state.turnGen;
+    const gen = mode === 'ptt' ? state.turnGen : undefined;
+    const swarm = state.swarmId;
     const mimeType = pickMimeType();
     const opts = { audioBitsPerSecond: 16000 };
     if (mimeType) opts.mimeType = mimeType;
@@ -881,7 +914,7 @@
     rec.onstop = () => {
       state.recorder = null;
       const blob = new Blob(chunks, { type: rec.mimeType || mimeType || 'audio/webm' });
-      uploadAudioBlob(blob, 'end', gen);
+      if (swarm === state.swarmId) uploadAudioBlob(blob, gen);
     };
     state.recorder = rec;
     rec.start();
@@ -926,7 +959,7 @@
         if (e.error && e.error !== 'no-speech' && e.error !== 'aborted') {
           // SpeechRecognition unavailable/blocked -> seamlessly fall back to Ada MediaRecorder!
           showLiveCaption('🎙 SpeechRec (' + e.error + ') — using Ada Whisper');
-          ensureMic().then(ok => { if (ok && state.recording && !state.recorder) beginRecorder('ptt'); });
+          ensureMic().then(ok => { if (ok && gen === state.turnGen && state.recording && !state.recorder) beginRecorder('ptt'); });
         }
       };
       state.pttRec = rec;
@@ -973,7 +1006,7 @@
       showLiveCaption('');
       return;
     }
-    beginRecorder('ptt');
+    if (state.recording && gen === state.turnGen) beginRecorder('ptt');
   }
 
   function stopPTT() {
@@ -981,8 +1014,7 @@
     state.recording = false;
     const transcript = (state.pttTranscript || '').trim();
     const hadRecorder = Boolean(state.recorder);
-    state.turnGen++; // Invalidate any late in-flight <part> responses.
-    const commitGen = state.turnGen;
+    const commitGen = state.turnGen++;
     stopPTTSpeechPreview();
     showLiveCaption('');
     els.btnPtt.classList.remove('recording');
@@ -998,9 +1030,27 @@
     }
   }
 
+  function leaveVoiceSwarm() {
+    clearTimeout(state.partTimer);
+    if (state.liveActive) stopLiveStream();
+    if (voiceTurns.has(state.swarmId + '/text_sim')) sendVoiceFrame('cancel', '', 'text_sim');
+    if (state.recording) {
+      state.recording = false;
+      const gen = state.turnGen++;
+      stopPTTSpeechPreview();
+      if (voiceTurns.has(state.swarmId + '/ptt/' + gen)) sendVoiceFrame('cancel', '', 'speech_rec', gen);
+      els.btnPtt.classList.remove('recording');
+      els.btnPtt.textContent = 'Ada Push-to-Talk (Space)';
+      showLiveCaption('');
+    }
+    finishRecorder();
+    els.cmdInput.value = '';
+  }
+
   // --- Wire UI events ---
   els.btnSeed.addEventListener('click', seedDemo);
   els.swarmSelect.addEventListener('change', () => {
+    leaveVoiceSwarm();
     state.swarmId = els.swarmSelect.value;
     state.draftEdits = [];
     state.draftPreview = null;
@@ -1054,6 +1104,7 @@
     clearTimeout(state.partTimer);
     const val = els.cmdInput.value.trim();
     if (!val) {
+      if (voiceTurns.has(state.swarmId + '/text_sim')) sendVoiceFrame('cancel', '', 'text_sim');
       state.draftEdits = [];
       state.draftPreview = null;
       renderGraph('authoritative');
@@ -1078,6 +1129,7 @@
     }
   });
   els.btnSend.addEventListener('click', () => {
+    clearTimeout(state.partTimer);
     const val = els.cmdInput.value.trim();
     if (val) {
       sendVoiceFrame('end', val, 'text_sim');
@@ -1085,6 +1137,7 @@
     }
   });
   els.btnCancel.addEventListener('click', () => {
+    clearTimeout(state.partTimer);
     els.cmdInput.value = '';
     sendVoiceFrame('cancel', 'scratch that', 'text_sim');
   });

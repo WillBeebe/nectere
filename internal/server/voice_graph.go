@@ -19,6 +19,7 @@ import (
 const maxVoiceAudioBytes = 8 << 20 // 8 MiB max audio utterance upload
 
 type voiceFrameReq struct {
+	voicegraph.Continuation
 	position   *voicegraph.Position   // local evidence captured before a slow host effect
 	Kind       string                 `json:"kind,omitempty"`       // part | end | cancel | say
 	Transcript string                 `json:"transcript,omitempty"` // spoken text to parse
@@ -30,6 +31,7 @@ type voiceFrameReq struct {
 }
 
 type dagBatchReq struct {
+	voicegraph.Continuation
 	Ops    []voicegraph.GraphEdit `json:"ops"`
 	DryRun bool                   `json:"dry_run,omitempty"`
 	Reason string                 `json:"reason,omitempty"`
@@ -232,12 +234,15 @@ func (s *Server) handleDagBatch(w http.ResponseWriter, r *http.Request) {
 	kind := "say"
 	if req.DryRun {
 		kind = "part"
+	} else if req.Continuation != (voicegraph.Continuation{}) {
+		kind = "end"
 	}
 	vreq := voiceFrameReq{
-		position: position,
-		Kind:     kind,
-		Ops:      req.Ops,
-		Source:   "dag_batch",
+		Continuation: req.Continuation,
+		position:     position,
+		Kind:         kind,
+		Ops:          req.Ops,
+		Source:       "dag_batch",
 	}
 	resp, status, err := s.processVoiceEdit(r.Context(), swarmID, vreq, 0, "", r)
 	if err != nil {
@@ -338,6 +343,32 @@ func (s *Server) handleVoiceAudio(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	req := voiceFrameReq{
+		position: position,
+		Kind:     kind,
+		Continuation: voicegraph.Continuation{
+			StreamGeneration: r.FormValue("stream_generation"),
+			DraftID:          r.FormValue("draft_id"),
+		},
+		UseAdaLLM: useAdaLLM,
+		Source:    source,
+	}
+	if req.Source == "" {
+		req.Source = "path_b_browser"
+	}
+	if err := position.Check(kind, req.Continuation); err != nil {
+		writeErr(w, voiceErrorStatus(err), err.Error())
+		return
+	}
+	if kind == "cancel" {
+		resp, status, err := s.processVoiceEdit(r.Context(), swarmID, req, 0, "", r)
+		if err != nil {
+			writeErr(w, status, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
 	ada := s.ensureVoiceAda()
 	if adaKeyOverride != "" {
 		ada = voicegraph.NewAdaClient(voicegraph.AdaConfig{
@@ -350,23 +381,20 @@ func (s *Server) handleVoiceAudio(w http.ResponseWriter, r *http.Request) {
 	taskNames := sortedTaskNames(snap)
 	promptHint := "Nectere DAG commands: hold, resume, skip, cancel, add, link, unlink, insert between, split, replace, update, pause swarm, critical, witness, read only, cascading, scratch that. Tasks: " + strings.Join(taskNames, ", ")
 
+	release, err := position.ReserveRecognition()
+	if err != nil {
+		writeErr(w, voiceErrorStatus(err), err.Error())
+		return
+	}
 	tr, err := ada.TranscribeAudio(r.Context(), audioBytes, filename, modelOverride, promptHint)
+	release()
 	if err != nil {
 		log.Printf("[voice-audio] swarm=%s file=%s bytes=%d ada_err=%v", swarmID, filename, len(audioBytes), err)
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	log.Printf("[voice-audio] swarm=%s file=%s bytes=%d model=%s ada_ms=%.1f", swarmID, filename, len(audioBytes), tr.Model, tr.LatencyMs)
-	if source == "" {
-		source = "path_b_browser"
-	}
-	req := voiceFrameReq{
-		position:   position,
-		Kind:       kind,
-		Transcript: tr.Text,
-		UseAdaLLM:  useAdaLLM,
-		Source:     source,
-	}
+	req.Transcript = tr.Text
 	resp, status, err := s.processVoiceEdit(r.Context(), swarmID, req, tr.LatencyMs, tr.Model, r)
 	if err != nil {
 		writeErr(w, status, err.Error())
@@ -384,6 +412,9 @@ func (s *Server) processVoiceEdit(
 	r *http.Request,
 ) (voiceFrameResp, int, error) {
 	totalStart := time.Now()
+	if err := req.position.Check(req.Kind, req.Continuation); err != nil {
+		return voiceFrameResp{}, voiceErrorStatus(err), err
+	}
 	m := s.cfg.Swarms
 	snap, ok := m.GetSwarmReadOnly(swarmID)
 	if !ok || snap == nil {
@@ -424,8 +455,13 @@ func (s *Server) processVoiceEdit(
 			parseMs = edits[0].ParseMs
 		}
 		// Only invoke Ada semantic LLM fallback on final commits (not rapid <part> keystrokes/interim speech).
-		mayCommit := req.Kind == "" || req.Kind == "say" || req.Kind == "end"
+		mayCommit := req.Kind == "say" || req.Kind == "end"
 		if mayCommit && (len(edits) == 0 || edits[0].Op == "noop") && req.UseAdaLLM && strings.TrimSpace(req.Transcript) != "" {
+			release, err := req.position.ReserveRecognition()
+			if err != nil {
+				return voiceFrameResp{}, voiceErrorStatus(err), err
+			}
+			defer release()
 			ada := s.ensureVoiceAda()
 			if adaEdits, llmMs, err := ada.ParseGraphEditsWithAda(ctx, req.Transcript, existingTasks); err == nil && len(adaEdits) > 0 {
 				edits = adaEdits
@@ -441,18 +477,22 @@ func (s *Server) processVoiceEdit(
 		resp = s.applyVerifiedVoice(swarmID, req, frame, transcribeMs, parseMs, audioModel, totalStart, r)
 	})
 	if err != nil {
-		status := http.StatusBadRequest
-		switch {
-		case errors.Is(err, voicegraph.ErrVoiceStale):
-			status = http.StatusConflict
-		case errors.Is(err, voicegraph.ErrVoiceBusy):
-			status = http.StatusTooManyRequests
-		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-			status = http.StatusRequestTimeout
-		}
-		return voiceFrameResp{}, status, err
+		return voiceFrameResp{}, voiceErrorStatus(err), err
 	}
 	return resp, http.StatusOK, nil
+}
+
+func voiceErrorStatus(err error) int {
+	switch {
+	case errors.Is(err, voicegraph.ErrVoiceStale):
+		return http.StatusConflict
+	case errors.Is(err, voicegraph.ErrVoiceBusy):
+		return http.StatusTooManyRequests
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return http.StatusRequestTimeout
+	default:
+		return http.StatusBadRequest
+	}
 }
 
 // Read the current graph under the session's delivery gate. A concurrent
