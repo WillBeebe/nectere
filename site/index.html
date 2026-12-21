@@ -4,21 +4,22 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="color-scheme" content="dark light" />
-  <title>Nectere — Coordinate coding agents with Fari</title>
-  <meta name="description" content="Plan work on a live graph, coordinate coding agents with signed Fari messages, and verify their results on one machine or across paired hosts." />
-  <meta name="theme-color" id="theme-color-meta" content="#080b13" />
+  <title>Nectere — The live loom · Coordinate coding agents with Fari</title>
+  <meta name="description" content="Here's what happens between two model calls. Inside Nectere, 16 neural models fit in 361 KB to plan, route, and verify multi-agent work over signed Fari streams." />
+  <meta name="theme-color" id="theme-color-meta" content="#081a1d" />
   <link rel="canonical" href="https://nectere.fyi/" />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://nectere.fyi/" />
-  <meta property="og:title" content="Nectere — Coordinate coding agents with Fari" />
-  <meta property="og:description" content="Plan work on a live graph, coordinate coding agents with signed Fari messages, and verify their results on one machine or across paired hosts." />
+  <meta property="og:title" content="Nectere — The live loom" />
+  <meta property="og:description" content="Here's what happens between two model calls. Multi-host swarms, independent witnesses, and 16 in-process neural models in 361 KB." />
   <meta name="twitter:card" content="summary" />
-  <link rel="icon" type="image/svg+xml" href="./logo.svg" />
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
   <link rel="icon" type="image/png" href="./favicon.png" sizes="32x32" />
   <link rel="icon" href="./favicon.ico" sizes="any" />
   <link rel="stylesheet" href="./style.css" />
+  <link rel="stylesheet" href="./identity.css" />
 </head>
-<body>
+<body data-world="nectere">
   <a class="skip-link" href="#main">Skip to content</a>
 
   <!-- VERBATIM PLUGIN SVG STATUS SPRITE (plugins/nectere/internal/server/assets/index.html) -->
@@ -41,29 +42,7 @@
     <div class="topbar-inner">
       <div class="brand-wrap">
         <a class="brand-mark" href="#main" aria-label="Nectere, back to top">
-          <!-- VERBATIM assets/logo.svg (Animated 3D Bohr Orbital Neon-10 Chamber Mark) -->
-          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="32" height="32" fill="none" aria-hidden="true">
-            <defs>
-              <radialGradient id="hdr-bg" cx="50%" cy="50%" r="54%"><stop offset="0%" stop-color="#ff6b35" stop-opacity="0.28"/><stop offset="58%" stop-color="#60a5fa" stop-opacity="0.10"/><stop offset="100%" stop-color="#080b13" stop-opacity="0"/></radialGradient>
-              <linearGradient id="hdr-bd" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#ff6b35" stop-opacity="0.88"/><stop offset="52%" stop-color="#fb923c" stop-opacity="0.62"/><stop offset="100%" stop-color="#60a5fa" stop-opacity="0.82"/></linearGradient>
-              <radialGradient id="hdr-core" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="#fff3c4" stop-opacity="0.92"/><stop offset="40%" stop-color="#ff6b35" stop-opacity="0.48"/><stop offset="100%" stop-color="#ff6b35" stop-opacity="0"/></radialGradient>
-            </defs>
-            <rect x="3" y="3" width="58" height="58" rx="14" fill="#080b13"/>
-            <rect x="3" y="3" width="58" height="58" rx="14" fill="url(#hdr-bg)"/>
-            <rect x="3" y="3" width="58" height="58" rx="14" stroke="url(#hdr-bd)" stroke-width="1.9"/>
-            <g transform="translate(32 32)">
-              <g transform="rotate(-38)"><animateTransform attributeName="transform" type="rotate" values="-38;-30;-38;-46;-38" dur="18s" repeatCount="indefinite"/><ellipse cx="0" cy="0" rx="23.5" ry="11.2" stroke="#60a5fa" stroke-opacity="0.52" stroke-width="1.2"/><circle cx="23.5" cy="0" r="2.2" fill="#f8fafc" stroke="#60a5fa" stroke-width="1.1"><animateMotion dur="4.4s" repeatCount="indefinite" path="M 0,0 A 23.5,11.2 0 1,1 -47,0 A 23.5,11.2 0 1,1 0,0"/></circle><circle cx="-23.5" cy="0" r="2.2" fill="#f8fafc" stroke="#34d399" stroke-width="1.1"><animateMotion dur="4.4s" repeatCount="indefinite" path="M 0,0 A 23.5,11.2 0 1,1 47,0 A 23.5,11.2 0 1,1 0,0"/></circle></g>
-              <g transform="rotate(52)"><animateTransform attributeName="transform" type="rotate" values="52;60;52;44;52" dur="18s" repeatCount="indefinite"/><ellipse cx="0" cy="0" rx="23.5" ry="11.2" stroke="#ff6b35" stroke-opacity="0.50" stroke-width="1.2"/><circle cx="23.5" cy="0" r="2.2" fill="#fff3c4" stroke="#ff6b35" stroke-width="1.1"><animateMotion dur="4.4s" repeatCount="indefinite" path="M 0,0 A 23.5,11.2 0 1,0 -47,0 A 23.5,11.2 0 1,0 0,0"/></circle><circle cx="-23.5" cy="0" r="2.2" fill="#fef3c7" stroke="#fbbf24" stroke-width="1.1"><animateMotion dur="4.4s" repeatCount="indefinite" path="M 0,0 A 23.5,11.2 0 1,0 47,0 A 23.5,11.2 0 1,0 0,0"/></circle></g>
-              <g transform="rotate(12)"><ellipse cx="0" cy="0" rx="13.2" ry="6.4" stroke="#fbbf24" stroke-opacity="0.44" stroke-width="1"/><circle cx="13.2" cy="0" r="1.8" fill="#fef3c7" stroke="#fbbf24" stroke-width="0.95"><animateMotion dur="2.4s" repeatCount="indefinite" path="M 0,0 A 13.2,6.4 0 1,1 -26.4,0 A 13.2,6.4 0 1,1 0,0"/></circle></g>
-            </g>
-            <circle cx="32" cy="32" r="12" fill="url(#hdr-core)"/>
-            <path d="M25 25 L39 25 M25 25 L32 32 L39 39 M39 25 L39 39 M25 39 L39 39" stroke="#60a5fa" stroke-opacity="0.72" stroke-width="1.4" stroke-linecap="round"/>
-            <circle cx="25" cy="25" r="2.3" fill="#f8fafc" stroke="#60a5fa" stroke-width="1.15"/>
-            <circle cx="39" cy="25" r="2.3" fill="#f0fdf4" stroke="#34d399" stroke-width="1.15"/>
-            <circle cx="32" cy="32" r="2.8" fill="#fff3c4" stroke="#ff6b35" stroke-width="1.3"/>
-            <circle cx="25" cy="39" r="2.3" fill="#f3e8ff" stroke="#a855f7" stroke-width="1.15"/>
-            <circle cx="39" cy="39" r="2.3" fill="#f0fdf4" stroke="#34d399" stroke-width="1.15"/>
-          </svg>
+          <img class="cid-brand-img" src="./logo.svg" width="32" height="32" alt="" aria-hidden="true" />
           <span class="eco-layer-num">04</span>
           <span class="brand-name">nectere</span>
         </a>
@@ -92,7 +71,8 @@
     <div class="topbar-subbar">
       <div class="topbar-subbar-in">
         <nav class="subtabs" aria-label="Page sections">
-          <a class="subtab active" data-nav-sec="graphs" href="#graphs">Graphs</a>
+          <a class="subtab active" data-nav-sec="loom" href="#loom">Loom</a>
+          <a class="subtab" data-nav-sec="graphs" href="#graphs">Graphs</a>
           <a class="subtab" data-nav-sec="fari" href="#fari">Fari</a>
           <a class="subtab" data-nav-sec="workspace" href="#workspace">Workspace</a>
           <a class="subtab" data-nav-sec="mesh" href="#mesh">Mesh</a>
@@ -103,7 +83,7 @@
           <a class="subtab" href="./player/index.html">Sound Player</a>
         </nav>
         <div class="subbar-meta">
-          <span>9 .f32 tables</span>
+          <span>16 .f32 · 361 KB</span>
           <span>35 nex_* tools</span>
           <span>43 agents</span>
           <a href="./agents.md">agents.md</a>
@@ -112,11 +92,67 @@
     </div>
   </header>
 
-  <main id="main" class="container">
+  <main id="main">
+    <!-- =================================================================== -->
+    <!-- 00 · THE LIVE LOOM · INTERACTIVE BREAK-EVEN HERO                    -->
+    <!-- =================================================================== -->
+    <section id="loom" class="cid-hero" aria-labelledby="hero-title">
+      <div class="cid-hero-in">
+        <div>
+          <p class="cid-eyebrow">
+            <span>04 · nec·te·re (to weave)</span>
+            <span class="cid-pill">Catena 1.0</span>
+            <span>The live loom</span>
+          </p>
+          <h1 id="hero-title" class="cid-title">Here’s what happens between two model calls.</h1>
+          <div class="cid-lead">
+            <p>The patch is ready. A reviewer needs the original request back in context. The next task could run on a smaller model, but switching now would throw away a warm cache. Is there enough work left to earn that cost back?</p>
+            <p>Inside Nectere, <strong>16 neural models fit in 361 KB</strong>. They help plan the work, route it, and decide what each agent needs in front of it. Those decisions take zero LLM calls on the hot path.</p>
+          </div>
+          <p class="cid-turn"><strong>Stay or switch?</strong> Shorten the remaining work until keeping the warm cache wins.</p>
+          <div class="hero-badges">
+            <span class="hero-badge hero-badge-nc">Layer 04 · Runtime</span>
+            <span class="hero-badge hero-badge-fr">16 Models · 361 KB</span>
+            <span class="hero-badge hero-badge-nx">Nexum Leases &amp; Accords</span>
+            <span class="hero-badge">Go Core · Apache-2.0</span>
+          </div>
+          <div class="cid-hero-cta">
+            <a class="cta-primary" href="#install">Install Nectere ↓</a>
+            <a class="cta-secondary" href="#graphs">Inspect live graph ↓</a>
+            <a class="cta-secondary" href="#fari">Try a Fari exchange ↓</a>
+            <a class="cta-secondary" href="./engineering.html">Engineering blueprints →</a>
+          </div>
+          <div class="cid-device-row">
+            <span class="cid-device-mark" data-cid-device="nectere" aria-hidden="true"><img src="./device-dark.svg" width="68" height="40" alt="" /></span>
+            <div class="cid-device-meta">
+              <strong>Crossed warp</strong> — task handoff and loading motif.<br />
+              Sixteen colored paths converge through four shuttles; transcripts stay intact across every switch.
+            </div>
+          </div>
+        </div>
+
+        <div class="cid-stage-card">
+          <div class="cid-stage-head">
+            <h2>Find the break-even point</h2>
+            <span class="cid-mono cid-stage-tag">STAY OR SWITCH · SINGLE-JUMP LOOM</span>
+          </div>
+          <p class="cid-stage-help">Vary the remaining work. A warm cache can be worth keeping; when a switch pays, the route changes in one jump. The threshold here is illustrative.</p>
+          <div id="cid-nectere-mount" data-cid-mount="nectere"></div>
+          <noscript><div class="cid-noscript"><strong>Nectere — The live loom:</strong> Find the break-even point. Vary the remaining work. A warm cache can be worth keeping; when a switch pays, the route changes in one jump. The threshold here is illustrative. Stay or switch? Shorten the remaining work until keeping the warm cache wins.</div></noscript>
+        </div>
+      </div>
+    </section>
+
+    <div class="container cid-main-flow">
+      <div class="cid-loom-divider" aria-hidden="true">
+        <span class="cid-device-mark" data-cid-device="nectere"></span>
+        <span>Live swarm graph · Fari streams · Hybrid workspace · Multi-machine mesh</span>
+      </div>
+
     <!-- =================================================================== -->
     <!-- 01 · LIVE DYNAMIC GRAPHS & DAG SURGERY                              -->
     <!-- =================================================================== -->
-    <section id="graphs" class="section" aria-labelledby="hero-title">
+    <section id="graphs" class="section" aria-labelledby="graphs-title">
       <div class="hero-band">
         <div class="section-head">
           <div class="section-head-copy">
@@ -125,21 +161,13 @@
               <span class="kicker-sep">/</span>
               <span class="kicker-sub">SPLIT · REWIRE · HOLD · CANCEL MID-FLIGHT (nex_task_mutate)</span>
             </div>
-            <h1 id="hero-title">Run a team of coding agents on a live task graph.</h1>
+            <h2 id="graphs-title">Run a team of coding agents on a live task graph.</h2>
             <p class="lead">
               Assign work in parallel, see who’s editing each file, and change the plan as you go.
               Nectere uses <a href="#fari">Fari</a> to coordinate signed handoffs on one machine or across paired hosts.
             </p>
-            <div class="hero-badges">
-              <span class="hero-badge hero-badge-nc">Layer 04 · Runtime</span>
-              <span class="hero-badge hero-badge-fr">Signed Fari Streams</span>
-              <span class="hero-badge hero-badge-nx">Nexum Leases &amp; Accords</span>
-              <span class="hero-badge">Go Core · Apache-2.0</span>
-            </div>
           </div>
           <div class="hero-actions">
-            <a class="cta-primary" href="#install">Install Nectere ↓</a>
-            <a class="cta-secondary" href="#fari">Try a Fari exchange ↓</a>
             <a class="cta-secondary" href="./engineering.html">Engineering blueprints →</a>
           </div>
         </div>
@@ -156,9 +184,9 @@
             <span class="kpi-sub">Defined across agents/*.md roles</span>
           </a>
           <a class="kpi" role="listitem" href="./engineering.html#dwg-01">
-            <span class="kpi-val">9</span>
-            <span class="kpi-label">Cogitamus .f32 tables</span>
-            <span class="kpi-sub">14.04 ms vs 2.03–11.41 s LLM (9 trials)</span>
+            <span class="kpi-val">16 · 361 KB</span>
+            <span class="kpi-label">Embedded .f32 models</span>
+            <span class="kpi-sub">Zero hot-path LLM calls · 14.04 ms plan</span>
           </a>
           <a class="kpi" role="listitem" href="./engineering.html#dwg-02">
             <span class="kpi-val">1.35x–2.03x</span>
@@ -519,7 +547,7 @@
         <a class="bp-bridge-card bp-card-fr" href="./engineering.html#dwg-01">
           <span class="bp-bridge-dwg">CAT-NEC-001 · PLANNING</span>
           <h3 class="bp-bridge-title">Cogitamus &amp; DAG Surgery</h3>
-          <p class="bp-bridge-desc">9 quantized binary .f32 tables propose read-only DAGs before live mutation via nex_task_mutate.</p>
+          <p class="bp-bridge-desc">16 quantized binary .f32 models (361 KB) propose, route, and taper work before live mutation via nex_task_mutate.</p>
           <span class="bp-bridge-cta">Open Plate 01 →</span>
         </a>
         <a class="bp-bridge-card bp-card-nc" href="./engineering.html#dwg-02">
@@ -663,6 +691,7 @@ tar -xzf "$archive" -C ~/.gemini/config/plugins</code>
         </div>
       </div>
     </section>
+    </div>
   </main>
 
   <footer class="footer">
@@ -671,8 +700,9 @@ tar -xzf "$archive" -C ~/.gemini/config/plugins</code>
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
           <img src="./logo.svg" width="22" height="22" alt="" aria-hidden="true" style="display:block;border-radius:5px" />
           <span>
-            <strong style="color:var(--ink-fg)">Nectere</strong> · Layer 04 · Signed swarm coordination with <a href="#fari">Fari</a>
+            <strong style="color:var(--ink-fg)">Nectere</strong> · Layer 04 · <em>The live loom</em> · Signed swarm coordination with <a href="#fari">Fari</a>
           </span>
+          <span class="cid-footer-device" data-cid-device="nectere" aria-hidden="true"></span>
         </div>
         <div class="footer-links">
           <a href="https://catena.fyi/" target="_blank" rel="noopener noreferrer">Catena ↗</a>
@@ -696,5 +726,6 @@ tar -xzf "$archive" -C ~/.gemini/config/plugins</code>
   </footer>
 
   <script src="./nectere.js" defer></script>
+  <script src="./identity.js" defer></script>
 </body>
 </html>

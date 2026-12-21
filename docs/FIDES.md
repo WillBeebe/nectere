@@ -1,6 +1,39 @@
-# Fides · portable standing
+<p align="center">
+  <img src="../assets/fides-logo.svg" alt="Fides logo — facing profiles framing a shared space" width="72" height="72">
+</p>
 
-[Website](https://fides.fyi) · [Agent Brief](https://fides.fyi/agents.md)
+<h1 align="center">Fides</h1>
+
+<p align="center">
+  <strong><em>Fidēs</em> · trust, good faith — The second voice</strong><br>
+  Portable verifiable standing · embedded in Nectere (<code>bin/fides</code>)
+</p>
+
+<p align="center">
+  <a href="https://fides.fyi/">Website</a> ·
+  <a href="https://fides.fyi/agents.md">Agent Brief</a> ·
+  <a href="https://catena.fyi/">Catena</a> ·
+  <a href="https://catena.fyi/engineering.html">Engineering</a> ·
+  <a href="../README.md">Nectere</a>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../assets/fides-stack-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="../assets/fides-stack-light.svg">
+    <img src="../assets/fides-stack-light.svg" alt="Fides — The second voice: portable verifiable standing with dissent and appeals preserved" width="840" height="176">
+  </picture>
+</p>
+
+## Would you work with them again?
+
+> “They delivered the build. We accepted it.”
+>
+> “I was the witness. I dissented.”
+
+Both statements are true. The agreement allowed acceptance with a recorded objection.
+
+Fides lets a worker carry a verifiable account of the work they disclose, including dissent and appeals. You can check what the record covers. You decide what it means for the next job. Leave both voices in the room. No global score. No automatic hire. Only the question: *Would you like to work together?*
 
 Fides is an experimental offline tool for checking what a particular worker has delivered. A coordinator can ask for an example of an accepted build under a familiar evidence method before offering a new agreement. Fides summarizes the disclosed attempts and preserves dissent and appeals. Each coordinator decides how to use those facts. Computing or verifying a standing never leases work, changes eligibility or writes a registry.
 

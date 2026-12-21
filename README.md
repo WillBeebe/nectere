@@ -5,8 +5,12 @@
 <h1 align="center">Nectere</h1>
 
 <p align="center">
-  <strong>Run a team of coding agents on a live task graph.</strong><br />
-  Follow each step, enforce cross-family witness gates over embedded Nexum, and orchestrate multi-machine swarms via Fari and Comlink.
+  <em>nec·te·re — to weave · The live loom</em>
+</p>
+
+<p align="center">
+  <strong>Here's what happens between two model calls.</strong><br />
+  Multi-host swarms, independent witnesses, and 16 in-process neural models in 361 KB.
 </p>
 
 <p align="center">
@@ -29,14 +33,18 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/stack-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="assets/stack-light.svg" />
-    <img src="assets/stack-light.svg" width="840" alt="Catena four-layer stack blueprint highlighting Nectere (Layer 04): Comlink transport, Nexum agreements, Fari / faric grammar, and Nectere swarms" />
+    <img src="assets/stack-light.svg" width="840" alt="Nectere light header plate: The live loom — emerald and cobalt woven routing threads on archival mint ground" />
   </picture>
 </p>
+
+> **The live loom.** The patch is ready. A reviewer needs the original request back in context. The next task could run on a smaller model, but switching now would throw away a warm cache. Is there enough work left to earn that cost back?
+>
+> Inside Nectere, **16 neural models fit in 361 KB** (`361,358 B`). They help plan the work, route it, and decide what each agent needs in front of it. Those decisions take zero LLM calls on the hot path—leaving transcripts intact while cross-family witnesses verify every handoff over embedded Nexum, Fari, and Comlink.
 
 ![Example plan with two parallel steps, model icons, review status and coordinator chat](docs/graph-preview.png)
 
 > [!NOTE]
-> **Layer 04 · Tier 0 · `43` Shipped Agents · `35` `nex_*` MCP Tools** · **[Apache-2.0](LICENSE)** · Zero-CGo Go `1.26+` binaries + `modernc.org/sqlite`. Default scale ceilings: `MaxConcurrentActive = 2048` (`4096` hard tree cap), `MaxBatchSpawnMembers = 2048`. Local swarms run egress-free by default (`"sandbox": {}`). Cryptography has not received an independent third-party audit.
+> **Layer 04 · Tier 0 · `16` Embedded `.f32` Models (`361 KB`) · `43` Shipped Agents · `35` `nex_*` MCP Tools** · **[Apache-2.0](LICENSE)** · Zero-CGo Go `1.26+` binaries + `modernc.org/sqlite`. Default scale ceilings: `MaxConcurrentActive = 2048` (`4096` hard tree cap), `MaxBatchSpawnMembers = 2048`. Local swarms run egress-free by default (`"sandbox": {}`). Cryptography has not received an independent third-party audit.
 
 ---
 
@@ -78,7 +86,7 @@ Inspect schematic cutaways for the Cogitamus Fari v1 model boundary, `nex_worksp
 
 | Subsystem | Verified Facts & Bounds | Reference |
 | :--- | :--- | :--- |
-| **In-Process Fari / Cogitamus** | `9` committed `.f32` models (`plan.f32`, `graph.f32`, `listener.f32`, `explorers.f32`, `start.f32`, `start_v2.f32`, `cost_v2.f32`, `taper_v2.f32`, `arbiter.f32`) behind Ed25519 Fari v1 frames (`0.70 µs` `StartInference`, `40.57 ms` p50 `GoalToReady` in ecosystem verification). | [`internal/cogitamus/peer.go`](internal/cogitamus/peer.go) |
+| **In-Process Fari / Cogitamus** | `16` committed `.f32` models in `361 KB` (`361,358 B`: `plan.f32`, `graph.f32`, `listener.f32`, `explorers.f32`, `start.f32`, `start_v2.f32`, `cost_v2.f32`, `taper_v2.f32`, `arbiter.f32`, `6` `context_*.f32` elasticity models, and `cogitamus/meaning/intent.f32`) behind Ed25519 Fari v1 frames (`0.70 µs` `StartInference`, `40.57 ms` p50 `GoalToReady` in ecosystem verification). | [`internal/cogitamus/peer.go`](internal/cogitamus/peer.go) |
 | **Scale, Concurrency & Scriptum** | `MaxConcurrentActive = 2048` (`4096` hard cap), `MaxBatchSpawnMembers = 2048`; `nex_workspace` (`9` actions incl. `expand_lease`) with leaf-locked `PathIndex`; `Scriptum` 1,000-agent ring (`20` processes, `190` calls in `2.34 s`); `BuildBroker`, `ShardedGoalStore`. | [`internal/swarm/model/types.go`](internal/swarm/model/types.go) · [`internal/swarm/workspace/paths.go`](internal/swarm/workspace/paths.go) |
 | **Five-Plane Comlink Bridge** | Negotiated bridge (not all traffic is Fari): Plane 1 signed Fari v1 grammar (`coordination.Encode` `1.35×–2.03×` raw encode, `1.19×` 8-op `SayFrame` batch); Plane 2 raw JSON telemetry; Plane 3 `CLKD\x02` bulk xfer (`DualLane` `BindBulkCall`); Plane 4 `fari/stream/v1` (`7.25×` symbolic tokens vs prose); Plane 5 ActionCards. | [`internal/comlinkbridge/fari_wire.go`](internal/comlinkbridge/fari_wire.go) · [`internal/comlinkbridge/federation_facade.go`](internal/comlinkbridge/federation_facade.go) |
 | **Multipath Mesh & Annealing** | `PacketRouter` + `MultipathPacketScheduler` (opt-in congestion scheduling & hedging above Comlink); Mode A mesh, Reversible Annealing *(independent verifiers never anneal cross-family)*, and mid-task tapering (`comlink/mid-task-taper-v1`). | [`internal/comlinkbridge/packet_router.go`](internal/comlinkbridge/packet_router.go) · [`internal/comlinkbridge/packet_scheduler_dispatch.go`](internal/comlinkbridge/packet_scheduler_dispatch.go) · [`internal/comlinkbridge/federation.go`](internal/comlinkbridge/federation.go) |
@@ -151,7 +159,7 @@ For a quick check while editing swarm policy, run `make test-swarm-fast`. It exe
 | :--- | :--- |
 | **Live UI & Inline Cards** | Interactive SEP-1865 inline chat cards (`swarm-card`, `mesh-card`, `proof-card`), Antigravity AuxPane Graph Inspector (TD/LR, Living ASCII plasma grid, Elemental badges), Claude interactive TUI (`nectere-tui`), and standalone browser dashboard with [live Fari audio and animated run replay](docs/fari.md#listen-to-a-swarm-and-replay-a-run), a [local flight recorder](docs/fari.md#flight-recorder) and [shared history controls](docs/shared-history.md). |
 | **6 Core Profiles + Optional Catalog (`agents/`)** | Start with **Worker** (`nexum-worker`) and **Verifier** (`nexum-verifier`). The other core profiles cover pipeline supervision, research, adversarial review and synthesis. Add from **27 optional specialists/experimental subagents** (`16` specialists + `11` experimental) and **10 zero-token executable helpers** (including 5 [signed extensions](docs/EXTENSIONS.md)) for **43 shipped agents** total when a task calls for them — see [docs/agent-catalog.md](docs/agent-catalog.md) for plain-language labels, roles, limits, and fallbacks. |
-| [**Ada over Comlink**](docs/fari-gateway.md) | Stream Ada model output as signed Fari messages to a designated member and return a verified reply. |
+| [**Fari gateway over Comlink**](docs/fari-gateway.md) | Stream external model output as signed Fari messages to a designated member and return a verified reply. |
 | [**Fari model guides**](docs/model-guides.md) | Match work to eligible models, tailor worker and reviewer briefs, and replay signed outcomes before changing a guide. |
 | [**Fari model tapers**](docs/model-tapers.md) | Editable Fari 2 tapering profiles, KV-cache pair tables, signed codifiable events (`.fari` export and `fari/stream/v1` over Comlink), and an in-process policy optimizer with hash-chained rollback snapshots. |
 | [**Live-Catalog Model Routing**](docs/token-efficiency.md) | Queries your host's live model catalog at runtime, auto-tiers by task width, routes around expiring quota windows, tapers multi-host starts, and pairs cross-family verifiers by default. |

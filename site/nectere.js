@@ -2595,7 +2595,7 @@
     function apply(theme, persist) {
       var resolved = theme === 'light' ? 'light' : 'dark';
       root.setAttribute('data-theme', resolved);
-      if (meta) meta.setAttribute('content', resolved === 'light' ? '#f4f6fa' : '#080b13');
+      if (meta) meta.setAttribute('content', resolved === 'light' ? '#eef8f4' : '#081a1d');
       if (btn) {
         btn.setAttribute('aria-pressed', resolved === 'light' ? 'true' : 'false');
         btn.textContent = resolved === 'light' ? 'Dark theme' : 'Light theme';
@@ -2605,9 +2605,6 @@
       }
     }
     var initial = getStored();
-    if (!initial && window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
-      initial = 'light';
-    }
     apply(initial || 'dark', false);
     if (btn) {
       btn.addEventListener('click', function () {

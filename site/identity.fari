@@ -1,0 +1,607 @@
+fari 4
+export stylesheet site_identity
+
+rule "[data-world=\"nectere\"], [data-world=\"nectere\"][data-world-mode=\"native\"]"
+  token cid_bg = "#081a1d"
+  token cid_surface = "#0d252a"
+  token cid_surface_alt = "#133238"
+  token cid_ink = "#d9ffe9"
+  token cid_ink_muted = "#9ac4b8"
+  token cid_accent = "#3de4ae"
+  token cid_accent_2 = "#66b4f2"
+  token cid_accent_ink = "#081a1d"
+  token cid_link = "#3de4ae"
+  token cid_highlight = "#f5af5f"
+  token cid_border = "#1e494f"
+  token cid_border_strong = "#3de4ae"
+  token fb_bg = "#081a1d"
+  token fb_deep = "#061417"
+  token fb_code = "#051114"
+  token fb_bar = "rgba(8, 26, 29, 0.91)"
+  token fb_content = "#0d252a"
+  token fb_card = "#102c32"
+  token fb_card_hover = "#14363d"
+  token fb_secondary = "#133238"
+  token fb_muted = "#183e45"
+  token fb_fg = "#d9ffe9"
+  token ink_secondary = "#bfe8d7"
+  token fb_muted_fg = "#9ac4b8"
+  token fb_dim_fg = "#76a498"
+  token fb_primary = "#3de4ae"
+  token fb_primary_fg = "#081a1d"
+  token fb_border = "#1e494f"
+  token line_soft = "#14363c"
+  token line_hi = "#3de4ae"
+  token surface_bg = "var(--fb-bg)"
+  token surface_deep = "var(--fb-deep)"
+  token surface_content = "var(--fb-content)"
+  token surface_card = "var(--fb-card)"
+  token surface_card_hover = "var(--fb-card-hover)"
+  token surface_secondary = "var(--fb-secondary)"
+  token surface_muted = "var(--fb-muted)"
+  token ink_fg = "var(--fb-fg)"
+  token ink_muted = "var(--fb-muted-fg)"
+  token accent_primary = "#3de4ae"
+  token accent_primary_fg = "#081a1d"
+  token line = "var(--fb-border)"
+  token line_card = "var(--fb-border)"
+  token nc = "#3de4ae"
+  token nc_soft = "rgba(61, 228, 174, 0.14)"
+  token nc_line = "rgba(61, 228, 174, 0.46)"
+  token nc_ink = "#081a1d"
+  token cl = "#66b4f2"
+  token cl_soft = "rgba(102, 180, 242, 0.14)"
+  token cl_line = "rgba(102, 180, 242, 0.44)"
+  token fr = "#f5af5f"
+  token fr_soft = "rgba(245, 175, 95, 0.14)"
+  token fr_line = "rgba(245, 175, 95, 0.44)"
+  token link_fg = "#3de4ae"
+  token comlink_fg = "#66b4f2"
+  token comlink_bg = "rgba(102, 180, 242, 0.12)"
+  token comlink_border = "rgba(102, 180, 242, 0.44)"
+  token chat_bar_bg = "#0a1f23"
+  token plasma_slider_hue = "#3de4ae"
+  token ok_fg = "color-mix(in srgb, var(--ok-hue) 68%, var(--ink-fg))"
+  token warn_fg = "color-mix(in srgb, var(--warn-hue) 68%, var(--ink-fg))"
+  token err_fg = "color-mix(in srgb, var(--err-hue) 70%, var(--ink-fg))"
+  token sealed_fg = "color-mix(in srgb, var(--sealed-hue) 66%, var(--ink-fg))"
+  token info_fg = "color-mix(in srgb, var(--accent-primary) 78%, var(--ink-fg))"
+  token bg_glow = "radial-gradient(56% 42% at 80% 0%, rgba(61, 228, 174, 0.14), transparent 70%)"
+  token bg = "#081a1d"
+  token bg_canvas = "#081a1d"
+  token bg_panel = "#0d252a"
+  token bg_card = "#0d252a"
+  token bg_sec = "#133238"
+  token surface = "#0d252a"
+  token paper = "#081a1d"
+  token fg = "#d9ffe9"
+  token fg_dim = "#9ac4b8"
+  token fg_mute = "#9ac4b8"
+  token ink = "#d9ffe9"
+  token ink_dim = "#9ac4b8"
+  token ink_mute = "#9ac4b8"
+  token accent = "#3de4ae"
+  token second = "#66b4f2"
+  token border = "#1e494f"
+  token cid_font_display = "'Adwaita Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, Helvetica, sans-serif"
+  token cid_font_body = "'Adwaita Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, Helvetica, sans-serif"
+  token cid_font_mono = "ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Courier New', monospace"
+  token cid_display_weight = "700"
+  token cid_display_style = "italic"
+  token cid_display_tracking = "-0.04em"
+  token sans = "var(--cid-font-body)"
+  token mono = "var(--cid-font-mono)"
+  background_color = "var(--cid-bg)"
+  background_image = "repeating-linear-gradient(90deg, rgba(61, 228, 174, 0.05) 0 1px, transparent 1px 22px), radial-gradient(56% 42% at 80% 0%, rgba(61, 228, 174, 0.14), transparent 70%)"
+  color = "var(--cid-ink)"
+  font_family = "var(--cid-font-body)"
+  min_height = "100%"
+end
+
+rule ":where(:root[data-theme=\"light\"]) [data-world=\"nectere\"]:not([data-world-mode=\"native\"]), [data-world=\"nectere\"][data-theme=\"light\"]:not([data-world-mode=\"native\"]), [data-world=\"nectere\"][data-world-mode=\"alt\"]"
+  token cid_bg = "#eef8f4"
+  token cid_surface = "#ffffff"
+  token cid_surface_alt = "#dff1ea"
+  token cid_ink = "#081a1d"
+  token cid_ink_muted = "#2d5257"
+  token cid_accent = "#0a7c5c"
+  token cid_accent_2 = "#1d63a8"
+  token cid_accent_ink = "#ffffff"
+  token cid_link = "#076b4f"
+  token cid_highlight = "#b56312"
+  token cid_border = "#b8dcd0"
+  token cid_border_strong = "#0a7c5c"
+  token fb_bg = "#eef8f4"
+  token fb_deep = "#e2f2eb"
+  token fb_code = "#081a1d"
+  token fb_bar = "rgba(238, 248, 244, 0.94)"
+  token fb_content = "#ffffff"
+  token fb_card = "#ffffff"
+  token fb_card_hover = "#e7f5ef"
+  token fb_secondary = "#dff1ea"
+  token fb_muted = "#d1e9e0"
+  token fb_fg = "#081a1d"
+  token ink_secondary = "#1b3d42"
+  token fb_muted_fg = "#2d5257"
+  token fb_dim_fg = "#446c72"
+  token fb_primary = "#0a7c5c"
+  token fb_primary_fg = "#ffffff"
+  token fb_border = "#b8dcd0"
+  token line_soft = "#d1e9e0"
+  token line_hi = "#0a7c5c"
+  token surface_bg = "var(--fb-bg)"
+  token surface_deep = "var(--fb-deep)"
+  token surface_content = "var(--fb-content)"
+  token surface_card = "var(--fb-card)"
+  token surface_card_hover = "var(--fb-card-hover)"
+  token surface_secondary = "var(--fb-secondary)"
+  token surface_muted = "var(--fb-muted)"
+  token ink_fg = "var(--fb-fg)"
+  token ink_muted = "var(--fb-muted-fg)"
+  token accent_primary = "#0a7c5c"
+  token accent_primary_fg = "#ffffff"
+  token line = "var(--fb-border)"
+  token line_card = "var(--fb-border)"
+  token nc = "#0a7c5c"
+  token nc_soft = "rgba(10, 124, 92, 0.10)"
+  token nc_line = "rgba(10, 124, 92, 0.36)"
+  token nc_ink = "#ffffff"
+  token cl = "#1d63a8"
+  token cl_soft = "rgba(29, 99, 168, 0.10)"
+  token cl_line = "rgba(29, 99, 168, 0.36)"
+  token fr = "#b56312"
+  token fr_soft = "rgba(181, 99, 18, 0.10)"
+  token fr_line = "rgba(181, 99, 18, 0.36)"
+  token link_fg = "#076b4f"
+  token comlink_fg = "#1d63a8"
+  token comlink_bg = "rgba(29, 99, 168, 0.10)"
+  token comlink_border = "rgba(29, 99, 168, 0.36)"
+  token chat_bar_bg = "#dff1ea"
+  token plasma_slider_hue = "#0a7c5c"
+  token ok_fg = "#0a6e4b"
+  token warn_fg = "#8c4b08"
+  token err_fg = "#991b1b"
+  token sealed_fg = "#5b21b6"
+  token info_fg = "#1d63a8"
+  token bg = "#eef8f4"
+  token bg_canvas = "#eef8f4"
+  token bg_panel = "#ffffff"
+  token bg_card = "#ffffff"
+  token bg_sec = "#dff1ea"
+  token surface = "#ffffff"
+  token paper = "#eef8f4"
+  token fg = "#081a1d"
+  token fg_dim = "#2d5257"
+  token fg_mute = "#2d5257"
+  token ink = "#081a1d"
+  token ink_dim = "#2d5257"
+  token ink_mute = "#2d5257"
+  token accent = "#0a7c5c"
+  token second = "#1d63a8"
+  token border = "#b8dcd0"
+  background_image = "repeating-linear-gradient(90deg, rgba(10, 124, 92, 0.05) 0 1px, transparent 1px 22px), radial-gradient(56% 42% at 80% 0%, rgba(10, 124, 92, 0.08), transparent 70%)"
+end
+
+rule "[data-world=\"nectere\"] h1, [data-world=\"nectere\"] h2, [data-world=\"nectere\"] .cid-title"
+  font_family = "var(--cid-font-display)"
+  font_weight = "var(--cid-display-weight)"
+  font_style = "var(--cid-display-style)"
+  letter_spacing = "var(--cid-display-tracking)"
+  color = "var(--cid-ink)"
+end
+
+rule "[data-world=\"nectere\"] .brand-name"
+  font_family = "var(--cid-font-display)"
+  font_style = "italic"
+  font_weight = "700"
+  letter_spacing = "-0.03em"
+end
+
+rule "[data-world=\"nectere\"] .cid-brand-img"
+  display = "block"
+  border_radius = "8px"
+  flex_shrink = "0"
+end
+
+rule "[data-world=\"nectere\"] code, [data-world=\"nectere\"] pre, [data-world=\"nectere\"] .mono, [data-world=\"nectere\"] .cid-mono"
+  font_family = "var(--cid-font-mono)"
+end
+
+rule "[data-world=\"nectere\"] .cid-lead a, [data-world=\"nectere\"] .cid-turn a, [data-world=\"nectere\"] .cid-device-meta a, [data-world=\"nectere\"] .lead a, [data-world=\"nectere\"] .install-steps a, [data-world=\"nectere\"] .footer-disclaimer a"
+  color = "var(--cid-link)"
+end
+
+rule "[data-world=\"nectere\"] a:focus-visible, [data-world=\"nectere\"] button:focus-visible, [data-world=\"nectere\"] input:focus-visible, [data-world=\"nectere\"] select:focus-visible"
+  outline = "3px solid var(--cid-highlight)"
+  outline_offset = "3px"
+end
+
+rule "[data-world=\"nectere\"] .cid-hero"
+  background_color = "transparent"
+  color = "var(--cid-ink)"
+  padding = "clamp(28px, 4vw, 52px) clamp(18px, 3vw, 36px) clamp(28px, 3.6vw, 44px)"
+  border_bottom = "1px solid var(--cid-border)"
+  scroll_margin_top = "calc(var(--topbar-height, 96px) + 12px)"
+end
+
+rule "[data-world=\"nectere\"] .cid-hero-in"
+  max_width = "1280px"
+  margin = "0 auto"
+  display = "grid"
+  grid_template_columns = "minmax(0, 1.02fr) minmax(0, 1.24fr)"
+  gap = "clamp(22px, 3.2vw, 46px)"
+  align_items = "start"
+end
+
+rule "[data-world=\"nectere\"] .cid-eyebrow"
+  display = "flex"
+  flex_wrap = "wrap"
+  align_items = "center"
+  gap = "10px"
+  margin = "0 0 14px"
+  font_family = "var(--cid-font-mono)"
+  font_size = "12px"
+  letter_spacing = "0.08em"
+  text_transform = "uppercase"
+  color = "var(--cid-ink-muted)"
+end
+
+rule "[data-world=\"nectere\"] .cid-pill"
+  display = "inline-flex"
+  align_items = "center"
+  padding = "3px 10px"
+  border_radius = "999px"
+  border = "1px solid var(--cid-border-strong)"
+  background = "var(--cid-surface-alt)"
+  color = "var(--cid-ink)"
+  font_weight = "700"
+end
+
+rule "[data-world=\"nectere\"] .cid-title"
+  margin = "0 0 16px"
+  font_size = "clamp(32px, 4.1vw, 54px)"
+  line_height = "1.04"
+end
+
+rule "[data-world=\"nectere\"] .cid-lead"
+  display = "grid"
+  gap = "11px"
+  margin = "0 0 18px"
+  max_width = "58ch"
+  font_size = "15.5px"
+  line_height = "1.58"
+  color = "var(--cid-ink-muted)"
+end
+
+rule "[data-world=\"nectere\"] .cid-lead p"
+  margin = "0"
+end
+
+rule "[data-world=\"nectere\"] .cid-lead strong"
+  color = "var(--cid-ink)"
+  font_weight = "650"
+end
+
+rule "[data-world=\"nectere\"] .cid-turn"
+  margin = "0 0 18px"
+  padding = "12px 15px"
+  border_left = "3px solid var(--cid-accent)"
+  border_radius = "0 8px 8px 0"
+  background = "var(--cid-surface)"
+  color = "var(--cid-ink)"
+  font_size = "14px"
+  line_height = "1.5"
+end
+
+rule "[data-world=\"nectere\"] .cid-hero-cta"
+  display = "flex"
+  flex_wrap = "wrap"
+  gap = "8px"
+  margin_top = "16px"
+end
+
+rule "[data-world=\"nectere\"] .cid-hero-cta .cta-primary, [data-world=\"nectere\"] .cid-hero-cta .cta-secondary"
+  min_height = "44px"
+  padding = "0 16px"
+  font_size = "13.5px"
+end
+
+rule "[data-world=\"nectere\"] .cta-primary"
+  background = "var(--cid-accent)"
+  color = "var(--cid-accent-ink)"
+  border = "1px solid var(--cid-accent)"
+  font_weight = "700"
+end
+
+rule "[data-world=\"nectere\"] .cta-secondary"
+  background = "var(--cid-surface)"
+  color = "var(--cid-ink)"
+  border = "1px solid var(--cid-border)"
+end
+
+rule "[data-world=\"nectere\"] .cta-secondary:hover"
+  border_color = "var(--cid-border-strong)"
+  background = "var(--cid-surface-alt)"
+end
+
+rule "[data-world=\"nectere\"] .cid-stage-card"
+  position = "relative"
+  overflow = "hidden"
+  background = "var(--cid-surface)"
+  border = "1.5px solid var(--cid-border-strong)"
+  border_radius = "12px"
+  padding = "18px 16px 16px"
+  box_shadow = "0 14px 40px rgba(0, 0, 0, 0.28)"
+end
+
+rule "[data-world=\"nectere\"] .cid-stage-card::before, [data-world=\"nectere\"] .hero-band::before"
+  content = "\"\""
+  position = "absolute"
+  top = "0"
+  left = "0"
+  right = "0"
+  height = "3px"
+  background = "linear-gradient(90deg, #3de4ae 0%, #66b4f2 36%, #e9f6ca 68%, #f5af5f 100%)"
+  pointer_events = "none"
+end
+
+rule "[data-world=\"nectere\"] .hero-band"
+  overflow = "hidden"
+end
+
+rule "[data-world=\"nectere\"] .cid-stage-head"
+  display = "flex"
+  justify_content = "space-between"
+  align_items = "baseline"
+  gap = "12px"
+  flex_wrap = "wrap"
+  margin_bottom = "8px"
+end
+
+rule "[data-world=\"nectere\"] .cid-stage-head h2"
+  margin = "0"
+  font_size = "20px"
+  line_height = "1.2"
+end
+
+rule "[data-world=\"nectere\"] .cid-stage-tag"
+  font_size = "11.5px"
+  font_weight = "700"
+  letter_spacing = "0.06em"
+  text_transform = "uppercase"
+  color = "var(--cid-link)"
+end
+
+rule "[data-world=\"nectere\"] .cid-stage-help"
+  margin = "0 0 12px"
+  font_size = "13.5px"
+  line_height = "1.48"
+  color = "var(--cid-ink-muted)"
+end
+
+rule "[data-world=\"nectere\"] .cid-stage"
+  width = "100%"
+  overflow = "hidden"
+  border_radius = "8px"
+  border = "1px solid var(--cid-border)"
+  background = "#081a1d"
+  user_select = "none"
+  touch_action = "pan-y"
+  cursor = "pointer"
+end
+
+rule "[data-world=\"nectere\"] .cid-stage.cid-drag"
+  cursor = "ew-resize"
+end
+
+rule "[data-world=\"nectere\"] .cid-stage.cid-hold"
+  touch_action = "none"
+end
+
+rule "[data-world=\"nectere\"] .cid-stage svg"
+  display = "block"
+  width = "100%"
+  height = "auto"
+  aspect_ratio = "5 / 3"
+end
+
+rule "[data-world=\"nectere\"] .cid-controls"
+  display = "flex"
+  flex_wrap = "wrap"
+  align_items = "center"
+  gap = "10px"
+  margin_top = "14px"
+end
+
+rule "[data-world=\"nectere\"] .cid-btn"
+  min_height = "44px"
+  display = "inline-flex"
+  align_items = "center"
+  justify_content = "center"
+  gap = "8px"
+  padding = "0 15px"
+  border = "1.5px solid var(--cid-border-strong)"
+  border_radius = "7px"
+  background = "var(--cid-surface-alt)"
+  color = "var(--cid-ink)"
+  font_family = "var(--cid-font-body)"
+  font_size = "14px"
+  font_weight = "600"
+  text_decoration = "none"
+  cursor = "pointer"
+  touch_action = "manipulation"
+end
+
+rule "[data-world=\"nectere\"] .cid-btn:hover"
+  border_color = "var(--cid-accent)"
+  background = "var(--cid-bg)"
+end
+
+rule "[data-world=\"nectere\"] .cid-btn[aria-pressed=\"true\"], [data-world=\"nectere\"] .cid-btn.cid-btn-strong"
+  background = "var(--cid-accent)"
+  color = "var(--cid-accent-ink)"
+  border_color = "var(--cid-accent)"
+end
+
+rule "[data-world=\"nectere\"] .cid-btn-reset"
+  margin_left = "auto"
+  border_style = "dashed"
+  background = "transparent"
+end
+
+rule "[data-world=\"nectere\"] .cid-slider"
+  display = "flex"
+  align_items = "center"
+  gap = "12px"
+  flex = "1 1 240px"
+  min_height = "44px"
+  font_size = "14px"
+  color = "var(--cid-ink)"
+end
+
+rule "[data-world=\"nectere\"] .cid-slider input"
+  flex = "1"
+  min_width = "110px"
+  height = "44px"
+  accent_color = "var(--cid-accent)"
+  cursor = "ew-resize"
+end
+
+rule "[data-world=\"nectere\"] .cid-slider output"
+  font_family = "var(--cid-font-mono)"
+  font_size = "13.5px"
+  font_weight = "700"
+  color = "var(--cid-link)"
+  white_space = "nowrap"
+end
+
+rule "[data-world=\"nectere\"] .cid-reply"
+  margin = "14px 0 0"
+  padding = "12px 14px"
+  border_radius = "8px"
+  background = "var(--cid-surface-alt)"
+  border = "1px solid var(--cid-border)"
+  font_size = "14.5px"
+  line_height = "1.5"
+  color = "var(--cid-ink)"
+end
+
+rule "[data-world=\"nectere\"] .cid-disclosure"
+  margin = "10px 0 0"
+  font_size = "12px"
+  line_height = "1.45"
+  color = "var(--cid-ink-muted)"
+end
+
+rule "[data-world=\"nectere\"] .cid-device-row"
+  display = "flex"
+  align_items = "center"
+  gap = "14px"
+  margin_top = "18px"
+  padding_top = "14px"
+  border_top = "1px solid var(--cid-border)"
+end
+
+rule "[data-world=\"nectere\"] .cid-device-mark svg, [data-world=\"nectere\"] .cid-device-mark img"
+  display = "block"
+  width = "68px"
+  height = "auto"
+end
+
+rule "[data-world=\"nectere\"] .cid-device-meta"
+  font_size = "13px"
+  line_height = "1.45"
+  color = "var(--cid-ink-muted)"
+end
+
+rule "[data-world=\"nectere\"] .cid-device-meta strong"
+  color = "var(--cid-ink)"
+end
+
+rule "[data-world=\"nectere\"] .cid-noscript"
+  margin_top = "12px"
+  padding = "12px 14px"
+  border = "1px dashed var(--cid-border-strong)"
+  border_radius = "8px"
+  background = "var(--cid-surface-alt)"
+  color = "var(--cid-ink)"
+  font_size = "13.5px"
+  line_height = "1.5"
+end
+
+rule "[data-world=\"nectere\"] .cid-main-flow"
+  padding_top = "32px"
+  padding_bottom = "64px"
+  display = "flex"
+  flex_direction = "column"
+  gap = "52px"
+end
+
+rule "[data-world=\"nectere\"] .cid-loom-divider"
+  display = "flex"
+  align_items = "center"
+  gap = "16px"
+  margin = "-10px 0 -22px"
+  color = "var(--cid-ink-muted)"
+  font_family = "var(--cid-font-mono)"
+  font_size = "11.5px"
+  letter_spacing = "0.06em"
+  text_transform = "uppercase"
+end
+
+rule "[data-world=\"nectere\"] .cid-loom-divider::before, [data-world=\"nectere\"] .cid-loom-divider::after"
+  content = "\"\""
+  flex = "1"
+  height = "1px"
+  background = "var(--cid-border)"
+end
+
+rule "[data-world=\"nectere\"] .cid-loom-divider .cid-device-mark svg"
+  width = "44px"
+end
+
+rule "[data-world=\"nectere\"] .graph-surface[data-living-grid]:not([data-living-grid=\"off\"])"
+  background_color = "#061518"
+  token surface_card = "#0d252a"
+  token surface_content = "#0a1f23"
+  token surface_secondary = "#133238"
+  token line = "#1e494f"
+  token line_card = "#1e494f"
+end
+
+rule "[data-world=\"nectere\"] .fari-inspector pre"
+  background_color = "var(--fb-code)"
+  border_color = "var(--cid-border)"
+  color = "#d9ffe9"
+end
+
+rule "[data-world=\"nectere\"] .fari-inspector pre code"
+  background = "transparent"
+  border = "none"
+  color = "#d9ffe9"
+end
+
+rule "[data-world=\"nectere\"] .install-box code"
+  color = "#d9ffe9"
+end
+
+rule "[data-world=\"nectere\"] .cid-footer-device svg"
+  display = "block"
+  width = "38px"
+  height = "auto"
+  opacity = "0.78"
+end
+
+media "(max-width: 960px)"
+  rule "[data-world=\"nectere\"] .cid-hero-in"
+    grid_template_columns = "minmax(0, 1fr)"
+  end
+end
+
+media "(prefers-reduced-motion: reduce)"
+  rule "[data-world=\"nectere\"] *, [data-world=\"nectere\"] *::before, [data-world=\"nectere\"] *::after"
+    animation = "none" important
+    transition = "none" important
+  end
+end
+end
