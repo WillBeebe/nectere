@@ -36,7 +36,7 @@ COMMANDS = (
     "nectere-ext", "dag-ctl", "fides", "nectere-guides", "nectere-tapers", "nectere-fari-gateway", "nectere-mcp", "nectere-hook", "nectere-gate-witness",
     "nectere-proof-verifier", "nectere-pacer", "nectere-budget-treasurer",
     "nectere-liveness-detector", "nectere-actuator", "nectere-mesh-broker",
-    "nectere-event-sentinel", "nectere-exec", "nectere-compute", "nectere-obligations",
+    "nectere-event-sentinel", "nectere-exec", "nectere-compute", "nectere-obligations", "nectere-voice",
 )
 
 
@@ -52,6 +52,12 @@ def verify_binary(reader, command, expected_settings):
         binary.flush()
         info = json.loads(subprocess.check_output(["go", "version", "-m", "-json", binary.name]))
     settings = {setting["Key"]: setting["Value"] for setting in info["Settings"]}
+    if command == "dag-runner":
+        deps = {dep["Path"]: dep for dep in info["Deps"]}
+        for name, version in (("comlink", "v1.6.0"), ("fari/wire", "v0.0.0-20261221054337-6f0bf12bd22e")):
+            dep = deps.get(f"github.com/WillBeebe/{name}", {})
+            if dep.get("Version") != version or dep.get("Replace"):
+                raise ValueError(f"{command} must link the reviewed {name} {version}")
     external = command in {"nectere-pacer", "nectere-gate-witness"}
     module = "nectere-extensions" if external else "nectere"
     if command == "nectere-tui":

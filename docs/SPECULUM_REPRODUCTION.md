@@ -131,3 +131,34 @@ Security-critical states (`unverifiable`, `expired`, `revoked`) **always** retur
 `StageCapsule(ctx, dir, opts)` stages `policy.json`, `capsule.speculum`, retained `receipts/*.faris`, and the resumable Portus `owner` deliverable before committing the visibility point `capsule-evidence.json`:
 - **Before commit** (policy-only, `unavailable`, `signed_mismatch`, or interrupted Portus transfer): `Proof(dir, pin, now)` returns `os.ErrNotExist`; retrying `StageCapsule` safely resumes and recovers one consistent state.
 - **After commit**: `Proof(dir, pin, now)` re-reads and cryptographically re-verifies all staged bytes on disk at `now`, emitting a deterministic `nectere/reproduction-receipt/v1` JSON document directly consumable by `VerifiedOutput`, `PublishOutput`, Vestigium (`IngestReceipt`), and Legatus (`ExtractReproductionsFromReport`).
+
+### Fari 5 aggregate receipts
+
+The [timing fixture](../internal/reproduction/testdata/fari5/aggregate.json)
+contains embedded and detached `.faris` attestations from Fari's writer.
+The signed labels bind `program_sha256` to the source bytes of
+`examples/fari5/timing.fari`, `interface_sha256` to the compiler's public
+contract and `report_sha256` to the exact aggregate JSON bytes.
+Its trial counts and public test identity are synthetic. Never use the fixture
+as release evidence or its identity for a real receipt.
+
+From the Nectere root, verify both readers against the published module pins
+and exercise interruption, recovery and selective rechecking.
+
+```sh
+GOWORK=off go test -mod=readonly -race -count=1 ./internal/reproduction \
+  -run '^Test(Fari5AggregateReceipt|StageCapsuleVisibilityInterruptionRecoveryAndTamper)$'
+```
+
+Nectere and Speculum must agree on both forms and reject a changed detached
+report. When the program changes and the public contract stays fixed, Vestigium
+queues only the measurement and its dependent receipt.
+
+To compare a Fari 5 candidate with the pinned vector, set `FARI_ROOT` to its
+checkout. Run the [generator](../internal/reproduction/testdata/fari5/generate.go)
+from the candidate's wire module, leaving both module graphs intact.
+
+```sh
+fixture="$PWD/internal/reproduction/testdata/fari5"
+GOWORK=off go -C "$FARI_ROOT/wire" run -mod=readonly "$fixture/generate.go" | cmp - "$fixture/aggregate.json"
+```

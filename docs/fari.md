@@ -6,6 +6,52 @@ For Go callers, the [public Fari package](../fari/README.md) implements the Fari
 
 The browser dashboard uses [five Fari 4 surfaces](#render-task-progress-with-fari-4) for task selection, member filtering, progress style, theme selection and dependency navigation. Fari also compiles [Aurora's styles](../internal/server/themes) to CSS and drives the [animated graph backdrop](#animate-the-graph-backdrop).
 
+## Run a four-track Fari 5 call
+
+Nectere 1.29.0 ships the [Fari 5 RC1](https://github.com/WillBeebe/fari/releases/tag/v5.0.0-rc.1) timing policy in `dag-runner` with [Comlink 1.6.0](https://github.com/WillBeebe/comlink/releases/tag/v1.6.0). The server accepts four tracks for one two-second window on a local, answered call. The CLI needs a swarm ID, an operator token in `NECTERE_TOKEN` and an explicit target task. Choose an unclaimed or waiting task in a local swarm with TurnLoop enabled.
+
+```sh
+bin/nectere-voice -nectere "$NECTERE_URL" -swarm "$SWARM_ID" \
+  -timing observations.ndjson -hold-if-yes "$TASK"
+```
+
+Supply one JSON object per line. Use `-` in place of the file for standard input. The still and video frames are 64 × 36 grayscale bytes. Each audio block is 320 mono signed 16-bit little-endian samples at 16 kHz. Encode media bytes as base64 in `data`. Supply one `still`, two `video` and two `audio` observations using slots 0 and 1 for video and audio. Send `caption` with `text` set to `together` or `apart` and a positive `revision`. A draft uses `partial: true`. End with `{"kind":"finish"}` or `{"kind":"cancel"}`. The [packaged test](../internal/mcp/packaged_conversation_test.go) shows a full input sequence.
+
+Only a verified final yes can hold the selected task. Check `applied` and `checkpoint` in the last response. If delivery of that response fails, read back the task before making another attempt. The ordinary voice and transcript commands keep their existing behavior.
+
+### Run the local example
+
+Run these commands from the Nectere checkout. The demo creates two local endpoints, a temporary SQLite swarm and a single test task. Running it authorizes one hold on that task. It has no option to select an existing swarm or an external number.
+
+```sh
+make demo-fari5
+make check-fari5
+```
+
+The [call adapter](../internal/conversation/timing/pair.go) uses a signed dial and answer. It sends two PCM blocks, a reference still, two video frames and a revisable caption over the same encrypted circuit. These deterministic inputs exercise real delivery without a microphone, camera or paid provider. All sources deny recording.
+
+| Output | Receipt | Revision | Graph effect |
+| --- | ---: | ---: | --- |
+| Preview no | 6 | 6 | None |
+| Corrected preview yes | 7 | 7 | None |
+| Final yes after all four watermarks | 11 | 8 | One hold on `timing_check` |
+
+The [manager grant](../internal/swarm/hold_grant.go) binds the operator and task version before media arrives. The [host](../internal/conversation/timing/hold.go) checks the answer channel, producer, epoch, policy and grant before `VoiceSession.Deliver` signs the edit. The manager rechecks under the task lock. A successful hold generates one opaque TurnLoop evidence reference and one verified checkpoint. The report reads back the board entry, task status and committed observation. A failed checkpoint after a committed edit is reported separately. The host never retries the command to recover a missing observation.
+
+`make check-fari` includes both answered-call tests. The [integration checks](../internal/conversation/timing/hold_test.go) exercise stale grants, cancellation, changed streams, concurrent final delivery, manager restart and observation replay. They require Go race support and cached dependencies. Ordinary builds use the generated Go policies and public wire module pinned to RC1 in [go.mod](../go.mod).
+
+The [build driver](../internal/faribuild/conversation.go) runs the compiler from a trusted sibling `../fari/wire` checkout. Set `FARI_WIRE` to select another checkout. The driver compares runtime sources and generated code with the reviewed [caption](../internal/conversation/caption/pins.sha256) and [timing](../internal/conversation/timing/pins.sha256) manifests. The source parity check runs under `make check-fari5-source`. To build the standalone demo from the production packages, run `go build -o /tmp/faritiming ./internal/conversation/timing/cmd/demo`.
+
+### Qualify the Fari 5 release candidate
+
+For `v5.0.0-rc.1`, use a clean Git checkout at the [reviewed Fari commit](../internal/faribuild/testdata/fari5.commit). From Nectere, point `FARI_WIRE` at the candidate's `wire` directory.
+
+```sh
+make qualify-fari5 FARI_WIRE=/path/to/clean/fari/wire
+```
+
+The target checks the revision and working tree before and after the run, including untracked and ignored files. Keep caches and build outputs outside the candidate. With module downloads and workspace overrides disabled, it builds the compiler from that checkout, runs `make check-fari` and the four-track demo, then compares the regenerated [aggregate fixture](SPECULUM_REPRODUCTION.md) byte for byte and tests its readers. Nectere keeps its published Comlink dependency for this check.
+
 ## Aurora and Classic
 
 Standalone dashboards start in Aurora. Hosted sidecars start in Classic so their palette can follow the host. Choose **More swarm actions (…) → Theme** to change either one. The [theme picker](../internal/server/surfaces/themepicker/theme_picker.fari) updates the current page immediately. The host saves the choice under `nectere.dashboard.theme` in local storage for this browser origin. When storage is unavailable the choice lasts for the page session.

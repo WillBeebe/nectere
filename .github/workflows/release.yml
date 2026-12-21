@@ -87,7 +87,7 @@ jobs:
           "$RUNNER_TEMP/claude-nectere/bin/dag-ctl" --version
           "$RUNNER_TEMP/opencode-nectere/bin/dag-runner" --version
           "$RUNNER_TEMP/opencode-nectere/bin/dag-ctl" --version
-          NECTERE_SMOKE_PLUGIN_ROOT="$RUNNER_TEMP/nectere" go test -count=1 -timeout 5m ./internal/mcp -run '^TestPackaged(Witness(Review|PendingReviewResumesAfterRestart)|BrokeredVerifyWorkerLaunchAndRestart)$'
+          NECTERE_SMOKE_PLUGIN_ROOT="$RUNNER_TEMP/nectere" go test -count=1 -timeout 5m ./internal/mcp -run '^TestPackaged(Fari5Conversation|Witness(Review|PendingReviewResumesAfterRestart)|BrokeredVerifyWorkerLaunchAndRestart)$'
       - uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.os }}-${{ matrix.arch }}

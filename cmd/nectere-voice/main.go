@@ -22,6 +22,20 @@ import (
 	"time"
 )
 
+// A draft belongs to one utterance. Use only the last successful preview
+// from this client, even if another client is using the same swarm.
+type draft struct {
+	StreamGeneration string `json:"stream_generation,omitempty"`
+	DraftID          string `json:"draft_id,omitempty"`
+}
+
+func (d draft) finalKind() string {
+	if d.DraftID == "" {
+		return "say"
+	}
+	return "end"
+}
+
 type voiceResp struct {
 	SwarmID    string `json:"swarm_id"`
 	Applied    bool   `json:"applied"`
@@ -29,6 +43,7 @@ type voiceResp struct {
 	Transcript string `json:"transcript"`
 	Error      string `json:"error,omitempty"`
 	Frame      struct {
+		draft
 		Kind string `json:"kind"`
 		Seq  int    `json:"seq"`
 		Root string `json:"root"`
@@ -48,19 +63,21 @@ type voiceResp struct {
 
 func main() {
 	var (
-		nectereURL  = flag.String("nectere", "http://127.0.0.1:4173", "Nectere HTTP server base URL")
-		swarmID     = flag.String("swarm", "", "Target swarm ID (if empty, uses first active swarm or -seed)")
-		seedDemo    = flag.Bool("seed", false, "Seed a fresh 5-node demo swarm before listening")
-		token       = flag.String("token", os.Getenv("NECTERE_TOKEN"), "Optional Nectere operator Bearer token")
-		adaKey      = flag.String("ada-key", os.Getenv("ADA_API_KEY"), "Ada API key (forwarded via X-Ada-Api-Key if set)")
-		audioModel  = flag.String("audio-model", "groq/whisper-large-v3-turbo", "Ada audio transcription model on ada.containerlabs.io")
-		device      = flag.String("device", "default", "Audio input device for ffmpeg (Pulse/ALSA/AVFoundation)")
-		inputFmt    = flag.String("format", "", "Override ffmpeg input format (default: pulse/alsa on linux, avfoundation on darwin)")
-		threshold   = flag.Float64("vad-rms", 0.018, "RMS energy threshold (0..1) for voice activity detection")
-		silenceMs   = flag.Int("silence-ms", 260, "Trailing silence (ms) before committing <end> frame")
-		partMs      = flag.Int("part-ms", 420, "Interval (ms) during speech to emit provisional <part> ghost frames (0 disables)")
-		stdinMode   = flag.Bool("stdin", false, "Read spoken commands from stdin instead of microphone")
-		wavFile     = flag.String("wav", "", "Send a single WAV file and exit")
+		nectereURL = flag.String("nectere", "http://127.0.0.1:4173", "Nectere HTTP server base URL")
+		swarmID    = flag.String("swarm", "", "Target swarm ID (if empty, uses first active swarm or -seed)")
+		seedDemo   = flag.Bool("seed", false, "Seed a fresh 5-node demo swarm before listening")
+		token      = flag.String("token", os.Getenv("NECTERE_TOKEN"), "Optional Nectere operator Bearer token")
+		adaKey     = flag.String("ada-key", os.Getenv("ADA_API_KEY"), "Ada API key (forwarded via X-Ada-Api-Key if set)")
+		audioModel = flag.String("audio-model", "groq/whisper-large-v3-turbo", "Ada audio transcription model on ada.containerlabs.io")
+		device     = flag.String("device", "default", "Audio input device for ffmpeg (Pulse/ALSA/AVFoundation)")
+		inputFmt   = flag.String("format", "", "Override ffmpeg input format (default: pulse/alsa on linux, avfoundation on darwin)")
+		threshold  = flag.Float64("vad-rms", 0.018, "RMS energy threshold (0..1) for voice activity detection")
+		silenceMs  = flag.Int("silence-ms", 260, "Trailing silence (ms) before committing <end> frame")
+		partMs     = flag.Int("part-ms", 420, "Interval (ms) during speech to emit provisional <part> ghost frames (0 disables)")
+		stdinMode  = flag.Bool("stdin", false, "Read spoken commands from stdin instead of microphone")
+		wavFile    = flag.String("wav", "", "Send a single WAV file and exit")
+		timingFile = flag.String("timing", "", "Read one Fari 5 timing conversation as JSON lines from a file or - for stdin")
+		holdIfYes  = flag.String("hold-if-yes", "", "Authorize a hold on this task only for a final yes from -timing")
 	)
 	flag.Parse()
 
@@ -71,6 +88,16 @@ func main() {
 	defer stop()
 
 	targetSwarm := strings.TrimSpace(*swarmID)
+	if *timingFile != "" || *holdIfYes != "" {
+		if *timingFile == "" || strings.TrimSpace(*holdIfYes) == "" || targetSwarm == "" || strings.TrimSpace(*token) == "" ||
+			*seedDemo || *stdinMode || *wavFile != "" {
+			log.Fatal("timing requires -timing FILE|- -swarm ID -hold-if-yes TASK and NECTERE_TOKEN or -token, and excludes -seed, -stdin and -wav")
+		}
+		if err := runTimingFile(ctx, hc, base, targetSwarm, *token, *holdIfYes, *timingFile); err != nil {
+			log.Fatalf("timing: %v", err)
+		}
+		return
+	}
 	if *seedDemo {
 		id, err := seedDemoSwarm(ctx, hc, base, *token)
 		if err != nil {
@@ -93,7 +120,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("read wav: %v", err)
 		}
-		if err := sendAudio(ctx, hc, base, targetSwarm, *token, *adaKey, *audioModel, "end", raw); err != nil {
+		if err := new(draft).sendAudio(ctx, hc, base, targetSwarm, *token, *adaKey, *audioModel, "say", raw); err != nil {
 			log.Fatalf("send wav: %v", err)
 		}
 		return
@@ -111,20 +138,21 @@ func main() {
 
 func runStdinLoop(ctx context.Context, hc *http.Client, base, swarmID, token, adaKey string) {
 	fmt.Println("[nectere-voice] stdin mode — type a command (prefix 'part:' for ghost preview, 'cancel' to abort):")
+	var current draft
 	sc := bufio.NewScanner(os.Stdin)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
 			continue
 		}
-		kind := "end"
+		kind := current.finalKind()
 		if strings.HasPrefix(line, "part:") {
 			kind = "part"
 			line = strings.TrimSpace(strings.TrimPrefix(line, "part:"))
 		} else if line == "cancel" {
 			kind = "cancel"
 		}
-		if err := sendTextFrame(ctx, hc, base, swarmID, token, adaKey, kind, line); err != nil {
+		if err := current.sendTextFrame(ctx, hc, base, swarmID, token, adaKey, kind, line); err != nil {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		}
 	}
@@ -183,6 +211,9 @@ func runMicLoop(
 	)
 	buf := make([]byte, frameBytes)
 	var utterance bytes.Buffer
+	var current draft
+	var preview chan error
+	var previewErr error
 	speaking := false
 	silentFrames := 0
 	framesSincePart := 0
@@ -200,6 +231,8 @@ func runMicLoop(
 		if rms >= threshold {
 			if !speaking {
 				speaking = true
+				current = draft{}
+				previewErr = nil
 				utterance.Reset()
 				framesSincePart = 0
 				fmt.Print("[mic] speech detected…\n")
@@ -209,10 +242,23 @@ func runMicLoop(
 			framesSincePart++
 			if partLimit > 0 && framesSincePart >= partLimit && utterance.Len() >= sampleRate/2 {
 				framesSincePart = 0
-				wav := wrapPCM16AsWAV(utterance.Bytes(), sampleRate)
-				go func(data []byte) {
-					_ = sendAudio(ctx, hc, base, swarmID, token, adaKey, audioModel, "part", data)
-				}(wav)
+				// Keep recording while one preview is in flight. Coalesce
+				// interim audio and wait for its identity before any successor.
+				if preview != nil {
+					select {
+					case previewErr = <-preview:
+						preview = nil
+					default:
+						continue
+					}
+				}
+				if previewErr == nil {
+					wav := wrapPCM16AsWAV(utterance.Bytes(), sampleRate)
+					preview = make(chan error, 1)
+					go func() {
+						preview <- current.sendAudio(ctx, hc, base, swarmID, token, adaKey, audioModel, "part", wav)
+					}()
+				}
 			}
 		} else if speaking {
 			utterance.Write(buf)
@@ -226,8 +272,18 @@ func runMicLoop(
 				// Ignore sub-120ms clicks/pops.
 				if len(pcm) >= sampleRate*2*120/1000 {
 					wav := wrapPCM16AsWAV(pcm, sampleRate)
-					if err := sendAudio(ctx, hc, base, swarmID, token, adaKey, audioModel, "end", wav); err != nil {
-						fmt.Fprintf(os.Stderr, "[mic] send error: %v\n", err)
+					if preview != nil {
+						previewErr = <-preview
+						preview = nil
+					}
+					if previewErr == nil {
+						previewErr = current.sendAudio(ctx, hc, base, swarmID, token, adaKey, audioModel, current.finalKind(), wav)
+					}
+					if previewErr != nil {
+						fmt.Fprintf(os.Stderr, "[mic] send error: %v\n", previewErr)
+						if current.DraftID != "" {
+							_ = current.sendTextFrame(ctx, hc, base, swarmID, token, adaKey, "cancel", "")
+						}
 					}
 				}
 			}
@@ -256,19 +312,19 @@ func wrapPCM16AsWAV(pcm []byte, sampleRate uint32) []byte {
 	_ = binary.Write(&b, binary.LittleEndian, uint32(36+dataLen))
 	b.WriteString("WAVEfmt ")
 	_ = binary.Write(&b, binary.LittleEndian, uint32(16))
-	_ = binary.Write(&b, binary.LittleEndian, uint16(1))            // PCM
-	_ = binary.Write(&b, binary.LittleEndian, uint16(1))            // mono
-	_ = binary.Write(&b, binary.LittleEndian, sampleRate)           // 16000 Hz
-	_ = binary.Write(&b, binary.LittleEndian, sampleRate*2)         // byte rate
-	_ = binary.Write(&b, binary.LittleEndian, uint16(2))            // block align
-	_ = binary.Write(&b, binary.LittleEndian, uint16(16))           // bits per sample
+	_ = binary.Write(&b, binary.LittleEndian, uint16(1))    // PCM
+	_ = binary.Write(&b, binary.LittleEndian, uint16(1))    // mono
+	_ = binary.Write(&b, binary.LittleEndian, sampleRate)   // 16000 Hz
+	_ = binary.Write(&b, binary.LittleEndian, sampleRate*2) // byte rate
+	_ = binary.Write(&b, binary.LittleEndian, uint16(2))    // block align
+	_ = binary.Write(&b, binary.LittleEndian, uint16(16))   // bits per sample
 	b.WriteString("data")
 	_ = binary.Write(&b, binary.LittleEndian, dataLen)
 	b.Write(pcm)
 	return b.Bytes()
 }
 
-func sendAudio(ctx context.Context, hc *http.Client, base, swarmID, token, adaKey, model, kind string, wav []byte) error {
+func (d *draft) sendAudio(ctx context.Context, hc *http.Client, base, swarmID, token, adaKey, model, kind string, wav []byte) error {
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
 	fw, err := mw.CreateFormFile("file", "utterance.wav")
@@ -279,6 +335,10 @@ func sendAudio(ctx context.Context, hc *http.Client, base, swarmID, token, adaKe
 		return err
 	}
 	_ = mw.WriteField("kind", kind)
+	if d.DraftID != "" {
+		_ = mw.WriteField("stream_generation", d.StreamGeneration)
+		_ = mw.WriteField("draft_id", d.DraftID)
+	}
 	_ = mw.WriteField("source", "path_a_daemon")
 	if model != "" {
 		_ = mw.WriteField("model", model)
@@ -293,41 +353,27 @@ func sendAudio(ctx context.Context, hc *http.Client, base, swarmID, token, adaKe
 		return err
 	}
 	req.Header.Set("Content-Type", mw.FormDataContentType())
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	if adaKey != "" {
-		req.Header.Set("X-Ada-Api-Key", adaKey)
-	}
-
-	t0 := time.Now()
-	resp, err := hc.Do(req)
-	roundTripMs := float64(time.Since(t0).Microseconds()) / 1000.0
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
-	}
-	printVoiceResp(raw, roundTripMs)
-	return nil
+	return d.send(hc, req, token, adaKey, kind)
 }
 
-func sendTextFrame(ctx context.Context, hc *http.Client, base, swarmID, token, adaKey, kind, transcript string) error {
-	payload, _ := json.Marshal(map[string]any{
-		"kind":        kind,
-		"transcript":  transcript,
-		"source":      "path_a_daemon",
-		"use_ada_llm": true,
-	})
+func (d *draft) sendTextFrame(ctx context.Context, hc *http.Client, base, swarmID, token, adaKey, kind, transcript string) error {
+	payload, _ := json.Marshal(struct {
+		draft
+		Kind       string `json:"kind"`
+		Transcript string `json:"transcript"`
+		Source     string `json:"source"`
+		UseAdaLLM  bool   `json:"use_ada_llm"`
+	}{*d, kind, transcript, "path_a_daemon", true})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		fmt.Sprintf("%s/api/swarms/%s/voice-frame", base, swarmID), bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	return d.send(hc, req, token, adaKey, kind)
+}
+
+func (d *draft) send(hc *http.Client, req *http.Request, token, adaKey, kind string) error {
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -346,22 +392,21 @@ func sendTextFrame(ctx context.Context, hc *http.Client, base, swarmID, token, a
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
-	printVoiceResp(raw, roundTripMs)
-	return nil
-}
-
-func printVoiceResp(raw []byte, roundTripMs float64) {
 	var vr voiceResp
 	if err := json.Unmarshal(raw, &vr); err != nil {
-		fmt.Printf("[fari] raw=%s\n", string(raw))
-		return
+		return fmt.Errorf("decode voice response: %w", err)
 	}
+	if kind == "part" && (vr.Frame.Kind != "part" || vr.Frame.StreamGeneration == "" || vr.Frame.DraftID == "") {
+		return fmt.Errorf("missing preview continuation")
+	}
+	*d = vr.Frame.draft
 	fmt.Printf("[fari <%s> #%d] %q -> op=%s task=%s applied=%v | ada=%.1fms parse=%.2fms verify=%.2fms dag=%.2fms rtt=%.1fms\n",
 		vr.Frame.Kind, vr.Frame.Seq, vr.Transcript, vr.Frame.Edit.Op, vr.Frame.Edit.Task, vr.Applied,
 		vr.Timing.TranscribeMs, vr.Timing.ParseMs, vr.Timing.FariVerifyMs, vr.Timing.DagMutateMs, roundTripMs)
 	if vr.Error != "" {
 		fmt.Printf("  note: %s\n", vr.Error)
 	}
+	return nil
 }
 
 func seedDemoSwarm(ctx context.Context, hc *http.Client, base, token string) (string, error) {

@@ -69,7 +69,44 @@ generate-fari-ui check-fari-ui:
 	go run ./internal/faribuild/cmd/farimotion -faric "$$compiler" $(if $(filter check-fari-ui,$@),-check); \
 	go run ./internal/faribuild/cmd/farimanifest $(if $(filter check-fari-ui,$@),-check) -v
 
-.PHONY: generate-fari sync-fari check-fari build-mcp
+.PHONY: generate-fari sync-fari check-fari check-fari5 demo-fari5 qualify-fari5 build-mcp
+# The two answered-call adapters run against reviewed runtime and policy pins.
+check-fari: check-fari5 check-fari5-source
+.PHONY: check-fari5-source
+check-fari5-source:
+	FARI_WIRE="$(abspath $(FARI_WIRE))" go test -mod=readonly -tags=fari5_integration -count=1 -run '^TestCheckedConversation$$' ./internal/faribuild
+check-fari5:
+	go test -mod=readonly -race -count=1 ./internal/conversation/... ./cmd/nectere-voice ./internal/voicegraph/timingapi
+	go test -mod=readonly -race -count=1 -run '^TestFari5' ./internal/server
+
+demo-fari5:
+	go run -mod=readonly ./internal/conversation/timing/cmd/demo
+
+# Qualification checks the entire candidate, including compiler sources.
+# Regular development checks still accept edited trees with matching pins.
+qualify-fari5:
+	@set -eu; \
+	wire="$$(cd "$(FARI_WIRE)" && pwd -P)"; \
+	pin="$$(cat internal/faribuild/testdata/fari5.commit)"; \
+	check_candidate() { \
+		test "$$(git -C "$$wire" rev-parse --show-prefix)" = wire/ && \
+		test "$$(git -C "$$wire" rev-parse --verify HEAD)" = "$$pin" || \
+			{ echo "FARI_WIRE must point to wire/ at Fari $$pin" >&2; exit 1; }; \
+		changes="$$(git -C "$$wire/.." status --porcelain --untracked-files=all --ignored=matching)"; \
+		test -z "$$changes" || { echo "Use a clean Fari checkout without extra files" >&2; exit 1; }; \
+	}; \
+	check_candidate; \
+	export GOWORK=off GOPROXY=off GOFLAGS=-mod=readonly; \
+	$(MAKE) check-fari FARI_WIRE="$$wire" FARIC=; \
+	$(MAKE) demo-fari5 FARI_WIRE="$$wire"; \
+	fixture="$$PWD/internal/reproduction/testdata/fari5"; \
+	vector="$$(mktemp)"; trap 'rm -f "$$vector"' EXIT; \
+	go -C "$$wire" run -mod=readonly "$$fixture/generate.go" > "$$vector"; \
+	cmp "$$vector" "$$fixture/aggregate.json"; \
+	go test -mod=readonly -count=1 -run '^TestFari5AggregateReceipt$$' ./internal/reproduction; \
+	check_candidate; \
+	echo "Qualified Fari $$pin"
+
 # Explicit maintenance targets. Regular builds need no sibling checkout.
 # Build from the same tree as the runtime snapshot to catch compiler drift.
 sync-fari check-fari:
@@ -125,6 +162,7 @@ build: build-mcp
 	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-mesh-broker ./cmd/nectere-mesh-broker
 	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-event-sentinel ./cmd/nectere-event-sentinel
 	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-compute ./cmd/nectere-compute
+	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-voice ./cmd/nectere-voice
 	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-obligations ./cmd/nectere-obligations
 	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-exec ./cmd/nectere-exec
 
@@ -222,9 +260,10 @@ dist: generate-fari
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-mesh-broker ./cmd/nectere-mesh-broker
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-event-sentinel ./cmd/nectere-event-sentinel
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-compute ./cmd/nectere-compute
+	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-voice ./cmd/nectere-voice
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-obligations ./cmd/nectere-obligations
 	CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o $(DIST_STAGE)/bin/nectere-exec ./cmd/nectere-exec
-	chmod +x $(DIST_STAGE)/sidecars/dag_runner/dag-runner $(DIST_STAGE)/bin/dag-ctl $(DIST_STAGE)/bin/fides $(DIST_STAGE)/bin/nectere-guides $(DIST_STAGE)/bin/nectere-tapers $(DIST_STAGE)/bin/nectere-fari-gateway $(DIST_STAGE)/bin/nectere-mcp $(DIST_STAGE)/bin/nectere-hook $(DIST_STAGE)/bin/nectere-ext $(DIST_STAGE)/bin/nectere-proof-verifier $(DIST_STAGE)/bin/nectere-budget-treasurer $(DIST_STAGE)/bin/nectere-liveness-detector $(DIST_STAGE)/bin/nectere-actuator $(DIST_STAGE)/bin/nectere-mesh-broker $(DIST_STAGE)/bin/nectere-event-sentinel $(DIST_STAGE)/bin/nectere-exec $(DIST_STAGE)/bin/nectere-compute $(DIST_STAGE)/bin/nectere-obligations
+	chmod +x $(DIST_STAGE)/sidecars/dag_runner/dag-runner $(DIST_STAGE)/bin/dag-ctl $(DIST_STAGE)/bin/fides $(DIST_STAGE)/bin/nectere-guides $(DIST_STAGE)/bin/nectere-tapers $(DIST_STAGE)/bin/nectere-fari-gateway $(DIST_STAGE)/bin/nectere-mcp $(DIST_STAGE)/bin/nectere-hook $(DIST_STAGE)/bin/nectere-ext $(DIST_STAGE)/bin/nectere-proof-verifier $(DIST_STAGE)/bin/nectere-budget-treasurer $(DIST_STAGE)/bin/nectere-liveness-detector $(DIST_STAGE)/bin/nectere-actuator $(DIST_STAGE)/bin/nectere-mesh-broker $(DIST_STAGE)/bin/nectere-event-sentinel $(DIST_STAGE)/bin/nectere-exec $(DIST_STAGE)/bin/nectere-compute $(DIST_STAGE)/bin/nectere-obligations $(DIST_STAGE)/bin/nectere-voice
 	cp plugin.json README.md mcp_config.json hooks.json .runtime_version $(DIST_STAGE)/
 	printf '%s\n' \
 		'import json, sys' \
@@ -272,7 +311,7 @@ dist: generate-fari
 
 clean:
 	rm -f bin/fides bin/nectere-guides bin/nectere-tapers bin/nectere-fari-gateway
-	rm -rf sidecars/dag_runner/dag-runner bin/dag-ctl bin/nectere-mcp bin/nectere-hook bin/nectere-ext bin/nectere-gate-witness bin/nectere-proof-verifier bin/nectere-pacer bin/nectere-budget-treasurer bin/nectere-liveness-detector bin/nectere-actuator bin/nectere-mesh-broker bin/nectere-event-sentinel bin/nectere-exec bin/nectere-compute bin/nectere-obligations bin/nectere-relay bin/nectere-tui $(DIST_DIR)
+	rm -rf sidecars/dag_runner/dag-runner bin/dag-ctl bin/nectere-mcp bin/nectere-hook bin/nectere-ext bin/nectere-gate-witness bin/nectere-proof-verifier bin/nectere-pacer bin/nectere-budget-treasurer bin/nectere-liveness-detector bin/nectere-actuator bin/nectere-mesh-broker bin/nectere-event-sentinel bin/nectere-exec bin/nectere-compute bin/nectere-obligations bin/nectere-voice bin/nectere-relay bin/nectere-tui $(DIST_DIR)
 
 # Shared trimmed binaries for Codex, Cursor, Claude, Claude MCPB, and OpenCode.
 # Phony so each Make invocation builds once for its current revision, platform,
@@ -294,6 +333,7 @@ DIST_COMMON_CMDS := \
 	nectere-mesh-broker \
 	nectere-event-sentinel \
 	nectere-compute \
+	nectere-voice \
 	nectere-obligations \
 	nectere-exec
 DIST_COMMON_BIN_STAGE := $(DIST_DIR)/staging/common-bin-$(TARGET_OS)-$(TARGET_ARCH)
@@ -614,9 +654,9 @@ smoke-package: validate
 	$(DIST_STAGE)/sidecars/dag_runner/dag-runner --version
 	$(DIST_STAGE)/bin/dag-ctl --version
 	$(DIST_STAGE)/bin/fides --version
-	NECTERE_SMOKE_PLUGIN_ROOT="$(abspath $(DIST_STAGE))" GOCACHE=$(GOCACHE) go test -count=1 ./internal/mcp -run '^TestPackaged(Witness(Review|PendingReviewResumesAfterRestart)|BrokeredVerifyWorkerLaunchAndRestart)$$'
+	NECTERE_SMOKE_PLUGIN_ROOT="$(abspath $(DIST_STAGE))" GOCACHE=$(GOCACHE) go test -count=1 ./internal/mcp -run '^TestPackaged(Fari5Conversation|Witness(Review|PendingReviewResumesAfterRestart)|BrokeredVerifyWorkerLaunchAndRestart)$$'
 
-OVERLAY_BINS := dag-ctl fides nectere-guides nectere-tapers nectere-ext nectere-mcp nectere-hook nectere-gate-witness nectere-proof-verifier nectere-pacer nectere-budget-treasurer nectere-liveness-detector nectere-actuator nectere-mesh-broker nectere-event-sentinel nectere-exec nectere-compute nectere-obligations
+OVERLAY_BINS := dag-ctl fides nectere-guides nectere-tapers nectere-ext nectere-mcp nectere-hook nectere-gate-witness nectere-proof-verifier nectere-pacer nectere-budget-treasurer nectere-liveness-detector nectere-actuator nectere-mesh-broker nectere-event-sentinel nectere-exec nectere-compute nectere-obligations nectere-voice
 
 overlay-dev: build
 	@test -n "$(OVERLAY_DIR)" || { echo "ERROR: OVERLAY_DIR is required (e.g. make overlay-dev OVERLAY_DIR=/path/to/overlay)" >&2; exit 1; }

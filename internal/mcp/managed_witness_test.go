@@ -27,8 +27,16 @@ type packagedDaemon struct{ rt mcp.RuntimeInfo }
 
 func startPackagedDaemon(t *testing.T, root, dir string) (*packagedDaemon, func()) {
 	t.Helper()
+	return launchPackagedDaemon(t, root, dir, false)
+}
+
+func launchPackagedDaemon(t *testing.T, root, dir string, liveTurnLoop bool) (*packagedDaemon, func()) {
+	t.Helper()
 	cmd := exec.Command(filepath.Join(root, "sidecars", "dag_runner", "dag-runner"))
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "PLUGIN_DATA=" + dir, "PLUGIN_ROOT=" + root, "ANTIGRAVITY_EXECUTABLE_DATA_DIR=" + dir, "ANTIGRAVITY_SIDECAR_WEB_PORT=0", "NECTERE_TURNLOOP_ENABLE=0"}
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "PLUGIN_DATA=" + dir, "PLUGIN_ROOT=" + root, "ANTIGRAVITY_EXECUTABLE_DATA_DIR=" + dir, "ANTIGRAVITY_SIDECAR_WEB_PORT=0"}
+	if !liveTurnLoop {
+		cmd.Env = append(cmd.Env, "NECTERE_TURNLOOP_ENABLE=0")
+	}
 	for _, key := range []string{"NECTERE_OPERATION_JOURNAL", "NECTERE_ROLLBACK_GUARD_BINARY", "NECTERE_ROLLBACK_GUARD_SHA256"} {
 		if val := os.Getenv(key); val != "" {
 			cmd.Env = append(cmd.Env, key+"="+val)

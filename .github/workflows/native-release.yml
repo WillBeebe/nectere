@@ -1,0 +1,121 @@
+name: Native release checks
+
+on:
+  push:
+    branches: [release/nectere-fari5]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Published clients and conversation on ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04-arm, target: linux-arm64 }
+          - { runner: macos-15-intel, target: darwin-amd64 }
+          - { runner: ubuntu-24.04, target: linux-amd64 }
+          - { runner: macos-15, target: darwin-arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      GOWORK: 'off'
+      TARGET: ${{ matrix.target }}
+      FARI_SUM: c0e0828fd0c1e5c0fbd3fea01cf98117150d0c089eaa3f0c64ef21f8120d5f3f
+      COMLINK_SUM: 213870870e2b5aa34c2fd751912536717861e1d938212b3bff4092a4faf9e8c3
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: nectere
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: WillBeebe/fari
+          ref: 6f0bf12bd22e40c6ca4136c2826bd49ba5ee3dff
+          path: src-fari
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: WillBeebe/comlink
+          ref: 241d1cce1c3637e469285643f2935dcbc446906e
+          path: src-comlink
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: nectere/go.mod
+          cache: false
+
+      - name: Verify the host and public release assets before execution
+        run: |
+          set -euo pipefail
+          uname -sm
+          go version
+          test "$(go env GOHOSTOS)-$(go env GOHOSTARCH)" = "$TARGET"
+          verify_release() (
+            repo=$1 tag=$2 pin=$3
+            shift 3
+            mkdir -p "out/$repo"
+            cd "out/$repo"
+            base="https://github.com/WillBeebe/$repo/releases/download/$tag"
+            curl -fsSL --retry 3 --proto '=https' "$base/SHA256SUMS" -o SHA256SUMS
+            printf '%s  SHA256SUMS\n' "$pin" | shasum -a 256 -c -
+            for asset in "$@"; do
+              curl -fsSL --retry 3 --proto '=https' "$base/$asset" -o "$asset"
+              awk -v name="$asset" '$2 == name' SHA256SUMS | shasum -a 256 -c -
+            done
+          )
+          verify_release fari v5.0.0-rc.1 "$FARI_SUM" "faric-v5.0.0-rc.1-$TARGET.tar.gz" release-manifest.json
+          verify_release comlink v1.6.0 "$COMLINK_SUM" "comlink-$TARGET" release.json THIRD_PARTY_NOTICES.txt
+
+      - name: Compile both conversations and replay a caption with the published compiler
+        run: |
+          set -euo pipefail
+          cd out/fari
+          archive="faric-v5.0.0-rc.1-$TARGET.tar.gz"
+          tar -xzf "$archive"
+          dir="${archive%.tar.gz}"
+          bin="$dir/bin/faric"
+          digest=$(jq -er --arg asset "$archive" '.archives[$asset].binary_sha256' release-manifest.json)
+          printf '%s  %s\n' "$digest" "$bin" | shasum -a 256 -c -
+          test "$("$bin" version)" = 'faric v5.0.0-rc.1'
+          for name in caption timing; do
+            source="$dir/examples/fari5/$name.fari"
+            "$bin" check "$source"
+            "$bin" go -package "$name" "$source" > "$name.go"
+            "$bin" erlang -o "$name.erl" "$source"
+            jq -er --arg key "$name" '.examples[$key] | "\(.go_sha256)  \($key).go\n\(.erlang_sha256)  \($key).erl"' release-manifest.json | shasum -a 256 -c -
+          done
+          export FARI_WIRE="$GITHUB_WORKSPACE/src-fari/wire"
+          go -C "$FARI_WIRE" mod download
+          "$bin" run "$dir/examples/fari5/caption.fari" < "$dir/examples/fari5/caption.json" | tee replies.jsonl
+          jq -es 'length == 5 and (last | .Status == "final" and .Verdict == "yes" and .Revision == 4 and .Receipt == 5)' replies.jsonl
+
+      - name: Install and verify the published V3 handset in a disposable home
+        run: |
+          set -euo pipefail
+          home=$(mktemp -d)
+          printf '{"tag":"v1.6.0","manifest_sha256":"%s"}\n' "$COMLINK_SUM" > out/comlink/candidate-release-lock.json
+          go -C src-comlink run -mod=readonly ./scripts/tools/install \
+            --candidate "$PWD/out/comlink" --manifest-sha256 "$COMLINK_SUM" --install-home "$home"
+          export COMLINK_INTEROP_V3_BIN="$home/.local/bin/comlink"
+          cmp "$COMLINK_INTEROP_V3_BIN" "out/comlink/comlink-$TARGET"
+          "$COMLINK_INTEROP_V3_BIN" version | jq -e '.version == "1.6.0" and .agreement_version == 3'
+          go -C src-comlink test -mod=readonly -count=1 -v -run '^TestV3BinaryInterop$' ./internal/handsetmcp | tee out/interop.log
+          grep -q '^--- PASS: TestV3BinaryInterop ' out/interop.log
+
+      - name: Run the Nectere conversation and server checks without skips
+        working-directory: nectere
+        run: |
+          set -euo pipefail
+          require_tests() {
+            go test -mod=readonly -count=1 -json "$@" | tee "$RUNNER_TEMP/results.jsonl" | jq -jr 'select(.Output) | .Output'
+            jq -es 'any(.[]; .Test and .Action == "pass") and all(.[]; .Action != "skip" and .Action != "fail")' "$RUNNER_TEMP/results.jsonl"
+          }
+          require_tests ./internal/conversation/caption ./internal/conversation/timing ./cmd/nectere-voice ./internal/voicegraph/timingapi
+          require_tests -run '^TestFari5' ./internal/server

@@ -251,6 +251,7 @@ type (
 		authorityState     authorityStateTracker
 		voiceMu            sync.Mutex
 		voiceSessions      *voicegraph.SessionHub
+		timingCalls        timingRegistry
 		voiceAda           *voicegraph.AdaClient
 	}
 )
@@ -379,6 +380,7 @@ func (s *Server) Close() {
 	if s == nil {
 		return
 	}
+	s.timingCalls.close()
 	if s.events != nil {
 		s.events.Close()
 	}
@@ -723,6 +725,7 @@ func (s *Server) routes() {
 		{"POST /api/swarms/{id}/dag/batch", s.handleDagBatch},
 		{"POST /api/swarms/{id}/voice-frame", s.handleVoiceFrame},
 		{"POST /api/swarms/{id}/voice-audio", s.handleVoiceAudio},
+		{"POST /api/swarms/{id}/voice-timing", s.handleVoiceTiming},
 		{"POST /api/swarms/{id}/archive", swarmPostHandler(s, true, true, "archive_swarm", func(_ context.Context, m *swarm.Manager, snap *swarm.SwarmSnapshot, r *http.Request, req archiveSwarmReq) (any, error) {
 			archived := req.Archived == nil || *req.Archived
 			sum, err := m.SetSwarmArchived(snap.SwarmID, archived)
