@@ -29,7 +29,7 @@ jobs:
     env:
       GOWORK: 'off'
       TARGET: ${{ matrix.target }}
-      FARI_SUM: 0ef0943305556685d15511a7f1c16f40289f66b9d7a411ccf0dd695274fa9854
+      FARI_SUM: 6e6546ae83f23df9c7683eb9e400b80ed02d1dd02d3e1845ceefa38467276915
       COMLINK_SUM: 213870870e2b5aa34c2fd751912536717861e1d938212b3bff4092a4faf9e8c3
     defaults:
       run:
@@ -42,7 +42,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: WillBeebe/fari
-          ref: 1e1ef1794366b34dbcfb88ba7098111b1e6b8fb2
+          ref: 1c2ec180d1ec6c6b8a9b65e39eff3a5c4cdc1f9e
           path: src-fari
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
