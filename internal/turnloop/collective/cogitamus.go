@@ -224,6 +224,24 @@ func (c *CogitamusEvaluator) Metrics() EvaluatorMetrics {
 // deterministically on any inference error, timeout, panic, or low-confidence
 // result while preserving valid ready-task dispatch and independent reviews.
 func (c *CogitamusEvaluator) Evaluate(ctx context.Context, snap contract.DecisionSnapshot) (contract.DecisionBatch, error) {
+	return c.evaluate(ctx, snap, nil)
+}
+
+// InferenceTrace belongs to one evaluation. It never enters the decision batch.
+type InferenceTrace struct {
+	// PostCallTimeout means that the evaluator discarded a returned result
+	// at its deadline check. A model observer can finish before that check.
+	PostCallTimeout bool
+}
+
+// EvaluateWithInferenceTrace exposes the evaluator's own deadline observation
+// to the replay audit without inferring it from the whole decision's latency.
+func (c *CogitamusEvaluator) EvaluateWithInferenceTrace(ctx context.Context, snap contract.DecisionSnapshot) (batch contract.DecisionBatch, trace InferenceTrace, err error) {
+	batch, err = c.evaluate(ctx, snap, &trace)
+	return
+}
+
+func (c *CogitamusEvaluator) evaluate(ctx context.Context, snap contract.DecisionSnapshot, trace *InferenceTrace) (contract.DecisionBatch, error) {
 	if err := ctx.Err(); err != nil {
 		return contract.DecisionBatch{}, err
 	}
@@ -243,7 +261,7 @@ func (c *CogitamusEvaluator) Evaluate(ctx context.Context, snap contract.Decisio
 	idxCtx := c.det.cfg.Index.readEvalContext(snap.SwarmID)
 	features := extractFeatures(snap, pack, idxCtx, !abstained)
 
-	advice, inferErr := c.runBoundedInference(ctx, features)
+	advice, inferErr := c.runBoundedInference(ctx, features, trace)
 	if ctx.Err() != nil {
 		return contract.DecisionBatch{}, ctx.Err()
 	}
@@ -275,7 +293,7 @@ func (c *CogitamusEvaluator) Evaluate(ctx context.Context, snap contract.Decisio
 	return c.det.evaluate(ctx, snap, &pack, &advice, false, "")
 }
 
-func (c *CogitamusEvaluator) runBoundedInference(ctx context.Context, features CollectiveFeatures) (out InferenceAdvice, err error) {
+func (c *CogitamusEvaluator) runBoundedInference(ctx context.Context, features CollectiveFeatures, trace *InferenceTrace) (out InferenceAdvice, err error) {
 	if c.model == nil {
 		return InferenceAdvice{}, fmt.Errorf("%w: nil inference model", ErrInferenceDegraded)
 	}
@@ -294,7 +312,11 @@ func (c *CogitamusEvaluator) runBoundedInference(ctx context.Context, features C
 	if callErr != nil {
 		return InferenceAdvice{}, fmt.Errorf("%w: %v", ErrInferenceDegraded, callErr)
 	}
-	if time.Since(start) > c.inferenceTimeout || inferCtx.Err() != nil {
+	elapsed := time.Since(start) > c.inferenceTimeout
+	if elapsed || inferCtx.Err() != nil {
+		if trace != nil {
+			trace.PostCallTimeout = elapsed || errors.Is(inferCtx.Err(), context.DeadlineExceeded)
+		}
 		return InferenceAdvice{}, fmt.Errorf("%w: inference exceeded bounded timeout %s", ErrInferenceDegraded, c.inferenceTimeout)
 	}
 	return res, nil

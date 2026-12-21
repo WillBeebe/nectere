@@ -121,7 +121,7 @@ func (m *observingInferenceModel) Infer(ctx context.Context, f collective.Collec
 // model, panic, non-deadline error, NaN/Inf/out-of-range advice, low
 // confidence, or unexplained fallback) ALWAYS return isTimeout=false so the
 // replay harness fails hard and never masks model defects as host load.
-func classifyScaleFallback(obs observedInferenceCall, prodTimeout time.Duration, minConf float64) (isTimeout bool, preEntry bool, cause string) {
+func classifyScaleFallback(obs observedInferenceCall, trace collective.InferenceTrace, prodTimeout time.Duration, minConf float64) (isTimeout bool, preEntry bool, cause string) {
 	if !obs.invoked {
 		return false, false, "model_not_invoked"
 	}
@@ -149,6 +149,9 @@ func classifyScaleFallback(obs observedInferenceCall, prodTimeout time.Duration,
 	}
 	if midOrPost {
 		return true, false, "mid_or_post_call_deadline_exceeded"
+	}
+	if trace.PostCallTimeout {
+		return true, false, "evaluator_post_call_timeout"
 	}
 	return false, false, "unexplained_fallback"
 }
@@ -316,7 +319,7 @@ func RunCogitamusFallbackAdversarialSuite(ctx context.Context) ScenarioResult {
 			Config: splitCfg,
 			Model:  obs, // InferenceTimeout omitted -> untouched production default 2ms
 		})
-		b, eErr := ev.Evaluate(ctx, snapMixed)
+		b, trace, eErr := ev.EvaluateWithInferenceTrace(ctx, snapMixed)
 		if eErr != nil || !b.Fallback || b.FallbackReason != contract.ReasonFallbackDeterministic {
 			res.Error = fmt.Sprintf("deadline case %s: fallback=%v reason=%q err=%v", dc.name, b.Fallback, b.FallbackReason, eErr)
 			return res
@@ -325,7 +328,7 @@ func RunCogitamusFallbackAdversarialSuite(ctx context.Context) ScenarioResult {
 			res.Error = fmt.Sprintf("deadline case %s: %v", dc.name, err)
 			return res
 		}
-		if isTimeout, _, cause := classifyScaleFallback(obs.Last(), productionDefaultInferenceTimeout, defaultCogitamusMinConfidence); !isTimeout {
+		if isTimeout, _, cause := classifyScaleFallback(obs.Last(), trace, productionDefaultInferenceTimeout, defaultCogitamusMinConfidence); !isTimeout {
 			res.Error = fmt.Sprintf("deadline case %s misclassified as non-timeout (%s)", dc.name, cause)
 			return res
 		}
@@ -386,7 +389,7 @@ func RunCogitamusFallbackAdversarialSuite(ctx context.Context) ScenarioResult {
 			Model:            obs,
 			InferenceTimeout: learnedPathTestTimeout,
 		})
-		b, eErr := ev.Evaluate(ctx, snapMixed)
+		b, trace, eErr := ev.EvaluateWithInferenceTrace(ctx, snapMixed)
 		if eErr != nil || !b.Fallback || b.FallbackReason != contract.ReasonFallbackDeterministic {
 			res.Error = fmt.Sprintf("non-timeout case %s: fallback=%v reason=%q err=%v", nc.name, b.Fallback, b.FallbackReason, eErr)
 			return res
@@ -395,7 +398,7 @@ func RunCogitamusFallbackAdversarialSuite(ctx context.Context) ScenarioResult {
 			res.Error = fmt.Sprintf("non-timeout case %s: %v", nc.name, err)
 			return res
 		}
-		if isTimeout, _, cause := classifyScaleFallback(obs.Last(), productionDefaultInferenceTimeout, defaultCogitamusMinConfidence); isTimeout {
+		if isTimeout, _, cause := classifyScaleFallback(obs.Last(), trace, productionDefaultInferenceTimeout, defaultCogitamusMinConfidence); isTimeout {
 			res.Error = fmt.Sprintf("non-timeout case %s MUST NOT be classified as timeout (got cause=%s)", nc.name, cause)
 			return res
 		}
